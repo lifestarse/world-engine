@@ -1,31 +1,4 @@
 {
- "onset_min": {
-  "spoiled": [
-   60,
-   360
-  ],
-  "raw": [
-   360,
-   4320
-  ],
-  "toxic": [
-   360,
-   1440
-  ]
- },
- "severity_cut": {
-  "mild": 70,
-  "severe": 100
- },
- "rotten_shift": 30,
- "duration_min": {
-  "mild": 1440,
-  "severe": 4320
- },
- "fluid_loss_ml": {
-  "mild": 800,
-  "severe": 3000
- },
  "taste_kg": 0.01,
  "spit_cut": 0.5,
  "vomit_window_min": 60,
@@ -48,6 +21,5 @@
   "cold_c": 4,
   "freeze_c": -2
  },
- "salt_frac": 0.03,
- "poisonous_permille": 800
+ "salt_frac": 0.03
 }

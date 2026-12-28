@@ -15,6 +15,7 @@ use we_acts::ActEffect;
 use we_contracts::effect::{Effect, FactRef, KnowSource, Party, StoreOwner, Taken, WoundSpec};
 use we_contracts::items::ItemAt;
 use we_contracts::keys::{FactId, GoodId, VerbKey};
+use we_contracts::makeup::is_food;
 use we_contracts::scales::{PersonSlot, PlaceSlot, TieScale};
 use we_core::id::{ActorId, CreatureId, PersonId, WorldSeed};
 use we_core::time::Span;
@@ -167,7 +168,8 @@ pub fn lower_one(e: &SocEffect) -> Option<Vec<Effect>> {
             to: party_of(to),
             amount: Money(i64::from(*amount)),
         }],
-        SocEffect::Goods { from, to, good, n } => vec![Effect::Thing {
+        // Food is matter: it changes hands as an item, never as a count. Such a row stays in 'kept'.
+        SocEffect::Goods { from, to, good, n } if !is_food(good) => vec![Effect::Thing {
             from: party_of(from),
             to: party_of(to),
             good: GoodId::new(good.clone()).ok()?,
@@ -259,7 +261,9 @@ pub fn taken_of(l: &LawEvent, effects: &[SocEffect]) -> Vec<Taken> {
             SocEffect::Money { from, to, amount } if *amount > 0 && from_victim(from, to) => {
                 out.push(Taken::Money(Money(i64::from(*amount))))
             }
-            SocEffect::Goods { from, to, good, n } if *n > 0 && from_victim(from, to) => {
+            SocEffect::Goods { from, to, good, n }
+                if *n > 0 && !is_food(good) && from_victim(from, to) =>
+            {
                 // A key that is no good is told by its own row, which stays in 'kept'.
                 if let (Ok(good), Ok(count)) = (GoodId::new(good.clone()), i32::try_from(*n)) {
                     out.push(Taken::Good { good, count });
@@ -370,9 +374,10 @@ use we_contracts::simple::SimpleValue;
 use we_core::id::PlaceId;
 use we_core::time::{Instant, Minute};
 
-/// [NEW] Default mass of a made thing whose journal row gives no 'mass_kg' (a sheet, a token, a small
-/// figurine). // [unverified]
-pub const MADE_MASS_KG: f64 = 0.05;
+/// Planned mass of a thing whose journal row gives no 'mass_kg': all that its material holds. The world makes
+/// no more of a thing than there is in 'ThingSpec::from', so this is the sum of 'from', and it is never sent
+/// without a material.
+const ALL_OF_THE_MATERIAL_KG: f64 = f64::MAX;
 
 /// Allocator of store ids handed to the lowering: the contract type (requests/we-acts-social.md 3), not a
 /// copy of it. Only the type is shared so far. `SeqIds` is its one implementer and counts on its own, so a
@@ -563,15 +568,18 @@ pub fn lower_one_in(e: &SocEffect, cx: &mut LowerCtx<'_>) -> Option<Vec<Effect>>
             vals,
         } => {
             let at = cx.at?;
+            let from = items_of(vals.get("from"));
             let mass_kg = match vals.get("mass_kg") {
                 Some(Val::Num(m)) if m.is_finite() && *m > 0.0 => *m,
-                _ => MADE_MASS_KG,
+                // Neither a mass nor a material: nothing is made of nothing, the row is kept.
+                _ if from.is_empty() => return None,
+                _ => ALL_OF_THE_MATERIAL_KG,
             };
             let ts = ThingSpec {
                 spec: SpecKey::new(spec.clone()).ok()?,
                 kind: made_kind(spec),
                 mass_kg,
-                from: items_of(vals.get("from")),
+                from,
                 state: ItemState::default(),
             };
             vec![Effect::ItemMade {
@@ -620,17 +628,44 @@ pub fn lower_one_in(e: &SocEffect, cx: &mut LowerCtx<'_>) -> Option<Vec<Effect>>
     })
 }
 
+/// The things an outcome uses up as material (its "used" rows).
+fn used_material(o: &Outcome) -> Vec<we_core::id::ItemId> {
+    o.effects
+        .iter()
+        .filter_map(|e| match e {
+            SocEffect::Fx {
+                who: Ent::Item(i),
+                what,
+                key,
+                ..
+            } if what == "used" && key == "material" => Some(*i),
+            _ => None,
+        })
+        .collect()
+}
+
 /// [NEW] Lower an outcome with context: as 'lower_outcome', plus needs, finished moves to a
 /// place, states of places, items and other things (not of actors), made things and texts, money
 /// obligations (ids from 'cx.ids'), known settlements and the start of an unfinished process. The started
-/// process id is returned in 'Lowered.started'.
+/// process id is returned in 'Lowered.started'. A made thing that names no material of its own is made of what
+/// the outcome used up as material.
 pub fn lower_outcome_in(o: &Outcome, cx: &mut LowerCtx<'_>) -> Lowered {
     let mut out = Lowered::default();
     lower_law(o, &mut out);
+    let mut material = used_material(o);
     for e in &o.effects {
-        match lower_one_in(e, cx) {
+        let mut row = e.clone();
+        if let SocEffect::Made { on: None, vals, .. } = &mut row {
+            if !vals.contains_key("from") && !material.is_empty() {
+                // Once: a second thing of the same outcome has nothing left to be made of.
+                let used = std::mem::take(&mut material);
+                let used = used.into_iter().map(Ent::Item).collect();
+                vals.insert("from".into(), Val::Ents(used));
+            }
+        }
+        match lower_one_in(&row, cx) {
             Some(v) => out.effects.extend(v),
-            None => out.kept.push(e.clone()),
+            None => out.kept.push(row),
         }
     }
     lower_traces(o, &mut out);

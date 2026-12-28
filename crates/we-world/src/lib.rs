@@ -11,6 +11,7 @@
 //! * [`persist`]: load, replay, rollback. [`god`]: the read-only god view.
 //! * [`described`]: a book of laws that is described to a world.
 //! * `matter`: the host of matter: every lump of the world under the described book, in its air, water or ground.
+//! * `rites`: what custom and the ground ask of who buries the dead, for the people and for the acts of a controller.
 //! * [`laws`]: the contact law on two described things, without a world.
 #![forbid(unsafe_code)]
 #![allow(clippy::too_many_arguments)]
@@ -35,6 +36,7 @@ pub mod observe;
 pub mod persist;
 pub mod places;
 pub mod policy;
+mod rites;
 pub mod scene;
 pub mod stage;
 pub mod surround;

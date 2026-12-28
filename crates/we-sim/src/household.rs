@@ -4,7 +4,9 @@
 //! dependent who holds no wage of its own can never pay for food, and the only thing keeping it
 //! alive used to be the free off-screen ration handed to every NPC even on screen.
 use crate::state::{Person, Relation, WorldState};
-use we_contracts::effect::{Effect, Party};
+use std::collections::BTreeMap;
+use we_contracts::effect::{Effect, FoodAt, Party};
+use we_contracts::keys::SpecKey;
 use we_core::id::{PersonId, PlaceId};
 use we_core::time::Instant;
 use we_core::units::Money;
@@ -96,7 +98,7 @@ pub fn purse_head(st: &WorldState, pid: PersonId) -> Option<PersonId> {
     .then_some(h)
 }
 
-/// The economy a member plans and pays with: its own, plus the head's cash and goods.
+/// The economy a member plans and pays with: its own, plus the head's cash, goods and food.
 pub fn pooled_econ(st: &WorldState, pid: PersonId) -> Option<Econ> {
     let p = st.people.get(pid)?;
     let mut e = p.econ.clone();
@@ -111,16 +113,19 @@ pub fn pooled_econ(st: &WorldState, pid: PersonId) -> Option<Econ> {
         for (g, n) in &head.econ.stock.0 {
             *e.stock.0.entry(g.clone()).or_insert(0) += *n;
         }
+        for lot in &head.econ.larder.0 {
+            e.larder.put(lot.clone());
+        }
     }
     Some(e)
 }
 
-/// Rewrites the payments of a member's household verb onto the purse: money and goods that leave
+/// Rewrites the payments of a member's household verb onto the purse: money, goods and food that leave
 /// the member beyond what it holds itself come from the head. Effects of a person without a
 /// purse head are returned unchanged. The split is exact, so the batch stays double-entry and the
 /// router still refuses an overdraft of the whole household. What the member receives earlier in
-/// the batch is its own when a later effect spends it (a background day buys groceries, then cooks
-/// them, then eats the portions: integration v3, life:WB-12).
+/// the batch is its own when a later effect spends it (integration v3, life:WB-12); food goes to the larder of the
+/// household at once.
 pub fn pay_from_purse(st: &WorldState, pid: PersonId, fx: Vec<Effect>) -> Vec<Effect> {
     let Some(h) = purse_head(st, pid) else {
         return fx;
@@ -131,6 +136,8 @@ pub fn pay_from_purse(st: &WorldState, pid: PersonId, fx: Vec<Effect>) -> Vec<Ef
     let me = Party::Person(pid);
     let mut cash = p.econ.wallet.cash.0.max(0);
     let mut stock = p.econ.stock.clone();
+    // Grams of each food in his own larder.
+    let mut food: BTreeMap<SpecKey, u32> = BTreeMap::new();
     let mut out = Vec::with_capacity(fx.len());
     for e in fx {
         match e {
@@ -177,6 +184,36 @@ pub fn pay_from_purse(st: &WorldState, pid: PersonId, fx: Vec<Effect>) -> Vec<Ef
                         to,
                         good,
                         count: count - own,
+                    });
+                }
+            }
+            Effect::Food {
+                from,
+                to,
+                spec,
+                grams,
+            } if from == FoodAt::Of(me) => {
+                let have = food
+                    .entry(spec.clone())
+                    .or_insert_with(|| p.econ.larder.grams(&spec));
+                let own = grams.min(*have);
+                *have -= own;
+                if own > 0 {
+                    out.push(Effect::Food {
+                        from,
+                        to,
+                        spec: spec.clone(),
+                        grams: own,
+                    });
+                }
+                let head = FoodAt::Of(Party::Person(h));
+                // What goes from him to his household is there already.
+                if grams > own && to != head {
+                    out.push(Effect::Food {
+                        from: head,
+                        to,
+                        spec,
+                        grams: grams - own,
                     });
                 }
             }

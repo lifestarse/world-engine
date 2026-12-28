@@ -229,6 +229,13 @@ pub fn population_of(
     PopulationParams {
         mass_k: kind.mass_k,
         heat_shift_c: kind.heat_shift_c,
+        // The profile of a species tells the least oxygen it lives in, not that of its home: only that of the
+        // template is known.
+        o2_home_hpa: if kind.timing.template {
+            PopulationParams::default().o2_home_hpa
+        } else {
+            None
+        },
         ..population_params(seed, &key, food, None)
     }
 }
@@ -322,6 +329,11 @@ pub fn kin_age(
     x.map_or(KinAge::Impossible, |x| KinAge::At(kind.years(x)))
 }
 
+/// The causes of death the table knows. Any other is one it does not hold (`SiteState::struck`).
+const CHILDHOOD_ILLNESS: &str = "childhood_illness";
+const ILLNESS: &str = "illness";
+const OLD_AGE: &str = "old_age";
+
 /// \[NEW\] Mortality at an age, per year (Siler 1979): `a1 exp(-b1 x) + a2 + a3 exp(b3 x)`, the young, the accidents of
 /// every age, the old. Human years.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -341,17 +353,18 @@ impl Siler {
             + self.a3 / self.b3 * (math::exp(self.b3 * x) - 1.0)
     }
     /// \[NEW\] What takes a life at age `x` by this table: `u`, one draw in 0..1, falls to one of its three hazards by
-    /// their shares at that age. Only the last one is age.
+    /// their shares at that age. The last one is called age only where it is the largest of the three: before, those who
+    /// die of a failing body die ill.
     pub fn cause_at(self, x: f64, u: f64) -> &'static str {
         let child = self.a1 * math::exp(-self.b1 * x);
         let old = self.a3 * math::exp(self.b3 * x);
         let at = u * (child + self.a2 + old);
         if at < child {
-            "childhood_illness"
-        } else if at < child + self.a2 {
-            "illness"
+            CHILDHOOD_ILLNESS
+        } else if at < child + self.a2 || old < child || old < self.a2 {
+            ILLNESS
         } else {
-            "old_age"
+            OLD_AGE
         }
     }
     /// Share of the born alive at age `x`.
@@ -484,7 +497,7 @@ pub fn cause_of_span(st: &WorldState, or: &WorldOracles, pid: PersonId) -> Strin
         .get(pid)
         .and_then(|p| Some((p, st.sites.get(p.core.site)?)));
     known
-        .map_or("illness", |(p, s)| {
+        .map_or(ILLNESS, |(p, s)| {
             life_table(s.tech).cause_at(
                 human_age(or, &p.core, p.core.dies),
                 stream(st.seed, D_LIFE).sub(pid).unit("cause"),
@@ -552,8 +565,9 @@ fn settle_due(
 /// instant are dead before the first estate is settled, so they do not inherit from each other. Then each has his
 /// `PersonDied` with what follows from it (`estate::after_death`). A death of a wound somebody made turns his open case
 /// into a killing (`law::requalify`): this is the one place every death goes through, on screen, off screen and in a
-/// skip. Last, when nobody asks the bodies any more, the dead are laid down as matter (`remains::lay`); whom a scene holds is
-/// laid by the scene.
+/// skip. Last, when nobody asks the bodies any more, the dead are laid down as matter (`remains::lay`) and wait for their rite
+/// (`burial::due`); whom a scene holds is laid by the scene. Who dies of what the life table does not hold is counted at
+/// the settlement he belongs to.
 pub fn apply_deaths_at(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -570,6 +584,11 @@ pub fn apply_deaths_at(
                 p.core.alive = false;
                 p.core.dies = at;
                 dead.push((*who, cause));
+                let of_table = [CHILDHOOD_ILLNESS, ILLNESS, OLD_AGE].contains(&cause.as_str());
+                let home = p.home_site();
+                if let Some(s) = st.sites.get_mut(home).filter(|_| !of_table) {
+                    s.struck += 1;
+                }
             }
         }
         for (who, cause) in &dead {
@@ -593,6 +612,7 @@ pub fn apply_deaths_at(
         let mut laid = Vec::new();
         for (who, _) in &dead {
             crate::remains::lay_down(st, *who, at, &mut laid);
+            crate::burial::due(st, *who, at);
         }
         out.extend(laid.into_iter().map(|e| (at, e)));
     }

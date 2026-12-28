@@ -9,7 +9,7 @@ use crate::action::{thing_of, ActExecutor, PortCall};
 use crate::oracles::WorldOracles;
 use crate::state::WorldState;
 use we_contracts::actions::{CodeKey, TargetRef};
-use we_contracts::effect::{Effect, ObligationOp, Party, Signature};
+use we_contracts::effect::{Effect, FoodAt, ObligationOp, Party, Signature};
 use we_contracts::items::ItemAt;
 use we_contracts::keys::DoorId;
 use we_contracts::lump::Rot;
@@ -506,6 +506,17 @@ pub fn local_port(
                 Owed::Good(g) => {
                     crate::estate::goods_fx(st, me_p, to, g, left, &mut Default::default())
                 }
+                // Out of his own larder first, the rest out of that of the head of his household.
+                Owed::Food { spec, grams } => crate::household::pay_from_purse(
+                    st,
+                    me_p,
+                    vec![Effect::Food {
+                        from: FoodAt::Of(from),
+                        to: FoodAt::Of(to),
+                        spec: spec.clone(),
+                        grams: grams.saturating_mul(left),
+                    }],
+                ),
                 Owed::Deed(_) => return Some(fail("obligation.deed")),
             };
             fx.push(Effect::Obligation {

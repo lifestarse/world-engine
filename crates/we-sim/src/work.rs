@@ -31,6 +31,10 @@ pub enum NoWork {
     Unfit,
     /// His workplace was too damaged to work in (`wide::closed_on`).
     Closed,
+    /// He buried somebody (`burial::settle`).
+    Burial,
+    /// It was too hot for his body to work (`daily::step_sheltered`).
+    Heat,
 }
 
 /// \[NEW\] \[unverified\] A leg, or both arms, that bear less than this share of their strength keep a person from work.
@@ -114,12 +118,18 @@ pub(crate) fn withhold(
             job.place
                 .map_or(0, |w| crate::wide::closed_days(st, site, w, first, days)),
         );
+        // Written before this day was settled: a burial he took on, a heat that let nobody work.
+        let noted = p
+            .ext
+            .no_work
+            .filter(|(_, w)| unfit_days.is_none() && matches!(w, NoWork::Burial | NoWork::Heat));
         let mut lost = 0i64;
         let mut why = None;
         for k in 0..i64::from(days) {
             let d = LocalDay(first.0 + k);
             why = kept(st, pid, d, shift_begins(clock, d, shift))
-                .or((k < closed).then_some(NoWork::Closed));
+                .or((k < closed).then_some(NoWork::Closed))
+                .or(noted.filter(|(on, _)| *on == d).map(|(_, w)| w));
             // Who came to work before he was hurt has worked that day.
             if why.is_none() && unfit_days.is_none() && !came(d) && unfit(st, or, pid) {
                 why = Some(NoWork::Unfit);
@@ -134,7 +144,9 @@ pub(crate) fn withhold(
                 job.paid_to.0 += lost;
             }
             if unfit_days.is_none() {
-                p.ext.no_work = why.map(|w| (first, w));
+                // A burial of a later day stays noted.
+                let later = p.ext.no_work.filter(|(on, _)| *on > first);
+                p.ext.no_work = why.map(|w| (first, w)).or(later);
             }
         }
     }

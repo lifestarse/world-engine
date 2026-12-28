@@ -8,7 +8,8 @@
 //!   focus or folded); `acquaintance`: who knows whom by name; `witness`: who perceives a deed.
 //! * `guests`, `origin`, `homes`, `gear`, `polity`, `law`, `work`, `langs`: bridges of w1 3.16-3.26.
 //! * `estate`: what a death leaves: the heirs, the things, the debts, the news and the mourning.
-//! * `remains`: the bodies of the dead, laid down as matter.
+//! * `remains`: the bodies of the dead, laid down as matter; `burial`: who buries them, when and how.
+//! * `larder`: the food of households and of the market as matter: moving, cooking, eating and keeping it.
 //! * `illness`: first cases, contagion and foul water; `species`: the species of a settlement and the draw among them.
 //! * `prices`: what food costs at a site, one price for the live, the skipped and the folded day.
 //! * `flood`: the water a hazard left at the places of a site; `lights`: the one table of lights and their burning.
@@ -27,6 +28,7 @@
 pub mod acquaintance;
 pub mod action;
 pub mod agents;
+pub mod burial;
 pub mod contacts;
 pub mod daily;
 pub mod det;
@@ -43,6 +45,7 @@ pub mod household;
 pub mod illness;
 pub mod kin;
 pub mod langs;
+pub mod larder;
 pub mod law;
 pub mod life;
 pub mod lights;
@@ -93,8 +96,8 @@ pub use effects::apply_effects;
 pub use error::{SimError, SimResult};
 pub use events::{emit_all, to_event, SimEvent};
 pub use oracles::{
-    PolityFacts, PolityOracle, PolityUnavailable, SimConfig, WeatherOracle, WeatherSample,
-    WorldOracles,
+    MatterOracle, PolityFacts, PolityOracle, PolityUnavailable, RiteOracle, SimConfig,
+    WeatherOracle, WeatherSample, WorldOracles,
 };
 pub use ports::{local_port, LocalExecutor, WithLocal};
 pub use society::PolityTimeline;

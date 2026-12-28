@@ -85,6 +85,10 @@ pub fn judge(f: &XFrame, x: &XFacts) -> XVerdict {
             return XVerdict::no(XReason::WrongPatient);
         }
     }
+    // What is asked for in return in a barter.
+    if f.material.as_ref().is_some_and(XEnt::counted_food) {
+        return XVerdict::no(XReason::WrongPatient);
+    }
     if let Some(r) = destination_refusal(f, x) {
         return XVerdict::no(r);
     }
@@ -634,6 +638,9 @@ pub(super) fn key_for(x: &XFacts, target: &Ent) -> Option<Option<ItemId>> {
 /// Break of a door are delegated before the gate.)
 pub(super) fn patient_kind_ok(cls: XCls, e: &XEnt) -> bool {
     use XCls as C;
+    if e.counted_food() {
+        return false;
+    }
     let item = matches!(e, XEnt::Item(_));
     match cls {
         C::Take

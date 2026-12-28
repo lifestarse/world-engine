@@ -287,7 +287,8 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
             works.entry(occupation_at(job)).or_default().push(pid);
         }
     }
-    // A house does not go with who lived or worked in it: while a thing lies there, a dead body too, it stands.
+    // A house does not go with who lived or worked in it: while a thing lies there, a dead body too, it stands. The
+    // settlement knows its houses by their places (`SiteState.houses`).
     let laid: BTreeSet<PlaceId> = st
         .items
         .iter()
@@ -297,11 +298,11 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
         })
         .collect();
     if !laid.is_empty() {
-        for (_, p) in st.people.iter().filter(|(_, p)| p.core.site == site) {
-            let label = dwelling_key(p);
-            if !homes.contains_key(&label) && laid.contains(&home_place_id(seed, site, &label)) {
-                homes.insert(label, (p.ext.address, Vec::new()));
-            }
+        let houses = st.sites.get(site).into_iter().flat_map(|s| &s.houses);
+        for (_, house) in houses.filter(|(id, _)| laid.contains(*id)) {
+            homes
+                .entry(house.label.clone())
+                .or_insert_with(|| (house.address, Vec::new()));
         }
         for (id, occ) in workplaces(st, site) {
             if laid.contains(&id) {

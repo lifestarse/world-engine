@@ -247,6 +247,11 @@ impl XFacts {
 }
 
 impl XEnt {
+    /// Food named as a count. Food is an item, so no class takes this in any role.
+    pub(super) fn counted_food(&self) -> bool {
+        matches!(self, XEnt::Counted(g) if we_contracts::makeup::is_food(g.as_str()))
+    }
+
     pub fn ent(&self, x: &XFacts) -> Ent {
         match self {
             XEnt::Item(i) => Ent::Item(*i),

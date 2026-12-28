@@ -1,6 +1,19 @@
 //! Routes element port calls, builds what each actor has around, times heating and walks, burns fires down and applies the changes.
 
 use super::*;
+use crate::matter::air::Cell;
+use crate::matter::fire::{burn_through, Burnt, Hearth};
+use crate::matter::Spot;
+use we_contracts::scales::{ItemKind, ItemSize};
+use we_core::time::Span;
+
+/// A fire runs in whole pieces of so many minutes on the absolute clock, so days lived one by one and one skip meet the
+/// same pieces. Between two marks it shows its last state.
+const FIRE_MIN: i64 = 5;
+/// The air around a fire is asked for so long at once.
+const AIR_AHEAD: Span = Span(3_600_000);
+/// The ports that lay fuel.
+const LAYS_FUEL: [&str; 3] = ["fire.kindle", "fire.set", "fire.feed"];
 
 impl WorldPorts {
     pub(super) fn serve(&mut self, c: &PortCall) -> Done {
@@ -64,9 +77,12 @@ pub(super) fn tags_of(it: &Item) -> ElItem {
     )
 }
 
-/// The water in a world item: none unless it is wet; None: it is wet and its record does not say how much.
+/// The water in a world item: that of its matter; of a thing whose matter is not known none unless it is wet, and None
+/// when its record does not say how much.
 pub(super) fn water_in(it: &Item) -> Option<f64> {
-    if it.state == ItemState::Wet {
+    if let Some(lump) = &it.lump {
+        Some(lump.water_kg())
+    } else if it.state == ItemState::Wet {
         it.soak
     } else {
         Some(0.0)
@@ -87,6 +103,9 @@ pub(super) fn port_item(it: &Item) -> PortItem {
     PortItem {
         spec: it.spec.as_str().to_string(),
         kg: it.mass_kg,
+        // What it lay in before is not worked out where the air is unknown: then nobody knows what it is now.
+        lump: it.lump.clone().filter(|l| l.past.is_empty()),
+        wet: it.state == ItemState::Wet,
         // One litre of water is one kilogram.
         cap_kg: if broken {
             None
@@ -101,9 +120,6 @@ pub(super) fn port_item(it: &Item) -> PortItem {
         broken,
     }
 }
-
-/// The kind of matter that no fire burns.
-const ASH: &str = "bone_mineral";
 
 /// The effects of a served call that no store of the world holds: heat on a body, the temperature of a
 /// dry thing, a light held up, cover taken from a hazard.
@@ -122,31 +138,106 @@ pub(super) fn unkept(r: &PortReply) -> BTreeSet<String> {
 }
 
 impl<S: EventStore> Engine<S> {
-    /// Burns the fires that acts lit down to `at`, under the rain of their places. A fire whose rain is
-    /// not known burns on, and its place is the gap `world.acts.weather`.
-    pub(in super::super) fn burn_elements(&mut self, at: Instant) {
-        let mut store = std::mem::take(&mut self.acts_ext.elements);
-        let mut unknown = BTreeSet::new();
-        // A fire can outlive the people of its site, and the place graphs with them: the site comes from the
-        // saved state, so a reopened world burns its fires as the one that ran on.
-        let mut sites = BTreeMap::new();
-        store.burn_to(at.minute().0, &mut |place, minute| {
-            let rain = match *sites
-                .entry(place)
-                .or_insert_with(|| open_site(&self.st, place))
-            {
-                Some(site) => self.rain_at(site, minute),
-                // Every place of a site that is not an open one is under a roof.
-                None => Some(0.0),
+    /// Burns the fires that acts lit up to the last mark of their clock before `at`, with all that lies on them, in the
+    /// air and the rain of their places. A fire whose rain is not known burns on, and its place is the gap
+    /// `world.acts.weather`. What is left of a fire without fuel lies there as ash.
+    pub(crate) fn burn_fires(&mut self, at: Instant) {
+        let end = Instant::at_minute(at.minute().0.div_euclid(FIRE_MIN) * FIRE_MIN);
+        let places: Vec<PlaceId> = self.acts_ext.elements.fires.keys().copied().collect();
+        for place in places {
+            let Some(mut fire) = self.acts_ext.elements.fires.remove(&place) else {
+                continue;
             };
-            if rain.is_none() {
-                unknown.insert(place);
+            self.forget_taken(place, &mut fire);
+            if !fire.burning() || fire.fuel.aged_to >= end {
+                self.acts_ext.elements.fires.insert(place, fire);
+                continue;
             }
-            rain
-        });
-        self.acts_ext.elements = store;
-        self.book_ash();
-        for place in unknown {
+            self.burn_fire(place, &mut fire, end);
+            if fire.burning() || !fire.burnt_down() {
+                self.acts_ext.elements.fires.insert(place, fire);
+            } else {
+                self.leave_ash(place, fire.fuel);
+            }
+        }
+    }
+
+    /// What somebody took off a fire burns no more.
+    fn forget_taken(&self, place: PlaceId, fire: &mut ActFire) {
+        let items = &self.st.items;
+        fire.laid_on.retain(|i| items.place_of(*i) == Some(place));
+    }
+
+    /// Where a fire stands. It stands in the air, also at the water.
+    fn fire_spot(&self, place: PlaceId) -> Option<Spot> {
+        let (site, indoors) = match we_sim::remains::place_kind(&self.st, place) {
+            Some(k) => (k.site, k.indoors),
+            None => (open_site(&self.st, place)?, false),
+        };
+        Some(Spot {
+            site,
+            indoors,
+            bed: Bed::Open,
+            wet: false,
+        })
+    }
+
+    /// Burns one fire up to `end` or until it is out.
+    fn burn_fire(&mut self, place: PlaceId, fire: &mut ActFire, end: Instant) {
+        let Some(spot) = self.fire_spot(place) else {
+            self.gap("world.matter.air", format!("no place: a fire at {place:?}"));
+            return;
+        };
+        let mut rain_unknown = false;
+        let mut air: std::collections::VecDeque<Cell> = Default::default();
+        while fire.burning() && fire.fuel.aged_to < end {
+            let from = fire.fuel.aged_to;
+            let mark = (from.minute().0.div_euclid(FIRE_MIN) + 1) * FIRE_MIN;
+            let until = Instant::at_minute(mark);
+            while air.front().is_some_and(|c| c.until <= from) {
+                air.pop_front();
+            }
+            if air.is_empty() {
+                air = match self.around(&spot, from, from + AIR_AHEAD) {
+                    Ok(cells) | Err((cells, _)) => cells.into(),
+                };
+            }
+            let Some(around) = air.front().map(|c| c.around.clone()) else {
+                self.gap("world.matter.air", format!("{}: unknown", spot.site));
+                return;
+            };
+            if !spot.indoors {
+                let rain = self.rain_at(spot.site, from.minute().0);
+                rain_unknown |= rain.is_none();
+                let rain = rain.unwrap_or(0.0);
+                let long_s = until.since(from).as_seconds_f64();
+                let kg = rain_kg(rain, bed_m2(fire), long_s);
+                let came = fire.pour(kg, around.kelvin.max(ZERO_CELSIUS_K));
+                self.st.matter_out.came(Sink::Air, &came);
+                // Rain that puts out an open flame in a scene does so here.
+                if rain >= RAIN_OUT_MM_H {
+                    fire.put_out();
+                    fire.fuel.aged_to = until;
+                    break;
+                }
+            }
+            let was = fire.space.as_ref().map(|s| s.stuff.clone());
+            match self.fire_piece(fire, from, Cell { until, around }) {
+                Ok((items, burnt)) => {
+                    self.keep_burnt(fire, was, items, burnt, from, until);
+                }
+                Err((code, why)) => {
+                    // No law says how it goes on, so it does not go on.
+                    self.gap(code, format!("a fire at {place:?}: {why}"));
+                    fire.put_out();
+                    break;
+                }
+            }
+        }
+        if !fire.burning() {
+            fire.put_out();
+        }
+        if rain_unknown {
             self.gap(
                 "world.acts.weather",
                 format!("{place:?}: the rain on its fire is unknown, taken as none"),
@@ -154,13 +245,263 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Books what the fires have burnt: what can burn and the water went up into the air, the mineral is ash on the
-    /// ground.
-    fn book_ash(&mut self) {
-        for mut spent in std::mem::take(&mut self.acts_ext.elements.spent) {
-            let ash: Stuff = spent.remove_entry(ASH).into_iter().collect();
-            self.st.matter_out.out(Sink::Ground, &ash);
-            self.st.matter_out.out(Sink::Air, &spent);
+    /// Runs the fuel and what lies on it through one row of air, without changing anything. The things come in the order
+    /// of the pieces after the first, which is the fuel.
+    fn fire_piece(
+        &self,
+        fire: &ActFire,
+        from: Instant,
+        cell: Cell,
+    ) -> Result<(Vec<ItemId>, Burnt), (&'static str, String)> {
+        let laws = self.described.as_ref();
+        let laws = laws.and_then(|d| Some((&d.book, d.fire.as_ref()?)));
+        let (book, thing) = laws.ok_or((
+            "world.matter.no_book",
+            "no laws of fire are described".to_string(),
+        ))?;
+        let mut pieces = vec![fire.fuel.clone()];
+        let mut items = Vec::with_capacity(fire.laid_on.len());
+        for id in &fire.laid_on {
+            let lump = self.st.items.get(*id).and_then(|it| it.lump.as_ref());
+            if let Some(lump) = lump.filter(|l| l.past.is_empty()) {
+                items.push(*id);
+                pieces.push(lump.clone());
+            }
+        }
+        let hearth = Hearth::of_stack(fire.fuel.kg());
+        let space = fire.space.clone();
+        burn_through(book, thing, &hearth, space, &pieces, from, &[cell])
+            .map(|burnt| (items, burnt))
+            .map_err(|e| ("world.matter.halted", e.to_string()))
+    }
+
+    /// Stores what one piece of time made of a fire and of what lies on it. The gas in its space is counted as air: what
+    /// left the lumps is what the outside gained and what the space holds more than before (`was`).
+    fn keep_burnt(
+        &mut self,
+        fire: &mut ActFire,
+        was: Option<Stuff>,
+        items: Vec<ItemId>,
+        burnt: Burnt,
+        from: Instant,
+        until: Instant,
+    ) {
+        let book = &mut self.st.matter_out;
+        book.out(Sink::Air, &burnt.gained);
+        if let Some(space) = &burnt.space {
+            book.out(Sink::Air, &space.stuff);
+        }
+        if let Some(was) = &was {
+            book.came(Sink::Air, was);
+        }
+        fire.space = burnt.space;
+        fire.watts = burnt.watts.max(0.0);
+        let mut pieces = burnt.pieces.into_iter();
+        if let Some(fuel) = pieces.next() {
+            fire.fuel = fuel;
+            fire.restack();
+        }
+        fire.fuel.aged_to = until;
+        for (id, mut lump) in items.into_iter().zip(pieces) {
+            // Where older air is unknown the stamp stays, and that time is made up later.
+            if lump.aged_to >= from {
+                lump.aged_to = lump.aged_to.max(until);
+            }
+            let left_kg = lump.kg();
+            if let Some(it) = self.st.items.get_mut(id) {
+                it.set_lump(lump);
+            }
+            if !(left_kg > MASS_EPS_KG) {
+                self.st.use_up(id, None, Sink::Ground);
+                self.acts_ext.elements.water.remove(&id);
+                fire.laid_on.retain(|i| *i != id);
+            }
+        }
+    }
+
+    /// What is left of the fuel lies at the place as ash, with the ash that is there.
+    fn leave_ash(&mut self, place: PlaceId, mut left: Lump) {
+        let spec = SpecKey::new(ASH).ok();
+        let Some(spec) = spec.filter(|_| left.kg() > MASS_EPS_KG) else {
+            self.st.matter_out.out(Sink::Ground, &left.stuff);
+            return;
+        };
+        left.alight = 0.0;
+        left.marks.clear();
+        left.was = None;
+        let here = self.st.items.at_place(place);
+        let old = here.iter().find(|it| {
+            it.spec == spec && !it.hidden && it.lump.as_ref().is_some_and(|l| l.bed == Bed::Open)
+        });
+        let old = old.map(|it| it.id);
+        if let Some(id) = old {
+            self.bring_item(id, left.aged_to);
+            let lying = self.st.items.get(id).and_then(|it| it.lump.clone());
+            if let Some(mut lump) = lying.filter(|l| l.past.is_empty()) {
+                let stamp = lump.aged_to.max(left.aged_to);
+                lump.aged_to = stamp;
+                left.aged_to = stamp;
+                lump.join(left);
+                lump.shape_as(ASH);
+                if let Some(it) = self.st.items.get_mut(id) {
+                    it.set_lump(lump);
+                }
+                return;
+            }
+        }
+        left.shape_as(ASH);
+        let at = ItemAt::Place {
+            slot: PlaceSlot::Place,
+            holder: place,
+            pos: None,
+        };
+        let id = self.st.items.create(
+            &mut self.st.ids,
+            ItemKind::Misc,
+            spec,
+            left.kg(),
+            ItemSize::Small,
+            at,
+            None,
+        );
+        if let Some(it) = self.st.items.get_mut(id) {
+            it.set_lump(left);
+        }
+    }
+
+    /// Lays a thing on the fire or the stack of its place: from now on it burns with it. False: there is no stack, the
+    /// thing does not lie there, or nobody knows what it is made of (the gap `world.fire.no_matter`).
+    pub(crate) fn lay_on(&mut self, place: PlaceId, item: ItemId) -> bool {
+        let Some(fire) = self.acts_ext.elements.fires.get(&place) else {
+            return false;
+        };
+        if fire.laid_on.contains(&item) {
+            return true;
+        }
+        // It lay elsewhere up to the instant the fire stands at.
+        let at = if fire.burning() {
+            fire.fuel.aged_to
+        } else {
+            self.st.now
+        };
+        self.bring_item(item, at);
+        if self.st.items.place_of(item) != Some(place) {
+            return false;
+        }
+        let Some(it) = self.st.items.get(item) else {
+            return false;
+        };
+        if it.lump.is_none() {
+            let spec = it.spec.as_str().to_string();
+            self.gap("world.fire.no_matter", spec);
+            return false;
+        }
+        if let Some(fire) = self.acts_ext.elements.fires.get_mut(&place) {
+            fire.laid_on.push(item);
+        }
+        true
+    }
+
+    /// The fire or the stack of a place as who stands by sees it.
+    pub(crate) fn fire_seen(&self, place: PlaceId) -> Option<FireSeen> {
+        let f = self.acts_ext.elements.fires.get(&place)?;
+        let sign = if f.lit() {
+            VisibleSign::Burning
+        } else if f.smoulder() {
+            VisibleSign::Embers
+        } else {
+            VisibleSign::Unlit
+        };
+        Some(FireSeen {
+            signs: vec![sign],
+            what: f.what.clone(),
+            kg: f.fuel.kg(),
+            watts: f.power_w(),
+        })
+    }
+
+    /// Brings the stacks that do not burn at these places to `at`, with what lies on them: a stack dries and rots as any
+    /// thing does, and is brought to now when somebody deals with it.
+    fn bring_stacks(&mut self, places: &BTreeSet<PlaceId>, at: Instant) {
+        for place in places {
+            let fires = &mut self.acts_ext.elements.fires;
+            let Some(mut fire) = fires.remove(place) else {
+                continue;
+            };
+            if !fire.burning() {
+                self.forget_taken(*place, &mut fire);
+                for id in &fire.laid_on {
+                    self.bring_item(*id, at);
+                }
+                if fire.fuel.aged_to < at {
+                    let spot = self.fire_spot(*place);
+                    if let Some(next) = self.bring_lump(&fire.fuel, spot, at, "a laid stack") {
+                        fire.fuel = next;
+                        fire.restack();
+                    }
+                }
+                if !(fire.fuel.kg() > MASS_EPS_KG) {
+                    self.st.matter_out.out(Sink::Ground, &fire.fuel.stuff);
+                    continue;
+                }
+            }
+            self.acts_ext.elements.fires.insert(*place, fire);
+        }
+    }
+
+    /// A fire that was lit just now has run through no piece of its time yet: its heat is what the laws say of the next
+    /// one. Nothing else is taken from that run.
+    fn first_heats(&mut self) {
+        let new: Vec<PlaceId> = self
+            .acts_ext
+            .elements
+            .fires
+            .iter()
+            .filter(|(_, f)| f.burning() && !(f.watts > 0.0))
+            .map(|(place, _)| *place)
+            .collect();
+        for place in new {
+            let Some(spot) = self.fire_spot(place) else {
+                continue;
+            };
+            let Some(fire) = self.acts_ext.elements.fires.get(&place) else {
+                continue;
+            };
+            let from = fire.fuel.aged_to;
+            let until = from + Span::minutes(FIRE_MIN);
+            let cells = match self.around(&spot, from, until) {
+                Ok(cells) | Err((cells, _)) => cells,
+            };
+            // The first row is enough for a guess of a few minutes.
+            let Some(around) = cells.into_iter().next().map(|c| c.around) else {
+                continue;
+            };
+            let run = self.fire_piece(fire, from, Cell { until, around });
+            // A fire that no law can run is told when it burns (`burn_fire`).
+            if let Ok((_, burnt)) = run {
+                if let Some(f) = self.acts_ext.elements.fires.get_mut(&place) {
+                    f.watts = burnt.watts.max(0.0);
+                }
+            }
+        }
+    }
+
+    /// Takes back what was laid in a fire from a thing that cannot give it.
+    fn unlay(&mut self, place: PlaceId, laid: &Stuff) {
+        let fires = &mut self.acts_ext.elements.fires;
+        let taken = fires
+            .get_mut(&place)
+            .is_some_and(|f| take_rows(&mut f.fuel, laid));
+        if taken {
+            if let Some(f) = fires.get_mut(&place) {
+                if !f.fuel.stuff.is_empty() {
+                    f.restack();
+                }
+            }
+            self.acts_ext.elements.settle();
+        } else {
+            // Some of it was carried on already. The books say that it came from what was used up.
+            self.st.matter_out.came(Sink::Used, laid);
         }
     }
 
@@ -176,7 +517,7 @@ impl<S: EventStore> Engine<S> {
         Some(we_sim::sky::rain_and_snow(&w).0)
     }
 
-    /// The ports for the calls of one routing pass, over the store burnt down to `at` and the works of the
+    /// The ports for the calls of one routing pass, over the store burnt up to `at` and the works of the
     /// world; both go back with `settle_elements`. None: nothing is called. An actor whose surroundings at a
     /// place are unknown has no view there: the reason is a gap and his calls from there fail with `no_env`.
     pub(in super::super) fn element_ports(
@@ -187,7 +528,20 @@ impl<S: EventStore> Engine<S> {
         if calls.is_empty() {
             return None;
         }
-        self.burn_elements(at);
+        self.burn_fires(at);
+        let mut stacks = BTreeSet::new();
+        for c in calls {
+            stacks.extend(
+                view_key(c)
+                    .1
+                    .or_else(|| self.st.whereabouts.place_of(c.actor)),
+            );
+            stacks.extend(c.roles.values().filter_map(|t| match t {
+                TargetRef::Place(p) => Some(*p),
+                _ => None,
+            }));
+        }
+        self.bring_stacks(&stacks, at);
         let mut views = BTreeMap::new();
         for key in calls.iter().map(view_key).collect::<BTreeSet<ViewKey>>() {
             let own: Vec<&PortCall> = calls.iter().filter(|c| view_key(c) == key).collect();
@@ -306,6 +660,23 @@ impl<S: EventStore> Engine<S> {
             .get(site)
             .and_then(|s| self.or.place(&self.st, s.lat, s.lon, at))
             .ok_or("the air pressure is unknown")?;
+        // Fuel goes into a fire as the matter it is now.
+        if calls.iter().any(|c| LAYS_FUEL.contains(&c.port.as_str())) {
+            let named = calls.iter().flat_map(|c| c.roles.values());
+            let named = named.filter_map(|t| match t {
+                TargetRef::Item(id) => Some(*id),
+                _ => None,
+            });
+            let held = self.st.items.on(a).into_iter().map(|it| it.id);
+            let mut fuel: BTreeSet<ItemId> = named.chain(held).collect();
+            fuel.retain(|id| {
+                let it = self.st.items.get(*id);
+                it.is_some_and(|it| it.lump.is_some() && tags_of(it).has("fuel"))
+            });
+            for id in fuel {
+                self.bring_item(id, at);
+            }
+        }
         let mut items: BTreeMap<ItemId, PortItem> = self
             .st
             .items
@@ -369,7 +740,7 @@ impl<S: EventStore> Engine<S> {
                 self.gap(code, format!("{what}: {why}"));
             }
         }
-        self.book_ash();
+        self.first_heats();
         for (call, r) in replies {
             let id = format!("{}:{}", call.cls, call.port);
             if !r.ok {
@@ -390,33 +761,43 @@ impl<S: EventStore> Engine<S> {
         at: Instant,
     ) -> Result<(), (&'static str, &'static str)> {
         match c {
-            ElementChange::FuelUsed { item, kg, place } => {
-                let it = self.st.items.get_mut(*item).ok_or(("fuel_used", GONE))?;
-                let left = (it.mass_kg - kg).max(0.0);
-                if let Some(s) = it.soak.as_mut() {
-                    *s *= left / it.mass_kg;
-                }
-                // It lies in the fire now and leaves it as it burns.
-                let mut laid = it
-                    .lump
-                    .as_ref()
-                    .map(|l| l.stuff.clone())
-                    .unwrap_or_default();
-                if !self.use_up(*item, Some(*kg), Sink::Air) {
-                    return Err(("fuel_used", GONE));
-                }
-                let left = self.st.items.get(*item).and_then(|it| it.lump.as_ref());
-                for (kind, g) in left.into_iter().flat_map(|l| &l.stuff) {
-                    if let Some(x) = laid.get_mut(kind) {
-                        *x -= *g;
+            ElementChange::FuelUsed {
+                item,
+                place,
+                laid,
+                left,
+            } => {
+                let lump = self.st.items.get(*item).map(|it| it.lump.clone());
+                let mut lump = match lump {
+                    Some(Some(lump)) => lump,
+                    other => {
+                        self.unlay(*place, laid);
+                        let why = if other.is_none() { GONE } else { OTHER_MATTER };
+                        return Err(("fuel_used", why));
                     }
+                };
+                if !take_rows(&mut lump, laid) {
+                    self.unlay(*place, laid);
+                    return Err(("fuel_used", OTHER_MATTER));
                 }
-                if let Some(f) = self.acts_ext.elements.fires.get_mut(place) {
-                    self.st.matter_out.came(Sink::Air, &laid);
-                    for (kind, g) in laid.into_iter().filter(|(_, g)| *g > Grain::ZERO) {
-                        *f.matter.entry(kind).or_default() += g;
-                    }
+                if let Some(shape) = left {
+                    lump.shape = *shape;
                 }
+                let left_kg = lump.kg();
+                if let Some(it) = self.st.items.get_mut(*item) {
+                    it.set_lump(lump);
+                }
+                if !(left_kg > MASS_EPS_KG) {
+                    self.st.use_up(*item, None, Sink::Ground);
+                }
+                Ok(())
+            }
+            ElementChange::Poured(stuff) => {
+                self.st.matter_out.came(Sink::Water, stuff);
+                Ok(())
+            }
+            ElementChange::Dropped(stuff) => {
+                self.st.matter_out.out(Sink::Ground, stuff);
                 Ok(())
             }
             ElementChange::Melted { item, kg } => self
@@ -442,12 +823,12 @@ impl<S: EventStore> Engine<S> {
                 }
             }
             ElementChange::Wet { item, soak_kg } => {
+                self.bring_item(*item, at);
                 let it = self.st.items.get(*item).ok_or(("wet", GONE))?;
-                let wet_kg = soaked(
-                    water_in(it),
-                    soak_share(&tags_of(it)) * it.mass_kg,
-                    *soak_kg,
-                );
+                let had = water_in(it);
+                let own = it.lump.as_ref().map_or(0.0, Lump::water_kg);
+                let hold_kg = soak_share(&tags_of(it)) * (it.mass_kg - own);
+                let wet_kg = soaked(had, hold_kg, *soak_kg);
                 self.element_state(
                     *item,
                     &[ItemState::Whole, ItemState::Lit, ItemState::Wet],
@@ -461,12 +842,39 @@ impl<S: EventStore> Engine<S> {
                     .get_mut(*item)
                     .filter(|it| it.state == ItemState::Wet)
                 {
-                    it.soak = wet_kg;
+                    if let Some(mut lump) = it.lump.clone() {
+                        let more = wet_kg.unwrap_or(0.0) - had.unwrap_or(0.0);
+                        let came = wet_lump(&mut lump, more);
+                        it.soak = None;
+                        it.set_lump(lump);
+                        self.st.matter_out.came(Sink::Water, &came);
+                    } else {
+                        it.soak = wet_kg;
+                    }
                 }
                 Ok(())
             }
             ElementChange::Dried { item, kg } => {
+                self.bring_item(*item, at);
                 let it = self.st.items.get(*item).ok_or(("dried", GONE))?;
+                if let Some(mut lump) = it.lump.clone() {
+                    let went = dry_lump(&mut lump, *kg);
+                    // It is called wet while it holds more than a thing of its kind does.
+                    let row = makeup::of(it.spec.as_str());
+                    let own = row.and_then(|r| r.of.get(WATER)).copied().unwrap_or(0.0);
+                    let wet = it.state == ItemState::Wet;
+                    let dry = lump.water_kg() <= own * lump.kg() + DRY_KG;
+                    self.st.matter_out.out(Sink::Air, &went);
+                    if let Some(it) = self.st.items.get_mut(*item) {
+                        it.set_lump(lump);
+                    }
+                    if !(wet && dry) {
+                        return Ok(());
+                    }
+                    return self
+                        .element_state(*item, &[ItemState::Wet], ItemState::Whole, at)
+                        .map_err(|e| ("dried", e));
+                }
                 if it.state != ItemState::Wet {
                     return Err(("dried", OTHER_STATE));
                 }

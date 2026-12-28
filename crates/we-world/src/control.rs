@@ -16,7 +16,7 @@ use we_contracts::control::{
     check_intent, normalize_intent, Choice, Controller, Decision, Intent, IntentIssue, LivedAct,
     LivedView, MoveId, NewsKind, Observation, OutcomeView,
 };
-use we_contracts::effect::FactRef;
+use we_contracts::effect::{FactRef, FoodAt};
 use we_contracts::keys::{ControllerId, SpeciesId, VerbKey};
 use we_contracts::perception::SpeechText;
 use we_contracts::scales::AddresseeGroup;
@@ -55,6 +55,11 @@ pub enum HKey {
     Unseen(ActorId),
     /// Another settlement, as a goal of a journey.
     Site(SiteId),
+    /// Food of one kind in a store: where it is, and the number of its row (`we_contracts::makeup::spec_no`).
+    Lot {
+        at: FoodAt,
+        no: u16,
+    },
 }
 
 /// Why there is no way to a place now.

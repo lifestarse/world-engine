@@ -54,13 +54,13 @@ impl OfferUtility for PlainUtility {
     }
 }
 
-/// Need points a class serves (NEED_CLS): hunger {ingest, cook}, thirst {ingest}, sleep {sleep, rest},
+/// Need points a class serves (NEED_CLS): hunger {ingest, food.cook}, thirst {ingest}, sleep {sleep, rest},
 /// cold {heat}.
 pub fn need_bonus(class: &ClassId, facts: &Facts) -> f64 {
     let n = &facts.needs;
     let c = class.as_str();
     let mut w = 0.0;
-    if matches!(c, "ingest" | "cook") {
+    if matches!(c, "ingest" | "food.cook") {
         w += W_NEED * n.hunger;
     }
     if c == "ingest" {

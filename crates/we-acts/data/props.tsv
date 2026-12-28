@@ -10,7 +10,7 @@ kind:float	grabbable
 kind:clothing	grabbable,wearable,cuttable,flammable,washable	dress
 kind:text	grabbable,text,flammable,breakable,cuttable	read_mark
 kind:tool	grabbable,hard	
-kind:food	grabbable,edible,cuttable,cookable	ingest,cook
+kind:food	grabbable,edible,cuttable,cookable	ingest,food.cook
 kind:container	grabbable,container,openable	open
 kind:money	grabbable	
 kind:misc	grabbable	
@@ -19,7 +19,6 @@ state:burning	burning,heat_source,fire_starter	extinguish
 state:wet	wet	dry
 state:broken	broken,breakable	
 state:cut	cut,edible_if_food	
-state:cooked	cooked	
 state:worn	worn	undress
 # [NEW] absent from the s11 3.8 table (DECISIONS.md 28): 'detach' needs the prop 'attached', and only the state 'attach' leaves can give it.
 state:attached	attached	detach
@@ -73,8 +72,8 @@ word:spade	digging_tool,grabbable,hard	dig
 word:shovel	digging_tool,grabbable,hard	dig
 word:hoe	digging_tool,grabbable,hard	
 word:bread	grabbable,edible,cuttable,cookable	ingest
-word:meat	grabbable,edible,cuttable,cookable,raw	cook
-word:fish	grabbable,edible,cuttable,cookable,raw	cook
+word:meat	grabbable,edible,cuttable,cookable,raw	food.cook
+word:fish	grabbable,edible,cuttable,cookable,raw	food.cook
 word:apple	grabbable,edible,cuttable	ingest
 word:grain	grabbable,edible,cookable,seed,material	
 word:seed	grabbable,seed	plant
@@ -178,10 +177,10 @@ word:sand	substance,mixable
 word:earth	substance,mixable	
 word:soap	grabbable,substance,cleaner	wash
 word:bread	grabbable,edible,cuttable,cookable	ingest
-word:meat	grabbable,edible,cuttable,cookable,raw	cook
-word:fish	grabbable,edible,cuttable,cookable,raw	cook
+word:meat	grabbable,edible,cuttable,cookable,raw	food.cook
+word:fish	grabbable,edible,cuttable,cookable,raw	food.cook
 word:apple	grabbable,edible,cuttable	ingest
-word:provisions	grabbable,edible,cookable	cook
+word:provisions	grabbable,edible,cookable	food.cook
 word:portion	grabbable,edible	ingest
 word:grain	grabbable,seed,edible,mixable	plant
 word:seeds	grabbable,seed	plant

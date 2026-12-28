@@ -36,7 +36,11 @@
 use super::elements::{port_calls, ElementStore, WorldPorts};
 use super::social::{fx_mood, Ask, Offer};
 use super::typed::SHARPENED;
+use crate::control::HKey;
 use crate::engine::Engine;
+use crate::events::WorldEvent;
+use crate::matter::Heated;
+use crate::scene::Inbox;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_acts::outcome::KnowRef;
@@ -49,14 +53,16 @@ use we_acts_material::route::{Owner, ResidueRouter, ResidueSink};
 use we_acts_material::typed::{DELEGATED, REF_STEP};
 use we_acts_social::contract::effect_source;
 use we_checks::dice::{DiceScope, DiceSource, RollKey};
-use we_contracts::actions::TargetRef;
+use we_contracts::actions::{Handle, TargetRef};
+use we_contracts::control::{EntityRef, FeltItem, OutcomeView};
 use we_contracts::effect::{Effect, FactRef, KnowSource, OffenceKind, Taken, ThingSpec};
 use we_contracts::items::{Item, ItemAt};
-use we_contracts::keys::{ClassId, FactId, SpecKey, StateKey};
-use we_contracts::lump::{Lump, Sink};
+use we_contracts::keys::{ClassId, FactId, SpecKey, StateKey, VerbKey};
+use we_contracts::lump::{Lump, Rot, Sink};
 use we_contracts::makeup;
 use we_contracts::scales::{
-    ItemKind, ItemSize, ItemState, MemorySource, NeedKey, PlaceSlot, RefuseReason, TieScale,
+    Band4, FeltKind, ItemKind, ItemSize, ItemState, MemorySource, NeedKey, PlaceSlot, RefuseReason,
+    TieScale,
 };
 use we_contracts::simple::SimpleValue;
 use we_core::id::{ActorId, ItemId, PersonId, ProcessId};
@@ -221,6 +227,68 @@ pub struct HeldSocial {
 pub(crate) struct SocialEnd {
     pub ok: bool,
     pub refusal: Option<RefuseReason>,
+    /// How the act came out, when that is told by its end and not by the roll it began with.
+    pub degree: Option<Degree>,
+    /// Its end is still to come: what decides it waits in the router (`Engine::tell_end`).
+    pub waits: bool,
+}
+
+/// How an act came out by the rows that landed.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ActEnd {
+    pub actor: ActorId,
+    pub class: ClassId,
+    pub degree: Degree,
+}
+
+/// The things an act makes something of, while its rows land.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Material {
+    /// What the act takes of each and has not made anything of yet, kg.
+    free: BTreeMap<ItemId, f64>,
+    /// What went over into products, kg.
+    taken: BTreeMap<ItemId, f64>,
+    /// How much of the planned mass each product gets: its material does not reach for more.
+    share: f64,
+}
+
+/// Whether what decides how an act ended is among these effects: the heat that has to cook something through, or the word
+/// of the family.
+fn tells_end(effects: &[MatEffect]) -> bool {
+    effects.iter().any(|e| match e {
+        MatEffect::Process { then, .. } => tells_end(then),
+        MatEffect::Ended { .. }
+        | MatEffect::Matter {
+            op: MatterOp::Heat {
+                done_k: Some(_), ..
+            },
+            ..
+        } => true,
+        _ => false,
+    })
+}
+
+/// The worse of two ends.
+fn worse(a: Option<Degree>, b: Option<Degree>) -> Option<Degree> {
+    a.into_iter().chain(b).min_by_key(|d| d.value())
+}
+
+/// The mass a family planned for one piece of what it makes, else that of the catalogue, kg.
+fn made_kg(m: &MadeThing) -> Option<f64> {
+    if m.kg.is_finite() && m.kg > 0.0 {
+        return Some(m.kg);
+    }
+    we_space::items::mass_of(&m.spec).map(|k| k.0)
+}
+
+/// How strong a thing smells or tastes of rot by the word of the family; None = the word is about something else.
+fn rot_strength(tag: &str) -> Option<Band4> {
+    Some(match Rot::from_key(tag)? {
+        Rot::Fresh => Band4::None,
+        Rot::Stale => Band4::Mild,
+        Rot::Spoiled => Band4::Strong,
+        Rot::Rotten => Band4::Severe,
+    })
 }
 
 impl Default for SocialEnd {
@@ -229,6 +297,8 @@ impl Default for SocialEnd {
         SocialEnd {
             ok: true,
             refusal: None,
+            degree: None,
+            waits: false,
         }
     }
 }
@@ -511,6 +581,7 @@ pub(crate) fn mat_kind(e: &MatEffect) -> &'static str {
         MatEffect::Matter { .. } => "matter",
         MatEffect::Fallen { .. } => "fallen",
         MatEffect::Perceived { .. } => "perceived",
+        MatEffect::Ended { .. } => "ended",
         MatEffect::Port(_) => "port",
     }
 }
@@ -691,15 +762,22 @@ impl<S: EventStore> Engine<S> {
         true
     }
 
-    /// One operation on the matter of a thing, as it is now.
-    fn work_matter(&mut self, row: &Row, thing: &TargetRef, op: &MatterOp, at: Instant) {
+    /// One operation on the matter of a thing, as it is now. Returns how it came out of the heat, when it had to be
+    /// cooked through.
+    fn work_matter(
+        &mut self,
+        row: &Row,
+        thing: &TargetRef,
+        op: &MatterOp,
+        at: Instant,
+    ) -> Option<Degree> {
         let what = mat_kind(&row.effect);
         let Some(id) = item_of(thing) else {
             self.gap(
                 "world.acts.residue",
                 format!("{what}: {} is no item", ent_key(thing)),
             );
-            return;
+            return None;
         };
         let gone = |x: ItemId| self.st.items.get(x).is_none();
         let poured = match op {
@@ -708,14 +786,31 @@ impl<S: EventStore> Engine<S> {
         };
         if gone(id) || poured.is_some_and(gone) {
             self.late(row);
-            return;
+            return None;
         }
-        if let Err(why) = self.matter_op(id, op, row.actor, at) {
-            self.gap("world.acts.residue", format!("{what}: {why}"));
-        }
+        let heated = match self.matter_op(id, op, row.actor, at) {
+            Ok(heated) => heated,
+            Err(why) => {
+                self.gap("world.acts.residue", format!("{what}: {why}"));
+                None
+            }
+        };
         for x in std::iter::once(id).chain(poured) {
             self.forget_water(x);
         }
+        // What nobody wanted cooked is neither done nor spoiled.
+        let cooked = matches!(
+            op,
+            MatterOp::Heat {
+                done_k: Some(_),
+                ..
+            }
+        );
+        heated.filter(|_| cooked).map(|h| match h {
+            Heated::Through => Degree::Success,
+            Heated::Under => Degree::Failure,
+            Heated::Burnt => Degree::BadFailure,
+        })
     }
 
     /// Animals that died by an act lie down as matter at the place the family names, else where the actor stands,
@@ -826,12 +921,123 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
+    /// What an act that makes things takes of each of its materials: what its rows use up of it, else as much as its
+    /// products weigh. Read before the first row lands.
+    fn material_of(&self, act: &[Row]) -> Material {
+        let made: Vec<(&MadeThing, f64)> = act
+            .iter()
+            .filter_map(|r| match &r.effect {
+                MatEffect::Made(m) if m.from.iter().any(|e| item_of(e).is_some()) => {
+                    Some((m, made_kg(m)? * f64::from(m.count.max(1))))
+                }
+                _ => None,
+            })
+            .collect();
+        let planned: f64 = made.iter().map(|(_, kg)| kg).sum();
+        let from: BTreeSet<ItemId> = made
+            .iter()
+            .flat_map(|(m, _)| m.from.iter().filter_map(item_of))
+            .collect();
+        let mut free = BTreeMap::new();
+        for id in from {
+            let Some(has) = self.st.items.get(id).map(|it| it.mass_kg) else {
+                continue;
+            };
+            let mut used: Option<f64> = None;
+            for r in act {
+                match &r.effect {
+                    MatEffect::Num { entity, key, value }
+                        if key == "mass_kg" && item_of(entity) == Some(id) =>
+                    {
+                        used = Some(used.unwrap_or(0.0) + (has - value).max(0.0));
+                    }
+                    MatEffect::Consumed { thing, kg, .. } if item_of(thing) == Some(id) => {
+                        used = Some(used.unwrap_or(0.0) + kg.unwrap_or(has).max(0.0));
+                    }
+                    _ => {}
+                }
+            }
+            free.insert(id, used.unwrap_or(planned).min(has));
+        }
+        let have: f64 = free.values().sum();
+        Material {
+            share: if planned > have { have / planned } else { 1.0 },
+            free,
+            taken: BTreeMap::new(),
+        }
+    }
+
+    /// `kg` for one product out of the things it is made of, from each by what the act has left of it: a thing that goes
+    /// over whole as itself, of any other a part of its own. Empty = nothing is left of them.
+    fn parts_of(
+        &mut self,
+        from: &[ItemId],
+        kg: f64,
+        stock: &mut Material,
+        at: Instant,
+    ) -> Vec<ItemId> {
+        let free: Vec<(ItemId, f64)> = from
+            .iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|id| Some((*id, *stock.free.get(id)?)))
+            .filter(|(_, kg)| *kg > 0.0)
+            .collect();
+        let have: f64 = free.iter().map(|(_, kg)| kg).sum();
+        if !(have > 0.0) {
+            return Vec::new();
+        }
+        let share = (kg / have).min(1.0);
+        let mut parts = Vec::new();
+        for (id, left) in free {
+            let take = left * share;
+            stock.free.insert(id, left - take);
+            if let Some(part) = self.split_off(id, take, at) {
+                *stock.taken.entry(id).or_insert(0.0) += take;
+                parts.push(part);
+            }
+        }
+        parts
+    }
+
+    /// So many kg of a thing as a thing of its own beside it, of the same matter; the thing itself when that is all of
+    /// it. None = there is no such thing.
+    fn split_off(&mut self, id: ItemId, kg: f64, at: Instant) -> Option<ItemId> {
+        self.bring_item(id, at);
+        let it = self.st.items.get_mut(id)?;
+        if !(kg < it.mass_kg - MASS_EPS_KG) {
+            return Some(id);
+        }
+        let part = match it.lump.clone() {
+            Some(mut rest) => {
+                let part = rest.take(kg / it.mass_kg, &BTreeMap::new());
+                it.set_lump(rest);
+                Some(part)
+            }
+            None => {
+                it.mass_kg -= kg;
+                None
+            }
+        };
+        let (kind, spec, size) = (it.kind, it.spec.clone(), it.size);
+        let (lies, owner) = (it.at.clone(), it.owner);
+        let new = self
+            .st
+            .items
+            .create(&mut self.st.ids, kind, spec, kg, size, lies, owner);
+        if let (Some(it), Some(part)) = (self.st.items.get_mut(new), part) {
+            it.set_lump(part);
+        }
+        Some(new)
+    }
+
     /// A thing a family act made: `count` items of `kg` each at the place the family names,
     /// else where the maker stands. A thing with a make-up has its matter from its birth (`we_sim::effects::fill`);
     /// one of the land that is eaten under another name (rye as grain) gets the make-up of that food here. The
-    /// marks (`mark:poisonous`) go on the matter. An item record has no field for the numeric notes (`lot`,
-    /// `grain_kg`), for other tags (`quality:fine`) and for the marks of a thing without a make-up: each is a gap.
-    fn make_thing(&mut self, actor: ActorId, m: &MadeThing, at: Instant) {
+    /// marks (`mark:poisonous`) go on the matter. Made of things of the world it is their matter (`parts_of`) and
+    /// weighs no more than they give; what is over of them the rows of the act use up. An item record has no field for the
+    /// numeric notes (`lot`, `grain_kg`), for other tags (`quality:fine`) and for the marks of a thing without a make-up: each is a gap.
+    fn make_thing(&mut self, actor: ActorId, m: &MadeThing, stock: &mut Material, at: Instant) {
         let Ok(spec) = SpecKey::new(m.spec.as_str()) else {
             self.gap("world.acts.residue", format!("made: bad spec {}", m.spec));
             return;
@@ -848,12 +1054,7 @@ impl<S: EventStore> Engine<S> {
             return;
         };
         let known = we_space::items::mass_of(spec.as_str());
-        let mass = if m.kg.is_finite() && m.kg > 0.0 {
-            Some(m.kg)
-        } else {
-            known.map(|k| k.0)
-        };
-        let Some(mass_kg) = mass else {
+        let Some(planned) = made_kg(m) else {
             self.gap(
                 "world.acts.residue",
                 format!("made: {} has no mass", m.spec),
@@ -888,14 +1089,28 @@ impl<S: EventStore> Engine<S> {
             }
         }
         let by = m.owner.unwrap_or(actor);
+        let materials: Vec<ItemId> = m.from.iter().filter_map(item_of).collect();
         for _ in 0..m.count.max(1) {
+            let (mut mass_kg, mut from) = (planned, Vec::new());
+            if !materials.is_empty() {
+                mass_kg *= stock.share;
+                from = self.parts_of(&materials, mass_kg, stock, at);
+                if from.is_empty() {
+                    self.gap(
+                        "world.acts.late",
+                        format!("made: nothing is left to make {} of", m.spec),
+                    );
+                    return;
+                }
+            }
+            let parts = from.clone();
             let before: std::collections::BTreeSet<ItemId> =
                 self.st.items.iter().map(|i| i.id).collect();
             let ts = ThingSpec {
                 spec: spec.clone(),
                 kind,
                 mass_kg,
-                from: Vec::new(),
+                from,
                 state: ItemState::Whole,
             };
             if !self.apply_one(
@@ -906,7 +1121,14 @@ impl<S: EventStore> Engine<S> {
                 },
                 at,
             ) {
+                // The act used it up all the same.
+                for part in parts {
+                    self.use_up(part, None, Sink::Used);
+                }
                 return;
+            }
+            for part in parts {
+                self.forget_water(part);
             }
             let new: Vec<ItemId> = self
                 .st
@@ -927,8 +1149,9 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// The matter of a thing just made that its birth could not give (`made_as`: the row of the make-up table it is
-    /// made of), and the marks of its making.
+    /// The matter of a thing just made that its birth could not give, when it was made of nothing named or of things
+    /// without a matter of their own (`made_as`: the row of the make-up table it is made of), and the marks of its
+    /// making.
     fn give_matter(
         &mut self,
         id: ItemId,
@@ -960,16 +1183,25 @@ impl<S: EventStore> Engine<S> {
 
     /// Applies routed residue rows in order, each to the store that owns it. The moods of one act
     /// follow its other rows as one batch: s07 3.3 gives one memory per person and act, of the
-    /// kind of the act, weighed by the summed deltas.
-    pub(crate) fn apply_residue(&mut self, rows: Vec<Row>, at: Instant) {
+    /// kind of the act, weighed by the summed deltas. Returns how those acts came out whose rows say it.
+    pub(crate) fn apply_residue(&mut self, rows: Vec<Row>, at: Instant) -> Vec<ActEnd> {
+        let mut ends = Vec::new();
         for act in rows.chunk_by(|a, b| a.seq == b.seq && a.actor == b.actor) {
             let left = self.rows_left(act);
-            self.apply_act_rows(&left, at);
+            let degree = self.apply_act_rows(&left, at);
+            if let (Some(degree), Some(r)) = (degree, act.first()) {
+                ends.push(ActEnd {
+                    actor: r.actor,
+                    class: r.class.clone(),
+                    degree,
+                });
+            }
             let moods: Vec<Effect> = left.iter().filter_map(|r| mood_of(&r.effect)).collect();
             if !moods.is_empty() {
                 self.apply_all("mood", &moods, source_of(act).as_ref(), at);
             }
         }
+        ends
     }
 
     /// The rows of one act that can still happen. An act that waited for its end planned its rows
@@ -1449,11 +1681,32 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// The rows of one act but its moods. The offences come first: the thing is still the victim's then. The care of a
-    /// body follows them, before the rows that use its things up.
-    fn apply_act_rows(&mut self, act: &[Row], at: Instant) {
+    /// body follows them, before the rows that use its things up. What uses up a thing the act makes something of comes
+    /// last: it takes what the products left of it. Returns how the act came out, when a row says it.
+    fn apply_act_rows(&mut self, act: &[Row], at: Instant) -> Option<Degree> {
+        let mut stock = self.material_of(act);
+        let mut end: Option<Degree> = None;
         let is_qual = |r: &Row| matches!(r.effect, MatEffect::Qual(_));
-        let ordered = (act.iter().enumerate().filter(|(_, r)| is_qual(r)))
-            .chain(act.iter().enumerate().filter(|(_, r)| !is_qual(r)));
+        let of_stock: BTreeSet<ItemId> = stock.free.keys().copied().collect();
+        let uses_stock = |r: &Row| {
+            let thing = match &r.effect {
+                MatEffect::Consumed { thing, .. } => thing,
+                MatEffect::Num { entity, key, .. } if key == "mass_kg" => entity,
+                _ => return false,
+            };
+            item_of(thing).is_some_and(|id| of_stock.contains(&id))
+        };
+        let turn = |r: &Row| {
+            if is_qual(r) {
+                0
+            } else if uses_stock(r) {
+                2
+            } else {
+                1
+            }
+        };
+        let mut ordered: Vec<(usize, &Row)> = act.iter().enumerate().collect();
+        ordered.sort_by_key(|(_, r)| turn(r));
         let mut cared: Option<BTreeSet<usize>> = None;
         for (i, row) in ordered {
             if !is_qual(row) {
@@ -1554,48 +1807,78 @@ impl<S: EventStore> Engine<S> {
                     channel,
                     tag,
                     thing: Some(t),
-                } => match fact_key(&format!("acts.{}.{}", channel.key(), t.fact_word())) {
-                    Some(fact) => {
-                        let fact = FactRef {
-                            fact,
-                            value: SimpleValue::text(tag.as_str()),
-                            topic: None,
-                        };
-                        let source = KnowSource {
-                            kind: MemorySource::Seen,
-                            from: None,
-                        };
-                        self.apply_one(
-                            Effect::Learn {
-                                who: *p,
-                                fact,
-                                source,
-                            },
-                            at,
-                        );
+                } => {
+                    if let (Some(strength), Some(id)) = (rot_strength(tag), item_of(t)) {
+                        self.tell_rot(*p, id, strength);
                     }
-                    None => self.gap("world.acts.residue", unrouted(&row.effect)),
-                },
+                    match fact_key(&format!("acts.{}.{}", channel.key(), t.fact_word())) {
+                        Some(fact) => {
+                            let fact = FactRef {
+                                fact,
+                                value: SimpleValue::text(tag.as_str()),
+                                topic: None,
+                            };
+                            let source = KnowSource {
+                                kind: MemorySource::Seen,
+                                from: None,
+                            };
+                            self.apply_one(
+                                Effect::Learn {
+                                    who: *p,
+                                    fact,
+                                    source,
+                                },
+                                at,
+                            );
+                        }
+                        None => self.gap("world.acts.residue", unrouted(&row.effect)),
+                    }
+                }
                 // A world item is one thing: a use without a mass (whole, or by count) takes it.
                 MatEffect::Consumed { thing, kg, .. } => match item_of(thing) {
                     Some(id) => {
+                        // What went over into a product is used already.
+                        let made = stock.taken.get_mut(&id);
+                        let gone_over = made.is_some();
+                        let kg = kg.map(|k| {
+                            let done = made.map_or(0.0, |m| {
+                                let done = m.min(k.max(0.0));
+                                *m -= done;
+                                done
+                            });
+                            k.max(0.0) - done
+                        });
                         let left = self
                             .st
                             .items
                             .get(id)
-                            .map(|it| kg.map_or(0.0, |k| it.mass_kg - k.max(0.0)));
-                        if !left.is_some_and(|kg| self.set_mass(id, kg)) {
+                            .map(|it| kg.map_or(0.0, |k| it.mass_kg - k));
+                        let there = left.is_some_and(|kg| self.set_mass(id, kg));
+                        if !there && !gone_over {
                             self.late(row);
                         }
                     }
                     None => self.gap("world.acts.residue", unrouted(&row.effect)),
                 },
-                MatEffect::Made(m) => self.make_thing(row.actor, m, at),
-                MatEffect::Matter { thing, op } => self.work_matter(row, thing, op, at),
+                MatEffect::Made(m) => self.make_thing(row.actor, m, &mut stock, at),
+                MatEffect::Matter { thing, op } => {
+                    end = worse(end, self.work_matter(row, thing, op, at));
+                }
+                MatEffect::Ended { degree, .. } => match Degree::from_value(*degree) {
+                    Some(d) => end = worse(end, Some(d)),
+                    None => self.gap(
+                        "world.acts.residue",
+                        format!("{}:{degree}", unrouted(&row.effect)),
+                    ),
+                },
                 MatEffect::Fallen { .. } => self.lay_fallen(row),
                 MatEffect::Num { entity, key, value } => match (item_of(entity), key.as_str()) {
                     (Some(id), "mass_kg") => {
-                        if !self.set_mass(id, *value) {
+                        let gone_over = stock.taken.contains_key(&id);
+                        // The products may have taken a grain more than was to go.
+                        let has = self.st.items.get(id).map_or(0.0, |it| it.mass_kg);
+                        let left = if gone_over { value.min(has) } else { *value };
+                        if !self.set_mass(id, left) && !gone_over {
                             self.late(row);
                         }
                     }
@@ -1662,13 +1945,71 @@ impl<S: EventStore> Engine<S> {
                 }
             }
         }
+        end
+    }
+
+    /// Who sniffed at a thing or tasted it finds in his next observation how far it is rotten.
+    fn tell_rot(&mut self, who: PersonId, id: ItemId, strength: Band4) {
+        for s in self.sessions.values_mut().filter(|s| s.person == who) {
+            let from = EntityRef::Thing(Handle(s.handle(HKey::Item(id))));
+            s.deliver(Inbox {
+                felt: vec![FeltItem {
+                    kind: FeltKind::Rot,
+                    from: Some(from),
+                    part: None,
+                    strength: Some(strength),
+                    bearing: None,
+                }],
+                ..Inbox::default()
+            });
+        }
+    }
+
+    /// Tells how an act came out that was begun some time ago: the food is done, raw inside or burnt, the game fled.
+    fn tell_end(&mut self, end: ActEnd) {
+        let acts = std::sync::Arc::clone(&self.acts);
+        let family = acts.registry.route(&acts.catalog, &end.class);
+        self.emit(WorldEvent::FamilyAct {
+            actor: end.actor,
+            family: family.map_or_else(|| "core".to_string(), |f| super::family_key(&f)),
+            class: end.class.as_str().to_string(),
+            done: end.degree.is_success(),
+            seconds: 0.0,
+        });
+        let Some(who) = end.actor.person() else {
+            return;
+        };
+        let Ok(verb) = VerbKey::new(end.class.as_str()) else {
+            return;
+        };
+        for s in self.sessions.values_mut().filter(|s| s.person == who) {
+            s.deliver(Inbox {
+                results: vec![OutcomeView {
+                    verb: verb.clone(),
+                    feel: we_acts::outcome::feel_of(end.degree),
+                    degree: Some(end.degree),
+                    refusal: None,
+                    issues: Vec::new(),
+                }],
+                ..Inbox::default()
+            });
+        }
+    }
+
+    /// Whether the end of an act of this class that the actor began is still to come.
+    pub(super) fn end_waits(&self, actor: ActorId, class: &ClassId) -> bool {
+        let queue = &self.acts_ext.router.queue;
+        queue
+            .iter()
+            .any(|d| d.actor == actor && d.class == *class && tells_end(&d.effects))
     }
 
     /// After the attempt: the residue of a staged act goes to its owners, and the typed-only
     /// effects of the pipeline are routed. An act the scene turned into a process keeps its
     /// residue until its work time has passed (attended: leaving the work drops it, but for land work,
     /// DECISIONS 47). An offence the judge of the pipeline told already is not told again. Returns how a
-    /// staged social act ended; any other has nothing against it.
+    /// staged social act ended; any other has nothing against it. Also how the act came out where that is not told by its
+    /// roll (heat, game).
     pub(crate) fn settle_act(
         &mut self,
         reg: &super::FamilyRegistry,
@@ -1743,7 +2084,12 @@ impl<S: EventStore> Engine<S> {
                     }];
                 }
             }
-            self.route_residues(&residues, at);
+            let seqs: BTreeSet<u64> = residues.iter().map(|r| r.seq).collect();
+            end.degree = self.route_residues(&residues, at);
+            let queue = &self.acts_ext.router.queue;
+            end.waits = queue
+                .iter()
+                .any(|d| seqs.contains(&d.seq) && tells_end(&d.effects));
             self.report_unresolved(fam);
         }
         self.route_typed(cls.as_str(), &report.effects, typed_food, facts, at);
@@ -1802,8 +2148,8 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Routes the residues of acts that end now: deferred effects wait in the router, port calls run,
-    /// and every other row is applied.
-    fn route_residues(&mut self, residues: &[Residue], at: Instant) {
+    /// and every other row is applied. Returns how they came out, when a row says it.
+    fn route_residues(&mut self, residues: &[Residue], at: Instant) -> Option<Degree> {
         let mut calls = Vec::new();
         for r in residues {
             port_calls(&r.effects, false, &mut calls);
@@ -1814,15 +2160,16 @@ impl<S: EventStore> Engine<S> {
             let port = ports.as_mut().map(|p| p as &mut dyn ElementPort);
             self.route_act(r, clock_s(at), port, &mut sink);
         }
-        self.land(ports, sink, at);
+        let ends = self.land(ports, sink, at);
+        ends.into_iter().fold(None, |a, e| worse(a, Some(e.degree)))
     }
 
     /// What one routing pass did: the port calls first, as they ran, then the rows.
-    fn land(&mut self, ports: Option<WorldPorts>, sink: WorldSink, at: Instant) {
+    fn land(&mut self, ports: Option<WorldPorts>, sink: WorldSink, at: Instant) -> Vec<ActEnd> {
         if let Some(p) = ports {
             self.settle_elements(p, &sink.replies, at);
         }
-        self.apply_residue(sink.rows, at);
+        self.apply_residue(sink.rows, at)
     }
 
     /// The staged acts whose family engine could not resolve them had no family effects; each is
@@ -1861,7 +2208,10 @@ impl<S: EventStore> Engine<S> {
             };
             let port = ports.as_mut().map(|p| p as &mut dyn ElementPort);
             self.acts_ext.router.due(now_s, port, &mut sink);
-            self.with_open_gear(|e| e.land(ports, sink, now));
+            let ends = self.with_open_gear(|e| e.land(ports, sink, now));
+            for end in ends {
+                self.tell_end(end);
+            }
         }
         self.acts_ext.forget_landed();
     }

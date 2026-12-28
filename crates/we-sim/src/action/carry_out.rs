@@ -758,10 +758,8 @@ pub(super) fn household(
             _ => return Done::fail("no_such"),
         }
     }
-    // A meal is what he has room for. At home the rest of the opened portion stays on the plate for the next one;
-    // when he eats out it stays with the seller.
+    // A meal is what he has room for. The rest stays in the larder; when he eats out it stays with the seller.
     let mut plan = plan.clone();
-    let mut plate = None;
     let kcal = plan.needs.iter().find_map(|n| match n {
         verbs::NeedGain::Kcal(k) => Some(*k),
         _ => None,
@@ -780,14 +778,10 @@ pub(super) fn household(
                 *x = eaten;
             }
         }
-        if !plan.uses.is_empty() {
-            let rest = p.ext.plate_kcal;
-            plate = Some(if rest >= eaten {
-                plan.uses.clear();
-                rest - eaten
-            } else {
-                rest + k - eaten
-            });
+        if let Some(food) = &mut plan.food {
+            let share = (f64::from(eaten) / food.kcal).clamp(0.0, 1.0);
+            food.grams = ((f64::from(food.grams) * share).round() as u32).max(1);
+            food.kcal *= share;
         }
     }
     // The household purse (integration v2, life:WB-02): a member uses its own goods and cash first,
@@ -815,7 +809,36 @@ pub(super) fn household(
     );
     // The pipeline adds one Time effect for every action.
     fx.retain(|e| !matches!(e, Effect::Time { .. }));
+    // What somebody else took since the judge looked is not there.
+    if crate::larder::check_food(st, &fx).is_err() {
+        return Done::fail(RefusalCode::CostThings.code());
+    }
     let mut post = Vec::new();
+    for e in &mut fx {
+        // Cooking: the way that gets it hot through here, and its time.
+        if let Effect::Cook {
+            spec, way, seconds, ..
+        } = e
+        {
+            match crate::larder::cook_time(st, or, pid, spec, start) {
+                Some((best, s)) => {
+                    *way = best;
+                    *seconds = s.ceil() as u32;
+                }
+                None => return Done::fail("cook.no_heat"),
+            }
+        }
+    }
+    if let Some(food) = out
+        .food
+        .as_ref()
+        .filter(|f| f.to == FoodAt::Out(we_contracts::lump::Sink::Eaten))
+    {
+        post.extend(
+            crate::larder::ill_of(st, or, pid, food.from, &food.spec, food.grams, start)
+                .map(Post::Ill),
+        );
+    }
     if req.verb.as_str() == verbs::verb::WASH {
         fx.push(Effect::Need {
             who: pid,
@@ -862,9 +885,6 @@ pub(super) fn household(
     }
     if req.verb.as_str() == verbs::verb::WORK && out.started {
         post.push(Post::Worked(day));
-    }
-    if let (Some(left), true) = (plate, out.started) {
-        post.push(Post::Plate(left));
     }
     let mut d = Done::ok(fx, Span::minutes(i64::from(out.minutes)));
     d.post = post;
@@ -915,11 +935,7 @@ pub(super) fn apply_posts(
                     Err(e) => out.extend(st.gap("sim.action.work_skill", format!("{pid:?}:{e}"))),
                 }
             }
-            Post::Plate(left) => {
-                if let Some(p) = st.people.get_mut(pid) {
-                    p.ext.plate_kcal = *left;
-                }
-            }
+            Post::Ill(course) => crate::larder::fall_ill(st, pid, course.clone()),
             Post::Sleep(start_min) => {
                 let seed = st.seed;
                 let Some(person) = st.people.get_mut(pid) else {
@@ -1055,9 +1071,9 @@ pub(super) fn exchange(
     }
 }
 
-/// \[NEW\] What passes from `from` to `to`: money, the very items of a good of the gear catalogue (the oldest wear
-/// and all, into the slot they are carried in), else a count of the good. The receiver has to be able to carry the
-/// items. A sold thing becomes the buyer's; a gift does when it was the giver's.
+/// \[NEW\] What passes from `from` to `to`: money, food by weight, the very items of a good of the gear catalogue (the
+/// oldest wear and all, into the slot they are carried in), else a count of the good. The receiver has to be able to
+/// carry the items. A sold thing becomes the buyer's; a gift does when it was the giver's.
 #[allow(clippy::too_many_arguments)]
 fn goods(
     st: &WorldState,
@@ -1079,6 +1095,23 @@ fn goods(
     }
     let good = GoodId::new(what).map_err(|_| "args.what")?;
     let count = i32::try_from(qty).map_err(|_| "args.amount")?;
+    // Food goes by weight, so many pieces as it is sold in.
+    if let Some((spec, one)) = crate::larder::food_piece(what) {
+        let grams = u32::try_from(qty)
+            .ok()
+            .and_then(|n| n.checked_mul(one))
+            .ok_or("args.amount")?;
+        let moved = vec![Effect::Food {
+            from: FoodAt::Of(a),
+            to: FoodAt::Of(b),
+            spec,
+            grams,
+        }];
+        return match crate::larder::check_food(st, &moved) {
+            Ok(()) => Ok(moved),
+            Err(_) => Err(RefusalCode::CostThings.code()),
+        };
+    }
     if crate::gear::spec(what).is_none() {
         return Ok(vec![Effect::Thing {
             from: a,
@@ -1183,8 +1216,13 @@ fn agrees(
     let Ok(good) = GoodId::new(trade.good) else {
         return no("args.what");
     };
-    let Some(unit) = crate::prices::site_prices(st, or, site, start)
-        .and_then(|p| we_mind::person::money::unit_price(&good, p).ok())
+    let Some(unit) =
+        crate::prices::site_prices(st, or, site, start).and_then(
+            |p| match crate::larder::food_piece(trade.good) {
+                Some((spec, one)) => we_mind::person::money::food_price(&spec, one, p).ok(),
+                None => we_mind::person::money::unit_price(&good, p).ok(),
+            },
+        )
     else {
         return no("trade.no_price");
     };

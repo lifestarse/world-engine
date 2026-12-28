@@ -4,50 +4,128 @@ use super::*;
 use crate::dispatch::Ask;
 
 impl<S: EventStore> Engine<S> {
-    /// What a person sees of the state of a thing that was alive: its matter as it is now. A hand's breadth away he also
-    /// feels whether it is cold to him.
-    fn matter_signs(
+    /// What a person sees of the state of a thing: its matter as it is now. A hand's breadth away he also feels whether it
+    /// is cold to him.
+    pub(super) fn matter_signs(
         &self,
         me: PersonId,
         it: &we_contracts::items::Item,
     ) -> Vec<we_contracts::body::VisibleSign> {
-        let body = self.st.people.get(me).and_then(|p| p.body.as_ref());
-        let warm_k = body.map(|b| b.thermal.core_c + 273.15);
-        it.lump
-            .as_ref()
-            .filter(|l| l.was.is_some())
-            .and_then(|_| self.lump_seen(it))
-            .map_or_else(Vec::new, |l| l.signs(warm_k))
+        self.lump_seen(it)
+            .map_or_else(Vec::new, |l| self.lump_signs(me, it.spec.as_str(), &l))
     }
 
-    /// How strong the smell of rot is at a place, by the gas that comes out of all that lies there open and by the air
-    /// it goes into: the air of a room that changes, or the wind over the ground between.
-    fn rot_smell(&self, here: PlaceId, site: SiteId, senses: &Senses) -> Option<Band4> {
+    /// The signs of a lump that is a thing of this spec to a person. What is dry by its make-up (grain, wood) has not dried
+    /// out.
+    pub(super) fn lump_signs(
+        &self,
+        me: PersonId,
+        spec: &str,
+        lump: &we_contracts::lump::Lump,
+    ) -> Vec<we_contracts::body::VisibleSign> {
+        use we_contracts::body::VisibleSign::DriedOut;
+        use we_contracts::lump::Lump;
+        let body = self.st.people.get(me).and_then(|p| p.body.as_ref());
+        let mut signs = lump.signs(body.map(|b| b.thermal.core_c + 273.15));
+        let dry_by_nature = signs.contains(&DriedOut)
+            && Lump::of_spec(spec, 1.0, None, self.st.now)
+                .is_some_and(|new| new.signs(None).contains(&DriedOut));
+        if dry_by_nature {
+            signs.retain(|v| *v != DriedOut);
+        }
+        signs
+    }
+
+    /// How strong the smell of rot is to a person at a place, by the gas that comes out of all that lies there open and of
+    /// what the people there have on them, and by the air it goes into: the air of a room that changes, or the wind over
+    /// the ground between. What he has on him himself is nearer to his nose than the rest.
+    fn rot_smell(
+        &self,
+        me: PersonId,
+        here: PlaceId,
+        site: SiteId,
+        senses: &Senses,
+    ) -> Option<Band4> {
+        use we_contracts::items::ItemAt;
+        use we_contracts::lump::Bed;
         let g = self.graphs.get(&site)?;
-        let lies = self.st.items.at_place(here).into_iter();
-        let kg_s: f64 = lies
-            .filter(|it| !it.hidden && it.lump.is_some())
-            .filter_map(|it| self.stench_kg_s(it, &self.lump_seen(it)?))
-            .sum();
-        if !(kg_s > 0.0) {
+        let people = self.who_is_at(here);
+        let (mut own, mut others) = (0.0, 0.0);
+        for it in self.st.items.iter() {
+            let Some(lump) = it.lump.as_ref() else {
+                continue;
+            };
+            let sum = match &it.at {
+                // The air goes through stones, not through earth.
+                ItemAt::Place { holder, .. }
+                    if *holder == here && (!it.hidden || lump.bed == Bed::Stones) =>
+                {
+                    &mut others
+                }
+                ItemAt::Place { .. } => continue,
+                at => match self.st.items.root(at).and_then(|r| r.holder_actor()) {
+                    Some(ActorId::Person(p)) if p == me => &mut own,
+                    Some(ActorId::Person(p)) if people.contains(&p) => &mut others,
+                    _ => continue,
+                },
+            };
+            *sum += self.stench_kg_s(it).unwrap_or(0.0);
+        }
+        if !(own + others > 0.0) {
             return None;
         }
-        let m3_s = if g.indoors(here) {
+        let kg_m3 = if g.indoors(here) {
             let m3 = g.place(here)?.area_m2? * ROOM_HIGH_M;
-            m3 * we_environ::stock::ach(false) / 3600.0
+            (own + others) / (m3 * we_environ::stock::ach(false) / 3600.0)
         } else {
-            // The plume of a source on the ground is about a seventh as wide and as high as it is long.
             let w = we_sim::sky::outside_weather(&self.st, &self.or, site, self.st.now)?;
-            let wide = PLUME_SPREAD * g.apart_m(here)?;
-            we_core::math::PI * wide * wide * w.wind_m_s.max(CALM_M_S)
+            let far = g.apart_m(here).map_or(0.0, |d| {
+                others / plume_m3_s((d / 2.0).max(ON_HIM_M), w.wind_m_s)
+            });
+            own / plume_m3_s(ON_HIM_M, w.wind_m_s) + far
         };
-        let times = kg_s / m3_s / SMELT_KG_M3 * senses.smell;
-        match times {
-            t if !(t >= 1.0) => None,
-            t if t < 10.0 => Some(Band4::Mild),
-            t if t < 100.0 => Some(Band4::Strong),
-            _ => Some(Band4::Severe),
-        }
+        rot_band(kg_m3, senses)
+    }
+
+    /// The fire or the laid stack of a place. A flame is seen in the dark, embers and wood by the light there is.
+    fn fires_seen(
+        &self,
+        s: &mut Session,
+        here: PlaceId,
+        senses: &Senses,
+        lux: Option<f64>,
+        apart: Option<f64>,
+    ) -> Option<SeenEntity> {
+        use we_contracts::body::{visible_at, ViewRange, VisibleSign};
+        let fire = self.fire_seen(here)?;
+        let lux = if fire.signs.contains(&VisibleSign::Burning) {
+            lux.unwrap_or(0.0).max(FLAME_LUX)
+        } else {
+            lux?
+        };
+        let level = we_perception::senses::light::sight_level(
+            apart.map_or(1.0, |d| (d / 2.0).max(1.0)),
+            we_core::math::powf(fire.kg.max(0.0) / 1000.0, 1.0 / 3.0),
+            lux * senses.lux_factor,
+            1.0,
+            senses.sight,
+            false,
+            false,
+        );
+        (level > SightLevel::None).then(|| SeenEntity {
+            // A frame names a fire by its place.
+            who: EntityRef::Place(Handle(s.handle(HKey::Place(here)))),
+            kind: EntityKind::Thing,
+            level,
+            bearing: None,
+            distance: apart.map(stage::dist_band),
+            signs: visible_at(&fire.signs, ViewRange::of_sight(level)),
+            name: None,
+            thing: Some(ThingClass::Fire),
+            what: fire.what,
+            side_sign: None,
+            gesture: None,
+        })
     }
 
     /// What is seen of a dead body that lies at a place.
@@ -175,6 +253,12 @@ impl<S: EventStore> Engine<S> {
         let place = self
             .where_view(s, pid, here)
             .ok_or_else(|| ControlError::Observation("no place".into()))?;
+        // Nobody looks at the stores in a fight.
+        let stores = if run.is_some_and(|r| r.scene.fight_live()) {
+            Vec::new()
+        } else {
+            self.stores_view(s, pid, here)
+        };
         let (tick_mode, me_view, kind, fight) = match run {
             Some(run) => {
                 let sc = &run.scene;
@@ -505,9 +589,29 @@ impl<S: EventStore> Engine<S> {
                 }
                 if let Some(senses) = self.waking_senses(pid) {
                     seen.extend(self.things_seen(s, pid, here, &senses, lux, apart, &bodies));
+                    seen.extend(self.fires_seen(s, here, &senses, lux, apart));
                 }
+                let mine = self.self_view(s, pid, None, 60.0)?;
+                let mut wares: Vec<Draft> = Vec::new();
                 let me_a = we_core::id::ActorId::Person(pid);
                 for (verb, verdict) in we_sim::action::menu(&self.st, &self.or, pid) {
+                    // Food is named by its handle. What he has in the hand he can eat whatever his larder holds, and
+                    // which wares he can pay is asked ware by ware.
+                    if matches!(verb, "eat" | "cook" | "buy") {
+                        let open = verdict.ok || verb == "buy";
+                        let shelves: &[StoreView] = if open { &stores } else { &[] };
+                        let cost = verdict.cost.as_ref().map_or(CostClass::Minutes, |c| {
+                            stage::cost_class(f64::from(c.minutes))
+                        });
+                        let mut rows =
+                            self.food_drafts(s, pid, here, verb, cost, shelves, &mine.held);
+                        if !rows.is_empty() {
+                            // The first ware stands where buying stands, the others last of their kind: a menu is short.
+                            wares.extend(rows.drain(1..));
+                            drafts.extend(rows);
+                            continue;
+                        }
+                    }
                     // Moving between places is offered per exit below, with its target. Care and alcohol
                     // verbs need their real thing at hand.
                     if !verdict.ok
@@ -602,12 +706,8 @@ impl<S: EventStore> Engine<S> {
                         kind: MenuKind::Travel { to },
                     });
                 }
-                (
-                    TickMode::Daily,
-                    self.self_view(s, pid, None, 60.0)?,
-                    SceneKind::Daily,
-                    false,
-                )
+                drafts.extend(wares);
+                (TickMode::Daily, mine, SceneKind::Daily, false)
             }
         };
         // Heard: the speaker becomes a handle of this listener.
@@ -705,9 +805,20 @@ impl<S: EventStore> Engine<S> {
             if pushed {
                 felt.push(touch(FeltKind::Push, None));
             }
+            let burns = self
+                .fire_seen(here)
+                .is_some_and(|f| f.signs.contains(&we_contracts::body::VisibleSign::Burning));
+            if let Some(n) = self.waking_senses(pid).filter(|_| burns) {
+                if n.hearing_loss_db.is_some() {
+                    heard.push(noise(HearLevel::Noise, SoundKind::Fire, None));
+                }
+                if n.smell > 0.0 {
+                    felt.push(touch(FeltKind::Smoke, None));
+                }
+            }
         }
         let nose = self.waking_senses(pid);
-        if let Some(strength) = nose.and_then(|n| self.rot_smell(here, p.core.site, &n)) {
+        if let Some(strength) = nose.and_then(|n| self.rot_smell(pid, here, p.core.site, &n)) {
             felt.push(FeltItem {
                 kind: FeltKind::Rot,
                 from: None,
@@ -843,6 +954,7 @@ impl<S: EventStore> Engine<S> {
             at_war,
             news,
             lived,
+            stores,
             menu,
             // Free act frames: in the daily mode and in a scene outside a live fight (w3 3.12
             // step 4 "free act").

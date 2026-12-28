@@ -5759,11 +5759,6 @@
     "instrument_opt": [
      "digging"
     ],
-    "work_min": [
-     240,
-     60,
-     720
-    ],
     "met": "arm_work",
     "traces": [
      "grave"
@@ -5801,11 +5796,6 @@
     "material": [
      "fuel"
     ],
-    "work_min": [
-     360,
-     120,
-     720
-    ],
     "met": "arm_work",
     "traces": [
      "pyre_ash",
@@ -5842,11 +5832,6 @@
     ],
     "material": [
      "stones"
-    ],
-    "work_min": [
-     180,
-     60,
-     600
     ],
     "met": "lifting",
     "traces": [

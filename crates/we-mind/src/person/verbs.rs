@@ -4,16 +4,19 @@
 //! MET values from the Compendium of Physical Activities (Ainsworth 2011) [UNVERIFIED], stored as
 //! met10 = round(MET * 10). Every verb also reports met_min = met10 * minutes (the body converts it).
 
+use crate::agency::background::MEALS_PER_DAY;
 use crate::error::{bad, MindError, MindResult};
 use crate::person::money::{
-    goods, meal_price, rent_owed, unit_price, SitePrices, OUTSIDE_TIMES, PORTIONS_PER_GROCERIES,
-    PORTION_KCAL,
+    food_price, grams_for, meal_price, rent_owed, unit_price, SitePrices, OUTSIDE_TIMES,
 };
 use crate::person::work::{on_shift, WeekCalendar};
 use crate::person::Econ;
 use serde::{Deserialize, Serialize};
-use we_contracts::effect::{Effect, Party};
-use we_contracts::keys::{GoodId, VerbKey};
+use we_contracts::effect::{Effect, FoodAt, Party};
+use we_contracts::keys::{GoodId, SiteId, SpecKey, VerbKey};
+use we_contracts::larder::{market, Larder, Lot};
+use we_contracts::lump::Sink;
+use we_contracts::makeup;
 use we_contracts::scales::{MoodAxis, NeedKey};
 use we_contracts::simple::SimpleValue;
 use we_core::id::{ActorId, PersonId};
@@ -42,8 +45,12 @@ pub fn vkey(s: &str) -> VerbKey {
 
 /// Verbs still allowed at exhaustion level 5 (RESTORE).
 pub const RESTORE: [&str; 4] = [verb::EAT, verb::DRINK, verb::SLEEP, verb::REST];
-/// Count range of a purchase.
+/// Count range of a purchase; of food so many pieces.
 pub const BUY_MAX: u32 = 20;
+/// \[NEW\] \[unverified\] Energy of a meal at a cookshop, kcal.
+pub const EAT_OUT_KCAL: f64 = 900.0;
+/// \[NEW\] \[unverified\] Minutes of handwork of cooking. The laws tell how long it takes to heat through; the world adds that.
+pub const COOK_MIN: u32 = 20;
 
 /// Opening rule of a verb.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -87,6 +94,9 @@ pub struct VerbArgs {
     pub good: Option<GoodId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
+    /// \[NEW\] Weight of the food to buy, in place of `count`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grams: Option<u32>,
     #[serde(rename = "where", skip_serializing_if = "Option::is_none")]
     pub where_: Option<EatWhere>,
 }
@@ -114,6 +124,16 @@ pub enum NeedGain {
     MetMin(i32),
 }
 
+/// \[NEW\] The food a verb moves. From a larder into the same larder: it is cooked there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FoodPlan {
+    pub from: FoodAt,
+    pub to: FoodAt,
+    pub spec: SpecKey,
+    pub grams: u32,
+    pub kcal: f64,
+}
+
 /// A planned verb: what it would take and give if it fully succeeds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VerbPlan {
@@ -124,6 +144,8 @@ pub struct VerbPlan {
     pub skill: Option<(SkillId, Difficulty)>,
     pub uses: Vec<(GoodId, u32)>,
     pub gives: Vec<(GoodId, u32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub food: Option<FoodPlan>,
     pub money: Money,
     pub needs: Vec<NeedGain>,
     pub mood: (i16, i16),
@@ -140,7 +162,141 @@ fn minutes_arg(args: &VerbArgs, def: u32, lo: u32, hi: u32) -> MindResult<u32> {
     }
 }
 
-/// Plan a household verb (s07 3.6 table). `prices` are those of the settlement.
+/// \[NEW\] Can this lot be eaten as it is?
+fn ready(lot: &Lot) -> bool {
+    makeup::of(lot.spec.as_str()).is_some_and(|m| m.ready) || lot.lump.has("cooked")
+}
+
+/// \[NEW\] Is there food that has to be cooked first?
+pub fn has_raw(larder: &Larder) -> bool {
+    larder.0.iter().any(|l| !ready(l))
+}
+
+/// \[NEW\] Food for so many kcal out of the larder, as far as it goes: of the oldest that fits, and of what people throw
+/// away only when there is nothing else.
+fn from_larder(
+    larder: &Larder,
+    fits: impl Fn(&Lot) -> bool,
+    kcal: f64,
+) -> Option<(SpecKey, u32, f64)> {
+    let bad = |l: &Lot| l.lump.rot() >= market().throw_at;
+    let first = larder
+        .0
+        .iter()
+        .filter(|l| fits(l) && l.lump.kcal() > 0.0)
+        .min_by(|a, b| (bad(a), a.lump.born, &a.spec).cmp(&(bad(b), b.lump.born, &b.spec)))?;
+    let (mut kg, mut got) = (0.0, 0.0);
+    // The oldest of a kind goes first, as `Larder::take` takes it.
+    for lot in larder.0.iter().filter(|l| l.spec == first.spec) {
+        let all = lot.lump.kcal();
+        let share = if all > kcal - got {
+            (kcal - got) / all
+        } else {
+            1.0
+        };
+        kg += share * lot.lump.kg();
+        got += share * all;
+        if got >= kcal {
+            break;
+        }
+    }
+    let grams = ((kg * 1000.0).ceil() as u32).min(larder.grams(&first.spec));
+    (grams > 0).then(|| (first.spec.clone(), grams, got))
+}
+
+/// \[NEW\] What one eater buys in one trip: his meals until the next.
+pub fn shop_grams(spec: &SpecKey) -> Option<u32> {
+    let data = market();
+    grams_for(
+        spec,
+        data.shop_days * f64::from(MEALS_PER_DAY) * data.meal_kcal,
+    )
+}
+
+/// Grams of a purchase: as said, else so many pieces, else one trip's worth.
+fn bought_grams(args: &VerbArgs, spec: &SpecKey) -> MindResult<u32> {
+    let piece = makeup::of(spec.as_str())
+        .and_then(|m| m.unit_kg)
+        .ok_or_else(|| bad("args.good", "no piece of it is known"))?
+        * 1000.0;
+    let grams = match (args.grams, args.count) {
+        (Some(g), None) => g,
+        (None, Some(n)) if (1..=BUY_MAX).contains(&n) => (piece * f64::from(n)).round() as u32,
+        (None, None) => shop_grams(spec).ok_or_else(|| bad("args.good", "feeds nobody"))?,
+        (Some(_), Some(_)) => return Err(bad("args.grams", "beside a count")),
+        (None, Some(_)) => return Err(bad("args.count", "1..=20")),
+    };
+    if grams == 0 || f64::from(grams) > piece * f64::from(BUY_MAX) {
+        return Err(bad("args.grams", "out of range"));
+    }
+    Ok(grams)
+}
+
+/// A good that is food, as a spec.
+fn as_food(good: &GoodId) -> Option<SpecKey> {
+    makeup::is_food(good.as_str())
+        .then(|| SpecKey::new(good.as_str()).ok())
+        .flatten()
+}
+
+/// \[NEW\] The food of a verb, for who does it and where he is. Ok(None) when the verb moves none.
+fn food_of(
+    verb: &VerbKey,
+    args: &VerbArgs,
+    econ: &Econ,
+    ctx: &OpenCtx<'_>,
+) -> Result<Option<FoodPlan>, ResourceLaw> {
+    let data = market();
+    let mine = FoodAt::Of(Party::Person(ctx.who));
+    let stall = || ctx.site.map(FoodAt::Market).ok_or(ResourceLaw::PlaceClosed);
+    let fresh =
+        |spec: &SpecKey, grams: u32| makeup::kcal_per_kg(spec.as_str()) * f64::from(grams) / 1000.0;
+    let (from, to, (spec, grams, kcal)) = match verb.as_str() {
+        verb::EAT if args.where_.unwrap_or_default() == EatWhere::Home => (
+            mine,
+            FoodAt::Out(Sink::Eaten),
+            from_larder(&econ.larder, ready, data.meal_kcal).ok_or(ResourceLaw::CostThings)?,
+        ),
+        verb::EAT => {
+            let grams = grams_for(&data.cookshop, EAT_OUT_KCAL).ok_or(ResourceLaw::CostThings)?;
+            (
+                stall()?,
+                FoodAt::Out(Sink::Eaten),
+                (data.cookshop.clone(), grams, EAT_OUT_KCAL),
+            )
+        }
+        // The meals of a day at one fire.
+        verb::COOK => (
+            mine,
+            mine,
+            from_larder(
+                &econ.larder,
+                |l| !ready(l),
+                f64::from(MEALS_PER_DAY) * data.meal_kcal,
+            )
+            .ok_or(ResourceLaw::CostThings)?,
+        ),
+        verb::BUY => {
+            let Some(spec) = args.good.as_ref().and_then(as_food) else {
+                return Ok(None);
+            };
+            let grams = bought_grams(args, &spec).map_err(|_| ResourceLaw::ArgsValue)?;
+            let kcal = fresh(&spec, grams);
+            (stall()?, mine, (spec, grams, kcal))
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(FoodPlan {
+        from,
+        to,
+        spec,
+        grams,
+        kcal,
+    }))
+}
+
+/// Plan a household verb (s07 3.6 table). `prices` are those of the settlement. Which food it moves hangs on who does it
+/// and where: `precheck` adds that.
 pub fn plan_verb(
     verb: &VerbKey,
     args: &VerbArgs,
@@ -155,26 +311,25 @@ pub fn plan_verb(
         skill: None,
         uses: vec![],
         gives: vec![],
+        food: None,
         money: Money::ZERO,
         needs: vec![],
         mood: (0, 0),
         open: None,
         needs_target: false,
     };
-    let g = |s: &str| crate::person::money::good(s);
     match verb.as_str() {
         verb::EAT => match args.where_.unwrap_or_default() {
             EatWhere::Home => {
                 p.minutes = 30;
                 p.met10 = 15;
-                p.uses = vec![(g(goods::PORTION), 1)];
-                p.needs = vec![NeedGain::Kcal(PORTION_KCAL)];
+                p.needs = vec![NeedGain::Kcal(market().meal_kcal.round() as i32)];
                 p.mood = (10, 0);
             }
             EatWhere::Out => {
                 p.minutes = 45;
                 p.met10 = 15;
-                p.needs = vec![NeedGain::Kcal(900)];
+                p.needs = vec![NeedGain::Kcal(EAT_OUT_KCAL as i32)];
                 p.mood = (15, 0);
                 p.open = Some(OpenKind::Cafe);
                 p.money = Money(OUTSIDE_TIMES * meal_price(prices)?.0);
@@ -195,26 +350,30 @@ pub fn plan_verb(
             p.mood = (10, 0);
         }
         verb::COOK => {
-            p.minutes = 60;
+            p.minutes = COOK_MIN;
             p.met10 = 20;
             p.skill = Some((SkillId::CRAFT, Difficulty::Easy));
-            p.uses = vec![(g(goods::GROCERIES), 1)];
-            p.gives = vec![(g(goods::PORTION), PORTIONS_PER_GROCERIES)];
         }
         verb::BUY => {
             let good = args
                 .good
                 .clone()
                 .ok_or_else(|| bad("args.good", "missing"))?;
-            let n = args.count.unwrap_or(1);
-            if !(1..=BUY_MAX).contains(&n) {
-                return Err(bad("args.count", "1..=20"));
+            if let Some(spec) = as_food(&good) {
+                p.money = food_price(&spec, bought_grams(args, &spec)?, prices)?;
+            } else {
+                if args.grams.is_some() {
+                    return Err(bad("args.grams", "sold by the piece"));
+                }
+                let n = args.count.unwrap_or(1);
+                if !(1..=BUY_MAX).contains(&n) {
+                    return Err(bad("args.count", "1..=20"));
+                }
+                p.money = Money(unit_price(&good, prices)?.0 * i64::from(n));
+                p.gives = vec![(good, n)];
             }
-            let unit = unit_price(&good, prices)?;
             p.minutes = 20;
             p.met10 = 23;
-            p.gives = vec![(good, n)];
-            p.money = Money(unit.0 * i64::from(n));
             p.open = Some(OpenKind::Shop);
         }
         verb::WORK => {
@@ -283,6 +442,8 @@ pub struct VerbOutcome {
     pub started: bool,
     pub uses: Vec<(GoodId, u32)>,
     pub gives: Vec<(GoodId, u32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub food: Option<FoodPlan>,
     pub money: Money,
     pub needs: Vec<NeedGain>,
     pub mood: (i16, i16),
@@ -291,7 +452,8 @@ pub struct VerbOutcome {
 }
 
 /// finish(plan, degree, stock): -4 not started; 1..3 and -1 full result; -2 gives halved; -3 no gives
-/// and one extra unit of the first used good lost if the stock has it.
+/// and one extra unit of the first used good lost if the stock has it. Food is neither made nor lost by a degree: what
+/// becomes of it the laws tell.
 pub fn finish_verb(
     plan: &VerbPlan,
     degree: Option<i8>,
@@ -303,6 +465,7 @@ pub fn finish_verb(
         started: true,
         uses: plan.uses.clone(),
         gives: plan.gives.clone(),
+        food: plan.food.clone(),
         money: plan.money,
         needs: plan.needs.clone(),
         mood: plan.mood,
@@ -314,6 +477,7 @@ pub fn finish_verb(
             o.started = false;
             o.uses.clear();
             o.gives.clear();
+            o.food = None;
             o.money = Money::ZERO;
             o.needs.clear();
             o.mood = (0, 0);
@@ -382,9 +546,13 @@ impl ResourceLaw {
     }
 }
 
-/// Context of the pre-check: time and calendar.
+/// Context of the pre-check: who, where, time and calendar.
 #[derive(Copy, Clone, Debug)]
 pub struct OpenCtx<'a> {
+    /// \[NEW\] Who does it.
+    pub who: PersonId,
+    /// \[NEW\] The settlement he is in; None = there is no market.
+    pub site: Option<SiteId>,
     pub minute: u32,
     pub day_minutes: u32,
     pub day: LocalDay,
@@ -405,7 +573,7 @@ pub fn precheck(
     if exhausted >= 5 && !RESTORE.contains(&verb.as_str()) {
         return Err(ResourceLaw::BodyExhausted);
     }
-    let plan =
+    let mut plan =
         plan_verb(verb, args, econ, ctx.prices, ctx.day).map_err(|_| ResourceLaw::ArgsValue)?;
     if let Some(k) = plan.open {
         if !is_open(
@@ -417,6 +585,14 @@ pub fn precheck(
             ctx.day,
         ) {
             return Err(ResourceLaw::PlaceClosed);
+        }
+    }
+    plan.food = food_of(verb, args, econ, ctx)?;
+    if let Some(food) = &plan.food {
+        for n in &mut plan.needs {
+            if let NeedGain::Kcal(k) = n {
+                *k = food.kcal.round() as i32;
+            }
         }
     }
     let needed: Vec<GoodId> = plan
@@ -434,7 +610,7 @@ pub fn precheck(
 }
 
 /// Effects of a realised verb outcome: used goods go to World (consumed), given goods come from `source`
-/// (World for cooking; the shop for a purchase), money goes to `payee`; needs, mood, skill mark and time.
+/// (the shop for a purchase), money goes to `payee`; food goes its own way; needs, mood, skill mark and time.
 pub fn outcome_effects(
     pid: PersonId,
     plan: &VerbPlan,
@@ -463,6 +639,24 @@ pub fn outcome_effects(
                 count: *n as i32,
             });
         }
+    }
+    if let Some(f) = o.food.as_ref().filter(|f| f.grams > 0) {
+        fx.push(match f.from {
+            FoodAt::Of(by) if f.from == f.to => Effect::Cook {
+                who: pid,
+                by,
+                spec: f.spec.clone(),
+                grams: f.grams,
+                way: market().cook_way.first().cloned().unwrap_or_default(),
+                seconds: o.minutes.saturating_mul(60),
+            },
+            _ => Effect::Food {
+                from: f.from,
+                to: f.to,
+                spec: f.spec.clone(),
+                grams: f.grams,
+            },
+        });
     }
     if o.money.0 > 0 && payee != me {
         fx.push(Effect::Money {

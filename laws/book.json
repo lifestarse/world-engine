@@ -50,7 +50,10 @@
   "push",
   "work",
   "hand",
-  "mouth"
+  "mouth",
+  "flame",
+  "glow",
+  "layer"
  ],
  "words": {
   "lit": [
@@ -340,6 +343,38 @@
   "damp": [
    "1",
    "water activity at which what lies around takes no more water in"
+  ],
+  "alight": [
+   "1",
+   "share of the skin that burns"
+  ],
+  "kindles": [
+   "s",
+   "time in which a flame grows e-fold over a piece"
+  ],
+  "hollow": [
+   "m^2",
+   "opening through which a fire draws its air"
+  ],
+  "rise": [
+   "m",
+   "height over which hot gas rises"
+  ],
+  "shines_m2": [
+   "m^2",
+   "surface of a flame that sends heat rays"
+  ],
+  "room_kg": [
+   "kg",
+   "gas that a fire space holds"
+  ],
+  "mixes": [
+   "s",
+   "time in which gas and air mix in a flame"
+  ],
+  "wets": [
+   "1",
+   "share of the skin that open water lies against"
   ]
  },
  "kinds": {
@@ -352,7 +387,8 @@
    "h": "-5.65e6 J kg^-1",
    "c_p": "1500 J kg^-1 K^-1",
    "tags": [
-    "binds_water"
+    "binds_water",
+    "burnable"
    ],
    "src": "h from fuel.heating_value and the heats of CO2 and water"
   },
@@ -433,7 +469,8 @@
    "h": "-3.69e6 J kg^-1",
    "c_p": "1700 J kg^-1 K^-1",
    "tags": [
-    "binds_water"
+    "binds_water",
+    "burnable"
    ],
    "src": "by hand: burnt to nitrogen 23.6 MJ/kg = 32.76*0.53 + 141.8*0.07 - 3.69; make-up and c_p [unverified]"
   },
@@ -447,7 +484,8 @@
    "h": "-3.69e6 J kg^-1",
    "c_p": "1700 J kg^-1 K^-1",
    "tags": [
-    "binds_water"
+    "binds_water",
+    "burnable"
    ],
    "src": "dry mass of living decomposers, counted as protein [unverified]"
   },
@@ -460,7 +498,8 @@
    "h": "-5.65e6 J kg^-1",
    "c_p": "1500 J kg^-1 K^-1",
    "tags": [
-    "binds_water"
+    "binds_water",
+    "burnable"
    ],
    "src": "the elements and h of dry_wood; only the decomposers differ"
   },
@@ -472,7 +511,10 @@
    },
    "h": "-2.64e6 J kg^-1",
    "c_p": "2000 J kg^-1 K^-1",
-   "src": "by hand: burnt 39.6 MJ/kg = 32.76*0.77 + 141.8*0.12 - 2.64; make-up and c_p [unverified]"
+   "src": "by hand: burnt 39.6 MJ/kg = 32.76*0.77 + 141.8*0.12 - 2.64; make-up and c_p [unverified]",
+   "tags": [
+    "burnable"
+   ]
   },
   "bone_mineral": {
    "of": {
@@ -535,7 +577,8 @@
    "h": "-3.69e6 J kg^-1",
    "c_p": "1700 J kg^-1 K^-1",
    "tags": [
-    "binds_water"
+    "binds_water",
+    "burnable"
    ],
    "src": "germs shut in the gut, that have not come into the flesh; made of the same as germs [unverified]"
   },
@@ -549,9 +592,25 @@
    "h": "-3.69e6 J kg^-1",
    "c_p": "1700 J kg^-1 K^-1",
    "tags": [
-    "binds_water"
+    "binds_water",
+    "burnable"
    ],
    "src": "what dead germs leave; made of the same as germs, and nothing here feeds on it [unverified]"
+  },
+  "gut_remains": {
+   "of": {
+    "C": 0.53,
+    "H": 0.07,
+    "O": 0.235,
+    "N": 0.165
+   },
+   "h": "-3.69e6 J kg^-1",
+   "c_p": "1700 J kg^-1 K^-1",
+   "tags": [
+    "binds_water",
+    "burnable"
+   ],
+   "src": "what germs leave that died in the gut and touched no flesh; made of the same as germ_remains, and no reading of rot counts it [unverified]"
   },
   "collagen": {
    "of": {
@@ -563,7 +622,8 @@
    "h": "-3.69e6 J kg^-1",
    "c_p": "1700 J kg^-1 K^-1",
    "tags": [
-    "binds_water"
+    "binds_water",
+    "burnable"
    ],
    "src": "the fibre of bone and hide, counted as protein; germs cannot eat it before it loosens [unverified]"
   },
@@ -575,7 +635,10 @@
    },
    "h": "-7.07e6 J kg^-1",
    "c_p": "1200 J kg^-1 K^-1",
-   "src": "as glucose, -1273 kJ/mol / 0.18016 kg/mol"
+   "src": "as glucose, -1273 kJ/mol / 0.18016 kg/mol",
+   "tags": [
+    "burnable"
+   ]
   },
   "lactic_acid": {
    "of": {
@@ -585,7 +648,40 @@
    },
    "h": "-7.70e6 J kg^-1",
    "c_p": "2300 J kg^-1 K^-1",
-   "src": "-694 kJ/mol / 0.09008 kg/mol"
+   "src": "-694 kJ/mol / 0.09008 kg/mol",
+   "tags": [
+    "burnable"
+   ]
+  },
+  "char": {
+   "of": {
+    "C": 1
+   },
+   "h": "0 J kg^-1",
+   "c_p": "1000 J kg^-1 K^-1",
+   "src": "carbon alone, h of graphite; c_p between that of graphite at 300 K and at 1200 K [unverified]"
+  },
+  "carbon_monoxide": {
+   "of": {
+    "C": 0.4288,
+    "O": 0.5712
+   },
+   "h": "-3.946e6 J kg^-1",
+   "c_p": "1040 J kg^-1 K^-1",
+   "gas": 1,
+   "M": "0.02801 kg mol^-1",
+   "src": "-110.5 kJ/mol / 0.02801 kg/mol"
+  },
+  "ethylene": {
+   "of": {
+    "C": 0.8563,
+    "H": 0.1437
+   },
+   "h": "1.87e6 J kg^-1",
+   "c_p": "1530 J kg^-1 K^-1",
+   "gas": 1,
+   "M": "0.028054 kg mol^-1",
+   "src": "+52.4 kJ/mol / 0.028054 kg/mol; stands for all heavy vapours of burning fat"
   }
  },
  "checks": [
@@ -790,20 +886,18 @@
     "germs": 1
    },
    "num": {
-    "k": "1e-7 s^-1",
-    "Ea": "6e4 J mol^-1",
-    "Ts": "310.15 K"
+    "k": "1e-7 s^-1"
    },
    "by": [
     "gut.opens"
    ],
-   "src": "estimate: few get through the wall, and their growth does the rest; rate and activation energy [unverified]"
+   "src": "estimate: few get through the wall, and their growth does the rest; the rate [unverified]"
   },
   {
    "id": "germs of the gut die of heat",
    "turn": {
     "gut_germs": -1,
-    "germ_remains": 1
+    "gut_remains": 1
    },
    "num": {
     "k60": "0.05 s^-1",
@@ -902,6 +996,226 @@
    ],
    "reverse": 1,
    "src": "D: water moving through moist stuff [unverified]; film [unverified]; T_b at p_b: boiling point of water"
+  },
+  {
+   "id": "dry_wood chars",
+   "turn": {
+    "dry_wood": -1,
+    "char": 0.2,
+    "methane": 0.1089,
+    "carbon_monoxide": 0.38,
+    "steam": 0.3111
+   },
+   "by": [
+    "heat.chars"
+   ],
+   "src": "by hand: the elements close; how much char stays is an estimate [unverified]"
+  },
+  {
+   "id": "starch chars",
+   "turn": {
+    "starch": -1,
+    "char": 0.2,
+    "methane": 0.1089,
+    "carbon_monoxide": 0.38,
+    "steam": 0.3111
+   },
+   "by": [
+    "heat.chars"
+   ],
+   "src": "by hand: the elements close; how much char stays is an estimate [unverified]"
+  },
+  {
+   "id": "fat chars",
+   "turn": {
+    "fat": -1,
+    "ethylene": 0.7705,
+    "methane": 0.0369,
+    "carbon_monoxide": 0.1926
+   },
+   "by": [
+    "heat.chars"
+   ],
+   "src": "by hand: the elements close; how much char stays is an estimate [unverified]"
+  },
+  {
+   "id": "muscle_fuel chars",
+   "turn": {
+    "muscle_fuel": -1,
+    "char": 0.15,
+    "methane": 0.1112,
+    "carbon_monoxide": 0.389,
+    "steam": 0.3498
+   },
+   "by": [
+    "heat.chars"
+   ],
+   "src": "by hand: the elements close; how much char stays is an estimate [unverified]"
+  },
+  {
+   "id": "lactic_acid chars",
+   "turn": {
+    "lactic_acid": -1,
+    "char": 0.15,
+    "methane": 0.1112,
+    "carbon_monoxide": 0.389,
+    "steam": 0.3498
+   },
+   "by": [
+    "heat.chars"
+   ],
+   "src": "by hand: the elements close; how much char stays is an estimate [unverified]"
+  },
+  {
+   "id": "protein chars",
+   "turn": {
+    "protein": -1,
+    "char": 0.2,
+    "methane": 0.2541,
+    "carbon_monoxide": 0.326,
+    "steam": 0.0549,
+    "nitrogen": 0.165
+   },
+   "by": [
+    "heat.chars"
+   ],
+   "src": "by hand: the elements close; how much char stays is an estimate [unverified]"
+  },
+  {
+   "id": "collagen chars",
+   "turn": {
+    "collagen": -1,
+    "char": 0.2,
+    "methane": 0.2541,
+    "carbon_monoxide": 0.326,
+    "steam": 0.0549,
+    "nitrogen": 0.165
+   },
+   "by": [
+    "heat.chars"
+   ],
+   "src": "by hand: the elements close; how much char stays is an estimate [unverified]"
+  },
+  {
+   "id": "germs chars",
+   "turn": {
+    "germs": -1,
+    "char": 0.2,
+    "methane": 0.2541,
+    "carbon_monoxide": 0.326,
+    "steam": 0.0549,
+    "nitrogen": 0.165
+   },
+   "by": [
+    "heat.chars"
+   ],
+   "src": "by hand: the elements close; how much char stays is an estimate [unverified]"
+  },
+  {
+   "id": "gut_germs chars",
+   "turn": {
+    "gut_germs": -1,
+    "char": 0.2,
+    "methane": 0.2541,
+    "carbon_monoxide": 0.326,
+    "steam": 0.0549,
+    "nitrogen": 0.165
+   },
+   "by": [
+    "heat.chars"
+   ],
+   "src": "by hand: the elements close; how much char stays is an estimate [unverified]"
+  },
+  {
+   "id": "germ_remains chars",
+   "turn": {
+    "germ_remains": -1,
+    "char": 0.2,
+    "methane": 0.2541,
+    "carbon_monoxide": 0.326,
+    "steam": 0.0549,
+    "nitrogen": 0.165
+   },
+   "by": [
+    "heat.chars"
+   ],
+   "src": "by hand: the elements close; how much char stays is an estimate [unverified]"
+  },
+  {
+   "id": "gut_remains chars",
+   "turn": {
+    "gut_remains": -1,
+    "char": 0.2,
+    "methane": 0.2541,
+    "carbon_monoxide": 0.326,
+    "steam": 0.0549,
+    "nitrogen": 0.165
+   },
+   "by": [
+    "heat.chars"
+   ],
+   "src": "by hand: the elements close; how much char stays is an estimate [unverified]"
+  },
+  {
+   "id": "methane in flame",
+   "turn": {
+    "methane": -1,
+    "oxygen": -3.9891,
+    "carbon_dioxide": 2.7434,
+    "steam": 2.2457
+   },
+   "by": [
+    "methane.flames"
+   ],
+   "src": "stoichiometry by hand"
+  },
+  {
+   "id": "carbon_monoxide in flame",
+   "turn": {
+    "carbon_monoxide": -1,
+    "oxygen": -0.5712,
+    "carbon_dioxide": 1.5712
+   },
+   "by": [
+    "carbon_monoxide.flames"
+   ],
+   "src": "stoichiometry by hand"
+  },
+  {
+   "id": "ethylene in flame",
+   "turn": {
+    "ethylene": -1,
+    "oxygen": -3.4222,
+    "carbon_dioxide": 3.138,
+    "steam": 1.2842
+   },
+   "by": [
+    "ethylene.flames"
+   ],
+   "src": "stoichiometry by hand"
+  },
+  {
+   "id": "char glows",
+   "turn": {
+    "char": -1,
+    "oxygen": -2.6641,
+    "carbon_dioxide": 3.6641
+   },
+   "by": [
+    "char.glows"
+   ],
+   "src": "stoichiometry by hand"
+  },
+  {
+   "id": "water of the burning layer",
+   "turn": {
+    "water": -1,
+    "steam": 1
+   },
+   "by": [
+    "layer.dries"
+   ],
+   "src": "stoichiometry by hand"
   }
  ],
  "laws": [
@@ -1487,6 +1801,31 @@
    "note": "only where what lies around soaks: earth"
   },
   {
+   "id": "water.soaks.in",
+   "on": [
+    "a",
+    "b"
+   ],
+   "num": {
+    "D": "8e-10 m^2 s^-1"
+   },
+   "let": {
+    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))"
+   },
+   "when": "b.wets>0",
+   "do": [
+    {
+     "move": "2*l.touch*a.skin*a.bare*b.wets*D*w.rho_w*max(0,1-aw)/a.thick",
+     "of": "water",
+     "from": "b",
+     "to": "a"
+    }
+   ],
+   "path": "air",
+   "status": "estimate",
+   "note": "only where open water lies around; D: how fast water spreads in wet flesh [unverified]"
+  },
+  {
    "id": "germs.die",
    "on": [
     "a",
@@ -1494,14 +1833,15 @@
    ],
    "do": [
     {
-     "turn": "(r.kd*chem.temperature_factor(Ea=r.Es,Tr=r.Ts,T=a.T)+r.k60*chem.temperature_factor(Ea=r.Ea,Tr=T60,T=a.T))*a.kg.germs"
+     "turn": "(r.kd*chem.temperature_factor(Ea=r.Es,Tr=r.Ts,T=a.T)+r.k60*max(0,chem.temperature_factor(Ea=r.Ea,Tr=T60,T=a.T)-chem.temperature_factor(Ea=r.Ea,Tr=T60,T=T2)))*a.kg.germs"
     }
    ],
    "status": "estimate",
    "num": {
-    "T60": "333.15 K"
+    "T60": "333.15 K",
+    "T2": "318.15 K"
    },
-   "note": "T60: 60 C, the temperature at which k60 of the reaction is meant"
+   "note": "T60: 60 C, the temperature at which k60 of the reaction is meant; T2: 45 C, up to there germs grow and heat kills none"
   },
   {
    "id": "gut.opens",
@@ -1510,15 +1850,18 @@
     "r"
    ],
    "num": {
-    "Tm": "333.15 K"
+    "tu": "1 K",
+    "T0": "263.15 K",
+    "T1": "310.15 K",
+    "T2": "318.15 K"
    },
    "do": [
     {
-     "turn": "r.k*chem.temperature_factor(Ea=r.Ea,Tr=r.Ts,T=min(Tm,a.T))*a.kg.gut_germs"
+     "turn": "r.k*bio.cardinal_temperature(T=max(200*tu,min(420*tu,a.T)),Tmin=T0,Topt=T1,Tmax=T2)*a.kg.gut_germs"
     }
    ],
    "status": "estimate",
-   "note": "Tm: 60 C, hotter it goes no faster"
+   "note": "the germs eat their way out, so it follows the temperatures of matter.eaten: T0 none below, T1 fastest, T2 none above; tu only gives a unit"
   },
   {
    "id": "gut.germs.die",
@@ -1527,15 +1870,16 @@
     "r"
    ],
    "num": {
-    "T60": "333.15 K"
+    "T60": "333.15 K",
+    "T2": "318.15 K"
    },
    "do": [
     {
-     "turn": "r.k60*chem.temperature_factor(Ea=r.Ea,Tr=T60,T=a.T)*a.kg.gut_germs"
+     "turn": "r.k60*max(0,chem.temperature_factor(Ea=r.Ea,Tr=T60,T=a.T)-chem.temperature_factor(Ea=r.Ea,Tr=T60,T=T2))*a.kg.gut_germs"
     }
    ],
    "status": "estimate",
-   "note": "T60: 60 C, the temperature at which k60 of the reaction is meant"
+   "note": "T60: 60 C, the temperature at which k60 of the reaction is meant; T2: 45 C, up to there germs grow and heat kills none"
   },
   {
    "id": "fat.turns.in.air",
@@ -1551,17 +1895,19 @@
     "half": "1e4 Pa"
    },
    "let": {
-    "p": "b.press*b.kg.oxygen/Mo/max(b.gas,1e-9*n1)"
+    "p": "b.press*b.kg.oxygen/Mo/max(b.gas,1e-9*n1)",
+    "V": "r.k*chem.temperature_factor(Ea=r.Ea,Tr=r.Ts,T=min(Tm,a.T))*p/(p+half)*a.kg.fat",
+    "air": "matter.air_share(A=l.touch*a.skin,p=p,T=a.T,rho=w.rho_w,m=a.m,need=2.8939*V)"
    },
    "do": [
     {
-     "turn": "r.k*chem.temperature_factor(Ea=r.Ea,Tr=r.Ts,T=min(Tm,a.T))*p/(p+half)*a.kg.fat",
+     "turn": "air*V",
      "gas": "b"
     }
    ],
    "status": "estimate",
    "when": "b.kg.oxygen>0 kg",
-   "note": "Mo: molar mass of oxygen; n1 only gives a unit; Tm: 60 C, hotter it goes no faster; half: pressure of the oxygen at which it goes half as fast as it can [unverified]"
+   "note": "Mo: molar mass of oxygen; n1 only gives a unit; Tm: 60 C, hotter it goes no faster; half: pressure of the oxygen at which it goes half as fast as it can [unverified]; 2.8939: kg of oxygen for a kg of fat, as in the reaction; air: no more than the oxygen that gets in"
   },
   {
    "id": "collagen.loosens",
@@ -1762,6 +2108,345 @@
    ],
    "path": "air",
    "status": "estimate"
+  },
+  {
+   "id": "flames.spread",
+   "on": [
+    "a",
+    "b"
+   ],
+   "num": {
+    "E": "13.1e6 J kg^-1",
+    "Ls": "4e6 J kg^-1",
+    "Lw": "2.6e6 J kg^-1",
+    "Tc": "900 K",
+    "Ton": "600 K",
+    "eps": "0.9",
+    "sb": "5.670374419e-8 W m^-2 K^-4",
+    "Ec": "12.3e6 J kg^-1",
+    "u1": "1 kg",
+    "cp": "1100 J kg^-1 K^-1",
+    "J1": "5e3 W m^-2",
+    "Lst": "2e6 J kg^-1",
+    "qv": "13e6 J kg^-1",
+    "seed": "0.01",
+    "k1": "1 K",
+    "slow": "0.2"
+   },
+   "let": {
+    "h": "matter.film(g=w.g,beta=b.fluid_swell,dT=b.T-Tc,L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind)",
+    "Yo": "b.kg.oxygen/max(b.gaskg,1e-9*u1)",
+    "f": "a.kg.burnable/(a.kg.burnable+a.kg.char+1e-9*u1)",
+    "Lv": "Ls+Lw*X",
+    "S": "a.skin*min(1,(a.m/a.kg0)^(2/3))",
+    "own": "h/cp*f*Lv*ln(1+Yo*Ef/Lv)",
+    "J": "own+l.view*eps*sb*(b.T^4-Tc^4)+h*(b.T-Tc)-max(0*Ton,Ton-a.T)*6*a.inner_k/a.thick",
+    "X": "min(3,a.kg.water/(a.kg.burnable+1e-3*a.kg0))",
+    "Ef": "E*max(0,1-X*Lst/qv)",
+    "j": "max(-1,min(1,J/J1))",
+    "hot": "max(0,min(1,(b.T-Ton)/(100*k1)))"
+   },
+   "when": "a.m>0*a.m and l.touch>0",
+   "do": [
+    {
+     "state": "a.alight",
+     "by": "((a.alight+seed*hot)*max(0,1.02-a.alight)*max(0,j)+slow*a.alight*min(0,j))*f/a.kindles"
+    }
+   ],
+   "status": "estimate",
+   "note": "net heat J on the skin that burns: what its own flame gives back, the rays and the air of the space, less what the cold inside takes. alight grows e-fold in kindles while J > 0 and falls five times slower while J < 0; above Ton it takes by itself. Moisture is the water of the piece and nothing else. All numbers [unverified]"
+  },
+  {
+   "id": "heat.chars",
+   "on": [
+    "a",
+    "b",
+    "r"
+   ],
+   "num": {
+    "E": "13.1e6 J kg^-1",
+    "Ls": "4e6 J kg^-1",
+    "Lw": "2.6e6 J kg^-1",
+    "Tc": "900 K",
+    "Ton": "600 K",
+    "eps": "0.9",
+    "sb": "5.670374419e-8 W m^-2 K^-4",
+    "Ec": "12.3e6 J kg^-1",
+    "u1": "1 kg",
+    "cp": "1100 J kg^-1 K^-1",
+    "Lst": "2e6 J kg^-1",
+    "qv": "13e6 J kg^-1",
+    "k1": "1 K",
+    "Tg": "700 K"
+   },
+   "let": {
+    "h": "matter.film(g=w.g,beta=b.fluid_swell,dT=b.T-Tc,L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind)",
+    "Yo": "b.kg.oxygen/max(b.gaskg,1e-9*u1)",
+    "f": "a.kg.burnable/(a.kg.burnable+a.kg.char+1e-9*u1)",
+    "Lv": "Ls+Lw*X",
+    "S": "a.skin*min(1,(a.m/a.kg0)^(2/3))",
+    "own": "h/cp*f*Lv*ln(1+Yo*Ef/Lv)",
+    "J": "own+l.view*eps*sb*(b.T^4-Tc^4)+h*(b.T-Tc)-max(0*Ton,Ton-a.T)*6*a.inner_k/a.thick",
+    "rate": "l.touch*a.alight*S*max(0*J,J)/Lv*left/(a.kg.burnable+1e-9*u1)",
+    "X": "min(3,a.kg.water/(a.kg.burnable+1e-3*a.kg0))",
+    "Ef": "E*max(0,1-X*Lst/qv)"
+   },
+   "when": "a.alight>0.001 and left>0 kg",
+   "do": [
+    {
+     "turn": "rate",
+     "gas": "b"
+    },
+    {
+     "energy": "rate*max(0*q,-q)*max(0,min(1,(b.T-a.T)/(100*k1)))",
+     "from": "b",
+     "to": "a"
+    }
+   ],
+   "path": "flame",
+   "status": "model",
+   "note": "the skin that burns gives off gases by the heat J of flames.spread; the space pays that heat. Without the row for energy a cold piece stands still in the solver. All numbers [unverified]"
+  },
+  {
+   "id": "char.glows",
+   "on": [
+    "a",
+    "b",
+    "r"
+   ],
+   "num": {
+    "E": "13.1e6 J kg^-1",
+    "Ls": "4e6 J kg^-1",
+    "Lw": "2.6e6 J kg^-1",
+    "Tc": "900 K",
+    "Ton": "600 K",
+    "eps": "0.9",
+    "sb": "5.670374419e-8 W m^-2 K^-4",
+    "Ec": "12.3e6 J kg^-1",
+    "u1": "1 kg",
+    "cp": "1100 J kg^-1 K^-1",
+    "Lst": "2e6 J kg^-1",
+    "qv": "13e6 J kg^-1",
+    "k1": "1 K",
+    "Tg": "700 K"
+   },
+   "let": {
+    "h": "matter.film(g=w.g,beta=b.fluid_swell,dT=b.T-Tc,L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind)",
+    "Yo": "b.kg.oxygen/max(b.gaskg,1e-9*u1)",
+    "f": "a.kg.burnable/(a.kg.burnable+a.kg.char+1e-9*u1)",
+    "S": "a.skin*min(1,(a.m/a.kg0)^(2/3))",
+    "rate": "l.touch*min(1,(a.T-Tg)/(100*k1))*S*(1-f)*h/cp*Yo/2.6641"
+   },
+   "when": "b.kg.oxygen>0 kg and left>0 kg and a.T>Tg",
+   "do": [
+    {
+     "turn": "rate",
+     "gas": "b"
+    }
+   ],
+   "path": "glow",
+   "status": "model",
+   "note": "above Tg char burns with the oxygen that reaches the skin, and its heat stays in the piece; numbers [unverified]"
+  },
+  {
+   "id": "fire.draws",
+   "on": [
+    "a",
+    "b"
+   ],
+   "num": {
+    "Rg": "8.314462618 J mol^-1 K^-1",
+    "t1": "60 s"
+   },
+   "let": {
+    "G": "fire.vent_air_flow(Cd=0.68,rho=b.press*b.gaskg/b.gas/(Rg*b.T),A=a.hollow,H=a.rise,g=w.g,T0=min(a.T,b.T),Tg=max(a.T,b.T),mr=0)",
+    "Go": "G+(a.gaskg-a.room_kg)/t1"
+   },
+   "do": [
+    {
+     "move": "l.touch*(max(0*G,Go)*a.kg.oxygen/a.gaskg-(G+max(0*G,-Go))*b.kg.oxygen/b.gaskg)",
+     "of": "oxygen",
+     "from": "a",
+     "to": "b"
+    },
+    {
+     "move": "l.touch*(max(0*G,Go)*a.kg.nitrogen/a.gaskg-(G+max(0*G,-Go))*b.kg.nitrogen/b.gaskg)",
+     "of": "nitrogen",
+     "from": "a",
+     "to": "b"
+    },
+    {
+     "move": "l.touch*(max(0*G,Go)*a.kg.carbon_dioxide/a.gaskg-(G+max(0*G,-Go))*b.kg.carbon_dioxide/b.gaskg)",
+     "of": "carbon_dioxide",
+     "from": "a",
+     "to": "b"
+    },
+    {
+     "move": "l.touch*(max(0*G,Go)*a.kg.steam/a.gaskg-(G+max(0*G,-Go))*b.kg.steam/b.gaskg)",
+     "of": "steam",
+     "from": "a",
+     "to": "b"
+    },
+    {
+     "move": "l.touch*(max(0*G,Go)*a.kg.methane/a.gaskg-(G+max(0*G,-Go))*b.kg.methane/b.gaskg)",
+     "of": "methane",
+     "from": "a",
+     "to": "b"
+    },
+    {
+     "move": "l.touch*(max(0*G,Go)*a.kg.carbon_monoxide/a.gaskg-(G+max(0*G,-Go))*b.kg.carbon_monoxide/b.gaskg)",
+     "of": "carbon_monoxide",
+     "from": "a",
+     "to": "b"
+    },
+    {
+     "move": "l.touch*(max(0*G,Go)*a.kg.ethylene/a.gaskg-(G+max(0*G,-Go))*b.kg.ethylene/b.gaskg)",
+     "of": "ethylene",
+     "from": "a",
+     "to": "b"
+    }
+   ],
+   "path": "flow",
+   "status": "model",
+   "note": "one opening: gases go in and out by the draught, and what is over room_kg goes out within t1"
+  },
+  {
+   "id": "fire.shines",
+   "on": [
+    "a",
+    "b"
+   ],
+   "num": {
+    "sb": "5.670374419e-8 W m^-2 K^-4",
+    "eps": "0.5"
+   },
+   "do": [
+    {
+     "energy": "l.view*eps*sb*a.shines_m2*(a.T^4-b.T^4)",
+     "from": "a",
+     "to": "b"
+    }
+   ],
+   "path": "rays",
+   "status": "model",
+   "note": "rays of the flame to what lies around; eps [unverified]"
+  },
+  {
+   "id": "methane.flames",
+   "on": [
+    "a",
+    "r"
+   ],
+   "num": {
+    "y0": "0.02",
+    "u1": "1 kg"
+   },
+   "let": {
+    "Yo": "a.kg.oxygen/(a.gaskg+1e-9*u1)"
+   },
+   "when": "a.kg.oxygen>0 kg and a.kg.methane>0 kg",
+   "do": [
+    {
+     "turn": "a.kg.methane/a.mixes*Yo/(Yo+y0)"
+    }
+   ],
+   "status": "estimate",
+   "note": "burns as fast as gas and air mix; y0: share of oxygen at which it goes half as fast [unverified]"
+  },
+  {
+   "id": "carbon_monoxide.flames",
+   "on": [
+    "a",
+    "r"
+   ],
+   "num": {
+    "y0": "0.02",
+    "u1": "1 kg"
+   },
+   "let": {
+    "Yo": "a.kg.oxygen/(a.gaskg+1e-9*u1)"
+   },
+   "when": "a.kg.oxygen>0 kg and a.kg.carbon_monoxide>0 kg",
+   "do": [
+    {
+     "turn": "a.kg.carbon_monoxide/a.mixes*Yo/(Yo+y0)"
+    }
+   ],
+   "status": "estimate",
+   "note": "burns as fast as gas and air mix; y0: share of oxygen at which it goes half as fast [unverified]"
+  },
+  {
+   "id": "ethylene.flames",
+   "on": [
+    "a",
+    "r"
+   ],
+   "num": {
+    "y0": "0.02",
+    "u1": "1 kg"
+   },
+   "let": {
+    "Yo": "a.kg.oxygen/(a.gaskg+1e-9*u1)"
+   },
+   "when": "a.kg.oxygen>0 kg and a.kg.ethylene>0 kg",
+   "do": [
+    {
+     "turn": "a.kg.ethylene/a.mixes*Yo/(Yo+y0)"
+    }
+   ],
+   "status": "estimate",
+   "note": "burns as fast as gas and air mix; y0: share of oxygen at which it goes half as fast [unverified]"
+  },
+  {
+   "id": "layer.dries",
+   "on": [
+    "a",
+    "b",
+    "r"
+   ],
+   "num": {
+    "E": "13.1e6 J kg^-1",
+    "Ls": "4e6 J kg^-1",
+    "Lw": "2.6e6 J kg^-1",
+    "Tc": "900 K",
+    "Ton": "600 K",
+    "eps": "0.9",
+    "sb": "5.670374419e-8 W m^-2 K^-4",
+    "Ec": "12.3e6 J kg^-1",
+    "u1": "1 kg",
+    "cp": "1100 J kg^-1 K^-1",
+    "Lst": "2e6 J kg^-1",
+    "qv": "13e6 J kg^-1",
+    "k1": "1 K",
+    "Tg": "700 K"
+   },
+   "let": {
+    "h": "matter.film(g=w.g,beta=b.fluid_swell,dT=b.T-Tc,L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind)",
+    "Yo": "b.kg.oxygen/max(b.gaskg,1e-9*u1)",
+    "f": "a.kg.burnable/(a.kg.burnable+a.kg.char+1e-9*u1)",
+    "Lv": "Ls+Lw*X",
+    "S": "a.skin*min(1,(a.m/a.kg0)^(2/3))",
+    "own": "h/cp*f*Lv*ln(1+Yo*Ef/Lv)",
+    "J": "own+l.view*eps*sb*(b.T^4-Tc^4)+h*(b.T-Tc)-max(0*Ton,Ton-a.T)*6*a.inner_k/a.thick",
+    "rate": "l.touch*a.alight*S*max(0*J,J)/Lv*X*max(0,min(1,(b.T-a.T)/(100*k1)))*a.kg.burnable/(a.kg.burnable+0.01*a.kg0)",
+    "X": "min(3,a.kg.water/(a.kg.burnable+1e-3*a.kg0))",
+    "Ef": "E*max(0,1-X*Lst/qv)"
+   },
+   "when": "a.alight>0.001 and left>0 kg",
+   "do": [
+    {
+     "turn": "rate",
+     "gas": "b"
+    },
+    {
+     "energy": "rate*(-q)",
+     "from": "b",
+     "to": "a"
+    }
+   ],
+   "path": "layer",
+   "status": "model",
+   "note": "the water of the layer that burns goes with it, paid by the space; numbers [unverified]"
   }
  ],
  "carriers": {

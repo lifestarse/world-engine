@@ -125,6 +125,13 @@ impl Ctx<'_> {
             loud,
         });
     }
+    /// The hunt is told by the kill, not by the stalk it began with.
+    fn ended(&mut self, degree: i8, tag: &str) {
+        self.e.push(MatEffect::Ended {
+            degree,
+            tag: tag.into(),
+        });
+    }
     fn bad(&self) -> bool {
         matches!(self.grade, Grade::Fail | Grade::Spoil | Grade::Harm)
     }
@@ -654,11 +661,13 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
                     rec.hurt = true;
                     rec.fled = true;
                     cx.creature(id, "hurt", "fled");
+                    cx.ended(-1, "hurt_and_fled");
                     true
                 }
                 Some(_) => {
                     rec.fled = true;
                     cx.creature(id, "fled", "");
+                    cx.ended(-2, "fled");
                     true
                 }
             }

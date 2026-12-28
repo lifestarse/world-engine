@@ -339,7 +339,7 @@ pub struct XFacts {
     pub present: Vec<ActorId>,
     #[serde(default)]
     pub asleep: BTreeSet<ActorId>,
-    /// Counted goods by person.
+    /// Counted goods by person: soap and water, no food.
     #[serde(default)]
     pub things: BTreeMap<ActorId, BTreeMap<String, u32>>,
     #[serde(default)]
@@ -350,7 +350,7 @@ pub struct XFacts {
     pub keys: BTreeSet<DoorId>,
     #[serde(default)]
     pub store: XStore,
-    /// Settlement prices by good / spec.
+    /// Settlement prices by good, for one piece, and by the spec of a thing, for the thing as it is.
     #[serde(default)]
     pub prices: BTreeMap<String, u32>,
     #[serde(default)]
@@ -386,7 +386,8 @@ pub enum XEnt {
     Item(ItemId),
     Door(DoorId),
     Person(ActorId),
-    /// A counted good ("grain", "soap").
+    /// A counted good of the household ("soap", "water"). Food is no counted good: it is an item, and a frame
+    /// that counts it is refused.
     Counted(GoodId),
     Cash,
     /// The actor's own bag.

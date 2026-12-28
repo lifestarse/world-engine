@@ -134,10 +134,12 @@ impl<S: EventStore> Engine<S> {
             moves_seen: None,
             thrown_at: BTreeMap::new(),
             described: None,
+            seen: Default::default(),
         };
         e.or.cfg = e.cfg.sim.clone();
         e.load_snapshot(snap).map_err(LoadError::Snapshot)?;
         e.described = described;
+        e.or.matter = e.matter_port();
         // Only the rows after the mark of the loaded snapshot are read and replayed (T6): the
         // log before it is not read a second time. The latest mark is always on the live line
         // (a rollback appends its own after the branch row).
@@ -395,6 +397,7 @@ impl<S: EventStore> Engine<S> {
         self.record.rewind(to, at)?;
         self.load_snapshot(probe).map_err(RollbackError::Snapshot)?;
         self.described = described;
+        self.or.matter = self.matter_port();
         // The save point has its own configuration. If the engine has another one, a snapshot is due
         // now, as if the row limit were reached: the count is reset only by a committed snapshot, so
         // the retry of a failed commit writes it too.

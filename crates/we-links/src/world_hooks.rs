@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use we_contracts::config::SpaceConfig;
 use we_contracts::effect::Effect;
-use we_contracts::keys::{DoorId, ItemId, PlaceId, SpeciesId};
+use we_contracts::keys::{DoorId, ItemId, PlaceId, SpecKey, SpeciesId};
 use we_contracts::scales::{PlaceKind, TravelMode};
 use we_contracts::space::{Address, Place, PlaceGraph, Transit};
 use we_core::id::{ActorId, PersonId};
@@ -183,15 +183,25 @@ impl<'a> WorldActionContext<'a> {
         Ok(())
     }
 
-    /// `has_item` (w2 10): the economy counter of the good is > 0; \[NEW\] or an item of that
-    /// spec is carried, also inside a container on him (the gear registry counts as a stock too).
+    /// `has_item` (w2 10): the economy counter of the good is > 0; \[NEW\] or there is food of that spec in the
+    /// larder of his purse, his own or his head's; or an item of that spec is carried, also inside a container
+    /// on him (the gear registry counts as a stock too).
     pub fn has_item(&self, actor: PersonId, good: &str) -> bool {
         let Some(p) = self.st.people.get(actor) else {
             return false;
         };
         let counted =
             we_contracts::keys::GoodId::new(good).is_ok_and(|g| p.econ.stock.count(&g) > 0);
+        let in_larder = SpecKey::new(good).is_ok_and(|spec| {
+            let head = we_sim::household::purse_head(self.st, actor);
+            let head = head.and_then(|h| self.st.people.get(h));
+            [Some(p), head]
+                .into_iter()
+                .flatten()
+                .any(|q| q.econ.larder.grams(&spec) > 0)
+        });
         counted
+            || in_larder
             || self
                 .st
                 .items
@@ -200,9 +210,12 @@ impl<'a> WorldActionContext<'a> {
                 .any(|it| it.spec.as_str() == good)
     }
 
-    /// `item_kg` (w2 10): catalogue mass of an item spec (gear catalogue, else the item table).
+    /// `item_kg` (w2 10): catalogue mass of an item spec (gear catalogue, else the item table, else one piece of
+    /// a food by its make-up).
     pub fn item_kg(&self, spec: &str) -> Option<f64> {
-        we_sim::gear::mass_kg(spec).or_else(|| we_space::items::mass_of(spec).map(|(kg, _)| kg))
+        we_sim::gear::mass_kg(spec)
+            .or_else(|| we_space::items::mass_of(spec).map(|(kg, _)| kg))
+            .or_else(|| we_contracts::makeup::of(spec).and_then(|row| row.unit_kg))
     }
 
     /// `species_of` (w2 10): the species of a person (None = no person, or none recorded).

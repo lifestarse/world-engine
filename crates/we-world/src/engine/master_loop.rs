@@ -285,11 +285,15 @@ impl<S: EventStore> Engine<S> {
         arrived
     }
 
-    /// The facade work owed whenever the world layer has moved the clock: the ground the hazards struck, the
+    /// The facade work owed whenever the world layer has moved the clock: the ground the hazards struck, the fires, the
     /// deferred family effects whose time has come (the passive phase of an act) and the links daily of the
     /// local days begun since `before`, the `links_day` of the moment before the move.
     pub(super) fn clock_moved(&mut self, before: Option<we_core::time::LocalDay>) {
+        // What was worked out for a look belongs to the instant of the look.
+        self.seen = Default::default();
         self.ground_struck();
+        // The fires burn up to now before anything is done to them.
+        self.burn_fires(self.st.now);
         self.residue_due();
         if self.ended {
             return;
@@ -328,6 +332,7 @@ impl<S: EventStore> Engine<S> {
             self.acts_day(at, day, day - 1);
             self.reassign_lod();
             self.refresh_places();
+            self.bring_the_dead();
         }
         if self.cfg.auto_scenes && m.rem_euclid(60) == 0 {
             self.auto_scenes();
@@ -335,6 +340,19 @@ impl<S: EventStore> Engine<S> {
         if self.cfg.scene.day_scenes && m.rem_euclid(60) == 0 {
             self.day_scenes();
         }
+    }
+
+    /// The remains that lie open in the settlements in focus are brought up from time to time, so that a look at old ones
+    /// has little left to work out (`milestones`). Only at instants the log knows: a standard midnight, the end of a skip.
+    fn bring_the_dead(&mut self) {
+        let sites: Vec<SiteId> = self
+            .st
+            .sites
+            .iter()
+            .filter(|(_, s)| s.lod >= Lod::Active)
+            .map(|(id, _)| id)
+            .collect();
+        self.milestones(&sites);
     }
 
     /// A long skip (ARCHITECTURE.md 7.2): scenes close, every site is demoted for the skip and
@@ -358,7 +376,9 @@ impl<S: EventStore> Engine<S> {
     /// (`retier`), and then a new generation of residents fills the places that the dead and those born since
     /// leave open (`next_generation`); a site out of focus stays Statistical.
     ///
-    /// At its end whoever the skip took off screen stands where the hour has him (`seat_by_schedule`).
+    /// Whoever it takes off screen is at home from its start on, as the hazards of the skip take it (`send_home`): who dies in it
+    /// is found there, wherever he stood when it began. At its end the living stand where the hour has them
+    /// (`seat_by_schedule`).
     pub(crate) fn long_skip(&mut self, target: Instant) -> Result<(), EngineError> {
         let from = self.st.now;
         let far = target.since(from).as_minutes_floor()
@@ -390,6 +410,7 @@ impl<S: EventStore> Engine<S> {
         for s in sites {
             self.set_lod(s, lod);
         }
+        self.send_home(target);
         if far {
             self.advance_world(target);
             if !self.ended {
@@ -406,6 +427,7 @@ impl<S: EventStore> Engine<S> {
             }
             while !self.ended && self.st.now < target {
                 self.refresh_places();
+                self.send_home(target);
                 self.advance_world(target.min(next_on_grid(self.st.now, STD_DAY_MINUTES)));
             }
         }
@@ -424,7 +446,46 @@ impl<S: EventStore> Engine<S> {
         }
         self.reassign_lod();
         self.refresh_places();
+        self.bring_the_dead();
         Ok(())
+    }
+
+    /// Everybody whom a skip up to `target` takes off screen goes home: now, or when what he does ends. The register named
+    /// the place where he stood when the skip began, and that is where the dead of the skip were laid down: a skip in two
+    /// parts, which seats the living in between, laid them elsewhere than one in one piece. Who is not free to go stays where
+    /// he is, as in `seat_by_schedule`; he goes on one of the next days, when he is free.
+    fn send_home(&mut self, target: Instant) {
+        let now = self.st.now;
+        let mut going: Vec<(ActorId, PlaceId, Instant)> = Vec::new();
+        for (pid, p) in self.st.people.iter() {
+            let a = ActorId::Person(pid);
+            let free = Instant::at_minute(p.plan.busy_until).max(now);
+            if !p.core.alive
+                || p.scene_held.is_some()
+                || p.ext.squad.is_some()
+                || p.on_road()
+                || free >= target
+                || we_sim::law::in_custody(&self.st, pid)
+            {
+                continue;
+            }
+            let Some(home) = self
+                .graphs
+                .get(&p.core.site)
+                .and_then(|g| g.home_of.get(&pid))
+                .copied()
+            else {
+                continue;
+            };
+            let row = self.st.whereabouts.where_is(a);
+            if row.is_some_and(|w| w.transit.is_none() && w.place != home) {
+                going.push((a, home, free));
+            }
+        }
+        for (a, home, free) in going {
+            self.st.whereabouts.relocate(a, home, None, free);
+            self.st.marks.end_contacts(a);
+        }
     }
 
     /// Puts everybody whom a skip that began at `from` took off screen where his schedule has him now: at work inside
@@ -496,7 +557,56 @@ impl<S: EventStore> Engine<S> {
 
     // ---- place graphs -------------------------------------------------------------------------
 
-    /// The place graphs of the sites with materialised people, as the state has them now.
+    /// Adds the settlements where remains lie at a place: they keep their places though nobody who is known lives there any more.
+    fn sites_of_remains(&self, sites: &mut BTreeSet<SiteId>) {
+        let items = &self.st.items;
+        let laid: BTreeSet<PlaceId> = items
+            .iter()
+            .filter(|it| it.lump.as_ref().is_some_and(|l| l.was.is_some()))
+            .filter_map(|it| match items.root(&it.at)? {
+                we_contracts::items::ItemAt::Place { holder, .. } => Some(*holder),
+                _ => None,
+            })
+            .collect();
+        for place in laid {
+            // The graphs in use only save the search: a place id belongs to one settlement.
+            let known = self.graphs.iter().find(|(_, g)| g.place(place).is_some());
+            let site = known
+                .map(|(site, _)| *site)
+                .or_else(|| we_sim::remains::place_kind(&self.st, place).map(|k| k.site));
+            sites.extend(site);
+        }
+    }
+
+    /// The houses that hold nothing and are nobody's home are forgotten. A lost home still counts: its people may go back.
+    fn drop_empty_houses(&mut self) {
+        if self.st.sites.values().all(|s| s.houses.is_empty()) {
+            return;
+        }
+        let items = &self.st.items;
+        let mut kept: BTreeSet<PlaceId> = items
+            .iter()
+            .filter_map(|it| match items.root(&it.at)? {
+                we_contracts::items::ItemAt::Place { holder, .. } => Some(*holder),
+                _ => None,
+            })
+            .collect();
+        for p in self.st.people.values().filter(|p| p.core.alive) {
+            let left = p.ext.left.as_ref();
+            let lost = [
+                p.ext.displaced.as_ref(),
+                left.and_then(|l| l.displaced.as_ref()),
+            ];
+            kept.extend(p.ext.home);
+            kept.extend(left.and_then(|l| l.home));
+            kept.extend(lost.into_iter().flatten().filter_map(|d| d.home));
+        }
+        for (_, s) in self.st.sites.iter_mut() {
+            s.houses.retain(|id, _| kept.contains(id));
+        }
+    }
+
+    /// The place graphs of the sites with materialised people or with remains, as the state has them now.
     pub(super) fn graphs_of_state(&self) -> BTreeMap<SiteId, SiteGraph> {
         let mut sites: BTreeSet<SiteId> = BTreeSet::new();
         for (_, p) in self.st.people.iter() {
@@ -504,6 +614,7 @@ impl<S: EventStore> Engine<S> {
                 sites.insert(p.core.site);
             }
         }
+        self.sites_of_remains(&mut sites);
         let mut graphs = BTreeMap::new();
         for site in sites {
             // Open water at the site: stored with it, from the hydrology of the planet, because this runs at every
@@ -569,10 +680,24 @@ impl<S: EventStore> Engine<S> {
                 .get(&g.graph.settlement)
                 .and_then(|old| old.home_of.get(&pid))
                 .copied();
+            let Some((label, address)) = self
+                .st
+                .people
+                .get(pid)
+                .map(|p| (we_sim::hazards::dwelling_key(p), p.ext.address))
+            else {
+                continue;
+            };
             // Another home in the new graph is no movement, so this comes before `put`.
-            we_sim::hazards::register_home(&mut self.st, pid, registered, home, |h| {
-                g.place(h).is_some()
-            });
+            we_sim::hazards::register_home(
+                &mut self.st,
+                pid,
+                registered,
+                home,
+                |h| g.place(h).is_some(),
+                label,
+                address,
+            );
             let here = self.st.whereabouts.place_of(ActorId::Person(pid));
             if !here.is_some_and(|h| g.place(h).is_some()) {
                 put(&mut self.st, ActorId::Person(pid), at);
@@ -594,6 +719,7 @@ impl<S: EventStore> Engine<S> {
             .copied()
             .collect();
         self.use_graphs(graphs);
+        self.drop_empty_houses();
         // What lies in the open country of a settlement that comes into focus is as old as it is now.
         for site in come {
             self.bring_strays(site, self.st.now);

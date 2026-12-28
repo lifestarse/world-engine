@@ -65,10 +65,7 @@ impl<S: EventStore> Engine<S> {
             return;
         }
         match we_sim::apply_effects(&mut self.st, &self.or, batch, None, at) {
-            Ok(ev) => {
-                self.log_sim(ev);
-                self.keep_cooked(batch);
-            }
+            Ok(ev) => self.log_sim(ev),
             Err(e) => self.gap(code, e.to_string()),
         }
     }
@@ -180,7 +177,7 @@ impl<S: EventStore> Engine<S> {
             rows.insert(*a, (facts, observers_of(run, *a)));
         }
         let world = ProcWorld { rows };
-        let reports = self.st.acts.advance_processes_of(
+        let mut reports = self.st.acts.advance_processes_of(
             cat,
             &we_acts::JudgeRules::default(),
             Some(&fams),
@@ -189,9 +186,18 @@ impl<S: EventStore> Engine<S> {
             at,
             run.spec.step_seconds(),
         );
-        for rep in &reports {
+        for rep in &mut reports {
             let facts = world.rows.get(&rep.actor).and_then(|r| r.0.as_ref());
             self.settle_long_act(rep, facts, at, "world.acts.process");
+            // What decides how it came out lands after this moment and is told then (`tell_end`), not the roll it began
+            // with.
+            let cls = self.st.acts.processes.get(&rep.id);
+            let cls = cls.map(|p| p.plan.frame.cls.clone());
+            if rep.state == ProcState::Done
+                && cls.is_some_and(|cls| self.end_waits(rep.actor, &cls))
+            {
+                rep.feel = Feel::Going;
+            }
         }
         self.st.acts.sweep_processes();
         // What the family re-checks leave in the cached adapters a save would lose (ACTS-10).
@@ -236,8 +242,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Applies the report of a long act to the world: its contract (`apply_late_contract`, then
-    /// `settle_made`; a refused batch is the gap `code`; without the state `cooked` of an act that does not cook,
-    /// `typed::food_contract`), then the typed effects the contract has no variant for
+    /// `settle_made`; a refused batch is the gap `code`), then the typed effects the contract has no variant for
     /// (`route_late`), then its end as an event. An act that stopped unfinished leaves its attended
     /// work with it, whoever stopped it: the residue held for its end (products, work on matter, needs,
     /// moods) is dropped, and so is the held outcome of a social act: a song broken off pleases nobody. Not so the residue of an act that is done, whatever he does next, and that
@@ -270,14 +275,10 @@ impl<S: EventStore> Engine<S> {
         if rep.state == ProcState::Stopped {
             self.acts_ext.router.cancel(rep.actor);
         }
-        let contract = match self.st.acts.processes.get(&rep.id) {
-            Some(p) => typed::food_contract(&p.plan.frame.cls, staged, &rep.contract),
-            None => rep.contract.clone(),
-        };
         // The contract lands at the end of the reported tick (`act_end`), as that of an act at once.
-        let end = act_end(&contract, rep.actor, at);
-        self.apply_late_contract(&contract, staged, end, code);
-        self.settle_made(&contract, staged, n);
+        let end = act_end(&rep.contract, rep.actor, at);
+        self.apply_late_contract(&rep.contract, staged, end, code);
+        self.settle_made(&rep.contract, staged, n);
         self.route_late(rep, staged, facts, at);
         let since = self
             .st
@@ -596,7 +597,7 @@ impl<S: EventStore> Engine<S> {
     pub(crate) fn acts_day(&mut self, at: Instant, day: i64, closes: i64) {
         // A strike of a path that did not go through the clock.
         self.ground_struck();
-        self.burn_elements(at);
+        self.burn_fires(at);
         let items = &self.st.items;
         self.acts_ext
             .elements

@@ -133,13 +133,22 @@ pub enum SimEvent {
         goods: Vec<String>,
         cause: String,
     },
-    /// \[NEW\] Things lying in a place a hazard hit were destroyed, broken or wetted. `place` is "{PlaceId:?}".
+    /// \[NEW\] Things lying in a place a hazard hit were destroyed or broken. `place` is "{PlaceId:?}".
     ThingsLost {
         site: SiteId,
         place: String,
         goods: Vec<String>,
         cause: String,
     },
+    /// \[NEW\] Things that lay in a fire. What is left of them is in their lumps. `place` is "{PlaceId:?}".
+    ThingsBurnt {
+        site: SiteId,
+        place: String,
+        goods: Vec<String>,
+        cause: String,
+    },
+    /// \[NEW\] A flood wetted `n` things that were dry. `place` is "{PlaceId:?}".
+    ThingsWet { site: SiteId, place: String, n: u32 },
     /// Knowledge upkeep forgot facts.
     Forgot { count: u32 },
     /// Tier change of a person (ARCHITECTURE.md 7.3).
@@ -200,6 +209,18 @@ pub enum SimEvent {
         species: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<ItemId>,
+        at: Instant,
+    },
+    /// \[NEW\] People did to a dead person what their custom asks. `item` is the body, `hands` who did it, from `begin`
+    /// to `at`; `place` is "{PlaceId:?}".
+    Buried {
+        who: PersonId,
+        item: ItemId,
+        site: SiteId,
+        way: crate::state::Way,
+        place: String,
+        hands: Vec<PersonId>,
+        begin: Instant,
         at: Instant,
     },
     /// Observations of the focus in a wild patch stepped by the world clock (s10 4.7).
@@ -293,6 +314,8 @@ impl SimEvent {
             SimEvent::HomeDamaged { .. } => "sim.home_damaged",
             SimEvent::ItemsLost { .. } => "sim.items_lost",
             SimEvent::ThingsLost { .. } => "sim.things_lost",
+            SimEvent::ThingsBurnt { .. } => "sim.things_burnt",
+            SimEvent::ThingsWet { .. } => "sim.things_wet",
             SimEvent::Forgot { .. } => "sim.forgot",
             SimEvent::LodChanged { .. } => "sim.lod_changed",
             SimEvent::Rollup { .. } => "sim.rollup",
@@ -306,6 +329,7 @@ impl SimEvent {
             SimEvent::Hazard { .. } => "sim.hazard",
             SimEvent::CreatureDied { .. } => "sim.creature_died",
             SimEvent::Remains { .. } => "sim.remains",
+            SimEvent::Buried { .. } => "sim.buried",
             SimEvent::PatchObserved { .. } => "sim.patch_observed",
             SimEvent::PatchStopped { .. } => "sim.patch_stopped",
             SimEvent::PersonBorn { .. } => "sim.person_born",
@@ -354,6 +378,7 @@ impl SimEvent {
             | SimEvent::JourneyBegan { who, .. }
             | SimEvent::JourneyEnded { who, .. }
             | SimEvent::Birthday { who, .. }
+            | SimEvent::Buried { who, .. }
             | SimEvent::Background { who, .. } => Some(ActorId::Person(*who)),
             SimEvent::Offence { actor, .. } => Some(ActorId::Person(*actor)),
             SimEvent::Remains { who, .. } => who.map(ActorId::Person),
@@ -378,6 +403,9 @@ impl SimEvent {
             | SimEvent::Mustered { site, .. }
             | SimEvent::HomeDamaged { site, .. }
             | SimEvent::ThingsLost { site, .. }
+            | SimEvent::ThingsBurnt { site, .. }
+            | SimEvent::ThingsWet { site, .. }
+            | SimEvent::Buried { site, .. }
             | SimEvent::Conceived { site, .. }
             | SimEvent::Wed { site, .. }
             | SimEvent::CameOfAge { site, .. }

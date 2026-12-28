@@ -7,6 +7,8 @@
 use crate::actions::EntityId;
 use crate::error::ContractError;
 use crate::keys::*;
+use crate::lump::Sink;
+use crate::makeup;
 use crate::scales::*;
 use crate::simple::SimpleValue;
 use crate::validate::{Errs, Record};
@@ -30,6 +32,18 @@ pub enum Party {
     Place(PlaceId),
     /// Outside the modelled economy: nature (foraging, rain), consumption, spoilage.
     World,
+}
+
+/// \[NEW\] Where food is.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FoodAt {
+    /// In the larder of this party; the world has none.
+    Of(Party),
+    /// On the stall of this site.
+    Market(SiteId),
+    /// Out of the lots: `Grown` is only a source, every other sink only an end.
+    Out(Sink),
 }
 
 /// Where somebody moves to.
@@ -207,6 +221,23 @@ pub enum Effect {
         to: Party,
         good: GoodId,
         count: i32,
+    },
+    /// \[NEW\] Food goes by weight from one place to another; `Thing` never carries food.
+    Food {
+        from: FoodAt,
+        to: FoodAt,
+        spec: SpecKey,
+        grams: u32,
+    },
+    /// \[NEW\] Heats food of a larder, that of `by`, in a medium of makeup.json for so many seconds. What becomes of it
+    /// is worked out by the laws.
+    Cook {
+        who: PersonId,
+        by: Party,
+        spec: SpecKey,
+        grams: u32,
+        way: String,
+        seconds: u32,
     },
     Tie {
         a: PersonId,
@@ -404,6 +435,8 @@ impl Effect {
             | Effect::Skill { .. }
             | Effect::Money { .. }
             | Effect::Thing { .. }
+            | Effect::Food { .. }
+            | Effect::Cook { .. }
             | Effect::Tie { .. }
             | Effect::Obligation { .. } => StoreOwner::Mind,
             Effect::Learn { .. }
@@ -438,6 +471,8 @@ impl Effect {
             Effect::Skill { .. } => "skill",
             Effect::Money { .. } => "money",
             Effect::Thing { .. } => "thing",
+            Effect::Food { .. } => "food",
+            Effect::Cook { .. } => "cook",
             Effect::Tie { .. } => "tie",
             Effect::Wound { .. } => "wound",
             Effect::Aid { .. } => "aid",
@@ -485,12 +520,53 @@ impl Record for Effect {
                 }
             }
             Effect::Thing {
-                from, to, count, ..
+                from,
+                to,
+                good,
+                count,
             } => {
                 e.rule(from == to, "effect.thing.to", "a transfer to oneself");
                 if *count <= 0 {
                     e.bad("effect.thing.count", InvalidReason::Negative);
                 }
+                e.rule(
+                    makeup::is_food(good.as_str()),
+                    "effect.thing.good",
+                    "food goes by weight",
+                );
+            }
+            Effect::Food {
+                from, to, grams, ..
+            } => {
+                e.rule(from == to, "effect.food.to", "a transfer to oneself");
+                e.rule(
+                    match from {
+                        FoodAt::Of(party) => *party == Party::World,
+                        FoodAt::Market(_) => false,
+                        FoodAt::Out(sink) => *sink != Sink::Grown,
+                    },
+                    "effect.food.from",
+                    "food comes from a larder, a market or the fields",
+                );
+                e.rule(
+                    match to {
+                        FoodAt::Of(party) => *party == Party::World,
+                        FoodAt::Market(_) => false,
+                        FoodAt::Out(sink) => *sink == Sink::Grown,
+                    },
+                    "effect.food.to",
+                    "food goes to a larder, a market or out of the world of lots",
+                );
+                e.rule(*grams == 0, "effect.food.grams", "no food");
+            }
+            Effect::Cook { by, grams, way, .. } => {
+                e.rule(
+                    *by == Party::World,
+                    "effect.cook.by",
+                    "the world has no larder",
+                );
+                e.rule(*grams == 0, "effect.cook.grams", "no food");
+                e.non_empty("effect.cook.way", way);
             }
             Effect::Tie { a, b, .. } => e.rule(a == b, "effect.tie.b", "a tie to oneself"),
             Effect::Known { who, whom } => {

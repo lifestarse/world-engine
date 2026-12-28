@@ -14,21 +14,22 @@
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::type_complexity)]
 
-pub mod common;
-pub mod food;
 pub mod body_care;
+pub mod common;
 pub mod craft;
-pub mod trades;
-pub mod land;
 pub mod family;
-pub mod rx;
-pub mod typed;
+pub mod food;
+pub mod grave;
+pub mod land;
 pub mod route;
+pub mod rx;
+pub mod trades;
+pub mod typed;
 
-pub use family::{catalog, lower, lower_all, Lowered, MaterialFamily, Residue, StageError, Staged};
-pub use typed::{bound_roles, judge_typed, outcome_typed, Typed, TypedVerdict};
-pub use route::{next_act_n, owner_of, Owner, ResidueRouter, ResidueSink};
 pub use elements::ports::LocalPorts;
+pub use family::{catalog, lower, lower_all, Lowered, MaterialFamily, Residue, StageError, Staged};
+pub use route::{next_act_n, owner_of, Owner, ResidueRouter, ResidueSink};
+pub use typed::{bound_roles, judge_typed, outcome_typed, Typed, TypedVerdict};
 pub mod elements;
 
 pub use common::*;
@@ -37,4 +38,3 @@ pub use common::*;
 pub const DOMAINS: &[we_core::rng::Domain] = &[common::DOMAIN, common::DAY_DOMAIN];
 /// Event kinds this crate defines, with their audiences (ARCHITECTURE.md 11 item 10). Act rows are we-acts kinds.
 pub const KIND_AUDIENCES: &[(&str, we_core::event::Audience)] = &[];
-

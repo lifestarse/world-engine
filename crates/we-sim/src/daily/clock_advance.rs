@@ -3,8 +3,7 @@
 use super::*;
 use std::collections::BTreeMap;
 use we_core::units::Money;
-use we_mind::agency::background::provision;
-use we_mind::person::money::{good, goods, meal_price, unit_price, MONTH_DAYS};
+use we_mind::person::money::{meal_price, MONTH_DAYS};
 
 /// \[NEW\] (goldens:G6, ARCHITECTURE.md 7.2) The Statistical tier of a site: the time from its cursor to
 /// `at`, the last local midnight of a timeline year (`year_ends`) or the last one before somebody arrives
@@ -15,7 +14,7 @@ use we_mind::person::money::{good, goods, meal_price, unit_price, MONTH_DAYS};
 /// nobody falls on days the daily pipeline settles later). Nobody works, buys or talks, so no cash moves, and the
 /// paydays and rents of these days lapse, that of the last midnight with them (`lapse_dues`): the next midnight pays
 /// what is due on the day after. Whom a cataclysm of the span wounds lives his days since then before the year is closed
-/// (`settle_unwell`). The step writes one `Rollup` and one
+/// (`settle_unwell`), and the burials due by its end are done. The step writes one `Rollup` and one
 /// `RolledUp` row. What is left of the last year of a skip is settled as missed days when the site is
 /// simulated again (`settle_missed`).
 pub(super) fn statistical_year(
@@ -36,6 +35,7 @@ pub(super) fn statistical_year(
     // Nobody works here, so the days without work are not counted.
     out.extend(settle_unwell(st, or, site, at, &mut BTreeMap::new()));
     out.extend(settle_country(st, or, site, (first, day), at));
+    out.extend(crate::burial::settle(st, or, at));
     rest_bodies(st, site, at, |_| true);
     for pid in st.residents(site) {
         if let Some(p) = st.people.get_mut(pid) {
@@ -143,6 +143,7 @@ pub(super) fn sampled_days(
         // Whom a cataclysm hurt lives his days since, and who has meals missing goes without them now.
         out.extend(settle_unwell(st, or, site, end, &mut unfit));
         out.extend(settle_country(st, or, site, (first, day), end));
+        out.extend(crate::burial::settle(st, or, end));
         rest_bodies(st, site, end, |_| true);
         settle_hours(st, site, end);
         if let Some(s) = st.sites.get_mut(site) {
@@ -471,7 +472,8 @@ pub(super) fn stamp(ev: &SimEvent, from: Instant, to: Instant, carry: Instant) -
         SimEvent::Arrived { at, .. }
         | SimEvent::JourneyEnded { at, .. }
         | SimEvent::Body { at, .. }
-        | SimEvent::Remains { at, .. } => *at,
+        | SimEvent::Remains { at, .. }
+        | SimEvent::Buried { at, .. } => *at,
         _ => carry,
     };
     t.max(carry).max(from).min(to)
@@ -543,6 +545,7 @@ pub fn fold_timed(
     }
     let dead = settle_deaths(st, or, horizon);
     out.extend(own_instants(dead, horizon));
+    out.extend(crate::burial::settle(st, or, horizon));
     out.extend(crate::lights::burn_lights(st, horizon));
     out.sort_by_key(|(t, _)| *t);
     st.now = horizon;
@@ -593,7 +596,7 @@ pub fn advance_timed(
     let mut living = Living::of(st);
     while st.now < until {
         // Fixed boundaries: local-day starts, the minutes hazards strike, natural-death instants (so nobody acts
-        // after dying, however the interval is split), the ends of fires and candles, and arrivals.
+        // after dying, however the interval is split), the ends of fires and candles, arrivals, and burials.
         let now = st.now;
         let death = st
             .people
@@ -603,10 +606,17 @@ pub fn advance_timed(
             .min();
         let out_at = crate::lights::next_out(st, now, until);
         let arrival = road::next_arrival(st, now);
-        let t = [next_boundary(st, now, until), death, out_at, arrival]
-            .into_iter()
-            .flatten()
-            .fold(until, Instant::min);
+        let burial = crate::burial::next_due(st, now);
+        let t = [
+            next_boundary(st, now, until),
+            death,
+            out_at,
+            arrival,
+            burial,
+        ]
+        .into_iter()
+        .flatten()
+        .fold(until, Instant::min);
         let mut carry = now;
         let (_, ev) = crate::agents::run_npcs(st, or, exec, t, or.cfg.step_limit);
         for e in ev {
@@ -624,6 +634,7 @@ pub fn advance_timed(
         out.extend(strike_sites(st, or, t));
         out.extend(settle_roads(st, or, &mut living, t));
         out.extend(settle_deaths(st, or, t).into_iter().map(|e| (t, e)));
+        out.extend(crate::burial::settle(st, or, t));
         out.extend(drive_patches(st, or, t).into_iter().map(|e| (t, e)));
         st.now = t;
     }
@@ -1000,11 +1011,11 @@ pub(super) fn resident_cash(st: &WorldState, site: SiteId) -> i64 {
 /// The economy of `rest` folded days of `site` from `first` \[NEW\] (the part of a fold beyond
 /// `ROLLUP_EXACT_DAYS`), moved at `to`, the start of the last of them. It is settled month by month on the households
 /// themselves: the days without work withheld (`work::withhold`, with the days each body was `unfit_days`), the
-/// incomes, the food, the rents. Every resident, with or without a job, eats what his body needs from the purse of
-/// his household; the country feeds its prisoners and soldiers. Food costs the mean of the time
+/// incomes, the food, the rents. A household takes what its bodies need out of its larder and the stall
+/// (`larder::month_round`); the country feeds its prisoners and soldiers, who are charged the mean price of the time
 /// (`prices::mean_prices`). Meals nobody could pay are owed to the body (`OffHours::short`), which goes without them
 /// at the end of the stretch (`settle_unwell`). Moves are applied person by person, so one member never
-/// overdraws the purse another has already spent.
+/// overdraws the purse another has already spent; the food goes household by household.
 pub(crate) fn sampled_economy(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -1024,13 +1035,8 @@ pub(crate) fn sampled_economy(
     let mut out: Vec<SimEvent> = crate::prices::market_gap(st, or, site, start)
         .into_iter()
         .collect();
-    let prices = crate::prices::mean_prices(st, or, site, start, to).and_then(|x| {
-        Some((
-            unit_price(&good(goods::GROCERIES), x).ok()?,
-            meal_price(x).ok()?,
-        ))
-    });
-    let Some((price, meal)) = prices else {
+    let meal = crate::prices::mean_prices(st, or, site, start, to).and_then(|x| meal_price(x).ok());
+    let Some(meal) = meal else {
         out.extend(st.gap("sim.rollup.economy", format!("{site:?}:price")));
         return out;
     };
@@ -1052,15 +1058,36 @@ pub(crate) fn sampled_economy(
         out.extend(settle_periodic(st, or, site, to, |econ, pid, _| {
             we_mind::effects::econ_day(econ, pid, last).0
         }));
+        // What each household owes its members of the block: the energy, and each of them with his meals.
+        let mut tables: BTreeMap<PersonId, (f64, Vec<(PersonId, u32)>)> = BTreeMap::new();
         for pid in st.residents(site) {
             let Some(p) = st.people.get(pid).filter(|p| p.scene_held.is_none()) else {
                 continue;
             };
             let boarded = crate::work::days_boarded(st, pid, from, n).min(n);
             let each = meals_due(p, day_min);
-            let meals = each * (n - boarded);
-            // A site without a country has nobody to charge: the food is then the outside world's.
-            if let (true, Some(c)) = (boarded > 0, country) {
+            // His body goes through the stretch as it is, so he eats what it spends at rest.
+            let kcal_day = p.body.as_ref().map_or(
+                f64::from(each) * we_contracts::larder::market().meal_kcal,
+                |b| {
+                    b.needs
+                        .reserves
+                        .spend_kcal(day_min as f64, 1.0, b.extra_kcal_day)
+                },
+            );
+            if n > boarded {
+                let head = crate::household::purse_head(st, pid).unwrap_or(pid);
+                let table = tables.entry(head).or_default();
+                table.0 += kcal_day * f64::from(n - boarded);
+                table.1.push((pid, each * (n - boarded)));
+            }
+            if boarded == 0 {
+                continue;
+            }
+            // The stall holds the food of a few days, so the board of months comes out of the fields.
+            off_the_fields(st, or, kcal_day * f64::from(boarded), to, &mut out);
+            // A site without a country has nobody to charge.
+            if let Some(c) = country {
                 let cost = Money(meal.0.saturating_mul(i64::from(each * boarded)));
                 let fx = [we_contracts::effect::Effect::Money {
                     from: Party::Polity(c),
@@ -1072,28 +1099,23 @@ pub(crate) fn sampled_economy(
                     Err(e) => out.extend(st.gap("sim.daily.board", format!("{pid:?}:{e}"))),
                 }
             }
-            let Some(purse) = crate::household::pooled_econ(st, pid) else {
+        }
+        let (t0, t1) = (clock.day_start(from), clock.day_start(last));
+        for (head, (kcal, eaters)) in tables {
+            if !(kcal > 0.0) {
                 continue;
-            };
-            let table = provision(&purse, pid, price, Party::World, meals);
-            let fx = crate::household::pay_from_purse(st, pid, table.effects);
-            let paid = if fx.is_empty() {
-                Ok(Vec::new())
-            } else {
-                apply_effects(st, or, &fx, None, to)
-            };
-            let missed = match paid {
-                Ok(ev) => {
-                    out.extend(ev);
-                    table.missed
+            }
+            let (got, ev) = crate::larder::month_round(st, or, site, head, t0, t1, kcal);
+            out.extend(ev);
+            if !got.short {
+                continue;
+            }
+            // What lacks, all at the table lack alike.
+            let lack = (1.0 - f64::from(got.kcal) / kcal).clamp(0.0, 1.0);
+            for (pid, meals) in eaters {
+                if let Some(p) = st.people.get_mut(pid) {
+                    p.ext.off.short += (f64::from(meals) * lack).round() as u32;
                 }
-                Err(e) => {
-                    out.extend(st.gap("sim.rollup.economy", format!("{site:?}:{pid:?}:{e}")));
-                    meals
-                }
-            };
-            if let Some(p) = st.people.get_mut(pid) {
-                p.ext.off.short += missed;
             }
         }
         out.extend(settle_periodic(st, or, site, to, |econ, pid, cash| {
@@ -1168,7 +1190,7 @@ pub(super) fn rents_due(
 }
 
 /// \[NEW\] The rows of a stretch that ends at `at`: a death keeps its own instant, and what follows from it (its estate,
-/// the news, the mourning) has that of the death; what happened in a body, and remains, have their own.
+/// the news, the mourning) has that of the death; what happened in a body, remains and burials have their own.
 pub(super) fn own_instants(rows: Vec<SimEvent>, at: Instant) -> Vec<(Instant, SimEvent)> {
     let mut t = at;
     let mut out = Vec::with_capacity(rows.len());
@@ -1176,10 +1198,11 @@ pub(super) fn own_instants(rows: Vec<SimEvent>, at: Instant) -> Vec<(Instant, Si
         if let SimEvent::PersonDied { at: died, .. } = &e {
             t = *died;
         }
-        let own = if let SimEvent::Body { at: own, .. } | SimEvent::Remains { at: own, .. } = &e {
-            *own
-        } else {
-            t
+        let own = match &e {
+            SimEvent::Body { at, .. }
+            | SimEvent::Remains { at, .. }
+            | SimEvent::Buried { at, .. } => *at,
+            _ => t,
         };
         out.push((own, e));
     }
@@ -1208,7 +1231,7 @@ pub(super) fn settle_off_screen(
 
 /// \[NEW\] (life:WB-12) One folded day of a site: the systems of `DailySystem::in_fold` in the order of the
 /// pipeline, after the hazards of the ended day, the ageing of the bodies (`age_folded`) and the natural deaths of the day.
-/// Returns its rows and the net cash its economy moved to
+/// Last come the burials that are due. Returns its rows and the net cash its table and its economy moved to
 /// the residents. The daily reports of the economy (background days, skill gains) and of the talks (tie
 /// changes) are not rows of the log: the state has their results, `RolledUp` the sum. Weather, hazards
 /// and what they did to people are reported as on any other day.
@@ -1228,13 +1251,13 @@ pub(super) fn folded_day(
     out.extend(crate::hazards::strike_due(st, or, site, at, false));
     out.extend(age_folded(st, or, site, at));
     out.extend(settle_off_screen(st, or, site, at));
-    let mut net_cash = 0;
+    let mut net_cash = 0i64;
     for sys in DAILY_PIPELINE.into_iter().filter(|s| s.in_fold()) {
         let cash0 = resident_cash(st, site);
         let mut ev = sys.run_as(st, or, site, day, at, DayMode::Folded);
         match sys {
-            DailySystem::Economy => {
-                net_cash = resident_cash(st, site).saturating_sub(cash0);
+            DailySystem::Table | DailySystem::Economy => {
+                net_cash = net_cash.saturating_add(resident_cash(st, site).saturating_sub(cash0));
                 ev.retain(|e| !matches!(e, SimEvent::Background { .. } | SimEvent::Mind(_)));
             }
             DailySystem::TiesDecay => ev.retain(|e| !matches!(e, SimEvent::Mind(_))),
@@ -1247,6 +1270,7 @@ pub(super) fn folded_day(
     }
     // The hazards of minute 0 of the new day.
     out.extend(crate::hazards::strike_due(st, or, site, at, false));
+    out.extend(crate::burial::settle(st, or, at));
     settle_hours(st, site, at);
     (out, net_cash)
 }

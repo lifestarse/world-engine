@@ -196,8 +196,8 @@ pub fn reason_of(code: &str) -> RefuseReason {
         "no_water" | "no_water_source" | "no_water_in_hand" | "no_flow" => {
             RefuseReason::PlaceNoWater
         }
-        "no_heat" | "heat_wrong" | "heat_low" | "no_fire" | "no_fire_lit" | "no_flame"
-        | "no_air" => RefuseReason::PlaceNoFire,
+        "no_heat" | "heat_wrong" | "heat_low" | "too_low" | "no_fire" | "no_fire_lit"
+        | "no_flame" | "no_air" => RefuseReason::PlaceNoFire,
         "no_ground" | "not_diggable" | "no_soil" | "frozen_ground" | "bad_surface"
         | "no_surface" => RefuseReason::PlaceNoGround,
         "no_room" | "indoors" => RefuseReason::PlaceNoRoom,
@@ -691,6 +691,13 @@ pub enum MatEffect {
         tag: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thing: Option<EntityId>,
+    },
+    /// \[NEW\] How the act came out in the end, when what decided it is not the roll it began with (game that fled hurt after
+    /// a good stalk). It takes the place of the degree in what is told; the roll and the gain of skill stay.
+    Ended {
+        /// A value of 'Degree'.
+        degree: i8,
+        tag: String,
     },
     Port(PortCallBox),
 }

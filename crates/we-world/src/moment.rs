@@ -616,7 +616,7 @@ pub fn met_of_verb(v: &str) -> Option<f64> {
         "swim" => Activity::SwimLeisure,
         "tread" | "hold_on_water" => Activity::Tread,
         "bandage" | "tourniquet" | "aid" => Activity::HandWork,
-        "cook" => Activity::Cooking,
+        "cook" | "food.cook" => Activity::Cooking,
         "carry" => Activity::Carry7Level,
         _ => return None,
     };

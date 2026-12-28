@@ -1,7 +1,6 @@
 {
  "foods": {
   "groceries": {
-   "unit_kg": 1.5,
    "props": [
     "edible",
     "cookable",
@@ -10,17 +9,18 @@
    ],
    "cook": {
     "core_c": 70,
-    "boil": 40,
-    "fry": 30,
-    "roast": 40,
-    "bake": 50
+    "ways": [
+     "boil",
+     "fry",
+     "roast",
+     "bake"
+    ]
    },
    "into": {
     "cook": "portion"
    }
   },
   "portion": {
-   "unit_kg": 0.4,
    "props": [
     "edible",
     "perishable",
@@ -29,7 +29,6 @@
    ]
   },
   "water": {
-   "unit_kg": 1,
    "props": [
     "drinkable",
     "pourable",
@@ -38,14 +37,15 @@
    ],
    "cook": {
     "core_c": 70,
-    "boil": 10
+    "ways": [
+     "boil"
+    ]
    },
    "into": {
     "boil": "water"
    }
   },
   "meat": {
-   "unit_kg": 0.5,
    "props": [
     "edible",
     "sliceable",
@@ -59,16 +59,16 @@
    ],
    "cook": {
     "core_c": 71,
-    "boil": 60,
-    "fry": 25,
-    "roast": 50,
-    "bake": 60,
-    "smoke": 360,
-    "dry": 720
+    "ways": [
+     "boil",
+     "fry",
+     "roast",
+     "bake",
+     "smoke"
+    ]
    }
   },
   "fish": {
-   "unit_kg": 0.6,
    "props": [
     "edible",
     "sliceable",
@@ -83,16 +83,16 @@
    ],
    "cook": {
     "core_c": 63,
-    "boil": 25,
-    "fry": 15,
-    "roast": 30,
-    "bake": 35,
-    "smoke": 240,
-    "dry": 600
+    "ways": [
+     "boil",
+     "fry",
+     "roast",
+     "bake",
+     "smoke"
+    ]
    }
   },
   "fowl": {
-   "unit_kg": 1.2,
    "props": [
     "edible",
     "sliceable",
@@ -106,15 +106,16 @@
    ],
    "cook": {
     "core_c": 74,
-    "boil": 70,
-    "fry": 35,
-    "roast": 60,
-    "bake": 70,
-    "smoke": 300
+    "ways": [
+     "boil",
+     "fry",
+     "roast",
+     "bake",
+     "smoke"
+    ]
    }
   },
   "carcass": {
-   "unit_kg": 20,
    "props": [
     "butcherable",
     "perishable",
@@ -126,7 +127,6 @@
    }
   },
   "offal": {
-   "unit_kg": 0.5,
    "props": [
     "edible",
     "cookable",
@@ -136,16 +136,16 @@
    ],
    "cook": {
     "core_c": 71,
-    "boil": 60,
-    "fry": 25,
-    "roast": 50,
-    "bake": 60,
-    "smoke": 360,
-    "dry": 720
+    "ways": [
+     "boil",
+     "fry",
+     "roast",
+     "bake",
+     "smoke"
+    ]
    }
   },
   "egg": {
-   "unit_kg": 0.06,
    "props": [
     "edible",
     "cookable",
@@ -155,13 +155,14 @@
    ],
    "cook": {
     "core_c": 70,
-    "boil": 150,
-    "fry": 60,
-    "bake": 200
+    "ways": [
+     "boil",
+     "fry",
+     "bake"
+    ]
    }
   },
   "grain": {
-   "unit_kg": 1,
    "props": [
     "grindable",
     "cookable",
@@ -169,8 +170,10 @@
     "herbivore_food"
    ],
    "cook": {
-    "core_c": 95,
-    "boil": 40
+    "core_c": 80,
+    "ways": [
+     "boil"
+    ]
    },
    "into": {
     "grind": "flour",
@@ -181,15 +184,16 @@
    }
   },
   "flour": {
-   "unit_kg": 1,
    "props": [
     "mixable",
     "dry_store",
     "cookable"
    ],
    "cook": {
-    "core_c": 95,
-    "boil": 15
+    "core_c": 80,
+    "ways": [
+     "boil"
+    ]
    },
    "into": {
     "mix": "dough",
@@ -201,7 +205,6 @@
    }
   },
   "dough": {
-   "unit_kg": 1,
    "props": [
     "kneadable",
     "fermentable",
@@ -210,10 +213,12 @@
     "sliceable"
    ],
    "cook": {
-    "core_c": 95,
-    "bake": 45,
-    "fry": 15,
-    "boil": 10
+    "core_c": 80,
+    "ways": [
+     "boil",
+     "fry",
+     "bake"
+    ]
    },
    "into": {
     "bake": "bread",
@@ -223,7 +228,6 @@
    "ferment_h": 4
   },
   "bread": {
-   "unit_kg": 0.8,
    "props": [
     "edible",
     "sliceable",
@@ -231,13 +235,9 @@
     "perishable",
     "cooked",
     "herbivore_food"
-   ],
-   "cook": {
-    "dry": 240
-   }
+   ]
   },
   "flatbread": {
-   "unit_kg": 0.15,
    "props": [
     "edible",
     "perishable",
@@ -246,7 +246,6 @@
    ]
   },
   "dumplings": {
-   "unit_kg": 0.3,
    "props": [
     "edible",
     "perishable",
@@ -255,7 +254,6 @@
    ]
   },
   "porridge": {
-   "unit_kg": 0.4,
    "props": [
     "edible",
     "perishable",
@@ -264,7 +262,6 @@
    ]
   },
   "milk": {
-   "unit_kg": 1,
    "props": [
     "drinkable",
     "pourable",
@@ -276,7 +273,9 @@
    ],
    "cook": {
     "core_c": 72,
-    "boil": 10
+    "ways": [
+     "boil"
+    ]
    },
    "into": {
     "ferment": "soured_milk",
@@ -285,7 +284,6 @@
    "ferment_h": 18
   },
   "soured_milk": {
-   "unit_kg": 1,
    "props": [
     "drinkable",
     "pourable",
@@ -295,7 +293,6 @@
    ]
   },
   "butter": {
-   "unit_kg": 0.2,
    "props": [
     "edible",
     "meltable",
@@ -306,7 +303,6 @@
    "melt_c": 32
   },
   "fat": {
-   "unit_kg": 0.2,
    "props": [
     "meltable",
     "fat",
@@ -315,7 +311,6 @@
    "melt_c": 40
   },
   "lard": {
-   "unit_kg": 0.5,
    "props": [
     "edible",
     "sliceable",
@@ -329,12 +324,13 @@
    "melt_c": 45,
    "cook": {
     "core_c": 70,
-    "fry": 15,
-    "smoke": 360
+    "ways": [
+     "fry",
+     "smoke"
+    ]
    }
   },
   "cheese": {
-   "unit_kg": 0.5,
    "props": [
     "edible",
     "sliceable",
@@ -344,14 +340,12 @@
    "melt_c": 60
   },
   "salt": {
-   "unit_kg": 0.2,
    "props": [
     "salt",
     "dry_store"
    ]
   },
   "honey": {
-   "unit_kg": 0.5,
    "props": [
     "edible",
     "pourable",
@@ -366,7 +360,6 @@
    }
   },
   "mead": {
-   "unit_kg": 1,
    "props": [
     "drinkable",
     "pourable",
@@ -376,7 +369,6 @@
    ]
   },
   "berries": {
-   "unit_kg": 0.3,
    "props": [
     "edible",
     "dryable",
@@ -388,13 +380,9 @@
    "into": {
     "ferment": "brew"
    },
-   "ferment_h": 120,
-   "cook": {
-    "dry": 1440
-   }
+   "ferment_h": 120
   },
   "brew": {
-   "unit_kg": 1,
    "props": [
     "drinkable",
     "pourable",
@@ -404,7 +392,6 @@
    ]
   },
   "fruit": {
-   "unit_kg": 0.5,
    "props": [
     "edible",
     "sliceable",
@@ -417,13 +404,13 @@
    ],
    "cook": {
     "core_c": 80,
-    "boil": 20,
-    "bake": 30,
-    "dry": 1440
+    "ways": [
+     "boil",
+     "bake"
+    ]
    }
   },
   "vegetables": {
-   "unit_kg": 1,
    "props": [
     "edible",
     "sliceable",
@@ -437,10 +424,12 @@
    ],
    "cook": {
     "core_c": 85,
-    "boil": 25,
-    "fry": 15,
-    "roast": 30,
-    "bake": 40
+    "ways": [
+     "boil",
+     "fry",
+     "roast",
+     "bake"
+    ]
    },
    "into": {
     "ferment": "sauerkraut"
@@ -449,7 +438,6 @@
    "ferment_needs": "salt"
   },
   "sauerkraut": {
-   "unit_kg": 1,
    "props": [
     "edible",
     "perishable",
@@ -457,7 +445,6 @@
    ]
   },
   "mushrooms": {
-   "unit_kg": 0.5,
    "props": [
     "edible",
     "sliceable",
@@ -470,14 +457,14 @@
    ],
    "cook": {
     "core_c": 80,
-    "boil": 20,
-    "fry": 15,
-    "roast": 15,
-    "dry": 1440
+    "ways": [
+     "boil",
+     "fry",
+     "roast"
+    ]
    }
   },
   "herbs": {
-   "unit_kg": 0.05,
    "props": [
     "dryable",
     "steepable",
@@ -486,13 +473,9 @@
    ],
    "into": {
     "steep": "decoction"
-   },
-   "cook": {
-    "dry": 720
    }
   },
   "decoction": {
-   "unit_kg": 1,
    "props": [
     "drinkable",
     "pourable",
@@ -501,7 +484,6 @@
    ]
   },
   "nuts": {
-   "unit_kg": 0.3,
    "props": [
     "edible",
     "grindable",
@@ -514,21 +496,18 @@
    }
   },
   "nut_flour": {
-   "unit_kg": 0.3,
    "props": [
     "edible",
     "dry_store"
    ]
   },
   "hay": {
-   "unit_kg": 5,
    "props": [
     "herbivore_food",
     "dry_store"
    ]
   },
   "peas": {
-   "unit_kg": 1,
    "props": [
     "cookable",
     "dry_store",
@@ -536,7 +515,9 @@
    ],
    "cook": {
     "core_c": 95,
-    "boil": 90
+    "ways": [
+     "boil"
+    ]
    },
    "into": {
     "boil": "porridge"
@@ -546,7 +527,6 @@
    }
   },
   "turnip": {
-   "unit_kg": 0.3,
    "props": [
     "edible",
     "sliceable",
@@ -558,14 +538,15 @@
    ],
    "cook": {
     "core_c": 85,
-    "boil": 25,
-    "fry": 15,
-    "roast": 30,
-    "bake": 40
+    "ways": [
+     "boil",
+     "fry",
+     "roast",
+     "bake"
+    ]
    }
   },
   "potato": {
-   "unit_kg": 0.3,
    "props": [
     "edible",
     "sliceable",
@@ -577,10 +558,12 @@
    ],
    "cook": {
     "core_c": 90,
-    "boil": 25,
-    "fry": 15,
-    "roast": 40,
-    "bake": 50
+    "ways": [
+     "boil",
+     "fry",
+     "roast",
+     "bake"
+    ]
    }
   }
  }

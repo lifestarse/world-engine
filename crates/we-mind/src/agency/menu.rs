@@ -3,11 +3,13 @@
 //! sees the same options and costs the built-in brain does. Ordered by verb id.
 
 use crate::agency::schedule::Role;
-use crate::person::verbs::{precheck, OpenCtx, ResourceLaw, VerbArgs, VerbPlan};
+use crate::person::money::{good, goods};
+use crate::person::verbs::{precheck, shop_grams, OpenCtx, ResourceLaw, VerbArgs, VerbPlan};
 use crate::person::Econ;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use we_contracts::keys::VerbKey;
+use we_contracts::keys::{GoodId, VerbKey};
+use we_contracts::larder::market;
 
 /// One menu row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -22,7 +24,7 @@ pub struct MenuEntry {
     pub refused: Option<ResourceLaw>,
 }
 
-/// The menu: each verb with default args (and the extra eat-out and buy-groceries rows).
+/// The menu: each verb with default args (and the extra eat-out row and a row for every ware).
 pub fn action_menu(
     verbs: &BTreeMap<VerbKey, Role>,
     econ: Option<&Econ>,
@@ -38,13 +40,22 @@ pub fn action_menu(
                 ..VerbArgs::default()
             }),
             "buy" => {
-                variants = ["groceries", "soap", "water"]
-                    .iter()
-                    .map(|g| VerbArgs {
-                        good: Some(crate::person::money::good(g)),
+                // Food by the weight of one trip, the rest by the piece.
+                variants = market()
+                    .sells
+                    .keys()
+                    .filter_map(|spec| {
+                        Some(VerbArgs {
+                            good: Some(GoodId::new(spec.as_str()).ok()?),
+                            grams: Some(shop_grams(spec)?),
+                            ..VerbArgs::default()
+                        })
+                    })
+                    .chain([goods::SOAP, goods::WATER].map(|g| VerbArgs {
+                        good: Some(good(g)),
                         count: Some(1),
                         ..VerbArgs::default()
-                    })
+                    }))
                     .collect();
             }
             _ => {}

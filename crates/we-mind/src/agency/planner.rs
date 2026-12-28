@@ -1,5 +1,5 @@
 //! [NEW] s07 8.2: the needs-to-goals planner. When the chosen role cannot be satisfied directly it expands
-//! one level (bounded depth 2): Eat -> eat a portion, else cook groceries, else buy groceries if the shop is
+//! one level (bounded depth 2): Eat -> eat what is ready, else cook, else buy food if the shop is
 //! open and cash allows, else eat out if the cafe is open. Housing -> pay_rent. Drink, Wash, Sleep, Work,
 //! Rest, Talk map to their verb. Care -> go to a healer, else bandage himself; Help -> bandage who bleeds, tend who
 //! lies unconscious. Deterministic: the expansion order is fixed and refused verbs are
@@ -8,19 +8,20 @@
 use crate::agency::choose::HelpNeed;
 use crate::agency::schedule::{sleep_len, Role};
 use crate::person::money::{
-    good, goods, meal_price, rent_owed, unit_price, SitePrices, OUTSIDE_TIMES,
+    food_price, grams_for, main_ware, meal_price, rent_owed, SitePrices, OUTSIDE_TIMES,
 };
-use crate::person::verbs::{is_open, verb, vkey, EatWhere, OpenKind, VerbArgs};
+use crate::person::verbs::{
+    has_raw, is_open, shop_grams, verb, vkey, EatWhere, OpenKind, VerbArgs,
+};
 use crate::person::work::WeekCalendar;
 use crate::person::Econ;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use we_body::signs::WoundNeed;
-use we_contracts::keys::VerbKey;
+use we_contracts::keys::{GoodId, VerbKey};
+use we_contracts::larder::market;
 use we_core::time::LocalDay;
 
-/// Groceries bought in one trip by the planner.
-pub const BUY_GROCERIES: u32 = 2;
 /// \[NEW\] Dress a wound, his own or another's.
 pub const BANDAGE: &str = "bandage";
 /// \[NEW\] Go to a healer.
@@ -67,6 +68,29 @@ fn step(v: &str, args: VerbArgs, depth: u8) -> Step {
     }
 }
 
+/// \[NEW\] What he buys to eat: the main ware of the market, for the days until the next trip as far as his money goes, but
+/// not less than a meal.
+fn food_to_buy(cash: i64, prices: SitePrices) -> Option<VerbArgs> {
+    let spec = main_ware()?;
+    let full = shop_grams(spec)?;
+    let price = food_price(spec, full, prices).ok()?.0;
+    let grams = if cash >= price {
+        full
+    } else {
+        // The price goes with the weight.
+        u32::try_from(i128::from(full) * i128::from(cash.max(0)) / i128::from(price)).ok()?
+    };
+    let meal = grams_for(spec, market().meal_kcal)?.min(full);
+    if grams < meal {
+        return None;
+    }
+    Some(VerbArgs {
+        good: Some(GoodId::new(spec.as_str()).ok()?),
+        grams: Some(grams),
+        ..VerbArgs::default()
+    })
+}
+
 /// Candidate steps for a role, best first (refused verbs removed).
 pub fn expand(role: Role, ctx: &PlanCtx<'_>, refused: &BTreeSet<VerbKey>) -> Vec<Step> {
     let e = ctx.econ;
@@ -83,38 +107,16 @@ pub fn expand(role: Role, ctx: &PlanCtx<'_>, refused: &BTreeSet<VerbKey>) -> Vec
     };
     match role {
         Role::Eat => {
-            if e.stock.count(&good(goods::PORTION)) > 0 {
+            if e.larder.kcal(true) > 0.0 {
                 out.push(step(verb::EAT, VerbArgs::default(), 1));
             }
-            if e.stock.count(&good(goods::GROCERIES)) > 0 {
+            if has_raw(&e.larder) {
                 out.push(step(verb::COOK, VerbArgs::default(), 2));
             }
-            let g = good(goods::GROCERIES);
-            if open(OpenKind::Shop)
-                && unit_price(&g, ctx.prices)
-                    .is_ok_and(|p| e.wallet.cash.0 >= p.0 * i64::from(BUY_GROCERIES))
-            {
-                out.push(step(
-                    verb::BUY,
-                    VerbArgs {
-                        good: Some(g.clone()),
-                        count: Some(BUY_GROCERIES),
-                        ..VerbArgs::default()
-                    },
-                    2,
-                ));
-            } else if open(OpenKind::Shop)
-                && unit_price(&g, ctx.prices).is_ok_and(|p| e.wallet.cash.0 >= p.0)
-            {
-                out.push(step(
-                    verb::BUY,
-                    VerbArgs {
-                        good: Some(g),
-                        count: Some(1),
-                        ..VerbArgs::default()
-                    },
-                    2,
-                ));
+            if open(OpenKind::Shop) {
+                if let Some(args) = food_to_buy(e.wallet.cash.0, ctx.prices) {
+                    out.push(step(verb::BUY, args, 2));
+                }
             }
             if open(OpenKind::Cafe)
                 && meal_price(ctx.prices).is_ok_and(|m| e.wallet.cash.0 >= OUTSIDE_TIMES * m.0)

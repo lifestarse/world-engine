@@ -12,7 +12,7 @@ use crate::effects::apply_effects;
 use crate::events::SimEvent;
 use crate::life::{apply_deaths, apply_deaths_at};
 use crate::oracles::{hours_between, WeatherOracle, WorldOracles};
-use crate::state::{NodeLoss, Person, WorldState};
+use crate::state::{House, NodeLoss, Person, WorldState};
 use crate::wide::{self, News, Reach};
 use std::collections::{BTreeMap, BTreeSet};
 use we_body::types::IllnessId;
@@ -22,7 +22,7 @@ use we_contracts::effect::{Effect, Party};
 use we_contracts::genesis::TechTier;
 use we_contracts::keys::GoodId;
 use we_contracts::lump::Sink;
-use we_contracts::scales::{FearState, ItemState};
+use we_contracts::scales::{FearState, ItemKind, ItemState};
 use we_contracts::space::{Address, Place, PlaceGraph};
 use we_core::id::{derive_id, ActorId, ItemId, PersonId, PlaceId, SiteId, WorldSeed};
 use we_core::rng::{Domain, Stream};
@@ -148,18 +148,25 @@ pub(crate) fn home_on(seed: WorldSeed, p: &Person, by: Instant) -> Option<PlaceI
 /// rebuild, which are judged later and by the new graph. It does not matter why he has another home: he lost the
 /// old one, or he moved in with somebody. `registered` is his home in the graph used until now; it differs from
 /// `ext.home` when he lost two homes since that graph was built. `known`: whether the new graph has a place.
+/// `label` and `address`: what the id of the home was made of (`dwelling_key`); the site keeps them (`SiteState::houses`).
 pub fn register_home(
     st: &mut WorldState,
     pid: PersonId,
     registered: Option<PlaceId>,
     home: Option<PlaceId>,
     known: impl Fn(PlaceId) -> bool,
+    label: String,
+    address: Option<Address>,
 ) {
     let Some(p) = st.people.get_mut(pid) else {
         return;
     };
+    let site = p.core.site;
     let named = core::mem::replace(&mut p.ext.home, home);
     let Some(home) = home else { return };
+    if let Some(s) = st.sites.get_mut(site) {
+        s.houses.insert(home, House { label, address });
+    }
     for old in [registered, named]
         .into_iter()
         .flatten()
@@ -1408,18 +1415,16 @@ fn lose_goods(
     }
 }
 
-/// \[NEW\] What the loss of the home takes from the counters of one resident, once per person and home. Fire
-/// takes all that is not worn gear; rubble and water spoil the food. Who was not in the home has the food of
-/// one day with him.
+/// \[NEW\] What the loss of the home takes from one resident, once per person and home. Fire takes all his counters that
+/// are no worn gear, and his larder lies in it as long as a room burns; rubble and water cost him the larder. Who was
+/// out has with him what he carries as things.
 fn home_goods_lost(
     st: &mut WorldState,
     or: &WorldOracles,
     pid: PersonId,
     cause: hz::HazardCause,
-    inside: bool,
     at: Instant,
 ) -> Vec<SimEvent> {
-    use we_mind::person::money::goods;
     let fire = matches!(
         cause,
         hz::HazardCause::HouseFire | hz::HazardCause::Lightning | hz::HazardCause::Wildfire
@@ -1432,22 +1437,63 @@ fn home_goods_lost(
         .stock
         .0
         .iter()
-        .filter(|(g, _)| crate::gear::spec(g.as_str()).is_none())
-        .filter(|(g, _)| fire || matches!(g.as_str(), goods::PORTION | goods::GROCERIES))
-        .map(|(g, n)| {
-            let carried = if !inside && g.as_str() == goods::PORTION {
-                we_mind::agency::background::MEALS_PER_DAY.min(*n)
-            } else {
-                0
-            };
-            (g.clone(), *n - carried)
-        })
-        .filter(|(_, n)| *n > 0)
+        .filter(|(g, n)| fire && **n > 0 && crate::gear::spec(g.as_str()).is_none())
+        .map(|(g, n)| (g.clone(), *n))
         .collect();
-    lose_goods(st, or, pid, lost, cause, at)
+    let food: BTreeSet<String> = p
+        .econ
+        .larder
+        .0
+        .iter()
+        .map(|lot| lot.spec.as_str().to_string())
+        .collect();
+    let mut out = lose_goods(st, or, pid, lost, cause, at);
+    if food.is_empty() {
+        return out;
+    }
+    if fire {
+        crate::larder::burn(st, or, pid, room_burns(), at);
+    } else {
+        crate::larder::throw_out(st, pid, Sink::Ground);
+    }
+    out.push(SimEvent::ItemsLost {
+        who: pid,
+        goods: food.into_iter().collect(),
+        cause: cause_code(cause).to_string(),
+    });
+    out
 }
 
-/// \[NEW\] (w1 3.28 gear) Things lying in a place a hazard hit, with what lies in them: burnt = gone, under rubble
+/// \[NEW\] How long a room burns.
+fn room_burns() -> Span {
+    Span::minutes(we_contracts::makeup::fire().room_min.ceil() as i64)
+}
+
+/// \[NEW\] Things without a known make-up that burn all the same: clothes, ropes, writings and lights by their kind, and
+/// the wooden ones by their name (the words that the acts tables call flammable).
+fn takes_fire(it: &we_contracts::items::Item) -> bool {
+    const WOODEN: [&str; 12] = [
+        "blanket",
+        "branch",
+        "brushwood",
+        "charcoal",
+        "cloth",
+        "firewood",
+        "log",
+        "oil",
+        "paper",
+        "plank",
+        "rag",
+        "stick",
+    ];
+    matches!(
+        it.kind,
+        ItemKind::Clothing | ItemKind::Rope | ItemKind::Text | ItemKind::Light
+    ) || WOODEN.contains(&it.spec.as_str())
+}
+
+/// \[NEW\] (w1 3.28 gear) Things lying in a place a hazard hit, with what lies in them: matter lies in the fire and the
+/// laws say what is left of it (`remains::in_fire`), a thing of no known make-up that burns is broken; under rubble
 /// (level 4) = broken, flooded = wet. Once per damage row, because a row is told only when it is new or worse.
 fn things_hit(
     st: &mut WorldState,
@@ -1464,6 +1510,13 @@ fn things_hit(
         _ if d.level >= 4 => Some(ItemState::Broken),
         _ => return Vec::new(),
     };
+    let burnt: BTreeSet<ItemId> = if to.is_none() {
+        crate::remains::in_fire(st, place, at, at.saturating_add(room_burns()))
+            .into_iter()
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let mut ids: Vec<ItemId> = st.items.at_place(place).iter().map(|i| i.id).collect();
     let mut k = 0;
     while let Some(id) = ids.get(k).copied() {
@@ -1474,45 +1527,75 @@ fn things_hit(
         }
         k += 1;
     }
-    if ids.is_empty() {
-        return Vec::new();
+    let mut out = Vec::new();
+    let mut unknown: BTreeSet<String> = BTreeSet::new();
+    // Whose state changes; what lies in the fire as matter keeps its own.
+    let hit: Vec<ItemId> = ids
+        .into_iter()
+        .filter(|id| {
+            let Some(it) = st.items.get(*id) else {
+                return false;
+            };
+            match to {
+                None if it.lump.is_some() => false,
+                None if takes_fire(it) => it.state != ItemState::Broken,
+                None => {
+                    unknown.insert(it.spec.as_str().to_string());
+                    false
+                }
+                Some(ItemState::Wet) => it.state != ItemState::Wet,
+                Some(_) => true,
+            }
+        })
+        .collect();
+    for spec in unknown {
+        out.extend(st.gap("world.fire.no_matter", spec));
     }
-    let goods: Vec<String> = ids
+    if hit.is_empty() && burnt.is_empty() {
+        return out;
+    }
+    let goods: Vec<String> = burnt
         .iter()
+        .chain(&hit)
         .filter_map(|id| st.items.get(*id))
         .map(|i| i.spec.as_str().to_string())
         .collect();
-    let mut out = Vec::new();
-    match to {
-        None => {
-            // From the inside out, so nothing falls out of a thing that burns. What burns goes into the air.
-            for id in ids.iter().rev() {
-                st.use_up(*id, None, Sink::Air);
-            }
-        }
-        Some(state) => {
-            let fx: Vec<Effect> = ids
-                .iter()
-                .map(|id| Effect::ItemState {
-                    item: *id,
-                    from: None,
-                    to: state,
-                })
-                .collect();
-            match apply_effects(st, or, &fx, None, at) {
-                Ok(ev) => out.extend(ev),
-                Err(e) => {
-                    out.extend(st.gap("sim.hazards.items", format!("{place:?}:{e}")));
-                    return out;
-                }
+    let fx: Vec<Effect> = hit
+        .iter()
+        .map(|id| Effect::ItemState {
+            item: *id,
+            from: None,
+            to: to.unwrap_or(ItemState::Broken),
+        })
+        .collect();
+    if !fx.is_empty() {
+        match apply_effects(st, or, &fx, None, at) {
+            Ok(ev) => out.extend(ev),
+            Err(e) => {
+                out.extend(st.gap("sim.hazards.items", format!("{place:?}:{e}")));
+                return out;
             }
         }
     }
-    out.push(SimEvent::ThingsLost {
-        site,
-        place: place.to_string(),
-        goods,
-        cause: cause_code(d.cause).to_string(),
+    let (place, cause) = (place.to_string(), cause_code(d.cause).to_string());
+    out.push(match to {
+        None => SimEvent::ThingsBurnt {
+            site,
+            place,
+            goods,
+            cause,
+        },
+        Some(ItemState::Wet) => SimEvent::ThingsWet {
+            site,
+            place,
+            n: u32::try_from(hit.len()).unwrap_or(u32::MAX),
+        },
+        Some(_) => SimEvent::ThingsLost {
+            site,
+            place,
+            goods,
+            cause,
+        },
     });
     out
 }
@@ -1904,12 +1987,8 @@ pub(crate) fn apply_world_effects_as(
                     out.extend(st.gap("sim.hazards.displaced", format!("{person:?}:no address")));
                     continue;
                 };
-                let fell = if let WorldEffect::Displaced { inside, .. } = e {
-                    Some(*inside)
-                } else {
-                    None
-                };
-                if fell.is_some() {
+                let fell = matches!(e, WorldEffect::Displaced { .. });
+                if fell {
                     out.extend(home_ruined(st, site, day, at, displaced, &from));
                 }
                 if first {
@@ -1929,20 +2008,11 @@ pub(crate) fn apply_world_effects_as(
                         cause,
                     });
                 }
-                match fell {
-                    // An ember fire drives him out and then takes the home, in one pass.
-                    Some(inside) if first || fled.contains(person) => out.extend(home_goods_lost(
-                        st,
-                        or,
-                        *person,
-                        displaced.cause,
-                        inside,
-                        at,
-                    )),
-                    None if first => {
-                        fled.insert(*person);
-                    }
-                    _ => {}
+                // An ember fire drives him out and then takes the home, in one pass.
+                if fell && (first || fled.contains(person)) {
+                    out.extend(home_goods_lost(st, or, *person, displaced.cause, at));
+                } else if !fell && first {
+                    fled.insert(*person);
                 }
             }
             WorldEffect::PriceShock { shock } => out.push(SimEvent::Hazard {

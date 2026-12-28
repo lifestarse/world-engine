@@ -16,6 +16,7 @@ use we_contracts::env::GroundHarm;
 use we_contracts::genesis::TechTier;
 use we_contracts::items::Item;
 use we_contracts::keys::{ControllerId, GoodId, LangId, PolityId, ProvinceId, SpeciesId};
+use we_contracts::larder::Market;
 use we_contracts::lump::{Lump, MatterBook, Sink};
 use we_contracts::polity::SiteReason;
 use we_contracts::scales::{LangLevel, Sex};
@@ -31,7 +32,7 @@ use we_core::store::Table;
 use we_core::time::{DayClock, Epoch, Instant, LocalDay, Span};
 use we_core::units::Money;
 use we_mind::agency::queue::{Plan, WhereLabel};
-use we_mind::person::money::{Accounts, Stock};
+use we_mind::person::money::Accounts;
 use we_mind::person::ties::Tie;
 use we_mind::{Econ, MindState, ObligationStore, TieBook};
 
@@ -228,8 +229,10 @@ pub enum Maternity {
 pub struct OffHours {
     /// World minutes \[from, to) that passed without a decision (`daily::pass_off_screen`), ascending, not settled yet.
     pub spans: Vec<(i64, i64)>,
-    /// Meals the body eats at its next step.
-    pub eaten: u32,
+    /// What the body eats at its next step: the energy that left the larders for this eater, kcal.
+    pub kcal: u32,
+    /// The water of that food, ml.
+    pub water_ml: u32,
     /// Off-screen meals of the running local day.
     pub had: u32,
     /// Off-screen meals of the running local day nobody could pay.
@@ -316,9 +319,6 @@ pub struct PlanExt {
     /// \[NEW\] Pregnant or nursing; None = neither.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maternity: Option<Maternity>,
-    /// \[NEW\] What is left of a portion opened at home, kcal.
-    #[serde(default)]
-    pub plate_kcal: i32,
     /// Minutes of the last meal, drink, wake-up, wash and talk (inputs of the NPC view, w1 3.14).
     pub last_meal: i64,
     pub last_drink: i64,
@@ -533,6 +533,28 @@ pub struct SiteState {
     /// \[NEW\] The life of the open country around, read once from the planet (`patch::wild_site`); None = not read.
     #[serde(default)]
     pub wild: Option<crate::patch::WildSite>,
+    /// \[NEW\] The stall of the settlement: the food the followed households may buy (`larder::fill`).
+    #[serde(default)]
+    pub market: Market,
+    /// \[NEW\] Dwellings that were somebody's home and hold something or somebody, by place: the id of a place does not
+    /// say which house it is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub houses: BTreeMap<PlaceId, House>,
+    /// \[NEW\] Residents who died of what the life table does not hold (hunger, heat, a fire, a wound).
+    #[serde(default)]
+    pub struck: u64,
+    /// \[NEW\] Living named residents when the site was first lived; None = not lived yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named0: Option<u32>,
+}
+
+/// \[NEW\] A dwelling by the words its place is found by.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct House {
+    /// The key its place id was made of.
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<we_contracts::space::Address>,
 }
 
 /// \[NEW\] What one cataclysm node took of the people of a site.
@@ -622,6 +644,10 @@ impl SiteState {
             name_lang: None,
             hazard_seen: Default::default(),
             wild: None,
+            market: Market::default(),
+            houses: BTreeMap::new(),
+            struck: 0,
+            named0: None,
         }
     }
     /// \[NEW\] The local day in whole minutes, rounded. A SCALE only (rates per day, share of the day, the grid of the
@@ -715,6 +741,41 @@ pub struct Stray {
     pub lump: Lump,
 }
 
+/// \[NEW\] What people do with their dead. Which of them, custom says; what becomes of the matter, the laws alone.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Way {
+    Inhume,
+    Cairn,
+    Cremate,
+    Water,
+    Expose,
+}
+
+/// \[NEW\] A dead person who waits for his rite.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Burial {
+    pub site: SiteId,
+    /// When it is looked at again.
+    pub next: Instant,
+    /// None = nobody has taken it on yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<BurialPlan>,
+}
+
+/// \[NEW\] A burial that people have taken on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BurialPlan {
+    pub way: Way,
+    pub to: PlaceId,
+    pub hands: Vec<PersonId>,
+    pub begin: Instant,
+    pub done: Instant,
+    pub wood_kg: f64,
+    pub stones_kg: f64,
+    pub earth_m3: f64,
+}
+
 /// The world state: plain serde tables, one writer per store (ARCHITECTURE.md 8.2, 8.3).
 ///
 /// It has no format number of its own: any change of the layout or meaning of a table here, also of
@@ -779,6 +840,9 @@ pub struct WorldState {
     /// together with this book stays the same to the grain.
     #[serde(default, skip_serializing_if = "MatterBook::is_empty")]
     pub matter_out: MatterBook,
+    /// \[NEW\] The dead that wait for their rite, by person (`burial`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub burials: BTreeMap<PersonId, Burial>,
     /// \[NEW\] Trades offered and not answered yet.
     #[serde(default)]
     pub trade_offers: Vec<TradeOffer>,
@@ -916,6 +980,7 @@ impl WorldState {
             locked: BTreeSet::new(),
             strays: Vec::new(),
             matter_out: MatterBook::default(),
+            burials: BTreeMap::new(),
             trade_offers: Vec::new(),
             open_deaths: BTreeMap::new(),
             marks: Default::default(),
@@ -929,7 +994,7 @@ impl WorldState {
     pub fn use_up(&mut self, item: ItemId, kg: Option<f64>, to: Sink) -> bool {
         if let Some(kg) = kg.filter(|kg| !crate::effects::used_up(self.items.get(item), *kg)) {
             if let Some(it) = self.items.get_mut(item) {
-                let stuff = it.take_kg(kg.max(0.0));
+                let stuff = crate::effects::take_off(it, kg.max(0.0));
                 self.matter_out.out(to, &stuff);
             }
             return true;
@@ -946,10 +1011,14 @@ impl WorldState {
         gone
     }
 
-    /// \[NEW\] Books the matter of a thing that has left the registry.
+    /// \[NEW\] Books the matter of a thing that has left the registry. The fuel of a fire it lay in, which nobody has
+    /// worked out yet, stays on the ground.
     pub(crate) fn book_gone(&mut self, gone: Option<&Item>, to: Sink) {
         if let Some(lump) = gone.and_then(|it| it.lump.as_ref()) {
             self.matter_out.out(to, &lump.stuff);
+            for fuel in lump.fuel_in_stays() {
+                self.matter_out.out(Sink::Ground, &fuel.stuff);
+            }
         }
     }
 
@@ -1243,43 +1312,36 @@ impl WorldState {
                     .unit("in_town")
                     < site.urban_share
             });
-        let mut econ = if init.means == Means::Newborn {
-            Econ::default()
-        } else if age < kind.years(life::work_age_y(site.tech)) {
-            Econ {
-                stock: Stock::start(),
-                ..Econ::default()
-            }
-        } else {
-            let given = match &init.means {
-                Means::Home(g) => Some(g),
-                Means::Drawn | Means::Newborn => None,
-            };
-            let s = we_mind::person::work::StartEcon {
-                seed: self.seed,
-                pid,
-                day: lt.day,
-                day_minutes: lt.day_minutes,
-                median: site.ref_income,
-                occupation: init.occupation.as_deref(),
-                workplace: None,
-                hirer: Party::World,
-                landlord: Party::World,
-                home: None,
-                money: site.tech >= TechTier::Bronze,
-                given,
-            };
-            match we_mind::person::work::start_econ(&s, &or.mind.work) {
-                Ok(e) => e,
-                Err(e) => {
-                    events.extend(self.gap("sim.econ.start", format!("{pid:?}:{e}")));
-                    Econ {
-                        stock: Stock::start(),
-                        ..Econ::default()
+        let mut econ =
+            if init.means == Means::Newborn || age < kind.years(life::work_age_y(site.tech)) {
+                Econ::default()
+            } else {
+                let given = match &init.means {
+                    Means::Home(g) => Some(g),
+                    Means::Drawn | Means::Newborn => None,
+                };
+                let s = we_mind::person::work::StartEcon {
+                    seed: self.seed,
+                    pid,
+                    day: lt.day,
+                    day_minutes: lt.day_minutes,
+                    median: site.ref_income,
+                    occupation: init.occupation.as_deref(),
+                    workplace: None,
+                    hirer: Party::World,
+                    landlord: Party::World,
+                    home: None,
+                    money: site.tech >= TechTier::Bronze,
+                    given,
+                };
+                match we_mind::person::work::start_econ(&s, &or.mind.work) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        events.extend(self.gap("sim.econ.start", format!("{pid:?}:{e}")));
+                        Econ::default()
                     }
                 }
-            }
-        };
+            };
         if init.means != Means::Newborn {
             for thing in &init.belongings {
                 match GoodId::new(crate::gear::alias(thing)) {
@@ -1360,6 +1422,12 @@ impl WorldState {
                 // Who later leaves the household is still known to it.
                 self.acquainted.acquaint(a, b, m);
             }
+        }
+        // The larder belongs to who keeps the purse of a household. A newborn brings no food into the world.
+        let keeps_purse = init.head.is_none_or(|h| h == pid)
+            || !init.relation.is_some_and(crate::household::shares_purse);
+        if init.means != Means::Newborn && keeps_purse {
+            crate::larder::start(self, or, pid, now);
         }
         self.schedule_wake(pid, None);
         events.push(SimEvent::Materialised {

@@ -1,7 +1,7 @@
 //! Keeps the things in open scenes in step with the world records when acts, broken-off acts or link effects change them.
 
 use super::*;
-use we_contracts::effect::{Effect, Party};
+use we_contracts::effect::{Effect, FoodAt, Party};
 use we_contracts::scales::PlaceSlot;
 
 /// Effects that stand or fall together: a thing with its new owner, a payment with its goods. The order
@@ -48,6 +48,10 @@ fn gets(e: &Effect) -> Option<PersonId> {
         } => holder.person(),
         Effect::Thing {
             to: Party::Person(p),
+            ..
+        }
+        | Effect::Food {
+            to: FoodAt::Of(Party::Person(p)),
             ..
         } => Some(*p),
         _ => None,

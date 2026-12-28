@@ -91,27 +91,6 @@ impl Foodstuff {
     }
 }
 
-/// Heat pace of a heat-source kind (unknown = 1).
-pub fn heat_pace(kind: Option<&str>) -> f64 {
-    kind.and_then(|k| data().tools.heat_pace.get(k).copied())
-        .unwrap_or(1.0)
-}
-
-/// cook_minutes(fs, method, m, heat_kind): conduction, t ~ thickness^2 ~ m^(2/3).
-pub fn cook_minutes(
-    fs: &Foodstuff,
-    method: CookMethod,
-    mass_kg: f64,
-    heat: Option<&str>,
-) -> Option<f64> {
-    let base = *fs.def()?.cook.get(method.key())?;
-    let mut k = we_core::math::powf(mass_kg.max(0.05), 2.0 / 3.0);
-    if fs.has("sliced") {
-        k *= 0.5;
-    }
-    Some((base * k / heat_pace(heat).max(0.01)).max(1.0))
-}
-
 /// Place drying conditions.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct DryEnv {
@@ -179,21 +158,22 @@ pub fn ethanol_g(fs: &Foodstuff, kg: f64) -> f64 {
     makeup::ethanol_g(&fs.food, kg)
 }
 
-/// Illness risk of a meal of 'kg' in per mille: 1 - exp(-germs swallowed / dose), and the poison of a poisonous thing.
+/// Illness risk of a meal of 'kg' in per mille: by the germs swallowed, and the poison of a poisonous thing.
 pub fn food_risk_permille(fs: &Foodstuff, kg: f64) -> u16 {
-    let germs = fs.lump.germs_per_kg() * kg.max(0.0);
-    let well = we_core::math::exp(-germs / makeup::data().dose_kg);
+    let kg = kg.max(0.0);
+    let germs = f64::from(makeup::risk_permille(fs.lump.germs_per_kg() * kg)) / 1000.0;
     let tox = if fs.has("poisonous") && kg > 0.0 {
-        data().spoil.poisonous_permille / 1000.0
+        makeup::poison().poisonous_permille / 1000.0
     } else {
         0.0
     };
-    ((1.0 - well * (1.0 - tox)) * 1000.0)
+    ((1.0 - (1.0 - germs) * (1.0 - tox)) * 1000.0)
         .round()
         .clamp(0.0, 1000.0) as u16
 }
 
-/// poison(risk, rolls, fs) (s12 3.1.2): None when the d1000 roll exceeds the risk.
+/// The course of a food poisoning by the rolls (ill of 1000, severity and onset of 100), as [`makeup::poisoning`] has it;
+/// here only is added what was eaten. None when the first roll exceeds the risk.
 pub fn poison(
     risk: u16,
     r_ill: u32,
@@ -202,47 +182,25 @@ pub fn poison(
     fs: &Foodstuff,
     now_min: i64,
 ) -> Option<FoodPoison> {
-    if r_ill > u32::from(risk) {
-        return None;
-    }
-    let s = &data().spoil;
-    let level = fs.lump.rot();
-    let agent = if fs.has("poisonous") {
-        PoisonAgent::Toxic
-    } else if level >= Rot::Spoiled {
-        PoisonAgent::Spoiled
-    } else {
-        PoisonAgent::Raw
-    };
-    let onset_key = match agent {
-        PoisonAgent::Toxic => "toxic",
-        PoisonAgent::Spoiled => "spoiled",
-        PoisonAgent::Raw => "raw",
-    };
-    let cut = s.severity_cut.get("mild").copied().unwrap_or(70.0)
-        - if level == Rot::Rotten {
-            s.rotten_shift
-        } else {
-            0.0
-        };
-    let severity = if f64::from(r_sev) <= cut {
-        PoisonSeverity::Mild
-    } else {
-        PoisonSeverity::Severe
-    };
-    let (lo, hi) = s.onset_min.get(onset_key).copied().unwrap_or((60.0, 360.0));
-    let onset = (lo + (hi - lo) * f64::from(r_onset.max(1) - 1) / 99.0) as i64;
-    let sev = if severity == PoisonSeverity::Mild {
-        "mild"
-    } else {
-        "severe"
-    };
+    let toxic = fs.has("poisonous");
+    let rot = fs.lump.rot();
+    let course = makeup::poisoning(makeup::poison(), toxic, rot, risk, [r_ill, r_sev, r_onset])?;
     Some(FoodPoison {
-        agent,
-        severity,
-        onset_min: onset,
-        duration_min: s.duration_min.get(sev).copied().unwrap_or(1440.0) as i64,
-        fluid_ml: s.fluid_loss_ml.get(sev).copied().unwrap_or(800.0),
+        agent: if toxic {
+            PoisonAgent::Toxic
+        } else if rot >= Rot::Spoiled {
+            PoisonAgent::Spoiled
+        } else {
+            PoisonAgent::Raw
+        },
+        severity: if course.severe {
+            PoisonSeverity::Severe
+        } else {
+            PoisonSeverity::Mild
+        },
+        onset_min: course.onset_min,
+        duration_min: course.duration_min,
+        fluid_ml: course.fluid_ml,
         from_min: now_min,
         food: fs.food.clone(),
     })

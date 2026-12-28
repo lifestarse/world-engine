@@ -2,7 +2,6 @@
 # prim<TAB>need<TAB>from<TAB>to<TAB>made<TAB>tool   (first matching row wins; * = any; tool [NEW] = prop the instrument must have)
 cut	cuttable	*	cut		
 break	breakable	*	broken		
-heat	cookable	*	cooked		
 heat	*	*	hot		
 cool	*	*	cool		
 ignite	flammable	*	burning		

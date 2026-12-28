@@ -1,8 +1,267 @@
-//! Filters, ranks, caps and pads the draft rows of a menu and stores the finished menu in the session.
+//! Filters, ranks, caps and pads the draft rows of a menu and stores the finished menu in the session. Also the stores of
+//! food a person stands before, and the rows of the menu that name food out of them or out of his hand.
 
 use super::*;
+use we_contracts::body::VisibleSign;
+use we_contracts::control::{AmountUnit, Frame, Quantity, StoreOf};
+use we_contracts::effect::{FoodAt, Party};
+use we_contracts::keys::ClassId;
+use we_contracts::larder::Larder;
+use we_contracts::lump::Lump;
+use we_contracts::makeup;
+use we_contracts::scales::{PlaceKind, Role};
+use we_mind::person::verbs::{is_open, OpenKind};
+
+/// The mark of what has been through the fire.
+const COOKED: &str = "cooked";
+/// How long a stretch tells how much gas comes out of food in a store.
+const SNIFF_OVER: Span = Span(600_000);
+/// The price of a store is that of so much.
+const PRICED_G: u32 = 1000;
+
+/// How bad food looks and smells to who is about to eat it, 0 = not at all.
+pub(crate) fn foulness(signs: &[VisibleSign], smell: Option<Band4>) -> u8 {
+    let smells = match smell {
+        None | Some(Band4::None) => 0,
+        Some(Band4::Mild) => 1,
+        Some(Band4::Strong) => 2,
+        Some(Band4::Severe) => 3,
+    };
+    smells + 2 * u8::from(signs.contains(&VisibleSign::Rotting))
+}
+
+/// Whether a thing of this spec is eaten as it is.
+fn eaten_now(spec: &str, cooked: bool) -> bool {
+    let edible = |f: &we_acts_material::food::data::FoodDef| f.has("edible");
+    let foods = &we_acts_material::food::data().foods;
+    foods.get(spec).is_some_and(edible) && (cooked || makeup::of(spec).is_some_and(|r| r.ready))
+}
+
+/// Whether a thing of this spec waits for the fire.
+fn to_cook(spec: &str, cooked: bool) -> bool {
+    let foods = &we_acts_material::food::data().foods;
+    let raw = !cooked && makeup::of(spec).is_some_and(|r| !r.ready);
+    raw && foods
+        .get(spec)
+        .is_some_and(|f| f.has("cookable") && f.cook.is_some())
+}
 
 impl<S: EventStore> Engine<S> {
+    /// Who keeps the larder a person eats from.
+    fn purse_of(&self, pid: PersonId) -> PersonId {
+        we_sim::household::purse_head(&self.st, pid).unwrap_or(pid)
+    }
+
+    /// The store a person means by his own or by the market of his settlement.
+    fn store_of(&self, pid: PersonId, whose: StoreOf) -> Option<(FoodAt, &Larder)> {
+        match whose {
+            StoreOf::Home => {
+                let purse = self.purse_of(pid);
+                let larder = &self.st.people.get(purse)?.econ.larder;
+                Some((FoodAt::Of(Party::Person(purse)), larder))
+            }
+            StoreOf::Market => {
+                let site = self.st.people.get(pid)?.core.site;
+                let larder = &self.st.sites.get(site)?.market.larder;
+                Some((FoodAt::Market(site), larder))
+            }
+        }
+    }
+
+    /// The food a person stands before: his own in the dwelling where it is kept, or anywhere when he has no home, and
+    /// that of the market while it sells and there is light to see it.
+    pub(super) fn stores_view(
+        &self,
+        s: &mut Session,
+        pid: PersonId,
+        here: PlaceId,
+    ) -> Vec<StoreView> {
+        let Some(senses) = self.waking_senses(pid) else {
+            return Vec::new();
+        };
+        let Some(p) = self.st.people.get(pid) else {
+            return Vec::new();
+        };
+        let (site, now) = (p.core.site, self.st.now);
+        let Some(g) = self.graphs.get(&site) else {
+            return Vec::new();
+        };
+        let lit = lit_at_hand(&senses, self.lux_at(site, Some(here)));
+        let purse = self.purse_of(pid);
+        let homeless = self
+            .st
+            .people
+            .get(purse)
+            .is_some_and(|h| h.ext.address.is_none() || h.ext.displaced.is_some());
+        let mut open = Vec::new();
+        if homeless || g.home_of.get(&purse) == Some(&here) {
+            open.push(StoreOf::Home);
+        }
+        if lit && g.place(here).is_some_and(|x| x.kind == PlaceKind::Market) {
+            let lt = self.st.clock_of(pid).local(now);
+            let week = we_sim::time::week_calendar(self.st.seed);
+            if is_open(
+                OpenKind::Shop,
+                lt.minute,
+                lt.day_minutes,
+                None,
+                &week,
+                lt.day,
+            ) {
+                open.push(StoreOf::Market);
+            }
+        }
+        let prices = we_sim::prices::site_prices(&self.st, &self.or, site, now);
+        let mut out = Vec::new();
+        for whose in open {
+            let Some((at, larder)) = self.store_of(pid, whose) else {
+                continue;
+            };
+            let mut last: Option<&SpecKey> = None;
+            // A larder is sorted by spec.
+            for spec in larder.0.iter().map(|lot| &lot.spec) {
+                if last == Some(spec) {
+                    continue;
+                }
+                last = Some(spec);
+                let grams = larder.grams(spec);
+                let Some(no) = makeup::spec_no(spec.as_str()).filter(|_| grams > 0) else {
+                    continue;
+                };
+                let lot = self.lot_seen(at, spec);
+                let signs = lot.as_ref().map_or_else(Vec::new, |lot| {
+                    signs_at_hand(self.lump_signs(pid, spec.as_str(), &lot.lump), lit)
+                });
+                let kg_s = lot.and_then(|lot| self.lot_stench_kg_s(&lot, site));
+                let smell =
+                    kg_s.and_then(|x| rot_band(x / plume_m3_s(AT_NOSE_M, CALM_M_S), &senses));
+                let price = match whose {
+                    StoreOf::Home => None,
+                    StoreOf::Market => prices
+                        .and_then(|p| we_mind::person::money::food_price(spec, PRICED_G, p).ok()),
+                };
+                out.push(StoreView {
+                    thing: Handle(s.handle(HKey::Lot { at, no })),
+                    whose,
+                    spec: spec.clone(),
+                    grams,
+                    price,
+                    signs,
+                    smell,
+                });
+            }
+        }
+        out
+    }
+
+    /// The gas of rot that comes out of food in a store now, kg/s. None = nobody knows.
+    fn lot_stench_kg_s(&self, lot: &we_contracts::larder::Lot, site: SiteId) -> Option<f64> {
+        let air = we_sim::sky::room_air(&self.st, &self.or, site, self.st.now)?;
+        let matter = self.or.matter.as_ref()?;
+        let fate = matter.keep_exactly(lot, &[(air, SNIFF_OVER)]).ok()?;
+        let kg = fate.gained.get(ROT_GAS).map_or(0.0, |g| g.kg());
+        Some(kg.max(0.0) / SNIFF_OVER.as_seconds_f64())
+    }
+
+    /// The rows of a verb that name food by its handle: the best thing to eat, the best thing to put over the fire that
+    /// burns here, or one row for a piece of each ware he can pay. They are done as free acts.
+    pub(super) fn food_drafts(
+        &self,
+        s: &Session,
+        pid: PersonId,
+        here: PlaceId,
+        verb: &str,
+        cost: CostClass,
+        stores: &[StoreView],
+        held: &[HeldView],
+    ) -> Vec<Draft> {
+        let row = |class: &str, thing: Handle, grams: Option<u32>| {
+            let target = EntityRef::Thing(thing);
+            Some(Draft {
+                verb: verb.to_string(),
+                class: move_class(false, None, Some(verb)),
+                target: Some(target),
+                target_kind: TargetKind::Item,
+                cost,
+                urgent: false,
+                kind: MenuKind::Free {
+                    frame: Frame {
+                        class: ClassId::new(class).ok()?,
+                        roles: BTreeMap::from([(Role::Patient, target)]),
+                        amount: grams.map(|n| Quantity {
+                            n,
+                            unit: AmountUnit::Gram,
+                            good: None,
+                        }),
+                        topic: None,
+                        due_days: None,
+                    },
+                },
+            })
+        };
+        if verb == "buy" {
+            if we_sim::law::in_custody(&self.st, pid)
+                || we_sim::marks::held_fast(&self.st, pid).is_some()
+            {
+                return Vec::new();
+            }
+            let cash = we_sim::household::pooled_econ(&self.st, pid).map_or(0, |e| e.wallet.cash.0);
+            return stores
+                .iter()
+                .filter_map(|w| {
+                    let piece = makeup::of(w.spec.as_str())
+                        .and_then(|r| r.unit_kg)
+                        .map_or(PRICED_G, |kg| (kg * 1000.0).round().max(1.0) as u32);
+                    let grams = piece.min(w.grams);
+                    let per = i64::from(PRICED_G);
+                    let due = (w.price?.0.saturating_mul(i64::from(grams)) + per - 1) / per;
+                    row("things_exchange.buy", w.thing, Some(grams)).filter(|_| due <= cash)
+                })
+                .collect();
+        }
+        let (class, fits): (&str, fn(&str, bool) -> bool) = match verb {
+            "eat" => {
+                let room = we_sim::effects::meal_room_kcal(&self.st, &self.or, pid, self.st.now);
+                if room.is_some_and(|kcal| !(kcal > 0.0)) {
+                    return Vec::new();
+                }
+                ("food.eat", eaten_now)
+            }
+            "cook" => {
+                // Without a fire here the verb of the world takes the hearth of his home.
+                let hot = self.fire_seen(here).is_some_and(|f| {
+                    f.signs
+                        .iter()
+                        .any(|v| matches!(v, VisibleSign::Burning | VisibleSign::Embers))
+                });
+                if !hot {
+                    return Vec::new();
+                }
+                ("food.cook", to_cook)
+            }
+            _ => return Vec::new(),
+        };
+        let cooked = |l: &Lump| l.has(COOKED);
+        let in_hand = held.iter().filter_map(|h| {
+            let Some(HKey::Item(i)) = s.resolve(h.thing.0) else {
+                return None;
+            };
+            let done = self.st.items.get(i)?.lump.as_ref().is_some_and(cooked);
+            fits(h.what.as_str(), done).then(|| (foulness(&h.signs, h.smell), h.thing))
+        });
+        let own = stores.iter().filter(|w| w.whose == StoreOf::Home);
+        let in_store = own.filter_map(|w| {
+            let (_, larder) = self.store_of(pid, StoreOf::Home)?;
+            // The oldest lot is the one he gets.
+            let lot = larder.0.iter().find(|lot| lot.spec == w.spec)?;
+            fits(w.spec.as_str(), cooked(&lot.lump)).then(|| (foulness(&w.signs, w.smell), w.thing))
+        });
+        let best = in_hand.chain(in_store).min_by_key(|(foul, _)| *foul);
+        best.and_then(|(_, thing)| row(class, thing, None))
+            .into_iter()
+            .collect()
+    }
+
     /// Ranks the drafts (w3 3.10): class order of the scene kind, stable inside a class; the cap
     /// keeps the best rows, always keeps one retreat row, (\[NEW\]) the first `ways` leave rows and, when there
     /// is room for it, the nearest journey, and

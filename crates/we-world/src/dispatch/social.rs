@@ -30,16 +30,22 @@
 //! estimates, processes, flags of an actor, a trace whose key is no `TraceKey`) is recorded as the gap
 //! `world.acts.social`, never dropped silently. The outcome of an act that takes time is held
 //! (`ActsExt.held_social`) and lands when the act is done; one that is broken off leaves nothing. A finished rite of
-//! the dead buries, moves, lays out or heats the remains themselves (`do_rite`).
+//! the dead moves the remains into the ground, under stones, into water or into the open (`do_rite`); on a pyre they
+//! lie from the beginning of the act (`begin_rite`), and the fire's own laws say what is left. How long a rite takes
+//! follows from the body, the ground and the hands (`crate::rites`).
+//!
+//! Food is matter and no count: it changes hands here as an item. A lot of a larder or a stall becomes an item before the
+//! act, and a purchase at a stall is the verb `buy` (`super::free_acts`, `super::social_way`).
 use super::residue::{HeldSocial, SocialEnd, Staged};
 use super::social_way::ActTerms;
 use super::typed::{abilities, class_key, names_resolved, usable_hands, NotStaged};
 use crate::engine::Engine;
+use crate::rites::{self, Over};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_acts::system::AttemptReport;
 use we_acts::{ActFamily, Facts};
-use we_acts_material::common::MatterOp;
+use we_acts_material::elements::{self, ElItem};
 use we_acts_social::common::{Ent, MoodAxis, ReasonKey, RollCtx, SocEffect};
 use we_acts_social::contract::{effect_source, lower_one, taken_of};
 use we_acts_social::family::{
@@ -55,25 +61,35 @@ use we_acts_social::things::{
 use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, RoleFill, SlotUse};
 use we_contracts::effect::{Effect, StoreOwner};
-use we_contracts::items::ItemAt;
-use we_contracts::keys::{ClassId, GoodId, StateKey};
+use we_contracts::items::{Item, ItemAt};
+use we_contracts::keys::{ClassId, GoodId, SpecKey, StateKey};
+use we_contracts::lump::Bed;
+use we_contracts::makeup::is_food;
 use we_contracts::scales::{
-    EntityKind, HearLevel, ItemKind, ItemState, LangLevel, PersonSlot, PlaceMedium, PlaceSlot,
-    RefuseReason, Role, SightLevel,
+    EntityKind, HearLevel, ItemKind, ItemState, LangLevel, PersonSlot, PlaceSlot, RefuseReason,
+    Role, SightLevel,
 };
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::record::EventStore;
 use we_core::scale::{Degree, SkillId};
 use we_core::time::Instant;
-use we_mind::person::money::{goods, unit_price};
+use we_mind::person::money::{food_price, goods, unit_price};
 use we_mind::person::obligations::{NewObligation, ObligationKind, Owed};
 use we_mind::person::ties::TieAxis;
 use we_mind::EffectSource;
+use we_sim::state::Way;
+use we_space::route::route;
 
 /// How far apart two people are who can touch, and two who cannot, m: the daily mode keeps no positions, and an act
 /// that needs a touch reads only on which side of `talk::REACH_M` they are. \[unverified\]
 const TOUCHING_M: f64 = 0.5;
 const APART_M: f64 = 2.0;
+
+/// At most so many bury one body together. \[unverified\]
+const MOST_HANDS: usize = 4;
+/// Row of the elements tables with the rates of digging, and its key for who has no tool.
+const DIG_ROW: &str = "dig_pit";
+const BARE_HANDS: &str = "hands";
 
 /// What one person asks of another who has to answer himself.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -288,6 +304,12 @@ impl<S: EventStore> Engine<S> {
                 return Staged::No;
             }
         };
+        if family == PAF && cls == rites::BURY {
+            let site = self.st.people.get(person).map(|p| p.core.site);
+            if site.is_some_and(|s| self.frost_m(s, self.st.now).is_none()) {
+                self.gap("world.rite.frost", "how deep the ground is frozen");
+            }
+        }
         let target = other_party(&staged, af);
         let due_min = self.due_of(person, terms);
         let ask = match &staged {
@@ -467,6 +489,12 @@ impl<S: EventStore> Engine<S> {
             };
             f.amount = Some(n);
             match &q.good {
+                Some(g) if is_food(g.as_str()) => {
+                    return Err(format!(
+                        "{THINGS}.{cls}: {} is a thing one takes in the hand, no count",
+                        g.as_str()
+                    ))
+                }
                 Some(g) if f.patient.is_empty() => f.patient.push(XEnt::Counted(g.clone())),
                 Some(g) => {
                     return Err(format!(
@@ -478,8 +506,28 @@ impl<S: EventStore> Engine<S> {
                 None => {}
             }
         }
-        let x = self.things_facts(person, facts)?;
+        let mut x = self.things_facts(person, facts)?;
+        self.price_food(person, &f, &mut x);
         Ok((f, x))
+    }
+
+    /// The price of the food an exchange names, by the weight of the very piece.
+    fn price_food(&self, person: PersonId, f: &XFrame, x: &mut XFacts) {
+        let Some(site) = self.st.people.get(person).map(|p| p.core.site) else {
+            return;
+        };
+        for e in f.patient.iter().chain(&f.material) {
+            let XEnt::Item(i) = e else { continue };
+            let Some(it) = self.st.items.get(*i).filter(|it| is_food(it.spec.as_str())) else {
+                continue;
+            };
+            let prices = we_sim::prices::site_prices(&self.st, &self.or, site, self.st.now);
+            // What the market does not sell has no price.
+            let price = prices.and_then(|p| food_price(&it.spec, grams_of(it), p).ok());
+            if let Some(price) = price.and_then(|p| u32::try_from(p.0).ok()) {
+                x.prices.entry(it.spec.to_string()).or_insert(price);
+            }
+        }
     }
 
     /// What a person knows and has for an exchange here: the things on him and on everybody present, those
@@ -637,7 +685,7 @@ impl<S: EventStore> Engine<S> {
             }
         }
         if let Some(site) = self.st.people.get(person).map(|p| p.core.site) {
-            for g in [goods::GROCERIES, goods::PORTION, goods::SOAP, goods::WATER] {
+            for g in [goods::SOAP, goods::WATER] {
                 if let Some(price) = self.price_here(site, &we_mind::person::money::good(g)) {
                     x.prices.insert(g.to_string(), price);
                 }
@@ -647,6 +695,7 @@ impl<S: EventStore> Engine<S> {
             let good = match &o.what {
                 Owed::Cash => None,
                 Owed::Good(g) => Some(g.to_string()),
+                Owed::Food { spec, .. } => Some(spec.to_string()),
                 Owed::Deed(_) => continue,
             };
             x.debts.push(things::Debt {
@@ -948,16 +997,8 @@ impl<S: EventStore> Engine<S> {
         let year =
             site.and_then(|s| crate::stage::year_at(&self.or, self.st.epoch, s.lon, self.st.now));
         // The customs of the faith of his country, with its feasts over the year of the planet.
-        let faith = site.and_then(|s| s.society.as_ref()).zip(year);
-        let customs = faith.and_then(|(x, y)| {
-            paf::customs_of(
-                &format!("f{}", x.faith),
-                &x.faith_kind,
-                self.st.lang_seed.0,
-                None,
-                y.0,
-            )
-        });
+        let lives_in = self.st.people.get(person).map(|p| p.core.site);
+        let customs = lives_in.and_then(|s| rites::customs_at(&self.st, &self.or, s));
         let mut x = PafFacts {
             customs,
             caps: Some(
@@ -1034,7 +1075,137 @@ impl<S: EventStore> Engine<S> {
                 .filter(|e| self.dead_in(e).is_none())
                 .filter(|e| !matches!(e, Ent::Actor(a) if !self.lives(*a)));
         }
+        if class.name == rites::BURY {
+            self.ask_ground(person, class, &mut f, &mut x);
+        }
         Ok((f, x))
+    }
+
+    /// Asks the matter how the burial can be done: the way he named, else the first way of custom that the ground, the
+    /// tool and the hands allow (`rites::need_over`), and how long it takes them. When none does, the act is refused for
+    /// what the first one lacks.
+    fn ask_ground(&self, person: PersonId, class: &PafClass, f: &mut PafFrame, x: &mut PafFacts) {
+        let body = f.patient.as_ref().and_then(|e| self.remains_named(e));
+        let body = body.and_then(|i| self.st.items.get(i));
+        let (Some(here), Some(it)) = (x.place_id, body) else {
+            return;
+        };
+        let (Some(lump), Some(site)) = (
+            it.lump.as_ref(),
+            self.st.people.get(person).map(|p| p.core.site),
+        ) else {
+            return;
+        };
+        let me = ActorId::Person(person);
+        let helpers = x.partners.iter().flatten().filter(|a| **a != me).count();
+        let hands = (1 + helpers).min(MOST_HANDS) as u32;
+        let tool = self.dig_tool(me, here, f.instrument.as_ref());
+        let asked = place_named(f);
+        let ways: Vec<Way> = match (&f.manner, &x.customs) {
+            (Some(m), _) => rites::way_of(m).into_iter().collect(),
+            (None, Some(c)) if !c.burial.is_empty() => {
+                c.burial.iter().filter_map(|m| rites::way_of(m)).collect()
+            }
+            _ => rites::WAYS.to_vec(),
+        };
+        let mut lacks = None;
+        for way in ways {
+            let done = self.rite_need(site, way, here, asked, lump, &tool, hands);
+            match done {
+                Ok(need) => {
+                    f.manner = Some(rites::mode_of(way).to_string());
+                    x.work_min = Some(need.hours * 60.0 / f64::from(hands));
+                    if let (Some(v), Some(p)) = (variant(class, way), x.place.as_mut()) {
+                        // He goes there with the body.
+                        p.extend(v.place.iter().cloned());
+                    }
+                    return;
+                }
+                Err(what) => {
+                    lacks.get_or_insert((way, what));
+                }
+            }
+        }
+        let Some((way, what)) = lacks else { return };
+        f.manner = Some(rites::mode_of(way).to_string());
+        let v = variant(class, way);
+        if v.is_some_and(|v| !v.material.is_empty()) && what != "hands" {
+            f.material = None;
+            x.have = Some(Default::default());
+        }
+        if let (Some(v), Some(p)) = (v, x.place.as_mut()) {
+            p.retain(|prop| !v.place.contains(prop));
+        }
+        // Too few to move the body. A class that does not ask for strength still cannot be done on what is out of reach.
+        if what == "hands" {
+            x.flags.insert("can_lift".into(), false);
+            x.flags.insert("patient_near".into(), false);
+        }
+    }
+
+    /// What a way needs that is begun at `here`, with the carrying to the place where it can be done.
+    #[allow(clippy::too_many_arguments)]
+    fn rite_need(
+        &self,
+        site: SiteId,
+        way: Way,
+        here: PlaceId,
+        asked: Option<PlaceId>,
+        lump: &we_contracts::lump::Lump,
+        tool: &str,
+        hands: u32,
+    ) -> Result<we_sim::oracles::RiteNeed, &'static str> {
+        let from = asked.filter(|_| way != Way::Cremate).unwrap_or(here);
+        let to = self.rite_place(site, way, from).ok_or("open")?;
+        let mut ground = self.ground_now(to, self.st.now);
+        // He lays the body on a fire that burns; its fuel was brought when it was laid.
+        if way == Way::Cremate {
+            ground.wood = self.lit_fire_at(Some(to)).is_some();
+        }
+        let graph = &self.graphs.get(&site).ok_or("open")?.graph;
+        let over = Over {
+            body_m: route(graph, here, to, &Default::default())
+                .metres_hi
+                .ok_or("open")?,
+            wood_m: None,
+        };
+        rites::need_over(way, lump, &ground, tool, hands, over)
+    }
+
+    /// The key of the rates of digging for the best tool he has with him or that lies at the place; only for the one he
+    /// named, when he named one.
+    fn dig_tool(&self, me: ActorId, here: PlaceId, named: Option<&Ent>) -> String {
+        let rates = elements::data().world.work.get(DIG_ROW);
+        let mut near: Vec<&Item> = match named {
+            Some(Ent::Item(i)) => self.st.items.get(*i).into_iter().collect(),
+            _ => {
+                let mut v = self.st.items.carried(me);
+                v.extend(
+                    self.st
+                        .items
+                        .at_place(here)
+                        .into_iter()
+                        .filter(|i| !i.hidden),
+                );
+                v
+            }
+        };
+        near.retain(|it| it.state != ItemState::Broken);
+        let rate = |tag: &str| rates.and_then(|r| r.rate_m3_h.get(tag)).copied();
+        let tags = near.into_iter().flat_map(|it| {
+            ElItem::of(
+                Ent::Item(it.id),
+                it.spec.as_str(),
+                Some(it.kind.key()),
+                it.mass_kg,
+            )
+            .tags
+        });
+        let best = tags
+            .chain([BARE_HANDS.to_string()])
+            .filter_map(|t| Some((rate(&t)?, t)))
+            .max_by(|(a, x), (b, y)| a.total_cmp(b).then(y.cmp(x)));
+        best.map_or_else(|| BARE_HANDS.to_string(), |(_, t)| t)
     }
 
     /// The partners of a play/art/faith act: the living people the frame names, the recipient
@@ -1086,14 +1257,22 @@ impl<S: EventStore> Engine<S> {
         let grave = lies.unwrap_or_default().into_iter().any(|it| {
             it.hidden
                 && it.lump.as_ref().is_some_and(|l| {
-                    l.bed == we_contracts::lump::Bed::Ground
-                        && l.was.as_ref().is_some_and(|w| w.person.is_some())
+                    l.bed != Bed::Open && l.was.as_ref().is_some_and(|w| w.person.is_some())
                 })
         });
         if grave {
             out.insert("grave".into());
         }
         out
+    }
+
+    /// The thing a dead person became, by himself or by that thing.
+    fn remains_named(&self, e: &Ent) -> Option<ItemId> {
+        let id = match e {
+            Ent::Item(i) => Some(*i),
+            e => person_of(e).and_then(|p| we_sim::remains::remains_of(&self.st, p)),
+        };
+        id.filter(|i| self.st.items.get(*i).is_some())
     }
 
     /// The dead person whose matter a thing is.
@@ -1169,6 +1348,7 @@ impl<S: EventStore> Engine<S> {
             ask,
             due_min,
         };
+        self.begin_rite(&held, at);
         if let Some(pid) = report.process {
             self.acts_ext.held_social.insert(pid, held);
             return SocialEnd::default();
@@ -1263,12 +1443,13 @@ impl<S: EventStore> Engine<S> {
                     end = SocialEnd {
                         ok: false,
                         refusal: why,
+                        ..SocialEnd::default()
                     };
                 }
             }
         }
         if let Some(r) = rite {
-            self.do_rite(&r, h.actor, o.seconds, at);
+            self.do_rite(&r, h.actor, at);
         }
         // The outcome hook laid every trace with a valid key.
         for t in o.traces.iter().filter(|t| lower_trace(t).is_none()) {
@@ -1292,104 +1473,102 @@ impl<S: EventStore> Engine<S> {
         end
     }
 
-    /// Does to the remains what the finished rite says. Custom chose the way (`Rite::mode`) and has no say in what the
-    /// matter does after it: that is of the laws, by where it lies now.
-    fn do_rite(&mut self, r: &Rite, by: ActorId, seconds: f64, at: Instant) {
-        let mode = r.mode.as_str();
-        let body = match &r.body {
-            Ent::Item(i) => Some(*i),
-            e => person_of(e).and_then(|p| we_sim::remains::remains_of(&self.st, p)),
-        };
-        let Some(body) = body.filter(|i| self.st.items.get(*i).is_some()) else {
-            self.gap("world.rite.no_remains", format!("{mode}: {:?}", r.body));
+    /// The body lies on the pyre while the rite lasts, so it is laid there when the rite begins. Any other way is done at
+    /// the end (`do_rite`).
+    fn begin_rite(&mut self, h: &HeldSocial, at: Instant) {
+        if h.family != PAF {
             return;
-        };
+        }
+        let rite = take_rite(&mut h.outcome.effects.clone());
+        if let Some(r) = rite.filter(|r| rites::way_of(&r.mode) == Some(Way::Cremate)) {
+            self.lay_on_pyre(&r, h.actor, at);
+        }
+    }
+
+    /// Lays the remains on the fire at the place of who does it. What becomes of them there is of the laws, and goes on
+    /// after the rite.
+    fn lay_on_pyre(&mut self, r: &Rite, by: ActorId, at: Instant) {
+        let mode = r.mode.as_str();
         let Some(here) = self.st.whereabouts.place_of(by) else {
             self.gap("world.rite.no_place", format!("{mode}: {by}"));
             return;
         };
-        let to = r.place.unwrap_or(here);
-        match mode {
-            "inhume" | "cairn" => {
-                if !self.bury_item(body, here, at) {
-                    self.gap("world.rite.no_remains", format!("{mode}: {body:?}"));
-                }
-            }
-            "water" => match self.water_near(by, to) {
-                Some(p) => self.lay_open(body, p, at),
-                None => self.gap("world.rite.no_water", format!("{to:?}")),
-            },
-            "expose" => self.lay_open(body, to, at),
-            "cremate" => {
-                let lit = self
-                    .acts_ext
-                    .elements
-                    .fires
-                    .get(&here)
-                    .is_some_and(|f| f.burning());
-                if !lit {
-                    self.gap("world.rite.no_fire", format!("{here:?}"));
-                    return;
-                }
-                // The heating ends now, so a body that lies here already is not brought to now before it.
-                if self.st.items.place_of(body) != Some(here) {
-                    self.lay_open(body, here, at);
-                }
-                let heat = MatterOp::Heat {
-                    medium: "roast".into(),
-                    seconds,
-                    done_k: None,
-                    into: None,
-                    marks: Vec::new(),
-                };
-                if let Err(why) = self.matter_op(body, &heat, by, at) {
-                    self.gap("world.rite.heat", why);
-                }
-                // The fire dries and heats the flesh; no law burns it yet.
-                self.gap("world.rite.burning", format!("{body:?}"));
-            }
-            other => self.gap("world.rite.unknown", other),
+        self.burn_fires(at);
+        let Some(stands_at) = self.lit_fire_at(Some(here)).map(|f| f.fuel.aged_to) else {
+            self.gap("world.rite.no_fire", format!("{here:?}"));
+            return;
+        };
+        // The fire takes it over at the mark of its own clock where it stands.
+        let Some(body) = self.move_remains(r, here, Bed::Open, stands_at.min(at)) else {
+            return;
+        };
+        if !self.lay_on(here, body) {
+            self.gap("world.rite.no_fire", format!("{here:?}"));
         }
     }
 
-    /// Lays a thing open at a place; until now it aged where it lay before.
-    fn lay_open(&mut self, item: ItemId, place: PlaceId, at: Instant) {
-        self.bring_item(item, at);
-        // Nothing may be left of it by now.
-        if self.st.items.get(item).is_none() {
-            self.gap("world.rite.no_remains", format!("{item:?}"));
-            return;
+    /// Brings the remains to `at` and moves them: until then they aged where they lay before. Who waited to bury this dead
+    /// has nothing to do any more. None = nothing is left of them, or they could not be moved; the gap is recorded.
+    fn move_remains(&mut self, r: &Rite, to: PlaceId, bed: Bed, at: Instant) -> Option<ItemId> {
+        let dead = person_of(&r.body).or_else(|| self.dead_in(&r.body));
+        if let Some(body) = self.remains_named(&r.body) {
+            if self.lies_on_fire(body) {
+                // On the fire it is the fire that brings it to now.
+                self.burn_fires(at);
+                for f in self.acts_ext.elements.fires.values_mut() {
+                    f.laid_on.retain(|i| *i != body);
+                }
+            }
+            self.bring_item(body, at);
         }
-        let fx = [Effect::ItemMoved {
-            item,
-            to: ItemAt::Place {
-                slot: PlaceSlot::Place,
-                holder: place,
-                pos: None,
-            },
-        }];
-        match we_sim::apply_effects(&mut self.st, &self.or, &fx, None, at) {
-            Ok(ev) => self.log_sim(ev),
-            Err(err) => {
-                self.gap("world.rite.move", format!("{item:?}: {err}"));
+        let body = self.remains_named(&r.body);
+        let moved = body.filter(|b| we_sim::remains::shift(&mut self.st, *b, to, bed, None, at));
+        if moved.is_none() {
+            self.gap("world.rite.no_remains", format!("{}: {:?}", r.mode, r.body));
+            return None;
+        }
+        if let Some(p) = dead {
+            we_sim::burial::drop_row(&mut self.st, p);
+        }
+        moved
+    }
+
+    /// Does to the remains what the finished rite says. Custom chose the way (`Rite::mode`) and has no say in what the
+    /// matter does after it: that is of the laws, by where it lies now.
+    fn do_rite(&mut self, r: &Rite, by: ActorId, at: Instant) {
+        let mode = r.mode.as_str();
+        let Some(way) = rites::way_of(mode) else {
+            self.gap("world.rite.unknown", mode);
+            return;
+        };
+        let bed = match way {
+            Way::Cremate => {
+                // It lies there since the rite began (`begin_rite`) and has burnt as the fire's laws have it.
+                self.burn_fires(at);
                 return;
             }
-        }
-        if let Some(it) = self.st.items.get_mut(item) {
-            it.hidden = false;
-            if let Some(l) = it.lump.as_mut() {
-                l.bed = we_contracts::lump::Bed::Open;
+            Way::Inhume => Bed::Ground,
+            Way::Cairn => Bed::Stones,
+            Way::Water | Way::Expose => Bed::Open,
+        };
+        let site = by.person().and_then(|p| self.st.people.get(p));
+        let site = site.map(|p| p.core.site);
+        let from = r.place.or_else(|| self.st.whereabouts.place_of(by));
+        let to = site
+            .zip(from)
+            .and_then(|(site, from)| self.rite_place(site, way, from));
+        match to {
+            Some(to) => {
+                self.move_remains(r, to, bed, at);
             }
+            None => self.gap("world.rite.no_place", format!("{mode}: {by}")),
         }
     }
 
-    /// The water at a place, or the nearest one of the settlement of `who`.
-    fn water_near(&self, who: ActorId, place: PlaceId) -> Option<PlaceId> {
-        let site = self.st.people.get(who.person()?)?.core.site;
-        let g = &self.graphs.get(&site)?.graph;
-        we_space::graph::nearest_where(g, place, &Default::default(), |p| {
-            p.medium == PlaceMedium::Water
-        })
+    /// Whether a thing lies on a fire of the acts.
+    fn lies_on_fire(&self, item: ItemId) -> bool {
+        let mut fires = self.acts_ext.elements.fires.values();
+        fires.any(|f| f.laid_on.contains(&item))
     }
 
     /// The rows of an outcome with the term its frame named: a loan and a deal run out then, and a promise, whose
@@ -1436,7 +1615,7 @@ impl<S: EventStore> Engine<S> {
             match e {
                 // The pipeline charged the time; a request is answered by `ask_for_things`.
                 SocEffect::Time { .. } | SocEffect::Request { .. } => {}
-                SocEffect::Obligation { .. } => match self.new_obligation(e, at) {
+                SocEffect::Obligation { .. } => match self.new_obligation(e, rows, at) {
                     Some(n) => debts.push(n),
                     None => {
                         self.gap(
@@ -1476,6 +1655,14 @@ impl<S: EventStore> Engine<S> {
                 SocEffect::State { key, .. } if key == "stolen" => {}
                 other => match lower_one(other) {
                     Some(v) => fx.extend(v),
+                    // Food is no count: without it the rest of the exchange does not happen either.
+                    None if matches!(other, SocEffect::Goods { .. }) => {
+                        self.gap(
+                            "world.acts.social",
+                            format!("{}:{}", cls.as_str(), soc_kind(other)),
+                        );
+                        return false;
+                    }
                     None => self.gap(
                         "world.acts.social",
                         format!("{}:{}", cls.as_str(), soc_kind(other)),
@@ -1485,10 +1672,7 @@ impl<S: EventStore> Engine<S> {
         }
         if !fx.is_empty() {
             match we_sim::apply_effects(&mut self.st, &self.or, &fx, src, at) {
-                Ok(ev) => {
-                    self.log_sim(ev);
-                    self.keep_cooked(&fx);
-                }
+                Ok(ev) => self.log_sim(ev),
                 Err(err) => {
                     self.gap("world.acts.social.apply", format!("{}:{err}", cls.as_str()));
                     return false;
@@ -1502,14 +1686,22 @@ impl<S: EventStore> Engine<S> {
             }
         }
         for (debtor, creditor, good, amount) in settles {
-            self.settle_debts(cls, debtor, creditor, good, amount);
+            let food_g = good
+                .filter(|g| is_food(g))
+                .map(|g| self.grams_given(rows, g));
+            self.settle_debts(cls, debtor, creditor, good, amount, food_g);
         }
         true
     }
 
     /// The obligation of a journal row. None = it is none the store keeps: a party that is no person, nothing owed,
     /// or no term.
-    fn new_obligation(&self, e: &SocEffect, at: Instant) -> Option<NewObligation> {
+    fn new_obligation(
+        &self,
+        e: &SocEffect,
+        rows: &[SocEffect],
+        at: Instant,
+    ) -> Option<NewObligation> {
         let SocEffect::Obligation {
             kind,
             debtor,
@@ -1526,11 +1718,22 @@ impl<S: EventStore> Engine<S> {
         let due = (*due_min)?;
         let (kind, what, amount) = match kind.as_str() {
             "debt" => {
-                let what = match good {
-                    None => Owed::Cash,
-                    Some(g) => Owed::Good(GoodId::new(g.clone()).ok()?),
-                };
-                (ObligationKind::Debt, what, *amount)
+                match good {
+                    None => (ObligationKind::Debt, Owed::Cash, *amount),
+                    // Food is owed by the weight that changed hands, as one helping.
+                    Some(g) if is_food(g) => {
+                        let grams = self.grams_given(rows, g);
+                        if grams == 0 {
+                            return None;
+                        }
+                        let spec = SpecKey::new(g.clone()).ok()?;
+                        (ObligationKind::Debt, Owed::Food { spec, grams }, 1)
+                    }
+                    Some(g) => {
+                        let good = GoodId::new(g.clone()).ok()?;
+                        (ObligationKind::Debt, Owed::Good(good), *amount)
+                    }
+                }
             }
             "society.promise" | "society.oath" => (
                 ObligationKind::Promise,
@@ -1569,7 +1772,21 @@ impl<S: EventStore> Engine<S> {
         })
     }
 
-    /// What was given back or paid lowers what is owed, the oldest debt first.
+    /// The weight of the food of one sort that the rows of an exchange hand over, g.
+    fn grams_given(&self, rows: &[SocEffect], spec: &str) -> u32 {
+        let items = rows.iter().filter_map(|e| match e {
+            SocEffect::Item {
+                item: Ent::Item(i), ..
+            } => self.st.items.get(*i),
+            _ => None,
+        });
+        items
+            .filter(|it| it.spec.as_str() == spec)
+            .fold(0, |sum: u32, it| sum.saturating_add(grams_of(it)))
+    }
+
+    /// What was given back or paid lowers what is owed, the oldest debt first. `food_g`: the weight of the food given
+    /// back; of it only whole helpings count, 1 g short is allowed (it dries on the way).
     fn settle_debts(
         &mut self,
         cls: &ClassId,
@@ -1577,6 +1794,7 @@ impl<S: EventStore> Engine<S> {
         creditor: &Ent,
         good: Option<&str>,
         amount: u32,
+        food_g: Option<u32>,
     ) {
         let (Some(debtor), Some(creditor)) = (person_of(debtor), person_of(creditor)) else {
             return;
@@ -1590,21 +1808,36 @@ impl<S: EventStore> Engine<S> {
             .filter(|o| match &o.what {
                 Owed::Cash => good.is_none(),
                 Owed::Good(g) => good == Some(g.as_str()),
+                Owed::Food { spec, .. } => good == Some(spec.as_str()),
                 Owed::Deed(_) => false,
             })
-            .map(|o| (o.id, o.owed()))
+            .map(|o| match (&o.what, food_g) {
+                // Weight is counted out in helpings, all else in pieces.
+                (Owed::Food { grams, .. }, Some(_)) => (o.id, o.owed(), (*grams).max(1)),
+                _ => (o.id, o.owed(), 1),
+            })
             .collect();
-        open.sort_by_key(|(id, _)| *id);
-        let mut left = amount;
-        for (id, owed) in open {
-            let part = left.min(owed);
+        open.sort_by_key(|(id, ..)| *id);
+        let mut left = food_g.map_or(amount, |g| g.saturating_add(1));
+        let mut settled = false;
+        for (id, owed, unit) in open {
+            let part = (left / unit).min(owed);
             if part == 0 {
                 continue;
             }
             match self.st.obligations.settle(id, part) {
-                Ok(()) => left -= part,
+                Ok(()) => {
+                    left -= part * unit;
+                    settled = true;
+                }
                 Err(err) => self.gap("world.acts.social.apply", format!("{}:{err}", cls.as_str())),
             }
+        }
+        if food_g.is_some() && !settled {
+            self.gap(
+                "world.acts.social",
+                format!("{}:settle: less food than was lent", cls.as_str()),
+            );
         }
     }
 
@@ -1614,6 +1847,7 @@ impl<S: EventStore> Engine<S> {
         let refused = SocialEnd {
             ok: false,
             refusal: Some(RefuseReason::OtherRefused),
+            ..SocialEnd::default()
         };
         let Some(other) = h.target else {
             return refused;
@@ -1659,6 +1893,7 @@ impl<S: EventStore> Engine<S> {
             self.gap("world.acts.typed", why);
             RefuseReason::World
         })?;
+        self.price_food(doer, f, &mut x);
         // The thing was named when it was offered.
         for e in &f.patient {
             if let XEnt::Item(i) = e {
@@ -1809,6 +2044,7 @@ impl<S: EventStore> Engine<S> {
             return SocialEnd {
                 ok: false,
                 refusal: Some(RefuseReason::ThingNone),
+                ..SocialEnd::default()
             };
         };
         let Some(o) = self.acts_ext.offers.remove(&id).filter(|_| accept) else {
@@ -1820,6 +2056,7 @@ impl<S: EventStore> Engine<S> {
                 Err(why) => SocialEnd {
                     ok: false,
                     refusal: Some(why),
+                    ..SocialEnd::default()
                 },
             },
             Ask::Talk { f, record, due_min } => {
@@ -1857,10 +2094,7 @@ impl<S: EventStore> Engine<S> {
         at: Instant,
     ) {
         match we_sim::apply_effects(&mut self.st, &self.or, fx, src, at) {
-            Ok(ev) => {
-                self.log_sim(ev);
-                self.keep_cooked(fx);
-            }
+            Ok(ev) => self.log_sim(ev),
             Err(err) => self.gap("world.acts.social.apply", format!("{}:{err}", cls.as_str())),
         }
     }
@@ -1905,7 +2139,7 @@ impl<S: EventStore> Engine<S> {
                 if kind == "society.marriage" {
                     continue;
                 }
-                if let Some(n) = self.new_obligation(e, at) {
+                if let Some(n) = self.new_obligation(e, rows, at) {
                     if let Err(err) = self.st.obligations.add(n) {
                         self.gap("world.acts.social.apply", format!("{}:{err}", cls.as_str()));
                     }
@@ -1965,6 +2199,24 @@ fn take_rite(rows: &mut Vec<SocEffect>) -> Option<Rite> {
         false
     });
     body.map(|(mode, body)| Rite { mode, body, place })
+}
+
+/// The place a frame names as the end of the way.
+fn place_named(f: &PafFrame) -> Option<PlaceId> {
+    match f.destination {
+        Some(Ent::Place(p)) => Some(p),
+        _ => None,
+    }
+}
+
+/// What the table of a burial says of a way.
+fn variant(class: &PafClass, way: Way) -> Option<&paf::PVariant> {
+    class.variants.get(rites::mode_of(way))
+}
+
+/// The weight of a thing in whole grams.
+fn grams_of(it: &Item) -> u32 {
+    (it.mass_kg * 1000.0).round() as u32
 }
 
 /// The talk class an offer was made by; an exchange is asked for like any request.

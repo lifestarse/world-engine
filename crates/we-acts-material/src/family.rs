@@ -1305,7 +1305,7 @@ impl ActFamily for MaterialFamily {
 }
 
 /// [NEW] Lower a family effect to the act pipeline's effect where one exists (time, wounds, traces,
-/// states, the wound of a mishap row and the posture "sit", "lie" or "stand"); the rest (made things, operations on matter, needs, symbolic deltas, port calls) are routed by
+/// states, the wound of a mishap row and the posture "sit", "lie" or "stand"); the rest (made things, operations on matter, needs, symbolic deltas, port calls, how the act ended) are routed by
 /// the world to their owners directly.
 pub fn lower(e: &MatEffect, n: u64, by: we_core::id::ActorId) -> Option<ActEffect> {
     use we_contracts::actions::TargetRef;

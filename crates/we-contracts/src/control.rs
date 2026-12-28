@@ -10,6 +10,7 @@ use crate::scales::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_core::time::Span;
+use we_core::units::Money;
 
 /// Per-observer reference: stable while the observer keeps track of the entity. Never a world id.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -93,6 +94,40 @@ pub struct HeldView {
     pub thing: Handle,
     pub what: SpecKey,
     pub slot: PersonSlot,
+    /// \[NEW\] What he sees and feels of its matter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signs: Vec<VisibleSign>,
+    /// \[NEW\] How strongly it smells to him.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smell: Option<Band4>,
+}
+
+/// \[NEW\] Whose store of food a person looks into.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoreOf {
+    /// That of his own household.
+    Home,
+    /// The stall of the market.
+    Market,
+}
+
+/// \[NEW\] Food of one spec in a store that the person can take from or buy from. Weight and price are what a scale and
+/// a seller tell him.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreView {
+    pub thing: Handle,
+    pub whose: StoreOf,
+    pub spec: SpecKey,
+    pub grams: u32,
+    /// Of one kg.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<Money>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signs: Vec<VisibleSign>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smell: Option<Band4>,
 }
 
 /// \[NEW\] What a person is told about himself or his country (never an id).
@@ -456,6 +491,9 @@ pub struct Observation {
     /// \[NEW\] What he lived without a decision of his controller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lived: Option<LivedView>,
+    /// \[NEW\] The food he can take or buy where he is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stores: Vec<StoreView>,
     pub menu: Vec<MenuItem>,
     /// \[NEW\] Act classes the person may attempt as free frames.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -581,6 +619,7 @@ impl Observation {
         s.extend(self.place.near.iter().copied());
         s.extend(self.place.far.iter().copied());
         s.extend(self.me.held.iter().map(|h| EntityRef::Thing(h.thing)));
+        s.extend(self.stores.iter().map(|x| EntityRef::Thing(x.thing)));
         s.extend(self.pending.iter().map(|p| p.from));
         s.extend(self.menu.iter().filter_map(|m| m.target));
         s

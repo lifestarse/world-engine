@@ -5,7 +5,11 @@ use super::*;
 /// The fuel nobody named: the heaviest piece, so that a letter is not burnt while there is wood.
 pub(super) fn heaviest_fuel(v: &PortView) -> Option<(ItemId, &PortItem)> {
     let mut best: Option<(ItemId, &PortItem)> = None;
-    for (i, it) in v.items.iter().filter(|(_, it)| it.fuel && it.kg > 0.0) {
+    for (i, it) in v
+        .items
+        .iter()
+        .filter(|(_, it)| it.fuel && it.kg > 0.0 && it.lump.is_some())
+    {
         if best.is_none_or(|(_, b)| it.kg > b.kg) {
             best = Some((*i, it));
         }
@@ -19,9 +23,15 @@ pub(super) fn bed_in_reach(area_m2: f64) -> bool {
     area_m2 <= math::PI * reach * reach
 }
 
+/// The ground a stack covers, by the bulk of a campfire.
 pub(super) fn bed_m2(f: &ActFire) -> f64 {
     source_area_m2(&PlaceFire {
-        body: FireBody::Source(f.source.clone()),
+        body: FireBody::Source(new_source(
+            SourceKind::Campfire,
+            f.fuel.dry_kg(),
+            100.0 * f.fuel.moisture(),
+            f.lit(),
+        )),
         at: Xy::default(),
         label: FireLabel::Campfire,
         radius_m: 0.0,
@@ -30,18 +40,18 @@ pub(super) fn bed_m2(f: &ActFire) -> f64 {
 
 /// Water that puts a fire out, kg: none for a small flame; else what drowns the bed or, if that is less,
 /// what cools as much as the fire gives while it is held down (the rule of the scenes for a large source).
-pub(super) fn quench_kg(f: &ActFire, water_c: f64, boil_c: f64) -> Result<f64, &'static str> {
-    let watts = f.power_w().map_err(|_| NO_ENV)?;
+pub(super) fn quench_kg(f: &ActFire, water_c: f64, boil_c: f64) -> f64 {
+    let watts = f.power_w();
     if watts <= LinkConfig::default().small_flame_w {
-        return Ok(0.0);
+        return 0.0;
     }
     let cooled = watts / water_cooling_at_w(1.0, QUENCH_HOLD_S, water_c, boil_c);
     let area = bed_m2(f);
-    Ok(if bed_in_reach(area) {
+    if bed_in_reach(area) {
         cooled.min(DROWN_KG_M2 * area)
     } else {
         cooled
-    })
+    }
 }
 
 impl WorldPorts {
@@ -75,6 +85,9 @@ impl WorldPorts {
             let left = (it.kg - kg).max(0.0);
             let stays = if it.kg > 0.0 { left / it.kg } else { 0.0 };
             it.wet_kg = it.wet_kg.map(|w| w * stays);
+            if let Some(lump) = &mut it.lump {
+                lump.take(1.0 - stays, &BTreeMap::new());
+            }
             it.kg = left;
         });
     }
@@ -95,13 +108,13 @@ impl WorldPorts {
     pub(super) fn fire_reply(&self, place: PlaceId) -> PortReply {
         let f = self.store.fires.get(&place);
         let state = match f {
-            Some(f) if f.source.lit => "lit",
-            Some(f) if f.smoulder => "smoulder",
+            Some(f) if f.lit() => "lit",
+            Some(f) if f.smoulder() => "smoulder",
             Some(_) => "laid",
             None => "out",
         };
         let at = TargetRef::Place(place);
-        let kg = f.map_or(0.0, |f| f.source.fuel_kg);
+        let kg = f.map_or(0.0, |f| f.fuel.kg());
         done(
             state,
             vec![
@@ -126,7 +139,8 @@ impl WorldPorts {
     }
 
     /// fire.kindle and fire.set: a light in the hand, or a fire of the thing named. A kindle that names no
-    /// fuel lights the stack that is laid here, else the heaviest fuel at hand.
+    /// fuel lights the stack that is laid here, else the heaviest fuel at hand. A flame is held to a share of the fuel by
+    /// the grade; whether it takes is left to the laws.
     pub(super) fn ignite(&mut self, c: &PortCall, v: &PortView, g: ElGrade) -> Done {
         let set = c.port == "fire.set";
         let what = named(c, v, &["patient"])?;
@@ -143,29 +157,34 @@ impl WorldPorts {
         let place = place_of(c, v, &["destination", "patient"])?;
         let laid = self.store.fires.get(&place).cloned();
         let load = match what {
-            Some((id, it)) => Some(load_of(c, id, it)?),
+            Some((id, it)) => Some(load_of(c, id, it, 1.0)?),
             None if set || laid.is_some() => None,
             None => heaviest_fuel(v)
-                .map(|(id, it)| load_of(c, id, it))
+                .map(|(id, it)| load_of(c, id, it, 1.0))
                 .transpose()?,
         };
-        let mut fire = laid.unwrap_or_else(|| ActFire::new(c.actor));
-        if let Some(l) = &load {
-            fire.add(l.kg, l.moisture_pct);
-        }
-        if !(fire.source.fuel_kg > 0.0 && fire.source.can_burn()) {
+        let mut fire = match (laid, &load) {
+            (Some(mut fire), load) => {
+                if let Some(l) = load {
+                    fire.add(l.fuel.clone(), l.what.clone());
+                }
+                fire
+            }
+            (None, Some(l)) => ActFire::of(l.fuel.clone(), l.what.clone(), c.actor),
+            (None, None) => return Err(NO_FUEL),
+        };
+        if !(fire.fuel.dry_kg() > 0.0) {
             return Err(NO_FUEL);
         }
-        match g {
-            ElGrade::Full => fire.flame_up(),
-            ElGrade::Partial if !fire.source.lit => fire.die_down(),
-            ElGrade::Partial => {}
-            // The thing did not catch and is where it was.
-            ElGrade::Spoil | ElGrade::Injury if set => return Ok(spoiled()),
-            // The stack is laid and did not catch.
-            ElGrade::Spoil | ElGrade::Injury => {}
+        // The thing did not catch and is where it was; a stack is laid all the same.
+        if share(g) <= 0.0 && set {
+            return Ok(spoiled());
         }
         if share(g) > 0.0 {
+            if !fire.burning() {
+                fire.fuel.aged_to = fire.fuel.aged_to.max(Instant::at_minute(self.minute));
+            }
+            fire.kindle(share(g));
             fire.by = c.actor;
         }
         self.lay(place, fire, load);
@@ -178,13 +197,19 @@ impl WorldPorts {
 
     /// Puts a fire with the fuel that was added to it.
     pub(super) fn lay(&mut self, place: PlaceId, fire: ActFire, load: Option<Load>) {
-        self.store.put_fire(place, fire, self.minute);
+        self.store.put_fire(place, fire);
         if let Some(l) = load {
-            self.lose_mass(l.item, l.kg);
+            let left = l.left.as_ref().map(|x| x.shape);
+            self.on_item(l.item, |it| {
+                it.kg = l.left.as_ref().map_or(0.0, Lump::kg);
+                it.wet_kg = l.left.as_ref().map(Lump::water_kg);
+                it.lump = l.left.clone();
+            });
             self.changes.push(ElementChange::FuelUsed {
                 item: l.item,
-                kg: l.kg,
                 place,
+                laid: l.fuel.stuff,
+                left,
             });
         }
     }
@@ -195,15 +220,12 @@ impl WorldPorts {
         let (id, it) = named(c, v, &["patient"])?
             .or_else(|| heaviest_fuel(v))
             .ok_or(NO_FUEL)?;
-        let mut load = load_of(c, id, it)?;
         if share(g) <= 0.0 {
+            load_of(c, id, it, 1.0)?;
             return Ok(spoiled());
         }
-        load.kg *= share(g);
-        fire.add(load.kg, load.moisture_pct);
-        if !fire.source.can_burn() {
-            return Err(NO_FUEL);
-        }
+        let load = load_of(c, id, it, share(g))?;
+        fire.add(load.fuel.clone(), load.what.clone());
         self.lay(place, fire, Some(load));
         Ok(self.fire_reply(place))
     }
@@ -214,7 +236,7 @@ impl WorldPorts {
         match g {
             ElGrade::Full => {
                 if let Some(f) = self.store.fires.get_mut(&place) {
-                    f.flame_up();
+                    f.kindle(share(g));
                 }
             }
             ElGrade::Partial => {}
@@ -227,11 +249,7 @@ impl WorldPorts {
     /// flame itself.
     pub(super) fn carry_fire(&mut self, c: &PortCall, v: &PortView, g: ElGrade) -> Done {
         let from = act_place(c, v)?;
-        let source = self.burning_at(from)?;
-        let (coals, moisture) = (
-            CARRIED_COALS_KG.min(source.source.fuel_kg),
-            source.source.moisture_pct,
-        );
+        self.burning_at(from)?;
         let carries = |it: &PortItem| {
             is_light(&it.spec) || tagged(&it.spec, "coal_carrier") || tagged(&it.spec, "fireproof")
         };
@@ -248,31 +266,35 @@ impl WorldPorts {
         if to == from && share(g) > 0.0 {
             return Ok(self.fire_reply(from));
         }
-        // The coals take their matter along; what falls on the way burns out there.
-        let mut taken = Stuff::new();
-        if let Some(f) = self.store.fires.get_mut(&from) {
-            f.source.fuel_kg -= coals;
-            taken = f.take_spent();
+        // The coals are a part of the fuel as it is, hot and alight as it is; what falls on the way burns out there.
+        let source = self.store.fires.get_mut(&from).ok_or(NO_FIRE)?;
+        let Shape {
+            thick_m, inner_k, ..
+        } = source.fuel.shape;
+        let part = CARRIED_COALS_KG / source.fuel.kg();
+        let mut fallen = source.fuel.take(part, &BTreeMap::new());
+        source.restack();
+        let mut coals = fallen.take(share(g), &BTreeMap::new());
+        if !fallen.stuff.is_empty() {
+            self.changes.push(ElementChange::Dropped(fallen.stuff));
         }
-        if share(g) > 0.0 {
-            let mut fire = self
-                .store
-                .fires
-                .get(&to)
-                .cloned()
-                .unwrap_or_else(|| ActFire::new(c.actor));
-            fire.add(coals * share(g), moisture);
-            if !fire.source.lit {
-                fire.die_down();
-            }
+        if !coals.stuff.is_empty() {
+            stacked(&mut coals, thick_m, inner_k);
+            let now = Instant::at_minute(self.minute);
+            let mut fire = match self.store.fires.get(&to).cloned() {
+                Some(mut fire) => {
+                    if !fire.burning() {
+                        fire.fuel.aged_to = fire.fuel.aged_to.max(now);
+                    }
+                    fire.add(coals, None);
+                    fire
+                }
+                None => ActFire::of(coals, None, c.actor),
+            };
+            // Coals set no more on fire than half a try with a flame does.
+            fire.kindle(share(ElGrade::Partial));
             fire.by = c.actor;
-            for (kind, g) in std::mem::take(&mut taken) {
-                *fire.matter.entry(kind).or_default() += g;
-            }
-            self.store.put_fire(to, fire, self.minute);
-        }
-        if !taken.is_empty() {
-            self.store.spent.push(taken);
+            self.store.put_fire(to, fire);
         }
         self.store.settle();
         Ok(if share(g) > 0.0 {
@@ -336,7 +358,8 @@ impl WorldPorts {
         let covered = bed_in_reach(bed_m2(fire)) && cover.is_some();
         let water = self.water_at_hand(v);
         let have = water.map_or(0.0, |(kg, _)| kg);
-        let need = quench_kg(fire, water.map_or(v.air_c, |(_, t)| t), v.boil_c)?;
+        let water_c = water.map_or(v.air_c, |(_, t)| t);
+        let need = quench_kg(fire, water_c, v.boil_c);
         let drowned = have >= need;
         if share(g) <= 0.0 {
             self.spend_water(v, need.min(have));
@@ -353,6 +376,10 @@ impl WorldPorts {
                 f.put_out();
             } else {
                 f.die_down();
+            }
+            if drowned && need > 0.0 {
+                let came = f.pour(need, water_c + ZERO_CELSIUS_K);
+                self.changes.push(ElementChange::Poured(came));
             }
         }
         self.store.settle();
@@ -397,8 +424,8 @@ impl WorldPorts {
         }
         let f = self.burning_at(place_of(c, v, roles)?)?;
         Ok(Flame {
-            watts: f.power_w().map_err(|_| NO_ENV)?,
-            lasts_s: f.lasts_s().map_err(|_| NO_ENV)?,
+            watts: f.power_w(),
+            lasts_s: f.outlook_s(),
         })
     }
 

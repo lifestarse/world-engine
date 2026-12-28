@@ -14,7 +14,7 @@ use we_acts_social::family::{KNOWLEDGE, MOTION, TALK, THINGS, VIOLENCE};
 use we_acts_social::motion::{self, Ability, EntKind, MActor, MCls, MFacts, MFrame, PEnt};
 use we_contracts::actions::ActionRequest;
 use we_contracts::control::Quantity;
-use we_contracts::keys::VerbKey;
+use we_contracts::keys::{SpecKey, VerbKey};
 use we_contracts::scales::{CoarsePosture, Degree, PlaceMedium, Role};
 
 /// Classes whose result no store or law of the world holds yet.
@@ -79,6 +79,8 @@ const PROMISING: &[&str] = &["promise", "negotiate"];
 /// What a frame says beside its roles.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ActTerms {
+    /// The food of the stall it names and how many grams of it.
+    pub ware: Option<(SpecKey, u32)>,
     pub topic: Option<String>,
     pub amount: Option<Quantity>,
     pub due_days: Option<u32>,
@@ -95,6 +97,8 @@ pub(crate) enum SocialWay {
     Verb {
         verb: &'static str,
         target: Option<TargetRef>,
+        /// The food it is about and how many grams of it (buying at the stall).
+        ware: Option<(SpecKey, u32)>,
     },
     Refuse(RefuseReason),
 }
@@ -108,11 +112,26 @@ pub(crate) struct VerbRun {
     pub degree: Option<Degree>,
 }
 
-/// The class an act is done as: a threat is one, whichever family names it, and to bind oneself is to promise.
-pub(super) fn alias(cls: &ClassId) -> ClassId {
+/// What an act is done to, as far as its class hangs on it.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct About {
+    /// Its patient is a food.
+    pub food: bool,
+    /// It names water or a ditch.
+    pub water: bool,
+}
+
+/// The class an act is done as: a threat is one, whichever family names it, and to bind oneself is to promise. There is
+/// one cooking, that of the food family, also when somebody says that he heats a food; and people dig as the family of
+/// earth and water has it, a ditch where water is named, else a pit.
+pub(super) fn alias(cls: &ClassId, about: About) -> ClassId {
     let to = match cls.as_str() {
         "violence.threaten" => "talk_society.threaten",
         "bind" => "talk_society.promise",
+        "cook" => "food.cook",
+        "heat" if about.food => "food.cook",
+        "dig" if about.water => "el.dig_ditch",
+        "dig" => "el.dig_pit",
         _ => return cls.clone(),
     };
     ClassId::new(to).unwrap_or_else(|_| cls.clone())
@@ -218,7 +237,11 @@ impl<S: EventStore> Engine<S> {
                     return Refuse(RefuseReason::ThingNone);
                 }
                 let target = role_of(af, Role::Recipient).or_else(|| role_of(af, Role::Patient));
-                return SocialWay::Verb { verb, target };
+                return SocialWay::Verb {
+                    verb,
+                    target,
+                    ware: None,
+                };
             }
         }
         match family {
@@ -258,6 +281,20 @@ impl<S: EventStore> Engine<S> {
             }
             TALK => Stage,
             THINGS if THINGS_STAGED.contains(&cls) => {
+                // The stall has no seller to ask: its ware is bought by the verb of the world.
+                if let Some(ware) = &terms.ware {
+                    let seller = [Role::Source, Role::Recipient]
+                        .into_iter()
+                        .any(|r| role_of(af, r).as_ref().and_then(person_of).is_some());
+                    if seller || scene.is_some() {
+                        return Refuse(RefuseReason::ThingNone);
+                    }
+                    return SocialWay::Verb {
+                        verb: "buy",
+                        target: None,
+                        ware: Some(ware.clone()),
+                    };
+                }
                 // The unit says pieces or coins; grams of a thing are no exchange.
                 if terms.amount.as_ref().is_some_and(|q| q.count().is_none()) {
                     return Refuse(RefuseReason::Unclear);
@@ -430,12 +467,14 @@ impl<S: EventStore> Engine<S> {
         })
     }
 
-    /// An act done as a verb of the catalog of the world, as the menu does it outside scenes.
+    /// An act done as a verb of the catalog of the world, as the menu does it outside scenes. `ware` goes to it as the
+    /// args `good` and `grams`.
     pub(super) fn run_verb(
         &mut self,
         person: PersonId,
         verb: &str,
         target: Option<TargetRef>,
+        ware: Option<&(SpecKey, u32)>,
     ) -> VerbRun {
         let refused = VerbRun {
             done: false,
@@ -454,6 +493,15 @@ impl<S: EventStore> Engine<S> {
             };
         }
         req.target = target;
+        if let Some((spec, grams)) = ware {
+            match SimpleValue::new(serde_json::json!({ "good": spec.as_str(), "grams": grams })) {
+                Ok(args) => req.args = args,
+                Err(e) => {
+                    self.gap("world.acts.social", format!("{verb}: {e}"));
+                    return refused;
+                }
+            }
+        }
         let now = self.st.now;
         let mut exec = we_sim::ports::LocalExecutor;
         let (out, ev) = we_sim::action::run(&mut self.st, &self.or, &mut exec, &req, Some(now));

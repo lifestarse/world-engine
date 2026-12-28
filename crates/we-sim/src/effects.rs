@@ -9,13 +9,15 @@ use crate::oracles::WorldOracles;
 use crate::state::WorldState;
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::EntityId;
-use we_contracts::effect::{Effect, FactRef, OffenceKind, Party, StoreOwner, Taken};
+use we_contracts::effect::{
+    Effect, FactRef, FoodAt, OffenceKind, Party, StoreOwner, Taken, ThingSpec,
+};
 use we_contracts::items::{Item, ItemAt};
 use we_contracts::keys::StateKey;
-use we_contracts::lump::{Bed, Lump, Sink};
+use we_contracts::lump::{Bed, Lump, Sink, Stay, Stuff};
 use we_contracts::scales::{HearLevel, ItemState, NeedKey, PersonSlot, Posture, Understand};
 use we_contracts::validate::Record;
-use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::time::Instant;
 use we_mind::person::ties::Tie;
 use we_mind::{Econ, EffectSource, MindState, MindStores};
@@ -37,6 +39,13 @@ fn persons_of(effects: &[Effect]) -> BTreeSet<PersonId> {
             Effect::Money { from, to, .. } | Effect::Thing { from, to, .. } => {
                 party(from, &mut s);
                 party(to, &mut s);
+            }
+            Effect::Food { from, to, .. } => {
+                for x in [from, to] {
+                    if let FoodAt::Of(p) = x {
+                        party(p, &mut s);
+                    }
+                }
             }
             Effect::Mood { who, .. } | Effect::Skill { who, .. } => {
                 s.insert(*who);
@@ -325,7 +334,7 @@ impl<'a> Things<'a> {
             Effect::ConsumeItem { item, kg } => match kg {
                 Some(kg) if !used_up(self.item(*item), *kg) => {
                     self.change(*item, |it| {
-                        it.take_kg(kg.max(0.0));
+                        take_off(it, kg.max(0.0));
                     });
                 }
                 _ => {
@@ -502,7 +511,7 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
                     whereis.insert(*who, Some(None));
                 }
             },
-            Effect::Need { who, .. } if !st.people.contains(*who) => {
+            Effect::Need { who, .. } | Effect::Cook { who, .. } if !st.people.contains(*who) => {
                 return Err(SimError::UnknownPerson(format!("{who:?}")))
             }
             Effect::Learn { who, fact, source } => {
@@ -529,7 +538,8 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
         }
         things.note(e);
     }
-    Ok(())
+    // Food is checked over the whole batch at once: one effect of it may eat what an earlier one brought.
+    crate::larder::check_food(st, effects).map_err(|x| SimError::Effects(format!("food: {x:?}")))
 }
 
 /// \[NEW\] The effects of a long act that finished or was stopped, resolved against the world of now
@@ -541,11 +551,9 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
 /// Returns the effects to apply, in order, each state change expecting the state its entity has now
 /// (or the one an earlier effect of the batch leaves), and the effects left out, for the caller to
 /// report: those on a thing or person no longer there, a product whose material is not all there any
-/// more (it would be made of nothing), the putting on of a thing nobody has on him any more, the putting into a
-/// container that does not take it any more, and the lighting of a torch that has burnt down.
-///
-/// A product weighs no more than what is left of its material: of the planned mass and the mass of the things it is made
-/// of, as they are now, the smaller one counts.
+/// more or of which nothing is left (it would be made of nothing), the putting on of a thing nobody has on him any more,
+/// the putting into a container that does not take it any more, the lighting of a torch that has burnt down, and food that
+/// is not where it was. How much a product weighs is decided where it is made (`make_item`).
 ///
 /// Nobody takes a thing from afar: its coming into the hand of one who neither has it nor is at its
 /// place (on the way or nowhere counts as not there) is left out, and so is every later effect of the
@@ -563,6 +571,8 @@ pub fn settle_late(st: &WorldState, effects: &[Effect]) -> (Vec<Effect>, Vec<Eff
     };
     let mut not_taken: BTreeSet<ItemId> = BTreeSet::new();
     let (mut kept, mut left_out) = (Vec::new(), Vec::new());
+    // The moves of food kept so far: each is checked together with those before it.
+    let mut food: Vec<Effect> = Vec::new();
     for e in effects {
         let there = things_of(e)
             .iter()
@@ -607,6 +617,24 @@ pub fn settle_late(st: &WorldState, effects: &[Effect]) -> (Vec<Effect>, Vec<Eff
                     to: ItemState::Lit,
                     ..
                 } => !things.item(*item).is_some_and(burnt_out),
+                Effect::ItemMade { spec, .. } if !spec.from.is_empty() => {
+                    let left: f64 = spec
+                        .from
+                        .iter()
+                        .filter_map(|i| things.item(*i))
+                        .map(|it| it.mass_kg)
+                        .sum();
+                    left > CONSUME_EPS_KG
+                }
+                Effect::Cook { who, .. } if !st.people.contains(*who) => false,
+                Effect::Food { .. } | Effect::Cook { .. } => {
+                    food.push(e.clone());
+                    let there = crate::larder::check_food(st, &food).is_ok();
+                    if !there {
+                        food.pop();
+                    }
+                    there
+                }
                 _ => true,
             };
         if !possible {
@@ -634,21 +662,6 @@ pub fn settle_late(st: &WorldState, effects: &[Effect]) -> (Vec<Effect>, Vec<Eff
                     to: to.clone(),
                 }
             }
-            Effect::ItemMade { spec, by, at } if !spec.from.is_empty() => {
-                let left: f64 = spec
-                    .from
-                    .iter()
-                    .filter_map(|i| things.item(*i))
-                    .map(|it| it.mass_kg)
-                    .sum();
-                let mut spec = spec.clone();
-                spec.mass_kg = made_kg(&spec).min(left);
-                Effect::ItemMade {
-                    spec,
-                    by: *by,
-                    at: *at,
-                }
-            }
             _ => e.clone(),
         });
         match e {
@@ -665,17 +678,234 @@ pub fn settle_late(st: &WorldState, effects: &[Effect]) -> (Vec<Effect>, Vec<Eff
     (kept, left_out)
 }
 
-/// The planned mass of a product, kg; without one the mass of its kind, else 0.1 kg.
-fn made_kg(spec: &we_contracts::effect::ThingSpec) -> f64 {
-    if spec.mass_kg.is_finite() && spec.mass_kg > 0.0 {
-        spec.mass_kg
-    } else {
-        we_space::items::mass_of(spec.spec.as_str()).map_or(0.1, |(m, _)| m)
+/// Mass of a new thing that is made of no named thing, when neither its maker nor the catalogue tells one (kg) [unverified].
+const UNTOLD_KG: f64 = 0.1;
+
+/// The mass its maker planned for a product, kg.
+fn planned_kg(spec: &ThingSpec) -> Option<f64> {
+    (spec.mass_kg.is_finite() && spec.mass_kg > 0.0).then_some(spec.mass_kg)
+}
+
+/// \[NEW\] Where a thing lies as far as matter goes: the settlement, whether under a roof, whether in water. What someone
+/// carries lies where he is, and in the open while he is under way. None: nobody knows.
+fn lies(st: &WorldState, item: ItemId) -> Option<(SiteId, bool, bool)> {
+    let known =
+        |place: PlaceId| crate::remains::place_kind(st, place).map(|k| (k.site, k.indoors, k.wet));
+    match st.items.root(&st.items.get(item)?.at)? {
+        ItemAt::Place { holder, .. } => known(*holder),
+        ItemAt::Person { holder, .. } => match st.whereabouts.place_of(*holder) {
+            Some(place) => known(place),
+            None => {
+                let site = match holder {
+                    ActorId::Person(p) => st.people.get(*p)?.core.site,
+                    ActorId::Creature(c) => st.creatures.get(*c)?.site,
+                };
+                Some((site, false, false))
+            }
+        },
+        ItemAt::In { .. } => None,
     }
 }
 
+/// \[NEW\] A thing and all that is in it, at any depth.
+fn with_contents(st: &WorldState, item: ItemId) -> Vec<ItemId> {
+    let (mut out, mut open) = (Vec::new(), vec![item]);
+    while let Some(id) = open.pop() {
+        if !out.contains(&id) {
+            out.push(id);
+            open.extend(st.items.inside(id).iter().map(|i| i.id));
+        }
+    }
+    out
+}
+
+/// \[NEW\] Writes into the matter of a thing that was moved at `at`, and of all that is in it, where it lay until then
+/// (`was`, from `lies`). Nobody worked out what became of it there; the laws do that when it is next asked for. What was
+/// brought to `at` before the move, and what lies as it lay, needs no such row. It is also what ends a stay in a fire.
+fn note_stay(
+    st: &mut WorldState,
+    item: ItemId,
+    was: Option<(SiteId, bool, bool)>,
+    at: Instant,
+) -> Option<SimEvent> {
+    let is = lies(st, item);
+    let mut unknown = false;
+    for id in with_contents(st, item) {
+        let Some(l) = st.items.get_mut(id).and_then(|it| it.lump.as_mut()) else {
+            continue;
+        };
+        // Taken out of a fire that was still to burn, it lay there up to now and no longer.
+        if let Some(mut fire) = l.past.iter().find(|s| s.until > at).cloned() {
+            fire.until = at;
+            l.stayed(fire);
+            continue;
+        }
+        if l.aged_to >= at || (was == is && l.bed == Bed::Open) {
+            continue;
+        }
+        match was {
+            Some((site, indoors, wet)) => l.stayed(Stay {
+                until: at,
+                site,
+                indoors,
+                wet,
+                bed: l.bed,
+                fire: None,
+            }),
+            None => unknown = true,
+        }
+    }
+    if unknown {
+        st.gap("sim.effects.no_spot", format!("{item:?}"))
+    } else {
+        None
+    }
+}
+
+/// \[NEW\] Takes `kg` off a thing and gives the stuff that went (`Item::take_kg`). Stays that nobody has worked out yet
+/// go on with what is left, together with the fuel in them.
+pub(crate) fn take_off(it: &mut Item, kg: f64) -> Stuff {
+    let past = it
+        .lump
+        .as_mut()
+        .map(|l| std::mem::take(&mut l.past))
+        .unwrap_or_default();
+    let stuff = it.take_kg(kg);
+    if let Some(l) = it.lump.as_mut() {
+        l.past = past;
+    }
+    stuff
+}
+
+/// \[NEW\] The matter of several things as one lump. They should have been brought to one instant by who uses them up; where
+/// that was not done, the change they still had to make is left out (gap) and no matter is lost: the fuel of a fire they
+/// lay in goes to the ground.
+fn join_lumps(
+    st: &mut WorldState,
+    lumps: Vec<Lump>,
+    about: &str,
+    out: &mut Vec<SimEvent>,
+) -> Option<Lump> {
+    let to = lumps.iter().map(|l| l.aged_to).max()?;
+    let mut all: Option<Lump> = None;
+    let mut late = false;
+    for mut l in lumps {
+        late |= l.aged_to != to || !l.past.is_empty();
+        for fuel in l.fuel_in_stays() {
+            st.matter_out.out(Sink::Ground, &fuel.stuff);
+        }
+        l.past.clear();
+        l.aged_to = to;
+        match all.as_mut() {
+            Some(a) => a.join(l),
+            None => all = Some(l),
+        }
+    }
+    if late {
+        out.extend(st.gap("sim.effects.material_not_brought", about));
+    }
+    all
+}
+
+/// \[NEW\] The one rule by which a new thing comes to be. Made of named things it is their matter under another name and in
+/// another form: it weighs what was planned and never more than they do, what is over is booked as used, and of nothing
+/// nothing is made. Made of no named thing (earth, sheaves) it has the planned mass, and its matter comes in as made.
+fn make_item(
+    st: &mut WorldState,
+    spec: &ThingSpec,
+    by: ActorId,
+    place: PlaceId,
+    at: Instant,
+    out: &mut Vec<SimEvent>,
+) -> bool {
+    let name = spec.spec.as_str();
+    let catalogue = we_space::items::mass_of(name);
+    let mut parts: Vec<ItemId> = Vec::new();
+    for id in &spec.from {
+        if st.items.get(*id).is_some() && !parts.contains(id) {
+            parts.push(*id);
+        }
+    }
+    let have: f64 = parts
+        .iter()
+        .filter_map(|id| st.items.get(*id))
+        .map(|it| it.mass_kg)
+        .sum();
+    let (mass, share) = if spec.from.is_empty() {
+        let kg = planned_kg(spec).unwrap_or_else(|| catalogue.map_or(UNTOLD_KG, |(m, _)| m));
+        (kg, 0.0)
+    } else if have > CONSUME_EPS_KG {
+        let kg = planned_kg(spec).map_or(have, |m| m.min(have));
+        (kg, kg / have)
+    } else {
+        out.extend(st.gap("sim.effects.no_material", name));
+        return false;
+    };
+    let was = parts.first().and_then(|id| lies(st, *id));
+    let (mut lumps, mut bare_kg) = (Vec::new(), 0.0);
+    for id in parts {
+        let Some(it) = st.lift_item(id) else {
+            continue;
+        };
+        match it.lump {
+            Some(l) => lumps.push(l),
+            None => bare_kg += it.mass_kg,
+        }
+    }
+    // One thing that goes over whole keeps the stays it has.
+    let mut matter = if lumps.len() == 1 && share >= 1.0 && !(bare_kg > 0.0) {
+        lumps.pop()
+    } else {
+        join_lumps(st, lumps, name, out)
+    };
+    if let Some(l) = matter.as_mut().filter(|_| share < 1.0) {
+        let part = l.take(share, &BTreeMap::new());
+        let rest = std::mem::replace(l, part);
+        st.matter_out.out(Sink::Used, &rest.stuff);
+    }
+    let mut matter = matter.filter(|l| !l.stuff.is_empty());
+    // Material that has no matter of its own yet gets it now, by the row of the product.
+    if let Some(l) = matter.as_mut().filter(|_| bare_kg > 0.0) {
+        match Lump::of_spec(name, bare_kg * share, None, l.aged_to) {
+            Some(more) => {
+                st.matter_out.came(Sink::Made, &more.stuff);
+                l.join(more);
+            }
+            None => out.extend(st.gap("sim.effects.part_without_matter", name)),
+        }
+    }
+    let id = st.items.create(
+        &mut st.ids,
+        spec.kind,
+        spec.spec.clone(),
+        mass,
+        catalogue.map_or(we_contracts::scales::ItemSize::Small, |(_, s)| s),
+        ItemAt::Place {
+            slot: we_contracts::scales::PlaceSlot::Place,
+            holder: place,
+            pos: None,
+        },
+        Some(by),
+    );
+    if let Some(it) = st.items.get_mut(id) {
+        if let Some(mut l) = matter {
+            l.shape_as(name);
+            it.set_lump(l);
+        }
+        set_state(it, spec.state, at);
+    }
+    out.extend(note_stay(st, id, was, at));
+    if let Some(l) = st.items.get_mut(id).and_then(|it| it.lump.as_mut()) {
+        l.bed = Bed::Open;
+    }
+    fill(st, id, at);
+    true
+}
+
+const MS_PER_S: i64 = 1000;
+
 /// When the act of `who` behind a batch applied at `at` began: a batch is applied when its act ends, and
-/// its Time effect says how long the act took. Without one the batch is a moment of its own.
+/// its Time effect says how long the act took, else what it cooked. Without either the batch is a moment of its own.
 fn act_start(effects: &[Effect], who: PersonId, at: Instant) -> Instant {
     let spent = effects.iter().rev().find_map(|e| match e {
         Effect::Time {
@@ -683,6 +913,14 @@ fn act_start(effects: &[Effect], who: PersonId, at: Instant) -> Instant {
             spent,
         } if *w == who => Some(spent.0.max(0)),
         _ => None,
+    });
+    let spent = spent.or_else(|| {
+        effects.iter().rev().find_map(|e| match e {
+            Effect::Cook {
+                who: w, seconds, ..
+            } if *w == who => Some(i64::from(*seconds) * MS_PER_S),
+            _ => None,
+        })
     });
     at.saturating_add(we_core::time::Span(-spent.unwrap_or(0)))
 }
@@ -1303,6 +1541,40 @@ pub fn apply_effects(
                     SimEvent::Routed { owner, effect }
                 });
             }
+            // The food was checked by the precheck; the money of the same batch has moved already.
+            Effect::Food { .. } => {
+                let (owner, effect) = (e.owner().key().to_string(), Box::new(e.clone()));
+                match crate::larder::move_food(st, or, e, at) {
+                    Ok(()) => out.push(SimEvent::Applied { owner, effect }),
+                    Err(x) => {
+                        out.push(SimEvent::Routed { owner, effect });
+                        out.extend(st.gap("sim.effects.food", format!("{x:?}")));
+                    }
+                }
+            }
+            Effect::Cook {
+                who,
+                by,
+                spec,
+                grams,
+                way,
+                ..
+            } => {
+                let (owner, effect) = (e.owner().key().to_string(), Box::new(e.clone()));
+                let way = Some(way.as_str()).filter(|w| !w.is_empty());
+                let kg = f64::from(*grams) / 1000.0;
+                match crate::larder::cook_lot(st, or, *by, spec, kg, way, at) {
+                    Ok(_) => out.push(SimEvent::Applied { owner, effect }),
+                    Err(x) => {
+                        out.push(SimEvent::Routed { owner, effect });
+                        out.extend(st.gap("sim.effects.cook", format!("{}:{x}", spec.as_str())));
+                    }
+                }
+                // The batch is applied when the cooking ends, as with `Effect::Time`.
+                if let Some(p) = st.people.get_mut(*who) {
+                    p.ext.onscreen = Some(at);
+                }
+            }
             // `from` was checked by the precheck, in batch order.
             Effect::ItemState { item, from: _, to } => {
                 if let Some(it) = st.items.get_mut(*item) {
@@ -1325,10 +1597,14 @@ pub fn apply_effects(
             }
             Effect::ItemMoved { item, to } => {
                 let (keys, was) = (crate::gear::keys_in(st, *item), st.items.holder_of(*item));
+                let lay = lies(st, *item);
                 if let Some(it) = st.items.get_mut(*item) {
                     it.at = to.clone();
-                    // What lay in the ground is dug up by it.
-                    if let Some(l) = it.lump.as_mut().filter(|l| l.bed == Bed::Ground) {
+                }
+                out.extend(note_stay(st, *item, lay, at));
+                if let Some(it) = st.items.get_mut(*item) {
+                    // What lay in the ground or under stones is dug up by it.
+                    if let Some(l) = it.lump.as_mut().filter(|l| l.bed != Bed::Open) {
                         l.bed = Bed::Open;
                         it.hidden = false;
                     }
@@ -1358,34 +1634,12 @@ pub fn apply_effects(
                 by,
                 at: place,
             } => {
-                for used in &spec.from {
-                    st.remove_item(*used);
+                if make_item(st, spec, *by, *place, at, &mut out) {
+                    out.push(SimEvent::Applied {
+                        owner: "space".to_string(),
+                        effect: Box::new(e.clone()),
+                    });
                 }
-                let size = we_space::items::mass_of(spec.spec.as_str())
-                    .map_or(we_contracts::scales::ItemSize::Small, |(_, s)| s);
-                let mass = made_kg(spec);
-                let place_at = we_contracts::items::ItemAt::Place {
-                    slot: we_contracts::scales::PlaceSlot::Place,
-                    holder: *place,
-                    pos: None,
-                };
-                let id = st.items.create(
-                    &mut st.ids,
-                    spec.kind,
-                    spec.spec.clone(),
-                    mass,
-                    size,
-                    place_at,
-                    Some(*by),
-                );
-                if let Some(it) = st.items.get_mut(id) {
-                    set_state(it, spec.state, at);
-                }
-                fill(st, id, at);
-                out.push(SimEvent::Applied {
-                    owner: "space".to_string(),
-                    effect: Box::new(e.clone()),
-                });
             }
             Effect::Transit { who, transit } => {
                 let minutes = transit.arrive.since(transit.depart).as_ms() as f64 / 60_000.0;

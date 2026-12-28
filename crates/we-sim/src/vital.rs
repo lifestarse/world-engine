@@ -8,7 +8,7 @@ use crate::events::SimEvent;
 use crate::household::{same_dwelling, same_household, shares_purse};
 use crate::kin::{kin_kind, pair_bases};
 use crate::law::in_custody;
-use crate::life::{birth_rate, kind_or_human, work_age_y, PersonKind};
+use crate::life::{birth_rate, kin_age, kind_or_human, work_age_y, Family, KinAge, PersonKind};
 use crate::oracles::WorldOracles;
 use crate::state::{
     ControlKind, Maternity, Means, Origin, Person, PersonInit, Relation, WorldState,
@@ -483,6 +483,12 @@ pub(crate) fn vital_day_of(
         .copied()
         .filter(|p| st.people.get(*p).is_some_and(lives))
         .collect();
+    if st.sites.get(site).is_some_and(|s| s.named0.is_none()) {
+        let named = named_living(st, site, at);
+        if let Some(s) = st.sites.get_mut(site) {
+            s.named0 = Some(named);
+        }
+    }
     let mut out = birthdays_of(st, site, at, &ids);
     out.extend(come_of_age(st, or, site, at, &ids));
     out.extend(births_of(st, or, site, day, at, &ids));
@@ -496,6 +502,17 @@ pub(crate) fn vital_day_of(
         s.vital_done = at;
     }
     out
+}
+
+/// The named people who belong to a site and live at `at`, wherever they are.
+fn named_living(st: &WorldState, site: SiteId, at: Instant) -> u32 {
+    let n = st
+        .people
+        .iter()
+        .filter(|(_, p)| p.core.alive && p.home_site() == site)
+        .filter(|(_, p)| p.core.born <= at && at < p.core.dies)
+        .count();
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 /// Whether `who` can be with somebody at home: no soldier, no prisoner, in no scene.
@@ -1070,8 +1087,113 @@ fn come_of_age(
     out
 }
 
+/// Somebody free and ready to marry.
+struct Single {
+    id: PersonId,
+    kind: PersonKind,
+    species: Option<SpeciesId>,
+    sex: Sex,
+    /// Human years.
+    age: f64,
+}
+
+/// The two could marry, as far as sex, species, age, kin and houses go.
+fn suits(st: &WorldState, a: &Single, b: &Single) -> bool {
+    a.id != b.id
+        && a.kind.can_beget(a.sex, b.sex)
+        && a.species == b.species
+        && (a.age - b.age).abs() <= WED_GAP_Y
+        && !close_kin(st, a.id, b.id)
+        && movable(st, a.id, b.id).is_some()
+}
+
+/// Somebody of the townspeople nobody has named yet becomes the partner of `who`. He was counted in the population
+/// already, so the settlement does not grow by him. None: the townspeople are all named, or there are as many
+/// named living as there were at first (a limit of what is followed, not of nature).
+fn wed_from_town(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+    who: &Single,
+) -> Option<Vec<SimEvent>> {
+    let named = named_living(st, site, at);
+    let s = st.sites.get(site)?;
+    if u64::from(named) >= s.population || s.named0.is_none_or(|n| named >= n) {
+        return None;
+    }
+    let (age, in_town) = st
+        .people
+        .get(who.id)
+        .map(|p| (p.core.age_years(at), p.core.in_town))?;
+    let (sex, relation) = if who.sex == Sex::Female {
+        (Sex::Male, Relation::Husband)
+    } else {
+        (Sex::Female, Relation::Wife)
+    };
+    let sex = who.kind.body_sex(sex);
+    let natural = format!("town.{site}.{}.{}", who.id, day.0);
+    let family = Family {
+        head_age: age,
+        head_sex: who.sex,
+        mother_age: None,
+        partner: None,
+    };
+    let KinAge::At(age) = kin_age(&who.kind, st.seed, &natural, relation, &family) else {
+        return None;
+    };
+    let mut init = PersonInit::new(natural, site);
+    init.age = Some(age);
+    init.sex = Some(sex);
+    init.species = who.species;
+    init.in_town = Some(in_town);
+    init.means = Means::Drawn;
+    let (new, mut out) = match st.add_person_at(or, init, at) {
+        Ok(made) => made,
+        Err(e) => {
+            return Some(
+                st.gap("sim.vital.partner", format!("{:?}:{e}", who.id))
+                    .into_iter()
+                    .collect(),
+            )
+        }
+    };
+    out.extend(name_person(st, or, site, new, sex));
+    out.extend(crate::homes::assign_new(st, &BTreeSet::from([new])));
+    let dwelling = st
+        .people
+        .get(new)
+        .map(|p| (crate::hazards::dwelling_key(p), p.ext.address));
+    let home = dwelling
+        .as_ref()
+        .map(|(key, _)| crate::hazards::home_place_id(st.seed, site, key));
+    if let Some(p) = st.people.get_mut(new) {
+        p.ext.home = home;
+    }
+    match wed(st, or, who.id, new, at) {
+        Ok(rows) => out.extend(rows),
+        Err(why) => out.extend(st.gap("sim.vital.partner", format!("{:?}:{why}", who.id))),
+    }
+    // Who moved in with the other lives in a house that is known already.
+    let own = st.people.get(new).and_then(|p| p.ext.home);
+    if let Some((label, address)) = dwelling.filter(|_| own == home) {
+        crate::hazards::register_home(st, new, None, home, |_| true, label, address);
+    }
+    if let Some(place) = own {
+        if let Err(e) = st
+            .whereabouts
+            .place(ActorId::Person(new), place, None, Some(at))
+        {
+            out.extend(st.gap("sim.vital.place", format!("{new:?}:{e}")));
+        }
+    }
+    Some(out)
+}
+
 /// The weddings of a day on which people look for a partner: every free, ready woman in id order draws, and takes the free,
-/// ready man she is closest to. Nobody there: she stays single and tries again; no stranger is made for her.
+/// ready man she is closest to. Who finds nobody among the named, man or woman, finds somebody among the other
+/// townspeople by the same draw (`wed_from_town`), if there is one.
 fn marriages(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -1097,13 +1219,6 @@ fn marriages(
         {
             wedded.extend([id, h]);
         }
-    }
-    struct Single {
-        id: PersonId,
-        kind: PersonKind,
-        species: Option<SpeciesId>,
-        sex: Sex,
-        age: f64,
     }
     let singles: Vec<Single> = ids
         .iter()
@@ -1138,24 +1253,14 @@ fn marriages(
             -SEEK_PER_YEAR * SEEK_DAYS as f64 * f64::from(day_min) / MINUTES_PER_YEAR as f64,
         );
     let m = at.minute().0;
-    for her in singles
-        .iter()
-        .filter(|x| x.sex == Sex::Female && x.age < SEEK_TO_Y)
-    {
-        if wedded.contains(&her.id)
-            || stream(st.seed, D_VITAL).sub(her.id).sub(day.0).unit("seek") >= chance
-        {
+    let seeks = |seed, who: &Single| {
+        who.age < SEEK_TO_Y && stream(seed, D_VITAL).sub(who.id).sub(day.0).unit("seek") < chance
+    };
+    for her in singles.iter().filter(|x| x.sex == Sex::Female) {
+        if wedded.contains(&her.id) || !seeks(st.seed, her) {
             continue;
         }
-        let his = |him: &&Single| {
-            him.id != her.id
-                && !wedded.contains(&him.id)
-                && her.kind.can_beget(her.sex, him.sex)
-                && him.species == her.species
-                && (him.age - her.age).abs() <= WED_GAP_Y
-                && !close_kin(st, her.id, him.id)
-                && movable(st, her.id, him.id).is_some()
-        };
+        let his = |him: &&Single| !wedded.contains(&him.id) && suits(st, her, him);
         let close = |him: &Single| {
             let bases = pair_bases(st, her.id, him.id);
             let of = |a, b| {
@@ -1177,11 +1282,36 @@ fn marriages(
                 )
             })
             .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
-        let Some((_, _, him)) = best else { continue };
+        let Some((_, _, him)) = best else {
+            if let Some(rows) = wed_from_town(st, or, site, day, at, her) {
+                out.extend(rows);
+                wedded.insert(her.id);
+            }
+            continue;
+        };
         // Both were asked everything `wed` refuses for.
         if let Ok(rows) = wed(st, or, her.id, him, at) {
             out.extend(rows);
             wedded.extend([her.id, him]);
+        }
+    }
+    for him in singles.iter().filter(|x| x.sex != Sex::Female) {
+        if wedded.contains(&him.id) || !seeks(st.seed, him) {
+            continue;
+        }
+        // A named woman who would have him may still draw on another day.
+        let waits = singles.iter().any(|her| {
+            her.sex == Sex::Female
+                && her.age < SEEK_TO_Y
+                && !wedded.contains(&her.id)
+                && suits(st, her, him)
+        });
+        if waits {
+            continue;
+        }
+        if let Some(rows) = wed_from_town(st, or, site, day, at, him) {
+            out.extend(rows);
+            wedded.insert(him.id);
         }
     }
     out
@@ -1354,10 +1484,18 @@ pub fn wed(
             }
         }
     }
-    // One household, one lease; cash and goods stay with their owners, and the purse is pooled (`household::purse_head`).
+    // One household, one lease, one larder: that of its head. Cash and goods stay with their owners, and the purse is
+    // pooled (`household::purse_head`).
+    let mut brought = Vec::new();
     for pid in &movers {
         if let Some(p) = st.people.get_mut(*pid) {
             p.econ.home = None;
+            brought.extend(p.econ.larder.drain());
+        }
+    }
+    if let Some(p) = st.people.get_mut(host) {
+        for lot in brought {
+            p.econ.larder.put(lot);
         }
     }
     raise_ties(st, or, site, host, guest, at);

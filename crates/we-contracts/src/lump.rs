@@ -7,9 +7,9 @@
 
 use crate::body::VisibleSign;
 use crate::error::{ContractError, ContractResult};
-use crate::keys::PersonId;
+use crate::keys::{PersonId, SiteId};
 use crate::makeup;
-use crate::validate::{is_default, Errs};
+use crate::validate::{is_default, is_zero_f64, Errs};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
 use we_core::math;
@@ -30,6 +30,8 @@ const LACTIC_ACID: &str = "lactic_acid";
 const FROZEN_WATER: &str = "frozen_water";
 const FAT: &str = "fat";
 const PROTEIN: &str = "protein";
+/// What is left of burnable matter when its gases are out.
+const CHAR: &str = "char";
 
 /// Grains in a kg.
 const PER_KG: f64 = (1u128 << 100) as f64;
@@ -43,11 +45,13 @@ const HEAT_OF_OTHERS: f64 = 1700.0;
 /// Shares of several pieces may add up to this much more than 1 by rounding.
 const SHARES_EPS: f64 = 1e-9;
 /// The mark that a mixture keeps only when both had it.
-const COOKED: &str = "cooked";
+pub(crate) const COOKED: &str = "cooked";
 /// Flesh is stiff when less than this share of the fuel of its muscles is left \[unverified\].
 const STIFF_BELOW: f64 = 0.1;
 /// Flesh with less water than this over its dry matter without the fat is dried out \[unverified\].
 const DRY_BELOW: f64 = 0.35;
+/// A thing looks charred when more than this share of its dry matter is char \[unverified\].
+const CHARRED_ABOVE: f64 = 0.02;
 /// A hand feels cold what is so much colder than the body of who touches it, K \[unverified\].
 const COLD_BY_K: f64 = 10.0;
 
@@ -222,8 +226,29 @@ impl Shape {
         }
     }
 
+    /// So many pieces like this one that lie apart: the skin and the cover of all, the rest as of one.
+    pub fn many(&self, pieces: f64) -> Shape {
+        Shape {
+            skin_m2: self.skin_m2 * pieces,
+            cover: self.cover * pieces,
+            ..*self
+        }
+    }
+
+    /// A stack of round sticks so thick: the skin of all of them, size and thickness of one.
+    pub fn stack(kg: f64, stick_m: f64, inner_k: f64) -> Shape {
+        Shape {
+            skin_m2: 4.0 * kg / (DENSITY * stick_m),
+            size_m: stick_m,
+            thick_m: stick_m,
+            inner_k,
+            bare: 1.0,
+            cover: 0.0,
+        }
+    }
+
     /// A piece of another mass, as flat as this one, with the same surface and inside.
-    fn resized(&self, kg: f64) -> Shape {
+    pub(crate) fn resized(&self, kg: f64) -> Shape {
         let flat = self.thick_m / self.size_m;
         let flat = if flat > 0.0 && flat <= 1.0 { flat } else { 1.0 };
         Shape::piece(kg, flat, self.inner_k, self.bare)
@@ -237,6 +262,42 @@ pub enum Bed {
     #[default]
     Open,
     Ground,
+    /// Under a heap of stones: air goes through, but no wind and no sun, and it is not seen.
+    Stones,
+}
+
+/// Where a lump lay up to an instant, for who moved it without working out what became of it there. It lay there from
+/// the end of the stay before, or from `Lump::aged_to`. A stay may end after now: matter lies in a fire that burns on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stay {
+    pub until: Instant,
+    pub site: SiteId,
+    pub indoors: bool,
+    pub wet: bool,
+    pub bed: Bed,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fire: Option<Blaze>,
+}
+
+impl Stay {
+    /// The fuel under it, which is matter too.
+    fn fuel(&self) -> Option<&Lump> {
+        match &self.fire {
+            Some(Blaze::Pyre { fuel }) => Some(fuel),
+            Some(Blaze::Room) | None => None,
+        }
+    }
+}
+
+/// The fire that a lump lay in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Blaze {
+    /// The room burns: around is the air of makeup.json `fire.room_k` and `fire.room_o2`.
+    Room,
+    /// It lies on this fuel, lit.
+    Pyre { fuel: Box<Lump> },
 }
 
 /// Whose body it was. For people; no law reads it.
@@ -270,6 +331,12 @@ pub struct Lump {
     pub marks: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub was: Option<Was>,
+    /// Share of the skin that burns.
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub alight: f64,
+    /// Stays not worked out yet, ascending, all after aged_to. Empty = it lay where it lies now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub past: Vec<Stay>,
 }
 
 scale!(
@@ -302,6 +369,8 @@ impl Lump {
             aged_to: at,
             marks: BTreeSet::new(),
             was: None,
+            alight: 0.0,
+            past: Vec::new(),
         })
     }
 
@@ -334,6 +403,8 @@ impl Lump {
             aged_to: at,
             marks: BTreeSet::new(),
             was: Some(was),
+            alight: 0.0,
+            past: Vec::new(),
         })
     }
 
@@ -365,6 +436,27 @@ impl Lump {
         self.of(WATER) + self.of(FROZEN_WATER)
     }
 
+    /// What of it can burn, and the char of what did.
+    pub fn dry_kg(&self) -> f64 {
+        let burnable = &makeup::fire().burnable;
+        self.stuff
+            .iter()
+            .filter(|(kind, _)| kind.as_str() == CHAR || burnable.contains(*kind))
+            .map(|(_, g)| *g)
+            .sum::<Grain>()
+            .kg()
+    }
+
+    /// Its water over its dry matter; 0 without dry matter.
+    pub fn moisture(&self) -> f64 {
+        let dry = self.dry_kg();
+        if dry > 0.0 {
+            self.water_kg() / dry
+        } else {
+            0.0
+        }
+    }
+
     /// Living germs, those of a gut too: who eats of it swallows them.
     pub fn germs_per_kg(&self) -> f64 {
         self.share_of(self.of(GERMS) + self.of(GUT_GERMS))
@@ -379,10 +471,14 @@ impl Lump {
         }
     }
 
-    /// By all germs that ever grew in it, living and dead: what is spoiled does not get fresh by drying or by the fire.
-    /// Those shut in a gut have not touched it yet.
+    /// All germs that ever grew in a kg of it, living and dead; those shut in a gut have not touched it yet.
+    pub(crate) fn grown_per_kg(&self) -> f64 {
+        self.share_of(self.of(GERMS) + self.of(GERM_REMAINS))
+    }
+
+    /// By all germs that ever grew in it: what is spoiled does not get fresh by drying or by the fire.
     pub fn rot(&self) -> Rot {
-        let germs = self.share_of(self.of(GERMS) + self.of(GERM_REMAINS));
+        let germs = self.grown_per_kg();
         let level = makeup::data()
             .levels
             .iter()
@@ -420,14 +516,17 @@ impl Lump {
         was > 0.0 && left < STIFF_BELOW * was && self.rot() < Rot::Rotten
     }
 
-    /// What is seen of flesh by its state now, and felt by a hand of a body of `warm_k` kelvin.
+    /// What is seen of matter by its state now, and felt by a hand of a body of `warm_k` kelvin.
     pub fn signs(&self, warm_k: Option<f64>) -> Vec<VisibleSign> {
         let mut out = Vec::new();
         let cold = |t: f64| warm_k.is_some_and(|w| t < w - COLD_BY_K);
         if self.kelvin.is_some_and(cold) {
             out.push(VisibleSign::Cold);
         }
-        if self.bare_bones() {
+        if self.of(CHAR) > CHARRED_ABOVE * self.dry_kg() {
+            out.push(VisibleSign::Charred);
+        }
+        if self.was.is_some() && self.bare_bones() {
             out.push(VisibleSign::Bones);
             return out;
         }
@@ -436,7 +535,8 @@ impl Lump {
         }
         if self.dried_out() {
             out.push(VisibleSign::DriedOut);
-        } else if self.rot() == Rot::Rotten {
+        }
+        if self.rot() == Rot::Rotten {
             out.push(VisibleSign::Rotting);
         }
         if self.stiff() || self.frozen() {
@@ -457,11 +557,51 @@ impl Lump {
             aged_to: self.aged_to,
             marks: self.marks.clone(),
             was: self.was.clone(),
+            alight: self.alight,
+            past: Vec::new(),
         }
+    }
+
+    /// It lay so up to `s.until`, and who moves it now has not worked out what became of it there. A stay like the last
+    /// one moves its end. Taken out of a fire that was still to burn, it lay in that fire up to `s.until` and no longer,
+    /// also when it is worked out up to then already. Of a pyre a stay of no time is kept: its fuel is matter.
+    pub fn stayed(&mut self, s: Stay) {
+        if let Some(i) = self.past.iter().position(|p| p.until > s.until) {
+            self.past.truncate(i + 1);
+            if let Some(mut cut) = self.past.pop() {
+                let from = self.past.last().map_or(self.aged_to, |p| p.until);
+                cut.until = s.until.max(self.aged_to);
+                if cut.until > from || cut.fuel().is_some() {
+                    self.past.push(cut);
+                }
+            }
+            return;
+        }
+        if s.until <= self.aged_to {
+            return;
+        }
+        if let Some(last) = self.past.last_mut().filter(|_| s.fuel().is_none()) {
+            if last.until == s.until {
+                return;
+            }
+            let until = last.until;
+            last.until = s.until;
+            if *last == s {
+                return;
+            }
+            last.until = until;
+        }
+        self.past.push(s);
+    }
+
+    /// The fuel under it in stays that are not worked out yet: matter that no other lump holds.
+    pub fn fuel_in_stays(&self) -> impl Iterator<Item = &Lump> {
+        self.past.iter().filter_map(Stay::fuel)
     }
 
     /// Cuts by shares of the matter as it is; no piece gets more of a kind than the ones before it left.
     fn divide(&mut self, pieces: &[(f64, &BTreeMap<String, f64>)]) -> Vec<Lump> {
+        debug_assert!(self.past.is_empty(), "it is worked out before it is cut");
         let whole = self.stuff.clone();
         let mut out = Vec::with_capacity(pieces.len());
         for (share, kinds) in pieces {
@@ -528,20 +668,12 @@ impl Lump {
         water * HEAT_OF_WATER + (self.kg() - water).max(0.0) * HEAT_OF_OTHERS
     }
 
-    /// Joins another lump to this one, to the grain. Both must have been brought to the same instant. The temperatures
-    /// mix by the heat each holds; one that was never told takes the other. Bed and origin stay those of self, the form
-    /// is that of a piece of the sum, as flat as self was; its inside leads heat as both do by their mass.
-    pub fn pour(&mut self, other: Lump) {
-        if other.stuff.is_empty() {
-            return;
-        }
-        if self.stuff.is_empty() {
-            *self = Lump {
-                bed: self.bed,
-                ..other
-            };
-            return;
-        }
+    /// Adds the matter of another lump to that of this one, to the grain, and mixes what both have; no marks, no origin.
+    fn mix(&mut self, other: &Lump) {
+        debug_assert!(
+            self.past.is_empty() && other.past.is_empty(),
+            "both lumps are worked out before they are joined"
+        );
         debug_assert_eq!(
             self.aged_to, other.aged_to,
             "both lumps are brought to the same instant first"
@@ -563,16 +695,58 @@ impl Lump {
             self.shape.inner_k =
                 (own * self.shape.inner_k + more * other.shape.inner_k) / (own + more);
         }
+        let (skin, skin_more) = (self.shape.skin_m2, other.shape.skin_m2);
+        if skin + skin_more > 0.0 {
+            self.alight = ((skin * self.alight + skin_more * other.alight) / (skin + skin_more))
+                .clamp(0.0, 1.0);
+        }
         for (kind, grains) in &other.stuff {
             add(&mut self.stuff, kind, *grains);
         }
         self.born = self.born.min(other.born);
+        self.shape = self.shape.resized(self.kg());
+    }
+
+    /// Pours another lump into this one, to the grain. Both must have been brought to the same instant. The temperatures
+    /// mix by the heat each holds; one that was never told takes the other. Bed and origin stay those of self, the form
+    /// is that of a piece of the sum, as flat as self was; its inside leads heat as both do by their mass.
+    pub fn pour(&mut self, other: Lump) {
+        if other.stuff.is_empty() {
+            return;
+        }
+        if self.stuff.is_empty() {
+            *self = Lump {
+                bed: self.bed,
+                ..other
+            };
+            return;
+        }
+        self.mix(&other);
         let cooked = self.has(COOKED) && other.has(COOKED);
         self.marks.extend(other.marks);
         if !cooked {
             self.marks.remove(COOKED);
         }
-        self.shape = self.shape.resized(self.kg());
+    }
+
+    /// Joins the material of one thing: as `pour`, but every mark of both stays, and an origin only when both have the
+    /// same. The form is that of one piece; who joins fuel or makes a thing gives it its own.
+    pub fn join(&mut self, other: Lump) {
+        if other.stuff.is_empty() {
+            return;
+        }
+        if self.stuff.is_empty() {
+            *self = Lump {
+                bed: self.bed,
+                ..other
+            };
+            return;
+        }
+        self.mix(&other);
+        self.marks.extend(other.marks);
+        if self.was != other.was {
+            self.was = None;
+        }
     }
 
     /// Takes the form that a thing of this spec has at the mass it has now; without a row the form stays.
@@ -612,6 +786,24 @@ impl Lump {
             "a cover has a heat resistance of 0 or more",
         );
         e.rule(self.born > self.aged_to, field, "older than its birth");
+        e.share(field, self.alight);
+        e.rule(
+            self.past.windows(2).any(|w| w[0].until > w[1].until),
+            field,
+            "the stays follow one another",
+        );
+        let over =
+            |s: &Stay| s.until < self.aged_to || s.until == self.aged_to && s.fuel().is_none();
+        e.rule(
+            self.past.iter().any(over),
+            field,
+            "a stay ends after what is worked out",
+        );
+        for fuel in self.fuel_in_stays() {
+            for error in fuel.errors(field) {
+                e.push(error);
+            }
+        }
         e.finish()
     }
 }
@@ -627,9 +819,11 @@ pub enum Sink {
     Used,
     Made,
     Body,
+    /// The fields and stores of the country; matter only comes from there.
+    Grown,
 }
 
-/// The ledger of what left the lumps: positive went out, negative came in. All lumps, the fuel that lies in fires, and
+/// The ledger of what left the lumps: positive went out, negative came in. All lumps, the fuel in fires and in stays, and
 /// this ledger together weigh the same for ever, to the grain. By substance they do not (reactions), by element they do.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -649,6 +843,13 @@ impl MatterBook {
     /// This stuff left a lump.
     pub fn out(&mut self, to: Sink, stuff: &Stuff) {
         self.book(to, stuff.iter().map(|(kind, g)| (kind.clone(), *g)));
+    }
+
+    /// All these rows left a lump.
+    pub fn out_all(&mut self, rows: &[(Sink, Stuff)]) {
+        for (to, stuff) in rows {
+            self.out(*to, stuff);
+        }
     }
 
     /// This stuff came into a lump.

@@ -181,7 +181,7 @@ Full field list: `elev_m`, `surface_m`, `sea`, `ice`, `wetland`, `sea_id`, `land
 ### 3.2 The running world of `we-laws` (as built, `we_laws::run`)
 
 `World` holds placed things under one book (DECISIONS.md 72 to 75; how to write a book: `laws/GUIDE.md`). It is no part of `WorldState`: the matter
-of the world is stored as lumps (`we_contracts::lump`), and `we_world::matter` puts one into a small `World` of its own, runs it to now and takes it out again (DECISIONS.md 111).
+of the world is stored as lumps (`we_contracts::lump`), and `we_world::matter` puts one into a small `World` of its own, runs it to now and takes it out again (DECISIONS.md 111). A fire is one such `World` with several lumps in it, the thing `fire` of `laws/matter.json` (122).
 Time is whole ms since its start (`Ms`).
 
 | Module of `run/` | Job |
@@ -1518,9 +1518,12 @@ Rules:
   keyed by entity and boundary, not by call.
 * **Nothing moves the clock but the engine.** An action has a duration and an actor-local `busy_until`; a
   controlled person's intent is scheduled at `max(now, busy_until)` like an NPC's (w1 8.1).
-* **Daily pipeline order** (w1 8.6), per site and local day: arrivals, bodies, knowledge upkeep, ties decay,
+* **Daily pipeline order** (w1 8.6), per site and local day: arrivals, table (the stall is filled, the meals of the
+  ended day are served), bodies, economy (work, wages, shopping of who is alive at the end), knowledge upkeep, ties decay,
   hazards (local, wide, items), obligations, languages and literacy, gear sync, polity refresh (war, muster,
-  draft), enlistment, attendance, law. The order is a `const` array of `System` values in `we-sim`.
+  draft), enlistment, attendance, law, vital events, weather. The order is the `const` array `DAILY_PIPELINE` in `we-sim`; meals
+  stand before bodies and wages after them (DECISIONS.md 126). Folded days take the same order. Burials that fall due are
+  settled after the deaths, at instants that come from their own row (125).
 * **Scene pipeline order** (w2 8): `BeforeInputs`, `Perceive`, `Resolve`, `End` lists, also `const`.
 * **Long skips.** `advance` over more than `skip_threshold` (default 30 standard days) closes scenes,
   demotes every site to Background, and over more than `far_threshold` (default 5 years) to Statistical:
@@ -1600,11 +1603,13 @@ pub struct WorldState {
     pub people: Table<PersonId, Person>,           // materialised persons (Lod >= Background)
     pub creatures: Table<CreatureId, Creature>,
     pub sites: Table<SiteId, SiteState>,           // per settlement: lod, day cursor, place graph overlay, hazard ledger,
-                                                   //   snow and water temperature cells, price shocks
+                                                   //   snow and water temperature cells, price shocks, the stall (`market`)
+                                                   //   and the homes that hold something (`houses`)
     pub items: ItemRegistry,                       // we-space; a thing with a make-up holds its matter (`Item.lump`), the dead too
     pub strays: Vec<Stray>,                        // we-sim: remains at no known place (DECISIONS.md 112); absent while empty
     pub matter_out: MatterBook,                    // we-contracts: what left the lumps, and negative what came in; written by
                                                    //   `use_up`, `remove_item`, `remains` and the host of matter (110)
+    pub burials: BTreeMap<PersonId, Burial>,       // we-sim: the dead that wait for their rite (DECISIONS.md 125)
     pub whereabouts: WhereaboutsRegistry,          // we-space
     pub ties: TieBook,                             // we-mind
     pub obligations: ObligationStore,              // we-mind
@@ -1626,7 +1631,7 @@ pub struct Person {                                // one aggregate across all t
     pub core: PersonCore,                          // species, sex, born, origin, home site, lifespan draw key
     pub body: Option<Body>,                        // we-body; None for the dead: their matter is the item `PlanExt.remains`
     pub mind: MindState,                           // we-mind
-    pub econ: Econ,                                // we-mind
+    pub econ: Econ,                                // we-mind; food is matter in `Econ.larder` (DECISIONS.md 118)
     pub plan: Plan,                                // busy_until, where, goal
     pub langs: Vec<LangSkill>, pub literacy: Literacy,
     pub control: ControlKind,                      // Npc | External(ControllerId)
@@ -1658,6 +1663,8 @@ pub enum Effect {
     Trace { place: PlaceId, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, life: Span },
     Offence { kind: OffenceKind, actor: PersonId, victim: Option<PersonId> },
     Process { op: ProcessOp },                                  Signal { from: ActorId, signature: Signature },
+    Food { from: FoodAt, to: FoodAt, spec: SpecKey, grams: u32 },   // food is moved as matter, never as a `Thing`
+    Cook { who: PersonId, by: Party, spec: SpecKey, grams: u32, way: String, seconds: u32 },
     // ... closed enum, one variant per store operation
 }
 ~~~
@@ -1674,7 +1681,10 @@ pub enum Effect {
 weather: Arc<WeatherEngine>, conditions: PlanetConditions, biosphere }`. `we-sim` adds the society-dependent
 oracles (`PolityGeo`, `CataclysmWorld`) in `WorldOracles`, and the numbers of the physical laws of the world with the
 material table (`WorldOracles::laws`, DECISIONS.md 70). Systems receive `&WorldOracles`; nothing in it
-is serialized. `we-society` does not see the `Planet`: it reads the resources, rivers, lakes, ice, volcanoes, plate
+is serialized. Two ports in it are filled by `we-world`, because `we-sim` may use neither the kernel of laws nor the acts:
+`WorldOracles::matter` (`MatterOracle`: what becomes of a lot in the air of a room, in a hot medium and in a burning room; exact by the
+kernel or read from curves that the kernel made, DECISIONS.md 119) and `WorldOracles::rites` (`RiteOracle`: the ways of burial by custom, and the hours,
+earth, stones and wood that each needs, DECISIONS.md 125). Both are None in a bare world, and then a gap says so: food stands still, nobody buries. `we-society` does not see the `Planet`: it reads the resources, rivers, lakes, ice, volcanoes, plate
 boundaries and cell areas of s04 B.2 through the port method `PlanetHandle::columns` (`PlanetColumns` in
 `we-contracts`), which `we_cosmos::SurfaceHandle` fills from the generated planet.
 
@@ -1971,7 +1981,9 @@ myworld/
   bare world (`EngineConfig::bare_place`). `SNAPSHOT_FORMAT` 20 (DECISIONS.md 105, 107) stands for the described
   book of laws, for illnesses that run in standard days and for the care of the body. `SNAPSHOT_FORMAT` 21 (DECISIONS.md 108 to
   116) stands for matter as one thing: `Item.lump`, `WorldState.strays` and `matter_out`, `PlanExt.remains`, and no food states, no
-  `food_aged` and no carcasses in the land store. `SNAPSHOT_FORMAT` covers everything the snapshot
+  `food_aged` and no carcasses in the land store. `SNAPSHOT_FORMAT` 22 (DECISIONS.md 118 to 127) stands for food, the dead and fire as one
+  matter: `Econ.larder`, `SiteState.market`, `houses`, `struck` and `named0`, `WorldState.burials`, `Lump.alight` and `Lump.past`, fires that hold a lump, and no
+  counters of food. `SNAPSHOT_FORMAT` covers everything the snapshot
   embeds, the we-sim `WorldState` and all its tables included: a change in a lower crate bumps it too, and it is the only number
   a load checks for them. (A `PatchRun` stored in a site also carries `PATCH_FORMAT`, but no load compares
   it, so a change there bumps both.) The data stamp is the hash of every embedded data file (10.1), so it

@@ -6,8 +6,12 @@
 use crate::json::{de_lat_lon, de_opt_site, de_person, de_site, person_text, site_text, val};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
-use we_contracts::keys::PolityId;
+use std::collections::{BTreeMap, BTreeSet};
+use we_contracts::effect::{FoodAt, Party};
+use we_contracts::items::{Item, ItemAt};
+use we_contracts::keys::{PolityId, SpecKey};
+use we_contracts::larder::Larder;
+use we_contracts::lump::Lump;
 use we_core::id::{ActorId, EventSeq, PersonId, SiteId};
 use we_core::record::EventStore;
 use we_core::time::{Instant, Span};
@@ -233,6 +237,7 @@ fn world<S: EventStore>(e: &Engine<S>, head: EventSeq) -> Result<Value, InspectE
         "genesis": val(&e.config().genesis),
         "sites": sites,
         "people": {"total": st.people.len(), "alive": alive, "creatures": st.creatures.len()},
+        "unburied": st.burials.len(),
         "open_scenes": g.open_scenes().iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         "watched": g.watched().into_iter().map(site_text).collect::<Vec<_>>(),
         "waiting": e.waiting().iter().map(|c| c.0).collect::<Vec<_>>(),
@@ -336,6 +341,45 @@ fn weather<S: EventStore>(
     Ok(out)
 }
 
+/// A thing with a make-up: where it lies, the instant up to which the world keeps it (`aged_to`) and its matter as it is now.
+fn matter_row<S: EventStore>(e: &Engine<S>, it: &Item, kept: &Lump) -> Value {
+    json!({
+        "item": val(&it.id),
+        "spec": it.spec.as_str(),
+        "at": val(&it.at),
+        "aged_to": val(&kept.aged_to),
+        "lump": val(&e.thing_now(it.id)),
+    })
+}
+
+/// The things with a make-up whose place or holder passes `here`, also inside containers, in item order.
+fn matter<S: EventStore>(e: &Engine<S>, here: impl Fn(&ItemAt) -> bool) -> Vec<Value> {
+    let items = &e.god().state().items;
+    items
+        .iter()
+        .filter(|it| items.root(&it.at).is_some_and(&here))
+        .filter_map(|it| Some(matter_row(e, it, it.lump.as_ref()?)))
+        .collect()
+}
+
+/// The food of a larder or a stall: each sort with its mass and the instant up to which it is kept, and as it is now. The lots
+/// themselves stand in the state.
+fn food<S: EventStore>(e: &Engine<S>, at: FoodAt, larder: &Larder) -> Vec<Value> {
+    let specs: BTreeSet<&SpecKey> = larder.0.iter().map(|lot| &lot.spec).collect();
+    specs
+        .into_iter()
+        .map(|spec| {
+            let lots = || larder.0.iter().filter(|lot| &lot.spec == spec);
+            json!({
+                "spec": spec.as_str(),
+                "grams": larder.grams(spec),
+                "aged_to": lots().map(|lot| lot.lump.aged_to).min().map(|t| val(&t)),
+                "now": e.food_now(at, spec).map(|lot| val(&lot)),
+            })
+        })
+        .collect()
+}
+
 fn site_view<S: EventStore>(e: &Engine<S>, id: SiteId) -> Result<Value, InspectError> {
     let g = e.god();
     let s = g.site(id).ok_or_else(|| not_found("site", site_text(id)))?;
@@ -354,9 +398,36 @@ fn site_view<S: EventStore>(e: &Engine<S>, id: SiteId) -> Result<Value, InspectE
             "street": graph.street.to_string(),
         })
     });
+    let graph = g.places(id);
+    let here = |at: &ItemAt| match at {
+        ItemAt::Place { holder, .. } => graph.is_some_and(|gr| gr.place(*holder).is_some()),
+        ItemAt::Person { holder, .. } => holder
+            .person()
+            .and_then(|p| g.person(p))
+            .is_some_and(|p| p.core.alive && p.is_at(id)),
+        _ => false,
+    };
+    let burials: Vec<Value> = g
+        .state()
+        .burials
+        .iter()
+        .filter(|(_, b)| b.site == id)
+        .map(|(who, b)| json!({"person": person_text(*who), "burial": val(b)}))
+        .collect();
+    let strays: Vec<Value> = g
+        .state()
+        .strays
+        .iter()
+        .filter(|s| s.site == id)
+        .map(val)
+        .collect();
     Ok(json!({
         "site": site_text(id),
         "state": val(s),
+        "stall": food(e, FoodAt::Market(id), &s.market.larder),
+        "matter": matter(e, here),
+        "strays": strays,
+        "burials": burials,
         "residents": residents,
         "places": places,
         "watched": g.watched().contains(&id),
@@ -401,6 +472,10 @@ fn person_view<S: EventStore>(e: &Engine<S>, id: PersonId) -> Result<Value, Insp
         .whereabouts
         .place_of(ActorId::Person(id))
         .map(|pl| pl.to_string());
+    let remains = p.ext.remains.and_then(|item| {
+        let it = g.state().items.get(item)?;
+        Some(matter_row(e, it, it.lump.as_ref()?))
+    });
     Ok(json!({
         "person": person_text(id),
         "name": p.core.name,
@@ -410,6 +485,10 @@ fn person_view<S: EventStore>(e: &Engine<S>, id: PersonId) -> Result<Value, Insp
         "site": site_text(p.core.site),
         "place": place,
         "state": val(p),
+        "larder": food(e, FoodAt::Of(Party::Person(id)), &p.econ.larder),
+        "matter": matter(e, |at| at.holder_actor() == Some(ActorId::Person(id))),
+        "remains": remains,
+        "burial": g.state().burials.get(&id).map(val),
     }))
 }
 

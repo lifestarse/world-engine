@@ -1,0 +1,27 @@
+{
+ "length_m_kg13": 0.42,
+ "width_of_length": 0.33,
+ "height_of_length": 0.17,
+ "side_m": 0.15,
+ "cover_m": 0.5,
+ "least_cover_m": 0.15,
+ "refill_share": 0.4,
+ "most_days": 3,
+ "thin_frost_m": 0.02,
+ "breaks_frost": [
+  "dig_shovel",
+  "dig_hoe"
+ ],
+ "stones_over_m": 0.3,
+ "stones_solid": 0.6,
+ "stone_kg_m3": 2600,
+ "load_kg": 22,
+ "lay_load_s": 60,
+ "walk_m_s": 1.34,
+ "load_slows": 0.5,
+ "bearer_kg": 70,
+ "most_load_of_bearer": 1.5,
+ "day_h": 10,
+ "wait_kin_h": 6,
+ "wait_neighbours_d": 2
+}

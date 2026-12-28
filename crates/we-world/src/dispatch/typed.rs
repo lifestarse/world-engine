@@ -24,22 +24,23 @@ use super::elements::ActFire;
 use super::residue::Staged;
 use crate::engine::Engine;
 use crate::surround;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use we_acts::{ActsCatalog, Facts, FamilyId};
-use we_acts_material::common::{FoodPoison, MatterOp, PoisonAgent, PoisonSeverity};
-use we_acts_material::food::{self, CookMethod, Foodstuff};
+use we_acts_material::common::{FoodPoison, PoisonAgent, PoisonSeverity};
+use we_acts_material::food::{self, Foodstuff};
 use we_acts_material::land;
 use we_acts_material::typed::Typed;
 use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, EntityFacts, RoleFill, SpeciesCaps};
 use we_contracts::control::Quantity;
-use we_contracts::effect::Effect;
 use we_contracts::items::Item;
-use we_contracts::keys::ClassId;
+use we_contracts::keys::{ClassId, SpecKey};
+use we_contracts::larder::Lot;
 use we_contracts::scales::{EntityKind, ItemKind, ItemState, PlaceKind, Role, Surface};
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::record::EventStore;
 use we_core::rng::{Domain, Stream};
+use we_sim::oracles::RoomAir;
 
 /// RNG domain of the game a hunter meets.
 const HUNT: Domain = Domain("acts_material.hunt");
@@ -86,60 +87,12 @@ pub(crate) fn fires_unknown(facts: &Facts) -> bool {
 /// family (sun drying), lx: full daylight; an overcast day gives 1 000 to 2 000 lx.
 pub const SUN_LUX: f64 = 10_000.0;
 
-/// The open state key the core rule "heat cookable" leaves on a thing (we-acts `rules.tsv`).
-const COOKED: &str = "cooked";
-
 /// The open state key of a whetted thing: the core rule "remove_substance sharp" (class `sharpen`,
 /// we-acts `rules.tsv`) and the mark `sharp` of `craft.sharpen` (residue.rs `whet`) both leave it.
 pub(super) const SHARPENED: &str = "sharpened";
 
-/// \[NEW\] The ways a food is heated when nothing says how, the plainest first: over the open fire, and in water
-/// what is cooked in no other way. The state `cooked` of a contract names no method.
-const HEATED: [CookMethod; 5] = [
-    CookMethod::Roast,
-    CookMethod::Bake,
-    CookMethod::Fry,
-    CookMethod::Boil,
-    CookMethod::Smoke,
-];
-
 /// 0 C in kelvin.
 const ZERO_C_K: f64 = 273.15;
-
-/// Whether the state `cooked` that an act of class `cls` leaves means its food is done. The core
-/// rule leaves it after every `heat` step on food, also when the step only thaws or melts it. So a
-/// food class cooks only when the food table gives it a cooking method, and a staged one
-/// (`staged`) never by this state: its engine says itself what is done to the food, often later
-/// (`MatEffect::Matter`). Outside the food family the core rule holds.
-fn cooks(cls: &ClassId, staged: bool) -> bool {
-    match cls
-        .as_str()
-        .strip_prefix(we_acts_material::common::FOOD)
-        .and_then(|r| r.strip_prefix('.'))
-    {
-        Some(key) => {
-            !staged
-                && food::data()
-                    .classes
-                    .get(key)
-                    .is_some_and(|c| c.method.is_some())
-        }
-        None => true,
-    }
-}
-
-/// The contract of an act of class `cls` without the state `cooked` when the act does not cook
-/// (`cooks`). `staged`: the act ran on a material family engine.
-pub(super) fn food_contract(cls: &ClassId, staged: bool, contract: &[Effect]) -> Vec<Effect> {
-    let keep_cooked = cooks(cls, staged);
-    contract
-        .iter()
-        .filter(|e| {
-            keep_cooked || !matches!(e, Effect::EntityState { to, .. } if to.as_str() == COOKED)
-        })
-        .cloned()
-        .collect()
-}
 
 /// The land classes the world stages (`land_typed`): field work on the plot of the actor's place,
 /// threshing its lots, and what the wild country around gives there (`WILD_CLASSES`).
@@ -440,86 +393,6 @@ impl<S: EventStore> Engine<S> {
         })
     }
 
-    /// Heats the foods a batch of applied contract effects calls cooked: the matter lies in the heat for the time
-    /// its row takes, and its temperature says whether it is done. What did not get through loses the state
-    /// again. A food the table knows no way to cook is a gap and stays as it is.
-    pub(super) fn keep_cooked(&mut self, applied: &[Effect]) {
-        let doer = applied.iter().find_map(|e| match e {
-            Effect::Time { who, .. } => Some(*who),
-            Effect::Need { who, .. } | Effect::Skill { who, .. } => Some(ActorId::Person(*who)),
-            Effect::Trace { by, .. } => Some(*by),
-            _ => None,
-        });
-        for e in applied {
-            let Effect::EntityState {
-                entity: entity @ TargetRef::Item(id),
-                to,
-                ..
-            } = e
-            else {
-                continue;
-            };
-            if to.as_str() != COOKED {
-                continue;
-            }
-            let Some((fs, kg, by, here)) = self.st.items.get(*id).and_then(|it| {
-                let by = doer.or(it.at.holder_actor()).or(it.owner);
-                Some((self.food_of(it)?, it.mass_kg, by, self.place_of_item(it)))
-            }) else {
-                continue;
-            };
-            let heat = self.lit_fire_at(here).map(|_| ACT_FIRE);
-            let way = HEATED
-                .into_iter()
-                .find_map(|m| Some((m, food::cook_minutes(&fs, m, kg, heat)?)));
-            let done = match (way, by) {
-                (None, _) => Err(format!("{}: no way to cook it is known", fs.food)),
-                (_, None) => Err(format!("{}: nobody is known to cook it", fs.food)),
-                (Some((method, minutes)), Some(by)) => {
-                    let core_c = fs.def().and_then(|d| d.cook.get("core_c").copied());
-                    let marks = match method {
-                        CookMethod::Boil => vec!["boiled".to_string()],
-                        CookMethod::Smoke => vec!["smoked".to_string()],
-                        _ => Vec::new(),
-                    };
-                    let op = MatterOp::Heat {
-                        medium: method.key().to_string(),
-                        seconds: minutes * 60.0,
-                        done_k: core_c.map(|c| c + ZERO_C_K),
-                        into: None,
-                        marks,
-                    };
-                    self.matter_op(*id, &op, by, self.st.now)
-                }
-            };
-            if let Err(why) = done {
-                self.gap("world.acts.cooked", why);
-            }
-            let through = self
-                .st
-                .items
-                .get(*id)
-                .and_then(|it| it.lump.as_ref())
-                .is_some_and(|l| l.has(COOKED));
-            let says = self
-                .open_state(entity)
-                .is_some_and(|k| k.as_str() == COOKED);
-            if says && !through {
-                self.st.entity_states.remove(entity);
-            }
-        }
-    }
-
-    /// The place a thing is at, by the outermost thing it lies in; None = nobody knows, or it is on the way.
-    fn place_of_item(&self, it: &Item) -> Option<PlaceId> {
-        use we_contracts::items::ItemAt;
-        match self.st.items.root(&it.at)? {
-            ItemAt::Person { holder, .. } => self.st.whereabouts.place_of(*holder),
-            ItemAt::Place { holder, .. } => Some(*holder),
-            ItemAt::In { .. } => None,
-        }
-    }
-
     /// The world items among the entities of the facts, in id order.
     pub(crate) fn seen_items<'a>(&'a self, facts: &'a Facts) -> Vec<Seen<'a>> {
         facts
@@ -646,7 +519,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Light of the fire an act lit at a place, cd; None = no flame there.
     fn act_fire_cd(&self, place: PlaceId) -> Option<f64> {
-        let w = self.lit_fire_at(Some(place))?.power_w().ok()?;
+        let w = self.lit_fire_at(Some(place))?.power_w();
         Some(w / we_environ::fire::radiant::CANDLE_W)
     }
 
@@ -760,7 +633,7 @@ impl<S: EventStore> Engine<S> {
             .elements
             .fires
             .get(&place?)
-            .filter(|f| f.source.lit && f.burning())
+            .filter(|f| f.lit())
     }
 
     /// Is the place open water (the water place of a site)?
@@ -781,7 +654,8 @@ impl<S: EventStore> Engine<S> {
     /// Typed facts of a food act (s12 3.1.1): the actor from the body facts, the things from
     /// the world items the act sees (food and its matter, tool row, where, mass, owner), the place from
     /// the weather, the light and the place graph, the heat from the lit things and the fire an act
-    /// lit there. `amount`: a mass or a share, for the classes that eat, drink and pour.
+    /// lit there, and how long each food in reach must be heated (`heat_times`). `amount`: a mass or a share,
+    /// for the classes that eat, drink and pour.
     pub(crate) fn food_typed(
         &self,
         person: PersonId,
@@ -1006,7 +880,85 @@ impl<S: EventStore> Engine<S> {
                 frame.roles.insert(r, food::Bind::Entity(e));
             }
         }
+        ff.heat_s = self.heat_times(
+            c,
+            site,
+            indoors,
+            role_entity(af, Role::Patient).as_ref(),
+            &ff,
+        )?;
         Ok(Typed::Food { frame, facts: ff })
+    }
+
+    /// Seconds until the core of a food is done, by food and way of cooking, as the laws of matter tell it for the air
+    /// here: for the food the act names, else for each in reach, and for the ways its class cooks by. A pair that is
+    /// missing never gets there.
+    fn heat_times(
+        &self,
+        c: &food::data::FoodClass,
+        site: SiteId,
+        indoors: bool,
+        named: Option<&TargetRef>,
+        ff: &food::FoodFacts,
+    ) -> Result<BTreeMap<(TargetRef, String), f64>, NotStaged> {
+        let classes = &food::data().classes;
+        let through = c.resolve.iter().filter_map(|k| classes.get(k));
+        let ways: BTreeSet<&str> = std::iter::once(c)
+            .chain(through)
+            .filter_map(|c| c.method.as_deref())
+            .collect();
+        let mut out = BTreeMap::new();
+        if ways.is_empty() {
+            return Ok(out);
+        }
+        let matter = (self.or.matter.as_ref()).ok_or("food: no laws of matter are described")?;
+        let air = self
+            .cooking_air(site, indoors)
+            .ok_or("food: the air is unknown")?;
+        for t in &ff.things {
+            if !t.at.reach() || named.is_some_and(|n| *n != t.id) {
+                continue;
+            }
+            let Some(fs) = &t.food else { continue };
+            let Some(cook) = fs.def().and_then(|d| d.cook.as_ref()) else {
+                continue;
+            };
+            let spec = SpecKey::new(fs.food.as_str()).map_err(|e| format!("food: {e}"))?;
+            let lot = Lot {
+                spec,
+                pieces: 1.0,
+                lump: fs.lump.clone(),
+                along_h: None,
+            };
+            for way in ways.iter().filter(|w| cook.ways.iter().any(|x| x == *w)) {
+                if let Some(s) = matter.seconds_to(&lot, way, &air, cook.core_c + ZERO_C_K) {
+                    out.insert((t.id.clone(), way.to_string()), s);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The air in which somebody cooks now: that of the dwellings indoors, else that of the weather.
+    fn cooking_air(&self, site: SiteId, indoors: bool) -> Option<RoomAir> {
+        let now = self.st.now;
+        let room = we_sim::sky::room_air(&self.st, &self.or, site, now);
+        if indoors {
+            return room;
+        }
+        let s = self.st.sites.get(site)?;
+        let w = we_sim::sky::outside_weather(&self.st, &self.or, site, now)?;
+        let planet = self.or.model.as_ref();
+        let out = RoomAir {
+            kelvin: w.air_c + ZERO_C_K,
+            vapour_kpa: w.rh.clamp(0.0, 1.0) * we_body::thermal::p_sat_kpa(w.air_c),
+            wind: w.wind_m_s,
+            place: self.or.place(&self.st, s.lat, s.lon, now)?,
+            life: s.population > 0
+                || planet.is_some_and(|m| m.biosphere.is_some() || m.conditions.has_life),
+        };
+        (out.kelvin.is_finite() && out.vapour_kpa.is_finite() && out.wind.is_finite())
+            .then_some(out)
     }
 
     /// The last food poisoning of a person as the food family reads it, on the clock of the world; None = none.

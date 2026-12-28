@@ -753,6 +753,30 @@ pub(super) fn space_texts(s: &SpaceLore) -> Vec<(&'static str, String)> {
     out
 }
 
+/// The larders of the new households: what each eats until it shops, out of the fields and stores of the country. It runs when
+/// all members stand in their homes, because the larder is as large as the household. Who lives under the roof of his head, as
+/// one of his kin, eats from the larder of the head (`we_sim::household::purse_head`; the places of the homes come
+/// with the first place graph, so the address is asked here).
+fn fill_larders(st: &mut WorldState, or: &WorldOracles, new: &BTreeSet<PersonId>) {
+    let at = st.now;
+    let keeps_house = |pid: &PersonId| {
+        let Some(p) = st.people.get(*pid).filter(|p| p.core.alive) else {
+            return false;
+        };
+        let head = p.core.head.filter(|h| h != pid);
+        !head.and_then(|h| st.people.get(h)).is_some_and(|h| {
+            h.core.alive
+                && h.is_at(p.core.site)
+                && h.ext.address == p.ext.address
+                && p.core.relation.is_some_and(we_sim::household::shares_purse)
+        })
+    };
+    let heads: Vec<PersonId> = new.iter().copied().filter(keeps_house).collect();
+    for head in heads {
+        we_sim::larder::start(st, or, head, at);
+    }
+}
+
 /// \[NEW\] Completes residents materialised after genesis (w1 8.5) the way genesis completes its
 /// persons: names, homes (nobody who already lives somewhere moves), origins, items, languages,
 /// literacy and the starting knowledge. Only the new persons are touched.
@@ -769,6 +793,7 @@ pub fn settle_new(
         we_sim::vital::start_maternity(st, *pid, now);
     }
     events.extend(we_sim::homes::assign_new(st, new));
+    fill_larders(st, or, new);
     let geared = origins_and_gear(st, new, radius_km(d, or));
     events.extend(geared);
     for pid in new {
@@ -893,6 +918,7 @@ pub fn populate(
         we_sim::vital::start_maternity(&mut st, *pid, now);
     }
     events.extend(we_sim::homes::assign(&mut st));
+    fill_larders(&mut st, or, &ids);
     events.extend(origins_and_gear(&mut st, &ids, radius_km(d, or)));
     let sites: Vec<SiteId> = st.sites.keys().collect();
     for s in sites {

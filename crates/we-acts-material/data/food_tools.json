@@ -306,19 +306,6 @@
    "melt_soft"
   ]
  },
- "heat_pace": {
-  "campfire": 1,
-  "fire": 1,
-  "hearth": 1,
-  "stove": 1.1,
-  "oven": 1,
-  "embers": 0.7,
-  "brazier": 0.8,
-  "torch": 0.1,
-  "candle": 0.05,
-  "oil_lamp": 0.05,
-  "sun": 0.2
- },
  "milk": {
   "cow": {
    "l_per_min": 1,

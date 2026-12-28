@@ -90,10 +90,13 @@ fn band(b: Option<&Band4>) -> f64 {
     }
 }
 
+/// Who is not starving leaves food alone that rots before his eyes or smells strongly. // [unverified]
+const FOUL_FROM: u8 = 2;
+
 /// The need a verb answers.
 fn need_of(verb: &str) -> Option<&'static [NeedKey]> {
     match verb {
-        "eat" | "cook" => Some(&[NeedKey::Hunger]),
+        "eat" | "cook" | "food.eat" | "food.cook" => Some(&[NeedKey::Hunger]),
         "drink" => Some(&[NeedKey::Thirst]),
         "sleep" => Some(&[NeedKey::Sleep]),
         "rest" => Some(&[NeedKey::Fatigue, NeedKey::Sleep]),
@@ -102,6 +105,18 @@ fn need_of(verb: &str) -> Option<&'static [NeedKey]> {
         "talk" | "chat" => Some(&[NeedKey::Social]),
         _ => None,
     }
+}
+
+/// Whether a row names food that rots, by what he sees and smells of it.
+fn foul(item: &MenuItem, obs: &Observation) -> bool {
+    let Some(EntityRef::Thing(h)) = item.target else {
+        return false;
+    };
+    let held = obs.me.held.iter().filter(|x| x.thing == h);
+    let stored = obs.stores.iter().filter(|x| x.thing == h);
+    held.map(|x| (&x.signs, x.smell))
+        .chain(stored.map(|x| (&x.signs, x.smell)))
+        .any(|(signs, smell)| crate::observe::foulness(signs, smell) >= FOUL_FROM)
 }
 
 /// Somebody one can talk to: not lying still, not asleep.
@@ -137,7 +152,9 @@ impl NpcPolicy {
                 .iter()
                 .map(|k| band(obs.me.needs.get(k)))
                 .fold(0.0, f64::max);
-            u += w.need * level;
+            if level >= 1.0 || !foul(item, obs) {
+                u += w.need * level;
+            }
         }
         let hurt = obs.me.pain >= PainBand::Severe || obs.me.fear == FearState::Panic;
         let in_fight = obs.menu.iter().any(|m| m.target_kind == TargetKind::Enemy);

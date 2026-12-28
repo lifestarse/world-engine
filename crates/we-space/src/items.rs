@@ -18,8 +18,6 @@ use we_core::math;
 /// Mass table, kg, with a size class (s09 3.18).
 pub const MASS_TABLE: &[(&str, f64, ItemSize)] = &[
     ("food_set", 1.5, ItemSize::Medium),
-    ("portion", 0.4, ItemSize::Small),
-    ("groceries", 1.5, ItemSize::Medium),
     ("soap", 0.1, ItemSize::Small),
     ("water_l", 1.0, ItemSize::Small),
     ("coin", 0.007, ItemSize::Tiny),

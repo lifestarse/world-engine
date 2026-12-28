@@ -297,6 +297,9 @@ pub struct BodyEnv {
     /// \[NEW\] Air pressure at the place, hPa. Missing = unknown: the reference value is used with a gap.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pressure_hpa: Option<f64>,
+    /// \[NEW\] Partial pressure of the oxygen in the air breathed, hPa. Missing = not known: no effect and no gap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub o2_hpa: Option<f64>,
 }
 
 /// Python name of the same record.
@@ -347,6 +350,7 @@ impl Record for BodyEnv {
         e.opt_range("env.slope_deg", self.slope_deg, 0.0, 90.0);
         e.opt_positive("env.gravity_ms2", self.gravity_ms2);
         e.opt_nonneg("env.pressure_hpa", self.pressure_hpa);
+        e.opt_nonneg("env.o2_hpa", self.o2_hpa);
         e.finish()
     }
 }
@@ -738,6 +742,11 @@ pub enum VisibleSign {
     DriedOut,
     Rotting,
     Bones,
+    /// Of anything that burnt; and of a fire: flames, glowing coals, a stack that nobody lit.
+    Charred,
+    Burning,
+    Embers,
+    Unlit,
 }
 
 scale!(
@@ -765,6 +774,7 @@ impl VisibleSign {
             | VisibleSign::InWater
             | VisibleSign::StrugglingInWater
             | VisibleSign::Bones
+            | VisibleSign::Burning
             | VisibleSign::Limp => ViewRange::Far,
             VisibleSign::FaceDownInWater
             | VisibleSign::HeadUnder
@@ -774,6 +784,9 @@ impl VisibleSign {
             | VisibleSign::BreathHeavy
             | VisibleSign::DriedOut
             | VisibleSign::Rotting
+            | VisibleSign::Charred
+            | VisibleSign::Embers
+            | VisibleSign::Unlit
             | VisibleSign::Shivering => ViewRange::Mid,
             VisibleSign::BloodOn(_)
             | VisibleSign::Pale

@@ -10,10 +10,11 @@ use crate::oracles::WorldOracles;
 use crate::state::{Relation, WorldState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use we_contracts::effect::{Effect, Party};
+use we_contracts::effect::{Effect, FoodAt, Party};
 use we_contracts::error::ContractError;
 use we_contracts::items::ItemAt;
-use we_contracts::keys::{FactId, GoodId, ObligationId};
+use we_contracts::keys::{FactId, GoodId, ObligationId, SpecKey};
+use we_contracts::lump::Sink;
 use we_contracts::scales::{MemorySource, PersonSlot, PlaceSlot, Sex};
 use we_core::id::{ActorId, ItemId, PersonId, SiteId};
 use we_core::math;
@@ -110,7 +111,7 @@ fn close_entry(st: &mut WorldState, dead: PersonId) {
 
 /// Whom the death concerns among those present in the settlement where he died: his household and who was close to
 /// him. Nobody where he died on a road: the news of that travels with people.
-fn mourners(
+pub(crate) fn mourners(
     st: &WorldState,
     or: &WorldOracles,
     dead: PersonId,
@@ -318,7 +319,7 @@ fn succeed(st: &mut WorldState, dead: PersonId, successor: Option<PersonId>, hei
 
 /// Debts, claims, cash and goods in one batch: all of it or nothing. The oldest debts are paid first; what the estate
 /// cannot pay lapses, and so does a promised deed. A debt in goods of a man who died in a scene lapses too: that is
-/// the price of not taking things out of a fight.
+/// the price of not taking things out of a fight. His larder is at home, so it is settled at once in any case.
 fn settle_estate(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -380,6 +381,13 @@ fn estate_batch(
     let (mut cash, mut stock) = st.people.get(dead).map_or((0, Stock::default()), |p| {
         (p.econ.wallet.cash.0.max(0), p.econ.stock.clone())
     });
+    let mut food: BTreeMap<SpecKey, u32> = BTreeMap::new();
+    if let Some(p) = st.people.get(dead) {
+        for lot in &p.econ.larder.0 {
+            food.entry(lot.spec.clone())
+                .or_insert_with(|| p.econ.larder.grams(&lot.spec));
+        }
+    }
     let debts: Vec<(ObligationId, PersonId, Owed, u32)> = store
         .debts_of(dead)
         .into_iter()
@@ -409,6 +417,14 @@ fn estate_batch(
                     stock.apply(&g, -i64::from(n))?;
                 }
             }
+            Owed::Food { spec, grams } => {
+                let have = food.entry(spec.clone()).or_default();
+                let n = have.checked_div(grams).unwrap_or(0).min(owed);
+                if n > 0 {
+                    *have -= n * grams;
+                    fx.extend(store.pay(id, n)?);
+                }
+            }
             Owed::Good(_) | Owed::Deed(_) => {}
         }
         if store.get(id).is_some_and(|o| o.payable()) {
@@ -431,6 +447,18 @@ fn estate_batch(
             from: Party::Person(dead),
             to: heir,
             amount: Money(cash),
+        });
+    }
+    // The food of the household: the heir's, or it rots where nobody of the settlement inherits.
+    for (spec, grams) in food.into_iter().filter(|(_, g)| *g > 0) {
+        fx.push(Effect::Food {
+            from: FoodAt::Of(Party::Person(dead)),
+            to: match heir {
+                Party::Person(_) => FoodAt::Of(heir),
+                _ => FoodAt::Out(Sink::Ground),
+            },
+            spec,
+            grams,
         });
     }
     if with_goods {

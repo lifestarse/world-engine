@@ -19,7 +19,7 @@ use we_checks::{Actor, CheckCtx, CheckError, DiceScope, DiceSource, Tool};
 use we_contracts::actions::{
     ActionRequest, CheckSpec, CodeKey, Cost, Outcome, TargetRef, Verdict, KEY_REPEAT,
 };
-use we_contracts::effect::{Effect, FactRef, Party};
+use we_contracts::effect::{Effect, FactRef, FoodAt, Party};
 use we_contracts::items::ItemAt;
 use we_contracts::keys::{GoodId, VerbKey};
 use we_contracts::scales::{PersonSlot, PlaceKind, RefuseReason, TravelMode};
@@ -757,8 +757,8 @@ enum Post {
     Worked(we_core::time::LocalDay),
     /// Growth on the sleep that starts at this minute (s07 3.2, w1 3.11): the success marks are rolled and cleared.
     Sleep(i64),
-    /// The kcal left of the portion opened at home.
-    Plate(i32),
+    /// The meal was bad: its course begins in his body.
+    Ill(we_body::illness::FoodPoisoning),
 }
 
 struct Done {

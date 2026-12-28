@@ -495,6 +495,10 @@ pub struct PafFacts {
     /// of test fixtures.
     #[serde(default = "day_min")]
     pub day_min: f64,
+    /// Minutes the work takes as the matter asks (the earth of a grave, the wood of a pyre, the stones of a cairn),
+    /// for the hands that do it. They stand before the minutes of the table; None = the table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_min: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dest_km: Option<f64>,
     /// Omen hash given by the world (else drawn from the dice).

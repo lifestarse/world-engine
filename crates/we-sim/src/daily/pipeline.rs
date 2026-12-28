@@ -2,12 +2,16 @@
 
 use super::*;
 use std::collections::BTreeMap;
-use we_contracts::effect::Effect;
+use we_contracts::effect::{Effect, FoodAt};
+use we_contracts::keys::SpecKey;
+use we_contracts::larder::market;
+use we_contracts::lump::Sink;
+use we_contracts::makeup;
 use we_core::units::Money;
 use we_mind::agency::background::{
-    background_day, feel_day, meal_minutes, meals_missed, provision, BackgroundCtx,
+    background_day, feel_day, meal_minutes, meals_missed, BackgroundCtx,
 };
-use we_mind::person::money::{good, goods, meal_price, rent_owed, unit_price};
+use we_mind::person::money::{meal_price, rent_owed};
 
 /// \[NEW\] \[unverified\] The age from which a child born in the world knows its address and its settlement.
 pub(crate) const HOME_FACTS_FROM_Y: f64 = 5.0;
@@ -138,8 +142,9 @@ impl DailySystem {
     pub(super) fn in_fold(self) -> bool {
         matches!(
             self,
-            DailySystem::Economy
+            DailySystem::Table
                 | DailySystem::Bodies
+                | DailySystem::Economy
                 | DailySystem::TiesDecay
                 | DailySystem::Hazards
                 | DailySystem::Obligations
@@ -184,6 +189,7 @@ impl DailySystem {
                 st.end_hiding();
                 st.marks.sweep(at);
             }
+            DailySystem::Table => table(st, or, site, ended, at, mode, &mut out),
             DailySystem::Bodies => bodies(st, or, site, at, mode, &mut out),
             DailySystem::Knowledge => {
                 out.extend(own_life(st, site, at));
@@ -375,8 +381,8 @@ pub(super) fn settle_hours(st: &mut WorldState, site: SiteId, at: Instant) {
 
 /// \[NEW\] Where the growth of a site up to `t` starts: the count of its year when one is known (`counted`), else the
 /// last anchor, or a new one when somebody set the count from outside. Such a count is that of the living, so the
-/// base is the one without the losses to cataclysms (`kept`, `SiteState::kept_share`); a first count is from before
-/// any loss.
+/// base is the one without the losses to cataclysms (`kept`, `SiteState::kept_share`) and without the struck
+/// (`SiteState::struck`); a first count is from before any loss.
 fn anchor_at(
     s: &crate::state::SiteState,
     counted: Option<u64>,
@@ -393,10 +399,11 @@ fn anchor_at(
         },
         (None, Some(a)) if a.last == s.population => a,
         (None, Some(_)) => {
+            let whole = s.population.saturating_add(s.struck);
             let whole = if kept > 0.0 {
-                (s.population as f64 / kept).round() as u64
+                (whole as f64 / kept).round() as u64
             } else {
-                s.population
+                whole
             };
             PopAnchor {
                 base: whole,
@@ -423,6 +430,24 @@ fn grown(a: &crate::state::PopAnchor, t: Instant, kept: f64) -> u64 {
     }
 }
 
+/// \[NEW\] What an anchor has `grown` to less those who died of what no life table holds (`SiteState::struck`), and never
+/// fewer than the living who are followed by name.
+fn living_count(
+    st: &WorldState,
+    site: SiteId,
+    a: &crate::state::PopAnchor,
+    t: Instant,
+    kept: f64,
+) -> u64 {
+    let struck = st.sites.get(site).map_or(0, |s| s.struck);
+    let named = st
+        .people
+        .values()
+        .filter(|p| p.core.alive && p.is_at(site))
+        .count() as u64;
+    grown(a, t, kept).saturating_sub(struck).max(named)
+}
+
 /// \[NEW\] The people of a site at any instant, without writing them into the site (`grow_population`). None for an
 /// unknown site and for a year whose count is refused: that gap is reported by `grow_population`.
 pub(crate) fn people_at(
@@ -440,11 +465,8 @@ pub(crate) fn people_at(
     };
     let s = st.sites.get(site)?;
     let kept = s.kept_share(we_hazards::cataclysm::years_of(&st.epoch, t));
-    Some(grown(
-        &anchor_at(s, counted, t, st.epoch.origin, kept),
-        t,
-        kept,
-    ))
+    let anchor = anchor_at(s, counted, t, st.epoch.origin, kept);
+    Some(living_count(st, site, &anchor, t, kept))
 }
 
 /// Sets the population of a site to its closed-form value at `t` \[NEW\] (see `PopAnchor`):
@@ -452,7 +474,8 @@ pub(crate) fn people_at(
 /// knows (`PolityOracle::site_people`) the base is that count at the start of the year, or at the start of the
 /// world in its first year, so a settlement goes the way of its country (DECISIONS 66), with its refugees and the
 /// famines of the weather, and with what the world did to the country (`PolityOracle::hear`). What the cataclysms took
-/// of its people is missing until they have grown again (`SiteState::kept_share`). Applied at every
+/// of its people is missing until they have grown again (`SiteState::kept_share`), and so is who died of hunger, heat, a
+/// fire or a wound (`SiteState::struck`). Applied at every
 /// daily boundary and every yearly step before the polity reads it, it depends
 /// only on `t`, never on how an advance was split. Returns the gap when the count of the year is refused.
 pub fn grow_population(
@@ -473,10 +496,11 @@ pub fn grow_population(
         ),
     };
     let epoch = st.epoch;
-    let s = st.sites.get_mut(site)?;
+    let s = st.sites.get(site)?;
     let kept = s.kept_share(we_hazards::cataclysm::years_of(&epoch, t));
     let anchor = anchor_at(s, counted, t, epoch.origin, kept);
-    let pop = grown(&anchor, t, kept);
+    let pop = living_count(st, site, &anchor, t, kept);
+    let s = st.sites.get_mut(site)?;
     s.population = pop;
     s.pop_anchor = Some(crate::state::PopAnchor {
         last: pop,
@@ -524,25 +548,199 @@ fn host(st: &WorldState, p: &Person, pid: PersonId, m: i64) -> Host {
     }
 }
 
-/// \[NEW\] What a unit of groceries and a meal cost at a site.
-fn food_prices(
-    st: &WorldState,
+/// \[NEW\] The energy one of `meals` meals of the hours from his body cursor to `to` should bring a person, at most that of
+/// a meal of the table (`MarketData::meal_kcal`). `rested`: his body jumps over these hours as it is (`rest_one`), so he
+/// eats what it spends, no more and no less.
+pub(super) fn meal_kcal(
+    p: &Person,
+    cfg: &crate::oracles::SimConfig,
+    to: Instant,
+    meals: u32,
+    rested: bool,
+) -> f64 {
+    let most = market().meal_kcal;
+    // Whose body could not be built (its gap is on record) eats whole meals.
+    let Some(b) = p.body.as_ref() else {
+        return most;
+    };
+    let minutes = (to.since(p.cursor).as_seconds_f64() / 60.0).max(0.0);
+    let want = if rested {
+        b.needs.reserves.spend_kcal(minutes, 1.0, b.extra_kcal_day)
+    } else {
+        let met = mean_met(p.ext.met_min, p.ext.met_cover_min, minutes);
+        want_kcal(b, cfg, minutes, met)
+    };
+    (want / f64::from(meals.max(1))).min(most)
+}
+
+/// \[NEW\] So many kcal of cooked food (`MarketData::cookshop`): the energy and its water, ml.
+pub(super) fn cooked_food(kcal: f64) -> (f64, f64) {
+    let spec = market().cookshop.as_str();
+    let per_kg = makeup::kcal_per_kg(spec);
+    if !(kcal > 0.0 && per_kg > 0.0) {
+        return (0.0, 0.0);
+    }
+    (kcal, kcal / per_kg * makeup::water_share(spec) * ML_PER_KG)
+}
+
+/// \[NEW\] So many kcal eaten out of the fields and stores of the country, by whom no household feeds: the energy and the
+/// water, ml, as far as the book of matter has it.
+pub(super) fn off_the_fields(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    kcal: f64,
+    at: Instant,
+    out: &mut Vec<SimEvent>,
+) -> (f64, f64) {
+    let spec = &market().cookshop;
+    let per_kg = makeup::kcal_per_kg(spec.as_str());
+    if !(kcal > 0.0 && per_kg > 0.0) {
+        return (0.0, 0.0);
+    }
+    let grams = (kcal / per_kg * 1000.0).round() as u32;
+    if grams == 0 {
+        return (0.0, 0.0);
+    }
+    let e = Effect::Food {
+        from: FoodAt::Out(Sink::Grown),
+        to: FoodAt::Out(Sink::Eaten),
+        spec: spec.clone(),
+        grams,
+    };
+    match crate::larder::move_food(st, or, &e, at) {
+        Ok(()) => cooked_food(f64::from(grams) / 1000.0 * per_kg),
+        Err(e) => {
+            out.extend(st.gap("sim.daily.fields", format!("{e:?}")));
+            (0.0, 0.0)
+        }
+    }
+}
+
+/// \[NEW\] The board of the country: from the stall of the settlement what there is, cooked food first. The energy and the
+/// water, ml; what lacks is missed.
+fn board_food(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    shop: SiteId,
+    kcal: f64,
+    at: Instant,
+    out: &mut Vec<SimEvent>,
+) -> (f64, f64) {
+    let (mut got, mut water) = (0.0, 0.0);
+    let cooked = &market().cookshop;
+    let mut specs: Vec<SpecKey> = vec![cooked.clone()];
+    if let Some(s) = st.sites.get(shop) {
+        for lot in &s.market.larder.0 {
+            if !specs.contains(&lot.spec) {
+                specs.push(lot.spec.clone());
+            }
+        }
+    }
+    for spec in specs {
+        let left = kcal - got;
+        if left < 1.0 {
+            break;
+        }
+        let Some(stall) = st.sites.get(shop).map(|s| &s.market.larder) else {
+            break;
+        };
+        let (mut kg, mut energy) = (0.0, 0.0);
+        for lot in stall.0.iter().filter(|l| l.spec == spec) {
+            kg += lot.lump.kg();
+            energy += lot.lump.kcal();
+        }
+        if !(energy > 0.0) {
+            continue;
+        }
+        let grams = (kg * 1000.0 * (left / energy).min(1.0)).floor() as u32;
+        if grams == 0 {
+            continue;
+        }
+        // The oldest go first: what they hold is what is eaten.
+        let taken = stall.clone().take(&spec, f64::from(grams) / 1000.0);
+        let e = Effect::Food {
+            from: FoodAt::Market(shop),
+            to: FoodAt::Out(Sink::Eaten),
+            spec,
+            grams,
+        };
+        match crate::larder::move_food(st, or, &e, at) {
+            Ok(()) => {
+                got += taken.iter().map(|l| l.lump.kcal()).sum::<f64>();
+                water += taken.iter().map(|l| l.lump.water_kg()).sum::<f64>() * ML_PER_KG;
+            }
+            Err(e) => out.extend(st.gap("sim.daily.board", format!("{shop:?}:{e:?}"))),
+        }
+    }
+    (got, water)
+}
+
+/// \[NEW\] So many kcal for `eater` from the table of `payer`; where that is bare, from those of the settlement who have
+/// more than they need (`larder::helpers`), unless he is on the road. The energy, the water, ml, and whether something
+/// is missing.
+fn set_table(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    (payer, eater): (PersonId, PersonId),
+    kcal: f64,
+    shop: SiteId,
+    at: Instant,
+    out: &mut Vec<SimEvent>,
+) -> (f64, f64, bool) {
+    let stall = FoodAt::Market(shop);
+    let (first, ev) = crate::larder::serve(st, or, payer, eater, kcal, stall, at);
+    out.extend(ev);
+    let (mut got, mut water) = (f64::from(first.kcal), f64::from(first.water_ml));
+    let mut short = first.short;
+    if short && st.people.get(eater).is_some_and(|p| !p.on_road()) {
+        for helper in crate::larder::helpers(st, or, shop, payer) {
+            let left = kcal - got;
+            if left < 1.0 {
+                short = false;
+                break;
+            }
+            let (more, ev) = crate::larder::serve(st, or, helper, eater, left, stall, at);
+            out.extend(ev);
+            got += f64::from(more.kcal);
+            water += f64::from(more.water_ml);
+            short = more.short;
+            if !short {
+                break;
+            }
+        }
+    }
+    (got, water, short)
+}
+
+/// \[NEW\] The stall of the settlement is filled, then every resident sits down to the meals of the ended day whose hours
+/// nobody acted out.
+fn table(
+    st: &mut WorldState,
     or: &WorldOracles,
     site: SiteId,
+    ended: LocalDay,
     at: Instant,
-) -> Result<(Money, Money), String> {
-    let x = crate::prices::site_prices(st, or, site, at)
-        .ok_or_else(|| format!("{site:?}:no prices"))?;
-    let groceries = unit_price(&good(goods::GROCERIES), x).map_err(|e| e.to_string())?;
-    Ok((groceries, meal_price(x).map_err(|e| e.to_string())?))
+    mode: DayMode,
+    out: &mut Vec<SimEvent>,
+) {
+    let Some(s) = st.sites.get(site) else { return };
+    // The prices are those of the day that is lived, not of the midnight that settles it.
+    let begin = s.clock(st.epoch).day_start(ended);
+    out.extend(crate::prices::market_gap(st, or, site, begin));
+    out.extend(crate::larder::fill(st, or, site, ended, at));
+    for pid in st.residents(site) {
+        out.extend(sit_down(st, or, pid, site, ended, at, mode));
+    }
 }
 
 /// \[NEW\] The off-screen meals of the local day `day` of a person, from his body cursor to `to`, each at its own minute
-/// (`meal_minutes`): bought, cooked and put on the table by who feeds him (`host`), at the prices of `shop_site`, which is
-/// another settlement than his own only on the road. The body eats them at its next step (`ext.off.eaten`). The cursor
+/// (`meal_minutes`): taken from a larder, cooked or bought by who feeds him (`host`), at the stall of `shop_site`, which is
+/// another settlement than his own only on the road. The body eats at its next step what left the larder
+/// (`ext.off.kcal`). The cursor
 /// is the mark of what is settled: `live_to` and `bodies` move it to `to` right after, so no meal is taken twice, and
 /// nobody eats for hours before he came into the world or while a scene stepped his body. A meal whose minute he
-/// lived on screen is his own act. In the Statistical tier no household buys anything: its meals are only counted.
+/// lived on screen is his own act. In the Statistical tier no household keeps a larder up: its food comes straight out
+/// of the fields.
 pub(super) fn sit_down(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -550,9 +748,10 @@ pub(super) fn sit_down(
     shop_site: SiteId,
     day: LocalDay,
     to: Instant,
-    watched: bool,
+    mode: DayMode,
 ) -> Vec<SimEvent> {
     let mut out = Vec::new();
+    let watched = mode == DayMode::Watched;
     let Some(p) = st
         .people
         .get(pid)
@@ -589,67 +788,75 @@ pub(super) fn sit_down(
             Host::Purse(_) => {}
         }
     }
-    if board == 0 && purses.is_empty() {
+    let meals = board + purses.values().map(|at| at.len() as u32).sum::<u32>();
+    if meals == 0 {
         return out;
     }
     let gone = p.ext.off.within(from, end);
+    let rested = mode == DayMode::Folded && !lives_day(p, or);
+    let each = meal_kcal(p, &or.cfg, to, meals, rested);
+    let (mut kcal, mut water) = (0.0, 0.0);
+    let (mut had, mut missed, mut last) = (0u32, 0u32, None);
     if free {
-        let n = board + purses.values().map(|at| at.len() as u32).sum::<u32>();
+        (kcal, water) = off_the_fields(st, or, each * f64::from(meals), to, &mut out);
         if let Some(p) = st.people.get_mut(pid) {
-            p.ext.off.eaten += n;
+            add_food(p, kcal, water);
         }
         return out;
     }
-    let (groceries, meal) = match food_prices(st, or, shop_site, begins) {
-        Ok(x) => x,
-        Err(e) => {
-            out.extend(st.gap("sim.daily.economy", format!("{pid:?}:{e}")));
-            return out;
-        }
-    };
-    let (mut eaten, mut missed, mut last) = (board, 0u32, None);
-    // A site without a country has nobody to charge: the food is then the outside world's.
-    if let (true, Some(c)) = (board > 0, country) {
-        let fx = [Effect::Money {
-            from: Party::Polity(c),
-            to: Party::World,
-            amount: Money(meal.0 * i64::from(board)),
-        }];
-        match apply_effects(st, or, &fx, None, to) {
-            Ok(ev) => out.extend(ev),
-            Err(e) => out.extend(st.gap("sim.daily.board", format!("{pid:?}:{e}"))),
+    if board > 0 {
+        let need = each * f64::from(board);
+        (kcal, water) = board_food(st, or, shop_site, need, to, &mut out);
+        let served = if need < 1.0 {
+            board
+        } else {
+            meals_of(kcal, each, board)
+        };
+        had += served;
+        missed += board - served;
+        // A site without a country has nobody to charge.
+        if let Some(c) = country {
+            match board_price(st, or, shop_site, begins) {
+                Ok(meal) => {
+                    let fx = [Effect::Money {
+                        from: Party::Polity(c),
+                        to: Party::World,
+                        amount: Money(meal.0 * i64::from(had)),
+                    }];
+                    match apply_effects(st, or, &fx, None, to) {
+                        Ok(ev) => out.extend(ev),
+                        Err(e) => out.extend(st.gap("sim.daily.board", format!("{pid:?}:{e}"))),
+                    }
+                }
+                Err(e) => out.extend(st.gap("sim.daily.economy", format!("{pid:?}:{e}"))),
+            }
         }
     }
     for (h, at) in purses {
         let n = at.len() as u32;
-        let Some(purse) = crate::household::pooled_econ(st, h) else {
-            continue;
-        };
-        let table = provision(&purse, h, groceries, Party::World, n);
-        let fx = crate::household::pay_from_purse(st, h, table.effects);
-        let done = if fx.is_empty() {
-            Ok(Vec::new())
+        let need = each * f64::from(n);
+        // Who is full asks for nothing, and misses nothing.
+        let eaten = if need < 1.0 {
+            n
         } else {
-            apply_effects(st, or, &fx, None, to)
+            let (got, ml, short) = set_table(st, or, (h, pid), need, shop_site, to, &mut out);
+            kcal += got;
+            water += ml;
+            if short {
+                meals_of(got, each, n)
+            } else {
+                n
+            }
         };
-        match done {
-            Ok(ev) => {
-                out.extend(ev);
-                eaten += table.eaten;
-                missed += table.missed;
-                if table.eaten > 0 {
-                    last = last.max(Some(at[table.eaten as usize - 1]));
-                }
-            }
-            Err(e) => {
-                missed += n;
-                out.extend(st.gap("sim.daily.economy", format!("{pid:?}:{e}")));
-            }
+        had += eaten;
+        missed += n - eaten;
+        if eaten > 0 {
+            last = last.max(Some(at[eaten as usize - 1]));
         }
     }
     if let Some(p) = st.people.get_mut(pid) {
-        p.ext.off.eaten += eaten;
-        p.ext.off.had += eaten;
+        add_food(p, kcal, water);
+        p.ext.off.had += had;
         p.ext.off.missed += missed;
         if missed > 0 {
             // `pass_off_screen` took him as fed over these hours. He was not: his last meal is the last he had.
@@ -662,9 +869,36 @@ pub(super) fn sit_down(
     out
 }
 
-/// \[NEW\] Every resident is paid and settled for the day that ended: what falls due on the day that opens, at every level
-/// of detail. Who lived hours of the ended day off screen lives them here: the meals of these hours (`sit_down`) and
-/// the shift that began in them. No work, no wage (`work::withhold`).
+/// \[NEW\] So much of a meal may be missing and it still counts as one \[unverified\].
+const MEAL_ROUNDING: f64 = 0.05;
+
+/// How many of `n` meals of `each` kcal somebody had who got so many kcal.
+pub(super) fn meals_of(got: f64, each: f64, n: u32) -> u32 {
+    ((got / each + MEAL_ROUNDING).floor() as u32).min(n)
+}
+
+/// What left the larders for a person waits for the next step of his body.
+fn add_food(p: &mut Person, kcal: f64, water_ml: f64) {
+    let off = &mut p.ext.off;
+    off.kcal = off.kcal.saturating_add(kcal.round() as u32);
+    off.water_ml = off.water_ml.saturating_add(water_ml.round() as u32);
+}
+
+/// \[NEW\] What the country pays at a site for a meal of those it feeds.
+fn board_price(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    at: Instant,
+) -> Result<Money, String> {
+    let x = crate::prices::site_prices(st, or, site, at)
+        .ok_or_else(|| format!("{site:?}:no prices"))?;
+    meal_price(x).map_err(|e| e.to_string())
+}
+
+/// \[NEW\] Every resident who is alive at the end of the day is paid and settled for it: what falls due on the day that
+/// opens, at every level of detail. Who lived hours of the ended day off screen lives the shift that began in them here;
+/// their meals were on the `table` before. No work, no wage (`work::withhold`).
 pub(super) fn economy(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -682,15 +916,12 @@ pub(super) fn economy(
     let (start, end) = (begin.minute().0, at.minute().0);
     let cal = crate::time::week_calendar(st.seed);
     let dice = DiceSource::new(st.seed, DiceScope::Daily);
-    // The prices are those of the day that is lived, not of the midnight that settles it.
-    out.extend(crate::prices::market_gap(st, or, site, begin));
     // Before the paydays, and also for whom a scene holds.
     crate::work::withhold(st, or, site, ended, 1, None);
     for pid in st.residents(site) {
         if st.people.get(pid).is_none_or(|p| p.scene_held.is_some()) {
             continue;
         }
-        out.extend(sit_down(st, or, pid, site, ended, at, active));
         // Settled as off screen on every day: a prisoner and a soldier pay their rent and work no shift.
         let serves = crate::law::in_custody(st, pid)
             || st.people.get(pid).is_some_and(|p| p.ext.squad.is_some());
@@ -781,6 +1012,7 @@ pub(super) fn economy(
             p.econ = we_mind::Econ {
                 wallet: p.econ.wallet,
                 stock: core::mem::take(&mut p.econ.stock),
+                larder: core::mem::take(&mut p.econ.larder),
                 ..pooled
             };
             day_events.push(SimEvent::Background {

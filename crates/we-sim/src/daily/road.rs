@@ -135,7 +135,7 @@ fn stretch(
     } else {
         j.to
     };
-    ev.extend(sit_down(st, or, pid, shop, today, t, false));
+    ev.extend(sit_down(st, or, pid, shop, today, t, DayMode::OffScreen));
     let d = road_air(st, or, pid, &j, t, midnight, &mut ev);
     let mut death = None;
     let mut gaps: Vec<(&'static str, String)> = Vec::new();
@@ -246,7 +246,7 @@ fn point_between(a: GeoPoint, b: GeoPoint, f: f64) -> GeoPoint {
 }
 
 /// The air of a stretch of the road that ends at `t`. On foot he walks in the open in the third of the day after the
-/// night's sleep, and is sheltered as at home the rest of it; who is carried is sheltered all the time. Clothes and
+/// night's sleep, as far as the heat lets him (`step_sheltered`), and is sheltered as at home the rest of it; who is carried is sheltered all the time. Clothes and
 /// the camp of the night follow from the laws once they are here.
 fn road_air(
     st: &mut WorldState,
@@ -312,7 +312,10 @@ fn road_air(
                 continue;
             }
             if let Some(w) = wx.at(lat, lon, mid) {
-                s.env = crate::sky::body_env(&w, or.place_at(lat, lon, mid), None, None, None);
+                let open = crate::sky::body_env(&w, or.place_at(lat, lon, mid), None, None, None);
+                // When it is too hot to walk he rests in the shelter.
+                s.other = Some(core::mem::replace(&mut s.env, open));
+                s.walks = true;
             }
         }
     }
@@ -328,6 +331,7 @@ fn road_air(
         active: false,
         since: t.saturating_add(-len),
         midnight,
+        day: st.clock_of(pid).local(midnight).day,
         foul: None,
     }
 }

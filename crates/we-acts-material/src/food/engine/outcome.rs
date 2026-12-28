@@ -10,7 +10,8 @@ const ZERO_C_K: f64 = 273.15;
 const PEELINGS: f64 = 0.10;
 const PEELINGS_KINDS: &[(&str, f64)] = &[];
 const GUTS: f64 = 0.15;
-const GUTS_KINDS: &[(&str, f64)] = &[("germs", 0.98), ("gut_germs", 0.9999)];
+/// Only what is shut in the gut goes with the guts; what lives in the flesh stays in the flesh.
+const GUTS_KINDS: &[(&str, f64)] = &[("gut_germs", 0.9999)];
 const SHELLS: f64 = 0.55;
 const SHELLS_KINDS: &[(&str, f64)] = &[("dry_wood", 1.0), ("water", 0.5)];
 /// Butter out of milk: nearly all the fat, hardly any water \[unverified\].
@@ -581,7 +582,9 @@ fn heat_op(fs: &Foodstuff, m: CookMethod, seconds: f64, burnt: bool) -> MatterOp
     MatterOp::Heat {
         medium: m.key().into(),
         seconds,
-        done_k: def.and_then(|d| d.cook.get("core_c")).map(|c| c + ZERO_C_K),
+        done_k: def
+            .and_then(|d| d.cook.as_ref())
+            .map(|c| c.core_c + ZERO_C_K),
         into: def
             .and_then(|d| d.into.get(m.key()).or_else(|| d.into.get("cook")))
             .filter(|t| **t != fs.food)

@@ -9,7 +9,9 @@
      "fat": "13 kg",
      "bone_mineral": "3.7 kg",
      "muscle_fuel": "0.35 kg",
-     "gut_germs": "0.04 kg"
+     "gut_germs": "0.04 kg",
+     "gut_remains": "0 kg",
+     "char": "0 kg"
     },
     "T": "310 K",
     "par": {
@@ -59,7 +61,9 @@
      "protein": "0.4 kg",
      "water": "1.5 kg",
      "fat": "0.1 kg",
-     "germs": "1e-7 kg"
+     "germs": "1e-7 kg",
+     "gut_remains": "0 kg",
+     "char": "0 kg"
     },
     "T": "288 K",
     "par": {
@@ -109,7 +113,9 @@
      "protein": "0.4 kg",
      "water": "1.5 kg",
      "fat": "0.1 kg",
-     "germs": "1e-7 kg"
+     "germs": "1e-7 kg",
+     "gut_remains": "0 kg",
+     "char": "0 kg"
     },
     "T": "288 K",
     "par": {
@@ -160,7 +166,9 @@
      "starch": "0.24 kg",
      "fat": "0.01 kg",
      "water": "0.2 kg",
-     "germs": "1e-10 kg"
+     "germs": "1e-10 kg",
+     "gut_remains": "0 kg",
+     "char": "0 kg"
     },
     "T": "293.15 K",
     "par": {
@@ -208,7 +216,9 @@
    "piece": {
     "stuff": {
      "dry_wood": "10 kg",
-     "water": "5 kg"
+     "water": "5 kg",
+     "gut_remains": "0 kg",
+     "char": "0 kg"
     },
     "T": "293.15 K",
     "par": {
@@ -255,7 +265,9 @@
   "nodes": {
    "piece": {
     "stuff": {
-     "rock": "10 kg"
+     "rock": "10 kg",
+     "gut_remains": "0 kg",
+     "char": "0 kg"
     },
     "T": "310.15 K",
     "par": {
@@ -312,6 +324,9 @@
      "inner_k": "0.5 W m^-1 K^-1",
      "bare": "1",
      "cover": "0 m^2 K W^-1"
+    },
+    "state": {
+     "alight": "0"
     }
    },
    "here": {
@@ -320,7 +335,10 @@
      "nitrogen": "0.77e6 kg",
      "oxygen": "0.23e6 kg"
     },
-    "T": "288.15 K"
+    "T": "288.15 K",
+    "par": {
+     "wets": "0"
+    }
    }
   },
   "links": [
@@ -330,6 +348,100 @@
     "par": {
      "touch": "1",
      "view": "1"
+    }
+   }
+  ]
+ },
+ "fire": {
+  "nodes": {
+   "space": {
+    "stuff": {
+     "nitrogen": "1.54 kg",
+     "oxygen": "0.46 kg",
+     "steam": "0 kg",
+     "carbon_dioxide": "0 kg",
+     "methane": "0 kg",
+     "carbon_monoxide": "0 kg",
+     "ethylene": "0 kg"
+    },
+    "T": "288.15 K",
+    "par": {
+     "press": "101325 Pa",
+     "wind": "1.5 m s^-1",
+     "fluid_k": "0.067 W m^-1 K^-1",
+     "fluid_nu": "1.2e-4 m^2 s^-1",
+     "fluid_a": "1.7e-4 m^2 s^-1",
+     "fluid_swell": "0.001 K^-1",
+     "steam_D": "2e-4 m^2 s^-1",
+     "hollow": "0.045 m^2",
+     "rise": "0.3 m",
+     "shines_m2": "0.27 m^2",
+     "room_kg": "2 kg",
+     "mixes": "10 s"
+    }
+   },
+   "laid": {
+    "stuff": {
+     "dry_wood": "3.168 kg",
+     "water": "0.8 kg",
+     "bone_mineral": "0.032 kg",
+     "gut_remains": "0 kg",
+     "char": "0 kg"
+    },
+    "T": "288.15 K",
+    "par": {
+     "skin": "0.888889 m^2",
+     "size": "0.03 m",
+     "thick": "0.03 m",
+     "inner_k": "0.15 W m^-1 K^-1",
+     "bare": "1",
+     "cover": "0 m^2 K W^-1",
+     "kg0": "4 kg",
+     "kindles": "120 s"
+    },
+    "state": {
+     "alight": "0.05"
+    }
+   },
+   "here": {
+    "outside": true,
+    "stuff": {
+     "nitrogen": "0.77e6 kg",
+     "oxygen": "0.23e6 kg",
+     "steam": "6000 kg",
+     "carbon_dioxide": "600 kg",
+     "methane": "0 kg",
+     "carbon_monoxide": "0 kg",
+     "ethylene": "0 kg"
+    },
+    "T": "288.15 K",
+    "par": {
+     "press": "101325 Pa",
+     "wind": "1 m s^-1",
+     "fluid_k": "0.0257 W m^-1 K^-1",
+     "fluid_nu": "1.5e-5 m^2 s^-1",
+     "fluid_a": "2.13e-5 m^2 s^-1",
+     "fluid_swell": "0.0034 K^-1",
+     "steam_D": "2.4e-5 m^2 s^-1",
+     "falls_in": "0.003 m s^-1"
+    }
+   }
+  },
+  "links": [
+   {
+    "a": "space",
+    "b": "here",
+    "par": {
+     "touch": "1",
+     "view": "1"
+    }
+   },
+   {
+    "a": "laid",
+    "b": "space",
+    "par": {
+     "touch": "1",
+     "view": "0.35"
     }
    }
   ]

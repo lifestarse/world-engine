@@ -3,20 +3,22 @@
 //!
 //! Fixes: one week calendar read by both choice and law (7.1); shifts always in local minutes (7.2);
 //! overnight shifts as circular intervals everywhere (7.3); workdays as a 7-bit mask (7.4); wages paid by
-//! the employer only, with conservation (7.5). Where there is no money, work is paid in food.
+//! the employer only, with conservation (7.5). Where there is no money, work is paid in food, by weight.
 
 use crate::config::WorkConfig;
 use crate::det::{det_u64, det_unit, D_JOB, D_SHIFT, D_WEEK};
 use crate::error::{bad, MindResult};
 use crate::mind::occupations::OccupationTable;
 use crate::person::money::{
-    good, goods, round_down_10, share, Due, Home, Housing, IncomeKind, Stock, Wallet, MONTH_DAYS,
-    RENT_PERMILLE,
+    grams_for, main_ware, round_down_10, share, Due, Home, Housing, IncomeKind, Stock, Wallet,
+    MONTH_DAYS, RENT_PERMILLE,
 };
 use crate::person::Econ;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use we_contracts::effect::{Effect, Party};
+use we_contracts::effect::{Effect, FoodAt, Party};
+use we_contracts::keys::SpecKey;
+use we_contracts::larder::{market, Larder};
 use we_core::id::{PersonId, PlaceId, WorldSeed};
 use we_core::time::{LocalDay, STD_DAY_MINUTES};
 use we_core::units::Money;
@@ -31,9 +33,8 @@ pub const WEEK: i64 = 7;
 pub const WORKDAYS: u32 = 5;
 /// Pay period (days).
 pub const PERIOD_DAYS: u16 = 30;
-/// \[NEW\] \[unverified\] Units of groceries a day of work feeds with where there is no money: nine portions, for the worker
-/// and those who do not work.
-pub const FOOD_PER_DAY: u32 = 3;
+/// \[NEW\] \[unverified\] Meals a day of work feeds with where there is no money, for the worker and those who do not work.
+pub const MEALS_PER_WORKDAY: f64 = 9.0;
 
 /// Half-open interval [s, e) on a circle of `len` minutes; s == e is empty.
 pub fn in_circle(m: u32, s: u32, e: u32, len: u32) -> bool {
@@ -175,8 +176,9 @@ pub struct Job {
     pub duties: Vec<String>,
     /// Per pay period.
     pub wage: Money,
-    /// \[NEW\] Units of groceries per pay period, paid in kind; 0 where work is paid in coin.
-    pub food: u32,
+    /// \[NEW\] Grams of a food per pay period, paid in kind; None where work is paid in coin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub food: Option<(SpecKey, u32)>,
     pub period_days: u16,
     pub paid_to: LocalDay,
     /// 0 = rank and file.
@@ -220,8 +222,9 @@ fn periods_due(job: &Job, day: LocalDay) -> i64 {
     ((day.0 - job.paid_to.0).div_euclid(p)).max(0)
 }
 
-/// Wage and food owed now as transfers from the hirer to the person (empty when nothing is due).
-pub fn pay_due(job: &Job, day: LocalDay) -> Vec<Effect> {
+/// Wage and food owed now as transfers to the person (empty when nothing is due). The hirer pays; food comes out of the
+/// larder of a hirer who is a person, else from `shop`, the market of the site.
+pub fn pay_due(job: &Job, day: LocalDay, shop: FoodAt) -> Vec<Effect> {
     let n = periods_due(job, day);
     let to = Party::Person(job.person);
     let mut out = Vec::new();
@@ -232,13 +235,15 @@ pub fn pay_due(job: &Job, day: LocalDay) -> Vec<Effect> {
             amount: Money(n * job.wage.0),
         });
     }
-    if n > 0 && job.food > 0 {
-        let count = i32::try_from(n * i64::from(job.food)).unwrap_or(i32::MAX);
-        out.push(Effect::Thing {
-            from: job.hirer,
-            to,
-            good: good(goods::GROCERIES),
-            count,
+    if let Some((spec, grams)) = job.food.as_ref().filter(|(_, g)| n > 0 && *g > 0) {
+        out.push(Effect::Food {
+            from: match job.hirer {
+                Party::Person(_) => FoodAt::Of(job.hirer),
+                _ => shop,
+            },
+            to: FoodAt::Of(to),
+            spec: spec.clone(),
+            grams: u32::try_from(n * i64::from(*grams)).unwrap_or(u32::MAX),
         });
     }
     out
@@ -463,7 +468,8 @@ pub fn pick_occupation(
 /// [NEW] generic start economy (s07 3.7): income = median * occupation permille * hash spread (rounded down
 /// to 10); renting with RENTING_PERMILLE; rent = round_down_10(share(income, 330)); first rent and pay
 /// days in day + 1 + h % 30; starting cash one month of income. A home that was drawn already keeps its income, rent,
-/// landlord and savings (`StartEcon.given`): its cash is the savings and what is left of the last wage.
+/// landlord and savings (`StartEcon.given`): its cash is the savings and what is left of the last wage. The larder is
+/// empty: the world fills it.
 pub fn start_econ(s: &StartEcon<'_>, cfg: &WorkConfig) -> MindResult<Econ> {
     start_econ_in(OccupationTable::builtin(), s, cfg)
 }
@@ -512,7 +518,14 @@ pub fn start_econ_in(
             workdays: WeekMask::STANDARD,
             duties: vec![occ.to_string()],
             wage: income,
-            food: if s.money { 0 } else { FOOD_PER_DAY },
+            food: if s.money {
+                None
+            } else {
+                main_ware().and_then(|spec| {
+                    let grams = grams_for(spec, MEALS_PER_WORKDAY * market().meal_kcal)?;
+                    Some((spec.clone(), grams))
+                })
+            },
             period_days: if s.money { PERIOD_DAYS } else { 1 },
             // pay is due when day - paid_to reaches one period: first pay day = pay_day.
             paid_to: if s.money {
@@ -546,7 +559,7 @@ pub fn start_econ_in(
             Money::ZERO
         }),
     };
-    let mut stock = Stock::start();
+    let mut stock = Stock::default();
     // Healers (SURGERY occupations) stock bandages and tourniquets as their working kit [unverified counts].
     if crate::mind::occupations::occupation_skills(s.occupation)
         .contains(&we_core::scale::SkillId::SURGERY)
@@ -563,6 +576,7 @@ pub fn start_econ_in(
     Ok(Econ {
         wallet: Wallet { cash },
         stock,
+        larder: Larder::default(),
         home: Some(home),
         job,
         dues: Vec::<Due>::new(),

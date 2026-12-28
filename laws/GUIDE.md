@@ -204,7 +204,10 @@ The book ships this kind as `frozen_water`.
 `checks` of a book are tests on kinds. The two shipped ones compare `h` of what holds C, H, O, N, S with the heat its elements can give: one for up to 0.056 N, where
 `fuel.heating_value` was measured, the other for 0.056 to 0.2 N, with the same coefficients carried on. Above that nothing is tested.
 
-The shipped tag `binds_water` stands at the kinds that hold water fast: `protein`, `germs`, `starch`, `dry_wood`. The laws of matter (15) read it as `a.kg.binds_water`; a dry kind of your own that soaks up water gets it too.
+The shipped tag `binds_water` stands at the kinds that hold water fast, such as `protein`, `collagen`, `germs`, `starch` and `dry_wood`. The laws of matter (15) read it as `a.kg.binds_water`; a dry kind of your own that soaks up water gets it too.
+
+The shipped tag `burnable` stands at the kinds that turn to char and burnable gases in a flame: `dry_wood`, `starch`, `fat`, `protein`, `collagen`, `muscle_fuel`, `lactic_acid`, `germs`, `gut_germs`, `germ_remains`, `gut_remains`. The laws of
+fire (15) read it as `a.kg.burnable`. A kind of your own that burns so gets the tag and a reaction driven by `heat.chars`. The host of a world reads the same list from `burnable` in `crates/we-contracts/data/makeup.json`: change both together.
 
 <!-- keys: check -->
 | Key of a check | What it holds |
@@ -1158,10 +1161,11 @@ must find its fuel at `a`. "Event" acts once, all others run.
 | `water.freezes` | water turns to `frozen_water` and back, at the point that belongs to how dry the rest is | `a.kg.water` `a.skin` | none |
 | `water.dries` | water leaves as steam into `b`, or comes back as dew; above the boiling point at `press` it boils off | `a.bare` `a.cover` `a.inner_k` `a.kg.water` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.press` `b.steam_D` `b.wind` `l.touch` `l.view` | none |
 | `water.seeps` | what lies around takes free water in through a bare surface, as earth does | `a.bare` `a.kg.water` `a.skin` `b.damp` `b.soaks` `l.touch` | `air` |
-| `germs.die` | germs turn to `germ_remains`: slowly by age, at once in heat | `a.kg.germs` | none |
-| `gut.opens` | germs of the gut come into the flesh | `a.kg.gut_germs` | none |
-| `gut.germs.die` | germs of the gut die of heat | `a.kg.gut_germs` | none |
-| `fat.turns.in.air` | fat goes rancid with the oxygen of `b` | `a.kg.fat` `b.press` | none |
+| `water.soaks.in` | open water goes into a piece that is drier than water, through a bare surface; `wets` above 0, and `b` must hold water | `a.bare` `a.skin` `a.thick` `b.kg.water` `b.wets` `l.touch` | `air` |
+| `germs.die` | germs turn to `germ_remains`: slowly by age, and above 45 C by heat, at 60 C within minutes | `a.kg.germs` | none |
+| `gut.opens` | germs of the gut come into the flesh, fastest at 37 C, not at all below -10 C or above 45 C | `a.kg.gut_germs` | none |
+| `gut.germs.die` | germs of the gut die of heat above 45 C and leave `gut_remains` | `a.kg.gut_germs` | none |
+| `fat.turns.in.air` | fat goes rancid with the oxygen that gets in from `b` | `a.kg.fat` `a.skin` `b.press` `l.touch` | none |
 | `collagen.loosens` | the fibre of bone and hide turns to protein that germs can eat, very slowly in the cold, fast in boiling water | `a.kg.collagen` | none |
 | `muscle.stiffens` | the fuel of dead muscle turns to `lactic_acid` | `a.kg.muscle_fuel` | none |
 | `eaten.in.air` | germs eat protein with the oxygen that gets in from `b`, and grow | `a.kg.protein` `a.skin` `b.press` `l.touch` | none |
@@ -1170,6 +1174,13 @@ must find its fuel at `a`. "Event" acts once, all others run.
 | `starch.eaten.without.air` | the same for starch without oxygen | `a.kg.starch` `a.kg.water` `a.skin` `b.press` `l.touch` | none |
 | `fat.eaten.in.air` | the same for fat; without oxygen fat is not eaten | `a.kg.fat` `a.skin` `b.press` `l.touch` | none |
 | `germs.settle` | germs fall out of the air `b` on the piece, as many as that air holds | `a.skin` `b.falls_in` `b.kg.germs` `b.press` `l.touch` | `air` |
+| `flames.spread` | the share `alight` of the skin that burns grows while the flame and the space give it more heat than it needs, and shrinks while they give less | `a.alight` `a.inner_k` `a.kg0` `a.kindles` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.wind` `l.touch` `l.view` | none |
+| `heat.chars` | what is `burnable` in the skin that burns turns to `char` and burnable gases, which go to `b`; `b` pays the heat | `a.alight` `a.inner_k` `a.kg.dry_wood` or another kind that burns, `a.kg0` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.wind` `l.touch` `l.view` | `flame` |
+| `layer.dries` | the water of the layer that burns goes to `b` as steam | `a.alight` `a.inner_k` `a.kg.water` `a.kg0` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.wind` `l.touch` `l.view` | `layer` |
+| `char.glows` | above 700 K char burns with the oxygen that reaches the skin; the heat stays in the piece | `a.kg.char` `a.kg0` `a.size` `a.skin` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.wind` `l.touch` | `glow` |
+| `methane.flames`, `carbon_monoxide.flames`, `ethylene.flames` | the gas burns in the space, as fast as gas and air mix and as there is oxygen | `a.mixes` and the gas | none |
+| `fire.draws` | air goes into a fire space and smoke out of it, by the draught of what is hot; seven gases | `a.hollow` `a.kg.carbon_dioxide` `a.kg.carbon_monoxide` `a.kg.ethylene` `a.kg.methane` `a.kg.nitrogen` `a.kg.oxygen` `a.kg.steam` `a.rise` `a.room_kg` `b.press` `l.touch`, and the same gases in `b` | `flow` |
+| `fire.shines` | rays of a flame to what lies around it | `a.shines_m2` `l.view` | `rays` |
 
 What the shipped carriers send and what is felt of them. `within` is in the unit of what is sent, `least` in that of what is felt; "none" means no limit. All of them are told anew after a change by `step`.
 
@@ -1202,6 +1213,8 @@ engine runs every piece: there the host tells what lies around (16). The air of 
 | `wind`, `fluid_k`, `fluid_nu`, `fluid_a`, `fluid_swell`, `press` | around | speed, heat conductivity, viscosity, heat diffusivity, swelling (1/T for a gas) and pressure of air, water or ground alike |
 | `steam_D`, `falls_in` | around, only a gas | how fast water vapour spreads in it, and how fast dust settles out of it |
 | `soaks`, `damp` | around, only ground | how fast it takes free water in, and the water activity at which it takes no more |
+| `wets` | around, only water | share of the skin that open water lies against; `water.soaks.in` also needs `water` among the kinds of the outside node |
+| `alight` | piece, a state | share of the skin that burns; 0 for what does not burn |
 | `touch`, `view` | link | 1 if the whole skin touches, and sees, what lies around |
 
 * The laws hold no number of the air of Earth: work these words out of the gases, the pressure and the temperature of the place. The rates of the germs are those of germs of the Earth.
@@ -1209,14 +1222,53 @@ engine runs every piece: there the host tells what lies around (16). The air of 
   then little more than heat rays acts, and nothing rots.
 * A kind that a law uses up must stand under `stuff` or come later by another law or by a hand; without `germs` in the piece and in the air nothing rots.
 * Do not give a piece a `lid` or its link a `draught`: `radiate` and `carried.by.air` would tell the heat of `piece.cools` twice. The hearths still use those two, so for now there are two ways to tell heat that goes to the air.
+* `germ_remains` is what germs leave that died in the flesh, `gut_remains` what is left of those that died in the gut and never touched it. Only `germs` and `germ_remains` count as rot, so a beast cooked whole is not rotten.
 * `salt` is there so that the mass of salted food closes. No law reads it yet.
 
 By hand for `warm_stone`: 10 kg of rock at 37 C in air of 15 C. Film 5.4 and rays 5.8 W/(m^2 K) at the surface and 0.2/(6 x 2.5) m^2 K/W inside make 1.46 W/K over 0.15 m^2, so it has about 28.0 C after 1 h and 19.7 C after 3 h.
+
+### Fire
+
+**A fire is one space of gas, and in it any number of pieces.** Fuel, a body, a loaf and a hide are the same sort of piece; no law asks which of them is the fuel. The thing `fire` of `matter.json` is the pattern: 4 kg of sticks, lit.
+
+| Node | What it is | Its own words |
+|---|---|---|
+| `space` | the hot gas over and between the pieces, an inner node with seven gases | `hollow` opening of the draught, `rise` height of the hot gas, `shines_m2` surface of the flame, `room_kg` gas that the space holds, `mixes` time in which gas and air mix; `press`, `wind` and the words of the fluid are those of hot air |
+| `laid` | one piece; a host copies it for every further one, each with its own link to `space` | the words of a piece, `kg0` its mass when it was laid, `kindles` time in which a flame grows e-fold, and the state `alight` |
+| `here` | the air outside | must hold all seven gases, 0 kg of those it has not: `nitrogen`, `oxygen`, `steam`, `carbon_dioxide`, `methane`, `carbon_monoxide`, `ethylene` |
+
+* What happens: the skin that is `alight` turns to `char` and burnable gases (`heat.chars`), the gases burn in the space if there is oxygen, `char` glows, and the draught brings air and takes smoke away. What cannot burn (`bone_mineral`, `salt`, metal, stone) is left as it is.
+* **The moisture of a fuel is the water of the piece and nothing else.** So wet wood burns slowly or goes out by the same laws by which dry wood burns.
+* Out of the laws, written nowhere: a single log goes out and a stack burns on; much water smothers a stack; a body on little wood is only warmed, on enough wood its fat burns too and bone and ash are left.
+* **A gas that is missing in `here` or in `space` puts `fire.draws` to sleep, and then the fire smothers.** This is the first thing to look at when nothing burns.
+* The link of a piece in a stack has a `view` below 1 (0.35 [unverified]), for its pieces see each other; a single piece has 1. A body on a pyre has 1 too.
+* A piece may also lie in burning air without a space of its own: give the outside node a temperature above 600 K, and the piece `kg0`, `kindles` and `alight` 0. It takes fire by itself.
+* The hearths (`burn`, `glow.spreads`, `glow.dies`) keep their own way for now. Do not give a pile `lit` and `alight` at once: its wood would burn twice.
+
+What the shipped book gives, with wood at 20 % water in air of 15 C, a body of 70 kg:
+
+| What | Result |
+|---|---|
+| 4 kg of sticks 3 cm thick | after 2 h 0.032 kg of ash |
+| one log of 10 kg | goes out; 8.4 of 8.4 kg of dry wood left |
+| body on 30 kg at 45 % water | after 4 h bone mineral and 1.2 kg of char |
+| body on 60 kg | after 3 h bones with 1.0 kg of char, after 5 h bones |
+| body on 100 kg | flesh and fat gone within 1 h, bones and ash after 6 h |
+| body, 1 h in a room of 1150 K with 8 % oxygen | of 23.9 kg that can burn 5.2 kg are left, and 1.7 kg of char |
+
+Known limits of fire:
+
+* **A dry pyre of 30 kg (20 % water) smothers itself after some minutes** and leaves most of its wood, while the wet one burns through. The draught answers too slowly at the start. This is a fault and not solved.
+* Near the edge between burning on and going out the result hangs on `view`, `mixes`, the thickness of the sticks and the numbers of `flames.spread`. They were fitted to what is plausible, not measured [unverified].
+* A single piece of glowing char in hot air gets too hot: the log of 5 kg in the burning room ends near 2000 K.
+* `alight` stays as it was when all fuel is gone. Whether something burns is `alight` and fuel together.
+* There is no tar, no soot and no sulphur, ash does not melt and bone loses no carbon dioxide.
 
 ### Known limits of matter
 
 * One node has one temperature, the mean. The resistance of the inside is in the law, the core is not: it stays warmer than the mean for hours, in a carcass of tons for days, so its rot in the first days comes out too slow.
 * `skin`, `size` and `thick` do not shrink while the piece rots. What is left at the end dries and cools a little too fast.
+* No germ lives above 45 C and there are no spores, so in air hotter than that a body dries without rot. In nature some rot goes on there [unverified].
 * After the germs are gone fat is only turned by the oxygen of the air, and slowly. Without air it stays for ever.
 * Rot without air ends at methane and carbon dioxide at once. In nature acids and alcohol come first. Mass and elements close, the products are too simple. The way of protein takes up about 1.0 MJ per kg, a small difference of large numbers of which even the
   sign is not certain [unverified].
@@ -1233,7 +1285,7 @@ A program can hold a world of its own and tell it what lies around. That is not 
 | Call | What it does |
 |---|---|
 | `tell(room, kelvin)` | tells the temperature of a room, and nothing else |
-| `tell_around(room, around)` | tells temperature, kinds and words of a room at once. Of the kinds only the ratios matter. The kinds that the text gives to the outside node then do not count; a word that is not told keeps the value of the text |
+| `tell_around(room, around)` | tells temperature, kinds and words of a room at once. Of the kinds only the ratios matter. The kinds that the text gives to the outside node then do not count, so tell all seven gases to a `fire`; a word that is not told keeps the value of the text |
 | `place_in(id, thing, rooms)` | places a thing whose outside nodes stand in these rooms |
 | `take(node, share)` | takes a share of every kind, and other shares for named kinds, with their heat, out of a node: a `Lot`. A kind that is not named goes along with the common share |
 | `pour(node, lot)` | puts a lot into a node that is there; the heats mix |

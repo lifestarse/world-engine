@@ -352,6 +352,12 @@ pub(super) fn open_ctx<'a>(
         .and_then(|p| crate::prices::site_prices(st, or, p.core.site, at))
         .unwrap_or(SitePrices::normal(Money::ZERO));
     OpenCtx {
+        who: pid,
+        site: st
+            .people
+            .get(pid)
+            .filter(|p| !p.on_road())
+            .map(|p| p.core.site),
         minute: lt.minute,
         day_minutes: lt.day_minutes,
         day: lt.day,
@@ -616,7 +622,10 @@ pub(super) fn facts_of(
                 exhausted,
                 &ctx,
             ) {
-                Ok(p) => plan = Some(p),
+                Ok(p) => match food_there(st, or, pid, p, start) {
+                    Some(p) => plan = Some(p),
+                    None => f.resource = Some(ResourceLaw::CostThings),
+                },
                 Err(law) => f.resource = Some(law),
             },
         }
@@ -631,6 +640,36 @@ pub(super) fn facts_of(
         gap,
         way,
     }
+}
+
+/// \[NEW\] The plan of a verb that moves food, when the food is there: on the stall, on that of the cookshop or in the
+/// larder. Cooking takes as long as the fire needs to get it hot through.
+fn food_there(
+    st: &WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    mut plan: VerbPlan,
+    at: Instant,
+) -> Option<VerbPlan> {
+    let Some(food) = &plan.food else {
+        return Some(plan);
+    };
+    if food.from == food.to {
+        // Where nobody knows how it cooks here the act itself says so.
+        if let Some((_, s)) = crate::larder::cook_time(st, or, pid, &food.spec, at) {
+            plan.minutes = plan.minutes.saturating_add((s / 60.0).ceil() as u32);
+        }
+        return Some(plan);
+    }
+    let moved = Effect::Food {
+        from: food.from,
+        to: food.to,
+        spec: food.spec.clone(),
+        grams: food.grams,
+    };
+    crate::larder::check_food(st, &[moved])
+        .is_ok()
+        .then_some(plan)
 }
 
 pub(super) fn verdict_of(j: &Judged, entry: Option<&CatalogEntry>) -> Verdict {

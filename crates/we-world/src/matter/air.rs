@@ -8,24 +8,31 @@ use we_body::thermal::p_sat_kpa;
 use we_contracts::env::PlacePhysics;
 use we_contracts::lump::Bed;
 use we_contracts::makeup::{self, Medium};
+use we_core::id::SiteId;
 use we_core::math;
 use we_core::record::EventStore;
 use we_core::time::{Instant, Span};
 use we_core::units::{R_GAS, ZERO_CELSIUS_K};
-use we_laws::{Around, Quantity, Units};
-use we_sim::sky::{outside_weather, shelter_at, INDOOR_WIND_M_S};
+use we_laws::{Around, LawsError, Quantity, Units};
+use we_sim::sky::{outside_weather, room_air, INDOOR_WIND_M_S};
 use we_sim::SiteState;
 
 /// Up to `FINE_DAYS` the air is taken in pieces of 6 h on the absolute clock, so days lived one by one and one skip meet
 /// the same pieces.
 const CELL_MIN: i64 = 360;
 const FINE_DAYS: i64 = 3;
-/// Beyond that in pieces of this many days, and beyond `YEARLY_FROM_Y` years in pieces of a year of the planet.
+/// Beyond that the pieces grow with the time since the lump was last worked out: at first this many days, then half of that
+/// time, and from half a year of the planet on half a year or whole years. The older a thing is, the slower it changes.
 const COARSE_DAYS: i64 = 30;
-const YEARLY_FROM_Y: i64 = 10;
-/// Days that are looked at in such a piece, each at `DAY_SAMPLES` instants.
+/// Days that are looked at: so many for each `COARSE_DAYS`, but no more than `MOST_SAMPLED` in a piece, each at
+/// `DAY_SAMPLES` instants.
 const COARSE_SAMPLED: i64 = 2;
-const YEARLY_SAMPLED: i64 = 6;
+const MOST_SAMPLED: i64 = 12;
+/// Days of a year that tell the mean of the ground.
+const YEAR_SAMPLED: i64 = 6;
+/// The frost in the ground comes from so many days before, looked at in so many parts.
+const FROST_DAYS: i64 = 90;
+const FROST_PARTS: i64 = 6;
 const DAY_SAMPLES: i64 = 4;
 /// Mass of the air, ground or water that is told, kg. Only ratios matter; the germs in the air are told for this much.
 const AROUND_KG: f64 = 1e6;
@@ -34,10 +41,19 @@ const WATER_FREEZES_K: f64 = 273.15;
 /// Below this the formula of the vapour pressure has no value, C.
 const LEAST_VAPOUR_C: f64 = -200.0;
 
+/// The word for the pressure. It is not told where there is no air.
+pub(super) const PRESS: &str = "press";
+
 /// One row of what lies around, up to `until`.
+#[derive(Clone, Debug)]
 pub(crate) struct Cell {
     pub until: Instant,
     pub around: Around,
+}
+
+/// Pressure of the vapour in air that holds all it can, kPa.
+pub(super) fn full_kpa(kelvin: f64) -> f64 {
+    p_sat_kpa((kelvin - ZERO_CELSIUS_K).max(LEAST_VAPOUR_C))
 }
 
 /// The air of a place at an instant, or the mean of several.
@@ -53,7 +69,7 @@ pub(super) struct Air {
 impl Air {
     /// Pressure of the vapour in it, kPa.
     pub fn vapour_kpa(&self) -> f64 {
-        self.rh * p_sat_kpa((self.kelvin - ZERO_CELSIUS_K).max(LEAST_VAPOUR_C))
+        self.rh * full_kpa(self.kelvin)
     }
 }
 
@@ -141,8 +157,49 @@ fn words(k: f64, nu: f64, a: f64, swell: f64, wind: f64) -> BTreeMap<String, Qua
     out
 }
 
+/// The words of a gas at a temperature and a pressure in Pa: a mixture by shares by mole, `cp` its heat capacity, J/(kg K).
+fn gas_words(
+    kelvin: f64,
+    p: f64,
+    mix: &[(&Gas, f64)],
+    cp: f64,
+    wind: f64,
+) -> BTreeMap<String, Quantity> {
+    let molar = molar_of(mix);
+    let mu: f64 = mix.iter().map(|(g, x)| g.viscosity(kelvin) * x).sum();
+    let k: f64 = mix.iter().map(|(g, x)| g.conductivity(kelvin) * x).sum();
+    let rho = p * molar / (R_GAS * kelvin);
+    let mut told = words(k, mu / rho, k / (rho * cp), 1.0 / kelvin, wind.max(0.0));
+    word(&mut told, PRESS, p, "Pa");
+    // Fuller's form; the reference is the measured value at 25 C, that of the library too.
+    let steam_d = 2.51e-5 * math::powf(kelvin / 298.15, 1.75) * 101_325.0 / p;
+    word(&mut told, "steam_D", steam_d, "m^2 s^-1");
+    told
+}
+
+/// kg per mol of a mixture.
+fn molar_of(mix: &[(&Gas, f64)]) -> f64 {
+    mix.iter().map(|(g, x)| g.molar * x).sum()
+}
+
+/// Heat capacity of a mixture, J/(kg K).
+fn cp_of(mix: &[(&Gas, f64)]) -> f64 {
+    let heat: f64 = mix.iter().map(|(g, x)| g.molar * x * g.cp).sum();
+    heat / molar_of(mix)
+}
+
+/// The gases of a mixture, kg in `AROUND_KG` of it.
+fn gas_stuff(mix: &[(&Gas, f64)]) -> BTreeMap<String, Quantity> {
+    let molar = molar_of(mix);
+    let mut stuff = BTreeMap::new();
+    for (g, x) in mix {
+        word(&mut stuff, g.kind, AROUND_KG * g.molar * x / molar, "kg");
+    }
+    stuff
+}
+
 /// Air at a temperature that holds this vapour. Without air only heat rays act: nothing is told that could dry or rot.
-fn air_around(
+pub(super) fn air_around(
     kelvin: f64,
     vapour_kpa: f64,
     wind: f64,
@@ -169,23 +226,12 @@ fn air_around(
         (&CARBON_DIOXIDE, c),
         (&STEAM, steam),
     ];
-    let molar: f64 = mix.iter().map(|(g, x)| g.molar * x).sum();
-    let mu: f64 = mix.iter().map(|(g, x)| g.viscosity(kelvin) * x).sum();
-    let k: f64 = mix.iter().map(|(g, x)| g.conductivity(kelvin) * x).sum();
-    let wet = steam * STEAM.molar / molar;
+    let wet = steam * STEAM.molar / molar_of(&mix);
     let cp = place.cp_j_kg_k * (1.0 - wet) + STEAM.cp * wet;
-    let rho = p * molar / (R_GAS * kelvin);
-    let mut told = words(k, mu / rho, k / (rho * cp), 1.0 / kelvin, wind.max(0.0));
-    word(&mut told, "press", p, "Pa");
-    // Fuller's form; the reference is the measured value at 25 C, that of the library too.
-    let steam_d = 2.51e-5 * math::powf(kelvin / 298.15, 1.75) * 101_325.0 / p;
-    word(&mut told, "steam_D", steam_d, "m^2 s^-1");
+    let mut told = gas_words(kelvin, p, &mix, cp, wind);
     let rows = makeup::data();
     word(&mut told, "falls_in", rows.falls_in_m_s, "m s^-1");
-    let mut stuff = BTreeMap::new();
-    for (g, x) in mix {
-        word(&mut stuff, g.kind, AROUND_KG * g.molar * x / molar, "kg");
-    }
+    let mut stuff = gas_stuff(&mix);
     let germs_kg = if germs {
         rows.air_germs * AROUND_KG
     } else {
@@ -199,11 +245,74 @@ fn air_around(
     }
 }
 
-/// Open water. The oxygen in it is told as that of the air above it: the law of Henry stands in the formula.
+/// The words of the gas in a fire: the air around, as hot as this. How fast it moves the fire says itself.
+pub(super) fn hot_words(
+    around: &Around,
+    kelvin: f64,
+) -> Result<BTreeMap<String, Quantity>, LawsError> {
+    let moles = |g: &Gas| around.stuff.get(g.kind).map_or(0.0, |q| q.value / g.molar);
+    let gases = [&NITROGEN, &OXYGEN, &CARBON_DIOXIDE, &STEAM];
+    let all: f64 = gases.iter().map(|g| moles(g)).sum();
+    let p = around.words.get(PRESS).map_or(0.0, |q| q.value);
+    if !(p > 0.0 && all > 0.0) {
+        return Err(LawsError::why("without air nothing burns"));
+    }
+    let mix = gases.map(|g| (g, moles(g) / all));
+    let mut told = gas_words(kelvin, p, &mix, cp_of(&mix), 0.0);
+    told.remove("wind");
+    Ok(told)
+}
+
+/// What wood makes in the air of a kg of oxygen, kg, as the reaction of dry wood in the book has it.
+const BURNT_TO_CO2: f64 = 1.629 / 1.185;
+const BURNT_TO_STEAM: f64 = 0.556 / 1.185;
+/// Air in a burning room, m/s \[unverified\].
+const ROOM_WIND_M_S: f64 = 1.5;
+
+/// The gas in a room that burns: the air of the place, of whose oxygen the fire left this share by mass; where there was
+/// less, it is all there. None without air.
+pub(super) fn burning_room(place: &PlacePhysics, kelvin: f64, o2: f64) -> Option<Around> {
+    let p = place.pressure_bar * 1e5;
+    if !(p > 0.0) {
+        return None;
+    }
+    let [n, o, c] = dry_shares(place);
+    let dry = [(&NITROGEN, n), (&OXYGEN, o), (&CARBON_DIOXIDE, c)];
+    let molar = molar_of(&dry);
+    let [n, o, c] = dry.map(|(g, x)| g.molar * x / molar);
+    // The gases of the wood come to the air, so the oxygen is a share of more than there was.
+    let more = BURNT_TO_CO2 + BURNT_TO_STEAM - 1.0;
+    let used = ((o - o2) / (1.0 + o2 * more)).max(0.0);
+    let kg = [
+        (&NITROGEN, n),
+        (&OXYGEN, o - used),
+        (&CARBON_DIOXIDE, c + used * BURNT_TO_CO2),
+        (&STEAM, used * BURNT_TO_STEAM),
+    ];
+    let moles: f64 = kg.iter().map(|(g, x)| x / g.molar).sum();
+    let mix = kg.map(|(g, x)| (g, x / g.molar / moles));
+    let mut words = gas_words(kelvin, p, &mix, cp_of(&mix), ROOM_WIND_M_S);
+    word(
+        &mut words,
+        "falls_in",
+        makeup::data().falls_in_m_s,
+        "m s^-1",
+    );
+    Some(Around {
+        kelvin,
+        stuff: gas_stuff(&mix),
+        words,
+    })
+}
+
+/// Open water, that lies against all of the skin and goes into what is dry. The oxygen in it is told as that of the air above
+/// it: the law of Henry stands in the formula.
 fn water_around(kelvin: f64, place: &PlacePhysics) -> Around {
     let mut told = words(0.6, 1e-6, 1.4e-7, 2e-4, 0.1);
-    word(&mut told, "press", place.pressure_bar * 1e5, "Pa");
+    word(&mut told, PRESS, place.pressure_bar * 1e5, "Pa");
+    word(&mut told, "wets", 1.0, "1");
     let mut stuff = BTreeMap::new();
+    word(&mut stuff, "water", AROUND_KG, "kg");
     if !(place.pressure_bar > 0.0) {
         word(&mut stuff, NITROGEN.kind, 0.0, "kg");
         word(&mut stuff, OXYGEN.kind, 0.0, "kg");
@@ -233,7 +342,7 @@ const EARTH_DAMP: f64 = 0.989;
 /// water runs free. The air in it is full of vapour, so nothing dries there.
 fn ground_around(kelvin: f64, place: &PlacePhysics) -> Around {
     let mut told = words(1.0, 1e-6, 5e-7, 0.0, 0.0);
-    word(&mut told, "press", place.pressure_bar * 1e5, "Pa");
+    word(&mut told, PRESS, place.pressure_bar * 1e5, "Pa");
     word(&mut told, "soaks", EARTH_SOAKS_M_S, "m s^-1");
     word(&mut told, "damp", EARTH_DAMP, "1");
     let mut stuff = BTreeMap::new();
@@ -287,11 +396,18 @@ impl<S: EventStore> Engine<S> {
         let s = self.st.sites.get(spot.site)?;
         let place = self.or.place(&self.st, s.lat, s.lon, at)?;
         let (air_c, rh, wind) = if spot.indoors {
-            let e = shelter_at(&self.or, s.lat, s.lon, s.local_day.len, at)?;
-            (e.air_c?, e.rh?, INDOOR_WIND_M_S)
+            // The air of the larder too, so a loaf in a hand and one on the shelf lie in the same.
+            let r = room_air(&self.st, &self.or, spot.site, at)?;
+            let rh = r.vapour_kpa / full_kpa(r.kelvin);
+            (r.kelvin - ZERO_CELSIUS_K, rh, r.wind)
         } else {
             let w = outside_weather(&self.st, &self.or, spot.site, at)?;
-            (w.air_c, w.rh, w.wind_m_s)
+            let wind = match spot.bed {
+                // Air goes through a heap of stones, but no wind.
+                Bed::Stones => w.wind_m_s.min(INDOOR_WIND_M_S),
+                Bed::Open | Bed::Ground => w.wind_m_s,
+            };
+            (w.air_c, w.rh, wind)
         };
         let known = air_c.is_finite() && rh.is_finite() && wind.is_finite();
         known.then(|| Air {
@@ -384,11 +500,46 @@ impl<S: EventStore> Engine<S> {
                     indoors: false,
                     ..*spot
                 };
-                let year = self.spot_climate(&open, at, at + self.planet_year(), YEARLY_SAMPLED)?;
+                let year = self.spot_climate(&open, at, at + self.planet_year(), YEAR_SAMPLED)?;
                 year.air.kelvin
             }
         };
         Some(ground_around(kelvin, &place))
+    }
+
+    /// How deep the open ground of a site is frozen, m, by the frost of the days before. None = the weather is unknown.
+    pub(crate) fn frost_m(&self, site: SiteId, at: Instant) -> Option<f64> {
+        let open = Spot {
+            site,
+            indoors: false,
+            bed: Bed::Open,
+            wet: false,
+        };
+        let days = FROST_DAYS / FROST_PARTS;
+        let mut cold = 0.0_f64;
+        for part in (0..FROST_PARTS).rev() {
+            let to = at - Span::std_days(days * part);
+            let air = self
+                .spot_climate(&open, to - Span::std_days(days), to, 1)?
+                .air;
+            // A thaw takes back what the frost did, and no more.
+            cold = (cold + (WATER_FREEZES_K - air.kelvin) * days as f64).max(0.0);
+        }
+        Some(we_environ::ground::frost_depth_m(cold))
+    }
+
+    /// Length of the piece that begins so long after the lump was last worked out.
+    fn coarse_piece(&self, after: Span) -> Span {
+        let year = self.planet_year();
+        let half = after.as_ms() / 2;
+        let piece = if half >= year.as_ms() {
+            half / year.as_ms() * year.as_ms()
+        } else if half >= year.as_ms() / 2 {
+            year.as_ms() / 2
+        } else {
+            half
+        };
+        Span::ms(piece).max(Span::std_days(COARSE_DAYS))
     }
 
     /// Rows of what lies around from one instant to another. Err = the rows up to the first instant that is unknown, and
@@ -469,29 +620,20 @@ impl<S: EventStore> Engine<S> {
         from: Instant,
         to: Instant,
     ) -> Result<Vec<Cell>, (Vec<Cell>, Instant)> {
-        let yearly = to.since(from) > Span::saturating_years(YEARLY_FROM_Y);
-        let (piece, days) = if yearly {
-            (self.planet_year(), YEARLY_SAMPLED)
-        } else {
-            (Span::std_days(COARSE_DAYS), COARSE_SAMPLED)
-        };
         let mut out = Vec::new();
-        // The water of the first year stands for that of the later ones: its history is long to read.
-        let mut waters: Option<[Option<f64>; 2]> = None;
         let mut at = from;
         while at < to {
-            let end = (at + piece).min(to);
+            let piece = self.coarse_piece(at.since(from)).min(to.since(at));
+            let end = at + piece;
+            let days = COARSE_SAMPLED * piece.as_ms() / Span::std_days(COARSE_DAYS).as_ms();
+            let days = days.clamp(COARSE_SAMPLED, MOST_SAMPLED);
             let Some(c) = self.spot_climate(spot, at, end, days) else {
                 return Err((out, at));
             };
             let quarter = Span::ms(end.since(at).as_ms() / 4);
             let half = at + quarter + quarter;
-            let water = match waters.filter(|_| yearly) {
-                _ if !spot.wet => [None; 2],
-                Some(known) => known,
-                None => [at + quarter, half + quarter].map(|t| self.water_kelvin(s, t)),
-            };
-            waters = Some(water);
+            let water = [at + quarter, half + quarter]
+                .map(|t| spot.wet.then(|| self.water_kelvin(s, t)).flatten());
             let halves = [(half, -c.stray_k, water[0]), (end, c.stray_k, water[1])];
             for (until, off, water) in halves {
                 let a = Air {

@@ -1,4 +1,4 @@
-//! What an act does to a lump: heating, cutting, pouring together, eating, burying. Each works on the matter as it is when
+//! What an act does to a lump: heating, cutting, pouring together, eating. Each works on the matter as it is when
 //! the act lands, and none of them loses a grain.
 use super::air::{medium, Cell};
 use super::run_through;
@@ -17,8 +17,20 @@ use we_core::record::EventStore;
 use we_core::time::{Instant, Span};
 
 /// The marks of what was heated through, and of what was not.
-const COOKED: &str = "cooked";
+pub(super) const COOKED: &str = "cooked";
 const UNDER: &str = "under";
+/// The mark that an act gives to what lay in the heat for too long.
+const BURNT: &str = "burnt";
+
+/// What came of heating a thing.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Heated {
+    /// Its inside got as hot as it should.
+    Through,
+    Under,
+    /// Hot enough, and for too long.
+    Burnt,
+}
 
 fn spec_key(spec: &str) -> Result<SpecKey, String> {
     SpecKey::new(spec).map_err(|e| format!("bad spec {spec}: {e}"))
@@ -52,7 +64,8 @@ struct Laid {
 }
 
 impl<S: EventStore> Engine<S> {
-    /// A thing and its lump, brought to `at`.
+    /// A thing and its lump, brought to `at`. Err also when the air of a place where it lay before is unknown: what it is now
+    /// nobody can tell then, and its stays are kept.
     fn matter_at(&mut self, id: ItemId, at: Instant) -> Result<(Item, Lump), String> {
         let it = self.st.items.get(id).ok_or("there is no such thing")?;
         if it.lump.is_none() {
@@ -61,6 +74,9 @@ impl<S: EventStore> Engine<S> {
         self.bring_item(id, at);
         let it = self.st.items.get(id).ok_or("nothing is left of it")?;
         let lump = it.lump.clone().ok_or("it has no matter")?;
+        if !lump.past.is_empty() {
+            return Err("nobody knows what became of it where it lay before".into());
+        }
         Ok((it.clone(), lump))
     }
 
@@ -89,14 +105,15 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Does one operation on a thing, brought to `at` first. Err = the text of the gap; then the operation changed nothing.
+    /// Does one operation on a thing, brought to `at` first. Some = what came of heating. Err = the text of the gap; then the
+    /// operation changed nothing.
     pub(crate) fn matter_op(
         &mut self,
         thing: ItemId,
         op: &MatterOp,
         by: ActorId,
         at: Instant,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Heated>, String> {
         match op {
             MatterOp::Mark { add, remove } => {
                 let (_, mut lump) = self.matter_at(thing, at)?;
@@ -105,7 +122,7 @@ impl<S: EventStore> Engine<S> {
                 }
                 lump.marks.extend(add.iter().cloned());
                 self.store_lump(thing, lump, None);
-                Ok(())
+                Ok(None)
             }
             MatterOp::Heat {
                 medium,
@@ -113,18 +130,22 @@ impl<S: EventStore> Engine<S> {
                 done_k,
                 into,
                 marks,
-            } => self.heat_matter(thing, medium, *seconds, *done_k, into.as_deref(), marks, at),
-            MatterOp::Cut { pieces, left } => {
-                self.cut_matter(thing, pieces, left.as_deref(), by, at)
-            }
+            } => self
+                .heat_matter(thing, medium, *seconds, *done_k, into.as_deref(), marks, at)
+                .map(Some),
+            MatterOp::Cut { pieces, left } => self
+                .cut_matter(thing, pieces, left.as_deref(), by, at)
+                .map(|()| None),
             MatterOp::Become { spec, marks } => {
                 let spec = spec_key(spec)?;
                 let (_, mut lump) = self.matter_at(thing, at)?;
                 lump.marks.extend(marks.iter().cloned());
                 self.store_lump(thing, lump, Some(spec));
-                Ok(())
+                Ok(None)
             }
-            MatterOp::Pour { from, kg } => self.pour_matter(thing, from.as_ref(), *kg, at),
+            MatterOp::Pour { from, kg } => self
+                .pour_matter(thing, from.as_ref(), *kg, at)
+                .map(|()| None),
             MatterOp::Swallow { kg } => {
                 if !(kg.is_finite() && *kg >= 0.0) {
                     return Err(format!("{kg} kg cannot be swallowed"));
@@ -136,7 +157,7 @@ impl<S: EventStore> Engine<S> {
                 if self.st.items.get(thing).is_none() {
                     self.acts_ext.elements.water.remove(&thing);
                 }
-                Ok(())
+                Ok(None)
             }
         }
     }
@@ -152,7 +173,7 @@ impl<S: EventStore> Engine<S> {
         into: Option<&str>,
         marks: &[String],
         at: Instant,
-    ) -> Result<(), String> {
+    ) -> Result<Heated, String> {
         let row = makeup::data().media.get(name);
         let row = row.ok_or_else(|| format!("no medium {name} is known"))?;
         let spec = into.map(spec_key).transpose()?;
@@ -160,7 +181,10 @@ impl<S: EventStore> Engine<S> {
         if long.is_negative() {
             return Err(format!("{seconds} s cannot be heated"));
         }
-        let start = at - long;
+        // Where it lay before it came here is behind it when it is laid into the heat.
+        let known = self.st.items.get(thing).and_then(|it| it.lump.as_ref());
+        let came = known.and_then(|l| l.past.last()).map(|s| s.until);
+        let start = came.map_or(at - long, |t| t.min(at).max(at - long));
         let (it, lump) = self.matter_at(thing, start)?;
         let (book, what) = self
             .matter_book()
@@ -190,6 +214,11 @@ impl<S: EventStore> Engine<S> {
         } else {
             next.marks.insert(UNDER.to_string());
         }
+        let heated = match done {
+            false => Heated::Under,
+            true if marks.iter().any(|m| m == BURNT) => Heated::Burnt,
+            true => Heated::Through,
+        };
         let to = if row.around == "water" {
             Sink::Water
         } else {
@@ -203,7 +232,7 @@ impl<S: EventStore> Engine<S> {
             self.st.remove_item(thing);
             self.acts_ext.elements.water.remove(&thing);
         }
-        Ok(())
+        Ok(heated)
     }
 
     /// Where a piece lands that names a target.
@@ -348,24 +377,5 @@ impl<S: EventStore> Engine<S> {
         }
         self.store_lump(thing, lump, None);
         Ok(())
-    }
-
-    /// Lays a thing into the ground of a place: earth lies around it from now on, and nobody sees it. False = there is no such
-    /// thing.
-    pub(crate) fn bury_item(&mut self, id: ItemId, at_place: PlaceId, at: Instant) -> bool {
-        self.bring_item(id, at);
-        let holder = self.st.items.holder_of(id);
-        let keys = we_sim::gear::keys_in(&self.st, id);
-        let Some(it) = self.st.items.get_mut(id) else {
-            return false;
-        };
-        it.at = lying_at(at_place);
-        it.hidden = true;
-        if let Some(mut lump) = it.lump.clone() {
-            lump.bed = Bed::Ground;
-            it.set_lump(lump);
-        }
-        self.recount_holder(holder, &keys);
-        true
     }
 }

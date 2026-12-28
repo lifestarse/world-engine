@@ -13,8 +13,8 @@ use we_contracts::actions::{ActionRequest, TargetRef};
 use we_contracts::control::{
     has_id_text, redact_ids, EntityRef, ExitView, FactValue, FeltItem, Handle, HeardItem, HeldView,
     KnowledgeView, MenuItem, MoveId, NewsItem, NumericDetail, ObsTick, Observation,
-    ObservationDetail, PendingItem, PerceivedTime, SeenEntity, SelfView, ServiceView, TickMode,
-    TraceView, WhereView, WoundView,
+    ObservationDetail, PendingItem, PerceivedTime, SeenEntity, SelfView, ServiceView, StoreView,
+    TickMode, TraceView, WhereView, WoundView,
 };
 use we_contracts::keys::{ControllerId, SpecKey, TopicKey, VerbKey};
 use we_contracts::perception::{PerceptSource, Senses, SpeechText};
@@ -41,9 +41,17 @@ const ROOM_HIGH_M: f64 = 2.5;
 /// Half the width of a plume over open ground by its length, and the slowest wind that carries it. // [unverified]
 const PLUME_SPREAD: f64 = 0.15;
 const CALM_M_S: f64 = 0.3;
-/// The ammonia of rot in the air at which its smell is first noticed, kg/m3: the amines that go with it are smelt long
-/// before the ammonia itself. // [unverified]
-const SMELT_KG_M3: f64 = 1e-6;
+/// The gas by which rot is smelt; from how much of it on is told by `makeup::smells`.
+const ROT_GAS: &str = "ammonia";
+/// From how far one smells what he has on him, m. // [unverified]
+const ON_HIM_M: f64 = 1.0;
+/// From how far one smells and looks at what he holds under his nose or takes out of a store, m. // [unverified]
+const AT_NOSE_M: f64 = 0.1;
+const AT_HAND_M: f64 = 0.5;
+/// What has to be made out of a thing in the hand to see how it is, m. // [unverified]
+const HELD_PART_M: f64 = 0.05;
+/// The light of a flame on itself, lx: it is seen in the dark. // [unverified]
+const FLAME_LUX: f64 = 100.0;
 
 /// \[NEW\] Ways out a full menu of the daily mode keeps: home, work and the place he came from (`ways_out`).
 const WAYS_KEPT: usize = 3;
@@ -58,6 +66,56 @@ fn band4(level: u8) -> Band4 {
         2 => Band4::Strong,
         _ => Band4::Severe,
     }
+}
+
+/// The air that carries the smell of a source `r` m away under a wind, m3/s: the plume of a source is about a seventh as
+/// wide and as high as it is long.
+fn plume_m3_s(r: f64, wind_m_s: f64) -> f64 {
+    let wide = PLUME_SPREAD * r;
+    we_core::math::PI * wide * wide * wind_m_s.max(CALM_M_S)
+}
+
+/// How strong so much of the gas of rot in the air smells to these senses; None = nothing is smelt.
+fn rot_band(kg_m3: f64, senses: &Senses) -> Option<Band4> {
+    let least = we_contracts::makeup::smells().get(ROT_GAS)?;
+    match kg_m3 / least * senses.smell {
+        t if !(t >= 1.0) => None,
+        t if t < 10.0 => Some(Band4::Mild),
+        t if t < 100.0 => Some(Band4::Strong),
+        _ => Some(Band4::Severe),
+    }
+}
+
+/// The signs of a thing at hand: all when there is light to see it, else what a hand feels and what glows.
+fn signs_at_hand(
+    mut signs: Vec<we_contracts::body::VisibleSign>,
+    lit: bool,
+) -> Vec<we_contracts::body::VisibleSign> {
+    use we_contracts::body::{visible_at, ViewRange, VisibleSign as V};
+    if !lit {
+        signs.retain(|v| {
+            matches!(
+                v,
+                V::Cold | V::DriedOut | V::Frozen | V::Stiff | V::Burning | V::Embers
+            )
+        });
+    }
+    visible_at(&signs, ViewRange::Near)
+}
+
+/// Whether there is light enough to see how a thing in the hand is. Unknown light is dark.
+fn lit_at_hand(senses: &Senses, lux: Option<f64>) -> bool {
+    lux.is_some_and(|lux| {
+        we_perception::senses::light::sight_level(
+            AT_HAND_M,
+            HELD_PART_M,
+            lux * senses.lux_factor,
+            1.0,
+            senses.sight,
+            false,
+            false,
+        ) > SightLevel::Silhouette
+    })
 }
 
 /// The safe verbs of a menu (w3 3.10): kept in a fight and used to pad a short menu, in order.
@@ -254,12 +312,34 @@ impl<S: EventStore> Engine<S> {
             rows.extend(inside);
             next += 1;
         }
+        let senses = self.waking_senses(pid);
+        let lux = match run {
+            Some(r) => self.scene_lux(r, me),
+            None => self.st.people.get(pid).and_then(|p| {
+                let (_, here) = self.place_of(pid)?;
+                self.lux_at(p.core.site, Some(here))
+            }),
+        };
+        let lit = senses.as_ref().is_some_and(|n| lit_at_hand(n, lux));
         Ok(rows
             .into_iter()
-            .map(|(id, what, slot)| HeldView {
-                thing: Handle(s.handle(HKey::Item(id))),
-                what,
-                slot,
+            .map(|(id, what, slot)| {
+                // Who sleeps neither looks at what he has nor smells it.
+                let told = senses.as_ref().zip(self.st.items.get(id));
+                let (signs, smell) = told.map_or((Vec::new(), None), |(n, it)| {
+                    let kg_s = self.stench_kg_s(it).unwrap_or(0.0);
+                    (
+                        signs_at_hand(self.matter_signs(pid, it), lit),
+                        rot_band(kg_s / plume_m3_s(AT_NOSE_M, CALM_M_S), n),
+                    )
+                });
+                HeldView {
+                    thing: Handle(s.handle(HKey::Item(id))),
+                    what,
+                    slot,
+                    signs,
+                    smell,
+                }
             })
             .collect())
     }
@@ -543,7 +623,11 @@ impl<S: EventStore> Engine<S> {
                     k @ HKey::Actor(ActorId::Creature(_)) => {
                         Some(EntityRef::Stranger(Handle(s.handle(k))))
                     }
-                    HKey::Item(_) | HKey::Place(_) | HKey::Unseen(_) | HKey::Site(_) => None,
+                    HKey::Item(_)
+                    | HKey::Place(_)
+                    | HKey::Unseen(_)
+                    | HKey::Site(_)
+                    | HKey::Lot { .. } => None,
                 },
             );
         for f in &mut view.facts {
@@ -728,6 +812,7 @@ mod fear_view_tests {
 mod view_tests;
 
 mod menu;
+pub(crate) use menu::foulness;
 
 mod build_observation;
 

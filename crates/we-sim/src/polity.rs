@@ -9,8 +9,9 @@ use crate::oracles::{PolityFacts, PolityUnavailable, StateFacts, WorldOracles};
 use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use we_contracts::effect::{Effect, Party};
-use we_contracts::keys::{FactId, GoodId, PolityId};
+use we_contracts::effect::{Effect, FoodAt, Party};
+use we_contracts::keys::{FactId, GoodId, PolityId, SpecKey};
+use we_contracts::lump::Sink;
 use we_contracts::scales::{MemorySource, ServiceRank, Sex};
 use we_contracts::world_acts::LevyWay;
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
@@ -704,7 +705,8 @@ pub fn leave_service(
 }
 
 /// \[NEW\] Gives `things` to a soldier, only those he does not own already: from the stock of `owner` as far as it goes,
-/// the rest from `Party::World` (made outside the modelled economy). Nothing for who holds a kit already.
+/// the rest from `Party::World` (made outside the modelled economy). Food comes out of the stores of the country and is
+/// his to eat: nobody gives it back. Nothing for who holds a kit already.
 pub fn issue_kit(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -715,7 +717,13 @@ pub fn issue_kit(
 ) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let mut want: Vec<GoodId> = Vec::new();
+    let mut food: BTreeMap<SpecKey, u32> = BTreeMap::new();
     for t in things {
+        if let Some((spec, grams)) = crate::larder::food_piece(t) {
+            let g = food.entry(spec).or_default();
+            *g = g.saturating_add(grams);
+            continue;
+        }
         match GoodId::new(t.clone()) {
             Ok(g) => want.push(g),
             Err(e) => out.extend(st.gap("sim.polity.kit_name", format!("{t}:{e}"))),
@@ -741,6 +749,12 @@ pub fn issue_kit(
             count: 1,
         });
     }
+    fx.extend(food.into_iter().map(|(spec, grams)| Effect::Food {
+        from: FoodAt::Out(Sink::Grown),
+        to: FoodAt::Of(Party::Person(pid)),
+        spec,
+        grams,
+    }));
     if !fx.is_empty() {
         match apply_effects(st, or, &fx, None, at) {
             Ok(ev) => out.extend(ev),

@@ -1,13 +1,10 @@
 //! Decides whether a food act is allowed, with its social labels, skill check, eaten mass and cost.
 
 use super::*;
+use we_contracts::makeup;
 
 /// judge(class, bound frame, facts) (s12 3.1.3 judge; first failing rule wins).
-pub fn judge_bound(
-    cls: &str,
-    f: &FoodFrame,
-    facts: &FoodFacts,
-) -> Result<Option<String>, FamRefusal> {
+pub fn judge_bound(cls: &str, f: &FoodFrame, facts: &FoodFacts) -> Result<(), FamRefusal> {
     let c = class(cls).ok_or_else(|| refuse("unclear"))?;
     let a = &facts.actor;
     let tried = |code: &str| refuse(code).tried(c.work.s.min(20.0));
@@ -44,13 +41,13 @@ pub fn judge_bound(
     // 2. spit / vomit
     if cls == "spit" {
         return if a.mouth_has.is_some() {
-            Ok(None)
+            Ok(())
         } else {
             Err(refuse("nothing_to_spit"))
         };
     }
     if cls == "vomit" {
-        return Ok(None);
+        return Ok(());
     }
     // 3. patient
     let drink_place = cls == "drink"
@@ -212,31 +209,24 @@ pub fn judge_bound(
     if c.need.frost && !(facts.place.frost || facts.place.air_c <= data().spoil.chill.freeze_c) {
         return Err(refuse("no_frost"));
     }
-    let mut heat_kind = None;
     if !c.need.heat.is_empty() {
         let modes = facts.heat_modes();
         if modes.is_empty() {
             return Err(refuse("no_heat"));
         }
-        match modes.iter().find(|(m, _)| c.need.heat.contains(m)) {
-            None => return Err(refuse("heat_wrong")),
-            Some((_, k)) => heat_kind = Some(k.clone()),
+        if !modes.iter().any(|(m, _)| c.need.heat.contains(m)) {
+            return Err(refuse("heat_wrong"));
         }
     }
     if c.passive.as_deref() == Some("cook") {
-        if let (Some(fs), Some(m)) = (
-            patient.and_then(|t| t.food.as_ref()),
-            c.method.as_deref().and_then(CookMethod::of),
-        ) {
-            if cook_minutes(
-                fs,
-                m,
-                patient.map_or(1.0, FoodThing::mass),
-                heat_kind.as_deref(),
-            )
-            .is_none()
-            {
+        if let (Some(t), Some(m)) = (patient, c.method.as_deref().and_then(CookMethod::of)) {
+            let def = t.food.as_ref().and_then(Foodstuff::def);
+            if !def.is_some_and(|d| d.cooks_by(m.key())) {
                 return Err(refuse("not_cookable"));
+            }
+            // Water that boils too cold, a pan that never gets there.
+            if facts.done_in_s(&t.id, m).is_none() {
+                return Err(refuse("heat.too_low"));
             }
         }
     }
@@ -247,7 +237,7 @@ pub fn judge_bound(
             }
         }
     }
-    Ok(heat_kind)
+    Ok(())
 }
 
 /// Social qualification (s12 3.1.3 qualify): labels, never forbids.
@@ -359,8 +349,9 @@ pub fn eat_mass(f: &FoodFrame, t: Option<&FoodThing>, room_kcal: Option<f64>) ->
             let unit = t
                 .food
                 .as_ref()
-                .and_then(|fs| fs.def())
-                .map_or(whole, |d| d.unit_kg);
+                .and_then(|fs| makeup::of(&fs.food))
+                .and_then(|m| m.unit_kg)
+                .unwrap_or(whole);
             if whole <= 1.5 * unit {
                 whole
             } else {
@@ -389,7 +380,7 @@ pub fn drink_mass(f: &FoodFrame, t: Option<&FoodThing>) -> f64 {
 }
 
 /// Cost (s12 3.1.4).
-pub fn cost(cls: &str, f: &FoodFrame, facts: &FoodFacts, heat_kind: Option<&str>) -> FoodCost {
+pub fn cost(cls: &str, f: &FoodFrame, facts: &FoodFacts) -> FoodCost {
     let Some(c) = class(cls) else {
         return FoodCost {
             active_s: 0.0,
@@ -441,20 +432,20 @@ pub fn cost(cls: &str, f: &FoodFrame, facts: &FoodFacts, heat_kind: Option<&str>
         c.work.s * units / pace
     };
     let k = we_core::math::powf(mass.max(0.05), 2.0 / 3.0);
-    let hp = heat_pace(heat_kind);
     let fs = patient.and_then(|t| t.food.as_ref());
     let passive = match (c.passive.as_deref(), fs) {
-        (Some("cook"), Some(fs)) => c
+        (Some("cook"), Some(_)) => c
             .method
             .as_deref()
             .and_then(CookMethod::of)
-            .and_then(|m| cook_minutes(fs, m, mass, heat_kind))
-            .map_or(0.0, |mins| 60.0 * mins),
+            .zip(patient)
+            .and_then(|(m, t)| facts.done_in_s(&t.id, m))
+            .unwrap_or(0.0),
         (Some("dry"), Some(_)) => 3600.0 / dry_per_h(dry_env(facts)).max(1e-6),
         (Some("ferment"), Some(fs)) => {
             ferment_hours(fs, facts.place.air_c).map_or(0.0, |h| 3600.0 * h)
         }
-        (Some("melt"), _) => 300.0 * k / hp.max(0.05),
+        (Some("melt"), _) => 300.0 * k,
         (Some("chill"), _) => {
             if cls == "freeze" {
                 14400.0 * k
@@ -464,9 +455,9 @@ pub fn cost(cls: &str, f: &FoodFrame, facts: &FoodFacts, heat_kind: Option<&str>
         }
         (Some("thaw"), fs) => {
             if fs.is_some_and(|s| s.lump.frozen()) {
-                3600.0 * k / hp.max(0.2)
+                3600.0 * k
             } else {
-                600.0 * k / hp.max(0.2)
+                600.0 * k
             }
         }
         (Some("steep"), _) => 600.0,
@@ -505,13 +496,12 @@ pub fn judge(frame: &FoodFrame, facts: &FoodFacts) -> Result<FoodVerdict, FamRef
         }
         let f = bind(&cls, frame, facts);
         match judge_bound(&cls, &f, facts) {
-            Ok(heat) => {
-                let cost = cost(&cls, &f, facts, heat.as_deref());
+            Ok(()) => {
+                let cost = cost(&cls, &f, facts);
                 return Ok(FoodVerdict {
                     class: cls.clone(),
                     check: check_spec(&cls, &f, facts),
                     quals: qualify(&cls, &f, facts),
-                    heat_kind: heat,
                     frame: f,
                     cost,
                 });

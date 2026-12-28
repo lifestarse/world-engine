@@ -35,7 +35,7 @@ pub enum Owner {
     Things,
     /// Fire, water and hazard subsystems.
     Port,
-    /// What the actor perceives and the traces left behind.
+    /// What the actor perceives, how his act ended, and the traces left behind.
     Knowledge,
     /// Social qualifications and events for observers.
     Society,
@@ -75,7 +75,9 @@ pub fn owner_of(e: &MatEffect) -> Owner {
         },
         MatEffect::Creature { .. } => Owner::Creature,
         MatEffect::Port(_) => Owner::Port,
-        MatEffect::Perceived { .. } | MatEffect::Trace { .. } => Owner::Knowledge,
+        MatEffect::Perceived { .. } | MatEffect::Trace { .. } | MatEffect::Ended { .. } => {
+            Owner::Knowledge
+        }
         MatEffect::Qual(_) | MatEffect::Event { .. } => Owner::Society,
         MatEffect::Process { .. } => Owner::Deferred,
     }

@@ -204,17 +204,17 @@ pub(super) fn age_folded(
         .collect()
 }
 
-/// \[NEW\] Portions a person eats in a local day of `day_min` minutes: three, or as many as his body spends at rest,
+/// \[NEW\] Meals a person sits down to in a local day of `day_min` minutes: three, or as many as his body spends at rest,
 /// with what a pregnant or nursing woman needs besides.
 pub(super) fn meals_due(p: &Person, day_min: i64) -> u32 {
-    use we_mind::{agency::background::MEALS_PER_DAY, person::money::PORTION_KCAL};
+    use we_mind::agency::background::MEALS_PER_DAY;
     // A person whose body could not be built (its gap is on record) eats the least number.
     let need = p.body.as_ref().map_or(0.0, |b| {
         b.needs
             .reserves
             .spend_kcal(day_min as f64, 1.0, b.extra_kcal_day)
     });
-    MEALS_PER_DAY.max((need / f64::from(PORTION_KCAL)).ceil() as u32)
+    MEALS_PER_DAY.max((need / we_contracts::larder::market().meal_kcal).ceil() as u32)
 }
 
 impl Dwelling {
@@ -237,11 +237,8 @@ pub(super) fn dwelling(
     let (lat, lon, day_min, len) = (s.lat, s.lon, s.day_min(), s.local_day.len);
     let active = s.lod == Lod::Active || s.lod == Lod::Scene;
     let clock = s.clock(st.epoch);
-    let midnight = clock.day_start(
-        clock
-            .local(at.saturating_add(we_core::time::Span::ms(-1)))
-            .day,
-    );
+    let day = clock.local(at.saturating_add(Span::ms(-1))).day;
+    let midnight = clock.day_start(day);
     let since = at.saturating_add(-len);
     // One sample for everybody (w1 3.15 step 2); no weather -> gap and no thermal load.
     // [NEW] The day is lived in and around a dwelling, dressed for its air: the sheltered
@@ -267,6 +264,7 @@ pub(super) fn dwelling(
         active,
         since,
         midnight,
+        day,
         foul,
     })
 }
@@ -335,15 +333,19 @@ pub fn body_rows(
     evs.iter().filter_map(row).collect()
 }
 
+/// \[NEW\] \[unverified\] A day of whose effort the heat takes so large a share is a day without work.
+const HEAT_LOST_DAY: f64 = 0.5;
+
 /// The body of a person lives from its cursor to `at` in the dwelling, at the effort logged since its
-/// last step. It eats the meals its household put on the table for these hours (`ext.off.eaten`, `sit_down`).
-/// `fed`: it lives an off-screen span, watered, and has one night of eight 24ths a
+/// last step. It eats what left the larders for it over these hours (`ext.off.kcal`, `sit_down`), no more and no less.
+/// `fed`: it lives an off-screen span, watered whenever it misses water, and has one night of eight 24ths a
 /// local day. With `bed` it goes to bed at the cursor for what it has not slept yet of that night; a
 /// night broken off is slept on at the next step. Who is driven by a controller is asked at `at`, so
 /// each part of his night ends a minute before. He goes to bed only for a night he has begun or missed
 /// (he is up since before this local midnight), at the first step that feeds him: who got up within the
 /// day stays up until midnight, at the daily tick too (DECISIONS.md 35). The end of the part he is given
-/// is kept in `ext.night_until`.
+/// is kept in `ext.night_until`. When the heat let him do little of the effort of the day, it is a day without work
+/// (`NoWork::Heat`).
 pub(super) fn live_until(
     p: &mut Person,
     or: &WorldOracles,
@@ -365,12 +367,11 @@ pub(super) fn live_until(
     let body0 = b.now();
     let met = take_met(&mut p.ext, dt / 60.0);
     let mut sink = Vec::new();
-    let meals = core::mem::take(&mut p.ext.off.eaten);
-    let eaten_ml = if meals > 0 && or.cfg.offscreen_fed {
-        eat_ration(b, &or.cfg, dt / 60.0, met, Some(meals))
-    } else {
-        0.0
-    };
+    let kcal = f64::from(core::mem::take(&mut p.ext.off.kcal));
+    let eaten_ml = f64::from(core::mem::take(&mut p.ext.off.water_ml));
+    if kcal > 0.0 || eaten_ml > 0.0 {
+        b.eat(kcal, eaten_ml);
+    }
     if fed {
         if let Some(id) = drink_ration(
             b,
@@ -404,9 +405,12 @@ pub(super) fn live_until(
             p.ext.night_until = Some(b.needs.sleep.until);
         }
     }
-    step_sheltered(
-        b, &d.slices, &d.env, cursor, at, met, &d.ctx, &or.body, &mut sink,
+    let undone = step_sheltered(
+        b, &d.slices, &d.env, cursor, at, met, fed, &d.ctx, &or.body, &mut sink,
     );
+    if undone * dt / 60.0 >= HEAT_LOST_DAY * d.ctx.day_min {
+        p.ext.no_work = Some((d.day, crate::work::NoWork::Heat));
+    }
     p.cursor = at;
     lived.events.extend(body_rows(
         ActorId::Person(who),
@@ -646,9 +650,13 @@ pub fn live_to(
         return (out, None);
     };
     // The meals of the hours up to `at`; whom a scene holds eats by its acts.
-    let watched = st.sites.get(site).is_some_and(|s| s.lod >= Lod::Active);
+    let mode = if st.sites.get(site).is_some_and(|s| s.lod >= Lod::Active) {
+        DayMode::Watched
+    } else {
+        DayMode::OffScreen
+    };
     let day = st.clock_of(pid).local(at.saturating_add(Span::ms(-1))).day;
-    out.extend(sit_down(st, or, pid, site, day, at, watched));
+    out.extend(sit_down(st, or, pid, site, day, at, mode));
     let Some(d) = dwelling(st, or, site, at, &mut out) else {
         return (out, None);
     };
@@ -721,7 +729,7 @@ pub(super) fn bodies(
         // actions: it eats and drinks what it bought, cooked and drank, through the household
         // purse when it has one (`household`), and goes hungry when nobody can pay
         // (integration v2, life:WB-02: every NPC used to be fed for free even on screen).
-        // The food of the hours off screen is what the economy of the day put on the table before
+        // The food of the hours off screen is what was put on the table before
         // (`sit_down`), and nobody is fed for free there either.
         let before = p.body.as_ref().map(|b| b.hands_work());
         let lived = live_parts(p, or, &d, pid, at, true);

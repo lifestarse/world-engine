@@ -6,8 +6,8 @@
 use crate::error::{bad, MindError, MindResult};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use we_contracts::effect::{Effect, ObligationOp, Party};
-use we_contracts::keys::{GoodId, ObligationId};
+use we_contracts::effect::{Effect, FoodAt, ObligationOp, Party};
+use we_contracts::keys::{GoodId, ObligationId, SpecKey};
 use we_core::id::PersonId;
 use we_core::units::Money;
 
@@ -36,6 +36,11 @@ pub enum ObligationState {
 pub enum Owed {
     Cash,
     Good(GoodId),
+    /// \[NEW\] Food by weight; the amount of the obligation counts such helpings.
+    Food {
+        spec: SpecKey,
+        grams: u32,
+    },
     /// A deed tag ("help_harvest").
     Deed(String),
 }
@@ -197,8 +202,8 @@ impl ObligationStore {
         Ok(())
     }
 
-    /// pay(id, amount): open or broken; 0 < amount <= remaining. Done when fully paid. Effects move cash or the
-    /// good from debtor to creditor (a deed has no transfer).
+    /// pay(id, amount): open or broken; 0 < amount <= remaining. Done when fully paid. Effects move cash, the
+    /// good or the food from debtor to creditor (a deed has no transfer).
     pub fn pay(&mut self, id: ObligationId, amount: u32) -> MindResult<Vec<Effect>> {
         let o = self.payable_mut(id)?;
         let (from, to, what) = (
@@ -218,6 +223,12 @@ impl ObligationStore {
                 to,
                 good,
                 count: amount as i32,
+            }],
+            Owed::Food { spec, grams } => vec![Effect::Food {
+                from: FoodAt::Of(from),
+                to: FoodAt::Of(to),
+                spec,
+                grams: grams.saturating_mul(amount),
             }],
             Owed::Deed(_) => vec![],
         })

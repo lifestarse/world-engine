@@ -22,6 +22,8 @@ use we_core::time::{DayClock, Instant, LocalDay, Span, MINUTES_PER_YEAR};
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DailySystem {
     Arrivals,
+    /// \[NEW\] The stall is filled and the households eat: the meals of the hours nobody acted out.
+    Table,
     Bodies,
     Knowledge,
     TiesDecay,
@@ -55,12 +57,14 @@ enum DayMode {
     Course,
 }
 
-/// The fixed order (w1 8.6). The economy stands before the bodies: the body of a day eats what its household had
-/// that day. It stands before the hazards too: a day is paid at the prices known when it began, as on screen.
-pub const DAILY_PIPELINE: [DailySystem; 15] = [
+/// The fixed order (w1 8.6). The table stands before the bodies: the meals of a day are in the body of that day. The
+/// economy stands after them: the dead neither work nor shop. Both stand before the hazards: a day is paid at the
+/// prices known when it began, as on screen.
+pub const DAILY_PIPELINE: [DailySystem; 16] = [
     DailySystem::Arrivals,
-    DailySystem::Economy,
+    DailySystem::Table,
     DailySystem::Bodies,
+    DailySystem::Economy,
     DailySystem::Knowledge,
     DailySystem::TiesDecay,
     DailySystem::Hazards,
@@ -230,6 +234,9 @@ pub fn take_met(ext: &mut crate::state::PlanExt, span_min: f64) -> Option<f64> {
 /// (FAO/WHO/UNU 2004: 1.40-1.69 is a sedentary or light lifestyle).
 pub const OFFSCREEN_PAL: f64 = 1.4;
 
+/// Millilitres in a kg of water (a unit).
+pub(crate) const ML_PER_KG: f64 = 1000.0;
+
 /// Standard days in a span of world minutes; 0 for a span that is no number.
 fn std_days(minutes: f64) -> f64 {
     let minutes = if minutes.is_finite() {
@@ -240,8 +247,7 @@ fn std_days(minutes: f64) -> f64 {
     minutes / we_body::needs::EARTH_DAY_MIN
 }
 
-/// \[NEW\] The food of an off-screen span of `minutes` world minutes (w1 3.15 e), at most `meals` portions
-/// (None = no limit): what the household put on the table is all there is. It brings
+/// \[NEW\] The energy a body wants to eat for an off-screen span of `minutes` world minutes (w1 3.15 e), kcal. It brings
 /// the body's short-term store up to what the body spends over the span (we-body `spend_kcal`:
 /// BMR per *standard* day plus the effort of the mean MET `met` and what a pregnant or nursing woman needs
 /// besides), never more than the reference
@@ -252,13 +258,12 @@ fn std_days(minutes: f64) -> f64 {
 /// laid down as fat.
 /// (Integration v2, life:WB-01: the ration used to be a fixed norm per *local* day on top of the
 /// store, so on a 1130-minute day everybody was fed about 850 kcal a day too much and gained fat
-/// without limit.) Returns the ml of water in the food.
-pub(crate) fn eat_ration(
-    b: &mut Body,
+/// without limit.) What he gets is another matter: that comes out of a larder (`larder::serve`).
+pub(crate) fn want_kcal(
+    b: &Body,
     cfg: &crate::oracles::SimConfig,
     minutes: f64,
     met: Option<f64>,
-    meals: Option<u32>,
 ) -> f64 {
     let extra = b.extra_kcal_day;
     let r = &b.needs.reserves;
@@ -271,21 +276,12 @@ pub(crate) fn eat_ration(
         met.unwrap_or(1.0),
         extra,
     );
-    let kcal = spent.min(cap_kcal) - r.store_kcal - r.gut_kcal;
-    let kcal = meals.map_or(kcal, |n| {
-        kcal.min(f64::from(n) * f64::from(we_mind::person::money::PORTION_KCAL))
-    });
-    if kcal <= 0.0 {
-        return 0.0;
-    }
-    let water = kcal * crate::effects::MEAL_WATER_ML_PER_KCAL;
-    b.eat(kcal, water);
-    water
+    (spent.min(cap_kcal) - r.store_kcal - r.gut_kcal).max(0.0)
 }
 
 /// \[NEW\] The water of an off-screen span, free at the place: the reference per kg (never less than the body's
 /// own norm) per standard day, less what is in the gut, plus the deficit. `eaten_ml` came with the food just eaten
-/// (`eat_ration`) and is part of it. `foul`: the local day on which this water is foul (`illness::water_fouled`).
+/// and is part of it. `foul`: the local day on which this water is foul (`illness::water_fouled`).
 /// Returns the illness caught by drinking it.
 pub(crate) fn drink_ration(
     b: &mut Body,
@@ -310,7 +306,9 @@ pub(crate) fn drink_ration(
     }
 }
 
-/// Food without a limit and water of an off-screen span, one after the other (`eat_ration`, `drink_ration`).
+/// Food without a limit and water of an off-screen span, one after the other (`want_kcal`, `drink_ration`), for a body
+/// that stands in no world: `lived_days` asks with it how a kind fares in a climate, so no larder and no book knows the
+/// food. Who lives in the world eats through `pipeline::sit_down`.
 pub(crate) fn ration(
     b: &mut Body,
     cfg: &crate::oracles::SimConfig,
@@ -320,83 +318,284 @@ pub(crate) fn ration(
     foul: Option<i64>,
     day_min: f64,
 ) -> Option<we_body::types::IllnessId> {
-    let eaten_ml = eat_ration(b, cfg, minutes, met, None);
+    let kcal = want_kcal(b, cfg, minutes, met);
+    let cooked = we_contracts::larder::market().cookshop.as_str();
+    let per_kg = we_contracts::makeup::kcal_per_kg(cooked);
+    let eaten_ml = if per_kg > 0.0 {
+        kcal / per_kg * we_contracts::makeup::water_share(cooked) * ML_PER_KG
+    } else {
+        0.0
+    };
+    b.eat(kcal, eaten_ml);
     drink_ration(b, cfg, params, minutes, eaten_ml, foul, day_min)
 }
 
-/// \[NEW\] Steps a body from `from` to `to` in its dwelling (w1 7.3: weather in slices of at most
-/// an hour): through the room slices of the day (`sky::shelter_slices`), dressed for the air of each
+/// \[NEW\] \[unverified\] The heaviest effort work put off to a cooler hour is done at, MET.
+const CATCH_UP_MET: f64 = 6.0;
+/// \[NEW\] The core at which a place is asked whether a body holds out there, C: the vessels of the skin are wide open
+/// then (`thermal::tissue_r`), and it is well below the first harm.
+const STRAIN_CORE_C: f64 = 37.5;
+/// \[NEW\] Halvings of the search for the effort an hour can bear.
+const EFFORT_HALVINGS: u32 = 5;
+
+/// \[NEW\] A piece of a day at one place: where he is, where he may go instead, and the effort he lives it at.
+struct Lap<'a> {
+    from: Instant,
+    to: Instant,
+    env: &'a BodyEnv,
+    /// The shade out of doors, or the camp of who walks a road.
+    other: Option<&'a BodyEnv>,
+    /// He is under way: only rest takes him to `other`.
+    walks: bool,
+    asleep: bool,
+    met: Option<f64>,
+}
+
+/// \[NEW\] What an hour in `env` at `met` asks of a body, by its own heat balance (`thermal::step_thermal`): how far a
+/// core of `STRAIN_CORE_C` still rises in one chunk of it, and the sweat, ml. A rise above 0 = more sweat is needed than
+/// can evaporate. Dressed as `step_sheltered` dresses him. A fever is left out: it moves the balance by its own degrees.
+fn strain(
+    b: &Body,
+    env: &BodyEnv,
+    met: Option<f64>,
+    params: &we_body::params::BodyParams,
+) -> (f64, f64) {
+    use we_body::thermal::{step_thermal, ThermalIn, ThermalState, CHUNK_S};
+    let shift_c = b.profile.pop.heat_shift_c;
+    let mut clothes = b.clothing.clone();
+    dress(&mut clothes, env, met, shift_c);
+    let mut state = ThermalState {
+        core_c: STRAIN_CORE_C,
+        ..ThermalState::default()
+    };
+    let inp = ThermalIn {
+        in_water: false,
+        water_share: 0.0,
+        air_c: env.air_c,
+        water_c: None,
+        wind: env.wind_m_s.unwrap_or(0.0),
+        rh: env.rh,
+        heat_w_m2: env.heat_w_m2.unwrap_or(0.0),
+        met: met.unwrap_or(1.0),
+        extra_heat_w: 0.0,
+        t_set: 37.0,
+        heat_loss: 1.0,
+        endurance: 1.0,
+        p_rel: crate::sky::p_rel_of(env),
+        shift_c,
+    };
+    let out = step_thermal(&mut state, &mut clothes, &b.phys, CHUNK_S, &inp, params);
+    ((state.core_c - STRAIN_CORE_C).max(0.0), out.sweat_ml)
+}
+
+/// He dresses for the air around him and his effort (`sky::dress_clo`).
+fn dress(
+    clothes: &mut we_contracts::body::Clothing,
+    env: &BodyEnv,
+    met: Option<f64>,
+    heat_shift_c: f64,
+) {
+    if let Some(air) = env.air_c {
+        clothes.clo = crate::sky::dress_clo(
+            air - heat_shift_c,
+            met.unwrap_or(1.0),
+            env.wind_m_s.unwrap_or(0.0),
+            crate::sky::p_rel_of(env),
+        );
+        clothes.worn = clothes.clo > 0.0;
+    }
+}
+
+/// \[NEW\] Nobody sits out a deadly hour at work. For each lap: he goes to the cooler of the two places; where the sweat
+/// his effort needs is more than can evaporate, he rests there, and the effort taken from it is laid on the coolest
+/// waking laps that can bear it, none over `CATCH_UP_MET`. Returns the share of the effort that fits nowhere.
+fn plan_laps(
+    b: &Body,
+    laps: &mut [Lap<'_>],
+    met: Option<f64>,
+    params: &we_body::params::BodyParams,
+) -> f64 {
+    let settle = |lap: &mut Lap<'_>, met: Option<f64>, may_go: bool| {
+        let here = strain(b, lap.env, met, params);
+        // Who does not sweat stays where he is.
+        if !may_go || here == (0.0, 0.0) {
+            return here;
+        }
+        match lap.other.map(|o| (o, strain(b, o, met, params))) {
+            Some((o, there)) if there < here => {
+                lap.env = o;
+                there
+            }
+            _ => here,
+        }
+    };
+    let minutes = |lap: &Lap<'_>| lap.to.since(lap.from).as_seconds_f64() / 60.0;
+    let above = (met.unwrap_or(1.0) - 1.0).max(0.0);
+    let (mut whole, mut owed) = (0.0, 0.0);
+    // Laps that could take more, by the sweat they cost already.
+    let mut cool: Vec<(f64, usize)> = Vec::new();
+    for (i, lap) in laps.iter_mut().enumerate() {
+        // A sleeper lies at rest, whatever the day was.
+        let works = !lap.asleep && above > 0.0;
+        if !works {
+            let (rest, may_go) = (lap.met, !lap.walks || lap.asleep);
+            settle(lap, rest, may_go);
+            continue;
+        }
+        whole += above * minutes(lap);
+        let may_go = !lap.walks;
+        let (rise, sweat) = settle(lap, met, may_go);
+        if rise > 0.0 {
+            lap.met = Some(1.0);
+            settle(lap, Some(1.0), true);
+            owed += above * minutes(lap);
+        } else {
+            cool.push((sweat, i));
+        }
+    }
+    if owed <= 0.0 {
+        return 0.0;
+    }
+    cool.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    for (_, i) in cool {
+        let lap = &mut laps[i];
+        let long = minutes(lap);
+        if owed <= 0.0 || long <= 0.0 {
+            break;
+        }
+        let least = 1.0 + above;
+        let most = (least + owed / long).min(CATCH_UP_MET);
+        if most <= least {
+            break;
+        }
+        let bears = |m: f64| strain(b, lap.env, Some(m), params).0 <= 0.0;
+        let m = if bears(most) {
+            most
+        } else {
+            let (mut low, mut high) = (least, most);
+            for _ in 0..EFFORT_HALVINGS {
+                let mid = (low + high) / 2.0;
+                if bears(mid) {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            low
+        };
+        lap.met = Some(m);
+        owed -= (m - least) * long;
+    }
+    (owed / whole).clamp(0.0, 1.0)
+}
+
+/// \[NEW\] Steps a body from `from` to `to` in and around its dwelling (w1 7.3: weather in slices of at most
+/// an hour): through the slices of the day (`sky::shelter_slices`), in the cooler of the room and the shade and at the
+/// effort the heat allows (`plan_laps`), dressed for the air of each
 /// slice as he feels it (`PopulationParams::heat_shift_c` of his species); a span before the first slice (a cursor left behind) is lived in the day's mean room
 /// `day_env`, and so is the whole span when the day has no slices.
 /// What is in the gut at `from` is the span's intake (the day's meals and drinks, which the body
 /// takes to arrive evenly over a step): it is released to the gut slice by slice in proportion to
 /// the time, so slicing the day does not move the whole day's food into the first hour (where it
 /// would overflow the short-term store into fat).
+/// `water`: it is free at the place, and he drinks in every slice what he feels missing; its germs were met by the
+/// drink of the day (`drink_ration`: all drinks of a day are one roll).
+/// Returns the share of the effort above rest that the heat did not let him do.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn step_sheltered(
+pub(crate) fn step_sheltered<'e>(
     b: &mut Body,
-    slices: &[crate::sky::RoomSlice],
-    day_env: &BodyEnv,
+    slices: &'e [crate::sky::RoomSlice],
+    day_env: &'e BodyEnv,
     from: Instant,
     to: Instant,
     met: Option<f64>,
+    water: bool,
     ctx: &StepCtx,
     params: &we_body::params::BodyParams,
     sink: &mut Vec<we_body::types::BodyEvent>,
-) {
+) -> f64 {
     let span = to.since(from).as_seconds_f64();
     if span <= 0.0 {
-        return;
+        return 0.0;
     }
+    let (now, up) = (
+        b.now_min(),
+        if b.asleep() {
+            b.needs.sleep.until
+        } else {
+            f64::NEG_INFINITY
+        },
+    );
+    let mut laps: Vec<Lap<'e>> = Vec::with_capacity(slices.len() + 2);
+    let mut lay = |a: Instant, z: Instant, slice: Option<&'e crate::sky::RoomSlice>| {
+        if z <= a {
+            return;
+        }
+        let asleep = now + a.since(from).as_seconds_f64() / 60.0 < up - SLEEP_ROUNDING_MIN;
+        laps.push(Lap {
+            from: a,
+            to: z,
+            env: slice.map_or(day_env, |s| &s.env),
+            other: slice.and_then(|s| s.other.as_ref()),
+            walks: slice.is_some_and(|s| s.walks),
+            asleep,
+            met: if asleep { Some(1.0) } else { met },
+        });
+    };
+    let mut reached = slices.first().map_or(to, |s| s.from.max(from).min(to));
+    lay(from, reached, None);
+    for s in slices {
+        let (a, z) = (s.from.max(from), s.to.min(to));
+        lay(a, z, Some(s));
+        reached = reached.max(z);
+    }
+    // A span past the last slice is lived in the day's mean room.
+    lay(reached, to, None);
+    let undone = plan_laps(b, &mut laps, met, params);
+
     let r = &mut b.needs.reserves;
     let (gut_kcal0, gut_ml0) = (r.gut_kcal.max(0.0), r.gut_ml.max(0.0));
     r.gut_kcal -= gut_kcal0;
     r.gut_ml -= gut_ml0;
     // Intake not yet released to the gut.
     let mut held = (gut_kcal0, gut_ml0);
-    let mut live = |b: &mut Body, a: Instant, z: Instant, env: &BodyEnv, held: &mut (f64, f64)| {
-        let dt = z.since(a).as_seconds_f64();
-        if dt <= 0.0 {
-            return;
-        }
-        let left = (to.since(z).as_seconds_f64() / span).clamp(0.0, 1.0);
-        let (k, ml) = (gut_kcal0 * left, gut_ml0 * left);
-        b.needs.reserves.gut_kcal += held.0 - k;
-        b.needs.reserves.gut_ml += held.1 - ml;
-        *held = (k, ml);
-        if let Some(air) = env.air_c {
-            b.clothing.clo = crate::sky::dress_clo(
-                air - b.profile.pop.heat_shift_c,
-                met.unwrap_or(1.0),
-                env.wind_m_s.unwrap_or(0.0),
-                crate::sky::p_rel_of(env),
-            );
-            b.clothing.worn = b.clothing.clo > 0.0;
-        }
-        let act = BodyAction {
-            met,
-            ..BodyAction::default()
-        };
-        b.step(dt, env, &act, ctx, params, sink);
-    };
-    let first = slices.first().map_or(to, |s| s.from.max(from).min(to));
-    live(b, from, first, day_env, &mut held);
-    let mut reached = first;
-    for s in slices {
+    for lap in &laps {
         if !b.vit.alive {
             break;
         }
-        let (a, z) = (s.from.max(from), s.to.min(to));
-        live(b, a, z, &s.env, &mut held);
-        reached = reached.max(z);
-    }
-    // A span past the last slice is lived in the day's mean room.
-    if b.vit.alive && reached < to {
-        live(b, reached, to, day_env, &mut held);
+        let left = (to.since(lap.to).as_seconds_f64() / span).clamp(0.0, 1.0);
+        let (k, ml) = (gut_kcal0 * left, (gut_ml0 * left).min(held.1));
+        let r = &mut b.needs.reserves;
+        r.gut_kcal += held.0 - k;
+        r.gut_ml += held.1 - ml;
+        held = (k, ml);
+        if water && b.vit.conscious() && !b.asleep() {
+            // First of the water that is his for the day, then more.
+            let missing = b.needs.reserves.drink_to_satiety_ml(0.0);
+            let own = missing.min(held.1);
+            held.1 -= own;
+            b.needs.reserves.gut_ml += own;
+            if missing > own {
+                b.drink(missing - own, false, false, params);
+            }
+        }
+        dress(
+            &mut b.clothing,
+            lap.env,
+            lap.met,
+            b.profile.pop.heat_shift_c,
+        );
+        let act = BodyAction {
+            met: lap.met,
+            ..BodyAction::default()
+        };
+        let dt = lap.to.since(lap.from).as_seconds_f64();
+        b.step(dt, lap.env, &act, ctx, params, sink);
     }
     // Whatever was not released (a death on the way) stays in the gut.
     b.needs.reserves.gut_kcal += held.0;
     b.needs.reserves.gut_ml += held.1;
+    undone
 }
 
 /// Ages of the reference bodies of `lived_days`, in years of a human body \[NEW\]: an adult and a small child.
@@ -470,7 +669,9 @@ pub fn lived_days(
             let mut sink = Vec::new();
             ration(b, &or.cfg, &or.body, day_min, None, None, day_min);
             b.fall_asleep(None, None, &ctx, &mut sink);
-            step_sheltered(b, &slices, &env, start, at, None, &ctx, &or.body, &mut sink);
+            step_sheltered(
+                b, &slices, &env, start, at, None, true, &ctx, &or.body, &mut sink,
+            );
             if !b.vit.alive {
                 return Some(lived);
             }
@@ -521,7 +722,7 @@ pub(crate) fn rest_bodies(
     for (_, p) in st.people.iter_mut() {
         if p.core.alive && p.is_at(site) && p.scene_held.is_none() && skipped(p) {
             rest_one(p, at);
-            p.ext.off.eaten = 0;
+            (p.ext.off.kcal, p.ext.off.water_ml) = (0, 0);
         }
     }
 }
@@ -556,8 +757,10 @@ fn unwell_days<'a>(
 /// \[NEW\] The hurt, the ill and the starved of a site live the day that ends at the local midnight `at` in their
 /// bodies, like on a folded day (`bodies`); nothing happens when nobody has a day to live there. The natural deaths
 /// up to `at` go first, so nobody dies of a wound after the end of the life span. The cursor of the site stays.
-/// No economy runs on such a day (a Statistical site buys nothing, a sampled stretch has settled it by the month), so
-/// each of them sits down to the meals of the day, less those the stretch could not pay (`OffHours::short`).
+/// No household keeps a table on such a day, so
+/// each of them sits down to the meals of the day, less those the stretch could not pay (`OffHours::short`). On a
+/// Statistical site the food comes out of the fields of the country; a sampled stretch takes it out of the larders by the
+/// month (`larder::month_round`), so there it is only eaten here.
 fn unwell_day(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -577,15 +780,34 @@ fn unwell_day(
     }
     let mut out = settle_off_screen(st, or, site, at);
     let day_min = st.sites.get(site).map_or(0, |s| i64::from(s.day_min()));
-    for (_, p) in st.people.iter_mut() {
+    let mut ev = Vec::new();
+    let mut wants: Vec<(PersonId, f64)> = Vec::new();
+    for (pid, p) in st.people.iter_mut() {
         if lives(p) {
             let due = meals_due(p, day_min);
             let miss = p.ext.off.short.min(due);
             p.ext.off.short -= miss;
-            p.ext.off.eaten = due - miss;
+            wants.push((
+                pid,
+                meal_kcal(p, &or.cfg, at, due, false) * f64::from(due - miss),
+            ));
         }
     }
-    let mut ev = Vec::new();
+    let total: f64 = wants.iter().map(|(_, kcal)| kcal).sum();
+    let (kcal, water_ml) = if is_statistical(st, site) {
+        off_the_fields(st, or, total, at, &mut ev)
+    } else {
+        cooked_food(total)
+    };
+    if total > 0.0 {
+        for (pid, want) in wants {
+            if let Some(p) = st.people.get_mut(pid) {
+                let share = want / total;
+                p.ext.off.kcal = (kcal * share).round() as u32;
+                p.ext.off.water_ml = (water_ml * share).round() as u32;
+            }
+        }
+    }
     bodies(st, or, site, at, DayMode::Course, &mut ev);
     out.extend(own_instants(ev, at));
     out.sort_by_key(|(t, _)| *t);
@@ -630,9 +852,9 @@ fn next_work(
 }
 
 /// \[NEW\] The day of a site settled in longer steps, at the midnight `at` that starts `day`: what `day_work` finds,
-/// then the bodies of the hurt, the ill and the starved. A hazard strikes at its own minute, up to 30 days
+/// then the bodies of the hurt, the ill and the starved, then the burials that are due. A hazard strikes at its own minute, up to 30 days
 /// before, so who is hurt by it lives all his days since then here, one by one. `unfit` counts the days
-/// each was unfit for work (`settle_unwell`).
+/// each was unfit for work (`settle_unwell`) or buried somebody.
 fn lived_day(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -662,6 +884,20 @@ fn lived_day(
         }
     }
     out.extend(settle_unwell(st, or, site, at, unfit));
+    let rites = crate::burial::settle(st, or, at);
+    for (_, e) in &rites {
+        if let SimEvent::Buried {
+            hands, begin, at, ..
+        } = e
+        {
+            for hand in hands {
+                let clock = st.clock_of(*hand);
+                let days = clock.local(*at).day.0 - clock.local(*begin).day.0 + 1;
+                *unfit.entry(*hand).or_insert(0) += u32::try_from(days).unwrap_or(0);
+            }
+        }
+    }
+    out.extend(rites);
     out
 }
 
@@ -684,6 +920,8 @@ struct Dwelling {
     /// Midnight before the instant: the start of its local day. For a midnight it is that of the day
     /// that ends there (`since`).
     midnight: Instant,
+    /// The local day that starts there.
+    day: LocalDay,
     /// The local day on which the common water of the place is foul (`illness::water_fouled`).
     foul: Option<i64>,
 }

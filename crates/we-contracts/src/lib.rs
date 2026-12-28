@@ -22,6 +22,7 @@ pub mod fight;
 pub mod genesis;
 pub mod items;
 pub mod keys;
+pub mod larder;
 pub mod laws;
 pub mod lump;
 pub mod makeup;
@@ -69,6 +70,7 @@ pub mod prelude {
     pub use crate::genesis::*;
     pub use crate::items::*;
     pub use crate::keys::*;
+    pub use crate::larder::*;
     pub use crate::lump::*;
     pub use crate::perception::*;
     pub use crate::ports::*;

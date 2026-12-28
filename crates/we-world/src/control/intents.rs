@@ -130,7 +130,12 @@ impl<S: EventStore> Engine<S> {
                 issues: issues.to_vec(),
             })
         };
-        if let Choice::Free(frame) = &intent.choice {
+        // A row of the menu can be a frame too: it names the food he eats, cooks or buys.
+        let frame = match (&intent.choice, &kind) {
+            (Choice::Free(frame), _) | (_, MenuKind::Free { frame }) => Some(frame.clone()),
+            _ => None,
+        };
+        if let Some(frame) = &frame {
             let mut refused = None;
             if let Some((key, victim)) = self.fight_of(c, person, frame) {
                 match self.start_fight(c, person, key, victim) {
@@ -419,8 +424,9 @@ impl<S: EventStore> Engine<S> {
                         HKey::Actor(a) | HKey::Unseen(a) => Target::Actor(a),
                         HKey::Item(i) => Target::Item(i),
                         HKey::Place(p) => Target::Place(p),
-                        // Nobody is sent to another settlement by a word.
-                        HKey::Site(_) => return None,
+                        // Nobody is sent to another settlement by a word, and food in a store is no thing yet that
+                        // somebody could be asked to take.
+                        HKey::Site(_) | HKey::Lot { .. } => return None,
                     },
                 };
                 if matches!(verb.as_str(), "leave" | "go") {

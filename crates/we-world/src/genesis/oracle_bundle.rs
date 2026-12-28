@@ -925,6 +925,8 @@ pub fn oracles(
     }
     let mut or = WorldOracles::bare();
     or.names = d.names.clone();
+    // The customs of the dead need no described law; the matter oracle comes with the book (`Engine::describe`, or a load).
+    or.rites = Some(Arc::new(crate::rites::Rites));
     or.species = d.species;
     or.cfg = cfg.sim.clone();
     or.bare = cfg.bare_place;

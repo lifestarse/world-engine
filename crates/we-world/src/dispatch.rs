@@ -334,7 +334,7 @@ impl<S: EventStore> Engine<S> {
         let mut act: ActFacts = we_acts::human_facts();
         act.species = self.species_caps_of(person);
         let now = self.st.now;
-        self.burn_elements(now);
+        self.burn_fires(now);
         // What he can deal with is the matter it is now, not what it was when last looked at.
         self.bring_near(person, now);
         // The things in the hands, in id order, each once per hand it takes (its grips,
@@ -552,7 +552,8 @@ pub(crate) struct FreeRun {
     /// Seconds the attempt took; 0 when it was refused before it began or they are unknown.
     pub seconds: f64,
     pub verb: String,
-    /// What the actor feels of it (s11 3.9): `Refused` only when nothing was tried, `Going` for a long act.
+    /// What the actor feels of it (s11 3.9): `Refused` only when nothing was tried, `Going` for a long act and for
+    /// food that is still in the heat, of which nobody knows yet how it will be.
     /// A failed roll is a `Partial`, `Spoiled` or `Hurt` one: it was tried, and it took its time.
     pub feel: Feel,
     /// Why the act was refused: the reason of the act pipeline; for a way `BodyPosture` (his body cannot
@@ -561,7 +562,8 @@ pub(crate) struct FreeRun {
     /// or the world has no answer for (`SocialWay`); `World` when the engine itself is broken. None = not
     /// refused, or a failed roll.
     pub refusal: Option<RefuseReason>,
-    /// The degree of the roll; None = nothing was rolled, or the act still goes on.
+    /// How it came out: the degree of the roll, or that of the end when something else decided it (the game fled, the
+    /// core stayed raw); None = nothing was rolled, or the end is still to come.
     pub degree: Option<we_contracts::scales::Degree>,
     /// Refused because it leads out of the running scene, which only the Leave move does.
     pub by_leave: bool,

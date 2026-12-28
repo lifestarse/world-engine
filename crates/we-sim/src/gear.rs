@@ -1,6 +1,6 @@
 //! Gear bridge (w1 3.20). For a good with a row in `CATALOG` the item records (`WorldState.items`) are the truth and the
 //! counter `econ.stock` follows them: what a person carries, also inside containers on him, is what he is counted to
-//! have. Every other good (portion, groceries, coin, ...) is a counter alone.
+//! have. Every other good (soap, water, coin, ...) is a counter alone. Food is matter and lies in `econ.larder`.
 use crate::events::SimEvent;
 use crate::oracles::WorldOracles;
 use crate::state::WorldState;
@@ -152,8 +152,6 @@ pub const CATALOG: &[GearSpec] = &[
 /// Reference masses of non-gear things (w1 3.20 `items.MASS_KG`) \[unverified\]. A thing without a
 /// reference mass is never created: its mass is not invented.
 pub const MASS_KG: &[(&str, f64)] = &[
-    ("portion", 0.4),
-    ("groceries", 1.5),
     ("soap", 0.1),
     ("water", 1.0),
     ("coin", 0.005),
@@ -570,19 +568,26 @@ pub fn carry_things(st: &mut WorldState, effects: &[Effect]) -> Vec<SimEvent> {
     out
 }
 
-/// Mass of the counted goods without a catalogue row, kg. A good without a reference mass adds nothing here; `sync_person`
-/// reports it.
+/// Mass of the counted goods without a catalogue row, kg, and of the food of who has no home to keep it in. A good without
+/// a reference mass adds nothing here; `sync_person` reports it.
 pub fn uncounted_kg(st: &WorldState, pid: PersonId) -> f64 {
     let Some(p) = st.people.get(pid) else {
         return 0.0;
     };
-    p.econ
+    let goods: f64 = p
+        .econ
         .stock
         .0
         .iter()
         .filter(|(g, _)| spec(g.as_str()).is_none())
         .filter_map(|(g, n)| Some(mass_kg(g.as_str())? * f64::from(*n)))
-        .sum()
+        .sum();
+    let food = if p.ext.home.is_none() && p.econ.home.is_none() {
+        p.econ.larder.kg()
+    } else {
+        0.0
+    };
+    goods + food
 }
 
 /// Carried mass of a person, kg: his things, wet ones with their water, and his counted goods.

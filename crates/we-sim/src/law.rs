@@ -14,7 +14,7 @@ use crate::state::{Person, WorldState};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::control::CustodyView;
-use we_contracts::effect::{Effect, ObligationOp, OffenceKind, Party, Taken};
+use we_contracts::effect::{Effect, FoodAt, ObligationOp, OffenceKind, Party, Taken};
 use we_contracts::items::ItemAt;
 use we_contracts::keys::{FactId, GoodId, ObligationId, PolityId};
 use we_contracts::scales::{
@@ -1200,9 +1200,10 @@ fn restore(st: &mut WorldState, or: &WorldOracles, raw: &RawCase, at: Instant) -
     let home = |p: PersonId| st.people.get(p).and_then(|x| x.ext.home);
     let (my_home, his_home) = (home(raw.actor), home(to));
     // A thing in a chest or a bag is where the chest or the bag is.
-    let with = |items: &we_space::items::ItemRegistry, place: &ItemAt, who: ActorId, home: Option<PlaceId>| match items
-        .root(place)
-    {
+    let with = |items: &we_space::items::ItemRegistry,
+                place: &ItemAt,
+                who: ActorId,
+                home: Option<PlaceId>| match items.root(place) {
         Some(ItemAt::Person { holder, .. }) => *holder == who,
         Some(ItemAt::Place { holder, .. }) => Some(*holder) == home,
         _ => false,
@@ -1210,12 +1211,43 @@ fn restore(st: &mut WorldState, or: &WorldOracles, raw: &RawCase, at: Instant) -
     let prices = crate::prices::site_prices(st, or, raw.site, at);
     let price =
         |good: &GoodId| prices.and_then(|p| we_mind::person::money::unit_price(good, p).ok());
+    let food_price = |spec: &we_contracts::keys::SpecKey, grams: u32| {
+        prices.and_then(|p| we_mind::person::money::food_price(spec, grams, p).ok())
+    };
+    // The grams of each food the offender's household still has.
+    let mut larder: BTreeMap<we_contracts::keys::SpecKey, u32> = BTreeMap::new();
     let mut fx: Vec<Effect> = Vec::new();
     let mut owed = 0i64;
     let mut unpriced: Vec<String> = Vec::new();
     for t in &raw.taken {
         match t {
             Taken::Money(m) => owed = owed.saturating_add(m.0),
+            Taken::Good { good, count } if crate::larder::food_piece(good.as_str()).is_some() => {
+                let Some((spec, one)) = crate::larder::food_piece(good.as_str()) else {
+                    continue;
+                };
+                let grams = one.saturating_mul(u32::try_from(*count).unwrap_or(0));
+                let left = larder.entry(spec.clone()).or_insert_with(|| {
+                    crate::household::pooled_econ(st, raw.actor)
+                        .map_or(0, |e| e.larder.grams(&spec))
+                });
+                let have = grams.min(*left);
+                *left -= have;
+                if have > 0 {
+                    fx.push(Effect::Food {
+                        from: FoodAt::Of(Party::Person(raw.actor)),
+                        to: FoodAt::Of(Party::Person(to)),
+                        spec: spec.clone(),
+                        grams: have,
+                    });
+                }
+                if grams > have {
+                    match food_price(&spec, grams - have) {
+                        Some(p) => owed = owed.saturating_add(p.0),
+                        None => unpriced.push(good.to_string()),
+                    }
+                }
+            }
             Taken::Good { good, count } => {
                 let stock = st.people.get(raw.actor).map_or(0, |p| {
                     i32::try_from(p.econ.stock.count(good)).unwrap_or(i32::MAX)
@@ -1265,12 +1297,18 @@ fn restore(st: &mut WorldState, or: &WorldOracles, raw: &RawCase, at: Instant) -
                     });
                     continue;
                 }
-                match st
-                    .items
-                    .get(*id)
-                    .and_then(|it| GoodId::new(it.spec.as_str()).ok())
-                    .and_then(|g| price(&g))
-                {
+                // Food by its weight, everything else by the piece.
+                let worth = st.items.get(*id).and_then(|it| {
+                    if crate::larder::food_piece(it.spec.as_str()).is_some() {
+                        let grams = (it.mass_kg * 1000.0)
+                            .round()
+                            .clamp(1.0, f64::from(u32::MAX));
+                        food_price(&it.spec, grams as u32)
+                    } else {
+                        GoodId::new(it.spec.as_str()).ok().and_then(|g| price(&g))
+                    }
+                });
+                match worth {
                     Some(p) => owed = owed.saturating_add(p.0),
                     None => unpriced.push(format!("{id:?}")),
                 }

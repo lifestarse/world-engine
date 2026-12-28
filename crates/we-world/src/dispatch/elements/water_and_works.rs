@@ -3,19 +3,29 @@
 use super::*;
 
 impl WorldPorts {
-
     pub(super) fn room_kg(&self, id: ItemId, it: &PortItem) -> f64 {
         (vessel_kg(it).unwrap_or(0.0) - self.store.water_kg(id)).max(0.0)
     }
 
     /// Fills a vessel from the source of the place, else with the rain that falls into it in `rain_s` seconds.
-    pub(super) fn fill(&mut self, c: &PortCall, v: &PortView, id: ItemId, it: &PortItem, part: f64, rain_s: f64) -> Result<f64, &'static str> {
+    pub(super) fn fill(
+        &mut self,
+        c: &PortCall,
+        v: &PortView,
+        id: ItemId,
+        it: &PortItem,
+        part: f64,
+        rain_s: f64,
+    ) -> Result<f64, &'static str> {
         let room = self.room_kg(id, it);
         if !(room > 0.0) {
             return Err(NO_CONTAINER);
         }
         let (most, temp_c) = if v.water_source {
-            (f64::INFINITY, v.water_c.filter(|t| t.is_finite()).ok_or(NO_ENV)?)
+            (
+                f64::INFINITY,
+                v.water_c.filter(|t| t.is_finite()).ok_or(NO_ENV)?,
+            )
         } else if !v.indoors && v.rain_mm_h > 0.0 {
             // 1 kg of water is 1 L; rain has the temperature of the air it falls through.
             let mouth = pot_area(vessel_kg(it).unwrap_or(0.0) / 1000.0);
@@ -24,23 +34,46 @@ impl WorldPorts {
             return Err(NO_WATER);
         };
         let kg = c.amount.unwrap_or(room).max(0.0).min(room).min(most) * part;
-        self.store.add_water(id, HeldWater { kg, temp_c, boiled: false });
+        self.store.add_water(
+            id,
+            HeldWater {
+                kg,
+                temp_c,
+                boiled: false,
+            },
+        );
         Ok(kg)
     }
 
     pub(super) fn draw(&mut self, c: &PortCall, v: &PortView, g: ElGrade) -> Done {
-        let vessel = named(c, v, &["destination"])?.or_else(|| first(v, |i, it| self.room_kg(i, it) > 0.0));
+        let vessel =
+            named(c, v, &["destination"])?.or_else(|| first(v, |i, it| self.room_kg(i, it) > 0.0));
         let (id, it) = vessel.ok_or(NO_CONTAINER)?;
         if share(g) <= 0.0 {
             return Ok(spoiled());
         }
         let kg = self.fill(c, v, id, it, share(g), c.seconds.unwrap_or(STEP_S))?;
-        Ok(done("drawn", vec![eff(&TargetRef::Item(id), "water", "kg", format!("+{kg:.3}"))]))
+        Ok(done(
+            "drawn",
+            vec![eff(
+                &TargetRef::Item(id),
+                "water",
+                "kg",
+                format!("+{kg:.3}"),
+            )],
+        ))
     }
 
     /// The vessel with water a role names, else the first within reach.
-    pub(super) fn full_vessel(&self, c: &PortCall, v: &PortView, roles: &[&str]) -> Result<(ItemId, HeldWater), &'static str> {
-        let (id, _) = named(c, v, roles)?.or_else(|| first(v, |i, _| self.store.water_kg(i) > 0.0)).ok_or(NO_WATER)?;
+    pub(super) fn full_vessel(
+        &self,
+        c: &PortCall,
+        v: &PortView,
+        roles: &[&str],
+    ) -> Result<(ItemId, HeldWater), &'static str> {
+        let (id, _) = named(c, v, roles)?
+            .or_else(|| first(v, |i, _| self.store.water_kg(i) > 0.0))
+            .ok_or(NO_WATER)?;
         self.store.water.get(&id).map(|w| (id, *w)).ok_or(NO_WATER)
     }
 
@@ -52,7 +85,15 @@ impl WorldPorts {
         if share(g) <= 0.0 {
             return Ok(spoiled());
         }
-        Ok(done("carried", vec![eff(&TargetRef::Item(id), "water", "kg", format!("-{lost:.3}"))]))
+        Ok(done(
+            "carried",
+            vec![eff(
+                &TargetRef::Item(id),
+                "water",
+                "kg",
+                format!("-{lost:.3}"),
+            )],
+        ))
     }
 
     /// water.pour: into a vessel (no more than it takes), over a thing, a person or the fire of a place, or
@@ -77,29 +118,40 @@ impl WorldPorts {
                 self.store.add_water(id, HeldWater { kg, ..w });
                 effects.push(eff(&at, "water", "kg", format!("+{kg:.3}")));
             } else if kg > 0.0 {
-                self.on_item(id, |it| it.wet_kg = soaked(it.wet_kg, it.soak_share * it.kg, kg));
-                self.changes.push(ElementChange::Wet { item: id, soak_kg: kg });
+                self.on_item(id, |it| it.wet_by(kg));
+                self.changes.push(ElementChange::Wet {
+                    item: id,
+                    soak_kg: kg,
+                });
                 effects.push(eff(&at, "thing", "wet", "true"));
                 if it.lit {
                     self.set_lit(id, false);
                     effects.push(eff(&at, "light", "lit", "false"));
                 }
             }
-        } else if let Some(TargetRef::Actor(who) | TargetRef::Part(who, _)) = c.roles.get("destination") {
+        } else if let Some(TargetRef::Actor(who) | TargetRef::Part(who, _)) =
+            c.roles.get("destination")
+        {
             self.changes.push(ElementChange::WetBody { who: *who, kg });
             effects.push(eff(&TargetRef::Actor(*who), "body", "wet", "true"));
         } else if let Some(place) = place_role(c, &["destination"]) {
-            if let Some(f) = self.store.fires.get_mut(&place).filter(|f| f.burning()) {
-                if kg > 0.0 && kg >= quench_kg(f, w.temp_c, v.boil_c)? {
+            if let Some(f) = self.store.fires.get_mut(&place).filter(|_| kg > 0.0) {
+                if f.burning() && kg >= quench_kg(f, w.temp_c, v.boil_c) {
                     f.put_out();
                 }
-                self.store.settle();
+                let came = f.pour(kg, w.temp_c + ZERO_CELSIUS_K);
+                self.changes.push(ElementChange::Poured(came));
                 effects = self.fire_reply(place).effects;
             }
         }
         let taken = kg / share(g);
         self.store.take_water(from, taken);
-        effects.push(eff(&TargetRef::Item(from), "water", "kg", format!("-{taken:.3}")));
+        effects.push(eff(
+            &TargetRef::Item(from),
+            "water",
+            "kg",
+            format!("-{taken:.3}"),
+        ));
         Ok(done("poured", effects))
     }
 
@@ -119,8 +171,13 @@ impl WorldPorts {
         let what = match c.roles.get("patient") {
             None => {
                 let mut wettest: Option<(ItemId, &PortItem)> = None;
-                // A thing with unknown water (None) comes after every one with known water.
-                for (i, it) in v.items.iter().filter(|(_, it)| it.wet_kg.is_none_or(|w| w > 0.0)) {
+                // A thing with unknown water (None) comes after every one with known water. The water that belongs to a
+                // thing, as to bread, makes it not wet.
+                for (i, it) in v
+                    .items
+                    .iter()
+                    .filter(|(_, it)| it.wet && it.wet_kg.is_none_or(|w| w > 0.0))
+                {
                     if wettest.is_none_or(|(_, b)| it.wet_kg > b.wet_kg) {
                         wettest = Some((*i, it));
                     }
@@ -135,28 +192,53 @@ impl WorldPorts {
         }
         let by_flame = |area_m2: f64| w_m2 * area_m2 * fire_s / c.physics.vaporization_j_kg;
         let Some((id, it)) = what else {
-            let who = c.roles.get("patient").and_then(TargetRef::actor).unwrap_or(c.actor);
+            let who = c
+                .roles
+                .get("patient")
+                .and_then(TargetRef::actor)
+                .unwrap_or(c.actor);
             let kg = by_flame(BODY_AREA_M2) * share(g);
             if kg > 0.0 {
                 self.changes.push(ElementChange::DriedBody { who, kg });
             }
-            return Ok(PortReply { seconds: Some(secs), ..done("drying", vec![eff(&TargetRef::Actor(who), "body", "dried_kg", format!("{kg:.4}"))]) });
+            return Ok(PortReply {
+                seconds: Some(secs),
+                ..done(
+                    "drying",
+                    vec![eff(
+                        &TargetRef::Actor(who),
+                        "body",
+                        "dried_kg",
+                        format!("{kg:.4}"),
+                    )],
+                )
+            });
         };
         let wet_kg = it.wet_kg.ok_or(NO_ENV)?;
         // The area of a loose thing by its mass, as in the scene port water.dry.
         let area = (it.kg * 2.0).max(0.05);
         let rained_on = !v.indoors && v.rain_mm_h > 0.0;
-        let by_air = if by_fire || rained_on { 0.0 } else { dry_kg(0.0, v.air_c, v.humidity, area, secs) };
+        let by_air = if by_fire || rained_on {
+            0.0
+        } else {
+            dry_kg(0.0, v.air_c, v.humidity, area, secs)
+        };
         let mut kg = ((by_flame(area) + by_air) * share(g)).min(wet_kg);
         if wet_kg - kg <= DRY_KG {
             kg = wet_kg;
         }
         if kg > 0.0 {
-            self.on_item(id, |x| x.wet_kg = x.wet_kg.map(|w| (w - kg).max(0.0)));
+            self.on_item(id, |x| x.dry_by(kg));
             self.changes.push(ElementChange::Dried { item: id, kg });
         }
         let state = if kg >= wet_kg { "dry" } else { "damp" };
-        Ok(PortReply { seconds: Some(secs), ..done(state, vec![eff(&TargetRef::Item(id), "thing", "wet", state)]) })
+        Ok(PortReply {
+            seconds: Some(secs),
+            ..done(
+                state,
+                vec![eff(&TargetRef::Item(id), "thing", "wet", state)],
+            )
+        })
     }
 
     /// Adds the share an act of `who` did to a work of `kind` at a place; returns the share done now. It goes
@@ -173,7 +255,12 @@ impl WorldPorts {
             .or_else(|| all.iter().position(|f| f.kind == kind && f.by == who));
         let i = found.unwrap_or(all.len());
         if i == all.len() {
-            all.push(Feature { kind: kind.into(), by: who, frac: 0.0, minute: self.minute });
+            all.push(Feature {
+                kind: kind.into(),
+                by: who,
+                frac: 0.0,
+                minute: self.minute,
+            });
         }
         let f = &mut all[i];
         f.frac = (f.frac + add).min(1.0);
@@ -198,7 +285,19 @@ impl WorldPorts {
         };
         let now = self.work_on(place, kind, c.actor, share(g));
         let state = if now >= 1.0 { "finished" } else { "partial" };
-        Ok(PortReply { seconds: c.seconds, made: Some(kind.into()), ..done(state, vec![eff(&TargetRef::Place(place), "earth", kind, format!("{now:.2}"))]) })
+        Ok(PortReply {
+            seconds: c.seconds,
+            made: Some(kind.into()),
+            ..done(
+                state,
+                vec![eff(
+                    &TargetRef::Place(place),
+                    "earth",
+                    kind,
+                    format!("{now:.2}"),
+                )],
+            )
+        })
     }
 
     /// hazard.shelter: builds one, or takes the cover there is. The record of a scene names no kind of shelter
@@ -211,7 +310,15 @@ impl WorldPorts {
         }
         if c.cls != "el.build_shelter" {
             let built = shelter_share(&self.features, place) * SHELTER_COVER;
-            return Ok(done("sheltered", vec![eff(&TargetRef::Actor(c.actor), "hazard", "sheltered", format!("{:.2}", built.max(TAKE_COVER * share(g))))]));
+            return Ok(done(
+                "sheltered",
+                vec![eff(
+                    &TargetRef::Actor(c.actor),
+                    "hazard",
+                    "sheltered",
+                    format!("{:.2}", built.max(TAKE_COVER * share(g))),
+                )],
+            ));
         }
         let material = named(c, v, &["material"])?;
         let now = self.work_on(place, SHELTER, c.actor, share(g));
@@ -219,8 +326,17 @@ impl WorldPorts {
             self.build_in(id, place);
         }
         let state = if now >= 1.0 { "finished" } else { "partial" };
-        let effects = vec![eff(&TargetRef::Place(place), "shelter", "share", format!("{now:.2}"))];
-        Ok(PortReply { seconds: c.seconds, made: c.method.clone(), ..done(state, effects) })
+        let effects = vec![eff(
+            &TargetRef::Place(place),
+            "shelter",
+            "share",
+            format!("{now:.2}"),
+        )];
+        Ok(PortReply {
+            seconds: c.seconds,
+            made: c.method.clone(),
+            ..done(state, effects)
+        })
     }
 
     /// A thing goes into a work at a place: from any other place it is out of reach.
@@ -228,15 +344,23 @@ impl WorldPorts {
         for v in self.views.values_mut().filter(|v| v.place != Some(place)) {
             v.items.remove(&id);
         }
-        self.changes.push(ElementChange::BuiltIn { item: id, place });
+        self.changes
+            .push(ElementChange::BuiltIn { item: id, place });
     }
 
     pub(super) fn wallow(&mut self, c: &PortCall, g: ElGrade) -> PortReply {
         if share(g) <= 0.0 {
             return spoiled();
         }
-        let who = c.roles.get("patient").and_then(TargetRef::actor).unwrap_or(c.actor);
+        let who = c
+            .roles
+            .get("patient")
+            .and_then(TargetRef::actor)
+            .unwrap_or(c.actor);
         self.changes.push(ElementChange::SoakBody { who });
-        done("soaked", vec![eff(&TargetRef::Actor(who), "body", "wet", "true")])
+        done(
+            "soaked",
+            vec![eff(&TargetRef::Actor(who), "body", "wet", "true")],
+        )
     }
 }

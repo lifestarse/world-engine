@@ -198,7 +198,7 @@ struct Daily<'a> {
     exec: &'a mut dyn ActExecutor,
     events: Vec<SimEvent>,
     actors: Vec<PersonId>,
-    /// The economy each actor plans with: its own plus its household purse (`household`).
+    /// The economy each actor plans with: its own plus the purse and the larder of its household (`household`).
     pooled: BTreeMap<PersonId, Econ>,
     /// The last commute lead asked for: person, personal minute, minutes. One decision asks for it in
     /// the view, for the road of the Work role and again on every retry; an action that ran ends it.
@@ -631,16 +631,19 @@ impl DailyWorld for Daily<'_> {
     fn local_minute(&self, pid: PersonId, pm: i64) -> u32 {
         self.st.clock_of(pid).local(Instant::at_minute(pm)).minute
     }
-    fn verbs(&self, _pid: PersonId) -> BTreeMap<VerbKey, Role> {
+    fn verbs(&self, pid: PersonId) -> BTreeMap<VerbKey, Role> {
         let mut m = default_verbs(self.or.mind.agency.planner);
         // The Flee role's step (we-mind planner: "flee") is a catalogue verb of this crate.
         if let Ok(k) = VerbKey::new(crate::action::FLEE) {
             m.insert(k, Role::Flee);
         }
-        // Care for the wounded. The queue only asks whether a verb is there, so `bandage` serves Help too.
+        // Care for the wounded. The queue only asks whether a verb is there, so `bandage` serves Help too. Who has no
+        // bandage in reach does not think of it: he tends the wounded or seeks care.
         let agency = &self.or.mind.agency;
         if agency.body_needs {
-            m.insert(we_mind::person::verbs::vkey("bandage"), Role::Care);
+            if crate::ports::has_bandage_in_reach(self.st, ActorId::Person(pid)) {
+                m.insert(we_mind::person::verbs::vkey("bandage"), Role::Care);
+            }
             m.insert(we_mind::person::verbs::vkey(action::TEND), Role::Help);
             if agency.planner {
                 m.insert(we_mind::person::verbs::vkey(action::SEEK_CARE), Role::Care);

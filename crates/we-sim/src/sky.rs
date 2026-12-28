@@ -2,7 +2,7 @@
 //! model, outdoor light under cloud and fog, and the outdoor body environment for the daily tick.
 //! Time convention: the sky system is queried with seconds since the world epoch
 //! (`Epoch::seconds`, exact differences, w1 3.1).
-use crate::oracles::{WeatherSample, WorldOracles, HPA_PER_BAR};
+use crate::oracles::{RoomAir, WeatherSample, WorldOracles, HPA_PER_BAR};
 use crate::state::{SiteState, WorldState};
 use serde::{Deserialize, Serialize};
 use we_contracts::body::BodyEnv;
@@ -366,12 +366,13 @@ pub fn body_env(
     }
 }
 
-/// \[NEW\] An environment that knows only the gravity and the air pressure of its place. None = both unknown:
+/// \[NEW\] An environment that knows only the gravity, the air pressure and the oxygen of its place. None = all unknown:
 /// the body then reports the gaps.
 pub(crate) fn place_env(place: Option<PlacePhysics>) -> BodyEnv {
     BodyEnv {
         gravity_ms2: place.map(|p| p.gravity_ms2),
         pressure_hpa: place.map(|p| p.pressure_bar * HPA_PER_BAR),
+        o2_hpa: place.map(|p| p.o2_bar * HPA_PER_BAR),
         ..BodyEnv::default()
     }
 }
@@ -519,6 +520,28 @@ pub fn shelter_at(
     Some(room(air, wind, vap, or.place_at(lat, lon, at)))
 }
 
+/// \[NEW\] The air inside the dwellings of a site at `at`, for the things that lie there: that of `shelter_at`, still.
+/// None when the weather or the pressure is unknown.
+pub fn room_air(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<RoomAir> {
+    let s = st.sites.get(site)?;
+    let place = or.place(st, s.lat, s.lon, at)?;
+    let env = shelter_at(or, s.lat, s.lon, s.local_day.len, at)?;
+    let (air_c, rh) = (env.air_c?, env.rh?);
+    let vapour_kpa = rh.clamp(0.0, 1.0) * we_body::thermal::p_sat_kpa(air_c);
+    let kelvin = air_c + we_core::units::ZERO_CELSIUS_K;
+    // Whether anything lives here whose germs could be in the air.
+    let planet = or.model.as_ref();
+    let life =
+        s.population > 0 || planet.is_some_and(|m| m.biosphere.is_some() || m.conditions.has_life);
+    (kelvin.is_finite() && vapour_kpa.is_finite()).then_some(RoomAir {
+        kelvin,
+        vapour_kpa,
+        wind: INDOOR_WIND_M_S,
+        place,
+        life,
+    })
+}
+
 /// \[NEW\] Mean outside air of the `day_min` minutes that end at `at`, C. None when the weather is unknown.
 pub(crate) fn day_air(
     or: &WorldOracles,
@@ -595,6 +618,11 @@ pub struct RoomSlice {
     pub from: Instant,
     pub to: Instant,
     pub env: BodyEnv,
+    /// Where he may go instead when it is too hot: the shade out of doors (the outside air and wind, no sun), or the
+    /// camp of who walks a road. None = unknown.
+    pub other: Option<BodyEnv>,
+    /// He is under way in `env`: only rest takes him to `other`.
+    pub walks: bool,
 }
 
 /// \[NEW\] The dwelling's air slice by slice (at most `SLICE_MIN` each) over the local day of
@@ -605,7 +633,7 @@ pub struct RoomSlice {
 /// goods buffer moisture as the mass buffers heat; the noon vapour of a hot humid day put into a
 /// cooler room would saturate it); the hearth floor, the draught of an opened house and the
 /// relative humidity at the room's air are those of `shelter_at`, per slice.
-/// A slice without a sample keeps the room's air with the day's mean wind and vapour. The air pressure is
+/// Each slice has the shade out of doors beside the room. A slice without a sample keeps the room's air with the day's mean wind and vapour. The air pressure is
 /// that of the middle of each slice. None when the day has no weather at all.
 pub fn shelter_slices(
     or: &WorldOracles,
@@ -624,7 +652,9 @@ pub fn shelter_slices(
         let next = t.saturating_add(Span::minutes(SLICE_MIN)).min(at);
         let secs = next.since(t).as_seconds_f64();
         let mid = t.saturating_add(Span::seconds((secs / 2.0) as i64));
-        let wind = match wx.at(lat, lon, mid) {
+        let place = or.place_at(lat, lon, mid);
+        let outside = wx.at(lat, lon, mid);
+        let wind = match outside {
             Some(w) => {
                 let k = 1.0 - we_core::math::exp(-secs / 3600.0 / DWELLING_TAU_H);
                 inside += (w.air_c - inside) * k;
@@ -637,7 +667,9 @@ pub fn shelter_slices(
         out.push(RoomSlice {
             from: t,
             to: next,
-            env: room(inside, wind, vap_in, or.place_at(lat, lon, mid)),
+            env: room(inside, wind, vap_in, place),
+            other: outside.map(|w| body_env(&w, place, None, None, None)),
+            walks: false,
         });
         t = next;
     }

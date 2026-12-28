@@ -1,13 +1,29 @@
 //! Ground footing at a point (s09 3.16, `environment.ground_at`): water, snow, ice, mud and slope.
 
 use crate::cell::CellClimate;
+use crate::snow::L_MELT_KJ_KG;
 use serde::{Deserialize, Serialize};
 use we_contracts::env::{wade_level, GroundAt};
 use we_contracts::scales::{Footing, Surface, WadeLevel};
 use we_core::math;
 
+/// Heat conductivity of frozen earth, W/m/K \[unverified\].
+const FROZEN_EARTH_K: f64 = 1.7;
+/// Water that freezes in a m3 of earth, kg \[unverified\].
+const EARTH_WATER_KG_M3: f64 = 300.0;
+const S_PER_DAY: f64 = 86400.0;
+
+/// How deep the ground is frozen, m, after so many freezing degree-days (Stefan): the frost goes down as fast as the
+/// heat of the freezing water gets out through what is frozen already.
+pub fn frost_depth_m(freeze_deg_days: f64) -> f64 {
+    let latent_j_m3 = L_MELT_KJ_KG * 1000.0 * EARTH_WATER_KG_M3;
+    math::sqrt(2.0 * FROZEN_EARTH_K * freeze_deg_days.max(0.0) * S_PER_DAY / latent_j_m3)
+}
+
 /// Ground material of a cell or place.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum GroundKind {
     #[default]
@@ -24,7 +40,10 @@ pub enum GroundKind {
 impl GroundKind {
     /// Grounds that turn to mud (earth, clay, field, path); rock, paved, sand and floors do not.
     pub fn muddy(self) -> bool {
-        matches!(self, GroundKind::Earth | GroundKind::Clay | GroundKind::Field | GroundKind::Path)
+        matches!(
+            self,
+            GroundKind::Earth | GroundKind::Clay | GroundKind::Field | GroundKind::Path
+        )
     }
 }
 
@@ -199,7 +218,16 @@ pub fn ground_at(cell: &GroundCell, climate: &CellClimate, ctx: &GroundCtx) -> G
         footing = worst(footing, Footing::Poor);
         reasons.push(FootingReason::Slope);
     }
-    GroundReport { at: GroundAt { footing, slope_deg: slope.abs().min(90.0), surface, snow_we_mm: snow }, wet, reasons }
+    GroundReport {
+        at: GroundAt {
+            footing,
+            slope_deg: slope.abs().min(90.0),
+            surface,
+            snow_we_mm: snow,
+        },
+        wet,
+        reasons,
+    }
 }
 
 #[cfg(test)]
@@ -209,7 +237,14 @@ mod tests {
     use we_contracts::env::SWIM_DEPTH_FRAC;
 
     fn ctx() -> GroundCtx {
-        GroundCtx { water_depth_m: 0.0, height_m: 1.71, swim_frac: SWIM_DEPTH_FRAC, air_c: None, indoors: false, mud_rain_mm: Some(5.0) }
+        GroundCtx {
+            water_depth_m: 0.0,
+            height_m: 1.71,
+            swim_frac: SWIM_DEPTH_FRAC,
+            air_c: None,
+            indoors: false,
+            mud_rain_mm: Some(5.0),
+        }
     }
 
     #[test]
@@ -233,10 +268,20 @@ mod tests {
         let g = ground_at(&GroundCell::default(), &c, &ctx());
         assert_eq!(g.at.surface, Surface::Mud);
         assert_eq!(g.at.footing, Footing::Poor);
-        let g = ground_at(&GroundCell::default(), &c, &GroundCtx { mud_rain_mm: None, ..ctx() });
+        let g = ground_at(
+            &GroundCell::default(),
+            &c,
+            &GroundCtx {
+                mud_rain_mm: None,
+                ..ctx()
+            },
+        );
         assert_eq!(g.at.surface, Surface::Dry);
         assert!(g.reasons.contains(&FootingReason::MudUnknown));
-        let paved = GroundCell { ground: GroundKind::Paved, ..Default::default() };
+        let paved = GroundCell {
+            ground: GroundKind::Paved,
+            ..Default::default()
+        };
         assert_eq!(ground_at(&paved, &c, &ctx()).at.surface, Surface::Dry);
         // the window is MOIST_H hours: three dry hours later it is dry again
         let dry = WeatherHour::calm(10.0, 20.0);
@@ -249,17 +294,62 @@ mod tests {
     #[test]
     fn water_cramped_slope() {
         let c = CellClimate::default();
-        let g = ground_at(&GroundCell::default(), &c, &GroundCtx { water_depth_m: 0.6, ..ctx() });
+        let g = ground_at(
+            &GroundCell::default(),
+            &c,
+            &GroundCtx {
+                water_depth_m: 0.6,
+                ..ctx()
+            },
+        );
         assert_eq!(g.at.surface, Surface::ShallowWater);
         assert_eq!(g.at.footing, Footing::Poor);
         assert!(g.reasons.contains(&FootingReason::Water(WadeLevel::Knee)));
-        let ankle = ground_at(&GroundCell::default(), &c, &GroundCtx { water_depth_m: 0.05, ..ctx() });
+        let ankle = ground_at(
+            &GroundCell::default(),
+            &c,
+            &GroundCtx {
+                water_depth_m: 0.05,
+                ..ctx()
+            },
+        );
         assert_eq!(ankle.at.footing, Footing::Good);
-        let cr = ground_at(&GroundCell { cramped: true, ..Default::default() }, &c, &ctx());
+        let cr = ground_at(
+            &GroundCell {
+                cramped: true,
+                ..Default::default()
+            },
+            &c,
+            &ctx(),
+        );
         assert_eq!(cr.at.footing, Footing::Cramped);
         // dry earth 0.5 holds up to ~15.3 deg
-        assert_eq!(ground_at(&GroundCell { slope_deg: Some(15.0), ..Default::default() }, &c, &ctx()).at.footing, Footing::Good);
-        assert_eq!(ground_at(&GroundCell { slope_deg: Some(16.0), ..Default::default() }, &c, &ctx()).at.footing, Footing::Poor);
+        assert_eq!(
+            ground_at(
+                &GroundCell {
+                    slope_deg: Some(15.0),
+                    ..Default::default()
+                },
+                &c,
+                &ctx()
+            )
+            .at
+            .footing,
+            Footing::Good
+        );
+        assert_eq!(
+            ground_at(
+                &GroundCell {
+                    slope_deg: Some(16.0),
+                    ..Default::default()
+                },
+                &c,
+                &ctx()
+            )
+            .at
+            .footing,
+            Footing::Poor
+        );
         assert!(required_friction(10.0, Gait::Walk).is_infinite());
         assert_eq!(worst(Footing::Poor, Footing::Ice), Footing::Ice);
         assert_eq!(worst(Footing::Cramped, Footing::Poor), Footing::Cramped);

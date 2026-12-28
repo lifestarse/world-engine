@@ -10,7 +10,9 @@ use crate::error::{bad, MindError, MindResult};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::effect::{Effect, Party};
-use we_contracts::keys::GoodId;
+use we_contracts::keys::{GoodId, SpecKey};
+use we_contracts::larder::market;
+use we_contracts::makeup;
 use we_core::id::PersonId;
 use we_core::time::LocalDay;
 use we_core::units::Money;
@@ -26,10 +28,6 @@ pub const RENT_PERMILLE: i64 = 330;
 /// MONTH_DAYS = 30 local days (accounting month).
 pub const MONTH_DAYS: i64 = 30;
 
-/// \[NEW\] \[unverified\] Portions cooked from one unit of groceries.
-pub const PORTIONS_PER_GROCERIES: u32 = 3;
-/// \[NEW\] \[unverified\] Energy of one portion eaten at home, kcal.
-pub const PORTION_KCAL: i32 = 700;
 /// \[NEW\] \[unverified\] The part of the price of food that follows the price of grain; the rest is work, fuel and other
 /// food.
 pub const FOOD_GRAIN_SHARE: f64 = 0.4;
@@ -60,10 +58,8 @@ impl SitePrices {
     }
 }
 
-/// Good keys of the household economy (Py things.GOODS + PORTION).
+/// Good keys of the household economy. Food is no counter: it lies in the larder.
 pub mod goods {
-    pub const GROCERIES: &str = "groceries";
-    pub const PORTION: &str = "portion";
     pub const SOAP: &str = "soap";
     pub const WATER: &str = "water";
     pub const BANDAGE: &str = "bandage";
@@ -96,12 +92,45 @@ pub fn meal_price(p: SitePrices) -> MindResult<Money> {
     Ok(Money((price as i64).max(1)))
 }
 
-/// Unit price of a household good at the prices of a settlement: groceries = 3 meals, soap 2 permille, water 1
-/// permille, a portion = one meal. Unknown goods have no household price.
+/// \[NEW\] Grams of fresh food of this spec that hold so many kcal. None when it is no food or feeds nobody.
+pub fn grams_for(spec: &SpecKey, kcal: f64) -> Option<u32> {
+    let per_kg = makeup::kcal_per_kg(spec.as_str());
+    if !makeup::is_food(spec.as_str()) || per_kg <= 0.0 {
+        return None;
+    }
+    let grams = (kcal / per_kg * 1000.0).ceil();
+    (grams >= 1.0 && grams <= f64::from(u32::MAX)).then_some(grams as u32)
+}
+
+/// \[NEW\] The food the market sells most of.
+pub fn main_ware() -> Option<&'static SpecKey> {
+    market()
+        .sells
+        .iter()
+        .max_by(|a, b| a.1.share.total_cmp(&b.1.share).then_with(|| b.0.cmp(a.0)))
+        .map(|(spec, _)| spec)
+}
+
+/// \[NEW\] Price of so many grams on the market: a meal costs `meal_price`, whatever it is made of, times the factor of
+/// the ware. Rounded up, at least 1. Error for what the market does not sell.
+pub fn food_price(spec: &SpecKey, grams: u32, p: SitePrices) -> MindResult<Money> {
+    let data = market();
+    let ware = data.sells.get(spec).ok_or_else(|| MindError::UnknownKey {
+        scale: "Ware",
+        key: spec.to_string(),
+    })?;
+    if grams == 0 {
+        return Err(MindError::NonPositive);
+    }
+    let meals = makeup::kcal_per_kg(spec.as_str()) * f64::from(grams) / 1000.0 / data.meal_kcal;
+    let price = meal_price(p)?.0 as f64 * meals * ware.price_x;
+    Ok(Money((price.ceil() as i64).max(1)))
+}
+
+/// Unit price of a household good at the prices of a settlement: soap 2 permille, water 1 permille. Unknown goods have
+/// no household price; food has `food_price`.
 pub fn unit_price(g: &GoodId, p: SitePrices) -> MindResult<Money> {
     match g.as_str() {
-        goods::GROCERIES => Ok(Money(meal_price(p)?.0 * i64::from(PORTIONS_PER_GROCERIES))),
-        goods::PORTION => meal_price(p),
         goods::SOAP => share(p.ref_income, 2),
         goods::WATER => share(p.ref_income, 1),
         _ => Err(MindError::UnknownKey {
@@ -132,14 +161,6 @@ pub struct Wallet {
 pub struct Stock(pub BTreeMap<GoodId, u32>);
 
 impl Stock {
-    /// Start stock {groceries 2, portion 2} (bandages are stocked by healers in `start_econ_in`, not
-    /// in every person's pack, so ordinary packs and scene menus are unchanged).
-    pub fn start() -> Stock {
-        let mut s = Stock::default();
-        s.0.insert(good(goods::GROCERIES), 2);
-        s.0.insert(good(goods::PORTION), 2);
-        s
-    }
     pub fn count(&self, g: &GoodId) -> u32 {
         self.0.get(g).copied().unwrap_or(0)
     }

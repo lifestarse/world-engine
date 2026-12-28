@@ -4,40 +4,41 @@
 //! A scene has its own fires and water (we-links `fire::acts`, `water`). An act that runs on the world
 //! clock leaves its fire and its water in the `ElementStore`, which is saved with the world. Its earthworks
 //! and shelters are the `Feature`s of the place in `LinkWorldData`, the same that the scenes read and leave.
-//! The physics is the one the scenes use: a fire is a campfire of `we_environ::fire::sources` and burns down by
-//! its own law, a pot takes the contact flux of the flame, water puts a fire out when it drowns the bed or
-//! holds it below pyrolysis.
+//! A fire is matter that burns: its fuel is a `Lump` like any other, and what lies on it burns by the same laws of the
+//! described book (`matter::fire`). Lighting, feeding, fanning and quenching only change that matter; whether it takes,
+//! how hot it gets and what is left of it the laws decide.
 //!
 //! `WorldPorts` serves the port calls of the elements family over that store. The engine burns the store to
-//! the minute of the act (`ElementStore::burn_to`), builds a `PortView` of what each actor has around at each
+//! the instant of the act (`Engine::burn_fires`), builds a `PortView` of what each actor has around at each
 //! place he worked at, routes the calls, takes the store and the features back and applies the
 //! `ElementChange`s to the things the world owns.
 //!
 //! What a call does follows from its grade; nothing is rolled here. A full grade does the whole work, a
-//! partial one half of it (a fire only smoulders), and a spoiled one or one that ends in an injury does no
+//! partial one half of it (half as much of the skin of the fuel is lit), and a spoiled one or one that ends in an injury does no
 //! work, though its fuel is laid or its water spilled: that is an answered call with the state "spoiled".
 //! A call that cannot be done fails with a reason: `no_fire`, `no_fuel`, `no_water`, `no_container`,
-//! `no_item`, `no_env` (a fact about the surroundings is not known), `no_place`, `no_port`, or
+//! `no_item`, `no_matter` (nobody knows what the fuel is made of), `no_env` (a fact about the surroundings is not known), `no_place`, `no_port`, or
 //! `bad_degree` (the degree of a refusal, or none at all).
 use super::elements_typed::water_near;
 use super::open_site;
 use super::residue::MASS_EPS_KG;
 use crate::engine::Engine;
+use crate::matter::fire::Space;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_acts_material::common::{ent_key, MatEffect};
-use we_acts_material::elements::ports::{
-    is_key_step, key_primitive, CARRIED_COALS_KG, SMOULDER_SHARE,
-};
+use we_acts_material::elements::ports::{is_key_step, key_primitive, CARRIED_COALS_KG};
 use we_acts_material::elements::{
     data, grade_of, judge, outcome, ElFacts, ElFrame, ElGrade, ElItem, ElementPort, PortCall,
     PortReply,
 };
 use we_contracts::actions::TargetRef;
-use we_contracts::body::Clothing;
+use we_contracts::body::{Clothing, VisibleSign};
 use we_contracts::effect::Effect;
 use we_contracts::items::{Item, ItemAt};
-use we_contracts::lump::{Grain, Sink, Stuff};
+use we_contracts::keys::SpecKey;
+use we_contracts::lump::{Bed, Grain, Lump, Shape, Sink, Stuff};
+use we_contracts::makeup;
 use we_contracts::scales::{ItemState, PersonSlot, PlaceSlot};
 use we_core::geo::Xy;
 use we_core::id::{ActorId, ItemId, PlaceId, SiteId};
@@ -45,12 +46,12 @@ use we_core::math;
 use we_core::record::EventStore;
 use we_core::scale::Degree;
 use we_core::time::Instant;
-use we_environ::error::EnvResult;
-use we_environ::fire::fuel::WOOD_FSP_PCT;
+use we_core::units::ZERO_CELSIUS_K;
+use we_environ::fire::fuel::{wood_ncv_dry_j_kg, WOOD_FSP_PCT};
 use we_environ::fire::sources::{FireSource, SourceKind};
 use we_links::fire::acts::{
-    new_source, source_area_m2, water_cooling_at_w, wood_moisture_pct, DROWN_KG_M2, POT_AREA_M2,
-    QUENCH_HOLD_S, REHEAT_C,
+    new_source, source_area_m2, water_cooling_at_w, DROWN_KG_M2, POT_AREA_M2, QUENCH_HOLD_S,
+    REHEAT_C,
 };
 use we_links::fire::{
     point_flux_kw_m2, FireBody, FireLabel, PlaceFire, CONTINUOUS_SAFE_KW_M2, FLAME_CONTACT_KW_M2,
@@ -76,6 +77,20 @@ const CLOTH_SOAK: f64 = 1.0;
 /// \[NEW\] Water that stays on a thing of any other stuff, as a share of its mass: a wet surface.
 /// // [unverified]
 const SURFACE_SOAK: f64 = 0.05;
+/// Char hotter than this glows, K: the law `char.glows` has the same bound. // [unverified]
+const EMBER_K: f64 = 700.0;
+/// With less of its skin alight than this a fire is not alight any more. // [unverified]
+const LEAST_ALIGHT: f64 = 1e-3;
+/// Of what is left when a fire goes out, this much that can still burn, kg, or this share of it, makes no stack any
+/// more: it is ash with crumbs of char in it. // [unverified]
+const CRUMBS_KG: f64 = 0.05;
+const CRUMBS_SHARE: f64 = 0.1;
+/// The spec of what a fire leaves.
+const ASH: &str = "ash";
+/// Names of the laws.
+const CHAR: &str = "char";
+const WATER: &str = "water";
+const FROZEN_WATER: &str = "frozen_water";
 /// Water below this is none, kg.
 const WATER_EPS_KG: f64 = 1e-9;
 /// Share by which a sum of energies may miss its goal through rounding alone.
@@ -89,6 +104,7 @@ const NO_FUEL: &str = "no_fuel";
 const NO_WATER: &str = "no_water";
 const NO_CONTAINER: &str = "no_container";
 const NO_ITEM: &str = "no_item";
+const NO_MATTER: &str = "no_matter";
 const NO_ENV: &str = "no_env";
 const NO_PLACE: &str = "no_place";
 const NO_PORT: &str = "no_port";
@@ -97,127 +113,222 @@ const BAD_DEGREE: &str = "bad_degree";
 /// The reply of a served call, or the reason it could not be done.
 type Done = Result<PortReply, &'static str>;
 
-/// A fire an act made at a place: a campfire stack.
+/// Takes these rows out of a lump, to the grain. False, and nothing changed: it has less of one of them.
+fn take_rows(lump: &mut Lump, rows: &Stuff) -> bool {
+    let has = |kind: &String| lump.stuff.get(kind).copied().unwrap_or_default();
+    if rows.iter().any(|(kind, g)| has(kind) < *g) {
+        return false;
+    }
+    for (kind, g) in rows {
+        if let Some(x) = lump.stuff.get_mut(kind) {
+            *x -= *g;
+        }
+    }
+    lump.stuff.retain(|_, g| *g > Grain::ZERO);
+    true
+}
+
+/// Wets a thing with so much water; what came into its matter.
+fn wet_lump(lump: &mut Lump, kg: f64) -> Stuff {
+    let water = Lump::of_spec(WATER, kg, lump.kelvin, lump.aged_to);
+    let came = water.map(|w| w.stuff).unwrap_or_default();
+    for (kind, g) in &came {
+        *lump.stuff.entry(kind.clone()).or_default() += *g;
+    }
+    came
+}
+
+/// Takes water out of a thing, at most what is in it; the liquid goes before the ice.
+fn dry_lump(lump: &mut Lump, kg: f64) -> Stuff {
+    let mut left = Grain::from_kg(kg).unwrap_or_default().max(Grain::ZERO);
+    let mut went = Stuff::new();
+    for kind in [WATER, FROZEN_WATER] {
+        let part = lump.stuff.get(kind).copied().unwrap_or_default().min(left);
+        if part > Grain::ZERO {
+            left -= part;
+            went.insert(kind.to_string(), part);
+        }
+    }
+    take_rows(lump, &went);
+    went
+}
+
+/// The thickness of the sticks that a thing is when it lies in a stack.
+fn stick_m(spec: &str, lump: &Lump) -> f64 {
+    makeup::of(spec)
+        .and_then(|row| row.stick_m)
+        .unwrap_or(lump.shape.thick_m)
+}
+
+/// Gives a lump the form of a stack of sticks so thick.
+fn stacked(lump: &mut Lump, stick_m: f64, inner_k: f64) {
+    lump.shape = Shape::stack(lump.kg(), stick_m, inner_k);
+}
+
+/// Water in fuel beyond what its fibres hold: people call such wood wet.
+pub(super) fn too_wet(fuel: &Lump) -> bool {
+    fuel.moisture() > WOOD_FSP_PCT / 100.0
+}
+
+/// A fire an act made at a place: a stack of fuel, lit or not, and what lies on it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ActFire {
-    /// `lit`: burning with a flame.
-    pub source: FireSource,
-    /// Embers without a flame; never together with `source.lit`. Neither: laid, or put out with fuel left.
-    pub smoulder: bool,
+    /// The fuel as it is at `fuel.aged_to`, in the form of a stack. That is the clock of the fire.
+    pub fuel: Lump,
+    /// The things that burn on it, in the order they were laid. They lie at the place of the fire as things do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub laid_on: Vec<ItemId>,
+    /// The hot gas in the stack; None: air like that around it. The ledger counts it as air.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<Space>,
     /// Who lit it last (who laid it, before that).
     pub by: ActorId,
-    /// The matter of the fuel that is not burnt yet, as far as it is known (the ledger counts it to the lumps).
-    #[serde(default, skip_serializing_if = "Stuff::is_empty")]
-    pub matter: Stuff,
+    /// Heat freed in the last piece of its time, W.
+    #[serde(default)]
+    pub watts: f64,
+    /// What most of the fuel was when it was laid. For people; no law reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<SpecKey>,
 }
 
 impl ActFire {
-    /// An empty stack.
-    fn new(by: ActorId) -> ActFire {
+    /// A stack of this fuel (already in the form of one), not lit unless the fuel burns.
+    fn of(fuel: Lump, what: Option<SpecKey>, by: ActorId) -> ActFire {
         ActFire {
-            source: new_source(SourceKind::Campfire, 0.0, 0.0, false),
-            smoulder: false,
+            fuel: Lump {
+                bed: Bed::Open,
+                ..fuel
+            },
+            laid_on: Vec::new(),
+            space: None,
             by,
-            matter: Stuff::new(),
+            watts: 0.0,
+            what,
         }
     }
 
-    /// Takes out the matter that lies here beyond `fuel_kg` of the source: it has burnt, or gone with the fuel.
-    fn take_spent(&mut self) -> Stuff {
-        let all: Grain = self.matter.values().copied().sum();
-        let over = all.kg() - self.source.fuel_kg.max(0.0);
-        if !(over > 0.0) {
-            return Stuff::new();
-        }
-        let share = over / all.kg();
-        let mut spent = Stuff::new();
-        self.matter.retain(|kind, g| {
-            let part = g.part(share);
-            if part > Grain::ZERO {
-                spent.insert(kind.clone(), part);
-            }
-            *g -= part;
-            *g > Grain::ZERO
-        });
-        spent
+    /// Fuel that has not turned into char yet, kg.
+    fn unburnt_kg(&self) -> f64 {
+        (self.fuel.dry_kg() - self.fuel.of(CHAR)).max(0.0)
     }
 
-    /// Flame or embers, with something to burn.
+    /// It burns with a flame.
+    pub fn lit(&self) -> bool {
+        self.fuel.alight >= makeup::fire().kindled && self.unburnt_kg() > MASS_EPS_KG
+    }
+
+    /// No flame, but it catches or glows.
+    pub fn smoulder(&self) -> bool {
+        let alight = self.fuel.alight > LEAST_ALIGHT;
+        let glows = self.fuel.of(CHAR) > MASS_EPS_KG
+            && self.fuel.kelvin.is_some_and(|k| k > EMBER_K)
+            && (alight || self.space.is_some());
+        !self.lit() && (glows || (alight && self.unburnt_kg() > MASS_EPS_KG))
+    }
+
+    /// Flame or embers.
     pub fn burning(&self) -> bool {
-        self.burn_share() > 0.0
-    }
-
-    /// A cold stack that a flame would light: laid, spoiled or put out, with fuel that can burn.
-    pub(super) fn can_be_lit(&self) -> bool {
-        !self.burning() && self.source.fuel_kg > 0.0 && self.source.can_burn()
-    }
-
-    /// The share of the burn law it burns at.
-    fn burn_share(&self) -> f64 {
-        if self.source.fuel_kg <= 0.0 {
-            0.0
-        } else if self.source.lit {
-            1.0
-        } else if self.smoulder {
-            SMOULDER_SHARE
-        } else {
-            0.0
-        }
+        self.lit() || self.smoulder()
     }
 
     /// Heat output now, W.
-    pub fn power_w(&self) -> EnvResult<f64> {
-        Ok(self.source.power_w()? * self.burn_share())
-    }
-
-    /// Seconds the fuel lasts at the rate of now.
-    fn lasts_s(&self) -> EnvResult<f64> {
-        let kg_s = self.source.burn_kg_h()? / 3600.0 * self.burn_share();
-        Ok(if kg_s > 0.0 {
-            self.source.fuel_kg / kg_s
+    pub fn power_w(&self) -> f64 {
+        if self.burning() {
+            self.watts
         } else {
             0.0
-        })
+        }
     }
 
-    fn add(&mut self, kg: f64, moisture_pct: f64) {
-        let s = &mut self.source;
-        s.moisture_pct = wood_moisture_pct(&[
-            (s.moisture_pct / 100.0, s.fuel_kg),
-            (moisture_pct / 100.0, kg),
-        ]);
-        s.fuel_kg += kg;
-        s.fuel0_kg += kg;
+    /// A cold stack with something in it that can burn: laid, spoiled or put out. Whether it takes the laws decide.
+    pub(super) fn can_be_lit(&self) -> bool {
+        !self.burning() && self.fuel.dry_kg() > 0.0
     }
 
-    fn flame_up(&mut self) {
-        self.source.lit = true;
-        self.smoulder = false;
+    /// How long the heat that is in the fuel would last at the output of now, s. A guess of who plans an act, reckoned
+    /// for wood; the fire itself burns by the laws.
+    fn outlook_s(&self) -> f64 {
+        let watts = self.power_w();
+        if watts > 0.0 {
+            self.fuel.dry_kg() * wood_ncv_dry_j_kg(100.0 * self.fuel.moisture()) / watts
+        } else {
+            0.0
+        }
     }
 
+    /// The form of a stack for the mass it has now, of sticks as thick as before.
+    fn restack(&mut self) {
+        let Shape {
+            thick_m, inner_k, ..
+        } = self.fuel.shape;
+        stacked(&mut self.fuel, thick_m, inner_k);
+    }
+
+    /// Adds fuel that has the form of a stack. It is as old as the fuel here from now on: a fire runs in whole pieces of
+    /// a few minutes, and what is laid in between is there from the start of its piece.
+    fn add(&mut self, mut more: Lump, what: Option<SpecKey>) {
+        let (own, new) = (self.fuel.kg(), more.kg());
+        if !(new > 0.0) {
+            return;
+        }
+        if new > own {
+            self.what = what;
+        }
+        more.aged_to = self.fuel.aged_to;
+        more.born = more.born.min(more.aged_to);
+        // As much skin as the sticks of both have.
+        let per_m = own / self.fuel.shape.thick_m + new / more.shape.thick_m;
+        self.fuel.join(more);
+        let inner_k = self.fuel.shape.inner_k;
+        stacked(&mut self.fuel, (own + new) / per_m, inner_k);
+    }
+
+    /// Water falls on the fuel: it holds as much as its fibres can and the rest runs off. What it took.
+    fn pour(&mut self, kg: f64, kelvin: f64) -> Stuff {
+        let room = self.fuel.dry_kg() * WOOD_FSP_PCT / 100.0 - self.fuel.water_kg();
+        let water = Lump::of_spec(WATER, kg.min(room), Some(kelvin), self.fuel.aged_to);
+        let Some(mut water) = water else {
+            return Stuff::new();
+        };
+        water.born = self.fuel.born;
+        let came = water.stuff.clone();
+        let (alight, shape) = (self.fuel.alight, self.fuel.shape);
+        self.fuel.join(water);
+        self.fuel.alight = alight;
+        self.fuel.shape = shape;
+        self.restack();
+        came
+    }
+
+    /// A flame is held to so much of what people light at once.
+    fn kindle(&mut self, share: f64) {
+        self.fuel.alight = self.fuel.alight.max(makeup::fire().kindled * share);
+    }
+
+    /// The flames are beaten down.
     fn die_down(&mut self) {
-        self.source.lit = false;
-        self.smoulder = true;
+        let least = makeup::fire().kindled * share(ElGrade::Partial);
+        self.fuel.alight = self.fuel.alight.min(least);
     }
 
     fn put_out(&mut self) {
-        self.source.lit = false;
-        self.smoulder = false;
+        self.fuel.alight = 0.0;
+        self.space = None;
+        self.watts = 0.0;
     }
 
-    /// One minute of the burn law. Fuel that cannot sustain a fire, or a source without a law, goes out.
-    fn burn_minute(&mut self) {
-        match self.source.burn_kg_h() {
-            Ok(kg_h) if self.source.can_burn() => {
-                self.source.fuel_kg =
-                    (self.source.fuel_kg - kg_h / 60.0 * self.burn_share()).max(0.0);
-                if self.source.fuel_kg <= 0.0 {
-                    self.put_out();
-                }
-            }
-            _ => self.put_out(),
-        }
+    /// Too little is left that could burn: this is ash.
+    fn burnt_down(&self) -> bool {
+        self.fuel.dry_kg() <= CRUMBS_KG.max(CRUMBS_SHARE * self.fuel.kg())
     }
+}
+
+/// A fire as who stands by sees it.
+pub(crate) struct FireSeen {
+    pub signs: Vec<VisibleSign>,
+    pub what: Option<SpecKey>,
+    pub kg: f64,
+    pub watts: f64,
 }
 
 /// Water in a vessel.
@@ -256,68 +367,35 @@ pub struct ElementStore {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub water: BTreeMap<ItemId, HeldWater>,
-    /// The minute the fires have burned to; None while none burns.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub burnt_to: Option<i64>,
-    /// Matter of fuel that has burnt since the ledger was last kept (`Engine::book_ash`).
-    #[serde(skip)]
-    pub(super) spent: Vec<Stuff>,
 }
 
 impl ElementStore {
     pub fn is_empty(&self) -> bool {
-        self.fires.is_empty() && self.water.is_empty() && self.burnt_to.is_none()
+        self.fires.is_empty() && self.water.is_empty()
     }
 
-    fn any_burning(&self) -> bool {
-        self.fires.values().any(ActFire::burning)
+    /// Whether this thing lies in a fire that burns: then the fire brings it on, and nothing else does.
+    pub(crate) fn burns(&self, item: ItemId) -> bool {
+        self.fires
+            .values()
+            .any(|f| f.laid_on.contains(&item) && f.burning())
     }
 
-    /// Burns every fire down to `minute`, one whole minute at a time, so the result does not depend on how
-    /// the time is split. `rain_mm_h(place, minute)` is the rain that falls on the fire of a place, 0 under a
-    /// roof; None: not known, and the fire burns on as in the dry (the caller records it). Rain that puts out
-    /// an open flame in a scene does so here. A burnt-out fire is dropped; one that rain put out stays as a stack that can be lit again.
-    pub fn burn_to(&mut self, minute: i64, rain_mm_h: &mut dyn FnMut(PlaceId, i64) -> Option<f64>) {
-        if !self.any_burning() {
-            return;
-        }
-        let from = self.burnt_to.unwrap_or(minute);
-        for (place, fire) in &mut self.fires {
-            for m in from..minute {
-                if !fire.burning() {
-                    break;
-                }
-                if rain_mm_h(*place, m).is_some_and(|r| r >= RAIN_OUT_MM_H) {
-                    fire.put_out();
-                } else {
-                    fire.burn_minute();
-                }
-            }
-        }
-        self.burnt_to = Some(from.max(minute));
-        self.settle();
-    }
-
-    /// Drops the fires without fuel and stops the clock when none burns.
+    /// Drops the stacks without anything in them.
     fn settle(&mut self) {
-        let spent = self.fires.values_mut().map(ActFire::take_spent);
-        self.spent.extend(spent.filter(|s| !s.is_empty()));
-        self.fires.retain(|_, f| f.source.fuel_kg > 0.0);
-        if !self.any_burning() {
-            self.burnt_to = None;
-        }
+        self.fires.retain(|_, f| !f.fuel.stuff.is_empty());
     }
 
-    /// Forgets the water of vessels that are gone.
+    /// Forgets the water of vessels that are gone, and what lay on a fire and is gone.
     pub fn retain_items(&mut self, keep: impl Fn(ItemId) -> bool) {
         self.water.retain(|i, _| keep(*i));
+        for f in self.fires.values_mut() {
+            f.laid_on.retain(|i| keep(*i));
+        }
     }
 
-    /// Puts the fire of a place; the first that burns starts the clock.
-    fn put_fire(&mut self, place: PlaceId, fire: ActFire, minute: i64) {
-        if fire.burning() && !self.any_burning() {
-            self.burnt_to = Some(minute);
-        }
+    /// Puts the fire of a place.
+    fn put_fire(&mut self, place: PlaceId, fire: ActFire) {
         self.fires.insert(place, fire);
         self.settle();
     }
@@ -360,12 +438,16 @@ impl ElementStore {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PortItem {
     pub spec: String,
-    /// Mass without the water in or on it.
+    /// Mass; of a thing without a lump that without the water in or on it.
     pub kg: f64,
+    /// Its matter; None: nobody knows what it is made of.
+    pub lump: Option<Lump>,
+    /// It is called wet.
+    pub wet: bool,
     /// Water a vessel holds when full; None: not a vessel.
     pub cap_kg: Option<f64>,
     pub lit: bool,
-    /// Water soaked into it; None: it is wet and nobody knows how much is in it.
+    /// Water in it: all the water of a lump, else what soaked in. None: it is wet and nobody knows how much is in it.
     pub wet_kg: Option<f64>,
     /// The water it can soak up, as a share of its mass (`soak_share`).
     pub soak_share: f64,
@@ -375,6 +457,34 @@ pub struct PortItem {
     pub worn: bool,
     /// A broken thing is no vessel and no cover (DECISIONS 40).
     pub broken: bool,
+}
+
+impl PortItem {
+    /// The most water it holds when more reaches it.
+    fn hold_kg(&self) -> f64 {
+        let own = self.lump.as_ref().map_or(0.0, Lump::water_kg);
+        self.soak_share * (self.kg - own)
+    }
+
+    /// Water reaches it.
+    fn wet_by(&mut self, kg: f64) {
+        self.wet = true;
+        let had = self.wet_kg;
+        self.wet_kg = soaked(had, self.hold_kg(), kg);
+        if let (Some(lump), Some(had), Some(has)) = (&mut self.lump, had, self.wet_kg) {
+            wet_lump(lump, has - had);
+            self.kg = lump.kg();
+        }
+    }
+
+    /// Water dries out of it.
+    fn dry_by(&mut self, kg: f64) {
+        self.wet_kg = self.wet_kg.map(|w| (w - kg).max(0.0));
+        if let Some(lump) = &mut self.lump {
+            dry_lump(lump, kg);
+            self.kg = lump.kg();
+        }
+    }
 }
 
 /// What an actor has around, built by the engine at the minute of the call.
@@ -399,12 +509,18 @@ pub struct PortView {
 /// A change of a thing the world owns and the store does not.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ElementChange {
-    /// Burnt, or laid on a fire. The water soaked into that part goes with it.
+    /// This matter of a thing lies in the fire of a place now; what is left of the thing has this form (None: nothing
+    /// is left).
     FuelUsed {
         item: ItemId,
-        kg: f64,
         place: PlaceId,
+        laid: Stuff,
+        left: Option<Shape>,
     },
+    /// Water out of vessels went into the fuel of a fire.
+    Poured(Stuff),
+    /// Coals that fell on the way.
+    Dropped(Stuff),
     /// Snow or ice that became water in a vessel.
     Melted { item: ItemId, kg: f64 },
     /// A torch, candle or lamp was lit or put out.
@@ -426,7 +542,7 @@ pub enum ElementChange {
 /// The element ports over the store.
 #[derive(Clone, Debug)]
 pub struct WorldPorts {
-    /// Burnt to `minute` by the engine.
+    /// Burnt to `minute` by the engine, up to the last mark of the clock of fires.
     pub store: ElementStore,
     /// The works at the places of the world (`LinkWorldData.features`), which the scenes read and leave too.
     pub features: BTreeMap<PlaceId, Vec<Feature>>,
@@ -438,7 +554,7 @@ pub struct WorldPorts {
     pub changes: Vec<ElementChange>,
 }
 
-/// A flame to heat with.
+/// A flame to heat with, and how long it can be reckoned with.
 struct Flame {
     watts: f64,
     lasts_s: f64,
@@ -447,8 +563,11 @@ struct Flame {
 /// Fuel an act lays.
 struct Load {
     item: ItemId,
-    kg: f64,
-    moisture_pct: f64,
+    what: Option<SpecKey>,
+    /// In the form of a stack.
+    fuel: Lump,
+    /// What stays of the thing.
+    left: Option<Lump>,
 }
 
 fn eff(
@@ -609,18 +728,23 @@ fn place_of(c: &PortCall, v: &PortView, roles: &[&str]) -> Result<PlaceId, &'sta
     place_role(c, roles).map_or_else(|| act_place(c, v), Ok)
 }
 
-/// The fuel an act takes from a thing: the amount it names, else all of it. How a wet thing burns is not
-/// known when its water is not.
-fn load_of(c: &PortCall, id: ItemId, it: &PortItem) -> Result<Load, &'static str> {
-    let kg = c.amount.map_or(it.kg, |a| a.min(it.kg));
+/// The fuel an act takes from a thing: the amount it names, else all of it, and of that the share `part`. Only matter
+/// that is known can burn.
+fn load_of(c: &PortCall, id: ItemId, it: &PortItem, part: f64) -> Result<Load, &'static str> {
+    let kg = c.amount.map_or(it.kg, |a| a.min(it.kg)) * part;
     if !it.fuel || !(kg > 0.0) {
         return Err(NO_FUEL);
     }
-    let wet_kg = it.wet_kg.ok_or(NO_ENV)?;
+    let mut left = it.lump.clone().ok_or(NO_MATTER)?;
+    let stick = stick_m(&it.spec, &left);
+    let mut fuel = left.take(kg / it.kg, &BTreeMap::new());
+    let inner_k = fuel.shape.inner_k;
+    stacked(&mut fuel, stick, inner_k);
     Ok(Load {
         item: id,
-        kg,
-        moisture_pct: 100.0 * wet_kg.max(0.0) / it.kg,
+        what: SpecKey::new(it.spec.as_str()).ok(),
+        fuel,
+        left: Some(left).filter(|l| !l.stuff.is_empty()),
     })
 }
 
@@ -646,6 +770,7 @@ const GONE: &str = "the thing is gone";
 const NO_BODY: &str = "no body with clothes";
 const OTHER_STATE: &str = "the one state of the thing says something else";
 const NO_SOAK: &str = "how much water is in it is not known";
+const OTHER_MATTER: &str = "its matter is not what was laid in the fire";
 
 #[cfg(test)]
 mod tests;

@@ -297,6 +297,7 @@ impl EnvPoint {
             surface: Some(self.ground.surface),
             gravity_ms2: None,
             pressure_hpa: None,
+            o2_hpa: None,
         }
     }
 }

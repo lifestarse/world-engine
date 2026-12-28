@@ -6,7 +6,7 @@
 //! at a place (`LinkWorldData.features`), the weather, the light, the kind of the place and, with a planet
 //! model, the depth and flow of the water at a water place.
 //!
-//! What it does not know: whether the ground is frozen, what ice or puddles lie on it, and snow and mud
+//! What it does not know: how deep the frost is where the weather of the last months is unknown, what ice or puddles lie on it, and snow and mud
 //! beyond what the snowpack of the site and the weather of the last hours tell (`Engine::act_outside`),
 //! the temperature of open water (the ports read it from the weather history, the facts do not), cover at a
 //! place that states none and has no finished shelter, the water supply of a building, the fuel that lies at
@@ -14,7 +14,7 @@
 //! never replaced by a default. The act is judged with the unknown facts at their best (`unknown`): if it
 //! could be done then, its outcome hangs on what nobody knows, and it is not staged; if it is refused even
 //! so, the refusal is certain and the act is staged to be refused.
-use super::elements::shelter_share;
+use super::elements::{shelter_share, too_wet};
 use super::typed::{fires_unknown, soil_of, usable_hands, NotStaged, Seen, NO_HEARTH};
 use crate::engine::Engine;
 use crate::places::site_graph;
@@ -44,7 +44,12 @@ const GOES: [&str; 4] = ["carry_fire", "carry_water", "light", "shelter"];
 /// The kind of `ElFacts.water_near` that is a river, a lake or the sea.
 const OPEN_WATER: &str = "open";
 
-const NO_FROST: &str = "frozen ground is not modelled";
+/// Deeper frost than this hinders who digs, m. // [unverified]
+const FROST_HINDERS_M: f64 = 0.02;
+/// The classes that dig.
+const DIGS: [&str; 3] = ["dig_ditch", "dig_pit", "drain"];
+
+const FROST_UNKNOWN: &str = "how deep the ground is frozen is not known";
 const NO_LYING_SNOW: &str = "lying snow is not modelled";
 const NO_COVER: &str = "cover from wind and rain is not modelled";
 const NO_PLACE_FUEL: &str = "the fuel of the place is not modelled";
@@ -248,20 +253,20 @@ fn unknown(
         }
         // The ground outdoors as it was left by the weather before now.
         _ if indoors => {}
-        "dig_ditch" | "dig_pit" => miss.push(NO_FROST),
+        "dig_ditch" | "dig_pit" => {
+            if f.frozen_ground.is_none() {
+                miss.push(FROST_UNKNOWN);
+            }
+        }
         "drain" => {
             if fails("standing_water") {
                 miss.push("standing water is not modelled");
                 best.standing_water = true;
             }
             // Without a vessel he digs a channel.
-            if !f
-                .held
-                .iter()
-                .chain(&f.near)
-                .any(|i| i.has("bail") || i.has("container"))
-            {
-                miss.push(NO_FROST);
+            let mut things = f.held.iter().chain(&f.near);
+            if f.frozen_ground.is_none() && !things.any(|i| i.has("bail") || i.has("container")) {
+                miss.push(FROST_UNKNOWN);
             }
         }
         "break_ice" => {
@@ -425,8 +430,8 @@ impl<S: EventStore> Engine<S> {
                     .filter(|x| x.burning());
                 fire.map(|x| ElFire {
                     id: at.clone(),
-                    lit: x.source.lit,
-                    smoulder: x.smoulder,
+                    lit: x.lit(),
+                    smoulder: x.smoulder(),
                     dist_m: Some(0.0),
                 })
                 .into_iter()
@@ -466,6 +471,10 @@ impl<S: EventStore> Engine<S> {
                 _ => None,
             }
         };
+        if !indoors && DIGS.contains(&key) {
+            let frost_m = self.frost_m(site, self.st.now);
+            f.frozen_ground = frost_m.map(|m| m > FROST_HINDERS_M);
+        }
         f.env.surface = surface.map(str::to_string);
         f.materials = ElFacts::place_materials(pl.kind.key(), surface, indoors);
         // Water: the place graph says where a site has it.
@@ -541,13 +550,23 @@ impl<S: EventStore> Engine<S> {
                 .get(role)
                 .and_then(|id| f.held.iter().chain(&f.near).find(|i| i.id == *id))
         };
+        // Wood with more water than its fibres hold, or a thing called wet whose matter is not known.
+        let wet_fuel = |role: &str| {
+            taken(role).is_some_and(|i| {
+                let lump = match &i.id {
+                    TargetRef::Item(id) => self.st.items.get(*id).and_then(|it| it.lump.as_ref()),
+                    _ => None,
+                };
+                lump.map_or(i.wet, too_wet)
+            })
+        };
         let fuel_wet = match key {
             // Without new fuel it is the stack that is lit.
             "kindle" if !bound.roles.contains_key("material") => {
-                laid.is_some_and(|x| x.source.moisture_pct > 0.0)
+                laid.is_some_and(|x| too_wet(&x.fuel))
             }
-            "kindle" => taken("material").is_some_and(|i| i.wet),
-            "set_fire" => taken("patient").is_some_and(|i| i.wet),
+            "kindle" => wet_fuel("material"),
+            "set_fire" => wet_fuel("patient"),
             _ => false,
         };
         let load_ok = match taken("instrument").filter(|_| key == "carry_water") {

@@ -276,7 +276,8 @@ impl<S: EventStore> Engine<S> {
     /// on, and change its state and decisions.
     ///
     /// No laws are described after this: the caller has read those of the snapshot from the record
-    /// (`Described::of_snapshot`) before anything was changed, and puts them in.
+    /// (`Described::of_snapshot`) before anything was changed, and puts them in, with the matter oracle that runs under them
+    /// (`matter_port`).
     pub(crate) fn load_snapshot(&mut self, snap: Snapshot) -> Result<(), String> {
         if snap.seed != self.seed || snap.spec != self.spec {
             return Err("snapshot of another world".to_string());
@@ -306,6 +307,8 @@ impl<S: EventStore> Engine<S> {
         self.acts_ext = snap.acts_ext;
         self.thrown_at.clear();
         self.described = None;
+        self.or.matter = None;
+        self.seen = Default::default();
         self.scripted.clear();
         for s in self.sessions.values_mut() {
             s.scripted = false;

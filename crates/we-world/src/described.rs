@@ -10,9 +10,10 @@
 use crate::engine::Engine;
 use crate::error::{EngineError, LoadError, RollbackError};
 use crate::events::WorldEvent;
+use crate::matter::port::KernelMatter;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use we_core::canon::{hash128, to_canon_bytes, Hash128};
 use we_core::id::{EventSeq, SiteId};
 use we_core::record::{EventStore, Record, RowBody, StoreError};
@@ -20,12 +21,14 @@ use we_core::time::{Instant, Span};
 use we_laws::run::{AccountRow, GapRow, Totals};
 use we_laws::thing::Thing;
 use we_laws::{Book, LawsError, Quantity, Sources, World};
-use we_sim::oracles::AirRow;
+use we_sim::oracles::{AirRow, MatterOracle};
 use we_sim::{SiteState, WeatherOracle, WorldOracles};
 
 /// The tolerance of the law worlds. At the ordinary one of the kernel (`World::TOLERANCE`, 0.1) the steps alone are 0.012 K off when 1 kg of
 /// iron cools for an hour. The method is of second order, so half of it halves the error for about 1.4 times the steps.
 pub(crate) const TOLERANCE: f64 = 0.05;
+/// The described thing as which fires are laid down.
+const FIRE: &str = "fire";
 /// 0 C in K.
 const ZERO_C_K: f64 = 273.15;
 
@@ -47,6 +50,8 @@ pub struct Described {
     pub files: Hash128,
     pub book: Arc<Book>,
     pub things: BTreeMap<String, Thing>,
+    /// The thing `fire`, as which everything that burns is laid down (`crate::matter::fire`). None: the files have no such thing.
+    pub fire: Option<Thing>,
     /// One law world for each home or placed thing, by its settlement and its name there: the kernel cannot take a thing out again, and a
     /// fault then stops one of them only.
     pub worlds: BTreeMap<(SiteId, String), LawWorld>,
@@ -311,6 +316,7 @@ impl Described {
             row,
             files: hash_of(files)?,
             book: Arc::new(book),
+            fire: checked.things.get(FIRE).cloned(),
             things: checked.things,
             worlds: BTreeMap::new(),
         })
@@ -481,7 +487,19 @@ impl<S: EventStore> Engine<S> {
         let described =
             Described::read(row, files).map_err(|e| EngineError::Laws(e.to_string()))?;
         self.described = Some(described);
+        self.or.matter = self.matter_port();
+        // What was worked out under other laws.
+        self.seen
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         Ok(())
+    }
+
+    /// The laws of matter for the food of larders and stalls. None = no book with the thing `lump` is described.
+    pub(crate) fn matter_port(&self) -> Option<Arc<dyn MatterOracle>> {
+        let (book, lump) = self.matter_book()?;
+        Some(Arc::new(KernelMatter::new(book, lump)))
     }
 
     /// Puts a described thing into a place of a settlement, now. It gets a law world of its own, and `id` is its name in the settlement.

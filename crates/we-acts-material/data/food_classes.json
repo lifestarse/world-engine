@@ -485,6 +485,10 @@
     [
      "grasp",
      "patient"
+    ],
+    [
+     "grasp",
+     "instrument"
     ]
    ],
    "work": {

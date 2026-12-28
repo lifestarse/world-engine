@@ -17,7 +17,7 @@ use crate::places::{site_graph, SiteGraph};
 use crate::scene::SceneRun;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use we_contracts::control::Controller;
 use we_contracts::genesis::GenesisSpec;
 use we_contracts::keys::ControllerId;
@@ -156,7 +156,13 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// store; a trap keeps what it caught and when that died (`Caught`), and the land store the work done on a thing that is being cut up
 /// (`LandStore.cut_kg`). A deferred effect of an act on matter is an operation, no planned state. The wild patch has format 3: a
 /// creature has its mass and what is in its gut, and the patch lists its dead in place of its kills.
-pub const SNAPSHOT_FORMAT: u32 = 21;
+/// 21 -> 22: food, the dead and fire are one matter too. A household has a larder of lots (`Econ.larder`) and a settlement a stall
+/// (`SiteState.market`) in place of counted groceries and portions; the hours off screen owe kcal and water (`PlanExt.off`), and
+/// `PlanExt.plate_kcal` is gone. A lump keeps the stays that are not worked out yet (`Lump.past`) and the share of its skin that burns
+/// (`Lump.alight`), and can lie under stones (`Bed::Stones`). A settlement knows its dwellings by place (`SiteState.houses`), who died of
+/// what the life table does not hold (`struck`) and how many were named at first (`named0`); the world keeps the dead that wait for their
+/// rite (`WorldState.burials`). A fire of the acts holds its fuel as a lump and what is laid on it (`ActFire`).
+pub const SNAPSHOT_FORMAT: u32 = 22;
 
 /// \[NEW\] (DECISIONS 66) The longest span of one `advance` or `run_until_decision`, in standard years. A long skip
 /// keeps the rows of every site and every year in memory until its commit, so its length is bounded; a
@@ -366,6 +372,9 @@ pub struct Engine<S: EventStore> {
     pub(crate) thrown_at: BTreeMap<we_core::id::ItemId, ActorId>,
     /// The laws described to the world (described.rs). The book is derived from the log; the snapshot holds only its key.
     pub(crate) described: Option<Described>,
+    /// The lumps worked out for the present instant (`crate::matter`). A pure function of the state: never serialized, emptied at a
+    /// load and whenever the clock moves on.
+    pub(crate) seen: Mutex<BTreeMap<we_core::id::ItemId, crate::matter::Seen>>,
 }
 
 /// The named files of `crates/` as embedded tables.
@@ -385,6 +394,7 @@ const EMBEDDED_DATA: &[Embedded] = embedded_tables![
     "we-acts-material/data/body_care_self.json",
     "we-acts-material/data/body_care_traces.json",
     "we-acts-material/data/body_care_treat.json",
+    "we-acts-material/data/burial.json",
     "we-acts-material/data/craft_actions.json",
     "we-acts-material/data/craft_materials.json",
     "we-acts-material/data/craft_recipes.json",
@@ -416,6 +426,7 @@ const EMBEDDED_DATA: &[Embedded] = embedded_tables![
     "we-acts/data/rules.tsv",
     "we-contracts/data/animals.json",
     "we-contracts/data/makeup.json",
+    "we-contracts/data/market.json",
     "we-contracts/data/substances.json",
     "we-environ/data/materials.json",
     "we-environ/data/service_life.json",
@@ -498,6 +509,7 @@ impl<S: EventStore> Engine<S> {
             moves_seen: None,
             thrown_at: BTreeMap::new(),
             described: None,
+            seen: Default::default(),
         };
         if let Some(model) = e.derived.model.clone() {
             let rec = model.materialized();
@@ -584,6 +596,19 @@ impl<S: EventStore> Engine<S> {
     /// The rosters of all settlements that have residents, the home's among them.
     pub fn rosters(&self) -> &BTreeMap<SiteId, genesis::Roster> {
         &self.rosters
+    }
+    /// \[NEW\] A thing of the world with its matter as it is now, worked out from the instant up to which it is stored (its
+    /// `aged_to`). Nothing is stored. None = no such thing, or one without a make-up.
+    pub fn thing_now(&self, id: we_core::id::ItemId) -> Option<we_contracts::lump::Lump> {
+        self.lump_seen(self.st.items.get(id)?)
+    }
+    /// \[NEW\] The food of one sort in a larder or at a stall as it is now. Nothing is stored.
+    pub fn food_now(
+        &self,
+        at: we_contracts::effect::FoodAt,
+        spec: &we_contracts::keys::SpecKey,
+    ) -> Option<we_contracts::larder::Lot> {
+        self.lot_seen(at, spec)
     }
     /// What the rosters are planned from, in site order (the saved part of them).
     pub(crate) fn epochs(&self) -> Vec<genesis::RosterEpoch> {

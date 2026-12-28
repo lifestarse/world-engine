@@ -265,10 +265,13 @@ fn body_env_in(
         return we_contracts::body::BodyEnv {
             gravity_ms2: Some(s.gravity),
             pressure_hpa: s.air_bar.map(|p| 1000.0 * p),
+            o2_hpa: s.o2_bar.map(|p| 1000.0 * p),
             ..e.body_env(Some(b.bsa_m2()))
         };
     }
-    let out = outside();
+    let mut out = outside();
+    // Who opened the scene told it the air of its place.
+    out.o2_hpa = s.o2_bar.map(|p| 1000.0 * p).or(out.o2_hpa);
     if s.light == Light::Outdoor {
         return out;
     }

@@ -1,5 +1,5 @@
 //! `WorldOracles`: the read-only bundle systems receive (ARCHITECTURE.md 8.4). Nothing here is serialized.
-use crate::state::WorldState;
+use crate::state::{Way, WorldState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -9,14 +9,16 @@ use we_contracts::config::BarePlace;
 use we_contracts::env::PlacePhysics;
 use we_contracts::genesis::TechTier;
 use we_contracts::keys::{PolityId, SpeciesId};
+use we_contracts::larder::Lot;
 use we_contracts::laws::{LawSet, Laws};
+use we_contracts::lump::{Lump, Stuff};
 use we_contracts::polity::{SiteReason, SocietyFault, SpaceLore};
 use we_contracts::scales::{DoorState, LinkKind, PlaceKind, PlaceMedium, Sex};
 use we_contracts::space::{Address, Place, PlaceGraph};
 use we_contracts::world::SpeciesCount;
 use we_contracts::world_acts::LevyWay;
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
-use we_core::time::Instant;
+use we_core::time::{Instant, Span};
 use we_hazards::local::DayHours;
 
 /// Hectopascals in a bar (a unit).
@@ -644,6 +646,82 @@ pub enum RoadTime {
     Unknown,
 }
 
+/// \[NEW\] The air of a room or of an open place, as far as it decides what becomes of matter in it (`sky::room_air`).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct RoomAir {
+    pub kelvin: f64,
+    pub vapour_kpa: f64,
+    /// m/s.
+    pub wind: f64,
+    pub place: PlacePhysics,
+    /// Whether there is life in the air that settles on matter.
+    pub life: bool,
+}
+
+/// \[NEW\] What became of a lot. Its lump, the old lump and `gained` close to the grain.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fate {
+    pub lump: Lump,
+    pub along_h: Option<f64>,
+    /// What went to the air; negative came from it.
+    pub gained: Stuff,
+}
+
+/// \[NEW\] The laws of matter for the food of households and stalls. This crate does not know the kernel of the laws:
+/// who has it stands behind this trait, with the same book that rules every single thing. Err: the laws gave no answer,
+/// and the lot stays as it is.
+pub trait MatterOracle: Send + Sync {
+    /// By curves worked out once: coarse, and fast enough for a century.
+    fn keep(&self, lot: &Lot, air: &RoomAir, long: Span) -> Result<Fate, String>;
+    /// By the kernel itself, cell after cell.
+    fn keep_exactly(&self, lot: &Lot, cells: &[(RoomAir, Span)]) -> Result<Fate, String>;
+    /// So long over a fire in this way ("boil", "roast").
+    fn heat(&self, lot: &Lot, way: &str, air: &RoomAir, seconds: f64) -> Result<Fate, String>;
+    /// How long until its inside is so hot; None: it never gets there.
+    fn seconds_to(&self, lot: &Lot, way: &str, air: &RoomAir, kelvin: f64) -> Option<f64>;
+    /// It lay in a burning room (makeup.json fire) so long. What is no gas is left in the lump.
+    fn burnt(&self, lot: &Lot, place: &PlacePhysics, long: Span) -> Result<Fate, String>;
+}
+
+/// \[NEW\] The ground of a settlement as who buries finds it.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct GroundNow {
+    /// How deep it is frozen, m.
+    pub frost_m: f64,
+    pub mud: bool,
+    pub stones: bool,
+    pub wood: bool,
+    pub water: bool,
+    /// Open ground on land.
+    pub open: bool,
+}
+
+/// \[NEW\] The work and the matter a rite needs.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct RiteNeed {
+    /// Person-hours.
+    pub hours: f64,
+    pub met: f64,
+    pub earth_m3: f64,
+    pub stones_kg: f64,
+    pub wood_kg: f64,
+}
+
+/// \[NEW\] What people do with their dead and what it takes. Custom gives the order of the ways and nothing else.
+pub trait RiteOracle: Send + Sync {
+    /// Ways in the order of custom of the faith of a site. Empty = no custom known.
+    fn ways(&self, st: &WorldState, or: &WorldOracles, site: SiteId) -> Vec<Way>;
+    /// Work and matter that a way needs here for this body. Err = what lacks ("stones", "water", "wood", "earth").
+    fn need(
+        &self,
+        way: Way,
+        body: &Lump,
+        ground: &GroundNow,
+        tool: &str,
+        hands: u32,
+    ) -> Result<RiteNeed, &'static str>;
+}
+
 /// Everything derived that systems may read.
 pub struct WorldOracles {
     /// Star, orbit, planet, sky and weather of the world's planet (we-cosmos).
@@ -673,6 +751,10 @@ pub struct WorldOracles {
     pub cfg: SimConfig,
     /// \[NEW\] The numbers of the laws of this world (`EngineConfig::world_laws`); read through `laws()`.
     pub laws: Arc<LawSet>,
+    /// \[NEW\] What becomes of food in larders and stalls; None = it stands still (gap `sim.larder.no_matter`).
+    pub matter: Option<Arc<dyn MatterOracle>>,
+    /// \[NEW\] The customs of burial; None = nobody buries (gap `sim.burial.no_custom`).
+    pub rites: Option<Arc<dyn RiteOracle>>,
 }
 
 impl WorldOracles {
@@ -694,6 +776,8 @@ impl WorldOracles {
             body: we_body::params::BodyParams::default(),
             cfg: SimConfig::default(),
             laws: Arc::new(LawSet::default()),
+            matter: None,
+            rites: None,
         }
     }
 

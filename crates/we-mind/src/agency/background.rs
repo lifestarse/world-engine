@@ -2,7 +2,8 @@
 //! rested, aged, with the same keyed draws the full policy would use (skill growth dice of the daily
 //! scope, keyed by person and the minute the sleep starts). [NEW] mechanic: the spec only names the outcome.
 //!
-//! Food is provided by `provision` before the day is closed by `background_day`, one call per person and local day.
+//! The world serves the meals from the larder before the day is closed by `background_day`, one call per person and
+//! local day.
 //! Money and goods come back as balanced effects for
 //! `person::apply_batch`; bookkeeping (pay and rent dates, dues, marks, mood) is updated in place.
 
@@ -12,15 +13,13 @@ use crate::mind::mood::{Emotion, Temper};
 use crate::mind::occupations::OccupationTable;
 use crate::mind::skills::{derived_sheet_in, grow_on_sleep_keyed, SkillSheet};
 use crate::mind::MindState;
-use crate::person::money::{
-    good, goods, rent_owed, settle_income, MONTH_DAYS, PORTIONS_PER_GROCERIES,
-};
+use crate::person::money::{rent_owed, settle_income, MONTH_DAYS};
 use crate::person::verbs::vkey;
 use crate::person::work::{advance_pay, pay_due, WeekCalendar};
 use crate::person::Econ;
 use serde::{Deserialize, Serialize};
 use we_checks::dice::DiceSource;
-use we_contracts::effect::{Effect, Party};
+use we_contracts::effect::{Effect, FoodAt, Party};
 use we_core::id::{PersonId, WorldSeed};
 use we_core::scale::SkillId;
 use we_core::time::{LocalDay, STD_DAY_MINUTES};
@@ -28,8 +27,6 @@ use we_core::units::Money;
 
 /// The least number of meals a local day.
 pub const MEALS_PER_DAY: u32 = 3;
-/// Groceries bought per shop trip.
-pub const BUY_UNITS: u32 = 2;
 
 /// \[NEW\] Local minutes, counted from the start of a local day of `day_min` minutes, at which `n` meals fall.
 pub fn meal_minutes(n: u32, day_min: i64) -> Vec<i64> {
@@ -55,86 +52,6 @@ pub fn meals_missed(seen: &[i64], last_meal: i64, day_min: i64) -> u32 {
     seen.iter()
         .filter(|m| last_meal < **m - day_min / 8)
         .count() as u32
-}
-
-/// \[NEW\] What a purse put on the table.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Table {
-    pub eaten: u32,
-    pub missed: u32,
-    pub effects: Vec<Effect>,
-}
-
-/// \[NEW\] Portions, else cooked groceries, else bought groceries, for `meals` meals one after the other. `price` = one unit
-/// of groceries.
-pub fn provision(econ: &Econ, pid: PersonId, price: Money, shop: Party, meals: u32) -> Table {
-    let me = Party::Person(pid);
-    let (portion, groceries) = (good(goods::PORTION), good(goods::GROCERIES));
-    let mut cash = econ.wallet.cash.0;
-    let mut por = i64::from(econ.stock.count(&portion));
-    let mut gro = i64::from(econ.stock.count(&groceries));
-    let (mut eaten, mut cooked, mut bought) = (0u32, 0i64, 0i64);
-    for _ in 0..meals {
-        if por == 0 && gro == 0 && price.0 > 0 {
-            // As many as he can pay, at most one trip's worth.
-            let n = (cash / price.0).clamp(0, i64::from(BUY_UNITS));
-            cash -= price.0 * n;
-            gro += n;
-            bought += n;
-        }
-        if por == 0 && gro > 0 {
-            gro -= 1;
-            cooked += 1;
-            por += i64::from(PORTIONS_PER_GROCERIES);
-        }
-        // Nothing comes in between two meals.
-        if por == 0 {
-            break;
-        }
-        por -= 1;
-        eaten += 1;
-    }
-    let mut fx = Vec::new();
-    if bought > 0 {
-        fx.push(Effect::Money {
-            from: me,
-            to: shop,
-            amount: Money(bought * price.0),
-        });
-        fx.push(Effect::Thing {
-            from: shop,
-            to: me,
-            good: groceries.clone(),
-            count: bought as i32,
-        });
-    }
-    if cooked > 0 {
-        fx.push(Effect::Thing {
-            from: me,
-            to: Party::World,
-            good: groceries,
-            count: cooked as i32,
-        });
-        fx.push(Effect::Thing {
-            from: Party::World,
-            to: me,
-            good: portion.clone(),
-            count: (cooked * i64::from(PORTIONS_PER_GROCERIES)) as i32,
-        });
-    }
-    if eaten > 0 {
-        fx.push(Effect::Thing {
-            from: me,
-            to: Party::World,
-            good: portion,
-            count: eaten as i32,
-        });
-    }
-    Table {
-        eaten,
-        missed: meals - eaten,
-        effects: fx,
-    }
 }
 
 /// \[NEW\] The feelings of a day, the only place that knows them: on screen and off screen. Meals please, hunger and
@@ -187,6 +104,8 @@ pub struct BackgroundCtx<'a> {
     pub works: bool,
     /// False: he has the day on screen to pay it.
     pub pays_rent: bool,
+    /// The market that food for work comes from (`pay_due`).
+    pub shop: FoodAt,
     /// Off-screen meals of the day.
     pub eaten: u32,
     /// All missed meals of the day.
@@ -240,7 +159,7 @@ pub fn background_day_in(
         });
     let mut wage = Money::ZERO;
     if let Some(job) = econ.job.as_mut() {
-        for e in pay_due(job, ctx.pay_day) {
+        for e in pay_due(job, ctx.pay_day, ctx.shop) {
             if let Effect::Money { amount, .. } = &e {
                 wage = Money(wage.0 + amount.0);
                 cash += amount.0;

@@ -1,10 +1,10 @@
 //! Food tables (s12 3.1.1): foods (what people know of them and do with them), tools, classes (40), traces and the
-//! constants of illness, drying and fermenting, embedded and validated once (s12 3.1.6).
+//! constants of drying, fermenting, cold and salting, embedded and validated once (s12 3.1.6).
 //!
-//! What a food is made of, its energy, water and germs stand in 'we_contracts::makeup', not here.
+//! What a food is made of, its energy, water and germs, the mass of a piece and the courses of poisoning stand in
+//! 'we_contracts::makeup', not here. How long a food must be heated stands nowhere: the laws of matter say it.
 //!
-//! Sources kept from the original tables: WHO mature breast milk 65-70 kcal/100 mL, food-poisoning epidemiology
-//! orders for onset and duration [unverified].
+//! Source kept from the original tables: WHO mature breast milk 65-70 kcal/100 mL.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -96,16 +96,25 @@ pub const STEP_ROLES: &[&str] = &[
     "place",
 ];
 
+/// How a food is cooked.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CookDef {
+    /// The temperature inside, C, at which it is done. Water is done when the germs in it are dead; at its boiling
+    /// point it would never be, thin air lowers that.
+    pub core_c: f64,
+    /// Keys of the methods it can be cooked by ('CookMethod').
+    pub ways: Vec<String>,
+}
+
 /// One food row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FoodDef {
-    pub unit_kg: f64,
     pub props: Vec<String>,
-    /// Base minutes per method for 1 kg. "core_c" is no method: the temperature inside, C, at which it is done.
-    /// Water is done when the germs in it are dead; at its boiling point it would never be, thin air lowers that.
+    /// None: nobody cooks it.
     #[serde(default)]
-    pub cook: BTreeMap<String, f64>,
+    pub cook: Option<CookDef>,
     #[serde(default)]
     pub into: BTreeMap<String, String>,
     #[serde(default)]
@@ -121,6 +130,12 @@ pub struct FoodDef {
 impl FoodDef {
     pub fn has(&self, prop: &str) -> bool {
         self.props.iter().any(|p| p == prop)
+    }
+    /// Whether it can be cooked by the method of this key.
+    pub fn cooks_by(&self, way: &str) -> bool {
+        self.cook
+            .as_ref()
+            .is_some_and(|c| c.ways.iter().any(|w| w == way))
     }
 }
 
@@ -165,7 +180,6 @@ pub struct Breastfeed {
 pub struct ToolsFile {
     pub tools: BTreeMap<String, ToolDef>,
     pub heat_modes: BTreeMap<String, Vec<String>>,
-    pub heat_pace: BTreeMap<String, f64>,
     pub milk: BTreeMap<String, MilkDef>,
     pub skill_pace: SkillPace,
     pub breastfeed: Breastfeed,
@@ -270,15 +284,10 @@ pub struct ChillC {
     pub freeze_c: f64,
 }
 
-/// spoil.json: constants of poisoning, drying, fermenting, cold and salting (s12 3.1.2).
+/// spoil.json: constants of tasting, vomiting, drying, fermenting, cold and salting (s12 3.1.2).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpoilFile {
-    pub onset_min: BTreeMap<String, (f64, f64)>,
-    pub severity_cut: BTreeMap<String, f64>,
-    pub rotten_shift: f64,
-    pub duration_min: BTreeMap<String, f64>,
-    pub fluid_loss_ml: BTreeMap<String, f64>,
     /// A mouthful on the tip of the tongue, kg, whatever the thing weighs. // [unverified]
     pub taste_kg: f64,
     pub spit_cut: f64,
@@ -288,8 +297,6 @@ pub struct SpoilFile {
     pub ferment_c: FermentC,
     pub chill: ChillC,
     pub salt_frac: f64,
-    /// Risk of one meal of a thing that is itself toxic, per mille \[unverified\].
-    pub poisonous_permille: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -344,16 +351,32 @@ impl FoodData {
                     e.push(format!("food {id}: unknown prop {p}"));
                 }
             }
-            if !(f.unit_kg > 0.0) {
-                e.push(format!("food {id}: unit_kg is not above 0"));
-            }
-            let heated = f.cook.keys().any(|k| k != "core_c" && k != "dry");
-            if (heated || f.has("cookable")) && !f.cook.contains_key("core_c") {
-                e.push(format!("food {id}: cooked without core_c"));
+            match &f.cook {
+                None if f.has("cookable") => e.push(format!("food {id}: cookable without a way")),
+                None => {}
+                Some(c) => {
+                    if !c.core_c.is_finite() {
+                        e.push(format!("food {id}: core_c is no number"));
+                    }
+                    if c.ways.is_empty() {
+                        e.push(format!("food {id}: cooked by no way"));
+                    }
+                    for w in &c.ways {
+                        if super::CookMethod::of(w).is_none() {
+                            e.push(format!("food {id}: unknown way {w}"));
+                        }
+                    }
+                }
             }
             // The matter of what is butchered is that of the animal it was.
-            if !f.has("butcherable") && we_contracts::makeup::of(id).is_none() {
-                e.push(format!("food {id}: no make-up row"));
+            if !f.has("butcherable") {
+                match we_contracts::makeup::of(id) {
+                    None => e.push(format!("food {id}: no make-up row")),
+                    Some(m) if !m.unit_kg.is_some_and(|kg| kg > 0.0) => {
+                        e.push(format!("food {id}: the make-up row has no unit_kg"));
+                    }
+                    Some(_) => {}
+                }
             }
             for t in f.into.values().chain(f.ferment_needs.iter()) {
                 if !self.foods.contains_key(t) {
@@ -432,18 +455,6 @@ impl FoodData {
                 if !TOOL_CAPS.contains(&c.as_str()) {
                     e.push(format!("tool {k}: unknown cap {c}"));
                 }
-            }
-        }
-        let s = &self.spoil;
-        if !(0.0..=1000.0).contains(&s.poisonous_permille) {
-            e.push(format!(
-                "spoil: poisonous_permille {} is not in 0..=1000",
-                s.poisonous_permille
-            ));
-        }
-        for k in ["spoiled", "raw", "toxic"] {
-            if !s.onset_min.contains_key(k) {
-                e.push(format!("spoil: onset_min has no {k}"));
             }
         }
         for (k, set) in &self.tools.diet {

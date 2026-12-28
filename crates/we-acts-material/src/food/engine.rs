@@ -270,6 +270,10 @@ pub struct FoodFacts {
     pub now_min: i64,
     #[serde(default)]
     pub step_s: Option<f64>,
+    /// \[NEW\] Seconds until the core of a food is done by a method ('CookMethod::key'), by the laws of matter. A pair that
+    /// is missing: it never gets there with the heat of that method here.
+    #[serde(default, with = "crate::common::pairs")]
+    pub heat_s: BTreeMap<(EntityId, String), f64>,
 }
 
 impl FoodFacts {
@@ -281,10 +285,18 @@ impl FoodFacts {
             place: FoodPlace::default(),
             now_min: 0,
             step_s: None,
+            heat_s: BTreeMap::new(),
         }
     }
     pub fn thing(&self, id: &EntityId) -> Option<&FoodThing> {
         self.things.iter().find(|t| &t.id == id)
+    }
+    /// Seconds until this food is done by the method; None when it never is.
+    pub fn done_in_s(&self, id: &EntityId, m: CookMethod) -> Option<f64> {
+        self.heat_s
+            .get(&(id.clone(), m.key().to_string()))
+            .copied()
+            .filter(|s| s.is_finite() && *s >= 0.0)
     }
     pub fn being(&self, id: &EntityId) -> Option<&FoodBeing> {
         self.beings.iter().find(|b| &b.id == id)
@@ -422,9 +434,6 @@ pub struct FoodVerdict {
     #[serde(default)]
     pub check: Option<CheckSpec>,
     pub quals: Vec<SocialQual>,
-    /// The heat kind used (pace of cooking).
-    #[serde(default)]
-    pub heat_kind: Option<String>,
     pub cost: FoodCost,
 }
 

@@ -8,11 +8,11 @@ flows stands here, not in Rust.
 | File | What it holds |
 |---|---|
 | `library.json` | 592 formulas with units, ranges, sources and worked examples; 34 aliases that call a kept formula; 19 groups of formulas for one quantity, each with the preferred one |
-| `book.json` | the constants of the world and the cycles (the Earth preset, see below), words, 23 kinds, 16 reactions, 36 laws, carriers and two tests on kinds |
+| `book.json` | the constants of the world and the cycles (the Earth preset, see below), words, 27 kinds, 32 reactions, 46 laws, carriers and two tests on kinds |
 | `things.json` | five things made only of data: a camp fire, a charge, a dam, a stone from space, a device that breaks a planet. Their air and the planet are examples of Earth |
 | `house.json` | one more thing made only of data: `hearth_house`, a room with walls, a hearth and a chimney. Its air is that of Earth, as an example |
 | `hearths.json` | the same house with three hearths: `stove` (the one of `house.json`), `range` and `open_hearth`, which send part of the heat up the chimney |
-| `matter.json` | pieces of matter: `body`, `joint`, `strip`, `loaf`, `log` and `warm_stone` as samples, in air of Earth as an example, and `lump`, the pattern by which the engine runs every piece |
+| `matter.json` | pieces of matter: `body`, `joint`, `strip`, `loaf`, `log` and `warm_stone` as samples, in air of Earth as an example, `lump`, the pattern by which the engine runs every piece, and `fire`, the pattern of a fire with any number of pieces in it |
 
 A charge is only an amount of energy in joules.
 
@@ -37,7 +37,7 @@ on Earth says so under `valid`.
 
 `library.json` is the finished library of 27 December 2026, put together from 26 checked files, and five formulas `matter.*`, added by hand on 28 December 2026. `book.json` and
 `things.json` come from the third prototype of the kernel. The book has four words more than the prototype, because its
-motions need them: `vy`, `turned`, `spin` and `I`. The kinds, words, reactions and laws of matter were added on 28 December 2026.
+motions need them: `vy`, `turned`, `spin` and `I`. The kinds, words, reactions and laws of matter and of its burning were added on 28 December 2026.
 Their rates are estimates; what nobody has checked against a source is marked [unverified].
 
 ## How they are used
@@ -137,8 +137,13 @@ The share of an open hearth leaves out the cold air that a fire draws through th
     we laws run laws/matter.json --for 3h --at 1h
     we laws why warm_stone water.dries --file laws/matter.json
 
-A piece is one node with its kinds in kg, its temperature and a few numbers of its shape. The same sixteen laws cool, freeze, dry and rot a dead body, a joint, a loaf and a log. Section 15 of [GUIDE.md](GUIDE.md)
+A piece is one node with its kinds in kg, its temperature and a few numbers of its shape. The same laws cool, freeze, wet, dry and rot a dead body, a joint, a loaf and a log, and the same laws burn them. Section 15 of [GUIDE.md](GUIDE.md)
 tells the words and the known limits. By hand, `warm_stone` goes from 37 C to about 28.0 C in 1 hour and 19.7 C in 3 hours, in air of 15 C. `lump` has no numbers of the air: a host tells them, and without a host only `water.freezes` acts there.
+
+`fire` is 4 kg of sticks, lit, in a space of gas of its own with the air of Earth around it: after 30 minutes 0.42 kg of char glow, after 2 hours 0.032 kg of ash are left. Fuel, body, loaf and hide are the same sort of piece there. The words, what comes out
+and the known faults stand under "Fire" in section 15 of the guide.
+
+The tag `burnable` in `book.json` and the list `fire.burnable` in `crates/we-contracts/data/makeup.json` name the same kinds; nothing compares them, so change both together.
 
 ## What travels
 
