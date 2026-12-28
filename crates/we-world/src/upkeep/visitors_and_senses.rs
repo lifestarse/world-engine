@@ -1,14 +1,17 @@
 //! Visitors at the door and their patience, fight sheets rebuilt from the bodies, the senses of a person, and outdoor light.
 
 use super::*;
+use we_links::ids::LinkId;
+use we_links::population;
 
 impl<S: EventStore> Engine<S> {
     /// Rebuilds the fight sheets from the bodies after the body tick (w3 3.15
     /// `sync_fight_sheets`): blood, wounds and consciousness from the body, the fight's own
-    /// conditions kept, the under / drowned / fainted flags by the body. The fight's body state
-    /// (`ActorSheet.body`) is the fight's port's alone: `KernelPorts.water_breath_elsewhere` keeps
-    /// the breath in water of a fighter with a world body off its clock, so nothing is cleared
-    /// here. A fighter without a world body (a beast) has no other owner of his state: the fight's
+    /// conditions kept, the under / drowned / fainted flags by the body. Of the fight's body state
+    /// (`ActorSheet.body`) the fight owns only the breath, immersion and choke clocks
+    /// (`KernelPorts.water_breath_elsewhere` keeps the breath in water of a fighter with a world body
+    /// off its clock); the core and the reserve are the body's (`heat_elsewhere`). A body the sheet
+    /// cannot be read from leaves the sheet as it was, with the gap `body.sheet`. A fighter without a world body (a beast) has no other owner of his state: the fight's
     /// own sheet and statuses stand, Under included, which the port sets and clears. So do those of
     /// a fighter who left the scene: he is `Fled` in the fight as he was when he left, and what
     /// becomes of his body elsewhere is no loss of this fight.
@@ -23,6 +26,7 @@ impl<S: EventStore> Engine<S> {
             .copied()
             .filter(|a| scene.actors.contains_key(a))
             .collect();
+        let mut unread: Vec<(ActorId, String)> = Vec::new();
         for a in ids {
             let body = a
                 .person()
@@ -35,12 +39,12 @@ impl<S: EventStore> Engine<S> {
                 continue;
             };
             let ctx = self.st.step_ctx(pid, at);
-            let fresh = b.actor_sheet(&ctx, &self.or.body);
             let mut new = old.clone();
-            if b.blood.lost_l.is_finite() {
-                new.blood_lost_l = b.blood.lost_l.max(0.0);
+            if let Err(e) = population::embody(&mut new, b, &ctx, &self.or.body) {
+                unread.push((a, e.to_string()));
+                continue;
             }
-            new.wounds = b.wounds.iter().map(we_contracts::body::Wound::from).collect();
+            let fresh = b.actor_sheet(&ctx, &self.or.body);
             new.conditions = faint::merge_conditions(
                 faint::body_conditions(&fresh, b.vit.loc_cause.is_some()),
                 &old.conditions,
@@ -68,14 +72,25 @@ impl<S: EventStore> Engine<S> {
             }
             f.bodies.insert(a, new);
         }
+        for (a, e) in unread {
+            scene.gap(LinkId::Body, "body.sheet", format!("{a:?}: {e}"));
+        }
     }
 
     /// World arrivals at a scene place (w3 3.14, 8.8): somebody the world now places here who
-    /// is not known to the scene comes in through the door, or waits at a closed door for
-    /// `guest_wait` moments (`AtDoor{waited} -> In | Gone`); the door opened lets him in.
+    /// is not known to the scene comes in through the door, or stands in front of a closed door for
+    /// `guest_wait` moments (`AtDoor{waited} -> In | Gone`); the door opened lets him in. Who lives or
+    /// works here opens the door himself. Who left the room is forgotten and can come again.
     pub(crate) fn arrivals(&mut self, id: SceneId) {
         if !self.cfg.scene.visitors {
             return;
+        }
+        let now = self.st.now;
+        if let Some(run) = self.scenes.get_mut(&id) {
+            let place = run.spec.place;
+            let seen = &self.st.whereabouts;
+            run.world_seen
+                .retain(|a| seen.place_at(*a, now) == Some(place));
         }
         let Some(run) = self.scenes.get(&id) else {
             return;
@@ -87,10 +102,32 @@ impl<S: EventStore> Engine<S> {
         known.extend(run.at_door.keys().copied());
         let waiting: Vec<(ActorId, u32)> = run.at_door.iter().map(|(a, w)| (*a, *w)).collect();
         let room = AUTO_CAST_MAX.saturating_sub(run.scene.actors.len());
-        let here = |e: &Self, pid: PersonId| {
+        let fit = |e: &Self, pid: PersonId| {
             e.st.people.get(pid).is_some_and(|p| {
-                p.core.alive && p.body.is_some() && p.scene_held.is_none() && p.core.site == site
-            }) && e.st.whereabouts.place_of(ActorId::Person(pid)) == Some(place)
+                p.core.alive && p.body.is_some() && p.scene_held.is_none() && p.is_at(site)
+            })
+        };
+        let here = |e: &Self, pid: PersonId| {
+            fit(e, pid) && e.st.whereabouts.place_at(ActorId::Person(pid), now) == Some(place)
+        };
+        // In front of the door: in a place next to this one.
+        let next_door = |e: &Self, p: PlaceId| {
+            e.graphs
+                .get(&site)
+                .is_some_and(|g| g.neighbours(place).iter().any(|(to, _)| *to == p))
+        };
+        let waits = |e: &Self, pid: PersonId| {
+            fit(e, pid)
+                && e.st
+                    .whereabouts
+                    .place_at(ActorId::Person(pid), now)
+                    .is_some_and(|p| next_door(e, p))
+        };
+        // Who lives or works here opens the closed door himself. Not `has_key`: the row of a newcomer
+        // already names the room.
+        let keeps = |e: &Self, pid: PersonId| {
+            let door = we_sim::marks::door_of(place);
+            we_sim::ports::holds_key(&e.st, &e.or, ActorId::Person(pid), door)
         };
         let new: Vec<PersonId> = self
             .st
@@ -109,9 +146,9 @@ impl<S: EventStore> Engine<S> {
         for (a, w) in waiting {
             let Some(pid) = a.person() else { continue };
             let wait_max = self.patience(pid, &cast);
-            if !here(self, pid) {
+            if !waits(self, pid) {
                 gone.push((a, w));
-            } else if open || called.contains(&a) {
+            } else if open || called.contains(&a) || keeps(self, pid) {
                 admit.push((a, w));
             } else if w + 1 >= wait_max {
                 gone.push((a, w + 1));
@@ -121,12 +158,20 @@ impl<S: EventStore> Engine<S> {
         }
         for pid in new {
             let a = ActorId::Person(pid);
-            if open {
+            if open || keeps(self, pid) {
                 admit.push((a, 0));
-            } else {
-                kept.push((a, 0));
-                events.push((a, "at_door", 0));
+                continue;
             }
+            // He stands in front of the door, where he came from.
+            let front = self
+                .came_from(pid, place)
+                .filter(|p| next_door(self, *p))
+                .or_else(|| self.graphs.get(&site).and_then(|g| g.way_off(place)));
+            if let Some(front) = front {
+                crate::engine::put(&mut self.st, a, front);
+            }
+            kept.push((a, 0));
+            events.push((a, "at_door", 0));
         }
         // A knock (w3 8.8): who waits at the closed door is heard by the people inside as a
         // noise from him; a controller can then speak to him through the door.
@@ -148,8 +193,10 @@ impl<S: EventStore> Engine<S> {
                     continue;
                 }
                 for k in &knocks {
+                    // The engine knows the source; the observation decides what to tell of him.
                     s.inbox.heard.push(crate::scene::HeardRaw {
                         from: Some(*k),
+                        at: now,
                         item: we_contracts::control::HeardItem {
                             from: None,
                             level: we_contracts::scales::HearLevel::Noise,
@@ -160,9 +207,12 @@ impl<S: EventStore> Engine<S> {
                             bearing: None,
                             volume: None,
                             to_me: false,
+                            ago_min: None,
+                            channel: None,
                         },
                     });
                 }
+                s.bound_inbox();
             }
         }
         if let Some(run) = self.scenes.get_mut(&id) {
@@ -171,16 +221,14 @@ impl<S: EventStore> Engine<S> {
             for (a, w) in &kept {
                 run.at_door.insert(*a, *w);
             }
-            for (a, _) in &gone {
-                run.world_seen.insert(*a);
-            }
         }
         for (a, w) in gone {
             events.push((a, "gone", w));
         }
         for (a, w) in admit {
             let Some(pid) = a.person() else { continue };
-            match self.admit(id, pid) {
+            // Not `admit`: a run does not commit in its middle.
+            match self.admit_inner(id, pid) {
                 Ok(()) => {
                     if let Some(run) = self.scenes.get_mut(&id) {
                         run.visitors.insert(a);
@@ -190,6 +238,7 @@ impl<S: EventStore> Engine<S> {
                     events.push((a, "in", w));
                 }
                 Err(e) => {
+                    // He is in the room without the scene; he is dropped from here when he leaves it.
                     if let Some(run) = self.scenes.get_mut(&id) {
                         run.world_seen.insert(a);
                     }
@@ -215,40 +264,22 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// The senses of a person (s08 3.9 senses_of): age, blood alcohol, pain, fatigue, sleep,
-    /// blood-loss shock, the head under water and the wounded eyes and ears (s06 3.12) of the body;
-    /// None without a body or when the senses refuse the view. The percepts of a running scene
-    /// (we-links `perception`) do not use them: they take normal acuity and the hearing loss of the
-    /// body profile (w3 3.6.3, OPEN in requests/we-world.md).
+    /// blood-loss shock, the head under water and the wounded eyes and ears (s06 3.12) of the body,
+    /// with the acuity and hearing he was born with and the senses of his own species; None without a
+    /// body or when the senses refuse the view. The daily mode sees and hears by them too.
     pub(crate) fn person_senses(&self, pid: PersonId) -> Option<we_contracts::perception::Senses> {
         let p = self.st.people.get(pid)?;
-        let b = p.body.as_ref()?;
-        let ctx = self.st.step_ctx(pid, self.st.now);
-        let nv = b.needs_view(&ctx, &self.or.body);
-        let view = we_contracts::perception::SensesBodyView {
-            bac_g_l: Some(b.intox.bac_g_l).filter(|x| x.is_finite()),
-            pain: Some(b.pain).filter(|x| x.is_finite()).map(we_body::pain::pain01),
-            arousal: Some(0.0),
-            asleep: Some(b.asleep()),
-            age_years: Some(p.core.age_years(self.st.now)).filter(|x| x.is_finite()),
-            fatigue: Some(f64::from(nv.exhausted.min(3)) / 3.0),
-            // A wound has a part, not a side of the head: no eye is reported on its own.
-            part_functions: Some(sense_functions(&b.wounds)),
-            submerged: Some(
-                b.water.in_water && b.water.head == we_body::types::HeadPos::Under,
-            ),
-            // w3 3.6.3: the shock of the blood-loss share alone (class 2 begins at the 0.15 of
-            // the kernel's vital_status), not the cold shock.
-            shock: Some(
-                we_body::bleeding::shock_class_of(b.blood.lost_l, b.blood_volume_l()) >= 2,
-            ),
-            ..Default::default()
-        };
-        we_perception::senses::observer::senses_of(
-            &view,
-            &we_perception::senses::observer::SenseTraits::default(),
-            None,
-        )
-        .ok()
+        let now = self.st.now;
+        let ctx = self.st.step_ctx(pid, now);
+        population::person_senses(p, self.native_of(pid), now, &ctx, &self.or.body, false).ok()
+    }
+
+    /// The profile of a person's native species; None = the human card. A species the biosphere does not
+    /// list was told as a gap where the person was made or came into the scene.
+    pub(crate) fn native_of(&self, pid: PersonId) -> Option<&we_contracts::world::SpeciesProfile> {
+        population::native_profile(&self.st, &self.or, pid)
+            .ok()
+            .flatten()
     }
 
     /// Outdoor light at a site, lx (w1 3.27 lux_at): sun, moons and stars under the cloud and fog of
@@ -290,18 +321,6 @@ impl<S: EventStore> Engine<S> {
     }
 }
 
-/// The functions of eyes, ears and head left by the wounds (w3 3.6.3 `part_functions`); wounds
-/// that do not fit the schema are skipped.
-pub(super) fn sense_functions(
-    wounds: &[we_body::types::Wound],
-) -> we_contracts::perception::SensesPartFunctions {
-    let fit: Vec<we_body::types::Wound> =
-        wounds.iter().filter(|w| w.fits_schema()).cloned().collect();
-    let f = we_body::injury::part_functions(&fit);
-    we_contracts::perception::SensesPartFunctions {
-        eyes: Some(f.eyes),
-        ears: Some(f.ears),
-        head: Some(f.head),
-        ..Default::default()
-    }
-}
+/// The functions of eyes, ears and head left by the wounds (w3 3.6.3 `part_functions`).
+#[cfg(test)]
+pub(super) use we_links::population::sense_functions;

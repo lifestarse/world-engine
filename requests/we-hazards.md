@@ -49,9 +49,8 @@
    builds a `WorldConfig`): the live key is `SimConfig.hazards`. The rule itself is written once, in
    `HazardsConfig::validate` (we-contracts), which both `WorldConfig::validate` and `HazardParams::from_config` call.
    Test: we-sim `the_configured_elasticity_prices_a_drought`.
-   OPEN: the factor is only stored in the hazard ledger and logged. Food prices come from we-mind
-   `person::money::unit_price` / `meal_price`, shares of the reference income, so no purchase costs more in a drought
-   (requests/we-sim.md 39).
+   MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 95; not built yet): food prices follow the grain price of the site (`we_sim::prices::site_prices`;
+   requests/we-sim.md 39).
    OPEN, owner: s10 3.10 gives a default of -0.3, but w2 originally gave the key none (missing = feature off with a gap).
    The engine follows s10, and w2 3.6 and w2 "Config parameters" now record -0.3 without a gap as a provisional exception
    (DECISIONS 29). Please confirm -0.3, or ask for the original w2 behaviour. While unset, the key is listed by
@@ -63,10 +62,6 @@
    `a_season_of_storms_is_not_a_rumour_a_day`.
    OPEN, owner: check `LCC_SPREAD_SHARE = 0.003` and the US figures behind it (quoted from memory, [unverified]).
    OPEN: in timber a fire may burn for a season (100 h fuels dry for weeks), so fronts may still reach a taiga town too often.
-8. OPEN - we-hazards / we-sim / we-world (known limit of DECISIONS 65, older than that entry; found by reading, not run): who is held by a scene
-   at local midnight is left out for all hazards of the day (`PersonInfo.in_scene` in `local::consequence::apply`; `roll_cataclysm` of we-sim has
-   the same filter). A storm at 14:00 does not reach whoever comes into a scene at 22:00 that is still open at midnight, and the scene settles
-   only events from its own start on (we-links `hazards::harm_step`). Needed: the state keeps since when a scene holds a person
-   (`Person.scene_held` has only the id), the daily pass leaves him out only for events from then on, judges the earlier ones by his trail and
-   writes the harm into the open scene's copy of him, and the cataclysm roll takes the part of the day before the scene. s10 3.10 has to say so
-   too. With a test of a storm before and one after the start of a scene that is open at midnight.
+8. MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 65 as amended; not built yet): the pass at midnight is gone. Each event strikes once, at its own minute:
+   the world strikes who is outside scenes then, the scene whom it holds, for every event since it has him (`Person.held_since`). So the storm
+   at 14:00 reaches whoever enters a scene at 22:00. The cataclysm roll counts the whole day of a held person by his trail.

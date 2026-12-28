@@ -53,6 +53,62 @@ fn spec(
     }
 }
 
+/// Is there open water within the daily walk of the home site?
+fn has_water(e: &Engine<MemStore>) -> bool {
+    let home = e.god().site(e.info().home_site).unwrap();
+    home.ground.contains(&we_society::geo::Ground::Water)
+}
+
+/// The water place of the home site.
+fn water_of(e: &Engine<MemStore>) -> Option<we_core::id::PlaceId> {
+    let g = e.god().places(e.info().home_site)?;
+    g.keys
+        .values()
+        .copied()
+        .find(|id| g.place(*id).is_some_and(|x| x.medium == PlaceMedium::Water))
+}
+
+/// A water place gets the water of the planet (or an honest gap): at the first seed whose home has any.
+#[test]
+fn a_water_place_has_the_water_of_the_planet() {
+    let mut e = (1..=40)
+        .map(|seed| {
+            Engine::genesis(
+                WorldSeed(seed),
+                &common::spec(6),
+                full_cfg(),
+                MemStore::new(),
+            )
+            .unwrap()
+        })
+        .find(has_water)
+        .expect("one of forty homes lies at open water");
+    let w = water_of(&e).expect("a home at open water has a water place");
+    let free = people(&e)[0];
+    let id = e
+        .open_scene(spec(
+            &e,
+            "t.water",
+            SceneKind::Water,
+            w,
+            vec![role(free, None)],
+            3,
+            2,
+        ))
+        .unwrap();
+    let run = e.god().scene(id).unwrap();
+    let env = run.scene.env.as_ref().unwrap();
+    // The water of the planet, or an honest gap recorded for it.
+    match env.water.as_ref() {
+        Some(wa) => assert!(wa.depth_m >= 0.0),
+        None => assert!(
+            !e.god().state().gaps.is_empty(),
+            "no water and no gap recorded"
+        ),
+    }
+    assert!(run.envc.water_hour.is_some());
+}
+
 #[test]
 fn scenes_on_a_planet_have_an_environment() {
     let mut e =
@@ -94,44 +150,8 @@ fn scenes_on_a_planet_have_an_environment() {
         at.lon
     );
     assert!(run.scene.actors.values().all(|a| a.pos.is_some()));
-    // A water place gets the water of the planet (or an honest gap).
-    let site = e.god().person(p[0]).unwrap().core.site;
-    let water = e.god().places(site).and_then(|g| {
-        g.keys
-            .values()
-            .copied()
-            .find(|id| g.place(*id).is_some_and(|x| x.medium == PlaceMedium::Water))
-    });
-    let w = water.expect("the home site of seed 1 has a water place");
-    {
-        let free = p
-            .iter()
-            .copied()
-            .find(|q| e.god().person(*q).is_some_and(|x| x.scene_held.is_none()))
-            .unwrap();
-        let id = e
-            .open_scene(spec(
-                &e,
-                "t.water",
-                SceneKind::Water,
-                w,
-                vec![role(free, None)],
-                3,
-                2,
-            ))
-            .unwrap();
-        let run = e.god().scene(id).unwrap();
-        let env = run.scene.env.as_ref().unwrap();
-        // The water of the planet, or an honest gap recorded for it.
-        match env.water.as_ref() {
-            Some(wa) => assert!(wa.depth_m >= 0.0),
-            None => assert!(
-                !e.god().state().gaps.is_empty(),
-                "no water and no gap recorded"
-            ),
-        }
-        assert!(run.envc.water_hour.is_some());
-    }
+    // A site has a water place exactly when there is open water within its walk.
+    assert_eq!(water_of(&e).is_some(), has_water(&e), "seed 1");
     e.run_until_decision(Span::minutes(10)).unwrap();
     assert!(e.open_scenes().iter().all(|s| e.god().scene(*s).is_some()));
 }
@@ -246,7 +266,10 @@ fn fought(seed: u64) -> Fought {
         };
         let back = find("retreat", true).filter(|_| !gave_ground && my_wounds(&e) > old_wounds);
         gave_ground |= back.is_some();
-        match back.or_else(|| find("strike", true)).or_else(|| find("approach", true)) {
+        match back
+            .or_else(|| find("strike", true))
+            .or_else(|| find("approach", true))
+        {
             Some(i) => e.submit(c, Intent::pick(i)).unwrap(),
             None => e.submit(c, Intent::wait()).unwrap(),
         };
@@ -256,9 +279,17 @@ fn fought(seed: u64) -> Fought {
     assert!(!open.contains(&id), "the fight scene is still open");
     assert_eq!(open.len(), 1, "one pursuit follows the flight");
     let chase = e.god().scene(open[0]).unwrap();
-    assert_eq!((chase.spec.kind, chase.auto.as_deref()), (SceneKind::Chase, Some("fight.fled")));
-    let cast: std::collections::BTreeSet<ActorId> = chase.spec.cast.iter().map(|r| r.actor).collect();
-    assert_eq!(cast, std::collections::BTreeSet::from([me, npc]), "both fighters are in the pursuit");
+    assert_eq!(
+        (chase.spec.kind, chase.auto.as_deref()),
+        (SceneKind::Chase, Some("fight.fled"))
+    );
+    let cast: std::collections::BTreeSet<ActorId> =
+        chase.spec.cast.iter().map(|r| r.actor).collect();
+    assert_eq!(
+        cast,
+        std::collections::BTreeSet::from([me, npc]),
+        "both fighters are in the pursuit"
+    );
     let evs = e.god().events_of::<WorldEvent>().unwrap();
     let (end, reason) = evs
         .iter()
@@ -342,15 +373,30 @@ fn scene_goldens() {
     // (A2); both land wounds, and the fight ends in flight: who goes off the arena has fled it in that
     // moment (DECISIONS 69). It ends neither as a stopped side nor at the moment limit.
     for code in ["chosen", "approach", "retreat", "hit", "wound"] {
-        assert!(f.codes.iter().any(|c| c == code), "no {code}: {:?}", f.codes);
+        assert!(
+            f.codes.iter().any(|c| c == code),
+            "no {code}: {:?}",
+            f.codes
+        );
     }
     for verb in ["strike", "approach"] {
-        assert!(f.npc_verbs.iter().any(|v| v == verb), "the NPC never chose {verb}: {:?}", f.npc_verbs);
+        assert!(
+            f.npc_verbs.iter().any(|v| v == verb),
+            "the NPC never chose {verb}: {:?}",
+            f.npc_verbs
+        );
     }
     assert!(f.wounds > 0, "the opponent took no wound");
-    assert!(f.own_wounds > 0, "the NPC never wounded the controlled fighter");
+    assert!(
+        f.own_wounds > 0,
+        "the NPC never wounded the controlled fighter"
+    );
     assert!(f.moved_m > 0.1, "nobody moved ({} m)", f.moved_m);
-    assert_eq!((f.end.as_str(), f.reason), ("fled", Some(FightEndReason::Fled)), "the fight did not end in flight");
+    assert_eq!(
+        (f.end.as_str(), f.reason),
+        ("fled", Some(FightEndReason::Fled)),
+        "the fight did not end in flight"
+    );
     let again = fought(12);
     assert_eq!((&again.fp, again.events), (&f.fp, f.events));
     let ctl = controlled(9);

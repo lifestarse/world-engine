@@ -1372,12 +1372,17 @@ else the neutral-word hash rule. No names service or no language -> None.
   gap `sim.hazards.no_place`, one per person and site; no graph = only the homes are places, gap `sim.hazards.no_place_graph`. A home is lost by its
   own damage or fire, wherever its owner is; a flight from another place is the event `fled` and costs no home.
   `cataclysm_day` gives `HOME_SHELTER` for the part of the day somebody was in an indoor place of the site, by the same
-  rule. A house fire (`we_sim::wide::house_fires`) breaks out at a minute of its own (`floor(u * day_min)`) and kills and
-  frightens only residents who are in an indoor place of their burning home then and not held by a scene; everybody who lives at the address loses the home and the goods in it.]
+  rule. A house fire (`we_sim::wide::house_fires`) breaks out at a minute of its own (`floor(u * day_min)`) and strikes then like every other hazard (DECISIONS 65, 90); it kills and
+  frightens whoever is inside then and not held by a scene, guests too (DECISIONS 63); everybody who lives at the address loses the home and the goods in it.]
+  [NEW] (DECISIONS 90) The things that lay in a lost building are lost, broken or wetted by its cause, what somebody carries stays with him,
+  and lost buildings are repaired: 300 person-days for a dwelling, a share of it by the level of the damage.
 * `rumor(event)`: eyewitness knowledge for everybody in the settlement: fact `hazard.<kind>.d<day>` (volcano signs:
   day + days_left), source seen, confidence 0.9, importance 0.9 for quake, tsunami, eruption, flood, wildfire reach,
   avalanche, mudflow, else 0.6; each fact told once (last 512 remembered). [Rust, DECISIONS.md 65: thunder is a fact only when
   it struck somebody, a far wildfire once, when its smoke is first seen.]
+  [NEW] (DECISIONS 93) `rumor` is now `wide::tell`: seen (0.9) by who was awake and near, heard (0.6) by the others at the site, not told to who was
+  away. The key is `hazard.<kind>.c<cell>n<nth>.d<day>` (cell and number of the settlement), then `.<place>` or `.<address>` when the event has one.
+  Importance 0.4, 0.7 or 0.9 by the strength of the event; a stronger one with the same key raises the belief.
 
 ### 3.29 Exchange and obligations (society_world)
 

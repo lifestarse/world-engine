@@ -2,14 +2,20 @@
 //! world, the building / room fire and its CO dose, kindle, feed, set fire, torch, quench, flee, the
 //! grass grid and the heating ports.
 
-use super::{power_of, CellState, FireBody, FireCell, FireLabel, PlaceFire, CONTINUOUS_SAFE_KW_M2, DEFAULT_STACK, HEARTH_LOAD_KG};
+use super::{
+    power_of, CellState, FireBody, FireCell, FireLabel, PlaceFire, CONTINUOUS_SAFE_KW_M2,
+    DEFAULT_STACK, HEARTH_LOAD_KG,
+};
 use crate::error::LinkResult;
 use crate::geom;
 use crate::ids::{ActionId, FireId, LinkId, PortFail, PortId, Target};
 use crate::registry::{ActionDecl, Link, LinkWorld, PortCall, PortFn, PortReply, Primitive};
-use crate::scene::{ActionResult, FireLine, FireOutCause, Intent, Moves, Scene, SceneEvent, SceneEventKind};
+use crate::scene::{
+    ActionResult, FireLine, FireOutCause, Intent, Moves, Scene, SceneEvent, SceneEventKind,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use we_contracts::effect::Effect;
 use we_contracts::keys::{ItemId, PlaceId};
 use we_contracts::scales::{Feel, ItemState, PlaceKind, Posture};
 use we_core::geo::Xy;
@@ -40,8 +46,8 @@ pub const REHEAT_C: f64 = 74.0;
 pub const KINDLE_SKILL_DEFAULT: u32 = 25;
 /// Candle mass, kg (catalogue) // [unverified]
 pub const CANDLE_KG: f64 = 0.1;
-/// Lamp burn time of a fill, min (catalogue) // [unverified]
-pub const LAMP_BURN_MIN: f64 = 600.0;
+/// Lamp burn time of a fill, min.
+pub use we_sim::lights::LAMP_BURN_MIN;
 /// Pot area for heating, m2 (a 20 cm pot) // [unverified]
 pub const POT_AREA_M2: f64 = 0.0314;
 /// Specific heat of water / ice, J/kgK, and latent heats (fuel tables).
@@ -63,7 +69,10 @@ pub struct RoomFire {
 
 impl RoomFire {
     pub fn here_phase(&self) -> RoomPhase {
-        self.building.rooms.get(&self.here).map_or(RoomPhase::Unlit, |r| r.phase)
+        self.building
+            .rooms
+            .get(&self.here)
+            .map_or(RoomPhase::Unlit, |r| r.phase)
     }
     pub fn any_burning(&self) -> bool {
         self.building.rooms.values().any(|r| r.phase.burning())
@@ -79,7 +88,12 @@ pub fn wood_moisture_pct(parts: &[(f64, f64)]) -> f64 {
     if kg <= 0.0 {
         return 0.0;
     }
-    100.0 * parts.iter().map(|(w, k)| w.max(0.0) * k.max(0.0)).sum::<f64>() / kg
+    100.0
+        * parts
+            .iter()
+            .map(|(w, k)| w.max(0.0) * k.max(0.0))
+            .sum::<f64>()
+        / kg
 }
 
 /// Cooling power of water thrown on a fire, W, boiling at 'boil_c': kg (c (T_boil - T) + L) / dt.
@@ -115,19 +129,31 @@ pub fn source_area_m2(f: &PlaceFire) -> f64 {
     match &f.body {
         FireBody::Cell(c) => c.area_m2,
         FireBody::Source(src) => match src.stack {
-            Some(st) if src.kind == SourceKind::Campfire && st.stack_h_m > 0.0 && st.log_d_m > 0.0 => {
+            Some(st)
+                if src.kind == SourceKind::Campfire && st.stack_h_m > 0.0 && st.log_d_m > 0.0 =>
+            {
                 let solid = st.log_d_m / (st.log_d_m + st.gap_m.max(0.0));
                 let bulk = we_environ::fire::sources::CRIB_RHO * solid;
-                (src.fuel_kg.max(0.0) / (bulk * st.stack_h_m)).max(math::PI * math::powi(f.radius_m, 2))
+                (src.fuel_kg.max(0.0) / (bulk * st.stack_h_m))
+                    .max(math::PI * math::powi(f.radius_m, 2))
             }
             _ => math::PI * math::powi(f.radius_m.max(0.3), 2),
         },
     }
 }
 
-/// Open flame possible and the actor able.
+/// Open flame possible, the actor able, and his kind makes fire.
 pub fn can_fire(s: &Scene, a: ActorId) -> bool {
-    s.fire.fire_ok && s.actor(a).is_some_and(|x| x.able())
+    s.fire.fire_ok && s.actor(a).is_some_and(|x| x.able() && x.makes_fire())
+}
+
+/// Why he cannot.
+pub(super) fn no_fire_reason(s: &Scene, a: ActorId) -> PortFail {
+    if s.actor(a).is_some_and(|x| !x.makes_fire()) {
+        PortFail::Species
+    } else {
+        PortFail::NoAir
+    }
 }
 
 /// Reach to a fire edge: fist reach + body radius.
@@ -136,16 +162,23 @@ pub fn reach_m(s: &Scene, a: ActorId) -> f64 {
 }
 
 fn in_reach(s: &Scene, a: ActorId, f: &PlaceFire) -> bool {
-    s.pos(a).is_some_and(|p| p.dist(f.at) - f.radius_m <= reach_m(s, a))
+    s.pos(a)
+        .is_some_and(|p| p.dist(f.at) - f.radius_m <= reach_m(s, a))
 }
 
 /// A flame at hand: a lit item in a hand or a lit fire in reach.
 pub fn flame_at_hand(s: &Scene, a: ActorId) -> bool {
-    s.held_items(a).iter().any(|i| s.items.get(i).is_some_and(|x| x.lit() && !x.closed_light)) || s.fire.fires.values().any(|f| f.lit() && in_reach(s, a, f))
+    s.held_items(a)
+        .iter()
+        .any(|i| s.items.get(i).is_some_and(|x| x.lit() && !x.closed_light))
+        || s.fire.fires.values().any(|f| f.lit() && in_reach(s, a, f))
 }
 
 fn wood_held(s: &Scene, a: ActorId) -> Vec<ItemId> {
-    s.held_items(a).into_iter().filter(|i| s.items.get(i).is_some_and(|x| x.firewood)).collect()
+    s.held_items(a)
+        .into_iter()
+        .filter(|i| s.items.get(i).is_some_and(|x| x.firewood))
+        .collect()
 }
 
 fn fuelable(id: &FireId) -> bool {
@@ -165,23 +198,41 @@ pub fn new_source(kind: SourceKind, fuel_kg: f64, moisture: f64, lit: bool) -> F
 /// Tinder moisture at the scene: fine_moisture_pct(air, rh, precipitating, indoors); None without data.
 pub fn tinder_moisture(s: &Scene) -> Option<f64> {
     let e = s.env.as_ref()?;
-    ffuel::fine_moisture_pct(e.air_c, e.humidity, e.rain_mm > 0.0 || e.snow_mm > 0.0, s.indoors)
+    ffuel::fine_moisture_pct(
+        e.air_c,
+        e.humidity,
+        e.rain_mm > 0.0 || e.snow_mm > 0.0,
+        s.indoors,
+    )
 }
 
 // ------------------------------------------------------------------ scene start: place fires
 
-/// Place fires of the world (w2 3.4 step 1): hearth role, cook, cold, dark, awake -> derive.
+/// Place fires of the world (w2 3.4 step 1): hearth role, cook, cold, dark, awake -> derive. A place whose
+/// people make no fire has none.
 pub fn place_fires_from_world(s: &mut Scene) {
     let kind = s.place_kind;
     let outdoor = !s.indoors;
     let is_room = matches!(kind, Some(PlaceKind::Room) | Some(PlaceKind::Hall));
     let is_kitchen = s.place_tags.contains("kitchen");
-    let role = hearths::room_role(outdoor, s.in_transit, is_room, is_kitchen, s.dwelling_kitchen);
-    let cook = s.local_min.is_some_and(|m| MEALS_MIN.iter().any(|t| (m - t).abs() <= MEAL_MIN));
+    let role = hearths::room_role(
+        outdoor,
+        s.in_transit,
+        is_room,
+        is_kitchen,
+        s.dwelling_kitchen,
+    );
+    let cook = s
+        .local_min
+        .is_some_and(|m| MEALS_MIN.iter().any(|t| (m - t).abs() <= MEAL_MIN));
     let t_out = s.outside.as_ref().or(s.env.as_ref()).map(|e| e.air_c);
     let Some(t_out) = t_out else {
         if role.is_some() {
-            s.gap(LinkId::FireActs, "fire.hearth_air", "no outdoor air temperature");
+            s.gap(
+                LinkId::FireActs,
+                "fire.hearth_air",
+                "no outdoor air temperature",
+            );
         }
         return;
     };
@@ -193,30 +244,61 @@ pub fn place_fires_from_world(s: &mut Scene) {
     let awake = s.actors.values().any(|a| a.alive && !a.asleep);
     let mut needs = FireNeeds::of(cook, t_out, if dark { -90.0 } else { 90.0 }, awake);
     needs.dark = dark;
-    if s.tech == we_contracts::genesis::TechTier::Modern && matches!(role, Some(hearths::FireRole::Kitchen) | Some(hearths::FireRole::RoomHearth)) {
-        s.gap(LinkId::FireActs, "fire.gas_burner", "modern hearth not modelled");
+    if s.tech == we_contracts::genesis::TechTier::Modern
+        && matches!(
+            role,
+            Some(hearths::FireRole::Kitchen) | Some(hearths::FireRole::RoomHearth)
+        )
+    {
+        s.gap(
+            LinkId::FireActs,
+            "fire.gas_burner",
+            "modern hearth not modelled",
+        );
     }
-    for pf in hearths::derive(role, s.tech, needs, s.fire.fire_ok) {
+    let people = || s.actors.values().filter(|a| a.alive && a.beast.is_none());
+    let nobody_makes_fire = people().next().is_some() && !people().any(|a| a.makes_fire());
+    for pf in hearths::derive(role, s.tech, needs, s.fire.fire_ok && !nobody_makes_fire) {
         let (fuel, label) = match pf.role {
             PlaceFireRole::Camp => (HEARTH_LOAD_KG, FireLabel::Campfire),
             PlaceFireRole::Hearth(_) => (HEARTH_LOAD_KG, FireLabel::Hearth),
             PlaceFireRole::Light(_) => match pf.kind {
                 SourceKind::Candle => (CANDLE_KG, FireLabel::Candle),
                 // lamp oil = 5.46 g/h x burn time (QUT 7780)
-                _ => (we_environ::fire::sources::OIL_LAMP_BURN_G_H / 1000.0 * LAMP_BURN_MIN / 60.0, FireLabel::Lamp),
+                _ => (
+                    we_environ::fire::sources::OIL_LAMP_BURN_G_H / 1000.0 * LAMP_BURN_MIN / 60.0,
+                    FireLabel::Lamp,
+                ),
             },
         };
         let n = s.fire.next_n();
-        let at = Xy::new(pf.at.0.clamp(0.0, 1.0) * s.side_m, pf.at.1.clamp(0.0, 1.0) * s.side_m);
-        let moisture = if pf.kind == SourceKind::Campfire { hearths::FIREWOOD_MC_PCT } else { 0.0 };
-        s.fire.fires.insert(FireId::World(n), PlaceFire { body: FireBody::Source(new_source(pf.kind, fuel, moisture, pf.lit)), at, label, radius_m: 0.0 });
+        let at = Xy::new(
+            pf.at.0.clamp(0.0, 1.0) * s.side_m,
+            pf.at.1.clamp(0.0, 1.0) * s.side_m,
+        );
+        let moisture = if pf.kind == SourceKind::Campfire {
+            hearths::FIREWOOD_MC_PCT
+        } else {
+            0.0
+        };
+        s.fire.fires.insert(
+            FireId::World(n),
+            PlaceFire {
+                body: FireBody::Source(new_source(pf.kind, fuel, moisture, pf.lit)),
+                at,
+                label,
+                radius_m: 0.0,
+            },
+        );
     }
 }
 
 /// The building of the scene place (w2 3.4 step 2): this room plus siblings with a known area.
 pub fn build_room_fire(s: &mut Scene) {
     let Some(kind) = s.place_kind else { return };
-    let Some(use_) = comp::use_of_place(kind) else { return };
+    let Some(use_) = comp::use_of_place(kind) else {
+        return;
+    };
     let h = comp::CEILING_PER_STATURE * crate::geom::DEFAULT_HEIGHT_M;
     let mut b = BuildingFire::new();
     let here = RoomId(0);
@@ -228,22 +310,48 @@ pub fn build_room_fire(s: &mut Scene) {
     rooms.insert(s.place, here);
     let sibs = s.siblings.clone();
     for (i, (pid, k, area, open)) in sibs.into_iter().enumerate() {
-        let Some(u) = comp::use_of_place(k) else { continue };
+        let Some(u) = comp::use_of_place(k) else {
+            continue;
+        };
         let Some(area) = area else {
             s.gap(LinkId::FireActs, "fire.sibling_area", pid.0);
             continue;
         };
         let rid = RoomId(i as u32 + 1);
-        if b.add_room(rid, area, h, u).is_ok() && b.join(here, rid, we_contracts::scales::LinkKind::Door, Some(open)).is_ok() {
+        if b.add_room(rid, area, h, u).is_ok()
+            && b.join(here, rid, we_contracts::scales::LinkKind::Door, Some(open))
+                .is_ok()
+        {
             rooms.insert(pid, rid);
         }
     }
-    s.fire.room = Some(RoomFire { building: b, here, rooms, lit_told: false });
+    s.fire.room = Some(RoomFire {
+        building: b,
+        here,
+        rooms,
+        lit_told: false,
+    });
+}
+
+/// \[NEW\] The rooms beside the scene room as the world has them now. A door that changed is told to the building
+/// fire; an unchanged one is not, so a door the fire burnt through stays open.
+pub fn set_siblings(s: &mut Scene, now: Vec<(PlaceId, PlaceKind, Option<f64>, bool)>) {
+    for (pid, _, _, open) in &now {
+        let was = s.siblings.iter().find(|x| x.0 == *pid).map(|x| x.3);
+        if let (Some(rf), true) = (s.fire.room.as_mut(), was.is_some_and(|w| w != *open)) {
+            if let Some(rid) = rf.rooms.get(pid).copied() {
+                rf.building.set_door(rf.here, rid, *open);
+            }
+        }
+    }
+    s.siblings = now;
 }
 
 /// Ignites the room of the scene place; true if it caught.
 pub fn ignite_room(s: &mut Scene, at: Option<Xy>) -> bool {
-    let Some(rf) = s.fire.room.as_mut() else { return false };
+    let Some(rf) = s.fire.room.as_mut() else {
+        return false;
+    };
     let here = rf.here;
     let ok = rf.building.ignite(here).unwrap_or(false);
     if ok {
@@ -260,26 +368,59 @@ pub fn add_cells(s: &mut Scene, fuel: Fuel, moisture: f64, area_m2: f64, burning
     let n = (side / edge).ceil().max(1.0) as u16;
     let step = side / f64::from(n);
     let sheltered = s.indoors;
-    let label = if fuel == Fuel::Grass { FireLabel::BurningGrass } else { FireLabel::RoomFire };
+    let label = if fuel == Fuel::Grass {
+        FireLabel::BurningGrass
+    } else {
+        FireLabel::RoomFire
+    };
     for i in 0..n {
         for j in 0..n {
             let c = Xy::new((f64::from(i) + 0.5) * step, (f64::from(j) + 0.5) * step);
-            let under = burning_at.is_some_and(|p| (p.x - c.x).abs() <= step / 2.0 + 1e-9 && (p.y - c.y).abs() <= step / 2.0 + 1e-9);
+            let under = burning_at.is_some_and(|p| {
+                (p.x - c.x).abs() <= step / 2.0 + 1e-9 && (p.y - c.y).abs() <= step / 2.0 + 1e-9
+            });
             let burning = under && moisture < fuel.mx_pct();
-            let cell = FireCell { fuel, moisture_pct: moisture, area_m2: step * step, sheltered, state: if burning { CellState::Burning } else { CellState::Unlit }, burn_s: 0.0 };
-            s.fire.fires.insert(FireId::Grass(i, j), PlaceFire { body: FireBody::Cell(cell), at: c, label, radius_m: math::sqrt(step * step / math::PI) });
+            let cell = FireCell {
+                fuel,
+                moisture_pct: moisture,
+                area_m2: step * step,
+                sheltered,
+                state: if burning {
+                    CellState::Burning
+                } else {
+                    CellState::Unlit
+                },
+                burn_s: 0.0,
+            };
+            s.fire.fires.insert(
+                FireId::Grass(i, j),
+                PlaceFire {
+                    body: FireBody::Cell(cell),
+                    at: c,
+                    label,
+                    radius_m: math::sqrt(step * step / math::PI),
+                },
+            );
             if i + 1 < n {
-                s.fire.cell_links.push((FireId::Grass(i, j), FireId::Grass(i + 1, j), 90.0, step));
+                s.fire
+                    .cell_links
+                    .push((FireId::Grass(i, j), FireId::Grass(i + 1, j), 90.0, step));
             }
             if j + 1 < n {
-                s.fire.cell_links.push((FireId::Grass(i, j), FireId::Grass(i, j + 1), 0.0, step));
+                s.fire
+                    .cell_links
+                    .push((FireId::Grass(i, j), FireId::Grass(i, j + 1), 0.0, step));
             }
         }
     }
     if burning_at.is_none() {
         // a hazard fire: the cell nearest the arena centre burns
         let mid = (n / 2, n / 2);
-        if let Some(PlaceFire { body: FireBody::Cell(c), .. }) = s.fire.fires.get_mut(&FireId::Grass(mid.0, mid.1)) {
+        if let Some(PlaceFire {
+            body: FireBody::Cell(c),
+            ..
+        }) = s.fire.fires.get_mut(&FireId::Grass(mid.0, mid.1))
+        {
             if c.moisture_pct < c.fuel.mx_pct() {
                 c.state = CellState::Burning;
             }
@@ -293,13 +434,17 @@ pub fn hazard_fires(s: &mut Scene, w: &LinkWorld<'_>) {
         return;
     }
     let Some(site) = s.site else { return };
-    let Some(st) = w.state.sites.get(site) else { return };
+    let Some(st) = w.state.sites.get(site) else {
+        return;
+    };
     // The hazards link starts after this one, so `hazards::window` has no ledger offset yet: the
     // start is converted here.
     let at = st.ledger_minute(w.state.epoch, s.start);
     // A fire that has burnt out before the scene starts is not lit again (not listed).
     let fires = crate::hazards::place_fires(w, site, at);
-    let Some(bp) = fires.get(&s.place) else { return };
+    let Some(bp) = fires.get(&s.place) else {
+        return;
+    };
     if s.fire.room.is_some() && s.indoors {
         ignite_room(s, None);
     } else {
@@ -325,7 +470,9 @@ fn follow_and_aflame(s: &mut Scene) -> Vec<SceneEvent> {
     let mut out = Vec::new();
     let ids: Vec<ActorId> = s.fire.aflame.keys().copied().collect();
     for a in ids {
-        let Some(af) = s.fire.aflame.get_mut(&a) else { continue };
+        let Some(af) = s.fire.aflame.get_mut(&a) else {
+            continue;
+        };
         af.left_s -= dt;
         let fid = af.fire;
         let left = af.left_s;
@@ -333,10 +480,24 @@ fn follow_and_aflame(s: &mut Scene) -> Vec<SceneEvent> {
         if left <= 0.0 || !lit {
             s.fire.aflame.remove(&a);
             s.fire.carried.remove(&fid);
-            if let Some(PlaceFire { body: FireBody::Source(src), .. }) = s.fire.fires.get_mut(&fid) {
+            if let Some(PlaceFire {
+                body: FireBody::Source(src),
+                ..
+            }) = s.fire.fires.get_mut(&fid)
+            {
                 if src.lit {
                     src.lit = false;
-                    out.push(SceneEvent::new(SceneEventKind::FireOut { fire: fid, cause: FireOutCause::BurntOut }, Some(a), moment).on(Target::Fire(fid)));
+                    out.push(
+                        SceneEvent::new(
+                            SceneEventKind::FireOut {
+                                fire: fid,
+                                cause: FireOutCause::BurntOut,
+                            },
+                            Some(a),
+                            moment,
+                        )
+                        .on(Target::Fire(fid)),
+                    );
                 }
             }
         }
@@ -344,33 +505,67 @@ fn follow_and_aflame(s: &mut Scene) -> Vec<SceneEvent> {
     out
 }
 
-/// Lit held items burn down (w2 3.4 resolve 3): torches and candles are consumed, lamps go out.
-fn burn_down(s: &mut Scene, w_lit: &mut BTreeMap<ItemId, f64>) -> Vec<SceneEvent> {
+/// Lit things burn down (w2 3.4 resolve 3), in a hand, on the ground or in a bag: torches and candles are used
+/// up, a lamp goes out and is filled again (gap `fire.lamp_refilled`: nobody counts the oil).
+fn burn_down(s: &mut Scene) -> Vec<SceneEvent> {
     let dt = s.step_s;
     let moment = s.moment;
     let mut out = Vec::new();
-    let ids: Vec<ItemId> = s.items.values().filter(|i| i.lit() && !i.in_bag() && i.holder.is_some() && i.burn_min.is_some()).map(|i| i.id).collect();
+    let ids: Vec<ItemId> = s
+        .items
+        .values()
+        .filter(|i| i.lit() && i.burn_min.is_some())
+        .map(|i| i.id)
+        .collect();
     for i in ids {
-        let Some(it) = s.items.get(&i).cloned() else { continue };
-        let t = w_lit.entry(i).or_insert(0.0);
-        *t += dt;
-        if *t >= it.burn_min.unwrap_or(f64::INFINITY) * 60.0 {
-            w_lit.remove(&i);
-            let consumable = it.torch || it.spec == "candle";
-            if consumable {
-                s.consume(i);
-            } else if let Some(x) = s.items.get_mut(&i) {
-                x.state = ItemState::Whole;
-            }
-            out.push(SceneEvent::new(SceneEventKind::FireOut { fire: FireId::Hand(i), cause: FireOutCause::BurntOut }, it.holder, moment).on(Target::Item(i)));
+        let Some(x) = s.items.get_mut(&i) else {
+            continue;
+        };
+        x.burnt_s += dt;
+        if !x.burnt_out() {
+            continue;
         }
+        let holder = x.holder;
+        if x.torch || x.spec == "candle" {
+            s.effects.push(Effect::ItemState {
+                item: i,
+                from: None,
+                to: ItemState::Broken,
+            });
+            s.consume(i);
+        } else {
+            x.state = ItemState::Whole;
+            x.burnt_s = 0.0;
+            let spec = x.spec.clone();
+            s.effects.push(Effect::ItemState {
+                item: i,
+                from: None,
+                to: ItemState::Whole,
+            });
+            s.gap(LinkId::FireActs, "fire.lamp_refilled", spec);
+        }
+        out.push(
+            SceneEvent::new(
+                SceneEventKind::FireOut {
+                    fire: FireId::Hand(i),
+                    cause: FireOutCause::BurntOut,
+                },
+                holder,
+                moment,
+            )
+            .on(Target::Item(i)),
+        );
     }
     out
 }
 
 fn say_once(s: &mut Scene, line: FireLine, out: &mut Vec<SceneEvent>) {
     if s.fire.said.insert(line) {
-        out.push(SceneEvent::new(SceneEventKind::FireLine(line), None, s.moment));
+        out.push(SceneEvent::new(
+            SceneEventKind::FireLine(line),
+            None,
+            s.moment,
+        ));
     }
 }
 
@@ -379,15 +574,30 @@ fn room_step(s: &mut Scene) -> Vec<SceneEvent> {
     let dt = s.step_s;
     let mut out = Vec::new();
     let air = s.air_c().zip(s.air_bar.map(|p| 1000.0 * p));
-    let Some(rf) = s.fire.room.as_mut() else { return out };
-    let before: BTreeMap<RoomId, RoomPhase> = rf.building.rooms.iter().map(|(k, r)| (*k, r.phase)).collect();
-    let stepped = if rf.any_burning() { rf.building.step(dt).err() } else { None };
+    let Some(rf) = s.fire.room.as_mut() else {
+        return out;
+    };
+    let before: BTreeMap<RoomId, RoomPhase> = rf
+        .building
+        .rooms
+        .iter()
+        .map(|(k, r)| (*k, r.phase))
+        .collect();
+    let stepped = if rf.any_burning() {
+        rf.building.step(dt).err()
+    } else {
+        None
+    };
     let here = rf.here;
     let mut lines = Vec::new();
     for (id, r) in &rf.building.rooms {
         let was = before.get(id).copied().unwrap_or(RoomPhase::Unlit);
         if !was.burning() && r.phase.burning() {
-            lines.push(if *id == here { FireLine::FromBehindDoor } else { FireLine::BehindWall });
+            lines.push(if *id == here {
+                FireLine::FromBehindDoor
+            } else {
+                FireLine::BehindWall
+            });
         }
         if *id == here && r.phase == RoomPhase::Full && was != RoomPhase::Full {
             lines.push(FireLine::Flashover);
@@ -412,18 +622,43 @@ fn room_step(s: &mut Scene) -> Vec<SceneEvent> {
         if r.phase.burning() {
             let q = r.q_w.max(0.0);
             let ncv = ffuel::wood_ncv_dry_j_kg(0.0).max(1.0);
-            let mut src = FireSource::new(SourceKind::Campfire, ((r.e_total_j - r.e_rel_j).max(0.0) / ncv).max(1e-6));
+            let mut src = FireSource::new(
+                SourceKind::Campfire,
+                ((r.e_total_j - r.e_rel_j).max(0.0) / ncv).max(1e-6),
+            );
             src.power_w = Some(q);
             src.burn_kg_h = Some(q / ncv * 3600.0);
             src.lit = q > 0.0;
-            let at = s.fire.ign_at.unwrap_or(Xy::new(s.side_m / 2.0, s.side_m / 2.0));
+            let at = s
+                .fire
+                .ign_at
+                .unwrap_or(Xy::new(s.side_m / 2.0, s.side_m / 2.0));
             let radius = math::sqrt(r.burning_area_m2().max(0.0) / math::PI);
             let was_lit = s.fire.fires.get(&FireId::Room).is_some_and(|f| f.lit());
-            s.fire.fires.insert(FireId::Room, PlaceFire { body: FireBody::Source(src), at, label: FireLabel::RoomFire, radius_m: radius });
+            s.fire.fires.insert(
+                FireId::Room,
+                PlaceFire {
+                    body: FireBody::Source(src),
+                    at,
+                    label: FireLabel::RoomFire,
+                    radius_m: radius,
+                },
+            );
             if !was_lit && q > 0.0 {
-                let told = s.fire.room.as_mut().is_some_and(|rf| std::mem::take(&mut rf.lit_told));
+                let told = s
+                    .fire
+                    .room
+                    .as_mut()
+                    .is_some_and(|rf| std::mem::take(&mut rf.lit_told));
                 if !told {
-                    out.push(SceneEvent::new(SceneEventKind::FireLit { fire: FireId::Room }, None, s.moment).on(Target::House));
+                    out.push(
+                        SceneEvent::new(
+                            SceneEventKind::FireLit { fire: FireId::Room },
+                            None,
+                            s.moment,
+                        )
+                        .on(Target::House),
+                    );
                 }
             }
         } else {
@@ -431,10 +666,24 @@ fn room_step(s: &mut Scene) -> Vec<SceneEvent> {
             if let Some(rf) = s.fire.room.as_mut() {
                 rf.lit_told = false;
             }
-            if let Some(PlaceFire { body: FireBody::Source(src), .. }) = s.fire.fires.get_mut(&FireId::Room) {
+            if let Some(PlaceFire {
+                body: FireBody::Source(src),
+                ..
+            }) = s.fire.fires.get_mut(&FireId::Room)
+            {
                 if src.lit {
                     src.lit = false;
-                    out.push(SceneEvent::new(SceneEventKind::FireOut { fire: FireId::Room, cause: FireOutCause::BurntOut }, None, s.moment).on(Target::House));
+                    out.push(
+                        SceneEvent::new(
+                            SceneEventKind::FireOut {
+                                fire: FireId::Room,
+                                cause: FireOutCause::BurntOut,
+                            },
+                            None,
+                            s.moment,
+                        )
+                        .on(Target::House),
+                    );
                 }
             }
         }
@@ -457,7 +706,9 @@ fn room_step(s: &mut Scene) -> Vec<SceneEvent> {
         };
         let fed = s.fire.fed.entry(a).or_insert(0.0);
         match (&sm, on && alive) {
-            (Some(sm), true) => *fed += smoke::fed_rate_per_min(sm.co_ppm.unwrap_or(0.0)) * dt / 60.0,
+            (Some(sm), true) => {
+                *fed += smoke::fed_rate_per_min(sm.co_ppm.unwrap_or(0.0)) * dt / 60.0
+            }
             _ => *fed *= decay,
         }
         let f = *fed;
@@ -465,7 +716,8 @@ fn room_step(s: &mut Scene) -> Vec<SceneEvent> {
             s.fire.down.insert(a);
             if let Some(x) = s.actor_mut(a) {
                 x.unconscious = true;
-                if !in_water && matches!(x.posture, Posture::Stand | Posture::Kneel | Posture::Sit) {
+                if !in_water && matches!(x.posture, Posture::Stand | Posture::Kneel | Posture::Sit)
+                {
                     x.posture = Posture::LieDown;
                 }
             }
@@ -479,7 +731,12 @@ fn room_step(s: &mut Scene) -> Vec<SceneEvent> {
 fn ground_items_catch(s: &mut Scene) -> Vec<SceneEvent> {
     let mut out = Vec::new();
     let q_ig = s.config.item_ignition_kw_m2;
-    let ids: Vec<ItemId> = s.items.values().filter(|i| i.holder.is_none() && i.at.is_some() && !i.lit()).map(|i| i.id).collect();
+    let ids: Vec<ItemId> = s
+        .items
+        .values()
+        .filter(|i| i.holder.is_none() && i.at.is_some() && !i.lit())
+        .map(|i| i.id)
+        .collect();
     if ids.is_empty() {
         return out;
     }
@@ -488,10 +745,16 @@ fn ground_items_catch(s: &mut Scene) -> Vec<SceneEvent> {
         return out;
     };
     for i in ids {
-        let Some(it) = s.items.get(&i).cloned() else { continue };
+        let Some(it) = s.items.get(&i).cloned() else {
+            continue;
+        };
         let Some(p) = it.at else { continue };
-        let Some(mat) = it.material.clone() else { continue };
-        let Some(model) = ffuel::burn_model(we_environ::materials::table(), &mat) else { continue };
+        let Some(mat) = it.material.clone() else {
+            continue;
+        };
+        let Some(model) = ffuel::burn_model(we_environ::materials::table(), &mat) else {
+            continue;
+        };
         let mut q = 0.0;
         let mut inside = false;
         for (fid, f) in &s.fire.fires {
@@ -508,14 +771,37 @@ fn ground_items_catch(s: &mut Scene) -> Vec<SceneEvent> {
         }
         // unknown pressure: how long the water in it takes to boil off is not known, nothing catches
         let Some(boil) = boil_c(s) else { return out };
-        if ffuel::catches(&model, s.step_s, o2_pct(s), air, it.water_share().unwrap_or(1.0), boil) {
+        if ffuel::catches(
+            &model,
+            s.step_s,
+            o2_pct(s),
+            air,
+            it.water_share().unwrap_or(1.0),
+            boil,
+        ) {
             let n = s.fire.next_n();
             let fid = FireId::Thing(n);
-            let mut src = new_source(SourceKind::Campfire, it.mass_kg, 100.0 * it.water_share().unwrap_or(0.0), true);
+            let mut src = new_source(
+                SourceKind::Campfire,
+                it.mass_kg,
+                100.0 * it.water_share().unwrap_or(0.0),
+                true,
+            );
             src.stack = Some(DEFAULT_STACK);
-            s.fire.fires.insert(fid, PlaceFire { body: FireBody::Source(src), at: p, label: FireLabel::BurningThing, radius_m: 0.0 });
+            s.fire.fires.insert(
+                fid,
+                PlaceFire {
+                    body: FireBody::Source(src),
+                    at: p,
+                    label: FireLabel::BurningThing,
+                    radius_m: 0.0,
+                },
+            );
             s.consume(i);
-            out.push(SceneEvent::new(SceneEventKind::FireLit { fire: fid }, None, s.moment).on(Target::Item(i)));
+            out.push(
+                SceneEvent::new(SceneEventKind::FireLit { fire: fid }, None, s.moment)
+                    .on(Target::Item(i)),
+            );
         }
     }
     out

@@ -6,6 +6,7 @@ use crate::engine::StopReason;
 use crate::scene::fixture::{bare, lame_leg, open, open_with_step, people};
 use crate::ControlMode;
 use we_contracts::genesis::GenesisSpec;
+use we_contracts::scales::DoorState;
 use we_core::id::{EventSeq, WorldSeed};
 use we_core::record::MemStore;
 use we_sim::SimEvent;
@@ -14,8 +15,11 @@ use we_sim::SimEvent;
 fn a_visitor_waits_at_a_closed_door_and_goes() {
     let mut e = bare(61, 5, |c| c.scene.guest_wait = 2);
     let p = people(&e);
-    let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+    // Nobody lives on the street, so nobody opens its door himself.
+    let id = open_at(&mut e, true);
     let place = e.scenes[&id].spec.place;
+    e.st.marks
+        .set_door(we_sim::marks::door_of(place), DoorState::Closed);
     {
         let run = e.scenes.get_mut(&id).unwrap();
         run.scene.door_xy = Some(Xy { x: 0.0, y: 1.0 });
@@ -23,19 +27,35 @@ fn a_visitor_waits_at_a_closed_door_and_goes() {
         run.world_seen.remove(&ActorId::Person(p[2]));
     }
     crate::engine::put(&mut e.st, ActorId::Person(p[2]), place);
-    let wait = e.patience(p[2], &[p[0], p[1]]);
+    let wait = e.patience(p[2], &e.scenes[&id].cast_persons());
     assert!((1..=3).contains(&wait));
     e.arrivals(id);
     assert_eq!(e.scenes[&id].at_door.get(&ActorId::Person(p[2])), Some(&0));
+    let outside = e.st.whereabouts.place_of(ActorId::Person(p[2])).unwrap();
+    let g = &e.graphs[&e.scenes[&id].site];
+    assert!(
+        outside != place && g.neighbours(place).iter().any(|(to, _)| *to == outside),
+        "he stands in front of the door"
+    );
     for w in 1..wait {
         e.arrivals(id);
         assert_eq!(e.scenes[&id].at_door.get(&ActorId::Person(p[2])), Some(&w));
     }
     e.arrivals(id);
     assert!(e.scenes[&id].at_door.is_empty());
-    assert!(e.scenes[&id].world_seen.contains(&ActorId::Person(p[2])));
+    assert!(
+        !e.scenes[&id].world_seen.contains(&ActorId::Person(p[2])),
+        "he can come again"
+    );
+    assert_eq!(
+        e.st.whereabouts.place_of(ActorId::Person(p[2])),
+        Some(outside),
+        "gone, he is still outside"
+    );
     // The door opened: the next arrival comes straight in as a visitor.
     e.scenes.get_mut(&id).unwrap().scene.door_open = true;
+    e.st.marks
+        .set_door(we_sim::marks::door_of(place), DoorState::Open);
     e.scenes
         .get_mut(&id)
         .unwrap()
@@ -53,7 +73,7 @@ fn a_visitor_waits_at_a_closed_door_and_goes() {
 fn a_visitor_called_through_the_door_comes_in_and_greets() {
     let mut e = bare(61, 5, |c| c.scene.guest_wait = 4);
     let p = people(&e);
-    let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+    let id = open_at(&mut e, true);
     let place = e.scenes[&id].spec.place;
     {
         let run = e.scenes.get_mut(&id).unwrap();
@@ -77,7 +97,9 @@ fn a_visitor_called_through_the_door_comes_in_and_greets() {
             &text,
             we_contracts::scales::Volume::Normal,
             we_contracts::scales::SpeechAct::Call,
-            Some(v),
+            Some(&we_contracts::scene::Addressee::Person(v)),
+            None,
+            false,
             &mut inbox,
         );
         assert!(run.called.contains(&v));
@@ -177,13 +199,12 @@ fn a_bare_scene_without_weather_or_light_has_no_env_and_says_so() {
         let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
         let s = &e.scenes[&id].scene;
         let has_env = (s.env.is_some(), s.outside.is_some());
-        let about: Vec<String> = e
-            .st
-            .gaps
-            .seen()
-            .filter(|(c, _)| c.as_str() == "world.scene.env")
-            .map(|(_, about)| about.unwrap_or("").to_string())
-            .collect();
+        let about: Vec<String> =
+            e.st.gaps
+                .seen()
+                .filter(|(c, _)| c.as_str() == "world.scene.env")
+                .map(|(_, about)| about.unwrap_or("").to_string())
+                .collect();
         (has_env, about)
     };
     let row = |about: &[&str]| about.iter().map(|x| x.to_string()).collect::<Vec<_>>();
@@ -201,7 +222,10 @@ fn a_bare_scene_without_weather_or_light_has_no_env_and_says_so() {
         c.bare_lux = None;
     });
     both.1.sort();
-    assert_eq!(both, ((false, false), row(&["no light", "no weather sample"])));
+    assert_eq!(
+        both,
+        ((false, false), row(&["no light", "no weather sample"]))
+    );
 }
 
 /// On a planet a scene and a road of the same minute lie in the same light: the full sky (sun,
@@ -248,13 +272,18 @@ fn the_light_of_a_planet_scene_is_the_light_of_its_roads() {
         let start = wx.base.instant_of_weather_h((hour + i) as f64).unwrap();
         let at = start.saturating_add(Span::minutes(30));
         run.scene.outside = None;
-        e.refresh_env(&mut run.scene, run.site, false, &mut EnvCache::default(), at);
+        e.refresh_env(
+            &mut run.scene,
+            run.site,
+            false,
+            &mut EnvCache::default(),
+            at,
+        );
         let scene = run.scene.outside.as_ref().expect("an outside point").lux;
         let road = we_sim::sky::outside_body_env(&e.st, &e.or, run.site, at).lux;
         assert_eq!(Some(scene), road, "hour {i}");
         let h = wx.hour(lat, lon, at).unwrap();
-        let sky =
-            we_sky::light::sky_view(&model.sky, lat, lon, e.st.epoch.seconds(at)).unwrap();
+        let sky = we_sky::light::sky_view(&model.sky, lat, lon, e.st.epoch.seconds(at)).unwrap();
         let lux = |fog: bool| we_sky::light::lux_outdoor(&sky, h.cloud, fog).unwrap();
         assert_eq!(scene, lux(h.fog), "hour {i}");
         if i == 0 {
@@ -263,11 +292,206 @@ fn the_light_of_a_planet_scene_is_the_light_of_its_roads() {
     }
 }
 
+/// A genesis planet for the scenes of a bare world.
+fn planet_model() -> std::sync::Arc<we_cosmos::assembly::PlanetModel> {
+    let cosmos = we_cosmos::PlanetCosmosService::new(we_cosmos::CosmosConfig {
+        subdiv: 2,
+        planet_cache: 2,
+        card_cache: 256,
+        ..we_cosmos::CosmosConfig::default()
+    })
+    .expect("cosmos");
+    let genesis = cosmos
+        .try_genesis_world(we_core::id::WorldSeed(1), &GenesisSpec::default())
+        .expect("a genesis planet");
+    std::sync::Arc::new(we_cosmos::assemble(&cosmos, &genesis).expect("model"))
+}
+
+/// A war of 0.30 years ago with 79 Tg of soot: 5.564 K below the climate now, on a planet of quiet skies.
+fn war_winter(e: &Engine<MemStore>) -> std::sync::Arc<we_hazards::cataclysm::CataclysmWorld> {
+    use we_hazards::cataclysm::{
+        example_planet, years_of, CataclysmWorld, ForcedEventSpec, Kind, PlanetInput,
+    };
+    let quiet = PlanetInput {
+        volcanoes: vec![],
+        co2_bar: 0.0,
+        glacial_sensitivity: 0.0,
+        ..example_planet(3, 8e9, 48)
+    };
+    let war = ForcedEventSpec::new(Kind::NuclearWar, years_of(&e.st.epoch, e.st.now) - 0.30)
+        .at(10.0, 20.0)
+        .with_scale(5)
+        .num("share_used", 1.0)
+        .num("warheads", 1500.0)
+        .num("warhead_kt", 100.0);
+    std::sync::Arc::new(CataclysmWorld::new(1, quiet, vec![], vec![war]).expect("a war"))
+}
+
+/// The air of a scene, of a road and of the hour of a plot is one air, under the dust of a war too; open
+/// water has lived in that air.
+#[test]
+fn a_scene_a_road_and_a_plot_lie_in_the_same_cold_air() {
+    let mut e = bare(69, 3, |_| {});
+    let id = open_at(&mut e, true);
+    let mut run = e.scenes.remove(&id).unwrap();
+    let model = planet_model();
+    let planet = &model.planet;
+    let land = (0..planet.n_cells() as u32)
+        .filter_map(|i| planet.cell(i).ok())
+        .find(|c| {
+            c.land
+                && c.lat.abs() < 45.0
+                && planet.gradient(c.lat, c.lon, 1.0).is_ok()
+                && surround::hydro_of(planet, c.lat, c.lon).is_some_and(|h| {
+                    we_environ::water::body_depth(&h, &planet.channel_law()).is_ok()
+                })
+        })
+        .expect("land with water");
+    let (lat, lon) = (land.lat, land.lon);
+    let site = e.st.sites.get_mut(run.site).unwrap();
+    (site.lat, site.lon) = (lat, lon);
+    let clear = we_sim::EngineWeather::from_model(&model, e.st.epoch);
+    e.or.model = Some(model.clone());
+    e.or.weather = Some(std::sync::Arc::new(clear.clone()));
+    let now = e.st.now;
+    let warm = e.source_water_c(run.site, now);
+
+    let war = war_winter(&e);
+    e.or.cataclysm = Some(war.clone());
+    e.or.weather = Some(std::sync::Arc::new(clear.clone().under(Some(war))));
+    let mut dry = 0;
+    for h in 0..48 {
+        let at = now.saturating_add(Span::hours(h));
+        run.scene.outside = None;
+        e.refresh_env(
+            &mut run.scene,
+            run.site,
+            false,
+            &mut EnvCache::default(),
+            at,
+        );
+        let scene = run.scene.outside.as_ref().expect("an outside point").air_c;
+        let road = we_sim::sky::outside_body_env(&e.st, &e.or, run.site, at).air_c;
+        assert_eq!(Some(scene), road, "hour {h}");
+        // An hour far from any rain keeps the whole shift; the rain moves the hours around it.
+        let calm = (-6..=6).all(|k| {
+            clear
+                .hour(lat, lon, at.saturating_add(Span::hours(k)))
+                .is_some_and(|x| x.precip_mm == 0.0)
+        });
+        let was = clear.hour(lat, lon, at).unwrap().temp_c;
+        assert!(scene < was, "hour {h}: {scene} under {was}");
+        if calm {
+            dry += 1;
+            assert!(
+                (was - scene - 5.564).abs() < 0.1,
+                "hour {h}: {was} -> {scene}"
+            );
+        }
+    }
+    assert!(dry > 0, "no dry hour in two days");
+    let cold = e.source_water_c(run.site, now);
+    let (warm, cold) = (
+        warm.expect("water without the war"),
+        cold.expect("water under the war"),
+    );
+    assert!(
+        cold <= warm && (cold < warm || warm <= 0.0),
+        "{cold} under {warm}"
+    );
+}
+
+/// The flood of the hazard ledger stands in the scene at that place as long as it lasts, on the street and on
+/// the floor of a room, and nowhere else.
+#[test]
+fn a_scene_in_a_flooded_street_stands_in_the_water() {
+    use we_contracts::scales::{Surface, WadeLevel};
+    for on_street in [true, false] {
+        let mut e = bare(68, 3, |_| {});
+        let id = open_at(&mut e, on_street);
+        let mut run = e.scenes.remove(&id).unwrap();
+        let (site, place, at) = (run.site, run.scene.place, e.st.now);
+        let minute = e.st.sites.get(site).unwrap().ledger_minute(e.st.epoch, at);
+        let elsewhere = e.graphs[&site].neighbours(place)[0].0;
+        let put_flood = |e: &mut Engine<MemStore>, place: PlaceId| {
+            let ledger = &mut e.st.sites.get_mut(site).unwrap().hazards;
+            ledger.water = vec![we_hazards::local::FloodedPlace {
+                event: "flood.test".into(),
+                place,
+                from: minute,
+                until: minute + 30,
+                depth_m: 2.0,
+                flow_ms: 0.5,
+            }];
+        };
+        let env = |e: &mut Engine<MemStore>, run: &mut SceneRun, at: Instant| {
+            e.refresh_env(&mut run.scene, site, false, &mut EnvCache::default(), at);
+            run.scene
+                .env
+                .clone()
+                .expect("a bare world has an environment")
+        };
+        put_flood(&mut e, elsewhere);
+        assert!(
+            env(&mut e, &mut run, at).water.is_none(),
+            "the water is next door"
+        );
+        put_flood(&mut e, place);
+        let wet = env(&mut e, &mut run, at);
+        let w = wet.water.as_ref().expect("the flood");
+        assert_eq!(
+            (w.depth_m, w.flow_ms, w.kind.as_str(), w.wade),
+            (2.0, 0.5, "flood", WadeLevel::Swim)
+        );
+        assert_eq!(wet.ground.surface, Surface::ShallowWater);
+        assert!(
+            w.temp_c.is_none() && w.temp_gap.is_some(),
+            "a bare world has no history of its weather"
+        );
+        assert!(
+            run.scene.outside.as_ref().unwrap().water.is_none(),
+            "the outside of the site stays dry"
+        );
+        let after = env(&mut e, &mut run, at.saturating_add(Span::minutes(30)));
+        assert!(
+            after.water.is_none() && after.ground.surface == Surface::Dry,
+            "the water ran off"
+        );
+    }
+}
+
+/// Who has a point in the place, because he has not left it, is seated there; a point outside the arena is none.
+#[test]
+fn who_has_not_left_the_place_stands_where_he_stood() {
+    let mut e = bare(62, 3, |_| {});
+    let p = people(&e);
+    let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
+    let spec = e.scenes[&id].spec.clone();
+    let now = e.st.now;
+    let (at, far) = (Xy { x: 1.0, y: 1.0 }, Xy { x: 400.0, y: 1.0 });
+    e.st.whereabouts
+        .relocate(ActorId::Person(p[0]), spec.place, Some(at), now);
+    e.st.whereabouts
+        .relocate(ActorId::Person(p[1]), spec.place, Some(far), now);
+    let seats = e.seat_cast(&spec, None, 10.0);
+    assert_eq!(seats[&ActorId::Person(p[0])].0, at);
+    let other = seats[&ActorId::Person(p[1])].0;
+    assert!(other.x <= 10.0 && other != far, "{other:?}");
+}
+
 /// Opens a daily scene of two people on the street or in the home of the first.
 fn open_at(e: &mut Engine<we_core::record::MemStore>, on_street: bool) -> SceneId {
     let p = people(e);
-    let graph = e.graphs.values().find(|g| g.home_of.contains_key(&p[0])).unwrap();
-    let place = if on_street { graph.street } else { graph.home_of[&p[0]] };
+    let graph = e
+        .graphs
+        .values()
+        .find(|g| g.home_of.contains_key(&p[0]))
+        .unwrap();
+    let place = if on_street {
+        graph.street
+    } else {
+        graph.home_of[&p[0]]
+    };
     assert!(crate::engine::put(&mut e.st, ActorId::Person(p[0]), place));
     let id = open(e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
     assert_eq!(e.scenes[&id].scene.light == Light::Outdoor, on_street);
@@ -284,21 +508,44 @@ fn rain_makes_mud_in_a_scene_only_from_the_decided_threshold() {
             c.sim.mud_rain_mm = mud_rain_mm;
         });
         let id = open_at(&mut e, on_street);
-        let out = e.scenes[&id].scene.outside.as_ref().expect("an outside point");
-        let gap = e
-            .st
-            .gaps
-            .seen()
-            .any(|(c, about)| c.as_str() == we_sim::sky::MUD_GAP && about == Some(MUD_ABOUT));
+        let out = e.scenes[&id]
+            .scene
+            .outside
+            .as_ref()
+            .expect("an outside point");
+        let gap =
+            e.st.gaps
+                .seen()
+                .any(|(c, about)| c.as_str() == we_sim::sky::MUD_GAP && about == Some(MUD_ABOUT));
         (out.ground.surface, gap)
     };
     assert_eq!(ground(true, 3.0, None), (Surface::Dry, true));
-    assert_eq!(ground(true, 0.0, None), (Surface::Dry, false), "no rain, nothing undecided");
-    assert_eq!(ground(true, 3.0, Some(5.0)), (Surface::Mud, false), "9 mm in the window");
-    assert_eq!(ground(true, 1.0, Some(5.0)), (Surface::Dry, false), "3 mm in the window");
+    assert_eq!(
+        ground(true, 0.0, None),
+        (Surface::Dry, false),
+        "no rain, nothing undecided"
+    );
+    assert_eq!(
+        ground(true, 3.0, Some(5.0)),
+        (Surface::Mud, false),
+        "9 mm in the window"
+    );
+    assert_eq!(
+        ground(true, 1.0, Some(5.0)),
+        (Surface::Dry, false),
+        "3 mm in the window"
+    );
     // The outside point of a room lies in the same rain, but nobody there stands on that ground.
-    assert_eq!(ground(false, 3.0, None), (Surface::Dry, false), "a room has a floor");
-    assert_eq!(ground(false, 3.0, Some(5.0)), (Surface::Mud, false), "the mud at the door");
+    assert_eq!(
+        ground(false, 3.0, None),
+        (Surface::Dry, false),
+        "a room has a floor"
+    );
+    assert_eq!(
+        ground(false, 3.0, Some(5.0)),
+        (Surface::Mud, false),
+        "the mud at the door"
+    );
 }
 
 #[test]
@@ -310,20 +557,35 @@ fn frost_without_snow_in_the_window_leaves_the_snow_of_a_scene_undecided() {
             (w.air_c, w.precip_mm_h) = (air_c, precip_mm_h);
         });
         let id = open_at(&mut e, on_street);
-        let out = e.scenes[&id].scene.outside.as_ref().expect("an outside point");
-        let gap = e
-            .st
-            .gaps
-            .seen()
-            .any(|(c, about)| c.as_str() == we_sim::sky::SNOW_GAP && about == Some(SNOW_ABOUT));
+        let out = e.scenes[&id]
+            .scene
+            .outside
+            .as_ref()
+            .expect("an outside point");
+        let gap =
+            e.st.gaps
+                .seen()
+                .any(|(c, about)| c.as_str() == we_sim::sky::SNOW_GAP && about == Some(SNOW_ABOUT));
         (out.ground.surface, out.ground.footing, gap)
     };
     let dry = (Surface::Dry, Footing::Good);
-    assert_eq!(ground(true, -10.0, 0.0), (dry.0, dry.1, true), "older snow may lie");
-    assert_eq!(ground(true, 10.0, 0.0), (dry.0, dry.1, false), "no sign of snow");
+    assert_eq!(
+        ground(true, -10.0, 0.0),
+        (dry.0, dry.1, true),
+        "older snow may lie"
+    );
+    assert_eq!(
+        ground(true, 10.0, 0.0),
+        (dry.0, dry.1, false),
+        "no sign of snow"
+    );
     let snow = (Surface::Snow, Footing::Poor, false);
     assert_eq!(ground(true, -10.0, 0.1), snow, "the snow is seen");
-    assert_eq!(ground(false, -10.0, 0.0), (dry.0, dry.1, false), "a room has a floor");
+    assert_eq!(
+        ground(false, -10.0, 0.0),
+        (dry.0, dry.1, false),
+        "a room has a floor"
+    );
 }
 
 #[test]
@@ -332,8 +594,11 @@ fn the_ground_and_light_of_the_scene_set_the_seconds_of_a_step() {
     let mut e = bare(65, 3, |_| {});
     let p = people(&e);
     let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
-    e.st.people.get_mut(p[0]).and_then(|x| x.body.as_mut()).unwrap().posture =
-        we_contracts::scales::Posture::Stand;
+    e.st.people
+        .get_mut(p[0])
+        .and_then(|x| x.body.as_mut())
+        .unwrap()
+        .posture = we_contracts::scales::Posture::Stand;
     let mut run = e.scenes.remove(&id).unwrap();
     let at = run.next_time();
     let pending = |verb: &str| crate::control::Pending {
@@ -349,7 +614,9 @@ fn the_ground_and_light_of_the_scene_set_the_seconds_of_a_step() {
         env.ground.slope_deg = slope_deg;
         env.ground.surface = surface;
         env.lux = lux;
-        e.pending_seconds(&run, ActorId::Person(p[0]), &pending(verb), at, || unreachable!("the scene has its own point"))
+        e.pending_seconds(&run, ActorId::Person(p[0]), &pending(verb), at, || {
+            unreachable!("the scene has its own point")
+        })
     };
     let flat = secs("walk", 0.0, Surface::Dry, 1000.0);
     assert!(flat > 0.0 && flat < 60.0, "{flat}");
@@ -393,13 +660,12 @@ fn an_unfit_wound_of_a_body_held_by_a_scene_is_a_gap_of_the_world() {
         settled,
         "no daily tick ran: the scene reported the gap"
     );
-    let got: Vec<&str> = e
-        .st
-        .gaps
-        .seen()
-        .filter(|(c, _)| c.as_str() == we_sim::daily::WOUND_ROW_GAP)
-        .filter_map(|(_, about)| about)
-        .collect();
+    let got: Vec<&str> =
+        e.st.gaps
+            .seen()
+            .filter(|(c, _)| c.as_str() == we_sim::daily::WOUND_ROW_GAP)
+            .filter_map(|(_, about)| about)
+            .collect();
     let want = format!("{:?}:{}", ActorId::Person(p[0]), WoundId(3));
     assert_eq!(got, vec![want.as_str()]);
 }

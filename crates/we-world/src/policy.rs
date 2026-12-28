@@ -7,14 +7,15 @@
 use crate::config::UrgeWeights;
 use crate::stage::{act_line, speech_urge, UrgeIn};
 use serde::{Deserialize, Serialize};
+use we_contracts::body::VisibleSign;
 use we_contracts::control::{
-    Controller, Decision, EntityRef, Intent, MenuItem, Observation, Speech, TickMode,
-};
-use we_contracts::scales::{
-    Band4, Breath, CostClass, DistBand, FearState, MoveClass, NeedKey, PainBand, PlaceKind,
-    SpeechAct, TargetKind, Volume, WarmthView,
+    Controller, Decision, EntityRef, Intent, MenuItem, Observation, SeenEntity, Speech, TickMode,
 };
 use we_contracts::perception::SpeechText;
+use we_contracts::scales::{
+    Band4, Breath, CostClass, DistBand, EntityKind, FearState, MoveClass, NeedKey, PainBand,
+    PlaceKind, SpeechAct, TargetKind, Volume, WarmthView,
+};
 use we_core::time::Span;
 
 /// Weights of the utility terms (\[NEW\], owner-tunable; all dimensionless).
@@ -103,6 +104,15 @@ fn need_of(verb: &str) -> Option<&'static [NeedKey]> {
     }
 }
 
+/// Somebody one can talk to: not lying still, not asleep.
+fn company(s: &SeenEntity) -> bool {
+    s.kind == EntityKind::Person
+        && !s
+            .signs
+            .iter()
+            .any(|v| matches!(v, VisibleSign::Still | VisibleSign::Asleep))
+}
+
 impl NpcPolicy {
     pub fn new(talkative: f64) -> NpcPolicy {
         NpcPolicy {
@@ -187,6 +197,7 @@ impl NpcPolicy {
     pub fn urge(&self, obs: &Observation) -> f64 {
         let near_known = obs.seen.iter().any(|s| {
             matches!(s.who, EntityRef::Known(_))
+                && company(s)
                 && s.distance.is_none_or(|d| d <= DistBand::FewSteps)
         });
         let input = UrgeIn {
@@ -224,8 +235,12 @@ impl Controller for NpcPolicy {
         let pick = self.choose(obs);
         let speak = self.urge(obs) >= self.weights.speak_at
             && obs.me.speech_syllables.is_some_and(|n| n >= 2)
-            && !obs.seen.is_empty();
-        self.spoke_run = if speak { self.spoke_run.saturating_add(1) } else { 0 };
+            && obs.seen.iter().any(company);
+        self.spoke_run = if speak {
+            self.spoke_run.saturating_add(1)
+        } else {
+            0
+        };
         let waiting = pick.is_none_or(|m| m.verb.as_str() == "wait");
         if waiting && !speak && obs.tick.mode == TickMode::Daily {
             return Decision::Wait(Span::minutes(self.weights.wait_min.max(1)));
@@ -252,6 +267,7 @@ impl Controller for NpcPolicy {
                 to: None,
                 lang: None,
                 about: None,
+                content: None,
             });
         }
         intent.tick = Some(obs.tick.n);

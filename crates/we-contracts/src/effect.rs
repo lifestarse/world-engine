@@ -108,16 +108,32 @@ scale!(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProcessOp {
-    Start { id: ProcessId, actor: ActorId, class: ClassId, until: Instant },
-    Progress { id: ProcessId, done: Permille },
-    Interrupt { id: ProcessId, why: crate::actions::CodeKey },
-    Finish { id: ProcessId },
+    Start {
+        id: ProcessId,
+        actor: ActorId,
+        class: ClassId,
+        until: Instant,
+    },
+    Progress {
+        id: ProcessId,
+        done: Permille,
+    },
+    Interrupt {
+        id: ProcessId,
+        why: crate::actions::CodeKey,
+    },
+    Finish {
+        id: ProcessId,
+    },
 }
 
 impl ProcessOp {
     pub fn id(&self) -> ProcessId {
         match self {
-            ProcessOp::Start { id, .. } | ProcessOp::Progress { id, .. } | ProcessOp::Interrupt { id, .. } | ProcessOp::Finish { id } => *id,
+            ProcessOp::Start { id, .. }
+            | ProcessOp::Progress { id, .. }
+            | ProcessOp::Interrupt { id, .. }
+            | ProcessOp::Finish { id } => *id,
         }
     }
 }
@@ -135,8 +151,25 @@ pub struct Signature {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObligationOp {
-    Create { id: ObligationId, debtor: Party, creditor: Party, amount: Money, due: Option<Instant> },
-    Close { id: ObligationId },
+    Create {
+        id: ObligationId,
+        debtor: Party,
+        creditor: Party,
+        amount: Money,
+        due: Option<Instant>,
+    },
+    Close {
+        id: ObligationId,
+    },
+}
+
+/// \[NEW\] What a theft or a robbery took.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Taken {
+    Item(ItemId),
+    Good { good: GoodId, count: i32 },
+    Money(Money),
 }
 
 /// One store operation.
@@ -148,71 +181,231 @@ pub enum Effect {
     /// `Reserves::drink_to_satiety_ml`), Sleep = minutes slept, Fatigue = MET-minutes x 10 of the
     /// act (`met10 * minutes`); Hygiene and Social only mark the time (delta unused); Warmth and
     /// Bladder are routed to the body unchanged.
-    Need { who: PersonId, need: NeedKey, delta: i32 },
-    Mood { who: PersonId, axis: MoodAxis, delta: i16 },
+    Need {
+        who: PersonId,
+        need: NeedKey,
+        delta: i32,
+    },
+    Mood {
+        who: PersonId,
+        axis: MoodAxis,
+        delta: i16,
+    },
     /// Mark a skill as used (growth happens in the mind crate).
-    Skill { who: PersonId, skill: SkillId, mark: bool },
-    Money { from: Party, to: Party, amount: Money },
-    Thing { from: Party, to: Party, good: GoodId, count: i32 },
-    Tie { a: PersonId, b: PersonId, scale: TieScale, delta: i8 },
-    Wound { who: ActorId, wound: WoundSpec },
+    Skill {
+        who: PersonId,
+        skill: SkillId,
+        mark: bool,
+    },
+    Money {
+        from: Party,
+        to: Party,
+        amount: Money,
+    },
+    Thing {
+        from: Party,
+        to: Party,
+        good: GoodId,
+        count: i32,
+    },
+    Tie {
+        a: PersonId,
+        b: PersonId,
+        scale: TieScale,
+        delta: i8,
+    },
+    Wound {
+        who: ActorId,
+        wound: WoundSpec,
+    },
     /// First aid to a wound. `degree` = the degree of the helper's check (`Success` for an aid without a
     /// check), so that the world body applies the same factor as the fight sheet.
-    Aid { who: ActorId, wound: WoundId, kind: AidKind, degree: Degree },
-    Learn { who: PersonId, fact: FactRef, source: KnowSource },
+    Aid {
+        who: ActorId,
+        wound: WoundId,
+        kind: AidKind,
+        degree: Degree,
+    },
+    Learn {
+        who: PersonId,
+        fact: FactRef,
+        source: KnowSource,
+    },
     /// Acquaintance.
-    Known { who: PersonId, whom: PersonId },
-    ItemState { item: ItemId, from: Option<ItemState>, to: ItemState },
-    ItemMoved { item: ItemId, to: crate::items::ItemAt },
+    Known {
+        who: PersonId,
+        whom: PersonId,
+    },
+    ItemState {
+        item: ItemId,
+        from: Option<ItemState>,
+        to: ItemState,
+    },
+    ItemMoved {
+        item: ItemId,
+        to: crate::items::ItemAt,
+    },
     /// Sets `Item.hidden` (an item tucked away where it lies; requests/we-sim.md 24).
-    ItemHidden { item: ItemId, hidden: bool },
+    ItemHidden {
+        item: ItemId,
+        hidden: bool,
+    },
     /// \[NEW\] Sets `Item.owner` (None = nobody's): a gift, a sale, a claim, an abandonment
     /// (requests/we-acts-social.md 3 "Owner"). The goods side of a trade stays `Thing`/`Money`.
-    ItemOwner { item: ItemId, to: Option<ActorId> },
-    ItemMade { spec: ThingSpec, by: ActorId, at: PlaceId },
-    Move { who: ActorId, to: Location },
-    Transit { who: ActorId, transit: crate::space::Transit },
-    Posture { who: ActorId, to: Posture },
-    Door { door: DoorId, to: DoorState },
-    Grab { who: ActorId, target: ActorId, on: bool },
+    ItemOwner {
+        item: ItemId,
+        to: Option<ActorId>,
+    },
+    ItemMade {
+        spec: ThingSpec,
+        by: ActorId,
+        at: PlaceId,
+    },
+    /// With a `Time` effect of the same person in the batch it is a walk: he sets out when the act began and
+    /// arrives at the instant of the batch. Without it, a change of place at that one instant.
+    Move {
+        who: ActorId,
+        to: Location,
+    },
+    Transit {
+        who: ActorId,
+        transit: crate::space::Transit,
+    },
+    Posture {
+        who: ActorId,
+        to: Posture,
+    },
+    Door {
+        door: DoorId,
+        to: DoorState,
+    },
+    Grab {
+        who: ActorId,
+        target: ActorId,
+        on: bool,
+    },
     /// Hidden from one observer, or from everyone (None).
-    Hidden { who: ActorId, from: Option<ActorId>, hidden: bool },
-    Lie { speaker: ActorId, listener: ActorId, believed: bool },
-    Intox { who: ActorId, ethanol_g: f64 },
-    Signal { from: ActorId, signature: Signature },
-    Text { who: ActorId, item: ItemId, op: TextOp },
-    Obligation { op: ObligationOp },
-    Surrender { who: ActorId, to: ActorId },
-    Forced { who: ActorId, cause: ForcedCause },
-    PlaceState { place: PlaceId, from: Option<StateKey>, to: StateKey },
+    Hidden {
+        who: ActorId,
+        from: Option<ActorId>,
+        hidden: bool,
+    },
+    /// `claim` = what the listener was told; the speaker remembers another value.
+    Lie {
+        speaker: ActorId,
+        listener: ActorId,
+        believed: bool,
+        claim: FactRef,
+    },
+    Intox {
+        who: ActorId,
+        ethanol_g: f64,
+    },
+    Signal {
+        from: ActorId,
+        signature: Signature,
+    },
+    Text {
+        who: ActorId,
+        item: ItemId,
+        op: TextOp,
+    },
+    Obligation {
+        op: ObligationOp,
+    },
+    Surrender {
+        who: ActorId,
+        to: ActorId,
+    },
+    Forced {
+        who: ActorId,
+        cause: ForcedCause,
+    },
+    PlaceState {
+        place: PlaceId,
+        from: Option<StateKey>,
+        to: StateKey,
+    },
     /// \[NEW\] An open state key of any entity the act pipeline sees (`EntityFacts.state`):
     /// "tied", "lit", "dug", ... (requests/we-acts.md 2). `from` = the state the act expects (checked in
     /// batch order like `PlaceState`); an item's closed `ItemState` scale stays `ItemState`, and a
     /// place's state stays `PlaceState`. How an item is joined holds next to its state and is not kept as
     /// one: "worn" / "off" move it into and out of the `Worn` slot of its holder, "attached" / "detached"
-    /// set and clear `WorldState::attached` (we-sim).
-    EntityState { entity: EntityId, from: Option<StateKey>, to: StateKey },
+    /// set and clear `WorldState::attached` (we-sim), "locked" / "unlocked" on an item set and clear
+    /// `WorldState::locked`. "dull" = the edge is lost, until the thing is whetted again.
+    EntityState {
+        entity: EntityId,
+        from: Option<StateKey>,
+        to: StateKey,
+    },
     /// `kind` is the coarse class; `key` the exact family trace key perception renders (a core trace:
     /// `TraceKey::from(kind)`); `channel` the sense that finds it, from the row of the family's own trace
     /// table (s12 `TraceDef.sense`). The coarse kind does not tell the channel: the blood of a kill is
     /// smelled (s12 land), blood in the kitchen is seen (s12 food).
-    Trace { place: PlaceId, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, life: Span },
-    Offence { kind: OffenceKind, actor: PersonId, victim: Option<PersonId> },
-    Process { op: ProcessOp },
+    Trace {
+        place: PlaceId,
+        kind: TraceKind,
+        key: TraceKey,
+        channel: Channel,
+        by: ActorId,
+        life: Span,
+    },
+    /// An offence comes BEFORE the other effects of the same act, in the same batch or in an earlier one at
+    /// the same instant: at that moment the thing still belongs to the victim, and a wound that follows finds
+    /// its offence. `taken` is empty where nothing was taken.
+    Offence {
+        kind: OffenceKind,
+        actor: PersonId,
+        victim: Option<PersonId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        taken: Vec<Taken>,
+    },
+    Process {
+        op: ProcessOp,
+    },
     /// Time spent by an actor.
-    Time { who: ActorId, spent: Span },
+    Time {
+        who: ActorId,
+        spent: Span,
+    },
 }
 
 impl Effect {
     /// The crate whose store this effect changes.
     pub fn owner(&self) -> StoreOwner {
         match self {
-            Effect::Need { .. } | Effect::Wound { .. } | Effect::Aid { .. } | Effect::Intox { .. } | Effect::Posture { .. } | Effect::Forced { .. } => StoreOwner::Body,
-            Effect::Mood { .. } | Effect::Skill { .. } | Effect::Money { .. } | Effect::Thing { .. } | Effect::Tie { .. } | Effect::Obligation { .. } => StoreOwner::Mind,
-            Effect::Learn { .. } | Effect::Known { .. } | Effect::Lie { .. } | Effect::Hidden { .. } | Effect::Signal { .. } | Effect::Text { .. } => StoreOwner::Perception,
-            Effect::ItemState { .. } | Effect::ItemMoved { .. } | Effect::ItemHidden { .. } | Effect::ItemOwner { .. } | Effect::ItemMade { .. } | Effect::Move { .. } | Effect::Transit { .. } | Effect::Door { .. } | Effect::Grab { .. } => StoreOwner::Space,
+            Effect::Need { .. }
+            | Effect::Wound { .. }
+            | Effect::Aid { .. }
+            | Effect::Intox { .. }
+            | Effect::Posture { .. }
+            | Effect::Forced { .. } => StoreOwner::Body,
+            Effect::Mood { .. }
+            | Effect::Skill { .. }
+            | Effect::Money { .. }
+            | Effect::Thing { .. }
+            | Effect::Tie { .. }
+            | Effect::Obligation { .. } => StoreOwner::Mind,
+            Effect::Learn { .. }
+            | Effect::Known { .. }
+            | Effect::Lie { .. }
+            | Effect::Hidden { .. }
+            | Effect::Signal { .. }
+            | Effect::Text { .. } => StoreOwner::Perception,
+            Effect::ItemState { .. }
+            | Effect::ItemMoved { .. }
+            | Effect::ItemHidden { .. }
+            | Effect::ItemOwner { .. }
+            | Effect::ItemMade { .. }
+            | Effect::Move { .. }
+            | Effect::Transit { .. }
+            | Effect::Door { .. }
+            | Effect::Grab { .. } => StoreOwner::Space,
             Effect::Surrender { .. } | Effect::Offence { .. } => StoreOwner::Society,
-            Effect::PlaceState { .. } | Effect::EntityState { .. } | Effect::Trace { .. } | Effect::Process { .. } => StoreOwner::Acts,
+            Effect::PlaceState { .. }
+            | Effect::EntityState { .. }
+            | Effect::Trace { .. }
+            | Effect::Process { .. } => StoreOwner::Acts,
             Effect::Time { .. } => StoreOwner::Clock,
         }
     }
@@ -267,39 +460,127 @@ impl Record for Effect {
                     e.bad("effect.money.amount", InvalidReason::Negative);
                 }
             }
-            Effect::Thing { from, to, count, .. } => {
+            Effect::Thing {
+                from, to, count, ..
+            } => {
                 e.rule(from == to, "effect.thing.to", "a transfer to oneself");
                 if *count <= 0 {
                     e.bad("effect.thing.count", InvalidReason::Negative);
                 }
             }
             Effect::Tie { a, b, .. } => e.rule(a == b, "effect.tie.b", "a tie to oneself"),
-            Effect::Known { who, whom } => e.rule(who == whom, "effect.known.whom", "knows oneself"),
-            Effect::Grab { who, target, .. } => e.rule(who == target, "effect.grab.target", "grabs oneself"),
-            Effect::Lie { speaker, listener, .. } => e.rule(speaker == listener, "effect.lie.listener", "lies to oneself"),
-            Effect::Surrender { who, to } => e.rule(who == to, "effect.surrender.to", "surrenders to oneself"),
-            Effect::Offence { actor, victim, .. } => e.rule(*victim == Some(*actor), "effect.offence.victim", "an offence against oneself"),
+            Effect::Known { who, whom } => {
+                e.rule(who == whom, "effect.known.whom", "knows oneself")
+            }
+            Effect::Grab { who, target, .. } => {
+                e.rule(who == target, "effect.grab.target", "grabs oneself")
+            }
+            Effect::Lie {
+                speaker,
+                listener,
+                claim,
+                ..
+            } => {
+                e.rule(
+                    speaker == listener,
+                    "effect.lie.listener",
+                    "lies to oneself",
+                );
+                e.rule(
+                    !claim.value.is_simple(),
+                    "effect.lie.claim",
+                    "simple data only",
+                );
+            }
+            Effect::Surrender { who, to } => {
+                e.rule(who == to, "effect.surrender.to", "surrenders to oneself")
+            }
+            Effect::Offence {
+                actor,
+                victim,
+                taken,
+                ..
+            } => {
+                e.rule(
+                    *victim == Some(*actor),
+                    "effect.offence.victim",
+                    "an offence against oneself",
+                );
+                let nothing = |t: &Taken| match t {
+                    Taken::Item(_) => false,
+                    Taken::Good { count, .. } => *count <= 0,
+                    Taken::Money(m) => m.0 <= 0,
+                };
+                e.rule(
+                    taken.iter().any(nothing),
+                    "effect.offence.taken",
+                    "a taken amount is positive",
+                );
+            }
             Effect::Wound { wound, .. } => {
-                e.rule(wound.severity > crate::body::SEVERITY_MAX, "effect.wound.severity", "0..=5");
+                e.rule(
+                    wound.severity > crate::body::SEVERITY_MAX,
+                    "effect.wound.severity",
+                    "0..=5",
+                );
                 e.nonneg("effect.wound.bleed_ml_min", wound.bleed_ml_min);
             }
             Effect::Intox { ethanol_g, .. } => e.nonneg("effect.intox.ethanol_g", *ethanol_g),
             Effect::ItemMade { spec, .. } => e.positive("effect.item_made.mass_kg", spec.mass_kg),
             Effect::Learn { fact, source, who } => {
-                e.rule(!fact.value.is_simple(), "effect.learn.value", "simple data only");
-                e.rule(matches!(source.kind, MemorySource::Heard | MemorySource::Lie) && source.from.is_none(), "effect.learn.source", "heard needs a teller");
-                e.rule(source.from == Some(ActorId::Person(*who)), "effect.learn.source", "told by oneself");
+                e.rule(
+                    !fact.value.is_simple(),
+                    "effect.learn.value",
+                    "simple data only",
+                );
+                e.rule(
+                    matches!(source.kind, MemorySource::Heard | MemorySource::Lie)
+                        && source.from.is_none(),
+                    "effect.learn.source",
+                    "heard needs a teller",
+                );
+                e.rule(
+                    source.from == Some(ActorId::Person(*who)),
+                    "effect.learn.source",
+                    "told by oneself",
+                );
             }
-            Effect::Trace { life, .. } => e.rule(life.is_negative(), "effect.trace.life", "negative life"),
-            Effect::Time { spent, .. } => e.rule(spent.is_negative(), "effect.time.spent", "negative time"),
-            Effect::Obligation { op: ObligationOp::Create { debtor, creditor, amount, .. } } => {
-                e.rule(debtor == creditor, "effect.obligation.creditor", "owes oneself");
+            Effect::Trace { life, .. } => {
+                e.rule(life.is_negative(), "effect.trace.life", "negative life")
+            }
+            Effect::Time { spent, .. } => {
+                e.rule(spent.is_negative(), "effect.time.spent", "negative time")
+            }
+            Effect::Obligation {
+                op:
+                    ObligationOp::Create {
+                        debtor,
+                        creditor,
+                        amount,
+                        ..
+                    },
+            } => {
+                e.rule(
+                    debtor == creditor,
+                    "effect.obligation.creditor",
+                    "owes oneself",
+                );
                 if amount.0 <= 0 {
                     e.bad("effect.obligation.amount", InvalidReason::Negative);
                 }
             }
-            Effect::Process { op: ProcessOp::Progress { done, .. } } => e.rule(!(0..=1000).contains(&done.0), "effect.process.done", "0..=1000"),
-            Effect::EntityState { entity, .. } => e.rule(matches!(entity, EntityId::Place(_)), "effect.entity_state.entity", "a place state is PlaceState"),
+            Effect::Process {
+                op: ProcessOp::Progress { done, .. },
+            } => e.rule(
+                !(0..=1000).contains(&done.0),
+                "effect.process.done",
+                "0..=1000",
+            ),
+            Effect::EntityState { entity, .. } => e.rule(
+                matches!(entity, EntityId::Place(_)),
+                "effect.entity_state.entity",
+                "a place state is PlaceState",
+            ),
             _ => {}
         }
         e.finish()
@@ -327,13 +608,21 @@ pub struct SeqIds {
     pub next_process: u64,
     /// Open obligations known to the allocator: (debtor, creditor) -> ids, oldest first. Written as
     /// pairs: a tuple is not a JSON map key.
-    #[serde(default, with = "crate::validate::pairs", skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        with = "crate::validate::pairs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub open: BTreeMap<(Party, Party), Vec<ObligationId>>,
 }
 
 impl SeqIds {
     pub fn starting_at(obligation: u64, process: u64) -> SeqIds {
-        SeqIds { next_obligation: obligation, next_process: process, open: BTreeMap::new() }
+        SeqIds {
+            next_obligation: obligation,
+            next_process: process,
+            open: BTreeMap::new(),
+        }
     }
 }
 
@@ -349,7 +638,9 @@ impl IdSource for SeqIds {
         id
     }
     fn open_obligation(&self, debtor: Party, creditor: Party) -> Option<ObligationId> {
-        self.open.get(&(debtor, creditor)).and_then(|v| v.first().copied())
+        self.open
+            .get(&(debtor, creditor))
+            .and_then(|v| v.first().copied())
     }
 }
 
@@ -371,7 +662,13 @@ pub fn net_flows(effects: &[Effect]) -> BTreeMap<Party, Money> {
 pub fn net_goods(effects: &[Effect]) -> BTreeMap<(Party, GoodId), i64> {
     let mut m: BTreeMap<(Party, GoodId), i64> = BTreeMap::new();
     for fx in effects {
-        if let Effect::Thing { from, to, good, count } = fx {
+        if let Effect::Thing {
+            from,
+            to,
+            good,
+            count,
+        } = fx
+        {
             *m.entry((*from, good.clone())).or_default() -= i64::from(*count);
             *m.entry((*to, good.clone())).or_default() += i64::from(*count);
         }
@@ -405,51 +702,112 @@ mod tests {
         let a = Party::Person(PersonId(1));
         let b = Party::Person(PersonId(2));
         let fx = vec![
-            Effect::Money { from: a, to: b, amount: Money(30) },
-            Effect::Money { from: b, to: Party::World, amount: Money(5) },
-            Effect::Thing { from: b, to: a, good: GoodId::new("bread").unwrap(), count: 2 },
+            Effect::Money {
+                from: a,
+                to: b,
+                amount: Money(30),
+            },
+            Effect::Money {
+                from: b,
+                to: Party::World,
+                amount: Money(5),
+            },
+            Effect::Thing {
+                from: b,
+                to: a,
+                good: GoodId::new("bread").unwrap(),
+                count: 2,
+            },
         ];
         assert!(effects_errors(&fx).is_empty());
         let f = net_flows(&fx);
         assert_eq!(f[&a], Money(-30));
         assert_eq!(f[&b], Money(25));
         assert_eq!(f[&Party::World], Money(5));
-        assert!(Effect::Money { from: a, to: a, amount: Money(1) }.check().is_err());
-        assert!(Effect::Money { from: a, to: b, amount: Money(0) }.check().is_err());
+        assert!(Effect::Money {
+            from: a,
+            to: a,
+            amount: Money(1)
+        }
+        .check()
+        .is_err());
+        assert!(Effect::Money {
+            from: a,
+            to: b,
+            amount: Money(0)
+        }
+        .check()
+        .is_err());
     }
 
     #[test]
     fn routing_and_serde() {
-        let fx = Effect::Need { who: PersonId(1), need: NeedKey::Hunger, delta: -300 };
+        let fx = Effect::Need {
+            who: PersonId(1),
+            need: NeedKey::Hunger,
+            delta: -300,
+        };
         assert_eq!(fx.owner(), StoreOwner::Body);
         assert_eq!(fx.kind(), "need");
         let j = serde_json::to_string(&fx).unwrap();
         assert_eq!(j, r#"{"need":{"who":1,"need":"hunger","delta":-300}}"#);
         assert_eq!(serde_json::from_str::<Effect>(&j).unwrap(), fx);
-        let learn = Effect::Learn { who: PersonId(1), fact: FactRef { fact: FactId::new("x.y").unwrap(), value: SimpleValue::int(1), topic: None }, source: KnowSource { kind: MemorySource::Heard, from: None } };
+        let learn = Effect::Learn {
+            who: PersonId(1),
+            fact: FactRef {
+                fact: FactId::new("x.y").unwrap(),
+                value: SimpleValue::int(1),
+                topic: None,
+            },
+            source: KnowSource {
+                kind: MemorySource::Heard,
+                from: None,
+            },
+        };
         assert!(learn.check().is_err());
         assert_eq!(learn.owner(), StoreOwner::Perception);
     }
 
     #[test]
     fn a_wound_carries_the_id_its_source_gave() {
-        let cut = |id: Option<WoundId>| Effect::Wound { who: ActorId::Person(PersonId(2)), wound: WoundSpec { id, part: Some(BodyPart::Chest), kind: WoundKind::Cut, severity: 2, bleed_ml_min: 5.0, dirty_water: false } };
+        let cut = |id: Option<WoundId>| Effect::Wound {
+            who: ActorId::Person(PersonId(2)),
+            wound: WoundSpec {
+                id,
+                part: Some(BodyPart::Chest),
+                kind: WoundKind::Cut,
+                severity: 2,
+                bleed_ml_min: 5.0,
+                dirty_water: false,
+            },
+        };
         // without an id the row is the old one, both ways
         let old = r#"{"wound":{"who":{"person":2},"wound":{"part":"chest","kind":"cut","severity":2,"bleed_ml_min":5.0}}}"#;
         assert_eq!(serde_json::to_string(&cut(None)).unwrap(), old);
         assert_eq!(serde_json::from_str::<Effect>(old).unwrap(), cut(None));
         let j = serde_json::to_string(&cut(Some(WoundId(7)))).unwrap();
         assert!(j.contains(r#""wound":{"id":7,"part""#), "{j}");
-        assert_eq!(serde_json::from_str::<Effect>(&j).unwrap(), cut(Some(WoundId(7))));
+        assert_eq!(
+            serde_json::from_str::<Effect>(&j).unwrap(),
+            cut(Some(WoundId(7)))
+        );
     }
 
     #[test]
     fn aid_carries_the_degree_of_the_check() {
-        let aid = Effect::Aid { who: ActorId::Person(PersonId(2)), wound: WoundId(7), kind: AidKind::Bandage, degree: Degree::Great };
+        let aid = Effect::Aid {
+            who: ActorId::Person(PersonId(2)),
+            wound: WoundId(7),
+            kind: AidKind::Bandage,
+            degree: Degree::Great,
+        };
         assert_eq!((aid.owner(), aid.kind()), (StoreOwner::Body, "aid"));
         assert!(aid.check().is_ok());
         let j = serde_json::to_string(&aid).unwrap();
-        assert_eq!(j, r#"{"aid":{"who":{"person":2},"wound":7,"kind":"bandage","degree":"great"}}"#);
+        assert_eq!(
+            j,
+            r#"{"aid":{"who":{"person":2},"wound":7,"kind":"bandage","degree":"great"}}"#
+        );
         assert_eq!(serde_json::from_str::<Effect>(&j).unwrap(), aid);
         // The old form has no degree: it is refused, never read as a guessed degree.
         let old = r#"{"aid":{"who":{"person":2},"wound":7,"kind":"bandage","ok":true}}"#;
@@ -463,26 +821,124 @@ mod tests {
     #[test]
     fn entity_state_and_item_owner() {
         let tied = StateKey::new("tied").unwrap();
-        let rope = Effect::EntityState { entity: EntityId::Item(ItemId(7)), from: None, to: tied.clone() };
-        assert_eq!((rope.owner(), rope.kind()), (StoreOwner::Acts, "entity_state"));
+        let rope = Effect::EntityState {
+            entity: EntityId::Item(ItemId(7)),
+            from: None,
+            to: tied.clone(),
+        };
+        assert_eq!(
+            (rope.owner(), rope.kind()),
+            (StoreOwner::Acts, "entity_state")
+        );
         assert!(rope.check().is_ok());
         let j = serde_json::to_string(&rope).unwrap();
-        assert_eq!(j, r#"{"entity_state":{"entity":{"item":7},"from":null,"to":"tied"}}"#);
+        assert_eq!(
+            j,
+            r#"{"entity_state":{"entity":{"item":7},"from":null,"to":"tied"}}"#
+        );
         assert_eq!(serde_json::from_str::<Effect>(&j).unwrap(), rope);
         // A place keeps its own effect.
-        assert!(Effect::EntityState { entity: EntityId::Place(PlaceId(1)), from: None, to: tied }.check().is_err());
-        let gift = Effect::ItemOwner { item: ItemId(7), to: Some(ActorId::Person(PersonId(2))) };
-        assert_eq!((gift.owner(), gift.kind()), (StoreOwner::Space, "item_owner"));
+        assert!(Effect::EntityState {
+            entity: EntityId::Place(PlaceId(1)),
+            from: None,
+            to: tied
+        }
+        .check()
+        .is_err());
+        let gift = Effect::ItemOwner {
+            item: ItemId(7),
+            to: Some(ActorId::Person(PersonId(2))),
+        };
+        assert_eq!(
+            (gift.owner(), gift.kind()),
+            (StoreOwner::Space, "item_owner")
+        );
         let j = serde_json::to_string(&gift).unwrap();
         assert_eq!(j, r#"{"item_owner":{"item":7,"to":{"person":2}}}"#);
         assert_eq!(serde_json::from_str::<Effect>(&j).unwrap(), gift);
+    }
+
+    #[test]
+    fn an_offence_says_what_was_taken() {
+        let theft = |taken: Vec<Taken>| Effect::Offence {
+            kind: OffenceKind::Stole,
+            actor: PersonId(1),
+            victim: Some(PersonId(2)),
+            taken,
+        };
+        // where nothing was taken the row is the old one, both ways
+        let old = r#"{"offence":{"kind":"stole","actor":1,"victim":2}}"#;
+        assert_eq!(serde_json::to_string(&theft(vec![])).unwrap(), old);
+        assert_eq!(serde_json::from_str::<Effect>(old).unwrap(), theft(vec![]));
+        let bread = |count| Taken::Good {
+            good: GoodId::new("bread").unwrap(),
+            count,
+        };
+        let full = theft(vec![
+            Taken::Item(ItemId(7)),
+            bread(2),
+            Taken::Money(Money(30)),
+        ]);
+        assert!(full.check().is_ok());
+        assert_eq!(
+            (full.owner(), full.kind()),
+            (StoreOwner::Society, "offence")
+        );
+        let j = serde_json::to_string(&full).unwrap();
+        assert!(
+            j.contains(r#""taken":[{"item":7},{"good":{"good":"bread","count":2}},{"money":30}]"#),
+            "{j}"
+        );
+        assert_eq!(serde_json::from_str::<Effect>(&j).unwrap(), full);
+        assert!(theft(vec![bread(0)]).check().is_err());
+        assert!(theft(vec![Taken::Item(ItemId(7)), Taken::Money(Money(-1))])
+            .check()
+            .is_err());
+        assert!(Effect::Offence {
+            kind: OffenceKind::Stole,
+            actor: PersonId(1),
+            victim: Some(PersonId(1)),
+            taken: vec![]
+        }
+        .check()
+        .is_err());
+    }
+
+    #[test]
+    fn a_lie_carries_what_was_told() {
+        let (a, b) = (ActorId::Person(PersonId(1)), ActorId::Person(PersonId(2)));
+        let claim = FactRef {
+            fact: FactId::new("home:address").unwrap(),
+            value: SimpleValue::text("by the mill"),
+            topic: Some(MemoryTopic::Home),
+        };
+        let lie = |listener| Effect::Lie {
+            speaker: a,
+            listener,
+            believed: true,
+            claim: claim.clone(),
+        };
+        assert!(lie(b).check().is_ok());
+        assert!(lie(a).check().is_err());
+        let mut j = serde_json::to_value(lie(b)).unwrap();
+        assert_eq!(serde_json::from_value::<Effect>(j.clone()).unwrap(), lie(b));
+        // a lie that does not say what was told is refused, not guessed
+        assert!(j["lie"].as_object_mut().unwrap().remove("claim").is_some());
+        assert!(serde_json::from_value::<Effect>(j).is_err());
     }
 
     /// The channel travels with the trace: the same coarse kind is smelled or seen, by the family's table,
     /// and a trace that does not say which is refused instead of guessed.
     #[test]
     fn a_trace_carries_its_own_channel() {
-        let trace = |key: &str, kind: TraceKind, channel: Channel| Effect::Trace { place: PlaceId(2), kind, key: TraceKey::new(key).unwrap(), channel, by: ActorId::Person(PersonId(1)), life: Span::ms(1000) };
+        let trace = |key: &str, kind: TraceKind, channel: Channel| Effect::Trace {
+            place: PlaceId(2),
+            kind,
+            key: TraceKey::new(key).unwrap(),
+            channel,
+            by: ActorId::Person(PersonId(1)),
+            life: Span::ms(1000),
+        };
         let blood = trace("blood", TraceKind::Blood, Channel::Smell);
         assert_eq!((blood.owner(), blood.kind()), (StoreOwner::Acts, "trace"));
         assert!(blood.check().is_ok());
@@ -491,7 +947,11 @@ mod tests {
         assert_eq!(serde_json::from_value::<Effect>(j.clone()).unwrap(), blood);
         assert_ne!(blood, trace("blood", TraceKind::Blood, Channel::Sight));
         let mut silent = j;
-        assert!(silent["trace"].as_object_mut().unwrap().remove("channel").is_some());
+        assert!(silent["trace"]
+            .as_object_mut()
+            .unwrap()
+            .remove("channel")
+            .is_some());
         assert!(serde_json::from_value::<Effect>(silent).is_err());
     }
 
@@ -500,9 +960,13 @@ mod tests {
         let a = Party::Person(PersonId(1));
         let b = Party::Group(GroupId(4));
         let mut ids = SeqIds::starting_at(10, 3);
-        assert_eq!((ids.obligation(), ids.obligation(), ids.process()), (ObligationId(10), ObligationId(11), ProcessId(3)));
+        assert_eq!(
+            (ids.obligation(), ids.obligation(), ids.process()),
+            (ObligationId(10), ObligationId(11), ProcessId(3))
+        );
         assert_eq!(ids.open_obligation(a, b), None);
-        ids.open.insert((a, b), vec![ObligationId(5), ObligationId(9)]);
+        ids.open
+            .insert((a, b), vec![ObligationId(5), ObligationId(9)]);
         assert_eq!(ids.open_obligation(a, b), Some(ObligationId(5)));
         assert_eq!(ids.open_obligation(b, a), None);
         // Plain serde_json and canon both take the tuple-keyed map.
@@ -511,6 +975,9 @@ mod tests {
         assert!(we_core::canon::to_canon_string(&ids).is_ok());
         let fresh = serde_json::to_string(&SeqIds::default()).unwrap();
         assert_eq!(fresh, r#"{"next_obligation":0,"next_process":0}"#);
-        assert_eq!(serde_json::from_str::<SeqIds>(&fresh).unwrap(), SeqIds::default());
+        assert_eq!(
+            serde_json::from_str::<SeqIds>(&fresh).unwrap(),
+            SeqIds::default()
+        );
     }
 }

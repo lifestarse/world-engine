@@ -840,6 +840,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "thiserror",
+ "we-body",
  "we-checks",
  "we-contracts",
  "we-core",

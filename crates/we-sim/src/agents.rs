@@ -6,17 +6,25 @@ use crate::error::{bad, SimResult};
 use crate::events::SimEvent;
 use crate::oracles::{road_gaps, WalkPace, WorldOracles, ROAD_MUD_ABOUT, ROAD_SNOW_ABOUT};
 use crate::sky::{OutsideGround, MUD_GAP, SNOW_GAP};
-use crate::state::WorldState;
+use crate::state::{Person, WorldState};
 use std::cell::{Cell, RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
+use we_body::body::StepCtx;
+use we_body::params::BodyParams;
+use we_body::signs::{sickness, urges, wound_need, WoundNeed};
 use we_contracts::actions::ActionRequest;
 use we_contracts::body::BodyEnv;
 use we_contracts::keys::VerbKey;
-use we_core::id::{PersonId, SiteId};
+use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
+use we_core::scale::SkillId;
 use we_core::sched::Lod;
 use we_core::time::Instant;
+use we_core::units::Money;
+use we_mind::agency::choose::{BodyNeeds, HelpNeed};
 use we_mind::agency::queue::{default_verbs, DailyWorld, Plan, PlanInputs};
 use we_mind::agency::schedule::Role;
+use we_mind::person::money::SitePrices;
+use we_mind::person::ties::TieAxis;
 use we_mind::{AgentView, Econ};
 
 /// Default NPC turns per explicit step (w1 3.9 `STEP_LIMIT`).
@@ -25,12 +33,16 @@ pub const STEP_LIMIT: usize = 32;
 pub const STEP_MAX: usize = 64;
 
 /// Who acts (w1 3.14 `actors`, generalised): alive NPC persons of Active sites with a body,
-/// not in a squad, not held by a scene, not in custody. Sorted by id.
+/// not in a squad, not held by a scene, not in custody, not on the road to another settlement. Sorted by id.
 pub fn actors(st: &WorldState, site: Option<SiteId>) -> Vec<PersonId> {
     st.people
         .iter()
-        .filter(|(_, p)| site.is_none_or(|s| s == p.core.site))
-        .filter(|(_, p)| st.sites.get(p.core.site).is_some_and(|s| s.lod == Lod::Active))
+        .filter(|(_, p)| site.is_none_or(|s| p.is_at(s)))
+        .filter(|(_, p)| {
+            st.sites
+                .get(p.core.site)
+                .is_some_and(|s| s.lod == Lod::Active)
+        })
         .filter(|(id, _)| crate::contacts::goes_about(st, *id))
         .map(|(id, _)| id)
         .collect()
@@ -46,11 +58,19 @@ pub fn road_lead(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant)
 
 /// \[NEW\] `road_lead` in the `outside` of his site at `at` (`sky::outside_body_env`), for a caller that
 /// asks for many people of one site at one moment. `outside` is called only when there is a road to walk.
-pub fn road_lead_in<'a>(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant, outside: impl FnOnce() -> &'a BodyEnv) -> u32 {
+pub fn road_lead_in<'a>(
+    st: &WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    at: Instant,
+    outside: impl FnOnce() -> &'a BodyEnv,
+) -> u32 {
     if or.roads.is_none() {
         return 0;
     }
-    role_road(st, pid, Role::Work, at).map_or(0, |(from, to)| whole_minutes(or.road_minutes_in(st, pid, from, to, at, outside())))
+    role_road(st, pid, Role::Work, at).map_or(0, |(from, to)| {
+        whole_minutes(or.road_minutes_in(st, pid, from, to, at, outside()))
+    })
 }
 
 /// Road minutes as whole minutes of a plan; an unknown road is 0 (w1 3.14).
@@ -64,48 +84,109 @@ fn whole_minutes(road: Option<f64>) -> u32 {
 /// Road minutes between two places of a person's site when he sets out at `at`; 0 when they are the
 /// same place, the road or his speed is unknown, or he cannot walk it. The 0 is only for a lead and
 /// for an unknown road (w1 3.14): `action::run` moves nobody whose body does not carry him.
-pub(crate) fn road_between(st: &WorldState, or: &WorldOracles, pid: PersonId, from: we_core::id::PlaceId, to: we_core::id::PlaceId, at: Instant) -> u32 {
+pub(crate) fn road_between(
+    st: &WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    from: PlaceId,
+    to: PlaceId,
+    at: Instant,
+) -> u32 {
     road_and_ground(st, or, pid, from, to, at).0
 }
 
 /// \[NEW\] `road_between` with the open ground outside that its pace was read from, in one reading of the
 /// weather, for whoever walks the road and tells what is undecided on it (`oracles::road_gaps`). None
 /// when nothing outside was read (no road to walk) or without weather.
-pub(crate) fn road_and_ground(st: &WorldState, or: &WorldOracles, pid: PersonId, from: we_core::id::PlaceId, to: we_core::id::PlaceId, at: Instant) -> (u32, Option<OutsideGround>) {
-    let Some(p) = st.people.get(pid).filter(|_| from != to && or.roads.is_some()) else { return (0, None) };
+pub(crate) fn road_and_ground(
+    st: &WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    from: PlaceId,
+    to: PlaceId,
+    at: Instant,
+) -> (u32, Option<OutsideGround>) {
+    let Some(p) = st
+        .people
+        .get(pid)
+        .filter(|_| from != to && or.roads.is_some())
+    else {
+        return (0, None);
+    };
     let (outside, ground) = crate::sky::outside_body_env_ground(st, or, p.core.site, at);
-    (whole_minutes(or.road_minutes_in(st, pid, from, to, at, &outside)), ground)
+    (
+        whole_minutes(or.road_minutes_in(st, pid, from, to, at, &outside)),
+        ground,
+    )
 }
 
 /// \[NEW\] Does the known road between two places of a person's site cross open ground? The road is asked
 /// for a walker who moves on floors only (`RoadOracle`: a pace that does not get there has no minutes),
 /// so the rule for what lies inside stays the one of the road itself (`oracles::walk_minutes`). Only
 /// such a road depends on mud and snow. True also for a road nobody knows: nothing says that it stays inside.
-pub fn road_outside(st: &WorldState, or: &WorldOracles, pid: PersonId, from: we_core::id::PlaceId, to: we_core::id::PlaceId) -> bool {
-    let floors_only = WalkPace { outdoors_ms: 0.0, indoors_ms: 1.0 };
-    let inside = or.roads.as_ref().zip(st.people.get(pid)).and_then(|(roads, p)| roads.road_minutes(p.core.site, from, to, &floors_only));
+pub fn road_outside(
+    st: &WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    from: PlaceId,
+    to: PlaceId,
+) -> bool {
+    let floors_only = WalkPace {
+        outdoors_ms: 0.0,
+        indoors_ms: 1.0,
+    };
+    let inside = or
+        .roads
+        .as_ref()
+        .zip(st.people.get(pid))
+        .and_then(|(roads, p)| roads.road_minutes(p.core.site, from, to, &floors_only));
     !inside.is_some_and(f64::is_finite)
 }
 
 /// Road minutes a role costs before its request runs (w1 3.14, line 813: "run the chosen request
-/// at pm + road"), chosen at `at`: the commute to the workplace for work, the way home from wherever
+/// at pm + road") by its role alone, chosen at `at`: the commute to the workplace for work, the way home from wherever
 /// the person stands for the roles done at home (`action::way_home`, the place
 /// `action::commute_target` moves the person to). Drinking and talking happen where the person
 /// stands; fleeing pays its own road (`flee`). The person sets out at `at`.
-pub fn role_road_minutes(st: &WorldState, or: &WorldOracles, pid: PersonId, role: Role, at: Instant) -> u32 {
+pub fn role_road_minutes(
+    st: &WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    role: Role,
+    at: Instant,
+) -> u32 {
     role_road(st, pid, role, at).map_or(0, |(from, to)| road_between(st, or, pid, from, to, at))
 }
 
 /// The two ends of the road of `role_road_minutes`; None = the role is done where he stands (or he is
 /// nowhere).
-fn role_road(st: &WorldState, pid: PersonId, role: Role, at: Instant) -> Option<(we_core::id::PlaceId, we_core::id::PlaceId)> {
-    let here = st.whereabouts.place_of(we_core::id::ActorId::Person(pid))?;
+fn role_road(
+    st: &WorldState,
+    pid: PersonId,
+    role: Role,
+    at: Instant,
+) -> Option<(PlaceId, PlaceId)> {
+    let here = st.whereabouts.place_of(ActorId::Person(pid))?;
     let to = match role {
         Role::Work => st.people.get(pid)?.econ.job.as_ref()?.place?,
-        Role::Drink | Role::Talk | Role::Flee => return None,
+        Role::Drink | Role::Talk | Role::Flee | Role::Help | Role::Care => return None,
         _ => action::way_home(st, pid, at)?,
     };
     (to != here).then_some((here, to))
+}
+
+/// \[NEW\] The two ends of the road of a request (`action::destination`); None = it is done where he stands.
+fn request_road(
+    st: &WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    req: &ActionRequest,
+    at: Instant,
+) -> Option<(PlaceId, PlaceId)> {
+    let here = st.whereabouts.place_of(ActorId::Person(pid))?;
+    action::destination(st, or, pid, req, at)
+        .filter(|to| *to != here)
+        .map(|to| (here, to))
 }
 
 /// A gap of the ground of a road: code and subject (`oracles::road_gaps`).
@@ -127,6 +208,8 @@ struct Daily<'a> {
     outside: RefCell<BTreeMap<SiteId, Outside>>,
     /// What is undecided on the road of the turn being judged (`Daily::undecided_ground`).
     ground_gaps: RefCell<Vec<RoadGap>>,
+    /// Road minutes of the turn being judged: the queue asks for them just before it runs the turn (`run`).
+    road: Cell<u32>,
     /// The gaps of roads the world already reported. Each is told once, so no further road is examined
     /// for it.
     told: BTreeSet<RoadGap>,
@@ -142,62 +225,134 @@ struct Outside {
 }
 
 impl<'a> Daily<'a> {
-    fn new(st: &'a mut WorldState, or: &'a WorldOracles, exec: &'a mut dyn ActExecutor, actors: Vec<PersonId>) -> Daily<'a> {
+    fn new(
+        st: &'a mut WorldState,
+        or: &'a WorldOracles,
+        exec: &'a mut dyn ActExecutor,
+        actors: Vec<PersonId>,
+    ) -> Daily<'a> {
         let pooled = Self::pool(st, &actors);
-        let seen = |(code, about): &RoadGap| st.gaps.seen().any(|(c, a)| c.as_str() == *code && a == Some(*about));
-        let told = [(MUD_GAP, ROAD_MUD_ABOUT), (SNOW_GAP, ROAD_SNOW_ABOUT)].into_iter().filter(seen).collect();
-        Daily { st, or, exec, events: Vec::new(), actors, pooled, lead: Cell::new(None), outside: RefCell::default(), ground_gaps: RefCell::default(), told }
+        let seen = |(code, about): &RoadGap| {
+            st.gaps
+                .seen()
+                .any(|(c, a)| c.as_str() == *code && a == Some(*about))
+        };
+        let told = [(MUD_GAP, ROAD_MUD_ABOUT), (SNOW_GAP, ROAD_SNOW_ABOUT)]
+            .into_iter()
+            .filter(seen)
+            .collect();
+        Daily {
+            st,
+            or,
+            exec,
+            events: Vec::new(),
+            actors,
+            pooled,
+            lead: Cell::new(None),
+            outside: RefCell::default(),
+            ground_gaps: RefCell::default(),
+            road: Cell::new(0),
+            told,
+        }
     }
     /// `road_lead` of a person who sets out at personal minute `pm`.
     fn lead(&self, pid: PersonId, pm: i64) -> u32 {
         match self.lead.get() {
             Some((who, at, road)) if (who, at) == (pid, pm) => road,
             _ => {
-                let road = self.road(pid, Role::Work, pm);
+                let road = self.road(
+                    pid,
+                    role_road(self.st, pid, Role::Work, Instant::at_minute(pm)),
+                    pm,
+                );
                 self.lead.set(Some((pid, pm, road)));
                 road
             }
         }
     }
-    /// `role_road_minutes` of a person who sets out at personal minute `pm`, with the outside of his
-    /// site read once per minute for everybody.
-    fn road(&self, pid: PersonId, role: Role, pm: i64) -> u32 {
-        let (Some((from, to)), Some(site)) = (role_road(self.st, pid, role, Instant::at_minute(pm)), self.st.people.get(pid).map(|p| p.core.site)) else { return 0 };
+    /// Minutes of the road between two places for a person who sets out at personal minute `pm`, with the outside of his
+    /// site read once per minute for everybody; no ends, no road.
+    fn road(&self, pid: PersonId, ends: Option<(PlaceId, PlaceId)>, pm: i64) -> u32 {
+        let (Some((from, to)), Some(site)) = (ends, self.st.people.get(pid).map(|p| p.core.site))
+        else {
+            return 0;
+        };
         let out = self.outside_at(site, pm);
-        whole_minutes(self.or.road_minutes_in(self.st, pid, from, to, Instant::at_minute(pm), &out.env))
+        whole_minutes(self.or.road_minutes_in(
+            self.st,
+            pid,
+            from,
+            to,
+            Instant::at_minute(pm),
+            &out.env,
+        ))
     }
     /// The outside of a site at personal minute `pm`, read when the kept one is of another minute.
     fn outside_at(&self, site: SiteId, pm: i64) -> RefMut<'_, Outside> {
         let read = |slope_deg: Option<f64>| {
-            let (env, ground) = crate::sky::outside_body_env_on(self.st, self.or, site, Instant::at_minute(pm), slope_deg);
-            Outside { slope_deg, pm, env, ground }
+            let (env, ground) = crate::sky::outside_body_env_on(
+                self.st,
+                self.or,
+                site,
+                Instant::at_minute(pm),
+                slope_deg,
+            );
+            Outside {
+                slope_deg,
+                pm,
+                env,
+                ground,
+            }
         };
-        let mut out = RefMut::map(self.outside.borrow_mut(), |kept| kept.entry(site).or_insert_with(|| read(crate::sky::site_slope(self.st, self.or, site))));
+        let mut out = RefMut::map(self.outside.borrow_mut(), |kept| {
+            kept.entry(site)
+                .or_insert_with(|| read(crate::sky::site_slope(self.st, self.or, site)))
+        });
         if out.pm != pm {
             let slope_deg = out.slope_deg;
             *out = read(slope_deg);
         }
         out
     }
-    /// The gaps, not told yet, of the open ground that the road of `role` crosses at personal minute `pm`
+    /// The gaps, not told yet, of the open ground that the road between `ends` crosses at personal minute `pm`
     /// (undecided mud, s01 3.9; older snow, s09 3.16). The ground is the one his pace was read from
     /// (`outside_at`); the road is asked only when there is something to tell.
-    fn undecided_ground(&self, pid: PersonId, role: Role, pm: i64) -> Vec<RoadGap> {
-        let (Some((from, to)), Some(site)) = (role_road(self.st, pid, role, Instant::at_minute(pm)), self.st.people.get(pid).map(|p| p.core.site)) else { return Vec::new() };
+    fn undecided_ground(
+        &self,
+        pid: PersonId,
+        ends: Option<(PlaceId, PlaceId)>,
+        pm: i64,
+    ) -> Vec<RoadGap> {
+        let (Some((from, to)), Some(site)) = (ends, self.st.people.get(pid).map(|p| p.core.site))
+        else {
+            return Vec::new();
+        };
         let gaps = road_gaps(self.outside_at(site, pm).ground.as_ref());
-        let open: Vec<RoadGap> = gaps.into_iter().filter(|g| !self.told.contains(g)).collect();
+        let open: Vec<RoadGap> = gaps
+            .into_iter()
+            .filter(|g| !self.told.contains(g))
+            .collect();
         if open.is_empty() || !road_outside(self.st, self.or, pid, from, to) {
             return Vec::new();
         }
         open
     }
     fn pool(st: &WorldState, ids: &[PersonId]) -> BTreeMap<PersonId, Econ> {
-        ids.iter().filter_map(|id| crate::household::pooled_econ(st, *id).map(|e| (*id, e))).collect()
+        ids.iter()
+            .filter_map(|id| crate::household::pooled_econ(st, *id).map(|e| (*id, e)))
+            .collect()
     }
     /// After `pid` acted: its purse and the purse of everybody who shares it changed.
     fn repool(&mut self, pid: PersonId) {
         let head = crate::household::purse_head(self.st, pid).unwrap_or(pid);
-        let touched: Vec<PersonId> = self.actors.iter().copied().filter(|o| *o == pid || *o == head || crate::household::purse_head(self.st, *o) == Some(head)).collect();
+        let touched: Vec<PersonId> = self
+            .actors
+            .iter()
+            .copied()
+            .filter(|o| {
+                *o == pid || *o == head || crate::household::purse_head(self.st, *o) == Some(head)
+            })
+            .collect();
         for o in touched {
             if let Some(e) = crate::household::pooled_econ(self.st, o) {
                 self.pooled.insert(o, e);
@@ -209,41 +364,206 @@ impl<'a> Daily<'a> {
 /// \[NEW\] The sleep pressure of a person at `at` as the minutes awake that build it (s06 3.2), read off the
 /// body without stepping it. Who still lies in a sleep has not slept it off: it is the pressure he went to
 /// bed with. None without a body.
-fn sleep_pressure(p: &crate::state::Person, at: Instant) -> Option<u32> {
+fn sleep_pressure(p: &Person, at: Instant) -> Option<u32> {
     let t = p.body_min(at)?;
     let s = &p.body.as_ref()?.needs.sleep;
-    // Less than a minute is the rounding of the anchor: that sleep is over.
-    let abed = s.asleep && s.since <= t && s.until - t >= 1.0;
-    Some(we_body::needs::awake_equiv_min(if abed { s.s0 } else { s.s_at(t) }) as u32)
+    Some(
+        we_body::needs::awake_equiv_min(if crate::contacts::abed(p, at) {
+            s.s0
+        } else {
+            s.s_at(t)
+        }) as u32,
+    )
+}
+
+/// \[NEW\] \[unverified\] Illness as a need, permille: in its sick stage, and a severe one.
+const ILL_PM: (u16, u16) = (400, 1000);
+/// \[NEW\] \[unverified\] Age from which a person helps the wounded, years.
+const HELP_AGE_Y: f64 = 10.0;
+
+/// \[NEW\] What the body of a person tells him now, as its last step left it. Nothing without a living body.
+pub(crate) fn body_needs(p: &Person, ctx: &StepCtx, bp: &BodyParams) -> BodyNeeds {
+    let Some(b) = p.body.as_ref().filter(|b| b.vit.alive) else {
+        return BodyNeeds::default();
+    };
+    let u = urges(b, ctx, bp);
+    let pm = |x: f64| (x.clamp(0.0, 1.0) * 1000.0).round() as u16;
+    let ill = match sickness(b, ctx, bp) {
+        None => 0,
+        Some(false) => ILL_PM.0,
+        Some(true) => ILL_PM.1,
+    };
+    BodyNeeds {
+        cold: pm(u.warmth),
+        hot: pm(u.cool),
+        pain: pm(u.pain_relief),
+        ill,
+        wound: wound_need(b),
+    }
+}
+
+/// \[NEW\] What `of` is worth to `who` at minute `pm`: closeness, less the grudge and the fear, plus what the memories of
+/// him make him feel. Kin start from their kin base. None without a known site: how fast a tie fades goes by the local day.
+pub(crate) fn regard(
+    st: &WorldState,
+    or: &WorldOracles,
+    who: PersonId,
+    of: PersonId,
+    pm: i64,
+) -> Option<i16> {
+    let p = st.people.get(who)?;
+    let day_min = st.sites.get(p.core.site)?.day_min();
+    let bases = crate::kin::pair_bases(st, who, of);
+    let tie = |axis| {
+        i16::from(
+            st.ties
+                .value(who, of, axis, pm, &bases, day_min, &or.mind.ties),
+        )
+    };
+    Some(
+        tie(TieAxis::Close) - tie(TieAxis::Grudge) - tie(TieAxis::Fear)
+            + p.mind.feeling_for(of, pm, &or.mind.mood),
+    )
+}
+
+/// \[NEW\] The healer of his settlement a hurt person can go to at `at`: awake, at a known place, of a trade that knows
+/// surgery. One at his own place first, else the lowest id.
+pub(crate) fn healer_for(st: &WorldState, pid: PersonId, at: Instant) -> Option<PersonId> {
+    let place = |p: PersonId| st.whereabouts.place_of(ActorId::Person(p));
+    let site = st.people.get(pid)?.core.site;
+    let here = place(pid);
+    let heals = |id: &PersonId| {
+        *id != pid
+            && crate::contacts::goes_about(st, *id)
+            && crate::contacts::conscious(st, *id)
+            && place(*id).is_some()
+            && st.people.get(*id).is_some_and(|p| {
+                p.ext.woke <= at.minute().0
+                    && p.core.occupation.as_deref().is_some_and(|o| {
+                        we_mind::mind::occupations::occupation_skills(Some(o))
+                            .contains(&SkillId::SURGERY)
+                    })
+            })
+    };
+    st.residents(site)
+        .into_iter()
+        .filter(heals)
+        .min_by_key(|id| (place(*id) != here, *id))
+}
+
+/// \[NEW\] Who beside him needs help. A grudge refuses a favour, not a life: whom he cannot stand he still helps when that
+/// one bleeds or lies unconscious. Small children do not help.
+fn beside(
+    st: &WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    pm: i64,
+) -> BTreeMap<PersonId, HelpNeed> {
+    let Some(p) = st
+        .people
+        .get(pid)
+        .filter(|p| p.core.age_years(Instant::at_minute(pm)) >= HELP_AGE_Y)
+    else {
+        return BTreeMap::new();
+    };
+    let Some(place) = st.whereabouts.place_of(ActorId::Person(pid)) else {
+        return BTreeMap::new();
+    };
+    let need_of = |o: PersonId| {
+        // A scene is a place of its own.
+        let b = st
+            .people
+            .get(o)
+            .filter(|x| x.core.alive && x.scene_held == p.scene_held)?
+            .body
+            .as_ref()?;
+        let need = match wound_need(b) {
+            WoundNeed::Bleeding => HelpNeed::Bleeding,
+            _ if b.vit.unconscious() => HelpNeed::Down,
+            WoundNeed::Open => HelpNeed::Open,
+            WoundNeed::None => return None,
+        };
+        let favour = need == HelpNeed::Open
+            && regard(st, or, pid, o, pm).is_some_and(|v| v < or.mind.agency.partner_floor);
+        (!favour).then_some((o, need))
+    };
+    st.whereabouts
+        .who_at(place)
+        .into_iter()
+        .filter_map(|a| a.person())
+        .filter(|o| *o != pid)
+        .filter_map(need_of)
+        .collect()
 }
 
 /// The NPC's view at personal minute `pm` (w1 3.14, s07 8): needs, shift, mood, personality, fear,
-/// talk partners among `actors` and the closeness to each of them. The shift is the bare one of the
-/// job: the queue's view (`Daily::view`) starts it earlier by the commute.
-pub(crate) fn agent_view(st: &WorldState, or: &WorldOracles, actors: &[PersonId], pid: PersonId, pm: i64) -> AgentView {
+/// talk partners among `actors` (whom it can talk to), what each of them is worth to it, its body and who beside it
+/// needs help. The shift is the bare one of the
+/// job: the queue's view (`Daily::view`) starts it earlier by the commute. A workplace in ruins gives no shift.
+pub(crate) fn agent_view(
+    st: &WorldState,
+    or: &WorldOracles,
+    actors: &[PersonId],
+    pid: PersonId,
+    pm: i64,
+) -> AgentView {
     let at = Instant::at_minute(pm);
     let lt = st.clock_of(pid).local(at);
     let cal = crate::time::week_calendar(st.seed);
     let p = st.people.get(pid);
-    let job = p.and_then(|p| p.econ.job.as_ref()).filter(|j| j.employed());
+    let site = p.map(|p| p.core.site);
+    let ruined = |place: PlaceId| site.is_some_and(|s| crate::hazards::place_ruined(st, s, place));
+    let job = p
+        .and_then(|p| p.econ.job.as_ref())
+        .filter(|j| j.employed() && !j.place.is_some_and(ruined));
+    let body = p
+        .map(|p| body_needs(p, &st.step_ctx(pid, at), &or.body))
+        .unwrap_or_default();
     let since = |m: i64| Some((pm - m).clamp(0, i64::from(u32::MAX)) as u32);
     let cfg = &or.mind;
-    let site = p.map(|p| p.core.site);
-    let rent_overdue = p.and_then(|p| p.econ.home.as_ref()).filter(|h| h.rent.0 > 0 && lt.day >= h.paid_to).map(|h| ((lt.day.0 - h.paid_to.0).max(0) as u64 * u64::from(lt.day_minutes)).min(u64::from(u32::MAX)) as u32);
+    // The one filter of the partners and of their worth.
+    let near: Vec<PersonId> = actors
+        .iter()
+        .copied()
+        .filter(|o| *o != pid && st.people.get(*o).map(|x| x.core.site) == site)
+        .filter(|o| {
+            crate::contacts::conscious(st, *o)
+                && !st.hidden_from(ActorId::Person(*o), ActorId::Person(pid))
+        })
+        .collect();
+    let rent_overdue = p
+        .and_then(|p| p.econ.home.as_ref())
+        .filter(|h| h.rent.0 > 0 && lt.day >= h.paid_to)
+        .map(|h| {
+            ((lt.day.0 - h.paid_to.0).max(0) as u64 * u64::from(lt.day_minutes))
+                .min(u64::from(u32::MAX)) as u32
+        });
     AgentView {
         id: pid,
         seed: st.seed,
         pm,
         day_minutes: lt.day_minutes,
         workday: job.is_some_and(|j| cal.is_workday(lt.day, j.workdays)),
-        shift_std: job.and_then(|j| j.shift.as_ref()).map(|s| s.to_std(lt.day_minutes)),
+        shift_std: job
+            .and_then(|j| j.shift.as_ref())
+            .map(|s| s.to_std(lt.day_minutes)),
         awake_min: p.and_then(|p| since(p.ext.woke)),
         food_min: p.and_then(|p| since(p.ext.last_meal)),
         drink_min: p.and_then(|p| since(p.ext.last_drink)),
-        mood_p: p.map(|p| p.mind.mood_at(we_mind::mind::mood::temper(st.seed, pid), pm, &cfg.mood).0).unwrap_or(0),
+        mood_p: p
+            .map(|p| {
+                p.mind
+                    .mood_at(we_mind::mind::mood::temper(st.seed, pid), pm, &cfg.mood)
+                    .0
+            })
+            .unwrap_or(0),
         // Filled by the queue from the live plan (the stored plan is stale inside a step).
         last: None,
-        partners: actors.iter().copied().filter(|o| *o != pid && st.people.get(*o).map(|x| x.core.site) == site).collect(),
+        partner_value: near
+            .iter()
+            .filter_map(|o| Some((*o, regard(st, or, pid, *o, pm)?)))
+            .collect(),
+        partners: near,
         refused: Default::default(),
         // Personality (s07 8.4) and the trait-scaled social need (8.3), on by default.
         traits: Some(we_mind::mind::traits::traits_of(st.seed, pid)),
@@ -254,41 +574,48 @@ pub(crate) fn agent_view(st: &WorldState, or: &WorldOracles, actors: &[PersonId]
         rent_overdue_min: rent_overdue,
         // The stored anchor decays with FEAR_HALF_MIN (s07 8.5).
         fear: p.map(|p| p.mind.fear.at(pm, &cfg.morale)).unwrap_or(0.0),
-        partner_close: partner_close(st, or, actors, pid, pm),
+        body,
+        beside: beside(st, or, pid, pm),
+        healer: if body.wound == WoundNeed::None {
+            None
+        } else {
+            healer_for(st, pid, at)
+        },
     }
-}
-
-/// Closeness to each talk partner (s07 8.4 partner choice), kin read from their kin base. Nobody without a
-/// known site: how fast a tie fades goes by the local day.
-fn partner_close(st: &WorldState, or: &WorldOracles, actors: &[PersonId], pid: PersonId, pm: i64) -> BTreeMap<PersonId, i8> {
-    let Some(p) = st.people.get(pid) else { return BTreeMap::new() };
-    let Some(day_min) = st.sites.get(p.core.site).map(|s| s.day_min) else { return BTreeMap::new() };
-    actors
-        .iter()
-        .copied()
-        .filter(|o| *o != pid && st.people.get(*o).map(|x| x.core.site) == Some(p.core.site))
-        .map(|o| {
-            let bases = crate::kin::pair_bases(st, pid, o);
-            (o, st.ties.value(pid, o, we_mind::person::ties::TieAxis::Close, pm, &bases, day_min, &or.mind.ties))
-        })
-        .collect()
 }
 
 impl DailyWorld for Daily<'_> {
     fn view(&self, pid: PersonId, pm: i64) -> AgentView {
-        let mut v = agent_view(self.st, self.or, &self.actors, pid, pm);
+        let partners = crate::contacts::partners(self.st, &self.actors, pid, pm);
+        let mut v = agent_view(self.st, self.or, &partners, pid, pm);
         if v.shift_std.is_some() {
-            v.shift_std = crate::time::shift_with_road(v.shift_std, self.lead(pid, pm), v.day_minutes);
+            v.shift_std =
+                crate::time::shift_with_road(v.shift_std, self.lead(pid, pm), v.day_minutes);
         }
         v
     }
-    fn road_minutes(&self, pid: PersonId, role: Role, pm: i64) -> u32 {
-        let road = match role {
-            Role::Work => self.lead(pid, pm),
-            _ => self.road(pid, role, pm),
+    fn road_minutes(&self, pid: PersonId, req: &ActionRequest, pm: i64) -> u32 {
+        let at = Instant::at_minute(pm);
+        let work = req.verb.as_str() == we_mind::person::verbs::verb::WORK;
+        let ends = || {
+            if work {
+                role_road(self.st, pid, Role::Work, at)
+            } else {
+                request_road(self.st, self.or, pid, req, at)
+            }
         };
-        // The queue asks just before it runs the turn, so the gaps belong to that turn (`run`).
-        *self.ground_gaps.borrow_mut() = if road > 0 { self.undecided_ground(pid, role, pm) } else { Vec::new() };
+        let road = if work {
+            self.lead(pid, pm)
+        } else {
+            self.road(pid, ends(), pm)
+        };
+        // The queue asks just before it runs the turn, so the road and its gaps belong to that turn (`run`).
+        *self.ground_gaps.borrow_mut() = if road > 0 {
+            self.undecided_ground(pid, ends(), pm)
+        } else {
+            Vec::new()
+        };
+        self.road.set(road);
         road
     }
     fn local_minute(&self, pid: PersonId, pm: i64) -> u32 {
@@ -300,23 +627,82 @@ impl DailyWorld for Daily<'_> {
         if let Ok(k) = VerbKey::new(crate::action::FLEE) {
             m.insert(k, Role::Flee);
         }
+        // Care for the wounded. The queue only asks whether a verb is there, so `bandage` serves Help too.
+        let agency = &self.or.mind.agency;
+        if agency.body_needs {
+            m.insert(we_mind::person::verbs::vkey("bandage"), Role::Care);
+            m.insert(we_mind::person::verbs::vkey(action::TEND), Role::Help);
+            if agency.planner {
+                m.insert(we_mind::person::verbs::vkey(action::SEEK_CARE), Role::Care);
+            }
+        }
         m
     }
     fn econ(&self, pid: PersonId) -> Option<&Econ> {
-        self.pooled.get(&pid).or_else(|| self.st.people.get(pid).map(|p| &p.econ))
+        self.pooled
+            .get(&pid)
+            .or_else(|| self.st.people.get(pid).map(|p| &p.econ))
     }
     fn plan_inputs(&self, pid: PersonId, pm: i64) -> PlanInputs {
-        let lt = self.st.clock_of(pid).local(Instant::at_minute(pm));
-        let ref_income = self.st.people.get(pid).and_then(|p| self.st.sites.get(p.core.site)).map(|s| s.ref_income).unwrap_or_default();
-        PlanInputs { ref_income, cal: crate::time::week_calendar(self.st.seed), day: lt.day, minute: lt.minute, day_minutes: lt.day_minutes, to_wake: None, to_shift_end: None }
+        let at = Instant::at_minute(pm);
+        let lt = self.st.clock_of(pid).local(at);
+        // The prices the judge will ask.
+        let prices = self
+            .st
+            .people
+            .get(pid)
+            .and_then(|p| crate::prices::site_prices(self.st, self.or, p.core.site, at))
+            .unwrap_or(SitePrices::normal(Money::ZERO));
+        PlanInputs {
+            prices,
+            cal: crate::time::week_calendar(self.st.seed),
+            day: lt.day,
+            minute: lt.minute,
+            day_minutes: lt.day_minutes,
+            to_wake: None,
+            to_shift_end: None,
+        }
+    }
+    /// A body is stepped once a day: who is hurt, ill, cold or down decides by the body he has at his own minute, so the
+    /// answer does not depend on how an advance is cut. Who lies unconscious waits, and is asked again.
+    fn hold(&mut self, pid: PersonId, pm: i64) -> Option<u32> {
+        let at = Instant::at_minute(pm);
+        let ctx = self.st.step_ctx(pid, at);
+        let stale = self.st.people.get(pid).is_some_and(|p| {
+            crate::daily::is_unwell(p, self.or)
+                || p.body.as_ref().is_some_and(|b| !b.vit.conscious())
+                || body_needs(p, &ctx, &self.or.body).worst() > 0
+        });
+        if stale {
+            let ev = crate::daily::catch_up_person(self.st, self.or, pid, at);
+            self.events.extend(ev);
+            self.lead.set(None);
+        }
+        let p = self.st.people.get(pid)?;
+        if !p.core.alive {
+            // He died of it; his plan is not written back.
+            return Some(u32::MAX);
+        }
+        let down = p.body.as_ref().is_some_and(|b| !b.vit.conscious());
+        down.then_some(self.or.mind.agency.min_minutes)
     }
     fn run(&mut self, pid: PersonId, req: &ActionRequest, at: i64) -> Result<u32, String> {
         let undecided = self.ground_gaps.take();
-        let (out, ev) = action::run(self.st, self.or, self.exec, req, Some(Instant::at_minute(at)));
+        let road = self.road.take();
+        let (out, ev) = action::run_after_road(
+            self.st,
+            self.or,
+            self.exec,
+            req,
+            Some(Instant::at_minute(at)),
+            road,
+        );
+        // Who is refused at the end of his road has lived the way there: then there are events.
+        let changed = out.n > 0 || !ev.is_empty();
         self.events.extend(ev);
-        if out.n > 0 {
+        if changed {
             self.repool(pid);
-            // It may have moved or hurt somebody. A refusal (n = 0) changes nothing.
+            // It may have moved or hurt somebody.
             self.lead.set(None);
             // He walked a road whose ground was undecided at the minute he set out.
             for (code, about) in undecided {
@@ -324,19 +710,49 @@ impl DailyWorld for Daily<'_> {
                 self.told.insert((code, about));
             }
         }
-        if out.n > 0 {
+        // A talk or an act of care that began but was not done: the same turn goes on to the next choice.
+        let failed = !out.done
+            && matches!(
+                req.verb.as_str(),
+                "talk" | "bandage" | action::TEND | action::SEEK_CARE
+            );
+        if out.n > 0 && !failed {
             Ok(out.cost.minutes)
         } else {
-            Err(out.code().map(|c| c.as_str().to_string()).unwrap_or_else(|| "refused".to_string()))
+            Err(out
+                .code()
+                .map(|c| c.as_str().to_string())
+                .unwrap_or_else(|| "refused".to_string()))
         }
     }
 }
 
 /// Runs NPC turns due at or before `clock`, at most `limit`, in `(busy_until, id)` order. The
 /// world clock never moves here. Returns the number of turns taken.
-pub fn run_npcs(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, clock: Instant, limit: usize) -> (usize, Vec<SimEvent>) {
+pub fn run_npcs(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    exec: &mut dyn ActExecutor,
+    clock: Instant,
+    limit: usize,
+) -> (usize, Vec<SimEvent>) {
+    // Who lay unconscious at his last step is brought to the clock first: he may have come to, or died of it.
+    let mut woken = Vec::new();
+    for id in actors(st, None) {
+        if st
+            .people
+            .get(id)
+            .and_then(|p| p.body.as_ref())
+            .is_some_and(|b| !b.vit.conscious())
+        {
+            woken.extend(crate::daily::catch_up_person(st, or, id, clock));
+        }
+    }
     let ids = actors(st, None);
-    let mut plans: BTreeMap<PersonId, Plan> = ids.iter().filter_map(|id| st.people.get(*id).map(|p| (*id, p.plan.clone()))).collect();
+    let mut plans: BTreeMap<PersonId, Plan> = ids
+        .iter()
+        .filter_map(|id| st.people.get(*id).map(|p| (*id, p.plan.clone())))
+        .collect();
     let before: BTreeMap<PersonId, i64> = plans.iter().map(|(id, p)| (*id, p.busy_until)).collect();
     let (turns, events) = {
         let mut w = Daily::new(st, or, exec, ids);
@@ -345,7 +761,9 @@ pub fn run_npcs(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecut
     };
     for (id, plan) in plans {
         let old = before.get(&id).copied();
-        let Some(p) = st.people.get_mut(id) else { continue };
+        let Some(p) = st.people.get_mut(id) else {
+            continue;
+        };
         if !p.core.alive {
             continue;
         }
@@ -361,11 +779,17 @@ pub fn run_npcs(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecut
             st.schedule_wake(id, old);
         }
     }
-    (turns, events)
+    woken.extend(events);
+    (turns, woken)
 }
 
 /// Explicit NPC step (w1 3.9 `step_people`): `limit` outside 1..=64 is an error.
-pub fn step_people(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, limit: usize) -> SimResult<(usize, Vec<SimEvent>)> {
+pub fn step_people(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    exec: &mut dyn ActExecutor,
+    limit: usize,
+) -> SimResult<(usize, Vec<SimEvent>)> {
     if !(1..=STEP_MAX).contains(&limit) {
         return Err(bad("limit", "1..=64"));
     }
@@ -393,22 +817,48 @@ mod tests {
 
     /// home - street - work, 600 m each under the open sky.
     fn roads() -> GraphRoads {
-        let link = |a: PlaceId, b: PlaceId, kind: LinkKind| Link { a, b, kind, length_m: Some(600.0), door_id: None };
+        let link = |a: PlaceId, b: PlaceId, kind: LinkKind| Link {
+            a,
+            b,
+            kind,
+            length_m: Some(600.0),
+            door_id: None,
+        };
         let graph = PlaceGraph {
             seed: WorldSeed(1),
             settlement: site_a(),
-            places: vec![spot(HOME, PlaceKind::Room, Light::Indoor), spot(STREET, PlaceKind::Street, Light::Outdoor), spot(WORK, PlaceKind::Market, Light::Outdoor)],
-            links: vec![link(HOME, STREET, LinkKind::Door), link(STREET, WORK, LinkKind::Street)],
+            places: vec![
+                spot(HOME, PlaceKind::Room, Light::Indoor),
+                spot(STREET, PlaceKind::Street, Light::Outdoor),
+                spot(WORK, PlaceKind::Market, Light::Outdoor),
+            ],
+            links: vec![
+                link(HOME, STREET, LinkKind::Door),
+                link(STREET, WORK, LinkKind::Street),
+            ],
             doors: Vec::new(),
             home: None,
             work: None,
         };
-        GraphRoads { graphs: [(site_a(), graph)].into_iter().collect(), opts: Default::default() }
+        GraphRoads {
+            graphs: [(site_a(), graph)].into_iter().collect(),
+            opts: Default::default(),
+        }
     }
 
     fn put(st: &mut WorldState, or: &WorldOracles, pid: PersonId, place: PlaceId) {
         let now = st.now;
-        crate::effects::apply_effects(st, or, &[Effect::Move { who: ActorId::Person(pid), to: Location { place, pos: None } }], None, now).expect("move");
+        crate::effects::apply_effects(
+            st,
+            or,
+            &[Effect::Move {
+                who: ActorId::Person(pid),
+                to: Location { place, pos: None },
+            }],
+            None,
+            now,
+        )
+        .expect("move");
     }
 
     fn place_of(st: &WorldState, pid: PersonId) -> Option<PlaceId> {
@@ -427,21 +877,39 @@ mod tests {
     }
 
     fn tie_the_leg(st: &mut WorldState, pid: PersonId) {
-        let mut w = we_body::types::Wound::new(we_checks::WoundId(1), we_core::scale::BodyPart::LeftLeg, WoundKind::Cut, 1, 0.0, st.now);
+        let mut w = we_body::types::Wound::new(
+            we_checks::WoundId(1),
+            we_core::scale::BodyPart::LeftLeg,
+            WoundKind::Cut,
+            1,
+            0.0,
+            st.now,
+        );
         w.tourniquet_s = Some(0.0);
-        st.people.get_mut(pid).and_then(|p| p.body.as_mut()).expect("body").wounds.push(w);
+        st.people
+            .get_mut(pid)
+            .and_then(|p| p.body.as_mut())
+            .expect("body")
+            .wounds
+            .push(w);
     }
 
     /// The first minute from now on at which the person is on shift, and still is two hours later.
     fn on_shift(st: &WorldState, pid: PersonId) -> i64 {
         let cal = crate::time::week_calendar(st.seed);
-        let job = st.people.get(pid).and_then(|p| p.econ.job.as_ref()).expect("job");
+        let job = st
+            .people
+            .get(pid)
+            .and_then(|p| p.econ.job.as_ref())
+            .expect("job");
         let works = |m: i64| {
             let lt = st.clock_of(pid).local(Instant::at_minute(m));
             we_mind::person::work::on_shift(job, &cal, lt.day, lt.minute, lt.day_minutes)
         };
         let now = st.now.minute().0;
-        (now..now + 8 * 1440).find(|m| works(*m) && works(*m + 120)).expect("a shift within a week")
+        (now..now + 8 * 1440)
+            .find(|m| works(*m) && works(*m + 120))
+            .expect("a shift within a week")
     }
 
     /// Dry and snowy spells of `spell` minutes, the first one from minute `from` on being dry.
@@ -451,8 +919,24 @@ mod tests {
     }
     impl WeatherOracle for Spells {
         fn at(&self, _lat: f64, _lon: f64, at: Instant) -> Option<WeatherSample> {
-            let snow = if (at.minute().0 - self.from).div_euclid(self.spell).rem_euclid(2) == 1 { 2.0 } else { 0.0 };
-            Some(WeatherSample { air_c: -10.0, rh: 0.6, wind_m_s: 1.0, cloud: 0.4, precip_mm_h: snow, snow_mm_h: snow, fog: false })
+            let snow = if (at.minute().0 - self.from)
+                .div_euclid(self.spell)
+                .rem_euclid(2)
+                == 1
+            {
+                2.0
+            } else {
+                0.0
+            };
+            Some(WeatherSample {
+                air_c: -10.0,
+                rh: 0.6,
+                wind_m_s: 1.0,
+                cloud: 0.4,
+                precip_mm_h: snow,
+                snow_mm_h: snow,
+                fog: false,
+            })
         }
     }
 
@@ -472,11 +956,22 @@ mod tests {
             let (mut st, me) = start(STREET);
             let now = st.now;
             let p = st.people.get_mut(me).expect("me");
-            p.mind.fear = we_mind::mind::morale::FearAnchor { m: now.minute().0, v: 90.0 };
+            p.mind.fear = we_mind::mind::morale::FearAnchor {
+                m: now.minute().0,
+                v: 90.0,
+            };
             p.plan.busy_until = now.minute().0;
             let (_, ev) = run_npcs(&mut st, &or, &mut NoExecutor, now, STEP_LIMIT);
             let fled = ev.iter().find_map(|e| match e {
-                SimEvent::Action { actor, verb, done: true, cost, .. } if *actor == ActorId::Person(me) && verb.as_str() == action::FLEE => Some(cost.minutes),
+                SimEvent::Action {
+                    actor,
+                    verb,
+                    done: true,
+                    cost,
+                    ..
+                } if *actor == ActorId::Person(me) && verb.as_str() == action::FLEE => {
+                    Some(cost.minutes)
+                }
                 _ => None,
             });
             if tied {
@@ -490,7 +985,7 @@ mod tests {
             let pm = on_shift(&st, me);
             let mut exec = NoExecutor;
             let mut d = Daily::new(&mut st, &or, &mut exec, vec![me]);
-            let road = d.road_minutes(me, Role::Work, pm);
+            let road = d.road_minutes(me, &req(me, "work"), pm);
             assert_eq!(road == 0, tied, "{road} minutes");
             let worked = d.run(me, &req(me, "work"), pm + i64::from(road));
             assert_eq!(worked.is_ok(), !tied, "{worked:?}");
@@ -506,22 +1001,38 @@ mod tests {
         let (mut st, me) = commuter(63, &or, HOME);
         let dry = st.now.minute().0;
         let snow = dry + 600;
-        or.weather = Some(Arc::new(Spells { from: dry - 300, spell: 600 }));
+        or.weather = Some(Arc::new(Spells {
+            from: dry - 300,
+            spell: 600,
+        }));
         let mut exec = NoExecutor;
         let d = Daily::new(&mut st, &or, &mut exec, vec![me]);
-        let roads = [dry, snow].map(|pm| d.road_minutes(me, Role::Work, pm));
-        assert!(roads[0] > 0 && roads[1] > roads[0], "dry and snow: {roads:?}");
+        let roads = [dry, snow].map(|pm| d.road_minutes(me, &req(me, "work"), pm));
+        assert!(
+            roads[0] > 0 && roads[1] > roads[0],
+            "dry and snow: {roads:?}"
+        );
         for (pm, road) in [dry, snow].into_iter().zip(roads) {
-            let bare = agent_view(d.st, &or, &d.actors, me, pm).shift_std.expect("shift").0;
+            let bare = agent_view(d.st, &or, &d.actors, me, pm)
+                .shift_std
+                .expect("shift")
+                .0;
             let led = d.view(me, pm).shift_std.expect("shift").0;
-            assert_eq!((i64::from(bare) - i64::from(led)).rem_euclid(1440), i64::from(road), "minute {pm}");
+            assert_eq!(
+                (i64::from(bare) - i64::from(led)).rem_euclid(1440),
+                i64::from(road),
+                "minute {pm}"
+            );
         }
         drop(d);
         // The way home from work is another arm of `road_minutes`.
         put(&mut st, &or, me, WORK);
         let d = Daily::new(&mut st, &or, &mut exec, vec![me]);
-        let home = [dry, snow].map(|pm| d.road_minutes(me, Role::Sleep, pm));
-        assert!(home[0] > 0 && home[1] > home[0], "home in dry and snow: {home:?}");
+        let home = [dry, snow].map(|pm| d.road_minutes(me, &req(me, "sleep"), pm));
+        assert!(
+            home[0] > 0 && home[1] > home[0],
+            "home in dry and snow: {home:?}"
+        );
     }
 
     /// Commutes in changing weather do not depend on how an advance is cut into calls.
@@ -530,15 +1041,25 @@ mod tests {
         let mut or = oracles(false);
         or.roads = Some(Arc::new(roads()));
         // Spells of 5 hours: a commute rarely has the weather of the midnight an advance step starts at.
-        or.weather = Some(Arc::new(Spells { from: 0, spell: 300 }));
+        or.weather = Some(Arc::new(Spells {
+            from: 0,
+            spell: 300,
+        }));
         let total = 8 * 1440;
         let go = |steps: &[i64]| {
             let (mut st, me) = commuter(64, &or, HOME);
-            let ev: Vec<SimEvent> = steps.iter().flat_map(|s| advance_minutes(&mut st, &or, &mut NoExecutor, *s).expect("advance")).collect();
+            let ev: Vec<SimEvent> = steps
+                .iter()
+                .flat_map(|s| advance_minutes(&mut st, &or, &mut NoExecutor, *s).expect("advance"))
+                .collect();
             let arrivals: Vec<Instant> = ev
                 .iter()
                 .filter_map(|e| match e {
-                    SimEvent::Arrived { who, place: WORK, at } if *who == ActorId::Person(me) => Some(*at),
+                    SimEvent::Arrived {
+                        who,
+                        place: WORK,
+                        at,
+                    } if *who == ActorId::Person(me) => Some(*at),
                     _ => None,
                 })
                 .collect();
@@ -575,19 +1096,32 @@ mod tests {
             let mut d = Daily::new(&mut st, &or, &mut exec, vec![me]);
             for _ in 0..3 {
                 d.view(me, pm);
-                assert_eq!(d.road_minutes(me, Role::Work, pm), 13);
+                assert_eq!(d.road_minutes(me, &req(me, "work"), pm), 13);
             }
             assert_eq!(count(), 1);
-            assert_eq!(d.road_minutes(me, Role::Work, pm + 1), 13);
+            assert_eq!(d.road_minutes(me, &req(me, "work"), pm + 1), 13);
             assert_eq!(count(), 2, "another minute is another road");
-            assert_eq!(d.road_minutes(me, Role::Work, pm), 13);
+            assert_eq!(d.road_minutes(me, &req(me, "work"), pm), 13);
             d.run(me, &req(me, "work"), pm + 13).expect("work");
-            assert_eq!(d.road_minutes(me, Role::Work, pm), 0, "he is at work now");
+            assert_eq!(
+                d.road_minutes(me, &req(me, "work"), pm),
+                0,
+                "he is at work now"
+            );
         }
         put(&mut st, &or, me, HOME);
-        st.people.get_mut(me).and_then(|p| p.econ.job.as_mut()).expect("job").shift = None;
+        st.people
+            .get_mut(me)
+            .and_then(|p| p.econ.job.as_mut())
+            .expect("job")
+            .shift = None;
         let before = count();
-        assert_eq!(Daily::new(&mut st, &or, &mut exec, vec![me]).view(me, pm).shift_std, None);
+        assert_eq!(
+            Daily::new(&mut st, &or, &mut exec, vec![me])
+                .view(me, pm)
+                .shift_std,
+            None
+        );
         assert_eq!(count(), before, "no shift, no commute");
     }
 
@@ -599,13 +1133,25 @@ mod tests {
     }
     impl Wet {
         fn new(air_c: f64, mm_h: f64) -> Arc<Wet> {
-            Arc::new(Wet { air_c, mm_h, asked: AtomicU32::new(0) })
+            Arc::new(Wet {
+                air_c,
+                mm_h,
+                asked: AtomicU32::new(0),
+            })
         }
     }
     impl WeatherOracle for Wet {
         fn at(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<WeatherSample> {
             self.asked.fetch_add(1, Ordering::Relaxed);
-            Some(WeatherSample { air_c: self.air_c, rh: 0.6, wind_m_s: 1.0, cloud: 0.4, precip_mm_h: self.mm_h, snow_mm_h: if self.air_c < 0.0 { self.mm_h } else { 0.0 }, fog: false })
+            Some(WeatherSample {
+                air_c: self.air_c,
+                rh: 0.6,
+                wind_m_s: 1.0,
+                cloud: 0.4,
+                precip_mm_h: self.mm_h,
+                snow_mm_h: if self.air_c < 0.0 { self.mm_h } else { 0.0 },
+                fog: false,
+            })
         }
     }
 
@@ -619,7 +1165,12 @@ mod tests {
             g.links.iter_mut().for_each(|l| l.kind = LinkKind::Door);
         }
         let (mud, snow) = ((MUD_GAP, ROAD_MUD_ABOUT), (SNOW_GAP, ROAD_SNOW_ABOUT));
-        let cases = [(roads(), true, 10.0, 2.0, mud), (inner.clone(), false, 10.0, 2.0, mud), (roads(), true, -10.0, 0.0, snow), (inner, false, -10.0, 0.0, snow)];
+        let cases = [
+            (roads(), true, 10.0, 2.0, mud),
+            (inner.clone(), false, 10.0, 2.0, mud),
+            (roads(), true, -10.0, 0.0, snow),
+            (inner, false, -10.0, 0.0, snow),
+        ];
         for (graph, outside, air_c, mm_h, gap) in cases {
             let mut or = oracles(false);
             or.roads = Some(Arc::new(graph));
@@ -627,22 +1178,31 @@ mod tests {
             or.weather = Some(Wet::new(air_c, mm_h));
             assert_eq!(road_outside(&st, &or, me, HOME, WORK), outside);
             let pm = on_shift(&st, me);
-            assert_eq!(or.road_ground_gaps(&st, me, Instant::at_minute(pm)), [gap], "the open ground of the site is undecided");
+            assert_eq!(
+                or.road_ground_gaps(&st, me, Instant::at_minute(pm)),
+                [gap],
+                "the open ground of the site is undecided"
+            );
             let mut exec = NoExecutor;
             let mut d = Daily::new(&mut st, &or, &mut exec, vec![me]);
             assert!(d.told.is_empty());
-            let road = d.road_minutes(me, Role::Work, pm);
+            let road = d.road_minutes(me, &req(me, "work"), pm);
             assert!(road > 0, "a road of 1200 m");
-            d.run(me, &req(me, "work"), pm + i64::from(road)).expect("work");
+            d.run(me, &req(me, "work"), pm + i64::from(road))
+                .expect("work");
             let text = format!("{}:{}", gap.0, gap.1);
-            let told = d.events.iter().filter(|e| matches!(e, SimEvent::Gap { code } if *code == text)).count();
+            let told = d
+                .events
+                .iter()
+                .filter(|e| matches!(e, SimEvent::Gap { code } if *code == text))
+                .count();
             let want: BTreeSet<RoadGap> = outside.then_some(gap).into_iter().collect();
             assert_eq!((told, &d.told), (want.len(), &want), "{:?}", d.events);
             drop(d);
             // Home again on the same ground: the world remembers what it told.
             let d = Daily::new(&mut st, &or, &mut exec, vec![me]);
             assert_eq!(d.told, want);
-            assert!(d.road_minutes(me, Role::Sleep, pm) > 0);
+            assert!(d.road_minutes(me, &req(me, "sleep"), pm) > 0);
             assert!(d.ground_gaps.borrow().is_empty());
         }
     }
@@ -670,10 +1230,16 @@ mod tests {
         assert!(lead > dry && dry > 0, "snow {lead} vs dry {dry}");
         assert_eq!(road_lead_in(&st, &or, me, now, || &snow), lead);
         put(&mut st, &or, me, WORK);
-        assert_eq!(road_lead_in(&st, &or, me, now, || panic!("he is at work")), 0);
+        assert_eq!(
+            road_lead_in(&st, &or, me, now, || panic!("he is at work")),
+            0
+        );
         put(&mut st, &or, me, HOME);
         or.roads = None;
-        assert_eq!(road_lead_in(&st, &or, me, now, || panic!("no roads known")), 0);
+        assert_eq!(
+            road_lead_in(&st, &or, me, now, || panic!("no roads known")),
+            0
+        );
     }
 
     fn outside_is_read_once(mud_rain_mm: Option<f64>, air_c: f64) {
@@ -681,13 +1247,23 @@ mod tests {
         or.roads = Some(Arc::new(roads()));
         or.cfg.mud_rain_mm = mud_rain_mm;
         let (mut st, me) = commuter(66, &or, HOME);
-        let other = st.people.iter().find(|(id, p)| *id != me && p.core.site == site_a() && p.econ.job.is_some()).map(|(id, _)| id).expect("a second worker");
-        st.people.get_mut(other).and_then(|p| p.econ.job.as_mut()).expect("job").place = Some(WORK);
+        let other = st
+            .people
+            .iter()
+            .find(|(id, p)| *id != me && p.core.site == site_a() && p.econ.job.is_some())
+            .map(|(id, _)| id)
+            .expect("a second worker");
+        st.people
+            .get_mut(other)
+            .and_then(|p| p.econ.job.as_mut())
+            .expect("job")
+            .place = Some(WORK);
         put(&mut st, &or, other, HOME);
         let sky = Wet::new(air_c, 2.0);
         or.weather = Some(sky.clone());
         let pm = st.now.minute().0;
-        let fresh = [me, other].map(|p| role_road_minutes(&st, &or, p, Role::Work, Instant::at_minute(pm)));
+        let fresh =
+            [me, other].map(|p| role_road_minutes(&st, &or, p, Role::Work, Instant::at_minute(pm)));
         assert!(fresh.iter().all(|m| *m > 0), "{fresh:?}");
         let mut exec = NoExecutor;
         let d = Daily::new(&mut st, &or, &mut exec, vec![me, other]);
@@ -697,18 +1273,26 @@ mod tests {
         crate::sky::outside_body_env(d.st, &or, site_a(), Instant::at_minute(pm));
         let single = reads();
         assert!(single > 0);
-        assert_eq!(d.road_minutes(me, Role::Work, pm), fresh[0]);
-        assert_eq!(reads(), single, "the pace and the gaps of the ground come from one reading");
+        assert_eq!(d.road_minutes(me, &req(me, "work"), pm), fresh[0]);
+        assert_eq!(
+            reads(),
+            single,
+            "the pace and the gaps of the ground come from one reading"
+        );
         let undecided = or.road_ground_gaps(d.st, me, Instant::at_minute(pm));
-        assert_eq!(undecided.is_empty(), mud_rain_mm.is_some() || air_c < 0.0, "{undecided:?}");
+        assert_eq!(
+            undecided.is_empty(),
+            mud_rain_mm.is_some() || air_c < 0.0,
+            "{undecided:?}"
+        );
         assert_eq!(*d.ground_gaps.borrow(), undecided);
         reads();
         let (road, ground) = road_and_ground(d.st, &or, me, HOME, WORK, Instant::at_minute(pm));
         assert_eq!((road, road_gaps(ground.as_ref())), (fresh[0], undecided));
         assert_eq!(reads(), single, "a single road too");
-        assert_eq!(d.road_minutes(other, Role::Work, pm), fresh[1]);
+        assert_eq!(d.road_minutes(other, &req(other, "work"), pm), fresh[1]);
         assert_eq!(reads(), 0, "the same site at the same minute");
-        d.road_minutes(other, Role::Work, pm + 1);
+        d.road_minutes(other, &req(other, "work"), pm + 1);
         assert_eq!(reads(), single, "another minute is another weather");
     }
 }
@@ -730,20 +1314,123 @@ mod sleep_tests {
         let or = oracles(true);
         for seed in [44, 45, 46] {
             let (mut st, _) = world(seed, &or);
-            let ev = crate::daily::advance_minutes(&mut st, &or, &mut NoExecutor, DAYS * 1440).expect("advance");
-            let people: Vec<PersonId> = st.residents(site_a()).into_iter().filter(|pid| st.people.get(*pid).is_some_and(|p| p.core.alive && p.core.born < Instant::at_minute(10_000))).collect();
+            let ev = crate::daily::advance_minutes(&mut st, &or, &mut NoExecutor, DAYS * 1440)
+                .expect("advance");
+            let people: Vec<PersonId> = st
+                .residents(site_a())
+                .into_iter()
+                .filter(|pid| {
+                    st.people
+                        .get(*pid)
+                        .is_some_and(|p| p.core.alive && p.core.born < Instant::at_minute(10_000))
+                })
+                .collect();
             assert!(!people.is_empty(), "seed {seed}");
             for me in people {
                 let slept: i64 = ev
                     .iter()
                     .filter_map(|e| match e {
-                        SimEvent::Action { actor, verb, done: true, cost, .. } if *actor == ActorId::Person(me) && verb.as_str() == "sleep" => Some(i64::from(cost.minutes)),
+                        SimEvent::Action {
+                            actor,
+                            verb,
+                            done: true,
+                            cost,
+                            ..
+                        } if *actor == ActorId::Person(me) && verb.as_str() == "sleep" => {
+                            Some(i64::from(cost.minutes))
+                        }
                         _ => None,
                     })
                     .sum();
                 let hours = slept as f64 / 60.0 / DAYS as f64;
-                assert!((6.5..=9.5).contains(&hours), "seed {seed} {me:?}: {hours} h a day");
+                assert!(
+                    (6.5..=9.5).contains(&hours),
+                    "seed {seed} {me:?}: {hours} h a day"
+                );
             }
+        }
+    }
+
+    /// On a day of forty hours he sleeps twice, in the two windows of the day, a third of the time in all.
+    #[test]
+    fn two_sleeps_on_a_day_of_forty_hours() {
+        const DAY: i64 = 2400;
+        let or = oracles(true);
+        let (mut st, ids) = world(44, &or);
+        let s = st.sites.get_mut(site_a()).expect("site");
+        s.local_day = crate::time::SiteDay::unit(DAY as u32, s.lon);
+        for id in &ids {
+            let p = st.people.get_mut(*id).expect("p");
+            p.econ.job = None;
+            p.core.dies = Instant::MAX;
+        }
+        let clock = st.sites.get(site_a()).expect("site").clock(st.epoch);
+        // From midnight to midnight, after two days to settle in.
+        let first = clock.local(st.now).day.0 + 3;
+        let day = |n: i64| clock.day_start(we_core::time::LocalDay(first + n));
+        crate::daily::advance_timed(&mut st, &or, &mut NoExecutor, day(0)).expect("advance");
+        let ev =
+            crate::daily::advance_timed(&mut st, &or, &mut NoExecutor, day(8)).expect("advance");
+        for me in &ids[..5] {
+            let sleeps: Vec<(i64, i64)> = ev
+                .iter()
+                .filter_map(|(_, e)| match e {
+                    SimEvent::Action {
+                        actor,
+                        verb,
+                        done: true,
+                        start,
+                        cost,
+                        ..
+                    } if *actor == ActorId::Person(*me) && verb.as_str() == "sleep" => Some((
+                        i64::from(clock.local(*start).minute),
+                        i64::from(cost.minutes),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            let a_day = sleeps.iter().map(|(_, m)| *m).sum::<i64>() as f64 / 8.0;
+            assert!(
+                (720.0..=880.0).contains(&a_day),
+                "{me:?}: {a_day} min a local day"
+            );
+            let near = |m: i64, to: i64| ((m - to + DAY / 2).rem_euclid(DAY) - DAY / 2).abs() <= 60;
+            assert!(
+                sleeps.iter().all(|(m, _)| near(*m, 250) || near(*m, 1450)),
+                "{me:?}: {sleeps:?}"
+            );
+        }
+    }
+
+    /// The queue asks the talk who can be talked to: everybody alone at home talks to nobody and is refused nothing.
+    #[test]
+    fn talks_need_company() {
+        let or = oracles(true);
+        for one_home in [false, true] {
+            let (mut st, ids) = world(45, &or);
+            for (n, id) in ids[..5].iter().enumerate() {
+                let place = we_core::id::PlaceId(if one_home { 90 } else { 90 + n as u64 });
+                let now = st.now;
+                st.whereabouts
+                    .relocate(ActorId::Person(*id), place, None, now);
+                let p = st.people.get_mut(*id).expect("p");
+                p.econ.job = None;
+                p.ext.home = Some(place);
+            }
+            let ev = crate::daily::advance_minutes(&mut st, &or, &mut NoExecutor, 2 * 1440)
+                .expect("advance");
+            let talks: Vec<bool> = ev
+                .iter()
+                .filter_map(|e| match e {
+                    SimEvent::Action { verb, done, .. } if verb.as_str() == "talk" => Some(*done),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(!talks.is_empty(), one_home);
+            assert!(
+                talks.iter().all(|done| *done),
+                "nobody he turns to is away or asleep"
+            );
         }
     }
 
@@ -754,17 +1441,35 @@ mod sleep_tests {
         let (mut st, ids) = world(41, &or);
         let me = ids[3];
         let bed = st.now;
-        let pressure = |st: &WorldState, at: Instant| agent_view(st, &or, &ids, me, at.minute().0).sleep_pressure_min.expect("a body");
+        let pressure = |st: &WorldState, at: Instant| {
+            agent_view(st, &or, &ids, me, at.minute().0)
+                .sleep_pressure_min
+                .expect("a body")
+        };
         let evening = pressure(&st, bed);
         assert!(evening > RESTED_MIN && evening <= WAKING_DAY, "{evening}");
         let (out, _) = action::run(&mut st, &or, &mut NoExecutor, &req(me, "sleep"), None);
         assert!(out.done, "{:?}", out.verdict);
         let woken = bed.saturating_add(Span::hours(1));
         assert_eq!(pressure(&st, woken), evening, "he still sleeps");
-        assert!(pressure(&st, bed.saturating_add(Span::minutes(i64::from(out.cost.minutes)))) < 60);
+        assert!(
+            pressure(
+                &st,
+                bed.saturating_add(Span::minutes(i64::from(out.cost.minutes)))
+            ) < 60
+        );
         crate::daily::catch_up_person(&mut st, &or, me, woken);
         let ctx = st.step_ctx(me, woken);
-        st.people.get_mut(me).and_then(|p| p.body.as_mut()).expect("a body").wake(we_body::types::Cause::Forced, &ctx, &or.body, &mut Vec::new());
+        st.people
+            .get_mut(me)
+            .and_then(|p| p.body.as_mut())
+            .expect("a body")
+            .wake(
+                we_body::types::Cause::Forced,
+                &ctx,
+                &or.body,
+                &mut Vec::new(),
+            );
         let left = pressure(&st, woken);
         assert!(left >= RESTED_MIN && left < evening, "{left}");
     }
@@ -816,9 +1521,19 @@ mod wspec06_tests {
         p.ext.home = Some(HOME);
         let job = p.econ.job.as_mut().expect("a cook has a job");
         job.place = Some(WORK);
-        job.shift = Shift::new(lt.minute + to_shift, lt.minute + to_shift + 480, lt.day_minutes);
+        job.shift = Shift::new(
+            lt.minute + to_shift,
+            lt.minute + to_shift + 480,
+            lt.day_minutes,
+        );
         job.workdays = WeekMask(0x7f);
-        let stand = [Effect::Move { who: ActorId::Person(me), to: Location { place: stands, pos: None } }];
+        let stand = [Effect::Move {
+            who: ActorId::Person(me),
+            to: Location {
+                place: stands,
+                pos: None,
+            },
+        }];
         crate::effects::apply_effects(&mut st, &or, &stand, None, now).expect("move");
         (st, or, me)
     }
@@ -834,7 +1549,13 @@ mod wspec06_tests {
     }
 
     fn turn(verb: &str, start: i64, end: i64, busy: i64, place: PlaceId) -> Turn {
-        Turn { verb: verb.to_string(), start, end, busy, place: Some(place) }
+        Turn {
+            verb: verb.to_string(),
+            start,
+            end,
+            busy,
+            place: Some(place),
+        }
     }
 
     /// The one turn of `me` that `run_npcs` takes at the present minute.
@@ -846,14 +1567,31 @@ mod wspec06_tests {
         let acts: Vec<(String, i64, i64)> = ev
             .iter()
             .filter_map(|e| match e {
-                SimEvent::Action { actor, verb, done: true, start, end, .. } if *actor == ActorId::Person(me) => Some((verb.as_str().to_string(), start.minute().0 - pm, end.minute().0 - pm)),
+                SimEvent::Action {
+                    actor,
+                    verb,
+                    done: true,
+                    start,
+                    end,
+                    ..
+                } if *actor == ActorId::Person(me) => Some((
+                    verb.as_str().to_string(),
+                    start.minute().0 - pm,
+                    end.minute().0 - pm,
+                )),
                 _ => None,
             })
             .collect();
         assert_eq!(acts.len(), 1, "{ev:?}");
         let (verb, start, end) = acts.into_iter().next().expect("one action");
         let busy = st.people.get(me).expect("me").plan.busy_until - pm;
-        Turn { verb, start, end, busy, place: st.whereabouts.place_of(ActorId::Person(me)) }
+        Turn {
+            verb,
+            start,
+            end,
+            busy,
+            place: st.whereabouts.place_of(ActorId::Person(me)),
+        }
     }
 
     /// A day awake that calls for sleep at once: the minutes since the person woke and the pressure of the
@@ -865,7 +1603,8 @@ mod wspec06_tests {
         p.ext.woke = now.minute().0 - AWAKE;
         let b = p.body.as_mut().expect("a body");
         let t = b.now_min() + now.since(p.cursor).as_seconds_f64() / 60.0;
-        b.needs.sleep = we_body::needs::SleepAnchor::awake(t - AWAKE as f64, we_body::needs::s_norm());
+        b.needs.sleep =
+            we_body::needs::SleepAnchor::awake(t - AWAKE as f64, we_body::needs::s_norm());
     }
 
     /// A worker at home whose shift runs already: the work starts at the decision minute plus the
@@ -875,7 +1614,11 @@ mod wspec06_tests {
     fn wspec06_the_queue_runs_work_at_pm_plus_road() {
         for (road, paid) in [(ROAD, PAID), (0.0, 0)] {
             let (mut st, or, me) = worker(road, 0, HOME);
-            assert_eq!(take_turn(&mut st, &or, me), turn("work", paid, paid + 240, paid + 240, WORK), "road {road}");
+            assert_eq!(
+                take_turn(&mut st, &or, me),
+                turn("work", paid, paid + 240, paid + 240, WORK),
+                "road {road}"
+            );
         }
     }
 
@@ -886,10 +1629,23 @@ mod wspec06_tests {
     fn wspec06_who_leaves_in_time_starts_with_the_shift() {
         let (mut st, or, me) = worker(ROAD, PAID as u32, HOME);
         let today = st.clock_of(me).local(st.now).day;
-        assert_eq!(take_turn(&mut st, &or, me), turn("work", PAID, PAID + 240, PAID + 240, WORK));
+        assert_eq!(
+            take_turn(&mut st, &or, me),
+            turn("work", PAID, PAID + 240, PAID + 240, WORK)
+        );
         let p = st.people.get(me).expect("me");
-        let begins = p.econ.job.as_ref().and_then(|j| j.shift).expect("shift").start;
-        assert_eq!(p.ext.arrived_work, Some((today, begins)), "the attendance record is the arrival");
+        let begins = p
+            .econ
+            .job
+            .as_ref()
+            .and_then(|j| j.shift)
+            .expect("shift")
+            .start;
+        assert_eq!(
+            p.ext.arrived_work,
+            Some((today, begins)),
+            "the attendance record is the arrival"
+        );
     }
 
     /// The way home is paid like the way to work, and a role done where the person stands starts at
@@ -910,7 +1666,10 @@ mod wspec06_tests {
         for (stands, paid) in [(HOME, 0), (WORK, PAID)] {
             let (mut st, or, me) = worker(ROAD, 0, stands);
             tire(&mut st, me);
-            assert_eq!(take_turn(&mut st, &or, me), turn("sleep", paid, paid + 480, paid + 480, HOME));
+            assert_eq!(
+                take_turn(&mut st, &or, me),
+                turn("sleep", paid, paid + 480, paid + 480, HOME)
+            );
         }
     }
 
@@ -927,8 +1686,340 @@ mod wspec06_tests {
             let mut w = Daily::new(&mut st, &or, &mut exec, ids);
             let rep = we_mind::step_people(&mut w, &mut plans, pm, 8, &or.mind);
             let verb = VerbKey::new("work").expect("verb");
-            assert_eq!(rep.events, vec![AgencyEvent::Chosen { pid: me, verb, role: Some(Role::Work), target: None, pm, minutes: paid + 240 }], "road {road}");
-            assert_eq!(plans[&me].busy_until, pm + i64::from(paid) + 240, "road {road}");
+            assert_eq!(
+                rep.events,
+                vec![AgencyEvent::Chosen {
+                    pid: me,
+                    verb,
+                    role: Some(Role::Work),
+                    target: None,
+                    pm,
+                    minutes: paid + 240
+                }],
+                "road {road}"
+            );
+            assert_eq!(
+                plans[&me].busy_until,
+                pm + i64::from(paid) + 240,
+                "road {road}"
+            );
         }
+    }
+    fn acts_of(ev: &[SimEvent], me: PersonId) -> Vec<(&str, i64, bool)> {
+        ev.iter()
+            .filter_map(|e| match e {
+                SimEvent::Action {
+                    actor,
+                    verb,
+                    done,
+                    start,
+                    ..
+                } if *actor == ActorId::Person(me) => {
+                    Some((verb.as_str(), start.minute().0, *done))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn stand(st: &mut WorldState, who: PersonId, place: PlaceId) {
+        let now = st.now;
+        st.whereabouts
+            .relocate(ActorId::Person(who), place, None, now);
+        st.people.get_mut(who).expect("who").ext.home = Some(place);
+    }
+
+    fn cut(st: &mut WorldState, who: PersonId, severity: u8, bleed_ml_min: f64) {
+        let w = we_body::types::Wound::new(
+            we_core::id::WoundId(5),
+            we_core::scale::BodyPart::LeftArm,
+            we_contracts::scales::WoundKind::Cut,
+            severity,
+            bleed_ml_min,
+            st.now,
+        );
+        st.people
+            .get_mut(who)
+            .and_then(|p| p.body.as_mut())
+            .expect("a body")
+            .add_wound(w, &mut Vec::new());
+    }
+
+    fn faint(st: &mut WorldState, who: PersonId) {
+        st.people
+            .get_mut(who)
+            .and_then(|p| p.body.as_mut())
+            .expect("a body")
+            .vit
+            .loc_cause = Some(we_body::types::LocCause::Alcohol);
+    }
+
+    /// Whoever sets out is on the way, and nowhere, until he arrives.
+    #[test]
+    fn he_is_on_the_way_until_he_arrives() {
+        use we_space::whereabouts::Spot;
+        let (mut st, or, me) = worker(ROAD, PAID as u32, HOME);
+        let now = st.now;
+        assert_eq!(take_turn(&mut st, &or, me).start, PAID);
+        let spot = |m: i64| {
+            st.whereabouts.spot_at(
+                ActorId::Person(me),
+                now.saturating_add(we_core::time::Span::minutes(m)),
+            )
+        };
+        assert_eq!(
+            [spot(0), spot(PAID - 1), spot(PAID)],
+            [
+                Some(Spot::OnTheWay),
+                Some(Spot::OnTheWay),
+                Some(Spot::At(WORK))
+            ]
+        );
+    }
+
+    /// Who is ill stays at home, and it is no fault of his.
+    #[test]
+    fn fever_keeps_him_home_and_costs_no_strike() {
+        for ill in [true, false] {
+            let (mut st, or, me) = worker(0.0, 30, HOME);
+            let now = st.now;
+            if ill {
+                let id = we_body::types::IllnessId::named("common_cold");
+                assert_eq!(
+                    crate::illness::give(&mut st, &or, me, id, Some(true), now).len(),
+                    1
+                );
+                // He caught it three days ago.
+                st.people
+                    .get_mut(me)
+                    .and_then(|p| p.body.as_mut())
+                    .expect("a body")
+                    .illnesses[0]
+                    .since -= 3.0 * 1440.0;
+            }
+            let strikes = |st: &WorldState| {
+                st.person(me)
+                    .expect("me")
+                    .econ
+                    .job
+                    .as_ref()
+                    .expect("job")
+                    .strikes
+            };
+            let (before, want) = (strikes(&st), if ill { 1000 } else { 0 });
+            assert_eq!(agent_view(&st, &or, &[], me, now.minute().0).body.ill, want);
+            let ev = crate::daily::advance_minutes(&mut st, &or, &mut NoExecutor, 1440)
+                .expect("advance");
+            assert_eq!(
+                acts_of(&ev, me)
+                    .iter()
+                    .any(|(v, _, done)| *v == "work" && *done),
+                !ill,
+                "{ill}"
+            );
+            let judged: Vec<(bool, bool)> = ev
+                .iter()
+                .filter_map(|e| match e {
+                    SimEvent::Attendance {
+                        who, sick, fired, ..
+                    } if *who == me => Some((*sick, *fired)),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                !judged.is_empty() && judged.iter().all(|x| *x == (ill, false)),
+                "{judged:?}"
+            );
+            assert_eq!(strikes(&st), before);
+        }
+    }
+
+    /// The unconscious wait: nothing is done, and nobody talks to them; the first turn after they came to is theirs.
+    #[test]
+    fn an_unconscious_npc_does_nothing_until_he_comes_to() {
+        let (mut st, or, me) = worker(0.0, 0, HOME);
+        let now = st.now;
+        let other = st
+            .residents(st.person(me).expect("me").core.site)
+            .into_iter()
+            .find(|o| *o != me)
+            .expect("a neighbour");
+        stand(&mut st, other, HOME);
+        faint(&mut st, me);
+        assert!(crate::contacts::partners(&st, &[me, other], other, now.minute().0).is_empty());
+        let (turns, ev) = run_npcs(&mut st, &or, &mut NoExecutor, now, 8);
+        assert_eq!((turns, acts_of(&ev, me)), (1, Vec::new()));
+        assert_eq!(
+            st.person(me).expect("me").plan.busy_until,
+            now.minute().0 + i64::from(or.mind.agency.min_minutes)
+        );
+        // Without a drop of alcohol in the blood he comes to by himself, and takes a turn the same day.
+        let ev =
+            crate::daily::advance_minutes(&mut st, &or, &mut NoExecutor, 600).expect("advance");
+        assert!(crate::contacts::conscious(&st, me));
+        assert!(!acts_of(&ev, me).is_empty());
+    }
+
+    /// Who lies unconscious beside her comes before her shift.
+    #[test]
+    fn she_stays_with_him_who_fainted() {
+        let (mut st, or, me) = worker(0.0, 30, HOME);
+        let now = st.now;
+        let him = st
+            .residents(st.person(me).expect("me").core.site)
+            .into_iter()
+            .find(|o| *o != me)
+            .expect("the other of the household");
+        stand(&mut st, him, HOME);
+        faint(&mut st, him);
+        let view = agent_view(&st, &or, &[], me, now.minute().0);
+        assert_eq!(view.beside, BTreeMap::from([(him, HelpNeed::Down)]));
+        let (_, ev) = run_npcs(&mut st, &or, &mut crate::ports::LocalExecutor, now, 8);
+        let acts: Vec<(&str, bool)> = acts_of(&ev, me)
+            .into_iter()
+            .map(|(v, _, done)| (v, done))
+            .collect();
+        assert_eq!(acts, [(action::TEND, true)]);
+        assert!(
+            st.person(him)
+                .expect("him")
+                .body
+                .as_ref()
+                .expect("a body")
+                .blood
+                .legs_up
+        );
+        // A child does not nurse, and what lies in another place is not beside anybody.
+        st.people.get_mut(me).expect("me").core.born =
+            now.saturating_add(we_core::time::Span::std_days(-5 * 365));
+        assert!(agent_view(&st, &or, &[], me, now.minute().0)
+            .beside
+            .is_empty());
+        st.people.get_mut(me).expect("me").core.born =
+            now.saturating_add(we_core::time::Span::std_days(-30 * 365));
+        stand(&mut st, him, WORK);
+        assert!(agent_view(&st, &or, &[], me, now.minute().0)
+            .beside
+            .is_empty());
+    }
+
+    /// A grudge refuses a favour, not a life.
+    #[test]
+    fn who_bleeds_is_helped_by_whom_he_wronged() {
+        let (start, or, me) = worker(0.0, 0, HOME);
+        let now = start.now.minute().0;
+        // No kin: a grudge alone decides.
+        let him = start
+            .residents(start.person(me).expect("me").core.site)
+            .into_iter()
+            .find(|o| {
+                *o != me
+                    && start.person(*o).expect("o").core.occupation.as_deref() == Some("postman")
+            })
+            .expect("the postman");
+        let hurt = |bleed: f64, grudge: i32| {
+            let mut st = start.clone();
+            stand(&mut st, him, HOME);
+            cut(&mut st, him, 2, bleed);
+            for _ in 0..6 {
+                st.ties.shift_scale(
+                    me,
+                    him,
+                    TieAxis::Grudge,
+                    grudge,
+                    now,
+                    &we_mind::person::ties::NoBases,
+                    1440,
+                    &or.mind.ties,
+                );
+            }
+            st
+        };
+        let need = |st: &WorldState| agent_view(st, &or, &[], me, now).beside.get(&him).copied();
+        assert_eq!(
+            (need(&hurt(30.0, 0)), need(&hurt(0.0, 0))),
+            (Some(HelpNeed::Bleeding), Some(HelpNeed::Open))
+        );
+        let hated = hurt(0.0, 15);
+        assert!(regard(&hated, &or, me, him, now).is_some_and(|v| v < or.mind.agency.partner_floor));
+        assert_eq!(
+            (need(&hated), need(&hurt(30.0, 15))),
+            (None, Some(HelpNeed::Bleeding))
+        );
+        // The first thing he does is to see to him.
+        let mut st = hurt(30.0, 15);
+        let at = st.now;
+        let (_, ev) = run_npcs(&mut st, &or, &mut crate::ports::LocalExecutor, at, 8);
+        assert_eq!(
+            acts_of(&ev, me).first().map(|(v, ..)| *v),
+            Some("bandage"),
+            "{ev:?}"
+        );
+    }
+
+    /// A hurt man walks to the healer; where there is none he binds it himself.
+    #[test]
+    fn the_hurt_man_goes_to_the_healer() {
+        for healer in [true, false] {
+            let (mut st, or, me) = worker(ROAD, 0, HOME);
+            let now = st.now;
+            cut(&mut st, me, 2, 0.0);
+            let other = st
+                .residents(st.person(me).expect("me").core.site)
+                .into_iter()
+                .find(|o| *o != me)
+                .expect("a neighbour");
+            if healer {
+                stand(&mut st, other, WORK);
+                st.people.get_mut(other).expect("other").core.occupation =
+                    Some("healer".to_string());
+            }
+            assert_eq!(healer_for(&st, me, now), healer.then_some(other));
+            assert_eq!(
+                agent_view(&st, &or, &[], me, now.minute().0).healer,
+                healer.then_some(other)
+            );
+            let (_, ev) = run_npcs(&mut st, &or, &mut crate::ports::LocalExecutor, now, 8);
+            let first = acts_of(&ev, me)
+                .first()
+                .map(|(v, m, _)| (v.to_string(), *m - now.minute().0));
+            let want = if healer {
+                (action::SEEK_CARE.to_string(), PAID)
+            } else {
+                ("bandage".to_string(), 0)
+            };
+            assert_eq!(first, Some(want), "{ev:?}");
+            assert_eq!(
+                st.whereabouts.place_of(ActorId::Person(me)),
+                Some(if healer { WORK } else { HOME })
+            );
+        }
+    }
+
+    /// Nobody plans a shift in a ruin or talks to one who hides from him.
+    #[test]
+    fn the_view_leaves_out_ruins_and_the_hidden() {
+        let (mut st, or, me) = worker(0.0, 0, HOME);
+        let pm = st.now.minute().0;
+        let other = st
+            .residents(st.person(me).expect("me").core.site)
+            .into_iter()
+            .find(|o| *o != me)
+            .expect("a neighbour");
+        stand(&mut st, other, HOME);
+        let view = |st: &WorldState| agent_view(st, &or, &[me, other], me, pm);
+        let v = view(&st);
+        assert_eq!(
+            (
+                v.partners.clone(),
+                v.partner_value.keys().copied().collect::<Vec<_>>(),
+                v.workday
+            ),
+            (vec![other], vec![other], true)
+        );
+        st.marks.set_hidden(ActorId::Person(other), None, true);
+        st.marks.hidden_since.insert(ActorId::Person(other), st.now);
+        let v = view(&st);
+        assert!(v.partners.is_empty() && v.partner_value.is_empty());
     }
 }

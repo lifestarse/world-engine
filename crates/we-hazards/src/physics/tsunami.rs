@@ -43,6 +43,10 @@ pub fn impact_tsunami_coast_m(transient_km: f64, d_km: f64, deep_m: f64) -> f64 
     }
     (a0 * (rc / r) * green_factor(deep_m, SHORE_DEPTH_M)).min(300.0)
 }
+/// How far inland a coast wave runs, km (1.5 m of wave for each km, at most 15 km).
+pub fn tsunami_reach_km(wave_m: f64) -> f64 {
+    (wave_m / 1.5).min(15.0)
+}
 /// Death share of a wave over a site: e = wave - max(elev, 0); 0 if e <= 0.5, else min(0.6, 0.015 e).
 pub fn wave_death_share(wave_m: f64, elev_m: f64) -> f64 {
     let e = wave_m - elev_m.max(0.0);
@@ -69,5 +73,10 @@ mod tests {
         assert!((0.5..=4.0).contains(&f), "{f}");
         let h = tsunami_arrival_years(16000.0, 4000.0, G0) * SECONDS_PER_YEAR / 3600.0;
         assert!((20.0..=25.0).contains(&h));
+        assert!((tsunami_reach_km(20.0) - 40.0 / 3.0).abs() < 1e-12);
+        assert_eq!(
+            (tsunami_reach_km(0.0), tsunami_reach_km(300.0)),
+            (0.0, 15.0)
+        );
     }
 }

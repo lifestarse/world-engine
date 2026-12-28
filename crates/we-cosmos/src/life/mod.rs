@@ -10,14 +10,17 @@ pub mod species;
 pub mod tables;
 
 pub use biology::{
-    animal_development, body_draft, body_years, brain_power, can, can_hold, check_age, development, hold_limit_kg, inflow_per_hour, is_dormant, maturity,
-    own_body, phase, sex_index, speed_at, stage, strength, HoldRequest, OwnBody, Timing, Unable,
+    animal_development, body_draft, body_years, brain_power, can, can_hold, check_age, development,
+    hold_limit_kg, inflow_per_hour, is_dormant, maturity, own_body, phase, sex_index, speed_at,
+    stage, strength, HoldRequest, OwnBody, Timing, Unable,
 };
 pub use fauna::{animal_fits, diet_prey, fauna, Animal};
 pub use perception::{can_signal, detect, recognizes, shared_channel, SenseMap, SenseSet};
-pub use service::{Always, BiosphereBuild, LifeService, Never, Placement, Scaled, Uniform};
+pub use service::{
+    species_card, Always, BiosphereBuild, LifeService, Never, Placement, Scaled, Uniform,
+};
 pub use species::{
-    biocard, epoch_of, human, human_can_live, human_profile, is_template, make_species, minds, plan_can_live, plan_fits, world_of, BioCard, Species,
-    BIO_EPOCH_YEARS, HUMAN, HUMAN_ID,
+    biocard, epoch_of, human, human_can_live, human_profile, is_template, make_species, minds,
+    plan_can_live, plan_fits, world_of, BioCard, Species, BIO_EPOCH_YEARS, HUMAN, HUMAN_ID,
 };
 pub use tables::*;

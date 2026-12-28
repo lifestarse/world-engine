@@ -23,9 +23,19 @@ fn the_calendar_view_follows_hemisphere_and_literacy() {
         calendar_view(Some(&day(10)), 50.0, false).0,
         Some(Season::Winter)
     );
-    assert_eq!(calendar_view(Some(&day(100)), f64::NAN, true), (None, Some(101), Some(0)));
-    assert_eq!(calendar_view(Some(&day(365 + 3)), 45.0, true), (Some(Season::Winter), Some(4), Some(1)));
-    assert_eq!(calendar_view(None, 45.0, true), (None, None, None), "no date is no season either");
+    assert_eq!(
+        calendar_view(Some(&day(100)), f64::NAN, true),
+        (None, Some(101), Some(0))
+    );
+    assert_eq!(
+        calendar_view(Some(&day(365 + 3)), 45.0, true),
+        (Some(Season::Winter), Some(4), Some(1))
+    );
+    assert_eq!(
+        calendar_view(None, 45.0, true),
+        (None, None, None),
+        "no date is no season either"
+    );
 }
 
 /// The year of a bare world is that of its place: another length and another day give another date.
@@ -33,19 +43,41 @@ fn the_calendar_view_follows_hemisphere_and_literacy() {
 fn a_bare_world_counts_by_its_own_year() {
     use we_contracts::scales::Season;
     // 200 days of 20 h, spring from day 50.
-    let place = we_contracts::config::BarePlace { day_min: 1200, year_s: 200.0 * 72_000.0, spring_equinox_day: 50.0, ..Default::default() };
+    let place = we_contracts::config::BarePlace {
+        day_min: 1200,
+        year_s: 200.0 * 72_000.0,
+        spring_equinox_day: 50.0,
+        ..Default::default()
+    };
     let at = |d: i64| LocalDate::of_bare(&place, we_core::time::Instant::at_minute(d * 1200));
     assert_eq!((at(199).year, at(199).day_of_year), (0, 200));
     assert_eq!((at(200).year, at(200).day_of_year), (1, 1));
     let season = |d: i64| calendar_view(Some(&at(d)), 45.0, false).0;
-    assert_eq!([49, 50, 100, 150].map(season), [Season::Winter, Season::Spring, Season::Summer, Season::Autumn].map(Some));
+    assert_eq!(
+        [49, 50, 100, 150].map(season),
+        [
+            Season::Winter,
+            Season::Spring,
+            Season::Summer,
+            Season::Autumn
+        ]
+        .map(Some)
+    );
     let or = {
         let mut or = we_sim::WorldOracles::bare();
         or.bare = place;
         or
     };
     let now = we_core::time::Instant::at_minute(250 * 1200);
-    assert_eq!(year_at(&or, we_core::time::Epoch::new(we_core::time::Instant::ZERO), 0.0, now), Some((200.0, 0.25)));
+    assert_eq!(
+        year_at(
+            &or,
+            we_core::time::Epoch::new(we_core::time::Instant::ZERO),
+            0.0,
+            now
+        ),
+        Some((200.0, 0.25))
+    );
 }
 
 /// On a planet the date is that of its calendar and the season that of its orbit; an upright axis or a
@@ -61,16 +93,26 @@ fn a_planet_counts_by_its_own_calendar_and_orbit() {
         let now = we_core::time::Instant::at_minute(start.minute().0 + k * year_min / 8);
         let d = LocalDate::of_planet(&model, epoch, 0.0, now).unwrap();
         let date = model.calendar.date_at(epoch.seconds(now), 0.0).unwrap();
-        assert_eq!((d.day_of_year, d.year), (date.day_of_year + 1, 1400 + date.year));
+        assert_eq!(
+            (d.day_of_year, d.year),
+            (date.day_of_year + 1, 1400 + date.year)
+        );
         assert!((0.0..=1.0).contains(&d.spring_frac), "{d:?}");
         let sun = we_sky::sky::season_at(&model.sky, 0.0, epoch.seconds(now)).unwrap();
         assert!((d.spring_frac * 360.0 - sun.solar_longitude_deg).abs() < 1e-6);
     }
     // Two years later by the planet's own year, wherever the standard year stands.
     let later = we_core::time::Instant::at_minute(start.minute().0 + 2 * year_min + 10);
-    let (a, b) = (LocalDate::of_planet(&model, epoch, 0.0, start).unwrap(), LocalDate::of_planet(&model, epoch, 0.0, later).unwrap());
+    let (a, b) = (
+        LocalDate::of_planet(&model, epoch, 0.0, start).unwrap(),
+        LocalDate::of_planet(&model, epoch, 0.0, later).unwrap(),
+    );
     assert_eq!(b.year, a.year + 2);
-    for (tilt_deg, locked, seasons) in [(25.0, false, true), (1.0, false, false), (25.0, true, false)] {
+    for (tilt_deg, locked, seasons) in [
+        (25.0, false, true),
+        (1.0, false, false),
+        (25.0, true, false),
+    ] {
         let mut sky = (*model.sky).clone();
         sky.planet.obliquity_rad = we_core::math::to_rad(tilt_deg);
         sky.spin.star_locked = locked;
@@ -228,7 +270,10 @@ fn urge_is_weighted_and_clamped() {
     };
     assert!((speech_urge(&hurt, &w) - 0.30).abs() < 1e-12);
     // The damping grows with the run of own lines to the same addressee.
-    let run3 = UrgeIn { ping_pong: 3, ..hurt };
+    let run3 = UrgeIn {
+        ping_pong: 3,
+        ..hurt
+    };
     assert!((speech_urge(&run3, &w) - 0.20).abs() < 1e-12);
     assert_eq!(
         speech_urge(
@@ -404,9 +449,15 @@ fn end_rules() {
 fn near_duplicates_follow_the_repeat_rules() {
     assert!(near_duplicate("I do not know.", "i do not KNOW"));
     // Head of two words, three words each.
-    assert!(near_duplicate("Hold the line brothers", "Hold the gate now"));
+    assert!(near_duplicate(
+        "Hold the line brothers",
+        "Hold the gate now"
+    ));
     // One word edit.
-    assert!(near_duplicate("keep the line, brothers", "keep line, brothers"));
+    assert!(near_duplicate(
+        "keep the line, brothers",
+        "keep line, brothers"
+    ));
     assert!(!near_duplicate("Where is the well", "Who owns the mill"));
     assert!(!near_duplicate("", "anything"));
     // Symmetric.
@@ -435,14 +486,38 @@ fn end_rule_args_and_own_gates() {
     // Idle uses its arg, not the config's idle_moments (4).
     s.ends = vec![rule(EndKind::Idle, Some(IntOrStr::Int(2)), 0)];
     assert_eq!(
-        scene_end(&s, &cfg, &EndFacts { idle: 2, ..live.clone() }),
+        scene_end(
+            &s,
+            &cfg,
+            &EndFacts {
+                idle: 2,
+                ..live.clone()
+            }
+        ),
         Some(EndKind::Idle)
     );
-    assert_eq!(scene_end(&s, &cfg, &EndFacts { idle: 1, ..live.clone() }), None);
+    assert_eq!(
+        scene_end(
+            &s,
+            &cfg,
+            &EndFacts {
+                idle: 1,
+                ..live.clone()
+            }
+        ),
+        None
+    );
     // A moments rule is a limit and is never gated.
     s.ends = vec![rule(EndKind::Moments, Some(IntOrStr::Int(2)), 9)];
     assert_eq!(
-        scene_end(&s, &cfg, &EndFacts { moments: 2, ..live.clone() }),
+        scene_end(
+            &s,
+            &cfg,
+            &EndFacts {
+                moments: 2,
+                ..live.clone()
+            }
+        ),
         Some(EndKind::Moments)
     );
     // A rule is gated only by its own min_moments (cfg.min_moments = 3 does not apply).
@@ -457,7 +532,17 @@ fn end_rule_args_and_own_gates() {
     assert_eq!(scene_end(&s, &cfg, &ev), None);
     // Left without arg: only the lead counts; seconds gone do not end the scene.
     s.ends = vec![rule(EndKind::Left, None, 0)];
-    assert_eq!(scene_end(&s, &cfg, &EndFacts { present: 1, ..live.clone() }), None);
+    assert_eq!(
+        scene_end(
+            &s,
+            &cfg,
+            &EndFacts {
+                present: 1,
+                ..live.clone()
+            }
+        ),
+        None
+    );
     // Left with an arg: that person.
     s.ends = vec![rule(EndKind::Left, Some(IntOrStr::Str("p2".into())), 0)];
     assert_eq!(scene_end(&s, &cfg, &live), None);
@@ -474,7 +559,11 @@ fn end_rule_args_and_own_gates() {
     );
     // Objective and side rules match their args.
     s.ends = vec![
-        rule(EndKind::ObjectiveDone, Some(IntOrStr::Str("caught".into())), 0),
+        rule(
+            EndKind::ObjectiveDone,
+            Some(IntOrStr::Str("caught".into())),
+            0,
+        ),
         rule(EndKind::SideStopped, Some(IntOrStr::Int(2)), 0),
     ];
     let lost = EndFacts {
@@ -577,7 +666,12 @@ fn day_plan_covers_the_day_and_inserts_meal_and_rest_at_place_changes() {
     let kinds: Vec<BlockKind> = plan.iter().map(|p| p.kind).collect();
     assert_eq!(
         kinds,
-        vec![BlockKind::Sleep, BlockKind::Meal, BlockKind::Road, BlockKind::Work]
+        vec![
+            BlockKind::Sleep,
+            BlockKind::Meal,
+            BlockKind::Road,
+            BlockKind::Work
+        ]
     );
     assert_eq!((plan[1].start_min, plan[1].minutes), (420, 30));
     assert_eq!((plan[2].start_min, plan[2].minutes), (450, 65));
@@ -592,7 +686,12 @@ fn day_plan_covers_the_day_and_inserts_meal_and_rest_at_place_changes() {
     let kinds: Vec<BlockKind> = plan.iter().map(|p| p.kind).collect();
     assert_eq!(
         kinds,
-        vec![BlockKind::Sleep, BlockKind::Work, BlockKind::Home, BlockKind::Home]
+        vec![
+            BlockKind::Sleep,
+            BlockKind::Work,
+            BlockKind::Home,
+            BlockKind::Home
+        ]
     );
     // Not hungry, not tired: nothing inserted.
     assert_eq!(plan_day(7, &blocks, 0.1, 0.1, &cfg).len(), 5);
@@ -766,18 +865,21 @@ fn action_seconds_kinds_and_npc_lines() {
     ));
     assert!(action_kind("wait").is_none());
     assert_eq!(
-        npc_reply(SpeechAct::Question, false).map(|r| r.0),
+        npc_reply(SpeechAct::Question, false, None).map(|r| r.0),
         Some(SpeechAct::Answer)
     );
     assert_eq!(
-        npc_reply(SpeechAct::Order, true).map(|r| r.0),
+        npc_reply(SpeechAct::Order, true, None).map(|r| r.0),
         Some(SpeechAct::Refusal)
     );
-    assert_eq!(
-        npc_reply(SpeechAct::Request, false).map(|r| r.0),
-        Some(SpeechAct::Agreement)
-    );
-    assert!(npc_reply(SpeechAct::Answer, false).is_none());
+    let asked = |hostile, agreed| npc_reply(SpeechAct::Request, hostile, agreed).map(|r| r.0);
+    assert_eq!(asked(false, Some(true)), Some(SpeechAct::Agreement));
+    assert_eq!(asked(false, Some(false)), Some(SpeechAct::Refusal));
+    assert_eq!(asked(true, None), Some(SpeechAct::Refusal));
+    // The words named nothing he could do: he asks what is wanted.
+    assert_eq!(asked(false, None), Some(SpeechAct::Question));
+    assert!(npc_reply(SpeechAct::Answer, false, None).is_none());
+    assert!(must_answer(SpeechAct::Insult));
     assert!(must_answer(SpeechAct::Question) && !must_answer(SpeechAct::Statement));
     assert_eq!(
         pending_kind(SpeechAct::Order),

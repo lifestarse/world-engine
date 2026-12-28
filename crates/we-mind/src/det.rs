@@ -23,15 +23,18 @@ pub const D_SHIFT: Domain = Domain("mind.shift");
 pub const D_JOB: Domain = Domain("mind.job");
 /// Literacy draw.
 pub const D_LITERACY: Domain = Domain("mind.literacy");
-/// Closed-form background day.
-pub const D_BACKGROUND: Domain = Domain("mind.background");
 /// Needs-to-goals planner tie-breaks.
 pub const D_PLAN: Domain = Domain("mind.plan");
 /// Market day factor of prices.
 pub const D_PRICE: Domain = Domain("mind.price");
+/// Whether two people who bear each other a grudge quarrel in an hour together.
+pub const D_QUARREL: Domain = Domain("mind.quarrel");
 
 /// All RNG domains of this crate.
-pub const DOMAINS: &[Domain] = &[D_TRAITS, D_SKILL, D_TEMPER, D_CHOOSE, D_WEEK, D_SHIFT, D_JOB, D_LITERACY, D_BACKGROUND, D_PLAN, D_PRICE];
+pub const DOMAINS: &[Domain] = &[
+    D_TRAITS, D_SKILL, D_TEMPER, D_CHOOSE, D_WEEK, D_SHIFT, D_JOB, D_LITERACY, D_PLAN, D_PRICE,
+    D_QUARREL,
+];
 
 /// Keyed 64-bit draw.
 pub fn det_u64(seed: WorldSeed, domain: Domain, parts: impl KeyPart) -> u64 {
@@ -59,9 +62,18 @@ mod tests {
     #[test]
     fn deterministic_and_separated() {
         let s = WorldSeed(7);
-        assert_eq!(det_u64(s, D_SKILL, (1u64, "x")), det_u64(s, D_SKILL, (1u64, "x")));
-        assert_ne!(det_u64(s, D_SKILL, (1u64, "x")), det_u64(s, D_TRAITS, (1u64, "x")));
-        assert_ne!(det_u64(s, D_SKILL, 1u64), det_u64(WorldSeed(8), D_SKILL, 1u64));
+        assert_eq!(
+            det_u64(s, D_SKILL, (1u64, "x")),
+            det_u64(s, D_SKILL, (1u64, "x"))
+        );
+        assert_ne!(
+            det_u64(s, D_SKILL, (1u64, "x")),
+            det_u64(s, D_TRAITS, (1u64, "x"))
+        );
+        assert_ne!(
+            det_u64(s, D_SKILL, 1u64),
+            det_u64(WorldSeed(8), D_SKILL, 1u64)
+        );
         for i in 0..200u64 {
             let u = det_unit(s, D_PLAN, i);
             assert!(u > 0.0 && u < 1.0);
@@ -72,6 +84,11 @@ mod tests {
 
     #[test]
     fn unique_domains() {
-        assert!(we_core::rng::assert_unique_domains(&[DOMAINS, we_core::DOMAINS, we_checks::DOMAINS]).is_ok());
+        assert!(we_core::rng::assert_unique_domains(&[
+            DOMAINS,
+            we_core::DOMAINS,
+            we_checks::DOMAINS
+        ])
+        .is_ok());
     }
 }

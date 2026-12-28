@@ -20,15 +20,29 @@ pub(crate) struct Mild;
 impl WeatherOracle for Mild {
     fn at(&self, lat: f64, _lon: f64, at: Instant) -> Option<WeatherSample> {
         let h = (at.minute().0.rem_euclid(1440)) as f64 / 60.0;
-        Some(WeatherSample { air_c: 18.0 - lat / 30.0 + (h - 12.0).abs() * -0.3, rh: 0.6, wind_m_s: 2.0, cloud: 0.4, precip_mm_h: 0.0, snow_mm_h: 0.0, fog: false })
+        Some(WeatherSample {
+            air_c: 18.0 - lat / 30.0 + (h - 12.0).abs() * -0.3,
+            rh: 0.6,
+            wind_m_s: 2.0,
+            cloud: 0.4,
+            precip_mm_h: 0.0,
+            snow_mm_h: 0.0,
+            fog: false,
+        })
     }
 }
 
 pub(crate) fn site_a() -> SiteId {
-    SiteId { cell: CellId(1), nth: 0 }
+    SiteId {
+        cell: CellId(1),
+        nth: 0,
+    }
 }
 pub(crate) fn site_b() -> SiteId {
-    SiteId { cell: CellId(2), nth: 0 }
+    SiteId {
+        cell: CellId(2),
+        nth: 0,
+    }
 }
 
 pub(crate) fn oracles(weather: bool) -> WorldOracles {
@@ -48,11 +62,20 @@ pub(crate) fn world(seed: u64, or: &WorldOracles) -> (WorldState, Vec<PersonId>)
     st.add_site(a);
     let mut b = SiteState::new(site_b(), 45.5, 130.0, now, 1440);
     b.population = 5000;
-    b.urban = true;
+    b.urban_share = 1.0;
     st.add_site(b);
     let mut ids = Vec::new();
     let mut head = None;
-    for (i, (rel, age, occ)) in [(Relation::Head, 41.0, Some("cook")), (Relation::Mother, 39.0, Some("teacher")), (Relation::Neighbor, 27.0, Some("postman")), (Relation::Neighbor, 66.0, None), (Relation::Neighbor, 8.0, None)].into_iter().enumerate() {
+    for (i, (rel, age, occ)) in [
+        (Relation::Head, 41.0, Some("cook")),
+        (Relation::Mother, 39.0, Some("teacher")),
+        (Relation::Neighbor, 27.0, Some("postman")),
+        (Relation::Neighbor, 66.0, None),
+        (Relation::Neighbor, 8.0, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let mut init = PersonInit::new(format!("a{i}"), site_a());
         init.relation = Some(rel);
         init.age = Some(age);
@@ -76,7 +99,45 @@ pub(crate) fn world(seed: u64, or: &WorldOracles) -> (WorldState, Vec<PersonId>)
 
 /// A place of a test graph: dry land, and nothing known of it but its kind and light.
 pub(crate) fn spot(id: PlaceId, kind: PlaceKind, light: Light) -> Place {
-    Place { id, key: format!("p{}", id.0), kind, name: None, capacity: None, light, medium: PlaceMedium::Land, cell: None, hide_spots: None, cover: None, area_m2: None, parent: None, address: None, tags: Vec::new(), sky_light: None, biome: None, sight_path_m: None }
+    Place {
+        id,
+        key: format!("p{}", id.0),
+        kind,
+        name: None,
+        capacity: None,
+        light,
+        medium: PlaceMedium::Land,
+        cell: None,
+        hide_spots: None,
+        cover: None,
+        area_m2: None,
+        parent: None,
+        address: None,
+        tags: Vec::new(),
+        sky_light: None,
+        biome: None,
+        sight_path_m: None,
+    }
+}
+
+/// Homes with places and the facts of the ground, so that a hazard can reach them.
+pub(crate) fn housed(st: &mut WorldState, site: SiteId) {
+    if let Some(s) = st.sites.get_mut(site) {
+        s.hazard_site
+            .get_or_insert_with(|| we_hazards::local::Site::flat(we_planet::Biome::Grassland));
+    }
+    let seed = st.seed;
+    for pid in st.residents(site) {
+        if let Some(p) = st.people.get_mut(pid) {
+            if p.ext.home.is_none() {
+                p.ext.home = Some(crate::hazards::home_place_id(
+                    seed,
+                    site,
+                    &crate::hazards::dwelling_key(p),
+                ));
+            }
+        }
+    }
 }
 
 pub(crate) fn req(actor: PersonId, verb: &str) -> ActionRequest {
@@ -93,11 +154,24 @@ fn catalogue_and_pipeline_are_well_formed() {
     assert_eq!(DAILY_PIPELINE.len(), 15);
     assert_eq!(DAILY_PIPELINE[0], DailySystem::Arrivals);
     assert_eq!(DAILY_PIPELINE[12], DailySystem::Law);
-    let pos = |s| DAILY_PIPELINE.iter().position(|x| *x == s).expect("in pipeline");
+    let pos = |s| {
+        DAILY_PIPELINE
+            .iter()
+            .position(|x| *x == s)
+            .expect("in pipeline")
+    };
     assert!(pos(DailySystem::Bodies) < pos(DailySystem::Hazards));
+    // The meals of the day are bought before the body of the day is settled.
+    assert!(pos(DailySystem::Economy) < pos(DailySystem::Bodies));
     assert!(pos(DailySystem::PolityRefresh) < pos(DailySystem::Enlistment));
     assert!(pos(DailySystem::Attendance) < pos(DailySystem::Law));
-    for c in [RefusalCode::KeyRepeat, RefusalCode::ActorDead, RefusalCode::LawCustody, RefusalCode::CostMoney, RefusalCode::PlaceNoRoad] {
+    for c in [
+        RefusalCode::KeyRepeat,
+        RefusalCode::ActorDead,
+        RefusalCode::LawCustody,
+        RefusalCode::CostMoney,
+        RefusalCode::PlaceNoRoad,
+    ] {
         assert!(c.verdict().code.is_some(), "{c}");
     }
 }
@@ -115,7 +189,11 @@ fn same_seed_same_world_and_snapshot_round_trips() {
     assert_eq!(back.snapshot().expect("snapshot"), bytes);
     // The number of the enclosing snapshot is the only format number of a save (DECISIONS.md 41).
     let json = serde_json::from_slice::<serde_json::Value>(&bytes).expect("json");
-    assert!(json.get("seed").is_some() && json.get("format").is_none(), "{:?}", json.as_object().map(|o| o.keys().collect::<Vec<_>>()));
+    assert!(
+        json.get("seed").is_some() && json.get("format").is_none(),
+        "{:?}",
+        json.as_object().map(|o| o.keys().collect::<Vec<_>>())
+    );
 }
 
 #[test]
@@ -123,17 +201,46 @@ fn add_person_is_idempotent_by_natural_key() {
     let or = oracles(false);
     let (mut st, ids) = world(3, &or);
     let n = st.people.len();
-    let (again, ev) = st.add_person(&or, PersonInit::new("a0", site_a())).expect("again");
+    let (again, ev) = st
+        .add_person(&or, PersonInit::new("a0", site_a()))
+        .expect("again");
     assert_eq!(again, ids[0]);
     assert!(ev.is_empty());
     assert_eq!(st.people.len(), n);
-    let (g1, _) = crate::guests::materialize(&mut st, &or, GuestSource::Resident, "house7#3", Some(site_b()), None).expect("guest");
+    let (g1, _) = crate::guests::materialize(
+        &mut st,
+        &or,
+        GuestSource::Resident,
+        "house7#3",
+        Some(site_b()),
+        None,
+    )
+    .expect("guest");
     let fp = st.fingerprint().expect("fp");
-    let (g2, _) = crate::guests::materialize(&mut st, &or, GuestSource::Resident, "house7#3", Some(site_b()), None).expect("guest");
+    let (g2, _) = crate::guests::materialize(
+        &mut st,
+        &or,
+        GuestSource::Resident,
+        "house7#3",
+        Some(site_b()),
+        None,
+    )
+    .expect("guest");
     assert_eq!(g1, g2);
     assert_eq!(st.fingerprint().expect("fp"), fp);
-    assert!(crate::guests::materialize(&mut st, &or, GuestSource::Contact, "a0", Some(site_a()), None).is_err());
-    assert!(crate::guests::materialize(&mut st, &or, GuestSource::Contact, "nobody", None, None).is_err());
+    assert!(crate::guests::materialize(
+        &mut st,
+        &or,
+        GuestSource::Contact,
+        "a0",
+        Some(site_a()),
+        None
+    )
+    .is_err());
+    assert!(
+        crate::guests::materialize(&mut st, &or, GuestSource::Contact, "nobody", None, None)
+            .is_err()
+    );
 }
 
 #[test]
@@ -148,7 +255,13 @@ fn refusals_change_nothing_and_take_no_number() {
         (req(ids[0], "check"), "args.skill"),
         (req(ids[0], "hide"), "versus.none"),
         (req(ids[0], "meet"), "target.unknown"),
-        (with_args(req(ids[0], "travel"), serde_json::json!({"cell": 99, "nth": 0})), "place.unknown"),
+        (
+            with_args(
+                req(ids[0], "travel"),
+                serde_json::json!({"cell": 99, "nth": 0}),
+            ),
+            "place.unknown",
+        ),
     ];
     for (r, code) in cases {
         let v = action::judge(&st, &or, &r);
@@ -166,14 +279,22 @@ fn wait_key_repeat_and_external_clock() {
     let or = oracles(false);
     let (mut st, ids) = world(5, &or);
     let me = ids[2];
-    st.set_control(me, ControlKind::External(ControllerId(1))).expect("control");
+    st.set_control(me, ControlKind::External(ControllerId(1)))
+        .expect("control");
     let mut ex = NoExecutor;
     let mut r = with_args(req(me, "wait"), serde_json::json!({"minutes": 30}));
     r.key = "k1".to_string();
     let (out, ev) = action::run(&mut st, &or, &mut ex, &r, None);
     assert!(out.done && out.n == 1, "{:?}", out.verdict);
     assert_eq!(out.cost.minutes, 30);
-    assert!(matches!(ev.last(), Some(SimEvent::Action { n: 1, done: true, .. })));
+    assert!(matches!(
+        ev.last(),
+        Some(SimEvent::Action {
+            n: 1,
+            done: true,
+            ..
+        })
+    ));
     assert_eq!(st.person(me).expect("me").plan.busy_until, 10_030);
     // The world clock does not move with an action (w1 8.1).
     assert_eq!(st.now, Instant::at_minute(10_000));
@@ -182,14 +303,31 @@ fn wait_key_repeat_and_external_clock() {
     assert_eq!(again.code().map(|c| c.as_str()), Some("key.repeat"));
     assert_eq!(st.act.n, 1);
     // The next action starts when the previous one ended.
-    let (next, ev) = action::run(&mut st, &or, &mut ex, &with_args(req(me, "wait"), serde_json::json!({"minutes": 5})), None);
+    let (next, ev) = action::run(
+        &mut st,
+        &or,
+        &mut ex,
+        &with_args(req(me, "wait"), serde_json::json!({"minutes": 5})),
+        None,
+    );
     assert!(next.done);
-    assert!(matches!(ev.last(), Some(SimEvent::Action { start, .. }) if *start == Instant::at_minute(10_030)));
+    assert!(
+        matches!(ev.last(), Some(SimEvent::Action { start, .. }) if *start == Instant::at_minute(10_030))
+    );
     // A handler failure consumes the number and is logged as not done.
-    let (bad, ev) = action::run(&mut st, &or, &mut ex, &with_args(req(me, "wait"), serde_json::json!({"minutes": -1})), None);
+    let (bad, ev) = action::run(
+        &mut st,
+        &or,
+        &mut ex,
+        &with_args(req(me, "wait"), serde_json::json!({"minutes": -1})),
+        None,
+    );
     assert!(!bad.done && bad.n == 3);
     assert_eq!(bad.code().map(|c| c.as_str()), Some("handler.wait"));
-    assert!(matches!(ev.last(), Some(SimEvent::Action { done: false, .. })));
+    assert!(matches!(
+        ev.last(),
+        Some(SimEvent::Action { done: false, .. })
+    ));
     // A verb of an upper layer answers "no engine" without an executor: never a silent success.
     let (port, _) = action::run(&mut st, &or, &mut ex, &req(me, "kneel"), None);
     assert!(!port.done);
@@ -201,10 +339,15 @@ fn check_rolls_are_keyed_by_action_number() {
     let run = || {
         let (mut st, ids) = world(8, &or);
         let mut ex = NoExecutor;
-        let r = with_args(req(ids[0], "check"), serde_json::json!({"skill": "attention"}));
+        let r = with_args(
+            req(ids[0], "check"),
+            serde_json::json!({"skill": "attention"}),
+        );
         let v = action::judge(&st, &or, &r);
         assert!(v.ok, "{v:?}");
-        (0..6).map(|_| action::run(&mut st, &or, &mut ex, &r, None).0.degree).collect::<Vec<_>>()
+        (0..6)
+            .map(|_| action::run(&mut st, &or, &mut ex, &r, None).0.degree)
+            .collect::<Vec<_>>()
     };
     let a = run();
     assert!(a.iter().all(|d| d.is_some()));
@@ -221,9 +364,18 @@ fn meet_and_gift_route_through_the_stores() {
     m.target = Some(we_contracts::actions::TargetRef::Actor(ActorId::Person(b)));
     assert!(action::run(&mut st, &or, &mut ex, &m, None).0.done);
     assert!(st.ties.get(a, b).is_some() && st.ties.get(b, a).is_some());
+    // They know each other now, since the end of the act.
+    let met = st.person(a).expect("a").plan.busy_until;
+    for (x, y) in [(a, b), (b, a)] {
+        assert!(crate::acquaintance::knows(&st, x, y), "{x:?} knows {y:?}");
+        assert_eq!(st.acquainted.last_met(x, y), Some(met));
+    }
     let cash = |st: &WorldState, p| st.person(p).expect("p").econ.wallet.cash.0;
     let (ca, cb) = (cash(&st, a), cash(&st, b));
-    let mut g = with_args(req(a, "give"), serde_json::json!({"what": "money", "amount": 7}));
+    let mut g = with_args(
+        req(a, "give"),
+        serde_json::json!({"what": "money", "amount": 7}),
+    );
     g.target = m.target.clone();
     let (out, _) = action::run(&mut st, &or, &mut ex, &g, None);
     if ca >= 7 {
@@ -234,7 +386,10 @@ fn meet_and_gift_route_through_the_stores() {
         assert_eq!((cash(&st, a), cash(&st, b)), (ca, cb));
     }
     // More than one has: atomic refusal, nothing moves.
-    let mut g = with_args(req(a, "give"), serde_json::json!({"what": "money", "amount": 2_000_000_000}));
+    let mut g = with_args(
+        req(a, "give"),
+        serde_json::json!({"what": "money", "amount": 2_000_000_000}),
+    );
     g.target = m.target.clone();
     let before = (cash(&st, a), cash(&st, b));
     assert!(!action::run(&mut st, &or, &mut ex, &g, None).0.done);
@@ -246,13 +401,34 @@ fn travel_moves_the_person_between_sites() {
     let or = oracles(false);
     let (mut st, ids) = world(9, &or);
     let me = ids[2];
-    st.set_control(me, ControlKind::External(ControllerId(7))).expect("control");
+    // A degree of longitude at 45 N: 78.6 km, two days and more on foot.
+    {
+        let b = st.sites.get_mut(site_b()).expect("b");
+        (b.lat, b.lon, b.local_day) = (45.0, 11.0, crate::time::SiteDay::unit(1440, 11.0));
+    }
+    st.people.get_mut(me).expect("me").econ.wallet.cash = we_core::units::Money(1_000_000);
+    st.set_control(me, ControlKind::External(ControllerId(7)))
+        .expect("control");
     let mut ex = NoExecutor;
     let r = with_args(req(me, "travel"), serde_json::json!({"cell": 2, "nth": 0}));
-    let (out, _) = action::run(&mut st, &or, &mut ex, &r, None);
+    let (out, ev) = action::run(&mut st, &or, &mut ex, &r, None);
     assert!(out.done, "{:?}", out.verdict);
-    assert_eq!(st.person(me).expect("me").core.site, site_b());
-    assert!(out.cost.minutes > 1440, "a journey of thousands of km takes days");
+    assert!(
+        out.cost.minutes > 1440,
+        "a walk of 78.6 km takes days: {}",
+        out.cost.minutes
+    );
+    assert!(ev.iter().any(|e| matches!(e, SimEvent::JourneyBegan { who, from, to, .. } if *who == me && *from == site_a() && *to == site_b())), "{ev:?}");
+    // On the road he still belongs to the settlement he left, and is in neither.
+    let p = st.person(me).expect("me");
+    assert!(p.on_road());
+    assert_eq!(p.core.site, site_a());
+    let arrive = p.ext.journey.as_ref().expect("a journey").arrive;
+    assert!(!st.residents(site_a()).contains(&me) && !st.residents(site_b()).contains(&me));
+    advance(&mut st, &or, &mut ex, arrive).expect("advance");
+    let p = st.person(me).expect("me");
+    assert!(p.is_at(site_b()) && !p.on_road(), "{:?}", p.ext.journey);
+    assert!(st.residents(site_b()).contains(&me) && !st.residents(site_a()).contains(&me));
 }
 
 #[test]
@@ -263,7 +439,13 @@ fn step_people_limits_and_takes_turns() {
     assert!(crate::agents::step_people(&mut st, &or, &mut ex, 0).is_err());
     assert!(crate::agents::step_people(&mut st, &or, &mut ex, 65).is_err());
     let ids = crate::agents::actors(&st, None);
-    assert!(!ids.is_empty() && ids.iter().all(|p| st.person(*p).expect("p").core.site == site_a()), "only Active sites are scheduled");
+    assert!(
+        !ids.is_empty()
+            && ids
+                .iter()
+                .all(|p| st.person(*p).expect("p").core.site == site_a()),
+        "only Active sites are scheduled"
+    );
     let (turns, ev) = crate::agents::step_people(&mut st, &or, &mut ex, 8).expect("step");
     assert!(turns > 0 && turns <= 8);
     assert!(ev.iter().any(|e| matches!(e, SimEvent::Action { .. })));
@@ -276,7 +458,9 @@ fn run_split(seed: u64, weather: bool, steps: &[i64]) -> (WorldState, usize) {
     let mut ex = NoExecutor;
     let mut n = 0;
     for s in steps {
-        n += advance_minutes(&mut st, &or, &mut ex, *s).expect("advance").len();
+        n += advance_minutes(&mut st, &or, &mut ex, *s)
+            .expect("advance")
+            .len();
     }
     (st, n)
 }
@@ -288,7 +472,12 @@ fn diff(a: &serde_json::Value, b: &serde_json::Value, path: String, out: &mut Ve
     match (a, b) {
         (serde_json::Value::Object(x), serde_json::Value::Object(y)) => {
             for (k, v) in x {
-                diff(v, y.get(k).unwrap_or(&serde_json::Value::Null), format!("{path}.{k}"), out);
+                diff(
+                    v,
+                    y.get(k).unwrap_or(&serde_json::Value::Null),
+                    format!("{path}.{k}"),
+                    out,
+                );
             }
         }
         (serde_json::Value::Array(x), serde_json::Value::Array(y)) if x.len() == y.len() => {
@@ -296,12 +485,18 @@ fn diff(a: &serde_json::Value, b: &serde_json::Value, path: String, out: &mut Ve
                 diff(v, w, format!("{path}[{i}]"), out);
             }
         }
-        _ => out.push(format!("{path}: {} != {}", a.to_string().chars().take(160).collect::<String>(), b.to_string().chars().take(160).collect::<String>())),
+        _ => out.push(format!(
+            "{path}: {} != {}",
+            a.to_string().chars().take(160).collect::<String>(),
+            b.to_string().chars().take(160).collect::<String>()
+        )),
     }
 }
 
 fn state_diff(a: &WorldState, b: &WorldState) -> Vec<String> {
-    let j = |s: &WorldState| serde_json::from_slice::<serde_json::Value>(&s.snapshot().expect("snapshot")).expect("json");
+    let j = |s: &WorldState| {
+        serde_json::from_slice::<serde_json::Value>(&s.snapshot().expect("snapshot")).expect("json")
+    };
     let mut out = Vec::new();
     diff(&j(a), &j(b), String::new(), &mut out);
     out
@@ -317,16 +512,38 @@ fn advancing_is_step_size_independent() {
         small.push(total % 97);
         let (many, n3) = run_split(31, weather, &small);
         assert_eq!(one.now, Instant::at_minute(10_000 + total));
-        assert_eq!(state_diff(&one, &halves), Vec::<String>::new(), "weather={weather}");
-        assert_eq!(one.fingerprint().expect("fp"), halves.fingerprint().expect("fp"), "weather={weather}");
-        assert_eq!(state_diff(&one, &many), Vec::<String>::new(), "weather={weather}");
-        assert_eq!(one.fingerprint().expect("fp"), many.fingerprint().expect("fp"), "weather={weather}");
+        assert_eq!(
+            state_diff(&one, &halves),
+            Vec::<String>::new(),
+            "weather={weather}"
+        );
+        assert_eq!(
+            one.fingerprint().expect("fp"),
+            halves.fingerprint().expect("fp"),
+            "weather={weather}"
+        );
+        assert_eq!(
+            state_diff(&one, &many),
+            Vec::<String>::new(),
+            "weather={weather}"
+        );
+        assert_eq!(
+            one.fingerprint().expect("fp"),
+            many.fingerprint().expect("fp"),
+            "weather={weather}"
+        );
         assert_eq!((n1, n1), (n2, n3));
         assert!(one.act.n > 0, "NPCs acted");
         let (again, _) = run_split(31, weather, &[total]);
-        assert_eq!(one.fingerprint().expect("fp"), again.fingerprint().expect("fp"));
+        assert_eq!(
+            one.fingerprint().expect("fp"),
+            again.fingerprint().expect("fp")
+        );
         let (other, _) = run_split(32, weather, &[total]);
-        assert_ne!(one.fingerprint().expect("fp"), other.fingerprint().expect("fp"));
+        assert_ne!(
+            one.fingerprint().expect("fp"),
+            other.fingerprint().expect("fp")
+        );
     }
 }
 
@@ -335,17 +552,31 @@ fn days_pass_and_people_live_without_scenes() {
     let or = oracles(true);
     let (mut st, ids) = world(40, &or);
     let mut ex = NoExecutor;
-    let ev = advance(&mut st, &or, &mut ex, Instant::at_minute(10_000 + 30 * 1440)).expect("advance");
+    let ev = advance(
+        &mut st,
+        &or,
+        &mut ex,
+        Instant::at_minute(10_000 + 30 * 1440),
+    )
+    .expect("advance");
     for id in &ids {
         let p = st.person(*id).expect("p");
-        assert!(p.core.alive, "{:?} died: {:?}", p.core.natural, p.body.as_ref().map(|b| b.vit.death_cause));
+        assert!(
+            p.core.alive,
+            "{:?} died: {:?}",
+            p.core.natural,
+            p.body.as_ref().map(|b| b.vit.death_cause)
+        );
     }
     // Each site ran its pipeline at its own local midnights (longitudes 10 and 130).
     let a = st.site(site_a()).expect("a").daily_done;
     let b = st.site(site_b()).expect("b").daily_done;
     assert_ne!(a, b);
     assert!(st.now.since(a) < Span::minutes(1440) && st.now.since(b) < Span::minutes(1440));
-    assert!(ev.iter().any(|e| matches!(e, SimEvent::Background { .. })), "the background site lives by daily summaries");
+    assert!(
+        ev.iter().any(|e| matches!(e, SimEvent::Background { .. })),
+        "the background site lives by daily summaries"
+    );
     assert!(advance(&mut st, &or, &mut ex, Instant::at_minute(5)).is_err());
     assert!(crate::daily::advance_years(&mut st, &or, &mut ex, f64::NAN).is_err());
 }
@@ -356,7 +587,10 @@ fn missing_weather_is_a_gap_not_a_guess() {
     let (mut st, _) = world(41, &or);
     let mut ex = NoExecutor;
     let ev = advance_minutes(&mut st, &or, &mut ex, 3 * 1440).expect("advance");
-    let gaps = ev.iter().filter(|e| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.daily.no_weather"))).count();
+    let gaps = ev
+        .iter()
+        .filter(|e| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.daily.no_weather")))
+        .count();
     assert_eq!(gaps, 2, "one gap per site, reported once");
 }
 
@@ -368,11 +602,25 @@ fn long_skips_roll_up_and_natural_death_is_settled() {
     let mut ex = NoExecutor;
     let ev = crate::daily::advance_years(&mut st, &or, &mut ex, 120.0).expect("advance");
     assert!(ev.iter().any(|e| matches!(e, SimEvent::Rollup { .. })));
-    assert!(ids.iter().all(|p| !st.person(*p).expect("p").core.alive), "nobody outlives 120 more years");
-    assert!(ev.iter().filter(|e| matches!(e, SimEvent::PersonDied { .. })).count() >= ids.len());
+    assert!(
+        ids.iter().all(|p| !st.person(*p).expect("p").core.alive),
+        "nobody outlives 120 more years"
+    );
+    assert!(
+        ev.iter()
+            .filter(|e| matches!(e, SimEvent::PersonDied { .. }))
+            .count()
+            >= ids.len()
+    );
     let fp = st.fingerprint().expect("fp");
     let r = req(ids[0], "wait");
-    assert_eq!(action::judge(&st, &or, &r).code.as_ref().map(|c| c.as_str()), Some("actor.dead"));
+    assert_eq!(
+        action::judge(&st, &or, &r)
+            .code
+            .as_ref()
+            .map(|c| c.as_str()),
+        Some("actor.dead")
+    );
     assert_eq!(st.fingerprint().expect("fp"), fp);
 }
 
@@ -380,39 +628,66 @@ fn long_skips_roll_up_and_natural_death_is_settled() {
 fn house_fire_displaces_the_household_once() {
     let or = oracles(false);
     let (mut st, ids) = world(43, &or);
+    housed(&mut st, site_a());
+    let homes: std::collections::BTreeSet<PlaceId> = ids
+        .iter()
+        .take(5)
+        .filter_map(|p| st.person(*p).expect("p").ext.home)
+        .collect();
     let day = we_core::time::LocalDay(3);
     let at = st.now;
     let ev = crate::wide::house_fires(&mut st, &or, site_a(), day, at, 1.0);
-    assert!(ev.iter().any(|e| matches!(e, SimEvent::HomeDamaged { level: 4, .. })));
+    assert!(ev
+        .iter()
+        .any(|e| matches!(e, SimEvent::HomeDamaged { level: 4, .. })));
     assert!(ev.iter().any(|e| matches!(e, SimEvent::Displaced { .. })));
-    assert!(ids.iter().take(5).filter(|p| st.person(**p).expect("p").core.alive).all(|p| st.person(*p).expect("p").ext.displaced.is_some()));
+    assert!(ids
+        .iter()
+        .take(5)
+        .filter(|p| st.person(**p).expect("p").core.alive)
+        .all(|p| st.person(*p).expect("p").ext.displaced.is_some()));
     assert!(crate::wide::house_fires(&mut st, &or, site_a(), day, at, 0.0).is_empty());
-    assert_eq!(st.site(site_a()).expect("a").wide.told.len(), 1);
+    assert_eq!(
+        st.site(site_a()).expect("a").wide.told.len(),
+        homes.len(),
+        "one piece of news for each home that burnt"
+    );
     let (mut again, _) = world(43, &or);
+    housed(&mut again, site_a());
     let ev2 = crate::wide::house_fires(&mut again, &or, site_a(), day, at, 1.0);
     assert_eq!(ev, ev2);
 }
 
-/// A rumour nobody could learn is not lost in silence, and a kind without a fact key is not
+/// News nobody could learn is not lost in silence, and a kind without a fact key is not
 /// marked as told.
 #[test]
 fn a_rumour_that_is_not_learned_is_a_gap() {
     let or = oracles(false);
     let (mut st, _) = world(44, &or);
     let (day, at) = (we_core::time::LocalDay(3), st.now);
-    let is_gap = |e: &SimEvent| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.wide.rumor:"));
-    let ev = crate::wide::rumor(&mut st, site_a(), "Not a key!", day, 0.6, at);
+    let is_gap =
+        |e: &SimEvent| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.wide.rumor:"));
+    let news = |kind: &'static str| crate::wide::News {
+        kind,
+        day,
+        happened: at,
+        strength: None,
+        address: None,
+        reach: crate::wide::Reach::Slow,
+    };
+    let ev = crate::wide::tell(&mut st, &or, site_a(), &news("Not a key!"), at, true);
     assert_eq!(ev.len(), 1, "{ev:?}");
     assert!(ev.iter().all(is_gap), "{ev:?}");
     assert!(st.site(site_a()).expect("a").wide.told.is_empty());
-    // An importance outside 0..1 is refused by every ledger.
-    let ev = crate::wide::rumor(&mut st, site_a(), "flood", day, 2.0, at);
-    assert!(!ev.is_empty());
-    assert_eq!(ev.len(), st.residents(site_a()).len(), "{ev:?}");
-    assert!(ev.iter().all(is_gap), "{ev:?}");
-    // A good one is told without a word, and once.
-    assert!(crate::wide::rumor(&mut st, site_a(), "storm", day, 0.6, at).is_empty());
-    assert_eq!(st.site(site_a()).expect("a").wide.told.len(), 2);
+    // A good one is told without a gap, and once.
+    let ev = crate::wide::tell(&mut st, &or, site_a(), &news("storm"), at, true);
+    assert!(!ev.iter().any(is_gap), "{ev:?}");
+    assert!(crate::wide::tell(&mut st, &or, site_a(), &news("storm"), at, true).is_empty());
+    let told = &st.site(site_a()).expect("a").wide.told;
+    assert_eq!(
+        told.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(),
+        ["hazard.storm.c1n0.d3"]
+    );
 }
 
 /// Weather with hourly detail for the local hazard stepper: dry hot afternoons with storms.
@@ -421,21 +696,41 @@ impl WeatherOracle for Stormy {
     fn at(&self, lat: f64, lon: f64, at: Instant) -> Option<WeatherSample> {
         Mild.at(lat, lon, at)
     }
-    fn hazard_hours(&self, _lat: f64, _lon: f64, start: Instant, hours: u32) -> Option<Vec<we_hazards::local::HazardHour>> {
+    fn hazard_hours(
+        &self,
+        _lat: f64,
+        _lon: f64,
+        start: Instant,
+        hours: u32,
+    ) -> Option<Vec<we_hazards::local::HazardHour>> {
         let d = start.minute().0.div_euclid(1440);
-        Some((0..hours).map(|h| {
-            let mut r = we_hazards::local::HazardHour::calm(30.0 + (d % 3) as f64, 20.0);
-            r.sun_elevation_deg = if (6..18).contains(&h) { 40.0 } else { -20.0 };
-            r.thunder = h == 15;
-            r.storm = h == 15;
-            r.wind_ms = 8.0;
-            r.gust_ms = if h == 15 { 32.0 } else { 10.0 };
-            r.cloud = 0.5;
-            r
-        }).collect())
+        Some(
+            (0..hours)
+                .map(|h| {
+                    let mut r = we_hazards::local::HazardHour::calm(30.0 + (d % 3) as f64, 20.0);
+                    r.sun_elevation_deg = if (6..18).contains(&h) { 40.0 } else { -20.0 };
+                    r.thunder = h == 15;
+                    r.storm = h == 15;
+                    r.wind_ms = 8.0;
+                    r.gust_ms = if h == 15 { 32.0 } else { 10.0 };
+                    r.cloud = 0.5;
+                    r
+                })
+                .collect(),
+        )
     }
-    fn month_climate(&self, _lat: f64, _lon: f64, _at: Instant) -> Option<we_hazards::local::MonthClimate> {
-        Some(we_hazards::local::MonthClimate { precip_mm: 10.0, norm_precip_mm: 60.0, spi3: -1.8, months_per_year: 12.0 })
+    fn month_climate(
+        &self,
+        _lat: f64,
+        _lon: f64,
+        _at: Instant,
+    ) -> Option<we_hazards::local::MonthClimate> {
+        Some(we_hazards::local::MonthClimate {
+            precip_mm: 10.0,
+            norm_precip_mm: 60.0,
+            spi3: -1.8,
+            months_per_year: 12.0,
+        })
     }
 }
 
@@ -455,25 +750,50 @@ pub(crate) fn stormy_world(seed: u64) -> (WorldState, WorldOracles) {
 fn local_hazards_step_with_hourly_weather_and_gap_without() {
     let (mut st, or) = stormy_world(5);
     let ev = advance_minutes(&mut st, &or, &mut NoExecutor, 1440 * 6).expect("advance");
-    let gaps: Vec<&String> = ev.iter().filter_map(|e| match e { SimEvent::Gap { code } if code.starts_with("sim.hazards") => Some(code), _ => None }).collect();
-    assert!(gaps.iter().all(|g| !g.starts_with("sim.hazards.no_hourly_weather")), "{gaps:?}");
+    let gaps: Vec<&String> = ev
+        .iter()
+        .filter_map(|e| match e {
+            SimEvent::Gap { code } if code.starts_with("sim.hazards") => Some(code),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        gaps.iter()
+            .all(|g| !g.starts_with("sim.hazards.no_hourly_weather")),
+        "{gaps:?}"
+    );
     let a = st.sites.get(site_a()).expect("site");
     assert!(a.hazards.state.day.is_some(), "the stepper ran");
     // Same seed, same hazards.
     let (mut again, or2) = stormy_world(5);
     advance_minutes(&mut again, &or2, &mut NoExecutor, 1440 * 6).expect("advance");
-    assert_eq!(st.fingerprint().expect("fp"), again.fingerprint().expect("fp"));
+    assert_eq!(
+        st.fingerprint().expect("fp"),
+        again.fingerprint().expect("fp")
+    );
     // Split in two: identical.
     let (mut split, or3) = stormy_world(5);
     advance_minutes(&mut split, &or3, &mut NoExecutor, 1440 * 2 + 77).expect("advance");
     advance_minutes(&mut split, &or3, &mut NoExecutor, 1440 * 4 - 77).expect("advance");
-    assert_eq!(st.fingerprint().expect("fp"), split.fingerprint().expect("fp"));
+    assert_eq!(
+        st.fingerprint().expect("fp"),
+        split.fingerprint().expect("fp")
+    );
     // Mild has no hourly detail: the hazards day is a gap, nothing is stepped.
     let or = oracles(true);
     let (mut mild, _) = world(5, &or);
     let ev = advance_minutes(&mut mild, &or, &mut NoExecutor, 1440 * 2).expect("advance");
-    assert!(ev.iter().any(|e| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.hazards.no_"))));
-    assert!(mild.sites.get(site_a()).expect("site").hazards.state.day.is_none());
+    assert!(ev
+        .iter()
+        .any(|e| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.hazards.no_"))));
+    assert!(mild
+        .sites
+        .get(site_a())
+        .expect("site")
+        .hazards
+        .state
+        .day
+        .is_none());
 }
 
 #[test]
@@ -483,7 +803,9 @@ fn kin_bases_cover_household_kin_only() {
     let b = crate::kin::kin_bases(&st, site_a());
     assert_eq!(b.get(&(ids[1], ids[0])), Some(&(35, 35)));
     assert_eq!(b.get(&(ids[0], ids[1])), Some(&(35, 35)));
-    assert!(b.keys().all(|(x, y)| ![ids[2], ids[3], ids[4]].contains(x) && ![ids[2], ids[3], ids[4]].contains(y)));
+    assert!(b.keys().all(
+        |(x, y)| ![ids[2], ids[3], ids[4]].contains(x) && ![ids[2], ids[3], ids[4]].contains(y)
+    ));
 }
 
 #[test]
@@ -502,7 +824,11 @@ fn literacy_is_set_daily_from_the_site_tech_level() {
     // The teacher writes (literate occupation or school era).
     assert_eq!(st.people.get(ids[1]).expect("p").literacy, Some(3));
     for pid in &ids[5..] {
-        assert_eq!(st.people.get(*pid).expect("p").literacy, None, "no tech_k, no literacy");
+        assert_eq!(
+            st.people.get(*pid).expect("p").literacy,
+            None,
+            "no tech_k, no literacy"
+        );
     }
 }
 
@@ -510,15 +836,32 @@ fn literacy_is_set_daily_from_the_site_tech_level() {
 fn creature_bodies_are_ticked_daily() {
     let or = oracles(true);
     let (mut st, ids) = world(10, &or);
-    let body = st.people.get(ids[0]).and_then(|p| p.body.clone()).expect("body");
+    let body = st
+        .people
+        .get(ids[0])
+        .and_then(|p| p.body.clone())
+        .expect("body");
     let cid = we_core::id::CreatureId(77);
-    st.creatures.insert(cid, crate::state::Creature { id: cid, species: None, site: site_a(), alive: true, body: Some(body), cursor: None });
+    st.creatures.insert(
+        cid,
+        crate::state::Creature {
+            id: cid,
+            species: None,
+            site: site_a(),
+            alive: true,
+            body: Some(body),
+            cursor: None,
+        },
+    );
     advance_minutes(&mut st, &or, &mut NoExecutor, 1440 * 3).expect("advance");
     let c = st.creatures.get(cid).expect("creature");
     assert!(c.cursor.is_some_and(|t| t > Instant::at_minute(10_000)));
     // Unfed and unwatered: after enough days it dies, once.
     let ev = advance_minutes(&mut st, &or, &mut NoExecutor, 1440 * 40).expect("advance");
-    let died = ev.iter().filter(|e| matches!(e, SimEvent::CreatureDied { id, .. } if *id == cid)).count();
+    let died = ev
+        .iter()
+        .filter(|e| matches!(e, SimEvent::CreatureDied { id, .. } if *id == cid))
+        .count();
     assert_eq!(died, 1);
     assert!(!st.creatures.get(cid).expect("creature").alive);
 }
@@ -537,7 +880,8 @@ fn a_month_off_screen_brings_people_as_close_as_a_month_on_screen() {
             let (mut st, ids) = world(seed, &or);
             for (_, p) in st.people.iter_mut() {
                 // strangers with money: no kin base, and no death ends the talks of one run only
-                (p.core.relation, p.core.head, p.core.dies) = (Some(Relation::Neighbor), None, Instant::MAX);
+                (p.core.relation, p.core.head, p.core.dies) =
+                    (Some(Relation::Neighbor), None, Instant::MAX);
                 p.econ.wallet.cash = we_core::units::Money(10_000_000);
             }
             st.set_site_lod(site_a(), lod).expect("lod");
@@ -546,16 +890,26 @@ fn a_month_off_screen_brings_people_as_close_as_a_month_on_screen() {
             for (total, minutes) in sum.iter_mut().zip([5 * 1440 + 60, 25 * 1440]) {
                 advance_minutes(&mut st, &or, &mut NoExecutor, minutes).expect("advance");
                 for a in &ids[..5] {
-                    *total += ids[..5].iter().filter_map(|b| st.ties.get(*a, *b)).map(|t| i64::from(t.close)).sum::<i64>();
+                    *total += ids[..5]
+                        .iter()
+                        .filter_map(|b| st.ties.get(*a, *b))
+                        .map(|t| i64::from(t.close))
+                        .sum::<i64>();
                 }
             }
         }
         sum
     };
     let (live, skip) = (closeness(Lod::Active), closeness(Lod::Background));
-    for (when, l, s) in [("five days", live[0], skip[0]), ("a month", live[1], skip[1])] {
+    for (when, l, s) in [
+        ("five days", live[0], skip[0]),
+        ("a month", live[1], skip[1]),
+    ] {
         assert!(l > 0, "people talk on screen within {when}");
         let ratio = s as f64 / l as f64;
-        assert!((0.7..=1.4).contains(&ratio), "after {when}: closeness {s} off screen, {l} on screen");
+        assert!(
+            (0.7..=1.4).contains(&ratio),
+            "after {when}: closeness {s} off screen, {l} on screen"
+        );
     }
 }

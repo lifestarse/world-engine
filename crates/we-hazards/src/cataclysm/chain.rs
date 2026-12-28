@@ -43,7 +43,15 @@ pub fn quake_reach_km(mw: f64, rupture_km: f64) -> f64 {
 }
 
 /// (value, death share, arrival delay in years) of a field at a point.
-pub fn field_at(field: &Field, c_lat: f64, c_lon: f64, lat: f64, lon: f64, site: QuerySite, planet: &PlanetInput) -> (f64, f64, f64) {
+pub fn field_at(
+    field: &Field,
+    c_lat: f64,
+    c_lon: f64,
+    lat: f64,
+    lon: f64,
+    site: QuerySite,
+    planet: &PlanetInput,
+) -> (f64, f64, f64) {
     if let Field::Global { peak, death } = field {
         return (*peak, *death, 0.0);
     }
@@ -58,8 +66,18 @@ pub fn field_at(field: &Field, c_lat: f64, c_lon: f64, lat: f64, lon: f64, site:
             let w = exp(-x * x);
             (peak * w, death * w, 0.0)
         }
-        Field::Spread { peak, death, speed_km_yr } => (*peak, *death, d / speed_km_yr),
-        Field::Mmi { mw, rupture_km, r_eq_km, standoff_km, depth_km } => {
+        Field::Spread {
+            peak,
+            death,
+            speed_km_yr,
+        } => (*peak, *death, d / speed_km_yr),
+        Field::Mmi {
+            mw,
+            rupture_km,
+            r_eq_km,
+            standoff_km,
+            depth_km,
+        } => {
             if d > quake_reach_km(*mw, *rupture_km) {
                 return (0.0, 0.0, 0.0);
             }
@@ -69,11 +87,19 @@ pub fn field_at(field: &Field, c_lat: f64, c_lon: f64, lat: f64, lon: f64, site:
         }
         Field::WaveQuake { .. } | Field::WaveImpact { .. } => {
             let (wave, deep) = match field {
-                Field::WaveQuake { mw, deep_m } => (physics::quake_tsunami_coast_m(*mw, d, *deep_m), *deep_m),
-                Field::WaveImpact { transient_km, deep_m } => (physics::impact_tsunami_coast_m(*transient_km, d, *deep_m), *deep_m),
+                Field::WaveQuake { mw, deep_m } => {
+                    (physics::quake_tsunami_coast_m(*mw, d, *deep_m), *deep_m)
+                }
+                Field::WaveImpact {
+                    transient_km,
+                    deep_m,
+                } => (
+                    physics::impact_tsunami_coast_m(*transient_km, d, *deep_m),
+                    *deep_m,
+                ),
                 _ => (0.0, 0.0),
             };
-            let reach = (wave / 1.5).min(15.0);
+            let reach = physics::tsunami_reach_km(wave);
             let delay = physics::tsunami_arrival_years(d, deep, planet.g);
             if site.coast_km > reach {
                 return (0.0, 0.0, delay);
@@ -85,22 +111,47 @@ pub fn field_at(field: &Field, c_lat: f64, c_lon: f64, lat: f64, lon: f64, site:
             if d <= physics::pyroclastic_radius_km(*volume_km3) {
                 return (ash, 0.2, 0.0);
             }
-            (ash, if ash >= 0.1 { (0.01 * ash).min(0.05) } else { 0.0 }, 0.0)
+            (
+                ash,
+                if ash >= 0.1 {
+                    (0.01 * ash).min(0.05)
+                } else {
+                    0.0
+                },
+                0.0,
+            )
         }
-        Field::Blast { yield_kt, height_km } => {
-            let psi = physics::overpressure_psi(*yield_kt, hypot(d, *height_km), planet.pressure_bar);
+        Field::Blast {
+            yield_kt,
+            height_km,
+        } => {
+            let psi =
+                physics::overpressure_psi(*yield_kt, hypot(d, *height_km), planet.pressure_bar);
             (psi, physics::blast_death_share(psi), 0.0)
         }
-        Field::Targets { targets, yield_kt, strikes } => {
+        Field::Targets {
+            targets,
+            yield_kt,
+            strikes,
+        } => {
             let (mut best, mut near) = (0.0f64, false);
             for &(tla, tlo) in targets {
                 let dt = distance_km(tla, tlo, lat, lon, planet.radius_km);
                 near |= dt <= physics::URBAN_KM;
-                best = best.max(physics::overpressure_psi(*yield_kt, dt, planet.pressure_bar));
+                best = best.max(physics::overpressure_psi(
+                    *yield_kt,
+                    dt,
+                    planet.pressure_bar,
+                ));
             }
             let mut death = physics::blast_death_share(best);
             if near {
-                death = death.max(physics::city_death_share(*yield_kt, *strikes, physics::URBAN_KM, planet.pressure_bar));
+                death = death.max(physics::city_death_share(
+                    *yield_kt,
+                    *strikes,
+                    physics::URBAN_KM,
+                    planet.pressure_bar,
+                ));
             }
             (best, death, 0.0)
         }
@@ -113,7 +164,9 @@ pub fn footprint_radius(field: &Field, planet: &PlanetInput) -> f64 {
         Field::Radial { r_km, .. } => *r_km,
         Field::Mmi { mw, rupture_km, .. } => physics::radius_for_mmi(*mw, 6.0) + rupture_km / 2.0,
         Field::Ash { volume_km3 } => physics::ash_radius_km(*volume_km3, 0.01).max(100.0),
-        Field::Blast { yield_kt, .. } => physics::blast_radius_km(*yield_kt, 1.0, planet.pressure_bar),
+        Field::Blast { yield_kt, .. } => {
+            physics::blast_radius_km(*yield_kt, 1.0, planet.pressure_bar)
+        }
         Field::Targets { .. } => 2500.0,
         _ => 3000.0,
     }
@@ -136,7 +189,18 @@ pub fn max_delay_years(field: &Field, radius_km: f64, g: f64) -> f64 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn node(ev: &Event, kind: NodeKind, cause: Option<String>, t0: f64, rise: f64, duration: f64, channel: HazardChannel, peak: f64, field: Field, losses: Losses) -> ChainNode {
+fn node(
+    ev: &Event,
+    kind: NodeKind,
+    cause: Option<String>,
+    t0: f64,
+    rise: f64,
+    duration: f64,
+    channel: HazardChannel,
+    peak: f64,
+    field: Field,
+    losses: Losses,
+) -> ChainNode {
     let t_end = t0 + duration.max(HOUR_YEARS);
     ChainNode {
         id: format!("{}/{}", ev.id, kind.name()),
@@ -157,7 +221,10 @@ fn node(ev: &Event, kind: NodeKind, cause: Option<String>, t0: f64, rise: f64, d
 }
 
 fn l_infra(x: f64) -> Losses {
-    Losses { infrastructure: x, ..Losses::default() }
+    Losses {
+        infrastructure: x,
+        ..Losses::default()
+    }
 }
 
 /// Population share in the footprint and mean death share inside it.
@@ -173,8 +240,14 @@ pub fn aggregate(mut n: ChainNode, planet: &PlanetInput) -> ChainNode {
         return n;
     }
     let (mut hit, mut dead) = (0.0, 0.0);
-    if let Field::Targets { targets, yield_kt, strikes } = &n.field {
-        let city = physics::city_death_share(*yield_kt, *strikes, physics::URBAN_KM, planet.pressure_bar);
+    if let Field::Targets {
+        targets,
+        yield_kt,
+        strikes,
+    } = &n.field
+    {
+        let city =
+            physics::city_death_share(*yield_kt, *strikes, physics::URBAN_KM, planet.pressure_bar);
         for &(tla, tlo) in targets {
             if let Some(r) = nearest_region(&planet.regions, tla, tlo, radius) {
                 dead += r.population * physics::URBAN_SHARE * city;
@@ -183,10 +256,14 @@ pub fn aggregate(mut n: ChainNode, planet: &PlanetInput) -> ChainNode {
         }
     } else if n.field.is_compact() {
         let is_radial = matches!(n.field, Field::Radial { .. });
-        let reach = (footprint_radius(&n.field, planet) * if is_radial { 2.5 } else { 1.0 }).clamp(2.0, 0.45 * PI * radius);
+        let reach = (footprint_radius(&n.field, planet) * if is_radial { 2.5 } else { 1.0 })
+            .clamp(2.0, 0.45 * PI * radius);
         let ratio = powf(reach, 1.0 / RINGS as f64);
         let toward = if n.lat >= 0.0 { -1.0 } else { 1.0 };
-        let site = QuerySite { coast_km: 1e9, elev_m: 0.0 };
+        let site = QuerySite {
+            coast_km: 1e9,
+            elev_m: 0.0,
+        };
         let floor = match n.field {
             Field::Radial { peak, .. } => 0.05 * peak,
             _ => 0.0,
@@ -197,7 +274,15 @@ pub fn aggregate(mut n: ChainNode, planet: &PlanetInput) -> ChainNode {
             let outer = powf(ratio, i as f64);
             let mid = 0.5 * (inner + outer);
             let deg = we_core::math::to_deg(mid / radius);
-            let (v, death, _) = field_at(&n.field, n.lat, n.lon, n.lat + toward * deg, n.lon, site, planet);
+            let (v, death, _) = field_at(
+                &n.field,
+                n.lat,
+                n.lon,
+                n.lat + toward * deg,
+                n.lon,
+                site,
+                planet,
+            );
             rings.push((mid, PI * (outer * outer - inner * inner), death, v > floor));
             inner = outer;
         }
@@ -219,13 +304,24 @@ pub fn aggregate(mut n: ChainNode, planet: &PlanetInput) -> ChainNode {
         }
     } else {
         // waves
-        let site = QuerySite { coast_km: 0.0, elev_m: 3.0 };
+        let site = QuerySite {
+            coast_km: 0.0,
+            elev_m: 3.0,
+        };
         for r in &planet.regions {
             let pts = region_stencil(r.lat, r.lon, r.radius_km, radius);
-            let vals: Vec<(f64, f64, f64)> = pts.iter().map(|&(la, lo)| field_at(&n.field, n.lat, n.lon, la, lo, site, planet)).collect();
+            let vals: Vec<(f64, f64, f64)> = pts
+                .iter()
+                .map(|&(la, lo)| field_at(&n.field, n.lat, n.lon, la, lo, site, planet))
+                .collect();
             let mut share = vals.iter().map(|v| v.1).sum::<f64>() / pts.len() as f64;
-            let mut touched = vals.iter().filter(|v| v.0 > 0.0 && v.1 > 0.0).count() as f64 / pts.len() as f64;
-            let coastal = if r.coast_km < 150.0 { COASTAL_SHARE } else { INLAND_COASTAL_SHARE };
+            let mut touched =
+                vals.iter().filter(|v| v.0 > 0.0 && v.1 > 0.0).count() as f64 / pts.len() as f64;
+            let coastal = if r.coast_km < 150.0 {
+                COASTAL_SHARE
+            } else {
+                INLAND_COASTAL_SHARE
+            };
             share *= coastal;
             touched *= coastal;
             hit += r.population * touched;
@@ -233,13 +329,21 @@ pub fn aggregate(mut n: ChainNode, planet: &PlanetInput) -> ChainNode {
         }
     }
     n.pop_share = (hit / total).min(1.0);
-    n.losses.deaths = if hit > 0.0 { (dead / hit).min(1.0) } else { 0.0 };
+    n.losses.deaths = if hit > 0.0 {
+        (dead / hit).min(1.0)
+    } else {
+        0.0
+    };
     n
 }
 
 /// Nearest region of a point (ties by id).
 pub fn nearest_region(regions: &[Region], lat: f64, lon: f64, radius_km: f64) -> Option<&Region> {
-    regions.iter().min_by(|a, b| distance_km(lat, lon, a.lat, a.lon, radius_km).total_cmp(&distance_km(lat, lon, b.lat, b.lon, radius_km)).then(a.id.cmp(&b.id)))
+    regions.iter().min_by(|a, b| {
+        distance_km(lat, lon, a.lat, a.lon, radius_km)
+            .total_cmp(&distance_km(lat, lon, b.lat, b.lon, radius_km))
+            .then(a.id.cmp(&b.id))
+    })
 }
 
 /// Population share inside a 1000 km "state" disc around the event (floor 1e-6).
@@ -250,7 +354,8 @@ pub fn polity_share(ev: &Event, planet: &PlanetInput) -> f64 {
         .iter()
         .map(|r| {
             let d = distance_km(ev.lat, ev.lon, r.lat, r.lon, planet.radius_km);
-            r.population * disc_overlap(d, r.radius_km, POLITY_KM) / (PI * r.radius_km * r.radius_km)
+            r.population * disc_overlap(d, r.radius_km, POLITY_KM)
+                / (PI * r.radius_km * r.radius_km)
         })
         .sum();
     (inside / total).max(1e-6)
@@ -270,73 +375,335 @@ fn primary(ev: &Event, planet: &PlanetInput) -> Primary {
     let deep = planet.ocean_depth_m;
     let wet = planet.wet();
     // The cooling curves are those of a mass spread over the Earth; without air nothing stays aloft.
-    let aloft = |mass: f64| if planet.has_air() { mass / planet.area() } else { 0.0 };
+    let aloft = |mass: f64| {
+        if planet.has_air() {
+            mass / planet.area()
+        } else {
+            0.0
+        }
+    };
     let nk = NodeKind::of(ev.kind);
     let root = format!("{}/{}", ev.id, nk.name());
     let mut extra = Vec::new();
     let (mut cooling, mut efold, mut crop, mut crop_r, mut infra) = (0.0, 3.0, 0.0, None, 0.0);
     let mut nd = match &ev.params {
-        EventParams::Earthquake { mw, offshore, thrust, rupture_km, depth_km, .. } => {
+        EventParams::Earthquake {
+            mw,
+            offshore,
+            thrust,
+            rupture_km,
+            depth_km,
+            ..
+        } => {
             infra = powf(10.0, mw - 9.5).min(0.9);
             if wet && *offshore && *thrust && *mw >= 7.5 {
-                extra.push(node(ev, NodeKind::Tsunami, Some(root.clone()), t, 0.0, 6.0 * HOUR_YEARS, HazardChannel::Wave, physics::quake_tsunami_coast_m(*mw, 0.0, deep), Field::WaveQuake { mw: *mw, deep_m: deep }, l_infra(0.4)));
+                extra.push(node(
+                    ev,
+                    NodeKind::Tsunami,
+                    Some(root.clone()),
+                    t,
+                    0.0,
+                    6.0 * HOUR_YEARS,
+                    HazardChannel::Wave,
+                    physics::quake_tsunami_coast_m(*mw, 0.0, deep),
+                    Field::WaveQuake {
+                        mw: *mw,
+                        deep_m: deep,
+                    },
+                    l_infra(0.4),
+                ));
             }
-            let f = Field::Mmi { mw: *mw, rupture_km: *rupture_km, r_eq_km: physics::rupture_equivalent_radius_km(*mw), standoff_km: if *offshore { 70.0 } else { 0.0 }, depth_km: *depth_km };
-            node(ev, nk, None, t, 0.0, 3.0 * DAY_YEARS, HazardChannel::Shaking, *mw, f, Losses::default())
+            let f = Field::Mmi {
+                mw: *mw,
+                rupture_km: *rupture_km,
+                r_eq_km: physics::rupture_equivalent_radius_km(*mw),
+                standoff_km: if *offshore { 70.0 } else { 0.0 },
+                depth_km: *depth_km,
+            };
+            node(
+                ev,
+                nk,
+                None,
+                t,
+                0.0,
+                3.0 * DAY_YEARS,
+                HazardChannel::Shaking,
+                *mw,
+                f,
+                Losses::default(),
+            )
         }
-        EventParams::Volcano { vei, volume_km3, so2_mt, .. } => {
+        EventParams::Volcano {
+            vei,
+            volume_km3,
+            so2_mt,
+            ..
+        } => {
             infra = (0.1 * (vei - 3.0)).clamp(0.0, 0.9);
             cooling = physics::sulfate_cooling_k(aloft(*so2_mt));
             efold = 1.5 + 0.7 * (vei - 6.0).max(0.0);
-            node(ev, nk, None, t, 0.0, 30.0 * DAY_YEARS, HazardChannel::Ash, physics::ash_thickness_m(*volume_km3, 0.0), Field::Ash { volume_km3: *volume_km3 }, Losses::default())
+            node(
+                ev,
+                nk,
+                None,
+                t,
+                0.0,
+                30.0 * DAY_YEARS,
+                HazardChannel::Ash,
+                physics::ash_thickness_m(*volume_km3, 0.0),
+                Field::Ash {
+                    volume_km3: *volume_km3,
+                },
+                Losses::default(),
+            )
         }
-        EventParams::Impact { energy_mt, crater_km, burst_km, ocean, airburst, transient_km, .. } => {
+        EventParams::Impact {
+            energy_mt,
+            crater_km,
+            burst_km,
+            ocean,
+            airburst,
+            transient_km,
+            ..
+        } => {
             let kt = energy_mt * 1000.0;
             infra = (0.15 * log10(energy_mt.max(1.0))).clamp(0.0, 0.95);
             if wet && *ocean && !*airburst {
-                extra.push(node(ev, NodeKind::Tsunami, Some(root.clone()), t, 0.0, DAY_YEARS, HazardChannel::Wave, physics::impact_tsunami_coast_m(*transient_km, 0.0, deep), Field::WaveImpact { transient_km: *transient_km, deep_m: deep }, l_infra(0.5)));
+                extra.push(node(
+                    ev,
+                    NodeKind::Tsunami,
+                    Some(root.clone()),
+                    t,
+                    0.0,
+                    DAY_YEARS,
+                    HazardChannel::Wave,
+                    physics::impact_tsunami_coast_m(*transient_km, 0.0, deep),
+                    Field::WaveImpact {
+                        transient_km: *transient_km,
+                        deep_m: deep,
+                    },
+                    l_infra(0.5),
+                ));
             }
             let soot = physics::impact_dust_soot_eq_tg(*energy_mt) * if *ocean { 0.6 } else { 1.0 };
             cooling = physics::soot_cooling_k(aloft(soot));
             efold = 5.0 + (0.5 * log10(soot.max(1.0))).min(5.0);
-            node(ev, nk, None, t, 0.0, DAY_YEARS, HazardChannel::Blast, physics::overpressure_psi(kt, (crater_km / 2.0).max(1.0), planet.pressure_bar), Field::Blast { yield_kt: kt, height_km: *burst_km }, Losses::default())
+            node(
+                ev,
+                nk,
+                None,
+                t,
+                0.0,
+                DAY_YEARS,
+                HazardChannel::Blast,
+                physics::overpressure_psi(kt, (crater_km / 2.0).max(1.0), planet.pressure_bar),
+                Field::Blast {
+                    yield_kt: kt,
+                    height_km: *burst_km,
+                },
+                Losses::default(),
+            )
         }
         EventParams::Flare { energy_j } => {
             if *energy_j >= 1e27 {
                 crop = (0.1 * log10(energy_j / 1e26)).min(0.3);
             }
-            node(ev, nk, None, t, 0.0, 5.0 * DAY_YEARS, HazardChannel::Radiation, *energy_j, Field::Global { peak: (energy_j / 1e28).min(1.0), death: 0.0 }, Losses::default())
+            node(
+                ev,
+                nk,
+                None,
+                t,
+                0.0,
+                5.0 * DAY_YEARS,
+                HazardChannel::Radiation,
+                *energy_j,
+                Field::Global {
+                    peak: (energy_j / 1e28).min(1.0),
+                    death: 0.0,
+                },
+                Losses::default(),
+            )
         }
-        EventParams::Supernova { ozone_loss, radiation_death, .. } => {
-            crop = if *ozone_loss >= 0.1 { (0.9 * ozone_loss).min(0.8) } else { 0.0 };
-            node(ev, nk, None, t, 0.1, 10.0, HazardChannel::Uv, *ozone_loss, Field::Global { peak: *ozone_loss, death: *radiation_death }, Losses::default())
+        EventParams::Supernova {
+            ozone_loss,
+            radiation_death,
+            ..
+        } => {
+            crop = if *ozone_loss >= 0.1 {
+                (0.9 * ozone_loss).min(0.8)
+            } else {
+                0.0
+            };
+            node(
+                ev,
+                nk,
+                None,
+                t,
+                0.1,
+                10.0,
+                HazardChannel::Uv,
+                *ozone_loss,
+                Field::Global {
+                    peak: *ozone_loss,
+                    death: *radiation_death,
+                },
+                Losses::default(),
+            )
         }
-        EventParams::IceAge { cooling_k, duration_years } => node(ev, nk, None, t, 2000.0, *duration_years, HazardChannel::Cold, *cooling_k, Field::Global { peak: *cooling_k, death: 0.0 }, Losses::default()),
-        EventParams::Drought { deficit, duration_years, radius_km } => {
+        EventParams::IceAge {
+            cooling_k,
+            duration_years,
+        } => node(
+            ev,
+            nk,
+            None,
+            t,
+            2000.0,
+            *duration_years,
+            HazardChannel::Cold,
+            *cooling_k,
+            Field::Global {
+                peak: *cooling_k,
+                death: 0.0,
+            },
+            Losses::default(),
+        ),
+        EventParams::Drought {
+            deficit,
+            duration_years,
+            radius_km,
+        } => {
             crop = (1.2 * deficit).min(0.95);
             crop_r = Some(*radius_km);
-            node(ev, nk, None, t, 0.5, *duration_years, HazardChannel::Drought, *deficit, Field::Radial { r_km: *radius_km, peak: *deficit, death: 0.0 }, Losses::default())
+            node(
+                ev,
+                nk,
+                None,
+                t,
+                0.5,
+                *duration_years,
+                HazardChannel::Drought,
+                *deficit,
+                Field::Radial {
+                    r_km: *radius_km,
+                    peak: *deficit,
+                    death: 0.0,
+                },
+                Losses::default(),
+            )
         }
-        EventParams::CropBlight { loss, duration_years, radius_km } => {
+        EventParams::CropBlight {
+            loss,
+            duration_years,
+            radius_km,
+        } => {
             crop = *loss;
             crop_r = Some(*radius_km);
-            node(ev, nk, None, t, 0.2, *duration_years, HazardChannel::CropFailure, *loss, Field::Radial { r_km: *radius_km, peak: *loss, death: 0.0 }, Losses::default())
+            node(
+                ev,
+                nk,
+                None,
+                t,
+                0.2,
+                *duration_years,
+                HazardChannel::CropFailure,
+                *loss,
+                Field::Radial {
+                    r_km: *radius_km,
+                    peak: *loss,
+                    death: 0.0,
+                },
+                Losses::default(),
+            )
         }
-        EventParams::Greenhouse { warming_k, duration_years, .. } => {
+        EventParams::Greenhouse {
+            warming_k,
+            duration_years,
+            ..
+        } => {
             crop = (0.03 * warming_k).min(0.3);
-            node(ev, nk, None, t, 5000.0, *duration_years, HazardChannel::Heat, *warming_k, Field::Global { peak: *warming_k, death: 0.0 }, Losses::default())
+            node(
+                ev,
+                nk,
+                None,
+                t,
+                5000.0,
+                *duration_years,
+                HazardChannel::Heat,
+                *warming_k,
+                Field::Global {
+                    peak: *warming_k,
+                    death: 0.0,
+                },
+                Losses::default(),
+            )
         }
-        EventParams::Pandemic { attack, mortality, speed_km_yr, duration_years, .. } | EventParams::EngineeredEpidemic { attack, mortality, speed_km_yr, duration_years, .. } => {
+        EventParams::Pandemic {
+            attack,
+            mortality,
+            speed_km_yr,
+            duration_years,
+            ..
+        }
+        | EventParams::EngineeredEpidemic {
+            attack,
+            mortality,
+            speed_km_yr,
+            duration_years,
+            ..
+        } => {
             crop = (0.8 * mortality).min(0.5);
-            node(ev, nk, None, t, 0.2, *duration_years, HazardChannel::Disease, *mortality, Field::Spread { peak: *attack, death: *mortality, speed_km_yr: *speed_km_yr }, Losses::default())
+            node(
+                ev,
+                nk,
+                None,
+                t,
+                0.2,
+                *duration_years,
+                HazardChannel::Disease,
+                *mortality,
+                Field::Spread {
+                    peak: *attack,
+                    death: *mortality,
+                    speed_km_yr: *speed_km_yr,
+                },
+                Losses::default(),
+            )
         }
-        EventParams::NuclearWar { share_used, warhead_kt, total_mt, targets, soot_tg, strikes_per_target, .. } => {
+        EventParams::NuclearWar {
+            share_used,
+            warhead_kt,
+            total_mt,
+            targets,
+            soot_tg,
+            strikes_per_target,
+            ..
+        } => {
             infra = (0.2 + share_used).min(0.9);
             cooling = physics::soot_cooling_k(aloft(*soot_tg));
             efold = 5.0;
-            node(ev, nk, None, t, 0.0, 7.0 * DAY_YEARS, HazardChannel::Blast, *total_mt, Field::Targets { targets: targets.clone(), yield_kt: *warhead_kt, strikes: *strikes_per_target }, l_infra(infra))
+            node(
+                ev,
+                nk,
+                None,
+                t,
+                0.0,
+                7.0 * DAY_YEARS,
+                HazardChannel::Blast,
+                *total_mt,
+                Field::Targets {
+                    targets: targets.clone(),
+                    yield_kt: *warhead_kt,
+                    strikes: *strikes_per_target,
+                },
+                l_infra(infra),
+            )
         }
-        EventParams::ReactorAccident { severity, contamination_km, .. } => node(
+        EventParams::ReactorAccident {
+            severity,
+            contamination_km,
+            ..
+        } => node(
             ev,
             nk,
             None,
@@ -345,19 +712,57 @@ fn primary(ev: &Event, planet: &PlanetInput) -> Primary {
             30.0,
             HazardChannel::Radiation,
             *severity,
-            Field::Radial { r_km: contamination_km / 2.0, peak: *severity, death: 5e-5 + 2e-4 * severity },
-            Losses { displaced: 0.3, ..Losses::default() },
+            Field::Radial {
+                r_km: contamination_km / 2.0,
+                peak: *severity,
+                death: 5e-5 + 2e-4 * severity,
+            },
+            Losses {
+                displaced: 0.3,
+                ..Losses::default()
+            },
         ),
-        EventParams::StationFall { surviving_t, footprint_km, .. } => node(ev, nk, None, t, 0.0, HOUR_YEARS, HazardChannel::Debris, *surviving_t, Field::Radial { r_km: *footprint_km, peak: *surviving_t, death: 2e-5 }, Losses { infrastructure: 1e-4, ..Losses::default() }),
+        EventParams::StationFall {
+            surviving_t,
+            footprint_km,
+            ..
+        } => node(
+            ev,
+            nk,
+            None,
+            t,
+            0.0,
+            HOUR_YEARS,
+            HazardChannel::Debris,
+            *surviving_t,
+            Field::Radial {
+                r_km: *footprint_km,
+                peak: *surviving_t,
+                death: 2e-5,
+            },
+            Losses {
+                infrastructure: 1e-4,
+                ..Losses::default()
+            },
+        ),
     };
     if infra != 0.0 {
         nd.losses.infrastructure = infra.max(0.0);
     }
-    Primary { node: nd, extra, cooling, efold, crop, crop_r }
+    Primary {
+        node: nd,
+        extra,
+        cooling,
+        efold,
+        crop,
+        crop_r,
+    }
 }
 
 fn survived(nodes: &[ChainNode]) -> f64 {
-    nodes.iter().fold(1.0, |s, n| s * (1.0 - n.losses.deaths * n.pop_share))
+    nodes
+        .iter()
+        .fold(1.0, |s, n| s * (1.0 - n.losses.deaths * n.pop_share))
 }
 
 fn grow(ctx: &ChainCtx<'_>, ev: &Event) -> Vec<ChainNode> {
@@ -374,7 +779,21 @@ fn grow(ctx: &ChainCtx<'_>, ev: &Event) -> Vec<ChainNode> {
     let mut last = root.clone();
     let roll = |stage: &str| ctx.root.sub(("chain", ev.id.to_string(), stage)).unit(0u8);
     if cooling >= 0.3 {
-        let pulse = node(ev, NodeKind::DustVeil, Some(root.clone()), t + 0.02, 0.25, 3.0 * efold, HazardChannel::Cooling, cooling, Field::Global { peak: cooling, death: 0.0 }, Losses::default());
+        let pulse = node(
+            ev,
+            NodeKind::DustVeil,
+            Some(root.clone()),
+            t + 0.02,
+            0.25,
+            3.0 * efold,
+            HazardChannel::Cooling,
+            cooling,
+            Field::Global {
+                peak: cooling,
+                death: 0.0,
+            },
+            Losses::default(),
+        );
         last = pulse.id.clone();
         nodes.push(pulse);
         crop = crop.max(physics::crop_loss_from_cooling(cooling));
@@ -383,33 +802,93 @@ fn grow(ctx: &ChainCtx<'_>, ev: &Event) -> Vec<ChainNode> {
     let mut famine_share = 0.0;
     let mut eaten = 0.0;
     if crop >= 0.1 {
-        let dur = if cooling >= 0.3 { efold } else { ev.params.duration_years().unwrap_or(1.5) }.max(1.0);
+        let dur = if cooling >= 0.3 {
+            efold
+        } else {
+            ev.params.duration_years().unwrap_or(1.5)
+        }
+        .max(1.0);
         let f = match crop_r {
-            None => Field::Global { peak: crop, death: 0.0 },
-            Some(r) => Field::Radial { r_km: r, peak: crop, death: 0.0 },
+            None => Field::Global {
+                peak: crop,
+                death: 0.0,
+            },
+            Some(r) => Field::Radial {
+                r_km: r,
+                peak: crop,
+                death: 0.0,
+            },
         };
-        let cf = node(ev, NodeKind::CropFailure, Some(last.clone()), t + 0.1, 0.4, dur, HazardChannel::CropFailure, crop, f, Losses { crops: crop, ..Losses::default() });
+        let cf = node(
+            ev,
+            NodeKind::CropFailure,
+            Some(last.clone()),
+            t + 0.1,
+            0.4,
+            dur,
+            HazardChannel::CropFailure,
+            crop,
+            f,
+            Losses {
+                crops: crop,
+                ..Losses::default()
+            },
+        );
         let cf = aggregate(cf, planet);
         last = cf.id.clone();
         nodes.push(cf);
         let total = planet.total_population();
-        let storage = planet.regions.iter().map(|r| r.population * r.storage_years).sum::<f64>() / total;
+        let storage = planet
+            .regions
+            .iter()
+            .map(|r| r.population * r.storage_years)
+            .sum::<f64>()
+            / total;
         let reserve = (0.2 + 0.2 * storage).min(0.45);
-        eaten = if crop_r.is_none() { crop } else { crop * (1.0 - TRADE_RELIEF) };
+        eaten = if crop_r.is_none() {
+            crop
+        } else {
+            crop * (1.0 - TRADE_RELIEF)
+        };
         famine_share = physics::famine_death_share(eaten, reserve);
         if famine_share >= 1e-4 {
             let hf = match crop_r {
-                None => Field::Global { peak: crop, death: famine_share },
-                Some(r) => Field::Radial { r_km: r, peak: crop, death: famine_share },
+                None => Field::Global {
+                    peak: crop,
+                    death: famine_share,
+                },
+                Some(r) => Field::Radial {
+                    r_km: r,
+                    peak: crop,
+                    death: famine_share,
+                },
             };
-            let fam = node(ev, NodeKind::Famine, Some(last.clone()), t + 0.1 + storage.min(1.0), 0.3, dur + 1.0, HazardChannel::Hunger, crop, hf, Losses::default());
+            let fam = node(
+                ev,
+                NodeKind::Famine,
+                Some(last.clone()),
+                t + 0.1 + storage.min(1.0),
+                0.3,
+                dur + 1.0,
+                HazardChannel::Hunger,
+                crop,
+                hf,
+                Losses::default(),
+            );
             let fam = aggregate(fam, planet);
             last = fam.id.clone();
             nodes.push(fam);
         }
     }
     // p5 7.5 fix: the runaway greenhouse is caused by the root and counts in the social cascade.
-    if let EventParams::Greenhouse { runaway: true, runaway_onset_years: Some(onset), runaway_warming_k: Some(rw), duration_years, .. } = ev.params {
+    if let EventParams::Greenhouse {
+        runaway: true,
+        runaway_onset_years: Some(onset),
+        runaway_warming_k: Some(rw),
+        duration_years,
+        ..
+    } = ev.params
+    {
         nodes.push(node(
             ev,
             NodeKind::RunawayGreenhouse,
@@ -419,8 +898,17 @@ fn grow(ctx: &ChainCtx<'_>, ev: &Event) -> Vec<ChainNode> {
             (duration_years - onset).max(100.0),
             HazardChannel::Heat,
             rw,
-            Field::Global { peak: rw, death: 0.99 },
-            Losses { deaths: 0.99, crops: 1.0, infrastructure: 0.9, knowledge: 0.9, displaced: 0.0 },
+            Field::Global {
+                peak: rw,
+                death: 0.99,
+            },
+            Losses {
+                deaths: 0.99,
+                crops: 1.0,
+                infrastructure: 0.9,
+                knowledge: 0.9,
+                displaced: 0.0,
+            },
         ));
     }
     if ctx.cascade == CascadeMode::Physical {
@@ -432,23 +920,53 @@ fn grow(ctx: &ChainCtx<'_>, ev: &Event) -> Vec<ChainNode> {
     }
     let polity = share.max(polity_share(ev, planet));
     let local_deaths = ((1.0 - survived(&nodes)) / polity).min(1.0);
-    let infra = (nodes.iter().map(|n| n.losses.infrastructure * n.pop_share).fold(0.0, f64::max) / polity).min(1.0);
-    let moved = (nodes.iter().map(|n| n.losses.displaced * n.pop_share).fold(0.0, f64::max) / polity).min(1.0);
-    let pressure = (3.0 * famine_share + 2.0 * local_deaths + 0.2 * (eaten - 0.2).max(0.0) + 0.3 * infra).min(0.8);
+    let infra = (nodes
+        .iter()
+        .map(|n| n.losses.infrastructure * n.pop_share)
+        .fold(0.0, f64::max)
+        / polity)
+        .min(1.0);
+    let moved = (nodes
+        .iter()
+        .map(|n| n.losses.displaced * n.pop_share)
+        .fold(0.0, f64::max)
+        / polity)
+        .min(1.0);
+    let pressure =
+        (3.0 * famine_share + 2.0 * local_deaths + 0.2 * (eaten - 0.2).max(0.0) + 0.3 * infra)
+            .min(0.8);
     let displaced = moved.max(pressure);
     let fp = footprint_radius(&primary_field, planet);
     let downstream = |peak: f64, death: f64| -> Field {
         if primary_global || (crop_r.is_none() && (cooling >= 0.3 || crop >= 0.1)) {
             Field::Global { peak, death }
         } else {
-            Field::Radial { r_km: crop_r.unwrap_or(fp).max(300.0), peak, death }
+            Field::Radial {
+                r_km: crop_r.unwrap_or(fp).max(300.0),
+                peak,
+                death,
+            }
         }
     };
     if displaced < 0.03 {
         return nodes;
     }
     let delay = 0.3 + (0.2 * efold).min(1.5);
-    let rf = node(ev, NodeKind::Refugees, Some(last.clone()), t + delay, 0.5, 3.0 + 6.0 * displaced, HazardChannel::Displacement, displaced, downstream(displaced, 0.03 * displaced), Losses { displaced, ..Losses::default() });
+    let rf = node(
+        ev,
+        NodeKind::Refugees,
+        Some(last.clone()),
+        t + delay,
+        0.5,
+        3.0 + 6.0 * displaced,
+        HazardChannel::Displacement,
+        displaced,
+        downstream(displaced, 0.03 * displaced),
+        Losses {
+            displaced,
+            ..Losses::default()
+        },
+    );
     let rf = aggregate(rf, planet);
     last = rf.id.clone();
     nodes.push(rf);
@@ -468,7 +986,11 @@ fn grow(ctx: &ChainCtx<'_>, ev: &Event) -> Vec<ChainNode> {
                 HazardChannel::War,
                 intensity,
                 downstream(intensity, 0.4 * intensity),
-                Losses { displaced: (2.0 * intensity).min(0.5), infrastructure: (2.0 * intensity).min(0.7), ..Losses::default() },
+                Losses {
+                    displaced: (2.0 * intensity).min(0.5),
+                    infrastructure: (2.0 * intensity).min(0.7),
+                    ..Losses::default()
+                },
             );
             let wn = aggregate(wn, planet);
             last = wn.id.clone();
@@ -480,12 +1002,37 @@ fn grow(ctx: &ChainCtx<'_>, ev: &Event) -> Vec<ChainNode> {
     if deaths >= 0.05 || war {
         let p_fall = (2.0 * deaths + if war { 0.25 } else { 0.0 } + 0.5 * pressure).min(0.95);
         if roll("state_fall") < p_fall {
-            let sf = node(ev, NodeKind::StateCollapse, Some(last.clone()), t + delay + 2.0, 2.0, 5.0 + 25.0 * (2.0 * deaths).min(1.0), HazardChannel::StateCollapse, p_fall, downstream(p_fall, 0.01), l_infra((0.2 + deaths).min(0.8)));
+            let sf = node(
+                ev,
+                NodeKind::StateCollapse,
+                Some(last.clone()),
+                t + delay + 2.0,
+                2.0,
+                5.0 + 25.0 * (2.0 * deaths).min(1.0),
+                HazardChannel::StateCollapse,
+                p_fall,
+                downstream(p_fall, 0.01),
+                l_infra((0.2 + deaths).min(0.8)),
+            );
             let sf = aggregate(sf, planet);
             let sid = sf.id.clone();
             nodes.push(sf);
             let know = (0.05 + 1.2 * deaths).min(0.9);
-            let kn = node(ev, NodeKind::KnowledgeLoss, Some(sid), t + delay + 4.0, 10.0, 30.0 + 150.0 * deaths.min(1.0), HazardChannel::KnowledgeLoss, know, downstream(know, 0.0), Losses { knowledge: know, ..Losses::default() });
+            let kn = node(
+                ev,
+                NodeKind::KnowledgeLoss,
+                Some(sid),
+                t + delay + 4.0,
+                10.0,
+                30.0 + 150.0 * deaths.min(1.0),
+                HazardChannel::KnowledgeLoss,
+                know,
+                downstream(know, 0.0),
+                Losses {
+                    knowledge: know,
+                    ..Losses::default()
+                },
+            );
             nodes.push(aggregate(kn, planet));
         }
     }
@@ -494,7 +1041,15 @@ fn grow(ctx: &ChainCtx<'_>, ev: &Event) -> Vec<ChainNode> {
 
 /// [NEW] (p5 8.9) Aftershocks of an earthquake within a year (Reasenberg & Jones 1989; Bath 1965).
 fn aftershocks(ctx: &ChainCtx<'_>, ev: &Event) -> Vec<ChainNode> {
-    let EventParams::Earthquake { mw, offshore, depth_km, .. } = ev.params else { return Vec::new() };
+    let EventParams::Earthquake {
+        mw,
+        offshore,
+        depth_km,
+        ..
+    } = ev.params
+    else {
+        return Vec::new();
+    };
     let floor = (mw - 2.0).max(5.0);
     if floor >= mw - physics::BATH_DM {
         return Vec::new();
@@ -523,8 +1078,25 @@ fn aftershocks(ctx: &ChainCtx<'_>, ev: &Event) -> Vec<ChainNode> {
         .enumerate()
         .map(|(k, (days, m))| {
             let rupture = physics::rupture_length_km(m);
-            let f = Field::Mmi { mw: m, rupture_km: rupture, r_eq_km: physics::rupture_equivalent_radius_km(m), standoff_km: if offshore { 70.0 } else { 0.0 }, depth_km };
-            let mut n = node(ev, NodeKind::Aftershock, Some(format!("{}/earthquake", ev.id)), ev.t + days * DAY_YEARS, 0.0, HOUR_YEARS, HazardChannel::Shaking, m, f, Losses::default());
+            let f = Field::Mmi {
+                mw: m,
+                rupture_km: rupture,
+                r_eq_km: physics::rupture_equivalent_radius_km(m),
+                standoff_km: if offshore { 70.0 } else { 0.0 },
+                depth_km,
+            };
+            let mut n = node(
+                ev,
+                NodeKind::Aftershock,
+                Some(format!("{}/earthquake", ev.id)),
+                ev.t + days * DAY_YEARS,
+                0.0,
+                HOUR_YEARS,
+                HazardChannel::Shaking,
+                m,
+                f,
+                Losses::default(),
+            );
             n.id = format!("{}/aftershock{k}", ev.id);
             // Not aggregated: aftershocks act through point hazard only (cheap chains for small quakes).
             n.pop_share = 0.0;
@@ -535,7 +1107,18 @@ fn aftershocks(ctx: &ChainCtx<'_>, ev: &Event) -> Vec<ChainNode> {
 
 /// Build the chain of an event. Deflected events have no nodes.
 pub fn build_chain(ctx: &ChainCtx<'_>, ev: &Event) -> Chain {
-    let (nodes, after) = if ev.deflected { (Vec::new(), Vec::new()) } else { (grow(ctx, ev), if ctx.aftershocks { aftershocks(ctx, ev) } else { Vec::new() }) };
+    let (nodes, after) = if ev.deflected {
+        (Vec::new(), Vec::new())
+    } else {
+        (
+            grow(ctx, ev),
+            if ctx.aftershocks {
+                aftershocks(ctx, ev)
+            } else {
+                Vec::new()
+            },
+        )
+    };
     let mut w = Losses::default();
     let mut surv = 1.0;
     for n in &nodes {
@@ -548,8 +1131,16 @@ pub fn build_chain(ctx: &ChainCtx<'_>, ev: &Event) -> Chain {
     }
     w.deaths = 1.0 - surv;
     let (r, g) = (ctx.planet.radius_km, ctx.planet.g);
-    let t_end = nodes.iter().chain(after.iter()).map(|n| n.t_end).fold(ev.t, f64::max);
-    let t_eff = nodes.iter().chain(after.iter()).map(|n| n.t_end + max_delay_years(&n.field, r, g)).fold(ev.t, f64::max);
+    let t_end = nodes
+        .iter()
+        .chain(after.iter())
+        .map(|n| n.t_end)
+        .fold(ev.t, f64::max);
+    let t_eff = nodes
+        .iter()
+        .chain(after.iter())
+        .map(|n| n.t_end + max_delay_years(&n.field, r, g))
+        .fold(ev.t, f64::max);
     Chain {
         event: ev.id,
         kind: ev.kind,
@@ -589,7 +1180,13 @@ pub fn damage_weight(field: &Field, v: f64, peak: f64, d_km: f64, planet: &Plane
     let ramp = |x: f64, lo: f64, hi: f64| ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
     let w = match field {
         Field::Global { .. } | Field::Spread { .. } => return 1.0,
-        Field::Radial { .. } => return if peak > 0.0 { (v / peak).clamp(0.0, 1.0) } else { 0.0 },
+        Field::Radial { .. } => {
+            return if peak > 0.0 {
+                (v / peak).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        }
         Field::Mmi { .. } => ramp(v, 6.0, 10.0),
         Field::Blast { .. } | Field::Targets { .. } => ramp(v, 1.0, 5.0),
         Field::Ash { .. } => ramp(v, 0.01, 0.3),
@@ -606,8 +1203,12 @@ pub fn damage_weight(field: &Field, v: f64, peak: f64, d_km: f64, planet: &Plane
 pub fn shocks(chain: &Chain, planet: &PlanetInput) -> Vec<Shock> {
     let mut out = Vec::new();
     for r in &planet.regions {
-        let site = QuerySite { coast_km: r.coast_km, elev_m: r.elev_m };
-        let (mut surv, mut food, mut infra, mut moved, mut t0) = (1.0, 0.0f64, 0.0f64, 0.0f64, f64::INFINITY);
+        let site = QuerySite {
+            coast_km: r.coast_km,
+            elev_m: r.elev_m,
+        };
+        let (mut surv, mut food, mut infra, mut moved, mut t0) =
+            (1.0, 0.0f64, 0.0f64, 0.0f64, f64::INFINITY);
         for n in chain.nodes.iter().filter(|n| !n.kind.is_social()) {
             let (v, death, delay) = field_at(&n.field, n.lat, n.lon, r.lat, r.lon, site, planet);
             if !(v > 0.0 || death > 0.0) {
@@ -615,17 +1216,37 @@ pub fn shocks(chain: &Chain, planet: &PlanetInput) -> Vec<Shock> {
             }
             t0 = t0.min(n.t_start + delay);
             surv *= 1.0 - death.clamp(0.0, 1.0);
-            if matches!(n.kind, NodeKind::CropFailure | NodeKind::Famine) || n.channel == HazardChannel::CropFailure {
-                let w = if n.peak > 0.0 { (v / n.peak).clamp(0.0, 1.0) } else { 0.0 };
+            if matches!(n.kind, NodeKind::CropFailure | NodeKind::Famine)
+                || n.channel == HazardChannel::CropFailure
+            {
+                let w = if n.peak > 0.0 {
+                    (v / n.peak).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
                 food = food.max(n.losses.crops.max(n.peak) * w);
             }
-            let w = damage_weight(&n.field, v, n.peak, distance_km(n.lat, n.lon, r.lat, r.lon, planet.radius_km), planet);
+            let w = damage_weight(
+                &n.field,
+                v,
+                n.peak,
+                distance_km(n.lat, n.lon, r.lat, r.lon, planet.radius_km),
+                planet,
+            );
             infra = infra.max(n.losses.infrastructure * w);
             moved = moved.max(n.losses.displaced * w);
         }
         let deaths = 1.0 - surv;
         if t0.is_finite() && (food > 0.0 || infra > 0.0 || deaths > 0.0 || moved > 0.0) {
-            out.push(Shock { event: chain.event, region: r.id.clone(), t: t0, food_deficit: food.min(1.0), infra_loss: infra.min(1.0), deaths, displaced: moved.min(1.0) });
+            out.push(Shock {
+                event: chain.event,
+                region: r.id.clone(),
+                t: t0,
+                food_deficit: food.min(1.0),
+                infra_loss: infra.min(1.0),
+                deaths,
+                displaced: moved.min(1.0),
+            });
         }
     }
     out

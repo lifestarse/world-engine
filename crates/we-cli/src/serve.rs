@@ -12,7 +12,8 @@
 //! gives them up. A response, success or failure, also has `"failed":[..]` when a link error stopped
 //! scenes (w2 3.1) that no earlier response named; each is named once. `info`, `close` and `quit` have
 //! `anchor_lag`: what the last commit could not finish after its rows were durable (the head anchor, the
-//! rename of the snapshot), or null. The wire types are the serde forms of the `we-contracts` and
+//! rename of the snapshot), or null. `info` also has `sessions`: every open session with its controller, its
+//! person and who decides for him now (`external`, `scripted`, `autopilot`, `deferred`). The wire types are the serde forms of the `we-contracts` and
 //! `we-world` types; this module adds only the envelope.
 //!
 //! Operations (`[god]` = needs `--god`):
@@ -24,9 +25,16 @@
 //! `[god]` `inspect {select, ...}`, `events {since?, kind?, limit?}`, `subscribe {kinds?}`,
 //! `unsubscribe`, `watch {site, on?}`, `open_scene {spec}`, `admit {scene, person}`, and
 //! `day_plan` / `open_planned` by `person`.
+//!
+//! A field that the operation does not have is a `bad_request`, and nothing of that request runs.
+//! `advance` to an instant before now is `past_target`. `wait` and `defer` answer `not_asked` when no
+//! decision of the person is due, and `autopilot` while his standing autopilot is on.
+use crate::commands::not_past;
 use crate::error::{attach_code, control_code, engine_code, rollback_code, scene_code, CliError};
-use crate::inspect::{event_json, inspect, Selector};
-use crate::json::{de_opt_site, de_person, de_site, parse_instant, person_text, render, val};
+use crate::inspect::{event_json, info_json, inspect, sessions_json, Selector};
+use crate::json::{
+    de_opt_site, de_person, de_site, parse_instant, person_text, read_line, render, val,
+};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -41,7 +49,7 @@ use we_core::time::{Instant, Span};
 use we_world::{BodyFilter, ControlMode, Engine, RollbackError, StepReport};
 
 /// Protocol version of the envelope (`hello.protocol`).
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 /// \[NEW\] Default `step` budget when the request gives none: one minute.
 pub const DEFAULT_STEP_MS: i64 = 60_000;
 /// \[NEW\] Age from which `candidates {adult:true}` counts a person as adult, standard years
@@ -82,6 +90,31 @@ pub const GOD_OPS: &[&str] = &[
     "open_scene",
     "admit",
 ];
+
+/// The fields of a request besides `id` and `op`. None: no such operation, or `inspect`, whose fields are those of
+/// its selector (`Selector::read`).
+fn fields_of(op: &str) -> Option<&'static [&'static str]> {
+    Some(match op {
+        "hello" | "info" | "waiting" | "save_point" | "save_points" | "fingerprint" | "close"
+        | "quit" | "unsubscribe" => &[],
+        "candidates" => &["filter"],
+        "attach" => &["person", "autopilot"],
+        "detach" | "observe" | "defer" => &["controller"],
+        "step" => &["budget_ms"],
+        "advance" => &["span_ms", "until"],
+        "submit" => &["controller", "intent"],
+        "wait" => &["controller", "span_ms"],
+        "autopilot" => &["controller", "on"],
+        "day_plan" | "open_planned" => &["controller", "person"],
+        "rollback" => &["to"],
+        "events" => &["since", "kind", "limit"],
+        "subscribe" => &["kinds"],
+        "watch" => &["site", "on"],
+        "open_scene" => &["spec"],
+        "admit" => &["scene", "person"],
+        _ => return None,
+    })
+}
 
 /// A failed request.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -364,6 +397,13 @@ impl<S: EventStore> Server<S> {
 
     /// The person a request is about: its controller's, or (god only) a named person.
     fn person_of(&self, op: &str, req: &Reply) -> Result<PersonId, ProtoError> {
+        let given = |key: &str| req.get(key).is_some_and(|v| !v.is_null());
+        if given("controller") && given("person") {
+            return Err(ProtoError::new(
+                "bad_request",
+                "give controller or person, not both",
+            ));
+        }
         if let Some(c) = opt::<ControllerId>(req, "controller")? {
             return self.engine.person_of(c).ok_or_else(|| {
                 ProtoError::new(
@@ -383,6 +423,14 @@ impl<S: EventStore> Server<S> {
     fn dispatch(&mut self, op: &str, req: Reply) -> Res {
         if GOD_OPS.contains(&op) {
             self.need_god(op)?;
+        }
+        if let Some(known) = fields_of(op) {
+            if let Some(k) = req.keys().find(|k| !known.contains(&k.as_str())) {
+                return Err(ProtoError::new(
+                    "bad_request",
+                    format!("\"{op}\" has no field \"{k}\""),
+                ));
+            }
         }
         let e = &mut self.engine;
         let control = |r: Result<(), we_world::ControlError>| -> Res {
@@ -410,8 +458,9 @@ impl<S: EventStore> Server<S> {
                 "now": val(&e.now()),
                 "head": e.head().0,
                 "anchor_lag": e.record().anchor_lag(),
-                "info": val(e.info()),
+                "info": info_json(e.info()),
                 "waiting": e.waiting().iter().map(|c| c.0).collect::<Vec<_>>(),
+                "sessions": sessions_json(e),
                 "save_points": save_points(e)?,
             }))),
             "candidates" => {
@@ -470,12 +519,9 @@ impl<S: EventStore> Server<S> {
                             other => serde_json::from_value::<Instant>(other.clone())
                                 .map_err(|x| ProtoError::new("bad_request", x.to_string()))?,
                         };
-                        let d = until.since(e.now());
-                        if d.is_negative() {
-                            Span::ZERO
-                        } else {
-                            d
-                        }
+                        let now = e.now();
+                        not_past(until, now).map_err(|x| ProtoError::new(x.code, x.detail))?;
+                        until.since(now)
                     }
                     _ => {
                         return Err(ProtoError::new(
@@ -590,8 +636,7 @@ impl<S: EventStore> Server<S> {
                 if sel.get("select").is_none() {
                     sel["select"] = json!("world");
                 }
-                let sel: Selector = serde_json::from_value(sel)
-                    .map_err(|x| ProtoError::new("bad_selector", x.to_string()))?;
+                let sel = Selector::read(sel).map_err(|x| ProtoError::new("bad_selector", x))?;
                 let v = inspect(e, &sel).map_err(|x| ProtoError::new(x.code, x.detail))?;
                 Ok(reply(json!({"select": sel.name(), "result": v})))
             }
@@ -664,25 +709,42 @@ pub fn run<S: EventStore>(
     input: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> Result<(), CliError> {
-    let mut line = String::new();
-    loop {
-        line.clear();
-        if input.read_line(&mut line)? == 0 {
-            break;
+    let ran = requests(server, input, out);
+    if server.is_done() {
+        return ran;
+    }
+    // The input ended or failed, or the output did: what was done so far is committed.
+    let closed = server.engine_mut().close().map_err(CliError::from);
+    match (ran, closed) {
+        (Ok(()), closed) => closed.map(|_| ()),
+        (Err(e), Ok(_)) => Err(e),
+        (Err(mut e), Err(c)) => {
+            e.detail.push_str(&format!("; the close also failed: {c}"));
+            Err(e)
         }
-        let t = line.trim();
-        if t.is_empty() {
-            continue;
-        }
-        for v in server.handle(t) {
-            writeln!(out, "{}", render(&v, false))?;
+    }
+}
+
+/// Answers request lines until `quit` or the end of the input. A line that is not UTF-8 is a bad request of its own.
+fn requests<S: EventStore>(
+    server: &mut Server<S>,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+) -> Result<(), CliError> {
+    while let Some(line) = read_line(input)? {
+        let answers = match &line {
+            Ok(t) if t.trim().is_empty() => continue,
+            Ok(t) => server.handle(t.trim()),
+            Err(why) => vec![err_line(Value::Null, "bad_json", why)],
+        };
+        for v in &answers {
+            writeln!(out, "{}", render(v, false))?;
         }
         out.flush()?;
         if server.is_done() {
-            return Ok(());
+            break;
         }
     }
-    server.engine_mut().close().map_err(CliError::from)?;
     Ok(())
 }
 

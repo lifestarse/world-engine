@@ -51,7 +51,10 @@ fn scene(seed: u64, max: u32) -> (Engine<MemStore>, ControllerId, PersonId, Scen
         beats: vec![],
     };
     let id = e.open_scene(spec).unwrap();
-    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().waiting, vec![c]);
+    assert_eq!(
+        e.run_until_decision(Span::minutes(5)).unwrap().waiting,
+        vec![c]
+    );
     (e, c, p[0], id)
 }
 
@@ -63,6 +66,8 @@ fn sweep() -> Intent {
             class: ClassId::new("sweep").unwrap(),
             roles: [(Role::Patient, EntityRef::Me)].into_iter().collect(),
             amount: None,
+            topic: None,
+            due_days: None,
         }),
         ..Intent::wait()
     }
@@ -94,13 +99,24 @@ fn long_act_ends(e: &Engine<MemStore>, p: PersonId) -> Vec<String> {
 fn a_long_act_in_a_scene_advances_each_moment_and_finishes() {
     let (mut e, c, p, id) = scene(63, 10);
     e.submit(c, sweep()).unwrap();
-    assert_eq!(going(&e, p), 1, "a 90 s act in a 60 s step runs on as a process");
+    assert_eq!(
+        going(&e, p),
+        1,
+        "a 90 s act in a 60 s step runs on as a process"
+    );
     assert!(long_act_ends(&e, p).is_empty());
     let mut moments = 1;
     while going(&e, p) > 0 {
         assert!(moments < 8, "the long act never finished");
         e.run_until_decision(Span::minutes(5)).unwrap();
-        e.submit(c, Intent { choice: Choice::Continue, ..Intent::wait() }).unwrap();
+        e.submit(
+            c,
+            Intent {
+                choice: Choice::Continue,
+                ..Intent::wait()
+            },
+        )
+        .unwrap();
         moments += 1;
     }
     assert!(moments >= 2);
@@ -114,7 +130,10 @@ fn a_long_act_in_a_scene_advances_each_moment_and_finishes() {
         .rev()
         .find(|r| r.actor == ActorId::Person(p) && r.process.is_some())
         .expect("the long act's log row");
-    assert!(!row.effects.is_empty(), "the deferred effects were committed");
+    assert!(
+        !row.effects.is_empty(),
+        "the deferred effects were committed"
+    );
     assert!(e.god().scene(id).is_some());
 }
 
@@ -138,7 +157,11 @@ fn a_long_act_ends_with_its_scene_and_the_day_closes_the_acts_log() {
     e.detach(c).unwrap();
     e.run_until_decision(Span::minutes(5)).unwrap();
     assert!(e.god().scene(id).is_none(), "the scene closed");
-    assert_eq!(going(&e, p), 0, "no clock advances a long act outside its scene");
+    assert_eq!(
+        going(&e, p),
+        0,
+        "no clock advances a long act outside its scene"
+    );
     assert_eq!(long_act_ends(&e, p), vec!["stopped".to_string()]);
     assert!(!e.god().state().acts.log.is_empty());
     let r = e.run_until_decision(Span::std_days(1)).unwrap();
@@ -170,7 +193,10 @@ fn leaving_by_an_exit_breaks_off_a_long_act() {
         .expect("an exit")
         .id;
     e.submit(c, Intent::pick(leave)).unwrap();
-    assert!(e.god().person(p).is_some_and(|x| x.scene_held.is_none()), "he left");
+    assert!(
+        e.god().person(p).is_some_and(|x| x.scene_held.is_none()),
+        "he left"
+    );
     assert_eq!(going(&e, p), 0, "no long act runs on behind a leaver");
     assert_eq!(long_act_ends(&e, p), vec!["stopped".to_string()]);
     assert!(e.god().state().acts.processes.is_empty());

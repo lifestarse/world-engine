@@ -5,9 +5,10 @@
 //! through the port without depending on we-society.
 
 use crate::genesis::{TechConfig, TechTier};
-use crate::keys::SpeciesId;
+use crate::keys::{PlanetId, SpeciesId};
 use crate::ports::PlanetHandle;
-use crate::world::{Biosphere, PlanetConditions, PoliticalMap};
+use crate::scales::Sex;
+use crate::world::{Biosphere, PlanetConditions, PoliticalMap, SpeciesCount, SpeciesProfile};
 use crate::world_acts::LevyWay;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -26,6 +27,29 @@ pub struct SocietyWorld<'a> {
     pub conditions: &'a PlanetConditions,
     pub biosphere: &'a Biosphere,
     pub tech: &'a TechConfig,
+}
+
+/// Why a species cannot leave the Neolithic on a planet (it has no fire).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum FireLimit {
+    #[error("it lives in water")]
+    WaterHabitat,
+    #[error("its body cannot handle fire")]
+    NoFire,
+    #[error("the air holds too little oxygen for a fire")]
+    ThinOxygen,
+}
+
+/// The caller's knowledge of places: weather, bodies and water. The society knows a cell by its yearly mean only.
+#[derive(Clone, Copy)]
+pub struct HomeTest<'a> {
+    /// Local days a place must be lived through to pass.
+    pub days: u32,
+    /// Whole local days, at most `days`, that the reference bodies of the species live at (lat, lon). None =
+    /// unknown: the place is not taken.
+    pub lived: &'a dyn Fn(&SpeciesProfile, f64, f64) -> Option<u32>,
+    /// Whether open water lies at (lat, lon): the trades of the water need it.
+    pub water: &'a dyn Fn(f64, f64) -> bool,
 }
 
 /// Why a society query has no answer (s04b F.2-F.4 error cases, s04 A.3.10 history unavailable, B.5
@@ -50,8 +74,20 @@ pub enum SocietyFault {
     /// s04b C.5 rule 6: the genesis year must have the requested tier.
     #[error("the tech schedule gives {have:?} at the genesis year, not the requested {want:?}")]
     TechMismatch { want: TechTier, have: TechTier },
+    /// No year mends this: the species has no fire.
+    #[error("species {species} stays {have:?} in every year, {want:?} was asked for: {why}")]
+    TechByFire {
+        species: SpeciesId,
+        want: TechTier,
+        have: TechTier,
+        why: FireLimit,
+    },
     #[error("roll must lie in [0, 1)")]
     BadRoll,
+    /// No settlement of the species stands on land (persons live on land).
+    #[error("species {species} has no settlement on land (it lives in water: {water})")]
+    NoLandHome { species: SpeciesId, water: bool },
+    /// There are land settlements, but none of the tried ones has a dry spot.
     #[error("no home could be placed on this map")]
     NoHome,
     #[error("gift: {0}")]
@@ -60,6 +96,9 @@ pub enum SocietyFault {
     HistoryUnavailable(String),
     #[error("household: {0}")]
     Household(String),
+    /// The caller cannot make a head of this species.
+    #[error("head: {0}")]
+    Head(String),
     /// The planet columns behind the handle are inconsistent (PlanetColumns::errors).
     #[error("planet columns: {0}")]
     Planet(String),
@@ -125,6 +164,31 @@ pub struct HistoryOrigin {
     pub cause: RestartCause,
 }
 
+/// A colony of the civilisation that lives in the year of the map.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ColonyLore {
+    pub planet: PlanetId,
+    pub ly: f64,
+    pub since: Year,
+    pub free: bool,
+    pub people: u64,
+}
+
+/// A planet with minds of its own that a ship of the civilisation has reached.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactLore {
+    pub planet: PlanetId,
+    pub since: Year,
+}
+
+/// What the space branch of the chronicle holds in one year; empty without the branch.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct SpaceLore {
+    pub colonies: Vec<ColonyLore>,
+    pub contacts: Vec<ContactLore>,
+    pub empire: bool,
+}
+
 /// What the map knows beyond the population record (Python lore_of): province language, faith and
 /// kinship kind, state level / law / house, site reasons.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -139,6 +203,9 @@ pub struct MapLore {
     pub origin: Option<HistoryOrigin>,
     /// The genesis species the home was placed for; None for a map without a home.
     pub species: Option<SpeciesId>,
+    /// Days the reference bodies live at the home (`HomeTest::lived`); None = no home or no test.
+    pub home_days: Option<u32>,
+    pub space: SpaceLore,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -162,23 +229,71 @@ pub struct CountryCount {
     pub population: u64,
 }
 
-/// \[NEW\] The people and the borders of a map without a single name (`Society::genesis_counts`): its
-/// countries in the map's order, the country of every settlement (none on a map without people) and the
-/// people of every settlement that has any.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+/// \[NEW\] The people and the borders of a map without a single name (`Society::genesis_counts`): its tier, its
+/// countries in the map's order, the country of every settlement (none on a map without people), the people,
+/// townspeople and species of every settlement that has any, why the settlements stand where they stand, and
+/// the space branch.
+#[derive(Clone, Debug, PartialEq)]
 pub struct GenesisCounts {
     pub countries: Vec<CountryCount>,
     pub owners: BTreeMap<SiteId, PolityId>,
     pub people: BTreeMap<SiteId, u64>,
+    pub tech: TechTier,
+    /// Townspeople of every settlement that has any.
+    pub urban: BTreeMap<SiteId, u64>,
+    /// People by species of every settlement that has any people; only species with people there, map order.
+    pub species: BTreeMap<SiteId, Vec<SpeciesCount>>,
+    /// Every settlement of the grid of the year.
+    pub reasons: BTreeMap<SiteId, Vec<SiteReason>>,
+    pub space: SpaceLore,
 }
 
 impl GenesisCounts {
-    /// The counts a map holds. `m` passes population_errors: every capital is a settlement of the map.
-    pub fn of(m: &PoliticalMap) -> GenesisCounts {
+    /// The counts a map holds, with its lore. `m` passes population_errors: every capital is a settlement of the map.
+    pub fn of(m: &PoliticalMap, lore: &MapLore) -> GenesisCounts {
         GenesisCounts {
-            countries: m.countries.iter().filter_map(|k| Some(CountryCount { country_id: k.country_id, capital: m.settlement(k.capital_id)?.cell, population: k.population })).collect(),
-            owners: m.settlements.iter().filter_map(|s| Some((s.settlement_id, s.country_id?))).collect(),
-            people: m.settlements.iter().filter(|s| s.population > 0).map(|s| (s.settlement_id, s.population)).collect(),
+            countries: m
+                .countries
+                .iter()
+                .filter_map(|k| {
+                    Some(CountryCount {
+                        country_id: k.country_id,
+                        capital: m.settlement(k.capital_id)?.cell,
+                        population: k.population,
+                    })
+                })
+                .collect(),
+            owners: m
+                .settlements
+                .iter()
+                .filter_map(|s| Some((s.settlement_id, s.country_id?)))
+                .collect(),
+            people: m
+                .settlements
+                .iter()
+                .filter(|s| s.population > 0)
+                .map(|s| (s.settlement_id, s.population))
+                .collect(),
+            tech: m.tech,
+            urban: m
+                .settlements
+                .iter()
+                .filter(|s| s.urban > 0)
+                .map(|s| (s.settlement_id, s.urban))
+                .collect(),
+            species: m
+                .settlements
+                .iter()
+                .filter(|s| s.population > 0)
+                .map(|s| {
+                    (
+                        s.settlement_id,
+                        s.species.iter().filter(|c| c.people > 0).cloned().collect(),
+                    )
+                })
+                .collect(),
+            reasons: lore.site_reasons.clone(),
+            space: lore.space.clone(),
         }
     }
 }
@@ -186,7 +301,9 @@ impl GenesisCounts {
 // ------------------------------------------------------------------ polity facade (s04 B.5)
 
 /// Law code of a polity (laws.code).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LawCode {
     #[default]
@@ -196,7 +313,9 @@ pub enum LawCode {
 }
 
 /// Land law of a polity (laws.land).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LandLaw {
     #[default]
@@ -307,6 +426,15 @@ pub struct LedgerRow {
     pub food: f64,
 }
 
+/// \[NEW\] Who rules a state. The numbers are the simulator's own.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulerCard {
+    pub figure: u32,
+    pub since: Year,
+    pub sex: Sex,
+    pub house: u32,
+}
+
 /// The state card of s04 B.5 as the port shows it: the numbers and links other systems read (daily
 /// life, law, levies, knowledge). What the full card has besides (government, factions, treaties, figures,
 /// cells, area) stays in the society crate.
@@ -315,7 +443,7 @@ pub struct PolityCard {
     /// The simulator's own state number (not a map country id).
     pub id: u32,
     /// The simulator's own generated name. It is not the name of the country on the map: do not show or
-    /// store it (ARCHITECTURE.md 10.2).
+    /// store it (ARCHITECTURE.md 10.2). The port's reader names a state by its map country and the name service.
     pub name: String,
     pub alive: bool,
     pub population: u64,
@@ -345,6 +473,90 @@ pub struct PolityCard {
     pub wars: Vec<u32>,
     pub allies: Vec<u32>,
     pub neighbours: Vec<u32>,
+    pub ruler: RulerCard,
+    /// Language number of the state.
+    pub language: u32,
+    pub faith: u32,
+    /// Kind of the faith ("sky_cult", ...).
+    pub faith_kind: String,
+}
+
+/// \[NEW\] What the province gives to a settlement, besides the price of grain (settlement_grain).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SettlementFacts {
+    /// Price of a kg of iron on the settlement card, in the unit of the kit budgets.
+    pub iron_price: f64,
+    /// Price index of salt, iron, cloth, timber in the province (1 = normal).
+    pub goods: [f64; 4],
+    pub faith: u32,
+    pub faith_kind: String,
+}
+
+/// \[NEW\] A province as the world outside the simulator has to know it: where its main settlement lies.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProvinceSpot {
+    pub id: u32,
+    pub cell: CellId,
+}
+
+/// \[NEW\] How far the people of a settlement are from the count of the map history (1 = as counted).
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PeopleFactor {
+    /// Refugees gone and come, and famine after a bad year of the weather.
+    pub moved: f64,
+    /// The dead of cataclysm nodes and of the famine after them.
+    pub lost: f64,
+}
+
+/// \[NEW\] What one polity year brings to a province from outside the simulator.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProvinceInput {
+    /// Harvest against the usual one (1 = usual), all causes.
+    pub harvest: f64,
+    /// The same without cataclysms.
+    pub harvest_weather: f64,
+    /// Share of the people killed.
+    pub deaths: f64,
+    /// Share of the survivors driven out.
+    pub displaced: f64,
+    /// A state seated here breaks down.
+    pub collapse: bool,
+}
+
+/// A usual year: the full harvest and no losses.
+impl Default for ProvinceInput {
+    fn default() -> ProvinceInput {
+        ProvinceInput {
+            harvest: 1.0,
+            harvest_weather: 1.0,
+            deaths: 0.0,
+            displaced: 0.0,
+            collapse: false,
+        }
+    }
+}
+
+/// \[NEW\] Soldiers fallen or taken, and fines in person-years of output.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StateInput {
+    pub army_lost: f64,
+    pub fines: f64,
+}
+
+/// \[NEW\] Battle score in favour of a, in the unit of the war score.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WarInput {
+    pub a: u32,
+    pub b: u32,
+    pub score: f64,
+}
+
+/// \[NEW\] Everything one polity year takes from outside. Missing rows: nothing happened there.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PolityYearInput {
+    pub provinces: BTreeMap<u32, ProvinceInput>,
+    pub states: BTreeMap<u32, StateInput>,
+    pub wars: Vec<WarInput>,
 }
 
 /// The running polity world of s04 B.5 behind the port: time only runs forward; every query reads the
@@ -364,10 +576,26 @@ pub trait PolityQuery: Send {
     /// \[NEW\] The guards of one settlement of the map (s04 B.5 settlement card); `PolityCard.guard` is
     /// their sum over the state. UnknownSettlement for a site this world does not have.
     fn settlement_guard(&self, site: SiteId) -> Result<u64, SocietyFault>;
+    /// \[NEW\] The price of grain at one settlement of the map against a normal year (s04 B.5 settlement card,
+    /// `prices.grain`; 1 = normal). UnknownSettlement for a site this world does not have.
+    fn settlement_grain(&self, site: SiteId) -> Result<f64, SocietyFault>;
+    /// \[NEW\] What else the province gives to one settlement of the map. UnknownSettlement for a site this
+    /// world does not have.
+    fn settlement_facts(&self, site: SiteId) -> Result<SettlementFacts, SocietyFault>;
+    /// \[NEW\] How far the people of one settlement are now from the count of the map history.
+    /// UnknownSettlement for a site this world does not have.
+    fn people_factor(&self, site: SiteId) -> Result<PeopleFactor, SocietyFault>;
+    /// \[NEW\] The input of the year that the next step simulates. Replaces one fed before.
+    fn feed(&mut self, input: PolityYearInput);
+    /// \[NEW\] All provinces with a settlement, ascending.
+    fn provinces(&self) -> Vec<ProvinceSpot>;
+    /// \[NEW\] Language number of the province of a cell; None = no province.
+    fn language_of(&self, cell: CellId) -> Option<u32>;
     /// Events of a place in \[t0, t1), never beyond now, sorted by (t, kind, state, place). An empty list
     /// means that nothing happened there: a place this world does not have is an error whatever the window,
     /// UnknownSettlement for a settlement and Polity for a state or a province.
-    fn events_for(&self, place: PolityPlace, t0: f64, t1: f64) -> Result<Vec<PEvent>, SocietyFault>;
+    fn events_for(&self, place: PolityPlace, t0: f64, t1: f64)
+        -> Result<Vec<PEvent>, SocietyFault>;
     /// The yearly row of a finished year.
     fn ledger(&self, id: u32, year: Year) -> Option<LedgerRow>;
 }
@@ -424,7 +652,12 @@ impl Coexistence {
     /// in [0, 1]. A consumer (diplomacy, war between species, trade) can scale its rates by it.
     pub fn pressure(&self, a: usize, b: usize, cells: &[u32]) -> f64 {
         let touch: u32 = self.between(a, b).map(|c| c.cells).sum();
-        let small = cells.get(a).copied().unwrap_or(0).min(cells.get(b).copied().unwrap_or(0)).max(1);
+        let small = cells
+            .get(a)
+            .copied()
+            .unwrap_or(0)
+            .min(cells.get(b).copied().unwrap_or(0))
+            .max(1);
         (f64::from(touch) / f64::from(small)).clamp(0.0, 1.0)
     }
 }
@@ -435,20 +668,42 @@ mod tests {
 
     #[test]
     fn laws_keep_their_snake_case_form() {
-        for (law, text) in [(LandLaw::Communal, "\"communal\""), (LandLaw::Feudal, "\"feudal\""), (LandLaw::Private, "\"private\"")] {
+        for (law, text) in [
+            (LandLaw::Communal, "\"communal\""),
+            (LandLaw::Feudal, "\"feudal\""),
+            (LandLaw::Private, "\"private\""),
+        ] {
             assert_eq!(serde_json::to_string(&law).unwrap(), text);
             assert_eq!(serde_json::from_str::<LandLaw>(text).unwrap(), law);
         }
-        for (code, text) in [(LawCode::Custom, "\"custom\""), (LawCode::Written, "\"written\""), (LawCode::Codified, "\"codified\"")] {
+        for (code, text) in [
+            (LawCode::Custom, "\"custom\""),
+            (LawCode::Written, "\"written\""),
+            (LawCode::Codified, "\"codified\""),
+        ] {
             assert_eq!(serde_json::to_string(&code).unwrap(), text);
             assert_eq!(serde_json::from_str::<LawCode>(text).unwrap(), code);
         }
-        assert_eq!((LandLaw::default(), LawCode::default()), (LandLaw::Communal, LawCode::Custom));
+        assert_eq!(
+            (LandLaw::default(), LawCode::default()),
+            (LandLaw::Communal, LawCode::Custom)
+        );
     }
 
     #[test]
     fn an_event_is_stamped_with_a_share_of_the_year() {
-        let e = PEvent { id: 1, year: 12, frac: 0.25, kind: PKind::Famine, scope: Scope::State, state: Some(2), other: None, prov: None, settlement: None, causes: vec![] };
+        let e = PEvent {
+            id: 1,
+            year: 12,
+            frac: 0.25,
+            kind: PKind::Famine,
+            scope: Scope::State,
+            state: Some(2),
+            other: None,
+            prov: None,
+            settlement: None,
+            causes: vec![],
+        };
         assert_eq!(e.t(), 12.25);
         let json = serde_json::to_value(&e).unwrap();
         assert_eq!(json["frac"], 0.25);
@@ -482,11 +737,165 @@ mod tests {
             wars: vec![2],
             allies: vec![8, 9],
             neighbours: vec![1, 2, 8],
+            ruler: RulerCard {
+                figure: 9,
+                since: 100,
+                sex: Sex::Female,
+                house: 4,
+            },
+            language: 2,
+            faith: 1,
+            faith_kind: "sky_cult".into(),
         };
         let json = serde_json::to_value(&card).unwrap();
         assert_eq!(json["law"], "written");
         assert_eq!(json["land"], "feudal");
         assert_eq!(json["conscription"], "feudal");
+        assert_eq!(
+            json["ruler"],
+            serde_json::json!({"figure": 9, "since": 100, "sex": "female", "house": 4})
+        );
         assert_eq!(serde_json::from_value::<PolityCard>(json).unwrap(), card);
+    }
+
+    #[test]
+    fn the_input_of_a_year_round_trips_and_is_a_usual_year_by_default() {
+        let usual = ProvinceInput::default();
+        assert_eq!(
+            (
+                usual.harvest,
+                usual.harvest_weather,
+                usual.deaths,
+                usual.displaced,
+                usual.collapse
+            ),
+            (1.0, 1.0, 0.0, 0.0, false)
+        );
+        assert_eq!(
+            StateInput::default(),
+            StateInput {
+                army_lost: 0.0,
+                fines: 0.0
+            }
+        );
+        let input = PolityYearInput {
+            provinces: BTreeMap::from([(
+                4,
+                ProvinceInput {
+                    harvest: 0.5,
+                    harvest_weather: 0.75,
+                    deaths: 0.125,
+                    ..usual
+                },
+            )]),
+            states: BTreeMap::from([(
+                2,
+                StateInput {
+                    army_lost: 30.0,
+                    fines: 1.5,
+                },
+            )]),
+            wars: vec![WarInput {
+                a: 2,
+                b: 3,
+                score: -0.25,
+            }],
+        };
+        let text = serde_json::to_string(&input).unwrap();
+        assert_eq!(
+            serde_json::from_str::<PolityYearInput>(&text).unwrap(),
+            input
+        );
+        let none = PolityYearInput::default();
+        assert!(none.provinces.is_empty() && none.states.is_empty() && none.wars.is_empty());
+    }
+
+    #[test]
+    fn the_counts_hold_what_the_map_and_its_lore_hold() {
+        let mut m = crate::consistency::tests::good_map();
+        // a settlement without people keeps its reasons and has no other row
+        m.settlements[3].population = 0;
+        m.settlements[3].urban = 0;
+        m.settlements[3].rural = 0;
+        m.settlements[0].species.push(SpeciesCount {
+            species_id: SpeciesId(2),
+            people: 0,
+        });
+        let site = |i: usize| m.settlements[i].settlement_id;
+        let space = SpaceLore {
+            colonies: vec![ColonyLore {
+                planet: PlanetId(5),
+                ly: 4.5,
+                since: 2100,
+                free: false,
+                people: 900,
+            }],
+            contacts: vec![ContactLore {
+                planet: PlanetId(6),
+                since: 2150,
+            }],
+            empire: true,
+        };
+        let lore = MapLore {
+            site_reasons: m
+                .settlements
+                .iter()
+                .map(|s| (s.settlement_id, vec![SiteReason::River]))
+                .collect(),
+            space: space.clone(),
+            ..MapLore::default()
+        };
+        let c = GenesisCounts::of(&m, &lore);
+        assert_eq!(c.tech, m.tech);
+        assert_eq!(
+            (
+                c.people.len(),
+                c.urban.len(),
+                c.species.len(),
+                c.reasons.len()
+            ),
+            (3, 3, 3, 4)
+        );
+        assert_eq!((c.people[&site(0)], c.urban[&site(0)]), (100, 50));
+        assert_eq!(
+            c.species[&site(0)],
+            vec![SpeciesCount {
+                species_id: SpeciesId(1),
+                people: 100
+            }]
+        );
+        assert!(!c.people.contains_key(&site(3)) && !c.species.contains_key(&site(3)));
+        assert_eq!(c.space, space);
+        assert_eq!(
+            serde_json::from_str::<SpaceLore>(&serde_json::to_string(&space).unwrap()).unwrap(),
+            space
+        );
+    }
+
+    #[test]
+    fn faults_say_what_is_wrong() {
+        let f = SocietyFault::TechByFire {
+            species: SpeciesId(1),
+            want: TechTier::Iron,
+            have: TechTier::Neolithic,
+            why: FireLimit::ThinOxygen,
+        };
+        let text = f.to_string();
+        assert!(
+            text.contains("Neolithic")
+                && text.contains("Iron")
+                && text.ends_with("too little oxygen for a fire"),
+            "{text}"
+        );
+        assert_eq!(
+            SocietyFault::Head("too young".into()).to_string(),
+            "head: too young"
+        );
+        assert!(SocietyFault::NoLandHome {
+            species: SpeciesId(1),
+            water: true
+        }
+        .to_string()
+        .contains("no settlement on land"));
     }
 }

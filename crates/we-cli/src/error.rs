@@ -165,6 +165,8 @@ pub fn control_code(e: &ControlError) -> &'static str {
     match e {
         ControlError::NotAttached(_) => "not_attached",
         ControlError::Died(_) => "died",
+        ControlError::NotAsked(_) => "not_asked",
+        ControlError::OnAutopilot(_) => "autopilot",
         ControlError::Observation(_) => "observation",
         ControlError::Commit(_) => "commit_failed",
         ControlError::Engine(e) => engine_code(e),
@@ -230,12 +232,12 @@ impl From<EngineError> for CliError {
     }
 }
 
-/// Only a selector that names something unknown is the user's mistake; a log that cannot be read or
+/// Only a selector that names something unknown or asks for more than one answer holds is the user's mistake; a log that cannot be read or
 /// a world without a fingerprint is a runtime failure.
 impl From<InspectError> for CliError {
     fn from(e: InspectError) -> CliError {
         match e.code {
-            "not_found" => CliError::usage(e.code, e.detail),
+            "not_found" | "hours" => CliError::usage(e.code, e.detail),
             _ => CliError::runtime(e.code, e.detail),
         }
     }
@@ -367,10 +369,19 @@ mod tests {
             (RollbackError::NotKept(we_core::id::EventSeq(3)), "not_kept"),
             (RollbackError::Commit("x".into()), "commit_failed"),
             (
-                RollbackError::VersionMismatch { save: "a".into(), engine: "b".into() },
+                RollbackError::VersionMismatch {
+                    save: "a".into(),
+                    engine: "b".into(),
+                },
                 "version_mismatch",
             ),
-            (RollbackError::NamesGenerator { save: zero, engine: zero }, "names_generator"),
+            (
+                RollbackError::NamesGenerator {
+                    save: zero,
+                    engine: zero,
+                },
+                "names_generator",
+            ),
             (RollbackError::Store(StoreError::Locked), "rollback"),
             (RollbackError::Snapshot("x".into()), "rollback"),
         ];
@@ -437,7 +448,9 @@ mod tests {
     /// far-skip-rollup#1: a span no run may cover is a bad argument, not a failed engine.
     #[test]
     fn a_span_that_is_too_long_is_a_usage_error() {
-        let e = CliError::from(EngineError::SpanTooLong { max_years: we_world::engine::MAX_RUN_YEARS });
+        let e = CliError::from(EngineError::SpanTooLong {
+            max_years: we_world::engine::MAX_RUN_YEARS,
+        });
         assert_eq!((e.exit, e.code), (EXIT_USAGE, "span_too_long"));
         assert!(e.detail.contains("at most 10000 years"), "{e}");
     }

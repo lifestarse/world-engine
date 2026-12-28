@@ -32,7 +32,10 @@ pub(super) fn a_fainted_beast_sinks_once() {
         sank += usize::from(has_row(&rows, Code::Under, beast));
         let f = run.scene.fight.as_ref().unwrap();
         let now = f.bodies[&beast].body.breath_held_s;
-        assert!(now.is_some_and(|t| t > held), "its breath clock runs on: {now:?}");
+        assert!(
+            now.is_some_and(|t| t > held),
+            "its breath clock runs on: {now:?}"
+        );
         held = now.unwrap();
         assert!(status(&run, beast, FightStatus::Under), "moment {i}");
     }
@@ -79,12 +82,22 @@ pub(super) fn a_flight_opens_a_pursuit() {
     }
     let plan = e.pursuit_of(&e.scenes[&id]).unwrap();
     assert_eq!(plan.2, vec![(p[0], Some(1)), (p[1], Some(2))]);
+    // The hunt goes on where he fled to: next door, not in the room he left.
+    let (site, room) = (e.scenes[&id].site, e.scenes[&id].spec.place);
+    let away = e.graphs[&site]
+        .way_off(room)
+        .expect("a way out of the room");
+    assert_eq!(e.escaped(&e.scenes[&id]), BTreeMap::from([(a, away)]));
+    assert_eq!((plan.0, plan.1), (site, away));
     e.close_scene(id, "fled", Some(we_contracts::scales::FightEndReason::Fled))
         .expect("the scene closes");
     let open = e.open_scenes();
     assert_eq!(open.len(), 1);
     let run = &e.scenes[&open[0]];
-    assert_eq!(run.spec.kind, SceneKind::Chase);
+    assert_eq!(
+        (run.spec.kind.clone(), run.spec.place),
+        (SceneKind::Chase, away)
+    );
     assert_eq!(run.auto.as_deref(), Some("fight.fled"));
 }
 
@@ -116,6 +129,32 @@ pub(super) fn the_day_plan_opens_the_scene_of_the_hour() {
     assert_eq!(run.spec.ends.len(), 4);
     // Held people get no second scene.
     assert_eq!(e.open_planned(p[0]).unwrap(), None);
+}
+
+/// A second scene in the same block of the day has a key, and so dice, of its own.
+#[test]
+pub(super) fn two_scenes_of_one_block_have_two_keys() {
+    let mut e = bare(11, 6, |_| {});
+    let p = people(&e);
+    let first = e.st.now.minute().0;
+    let mut keys = Vec::new();
+    for _ in 0..2 {
+        let id = e
+            .open_planned(p[0])
+            .unwrap()
+            .expect("the scene of the hour");
+        keys.push((
+            e.scenes[&id].spec.key.as_str().to_string(),
+            e.st.now.minute().0,
+        ));
+        e.close_scene(id, "test", None).expect("the scene closes");
+        e.advance(Span::minutes(5)).unwrap();
+    }
+    assert!(keys[0].1 == first && keys[1].1 > first);
+    for (key, m) in &keys {
+        assert!(key.contains(&format!(".m{m}.p{}", p[0].0)), "{key} at {m}");
+    }
+    assert_ne!(keys[0].0, keys[1].0);
 }
 
 #[test]
@@ -152,7 +191,7 @@ pub(super) fn a_controlled_death_stops_the_loop() {
     let p = people(&e);
     let c = e.attach(p[0], ControlMode::External).unwrap();
     let at = e.st.now;
-    let ev = we_sim::life::apply_deaths(&mut e.st, &[(p[0], "test".into())], at);
+    let ev = we_sim::life::apply_deaths(&mut e.st, &e.or, &[(p[0], "test".into())], at);
     e.log_sim(ev);
     let r = e.advance(Span::minutes(5)).unwrap();
     assert_eq!(r.stopped, StopReason::ControlledPersonDied(c));
@@ -178,12 +217,26 @@ pub(super) fn the_light_outside_is_the_light_of_the_scene_environment_all_day() 
     let start = e.st.now;
     for h in 0..24 {
         let at = start + Span::hours(h);
-        let mut sc = Scene::new(e.seed, "t.day", SceneKind::Daily, street, at, 6.0, 10.0, &e.or.bare.physics, e.or.bare.sun_w_m2);
+        let mut sc = Scene::new(
+            e.seed,
+            "t.day",
+            SceneKind::Daily,
+            street,
+            at,
+            6.0,
+            10.0,
+            &e.or.bare.physics,
+            e.or.bare.sun_w_m2,
+        );
         e.refresh_env(&mut sc, site, false, &mut EnvCache::default(), at);
         let scene = sc.outside.as_ref().unwrap().lux;
         assert_eq!(e.lux_of(site, at), Some(scene), "hour {h}");
         // The wild patches (`we_sim::daily::SiteSky`) read it from the oracles of we-sim.
-        assert_eq!(we_sim::sky::lux_at(&e.st, &e.or, site, at), Some(scene), "hour {h}");
+        assert_eq!(
+            we_sim::sky::lux_at(&e.st, &e.or, site, at),
+            Some(scene),
+            "hour {h}"
+        );
     }
 }
 
@@ -196,8 +249,7 @@ pub(super) fn a_gap_of_a_link_is_logged_once() {
     let mut e = bare(62, 5, |_| {});
     let p = people(&e);
     let site = e.st.people.get(p[0]).unwrap().core.site;
-    e.st.sites.get_mut(site).unwrap().hazard_site =
-        Some(Site::flat(we_planet::Biome::Grassland));
+    e.st.sites.get_mut(site).unwrap().hazard_site = Some(Site::flat(we_planet::Biome::Grassland));
     // Moments of a minute: the second wave starts in the second moment.
     let id = open_with_step(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)], 60);
     let run = e.scenes.get_mut(&id).unwrap();
@@ -217,7 +269,6 @@ pub(super) fn a_gap_of_a_link_is_logged_once() {
             data: HazardKind::Tsunami {
                 wave_m: 3.0,
                 death: 1.0,
-                mw: 8.5,
             },
         });
     }
@@ -229,7 +280,10 @@ pub(super) fn a_gap_of_a_link_is_logged_once() {
     e.advance(Span::minutes(1)).unwrap();
     assert_eq!(fired(&e), ["tsunami.test.0", "tsunami.test.1"], "moment 1");
     for q in [p[0], p[1]] {
-        assert!(e.st.people.get(q).unwrap().core.alive, "no harm without a class");
+        assert!(
+            e.st.people.get(q).unwrap().core.alive,
+            "no harm without a class"
+        );
     }
     e.advance(Span::minutes(20)).unwrap();
     assert!(!e.open_scenes().contains(&id), "at most 20 moments of 60 s");
@@ -285,9 +339,16 @@ pub(super) fn a_far_skip_demotes_to_statistical() {
     assert_eq!(rollups, rolled_up);
     for at in rollups {
         assert!(from < at && at < e.st.now, "{at:?}");
-        assert_eq!(at.saturating_add(Span::std_days(1)).year(), at.year() + 1, "{at:?}");
+        assert_eq!(
+            at.saturating_add(Span::std_days(1)).year(),
+            at.year() + 1,
+            "{at:?}"
+        );
     }
-    assert!(e.st.people.values().any(|p| p.core.alive), "somebody lives at the end");
+    assert!(
+        e.st.people.values().any(|p| p.core.alive),
+        "somebody lives at the end"
+    );
 }
 
 #[test]
@@ -307,6 +368,7 @@ pub(super) fn a_second_leaves_when_his_shift_is_due() {
         "shift": {"start": lt.minute, "end": (lt.minute + 300) % lt.day_minutes},
         "workdays": 127,
         "wage": 0,
+        "food": 0,
         "period_days": 7,
         "paid_to": 0,
         "state": "employed"
@@ -318,14 +380,65 @@ pub(super) fn a_second_leaves_when_his_shift_is_due() {
     if e.scenes[&id].spec.place != street {
         assert_eq!(leave, vec![(ActorId::Person(p[1]), street)]);
     }
+    // On the street he goes on to his workplace, when there is one of the graph and a way to it.
+    let site = e.scenes[&id].site;
+    let work = e.graphs[&site]
+        .way_off(street)
+        .expect("a place off the street");
+    let indoors = e.scenes[&id].spec.place;
+    let set_work = |e: &mut Engine<MemStore>, place: Option<PlaceId>| {
+        e.st.people
+            .get_mut(p[1])
+            .unwrap()
+            .econ
+            .job
+            .as_mut()
+            .unwrap()
+            .place = place;
+    };
+    set_work(&mut e, Some(work));
+    e.scenes.get_mut(&id).unwrap().spec.place = street;
+    assert!(crate::engine::put(&mut e.st, ActorId::Person(p[1]), street));
+    let there = matches!(
+        e.go_road(p[1], work, at),
+        we_sim::oracles::RoadTime::Minutes(_)
+    );
+    let out = e.schedule_leavers(&e.scenes[&id], at);
+    assert_eq!(
+        out,
+        if there {
+            vec![(ActorId::Person(p[1]), work)]
+        } else {
+            vec![]
+        }
+    );
+    set_work(&mut e, None);
+    assert!(
+        e.schedule_leavers(&e.scenes[&id], at).is_empty(),
+        "no workplace to go to"
+    );
+    e.scenes.get_mut(&id).unwrap().spec.place = indoors;
+    assert!(crate::engine::put(
+        &mut e.st,
+        ActorId::Person(p[1]),
+        indoors
+    ));
     // A leg that carries nobody keeps him here.
     lame_leg(&mut e, p[1]);
     assert!(e.schedule_leavers(&e.scenes[&id], at).is_empty());
-    let body = e.st.people.get_mut(p[1]).and_then(|x| x.body.as_mut()).unwrap();
+    let body =
+        e.st.people
+            .get_mut(p[1])
+            .and_then(|x| x.body.as_mut())
+            .unwrap();
     assert!(body.wounds.pop().is_some());
     // The place does not: a sound non-swimmer in deep water has the speed 0 too.
     let actor = ActorId::Person(p[1]);
-    let x = e.scenes.get_mut(&id).and_then(|r| r.scene.actors.get_mut(&actor)).unwrap();
+    let x = e
+        .scenes
+        .get_mut(&id)
+        .and_then(|r| r.scene.actors.get_mut(&actor))
+        .unwrap();
     x.walk_ms = Some(0.0);
     assert_eq!(e.schedule_leavers(&e.scenes[&id], at), leave);
     // Without the shift nobody leaves; the lead never leaves by schedule.
@@ -391,6 +504,7 @@ pub(super) fn a_moment_reads_the_outside_once_for_all_who_may_leave() {
                 "shift": {"start": lt.minute + minutes, "end": lt.minute + 300},
                 "workdays": 127,
                 "wage": 0,
+                "food": 0,
                 "period_days": 7,
                 "paid_to": 0,
                 "state": "employed"
@@ -407,14 +521,28 @@ pub(super) fn a_moment_reads_the_outside_once_for_all_who_may_leave() {
     let moment = |e: &Engine<we_core::record::MemStore>| {
         sky.0.store(0, Ordering::Relaxed);
         roads.0.store(0, Ordering::Relaxed);
-        let gone: BTreeSet<ActorId> =
-            e.schedule_leavers(&e.scenes[&id], at).into_iter().map(|(a, _)| a).collect();
-        (gone, sky.0.load(Ordering::Relaxed), roads.0.load(Ordering::Relaxed))
+        let gone: BTreeSet<ActorId> = e
+            .schedule_leavers(&e.scenes[&id], at)
+            .into_iter()
+            .map(|(a, _)| a)
+            .collect();
+        (
+            gone,
+            sky.0.load(Ordering::Relaxed),
+            roads.0.load(Ordering::Relaxed),
+        )
     };
     let both = BTreeSet::from(workers.map(ActorId::Person));
-    assert!(e.scenes[&id].scene.outside.is_some(), "the scene knows its outside");
+    assert!(
+        e.scenes[&id].scene.outside.is_some(),
+        "the scene knows its outside"
+    );
     shift_in(&mut e, 10);
-    assert_eq!(moment(&e), (both.clone(), 0, 2), "10 minutes to the shift, 13 to walk");
+    assert_eq!(
+        moment(&e),
+        (both.clone(), 0, 2),
+        "10 minutes to the shift, 13 to walk"
+    );
     shift_in(&mut e, 20);
     assert_eq!(moment(&e), (BTreeSet::new(), 0, 2), "time enough");
     // Without an outside point of the scene the site is read once, not once for each.

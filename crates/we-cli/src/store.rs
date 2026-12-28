@@ -3,7 +3,9 @@
 //!
 //! * A writable open takes the save's writer lock (`DirStore::open`).
 //! * Read-only commands (`inspect`, `verify --replay`, `rollback` without `--to`) open the save
-//!   itself with `Engine::open_read_only`, which writes nothing (requests/we-cli.md item 2).
+//!   itself with `Engine::open_read_only`, which writes nothing (requests/we-cli.md item 2). They go
+//!   through `read_save`, so what they read belongs to one moment of the save, whatever a writer
+//!   commits meanwhile.
 //! * `--dry-run` (`serve`, `observe`) never touches the directory: the committed log, the
 //!   current snapshot, the kept snapshots and the checkpoints are copied into a `MemStore` and
 //!   the engine runs over that copy (`fork`).
@@ -25,7 +27,7 @@ pub const WORLD_FILE: &str = "world.json";
 /// Rows read per store call when forking.
 const CHUNK: u64 = 50_000;
 
-/// How many times `committed_snapshot` reads a save whose snapshot a live writer keeps replacing.
+/// How many times a save is read whose snapshot a live writer keeps replacing.
 const SNAPSHOT_READS: u32 = 8;
 
 /// Merges `over` into `base`: objects key by key (recursively), everything else replaced.
@@ -209,17 +211,68 @@ fn committed_snapshot(
         }
         record = again;
     }
-    Err(CliError::runtime(
+    Err(busy())
+}
+
+/// The error of a save whose snapshot was replaced during every read.
+fn busy() -> CliError {
+    CliError::runtime(
         "busy",
         format!("a writer replaced the snapshot during each of {SNAPSHOT_READS} reads; try again"),
-    ))
+    )
+}
+
+/// Reads a save that a writer may be committing to: `read` gets the store opened read-only, and what it returns
+/// belongs to one moment of the save. Every command that needs more than the snapshot bytes goes through here.
+pub fn read_save<T>(
+    dir: &Path,
+    read: impl FnMut(DirStore) -> Result<T, CliError>,
+) -> Result<T, CliError> {
+    read_unless_torn(
+        || DirStore::open_read_only(dir).map_err(CliError::from),
+        read,
+        is_torn,
+    )?
+}
+
+/// A mismatch between the snapshot and its mark: damage, or a snapshot committed during the read.
+pub(crate) fn is_torn<T>(r: &Result<T, CliError>) -> bool {
+    matches!(r, Err(e) if e.code == "corrupt")
+}
+
+/// The loop of `read_save`. The log is indexed first and the snapshot file read after it; the writer makes the mark
+/// durable before it puts the file in place. So when a read looks `torn` and the log opened again has a `Snapshot` row
+/// after the head that was read, the read is repeated. Without such a row the finding stands: rows alone excuse no
+/// damage. A snapshot replaced during every read is `busy`.
+pub(crate) fn read_unless_torn<T>(
+    mut open: impl FnMut() -> Result<DirStore, CliError>,
+    mut read: impl FnMut(DirStore) -> T,
+    torn: impl Fn(&T) -> bool,
+) -> Result<T, CliError> {
+    let mut store = open()?;
+    for _ in 0..SNAPSHOT_READS {
+        let seen = store.head().seq;
+        let got = read(store);
+        if !torn(&got) {
+            return Ok(got);
+        }
+        store = open()?;
+        // Rows that cannot be read say nothing of a new snapshot: the finding stands.
+        let replaced = store.rows(seen.next(), store.head().seq).is_ok_and(|rows| {
+            rows.iter()
+                .any(|r| matches!(r.body, RowBody::Snapshot { .. }))
+        });
+        if !replaced {
+            return Ok(got);
+        }
+    }
+    Err(busy())
 }
 
 /// Copies a save into memory without writing to it (see the module docs). Fails with a
 /// verification error when a snapshot does not match its mark.
 pub fn fork(dir: &Path) -> Result<MemStore, CliError> {
-    let src = DirStore::open_read_only(dir)?;
-    copy_store(&src)
+    read_save(dir, |src| copy_store(&src))
 }
 
 /// Copies any store into a `MemStore`.
@@ -567,6 +620,97 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `we inspect` and `--dry-run` beside a writer that commits a snapshot after the log was indexed:
+    /// the read is repeated, and what it gives is all of the new moment.
+    #[test]
+    fn a_copy_made_beside_a_writer_is_of_one_moment() {
+        let dir = bare_save("copy-beside-writer");
+        let mut every = EngineConfig::bare().snapshot_every_rows;
+        let open = || DirStore::open_read_only(&dir).map_err(CliError::from);
+        let mut reads = 0;
+        every += 1;
+        let copy = read_unless_torn(
+            open,
+            |src| {
+                reads += 1;
+                if reads == 1 {
+                    recommit(&dir, |s| s["cfg"]["snapshot_every_rows"] = json!(every));
+                }
+                copy_store(&src)
+            },
+            is_torn,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(reads, 2);
+        assert_eq!(
+            open_engine(copy, None)
+                .unwrap()
+                .config()
+                .snapshot_every_rows,
+            every
+        );
+        // The same with the engine opened on the save itself.
+        let mut reads = 0;
+        every += 1;
+        let e = read_unless_torn(
+            open,
+            |src| {
+                reads += 1;
+                if reads == 1 {
+                    recommit(&dir, |s| s["cfg"]["snapshot_every_rows"] = json!(every));
+                }
+                Engine::open_read_only(src, None).map_err(CliError::from)
+            },
+            is_torn,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!((reads, e.config().snapshot_every_rows), (2, every));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_torn_at_every_read_is_busy() {
+        let dir = bare_save("copy-busy");
+        let mut every = EngineConfig::bare().snapshot_every_rows;
+        let mut reads = 0;
+        let e = read_save(&dir, |src| {
+            reads += 1;
+            every += 1;
+            recommit(&dir, |s| s["cfg"]["snapshot_every_rows"] = json!(every));
+            copy_store(&src)
+        })
+        .err()
+        .expect("no read is of one moment");
+        assert_eq!(reads, SNAPSHOT_READS);
+        assert_eq!((e.exit, e.code), (EXIT_RUNTIME, "busy"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_save_is_not_excused_by_new_rows() {
+        let dir = bare_save("copy-tampered");
+        let path = dir.join("snapshot.json");
+        let mut snap = parse_snapshot(&std::fs::read(&path).unwrap()).unwrap();
+        snap["seed"] = json!(6);
+        std::fs::write(&path, we_core::canon::to_canon_bytes(&snap).unwrap()).unwrap();
+        let mut reads = 0;
+        let e = read_save(&dir, |src| {
+            reads += 1;
+            let mut writer = Record::open(open_dir(&dir)?)?;
+            let at = writer.last_at();
+            writer.add(at, RowBody::Seal { at });
+            writer.commit(None)?;
+            copy_store(&src)
+        })
+        .err()
+        .expect("the snapshot is damaged");
+        assert_eq!(reads, 1);
+        assert_eq!((e.exit, e.code), (EXIT_VERIFY, "corrupt"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn merge_is_recursive_on_objects_only() {
         let mut a = json!({"x": 1, "o": {"a": 1, "b": 2}, "l": [1, 2]});
@@ -586,7 +730,9 @@ mod tests {
         e.close().unwrap();
         let mut store = e.into_store();
         store.fail_next_appends(1);
-        let e = open_engine(store, None).err().expect("the open cannot commit its row");
+        let e = open_engine(store, None)
+            .err()
+            .expect("the open cannot commit its row");
         assert_eq!((e.exit, e.code), (EXIT_RUNTIME, "io"), "{e}");
     }
 

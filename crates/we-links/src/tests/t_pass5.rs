@@ -19,7 +19,12 @@ fn reg() -> &'static crate::registry::LinkRegistry {
     crate::registry::standard()
 }
 fn offered(s: &Scene, a: ActorId, action: ActionId) -> Vec<Target> {
-    reg().offers(s, a).into_iter().filter(|r| r.action == action).map(|r| r.target).collect()
+    reg()
+        .offers(s, a)
+        .into_iter()
+        .filter(|r| r.action == action)
+        .map(|r| r.target)
+        .collect()
 }
 fn wound(s: &mut Scene, a: ActorId, id: u64, kind: WoundKind, sev: u8) {
     let w = we_contracts::body::Wound::new(WoundId(id), Some(BodyPart::Chest), kind, sev, start());
@@ -27,7 +32,15 @@ fn wound(s: &mut Scene, a: ActorId, id: u64, kind: WoundKind, sev: u8) {
 }
 fn campfire(s: &mut Scene, n: u32, x: f64, y: f64, kg: f64) -> FireId {
     let id = FireId::Kindled(n);
-    s.fire.fires.insert(id, PlaceFire { body: FireBody::Source(new_source(SourceKind::Campfire, kg, 0.0, true)), at: Xy::new(x, y), label: FireLabel::Campfire, radius_m: 0.0 });
+    s.fire.fires.insert(
+        id,
+        PlaceFire {
+            body: FireBody::Source(new_source(SourceKind::Campfire, kg, 0.0, true)),
+            at: Xy::new(x, y),
+            label: FireLabel::Campfire,
+            radius_m: 0.0,
+        },
+    );
     id
 }
 fn flask(s: &mut Scene, n: u64, units: u32, to: ActorId) -> ItemId {
@@ -60,8 +73,21 @@ fn burns_stay_on_the_sheet_in_a_fight() {
     wound(&mut s, a, 9_001, WoundKind::Burn, 3);
     for _ in 0..4 {
         moment(&mut s, &Moves::new());
-        assert!(s.actors[&a].sheet.wounds.iter().any(|w| w.id == WoundId(9_001)), "the burn survives the fight moment");
-        assert!(s.fight.as_ref().unwrap().bodies[&a].wounds.iter().any(|w| w.id == WoundId(9_001)), "and the fight sees it");
+        assert!(
+            s.actors[&a]
+                .sheet
+                .wounds
+                .iter()
+                .any(|w| w.id == WoundId(9_001)),
+            "the burn survives the fight moment"
+        );
+        assert!(
+            s.fight.as_ref().unwrap().bodies[&a]
+                .wounds
+                .iter()
+                .any(|w| w.id == WoundId(9_001)),
+            "and the fight sees it"
+        );
     }
 }
 
@@ -73,18 +99,54 @@ fn grapples_end_out_of_reach_and_the_fight_env_follows_the_scene() {
     assert!(crate::fight::open_fight(&mut s));
     // the scene's own fight options and outcome (one context builder for resolver, options and outcome)
     let opts = crate::fight::options_of(&s, a);
-    assert!(!opts.is_empty() && opts.iter().any(|o| o.target.as_ref().and_then(|t| t.actor()) == Some(b)), "{opts:?}");
-    assert!(crate::fight::options_of(&s, ActorId::Person(we_core::id::PersonId(999))).is_empty(), "not in the fight");
-    assert!(!matches!(crate::fight::outcome_of(&s, Some(0)), Some(we_contracts::fight::FightOutcome::End(_))), "both sides stand");
-    assert_eq!(s.fight.as_ref().unwrap().arena.place, Some(s.place), "the arena knows its world place");
-    s.fight.as_mut().unwrap().grabbed.insert(a, we_contracts::fight::Grab { target: b, what: we_contracts::scales::GrabWhat::Body, item: None });
+    assert!(
+        !opts.is_empty()
+            && opts
+                .iter()
+                .any(|o| o.target.as_ref().and_then(|t| t.actor()) == Some(b)),
+        "{opts:?}"
+    );
+    assert!(
+        crate::fight::options_of(&s, ActorId::Person(we_core::id::PersonId(999))).is_empty(),
+        "not in the fight"
+    );
+    assert!(
+        !matches!(
+            crate::fight::outcome_of(&s, Some(0)),
+            Some(we_contracts::fight::FightOutcome::End(_))
+        ),
+        "both sides stand"
+    );
+    assert_eq!(
+        s.fight.as_ref().unwrap().arena.place,
+        Some(s.place),
+        "the arena knows its world place"
+    );
+    s.fight.as_mut().unwrap().grabbed.insert(
+        a,
+        we_contracts::fight::Grab {
+            target: b,
+            what: we_contracts::scales::GrabWhat::Body,
+            item: None,
+        },
+    );
     crate::fight::FightLink.before_inputs(&mut s).unwrap();
-    assert!(s.fight.as_ref().unwrap().grabbed.contains_key(&a), "in reach: held");
+    assert!(
+        s.fight.as_ref().unwrap().grabbed.contains_key(&a),
+        "in reach: held"
+    );
     s.set_pos(b, Xy::new(12.0, 5.0));
     s.env.as_mut().unwrap().lux = 3.0;
     crate::fight::FightLink.before_inputs(&mut s).unwrap();
-    assert!(!s.fight.as_ref().unwrap().grabbed.contains_key(&a), "out of reach: released");
-    assert_eq!(s.fight.as_ref().unwrap().env.lux, 3.0, "the light of the moment");
+    assert!(
+        !s.fight.as_ref().unwrap().grabbed.contains_key(&a),
+        "out of reach: released"
+    );
+    assert_eq!(
+        s.fight.as_ref().unwrap().env.lux,
+        3.0,
+        "the light of the moment"
+    );
 }
 
 #[test]
@@ -94,7 +156,11 @@ fn the_fight_body_env_takes_the_place_the_light_and_the_ground_only() {
     // another planet: the fight stands in its gravity and air
     s.gravity = 3.71;
     s.air_bar = Some(0.7);
-    let place = BodyEnv { gravity_ms2: Some(3.71), pressure_hpa: Some(700.0), ..BodyEnv::default() };
+    let place = BodyEnv {
+        gravity_ms2: Some(3.71),
+        pressure_hpa: Some(700.0),
+        ..BodyEnv::default()
+    };
     add_side(&mut s, 1, 5.0, 5.0, 1);
     add_side(&mut s, 2, 8.0, 5.0, 2);
     let e = s.env.as_mut().unwrap();
@@ -103,19 +169,42 @@ fn the_fight_body_env_takes_the_place_the_light_and_the_ground_only() {
     e.ground.surface = Surface::Mud;
     assert!(crate::fight::open_fight(&mut s));
     let body = s.fight.as_ref().unwrap().env.body.clone();
-    assert_eq!(body.air_c, None, "the scene's air stays with the world's body tick");
-    assert_eq!(body, BodyEnv { lux: Some(50.0), slope_deg: Some(12.0), surface: Some(Surface::Mud), ..place.clone() });
+    assert_eq!(
+        body.air_c, None,
+        "the scene's air stays with the world's body tick"
+    );
+    assert_eq!(
+        body,
+        BodyEnv {
+            lux: Some(50.0),
+            slope_deg: Some(12.0),
+            surface: Some(Surface::Mud),
+            ..place.clone()
+        }
+    );
     // the scene's light and ground change during the fight: the next moment sees them
     let e = s.env.as_mut().unwrap();
     e.lux = 3.0;
     e.ground.slope_deg = 20.0;
     e.ground.surface = Surface::Ice;
     crate::fight::FightLink.before_inputs(&mut s).unwrap();
-    assert_eq!(s.fight.as_ref().unwrap().env.body, BodyEnv { lux: Some(3.0), slope_deg: Some(20.0), surface: Some(Surface::Ice), ..place.clone() });
+    assert_eq!(
+        s.fight.as_ref().unwrap().env.body,
+        BodyEnv {
+            lux: Some(3.0),
+            slope_deg: Some(20.0),
+            surface: Some(Surface::Ice),
+            ..place.clone()
+        }
+    );
     // no env: nothing invented
     s.env = None;
     assert!(crate::fight::open_fight(&mut s));
-    assert_eq!(s.fight.as_ref().unwrap().env.body, place, "light, slope and surface unknown");
+    assert_eq!(
+        s.fight.as_ref().unwrap().env.body,
+        place,
+        "light, slope and surface unknown"
+    );
 }
 
 #[test]
@@ -123,14 +212,35 @@ fn the_aimed_weapon_sets_the_threat() {
     let mut s = scene("aimed");
     let a = add(&mut s, 1, 5.0, 5.0);
     let b = add(&mut s, 2, 6.0, 5.0);
-    let knife = crate::body::aimed_lethality(&s, Some(a), b, Some(&we_contracts::keys::WeaponKey::new("knife").unwrap()));
-    let club = crate::body::aimed_lethality(&s, Some(a), b, Some(&we_contracts::keys::WeaponKey::new("club").unwrap()));
-    assert!(knife.is_some() || club.is_some(), "the catalogue knows a common weapon");
+    let knife = crate::body::aimed_lethality(
+        &s,
+        Some(a),
+        b,
+        Some(&we_contracts::keys::WeaponKey::new("knife").unwrap()),
+    );
+    let club = crate::body::aimed_lethality(
+        &s,
+        Some(a),
+        b,
+        Some(&we_contracts::keys::WeaponKey::new("club").unwrap()),
+    );
+    assert!(
+        knife.is_some() || club.is_some(),
+        "the catalogue knows a common weapon"
+    );
     for l in [knife, club].into_iter().flatten() {
         assert!((0.0..=1.0).contains(&l));
     }
     assert_eq!(crate::body::aimed_lethality(&s, Some(a), b, None), None);
-    assert_eq!(crate::body::aimed_lethality(&s, Some(a), b, Some(&we_contracts::keys::WeaponKey::new("no_such_thing").unwrap())), None);
+    assert_eq!(
+        crate::body::aimed_lethality(
+            &s,
+            Some(a),
+            b,
+            Some(&we_contracts::keys::WeaponKey::new("no_such_thing").unwrap())
+        ),
+        None
+    );
 }
 
 // ---------------------------------------------------------------- perceive order
@@ -152,8 +262,14 @@ fn a_shout_wakes_a_sleeper_through_the_registry() {
         }
         s.advance_clock();
     }
-    assert!(woke, "a shout at 1.5 m wakes the sleeper within a few moments");
-    assert!(s.events.iter().any(|e| e.kind == SceneEventKind::Woke && e.actor == Some(b)));
+    assert!(
+        woke,
+        "a shout at 1.5 m wakes the sleeper within a few moments"
+    );
+    assert!(s
+        .events
+        .iter()
+        .any(|e| e.kind == SceneEventKind::Woke && e.actor == Some(b)));
     // a whisper across the arena never does
     let mut q = scene("whisper");
     let a = add(&mut q, 1, 1.0, 1.0);
@@ -174,15 +290,26 @@ fn a_witness_signature_reaches_an_observer() {
     let a = add(&mut s, 1, 5.0, 5.0);
     let c = add(&mut s, 2, 8.0, 5.0);
     s.actors.get_mut(&c).unwrap().facing = Compass::new(270.0);
-    crate::process::sign(&mut s, a, we_contracts::scales::PerceptLevel::Sight(we_contracts::scales::SightLevel::Figure), "dig");
+    crate::process::sign(
+        &mut s,
+        a,
+        we_contracts::scales::PerceptLevel::Sight(we_contracts::scales::SightLevel::Figure),
+        "dig",
+    );
     // no observer list yet: the signature waits
     crate::process::witness(&mut s, &mut Percepts::new());
     assert_eq!(s.processes.signatures.len(), 1);
     let mut p = Percepts::new();
     reg().perceive(&mut s, &mut p).unwrap();
     assert!(s.processes.signatures.is_empty());
-    let seen = p.get(&c).is_some_and(|l| l.iter().any(|x| x.what.iter().any(|w| w.as_str() == "dig")));
-    assert!(seen, "the observer sees what the actor is doing: {:?}", p.get(&c));
+    let seen = p
+        .get(&c)
+        .is_some_and(|l| l.iter().any(|x| x.what.iter().any(|w| w.as_str() == "dig")));
+    assert!(
+        seen,
+        "the observer sees what the actor is doing: {:?}",
+        p.get(&c)
+    );
 }
 
 #[test]
@@ -192,14 +319,26 @@ fn an_open_palm_is_seen_all_round_and_needs_light() {
     let b = add(&mut s, 2, 5.0, 8.0);
     // b faces north, away from a
     s.actors.get_mut(&b).unwrap().facing = Compass::new(0.0);
-    assert!(reg().apply(&mut s, a, &Intent::new(ActionId::ShowPalm, Target::None)).unwrap().done);
+    assert!(
+        reg()
+            .apply(&mut s, a, &Intent::new(ActionId::ShowPalm, Target::None))
+            .unwrap()
+            .done
+    );
     let p = crate::perception::pass(&mut s);
-    assert!(p[&b].iter().any(|x| x.what.iter().any(|w| w.as_str() == "open_palm")), "a big gesture in a 360 deg field");
+    assert!(
+        p[&b]
+            .iter()
+            .any(|x| x.what.iter().any(|w| w.as_str() == "open_palm")),
+        "a big gesture in a 360 deg field"
+    );
     let mut dark = scene("palm-dark");
     let a = add(&mut dark, 1, 5.0, 5.0);
     add(&mut dark, 2, 5.0, 8.0);
     dark.env = None;
-    reg().apply(&mut dark, a, &Intent::new(ActionId::ShowPalm, Target::None)).unwrap();
+    reg()
+        .apply(&mut dark, a, &Intent::new(ActionId::ShowPalm, Target::None))
+        .unwrap();
     crate::perception::pass(&mut dark);
     assert!(dark.has_gap("perception.gesture_no_lux"));
 }
@@ -211,7 +350,12 @@ fn near_is_within_the_personal_distance() {
     let b = add(&mut s, 2, 5.0, 6.1);
     s.perception.spoke.insert(b, Volume::Normal);
     let p = crate::perception::pass(&mut s);
-    assert!(p[&a].iter().all(|x| x.bearing == we_contracts::scales::BearingKey::Near), "1.1 m is near (Hall 1.22 m)");
+    assert!(
+        p[&a]
+            .iter()
+            .all(|x| x.bearing == we_contracts::scales::BearingKey::Near),
+        "1.1 m is near (Hall 1.22 m)"
+    );
 }
 
 /// REQ-SPACE-4: a percept of the scene says how far its source is when it was seen or touched, and where;
@@ -223,16 +367,31 @@ fn percepts_know_the_distance_and_place_of_what_is_seen_and_touched() {
     let a = add(&mut s, 1, 5.0, 5.0);
     let b = add(&mut s, 2, 5.0, 8.0);
     s.perception.spoke.insert(b, Volume::Normal);
-    s.processes.signatures.push((b, we_contracts::scales::PerceptLevel::Sight(we_contracts::scales::SightLevel::Figure), we_contracts::perception::WhatKey::new("dig").unwrap()));
+    s.processes.signatures.push((
+        b,
+        we_contracts::scales::PerceptLevel::Sight(we_contracts::scales::SightLevel::Figure),
+        we_contracts::perception::WhatKey::new("dig").unwrap(),
+    ));
     let mut p = Percepts::new();
     reg().perceive(&mut s, &mut p).unwrap();
     // touches reach the percepts of the moment when it is resolved
     s.touch.touches.push((b, a));
-    crate::touch::TouchLink.resolve(&mut s, &Moves::new()).unwrap();
+    crate::touch::TouchLink
+        .resolve(&mut s, &Moves::new())
+        .unwrap();
     let last = &s.perception.last[&a];
-    let of = |ch: Channel| -> Vec<(Option<f64>, Option<we_contracts::keys::PlaceId>)> { last.iter().filter(|x| x.channel() == ch).map(|x| (x.dist_m, x.place)).collect() };
+    let of = |ch: Channel| -> Vec<(Option<f64>, Option<we_contracts::keys::PlaceId>)> {
+        last.iter()
+            .filter(|x| x.channel() == ch)
+            .map(|x| (x.dist_m, x.place))
+            .collect()
+    };
     let there = (Some(3.0), Some(s.place));
-    assert_eq!(of(Channel::Sight), vec![there; 2], "seen, and seen digging: {last:?}");
+    assert_eq!(
+        of(Channel::Sight),
+        vec![there; 2],
+        "seen, and seen digging: {last:?}"
+    );
     assert_eq!(of(Channel::Hearing), vec![(None, None)], "{last:?}");
     assert_eq!(of(Channel::Touch), vec![there], "{last:?}");
 }
@@ -243,11 +402,22 @@ fn battle_sources_follow_the_weapon_reach() {
     let a = add_side(&mut s, 1, 5.0, 5.0, 1);
     add_side(&mut s, 2, 7.2, 5.0, 2);
     assert!(crate::fight::open_fight(&mut s));
-    crate::perception::PerceptionLink.before_inputs(&mut s).unwrap();
-    assert!(s.perception.bg_sources.is_empty(), "2.2 m apart with bare fists: no clash");
+    crate::perception::PerceptionLink
+        .before_inputs(&mut s)
+        .unwrap();
+    assert!(
+        s.perception.bg_sources.is_empty(),
+        "2.2 m apart with bare fists: no clash"
+    );
     give(&mut s, 50, "spear", ItemKind::Weapon, 2.0, a);
-    crate::perception::PerceptionLink.before_inputs(&mut s).unwrap();
-    assert_eq!(s.perception.bg_sources.len(), 1, "a spear reaches: one clash at the midpoint");
+    crate::perception::PerceptionLink
+        .before_inputs(&mut s)
+        .unwrap();
+    assert_eq!(
+        s.perception.bg_sources.len(),
+        1,
+        "a spear reaches: one clash at the midpoint"
+    );
     assert!((s.perception.bg_sources[0].0.x - 6.1).abs() < 1e-9);
     let near = crate::perception::background_at(&s, Xy::new(6.1, 5.0));
     let far = crate::perception::background_at(&s, Xy::new(19.0, 19.0));
@@ -264,12 +434,24 @@ fn one_unit_of_water_does_not_kill_a_big_campfire_a_bucket_does() {
     let p = fire::power_of(&s, f);
     assert!(p > 50_000.0, "a 40 kg stack burns with tens of kW: {p}");
     let w = flask(&mut s, 1, 1, a);
-    let r = reg().apply(&mut s, a, &Intent::new(ActionId::FireQuench, Target::Fire(f))).unwrap();
+    let r = reg()
+        .apply(
+            &mut s,
+            a,
+            &Intent::new(ActionId::FireQuench, Target::Fire(f)),
+        )
+        .unwrap();
     assert!(!r.done, "one kg is not enough");
     assert!(s.fire.fires[&f].lit());
     assert_eq!(s.items[&w].water_units, 1, "water is used only on success");
     s.items.get_mut(&w).unwrap().water_units = 10;
-    let r = reg().apply(&mut s, a, &Intent::new(ActionId::FireQuench, Target::Fire(f))).unwrap();
+    let r = reg()
+        .apply(
+            &mut s,
+            a,
+            &Intent::new(ActionId::FireQuench, Target::Fire(f)),
+        )
+        .unwrap();
     assert!(r.done, "ten kg drown the stack");
     assert!(!s.fire.fires[&f].lit());
     // a candle-sized flame needs no water (small flame)
@@ -278,8 +460,25 @@ fn one_unit_of_water_does_not_kill_a_big_campfire_a_bucket_does() {
     let small = FireId::Kindled(1);
     let mut src = new_source(SourceKind::Campfire, 0.1, 0.0, true);
     src.power_w = Some(500.0);
-    t.fire.fires.insert(small, PlaceFire { body: FireBody::Source(src), at: Xy::new(5.5, 5.0), label: FireLabel::Campfire, radius_m: 0.0 });
-    assert!(reg().apply(&mut t, a, &Intent::new(ActionId::FireQuench, Target::Fire(small))).unwrap().done);
+    t.fire.fires.insert(
+        small,
+        PlaceFire {
+            body: FireBody::Source(src),
+            at: Xy::new(5.5, 5.0),
+            label: FireLabel::Campfire,
+            radius_m: 0.0,
+        },
+    );
+    assert!(
+        reg()
+            .apply(
+                &mut t,
+                a,
+                &Intent::new(ActionId::FireQuench, Target::Fire(small))
+            )
+            .unwrap()
+            .done
+    );
 }
 
 #[test]
@@ -290,9 +489,16 @@ fn thin_air_boils_water_cooler() {
     let b = crate::fire::acts::boil_c(&mut s).unwrap();
     assert!(b < 90.0 && b > 80.0, "0.6 bar boils near 86 C: {b}");
     s.air_bar = None;
-    assert_eq!(crate::fire::acts::boil_c(&mut s), None, "no pressure, no boiling point");
+    assert_eq!(
+        crate::fire::acts::boil_c(&mut s),
+        None,
+        "no pressure, no boiling point"
+    );
     assert!(s.has_gap("fire.no_air_pressure"));
-    assert!(crate::fire::acts::water_cooling_at_w(1.0, 6.0, 15.0, 86.0) < crate::fire::acts::water_cooling_at_w(1.0, 6.0, 15.0, 100.0));
+    assert!(
+        crate::fire::acts::water_cooling_at_w(1.0, 6.0, 15.0, 86.0)
+            < crate::fire::acts::water_cooling_at_w(1.0, 6.0, 15.0, 100.0)
+    );
 }
 
 /// An unknown pressure is no standard pressure: a big fire is not judged against a made-up boiling point.
@@ -303,7 +509,13 @@ fn without_a_pressure_a_big_fire_is_not_quenched() {
     let f = campfire(&mut s, 1, 5.5, 5.0, 40.0);
     let w = flask(&mut s, 1, 10, a);
     s.air_bar = None;
-    let r = reg().apply(&mut s, a, &Intent::new(ActionId::FireQuench, Target::Fire(f))).unwrap();
+    let r = reg()
+        .apply(
+            &mut s,
+            a,
+            &Intent::new(ActionId::FireQuench, Target::Fire(f)),
+        )
+        .unwrap();
     assert!(!r.done && s.has_gap("fire.no_air_pressure"));
     assert_eq!(s.items[&w].water_units, 10);
 }
@@ -316,9 +528,16 @@ fn the_flame_height_follows_the_air_and_the_gravity_of_the_place() {
     s.air_bar = Some(0.5);
     s.o2_bar = Some(0.10);
     let thin = fire::flame_size_m(&s, 50_000.0, 0.5);
-    assert!(thin > here, "thin air: the flame reaches higher for its oxygen: {here} {thin}");
+    assert!(
+        thin > here,
+        "thin air: the flame reaches higher for its oxygen: {here} {thin}"
+    );
     s.air_bar = None;
-    assert_eq!(fire::flame_size_m(&s, 50_000.0, 0.5), 0.5, "unknown air: only the floor of the bed");
+    assert_eq!(
+        fire::flame_size_m(&s, 50_000.0, 0.5),
+        0.5,
+        "unknown air: only the floor of the bed"
+    );
     campfire(&mut s, 1, 5.0, 5.0, 2.0);
     fire::sources(&mut s);
     assert!(s.has_gap("fire.flame_no_air"));
@@ -327,8 +546,24 @@ fn the_flame_height_follows_the_air_and_the_gravity_of_the_place() {
 /// Oxygen is a share of the air that is there, not of a standard atmosphere.
 #[test]
 fn a_scene_takes_all_its_physics_from_the_place() {
-    let air = we_contracts::env::PlacePhysics { gravity_ms2: 3.71, pressure_bar: 0.5, o2_bar: 0.15, r_dry: 260.0, cp_j_kg_k: 920.0 };
-    let mut s = Scene::new(SEED, "place", we_contracts::scales::SceneKind::Daily, we_core::id::PlaceId(1), start(), 6.0, 20.0, &air, 590.0);
+    let air = we_contracts::env::PlacePhysics {
+        gravity_ms2: 3.71,
+        pressure_bar: 0.5,
+        o2_bar: 0.15,
+        r_dry: 260.0,
+        cp_j_kg_k: 920.0,
+    };
+    let mut s = Scene::new(
+        SEED,
+        "place",
+        we_contracts::scales::SceneKind::Daily,
+        we_core::id::PlaceId(1),
+        start(),
+        6.0,
+        20.0,
+        &air,
+        590.0,
+    );
     assert_eq!((s.physics(), s.sun_w_m2), (Some(air), 590.0));
     assert!((s.physics().unwrap().o2_pct().unwrap() - 30.0).abs() < 1e-9);
     s.o2_bar = None;
@@ -351,9 +586,20 @@ fn pour_on_fire_picks_the_fire_in_reach() {
     let near = FireId::Kindled(2);
     let mut src = new_source(SourceKind::Campfire, 0.1, 0.0, true);
     src.power_w = Some(500.0);
-    s.fire.fires.insert(near, PlaceFire { body: FireBody::Source(src), at: Xy::new(5.5, 5.0), label: FireLabel::Campfire, radius_m: 0.0 });
+    s.fire.fires.insert(
+        near,
+        PlaceFire {
+            body: FireBody::Source(src),
+            at: Xy::new(5.5, 5.0),
+            label: FireLabel::Campfire,
+            radius_m: 0.0,
+        },
+    );
     flask(&mut s, 1, 2, a);
-    let call = PortCall { method: Some("fire".into()), ..Default::default() };
+    let call = PortCall {
+        method: Some("fire".into()),
+        ..Default::default()
+    };
     let r = reg().call_port(&mut s, a, PortId::WaterPour, &call);
     assert!(r.ok, "the fire in reach is quenched: {r:?}");
     assert!(!s.fire.fires[&near].lit());
@@ -370,7 +616,11 @@ fn a_held_candle_is_seen_as_a_candle() {
     let t = torch(&mut s, 2, a);
     fire::collect_held(&mut s);
     let em = fire::sources(&mut s);
-    let label = |i: ItemId| em.iter().find(|e| e.fire == FireId::Hand(i)).map(|e| e.label);
+    let label = |i: ItemId| {
+        em.iter()
+            .find(|e| e.fire == FireId::Hand(i))
+            .map(|e| e.label)
+    };
     assert_eq!(label(c), Some(FireLabel::Candle));
     assert_eq!(label(t), Some(FireLabel::Torch));
 }
@@ -386,7 +636,10 @@ fn no_air_temperature_no_ignition_and_a_gap() {
     s.items.insert(ItemId(7), it);
     s.env = None;
     reg().resolve(&mut s, &Moves::new()).unwrap();
-    assert!(!s.items.get(&ItemId(7)).is_some_and(|x| x.lit()), "nothing catches on a guessed temperature");
+    assert!(
+        !s.items.get(&ItemId(7)).is_some_and(|x| x.lit()),
+        "nothing catches on a guessed temperature"
+    );
     assert!(s.has_gap("fire.items.air_c"));
 }
 
@@ -398,12 +651,31 @@ fn a_drink_is_used_up() {
     let a = add(&mut s, 1, 1.0, 1.0);
     let wine = give(&mut s, 1, "wine", ItemKind::Food, 0.5, a);
     s.items.get_mut(&wine).unwrap().substance = Some("wine".into());
-    s.config.substances.insert("wine".into(), crate::config::Substance::Drink { ethanol_g: 14.0, fed: false });
-    assert!(reg().apply(&mut s, a, &Intent::new(ActionId::Drink, Target::Item(wine))).unwrap().done);
+    s.config.substances.insert(
+        "wine".into(),
+        crate::config::Substance::Drink {
+            ethanol_g: 14.0,
+            fed: false,
+        },
+    );
+    assert!(
+        reg()
+            .apply(&mut s, a, &Intent::new(ActionId::Drink, Target::Item(wine)))
+            .unwrap()
+            .done
+    );
     assert!(!s.items.contains_key(&wine), "the drink is gone");
     assert!(!s.actors[&a].holds(wine));
-    assert!(!reg().apply(&mut s, a, &Intent::new(ActionId::Drink, Target::Item(wine))).unwrap().done);
-    assert!((s.actors[&a].bac_g_l - 14.0 / (0.68 * 70.0)).abs() < 1e-9, "one drink only");
+    assert!(
+        !reg()
+            .apply(&mut s, a, &Intent::new(ActionId::Drink, Target::Item(wine)))
+            .unwrap()
+            .done
+    );
+    assert!(
+        (s.actors[&a].bac_g_l - 14.0 / (0.68 * 70.0)).abs() < 1e-9,
+        "one drink only"
+    );
 }
 
 // ---------------------------------------------------------------- space
@@ -416,14 +688,20 @@ fn a_foe_right_behind_exposes_the_back() {
         add_side(&mut s, 2, 5.0, 5.0 - d, 2);
         s.actors.get_mut(&a).unwrap().facing = Compass::new(0.0);
         let ev = crate::space::backs(&mut s);
-        assert!(ev.iter().any(|e| e.kind == SceneEventKind::BackExposed && e.actor == Some(a)), "a foe {d} m behind");
+        assert!(
+            ev.iter()
+                .any(|e| e.kind == SceneEventKind::BackExposed && e.actor == Some(a)),
+            "a foe {d} m behind"
+        );
     }
     // in front is no exposed back
     let mut s = scene("front");
     let a = add_side(&mut s, 1, 5.0, 5.0, 1);
     add_side(&mut s, 2, 5.0, 5.8, 2);
     s.actors.get_mut(&a).unwrap().facing = Compass::new(0.0);
-    assert!(crate::space::backs(&mut s).iter().all(|e| e.actor != Some(a)));
+    assert!(crate::space::backs(&mut s)
+        .iter()
+        .all(|e| e.actor != Some(a)));
 }
 
 #[test]
@@ -436,13 +714,21 @@ fn scene_start_keeps_what_the_host_set() {
         add_side(&mut s, i + 11, 0.2 + 0.3 * i as f64, 1.8, 2);
     }
     s.space.solo_sides.insert(SideId(3));
-    s.space.obstacles.push(we_contracts::arena::Rect { x0: 0.9, y0: 0.9, x1: 1.1, y1: 1.1 });
+    s.space.obstacles.push(we_contracts::arena::Rect {
+        x0: 0.9,
+        y0: 0.9,
+        x1: 1.1,
+        y1: 1.1,
+    });
     assert!(crate::fight::open_fight(&mut s));
     let mut w = LinkWorld::new(&mut st, &mut data);
     crate::space::SpaceLink.scene_start(&mut s, &mut w).unwrap();
     assert!(s.space.solo_sides.contains(&SideId(3)));
     assert_eq!(s.space.obstacles.len(), 1);
-    assert!(!s.space.form.forms.contains_key(&SideId(3)), "a solo side forms nothing");
+    assert!(
+        !s.space.form.forms.contains_key(&SideId(3)),
+        "a solo side forms nothing"
+    );
 }
 
 #[test]
@@ -452,15 +738,32 @@ fn a_contested_zone_is_announced_once_and_the_objective_is_taken() {
     let b = add_side(&mut s, 2, 5.5, 5.0, 2);
     assert!(crate::fight::open_fight(&mut s));
     let z = ZoneId(1);
-    s.fight.as_mut().unwrap().arena.places.insert(z, we_contracts::fight::FightPlace { pos: Xy::new(5.0, 5.0), r_m: 2.0, kind: we_contracts::scales::FightPlaceKind::Ground, beyond: None, drop_m: None, line: None, line_side: None, surface: None });
+    s.fight.as_mut().unwrap().arena.places.insert(
+        z,
+        we_contracts::fight::FightPlace {
+            pos: Xy::new(5.0, 5.0),
+            r_m: 2.0,
+            kind: we_contracts::scales::FightPlaceKind::Ground,
+            beyond: None,
+            drop_m: None,
+            line: None,
+            line_side: None,
+            surface: None,
+        },
+    );
     let mut n = 0;
     for _ in 0..3 {
-        n += crate::space::zones(&mut s).iter().filter(|e| matches!(e.kind, SceneEventKind::ZoneContested { .. })).count();
+        n += crate::space::zones(&mut s)
+            .iter()
+            .filter(|e| matches!(e.kind, SceneEventKind::ZoneContested { .. }))
+            .count();
     }
     assert_eq!(n, 1);
     s.set_pos(b, Xy::new(15.0, 15.0));
     let ev = crate::space::zones(&mut s);
-    assert!(ev.iter().any(|e| matches!(e.kind, SceneEventKind::ZoneTaken { side } if side == SideId(1))));
+    assert!(ev
+        .iter()
+        .any(|e| matches!(e.kind, SceneEventKind::ZoneTaken { side } if side == SideId(1))));
     assert_eq!(s.space.objective_done, Some(SideId(1)));
     assert!(s.space.contested.is_empty());
 }
@@ -472,14 +775,26 @@ fn a_holder_does_not_flee() {
     add_side(&mut s, 2, 7.0, 5.0, 2);
     s.society.holding.insert(a, true);
     let mut m = Moves::new();
-    m.insert(a, MoveRec { verb: Some("flee".into()), ..Default::default() });
+    m.insert(
+        a,
+        MoveRec {
+            verb: Some("flee".into()),
+            ..Default::default()
+        },
+    );
     crate::space::flee_step(&mut s, &m);
     assert_eq!(s.pos(a), Some(Xy::new(5.0, 5.0)));
     assert!(!crate::space::fleeing(&s, &m).contains(&a));
     // the refused flight is an outcome of the scene, not a missing input
     crate::society::SocietyLink.resolve(&mut s, &m).unwrap();
     let mut fight = Moves::new();
-    fight.insert(a, MoveRec { fight: Some("flee".into()), ..Default::default() });
+    fight.insert(
+        a,
+        MoveRec {
+            fight: Some("flee".into()),
+            ..Default::default()
+        },
+    );
     crate::society::SocietyLink.resolve(&mut s, &fight).unwrap();
     assert!(s.diag.is_empty(), "{:?}", s.diag);
     // panic breaks the hold
@@ -503,7 +818,13 @@ fn a_holder_who_chose_to_flee_a_fight_is_told_that_he_stood() {
             s.actor_mut(a).unwrap().fear = FearState::Panic;
         }
         let mut m = Moves::new();
-        m.insert(a, MoveRec { fight: Some("flee".into()), ..Default::default() });
+        m.insert(
+            a,
+            MoveRec {
+                fight: Some("flee".into()),
+                ..Default::default()
+            },
+        );
         let ev = moment(&mut s, &m);
         let rows: Vec<(&str, Option<ActorId>)> = ev
             .iter()
@@ -512,15 +833,26 @@ fn a_holder_who_chose_to_flee_a_fight_is_told_that_he_stood() {
                 _ => None,
             })
             .collect();
-        let stood = rows.iter().filter(|r| r.0 == crate::society::HOLDS_GROUND).count();
+        let stood = rows
+            .iter()
+            .filter(|r| r.0 == crate::society::HOLDS_GROUND)
+            .count();
         if panic {
             assert_eq!(stood, 0, "{rows:?}");
             continue;
         }
         assert_eq!(stood, 1, "{rows:?}");
-        assert_eq!(rows.last(), Some(&(crate::society::HOLDS_GROUND, Some(a))), "{rows:?}");
+        assert_eq!(
+            rows.last(),
+            Some(&(crate::society::HOLDS_GROUND, Some(a))),
+            "{rows:?}"
+        );
         assert!(!rows.contains(&("chosen", Some(a))), "{rows:?}");
-        assert!(s.diag.iter().all(|d| d.link != LinkId::Society), "{:?}", s.diag);
+        assert!(
+            s.diag.iter().all(|d| d.link != LinkId::Society),
+            "{:?}",
+            s.diag
+        );
     }
 }
 
@@ -535,10 +867,18 @@ fn a_draw_cut_off_by_the_scene_end_is_complete_in_the_next_scene() {
     k.holder = Some(a);
     k.slot = Some(PersonSlot::Bag);
     s.items.insert(ItemId(3), k.clone());
-    assert!(!reg().apply(&mut s, a, &by_hand(ActionId::Draw, ItemId(3))).unwrap().done, "a bag draw (8 s) takes two moments");
+    assert!(
+        !reg()
+            .apply(&mut s, a, &by_hand(ActionId::Draw, ItemId(3)))
+            .unwrap()
+            .done,
+        "a bag draw (8 s) takes two moments"
+    );
     {
         let mut w = LinkWorld::new(&mut st, &mut data);
-        crate::touch::TouchLink.scene_end(&mut s, &mut w, None).unwrap();
+        crate::touch::TouchLink
+            .scene_end(&mut s, &mut w, None)
+            .unwrap();
     }
     assert_eq!(data.hand_moves[&ItemId(3)].ready_s, None);
     // the next scene: the host brings the knife back where the world had it (in the bag)
@@ -547,9 +887,14 @@ fn a_draw_cut_off_by_the_scene_end_is_complete_in_the_next_scene() {
     s2.items.insert(ItemId(3), k);
     {
         let mut w = LinkWorld::new(&mut st, &mut data);
-        crate::touch::TouchLink.scene_start(&mut s2, &mut w).unwrap();
+        crate::touch::TouchLink
+            .scene_start(&mut s2, &mut w)
+            .unwrap();
     }
-    assert!(s2.touch.hand.is_empty(), "no move without a ready time is kept");
+    assert!(
+        s2.touch.hand.is_empty(),
+        "no move without a ready time is kept"
+    );
     assert!(s2.actors[&a].holds(ItemId(3)), "the draw is complete");
     // and it can be stowed again
     assert!(offered(&s2, a, ActionId::Stow).contains(&Target::Item(ItemId(3))));
@@ -568,11 +913,24 @@ fn a_two_handed_weapon_takes_both_hands() {
     k.holder = Some(a);
     k.slot = Some(PersonSlot::Belt);
     s.items.insert(ItemId(2), k);
-    assert!(reg().apply(&mut s, a, &by_hand(ActionId::Draw, ItemId(1))).unwrap().done);
+    assert!(
+        reg()
+            .apply(&mut s, a, &by_hand(ActionId::Draw, ItemId(1)))
+            .unwrap()
+            .done
+    );
     assert_eq!(s.actors[&a].hands, vec![Some(ItemId(1)), Some(ItemId(1))]);
     assert_eq!(s.actors[&a].free_hands(), 0);
-    assert!(offered(&s, a, ActionId::Draw).is_empty(), "no hand left for the knife");
-    assert!(reg().apply(&mut s, a, &by_hand(ActionId::Stow, ItemId(1))).unwrap().done);
+    assert!(
+        offered(&s, a, ActionId::Draw).is_empty(),
+        "no hand left for the knife"
+    );
+    assert!(
+        reg()
+            .apply(&mut s, a, &by_hand(ActionId::Stow, ItemId(1)))
+            .unwrap()
+            .done
+    );
     assert_eq!(s.actors[&a].free_hands(), 2);
 }
 
@@ -582,10 +940,17 @@ fn touch_without_a_name_goes_to_the_one_in_reach() {
     let a = add(&mut s, 1, 5.0, 5.0);
     let b = add(&mut s, 2, 5.8, 5.0);
     add(&mut s, 3, 15.0, 5.0);
-    let r = reg().apply(&mut s, a, &Intent::new(ActionId::Touch, Target::None)).unwrap();
+    let r = reg()
+        .apply(&mut s, a, &Intent::new(ActionId::Touch, Target::None))
+        .unwrap();
     assert!(r.done);
     assert_eq!(r.target, Target::Actor(b), "the nearest");
-    assert!(reg().apply(&mut s, a, &Intent::new(ActionId::CheckBreath, Target::None)).unwrap().done);
+    assert!(
+        reg()
+            .apply(&mut s, a, &Intent::new(ActionId::CheckBreath, Target::None))
+            .unwrap()
+            .done
+    );
     assert_eq!(s.touch.breath[&a].0, b);
 }
 
@@ -595,7 +960,12 @@ fn touch_without_a_name_goes_to_the_one_in_reach() {
 fn a_bound_captive_stays_bound_next_scene_and_guarding_keeps_the_bonds() {
     let (mut st, mut data) = world();
     let foe = pid(3);
-    data.captives.insert(foe, crate::society::Captive { captor: pid(1), state: crate::society::CaptiveState::Guarded, since_min: 0, bound: true, disarmed: false, guarded_by: Some(pid(1)) });
+    let (boss, held) = (pid(1), foe.person().unwrap());
+    let by = we_sim::law::Captor::Actor(boss);
+    let rec = we_sim::law::accept(by, we_sim::law::surrender(held, by, st.now), st.now).unwrap();
+    let rec =
+        we_sim::law::guard(we_sim::law::bind(rec).unwrap(), &[boss.person().unwrap()]).unwrap();
+    st.society.captives.insert(held, rec);
     let mut s = scene("captive-2");
     add_side(&mut s, 1, 5.0, 5.0, 1);
     add_side(&mut s, 3, 5.6, 5.0, 2);
@@ -603,14 +973,6 @@ fn a_bound_captive_stays_bound_next_scene_and_guarding_keeps_the_bonds() {
     assert!(s.actors[&foe].bound);
     assert!(offered(&s, foe, ActionId::Approach).is_empty());
     assert!(offered(&s, foe, ActionId::Touch).is_empty());
-    // a record from before the flags: the last step was the bind
-    let (mut st, mut data) = world();
-    data.captives.insert(foe, serde_json::from_str(r#"{"captor":"pe:1","state":"bound","since_min":0}"#).unwrap_or(crate::society::Captive { captor: pid(1), state: crate::society::CaptiveState::Bound, since_min: 0, bound: false, disarmed: false, guarded_by: None }));
-    let mut s = scene("captive-3");
-    add_side(&mut s, 1, 5.0, 5.0, 1);
-    add_side(&mut s, 3, 5.6, 5.0, 2);
-    begin(&mut s, &mut st, &mut data);
-    assert!(s.actors[&foe].bound);
 }
 
 #[test]
@@ -621,14 +983,72 @@ fn accept_and_release_spare_the_captive() {
     let foe = add_side(&mut s, 3, 5.6, 5.0, 2);
     begin(&mut s, &mut st, &mut data);
     assert!(crate::fight::open_fight(&mut s));
-    s.fight.as_mut().unwrap().status.entry(foe).or_default().insert(we_contracts::scales::FightStatus::Surrendered);
-    assert!(reg().apply(&mut s, boss, &Intent::new(ActionId::CaptiveAccept, Target::Actor(foe))).unwrap().done);
-    assert!(reg().apply(&mut s, boss, &Intent::new(ActionId::CaptiveBind, Target::Actor(foe))).unwrap().done);
-    assert!(reg().apply(&mut s, boss, &Intent::new(ActionId::CaptiveGuard, Target::Actor(foe))).unwrap().done);
+    s.fight
+        .as_mut()
+        .unwrap()
+        .status
+        .entry(foe)
+        .or_default()
+        .insert(we_contracts::scales::FightStatus::Surrendered);
+    assert!(
+        reg()
+            .apply(
+                &mut s,
+                boss,
+                &Intent::new(ActionId::CaptiveAccept, Target::Actor(foe))
+            )
+            .unwrap()
+            .done
+    );
+    assert!(
+        reg()
+            .apply(
+                &mut s,
+                boss,
+                &Intent::new(ActionId::CaptiveBind, Target::Actor(foe))
+            )
+            .unwrap()
+            .done
+    );
+    assert!(
+        reg()
+            .apply(
+                &mut s,
+                boss,
+                &Intent::new(ActionId::CaptiveGuard, Target::Actor(foe))
+            )
+            .unwrap()
+            .done
+    );
     let c = &s.society.captives[&foe];
-    assert!(c.bound && c.guarded_by == Some(boss), "the guard keeps the bonds");
-    assert!(reg().apply(&mut s, boss, &Intent::new(ActionId::CaptiveRelease, Target::Actor(foe))).unwrap().done);
-    let ties = s.effects.iter().filter(|e| matches!(e, we_contracts::effect::Effect::Tie { scale: we_contracts::scales::TieScale::Debt, delta: 1, .. })).count();
+    assert!(
+        c.bound && c.guarded_by == vec![boss.person().unwrap()],
+        "the guard keeps the bonds"
+    );
+    assert!(
+        reg()
+            .apply(
+                &mut s,
+                boss,
+                &Intent::new(ActionId::CaptiveRelease, Target::Actor(foe))
+            )
+            .unwrap()
+            .done
+    );
+    let ties = s
+        .effects
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                we_contracts::effect::Effect::Tie {
+                    scale: we_contracts::scales::TieScale::Debt,
+                    delta: 1,
+                    ..
+                }
+            )
+        })
+        .count();
     assert_eq!(ties, 2, "spared on accept and on release");
 }
 
@@ -654,7 +1074,10 @@ fn the_door_is_measured_on_the_tallest_body_present() {
     }
     s.perception.door_width_m = None;
     let w = crate::attend::measure_door(&mut s);
-    assert!((w - crate::geom::shoulder_m(1.2)).abs() < 1e-12, "children: a child-sized opening {w}");
+    assert!(
+        (w - crate::geom::shoulder_m(1.2)).abs() < 1e-12,
+        "children: a child-sized opening {w}"
+    );
     assert!(s.has_gap("perception.no_door_width"));
 }
 
@@ -684,19 +1107,39 @@ fn same_seed_same_moments_with_the_new_wiring() {
         s.actors.get_mut(&b).unwrap().asleep = true;
         crate::fight::open_fight(&mut s);
         let mut m = Moves::new();
-        m.insert(a, MoveRec { speech: Some(Volume::Shout), ..Default::default() });
+        m.insert(
+            a,
+            MoveRec {
+                speech: Some(Volume::Shout),
+                ..Default::default()
+            },
+        );
         let mut out = vec![];
         for _ in 0..4 {
             out.extend(moment(&mut s, &m));
         }
-        (serde_json::to_string(&out).unwrap(), s.actors[&b].asleep, s.body.wake_n)
+        (
+            serde_json::to_string(&out).unwrap(),
+            s.actors[&b].asleep,
+            s.body.wake_n,
+        )
     };
     assert_eq!(run(), run());
 }
 
 #[test]
 fn scene_clock_is_moment_times_step_without_drift() {
-    let mut s = Scene::new(SEED, "clock", we_contracts::scales::SceneKind::Daily, we_core::id::PlaceId(1), start(), 0.1, 20.0, &crate::fixtures::place().0, crate::fixtures::place().1);
+    let mut s = Scene::new(
+        SEED,
+        "clock",
+        we_contracts::scales::SceneKind::Daily,
+        we_core::id::PlaceId(1),
+        start(),
+        0.1,
+        20.0,
+        &crate::fixtures::place().0,
+        crate::fixtures::place().1,
+    );
     for _ in 0..600 {
         s.advance_clock();
     }
@@ -716,7 +1159,9 @@ fn default_fight_moves_are_chosen_over_the_scene_and_reach_the_fight_as_chosen()
     let chosen = crate::fight::default_moves(&mut s);
     // far apart, unhurt: each fighter approaches the other (s10 10 default rules)
     for (me, foe) in [(a, b), (b, a)] {
-        let m = chosen.get(&me).expect("a default move for every able fighter");
+        let m = chosen
+            .get(&me)
+            .expect("a default move for every able fighter");
         assert_eq!(m.key.as_str(), "approach", "{me:?}");
         assert_eq!(m.target, Some(TargetRef::Actor(foe)));
     }
@@ -725,7 +1170,14 @@ fn default_fight_moves_are_chosen_over_the_scene_and_reach_the_fight_as_chosen()
         .iter()
         .map(|(x, m)| {
             let target = crate::fight::scene_target(m.target.as_ref()).unwrap();
-            (*x, MoveRec { fight: Some(m.key.as_str().to_string()), target, ..MoveRec::default() })
+            (
+                *x,
+                MoveRec {
+                    fight: Some(m.key.as_str().to_string()),
+                    target,
+                    ..MoveRec::default()
+                },
+            )
         })
         .collect();
     let back = crate::fight::fight_moves(&s, &moves);
@@ -735,9 +1187,18 @@ fn default_fight_moves_are_chosen_over_the_scene_and_reach_the_fight_as_chosen()
     assert_eq!(crate::fight::scene_target(Some(&place)), Err(place));
     // a body the scene changed since the last fight moment is chosen for as it is now
     let fainted = we_contracts::keys::ConditionKey::new(we_fight::ops::cond::FAINTED).unwrap();
-    s.actors.get_mut(&b).unwrap().sheet.conditions.insert(fainted, we_contracts::fight::SheetCondition { level: 1, until_s: None });
+    s.actors.get_mut(&b).unwrap().sheet.conditions.insert(
+        fainted,
+        we_contracts::fight::SheetCondition {
+            level: 1,
+            until_s: None,
+        },
+    );
     let chosen = crate::fight::default_moves(&mut s);
-    assert!(!chosen.contains_key(&b), "a fainted fighter chooses nothing: {chosen:?}");
+    assert!(
+        !chosen.contains_key(&b),
+        "a fainted fighter chooses nothing: {chosen:?}"
+    );
     assert!(chosen.contains_key(&a));
 }
 
@@ -758,13 +1219,30 @@ fn a_body_port_death_in_the_fight_kills_the_scene_actor() {
     // the body state rides on the sheet into the fight: a core a hair under the heat death line
     s.actors.get_mut(&a).unwrap().sheet.body.core_c = Some(42.999);
     let ev = crate::fight::run_moment(&mut s, &Moves::new());
-    let told = |e: &crate::scene::SceneEvent| e.actor == Some(a) && matches!(&e.kind, SceneEventKind::Fight { code, cause: Some(c), .. } if code == "died" && c == "heatstroke");
-    assert!(ev.iter().any(told), "the scene row keeps the cause of the death: {ev:?}");
+    let told = |e: &crate::scene::SceneEvent| {
+        e.actor == Some(a)
+            && matches!(&e.kind, SceneEventKind::Fight { code, cause: Some(c), .. } if code == "died" && c == "heatstroke")
+    };
+    assert!(
+        ev.iter().any(told),
+        "the scene row keeps the cause of the death: {ev:?}"
+    );
     let f = s.fight.as_ref().unwrap();
-    assert!(f.has_status(a, we_contracts::scales::FightStatus::Dead), "{:?}", f.status.get(&a));
+    assert!(
+        f.has_status(a, we_contracts::scales::FightStatus::Dead),
+        "{:?}",
+        f.status.get(&a)
+    );
     assert!(!s.actors[&a].alive, "the scene actor died with the fighter");
-    assert!(!s.actors[&a].sheet.conditions.keys().any(|k| k.as_str() == "dead"));
-    assert!(s.actors[&a].sheet.body.core_c.is_some_and(|c| c >= 43.0), "the core comes back on the scene sheet");
+    assert!(!s.actors[&a]
+        .sheet
+        .conditions
+        .keys()
+        .any(|k| k.as_str() == "dead"));
+    assert!(
+        s.actors[&a].sheet.body.core_c.is_some_and(|c| c >= 43.0),
+        "the core comes back on the scene sheet"
+    );
 }
 
 #[test]
@@ -777,15 +1255,40 @@ fn scene_morale_draws_on_the_stream_the_fight_gives() {
     let ports = crate::fight::ScenePorts::of(&s);
     let mut st = s.fight.clone().unwrap();
     // a fresh wound of this moment that bleeds (a closed one has lethality 0): self_wounded
-    let mut w = we_contracts::body::Wound::new(WoundId(77), Some(BodyPart::Chest), WoundKind::Cut, 4, start());
+    let mut w = we_contracts::body::Wound::new(
+        WoundId(77),
+        Some(BodyPart::Chest),
+        WoundKind::Cut,
+        4,
+        start(),
+    );
     w.bleed_ml_min = 60.0;
     st.bodies.get_mut(&a).unwrap().wounds.push(w);
     let effects: std::collections::BTreeSet<String> = (0..200u64)
-        .map(|i| ports.morale(&st, a, &[], we_core::rng::Stream::root(we_core::id::WorldSeed(i))).value().unwrap().effect.key().to_string())
+        .map(|i| {
+            ports
+                .morale(
+                    &st,
+                    a,
+                    &[],
+                    we_core::rng::Stream::root(we_core::id::WorldSeed(i)),
+                )
+                .value()
+                .unwrap()
+                .effect
+                .key()
+                .to_string()
+        })
         .collect();
-    assert!(effects.len() > 1, "the save depends on the given stream: {effects:?}");
+    assert!(
+        effects.len() > 1,
+        "the save depends on the given stream: {effects:?}"
+    );
     let rng = we_core::rng::Stream::root(we_core::id::WorldSeed(3));
-    assert_eq!(ports.morale(&st, a, &[], rng), ports.morale(&st, a, &[], rng));
+    assert_eq!(
+        ports.morale(&st, a, &[], rng),
+        ports.morale(&st, a, &[], rng)
+    );
 }
 
 #[test]
@@ -805,9 +1308,16 @@ fn a_refused_fear_save_is_a_gap_not_a_calm_fighter() {
     assert!(known.is_known(), "a finite shift is judged: {known:?}");
     ports.shift.insert(a, f64::NAN);
     let refused = ports.morale(&st, a, &[], rng);
-    let gap = refused.gap().unwrap_or_else(|| panic!("no gap in {refused:?}"));
+    let gap = refused
+        .gap()
+        .unwrap_or_else(|| panic!("no gap in {refused:?}"));
     assert_eq!(gap.code.as_str(), "fight.morale.save");
-    assert!(gap.subject.as_ref().is_some_and(|s| s.starts_with(&format!("{a}:"))), "{gap:?}");
+    assert!(
+        gap.subject
+            .as_ref()
+            .is_some_and(|s| s.starts_with(&format!("{a}:"))),
+        "{gap:?}"
+    );
 }
 
 #[test]
@@ -822,8 +1332,33 @@ fn scene_morale_reads_the_moments_fight_events() {
     assert!(crate::fight::open_fight(&mut s));
     let ports = crate::fight::ScenePorts::of(&s);
     let st = s.fight.clone().unwrap();
-    let died = |who| FightEvent { code: we_contracts::actions::CodeKey::new("died").unwrap(), actor: Some(who), target: None, forced: true, part: None, sound: None, moment: 0, data: we_contracts::simple::SimpleValue::NULL };
-    let afraid = |evs: &[FightEvent]| (0..200u64).filter(|i| ports.morale(&st, a, evs, we_core::rng::Stream::root(we_core::id::WorldSeed(*i))).value().unwrap().effect != FearState::Steady).count();
+    let died = |who| FightEvent {
+        code: we_contracts::actions::CodeKey::new("died").unwrap(),
+        actor: Some(who),
+        target: None,
+        forced: true,
+        part: None,
+        sound: None,
+        moment: 0,
+        data: we_contracts::simple::SimpleValue::NULL,
+    };
+    let afraid = |evs: &[FightEvent]| {
+        (0..200u64)
+            .filter(|i| {
+                ports
+                    .morale(
+                        &st,
+                        a,
+                        evs,
+                        we_core::rng::Stream::root(we_core::id::WorldSeed(*i)),
+                    )
+                    .value()
+                    .unwrap()
+                    .effect
+                    != FearState::Steady
+            })
+            .count()
+    };
     assert_eq!(afraid(&[]), 0, "nothing happened: no fear check");
     assert_eq!(afraid(&[died(foe)]), 0);
     assert!(afraid(&[died(ally)]) > 0, "an own one fell near");

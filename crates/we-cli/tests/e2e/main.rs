@@ -219,7 +219,7 @@ fn the_same_seed_gives_the_same_world_and_cuts_do_not_matter() {
     assert_eq!(code, 0, "{rb}");
     assert_eq!(ra["now"], rb["now"]);
     assert_eq!(ra["fingerprint"], rb["fingerprint"]);
-    // --until an instant that has passed does nothing.
+    // --until an instant that has passed is refused.
     let now = ra["now"]["minute"].as_i64().unwrap();
     let (code, ru) = we1(&[
         "run",
@@ -228,9 +228,12 @@ fn the_same_seed_gives_the_same_world_and_cuts_do_not_matter() {
         &format!("m{}", now - 10),
         "--quiet",
     ]);
-    assert_eq!(code, 0, "{ru}");
-    assert_eq!(ru["now"]["minute"].as_i64().unwrap(), now);
-    assert_eq!(ru["calls"], 0);
+    assert_eq!(
+        (code, &ru["error"]["code"]),
+        (1, &json!("past_target")),
+        "{ru}"
+    );
+    assert_eq!(fingerprint(&a), ra["fingerprint"].as_str().unwrap());
     let (code, ru) = we1(&[
         "run",
         &s(&a),
@@ -298,7 +301,9 @@ fn rollback_to_a_save_point_of_another_format_exits_3() {
         let mut older: Value = serde_json::from_slice(&current).unwrap();
         older["format"] = json!(SNAPSHOT_FORMAT - 1);
         let bytes = serde_json::to_vec(&older).unwrap();
-        let kept = rec.commit(Some(SnapshotWrite { bytes, keep: true })).unwrap();
+        let kept = rec
+            .commit(Some(SnapshotWrite { bytes, keep: true }))
+            .unwrap();
         rec.commit(Some(SnapshotWrite {
             bytes: current,
             keep: false,

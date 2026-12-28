@@ -6,7 +6,9 @@ use crate::ops::cond;
 use we_contracts::actions::TargetRef;
 use we_contracts::fight::*;
 use we_contracts::keys::{ItemId, SideId, WeaponKey};
-use we_contracts::scales::{CombatantKind, FightItemKind, FightStatus, Posture, RelSide, VitalStatus};
+use we_contracts::scales::{
+    CombatantKind, FightItemKind, FightStatus, Posture, RelSide, VitalStatus,
+};
 use we_core::gap::{Gap, Known};
 use we_core::geo::Xy;
 use we_core::id::ActorId;
@@ -28,7 +30,11 @@ pub fn prone(st: &FightState, a: ActorId) -> bool {
 }
 
 pub fn fainted(st: &FightState, a: ActorId) -> bool {
-    st.has_status(a, FightStatus::Fainted) || st.bodies.get(&a).is_some_and(|s| has_cond(s, cond::FAINTED))
+    st.has_status(a, FightStatus::Fainted)
+        || st
+            .bodies
+            .get(&a)
+            .is_some_and(|s| has_cond(s, cond::FAINTED))
 }
 
 pub fn status(st: &FightState, a: ActorId, s: FightStatus) -> bool {
@@ -49,8 +55,17 @@ pub fn vital(cx: &Cx, st: &FightState, a: ActorId) -> Option<VitalStatus> {
 /// The posture the body port sees: lying when prone or unconscious, also when only the status or the vital
 /// state tells of it (a faint synced from the world body sets no `prone`); else standing.
 pub fn posture_of(cx: &Cx, st: &FightState, a: ActorId) -> Posture {
-    let unconscious = fainted(st, a) || st.bodies.get(&a).is_some_and(|s| has_cond(s, cond::UNCONSCIOUS)) || vital(cx, st, a) == Some(VitalStatus::Unconscious);
-    if prone(st, a) || unconscious { Posture::LieDown } else { Posture::Stand }
+    let unconscious = fainted(st, a)
+        || st
+            .bodies
+            .get(&a)
+            .is_some_and(|s| has_cond(s, cond::UNCONSCIOUS))
+        || vital(cx, st, a) == Some(VitalStatus::Unconscious);
+    if prone(st, a) || unconscious {
+        Posture::LieDown
+    } else {
+        Posture::Stand
+    }
 }
 
 /// Sheet exists, not dead, not drowned.
@@ -61,7 +76,9 @@ pub fn alive(cx: &Cx, st: &FightState, a: ActorId) -> bool {
 
 /// Sheet exists, not dead or unconscious, no unconscious flag, not Out/Drowned/fainted.
 pub fn able(cx: &Cx, st: &FightState, a: ActorId) -> bool {
-    let Some(v) = vital(cx, st, a) else { return false };
+    let Some(v) = vital(cx, st, a) else {
+        return false;
+    };
     if matches!(v, VitalStatus::Dead | VitalStatus::Unconscious) {
         return false;
     }
@@ -76,14 +93,26 @@ pub fn able(cx: &Cx, st: &FightState, a: ActorId) -> bool {
 /// Able and not Fled, Captive, Surrendered, Out, Drowned. Panic alone is not an exit.
 pub fn willing(cx: &Cx, st: &FightState, a: ActorId) -> bool {
     able(cx, st, a)
-        && ![FightStatus::Fled, FightStatus::Captive, FightStatus::Surrendered, FightStatus::Out, FightStatus::Drowned]
-            .iter()
-            .any(|s| status(st, a, *s))
+        && ![
+            FightStatus::Fled,
+            FightStatus::Captive,
+            FightStatus::Surrendered,
+            FightStatus::Out,
+            FightStatus::Drowned,
+        ]
+        .iter()
+        .any(|s| status(st, a, *s))
 }
 
 /// Gone from the fight for chase and free-strike purposes.
 pub fn out_of_it(st: &FightState, a: ActorId) -> bool {
-    [FightStatus::Fled, FightStatus::Captive, FightStatus::Surrendered].iter().any(|s| status(st, a, *s))
+    [
+        FightStatus::Fled,
+        FightStatus::Captive,
+        FightStatus::Surrendered,
+    ]
+    .iter()
+    .any(|s| status(st, a, *s))
 }
 
 pub fn side(st: &FightState, a: ActorId) -> Option<SideId> {
@@ -93,22 +122,34 @@ pub fn side(st: &FightState, a: ActorId) -> Option<SideId> {
 /// Ids with sheets on another side, sorted.
 pub fn enemies(st: &FightState, a: ActorId) -> Vec<ActorId> {
     let my = side(st, a);
-    st.bodies.keys().copied().filter(|x| *x != a && side(st, *x).is_some() && side(st, *x) != my).collect()
+    st.bodies
+        .keys()
+        .copied()
+        .filter(|x| *x != a && side(st, *x).is_some() && side(st, *x) != my)
+        .collect()
 }
 
 /// Ids with sheets on the same side (self excluded), sorted.
 pub fn allies(st: &FightState, a: ActorId) -> Vec<ActorId> {
     let my = side(st, a);
-    st.bodies.keys().copied().filter(|x| *x != a && my.is_some() && side(st, *x) == my).collect()
+    st.bodies
+        .keys()
+        .copied()
+        .filter(|x| *x != a && my.is_some() && side(st, *x) == my)
+        .collect()
 }
 
 pub fn is_beast(st: &FightState, a: ActorId) -> bool {
-    st.info.get(&a).is_some_and(|i| i.kind == CombatantKind::Beast)
+    st.info
+        .get(&a)
+        .is_some_and(|i| i.kind == CombatantKind::Beast)
 }
 
 /// A hungry beast (s10 2.8 FighterInfo.hungry): it hunts, closing on its prey before it strikes (s10 5.11).
 pub fn hunting(st: &FightState, a: ActorId) -> bool {
-    st.info.get(&a).is_some_and(|i| i.kind == CombatantKind::Beast && i.hungry)
+    st.info
+        .get(&a)
+        .is_some_and(|i| i.kind == CombatantKind::Beast && i.hungry)
 }
 
 /// Down: not able, prone, or Under (s10 5.2 'ally_down').
@@ -120,7 +161,9 @@ pub fn down(cx: &Cx, st: &FightState, a: ActorId) -> bool {
 /// the beast does not quietly fight on with the others.
 pub fn best_natural(cx: &Cx, st: &FightState, a: ActorId) -> Known<WeaponRecord> {
     let none = || Gap::new("fight.beast.no_natural_weapon").about(a);
-    let (Some(info), Some(s)) = (st.info.get(&a), st.bodies.get(&a)) else { return Known::Gap(none()) };
+    let (Some(info), Some(s)) = (st.info.get(&a), st.bodies.get(&a)) else {
+        return Known::Gap(none());
+    };
     let mut ws = cx.p.natural_weapons(info, s);
     if ws.is_empty() {
         for k in &info.natural_weapons {
@@ -164,13 +207,24 @@ pub fn free_hands(st: &FightState, a: ActorId) -> usize {
 
 /// Hands holding an item of a kind.
 pub fn hands_with(st: &FightState, a: ActorId, kind: FightItemKind) -> usize {
-    st.gear.get(&a).map_or(0, |g| g.hands.iter().flatten().filter(|i| st.items.get(i).is_some_and(|x| x.kind == kind)).count())
+    st.gear.get(&a).map_or(0, |g| {
+        g.hands
+            .iter()
+            .flatten()
+            .filter(|i| st.items.get(i).is_some_and(|x| x.kind == kind))
+            .count()
+    })
 }
 
 /// First item of a kind in hands, then carried.
 pub fn item_of_kind(st: &FightState, a: ActorId, kind: FightItemKind) -> Option<ItemId> {
     let g = st.gear.get(&a)?;
-    g.hands.iter().flatten().chain(g.carried.iter()).copied().find(|i| st.items.get(i).is_some_and(|x| x.kind == kind))
+    g.hands
+        .iter()
+        .flatten()
+        .chain(g.carried.iter())
+        .copied()
+        .find(|i| st.items.get(i).is_some_and(|x| x.kind == kind))
 }
 
 /// Weapon reach.
@@ -180,7 +234,9 @@ pub fn reach(cx: &Cx, st: &FightState, a: ActorId) -> Known<f64> {
 
 /// \[NEW\] The wielded weapon is a missile weapon (WeaponRecord.range_m).
 pub fn wields_ranged(cx: &Cx, st: &FightState, a: ActorId) -> bool {
-    wielded(cx, st, a).value().is_some_and(|(w, _)| w.is_ranged())
+    wielded(cx, st, a)
+        .value()
+        .is_some_and(|(w, _)| w.is_ranged())
 }
 
 /// \[NEW\] Engagement reach: weapon reach, or arm reach for a missile weapon (a bow does not threaten
@@ -200,38 +256,55 @@ pub fn arm_reach(cx: &Cx, st: &FightState, a: ActorId) -> Known<f64> {
     cx.p.weapon(&fist_key()).map(|w| w.reach_m)
 }
 
-/// The same body healthy: wounds, conditions and blood loss removed (s10 5.1 'healthy sheet').
+/// The same body healthy: wounds, conditions, blood loss and body state removed (s10 5.1 'healthy sheet').
 pub fn healthy_sheet(s: &ActorSheet) -> ActorSheet {
     let mut h = s.clone();
     h.wounds.clear();
     h.conditions.clear();
     h.blood_lost_l = 0.0;
+    h.state = None;
     h
 }
 
 /// reaction_ms = base * cap_reaction(healthy sheet) / max(cap_reaction(now), 1e-9) (s10 5.1); unknown =
 /// infinity. A body is ranked by how impaired it is against its own healthy baseline.
 pub fn reaction_ms(cx: &Cx, st: &FightState, a: ActorId) -> f64 {
-    let Some(s) = st.bodies.get(&a) else { return f64::INFINITY };
-    match (cx.p.capacities(&healthy_sheet(s)).value(), cx.p.capacities(s).value()) {
+    let Some(s) = st.bodies.get(&a) else {
+        return f64::INFINITY;
+    };
+    match (
+        cx.p.capacities(&healthy_sheet(s)).value(),
+        cx.p.capacities(s).value(),
+    ) {
         (Some(h), Some(c)) => cx.ctx.params.base_reaction_ms * h.reaction / c.reaction.max(1e-9),
         _ => f64::INFINITY,
     }
 }
 
 /// Phase order: (reaction_ms ascending, d100 roll ("fight","order",tag,m,who), id). Never input order.
-pub fn order(cx: &Cx, st: &FightState, ids: impl IntoIterator<Item = ActorId>, tag: &str) -> Vec<ActorId> {
+pub fn order(
+    cx: &Cx,
+    st: &FightState,
+    ids: impl IntoIterator<Item = ActorId>,
+    tag: &str,
+) -> Vec<ActorId> {
     let mut set: Vec<ActorId> = ids.into_iter().collect();
     set.sort();
     set.dedup();
-    let mut rows: Vec<(f64, u32, ActorId)> = set.into_iter().map(|w| (reaction_ms(cx, st, w), cx.d100(("order", tag, cx.m, w)), w)).collect();
+    let mut rows: Vec<(f64, u32, ActorId)> = set
+        .into_iter()
+        .map(|w| (reaction_ms(cx, st, w), cx.d100(("order", tag, cx.m, w)), w))
+        .collect();
     rows.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
     rows.into_iter().map(|r| r.2).collect()
 }
 
 /// Relative side of 'other' as seen by 'observer'; flanks fold to flank.
 pub fn rel_side(cx: &Cx, st: &FightState, observer: ActorId, other: ActorId) -> Known<RelSide> {
-    Known::from_option(cx.p.rel_angle(&st.arena, observer, other).map(|r| r.side()), || Gap::new("fight.rel_angle").about(observer))
+    Known::from_option(
+        cx.p.rel_angle(&st.arena, observer, other).map(|r| r.side()),
+        || Gap::new("fight.rel_angle").about(observer),
+    )
 }
 
 pub fn pos(st: &FightState, a: ActorId) -> Option<Xy> {
@@ -243,14 +316,21 @@ pub fn target_pos(st: &FightState, t: &TargetRef) -> Option<Xy> {
     match t {
         TargetRef::Actor(a) | TargetRef::Part(a, _) => pos(st, *a),
         TargetRef::Zone(z) => st.arena.places.get(z).map(|p| p.pos),
-        TargetRef::Item(i) => st.items.get(i).and_then(|x| x.pos).or_else(|| holder_of(st, *i).and_then(|h| pos(st, h))),
+        TargetRef::Item(i) => st
+            .items
+            .get(i)
+            .and_then(|x| x.pos)
+            .or_else(|| holder_of(st, *i).and_then(|h| pos(st, h))),
         _ => None,
     }
 }
 
 /// Who holds an item in hand.
 pub fn holder_of(st: &FightState, i: ItemId) -> Option<ActorId> {
-    st.gear.iter().find(|(_, g)| g.hands.contains(&Some(i))).map(|(a, _)| *a)
+    st.gear
+        .iter()
+        .find(|(_, g)| g.hands.contains(&Some(i)))
+        .map(|(a, _)| *a)
 }
 
 /// Distance between two actors: the distance port, else plain geometry, else a gap.
@@ -301,13 +381,22 @@ pub fn held(st: &FightState, a: ActorId) -> bool {
     status(st, a, FightStatus::Captive)
         || status(st, a, FightStatus::Surrendered)
         || status(st, a, FightStatus::Grabbed)
-        || st.bodies.get(&a).is_some_and(|s| has_cond(s, cond::GRABBED))
-        || st.grabbed.iter().any(|(h, g)| *h != a && g.target == a && g.what == we_contracts::scales::GrabWhat::Body)
+        || st
+            .bodies
+            .get(&a)
+            .is_some_and(|s| has_cond(s, cond::GRABBED))
+        || st.grabbed.iter().any(|(h, g)| {
+            *h != a && g.target == a && g.what == we_contracts::scales::GrabWhat::Body
+        })
 }
 
 /// Facing as a compass, default north.
 pub fn facing(st: &FightState, a: ActorId) -> we_core::units::Compass {
-    st.arena.facing.get(&a).copied().unwrap_or_else(|| we_core::units::Compass::new(0.0))
+    st.arena
+        .facing
+        .get(&a)
+        .copied()
+        .unwrap_or_else(|| we_core::units::Compass::new(0.0))
 }
 
 #[cfg(test)]
@@ -326,17 +415,27 @@ mod tests {
         bad.name = "Bad Club!".to_string();
         k.catalog.weapons.insert("bad_club".to_string(), bad);
         let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
-        let cx = Cx { p: &k, ctx: &ctx, m: 0 };
+        let cx = Cx {
+            p: &k,
+            ctx: &ctx,
+            m: 0,
+        };
         let a = ActorId::Person(PersonId(1));
         let beast = |weapons: &[&str]| {
             let mut st = fight_state(&[(a, Xy::new(0.0, 0.0), SideId(1))]);
             let info = st.info.get_mut(&a).unwrap();
             info.kind = CombatantKind::Beast;
-            info.natural_weapons = weapons.iter().map(|w| WeaponKey::new(*w).unwrap()).collect();
+            info.natural_weapons = weapons
+                .iter()
+                .map(|w| WeaponKey::new(*w).unwrap())
+                .collect();
             st
         };
         let armed = beast(&["club"]);
-        assert_eq!(wielded(&cx, &armed, a).map(|(w, i)| (w.key.as_str().to_string(), i)), Known::Value(("club".to_string(), None)));
+        assert_eq!(
+            wielded(&cx, &armed, a).map(|(w, i)| (w.key.as_str().to_string(), i)),
+            Known::Value(("club".to_string(), None))
+        );
         assert!(arm_reach(&cx, &armed, a).is_known());
         let half = beast(&["club", "bad_club"]);
         let gap = Gap::new("fight.weapon_key").about("Bad Club!");

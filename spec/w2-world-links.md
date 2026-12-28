@@ -570,7 +570,7 @@ sorted by (abs minute, id). Then wide effects (other settlements, gear on places
   storm: the lognormal gust curve of the class (`WindFragility::Lognormal`, default), or
   `{3:0.5, 4:1.0}[level]` for every class under `WindFragility::Legacy` (EF median-damage rule: at the threshold half of houses
   collapse). Class and roof come from `we_sim::hazards::building_class`, for the daily step and for the scene place.
-  Damage level: hit (≠lightning_fire) or collapsed → 4; quake/storm → `min(3, level)`; flood depth `0 | <0.5→1 | <2.0→2 | else 3`;
+  Damage level: hit (≠lightning_fire), burnt indoors or collapsed → 4; quake/storm → `min(3, level)`; flood depth `0 | <0.5→1 | <2.0→2 | else 3`;
   tsunami → 4 if `wave_m > site.elev_m` else 0; eruption → 1 if `ash ≥ 0.01 m`. Keep max level per place.
 * lightning_fire / house_fire → hit places burning with fuel timber at the day-state timber moisture.
 * wildfire_reach → outdoor field/yard/forest places burn, no other outdoor place [NEW] (DECISIONS 63) (fuel e.fuel or grass, moisture e.moisture) with damage 2; indoor places burn
@@ -618,7 +618,7 @@ volcano_signs}: emit `Hazard(kind)` (public), compute collapse for scene place, 
 flood → `threat_from(water, {depth, flow})`; else expected lethality `_expected` (collapsed → 0.1, an eruption max(0.1, death); tsunami → death;
 eruption → death + 0.1·collapse; quake indoor → 0.1·collapse; storm outdoor → trees·cover; slides → 0.7 outdoor / 0.1 indoor)
 (`collapse` = the collapse share of the scene place's building class and roof, not the event's own figure; at least the home-fire
-death share 0.0076 where the event set the scene place burning [NEW] (DECISIONS 29))
+death share `HOME_FIRE_DEATH_P` = 0.00433 (DECISIONS 89) where the event set the scene place burning [NEW] (DECISIONS 29))
 → `threat_from(strike, {lethality})`, key `"fear:{actor}:hazard:{eid}:{moment}"`; harm as above (scene profile); deaths → Death
 event; record actor in `applied[eid]` (daily won't harm them again). [NEW] (DECISIONS 29) Without `building` (a host that set the
 site but not the building) → gap `hazards.no_building`: `Hazard(kind)` is still emitted, fear and harm are skipped and nobody is
@@ -860,7 +860,7 @@ impl LinkRegistry {
 }
 // queries other subsystems call
 fire::power_of(&Scene, FireId) -> f64; fire::flux_at(&Scene, ActorId) -> (f64, Option<FireId>); fire::sources(&Scene) -> Vec<PerceptSource>;
-hazards::events_between(&World, m0, m1); hazards::damage_of(&World, PlaceId); hazards::place_fires(&World, site, at); hazards::price_factor(&World, Good) -> f64;
+hazards::events_between(&World, m0, m1); hazards::damage_of(&World, PlaceId); hazards::place_fires(&World, site, at);
     // m0, m1 and at are ledger minutes of the site: we-sim SiteState::ledger_minute(Epoch, Instant) [NEW] (DECISIONS 29)
 space::exit_held(&mut Scene, &[ActorId]) -> BTreeSet<ActorId>; space::push_fight_positions(&mut Scene, &[ActorId]);
 perception::door_width_m(&Scene); perception::understood(&Scene, spk, lst, &Utterance, HearLevel) -> Understanding; perception::crowd_policy(...)

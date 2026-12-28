@@ -384,7 +384,6 @@
   "ml": 100,
   "kcal_100ml": 67
  },
- "dirty_water_risk": 50,
  "place_water": [
   "river",
   "brook",
@@ -410,16 +409,30 @@
   "prey": "carnivore"
  },
  "diet": {
-  "herbivore": [
-   "herbivore_food"
-  ],
-  "carnivore": [
-   "carnivore_food"
-  ],
   "omnivore": [
    "herbivore_food",
    "carnivore_food",
-   "cooked"
+   "fungus_food",
+   "cooked",
+   "staple"
+  ],
+  "herbivore": [
+   "herbivore_food",
+   "staple"
+  ],
+  "carnivore": [
+   "carnivore_food",
+   "staple"
+  ],
+  "fungivore": [
+   "fungus_food",
+   "staple"
+  ],
+  "filter": [
+   "staple"
+  ],
+  "chemotroph": [
+   "staple"
   ]
  }
 }

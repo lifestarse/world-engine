@@ -28,7 +28,8 @@
     "display",
     "guard"
    ],
-   "lead": true
+   "lead": true,
+   "kg": 40
   },
   "rodent": {
    "diet": "seeds",
@@ -50,7 +51,8 @@
     "nest",
     "mark"
    ],
-   "lead": false
+   "lead": false,
+   "kg": 0.5
   },
   "bird": {
    "diet": "seeds",
@@ -71,7 +73,8 @@
     "display",
     "guard"
    ],
-   "lead": false
+   "lead": false,
+   "kg": 1
   },
   "predator": {
    "diet": "prey",
@@ -94,7 +97,8 @@
     "guard",
     "display"
    ],
-   "lead": true
+   "lead": true,
+   "kg": 25
   },
   "fish": {
    "diet": "seeds",
@@ -109,7 +113,8 @@
    ],
    "stalk": "average",
    "behave": [],
-   "lead": false
+   "lead": false,
+   "kg": 0.4
   },
   "predatory_fish": {
    "diet": "prey",
@@ -125,7 +130,8 @@
    ],
    "stalk": "hard",
    "behave": [],
-   "lead": false
+   "lead": false,
+   "kg": 2
   }
  },
  "fish": {
@@ -150,7 +156,9 @@
    "rodent": 300,
    "bird": 150,
    "ungulate": 6,
-   "predator": 0.6
+   "predator": 0.6,
+   "fish": 400,
+   "predatory_fish": 3
   },
   "tracks_mult": 2,
   "eaten_days": 3

@@ -9,7 +9,9 @@ pub mod data;
 #[cfg(test)]
 mod tests;
 
-pub use data::{data, CraftClass, EffectKind, GroupSpec, MoreTool, Needs, Phase, Recipe, ToolField, ToolSpec};
+pub use data::{
+    data, CraftClass, EffectKind, GroupSpec, MoreTool, Needs, Phase, Recipe, ToolField, ToolSpec,
+};
 
 use crate::common::*;
 use serde::{Deserialize, Serialize};
@@ -23,7 +25,19 @@ pub const SPOIL_SHARE: f64 = 0.5;
 /// Extension factor of the remaining work on partial success (fam_craft_proc) [unverified: estimate].
 pub const PARTIAL_EXTRA: f64 = 1.25;
 /// Caps whose use does not depend on the tool being as hard as the patient.
-pub const HARDNESS_FREE: &[&str] = &["whet", "abrasive", "hammer", "anvil", "loom", "spindle", "brush", "vessel", "crucible", "vessel_heat", "mold"];
+pub const HARDNESS_FREE: &[&str] = &[
+    "whet",
+    "abrasive",
+    "hammer",
+    "anvil",
+    "loom",
+    "spindle",
+    "brush",
+    "vessel",
+    "crucible",
+    "vessel_heat",
+    "mold",
+];
 /// Fallback quality of a recipe with tool_none_ok.
 pub const TOOL_NONE_OK: f64 = 0.3;
 /// Hours a craft trace lasts: a day, longer with the kilograms worked or lost. [unverified]
@@ -67,10 +81,30 @@ impl CraftThing {
         let d = data();
         let row = d.things.things.get(word);
         let recipe = d.recipes.get(word);
-        let mat = row.map_or_else(|| recipe.and_then(|r| r.inputs.first()).and_then(|i| i.mat_any.first()).cloned().unwrap_or_else(|| fallback_mat(word).to_string()), |r| r.mat.clone());
-        let form = row.map_or_else(|| if word.starts_with("raw_") { "ware_raw".to_string() } else { "piece".to_string() }, |r| r.form.clone());
+        let mat = row.map_or_else(
+            || {
+                recipe
+                    .and_then(|r| r.inputs.first())
+                    .and_then(|i| i.mat_any.first())
+                    .cloned()
+                    .unwrap_or_else(|| fallback_mat(word).to_string())
+            },
+            |r| r.mat.clone(),
+        );
+        let form = row.map_or_else(
+            || {
+                if word.starts_with("raw_") {
+                    "ware_raw".to_string()
+                } else {
+                    "piece".to_string()
+                }
+            },
+            |r| r.form.clone(),
+        );
         let m = d.materials.get(&mat);
-        let mut props: BTreeSet<String> = m.map(|m| m.props.iter().cloned().collect()).unwrap_or_default();
+        let mut props: BTreeSet<String> = m
+            .map(|m| m.props.iter().cloned().collect())
+            .unwrap_or_default();
         if form == "fastener" {
             props.insert("fastener".into());
         }
@@ -112,7 +146,11 @@ impl CraftThing {
             return None;
         }
         let q = *self.caps.get(c)?;
-        Some(if self.marks.contains("sharp") { (q * 1.15).min(1.2) } else { q })
+        Some(if self.marks.contains("sharp") {
+            (q * we_contracts::fight::SHARP_EDGE).min(1.2)
+        } else {
+            q
+        })
     }
     fn water(&self) -> bool {
         self.props.contains("water")
@@ -141,7 +179,19 @@ pub struct CraftActor {
 
 impl CraftActor {
     pub fn human(id: ActorId) -> CraftActor {
-        CraftActor { id, able: true, awake: true, manip: vec!["hands".into(), "teeth".into()], hands_total: 2, fine: 1.0, fine_ok: true, lift_kg: 40.0, in_water: false, exhausted: 0, skill: 50.0 }
+        CraftActor {
+            id,
+            able: true,
+            awake: true,
+            manip: vec!["hands".into(), "teeth".into()],
+            hands_total: 2,
+            fine: 1.0,
+            fine_ok: true,
+            lift_kg: 40.0,
+            in_water: false,
+            exhausted: 0,
+            skill: 50.0,
+        }
     }
 }
 
@@ -162,7 +212,10 @@ impl CraftPlace {
     /// Heat of a source kind or a place kind (smithy -> forge -> 1300 C).
     pub fn heat_of(kind: &str) -> Option<f64> {
         let t = &data().things;
-        t.heat_c.get(kind).or_else(|| t.place_heat.get(kind).and_then(|k| t.heat_c.get(k))).copied()
+        t.heat_c
+            .get(kind)
+            .or_else(|| t.place_heat.get(kind).and_then(|k| t.heat_c.get(k)))
+            .copied()
     }
     /// Place water by place kind (river, well...).
     pub fn water_kind(kind: &str) -> bool {
@@ -180,7 +233,11 @@ pub struct CraftFacts {
 
 impl CraftFacts {
     pub fn new(actor: CraftActor) -> CraftFacts {
-        CraftFacts { actor, things: Vec::new(), place: CraftPlace::default() }
+        CraftFacts {
+            actor,
+            things: Vec::new(),
+            place: CraftPlace::default(),
+        }
     }
     pub fn thing(&self, id: &EntityId) -> Option<&CraftThing> {
         self.things.iter().find(|t| &t.id == id)
@@ -207,10 +264,22 @@ pub struct CraftFrame {
 
 impl CraftFrame {
     pub fn class(c: &str) -> CraftFrame {
-        CraftFrame { class: Some(c.to_string()), product: None, patient: None, instrument: None, material: Vec::new(), second: None, amount: 1 }
+        CraftFrame {
+            class: Some(c.to_string()),
+            product: None,
+            patient: None,
+            instrument: None,
+            material: Vec::new(),
+            second: None,
+            amount: 1,
+        }
     }
     pub fn make(product: &str) -> CraftFrame {
-        CraftFrame { product: Some(product.to_string()), ..CraftFrame::class("build") }.no_class()
+        CraftFrame {
+            product: Some(product.to_string()),
+            ..CraftFrame::class("build")
+        }
+        .no_class()
     }
     fn no_class(mut self) -> CraftFrame {
         self.class = None;
@@ -266,19 +335,38 @@ pub fn resolve_class(cls: Option<&str>, product: &str) -> Option<String> {
     match cls {
         None | Some("build") => Some(r.cls.clone()),
         Some(c) if c == r.cls => Some(r.cls.clone()),
-        Some(c) if [("cut", "plane"), ("mould", "fire_clay"), ("plane", "cut")].contains(&(c, r.cls.as_str())) => Some(r.cls.clone()),
+        Some(c)
+            if [("cut", "plane"), ("mould", "fire_clay"), ("plane", "cut")]
+                .contains(&(c, r.cls.as_str())) =>
+        {
+            Some(r.cls.clone())
+        }
         _ => None,
     }
 }
 
 /// allocate(recipe, frame): named things first, then held, then id; partial masses; None on shortfall.
-pub fn allocate(recipe: &Recipe, frame: &CraftFrame, facts: &CraftFacts) -> Option<Vec<(EntityId, f64)>> {
-    let named: Vec<&EntityId> = frame.patient.iter().chain(frame.material.iter()).chain(frame.second.iter()).collect();
+pub fn allocate(
+    recipe: &Recipe,
+    frame: &CraftFrame,
+    facts: &CraftFacts,
+) -> Option<Vec<(EntityId, f64)>> {
+    let named: Vec<&EntityId> = frame
+        .patient
+        .iter()
+        .chain(frame.material.iter())
+        .chain(frame.second.iter())
+        .collect();
     let mut order: Vec<&CraftThing> = facts.ordered();
     // [NEW] things with tool caps (and the named instrument) are taken last, so that a held hammer
     // is not melted into the nail it is meant to forge.
     order.retain(|t| frame.instrument.as_ref() != Some(&t.id));
-    order.sort_by_key(|t| (named.iter().position(|n| **n == t.id).unwrap_or(usize::MAX), !t.caps.is_empty()));
+    order.sort_by_key(|t| {
+        (
+            named.iter().position(|n| **n == t.id).unwrap_or(usize::MAX),
+            !t.caps.is_empty(),
+        )
+    });
     let mut used: BTreeSet<EntityId> = BTreeSet::new();
     let mut out = Vec::new();
     for inp in &recipe.inputs {
@@ -287,7 +375,11 @@ pub fn allocate(recipe: &Recipe, frame: &CraftFrame, facts: &CraftFacts) -> Opti
             if need <= 1e-9 {
                 break;
             }
-            if used.contains(&t.id) || t.broken || !inp.mat_any.contains(&t.mat) || (!inp.form_any.is_empty() && !inp.form_any.contains(&t.form)) {
+            if used.contains(&t.id)
+                || t.broken
+                || !inp.mat_any.contains(&t.mat)
+                || (!inp.form_any.is_empty() && !inp.form_any.contains(&t.form))
+            {
                 continue;
             }
             let take = t.mass_kg.min(need);
@@ -306,7 +398,13 @@ pub fn allocate(recipe: &Recipe, frame: &CraftFrame, facts: &CraftFacts) -> Opti
 }
 
 /// pick_tool: the best proper or substitute cap; organ body caps; none quality; refusal.
-pub fn pick_tool(spec: &ToolSpec, pool: &[&CraftThing], patient_hard: u8, organ: Option<&data::OrganCaps>, named: bool) -> Result<(Option<EntityId>, f64, bool), FamRefusal> {
+pub fn pick_tool(
+    spec: &ToolSpec,
+    pool: &[&CraftThing],
+    patient_hard: u8,
+    organ: Option<&data::OrganCaps>,
+    named: bool,
+) -> Result<(Option<EntityId>, f64, bool), FamRefusal> {
     let max_alt = data().actions.tempo.max_hard_alt;
     let free = HARDNESS_FREE.contains(&spec.need.as_str());
     let mut best: Option<(Option<EntityId>, f64, bool)> = None;
@@ -340,7 +438,12 @@ pub fn pick_tool(spec: &ToolSpec, pool: &[&CraftThing], patient_hard: u8, organ:
             if let Some(q) = o.caps.get(&spec.need) {
                 return Ok((None, *q, true));
             }
-            if let Some(q) = spec.alt.iter().filter_map(|(c, m)| o.caps.get(c).map(|q| q * m)).max_by(f64::total_cmp) {
+            if let Some(q) = spec
+                .alt
+                .iter()
+                .filter_map(|(c, m)| o.caps.get(c).map(|q| q * m))
+                .max_by(f64::total_cmp)
+            {
                 return Ok((None, q, true));
             }
         }
@@ -351,11 +454,26 @@ pub fn pick_tool(spec: &ToolSpec, pool: &[&CraftThing], patient_hard: u8, organ:
     if named {
         return Err(refuse("things.no_tool"));
     }
-    Err(refuse(if too_soft { "things.tool_too_soft" } else { "things.no_tool" }))
+    Err(refuse(if too_soft {
+        "things.tool_too_soft"
+    } else {
+        "things.no_tool"
+    }))
 }
 
 /// work_seconds (s12 3.3.2 step 8).
-pub fn work_seconds(scale: &str, s: f64, ref_kg: f64, mass: f64, q: f64, skill: f64, fine: f64, fine_cls: bool, recipe_s: Option<f64>, amount: u32) -> f64 {
+pub fn work_seconds(
+    scale: &str,
+    s: f64,
+    ref_kg: f64,
+    mass: f64,
+    q: f64,
+    skill: f64,
+    fine: f64,
+    fine_cls: bool,
+    recipe_s: Option<f64>,
+    amount: u32,
+) -> f64 {
     let t = &data().actions.tempo;
     let m = mass.max(1e-3);
     let base = match recipe_s {
@@ -369,7 +487,11 @@ pub fn work_seconds(scale: &str, s: f64, ref_kg: f64, mass: f64, q: f64, skill: 
         }
     };
     let sk = (skill / t.skill_ref).clamp(t.skill_floor, t.skill_cap);
-    let hand = if fine_cls { fine.max(t.fine_floor) } else { fine.max(0.5) };
+    let hand = if fine_cls {
+        fine.max(t.fine_floor)
+    } else {
+        fine.max(0.5)
+    };
     base / (q.max(0.01) * sk * hand)
 }
 

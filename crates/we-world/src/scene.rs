@@ -15,14 +15,13 @@ use serde::{Deserialize, Serialize};
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::{CodeKey, Cost, Outcome, Verdict};
-use we_contracts::control::{FeltItem, HeardItem, OutcomeView};
+use we_contracts::control::{FeltItem, HeardItem, IntentIssue, OutcomeView};
 use we_contracts::items::{Item, ItemAt};
 use we_contracts::keys::{SceneKey, VerbKey};
 use we_contracts::perception::{Percept, SpeechText};
 use we_contracts::scales::{
-    CastTier, EndKind, Feel, FeltKind, FightEndReason, HearLevel, IntentSource, ItemKind,
-    ItemState, Light, PersonSlot, PlaceMedium, Posture, RefuseReason, SceneKind, SoundKind,
-    SpeechAct, Volume,
+    CastTier, EndKind, Feel, FeltKind, FightEndReason, HearLevel, IntentSource, ItemState, Light,
+    PersonSlot, PlaceMedium, Posture, RefuseReason, SceneKind, SoundKind, SpeechAct, Volume,
 };
 use we_contracts::scene::{CastRole, Moment, MomentIntent, SceneEnd, SceneLog, SceneSpec};
 use we_contracts::simple::SimpleValue;
@@ -48,11 +47,16 @@ pub const FIGHT_THREAT: f64 = 60.0;
 /// `world.scene.death_cause` goes with it.
 pub const DEATH_CAUSE_UNKNOWN: &str = "unknown";
 
+/// Conversation range, m (w3 3.11).
+pub(crate) const CONVERSATION_M: f64 = 3.66;
+
 /// Something heard, before the speaker is turned into a handle of the listener.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HeardRaw {
     pub from: Option<ActorId>,
     pub item: HeardItem,
+    /// When it sounded.
+    pub at: Instant,
 }
 
 /// A scene the automatic opener decided on: kind, place, cast with sides, trigger.
@@ -62,8 +66,6 @@ type AutoPlan = (SceneKind, PlaceId, Vec<(PersonId, Option<u64>)>, String);
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct Inbox {
     pub heard: Vec<HeardRaw>,
-    /// People who introduced themselves (a greeting heard as words within conversation range).
-    pub met: Vec<PersonId>,
     pub felt: Vec<FeltItem>,
     pub results: Vec<OutcomeView>,
 }
@@ -77,6 +79,31 @@ pub struct SaidNow {
     pub hearers: Vec<ActorId>,
 }
 
+/// A line that reached the ear of a sleeper: his if the next perceive point wakes him by a sound, else lost.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Unheard {
+    pub speaker: ActorId,
+    pub text: String,
+    pub volume: Volume,
+    pub act: SpeechAct,
+    pub level: HearLevel,
+    /// He was named, or the line was for a group he is of.
+    pub addressed: bool,
+    pub at: Instant,
+}
+
+/// The strongest thing one person did to another in the fight of the scene, as the other felt it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FeltDeed {
+    /// Fight code of the row ("hit"): the kind of the memory.
+    pub code: String,
+    /// Emotion key of the salience table.
+    pub emotion: String,
+    pub strength: u8,
+    /// He perceived the doer at some such moment, so the memory names him.
+    pub known: bool,
+}
+
 /// A line said in a moment: words, volume, act.
 type Say = (SpeechText, Volume, SpeechAct);
 
@@ -84,6 +111,8 @@ type Say = (SpeechText, Volume, SpeechAct);
 struct LinkMove {
     /// How the actor feels about it.
     feel: Feel,
+    /// Why, when `feel` is `Refused`.
+    refusal: Option<RefuseReason>,
     /// It was refused before anything of it was tried: his body does no work for it.
     refused: bool,
     /// What the actor says in the moment: his own words, or the line of an action that is speech.
@@ -151,6 +180,9 @@ pub struct SceneRun {
     /// and the act.
     #[serde(default, with = "we_contracts::validate::pairs")]
     pub asked: BTreeMap<ActorId, (ActorId, SpeechAct)>,
+    /// Lines said to sleepers since the last perceive point.
+    #[serde(default, with = "we_contracts::validate::pairs")]
+    pub unheard: BTreeMap<ActorId, Vec<Unheard>>,
     /// \[NEW\] Visitors just in, who greet in their first moment.
     #[serde(default)]
     pub greet: BTreeSet<ActorId>,
@@ -166,6 +198,16 @@ pub struct SceneRun {
     /// \[NEW\] Consecutive moments in which no chaser perceived any quarry (chase scenes).
     #[serde(default)]
     pub quarry_unseen: u32,
+    /// (speaker, hearer) -> the last minute the hearer understood his words. Threats and insults are no talk.
+    #[serde(with = "we_contracts::validate::pairs")]
+    pub words: BTreeMap<(ActorId, ActorId), i64>,
+    /// (who felt it, who did it) -> the strongest fight deed; felt when he leaves or at the end.
+    #[serde(with = "we_contracts::validate::pairs")]
+    pub felt: BTreeMap<(ActorId, ActorId), FeltDeed>,
+    /// When the bodies that did not live to the moment being resolved died. The same moment empties it,
+    /// so it is not saved.
+    #[serde(skip)]
+    pub died_at: BTreeMap<PersonId, Instant>,
     /// \[NEW\] Rows of `scene.diag` (the gaps of the links) already handed to the world: a scan
     /// cursor only, so that a moment does not go through the old rows again. It is not saved. A
     /// restored run goes through them once more, and `WorldState.gaps`, which is saved, keeps each
@@ -198,12 +240,22 @@ impl SceneRun {
             .filter_map(|a| a.person())
             .collect()
     }
+    /// There is water to swim, hold and drown in: a water place, or a flood standing there now.
+    pub fn wet(&self) -> bool {
+        self.water
+            || self
+                .scene
+                .env
+                .as_ref()
+                .and_then(|e| e.water.as_ref())
+                .is_some_and(|w| w.depth_m > 0.0)
+    }
 }
 
 /// The body environment of a cast member: the scene's own point in the gravity and air of the scene; a
 /// scene without one takes the site's `outside`, where only the slope is known without weather. A room without a point
-/// still has a level, dry floor (as `surround::inside_point` and the dwelling of `we_sim::sky`),
-/// and its light is unknown: the ground and the light outside are not those of the room.
+/// still has a level floor, dry unless a flood stands in it (as `surround::inside_point` and the dwelling
+/// of `we_sim::sky`), and its light is unknown: the ground and the light outside are not those of the room.
 fn body_env_in(
     s: &Scene,
     b: &we_body::body::Body,
@@ -220,9 +272,14 @@ fn body_env_in(
     if s.light == Light::Outdoor {
         return out;
     }
+    let surface = if out.depth_m.is_some_and(|d| d > 0.0) {
+        out.surface
+    } else {
+        Some(we_contracts::scales::Surface::Dry)
+    };
     we_contracts::body::BodyEnv {
         slope_deg: Some(0.0),
-        surface: Some(we_contracts::scales::Surface::Dry),
+        surface,
         lux: None,
         ..out
     }
@@ -245,7 +302,7 @@ fn ground_in(
     }
 }
 
-/// How the leave of a cast member ended for him, when he did not go.
+/// How the leave of a cast member ended for him.
 fn leave_view(feel: Feel, refusal: Option<RefuseReason>) -> Option<OutcomeView> {
     VerbKey::new("leave").ok().map(|verb| OutcomeView {
         verb,
@@ -256,6 +313,43 @@ fn leave_view(feel: Feel, refusal: Option<RefuseReason>) -> Option<OutcomeView> 
     })
 }
 
+/// What an actor hears of an intent that came to nothing: he waited, and why. None when none of its
+/// issues stopped it.
+pub(crate) fn wait_view(issues: &[IntentIssue]) -> Option<OutcomeView> {
+    if !issues.iter().any(|i| i.blocks()) {
+        return None;
+    }
+    VerbKey::new("wait").ok().map(|verb| OutcomeView {
+        verb,
+        feel: Feel::Refused,
+        degree: None,
+        refusal: None,
+        issues: issues.to_vec(),
+    })
+}
+
+/// Why a link refused, for the actor.
+fn port_refusal(f: &PortFail) -> RefuseReason {
+    use RefuseReason as R;
+    match f {
+        PortFail::NoFire => R::PlaceNoFire,
+        PortFail::NoItem => R::ThingNone,
+        PortFail::NoContainer => R::ThingNoTool,
+        PortFail::NoWater | PortFail::NoRain => R::PlaceNoWater,
+        PortFail::NoEcon => R::CostMoney,
+        PortFail::NoAir | PortFail::NoMedium => R::PlaceMedium,
+        PortFail::NoLight => R::PlaceDark,
+        PortFail::NoBody => R::BodyDown,
+        PortFail::NoCreature => R::ThingNotSeen,
+        PortFail::NoVerb => R::Unclear,
+        PortFail::NoReach => R::ThingNoReach,
+        PortFail::NoWords => R::SpeechNoWords,
+        PortFail::Wet | PortFail::Transfer(_) => R::ThingUnfit,
+        PortFail::Species => R::SpeciesCannot,
+        PortFail::NoEnv | PortFail::NoPort => R::World,
+    }
+}
+
 /// The kind code and the cause code of a body event, as `moment::body_cue` and the world event
 /// read them. The contract event has no cause, so that one comes from the body's own event.
 fn body_event_codes(e: &we_body::types::BodyEvent) -> (String, Option<String>) {
@@ -264,30 +358,23 @@ fn body_event_codes(e: &we_body::types::BodyEvent) -> (String, Option<String>) {
 }
 
 /// Whether the scene has a thing where its record has it: on the same one in the same slot, or lying
-/// at the place of the scene.
+/// at the place of the scene. What is inside another thing has no copy in the scene.
 fn copy_in_step(s: &Scene, it: &Item) -> bool {
     s.items.get(&it.id).is_some_and(|x| match &it.at {
         ItemAt::Person { slot, holder } => x.holder == Some(*holder) && x.slot == Some(*slot),
         ItemAt::Place { holder, .. } => x.holder.is_none() && *holder == s.place,
+        ItemAt::In { .. } => true,
     })
 }
 
-/// The scene item of a thing `actor` has on him in `slot`, from its world record.
-fn scene_item(it: &Item, actor: ActorId, slot: PersonSlot) -> SceneItem {
-    let spec = it.spec.as_str();
-    let mut x = SceneItem::new(it.id, spec, it.kind, it.mass_kg);
-    x.holder = Some(actor);
+/// The scene item of a thing `actor` has on him in `slot`, from its world record at `now`; `sharp` as the
+/// acts know it (`Engine::is_sharp`).
+fn scene_item(it: &Item, actor: ActorId, slot: PersonSlot, sharp: bool, now: Instant) -> SceneItem {
+    let mut x = SceneItem::from_item(it, Some(actor), now);
     x.slot = Some(slot);
-    x.state = it.state;
     x.worn = slot == PersonSlot::Worn;
-    x.wet = it.state == ItemState::Wet;
-    if x.wet {
-        x.soak_kg = it.soak;
-    }
-    if it.kind == ItemKind::Weapon {
-        x.weapon = we_contracts::keys::WeaponKey::new(spec).ok();
-    }
-    x.torch = spec == "torch";
+    x.at = None;
+    x.sharp = sharp;
     x
 }
 
@@ -321,7 +408,10 @@ impl<S: EventStore> Engine<S> {
         self.emit(WorldEvent::SceneRequested {
             spec: Box::new(spec.clone()),
         });
-        self.open_scene_inner(spec, None)
+        let got = self.open_scene_inner(spec, None);
+        // The request is in the record also when it was refused.
+        self.commit_input().map_err(SceneError::Commit)?;
+        got
     }
 
     /// Cast roles without a side get the world's sides (w3 3.3 "before a full run",
@@ -369,7 +459,6 @@ impl<S: EventStore> Engine<S> {
         }
         spec
     }
-
 }
 
 /// \[NEW\] Moments without any chaser perceiving the quarry after which a chase is lost.
@@ -411,7 +500,7 @@ mod resolve_moment;
 mod bodies;
 
 mod speech;
-use speech::*;
+pub(crate) use speech::*;
 
 mod run_and_close;
 pub(crate) use run_and_close::*;

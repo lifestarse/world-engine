@@ -23,9 +23,24 @@ pub const D_LANG: Domain = Domain("sim.lang");
 
 /// Births (`vital`) \[NEW\].
 pub const D_VITAL: Domain = Domain("sim.vital");
+/// First cases of illnesses and foul water (`illness`) \[NEW\].
+pub const D_ILL: Domain = Domain("sim.illness");
 
 /// All domains of this crate (checked for uniqueness by we-world).
-pub const DOMAINS: &[Domain] = &[D_PERSON, D_LIFE, D_ORIGIN, D_HOME, D_GUEST, D_PATCH, D_WIDE, D_LAW, D_LANG, D_VITAL, crate::hazards::DOMAIN_PLACES];
+pub const DOMAINS: &[Domain] = &[
+    D_PERSON,
+    D_LIFE,
+    D_ORIGIN,
+    D_HOME,
+    D_GUEST,
+    D_PATCH,
+    D_WIDE,
+    D_LAW,
+    D_LANG,
+    D_VITAL,
+    D_ILL,
+    crate::hazards::DOMAIN_PLACES,
+];
 
 /// Root stream of one domain.
 pub fn stream(seed: WorldSeed, d: Domain) -> Stream {

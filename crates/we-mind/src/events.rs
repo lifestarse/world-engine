@@ -58,7 +58,7 @@ payload!(/// A theft was attempted.
 payload!(/// [NEW] Fear changed.
     FearChanged, "mind.fear_changed" { pid: PersonId, fear: f64 });
 payload!(/// [NEW] A closed-form background day was summarised.
-    BackgroundDay, "mind.background_day" { pid: PersonId, day: i64, meals: u32, wage: Money, rent_paid: Money, health_event: bool });
+    BackgroundDay, "mind.background_day" { pid: PersonId, day: i64, meals: u32, wage: Money, rent_paid: Money });
 
 /// Every event kind of this crate with its audience.
 pub const KIND_AUDIENCES: &[(&str, Audience)] = &[
@@ -175,8 +175,27 @@ impl MindEvent {
 pub fn from_agency(e: &crate::agency::queue::AgencyEvent) -> Option<MindEvent> {
     use crate::agency::queue::AgencyEvent as A;
     match e {
-        A::Chosen { pid, verb, role, target, pm, minutes } => Some(MindEvent::ActionChosen(ActionChosen { pid: *pid, verb: verb.clone(), role: *role, target: *target, pm: *pm, minutes: *minutes })),
-        A::Refused { pid, verb, law, pm } => Some(MindEvent::ActionRefused(ActionRefused { pid: *pid, verb: verb.clone(), law: law.clone(), pm: *pm })),
+        A::Chosen {
+            pid,
+            verb,
+            role,
+            target,
+            pm,
+            minutes,
+        } => Some(MindEvent::ActionChosen(ActionChosen {
+            pid: *pid,
+            verb: verb.clone(),
+            role: *role,
+            target: *target,
+            pm: *pm,
+            minutes: *minutes,
+        })),
+        A::Refused { pid, verb, law, pm } => Some(MindEvent::ActionRefused(ActionRefused {
+            pid: *pid,
+            verb: verb.clone(),
+            law: law.clone(),
+            pm: *pm,
+        })),
         A::Idle { .. } => None,
     }
 }
@@ -190,16 +209,37 @@ mod tests {
     fn kinds_unique_and_roundtrip() {
         assert!(we_core::event::check_kinds(&[KIND_AUDIENCES, we_checks::KIND_AUDIENCES]).is_ok());
         let evs = vec![
-            MindEvent::SkillGained(SkillGained { pid: PersonId(1), skill: SkillId::CRAFT, gain: 3 }),
-            MindEvent::ActionChosen(ActionChosen { pid: PersonId(1), verb: vkey("eat"), role: Some(Role::Eat), target: None, pm: 5, minutes: 30 }),
-            MindEvent::FearChanged(FearChanged { pid: PersonId(2), fear: 12.5 }),
-            MindEvent::Transfer(Transfer { from: Party::World, to: Party::Person(PersonId(3)), what: What::Cash, amount: 4 }),
+            MindEvent::SkillGained(SkillGained {
+                pid: PersonId(1),
+                skill: SkillId::CRAFT,
+                gain: 3,
+            }),
+            MindEvent::ActionChosen(ActionChosen {
+                pid: PersonId(1),
+                verb: vkey("eat"),
+                role: Some(Role::Eat),
+                target: None,
+                pm: 5,
+                minutes: 30,
+            }),
+            MindEvent::FearChanged(FearChanged {
+                pid: PersonId(2),
+                fear: 12.5,
+            }),
+            MindEvent::Transfer(Transfer {
+                from: Party::World,
+                to: Party::Person(PersonId(3)),
+                what: What::Cash,
+                amount: 4,
+            }),
         ];
         for e in &evs {
             let rec = e.to_event(Instant::at_minute(10), Scope::World).unwrap();
             assert_eq!(rec.kind, e.kind());
         }
-        let rec = evs[0].to_event(Instant::at_minute(10), Scope::World).unwrap();
+        let rec = evs[0]
+            .to_event(Instant::at_minute(10), Scope::World)
+            .unwrap();
         assert_eq!(rec.decode::<SkillGained>().unwrap().unwrap().gain, 3);
         assert_eq!(rec.actor, Some(ActorId::Person(PersonId(1))));
     }

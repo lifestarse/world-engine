@@ -101,12 +101,9 @@ we-space place graphs); daily illness exposure from people in the same place.
     - RESOLVED (merge 8161df5): c, as the world gap `sim.body.wound_row` (r1-body-wiring section below). OPEN: b.
 30. we-hazards / scene layer: s10 3.10 scene-time hazards (harm to scene actors at the start minute, cues) need the
     scene window; we-sim only skips scene-held persons in `local_day`. Open wild patches are not treated as scenes.
-    - OPEN: `DailySystem::Hazards` steps the local day that has just ended, so the events of the current day are
-      not in the ledger while a scene of that day runs; a scene meets only an event carried over midnight (a
-      tsunami arriving the next day, a long storm). Wanted: draw the events of a day at its start and apply
-      each consequence when the clock passes the start of the event.
-    - OPEN: the daily pass marks an event `done` at midnight, also for people an open scene still holds; who the
-      scene did not settle by then is never settled.
+    - MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 65 as amended; not built yet): the events of a local day are drawn when it begins, and each
+      strikes once, when the clock passes its minute: outside scenes by the world, in a scene by the scene. Nothing is marked done for
+      people whom nobody has settled yet.
 
 ## Integration round 1 status (2026-12-20)
 
@@ -211,10 +208,11 @@ New requests:
       `DISPLACE_LEVEL` or more; hazards write that row for the address a person loses, as household fires do).
       A full street leads on to the next streets, then to the next flat numbers; a settlement with no free address
       leaves people without one, with the gap `sim.homes.no_address` (once per site).
-    - OPEN: the damage rows (`HazardLedger.damage` of level 3 or more and `wide.damage`) are never cleared, because
+    - MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 90; not built yet): damage is repaired and the address comes back into use. It was: the damage rows (`HazardLedger.damage` of level 3 or more and `wide.damage`) are never cleared, because
       nothing rebuilds a house, so a lost address stays out of use for good. `homes::plan` also gives no address to a
       household whose head is itself placed later in the same plan.
-    - OPEN (we-links / we-world): fight morale and the non-hazard threats of scenes do not raise the stored fear.
+    - DONE (28 Dec 2026, fix/r11-links; not built yet): fight morale and the non-hazard threats of scenes raise the stored fear (`body::fear_step` and
+      `hazards::note_fright`).
 33. we-world (WSPEC-05): a trip port for `travel` (society `trip`: same-landmass check, rail by
     tech, minutes and mode) and a transit between sites; we-sim has no political map.
 34. we-links / we-body (REQ-LINKS-11): a population port (PopulationParams of a site and the
@@ -257,7 +255,10 @@ Still open (new):
 38. we-world / we-sim (life:WB-03 sinks): a tax rate in `PolityFacts` (we-society `StateCard.tax`) so
     a household can pay its polity; adding the field breaks the struct literals in we-world
     genesis.rs and we-links tests, and w1 has no person-level tax rule (owner decision).
-39. OPEN - we-mind / we-sim (requests/we-hazards.md 6): no purchase reads the grain price of a site.
+    [28 Dec 2026, fix/r11-links, DECISIONS 84: the rate is known to the world (`PolityFacts.state.tax`, fact `polity.c<id>.tax`); collecting it waits for the rule.]
+39. MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 95; not built yet); the owner may still set the number: `FOOD_GRAIN_SHARE` = 0.4 [unverified].
+    At the default elasticity a lost half of the harvest gives grain x10.08 and food x4.63: food goes from 13 % to 60 % of the reference
+    income. The request was (requests/we-hazards.md 6): no purchase reads the grain price of a site.
     `we_sim::hazards::grain_price_factor(st, site)` (the local drought shock times the cataclysm food shock) is called
     only from tests, and `we_links::hazards::price_factor` has no caller. Food is priced by we-mind
     `person::money::unit_price` / `meal_price` from the reference income alone (`person/verbs.rs`, `agency/planner.rs`,
@@ -275,13 +276,13 @@ Still open (new):
     hunger. A discharged soldier had the same fault. Needed: the release goes through `daily::pass_off_screen` at the
     midnight of `law::step`, with a test like `polity` `a_discharged_soldier_brings_no_hunger_home`. Moves goldens
     of windows with a release.
-41. OPEN - we-sim (known limit of DECISIONS 60, folded days; found by reading, not run): `household::purse_head` decides
+41. MENDED IN CODE (28 Dec 2026, fix/r11-links; not built yet; a home is lost from the minute it fell, DECISIONS 63 and 90) - we-sim (known limit of DECISIONS 60, folded days; found by reading, not run): `household::purse_head` decides
     "same roof" by the raw `ext.home`, which names a lost home until the place graph is rebuilt, and nothing rebuilds it
     inside a fold. Who loses a home there and moves in with the household head shares the purse only after the fold.
     Needed: compare the present dwellings, as `hazards::home_on` does, with a test of a home lost inside a fold. We-world
     `the_place_graphs_follow_the_homes_inside_a_long_skip` proves the refresh at each midnight by the shared purse, so
     it then needs another witness.
-42. OPEN - we-sim (known limit of DECISIONS 60, sampled days; found by reading, not run): `daily::sampled_economy` does
+42. MENDED IN CODE (28 Dec 2026, fix/r11-links; not built yet; the sampled part lives month by month on the real household, DECISIONS 92) - we-sim (known limit of DECISIONS 60, sampled days; found by reading, not run): `daily::sampled_economy` does
     not apply the goods and the money of a sampled day to its copy of the economy, so all 7 sample days start from the
     same larder: with food in it at the start the days have no food cost at all, with an empty one about double. Needed:
     apply the effects of each sampled day to the copy, with a test that compares the sampled cost of a stretch with the
@@ -443,7 +444,7 @@ Read from the code only; nothing was built, run or blessed. For the build step:
 
 ## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
 
-- OPEN (new):
+- MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 97 and 101; not built yet; only the mouth stays that of a human). The request was:
 41. we-sim / we-body / we-world (follows from we-cosmos item 3): the people of a running world must take body mass and
     sexes from the `SpeciesProfile` of the world's biosphere. Today `WorldState::add_person_at` only stores
     `PersonInit.species`; it builds the body with `we_body::profile::make_profile`, which takes no species, and draws a
@@ -629,11 +630,12 @@ What had to hold before the bless, and did:
   in the house fires.
 - RESOLVED (merge 0b40d43): `wide::house_fires` rolls a death only for a resident who is inside his burning home; an unknown place is
   the gap `sim.hazards.no_place`.
-- OPEN: a guest in a burning home is not harmed by the fire.
+- MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 63; not built yet): everybody inside a burning home is rolled, guests too.
 - RESOLVED (merge 0b40d43): days caught up after a site leaves the Statistical tier find its people at home in all three hazard
   passes: `stand_of` reads the registry only for a day its people were stepped through (`DayMode::Watched`; tests
   `s12_a_day_caught_up_later_finds_people_at_home`, `s12_the_people_of_folded_days_are_at_home`).
-- OPEN: squad members on Active sites still use a registry place that nobody updates.
+- MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 102; not built yet): soldiers in service stand in the camp, on Active sites too. Test:
+  `a_soldier_stands_in_the_camp_and_not_in_his_burning_home`.
 - `SNAPSHOT_FORMAT` is 16 here; if another branch takes 16 first, the later merge takes the next free number.
 - OPEN: `HazardLedger.fled` is never cleared, so a second flight from the own home of the same person is not told.
 - OPEN (requests/we-space.md 7, 8; DECISIONS.md 62): `item_act` (ports.rs) moves a thing without asking `Body::hold_limits`, so
@@ -705,9 +707,9 @@ above except the outdoor workplaces, which came later and were blessed on their 
   muster. Tests: `daily::fold_tests::{a_settlement_has_the_people_of_its_year, the_people_of_a_year_do_not_depend_on_the_skip}`.
 - RESOLVED (dead-won#1): sleep is read on the clock of the body (`Person::body_min`) in scenes and next door. Tests: we-links
   `the_sleep_phase_does_not_count_the_days_of_a_fold`, we-world `a_neighbour_is_awake_by_the_clock_of_the_moment`.
-- OPEN - we-sim (known limits of DECISIONS 66; found by reading, not run): the day a skip begins in runs the economy of a whole off-screen
+- MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 92; not built yet) - we-sim (known limits of DECISIONS 66; found by reading, not run): the day a skip begins in runs the economy of a whole off-screen
   day on top of the part lived on screen, and a day that begins off screen and ends in focus has no talks for its first part.
-- OPEN - we-sim / we-mind (known limit of DECISIONS 66; found by reading, not run): a prisoner of a site out of focus lives the ordinary
+- MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 92; not built yet; `work::withhold`, `NoWork::Custody`) - we-sim / we-mind (known limit of DECISIONS 66; found by reading, not run): a prisoner of a site out of focus lives the ordinary
   background day (`agency::background::background_day`): the row says he worked, the skill of his job is used and grows, and he buys his food
   from his own purse. Needed: `BackgroundCtx` says that he is in custody, and such a day has no work and no shopping. The wage is right already.
 - Goldens that move: every fingerprint (`acts_from`, `SNAPSHOT_FORMAT` 17); the planet worlds also by the people of their

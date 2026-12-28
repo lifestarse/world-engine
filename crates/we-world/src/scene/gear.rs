@@ -1,9 +1,60 @@
 //! Keeps the things in open scenes in step with the world records when acts, broken-off acts or link effects change them.
 
 use super::*;
+use we_contracts::effect::{Effect, Party};
+use we_contracts::scales::PlaceSlot;
+
+/// Effects that stand or fall together: a thing with its new owner, a payment with its goods. The order
+/// stays; whatever else a moment left is applied one by one.
+fn link_batches(fx: &[Effect]) -> Vec<Vec<Effect>> {
+    let mut out: Vec<Vec<Effect>> = Vec::new();
+    for e in fx {
+        match out.last_mut() {
+            Some(b) if b.iter().any(|x| paired(x, e)) => b.push(e.clone()),
+            _ => out.push(vec![e.clone()]),
+        }
+    }
+    out
+}
+
+/// A move and the change of owner of one thing, or a payment next to a thing that comes to the payer.
+fn paired(a: &Effect, b: &Effect) -> bool {
+    match (a, b) {
+        (Effect::ItemMoved { item: x, .. }, Effect::ItemOwner { item: y, .. }) => x == y,
+        _ => {
+            pays(a).is_some_and(|p| gets(b) == Some(p))
+                || pays(b).is_some_and(|p| gets(a) == Some(p))
+        }
+    }
+}
+
+/// Who pays by this effect.
+fn pays(e: &Effect) -> Option<PersonId> {
+    match e {
+        Effect::Money {
+            from: Party::Person(p),
+            ..
+        } => Some(*p),
+        _ => None,
+    }
+}
+
+/// Who gets a thing by this effect.
+fn gets(e: &Effect) -> Option<PersonId> {
+    match e {
+        Effect::ItemMoved {
+            to: ItemAt::Person { holder, .. },
+            ..
+        } => holder.person(),
+        Effect::Thing {
+            to: Party::Person(p),
+            ..
+        } => Some(*p),
+        _ => None,
+    }
+}
 
 impl<S: EventStore> Engine<S> {
-
     /// Runs something that acts on the world records from inside a scene (a free act, a step or the
     /// break-off of a long act) and brings the scene's own copy of the things it changed in step.
     /// The links read that copy (`Scene.items`, `SceneActor.hands`), not the records. The other open
@@ -17,6 +68,8 @@ impl<S: EventStore> Engine<S> {
         let before = self.gear_records(&run.scene);
         let (r, moved) = self.moves_of(|e| e.with_open_gear(|e| act(e, run)));
         self.refresh_gear(&mut run.scene, &before, &moved);
+        // Where a thrown thing came down is told by now.
+        self.thrown_at.clear();
         r
     }
 
@@ -41,7 +94,10 @@ impl<S: EventStore> Engine<S> {
 
     /// Runs `act` and returns the things it moved (`note_moves`) with its result. An outer call
     /// learns of them too.
-    pub(super) fn moves_of<R>(&mut self, act: impl FnOnce(&mut Self) -> R) -> (R, BTreeSet<ItemId>) {
+    pub(super) fn moves_of<R>(
+        &mut self,
+        act: impl FnOnce(&mut Self) -> R,
+    ) -> (R, BTreeSet<ItemId>) {
         let outer = self.moves_seen.replace(BTreeSet::new());
         let r = act(self);
         let moved = std::mem::replace(&mut self.moves_seen, outer).unwrap_or_default();
@@ -69,14 +125,65 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Applies the effects the links of a scene left (`Scene.effects`) to the world state. That scene
-    /// has them already; the other open ones take over what became of their things.
-    pub(super) fn apply_link_effects(&mut self, fx: &[we_contracts::effect::Effect], at: Instant) {
+    /// has them already; the other open ones take over what became of their things. What belongs together
+    /// is applied together (`link_batches`); one that fails is a gap and does not take the others with it.
+    pub(crate) fn apply_link_effects(&mut self, fx: &[Effect], at: Instant) {
         if fx.is_empty() {
             return;
         }
-        self.with_open_gear(|e| match we_sim::apply_effects(&mut e.st, &e.or, fx, None, at) {
-            Ok(ev) => e.log_sim(ev),
-            Err(err) => e.gap("world.scene.effects", err.to_string()),
+        self.with_open_gear(|e| {
+            for batch in link_batches(fx) {
+                match we_sim::apply_effects(&mut e.st, &e.or, &batch, None, at) {
+                    Ok(ev) => e.log_sim(ev),
+                    Err(err) => e.gap("world.scene.effects", err.to_string()),
+                }
+            }
+        });
+    }
+
+    /// Brings the world records of the things of a scene in step with where the scene has them: of all
+    /// (`who` = None), or of those `who` has or had by the record. A thing the scene used up and one
+    /// without a record are left out. The owner does not change: a wrested sword is still its owner's.
+    pub(super) fn fold_gear(&mut self, s: &Scene, who: Option<ActorId>, at: Instant) {
+        let mut fx: Vec<Effect> = Vec::new();
+        for (i, x) in &s.items {
+            if s.consumed.contains(i) {
+                continue;
+            }
+            let Some(it) = self.st.items.get(*i) else {
+                continue;
+            };
+            let theirs = who.is_none() || x.holder == who || it.at.holder_actor() == who;
+            if !theirs || copy_in_step(s, it) {
+                continue;
+            }
+            let to = match x.holder {
+                Some(holder) => {
+                    let held = s.actors.get(&holder).is_some_and(|a| a.holds(*i));
+                    let Some(slot) = x.slot.or(held.then_some(PersonSlot::Hand)) else {
+                        self.gap("world.scene.fold", format!("{i}: no slot"));
+                        continue;
+                    };
+                    ItemAt::Person { slot, holder }
+                }
+                None => ItemAt::Place {
+                    slot: PlaceSlot::Place,
+                    holder: s.place,
+                    pos: x.at,
+                },
+            };
+            fx.push(Effect::ItemMoved { item: *i, to });
+        }
+        if fx.is_empty() {
+            return;
+        }
+        self.with_open_gear(|e| {
+            for one in &fx {
+                match we_sim::apply_effects(&mut e.st, &e.or, std::slice::from_ref(one), None, at) {
+                    Ok(ev) => e.log_sim(ev),
+                    Err(err) => e.gap("world.scene.effects", err.to_string()),
+                }
+            }
         });
     }
 
@@ -96,18 +203,21 @@ impl<S: EventStore> Engine<S> {
             .iter()
             .filter(|it| {
                 s.items.contains_key(&it.id)
-                    || it.at.holder_actor().is_some_and(|a| s.actors.contains_key(&a))
+                    || it
+                        .at
+                        .holder_actor()
+                        .is_some_and(|a| s.actors.contains_key(&a))
             })
             .map(|it| (it.id, it.clone()))
             .collect()
     }
 
     /// Carries what changed in the records since `before` into the scene: where a thing is (holder,
-    /// slot, worn, hands), its state, the water in it and its mass. Only a changed field is written (the
-    /// state and the water go together): the links keep changes of their own in the scene copy (a thing
+    /// slot, worn, hands), its state, the water in it, how long it has burnt and its mass. Only a changed
+    /// field is written (the state, the water and the burning go together), and how sharp it is: the links keep changes of their own in the scene copy (a thing
     /// drawn, lit or stowed there) that the record does not know. Such a change of where a thing is ends
     /// when an act moves the thing (`moved`), also to where its record had it all along. A thing whose
-    /// record is gone, or that went to somebody or somewhere outside the scene, leaves it; one that came
+    /// record is gone, or that went into another thing, to somebody or somewhere outside the scene, leaves it; one that came
     /// to the cast enters it, unless it was used up in the scene.
     pub(super) fn refresh_gear(
         &self,
@@ -136,11 +246,12 @@ impl<S: EventStore> Engine<S> {
                 s.touch.hand.remove(&i);
                 s.touch.origin.remove(&i);
                 match now.map(|it| (it, &it.at)) {
-                    Some((it, ItemAt::Person { slot, holder })) if s.actors.contains_key(holder) => {
-                        let x = s
-                            .items
-                            .entry(i)
-                            .or_insert_with(|| scene_item(it, *holder, *slot));
+                    Some((it, ItemAt::Person { slot, holder }))
+                        if s.actors.contains_key(holder) =>
+                    {
+                        let x = s.items.entry(i).or_insert_with(|| {
+                            scene_item(it, *holder, *slot, self.is_sharp(i), self.st.now)
+                        });
                         x.holder = Some(*holder);
                         x.slot = Some(*slot);
                         x.worn = *slot == PersonSlot::Worn;
@@ -150,9 +261,14 @@ impl<S: EventStore> Engine<S> {
                         }
                     }
                     Some((_, ItemAt::Place { holder, pos, .. })) if *holder == s.place => {
-                        // An act names the place, not the point: the thing lies where the one who
-                        // had it stands.
-                        let feet = s.items.get(&i).and_then(|x| x.holder).and_then(|h| s.pos(h));
+                        // An act names the place, not the point: a thrown thing lies with the one it
+                        // was thrown at, any other where the one who had it stands.
+                        let feet = self
+                            .thrown_at
+                            .get(&i)
+                            .copied()
+                            .or(s.items.get(&i).and_then(|x| x.holder))
+                            .and_then(|h| s.pos(h));
                         if let Some(x) = s.items.get_mut(&i) {
                             x.holder = None;
                             x.slot = None;
@@ -165,13 +281,16 @@ impl<S: EventStore> Engine<S> {
                     }
                 }
             }
-            let (Some(was), Some(now), Some(x)) = (was, now, s.items.get_mut(&i)) else {
+            let (Some(now), Some(x)) = (now, s.items.get_mut(&i)) else {
                 continue;
             };
+            x.sharp = self.is_sharp(i);
+            let Some(was) = was else { continue };
             if was.state != now.state || was.soak != now.soak {
                 x.state = now.state;
                 x.wet = now.state == ItemState::Wet;
                 x.soak_kg = if x.wet { now.soak } else { None };
+                x.burnt_s = now.burnt_s_at(self.st.now);
             }
             if was.mass_kg != now.mass_kg {
                 x.mass_kg = now.mass_kg;
@@ -179,12 +298,8 @@ impl<S: EventStore> Engine<S> {
         }
         // After every hand is emptied of what left it: a swap finds the hands free.
         for (a, i) in to_hand {
-            let grips = s.items.get(&i).map_or(1, |x| usize::from(x.grips.max(1)));
-            if let Some(x) = s.actors.get_mut(&a) {
-                for h in x.hands.iter_mut().filter(|h| h.is_none()).take(grips) {
-                    *h = Some(i);
-                }
-            }
+            // No hand free: it stays among his things, as when he came in with it.
+            s.take_in_hands(a, i);
         }
     }
 }

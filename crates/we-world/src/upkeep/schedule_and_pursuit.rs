@@ -1,11 +1,13 @@
 //! Who leaves a scene for work, the day plan of a person and the scenes opened from it, and the pursuit after a fight.
 
 use super::*;
+use we_sim::oracles::RoadTime;
 
 impl<S: EventStore> Engine<S> {
     /// Who leaves a non-fight scene by schedule this moment (w3 3.14): a non-lead, able,
     /// awake member whose shift (with the road to work) is due, unless the scene is at his
-    /// workplace. He goes to the street.
+    /// workplace. He goes to the street; from the street he goes to his workplace, when there is a way
+    /// and its door lets him in. Nobody leaves for a workplace he cannot get to.
     pub(crate) fn schedule_leavers(&self, run: &SceneRun, at: Instant) -> Vec<(ActorId, PlaceId)> {
         let mut out = Vec::new();
         if !self.cfg.scene.leave_by_schedule || run.spec.kind.has_fight_order() {
@@ -14,11 +16,7 @@ impl<S: EventStore> Engine<S> {
         let Some(g) = self.graphs.get(&run.site) else {
             return out;
         };
-        let street = if g.street != run.spec.place {
-            g.street
-        } else {
-            return out;
-        };
+        let from_street = g.street == run.spec.place;
         let leads: BTreeSet<ActorId> = run
             .spec
             .cast
@@ -77,8 +75,29 @@ impl<S: EventStore> Engine<S> {
                 ));
             // Who cannot walk goes nowhere, as in the daily commute (DECISIONS.md 54). Asked last:
             // it reads the whole body, and in most moments nobody is due.
-            if is_due && !self.cannot_walk(a, at) {
-                out.push((a, street));
+            if !is_due || self.cannot_walk(a, at) {
+                continue;
+            }
+            // A closed road has the lead 0 and would send him at the start of the shift.
+            let closed = || {
+                we_sim::flood::any(&self.st, run.site, at)
+                    && job.place.is_some_and(|w| {
+                        self.or.road_time(&self.st, pid, run.spec.place, w, at)
+                            == RoadTime::CannotWalk
+                    })
+            };
+            if !from_street {
+                if !closed() {
+                    out.push((a, g.street));
+                }
+                continue;
+            }
+            let Some(work) = job.place.filter(|w| g.place(*w).is_some()) else {
+                continue;
+            };
+            let there = matches!(self.go_road(pid, work, at), RoadTime::Minutes(_));
+            if there && !self.or.barred(&self.st, pid, run.spec.place, work) {
+                out.push((a, work));
             }
         }
         out
@@ -138,7 +157,10 @@ impl<S: EventStore> Engine<S> {
     pub fn open_planned(&mut self, pid: PersonId) -> Result<Option<SceneId>, SceneError> {
         self.refuse_if_degraded().map_err(SceneError::Commit)?;
         self.emit(WorldEvent::PlannedRequested { person: pid });
-        self.open_planned_inner(pid)
+        let got = self.open_planned_inner(pid);
+        // The request is an input also when the opening was refused.
+        self.commit_input().map_err(SceneError::Commit)?;
+        got
     }
 
     /// [`Engine::open_planned`] without the input row (the hour-grid hook and replay).
@@ -153,7 +175,8 @@ impl<S: EventStore> Engine<S> {
             return Ok(None);
         }
         let site = p.core.site;
-        let Some(place) = self.st.whereabouts.place_of(ActorId::Person(pid)) else {
+        // Who is still on his way is in no place yet.
+        let Some(place) = self.here_now(pid) else {
             return Ok(None);
         };
         if self
@@ -203,8 +226,8 @@ impl<S: EventStore> Engine<S> {
                     && x.core.alive
                     && x.body.is_some()
                     && x.scene_held.is_none()
-                    && x.core.site == site
-                    && self.st.whereabouts.place_of(ActorId::Person(*o)) == Some(place)
+                    && x.is_at(site)
+                    && self.here_now(*o) == Some(place)
             })
             .map(|(o, _)| (self.st.ties.get(pid, o).is_none(), o))
             .collect();
@@ -226,8 +249,14 @@ impl<S: EventStore> Engine<S> {
             };
             cast.push(role(*o, tier));
         }
-        let key = SceneKey::new(format!("plan.{}.p{}", ps.key.replace(':', "."), pid.0))
-            .map_err(|e| SceneError::Spec(e.to_string()))?;
+        // The key seeds the rolls of the scene: a second scene in the same block has its own.
+        let key = SceneKey::new(format!(
+            "plan.{}.m{}.p{}",
+            ps.key.replace(':', "."),
+            now.minute().0,
+            pid.0
+        ))
+        .map_err(|e| SceneError::Spec(e.to_string()))?;
         let spec = SceneSpec {
             key,
             kind: SceneKind::Daily,
@@ -252,7 +281,7 @@ impl<S: EventStore> Engine<S> {
         let who: Vec<PersonId> = self
             .sessions
             .values()
-            .filter(|s| !s.autopilot && !s.died)
+            .filter(|s| !s.by_npc() && !s.died)
             .map(|s| s.person)
             .collect();
         for pid in who {
@@ -262,23 +291,49 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// The pursuit after a fight that ended in flight (w3 8.10): those who fled (side 1) and the
-    /// able fighters of the other sides (side 2) at the same place.
+    /// Where each living member of the cast is who got off the arena (no scene position) or fled the
+    /// fight: behind the exit he took, else next door.
+    pub(crate) fn escaped(&self, run: &SceneRun) -> BTreeMap<ActorId, PlaceId> {
+        let Some(g) = self.graphs.get(&run.site) else {
+            return BTreeMap::new();
+        };
+        let fled = |a: &ActorId| {
+            run.scene
+                .fight
+                .as_ref()
+                .is_some_and(|f| f.has_status(*a, FightStatus::Fled))
+        };
+        run.scene
+            .actors
+            .iter()
+            .filter(|(a, x)| x.alive && (x.pos.is_none() || fled(a)))
+            .filter_map(|(a, _)| {
+                let behind = run.scene.space.exited_to.get(a).and_then(|(_, to)| *to);
+                behind
+                    .or(run.scene.space.door_to)
+                    .or_else(|| g.way_off(run.spec.place))
+                    .map(|p| (*a, p))
+            })
+            .collect()
+    }
+
+    /// The pursuit after a fight that ended in flight (w3 8.10): those who fled to the same place as
+    /// the first of them (side 1) and the able fighters of the other sides (side 2), at that place.
     pub(crate) fn pursuit_of(&self, run: &SceneRun) -> Option<Pursuit> {
         if !self.cfg.auto_scenes || run.spec.kind != SceneKind::Fight {
             return None;
         }
         let f = run.scene.fight.as_ref()?;
-        let fled: Vec<ActorId> = f
+        let away = self.escaped(run);
+        let mut fled: Vec<ActorId> = f
             .bodies
             .keys()
             .copied()
             .filter(|a| f.has_status(*a, FightStatus::Fled))
             .filter(|a| run.scene.actors.get(a).is_some_and(|x| x.alive))
             .collect();
-        if fled.is_empty() {
-            return None;
-        }
+        let place = *away.get(fled.first()?)?;
+        fled.retain(|a| away.get(a) == Some(&place));
         let fled_sides: BTreeSet<_> = fled.iter().filter_map(|a| f.sides.get(a)).collect();
         let chasers: Vec<ActorId> = run
             .scene
@@ -297,7 +352,7 @@ impl<S: EventStore> Engine<S> {
                 cast.push((p, Some(if fled.contains(a) { 1 } else { 2 })));
             }
         }
-        (cast.len() >= 2).then_some((run.site, run.spec.place, cast))
+        (cast.len() >= 2).then_some((run.site, place, cast))
     }
 
     /// Opens the pursuit scene (`fight.fled`) once the fight scene has released its cast.
@@ -308,10 +363,7 @@ impl<S: EventStore> Engine<S> {
             .into_iter()
             .filter(|(pid, _)| {
                 self.st.people.get(*pid).is_some_and(|x| {
-                    x.core.alive
-                        && x.body.is_some()
-                        && x.scene_held.is_none()
-                        && x.core.site == site
+                    x.core.alive && x.body.is_some() && x.scene_held.is_none() && x.is_at(site)
                 })
             })
             .collect();

@@ -54,15 +54,51 @@ pub const LINK_ORDER: [LinkId; 18] = [
 
 /// The load-bearing order dependencies of w2 3.1, asserted at registry build.
 pub const ORDER_CONSTRAINTS: [(LinkId, LinkId, &str); 9] = [
-    (LinkId::Fire, LinkId::FireActs, "fire.scene_start sets the store before fire_acts adds place fires"),
-    (LinkId::Fight, LinkId::Space, "fight.resolve syncs the arena before space moves"),
-    (LinkId::Perception, LinkId::Space, "perception.resolve sets bg_sources before space reads them"),
-    (LinkId::Acts, LinkId::Body, "perceive chain: witness signatures before wake"),
-    (LinkId::Body, LinkId::Hazards, "perceive chain: wake before hazard signs"),
-    (LinkId::Hazards, LinkId::Perception, "perceive chain: hazard signs are subject to attention"),
-    (LinkId::Perception, LinkId::Society, "perceive chain: society guesses on noticed percepts only"),
-    (LinkId::Body, LinkId::Fire, "body fear from new wounds before fire adds burn wounds"),
-    (LinkId::Beast, LinkId::Fight, "beast info before the fight env"),
+    (
+        LinkId::Fire,
+        LinkId::FireActs,
+        "fire.scene_start sets the store before fire_acts adds place fires",
+    ),
+    (
+        LinkId::Fight,
+        LinkId::Space,
+        "fight.resolve syncs the arena before space moves",
+    ),
+    (
+        LinkId::Perception,
+        LinkId::Space,
+        "perception.resolve sets bg_sources before space reads them",
+    ),
+    (
+        LinkId::Acts,
+        LinkId::Body,
+        "perceive chain: witness signatures before wake",
+    ),
+    (
+        LinkId::Body,
+        LinkId::Hazards,
+        "perceive chain: wake before hazard signs",
+    ),
+    (
+        LinkId::Hazards,
+        LinkId::Perception,
+        "perceive chain: hazard signs are subject to attention",
+    ),
+    (
+        LinkId::Perception,
+        LinkId::Society,
+        "perceive chain: society guesses on noticed percepts only",
+    ),
+    (
+        LinkId::Body,
+        LinkId::Fire,
+        "body fear from new wounds before fire adds burn wounds",
+    ),
+    (
+        LinkId::Beast,
+        LinkId::Fight,
+        "beast info before the fight env",
+    ),
 ];
 
 /// Actions (verbs) contributed by links (w2 8: typed instead of verb strings).
@@ -195,6 +231,8 @@ pub enum PortFail {
     NoReach,
     /// No words could pass: the speaker cannot speak, or no listener could take the words in.
     NoWords,
+    /// The body of his species cannot do this at all.
+    Species,
     Wet,
     Transfer(String),
 }

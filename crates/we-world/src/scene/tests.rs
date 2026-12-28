@@ -5,7 +5,7 @@ use crate::control::{ControlMode, HKey, Pending};
 use we_contracts::control::{EntityRef, Frame, Handle};
 use we_contracts::effect::Effect;
 use we_contracts::keys::{ClassId, ControllerId, SpecKey};
-use we_contracts::scales::{ItemSize, PlaceSlot, Role};
+use we_contracts::scales::{ItemKind, ItemSize, PlaceSlot, Role};
 use we_core::geo::Xy;
 use we_core::id::WorldSeed;
 use we_core::record::MemStore;
@@ -32,14 +32,13 @@ impl Stage {
             MemStore::new(),
         )
         .unwrap();
-        let p: Vec<PersonId> = e
-            .st
-            .people
-            .iter()
-            .filter(|(_, x)| x.core.alive && x.body.is_some())
-            .map(|(p, _)| p)
-            .take(2)
-            .collect();
+        let p: Vec<PersonId> =
+            e.st.people
+                .iter()
+                .filter(|(_, x)| x.core.alive && x.body.is_some())
+                .map(|(p, _)| p)
+                .take(2)
+                .collect();
         let a = [ActorId::Person(p[0]), ActorId::Person(p[1])];
         let place = e.st.whereabouts.place_of(a[0]).unwrap();
         crate::engine::put(&mut e.st, a[1], place);
@@ -49,7 +48,10 @@ impl Stage {
             for i in ids {
                 let it = e.st.items.get_mut(i).unwrap();
                 if it.at.in_hand_of(holder) {
-                    it.at = ItemAt::Person { slot: PersonSlot::Bag, holder };
+                    it.at = ItemAt::Person {
+                        slot: PersonSlot::Bag,
+                        holder,
+                    };
                 }
             }
         }
@@ -60,7 +62,10 @@ impl Stage {
                 SpecKey::new(spec).unwrap(),
                 mass_kg,
                 ItemSize::Small,
-                ItemAt::Person { slot: PersonSlot::Hand, holder: a[0] },
+                ItemAt::Person {
+                    slot: PersonSlot::Hand,
+                    holder: a[0],
+                },
                 Some(a[0]),
             )
         };
@@ -90,8 +95,21 @@ impl Stage {
             beats: vec![],
         };
         let id = e.open_scene(spec).unwrap();
-        assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().waiting.len(), 2);
-        let s = Stage { e, c, a, id, cloak, loaf };
+        assert_eq!(
+            e.run_until_decision(Span::minutes(5))
+                .unwrap()
+                .waiting
+                .len(),
+            2
+        );
+        let s = Stage {
+            e,
+            c,
+            a,
+            id,
+            cloak,
+            loaf,
+        };
         assert!(s.holds(0, cloak) && s.holds(0, loaf));
         s
     }
@@ -111,8 +129,11 @@ impl Stage {
     /// One moment: the first does `kind`, the second waits.
     fn moment(&mut self, kind: MenuKind) {
         for (c, kind) in [(self.c[0], kind), (self.c[1], MenuKind::Wait)] {
-            self.e.sessions.get_mut(&c).unwrap().pending =
-                Some(Pending { kind, say: None, to: None });
+            self.e.sessions.get_mut(&c).unwrap().pending = Some(Pending {
+                kind,
+                say: None,
+                to: None,
+            });
         }
         self.e.settle().unwrap();
         let waiting = self.e.run_until_decision(Span::minutes(5)).unwrap().waiting;
@@ -128,10 +149,19 @@ impl Stage {
         let mut roles = BTreeMap::new();
         roles.insert(Role::Patient, EntityRef::Thing(self.handle(HKey::Item(on))));
         if let Some(to) = to {
-            roles.insert(Role::Recipient, EntityRef::Stranger(self.handle(HKey::Actor(to))));
+            roles.insert(
+                Role::Recipient,
+                EntityRef::Stranger(self.handle(HKey::Actor(to))),
+            );
         }
         MenuKind::Free {
-            frame: Frame { class: ClassId::new(class).unwrap(), roles, amount: None },
+            frame: Frame {
+                class: ClassId::new(class).unwrap(),
+                roles,
+                amount: None,
+                topic: None,
+                due_days: None,
+            },
         }
     }
 }
@@ -149,10 +179,24 @@ fn a_failed_free_act_in_a_scene_is_not_refused() {
         mind.learned.insert(we_core::scale::SkillId::ATTENTION, 5);
         let mut failed = 0;
         for _ in 0..36 {
-            let kind = if s.going() { MenuKind::Continue } else { s.act(class, s.loaf, None) };
+            let kind = if s.going() {
+                MenuKind::Continue
+            } else {
+                s.act(class, s.loaf, None)
+            };
             s.moment(kind);
-            let view = s.e.sessions[&s.c[0]].inbox.results.last().expect("a view").clone();
-            assert_eq!((view.verb.as_str(), view.refusal), (class, None), "gaps {:?}", s.e.st.gaps);
+            let view = s.e.sessions[&s.c[0]]
+                .inbox
+                .results
+                .last()
+                .expect("a view")
+                .clone();
+            assert_eq!(
+                (view.verb.as_str(), view.refusal),
+                (class, None),
+                "gaps {:?}",
+                s.e.st.gaps
+            );
             let done = match view.feel {
                 Feel::Going => {
                     assert!(long, "{view:?}");
@@ -163,18 +207,27 @@ fn a_failed_free_act_in_a_scene_is_not_refused() {
                 other => panic!("{class}: {other:?}"),
             };
             let row = s.e.scenes[&s.id].log.last().expect("a moment in the log");
-            assert_eq!(row.outcomes.iter().map(|o| o.done).collect::<Vec<_>>(), [done], "{class}: {view:?}");
+            assert_eq!(
+                row.outcomes.iter().map(|o| o.done).collect::<Vec<_>>(),
+                [done],
+                "{class}: {view:?}"
+            );
             failed += usize::from(!done);
         }
         assert!(failed > 0, "{class}: no try failed: {:?}", s.e.st.acts.log);
-        let causes: Vec<String> = s
-            .e
-            .god()
-            .events_of::<WorldEvent>()
-            .unwrap()
-            .into_iter()
-            .filter_map(|w| if let WorldEvent::MoveFailed { cause, .. } = w { Some(cause) } else { None })
-            .collect();
+        let causes: Vec<String> =
+            s.e.god()
+                .events_of::<WorldEvent>()
+                .unwrap()
+                .into_iter()
+                .filter_map(|w| {
+                    if let WorldEvent::MoveFailed { cause, .. } = w {
+                        Some(cause)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
         assert_eq!(causes, Vec::<String>::new(), "{class}");
     }
 }
@@ -197,10 +250,21 @@ fn a_cloak_put_on_in_a_scene_is_worn_there() {
                 s.moment(MenuKind::Continue);
             }
         }
-        let worn = ItemAt::Person { slot: PersonSlot::Worn, holder: me };
-        assert_eq!(s.e.st.items.get(cloak).unwrap().at, worn, "gaps {:?}", s.e.st.gaps);
+        let worn = ItemAt::Person {
+            slot: PersonSlot::Worn,
+            holder: me,
+        };
+        assert_eq!(
+            s.e.st.items.get(cloak).unwrap().at,
+            worn,
+            "gaps {:?}",
+            s.e.st.gaps
+        );
         let x = &s.scene().items[&cloak];
-        assert_eq!((x.holder, x.slot, x.worn), (Some(me), Some(PersonSlot::Worn), true));
+        assert_eq!(
+            (x.holder, x.slot, x.worn),
+            (Some(me), Some(PersonSlot::Worn), true)
+        );
         assert!(!s.holds(0, cloak), "step {step_s} s");
         assert!(s.holds(0, s.loaf), "the other hand keeps its thing");
         assert_eq!(s.scene().actors[&me].free_hands(), 1);
@@ -219,12 +283,22 @@ fn a_cloak_taken_while_dressing_is_not_worn_by_the_taker() {
         s.moment(wear);
         assert!(s.going(), "gaps {:?}", s.e.st.gaps);
         let to = if taken {
-            ItemAt::Person { slot: PersonSlot::Hand, holder: other }
+            ItemAt::Person {
+                slot: PersonSlot::Hand,
+                holder: other,
+            }
         } else {
-            ItemAt::Place { slot: PlaceSlot::Place, holder: place, pos: None }
+            ItemAt::Place {
+                slot: PlaceSlot::Place,
+                holder: place,
+                pos: None,
+            }
         };
         let now = s.e.st.now;
-        let moved = [Effect::ItemMoved { item: cloak, to: to.clone() }];
+        let moved = [Effect::ItemMoved {
+            item: cloak,
+            to: to.clone(),
+        }];
         s.e.with_open_gear(|e| e.apply_act_contract(&moved, false, now, "t.contract"));
         assert_eq!(s.e.st.items.get(cloak).unwrap().at, to);
         for _ in 0..30 {
@@ -232,13 +306,31 @@ fn a_cloak_taken_while_dressing_is_not_worn_by_the_taker() {
                 s.moment(MenuKind::Continue);
             }
             let at = &s.e.st.items.get(cloak).unwrap().at;
-            assert_ne!(*at, ItemAt::Person { slot: PersonSlot::Worn, holder: other });
+            assert_ne!(
+                *at,
+                ItemAt::Person {
+                    slot: PersonSlot::Worn,
+                    holder: other
+                }
+            );
         }
         assert!(!s.going());
-        let worn = ItemAt::Person { slot: PersonSlot::Worn, holder: me };
-        assert_eq!(s.e.st.items.get(cloak).unwrap().at, worn, "taken {taken}: gaps {:?}", s.e.st.gaps);
+        let worn = ItemAt::Person {
+            slot: PersonSlot::Worn,
+            holder: me,
+        };
+        assert_eq!(
+            s.e.st.items.get(cloak).unwrap().at,
+            worn,
+            "taken {taken}: gaps {:?}",
+            s.e.st.gaps
+        );
         assert!(!s.holds(1, cloak));
-        let late = s.e.st.gaps.seen().any(|(c, _)| c.as_str() == "world.acts.late");
+        let late =
+            s.e.st
+                .gaps
+                .seen()
+                .any(|(c, _)| c.as_str() == "world.acts.late");
         assert!(!late, "{:?}", s.e.st.gaps);
     }
 }
@@ -248,7 +340,10 @@ fn a_cloak_taken_while_dressing_is_not_worn_by_the_taker() {
 /// (DECISIONS.md 28).
 #[test]
 fn a_cloak_carried_out_while_dressing_stays_with_the_taker() {
-    for open in [None, Some(we_contracts::keys::StateKey::new("cut").unwrap())] {
+    for open in [
+        None,
+        Some(we_contracts::keys::StateKey::new("cut").unwrap()),
+    ] {
         let mut s = Stage::new(5);
         let ([me, other], cloak) = (s.a, s.cloak);
         let thing = we_contracts::actions::EntityId::Item(cloak);
@@ -258,18 +353,37 @@ fn a_cloak_carried_out_while_dressing_stays_with_the_taker() {
         let wear = s.act("wear", cloak, None);
         s.moment(wear);
         assert!(s.going(), "gaps {:?}", s.e.st.gaps);
-        let theirs = ItemAt::Person { slot: PersonSlot::Hand, holder: other };
+        let theirs = ItemAt::Person {
+            slot: PersonSlot::Hand,
+            holder: other,
+        };
         let now = s.e.st.now;
-        let moved = [Effect::ItemMoved { item: cloak, to: theirs.clone() }];
+        let moved = [Effect::ItemMoved {
+            item: cloak,
+            to: theirs.clone(),
+        }];
         s.e.with_open_gear(|e| e.apply_act_contract(&moved, false, now, "t.contract"));
         assert_eq!(s.e.st.items.get(cloak).unwrap().at, theirs);
         let away = {
             let (g, here) = s.e.place_of(me.person().unwrap()).unwrap();
-            let l = g.graph.links.iter().find(|l| l.a == here || l.b == here).unwrap();
-            if l.a == here { l.b } else { l.a }
+            let l = g
+                .graph
+                .links
+                .iter()
+                .find(|l| l.a == here || l.b == here)
+                .unwrap();
+            if l.a == here {
+                l.b
+            } else {
+                l.a
+            }
         };
         let decide = |s: &mut Stage, who: usize, kind: MenuKind| {
-            s.e.sessions.get_mut(&s.c[who]).unwrap().pending = Some(Pending { kind, say: None, to: None });
+            s.e.sessions.get_mut(&s.c[who]).unwrap().pending = Some(Pending {
+                kind,
+                say: None,
+                to: None,
+            });
         };
         decide(&mut s, 0, MenuKind::Continue);
         decide(&mut s, 1, MenuKind::Go { to: away });
@@ -286,23 +400,34 @@ fn a_cloak_carried_out_while_dressing_stays_with_the_taker() {
             decide(&mut s, 0, MenuKind::Continue);
             s.e.settle().unwrap();
             s.e.run_until_decision(Span::minutes(5)).unwrap();
-            assert_eq!(s.e.st.items.get(cloak).unwrap().at, theirs, "gaps {:?}", s.e.st.gaps);
+            assert_eq!(
+                s.e.st.items.get(cloak).unwrap().at,
+                theirs,
+                "gaps {:?}",
+                s.e.st.gaps
+            );
         }
         assert!(!s.going());
         assert_eq!(s.e.st.items.get(cloak).unwrap().at, theirs);
-        assert_eq!(s.e.st.entity_states.get(&thing), open.as_ref(), "a broken-off dressing leaves the condition of the cloak alone");
-        assert!(s.e.scenes.contains_key(&s.id), "the re-check stopped the act, not the end of the scene");
-        let ends: Vec<String> = s
-            .e
-            .god()
-            .events_of::<WorldEvent>()
-            .unwrap()
-            .into_iter()
-            .filter_map(|w| match w {
-                WorldEvent::LongAct { actor, end, .. } if actor == me => Some(end),
-                _ => None,
-            })
-            .collect();
+        assert_eq!(
+            s.e.st.entity_states.get(&thing),
+            open.as_ref(),
+            "a broken-off dressing leaves the condition of the cloak alone"
+        );
+        assert!(
+            s.e.scenes.contains_key(&s.id),
+            "the re-check stopped the act, not the end of the scene"
+        );
+        let ends: Vec<String> =
+            s.e.god()
+                .events_of::<WorldEvent>()
+                .unwrap()
+                .into_iter()
+                .filter_map(|w| match w {
+                    WorldEvent::LongAct { actor, end, .. } if actor == me => Some(end),
+                    _ => None,
+                })
+                .collect();
         assert_eq!(ends, ["stopped"]);
     }
 }
@@ -318,8 +443,16 @@ fn a_loaf_eaten_by_a_staged_long_act_leaves_the_scene() {
     let eat = s.act("food.eat", loaf, None);
     s.moment(eat);
     assert!(s.going(), "gaps {:?}", s.e.st.gaps);
-    assert_eq!(s.e.acts_ext.router.pending(), 1, "staged, its rows wait: {:?}", s.e.st.gaps);
-    assert!(s.e.st.items.get(loaf).is_some() && s.holds(0, loaf), "not eaten yet");
+    assert_eq!(
+        s.e.acts_ext.router.pending(),
+        1,
+        "staged, its rows wait: {:?}",
+        s.e.st.gaps
+    );
+    assert!(
+        s.e.st.items.get(loaf).is_some() && s.holds(0, loaf),
+        "not eaten yet"
+    );
     for _ in 0..30 {
         if s.e.acts_ext.router.pending() > 0 {
             s.moment(MenuKind::Continue);
@@ -337,14 +470,18 @@ fn a_thing_handed_over_in_a_scene_is_in_the_others_hand_there() {
     let (other, loaf) = (s.a[1], s.loaf);
     let give = s.act("transfer_possession", loaf, Some(other));
     s.moment(give);
-    assert!(s.e.st.items.get(loaf).unwrap().at.in_hand_of(other), "gaps {:?}", s.e.st.gaps);
+    assert!(
+        s.e.st.items.get(loaf).unwrap().at.in_hand_of(other),
+        "gaps {:?}",
+        s.e.st.gaps
+    );
     let x = &s.scene().items[&loaf];
     assert_eq!((x.holder, x.slot), (Some(other), Some(PersonSlot::Hand)));
     assert!(!s.holds(0, loaf) && s.holds(1, loaf));
 }
 
-/// The links drop and wrest a thing in the scene's copy only, so its record still names the one who
-/// lost it. When he takes it back by a free act the record does not change, but the scene has the
+/// The links drop and wrest a thing in the scene's copy only, so until the close or the leave its record
+/// still names the one who lost it. When he takes it back by a free act the record does not change, but the scene has the
 /// thing in his hand again, and nobody else has it there.
 #[test]
 fn a_thing_lost_in_a_scene_and_taken_back_is_in_the_hand_there() {
@@ -363,22 +500,41 @@ fn a_thing_lost_in_a_scene_and_taken_back_is_in_the_hand_there() {
             scene.actors.get_mut(&other).unwrap().hands[0] = Some(loaf);
         } else {
             let action = we_links::ActionId::Drop;
-            s.moment(MenuKind::Link { action, target: Target::Item(loaf) });
+            s.moment(MenuKind::Link {
+                action,
+                target: Target::Item(loaf),
+            });
         }
         assert_eq!(s.scene().items[&loaf].holder, wrested.then_some(other));
         assert!(!s.holds(0, loaf), "wrested {wrested}");
-        let recorded = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
-        assert_eq!(s.e.st.items.get(loaf).unwrap().at, recorded, "the links leave the record alone");
+        let recorded = ItemAt::Person {
+            slot: PersonSlot::Hand,
+            holder: me,
+        };
+        assert_eq!(
+            s.e.st.items.get(loaf).unwrap().at,
+            recorded,
+            "the links leave the record alone"
+        );
         let grasp = s.act("grasp", loaf, None);
         s.moment(grasp);
         assert_eq!(s.e.st.items.get(loaf).unwrap().at, recorded);
         let x = &s.scene().items[&loaf];
         let has = (x.holder, x.slot, x.at);
-        assert_eq!(has, (Some(me), Some(PersonSlot::Hand), None), "wrested {wrested}: gaps {:?}", s.e.st.gaps);
+        assert_eq!(
+            has,
+            (Some(me), Some(PersonSlot::Hand), None),
+            "wrested {wrested}: gaps {:?}",
+            s.e.st.gaps
+        );
         assert!(s.holds(0, loaf) && s.holds(0, s.cloak), "wrested {wrested}");
         assert!(!s.holds(1, loaf), "wrested {wrested}");
         let run = &s.e.scenes[&s.id];
-        assert!(s.e.moved_copy(s.e.st.items.get(loaf).unwrap(), Some(run)).is_none(), "his again");
+        assert!(
+            s.e.moved_copy(s.e.st.items.get(loaf).unwrap(), Some(run))
+                .is_none(),
+            "his again"
+        );
     }
 }
 
@@ -388,16 +544,164 @@ fn a_thing_lost_in_a_scene_and_taken_back_is_in_the_hand_there() {
 fn a_thing_dropped_in_a_scene_and_picked_up_from_outside_leaves_the_scene() {
     let mut s = Stage::new(120);
     let (me, loaf) = (s.a[0], s.loaf);
-    s.moment(MenuKind::Link { action: we_links::ActionId::Drop, target: Target::Item(loaf) });
+    s.moment(MenuKind::Link {
+        action: we_links::ActionId::Drop,
+        target: Target::Item(loaf),
+    });
     assert_eq!(s.scene().items[&loaf].holder, None);
     let p = me.person().unwrap();
-    s.e.scenes.get_mut(&s.id).unwrap().scene.actors.remove(&me).unwrap();
+    s.e.scenes
+        .get_mut(&s.id)
+        .unwrap()
+        .scene
+        .actors
+        .remove(&me)
+        .unwrap();
     s.e.st.people.get_mut(p).unwrap().scene_held = None;
-    let MenuKind::Free { frame } = s.act("grasp", loaf, None) else { unreachable!() };
-    assert!(s.e.dispatch_free(s.c[0], p, &frame).done, "gaps {:?}", s.e.st.gaps);
+    let MenuKind::Free { frame } = s.act("grasp", loaf, None) else {
+        unreachable!()
+    };
+    assert!(
+        s.e.dispatch_free(s.c[0], p, &frame, None).done,
+        "gaps {:?}",
+        s.e.st.gaps
+    );
     assert!(s.e.st.items.get(loaf).unwrap().at.in_hand_of(me));
     assert!(!s.scene().items.contains_key(&loaf));
-    assert!(s.e.moved_copy(s.e.st.items.get(loaf).unwrap(), None).is_none(), "his again");
+    assert!(
+        s.e.moved_copy(s.e.st.items.get(loaf).unwrap(), None)
+            .is_none(),
+        "his again"
+    );
+}
+
+/// A torch burns by one clock: the scene action lights the record in the same moment, and 45 minutes after that it
+/// is used up, whether the scene is open or not. So it is when a free act lights it and no scene is open.
+#[test]
+fn a_torch_burns_down_by_its_record_in_a_scene_and_out_of_it() {
+    use we_links::fire::{acts, FireBody, FireLabel, PlaceFire};
+    for in_scene in [true, false] {
+        let mut s = Stage::new(20);
+        let (me, cloak, loaf) = (s.a[0], s.cloak, s.loaf);
+        let hand = ItemAt::Person {
+            slot: PersonSlot::Hand,
+            holder: me,
+        };
+        let bag = ItemAt::Person {
+            slot: PersonSlot::Bag,
+            holder: me,
+        };
+        let now = s.e.st.now;
+        // Both hands are free for the torch and what lights it.
+        let away = [cloak, loaf].map(|item| Effect::ItemMoved {
+            item,
+            to: bag.clone(),
+        });
+        s.e.with_open_gear(|e| e.apply_act_contract(&away, false, now, "t.contract"));
+        let make = |s: &mut Stage, spec: &str, kg: f64| {
+            s.e.with_open_gear(|e| {
+                let key = SpecKey::new(spec).unwrap();
+                e.st.items.create(
+                    &mut e.st.ids,
+                    ItemKind::Tool,
+                    key,
+                    kg,
+                    ItemSize::Small,
+                    hand.clone(),
+                    Some(me),
+                )
+            })
+        };
+        let torch = make(&mut s, "torch", 0.8);
+        let state = |s: &Stage| s.e.st.items.get(torch).unwrap().state;
+        if in_scene {
+            let run = s.e.scenes.get_mut(&s.id).unwrap();
+            let (at, sc) = (run.next_time(), &mut run.scene);
+            let candle = PlaceFire {
+                body: FireBody::Source(acts::new_source(
+                    we_environ::fire::sources::SourceKind::Candle,
+                    0.05,
+                    0.0,
+                    true,
+                )),
+                at: sc.pos(me).unwrap(),
+                label: FireLabel::Candle,
+                radius_m: 0.0,
+            };
+            sc.fire.fires.insert(we_links::FireId::World(9001), candle);
+            let action = we_links::ActionId::FireTorch;
+            s.moment(MenuKind::Link {
+                action,
+                target: Target::Item(torch),
+            });
+            assert_eq!(
+                state(&s),
+                ItemState::Lit,
+                "in the same moment: gaps {:?}",
+                s.e.st.gaps
+            );
+            assert_eq!(s.e.st.items.get(torch).unwrap().lit_since, Some(at));
+            assert!(s.scene().items[&torch].lit());
+            s.e.close_scene(s.id, "test", None).unwrap();
+            let it = s.e.st.items.get(torch).unwrap();
+            assert_eq!(
+                (it.state, it.lit_since),
+                (ItemState::Lit, Some(at)),
+                "the close leaves it burning"
+            );
+        } else {
+            s.e.close_scene(s.id, "test", None).unwrap();
+            let p = me.person().unwrap();
+            let street = s.e.graphs[&s.e.st.people.get(p).unwrap().core.site].street;
+            assert!(crate::engine::put(&mut s.e.st, me, street));
+            make(&mut s, "flint_steel", 0.1);
+            let MenuKind::Free { frame } = s.act("el.kindle", torch, None) else {
+                unreachable!()
+            };
+            for tries in 0.. {
+                assert!(
+                    tries < 40,
+                    "the torch does not burn: {:?}",
+                    s.e.st.acts.log.last()
+                );
+                s.e.dispatch_free(s.c[0], p, &frame, None);
+                if state(&s) == ItemState::Lit {
+                    break;
+                }
+                // A bad roll may burn the hand, and a hurt hand does not work.
+                s.e.st
+                    .people
+                    .get_mut(p)
+                    .unwrap()
+                    .body
+                    .as_mut()
+                    .unwrap()
+                    .wounds
+                    .clear();
+            }
+        }
+        let since =
+            s.e.st
+                .items
+                .get(torch)
+                .unwrap()
+                .lit_since
+                .expect("the moment of lighting");
+        let out = since.saturating_add(Span::minutes(45));
+        assert_eq!(
+            we_sim::lights::out_at(s.e.st.items.get(torch).unwrap()),
+            Some(out)
+        );
+        s.e.advance(Span::minutes(40)).unwrap();
+        assert_eq!(state(&s), ItemState::Lit, "scene {in_scene}: 40 minutes");
+        s.e.advance(Span::minutes(10)).unwrap();
+        let it = s.e.st.items.get(torch).unwrap();
+        assert_eq!(
+            (it.state, it.lit_since),
+            (ItemState::Broken, None),
+            "scene {in_scene}: 50 minutes"
+        );
+    }
 }
 
 /// Only what the act changed is carried over: a thing the links moved in the scene alone stays
@@ -415,31 +719,56 @@ fn the_scene_takes_over_only_what_the_records_changed() {
             *h = None;
         }
     }
-    let floor = ItemAt::Place { slot: PlaceSlot::Place, holder: place, pos: None };
+    let floor = ItemAt::Place {
+        slot: PlaceSlot::Place,
+        holder: place,
+        pos: None,
+    };
     let fx = [
-        Effect::ItemState { item: cloak, from: None, to: ItemState::Wet },
-        Effect::ItemMoved { item: cloak, to: floor },
+        Effect::ItemState {
+            item: cloak,
+            from: None,
+            to: ItemState::Wet,
+        },
+        Effect::ItemMoved {
+            item: cloak,
+            to: floor,
+        },
     ];
-    s.e.with_gear(&mut run, |e, _| e.apply_act_contract(&fx, false, now, "t.contract"));
+    s.e.with_gear(&mut run, |e, _| {
+        e.apply_act_contract(&fx, false, now, "t.contract")
+    });
     let x = &run.scene.items[&cloak];
-    assert_eq!((x.holder, x.slot, x.state, x.wet), (None, None, ItemState::Wet, true));
+    assert_eq!(
+        (x.holder, x.slot, x.state, x.wet),
+        (None, None, ItemState::Wet, true)
+    );
     assert!(x.at.is_some() && x.at == run.scene.pos(me));
     assert_eq!(run.scene.items[&loaf].slot, Some(PersonSlot::Bag));
     assert_eq!(run.scene.actors[&me].free_hands(), 2);
 
     let take = [Effect::ItemMoved {
         item: cloak,
-        to: ItemAt::Person { slot: PersonSlot::Hand, holder: other },
+        to: ItemAt::Person {
+            slot: PersonSlot::Hand,
+            holder: other,
+        },
     }];
     s.e.with_gear(&mut run, |e, _| {
         e.apply_act_contract(&take, false, now, "t.contract");
         e.st.remove_item(loaf);
     });
     let x = &run.scene.items[&cloak];
-    assert_eq!((x.holder, x.slot, x.at), (Some(other), Some(PersonSlot::Hand), None));
+    assert_eq!(
+        (x.holder, x.slot, x.at),
+        (Some(other), Some(PersonSlot::Hand), None)
+    );
     assert!(run.scene.actors[&other].holds(cloak));
     assert!(!run.scene.items.contains_key(&loaf));
-    assert!(run.scene.consumed.is_empty(), "nothing left to break at the end of the scene");
+    assert!(
+        run.scene.consumed.is_empty(),
+        "nothing left to break at the end of the scene"
+    );
 }
 
 /// How wet a thing is comes into the scene with it and follows its record there, also when the thing is
@@ -450,13 +779,27 @@ fn the_water_in_a_thing_follows_its_record_into_the_scene() {
     let (me, cloak) = (s.a[0], s.cloak);
     let water = |s: &Stage, i: ItemId| {
         let (x, it) = (&s.scene().items[&i], s.e.st.items.get(i).unwrap());
-        assert_eq!((x.state, x.wet, x.soak_kg), (it.state, it.state == ItemState::Wet, it.soak));
+        assert_eq!(
+            (x.state, x.wet, x.soak_kg),
+            (it.state, it.state == ItemState::Wet, it.soak)
+        );
         (x.wet, x.soak_kg)
     };
     // One that comes to the cast while the scene is open.
     let shirt = s.e.with_open_gear(|e| {
-        let bag = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
-        let i = e.st.items.create(&mut e.st.ids, ItemKind::Clothing, SpecKey::new("shirt").unwrap(), 0.3, ItemSize::Small, bag, Some(me));
+        let bag = ItemAt::Person {
+            slot: PersonSlot::Bag,
+            holder: me,
+        };
+        let i = e.st.items.create(
+            &mut e.st.ids,
+            ItemKind::Clothing,
+            SpecKey::new("shirt").unwrap(),
+            0.3,
+            ItemSize::Small,
+            bag,
+            Some(me),
+        );
         let it = e.st.items.get_mut(i).unwrap();
         (it.state, it.soak) = (ItemState::Wet, Some(0.2));
         i
@@ -472,7 +815,11 @@ fn the_water_in_a_thing_follows_its_record_into_the_scene() {
     }
     let now = s.e.st.now;
     for (to, wet) in [(ItemState::Whole, false), (ItemState::Wet, true)] {
-        let fx = [Effect::ItemState { item: cloak, from: None, to }];
+        let fx = [Effect::ItemState {
+            item: cloak,
+            from: None,
+            to,
+        }];
         s.e.with_open_gear(|e| e.apply_act_contract(&fx, false, now, "t.contract"));
         assert_eq!(water(&s, cloak), (wet, None));
     }
@@ -489,11 +836,24 @@ fn a_thing_used_up_in_the_scene_does_not_come_back_with_its_record() {
     run.scene.consume(loaf);
     let take = [Effect::ItemMoved {
         item: loaf,
-        to: ItemAt::Person { slot: PersonSlot::Hand, holder: other },
+        to: ItemAt::Person {
+            slot: PersonSlot::Hand,
+            holder: other,
+        },
     }];
-    s.e.with_gear(&mut run, |e, _| e.apply_act_contract(&take, false, now, "t.contract"));
-    assert_eq!(s.e.st.items.get(loaf).unwrap().at.holder_actor(), Some(other), "the record moved");
+    s.e.with_gear(&mut run, |e, _| {
+        e.apply_act_contract(&take, false, now, "t.contract")
+    });
+    assert_eq!(
+        s.e.st.items.get(loaf).unwrap().at.holder_actor(),
+        Some(other),
+        "the record moved"
+    );
     assert!(!run.scene.items.contains_key(&loaf));
     assert_eq!(run.scene.actors[&other].free_hands(), 2);
-    assert_eq!(run.scene.consumed, vec![loaf], "broken once, at the end of the scene");
+    assert_eq!(
+        run.scene.consumed,
+        vec![loaf],
+        "broken once, at the end of the scene"
+    );
 }

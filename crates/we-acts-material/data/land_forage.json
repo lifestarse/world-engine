@@ -13,7 +13,8 @@
    "t_max": 32,
    "kg_h": 0.9,
    "kind": "food",
-   "risk": 0.05
+   "risk": 0.05,
+   "food": "berries"
   },
   "mushrooms": {
    "biomes": [
@@ -28,7 +29,8 @@
    "wet": true,
    "kg_h": 1.5,
    "kind": "food",
-   "risk": 0.15
+   "risk": 0.15,
+   "food": "mushrooms"
   },
   "nuts": {
    "biomes": [
@@ -40,7 +42,8 @@
    "t_max": 22,
    "kg_h": 1,
    "kind": "food",
-   "risk": 0
+   "risk": 0,
+   "food": "nuts"
   },
   "herbs": {
    "biomes": [
@@ -56,7 +59,8 @@
    "t_max": 35,
    "kg_h": 0.6,
    "kind": "food",
-   "risk": 0.08
+   "risk": 0.08,
+   "food": "herbs"
   },
   "roots": {
    "biomes": [
@@ -70,7 +74,8 @@
    "dig": true,
    "kg_h": 0.5,
    "kind": "food",
-   "risk": 0.05
+   "risk": 0.05,
+   "food": "vegetables"
   },
   "brushwood": {
    "biomes": [
@@ -102,7 +107,8 @@
    "kg_h": 25,
    "kind": "misc",
    "risk": 0,
-   "tool_tag": "mow"
+   "tool_tag": "mow",
+   "food": "hay"
   }
  },
  "trees": {

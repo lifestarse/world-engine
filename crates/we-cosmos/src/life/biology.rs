@@ -26,12 +26,24 @@ pub struct Timing {
 
 impl Timing {
     pub fn of(sp: &Species) -> Timing {
-        Timing { teen_y: sp.teen_y, adult_y: sp.adult_y, old_y: sp.old_y, life_y: sp.life_y, template: sp.template }
+        Timing {
+            teen_y: sp.teen_y,
+            adult_y: sp.adult_y,
+            old_y: sp.old_y,
+            life_y: sp.life_y,
+            template: sp.template,
+        }
     }
     /// Timing of a non-template profile: teen = round3(0.6 maturity), adult = maturity,
     /// old = 0.8 lifespan.
     pub fn of_profile(maturity_y: f64, lifespan_y: f64) -> Timing {
-        Timing { teen_y: round_to(TEEN * maturity_y, 3), adult_y: maturity_y, old_y: round_to(0.8 * lifespan_y, 2), life_y: lifespan_y, template: false }
+        Timing {
+            teen_y: round_to(TEEN * maturity_y, 3),
+            adult_y: maturity_y,
+            old_y: round_to(0.8 * lifespan_y, 2),
+            life_y: lifespan_y,
+            template: false,
+        }
     }
     pub fn phase(&self, age: f64) -> Phase {
         if age < self.teen_y {
@@ -113,18 +125,37 @@ pub fn is_dormant(sp: &Species, age: Option<f64>) -> bool {
 pub fn strength(sp: &Species, age: Option<f64>) -> f64 {
     match age {
         None => 1.0,
-        Some(a) => math::powf(maturity(sp, age), 1.5).max(0.005) * if a >= sp.old_y { 0.75 } else { 1.0 },
+        Some(a) => {
+            math::powf(maturity(sp, age), 1.5).max(0.005) * if a >= sp.old_y { 0.75 } else { 1.0 }
+        }
     }
 }
+
+/// Pace of a growing or old body as a share of the grown one: 0.15 + 0.85 sqrt(maturity), x0.8 in old age.
+pub fn pace_share(t: &Timing, age: f64) -> f64 {
+    (0.15 + 0.85 * math::sqrt(t.maturity(Some(age)))) * if age >= t.old_y { 0.8 } else { 1.0 }
+}
+
+/// Least maturity to run.
+pub const RUN_MATURITY: f64 = 0.15;
+/// Least maturity to swim, of a body that does not live in the water.
+pub const SWIM_MATURITY: f64 = 0.25;
+/// Least pace to run, on the scale where the human has 2 (`Species::speed`).
+pub const RUN_SPEED: f64 = 1.0;
 
 /// Pace at an age: 0 for dormant bodies and carried infants of live-bearing land species.
 pub fn speed_at(sp: &Species, age: Option<f64>) -> f64 {
     let Some(a) = age else { return sp.speed };
     let m = maturity(sp, age);
-    if is_dormant(sp, age) || (m < 0.05 && sp.habitat != Habitat::Water && sp.repro.0 == ReproMode::LiveBirth) {
+    if is_dormant(sp, age)
+        || (m < 0.05 && sp.habitat != Habitat::Water && sp.repro.0 == ReproMode::LiveBirth)
+    {
         return 0.0;
     }
-    round_to(sp.speed * (0.15 + 0.85 * math::sqrt(m)) * if a >= sp.old_y { 0.8 } else { 1.0 }, 3)
+    round_to(
+        sp.speed * (0.15 + 0.85 * math::sqrt(m)) * if a >= sp.old_y { 0.8 } else { 1.0 },
+        3,
+    )
 }
 
 /// Index of the sex a unit roll picks among `n` sexes: min(n - 1, floor(roll * n)) (n = 0 counts
@@ -151,14 +182,23 @@ pub fn body_years(t: &Timing, phase: Phase, u_age: f64, u_span: f64, u_rest: f64
             Phase::Adult => (t.adult_y, 0.7 * t.life_y),
         };
         let age = low + u_age * (high - low);
-        (age, (t.life_y * (0.7 + 0.6 * u_span)).max(age + t.life_y * (0.02 + 0.2 * u_rest)))
+        (
+            age,
+            (t.life_y * (0.7 + 0.6 * u_span)).max(age + t.life_y * (0.02 + 0.2 * u_rest)),
+        )
     }
 }
 
 /// The contract draft of a body of an age. `sex_index` is an index into the species' sexes: the
 /// contract knows two, so even indices map to female, odd to male. Stages map by index (immature
 /// bodies below 15 % of maturity are infants).
-pub fn body_draft(species_id: SpeciesId, t: &Timing, age_years: f64, span_years: f64, sex_index: usize) -> BodyDraft {
+pub fn body_draft(
+    species_id: SpeciesId,
+    t: &Timing,
+    age_years: f64,
+    span_years: f64,
+    sex_index: usize,
+) -> BodyDraft {
     let stage = match t.stage_index(age_years) {
         0 if t.maturity(Some(age_years)) < 0.15 => LifeStage::Infant,
         0 => LifeStage::Child,
@@ -170,7 +210,11 @@ pub fn body_draft(species_id: SpeciesId, t: &Timing, age_years: f64, span_years:
         species_id,
         age_years,
         span_years,
-        sex: if sex_index.is_multiple_of(2) { Sex::Female } else { Sex::Male },
+        sex: if sex_index.is_multiple_of(2) {
+            Sex::Female
+        } else {
+            Sex::Male
+        },
         stage,
         phase: t.phase(age_years).index() as i32,
     }
@@ -203,21 +247,36 @@ pub fn can(sp: &Species, what: Capability, age: Option<f64>) -> Result<(), Unabl
     let grown = age.is_none_or(|a| phase(sp, a) >= Phase::Adolescent);
     let (body, age_ok) = match what {
         Capability::Fire => (
-            sp.fire && sp.grip >= 0.5 && !sp.limits.iter().any(|l| matches!(l, Limit::NoFireUnderwater | Limit::VentsOnly | Limit::ThinAir | Limit::NoGrip)),
+            sp.fire
+                && sp.grip >= 0.5
+                && !sp.limits.iter().any(|l| {
+                    matches!(
+                        l,
+                        Limit::NoFireUnderwater | Limit::VentsOnly | Limit::ThinAir | Limit::NoGrip
+                    )
+                }),
             grown,
         ),
-        Capability::Write => (sp.grip >= FINE_GRIP && !sp.limited(Limit::NoFineWork), grown),
+        Capability::Write => (
+            sp.grip >= FINE_GRIP && !sp.limited(Limit::NoFineWork),
+            grown,
+        ),
         Capability::Fly => (sp.habitat == Habitat::Air, grown),
         Capability::Swim => (
             sp.habitat == Habitat::Water || matches!(sp.plan, BodyPlan::Upright | BodyPlan::Furred),
-            sp.habitat == Habitat::Water || m >= 0.25,
+            sp.habitat == Habitat::Water || m >= SWIM_MATURITY,
         ),
         Capability::Dig => (sp.habitat == Habitat::Burrow || sp.grip >= 0.5, m >= 0.25),
         Capability::Run => (
-            sp.habitat != Habitat::Water && !sp.limited(Limit::NearlyImmobile) && sp.speed >= 1.0,
-            m >= 0.15 && speed_at(sp, age) >= 1.0,
+            sp.habitat != Habitat::Water
+                && !sp.limited(Limit::NearlyImmobile)
+                && sp.speed >= RUN_SPEED,
+            m >= RUN_MATURITY && speed_at(sp, age) >= RUN_SPEED,
         ),
-        Capability::Machines => (sp.tech_cap >= MACHINE_TECH && !sp.limited(Limit::TightTunnels), age.is_none_or(|a| phase(sp, a) == Phase::Adult)),
+        Capability::Machines => (
+            sp.tech_cap >= MACHINE_TECH && !sp.limited(Limit::TightTunnels),
+            age.is_none_or(|a| phase(sp, a) == Phase::Adult),
+        ),
     };
     if !body {
         Err(Unable::BodyUnable)
@@ -247,7 +306,14 @@ pub struct HoldRequest {
 impl HoldRequest {
     /// Coarse work of an adult with empty hands, under the gravity of the place.
     pub fn new(kg: f64, gravity_g: f64) -> HoldRequest {
-        HoldRequest { kg, gravity_g, fine: false, age: None, held_kg: 0.0, items: 0 }
+        HoldRequest {
+            kg,
+            gravity_g,
+            fine: false,
+            age: None,
+            held_kg: 0.0,
+            items: 0,
+        }
     }
 }
 
@@ -300,7 +366,13 @@ pub struct OwnBody {
 }
 
 pub fn own_body(sp: &Species) -> OwnBody {
-    OwnBody { limbs: sp.limbs, cover: sp.cover, habitat: sp.habitat, senses: sp.senses.keys().copied().collect(), signals: sp.comm.clone() }
+    OwnBody {
+        limbs: sp.limbs,
+        cover: sp.cover,
+        habitat: sp.habitat,
+        senses: sp.senses.keys().copied().collect(),
+        signals: sp.comm.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -312,7 +384,15 @@ mod tests {
     use we_core::rng::Stream;
 
     fn bug() -> Species {
-        make_species(WorldSeed(1), 9, 0, 0, plan_row(BodyPlan::ManyLegged), &biocard(&earthlike(1, 1)), false)
+        make_species(
+            WorldSeed(1),
+            9,
+            0,
+            0,
+            plan_row(BodyPlan::ManyLegged),
+            &biocard(&earthlike(1, 1)),
+            false,
+        )
     }
 
     #[test]
@@ -348,7 +428,9 @@ mod tests {
         let h = human();
         assert_eq!(speed_at(&h, None), 2.0);
         assert_eq!(speed_at(&h, Some(0.5)), 0.0, "carried infant");
-        assert!(speed_at(&h, Some(6.0)) > 0.0 && speed_at(&h, Some(6.0)) < speed_at(&h, Some(30.0)));
+        assert!(
+            speed_at(&h, Some(6.0)) > 0.0 && speed_at(&h, Some(6.0)) < speed_at(&h, Some(30.0))
+        );
         assert_eq!(speed_at(&h, Some(30.0)), 2.0);
         assert_eq!(speed_at(&h, Some(60.0)), 1.6);
         assert_eq!(strength(&h, Some(30.0)), 1.0);
@@ -359,7 +441,10 @@ mod tests {
         assert_eq!(sex(0.2), SexName::Female);
         assert_eq!(sex(0.7), SexName::Male);
         assert_eq!(sex(1.0), SexName::Male);
-        assert_eq!([0.0, 0.3, 0.5, 0.99].map(|roll| sex_index(4, roll)), [0, 1, 2, 3]);
+        assert_eq!(
+            [0.0, 0.3, 0.5, 0.99].map(|roll| sex_index(4, roll)),
+            [0, 1, 2, 3]
+        );
     }
 
     #[test]
@@ -372,7 +457,10 @@ mod tests {
         assert_eq!(can(&h, Capability::Fly, None), Err(Unable::BodyUnable));
         assert_eq!(can(&h, Capability::Fire, Some(5.0)), Err(Unable::Immature));
         assert!(can(&h, Capability::Fire, Some(13.0)).is_ok());
-        assert_eq!(can(&h, Capability::Machines, Some(15.0)), Err(Unable::Immature));
+        assert_eq!(
+            can(&h, Capability::Machines, Some(15.0)),
+            Err(Unable::Immature)
+        );
         assert_eq!(can(&h, Capability::Swim, Some(2.0)), Err(Unable::Immature));
         assert!(can(&h, Capability::Swim, Some(5.0)).is_ok());
         assert_eq!(can(&h, Capability::Run, Some(1.0)), Err(Unable::Immature));
@@ -385,7 +473,16 @@ mod tests {
             assert_eq!(can(&b, *c, Some(pupa_age)), Err(Unable::Dormant));
         }
         assert_eq!(speed_at(&b, Some(pupa_age)), 0.0);
-        assert_eq!(can_hold(&b, HoldRequest { age: Some(pupa_age), ..HoldRequest::new(0.1, 1.0) }), Err(Unable::Dormant));
+        assert_eq!(
+            can_hold(
+                &b,
+                HoldRequest {
+                    age: Some(pupa_age),
+                    ..HoldRequest::new(0.1, 1.0)
+                }
+            ),
+            Err(Unable::Dormant)
+        );
     }
 
     #[test]
@@ -393,16 +490,68 @@ mod tests {
         let h = human();
         assert!((hold_limit_kg(&h, None, 1.0) - 28.0).abs() < 1e-9);
         assert!(can_hold(&h, HoldRequest::new(20.0, 1.0)).is_ok());
-        assert_eq!(can_hold(&h, HoldRequest::new(30.0, 1.0)), Err(Unable::TooHeavy));
-        assert_eq!(can_hold(&h, HoldRequest::new(20.0, 2.0)), Err(Unable::TooHeavy), "the same load on a heavier planet");
-        assert_eq!(can_hold(&h, HoldRequest { held_kg: 15.0, ..HoldRequest::new(20.0, 1.0) }), Err(Unable::TooHeavy));
+        assert_eq!(
+            can_hold(&h, HoldRequest::new(30.0, 1.0)),
+            Err(Unable::TooHeavy)
+        );
+        assert_eq!(
+            can_hold(&h, HoldRequest::new(20.0, 2.0)),
+            Err(Unable::TooHeavy),
+            "the same load on a heavier planet"
+        );
+        assert_eq!(
+            can_hold(
+                &h,
+                HoldRequest {
+                    held_kg: 15.0,
+                    ..HoldRequest::new(20.0, 1.0)
+                }
+            ),
+            Err(Unable::TooHeavy)
+        );
         assert!(can_hold(&h, HoldRequest::new(50.0, 0.5)).is_ok());
-        assert_eq!(can_hold(&h, HoldRequest { items: 2, ..HoldRequest::new(1.0, 1.0) }), Err(Unable::HandsFull));
-        assert_eq!(can_hold(&h, HoldRequest::new(0.0, 1.0)), Err(Unable::BadRequest));
-        assert_eq!(can_hold(&h, HoldRequest::new(f64::NAN, 1.0)), Err(Unable::BadRequest));
-        assert_eq!(can_hold(&h, HoldRequest { fine: true, age: Some(3.0), ..HoldRequest::new(0.1, 1.0) }), Err(Unable::Immature));
-        let whale = make_species(WorldSeed(1), 9, 0, 0, plan_row(BodyPlan::Cetacean), &biocard(&earthlike(1, 1)), false);
-        assert_eq!(can_hold(&whale, HoldRequest::new(1.0, 1.0)), Err(Unable::BodyUnable));
+        assert_eq!(
+            can_hold(
+                &h,
+                HoldRequest {
+                    items: 2,
+                    ..HoldRequest::new(1.0, 1.0)
+                }
+            ),
+            Err(Unable::HandsFull)
+        );
+        assert_eq!(
+            can_hold(&h, HoldRequest::new(0.0, 1.0)),
+            Err(Unable::BadRequest)
+        );
+        assert_eq!(
+            can_hold(&h, HoldRequest::new(f64::NAN, 1.0)),
+            Err(Unable::BadRequest)
+        );
+        assert_eq!(
+            can_hold(
+                &h,
+                HoldRequest {
+                    fine: true,
+                    age: Some(3.0),
+                    ..HoldRequest::new(0.1, 1.0)
+                }
+            ),
+            Err(Unable::Immature)
+        );
+        let whale = make_species(
+            WorldSeed(1),
+            9,
+            0,
+            0,
+            plan_row(BodyPlan::Cetacean),
+            &biocard(&earthlike(1, 1)),
+            false,
+        );
+        assert_eq!(
+            can_hold(&whale, HoldRequest::new(1.0, 1.0)),
+            Err(Unable::BodyUnable)
+        );
         assert!(inflow_per_hour(&h) == 0.0005);
         let own = own_body(&h);
         assert_eq!(own.senses, vec![Sense::Sight, Sense::Hearing, Sense::Smell]);
@@ -414,7 +563,15 @@ mod tests {
         let (h, x) = (Timing::of(&human()), Timing::of(&bug()));
         for i in 0..200u64 {
             let rng = s.sub(i);
-            let years = |t: &Timing, phase| body_years(t, phase, rng.unit("age"), rng.unit("span"), rng.unit("rest"));
+            let years = |t: &Timing, phase| {
+                body_years(
+                    t,
+                    phase,
+                    rng.unit("age"),
+                    rng.unit("span"),
+                    rng.unit("rest"),
+                )
+            };
             let (age, span) = years(&h, Phase::Immature);
             assert!((0.0..7.0).contains(&age) && span > age && span >= 45.0);
             let (age, span) = years(&h, Phase::Adult);
@@ -423,7 +580,10 @@ mod tests {
             for phase in [Phase::Immature, Phase::Adolescent, Phase::Adult] {
                 for t in [&h, &x] {
                     let (age, span) = years(t, phase);
-                    assert!(t.phase(age) == phase && span > age, "{phase:?} {age} {span}");
+                    assert!(
+                        t.phase(age) == phase && span > age,
+                        "{phase:?} {age} {span}"
+                    );
                 }
             }
         }
@@ -438,12 +598,28 @@ mod tests {
         let of = |age, sex_index| body_draft(SpeciesId(7), &t, age, 70.0, sex_index);
         assert_eq!(
             of(25.0, 1),
-            BodyDraft { species_id: SpeciesId(7), age_years: 25.0, span_years: 70.0, sex: Sex::Male, stage: LifeStage::Adult, phase: 2 }
+            BodyDraft {
+                species_id: SpeciesId(7),
+                age_years: 25.0,
+                span_years: 70.0,
+                sex: Sex::Male,
+                stage: LifeStage::Adult,
+                phase: 2
+            }
         );
         let stages = [2.0, 3.0, 12.0, 18.0, 55.0].map(|age| (of(age, 0).stage, of(age, 0).phase));
-        let want = [(LifeStage::Infant, 0), (LifeStage::Child, 0), (LifeStage::Youth, 1), (LifeStage::Adult, 2), (LifeStage::Elder, 2)];
+        let want = [
+            (LifeStage::Infant, 0),
+            (LifeStage::Child, 0),
+            (LifeStage::Youth, 1),
+            (LifeStage::Adult, 2),
+            (LifeStage::Elder, 2),
+        ];
         assert_eq!(stages, want);
         // The contract knows two sexes: the species' sex list folds by parity.
-        assert_eq!([0, 1, 2, 3].map(|k| of(25.0, k).sex), [Sex::Female, Sex::Male, Sex::Female, Sex::Male]);
+        assert_eq!(
+            [0, 1, 2, 3].map(|k| of(25.0, k).sex),
+            [Sex::Female, Sex::Male, Sex::Female, Sex::Male]
+        );
     }
 }

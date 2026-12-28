@@ -1,26 +1,53 @@
-//! Vital events of daily life \[NEW\] (round-1 integration): births, birthdays and the day's
-//! weather at a site. All three run as daily systems at the local-day boundary; every draw is
-//! keyed by (person, local day), so the outcome does not depend on how an advance is split.
-//! Folded days have no births and no birthday rows (the population count grows in closed form,
-//! `daily::grow_population`); their weather is reported as on any other day (`daily::folded_day`).
+//! Vital events of daily life \[NEW\]: conception, birth, nursing, coming of age, marriage, birthdays and the day's
+//! weather at a site. They run at every local midnight in every tier, also in folds; every draw is keyed by (person,
+//! local day), so the outcome does not depend on how an advance is split or on who watches.
+use crate::daily::HOME_FACTS_FROM_Y;
 use crate::det::{stream, D_VITAL};
+use crate::estate::{feel, teach};
 use crate::events::SimEvent;
+use crate::household::{same_dwelling, same_household, shares_purse};
+use crate::kin::{kin_kind, pair_bases};
+use crate::law::in_custody;
+use crate::life::{birth_rate, kind_or_human, work_age_y, PersonKind};
 use crate::oracles::WorldOracles;
-use crate::state::{Origin, PersonInit, Relation, WorldState};
-use std::collections::BTreeMap;
-use we_contracts::scales::Sex;
+use crate::state::{
+    ControlKind, Maternity, Means, Origin, Person, PersonInit, Relation, WorldState,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use we_contracts::effect::{Party, WoundSpec};
+use we_contracts::error::ContractError;
+use we_contracts::genesis::TechTier;
+use we_contracts::keys::{FactId, SpeciesId};
+use we_contracts::scales::{Sex, WoundKind};
 use we_core::id::{ActorId, PersonId, SiteId};
+use we_core::math;
+use we_core::scale::BodyPart;
 use we_core::time::{Instant, LocalDay, Span, MINUTES_PER_YEAR};
+use we_mind::mind::mood::Emotion;
+use we_mind::person::ties::TieAxis;
+use we_mind::Econ;
+use we_perception::knowledge::Value;
 
-/// Fertile age range of a woman in standard years \[NEW\] \[unverified\] (human; other species use
-/// the same range until the life model hands out its own).
+/// Fertile age range of a woman \[NEW\] \[unverified\], human years: read through `life::PersonKind`.
 pub const FERTILE_FROM_Y: f64 = 16.0;
 pub const FERTILE_TO_Y: f64 = 45.0;
-/// Births per partnered fertile woman per standard year \[NEW\] \[unverified\]: natural marital
-/// fertility of pre-industrial populations is about 0.25-0.45 (Henry 1961), 0.3 here.
-pub const BIRTHS_PER_WOMAN_YEAR: f64 = 0.3;
-/// Shortest interval between two births of one mother, standard days \[NEW\] \[unverified\].
-pub const BIRTH_GAP_DAYS: i64 = 330;
+/// Days a child is carried, and days after a birth in which its mother does not conceive \[unverified\]: standard days of a
+/// human, longer or shorter by `PersonKind::pace`.
+pub const GESTATION_DAYS: i64 = 280;
+pub const NURSING_DAYS: i64 = 330;
+/// Blood lost at a birth, litres (up to 0.5 l is normal, WHO).
+const BIRTH_BLOOD_L: f64 = 0.5;
+/// Days between two looks for a partner.
+const SEEK_DAYS: i64 = 30;
+/// A ready single woman finds a partner at this rate per year, if there is one \[unverified\].
+const SEEK_PER_YEAR: f64 = 1.0;
+/// Share that never marries by itself, first age and width of the range of readiness, the widest gap of the ages of a
+/// couple and the age after which a woman looks no more, human years \[unverified\].
+const NEVER_WED: f64 = 0.1;
+const READY_F_Y: (f64, f64) = (17.0, 10.0);
+const READY_M_Y: (f64, f64) = (20.0, 12.0);
+const WED_GAP_Y: f64 = 15.0;
+const SEEK_TO_Y: f64 = 60.0;
 
 /// Whole standard years lived at `at` (0 before birth).
 pub fn whole_years(born: Instant, at: Instant) -> i64 {
@@ -31,10 +58,52 @@ pub fn whole_years(born: Instant, at: Instant) -> i64 {
 /// the head's partner when she is the head. Alive and living at the same site.
 pub fn partner_of(st: &WorldState, pid: PersonId) -> Option<PersonId> {
     let p = st.people.get(pid)?;
-    let ok = |x: PersonId| st.people.get(x).is_some_and(|o| o.core.alive && o.core.site == p.core.site);
+    if p.on_road() {
+        return None;
+    }
+    let ok = |x: PersonId| {
+        st.people
+            .get(x)
+            .is_some_and(|o| o.core.alive && o.is_at(p.core.site))
+    };
     match (p.core.relation, p.core.head) {
         (Some(r), Some(h)) if r.is_partner() && h != pid => ok(h).then_some(h),
-        _ => st.people.iter().find(|(id, o)| *id != pid && o.core.alive && o.core.site == p.core.site && o.core.head == Some(pid) && o.core.relation.is_some_and(Relation::is_partner)).map(|(id, _)| id),
+        _ => st
+            .people
+            .iter()
+            .find(|(id, o)| {
+                *id != pid
+                    && o.core.alive
+                    && o.is_at(p.core.site)
+                    && o.core.head == Some(pid)
+                    && o.core.relation.is_some_and(Relation::is_partner)
+            })
+            .map(|(id, _)| id),
+    }
+}
+
+/// \[NEW\] The partner of a person wherever the two are now: of one settlement and alive. `partner_of` asks besides that
+/// they are together.
+pub(crate) fn spouse_of(st: &WorldState, pid: PersonId) -> Option<PersonId> {
+    let p = st.people.get(pid)?;
+    let home = p.home_site();
+    match (p.core.relation, p.core.head) {
+        (Some(r), Some(h)) if r.is_partner() && h != pid => st
+            .people
+            .get(h)
+            .filter(|o| o.core.alive && o.home_site() == home)
+            .map(|_| h),
+        _ => st
+            .people
+            .iter()
+            .find(|(id, o)| {
+                *id != pid
+                    && o.core.alive
+                    && o.core.head == Some(pid)
+                    && o.core.relation.is_some_and(Relation::is_partner)
+                    && o.home_site() == home
+            })
+            .map(|(id, _)| id),
     }
 }
 
@@ -56,10 +125,21 @@ fn name_sex(sex: Sex) -> we_names::Sex {
 /// and their descendants share one name.
 fn line_of(st: &WorldState, mut pid: PersonId, by_father: bool) -> we_names::NameKey {
     for _ in 0..LINE_DEPTH {
-        let up = st.people.get(pid).and_then(|p| if by_father { p.core.father } else { p.core.mother });
+        let up = st.people.get(pid).and_then(|p| {
+            if by_father {
+                p.core.father
+            } else {
+                p.core.mother
+            }
+        });
         match up {
             Some(u) if st.people.contains(u) => pid = u,
-            _ => break,
+            // Recorded but not in the world: the root, so all his children share his name.
+            Some(u) => {
+                pid = u;
+                break;
+            }
+            None => break,
         }
     }
     we_names::NameKey::Family(pid.0)
@@ -68,19 +148,37 @@ fn line_of(st: &WorldState, mut pid: PersonId, by_father: bool) -> we_names::Nam
 /// The house key of a person (s05 8.5, `SurnameRule::House`): the head at the root of the household.
 /// Kin and partners of a head belong to the head's house (a partner who marries in takes the house
 /// name); a head belongs to the house of the parents, the father's first, unless that parent lives
-/// in the head's own household. A person with neither founds a house. The dead count: a house keeps
-/// its name after its head.
+/// in the head's own household. Who followed a head who died, seen or not, belongs to that one's house. A person with
+/// none of them founds a house. The dead count: a house keeps its name after its head.
 fn house_of(st: &WorldState, mut pid: PersonId) -> we_names::NameKey {
     let head_of = |p: PersonId| {
         let c = &st.people.get(p)?.core;
-        c.head.filter(|h| *h != p && st.people.contains(*h) && c.relation.is_some_and(crate::household::shares_purse))
+        c.head.filter(|h| {
+            *h != p
+                && st.people.contains(*h)
+                && c.relation.is_some_and(crate::household::shares_purse)
+        })
     };
     let parent_of = |p: PersonId| {
         let c = &st.people.get(p)?.core;
-        [c.father, c.mother].into_iter().flatten().find(|u| st.people.contains(*u)).filter(|u| head_of(*u) != Some(p))
+        [c.father, c.mother]
+            .into_iter()
+            .flatten()
+            .find(|u| st.people.contains(*u))
+            .filter(|u| head_of(*u) != Some(p))
+    };
+    let before = |p: PersonId| {
+        st.people
+            .get(p)
+            .and_then(|x| x.core.succeeded)
+            .filter(|u| *u != p)
     };
     for _ in 0..LINE_DEPTH {
-        match head_of(pid).or_else(|| parent_of(pid)) {
+        match head_of(pid)
+            .or_else(|| before(pid))
+            .or_else(|| parent_of(pid))
+        {
+            // The first head is the key also when nobody ever saw him.
             Some(up) => pid = up,
             None => break,
         }
@@ -89,7 +187,11 @@ fn house_of(st: &WorldState, mut pid: PersonId) -> we_names::NameKey {
 }
 
 /// The key of a person's own family name under a surname rule; None in a language without surnames.
-fn family_key(st: &WorldState, rule: we_names::SurnameRule, pid: PersonId) -> Option<we_names::NameKey> {
+fn family_key(
+    st: &WorldState,
+    rule: we_names::SurnameRule,
+    pid: PersonId,
+) -> Option<we_names::NameKey> {
     match rule {
         we_names::SurnameRule::Patrilineal => Some(line_of(st, pid, true)),
         we_names::SurnameRule::Matrilineal => Some(line_of(st, pid, false)),
@@ -99,25 +201,57 @@ fn family_key(st: &WorldState, rule: we_names::SurnameRule, pid: PersonId) -> Op
 }
 
 /// One generated word of a name.
-fn word(st: &WorldState, or: &WorldOracles, l: &we_names::Language, kind: we_names::NameKind, key: we_names::NameKey, sex: Option<Sex>) -> Result<we_names::NameDraft, we_names::NameError> {
+fn word(
+    st: &WorldState,
+    or: &WorldOracles,
+    l: &we_names::Language,
+    kind: we_names::NameKind,
+    key: we_names::NameKey,
+    sex: Option<Sex>,
+) -> Result<we_names::NameDraft, we_names::NameError> {
     let mut req = we_names::NameRequest::new(l.id, kind, key);
     req.sex = sex.map(name_sex);
     Ok(or.names.word_for(st.names.languages(), &req, &[])?.0)
 }
 
-/// The given name of a relative, looking `depth` generations of namesakes up.
-fn given_name(st: &WorldState, or: &WorldOracles, l: &we_names::Language, pid: PersonId, sex: Sex, depth: u8) -> Result<we_names::NameDraft, we_names::NameError> {
-    match namesake_of(st, or, l, pid, depth)? {
-        Some(d) => Ok(d),
-        None => word(st, or, l, we_names::NameKind::Person, we_names::NameKey::person(pid), Some(sex)),
+/// The given name of a relative, looking `depth` generations of namesakes up. Who was named keeps the name he got: the
+/// variant of it is stored, and only variant 0 can come from a namesake.
+fn given_name(
+    st: &WorldState,
+    or: &WorldOracles,
+    l: &we_names::Language,
+    pid: PersonId,
+    sex: Sex,
+    depth: u8,
+) -> Result<we_names::NameDraft, we_names::NameError> {
+    let variant = st
+        .people
+        .get(pid)
+        .filter(|p| p.core.given.is_some())
+        .map_or(0, |p| p.core.name_variant);
+    if variant == 0 {
+        if let Some(d) = namesake_of(st, or, l, pid, depth)? {
+            return Ok(d);
+        }
     }
+    let req = we_names::NameRequest::person(l.id, we_names::NameKey::person(pid), name_sex(sex))
+        .with_variant(variant);
+    Ok(or.names.word_for(st.names.languages(), &req, &[])?.0)
 }
 
 /// The given name of the grandparent a person is named after, if any. The grandparents are offered in
 /// kin order (father's father, father's mother, mother's father, mother's mother). The draw sees
 /// only how many are offered, so it runs on their indices and only the chosen one is named.
-fn namesake_of(st: &WorldState, or: &WorldOracles, l: &we_names::Language, pid: PersonId, depth: u8) -> Result<Option<we_names::NameDraft>, we_names::NameError> {
-    let Some(core) = st.people.get(pid).map(|p| &p.core).filter(|_| depth > 0) else { return Ok(None) };
+fn namesake_of(
+    st: &WorldState,
+    or: &WorldOracles,
+    l: &we_names::Language,
+    pid: PersonId,
+    depth: u8,
+) -> Result<Option<we_names::NameDraft>, we_names::NameError> {
+    let Some(core) = st.people.get(pid).map(|p| &p.core).filter(|_| depth > 0) else {
+        return Ok(None);
+    };
     let grandparents: Vec<(PersonId, Sex)> = [core.father, core.mother]
         .into_iter()
         .flatten()
@@ -126,8 +260,11 @@ fn namesake_of(st: &WorldState, or: &WorldOracles, l: &we_names::Language, pid: 
         .flatten()
         .filter_map(|g| Some((g, st.people.get(g)?.core.sex?)))
         .collect();
-    let slots: Vec<we_names::NameDraft> = (0..grandparents.len()).map(|i| we_names::NameDraft::simple(&i.to_string(), "", we_names::Gender::M)).collect();
-    let drawn = we_names::convention::namesake(l, &we_names::NameKey::person(pid), &l.convention, &slots);
+    let slots: Vec<we_names::NameDraft> = (0..grandparents.len())
+        .map(|i| we_names::NameDraft::simple(&i.to_string(), "", we_names::Gender::M))
+        .collect();
+    let drawn =
+        we_names::convention::namesake(l, &we_names::NameKey::person(pid), &l.convention, &slots);
     match drawn.and_then(|d| slots.iter().position(|s| *s == d)) {
         Some(i) => given_name(st, or, l, grandparents[i].0, grandparents[i].1, depth - 1).map(Some),
         None => Ok(None),
@@ -141,9 +278,19 @@ fn namesake_of(st: &WorldState, or: &WorldOracles, l: &we_names::Language, pid: 
 /// failure of one of these words is an error, because the name without it would be a wrong name; a
 /// relative's word that the name does not use is never generated. Without `wed` it is the request for
 /// the name before the marriage.
-fn name_request(st: &WorldState, or: &WorldOracles, l: &we_names::Language, pid: PersonId, sex: Sex, wed: bool) -> Result<we_names::PersonNameRequest, we_names::NameError> {
-    let mut r = we_names::PersonNameRequest::new(l.id, we_names::NameKey::person(pid), name_sex(sex));
-    let Some(core) = st.people.get(pid).map(|p| &p.core) else { return Ok(r) };
+fn name_request(
+    st: &WorldState,
+    or: &WorldOracles,
+    l: &we_names::Language,
+    pid: PersonId,
+    sex: Sex,
+    wed: bool,
+) -> Result<we_names::PersonNameRequest, we_names::NameError> {
+    let mut r =
+        we_names::PersonNameRequest::new(l.id, we_names::NameKey::person(pid), name_sex(sex));
+    let Some(core) = st.people.get(pid).map(|p| &p.core) else {
+        return Ok(r);
+    };
     let conv = &l.convention;
     let own = family_key(st, conv.surname, pid);
     match conv.surname {
@@ -152,17 +299,21 @@ fn name_request(st: &WorldState, or: &WorldOracles, l: &we_names::Language, pid:
         we_names::SurnameRule::House => r.house = own,
         we_names::SurnameRule::None => {}
     }
-    let given = |parent: Option<PersonId>| match parent.and_then(|p| Some((p, st.people.get(p)?.core.sex?))) {
-        Some((p, s)) => given_name(st, or, l, p, s, NAME_DEPTH - 1).map(Some),
-        None => Ok(None),
+    // A recorded parent who is not in the world has the sex of the role.
+    let given = |parent: Option<PersonId>, role: Sex| {
+        let sex = |p: PersonId| st.people.get(p).map_or(Some(role), |x| x.core.sex);
+        match parent.and_then(|p| Some((p, sex(p)?))) {
+            Some((p, s)) => given_name(st, or, l, p, s, NAME_DEPTH - 1).map(Some),
+            None => Ok(None),
+        }
     };
     match conv.patronymic {
-        we_names::ParentName::Father => r.father_given = given(core.father)?,
-        we_names::ParentName::Mother => r.mother_given = given(core.mother)?,
+        we_names::ParentName::Father => r.father_given = given(core.father, Sex::Male)?,
+        we_names::ParentName::Mother => r.mother_given = given(core.mother, Sex::Female)?,
         we_names::ParentName::None => {}
     }
     r.namesakes.extend(namesake_of(st, or, l, pid, NAME_DEPTH)?);
-    if let Some(sp) = partner_of(st, pid).filter(|_| wed) {
+    if let Some(sp) = spouse_of(st, pid).filter(|_| wed) {
         r.married = true;
         if conv.marriage != we_names::MarriageRule::Keep {
             if let Some(key) = family_key(st, conv.surname, sp) {
@@ -176,132 +327,504 @@ fn name_request(st: &WorldState, or: &WorldOracles, l: &we_names::Language, pid:
 /// Gap code of a person the names service could not name.
 pub const NAME_GAP: &str = "sim.names.person";
 
-/// A generated person name in the language of a site, and the gap to log when there is none. In a
-/// world without names (`NameError::Disabled`) both are None; every other error leaves the person
-/// unnamed together with a `NAME_GAP` that holds the person id and the error (None when the same
-/// gap was reported before).
-/// Kin-aware (s05 B3, 8.5, through `NameService::person_name`): the surname follows the line of the
-/// real parents or the house, a patronymic or matronymic is made from the parent's given name, the
-/// marriage rule of the convention decides about the spouse's family name, a grandparent may be a
-/// namesake, and no two living siblings share a given name (`person_names_unique` in id order, s05
-/// 8.6; a sibling who cannot be named has no given name to keep apart from). The language is the
-/// site's base language (a site does not record a history-split daughter).
-pub fn person_name(st: &mut WorldState, or: &WorldOracles, site: SiteId, pid: PersonId, sex: Sex) -> (Option<String>, Option<SimEvent>) {
+/// \[NEW\] Names a person in the language of a site and stores the name, the given name and its variant; Some = the gap to
+/// log. In a world without names (`NameError::Disabled`) nothing happens; every other error leaves the person as he was,
+/// together with a `NAME_GAP` that holds the person id and the error (None when the same gap was reported before).
+/// Kin-aware (s05 B3, 8.5): the surname follows the line of the real parents or the house, a patronymic or matronymic
+/// is made from the parent's given name, the marriage rule of the convention decides about the spouse's family name, a
+/// grandparent may be a namesake, and no two living siblings share a given name (s05 8.6). The language is the site's
+/// base language (a site does not record a history-split daughter).
+pub fn name_person(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    pid: PersonId,
+    sex: Sex,
+) -> Option<SimEvent> {
     match name_record(st, or, site, pid, sex) {
-        Ok(r) => (Some(r.display().to_string()), None),
-        Err(we_names::NameError::Disabled) => (None, None),
-        Err(e) => (None, st.gap(NAME_GAP, format!("{pid:?}:{e}"))),
+        Ok((variant, rec)) => {
+            if let Some(p) = st.people.get_mut(pid) {
+                p.core.name = Some(rec.display().to_string());
+                p.core.given = Some(rec.given().to_string());
+                p.core.name_variant = variant;
+            }
+            None
+        }
+        Err(we_names::NameError::Disabled) => None,
+        Err(e) => st.gap(NAME_GAP, format!("{pid:?}:{e}")),
     }
 }
 
-/// The name record behind `person_name`. A person who is not in the state has no known kin.
-pub(crate) fn name_record(st: &WorldState, or: &WorldOracles, site: SiteId, pid: PersonId, sex: Sex) -> Result<std::sync::Arc<we_names::NameRecord>, we_names::NameError> {
+/// The language of the names of a site.
+fn site_language(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+) -> Result<std::sync::Arc<we_names::Language>, we_names::NameError> {
     if !or.names.settings().enabled {
         return Err(we_names::NameError::Disabled);
     }
-    let lang = or.names.language_in(st.names.languages(), we_names::LanguageId::base(st.seed, st.sites.get(site).and_then(|s| s.name_lang).unwrap_or(0)))?;
-    let (mother, father) = st.people.get(pid).map_or((None, None), |p| (p.core.mother, p.core.father));
-    // Siblings: the living children of the same mother (else of the same father).
-    let kin_of = |o: &crate::state::PersonCore| match (mother, father) {
+    let base = st.sites.get(site).and_then(|s| s.name_lang).unwrap_or(0);
+    or.names.language_in(
+        st.names.languages(),
+        we_names::LanguageId::base(st.lang_seed, base),
+    )
+}
+
+/// \[NEW\] The given names of the living brothers and sisters (children of the same mother, else of the same father),
+/// lower case, whatever their ids: the stored ones. A sibling without a name holds none.
+fn taken_given(st: &WorldState, pid: PersonId) -> BTreeSet<String> {
+    let Some(me) = st.people.get(pid).map(|p| &p.core) else {
+        return BTreeSet::new();
+    };
+    let sibling = |o: &crate::state::PersonCore| match (me.mother, me.father) {
         (Some(m), _) => o.mother == Some(m),
         (None, Some(f)) => o.father == Some(f),
         _ => false,
     };
-    // Given names are handed out in id order (the order of `people`), so only the siblings with a
-    // smaller id bear on this name.
-    let before = st.people.iter().filter(|(id, o)| *id < pid && o.core.alive && kin_of(&o.core)).filter_map(|(id, o)| o.core.sex.map(|s| (id, s)));
-    let unique = |reqs: &[we_names::PersonNameRequest]| or.names.person_names_unique(st.names.languages(), reqs);
-    let mut reqs = Vec::new();
-    for (id, s) in before {
-        // A sibling's error is his own: it is reported when he is named, and without a name he holds no
-        // given name to avoid. Where only the married name fails, he still has the one from before.
-        for wed in [true, false] {
-            let Ok(r) = name_request(st, or, &lang, id, s, wed) else { continue };
-            reqs.push(r);
-            if unique(&reqs).is_ok() {
-                break;
-            }
-            reqs.pop();
-        }
-    }
-    reqs.push(name_request(st, or, &lang, pid, sex, true)?);
-    // One record per request, in the order of `reqs`, which ends with `pid`.
-    Ok(unique(&reqs)?[reqs.len() - 1].clone())
+    st.people
+        .iter()
+        .filter(|(id, o)| *id != pid && o.core.alive && sibling(&o.core))
+        .filter_map(|(_, o)| Some(o.core.given.as_ref()?.to_lowercase()))
+        .collect()
 }
 
-/// Births of the local day `day` of `site` that ended at `at`: every partnered fertile woman
-/// draws once per day, keyed by (mother, day). The child joins the mother's household at age 0.
-pub fn births(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
+/// The variant and the name record behind `name_person`. A person who is not in the state has no known kin.
+pub(crate) fn name_record(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    pid: PersonId,
+    sex: Sex,
+) -> Result<(u16, std::sync::Arc<we_names::NameRecord>), we_names::NameError> {
+    let lang = site_language(st, or, site)?;
+    or.names.person_name_apart(
+        st.names.languages(),
+        &name_request(st, or, &lang, pid, sex, true)?,
+        &taken_given(st, pid),
+    )
+}
+
+/// The name after a wedding: the given name stays, the rest follows the marriage rule. When the new name would bring
+/// another given name the old one stays, with a gap. Who has no given name of the service keeps what he has.
+fn rename(st: &mut WorldState, or: &WorldOracles, pid: PersonId) -> Option<SimEvent> {
+    let p = st.people.get(pid)?;
+    let (site, sex, variant, given) = (
+        p.home_site(),
+        p.core.sex?,
+        p.core.name_variant,
+        p.core.given.clone()?,
+    );
+    let named = site_language(st, or, site).and_then(|lang| {
+        let mut req = name_request(st, or, &lang, pid, sex, true)?;
+        req.variant = variant;
+        or.names.person_name(st.names.languages(), &req)
+    });
+    match named {
+        Ok(rec) if rec.given() == given => {
+            st.people.get_mut(pid)?.core.name = Some(rec.display().to_string());
+            None
+        }
+        Ok(rec) => st.gap(
+            NAME_GAP,
+            format!("{pid:?}:the wedding turns {given} into {}", rec.given()),
+        ),
+        Err(we_names::NameError::Disabled) => None,
+        Err(e) => st.gap(NAME_GAP, format!("{pid:?}:{e}")),
+    }
+}
+
+/// \[NEW\] Chance of a partnered fertile woman to conceive in a local day of `day_min` minutes. Between two births lie the
+/// gestation and the nursing, in which nobody conceives; the rest of the interval 1 / `life::birth_rate` is waiting. Where
+/// everybody bears, both of a couple are asked and each bears half. None = the species lives too short for this gestation.
+pub fn conception_chance(tech: TechTier, kind: &PersonKind, day_min: u32) -> Option<f64> {
+    let year = MINUTES_PER_YEAR as f64;
+    let f = birth_rate(tech) / kind.pace() / if kind.one_sex { 2.0 } else { 1.0 };
+    let wait = 1.0 / f - (GESTATION_DAYS + NURSING_DAYS) as f64 * kind.pace() * 1440.0 / year;
+    (wait > 0.0).then(|| 1.0 - math::exp(-f64::from(day_min) / year / wait))
+}
+
+/// Standard days of a human as a span of the species.
+fn days_of(kind: &PersonKind, days: i64) -> Span {
+    Span::minutes((days as f64 * 1440.0 * kind.pace()).round() as i64)
+}
+
+/// \[NEW\] The vital day of a site: the local day `day`, which ended at `at`, of everybody present.
+pub fn vital_day(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+) -> Vec<SimEvent> {
+    let ids = st.residents(site);
+    vital_day_of(st, or, site, day, at, &ids)
+}
+
+/// `vital_day` of the given people. A day that was lived already (`SiteState::vital_done`) gives nothing, so no tier lives
+/// it twice.
+pub(crate) fn vital_day_of(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+    ids: &[PersonId],
+) -> Vec<SimEvent> {
+    let Some(done) = st.sites.get(site).map(|s| s.vital_done) else {
+        return Vec::new();
+    };
+    if at <= done {
+        return Vec::new();
+    }
+    let lives = |p: &Person| p.core.alive && p.core.born <= at && at < p.core.dies;
+    let ids: Vec<PersonId> = ids
+        .iter()
+        .copied()
+        .filter(|p| st.people.get(*p).is_some_and(lives))
+        .collect();
+    let mut out = birthdays_of(st, site, at, &ids);
+    out.extend(come_of_age(st, or, site, at, &ids));
+    out.extend(births_of(st, or, site, day, at, &ids));
+    end_nursing(st, at, &ids);
+    if day.0.rem_euclid(SEEK_DAYS) == 0 {
+        out.extend(marriages(st, or, site, day, at, &ids));
+    }
+    // Last: a birth and a conception of one woman never share a midnight.
+    out.extend(conceptions(st, or, site, day, at, &ids));
+    if let Some(s) = st.sites.get_mut(site) {
+        s.vital_done = at;
+    }
+    out
+}
+
+/// Whether `who` can be with somebody at home: no soldier, no prisoner, in no scene.
+fn at_home(st: &WorldState, who: PersonId) -> bool {
+    st.people
+        .get(who)
+        .is_some_and(|p| p.ext.squad.is_none() && p.scene_held.is_none())
+        && !in_custody(st, who)
+}
+
+/// The two can have a child together: by their sexes, of one species, he in his fertile years, and both at home.
+fn can_conceive(
+    st: &WorldState,
+    kind: &PersonKind,
+    mother: PersonId,
+    father: PersonId,
+    at: Instant,
+) -> bool {
+    let (Some(m), Some(f)) = (st.people.get(mother), st.people.get(father)) else {
+        return false;
+    };
+    let sexes = matches!((m.core.sex, f.core.sex), (Some(a), Some(b)) if kind.can_beget(a, b));
+    let (from, to) = crate::origin::FERTILE_FATHER;
+    let age = f.core.age_years(at);
+    sexes
+        && m.core.species == f.core.species
+        && age >= kind.years(from)
+        && age <= kind.years(to)
+        && at_home(st, mother)
+        && at_home(st, father)
+}
+
+/// The tests of a woman who may conceive, before anything is asked of a man.
+fn fertile(p: &Person, kind: &PersonKind, at: Instant) -> bool {
+    p.core.sex == Some(Sex::Female)
+        && p.core.alive
+        && p.body.is_some()
+        && p.scene_held.is_none()
+        && p.ext.maternity.is_none()
+        && (kind.years(FERTILE_FROM_Y)..kind.years(FERTILE_TO_Y)).contains(&p.core.age_years(at))
+}
+
+/// The conceptions of a local day: one draw per fertile woman, keyed by (woman, day).
+fn conceptions(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+    ids: &[PersonId],
+) -> Vec<SimEvent> {
     let mut out = Vec::new();
-    let Some(day_min) = st.sites.get(site).map(|s| s.day_min) else { return out };
-    let p_day = BIRTHS_PER_WOMAN_YEAR * f64::from(day_min) / MINUTES_PER_YEAR as f64;
-    // Latest birth per mother (for the birth interval).
-    let mut last: BTreeMap<PersonId, Instant> = BTreeMap::new();
-    for (_, p) in st.people.iter() {
-        if let Some(m) = p.core.mother {
-            let e = last.entry(m).or_insert(p.core.born);
-            if p.core.born > *e {
-                *e = p.core.born;
-            }
-        }
-    }
-    let gap = Span::minutes(BIRTH_GAP_DAYS * 1440);
-    let mut due: Vec<(PersonId, PersonId)> = Vec::new();
-    for pid in st.residents(site) {
-        let Some(p) = st.people.get(pid) else { continue };
-        if p.core.sex != Some(Sex::Female) || p.body.is_none() || p.scene_held.is_some() {
+    let Some((tech, day_min)) = st.sites.get(site).map(|s| (s.tech, s.day_min())) else {
+        return out;
+    };
+    for pid in ids.iter().copied() {
+        let Some(p) = st.people.get(pid) else {
             continue;
-        }
-        let age = p.core.age_years(at);
-        if !(FERTILE_FROM_Y..FERTILE_TO_Y).contains(&age) {
-            continue;
-        }
-        if last.get(&pid).is_some_and(|t| at.since(*t) < gap) {
-            continue;
-        }
-        let Some(father) = partner_of(st, pid) else { continue };
-        if stream(st.seed, D_VITAL).sub(pid).sub(day.0).unit("birth") < p_day {
-            due.push((pid, father));
-        }
-    }
-    for (mother, father) in due {
-        let Some(m) = st.people.get(mother) else { continue };
-        let sex = if stream(st.seed, D_VITAL).sub(mother).sub(day.0).unit("sex") < 0.5 { Sex::Female } else { Sex::Male };
-        let head = match (m.core.relation, m.core.head) {
-            (Some(r), Some(h)) if r.is_partner() => h,
-            _ => mother,
         };
-        let (address, home, species) = (m.ext.address, m.ext.home, m.core.species);
+        // The cheap tests first; the species is looked up after them.
+        if p.core.sex != Some(Sex::Female) || p.ext.maternity.is_some() {
+            continue;
+        }
+        let kind = kind_or_human(or, p.core.species);
+        if !fertile(p, &kind, at) {
+            continue;
+        }
+        let Some(chance) = conception_chance(tech, &kind, day_min) else {
+            out.extend(st.gap("sim.vital.birth_rate", format!("{site:?}")));
+            continue;
+        };
+        if stream(st.seed, D_VITAL)
+            .sub(pid)
+            .sub(day.0)
+            .unit("conceive")
+            >= chance
+        {
+            continue;
+        }
+        let Some(father) = partner_of(st, pid).filter(|f| can_conceive(st, &kind, pid, *f, at))
+        else {
+            continue;
+        };
+        let due = at.saturating_add(days_of(&kind, GESTATION_DAYS));
+        let Some(p) = st.people.get_mut(pid) else {
+            continue;
+        };
+        p.ext.maternity = Some(Maternity::Pregnant {
+            father,
+            conceived: at,
+            due,
+        });
+        if let Some(b) = p.body.as_mut() {
+            b.extra_kcal_day = or.body.pregnancy_kcal_day;
+        }
+        out.push(SimEvent::Conceived {
+            who: pid,
+            father,
+            site,
+            due,
+        });
+    }
+    out
+}
+
+/// \[NEW\] The state in which somebody created as an adult begins: a partnered woman may nurse her youngest child or carry
+/// one already. Without it no settlement has a birth in its first nine months. By the human tables.
+pub fn start_maternity(st: &mut WorldState, pid: PersonId, at: Instant) {
+    let kind = PersonKind::human();
+    let kcal = we_body::params::BodyParams::default();
+    let Some(p) = st.people.get(pid).filter(|p| fertile(p, &kind, at)) else {
+        return;
+    };
+    let Some(tech) = st.sites.get(p.core.site).map(|s| s.tech) else {
+        return;
+    };
+    let Some(father) = partner_of(st, pid).filter(|f| can_conceive(st, &kind, pid, *f, at)) else {
+        return;
+    };
+    let head = p
+        .core
+        .head
+        .filter(|_| p.core.relation.is_some_and(Relation::is_partner))
+        .unwrap_or(pid);
+    let hers = |c: &crate::state::PersonCore| match c.mother {
+        Some(m) => m == pid,
+        // A child without a recorded mother is one of the household.
+        None => {
+            c.head == Some(head) && matches!(c.relation, Some(Relation::Son | Relation::Daughter))
+        }
+    };
+    let youngest = st
+        .people
+        .iter()
+        .filter(|(_, c)| c.core.alive && hers(&c.core))
+        .max_by_key(|(id, c)| (c.core.born, *id))
+        .map(|(id, c)| (id, c.core.born));
+    let nursing = youngest
+        .map(|(child, born)| (child, born.saturating_add(days_of(&kind, NURSING_DAYS))))
+        .filter(|(_, until)| *until > at);
+    let state = if let Some((child, until)) = nursing {
+        Some((Maternity::Nursing { child, until }, kcal.lactation_kcal_day))
+    } else {
+        // The share of the time between two births that is a gestation.
+        let f = birth_rate(tech);
+        let u = stream(st.seed, D_VITAL).sub(pid).unit("start");
+        (u < f * GESTATION_DAYS as f64 * 1440.0 / MINUTES_PER_YEAR as f64).then(|| {
+            let conceived =
+                at.saturating_add(Span::minutes(-((u / f * MINUTES_PER_YEAR as f64) as i64)));
+            let due = conceived.saturating_add(days_of(&kind, GESTATION_DAYS));
+            (
+                Maternity::Pregnant {
+                    father,
+                    conceived,
+                    due,
+                },
+                kcal.pregnancy_kcal_day,
+            )
+        })
+    };
+    if let (Some((m, extra)), Some(p)) = (state, st.people.get_mut(pid)) {
+        p.ext.maternity = Some(m);
+        if let Some(b) = p.body.as_mut() {
+            b.extra_kcal_day = extra;
+        }
+    }
+}
+
+/// Ends the nursing whose time is over. A mother whose child died eats for herself, and the interval holds.
+fn end_nursing(st: &mut WorldState, at: Instant, ids: &[PersonId]) {
+    for pid in ids {
+        let Some((child, until)) = st
+            .people
+            .get(*pid)
+            .filter(|p| p.scene_held.is_none())
+            .and_then(|p| match p.ext.maternity {
+                Some(Maternity::Nursing { child, until }) => Some((child, until)),
+                _ => None,
+            })
+        else {
+            continue;
+        };
+        let over = until <= at;
+        if !over && st.people.get(child).is_some_and(|c| c.core.alive) {
+            continue;
+        }
+        let Some(p) = st.people.get_mut(*pid) else {
+            continue;
+        };
+        if over {
+            p.ext.maternity = None;
+        }
+        if let Some(b) = p.body.as_mut() {
+            b.extra_kcal_day = 0.0;
+        }
+    }
+}
+
+/// The births of `site` that are due at `at`, the end of the local day `day`. The child joins the household of its mother
+/// at age 0.
+pub fn births(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+) -> Vec<SimEvent> {
+    let ids = st.residents(site);
+    births_of(st, or, site, day, at, &ids)
+}
+
+/// Whose household a child of `mother` joins, as what of its head, and whether that has to be written down (`lives_in`).
+fn joins(st: &WorldState, mother: PersonId, sex: Sex) -> (PersonId, Relation, bool) {
+    let by_sex = |f: Relation, m: Relation| if sex == Sex::Female { f } else { m };
+    let own = by_sex(Relation::Daughter, Relation::Son);
+    let Some(m) = st.people.get(mother) else {
+        return (mother, own, false);
+    };
+    let head = m
+        .core
+        .head
+        .filter(|h| *h != mother && st.people.get(*h).is_some_and(|x| x.core.alive));
+    match (m.core.relation, head) {
+        (Some(r), Some(h)) if r.is_partner() => (h, own, false),
+        (Some(Relation::Daughter), Some(h)) => (
+            h,
+            by_sex(Relation::Granddaughter, Relation::Grandson),
+            false,
+        ),
+        (Some(Relation::Sister | Relation::Granddaughter), Some(h)) => (h, Relation::Cousin, true),
+        _ => (mother, own, false),
+    }
+}
+
+fn births_of(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+    ids: &[PersonId],
+) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    for mother in ids.iter().copied() {
+        // A mother in a scene bears at the first midnight after it.
+        let Some(m) = st
+            .people
+            .get(mother)
+            .filter(|m| m.core.alive && m.scene_held.is_none())
+        else {
+            continue;
+        };
+        let father = match m.ext.maternity {
+            Some(Maternity::Pregnant { father, due, .. }) if due <= at => father,
+            _ => continue,
+        };
+        let kind = kind_or_human(or, m.core.species);
+        let drawn = if stream(st.seed, D_VITAL).sub(mother).sub(day.0).unit("sex") < 0.5 {
+            Sex::Female
+        } else {
+            Sex::Male
+        };
+        let sex = kind.body_sex(drawn);
+        let (head, relation, lives_in) = joins(st, mother, sex);
+        let (address, home, species, in_town) =
+            (m.ext.address, m.ext.home, m.core.species, m.core.in_town);
         // The home the child inherits can be the one the mother has just lost: `ext.home` names the lost
         // place until the place graph is rebuilt. The record of the loss goes with it (`action::shelter_of`).
         // `homes::plan` rehouses it after its head, so the child never decides where the family lives.
-        let displaced = m.ext.displaced.clone().filter(|d| home.is_some() && d.home == home);
-        let (m_nat, f_nat) = (m.core.natural.clone(), st.people.get(father).map(|f| f.core.natural.clone()));
-        let (province, lang) = st.sites.get(site).map(|s| (s.province, s.lang)).unwrap_or((None, None));
+        let displaced = m
+            .ext
+            .displaced
+            .clone()
+            .filter(|d| home.is_some() && d.home == home);
+        let (m_nat, f_nat) = (
+            m.core.natural.clone(),
+            st.people.get(father).map(|f| f.core.natural.clone()),
+        );
+        let (province, lang) = st
+            .sites
+            .get(site)
+            .map(|s| (s.province, s.lang))
+            .unwrap_or((None, None));
         let mut init = PersonInit::new(format!("born.{}.{}", mother.0, day.0), site);
-        init.relation = Some(if sex == Sex::Female { Relation::Daughter } else { Relation::Son });
+        init.relation = Some(relation);
         init.head = Some(head);
         init.age = Some(0.0);
         init.sex = Some(sex);
         init.species = species;
         init.mother = Some(mother);
         init.father = Some(father);
+        init.in_town = Some(in_town);
+        init.means = Means::Newborn;
+        init.lives_in = lives_in;
         let who = match st.add_person_at(or, init, at) {
             Ok((who, ev)) => {
-                out.extend(ev.into_iter().filter(|e| !matches!(e, SimEvent::Materialised { .. })));
+                out.extend(
+                    ev.into_iter()
+                        .filter(|e| !matches!(e, SimEvent::Materialised { .. })),
+                );
                 who
             }
             Err(e) => {
                 out.extend(st.gap("sim.vital.birth", format!("{mother:?}:{e}")));
+                // It would be refused again every day.
+                if let Some(p) = st.people.get_mut(mother) {
+                    p.ext.maternity = None;
+                    if let Some(b) = p.body.as_mut() {
+                        b.extra_kcal_day = 0.0;
+                    }
+                }
                 continue;
             }
         };
         // The kin graph is recorded by add_person_at, so the name sees the real parents.
-        let (name, name_gap) = person_name(st, or, site, who, sex);
+        let name_gap = name_person(st, or, site, who, sex);
         let place = st.whereabouts.place_of(ActorId::Person(mother));
+        let mut name = None;
         if let Some(c) = st.people.get_mut(who) {
-            c.core.name = name.clone();
-            c.core.origin = Some(Origin { parents: [m_nat, f_nat.unwrap_or_else(|| format!("anc:{}:f", c.core.natural))], born_province: province, born_site: Some(site), native: lang.into_iter().collect() });
+            name = c.core.name.clone();
+            c.core.origin = Some(Origin {
+                parents: [
+                    m_nat,
+                    f_nat.unwrap_or_else(|| format!("anc:{}:f", c.core.natural)),
+                ],
+                born_province: province,
+                born_site: Some(site),
+                native: lang.into_iter().collect(),
+            });
             c.ext.address = address;
             c.ext.home = home;
             c.ext.displaced = displaced;
@@ -309,26 +832,600 @@ pub fn births(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDa
         if let Some(pl) = place {
             // The id of a newborn is new, so a row it already has is a fault: the row stands and
             // the refusal is a gap.
-            if let Err(e) = st.whereabouts.place(ActorId::Person(who), pl, None, Some(at)) {
+            if let Err(e) = st
+                .whereabouts
+                .place(ActorId::Person(who), pl, None, Some(at))
+            {
                 out.extend(st.gap("sim.vital.place", format!("{who:?}:{e}")));
             }
         }
-        out.push(SimEvent::PersonBorn { who, mother, father: Some(father), site, sex, name });
+        out.push(SimEvent::PersonBorn {
+            who,
+            mother,
+            father: Some(father),
+            site,
+            sex,
+            name: name.clone(),
+        });
         out.extend(name_gap);
+        out.extend(delivery(st, or, &kind, mother, father, who, name, at));
     }
     out
 }
 
-/// Birthdays that fell into the local day ending at `at` (a day of `day_min` minutes).
-pub fn birthdays(st: &WorldState, site: SiteId, at: Instant) -> Vec<SimEvent> {
-    let Some(day_min) = st.sites.get(site).map(|s| s.day_min) else { return Vec::new() };
-    let start = at.saturating_add(Span::minutes(-i64::from(day_min)));
+/// \[NEW\] "person.<id>.born", its value the name of the child, or "born" when it has none.
+pub fn birth_fact(child: PersonId) -> Result<FactId, ContractError> {
+    FactId::new(format!("person.{child}.born"))
+}
+
+/// What a birth does to the body of the mother, to the minds of both parents and to what their home knows. The wound makes
+/// it real in every tier: she is unwell, so she lives the next days in her body also in a fold.
+#[allow(clippy::too_many_arguments)]
+fn delivery(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    kind: &PersonKind,
+    mother: PersonId,
+    father: PersonId,
+    child: PersonId,
+    name: Option<String>,
+    at: Instant,
+) -> Vec<SimEvent> {
     let mut out = Vec::new();
-    for pid in st.residents(site) {
-        let Some(p) = st.people.get(pid) else { continue };
-        let (a, b) = (whole_years(p.core.born, start), whole_years(p.core.born, at));
+    if let Some(p) = st.people.get_mut(mother) {
+        p.ext.maternity = Some(Maternity::Nursing {
+            child,
+            until: at.saturating_add(days_of(kind, NURSING_DAYS)),
+        });
+        if let Some(b) = p.body.as_mut() {
+            b.extra_kcal_day = or.body.lactation_kcal_day;
+            b.blood.lost_l += BIRTH_BLOOD_L;
+            b.blood.rbc_lost_l += BIRTH_BLOOD_L;
+            let wound = WoundSpec {
+                id: None,
+                part: Some(BodyPart::Abdomen),
+                kind: WoundKind::Cut,
+                severity: 1,
+                bleed_ml_min: 0.0,
+                dirty_water: false,
+            };
+            crate::daily::wound_body(b, &wound);
+        }
+        // The days before the birth are not lived with the wound.
+        p.cursor = p.cursor.max(at);
+    }
+    let Some(site) = st.people.get(mother).map(|p| p.core.site) else {
+        return out;
+    };
+    let there = |p: PersonId| {
+        st.people
+            .get(p)
+            .is_some_and(|x| x.core.alive && x.is_at(site) && x.ext.squad.is_none())
+            && !in_custody(st, p)
+    };
+    let near = there(father);
+    let family: Vec<PersonId> = st
+        .residents(site)
+        .into_iter()
+        .filter(|p| *p != mother && *p != child && *p != father)
+        .filter(|p| {
+            st.people.get(*p).is_some_and(|x| {
+                kind_or_human(or, x.core.species).human_years(x.core.age_years(at))
+                    > HOME_FACTS_FROM_Y
+            })
+        })
+        .filter(|p| same_dwelling(st, *p, mother) || same_household(st, *p, mother))
+        .collect();
+    for pid in [Some(mother), Some(father).filter(|_| near)]
+        .into_iter()
+        .flatten()
+    {
+        out.extend(feel(
+            st,
+            or,
+            pid,
+            "birth",
+            child,
+            Emotion::Joy,
+            10,
+            at,
+            "sim.vital.news",
+        ));
+    }
+    let fact = match birth_fact(child) {
+        Ok(f) => f,
+        Err(e) => {
+            out.extend(st.gap("sim.vital.news", e));
+            return out;
+        }
+    };
+    let value = Value::text(name.unwrap_or_else(|| "born".to_string()));
+    out.extend(teach(
+        st,
+        mother,
+        fact.clone(),
+        value.clone(),
+        None,
+        at,
+        "sim.vital.news",
+    ));
+    for pid in Some(father).filter(|_| near).into_iter().chain(family) {
+        out.extend(teach(
+            st,
+            pid,
+            fact.clone(),
+            value.clone(),
+            Some(mother),
+            at,
+            "sim.vital.news",
+        ));
+    }
+    out
+}
+
+/// The economy a person of this trade starts with, drawn as at his creation; a refusal is a gap.
+fn drawn_econ(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    occupation: Option<&str>,
+    at: Instant,
+) -> (Option<Econ>, Option<SimEvent>) {
+    let Some(s) = st.people.get(pid).and_then(|p| st.sites.get(p.core.site)) else {
+        return (None, None);
+    };
+    let lt = s.clock(st.epoch).local(at);
+    let start = we_mind::person::work::StartEcon {
+        seed: st.seed,
+        pid,
+        day: lt.day,
+        day_minutes: lt.day_minutes,
+        median: s.ref_income,
+        occupation,
+        workplace: None,
+        hirer: Party::World,
+        landlord: Party::World,
+        home: None,
+        money: s.tech >= TechTier::Bronze,
+        given: None,
+    };
+    match we_mind::person::work::start_econ(&start, &or.mind.work) {
+        Ok(e) => (Some(e), None),
+        Err(e) => (None, st.gap("sim.econ.start", format!("{pid:?}:{e}"))),
+    }
+}
+
+/// Who came of working age in the day takes up a trade: his own if he has one, else that of his household where trades are
+/// inherited, else one the settlement works in. He gets the job and its income; cash, goods and a lease would come from
+/// nowhere.
+fn come_of_age(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    at: Instant,
+    ids: &[PersonId],
+) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    let Some((len, tech)) = st.sites.get(site).map(|s| (s.local_day.len, s.tech)) else {
+        return out;
+    };
+    let start = at.saturating_add(-len);
+    let work = work_age_y(tech);
+    for pid in ids.iter().copied() {
+        let Some(p) = st.people.get(pid).filter(|p| p.econ.job.is_none()) else {
+            continue;
+        };
+        // Nobody of an age far from it needs a look at his species.
+        let age = p.core.age_years(at);
+        let w = kind_or_human(or, p.core.species).years(work);
+        if !(p.core.age_years(start) < w && w <= age) {
+            continue;
+        }
+        let of = |x: Option<PersonId>| x.and_then(|x| st.people.get(x)?.core.occupation.clone());
+        let inherited = || {
+            of(p.core.head)
+                .or_else(|| of(p.core.father))
+                .or_else(|| of(p.core.mother))
+        };
+        let trade = p
+            .core
+            .occupation
+            .clone()
+            .or_else(|| {
+                if tech < TechTier::Industrial {
+                    inherited()
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                let mut demand: BTreeMap<String, u32> = BTreeMap::new();
+                for o in ids
+                    .iter()
+                    .filter_map(|x| Some(st.people.get(*x)?.econ.job.as_ref()?.occupation.clone()))
+                {
+                    *demand.entry(o).or_insert(0) += 1;
+                }
+                we_mind::person::work::pick_occupation(st.seed, pid, &demand).map(str::to_string)
+            });
+        match &trade {
+            Some(t) => {
+                let (econ, gap) = drawn_econ(st, or, pid, Some(t.as_str()), at);
+                out.extend(gap);
+                if let (Some(e), Some(p)) = (econ, st.people.get_mut(pid)) {
+                    p.econ.job = e.job;
+                    p.econ.income = e.income;
+                    p.core.occupation = trade.clone();
+                }
+            }
+            None => out.extend(st.gap("sim.vital.trade", format!("{pid:?}"))),
+        }
+        let occupation = st.people.get(pid).and_then(|p| p.core.occupation.clone());
+        out.push(SimEvent::CameOfAge {
+            who: pid,
+            site,
+            occupation,
+        });
+    }
+    out
+}
+
+/// The weddings of a day on which people look for a partner: every free, ready woman in id order draws, and takes the free,
+/// ready man she is closest to. Nobody there: she stays single and tries again; no stranger is made for her.
+fn marriages(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+    ids: &[PersonId],
+) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    let Some(day_min) = st.sites.get(site).map(|s| s.day_min()) else {
+        return out;
+    };
+    let mut wedded: BTreeSet<PersonId> = BTreeSet::new();
+    for (id, p) in st
+        .people
+        .iter()
+        .filter(|(_, p)| p.core.alive && p.core.relation.is_some_and(Relation::is_partner))
+    {
+        if let Some(h) = p
+            .core
+            .head
+            .filter(|h| st.people.get(*h).is_some_and(|x| x.core.alive))
+        {
+            wedded.extend([id, h]);
+        }
+    }
+    struct Single {
+        id: PersonId,
+        kind: PersonKind,
+        species: Option<SpeciesId>,
+        sex: Sex,
+        age: f64,
+    }
+    let singles: Vec<Single> = ids
+        .iter()
+        .copied()
+        .filter(|id| !wedded.contains(id) && at_home(st, *id))
+        .filter_map(|id| {
+            let p = st.people.get(id)?;
+            // Whoever is driven from outside marries only by his own act, a visitor at home.
+            if p.control != ControlKind::Npc || p.home_site() != site {
+                return None;
+            }
+            let (kind, sex) = (kind_or_human(or, p.core.species), p.core.sex?);
+            let age = kind.human_years(p.core.age_years(at));
+            let draw = stream(st.seed, D_VITAL).sub(id);
+            let (from, width) = if sex == Sex::Female {
+                READY_F_Y
+            } else {
+                READY_M_Y
+            };
+            let ready = draw.unit("never") >= NEVER_WED && age >= from + width * draw.unit("ready");
+            ready.then_some(Single {
+                id,
+                kind,
+                species: p.core.species,
+                sex,
+                age,
+            })
+        })
+        .collect();
+    let chance = 1.0
+        - math::exp(
+            -SEEK_PER_YEAR * SEEK_DAYS as f64 * f64::from(day_min) / MINUTES_PER_YEAR as f64,
+        );
+    let m = at.minute().0;
+    for her in singles
+        .iter()
+        .filter(|x| x.sex == Sex::Female && x.age < SEEK_TO_Y)
+    {
+        if wedded.contains(&her.id)
+            || stream(st.seed, D_VITAL).sub(her.id).sub(day.0).unit("seek") >= chance
+        {
+            continue;
+        }
+        let his = |him: &&Single| {
+            him.id != her.id
+                && !wedded.contains(&him.id)
+                && her.kind.can_beget(her.sex, him.sex)
+                && him.species == her.species
+                && (him.age - her.age).abs() <= WED_GAP_Y
+                && !close_kin(st, her.id, him.id)
+                && movable(st, her.id, him.id).is_some()
+        };
+        let close = |him: &Single| {
+            let bases = pair_bases(st, her.id, him.id);
+            let of = |a, b| {
+                i32::from(
+                    st.ties
+                        .value(a, b, TieAxis::Close, m, &bases, day_min, &or.mind.ties),
+                )
+            };
+            of(her.id, him.id) + of(him.id, her.id)
+        };
+        let best = singles
+            .iter()
+            .filter(his)
+            .map(|him| {
+                (
+                    std::cmp::Reverse(close(him)),
+                    (him.age - her.age - 3.0).abs(),
+                    him.id,
+                )
+            })
+            .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+        let Some((_, _, him)) = best else { continue };
+        // Both were asked everything `wed` refuses for.
+        if let Ok(rows) = wed(st, or, her.id, him, at) {
+            out.extend(rows);
+            wedded.extend([her.id, him]);
+        }
+    }
+    out
+}
+
+/// Whether two people are too near of kin to marry: a common parent or grandparent, one of them that of the other, or,
+/// where no parents are recorded, two kin of one household.
+fn close_kin(st: &WorldState, a: PersonId, b: PersonId) -> bool {
+    let up = |p: PersonId| {
+        st.people
+            .get(p)
+            .map_or([None, None], |x| [x.core.mother, x.core.father])
+            .into_iter()
+            .flatten()
+    };
+    let near = |p: PersonId| {
+        let mut out = BTreeSet::from([p]);
+        for u in up(p) {
+            out.insert(u);
+            out.extend(up(u));
+        }
+        out
+    };
+    if !near(a).is_disjoint(&near(b)) {
+        return true;
+    }
+    let (Some(pa), Some(pb)) = (st.people.get(a), st.people.get(b)) else {
+        return false;
+    };
+    let head = |id: PersonId, p: &Person| p.core.head.unwrap_or(id);
+    let kin = |p: &Person| {
+        p.core
+            .relation
+            .is_some_and(|r| r == Relation::Head || kin_kind(r).is_some())
+    };
+    head(a, pa) == head(b, pb) && kin(pa) && kin(pb)
+}
+
+/// The head in whose household somebody lives as its kin; None = he lives by himself or heads his own.
+fn lives_with(p: &Person, pid: PersonId) -> Option<PersonId> {
+    let kin = p.core.lives_in || p.core.relation.is_some_and(shares_purse);
+    p.core
+        .head
+        .filter(|h| *h != pid && kin && p.core.relation != Some(Relation::Head))
+}
+
+/// The living people of the household `head` heads.
+fn band(st: &WorldState, head: PersonId) -> Vec<PersonId> {
+    st.people
+        .iter()
+        .filter(|(id, p)| p.core.alive && lives_with(p, *id) == Some(head))
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// Who moves to whom in a wedding: (host, guest, whether they found a new house). None = two households that cannot
+/// become one.
+fn movable(st: &WorldState, a: PersonId, b: PersonId) -> Option<(PersonId, PersonId, bool)> {
+    let (pa, pb) = (st.people.get(a)?, st.people.get(b)?);
+    match (lives_with(pa, a).is_none(), lives_with(pb, b).is_none()) {
+        (false, false) if (pa.core.born, a) <= (pb.core.born, b) => Some((a, b, true)),
+        (false, false) => Some((b, a, true)),
+        (true, false) => Some((a, b, false)),
+        (false, true) => Some((b, a, false)),
+        (true, true) => {
+            let (of_a, of_b) = (band(st, a), band(st, b));
+            // Only children come along.
+            let follows = |band: &[PersonId]| {
+                band.iter().all(|p| {
+                    st.people.get(*p).is_some_and(|x| {
+                        matches!(x.core.relation, Some(Relation::Son | Relation::Daughter))
+                    })
+                })
+            };
+            let a_hosts = (of_a.len(), std::cmp::Reverse(a)) > (of_b.len(), std::cmp::Reverse(b));
+            let order = if a_hosts {
+                [(a, b, &of_b), (b, a, &of_a)]
+            } else {
+                [(b, a, &of_a), (a, b, &of_b)]
+            };
+            order
+                .into_iter()
+                .find(|(_, _, band)| follows(band))
+                .map(|(host, guest, _)| (host, guest, false))
+        }
+    }
+}
+
+/// \[NEW\] Marries two people: one household, one roof, the ties and the names of a couple. Err = why not: "self", "dead",
+/// "site" (not of one settlement, or not both there), "wedded", "house" (no household can take in the other).
+pub fn wed(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    a: PersonId,
+    b: PersonId,
+    at: Instant,
+) -> Result<Vec<SimEvent>, &'static str> {
+    if a == b {
+        return Err("self");
+    }
+    let (Some(pa), Some(pb)) = (
+        st.people.get(a).filter(|p| p.core.alive),
+        st.people.get(b).filter(|p| p.core.alive),
+    ) else {
+        return Err("dead");
+    };
+    let site = pa.core.site;
+    if !pa.is_at(site) || !pb.is_at(site) || pa.home_site() != site || pb.home_site() != site {
+        return Err("site");
+    }
+    if spouse_of(st, a).is_some() || spouse_of(st, b).is_some() {
+        return Err("wedded");
+    }
+    let (host, guest, new_house) = movable(st, a, b).ok_or("house")?;
+    let mut out = Vec::new();
+    let mut movers = if new_house {
+        Vec::new()
+    } else {
+        band(st, guest)
+    };
+    for pid in &movers {
+        if let Some(p) = st.people.get_mut(*pid) {
+            p.core.head = Some(host);
+        }
+    }
+    if let Some(p) = st.people.get_mut(guest) {
+        let word = match p.core.sex {
+            Some(Sex::Female) => Relation::Wife,
+            Some(Sex::Male) => Relation::Husband,
+            None => Relation::Spouse,
+        };
+        p.core.relation = Some(kind_or_human(or, p.core.species).relation(word));
+        p.core.head = Some(host);
+        p.core.lives_in = false;
+    }
+    movers.push(guest);
+    if new_house {
+        let trade = st.people.get(host).and_then(|p| p.core.occupation.clone());
+        if st.people.get(host).is_some_and(|p| p.econ.home.is_none()) {
+            let (econ, gap) = drawn_econ(st, or, host, trade.as_deref(), at);
+            out.extend(gap);
+            if let (Some(e), Some(p)) = (econ, st.people.get_mut(host)) {
+                p.econ.home = e.home;
+            }
+        }
+        if let Some(p) = st.people.get_mut(host) {
+            p.core.relation = Some(Relation::Head);
+            p.core.head = None;
+            p.core.lives_in = false;
+        }
+        out.extend(crate::homes::assign_new(st, &BTreeSet::from([host, guest])));
+    } else {
+        let of_host = st.people.get(host).map(|p| {
+            (
+                p.ext.address,
+                p.ext.home,
+                p.ext.displaced.clone(),
+                p.core.in_town,
+            )
+        });
+        if let Some((address, home, displaced, in_town)) = of_host {
+            for pid in &movers {
+                if let Some(p) = st.people.get_mut(*pid) {
+                    p.ext.address = address;
+                    p.ext.home = home;
+                    p.ext.displaced = displaced.clone();
+                    p.core.in_town = in_town;
+                }
+            }
+        }
+    }
+    // One household, one lease; cash and goods stay with their owners, and the purse is pooled (`household::purse_head`).
+    for pid in &movers {
+        if let Some(p) = st.people.get_mut(*pid) {
+            p.econ.home = None;
+        }
+    }
+    raise_ties(st, or, site, host, guest, at);
+    for pid in [host, guest] {
+        out.extend(rename(st, or, pid));
+    }
+    out.push(SimEvent::Wed {
+        a,
+        b,
+        head: host,
+        site,
+    });
+    Ok(out)
+}
+
+/// Both sides of a couple are at least as close and trusting as a couple starts; nothing is lowered.
+fn raise_ties(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    a: PersonId,
+    b: PersonId,
+    at: Instant,
+) {
+    let day_min = st.sites.get(site).map_or(or.bare.day_min, |s| s.day_min());
+    let (close, trust) = Relation::Wife.tie_start();
+    let (m, bases) = (at.minute().0, pair_bases(st, a, b));
+    for (x, y) in [(a, b), (b, a)] {
+        for (axis, want) in [(TieAxis::Close, close), (TieAxis::Trust, trust)] {
+            // One shift is bounded (`TieConfig::max_step`).
+            loop {
+                let missing = i32::from(want)
+                    - i32::from(st.ties.value(x, y, axis, m, &bases, day_min, &or.mind.ties));
+                if missing <= 0
+                    || st
+                        .ties
+                        .shift_scale(x, y, axis, missing, m, &bases, day_min, &or.mind.ties)
+                        <= 0
+                {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Birthdays that fell into the local day of a site ending at `at`.
+pub fn birthdays(st: &WorldState, site: SiteId, at: Instant) -> Vec<SimEvent> {
+    birthdays_of(st, site, at, &st.residents(site))
+}
+
+fn birthdays_of(st: &WorldState, site: SiteId, at: Instant, ids: &[PersonId]) -> Vec<SimEvent> {
+    let Some(len) = st.sites.get(site).map(|s| s.local_day.len) else {
+        return Vec::new();
+    };
+    let start = at.saturating_add(-len);
+    let mut out = Vec::new();
+    for pid in ids.iter().copied() {
+        let Some(p) = st.people.get(pid) else {
+            continue;
+        };
+        // Who arrived within the day has told the hours before on the road.
+        let from = p.ext.trail.last().map_or(start, |(_, t)| start.max(*t));
+        let (a, b) = (whole_years(p.core.born, from), whole_years(p.core.born, at));
         if b > a && p.core.born <= start {
-            out.push(SimEvent::Birthday { who: pid, age: b.clamp(0, i64::from(u32::MAX)) as u32 });
+            out.push(SimEvent::Birthday {
+                who: pid,
+                age: b.clamp(0, i64::from(u32::MAX)) as u32,
+            });
         }
     }
     out
@@ -370,29 +1467,55 @@ fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
 
-/// The weather of the local day that ended at `at`, from four samples a quarter of a day apart.
+/// The weather of the local day that ended at `at`, from its hours, those the hazards of the day read too; an oracle
+/// without hours gives four samples a quarter of a day apart.
 /// Reported when its class differs from the class of the day before. No weather oracle: nothing
 /// (the body system already records that gap).
-pub fn weather_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
-    let Some(s) = st.sites.get(site) else { return Vec::new() };
-    let Some(wx) = or.weather.as_ref() else { return Vec::new() };
-    let (lat, lon, day_min) = (s.lat, s.lon, i64::from(s.day_min));
-    let mut rows = Vec::new();
-    for k in 0..4i64 {
-        let t = at.saturating_add(Span::minutes(-day_min + k * day_min / 4));
-        if let Some(w) = wx.at(lat, lon, t) {
-            rows.push(w);
-        }
+pub fn weather_day(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+) -> Vec<SimEvent> {
+    let Some(s) = st.sites.get(site) else {
+        return Vec::new();
+    };
+    let Some(wx) = or.weather.as_ref() else {
+        return Vec::new();
+    };
+    let (lat, lon, len) = (s.lat, s.lon, s.local_day.len);
+    let start = at.saturating_add(-len);
+    let hours = crate::oracles::hours_between(wx.as_ref(), lat, lon, start, at);
+    let mut rows: Vec<crate::oracles::WeatherSample> = hours
+        .iter()
+        .flat_map(|h| &h.rows)
+        .filter_map(crate::weather::sample_of_row)
+        .collect();
+    if rows.is_empty() {
+        rows.extend((0..4i64).filter_map(|k| {
+            wx.at(
+                lat,
+                lon,
+                start.saturating_add(Span::ms(len.as_ms() * k / 4)),
+            )
+        }));
     }
     if rows.is_empty() {
         return Vec::new();
     }
     let n = rows.len() as f64;
     let t_min = rows.iter().map(|w| w.air_c).fold(f64::INFINITY, f64::min);
-    let t_max = rows.iter().map(|w| w.air_c).fold(f64::NEG_INFINITY, f64::max);
+    let t_max = rows
+        .iter()
+        .map(|w| w.air_c)
+        .fold(f64::NEG_INFINITY, f64::max);
     let wind = rows.iter().map(|w| w.wind_m_s).fold(0.0, f64::max);
     // The parts of the wettest sample; the earliest of equally wet ones.
-    let (rain, snow) = rows.iter().map(crate::sky::rain_and_snow).fold((0.0, 0.0), |a, b| if b.0 + b.1 > a.0 + a.1 { b } else { a });
+    let (rain, snow) = rows
+        .iter()
+        .map(crate::sky::rain_and_snow)
+        .fold((0.0, 0.0), |a, b| if b.0 + b.1 > a.0 + a.1 { b } else { a });
     let cloud = rows.iter().map(|w| w.cloud).sum::<f64>() / n;
     let sky = sky_class(wind, rain, snow, cloud).to_string();
     let was = s.weather_last.clone();
@@ -402,7 +1525,15 @@ pub fn weather_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: Lo
     if let Some(s) = st.sites.get_mut(site) {
         s.weather_last = Some(sky.clone());
     }
-    vec![SimEvent::Weather { site, day, sky, was, air_c: (round1(t_min), round1(t_max)), wind_m_s: round1(wind), precip_mm_h: round1(rain + snow) }]
+    vec![SimEvent::Weather {
+        site,
+        day,
+        sky,
+        was,
+        air_c: (round1(t_min), round1(t_max)),
+        wind_m_s: round1(wind),
+        precip_mm_h: round1(rain + snow),
+    }]
 }
 
 #[cfg(test)]

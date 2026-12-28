@@ -11,7 +11,8 @@ impl<S: EventStore> Engine<S> {
     /// that ended cleanly (and the moments before) handed back, and links write part of their
     /// fold-back straight into the world, so dropping the queued rest would leave the world half
     /// folded. The cast is released either way, and who is in panic then, from the scene or from the
-    /// daily pass, drops the old plan (`act_on_fear`).
+    /// daily pass, drops the old plan (`act_on_fear`). Who got off the arena or fled is behind the exit he
+    /// took, also when the scene failed; the others stay where they stand.
     pub(crate) fn close_scene(
         &mut self,
         id: SceneId,
@@ -27,6 +28,14 @@ impl<S: EventStore> Engine<S> {
         } else {
             None
         };
+        let gone = self.escaped(&run);
+        let stood: Vec<(ActorId, we_core::geo::Xy)> = run
+            .scene
+            .actors
+            .iter()
+            .filter(|(a, _)| !gone.contains_key(a))
+            .filter_map(|(a, x)| Some((*a, x.pos?)))
+            .collect();
         let log = scene_log(&run, end, fight_reason)?;
         let ended = {
             let mut w =
@@ -44,6 +53,8 @@ impl<S: EventStore> Engine<S> {
         };
         let fx = std::mem::take(&mut run.scene.effects);
         self.apply_link_effects(&fx, at);
+        self.fold_gear(&run.scene, None, at);
+        self.settle_minds(&mut run, None, at);
         let cast: Vec<ActorId> = self
             .st
             .scenes
@@ -61,21 +72,35 @@ impl<S: EventStore> Engine<S> {
             }
         });
         run.busy.clear();
+        cast_persons.extend(cast.iter().filter_map(|a| a.person()));
         let mut released: Vec<PersonId> = Vec::new();
         for a in cast {
             let Some(pid) = a.person() else { continue };
-            cast_persons.insert(pid);
             if self
                 .st
                 .people
                 .get(pid)
                 .is_some_and(|p| p.scene_held == Some(id))
             {
-                self.release(a, None, at);
+                self.release(a, gone.get(&a).copied(), at);
                 released.push(pid);
             }
         }
+        // The things of the dead lie where the scene left them, and it holds nobody any more: the estate
+        // takes what is still on him.
+        for pid in &cast_persons {
+            if !self.person_lives(*pid) {
+                let evs = we_sim::estate::hand_over(&mut self.st, &self.or, *pid, at);
+                self.log_sim(evs);
+            }
+        }
         self.act_on_fear(&mut run.scene, released, at);
+        for (a, p) in stood {
+            let here = a.person().and_then(|pid| self.here_now(pid));
+            if here == Some(run.spec.place) {
+                self.st.whereabouts.set_pos(a, Some(p));
+            }
+        }
         self.st.scenes.remove(id);
         // Only the decisions of this scene's cast are void; controllers in other open scenes
         // keep the decision they already gave.
@@ -106,17 +131,20 @@ impl<S: EventStore> Engine<S> {
             // Bounded: a scene cannot resolve more moments than its cap in one pass.
             for _ in 0..=u32::from(u16::MAX) {
                 let now = self.st.now;
-                // Before the inputs of a due moment: the environment of its minute, the speeds of
-                // the cast in it and the world arrivals at the door (w3 3.6.1, 3.14).
+                // Before the inputs of a due moment: the hazards that struck since the last one, the
+                // environment of its minute, the speeds of the cast in it, the doors and the world
+                // arrivals at the door (w3 3.6.1, 3.14).
                 if let Some(mut r) = self.scenes.remove(&id) {
                     let due = !r.ready && r.next_time() <= now;
                     if due {
                         let (site, water, at) = (r.site, r.water, r.next_time());
+                        we_links::hazards::refresh(&mut r.scene, &self.st, &self.or, at.min(now));
                         let mut c = std::mem::take(&mut r.envc);
                         self.refresh_env(&mut r.scene, site, water, &mut c, at);
                         r.envc = c;
                         self.cast_to_moment(&mut r, at);
                         self.load_speeds(&mut r.scene, site, at);
+                        self.room_to_world(&mut r.scene, site);
                     }
                     self.scenes.insert(id, r);
                     if due {
@@ -152,6 +180,7 @@ impl<S: EventStore> Engine<S> {
                     }
                     // Who woke decides in this moment, so his body is awake before he does.
                     self.wake_before_inputs(id, &woken, at);
+                    self.hear_on_waking(id, &woken);
                 }
                 if !self.scene_decided(id) {
                     // The moment waits: its ready pass has no other row, and replay must run it
@@ -184,40 +213,122 @@ impl<S: EventStore> Engine<S> {
                 .actors
                 .get(&ActorId::Person(s.person))
                 .is_some_and(|a| a.able());
-            !in_scene || !able || s.autopilot || s.died || s.pending.is_some()
+            !in_scene || !able || s.by_npc() || s.died || s.pending.is_some()
         })
     }
 
-    /// Gives a person back to the world layer at `to` (or where they were).
+    /// Gives a person back to the world layer at `to` (or where they were). The holds of the scene and the
+    /// work he attended end with it, and the hazards of the time it held him that it did not settle strike him.
     pub(super) fn release(&mut self, a: ActorId, to: Option<PlaceId>, at: Instant) {
         let Some(pid) = a.person() else { return };
         if let Some(to) = to {
-            crate::engine::put(&mut self.st, a, to);
+            crate::engine::place_now(&mut self.st, a, to);
         }
+        self.st.marks.end_contacts(a);
+        self.st.marks.forced.remove(&a);
+        self.acts_ext.router.cancel(a);
         let old = self.st.people.get(pid).map(|p| p.plan.busy_until);
+        let mut since = None;
         if let Some(p) = self.st.people.get_mut(pid) {
             p.scene_held = None;
+            since = p.held_since.take();
             p.plan.busy_until = p.plan.busy_until.max(at.minute().0);
         }
         self.st.schedule_wake(pid, old);
+        if let Some(since) = since {
+            let now = self.st.now;
+            let rows = we_sim::hazards::settle_held(&mut self.st, &self.or, pid, since, now);
+            self.log_sim_at(rows);
+        }
     }
 
     /// Takes a person out of a scene that goes on (w3 3.14). The link folds back what the hazards of
     /// the scene left on them now: the fear, while the scene still knows their state (at the end of
     /// the scene it would have calmed), and the events already settled for them, which a midnight
     /// before the end of the scene must not settle again. Their captivity goes to the world with them
-    /// (`society::leave`). The fight of the scene has to know before (`fight::leave`), of everybody who
-    /// leaves in the moment at once. The world acts for them from here on.
-    pub(super) fn leave_scene(&mut self, s: &mut Scene, a: ActorId, to: Option<PlaceId>, at: Instant) {
-        {
+    /// (`society::leave`), what he heard, saw and was told too (`knowledge::leave`), and his things with their
+    /// records (`fold_gear`): what he dropped stays, what he took goes with him. The fight of the scene has to know before (`fight::leave`), of everybody who
+    /// leaves in the moment at once. The world acts for them from here on: to `to` he sets out on the road, whose
+    /// way the caller has asked at the same instant.
+    pub(super) fn leave_scene(
+        &mut self,
+        s: &mut Scene,
+        a: ActorId,
+        to: Option<PlaceId>,
+        at: Instant,
+    ) {
+        let told = {
             let mut w =
                 we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
+            let told = we_links::knowledge::leave(s, &mut w, a, at);
             we_links::hazards::leave(s, &mut w, a);
+            told
+        };
+        if let Err(e) = told {
+            self.gap("world.scene.knowledge", format!("{a:?}: {e}"));
         }
-        we_links::society::leave(s, &mut self.link, a);
+        self.fold_gear(s, Some(a), at);
+        we_links::society::leave(s, &mut self.st, a);
         s.actors.remove(&a);
-        self.release(a, to, at);
+        self.release(a, None, at);
+        if let (Some(pid), Some(to)) = (a.person(), to) {
+            // Without a way he stays; `set_out` has written the gap.
+            let _ = self.set_out(pid, to, at);
+        }
         self.act_on_fear(s, a.person(), at);
+    }
+
+    /// What the scene leaves in the minds of `who` (None = of everybody): the fight deeds felt, once per
+    /// doer at their strongest, and one talk for each pair that heard each other in words. Who hurt or
+    /// threatened whom in this scene had no friendly talk with him. The rest stays for the end.
+    pub(super) fn settle_minds(&mut self, run: &mut SceneRun, who: Option<ActorId>, at: Instant) {
+        let now = at.minute().0;
+        let hostile: BTreeSet<(ActorId, ActorId)> = run
+            .felt
+            .iter()
+            .filter(|(_, f)| matches!(f.emotion.as_str(), "fear" | "anger"))
+            .map(|(k, _)| *k)
+            .collect();
+        let mine = |k: &(ActorId, ActorId)| who.is_none_or(|w| k.0 == w || k.1 == w);
+        let mut pairs = Vec::new();
+        for ((a, b), m) in run.words.iter().filter(|(k, _)| k.0 < k.1 && mine(k)) {
+            let Some(back) = run.words.get(&(*b, *a)) else {
+                continue;
+            };
+            if hostile.contains(&(*a, *b)) || hostile.contains(&(*b, *a)) {
+                continue;
+            }
+            if let (Some(x), Some(y)) = (a.person(), b.person()) {
+                pairs.push((x, y, *m.max(back)));
+            }
+        }
+        run.words.retain(|k, _| !mine(k));
+        let evs = we_sim::contacts::conversed(&mut self.st, &self.or, &pairs, now);
+        self.log_sim(evs);
+        let (go, stay): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut run.felt)
+            .into_iter()
+            .partition(|(k, _)| who.is_none_or(|w| k.0 == w));
+        run.felt = stay;
+        for ((a, by), f) in go {
+            let Some(pid) = a.person() else { continue };
+            match we_mind::mind::mood::Emotion::from_key(&f.emotion) {
+                Ok(e) => {
+                    let doer = by.person().filter(|_| f.known);
+                    let evs = we_sim::effects::feel_event(
+                        &mut self.st,
+                        &self.or,
+                        pid,
+                        &f.code,
+                        doer,
+                        e,
+                        f.strength,
+                        now,
+                    );
+                    self.log_sim(evs);
+                }
+                Err(e) => self.gap("world.scene.felt", format!("{}:{e}", f.emotion)),
+            }
+        }
     }
 
     /// \[NEW\] (spec-mind-perc:F4) Logs the fear the hazards link stored since the last call, and

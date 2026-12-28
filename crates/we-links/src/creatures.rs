@@ -12,7 +12,15 @@ use we_core::id::ActorId;
 /// Primitives that feed a creature (w2 3.11).
 pub const FEED_PRIMS: [&str; 3] = ["transfer_possession", "place", "ingest"];
 /// Primitives that touch a creature (w2 3.11).
-pub const TOUCH_PRIMS: [&str; 7] = ["strike", "grasp", "bind", "throw", "cut", "body_contact", "control_creature"];
+pub const TOUCH_PRIMS: [&str; 7] = [
+    "strike",
+    "grasp",
+    "bind",
+    "throw",
+    "cut",
+    "body_contact",
+    "control_creature",
+];
 
 /// Reaction of a creature to what a person does near it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -64,8 +72,16 @@ pub fn react(s: &Scene, beast: ActorId, to: ActorId, prim: Option<&str>) -> Opti
 /// Flight of a creature from a person: away by speed (m/min) x step_s / 60, clamped to the arena;
 /// marked fled. Returns whether it moved.
 pub fn flee_from(s: &mut Scene, beast: ActorId, from: ActorId) -> bool {
-    let (Some(p), Some(q)) = (s.pos(beast), s.pos(from)) else { return false };
-    let Some(speed) = s.actor(beast).and_then(|b| b.beast.as_ref()).map(|i| i.speed_m_min) else { return false };
+    let (Some(p), Some(q)) = (s.pos(beast), s.pos(from)) else {
+        return false;
+    };
+    let Some(speed) = s
+        .actor(beast)
+        .and_then(|b| b.beast.as_ref())
+        .map(|i| i.speed_m_min)
+    else {
+        return false;
+    };
     let np = geom::clamp_arena(geom::away(p, q, speed * s.step_s / 60.0), s.side_m);
     s.set_pos(beast, np);
     if let Some(i) = s.actor_mut(beast).and_then(|b| b.beast.as_mut()) {
@@ -77,12 +93,21 @@ pub fn flee_from(s: &mut Scene, beast: ActorId, from: ActorId) -> bool {
 /// creature.react: the creature is the patient (or the source); the primitive of the call is what
 /// the actor does. Reply data: 'reaction' (0 stay, 1 flee, 2 eat, 3 attack), 'moved'.
 fn port_react(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
-    let Some(beast) = c.patient.actor().or(c.source.actor()).or(c.recipient.actor()) else { return PortReply::fail(PortFail::NoCreature) };
+    let Some(beast) = c
+        .patient
+        .actor()
+        .or(c.source.actor())
+        .or(c.recipient.actor())
+    else {
+        return PortReply::fail(PortFail::NoCreature);
+    };
     let prim = match &c.primitive {
         Primitive::Prim(p) => Some(p.as_str()),
         _ => None,
     };
-    let Some(r) = react(s, beast, a, prim) else { return PortReply::fail(PortFail::NoCreature) };
+    let Some(r) = react(s, beast, a, prim) else {
+        return PortReply::fail(PortFail::NoCreature);
+    };
     let mut moved = false;
     match r {
         Reaction::Flee => moved = flee_from(s, beast, a),
@@ -95,12 +120,19 @@ fn port_react(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
         }
         _ => {}
     }
-    PortReply::done().with("reaction", r.code()).with("moved", if moved { 1.0 } else { 0.0 })
+    PortReply::done()
+        .with("reaction", r.code())
+        .with("moved", if moved { 1.0 } else { 0.0 })
 }
 
 /// Creatures on the arena near an actor, nearest first, with distances (w2 4 creatures_near).
 pub fn creatures_near(s: &Scene, actor: ActorId) -> Vec<(ActorId, f64)> {
-    let mut v: Vec<(ActorId, f64)> = s.actors.values().filter(|b| b.beast.is_some() && b.id != actor && b.pos.is_some()).filter_map(|b| s.dist(actor, b.id).map(|d| (b.id, d))).collect();
+    let mut v: Vec<(ActorId, f64)> = s
+        .actors
+        .values()
+        .filter(|b| b.beast.is_some() && b.id != actor && b.pos.is_some())
+        .filter_map(|b| s.dist(actor, b.id).map(|d| (b.id, d)))
+        .collect();
     v.sort_by(|x, y| x.1.total_cmp(&y.1).then(x.0.cmp(&y.0)));
     v
 }
@@ -145,11 +177,16 @@ pub const RUN_MIN_M_S: f64 = 1.0;
 /// the Water habitat, and a land species counts as the Furred plan (every land species of we-body has a
 /// hide). A water species swims at any age and never runs; a species of the air does not swim.
 /// // [unverified] a land species without fur swims too
-pub fn species_card(sp: &we_body::animals::AnimalSpecies, body: &we_body::animals::AnimalBody) -> SpeciesCard {
+pub fn species_card(
+    sp: &we_body::animals::AnimalSpecies,
+    body: &we_body::animals::AnimalBody,
+) -> SpeciesCard {
     use we_body::animals::{growth_frac, Medium};
     let grown = growth_frac(sp.kg, sp.lifespan_y, body.age_y);
     SpeciesCard {
-        run: sp.medium != Medium::Water && grown >= RUN_MIN_GROWTH && body.sprint_m_s >= RUN_MIN_M_S,
+        run: sp.medium != Medium::Water
+            && grown >= RUN_MIN_GROWTH
+            && body.sprint_m_s >= RUN_MIN_M_S,
         swim: match sp.medium {
             Medium::Water => true,
             Medium::Land => grown >= SWIM_MIN_GROWTH,
@@ -175,7 +212,16 @@ pub fn place_t_c(s: &Scene, t_mean_c: f64) -> f64 {
 /// ratio) and the beast record (carnivore = predator, prey = the fauna species of its ecology row's
 /// diet, man-eater by mass, species card, flight distance by mass, speed = sprint). None when the
 /// species is not in the fauna or the individual cannot be built.
-pub fn individual(s: &Scene, rows: &[we_body::animals::EcologyRow], t_mean_c: f64, species: &str, cid: ActorId, num: u64, age_y: f64, pos: we_core::geo::Xy) -> Option<crate::scene::SceneActor> {
+pub fn individual(
+    s: &Scene,
+    rows: &[we_body::animals::EcologyRow],
+    t_mean_c: f64,
+    species: &str,
+    cid: ActorId,
+    num: u64,
+    age_y: f64,
+    pos: we_core::geo::Xy,
+) -> Option<crate::scene::SceneActor> {
     use we_body::animals::{animal_individual, fauna, HUMAN_ANCHOR_KG};
     let g = (s.gravity / we_core::units::G0).max(0.1);
     let table = fauna(s.seed, rows, g, place_t_c(s, t_mean_c));
@@ -186,20 +232,42 @@ pub fn individual(s: &Scene, rows: &[we_body::animals::EcologyRow], t_mean_c: f6
     a.sheet.age_years = age_y.max(0.0);
     a.sheet.mass_kg = body.kg;
     a.sheet.height_m = crate::geom::DEFAULT_HEIGHT_M * we_core::math::cbrt(r.max(1e-6));
-    a.sheet.sex = Some(if body.female { we_contracts::scales::Sex::Female } else { we_contracts::scales::Sex::Male });
+    a.sheet.sex = Some(if body.female {
+        we_contracts::scales::Sex::Female
+    } else {
+        we_contracts::scales::Sex::Male
+    });
     a.hands = vec![];
+    a.lost_hands = vec![];
     a.walk_ms = Some(body.sprint_m_s * 0.3); // [unverified] a walk is about a third of the sprint
     a.run_ms = Some(body.sprint_m_s);
     a.swim_ms = Some((body.sprint_m_s * 0.2).max(0.3)); // [unverified]
     a.langs = vec![];
-    let keys: Vec<we_contracts::keys::WeaponKey> = sp.build.iter().filter_map(|w| we_contracts::keys::WeaponKey::new(w.key()).ok()).collect();
-    let hide = if body.hide.is_some() { we_contracts::keys::WeaponKey::new("hide").ok().into_iter().collect() } else { vec![] };
-    let diet = rows.iter().filter(|r| r.name == species).flat_map(|r| &r.diet);
+    let keys: Vec<we_contracts::keys::WeaponKey> = sp
+        .build
+        .iter()
+        .filter_map(|w| we_contracts::keys::WeaponKey::new(w.key()).ok())
+        .collect();
+    let hide = if body.hide.is_some() {
+        we_contracts::keys::WeaponKey::new("hide")
+            .ok()
+            .into_iter()
+            .collect()
+    } else {
+        vec![]
+    };
+    let diet = rows
+        .iter()
+        .filter(|r| r.name == species)
+        .flat_map(|r| &r.diet);
     a.beast = Some(BeastInfo {
         species: Some(fauna_species_id(s.seed, species)),
         card: Some(species_card(sp, &body)),
         carnivore: sp.predator,
-        prey: diet.filter(|d| table.contains_key(*d)).map(|d| fauna_species_id(s.seed, d)).collect(),
+        prey: diet
+            .filter(|d| table.contains_key(*d))
+            .map(|d| fauna_species_id(s.seed, d))
+            .collect(),
         eats_humans: sp.predator && r >= MAN_EATER_MASS_SHARE,
         full_min: s.minute,
         tame: false,
@@ -224,7 +292,17 @@ pub fn fauna_species_id(seed: we_core::id::WorldSeed, name: &str) -> we_contract
 /// `<key>.<actor>` so that every beast keeps its own size).
 pub fn natural_weapon_of(key: &str, kg: f64, who: ActorId) -> Option<we_checks::combat::Weapon> {
     use we_body::animals::{natural_weapon, NaturalWeapon, HUMAN_ANCHOR_KG};
-    let w = [NaturalWeapon::Teeth, NaturalWeapon::Incisors, NaturalWeapon::Claws, NaturalWeapon::Beak, NaturalWeapon::Horns, NaturalWeapon::Hoof, NaturalWeapon::Tail].into_iter().find(|w| w.key() == key)?;
+    let w = [
+        NaturalWeapon::Teeth,
+        NaturalWeapon::Incisors,
+        NaturalWeapon::Claws,
+        NaturalWeapon::Beak,
+        NaturalWeapon::Horns,
+        NaturalWeapon::Hoof,
+        NaturalWeapon::Tail,
+    ]
+    .into_iter()
+    .find(|w| w.key() == key)?;
     let cat = we_checks::combat::Catalog::standard();
     let mut out = natural_weapon(w, kg.max(0.01), HUMAN_ANCHOR_KG, &cat).ok()?;
     out.name = format!("{key}.{who}");
@@ -235,7 +313,8 @@ pub fn natural_weapon_of(key: &str, kg: f64, who: ActorId) -> Option<we_checks::
 /// too small to have a protective hide.
 pub fn hide_layer_of(kg: f64, who: ActorId) -> Option<we_checks::combat::ArmorLayer> {
     let cat = we_checks::combat::Catalog::standard();
-    let mut l = we_body::animals::hide_of(kg.max(0.01), we_body::animals::HUMAN_ANCHOR_KG, &cat).ok()??;
+    let mut l =
+        we_body::animals::hide_of(kg.max(0.01), we_body::animals::HUMAN_ANCHOR_KG, &cat).ok()??;
     l.name = format!("hide.{who}");
     Some(l)
 }
@@ -250,17 +329,39 @@ impl Link for CreaturesLink {
     }
     fn resolve(&self, s: &mut Scene, _m: &Moves) -> LinkResult<Vec<SceneEvent>> {
         let mut out = Vec::new();
-        let beasts: Vec<ActorId> = s.actors.values().filter(|a| a.beast.is_some() && a.alive && a.pos.is_some()).map(|a| a.id).collect();
+        let beasts: Vec<ActorId> = s
+            .actors
+            .values()
+            .filter(|a| a.beast.is_some() && a.alive && a.pos.is_some())
+            .map(|a| a.id)
+            .collect();
         for b in beasts {
-            let Some((p, _)) = s.nearest_where(b, |x| x.beast.is_none() && x.alive) else { continue };
-            if react(s, b, p, None) != Some(Reaction::Attack) || s.fight.as_ref().is_some_and(|f| f.sides.contains_key(&b)) {
+            let Some((p, _)) = s.nearest_where(b, |x| x.beast.is_none() && x.alive) else {
+                continue;
+            };
+            if react(s, b, p, None) != Some(Reaction::Attack)
+                || s.fight.as_ref().is_some_and(|f| f.sides.contains_key(&b))
+            {
                 continue;
             }
             // told once: the event itself, kept by the scene, is the record. Scanned last: the log
             // grows with the scene, and only a beast about to attack needs the answer
             let told = s.events.iter().any(|e| e.actor == Some(b) && matches!(&e.kind, SceneEventKind::Fight { code, .. } if code == "beast_attacks"));
             if !told {
-                out.push(SceneEvent::new(SceneEventKind::Fight { code: "beast_attacks".to_string(), forced: false, weapon: None, part: None, cause: None }, Some(b), s.moment).on(crate::ids::Target::Actor(p)));
+                out.push(
+                    SceneEvent::new(
+                        SceneEventKind::Fight {
+                            code: "beast_attacks".to_string(),
+                            forced: false,
+                            weapon: None,
+                            part: None,
+                            cause: None,
+                        },
+                        Some(b),
+                        s.moment,
+                    )
+                    .on(crate::ids::Target::Actor(p)),
+                );
             }
         }
         Ok(out)
@@ -279,20 +380,42 @@ mod tests {
     use we_core::geo::Xy;
     use we_core::id::CreatureId;
 
-    fn row(name: &str, density_km2: f64, speed_m_s: f64, medium: Medium, diet: &[&str]) -> EcologyRow {
-        EcologyRow { name: name.into(), density_km2, lifespan_y: 10.0, speed_m_s, medium, diet: diet.iter().map(|d| d.to_string()).collect() }
+    fn row(
+        name: &str,
+        density_km2: f64,
+        speed_m_s: f64,
+        medium: Medium,
+        diet: &[&str],
+    ) -> EcologyRow {
+        EcologyRow {
+            name: name.into(),
+            density_km2,
+            lifespan_y: 10.0,
+            speed_m_s,
+            medium,
+            diet: diet.iter().map(|d| d.to_string()).collect(),
+        }
     }
 
     fn beast(s: &Scene, species: &str) -> BeastInfo {
         let rows = [
             row("deer", 5.0, 15.0, Medium::Land, &["grass"]),
             // a plant and a species that is not in the table are no prey
-            row("wolf", 0.02, 16.0, Medium::Land, &["deer", "berries", "unicorn"]),
+            row(
+                "wolf",
+                0.02,
+                16.0,
+                Medium::Land,
+                &["deer", "berries", "unicorn"],
+            ),
             row("trout", 200.0, 2.0, Medium::Water, &["algae"]),
             row("tortoise", 50.0, 0.5, Medium::Land, &["grass"]),
         ];
         let id = ActorId::Creature(CreatureId(1));
-        individual(s, &rows, 10.0, species, id, 1, 5.0, Xy::new(10.0, 10.0)).expect("in the fauna").beast.expect("a beast")
+        individual(s, &rows, 10.0, species, id, 1, 5.0, Xy::new(10.0, 10.0))
+            .expect("in the fauna")
+            .beast
+            .expect("a beast")
     }
 
     /// REQ-FIGHT-2: the prey of a beast is the fauna species of its ecology row's diet, and its card says
@@ -300,12 +423,40 @@ mod tests {
     #[test]
     fn prey_and_species_card_come_from_the_ecology_rows() {
         let s = scene("prey_and_card");
-        let (wolf, deer, trout, tortoise) = (beast(&s, "wolf"), beast(&s, "deer"), beast(&s, "trout"), beast(&s, "tortoise"));
-        assert_eq!(wolf.prey, BTreeSet::from([fauna_species_id(s.seed, "deer")]));
-        assert!(deer.prey.is_empty() && trout.prey.is_empty(), "plants are no prey");
-        assert_eq!(wolf.card, Some(SpeciesCard { run: true, swim: true }));
-        assert_eq!(trout.card, Some(SpeciesCard { run: false, swim: true }), "a water species does not run, however fast it is");
-        assert_eq!(tortoise.card.map(|c| c.run), Some(false), "a sprint under 1 m/s is no run");
+        let (wolf, deer, trout, tortoise) = (
+            beast(&s, "wolf"),
+            beast(&s, "deer"),
+            beast(&s, "trout"),
+            beast(&s, "tortoise"),
+        );
+        assert_eq!(
+            wolf.prey,
+            BTreeSet::from([fauna_species_id(s.seed, "deer")])
+        );
+        assert!(
+            deer.prey.is_empty() && trout.prey.is_empty(),
+            "plants are no prey"
+        );
+        assert_eq!(
+            wolf.card,
+            Some(SpeciesCard {
+                run: true,
+                swim: true
+            })
+        );
+        assert_eq!(
+            trout.card,
+            Some(SpeciesCard {
+                run: false,
+                swim: true
+            }),
+            "a water species does not run, however fast it is"
+        );
+        assert_eq!(
+            tortoise.card.map(|c| c.run),
+            Some(false),
+            "a sprint under 1 m/s is no run"
+        );
     }
 
     /// A stored beast record without the two fields still reads: no known prey, no card.
@@ -316,6 +467,13 @@ mod tests {
         let o = v.as_object_mut().unwrap();
         assert!(o.remove("prey").is_some() && o.remove("card").is_some());
         let back: BeastInfo = serde_json::from_value(v).unwrap();
-        assert_eq!(back, BeastInfo { prey: BTreeSet::new(), card: None, ..wolf });
+        assert_eq!(
+            back,
+            BeastInfo {
+                prey: BTreeSet::new(),
+                card: None,
+                ..wolf
+            }
+        );
     }
 }

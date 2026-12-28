@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use we_contracts::actions::{Cost, TargetRef};
 use we_contracts::effect::Effect;
 use we_contracts::keys::{PolityId, VerbKey};
+use we_contracts::scales::TravelMode;
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::scale::Degree;
 use we_core::sched::Lod;
@@ -36,49 +37,127 @@ pub enum SimEvent {
         forced: bool,
     },
     /// A person died (w1 3.4).
-    PersonDied { who: PersonId, at: Instant, cause: String },
-    /// A person caught an illness from people in the same place at the daily tick (w1 3.15 d).
+    PersonDied {
+        who: PersonId,
+        at: Instant,
+        cause: String,
+    },
+    /// A person fell ill (w1 3.15 d): from people in the same place, as a first case, or from foul water or food.
+    /// `illness` is its name ("common_cold").
     FellIll { who: PersonId, illness: String },
+    /// \[NEW\] A notable change in a body during a daily step. `at` is the instant it happened.
+    Body {
+        who: ActorId,
+        at: Instant,
+        kind: String,
+        detail: Option<String>,
+        cause: Option<String>,
+    },
     /// A person was materialised from its natural key (w1 3.16).
-    Materialised { who: PersonId, natural: String, site: SiteId },
+    Materialised {
+        who: PersonId,
+        natural: String,
+        site: SiteId,
+    },
     /// A walker arrived (w1 3.21.3).
-    Arrived { who: ActorId, place: PlaceId, at: Instant },
+    Arrived {
+        who: ActorId,
+        place: PlaceId,
+        at: Instant,
+    },
     /// Mind-owned change (mood, tie, transfer, wage).
     Mind(we_mind::events::MindEvent),
     /// A law case step (w1 3.24).
     Law { case: u32, step: String },
-    /// Attendance of a work day was judged (w1 3.25).
-    Attendance { who: PersonId, day: LocalDay, arrived: Option<u32>, strikes: u16, fired: bool },
+    /// \[NEW\] A captivity by a private captor ended outside a scene; `by` is `Captive.ended_by`
+    /// ("escape", "release:captor_dead").
+    CaptivityEnded { who: PersonId, by: String },
+    /// Attendance of a work day was judged (w1 3.25). `sick` \[NEW\]: his body could not work that day; the absence
+    /// then costs no strike.
+    Attendance {
+        who: PersonId,
+        day: LocalDay,
+        arrived: Option<u32>,
+        strikes: u16,
+        fired: bool,
+        sick: bool,
+    },
     /// \[NEW\] The part of a work fine the worker could not pay (w1 3.25; integration v2, S8):
     /// owed to `to` (an obligation when `to` is a person).
-    FineUnpaid { who: PersonId, to: we_contracts::effect::Party, amount: we_core::units::Money },
+    FineUnpaid {
+        who: PersonId,
+        to: we_contracts::effect::Party,
+        amount: we_core::units::Money,
+    },
     /// An obligation was broken (w1 3.29).
     ObligationBroken { debtor: String, creditor: String },
     /// A new war was seen by a site (w1 3.22.2).
     WarDeclared { site: SiteId, enemy: PolityId },
     /// A war ended and squads were dissolved (w1 8.10) \[NEW\].
     WarEnded { site: SiteId, enemy: PolityId },
+    /// \[NEW\] The country of a site has another ruler. `new_house`: also another ruling house.
+    RulerChanged {
+        site: SiteId,
+        polity: PolityId,
+        figure: u32,
+        name: Option<String>,
+        house_name: Option<String>,
+        new_house: bool,
+    },
     /// A muster notice.
-    Mustered { site: SiteId, enemy: PolityId, size: u32 },
+    Mustered {
+        site: SiteId,
+        enemy: PolityId,
+        size: u32,
+    },
     /// A person was drafted.
     Drafted { who: PersonId, enemy: PolityId },
     /// A drafted person joined a squad.
-    Enlisted { who: PersonId, unit: String, rank: crate::polity::Rank },
+    Enlisted {
+        who: PersonId,
+        unit: String,
+        rank: crate::polity::Rank,
+    },
     /// A dwelling became uninhabitable.
     Displaced { who: PersonId, cause: String },
     /// A hazard hit a home (w1 3.28).
-    HomeDamaged { site: SiteId, address: String, level: u8, cause: String },
+    HomeDamaged {
+        site: SiteId,
+        address: String,
+        level: u8,
+        cause: String,
+    },
     /// Items lying in a damaged home (w1 3.28 gear).
-    ItemsLost { who: PersonId, goods: Vec<String>, cause: String },
+    ItemsLost {
+        who: PersonId,
+        goods: Vec<String>,
+        cause: String,
+    },
+    /// \[NEW\] Things lying in a place a hazard hit were destroyed, broken or wetted. `place` is "{PlaceId:?}".
+    ThingsLost {
+        site: SiteId,
+        place: String,
+        goods: Vec<String>,
+        cause: String,
+    },
     /// Knowledge upkeep forgot facts.
     Forgot { count: u32 },
     /// Tier change of a person (ARCHITECTURE.md 7.3).
     LodChanged { who: PersonId, lod: Lod },
     /// Days of a site that were folded instead of simulated (ARCHITECTURE.md 7.2 long skips).
-    Rollup { site: SiteId, from: LocalDay, to: LocalDay },
+    Rollup {
+        site: SiteId,
+        from: LocalDay,
+        to: LocalDay,
+    },
     /// Statistical outcome of a rollup \[NEW\]: population before and after, and the net cash moved
     /// to (positive) or from the residents' wallets.
-    RolledUp { site: SiteId, days: u32, population: (u64, u64), net_cash: i64 },
+    RolledUp {
+        site: SiteId,
+        days: u32,
+        population: (u64, u64),
+        net_cash: i64,
+    },
     /// An effect of a store outside we-mind was applied by the router (items, posture, aid, place states, traces, transit).
     Applied { owner: String, effect: Box<Effect> },
     /// An effect this crate did not apply: its owning store lives above this crate's reach, or the store here
@@ -89,24 +168,92 @@ pub enum SimEvent {
     /// Missing data, reported once.
     Gap { code: String },
     /// A predator killed a creature in a wild patch (s10 4.4).
-    PatchKill { hunter: u32, victim: u32, minute: i64 },
+    PatchKill {
+        hunter: u32,
+        victim: u32,
+        minute: i64,
+    },
     /// A daily background summary of a person simulated off screen.
-    Background { who: PersonId, day: LocalDay, worked: bool, meals: u32 },
+    Background {
+        who: PersonId,
+        day: LocalDay,
+        worked: bool,
+        meals: u32,
+    },
     /// A local hazard outcome at a site (s10 2.6): event, damaged or burning place, price shock.
-    Hazard { site: SiteId, kind: String, detail: String },
+    Hazard {
+        site: SiteId,
+        kind: String,
+        detail: String,
+    },
     /// A creature body died in the daily tick.
-    CreatureDied { id: we_core::id::CreatureId, cause: String },
+    CreatureDied {
+        id: we_core::id::CreatureId,
+        cause: String,
+    },
     /// Observations of the focus in a wild patch stepped by the world clock (s10 4.7).
     PatchObserved { site: SiteId, count: u32 },
     /// A wild patch stopped being stepped (its focus body died or the step failed).
     PatchStopped { site: SiteId, reason: String },
     /// \[NEW\] A child was born in a simulated household (`vital::births`).
-    PersonBorn { who: PersonId, mother: PersonId, father: Option<PersonId>, site: SiteId, sex: we_contracts::scales::Sex, name: Option<String> },
+    PersonBorn {
+        who: PersonId,
+        mother: PersonId,
+        father: Option<PersonId>,
+        site: SiteId,
+        sex: we_contracts::scales::Sex,
+        name: Option<String>,
+    },
+    /// \[NEW\] A child was conceived (`vital`); it is due at `due`.
+    Conceived {
+        who: PersonId,
+        father: PersonId,
+        site: SiteId,
+        due: Instant,
+    },
+    /// \[NEW\] Two people married; `head` is the head of their household.
+    Wed {
+        a: PersonId,
+        b: PersonId,
+        head: PersonId,
+        site: SiteId,
+    },
+    /// \[NEW\] A child of a simulated household came of working age; `occupation` is the trade it took up.
+    CameOfAge {
+        who: PersonId,
+        site: SiteId,
+        occupation: Option<String>,
+    },
     /// \[NEW\] A person completed another standard year of life.
     Birthday { who: PersonId, age: u32 },
     /// \[NEW\] The weather class of a site's local day differs from the day before
-    /// (`vital::weather_day`): air temperature range in C, strongest wind, heaviest precipitation.
-    Weather { site: SiteId, day: LocalDay, sky: String, was: Option<String>, air_c: (f64, f64), wind_m_s: f64, precip_mm_h: f64 },
+    /// (`vital::weather_day`), from the hours of the day: air temperature range in C, strongest wind, heaviest
+    /// precipitation.
+    Weather {
+        site: SiteId,
+        day: LocalDay,
+        sky: String,
+        was: Option<String>,
+        air_c: (f64, f64),
+        wind_m_s: f64,
+        precip_mm_h: f64,
+    },
+    /// \[NEW\] A person set out for another settlement (`daily::road`).
+    JourneyBegan {
+        who: PersonId,
+        from: SiteId,
+        to: SiteId,
+        depart: Instant,
+        arrive: Instant,
+        km: f64,
+        mode: TravelMode,
+    },
+    /// \[NEW\] A person came to the settlement he travelled to.
+    JourneyEnded {
+        who: PersonId,
+        site: SiteId,
+        at: Instant,
+    },
 }
 
 impl SimEvent {
@@ -116,21 +263,25 @@ impl SimEvent {
             SimEvent::Action { .. } => "sim.action",
             SimEvent::PersonDied { .. } => "sim.person_died",
             SimEvent::FellIll { .. } => "sim.fell_ill",
+            SimEvent::Body { .. } => "sim.body",
             SimEvent::Materialised { .. } => "sim.materialised",
             SimEvent::Arrived { .. } => "sim.arrived",
             SimEvent::Mind(_) => "sim.mind",
             SimEvent::Law { .. } => "sim.law",
+            SimEvent::CaptivityEnded { .. } => "sim.captivity_ended",
             SimEvent::Attendance { .. } => "sim.attendance",
             SimEvent::FineUnpaid { .. } => "sim.fine_unpaid",
             SimEvent::ObligationBroken { .. } => "sim.obligation_broken",
             SimEvent::WarDeclared { .. } => "sim.war_declared",
             SimEvent::WarEnded { .. } => "sim.war_ended",
+            SimEvent::RulerChanged { .. } => "sim.ruler_changed",
             SimEvent::Mustered { .. } => "sim.mustered",
             SimEvent::Drafted { .. } => "sim.drafted",
             SimEvent::Enlisted { .. } => "sim.enlisted",
             SimEvent::Displaced { .. } => "sim.displaced",
             SimEvent::HomeDamaged { .. } => "sim.home_damaged",
             SimEvent::ItemsLost { .. } => "sim.items_lost",
+            SimEvent::ThingsLost { .. } => "sim.things_lost",
             SimEvent::Forgot { .. } => "sim.forgot",
             SimEvent::LodChanged { .. } => "sim.lod_changed",
             SimEvent::Rollup { .. } => "sim.rollup",
@@ -146,8 +297,13 @@ impl SimEvent {
             SimEvent::PatchObserved { .. } => "sim.patch_observed",
             SimEvent::PatchStopped { .. } => "sim.patch_stopped",
             SimEvent::PersonBorn { .. } => "sim.person_born",
+            SimEvent::Conceived { .. } => "sim.conceived",
+            SimEvent::Wed { .. } => "sim.wed",
+            SimEvent::CameOfAge { .. } => "sim.came_of_age",
             SimEvent::Birthday { .. } => "sim.birthday",
             SimEvent::Weather { .. } => "sim.weather",
+            SimEvent::JourneyBegan { .. } => "sim.journey_began",
+            SimEvent::JourneyEnded { .. } => "sim.journey_ended",
         }
     }
 }
@@ -159,14 +315,15 @@ impl we_core::event::EventPayload for SimEvent {
 }
 
 /// Event kinds of this crate with their audience (checked by we-world with `check_kinds`).
-pub const KIND_AUDIENCES: &[(&str, we_core::event::Audience)] = &[("sim.event", we_core::event::Audience::Engine)];
+pub const KIND_AUDIENCES: &[(&str, we_core::event::Audience)] =
+    &[("sim.event", we_core::event::Audience::Engine)];
 
 impl SimEvent {
     /// The actor an event is about, for the envelope.
     pub fn actor(&self) -> Option<ActorId> {
         match self {
             SimEvent::Action { actor, .. } => Some(*actor),
-            SimEvent::Arrived { who, .. } => Some(*who),
+            SimEvent::Arrived { who, .. } | SimEvent::Body { who, .. } => Some(*who),
             SimEvent::PersonDied { who, .. }
             | SimEvent::FellIll { who, .. }
             | SimEvent::Materialised { who, .. }
@@ -178,6 +335,12 @@ impl SimEvent {
             | SimEvent::ItemsLost { who, .. }
             | SimEvent::LodChanged { who, .. }
             | SimEvent::PersonBorn { who, .. }
+            | SimEvent::CaptivityEnded { who, .. }
+            | SimEvent::Conceived { who, .. }
+            | SimEvent::Wed { a: who, .. }
+            | SimEvent::CameOfAge { who, .. }
+            | SimEvent::JourneyBegan { who, .. }
+            | SimEvent::JourneyEnded { who, .. }
             | SimEvent::Birthday { who, .. }
             | SimEvent::Background { who, .. } => Some(ActorId::Person(*who)),
             SimEvent::Offence { actor, .. } => Some(ActorId::Person(*actor)),
@@ -198,8 +361,15 @@ impl SimEvent {
             SimEvent::Materialised { site, .. }
             | SimEvent::WarDeclared { site, .. }
             | SimEvent::WarEnded { site, .. }
+            | SimEvent::RulerChanged { site, .. }
             | SimEvent::Mustered { site, .. }
             | SimEvent::HomeDamaged { site, .. }
+            | SimEvent::ThingsLost { site, .. }
+            | SimEvent::Conceived { site, .. }
+            | SimEvent::Wed { site, .. }
+            | SimEvent::CameOfAge { site, .. }
+            | SimEvent::JourneyBegan { from: site, .. }
+            | SimEvent::JourneyEnded { site, .. }
             | SimEvent::Rollup { site, .. }
             | SimEvent::RolledUp { site, .. }
             | SimEvent::Hazard { site, .. }
@@ -215,7 +385,12 @@ impl SimEvent {
 /// Envelope of one SimEvent for the shared log (ARCHITECTURE.md 5.5). Gaps become the diagnostic
 /// `core.gap` event (never shown to agents); every other row is a `sim.event` with its actor and place.
 /// The scope is the event's site on `planet` when it names one, else `fallback`.
-pub fn to_event(ev: &SimEvent, at: Instant, planet: Option<we_core::id::PlanetId>, fallback: we_core::event::Scope) -> Result<we_core::event::Event, we_core::canon::CanonError> {
+pub fn to_event(
+    ev: &SimEvent,
+    at: Instant,
+    planet: Option<we_core::id::PlanetId>,
+    fallback: we_core::event::Scope,
+) -> Result<we_core::event::Event, we_core::canon::CanonError> {
     use we_core::event::{Event, GapReported, Scope};
     let scope = match (ev.site(), planet) {
         (Some(s), Some(p)) => Scope::Site(p, s),
@@ -240,12 +415,21 @@ pub fn to_event(ev: &SimEvent, at: Instant, planet: Option<we_core::id::PlanetId
 
 /// Writes a batch of SimEvents into an event sink in order; a row that cannot be canonicalised
 /// becomes a diagnostic `core.bad_event` (never silently dropped).
-pub fn emit_all(sink: &mut dyn FnMut(we_core::event::Event), evs: &[SimEvent], at: Instant, planet: Option<we_core::id::PlanetId>, fallback: we_core::event::Scope) {
+pub fn emit_all(
+    sink: &mut dyn FnMut(we_core::event::Event),
+    evs: &[SimEvent],
+    at: Instant,
+    planet: Option<we_core::id::PlanetId>,
+    fallback: we_core::event::Scope,
+) {
     for ev in evs {
         match to_event(ev, at, planet, fallback) {
             Ok(e) => sink(e),
             Err(err) => {
-                let bad = we_core::event::BadEvent { kind: ev.kind().to_string(), error: err.to_string() };
+                let bad = we_core::event::BadEvent {
+                    kind: ev.kind().to_string(),
+                    error: err.to_string(),
+                };
                 if let Ok(e) = we_core::event::Event::new(at, fallback, &bad) {
                     sink(e);
                 }
@@ -284,12 +468,116 @@ mod tests {
     fn an_action_row_names_its_target_and_opponent() {
         let other = ActorId::Person(PersonId(2));
         let at = Instant::at_minute(6);
-        for (ev, named) in [(action("wrestle", Some(TargetRef::Actor(other)), Some(other)), true), (action("sleep", None, None), false)] {
+        for (ev, named) in [
+            (
+                action("wrestle", Some(TargetRef::Actor(other)), Some(other)),
+                true,
+            ),
+            (action("sleep", None, None), false),
+        ] {
             let e = to_event(&ev, at, None, Scope::World).expect("event");
             let row = e.body.get("action").expect("action row");
             assert_eq!(row.get("target").is_some(), named, "{row}");
             assert_eq!(row.get("versus").is_some(), named, "{row}");
             assert_eq!(e.decode::<SimEvent>().expect("decode"), Some(ev));
         }
+    }
+
+    /// The new rows name who they are about and the site they belong to, so the envelope finds both.
+    #[test]
+    fn the_rows_of_lives_and_journeys_name_their_person_and_site() {
+        let site = |n| SiteId {
+            cell: we_core::id::CellId(n),
+            nth: 0,
+        };
+        let (me, at) = (PersonId(1), Instant::at_minute(9));
+        let rows = [
+            (
+                SimEvent::Conceived {
+                    who: me,
+                    father: PersonId(2),
+                    site: site(3),
+                    due: at,
+                },
+                Some(site(3)),
+                "sim.conceived",
+            ),
+            (
+                SimEvent::Wed {
+                    a: me,
+                    b: PersonId(2),
+                    head: PersonId(2),
+                    site: site(3),
+                },
+                Some(site(3)),
+                "sim.wed",
+            ),
+            (
+                SimEvent::CameOfAge {
+                    who: me,
+                    site: site(3),
+                    occupation: None,
+                },
+                Some(site(3)),
+                "sim.came_of_age",
+            ),
+            (
+                SimEvent::JourneyBegan {
+                    who: me,
+                    from: site(4),
+                    to: site(5),
+                    depart: at,
+                    arrive: at,
+                    km: 1.0,
+                    mode: TravelMode::Foot,
+                },
+                Some(site(4)),
+                "sim.journey_began",
+            ),
+            (
+                SimEvent::JourneyEnded {
+                    who: me,
+                    site: site(5),
+                    at,
+                },
+                Some(site(5)),
+                "sim.journey_ended",
+            ),
+            (
+                SimEvent::CaptivityEnded {
+                    who: me,
+                    by: "escape".to_string(),
+                },
+                None,
+                "sim.captivity_ended",
+            ),
+            (
+                SimEvent::Body {
+                    who: ActorId::Person(me),
+                    at,
+                    kind: "collapse".to_string(),
+                    detail: None,
+                    cause: None,
+                },
+                None,
+                "sim.body",
+            ),
+        ];
+        for (ev, place, kind) in rows {
+            assert_eq!(
+                (ev.actor(), ev.site(), ev.kind()),
+                (Some(ActorId::Person(me)), place, kind)
+            );
+        }
+        let lost = SimEvent::ThingsLost {
+            site: site(3),
+            place: "p".to_string(),
+            goods: vec![],
+            cause: "flood".to_string(),
+        };
+        assert_eq!(
+            (lost.actor(), lost.site(), lost.kind()),
+            (None, Some(site(3)), "sim.things_lost")
+        );
     }
 }

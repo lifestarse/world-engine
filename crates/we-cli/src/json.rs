@@ -7,6 +7,7 @@
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use std::io::BufRead;
 use we_core::id::{CellId, PersonId, SiteId};
 use we_core::time::{Instant, Span, MINUTES_PER_YEAR, STD_DAY_MINUTES};
 
@@ -35,6 +36,18 @@ pub fn render(v: &Value, pretty: bool) -> String {
             e.to_string()
         )
     })
+}
+
+/// The next line of the input. None: the input ended. `Some(Err)`: the line is not UTF-8; it is read up to its end,
+/// so the caller can answer it and go on. An error is a failure of the input itself.
+pub fn read_line(input: &mut dyn BufRead) -> std::io::Result<Option<Result<String, String>>> {
+    let mut bytes = Vec::new();
+    if input.read_until(b'\n', &mut bytes)? == 0 {
+        return Ok(None);
+    }
+    Ok(Some(
+        String::from_utf8(bytes).map_err(|e| format!("the line is not UTF-8: {e}")),
+    ))
 }
 
 /// Text form of a person id.
@@ -260,6 +273,18 @@ mod tests {
         assert_eq!(parse_person(&person_text(p)).unwrap(), p);
         assert_eq!(parse_person("2748").unwrap(), p);
         assert!(parse_person("q_12").is_err());
+    }
+
+    #[test]
+    fn a_line_that_is_not_utf8_does_not_end_the_input() {
+        let mut input: &[u8] = b"one\n\xff\xfe\nlast";
+        assert_eq!(
+            read_line(&mut input).unwrap(),
+            Some(Ok("one\n".to_string()))
+        );
+        assert!(read_line(&mut input).unwrap().unwrap().is_err());
+        assert_eq!(read_line(&mut input).unwrap(), Some(Ok("last".to_string())));
+        assert_eq!(read_line(&mut input).unwrap(), None);
     }
 
     #[test]

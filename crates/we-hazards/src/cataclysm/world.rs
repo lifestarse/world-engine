@@ -37,6 +37,8 @@ pub const FALSE_SIGNS: [(Sign, f64); 9] = [
 ];
 const BUCKET_CACHE: usize = 4096;
 const CHAIN_CACHE: usize = 16384;
+/// Years whose temperature chains are kept.
+const THERMAL_CACHE: usize = 64;
 
 /// Query error.
 #[derive(Clone, Debug, PartialEq, thiserror::Error, Serialize, Deserialize)]
@@ -48,7 +50,10 @@ pub enum QueryError {
 }
 
 fn qe(field: &str, reason: &str) -> QueryError {
-    QueryError::Invalid { field: field.into(), reason: reason.into() }
+    QueryError::Invalid {
+        field: field.into(),
+        reason: reason.into(),
+    }
 }
 
 /// Filter of an events query.
@@ -60,12 +65,19 @@ pub struct EventFilter {
 }
 impl Default for EventFilter {
     fn default() -> EventFilter {
-        EventFilter { min_scale: 1, kinds: None, limit: DEFAULT_LIMIT }
+        EventFilter {
+            min_scale: 1,
+            kinds: None,
+            limit: DEFAULT_LIMIT,
+        }
     }
 }
 impl EventFilter {
     pub fn scale(min_scale: u8) -> EventFilter {
-        EventFilter { min_scale, ..EventFilter::default() }
+        EventFilter {
+            min_scale,
+            ..EventFilter::default()
+        }
     }
     fn allows(&self, k: Kind) -> bool {
         self.kinds.as_ref().is_none_or(|s| s.contains(&k))
@@ -93,7 +105,16 @@ pub struct Shelter {
 impl Shelter {
     /// A reinforced building: shaking x0.3, blast x0.5, ash x0.5, radiation x0.6 [unverified].
     pub fn reinforced() -> Shelter {
-        Shelter { factor: [(HazardChannel::Shaking, 0.3), (HazardChannel::Blast, 0.5), (HazardChannel::Ash, 0.5), (HazardChannel::Radiation, 0.6)].into_iter().collect() }
+        Shelter {
+            factor: [
+                (HazardChannel::Shaking, 0.3),
+                (HazardChannel::Blast, 0.5),
+                (HazardChannel::Ash, 0.5),
+                (HazardChannel::Radiation, 0.6),
+            ]
+            .into_iter()
+            .collect(),
+        }
     }
     fn of(&self, c: HazardChannel) -> f64 {
         self.factor.get(&c).copied().unwrap_or(1.0)
@@ -109,6 +130,8 @@ pub struct Exposure {
     /// Arrival of the node at the point, Julian years since the world epoch: its start plus the travel
     /// delay. It may lie before the window.
     pub start: f64,
+    /// End of the node at the point (its end plus the travel delay); it may lie after the window.
+    pub end: f64,
     pub integrated_hazard: f64,
 }
 
@@ -116,13 +139,30 @@ pub struct Exposure {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NodeTransition {
-    CataclysmNodeStarted { event_id: EventId, node_id: String, kind: NodeKind, channel: HazardChannel, t: f64, lat: f64, lon: f64, field: Field, pop_share: f64, losses: Losses },
-    CataclysmNodeEnded { event_id: EventId, node_id: String, kind: NodeKind, t: f64 },
+    CataclysmNodeStarted {
+        event_id: EventId,
+        node_id: String,
+        kind: NodeKind,
+        channel: HazardChannel,
+        t: f64,
+        lat: f64,
+        lon: f64,
+        field: Field,
+        pop_share: f64,
+        losses: Losses,
+    },
+    CataclysmNodeEnded {
+        event_id: EventId,
+        node_id: String,
+        kind: NodeKind,
+        t: f64,
+    },
 }
 impl NodeTransition {
     pub fn t(&self) -> f64 {
         match self {
-            NodeTransition::CataclysmNodeStarted { t, .. } | NodeTransition::CataclysmNodeEnded { t, .. } => *t,
+            NodeTransition::CataclysmNodeStarted { t, .. }
+            | NodeTransition::CataclysmNodeEnded { t, .. } => *t,
         }
     }
 }
@@ -144,6 +184,28 @@ fn detail_min_scale(detail: Detail) -> u8 {
     }
 }
 
+/// Strength 0..=1 of a node at `t` inside [start, end]: a straight rise to the peak, then a decay to
+/// exp(-3) at the end.
+fn envelope(t: f64, start: f64, peak: f64, end: f64) -> f64 {
+    if t < peak && peak > start {
+        (t - start) / (peak - start)
+    } else if end > peak {
+        exp(-3.0 * (t - peak) / (end - peak))
+    } else {
+        1.0
+    }
+}
+
+/// Kinds whose chains can have a Cooling, Cold or Heat node (`chain::primary`, `chain::grow`).
+fn moves_temperature(k: Kind) -> bool {
+    matches!(
+        k,
+        Kind::Volcano | Kind::Impact | Kind::NuclearWar | Kind::IceAge | Kind::Greenhouse
+    )
+}
+
+/// Chains that move the temperature, by the year they are asked for.
+type ThermalCache = Lru<i64, Arc<Vec<Arc<Chain>>>>;
 type BucketCache = Lru<(TierKey, i64), Arc<Vec<Event>>>;
 
 /// One planet's cataclysms. Queries take `&self`; caches never change results.
@@ -160,11 +222,16 @@ pub struct CataclysmWorld {
     max_lookback: f64,
     buckets: Mutex<BucketCache>,
     chains: Mutex<Lru<EventId, Arc<Chain>>>,
+    thermal: Mutex<ThermalCache>,
 }
 
 impl std::fmt::Debug for CataclysmWorld {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CataclysmWorld").field("seed", &self.seed).field("tiers", &self.tiers.len()).field("forced", &self.forced_specs.len()).finish_non_exhaustive()
+        f.debug_struct("CataclysmWorld")
+            .field("seed", &self.seed)
+            .field("tiers", &self.tiers.len())
+            .field("forced", &self.forced_specs.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -183,6 +250,7 @@ impl Clone for CataclysmWorld {
             max_lookback: self.max_lookback,
             buckets: Mutex::new(Lru::new(BUCKET_CACHE)),
             chains: Mutex::new(Lru::new(CHAIN_CACHE)),
+            thermal: Mutex::new(Lru::new(THERMAL_CACHE)),
         }
     }
 }
@@ -193,12 +261,23 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl CataclysmWorld {
     /// A world with default options.
-    pub fn new(seed: u64, planet: PlanetInput, tech: Vec<TechEpoch>, forced: Vec<ForcedEventSpec>) -> Result<CataclysmWorld, InputError> {
+    pub fn new(
+        seed: u64,
+        planet: PlanetInput,
+        tech: Vec<TechEpoch>,
+        forced: Vec<ForcedEventSpec>,
+    ) -> Result<CataclysmWorld, InputError> {
         CataclysmWorld::with_options(seed, planet, tech, forced, WorldOptions::default())
     }
 
     /// A world with [NEW] options (cascade mode, injected rates, aftershocks).
-    pub fn with_options(seed: u64, planet: PlanetInput, tech: Vec<TechEpoch>, forced: Vec<ForcedEventSpec>, options: WorldOptions) -> Result<CataclysmWorld, InputError> {
+    pub fn with_options(
+        seed: u64,
+        planet: PlanetInput,
+        tech: Vec<TechEpoch>,
+        forced: Vec<ForcedEventSpec>,
+        options: WorldOptions,
+    ) -> Result<CataclysmWorld, InputError> {
         let planet = planet.validated()?;
         validate_tech(&tech)?;
         options.rates.validate()?;
@@ -210,15 +289,36 @@ impl CataclysmWorld {
         // p5 8.10 / 7.3: the candidate window must cover each tier's effective duration on this planet,
         // arrival delays included, or far regions of a big planet lose slow pandemics.
         for t in &mut tiers {
-            t.lookback = t.lookback.max(effective_tail_years(t.kind, planet.radius_km));
+            t.lookback = t
+                .lookback
+                .max(effective_tail_years(t.kind, planet.radius_km));
         }
         let mut fixed = Vec::new();
         for (i, s) in forced.iter().enumerate() {
             let mut rng = root.sub(("forced", i as u64)).seq();
             let fix = Fix::of(s);
-            let x = fix.num.get(super::fill::main_param(s.kind)).copied().unwrap_or(0.0);
-            let id = EventId::Forced { i: i as u32, kind: s.kind };
-            let mut ev = fill_event(id, s.kind, TierRef::Forced, s.scale.unwrap_or(3), s.t, f64::INFINITY, x, &mut rng, &planet, &tech, &fix);
+            let x = fix
+                .num
+                .get(super::fill::main_param(s.kind))
+                .copied()
+                .unwrap_or(0.0);
+            let id = EventId::Forced {
+                i: i as u32,
+                kind: s.kind,
+            };
+            let mut ev = fill_event(
+                id,
+                s.kind,
+                TierRef::Forced,
+                s.scale.unwrap_or(3),
+                s.t,
+                f64::INFINITY,
+                x,
+                &mut rng,
+                &planet,
+                &tech,
+                &fix,
+            );
             deflect(root, &tech, &mut ev);
             fixed.push(ev);
         }
@@ -237,8 +337,26 @@ impl CataclysmWorld {
                 } else {
                     2
                 };
-                let mut ev = fill_event(EventId::Stellar(i as u32), Kind::Supernova, TierRef::Stellar, scale, s.t, f64::INFINITY, x, &mut rng, &planet, &tech, &fix);
-                if let EventParams::Supernova { ozone_loss, dose_gy, radiation_death, .. } = &mut ev.params {
+                let mut ev = fill_event(
+                    EventId::Stellar(i as u32),
+                    Kind::Supernova,
+                    TierRef::Stellar,
+                    scale,
+                    s.t,
+                    f64::INFINITY,
+                    x,
+                    &mut rng,
+                    &planet,
+                    &tech,
+                    &fix,
+                );
+                if let EventParams::Supernova {
+                    ozone_loss,
+                    dose_gy,
+                    radiation_death,
+                    ..
+                } = &mut ev.params
+                {
                     if let Some(o) = s.ozone_loss.filter(|_| planet.o2_bar > 0.0) {
                         *ozone_loss = o;
                     }
@@ -266,6 +384,7 @@ impl CataclysmWorld {
             max_lookback,
             buckets: Mutex::new(Lru::new(BUCKET_CACHE)),
             chains: Mutex::new(Lru::new(CHAIN_CACHE)),
+            thermal: Mutex::new(Lru::new(THERMAL_CACHE)),
         })
     }
 
@@ -284,12 +403,22 @@ impl CataclysmWorld {
 
     /// The persisted state.
     pub fn state(&self) -> CataclysmState {
-        CataclysmState { version: STATE_VERSION, seed: self.seed, planet: self.planet.clone(), tech: self.tech.clone(), forced: self.forced_specs.clone(), options: self.options.clone() }
+        CataclysmState {
+            version: STATE_VERSION,
+            seed: self.seed,
+            planet: self.planet.clone(),
+            tech: self.tech.clone(),
+            forced: self.forced_specs.clone(),
+            options: self.options.clone(),
+        }
     }
     /// Rebuild from a state.
     pub fn from_state(s: CataclysmState) -> Result<CataclysmWorld, InputError> {
         if s.version != STATE_VERSION {
-            return Err(InputError::new("version", format!("unsupported version {}", s.version)));
+            return Err(InputError::new(
+                "version",
+                format!("unsupported version {}", s.version),
+            ));
         }
         CataclysmWorld::with_options(s.seed, s.planet, s.tech, s.forced, s.options)
     }
@@ -297,10 +426,19 @@ impl CataclysmWorld {
     pub fn force(&mut self, spec: ForcedEventSpec) -> Result<EventId, InputError> {
         let mut forced = self.forced_specs.clone();
         forced.push(spec);
-        let w = CataclysmWorld::with_options(self.seed, self.planet.clone(), self.tech.clone(), forced, self.options.clone())?;
+        let w = CataclysmWorld::with_options(
+            self.seed,
+            self.planet.clone(),
+            self.tech.clone(),
+            forced,
+            self.options.clone(),
+        )?;
         *self = w;
         let i = self.forced_specs.len() - 1;
-        Ok(EventId::Forced { i: i as u32, kind: self.forced_specs[i].kind })
+        Ok(EventId::Forced {
+            i: i as u32,
+            kind: self.forced_specs[i].kind,
+        })
     }
 
     fn bucket(&self, ti: usize, index: i64) -> Arc<Vec<Event>> {
@@ -313,7 +451,9 @@ impl CataclysmWorld {
         let l = tier.bucket_years;
         let mut rng = self.root.sub(("bucket", kp, index)).seq();
         let count = rng.poisson(tier.rate * l);
-        let mut times: Vec<f64> = (0..count).map(|_| index as f64 * l + rng.unit() * l).collect();
+        let mut times: Vec<f64> = (0..count)
+            .map(|_| index as f64 * l + rng.unit() * l)
+            .collect();
         times.sort_by(f64::total_cmp);
         let mut out = Vec::new();
         for (i, &t) in times.iter().enumerate() {
@@ -325,8 +465,24 @@ impl CataclysmWorld {
                 }
             }
             let x = invert_survivor(&tier.survivor, tier.lo, tier.hi, er.unit());
-            let id = EventId::Tier { tier: tier.key, bucket: index, i: i as u32 };
-            let mut ev = fill_event(id, tier.kind, TierRef::Tier, tier.scale, t, tier.lookback, x, &mut er, &self.planet, &self.tech, &Fix::default());
+            let id = EventId::Tier {
+                tier: tier.key,
+                bucket: index,
+                i: i as u32,
+            };
+            let mut ev = fill_event(
+                id,
+                tier.kind,
+                TierRef::Tier,
+                tier.scale,
+                t,
+                tier.lookback,
+                x,
+                &mut er,
+                &self.planet,
+                &self.tech,
+                &Fix::default(),
+            );
             deflect(self.root, &self.tech, &mut ev);
             out.push(ev);
         }
@@ -354,18 +510,37 @@ impl CataclysmWorld {
         let mut fix = Fix::default();
         fix.num.insert("cooling_k".into(), -coldest);
         fix.num.insert("duration_years".into(), end - t);
-        Some(fill_event(EventId::Ice(i), Kind::IceAge, TierRef::Orbital, 4, t, end - t + 1.0, -coldest, &mut rng, &self.planet, &self.tech, &fix))
+        Some(fill_event(
+            EventId::Ice(i),
+            Kind::IceAge,
+            TierRef::Orbital,
+            4,
+            t,
+            end - t + 1.0,
+            -coldest,
+            &mut rng,
+            &self.planet,
+            &self.tech,
+            &fix,
+        ))
     }
 
     fn ice_events(&self, t0: f64, t1: f64, half_open: bool) -> Vec<Event> {
         let a = (t0 / ICE_GRID_YEARS).ceil() as i64;
         let b = (t1 / ICE_GRID_YEARS).floor() as i64;
-        (a..=b).filter_map(|i| self.ice_event(i)).filter(|e| e.t >= t0 && (if half_open { e.t < t1 } else { e.t <= t1 })).collect()
+        (a..=b)
+            .filter_map(|i| self.ice_event(i))
+            .filter(|e| e.t >= t0 && (if half_open { e.t < t1 } else { e.t <= t1 }))
+            .collect()
     }
 
     /// Expected scheduled events in [t0, t1) at scale >= min_scale.
     pub fn expected_count(&self, t0: f64, t1: f64, min_scale: u8) -> f64 {
-        self.tiers.iter().filter(|t| t.scale >= min_scale).map(|t| t.expected(t0, t1)).sum()
+        self.tiers
+            .iter()
+            .filter(|t| t.scale >= min_scale)
+            .map(|t| t.expected(t0, t1))
+            .sum()
     }
 
     /// Events with t in [t0, t1), sorted by (t, id).
@@ -376,9 +551,17 @@ impl CataclysmWorld {
         if t1 < t0 {
             return Err(qe("t1", "t1 < t0"));
         }
-        let expected: f64 = self.tiers.iter().filter(|t| t.scale >= filter.min_scale && filter.allows(t.kind)).map(|t| t.expected(t0, t1)).sum();
+        let expected: f64 = self
+            .tiers
+            .iter()
+            .filter(|t| t.scale >= filter.min_scale && filter.allows(t.kind))
+            .map(|t| t.expected(t0, t1))
+            .sum();
         if expected > filter.limit {
-            return Err(QueryError::TooWide { expected, limit: filter.limit });
+            return Err(QueryError::TooWide {
+                expected,
+                limit: filter.limit,
+            });
         }
         let mut out = Vec::new();
         for ti in 0..self.tiers.len() {
@@ -404,15 +587,26 @@ impl CataclysmWorld {
         match id {
             EventId::Tier { tier, bucket, i } => {
                 let ti = self.tiers.iter().position(|t| t.key == *tier)?;
-                self.bucket(ti, *bucket).iter().find(|e| e.id == *id).cloned().filter(|_| *i < u32::MAX)
+                self.bucket(ti, *bucket)
+                    .iter()
+                    .find(|e| e.id == *id)
+                    .cloned()
+                    .filter(|_| *i < u32::MAX)
             }
-            EventId::Forced { .. } | EventId::Stellar(_) => self.fixed.iter().find(|e| e.id == *id).cloned(),
+            EventId::Forced { .. } | EventId::Stellar(_) => {
+                self.fixed.iter().find(|e| e.id == *id).cloned()
+            }
             EventId::Ice(i) => self.ice_event(*i),
         }
     }
 
     fn chain_ctx(&self) -> ChainCtx<'_> {
-        ChainCtx { planet: &self.planet, root: self.root, cascade: self.options.cascade, aftershocks: self.options.aftershocks.unwrap_or(true) }
+        ChainCtx {
+            planet: &self.planet,
+            root: self.root,
+            cascade: self.options.cascade,
+            aftershocks: self.options.aftershocks.unwrap_or(true),
+        }
     }
 
     fn chain_of(&self, ev: &Event) -> Arc<Chain> {
@@ -444,6 +638,71 @@ impl CataclysmWorld {
         self.glacial.baseline(t)
     }
 
+    /// The chains that may move the temperature some time in the year that contains `t`. Their fields are
+    /// global, so no place is asked for.
+    fn thermal_chains(&self, t: f64) -> Arc<Vec<Arc<Chain>>> {
+        let year = t.floor() as i64;
+        if let Some(v) = lock(&self.thermal).get(&year) {
+            return v;
+        }
+        let from = year as f64;
+        let chains = self.candidate_chains(0.0, 0.0, from, from + 1.0, 1, false, moves_temperature);
+        let has = |c: &Arc<Chain>| {
+            c.nodes.iter().any(|n| {
+                matches!(
+                    n.channel,
+                    HazardChannel::Cooling | HazardChannel::Cold | HazardChannel::Heat
+                )
+            })
+        };
+        let v = Arc::new(chains.into_iter().filter(has).collect::<Vec<_>>());
+        lock(&self.thermal).put(year, v.clone());
+        v
+    }
+
+    /// (veils, slow change) at a point at `t`, K: the cooling of dust, soot and sulfate (>= 0), and ice and
+    /// warming together (below 0 = colder). Chains add up; within one chain the strongest node of a channel
+    /// counts, because the runaway greenhouse holds the warming that began it.
+    fn temperature_parts(&self, lat: f64, lon: f64, t: f64) -> (f64, f64) {
+        // No temperature field depends on the coast or the height.
+        let site = QuerySite {
+            coast_km: 0.0,
+            elev_m: 0.0,
+        };
+        let (mut veil, mut slow) = (0.0, self.baseline(t).temp_anomaly_k);
+        for c in self.thermal_chains(t).iter() {
+            let (mut cooling, mut cold, mut heat) = (0.0f64, 0.0f64, 0.0f64);
+            for n in &c.nodes {
+                let most = match n.channel {
+                    HazardChannel::Cooling => &mut cooling,
+                    HazardChannel::Cold => &mut cold,
+                    HazardChannel::Heat => &mut heat,
+                    _ => continue,
+                };
+                let (value, _, delay) =
+                    field_at(&n.field, n.lat, n.lon, lat, lon, site, &self.planet);
+                let (start, peak, end) = (n.t_start + delay, n.t_peak + delay, n.t_end + delay);
+                if start <= t && t <= end {
+                    *most = most.max(value * envelope(t, start, peak, end));
+                }
+            }
+            veil += cooling;
+            slow += heat - cold;
+        }
+        (veil, slow)
+    }
+
+    /// \[NEW\] Change of the air temperature at a point at `t` (Julian years since the world epoch), K, against
+    /// the climate of the planet at the world start. The climate of the planet model is that of the start, so
+    /// slow changes (the glacial cycle, ice ages, warming) count as their difference from it; a veil of dust,
+    /// soot or sulfate is a passing event and counts whole, also one that already hangs at the start.
+    pub fn temperature_anomaly_k(&self, lat: f64, lon: f64, t: f64) -> Result<f64, QueryError> {
+        CataclysmWorld::check_point(lat, lon, t)?;
+        let (veil, slow) = self.temperature_parts(lat, lon, t);
+        let (_, slow_at_start) = self.temperature_parts(lat, lon, 0.0);
+        Ok(slow - slow_at_start - veil)
+    }
+
     fn check_point(lat: f64, lon: f64, t: f64) -> Result<(), QueryError> {
         if !lat.is_finite() || !(-90.0..=90.0).contains(&lat) {
             return Err(qe("lat", "finite, in [-90, 90]"));
@@ -459,46 +718,88 @@ impl CataclysmWorld {
 
     fn default_site(&self, lat: f64, lon: f64) -> QuerySite {
         match chain::nearest_region(&self.planet.regions, lat, lon, self.planet.radius_km) {
-            Some(r) => QuerySite { coast_km: r.coast_km, elev_m: r.elev_m },
-            None => QuerySite { coast_km: 200.0, elev_m: 100.0 },
+            Some(r) => QuerySite {
+                coast_km: r.coast_km,
+                elev_m: r.elev_m,
+            },
+            None => QuerySite {
+                coast_km: 200.0,
+                elev_m: 100.0,
+            },
         }
     }
 
     /// Upper bound of a purely local event's footprint (None = wider).
     pub fn local_reach_km(ev: &Event) -> Option<f64> {
         let fp = match &ev.params {
-            EventParams::Earthquake { mw, offshore, thrust, rupture_km, .. } => {
+            EventParams::Earthquake {
+                mw,
+                offshore,
+                thrust,
+                rupture_km,
+                ..
+            } => {
                 if *offshore && *thrust && *mw >= 7.5 {
                     return None;
                 }
                 return Some(chain::quake_reach_km(*mw, *rupture_km));
             }
-            EventParams::Drought { radius_km, .. } | EventParams::CropBlight { radius_km, .. } => *radius_km,
-            EventParams::ReactorAccident { contamination_km, .. } => contamination_km / 2.0,
+            EventParams::Drought { radius_km, .. } | EventParams::CropBlight { radius_km, .. } => {
+                *radius_km
+            }
+            EventParams::ReactorAccident {
+                contamination_km, ..
+            } => contamination_km / 2.0,
             EventParams::StationFall { footprint_km, .. } => *footprint_km,
             _ => return None,
         };
         Some(2.5 * fp.max(300.0))
     }
 
-    /// Chains that may act at a point some time in [ta, tb].
-    fn candidate_chains(&self, lat: f64, lon: f64, ta: f64, tb: f64, min_scale: u8, use_filter: bool) -> Vec<Arc<Chain>> {
+    /// False: a purely local event whose footprint ends before the point.
+    fn may_reach(&self, ev: &Event, lat: f64, lon: f64) -> bool {
+        let Some(reach) = CataclysmWorld::local_reach_km(ev) else {
+            return true;
+        };
+        // The latitude gap alone is a lower bound of the great-circle distance: a cheap first test before
+        // the full distance.
+        let lat_gap_km = (ev.lat - lat).abs() * (we_core::math::PI / 180.0) * self.planet.radius_km;
+        !(lat_gap_km > reach
+            || distance_km(ev.lat, ev.lon, lat, lon, self.planet.radius_km) > reach)
+    }
+
+    /// Chains of the kinds asked for that may act at a point some time in [ta, tb].
+    #[allow(clippy::too_many_arguments)]
+    fn candidate_chains(
+        &self,
+        lat: f64,
+        lon: f64,
+        ta: f64,
+        tb: f64,
+        min_scale: u8,
+        use_filter: bool,
+        kinds: fn(Kind) -> bool,
+    ) -> Vec<Arc<Chain>> {
+        self.chains_where(ta, tb, min_scale, kinds, &|ev| {
+            !use_filter || self.may_reach(ev, lat, lon)
+        })
+    }
+
+    /// Chains that may act in [ta, tb] and pass `near`, in event-id order.
+    fn chains_where(
+        &self,
+        ta: f64,
+        tb: f64,
+        min_scale: u8,
+        kinds: fn(Kind) -> bool,
+        near: &dyn Fn(&Event) -> bool,
+    ) -> Vec<Arc<Chain>> {
         // Events are filtered by reference (deflection, spatial reach) before their chain is
         // looked up; nothing is cloned. The result is in event-id order, as before.
         let mut picked: Vec<(EventId, Arc<Chain>)> = Vec::new();
         let mut consider = |ev: &Event| {
-            if ev.deflected {
+            if ev.deflected || !near(ev) {
                 return;
-            }
-            if use_filter {
-                if let Some(reach) = CataclysmWorld::local_reach_km(ev) {
-                    // The latitude gap alone is a lower bound of the great-circle distance: a
-                    // cheap first test before the full distance.
-                    let lat_gap_km = (ev.lat - lat).abs() * (we_core::math::PI / 180.0) * self.planet.radius_km;
-                    if lat_gap_km > reach || distance_km(ev.lat, ev.lon, lat, lon, self.planet.radius_km) > reach {
-                        return;
-                    }
-                }
             }
             let c = self.chain_of(ev);
             if c.t_end_effective >= ta {
@@ -507,7 +808,7 @@ impl CataclysmWorld {
         };
         for ti in 0..self.tiers.len() {
             let t = &self.tiers[ti];
-            if t.scale >= min_scale {
+            if t.scale >= min_scale && kinds(t.kind) {
                 let a = ta - t.lookback;
                 let (i0, i1) = t.buckets(a, tb);
                 for idx in i0..=i1 {
@@ -520,7 +821,7 @@ impl CataclysmWorld {
             }
         }
         for e in &self.fixed {
-            if e.scale >= min_scale && e.t <= tb {
+            if e.scale >= min_scale && kinds(e.kind) && e.t <= tb {
                 consider(e);
             }
         }
@@ -529,45 +830,73 @@ impl CataclysmWorld {
     }
 
     /// Point hazard at (lat, lon, t). Population-level rates only.
-    pub fn hazard(&self, lat: f64, lon: f64, t: f64, detail: Detail, site: Option<QuerySite>) -> Result<Hazard, QueryError> {
+    pub fn hazard(
+        &self,
+        lat: f64,
+        lon: f64,
+        t: f64,
+        detail: Detail,
+        site: Option<QuerySite>,
+    ) -> Result<Hazard, QueryError> {
         self.hazard_impl(lat, lon, t, detail, site, true)
     }
 
     /// Hazard without the spatial prefilter (tests: the filter must not change outputs).
     #[doc(hidden)]
-    pub fn hazard_unfiltered(&self, lat: f64, lon: f64, t: f64, detail: Detail, site: Option<QuerySite>) -> Result<Hazard, QueryError> {
+    pub fn hazard_unfiltered(
+        &self,
+        lat: f64,
+        lon: f64,
+        t: f64,
+        detail: Detail,
+        site: Option<QuerySite>,
+    ) -> Result<Hazard, QueryError> {
         self.hazard_impl(lat, lon, t, detail, site, false)
     }
 
-    fn hazard_impl(&self, lat: f64, lon: f64, t: f64, detail: Detail, site: Option<QuerySite>, use_filter: bool) -> Result<Hazard, QueryError> {
+    fn hazard_impl(
+        &self,
+        lat: f64,
+        lon: f64,
+        t: f64,
+        detail: Detail,
+        site: Option<QuerySite>,
+        use_filter: bool,
+    ) -> Result<Hazard, QueryError> {
         CataclysmWorld::check_point(lat, lon, t)?;
         let site = site.unwrap_or_else(|| self.default_site(lat, lon));
-        let chains = self.candidate_chains(lat, lon, t, t, detail_min_scale(detail), use_filter);
+        let chains =
+            self.candidate_chains(lat, lon, t, t, detail_min_scale(detail), use_filter, |_| {
+                true
+            });
         Ok(self.hazard_from(&chains, lat, lon, t, detail, site))
     }
 
     /// The point hazard over a candidate chain list that covers `t` (any superset of
     /// `candidate_chains(t, t)` in event-id order gives the same result: nodes not acting at `t`
     /// are skipped).
-    fn hazard_from(&self, chains: &[Arc<Chain>], lat: f64, lon: f64, t: f64, detail: Detail, site: QuerySite) -> Hazard {
+    fn hazard_from(
+        &self,
+        chains: &[Arc<Chain>],
+        lat: f64,
+        lon: f64,
+        t: f64,
+        detail: Detail,
+        site: QuerySite,
+    ) -> Hazard {
         let mut channels: BTreeMap<HazardChannel, f64> = BTreeMap::new();
         let mut by_cause: BTreeMap<NodeKind, f64> = BTreeMap::new();
         let mut active = Vec::new();
         let (mut total, mut day_h) = (0.0, 0.0);
         for c in chains {
             for n in c.nodes.iter().chain(c.aftershocks.iter()) {
-                let (value, death, delay) = field_at(&n.field, n.lat, n.lon, lat, lon, site, &self.planet);
+                let (value, death, delay) =
+                    field_at(&n.field, n.lat, n.lon, lat, lon, site, &self.planet);
                 let (start, peak, end) = (n.t_start + delay, n.t_peak + delay, n.t_end + delay);
                 if !(start <= t && t <= end) || !(value > 0.0 || death > 0.0) {
                     continue;
                 }
-                let w = if t < peak && peak > start {
-                    (t - start) / (peak - start)
-                } else if end > peak {
-                    exp(-3.0 * (t - peak) / (end - peak))
-                } else {
-                    1.0
-                };
+                let w = envelope(t, start, peak, end);
                 let level = value * w;
                 let e = channels.entry(n.channel).or_insert(0.0);
                 *e = e.max(level);
@@ -578,93 +907,350 @@ impl CataclysmWorld {
                 if rate > 0.0 {
                     *by_cause.entry(n.kind).or_insert(0.0) += rate;
                 }
-                active.push(ActiveNode { node: n.id.clone(), kind: n.kind, channel: n.channel, level, death_share: death, death_rate_per_year: rate });
+                active.push(ActiveNode {
+                    node: n.id.clone(),
+                    kind: n.kind,
+                    channel: n.channel,
+                    start,
+                    level,
+                    death_share: death,
+                    death_rate_per_year: rate,
+                });
             }
         }
         let baseline = self.baseline(t);
         if baseline.temp_anomaly_k < 0.0 {
             channels.insert(HazardChannel::ColdBaseline, -baseline.temp_anomaly_k);
         }
-        active.sort_by(|a, b| b.death_rate_per_year.total_cmp(&a.death_rate_per_year).then(a.node.cmp(&b.node)));
-        Hazard { t, lat, lon, detail, site, channels, death_rate_per_year: total, death_risk_per_day: 1.0 - exp(-day_h), by_cause, active, baseline }
+        active.sort_by(|a, b| {
+            b.death_rate_per_year
+                .total_cmp(&a.death_rate_per_year)
+                .then(a.node.cmp(&b.node))
+        });
+        Hazard {
+            t,
+            lat,
+            lon,
+            detail,
+            site,
+            channels,
+            death_rate_per_year: total,
+            death_risk_per_day: 1.0 - exp(-day_h),
+            by_cause,
+            active,
+            baseline,
+        }
     }
 
     /// [NEW] (p5 8.6) Integrated hazard per node over [t0, t1] at a point, with shelter modifiers.
     /// The individual roll happens in the body subsystem with its own stream.
-    pub fn exposure(&self, lat: f64, lon: f64, t0: f64, t1: f64, site: Option<QuerySite>, shelter: &Shelter) -> Result<Vec<Exposure>, QueryError> {
+    pub fn exposure(
+        &self,
+        lat: f64,
+        lon: f64,
+        t0: f64,
+        t1: f64,
+        site: Option<QuerySite>,
+        shelter: &Shelter,
+    ) -> Result<Vec<Exposure>, QueryError> {
         CataclysmWorld::check_point(lat, lon, t0)?;
         if !t1.is_finite() || t1 < t0 {
             return Err(qe("t1", "finite and >= t0"));
         }
         let site = site.unwrap_or_else(|| self.default_site(lat, lon));
-        let chains = self.candidate_chains(lat, lon, t0, t1, 1, true);
+        let chains = self.candidate_chains(lat, lon, t0, t1, 1, true, |_| true);
         Ok(self.exposure_from(&chains, lat, lon, t0, t1, site, shelter))
     }
 
     /// [NEW] One local day at a point in one pass (we-sim's daily cataclysm step;
     /// requests/we-sim.md 21, 25): the exposure over `[t0, t1]` (as `exposure`) and every node
-    /// acting at the point at any instant of `[t0, t1]` (`acting`), from one candidate scan.
-    pub fn day_at(&self, lat: f64, lon: f64, t0: f64, t1: f64, detail: Detail, shelter: &Shelter) -> Result<DayAt, QueryError> {
+    /// acting at the point at any instant of `[t0, t1]` (`acting`), from one candidate scan. `site` is
+    /// the coast and the height of the settlement itself: no region stands in for it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn day_at(
+        &self,
+        lat: f64,
+        lon: f64,
+        t0: f64,
+        t1: f64,
+        detail: Detail,
+        shelter: &Shelter,
+        site: QuerySite,
+    ) -> Result<DayAt, QueryError> {
         CataclysmWorld::check_point(lat, lon, t0)?;
         if !t1.is_finite() || t1 < t0 {
             return Err(qe("t1", "finite and >= t0"));
         }
-        let site = self.default_site(lat, lon);
         // Scale 1 covers both the exposure and a Near query; a Far query skips smaller chains.
-        let chains = self.candidate_chains(lat, lon, t0, t1, 1, true);
+        let chains = self.candidate_chains(lat, lon, t0, t1, 1, true, |_| true);
         let exposure = self.exposure_from(&chains, lat, lon, t0, t1, site, shelter);
         let min = detail_min_scale(detail);
-        let acting = self.acting_from(chains.iter().filter(|c| c.scale >= min), lat, lon, t0, t1, site);
+        let acting = self.acting_from(
+            chains.iter().filter(|c| c.scale >= min),
+            lat,
+            lon,
+            t0,
+            t1,
+            site,
+        );
         Ok(DayAt { exposure, acting })
+    }
+
+    /// \[NEW\] Every node that reaches a site inside [t0, t1], as the site meets it, in order of arrival.
+    pub fn nodes_at(
+        &self,
+        lat: f64,
+        lon: f64,
+        t0: f64,
+        t1: f64,
+        site: QuerySite,
+    ) -> Result<Vec<SiteNode>, QueryError> {
+        CataclysmWorld::check_point(lat, lon, t0)?;
+        if !t1.is_finite() || t1 < t0 {
+            return Err(qe("t1", "finite and >= t0"));
+        }
+        let chains = self.candidate_chains(lat, lon, t0, t1, 1, true, |_| true);
+        let mut out = Vec::new();
+        for c in &chains {
+            for n in c.nodes.iter().chain(c.aftershocks.iter()) {
+                let (value, death, delay) =
+                    field_at(&n.field, n.lat, n.lon, lat, lon, site, &self.planet);
+                let (start, end) = (n.t_start + delay, n.t_end + delay);
+                if start > t1 || end < t0 || !(value > 0.0 || death > 0.0) {
+                    continue;
+                }
+                let dist_km = distance_km(n.lat, n.lon, lat, lon, self.planet.radius_km);
+                out.push(SiteNode {
+                    node: n.id.clone(),
+                    event: n.event,
+                    kind: n.kind,
+                    channel: n.channel,
+                    start,
+                    end,
+                    value,
+                    death,
+                    dist_km,
+                    field: n.field.clone(),
+                });
+            }
+        }
+        out.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.node.cmp(&b.node)));
+        Ok(out)
+    }
+
+    /// \[NEW\] Events of `kind` from t0 on whose sign can be noticed at a point some time in [t0, t1], in order
+    /// of time.
+    pub fn coming(
+        &self,
+        lat: f64,
+        lon: f64,
+        t0: f64,
+        t1: f64,
+        kind: Kind,
+        sign: Sign,
+    ) -> Result<Vec<Coming>, QueryError> {
+        CataclysmWorld::check_point(lat, lon, t0)?;
+        if !t1.is_finite() || t1 < t0 {
+            return Err(qe("t1", "finite and >= t0"));
+        }
+        // as in `signs`
+        let lead = max_lead(kind) * if kind == Kind::Volcano { 13.0 } else { 1.0 };
+        let mut evs = Vec::new();
+        for ti in (0..self.tiers.len()).filter(|&ti| self.tiers[ti].kind == kind) {
+            self.tier_events(ti, t0, t1 + lead, &mut evs, false);
+        }
+        evs.extend(
+            self.fixed
+                .iter()
+                .filter(|e| e.kind == kind && e.t >= t0)
+                .cloned(),
+        );
+        let mut out = Vec::new();
+        for e in evs.iter().filter(|e| !e.deflected) {
+            let dist_km = distance_km(e.lat, e.lon, lat, lon, self.planet.radius_km);
+            let seen = e
+                .precursors
+                .iter()
+                .filter(|p| {
+                    p.sign == sign && p.lead_years > 0.0 && p.radius_km.is_none_or(|r| dist_km <= r)
+                })
+                .max_by(|a, b| a.lead_years.total_cmp(&b.lead_years));
+            if let Some(p) = seen.filter(|p| e.t - p.lead_years <= t1) {
+                out.push(Coming {
+                    event: e.id,
+                    t: e.t,
+                    lead_years: p.lead_years,
+                    dist_km,
+                });
+            }
+        }
+        out.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.event.cmp(&b.event)));
+        Ok(out)
+    }
+
+    /// \[NEW\] What the cataclysms of [t0, t1] do to the people and the harvest of many points: events of scale 3
+    /// and up. The dead of a Famine node are left out: a country starves by its harvest. Refugees count once,
+    /// when they set out.
+    pub fn year_shocks(
+        &self,
+        points: &[(f64, f64)],
+        t0: f64,
+        t1: f64,
+    ) -> Result<Vec<YearShock>, QueryError> {
+        if !t1.is_finite() || !(t1 > t0) {
+            return Err(qe("t1", "finite and > t0"));
+        }
+        for (lat, lon) in points {
+            CataclysmWorld::check_point(*lat, *lon, t0)?;
+        }
+        let near = |ev: &Event| points.iter().any(|(la, lo)| self.may_reach(ev, *la, *lo));
+        let chains = self.chains_where(t0, t1, detail_min_scale(Detail::Far), |_| true, &near);
+        Ok(points
+            .iter()
+            .map(|(la, lo)| self.shock_at(&chains, *la, *lo, t0, t1))
+            .collect())
+    }
+
+    fn shock_at(&self, chains: &[Arc<Chain>], lat: f64, lon: f64, t0: f64, t1: f64) -> YearShock {
+        let site = self.default_site(lat, lon);
+        let toll: f64 = self
+            .exposure_from(chains, lat, lon, t0, t1, site, &Shelter::default())
+            .iter()
+            .filter(|x| x.kind != NodeKind::Famine)
+            .map(|x| x.integrated_hazard)
+            .sum();
+        let (mut crops, mut stay, mut collapse) = (0.0f64, 1.0f64, false);
+        for c in chains {
+            let fled = c.nodes.iter().any(|n| n.kind == NodeKind::Refugees);
+            let mut moved = 0.0f64;
+            for n in &c.nodes {
+                let (v, death, delay) =
+                    field_at(&n.field, n.lat, n.lon, lat, lon, site, &self.planet);
+                if !(v > 0.0 || death > 0.0) {
+                    continue;
+                }
+                let (start, peak, end) = (n.t_start + delay, n.t_peak + delay, n.t_end + delay);
+                let (a, b) = (start.max(t0), end.min(t1));
+                if b > a
+                    && (n.kind == NodeKind::CropFailure || n.channel == HazardChannel::CropFailure)
+                {
+                    let here = if n.peak > 0.0 {
+                        (v / n.peak).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    crops = crops.max(
+                        n.losses.crops.max(n.peak)
+                            * here
+                            * envelope(0.5 * (a + b), start, peak, end)
+                            * (b - a)
+                            / (t1 - t0),
+                    );
+                }
+                if !(t0 <= start && start < t1) {
+                    continue;
+                }
+                // The Refugees node already holds what its physical nodes drove out.
+                if !fled || matches!(n.kind, NodeKind::Refugees | NodeKind::War) {
+                    let d = distance_km(n.lat, n.lon, lat, lon, self.planet.radius_km);
+                    moved = moved.max(
+                        n.losses.displaced
+                            * chain::damage_weight(&n.field, v, n.peak, d, &self.planet),
+                    );
+                }
+                collapse |= n.kind == NodeKind::StateCollapse;
+            }
+            stay *= 1.0 - moved.clamp(0.0, 1.0);
+        }
+        YearShock {
+            crops: crops.min(1.0),
+            deaths: 1.0 - exp(-toll),
+            displaced: 1.0 - stay,
+            collapse,
+        }
     }
 
     /// [NEW] Nodes acting at a point at any instant of `[t0, t1]` (requests/we-sim.md 21, 25:
     /// a node shorter than the sampling step, or one that cannot kill, is not missed). Each
     /// node's `level` is its highest level inside the window, at the instant of the window
     /// nearest its peak; rates as in `hazard`. Sorted like `Hazard::active`.
-    pub fn acting(&self, lat: f64, lon: f64, t0: f64, t1: f64, detail: Detail, site: Option<QuerySite>) -> Result<Vec<ActiveNode>, QueryError> {
+    pub fn acting(
+        &self,
+        lat: f64,
+        lon: f64,
+        t0: f64,
+        t1: f64,
+        detail: Detail,
+        site: Option<QuerySite>,
+    ) -> Result<Vec<ActiveNode>, QueryError> {
         CataclysmWorld::check_point(lat, lon, t0)?;
         if !t1.is_finite() || t1 < t0 {
             return Err(qe("t1", "finite and >= t0"));
         }
         let site = site.unwrap_or_else(|| self.default_site(lat, lon));
-        let chains = self.candidate_chains(lat, lon, t0, t1, detail_min_scale(detail), true);
+        let chains =
+            self.candidate_chains(lat, lon, t0, t1, detail_min_scale(detail), true, |_| true);
         Ok(self.acting_from(chains.iter(), lat, lon, t0, t1, site))
     }
 
-    fn acting_from<'c>(&self, chains: impl Iterator<Item = &'c Arc<Chain>>, lat: f64, lon: f64, t0: f64, t1: f64, site: QuerySite) -> Vec<ActiveNode> {
+    fn acting_from<'c>(
+        &self,
+        chains: impl Iterator<Item = &'c Arc<Chain>>,
+        lat: f64,
+        lon: f64,
+        t0: f64,
+        t1: f64,
+        site: QuerySite,
+    ) -> Vec<ActiveNode> {
         let mut active = Vec::new();
         for c in chains {
             for n in c.nodes.iter().chain(c.aftershocks.iter()) {
-                let (value, death, delay) = field_at(&n.field, n.lat, n.lon, lat, lon, site, &self.planet);
+                let (value, death, delay) =
+                    field_at(&n.field, n.lat, n.lon, lat, lon, site, &self.planet);
                 let (start, peak, end) = (n.t_start + delay, n.t_peak + delay, n.t_end + delay);
                 let (lo, hi) = (t0.max(start), t1.min(end));
                 if !(lo <= hi) || !(value > 0.0 || death > 0.0) {
                     continue;
                 }
                 let t = peak.clamp(lo, hi);
-                let w = if t < peak && peak > start {
-                    (t - start) / (peak - start)
-                } else if end > peak {
-                    exp(-3.0 * (t - peak) / (end - peak))
-                } else {
-                    1.0
-                };
+                let w = envelope(t, start, peak, end);
                 let share = death.clamp(0.0, 1.0 - 1e-12);
                 let rate = -ln(1.0 - share) / (end - start).max(HOUR_YEARS);
-                active.push(ActiveNode { node: n.id.clone(), kind: n.kind, channel: n.channel, level: value * w, death_share: death, death_rate_per_year: rate });
+                active.push(ActiveNode {
+                    node: n.id.clone(),
+                    kind: n.kind,
+                    channel: n.channel,
+                    start,
+                    level: value * w,
+                    death_share: death,
+                    death_rate_per_year: rate,
+                });
             }
         }
-        active.sort_by(|a, b| b.death_rate_per_year.total_cmp(&a.death_rate_per_year).then(a.node.cmp(&b.node)));
+        active.sort_by(|a, b| {
+            b.death_rate_per_year
+                .total_cmp(&a.death_rate_per_year)
+                .then(a.node.cmp(&b.node))
+        });
         active
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn exposure_from(&self, chains: &[Arc<Chain>], lat: f64, lon: f64, t0: f64, t1: f64, site: QuerySite, shelter: &Shelter) -> Vec<Exposure> {
+    fn exposure_from(
+        &self,
+        chains: &[Arc<Chain>],
+        lat: f64,
+        lon: f64,
+        t0: f64,
+        t1: f64,
+        site: QuerySite,
+        shelter: &Shelter,
+    ) -> Vec<Exposure> {
         let mut out = Vec::new();
         for c in chains {
             for n in c.nodes.iter().chain(c.aftershocks.iter()) {
-                let (value, death, delay) = field_at(&n.field, n.lat, n.lon, lat, lon, site, &self.planet);
+                let (value, death, delay) =
+                    field_at(&n.field, n.lat, n.lon, lat, lon, site, &self.planet);
                 let (start, end) = (n.t_start + delay, n.t_end + delay);
                 let ov = t1.min(end) - t0.max(start);
                 if !(ov >= 0.0) || !(value > 0.0 || death > 0.0) || !(death > 0.0) {
@@ -672,7 +1258,14 @@ impl CataclysmWorld {
                 }
                 let share = death.clamp(0.0, 1.0 - 1e-12);
                 let rate = -ln(1.0 - share) / (end - start).max(HOUR_YEARS) * shelter.of(n.channel);
-                out.push(Exposure { node: n.id.clone(), kind: n.kind, channel: n.channel, start, integrated_hazard: rate * ov.max(0.0) });
+                out.push(Exposure {
+                    node: n.id.clone(),
+                    kind: n.kind,
+                    channel: n.channel,
+                    start,
+                    end,
+                    integrated_hazard: rate * ov.max(0.0),
+                });
             }
         }
         out.sort_by(|a, b| a.node.cmp(&b.node));
@@ -680,7 +1273,12 @@ impl CataclysmWorld {
     }
 
     /// [NEW] Node starts and ends in [t0, t1) at scale >= min_scale (for the world event log).
-    pub fn node_transitions(&self, t0: f64, t1: f64, min_scale: u8) -> Result<Vec<NodeTransition>, QueryError> {
+    pub fn node_transitions(
+        &self,
+        t0: f64,
+        t1: f64,
+        min_scale: u8,
+    ) -> Result<Vec<NodeTransition>, QueryError> {
         if !t0.is_finite() || !t1.is_finite() || t1 < t0 {
             return Err(qe("t", "finite, t0 <= t1"));
         }
@@ -704,10 +1302,26 @@ impl CataclysmWorld {
             }
             for n in &c.nodes {
                 if n.t_start >= t0 && n.t_start < t1 {
-                    out.push(NodeTransition::CataclysmNodeStarted { event_id: n.event, node_id: n.id.clone(), kind: n.kind, channel: n.channel, t: n.t_start, lat: n.lat, lon: n.lon, field: n.field.clone(), pop_share: n.pop_share, losses: n.losses });
+                    out.push(NodeTransition::CataclysmNodeStarted {
+                        event_id: n.event,
+                        node_id: n.id.clone(),
+                        kind: n.kind,
+                        channel: n.channel,
+                        t: n.t_start,
+                        lat: n.lat,
+                        lon: n.lon,
+                        field: n.field.clone(),
+                        pop_share: n.pop_share,
+                        losses: n.losses,
+                    });
                 }
                 if n.t_end >= t0 && n.t_end < t1 {
-                    out.push(NodeTransition::CataclysmNodeEnded { event_id: n.event, node_id: n.id.clone(), kind: n.kind, t: n.t_end });
+                    out.push(NodeTransition::CataclysmNodeEnded {
+                        event_id: n.event,
+                        node_id: n.id.clone(),
+                        kind: n.kind,
+                        t: n.t_end,
+                    });
                 }
             }
         }
@@ -760,7 +1374,10 @@ impl CataclysmWorld {
         let cell = ((lat / 5.0).floor() as i64, (lon / 5.0).floor() as i64);
         let month = (12.0 * t).floor() as i64;
         for (sign, chance) in FALSE_SIGNS {
-            let mut r = self.root.sub(("noise", sign.code(), cell.0, cell.1, month)).seq();
+            let mut r = self
+                .root
+                .sub(("noise", sign.code(), cell.0, cell.1, month))
+                .seq();
             if r.unit() < chance {
                 let lvl = 0.15 + 0.5 * r.unit();
                 let e = found.entry(sign).or_insert(0.0);
@@ -773,9 +1390,16 @@ impl CataclysmWorld {
             if !(level > 0.0) {
                 continue;
             }
-            let noisy = level * self.root.sub(("blur", sign.code(), cell.0, cell.1, week)).range_f64(0u8, 0.6, 1.4);
+            let noisy = level
+                * self
+                    .root
+                    .sub(("blur", sign.code(), cell.0, cell.1, week))
+                    .range_f64(0u8, 0.6, 1.4);
             let i = ((noisy * 5.0).floor() as i64).clamp(0, 4) as usize;
-            out.push(SignReading { sign, strength: SIGN_LEVELS[i] });
+            out.push(SignReading {
+                sign,
+                strength: SIGN_LEVELS[i],
+            });
         }
         Ok(out)
     }
@@ -788,9 +1412,19 @@ impl CataclysmWorld {
         let auto = min_scale.is_none();
         let scale = match min_scale {
             Some(s) => s.clamp(1, 5),
-            None => (1..=5u8).find(|&s| self.expected_count(t0, t1, s) <= SKIP_BUDGET).unwrap_or(5),
+            None => (1..=5u8)
+                .find(|&s| self.expected_count(t0, t1, s) <= SKIP_BUDGET)
+                .unwrap_or(5),
         };
-        let evs = self.events(t0, t1, EventFilter { min_scale: scale, kinds: None, limit: f64::INFINITY })?;
+        let evs = self.events(
+            t0,
+            t1,
+            EventFilter {
+                min_scale: scale,
+                kinds: None,
+                limit: f64::INFINITY,
+            },
+        )?;
         let mut by_kind = BTreeMap::new();
         let (mut total, mut over, mut count) = (0.0, 0usize, 0usize);
         let mut worst: Option<Worst> = None;
@@ -807,7 +1441,12 @@ impl CataclysmWorld {
                 Some(w) => d > w.deaths || (d == w.deaths && ev.id > w.id),
             };
             if better {
-                worst = Some(Worst { id: ev.id, kind: ev.kind, t: ev.t, deaths: d });
+                worst = Some(Worst {
+                    id: ev.id,
+                    kind: ev.kind,
+                    t: ev.t,
+                    deaths: d,
+                });
             }
         }
         let span = t1 - t0;
@@ -841,7 +1480,10 @@ fn deflect(root: Stream, tech: &[TechEpoch], ev: &mut Event) {
     if !(epoch.deflection > 0.0) {
         return;
     }
-    let seen = ev.precursors.iter().any(|p| p.sign == Sign::SkyAnomaly && p.lead_years >= epoch.deflection_lead_years);
+    let seen = ev
+        .precursors
+        .iter()
+        .any(|p| p.sign == Sign::SkyAnomaly && p.lead_years >= epoch.deflection_lead_years);
     if seen && root.sub(("deflect", ev.id.to_string())).unit(0u8) < epoch.deflection {
         ev.deflected = true;
     }
@@ -862,7 +1504,10 @@ pub fn risk_of(rate_per_year: f64, dt_years: f64) -> f64 {
 pub fn effective_tail_years(kind: Kind, radius_km: f64) -> f64 {
     let base = super::tiers::CHAIN_TAIL_YEARS;
     match kind {
-        Kind::Pandemic | Kind::EngineeredEpidemic => base + we_core::math::PI * radius_km / super::fill::MIN_SPREAD_KM_YR + super::fill::MAX_EPIDEMIC_YEARS,
+        Kind::Pandemic | Kind::EngineeredEpidemic => {
+            base + we_core::math::PI * radius_km / super::fill::MIN_SPREAD_KM_YR
+                + super::fill::MAX_EPIDEMIC_YEARS
+        }
         _ => base,
     }
 }

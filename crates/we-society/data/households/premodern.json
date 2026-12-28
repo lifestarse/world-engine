@@ -9,22 +9,26 @@
    "item": "sickle",
    "scope": "anywhere",
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "ground": "field",
+   "food": true
   },
   {
    "occupation": "herder",
    "workplace": "pasture",
-   "wage": 0.8,
+   "wage": 0.75,
    "min_rank": 0,
    "item": "staff",
    "scope": "anywhere",
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "ground": "pasture",
+   "food": true
   },
   {
    "occupation": "potter",
    "workplace": "workshop",
-   "wage": 1,
+   "wage": 0.85,
    "min_rank": 0,
    "item": "clay_knife",
    "scope": "anywhere",
@@ -34,7 +38,7 @@
   {
    "occupation": "weaver",
    "workplace": "workshop",
-   "wage": 1,
+   "wage": 0.75,
    "min_rank": 0,
    "item": "spindle",
    "scope": "anywhere",
@@ -44,7 +48,7 @@
   {
    "occupation": "smith",
    "workplace": "smithy",
-   "wage": 1.2,
+   "wage": 1.1,
    "min_rank": 1,
    "item": "hammer",
    "scope": "anywhere",
@@ -54,7 +58,7 @@
   {
    "occupation": "merchant",
    "workplace": "market",
-   "wage": 1.5,
+   "wage": 1.4,
    "min_rank": 2,
    "item": "scales",
    "scope": "town",
@@ -64,7 +68,7 @@
   {
    "occupation": "scribe",
    "workplace": "chancery",
-   "wage": 1.4,
+   "wage": 1.1,
    "min_rank": 2,
    "item": "stylus",
    "scope": "town",
@@ -74,7 +78,7 @@
   {
    "occupation": "guard",
    "workplace": "gate",
-   "wage": 1,
+   "wage": 0.9,
    "min_rank": 1,
    "item": "spear",
    "scope": "town",
@@ -84,7 +88,7 @@
   {
    "occupation": "innkeeper",
    "workplace": "inn",
-   "wage": 1.2,
+   "wage": 1.1,
    "min_rank": 1,
    "item": "ladle",
    "scope": "town",
@@ -94,31 +98,35 @@
   {
    "occupation": "fisher",
    "workplace": "harbor",
-   "wage": 0.9,
+   "wage": 0.75,
    "min_rank": 0,
    "item": "net",
    "scope": {
     "tag": "harbor"
    },
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "ground": "water",
+   "food": true
   },
   {
    "occupation": "fisher",
    "workplace": "shore",
-   "wage": 0.9,
+   "wage": 0.75,
    "min_rank": 0,
    "item": "net",
    "scope": {
     "tag": "lake"
    },
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "ground": "water",
+   "food": true
   },
   {
    "occupation": "ferryman",
    "workplace": "ferry",
-   "wage": 0.9,
+   "wage": 0.8,
    "min_rank": 0,
    "item": "pole",
    "scope": {
@@ -130,7 +138,7 @@
   {
    "occupation": "miner",
    "workplace": "mine",
-   "wage": 1.1,
+   "wage": 0.95,
    "min_rank": 0,
    "item": "pick",
    "scope": {
@@ -142,7 +150,7 @@
   {
    "occupation": "salt_boiler",
    "workplace": "saltworks",
-   "wage": 1,
+   "wage": 0.8,
    "min_rank": 0,
    "item": "rake",
    "scope": {
@@ -154,7 +162,7 @@
   {
    "occupation": "carter",
    "workplace": "pass_road",
-   "wage": 1,
+   "wage": 0.8,
    "min_rank": 0,
    "item": "whip",
    "scope": {
@@ -173,12 +181,14 @@
     "tag": "farmland"
    },
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "ground": "field",
+   "food": true
   },
   {
    "occupation": "carpenter",
    "workplace": "workshop",
-   "wage": 1.0,
+   "wage": 0.95,
    "min_rank": 0,
    "item": "adze",
    "scope": "anywhere",
@@ -188,12 +198,13 @@
   {
    "occupation": "woodcutter",
    "workplace": "woodland",
-   "wage": 0.8,
+   "wage": 0.75,
    "min_rank": 0,
    "item": "axe",
    "scope": "anywhere",
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "ground": "wood"
   },
   {
    "occupation": "hunter",
@@ -203,12 +214,14 @@
    "item": "bow",
    "scope": "anywhere",
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "ground": "game",
+   "food": true
   },
   {
    "occupation": "tanner",
    "workplace": "tannery",
-   "wage": 0.9,
+   "wage": 0.8,
    "min_rank": 0,
    "item": "scraper",
    "scope": "anywhere",
@@ -218,7 +231,7 @@
   {
    "occupation": "healer",
    "workplace": "home",
-   "wage": 1.0,
+   "wage": 0.95,
    "min_rank": 0,
    "item": "herb_pouch",
    "scope": "anywhere",
@@ -228,7 +241,7 @@
   {
    "occupation": "midwife",
    "workplace": "home",
-   "wage": 1.0,
+   "wage": 0.9,
    "min_rank": 0,
    "item": "shears",
    "scope": "anywhere",
@@ -238,27 +251,29 @@
   {
    "occupation": "beekeeper",
    "workplace": "apiary",
-   "wage": 0.9,
+   "wage": 0.8,
    "min_rank": 0,
    "item": "smoker",
    "scope": "anywhere",
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "ground": "field"
   },
   {
    "occupation": "thatcher",
    "workplace": "roofs",
-   "wage": 0.9,
+   "wage": 0.8,
    "min_rank": 0,
    "item": "thatching_knife",
    "scope": "anywhere",
    "first_tier": 0,
-   "last_tier": 4
+   "last_tier": 4,
+   "ground": "field"
   },
   {
    "occupation": "brewer",
    "workplace": "brewhouse",
-   "wage": 1.0,
+   "wage": 0.95,
    "min_rank": 0,
    "item": "mash_paddle",
    "scope": "anywhere",
@@ -278,12 +293,13 @@
   {
    "occupation": "charcoal_burner",
    "workplace": "woodland",
-   "wage": 0.8,
+   "wage": 0.7,
    "min_rank": 0,
    "item": "rake",
    "scope": "anywhere",
    "first_tier": 2,
-   "last_tier": 4
+   "last_tier": 4,
+   "ground": "wood"
   },
   {
    "occupation": "priest",
@@ -298,7 +314,7 @@
   {
    "occupation": "mason",
    "workplace": "building_site",
-   "wage": 1.1,
+   "wage": 1.0,
    "min_rank": 1,
    "item": "chisel",
    "scope": "anywhere",
@@ -308,7 +324,7 @@
   {
    "occupation": "shoemaker",
    "workplace": "workshop",
-   "wage": 0.9,
+   "wage": 0.85,
    "min_rank": 1,
    "item": "awl",
    "scope": "anywhere",
@@ -318,7 +334,7 @@
   {
    "occupation": "tailor",
    "workplace": "workshop",
-   "wage": 0.9,
+   "wage": 0.85,
    "min_rank": 1,
    "item": "needle",
    "scope": "anywhere",
@@ -328,7 +344,7 @@
   {
    "occupation": "butcher",
    "workplace": "shambles",
-   "wage": 1.0,
+   "wage": 0.95,
    "min_rank": 1,
    "item": "cleaver",
    "scope": "anywhere",
@@ -338,7 +354,7 @@
   {
    "occupation": "cooper",
    "workplace": "workshop",
-   "wage": 1.0,
+   "wage": 0.95,
    "min_rank": 1,
    "item": "drawknife",
    "scope": "anywhere",
@@ -348,7 +364,7 @@
   {
    "occupation": "wheelwright",
    "workplace": "workshop",
-   "wage": 1.1,
+   "wage": 1.05,
    "min_rank": 1,
    "item": "spokeshave",
    "scope": "anywhere",
@@ -358,7 +374,7 @@
   {
    "occupation": "baker",
    "workplace": "bakery",
-   "wage": 1.0,
+   "wage": 0.9,
    "min_rank": 2,
    "item": "peel",
    "scope": "town",

@@ -98,10 +98,10 @@ struct Site {
                                         // elevation (3.1.3), 2 decimals; required on read; s09 3.2 turf below -10
     flux_ratio: Option<f64>,            // orbit-mean stellar flux / Earth's (eccentricity ignored)
 }
-struct QuakeSource { dist_km: f64, kind: QuakeKind, sea: bool, length_km: f64 }
+struct QuakeSource { dist_km: f64, kind: QuakeKind, sea: bool, length_km: f64,
+                     along: f64 /*[NEW] cosine between the fault and the direction to its middle*/ }
 enum QuakeKind { Subduction, Collision, Transform, Ridge }
-struct VolcanoSource { dist_km: f64, kind: VentKind }
-enum VentKind { Hot, Arc }
+// [NEW] (DECISIONS 93) volcanoes: only in the schedule of the planet
 enum FuelModel { Grass /*Anderson 1*/, Brush /*5*/, Litter /*8*/, Timber /*10*/ }
 ```
 
@@ -109,8 +109,8 @@ Rate tables (cached by the caller per site and per day length):
 
 ```rust
 struct QuakeRow   { mw: f64, dist_km: f64, kind: QuakeKind, sea: bool, rate_per_world_day: f64 }
-struct VolcanoRow { vei: f64, dist_km: f64, rate_per_world_day: f64 }
-struct HazardTables { quake: Vec<QuakeRow>, volcano: Vec<VolcanoRow> }
+// [NEW] (DECISIONS 93) events of the planet schedule that reach the site: quakes from Mw 6.5, eruptions, waves, blasts
+struct HazardTables { quakes: Vec<QuakeRow>, planet: Vec<HazardEvent>, year_days: f64 }
 ```
 
 ### 2.3 Hazards: daily state (persisted)
@@ -171,7 +171,8 @@ struct HazardEvent {
 }
 enum HazardKind {
     Quake { mw: f64, dist_km: f64, mmi: f64, collapse: f64, main: bool, level: u8 /*0..4*/ },
-    Tsunami { wave_m: f64, death: f64, mw: f64 },
+    Tsunami { wave_m: f64, death: f64 },
+    Blast { psi: f64, death: f64, collapse: f64, level: u8 },   // [NEW] (DECISIONS 93)
     Eruption { vei: f64, dist_km: f64, wet: bool, ash_m: f64, collapse: f64, pyro: bool, death: f64 },
     VolcanoSigns { days_left: u32, dist_km: f64 },
     Landslide { n: u32, roll: f64 }, Mudflow { n: u32, roll: f64 }, Avalanche { n: u32, roll: f64 },
@@ -197,7 +198,7 @@ struct BurningPlace { fuel: FuelModel, area_m2: Option<f64>, moisture_pct: f64, 
 struct Displaced { day: WorldDay, cause: HazardCause, home: Option<PlaceId> /*the home that was lost or fled*/ }
 struct PriceShock { good: Good /*Grain*/, factor: f64, since: WorldDay }
 enum HarmOutcome { None, Wounds(Vec<Wound>), Death(DeathCause) }
-enum DeathCause { CrushedInCollapse, Drowned, SweptByWave, PyroclasticFlow, Buried, Lightning }
+enum DeathCause { CrushedInCollapse, Drowned, SweptByWave, PyroclasticFlow, Buried, Lightning, Fire, Blast }
 ```
 
 ### 2.7 Scene
@@ -373,16 +374,18 @@ Pollack et al. 1993; typical plate speed 50 mm/yr, DeMets et al. 2010 MORVEL) [a
 (haversine on planet radius):
 - boundary code → kind: 0 none, 1 collision, 2 subduction, 3 island_arc, 4 ridge, 5 rift, 6 transform; mapping to
   quake kind: subduction→subduction, island_arc→subduction, collision→collision, transform→transform, ridge→ridge,
-  rift→ridge. If kind is a quake kind and d ≤ 2000: push `QuakeSource{d (1dp), kind, sea_j, edge (1dp)}`; if the
+  rift→ridge. If kind is a quake kind and d ≤ 2000: push `QuakeSource{d (1dp), kind, sea_j, edge (1dp), along}` ([NEW] `along`: cosine between the run of the boundary and the direction
+  from the site to the cell; DECISIONS 89); if the
   boundary is subduction or island_arc and the cell is land, record d as an arc cell.
-- if volcano column > VENT_MIN = 0.35 (hot-spot neighbours get exactly 0.35·amp/peak, centre more): push vent (d, Hot).
-- coast: the nearest sea cell j ≠ i; remember its sea_id.
-- Arc volcanoes: for each arc cell d, push `max(1, round(edge / 70))` vents (d, Arc) — one per ARC_SPACING_KM = 70 km
-  of arc (de Bremond d'Ars et al. 1995, JGR 100:20421).
-- `coast_km = max(0, coast - edge/2)` (1 dp); `sea_depth_m` = max_depth of the sea with that id (0 → None).
+- volcano column and arc cells: read by the list of volcanoes of the planet, not by the site [NEW] (DECISIONS 93).
+- coast [NEW] (DECISIONS 89): the first sea on the way to each of the six nearest sea cells, the nearest of them; remember its sea_id.
+- [NEW] (DECISIONS 93) The list of volcanoes of the planet has every cell with a volcano column >= 0.5 and every arc cell on land; there is no cap on
+  their number.
+- `coast_km` = the distance to that shore (1 dp) [NEW], without the half cell of before; `sea_depth_m` = max_depth of the sea with that id (0 → None).
 - River mean discharge: if the fine sample has `river_width_m` (bankfull width): `q = channel_discharge(width) / bankfull_ratio()`;
   else if the cell's `flow_km3y > 0`: `q = flow_km3y * 1e9 / YEAR_S`; else None.
 - `g = gravity_g * 9.80665`; `radius_km` default 6371; `volcanism` default 1.0.
+- [NEW] (DECISIONS 89) A river counts only with a known distance from it; without one the site is not flooded.
 - [NEW] (DECISIONS 29) Cold season: `t_cold_c = min(t_jan, t_jul) + (t_mean_c - cell t_mean_c)` (2 dp): the colder of the
   two solstice columns of the cell (w1 3.18.2), moved to the elevation of the point by the difference of the annual
   means. With `t_mean_c`, `precip_mm`, `biome` and `slope_deg` it is the s09 3.2 climate that gives the wall and roof
@@ -400,8 +403,9 @@ exponential daily depths). `WIDTH_K = 9.79 * r^(0.26-0.5) ≈ 6.75`, `DEPTH_K = 
 
 **Quake** `quake_table(site, year_days)` where `year_days` = world days per Earth year
 = `365.25 * 1440 / day_min` (rates of physics are per Earth year).
-- MW_BINS = 5.0, 5.5, …, 9.5; bin k = [lo, hi) with hi = next bin or 10.0.
-- Per source: `mw = 0.5 * (lo + min(hi, KIND_MAX_MW[kind]))`; skip if `d > radius_for_mmi(mw, FELT_MMI=4)`.
+- MW_BINS = 5.0, 5.5, 6.0; bin k = [lo, hi), the last one ends at 6.5 [NEW] (DECISIONS 93): greater quakes come from the schedule of the planet.
+- Per source: `mw = 0.5 * (lo + min(hi, KIND_MAX_MW[kind]))`; skip if the nearest point of the segment is farther
+  than `radius_for_mmi(mw, FELT_MMI=4)` [NEW] (DECISIONS 89).
 - `_seg_rate`: top = KIND_MAX_MW[kind]; 0 if lo ≥ top; `share = length_km * plate_mm_yr * KIND_WEIGHT[kind] / 5.0e6`;
   `rate_yr = max(0, N(lo) - N(min(hi, top))) * share`; row rate = rate_yr / year_days; keep if > 0.
 - (p5) `N(mw) = 10^(8.2 - mw) * exp(-10^(1.5 (mw - 9)))` events/yr on Earth (tapered Gutenberg–Richter);
@@ -409,12 +413,9 @@ exponential daily depths). `WIDTH_K = 9.79 * r^(0.26-0.5) ≈ 6.75`, `DEPTH_K = 
   EARTH_BOUNDARY_WEIGHT 5.0e6 km·mm/yr.
 - (p5) `mmi_at(mw, d) = clamp(1.5 mw - 3.5 log10(max(d,5)) + 3, 1, 12)`;
   `radius_for_mmi(mw, I) = 10^((1.5 mw + 3 - I)/3.5)`.
-- Test: a subduction source at 30 km yields rows all with mw ≤ 9.6; a ridge source at 1900 km yields none.
+- Test: a subduction source at 30 km yields rows all with mw < 6.5; a ridge source at 1900 km yields none.
 
-**Volcano** `volcano_rate(site, year_days)`: `scale = volcanism / 1550 / year_days` (1550 Holocene volcanoes,
-Siebert, Simkin & Kimberly 2010). VEI_BINS 4,5,6,7,8 with next = following or 8.8. For each vent (d, _) and bin v:
-`vol = 10^((v+0.5) - 5)` km3; skip if `ash_thickness_m(vol, d) < 0.001 && d > pyroclastic_radius_km(vol)`;
-`rate = (R(v) - R(next)) * scale`; row (v + 0.5, d, rate).
+**Volcano** [NEW] (DECISIONS 93). The site has no table of its own: eruptions come from the schedule of the planet. What an eruption does at a distance:
 - (p5) `R(vei)`: log-linear interpolation of points (4,0.1),(5,0.02),(6,0.01),(7,0.001),(8,2e-5),(8.8,1e-6) per yr;
   clamp to ends. `ash_scale_km = 20 vol^(1/3)`; `ash_thickness_m(vol,d) = vol/(2π rs²) * 1000 * exp(-d/rs)`;
   `pyroclastic_radius_km = 8 vol^(1/3)`.
@@ -432,7 +433,8 @@ Empty `hours` → no events, no state change. Order is significant (event ids us
    `gust_h*60`, dur 180, with site.cover.
 5. **Flood**: `inp = Σ rain_mm + melt_day`; `in_prev = in3[1] + in3[2]` (the two previous days); push inp into `in3`;
    `(stage, bank_ratio) = flood_stage(Σ in3, site.precip_mm)`; `prev = state.stage`; `state.stage = stage`. If river q:
-   `over = overbank_depth_m(q, stage, bank_ratio)`; `above = river_dist_km*1000*tan(max(slope_deg, 0.05)°)`;
+   `over = overbank_depth_m(q, stage, bank_ratio)`; `above` = height of the lowest ground of the settlement
+   over the river (slope at least 0.05°) [NEW] (DECISIONS 89);
    `depth = over - above`; if depth > 0: `rise = max hourly increment of flood_depths(q, in_prev, inputs, precip, above)`;
    minute = 60 × index of the rainiest hour (first max); event Flood{depth, rise, fast = flood_fast(rise, depth),
    onset = prev ≤ 1.0, flow_ms = river_speed_ms(q*bank_ratio*stage, q*bank_ratio)}, dur = day_min.
@@ -441,9 +443,9 @@ Empty `hours` → no events, no state change. Order is significant (event ids us
    `floor(u01(day,"slidem") * n_h) * 60`, dur 10, `n = 1 + poisson(u01(day,"sliden"), ex - 1)`, `roll = u01(day,"slidew")`.
 7. **Avalanche**: `p = avalanche_p(hn3, swe_mm, rain_on_snow, up_deg)`; if p > 0 and `u01(day,"aval") < p`: event at
    `floor(u01(day,"avalm")*n_h)*60`, dur 5, n 1, roll `u01(day,"avalw")`.
-8. **Quakes** (3.6), 9. **Volcano** (3.7).
+8. **Quakes** (3.6), 9. **Events of the planet schedule** (3.6, 3.7).
 10. **Drought**: `dry = month.spi3 <= -1.0` (SPI ≤ −1 "moderately dry", McKee et al. 1993 [NEW citation]); if
-    dry ≠ state.drought: event Drought{loss = crop_loss(month.precip, month.norm)} or DroughtEnd{loss 0} at minute 0,
+    dry ≠ state.drought: event Drought{loss = crop_loss(month.precip, month.norm, need of the crop)} or DroughtEnd{loss 0} at minute 0,
     dur day_min; flip the flag.
 11. Summary `today`; `state.day = day`.
 
@@ -531,15 +533,17 @@ event Wildfire{dist, bearing, near:false, cause: Lightning} at h*60, once per fi
 - **flood_depths(q, in_prev, inputs, P, above)**: running total starts at in_prev, vector = [0]+inputs; for each,
   `total += w; depth_i = max(0, overbank(q, stage(total)) - above)` → n_h + 1 values; rise = max adjacent difference
   (default 0). All day water is assumed to arrive in the river in the hour it falls (no routing) → upper bound.
-- **crop_loss(P, norm)** (Doorenbos & Kassam 1979, FAO-33; Ky grain 1.05): norm ≤ 0 → 0;
-  `clamp(1.05 * clamp(1 - P/norm, 0, 1), 0, 1)`.
+- **crop_loss(P, norm, need)** (Doorenbos & Kassam 1979, FAO-33; Ky grain 1.05): norm ≤ 0 → 0;
+  `clamp(1.05 * clamp(1 - P/min(norm, need), 0, 1), 0, 1)`; [NEW] (DECISIONS 89) `need` = potential evapotranspiration of the time: rain above it was no use to
+  the crop.
 
 ### 3.6 Earthquakes and aftershocks
 
 Per day: `day_earth = day_min / 1440` (Earth days per world day; Omori time unit = Earth day, SI 86 400 s).
 - Main shock: `λ = Σ rows.rate`; if rows and `u01(day,"eq") < 1 - e^-λ`: row = pick by rate with `u01(day,"eqrow")`;
-  minute = `floor(u01(day,"eqm") * day_min)`; shake(main=true); push MainShock. If sea and subduction:
-  `ts = tsunami(mw, d, site)`; if ts and wave > 0.5 m: event Tsunami at `minute + floor(arrive_min)`, dur 30.
+  minute = `floor(u01(day,"eqm") * day_min)`; the shock starts at the share `u01(day,"eqpos")` of the length of the
+  segment, and d is the distance to that point [NEW] (DECISIONS 89); shake(main=true); push MainShock. [NEW] (DECISIONS 93) Shocks from Mw 6.5, their
+  aftershocks and their waves come from the schedule of the planet and use the same formulas.
 - **shake**: `mmi = mmi_at(mw, d)`; if < 4 (MMI IV felt indoors) nothing; `collapse = min(1, mmi_death_share(mmi)/0.1)`;
   event Quake{level = clamp(round(mmi - 5), 0, 4)}. (p5) `mmi_death_share(I) = 0 if I<6 else min(1, 10^(0.75 (I-12)))`;
   COLLAPSE_LETHALITY 0.1 (10–20 % of occupants of collapsed masonry die, Coburn & Spence 2002 table 9.3, lower bound),
@@ -558,12 +562,13 @@ Per day: `day_earth = day_min / 1440` (Earth days per world day; Omori time unit
   `source = 0.5 slip`; `r = max(d, L/2)`; `spread = sqrt((L/2)/r)`; `damping = e^(-r/15000)`; `green = (max(deep,10)/10)^0.25`;
   wave = source·green·spread·damping. `speed = sqrt(g deep)`; ≤ 0 → None; `arrive_min = (d + coast_km)*1000/speed/60`;
   `death = wave_death_share(wave, elev)` = 0 if wave − max(elev,0) ≤ 0.5 else min(0.6, 0.015·effective).
+  [NEW] (DECISIONS 89) The wave runs inland `min(wave/1.5, 15)` km and never over ground higher than itself; a place beyond has no water.
 
 ### 3.7 Volcano
 
-- `erupts(day)`: λ = Σ rate; none if no rows or `u01(day,"vo") >= 1 - e^-λ`; else pick with `u01(day,"vorow")`.
-  Because it is keyed only by day, *future* eruptions are known today (used for precursors).
-- If erupts(today): minute = `floor(u01(day,"vom") * day_min)`; `tail = hours[min(minute/60, n_h-1)..]`; wet = any rain_mm > 0
+- [NEW] (DECISIONS 93) Eruptions (from VEI 4) come from the schedule of the planet, at their own instant, with the same key in a day and in a skip.
+  Because the schedule is known ahead, *future* eruptions are known today (used for precursors).
+- On its day: `tail = hours[min(minute/60, n_h-1)..]`; wet = any rain_mm > 0
   in tail (missing rows/keys → dry); `e = eruption(vei, d, site, wet)`; event Eruption, dur day_min.
 - **eruption**: `vol = 10^(vei-5)`; `ash = ash_thickness_m(vol, d)`; `pyro = d <= pyroclastic_radius_km(vol)`;
   `collapse = ash_collapse_share(ash, g, wet, Timber)`; `death = pyro ? 1 : 0`.
@@ -571,7 +576,7 @@ Per day: `day_earth = day_min / 1440` (Earth days per world day; Omori time unit
   `load_kPa = ash * rho * g / 1000`, rho dry 1400 (mid of 1200–1600), wet 1750 (mid of 1500–2000) kg/m3;
   roof (mean, σ) kPa: timber (4.5, 0.9), sap (2.5, 0.5), rc_old (9.5, 1.9); `Φ((load - mean)/σ)`. Tests: at
   load = mean → 0.5; at mean + σ (dry) → Φ(1); monotone in ash; wet ≥ dry.
-- **Precursors**: for k = 1..=60 (PRECURSOR_DAYS): if erupts(day + k) and `u01(day+k,"vosign") < 0.8` (reliability,
+- **Precursors**: for k = 1..=60 (PRECURSOR_DAYS): if an eruption of the schedule comes on day + k (`coming`) and `u01(day+k,"vosign") < 0.8` (reliability,
   physics catalog): event VolcanoSigns{days_left: k, dist} at minute 0, dur day_min; break (nearest only).
 
 ### 3.8 Landslide and avalanche probabilities
@@ -588,19 +593,21 @@ Per day: `day_earth = day_min / 1440` (Earth days per world day; Omori time unit
 
 `λ = (343000/128e6) * 0.49 / (365.25 * 1 h) ≈ 3.595e-6` fires per open-flame hour (NFPA Home Structure Fires 2017–2021:
 ≈343 000/yr in 128 M US households, 49 % cooking [unverified]; ATUS ≈1 h cooking/day [unverified]).
-`flame_hours(tech, temps, dark_awake_h, cook_h=1)`: hours = cook_h; if the era has a hearth (hearth for tech ≤ iron,
+`flame_hours(tech, temps, dark_awake_h, cook_h)`, `cook_h = cook_hours(day_min)` = 1 h per 24 h [NEW] (DECISIONS 89): hours = cook_h; if the era has a hearth (hearth for tech ≤ iron,
 stove ≤ early_modern, range = industrial, none for modern): hours = max(hours, #hours with T < 15.5 °C); if the era
 has a light (oil_lamp ≤ iron, candle ≤ early_modern, kerosene = industrial, none modern): hours += dark_awake_h.
-`p_day = 1 - exp(-λ * flame_hours)`. World glue: one roll per home `u01("house_fire", day, home) < p` → event
-HouseFire at `floor(u01("house_fire_m", day, home) * day_min)`, dur 60, place = "{home}.kitchen" or "{home}.room0".
+`p_day = 1 - exp(-λ * flame_hours)`. [NEW] (DECISIONS 90) One roll per home place over the hearths of the site (`hz::draw`), with the hazard dice of the site → event
+HouseFire `house_fire.d{day}.{address}` at `floor(u * day_min)`, dur 60; it strikes like every other event (3.10), and the whole dwelling burns: damage 4.
 
 ### 3.10 Consequences (world glue — engine mechanics, specify as `hazards::consequence`)
 
 Processed in (abs minute, id) order once the world clock passes the event start; each event once.
+[NEW] (DECISIONS 65) An event strikes at its own minute: the world strikes who is outside scenes then, a scene whom it holds.
 - Drought → grain price factor `(1 - min(0.95, loss))^(1/ε)` with ε = grain demand elasticity (configuration, negative;
   Python needs an "owner decision" — the engine takes it from `SimConfig.hazards.grain_demand_elasticity` (config key
   `sim.hazards.grain_demand_elasticity`) through `HazardParams::from_config`, default [NEW] −0.3; at most −0.01 [NEW]
   (DECISIONS 29), so that the factor stays finite at a loss of 0.95); DroughtEnd removes the shock.
+  [NEW] (DECISIONS 89) The factor goes to its new value in a straight line over 120 days, and back to 1 in the same way.
 - Not `near`, Wildfire (first sight of its smoke), VolcanoSigns → no physical consequence (rumour only).
 - [NEW] (DECISIONS 65) Thunder is told (rumour) only when it struck somebody.
 - Flood: only if depth > yesterday's max flood depth or onset (no new victims for a non-rising flood).
@@ -622,15 +629,16 @@ Processed in (abs minute, id) order once the world clock passes the event start;
   for a quake, timber roof for ash; no class is assumed for a place without one); another class is computed from the
   event's MMI (shifted, but only from MMI 6 up: below it no class collapses), ash load or gust. Storms
   use the lognormal wind curve of the class by default; the level shares above are `WindFragility::Legacy`.
-- Place damage level: collapsed → 4; quake/storm min(3, level); flood depth 0 → 0, < 0.5 → 1, < 2 → 2, else 3;
-  tsunami 4 if wave > site.elev else 0; eruption 1 if ash ≥ 0.01 m; hit by slide → 4. Damage keeps the max level.
+- Place damage level: collapsed → 4; quake/storm min(3, level); flood depth at the place ([NEW] `flood_depth_at`, DECISIONS 89: each building has its own fixed
+  point in the disc) 0 → 0, < 0.5 → 1, < 2 → 2, else 3;
+  tsunami 4 where the wave reaches the place, else 0; burnt indoors → 4; eruption 1 if ash ≥ 0.01 m; hit by slide → 4. Damage keeps the max level.
 - Burning: lightning/house fire → hit place burns timber at current timber moisture; wildfire reach → outdoor
   field, yard and forest [NEW] burn (fuel and moisture of the front, damage 2), other outdoor places do not;
   indoor places ignite with `u01(eid,place,"ember") < bldg_p * ember_factor` (damage 4), `ember_factor` of the
   building class [NEW] (DECISIONS 29): timber 1, earthen and masonry 0.5, concrete 0.2.
-- People of the settlement (living, not held by an active scene): `u = u01(eid, who, "harm")`. On a day an
+- People of the settlement (living; who is held by an active scene is struck by that scene, 6.1): `u = u01(eid, who, "harm")`. On a day an
   Active or Scene site was stepped through, each is where the trail of the whereabouts registry has him at the start of the
-  event (s09 3.6 `spot_at`, DECISIONS 65), though the pass runs after the day; who was at another site then, or between two, is not
+  event (s09 3.6 `spot_at`, DECISIONS 65), which is now [NEW] (DECISIONS 65); who was at another site then, or between two, is not
   met at all. On any other day (a Background site, a folded or a missed
   day) nobody moved and each is at his home, or where the scene has him that holds him (DECISIONS 63). Who is
   on the road or in no known place is in no place: he counts as outdoors, and only the lines below that need no hit,
@@ -642,7 +650,9 @@ Processed in (abs minute, id) order once the world clock passes the event start;
     `0.55 * height` (Winter 2009) onto wood (indoor) / soil (outdoor).
   - quake (not collapsed): MMI ≥ 8 → knock-down wound.
   - storm outdoors: u < trees·cover → crush wound.
-  - flood: u < drown_share(depth, fast) → drowned. tsunami: u < death → swept.
+  - flood: u < drown_share(depth at his place, fast) → drowned. tsunami: u < death → swept, where the wave reaches.
+  - [NEW] (DECISIONS 89, 93) blast: u < death → dies. Inside a burning dwelling: u < HOME_FIRE_DEATH_P = 0.00433 → dies in the fire, else a burn
+    wound of severity 2 for 4.11 times as many.
   - slide in hit place outdoors: u < BURIAL_DEATH 0.7 (≈30 % survive after 35 min unrescued, Brugger et al. 2001
     [unverified]) → buried, else crush wound.
   - thunder outdoors: `p = ng * strike_area_km2(height)`; u < p → with `u01(eid,who,"strike") < 0.1` death else
@@ -655,11 +665,11 @@ Processed in (abs minute, id) order once the world clock passes the event start;
   [NEW] (DECISIONS 29) once per person and home, so who was rehomed can lose the next home too. The same holds for the
   record of fleeing a wildfire; without a home every fire counts.
 - Expected lethality (threat intensity for fear response in a scene): collapsed 0.1 (an eruption: max(0.1, death));
-  tsunami death; eruption death + 0.1·collapse; quake indoors 0.1·collapse; storm outdoors trees·cover; slides outdoors 0.7, indoors 0.1; flood
-  drown_share(depth, fast); thunder outdoors `ng * strike_area_km2(height) * 0.1` (0.1 = death share of a strike); any
+  tsunami death; eruption death + 0.1·collapse; quake indoors 0.1·collapse; storm outdoors trees·cover·crush_lethality [NEW] (DECISIONS 89); slides outdoors 0.7, indoors 0.1; flood
+  drown_share(depth at the place, fast); thunder outdoors `ng * strike_area_km2(height) * 0.1` (0.1 = death share of a strike); any
   other event 0. `collapse` is the share of the person's building class.
   - [NEW] (DECISIONS 29) Outside scenes the daily pass reports this figure as `WorldEffect::Threat` for everyone the event
-    threatened and did not kill (at least the home-fire death share where the event set their place burning), and the
+    threatened and did not kill (at least HOME_FIRE_DEATH_P where the event set their place burning), and the
     world raises their stored fear from it (s07 8.5). A slide threatens only the people of the places it hit (a person
     with no place: 0). Only an event that started on the settled day gives a `Threat`; the wounds of an older one (a
     catch-up) are marked `fresh: false`.
@@ -1138,7 +1148,7 @@ pub fn scene_resolve(ledger, window, place, actors: &mut [SceneActor], dice) -> 
 pub fn damage_of(ledger, place) -> Option<PlaceDamage>;
 pub fn place_fires(ledger, at: AbsMinute) -> BTreeMap<PlaceId, BurningPlace>;   // only fires still burning at `at`
 pub fn burning_at(ledger, place, at: AbsMinute) -> bool;
-pub fn price_factor(ledger, good) -> f64;   // 1.0 default
+pub fn price_factor(ledger, good, at) -> f64;   // 1.0 default
 ```
 Events emitted: HazardEvent (above) into the world event log; WorldEffect records for the ledger.
 

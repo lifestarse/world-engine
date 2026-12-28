@@ -5,17 +5,39 @@ use crate::error::{PResult, PerceptionError};
 use crate::senses::sound::heard_as_db;
 use serde::{Deserialize, Serialize};
 use we_contracts::perception::{Senses, SensesBodyView};
-use we_contracts::scales::Medium;
+use we_contracts::scales::{Medium, Sense};
+use we_contracts::world::SpeciesProfile;
 use we_core::math;
 
 /// Age -> acuity multiplier. Elliott D., Yang K., Whitaker D. (1995) Optom Vis Sci 72:186.
-pub const AGE_ACUITY: [(f64, f64); 5] = [(20.0, 1.0), (50.0, 1.0), (65.0, 0.8), (75.0, 0.63), (90.0, 0.5)];
+pub const AGE_ACUITY: [(f64, f64); 5] = [
+    (20.0, 1.0),
+    (50.0, 1.0),
+    (65.0, 0.8),
+    (75.0, 0.63),
+    (90.0, 0.5),
+];
 /// Age -> retinal light multiplier. Weale R. (1961) Br J Physiol Opt.
 pub const AGE_LUX: [(f64, f64); 4] = [(20.0, 1.0), (40.0, 0.7), (60.0, 0.33), (80.0, 0.2)];
 /// Age -> hearing loss dB, 0.5-2 kHz, sex-averaged. ISO 7029:2017.
-pub const AGE_HEARING_LOSS: [(f64, f64); 7] = [(18.0, 0.0), (40.0, 2.0), (50.0, 4.0), (60.0, 8.0), (70.0, 15.0), (80.0, 25.0), (90.0, 35.0)];
+pub const AGE_HEARING_LOSS: [(f64, f64); 7] = [
+    (18.0, 0.0),
+    (40.0, 2.0),
+    (50.0, 4.0),
+    (60.0, 8.0),
+    (70.0, 15.0),
+    (80.0, 25.0),
+    (90.0, 35.0),
+];
 /// |myopia| diopters -> acuity multiplier. Smith G. (1991) Optom Vis Sci 68:591.
-pub const MYOPIA_ACUITY: [(f64, f64); 6] = [(0.0, 1.0), (0.5, 0.67), (1.0, 0.33), (2.0, 0.13), (3.0, 0.08), (6.0, 0.05)];
+pub const MYOPIA_ACUITY: [(f64, f64); 6] = [
+    (0.0, 1.0),
+    (0.5, 0.67),
+    (1.0, 0.33),
+    (2.0, 0.13),
+    (3.0, 0.08),
+    (6.0, 0.05),
+];
 
 /// Age of presbyopia (Duane 1922; Hofstetter 1950).
 pub const PRESBYOPIA_AGE: f64 = 45.0;
@@ -59,6 +81,8 @@ pub fn interp(table: &[(f64, f64)], x: f64) -> f64 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct SpeciesSenses {
+    /// Sharpness of the eyes (human 1).
+    pub acuity: f64,
     pub field_deg: f64,
     pub mono_field_deg: f64,
     /// Multiplier of the nose (dogs ~ much more; humans 1).
@@ -73,16 +97,26 @@ pub struct SpeciesSenses {
 
 impl Default for SpeciesSenses {
     fn default() -> Self {
-        SpeciesSenses { field_deg: FIELD_DEG, mono_field_deg: MONO_FIELD_DEG, smell_mult: 1.0, night_eyes_lux: NIGHT_EYES_LUX, hearing_offset_db: 0.0, has_face: true }
+        SpeciesSenses {
+            acuity: 1.0,
+            field_deg: FIELD_DEG,
+            mono_field_deg: MONO_FIELD_DEG,
+            smell_mult: 1.0,
+            night_eyes_lux: NIGHT_EYES_LUX,
+            hearing_offset_db: 0.0,
+            has_face: true,
+        }
     }
 }
 
 /// Permanent observer traits.
-#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct SenseTraits {
     pub deaf: bool,
     pub blind: bool,
+    /// \[NEW\] Sharpness of the person's own eyes over the average of his age (1 = average).
+    pub acuity: f64,
     pub hearing_loss_db: f64,
     /// Negative diopters for myopia.
     pub myopia_d: f64,
@@ -93,17 +127,85 @@ pub struct SenseTraits {
     pub species: SpeciesSenses,
 }
 
+impl Default for SenseTraits {
+    fn default() -> Self {
+        SenseTraits {
+            deaf: false,
+            blind: false,
+            acuity: 1.0,
+            hearing_loss_db: 0.0,
+            myopia_d: 0.0,
+            glasses: false,
+            smell_loss: false,
+            night_eyes: false,
+            species: SpeciesSenses::default(),
+        }
+    }
+}
+
+impl SenseTraits {
+    /// \[NEW\] The senses of a species (s08 8.6), each as a ratio of its reach to the human one. A sense the record does
+    /// not have is missing: no eyes, deaf, no nose.
+    pub fn of_species(p: &SpeciesProfile) -> SenseTraits {
+        let ratio = |s: Sense| p.reach_m(s) / s.human_reach_m();
+        let hearing = ratio(Sense::Hearing);
+        SenseTraits {
+            blind: p.reach_m(Sense::Sight) <= 0.0,
+            deaf: hearing <= 0.0,
+            smell_loss: p.reach_m(Sense::Smell) <= 0.0,
+            night_eyes: p.night_eyes,
+            species: SpeciesSenses {
+                acuity: ratio(Sense::Sight),
+                smell_mult: ratio(Sense::Smell),
+                // a reach that falls with 1/r: 20 log10
+                hearing_offset_db: if hearing > 0.0 {
+                    -20.0 * math::log10(hearing)
+                } else {
+                    0.0
+                },
+                ..SpeciesSenses::default()
+            },
+            ..SenseTraits::default()
+        }
+    }
+}
+
+/// \[NEW\] Light in which hand work is not hindered, lx (we-checks `light_modifier` is 0 from here on).
+pub const FULL_WORK_LUX: f64 = 100.0;
+
+/// \[NEW\] The light of a place as this species works in it: eyes for the night see it NIGHT_EYES_LUX times brighter; who
+/// has no eyes does not work by light, so the dark takes nothing from him.
+pub fn work_lux(p: &SpeciesProfile, lux: f64) -> f64 {
+    if p.reach_m(Sense::Sight) <= 0.0 {
+        lux.max(FULL_WORK_LUX)
+    } else if p.night_eyes {
+        lux * NIGHT_EYES_LUX
+    } else {
+        lux
+    }
+}
+
 /// Dark adaptation factor: 1 when adapted or after dim light; 10^(-3 exp(-t/7)) minutes after bright light.
 pub fn dark_factor(t_min: Option<f64>, lux_before: f64) -> f64 {
     match t_min {
         None => 1.0,
         Some(_) if lux_before < BRIGHT_LUX => 1.0,
-        Some(t) => math::powf(10.0, -DARK_DEFICIT_LG * math::exp(-t.max(0.0) / DARK_TAU_MIN)),
+        Some(t) => math::powf(
+            10.0,
+            -DARK_DEFICIT_LG * math::exp(-t.max(0.0) / DARK_TAU_MIN),
+        ),
     }
 }
 
 /// s08 3.9 `senses_of`. `tunnel(arousal)` is the body's visual-field share; required when arousal > 0.
-pub fn senses_of(body: &SensesBodyView, traits: &SenseTraits, tunnel: Option<&dyn Fn(f64) -> f64>) -> PResult<Senses> {
+pub fn senses_of(
+    body: &SensesBodyView,
+    traits: &SenseTraits,
+    tunnel: Option<&dyn Fn(f64) -> f64>,
+) -> PResult<Senses> {
+    if !traits.acuity.is_finite() || !traits.species.acuity.is_finite() {
+        return Err(PerceptionError::Invalid("acuity"));
+    }
     let pf = body.part_functions.clone().unwrap_or_default();
     let age = body.age_years.filter(|a| a.is_finite());
     let bac = body.bac_pct().unwrap_or(0.0).max(0.0);
@@ -139,10 +241,16 @@ pub fn senses_of(body: &SensesBodyView, traits: &SenseTraits, tunnel: Option<&dy
         0.0
     } else {
         let age_x = age.map_or(1.0, |a| interp(&AGE_ACUITY, a));
-        let myopia = if traits.glasses { 1.0 } else { interp(&MYOPIA_ACUITY, traits.myopia_d.min(0.0).abs()) };
+        let myopia = if traits.glasses {
+            1.0
+        } else {
+            interp(&MYOPIA_ACUITY, traits.myopia_d.min(0.0).abs())
+        };
         let x = eyes
             * age_x
             * myopia
+            * traits.acuity.max(0.0)
+            * traits.species.acuity.max(0.0)
             * (1.0 - BAC_SIGHT_PER_PCT * bac).max(0.0)
             * (1.0 - FATIGUE_SIGHT * fatigue)
             * if shock { SHOCK_SIGHT } else { 1.0 }
@@ -152,7 +260,12 @@ pub fn senses_of(body: &SensesBodyView, traits: &SenseTraits, tunnel: Option<&dy
     let (l, r) = (pf.left_eye.unwrap_or(1.0), pf.right_eye.unwrap_or(1.0));
     let one_eye = l.min(r) <= 0.0 && 0.0 < l.max(r);
     let sp = &traits.species;
-    let mut cone = if one_eye { sp.mono_field_deg } else { sp.field_deg } * (1.0 - BAC_CONE_PER_PCT * bac).max(0.1) * (1.0 - PAIN_CONE * pain);
+    let mut cone = if one_eye {
+        sp.mono_field_deg
+    } else {
+        sp.field_deg
+    } * (1.0 - BAC_CONE_PER_PCT * bac).max(0.1)
+        * (1.0 - PAIN_CONE * pain);
     if arousal > 0.0 {
         let f = tunnel.ok_or(PerceptionError::MissingTunnel)?;
         let share = f(arousal);
@@ -165,11 +278,29 @@ pub fn senses_of(body: &SensesBodyView, traits: &SenseTraits, tunnel: Option<&dy
         Some(Some(t)) => dark_factor(Some(t), body.lux_before.unwrap_or(BRIGHT_LUX)),
         _ => 1.0,
     };
-    let lux_factor = age.map_or(1.0, |a| interp(&AGE_LUX, a)) * dark * if traits.night_eyes { sp.night_eyes_lux } else { 1.0 };
-    let hearing = if hearing_loss.is_finite() { math::powf(10.0, -hearing_loss / 20.0).min(1.0) } else { 0.0 };
-    let mut smell = if traits.smell_loss || submerged { 0.0 } else { sp.smell_mult.max(0.0) };
+    let lux_factor = age.map_or(1.0, |a| interp(&AGE_LUX, a))
+        * dark
+        * if traits.night_eyes {
+            sp.night_eyes_lux
+        } else {
+            1.0
+        };
+    let hearing = if hearing_loss.is_finite() {
+        math::powf(10.0, -hearing_loss / 20.0).min(1.0)
+    } else {
+        0.0
+    };
+    let mut smell = if traits.smell_loss || submerged {
+        0.0
+    } else {
+        sp.smell_mult.max(0.0)
+    };
     let mut touch = 1.0 - 0.5 * pain;
-    let near_ok = if traits.glasses { Some(true) } else { age.map(|a| a < PRESBYOPIA_AGE) };
+    let near_ok = if traits.glasses {
+        Some(true)
+    } else {
+        age.map(|a| a < PRESBYOPIA_AGE)
+    };
     let asleep = body.asleep.unwrap_or(false);
     if asleep {
         sight = 0.0;
@@ -180,14 +311,19 @@ pub fn senses_of(body: &SensesBodyView, traits: &SenseTraits, tunnel: Option<&dy
     Ok(Senses {
         sight,
         hearing,
-        hearing_loss_db: hearing_loss.is_finite().then_some(hearing_loss),
+        // ears keener than the human ones: the background decides, so the figure ends at 0
+        hearing_loss_db: hearing_loss.is_finite().then_some(hearing_loss.max(0.0)),
         smell,
         touch,
         cone_deg: cone.clamp(0.0, 360.0),
         asleep,
         lux_factor,
         near_ok,
-        medium: if submerged { Medium::Water } else { Medium::Air },
+        medium: if submerged {
+            Medium::Water
+        } else {
+            Medium::Air
+        },
         stunned: body.stunned_db.is_some_and(|s| s > 0.0),
     })
 }
@@ -212,7 +348,11 @@ pub struct DepthWake {
 
 impl WakeRule for DepthWake {
     fn wakes(&self, heard_as: f64, bg: f64) -> bool {
-        let d = if self.depth.is_finite() { self.depth.clamp(0.0, 1.0) } else { 1.0 };
+        let d = if self.depth.is_finite() {
+            self.depth.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         heard_as >= 50.0 + 30.0 * d && heard_as - bg >= 10.0
     }
 }
@@ -223,7 +363,9 @@ pub fn wakes(s: &Senses, level_db: f64, bg_db: f64, rule: Option<&dyn WakeRule>)
     if !s.asleep {
         return Ok(true);
     }
-    let Some(loss) = s.hearing_loss_db else { return Ok(false) };
+    let Some(loss) = s.hearing_loss_db else {
+        return Ok(false);
+    };
     let r = rule.ok_or(PerceptionError::MissingWake)?;
     Ok(r.wakes(heard_as_db(level_db, bg_db, loss), bg_db))
 }

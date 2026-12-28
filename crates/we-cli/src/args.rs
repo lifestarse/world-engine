@@ -80,7 +80,7 @@ pub struct SpanArgs {
     pub years: Option<f64>,
     #[arg(long)]
     pub minutes: Option<i64>,
-    /// An instant: m<minute>[+<ms>ms] or a minute number.
+    /// An instant, not before the clock of the world: m<minute>[+<ms>ms] or a minute number.
     #[arg(long)]
     pub until: Option<String>,
 }
@@ -128,6 +128,7 @@ pub enum InspectWhat {
     Weather {
         #[arg(long, allow_hyphen_values = true)]
         at: String,
+        /// Hourly samples from the current hour on, 1 to 336.
         #[arg(long, default_value_t = 1)]
         hours: u32,
     },
@@ -179,7 +180,8 @@ pub struct ObserveArgs {
     /// \[NEW\] Work on an in-memory copy; the save is not changed.
     #[arg(long = "dry-run")]
     pub dry_run: bool,
-    /// \[NEW\] Stay attached at the end (the session is saved; later runs defer it).
+    /// \[NEW\] Stay attached at the end (the session is saved; a later observe of the same person continues it, later
+    /// runs defer it).
     #[arg(long)]
     pub keep: bool,
 }
@@ -501,11 +503,19 @@ mod tests {
     fn pending_help_names_the_key_that_takes_a_default() {
         let cli = Cli::command();
         let config = cli.find_subcommand("config").unwrap();
-        let pending = config.get_arguments().find(|a| a.get_id() == "pending").unwrap();
+        let pending = config
+            .get_arguments()
+            .find(|a| a.get_id() == "pending")
+            .unwrap();
         let help = pending.get_help().unwrap().to_string();
         let key = "sim.hazards.grain_demand_elasticity";
         assert!(we_world::EngineConfig::default().pending().contains(&key));
-        assert!(help.contains(&format!("except {key}, which takes its spec default (-0.3)")), "{help}");
+        assert!(
+            help.contains(&format!(
+                "except {key}, which takes its spec default (-0.3)"
+            )),
+            "{help}"
+        );
     }
 
     #[test]
@@ -535,8 +545,13 @@ mod tests {
 
     #[test]
     fn laws_try_takes_one_file() {
-        match Cli::try_parse_from(["we", "laws", "try", "two.json"]).unwrap().cmd {
-            Cmd::Laws(LawsArgs { what: LawsWhat::Try { file } }) => {
+        match Cli::try_parse_from(["we", "laws", "try", "two.json"])
+            .unwrap()
+            .cmd
+        {
+            Cmd::Laws(LawsArgs {
+                what: LawsWhat::Try { file },
+            }) => {
                 assert_eq!(file, PathBuf::from("two.json"));
             }
             other => panic!("{other:?}"),
@@ -548,10 +563,24 @@ mod tests {
 
     #[test]
     fn laws_check_takes_files_and_two_flags() {
-        let argv = ["we", "laws", "check", "a.json", "b.json", "--alone", "--laws-dir", "d"];
+        let argv = [
+            "we",
+            "laws",
+            "check",
+            "a.json",
+            "b.json",
+            "--alone",
+            "--laws-dir",
+            "d",
+        ];
         match Cli::try_parse_from(argv).unwrap().cmd {
             Cmd::Laws(LawsArgs {
-                what: LawsWhat::Check { files, alone, laws_dir },
+                what:
+                    LawsWhat::Check {
+                        files,
+                        alone,
+                        laws_dir,
+                    },
             }) => {
                 assert_eq!(files, [PathBuf::from("a.json"), PathBuf::from("b.json")]);
                 assert!(alone);
@@ -559,9 +588,14 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        match Cli::try_parse_from(["we", "laws", "check", "a.json"]).unwrap().cmd {
+        match Cli::try_parse_from(["we", "laws", "check", "a.json"])
+            .unwrap()
+            .cmd
+        {
             Cmd::Laws(LawsArgs {
-                what: LawsWhat::Check { alone, laws_dir, .. },
+                what: LawsWhat::Check {
+                    alone, laws_dir, ..
+                },
             }) => assert_eq!((alone, laws_dir), (false, None)),
             other => panic!("{other:?}"),
         }
@@ -571,10 +605,24 @@ mod tests {
 
     #[test]
     fn laws_calc_takes_an_id_and_inputs() {
-        let argv = ["we", "laws", "calc", "x.y", "M=70 kg", "T=-5 K", "--laws-dir", "d"];
+        let argv = [
+            "we",
+            "laws",
+            "calc",
+            "x.y",
+            "M=70 kg",
+            "T=-5 K",
+            "--laws-dir",
+            "d",
+        ];
         match Cli::try_parse_from(argv).unwrap().cmd {
             Cmd::Laws(LawsArgs {
-                what: LawsWhat::Calc { id, given, laws_dir },
+                what:
+                    LawsWhat::Calc {
+                        id,
+                        given,
+                        laws_dir,
+                    },
             }) => {
                 assert_eq!(id, "x.y");
                 assert_eq!(given, ["M=70 kg", "T=-5 K"]);
@@ -591,12 +639,33 @@ mod tests {
     #[test]
     fn laws_run_takes_one_span_several_instants_and_several_distances() {
         let argv = [
-            "we", "laws", "run", "a.json", "--for", "2h", "--at", "30m", "--at", "1.5 h", "--seen-from", "30m",
-            "--seen-from", "12.7 km", "--laws-dir", "d",
+            "we",
+            "laws",
+            "run",
+            "a.json",
+            "--for",
+            "2h",
+            "--at",
+            "30m",
+            "--at",
+            "1.5 h",
+            "--seen-from",
+            "30m",
+            "--seen-from",
+            "12.7 km",
+            "--laws-dir",
+            "d",
         ];
         match Cli::try_parse_from(argv).unwrap().cmd {
             Cmd::Laws(LawsArgs {
-                what: LawsWhat::Run { file, span, at, seen_from, laws_dir },
+                what:
+                    LawsWhat::Run {
+                        file,
+                        span,
+                        at,
+                        seen_from,
+                        laws_dir,
+                    },
             }) => {
                 assert_eq!((file, span.as_str()), (PathBuf::from("a.json"), "2h"));
                 assert_eq!(at, ["30m", "1.5 h"]);
@@ -605,25 +674,54 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        match Cli::try_parse_from(["we", "laws", "run", "a.json", "--for", "2h"]).unwrap().cmd {
+        match Cli::try_parse_from(["we", "laws", "run", "a.json", "--for", "2h"])
+            .unwrap()
+            .cmd
+        {
             Cmd::Laws(LawsArgs {
-                what: LawsWhat::Run { at, seen_from, laws_dir, .. },
+                what:
+                    LawsWhat::Run {
+                        at,
+                        seen_from,
+                        laws_dir,
+                        ..
+                    },
             }) => assert_eq!((at.len(), seen_from.len(), laws_dir), (0, 0, None)),
             other => panic!("{other:?}"),
         }
         assert!(Cli::try_parse_from(["we", "laws", "run", "a.json"]).is_err());
         assert!(Cli::try_parse_from(["we", "laws", "run", "--for", "2h"]).is_err());
         assert!(Cli::try_parse_from(["we", "laws", "run", "a", "b", "--for", "2h"]).is_err());
-        assert!(Cli::try_parse_from(["we", "laws", "run", "a", "--for", "2h", "--for", "3h"]).is_err());
-        assert!(Cli::try_parse_from(["we", "laws", "run", "a", "--for", "2h", "--seen-from"]).is_err());
+        assert!(
+            Cli::try_parse_from(["we", "laws", "run", "a", "--for", "2h", "--for", "3h"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["we", "laws", "run", "a", "--for", "2h", "--seen-from"]).is_err()
+        );
     }
 
     #[test]
     fn laws_why_takes_a_thing_and_a_law() {
-        let argv = ["we", "laws", "why", "x", "y.z", "--file", "a.json", "--laws-dir", "d"];
+        let argv = [
+            "we",
+            "laws",
+            "why",
+            "x",
+            "y.z",
+            "--file",
+            "a.json",
+            "--laws-dir",
+            "d",
+        ];
         match Cli::try_parse_from(argv).unwrap().cmd {
             Cmd::Laws(LawsArgs {
-                what: LawsWhat::Why { thing, law, file, laws_dir },
+                what:
+                    LawsWhat::Why {
+                        thing,
+                        law,
+                        file,
+                        laws_dir,
+                    },
             }) => {
                 assert_eq!((thing.as_str(), law.as_str()), ("x", "y.z"));
                 assert_eq!(file, Some(PathBuf::from("a.json")));

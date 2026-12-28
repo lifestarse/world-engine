@@ -233,6 +233,7 @@
   "depends_on": [
    "we-core",
    "we-contracts",
+   "we-body",
    "we-checks",
    "we-planet",
    "we-sky",

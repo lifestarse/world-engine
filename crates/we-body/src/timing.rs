@@ -2,7 +2,10 @@
 //! (MTM-1), the per-step action budget and move order.
 
 use crate::exertion::ROUND_S;
-use crate::locomotion::{drag_plan, rise_seconds, speed_ms, sprint_ms, Carrier, DragEnv, Gait, Ground, MoveEnv, MoverView};
+use crate::locomotion::{
+    drag_plan, rise_seconds, speed_ms, sprint_ms, Carrier, DragEnv, Gait, Ground, MoveEnv,
+    MoverView,
+};
 use crate::params::BodyParams;
 use serde::{Deserialize, Serialize};
 use we_checks::body_ref::{BodyAttr, REF_AGE_Y, REF_MASS_KG, REF_REACTION_MS};
@@ -74,7 +77,20 @@ pub enum ActionKind {
 impl ActionKind {
     /// Manual actions are slowed by poor fine motor control.
     pub fn manual(&self) -> bool {
-        matches!(self, ActionKind::Take | ActionKind::HandOver | ActionKind::Draw { .. } | ActionKind::Stow { .. } | ActionKind::Bandage | ActionKind::Tourniquet | ActionKind::DoorOpen | ActionKind::DoorClose | ActionKind::Bolt | ActionKind::KeyInLock | ActionKind::Ring)
+        matches!(
+            self,
+            ActionKind::Take
+                | ActionKind::HandOver
+                | ActionKind::Draw { .. }
+                | ActionKind::Stow { .. }
+                | ActionKind::Bandage
+                | ActionKind::Tourniquet
+                | ActionKind::DoorOpen
+                | ActionKind::DoorClose
+                | ActionKind::Bolt
+                | ActionKind::KeyInLock
+                | ActionKind::Ring
+        )
     }
 }
 
@@ -167,11 +183,23 @@ pub fn action_seconds(kind: &ActionKind, v: &TimingView, p: &BodyParams) -> f64 
                 0.0
             }
         }
-        ActionKind::Dash { m } => dash_seconds(v.sprint_ms, if *m > 0.0 { *m } else { p.cfg.rush_m }),
+        ActionKind::Dash { m } => {
+            dash_seconds(v.sprint_ms, if *m > 0.0 { *m } else { p.cfg.rush_m })
+        }
         ActionKind::Syllables { n } => f64::from(*n) / p.cfg.syl_per_s,
         ActionKind::Drag1m => {
-            let c = Carrier { view: v.mover.clone(), max_force_n: v.max_force_n };
-            let plan = drag_plan(&[c], 70.0, 0.0, &DragEnv::land(Ground::Grass, 0.0, v.g_ms2.unwrap_or(we_core::units::G0)), 1.0, p);
+            let c = Carrier {
+                view: v.mover.clone(),
+                max_force_n: v.max_force_n,
+            };
+            let plan = drag_plan(
+                &[c],
+                70.0,
+                0.0,
+                &DragEnv::land(Ground::Grass, 0.0, v.g_ms2.unwrap_or(we_core::units::G0)),
+                1.0,
+                p,
+            );
             plan.seconds.unwrap_or(f64::INFINITY)
         }
         ActionKind::Draw { slot } => p.cfg.draw_s.get(slot).copied().unwrap_or(1.0),
@@ -229,8 +257,12 @@ pub fn item_seconds(cost_key: &str, v: &TimingView, p: &BodyParams) -> Option<f6
                 return None;
             }
             let kind = match verb {
-                "draw" => ActionKind::Draw { slot: slot.to_string() },
-                "stow" => ActionKind::Stow { slot: slot.to_string() },
+                "draw" => ActionKind::Draw {
+                    slot: slot.to_string(),
+                },
+                "stow" => ActionKind::Stow {
+                    slot: slot.to_string(),
+                },
                 _ => return None,
             };
             return Some(action_seconds(&kind, v, p));
@@ -267,13 +299,22 @@ pub fn spend_actions(list: &[ActionKind], step_s: f64, v: &TimingView, p: &BodyP
         used += s;
         done += 1;
     }
-    Spent { done, used_s: used, reactions: ((step_s / ROUND_S).floor() as u32).max(1), order_key: v.reaction_ms / 1000.0 + first }
+    Spent {
+        done,
+        used_s: used,
+        reactions: ((step_s / ROUND_S).floor() as u32).max(1),
+        order_key: v.reaction_ms / 1000.0 + first,
+    }
 }
 
 /// order_moves: sort by (reaction_ms, action duration, id).
 pub fn order_moves<Id: Ord + Copy>(rows: &[(Id, f64, f64)]) -> Vec<Id> {
     let mut v = rows.to_vec();
-    v.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)).then(a.0.cmp(&b.0)));
+    v.sort_by(|a, b| {
+        a.1.total_cmp(&b.1)
+            .then(a.2.total_cmp(&b.2))
+            .then(a.0.cmp(&b.0))
+    });
     v.into_iter().map(|r| r.0).collect()
 }
 
@@ -290,14 +331,53 @@ mod tests {
     use super::*;
 
     fn view() -> TimingView {
-        let mover = MoverView { age: 30.0, height_m: 1.75, mass_kg: 70.0, speed_cap: 1.0, healthy_speed_cap: 1.0, effort_speed: 1.0, lying: false, agility: 1.0, strength: 1.0, swim_skill: 45.0, load_frac: 0.0 };
-        TimingView { mover, walk_ms: 1.4, sprint_ms: 7.5, rise_s: 1.5, fine_hands: 1.0, max_force_n: 402.0, reaction_ms: 240.0, g_ms2: None }
+        let mover = MoverView {
+            age: 30.0,
+            height_m: 1.75,
+            mass_kg: 70.0,
+            speed_cap: 1.0,
+            healthy_speed_cap: 1.0,
+            effort_speed: 1.0,
+            lying: false,
+            agility: 1.0,
+            strength: 1.0,
+            swim_skill: 45.0,
+            load_frac: 0.0,
+            pace: 1.0,
+        };
+        TimingView {
+            mover,
+            walk_ms: 1.4,
+            sprint_ms: 7.5,
+            rise_s: 1.5,
+            fine_hands: 1.0,
+            max_force_n: 402.0,
+            reaction_ms: 240.0,
+            g_ms2: None,
+        }
     }
 
     /// Every cost key of the item verbs (s09 3.18).
     const ITEM_KEYS: [&str; 19] = [
-        "take", "pick_up", "put", "throw", "give", "hide:place", "hide:bag", "wear", "take_off", "stow:belt", "stow:sheath", "stow:bag", "stow:back", "draw:belt", "draw:sheath", "draw:bag",
-        "draw:back", "search:place", "search:person",
+        "take",
+        "pick_up",
+        "put",
+        "throw",
+        "give",
+        "hide:place",
+        "hide:bag",
+        "wear",
+        "take_off",
+        "stow:belt",
+        "stow:sheath",
+        "stow:bag",
+        "stow:back",
+        "draw:belt",
+        "draw:sheath",
+        "draw:bag",
+        "draw:back",
+        "search:place",
+        "search:person",
     ];
 
     #[test]
@@ -309,24 +389,71 @@ mod tests {
         for key in ITEM_KEYS {
             let s = item_seconds(key, &v, &p).unwrap_or_else(|| panic!("no seconds for {key}"));
             assert!(s.is_finite() && s > 0.0, "{key}: {s}");
-            assert_eq!(item_seconds(key, &numb, &p), Some(2.0 * s), "{key}: poor hands");
+            assert_eq!(
+                item_seconds(key, &numb, &p),
+                Some(2.0 * s),
+                "{key}: poor hands"
+            );
         }
         let secs = |key: &str| item_seconds(key, &v, &p).unwrap();
-        assert_eq!((secs("take"), secs("pick_up"), secs("give")), (p.cfg.action_s.take, p.cfg.action_s.take, p.cfg.action_s.hand_over));
-        assert_eq!((secs("draw:belt"), secs("draw:sheath"), secs("draw:back"), secs("draw:bag")), (1.0, 1.5, 3.0, 8.0));
+        assert_eq!(
+            (secs("take"), secs("pick_up"), secs("give")),
+            (
+                p.cfg.action_s.take,
+                p.cfg.action_s.take,
+                p.cfg.action_s.hand_over
+            )
+        );
+        assert_eq!(
+            (
+                secs("draw:belt"),
+                secs("draw:sheath"),
+                secs("draw:back"),
+                secs("draw:bag")
+            ),
+            (1.0, 1.5, 3.0, 8.0)
+        );
         assert_eq!(secs("stow:bag"), 12.0);
         // the exchange classes give the same acts these seconds (s13 6.2, 6.3.6)
-        assert_eq!((secs("put"), secs("hide:place"), secs("hide:bag")), (1.0, 4.0, 2.0));
+        assert_eq!(
+            (secs("put"), secs("hide:place"), secs("hide:bag")),
+            (1.0, 4.0, 2.0)
+        );
         assert_eq!((secs("search:place"), secs("search:person")), (60.0, 20.0));
         // the act primitives throw, wear and doff are the same acts (s11 3.1)
-        assert_eq!((secs("throw"), secs("wear"), secs("take_off")), (1.0, 20.0, 15.0));
-        for key in ["", "none", "drop", "draw", "stow", "draw:", "draw:hand", "draw:worn", "stow:worn", "stow:pocket", "hide:back", "search:bag", "search", "take:bag", "draw:bag:x"] {
+        assert_eq!(
+            (secs("throw"), secs("wear"), secs("take_off")),
+            (1.0, 20.0, 15.0)
+        );
+        for key in [
+            "",
+            "none",
+            "drop",
+            "draw",
+            "stow",
+            "draw:",
+            "draw:hand",
+            "draw:worn",
+            "stow:worn",
+            "stow:pocket",
+            "hide:back",
+            "search:bag",
+            "search",
+            "take:bag",
+            "draw:bag:x",
+        ] {
             assert_eq!(item_seconds(key, &v, &p), None, "{key:?}");
         }
         // a slot the owner's table does not name is unknown, not one second
         let mut bare = BodyParams::default();
         bare.cfg.draw_s.remove("back");
-        assert_eq!((item_seconds("draw:back", &v, &bare), item_seconds("stow:back", &v, &bare)), (None, None));
+        assert_eq!(
+            (
+                item_seconds("draw:back", &v, &bare),
+                item_seconds("stow:back", &v, &bare)
+            ),
+            (None, None)
+        );
     }
 
     #[test]
@@ -337,12 +464,25 @@ mod tests {
         assert_eq!(secs(TimedAct::Take, &v), Some(p.cfg.action_s.take));
         assert_eq!(secs(TimedAct::HandOver, &v), Some(p.cfg.action_s.hand_over));
         assert_eq!(secs(TimedAct::DoorOpen, &v), Some(DOOR_OPEN_S));
-        assert_eq!((secs(TimedAct::DoorClose, &v), secs(TimedAct::Bolt, &v)), (Some(DOOR_CLOSE_S), Some(DOOR_CLOSE_S)));
+        assert_eq!(
+            (secs(TimedAct::DoorClose, &v), secs(TimedAct::Bolt, &v)),
+            (Some(DOOR_CLOSE_S), Some(DOOR_CLOSE_S))
+        );
         assert_eq!(secs(TimedAct::KeyInLock, &v), Some(KEY_IN_LOCK_S));
-        assert_eq!(secs(TimedAct::Round, &v), Some(we_contracts::fight::ROUND_S));
-        assert_eq!(secs(TimedAct::Step { n: 3 }, &v), Some(action_seconds(&ActionKind::Step { n: 3 }, &v, &p)));
+        assert_eq!(
+            secs(TimedAct::Round, &v),
+            Some(we_contracts::fight::ROUND_S)
+        );
+        assert_eq!(
+            secs(TimedAct::Step { n: 3 }, &v),
+            Some(action_seconds(&ActionKind::Step { n: 3 }, &v, &p))
+        );
         let stuck = TimingView { walk_ms: 0.0, ..v };
-        assert_eq!(secs(TimedAct::Step { n: 1 }, &stuck), None, "impossible, not infinitely long");
+        assert_eq!(
+            secs(TimedAct::Step { n: 1 }, &stuck),
+            None,
+            "impossible, not infinitely long"
+        );
         assert!(secs(TimedAct::Take, &stuck).is_some());
     }
 
@@ -351,9 +491,15 @@ mod tests {
         let p = BodyParams::default();
         let v = TimingView::reference(&p);
         assert_eq!(action_seconds(&ActionKind::DoorOpen, &v, &p), DOOR_OPEN_S);
-        assert_eq!(action_seconds(&ActionKind::KeyInLock, &v, &p), KEY_IN_LOCK_S);
+        assert_eq!(
+            action_seconds(&ActionKind::KeyInLock, &v, &p),
+            KEY_IN_LOCK_S
+        );
         assert_eq!(action_seconds(&ActionKind::Rise, &v, &p), 0.0);
-        assert!(v.walk_ms > 1.0 && v.sprint_ms > v.walk_ms && v.rise_s.is_finite(), "{v:?}");
+        assert!(
+            v.walk_ms > 1.0 && v.sprint_ms > v.walk_ms && v.rise_s.is_finite(),
+            "{v:?}"
+        );
         assert!((v.max_force_n - 402.0).abs() < 1.0, "{}", v.max_force_n);
         let step = action_seconds(&ActionKind::Step { n: 1 }, &v, &p);
         assert!(step.is_finite() && step > 0.0, "{step}");
@@ -373,12 +519,27 @@ mod tests {
         let mut clumsy = v.clone();
         clumsy.fine_hands = 0.5;
         assert_eq!(action_seconds(&ActionKind::Take, &clumsy, &p), 2.0);
-        assert_eq!(action_seconds(&ActionKind::Syllables { n: 10 }, &v, &p), 2.0);
+        assert_eq!(
+            action_seconds(&ActionKind::Syllables { n: 10 }, &v, &p),
+            2.0
+        );
         assert!(action_seconds(&ActionKind::Drag1m, &v, &p).is_finite());
-        assert!(action_seconds(&ActionKind::Drag1m, &v.clone().with_g(30.0), &p) > action_seconds(&ActionKind::Drag1m, &v.clone().with_g(1.6), &p), "a heavy planet makes a heavy drag");
-        let s = spend_actions(&[ActionKind::Take, ActionKind::Strike, ActionKind::Take], 3.0, &v, &p);
+        assert!(
+            action_seconds(&ActionKind::Drag1m, &v.clone().with_g(30.0), &p)
+                > action_seconds(&ActionKind::Drag1m, &v.clone().with_g(1.6), &p),
+            "a heavy planet makes a heavy drag"
+        );
+        let s = spend_actions(
+            &[ActionKind::Take, ActionKind::Strike, ActionKind::Take],
+            3.0,
+            &v,
+            &p,
+        );
         assert_eq!(s.done, 1);
         assert_eq!(s.reactions, 1);
-        assert_eq!(order_moves(&[(2u32, 240.0, 1.0), (1, 240.0, 1.0), (3, 200.0, 5.0)]), vec![3, 1, 2]);
+        assert_eq!(
+            order_moves(&[(2u32, 240.0, 1.0), (1, 240.0, 1.0), (3, 200.0, 5.0)]),
+            vec![3, 1, 2]
+        );
     }
 }

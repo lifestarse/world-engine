@@ -38,7 +38,9 @@ pub mod targets;
 pub mod upkeep;
 
 pub use config::{EngineConfig, GenesisMode, SayOverMode, SceneConfig, UrgeWeights};
-pub use control::{life_stage, BodyFilter, ControlMode, Embodiable, Session, LIFE_STAGES};
+pub use control::{
+    life_stage, BodyFilter, ControlMode, Embodiable, OpenSession, Session, SessionMode, LIFE_STAGES,
+};
 pub use dispatch::{ActsSetup, FamilyRegistry};
 pub use engine::{Engine, SceneFailure, StepReport, StopReason};
 pub use error::{
@@ -54,4 +56,3 @@ pub use scene::SceneRun;
 pub const DOMAINS: &[we_core::rng::Domain] = &[genesis::DOMAIN_GENESIS];
 /// Event kinds of the crate (re-export of `events::KIND_AUDIENCES`).
 pub const KIND_AUDIENCES: &[(&str, we_core::event::Audience)] = events::KIND_AUDIENCES;
-

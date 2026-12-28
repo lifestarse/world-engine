@@ -4,11 +4,11 @@
 
 use crate::config::KnowledgeConfig;
 use crate::knowledge::ledger::shown_source;
-use crate::knowledge::refs::{topic_of, Fact, PortProvenance, Subject};
+use crate::knowledge::refs::{topic_of, Fact, PortProvenance, Subject, PRIVATE_PREFIXES};
 use crate::knowledge::value::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use we_contracts::control::{EntityRef, FactValue, KnownFact, KnowledgeView};
+use we_contracts::control::{EntityRef, FactValue, KnowledgeView, KnownFact};
 use we_contracts::keys::{FactId, TopicKey};
 use we_contracts::scales::{Band3, MemorySource};
 
@@ -52,12 +52,19 @@ pub struct View {
 }
 
 fn canon_len<T: Serialize>(x: &T) -> usize {
-    we_core::canon::to_canon_string(x).map(|s| s.chars().count()).unwrap_or(usize::MAX / 4)
+    we_core::canon::to_canon_string(x)
+        .map(|s| s.chars().count())
+        .unwrap_or(usize::MAX / 4)
 }
 
 /// s08 3.3.2 `_slice`: take items in order up to `limit` (clamped to `view_max`), skipping any item
 /// that would push the canonical length past the char budget (smaller later items may still fit).
-pub fn slice_view(card: Option<SelfCard>, items: &[ViewItem], limit: usize, cfg: &KnowledgeConfig) -> View {
+pub fn slice_view(
+    card: Option<SelfCard>,
+    items: &[ViewItem],
+    limit: usize,
+    cfg: &KnowledgeConfig,
+) -> View {
     let limit = limit.min(cfg.view_max);
     let mut used = card.as_ref().map(canon_len).unwrap_or(0);
     let mut picked = Vec::new();
@@ -73,7 +80,11 @@ pub fn slice_view(card: Option<SelfCard>, items: &[ViewItem], limit: usize, cfg:
         picked.push(it.clone());
     }
     let omitted = items.len() - picked.len();
-    View { card, items: picked, omitted }
+    View {
+        card,
+        items: picked,
+        omitted,
+    }
 }
 
 /// A claim an agent wants to make.
@@ -87,7 +98,10 @@ pub struct Claim {
 
 impl Claim {
     pub fn new(fact: impl Into<String>, value: Option<Value>) -> Claim {
-        Claim { fact: fact.into(), value }
+        Claim {
+            fact: fact.into(),
+            value,
+        }
     }
 }
 
@@ -122,7 +136,11 @@ pub struct AgentPort {
 }
 
 impl AgentPort {
-    pub(crate) fn new(card: Option<SelfCard>, items: Vec<ViewItem>, cfg: KnowledgeConfig) -> AgentPort {
+    pub(crate) fn new(
+        card: Option<SelfCard>,
+        items: Vec<ViewItem>,
+        cfg: KnowledgeConfig,
+    ) -> AgentPort {
         AgentPort { card, items, cfg }
     }
     /// A bounded view (deep copy).
@@ -151,7 +169,9 @@ impl AgentPort {
         match self.held(fact) {
             None => PortVerdict::Unknown,
             Some(it) => match value {
-                Some(v) if !v.same(&it.value) => PortVerdict::ValueDiffers { held: it.value.clone() },
+                Some(v) if !v.same(&it.value) => PortVerdict::ValueDiffers {
+                    held: it.value.clone(),
+                },
                 _ => PortVerdict::Ok,
             },
         }
@@ -170,8 +190,23 @@ impl AgentPort {
     /// \[NEW\] The controller-facing knowledge block (ARCHITECTURE.md 9.2 `KnowledgeView`). `person`
     /// maps a person slug found in a fact key to the observer's entity reference (None = not tracked);
     /// names are taken from remembered `about.<p>.self.name` / `person.<p>.name` facts of tracked people.
-    pub fn knowledge_view(&self, limit: usize, person: &mut dyn FnMut(&str) -> Option<EntityRef>) -> KnowledgeView {
-        let v = self.view(limit);
+    pub fn knowledge_view(
+        &self,
+        limit: usize,
+        person: &mut dyn FnMut(&str) -> Option<EntityRef>,
+    ) -> KnowledgeView {
+        // Bookkeeping of the engine (whom he told, who saw him) is no knowledge to show, and takes no place of it.
+        let items: Vec<ViewItem> = self
+            .items
+            .iter()
+            .filter(|i| {
+                !PRIVATE_PREFIXES
+                    .iter()
+                    .any(|p| i.fact.as_str().starts_with(p))
+            })
+            .cloned()
+            .collect();
+        let v = slice_view(self.card.clone(), &items, limit, &self.cfg);
         let mut out = KnowledgeView::default();
         for it in &v.items {
             let fact = Fact::parse(&it.fact);
@@ -192,8 +227,17 @@ impl AgentPort {
                     out.names.insert(h, name.clone());
                 }
             }
-            let Ok(key) = TopicKey::new(it.fact.as_str()) else { continue };
-            out.facts.push(KnownFact { topic: topic_of(&it.fact), key, value: fact_value(&it.value), about, source: shown_source(it.source), confidence: band3(it.confidence) });
+            let Ok(key) = TopicKey::new(it.fact.as_str()) else {
+                continue;
+            };
+            out.facts.push(KnownFact {
+                topic: topic_of(&it.fact),
+                key,
+                value: fact_value(&it.value),
+                about,
+                source: shown_source(it.source),
+                confidence: band3(it.confidence),
+            });
         }
         out
     }

@@ -6,7 +6,11 @@ impl<S: EventStore> EventStore for Shared<S> {
     fn head(&self) -> Head {
         self.0.borrow().head()
     }
-    fn append(&mut self, rows: &[Row], snapshot: Option<&SnapshotWrite>) -> Result<Head, StoreError> {
+    fn append(
+        &mut self,
+        rows: &[Row],
+        snapshot: Option<&SnapshotWrite>,
+    ) -> Result<Head, StoreError> {
         self.0.borrow_mut().append(rows, snapshot)
     }
     fn rows(&self, from: EventSeq, to: EventSeq) -> Result<Vec<Row>, StoreError> {
@@ -50,7 +54,9 @@ pub(super) fn seg_of(seq: EventSeq) -> u64 {
 pub(super) fn put_file(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     let tmp = path.with_extension(format!(
         "{}tmp",
-        path.extension().map(|e| format!("{}.", e.to_string_lossy())).unwrap_or_default()
+        path.extension()
+            .map(|e| format!("{}.", e.to_string_lossy()))
+            .unwrap_or_default()
     ));
     {
         let mut f = std::fs::File::create(&tmp).map_err(io_err)?;
@@ -105,7 +111,9 @@ impl DirStore {
     }
 
     pub(super) fn checkpoint_path(&self, seq: EventSeq) -> PathBuf {
-        self.dir.join("checkpoints").join(format!("{:020}.json", seq.0))
+        self.dir
+            .join("checkpoints")
+            .join(format!("{:020}.json", seq.0))
     }
 
     pub(super) fn manifest_path(&self) -> PathBuf {
@@ -139,8 +147,13 @@ impl DirStore {
                 // No advisory locks here: fall back to the recorded pid.
                 let mut text = String::new();
                 let _ = std::io::Read::read_to_string(&mut f, &mut text);
-                if let Some(pid) = text.lines().find_map(|l| l.strip_prefix("pid ")).and_then(|p| p.trim().parse::<u32>().ok()) {
-                    let alive = Path::new("/proc").is_dir() && Path::new(&format!("/proc/{pid}")).exists();
+                if let Some(pid) = text
+                    .lines()
+                    .find_map(|l| l.strip_prefix("pid "))
+                    .and_then(|p| p.trim().parse::<u32>().ok())
+                {
+                    let alive =
+                        Path::new("/proc").is_dir() && Path::new(&format!("/proc/{pid}")).exists();
                     if alive && pid != std::process::id() {
                         return Err(StoreError::Locked);
                     }
@@ -151,7 +164,8 @@ impl DirStore {
             }
         }
         f.set_len(0).map_err(io_err)?;
-        let _ = f.write_all(format!("we-core DirStore writer\npid {}\n", std::process::id()).as_bytes());
+        let _ = f
+            .write_all(format!("we-core DirStore writer\npid {}\n", std::process::id()).as_bytes());
         let _ = f.sync_all();
         Ok(f)
     }
@@ -161,7 +175,11 @@ impl DirStore {
     /// (`Locked`).
     pub fn break_lock(dir: &Path) -> Result<(), StoreError> {
         let path = Self::lock_path(dir);
-        let f = match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
+        let f = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+        {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(io_err(e)),
@@ -185,13 +203,23 @@ impl DirStore {
     pub fn create(dir: &Path, versions: &Versions) -> Result<DirStore, StoreError> {
         std::fs::create_dir_all(dir).map_err(io_err)?;
         if dir.join("manifest.json").exists() || dir.join("log").exists() {
-            return Err(StoreError::Io(format!("a store already exists in {}", dir.display())));
+            return Err(StoreError::Io(format!(
+                "a store already exists in {}",
+                dir.display()
+            )));
         }
         for sub in ["log", "kept", "checkpoints"] {
             std::fs::create_dir_all(dir.join(sub)).map_err(io_err)?;
         }
         let lock = Self::acquire(dir)?;
-        let s = DirStore { dir: dir.to_path_buf(), head: Head::EMPTY, read_only: false, lock: Some(lock), anchor_lag: None };
+        let s = DirStore {
+            dir: dir.to_path_buf(),
+            head: Head::EMPTY,
+            read_only: false,
+            lock: Some(lock),
+            anchor_lag: None,
+            anchor_read: None,
+        };
         put_file(&s.manifest_path(), &canon::to_canon_bytes(versions)?)?;
         s.write_anchor(Head::EMPTY)?;
         Ok(s)
@@ -203,7 +231,14 @@ impl DirStore {
             return Err(StoreError::Io(format!("no store in {}", dir.display())));
         }
         let lock = Self::acquire(dir)?;
-        let mut s = DirStore { dir: dir.to_path_buf(), head: Head::EMPTY, read_only: false, lock: Some(lock), anchor_lag: None };
+        let mut s = DirStore {
+            dir: dir.to_path_buf(),
+            head: Head::EMPTY,
+            read_only: false,
+            lock: Some(lock),
+            anchor_lag: None,
+            anchor_read: None,
+        };
         match s.recover() {
             Ok(()) => Ok(s),
             Err(e) => Err(e), // Drop releases the lock
@@ -216,7 +251,17 @@ impl DirStore {
         if !dir.join("log").is_dir() {
             return Err(StoreError::Io(format!("no store in {}", dir.display())));
         }
-        let mut s = DirStore { dir: dir.to_path_buf(), head: Head::EMPTY, read_only: true, lock: None, anchor_lag: None };
+        let mut s = DirStore {
+            dir: dir.to_path_buf(),
+            head: Head::EMPTY,
+            read_only: true,
+            lock: None,
+            anchor_lag: None,
+            anchor_read: None,
+        };
+        // Before the log: a commit that ends in between moves the head past this anchor, never the anchor past the
+        // head. A missing or malformed anchor stays None here and is reported by whoever asks for it.
+        s.anchor_read = s.anchor().ok().flatten();
         s.head = s.scan_head(false)?;
         s.anchor_lag = s.lag_in_files();
         Ok(s)
@@ -233,7 +278,10 @@ impl DirStore {
         }
         if let Ok(Some(a)) = self.anchor() {
             if a.seq < self.head.seq {
-                lag.push(format!("anchor at row {}, head at row {}", a.seq.0, self.head.seq.0));
+                lag.push(format!(
+                    "anchor at row {}, head at row {}",
+                    a.seq.0, self.head.seq.0
+                ));
             }
         }
         (!lag.is_empty()).then(|| lag.join("; "))
@@ -258,7 +306,10 @@ impl DirStore {
     /// Marker lines must name the row just before them (seq and hash), else the segment is corrupt.
     pub(super) fn read_segment(&self, k: u64) -> Result<SegScan, StoreError> {
         let Some(bytes) = read_opt(&self.segment_path(k))? else {
-            return Ok(SegScan { rows: Vec::new(), last_commit: None });
+            return Ok(SegScan {
+                rows: Vec::new(),
+                last_commit: None,
+            });
         };
         let complete = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
         let mut rows: Vec<Row> = Vec::new();
@@ -274,16 +325,25 @@ impl DirStore {
                 continue;
             }
             if let Some(rest) = line.strip_prefix(COMMIT_PREFIX) {
-                let text = core::str::from_utf8(rest).map_err(|_| StoreError::Corrupt(format!("segment {k} line {}: bad commit marker", i + 1)))?;
+                let text = core::str::from_utf8(rest).map_err(|_| {
+                    StoreError::Corrupt(format!("segment {k} line {}: bad commit marker", i + 1))
+                })?;
                 let mut parts = text.split(' ');
                 let seq = parts.next().and_then(|s| s.parse::<u64>().ok());
                 let hash = parts.next().and_then(Hash128::from_hex);
                 let last = rows.last();
                 match (seq, hash, last) {
-                    (Some(s), Some(h), Some(r)) if r.seq.0 == s && r.hash == h && parts.next().is_none() => {
+                    (Some(s), Some(h), Some(r))
+                        if r.seq.0 == s && r.hash == h && parts.next().is_none() =>
+                    {
                         last_commit = Some((EventSeq(s), end as u64));
                     }
-                    _ => return Err(StoreError::Corrupt(format!("segment {k} line {}: commit marker does not match its row", i + 1))),
+                    _ => {
+                        return Err(StoreError::Corrupt(format!(
+                            "segment {k} line {}: commit marker does not match its row",
+                            i + 1
+                        )))
+                    }
                 }
                 continue;
             }
@@ -291,7 +351,10 @@ impl DirStore {
                 .map_err(|e| StoreError::Corrupt(format!("segment {k} line {}: {e}", i + 1)))?;
             let want = EventSeq(k * SEGMENT_ROWS + rows.len() as u64 + 1);
             if row.seq != want {
-                return Err(StoreError::Corrupt(format!("segment {k}: expected {want}, found {}", row.seq)));
+                return Err(StoreError::Corrupt(format!(
+                    "segment {k}: expected {want}, found {}",
+                    row.seq
+                )));
             }
             rows.push(row);
         }
@@ -316,8 +379,19 @@ impl DirStore {
                     .iter()
                     .find(|r| r.seq == seq)
                     .cloned()
-                    .ok_or_else(|| StoreError::Corrupt(format!("segment {k}: commit marker names a missing row")))?;
-                found = Some((k, Head { seq: row.seq, hash: row.hash }, end));
+                    .ok_or_else(|| {
+                        StoreError::Corrupt(format!(
+                            "segment {k}: commit marker names a missing row"
+                        ))
+                    })?;
+                found = Some((
+                    k,
+                    Head {
+                        seq: row.seq,
+                        hash: row.hash,
+                    },
+                    end,
+                ));
                 break;
             }
             drop_after.push(k);
@@ -327,7 +401,10 @@ impl DirStore {
                 let path = self.segment_path(k);
                 let len = std::fs::metadata(&path).map_err(io_err)?.len();
                 if len > end {
-                    let f = std::fs::OpenOptions::new().write(true).open(&path).map_err(io_err)?;
+                    let f = std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(&path)
+                        .map_err(io_err)?;
                     f.set_len(end).map_err(io_err)?;
                     f.sync_all().map_err(io_err)?;
                 }
@@ -353,7 +430,9 @@ impl DirStore {
             for e in std::fs::read_dir(&d).map_err(io_err)? {
                 let e = e.map_err(io_err)?;
                 let name = e.file_name().to_string_lossy().to_string();
-                let seq = name.strip_suffix(".json").and_then(|s| s.parse::<u64>().ok());
+                let seq = name
+                    .strip_suffix(".json")
+                    .and_then(|s| s.parse::<u64>().ok());
                 match seq {
                     Some(s) if s <= self.head.seq.0 => {}
                     _ => std::fs::remove_file(e.path()).map_err(io_err)?,
@@ -376,9 +455,14 @@ impl DirStore {
     /// that went on after a failed rename. None without a pending file, and for an orphan of a commit that
     /// never happened.
     pub(super) fn committed_pending(&self) -> Result<Option<Vec<u8>>, StoreError> {
-        let Some(bytes) = read_opt(&self.snapshot_tmp())? else { return Ok(None) };
+        let Some(bytes) = read_opt(&self.snapshot_tmp())? else {
+            return Ok(None);
+        };
         for k in (0..=seg_of(self.head.seq)).rev() {
-            let rows = self.rows(EventSeq(k * SEGMENT_ROWS + 1), EventSeq((k + 1) * SEGMENT_ROWS))?;
+            let rows = self.rows(
+                EventSeq(k * SEGMENT_ROWS + 1),
+                EventSeq((k + 1) * SEGMENT_ROWS),
+            )?;
             let mark = rows.iter().rev().find_map(|r| match &r.body {
                 RowBody::Snapshot { hash, .. } => Some(*hash),
                 _ => None,

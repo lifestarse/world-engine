@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::arena::{Arena, Pos, Rect};
 use we_contracts::keys::SideId;
-use we_contracts::scales::ItemKind;
+use we_contracts::scales::{ItemKind, ItemState};
 use we_core::geo::Xy;
 use we_core::id::ActorId;
 use we_core::units::Compass;
@@ -39,9 +39,31 @@ pub fn arena_of(s: &Scene) -> Arena {
     let side = s.side_m.max(0.0);
     Arena {
         place: s.place,
-        bounds: Rect { x0: 0.0, y0: 0.0, x1: side, y1: side },
+        bounds: Rect {
+            x0: 0.0,
+            y0: 0.0,
+            x1: side,
+            y1: side,
+        },
         origin: Xy::new(0.0, 0.0),
-        actors: s.actors.values().filter_map(|a| a.pos.map(|p| (a.id, Pos { x: p.x, y: p.y, facing: a.facing, posture: a.posture.arena(false), place: None }))).collect(),
+        actors: s
+            .actors
+            .values()
+            .filter_map(|a| {
+                a.pos.map(|p| {
+                    (
+                        a.id,
+                        Pos {
+                            x: p.x,
+                            y: p.y,
+                            facing: a.facing,
+                            posture: a.posture.arena(false),
+                            place: None,
+                        },
+                    )
+                })
+            })
+            .collect(),
         items: vec![],
         obstacles: s.space.obstacles.clone(),
         zones: s.space.water.clone(),
@@ -58,10 +80,20 @@ pub const DOOR_EXIT: we_contracts::keys::ExitId = we_contracts::keys::ExitId(1);
 pub fn exits_of(s: &Scene) -> Vec<we_contracts::arena::Exit> {
     let mut out = Vec::new();
     if let Some(d) = s.door_xy.filter(|d| d.x.is_finite() && d.y.is_finite()) {
-        out.push(we_contracts::arena::Exit { id: DOOR_EXIT, x: d.x, y: d.y, to_place: s.space.door_to, open: s.door_open, kind: we_contracts::scales::LinkKind::Door });
+        out.push(we_contracts::arena::Exit {
+            id: DOOR_EXIT,
+            x: d.x,
+            y: d.y,
+            to_place: s.space.door_to,
+            open: s.door_open,
+            kind: we_contracts::scales::LinkKind::Door,
+        });
     }
     for e in &s.space.exits {
-        if e.x.is_finite() && e.y.is_finite() && !out.iter().any(|x: &we_contracts::arena::Exit| x.id == e.id) {
+        if e.x.is_finite()
+            && e.y.is_finite()
+            && !out.iter().any(|x: &we_contracts::arena::Exit| x.id == e.id)
+        {
             out.push(e.clone());
         }
     }
@@ -83,11 +115,24 @@ pub fn weapons(s: &Scene) -> BTreeMap<ActorId, WeaponGeom> {
         let mut geom: Option<WeaponGeom> = None;
         let mut extra = 0.0;
         for i in a.hands.iter().flatten() {
-            let Some(it) = s.items.get(i) else { continue };
+            // what is broken reaches nowhere and covers nobody, as in the fight
+            let Some(it) = s.items.get(i).filter(|it| it.state != ItemState::Broken) else {
+                continue;
+            };
             if it.kind == ItemKind::Shield {
-                extra += it.length_m.filter(|l| l.is_finite() && *l > 0.0).unwrap_or(0.0);
+                extra += it
+                    .length_m
+                    .filter(|l| l.is_finite() && *l > 0.0)
+                    .unwrap_or(0.0);
             }
-            let key = it.weapon.as_ref().map(|k| k.as_str().to_string()).or_else(|| (it.kind == ItemKind::Weapon).then(|| it.spec.clone()));
+            let key = it
+                .weapon
+                .as_ref()
+                .map(|k| k.as_str().to_string())
+                .or_else(|| {
+                    (it.kind == ItemKind::Weapon)
+                        .then(|| we_checks::combat::weapon_row(&it.spec).to_string())
+                });
             if geom.is_none() {
                 geom = key.and_then(|k| catalog.weapon(&k).ok().map(WeaponGeom::of));
             }
@@ -104,7 +149,12 @@ pub fn weapons(s: &Scene) -> BTreeMap<ActorId, WeaponGeom> {
 
 /// Sides of the people who can stand in a rank (alive, on the arena, not a beast).
 fn sides(s: &Scene) -> BTreeMap<ActorId, SideId> {
-    s.actors.values().filter(|a| a.alive && a.pos.is_some() && a.beast.is_none()).filter_map(|a| a.side.map(|x| (a.id, x))).filter(|(_, sd)| !s.space.solo_sides.contains(sd)).collect()
+    s.actors
+        .values()
+        .filter(|a| a.alive && a.pos.is_some() && a.beast.is_none())
+        .filter_map(|a| a.side.map(|x| (a.id, x)))
+        .filter(|(_, sd)| !s.space.solo_sides.contains(sd))
+        .collect()
 }
 
 /// Clearance kept from an obstacle corner on a detour, m, beyond the body radius // [unverified]
@@ -129,7 +179,12 @@ pub fn waypoint(s: &Scene, p: Xy, goal: Xy, r: f64) -> Xy {
     for o in &s.space.obstacles {
         let (x0, x1) = (o.x0.min(o.x1) - m, o.x0.max(o.x1) + m);
         let (y0, y1) = (o.y0.min(o.y1) - m, o.y0.max(o.y1) + m);
-        for c in [Xy::new(x0, y0), Xy::new(x1, y0), Xy::new(x1, y1), Xy::new(x0, y1)] {
+        for c in [
+            Xy::new(x0, y0),
+            Xy::new(x1, y0),
+            Xy::new(x1, y1),
+            Xy::new(x0, y1),
+        ] {
             let c = crate::geom::clamp_arena(c, s.side_m);
             if c.dist(p) < 1e-9 || !clear(p, c) {
                 continue;
@@ -138,7 +193,11 @@ pub fn waypoint(s: &Scene, p: Xy, goal: Xy, r: f64) -> Xy {
             let len = p.dist(c) + c.dist(goal);
             let better = match best {
                 None => true,
-                Some((bs, bl, bc)) => (sees_goal && !bs) || (sees_goal == bs && (len < bl || (len == bl && (c.x, c.y) < (bc.x, bc.y)))),
+                Some((bs, bl, bc)) => {
+                    (sees_goal && !bs)
+                        || (sees_goal == bs
+                            && (len < bl || (len == bl && (c.x, c.y) < (bc.x, bc.y))))
+                }
             };
             if better {
                 best = Some((sees_goal, len, c));
@@ -149,12 +208,34 @@ pub fn waypoint(s: &Scene, p: Xy, goal: Xy, r: f64) -> Xy {
 }
 
 fn mirror_to_fight(s: &mut Scene) {
-    let forms: Vec<(SideId, Vec<Vec<ActorId>>, f64)> = s.space.form.forms.iter().map(|(k, f)| (*k, f.ranks.iter().map(|r| r.iter().flatten().copied().collect::<Vec<_>>()).filter(|r: &Vec<ActorId>| !r.is_empty()).collect(), f.facing)).collect();
+    let forms: Vec<(SideId, Vec<Vec<ActorId>>, f64)> = s
+        .space
+        .form
+        .forms
+        .iter()
+        .map(|(k, f)| {
+            (
+                *k,
+                f.ranks
+                    .iter()
+                    .map(|r| r.iter().flatten().copied().collect::<Vec<_>>())
+                    .filter(|r: &Vec<ActorId>| !r.is_empty())
+                    .collect(),
+                f.facing,
+            )
+        })
+        .collect();
     if let Some(fight) = s.fight.as_mut() {
         fight.formations.clear();
         for (side, ranks, facing) in forms {
             if !ranks.is_empty() {
-                fight.formations.insert(side, we_contracts::fight::Formation { ranks, facing: Compass::new(facing) });
+                fight.formations.insert(
+                    side,
+                    we_contracts::fight::Formation {
+                        ranks,
+                        facing: Compass::new(facing),
+                    },
+                );
             }
         }
     }
@@ -196,11 +277,16 @@ pub fn build(s: &mut Scene) -> bool {
 /// Who is out of the rank now (w2 3.7 before_inputs): off the arena, dead or senseless, lying, fled
 /// in the last moment, or forced to flee by the fight.
 pub fn out_of_rank(s: &Scene, a: ActorId) -> bool {
-    let Some(x) = s.actors.get(&a) else { return true };
+    let Some(x) = s.actors.get(&a) else {
+        return true;
+    };
     if x.pos.is_none() || !x.alive || x.unconscious || x.lying() || s.space.fled.contains(&a) {
         return true;
     }
-    s.fight.as_ref().and_then(|f| f.forced.get(&a)).is_some_and(|m| m.verb.as_str() == "flee")
+    s.fight
+        .as_ref()
+        .and_then(|f| f.forced.get(&a))
+        .is_some_and(|m| m.verb.as_str() == "flee")
 }
 
 /// Known not to walk: a speed of 0 (a leg that carries nobody, a tourniquet on a leg, water he cannot
@@ -223,15 +309,43 @@ pub fn upkeep(s: &mut Scene) {
     let arena = arena_of(s);
     let mut events = Vec::new();
     for (side, f) in forms.iter_mut() {
-        let stuck = |a: ActorId| s.space.form.goals.contains_key(&a) && s.actors.get(&a).is_some_and(cannot_walk);
-        let out: Vec<ActorId> = f.slots.keys().copied().filter(|a| out_of_rank(s, *a) || stuck(*a)).collect();
-        let capable = |a: ActorId| !out_of_rank(s, a) && s.actors.get(&a).is_some_and(|x| x.able() && !cannot_walk(x));
+        let stuck = |a: ActorId| {
+            s.space.form.goals.contains_key(&a) && s.actors.get(&a).is_some_and(cannot_walk)
+        };
+        let out: Vec<ActorId> = f
+            .slots
+            .keys()
+            .copied()
+            .filter(|a| out_of_rank(s, *a) || stuck(*a))
+            .collect();
+        let capable = |a: ActorId| {
+            !out_of_rank(s, a)
+                && s.actors
+                    .get(&a)
+                    .is_some_and(|x| x.able() && !cannot_walk(x))
+        };
         let m = sf::maintain(f, &arena, &out, &capable, &h);
         for l in &m.left {
-            events.push(SceneEvent::new(SceneEventKind::RankLeft { side: *side, rank: l.rank, file: l.file }, Some(l.person), s.moment));
+            events.push(SceneEvent::new(
+                SceneEventKind::RankLeft {
+                    side: *side,
+                    rank: l.rank,
+                    file: l.file,
+                },
+                Some(l.person),
+                s.moment,
+            ));
         }
         for g in &m.filled {
-            events.push(SceneEvent::new(SceneEventKind::GapFilled { side: *side, rank: g.rank, file: g.file }, Some(g.person), s.moment));
+            events.push(SceneEvent::new(
+                SceneEventKind::GapFilled {
+                    side: *side,
+                    rank: g.rank,
+                    file: g.file,
+                },
+                Some(g.person),
+                s.moment,
+            ));
         }
         for (who, goal) in m.goals {
             if let MoveGoal::To(p) = goal {
@@ -251,12 +365,15 @@ pub fn upkeep(s: &mut Scene) {
 /// arrival, when the walker left the rank, when he cannot walk (a known speed of 0: no move), or when
 /// the walking speed is unknown (a gap, no move).
 fn walk(s: &mut Scene) {
-    let goals: Vec<(ActorId, (f64, f64))> = s.space.form.goals.iter().map(|(a, g)| (*a, *g)).collect();
+    let goals: Vec<(ActorId, (f64, f64))> =
+        s.space.form.goals.iter().map(|(a, g)| (*a, *g)).collect();
     let mut moved = Vec::new();
     for (a, (gx, gy)) in goals {
         let goal = Xy::new(gx, gy);
         let gone = out_of_rank(s, a);
-        let Some(x) = s.actors.get_mut(&a) else { continue };
+        let Some(x) = s.actors.get_mut(&a) else {
+            continue;
+        };
         let (Some(p), false) = (x.pos, gone) else {
             s.space.form.goals.remove(&a);
             continue;
@@ -284,7 +401,10 @@ fn walk(s: &mut Scene) {
                     break;
                 }
             } else {
-                at = Xy::new(at.x + (wp.x - at.x) * step / d, at.y + (wp.y - at.y) * step / d);
+                at = Xy::new(
+                    at.x + (wp.x - at.x) * step / d,
+                    at.y + (wp.y - at.y) * step / d,
+                );
                 break;
             }
         }
@@ -305,13 +425,33 @@ pub fn threats(s: &mut Scene) {
     let arena = arena_of(s);
     let w = weapons(s);
     let reaches: BTreeMap<ActorId, f64> = w.iter().map(|(a, g)| (*a, g.reach_m)).collect();
-    let ev = sf::formation_threats(&arena, &s.space.form.forms, &sides(s), &reaches, &heights(s), &w);
+    let ev = sf::formation_threats(
+        &arena,
+        &s.space.form.forms,
+        &sides(s),
+        &reaches,
+        &heights(s),
+        &w,
+    );
     let mut out: BTreeMap<ActorId, Vec<MoraleEventKind>> = BTreeMap::new();
     for e in ev {
         match e {
-            ThreatEvent::Outnumber(o) => out.entry(o.person).or_default().push(MoraleEventKind::EnemyOutnumber { enemy: o.enemies.len() as u32, own: o.own }),
-            ThreatEvent::Flank(f) => out.entry(f.person).or_default().push(MoraleEventKind::EnemyFlank),
-            ThreatEvent::Rear(r) => out.entry(r.person).or_default().push(MoraleEventKind::EnemyRear),
+            ThreatEvent::Outnumber(o) => {
+                out.entry(o.person)
+                    .or_default()
+                    .push(MoraleEventKind::EnemyOutnumber {
+                        enemy: o.enemies.len() as u32,
+                        own: o.own,
+                    })
+            }
+            ThreatEvent::Flank(f) => out
+                .entry(f.person)
+                .or_default()
+                .push(MoraleEventKind::EnemyFlank),
+            ThreatEvent::Rear(r) => out
+                .entry(r.person)
+                .or_default()
+                .push(MoraleEventKind::EnemyRear),
         }
     }
     s.space.form.threats = out;
@@ -342,10 +482,18 @@ mod tests {
         }
         assert!(crate::fight::open_fight(&mut s));
         upkeep(&mut s);
-        assert!(take_pending(&mut s).is_empty(), "everybody stands in his rank");
+        assert!(
+            take_pending(&mut s).is_empty(),
+            "everybody stands in his rank"
+        );
         let f = &s.space.form.forms[&SIDE];
         let front = f.ranks[0].iter().flatten().copied().next().unwrap();
-        let behind = f.fill_candidates((0, f.slots[&front].file), Some(&arena_of(&s)), &heights(&s), &|_| true);
+        let behind = f.fill_candidates(
+            (0, f.slots[&front].file),
+            Some(&arena_of(&s)),
+            &heights(&s),
+            &|_| true,
+        );
         let two = [behind[0], behind[1]];
         s.actors.get_mut(&front).unwrap().alive = false;
         (s, two)
@@ -359,7 +507,13 @@ mod tests {
         let ev = take_pending(s);
         let who = |left: bool| {
             ev.iter()
-                .filter(|e| if left { matches!(e.kind, SceneEventKind::RankLeft { .. }) } else { matches!(e.kind, SceneEventKind::GapFilled { .. }) })
+                .filter(|e| {
+                    if left {
+                        matches!(e.kind, SceneEventKind::RankLeft { .. })
+                    } else {
+                        matches!(e.kind, SceneEventKind::GapFilled { .. })
+                    }
+                })
                 .filter_map(|e| e.actor)
                 .filter(|a| s.actors[a].alive)
                 .collect()
@@ -372,11 +526,19 @@ mod tests {
         let (mut s, [lame, next]) = front_man_falls("lame-filler");
         set_walk(&mut s, lame, Some(0.0));
         let (at, slot) = (s.pos(lame), s.space.form.forms[&SIDE].slots[&lame]);
-        assert_eq!(step(&mut s), (vec![], vec![next]), "the next man fills the slot, the lame one keeps his");
+        assert_eq!(
+            step(&mut s),
+            (vec![], vec![next]),
+            "the next man fills the slot, the lame one keeps his"
+        );
         let f = &s.space.form.forms[&SIDE];
         assert_eq!((f.slots[&lame], f.slots[&next].rank), (slot, 0));
         assert_eq!(s.pos(lame), at);
-        assert!(!s.has_gap("space.no_walk_speed"), "a speed of 0 is known: {:?}", s.diag);
+        assert!(
+            !s.has_gap("space.no_walk_speed"),
+            "a speed of 0 is known: {:?}",
+            s.diag
+        );
     }
 
     #[test]
@@ -400,6 +562,10 @@ mod tests {
         assert_eq!(step(&mut s), (vec![first], vec![next]));
         assert_eq!(s.pos(first), at);
         assert!(!s.space.form.goals.contains_key(&first));
-        assert!(!s.has_gap("space.no_walk_speed"), "a speed of 0 is known: {:?}", s.diag);
+        assert!(
+            !s.has_gap("space.no_walk_speed"),
+            "a speed of 0 is known: {:?}",
+            s.diag
+        );
     }
 }

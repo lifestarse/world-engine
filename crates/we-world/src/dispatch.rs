@@ -2,16 +2,20 @@
 //! a fixed priority order, and the route of a free act frame to the family that owns its class.
 mod elements;
 mod elements_typed;
+mod food_ageing;
 mod residue;
 mod social;
-mod typed;
+mod social_way;
 #[cfg(test)]
 mod tests_elements;
 #[cfg(test)]
 mod tests_typed;
+mod typed;
 
 pub use elements::{ActFire, ElementStore, HeldWater};
-pub use residue::{clock_s, due_instant, fact_key, ActsExt, MASS_EPS_KG};
+pub(crate) use residue::SocialEnd;
+pub use residue::{clock_s, due_instant, fact_key, ActsExt, HeldSocial, MASS_EPS_KG};
+pub use social::{Ask, Offer};
 pub use typed::{spoiled_from, SUN_LUX};
 
 use crate::control::{HKey, GO_ROAD_ABOUT, GO_ROAD_GAP};
@@ -23,15 +27,17 @@ use we_acts::{ActFamily, ActsCatalog, Families, FamilyId, ProcState, ProcessRepo
 use we_acts_material::family::MaterialFamily;
 use we_acts_social::family::SocialFamily;
 use we_contracts::actions::TargetRef;
-use we_contracts::acts::{ActFacts, ActFrame, EntityFacts, GraspSlot, RoleFill, SlotKind, SlotUse, SpeciesCaps, Unbound};
+use we_contracts::acts::{
+    ActFacts, ActFrame, EntityFacts, GraspSlot, RoleFill, SlotKind, SlotUse, SpeciesCaps, Unbound,
+};
 use we_contracts::control::{EntityRef, Frame};
 use we_contracts::keys::{ClassId, ControllerId, ProcessId, PropKey, StateKey};
 use we_contracts::scales::{EntityKind, Feel, RefuseReason};
 use we_contracts::simple::SimpleValue;
 use we_contracts::world::{SpeciesProfile, FINE_GRIP};
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
-use we_core::time::{Instant, Span};
 use we_core::record::EventStore;
+use we_core::time::{Instant, Span};
 use we_sim::oracles::RoadTime;
 
 /// Priority of the families when several could take an act (w2 3.14 `ORDER`).
@@ -73,7 +79,11 @@ impl FamilyRegistry {
     pub fn seeded(seed: we_core::id::WorldSeed) -> Result<FamilyRegistry, String> {
         let mut reg = FamilyRegistry::standard()?;
         let root = we_core::rng::Stream::root(seed);
-        reg.material = reg.material.into_iter().map(|m| m.with_root(root)).collect();
+        reg.material = reg
+            .material
+            .into_iter()
+            .map(|m| m.with_root(root))
+            .collect();
         Ok(reg)
     }
 
@@ -156,7 +166,10 @@ impl ActsSetup {
     pub fn load_states(&self, store: &we_acts::ActsStore) {
         for m in &self.registry.material {
             let id = we_acts::ActFamily::id(m);
-            we_acts::ActFamily::load_state(m, store.family_state.get(&id).unwrap_or(&SimpleValue::NULL));
+            we_acts::ActFamily::load_state(
+                m,
+                store.family_state.get(&id).unwrap_or(&SimpleValue::NULL),
+            );
         }
     }
 
@@ -171,7 +184,11 @@ impl ActsSetup {
     /// The family state faults of the adapters since the last call (a stored state that did not
     /// decode, a state that did not encode), one line each; taken.
     pub fn state_faults(&self) -> Vec<String> {
-        self.registry.material.iter().filter_map(MaterialFamily::take_state_fault).collect()
+        self.registry
+            .material
+            .iter()
+            .filter_map(MaterialFamily::take_state_fault)
+            .collect()
     }
 
     /// What the adapters keep that the snapshot does not hold: staged facts, undrained
@@ -255,13 +272,16 @@ impl<S: EventStore> Engine<S> {
     ///
     /// The act is judged by the body of this minute: at a decision point of the daily mode it has been
     /// brought to the clock (`bodies_to_clock`).
+    ///
+    /// `manner`: how the controller has him do it; read by the classes that take one (`takes_manner`).
     pub(crate) fn dispatch_free(
         &mut self,
         c: ControllerId,
         person: PersonId,
         frame: &Frame,
+        manner: Option<we_contracts::scales::Manner>,
     ) -> FreeRun {
-        self.with_open_gear(|e| e.dispatch_free_in(c, person, frame, None))
+        self.with_open_gear(|e| e.dispatch_free_in(c, person, frame, None, manner))
     }
 
     /// What the species of a person can do (s11 3.4 species card): from its profile in the world's
@@ -296,14 +316,22 @@ impl<S: EventStore> Engine<S> {
     /// thing is in both slots. A species has the slots of its own hands: a body that cannot grip has
     /// only the mouth. A hand whose arm does not work is lost (`hand_lost`) and holds
     /// nothing; grips beyond the working hands get no slot. `free_hands` is the count of the free
-    /// hand slots. The walking speed is under the whole carried mass with the water soaked into
-    /// wet things (`we_space::items::load_kg`).
+    /// hand slots. The walking speed is under the whole load (`we_sim::gear::gear_kg`): the things on
+    /// him with the water soaked into them and what lies inside them, and the counted goods.
     ///
     /// `consent` stays empty: the world keeps no record of who asked for or permitted an act.
     ///
     /// `gone`: the things the person no longer has, though their records still name him
     /// (`own_facts`). They are not among his things, fill no hand and weigh nothing on him.
-    fn act_facts_without(&mut self, person: PersonId, cat: &ActsCatalog, gone: &BTreeSet<ItemId>) -> we_acts::Facts {
+    ///
+    /// `scene_kg`: his load by the copy of an open scene, which knows better than the records.
+    fn act_facts_without(
+        &mut self,
+        person: PersonId,
+        cat: &ActsCatalog,
+        gone: &BTreeSet<ItemId>,
+        scene_kg: Option<f64>,
+    ) -> we_acts::Facts {
         let actor = ActorId::Person(person);
         let mut act: ActFacts = we_acts::human_facts();
         act.species = self.species_caps_of(person);
@@ -312,12 +340,17 @@ impl<S: EventStore> Engine<S> {
         // The things in the hands, in id order, each once per hand it takes (its grips,
         // s09 3.18 hands_used; at least one, as the scene counts them, w3 3.13).
         let mut in_hands: Vec<ItemId> = Vec::new();
-        let mut carried_kg = 0.0;
+        let lost_kg: f64 = gone
+            .iter()
+            .filter_map(|id| self.st.items.get(*id))
+            .map(|it| we_space::items::load_kg(it) + self.st.items.contents_kg(it.id))
+            .sum();
+        let carried_kg = scene_kg
+            .unwrap_or_else(|| (we_sim::gear::gear_kg(&self.st, person) - lost_kg).max(0.0));
         for it in self.st.items.on(actor) {
             if gone.contains(&it.id) {
                 continue;
             }
-            carried_kg += we_space::items::load_kg(it);
             if it.at.in_hand_of(actor) {
                 in_hands.extend(std::iter::repeat_n(it.id, usize::from(it.grips.max(1))));
             }
@@ -336,7 +369,9 @@ impl<S: EventStore> Engine<S> {
             let caps = b.caps(&ctx, p);
             act.body.manual = 1.0 / caps.fine.max(p.cfg.manual_floor);
             // What he can lift (s12 craft): that of an able human by his strength. A heavier thing is refused.
-            act.body.lift_kg = Some(we_acts_material::craft::CraftActor::human(actor).lift_kg * caps.strength.max(0.0));
+            act.body.lift_kg = Some(
+                we_acts_material::craft::CraftActor::human(actor).lift_kg * caps.strength.max(0.0),
+            );
             let mover = b.mover_view(carried_kg, &ctx, p);
             act.body.speed_m_s = Some(we_body::locomotion::speed_ms(
                 &mover,
@@ -385,12 +420,11 @@ impl<S: EventStore> Engine<S> {
             // The light at the place, the same the observation and the scene have.
             let lux = self.lux_at(p.core.site, here);
             // [NEW] [unverified] Enough light for hand work: 10 lx (deep civil twilight reads
-            // about 3 lx, a lit room 100 lx and more).
+            // about 3 lx, a lit room 100 lx and more), by the eyes of his own species.
             // Unknown light is not enough light (gaps are never guessed); the caller records the gap.
-            act.place.lux_ok = lux.is_some_and(|l| l >= LUX_OK);
-            if let Some(w) =
-                we_sim::sky::outside_weather(&self.st, &self.or, p.core.site, now)
-            {
+            act.place.lux = lux;
+            act.place.lux_ok = self.light_enough(person, lux);
+            if let Some(w) = we_sim::sky::outside_weather(&self.st, &self.or, p.core.site, now) {
                 // Rain that wets the ground (s11 3.11 WASH): snow washes no trace away, nor does the
                 // trace of rain the planet's split leaves in every snowfall.
                 act.place.rain = !act.place.indoors && we_sim::sky::wetting_rain(&w) > 0.0;
@@ -415,7 +449,15 @@ impl<S: EventStore> Engine<S> {
             if let we_contracts::items::ItemAt::Person { slot, .. } = it.at {
                 // Carrying a thing does not make it his: owner and mine come from the item record.
                 let held = slot == we_contracts::scales::PersonSlot::Hand;
-                match thing_facts(cat, it, self.open_state(&TargetRef::Item(it.id)), self.st.attached.contains(&it.id), actor, held, true) {
+                match thing_facts(
+                    cat,
+                    it,
+                    self.open_state(&TargetRef::Item(it.id)),
+                    self.st.attached.contains(&it.id),
+                    actor,
+                    held,
+                    true,
+                ) {
                     Ok(f) => {
                         act.entities.insert(TargetRef::Item(it.id), f);
                     }
@@ -431,7 +473,11 @@ impl<S: EventStore> Engine<S> {
         let mut gripped = in_hands.into_iter().map(TargetRef::Item);
         let mut slots = Vec::with_capacity(3);
         act.body.free_hands = 0;
-        for (kind, lost) in hands.into_iter().zip(lost).take(usize::from(act.species.hands)) {
+        for (kind, lost) in hands
+            .into_iter()
+            .zip(lost)
+            .take(usize::from(act.species.hands))
+        {
             let state = if lost {
                 SlotUse::Lost
             } else {
@@ -455,25 +501,32 @@ impl<S: EventStore> Engine<S> {
     /// `own_facts`, which also knows what an open scene took from the person.
     #[cfg(test)]
     pub(crate) fn act_facts(&mut self, person: PersonId, cat: &ActsCatalog) -> we_acts::Facts {
-        self.act_facts_without(person, cat, &BTreeSet::new())
+        self.act_facts_without(person, cat, &BTreeSet::new(), None)
     }
-
 }
 
 /// The acts that are nothing but a way to another place.
 const NEEDS_A_WAY: [&str; 2] = ["motion.walk", "motion.travel"];
 
 /// The world as the day upkeep of the act families sees it (`we_acts::DailyWorld`): the day
-/// weather of a place is the mean of four samples a quarter of a day apart over the standard
-/// day (its air temperature) and their mean rate over the day (its rain, mm), at the site the
+/// weather of a place is the mean temperature of the 24 weather hours of that standard day, and the
+/// water that reached its soil in them: the rain and what melted of the snow lying there, at the site the
 /// place belongs to (`open_site`). A place that is no open place of a site, or a day the weather
-/// oracle does not know, is unknown (and remembered in `misses`). No fauna model: no animal densities.
+/// oracle does not know, is unknown (and remembered in `misses`). The wild animals are those of the
+/// country around the site (`Engine::game_at`).
 struct DayWorld<'a, S: EventStore> {
     eng: &'a Engine<S>,
     /// The sites of the places asked for so far: a catch-up asks for each of them every day.
     sites: std::cell::RefCell<BTreeMap<PlaceId, Option<SiteId>>>,
+    /// The 24 weather hours of the last day asked for, by site: its plots share them.
+    hours: std::cell::RefCell<BTreeMap<SiteId, (i64, HourRows)>>,
     misses: std::cell::RefCell<BTreeSet<String>>,
 }
+
+/// The weather hours of a day, shared by the plots of a site; None = the weather does not know them all.
+type HourRows = Option<std::rc::Rc<Vec<HourRow>>>;
+/// A weather hour and the sunlight above the air in it over that of the Earth.
+type HourRow = (we_environ::weather::WeatherHour, f64);
 
 /// What a scene moment supplies to the long acts of its cast: per actor his facts now (None =
 /// no re-check) and how the others perceive him.
@@ -496,10 +549,14 @@ pub(crate) struct FreeRun {
     /// What the actor feels of it (s11 3.9): `Refused` only when nothing was tried, `Going` for a long act.
     /// A failed roll is a `Partial`, `Spoiled` or `Hurt` one: it was tried, and it took its time.
     pub feel: Feel,
-    /// Why the act was refused: the reason of the act pipeline, or `BodyPosture` for a way his body
-    /// cannot walk. None = not refused, a failed roll, or no reason of the body, the thing or the
-    /// place (a road nobody knows, `by_leave`).
+    /// Why the act was refused: the reason of the act pipeline; for a way `BodyPosture` (his body cannot
+    /// walk it), `PlaceNoRoad` (nobody knows the road), `PlaceLocked`, `ExitByLeave` (out of a scene),
+    /// `LawCustody` for a way out of custody and `BodyHeld` when somebody holds him; what the other party
+    /// or the world has no answer for (`SocialWay`); `World` when the engine itself is broken. None = not
+    /// refused, or a failed roll.
     pub refusal: Option<RefuseReason>,
+    /// The degree of the roll; None = nothing was rolled, or the act still goes on.
+    pub degree: Option<we_contracts::scales::Degree>,
     /// Refused because it leads out of the running scene, which only the Leave move does.
     pub by_leave: bool,
 }
@@ -521,6 +578,7 @@ mod long_act_tests;
 
 mod free_acts;
 use free_acts::*;
+pub(crate) use social_way::ActTerms;
 
 mod long_acts;
 

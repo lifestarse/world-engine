@@ -38,8 +38,14 @@ impl Climate {
     /// Warmest of the annual mean, both solstices and the twelve months of cell `i`, K (boiling
     /// ground, s03 3.13 with the [NEW] months of 8.5).
     pub fn warmest(&self, i: usize) -> f64 {
-        let m = self.months[i].iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        self.tm[i].max(self.t_north_summer[i]).max(self.t_south_summer[i]).max(m)
+        let m = self.months[i]
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        self.tm[i]
+            .max(self.t_north_summer[i])
+            .max(self.t_south_summer[i])
+            .max(m)
     }
 }
 
@@ -65,7 +71,9 @@ pub fn daily_insolation(phi: f64, delta: f64) -> f64 {
     let phi = clamp(phi, -1.5691, 1.5691);
     let c = clamp(-math::tan(phi) * math::tan(delta), -1.0, 1.0);
     let hh = math::acos(c);
-    let q = (hh * math::sin(phi) * math::sin(delta) + math::cos(phi) * math::cos(delta) * math::sin(hh)) / math::PI;
+    let q = (hh * math::sin(phi) * math::sin(delta)
+        + math::cos(phi) * math::cos(delta) * math::sin(hh))
+        / math::PI;
     4.0 * q.max(0.0)
 }
 
@@ -124,8 +132,20 @@ pub fn sea_distance(g: &Grid, sea: &[bool], cap: u8) -> Vec<u8> {
     dist
 }
 
+/// Potential evapotranspiration of a year, mm, from the mean temperature (Holdridge 1967, biotemperature).
+pub fn pet_mm_y(t_mean_c: f64) -> f64 {
+    58.93 * clamp(t_mean_c, 0.0, 30.0)
+}
+
 /// Climate of every cell.
-pub fn make_climate(g: &Grid, body: &Body, atm: &Atmosphere, h: &[f64], sea: &[bool], heat_flow: f64) -> Climate {
+pub fn make_climate(
+    g: &Grid,
+    body: &Body,
+    atm: &Atmosphere,
+    h: &[f64],
+    sea: &[bool],
+    heat_flow: f64,
+) -> Climate {
     let n = g.n;
     let obl_eff_deg = effective_obliquity_deg(body.obliquity_deg);
     let obl = math::to_rad(obl_eff_deg);
@@ -162,7 +182,8 @@ pub fn make_climate(g: &Grid, body: &Body, atm: &Atmosphere, h: &[f64], sea: &[b
     let damp = clamp(powf(pb, -0.35), 0.2, 1.6);
     let rot = clamp(powf(24.0 / body.rotation_h.max(1.0), 0.15), 0.6, 1.4);
     let k_lat = 70.0 * damp * rot; // K per unit of relative insolation
-    let season = 45.0 * clamp(powf(pb, -0.3), 0.15, 1.4) * (1.0 - math::exp(-body.year_days / 120.0));
+    let season =
+        45.0 * clamp(powf(pb, -0.3), 0.15, 1.4) * (1.0 - math::exp(-body.year_days / 120.0));
     // Adiabat of the planet's own air, g/cp; condensing water cuts it to the share the Earth's mean
     // lapse has of its dry adiabat. K/km
     let dry_lapse = 1000.0 * body.gravity_ms2 / atm.heat_capacity();
@@ -189,7 +210,11 @@ pub fn make_climate(g: &Grid, body: &Body, atm: &Atmosphere, h: &[f64], sea: &[b
             let lat = g.lat[i];
             let sm = lat_interp(&tab_m, lat);
             let base = ts + k_lat * (sm - 1.0);
-            let cc = if sea[i] { 0.25 } else { 0.25 + 0.75 * 1.0f64.min(f64::from(dist[i]) / 5.0) }; // continentality
+            let cc = if sea[i] {
+                0.25
+            } else {
+                0.25 + 0.75 * 1.0f64.min(f64::from(dist[i]) / 5.0)
+            }; // continentality
             tm[i] = base;
             tj[i] = base + season * cc * (lat_interp(&tab_j, lat) - sm);
             td[i] = base + season * cc * (lat_interp(&tab_d, lat) - sm);
@@ -231,7 +256,11 @@ pub fn make_climate(g: &Grid, body: &Body, atm: &Atmosphere, h: &[f64], sea: &[b
     }
 
     // circulation
-    let hadley = clamp(30.0 * powf(body.rotation_h.max(1.0) / 24.0, 0.33), 20.0, 85.0);
+    let hadley = clamp(
+        30.0 * powf(body.rotation_h.max(1.0) / 24.0, 0.33),
+        20.0,
+        85.0,
+    );
     let ferrel = 88.0f64.min(2.0 * hadley);
     let mut wind_u = vec![0.0; n];
     let mut wind_v = vec![0.0; n];
@@ -262,7 +291,11 @@ pub fn make_climate(g: &Grid, body: &Body, atm: &Atmosphere, h: &[f64], sea: &[b
             };
             uu = a;
             ww = b;
-            wvec = [a * e[0] + b * nn[0], a * e[1] + b * nn[1], a * e[2] + b * nn[2]];
+            wvec = [
+                a * e[0] + b * nn[0],
+                a * e[1] + b * nn[1],
+                a * e[2] + b * nn[2],
+            ];
         }
         wind_u[i] = uu;
         wind_v[i] = ww;
@@ -305,7 +338,11 @@ pub fn make_climate(g: &Grid, body: &Body, atm: &Atmosphere, h: &[f64], sea: &[b
             let lift = if up[i].is_empty() {
                 0.0
             } else {
-                (hi - up[i].iter().map(|&(j, a)| a * h[j as usize].max(0.0)).sum::<f64>()) / 1000.0
+                (hi - up[i]
+                    .iter()
+                    .map(|&(j, a)| a * h[j as usize].max(0.0))
+                    .sum::<f64>())
+                    / 1000.0
             }; // km, orographic
             let mut r = 0.10 * conv + 0.45 * lift.max(0.0);
             if lift < 0.0 {
@@ -327,7 +364,8 @@ pub fn make_climate(g: &Grid, body: &Body, atm: &Atmosphere, h: &[f64], sea: &[b
         }
         let mean: f64 = (0..n).map(|i| precip[i] * g.frac[i]).sum();
         let sf: f64 = (0..n).filter(|&i| sea[i]).map(|i| g.frac[i]).sum();
-        let target = clamp(1000.0 * math::exp(0.03 * (ts - 288.0)), 30.0, 3000.0) * (0.15 + 0.85 * sf); // mm/yr
+        let target =
+            clamp(1000.0 * math::exp(0.03 * (ts - 288.0)), 30.0, 3000.0) * (0.15 + 0.85 * sf); // mm/yr
         if mean > 0.0 {
             let scale = target / mean;
             for x in &mut precip {
@@ -354,7 +392,7 @@ pub fn make_climate(g: &Grid, body: &Body, atm: &Atmosphere, h: &[f64], sea: &[b
         }
     }
     // PET and runoff
-    let pet: Vec<f64> = tm.iter().map(|&t| 58.93 * clamp(t - 273.15, 0.0, 30.0)).collect(); // [ATTR: Holdridge 1967 biotemperature PET]
+    let pet: Vec<f64> = tm.iter().map(|&t| pet_mm_y(t - 273.15)).collect();
     let runoff: Vec<f64> = (0..n)
         .map(|i| {
             let p = precip[i];
@@ -362,7 +400,11 @@ pub fn make_climate(g: &Grid, body: &Body, atm: &Atmosphere, h: &[f64], sea: &[b
                 return 0.0;
             }
             let e = pet[i];
-            let aet = if e > 0.0 { p * e / sqrt(p * p + e * e) } else { 0.0 }; // [ATTR: Turc 1954 / Pike 1964]
+            let aet = if e > 0.0 {
+                p * e / sqrt(p * p + e * e)
+            } else {
+                0.0
+            }; // [ATTR: Turc 1954 / Pike 1964]
             p - aet
         })
         .collect();

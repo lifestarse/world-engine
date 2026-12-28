@@ -13,51 +13,157 @@ impl WeatherEngine {
         ph::sun_elevation_deg(s.lat, self.declination(t), TAU * (frac - 0.5))
     }
 
-    pub(super) fn hours_of(&self, s: &Site, day: i64) -> Arc<Vec<HourWeather>> {
-        let key = (Self::key_of(s), day);
+    /// The hours of a weather day in air that is `shift_k` warmer (below 0: colder) than the climate.
+    pub(super) fn hours_of(&self, s: &Site, day: i64, shift_k: f64) -> Arc<Vec<HourWeather>> {
+        let shift_k = shift_k + 0.0; // -0.0 is the same air as 0.0
+        let key = (Self::key_of(s), day, shift_k.to_bits());
         if let Some(v) = self.lock().hours.get(&key) {
             return Arc::clone(v);
         }
-        let v = Arc::new(self.build_hours(s, day));
+        let v = Arc::new(self.build_hours(s, day, shift_k));
         self.lock().hours.insert(key, Arc::clone(&v));
         v
     }
 
-    pub(super) fn build_hours(&self, s: &Site, day: i64) -> Vec<HourWeather> {
+    /// The air of the hours of a day, (temperature C, vapour hPa), after its rain has evaporated into it at constant energy; moist 0..=1 is how near the rain is.
+    /// The mean of the day already holds its rain, so the air before the rain was warmer by m 6x(1-x) (0 at both midnights), with m such that the mean stays.
+    fn rained_air(
+        &self,
+        s: &Site,
+        dry: &[(f64, f64)],
+        p_hpa: &[f64],
+        moist: &[f64],
+    ) -> Vec<(f64, f64)> {
+        if !self.cmap.wet || moist.iter().all(|&m| m <= 0.0) {
+            return dry.to_vec();
+        }
+        let n = dry.len() as f64;
+        let air = self.moist_air();
+        let day_c = dry.iter().map(|a| a.0).sum::<f64>() / n;
+        let rained = |m: f64| -> Vec<(f64, f64)> {
+            dry.iter()
+                .enumerate()
+                .map(|(h, &(tc, e))| {
+                    let x = (h as f64 + 0.5) / n;
+                    air.moisten(tc + m * 6.0 * x * (1.0 - x), e, p_hpa[h], RAIN_RH, moist[h])
+                })
+                .collect()
+        };
+        let off = |rows: &[(f64, f64)]| rows.iter().map(|a| a.0).sum::<f64>() / n - day_c;
+        let mut rows = rained(0.0);
+        let (mut m0, mut f0) = (0.0, off(&rows));
+        let mut m1 = -f0;
+        // The mean rises with m, by less than m: the secant finds it in 4 to 6 steps.
+        for _ in 0..8 {
+            if f0.abs() < 1e-11 {
+                break;
+            }
+            rows = rained(m1);
+            let f1 = off(&rows);
+            let slope = (f1 - f0) / (m1 - m0);
+            (m0, f0) = (m1, f1);
+            if !(slope > 0.0) {
+                break;
+            }
+            m1 = m0 - f0 / slope;
+        }
+        // What is left of the search (about 1e-10 K) is spread evenly, so the mean is exact.
+        let mut temps: Vec<f64> = rows.iter().map(|a| a.0 - f0).collect();
+        let floor_c = s.t_floor_k - 273.15;
+        let low = temps.iter().copied().fold(f64::INFINITY, f64::min);
+        if low < floor_c {
+            temps = floor_block(&temps, day_c, low, floor_c);
+        }
+        temps
+            .into_iter()
+            .zip(rows)
+            .map(|(t, (_, e))| (t, e))
+            .collect()
+    }
+
+    pub(super) fn build_hours(&self, s: &Site, day: i64, shift_k: f64) -> Vec<HourWeather> {
         let fd = self.fields(s, day);
         let prev = self.fields(s, day - 1);
         let next = self.fields(s, day + 1);
         let d = self.cal.day_h as usize;
         let dh = f64::from(self.cal.day_h);
         let reach = MOIST_H;
+        let air_k = |f: &DayFields, h: usize| (f.temps[h] + shift_k).max(s.t_floor_k);
+        // Air warmed past the boiling point of its pressure lets no rain fall. The climate itself has this rule already (`build_fields`).
+        let fallen = |f: &DayFields, h: usize| {
+            if shift_k > 0.0 && air_k(f, h) >= s.t_limit_k {
+                0.0
+            } else {
+                f.rain[h]
+            }
+        };
         let mut line = Vec::with_capacity(d + 2 * reach);
         for j in 0..reach {
             let idx = d as i64 - reach as i64 + j as i64;
-            line.push(if idx >= 0 { prev.rain[idx as usize] } else { 0.0 });
+            line.push(if idx >= 0 {
+                fallen(&prev, idx as usize)
+            } else {
+                0.0
+            });
         }
-        line.extend_from_slice(&fd.rain);
+        line.extend((0..d).map(|h| fallen(&fd, h)));
         for j in 0..reach {
-            line.push(next.rain.get(j).copied().unwrap_or(0.0));
+            line.push(if j < next.rain.len() {
+                fallen(&next, j)
+            } else {
+                0.0
+            });
         }
+        let air = self.moist_air();
+        let gaps = |h: usize| {
+            (0..=2 * reach)
+                .filter(|&k| line[h + k] > 0.0)
+                .map(|k| (k as i64 - reach as i64).unsigned_abs())
+                .min()
+        };
+        let moist: Vec<f64> = (0..d)
+            .map(|h| gaps(h).map_or(0.0, |g| 1.0 - g as f64 / (reach as f64 + 1.0)))
+            .collect();
+        let p_air: Vec<f64> = (0..d)
+            .map(|h| (s.p_s_hpa + fd.dps[h]).max(0.5 * s.p_s_hpa))
+            .collect();
+        // The air before the rain. The shift keeps the relative humidity: the vapour goes with the saturation pressure.
+        let dry: Vec<(f64, f64)> = (0..d)
+            .map(|h| {
+                let x = (h as f64 + 0.5) / dh - 0.5;
+                let tc = air_k(&fd, h) - 273.15;
+                let es_climate = ph::es_hpa(fd.temps[h] - 273.15);
+                let e = Self::across(&fd, 0, x).min(es_climate) * (ph::es_hpa(tc) / es_climate);
+                (tc, e.min(0.5 * p_air[h]))
+            })
+            .collect();
+        // p4 3.12: air near rain is moistened toward RAIN_RH and cooled by it.
+        let wetted = self.rained_air(s, &dry, &p_air, &moist);
+        // The mean air of the day, lifted: the column over the place is never colder. Made only when a shower asks.
+        let mut day_column: Option<Vec<f64>> = None;
+        let pl = &self.input.planet;
+        let lapse_ln_p = pl.lapse_k_per_km * 1e-3 * pl.r_dry / (pl.gravity_g * ph::G0);
         let mut rows = Vec::with_capacity(d);
         for h in 0..d {
             let t = day * i64::from(self.cal.day_h) + h as i64;
-            let pr = fd.rain[h];
+            let pr = fallen(&fd, h);
             let x = (h as f64 + 0.5) / dh - 0.5;
-            let p_h = (s.p_s_hpa + fd.dps[h]).max(0.5 * s.p_s_hpa);
-            let tc = fd.temps[h] - 273.15;
+            let p_h = p_air[h];
+            let (tc, e) = wetted[h];
             let es = ph::es_hpa(tc);
-            let mut e = Self::across(&fd, 0, x).min(es);
-            let gaps = (0..=2 * reach).filter(|&k| line[h + k] > 0.0).map(|k| (k as i64 - reach as i64).unsigned_abs()).min();
-            let moist = gaps.map_or(0.0, |g| 1.0 - g as f64 / (reach as f64 + 1.0));
-            // p4 3.12: air near rain is moistened toward RAIN_RH of saturation at its own temperature.
-            if self.cmap.wet && RAIN_RH * es > e {
-                e += moist * (RAIN_RH * es - e);
-            }
-            e = e.min(0.5 * p_h);
+            // Air compressed toward the floor of its temperature can hold less than it took up.
+            let e = e.min(es);
             let rh = 100.0 * (e / es.max(1e-9)).clamp(0.0, 1.0);
             let tw = ph::wet_bulb_c(tc, rh);
-            let sf = if pr > 0.0 { if s.liquid { ph::snow_fraction(tw) } else { 1.0 } } else { 0.0 };
+            let sf = if pr > 0.0 {
+                if s.liquid {
+                    ph::snow_fraction(tw)
+                } else {
+                    1.0
+                }
+            } else {
+                0.0
+            };
             let snow = pr * sf;
             let rain = pr - snow;
             let lst = self.phase_at(s, t as f64 + 0.5);
@@ -65,16 +171,35 @@ impl WeatherEngine {
             let speed = (math::hypot(fd.us[h], fd.vs[h]) * mixf).max(0.2);
             let gust = speed * (1.45 + if pr > 1.0 { 0.35 } else { 0.0 });
             let wdir = pymod(math::to_deg(math::atan2(-fd.us[h], -fd.vs[h])), 360.0);
-            let mut cl = (Self::across(&fd, 1, x) + fd.cls[h] + 0.3 * moist).clamp(0.0, 1.0).max(0.7 * moist);
+            let mut cl = (Self::across(&fd, 1, x) + fd.cls[h] + 0.3 * moist[h])
+                .clamp(0.0, 1.0)
+                .max(0.7 * moist[h]);
             if !self.cmap.wet {
                 cl = 0.0;
             }
             let fog = rh >= 94.0 && speed < 4.0 && pr <= 0.0 && self.cmap.wet && tc > -30.0;
-            let conv_share = if fd.rate[h] > 0.0 { fd.conv / (fd.rate[h] + 1e-9) } else { 0.0 };
-            let thunder = pr >= 0.6 && tc >= 10.0 && e >= 9.0 && (conv_share > 0.15 || fd.kinds[h] == Some(StormKind::Tropical));
+            let shower = if pr > 0.0 { fd.shower[h] } else { 0.0 };
+            let thunder = pr * shower > 0.0 && {
+                let column = day_column.get_or_insert_with(|| {
+                    let day_c = dry.iter().map(|a| a.0).sum::<f64>() / dh;
+                    let rh = fd.base.0 / ph::es_hpa(mean(&fd.temps) - 273.15);
+                    air.lift(
+                        day_c,
+                        (rh * ph::es_hpa(day_c)).min(0.5 * s.p_s_hpa),
+                        s.p_s_hpa,
+                    )
+                });
+                // The parcel is the air before the rain cooled it.
+                let up = air.lift(dry[h].0, dry[h].1, p_h);
+                ph::thunder_heard(ph::ground_flashes_km2_h(
+                    air.cape_j_kg(&up, column, lapse_ln_p),
+                    pr * shower,
+                    s.sea,
+                ))
+            };
             let storm = speed >= 24.5;
             let sun = self.sun_elevation(s, t as f64 + 0.5);
-            let kind = crate::weather::extras::precip_kind(pr, sf, tc, tw, thunder, conv_share);
+            let kind = crate::weather::extras::precip_kind(pr, sf, tc, tw, thunder, shower);
             rows.push(HourWeather {
                 t_h: t,
                 day,
@@ -97,12 +222,20 @@ impl WeatherEngine {
                 thunder,
                 storm,
                 front: fd.fronts[h],
-                cyclone: if fd.winds[h] >= 8.0 { fd.kinds[h] } else { None },
+                cyclone: if fd.winds[h] >= 8.0 {
+                    fd.kinds[h]
+                } else {
+                    None
+                },
                 cyclone_wind_ms: fd.winds[h],
                 feels_like_c: ph::feels_like_c(tc, rh, speed),
                 wet_bulb_c: tw,
                 sun_elevation_deg: sun,
-                solar_phase: if self.cal.solar_h.is_some() { Some(lst) } else { None },
+                solar_phase: if self.cal.solar_h.is_some() {
+                    Some(lst)
+                } else {
+                    None
+                },
                 precip_kind: kind,
                 visibility_m: crate::weather::extras::visibility_m(fog, kind, pr),
             });
@@ -122,25 +255,43 @@ impl WeatherEngine {
 
     /// Weather of the hour containing t_h.
     pub fn hour(&self, p: WeatherPoint, t_h: f64) -> SkyResult<HourWeather> {
+        self.hour_shifted(p, t_h, 0.0)
+    }
+
+    /// The hour containing `t_h` in air that is `shift_k` warmer (below 0: colder) than the climate.
+    /// `hour(p, t_h)` is `hour_shifted(p, t_h, 0.0)`, bit for bit.
+    pub fn hour_shifted(&self, p: WeatherPoint, t_h: f64, shift_k: f64) -> SkyResult<HourWeather> {
         let t = fin(t_h, "t_h")?;
+        let shift_k = fin(shift_k, "shift_k")?;
         let s = self.site(p)?;
         let hour = t.floor() as i64;
         let dh = i64::from(self.cal.day_h);
         let day = hour.div_euclid(dh);
-        Ok(self.hours_of(&s, day)[(hour - day * dh) as usize])
+        Ok(self.hours_of(&s, day, shift_k)[(hour - day * dh) as usize])
     }
 
     /// `count` consecutive hours from floor(t0_h), oldest first.
     pub fn hours(&self, p: WeatherPoint, t0_h: i64, count: usize) -> SkyResult<Vec<HourWeather>> {
-        (0..count).map(|i| self.hour(p, (t0_h + i as i64) as f64)).collect()
+        (0..count)
+            .map(|i| self.hour(p, (t0_h + i as i64) as f64))
+            .collect()
     }
 
     /// [NEW] (p4 8) Batch / tile evaluation: `count` hours from t0_h at every point (outer index = point,
     /// in input order). The tile is walked day-major, so each storm sample time is prepared once and
     /// shared by all points. Every row equals `hours(p, t0_h, count)` exactly.
-    pub fn hours_tile(&self, points: &[WeatherPoint], t0_h: i64, count: usize) -> SkyResult<Vec<Vec<HourWeather>>> {
-        let sites = points.iter().map(|p| self.site(*p)).collect::<SkyResult<Vec<_>>>()?;
-        let mut out: Vec<Vec<HourWeather>> = sites.iter().map(|_| Vec::with_capacity(count)).collect();
+    pub fn hours_tile(
+        &self,
+        points: &[WeatherPoint],
+        t0_h: i64,
+        count: usize,
+    ) -> SkyResult<Vec<Vec<HourWeather>>> {
+        let sites = points
+            .iter()
+            .map(|p| self.site(*p))
+            .collect::<SkyResult<Vec<_>>>()?;
+        let mut out: Vec<Vec<HourWeather>> =
+            sites.iter().map(|_| Vec::with_capacity(count)).collect();
         if count == 0 {
             return Ok(out);
         }
@@ -148,8 +299,13 @@ impl WeatherEngine {
         let dh = i64::from(self.cal.day_h);
         for day in t0_h.div_euclid(dh)..=(t1 - 1).div_euclid(dh) {
             for (s, rows) in sites.iter().zip(out.iter_mut()) {
-                let day_rows = self.hours_of(s, day);
-                rows.extend(day_rows.iter().filter(|r| r.t_h >= t0_h && r.t_h < t1).copied());
+                let day_rows = self.hours_of(s, day, 0.0);
+                rows.extend(
+                    day_rows
+                        .iter()
+                        .filter(|r| r.t_h >= t0_h && r.t_h < t1)
+                        .copied(),
+                );
             }
         }
         Ok(out)
@@ -162,7 +318,8 @@ impl WeatherEngine {
     }
 
     pub(super) fn wave_flags(&self, s: &Site, day: i64) -> (bool, bool, f64) {
-        let limit = 1.5 * math::sqrt(s.sigma_t * s.sigma_t * (0.92 * 0.92 + 0.4 * 0.4 + 1.25 * 1.25) + 2.0);
+        let limit =
+            1.5 * math::sqrt(s.sigma_t * s.sigma_t * (0.92 * 0.92 + 0.4 * 0.4 + 1.25 * 1.25) + 2.0);
         let an: Vec<f64> = (-2..=2).map(|k| self.day_temp_anom(s, day + k)).collect();
         let heat = (0..3).any(|i| an[i..i + 3].iter().all(|&v| v >= limit));
         let cold = (0..3).any(|i| an[i..i + 3].iter().all(|&v| v <= -limit));
@@ -173,7 +330,7 @@ impl WeatherEngine {
     pub fn day(&self, p: WeatherPoint, day: f64) -> SkyResult<DayWeather> {
         let day = Self::index(day, "day")?;
         let s = self.site(p)?;
-        let rows = self.hours_of(&s, day);
+        let rows = self.hours_of(&s, day, 0.0);
         let n = rows.len() as f64;
         let (heat, cold, anom) = self.wave_flags(&s, day);
         let mo = self.cal.month_of_day(day);
@@ -186,7 +343,10 @@ impl WeatherEngine {
             lon: s.lon,
             temp_c: avg(&|r| r.temp_c),
             temp_min_c: rows.iter().map(|r| r.temp_c).fold(f64::INFINITY, f64::min),
-            temp_max_c: rows.iter().map(|r| r.temp_c).fold(f64::NEG_INFINITY, f64::max),
+            temp_max_c: rows
+                .iter()
+                .map(|r| r.temp_c)
+                .fold(f64::NEG_INFINITY, f64::max),
             temp_anomaly_k: anom,
             rh_pct: avg(&|r| r.rh_pct),
             vapor_hpa: avg(&|r| r.vapor_hpa),
@@ -221,7 +381,10 @@ impl WeatherEngine {
         let spi = self.spi3(s, t1);
         let spread = 2.2 + s.a_d * 0.6;
         let snow_est = precip * math::norm_cdf((273.15 + 0.8 - temp) / spread.max(0.5));
-        let seasonal = 1.0 + s.a_p * sinc(PI * (t1 - t0) / self.cal.year_h) * math::cos(self.theta(0.5 * (t0 + t1), s.lag_rad));
+        let seasonal = 1.0
+            + s.a_p
+                * sinc(PI * (t1 - t0) / self.cal.year_h)
+                * math::cos(self.theta(0.5 * (t0 + t1), s.lag_rad));
         MonthWeather {
             month,
             lat: s.lat,
@@ -257,12 +420,20 @@ impl WeatherEngine {
         if detail {
             let d0 = self.cal.month_start(month);
             let d1 = self.cal.month_start(month + 1);
-            let days: Vec<DayWeather> = (d0..d1).map(|d| self.day(p, d as f64)).collect::<SkyResult<_>>()?;
+            let days: Vec<DayWeather> = (d0..d1)
+                .map(|d| self.day(p, d as f64))
+                .collect::<SkyResult<_>>()?;
             out.detail = Some(MonthDetail {
                 rain_mm: days.iter().map(|d| d.rain_mm).sum(),
                 snow_mm: days.iter().map(|d| d.snow_mm).sum(),
-                temp_min_c: days.iter().map(|d| d.temp_min_c).fold(f64::INFINITY, f64::min),
-                temp_max_c: days.iter().map(|d| d.temp_max_c).fold(f64::NEG_INFINITY, f64::max),
+                temp_min_c: days
+                    .iter()
+                    .map(|d| d.temp_min_c)
+                    .fold(f64::INFINITY, f64::min),
+                temp_max_c: days
+                    .iter()
+                    .map(|d| d.temp_max_c)
+                    .fold(f64::NEG_INFINITY, f64::max),
                 wet_days: days.iter().filter(|d| d.precip_mm >= 1.0).count() as u32,
                 heatwave_days: days.iter().filter(|d| d.heatwave).count() as u32,
                 coldwave_days: days.iter().filter(|d| d.coldwave).count() as u32,
@@ -278,12 +449,24 @@ impl WeatherEngine {
         let month = Self::index(month, "month")?;
         let s = self.site(p)?;
         let dh = f64::from(self.cal.day_h);
-        let (t0, t1) = (self.cal.month_start(month) as f64 * dh, self.cal.month_start(month + 1) as f64 * dh);
-        Ok((self.norm_mean(&s, t0, t1) - 273.15, self.precip_norm(&s, t0, t1)))
+        let (t0, t1) = (
+            self.cal.month_start(month) as f64 * dh,
+            self.cal.month_start(month + 1) as f64 * dh,
+        );
+        Ok((
+            self.norm_mean(&s, t0, t1) - 273.15,
+            self.precip_norm(&s, t0, t1),
+        ))
     }
 
     /// n x n grid of day() around a centre; nodes equal day() exactly.
-    pub fn region_day(&self, center: WeatherPoint, day: f64, radius_km: f64, n: usize) -> SkyResult<RegionDay> {
+    pub fn region_day(
+        &self,
+        center: WeatherPoint,
+        day: f64,
+        radius_km: f64,
+        n: usize,
+    ) -> SkyResult<RegionDay> {
         if n < 1 {
             return Err(crate::error::invalid("n", "must be >= 1"));
         }
@@ -292,12 +475,23 @@ impl WeatherEngine {
         let dlat = math::to_deg(radius_km / self.input.planet.radius_km);
         let mut points = Vec::with_capacity(n * n);
         for a in 0..n {
-            let fy = if n == 1 { 0.0 } else { 2.0 * a as f64 / (n - 1) as f64 - 1.0 };
+            let fy = if n == 1 {
+                0.0
+            } else {
+                2.0 * a as f64 / (n - 1) as f64 - 1.0
+            };
             let la = (center.lat_deg + fy * dlat).clamp(-89.9, 89.9);
             let dlon = dlat / math::cos(math::to_rad(la)).max(0.05);
             for o in 0..n {
-                let fx = if n == 1 { 0.0 } else { 2.0 * o as f64 / (n - 1) as f64 - 1.0 };
-                points.push(self.day(WeatherPoint::new(la, center.lon_deg + fx * dlon), day_i as f64)?);
+                let fx = if n == 1 {
+                    0.0
+                } else {
+                    2.0 * o as f64 / (n - 1) as f64 - 1.0
+                };
+                points.push(self.day(
+                    WeatherPoint::new(la, center.lon_deg + fx * dlon),
+                    day_i as f64,
+                )?);
             }
         }
         let m = points.len() as f64;
@@ -358,11 +552,18 @@ impl WeatherEngine {
             version: STATE_VERSION,
             seed: self.seed,
             climate_hash: self.hash,
-            climate: if include_climate { Some(self.input.clone()) } else { None },
+            climate: if include_climate {
+                Some(self.input.clone())
+            } else {
+                None
+            },
         }
     }
 
-    pub fn from_state(state: &WeatherState, climate: Option<WeatherInput>) -> SkyResult<WeatherEngine> {
+    pub fn from_state(
+        state: &WeatherState,
+        climate: Option<WeatherInput>,
+    ) -> SkyResult<WeatherEngine> {
         if state.version != STATE_VERSION {
             return Err(SkyError::StateVersion);
         }
@@ -393,7 +594,13 @@ impl WeatherEngine {
     }
 
     /// Growing/heating degree days over [day0, day1): sum of max(0, mean - base). [NEW] (p4 8)
-    pub fn degree_days(&self, p: WeatherPoint, day0: i64, day1: i64, base_c: f64) -> SkyResult<f64> {
+    pub fn degree_days(
+        &self,
+        p: WeatherPoint,
+        day0: i64,
+        day1: i64,
+        base_c: f64,
+    ) -> SkyResult<f64> {
         let base = fin(base_c, "base_c")?;
         let mut acc = Vec::new();
         for d in day0..day1 {

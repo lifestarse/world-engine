@@ -23,14 +23,29 @@ pub struct MenuEntry {
 }
 
 /// The menu: each verb with default args (and the extra eat-out and buy-groceries rows).
-pub fn action_menu(verbs: &BTreeMap<VerbKey, Role>, econ: Option<&Econ>, exhausted: u8, ctx: &OpenCtx<'_>) -> Vec<MenuEntry> {
+pub fn action_menu(
+    verbs: &BTreeMap<VerbKey, Role>,
+    econ: Option<&Econ>,
+    exhausted: u8,
+    ctx: &OpenCtx<'_>,
+) -> Vec<MenuEntry> {
     let mut rows = Vec::new();
     for (verb, role) in verbs {
         let mut variants = vec![VerbArgs::default()];
         match verb.as_str() {
-            "eat" => variants.push(VerbArgs { where_: Some(crate::person::verbs::EatWhere::Out), ..VerbArgs::default() }),
+            "eat" => variants.push(VerbArgs {
+                where_: Some(crate::person::verbs::EatWhere::Out),
+                ..VerbArgs::default()
+            }),
             "buy" => {
-                variants = ["groceries", "soap", "water"].iter().map(|g| VerbArgs { good: Some(crate::person::money::good(g)), count: Some(1), ..VerbArgs::default() }).collect();
+                variants = ["groceries", "soap", "water"]
+                    .iter()
+                    .map(|g| VerbArgs {
+                        good: Some(crate::person::money::good(g)),
+                        count: Some(1),
+                        ..VerbArgs::default()
+                    })
+                    .collect();
             }
             _ => {}
         }
@@ -40,7 +55,13 @@ pub fn action_menu(verbs: &BTreeMap<VerbKey, Role>, econ: Option<&Econ>, exhaust
                 Ok(p) => (Some(p), None),
                 Err(l) => (None, Some(l)),
             };
-            rows.push(MenuEntry { verb: verb.clone(), role: *role, args, plan, refused });
+            rows.push(MenuEntry {
+                verb: verb.clone(),
+                role: *role,
+                args,
+                plan,
+                refused,
+            });
         }
     }
     rows
@@ -55,7 +76,7 @@ pub fn available(menu: &[MenuEntry]) -> Vec<&MenuEntry> {
 mod tests {
     use super::*;
     use crate::agency::queue::default_verbs;
-    use crate::person::money::{Stock, Wallet};
+    use crate::person::money::{SitePrices, Stock, Wallet};
     use crate::person::work::WeekCalendar;
     use we_core::time::LocalDay;
     use we_core::units::Money;
@@ -63,16 +84,32 @@ mod tests {
     #[test]
     fn menu_rows() {
         let cal = WeekCalendar { offset: 0 };
-        let e = Econ { wallet: Wallet { cash: Money(500) }, stock: Stock::start(), ..Econ::default() };
-        let ctx = OpenCtx { minute: 600, day_minutes: 1440, day: LocalDay(0), cal: &cal, ref_income: Money(9000) };
+        let e = Econ {
+            wallet: Wallet { cash: Money(500) },
+            stock: Stock::start(),
+            ..Econ::default()
+        };
+        let ctx = OpenCtx {
+            minute: 600,
+            day_minutes: 1440,
+            day: LocalDay(0),
+            cal: &cal,
+            prices: SitePrices::normal(Money(9000)),
+        };
         let m = action_menu(&default_verbs(true), Some(&e), 0, &ctx);
         assert_eq!(m, action_menu(&default_verbs(true), Some(&e), 0, &ctx));
         let av = available(&m);
         assert!(av.iter().any(|r| r.verb.as_str() == "cook"));
         assert!(av.iter().any(|r| r.verb.as_str() == "buy"));
-        assert!(m.iter().any(|r| r.verb.as_str() == "work" && r.refused == Some(ResourceLaw::PlaceClosed)));
-        assert!(m.iter().any(|r| r.verb.as_str() == "pay_rent" && r.refused == Some(ResourceLaw::ArgsValue)));
+        assert!(m
+            .iter()
+            .any(|r| r.verb.as_str() == "work" && r.refused == Some(ResourceLaw::PlaceClosed)));
+        assert!(m
+            .iter()
+            .any(|r| r.verb.as_str() == "pay_rent" && r.refused == Some(ResourceLaw::ArgsValue)));
         let none = action_menu(&default_verbs(true), None, 0, &ctx);
-        assert!(none.iter().all(|r| r.refused == Some(ResourceLaw::ActorEcon)));
+        assert!(none
+            .iter()
+            .all(|r| r.refused == Some(ResourceLaw::ActorEcon)));
     }
 }

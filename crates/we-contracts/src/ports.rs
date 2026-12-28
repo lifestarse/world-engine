@@ -9,7 +9,9 @@ use crate::control::Observation;
 use crate::error::PortResult;
 use crate::genesis::{GenesisSpec, GiftKey, TechTier};
 use crate::keys::*;
-use crate::polity::{Coexistence, GenesisCounts, MapLore, PolityQuery, SocietyFault, SocietyWorld};
+use crate::polity::{
+    Coexistence, GenesisCounts, HomeTest, MapLore, PolityQuery, SocietyFault, SocietyWorld,
+};
 use crate::scales::*;
 use crate::world::*;
 use std::sync::Arc;
@@ -85,13 +87,28 @@ pub trait Life {
     fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> PortResult<bool>;
     /// `Ok(None)` = no minds; a failure is an error, never `None`.
     fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> PortResult<Option<Biosphere>>;
-    fn genesis_biosphere(&self, c: &PlanetConditions, spec: &GenesisSpec, year: CosmicYear) -> PortResult<Biosphere>;
-    fn body_facts(&self, p: &SpeciesProfile, seed: WorldSeed, age_years: f64) -> PortResult<BodyFacts>;
+    fn genesis_biosphere(
+        &self,
+        c: &PlanetConditions,
+        spec: &GenesisSpec,
+        year: CosmicYear,
+    ) -> PortResult<Biosphere>;
+    fn body_facts(
+        &self,
+        p: &SpeciesProfile,
+        seed: WorldSeed,
+        age_years: f64,
+    ) -> PortResult<BodyFacts>;
     /// Deterministic by the stream key.
     fn young_body(&self, p: &SpeciesProfile, rng: Stream) -> PortResult<BodyDraft>;
     /// A genesis body of the species `p` (a species of the genesis biosphere): sex and age from the
     /// spec when given; drawn from the stream otherwise.
-    fn genesis_body(&self, p: &SpeciesProfile, spec: &GenesisSpec, rng: Stream) -> PortResult<BodyDraft>;
+    fn genesis_body(
+        &self,
+        p: &SpeciesProfile,
+        spec: &GenesisSpec,
+        rng: Stream,
+    ) -> PortResult<BodyDraft>;
     /// Does not affect memory.
     fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> PortResult<f64>;
 }
@@ -101,32 +118,105 @@ pub trait Life {
 /// an empty map or a degenerate home. `SocietyWorld.tech` is `WorldConfig.tech`.
 pub trait Society {
     /// The map at `year` with its lore. MUST pass population_errors.
-    fn political_map(&self, w: &SocietyWorld<'_>, year: CosmicYear, gifts: &[GiftKey]) -> Result<(PoliticalMap, MapLore), SocietyFault>;
-    /// MUST pass population_errors and home_setup_errors. `site_ok(lat, lon)`, when given, must accept
-    /// the centre of the home settlement and of every settlement a known person of the home lives in
-    /// (relatives who live elsewhere): the caller knows the weather and the body, the society does not.
-    fn genesis_home(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, year: CosmicYear, site_ok: Option<&dyn Fn(f64, f64) -> bool>) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyFault>;
-    fn scene_point(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, q: &PlaceQuery) -> Result<ScenePoint, SocietyFault>;
+    fn political_map(
+        &self,
+        w: &SocietyWorld<'_>,
+        year: CosmicYear,
+        gifts: &[GiftKey],
+    ) -> Result<(PoliticalMap, MapLore), SocietyFault>;
+    /// MUST pass population_errors and home_setup_errors. The caller knows the bodies, the weather and the water,
+    /// the society does not.
+    ///
+    /// `head` is asked once, with the profile of the species the home is placed for, before anything of the
+    /// household is drawn; its refusal is `SocietyFault::Head`.
+    ///
+    /// `test`: the first settlement in draw order lived in for `test.days` days is the home. If none is, the
+    /// tried one lived in longest (ties: draw order), and `MapLore::home_days` < `test.days` tells it. A relative
+    /// who lives away lives in a neighbour settlement that passes; if the home itself does not pass, in the best
+    /// neighbour when that is better than the home, else at home. None = no test: the first settlement drawn.
+    ///
+    /// Without a wanted species the next species of the lead order that has settlements and the asked tier is
+    /// tried when a species has no home on land; `MapLore::species` names the one taken: name it in the spec of
+    /// every later query.
+    fn genesis_home(
+        &self,
+        w: &SocietyWorld<'_>,
+        spec: &GenesisSpec,
+        year: CosmicYear,
+        head: &dyn Fn(&SpeciesProfile) -> Result<HeadFacts, String>,
+        test: Option<&HomeTest<'_>>,
+    ) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyFault>;
+    fn scene_point(
+        &self,
+        planet: &dyn PlanetHandle,
+        m: &PoliticalMap,
+        q: &PlaceQuery,
+    ) -> Result<ScenePoint, SocietyFault>;
     /// Same history as genesis_home at home_year.
-    fn genesis_map(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<(PoliticalMap, MapLore), SocietyFault>;
+    fn genesis_map(
+        &self,
+        w: &SocietyWorld<'_>,
+        spec: &GenesisSpec,
+        home_year: CosmicYear,
+        year: CosmicYear,
+    ) -> Result<(PoliticalMap, MapLore), SocietyFault>;
     /// The countries, their people and the owner of every settlement of `genesis_map` at the same
-    /// arguments (`GenesisCounts::of` that map), without its names and its lore.
-    fn genesis_counts(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, year: CosmicYear) -> Result<GenesisCounts, SocietyFault>;
+    /// arguments (`GenesisCounts::of(map, lore)`), without its names.
+    fn genesis_counts(
+        &self,
+        w: &SocietyWorld<'_>,
+        spec: &GenesisSpec,
+        home_year: CosmicYear,
+        year: CosmicYear,
+    ) -> Result<GenesisCounts, SocietyFault>;
     /// The tech timeline of the genesis world: the tier of the genesis species at `home_year` and its
     /// steps (year, new tier) in (floor(home_year), to], ascending by year. The same tech source as the
     /// maps (`SocietyWorld.tech`): the tier equals `genesis_map(.., home_year, home_year)`'s `tech`.
-    fn genesis_tech(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear, to: i64) -> Result<(TechTier, Vec<(i64, TechTier)>), SocietyFault>;
+    fn genesis_tech(
+        &self,
+        w: &SocietyWorld<'_>,
+        spec: &GenesisSpec,
+        home_year: CosmicYear,
+        to: i64,
+    ) -> Result<(TechTier, Vec<(i64, TechTier)>), SocietyFault>;
     /// Nearest settlement + local density here.
-    fn point_at(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, lat: f64, lon: f64) -> Result<ScenePoint, SocietyFault>;
-    fn trip(&self, planet: &dyn PlanetHandle, m: &PoliticalMap, from: &ScenePoint, settlement: SiteId) -> Result<Trip, NoLandRoute>;
+    fn point_at(
+        &self,
+        planet: &dyn PlanetHandle,
+        m: &PoliticalMap,
+        lat: f64,
+        lon: f64,
+    ) -> Result<ScenePoint, SocietyFault>;
+    fn trip(
+        &self,
+        planet: &dyn PlanetHandle,
+        m: &PoliticalMap,
+        from: &ScenePoint,
+        settlement: SiteId,
+    ) -> Result<Trip, NoLandRoute>;
     /// The s04 B.5 polity world at `year`: ownership, capitals and people from the history behind
     /// `political_map`, run on from there with the full state model.
-    fn polity(&self, w: &SocietyWorld<'_>, year: CosmicYear, gifts: &[GiftKey]) -> Result<Box<dyn PolityQuery>, SocietyFault>;
+    fn polity(
+        &self,
+        w: &SocietyWorld<'_>,
+        year: CosmicYear,
+        gifts: &[GiftKey],
+    ) -> Result<Box<dyn PolityQuery>, SocietyFault>;
     /// The polity world of a genesis world: the same history and settlement people as genesis_map at
     /// home_year (a genesis biosphere is allowed). A map place's state is `PolityQuery::state_of(cell)`.
-    fn genesis_polity(&self, w: &SocietyWorld<'_>, spec: &GenesisSpec, home_year: CosmicYear) -> Result<Box<dyn PolityQuery>, SocietyFault>;
+    fn genesis_polity(
+        &self,
+        w: &SocietyWorld<'_>,
+        spec: &GenesisSpec,
+        home_year: CosmicYear,
+    ) -> Result<Box<dyn PolityQuery>, SocietyFault>;
     /// s04 8.9 multi-species coexistence: per-species polity layers and contact edges at `year`.
-    fn coexistence(&self, w: &SocietyWorld<'_>, year: CosmicYear, gifts: &[GiftKey]) -> Result<Coexistence, SocietyFault>;
+    fn coexistence(
+        &self,
+        w: &SocietyWorld<'_>,
+        year: CosmicYear,
+        gifts: &[GiftKey],
+    ) -> Result<Coexistence, SocietyFault>;
 }
 
 /// An open scene.
@@ -164,7 +254,13 @@ pub trait Knowledge {
     /// Number accepted.
     fn ingest(&self, l: &mut Self::Ledger, rows: &[MemoryRow]) -> usize;
     /// MUST pass memory_topic_errors.
-    fn genesis_rows(&self, spec: &GenesisSpec, home: &HomeSetup, actor: ActorId, t: Instant) -> Vec<MemoryRow>;
+    fn genesis_rows(
+        &self,
+        spec: &GenesisSpec,
+        home: &HomeSetup,
+        actor: ActorId,
+        t: Instant,
+    ) -> Vec<MemoryRow>;
     fn body_lost(&self, l: &mut Self::Ledger, actor: ActorId, t: Instant);
     fn body_gained(&self, l: &mut Self::Ledger, actor: ActorId, t: Instant);
     /// Top-ranked rows the bearer remembers (limit 40 by default); the observation builder maps them to handles.
@@ -189,9 +285,11 @@ pub trait WoundTierPort {
     fn shock(&self, w: &Wound) -> Known<u8>;
     /// None = not a wound worth a tier (severity 0).
     fn tier(&self, w: &Wound) -> Known<Option<WoundTier>> {
-        self.lethality(w).zip(self.shock(w)).and_then(|(l, s)| match crate::body::tier_from(w.severity, l, s) {
-            Ok(t) => Known::Value(t),
-            Err(_) => Known::Gap(we_core::gap::Gap::new("contracts.wound.tier_input")),
+        self.lethality(w).zip(self.shock(w)).and_then(|(l, s)| {
+            match crate::body::tier_from(w.severity, l, s) {
+                Ok(t) => Known::Value(t),
+                Err(_) => Known::Gap(we_core::gap::Gap::new("contracts.wound.tier_input")),
+            }
         })
     }
 }
@@ -212,7 +310,9 @@ pub enum TimedAct {
     /// One round of struggle or heavy work.
     Round,
     /// Walk `n` steps.
-    Step { n: u32 },
+    Step {
+        n: u32,
+    },
 }
 
 /// How long short acts take a given body (requests/we-acts-social.md 6).
@@ -235,7 +335,19 @@ mod tests {
     use crate::validate::Record;
 
     #[allow(clippy::too_many_arguments)]
-    fn _object_safe(_: &dyn PlanetHandle, _: &dyn PlanetCosmos, _: &dyn Life, _: &dyn Society, _: &dyn SceneHandle, _: &dyn ScenePort, _: &dyn ActPort, _: &dyn WoundTierPort, _: &dyn BodyTiming, _: &dyn Knowledge<Ledger = Vec<MemoryRow>>) {}
+    fn _object_safe(
+        _: &dyn PlanetHandle,
+        _: &dyn PlanetCosmos,
+        _: &dyn Life,
+        _: &dyn Society,
+        _: &dyn SceneHandle,
+        _: &dyn ScenePort,
+        _: &dyn ActPort,
+        _: &dyn WoundTierPort,
+        _: &dyn BodyTiming,
+        _: &dyn Knowledge<Ledger = Vec<MemoryRow>>,
+    ) {
+    }
 
     struct Mem;
     impl Knowledge for Mem {
@@ -249,7 +361,13 @@ mod tests {
             l.extend(ok);
             n
         }
-        fn genesis_rows(&self, _: &GenesisSpec, _: &HomeSetup, _: ActorId, _: Instant) -> Vec<MemoryRow> {
+        fn genesis_rows(
+            &self,
+            _: &GenesisSpec,
+            _: &HomeSetup,
+            _: ActorId,
+            _: Instant,
+        ) -> Vec<MemoryRow> {
             Vec::new()
         }
         fn body_lost(&self, _: &mut Vec<MemoryRow>, _: ActorId, _: Instant) {}
@@ -264,7 +382,10 @@ mod tests {
             serde_json::to_string(l).unwrap_or_default()
         }
         fn load(&self, text: &str) -> Result<Vec<MemoryRow>, crate::error::ContractError> {
-            serde_json::from_str(text).map_err(|e| crate::error::ContractError::Parse { what: "ledger", reason: e.to_string() })
+            serde_json::from_str(text).map_err(|e| crate::error::ContractError::Parse {
+                what: "ledger",
+                reason: e.to_string(),
+            })
         }
     }
 
@@ -276,7 +397,14 @@ mod tests {
         let text = k.dump(&l);
         assert_eq!(k.load(&text).unwrap(), l);
         assert!(k.load("{").is_err());
-        assert!(k.top(&l, ActorId::Person(PersonId(1)), Instant::ZERO, KNOWLEDGE_LIMIT).is_empty());
+        assert!(k
+            .top(
+                &l,
+                ActorId::Person(PersonId(1)),
+                Instant::ZERO,
+                KNOWLEDGE_LIMIT
+            )
+            .is_empty());
     }
 
     struct Refuser;
@@ -292,7 +420,10 @@ mod tests {
     #[test]
     fn act_stub_never_changes_world() {
         let mut p = Refuser;
-        let r = ActionRequest::new(ActorId::Person(PersonId(1)), crate::keys::VerbKey::new("dig").unwrap());
+        let r = ActionRequest::new(
+            ActorId::Person(PersonId(1)),
+            crate::keys::VerbKey::new("dig").unwrap(),
+        );
         let o = p.act(&r);
         assert!(!o.done && o.effects.is_empty());
     }
@@ -313,8 +444,17 @@ mod tests {
 
     #[test]
     fn tier_port_default_rule() {
-        let w = Wound::new(WoundId(1), Some(BodyPart::Chest), WoundKind::Cut, 5, Instant::ZERO);
-        assert!(matches!(Tiers.tier(&w), Known::Value(Some(WoundTier::Mortal))));
+        let w = Wound::new(
+            WoundId(1),
+            Some(BodyPart::Chest),
+            WoundKind::Cut,
+            5,
+            Instant::ZERO,
+        );
+        assert!(matches!(
+            Tiers.tier(&w),
+            Known::Value(Some(WoundTier::Mortal))
+        ));
         let w9 = Wound { severity: 9, ..w };
         assert!(matches!(Tiers.tier(&w9), Known::Gap(_)));
     }

@@ -3,11 +3,14 @@
 //! packs per tech band. \[NEW\] the Python tables covered the Modern tier only; the pre-industrial rows
 //! here are this crate's own (w1 3.17 origins) and marked unverified.
 
-use crate::geo::Reason;
-use crate::tech::SizeTier;
+use crate::geo::{Ground, Reason};
+use crate::tech::{SizeTier, TECHS};
 use crate::{stream, DOM_HOME};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use we_contracts::genesis::TechTier;
+use we_contracts::scales::Sex;
+use we_contracts::world::HeadFacts;
 use we_core::rng::{KeyPart, Stream};
 
 pub struct HomeInput<'a> {
@@ -22,6 +25,10 @@ pub struct HomeInput<'a> {
     pub near: usize,
     pub country: u32,
     pub t_mean_c: f64,
+    /// \[NEW\] Age and sex of the head, and the ages his species works and pairs from.
+    pub head: HeadFacts,
+    /// \[NEW\] The ground within a daily walk (`geo::ground_at`).
+    pub ground: &'a BTreeSet<Ground>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +50,9 @@ pub struct Household {
     pub rent: i64,
     pub savings: i64,
     pub people: Vec<HomePerson>,
+    /// \[NEW\] The parent who earns, rents and owns here when the head is a child (index into `people`); None = the head.
+    /// Job, money and belongings are the holder's.
+    pub holder: Option<usize>,
     pub belongings: Vec<String>,
     pub street: u32,
     pub house: u32,
@@ -70,6 +80,55 @@ pub struct JobSpec {
     pub scope: JobScope,
     pub first_tier: u8,
     pub last_tier: u8,
+    /// \[NEW\] The ground the trade needs within a daily walk; None = it needs none.
+    #[serde(default)]
+    pub ground: Option<Ground>,
+    /// \[NEW\] A producer of food.
+    #[serde(default)]
+    pub food: bool,
+}
+
+/// \[NEW\] Where a person looks for work: the tier, the settlement and the land around the home.
+#[derive(Copy, Clone, Debug)]
+pub struct JobSite<'a> {
+    pub tier: u8,
+    /// Index of tier_of(urban): Hamlet 0 .. Metropolis 5.
+    pub rank: usize,
+    pub in_town: bool,
+    pub reasons: &'a [Reason],
+    pub ground: &'a BTreeSet<Ground>,
+}
+
+/// \[NEW\] The reasons of a settlement that open a trade there. The harbour of the map means a sea cell beside this one,
+/// which can be a hundred kilometres away: without water within a walk the reasons of the water open nothing.
+pub fn open_reasons(reasons: &[Reason], water: bool) -> Vec<Reason> {
+    let wet = |r: &Reason| {
+        matches!(
+            r,
+            Reason::Harbor
+                | Reason::Estuary
+                | Reason::Coast
+                | Reason::Lake
+                | Reason::Confluence
+                | Reason::River
+                | Reason::Crossing
+        )
+    };
+    reasons
+        .iter()
+        .copied()
+        .filter(|r| water || !wet(r))
+        .collect()
+}
+
+/// \[NEW\] Is there coin at this tier? Before it nobody has an income, a rent or savings.
+pub fn has_money(tier: TechTier) -> bool {
+    tier >= TechTier::Bronze
+}
+
+/// \[NEW\] Incomes in a settlement of a rank against the base of the country.
+pub fn rank_factor(rank: usize) -> f64 {
+    0.75 + 0.07 * rank as f64
 }
 
 /// The basic kit carried at a tier range.
@@ -119,7 +178,9 @@ impl HouseholdPack {
     pub fn builtin() -> &'static HouseholdPack {
         static PACK: std::sync::OnceLock<HouseholdPack> = std::sync::OnceLock::new();
         PACK.get_or_init(|| {
-            let parse = |s: &str| HouseholdPack::from_json(s).unwrap_or_else(|e| unreachable!("embedded pack: {e}"));
+            let parse = |s: &str| {
+                HouseholdPack::from_json(s).unwrap_or_else(|e| unreachable!("embedded pack: {e}"))
+            };
             let mut p = parse(PACK_PREMODERN);
             p.merge(parse(PACK_MODERN));
             p.name = "builtin".into();
@@ -141,37 +202,101 @@ impl HouseholdPack {
     /// The job rows open at a settlement with their F.5 weights: tier range and minimum rank met;
     /// anywhere (weight 2), in town only (weight 2), at a site tag (weight 3; farmland also counts
     /// outside a town). Pack order is kept, so a weighted draw over the result is deterministic.
-    pub fn job_rows(&self, tier: u8, rank: usize, in_town: bool, reasons: &[Reason]) -> Vec<(&JobSpec, f64)> {
-        self.jobs
+    ///
+    /// \[NEW\] A trade that needs a ground is open only where the ground is within a walk. In the countryside before the
+    /// industrial tier the crafts together hold the urban share of the tier (`TECHS`) and the producers of food the rest,
+    /// each group by its F.5 weights; with one of the two groups empty the F.5 weights stand.
+    pub fn job_rows(&self, at: &JobSite<'_>) -> Vec<(&JobSpec, f64)> {
+        let mut rows: Vec<(&JobSpec, f64)> = self
+            .jobs
             .iter()
-            .filter(|r| r.first_tier <= tier && tier <= r.last_tier && r.min_rank <= rank)
+            .filter(|r| r.first_tier <= at.tier && at.tier <= r.last_tier && r.min_rank <= at.rank)
+            .filter(|r| r.ground.is_none_or(|g| at.ground.contains(&g)))
             .filter_map(|r| match r.scope {
                 JobScope::Anywhere => Some((r, 2.0)),
-                JobScope::Town => in_town.then_some((r, 2.0)),
-                JobScope::Tag(t) => (reasons.contains(&t) || (t == Reason::Farmland && !in_town)).then_some((r, 3.0)),
+                JobScope::Town => at.in_town.then_some((r, 2.0)),
+                JobScope::Tag(t) => (at.reasons.contains(&t)
+                    || (t == Reason::Farmland && !at.in_town))
+                    .then_some((r, 3.0)),
             })
-            .collect()
+            .collect();
+        if at.tier < 5 && !at.in_town {
+            let sum = |food: bool| {
+                rows.iter()
+                    .filter(|r| r.0.food == food)
+                    .map(|r| r.1)
+                    .sum::<f64>()
+            };
+            let (land, craft) = (sum(true), sum(false));
+            if land > 0.0 && craft > 0.0 {
+                let urban = TECHS[usize::from(at.tier)].urban;
+                for r in &mut rows {
+                    r.1 = if r.0.food {
+                        r.1 / land * (1.0 - urban)
+                    } else {
+                        r.1 / craft * urban
+                    };
+                }
+            }
+        }
+        rows
+    }
+
+    /// \[NEW\] What a worker of the tier carries: the basic kit and the thing of the trade.
+    pub fn outfit(&self, tier: u8, occupation: Option<&str>) -> Vec<String> {
+        let kit = self
+            .kit
+            .iter()
+            .filter(|k| k.first_tier <= tier && tier <= k.last_tier)
+            .flat_map(|k| k.items.iter().cloned());
+        let tool = occupation
+            .and_then(|o| {
+                self.jobs
+                    .iter()
+                    .find(|j| j.occupation == o && j.first_tier <= tier && tier <= j.last_tier)
+            })
+            .map(|j| j.item.clone());
+        kit.chain(tool).collect()
     }
 
     /// Keys must be valid property / good keys, wages positive, tier ranges ordered, and every tier from
-    /// 'tiers' must have at least one rank-0 job anywhere (so every draw finds a job).
+    /// 'tiers' must have at least one rank-0 job anywhere that needs no ground (so every draw finds a job).
     pub fn validate(&self, tiers: impl IntoIterator<Item = u8>) -> Result<(), PackError> {
-        let bad = |k: &str| PackError::BadKey { pack: self.name.clone(), key: k.to_string() };
+        let bad = |k: &str| PackError::BadKey {
+            pack: self.name.clone(),
+            key: k.to_string(),
+        };
         for (n, j) in self.jobs.iter().enumerate() {
             for k in [&j.occupation, &j.workplace] {
                 we_contracts::keys::PropKey::new(k.as_str()).map_err(|_| bad(k))?;
             }
             we_contracts::keys::GoodId::new(j.item.as_str()).map_err(|_| bad(&j.item))?;
             if !(j.wage > 0.0) || !j.wage.is_finite() || j.first_tier > j.last_tier {
-                return Err(PackError::BadRow { pack: self.name.clone(), row: n });
+                return Err(PackError::BadRow {
+                    pack: self.name.clone(),
+                    row: n,
+                });
             }
         }
-        for k in self.things.iter().chain(self.kit.iter().flat_map(|k| k.items.iter())) {
+        for k in self
+            .things
+            .iter()
+            .chain(self.kit.iter().flat_map(|k| k.items.iter()))
+        {
             we_contracts::keys::GoodId::new(k.as_str()).map_err(|_| bad(k))?;
         }
         for t in tiers {
-            if !self.jobs.iter().any(|j| j.first_tier <= t && t <= j.last_tier && j.min_rank == 0 && j.scope == JobScope::Anywhere) {
-                return Err(PackError::NoJob { pack: self.name.clone(), tier: t });
+            if !self.jobs.iter().any(|j| {
+                j.first_tier <= t
+                    && t <= j.last_tier
+                    && j.min_rank == 0
+                    && j.scope == JobScope::Anywhere
+                    && j.ground.is_none()
+            }) {
+                return Err(PackError::NoJob {
+                    pack: self.name.clone(),
+                    tier: t,
+                });
             }
         }
         Ok(())
@@ -179,11 +304,29 @@ impl HouseholdPack {
 }
 
 /// The first site reason in the F.5 order.
-const TAG_ORDER: [Reason; 11] = [Reason::Harbor, Reason::Estuary, Reason::Coast, Reason::Lake, Reason::Confluence, Reason::River, Reason::Pass, Reason::Ore, Reason::Salt, Reason::Crossing, Reason::Trade];
+const TAG_ORDER: [Reason; 11] = [
+    Reason::Harbor,
+    Reason::Estuary,
+    Reason::Coast,
+    Reason::Lake,
+    Reason::Confluence,
+    Reason::River,
+    Reason::Pass,
+    Reason::Ore,
+    Reason::Salt,
+    Reason::Crossing,
+    Reason::Trade,
+];
 
 /// (relation, chance present, chance of living in the home settlement).
-const FAMILY: [(&str, f64, f64); 6] = [("mother", 0.90, 0.55), ("father", 0.78, 0.50), ("brother", 0.42, 0.45), ("sister", 0.42, 0.45), ("grandmother", 0.45, 0.40), ("grandfather", 0.25, 0.40)];
-
+const FAMILY: [(&str, f64, f64); 6] = [
+    ("mother", 0.90, 0.55),
+    ("father", 0.78, 0.50),
+    ("brother", 0.42, 0.45),
+    ("sister", 0.42, 0.45),
+    ("grandmother", 0.45, 0.40),
+    ("grandfather", 0.25, 0.40),
+];
 
 /// A weighted pick: `u` in [0, 1) walks the cumulative weights (None for no rows).
 pub fn weighted<T: Copy>(rows: &[(T, f64)], u: f64) -> Option<T> {
@@ -212,7 +355,10 @@ impl CountryMoney {
     pub fn of(seed: u64, country: u32) -> CountryMoney {
         let k = |x: &'static str| stream(seed, DOM_HOME).unit(("country", country, x));
         let unit = [1.0, 10.0, 100.0][((3.0 * k("unit")) as usize).min(2)];
-        CountryMoney { unit, base: (900.0 + 3300.0 * k("wealth")) * unit }
+        CountryMoney {
+            unit,
+            base: (900.0 + 3300.0 * k("wealth")) * unit,
+        }
     }
 
     /// The step incomes are rounded down to.
@@ -220,13 +366,10 @@ impl CountryMoney {
         10.0 * self.unit
     }
 
-    /// \[NEW\] What somebody who earns `income` here earns for the same work in the country with `other`.
-    pub fn income_in(self, income: i64, other: CountryMoney) -> i64 {
-        if self == other {
-            return income;
-        }
-        let step = other.step();
-        step.max((income as f64 * (other.base / self.base) / step).floor() * step) as i64
+    /// \[NEW\] What a usual job (wage 1) pays a month in a settlement of a rank, without the luck of a person.
+    pub fn reference(self, rank: usize) -> i64 {
+        let step = self.step();
+        step.max((self.base * rank_factor(rank) / step).floor() * step) as i64
     }
 }
 
@@ -250,74 +393,214 @@ impl Household {
             "capital"
         } else if i.in_town {
             // F.5 "in town -> size kind": the SizeTier key of the rank (hamlet .. metropolis).
-            [SizeTier::Hamlet, SizeTier::Village, SizeTier::Town, SizeTier::LargeTown, SizeTier::City, SizeTier::Metropolis][i.rank.min(5)].key()
+            [
+                SizeTier::Hamlet,
+                SizeTier::Village,
+                SizeTier::Town,
+                SizeTier::LargeTown,
+                SizeTier::City,
+                SizeTier::Metropolis,
+            ][i.rank.min(5)]
+            .key()
         } else if i.rank >= 2 {
             "suburb"
         } else {
             "countryside"
         };
-        // Job.
-        let rows = pack.job_rows(tier, i.rank, i.in_town, i.reasons);
-        let job: &JobSpec = weighted(&rows, u(&life, "job")).ok_or_else(|| PackError::NoJob { pack: pack.name.clone(), tier })?;
+        let child = i.head.age_years < i.head.work_age_y;
+        let money = has_money(i.tier);
+        // Job: that of the earner, the head or the holder.
+        let rows = pack.job_rows(&JobSite {
+            tier,
+            rank: i.rank,
+            in_town: i.in_town,
+            reasons: i.reasons,
+            ground: i.ground,
+        });
+        let job: &JobSpec = weighted(&rows, u(&life, "job")).ok_or_else(|| PackError::NoJob {
+            pack: pack.name.clone(),
+            tier,
+        })?;
         // Family.
         let mut people: Vec<HomePerson> = Vec::new();
         for (r, chance, here) in FAMILY {
             if u(&life, ("family", r)) < chance {
-                let away = (i.near > 0 && u(&life, ("family", r, "away")) >= here).then(|| ((u(&life, ("family", r, "where")) * i.near as f64) as usize).min(i.near - 1));
+                let away = (i.near > 0 && u(&life, ("family", r, "away")) >= here).then(|| {
+                    ((u(&life, ("family", r, "where")) * i.near as f64) as usize).min(i.near - 1)
+                });
                 people.push(HomePerson { relation: r, away });
             }
         }
-        let partner = u(&life, "partner") < 0.34;
+        // A child lives with a parent, who holds the home.
+        let parent_of = |p: &HomePerson| matches!(p.relation, "mother" | "father");
+        if child && !people.iter().any(|p| parent_of(p) && p.away.is_none()) {
+            match people.iter_mut().find(|p| parent_of(p)) {
+                Some(p) => p.away = None,
+                None => people.push(HomePerson {
+                    relation: "mother",
+                    away: None,
+                }),
+            }
+        }
+        let holder = if child {
+            people.iter().position(|p| parent_of(p) && p.away.is_none())
+        } else {
+            None
+        };
+        let partner = i.head.age_years >= i.head.partner_age_y && u(&life, "partner") < 0.34;
         if partner {
-            people.push(HomePerson { relation: if u(&life, "partner-kind") < 0.6 { "husband" } else { "partner" }, away: None });
-            if u(&life, "child") < 0.45 {
-                people.push(HomePerson { relation: if u(&life, "child-sex") < 0.5 { "son" } else { "daughter" }, away: None });
+            let with_child =
+                i.head.age_years >= i.head.partner_age_y + 1.0 && u(&life, "child") < 0.45;
+            let spouse = if i.head.sex == Sex::Male {
+                "wife"
+            } else {
+                "husband"
+            };
+            people.push(HomePerson {
+                relation: if with_child || u(&life, "partner-kind") < 0.6 {
+                    spouse
+                } else {
+                    "partner"
+                },
+                away: None,
+            });
+            if with_child {
+                people.push(HomePerson {
+                    relation: if u(&life, "child-sex") < 0.5 {
+                        "son"
+                    } else {
+                        "daughter"
+                    },
+                    away: None,
+                });
             }
         }
         if people.is_empty() {
-            let away = (i.near > 0 && u(&life, "cousin-away") < 0.5).then(|| ((u(&life, "cousin-where") * i.near as f64) as usize).min(i.near - 1));
-            people.push(HomePerson { relation: "cousin", away });
+            let away = (i.near > 0 && u(&life, "cousin-away") < 0.5)
+                .then(|| ((u(&life, "cousin-where") * i.near as f64) as usize).min(i.near - 1));
+            people.push(HomePerson {
+                relation: "cousin",
+                away,
+            });
         }
-        let parent_here = people.iter().any(|p| matches!(p.relation, "mother" | "father") && p.away.is_none());
-        // Housing: (key, rented).
-        let mut housing: Vec<((&'static str, bool), f64)> = if i.in_town {
-            vec![(("rented_flat", true), 4.0), (("rented_room", true), 3.0), (("dormitory", true), 1.0)]
+        let parent_here = people.iter().any(|p| parent_of(p) && p.away.is_none());
+        // Housing: (key, rented). Where there is no coin nobody rents.
+        let mut housing: Vec<((&'static str, bool), f64)> = if !money {
+            Vec::new()
+        } else if i.in_town {
+            vec![
+                (("rented_flat", true), 4.0),
+                (("rented_room", true), 3.0),
+                (("dormitory", true), 1.0),
+            ]
         } else {
-            vec![(("rented_house", true), 1.5), (("room_in_house", true), 1.5)]
+            vec![
+                (("rented_house", true), 1.5),
+                (("room_in_house", true), 1.5),
+            ]
         };
         if parent_here {
-            housing.push(((if i.in_town { "parents_flat" } else { "parents_house" }, false), if i.in_town { 3.0 } else { 6.0 }));
+            housing.push((
+                (
+                    if i.in_town {
+                        "parents_flat"
+                    } else {
+                        "parents_house"
+                    },
+                    false,
+                ),
+                if i.in_town { 3.0 } else { 6.0 },
+            ));
         }
         if partner {
-            housing.push(((if i.in_town { "own_flat_with_partner" } else { "own_house_with_partner" }, false), 6.0));
+            housing.push((
+                (
+                    if i.in_town {
+                        "own_flat_with_partner"
+                    } else {
+                        "own_house_with_partner"
+                    },
+                    false,
+                ),
+                6.0,
+            ));
         }
-        let (housing, rented) = weighted(&housing, u(&life, "housing")).unwrap_or(("rented_room", true));
+        let (housing, rented) = weighted(&housing, u(&life, "housing"))
+            .unwrap_or((if i.in_town { "own_flat" } else { "own_house" }, false));
         // Money (per country).
-        let money = CountryMoney::of(i.seed, i.country);
-        let (base, step) = (money.base, money.step());
-        let income = (step).max((base * job.wage * (0.75 + 0.07 * i.rank as f64) * (0.85 + 0.3 * u(&life, "income")) / step).floor() * step);
-        let rent = if rented { step.max((income * (0.2 + 0.18 * u(&life, "rent")) * if i.in_town { 1.0 } else { 0.7 } / step).floor() * step) } else { 0.0 };
+        let coin = CountryMoney::of(i.seed, i.country);
+        let (base, step) = (coin.base, coin.step());
+        let income = if money {
+            step.max(
+                (base * job.wage * rank_factor(i.rank) * (0.85 + 0.3 * u(&life, "income")) / step)
+                    .floor()
+                    * step,
+            )
+        } else {
+            0.0
+        };
+        let rent = if rented {
+            step.max(
+                (income * (0.2 + 0.18 * u(&life, "rent")) * if i.in_town { 1.0 } else { 0.7 }
+                    / step)
+                    .floor()
+                    * step,
+            )
+        } else {
+            0.0
+        };
         let us = u(&life, "savings");
         let savings = (income * 3.0 * us * us / step).floor() * step;
         // People around.
+        // A child works with nobody.
         for r in ["colleague", "boss", "friend", "neighbour"] {
-            people.push(HomePerson { relation: r, away: None });
+            if !(child && works_with_head(r)) {
+                people.push(HomePerson {
+                    relation: r,
+                    away: None,
+                });
+            }
         }
         if rented {
-            people.push(HomePerson { relation: "landlord", away: None });
+            people.push(HomePerson {
+                relation: "landlord",
+                away: None,
+            });
         }
         // Belongings.
-        let mut belongings: Vec<String> = pack.kit.iter().filter(|k| k.first_tier <= tier && tier <= k.last_tier).flat_map(|k| k.items.iter().cloned()).collect();
-        belongings.push(job.item.clone());
-        belongings.push(match (i.in_town, modern) {
-            (true, true) => "transit_pass",
-            (true, false) => "lantern",
-            (false, _) => "torch",
-        }.to_string());
-        belongings.push(if i.t_mean_c < 8.0 { "coat" } else if i.t_mean_c > 22.0 { "fan" } else if modern { "raincoat" } else { "cloak" }.to_string());
-        let mut things: Vec<(f64, &str)> = pack.things.iter().map(|t| (u(&life, ("thing", t.as_str())), t.as_str())).collect();
+        let mut belongings = pack.outfit(tier, Some(&job.occupation));
+        belongings.push(
+            match (i.in_town, modern) {
+                (true, true) => "transit_pass",
+                (true, false) => "lantern",
+                (false, _) => "torch",
+            }
+            .to_string(),
+        );
+        belongings.push(
+            if i.t_mean_c < 8.0 {
+                "coat"
+            } else if i.t_mean_c > 22.0 {
+                "fan"
+            } else if modern {
+                "raincoat"
+            } else {
+                "cloak"
+            }
+            .to_string(),
+        );
+        let mut things: Vec<(f64, &str)> = pack
+            .things
+            .iter()
+            .map(|t| (u(&life, ("thing", t.as_str())), t.as_str()))
+            .collect();
         things.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)));
-        belongings.extend(things.iter().take(2 + (3.0 * u(&life, "things")) as usize).map(|t| t.1.to_string()));
+        belongings.extend(
+            things
+                .iter()
+                .take(2 + (3.0 * u(&life, "things")) as usize)
+                .map(|t| t.1.to_string()),
+        );
         Ok(Household {
             place_kind,
             site_tag,
@@ -329,6 +612,7 @@ impl Household {
             rent: rent as i64,
             savings: savings as i64,
             people,
+            holder,
             belongings,
             street: (u(&life, "street") * 1000.0) as u32,
             house: 1 + (120.0 * u(&life, "house")) as u32,
@@ -343,7 +627,21 @@ impl Household {
 /// grandparents do not (the home record knows no ages, and these are the relations most likely too young or
 /// too old to work).
 pub fn known_person_works(relation: &str) -> bool {
-    works_with_head(relation) || matches!(relation, "mother" | "father" | "brother" | "sister" | "husband" | "wife" | "partner" | "cousin" | "friend" | "neighbour" | "landlord")
+    works_with_head(relation)
+        || matches!(
+            relation,
+            "mother"
+                | "father"
+                | "brother"
+                | "sister"
+                | "husband"
+                | "wife"
+                | "partner"
+                | "cousin"
+                | "friend"
+                | "neighbour"
+                | "landlord"
+        )
 }
 
 /// \[NEW\] (truth:T3) Whether a known person of a genesis home works where the head does, so that the job
@@ -356,30 +654,48 @@ pub fn works_with_head(relation: &str) -> bool {
 /// over the built-in pack's rows open where the person lives, keyed by the person
 /// (`draw[home]("job", pid)`), so it never moves the household's own draws: those are children of the
 /// "life" stream, and no other key of the domain starts with "job".
-pub fn person_job(seed: u64, pid: we_core::id::PersonId, tier: u8, rank: usize, in_town: bool, reasons: &[Reason]) -> Result<String, PackError> {
-    pick_job(seed, pid, tier, &HouseholdPack::builtin().job_rows(tier, rank, in_town, reasons))
+pub fn person_job(
+    seed: u64,
+    pid: we_core::id::PersonId,
+    at: &JobSite<'_>,
+) -> Result<String, PackError> {
+    pick_job(seed, pid, at.tier, &HouseholdPack::builtin().job_rows(at))
 }
 
 /// \[NEW\] \[unverified\] (truth:T3) The occupation of a colleague or the boss of the head: the draw of
 /// [`person_job`] (same key) over the rows open at the home settlement whose workplace is the head's.
 /// The head's own row is one of them, so a home always has an answer; a workplace with no open row is
 /// refused with [`PackError::NoJob`].
-pub fn coworker_job(seed: u64, pid: we_core::id::PersonId, tier: u8, rank: usize, in_town: bool, reasons: &[Reason], workplace: &str) -> Result<String, PackError> {
-    let mut rows = HouseholdPack::builtin().job_rows(tier, rank, in_town, reasons);
+pub fn coworker_job(
+    seed: u64,
+    pid: we_core::id::PersonId,
+    at: &JobSite<'_>,
+    workplace: &str,
+) -> Result<String, PackError> {
+    let mut rows = HouseholdPack::builtin().job_rows(at);
     rows.retain(|(j, _)| j.workplace == workplace);
-    pick_job(seed, pid, tier, &rows)
+    pick_job(seed, pid, at.tier, &rows)
 }
 
 /// The weighted pick of one person over rows of the built-in pack: `draw[home]("job", pid)`.
-fn pick_job(seed: u64, pid: we_core::id::PersonId, tier: u8, rows: &[(&JobSpec, f64)]) -> Result<String, PackError> {
+fn pick_job(
+    seed: u64,
+    pid: we_core::id::PersonId,
+    tier: u8,
+    rows: &[(&JobSpec, f64)],
+) -> Result<String, PackError> {
     let u = crate::stream(seed, crate::DOM_HOME).unit(("job", pid));
-    weighted(rows, u).map(|j| j.occupation.clone()).ok_or_else(|| PackError::NoJob { pack: HouseholdPack::builtin().name.clone(), tier })
+    weighted(rows, u)
+        .map(|j| j.occupation.clone())
+        .ok_or_else(|| PackError::NoJob {
+            pack: HouseholdPack::builtin().name.clone(),
+            tier,
+        })
 }
 
 /// s04b F.5 person_sex: fixed for gendered relation terms, else draw\[home.sex\](pid) < 0.5 -> female.
 /// `genesis_home` stores it in `KnownPerson::sex`.
-pub fn person_sex(seed: u64, relation: &str, pid: we_core::id::PersonId) -> we_contracts::scales::Sex {
-    use we_contracts::scales::Sex;
+pub fn person_sex(seed: u64, relation: &str, pid: we_core::id::PersonId) -> Sex {
     match relation {
         "mother" | "sister" | "grandmother" | "daughter" | "wife" | "aunt" | "niece" => Sex::Female,
         "father" | "brother" | "grandfather" | "son" | "husband" | "uncle" | "nephew" => Sex::Male,
@@ -397,39 +713,112 @@ pub fn person_sex(seed: u64, relation: &str, pid: we_core::id::PersonId) -> we_c
 mod tests {
     use super::*;
 
+    /// All five grounds.
+    fn all_ground() -> BTreeSet<Ground> {
+        BTreeSet::from([
+            Ground::Field,
+            Ground::Pasture,
+            Ground::Wood,
+            Ground::Game,
+            Ground::Water,
+        ])
+    }
+
+    fn head(age_years: f64, sex: Sex) -> HeadFacts {
+        HeadFacts {
+            age_years,
+            sex,
+            work_age_y: 12.0,
+            partner_age_y: 17.0,
+        }
+    }
+
+    /// The home of a medieval village without neighbours.
+    fn village(seed: u64, head: HeadFacts, ground: &BTreeSet<Ground>) -> HomeInput<'_> {
+        HomeInput {
+            seed,
+            tier: TechTier::Medieval,
+            in_town: false,
+            capital: false,
+            rank: 0,
+            reasons: &[],
+            near: 0,
+            country: 1,
+            t_mean_c: 10.0,
+            head,
+            ground,
+        }
+    }
+
     #[test]
     fn person_sex_follows_the_term() {
-        use we_contracts::scales::Sex;
         use we_core::id::PersonId;
         assert_eq!(person_sex(1, "mother", PersonId(5)), Sex::Female);
         assert_eq!(person_sex(1, "son", PersonId(5)), Sex::Male);
-        let f = (0..400u64).filter(|i| person_sex(1, "friend", PersonId(*i)) == Sex::Female).count();
+        let f = (0..400u64)
+            .filter(|i| person_sex(1, "friend", PersonId(*i)) == Sex::Female)
+            .count();
         assert!((150..250).contains(&f), "{f}");
-        assert_eq!(person_sex(1, "friend", PersonId(9)), person_sex(1, "friend", PersonId(9)));
+        assert_eq!(
+            person_sex(1, "friend", PersonId(9)),
+            person_sex(1, "friend", PersonId(9))
+        );
     }
 
     /// truth:T3: a known person only gets a job of a row open where they live.
     #[test]
     fn person_job_draws_only_open_rows() {
-        use std::collections::BTreeSet;
         use we_core::id::PersonId;
-        const TOWN_ONLY: [&str; 10] = ["merchant", "scribe", "guard", "innkeeper", "baker", "clerk", "engineer", "accountant", "cook", "programmer"];
+        const TOWN_ONLY: [&str; 10] = [
+            "merchant",
+            "scribe",
+            "guard",
+            "innkeeper",
+            "baker",
+            "clerk",
+            "engineer",
+            "accountant",
+            "cook",
+            "programmer",
+        ];
         const HARBOUR: [&str; 2] = ["fisher", "docker"];
         let pack = HouseholdPack::builtin();
         let places: [&[Reason]; 3] = [&[], &[Reason::Harbor], &[Reason::River, Reason::Ore]];
+        let (all, none) = (all_ground(), BTreeSet::new());
         let mut seen: BTreeSet<String> = BTreeSet::new();
         for t in TechTier::ALL {
             let tier = t.index() as u8;
             for rank in [0usize, 2, 5] {
                 for in_town in [false, true] {
-                    for reasons in places {
-                        let open: BTreeSet<&str> = pack.job_rows(tier, rank, in_town, reasons).iter().map(|(j, _)| j.occupation.as_str()).collect();
+                    for (reasons, ground) in
+                        places.into_iter().flat_map(|r| [(r, &all), (r, &none)])
+                    {
+                        let place = JobSite {
+                            tier,
+                            rank,
+                            in_town,
+                            reasons,
+                            ground,
+                        };
+                        let open: BTreeSet<&str> = pack
+                            .job_rows(&place)
+                            .iter()
+                            .map(|(j, _)| j.occupation.as_str())
+                            .collect();
                         for pid in 0..40u64 {
-                            let job = person_job(7, PersonId(pid), tier, rank, in_town, reasons).unwrap();
-                            let at = format!("{job} at tier {tier}, rank {rank}, in town {in_town}, {reasons:?}");
+                            let job = person_job(7, PersonId(pid), &place).unwrap();
+                            let at = format!("{job} at {place:?}");
                             assert!(open.contains(job.as_str()), "closed row: {at}");
-                            assert!(in_town || !TOWN_ONLY.contains(&job.as_str()), "town job in the countryside: {at}");
-                            assert!(reasons.contains(&Reason::Harbor) || !HARBOUR.contains(&job.as_str()), "harbour job without a harbour: {at}");
+                            assert!(
+                                in_town || !TOWN_ONLY.contains(&job.as_str()),
+                                "town job in the countryside: {at}"
+                            );
+                            assert!(
+                                (reasons.contains(&Reason::Harbor)
+                                    && ground.contains(&Ground::Water))
+                                    || !HARBOUR.contains(&job.as_str()),
+                                "harbour job without a harbour: {at}"
+                            );
                             seen.insert(job);
                         }
                     }
@@ -441,23 +830,49 @@ mod tests {
             assert!(seen.contains(*o), "{o} is never drawn");
         }
         // No row open: refused, not a made-up job.
-        assert_eq!(person_job(7, PersonId(1), 200, 0, false, &[]), Err(PackError::NoJob { pack: "builtin".into(), tier: 200 }));
+        assert_eq!(
+            person_job(
+                7,
+                PersonId(1),
+                &JobSite {
+                    tier: 200,
+                    rank: 0,
+                    in_town: false,
+                    reasons: &[],
+                    ground: &all
+                }
+            ),
+            Err(PackError::NoJob {
+                pack: "builtin".into(),
+                tier: 200
+            })
+        );
     }
 
     /// truth:T3: the job is a fixed function of the person, spread over every open row, and its key is
     /// not the key of the sex draw (with a shared key women and men would each get one half of the rows).
     #[test]
     fn person_job_is_deterministic_and_keyed_by_the_person() {
-        use std::collections::BTreeSet;
-        use we_contracts::scales::Sex;
         use we_core::id::PersonId;
-        let tier = TechTier::Medieval.index() as u8;
-        let open: BTreeSet<String> = HouseholdPack::builtin().job_rows(tier, 0, false, &[]).iter().map(|(j, _)| j.occupation.clone()).collect();
+        // In a town the rows weigh about the same, so 200 people meet every one of them.
+        let all = all_ground();
+        let place = JobSite {
+            tier: TechTier::Medieval.index() as u8,
+            rank: 0,
+            in_town: true,
+            reasons: &[],
+            ground: &all,
+        };
+        let open: BTreeSet<String> = HouseholdPack::builtin()
+            .job_rows(&place)
+            .iter()
+            .map(|(j, _)| j.occupation.clone())
+            .collect();
         assert!(open.len() > 1);
         let (mut women, mut men) = (BTreeSet::new(), BTreeSet::new());
         for pid in (0..400u64).map(PersonId) {
-            let job = person_job(7, pid, tier, 0, false, &[]).unwrap();
-            assert_eq!(person_job(7, pid, tier, 0, false, &[]).unwrap(), job);
+            let job = person_job(7, pid, &place).unwrap();
+            assert_eq!(person_job(7, pid, &place).unwrap(), job);
             match person_sex(7, "cousin", pid) {
                 Sex::Female => women.insert(job),
                 _ => men.insert(job),
@@ -470,20 +885,42 @@ mod tests {
     /// truth:T3: a colleague and a boss get a row of the head's workplace, and every such row is drawn.
     #[test]
     fn coworker_job_draws_every_row_of_the_workplace_and_no_other() {
-        use std::collections::BTreeSet;
         use we_core::id::PersonId;
+        let all = all_ground();
         for (tier, rank) in [(TechTier::Medieval, 2usize), (TechTier::Modern, 3)] {
             let t = tier.index() as u8;
-            let rows = HouseholdPack::builtin().job_rows(t, rank, true, &[Reason::Harbor]);
+            let place = JobSite {
+                tier: t,
+                rank,
+                in_town: true,
+                reasons: &[Reason::Harbor],
+                ground: &all,
+            };
+            let rows = HouseholdPack::builtin().job_rows(&place);
             let places: BTreeSet<&str> = rows.iter().map(|(j, _)| j.workplace.as_str()).collect();
-            assert!(places.len() > 1 && places.len() < rows.len(), "{tier:?}: a workplace with several rows is needed");
+            assert!(
+                places.len() > 1 && places.len() < rows.len(),
+                "{tier:?}: a workplace with several rows is needed"
+            );
             for w in places {
-                let want: BTreeSet<String> = rows.iter().filter(|(j, _)| j.workplace == w).map(|(j, _)| j.occupation.clone()).collect();
-                let got: BTreeSet<String> = (0..300u64).map(|pid| coworker_job(7, PersonId(pid), t, rank, true, &[Reason::Harbor], w).unwrap()).collect();
+                let want: BTreeSet<String> = rows
+                    .iter()
+                    .filter(|(j, _)| j.workplace == w)
+                    .map(|(j, _)| j.occupation.clone())
+                    .collect();
+                let got: BTreeSet<String> = (0..300u64)
+                    .map(|pid| coworker_job(7, PersonId(pid), &place, w).unwrap())
+                    .collect();
                 assert_eq!(got, want, "{tier:?} {w}");
             }
             // A workplace with no open row is refused, not answered with another job.
-            assert_eq!(coworker_job(7, PersonId(1), t, rank, true, &[Reason::Harbor], "nowhere"), Err(PackError::NoJob { pack: "builtin".into(), tier: t }));
+            assert_eq!(
+                coworker_job(7, PersonId(1), &place, "nowhere"),
+                Err(PackError::NoJob {
+                    pack: "builtin".into(),
+                    tier: t
+                })
+            );
         }
     }
 
@@ -491,21 +928,47 @@ mod tests {
     /// word in the draw fails here until it is put on one side.
     #[test]
     fn known_person_works_covers_every_drawn_relation() {
-        use std::collections::BTreeSet;
-        const WORKING: [&str; 12] = ["mother", "father", "brother", "sister", "husband", "partner", "cousin", "friend", "neighbour", "landlord", "colleague", "boss"];
+        const WORKING: [&str; 13] = [
+            "mother",
+            "father",
+            "brother",
+            "sister",
+            "husband",
+            "wife",
+            "partner",
+            "cousin",
+            "friend",
+            "neighbour",
+            "landlord",
+            "colleague",
+            "boss",
+        ];
         const OTHERS: [&str; 4] = ["son", "daughter", "grandmother", "grandfather"];
         // A cousin is drawn only for a person with no other family (about 2 homes in 1000).
+        let all = all_ground();
         let mut drawn: BTreeSet<&str> = BTreeSet::new();
         for seed in 0..1000u64 {
-            let i = HomeInput { seed, tier: TechTier::Medieval, in_town: false, capital: false, rank: 0, reasons: &[], near: 0, country: 1, t_mean_c: 10.0 };
-            drawn.extend(Household::draw(&i).unwrap().people.iter().map(|p| p.relation));
+            for sex in [Sex::Female, Sex::Male] {
+                drawn.extend(
+                    Household::draw(&village(seed, head(30.0, sex), &all))
+                        .unwrap()
+                        .people
+                        .iter()
+                        .map(|p| p.relation),
+                );
+            }
         }
-        assert_eq!(drawn, WORKING.iter().chain(OTHERS.iter()).copied().collect::<BTreeSet<&str>>());
+        assert_eq!(
+            drawn,
+            WORKING
+                .iter()
+                .chain(OTHERS.iter())
+                .copied()
+                .collect::<BTreeSet<&str>>()
+        );
         for r in WORKING {
             assert!(known_person_works(r), "{r}");
         }
-        // The draw says "husband" or "partner"; "wife" is the same relation.
-        assert!(known_person_works("wife"));
         for r in OTHERS {
             assert!(!known_person_works(r), "{r}");
         }
@@ -514,7 +977,8 @@ mod tests {
     #[test]
     fn packs_load_validate_and_override() {
         let p = HouseholdPack::builtin();
-        p.validate(TechTier::ALL.iter().map(|t| t.index() as u8)).unwrap();
+        p.validate(TechTier::ALL.iter().map(|t| t.index() as u8))
+            .unwrap();
         assert!(p.jobs.len() >= 20 && p.things.len() >= 10);
         // A pack round-trips through JSON.
         let s = serde_json::to_string(p).unwrap();
@@ -522,14 +986,29 @@ mod tests {
         // A custom pack drives the draw.
         let custom = HouseholdPack {
             name: "test".into(),
-            jobs: vec![JobSpec { occupation: "beekeeper".into(), workplace: "apiary".into(), wage: 1.0, min_rank: 0, item: "smoker".into(), scope: JobScope::Anywhere, first_tier: 0, last_tier: 6 }],
+            jobs: vec![JobSpec {
+                occupation: "beekeeper".into(),
+                workplace: "apiary".into(),
+                wage: 1.0,
+                min_rank: 0,
+                item: "smoker".into(),
+                scope: JobScope::Anywhere,
+                first_tier: 0,
+                last_tier: 6,
+                ground: None,
+                food: false,
+            }],
             things: vec!["honey_jar".into(), "candle".into(), "comb".into()],
             kit: vec![],
         };
         custom.validate(0..=6).unwrap();
-        let i = HomeInput { seed: 3, tier: TechTier::Medieval, in_town: false, capital: false, rank: 0, reasons: &[], near: 0, country: 1, t_mean_c: 10.0 };
+        let all = all_ground();
+        let i = village(3, head(30.0, Sex::Female), &all);
         let h = Household::draw_with(&i, &custom).unwrap();
-        assert_eq!((h.occupation.as_str(), h.workplace.as_str()), ("beekeeper", "apiary"));
+        assert_eq!(
+            (h.occupation.as_str(), h.workplace.as_str()),
+            ("beekeeper", "apiary")
+        );
         assert!(h.belongings.iter().any(|b| b == "smoker"));
         // Bad packs are refused.
         let mut bad = custom.clone();
@@ -537,16 +1016,55 @@ mod tests {
         assert!(matches!(bad.validate(0..=6), Err(PackError::BadRow { .. })));
         let mut gap = custom.clone();
         gap.jobs[0].last_tier = 3;
-        assert_eq!(gap.validate(0..=6), Err(PackError::NoJob { pack: "test".into(), tier: 4 }));
+        assert_eq!(
+            gap.validate(0..=6),
+            Err(PackError::NoJob {
+                pack: "test".into(),
+                tier: 4
+            })
+        );
+        // A row that needs a ground opens no tier: a place without it would have no job.
+        let mut field = custom.clone();
+        field.jobs[0].ground = Some(Ground::Field);
+        assert_eq!(
+            field.validate(0..=6),
+            Err(PackError::NoJob {
+                pack: "test".into(),
+                tier: 0
+            })
+        );
         // A draw at a tier the pack has no job for is refused, not given a made-up farmer.
-        let late = HomeInput { tier: TechTier::Industrial, ..i };
-        assert_eq!(Household::draw_with(&late, &gap), Err(PackError::NoJob { pack: "test".into(), tier: TechTier::Industrial.index() as u8 }));
-        assert!(matches!(HouseholdPack::from_json("{"), Err(PackError::Parse(_))));
+        let late = HomeInput {
+            tier: TechTier::Industrial,
+            ..i
+        };
+        assert_eq!(
+            Household::draw_with(&late, &gap),
+            Err(PackError::NoJob {
+                pack: "test".into(),
+                tier: TechTier::Industrial.index() as u8
+            })
+        );
+        assert!(matches!(
+            HouseholdPack::from_json("{"),
+            Err(PackError::Parse(_))
+        ));
     }
 
     #[test]
     fn job_rows_follow_the_f5_scope_rank_and_weights() {
-        let row = |o: &str, min_rank: usize, scope: JobScope| JobSpec { occupation: o.into(), workplace: "w".into(), wage: 1.0, min_rank, item: "i".into(), scope, first_tier: 1, last_tier: 4 };
+        let row = |o: &str, min_rank: usize, scope: JobScope| JobSpec {
+            occupation: o.into(),
+            workplace: "w".into(),
+            wage: 1.0,
+            min_rank,
+            item: "i".into(),
+            scope,
+            first_tier: 1,
+            last_tier: 4,
+            ground: None,
+            food: matches!(o, "fisher" | "farmer"),
+        };
         let pack = HouseholdPack {
             name: "t".into(),
             jobs: vec![
@@ -559,62 +1077,279 @@ mod tests {
             things: vec![],
             kit: vec![],
         };
-        let got = |tier: u8, rank: usize, in_town: bool, reasons: &[Reason]| -> Vec<(String, f64)> { pack.job_rows(tier, rank, in_town, reasons).into_iter().map(|(j, w)| (j.occupation.clone(), w)).collect() };
-        let v = |x: &[(&str, f64)]| -> Vec<(String, f64)> { x.iter().map(|(o, w)| (o.to_string(), *w)).collect() };
-        // Countryside of rank 0 without tags: anywhere rows weigh 2, farmland counts outside a town (3).
-        assert_eq!(got(2, 0, false, &[]), v(&[("any", 2.0), ("farmer", 3.0)]));
+        let none = BTreeSet::new();
+        let got =
+            |tier: u8, rank: usize, in_town: bool, reasons: &[Reason]| -> Vec<(String, f64)> {
+                pack.job_rows(&JobSite {
+                    tier,
+                    rank,
+                    in_town,
+                    reasons,
+                    ground: &none,
+                })
+                .into_iter()
+                .map(|(j, w)| (j.occupation.clone(), w))
+                .collect()
+            };
+        let v = |x: &[(&str, f64)]| -> Vec<(String, f64)> {
+            x.iter().map(|(o, w)| (o.to_string(), *w)).collect()
+        };
+        // Countryside of rank 0 without tags: farmland counts outside a town, and the crafts share the 9 % of the iron age.
+        assert_eq!(
+            got(2, 0, false, &[]),
+            v(&[("any", 0.09), ("farmer", 1.0 - 0.09)])
+        );
         // A coastal town of rank 2: town and ranked rows open, the coast tag weighs 3, farmland does not.
-        assert_eq!(got(2, 2, true, &[Reason::Coast]), v(&[("any", 2.0), ("town", 2.0), ("ranked", 2.0), ("fisher", 3.0)]));
+        assert_eq!(
+            got(2, 2, true, &[Reason::Coast]),
+            v(&[
+                ("any", 2.0),
+                ("town", 2.0),
+                ("ranked", 2.0),
+                ("fisher", 3.0)
+            ])
+        );
         // Outside the tier range nothing is open.
         assert!(got(5, 2, true, &[Reason::Coast]).is_empty());
-        // The weighted pick walks the cumulative weights: any [0, 0.4), farmer [0.4, 1).
-        let rows = pack.job_rows(2, 0, false, &[]);
-        assert_eq!(weighted(&rows, 0.39).map(|j| j.occupation.as_str()), Some("any"));
-        assert_eq!(weighted(&rows, 0.41).map(|j| j.occupation.as_str()), Some("farmer"));
+        // The weighted pick walks the cumulative weights: any [0, 0.09), farmer [0.09, 1).
+        let rows = pack.job_rows(&JobSite {
+            tier: 2,
+            rank: 0,
+            in_town: false,
+            reasons: &[],
+            ground: &none,
+        });
+        assert_eq!(
+            weighted(&rows, 0.08).map(|j| j.occupation.as_str()),
+            Some("any")
+        );
+        assert_eq!(
+            weighted(&rows, 0.10).map(|j| j.occupation.as_str()),
+            Some("farmer")
+        );
         assert!(weighted::<&JobSpec>(&[], 0.5).is_none());
     }
 
-    /// The same household in another country earns what `income_in` says, up to the rounding of both to
-    /// whole steps; in its own country exactly what it earns.
+    /// Rows of the built-in pack at a place, by occupation.
+    fn rows_at(
+        tier: TechTier,
+        rank: usize,
+        in_town: bool,
+        reasons: &[Reason],
+        ground: &BTreeSet<Ground>,
+    ) -> Vec<(&'static str, f64)> {
+        HouseholdPack::builtin()
+            .job_rows(&JobSite {
+                tier: tier.index() as u8,
+                rank,
+                in_town,
+                reasons,
+                ground,
+            })
+            .into_iter()
+            .map(|(j, w)| (j.occupation.as_str(), w))
+            .collect()
+    }
+
+    /// Hand values: 12 % of the medieval people live in towns, so 88 % of the countryside make food: farmer, herder and
+    /// hunter 2/9 of that, the ploughman 3/9; 12 crafts share the 12 %.
     #[test]
-    fn an_income_moves_between_countries_with_their_money() {
-        let mut units = std::collections::BTreeSet::new();
-        for country in 0..30u32 {
-            let home = |country: u32| {
-                let i = HomeInput { seed: 5, tier: TechTier::Medieval, in_town: false, capital: false, rank: 1, reasons: &[], near: 0, country, t_mean_c: 10.0 };
-                Household::draw(&i).unwrap().income
-            };
-            let (here, there) = (CountryMoney::of(5, 0), CountryMoney::of(5, country));
-            let (got, want) = (here.income_in(home(0), there) as f64, home(country) as f64);
-            let slack = there.step() + here.step() * there.base / here.base;
-            assert!((got - want).abs() <= slack, "country {country}: {got} for {want}");
-            assert_eq!(got % there.step(), 0.0);
-            assert_eq!(there.income_in(home(country), there), home(country));
-            units.insert(there.unit as i64);
+    fn country_people_work_the_land() {
+        let ground = BTreeSet::from([Ground::Field, Ground::Pasture, Ground::Wood, Ground::Game]);
+        for (tier, rows, urban, crafts) in [
+            (TechTier::Medieval, 16, 0.12, 12.0),
+            (TechTier::Neolithic, 13, 0.02, 9.0),
+        ] {
+            let got = rows_at(tier, 0, false, &[], &ground);
+            assert_eq!(got.len(), rows, "{got:?}");
+            let mut food = 0.0;
+            for (o, w) in &got {
+                let want = match *o {
+                    "farmer" | "herder" | "hunter" => (1.0 - urban) * 2.0 / 9.0,
+                    "ploughman" => (1.0 - urban) * 3.0 / 9.0,
+                    _ => urban / crafts,
+                };
+                assert!((w - want).abs() < 1e-12, "{tier:?} {o}: {w} for {want}");
+                if want > 0.1 {
+                    food += w;
+                }
+            }
+            assert!((food - (1.0 - urban)).abs() < 1e-12, "{tier:?}: {food}");
         }
+    }
+
+    #[test]
+    fn no_trade_without_its_ground() {
+        let crafts = [
+            "potter",
+            "weaver",
+            "carpenter",
+            "tanner",
+            "healer",
+            "midwife",
+            "brewer",
+            "miller",
+        ];
+        let got = rows_at(
+            TechTier::Medieval,
+            0,
+            false,
+            &[Reason::Harbor],
+            &BTreeSet::new(),
+        );
+        assert_eq!(got, crafts.map(|o| (o, 2.0)).to_vec());
+        let port = |ground: &BTreeSet<Ground>| {
+            rows_at(TechTier::Medieval, 2, true, &[Reason::Harbor], ground)
+                .into_iter()
+                .find(|r| r.0 == "fisher")
+        };
+        assert_eq!(port(&BTreeSet::new()), None);
+        assert_eq!(
+            port(&BTreeSet::from([Ground::Water])),
+            Some(("fisher", 3.0))
+        );
+    }
+
+    #[test]
+    fn a_far_harbour_opens_nothing() {
+        let reasons = [Reason::Harbor, Reason::Ore, Reason::River];
+        assert_eq!(open_reasons(&reasons, false), vec![Reason::Ore]);
+        assert_eq!(open_reasons(&reasons, true), reasons.to_vec());
+    }
+
+    /// Hand values: 2010 x 0.75 = 1507.5 and 2010 x 0.89 = 1788.9, in steps of ten units.
+    #[test]
+    fn a_reference_income_has_no_trade_and_no_luck() {
+        let small = CountryMoney {
+            unit: 1.0,
+            base: 2010.0,
+        };
+        assert_eq!((small.reference(0), small.reference(2)), (1500, 1780));
+        assert_eq!(
+            CountryMoney {
+                unit: 10.0,
+                base: 20_100.0
+            }
+            .reference(2),
+            17_800
+        );
+        let units: BTreeSet<i64> = (0..30)
+            .map(|country| CountryMoney::of(5, country).unit as i64)
+            .collect();
         assert_eq!(units.len(), 3, "every scale is met: {units:?}");
     }
 
     #[test]
+    fn a_child_has_no_trade_partner_or_child() {
+        let all = all_ground();
+        for seed in 0..300u64 {
+            for near in [0, 2] {
+                let h = Household::draw(&HomeInput {
+                    near,
+                    ..village(seed, head(5.0, Sex::Female), &all)
+                })
+                .unwrap();
+                for p in &h.people {
+                    assert!(
+                        !matches!(
+                            p.relation,
+                            "husband"
+                                | "wife"
+                                | "partner"
+                                | "son"
+                                | "daughter"
+                                | "colleague"
+                                | "boss"
+                        ),
+                        "seed {seed}: {}",
+                        p.relation
+                    );
+                }
+                let holder = &h.people[h.holder.expect("somebody holds the home of a child")];
+                assert!(
+                    matches!(holder.relation, "mother" | "father") && holder.away.is_none(),
+                    "seed {seed}: {holder:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_partner_word_follows_the_sex() {
+        let all = all_ground();
+        let mut words = BTreeSet::new();
+        for seed in 0..300u64 {
+            for (sex, wrong) in [(Sex::Male, "husband"), (Sex::Female, "wife")] {
+                let h = Household::draw(&village(seed, head(30.0, sex), &all)).unwrap();
+                let has = |r: &str| h.people.iter().any(|p| p.relation == r);
+                assert!(!has(wrong), "seed {seed}: a {sex:?} head has a {wrong}");
+                assert!(
+                    !(has("son") || has("daughter")) || has("husband") || has("wife"),
+                    "seed {seed}"
+                );
+                assert_eq!(h.holder, None);
+                words.extend(
+                    ["husband", "wife", "partner"]
+                        .into_iter()
+                        .filter(|r| has(r)),
+                );
+            }
+        }
+        assert_eq!(words.len(), 3, "{words:?}");
+    }
+
+    #[test]
     fn households_are_sane_at_every_tier() {
+        let all = all_ground();
         for tier in TechTier::ALL {
             for seed in 0..40u64 {
                 let reasons = [Reason::Harbor, Reason::Farmland];
-                let i = HomeInput { seed, tier: *tier, in_town: seed % 2 == 0, capital: false, rank: (seed % 6) as usize, reasons: &reasons, near: (seed % 3) as usize, country: 4, t_mean_c: 12.0 };
+                let i = HomeInput {
+                    seed,
+                    tier: *tier,
+                    in_town: seed % 2 == 0,
+                    capital: false,
+                    rank: (seed % 6) as usize,
+                    reasons: &reasons,
+                    near: (seed % 3) as usize,
+                    country: 4,
+                    t_mean_c: 12.0,
+                    head: head(30.0, Sex::Female),
+                    ground: &all,
+                };
                 let h = Household::draw(&i).unwrap();
                 assert_eq!(h, Household::draw(&i).unwrap());
-                assert!(h.income > 0 && h.rent >= 0 && h.savings >= 0 && h.rent < h.income);
-                assert_eq!(h.rent > 0, h.rented);
+                if has_money(*tier) {
+                    assert!(h.income > 0 && h.rent >= 0 && h.savings >= 0 && h.rent < h.income);
+                    assert_eq!(h.rent > 0, h.rented);
+                } else {
+                    assert_eq!((h.income, h.rent, h.savings, h.rented), (0, 0, 0, false));
+                }
+                assert_eq!(h.people.iter().any(|p| p.relation == "landlord"), h.rented);
                 assert!(h.people.iter().any(|p| p.away.is_none()));
                 assert!(h.people.iter().all(|p| p.away.is_none_or(|k| k < i.near)));
                 assert!(h.belongings.len() >= 7 && h.flat.is_some() == i.in_town);
                 assert_eq!(h.site_tag, Some(Reason::Harbor));
-                let row = HouseholdPack::builtin().jobs.iter().find(|r| r.occupation == h.occupation && r.workplace == h.workplace).unwrap();
-                assert!(row.first_tier <= tier.index() as u8 && tier.index() as u8 <= row.last_tier && row.min_rank <= i.rank);
-                assert_eq!(h.belongings.iter().any(|b| b == "phone"), *tier == TechTier::Modern);
+                let row = HouseholdPack::builtin()
+                    .jobs
+                    .iter()
+                    .find(|r| r.occupation == h.occupation && r.workplace == h.workplace)
+                    .unwrap();
+                assert!(
+                    row.first_tier <= tier.index() as u8
+                        && tier.index() as u8 <= row.last_tier
+                        && row.min_rank <= i.rank
+                );
+                assert_eq!(
+                    h.belongings.iter().any(|b| b == "phone"),
+                    *tier == TechTier::Modern
+                );
                 // F.5: in town the place kind is the size tier key of the rank.
                 if i.in_town {
-                    assert_eq!(h.place_kind, crate::tech::tier_of([0, 500, 2000, 10_000, 50_000, 250_000][i.rank]).key());
+                    assert_eq!(
+                        h.place_kind,
+                        crate::tech::tier_of([0, 500, 2000, 10_000, 50_000, 250_000][i.rank]).key()
+                    );
                 }
             }
         }

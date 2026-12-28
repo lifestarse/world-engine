@@ -102,13 +102,33 @@ impl WhereaboutsRegistry {
 
     /// Initial placement only; a person already present is an error. Event Placed when a time is given;
     /// without one the person has always been there, and an older trail of his is dropped.
-    pub fn place(&mut self, p: ActorId, at: PlaceId, pos: Option<Xy>, t: Option<Instant>) -> SpaceResult<()> {
+    pub fn place(
+        &mut self,
+        p: ActorId,
+        at: PlaceId,
+        pos: Option<Xy>,
+        t: Option<Instant>,
+    ) -> SpaceResult<()> {
         if self.people.contains_key(&p) {
             return Err(SpaceError::AlreadyPlaced(p.to_string()));
         }
-        self.people.insert(p, Whereabout { person: p, place: at, pos, transit: None });
+        self.people.insert(
+            p,
+            Whereabout {
+                person: p,
+                place: at,
+                pos,
+                transit: None,
+            },
+        );
         match t {
-            Some(t) => self.note(MoveEvent { t, person: p, kind: MoveEventKind::Placed, place: at, to: None }),
+            Some(t) => self.note(MoveEvent {
+                t,
+                person: p,
+                kind: MoveEventKind::Placed,
+                place: at,
+                to: None,
+            }),
             None => {
                 self.trail.remove(&p);
             }
@@ -119,11 +139,91 @@ impl WhereaboutsRegistry {
     /// \[NEW\] Puts a person into a place at once at the time `t`, wherever he was before (a journey under way
     /// ends); one without a row is placed.
     pub fn relocate(&mut self, p: ActorId, to: PlaceId, pos: Option<Xy>, t: Instant) {
-        let old = self.people.insert(p, Whereabout { person: p, place: to, pos, transit: None });
+        let old = self.people.insert(
+            p,
+            Whereabout {
+                person: p,
+                place: to,
+                pos,
+                transit: None,
+            },
+        );
         if let Some(w) = old.filter(|w| w.transit.is_none() && w.place != to) {
-            self.note(MoveEvent { t, person: p, kind: MoveEventKind::Left, place: w.place, to: Some(to) });
+            self.note(MoveEvent {
+                t,
+                person: p,
+                kind: MoveEventKind::Left,
+                place: w.place,
+                to: Some(to),
+            });
         }
-        self.note(MoveEvent { t, person: p, kind: MoveEventKind::Placed, place: to, to: None });
+        self.note(MoveEvent {
+            t,
+            person: p,
+            kind: MoveEventKind::Placed,
+            place: to,
+            to: None,
+        });
+    }
+
+    /// \[NEW\] A person walks to `to`: he leaves at `depart` and is there at `arrive`. The row names `to` at once (it is
+    /// the place at the end of what he has decided); where he is at an instant of the world is `place_at`.
+    pub fn walk(
+        &mut self,
+        p: ActorId,
+        to: PlaceId,
+        pos: Option<Xy>,
+        depart: Instant,
+        arrive: Instant,
+    ) {
+        let from = self
+            .people
+            .get(&p)
+            .filter(|w| w.transit.is_none() && w.place != to)
+            .map(|w| w.place);
+        let Some(from) = from.filter(|_| arrive > depart) else {
+            return self.relocate(p, to, pos, arrive);
+        };
+        self.people.insert(
+            p,
+            Whereabout {
+                person: p,
+                place: to,
+                pos,
+                transit: None,
+            },
+        );
+        self.note(MoveEvent {
+            t: depart,
+            person: p,
+            kind: MoveEventKind::Left,
+            place: from,
+            to: Some(to),
+        });
+        self.note(MoveEvent {
+            t: arrive,
+            person: p,
+            kind: MoveEventKind::Arrived,
+            place: to,
+            to: None,
+        });
+    }
+
+    /// \[NEW\] The place a person is in at `t` by his trail; None on the way, away or unknown.
+    pub fn place_at(&self, p: ActorId, t: Instant) -> Option<PlaceId> {
+        match self.spot_at(p, t) {
+            Some(Spot::At(x)) => Some(x),
+            _ => None,
+        }
+    }
+
+    /// \[NEW\] Everybody who is in a place at `t`, in actor order.
+    pub fn present_at(&self, place: PlaceId, t: Instant) -> Vec<ActorId> {
+        self.people
+            .keys()
+            .copied()
+            .filter(|p| self.place_at(*p, t) == Some(place))
+            .collect()
     }
 
     /// \[NEW\] The home `old` of a person is registered as `new` from now on (a rebuilt place graph, DECISIONS 65). He
@@ -157,42 +257,95 @@ impl WhereaboutsRegistry {
     /// there. The row he had; None = he had none, and nothing is noted.
     pub fn depart(&mut self, p: ActorId, t: Instant) -> Option<Whereabout> {
         let w = self.people.remove(&p)?;
-        self.note(MoveEvent { t, person: p, kind: MoveEventKind::Left, place: w.place, to: None });
+        self.note(MoveEvent {
+            t,
+            person: p,
+            kind: MoveEventKind::Left,
+            place: w.place,
+            to: None,
+        });
         Some(w)
     }
 
     /// Start a journey of max(1, ceil(minutes)) whole minutes; the person is then in no place.
-    pub fn start_move(&mut self, p: ActorId, to: PlaceId, now: Instant, minutes: Option<f64>, mode: TransportMode) -> SpaceResult<Transit> {
-        let w = self.people.get_mut(&p).ok_or_else(|| SpaceError::UnknownPerson(p.to_string()))?;
+    pub fn start_move(
+        &mut self,
+        p: ActorId,
+        to: PlaceId,
+        now: Instant,
+        minutes: Option<f64>,
+        mode: TransportMode,
+    ) -> SpaceResult<Transit> {
+        let w = self
+            .people
+            .get_mut(&p)
+            .ok_or_else(|| SpaceError::UnknownPerson(p.to_string()))?;
         if w.transit.is_some() {
             return Err(SpaceError::InTransit(p.to_string()));
         }
         if w.place == to {
             return Err(SpaceError::AlreadyThere(p.to_string()));
         }
-        let m = minutes.filter(|m| m.is_finite() && *m >= 0.0).ok_or_else(|| SpaceError::NoMinutes(p.to_string()))?;
+        let m = minutes
+            .filter(|m| m.is_finite() && *m >= 0.0)
+            .ok_or_else(|| SpaceError::NoMinutes(p.to_string()))?;
         let dur = (m.ceil() as i64).max(crate::consts::MIN_STEP_MIN);
-        let tr = Transit { frm: w.place, to, depart: now, arrive: now.saturating_add(Span::minutes(dur)), mode: mode.travel() };
+        let tr = Transit {
+            frm: w.place,
+            to,
+            depart: now,
+            arrive: now.saturating_add(Span::minutes(dur)),
+            mode: mode.travel(),
+        };
         w.transit = Some(tr.clone());
         w.pos = None;
-        self.note(MoveEvent { t: now, person: p, kind: MoveEventKind::Left, place: tr.frm, to: Some(to) });
+        self.note(MoveEvent {
+            t: now,
+            person: p,
+            kind: MoveEventKind::Left,
+            place: tr.frm,
+            to: Some(to),
+        });
         Ok(tr)
     }
 
     /// Route and time the move from the graph, then start it. Ok(None) when there is no route.
-    pub fn move_by_graph(&mut self, g: &PlaceGraph, p: ActorId, to: PlaceId, now: Instant, speed: &dyn SpeedFn, actor: Option<&crate::doors::DoorActor>, opts: &PathOpts) -> SpaceResult<Option<Transit>> {
-        let from = self.people.get(&p).ok_or_else(|| SpaceError::UnknownPerson(p.to_string()))?.place;
+    pub fn move_by_graph(
+        &mut self,
+        g: &PlaceGraph,
+        p: ActorId,
+        to: PlaceId,
+        now: Instant,
+        speed: &dyn SpeedFn,
+        actor: Option<&crate::doors::DoorActor>,
+        opts: &PathOpts,
+    ) -> SpaceResult<Option<Transit>> {
+        let from = self
+            .people
+            .get(&p)
+            .ok_or_else(|| SpaceError::UnknownPerson(p.to_string()))?
+            .place;
         let r = route(g, from, to, opts);
         if !r.ok {
             return Ok(None);
         }
         let t = route_minutes(g, &r, speed, actor, None, opts)?;
-        self.start_move(p, to, now, Some(t.minutes), TransportMode::Walk).map(Some)
+        self.start_move(p, to, now, Some(t.minutes), TransportMode::Walk)
+            .map(Some)
     }
 
     /// Arrivals due by 'now', sorted by (arrive, person).
     pub fn arrive_due(&self, now: Instant) -> Vec<(Instant, ActorId, PlaceId)> {
-        let mut v: Vec<(Instant, ActorId, PlaceId)> = self.people.values().filter_map(|w| w.transit.as_ref().filter(|t| t.arrive <= now).map(|t| (t.arrive, w.person, t.to))).collect();
+        let mut v: Vec<(Instant, ActorId, PlaceId)> = self
+            .people
+            .values()
+            .filter_map(|w| {
+                w.transit
+                    .as_ref()
+                    .filter(|t| t.arrive <= now)
+                    .map(|t| (t.arrive, w.person, t.to))
+            })
+            .collect();
         v.sort();
         v
     }
@@ -204,7 +357,13 @@ impl WhereaboutsRegistry {
             if let Some(w) = self.people.get_mut(&p) {
                 w.place = to;
                 w.transit = None;
-                let e = MoveEvent { t, person: p, kind: MoveEventKind::Arrived, place: to, to: None };
+                let e = MoveEvent {
+                    t,
+                    person: p,
+                    kind: MoveEventKind::Arrived,
+                    place: to,
+                    to: None,
+                };
                 self.note(e.clone());
                 out.push(e);
             }
@@ -214,7 +373,11 @@ impl WhereaboutsRegistry {
 
     /// Persons at a place and not in transit, sorted (I4).
     pub fn who_at(&self, place: PlaceId) -> Vec<ActorId> {
-        self.people.values().filter(|w| w.place == place && w.transit.is_none()).map(|w| w.person).collect()
+        self.people
+            .values()
+            .filter(|w| w.place == place && w.transit.is_none())
+            .map(|w| w.person)
+            .collect()
     }
 
     pub fn where_is(&self, p: ActorId) -> Option<&Whereabout> {
@@ -223,7 +386,10 @@ impl WhereaboutsRegistry {
 
     /// Current place (None in transit or unknown).
     pub fn place_of(&self, p: ActorId) -> Option<PlaceId> {
-        self.people.get(&p).filter(|w| w.transit.is_none()).map(|w| w.place)
+        self.people
+            .get(&p)
+            .filter(|w| w.transit.is_none())
+            .map(|w| w.place)
     }
 
     /// Set the arena position of a present person.
@@ -239,8 +405,16 @@ impl WhereaboutsRegistry {
 
     /// Is the person free at t: unknown; in transit arriving after t; busy by plan; not at (or arriving at)
     /// the given place; else free.
-    pub fn free_at(&self, p: ActorId, t: Instant, busy_until: Option<Instant>, place: Option<PlaceId>) -> (bool, Option<NotFree>) {
-        let Some(w) = self.people.get(&p) else { return (false, Some(NotFree::Unknown)) };
+    pub fn free_at(
+        &self,
+        p: ActorId,
+        t: Instant,
+        busy_until: Option<Instant>,
+        place: Option<PlaceId>,
+    ) -> (bool, Option<NotFree>) {
+        let Some(w) = self.people.get(&p) else {
+            return (false, Some(NotFree::Unknown));
+        };
         if let Some(tr) = &w.transit {
             if tr.arrive > t {
                 return (false, Some(NotFree::Transit { from: tr.arrive }));
@@ -263,7 +437,10 @@ impl WhereaboutsRegistry {
 
     /// Events at or after t in time order, optionally only those at a place (place or destination).
     pub fn events_since(&self, t: Instant, place: Option<PlaceId>) -> Vec<&MoveEvent> {
-        self.events().into_iter().filter(|e| e.t >= t && place.is_none_or(|p| e.place == p || e.to == Some(p))).collect()
+        self.events()
+            .into_iter()
+            .filter(|e| e.t >= t && place.is_none_or(|p| e.place == p || e.to == Some(p)))
+            .collect()
     }
 
     /// Every event of the trails, in time order.
@@ -288,14 +465,26 @@ impl WhereaboutsRegistry {
             (Some(e), _) if leaves(e) => Some(Spot::Away),
             (Some(e), _) if e.kind == MoveEventKind::Left => Some(Spot::OnTheWay),
             (Some(e), _) | (None, Some(e)) => Some(Spot::At(e.place)),
-            (None, None) => self.people.get(&p).map(|w| if w.transit.is_some() { Spot::OnTheWay } else { Spot::At(w.place) }),
+            (None, None) => self.people.get(&p).map(|w| {
+                if w.transit.is_some() {
+                    Spot::OnTheWay
+                } else {
+                    Spot::At(w.place)
+                }
+            }),
         }
     }
 
     /// \[NEW\] The times inside (from, to) at which a person moved, in order: between two of them
     /// `spot_at` does not change.
     pub fn moves_between(&self, p: ActorId, from: Instant, to: Instant) -> Vec<Instant> {
-        self.trail.get(&p).into_iter().flatten().map(|e| e.t).filter(|t| *t > from && *t < to).collect()
+        self.trail
+            .get(&p)
+            .into_iter()
+            .flatten()
+            .map(|e| e.t)
+            .filter(|t| *t > from && *t < to)
+            .collect()
     }
 
     /// Forgets the movements before `t` of the actors `of` holds for (bounded memory; the world ledger keeps
@@ -334,18 +523,40 @@ mod tests {
         let (x, y) = (PlaceId(1), PlaceId(2));
         r.place(a, x, None, Some(Instant::at_minute(0))).unwrap();
         assert!(r.place(a, x, None, None).is_err());
-        let t = r.start_move(a, y, Instant::at_minute(10), Some(0.5), TransportMode::Walk).unwrap();
+        let t = r
+            .start_move(a, y, Instant::at_minute(10), Some(0.5), TransportMode::Walk)
+            .unwrap();
         assert_eq!(t.arrive, Instant::at_minute(11));
-        assert!(r.start_move(a, y, Instant::at_minute(10), Some(0.5), TransportMode::Walk).is_err(), "double start");
-        assert!(r.who_at(x).is_empty() && r.who_at(y).is_empty(), "in transit, in no place");
+        assert!(
+            r.start_move(a, y, Instant::at_minute(10), Some(0.5), TransportMode::Walk)
+                .is_err(),
+            "double start"
+        );
+        assert!(
+            r.who_at(x).is_empty() && r.who_at(y).is_empty(),
+            "in transit, in no place"
+        );
         assert!(r.settle(Instant::at_minute(10)).is_empty());
         let ev = r.settle(Instant::at_minute(11));
         assert_eq!(ev.len(), 1);
         assert_eq!(r.who_at(y), vec![a]);
         let kinds: Vec<MoveEventKind> = r.events().iter().map(|e| e.kind).collect();
-        assert_eq!(kinds, vec![MoveEventKind::Placed, MoveEventKind::Left, MoveEventKind::Arrived]);
-        assert!(r.start_move(a, y, Instant::at_minute(12), Some(1.0), TransportMode::Walk).is_err(), "already there");
-        assert!(r.start_move(a, x, Instant::at_minute(12), None, TransportMode::Walk).is_err());
+        assert_eq!(
+            kinds,
+            vec![
+                MoveEventKind::Placed,
+                MoveEventKind::Left,
+                MoveEventKind::Arrived
+            ]
+        );
+        assert!(
+            r.start_move(a, y, Instant::at_minute(12), Some(1.0), TransportMode::Walk)
+                .is_err(),
+            "already there"
+        );
+        assert!(r
+            .start_move(a, x, Instant::at_minute(12), None, TransportMode::Walk)
+            .is_err());
         assert_eq!(r.events_since(Instant::at_minute(11), Some(y)).len(), 1);
     }
 
@@ -360,11 +571,21 @@ mod tests {
         assert_eq!(r.spot_at(a, m(0)), None, "unknown");
         r.place(a, home, None, None).unwrap();
         assert_eq!(r.spot_at(a, m(5)), Some(Spot::At(home)), "always there");
-        r.start_move(a, field, m(100), Some(20.0), TransportMode::Walk).unwrap();
+        r.start_move(a, field, m(100), Some(20.0), TransportMode::Walk)
+            .unwrap();
         r.settle(m(500));
         r.relocate(a, home, None, m(300));
-        let day = [(99, Spot::At(home)), (100, Spot::OnTheWay), (119, Spot::OnTheWay), (120, Spot::At(field)), (299, Spot::At(field)), (300, Spot::At(home)), (900, Spot::At(home))];
-        let mut saved: WhereaboutsRegistry = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        let day = [
+            (99, Spot::At(home)),
+            (100, Spot::OnTheWay),
+            (119, Spot::OnTheWay),
+            (120, Spot::At(field)),
+            (299, Spot::At(field)),
+            (300, Spot::At(home)),
+            (900, Spot::At(home)),
+        ];
+        let mut saved: WhereaboutsRegistry =
+            serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
         assert_eq!(saved, r);
         for (t, want) in day {
             assert_eq!(saved.spot_at(a, m(t)), Some(want), "minute {t}");
@@ -375,15 +596,63 @@ mod tests {
         saved.prune_before(m(200), |p| p == a);
         assert_eq!(saved.events().first().map(|e| e.t), Some(m(120)));
         for (t, want) in day.into_iter().filter(|(t, _)| *t >= 200) {
-            assert_eq!(saved.spot_at(a, m(t)), Some(want), "minute {t} after the prune");
+            assert_eq!(
+                saved.spot_at(a, m(t)),
+                Some(want),
+                "minute {t} after the prune"
+            );
         }
         // To another site: away from the departure on, and at the new site never before the arrival.
         r.depart(a, m(1000)).unwrap();
         assert_eq!(r.spot_at(a, m(1500)), Some(Spot::Away));
         r.relocate(a, inn, None, m(2000));
-        assert_eq!([900, 1000, 1999].map(|t| r.spot_at(a, m(t))), [Some(Spot::Away); 3]);
+        assert_eq!(
+            [900, 1000, 1999].map(|t| r.spot_at(a, m(t))),
+            [Some(Spot::Away); 3]
+        );
         assert_eq!(r.spot_at(a, m(2000)), Some(Spot::At(inn)));
         assert!(r.depart(ActorId::Person(PersonId(2)), m(0)).is_none());
+    }
+
+    #[test]
+    fn a_walker_is_on_the_way_until_he_arrives() {
+        let mut r = WhereaboutsRegistry::new();
+        let a = ActorId::Person(PersonId(1));
+        let (home, field) = (PlaceId(1), PlaceId(2));
+        let m = Instant::at_minute;
+        r.place(a, home, None, None).unwrap();
+        r.walk(a, field, None, m(100), m(120));
+        let day = [
+            (99, Spot::At(home)),
+            (100, Spot::OnTheWay),
+            (119, Spot::OnTheWay),
+            (120, Spot::At(field)),
+        ];
+        for (t, want) in day {
+            assert_eq!(r.spot_at(a, m(t)), Some(want), "minute {t}");
+        }
+        assert_eq!(r.place_of(a), Some(field), "the row names the end at once");
+        assert_eq!(
+            (
+                r.place_at(a, m(99)),
+                r.place_at(a, m(119)),
+                r.place_at(a, m(120))
+            ),
+            (Some(home), None, Some(field))
+        );
+        assert!(r.present_at(field, m(119)).is_empty() && r.present_at(home, m(119)).is_empty());
+        assert_eq!(r.present_at(field, m(120)), [a]);
+        // broken off half way: he never came to the field
+        r.relocate(a, home, None, m(110));
+        assert_eq!(r.spot_at(a, m(109)), Some(Spot::OnTheWay));
+        for t in [115, 125] {
+            assert_eq!(r.spot_at(a, m(t)), Some(Spot::At(home)), "minute {t}");
+        }
+        // a walk of no time, or of one who has no row, is a change of place
+        r.walk(a, field, None, m(200), m(200));
+        let b = ActorId::Person(PersonId(2));
+        r.walk(b, field, None, m(150), m(160));
+        assert_eq!(r.present_at(field, m(200)), [a, b]);
     }
 
     /// The trail agrees with the row: a movement noted for an earlier time takes the place of later ones.
@@ -395,10 +664,19 @@ mod tests {
         r.relocate(a, PlaceId(2), None, Instant::at_minute(50));
         r.relocate(a, PlaceId(3), None, Instant::at_minute(30));
         assert_eq!(r.place_of(a), Some(PlaceId(3)));
-        assert_eq!(r.spot_at(a, Instant::at_minute(60)), Some(Spot::At(PlaceId(3))));
-        assert_eq!(r.spot_at(a, Instant::at_minute(20)), Some(Spot::At(PlaceId(1))));
+        assert_eq!(
+            r.spot_at(a, Instant::at_minute(60)),
+            Some(Spot::At(PlaceId(3)))
+        );
+        assert_eq!(
+            r.spot_at(a, Instant::at_minute(20)),
+            Some(Spot::At(PlaceId(1)))
+        );
         // The movement of minute 50 is gone; the places above alone would not show it.
-        assert_eq!(r.moves_between(a, Instant::at_minute(0), Instant::at_minute(100)), [10, 30, 30].map(Instant::at_minute));
+        assert_eq!(
+            r.moves_between(a, Instant::at_minute(0), Instant::at_minute(100)),
+            [10, 30, 30].map(Instant::at_minute)
+        );
     }
 
     /// DECISIONS 65: another home in a rebuilt place graph takes the place of the old one in the row and the
@@ -406,29 +684,47 @@ mod tests {
     #[test]
     fn a_new_home_is_no_movement() {
         let mut r = WhereaboutsRegistry::new();
-        let (a, b, c) = (ActorId::Person(PersonId(1)), ActorId::Person(PersonId(2)), ActorId::Person(PersonId(3)));
+        let (a, b, c) = (
+            ActorId::Person(PersonId(1)),
+            ActorId::Person(PersonId(2)),
+            ActorId::Person(PersonId(3)),
+        );
         let (home, field, new) = (PlaceId(1), PlaceId(2), PlaceId(3));
         let m = Instant::at_minute;
         r.relocate(a, home, None, m(10));
-        r.start_move(a, field, m(100), Some(20.0), TransportMode::Walk).unwrap();
+        r.start_move(a, field, m(100), Some(20.0), TransportMode::Walk)
+            .unwrap();
         r.settle(m(200));
         r.relocate(a, home, Some(Xy::new(1.0, 2.0)), m(300));
         r.relocate(b, home, None, m(10));
         let moves = r.moves_between(a, m(0), m(1000));
         assert_eq!(moves, [10, 100, 120, 300, 300].map(m));
         r.rehome(a, home, new);
-        let day = [(50, Spot::At(new)), (110, Spot::OnTheWay), (200, Spot::At(field)), (400, Spot::At(new))];
+        let day = [
+            (50, Spot::At(new)),
+            (110, Spot::OnTheWay),
+            (200, Spot::At(field)),
+            (400, Spot::At(new)),
+        ];
         for (t, want) in day {
             assert_eq!(r.spot_at(a, m(t)), Some(want), "minute {t}");
         }
         assert_eq!(r.moves_between(a, m(0), m(1000)), moves);
         assert_eq!(r.place_of(a), Some(new));
-        assert_eq!(r.where_is(a).and_then(|w| w.pos), None, "a position in the old home");
-        assert_eq!((r.place_of(b), r.spot_at(b, m(50))), (Some(home), Some(Spot::At(home))));
+        assert_eq!(
+            r.where_is(a).and_then(|w| w.pos),
+            None,
+            "a position in the old home"
+        );
+        assert_eq!(
+            (r.place_of(b), r.spot_at(b, m(50))),
+            (Some(home), Some(Spot::At(home)))
+        );
 
         // Who is on the way home arrives at the new one.
         r.relocate(c, field, None, m(10));
-        r.start_move(c, home, m(400), Some(20.0), TransportMode::Walk).unwrap();
+        r.start_move(c, home, m(400), Some(20.0), TransportMode::Walk)
+            .unwrap();
         r.rehome(c, home, new);
         r.settle(m(500));
         assert_eq!(r.place_of(c), Some(new));
@@ -437,7 +733,10 @@ mod tests {
         let mut r = WhereaboutsRegistry::new();
         r.place(a, home, None, None).unwrap();
         r.rehome(a, home, new);
-        assert_eq!((r.place_of(a), r.spot_at(a, m(5))), (Some(new), Some(Spot::At(new))));
+        assert_eq!(
+            (r.place_of(a), r.spot_at(a, m(5))),
+            (Some(new), Some(Spot::At(new)))
+        );
         assert!(r.events().is_empty());
     }
 
@@ -447,15 +746,60 @@ mod tests {
         let (a, b) = (ActorId::Person(PersonId(2)), ActorId::Person(PersonId(1)));
         r.place(a, PlaceId(1), None, None).unwrap();
         r.place(b, PlaceId(1), None, None).unwrap();
-        r.start_move(a, PlaceId(2), Instant::at_minute(0), Some(3.0), TransportMode::Walk).unwrap();
-        r.start_move(b, PlaceId(2), Instant::at_minute(0), Some(5.0), TransportMode::Walk).unwrap();
+        r.start_move(
+            a,
+            PlaceId(2),
+            Instant::at_minute(0),
+            Some(3.0),
+            TransportMode::Walk,
+        )
+        .unwrap();
+        r.start_move(
+            b,
+            PlaceId(2),
+            Instant::at_minute(0),
+            Some(5.0),
+            TransportMode::Walk,
+        )
+        .unwrap();
         let ev = r.settle(Instant::at_minute(100));
         assert_eq!(ev[0].person, a);
-        assert_eq!(ev[0].t, Instant::at_minute(3), "stamped with the arrival minute");
+        assert_eq!(
+            ev[0].t,
+            Instant::at_minute(3),
+            "stamped with the arrival minute"
+        );
         assert_eq!(ev[1].t, Instant::at_minute(5));
-        assert_eq!(r.free_at(a, Instant::at_minute(100), None, None), (true, None));
-        assert_eq!(r.free_at(a, Instant::at_minute(100), Some(Instant::at_minute(200)), None).1, Some(NotFree::Busy { from: Instant::at_minute(200) }));
-        assert_eq!(r.free_at(a, Instant::at_minute(100), None, Some(PlaceId(7))).1, Some(NotFree::Elsewhere));
-        assert_eq!(r.free_at(ActorId::Person(PersonId(9)), Instant::at_minute(0), None, None).1, Some(NotFree::Unknown));
+        assert_eq!(
+            r.free_at(a, Instant::at_minute(100), None, None),
+            (true, None)
+        );
+        assert_eq!(
+            r.free_at(
+                a,
+                Instant::at_minute(100),
+                Some(Instant::at_minute(200)),
+                None
+            )
+            .1,
+            Some(NotFree::Busy {
+                from: Instant::at_minute(200)
+            })
+        );
+        assert_eq!(
+            r.free_at(a, Instant::at_minute(100), None, Some(PlaceId(7)))
+                .1,
+            Some(NotFree::Elsewhere)
+        );
+        assert_eq!(
+            r.free_at(
+                ActorId::Person(PersonId(9)),
+                Instant::at_minute(0),
+                None,
+                None
+            )
+            .1,
+            Some(NotFree::Unknown)
+        );
     }
 }

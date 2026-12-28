@@ -12,7 +12,9 @@ use we_contracts::actions::TargetRef;
 use we_contracts::effect::Effect;
 use we_contracts::fight::*;
 use we_contracts::keys::{WoundId, ZoneId};
-use we_contracts::scales::{AidKind, Degree, FightItemKind, FightPlaceKind, FightStatus, Medium, LIMBS};
+use we_contracts::scales::{
+    AidKind, Degree, FightItemKind, FightPlaceKind, FightStatus, Medium, LIMBS,
+};
 use we_core::gap::{Gap, Known};
 use we_core::geo::Xy;
 use we_core::id::ActorId;
@@ -28,7 +30,8 @@ pub fn drag_dest(cx: &Cx, st: &FightState, body: ActorId) -> Option<ZoneId> {
         .iter()
         .filter(|(_, pl)| {
             if wet {
-                !matches!(pl.kind, FightPlaceKind::Water | FightPlaceKind::Edge) && water_here(cx, st, pl.pos).is_none()
+                !matches!(pl.kind, FightPlaceKind::Water | FightPlaceKind::Edge)
+                    && water_here(cx, st, pl.pos).is_none()
             } else {
                 pl.kind == FightPlaceKind::Exit
             }
@@ -48,7 +51,11 @@ pub fn load_of(cx: &Cx, st: &FightState, body: ActorId) -> DragLoad {
             let dry = st.items.get(i).map_or(0.0, |x| x.mass_kg);
             // Soaked gear weighs its wet mass while the body is in water (FightItem.wet_mass_kg).
             let wet = st.items.get(i).and_then(|x| x.wet_mass_kg);
-            m += if water { wet.map_or(dry, |w| w.max(dry)) } else { dry };
+            m += if water {
+                wet.map_or(dry, |w| w.max(dry))
+            } else {
+                dry
+            };
         }
         for k in &g.worn {
             if let Some(w) = cx.p.weapon(k).value() {
@@ -56,11 +63,26 @@ pub fn load_of(cx: &Cx, st: &FightState, body: ActorId) -> DragLoad {
             }
         }
     }
-    DragLoad { mass_kg: m, buoyancy_n: if water { st.info.get(&body).and_then(|i| i.buoyancy_n) } else { None }, medium: if water { Medium::Water } else { Medium::Air } }
+    DragLoad {
+        mass_kg: m,
+        buoyancy_n: if water {
+            st.info.get(&body).and_then(|i| i.buoyancy_n)
+        } else {
+            None
+        },
+        medium: if water { Medium::Water } else { Medium::Air },
+    }
 }
 
 /// Drag a body toward a destination with every carrier at it.
-pub fn drag(cx: &Cx, st: &FightState, carriers: &[ActorId], body: ActorId, dest: ZoneId, b: &mut Budgets) -> Vec<Ev> {
+pub fn drag(
+    cx: &Cx,
+    st: &FightState,
+    carriers: &[ActorId],
+    body: ActorId,
+    dest: ZoneId,
+    b: &mut Budgets,
+) -> Vec<Ev> {
     let m = cx.m;
     let bt = Some(TargetRef::Actor(body));
     let mut out = Vec::new();
@@ -70,7 +92,12 @@ pub fn drag(cx: &Cx, st: &FightState, carriers: &[ActorId], body: ActorId, dest:
         if able(cx, st, *c) && at && free_hands(st, *c) >= 1 {
             team.push(*c);
         } else {
-            out.push(Ev::new(Code::DragFailed, m).actor(*c).target(bt.clone()).data(json!({"why": "not_at_body"})));
+            out.push(
+                Ev::new(Code::DragFailed, m)
+                    .actor(*c)
+                    .target(bt.clone())
+                    .data(json!({"why": "not_at_body"})),
+            );
         }
     }
     if team.is_empty() {
@@ -80,14 +107,26 @@ pub fn drag(cx: &Cx, st: &FightState, carriers: &[ActorId], body: ActorId, dest:
     // order by force, ties by dice
     let mut rows: Vec<(f64, u32, ActorId)> = team
         .iter()
-        .map(|c| (st.bodies.get(c).and_then(|s| cx.p.effective_force_n(s).value()).unwrap_or(0.0), cx.d100(("drag_order", m, body, *c)), *c))
+        .map(|c| {
+            (
+                st.bodies
+                    .get(c)
+                    .and_then(|s| cx.p.effective_force_n(s).value())
+                    .unwrap_or(0.0),
+                cx.d100(("drag_order", m, body, *c)),
+                *c,
+            )
+        })
         .collect();
     rows.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
     let team: Vec<ActorId> = rows.into_iter().map(|r| r.2).collect();
     let mut prev = 0.0;
     let mut speed = 0.0;
     for k in 1..=team.len() {
-        let sheets: Vec<ActorSheet> = team[..k].iter().filter_map(|c| st.bodies.get(c).cloned()).collect();
+        let sheets: Vec<ActorSheet> = team[..k]
+            .iter()
+            .filter_map(|c| st.bodies.get(c).cloned())
+            .collect();
         let plan = match cx.p.drag_plan(&sheets, &load, &st.env) {
             Known::Value(p) => p,
             Known::Gap(g) => {
@@ -95,22 +134,38 @@ pub fn drag(cx: &Cx, st: &FightState, carriers: &[ActorId], body: ActorId, dest:
                 return out;
             }
         };
-        let code = if plan.speed_m_s > prev + 1e-12 { Code::DragAssist } else { Code::DragRedundant };
+        let code = if plan.speed_m_s > prev + 1e-12 {
+            Code::DragAssist
+        } else {
+            Code::DragRedundant
+        };
         out.push(Ev::new(code, m).actor(team[k - 1]).target(bt.clone()).data(json!({"speed_m_s": plan.speed_m_s, "carriers": k, "force_n": plan.force_n, "need_n": plan.need_n})));
         prev = prev.max(plan.speed_m_s);
         speed = plan.speed_m_s;
     }
     if speed <= 0.0 {
         for c in &team {
-            out.push(Ev::new(Code::DragFailed, m).actor(*c).target(bt.clone()).data(json!({"why": "too_heavy"})));
+            out.push(
+                Ev::new(Code::DragFailed, m)
+                    .actor(*c)
+                    .target(bt.clone())
+                    .data(json!({"why": "too_heavy"})),
+            );
         }
         return out;
     }
     let (Some(pb), Some(pl)) = (pos(st, body), st.arena.places.get(&dest)) else {
-        out.push(gap_ev(cx, &Gap::new("fight.position").about(body), Some(team[0])));
+        out.push(gap_ev(
+            cx,
+            &Gap::new("fight.position").about(body),
+            Some(team[0]),
+        ));
         return out;
     };
-    let left = team.iter().map(|c| budget(cx, st, b, *c).value().map_or(0.0, |t| t.move_m)).fold(f64::INFINITY, f64::min);
+    let left = team
+        .iter()
+        .map(|c| budget(cx, st, b, *c).value().map_or(0.0, |t| t.move_m))
+        .fold(f64::INFINITY, f64::min);
     let step = left.min(speed * cx.ctx.step_s).max(0.0);
     let to = toward(pb, pl.pos, step);
     let (dx, dy) = (to.x - pb.x, to.y - pb.y);
@@ -138,9 +193,23 @@ pub fn drag(cx: &Cx, st: &FightState, carriers: &[ActorId], body: ActorId, dest:
         for c in &team {
             ops.push(Op::Carried(*c, body));
         }
-        out.push(Ev::new(Code::Dragged, m).actor(team[0]).target(bt).sound(Some(Sound::Drag)).data(json!({"moved_m": moved, "to": dest.0, "exit": exit, "carriers": team.len()})).ops(ops));
+        out.push(
+            Ev::new(Code::Dragged, m)
+                .actor(team[0])
+                .target(bt)
+                .sound(Some(Sound::Drag))
+                .data(json!({"moved_m": moved, "to": dest.0, "exit": exit, "carriers": team.len()}))
+                .ops(ops),
+        );
     } else {
-        out.push(Ev::new(Code::DragMoved, m).actor(team[0]).target(bt).sound(Some(Sound::Drag)).data(json!({"moved_m": moved, "to": dest.0})).ops(ops));
+        out.push(
+            Ev::new(Code::DragMoved, m)
+                .actor(team[0])
+                .target(bt)
+                .sound(Some(Sound::Drag))
+                .data(json!({"moved_m": moved, "to": dest.0}))
+                .ops(ops),
+        );
     }
     out
 }
@@ -156,7 +225,11 @@ pub fn aid_target(patient: &ActorSheet, kind: AidKind) -> Option<WoundId> {
         .iter()
         .filter(|w| kind != AidKind::Tourniquet || w.part.is_some_and(|p| LIMBS.contains(&p)))
         .filter(|w| w.bleed_ml_min > 0.0 && w.tourniquet_s.is_none())
-        .max_by(|a, b| a.bleed_ml_min.total_cmp(&b.bleed_ml_min).then(b.id.cmp(&a.id)))
+        .max_by(|a, b| {
+            a.bleed_ml_min
+                .total_cmp(&b.bleed_ml_min)
+                .then(b.id.cmp(&a.id))
+        })
         .map(|w| w.id)
 }
 
@@ -164,25 +237,55 @@ pub fn aid_target(patient: &ActorSheet, kind: AidKind) -> Option<WoundId> {
 /// needed. What the port did to the patient counts, not whether the check succeeded: its sheet replaces the
 /// patient's, and an aid that treated a wound uses a consumed item up. The success of the check chooses
 /// between the events aided and aid_failed. Returns events and Aid effects.
-pub fn aid(cx: &Cx, st: &FightState, helper: ActorId, patient: ActorId, kind: AidKind) -> (Vec<Ev>, Vec<Effect>) {
+pub fn aid(
+    cx: &Cx,
+    st: &FightState,
+    helper: ActorId,
+    patient: ActorId,
+    kind: AidKind,
+) -> (Vec<Ev>, Vec<Effect>) {
     let m = cx.m;
     let pt = Some(TargetRef::Actor(patient));
-    let item_kind = if kind == AidKind::Tourniquet { FightItemKind::Tourniquet } else { FightItemKind::Bandage };
+    let item_kind = if kind == AidKind::Tourniquet {
+        FightItemKind::Tourniquet
+    } else {
+        FightItemKind::Bandage
+    };
     let Some(item) = item_of_kind(st, helper, item_kind) else {
-        return (vec![Ev::new(Code::AidFailed, m).actor(helper).target(pt).data(json!({"why": "no_item"}))], vec![]);
+        return (
+            vec![Ev::new(Code::AidFailed, m)
+                .actor(helper)
+                .target(pt)
+                .data(json!({"why": "no_item"}))],
+            vec![],
+        );
     };
     // The patient may have died since the move was chosen. A death can show in the status alone, which the
     // port does not see.
     if !alive(cx, st, patient) {
-        return (vec![Ev::new(Code::AidFailed, m).actor(helper).target(pt).data(json!({"why": "patient_dead"}))], vec![]);
+        return (
+            vec![Ev::new(Code::AidFailed, m)
+                .actor(helper)
+                .target(pt)
+                .data(json!({"why": "patient_dead"}))],
+            vec![],
+        );
     }
     if helper != patient {
         let near = matches!((dist(cx, st, helper, patient).value(), arm_reach(cx, st, helper).value()), (Some(d), Some(r)) if d <= r + 1e-9);
         if !near {
-            return (vec![Ev::new(Code::AidFailed, m).actor(helper).target(pt).data(json!({"why": "too_far"}))], vec![]);
+            return (
+                vec![Ev::new(Code::AidFailed, m)
+                    .actor(helper)
+                    .target(pt)
+                    .data(json!({"why": "too_far"}))],
+                vec![],
+            );
         }
     }
-    let (Some(sh), Some(sp)) = (st.bodies.get(&helper), st.bodies.get(&patient)) else { return (vec![], vec![]) };
+    let (Some(sh), Some(sp)) = (st.bodies.get(&helper), st.bodies.get(&patient)) else {
+        return (vec![], vec![]);
+    };
     let r = match cx.p.aid(sh, sp, kind, cx.key(("aid", m, helper, patient))) {
         Known::Value(r) => r,
         Known::Gap(g) => return (vec![gap_ev(cx, &g, Some(helper))], vec![]),
@@ -191,20 +294,55 @@ pub fn aid(cx: &Cx, st: &FightState, helper: ActorId, patient: ActorId, kind: Ai
     // failed bandage may still have slowed one: the body rule applies the factor of the degree either way).
     // An aid done without a check is a plain success. A wound struck earlier in this moment may be among them:
     // its Wound effect goes out first and gives the body the wound under the same id (WoundSpec.id).
-    let treated = |w: &we_contracts::body::Wound| r.sheet.wounds.iter().find(|x| x.id == w.id).is_some_and(|x| x.bleed_ml_min != w.bleed_ml_min || x.treated != w.treated || x.tourniquet_s != w.tourniquet_s);
-    let wounds: Vec<WoundId> = sp.wounds.iter().filter(|w| treated(w)).map(|w| w.id).collect();
+    let treated = |w: &we_contracts::body::Wound| {
+        r.sheet
+            .wounds
+            .iter()
+            .find(|x| x.id == w.id)
+            .is_some_and(|x| {
+                x.bleed_ml_min != w.bleed_ml_min
+                    || x.treated != w.treated
+                    || x.tourniquet_s != w.tourniquet_s
+            })
+    };
+    let wounds: Vec<WoundId> = sp
+        .wounds
+        .iter()
+        .filter(|w| treated(w))
+        .map(|w| w.id)
+        .collect();
     // The dressing is on the wound, well or badly; a reusable item stays (s10 5.10, FightItem.consumed).
     let used_up = !wounds.is_empty() && st.items.get(&item).is_some_and(|x| x.consumed);
     let effects: Vec<Effect> = match r.degree.or(r.done.then_some(Degree::Success)) {
-        Some(degree) => wounds.into_iter().map(|wound| Effect::Aid { who: patient, wound, kind, degree }).collect(),
+        Some(degree) => wounds
+            .into_iter()
+            .map(|wound| Effect::Aid {
+                who: patient,
+                wound,
+                kind,
+                degree,
+            })
+            .collect(),
         None if wounds.is_empty() => vec![],
         // A failed aid that changed a wound without a degree: the world's body could not follow the sheet.
-        None => return (vec![gap_ev(cx, &Gap::new("fight.aid.degree").about(patient), Some(helper))], vec![]),
+        None => {
+            return (
+                vec![gap_ev(
+                    cx,
+                    &Gap::new("fight.aid.degree").about(patient),
+                    Some(helper),
+                )],
+                vec![],
+            )
+        }
     };
     let (code, data) = if r.done {
         (Code::Aided, json!({"kind": kind.key(), "item": item.0}))
     } else {
-        let why = r.reason.map(|c| c.as_str().to_string()).unwrap_or_else(|| "failed".into());
+        let why = r
+            .reason
+            .map(|c| c.as_str().to_string())
+            .unwrap_or_else(|| "failed".into());
         (Code::AidFailed, json!({"why": why}))
     };
     let mut ops = Vec::new();
@@ -214,7 +352,14 @@ pub fn aid(cx: &Cx, st: &FightState, helper: ActorId, patient: ActorId, kind: Ai
     if used_up {
         ops.push(Op::ItemGone(item));
     }
-    (vec![Ev::new(code, m).actor(helper).target(pt).data(data).ops(ops)], effects)
+    (
+        vec![Ev::new(code, m)
+            .actor(helper)
+            .target(pt)
+            .data(data)
+            .ops(ops)],
+        effects,
+    )
 }
 
 #[cfg(test)]
@@ -242,13 +387,34 @@ mod tests {
 
     /// Person 1 carries a bandage beside person 2, who has a wound for each of these bleedings, ml/min.
     fn patient_with(bleeds: &[f64]) -> FightState {
-        let mut st = fight_state(&[(p(1), Xy::new(0.0, 0.0), SideId(1)), (p(2), Xy::new(0.5, 0.0), SideId(1))]);
-        st.items.insert(BANDAGE, FightItem { kind: FightItemKind::Bandage, weapon: None, mass_kg: 0.1, width_m: None, pos: None, wet_mass_kg: None, consumed: true });
+        let mut st = fight_state(&[
+            (p(1), Xy::new(0.0, 0.0), SideId(1)),
+            (p(2), Xy::new(0.5, 0.0), SideId(1)),
+        ]);
+        st.items.insert(
+            BANDAGE,
+            FightItem {
+                kind: FightItemKind::Bandage,
+                weapon: None,
+                mass_kg: 0.1,
+                width_m: None,
+                pos: None,
+                wet_mass_kg: None,
+                consumed: true,
+                sharp: false,
+            },
+        );
         if let Some(g) = st.gear.get_mut(&p(1)) {
             g.carried.push(BANDAGE);
         }
         let wounds = (1u64..).zip(bleeds).map(|(id, bleed)| {
-            let mut w = Wound::new(WoundId(id), Some(BodyPart::LeftArm), WoundKind::Cut, 2, Instant::at_minute(0));
+            let mut w = Wound::new(
+                WoundId(id),
+                Some(BodyPart::LeftArm),
+                WoundKind::Cut,
+                2,
+                Instant::at_minute(0),
+            );
             w.bleed_ml_min = *bleed;
             w
         });
@@ -259,20 +425,43 @@ mod tests {
     }
 
     /// Person 1 bandages person 2: the event's code and data, the Aid effects (wound, degree), the state after.
-    fn bandage(st: &FightState, ports: &StubPorts) -> (Code, serde_json::Value, Vec<(WoundId, Degree)>, FightState) {
+    fn bandage(
+        st: &FightState,
+        ports: &StubPorts,
+    ) -> (Code, serde_json::Value, Vec<(WoundId, Degree)>, FightState) {
         let ctx = FightCtx::new(Stream::root(WorldSeed(7)), ROUND_S);
-        let (ev, effects) = aid(&Cx { p: ports, ctx: &ctx, m: 0 }, st, p(1), p(2), AidKind::Bandage);
+        let (ev, effects) = aid(
+            &Cx {
+                p: ports,
+                ctx: &ctx,
+                m: 0,
+            },
+            st,
+            p(1),
+            p(2),
+            AidKind::Bandage,
+        );
         assert_eq!(ev.len(), 1, "one event for one aid");
         let aids = effects
             .iter()
             .map(|e| match e {
-                Effect::Aid { who, wound, kind: AidKind::Bandage, degree } if *who == p(2) => (*wound, *degree),
+                Effect::Aid {
+                    who,
+                    wound,
+                    kind: AidKind::Bandage,
+                    degree,
+                } if *who == p(2) => (*wound, *degree),
                 other => panic!("not a bandage of the patient: {other:?}"),
             })
             .collect();
         let mut after = st.clone();
         apply(&mut after, &ev[0].ops, ports);
-        (ev[0].code().expect("a known code"), ev[0].event.data.get().clone(), aids, after)
+        (
+            ev[0].code().expect("a known code"),
+            ev[0].event.data.get().clone(),
+            aids,
+            after,
+        )
     }
 
     fn holds_bandage(st: &FightState) -> bool {
@@ -282,13 +471,26 @@ mod tests {
     #[test]
     fn a_failed_bandage_that_slowed_a_wound_changes_the_sheet_and_is_used_up() {
         let st = patient_with(&[40.0, 0.0]);
-        let (code, _, aids, after) = bandage(&st, &StubPorts { aid_check: Some((false, Some(Degree::Failure))), ..StubPorts::default() });
+        let (code, _, aids, after) = bandage(
+            &st,
+            &StubPorts {
+                aid_check: Some((false, Some(Degree::Failure))),
+                ..StubPorts::default()
+            },
+        );
         assert_eq!(code, Code::AidFailed);
-        assert_eq!(aids, vec![(WoundId(1), Degree::Failure)], "only the wound the port treated");
+        assert_eq!(
+            aids,
+            vec![(WoundId(1), Degree::Failure)],
+            "only the wound the port treated"
+        );
         let bleed = after.bodies[&p(2)].wounds[0].bleed_ml_min;
         assert!(bleed > 0.0 && bleed < 40.0, "{bleed}");
         assert_eq!(after.bodies[&p(2)].wounds[1], st.bodies[&p(2)].wounds[1]);
-        assert!(!after.items.contains_key(&BANDAGE) && !after.gear[&p(1)].carried.contains(&BANDAGE), "the bandage is on the wound");
+        assert!(
+            !after.items.contains_key(&BANDAGE) && !after.gear[&p(1)].carried.contains(&BANDAGE),
+            "the bandage is on the wound"
+        );
     }
 
     /// REQ-BODY-10: a foe strikes the patient in the moment of the bandage. The world's body gets the new wound
@@ -306,22 +508,64 @@ mod tests {
         st.arena.pos.extend(foe.arena.pos);
         st.arena.facing.extend(foe.arena.facing);
         let sword = ItemId(2);
-        st.items.insert(sword, FightItem { kind: FightItemKind::Weapon, weapon: Some(WeaponKey::new("sword").expect("a key")), mass_kg: 1.2, width_m: None, pos: None, wet_mass_kg: None, consumed: false });
+        st.items.insert(
+            sword,
+            FightItem {
+                kind: FightItemKind::Weapon,
+                weapon: Some(WeaponKey::new("sword").expect("a key")),
+                mass_kg: 1.2,
+                width_m: None,
+                pos: None,
+                wet_mass_kg: None,
+                consumed: false,
+                sharp: false,
+            },
+        );
         st.gear.get_mut(&p(3)).expect("gear").hands[0] = Some(sword);
-        st.bodies.get_mut(&p(1)).expect("a sheet").skills.insert(SkillId::SURGERY, 90);
-        let mv = |a: ActorId, k: MoveKind, target_kind: TargetKind| (a, Move { actor: a, key: k.move_key(), target: Some(TargetRef::Actor(p(2))), target_kind });
-        let moves = [mv(p(1), MoveKind::Bandage, TargetKind::AllyUp), mv(p(3), MoveKind::Strike, TargetKind::Enemy)].into_iter().collect();
+        st.bodies
+            .get_mut(&p(1))
+            .expect("a sheet")
+            .skills
+            .insert(SkillId::SURGERY, 90);
+        let mv = |a: ActorId, k: MoveKind, target_kind: TargetKind| {
+            (
+                a,
+                Move {
+                    actor: a,
+                    key: k.move_key(),
+                    target: Some(TargetRef::Actor(p(2))),
+                    target_kind,
+                },
+            )
+        };
+        let moves = [
+            mv(p(1), MoveKind::Bandage, TargetKind::AllyUp),
+            mv(p(3), MoveKind::Strike, TargetKind::Enemy),
+        ]
+        .into_iter()
+        .collect();
         // Aids of a wound of the same moment, over the seeds: not every blow lands and not every check succeeds.
         let mut fresh = 0;
         for seed in 0..60 {
-            let r = resolve_moment(&st, &moves, &FightCtx::new(Stream::root(WorldSeed(seed)), ROUND_S), &KernelPorts::new()).expect("resolves");
+            let r = resolve_moment(
+                &st,
+                &moves,
+                &FightCtx::new(Stream::root(WorldSeed(seed)), ROUND_S),
+                &KernelPorts::new(),
+            )
+            .expect("resolves");
             let mut known = vec![old];
             for e in &r.effects {
                 match e {
-                    Effect::Wound { who, wound } if *who == p(2) => known.push(wound.id.expect("a wound of the fight has an id")),
+                    Effect::Wound { who, wound } if *who == p(2) => {
+                        known.push(wound.id.expect("a wound of the fight has an id"))
+                    }
                     Effect::Aid { who, wound, .. } => {
                         assert_eq!(*who, p(2));
-                        assert!(known.contains(wound), "seed {seed}: {wound:?} is none of {known:?}");
+                        assert!(
+                            known.contains(wound),
+                            "seed {seed}: {wound:?} is none of {known:?}"
+                        );
                         fresh += u32::from(*wound != old);
                     }
                     _ => {}
@@ -337,7 +581,13 @@ mod tests {
         if let Some(i) = st.items.get_mut(&BANDAGE) {
             i.consumed = false;
         }
-        let (_, _, aids, after) = bandage(&st, &StubPorts { aid_check: Some((false, Some(Degree::Failure))), ..StubPorts::default() });
+        let (_, _, aids, after) = bandage(
+            &st,
+            &StubPorts {
+                aid_check: Some((false, Some(Degree::Failure))),
+                ..StubPorts::default()
+            },
+        );
         assert_eq!(aids.len(), 1);
         assert!(holds_bandage(&after));
     }
@@ -347,7 +597,13 @@ mod tests {
         // nothing bleeds: the stub changes nothing, whether it refuses the aid or calls it done
         let st = patient_with(&[0.0]);
         for (check, code) in [(Some((false, None)), Code::AidFailed), (None, Code::Aided)] {
-            let (got, _, aids, after) = bandage(&st, &StubPorts { aid_check: check, ..StubPorts::default() });
+            let (got, _, aids, after) = bandage(
+                &st,
+                &StubPorts {
+                    aid_check: check,
+                    ..StubPorts::default()
+                },
+            );
             assert_eq!(got, code);
             assert!(aids.is_empty(), "{aids:?}");
             assert_eq!(after.bodies[&p(2)], st.bodies[&p(2)]);
@@ -359,7 +615,11 @@ mod tests {
     fn a_dead_patient_is_refused_and_the_item_kept() {
         let ports = StubPorts::default();
         let living = patient_with(&[40.0]);
-        assert_eq!(bandage(&living, &ports).0, Code::Aided, "the port would treat the wound");
+        assert_eq!(
+            bandage(&living, &ports).0,
+            Code::Aided,
+            "the port would treat the wound"
+        );
         let mut cases = Vec::new();
         for status in [FightStatus::Dead, FightStatus::Drowned] {
             let mut st = living.clone();
@@ -373,7 +633,10 @@ mod tests {
         cases.push(dead_sheet);
         for st in cases {
             let (code, data, aids, after) = bandage(&st, &ports);
-            assert_eq!((code, &data["why"]), (Code::AidFailed, &json!("patient_dead")));
+            assert_eq!(
+                (code, &data["why"]),
+                (Code::AidFailed, &json!("patient_dead"))
+            );
             assert!(aids.is_empty(), "{aids:?}");
             assert_eq!(after.bodies[&p(2)], st.bodies[&p(2)]);
             assert!(holds_bandage(&after));

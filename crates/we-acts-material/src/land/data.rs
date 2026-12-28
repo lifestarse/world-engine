@@ -203,6 +203,11 @@ pub struct Crop {
     pub yield_kg_m2: f64,
     pub straw: f64,
     pub frost_c: f64,
+    /// Key of the food table for what is harvested; None: it is no food (flax).
+    #[serde(default)]
+    pub food: Option<String>,
+    /// Height of the full-grown plant, m.
+    pub height_m: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -227,12 +232,22 @@ pub struct Soil {
     pub revert_per_day: f64,
 }
 
+/// What standing water does to a crop.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FloodRules {
+    /// Share of a crop lost in one day wholly under water.
+    pub loss_per_day: f64,
+    /// Height of the sheaves standing on a field, m.
+    pub stook_m: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CropsFile {
     pub crops: BTreeMap<String, Crop>,
     pub weeds: Weeds,
     pub water: WaterRules,
     pub soil: Soil,
+    pub flood: FloodRules,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -262,6 +277,8 @@ pub struct Species {
     pub stalk: String,
     pub behave: Vec<String>,
     pub lead: bool,
+    /// Reference mass of one animal, kg.
+    pub kg: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -302,6 +319,9 @@ pub struct ForageKind {
     pub risk: f64,
     #[serde(default)]
     pub tool_tag: Option<String>,
+    /// Key of the food table for what is gathered; None: it is no food (brushwood).
+    #[serde(default)]
+    pub food: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -392,17 +412,60 @@ pub struct LaData {
 
 /// Operations known to the engine.
 pub const OPS: &[&str] = &[
-    "till", "sow", "weed", "water", "reap", "thresh", "fell", "gather", "hunt", "trap_set", "trap_check", "fish", "herd", "milk", "shear", "slaughter", "butcher", "tame", "harness", "unharness", "treat", "feed", "lead",
-    "graze", "dig", "mark", "groom_beast", "nest", "display", "guard",
+    "till",
+    "sow",
+    "weed",
+    "water",
+    "reap",
+    "thresh",
+    "fell",
+    "gather",
+    "hunt",
+    "trap_set",
+    "trap_check",
+    "fish",
+    "herd",
+    "milk",
+    "shear",
+    "slaughter",
+    "butcher",
+    "tame",
+    "harness",
+    "unharness",
+    "treat",
+    "feed",
+    "lead",
+    "graze",
+    "dig",
+    "mark",
+    "groom_beast",
+    "nest",
+    "display",
+    "guard",
 ];
 /// Patient kinds.
-pub const PATIENTS: &[&str] = &["plot", "tree", "forage", "creature", "herd", "carcass", "trap", "water", "tracks", "place", "self", "person", "item:sheaves"];
+pub const PATIENTS: &[&str] = &[
+    "plot",
+    "tree",
+    "forage",
+    "creature",
+    "herd",
+    "carcass",
+    "trap",
+    "water",
+    "tracks",
+    "place",
+    "self",
+    "person",
+    "item:sheaves",
+];
 
 impl LaData {
     /// Parse the class and the trace table with the other embedded tables; an inconsistent set
     /// ('validate') is an error.
     pub fn parse(classes: &str, traces: &str) -> Result<LaData, String> {
-        let c: ClassesFile = serde_json::from_str(classes).map_err(|e| format!("land classes: {e}"))?;
+        let c: ClassesFile =
+            serde_json::from_str(classes).map_err(|e| format!("land classes: {e}"))?;
         let d = LaData {
             classes: c.classes,
             crops: serde_json::from_str(CROPS_JSON).map_err(|e| format!("land crops: {e}"))?,
@@ -421,14 +484,25 @@ impl LaData {
 
     /// The row of a trace kind and its sense; a kind without a row, or a sense that is none, is an error.
     pub fn trace_row(&self, kind: &str) -> Result<(&TraceKind, Sense), String> {
-        let row = self.traces.kinds.get(kind).ok_or_else(|| format!("unknown trace {kind}"))?;
-        let sense = Sense::of(&row.sense).ok_or_else(|| format!("trace {kind}: unknown sense {:?}", row.sense))?;
+        let row = self
+            .traces
+            .kinds
+            .get(kind)
+            .ok_or_else(|| format!("unknown trace {kind}"))?;
+        let sense = Sense::of(&row.sense)
+            .ok_or_else(|| format!("trace {kind}: unknown sense {:?}", row.sense))?;
         Ok((row, sense))
     }
 
     pub fn validate(&self) -> Vec<String> {
         let mut e = Vec::new();
-        let tags: std::collections::BTreeSet<&String> = self.tools.tools.values().chain(std::iter::once(&self.tools.hands)).flat_map(|t| t.tags.iter()).collect();
+        let tags: std::collections::BTreeSet<&String> = self
+            .tools
+            .tools
+            .values()
+            .chain(std::iter::once(&self.tools.hands))
+            .flat_map(|t| t.tags.iter())
+            .collect();
         for (k, c) in &self.classes {
             if !OPS.contains(&c.op.as_str()) {
                 e.push(format!("{k}: unknown op {}", c.op));
@@ -449,7 +523,23 @@ impl LaData {
                 }
             }
             for a in &c.tools {
-                let known = tags.contains(&a.tag) || ["container_liquid", "dig", "mow", "weed_tool", "lead", "harness", "slaughter", "skin", "chop", "saw", "cut"].contains(&a.tag.as_str()) || a.tag.ends_with("_poor") || a.tag == "feed";
+                let known = tags.contains(&a.tag)
+                    || [
+                        "container_liquid",
+                        "dig",
+                        "mow",
+                        "weed_tool",
+                        "lead",
+                        "harness",
+                        "slaughter",
+                        "skin",
+                        "chop",
+                        "saw",
+                        "cut",
+                    ]
+                    .contains(&a.tag.as_str())
+                    || a.tag.ends_with("_poor")
+                    || a.tag == "feed";
                 if !known {
                     e.push(format!("{k}: tool tag {} has no tool", a.tag));
                 }
@@ -467,16 +557,54 @@ impl LaData {
             if c.skill.is_some() != c.difficulty.is_some() {
                 e.push(format!("{k}: skill and difficulty go together"));
             }
-            if c.unit == "job" && c.job_min.is_none() && c.tools.iter().all(|t| t.job_min.is_none()) {
+            if c.unit == "job" && c.job_min.is_none() && c.tools.iter().all(|t| t.job_min.is_none())
+            {
                 e.push(format!("{k}: job without job_min"));
             }
         }
         // Every row, and the trace the engine itself leaves (a wounded animal's blood, 'land::ops').
-        e.extend(self.traces.kinds.keys().map(String::as_str).chain(["blood"]).filter_map(|t| self.trace_row(t).err()));
+        e.extend(
+            self.traces
+                .kinds
+                .keys()
+                .map(String::as_str)
+                .chain(["blood"])
+                .filter_map(|t| self.trace_row(t).err()),
+        );
         for (k, s) in &self.beasts.species {
             if crate::common::difficulty_of(&s.stalk).is_none() {
                 e.push(format!("{k}: unknown stalk {}", s.stalk));
             }
+            if s.kg <= 0.0 {
+                e.push(format!("{k}: an animal of {} kg", s.kg));
+            }
+            if !s.trap.is_empty() && !self.beasts.trap.ref_density.contains_key(k) {
+                e.push(format!("{k}: is trapped but has no reference density"));
+            }
+        }
+        let foods = &crate::food::data().foods;
+        let harvest = self
+            .crops
+            .crops
+            .iter()
+            .map(|(k, c)| (k, &c.food))
+            .chain(self.forage.kinds.iter().map(|(k, x)| (k, &x.food)));
+        for (k, food) in harvest {
+            if food.as_ref().is_some_and(|x| !foods.contains_key(x)) {
+                e.push(format!("{k}: unknown food {food:?}"));
+            }
+        }
+        for (k, c) in &self.crops.crops {
+            if c.height_m <= 0.0 {
+                e.push(format!("{k}: height {} m", c.height_m));
+            }
+        }
+        let flood = &self.crops.flood;
+        if !(0.0..=1.0).contains(&flood.loss_per_day) {
+            e.push(format!("flood: loss_per_day {}", flood.loss_per_day));
+        }
+        if flood.stook_m <= 0.0 {
+            e.push(format!("flood: stook_m {}", flood.stook_m));
         }
         for k in self.beasts.trap.ref_density.keys() {
             if !self.beasts.species.contains_key(k) {

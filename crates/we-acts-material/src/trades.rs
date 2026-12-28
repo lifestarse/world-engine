@@ -26,11 +26,40 @@ pub const OFFER_N: usize = 6;
 /// Maximum plan expansion depth.
 pub const MAX_DEPTH: usize = 3;
 /// Refusals with no attempt.
-pub const NO_ATTEMPT: &[&str] = &["unknown", "species", "alive", "awake", "conscious", "no_patient", "patient_unseen", "no_recipient", "recipient_unseen", "delegate"];
-const BODY: &[&str] = &["awake", "conscious", "hands1", "hands2", "standing", "can_lift", "voice"];
+pub const NO_ATTEMPT: &[&str] = &[
+    "unknown",
+    "species",
+    "alive",
+    "awake",
+    "conscious",
+    "no_patient",
+    "patient_unseen",
+    "no_recipient",
+    "recipient_unseen",
+    "delegate",
+];
+const BODY: &[&str] = &[
+    "awake",
+    "conscious",
+    "hands1",
+    "hands2",
+    "standing",
+    "can_lift",
+    "voice",
+];
 const MIND: &[&str] = &["light", "literate", "numerate", "knows_two_langs"];
 /// Sibling families a ref may name.
-pub const REF_FAMILIES: &[&str] = &["body_care", "craft", "elements", "food", "land_animals", "motion", "talk_society", "things_exchange", "violence"];
+pub const REF_FAMILIES: &[&str] = &[
+    "body_care",
+    "craft",
+    "elements",
+    "food",
+    "land_animals",
+    "motion",
+    "talk_society",
+    "things_exchange",
+    "violence",
+];
 
 pub const CLASSES_JSON: &str = include_str!("../data/trades_classes.json");
 pub const WORLD_JSON: &str = include_str!("../data/trades_world.json");
@@ -61,6 +90,9 @@ pub struct Made {
     pub mass_kg: f64,
     #[serde(default = "full_part")]
     pub on: Vec<String>,
+    /// \[NEW\] Role of the thing that gives the mass; None = the first role of 'uses'.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 fn full_part() -> Vec<String> {
@@ -152,7 +184,9 @@ fn wm() -> WorkMin {
 impl TradesClass {
     /// Whether this class delegates (only tr.shift: household "work").
     pub fn delegates(&self) -> bool {
-        self.domain == "shift" && self.plan.len() == 1 && self.plan[0].first().map(String::as_str) == Some("keep_doing")
+        self.domain == "shift"
+            && self.plan.len() == 1
+            && self.plan[0].first().map(String::as_str) == Some("keep_doing")
     }
     /// A permissive base record for Ref classes (species any, no needs).
     fn permissive() -> TradesClass {
@@ -204,7 +238,10 @@ impl Target {
     pub fn parse(s: &str) -> Option<Target> {
         if let Some((f, c)) = s.split_once(':') {
             if REF_FAMILIES.contains(&f) && !c.is_empty() {
-                return Some(Target::Ref { family: f.into(), class: c.into() });
+                return Some(Target::Ref {
+                    family: f.into(),
+                    class: c.into(),
+                });
             }
             return None;
         }
@@ -261,13 +298,24 @@ pub struct TradesData {
 }
 
 fn tsv_rows(text: &str) -> Vec<Vec<String>> {
-    let mut lines = text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
+    let mut lines = text
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty());
     let _header = lines.next();
-    lines.map(|l| l.split('\t').map(|s| s.trim().to_string()).collect()).collect()
+    lines
+        .map(|l| l.split('\t').map(|s| s.trim().to_string()).collect())
+        .collect()
 }
 
 fn cell_list(s: Option<&String>) -> Vec<String> {
-    s.map(|s| s.split([',', '|']).map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default()
+    s.map(|s| {
+        s.split([',', '|'])
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(String::from)
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 fn simple_rows(text: &str, what: &str) -> Result<BTreeMap<String, KeyRow>, String> {
@@ -277,18 +325,51 @@ fn simple_rows(text: &str, what: &str) -> Result<BTreeMap<String, KeyRow>, Strin
             return Err(format!("{what}: short row {r:?}"));
         }
         let target = Target::parse(&r[1]).ok_or_else(|| format!("{what}: bad target {}", r[1]))?;
-        out.insert(r[0].clone(), KeyRow { key: r[0].clone(), parent: None, target, tool: Vec::new(), place: Vec::new(), material: Vec::new(), how: None, title: r[2].clone() });
+        out.insert(
+            r[0].clone(),
+            KeyRow {
+                key: r[0].clone(),
+                parent: None,
+                target,
+                tool: Vec::new(),
+                place: Vec::new(),
+                material: Vec::new(),
+                how: None,
+                title: r[2].clone(),
+            },
+        );
     }
     Ok(out)
 }
 
 impl TradesData {
     pub fn parse() -> Result<TradesData, String> {
-        let raw: BTreeMap<String, TradesClass> = serde_json::from_str(CLASSES_JSON).map_err(|e| format!("trades classes: {e}"))?;
-        let classes = raw.into_iter().map(|(k, v)| (if k.starts_with("tr.") { k } else { format!("tr.{k}") }, v)).collect();
-        let world: World = serde_json::from_str(WORLD_JSON).map_err(|e| format!("trades world: {e}"))?;
-        let traces: BTreeMap<String, TrTrace> = serde_json::from_str(TRACES_JSON).map_err(|e| format!("trades traces: {e}"))?;
-        let d = TradesData { classes, world, traces, gwa: simple_rows(GWA_TSV, "gwa")?, atus: simple_rows(ATUS_TSV, "atus05")? };
+        let raw: BTreeMap<String, TradesClass> =
+            serde_json::from_str(CLASSES_JSON).map_err(|e| format!("trades classes: {e}"))?;
+        let classes = raw
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    if k.starts_with("tr.") {
+                        k
+                    } else {
+                        format!("tr.{k}")
+                    },
+                    v,
+                )
+            })
+            .collect();
+        let world: World =
+            serde_json::from_str(WORLD_JSON).map_err(|e| format!("trades world: {e}"))?;
+        let traces: BTreeMap<String, TrTrace> =
+            serde_json::from_str(TRACES_JSON).map_err(|e| format!("trades traces: {e}"))?;
+        let d = TradesData {
+            classes,
+            world,
+            traces,
+            gwa: simple_rows(GWA_TSV, "gwa")?,
+            atus: simple_rows(ATUS_TSV, "atus05")?,
+        };
         let e = d.validate();
         if e.is_empty() {
             Ok(d)
@@ -320,7 +401,9 @@ impl TradesData {
                 };
                 if let Some(sub) = h.strip_prefix('@') {
                     match Target::parse(sub) {
-                        Some(Target::Own(o)) if !self.classes.contains_key(&o) => e.push(format!("{id}: unknown sub {o}")),
+                        Some(Target::Own(o)) if !self.classes.contains_key(&o) => {
+                            e.push(format!("{id}: unknown sub {o}"))
+                        }
                         None => e.push(format!("{id}: bad sub {sub}")),
                         _ => {}
                     }
@@ -339,11 +422,29 @@ impl TradesData {
                 }
             }
             for s in &c.society {
-                if !["always", "not_permitted", "no_authority", "no_consent", "no_authority_no_consent", "no_claim"].contains(&s.when.as_str()) {
+                if ![
+                    "always",
+                    "not_permitted",
+                    "no_authority",
+                    "no_consent",
+                    "no_authority_no_consent",
+                    "no_claim",
+                ]
+                .contains(&s.when.as_str())
+                {
                     e.push(format!("{id}: when {}", s.when));
                 }
             }
-            let known = |p: &String| self.world.props.contains(p) || self.world.items.contains_key(p) || self.world.items.values().chain(self.world.kinds.values()).any(|v| v.contains(p));
+            let known = |p: &String| {
+                self.world.props.contains(p)
+                    || self.world.items.contains_key(p)
+                    || self
+                        .world
+                        .items
+                        .values()
+                        .chain(self.world.kinds.values())
+                        .any(|v| v.contains(p))
+            };
             for p in c.tool.iter().chain(&c.tool_opt) {
                 if !known(p) {
                     e.push(format!("{id}: tool prop {p} not in world props"));
@@ -432,18 +533,41 @@ impl TradesPack {
             if r.len() < 9 {
                 return Err(format!("dwa: short row {:?}", r.first()));
             }
-            let target = Target::parse(&r[3]).ok_or_else(|| format!("dwa {}: bad target {}", r[0], r[3]))?;
+            let target =
+                Target::parse(&r[3]).ok_or_else(|| format!("dwa {}: bad target {}", r[0], r[3]))?;
             p.dwa.insert(
                 r[0].clone(),
-                KeyRow { key: r[0].clone(), parent: Some(r[1].clone()), target, tool: cell_list(r.get(4)), place: cell_list(r.get(5)), material: cell_list(r.get(6)), how: r.get(7).filter(|s| !s.is_empty()).cloned(), title: r[8].clone() },
+                KeyRow {
+                    key: r[0].clone(),
+                    parent: Some(r[1].clone()),
+                    target,
+                    tool: cell_list(r.get(4)),
+                    place: cell_list(r.get(5)),
+                    material: cell_list(r.get(6)),
+                    how: r.get(7).filter(|s| !s.is_empty()).cloned(),
+                    title: r[8].clone(),
+                },
             );
         }
         for r in tsv_rows(iwa_tsv) {
             if r.len() < 4 {
                 return Err(format!("iwa: short row {:?}", r.first()));
             }
-            let target = Target::parse(&r[2]).ok_or_else(|| format!("iwa {}: bad target {}", r[0], r[2]))?;
-            p.iwa.insert(r[0].clone(), KeyRow { key: r[0].clone(), parent: Some(r[1].clone()), target, tool: Vec::new(), place: Vec::new(), material: Vec::new(), how: None, title: r[3].clone() });
+            let target =
+                Target::parse(&r[2]).ok_or_else(|| format!("iwa {}: bad target {}", r[0], r[2]))?;
+            p.iwa.insert(
+                r[0].clone(),
+                KeyRow {
+                    key: r[0].clone(),
+                    parent: Some(r[1].clone()),
+                    target,
+                    tool: Vec::new(),
+                    place: Vec::new(),
+                    material: Vec::new(),
+                    how: None,
+                    title: r[3].clone(),
+                },
+            );
         }
         Ok(p)
     }
@@ -462,17 +586,25 @@ impl TradesPack {
             if kind == RuleKind::Cls && Target::parse(&r[3]).is_none() {
                 return Err(format!("dwa_rules {}: bad target {}", r[0], r[3]));
             }
-            if kind == RuleKind::Req && !r[3].split_once(':').is_some_and(|(k, v)| ["tool", "place", "material"].contains(&k) && !v.is_empty()) {
+            if kind == RuleKind::Req
+                && !r[3].split_once(':').is_some_and(|(k, v)| {
+                    ["tool", "place", "material"].contains(&k) && !v.is_empty()
+                })
+            {
                 return Err(format!("dwa_rules {}: bad requirement {}", r[0], r[3]));
             }
-            let rule = DwaRule { id: r[0].clone(), kind, pattern: r[2].clone(), value: r[3].clone() };
+            let rule = DwaRule {
+                id: r[0].clone(),
+                kind,
+                pattern: r[2].clone(),
+                value: r[3].clone(),
+            };
             rule.rx()?;
             rules.push(rule);
         }
         self.rules = rules;
         Ok(self)
     }
-
 }
 
 /// Requirements a work key adds beyond its class.
@@ -498,8 +630,15 @@ pub struct TradesFrame {
 /// A plan step.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum PlanStep {
-    Prim { prim: String, roles: Vec<String>, share: f64 },
-    Ref { target: Target, share: f64 },
+    Prim {
+        prim: String,
+        roles: Vec<String>,
+        share: f64,
+    },
+    Ref {
+        target: Target,
+        share: f64,
+    },
     Delegate,
 }
 
@@ -529,6 +668,9 @@ pub struct TradesFacts {
     pub tempo: f64,
     pub amount: f64,
     pub step_min: Option<f64>,
+    /// \[NEW\] The things in reach with their mass, kg. None = unknown (the pure engine); the world always gives them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mass_kg: Option<Vec<(EntityId, f64)>>,
 }
 
 #[cfg(test)]

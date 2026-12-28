@@ -8,7 +8,9 @@
    "gdd": 1250,
    "yield_kg_m2": 0.09,
    "straw": 1.3,
-   "frost_c": -8
+   "frost_c": -8,
+   "food": "grain",
+   "height_m": 1
   },
   "rye": {
    "kind": "grain",
@@ -18,7 +20,9 @@
    "gdd": 1100,
    "yield_kg_m2": 0.08,
    "straw": 1.6,
-   "frost_c": -15
+   "frost_c": -15,
+   "food": "grain",
+   "height_m": 1.5
   },
   "barley": {
    "kind": "grain",
@@ -28,7 +32,9 @@
    "gdd": 900,
    "yield_kg_m2": 0.09,
    "straw": 1.1,
-   "frost_c": -5
+   "frost_c": -5,
+   "food": "grain",
+   "height_m": 0.9
   },
   "oats": {
    "kind": "grain",
@@ -38,7 +44,9 @@
    "gdd": 1000,
    "yield_kg_m2": 0.09,
    "straw": 1.2,
-   "frost_c": -5
+   "frost_c": -5,
+   "food": "grain",
+   "height_m": 1
   },
   "millet": {
    "kind": "grain",
@@ -48,7 +56,9 @@
    "gdd": 900,
    "yield_kg_m2": 0.08,
    "straw": 1.5,
-   "frost_c": -1
+   "frost_c": -1,
+   "food": "grain",
+   "height_m": 1
   },
   "peas": {
    "kind": "pulse",
@@ -58,7 +68,9 @@
    "gdd": 950,
    "yield_kg_m2": 0.08,
    "straw": 1,
-   "frost_c": -4
+   "frost_c": -4,
+   "food": "peas",
+   "height_m": 0.6
   },
   "turnip": {
    "kind": "root",
@@ -68,7 +80,9 @@
    "gdd": 650,
    "yield_kg_m2": 1.5,
    "straw": 0,
-   "frost_c": -6
+   "frost_c": -6,
+   "food": "turnip",
+   "height_m": 0.3
   },
   "potato": {
    "kind": "root",
@@ -78,7 +92,9 @@
    "gdd": 1000,
    "yield_kg_m2": 1.2,
    "straw": 0,
-   "frost_c": -1.5
+   "frost_c": -1.5,
+   "food": "potato",
+   "height_m": 0.5
   },
   "flax": {
    "kind": "pulse",
@@ -88,7 +104,8 @@
    "gdd": 950,
    "yield_kg_m2": 0.05,
    "straw": 1.8,
-   "frost_c": -3
+   "frost_c": -3,
+   "height_m": 0.8
   }
  },
  "weeds": {
@@ -106,5 +123,9 @@
  "soil": {
   "need_tilled": 0.6,
   "revert_per_day": 0.002
+ },
+ "flood": {
+  "loss_per_day": 0.3,
+  "stook_m": 1
  }
 }

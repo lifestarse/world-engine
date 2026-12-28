@@ -25,6 +25,7 @@ use we_acts_material::elements::{self, ElClass, ElFacts, ElFire, ElFrame, ElItem
 use we_acts_material::typed::Typed;
 use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, RoleFill, SlotUse};
+use we_contracts::control::Quantity;
 use we_contracts::items::ItemAt;
 use we_contracts::scales::{ItemState, PersonSlot, Role, Surface};
 use we_contracts::space::Place;
@@ -33,7 +34,9 @@ use we_core::record::EventStore;
 use we_links::fire::acts::FIRE_MIN_O2_BAR;
 
 /// What a broken thing still is: stuff to burn, eat, heat or dry. It is no tool, no vessel and no cover.
-const BROKEN_KEEPS: [&str; 8] = ["fuel", "tinder", "food", "heatable", "fabric", "dryable", "water", "pourable"];
+const BROKEN_KEEPS: [&str; 8] = [
+    "fuel", "tinder", "food", "heatable", "fabric", "dryable", "water", "pourable",
+];
 
 /// The classes that take something, or the actor, to another place: their destination may be elsewhere.
 const GOES: [&str; 4] = ["carry_fire", "carry_water", "light", "shelter"];
@@ -52,7 +55,10 @@ const NO_PLACE_FUEL: &str = "the fuel of the place is not modelled";
 pub(super) fn water_near(pl: &Place, in_water: bool) -> Option<String> {
     let table = &elements::data().world.place_water;
     let tagged = pl.tags.iter().find_map(|t| table.tags.get(t.as_str()));
-    tagged.or_else(|| table.kinds.get(pl.kind.key())).cloned().or_else(|| in_water.then(|| OPEN_WATER.to_string()))
+    tagged
+        .or_else(|| table.kinds.get(pl.kind.key()))
+        .cloned()
+        .or_else(|| in_water.then(|| OPEN_WATER.to_string()))
 }
 
 /// What the world does not know about the surroundings of an act.
@@ -76,7 +82,13 @@ fn el_item(s: &Seen<'_>, water_kg: Option<f64>) -> ElItem {
     x.spec = spec.to_string();
     x.lit = it.state == ItemState::Lit;
     x.wet = it.state == ItemState::Wet;
-    x.worn = matches!(it.at, ItemAt::Person { slot: PersonSlot::Worn, .. });
+    x.worn = matches!(
+        it.at,
+        ItemAt::Person {
+            slot: PersonSlot::Worn,
+            ..
+        }
+    );
     x.in_hand = s.facts.held;
     x.owner = it.owner;
     if it.state == ItemState::Broken {
@@ -89,8 +101,21 @@ fn el_item(s: &Seen<'_>, water_kg: Option<f64>) -> ElItem {
     x
 }
 
+/// The classes that take a mass of water, snow or fuel: their amount is in kilograms.
+const TAKES_KG: [&str; 7] = [
+    "kindle",
+    "feed",
+    "set_fire",
+    "draw_water",
+    "pour",
+    "melt_snow",
+    "drain",
+];
+
 /// The frame of the family from the act frame: entities by role key, the text roles as words and a number.
-fn el_frame(cls: &str, af: &ActFrame) -> Result<ElFrame, &'static str> {
+/// `amount`: how much the controller named. Metres and cubic metres cannot be said yet, so any other class
+/// refuses one.
+fn el_frame(cls: &str, af: &ActFrame, amount: Option<&Quantity>) -> Result<ElFrame, &'static str> {
     let mut frame = ElFrame::new(cls);
     for (role, fill) in &af.roles {
         match fill {
@@ -101,12 +126,22 @@ fn el_frame(cls: &str, af: &ActFrame) -> Result<ElFrame, &'static str> {
                 Role::Manner => frame.manner = Some(t.clone()),
                 Role::Topic => frame.topic = Some(t.clone()),
                 Role::Amount => {
-                    let n = t.trim().parse::<f64>().ok().filter(|x| x.is_finite() && *x >= 0.0);
+                    let n = t
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|x| x.is_finite() && *x >= 0.0);
                     frame.amount = Some(n.ok_or("the amount is not a number")?);
                 }
                 _ => return Err("a role that takes a thing is given as text"),
             },
         }
+    }
+    if let Some(q) = amount {
+        if !TAKES_KG.contains(&cls.strip_prefix("el.").unwrap_or(cls)) {
+            return Err("takes no amount");
+        }
+        frame.amount = Some(q.kg().ok_or("the amount is no mass")?);
     }
     frame.destination_person = matches!(frame.roles.get("destination"), Some(TargetRef::Actor(_)));
     Ok(frame)
@@ -120,7 +155,11 @@ fn elsewhere<'a>(key: &str, frame: &'a ElFrame, here: &TargetRef) -> Option<&'a 
     frame
         .roles
         .iter()
-        .find(|(r, e)| matches!(e, TargetRef::Place(_)) && *e != here && !(r.as_str() == "destination" && GOES.contains(&key)))
+        .find(|(r, e)| {
+            matches!(e, TargetRef::Place(_))
+                && *e != here
+                && !(r.as_str() == "destination" && GOES.contains(&key))
+        })
         .map(|(r, _)| r.as_str())
 }
 
@@ -133,7 +172,13 @@ fn shelter_pick(frame: &ElFrame, f: &ElFacts) -> Option<String> {
 
 /// The facts an act of class `c` hangs on that the world does not know, and the facts `f` with them as good
 /// for the act as they could be. `frame` is bound.
-fn unknown(c: &ElClass, frame: &ElFrame, f: &ElFacts, here: &TargetRef, g: &Gaps) -> (Vec<&'static str>, ElFacts) {
+fn unknown(
+    c: &ElClass,
+    frame: &ElFrame,
+    f: &ElFacts,
+    here: &TargetRef,
+    g: &Gaps,
+) -> (Vec<&'static str>, ElFacts) {
     let key = c.key.strip_prefix("el.").unwrap_or(&c.key);
     let fails = |need: &str| elements::need(need, c, frame, f).is_err();
     let indoors = f.env.indoors;
@@ -141,37 +186,58 @@ fn unknown(c: &ElClass, frame: &ElFrame, f: &ElFacts, here: &TargetRef, g: &Gaps
     let mut miss = Vec::new();
 
     let lacks_fire = match key {
-        "feed" | "warm_self" | "heat_thing" | "boil" | "melt_snow" | "dry" => !f.fires.iter().any(|x| x.lit),
+        "feed" | "warm_self" | "heat_thing" | "boil" | "melt_snow" | "dry" => {
+            !f.fires.iter().any(|x| x.lit)
+        }
         "fan" | "carry_fire" => f.fires.is_empty(),
         // A torch or a candle is named by itself, and its state is known.
-        "extinguish" => f.fires.is_empty() && !matches!(frame.roles.get("patient"), Some(TargetRef::Item(_))),
+        "extinguish" => {
+            f.fires.is_empty() && !matches!(frame.roles.get("patient"), Some(TargetRef::Item(_)))
+        }
         "kindle" | "set_fire" => elements::flame_method(f).is_none(),
         _ => false,
     };
     if g.fires && lacks_fire {
         miss.push(NO_HEARTH);
-        best.fires.push(ElFire { id: here.clone(), lit: true, smoulder: false, dist_m: Some(0.0) });
+        best.fires.push(ElFire {
+            id: here.clone(),
+            lit: true,
+            smoulder: false,
+            dist_m: Some(0.0),
+        });
     }
     // The branches, grass or leaves of the place allow the act (s12 3.5.2), but the port has no such fuel.
     if matches!(key, "kindle" | "feed") && !fails("fuel") && !elements::fuel_at_hand(c, frame, f) {
         miss.push(NO_PLACE_FUEL);
     }
 
-    let reads_flow = matches!(key, "dam" | "draw_water" | "wallow") || (g.in_water && matches!(key, "kindle" | "set_fire"));
+    let reads_flow = matches!(key, "dam" | "draw_water" | "wallow")
+        || (g.in_water && matches!(key, "kindle" | "set_fire"));
     if g.flow && reads_flow {
         miss.push("the depth and flow of the water here are not known");
-        best.env.water = ElWater { depth_m: 0.1, flow_ms: 0.1, wade: "ankle".into(), ..ElWater::default() };
+        best.env.water = ElWater {
+            depth_m: 0.1,
+            flow_ms: 0.1,
+            wade: "ankle".into(),
+            ..ElWater::default()
+        };
     }
     if matches!(key, "dam" | "drain") && f.water_near.as_deref() == Some(OPEN_WATER) {
         miss.push("the temperature of the water here is not known");
     }
-    if indoors && ((key == "draw_water" && fails("water_source")) || (key == "boil" && fails("water_in_container"))) {
+    if indoors
+        && ((key == "draw_water" && fails("water_source"))
+            || (key == "boil" && fails("water_in_container")))
+    {
         miss.push("the water supply of a building is not modelled");
         best.water_near = Some("well".into());
     }
 
     // The place he goes to for shelter, when it is not the one where he is.
-    let goes_to = frame.roles.get("destination").filter(|d| matches!(d, TargetRef::Place(_)) && *d != here);
+    let goes_to = frame
+        .roles
+        .get("destination")
+        .filter(|d| matches!(d, TargetRef::Place(_)) && *d != here);
     match key {
         // Only the cover of that place counts, whatever roof he leaves.
         "shelter" if goes_to.is_some() => {
@@ -189,7 +255,12 @@ fn unknown(c: &ElClass, frame: &ElFrame, f: &ElFacts, here: &TargetRef, g: &Gaps
                 best.standing_water = true;
             }
             // Without a vessel he digs a channel.
-            if !f.held.iter().chain(&f.near).any(|i| i.has("bail") || i.has("container")) {
+            if !f
+                .held
+                .iter()
+                .chain(&f.near)
+                .any(|i| i.has("bail") || i.has("container"))
+            {
                 miss.push(NO_FROST);
             }
         }
@@ -211,7 +282,9 @@ fn unknown(c: &ElClass, frame: &ElFrame, f: &ElFacts, here: &TargetRef, g: &Gaps
                 miss.push(NO_LYING_SNOW);
             }
         }
-        "shelter" if g.cover && !f.materials.contains("branches") && !f.materials.contains("stones") => {
+        "shelter"
+            if g.cover && !f.materials.contains("branches") && !f.materials.contains("stones") =>
+        {
             miss.push(NO_COVER);
             best.env.cover.push("cover".into());
         }
@@ -232,33 +305,64 @@ impl<S: EventStore> Engine<S> {
         let s = self.st.sites.get(site)?;
         let hydro = surround::hydro_of(&model.planet, s.lat, s.lon)?;
         let body = self.st.people.get(person)?.body.as_ref();
-        let height_m = body.map(|b| b.profile.cm / 100.0).filter(|h| h.is_finite() && *h > 0.0).unwrap_or(crate::upkeep::DEFAULT_HEIGHT_M);
+        let height_m = body
+            .map(|b| b.profile.cm / 100.0)
+            .filter(|h| h.is_finite() && *h > 0.0)
+            .unwrap_or(crate::upkeep::DEFAULT_HEIGHT_M);
         let w = surround::water_here(&hydro, None, height_m, &model.planet.channel_law())?;
-        Some(ElWater { depth_m: w.depth_m, flow_ms: w.flow_ms, wade: w.wade.key().to_string(), kind: Some(w.kind.as_str().to_string()), temp_c: None })
+        Some(ElWater {
+            depth_m: w.depth_m,
+            flow_ms: w.flow_ms,
+            wade: w.wade.key().to_string(),
+            kind: Some(w.kind.as_str().to_string()),
+            temp_c: None,
+        })
     }
 
     /// Typed facts of an elements act (s12 3.5.1): the actor from the body facts, the things he holds and has
     /// at hand from the item records (a broken one is no tool or vessel, DECISIONS 40) and the water store,
     /// the fire of the place from the store of act-made fires, the surroundings from the weather, the light
     /// and the place graph. Err names the class and the fact the world lacks (see the module docs).
-    pub(crate) fn elements_typed(&self, person: PersonId, cls: &str, af: &ActFrame, facts: &Facts, step_s: Option<f64>) -> Result<Typed, NotStaged> {
+    pub(crate) fn elements_typed(
+        &self,
+        person: PersonId,
+        cls: &str,
+        af: &ActFrame,
+        facts: &Facts,
+        amount: Option<&Quantity>,
+        step_s: Option<f64>,
+    ) -> Result<Typed, NotStaged> {
         let key = cls.strip_prefix("el.").unwrap_or(cls);
         let err = |why: &str| format!("elements.{key}: {why}");
-        let frame = el_frame(cls, af).map_err(err)?;
+        let frame = el_frame(cls, af, amount).map_err(err)?;
         let Some(c) = elements::data().classes.get(&frame.class) else {
             return Err(err("not a class of the elements table"));
         };
         let me = ActorId::Person(person);
-        let row = self.st.people.get(person).ok_or_else(|| err("the actor is not a person of the world"))?;
+        let row = self
+            .st
+            .people
+            .get(person)
+            .ok_or_else(|| err("the actor is not a person of the world"))?;
         let site = row.core.site;
-        let here = facts.place.id.ok_or_else(|| err("the actor is at no place"))?;
-        let graph = self.graphs.get(&site).ok_or_else(|| err("the site has no place graph"))?;
-        let pl = graph.place(here).ok_or_else(|| err("the place is not in the place graph"))?;
+        let here = facts
+            .place
+            .id
+            .ok_or_else(|| err("the actor is at no place"))?;
+        let graph = self
+            .graphs
+            .get(&site)
+            .ok_or_else(|| err("the site has no place graph"))?;
+        let pl = graph
+            .place(here)
+            .ok_or_else(|| err("the place is not in the place graph"))?;
         let at = TargetRef::Place(here);
         // Only a finished shelter is cover.
         let built = |p: PlaceId| shelter_share(&self.link.features, p) >= 1.0;
         if let Some(role) = elsewhere(key, &frame, &at) {
-            return Err(err(&format!("the place named as {role} is not where the actor is")));
+            return Err(err(&format!(
+                "the place named as {role} is not where the actor is"
+            )));
         }
 
         let mut f = ElFacts::human(me);
@@ -271,6 +375,7 @@ impl<S: EventStore> Engine<S> {
         f.able = row.core.alive && b.conscious && !b.asleep;
         f.abilities.hands = sp.hands;
         f.abilities.dig = sp.dig;
+        f.abilities.fire = sp.fire;
         f.hands_free = usable_hands(af, facts);
         let slots = facts.grasp_slots();
         let mut hands = slots.iter().filter(|s| s.kind.is_hand()).peekable();
@@ -282,7 +387,10 @@ impl<S: EventStore> Engine<S> {
             if !s.facts.reach && !s.facts.held {
                 continue;
             }
-            let x = el_item(&s, self.acts_ext.elements.water.get(&s.item.id).map(|w| w.kg));
+            let x = el_item(
+                &s,
+                self.acts_ext.elements.water.get(&s.item.id).map(|w| w.kg),
+            );
             if x.in_hand {
                 f.held.push(x);
             } else {
@@ -294,17 +402,40 @@ impl<S: EventStore> Engine<S> {
         f.fires = match frame.roles.get("patient") {
             Some(id @ TargetRef::Item(_)) if key == "extinguish" => {
                 let lit = f.held.iter().chain(&f.near).any(|i| i.id == *id && i.lit);
-                lit.then(|| ElFire { id: id.clone(), lit: true, smoulder: false, dist_m: Some(0.0) }).into_iter().collect()
+                lit.then(|| ElFire {
+                    id: id.clone(),
+                    lit: true,
+                    smoulder: false,
+                    dist_m: Some(0.0),
+                })
+                .into_iter()
+                .collect()
             }
             _ => {
-                let fire = self.acts_ext.elements.fires.get(&here).filter(|x| x.burning());
-                fire.map(|x| ElFire { id: at.clone(), lit: x.source.lit, smoulder: x.smoulder, dist_m: Some(0.0) }).into_iter().collect()
+                let fire = self
+                    .acts_ext
+                    .elements
+                    .fires
+                    .get(&here)
+                    .filter(|x| x.burning());
+                fire.map(|x| ElFire {
+                    id: at.clone(),
+                    lit: x.source.lit,
+                    smoulder: x.smoulder,
+                    dist_m: Some(0.0),
+                })
+                .into_iter()
+                .collect()
             }
         };
         // Weather, light and ground.
         let indoors = facts.place.indoors;
         let (air_c, _) = self.act_air(person, indoors).map_err(|why| err(&why))?;
-        let lux = self.act_lux(person).ok_or_else(|| err("the light is unknown"))?;
+        let lux = facts
+            .place
+            .lux
+            .or_else(|| self.act_lux(person))
+            .ok_or_else(|| err("the light is unknown"))?;
         let in_water = self.place_is_water(person, Some(here));
         f.env.indoors = indoors;
         f.env.air_c = air_c;
@@ -342,7 +473,12 @@ impl<S: EventStore> Engine<S> {
             }
         }
         // The air of the place, as in the scenes (`WorldOracles::place`).
-        let air = self.st.sites.get(site).and_then(|s| self.or.place(&self.st, s.lat, s.lon, self.st.now)).ok_or_else(|| err("the air pressure is unknown"))?;
+        let air = self
+            .st
+            .sites
+            .get(site)
+            .and_then(|s| self.or.place(&self.st, s.lat, s.lon, self.st.now))
+            .ok_or_else(|| err("the air pressure is unknown"))?;
         f.o2_ok = air.o2_bar >= FIRE_MIN_O2_BAR;
         // The home of the people who live there: his own when he is one of them, else the first of them by id.
         // An offence and its victim are stored, so the residents come from the saved state: `Engine.graphs`
@@ -352,7 +488,10 @@ impl<S: EventStore> Engine<S> {
             if homes.get(&person) == Some(&place) {
                 return Some(me);
             }
-            homes.iter().find(|(_, p)| **p == place).map(|(who, _)| ActorId::Person(*who))
+            homes
+                .iter()
+                .find(|(_, p)| **p == place)
+                .map(|(who, _)| ActorId::Person(*who))
         };
         f.place_owner = owner_at(here);
         f.dest_owner = match frame.roles.get("destination") {
@@ -360,18 +499,30 @@ impl<S: EventStore> Engine<S> {
             _ => None,
         };
         // The stack an act laid here and that does not burn.
-        let laid = self.acts_ext.elements.fires.get(&here).filter(|x| x.can_be_lit());
+        let laid = self
+            .acts_ext
+            .elements
+            .fires
+            .get(&here)
+            .filter(|x| x.can_be_lit());
         f.laid_fuel = laid.is_some();
         // The walk to another place is part of the act (s12 3.5.2).
         if matches!(key, "carry_fire" | "carry_water" | "shelter") {
-            if let Some(TargetRef::Place(to)) = frame.roles.get("destination").filter(|d| **d != at) {
+            if let Some(TargetRef::Place(to)) = frame.roles.get("destination").filter(|d| **d != at)
+            {
                 f.move_s = Some(self.walk_s(site, here, *to, facts.speed()).map_err(err)?);
                 if key == "shelter" {
-                    let dest = graph.place(*to).ok_or_else(|| err("the destination is not in the place graph"))?;
+                    let dest = graph
+                        .place(*to)
+                        .ok_or_else(|| err("the destination is not in the place graph"))?;
                     let roof = graph.indoors(*to);
                     // What lies on the ground adds no branches and no stones, so it is not asked.
                     let materials = ElFacts::place_materials(dest.kind.key(), None, roof);
-                    let covered = elements::gives_cover(roof, built(*to) || dest.cover.is_some_and(|share| share > 0.0), &materials);
+                    let covered = elements::gives_cover(
+                        roof,
+                        built(*to) || dest.cover.is_some_and(|share| share > 0.0),
+                        &materials,
+                    );
                     f.dest_cover = (covered || dest.cover.is_some()).then_some(covered);
                 }
             }
@@ -379,19 +530,30 @@ impl<S: EventStore> Engine<S> {
 
         // What hangs on the things the engine will take.
         let bound = elements::bind(&frame, &f);
-        let taken = |role: &str| bound.roles.get(role).and_then(|id| f.held.iter().chain(&f.near).find(|i| i.id == *id));
+        let taken = |role: &str| {
+            bound
+                .roles
+                .get(role)
+                .and_then(|id| f.held.iter().chain(&f.near).find(|i| i.id == *id))
+        };
         let fuel_wet = match key {
             // Without new fuel it is the stack that is lit.
-            "kindle" if !bound.roles.contains_key("material") => laid.is_some_and(|x| x.source.moisture_pct > 0.0),
+            "kindle" if !bound.roles.contains_key("material") => {
+                laid.is_some_and(|x| x.source.moisture_pct > 0.0)
+            }
             "kindle" => taken("material").is_some_and(|i| i.wet),
             "set_fire" => taken("patient").is_some_and(|i| i.wet),
             _ => false,
         };
         let load_ok = match taken("instrument").filter(|_| key == "carry_water") {
             Some(vessel) => {
-                let caps = self.body_caps(person).ok_or_else(|| err("the actor has no body"))?;
+                let caps = self
+                    .body_caps(person)
+                    .ok_or_else(|| err("the actor has no body"))?;
                 // The lift of the reference adult scaled by the strength of the body, as in the craft facts.
-                let lift = b.lift_kg.unwrap_or(CraftActor::human(me).lift_kg * caps.strength.max(0.0));
+                let lift = b
+                    .lift_kg
+                    .unwrap_or(CraftActor::human(me).lift_kg * caps.strength.max(0.0));
                 vessel.kg + vessel.fill_water_kg.unwrap_or(0.0) <= lift
             }
             None => true,
@@ -399,7 +561,12 @@ impl<S: EventStore> Engine<S> {
         f.fuel_wet = fuel_wet;
         f.load_ok = load_ok;
 
-        let gaps = Gaps { fires: fires_unknown(facts), flow, in_water, cover: !indoors && pl.cover.is_none() && !built(here) };
+        let gaps = Gaps {
+            fires: fires_unknown(facts),
+            flow,
+            in_water,
+            cover: !indoors && pl.cover.is_none() && !built(here),
+        };
         let (missing, best) = unknown(c, &bound, &f, &at, &gaps);
         if missing.is_empty() {
             return Ok(Typed::Elements { frame, facts: f });
@@ -427,29 +594,48 @@ mod tests {
 
     /// `who` lives in this house from now on.
     fn lives_in(e: &mut Engine<MemStore>, who: PersonId, house: u32) {
-        e.st.people.get_mut(who).unwrap().ext.address = Some(Address { street: 900, house, flat: None });
+        e.st.people.get_mut(who).unwrap().ext.address = Some(Address {
+            street: 900,
+            house,
+            flat: None,
+        });
     }
 
     /// The living people of the site of `who` but himself, by id.
     fn neighbours(e: &Engine<MemStore>, who: PersonId) -> Vec<PersonId> {
         let site = e.st.people.get(who).unwrap().core.site;
-        let mut all: Vec<PersonId> = e.st.people.iter().filter(|(p, x)| *p != who && x.core.alive && x.core.site == site).map(|(p, _)| p).collect();
+        let mut all: Vec<PersonId> =
+            e.st.people
+                .iter()
+                .filter(|(p, x)| *p != who && x.core.alive && x.core.site == site)
+                .map(|(p, _)| p)
+                .collect();
         all.sort();
         all
     }
 
     /// The offences, with their victims, of a shelter `who` takes where he is, or at `to`.
-    fn shelter(e: &mut Engine<MemStore>, c: ControllerId, who: PersonId, to: Option<PlaceId>) -> Vec<(OffenceKind, Option<PersonId>)> {
+    fn shelter(
+        e: &mut Engine<MemStore>,
+        c: ControllerId,
+        who: PersonId,
+        to: Option<PlaceId>,
+    ) -> Vec<(OffenceKind, Option<PersonId>)> {
         let mut act = frame("el.shelter");
         if let Some(to) = to {
             let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Place(to));
-            act.roles.insert(Role::Destination, EntityRef::Place(Handle(h)));
+            act.roles
+                .insert(Role::Destination, EntityRef::Place(Handle(h)));
         }
         e.st.society.raw.clear();
-        let r = e.dispatch_free_in(c, who, &act, None);
+        let r = e.dispatch_free_in(c, who, &act, None, None);
         assert!(gaps(e, "world.acts.typed").is_empty(), "{:?}", e.st.gaps);
         assert!(r.done, "{r:?} log {:?}", e.st.acts.log.last());
-        e.st.society.raw.iter().map(|x| (x.kind, x.victim)).collect()
+        e.st.society
+            .raw
+            .iter()
+            .map(|x| (x.kind, x.victim))
+            .collect()
     }
 
     /// DECISIONS 51: the trespass is against who lives where he takes shelter, not where he comes from.
@@ -475,7 +661,11 @@ mod tests {
             (street, own, &vec![]),
         ] {
             assert!(crate::engine::put(&mut e.st, ActorId::Person(who), from));
-            assert_eq!(shelter(&mut e, c, who, Some(to)), *want, "{from:?} to {to:?}");
+            assert_eq!(
+                shelter(&mut e, c, who, Some(to)),
+                *want,
+                "{from:?} to {to:?}"
+            );
         }
     }
 
@@ -488,12 +678,22 @@ mod tests {
         let field = e.graphs[&site].keys["field"];
         let mut act = frame("el.shelter");
         let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Place(field));
-        act.roles.insert(Role::Destination, EntityRef::Place(Handle(h)));
-        e.dispatch_free_in(c, who, &act, None);
-        assert_eq!(gaps(&e, "world.acts.typed"), [format!("elements.shelter: {NO_COVER}")]);
+        act.roles
+            .insert(Role::Destination, EntityRef::Place(Handle(h)));
+        e.dispatch_free_in(c, who, &act, None, None);
+        assert_eq!(
+            gaps(&e, "world.acts.typed"),
+            [format!("elements.shelter: {NO_COVER}")]
+        );
 
         let cap = |e: &mut Engine<MemStore>, to: PlaceId| {
-            let (frame, facts) = elements_facts(e, who, "el.shelter", &[(Role::Destination, TargetRef::Place(to))]).unwrap();
+            let (frame, facts) = elements_facts(
+                e,
+                who,
+                "el.shelter",
+                &[(Role::Destination, TargetRef::Place(to))],
+            )
+            .unwrap();
             elements::judge(&frame, &facts).unwrap().cap
         };
         assert!(crate::engine::put(&mut e.st, ActorId::Person(who), home));
@@ -524,7 +724,7 @@ mod tests {
             let home = e.graphs[&e.st.people.get(who).unwrap().core.site].home_of[&hosts[0]];
             assert!(crate::engine::put(&mut e.st, ActorId::Person(who), home));
             let now = e.st.now;
-            we_sim::life::apply_deaths(&mut e.st, &[(hosts[0], "t".to_string())], now);
+            we_sim::life::apply_deaths(&mut e.st, &e.or, &[(hosts[0], "t".to_string())], now);
             (e, c, who, hosts)
         };
         let ((mut kept, c, who, hosts), (mut other, ..)) = (left(), left());
@@ -532,9 +732,15 @@ mod tests {
         let mut reopened = Engine::open(other.into_store(), None).unwrap();
         let site = kept.st.people.get(who).unwrap().core.site;
         let knows_the_dead = |e: &Engine<MemStore>| e.graphs[&site].home_of.contains_key(&hosts[0]);
-        assert!(knows_the_dead(&kept) && reopened.graphs == kept.graphs, "both still have him in the graph");
+        assert!(
+            knows_the_dead(&kept) && reopened.graphs == kept.graphs,
+            "both still have him in the graph"
+        );
         for e in [&mut kept, &mut reopened] {
-            assert_eq!(shelter(e, c, who, None), [(OffenceKind::Trespassed, Some(hosts[1]))]);
+            assert_eq!(
+                shelter(e, c, who, None),
+                [(OffenceKind::Trespassed, Some(hosts[1]))]
+            );
             assert!(e.st.society.raw[0].victim_alive);
         }
         assert_eq!(reopened.st.society.raw, kept.st.society.raw);

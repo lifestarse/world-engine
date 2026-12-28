@@ -65,6 +65,7 @@ pub struct PlanetParams {
     pub obliquity_deg: f64,      // default 23.44, |x| <= 180
     pub tidally_locked: bool,    // default false
     pub pressure_bar: f64,       // surface pressure at sea level, default 1.0, >= 0
+    pub cp_j_kg_k: f64,          // specific heat of the air at constant pressure, J/(kg K), from the planet's air; Earth 1005
     pub substellar_lon_deg: f64, // default 0 (only used when locked)
     pub solar_day_h: Option<f64>,// optional override of the solar day length (sign = direction of sun motion)
 }
@@ -399,6 +400,8 @@ For each day i (start a = (d0+i)·D):
    \`!phase_free && tbar[i] >= t_limit\`.
 8. If total > 0 and Σw ≤ 0: choose the allowed day with max gs (ties → earliest), weight 1, conv 1.
 9. \`precip[i] = total·w[i]/Σw\`. Output core {d0, n, tbar, smooth, precip, conv, rains, total}.
+10. [NEW] (DECISIONS 98) Rain cools its day: a day moister than the month (\`rh_day > rh\`) was cooled at constant energy (\`cp dT = -L dw\`) from
+    \`rh\` to \`rh_day\`; the other days are warmer by as much, so that the mean of the month stays.
 
 ### 3.10 Day base (\`_day_base\`) — per-day anchors used for cross-midnight interpolation
 
@@ -422,6 +425,7 @@ storm values linearly interpolated between samples j and j+1 (\`mix(n)\`).
 * Then \`temps[h] = tbar + val − mean(val)\` (hour mean = day mean exactly); floor compression about tbar as in §3.9.
 * Precip rate: \`after = exp(1.6 cos 2π(lst − 0.67))\` over land (afternoon convection), \`exp(0.7 cos 2π(lst − 0.2))\` over sea
   (night/early morning); \`rate[h] = mix(rain) + conv·after\`. If not phase_free: rate = 0 where temps ≥ t_limit.
+  [NEW] \`shower[h]\` = share of the convective part in \`rate[h]\`; 1 in a tropical storm (for 3.12 Thunder).
 * Rain concentration: \`top = max rate\`; \`kept = (r/top)²\` if r ≥ 0.4·top else 0; \`rain[h] = p_day·kept/Σkept\`.
   Fallback if p_day > 0 and Σkept = 0: phase_free → uniform p_day/D; else all into the coldest hour (ties → earliest).
 * Wind: drag = 1 sea / 0.72 land; \`u = u0 + drag·mix(du)\`, \`v = v0 + drag·mix(dv)\`; pressure delta mix(d_p);
@@ -433,14 +437,18 @@ storm values linearly interpolated between samples j and j+1 (\`mix(n)\`).
 Moisture line: last 3 h of previous day's rain + today + first 3 h of next day (MOIST_H = 3).
 For hour h (t = day·D + h, x = (h+0.5)/D − 0.5):
 * \`es = es(Tc)\`; \`p_h = max(p_s + dps, 0.5·p_s)\`; \`e = min(across(e_day, x), es)\`.
-* \`moist = 1 − min|j|/(3+1)\` over j ∈ [−3,3] with rain>0 (0 if none). If wet map and 0.92·es > e: \`e += moist·(0.92·es − e)\`.
+* \`moist = 1 − min|j|/(3+1)\` over j ∈ [−3,3] with rain>0 (0 if none). [NEW] (DECISIONS 98) On a wet map the air (\`Tc + m·6x'(1−x')\`, x' = (h+0.5)/D,
+  and its e) takes up water at constant energy (\`cp dT = −L dw\`) toward 0.92 of saturation at the temperature it then has; \`moist\` is the share of
+  the way. \`m\` is the warmth the rain of the day takes, solved so that the mean of the hours stays the mean of the day.
   \`e = min(e, 0.5·p_h)\` (vapour can't exceed half the atmosphere).
 * \`rh = 100·clamp(e/es, 0, 1)\`; \`Tw = wet_bulb(Tc, rh)\`; snow fraction = \`snow_fraction(Tw)\` if liquid else 1 (only when pr>0).
 * Wind mixing: \`mixf = 1 + (0.22 land | 0.05 sea)·cos 2π(lst − 0.6)\` (lst at t+0.5); \`speed = max(hypot(u,v)·mixf, 0.2)\`;
   \`gust = speed·(1.45 + 0.35 if pr > 1 mm)\`; \`dir = atan2(−u, −v)\` in degrees mod 360.
 * Cloud: \`max(clamp(across(cloud0, x) + storm_cloud + 0.3·moist, 0, 1), 0.7·moist)\`; 0 on a dry map.
 * Fog: \`rh ≥ 94 && speed < 4 && pr ≤ 0 && wet map && Tc > −30\`.
-* Thunder: \`pr ≥ 0.6 && Tc ≥ 10 && e ≥ 9 hPa && (conv/rate > 0.15 || storm kind == Tropical)\`.
+* Thunder [NEW] (DECISIONS 98): \`1.3e-11 · max(0, CAPE − (225 over sea))\` J/kg times the rain of the showers (\`pr·shower\`, kg/m² in the hour) gives at
+  least one ground flash within 8 km in the hour. CAPE: the parcel is the air of the hour before its rain; the column has the lapse rate of the
+  planet from the mean of the day and is nowhere colder than the lifted mean air of the day.
 * Storm flag: \`speed ≥ 24.5\` (Beaufort 10).
 * Sun elevation at t+0.5: locked → \`asin(x·unit(0, substellar_lon))\`; else declination at year fraction
   \`(t/year_h) mod 1\`, hour angle \`2π(lst − 0.5)\`.
@@ -614,6 +622,11 @@ Physics (exact numeric expectations):
 * feels_like(48.7, 99, 1) < 70.71; feels_like(60, 90, 1) < 82.01; feels_like continuous (step < 0.5 per 0.05 K for
   rh ∈ {20, 50, 92, 100}, wind ∈ {0.5, 8}, T from 5 to 45).
 * saturation_temp_k(1013.25) ≈ 373.15.
+* [NEW] (DECISIONS 98) Rain into air of 38 C and 50 %, 1 bar: 29.68 C and 38.34 hPa at 92 %; half of the way: 33.84 C and 35.75 hPa. Wet bulb 28.6 C,
+  where moistening at an unchanged temperature gave 36.8 C.
+* [NEW] (DECISIONS 98) CAPE at 1000 hPa and 6.5 K/km, air of the hour over the mean of the day, both with vapour e: 30 over 25 C, 24 hPa: 1660 J/kg; 20 over 15 C,
+  14 hPa: 342; 5 over 0 C, 6 hPa: 242 (±2 %); 26.6 over 26 C, 28 hPa (a sea): < 5. 1000 J/kg and 10 mm/h give 0.13 flashes per km² and hour over land and
+  0.10075 over sea; one flash within 8 km in the hour needs CAPE × shower rain = 382.6 J/kg·mm/h.
 
 Determinism and closure (fixtures: earth_like(6°) seed 11; tidally_locked seed 5):
 * Query order independence (25 random (lat, lon, t), forward vs reversed with interleaved day/month queries).

@@ -3,7 +3,8 @@
 //!
 //! All money is integer `Money` in minor units. Spending shares after the BLS Consumer Expenditure Survey
 //! [UNVERIFIED]: food about 13 % of income, housing about 33 %. Prices are shares of the settlement
-//! reference income (median wage) [NEW, fixes s07 7.6], not of one character's income.
+//! reference income (median wage) [NEW, fixes s07 7.6], not of one character's income. Food also follows the price of
+//! grain at the settlement (`SitePrices`).
 
 use crate::error::{bad, MindError, MindResult};
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,40 @@ pub const OUTSIDE_TIMES: i64 = 3;
 pub const RENT_PERMILLE: i64 = 330;
 /// MONTH_DAYS = 30 local days (accounting month).
 pub const MONTH_DAYS: i64 = 30;
+
+/// \[NEW\] \[unverified\] Portions cooked from one unit of groceries.
+pub const PORTIONS_PER_GROCERIES: u32 = 3;
+/// \[NEW\] \[unverified\] Energy of one portion eaten at home, kcal.
+pub const PORTION_KCAL: i32 = 700;
+/// \[NEW\] \[unverified\] The part of the price of food that follows the price of grain; the rest is work, fuel and other
+/// food.
+pub const FOOD_GRAIN_SHARE: f64 = 0.4;
+
+/// \[NEW\] What prices at a settlement are made of.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SitePrices {
+    /// Median wage of a month.
+    pub ref_income: Money,
+    /// Price of grain relative to a normal year (1 = normal).
+    pub grain: f64,
+}
+
+impl SitePrices {
+    /// The prices of a normal year.
+    pub fn normal(ref_income: Money) -> SitePrices {
+        SitePrices {
+            ref_income,
+            grain: 1.0,
+        }
+    }
+    /// Price of food relative to a normal year. Error when the price of grain is none.
+    pub fn food_factor(self) -> MindResult<f64> {
+        if !self.grain.is_finite() || self.grain <= 0.0 {
+            return Err(bad("grain", "not a price"));
+        }
+        Ok(1.0 + FOOD_GRAIN_SHARE * (self.grain - 1.0))
+    }
+}
 
 /// Good keys of the household economy (Py things.GOODS + PORTION).
 pub mod goods {
@@ -49,23 +84,28 @@ pub fn share(income: Money, permille: i64) -> MindResult<Money> {
     Ok(Money((income.0 * permille / 1000).max(1)))
 }
 
-/// meal_price(income) = max(1, income * 130 // (1000 * 90)).
-pub fn meal_price(income: Money) -> MindResult<Money> {
-    if income.0 < 0 {
+/// meal_price = max(1, floor(income * 130 * food factor / (1000 * 90))).
+pub fn meal_price(p: SitePrices) -> MindResult<Money> {
+    if p.ref_income.0 < 0 {
         return Err(bad("income", "negative"));
     }
-    Ok(Money((income.0 * FOOD_PERMILLE / (1000 * MEALS_PER_MONTH)).max(1)))
+    let price = (p.ref_income.0 * FOOD_PERMILLE) as f64 * p.food_factor()?
+        / (1000 * MEALS_PER_MONTH) as f64;
+    Ok(Money((price as i64).max(1)))
 }
 
-/// Unit price of a household good at a reference income: groceries = 3 meals, soap 2 permille, water 1
+/// Unit price of a household good at the prices of a settlement: groceries = 3 meals, soap 2 permille, water 1
 /// permille, a portion = one meal. Unknown goods have no household price.
-pub fn unit_price(g: &GoodId, income: Money) -> MindResult<Money> {
+pub fn unit_price(g: &GoodId, p: SitePrices) -> MindResult<Money> {
     match g.as_str() {
-        goods::GROCERIES => Ok(Money(meal_price(income)?.0 * 3)),
-        goods::PORTION => meal_price(income),
-        goods::SOAP => share(income, 2),
-        goods::WATER => share(income, 1),
-        _ => Err(MindError::UnknownKey { scale: "Good", key: g.to_string() }),
+        goods::GROCERIES => Ok(Money(meal_price(p)?.0 * i64::from(PORTIONS_PER_GROCERIES))),
+        goods::PORTION => meal_price(p),
+        goods::SOAP => share(p.ref_income, 2),
+        goods::WATER => share(p.ref_income, 1),
+        _ => Err(MindError::UnknownKey {
+            scale: "Good",
+            key: g.to_string(),
+        }),
     }
 }
 
@@ -102,7 +142,10 @@ impl Stock {
     }
     /// Multiset of names, in key order (Python sorted by Russian names; key order here).
     pub fn names(&self) -> Vec<GoodId> {
-        self.0.iter().flat_map(|(g, n)| std::iter::repeat_n(g.clone(), *n as usize)).collect()
+        self.0
+            .iter()
+            .flat_map(|(g, n)| std::iter::repeat_n(g.clone(), *n as usize))
+            .collect()
     }
     /// The missing part of a needed multiset, sorted.
     pub fn lacking(&self, needed: &[GoodId]) -> Vec<GoodId> {
@@ -123,7 +166,9 @@ impl Stock {
     pub fn apply(&mut self, g: &GoodId, delta: i64) -> MindResult<u32> {
         let v = i64::from(self.count(g)) + delta;
         if v < 0 {
-            return Err(MindError::StockNegative { good: g.to_string() });
+            return Err(MindError::StockNegative {
+                good: g.to_string(),
+            });
         }
         let v = u32::try_from(v).map_err(|_| bad("stock", "overflow"))?;
         if v == 0 {
@@ -173,7 +218,11 @@ pub fn pay_rent(home: &mut Home, tenant: PersonId, day: LocalDay) -> MindResult<
         return Err(bad("pay_rent", "nothing owed"));
     }
     home.paid_to = LocalDay(home.paid_to.0 + MONTH_DAYS);
-    Ok(Effect::Money { from: Party::Person(tenant), to: home.landlord, amount: owed })
+    Ok(Effect::Money {
+        from: Party::Person(tenant),
+        to: home.landlord,
+        amount: owed,
+    })
 }
 
 /// Kind of a recurring income.
@@ -229,6 +278,13 @@ impl Accounts {
     pub fn balance(&self, p: Party) -> Money {
         self.cash.get(&p).copied().unwrap_or_default()
     }
+    /// \[NEW\] Books cash and goods that enter the modelled economy from `Party::World`.
+    pub fn issue(&mut self, cash: Money, goods: &Stock) {
+        self.world_cash -= cash.0;
+        for (g, n) in &goods.0 {
+            *self.world_goods.entry(g.clone()).or_default() -= i64::from(*n);
+        }
+    }
     /// Treasuries (polities) may run a debt; other non-person parties may not.
     pub fn may_go_negative(p: Party) -> bool {
         matches!(p, Party::Polity(_) | Party::World)
@@ -241,20 +297,83 @@ mod tests {
 
     #[test]
     fn prices() {
-        assert_eq!(meal_price(Money(9000)).unwrap(), Money(13));
-        assert_eq!(meal_price(Money(10)).unwrap(), Money(1));
+        let normal = |m: i64| SitePrices::normal(Money(m));
+        assert_eq!(meal_price(normal(9000)).unwrap(), Money(13));
+        assert_eq!(meal_price(normal(10)).unwrap(), Money(1));
+        assert!(meal_price(normal(-1)).is_err());
         assert_eq!(share(Money(1000), 330).unwrap(), Money(330));
         assert_eq!(share(Money(1000), 0).unwrap(), Money(0));
         assert!(share(Money(-1), 10).is_err());
-        assert_eq!(unit_price(&good(goods::GROCERIES), Money(9000)).unwrap(), Money(39));
-        assert!(unit_price(&good("gold"), Money(9000)).is_err());
+        assert_eq!(
+            unit_price(&good(goods::GROCERIES), normal(9000)).unwrap(),
+            Money(39)
+        );
+        assert!(unit_price(&good("gold"), normal(9000)).is_err());
         assert_eq!(round_down_10(Money(2979)), Money(2970));
         assert_eq!(round_down_10(Money(3)), Money(10));
     }
 
     #[test]
+    fn food_follows_a_part_of_the_grain_price() {
+        let at = |grain: f64| SitePrices {
+            ref_income: Money(9000),
+            grain,
+        };
+        for (grain, meal) in [
+            (1.0, 13),
+            (0.7, 11),
+            (1.88, 17),
+            (3.1748, 24),
+            (10.0794, 60),
+        ] {
+            assert_eq!(meal_price(at(grain)).unwrap(), Money(meal), "grain {grain}");
+            assert_eq!(
+                unit_price(&good(goods::PORTION), at(grain)).unwrap(),
+                Money(meal)
+            );
+            assert_eq!(
+                unit_price(&good(goods::GROCERIES), at(grain)).unwrap(),
+                Money(3 * meal)
+            );
+            assert_eq!(
+                unit_price(&good(goods::SOAP), at(grain)).unwrap(),
+                Money(18),
+                "soap is not made of grain"
+            );
+        }
+        for grain in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                unit_price(&good(goods::GROCERIES), at(grain)).is_err(),
+                "grain {grain}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_enters_the_economy_is_booked_against_the_world() {
+        let mut a = Accounts::default();
+        a.issue(Money(500), &Stock::start());
+        a.issue(Money(100), &Stock::default());
+        assert_eq!(a.world_cash, -600);
+        assert_eq!(
+            (
+                a.world_goods[&good(goods::GROCERIES)],
+                a.world_goods[&good(goods::PORTION)]
+            ),
+            (-2, -2)
+        );
+        assert!(a.cash.is_empty() && a.goods.is_empty());
+    }
+
+    #[test]
     fn rent_and_settle() {
-        let mut h = Home { place: None, housing: Housing::Rented, rent: Money(300), paid_to: LocalDay(10), landlord: Party::World };
+        let mut h = Home {
+            place: None,
+            housing: Housing::Rented,
+            rent: Money(300),
+            paid_to: LocalDay(10),
+            landlord: Party::World,
+        };
         assert_eq!(rent_owed(&h, LocalDay(9)), Money(0));
         assert_eq!(rent_owed(&h, LocalDay(10)), Money(300));
         assert!(pay_rent(&mut h, PersonId(1), LocalDay(10)).is_ok());
@@ -262,12 +381,22 @@ mod tests {
         assert!(pay_rent(&mut h, PersonId(1), LocalDay(10)).is_err());
         h.rent = Money(0);
         assert_eq!(rent_owed(&h, LocalDay(100)), Money(0));
-        let mut d = vec![Due { kind: IncomeKind::Pension, day: LocalDay(5), amount: Money(100), payer: Party::World }];
+        let mut d = vec![Due {
+            kind: IncomeKind::Pension,
+            day: LocalDay(5),
+            amount: Money(100),
+            payer: Party::World,
+        }];
         assert!(settle_income(&mut d, LocalDay(4)).is_empty());
         assert_eq!(settle_income(&mut d, LocalDay(5)).len(), 1);
         assert_eq!(d[0].day, LocalDay(35));
         assert_eq!(settle_income(&mut d, LocalDay(70)).len(), 2);
-        let mut d = vec![Due { kind: IncomeKind::Pension, day: LocalDay(5), amount: Money(100), payer: Party::World }];
+        let mut d = vec![Due {
+            kind: IncomeKind::Pension,
+            day: LocalDay(5),
+            amount: Money(100),
+            payer: Party::World,
+        }];
         assert_eq!(settle_income(&mut d, LocalDay(70)).len(), 3);
         assert_eq!(d[0].day, LocalDay(95));
     }
@@ -280,7 +409,10 @@ mod tests {
         assert_eq!(s.names(), vec![good("egg"), good("egg"), good("water")]);
         let mut one = Stock::default();
         one.apply(&good("egg"), 1).unwrap();
-        assert_eq!(one.lacking(&[good("egg"), good("egg"), good("water")]), vec![good("egg"), good("water")]);
+        assert_eq!(
+            one.lacking(&[good("egg"), good("egg"), good("water")]),
+            vec![good("egg"), good("water")]
+        );
         assert!(one.apply(&good("egg"), -2).is_err());
         one.apply(&good("egg"), -1).unwrap();
         assert!(one.0.is_empty());

@@ -1,6 +1,11 @@
 //! Resolves one decided moment of a scene: acts, link resolution, percepts, body tick, deaths, leaving, the log and the end rules.
 
 use super::*;
+use crate::control::{NoWay, PendingRest, SaidWhat};
+use we_contracts::control::IntentIssue;
+use we_contracts::effect::Effect;
+use we_contracts::scales::GestureKind;
+use we_contracts::scene::Addressee;
 
 impl<S: EventStore> Engine<S> {
     pub(super) fn resolve_moment(&mut self, id: SceneId) -> Result<(), EngineError> {
@@ -14,20 +19,48 @@ impl<S: EventStore> Engine<S> {
         let by_person: BTreeMap<PersonId, we_contracts::keys::ControllerId> = self
             .sessions
             .values()
-            .filter(|s| !s.autopilot && !s.died)
+            .filter(|s| !s.by_npc() && !s.died)
             .map(|s| (s.person, s.controller))
             .collect();
+        // Who died since the last moment of a cause of the world (age, illness) lies here from now on.
+        let died: Vec<ActorId> = run
+            .scene
+            .present()
+            .into_iter()
+            .filter(|a| {
+                a.person()
+                    .and_then(|p| self.st.people.get(p))
+                    .is_some_and(|x| !x.core.alive)
+            })
+            .collect();
+        for a in died {
+            if let Some(x) = run.scene.actors.get_mut(&a) {
+                x.alive = false;
+            }
+            run.busy.remove(&a);
+            self.interrupt_in_scene(a, &mut run, at);
+            self.emit(WorldEvent::ActorLeft {
+                scene: id,
+                actor: a,
+                to: None,
+                reason: LeftReason::Died,
+            });
+        }
         // The decisions of the controllers are taken first, so that the order can read the
         // seconds of each act (w3 3.12 step 1).
         let mut decided: BTreeMap<ActorId, crate::control::Pending> = BTreeMap::new();
+        let mut rests: BTreeMap<ActorId, PendingRest> = BTreeMap::new();
         // Who is on the arena as the moment begins: their bodies live it, also of who leaves in it.
         let began = run.scene.present();
         for &a in &began {
             let Some(c) = a.person().and_then(|p| by_person.get(&p).copied()) else {
                 continue;
             };
-            if let Some(p) = self.sessions.get_mut(&c).and_then(|s| s.pending.take()) {
-                decided.insert(a, p);
+            if let Some(s) = self.sessions.get_mut(&c) {
+                if let Some(p) = s.pending.take() {
+                    decided.insert(a, p);
+                    rests.insert(a, std::mem::take(&mut s.rest));
+                }
             }
         }
         // Order (w3 3.12 step 1): reaction time of the body (240 ms / reaction capacity), then
@@ -58,11 +91,30 @@ impl<S: EventStore> Engine<S> {
             let able = run.scene.actors.get(&a).is_some_and(|x| x.able());
             let ctrl = a.person().and_then(|p| by_person.get(&p).copied());
             let pending = decided.remove(&a);
+            let rest = rests.remove(&a).unwrap_or_default();
+            let mut what = rest.what.clone();
+            let group = rest.group;
+            let to_all =
+                |to: Option<ActorId>| to.map(Addressee::Person).or(group.map(Addressee::Group));
             if !able {
                 // An actor who can no longer act breaks off his long act.
                 run.busy.remove(&a);
                 self.interrupt_in_scene(a, &mut run, at);
                 continue;
+            }
+            // A gesture is seen at the perceive point of the next moment by who has him in view.
+            if let Some((g, _)) = rest.gesture {
+                run.scene
+                    .perception
+                    .gestures
+                    .push((a, g.key().to_string(), 1));
+                acted = true;
+            }
+            let toward = rest.toward.and_then(|t| run.scene.pos(t));
+            if let (Some(p), Some(q)) = (run.scene.pos(a), toward) {
+                if let Some(x) = run.scene.actors.get_mut(&a) {
+                    x.facing = we_core::units::Compass::new(stage::facing(p, q));
+                }
             }
             // A long act is a process of the acts store; one that ended elsewhere is no longer
             // a continuation.
@@ -81,8 +133,19 @@ impl<S: EventStore> Engine<S> {
                 if same {
                     if let Some((text, volume, act)) = pending.as_ref().and_then(|p| p.say.clone())
                     {
-                        let to = pending.as_ref().and_then(|p| p.to);
-                        let said = self.utter(&mut run, id, a, &text, volume, act, to, &mut inbox);
+                        let to = to_all(pending.as_ref().and_then(|p| p.to));
+                        let said = self.utter(
+                            &mut run,
+                            id,
+                            a,
+                            &text,
+                            volume,
+                            act,
+                            to.as_ref(),
+                            what.as_ref(),
+                            false,
+                            &mut inbox,
+                        );
                         if said.is_some() {
                             spoke.push(a);
                         }
@@ -96,7 +159,7 @@ impl<S: EventStore> Engine<S> {
                                 feel: Feel::Going,
                                 degree: None,
                                 refusal: None,
-                                issues: Vec::new(),
+                                issues: rest.issues.clone(),
                             },
                         );
                         intents.push(MomentIntent::new(
@@ -109,6 +172,17 @@ impl<S: EventStore> Engine<S> {
                             },
                         ));
                     }
+                    // A run or a flight that lasts longer than a step moves him in every moment.
+                    let plain = we_links::scene::link_verb(&verb);
+                    if plain != verb {
+                        moves.insert(
+                            a,
+                            MoveRec {
+                                verb: Some(plain.to_string()),
+                                ..MoveRec::default()
+                            },
+                        );
+                    }
                     verb_of.insert(a, verb);
                     acted = true;
                     continue;
@@ -117,7 +191,29 @@ impl<S: EventStore> Engine<S> {
                 self.interrupt_in_scene(a, &mut run, at);
             }
             match (ctrl, pending) {
-                (Some(_), Some(p)) => {
+                (Some(_), Some(mut p)) => {
+                    // A violent act against one of the scene is a move of its fight.
+                    let blow = match (&p.kind, ctrl, a.person()) {
+                        (MenuKind::Free { frame }, Some(c), Some(pid)) => self
+                            .fight_of(c, pid, frame)
+                            .filter(|(_, v)| run.scene.actors.get(v).is_some_and(|x| x.alive)),
+                        _ => None,
+                    };
+                    if let Some((key, victim)) = blow {
+                        self.take_sides(&mut run, a, victim);
+                        p.kind = MenuKind::Fight {
+                            key: key.to_string(),
+                            target: Some(victim),
+                        };
+                    }
+                    let mut issues = rest.issues.clone();
+                    let mannered = matches!(&p.kind, MenuKind::Free { frame } if self.takes_manner(&frame.class));
+                    if rest.manner.is_some()
+                        && !mannered
+                        && !issues.contains(&IntentIssue::MannerUnused)
+                    {
+                        issues.push(IntentIssue::MannerUnused);
+                    }
                     let mut rec = MoveRec::default();
                     let mut view: Option<OutcomeView> = None;
                     let mut say = p.say.clone();
@@ -130,8 +226,16 @@ impl<S: EventStore> Engine<S> {
                             if link_words(*action).is_some() {
                                 to = to.or(target.actor());
                             }
+                            // The order of the menu carries the act it asks for: one record for one order.
+                            let mut ask = None;
+                            if *action == ActionId::Order {
+                                match what.take() {
+                                    Some(SaidWhat::Ask(x)) => ask = Some(x),
+                                    other => what = other,
+                                }
+                            }
                             match self
-                                .apply_link(&mut run, id, a, *action, target, say, &mut deeds)
+                                .apply_link(&mut run, id, a, *action, target, say, ask, &mut deeds)
                             {
                                 Ok(m) => {
                                     if m.refused {
@@ -142,7 +246,7 @@ impl<S: EventStore> Engine<S> {
                                         verb: v,
                                         feel: m.feel,
                                         degree: None,
-                                        refusal: None,
+                                        refusal: m.refusal,
                                         issues: Vec::new(),
                                     });
                                 }
@@ -178,22 +282,49 @@ impl<S: EventStore> Engine<S> {
                         MenuKind::Leave { to } | MenuKind::Go { to } => {
                             verb_of.insert(a, "leave".into());
                             acted = true;
-                            if self.cannot_walk(a, at) {
-                                // Who cannot walk stays, as outside a scene (DECISIONS.md 54; nobody
-                                // is carried in a scene). The links never hear of a leaver: they
-                                // would take him off the arena and count him at the door.
-                                self.emit(WorldEvent::MoveFailed {
-                                    scene: id,
-                                    actor: a,
-                                    cause: "exit.cannot_walk".into(),
-                                });
-                                view = leave_view(Feel::Refused, Some(RefuseReason::BodyPosture));
-                                refused.insert(a);
-                            } else {
-                                rec.verb = Some("leave".into());
-                                rec.target = Target::Place(*to);
-                                leaving.push((a, Some(*to)));
+                            match self.try_leave(&run, id, a, *to, at, &mut leaving) {
+                                Ok(()) => {
+                                    rec.verb = Some("leave".into());
+                                    rec.target = Target::Place(*to);
+                                }
+                                Err(why) => {
+                                    view = leave_view(Feel::Refused, Some(why));
+                                    refused.insert(a);
+                                }
                             }
+                        }
+                        MenuKind::Travel { .. } => {
+                            // Out of the scene only the Leave move takes him.
+                            verb_of.insert(a, "leave".into());
+                            acted = true;
+                            self.emit(WorldEvent::MoveFailed {
+                                scene: id,
+                                actor: a,
+                                cause: "exit.by_leave".into(),
+                            });
+                            view = leave_view(Feel::Refused, Some(RefuseReason::ExitByLeave));
+                            refused.insert(a);
+                        }
+                        MenuKind::Door { verb, place } => {
+                            verb_of.insert(a, verb.clone());
+                            acted = true;
+                            let turned = self.turn_door(&mut run, id, a, *place, verb, at);
+                            if turned.is_ok() {
+                                rec.verb = Some(verb.clone());
+                            } else {
+                                refused.insert(a);
+                            }
+                            view = VerbKey::new(verb).ok().map(|v| OutcomeView {
+                                verb: v,
+                                feel: if turned.is_ok() {
+                                    Feel::Done
+                                } else {
+                                    Feel::Refused
+                                },
+                                degree: None,
+                                refusal: turned.err().flatten(),
+                                issues: Vec::new(),
+                            });
                         }
                         MenuKind::World { verb, .. } => {
                             rec.verb = Some(verb.clone());
@@ -208,7 +339,7 @@ impl<S: EventStore> Engine<S> {
                             // dispatcher, bounded by the step; a longer act keeps running.
                             if let (Some(c), Some(pid)) = (ctrl, a.person()) {
                                 let mut r = self.with_gear(&mut run, |e, run| {
-                                    e.dispatch_free_in(c, pid, frame, Some(run))
+                                    e.dispatch_free_in(c, pid, frame, Some(run), rest.manner)
                                 });
                                 // An act longer than the step (or durative) runs on as a
                                 // process of the acts store (s11 3.10).
@@ -218,7 +349,11 @@ impl<S: EventStore> Engine<S> {
                                 }
                                 if r.feel == Feel::Refused {
                                     // Out of the scene only the Leave move takes him.
-                                    let cause = if r.by_leave { "exit.by_leave" } else { "act.refused" };
+                                    let cause = if r.by_leave {
+                                        "exit.by_leave"
+                                    } else {
+                                        "act.refused"
+                                    };
                                     self.emit(WorldEvent::MoveFailed {
                                         scene: id,
                                         actor: a,
@@ -229,9 +364,19 @@ impl<S: EventStore> Engine<S> {
                                 // the Approach of the menu, or he is told what keeps him where he is.
                                 if let Some(b) = self.walks_up_to(c, a, frame).filter(|_| r.done) {
                                     let up = Target::Actor(b);
-                                    match self.apply_link(&mut run, id, a, ActionId::Approach, &up, None, &mut deeds) {
+                                    match self.apply_link(
+                                        &mut run,
+                                        id,
+                                        a,
+                                        ActionId::Approach,
+                                        &up,
+                                        None,
+                                        None,
+                                        &mut deeds,
+                                    ) {
                                         Ok(m) => {
                                             r.feel = m.feel;
+                                            r.refusal = m.refusal;
                                             if m.refused {
                                                 (r.done, r.seconds) = (false, 0.0);
                                                 r.refusal = Some(if run.scene.pos(b).is_some() {
@@ -250,7 +395,9 @@ impl<S: EventStore> Engine<S> {
                                 // The links read the verb as a deed: a refused flight takes him
                                 // nowhere, a refused surrender makes no captive.
                                 if r.done || going {
-                                    rec.verb = Some(r.verb.clone());
+                                    let plain = we_links::scene::link_verb(&r.verb);
+                                    rec.verb = Some(plain.to_string());
+                                    self.marks_to_scene(&mut run, a, at);
                                 } else {
                                     undone.insert(a);
                                     if r.seconds <= 0.0 {
@@ -261,7 +408,7 @@ impl<S: EventStore> Engine<S> {
                                 view = VerbKey::new(&r.verb).ok().map(|v| OutcomeView {
                                     verb: v,
                                     feel: r.feel,
-                                    degree: None,
+                                    degree: r.degree,
                                     refusal: r.refusal,
                                     issues: Vec::new(),
                                 });
@@ -271,18 +418,33 @@ impl<S: EventStore> Engine<S> {
                         }
                         MenuKind::Wait | MenuKind::Continue => {
                             verb_of.insert(a, "wait".into());
+                            // One that stands for a choice he could not have is told.
+                            view = wait_view(&issues);
                         }
                     }
                     if let Some((text, volume, act)) = say.as_mut() {
-                        rec.speech =
-                            self.utter(&mut run, id, a, text, *volume, *act, to, &mut inbox);
+                        let insulted = verb_of.get(&a).is_some_and(|v| v == "talk.insult")
+                            && !undone.contains(&a);
+                        rec.speech = self.utter(
+                            &mut run,
+                            id,
+                            a,
+                            text,
+                            *volume,
+                            *act,
+                            to_all(to).as_ref(),
+                            what.as_ref(),
+                            insulted,
+                            &mut inbox,
+                        );
                         if let Some(v) = rec.speech {
                             *volume = v;
                             spoke.push(a);
                         }
                         acted = true;
                     }
-                    if let Some(v) = view {
+                    if let Some(mut v) = view {
+                        v.issues = issues;
                         views.insert(a, v);
                     }
                     if let Some(v) = verb_of.get(&a).and_then(|v| VerbKey::new(v).ok()) {
@@ -290,6 +452,9 @@ impl<S: EventStore> Engine<S> {
                         mi.say = say.as_ref().map(|s| s.0.clone());
                         mi.volume = say.as_ref().map(|s| s.1);
                         mi.act = say.as_ref().map(|s| s.2);
+                        mi.to = say.as_ref().and_then(|_| to_all(to));
+                        mi.gesture = rest.gesture.map(|g| g.0);
+                        mi.manner = rest.manner;
                         intents.push(mi);
                     }
                     moves.insert(a, rec);
@@ -308,11 +473,71 @@ impl<S: EventStore> Engine<S> {
                         if !fighting {
                             continue;
                         }
+                        // Words that asked something of him are decided in a fight too; what he agreed to
+                        // and the arms he lacks come before his default move.
+                        we_links::attend::decide_ask(reg, &mut run.scene, a);
+                        if we_links::fight::hands_busy(&run.scene, a) {
+                            verb_of.insert(a, "draw".into());
+                            acted = true;
+                            continue;
+                        }
                         let chosen = npc_fight
                             .get_or_insert_with(|| we_links::fight::default_moves(&mut run.scene));
                         let Some(mv) = chosen.get(&a).cloned() else {
                             continue;
                         };
+                        if matches!(mv.key.as_str(), "strike" | "approach" | "hold") {
+                            let mut first: Vec<(ActionId, Target)> = Vec::new();
+                            if let Some(i) = we_links::attend::agreed_act(reg, &mut run.scene, a) {
+                                first.push((i.action, i.target));
+                            }
+                            if let Some(item) =
+                                we_links::fight::to_draw(&run.scene, a, mv.key.as_str())
+                            {
+                                first.push((ActionId::Draw, Target::Item(item)));
+                            }
+                            let mut busy = false;
+                            for (action, target) in first {
+                                match self.apply_link(
+                                    &mut run, id, a, action, &target, None, None, &mut deeds,
+                                ) {
+                                    // Refused: the next one, and at last the default move.
+                                    Ok(m) if m.refused => {}
+                                    Ok(_) => {
+                                        let verb = kind_code(&action);
+                                        if let Ok(v) = VerbKey::new(&verb) {
+                                            intents.push(MomentIntent::new(
+                                                a,
+                                                v,
+                                                IntentSource::Npc,
+                                            ));
+                                        }
+                                        moves.insert(
+                                            a,
+                                            MoveRec {
+                                                action: Some(action),
+                                                target,
+                                                ..MoveRec::default()
+                                            },
+                                        );
+                                        verb_of.insert(a, verb);
+                                        busy = true;
+                                        break;
+                                    }
+                                    Err(e) => {
+                                        link_err = Some(e);
+                                        break;
+                                    }
+                                }
+                            }
+                            if link_err.is_some() {
+                                break;
+                            }
+                            if busy {
+                                acted = true;
+                                continue;
+                            }
+                        }
                         let target = match we_links::fight::scene_target(mv.target.as_ref()) {
                             Ok(t) => t,
                             Err(t) => {
@@ -365,6 +590,7 @@ impl<S: EventStore> Engine<S> {
                             intent.action,
                             &intent.target,
                             None,
+                            None,
                             &mut deeds,
                         ) {
                             Ok(m) => {
@@ -383,27 +609,59 @@ impl<S: EventStore> Engine<S> {
                         verb_of.insert(a, verb);
                         moves.insert(a, rec);
                         acted = true;
+                    } else if let Some(to) = we_links::social::leave_agreed(&mut run.scene, a) {
+                        // He goes where he was asked to; what keeps him is told by `try_leave`.
+                        if self.try_leave(&run, id, a, to, at, &mut leaving).is_ok() {
+                            if let Ok(v) = VerbKey::new("leave") {
+                                intents.push(MomentIntent::new(a, v, IntentSource::Npc));
+                            }
+                            moves.insert(
+                                a,
+                                MoveRec {
+                                    verb: Some("leave".into()),
+                                    target: Target::Place(to),
+                                    ..MoveRec::default()
+                                },
+                            );
+                            verb_of.insert(a, "leave".into());
+                            acted = true;
+                        }
                     }
                     // NPC speech (w3 3.11 "must speak", \[NEW\] lines of stage::npc_reply): a
                     // visitor just in greets; whoever was addressed answers.
                     let line = if run.greet.remove(&a) {
                         Some((SpeechAct::Greeting, "Good day.", None))
                     } else if let Some((asker, heard)) = run.asked.remove(&a) {
-                        let hostile = match (
-                            run.scene.actors.get(&a).and_then(|x| x.side),
-                            run.scene.actors.get(&asker).and_then(|x| x.side),
-                        ) {
-                            (Some(x), Some(y)) => x != y,
-                            _ => false,
+                        let hostile = we_links::social::hostile(&run.scene, a, asker);
+                        let asks = matches!(
+                            heard,
+                            SpeechAct::Request | SpeechAct::Order | SpeechAct::Plea
+                        );
+                        let agreed = if asks {
+                            we_links::social::answer_to(&run.scene, a, asker)
+                        } else {
+                            None
                         };
-                        stage::npc_reply(heard, hostile).map(|(act, t)| (act, t, Some(asker)))
+                        stage::npc_reply(heard, hostile, agreed)
+                            .map(|(act, t)| (act, t, Some(asker)))
                     } else {
                         None
                     };
                     if let Some((act, text, to)) = line {
                         let text = SpeechText(text.to_string());
                         let volume = Volume::Normal;
-                        let said = self.utter(&mut run, id, a, &text, volume, act, to, &mut inbox);
+                        let said = self.utter(
+                            &mut run,
+                            id,
+                            a,
+                            &text,
+                            volume,
+                            act,
+                            to.map(Addressee::Person).as_ref(),
+                            None,
+                            false,
+                            &mut inbox,
+                        );
                         // A greeting answered is not answered again (no ping-pong of greetings).
                         if let Some(t) = to {
                             if act == SpeechAct::Greeting
@@ -432,6 +690,20 @@ impl<S: EventStore> Engine<S> {
             self.scenes.insert(id, run);
             return self.fail_scene(id, &e);
         }
+        // Who did something or spoke is hidden no longer.
+        let quiet = |v: &str| {
+            matches!(v, "wait" | "violence.hide") || crate::observe::SAFE_VERBS.contains(&v)
+        };
+        let shown: BTreeSet<ActorId> = verb_of
+            .iter()
+            .filter(|(a, v)| !quiet(v) && !refused.contains(a))
+            .map(|(a, _)| *a)
+            .chain(spoke.iter().copied())
+            .collect();
+        for a in shown {
+            self.st.marks.set_hidden(a, None, false);
+            run.scene.perception.hidden.retain(|(w, _)| *w != a);
+        }
         // Long acts (s11 3.10, 8.6): the processes of the present cast advance by the step;
         // the view of each actor shows whether his act is done, going on or broken off.
         for rep in self.with_gear(&mut run, |e, run| e.advance_acts(run, at)) {
@@ -454,8 +726,22 @@ impl<S: EventStore> Engine<S> {
                     Feel::Stopped
                 }
             };
+            // The roll of a long act was made when it began.
+            let degree = (rep.state == we_acts::ProcState::Done)
+                .then(|| {
+                    let log = &self.st.acts.log;
+                    log.iter().rev().find(|r| r.process == Some(rep.id))
+                })
+                .flatten()
+                .and_then(|r| r.degree);
             if let Some(v) = views.get_mut(&rep.actor) {
                 v.feel = feel;
+                if degree.is_some() {
+                    v.degree = degree;
+                }
+                if rep.state == we_acts::ProcState::Stopped {
+                    v.refusal = rep.refused.as_ref().map(|r| r.reason);
+                }
             }
         }
         // Fighters lying before the packet (w3 3.12 step 5).
@@ -504,12 +790,14 @@ impl<S: EventStore> Engine<S> {
         let rows: Vec<moment::FightRow> = events
             .iter()
             .filter_map(|ev| match &ev.kind {
-                we_links::scene::SceneEventKind::Fight { code, forced, .. } => Some(moment::FightRow::flagged(
-                    code,
-                    ev.actor,
-                    fight_row_target(&ev.target),
-                    *forced,
-                )),
+                we_links::scene::SceneEventKind::Fight { code, forced, .. } => {
+                    Some(moment::FightRow::flagged(
+                        code,
+                        ev.actor,
+                        fight_row_target(&ev.target),
+                        *forced,
+                    ))
+                }
                 _ => None,
             })
             .collect();
@@ -614,9 +902,11 @@ impl<S: EventStore> Engine<S> {
         // Wounds and other effects leave the scene as effects on the world state.
         let fx = std::mem::take(&mut run.scene.effects);
         self.apply_link_effects(&fx, at);
-        // Tie shifts from perceived fight deeds (w3 3.12.5) and the salience of the moment.
+        // Tie shifts from perceived fight deeds (w3 3.12.5), what those present felt and the salience of
+        // the moment, before the body tick: a blow that knocks a man out was still felt.
         let present_now = run.scene.present();
-        self.tie_shifts(id, &rows, &after, &present_now, at);
+        self.tie_shifts(id, &run.scene, &rows, &after, &present_now, at);
+        self.note_felt(&mut run, &rows, &after);
         for a in &present_now {
             if let Some((emotion, strength)) = moment::moment_salience(*a, &rows) {
                 self.emit(WorldEvent::Salient {
@@ -689,8 +979,13 @@ impl<S: EventStore> Engine<S> {
                 run.busy.remove(&ActorId::Person(*p));
                 self.interrupt_in_scene(ActorId::Person(*p), &mut run, at);
             }
-            let ev = we_sim::life::apply_deaths(&mut self.st, &dead, at);
-            self.log_sim(ev);
+            // Whose body did not live to this moment died when it did; everybody else dies now.
+            let rows: Vec<(PersonId, String, Instant)> = dead
+                .iter()
+                .map(|(p, c)| (*p, c.clone(), run.died_at.remove(p).unwrap_or(at)))
+                .collect();
+            let ev = we_sim::life::apply_deaths_at(&mut self.st, &self.or, &rows);
+            self.log_sim_at(ev);
             for (p, _) in &dead {
                 self.emit(WorldEvent::ActorLeft {
                     scene: id,
@@ -700,10 +995,14 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         }
+        run.died_at.clear();
         // Who died, fainted or fell asleep in the moment he chose to leave did not get out: he lies here,
         // also when the links had let him through the door before his body gave way (DECISIONS.md 68).
         let (stay, leaving): (Vec<_>, Vec<_>) = leaving.into_iter().partition(|(a, _)| {
-            run.scene.actors.get(a).is_none_or(|x| !x.alive || x.unconscious || x.asleep)
+            run.scene
+                .actors
+                .get(a)
+                .is_none_or(|x| !x.alive || x.unconscious || x.asleep)
         });
         for (a, _) in stay {
             we_links::space::exit_undo(&mut run.scene, a);
@@ -715,7 +1014,7 @@ impl<S: EventStore> Engine<S> {
                     cause: "exit.senseless".into(),
                 });
             }
-            if let Some(v) = leave_view(Feel::Stopped, None) {
+            if let Some(v) = leave_view(Feel::Stopped, Some(RefuseReason::BodyDown)) {
                 views.insert(a, v);
             }
         }
@@ -733,13 +1032,17 @@ impl<S: EventStore> Engine<S> {
                         actor: *a,
                         cause: "exit.held".into(),
                     });
-                    if let Some(v) = leave_view(Feel::Stopped, None) {
+                    if let Some(v) = leave_view(Feel::Stopped, Some(RefuseReason::ExitHeld)) {
                         views.insert(*a, v);
                     }
                     continue;
                 }
                 // Who leaves chose to: his long act was broken off with the choice (above).
+                self.settle_minds(&mut run, Some(*a), at);
                 self.leave_scene(&mut run.scene, *a, *to, at);
+                if let Some(v) = leave_view(Feel::Done, None) {
+                    views.insert(*a, v);
+                }
                 self.emit(WorldEvent::ActorLeft {
                     scene: id,
                     actor: *a,
@@ -752,10 +1055,15 @@ impl<S: EventStore> Engine<S> {
         let by_schedule = self.schedule_leavers(&run, at);
         let who: Vec<ActorId> = by_schedule.iter().map(|l| l.0).collect();
         we_links::fight::leave(&mut run.scene, &who);
+        let mut called_away: Vec<ActorId> = Vec::new();
         for (a, to) in by_schedule {
             run.busy.remove(&a);
             self.interrupt_in_scene(a, &mut run, at);
+            self.settle_minds(&mut run, Some(a), at);
             self.leave_scene(&mut run.scene, a, Some(to), at);
+            if a.person().is_some_and(|p| by_person.contains_key(&p)) {
+                called_away.push(a);
+            }
             if !run.codes.iter().any(|c| c == "schedule:leave") {
                 run.codes.push("schedule:leave".into());
             }
@@ -768,6 +1076,12 @@ impl<S: EventStore> Engine<S> {
         }
         for (a, v) in &views {
             inbox.entry(*a).or_default().results.push(v.clone());
+        }
+        // The row of his own act stands before that of the way he was called to.
+        for a in called_away {
+            if let Some(v) = leave_view(Feel::Done, None) {
+                inbox.entry(a).or_default().results.push(v);
+            }
         }
         // Who perceived which outcome (w3 3.12 perceive_rows): his own, or an actor no longer on
         // the arena, or one he saw at Figure or heard this moment (percepts after resolution).
@@ -808,7 +1122,10 @@ impl<S: EventStore> Engine<S> {
         };
         // The moment for the scene log (w3 2, SceneLog).
         if run.log.len() < run.spec.max_moments as usize {
-            let outs: Vec<Outcome> = views.iter().map(|(a, v)| log_outcome(v, undone.contains(a))).collect();
+            let outs: Vec<Outcome> = views
+                .iter()
+                .map(|(a, v)| log_outcome(v, undone.contains(a)))
+                .collect();
             if let Ok(key) = SceneKey::new(run.spec.key.as_str()) {
                 run.log.push(Moment {
                     scene: key,
@@ -841,11 +1158,6 @@ impl<S: EventStore> Engine<S> {
         // Deliver what the controllers' bodies perceived.
         for s in self.sessions.values_mut() {
             if let Some(b) = inbox.remove(&ActorId::Person(s.person)) {
-                for p in &b.met {
-                    if !s.known.contains(p) {
-                        s.known.push(*p);
-                    }
-                }
                 s.deliver(b);
             }
         }
@@ -964,5 +1276,122 @@ impl<S: EventStore> Engine<S> {
             self.close_scene(id, &kind_code(&kind), reason)?;
         }
         Ok(())
+    }
+
+    /// Lets `a` go to `to` at the end of the moment, or says what keeps him: a guard, somebody who holds
+    /// him, his legs, a road nobody knows, a locked door. The links never hear of a refused leaver: they
+    /// would take him off the arena and count him at the door.
+    fn try_leave(
+        &mut self,
+        run: &SceneRun,
+        id: SceneId,
+        a: ActorId,
+        to: PlaceId,
+        at: Instant,
+        leaving: &mut Vec<(ActorId, Option<PlaceId>)>,
+    ) -> Result<(), RefuseReason> {
+        let kept = self.kept_here(&run.scene, a, to, at);
+        if let Some((cause, why)) = kept {
+            self.emit(WorldEvent::MoveFailed {
+                scene: id,
+                actor: a,
+                cause: cause.into(),
+            });
+            return Err(why);
+        }
+        leaving.push((a, Some(to)));
+        Ok(())
+    }
+
+    /// What keeps `a` from setting out to `to`: the cause for the log and the reason for him.
+    fn kept_here(
+        &mut self,
+        s: &Scene,
+        a: ActorId,
+        to: PlaceId,
+        at: Instant,
+    ) -> Option<(&'static str, RefuseReason)> {
+        const LEGS: (&str, RefuseReason) = ("exit.cannot_walk", RefuseReason::BodyPosture);
+        let pid = a.person()?;
+        // The scene knows of what became of him in it; whom it has no record of, the world does.
+        let captive = if s.society.captives.contains_key(&a) {
+            we_links::society::is_captive(s, a)
+        } else {
+            we_sim::law::in_custody(&self.st, pid)
+        };
+        if captive {
+            return Some(("exit.custody", RefuseReason::LawCustody));
+        }
+        if we_sim::marks::held_fast(&self.st, pid).is_some() {
+            return Some(("exit.held", RefuseReason::BodyHeld));
+        }
+        if self.cannot_walk(a, at) {
+            return Some(LEGS);
+        }
+        match self.way_minutes(pid, to, at) {
+            Ok(_) => None,
+            Err(NoWay::CannotWalk) => Some(LEGS),
+            Err(NoWay::Unknown) => Some(("exit.no_road", RefuseReason::PlaceNoRoad)),
+            Err(NoWay::Locked) => Some(("exit.locked", RefuseReason::PlaceLocked)),
+        }
+    }
+
+    /// A deed on the door of `place`. The exits, the visitors and the building fire of the scene have the
+    /// door as it is now in this moment. Err: the reason he learns, when there is one.
+    fn turn_door(
+        &mut self,
+        run: &mut SceneRun,
+        id: SceneId,
+        a: ActorId,
+        place: PlaceId,
+        verb: &str,
+        at: Instant,
+    ) -> Result<(), Option<RefuseReason>> {
+        let door = we_sim::marks::door_of(place);
+        let to = match we_sim::ports::door_result(&self.st, &self.or, a, door, verb) {
+            Ok(to) => to,
+            Err(cause) => {
+                self.emit(WorldEvent::MoveFailed {
+                    scene: id,
+                    actor: a,
+                    cause: cause.into(),
+                });
+                let locked = matches!(cause, "door.locked" | "door.no_key");
+                return Err(locked.then_some(RefuseReason::PlaceLocked));
+            }
+        };
+        let fx = [Effect::Door { door, to }];
+        match we_sim::apply_effects(&mut self.st, &self.or, &fx, None, at) {
+            Ok(ev) => self.log_sim(ev),
+            Err(e) => {
+                self.gap("world.scene.effects", e.to_string());
+                return Err(None);
+            }
+        }
+        self.room_to_world(&mut run.scene, run.site);
+        Ok(())
+    }
+
+    /// Free acts write marks of the world, and the scene reads its own copy: the signals `a` has just made
+    /// and from whom he is hidden now.
+    fn marks_to_scene(&self, run: &mut SceneRun, a: ActorId, at: Instant) {
+        let signals = self.st.marks.signals.iter().rev();
+        for r in signals.take_while(|r| r.at >= at).filter(|r| r.from == a) {
+            let by_hand = matches!(
+                r.gesture,
+                GestureKind::Nod | GestureKind::Shake | GestureKind::Shrug | GestureKind::Point
+            );
+            let size = u8::from(by_hand);
+            let row = (a, r.gesture.key().to_string(), size);
+            run.scene.perception.gestures.push(row);
+        }
+        let others: Vec<ActorId> = run.scene.actors.keys().copied().collect();
+        let hidden = &mut run.scene.perception.hidden;
+        hidden.retain(|(w, _)| *w != a);
+        for o in others {
+            if o != a && self.st.hidden_from(a, o) {
+                hidden.insert((a, o));
+            }
+        }
     }
 }

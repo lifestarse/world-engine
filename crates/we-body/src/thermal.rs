@@ -6,7 +6,11 @@ use crate::params::BodyParams;
 use crate::util::{clamp, clamp01};
 use serde::{Deserialize, Serialize};
 use we_checks::body_ref::{bsa_m2, Body};
-use we_checks::cold::{cold_state, convection_w_m2k, wind_chill_c, ColdExposure, BASAL_W_M2, BODY_HEAT_J_KG_K, CLO_R, MAX_METABOLIC_FACTOR, SHIVER_MIN_C, SHIVER_RESERVE_J_M2, SUSTAINED_FACTOR, TISSUE_R, WATER_CLO_FACTOR, WATER_H};
+use we_checks::cold::{
+    cold_state, convection_w_m2k, wind_chill_c, ColdExposure, BASAL_W_M2, BODY_HEAT_J_KG_K, CLO_R,
+    MAX_METABOLIC_FACTOR, SHIVER_MIN_C, SHIVER_RESERVE_J_M2, SUSTAINED_FACTOR, TISSUE_R,
+    WATER_CLO_FACTOR, WATER_H,
+};
 use we_contracts::body::Clothing;
 use we_core::math;
 use we_core::scale::BodyPart;
@@ -70,20 +74,36 @@ pub fn p_sat_kpa(t: f64) -> f64 {
 pub fn evap_w_m2(ts: f64, air: f64, rh: f64, wind: f64, p_rel: f64) -> f64 {
     lewis(p_rel) * h_c(wind, p_rel) * (p_sat_kpa(ts) - rh * p_sat_kpa(air))
 }
-/// e_max_w(A, air, rh, wind, p_rel) of a nude body, W.
-pub fn e_max_w(a: f64, air: f64, rh: f64, wind: f64, p_rel: f64) -> f64 {
-    (a * evap_w_m2(SKIN_C, air, clamp01(rh), wind, p_rel)).max(0.0)
+/// e_max_w(A, air, rh, wind, p_rel, shift_c) of a nude body, W. `air` is the real air; the skin is `shift_c` warmer than
+/// a human one (`ThermalIn::shift_c`), here and below.
+#[allow(clippy::too_many_arguments)]
+pub fn e_max_w(a: f64, air: f64, rh: f64, wind: f64, p_rel: f64, shift_c: f64) -> f64 {
+    (a * evap_w_m2(SKIN_C + shift_c, air, clamp01(rh), wind, p_rel)).max(0.0)
 }
 /// \[NEW\] 8.4 clothed evaporative maximum, W: A dp / (1/(LR h_c fcl) + CLO_R clo/(LR i_m)).
 #[allow(clippy::too_many_arguments)]
-pub fn e_max_clothed_w(a: f64, air: f64, rh: f64, wind: f64, clo: f64, fcl: f64, i_m: f64, p_rel: f64) -> f64 {
-    let dp = p_sat_kpa(SKIN_C) - clamp01(rh) * p_sat_kpa(air);
-    let r = 1.0 / (lewis(p_rel) * h_c(wind, p_rel) * fcl.max(1.0)) + CLO_R * clo / (lewis(p_rel) * i_m.max(0.01));
+pub fn e_max_clothed_w(
+    a: f64,
+    air: f64,
+    rh: f64,
+    wind: f64,
+    clo: f64,
+    fcl: f64,
+    i_m: f64,
+    p_rel: f64,
+    shift_c: f64,
+) -> f64 {
+    let dp = p_sat_kpa(SKIN_C + shift_c) - clamp01(rh) * p_sat_kpa(air);
+    let r = 1.0 / (lewis(p_rel) * h_c(wind, p_rel) * fcl.max(1.0))
+        + CLO_R * clo / (lewis(p_rel) * i_m.max(0.01));
     (a * dp / r).max(0.0)
 }
 /// Insensible losses (Fanger): (E_res, E_diff), W/m2, each floored at 0. // [unverified]
 pub fn insensible_w_m2(m: f64, p_a: f64) -> (f64, f64) {
-    ((1.72e-5 * m * (5867.0 - p_a)).max(0.0), (3.05e-3 * (5733.0 - 6.99 * m - p_a)).max(0.0))
+    (
+        (1.72e-5 * m * (5867.0 - p_a)).max(0.0),
+        (3.05e-3 * (5733.0 - 6.99 * m - p_a)).max(0.0),
+    )
 }
 /// insensible_ml(M, p_a, A, s).
 pub fn insensible_ml(m: f64, p_a: f64, a: f64, s: f64) -> f64 {
@@ -105,11 +125,19 @@ pub fn sweat_w(e_req: f64, rh: f64, clo: f64, e_rest: f64) -> (f64, f64, f64) {
     let made_w = rate / 3600.0 * LATENT_J_KG;
     if clo > 0.0 {
         let eff = clothed_eff(rh, clo);
-        let e = if rate < SWEAT_MAX_L_H { e_req } else { e_req.min(made_w * eff) };
+        let e = if rate < SWEAT_MAX_L_H {
+            e_req
+        } else {
+            e_req.min(made_w * eff)
+        };
         (e.min(e_rest.max(0.0)).max(0.0), rate, eff)
     } else {
         let e = e_rest.min(if rate < SWEAT_MAX_L_H { e_req } else { made_w });
-        let eff = if made_w > 0.0 { (e / made_w).min(1.0) } else { 1.0 };
+        let eff = if made_w > 0.0 {
+            (e / made_w).min(1.0)
+        } else {
+            1.0
+        };
         (e.max(0.0), rate, eff)
     }
 }
@@ -131,20 +159,35 @@ pub fn clothing_area(c: &Clothing, bsa: f64) -> f64 {
 
 /// Clothing drying (dry_step): water lost in 'dt' seconds, kg.
 #[allow(clippy::too_many_arguments)]
-pub fn dry_step(c: &mut Clothing, dt: f64, air: f64, rh: f64, wind: f64, ext: f64, bsa: f64, p_rel: f64) -> f64 {
+pub fn dry_step(
+    c: &mut Clothing,
+    dt: f64,
+    air: f64,
+    rh: f64,
+    wind: f64,
+    ext: f64,
+    bsa: f64,
+    p_rel: f64,
+    shift_c: f64,
+) -> f64 {
     if c.water_kg <= 0.0 || dt <= 0.0 {
         return 0.0;
     }
+    let skin = SKIN_C + shift_c;
     let area = clothing_area(c, bsa);
     let e = if c.worn {
         let r_cl = CLO_R * c.clo;
         if r_cl <= 0.0 {
-            evap_w_m2(SKIN_C, air, rh, wind, p_rel)
+            evap_w_m2(skin, air, rh, wind, p_rel)
         } else {
             let fcl = area / bsa.max(1e-9);
             let h = air_h(wind, p_rel);
-            let f = |ts: f64| (SKIN_C - ts) / r_cl + ext - h * (ts - air) - evap_w_m2(ts, air, rh, wind, p_rel) * fcl;
-            let td = SKIN_C - (SKIN_C - air) * r_cl / (r_cl + 1.0 / h) + ext / (1.0 / r_cl + h);
+            let f = |ts: f64| {
+                (skin - ts) / r_cl + ext
+                    - h * (ts - air)
+                    - evap_w_m2(ts, air, rh, wind, p_rel) * fcl
+            };
+            let td = skin - (skin - air) * r_cl / (r_cl + 1.0 / h) + ext / (1.0 / r_cl + h);
             // bracket by 1 C steps toward the sign change, then bisect
             let (mut lo, mut hi) = (td, td);
             let f0 = f(td);
@@ -193,8 +236,14 @@ pub struct ColdShock {
 
 /// Cold shock: intensity 1 at 15 C .. 0 at 25 C, phase 1 up to 60 s, 0 from 180 s.
 pub fn cold_shock(in_water: bool, water_c: Option<f64>, immersed_s: f64) -> ColdShock {
-    let none = ColdShock { level: 0.0, gasp: false, speech_mult: 1.0 };
-    let Some(t) = water_c.filter(|_| in_water) else { return none };
+    let none = ColdShock {
+        level: 0.0,
+        gasp: false,
+        speech_mult: 1.0,
+    };
+    let Some(t) = water_c.filter(|_| in_water) else {
+        return none;
+    };
     let intensity = clamp01((SHOCK_NONE_C - t) / (SHOCK_NONE_C - SHOCK_FULL_C));
     let phase = if immersed_s <= SHOCK_FULL_S {
         1.0
@@ -204,7 +253,11 @@ pub fn cold_shock(in_water: bool, water_c: Option<f64>, immersed_s: f64) -> Cold
         1.0 - (immersed_s - SHOCK_FULL_S) / (SHOCK_END_S - SHOCK_FULL_S)
     };
     let level = intensity * phase;
-    ColdShock { level, gasp: level >= GASP_LEVEL, speech_mult: 1.0 - level }
+    ColdShock {
+        level,
+        gasp: level >= GASP_LEVEL,
+        speech_mult: 1.0 - level,
+    }
 }
 
 /// Wind that chills as much in the reference air, m/s. The wind chill index and its frost limits are measured at the
@@ -217,7 +270,14 @@ pub fn chill_wind(wind: f64, p_rel: f64) -> f64 {
 /// Water curve as Python; 10..15 C the documented 1800 s plateau (7.6); \[NEW\] in air hands go numb
 /// only at T <= hand_air_max_c or when wind chill applies (T <= 10 C, wind > 4.8 km/h), using the
 /// wind-chill temperature.
-pub fn hand_loss_s(t: f64, in_water: bool, wind: f64, hand_clo: f64, p_rel: f64, p: &BodyParams) -> Option<f64> {
+pub fn hand_loss_s(
+    t: f64,
+    in_water: bool,
+    wind: f64,
+    hand_clo: f64,
+    p_rel: f64,
+    p: &BodyParams,
+) -> Option<f64> {
     let t_eff = if in_water {
         t
     } else {
@@ -238,7 +298,11 @@ pub fn hand_loss_s(t: f64, in_water: bool, wind: f64, hand_clo: f64, p_rel: f64,
         return None;
     };
     let r_w0 = TISSUE_R + 1.0 / WATER_H;
-    let r = if in_water { TISSUE_R + CLO_R * hand_clo * WATER_CLO_FACTOR + 1.0 / WATER_H } else { TISSUE_R + CLO_R * hand_clo + 1.0 / air_h(wind, p_rel) };
+    let r = if in_water {
+        TISSUE_R + CLO_R * hand_clo * WATER_CLO_FACTOR + 1.0 / WATER_H
+    } else {
+        TISSUE_R + CLO_R * hand_clo + 1.0 / air_h(wind, p_rel)
+    };
     Some(base * r / r_w0)
 }
 
@@ -267,7 +331,11 @@ pub fn cognition_mult(core: f64) -> f64 {
     } else if core >= HYPO_C {
         1.0
     } else {
-        clamp(1.0 - 0.7 * (HYPO_C - core) / (HYPO_C - UNCONSCIOUS_C), 0.0, 1.0)
+        clamp(
+            1.0 - 0.7 * (HYPO_C - core) / (HYPO_C - UNCONSCIOUS_C),
+            0.0,
+            1.0,
+        )
     }
 }
 
@@ -318,6 +386,8 @@ pub fn tissue_r(core: f64, t_set: f64, p: &BodyParams) -> f64 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThermalState {
+    /// Core temperature on the human scale, C: the real core less `ThermalIn::shift_c`, so that every threshold holds
+    /// for every species.
     pub core_c: f64,
     /// 0..1, 1 fresh.
     pub reserve: f64,
@@ -337,7 +407,16 @@ pub struct ThermalState {
 
 impl Default for ThermalState {
     fn default() -> Self {
-        ThermalState { core_c: 37.0, reserve: 1.0, shiver: 0.0, hand_exposure: 0.0, hot_s: 0.0, frost_min: [0.0; 8], frost_sev: [0; 8], heat_pain: 0.0 }
+        ThermalState {
+            core_c: 37.0,
+            reserve: 1.0,
+            shiver: 0.0,
+            hand_exposure: 0.0,
+            hot_s: 0.0,
+            frost_min: [0.0; 8],
+            frost_sev: [0; 8],
+            heat_pain: 0.0,
+        }
     }
 }
 
@@ -363,6 +442,9 @@ pub struct ThermalIn {
     pub endurance: f64,
     /// Air pressure of the place / 1013.25 hPa.
     pub p_rel: f64,
+    /// \[NEW\] How much warmer than a human the species lives, C (`PopulationParams::heat_shift_c`; 0 = human). Dry heat
+    /// goes as for a human in air or water colder by this; vapour, drying and frost go by the real temperatures.
+    pub shift_c: f64,
 }
 
 /// Something the thermal step reports.
@@ -405,7 +487,14 @@ pub fn relax_to(core: f64, target: f64, tau: f64, stop: f64, left: f64) -> (f64,
 }
 
 /// step_thermal: 60 s chunks (shorter when dt is short).
-pub fn step_thermal(st: &mut ThermalState, cl: &mut Clothing, body: &Body, seconds: f64, inp: &ThermalIn, p: &BodyParams) -> ThermalOut {
+pub fn step_thermal(
+    st: &mut ThermalState,
+    cl: &mut Clothing,
+    body: &Body,
+    seconds: f64,
+    inp: &ThermalIn,
+    p: &BodyParams,
+) -> ThermalOut {
     let mut out = ThermalOut::default();
     let mut done = 0.0;
     let mut ins_total = 0.0;
@@ -427,7 +516,16 @@ pub fn step_thermal(st: &mut ThermalState, cl: &mut Clothing, body: &Body, secon
 }
 
 #[allow(clippy::too_many_arguments)]
-fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &ThermalIn, p: &BodyParams, at0: f64, out: &mut ThermalOut) -> (Option<f64>, f64) {
+fn chunk(
+    st: &mut ThermalState,
+    cl: &mut Clothing,
+    body: &Body,
+    dt: f64,
+    inp: &ThermalIn,
+    p: &BodyParams,
+    at0: f64,
+    out: &mut ThermalOut,
+) -> (Option<f64>, f64) {
     let before = st.core_c;
     let a = bsa_m2(body);
     let medium = if inp.in_water { inp.water_c } else { inp.air_c };
@@ -435,7 +533,13 @@ fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &T
         out.gap_air = true;
         return (None, 0.0);
     };
-    let rh = if inp.in_water { None } else { inp.rh.map(clamp01) };
+    let real = medium;
+    let medium = real - inp.shift_c;
+    let rh = if inp.in_water {
+        None
+    } else {
+        inp.rh.map(clamp01)
+    };
     if !inp.in_water && rh.is_none() {
         out.gap_rh = true;
     }
@@ -445,14 +549,19 @@ fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &T
     // drying
     let mut q_dry_w = 0.0;
     if let (false, Some(rh)) = (inp.in_water, rh) {
-        let lost = dry_step(cl, dt, medium, rh, wind, ext, a, p_rel);
+        let lost = dry_step(cl, dt, real, rh, wind, ext, a, p_rel, inp.shift_c);
         if cl.worn && dt > 0.0 {
             q_dry_w = LATENT_J_KG * lost / dt;
         }
     }
-    let h = if inp.in_water { WATER_H } else { air_h(wind, p_rel) };
+    let h = if inp.in_water {
+        WATER_H
+    } else {
+        air_h(wind, p_rel)
+    };
     let clo = cl.clo;
-    let r_sober = TISSUE_R + CLO_R * clo * if inp.in_water { WATER_CLO_FACTOR } else { 1.0 } + 1.0 / h;
+    let r_sober =
+        TISSUE_R + CLO_R * clo * if inp.in_water { WATER_CLO_FACTOR } else { 1.0 } + 1.0 / h;
     let heat_loss = inp.heat_loss.max(1.0);
     let r = r_sober / heat_loss;
     let met = inp.met.max(1.0);
@@ -461,25 +570,57 @@ fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &T
     let steady = SUSTAINED_FACTOR * BASAL_W_M2;
     let endur = clamp01(inp.endurance);
     let shiver_cap = (MAX_METABOLIC_FACTOR - SUSTAINED_FACTOR) * BASAL_W_M2 * endur;
-    let spend_per_s = if endur > 0.0 { shiver_cap / (SHIVER_RESERVE_J_M2 * endur) } else { 0.0 };
+    let spend_per_s = if endur > 0.0 {
+        shiver_cap / (SHIVER_RESERVE_J_M2 * endur)
+    } else {
+        0.0
+    };
     let t_cold = amb + steady * r;
     let t_set = inp.t_set;
     let chills = t_set > 37.0;
-    let shiver_to = if chills { t_set } else { t_set - (37.0 - (HYPO_C + 1.5)) };
+    let shiver_to = if chills {
+        t_set
+    } else {
+        t_set - (37.0 - (HYPO_C + 1.5))
+    };
     // warm equilibrium
     let m_w = BASAL_W_M2 * met;
     let warm_ok = inp.in_water || rh.is_some();
     let (e_res, e_diff, e_rest, ins_ml) = match rh {
         Some(rh) => {
-            let p_a = rh * p_sat_kpa(medium) * 1000.0;
+            // the insensible loss follows the difference to the skin: a warmer skin counts as drier air
+            let dp = 1000.0 * (p_sat_kpa(SKIN_C + inp.shift_c) - p_sat_kpa(SKIN_C));
+            let p_a = rh * p_sat_kpa(real) * 1000.0 - dp;
             let (er, ed) = insensible_w_m2(m_w, p_a);
             let fcl = clothing_area(cl, a) / a;
-            let emax = if clo > 0.0 { e_max_clothed_w(a, medium, rh, wind, clo, fcl, p.clothing_i_m, p_rel) } else { e_max_w(a, medium, rh, wind, p_rel) };
-            (er, ed, (emax - ed * a).max(0.0), Some(insensible_ml(m_w, p_a, a, dt)))
+            let emax = if clo > 0.0 {
+                e_max_clothed_w(
+                    a,
+                    real,
+                    rh,
+                    wind,
+                    clo,
+                    fcl,
+                    p.clothing_i_m,
+                    p_rel,
+                    inp.shift_c,
+                )
+            } else {
+                e_max_w(a, real, rh, wind, p_rel, inp.shift_c)
+            };
+            (
+                er,
+                ed,
+                (emax - ed * a).max(0.0),
+                Some(insensible_ml(m_w, p_a, a, dt)),
+            )
         }
         None => (0.0, 0.0, 0.0, None),
     };
-    let r_warm = (tissue_r(st.core_c, t_set, p) + CLO_R * clo * if inp.in_water { WATER_CLO_FACTOR } else { 1.0 } + 1.0 / h) / heat_loss;
+    let r_warm = (tissue_r(st.core_c, t_set, p)
+        + CLO_R * clo * if inp.in_water { WATER_CLO_FACTOR } else { 1.0 }
+        + 1.0 / h)
+        / heat_loss;
     let t_eq = env_t + (m_w - e_res - e_diff) * r_warm;
     let tau = body.mass_kg * BODY_HEAT_J_KG_K * r / a;
     let tau_warm = body.mass_kg * BODY_HEAT_J_KG_K * r_warm / a;
@@ -498,8 +639,16 @@ fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &T
             if core == t_set && e_req <= 0.0 {
                 break; // hold
             }
-            let (e, rate, eff) = if !inp.in_water && e_req > 0.0 { sweat_w(e_req, rh.unwrap_or(0.5), clo, e_rest) } else { (0.0, 0.0, 1.0) };
-            let t_star = if e_req > 0.0 { t_set + (e_req - e) * r_warm / a } else { t_eq };
+            let (e, rate, eff) = if !inp.in_water && e_req > 0.0 {
+                sweat_w(e_req, rh.unwrap_or(0.5), clo, e_rest)
+            } else {
+                (0.0, 0.0, 1.0)
+            };
+            let t_star = if e_req > 0.0 {
+                t_set + (e_req - e) * r_warm / a
+            } else {
+                t_eq
+            };
             let (c, used) = relax_to(core, t_star, tau_warm, t_set, left);
             st.core_c = c;
             let made_l = rate * used / 3600.0;
@@ -512,8 +661,19 @@ fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &T
             if used <= 0.0 {
                 break;
             }
-        } else if chills && t_cold <= core && core < t_set && shiver_cap > 0.0 && st.reserve > 0.0 && core >= SHIVER_MIN_C && t_cold + shiver_cap * r > core {
-            let span = left.min(if spend_per_s > 0.0 { st.reserve / spend_per_s } else { left });
+        } else if chills
+            && t_cold <= core
+            && core < t_set
+            && shiver_cap > 0.0
+            && st.reserve > 0.0
+            && core >= SHIVER_MIN_C
+            && t_cold + shiver_cap * r > core
+        {
+            let span = left.min(if spend_per_s > 0.0 {
+                st.reserve / spend_per_s
+            } else {
+                left
+            });
             let (c, used) = relax_to(core, t_cold + shiver_cap * r, tau, t_set, span);
             st.core_c = c;
             st.reserve = (st.reserve - spend_per_s * used).max(0.0);
@@ -537,7 +697,11 @@ fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &T
                 pressure_rel: p_rel,
             };
             if let Ok(cs) = cold_state(body, &e, false) {
-                let sh = if shiver_cap > 0.0 && st.reserve > 0.0 && core > SHIVER_MIN_C { clamp01(((core - t_cold) / r) / shiver_cap) } else { 0.0 };
+                let sh = if shiver_cap > 0.0 && st.reserve > 0.0 && core > SHIVER_MIN_C {
+                    clamp01(((core - t_cold) / r) / shiver_cap)
+                } else {
+                    0.0
+                };
                 shiver_seen = shiver_seen.max(sh);
                 st.core_c = cs.core_c;
                 st.reserve = cs.reserve;
@@ -557,8 +721,16 @@ fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &T
             }
             let target = t_cold + if shivers { shiver_cap * r } else { 0.0 };
             if shivers {
-                let stop2 = if target > core { shiver_to.min(t_set) } else { stop };
-                let span = left.min(if spend_per_s > 0.0 { st.reserve / spend_per_s } else { left });
+                let stop2 = if target > core {
+                    shiver_to.min(t_set)
+                } else {
+                    stop
+                };
+                let span = left.min(if spend_per_s > 0.0 {
+                    st.reserve / spend_per_s
+                } else {
+                    left
+                });
                 let (c, used) = relax_to(core, target, tau, stop2, span);
                 st.core_c = c.min(t_set);
                 st.reserve = (st.reserve - spend_per_s * used).max(0.0);
@@ -600,7 +772,7 @@ fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &T
     }
     // frostbite [NEW 8.4]
     if !inp.in_water {
-        let wc = wind_chill_c(medium, chill_wind(wind, p_rel) * 3.6);
+        let wc = wind_chill_c(real, chill_wind(wind, p_rel) * 3.6);
         match frost_limit_min(wc).filter(|_| wc <= p.frost_wind_chill_c) {
             Some(limit) => {
                 for part in exposed_parts(cl) {
@@ -609,7 +781,8 @@ fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &T
                     let sev = frost_severity(st.frost_min[i], limit, p);
                     if sev > st.frost_sev[i] {
                         st.frost_sev[i] = sev;
-                        out.signals.push((ThermalSignal::Frostbite(part, sev), at0 + dt));
+                        out.signals
+                            .push((ThermalSignal::Frostbite(part, sev), at0 + dt));
                     }
                 }
             }
@@ -620,7 +793,11 @@ fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &T
             }
         }
         // radiant heat pain [NEW 8.4]
-        st.heat_pain = if ext > p.heat_pain_w_m2 { clamp01((ext - p.heat_pain_w_m2) / p.heat_pain_w_m2) } else { 0.0 };
+        st.heat_pain = if ext > p.heat_pain_w_m2 {
+            clamp01((ext - p.heat_pain_w_m2) / p.heat_pain_w_m2)
+        } else {
+            0.0
+        };
     }
     // stage events
     let after = st.core_c;
@@ -659,10 +836,31 @@ mod tests {
         Body::reference(30.0).unwrap()
     }
     fn water(t: f64) -> ThermalIn {
-        ThermalIn { in_water: true, air_c: Some(10.0), water_c: Some(t), wind: 0.0, rh: None, heat_w_m2: 0.0, met: 1.0, extra_heat_w: 0.0, t_set: 37.0, heat_loss: 1.0, endurance: 1.0, p_rel: 1.0 }
+        ThermalIn {
+            in_water: true,
+            air_c: Some(10.0),
+            water_c: Some(t),
+            wind: 0.0,
+            rh: None,
+            heat_w_m2: 0.0,
+            met: 1.0,
+            extra_heat_w: 0.0,
+            t_set: 37.0,
+            heat_loss: 1.0,
+            endurance: 1.0,
+            p_rel: 1.0,
+            shift_c: 0.0,
+        }
     }
     fn land(t: f64, rh: f64) -> ThermalIn {
-        ThermalIn { in_water: false, air_c: Some(t), water_c: None, wind: 0.0, rh: Some(rh), ..water(0.0) }
+        ThermalIn {
+            in_water: false,
+            air_c: Some(t),
+            water_c: None,
+            wind: 0.0,
+            rh: Some(rh),
+            ..water(0.0)
+        }
     }
 
     #[test]
@@ -670,10 +868,27 @@ mod tests {
         let p = BodyParams::default();
         for clo in [0.0, 1.0] {
             let mut st = ThermalState::default();
-            let mut cl = Clothing { clo, worn: true, ..Clothing::default() };
+            let mut cl = Clothing {
+                clo,
+                worn: true,
+                ..Clothing::default()
+            };
             step_thermal(&mut st, &mut cl, &body(), 1800.0, &water(5.0), &p);
-            let k = cold_state(&body(), &ColdExposure { clo, ..ColdExposure::water(5.0, clo, 0.5) }, false).unwrap();
-            assert!((st.core_c - k.core_c).abs() < 1e-3, "clo {clo}: {} vs {}", st.core_c, k.core_c);
+            let k = cold_state(
+                &body(),
+                &ColdExposure {
+                    clo,
+                    ..ColdExposure::water(5.0, clo, 0.5)
+                },
+                false,
+            )
+            .unwrap();
+            assert!(
+                (st.core_c - k.core_c).abs() < 1e-3,
+                "clo {clo}: {} vs {}",
+                st.core_c,
+                k.core_c
+            );
         }
     }
 
@@ -682,9 +897,20 @@ mod tests {
         let p = BodyParams::default();
         let run = |n: usize| {
             let mut st = ThermalState::default();
-            let mut cl = Clothing { clo: 0.5, worn: true, ..Clothing::default() };
+            let mut cl = Clothing {
+                clo: 0.5,
+                worn: true,
+                ..Clothing::default()
+            };
             for _ in 0..n {
-                step_thermal(&mut st, &mut cl, &body(), 3600.0 / n as f64, &water(10.0), &p);
+                step_thermal(
+                    &mut st,
+                    &mut cl,
+                    &body(),
+                    3600.0 / n as f64,
+                    &water(10.0),
+                    &p,
+                );
             }
             (st.core_c, st.reserve)
         };
@@ -697,17 +923,33 @@ mod tests {
     fn cold_water_hypothermia() {
         let p = BodyParams::default();
         let mut st = ThermalState::default();
-        let mut cl = Clothing { worn: true, ..Clothing::default() };
+        let mut cl = Clothing {
+            worn: true,
+            ..Clothing::default()
+        };
         let out = step_thermal(&mut st, &mut cl, &body(), 3.0 * 3600.0, &water(0.0), &p);
-        assert!(out.signals.iter().any(|(s, _)| *s == ThermalSignal::Hypothermia));
+        assert!(out
+            .signals
+            .iter()
+            .any(|(s, _)| *s == ThermalSignal::Hypothermia));
     }
 
     #[test]
     fn fire_rewarming_never_overshoots() {
         let p = BodyParams::default();
-        let mut st = ThermalState { core_c: 34.0, ..ThermalState::default() };
-        let mut cl = Clothing { clo: 1.0, worn: true, ..Clothing::default() };
-        let inp = ThermalIn { heat_w_m2: 150.0, ..land(25.0, 0.5) };
+        let mut st = ThermalState {
+            core_c: 34.0,
+            ..ThermalState::default()
+        };
+        let mut cl = Clothing {
+            clo: 1.0,
+            worn: true,
+            ..Clothing::default()
+        };
+        let inp = ThermalIn {
+            heat_w_m2: 150.0,
+            ..land(25.0, 0.5)
+        };
         let mut last = st.core_c;
         for _ in 0..240 {
             step_thermal(&mut st, &mut cl, &body(), 60.0, &inp, &p);
@@ -722,8 +964,14 @@ mod tests {
     fn sweat_capped() {
         let p = BodyParams::default();
         let mut st = ThermalState::default();
-        let mut cl = Clothing { worn: true, ..Clothing::default() };
-        let inp = ThermalIn { met: 8.0, ..land(35.0, 0.5) };
+        let mut cl = Clothing {
+            worn: true,
+            ..Clothing::default()
+        };
+        let inp = ThermalIn {
+            met: 8.0,
+            ..land(35.0, 0.5)
+        };
         let out = step_thermal(&mut st, &mut cl, &body(), 3600.0, &inp, &p);
         assert!(out.sweat_ml <= 2000.0 + 1e-6, "{}", out.sweat_ml);
         assert!(out.sweat_ml > 0.0);
@@ -740,22 +988,46 @@ mod tests {
         assert!((hand_loss_s(0.0, true, 0.0, 0.0, 1.0, &p).unwrap() - 600.0).abs() < 1e-9);
         assert!(hand_loss_s(0.0, false, 0.0, 0.0, 1.0, &p).unwrap() > 600.0);
         assert!(hand_loss_s(20.0, true, 0.0, 0.0, 1.0, &p).is_none());
-        assert!(hand_loss_s(10.0, false, 0.0, 0.0, 1.0, &p).is_none(), "still 10 C air does not numb hands [NEW]");
+        assert!(
+            hand_loss_s(10.0, false, 0.0, 0.0, 1.0, &p).is_none(),
+            "still 10 C air does not numb hands [NEW]"
+        );
         let mut st = ThermalState::default();
-        let mut cl = Clothing { worn: true, ..Clothing::default() };
+        let mut cl = Clothing {
+            worn: true,
+            ..Clothing::default()
+        };
         let out = step_thermal(&mut st, &mut cl, &body(), 700.0, &water(1.0), &p);
-        assert!(hand_function(st.hand_exposure, st.shiver) < 0.2, "{}", hand_function(st.hand_exposure, st.shiver));
-        assert!(out.signals.iter().any(|(s, _)| *s == ThermalSignal::HandsNumb));
+        assert!(
+            hand_function(st.hand_exposure, st.shiver) < 0.2,
+            "{}",
+            hand_function(st.hand_exposure, st.shiver)
+        );
+        assert!(out
+            .signals
+            .iter()
+            .any(|(s, _)| *s == ThermalSignal::HandsNumb));
     }
 
     #[test]
     fn frostbite_in_wind() {
         let p = BodyParams::default();
         let mut st = ThermalState::default();
-        let mut cl = Clothing { clo: 2.0, hand_clo: 0.0, worn: true, ..Clothing::default() };
-        let inp = ThermalIn { wind: 10.0, ..land(-30.0, 0.5) };
+        let mut cl = Clothing {
+            clo: 2.0,
+            hand_clo: 0.0,
+            worn: true,
+            ..Clothing::default()
+        };
+        let inp = ThermalIn {
+            wind: 10.0,
+            ..land(-30.0, 0.5)
+        };
         let out = step_thermal(&mut st, &mut cl, &body(), 1800.0, &inp, &p);
-        assert!(out.signals.iter().any(|(s, _)| matches!(s, ThermalSignal::Frostbite(BodyPart::Head, _))));
+        assert!(out
+            .signals
+            .iter()
+            .any(|(s, _)| matches!(s, ThermalSignal::Frostbite(BodyPart::Head, _))));
     }
 
     #[test]
@@ -768,9 +1040,81 @@ mod tests {
         let (c, u) = relax_to(30.0, 40.0, 100.0, 35.0, 1e6);
         assert_eq!(c, 35.0);
         assert!((u - 100.0 * math::ln(2.0)).abs() < 1e-9);
-        let mut cl = Clothing { clo: 1.0, hold_kg: 1.0, water_kg: 1.0, worn: true, ..Clothing::default() };
-        let lost = dry_step(&mut cl, 3600.0, 20.0, 0.4, 1.0, 0.0, 1.8, 1.0);
+        let mut cl = Clothing {
+            clo: 1.0,
+            hold_kg: 1.0,
+            water_kg: 1.0,
+            worn: true,
+            ..Clothing::default()
+        };
+        let lost = dry_step(&mut cl, 3600.0, 20.0, 0.4, 1.0, 0.0, 1.8, 1.0, 0.0);
         assert!(lost > 0.0 && cl.water_kg < 1.0);
+    }
+
+    #[test]
+    fn a_warm_species_feels_the_air_less_its_shift() {
+        let p = BodyParams::default();
+        // in water only the dry exchange counts: 27 C to a species 22 C warmer is 5 C to a human
+        let core = |inp: &ThermalIn| {
+            let mut st = ThermalState::default();
+            let mut cl = Clothing {
+                worn: true,
+                ..Clothing::default()
+            };
+            step_thermal(&mut st, &mut cl, &body(), 3600.0, inp, &p);
+            st.core_c
+        };
+        assert!(
+            (core(&ThermalIn {
+                shift_c: 22.0,
+                ..water(27.0)
+            }) - core(&water(5.0)))
+            .abs()
+                < 1e-9
+        );
+        // hot humid air that overheats a human at work leaves it at its own set point
+        let hot = ThermalIn {
+            met: 3.0,
+            ..land(45.0, 0.6)
+        };
+        assert!(core(&hot) > 37.5, "{}", core(&hot));
+        assert!(
+            core(&ThermalIn {
+                shift_c: 22.0,
+                ..hot.clone()
+            }) <= 37.0 + 1e-9
+        );
+        // its warm skin dries the clothes faster, and frost is a matter of the real air
+        let dried = |shift: f64| {
+            let mut cl = Clothing {
+                clo: 1.0,
+                hold_kg: 1.0,
+                water_kg: 1.0,
+                worn: true,
+                ..Clothing::default()
+            };
+            dry_step(&mut cl, 600.0, 20.0, 0.4, 1.0, 0.0, 1.8, 1.0, shift)
+        };
+        assert!(dried(22.0) > dried(0.0));
+        let mut st = ThermalState::default();
+        let mut cl = Clothing {
+            clo: 2.0,
+            worn: true,
+            ..Clothing::default()
+        };
+        step_thermal(
+            &mut st,
+            &mut cl,
+            &body(),
+            1800.0,
+            &ThermalIn {
+                wind: 5.0,
+                shift_c: 60.0,
+                ..land(10.0, 0.5)
+            },
+            &p,
+        );
+        assert_eq!(st.frost_sev, [0; 8], "no flesh freezes at 10 C");
     }
 
     #[test]
@@ -778,26 +1122,60 @@ mod tests {
         let p = BodyParams::default();
         // still air: the floor of convection stays, sweat dries p0 / p times faster
         assert_eq!(h_c(0.0, 0.25), h_c(0.0, 1.0));
-        assert!((evap_w_m2(SKIN_C, 20.0, 0.5, 0.0, 0.25) / evap_w_m2(SKIN_C, 20.0, 0.5, 0.0, 1.0) - 4.0).abs() < 1e-9);
+        assert!(
+            (evap_w_m2(SKIN_C, 20.0, 0.5, 0.0, 0.25) / evap_w_m2(SKIN_C, 20.0, 0.5, 0.0, 1.0)
+                - 4.0)
+                .abs()
+                < 1e-9
+        );
         // wind: convection by p^0.6, evaporation by p^-0.4
         assert!((h_c(10.0, 0.5) / h_c(10.0, 1.0) - math::powf(0.5, 0.6)).abs() < 1e-12);
-        assert!((e_max_w(1.8, 20.0, 0.5, 10.0, 0.5) / e_max_w(1.8, 20.0, 0.5, 10.0, 1.0) - math::powf(0.5, -0.4)).abs() < 1e-9);
-        assert!(e_max_clothed_w(1.8, 20.0, 0.5, 1.0, 1.0, 1.31, 0.38, 3.0) < e_max_clothed_w(1.8, 20.0, 0.5, 1.0, 1.0, 1.31, 0.38, 1.0));
-        assert!(e_max_w(1.8, 20.0, 0.5, 1.0, 0.0).is_finite(), "no air at all");
+        assert!(
+            (e_max_w(1.8, 20.0, 0.5, 10.0, 0.5, 0.0) / e_max_w(1.8, 20.0, 0.5, 10.0, 1.0, 0.0)
+                - math::powf(0.5, -0.4))
+            .abs()
+                < 1e-9
+        );
+        assert!(
+            e_max_clothed_w(1.8, 20.0, 0.5, 1.0, 1.0, 1.31, 0.38, 3.0, 0.0)
+                < e_max_clothed_w(1.8, 20.0, 0.5, 1.0, 1.0, 1.31, 0.38, 1.0, 0.0)
+        );
+        assert!(
+            e_max_w(1.8, 20.0, 0.5, 1.0, 0.0, 0.0).is_finite(),
+            "no air at all"
+        );
         let dried = |p_rel: f64| {
-            let mut cl = Clothing { clo: 1.0, hold_kg: 1.0, water_kg: 1.0, worn: true, ..Clothing::default() };
-            dry_step(&mut cl, 600.0, 20.0, 0.4, 1.0, 0.0, 1.8, p_rel)
+            let mut cl = Clothing {
+                clo: 1.0,
+                hold_kg: 1.0,
+                water_kg: 1.0,
+                worn: true,
+                ..Clothing::default()
+            };
+            dry_step(&mut cl, 600.0, 20.0, 0.4, 1.0, 0.0, 1.8, p_rel, 0.0)
         };
         assert!(dried(0.3) > dried(1.0) && dried(1.0) > dried(3.0));
         // the same wind chills less in thin air: a head frozen at 1 bar is whole at 0.1
         let frozen = |p_rel: f64| {
             let mut st = ThermalState::default();
-            let mut cl = Clothing { clo: 2.0, hand_clo: 0.0, worn: true, ..Clothing::default() };
-            let inp = ThermalIn { wind: 10.0, p_rel, ..land(-25.0, 0.5) };
+            let mut cl = Clothing {
+                clo: 2.0,
+                hand_clo: 0.0,
+                worn: true,
+                ..Clothing::default()
+            };
+            let inp = ThermalIn {
+                wind: 10.0,
+                p_rel,
+                ..land(-25.0, 0.5)
+            };
             step_thermal(&mut st, &mut cl, &body(), 1800.0, &inp, &p);
             (st.frost_sev[BodyPart::Head as usize], st.core_c)
         };
         assert!(frozen(1.0).0 > 0 && frozen(0.1).0 == 0);
-        assert!(hand_loss_s(0.0, false, 10.0, 0.0, 0.2, &p).unwrap() > hand_loss_s(0.0, false, 10.0, 0.0, 1.0, &p).unwrap());
+        assert!(
+            hand_loss_s(0.0, false, 10.0, 0.0, 0.2, &p).unwrap()
+                > hand_loss_s(0.0, false, 10.0, 0.0, 1.0, &p).unwrap()
+        );
     }
 }

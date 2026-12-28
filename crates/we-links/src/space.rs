@@ -78,7 +78,13 @@ pub struct SpaceState {
     pub door_to: Option<we_contracts::keys::PlaceId>,
     /// Where each quarry that got away through an exit went: (exit, place behind it).
     #[serde(default, with = "we_contracts::validate::pairs")]
-    pub exited_to: BTreeMap<ActorId, (we_contracts::keys::ExitId, Option<we_contracts::keys::PlaceId>)>,
+    pub exited_to: BTreeMap<
+        ActorId,
+        (
+            we_contracts::keys::ExitId,
+            Option<we_contracts::keys::PlaceId>,
+        ),
+    >,
     /// Zones contested now (ZoneContested is sent once, when a zone joins this set, w2 2.8).
     #[serde(default)]
     pub contested: BTreeSet<ZoneId>,
@@ -92,7 +98,14 @@ impl SpaceState {
     /// obstacles, solo sides, exits and the place behind the door (w2 3.7 scene_start resets only
     /// the runtime fields: formations, chases, exposed backs, the door plan, zones).
     pub fn reset_keeping_host(&self) -> SpaceState {
-        SpaceState { water: self.water.clone(), obstacles: self.obstacles.clone(), solo_sides: self.solo_sides.clone(), exits: self.exits.clone(), door_to: self.door_to, ..SpaceState::default() }
+        SpaceState {
+            water: self.water.clone(),
+            obstacles: self.obstacles.clone(),
+            solo_sides: self.solo_sides.clone(),
+            exits: self.exits.clone(),
+            door_to: self.door_to,
+            ..SpaceState::default()
+        }
     }
 }
 
@@ -111,7 +124,11 @@ pub struct ExitPlan {
 
 /// Density on the arena, persons / m2 (people on the arena over its area).
 pub fn density(s: &Scene) -> f64 {
-    let n = s.actors.values().filter(|a| a.alive && a.pos.is_some() && a.beast.is_none()).count() as f64;
+    let n = s
+        .actors
+        .values()
+        .filter(|a| a.alive && a.pos.is_some() && a.beast.is_none())
+        .count() as f64;
     let area = (s.side_m * s.side_m).max(1.0);
     n / area
 }
@@ -119,7 +136,11 @@ pub fn density(s: &Scene) -> f64 {
 /// Local density around an actor: people within the Still disc (1 m) / its area.
 pub fn local_density(s: &Scene, a: ActorId) -> Option<f64> {
     let p = s.pos(a)?;
-    let n = s.actors.values().filter(|x| x.alive && x.pos.is_some_and(|q| q.dist(p) <= crowd::LOCAL_R_M)).count() as f64;
+    let n = s
+        .actors
+        .values()
+        .filter(|x| x.alive && x.pos.is_some_and(|q| q.dist(p) <= crowd::LOCAL_R_M))
+        .count() as f64;
     Some(n / (we_core::math::PI * crowd::LOCAL_R_M * crowd::LOCAL_R_M))
 }
 
@@ -127,9 +148,16 @@ pub fn local_density(s: &Scene, a: ActorId) -> Option<f64> {
 /// knock-down events; depth is the crowd depth toward the door.
 pub fn crush(s: &mut Scene) -> Vec<SceneEvent> {
     let mut out = Vec::new();
-    let ids: Vec<ActorId> = s.actors.values().filter(|a| a.alive && a.pos.is_some() && a.beast.is_none()).map(|a| a.id).collect();
+    let ids: Vec<ActorId> = s
+        .actors
+        .values()
+        .filter(|a| a.alive && a.pos.is_some() && a.beast.is_none())
+        .map(|a| a.id)
+        .collect();
     for a in ids {
-        let Some(rho) = local_density(s, a) else { continue };
+        let Some(rho) = local_density(s, a) else {
+            continue;
+        };
         if rho < crowd::STILL_DANGER {
             continue;
         }
@@ -141,14 +169,29 @@ pub fn crush(s: &mut Scene) -> Vec<SceneEvent> {
         let rng = s.key_stream("space.crush").sub((a, s.moment as u64));
         for e in crowd::crush_events_g(rho, s.step_s, depth, rng, h, s.gravity) {
             match e {
-                CrowdEvent::ChestCompression { ventilation, seconds, .. } => {
-                    out.push(SceneEvent::new(SceneEventKind::ChestCompression { ventilation, seconds }, Some(a), s.moment));
+                CrowdEvent::ChestCompression {
+                    ventilation,
+                    seconds,
+                    ..
+                } => {
+                    out.push(SceneEvent::new(
+                        SceneEventKind::ChestCompression {
+                            ventilation,
+                            seconds,
+                        },
+                        Some(a),
+                        s.moment,
+                    ));
                 }
                 CrowdEvent::KnockedDown { .. } => {
                     if let Some(x) = s.actor_mut(a) {
                         x.posture = Posture::LieDown;
                     }
-                    out.push(SceneEvent::new(SceneEventKind::KnockedDown, Some(a), s.moment));
+                    out.push(SceneEvent::new(
+                        SceneEventKind::KnockedDown,
+                        Some(a),
+                        s.moment,
+                    ));
                 }
             }
         }
@@ -181,10 +224,21 @@ pub fn exit_held(s: &mut Scene, leaving: &[ActorId]) -> BTreeSet<ActorId> {
         _ => {
             let width = crate::attend::door_width_m(s);
             let rho = density(s);
-            (0.0, s.space.exit_carry + crowd::flow_rate(rho, width, crowd::WEIDMANN_V0).max(0.0) * s.step_s, vec![])
+            (
+                0.0,
+                s.space.exit_carry
+                    + crowd::flow_rate(rho, width, crowd::WEIDMANN_V0).max(0.0) * s.step_s,
+                vec![],
+            )
         }
     };
-    let prev_held: Vec<ActorId> = s.space.exit_plan.as_ref().filter(|p| p.moment == s.moment).map(|p| p.held.clone()).unwrap_or_default();
+    let prev_held: Vec<ActorId> = s
+        .space
+        .exit_plan
+        .as_ref()
+        .filter(|p| p.moment == s.moment)
+        .map(|p| p.held.clone())
+        .unwrap_or_default();
     let fresh: Vec<ActorId> = set.iter().copied().filter(|a| !known.contains(a)).collect();
     let n = fresh.len() as f64;
     let mut held: Vec<ActorId> = prev_held;
@@ -194,7 +248,10 @@ pub fn exit_held(s: &mut Scene, leaving: &[ActorId]) -> BTreeSet<ActorId> {
         passed += n;
     } else {
         let door = s.door_xy.unwrap_or(Xy::new(s.side_m, s.side_m / 2.0));
-        let mut order: Vec<(f64, ActorId)> = fresh.iter().map(|a| (s.pos(*a).map_or(f64::MAX, |p| p.dist(door)), *a)).collect();
+        let mut order: Vec<(f64, ActorId)> = fresh
+            .iter()
+            .map(|a| (s.pos(*a).map_or(f64::MAX, |p| p.dist(door)), *a))
+            .collect();
         order.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
         let room = (avail.floor() - ahead).max(0.0) as usize;
         for (i, (_, a)) in order.iter().enumerate() {
@@ -211,7 +268,13 @@ pub fn exit_held(s: &mut Scene, leaving: &[ActorId]) -> BTreeSet<ActorId> {
     all.extend(fresh);
     all.sort();
     all.dedup();
-    s.space.exit_plan = Some(ExitPlan { moment: s.moment, leaving: all, held: held.clone(), passed, avail });
+    s.space.exit_plan = Some(ExitPlan {
+        moment: s.moment,
+        leaving: all,
+        held: held.clone(),
+        passed,
+        avail,
+    });
     held.into_iter().collect()
 }
 
@@ -249,7 +312,11 @@ pub fn exit_commit(s: &mut Scene, leaving: &[ActorId]) -> Vec<SceneEvent> {
     let mut out = Vec::new();
     s.space.held_at_exit.clear();
     if leaving.is_empty() || s.door_xy.is_none() || !s.door_open {
-        if s.space.exit_plan.as_ref().is_none_or(|p| p.moment != s.moment) {
+        if s.space
+            .exit_plan
+            .as_ref()
+            .is_none_or(|p| p.moment != s.moment)
+        {
             s.space.exit_carry = 0.0;
         }
         return out;
@@ -274,7 +341,11 @@ pub fn exit_commit(s: &mut Scene, leaving: &[ActorId]) -> Vec<SceneEvent> {
     }
     s.space.held_at_exit = held.iter().copied().collect();
     if let Some(p) = s.space.exit_plan.as_ref() {
-        s.space.exit_carry = if held.is_empty() { 0.0 } else { (p.avail - p.passed).max(0.0) };
+        s.space.exit_carry = if held.is_empty() {
+            0.0
+        } else {
+            (p.avail - p.passed).max(0.0)
+        };
     }
     out
 }
@@ -283,12 +354,22 @@ pub fn exit_commit(s: &mut Scene, leaving: &[ActorId]) -> Vec<SceneEvent> {
 pub fn exit_blocked(s: &Scene, a: ActorId) -> bool {
     let Some(door) = s.door_xy else { return false };
     let side = s.actor(a).and_then(|x| x.side);
-    s.actors.values().any(|o| o.id != a && o.able() && o.side.is_some() && o.side != side && o.pos.is_some_and(|p| p.dist(door) <= geom::FIST_REACH_M + o.r_body()))
+    s.actors.values().any(|o| {
+        o.id != a
+            && o.able()
+            && o.side.is_some()
+            && o.side != side
+            && o.pos
+                .is_some_and(|p| p.dist(door) <= geom::FIST_REACH_M + o.r_body())
+    })
 }
 
 /// Pushes the scene positions of the given actors into the fight arena (w2 4).
 pub fn push_fight_positions(s: &mut Scene, who: &[ActorId]) {
-    let pos: Vec<(ActorId, Xy)> = who.iter().filter_map(|a| s.pos(*a).map(|p| (*a, p))).collect();
+    let pos: Vec<(ActorId, Xy)> = who
+        .iter()
+        .filter_map(|a| s.pos(*a).map(|p| (*a, p)))
+        .collect();
     if let Some(f) = s.fight.as_mut() {
         for (a, p) in pos {
             if f.sides.contains_key(&a) {
@@ -304,8 +385,14 @@ pub fn water_at(s: &Scene, p: Xy) -> Option<&we_contracts::arena::Zone> {
 }
 
 /// The deepest water zone of `zones` holding a point (None = dry ground); of equal depths the lowest id.
-pub fn deepest_zone(zones: &[we_contracts::arena::Zone], p: Xy) -> Option<&we_contracts::arena::Zone> {
-    zones.iter().filter(|z| z.depth_m > 0.0 && we_space::zones::in_zone(z, p)).max_by(|a, b| a.depth_m.total_cmp(&b.depth_m).then(b.id.cmp(&a.id)))
+pub fn deepest_zone(
+    zones: &[we_contracts::arena::Zone],
+    p: Xy,
+) -> Option<&we_contracts::arena::Zone> {
+    zones
+        .iter()
+        .filter(|z| z.depth_m > 0.0 && we_space::zones::in_zone(z, p))
+        .max_by(|a, b| a.depth_m.total_cmp(&b.depth_m).then(b.id.cmp(&a.id)))
 }
 
 /// Chase speed of an actor, m/s (w2 3.7): the run speed on dry ground; in a water zone
@@ -314,10 +401,16 @@ pub fn deepest_zone(zones: &[we_contracts::arena::Zone], p: Xy) -> Option<&we_co
 pub fn chase_speed(s: &Scene, a: ActorId) -> Option<f64> {
     let x = s.actor(a)?;
     let run = x.run_ms.filter(|v| v.is_finite() && *v >= 0.0)?;
-    let Some(z) = x.pos.and_then(|p| water_at(s, p)) else { return Some(run) };
+    let Some(z) = x.pos.and_then(|p| water_at(s, p)) else {
+        return Some(run);
+    };
     let t = we_space::zones::crossing_time_s(z, run, x.height_m(), x.swim_ms);
     let l = z.crossing();
-    Some(if t.is_finite() && t > 0.0 && l > 0.0 { l / t } else { 0.0 })
+    Some(if t.is_finite() && t > 0.0 && l > 0.0 {
+        l / t
+    } else {
+        0.0
+    })
 }
 
 /// Run speed of an actor who can run, m/s. None = he does not run a step: the speed is unknown (no
@@ -325,13 +418,20 @@ pub fn chase_speed(s: &Scene, a: ActorId) -> Option<f64> {
 /// left him senseless before he got away. Wherever he stands, at the edge of the arena or in the doorway
 /// too, his flight takes him nowhere.
 fn run_speed(s: &Scene, a: ActorId) -> Option<f64> {
-    s.actor(a).filter(|x| x.alive)?.run_ms.filter(|v| v.is_finite() && *v > 0.0 && !crate::fight::senseless(s, a))
+    s.actor(a)
+        .filter(|x| x.alive)?
+        .run_ms
+        .filter(|v| v.is_finite() && *v > 0.0 && !crate::fight::senseless(s, a))
 }
 
 /// The gap of who has to run now while nobody knows how fast: he stays, and the missing figure is
 /// told. A known 0 is an answer, not a gap.
 fn tell_unknown_run(s: &mut Scene, a: ActorId) {
-    if !s.actor(a).and_then(|x| x.run_ms).is_some_and(|v| v.is_finite() && v >= 0.0) {
+    if !s
+        .actor(a)
+        .and_then(|x| x.run_ms)
+        .is_some_and(|v| v.is_finite() && v >= 0.0)
+    {
         s.gap(LinkId::Space, "space.no_run_speed", a);
     }
 }
@@ -340,8 +440,14 @@ fn tell_unknown_run(s: &mut Scene, a: ActorId) {
 /// move (the fight resolver moves it then, not the chase).
 pub fn quarry_stays(s: &Scene, q: ActorId, moves: &Moves) -> bool {
     let lying = s.actor(q).is_some_and(|x| x.lying());
-    let held = s.fight.as_ref().is_some_and(|f| f.grabbed.values().any(|g| g.target == q && g.what == we_contracts::scales::GrabWhat::Body));
-    let fight_flee = moves.get(&q).is_some_and(|m| m.fight.as_deref() == Some("flee"));
+    let held = s.fight.as_ref().is_some_and(|f| {
+        f.grabbed
+            .values()
+            .any(|g| g.target == q && g.what == we_contracts::scales::GrabWhat::Body)
+    });
+    let fight_flee = moves
+        .get(&q)
+        .is_some_and(|m| m.fight.as_deref() == Some("flee"));
     lying || held || fight_flee
 }
 
@@ -359,10 +465,26 @@ pub fn move_budget_m(s: &Scene, p: ActorId) -> f64 {
 pub fn disengage_exposed(s: &Scene, who: ActorId) -> Vec<ActorId> {
     let arena = crate::formations::arena_of(s);
     let side = s.actor(who).and_then(|x| x.side);
-    let enemies: Vec<ActorId> = s.actors.values().filter(|o| o.id != who && o.able() && (o.side != side || o.beast.is_some())).map(|o| o.id).collect();
+    let enemies: Vec<ActorId> = s
+        .actors
+        .values()
+        .filter(|o| o.id != who && o.able() && (o.side != side || o.beast.is_some()))
+        .map(|o| o.id)
+        .collect();
     let reach = crate::formations::weapons(s);
     let h = crate::formations::heights(s);
-    let mut out: Vec<ActorId> = enemies.into_iter().filter(|e| we_space::pursuit::back_exposed(&arena, who, *e, Some(reach.get(e).map_or(geom::FIST_REACH_M, |g| g.reach_m)), &h)).collect();
+    let mut out: Vec<ActorId> = enemies
+        .into_iter()
+        .filter(|e| {
+            we_space::pursuit::back_exposed(
+                &arena,
+                who,
+                *e,
+                Some(reach.get(e).map_or(geom::FIST_REACH_M, |g| g.reach_m)),
+                &h,
+            )
+        })
+        .collect();
     out.sort();
     out
 }
@@ -385,7 +507,10 @@ pub fn chase_step(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     for (p, q) in pairs {
         let (Some(pp), Some(qq)) = (s.pos(p), s.pos(q)) else {
             if s.pos(q).is_none() {
-                out.push(SceneEvent::new(SceneEventKind::GotAway, Some(q), s.moment).on(Target::Actor(p)));
+                out.push(
+                    SceneEvent::new(SceneEventKind::GotAway, Some(q), s.moment)
+                        .on(Target::Actor(p)),
+                );
             }
             s.space.chases.remove(&p);
             continue;
@@ -404,30 +529,59 @@ pub fn chase_step(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
                 s.set_pos(p, np);
                 s.space.chase_moved.insert(p);
                 s.space.chases.remove(&p);
-                out.push(SceneEvent::new(SceneEventKind::Caught, Some(p), s.moment).on(Target::Actor(q)));
+                out.push(
+                    SceneEvent::new(SceneEventKind::Caught, Some(p), s.moment).on(Target::Actor(q)),
+                );
                 continue;
             }
         } else {
             let behind = disengage_exposed(s, q);
             if !behind.is_empty() && !s.space.exposed.contains(&q) {
                 for e in &behind {
-                    out.push(SceneEvent::new(SceneEventKind::BackExposed, Some(q), s.moment).on(Target::Actor(*e)));
+                    out.push(
+                        SceneEvent::new(SceneEventKind::BackExposed, Some(q), s.moment)
+                            .on(Target::Actor(*e)),
+                    );
                 }
                 s.space.exposed.insert(q);
             }
         }
         let up = s.actor(q).is_some_and(|x| x.alive) && !crate::fight::senseless(s, q);
-        let runs = up && !quarry_stays(s, q, moves) && !crate::society::holds_ground(s, q) && moves.get(&q).is_some_and(|m| matches!(m.verb.as_deref(), Some("flee") | Some("run") | Some("run_away")));
+        let runs = up
+            && !quarry_stays(s, q, moves)
+            && !crate::society::holds_ground(s, q)
+            && moves.get(&q).is_some_and(|m| {
+                matches!(
+                    m.verb.as_deref(),
+                    Some("flee") | Some("run") | Some("run_away")
+                )
+            });
         tell_unknown_run(s, p);
         if runs {
             tell_unknown_run(s, q);
         }
         let mut arena = crate::formations::arena_of(s);
         let h = crate::formations::heights(s);
-        let speeds: BTreeMap<ActorId, f64> = [p, q].iter().map(|a| (*a, chase_speed(s, *a).unwrap_or(0.0))).collect();
+        let speeds: BTreeMap<ActorId, f64> = [p, q]
+            .iter()
+            .map(|a| (*a, chase_speed(s, *a).unwrap_or(0.0)))
+            .collect();
         let speed_of = |a: ActorId, _t: f64| speeds.get(&a).copied();
-        let goal = if runs { None } else { Some(we_space::pursuit::FleeTarget::Stay) };
-        let r = we_space::pursuit::chase_step(&mut arena, q, &[p], s.step_s, &speed_of, goal, f64::from(s.moment) * s.step_s, &h);
+        let goal = if runs {
+            None
+        } else {
+            Some(we_space::pursuit::FleeTarget::Stay)
+        };
+        let r = we_space::pursuit::chase_step(
+            &mut arena,
+            q,
+            &[p],
+            s.step_s,
+            &speed_of,
+            goal,
+            f64::from(s.moment) * s.step_s,
+            &h,
+        );
         for (a, pos) in &arena.actors {
             if (*a == p || (*a == q && runs)) && s.pos(*a).is_some() {
                 s.set_pos(*a, Xy::new(pos.x, pos.y));
@@ -445,13 +599,18 @@ pub fn chase_step(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
                     x.pos = None;
                 }
                 s.space.chases.remove(&p);
-                out.push(SceneEvent::new(SceneEventKind::GotAway, Some(q), s.moment).on(Target::Actor(p)));
+                out.push(
+                    SceneEvent::new(SceneEventKind::GotAway, Some(q), s.moment)
+                        .on(Target::Actor(p)),
+                );
                 continue;
             }
         }
         if r.caught_by == Some(p) {
             s.space.chases.remove(&p);
-            out.push(SceneEvent::new(SceneEventKind::Caught, Some(p), s.moment).on(Target::Actor(q)));
+            out.push(
+                SceneEvent::new(SceneEventKind::Caught, Some(p), s.moment).on(Target::Actor(q)),
+            );
         } else if let Some((ex, to)) = r.exited {
             // through an exit of the arena: off the scene (to the place behind it, when known)
             if let Some(x) = s.actor_mut(q) {
@@ -460,30 +619,61 @@ pub fn chase_step(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
             s.space.exited.insert(q);
             s.space.exited_to.insert(q, (ex, to));
             s.space.chases.retain(|_, t| *t != q);
-            out.push(SceneEvent::new(SceneEventKind::GotAway, Some(q), s.moment).on(Target::Actor(p)));
+            out.push(
+                SceneEvent::new(SceneEventKind::GotAway, Some(q), s.moment).on(Target::Actor(p)),
+            );
         } else if escaped(s, p, q) {
             s.space.chases.remove(&p);
-            out.push(SceneEvent::new(SceneEventKind::GotAway, Some(q), s.moment).on(Target::Actor(p)));
+            out.push(
+                SceneEvent::new(SceneEventKind::GotAway, Some(q), s.moment).on(Target::Actor(p)),
+            );
         }
     }
     out
 }
 
-
 /// Does the pursuer still see the quarry (w2 3.7 chase): a moving figure at least as a silhouette in
-/// the scene's light, through the place's forest sight path when it has one. Unknown light: a gap,
-/// and the pursuer is taken to see (the chase is not lost on missing data).
+/// the light that falls on it (a torch in its hand gives it away), through the place's forest sight
+/// path when it has one; or a figure the pursuer feels with a sense beyond the human ones. Unknown
+/// light: a gap, and the pursuer is taken to see (the chase is not lost on missing data).
 pub fn chase_sees(s: &mut Scene, pursuer: ActorId, quarry: ActorId) -> bool {
-    let (Some(a), Some(b), Some(h), human) = (s.pos(pursuer), s.pos(quarry), s.actor(quarry).map(|x| x.height_m()), s.actor(quarry).is_some_and(|x| x.beast.is_none())) else { return false };
+    let (Some(a), Some(b), Some(h), human) = (
+        s.pos(pursuer),
+        s.pos(quarry),
+        s.actor(quarry).map(|x| x.height_m()),
+        s.actor(quarry).is_some_and(|x| x.beast.is_none()),
+    ) else {
+        return false;
+    };
     // the line must be clear of the arena's obstacles (w2 3.7 'line clear')
-    if !s.space.obstacles.is_empty() && !we_space::arena::line_clear(&crate::formations::arena_of(s), a, b, false, &[], &crate::formations::heights(s)) {
+    if !s.space.obstacles.is_empty()
+        && !we_space::arena::line_clear(
+            &crate::formations::arena_of(s),
+            a,
+            b,
+            false,
+            &[],
+            &crate::formations::heights(s),
+        )
+    {
         return false;
     }
-    let Some(lux) = s.lux() else {
+    let Some(lux) = crate::fire::lux_at(s, b) else {
         s.gap(LinkId::Space, "space.chase_no_lux", pursuer);
         return true;
     };
-    crate::perception::sight_of(s, a, b, h, lux, true, human) >= we_contracts::scales::SightLevel::Silhouette
+    let (Some(me), Some(other)) = (s.actor(pursuer), s.actor(quarry)) else {
+        return false;
+    };
+    let near = || {
+        let wall = crate::perception::barrier(s, a, b);
+        crate::perception::near_percepts(s, me, other, a.dist(b), wall.as_ref())
+            .iter()
+            .any(|l| matches!(l, we_contracts::scales::PerceptLevel::Vibration(_)))
+    };
+    crate::perception::sight_of(s, me.eye(), a, b, h, lux, true, human)
+        >= we_contracts::scales::SightLevel::Silhouette
+        || near()
 }
 
 /// Does the pursuer still hear the quarry run (w2 3.7): d <= max_range(run sound, background
@@ -491,14 +681,24 @@ pub fn chase_sees(s: &mut Scene, pursuer: ActorId, quarry: ActorId) -> bool {
 /// deaf pursuer (infinite loss) hears nothing.
 pub fn chase_hears(s: &Scene, pursuer: ActorId, quarry: ActorId) -> bool {
     use we_perception::senses::sound;
-    let (Some(a), Some(b)) = (s.pos(pursuer), s.pos(quarry)) else { return false };
-    let loss = s.actor(pursuer).map_or(0.0, |x| x.hearing_loss_db);
-    if !loss.is_finite() {
+    let (Some(a), Some(b)) = (s.pos(pursuer), s.pos(quarry)) else {
         return false;
-    }
+    };
+    let Some(loss) = s.actor(pursuer).and_then(|x| x.ear_loss_db()) else {
+        return false;
+    };
     let walls = crate::perception::barrier(s, a, b).map_or(0.0, |x| x.sound_loss_db);
     let bg = crate::perception::background_at(s, a);
-    a.dist(b) <= sound::max_range(sound::SoundEvent::Running.db_1m(), bg, we_contracts::scales::HearLevel::Noise, loss.max(0.0), walls, false, crate::perception::absorption_db_m(s))
+    a.dist(b)
+        <= sound::max_range(
+            sound::SoundEvent::Running.db_1m(),
+            bg,
+            we_contracts::scales::HearLevel::Noise,
+            loss.max(0.0),
+            walls,
+            false,
+            crate::perception::absorption_db_m(s),
+        )
 }
 
 /// The quarry got away: the pursuer neither sees nor hears it (w2 3.7 'escaped').
@@ -511,7 +711,10 @@ pub fn escaped(s: &mut Scene, pursuer: ActorId, quarry: ActorId) -> bool {
 pub fn flee_step(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     let mut out = Vec::new();
     for (a, m) in moves {
-        if m.verb.as_deref() != Some("flee") || s.space.chase_moved.contains(a) || crate::society::holds_ground(s, *a) {
+        if m.verb.as_deref() != Some("flee")
+            || s.space.chase_moved.contains(a)
+            || crate::society::holds_ground(s, *a)
+        {
             continue;
         }
         let Some(p) = s.pos(*a) else { continue };
@@ -519,7 +722,9 @@ pub fn flee_step(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
         let Some(v) = run_speed(s, *a) else { continue };
         let side = s.actor(*a).and_then(|x| x.side);
         let threat = s.nearest_where(*a, |o| o.able() && (o.side != side || o.beast.is_some()));
-        let src = threat.and_then(|(o, _)| s.pos(o)).unwrap_or(Xy::new(s.side_m / 2.0, s.side_m / 2.0));
+        let src = threat
+            .and_then(|(o, _)| s.pos(o))
+            .unwrap_or(Xy::new(s.side_m / 2.0, s.side_m / 2.0));
         let np = geom::away(p, src, v * s.step_s);
         s.set_pos(*a, np);
         if np.x <= 0.0 || np.y <= 0.0 || np.x >= s.side_m || np.y >= s.side_m {
@@ -535,7 +740,19 @@ pub fn flee_step(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
 /// Who is fleeing this moment: a fight move "flee", a flight verb, or fleeing a fire (which is offered to
 /// nobody who cannot run).
 pub fn fleeing(s: &Scene, moves: &Moves) -> BTreeSet<ActorId> {
-    moves.iter().filter(|(a, _)| !crate::society::holds_ground(s, **a)).filter(|(a, m)| m.fight.as_deref() == Some("flee") || matches!(m.verb.as_deref(), Some("flee") | Some("run") | Some("run_away")) || m.action == Some(crate::ids::ActionId::FireFlee) && run_speed(s, **a).is_some()).map(|(a, _)| *a).collect()
+    moves
+        .iter()
+        .filter(|(a, _)| !crate::society::holds_ground(s, **a))
+        .filter(|(a, m)| {
+            m.fight.as_deref() == Some("flee")
+                || matches!(
+                    m.verb.as_deref(),
+                    Some("flee") | Some("run") | Some("run_away")
+                )
+                || m.action == Some(crate::ids::ActionId::FireFlee) && run_speed(s, **a).is_some()
+        })
+        .map(|(a, _)| *a)
+        .collect()
 }
 
 /// Flight contagion (w2 3.7.5): each observer that sees own-side actors fleeing records
@@ -558,10 +775,20 @@ pub fn contagion(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
             None => s.pos(obs).is_some() && s.pos(o).is_some(),
         }
     };
-    let ids: Vec<ActorId> = s.actors.values().filter(|a| a.able() && a.side.is_some() && !running.contains(&a.id)).map(|a| a.id).collect();
+    let ids: Vec<ActorId> = s
+        .actors
+        .values()
+        .filter(|a| a.able() && a.side.is_some() && !running.contains(&a.id))
+        .map(|a| a.id)
+        .collect();
     for obs in ids {
         let side = s.actor(obs).and_then(|x| x.side);
-        let own: Vec<ActorId> = s.actors.values().filter(|o| o.id != obs && o.side == side && sees(s, obs, o.id)).map(|o| o.id).collect();
+        let own: Vec<ActorId> = s
+            .actors
+            .values()
+            .filter(|o| o.id != obs && o.side == side && sees(s, obs, o.id))
+            .map(|o| o.id)
+            .collect();
         let count = own.iter().filter(|o| running.contains(o)).count() as u32;
         if count == 0 {
             continue;
@@ -570,7 +797,13 @@ pub fn contagion(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
         s.space.fleeing_seen.insert(obs, (count, of));
         if !s.fight_live() {
             let x = 100.0 * we_mind::mind::morale::contagion(count, 50, Some(of));
-            if let Some(e) = crate::fear::check(s, obs, &crate::fear::Threat::Raw(x), 0.0, ("space", "contagion", obs, u64::from(s.moment))) {
+            if let Some(e) = crate::fear::check(
+                s,
+                obs,
+                &crate::fear::Threat::Raw(x),
+                0.0,
+                ("space", "contagion", obs, u64::from(s.moment)),
+            ) {
                 out.push(e);
             }
         }
@@ -590,12 +823,25 @@ pub fn behind(me: Xy, facing: we_core::units::Compass, other: Xy) -> bool {
 /// Backs exposed: an able enemy in the rear sector inside reach (formations broken).
 pub fn backs(s: &mut Scene) -> Vec<SceneEvent> {
     let mut out = Vec::new();
-    let actors: Vec<_> = s.actors.values().filter(|a| a.able() && a.side.is_some()).map(|a| (a.id, a.pos, a.facing, a.side)).collect();
+    let actors: Vec<_> = s
+        .actors
+        .values()
+        .filter(|a| a.able() && a.side.is_some())
+        .map(|a| (a.id, a.pos, a.facing, a.side))
+        .collect();
     for (a, p, f, side) in &actors {
         let Some(p) = p else { continue };
-        let exposed = actors.iter().any(|(b, q, _, sb)| b != a && sb != side && q.is_some_and(|q| q.dist(*p) <= 2.0 * geom::FIST_REACH_M && behind(*p, *f, q)));
+        let exposed = actors.iter().any(|(b, q, _, sb)| {
+            b != a
+                && sb != side
+                && q.is_some_and(|q| q.dist(*p) <= 2.0 * geom::FIST_REACH_M && behind(*p, *f, q))
+        });
         if exposed && s.space.exposed.insert(*a) {
-            out.push(SceneEvent::new(SceneEventKind::BackExposed, Some(*a), s.moment));
+            out.push(SceneEvent::new(
+                SceneEventKind::BackExposed,
+                Some(*a),
+                s.moment,
+            ));
         } else if !exposed {
             s.space.exposed.remove(a);
         }
@@ -607,19 +853,42 @@ pub fn backs(s: &mut Scene) -> Vec<SceneEvent> {
 /// the Still danger density; contested with several sides.
 pub fn zones(s: &mut Scene) -> Vec<SceneEvent> {
     let mut out = Vec::new();
-    let Some(f) = s.fight.as_ref() else { return out };
-    let places: Vec<(ZoneId, Xy, f64)> = f.arena.places.iter().map(|(z, p)| (*z, p.pos, if p.r_m > 0.0 { p.r_m } else { ZONE_R_M })).collect();
+    let Some(f) = s.fight.as_ref() else {
+        return out;
+    };
+    let places: Vec<(ZoneId, Xy, f64)> = f
+        .arena
+        .places
+        .iter()
+        .map(|(z, p)| (*z, p.pos, if p.r_m > 0.0 { p.r_m } else { ZONE_R_M }))
+        .collect();
     for (z, c, r) in places {
-        let inside: Vec<&crate::scene::SceneActor> = s.actors.values().filter(|a| a.able() && a.pos.is_some_and(|p| p.dist(c) <= r)).collect();
+        let inside: Vec<&crate::scene::SceneActor> = s
+            .actors
+            .values()
+            .filter(|a| a.able() && a.pos.is_some_and(|p| p.dist(c) <= r))
+            .collect();
         let sides: BTreeSet<SideId> = inside.iter().filter_map(|a| a.side).collect();
         let rho = inside.len() as f64 / (we_core::math::PI * r * r);
         if rho >= ZONE_PACKED {
-            out.push(SceneEvent::new(SceneEventKind::ZonePacked { zone: z }, None, s.moment));
+            out.push(SceneEvent::new(
+                SceneEventKind::ZonePacked { zone: z },
+                None,
+                s.moment,
+            ));
         }
-        let holder = if sides.len() == 1 { sides.iter().next().copied() } else { None };
+        let holder = if sides.len() == 1 {
+            sides.iter().next().copied()
+        } else {
+            None
+        };
         if sides.len() > 1 {
             if s.space.contested.insert(z) {
-                out.push(SceneEvent::new(SceneEventKind::ZoneContested { zone: z }, None, s.moment));
+                out.push(SceneEvent::new(
+                    SceneEventKind::ZoneContested { zone: z },
+                    None,
+                    s.moment,
+                ));
             }
         } else {
             s.space.contested.remove(&z);
@@ -627,7 +896,10 @@ pub fn zones(s: &mut Scene) -> Vec<SceneEvent> {
         let before = s.space.zones.get(&z).copied().flatten();
         if let Some(h) = holder {
             if before != Some(h) {
-                out.push(SceneEvent::new(SceneEventKind::ZoneTaken { side: h }, None, s.moment).on(Target::Zone(z)));
+                out.push(
+                    SceneEvent::new(SceneEventKind::ZoneTaken { side: h }, None, s.moment)
+                        .on(Target::Zone(z)),
+                );
                 if s.space.objective_done.is_none() {
                     s.space.objective_done = Some(h);
                 }
@@ -645,13 +917,28 @@ fn offer_chase(s: &Scene, a: ActorId) -> Vec<Target> {
     if !me.able() || !runs || me.bound || (s.fight.is_none() && s.kind != SceneKind::Chase) {
         return vec![];
     }
-    s.actors.values().filter(|o| o.id != a && o.alive && o.pos.is_some()).map(|o| Target::Actor(o.id)).collect()
+    s.actors
+        .values()
+        .filter(|o| o.id != a && o.alive && o.pos.is_some())
+        .map(|o| Target::Actor(o.id))
+        .collect()
 }
 
 fn apply_chase(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
-    let Some(t) = i.target.actor().filter(|t| offer_chase(s, a).contains(&Target::Actor(*t))) else { return ActionResult::refused(PortFail::NoReach) };
+    let Some(t) = i
+        .target
+        .actor()
+        .filter(|t| offer_chase(s, a).contains(&Target::Actor(*t)))
+    else {
+        return ActionResult::refused(PortFail::NoReach);
+    };
     s.space.chases.insert(a, t);
-    ActionResult { done: false, feel: Some(Feel::Going), target: Target::Actor(t), ..Default::default() }
+    ActionResult {
+        done: false,
+        feel: Some(Feel::Going),
+        target: Target::Actor(t),
+        ..Default::default()
+    }
 }
 
 /// The space link.
@@ -683,18 +970,30 @@ impl Link for SpaceLink {
         // knocked senseless in this moment does neither
         let mut leavers: Vec<ActorId> = moves
             .iter()
-            .filter(|(a, m)| matches!(m.verb.as_deref(), Some("leave") | Some("exit")) && s.actor(**a).is_some_and(|x| x.alive && x.pos.is_some()) && !crate::fight::senseless(s, **a))
+            .filter(|(a, m)| {
+                matches!(m.verb.as_deref(), Some("leave") | Some("exit"))
+                    && s.actor(**a).is_some_and(|x| x.alive && x.pos.is_some())
+                    && !crate::fight::senseless(s, **a)
+            })
             .map(|(a, _)| *a)
             .collect();
         let mut late: Vec<ActorId> = Vec::new();
         for (a, m) in moves {
-            if m.fight.as_deref() != Some("flee") || !s.actor(*a).is_some_and(|x| x.alive) || leavers.contains(a) || crate::society::holds_ground(s, *a) {
+            if m.fight.as_deref() != Some("flee")
+                || !s.actor(*a).is_some_and(|x| x.alive)
+                || leavers.contains(a)
+                || crate::society::holds_ground(s, *a)
+            {
                 continue;
             }
-            let (Some(p), Some(d)) = (s.pos(*a), s.door_xy) else { continue };
+            let (Some(p), Some(d)) = (s.pos(*a), s.door_xy) else {
+                continue;
+            };
             tell_unknown_run(s, *a);
             let Some(v) = run_speed(s, *a) else { continue };
-            if p.dist(d) <= geom::FIST_REACH_M + s.actor(*a).map_or(0.2, |x| x.r_body()) + v * s.step_s {
+            if p.dist(d)
+                <= geom::FIST_REACH_M + s.actor(*a).map_or(0.2, |x| x.r_body()) + v * s.step_s
+            {
                 late.push(*a);
             }
         }
@@ -715,13 +1014,27 @@ impl Link for SpaceLink {
         Ok(out)
     }
     /// Scene metres of everybody still on the arena (the world folds them back).
-    fn scene_end(&self, s: &mut Scene, _w: &mut LinkWorld<'_>, _l: Option<&we_contracts::scene::SceneLog>) -> LinkResult<()> {
-        let xy: Vec<(ActorId, (f64, f64))> = s.actors.values().filter_map(|a| a.pos.map(|p| (a.id, (p.x, p.y)))).collect();
+    fn scene_end(
+        &self,
+        s: &mut Scene,
+        _w: &mut LinkWorld<'_>,
+        _l: Option<&we_contracts::scene::SceneLog>,
+    ) -> LinkResult<()> {
+        let xy: Vec<(ActorId, (f64, f64))> = s
+            .actors
+            .values()
+            .filter_map(|a| a.pos.map(|p| (a.id, (p.x, p.y))))
+            .collect();
         s.space.scene_xy.extend(xy);
         Ok(())
     }
     fn actions(&self) -> Vec<ActionDecl> {
-        vec![ActionDecl { id: ActionId::Chase, offer: Some(offer_chase), apply: apply_chase, hidden: false }]
+        vec![ActionDecl {
+            id: ActionId::Chase,
+            offer: Some(offer_chase),
+            apply: apply_chase,
+            hidden: false,
+        }]
     }
 }
 
@@ -748,14 +1061,21 @@ mod tests {
     }
 
     fn got_away(ev: &[SceneEvent], a: ActorId) -> bool {
-        ev.iter().any(|e| e.kind == SceneEventKind::GotAway && e.actor == Some(a))
+        ev.iter()
+            .any(|e| e.kind == SceneEventKind::GotAway && e.actor == Some(a))
     }
 
     /// Knocked out by the fight of this moment: the sheet has it, the world body does not know yet.
     fn knock_out(s: &mut Scene, a: ActorId) {
         let key = we_contracts::keys::ConditionKey::new(we_fight::ops::cond::FAINTED).unwrap();
         let x = s.actors.get_mut(&a).unwrap();
-        x.sheet.conditions.insert(key, we_contracts::fight::SheetCondition { level: 1, until_s: None });
+        x.sheet.conditions.insert(
+            key,
+            we_contracts::fight::SheetCondition {
+                level: 1,
+                until_s: None,
+            },
+        );
         assert!(x.able(), "the set-up");
     }
 
@@ -764,11 +1084,22 @@ mod tests {
         let wall = Xy::new(20.0, 10.0);
         for (run_ms, gone) in [(Some(0.0), false), (None, false), (Some(1.0), true)] {
             let (mut s, _, me) = at_the_wall(wall, run_ms);
-            let moves = Moves::from([(me, MoveRec { verb: Some("flee".into()), ..Default::default() })]);
+            let moves = Moves::from([(
+                me,
+                MoveRec {
+                    verb: Some("flee".into()),
+                    ..Default::default()
+                },
+            )]);
             let ev = SpaceLink.resolve(&mut s, &moves).unwrap();
             assert_eq!(got_away(&ev, me), gone, "run {run_ms:?}: {ev:?}");
             assert_eq!(s.pos(me), (!gone).then_some(wall), "run {run_ms:?}");
-            assert_eq!(s.has_gap_for("space.no_run_speed", me), run_ms.is_none(), "run {run_ms:?}: {:?}", s.diag);
+            assert_eq!(
+                s.has_gap_for("space.no_run_speed", me),
+                run_ms.is_none(),
+                "run {run_ms:?}: {:?}",
+                s.diag
+            );
         }
     }
 
@@ -777,11 +1108,22 @@ mod tests {
         let beside = Xy::new(19.8, 10.0);
         for (run_ms, gone) in [(Some(0.0), false), (None, false), (Some(1.0), true)] {
             let (mut s, _, me) = at_the_wall(beside, run_ms);
-            let moves = Moves::from([(me, MoveRec { fight: Some("flee".into()), ..Default::default() })]);
+            let moves = Moves::from([(
+                me,
+                MoveRec {
+                    fight: Some("flee".into()),
+                    ..Default::default()
+                },
+            )]);
             SpaceLink.resolve(&mut s, &moves).unwrap();
             assert_eq!(s.space.exited.contains(&me), gone, "run {run_ms:?}");
             assert_eq!(s.pos(me), (!gone).then_some(beside), "run {run_ms:?}");
-            assert_eq!(s.has_gap_for("space.no_run_speed", me), run_ms.is_none(), "run {run_ms:?}: {:?}", s.diag);
+            assert_eq!(
+                s.has_gap_for("space.no_run_speed", me),
+                run_ms.is_none(),
+                "run {run_ms:?}: {:?}",
+                s.diag
+            );
         }
     }
 
@@ -790,18 +1132,36 @@ mod tests {
     #[test]
     fn who_faints_before_he_gets_away_stays() {
         let beside = Xy::new(19.8, 10.0);
-        let leave = MoveRec { verb: Some("leave".into()), ..Default::default() };
-        let run = MoveRec { verb: Some("flee".into()), ..Default::default() };
-        let flee = MoveRec { fight: Some("flee".into()), ..Default::default() };
+        let leave = MoveRec {
+            verb: Some("leave".into()),
+            ..Default::default()
+        };
+        let run = MoveRec {
+            verb: Some("flee".into()),
+            ..Default::default()
+        };
+        let flee = MoveRec {
+            fight: Some("flee".into()),
+            ..Default::default()
+        };
         for mv in [leave, run, flee] {
             for fainted in [false, true] {
                 let (mut s, _, me) = at_the_wall(beside, Some(3.0));
                 if fainted {
                     knock_out(&mut s, me);
                 }
-                let ev = SpaceLink.resolve(&mut s, &Moves::from([(me, mv.clone())])).unwrap();
-                assert_eq!(s.pos(me), fainted.then_some(beside), "{mv:?}, fainted {fainted}: {ev:?}");
-                assert!(!fainted || (!s.space.exited.contains(&me) && !got_away(&ev, me)), "{mv:?}: {ev:?}");
+                let ev = SpaceLink
+                    .resolve(&mut s, &Moves::from([(me, mv.clone())]))
+                    .unwrap();
+                assert_eq!(
+                    s.pos(me),
+                    fainted.then_some(beside),
+                    "{mv:?}, fainted {fainted}: {ev:?}"
+                );
+                assert!(
+                    !fainted || (!s.space.exited.contains(&me) && !got_away(&ev, me)),
+                    "{mv:?}: {ev:?}"
+                );
             }
         }
     }
@@ -813,7 +1173,10 @@ mod tests {
         let beside = Xy::new(19.8, 10.0);
         let (mut s, foe, me) = at_the_wall(beside, Some(3.0));
         exit_commit(&mut s, &[me]);
-        assert!(s.space.exited.contains(&me) && s.pos(me).is_none(), "the set-up");
+        assert!(
+            s.space.exited.contains(&me) && s.pos(me).is_none(),
+            "the set-up"
+        );
         let there = s.pos(foe);
         for a in [me, foe] {
             exit_undo(&mut s, a);
@@ -829,25 +1192,55 @@ mod tests {
     fn who_goes_off_the_arena_has_fled_a_live_fight_in_that_moment() {
         use we_contracts::fight::FightOutcome;
         use we_contracts::scales::FightEndReason;
-        let by_fight = MoveRec { fight: Some("flee".into()), ..Default::default() };
-        let by_door = MoveRec { verb: Some("leave".into()), ..Default::default() };
-        let over_the_edge = MoveRec { verb: Some("flee".into()), ..Default::default() };
+        let by_fight = MoveRec {
+            fight: Some("flee".into()),
+            ..Default::default()
+        };
+        let by_door = MoveRec {
+            verb: Some("leave".into()),
+            ..Default::default()
+        };
+        let over_the_edge = MoveRec {
+            verb: Some("flee".into()),
+            ..Default::default()
+        };
         for mv in [by_fight, by_door, over_the_edge] {
             for over in [false, true] {
                 let (mut s, foe, me) = at_the_wall(Xy::new(19.8, 10.0), Some(3.0));
                 assert!(crate::fight::open_fight(&mut s), "the set-up");
                 if over {
-                    s.fight.as_mut().unwrap().status.entry(foe).or_default().insert(FightStatus::Surrendered);
+                    s.fight
+                        .as_mut()
+                        .unwrap()
+                        .status
+                        .entry(foe)
+                        .or_default()
+                        .insert(FightStatus::Surrendered);
                 }
                 assert_eq!(s.fight_live(), !over, "the set-up");
-                SpaceLink.resolve(&mut s, &Moves::from([(me, mv.clone())])).unwrap();
+                SpaceLink
+                    .resolve(&mut s, &Moves::from([(me, mv.clone())]))
+                    .unwrap();
                 assert_eq!(s.pos(me), None, "{mv:?}");
                 let f = s.fight.as_ref().unwrap();
-                assert_eq!((f.has_status(me, FightStatus::Fled), f.has_status(foe, FightStatus::Fled)), (!over, false), "{mv:?}, over {over}");
+                assert_eq!(
+                    (
+                        f.has_status(me, FightStatus::Fled),
+                        f.has_status(foe, FightStatus::Fled)
+                    ),
+                    (!over, false),
+                    "{mv:?}, over {over}"
+                );
                 assert!(!s.fight_live(), "{mv:?}, over {over}");
                 if !over {
-                    let Some(FightOutcome::End(end)) = crate::fight::outcome_of(&s, Some(0)) else { panic!("{mv:?}: no end") };
-                    assert_eq!((end.reason, end.losses.fled), (FightEndReason::Fled, vec![me]), "{mv:?}");
+                    let Some(FightOutcome::End(end)) = crate::fight::outcome_of(&s, Some(0)) else {
+                        panic!("{mv:?}: no end")
+                    };
+                    assert_eq!(
+                        (end.reason, end.losses.fled),
+                        (FightEndReason::Fled, vec![me]),
+                        "{mv:?}"
+                    );
                 }
             }
         }
@@ -858,8 +1251,13 @@ mod tests {
     fn who_did_not_get_out_after_all_has_not_fled_the_fight() {
         let (mut s, _, me) = at_the_wall(Xy::new(19.8, 10.0), Some(3.0));
         assert!(crate::fight::open_fight(&mut s), "the set-up");
-        let leave = MoveRec { verb: Some("leave".into()), ..Default::default() };
-        SpaceLink.resolve(&mut s, &Moves::from([(me, leave)])).unwrap();
+        let leave = MoveRec {
+            verb: Some("leave".into()),
+            ..Default::default()
+        };
+        SpaceLink
+            .resolve(&mut s, &Moves::from([(me, leave)]))
+            .unwrap();
         assert!(!s.fight_live(), "the set-up");
         exit_undo(&mut s, me);
         assert!(!s.fight.as_ref().unwrap().has_status(me, FightStatus::Fled));
@@ -870,14 +1268,33 @@ mod tests {
     /// told, and a quarry who stands needs none.
     #[test]
     fn an_unknown_run_speed_in_a_chase_is_a_gap() {
-        for (flees, foe_ms, me_ms) in [(true, Some(4.0), None), (false, Some(4.0), None), (false, None, Some(4.0)), (true, Some(0.0), Some(0.0))] {
+        for (flees, foe_ms, me_ms) in [
+            (true, Some(4.0), None),
+            (false, Some(4.0), None),
+            (false, None, Some(4.0)),
+            (true, Some(0.0), Some(0.0)),
+        ] {
             let (mut s, foe, me) = at_the_wall(Xy::new(15.0, 10.0), me_ms);
             s.actors.get_mut(&foe).unwrap().run_ms = foe_ms;
             s.space.chases.insert(foe, me);
-            let moves = Moves::from([(me, MoveRec { verb: flees.then(|| "flee".into()), ..Default::default() })]);
+            let moves = Moves::from([(
+                me,
+                MoveRec {
+                    verb: flees.then(|| "flee".into()),
+                    ..Default::default()
+                },
+            )]);
             chase_step(&mut s, &moves);
-            let told = (s.has_gap_for("space.no_run_speed", foe), s.has_gap_for("space.no_run_speed", me));
-            assert_eq!(told, (foe_ms.is_none(), flees && me_ms.is_none()), "flees {flees}, {foe_ms:?} after {me_ms:?}: {:?}", s.diag);
+            let told = (
+                s.has_gap_for("space.no_run_speed", foe),
+                s.has_gap_for("space.no_run_speed", me),
+            );
+            assert_eq!(
+                told,
+                (foe_ms.is_none(), flees && me_ms.is_none()),
+                "flees {flees}, {foe_ms:?} after {me_ms:?}: {:?}",
+                s.diag
+            );
         }
     }
 
@@ -889,13 +1306,37 @@ mod tests {
         use we_contracts::scales::ZoneKind;
         let (mut s, foe, me) = at_the_wall(Xy::new(2.0, 10.0), Some(4.0));
         s.kind = SceneKind::Chase;
-        s.space.water.push(Zone { id: ZoneId(1), kind: ZoneKind::Ford, rect: Some(Rect { x0: 0.0, y0: 0.0, x1: 4.0, y1: 20.0 }), polygon: vec![], crossing_m: 4.0, depth_m: 1.6, beyond: None });
+        s.space.water.push(Zone {
+            id: ZoneId(1),
+            kind: ZoneKind::Ford,
+            rect: Some(Rect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 4.0,
+                y1: 20.0,
+            }),
+            polygon: vec![],
+            crossing_m: 4.0,
+            depth_m: 1.6,
+            beyond: None,
+        });
         let reg = crate::registry::standard();
         for (swim_ms, offered) in [(Some(0.8), true), (Some(0.0), false), (None, false)] {
             s.actors.get_mut(&me).unwrap().swim_ms = swim_ms;
-            assert_eq!(reg.offers(&s, me).iter().any(|r| r.action == ActionId::Chase), offered, "swim {swim_ms:?}");
+            assert_eq!(
+                reg.offers(&s, me)
+                    .iter()
+                    .any(|r| r.action == ActionId::Chase),
+                offered,
+                "swim {swim_ms:?}"
+            );
         }
-        assert!(reg.offers(&s, foe).iter().any(|r| r.action == ActionId::Chase), "the bank is dry");
+        assert!(
+            reg.offers(&s, foe)
+                .iter()
+                .any(|r| r.action == ActionId::Chase),
+            "the bank is dry"
+        );
     }
 
     #[test]
@@ -903,10 +1344,21 @@ mod tests {
         let wall = Xy::new(20.0, 10.0);
         let (mut s, foe, me) = at_the_wall(wall, Some(0.0));
         s.space.chases.insert(foe, me);
-        let moves = Moves::from([(me, MoveRec { verb: Some("flee".into()), ..Default::default() })]);
+        let moves = Moves::from([(
+            me,
+            MoveRec {
+                verb: Some("flee".into()),
+                ..Default::default()
+            },
+        )]);
         let ev = SpaceLink.resolve(&mut s, &moves).unwrap();
         assert!(!got_away(&ev, me), "{ev:?}");
-        assert!(ev.iter().any(|e| e.kind == SceneEventKind::Caught && e.actor == Some(foe) && e.target == Target::Actor(me)), "{ev:?}");
+        assert!(
+            ev.iter().any(|e| e.kind == SceneEventKind::Caught
+                && e.actor == Some(foe)
+                && e.target == Target::Actor(me)),
+            "{ev:?}"
+        );
         assert_eq!(s.pos(me), Some(wall));
     }
 
@@ -923,12 +1375,28 @@ mod tests {
                 if fainted {
                     knock_out(&mut s, foe);
                 }
-                let moves = Moves::from([(me, MoveRec { verb: flees.then(|| "flee".into()), ..Default::default() })]);
+                let moves = Moves::from([(
+                    me,
+                    MoveRec {
+                        verb: flees.then(|| "flee".into()),
+                        ..Default::default()
+                    },
+                )]);
                 let ev = SpaceLink.resolve(&mut s, &moves).unwrap();
-                assert_eq!(s.pos(foe) == from, fainted, "flees {flees}, fainted {fainted}: {ev:?}");
+                assert_eq!(
+                    s.pos(foe) == from,
+                    fainted,
+                    "flees {flees}, fainted {fainted}: {ev:?}"
+                );
                 if fainted {
-                    assert!(s.space.chases.is_empty() && !s.space.chase_moved.contains(&foe), "flees {flees}");
-                    assert!(!ev.iter().any(|e| e.kind == SceneEventKind::Caught), "flees {flees}: {ev:?}");
+                    assert!(
+                        s.space.chases.is_empty() && !s.space.chase_moved.contains(&foe),
+                        "flees {flees}"
+                    );
+                    assert!(
+                        !ev.iter().any(|e| e.kind == SceneEventKind::Caught),
+                        "flees {flees}: {ev:?}"
+                    );
                 }
             }
         }
@@ -939,12 +1407,22 @@ mod tests {
     #[test]
     fn a_quarry_struck_down_in_this_moment_does_not_get_away() {
         let beside = Xy::new(19.8, 10.0);
-        let struck: [(&str, fn(&mut Scene, ActorId)); 3] = [("up", |_, _| {}), ("fainted", knock_out), ("dead", |s, a| s.actors.get_mut(&a).unwrap().alive = false)];
+        let struck: [(&str, fn(&mut Scene, ActorId)); 3] = [
+            ("up", |_, _| {}),
+            ("fainted", knock_out),
+            ("dead", |s, a| s.actors.get_mut(&a).unwrap().alive = false),
+        ];
         for (name, strike) in struck {
             let (mut s, foe, me) = at_the_wall(beside, Some(3.0));
             s.space.chases.insert(foe, me);
             strike(&mut s, me);
-            let moves = Moves::from([(me, MoveRec { verb: Some("flee".into()), ..Default::default() })]);
+            let moves = Moves::from([(
+                me,
+                MoveRec {
+                    verb: Some("flee".into()),
+                    ..Default::default()
+                },
+            )]);
             let ev = SpaceLink.resolve(&mut s, &moves).unwrap();
             let gone = name == "up";
             assert_eq!(got_away(&ev, me), gone, "{name}: {ev:?}");

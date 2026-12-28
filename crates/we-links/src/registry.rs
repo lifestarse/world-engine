@@ -8,7 +8,7 @@ use crate::scene::{ActionResult, Intent, Moves, OfferRow, Percepts, Scene, Scene
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::effect::Effect;
-use we_contracts::keys::{ItemId, PlaceId};
+use we_contracts::keys::{ItemId, PlaceId, WoundId};
 use we_contracts::scene::SceneLog;
 use we_core::id::ActorId;
 use we_sim::WorldState;
@@ -67,13 +67,25 @@ pub struct PortReply {
 
 impl PortReply {
     pub fn ok() -> PortReply {
-        PortReply { ok: true, ..Default::default() }
+        PortReply {
+            ok: true,
+            ..Default::default()
+        }
     }
     pub fn done() -> PortReply {
-        PortReply { ok: true, finished: true, ..Default::default() }
+        PortReply {
+            ok: true,
+            finished: true,
+            ..Default::default()
+        }
     }
     pub fn fail(why: PortFail) -> PortReply {
-        PortReply { ok: false, reason: Some(why), finished: true, ..Default::default() }
+        PortReply {
+            ok: false,
+            reason: Some(why),
+            finished: true,
+            ..Default::default()
+        }
     }
     pub fn with(mut self, k: &str, v: f64) -> PortReply {
         self.data.insert(k.to_string(), v);
@@ -125,7 +137,7 @@ pub struct HandMove {
     pub from: Option<we_contracts::scales::PersonSlot>,
 }
 
-/// A law case queued for the society law step (w2 3.5, 3.9).
+/// A law case of a scene on its way to the world law (w2 3.5, 3.9).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LawCase {
     pub minute: i64,
@@ -134,9 +146,15 @@ pub struct LawCase {
     pub victim: Option<ActorId>,
     pub witnesses: Vec<ActorId>,
     pub self_defence: bool,
+    /// What the deed took from the victim.
+    pub taken: Vec<we_contracts::effect::Taken>,
+    /// The wounds the deed gave.
+    pub wounds: Vec<WoundId>,
+    /// The victim perceived who did it.
+    pub victim_perceived: bool,
 }
 
-/// An engagement record (w2 3.9 scene end tally, 3.13 war score).
+/// An engagement record (w2 3.9 scene end tally, 3.13 war of the year).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub struct Engagement {
     pub scene: String,
@@ -151,29 +169,14 @@ pub struct Engagement {
 pub struct LinkWorldData {
     pub installed: bool,
     pub last_daily: Option<i64>,
-    /// Seconds burnt per lit item.
-    pub lit_s: BTreeMap<ItemId, f64>,
     pub acts_heat: BTreeMap<ItemId, HeatRec>,
     pub features: BTreeMap<PlaceId, Vec<Feature>>,
-    #[serde(with = "we_contracts::validate::pairs")]
-    pub captives: BTreeMap<ActorId, crate::society::Captive>,
     pub hand_moves: BTreeMap<ItemId, HandMove>,
-    pub law_queue: Vec<LawCase>,
     pub engagements: Vec<Engagement>,
-    /// Accumulated war score per side from engagements (w2 3.13).
-    pub war_score: BTreeMap<we_contracts::keys::SideId, f64>,
     /// Per-family counters (never global: w2 6 "family counters").
     pub counters: BTreeMap<String, u64>,
     /// Days processed by the daily point (for tests and audits).
     pub days_done: u64,
-    /// Food stock of each country in months (0..9, we-society `StateCard.food`), recorded by the
-    /// host from the polity cards (w2 3.11 population: `state_rec["food_months"]`). \[NEW\] the
-    /// we-sim polity facts carry no food stock yet, so the link keeps its own copy.
-    pub food_months: BTreeMap<we_contracts::keys::PolityId, f64>,
-    /// Food stock of single settlements in months (w2 3.11 `settlement_rec["food_months"]`), used
-    /// when the country has none.
-    #[serde(with = "we_contracts::validate::pairs")]
-    pub site_food_months: BTreeMap<we_core::id::SiteId, f64>,
 }
 
 impl LinkWorldData {
@@ -197,7 +200,11 @@ pub struct LinkWorld<'a> {
 impl<'a> LinkWorld<'a> {
     /// The world without oracles (every oracle-dependent step is skipped and recorded as a gap).
     pub fn new(state: &'a mut WorldState, data: &'a mut LinkWorldData) -> LinkWorld<'a> {
-        LinkWorld { state, data, oracles: None }
+        LinkWorld {
+            state,
+            data,
+            oracles: None,
+        }
     }
     /// The world with its oracles.
     pub fn with_oracles(mut self, or: &'a we_sim::WorldOracles) -> LinkWorld<'a> {
@@ -231,7 +238,12 @@ pub trait Link: Send + Sync {
     fn resolve(&self, _s: &mut Scene, _moves: &Moves) -> LinkResult<Vec<SceneEvent>> {
         Ok(vec![])
     }
-    fn scene_end(&self, _s: &mut Scene, _w: &mut LinkWorld<'_>, _log: Option<&SceneLog>) -> LinkResult<()> {
+    fn scene_end(
+        &self,
+        _s: &mut Scene,
+        _w: &mut LinkWorld<'_>,
+        _log: Option<&SceneLog>,
+    ) -> LinkResult<()> {
         Ok(())
     }
     fn actions(&self) -> Vec<ActionDecl> {
@@ -266,18 +278,30 @@ impl LinkRegistry {
         for (id, l) in &map {
             for a in l.actions() {
                 if let Some((other, _)) = actions.get(&a.id) {
-                    return Err(BuildError::DuplicateAction { action: a.id, a: *other, b: *id });
+                    return Err(BuildError::DuplicateAction {
+                        action: a.id,
+                        a: *other,
+                        b: *id,
+                    });
                 }
                 actions.insert(a.id, (*id, a));
             }
             for (p, f) in l.ports() {
                 if let Some((other, _)) = ports.get(&p) {
-                    return Err(BuildError::DuplicatePort { port: p, a: *other, b: *id });
+                    return Err(BuildError::DuplicatePort {
+                        port: p,
+                        a: *other,
+                        b: *id,
+                    });
                 }
                 ports.insert(p, (*id, f));
             }
         }
-        Ok(LinkRegistry { links: map, actions, ports })
+        Ok(LinkRegistry {
+            links: map,
+            actions,
+            ports,
+        })
     }
 
     /// The standard registry with every link of this crate.
@@ -314,7 +338,9 @@ impl LinkRegistry {
     }
 
     fn each(&self, phase: Phase) -> impl Iterator<Item = &Box<dyn Link>> {
-        pipeline::list(phase).iter().filter_map(move |id| self.links.get(id))
+        pipeline::list(phase)
+            .iter()
+            .filter_map(move |id| self.links.get(id))
     }
 
     /// Install once per world; returns the links installed now.
@@ -324,7 +350,8 @@ impl LinkRegistry {
         }
         let mut out = Vec::new();
         for l in self.each(Phase::SceneStart) {
-            l.install(w).map_err(|c| LinkError::new(l.id(), Point::Install, c))?;
+            l.install(w)
+                .map_err(|c| LinkError::new(l.id(), Point::Install, c))?;
             out.push(l.id());
         }
         w.data.installed = true;
@@ -341,7 +368,8 @@ impl LinkRegistry {
         };
         for d in start..=day {
             for l in self.each(Phase::SceneStart) {
-                l.daily(w, d).map_err(|c| LinkError::new(l.id(), Point::Daily, c))?;
+                l.daily(w, d)
+                    .map_err(|c| LinkError::new(l.id(), Point::Daily, c))?;
             }
             w.data.last_daily = Some(d);
             w.data.days_done += 1;
@@ -372,7 +400,8 @@ impl LinkRegistry {
 
     pub fn before_inputs(&self, s: &mut Scene) -> Result<(), LinkError> {
         for l in self.each(Phase::BeforeInputs) {
-            l.before_inputs(s).map_err(|c| LinkError::new(l.id(), Point::BeforeInputs, c))?;
+            l.before_inputs(s)
+                .map_err(|c| LinkError::new(l.id(), Point::BeforeInputs, c))?;
         }
         Ok(())
     }
@@ -381,10 +410,12 @@ impl LinkRegistry {
     /// them, each link receiving the previous output.
     pub fn perceive(&self, s: &mut Scene, p: &mut Percepts) -> Result<(), LinkError> {
         for l in self.each(Phase::Sense) {
-            l.sense(s, p).map_err(|c| LinkError::new(l.id(), Point::Perceive, c))?;
+            l.sense(s, p)
+                .map_err(|c| LinkError::new(l.id(), Point::Perceive, c))?;
         }
         for l in self.each(Phase::Perceive) {
-            l.perceive(s, p).map_err(|c| LinkError::new(l.id(), Point::Perceive, c))?;
+            l.perceive(s, p)
+                .map_err(|c| LinkError::new(l.id(), Point::Perceive, c))?;
         }
         Ok(())
     }
@@ -403,7 +434,9 @@ impl LinkRegistry {
     pub fn resolve(&self, s: &mut Scene, moves: &Moves) -> Result<Vec<SceneEvent>, LinkError> {
         let mut out = Vec::new();
         for l in self.each(Phase::Resolve) {
-            let ev = l.resolve(s, moves).map_err(|c| LinkError::new(l.id(), Point::Resolve, c))?;
+            let ev = l
+                .resolve(s, moves)
+                .map_err(|c| LinkError::new(l.id(), Point::Resolve, c))?;
             out.extend(ev);
         }
         s.events.extend(out.iter().cloned());
@@ -411,7 +444,12 @@ impl LinkRegistry {
     }
 
     /// Scene end on all links even if some fail; errors go to the diagnostics, the first is returned.
-    pub fn scene_end(&self, s: &mut Scene, w: &mut LinkWorld<'_>, log: Option<&SceneLog>) -> Result<(), LinkError> {
+    pub fn scene_end(
+        &self,
+        s: &mut Scene,
+        w: &mut LinkWorld<'_>,
+        log: Option<&SceneLog>,
+    ) -> Result<(), LinkError> {
         let mut first: Option<LinkError> = None;
         for l in self.each(Phase::End) {
             if let Err(c) = l.scene_end(s, w, log) {
@@ -435,8 +473,14 @@ impl LinkRegistry {
                 continue;
             }
             match d.offer {
-                None => out.push(OfferRow { action: *id, target: Target::None }),
-                Some(f) => out.extend(f(s, a).into_iter().map(|t| OfferRow { action: *id, target: t })),
+                None => out.push(OfferRow {
+                    action: *id,
+                    target: Target::None,
+                }),
+                Some(f) => out.extend(f(s, a).into_iter().map(|t| OfferRow {
+                    action: *id,
+                    target: t,
+                })),
             }
         }
         out.sort();
@@ -447,7 +491,11 @@ impl LinkRegistry {
     /// Applies an action; an unknown action is an error.
     pub fn apply(&self, s: &mut Scene, a: ActorId, i: &Intent) -> Result<ActionResult, LinkError> {
         let Some((_, d)) = self.actions.get(&i.action) else {
-            return Err(LinkError::new(LinkId::Acts, Point::Apply, format!("unknown action {:?}", i.action)));
+            return Err(LinkError::new(
+                LinkId::Acts,
+                Point::Apply,
+                format!("unknown action {:?}", i.action),
+            ));
         };
         Ok((d.apply)(s, a, i))
     }
@@ -468,7 +516,10 @@ impl LinkRegistry {
     /// resolver). A family can only request a `PortId`, so the "requested but not declared" part of
     /// w2 3.1 is empty by type.
     pub fn missing_ports(&self) -> Vec<PortId> {
-        PortId::ALL.into_iter().filter(|p| *p != PortId::FightMove && !self.ports.contains_key(p)).collect()
+        PortId::ALL
+            .into_iter()
+            .filter(|p| *p != PortId::FightMove && !self.ports.contains_key(p))
+            .collect()
     }
 
     /// Every action id the registry knows (hidden included).

@@ -33,11 +33,17 @@ impl EntityRef {
     pub fn handle(self) -> Option<Handle> {
         match self {
             EntityRef::Me => None,
-            EntityRef::Known(h) | EntityRef::Stranger(h) | EntityRef::Thing(h) | EntityRef::Place(h) => Some(h),
+            EntityRef::Known(h)
+            | EntityRef::Stranger(h)
+            | EntityRef::Thing(h)
+            | EntityRef::Place(h) => Some(h),
         }
     }
     pub fn is_person_like(self) -> bool {
-        matches!(self, EntityRef::Me | EntityRef::Known(_) | EntityRef::Stranger(_))
+        matches!(
+            self,
+            EntityRef::Me | EntityRef::Known(_) | EntityRef::Stranger(_)
+        )
     }
 }
 
@@ -89,6 +95,74 @@ pub struct HeldView {
     pub slot: PersonSlot,
 }
 
+/// \[NEW\] What a person is told about himself or his country (never an id).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NewsKind {
+    WorkLate {
+        minutes: u32,
+    },
+    WorkAbsent {
+        minutes: u32,
+    },
+    /// The whole fine, minor units; the part he could not pay follows as WorkOwed.
+    WorkFined {
+        amount: i64,
+    },
+    WorkOwed {
+        amount: i64,
+    },
+    WorkWarned {
+        strikes: u16,
+    },
+    WorkFired,
+    Arrested {
+        offence: crate::effect::OffenceKind,
+    },
+    Sentenced {
+        sentence: SentenceKind,
+    },
+    Released,
+    WarDeclared,
+    WarEnded,
+    Drafted,
+    Enlisted {
+        rank: ServiceRank,
+    },
+}
+
+/// \[NEW\] One piece of news and how old it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewsItem {
+    /// Whole local days between the event and this look; 0 = today.
+    pub days_ago: u32,
+    pub what: NewsKind,
+}
+
+/// \[NEW\] The custody that holds the person, as he knows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustodyView {
+    /// Of the open cases that hold him; empty = he is held without a case (he gave himself up).
+    pub offences: Vec<crate::effect::OffenceKind>,
+    /// Gravest sentence passed; None = the court has not sat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sentence: Option<SentenceKind>,
+    /// Local days to the release; None = no day is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days_left: Option<u32>,
+}
+
+/// \[NEW\] The levy the person serves in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceView {
+    /// None = drafted, not in a squad yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<ServiceRank>,
+}
+
 /// Own signs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -107,6 +181,12 @@ pub struct SelfView {
     pub max_volume: Option<Volume>,
     /// Speech budget of this moment, syllables (None = no limit, daily mode).
     pub speech_syllables: Option<u32>,
+    /// \[NEW\] He is held by the law or gave himself up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custody: Option<CustodyView>,
+    /// \[NEW\] He is drafted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<ServiceView>,
 }
 
 /// An exit the person sees.
@@ -184,6 +264,9 @@ pub struct SeenEntity {
     pub what: Option<SpecKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_sign: Option<crate::keys::SignKey>,
+    /// \[NEW\] The gesture he is seen to make.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gesture: Option<GestureKind>,
 }
 
 /// A language as the hearer can tell it.
@@ -195,7 +278,7 @@ pub enum LangView {
     Foreign,
 }
 
-/// Something heard.
+/// Something heard, or words taken in by another sense (`channel`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeardItem {
@@ -204,7 +287,7 @@ pub struct HeardItem {
     pub level: HearLevel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub act: Option<SpeechAct>,
-    /// Only at Words / Gist level.
+    /// Only at Words level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<SpeechText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -217,6 +300,12 @@ pub struct HeardItem {
     pub volume: Option<Volume>,
     #[serde(default, skip_serializing_if = "crate::validate::is_false")]
     pub to_me: bool,
+    /// Whole minutes since it sounded; None = within this minute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ago_min: Option<u32>,
+    /// The sense the words came by, when it was not hearing; None = sound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<crate::scales::Channel>,
 }
 
 /// Something felt (touch, smell, vibration, fight contact).
@@ -319,6 +408,31 @@ pub struct MenuItem {
     pub urgent: bool,
 }
 
+/// \[NEW\] What the person did, how often, while he lived by habit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LivedAct {
+    pub verb: VerbKey,
+    pub times: u32,
+}
+
+/// \[NEW\] Short account of time the person lived without a decision of his controller: by habit (a deferral, the
+/// autopilot) or asleep.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LivedView {
+    /// How long, up to now.
+    pub took: CostClass,
+    /// How much of it he slept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slept: Option<CostClass>,
+    /// Change of the coins in his purse over that time.
+    pub coins: i64,
+    /// What he did by habit, by verb.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acts: Vec<LivedAct>,
+}
+
 /// What one embodied person perceives and may do right now.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -333,6 +447,15 @@ pub struct Observation {
     pub results: Vec<OutcomeView>,
     pub knowledge: KnowledgeView,
     pub pending: Vec<PendingItem>,
+    /// \[NEW\] The state he lives in is at war.
+    #[serde(default, skip_serializing_if = "crate::validate::is_false")]
+    pub at_war: bool,
+    /// \[NEW\] What he was told about himself or his country and has not been shown yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub news: Vec<NewsItem>,
+    /// \[NEW\] What he lived without a decision of his controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lived: Option<LivedView>,
     pub menu: Vec<MenuItem>,
     /// \[NEW\] Act classes the person may attempt as free frames.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -392,7 +515,11 @@ pub struct ObservationLeak {
 impl Observation {
     /// The detail mode this observation is in.
     pub fn detail(&self) -> ObservationDetail {
-        if self.numeric.is_some() { ObservationDetail::Numeric } else { ObservationDetail::Coarse }
+        if self.numeric.is_some() {
+            ObservationDetail::Numeric
+        } else {
+            ObservationDetail::Coarse
+        }
     }
     /// The same observation without engine numbers (what a controller gets in play).
     pub fn coarse(mut self) -> Observation {
@@ -406,20 +533,36 @@ impl Observation {
     /// observation builder.
     pub fn boundary_leaks(&self, allowed: ObservationDetail) -> Vec<ObservationLeak> {
         use crate::perception::LeakCode;
-        let mut out: Vec<ObservationLeak> = self.id_leaks().into_iter().map(|l| ObservationLeak { code: LeakCode::WorldId, path: l.path }).collect();
+        let mut out: Vec<ObservationLeak> = self
+            .id_leaks()
+            .into_iter()
+            .map(|l| ObservationLeak {
+                code: LeakCode::WorldId,
+                path: l.path,
+            })
+            .collect();
         if let Some(n) = &self.numeric {
             if allowed == ObservationDetail::Coarse {
-                out.push(ObservationLeak { code: LeakCode::EngineNumber, path: "numeric".into() });
+                out.push(ObservationLeak {
+                    code: LeakCode::EngineNumber,
+                    path: "numeric".into(),
+                });
             }
             for (k, x) in &n.values {
                 if !x.is_finite() {
-                    out.push(ObservationLeak { code: LeakCode::NumberGap, path: format!("numeric.values.{k}") });
+                    out.push(ObservationLeak {
+                        code: LeakCode::NumberGap,
+                        path: format!("numeric.values.{k}"),
+                    });
                 }
             }
         }
         for (i, h) in self.heard.iter().enumerate() {
             if h.text.is_some() && h.level < HearLevel::Words {
-                out.push(ObservationLeak { code: LeakCode::TextUnheard, path: format!("heard[{i}].text") });
+                out.push(ObservationLeak {
+                    code: LeakCode::TextUnheard,
+                    path: format!("heard[{i}].text"),
+                });
             }
         }
         out.sort();
@@ -447,13 +590,40 @@ impl Observation {
     }
 }
 
-/// A quantity in a free frame.
+/// The unit of a quantity.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AmountUnit {
+    Gram,
+    Millilitre,
+    Permille,
+    Count,
+}
+
+/// A quantity in a free frame: 0.2 kg is `{n: 200, unit: gram}`, half is `{n: 500, unit: permille}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quantity {
     pub n: u32,
+    pub unit: AmountUnit,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub good: Option<GoodId>,
+}
+
+impl Quantity {
+    /// Mass, kg; water-like: 1 ml = 1 g. None = the unit is no mass.
+    pub fn kg(&self) -> Option<f64> {
+        matches!(self.unit, AmountUnit::Gram | AmountUnit::Millilitre)
+            .then(|| f64::from(self.n) / 1000.0)
+    }
+    /// 0..=1. None = another unit, or more than 1000.
+    pub fn share(&self) -> Option<f64> {
+        (self.unit == AmountUnit::Permille && self.n <= 1000).then(|| f64::from(self.n) / 1000.0)
+    }
+    /// None = another unit, or 0.
+    pub fn count(&self) -> Option<u32> {
+        (self.unit == AmountUnit::Count && self.n > 0).then_some(self.n)
+    }
 }
 
 /// A free action frame (s11): class + thematic roles over perceived entities.
@@ -464,6 +634,13 @@ pub struct Frame {
     pub roles: BTreeMap<Role, EntityRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<Quantity>,
+    /// \[NEW\] What it is about: the name of a skill (teach, learn, practice), the class id of the promised deed,
+    /// else free words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    /// \[NEW\] Term in local days from now, >= 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_days: Option<u32>,
 }
 
 /// Who speech is for.
@@ -472,6 +649,20 @@ pub struct Frame {
 pub enum SpeechTo {
     One(EntityRef),
     Group(AddresseeGroup),
+}
+
+/// What words mean beyond their act. The text is opaque: without this nobody can act on it or doubt it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SpeechContent {
+    /// What an order, a request or a plea asks the hearer to do. 'Me' as target is the speaker.
+    Ask {
+        verb: VerbKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
+    /// A fact the speaker remembers (by the key his observation shows), told with this value.
+    Claim { key: TopicKey, value: FactValue },
 }
 
 /// Typed speech act + optional opaque text payload.
@@ -488,6 +679,9 @@ pub struct Speech {
     pub lang: Option<LangView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<EntityRef>,
+    /// \[NEW\] What the words mean beyond their act.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<SpeechContent>,
 }
 
 /// A gesture.
@@ -529,10 +723,20 @@ pub struct Intent {
 
 impl Intent {
     pub fn wait() -> Intent {
-        Intent { choice: Choice::Wait, speech: None, gesture: None, manner: None, toward: None, tick: None }
+        Intent {
+            choice: Choice::Wait,
+            speech: None,
+            gesture: None,
+            manner: None,
+            toward: None,
+            tick: None,
+        }
     }
     pub fn pick(id: MoveId) -> Intent {
-        Intent { choice: Choice::Move(id), ..Intent::wait() }
+        Intent {
+            choice: Choice::Move(id),
+            ..Intent::wait()
+        }
     }
 }
 
@@ -577,6 +781,30 @@ pub enum IntentIssue {
     Stale,
     /// \[NEW\] Speech text carries world-id text; normalisation redacts it.
     IdText,
+    /// \[NEW\] A manner with a choice that takes none; normalisation drops it.
+    MannerUnused,
+    /// \[NEW\] A facing outside a scene, or toward no person; normalisation drops it.
+    TowardUnused,
+    /// \[NEW\] A language of the words that nothing reads; normalisation drops it.
+    LangUnused,
+    /// \[NEW\] A subject of the words that nothing reads; normalisation drops it.
+    AboutUnused,
+    /// \[NEW\] A content that does not fit its words; normalisation drops it, the words are still said.
+    ContentUnused,
+}
+
+impl IntentIssue {
+    /// \[NEW\] The issue turns the choice into Wait.
+    pub fn blocks(self) -> bool {
+        matches!(
+            self,
+            IntentIssue::NoMove
+                | IntentIssue::VerbNotOffered
+                | IntentIssue::RoleNotPerceived
+                | IntentIssue::TargetKindWrong
+                | IntentIssue::Stale
+        )
+    }
 }
 
 /// Check an intent against the observation it answers (w3 3.11, s11 frame validation). Sorted, unique.
@@ -601,7 +829,8 @@ pub fn check_intent(intent: &Intent, obs: &Observation) -> Vec<IntentIssue> {
                     out.insert(IntentIssue::RoleNotPerceived);
                 }
                 let place_role = matches!(role, Role::Place | Role::Destination);
-                let wrong = (place_role && !matches!(r, EntityRef::Place(_) | EntityRef::Thing(_))) || (*role == Role::Recipient && !r.is_person_like());
+                let wrong = (place_role && !matches!(r, EntityRef::Place(_) | EntityRef::Thing(_)))
+                    || (*role == Role::Recipient && !r.is_person_like());
                 if wrong || !role.takes_entity() {
                     out.insert(IntentIssue::TargetKindWrong);
                 }
@@ -609,9 +838,17 @@ pub fn check_intent(intent: &Intent, obs: &Observation) -> Vec<IntentIssue> {
         }
         Choice::Wait | Choice::Continue => {}
     }
+    if intent.manner.is_some() && !matches!(intent.choice, Choice::Free(_)) {
+        out.insert(IntentIssue::MannerUnused);
+    }
     if let Some(t) = intent.toward {
         if !seen.contains(&t) {
             out.insert(IntentIssue::TargetNotOffered);
+        } else if obs.tick.mode == TickMode::Daily
+            || !matches!(t, EntityRef::Known(_) | EntityRef::Stranger(_))
+        {
+            // outside a scene nobody has a facing
+            out.insert(IntentIssue::TowardUnused);
         }
     }
     if let Some(g) = &intent.gesture {
@@ -620,7 +857,8 @@ pub fn check_intent(intent: &Intent, obs: &Observation) -> Vec<IntentIssue> {
         }
     }
     if let Some(s) = &intent.speech {
-        if s.volume == Volume::Shout && obs.me.breath.max_volume().is_none_or(|v| v < Volume::Shout) {
+        if s.volume == Volume::Shout && obs.me.breath.max_volume().is_none_or(|v| v < Volume::Shout)
+        {
             out.insert(IntentIssue::NoBreathForShout);
         } else if obs.me.max_volume.is_none_or(|v| s.volume > v) {
             out.insert(IntentIssue::VolumeNotAllowed);
@@ -638,20 +876,48 @@ pub fn check_intent(intent: &Intent, obs: &Observation) -> Vec<IntentIssue> {
                 out.insert(IntentIssue::AddresseeUnknown);
             }
         }
-        if s.about.is_some_and(|a| !seen.contains(&a) && !obs.knowledge.facts.iter().any(|f| f.about == Some(a))) {
-            out.insert(IntentIssue::RoleNotPerceived);
+        if s.lang.is_some() {
+            out.insert(IntentIssue::LangUnused);
+        }
+        if s.about.is_some() {
+            out.insert(IntentIssue::AboutUnused);
+        }
+        let fits = match &s.content {
+            None => true,
+            Some(SpeechContent::Ask { target, .. }) => {
+                matches!(
+                    s.act,
+                    SpeechAct::Order | SpeechAct::Request | SpeechAct::Plea
+                ) && target.is_none_or(|t| t == EntityRef::Me || seen.contains(&t))
+            }
+            Some(SpeechContent::Claim { key, value }) => {
+                matches!(
+                    value,
+                    FactValue::Flag(_) | FactValue::Count(_) | FactValue::Text(_)
+                ) && obs.knowledge.facts.iter().any(|f| f.key == *key)
+            }
+        };
+        if !fits {
+            out.insert(IntentIssue::ContentUnused);
         }
     }
     out.into_iter().collect()
 }
 
 /// \[NEW\] Normalise an intent: an illegal choice becomes Wait; overlong speech is cut to the syllable
-/// budget (whole words); a disallowed volume drops to the loudest allowed. Returns the issues found.
+/// budget (whole words); a disallowed volume drops to the loudest allowed; what nothing reads is taken out.
+/// Returns the issues found.
 pub fn normalize_intent(intent: &Intent, obs: &Observation) -> (Intent, Vec<IntentIssue>) {
     let issues = check_intent(intent, obs);
     let mut n = intent.clone();
-    if issues.iter().any(|i| matches!(i, IntentIssue::NoMove | IntentIssue::VerbNotOffered | IntentIssue::RoleNotPerceived | IntentIssue::TargetKindWrong | IntentIssue::Stale)) {
+    if issues.iter().any(|i| i.blocks()) {
         n.choice = Choice::Wait;
+    }
+    if issues.contains(&IntentIssue::MannerUnused) {
+        n.manner = None;
+    }
+    if issues.contains(&IntentIssue::TowardUnused) {
+        n.toward = None;
     }
     if issues.contains(&IntentIssue::TargetNotOffered) {
         n.toward = None;
@@ -663,12 +929,23 @@ pub fn normalize_intent(intent: &Intent, obs: &Observation) -> (Intent, Vec<Inte
         if issues.contains(&IntentIssue::AddresseeUnknown) {
             s.to = None;
         }
+        if issues.contains(&IntentIssue::LangUnused) {
+            s.lang = None;
+        }
+        if issues.contains(&IntentIssue::AboutUnused) {
+            s.about = None;
+        }
+        if issues.contains(&IntentIssue::ContentUnused) {
+            s.content = None;
+        }
         if issues.contains(&IntentIssue::IdText) {
             if let Some(t) = &mut s.text {
                 t.0 = redact_ids(&t.0);
             }
         }
-        if issues.contains(&IntentIssue::NoBreathForShout) || issues.contains(&IntentIssue::VolumeNotAllowed) {
+        if issues.contains(&IntentIssue::NoBreathForShout)
+            || issues.contains(&IntentIssue::VolumeNotAllowed)
+        {
             match obs.me.max_volume {
                 Some(v) => s.volume = v,
                 None => n.speech = None,
@@ -687,7 +964,11 @@ pub fn normalize_intent(intent: &Intent, obs: &Observation) -> (Intent, Vec<Inte
                     }
                     kept = probe;
                 }
-                s.text = if kept.is_empty() { None } else { Some(SpeechText(kept.join(" "))) };
+                s.text = if kept.is_empty() {
+                    None
+                } else {
+                    Some(SpeechText(kept.join(" ")))
+                };
             }
         }
     }
@@ -697,17 +978,28 @@ pub fn normalize_intent(intent: &Intent, obs: &Observation) -> (Intent, Vec<Inte
 /// Tags of the text form of world ids ('define_id!': "<tag>_<16 hex>"): every entity id of we-core,
 /// this crate and we-perception ("ev"). Kinds (language "lg", species "sp", the named ids of
 /// we-checks) are no entities of the world and are not listed.
-pub const ID_TAGS: &[&str] = &["p", "c", "t", "a", "sc", "pr", "g", "w", "wd", "dr", "sd", "zn", "ex", "un", "od", "ob", "tr", "ev"];
+pub const ID_TAGS: &[&str] = &[
+    "p", "c", "t", "a", "sc", "pr", "g", "w", "wd", "dr", "sd", "zn", "ex", "un", "od", "ob", "tr",
+    "ev",
+];
 
 fn is_id_token(tok: &str) -> bool {
     if let Some((tag, rest)) = tok.split_once('_') {
-        if ID_TAGS.contains(&tag) && rest.len() == 16 && rest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        if ID_TAGS.contains(&tag)
+            && rest.len() == 16
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
             return true;
         }
         // SiteId: "s_<cell>_<nth>".
         if tag == "s" {
             if let Some((a, b)) = rest.split_once('_') {
-                return !a.is_empty() && !b.is_empty() && a.bytes().all(|c| c.is_ascii_digit()) && b.bytes().all(|c| c.is_ascii_digit());
+                return !a.is_empty()
+                    && !b.is_empty()
+                    && a.bytes().all(|c| c.is_ascii_digit())
+                    && b.bytes().all(|c| c.is_ascii_digit());
             }
         }
     }
@@ -797,7 +1089,10 @@ fn walk_leaks(v: &serde_json::Value, path: &str, out: &mut Vec<IdLeak>) {
     match v {
         Value::String(s) => {
             for (st, en) in id_spans(s) {
-                out.push(IdLeak { path: path.to_string(), text: s[st..en].to_string() });
+                out.push(IdLeak {
+                    path: path.to_string(),
+                    text: s[st..en].to_string(),
+                });
             }
         }
         Value::Array(a) => {
@@ -807,9 +1102,16 @@ fn walk_leaks(v: &serde_json::Value, path: &str, out: &mut Vec<IdLeak>) {
         }
         Value::Object(m) => {
             for (k, x) in m {
-                let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                let p = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
                 for (st, en) in id_spans(k) {
-                    out.push(IdLeak { path: format!("{p}.$key"), text: k[st..en].to_string() });
+                    out.push(IdLeak {
+                        path: format!("{p}.$key"),
+                        text: k[st..en].to_string(),
+                    });
                 }
                 walk_leaks(x, &p, out);
             }

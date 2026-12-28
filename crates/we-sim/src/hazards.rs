@@ -1,44 +1,48 @@
-//! Local hazards of a settlement (w1 3.28, s10 2.1-2.6, 6.1) run by the daily pipeline: the
-//! we-hazards day stepper over the site's facts from the planet and hourly weather from the
-//! [`WeatherOracle`](crate::oracles::WeatherOracle), and every resulting `WorldEffect` applied
-//! through the world's single writers (wounds via `apply_effects`, deaths via `life`, displacement
-//! and rumour via `wide`). Household fires stay with `wide` (one roll per address), so the stepper
-//! is given no hearths. Places come from the place graph of the site (`WorldOracles::place_graph`),
-//! people stand where the whereabouts registry had them at the minute of an event, and at home on days
-//! nobody steps them (`stand_of`, DECISIONS 63, 65). Missing planet, weather or place data is a gap, never a substituted site or
-//! sky.
+//! Local hazards of a settlement (w1 3.28, s10 2.1-2.6, 6.1). The hazards of a local day are drawn into the ledger of the
+//! site when the day begins (`draw_day`): those of its own ground and sky, the strikes of the planet schedule that
+//! reach it, and the fires of its homes. Each strikes once, at its own minute (`strike_due`), and every
+//! `WorldEffect` goes through the world's single writers (wounds via `apply_effects`, deaths via `life`, homes via
+//! `homes`, damage, repair and news via `wide`). Site facts come from the planet, hourly weather from the
+//! [`WeatherOracle`](crate::oracles::WeatherOracle), places from the place graph of the site
+//! (`WorldOracles::place_graph`); people stand where the whereabouts registry had them at the minute of an event, and at home
+//! on days nobody steps them (`stand_of`, DECISIONS 63, 65). Missing planet, weather or place data is a gap, never a
+//! substituted site or sky. The nodes of the planet schedule that strike nothing (famine, sickness, radiation) are
+//! settled by the day or by the window (`cataclysm_day`, `cataclysm_span`).
 use crate::effects::apply_effects;
 use crate::events::SimEvent;
-use crate::life::apply_deaths;
-use crate::oracles::{WeatherOracle, WorldOracles};
-use crate::state::{Person, WorldState};
+use crate::life::{apply_deaths, apply_deaths_at};
+use crate::oracles::{hours_between, WeatherOracle, WorldOracles};
+use crate::state::{NodeLoss, Person, WorldState};
+use crate::wide::{self, News, Reach};
 use std::collections::{BTreeMap, BTreeSet};
+use we_body::types::IllnessId;
 use we_checks::saves::SaveEffect;
 use we_checks::{DiceScope, DiceSource, RollKey};
-use we_contracts::effect::Effect;
-use we_contracts::scales::FearState;
+use we_contracts::effect::{Effect, Party};
+use we_contracts::genesis::TechTier;
+use we_contracts::keys::GoodId;
+use we_contracts::scales::{FearState, ItemState};
 use we_contracts::space::{Address, Place, PlaceGraph};
-use we_core::id::{derive_id, ActorId, PersonId, PlaceId, SiteId, WorldSeed};
+use we_core::id::{derive_id, ActorId, ItemId, PersonId, PlaceId, SiteId, WorldSeed};
 use we_core::rng::{Domain, Stream};
 use we_core::sched::Lod;
-use we_core::time::{DayClock, Epoch, Instant, LocalDay, Span, JULIAN_YEAR_SECONDS, MINUTES_PER_YEAR};
-use we_contracts::genesis::TechTier;
+use we_core::time::{
+    DayClock, Epoch, Instant, LocalDay, Span, JULIAN_YEAR_SECONDS, MINUTES_PER_YEAR,
+};
 use we_environ::dwelling::{roof_material, wall_material, DwellingClimate, HousingClass};
-use we_hazards::cataclysm::{field_at, years_of, ActiveNode, CataclysmWorld, Detail, EventId, Exposure, HazardChannel, NodeKind, QueryError, QuerySite, Shelter};
-use we_hazards::local::{self as hz, BuildingClass, HazardHour, MonthClimate, PersonInfo, PlaceInfo, WorldDay, WorldEffect};
+use we_hazards::cataclysm::{
+    years_of, ActiveNode, CataclysmWorld, Detail, Exposure, HazardChannel, Kind, NodeKind,
+    QueryError, QuerySite, Shelter, Sign,
+};
+use we_hazards::local::{
+    self as hz, BuildingClass, DayHours, MonthClimate, PersonInfo, PlaceInfo, WorldDay, WorldEffect,
+};
 use we_hazards::physics::volcano::RoofClass;
 use we_space::whereabouts::Spot;
 
 /// Settled people per km2: the plot area per resident that sizes the disc of the stepper
 /// (`sim_footprint_km`) \[NEW\] \[unverified\].
 pub const SETTLED_PER_KM2: f64 = 3000.0;
-/// Importance of an eyewitness hazard rumour (w1 3.28) \[unverified\].
-pub const RUMOUR_IMPORTANCE: f64 = 0.7;
-
-/// No hearths for the house-fire roll of `we_hazards::local::daily`: household fires are rolled
-/// per address in `wide` (an empty list switches the hazards roll off by its contract).
-const NO_HEARTHS: &[we_hazards::local::Hearth] = &[];
-
 /// Radius of the simulated part of a settlement, km \[NEW\] (integration v2, life:WB-05): the disc
 /// whose area is the plots of the `residents` materialised persons at `SETTLED_PER_KM2` (at least
 /// one plot). Every hazard outcome of the stepper lands on a place of their graph, so the lightning
@@ -53,9 +57,23 @@ pub fn sim_footprint_km(residents: usize) -> f64 {
 /// tech level and climate. The cold season of the site (`Site.t_cold_c`, the colder solstice, w1
 /// 3.18.2) decides turf walls and roofs (below -10 C).
 pub fn building_class(tech: TechTier, hsite: &hz::Site, flat: bool) -> (BuildingClass, RoofClass) {
-    let climate = DwellingClimate { t_mean_c: Some(hsite.t_mean_c), t_cold_c: Some(hsite.t_cold_c), precip_mm: Some(hsite.precip_mm), biome: Some(hsite.biome), slope_deg: Some(hsite.slope_deg) }.nums();
-    let class = if flat { HousingClass::Flat } else { HousingClass::House };
-    (BuildingClass::of_wall(wall_material(class, tech, &climate)), hz::roof_class_of(roof_material(class, tech, &climate)))
+    let climate = DwellingClimate {
+        t_mean_c: Some(hsite.t_mean_c),
+        t_cold_c: Some(hsite.t_cold_c),
+        precip_mm: Some(hsite.precip_mm),
+        biome: Some(hsite.biome),
+        slope_deg: Some(hsite.slope_deg),
+    }
+    .nums();
+    let class = if flat {
+        HousingClass::Flat
+    } else {
+        HousingClass::House
+    };
+    (
+        BuildingClass::of_wall(wall_material(class, tech, &climate)),
+        hz::roof_class_of(roof_material(class, tech, &climate)),
+    )
 }
 
 /// RNG domain of derived place ids, listed in this crate's `det::DOMAINS`; the place graph of we-world
@@ -66,7 +84,10 @@ pub const DOMAIN_PLACES: Domain = Domain("world.places");
 /// \[NEW\] Stable id of the place `key` of a site: the one derivation of place ids, for the place graph
 /// of we-world and for the hazard pass.
 pub fn place_id(seed: WorldSeed, site: SiteId, key: &str) -> PlaceId {
-    derive_id(Stream::root(seed).domain(DOMAIN_PLACES), (u64::from(site.cell.0), u64::from(site.nth), key))
+    derive_id(
+        Stream::root(seed).domain(DOMAIN_PLACES),
+        (u64::from(site.cell.0), u64::from(site.nth), key),
+    )
 }
 
 /// \[NEW\] The id the place graph gives the dwelling with the key `dwelling` (`dwelling_key`) of a site.
@@ -78,32 +99,43 @@ pub fn home_place_id(seed: WorldSeed, site: SiteId, dwelling: &str) -> PlaceId {
 /// or a key of their own while they have none. The one source of this rule for the hazard pass
 /// (`home_on`) and for the place graph of we-world (`places::site_graph`).
 pub fn dwelling_key(p: &Person) -> String {
-    p.ext.address.as_ref().map_or_else(|| format!("p{}", p.core.natural), |a| a.to_string())
+    p.ext
+        .address
+        .as_ref()
+        .map_or_else(|| format!("p{}", p.core.natural), |a| a.to_string())
 }
 
 /// \[NEW\] The address of the home place `home` a person loses. That is their present address only while
-/// `ext.home` still is the place of it: `homes::assign` can move people who lost nothing (the household
-/// of a head who died), and `ext.home` names the old dwelling until the place graph is rebuilt. The graph
+/// `ext.home` still is the place of it: it may lag behind the address after two losses, or when he moved in with
+/// somebody by an act, and names the old dwelling until the place graph is rebuilt. The graph
 /// in use has the address of that dwelling. A place the graph has no address for (a world without
 /// graphs, the own key of a person who had no address) counts as the present address.
-fn address_of_home(or: &WorldOracles, seed: WorldSeed, p: &Person, home: Option<PlaceId>) -> Option<Address> {
+fn address_of_home(
+    or: &WorldOracles,
+    seed: WorldSeed,
+    p: &Person,
+    home: Option<PlaceId>,
+) -> Option<Address> {
     let moved_from = home
         .filter(|h| *h != home_place_id(seed, p.core.site, &dwelling_key(p)))
         .and_then(|h| or.roads.as_ref()?.address_of(p.core.site, h));
     moved_from.or(p.ext.address)
 }
 
-/// \[NEW\] The home place of a person on the local day `day`, the one the hazards of that day meet.
+/// \[NEW\] The home place of a person at the instant `by`, the one a hazard of that instant meets.
 /// `ext.home` names a lost home (`Displaced.home`) until we-world rebuilds the place graph at the next
-/// standard midnight; on a planet with a shorter day two local midnights can come before it. Whoever
-/// lost it before `day` lives at their present address by then, in the place the rebuilt graph will
-/// have for it. A home lost at the midnight that ends `day` (the household fires come before the
-/// local hazards) was still theirs on that day. None = the person has no home
-/// place: they never had one, or came from another site (`Handler::Travel`) since the graph was last
-/// rebuilt.
-pub(crate) fn home_on(seed: WorldSeed, p: &Person, day: LocalDay) -> Option<PlaceId> {
+/// standard midnight. Whoever lost it at `by` or before lives at his present address by then, in the place the
+/// rebuilt graph will have for it: the aftershock of the afternoon finds him there and not in the ruin of the
+/// morning. None = the person has no home place: they never had one, or came from another site
+/// (`Handler::Travel`) since the graph was last rebuilt.
+pub(crate) fn home_on(seed: WorldSeed, p: &Person, by: Instant) -> Option<PlaceId> {
     let home = p.ext.home?;
-    if !p.ext.displaced.as_ref().is_some_and(|d| d.home == Some(home) && d.day < day) {
+    if !p
+        .ext
+        .displaced
+        .as_ref()
+        .is_some_and(|d| d.home == Some(home) && d.at <= by)
+    {
         return Some(home);
     }
     Some(home_place_id(seed, p.core.site, &dwelling_key(p)))
@@ -113,57 +145,101 @@ pub(crate) fn home_on(seed: WorldSeed, p: &Person, day: LocalDay) -> Option<Plac
 /// That is a new entry in the register and not a movement (DECISIONS 65): when the graph no longer has the home
 /// he was registered in, his row and his trail name the new one in its place, also for the hours before the
 /// rebuild, which are judged later and by the new graph. It does not matter why he has another home: he lost the
-/// old one, or `homes::assign` moved him. `registered` is his home in the graph used until now; it differs from
+/// old one, or he moved in with somebody. `registered` is his home in the graph used until now; it differs from
 /// `ext.home` when he lost two homes since that graph was built. `known`: whether the new graph has a place.
-pub fn register_home(st: &mut WorldState, pid: PersonId, registered: Option<PlaceId>, home: Option<PlaceId>, known: impl Fn(PlaceId) -> bool) {
-    let Some(p) = st.people.get_mut(pid) else { return };
+pub fn register_home(
+    st: &mut WorldState,
+    pid: PersonId,
+    registered: Option<PlaceId>,
+    home: Option<PlaceId>,
+    known: impl Fn(PlaceId) -> bool,
+) {
+    let Some(p) = st.people.get_mut(pid) else {
+        return;
+    };
     let named = core::mem::replace(&mut p.ext.home, home);
     let Some(home) = home else { return };
-    for old in [registered, named].into_iter().flatten().filter(|h| !known(*h)) {
+    for old in [registered, named]
+        .into_iter()
+        .flatten()
+        .filter(|h| !known(*h))
+    {
         st.whereabouts.rehome(ActorId::Person(pid), old, home);
     }
 }
 
-/// The homes of a site's living residents on a local day (`home_on`) and whether each is a flat block
+/// The homes of a site's living residents at `by` (`home_on`) and whether each is a flat block
 /// (w1 3.18.1): the first resident with an address decides, a flat number in it means a flat; a home
-/// whose residents have no address has the site's housing (`urban`: flats).
-fn flat_homes(st: &WorldState, site: SiteId, day: LocalDay) -> BTreeMap<PlaceId, bool> {
+/// whose residents have no address has the site's housing (a town: flats).
+fn flat_homes(st: &WorldState, site: SiteId, by: Instant) -> BTreeMap<PlaceId, bool> {
     let mut seen: BTreeMap<PlaceId, Option<bool>> = BTreeMap::new();
-    for (_, p) in st.people.iter().filter(|(_, p)| p.core.alive && p.core.site == site) {
-        let Some(home) = home_on(st.seed, p, day) else { continue };
+    for (_, p) in st
+        .people
+        .iter()
+        .filter(|(_, p)| p.core.alive && p.is_at(site))
+    {
+        let Some(home) = home_on(st.seed, p, by) else {
+            continue;
+        };
         let flat = seen.entry(home).or_insert(None);
         *flat = flat.or(p.ext.address.as_ref().map(|a| a.flat.is_some()));
     }
     let urban = is_urban(st, site);
-    seen.into_iter().map(|(home, flat)| (home, flat.unwrap_or(urban))).collect()
+    seen.into_iter()
+        .map(|(home, flat)| (home, flat.unwrap_or(urban)))
+        .collect()
 }
 
 fn is_urban(st: &WorldState, site: SiteId) -> bool {
-    st.sites.get(site).is_some_and(|s| s.urban)
+    st.sites.get(site).is_some_and(|s| s.town())
 }
 
 /// The places of a settlement a hazard can hit, with their buildings: every place of its graph, indoor and
 /// outdoor, and the homes of its people (`site_places`). A scene takes a copy when it starts (we-links), so
-/// both draw the hits of an event over the same places: these are the places of the site's present local
-/// day, which the daily pass settles when it ends. `graph`: the place graph of the site
-/// (`WorldOracles::place_graph`); None = nobody gave one, only the homes are known.
-pub fn home_places(st: &WorldState, graph: Option<&PlaceGraph>, site: SiteId, tech: TechTier, hsite: &hz::Site) -> Vec<PlaceInfo> {
-    let Some(s) = st.sites.get(site) else { return Vec::new() };
-    let day = s.clock(st.epoch).local(st.now).day;
-    with_buildings(st, site, day, tech, hsite, &site_places(st, graph, site, day))
+/// both draw the hits of an event over the same places: these are the places as they are now. `graph`: the
+/// place graph of the site (`WorldOracles::place_graph`); None = nobody gave one, only the homes are known.
+pub fn home_places(
+    st: &WorldState,
+    graph: Option<&PlaceGraph>,
+    site: SiteId,
+    tech: TechTier,
+    hsite: &hz::Site,
+) -> Vec<PlaceInfo> {
+    with_buildings(
+        st,
+        site,
+        st.now,
+        tech,
+        hsite,
+        &site_places(st, graph, site, st.now),
+    )
 }
 
 /// The places of a site with the building of each. A place of a home has the building of that home
 /// (`flat_homes`), any other place the housing of the site.
-fn with_buildings(st: &WorldState, site: SiteId, day: LocalDay, tech: TechTier, hsite: &hz::Site, places: &[SitePlace]) -> Vec<PlaceInfo> {
-    let flats = flat_homes(st, site, day);
+fn with_buildings(
+    st: &WorldState,
+    site: SiteId,
+    by: Instant,
+    tech: TechTier,
+    hsite: &hz::Site,
+    places: &[SitePlace],
+) -> Vec<PlaceInfo> {
+    let flats = flat_homes(st, site, by);
     let urban = is_urban(st, site);
     places
         .iter()
         .map(|p| {
             let flat = p.home.and_then(|h| flats.get(&h).copied()).unwrap_or(urban);
             let (class, roof) = building_class(tech, hsite, flat);
-            PlaceInfo { id: p.id, indoor: p.indoor, home: p.home, ground_burns: p.ground_burns, class, roof }
+            PlaceInfo {
+                id: p.id,
+                indoor: p.indoor,
+                home: p.home,
+                ground_burns: p.ground_burns,
+                class,
+                roof,
+            }
         })
         .collect()
 }
@@ -171,7 +247,10 @@ fn with_buildings(st: &WorldState, site: SiteId, day: LocalDay, tech: TechTier, 
 /// Hazard dice of one site \[NEW\] (integration v2, life:WB-04): the world's hazard scope under
 /// the site key, so two sites never draw the same uniforms for the same (day, tag, hour) key.
 pub fn site_dice(seed: we_core::id::WorldSeed, site: SiteId) -> DiceSource {
-    DiceSource::from_root(we_core::rng::Stream::root(seed).sub(site), DiceScope::Hazard)
+    DiceSource::from_root(
+        we_core::rng::Stream::root(seed).sub(site),
+        DiceScope::Hazard,
+    )
 }
 
 /// Hourly rows and month climate of the local days of a site read through the oracle.
@@ -180,34 +259,51 @@ struct OracleDays<'a> {
     lat: f64,
     lon: f64,
     clock: DayClock,
-    hours: u32,
     /// Catch-up days the oracle could not give, each with its gap code (reported after the step).
     missing: core::cell::RefCell<Vec<(&'static str, WorldDay)>>,
 }
 
 impl OracleDays<'_> {
     fn month_of(&self, day: WorldDay) -> Option<MonthClimate> {
-        self.wx.month_climate(self.lat, self.lon, self.clock.day_start(LocalDay(day)))
+        self.wx
+            .month_climate(self.lat, self.lon, self.clock.day_start(LocalDay(day)))
     }
-    /// The hourly rows of a day the stepper can run, or the gap code of what the oracle lacks: a day
+    /// The hours that start within a day the stepper can run, or the gap code of what the oracle lacks: a day
     /// without its month climate is as unknown as one without rows, no other day's month stands in.
-    fn read(&self, day: WorldDay) -> Result<Vec<HazardHour>, &'static str> {
-        let rows = self.wx.hazard_hours(self.lat, self.lon, self.clock.day_start(LocalDay(day)), self.hours).filter(|rows| !rows.is_empty()).ok_or("sim.hazards.no_hourly_weather")?;
-        self.month_of(day).map(|_| rows).ok_or("sim.hazards.no_month_climate")
+    fn read(&self, day: WorldDay) -> Result<DayHours, &'static str> {
+        let start = |d: i64| self.clock.day_start(LocalDay(d));
+        let rows = hours_between(self.wx, self.lat, self.lon, start(day), start(day + 1))
+            .filter(|h| !h.is_empty())
+            .ok_or("sim.hazards.no_hourly_weather")?;
+        self.month_of(day)
+            .map(|_| rows)
+            .ok_or("sim.hazards.no_month_climate")
     }
 }
 
 impl hz::WeatherSource for OracleDays<'_> {
-    fn hours(&self, day: WorldDay) -> Vec<HazardHour> {
+    fn hours(&self, day: WorldDay) -> DayHours {
         self.read(day).unwrap_or_else(|code| {
             self.missing.borrow_mut().push((code, day));
-            Vec::new()
+            DayHours::default()
         })
     }
     /// A day without a month has no `hours` either, and `step_day` reads nothing of such a day: the
     /// month without any numbers is never used.
     fn month(&self, day: WorldDay) -> MonthClimate {
-        self.month_of(day).unwrap_or(MonthClimate { precip_mm: 0.0, norm_precip_mm: 0.0, spi3: 0.0, months_per_year: 0.0 })
+        self.month_of(day).unwrap_or_default()
+    }
+}
+
+/// A strike reads no weather: all it needs of it is in the event.
+struct NoWeather;
+
+impl hz::WeatherSource for NoWeather {
+    fn hours(&self, _: WorldDay) -> DayHours {
+        DayHours::default()
+    }
+    fn month(&self, _: WorldDay) -> MonthClimate {
+        MonthClimate::default()
     }
 }
 
@@ -220,7 +316,11 @@ pub const NO_PLACE_GAP: &str = "sim.hazards.no_place";
 
 /// The home a place belongs to: the nearest of the place itself and its parents that is a home of
 /// somebody (a room or a yard belongs to the entry of its dwelling, DECISIONS 61).
-fn home_of<'a>(place: &'a Place, by_id: &BTreeMap<PlaceId, &'a Place>, homes: &BTreeSet<PlaceId>) -> Option<PlaceId> {
+fn home_of<'a>(
+    place: &'a Place,
+    by_id: &BTreeMap<PlaceId, &'a Place>,
+    homes: &BTreeSet<PlaceId>,
+) -> Option<PlaceId> {
     let mut cur = place;
     // A checked graph has no cycle of parents; the bound ends the walk in one that was not checked.
     for _ in 0..by_id.len() {
@@ -245,9 +345,27 @@ pub(crate) struct SitePlace {
 
 /// \[NEW\] The places of a site in id order: every place of its graph, indoor and outdoor, and the homes
 /// the graph does not have (a home is a roof). A place for which `gone` holds, or that belongs to a home of
-/// `left`, is no place any more: a ruin its people left before the day (`site_places`).
-pub(crate) fn places_of(graph: Option<&PlaceGraph>, homes: &BTreeSet<PlaceId>, left: &BTreeSet<PlaceId>, gone: impl Fn(&Place) -> bool) -> Vec<SitePlace> {
-    let mut out: BTreeMap<PlaceId, SitePlace> = homes.iter().map(|h| (*h, SitePlace { id: *h, indoor: true, home: Some(*h), ground_burns: false })).collect();
+/// `left`, is no place any more: a ruin its people left before (`site_places`).
+pub(crate) fn places_of(
+    graph: Option<&PlaceGraph>,
+    homes: &BTreeSet<PlaceId>,
+    left: &BTreeSet<PlaceId>,
+    gone: impl Fn(&Place) -> bool,
+) -> Vec<SitePlace> {
+    let mut out: BTreeMap<PlaceId, SitePlace> = homes
+        .iter()
+        .map(|h| {
+            (
+                *h,
+                SitePlace {
+                    id: *h,
+                    indoor: true,
+                    home: Some(*h),
+                    ground_burns: false,
+                },
+            )
+        })
+        .collect();
     if let Some(g) = graph {
         let by_id: BTreeMap<PlaceId, &Place> = g.places.iter().map(|p| (p.id, p)).collect();
         for p in &g.places {
@@ -255,26 +373,62 @@ pub(crate) fn places_of(graph: Option<&PlaceGraph>, homes: &BTreeSet<PlaceId>, l
             if home.is_none() && (gone(p) || home_of(p, &by_id, left).is_some()) {
                 continue;
             }
-            out.insert(p.id, SitePlace { id: p.id, indoor: p.is_indoors(), home, ground_burns: hz::ground_burns(p.kind) });
+            out.insert(
+                p.id,
+                SitePlace {
+                    id: p.id,
+                    indoor: p.is_indoors(),
+                    home,
+                    ground_burns: hz::ground_burns(p.kind),
+                },
+            );
         }
     }
     out.into_values().collect()
 }
 
-/// The places of a site on the local day `day` (`places_of`): its graph and the homes its living residents
-/// have on that day (`home_on`). The graph can still have dwellings that were lost since it was built;
-/// one lost before `day` (its people left it, or `wide.damage` has it as a ruin) is not among the places.
-pub(crate) fn site_places(st: &WorldState, graph: Option<&PlaceGraph>, site: SiteId, day: LocalDay) -> Vec<SitePlace> {
+/// The places of a site at `by` (`places_of`): its graph and the homes its living residents have then
+/// (`home_on`). The graph can still have buildings that fell since it was built: a dwelling lost at `by` or
+/// before (its people left it, or `wide.damage` has it as a ruin) and any place wrecked on an earlier day
+/// (`HazardLedger.damage`) is not among the places. Who stands in one is under the open sky.
+pub(crate) fn site_places(
+    st: &WorldState,
+    graph: Option<&PlaceGraph>,
+    site: SiteId,
+    by: Instant,
+) -> Vec<SitePlace> {
     let mut homes: BTreeSet<PlaceId> = BTreeSet::new();
     let mut left: BTreeSet<PlaceId> = BTreeSet::new();
-    for (_, p) in st.people.iter().filter(|(_, p)| p.core.alive && p.core.site == site) {
-        let home = home_on(st.seed, p, day);
+    for (_, p) in st
+        .people
+        .iter()
+        .filter(|(_, p)| p.core.alive && p.is_at(site))
+    {
+        let home = home_on(st.seed, p, by);
         homes.extend(home);
         left.extend(p.ext.home.filter(|h| Some(*h) != home));
     }
-    let damage = st.sites.get(site).map(|s| &s.wide.damage);
-    let ruin = |a: &Address| damage.and_then(|d| d.get(&a.to_string())).is_some_and(|d| d.level >= hz::DISPLACE_LEVEL && d.day < day);
-    places_of(graph, &homes, &left, |p| p.address.as_ref().is_some_and(ruin))
+    let s = st.sites.get(site);
+    let today = s.map(|s| s.clock(st.epoch).local(by).day.0);
+    let ruin = |a: &Address| {
+        s.and_then(|s| s.wide.damage.get(&a.to_string()))
+            .is_some_and(|d| d.level >= hz::DISPLACE_LEVEL && d.at <= by)
+    };
+    let fallen = |p: &Place| {
+        s.and_then(|s| s.hazards.damage.get(&p.id))
+            .is_some_and(|d| d.level >= hz::DISPLACE_LEVEL && today.is_some_and(|t| d.day < t))
+    };
+    places_of(graph, &homes, &left, |p| {
+        p.address.as_ref().is_some_and(ruin) || fallen(p)
+    })
+}
+
+/// \[NEW\] Whether the ledger has the place as a ruin now: no roof, no work.
+pub(crate) fn place_ruined(st: &WorldState, site: SiteId, place: PlaceId) -> bool {
+    st.sites
+        .get(site)
+        .and_then(|s| hz::damage_of(&s.hazards, place))
+        .is_some_and(|d| d.level >= hz::DISPLACE_LEVEL)
 }
 
 /// Where a person stands when a hazard meets him.
@@ -295,37 +449,73 @@ pub(crate) enum Stand {
 /// now. The daily pipeline knows its days better (a folded day ends after the clock too, but nobody acts in
 /// it) and says so itself (`local_day_as`).
 pub(crate) fn was_lived(st: &WorldState, site: SiteId, at: Instant) -> bool {
-    at > st.now && st.sites.get(site).is_some_and(|s| matches!(s.lod, Lod::Active | Lod::Scene))
+    at > st.now
+        && st
+            .sites
+            .get(site)
+            .is_some_and(|s| matches!(s.lod, Lod::Active | Lod::Scene))
 }
 
-/// Where a person of the site stands on the day `day`, among its `places` of that day (`site_places`).
+/// Where a person of the site stands at `by`, among its `places` of that instant (`site_places`).
 /// `when` is the instant asked for on a day the people of the site were stepped through (`was_lived`): the
 /// trail of the whereabouts registry tells where he was then (`spot_at`). None = any other day: nobody moved
-/// its people and the registry tells of another time, so they are at home (`home_on`), but who is held by a
-/// scene is where it has him. Until the place graph is rebuilt the registry can still have a person in a home he
-/// lost before the day: he lives in the next one by then. The rebuild puts that one into his trail
-/// (`register_home`).
-pub(crate) fn stand_of(st: &WorldState, graph: Option<&PlaceGraph>, places: &[SitePlace], pid: PersonId, day: LocalDay, when: Option<Instant>) -> Stand {
-    let Some(p) = st.people.get(pid) else { return Stand::Unknown };
-    let home = home_on(st.seed, p, day);
+/// its people and the registry tells of another time, so they are at home (`home_on`); but who is held by a
+/// scene is where it has him, a soldier stands in the camp of the settlement (`polity::muster_place`), or is away
+/// where none is known, and a prisoner sits in the guard house. Until the place graph is rebuilt the
+/// registry can still have a person in a home he lost before: he lives in the next one by then. The rebuild
+/// puts that one into his trail (`register_home`).
+pub(crate) fn stand_of(
+    st: &WorldState,
+    graph: Option<&PlaceGraph>,
+    places: &[SitePlace],
+    pid: PersonId,
+    by: Instant,
+    when: Option<Instant>,
+) -> Stand {
+    let Some(p) = st.people.get(pid) else {
+        return Stand::Unknown;
+    };
+    if p.on_road() {
+        return Stand::Away;
+    }
+    let home = home_on(st.seed, p, by);
     let here = match when {
         Some(t) => match st.whereabouts.spot_at(ActorId::Person(pid), t) {
             Some(Spot::At(place)) => Some(place),
             Some(Spot::OnTheWay) => return Stand::Road,
             Some(Spot::Away) => return Stand::Away,
+            None if p.ext.squad.is_some() && crate::polity::muster_place(graph).is_none() => {
+                return Stand::Away
+            }
             None => None,
         },
         None if p.scene_held.is_some() => match st.whereabouts.where_is(ActorId::Person(pid)) {
             Some(w) if w.transit.is_some() => return Stand::Road,
             w => w.map(|w| w.place),
         },
+        None if p.ext.squad.is_some() => match crate::polity::muster_place(graph) {
+            Some(camp) => Some(camp),
+            None => return Stand::Away,
+        },
+        None if crate::law::in_custody(st, pid) => {
+            Some(crate::law::guard_place(st.seed, p.core.site))
+        }
         None => home,
     };
-    let Some(here) = here else { return Stand::Unknown };
-    let find = |id: PlaceId| places.binary_search_by_key(&id, |p| p.id).ok().map(|i| places[i]);
+    let Some(here) = here else {
+        return Stand::Unknown;
+    };
+    let find = |id: PlaceId| {
+        places
+            .binary_search_by_key(&id, |p| p.id)
+            .ok()
+            .map(|i| places[i])
+    };
     let mut spot = find(here);
     if let Some(lost) = p.ext.home.filter(|h| Some(*h) != home) {
-        spot = spot.filter(|_| !is_part_of(graph, here, lost)).or_else(|| home.and_then(find));
+        spot = spot
+            .filter(|_| !is_part_of(graph, here, lost))
+            .or_else(|| home.and_then(find));
     }
     match spot {
         Some(x) => Stand::In(x),
@@ -339,135 +529,692 @@ fn is_part_of(graph: Option<&PlaceGraph>, place: PlaceId, home: PlaceId) -> bool
     place == home
         || graph.is_some_and(|g| {
             let by_id: BTreeMap<PlaceId, &Place> = g.places.iter().map(|p| (p.id, p)).collect();
-            by_id.get(&place).is_some_and(|p| home_of(p, &by_id, &BTreeSet::from([home])).is_some())
+            by_id
+                .get(&place)
+                .is_some_and(|p| home_of(p, &by_id, &BTreeSet::from([home])).is_some())
         })
 }
 
 /// \[NEW\] The gaps of the people a hazard found in no known place (`Stand::Unknown`), one for each person and site
 /// (DECISIONS 65): whoever is lost later is not hidden by the first one. Who is held by a scene is no gap, the
 /// scene knows where he is.
-pub(crate) fn no_place_gaps(st: &mut WorldState, site: SiteId, unplaced: BTreeSet<PersonId>) -> Vec<SimEvent> {
-    unplaced.into_iter().filter_map(|pid| st.gap(NO_PLACE_GAP, format!("{pid:?}:{site:?}"))).collect()
+pub(crate) fn no_place_gaps(
+    st: &mut WorldState,
+    site: SiteId,
+    unplaced: BTreeSet<PersonId>,
+) -> Vec<SimEvent> {
+    unplaced
+        .into_iter()
+        .filter_map(|pid| st.gap(NO_PLACE_GAP, format!("{pid:?}:{site:?}")))
+        .collect()
 }
 
-/// Steps the local hazards of `site` over the local day `day` (the day that just ended at `at`). The pass
-/// runs after the day; every event of a day people were stepped through meets each of them where he was
-/// when it started (`stand_of`, DECISIONS 65).
-pub fn local_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
-    let lived = was_lived(st, site, at);
-    local_day_as(st, or, site, day, at, lived)
+/// \[NEW\] What the hazards need to know of the ground of a site, read from the planet once and kept with it. The one
+/// reader of it. Err = it cannot be read; the gap when it was not reported before.
+pub(crate) fn site_facts(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+) -> Result<hz::Site, Option<SimEvent>> {
+    let Some(s) = st.sites.get(site) else {
+        return Err(None);
+    };
+    if let Some(x) = &s.hazard_site {
+        return Ok(x.clone());
+    }
+    let (lat, lon) = (s.lat, s.lon);
+    let Some(model) = or.model.as_ref() else {
+        return Err(st.gap("sim.hazards.no_planet", format!("{site:?}")));
+    };
+    match hz::site_of(&model.planet, lat, lon) {
+        Ok(x) => {
+            if let Some(s) = st.sites.get_mut(site) {
+                s.hazard_site = Some(x.clone());
+            }
+            Ok(x)
+        }
+        Err(e) => Err(st.gap("sim.hazards.site", format!("{site:?}:{e}"))),
+    }
 }
 
-/// `local_day` for a caller that knows whether the people of the site were stepped through the day (`lived`).
-pub(crate) fn local_day_as(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant, lived: bool) -> Vec<SimEvent> {
+/// \[NEW\] The hearths of a site at `by`: a dwelling is one home however many rooms it has, and its fire starts at its
+/// entry place.
+pub(crate) fn hearths_of(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    by: Instant,
+) -> Vec<hz::Hearth> {
+    site_places(st, or.place_graph(site), site, by)
+        .iter()
+        .filter(|p| p.home == Some(p.id) && p.indoor)
+        .map(|p| hz::Hearth {
+            home: p.id,
+            place: p.id,
+        })
+        .collect()
+}
+
+/// Whom a step of the ledger meets.
+#[derive(Copy, Clone)]
+enum Crowd {
+    /// Nobody: hazards are drawn, with the fires of the hearths.
+    Hearths,
+    /// Nobody: an event that meets no people.
+    Nobody,
+    Residents,
+    /// One person a scene gave back.
+    Only(PersonId),
+}
+
+/// What runs on the ledger of a site.
+type Step<'a> =
+    &'a dyn Fn(&mut hz::HazardLedger, &hz::SettlementCtx<'_>, hz::Stands<'_>) -> Vec<WorldEffect>;
+
+/// \[NEW\] The one builder of a `SettlementCtx`: the places, people and hearths of the site at `at` and where each
+/// person stands then, for one step `run` on its ledger. `lived`: the people of the site were stepped through `at`; who
+/// passed that hour off screen (`acts_from`) was at home all the same. `planet`: the strikes of the planet schedule for
+/// a draw. The gaps come first in the result, then the effects, which the caller applies.
+#[allow(clippy::too_many_arguments)]
+fn settle_site(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    at: Instant,
+    lived: bool,
+    hsite: &hz::Site,
+    weather: &dyn hz::WeatherSource,
+    planet: Vec<hz::HazardEvent>,
+    crowd: Crowd,
+    run: Step<'_>,
+) -> (Vec<SimEvent>, Vec<WorldEffect>) {
+    let Some((day_min, tech)) = st.sites.get(site).map(|s| (i64::from(s.day_min()), s.tech)) else {
+        return Default::default();
+    };
+    let params = match hz::HazardParams::from_config(&or.cfg.hazards) {
+        Ok(p) => p,
+        Err(e) => {
+            return (
+                st.gap("sim.hazards.config", e.to_string())
+                    .into_iter()
+                    .collect(),
+                Vec::new(),
+            )
+        }
+    };
+    let mut tables = hz::tables_for(hsite, day_min as f64);
+    tables.planet = planet;
+    let dice = site_dice(st.seed, site);
+    let graph = or.place_graph(site);
+    let residents = st.residents(site);
+    let hearths = if matches!(crowd, Crowd::Hearths) {
+        hearths_of(st, or, site, at)
+    } else {
+        Vec::new()
+    };
+    let (spots, met) = match crowd {
+        Crowd::Hearths | Crowd::Nobody => (Vec::new(), Vec::new()),
+        Crowd::Residents => (site_places(st, graph, site, at), residents.clone()),
+        Crowd::Only(pid) => (site_places(st, graph, site, at), vec![pid]),
+    };
+    let places = with_buildings(st, site, at, tech, hsite, &spots);
+    let alone = matches!(crowd, Crowd::Only(_));
+    let mut ledger = st
+        .sites
+        .get_mut(site)
+        .map(|s| core::mem::take(&mut s.hazards))
+        .unwrap_or_default();
+    let unplaced = core::cell::RefCell::new(BTreeSet::new());
+    let fx = {
+        let world: &WorldState = st;
+        // Where somebody is at the instant of the event: who acts by himself since later was at home then.
+        let stand = |pid: PersonId| {
+            let when = world
+                .people
+                .get(pid)
+                .is_some_and(|p| alone || (lived && p.ext.acts_from <= at))
+                .then_some(at);
+            stand_of(world, graph, &spots, pid, at, when)
+        };
+        let people: Vec<PersonInfo> = met
+            .iter()
+            .filter_map(|pid| world.people.get(*pid).map(|p| (*pid, p)))
+            .map(|(pid, p)| {
+                let (height_m, mass_kg) = p
+                    .body
+                    .as_ref()
+                    .map_or((1.7, 70.0), |b| (b.profile.cm / 100.0, b.profile.kg));
+                PersonInfo {
+                    id: pid,
+                    place: match stand(pid) {
+                        Stand::In(spot) => Some(spot.id),
+                        _ => None,
+                    },
+                    home: home_on(world.seed, p, at),
+                    height_m,
+                    mass_kg,
+                    alive: p.core.alive && p.core.dies > at && p.core.born <= at,
+                    in_scene: !alone && p.scene_held.is_some(),
+                }
+            })
+            .collect();
+        let stands = |who: &PersonInfo, _: hz::AbsMinute| match stand(who.id) {
+            Stand::In(spot) => hz::PersonSpot::In(spot.id),
+            Stand::Road => hz::PersonSpot::Open,
+            Stand::Away => hz::PersonSpot::Away,
+            Stand::Unknown => {
+                // The scene that holds a person knows where he is.
+                if !who.in_scene {
+                    unplaced.borrow_mut().insert(who.id);
+                }
+                hz::PersonSpot::Open
+            }
+        };
+        let ctx = hz::SettlementCtx {
+            site: hsite,
+            tables: &tables,
+            weather,
+            day_min,
+            settle_km: sim_footprint_km(residents.len()),
+            tech,
+            places: &places,
+            people: &people,
+            hearths: &hearths,
+            dice: &dice,
+            params: &params,
+        };
+        run(&mut ledger, &ctx, &stands)
+    };
+    if let Some(s) = st.sites.get_mut(site) {
+        s.hazards = ledger;
+    }
+    (no_place_gaps(st, site, unplaced.into_inner()), fx)
+}
+
+/// The instant `years` (Julian, since the epoch) after the world began. None = outside the timeline.
+fn instant_of(epoch: &Epoch, years: f64) -> Option<Instant> {
+    epoch.instant_at_seconds(years * JULIAN_YEAR_SECONDS).ok()
+}
+
+/// \[NEW\] The strikes of the planet schedule that reach a site in `[from, to)`, each with its instant. Of an eruption the
+/// weather is not known yet (`hz::in_weather`).
+fn planet_events(
+    st: &WorldState,
+    cw: &CataclysmWorld,
+    site: SiteId,
+    hsite: &hz::Site,
+    from: Instant,
+    to: Instant,
+) -> Result<Vec<(Instant, hz::HazardEvent)>, QueryError> {
+    let Some(s) = st.sites.get(site) else {
+        return Ok(Vec::new());
+    };
+    let (t0, t1) = (years_of(&st.epoch, from).max(0.0), years_of(&st.epoch, to));
+    if t1 < t0 {
+        return Ok(Vec::new());
+    }
+    let (day_min, dice) = (i64::from(s.day_min()), site_dice(st.seed, site));
     let mut out = Vec::new();
-    let Some(s) = st.sites.get(site) else { return out };
-    let (lat, lon, day_min, tech) = (s.lat, s.lon, s.day_min, s.tech);
+    for n in cw
+        .nodes_at(s.lat, s.lon, t0, t1, hsite.query_site())?
+        .iter()
+        .filter(|n| is_strike(n.channel))
+    {
+        let Some(t) = instant_of(&st.epoch, n.start).filter(|t| *t >= from && *t < to) else {
+            continue;
+        };
+        out.extend(
+            hz::planet_event(n, s.ledger_minute(st.epoch, t), hsite, day_min, &dice)
+                .map(|ev| (t, ev)),
+        );
+    }
+    Ok(out)
+}
+
+/// The signs of the eruptions to come that can be noticed at a site on the local day `day`.
+fn volcano_signs(
+    st: &WorldState,
+    cw: &CataclysmWorld,
+    site: SiteId,
+    day: LocalDay,
+) -> Result<Vec<hz::HazardEvent>, QueryError> {
+    let Some(s) = st.sites.get(site) else {
+        return Ok(Vec::new());
+    };
     let clock = s.clock(st.epoch);
+    let (t0, t1) = (
+        years_of(&st.epoch, clock.day_start(day)).max(0.0),
+        years_of(&st.epoch, clock.day_start(LocalDay(day.0 + 1))),
+    );
+    if t1 < t0 {
+        return Ok(Vec::new());
+    }
+    let coming = cw.coming(s.lat, s.lon, t0, t1, Kind::Volcano, Sign::GroundTremor)?;
+    Ok(coming
+        .iter()
+        .filter_map(|c| {
+            hz::volcano_signs(
+                c,
+                s.ledger_minute(st.epoch, instant_of(&st.epoch, c.t)?),
+                day.0,
+                i64::from(s.day_min()),
+            )
+        })
+        .collect())
+}
+
+/// \[NEW\] Draws the hazards of the local day `day` into the ledger of the site, and those of the days before it that were
+/// not drawn (at most `catch_up_days`; beyond that a gap): the site's own, the strikes of the planet
+/// schedule and the fires of its homes. Nothing strikes yet; an event is told when it does. A day is drawn once. Without
+/// weather, a planet or a config the day stays undrawn, with a gap.
+pub(crate) fn draw_day(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    let Some(s) = st.sites.get(site) else {
+        return out;
+    };
+    let drawn = s.hazards.drawn();
+    if drawn.is_some_and(|d| d >= day.0) {
+        return out;
+    }
+    let (lat, lon, clock) = (s.lat, s.lon, s.clock(st.epoch));
     let Some(wx) = or.weather.as_ref() else {
         out.extend(st.gap("sim.hazards.no_weather", format!("{site:?}")));
         return out;
     };
-    if s.hazard_site.is_none() {
-        let Some(model) = or.model.as_ref() else {
-            out.extend(st.gap("sim.hazards.no_planet", format!("{site:?}")));
+    let hsite = match site_facts(st, or, site) {
+        Ok(x) => x,
+        Err(gap) => {
+            out.extend(gap);
             return out;
-        };
-        match hz::site_of(&model.planet, lat, lon) {
-            Ok(x) => {
-                if let Some(s) = st.sites.get_mut(site) {
-                    s.hazard_site = Some(x);
-                }
-            }
-            Err(e) => {
-                out.extend(st.gap("sim.hazards.site", format!("{site:?}:{e}")));
-                return out;
-            }
         }
-    }
-    let Some(hsite) = st.sites.get(site).and_then(|s| s.hazard_site.clone()) else { return out };
-    let hours = day_min.div_ceil(60).max(1);
-    let wd: WorldDay = day.0;
-    let src = OracleDays { wx: wx.as_ref(), lat, lon, clock, hours, missing: core::cell::RefCell::new(Vec::new()) };
-    if let Err(code) = src.read(wd) {
+    };
+    let src = OracleDays {
+        wx: wx.as_ref(),
+        lat,
+        lon,
+        clock,
+        missing: core::cell::RefCell::new(Vec::new()),
+    };
+    if let Err(code) = src.read(day.0) {
         out.extend(st.gap(code, format!("{site:?}")));
         return out;
     }
-    // Residents where they stand (`stand_of`). A home counts as lost wherever its owner stands, and it is
-    // the home of the settled day (`home_on`: never a ruin its people left before).
-    let residents = st.residents(site);
-    let graph = or.place_graph(site);
-    let spots = site_places(st, graph, site, day);
-    let places = with_buildings(st, site, day, tech, &hsite, &spots);
-    let mut people: Vec<PersonInfo> = Vec::new();
-    let mut unplaced: BTreeSet<PersonId> = BTreeSet::new();
-    for pid in &residents {
-        let Some(p) = st.people.get(*pid) else { continue };
-        let place = match stand_of(st, graph, &spots, *pid, day, lived.then_some(at)) {
-            Stand::In(spot) => Some(spot.id),
-            Stand::Road | Stand::Away => None,
-            Stand::Unknown => {
-                // The scene that holds a person knows where he is; this pass does not harm him.
-                if p.scene_held.is_none() {
-                    unplaced.insert(*pid);
-                }
-                None
+    let mut planet = Vec::new();
+    if let Some(cw) = or.cataclysm.as_ref() {
+        // a config that is refused ends the draw in `settle_site`
+        let back = hz::HazardParams::from_config(&or.cfg.hazards).map_or(1, |p| p.catch_up_days);
+        let first = drawn.map_or(day.0, |d| d + 1).max(day.0 - back + 1);
+        let (from, to) = (
+            clock.day_start(LocalDay(first)),
+            clock.day_start(LocalDay(day.0 + 1)),
+        );
+        let asked = planet_events(st, cw, site, &hsite, from, to)
+            .and_then(|strikes| Ok((strikes, volcano_signs(st, cw, site, day)?)));
+        match asked {
+            Ok((strikes, signs)) => {
+                planet.extend(strikes.into_iter().map(|(_, ev)| ev));
+                planet.extend(signs);
             }
-        };
-        let (h_m, kg) = p.body.as_ref().map(|b| (b.profile.cm / 100.0, b.profile.kg)).unwrap_or((1.7, 70.0));
-        let home = home_on(st.seed, p, day);
-        people.push(PersonInfo { id: *pid, place, home, height_m: h_m, mass_kg: kg, alive: p.core.alive, in_scene: p.scene_held.is_some() });
-    }
-    if graph.is_none() {
-        out.extend(st.gap(NO_GRAPH_GAP, format!("{site:?}")));
-    }
-    let tables = hz::tables_for(&hsite, f64::from(day_min));
-    let dice = site_dice(st.seed, site);
-    let params = match hz::HazardParams::from_config(&or.cfg.hazards) {
-        Ok(p) => p,
-        Err(e) => {
-            out.extend(st.gap("sim.hazards.config", e.to_string()));
-            return out;
+            Err(e) => out.extend(st.gap("sim.hazards.cataclysm", format!("{site:?}:{e}"))),
         }
-    };
-    let mut ledger = st.sites.get_mut(site).map(|s| core::mem::take(&mut s.hazards)).unwrap_or_default();
-    let unplaced = core::cell::RefCell::new(unplaced);
-    // Days the stepper did not see (rollups, a site that just became simulated) are caught up day
-    // by day by `hz::daily` (w1 3.28: at most `catch_up_days`; beyond that it reports a gap).
-    let ctx = hz::SettlementCtx { site: &hsite, tables: &tables, weather: &src, day_min: i64::from(day_min), settle_km: sim_footprint_km(residents.len()), tech, places: &places, people: &people, hearths: NO_HEARTHS, dice: &dice, params: &params };
-    let fx = if lived {
-        let day_start = wd * i64::from(day_min);
-        hz::daily_at(&mut ledger, &ctx, wd, &|who, minute| {
-            // Nobody lived the days before this one that are caught up with it.
-            let when = (minute >= day_start).then(|| at.saturating_add(Span::minutes(minute - day_start - i64::from(day_min))));
-            match stand_of(st, graph, &spots, who.id, day, when) {
-                Stand::In(spot) => hz::PersonSpot::In(spot.id),
-                Stand::Road => hz::PersonSpot::Open,
-                Stand::Away => hz::PersonSpot::Away,
-                Stand::Unknown => {
-                    unplaced.borrow_mut().insert(who.id);
-                    hz::PersonSpot::Open
-                }
-            }
-        })
-    } else {
-        hz::daily(&mut ledger, &ctx, wd)
-    };
-    out.extend(no_place_gaps(st, site, unplaced.into_inner()));
+    }
+    let begun = clock.day_start(day).min(at);
+    let (gaps, mut fx) = settle_site(
+        st,
+        or,
+        site,
+        begun,
+        false,
+        &hsite,
+        &src,
+        planet,
+        Crowd::Hearths,
+        &|ledger, ctx, _| hz::draw(ledger, ctx, day.0),
+    );
+    out.extend(gaps);
     for (code, d) in src.missing.take() {
         out.extend(st.gap(code, format!("{site:?}:d{d}")));
     }
-    if let Some(s) = st.sites.get_mut(site) {
-        s.hazards = ledger;
+    // The row of an event is written when it strikes: one of 14:30 has no business in the log at 00:00.
+    fx.retain(|e| !matches!(e, WorldEffect::Event { .. }));
+    out.extend(apply_world_effects_as(st, or, site, day, at, &fx, false));
+    out
+}
+
+/// \[NEW\] Draws the day under way at every simulated site and settles what was due in it already: a world that begins,
+/// a save that is opened, a site that comes into focus.
+pub fn draw_open_days(st: &mut WorldState, or: &WorldOracles) -> Vec<(Instant, SimEvent)> {
+    let now = st.now;
+    let open: Vec<(SiteId, LocalDay, bool)> = st
+        .sites
+        .iter()
+        .filter(|(_, s)| s.lod != Lod::Statistical)
+        .map(|(id, s)| (id, s.clock(st.epoch).local(now).day, s.lod >= Lod::Active))
+        .collect();
+    let mut out = Vec::new();
+    for (site, day, lived) in open {
+        out.extend(
+            draw_day(st, or, site, day, now)
+                .into_iter()
+                .map(|e| (now, e)),
+        );
+        out.extend(strike_due(st, or, site, now, lived));
     }
-    out.extend(apply_world_effects(st, or, site, day, at, &fx));
+    out
+}
+
+/// \[NEW\] The drawn hazards of a site that are due by `until` strike, each at its own instant (DECISIONS 65). An event
+/// from before the last settled midnight harms, but frightens nobody now.
+pub(crate) fn strike_due(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    until: Instant,
+    lived: bool,
+) -> Vec<(Instant, SimEvent)> {
+    let Some(s) = st.sites.get(site) else {
+        return Vec::new();
+    };
+    let (to, fresh_from) = (
+        s.ledger_minute(st.epoch, until),
+        s.ledger_minute(st.epoch, s.daily_done),
+    );
+    strike_until(st, or, site, to, lived, fresh_from)
+}
+
+/// `strike_due` up to the ledger minute `to`; an event from `fresh_from` on frightens.
+fn strike_until(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    to: i64,
+    lived: bool,
+    fresh_from: i64,
+) -> Vec<(Instant, SimEvent)> {
+    let mut out = Vec::new();
+    loop {
+        let next = st.sites.get(site).and_then(|s| {
+            let ev = hz::next_due(&s.hazards, to)?;
+            let at = s.clock(st.epoch).ledger_instant(ev.start);
+            Some((ev, at))
+        });
+        let Some((ev, at)) = next else { return out };
+        if at >= st.epoch.origin {
+            let rows = strike_one(st, or, site, &ev, at, lived, ev.start >= fresh_from);
+            out.extend(rows.into_iter().map(|e| (at, e)));
+        } else if let Some(s) = st.sites.get_mut(site) {
+            // Nothing happened before the world began.
+            s.hazards.done.insert(ev.id.clone());
+        }
+    }
+}
+
+/// \[NEW\] One event of the ledger strikes the site at `at`: its places, its people, its news. The felt shocks after a
+/// main one have no row of their own (`WorldEffect::Aftershocks` counts them). A site whose ground nobody has
+/// read, or a refused config, leaves only the row of the event.
+pub(crate) fn strike_one(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    ev: &hz::HazardEvent,
+    at: Instant,
+    lived: bool,
+    fresh: bool,
+) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    let mut fx = Vec::new();
+    if ev.sequence().is_none() {
+        fx.push(WorldEffect::Event { event: ev.clone() });
+    }
+    if let Some(hsite) = st.sites.get(site).and_then(|s| s.hazard_site.clone()) {
+        let crowd = if hz::meets_people(ev) {
+            Crowd::Residents
+        } else {
+            Crowd::Nobody
+        };
+        let (gaps, more) = settle_site(
+            st,
+            or,
+            site,
+            at,
+            lived,
+            &hsite,
+            &NoWeather,
+            Vec::new(),
+            crowd,
+            &|ledger, ctx, stands| hz::strike(ledger, ctx, stands, ev, fresh),
+        );
+        out.extend(gaps);
+        fx.extend(more);
+    }
+    // on every path: whoever asks for the next one must not get this one again
+    if let Some(s) = st.sites.get_mut(site) {
+        s.hazards.done.insert(ev.id.clone());
+    }
+    stop_clocks(st, &fx, at, lived);
+    out.extend(apply_world_effects_as(
+        st,
+        or,
+        site,
+        LocalDay(ev.day),
+        at,
+        &fx,
+        lived,
+    ));
+    out
+}
+
+/// The hours of who dies at `at` and did not live them himself end there.
+fn stop_clocks(st: &mut WorldState, fx: &[WorldEffect], at: Instant, lived: bool) {
+    for e in fx {
+        if let WorldEffect::Death { person, .. } = e {
+            if !lived || st.people.get(*person).is_some_and(|p| p.ext.acts_from > at) {
+                crate::daily::end_clock(st, *person, at);
+            }
+        }
+    }
+}
+
+/// \[NEW\] The gaps of a day that was drawn: no place graph (`NO_GRAPH_GAP`), and who is in no known place at `at`
+/// (`NO_PLACE_GAP`).
+pub(crate) fn place_gaps(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    at: Instant,
+    lived: bool,
+) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    if st
+        .sites
+        .get(site)
+        .is_none_or(|s| s.hazards.drawn().is_none())
+    {
+        return out;
+    }
+    let graph = or.place_graph(site);
+    let spots = site_places(st, graph, site, at);
+    let lost = |pid: &PersonId| {
+        let free = st.people.get(*pid).is_some_and(|p| p.scene_held.is_none());
+        free && matches!(
+            stand_of(st, graph, &spots, *pid, at, lived.then_some(at)),
+            Stand::Unknown
+        )
+    };
+    let unplaced: BTreeSet<PersonId> = st.residents(site).into_iter().filter(lost).collect();
+    if graph.is_none() {
+        out.extend(st.gap(NO_GRAPH_GAP, format!("{site:?}")));
+    }
+    out.extend(no_place_gaps(st, site, unplaced));
+    out
+}
+
+/// \[NEW\] The next instant after `after` at which a drawn hazard strikes a simulated site.
+pub fn next_strike(st: &WorldState, site: SiteId, after: Instant) -> Option<Instant> {
+    let s = st.sites.get(site).filter(|s| s.lod != Lod::Statistical)?;
+    let clock = s.clock(st.epoch);
+    hz::next_start(&s.hazards, clock.ledger_minute(after))
+        .map(|m| clock.ledger_instant(m))
+        .filter(|t| *t > after)
+}
+
+/// \[NEW\] The next instant after `after` at which the hazards of a site have something to do: a strike, or the local
+/// midnight that draws the next day.
+pub fn next_stop(st: &WorldState, site: SiteId, after: Instant) -> Option<Instant> {
+    let clock = st.sites.get(site)?.clock(st.epoch);
+    let midnight = clock.day_start(LocalDay(clock.local(after).day.0 + 1));
+    Some(next_strike(st, site, after).map_or(midnight, |t| t.min(midnight)))
+}
+
+/// \[NEW\] The hazards of `[since, to]` that struck the site while a scene held a person and that neither the scene nor the
+/// world has settled for him, such as one of the very minute he leaves. They meet him where he was; they damage and
+/// tell nothing a second time. An older one has had its fear in the scene.
+pub fn settle_held(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    since: Instant,
+    to: Instant,
+) -> Vec<(Instant, SimEvent)> {
+    let mut out = Vec::new();
+    let Some(site) = st
+        .people
+        .get(pid)
+        .filter(|p| p.core.alive && !p.on_road())
+        .map(|p| p.core.site)
+    else {
+        return out;
+    };
+    let Some(s) = st.sites.get(site) else {
+        return out;
+    };
+    let Some(hsite) = s.hazard_site.clone() else {
+        return out;
+    };
+    let clock = s.clock(st.epoch);
+    let (from, last) = (clock.ledger_minute(since), clock.ledger_minute(to));
+    let l = &s.hazards;
+    let missed = |e: &&hz::HazardEvent| {
+        e.start >= from
+            && e.start <= last
+            && hz::meets_people(e)
+            && l.done.contains(&e.id)
+            && !l.applied.get(&e.id).is_some_and(|a| a.contains(&pid))
+    };
+    let mut events: Vec<hz::HazardEvent> = l.events.iter().filter(missed).cloned().collect();
+    events.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| a.id.cmp(&b.id)));
+    for ev in events {
+        let at = clock.ledger_instant(ev.start);
+        let (gaps, fx) = settle_site(
+            st,
+            or,
+            site,
+            at,
+            true,
+            &hsite,
+            &NoWeather,
+            Vec::new(),
+            Crowd::Only(pid),
+            &|ledger, ctx, stands| hz::strike_late(ledger, ctx, stands, &ev, ev.start == last),
+        );
+        out.extend(gaps.into_iter().map(|e| (at, e)));
+        out.extend(
+            apply_world_effects_as(st, or, site, LocalDay(ev.day), at, &fx, true)
+                .into_iter()
+                .map(|e| (at, e)),
+        );
+    }
+    out
+}
+
+/// The local hazards of `site` over the local day `day` (the day that just ended at `at`): `local_day_timed` without the
+/// instants.
+pub fn local_day(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+) -> Vec<SimEvent> {
+    local_day_timed(st, or, site, day, at)
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect()
+}
+
+/// \[NEW\] Draws and settles the local hazards of a whole local day that is over at `at`, with those of the days before
+/// it that were not settled, for a site the clock does not drive hour by hour. Every event strikes at its own minute and
+/// meets each person where he was then (`stand_of`, DECISIONS 65).
+pub fn local_day_timed(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+) -> Vec<(Instant, SimEvent)> {
+    let lived = was_lived(st, site, at);
+    local_day_as(st, or, site, day, at, lived)
+}
+
+/// `local_day_timed` for a caller that knows whether the people of the site were stepped through the day (`lived`). The
+/// damaged buildings are worked on also on a day whose weather nobody knows.
+pub(crate) fn local_day_as(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+    lived: bool,
+) -> Vec<(Instant, SimEvent)> {
+    let mut out: Vec<(Instant, SimEvent)> = draw_day(st, or, site, day, at)
+        .into_iter()
+        .map(|e| (at, e))
+        .collect();
+    let ready = st
+        .sites
+        .get(site)
+        .filter(|s| s.hazards.drawn().is_some_and(|d| d >= day.0))
+        .map(|s| i64::from(s.day_min()));
+    if let Some(day_min) = ready {
+        out.extend(strike_until(
+            st,
+            or,
+            site,
+            (day.0 + 1) * day_min - 1,
+            lived,
+            day.0 * day_min,
+        ));
+        out.extend(
+            place_gaps(st, or, site, at, lived)
+                .into_iter()
+                .map(|e| (at, e)),
+        );
+        if let Some(s) = st.sites.get_mut(site) {
+            s.hazards.close_day(day.0);
+        }
+    }
+    out.extend(
+        wide::repair(st, or, site, day, at)
+            .into_iter()
+            .map(|e| (at, e)),
+    );
     out
 }
 
 /// Stored fear (0..100) of a panic \[NEW\]: the panic arousal floor (`arousal_fear_level`, 0.9 = 90),
 /// for the daily pass and for scenes. None = the config has no panic level, a gap for the caller.
 pub fn panic_fear(or: &WorldOracles) -> Option<f64> {
-    or.body.cfg.arousal_fear_level.get(&FearState::Panic).map(|level| 100.0 * level)
+    or.body
+        .cfg
+        .arousal_fear_level
+        .get(&FearState::Panic)
+        .map(|level| 100.0 * level)
 }
 
 /// Raises the stored fear (`mind.fear`, s07 8.5) of living people a hazard caught, at `at`
@@ -481,19 +1228,34 @@ pub fn panic_fear(or: &WorldOracles) -> Option<f64> {
 /// not be made (no character sheet for a person with a body, a failed check, no panic level in the
 /// config) is a gap. Who may now flee breaks off their action (`break_off`), so call this after the
 /// survivors' new addresses are assigned: they decide where a person who lost their home can run.
-pub(crate) fn frighten(st: &mut WorldState, or: &WorldOracles, at: Instant, source: &str, fear: impl IntoIterator<Item = (PersonId, f64)>) -> Vec<SimEvent> {
+pub(crate) fn frighten(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    at: Instant,
+    source: &str,
+    fear: impl IntoIterator<Item = (PersonId, f64)>,
+) -> Vec<SimEvent> {
     let now = at.minute().0;
     let dice = DiceSource::new(st.seed, DiceScope::Hazard);
     let mut out = Vec::new();
     let mut raised = Vec::new();
     for (who, x) in fear {
         let mut x = we_mind::mind::morale::round3(x);
-        if !st.people.get(who).is_some_and(|p| p.core.alive && x > p.mind.fear.at(now, &or.mind.morale)) {
+        if !st
+            .people
+            .get(who)
+            .is_some_and(|p| p.core.alive && x > p.mind.fear.at(now, &or.mind.morale))
+        {
             continue;
         }
         if x >= 100.0 * we_checks::saves::MIN_ROLLED_RISK {
             match crate::action::sheet_of(st, or, who, at) {
-                Ok(Some(sheet)) => match or.judge.save_fear(&sheet, x.min(100.0), &dice, &RollKey::new(("hazard_fear", source, who, now))) {
+                Ok(Some(sheet)) => match or.judge.save_fear(
+                    &sheet,
+                    x.min(100.0),
+                    &dice,
+                    &RollKey::new(("hazard_fear", source, who, now)),
+                ) {
                     Ok(r) if r.effect == SaveEffect::Panic => match panic_fear(or) {
                         Some(floor) => x = x.max(floor),
                         None => out.extend(st.gap("sim.hazards.fear_level", "panic")),
@@ -506,8 +1268,16 @@ pub(crate) fn frighten(st: &mut WorldState, or: &WorldOracles, at: Instant, sour
                 Err(e) => out.extend(st.gap("sim.hazards.fear", format!("{who:?}:{e}"))),
             }
         }
-        let Some(p) = st.people.get_mut(who) else { continue };
-        out.push(SimEvent::Mind(we_mind::effects::raise_fear(&mut p.mind, who, now, x, &or.mind)));
+        let Some(p) = st.people.get_mut(who) else {
+            continue;
+        };
+        out.push(SimEvent::Mind(we_mind::effects::raise_fear(
+            &mut p.mind,
+            who,
+            now,
+            x,
+            &or.mind,
+        )));
         raised.push(who);
     }
     break_off(st, or, at, &raised);
@@ -516,9 +1286,9 @@ pub(crate) fn frighten(st: &mut WorldState, or: &WorldOracles, at: Instant, sour
 
 /// \[NEW\] (spec-mind-perc:F4) Ends the current action of the people whose fear calls for flight and
 /// who have somewhere to run, and wakes them, so the NPC loop decides again at this minute. The
-/// daily pass runs at local midnight, when most people sleep until morning, and fear halves every
-/// 10 minutes: without this no decision ever saw it. Only people the NPC loop drives; an action
-/// that ends by now is left alone. we-world also calls it for people a scene released (at its end
+/// hazards of the night find most people asleep until morning, and fear halves every
+/// 10 minutes: without this no decision ever saw it. People the NPC loop drives, and those a controller
+/// drives: he is asked, whether they have somewhere to run or not. An action that ends by now is left alone. we-world also calls it for people a scene released (at its end
 /// or when they left it), after the release: `agents::actors` leaves out whoever a scene holds.
 pub fn break_off(st: &mut WorldState, or: &WorldOracles, at: Instant, who: &[PersonId]) {
     if !or.mind.agency.fear_role {
@@ -529,24 +1299,47 @@ pub fn break_off(st: &mut WorldState, or: &WorldOracles, at: Instant, who: &[Per
     let t = at.max(st.now);
     let now = t.minute().0;
     let morale = &or.mind.morale;
+    let driven = |st: &WorldState, pid: PersonId| {
+        let own = |p: &Person| {
+            matches!(p.control, crate::state::ControlKind::External(_))
+                && p.core.alive
+                && p.scene_held.is_none()
+                && p.ext.squad.is_none()
+        };
+        st.people.get(pid).is_some_and(own) && !crate::law::in_custody(st, pid)
+    };
     let run: Vec<PersonId> = who
         .iter()
         .copied()
-        .filter(|pid| st.people.get(*pid).is_some_and(|p| p.plan.busy_until > now && p.mind.fear.at(now, morale) >= morale.flee_threshold))
-        .filter(|pid| crate::action::flee_target(st, or, *pid, t).is_some())
+        .filter(|pid| {
+            st.people.get(*pid).is_some_and(|p| {
+                p.plan.busy_until > now && p.mind.fear.at(now, morale) >= morale.flee_threshold
+            })
+        })
+        .filter(|pid| driven(&*st, *pid) || crate::action::flee_target(st, or, *pid, t).is_some())
         .collect();
     if run.is_empty() {
         return;
     }
     let acting: BTreeSet<PersonId> = crate::agents::actors(st, None).into_iter().collect();
-    for pid in run.into_iter().filter(|pid| acting.contains(pid)) {
+    for pid in run {
+        if !acting.contains(&pid) && !driven(&*st, pid) {
+            continue;
+        }
         let ctx = st.step_ctx(pid, t);
-        let Some(p) = st.people.get_mut(pid) else { continue };
+        let Some(p) = st.people.get_mut(pid) else {
+            continue;
+        };
         let old = p.plan.busy_until;
         p.plan.busy_until = now;
         p.ext.woke = p.ext.woke.min(now);
         if let Some(b) = p.body.as_mut() {
-            b.wake(we_body::types::Cause::Forced, &ctx, &or.body, &mut Vec::new());
+            b.wake(
+                we_body::types::Cause::Forced,
+                &ctx,
+                &or.body,
+                &mut Vec::new(),
+            );
         }
         st.schedule_wake(pid, Some(old));
     }
@@ -557,34 +1350,444 @@ pub fn death_code(cause: hz::DeathCause) -> String {
     format!("{cause:?}").to_lowercase()
 }
 
-/// Applies the effects of the hazard stepper through the world's writers. \[NEW\]
+/// \[NEW\] The word of a cause in events and news: its serde name.
+fn cause_code(c: hz::HazardCause) -> &'static str {
+    use hz::HazardCause as C;
+    match c {
+        C::Quake => "quake",
+        C::Tsunami => "tsunami",
+        C::Eruption => "eruption",
+        C::Landslide => "landslide",
+        C::Mudflow => "mudflow",
+        C::Avalanche => "avalanche",
+        C::Storm => "storm",
+        C::Flood => "flood",
+        C::Lightning => "lightning",
+        C::Wildfire => "wildfire",
+        C::HouseFire => "house_fire",
+        C::Drought => "drought",
+        C::Blast => "blast",
+    }
+}
+
+/// `counters` go from a person to the world, one row of `SimEvent::ItemsLost`.
+fn lose_goods(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    lost: Vec<(GoodId, u32)>,
+    cause: hz::HazardCause,
+    at: Instant,
+) -> Vec<SimEvent> {
+    if lost.is_empty() {
+        return Vec::new();
+    }
+    let fx: Vec<Effect> = lost
+        .iter()
+        .map(|(g, n)| Effect::Thing {
+            from: Party::Person(pid),
+            to: Party::World,
+            good: g.clone(),
+            count: i32::try_from(*n).unwrap_or(i32::MAX),
+        })
+        .collect();
+    match apply_effects(st, or, &fx, None, at) {
+        Ok(mut ev) => {
+            ev.push(SimEvent::ItemsLost {
+                who: pid,
+                goods: lost.iter().map(|(g, _)| g.as_str().to_string()).collect(),
+                cause: cause_code(cause).to_string(),
+            });
+            ev
+        }
+        Err(e) => st
+            .gap("sim.hazards.items", format!("{pid:?}:{e}"))
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// \[NEW\] What the loss of the home takes from the counters of one resident, once per person and home. Fire
+/// takes all that is not worn gear; rubble and water spoil the food. Who was not in the home has the food of
+/// one day with him.
+fn home_goods_lost(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    cause: hz::HazardCause,
+    inside: bool,
+    at: Instant,
+) -> Vec<SimEvent> {
+    use we_mind::person::money::goods;
+    let fire = matches!(
+        cause,
+        hz::HazardCause::HouseFire | hz::HazardCause::Lightning | hz::HazardCause::Wildfire
+    );
+    let Some(p) = st.people.get(pid) else {
+        return Vec::new();
+    };
+    let lost: Vec<(GoodId, u32)> = p
+        .econ
+        .stock
+        .0
+        .iter()
+        .filter(|(g, _)| crate::gear::spec(g.as_str()).is_none())
+        .filter(|(g, _)| fire || matches!(g.as_str(), goods::PORTION | goods::GROCERIES))
+        .map(|(g, n)| {
+            let carried = if !inside && g.as_str() == goods::PORTION {
+                we_mind::agency::background::MEALS_PER_DAY.min(*n)
+            } else {
+                0
+            };
+            (g.clone(), *n - carried)
+        })
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    lose_goods(st, or, pid, lost, cause, at)
+}
+
+/// \[NEW\] (w1 3.28 gear) Things lying in a place a hazard hit, with what lies in them: burnt = gone, under rubble
+/// (level 4) = broken, flooded = wet. Once per damage row, because a row is told only when it is new or worse.
+fn things_hit(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    place: PlaceId,
+    d: &hz::PlaceDamage,
+    at: Instant,
+) -> Vec<SimEvent> {
+    use hz::HazardCause as C;
+    let to = match d.cause {
+        C::HouseFire | C::Lightning | C::Wildfire => None,
+        C::Flood | C::Tsunami => Some(ItemState::Wet),
+        _ if d.level >= 4 => Some(ItemState::Broken),
+        _ => return Vec::new(),
+    };
+    let mut ids: Vec<ItemId> = st.items.at_place(place).iter().map(|i| i.id).collect();
+    let mut k = 0;
+    while let Some(id) = ids.get(k).copied() {
+        for i in st.items.inside(id) {
+            if !ids.contains(&i.id) {
+                ids.push(i.id);
+            }
+        }
+        k += 1;
+    }
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let goods: Vec<String> = ids
+        .iter()
+        .filter_map(|id| st.items.get(*id))
+        .map(|i| i.spec.as_str().to_string())
+        .collect();
+    let mut out = Vec::new();
+    match to {
+        None => {
+            // from the inside out, so nothing falls out of a thing that burns
+            for id in ids.iter().rev() {
+                st.remove_item(*id);
+            }
+        }
+        Some(state) => {
+            let fx: Vec<Effect> = ids
+                .iter()
+                .map(|id| Effect::ItemState {
+                    item: *id,
+                    from: None,
+                    to: state,
+                })
+                .collect();
+            match apply_effects(st, or, &fx, None, at) {
+                Ok(ev) => out.extend(ev),
+                Err(e) => {
+                    out.extend(st.gap("sim.hazards.items", format!("{place:?}:{e}")));
+                    return out;
+                }
+            }
+        }
+    }
+    out.push(SimEvent::ThingsLost {
+        site,
+        place: place.to_string(),
+        goods,
+        cause: cause_code(d.cause).to_string(),
+    });
+    out
+}
+
+/// \[NEW\] The building of a damaged place and its address: its home, else the dwelling of its address, else the
+/// outermost roof it is under, else (open ground) the place itself.
+fn building_of(
+    st: &WorldState,
+    graph: Option<&PlaceGraph>,
+    spots: &[SitePlace],
+    site: SiteId,
+    place: PlaceId,
+) -> (PlaceId, Option<String>) {
+    let in_graph = graph.and_then(|g| g.place(place).ok());
+    let address = in_graph
+        .and_then(|p| p.address.as_ref())
+        .map(|a| a.to_string());
+    if let Some(h) = spots.iter().find(|s| s.id == place).and_then(|s| s.home) {
+        return (h, address);
+    }
+    if let Some(a) = &address {
+        return (home_place_id(st.seed, site, a), address);
+    }
+    let (mut top, mut cur) = (place, in_graph);
+    // A checked graph has no cycle of parents; the bound ends the walk in one that was not checked.
+    for _ in 0..graph.map_or(0, |g| g.places.len()) {
+        let Some(p) = cur.filter(|p| p.is_indoors()) else {
+            break;
+        };
+        top = p.id;
+        cur = p.parent.and_then(|q| graph.and_then(|g| g.place(q).ok()));
+    }
+    (top, None)
+}
+
+/// \[NEW\] A damaged place opens the repair of its building, or makes that repair longer.
+fn open_repair(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    at: Instant,
+    spots: &[SitePlace],
+    place: PlaceId,
+    d: &hz::PlaceDamage,
+) {
+    let (building, address) = building_of(st, or.place_graph(site), spots, site, place);
+    // without a graph the address is that of whoever lives there
+    let address = address.or_else(|| address_at(st, site, building, at).map(|a| a.to_string()));
+    let Some(s) = st.sites.get_mut(site) else {
+        return;
+    };
+    let since = LocalDay(d.day);
+    let r = s.wide.repair.entry(building).or_insert(wide::Repair {
+        day: since,
+        left: 0,
+        places: BTreeSet::new(),
+        address: None,
+        opened: None,
+    });
+    r.day = r.day.max(since);
+    r.left = r.left.max(wide::REPAIR_WORK[usize::from(d.level.min(4))]);
+    r.places.insert(place);
+    r.address = r.address.take().or(address);
+    if d.level >= hz::DISPLACE_LEVEL {
+        r.opened = None;
+    }
+}
+
+/// The address of the people whose home is `building` just before `at`.
+fn address_at(st: &WorldState, site: SiteId, building: PlaceId, at: Instant) -> Option<Address> {
+    let before = at.saturating_add(Span::ms(-1));
+    st.people
+        .iter()
+        .filter(|(_, p)| {
+            p.core.alive && p.is_at(site) && home_on(st.seed, p, before) == Some(building)
+        })
+        .find_map(|(_, p)| p.ext.address)
+}
+
+/// \[NEW\] New homes for who lost one: address, lease, own knowledge.
+fn rehouse(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+    lost: &BTreeMap<PersonId, Address>,
+) -> Vec<SimEvent> {
+    let before: BTreeMap<PersonId, Option<Address>> = st
+        .people
+        .iter()
+        .filter(|(_, p)| p.core.alive && p.is_at(site))
+        .map(|(id, p)| (id, p.ext.address))
+        .collect();
+    // The lease ends with the home: nobody brings it to the kin who takes him in.
+    for pid in lost.keys() {
+        if let Some(p) = st.people.get_mut(*pid) {
+            p.econ.home = None;
+        }
+    }
+    let mut out = crate::homes::assign(st);
+    let moved: BTreeSet<PersonId> = before
+        .iter()
+        .filter(|(id, a)| st.people.get(**id).is_some_and(|p| p.ext.address != **a))
+        .map(|(id, _)| *id)
+        .collect();
+    out.extend(crate::homes::relet(st, or, site, &moved, day));
+    let ids: Vec<PersonId> = moved.into_iter().collect();
+    out.extend(crate::daily::own_life_of(st, &ids, at));
+    out.extend(learn_loss(st, day, lost, at));
+    out
+}
+
+/// \[NEW\] Everybody knows of the home he lost (confidence 0.95, importance 0.9 \[unverified\]).
+fn learn_loss(
+    st: &mut WorldState,
+    day: LocalDay,
+    lost: &BTreeMap<PersonId, Address>,
+    at: Instant,
+) -> Vec<SimEvent> {
+    use we_perception::knowledge::{Learn, Value};
+    use we_perception::KnowledgeError;
+    let fact = match we_contracts::keys::FactId::new(format!("home.lost.d{}", day.0)) {
+        Ok(f) => f,
+        Err(e) => return st.gap("sim.hazards.own_loss", e).into_iter().collect(),
+    };
+    let mut out = Vec::new();
+    for (pid, address) in lost {
+        if !st.people.get(*pid).is_some_and(|p| p.core.alive) {
+            continue;
+        }
+        let l = Learn::new(fact.clone(), Value::text(address.to_string()), at)
+            .with_conf(0.95)
+            .with_imp(0.9);
+        match st.knowledge.learn(ActorId::Person(*pid), l) {
+            // A suspended mind learns nothing.
+            Ok(_) | Err(KnowledgeError::Dead) => {}
+            Err(e) => out.extend(st.gap("sim.hazards.own_loss", format!("{pid:?}:{e}"))),
+        }
+    }
+    out
+}
+
+/// A hazard wounds a person at `at`: his body is brought there first, by living the hours or, for a healthy one nobody
+/// stepped, at rest. Returns the fear of the wound (0..100), if there is one. A body that is past `at` already (a missed
+/// hour settled late) gets the wound as old as it is by now; what it bled in those hours is not taken from the
+/// blood.
+fn wound_at(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    wound: &we_contracts::effect::WoundSpec,
+    at: Instant,
+    lived: bool,
+    out: &mut Vec<SimEvent>,
+) -> Option<f64> {
+    let p = st.people.get(pid).filter(|p| p.core.alive)?;
+    if lived || crate::daily::is_unwell(p, or) {
+        out.extend(crate::daily::catch_up_person(st, or, pid, at));
+    } else if let Some(p) = st.people.get_mut(pid) {
+        crate::daily::rest_one(p, at);
+    }
+    let before = st
+        .people
+        .get(pid)
+        .filter(|p| p.core.alive)?
+        .body
+        .as_ref()
+        .map_or(0, |b| b.wounds.len());
+    match apply_effects(
+        st,
+        or,
+        &[Effect::Wound {
+            who: ActorId::Person(pid),
+            wound: wound.clone(),
+        }],
+        None,
+        at,
+    ) {
+        Ok(ev) => out.extend(ev),
+        Err(err) => out.extend(st.gap("sim.hazards.wound", format!("{pid:?}:{err}"))),
+    }
+    let p = st.people.get_mut(pid)?;
+    let late = p.cursor.since(at).as_seconds_f64();
+    let b = p.body.as_mut()?;
+    // the body row the wound became (none for a severity-0 wound)
+    let new = b.wounds.get_mut(before..)?;
+    if late > 0.0 {
+        for w in new.iter_mut() {
+            w.age_s = late;
+        }
+    }
+    let bw = b.wounds.get(before..)?.last()?;
+    Some(we_body::arousal::threat_level(
+        &we_body::arousal::ThreatKind::Strike(bw),
+        &b.phys,
+        b.blood_volume_l(),
+        &or.body,
+    ))
+}
+
+/// Applies the effects of the hazards of a site through the world's writers, for the local day `day` and at the instant
+/// `at` of the event. \[NEW\]
 /// (spec-mind-perc:F4, s07 8.5) A person the hazard threatened or wounded is frightened: their
-/// stored fear (`mind.fear`) is raised at `at` to the strongest threat of the day, 100 x the
-/// event's expected lethality at their place (as the scene's hazard fear) or the s06 threat level
+/// stored fear (`mind.fear`) is raised at `at` to the strongest threat of the event, 100 x its
+/// expected lethality at their place (as the scene's hazard fear) or the s06 threat level
 /// of the wound they got, so the Flee role of the NPC loop reacts to it. The dead are not, and an
-/// event of an earlier day (a catch-up) frightens nobody now: `hz::daily` gives no `Threat` for it
+/// event of an earlier day (a catch-up) frightens nobody now: `hz::strike` gives no `Threat` for it
 /// and marks its wounds not `fresh`. Who loses a home without having an address yet (they came from
 /// another site, `Handler::Travel`) gets one first, so the loss is recorded and they are rehoused as
 /// everybody else; a loss that cannot be recorded is a gap and no `Displaced` event. A home that is
-/// on record as lost already (it burnt in `wide::house_fires` at the same midnight, or its people fled
-/// from it before it fell) is not lost again: the person lives elsewhere by now, and the first record
-/// stands. The loss of a next home before the place graph is rebuilt moves `ext.home` on to it, so
-/// `ext.home` names the last home lost until the rebuild (`home_on`, `action::shelter_of`). The
-/// address of a home that fell (`address_of_home`: not always the present one) gets a row in
-/// `wide.damage`, as one that burnt does, so `homes::plan` puts nobody there again; a home that was only
-/// fled may still stand and gets none.
-pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant, fx: &[WorldEffect]) -> Vec<SimEvent> {
+/// on record as lost already (its people fled from it before it fell) is not lost again: the person lives
+/// elsewhere by now, and the first record stands. The loss of a next home before the place graph is rebuilt moves
+/// `ext.home` on to it, so `ext.home` names the last home lost until the rebuild (`home_on`,
+/// `action::shelter_of`). The address of a home that fell or burnt (`address_of_home`: not always the present one)
+/// gets a row in `wide.damage`, so `homes::plan` puts nobody there again; a home that was only
+/// fled may still stand and gets none. Goods and things are lost by cause (w1 3.28); every damage row opens a
+/// repair (`wide::repair`). News go through `wide::tell`.
+pub fn apply_world_effects(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+    fx: &[WorldEffect],
+) -> Vec<SimEvent> {
+    let lived = was_lived(st, site, at);
+    apply_world_effects_as(st, or, site, day, at, fx, lived)
+}
+
+/// `apply_world_effects` for a caller that knows whether the people of the site were stepped through `at` (`lived`).
+pub(crate) fn apply_world_effects_as(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+    fx: &[WorldEffect],
+    lived: bool,
+) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let mut deaths: Vec<(PersonId, String)> = Vec::new();
-    let mut moved = false;
+    let mut lost: BTreeMap<PersonId, Address> = BTreeMap::new();
+    let mut fled: BTreeSet<PersonId> = BTreeSet::new();
     let unaddressed: BTreeSet<PersonId> = fx
         .iter()
-        .filter_map(|e| if let WorldEffect::Displaced { person, .. } | WorldEffect::Fled { person, displaced: Some(_), .. } = e { Some(*person) } else { None })
-        .filter(|pid| st.people.get(*pid).is_some_and(|p| p.core.alive && p.ext.address.is_none()))
+        .filter_map(|e| {
+            if let WorldEffect::Displaced { person, .. }
+            | WorldEffect::Fled {
+                person,
+                displaced: Some(_),
+                ..
+            } = e
+            {
+                Some(*person)
+            } else {
+                None
+            }
+        })
+        .filter(|pid| {
+            st.people
+                .get(*pid)
+                .is_some_and(|p| p.core.alive && p.ext.address.is_none())
+        })
         .collect();
     if !unaddressed.is_empty() {
         out.extend(crate::homes::assign_new(st, &unaddressed));
     }
+    let spots = if fx
+        .iter()
+        .any(|e| matches!(e, WorldEffect::PlaceDamaged { .. }))
+    {
+        site_places(st, or.place_graph(site), site, at)
+    } else {
+        Vec::new()
+    };
     let mut fear: BTreeMap<PersonId, f64> = BTreeMap::new();
     let mut scare = |who: PersonId, x: f64| {
         let f = fear.entry(who).or_insert(0.0);
@@ -592,86 +1795,278 @@ pub fn apply_world_effects(st: &mut WorldState, or: &WorldOracles, site: SiteId,
     };
     for e in fx {
         match e {
-            WorldEffect::Gap { from, to } => out.extend(st.gap("sim.hazards.catch_up", format!("{site:?}:{from}..{to}"))),
+            WorldEffect::Gap { from, to } => {
+                out.extend(st.gap("sim.hazards.catch_up", format!("{site:?}:{from}..{to}")))
+            }
             // [NEW] An event that lasts is reported once per site, not at every pass it is still
             // going on (a wildfire used to fill the log with ~30 identical rows a day).
             WorldEffect::Event { event } => {
-                let fresh = st.sites.get_mut(site).is_none_or(|s| s.note_hazard_event(&event.id));
+                let fresh = st
+                    .sites
+                    .get_mut(site)
+                    .is_none_or(|s| s.note_hazard_event(&event.id));
                 if fresh {
-                    out.push(SimEvent::Hazard { site, kind: "event".to_string(), detail: event.id.clone() });
+                    out.push(SimEvent::Hazard {
+                        site,
+                        kind: "event".to_string(),
+                        detail: event.id.clone(),
+                    });
                 }
             }
-            WorldEffect::PlaceDamaged { event, place, damage } => {
-                out.push(SimEvent::Hazard { site, kind: "place_damaged".to_string(), detail: format!("{event}:{place:?}:{}", damage.level) });
+            WorldEffect::Aftershocks { sequence, count } => out.push(SimEvent::Hazard {
+                site,
+                kind: "aftershocks".to_string(),
+                detail: format!("{sequence}:{count}"),
+            }),
+            WorldEffect::PlaceDamaged {
+                event,
+                place,
+                damage,
+            } => {
+                out.push(SimEvent::Hazard {
+                    site,
+                    kind: "place_damaged".to_string(),
+                    detail: format!("{event}:{place:?}:{}", damage.level),
+                });
+                open_repair(st, or, site, at, &spots, *place, damage);
+                out.extend(things_hit(st, or, site, *place, damage, at));
             }
-            WorldEffect::PlaceBurning { event, place, .. } => out.push(SimEvent::Hazard { site, kind: "place_burning".to_string(), detail: format!("{event}:{place:?}") }),
-            WorldEffect::Wound { person, wound, fresh, .. } => {
-                let before = st.people.get(*person).and_then(|p| p.body.as_ref()).map_or(0, |b| b.wounds.len());
-                let w = [Effect::Wound { who: ActorId::Person(*person), wound: wound.clone() }];
-                match apply_effects(st, or, &w, None, at) {
-                    Ok(ev) => out.extend(ev),
-                    Err(err) => out.extend(st.gap("sim.hazards.wound", format!("{person:?}:{err}"))),
-                }
-                // the body row the wound became (none for a severity-0 wound or a person without a body)
-                if let Some(b) = st.people.get(*person).and_then(|p| p.body.as_ref()).filter(|_| *fresh) {
-                    if b.wounds.len() > before {
-                        if let Some(bw) = b.wounds.last() {
-                            scare(*person, we_body::arousal::threat_level(&we_body::arousal::ThreatKind::Strike(bw), &b.phys, b.blood_volume_l(), &or.body));
-                        }
-                    }
+            // Ground that burns has a damage row too: its things are met there.
+            WorldEffect::PlaceBurning { event, place, .. } => out.push(SimEvent::Hazard {
+                site,
+                kind: "place_burning".to_string(),
+                detail: format!("{event}:{place:?}"),
+            }),
+            // The event itself is told already; the plots read this (`WorldState.ground_struck`).
+            WorldEffect::GroundStruck {
+                place, start, harm, ..
+            } => {
+                if let Some(at) = st
+                    .sites
+                    .get(site)
+                    .map(|s| s.clock(st.epoch).ledger_instant(*start))
+                {
+                    st.ground_struck.push(crate::state::GroundStrike {
+                        place: *place,
+                        at,
+                        harm: *harm,
+                    });
                 }
             }
-            WorldEffect::Threat { person, lethality, .. } => scare(*person, 100.0 * lethality),
+            WorldEffect::Wound {
+                person,
+                wound,
+                fresh,
+                ..
+            } => {
+                if let Some(x) =
+                    wound_at(st, or, *person, wound, at, lived, &mut out).filter(|_| *fresh)
+                {
+                    scare(*person, x);
+                }
+            }
+            WorldEffect::Threat {
+                person, lethality, ..
+            } => scare(*person, 100.0 * lethality),
             WorldEffect::Death { person, cause, .. } => deaths.push((*person, death_code(*cause))),
             // He ran from a burning place that is not his home: he still has one.
-            WorldEffect::Fled { event, person, displaced: None } => out.push(SimEvent::Hazard { site, kind: "fled".to_string(), detail: format!("{event}:{person:?}") }),
-            WorldEffect::Displaced { person, displaced, .. } | WorldEffect::Fled { person, displaced: Some(displaced), .. } => {
-                let cause = format!("{:?}", displaced.cause).to_lowercase();
-                let known = st.people.get(*person).and_then(|p| p.ext.displaced.as_ref()).filter(|d| d.home.is_some() && d.home == displaced.home).map(|d| d.from);
+            WorldEffect::Fled {
+                event,
+                person,
+                displaced: None,
+            } => out.push(SimEvent::Hazard {
+                site,
+                kind: "fled".to_string(),
+                detail: format!("{event}:{person:?}"),
+            }),
+            WorldEffect::Displaced {
+                person, displaced, ..
+            }
+            | WorldEffect::Fled {
+                person,
+                displaced: Some(displaced),
+                ..
+            } => {
+                let cause = cause_code(displaced.cause).to_string();
+                let known = st
+                    .people
+                    .get(*person)
+                    .and_then(|p| p.ext.displaced.as_ref())
+                    .filter(|d| d.home.is_some() && d.home == displaced.home)
+                    .map(|d| d.from);
                 let first = known.is_none();
-                let Some(from) = known.or_else(|| st.people.get(*person).and_then(|p| address_of_home(or, st.seed, p, displaced.home))) else {
+                let Some(from) = known.or_else(|| {
+                    st.people
+                        .get(*person)
+                        .and_then(|p| address_of_home(or, st.seed, p, displaced.home))
+                }) else {
                     out.extend(st.gap("sim.hazards.displaced", format!("{person:?}:no address")));
                     continue;
                 };
-                if matches!(e, WorldEffect::Displaced { .. }) {
-                    if let Some(s) = st.sites.get_mut(site) {
-                        // the effect itself says the home is uninhabitable; the ledger knows how badly
-                        let level = displaced.home.and_then(|h| hz::damage_of(&s.hazards, h)).map_or(hz::DISPLACE_LEVEL, |d| d.level.max(hz::DISPLACE_LEVEL));
-                        let key = from.to_string();
-                        if s.wide.damage.get(&key).is_none_or(|d| d.level < level) {
-                            s.wide.damage.insert(key, crate::wide::Damage { level, day, cause: cause.clone() });
-                            moved = true;
-                        }
-                    }
+                let fell = if let WorldEffect::Displaced { inside, .. } = e {
+                    Some(*inside)
+                } else {
+                    None
+                };
+                if fell.is_some() {
+                    out.extend(home_ruined(st, site, day, at, displaced, &from));
                 }
                 if first {
                     if let Some(p) = st.people.get_mut(*person) {
-                        p.ext.displaced = Some(crate::wide::Displaced { day, cause: cause.clone(), from, home: displaced.home });
+                        p.ext.displaced = Some(wide::Displaced {
+                            day,
+                            cause: cause.clone(),
+                            from,
+                            home: displaced.home,
+                            at,
+                        });
                         p.ext.home = displaced.home.or(p.ext.home);
                     }
-                    moved = true;
-                    out.push(SimEvent::Displaced { who: *person, cause });
+                    lost.insert(*person, from);
+                    out.push(SimEvent::Displaced {
+                        who: *person,
+                        cause,
+                    });
+                }
+                match fell {
+                    // An ember fire drives him out and then takes the home, in one pass.
+                    Some(inside) if first || fled.contains(person) => out.extend(home_goods_lost(
+                        st,
+                        or,
+                        *person,
+                        displaced.cause,
+                        inside,
+                        at,
+                    )),
+                    None if first => {
+                        fled.insert(*person);
+                    }
+                    _ => {}
                 }
             }
-            WorldEffect::PriceShock { shock } => out.push(SimEvent::Hazard { site, kind: "price_shock".to_string(), detail: format!("{:?}:{}", shock.good, shock.factor) }),
-            WorldEffect::PriceShockEnded { good } => out.push(SimEvent::Hazard { site, kind: "price_shock_ended".to_string(), detail: format!("{good:?}") }),
-            WorldEffect::Rumour { cause, .. } => {
-                let kind = format!("{cause:?}").to_lowercase();
-                out.extend(crate::wide::rumor(st, site, &kind, day, RUMOUR_IMPORTANCE, at));
+            WorldEffect::PriceShock { shock } => out.push(SimEvent::Hazard {
+                site,
+                kind: "price_shock".to_string(),
+                detail: format!("{:?}:{}", shock.good, shock.factor),
+            }),
+            WorldEffect::PriceShockEnded { good } => out.push(SimEvent::Hazard {
+                site,
+                kind: "price_shock_ended".to_string(),
+                detail: format!("{good:?}"),
+            }),
+            WorldEffect::Rumour {
+                kind,
+                strength,
+                place,
+                day,
+                minute,
+                wakes,
+                ..
+            } => {
+                let Some(happened) = st
+                    .sites
+                    .get(site)
+                    .map(|s| s.clock(st.epoch).ledger_instant(*minute))
+                else {
+                    continue;
+                };
+                let address = place.and_then(|p| {
+                    let graph = or.place_graph(site);
+                    let around =
+                        site_places(st, graph, site, happened.saturating_add(Span::ms(-1)));
+                    let (building, own) = building_of(st, graph, &around, site, p);
+                    address_at(st, site, building, happened)
+                        .or_else(|| own.as_deref().and_then(Address::parse))
+                });
+                let news = News {
+                    kind,
+                    day: LocalDay(*day),
+                    happened,
+                    strength: *strength,
+                    address,
+                    reach: place.map_or(Reach::Site { wakes: *wakes }, Reach::Place),
+                };
+                out.extend(wide::tell(st, or, site, &news, at, lived));
             }
         }
     }
-    out.extend(apply_deaths(st, &deaths, at));
-    if moved {
-        out.extend(crate::homes::assign(st));
+    out.extend(apply_deaths(st, or, &deaths, at));
+    if !lost.is_empty() {
+        out.extend(rehouse(st, or, site, day, at, &lost));
     }
     out.extend(frighten(st, or, at, "local", fear));
     out
 }
 
-/// Share of the cataclysm day hazard a person meets in an indoor place \[NEW\] \[unverified\]
-/// (p5 8.6 shelter: a common house shelters less than `Shelter::reinforced`).
+/// The home at `from` is uninhabitable: its row in `wide.damage` (with the event of it when it is new or worse), and its
+/// repair.
+fn home_ruined(
+    st: &mut WorldState,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+    displaced: &hz::Displaced,
+    from: &Address,
+) -> Option<SimEvent> {
+    let s = st.sites.get_mut(site)?;
+    // the effect itself says the home is uninhabitable; the ledger knows how badly
+    let level = displaced
+        .home
+        .and_then(|h| hz::damage_of(&s.hazards, h))
+        .map_or(hz::DISPLACE_LEVEL, |d| d.level.max(hz::DISPLACE_LEVEL));
+    let (key, cause) = (from.to_string(), cause_code(displaced.cause).to_string());
+    if s.wide.damage.get(&key).is_some_and(|d| d.level >= level) {
+        return None;
+    }
+    s.wide.damage.insert(
+        key.clone(),
+        wide::Damage {
+            level,
+            day,
+            cause: cause.clone(),
+            at,
+        },
+    );
+    if let Some(h) = displaced.home {
+        let work = wide::REPAIR_WORK[usize::from(level.min(4))];
+        let r = s.wide.repair.entry(h).or_insert(wide::Repair {
+            day,
+            left: work,
+            places: BTreeSet::new(),
+            address: None,
+            opened: None,
+        });
+        r.address = Some(key.clone());
+        // a room fell and not the entry: the home is lost all the same
+        r.left = r.left.max(work);
+        r.opened = None;
+    }
+    Some(SimEvent::HomeDamaged {
+        site,
+        address: key,
+        level,
+        cause,
+    })
+}
+
+/// Share of the hazard of a cataclysm node a person meets under a roof \[NEW\] \[unverified\], on the channels a roof
+/// stops (`is_roofed`; p5 8.6 shelter: a common house shelters less than `Shelter::reinforced`).
 pub const HOME_SHELTER: f64 = 0.7;
+
+/// Strikes: they go through the ledger of the site (`planet_events`) and harm by its damage and its wounds.
+fn is_strike(c: HazardChannel) -> bool {
+    use HazardChannel as C;
+    matches!(c, C::Shaking | C::Wave | C::Ash | C::Blast)
+}
+
+/// What a roof keeps off. Hunger, sickness, the cold of a famine year and flight are not among it.
+fn is_roofed(c: HazardChannel) -> bool {
+    use HazardChannel as C;
+    matches!(
+        c,
+        C::Shaking | C::Blast | C::Ash | C::Radiation | C::Uv | C::Debris
+    )
+}
 
 /// What the cataclysm schedule does at a site over one window, from one scan
 /// (`CataclysmWorld::day_at`): the exposure over the window and every node acting at the site at any
@@ -683,174 +2078,646 @@ struct CataclysmScan {
 }
 
 impl CataclysmScan {
-    /// The window `[from, to]` in open air at a point. Cataclysm time is Julian years since the world
-    /// epoch (C4, `cataclysm::years_of`); nothing is asked about the time before it.
-    fn over(cw: &CataclysmWorld, epoch: &Epoch, (lat, lon): (f64, f64), from: Instant, to: Instant) -> Result<CataclysmScan, QueryError> {
+    /// The window `[from, to]` in open air at a point with the coast and the height of `site`. Cataclysm time is Julian
+    /// years since the world epoch (C4, `cataclysm::years_of`); nothing is asked about the time before it.
+    fn over(
+        cw: &CataclysmWorld,
+        epoch: &Epoch,
+        (lat, lon): (f64, f64),
+        from: Instant,
+        to: Instant,
+        site: QuerySite,
+    ) -> Result<CataclysmScan, QueryError> {
         let (t0, t1) = (years_of(epoch, from).max(0.0), years_of(epoch, to));
-        let x = cw.day_at(lat, lon, t0, t1, Detail::Near, &Shelter::default())?;
-        Ok(CataclysmScan { exposure: x.exposure, acting: x.acting.into_iter().map(|a| (a.node.clone(), a)).collect() })
+        let x = cw.day_at(lat, lon, t0, t1, Detail::Near, &Shelter::default(), site)?;
+        Ok(CataclysmScan {
+            exposure: x.exposure,
+            acting: x.acting.into_iter().map(|a| (a.node.clone(), a)).collect(),
+        })
     }
-    /// The nodes that act without killing.
+    /// The nodes that act without killing; no strikes.
     fn quiet(&self) -> impl Iterator<Item = &ActiveNode> {
-        self.acting.values().filter(move |a| !self.exposure.iter().any(|x| x.node == a.node))
+        self.acting.values().filter(move |a| {
+            !is_strike(a.channel) && !self.exposure.iter().any(|x| x.node == a.node)
+        })
     }
-    /// The nodes that can kill, with a usable hazard.
+    /// Every node that can kill, with a usable hazard.
+    fn deadly(&self) -> impl Iterator<Item = &Exposure> {
+        self.exposure
+            .iter()
+            .filter(|x| x.integrated_hazard.is_finite() && x.integrated_hazard >= 0.0)
+    }
+    /// Those of them that strike nothing.
     fn lethal(&self) -> impl Iterator<Item = &Exposure> {
-        self.exposure.iter().filter(|x| x.integrated_hazard.is_finite() && x.integrated_hazard >= 0.0)
+        self.deadly().filter(|x| !is_strike(x.channel))
     }
-    /// The integrated hazard of all nodes and the death cause it stands for, the node kind with the
+    /// The nodes the roll of the window is about: a sickness kills by its course in the body (`infections`).
+    fn rolled(&self) -> impl Iterator<Item = &Exposure> {
+        self.lethal()
+            .filter(|x| x.channel != HazardChannel::Disease)
+    }
+    /// The integrated hazard of the rolled nodes by channel and the death cause it stands for, the node kind with the
     /// largest share of it. None = nothing can kill.
-    fn toll(&self) -> Option<(f64, String)> {
-        let mut total = 0.0;
+    fn toll(&self) -> Option<(Vec<(HazardChannel, f64)>, String)> {
+        let mut parts = Vec::new();
         let mut by_kind: BTreeMap<String, f64> = BTreeMap::new();
-        for x in self.lethal() {
-            total += x.integrated_hazard;
-            *by_kind.entry(format!("cataclysm:{:?}", x.kind).to_lowercase()).or_insert(0.0) += x.integrated_hazard;
+        for x in self.rolled() {
+            parts.push((x.channel, x.integrated_hazard));
+            *by_kind.entry(cataclysm_cause(x.kind)).or_insert(0.0) += x.integrated_hazard;
         }
-        let (cause, _) = by_kind.into_iter().max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))?;
-        (total > 0.0).then_some((total, cause))
+        let (cause, _) = by_kind
+            .into_iter()
+            .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))?;
+        (parts.iter().map(|(_, h)| h).sum::<f64>() > 0.0).then_some((parts, cause))
+    }
+    fn has(&self, node: &str) -> bool {
+        self.acting.contains_key(node) || self.exposure.iter().any(|x| x.node == node)
+    }
+    /// The nodes that strike nothing, the quiet ones first: node, kind, channel, arrival.
+    fn nodes(&self) -> Vec<(String, NodeKind, HazardChannel, f64)> {
+        let quiet = self
+            .quiet()
+            .map(|a| (a.node.clone(), a.kind, a.channel, a.start));
+        quiet
+            .chain(
+                self.lethal()
+                    .map(|x| (x.node.clone(), x.kind, x.channel, x.start)),
+            )
+            .collect()
+    }
+}
+
+/// The cause of a death by a node, as the event log names it.
+fn cataclysm_cause(kind: NodeKind) -> String {
+    format!("cataclysm:{kind:?}").to_lowercase()
+}
+
+/// \[NEW\] Notes what the window that ends at `to` takes of the counted people of the site: the hazard of every
+/// deadly node, strikes and sicknesses included, behind the roof of a home where a roof helps.
+fn note_losses(st: &mut WorldState, site: SiteId, scan: &CataclysmScan, to: Instant) {
+    let t = years_of(&st.epoch, to);
+    let Some(s) = st.sites.get_mut(site) else {
+        return;
+    };
+    for x in scan.deadly().filter(|x| x.integrated_hazard > 0.0) {
+        let l = s.losses.entry(x.node.clone()).or_insert(NodeLoss {
+            start: x.start.max(0.0),
+            toll: 0.0,
+        });
+        l.toll += x.integrated_hazard
+            * if is_roofed(x.channel) {
+                HOME_SHELTER
+            } else {
+                1.0
+            };
+    }
+    // All at once and only when nothing is missing any more: a dropped row would change what the others say.
+    if !s.losses.is_empty() && s.lost_ln(t) == 0.0 && !s.losses.keys().any(|n| scan.has(n)) {
+        s.losses.clear();
     }
 }
 
 /// The row of a cataclysm node that is new at a site.
 fn onset_row(site: SiteId, node: &str, kind: NodeKind, channel: HazardChannel) -> SimEvent {
-    SimEvent::Hazard { site, kind: "cataclysm".to_string(), detail: format!("{node}:{kind:?}:{channel:?}").to_lowercase() }
+    SimEvent::Hazard {
+        site,
+        kind: "cataclysm".to_string(),
+        detail: format!("{node}:{kind:?}:{channel:?}").to_lowercase(),
+    }
 }
 
 /// Food shock: the strongest food-channel node of `acting` sets the grain price factor of the site.
 /// The row of a change of the factor, if there is one.
-fn set_cataclysm_price<'a>(st: &mut WorldState, site: SiteId, acting: impl Iterator<Item = &'a ActiveNode>) -> Option<SimEvent> {
-    let food = acting.filter(|a| is_food_channel(a.channel)).map(|a| a.level).filter(|l| l.is_finite() && *l > 0.0).fold(0.0f64, f64::max);
+fn set_cataclysm_price<'a>(
+    st: &mut WorldState,
+    site: SiteId,
+    acting: impl Iterator<Item = &'a ActiveNode>,
+) -> Option<SimEvent> {
+    let food = acting
+        .filter(|a| is_food_channel(a.channel))
+        .map(|a| a.level)
+        .filter(|l| l.is_finite() && *l > 0.0)
+        .fold(0.0f64, f64::max);
     let factor = cataclysm_grain_factor(food);
     let s = st.sites.get_mut(site)?;
     if (factor - s.cataclysm_price).abs() <= 1e-9 {
         return None;
     }
     s.cataclysm_price = factor;
-    let (kind, detail) = if factor > 1.0 { ("cataclysm_price", format!("grain:{factor:.3}")) } else { ("cataclysm_price_ended", "grain".to_string()) };
-    Some(SimEvent::Hazard { site, kind: kind.to_string(), detail })
+    let (kind, detail) = if factor > 1.0 {
+        ("cataclysm_price", format!("grain:{factor:.3}"))
+    } else {
+        ("cataclysm_price_ended", "grain".to_string())
+    };
+    Some(SimEvent::Hazard {
+        site,
+        kind: kind.to_string(),
+        detail,
+    })
 }
 
-/// \[NEW\] The share of a cataclysm day's hazard a resident meets (DECISIONS 65): `HOME_SHELTER` for the part of the
-/// `window` he was in an indoor place of the site, all of it for the rest (outdoors, on the road, between two
-/// sites, in an unknown place). The window is that of a day people were stepped through; None = nobody moved
-/// them, they were at home all the time. The second value: he was in no known place for a part of it.
-fn shelter_over(st: &WorldState, graph: Option<&PlaceGraph>, places: &[SitePlace], pid: PersonId, day: LocalDay, window: Option<(Instant, Instant)>) -> (f64, bool) {
-    let stand = |when: Option<Instant>| match stand_of(st, graph, places, pid, day, when) {
+/// \[NEW\] The share of the `window` a resident was in an indoor place of the site (DECISIONS 65), 0..=1; the rest is
+/// outdoors, on the road, between two sites or in an unknown place. The window is that of a day people were
+/// stepped through; None = nobody moved them, they were at home all the time. The second value: he was in no known
+/// place for a part of it.
+fn shelter_over(
+    st: &WorldState,
+    graph: Option<&PlaceGraph>,
+    places: &[SitePlace],
+    pid: PersonId,
+    by: Instant,
+    window: Option<(Instant, Instant)>,
+) -> (f64, bool) {
+    let stand = |when: Option<Instant>| match stand_of(st, graph, places, pid, by, when) {
         Stand::In(spot) => (spot.indoor, false),
         Stand::Road | Stand::Away => (false, false),
         Stand::Unknown => (false, true),
     };
-    let (indoor, unknown) = match window {
-        None => {
-            let (indoor, unknown) = stand(None);
-            (if indoor { 1.0 } else { 0.0 }, unknown)
-        }
-        Some((from, to)) => {
-            let mut starts = vec![from];
-            starts.extend(st.whereabouts.moves_between(ActorId::Person(pid), from, to));
-            let ends = starts[1..].iter().copied().chain([to]);
-            let (mut roofed, mut lost) = (0, false);
-            for (a, b) in starts.iter().zip(ends) {
-                let (indoor, unknown) = stand(Some(*a));
-                roofed += if indoor { b.since(*a).as_ms() } else { 0 };
-                lost |= unknown;
-            }
-            (roofed as f64 / to.since(from).as_ms().max(1) as f64, lost)
-        }
+    let Some((from, to)) = window else {
+        let (indoor, unknown) = stand(None);
+        return (if indoor { 1.0 } else { 0.0 }, unknown);
     };
-    (1.0 - indoor * (1.0 - HOME_SHELTER), unknown)
+    let mut starts = vec![from];
+    starts.extend(st.whereabouts.moves_between(ActorId::Person(pid), from, to));
+    let ends = starts[1..].iter().copied().chain([to]);
+    let (mut roofed, mut lost) = (0, false);
+    for (a, b) in starts.iter().zip(ends) {
+        let (indoor, unknown) = stand(Some(*a));
+        roofed += if indoor { b.since(*a).as_ms() } else { 0 };
+        lost |= unknown;
+    }
+    (roofed as f64 / to.since(from).as_ms().max(1) as f64, lost)
 }
 
-/// Chance to die of an integrated open-air hazard behind a shelter that lets `shelter` of it through.
-fn p_death(hazard: f64, shelter: f64) -> f64 {
-    1.0 - we_core::math::exp(-(hazard * shelter))
+/// The part of the hazard of a channel that reaches who spends the share `indoor` of the time under a roof.
+fn reaching(c: HazardChannel, indoor: f64) -> f64 {
+    if is_roofed(c) {
+        1.0 - indoor * (1.0 - HOME_SHELTER)
+    } else {
+        1.0
+    }
 }
 
-/// One roll of `roll`, keyed by the person, for each living resident no scene holds, against the
-/// integrated hazard `total` times the shelter of the `window` (`shelter_over`): the person, the shelter and
-/// whether they die. The second value: who was in no known place (`no_place_gaps`), so no roof is assumed.
-fn roll_cataclysm(st: &WorldState, graph: Option<&PlaceGraph>, site: SiteId, day: LocalDay, window: Option<(Instant, Instant)>, total: f64, roll: Stream) -> (Vec<(PersonId, f64, bool)>, BTreeSet<PersonId>) {
-    let places = site_places(st, graph, site, day);
+/// The part of the hazards `xs` a person meets who spent the share `indoor` of the time under a roof.
+fn met(xs: &[(HazardChannel, f64)], indoor: f64) -> f64 {
+    xs.iter().map(|(c, h)| h * reaching(*c, indoor)).sum()
+}
+
+/// Chance to die of an integrated hazard.
+fn p_death(hazard: f64) -> f64 {
+    1.0 - we_core::math::exp(-hazard)
+}
+
+/// One roll of a window for one person.
+struct Rolled {
+    pid: PersonId,
+    /// Share of the window under a roof.
+    indoor: f64,
+    u: f64,
+    dies: bool,
+}
+
+/// One roll of `roll`, keyed by the person, for each living resident against the hazards `total` as far as they reach
+/// him over the `window` (`shelter_over`). Who is held by a scene is rolled too: no scene settles these nodes, and his
+/// trail tells where he was. The second value: who was in no known place (`no_place_gaps`), so no roof is assumed.
+fn roll_cataclysm(
+    st: &WorldState,
+    graph: Option<&PlaceGraph>,
+    site: SiteId,
+    by: Instant,
+    window: Option<(Instant, Instant)>,
+    total: &[(HazardChannel, f64)],
+    roll: Stream,
+) -> (Vec<Rolled>, BTreeSet<PersonId>) {
+    let places = site_places(st, graph, site, by);
     let mut unplaced = BTreeSet::new();
     let mut rolls = Vec::new();
-    for (pid, _) in st.people.iter().filter(|(_, p)| p.core.alive && p.core.site == site && p.scene_held.is_none()) {
-        let (shelter, unknown) = shelter_over(st, graph, &places, pid, day, window);
-        if unknown {
+    for (pid, p) in st
+        .people
+        .iter()
+        .filter(|(_, p)| p.core.alive && p.is_at(site))
+    {
+        let (indoor, unknown) = shelter_over(st, graph, &places, pid, by, window);
+        if unknown && p.scene_held.is_none() {
             unplaced.insert(pid);
         }
-        rolls.push((pid, shelter, roll.unit(pid) < p_death(total, shelter)));
+        let u = roll.unit(pid);
+        rolls.push(Rolled {
+            pid,
+            indoor,
+            u,
+            dies: u < p_death(met(total, indoor)),
+        });
     }
     (rolls, unplaced)
 }
 
-/// Steps the cataclysm consequences of one local day at a site (p5 8.6, s10 6.1) \[NEW\]: the
-/// integrated hazard of every acting node over the day (`CataclysmWorld::exposure` on `[t0, t1]`,
-/// open-air shelter) gives the onsets of nodes reaching the site (reported once each, as
-/// `Hazard { kind: "cataclysm" }`), and each living resident not held by a scene dies with one keyed
-/// roll against `1 - exp(-H)` (H times `HOME_SHELTER` for the part of the day he was in an indoor place of the
-/// site, `shelter_over`; no shelter outdoors, on the road or in an unknown place, the last with
-/// `NO_PLACE_GAP`). The cause is the node kind with the largest integrated hazard; who survives the roll
-/// is frightened by the chance of death from the nodes new at the site (`frighten`, spec-mind-perc:F4): a node that goes on for years
+/// \[NEW\] When somebody whose roll is `u` dies of the hazards `rows` (integrated hazard that reaches him, from, to; Julian
+/// years), each spread evenly over its overlap with the window: the first moment at which the hazard gathered reaches
+/// -ln(1 - u). The roll that decides the death also dates it: no new dice.
+fn death_time(rows: &[(f64, f64, f64)], u: f64) -> Option<f64> {
+    let need = -we_core::math::ln_1p(-u);
+    let mut cuts: Vec<f64> = rows.iter().flat_map(|r| [r.1, r.2]).collect();
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let mut have = 0.0;
+    for w in cuts.windows(2) {
+        let rate: f64 = rows
+            .iter()
+            .filter(|r| r.1 <= w[0] && r.2 >= w[1])
+            .map(|r| r.0 / (r.2 - r.1))
+            .sum();
+        let add = rate * (w[1] - w[0]);
+        if have + add >= need && rate > 0.0 {
+            return Some(w[0] + (need - have) / rate);
+        }
+        have += add;
+    }
+    // the last bit of rounding
+    cuts.last().copied()
+}
+
+/// News of a node that is new at a site: everybody there sees it come, over days.
+#[allow(clippy::too_many_arguments)]
+fn cataclysm_news(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    kind: NodeKind,
+    start: Instant,
+    at: Instant,
+    lived: bool,
+) -> Vec<SimEvent> {
+    let Some(day) = st
+        .sites
+        .get(site)
+        .map(|s| s.clock(st.epoch).local(start).day)
+    else {
+        return Vec::new();
+    };
+    wide::tell(
+        st,
+        or,
+        site,
+        &News {
+            kind: kind.name(),
+            day,
+            happened: start,
+            strength: None,
+            address: None,
+            reach: Reach::Slow,
+        },
+        at,
+        lived,
+    )
+}
+
+/// Rumours of a sickness that is on its way and, in a skip (`tremors`), the tremors before an eruption, whose signs begin
+/// in `(from, to]`: each with the instant it begins. The day tells the tremors from the ledger (`volcano_signs`) under
+/// the same key.
+fn sign_news(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    cw: &CataclysmWorld,
+    site: SiteId,
+    (from, to): (Instant, Instant),
+    tremors: bool,
+    lived: bool,
+) -> Vec<(Instant, SimEvent)> {
+    let mut out = Vec::new();
+    let Some(s) = st.sites.get(site) else {
+        return out;
+    };
+    let (lat, lon, clock, epoch) = (s.lat, s.lon, s.clock(st.epoch), st.epoch);
+    let (t0, t1) = (years_of(&epoch, from).max(0.0), years_of(&epoch, to));
+    if t1 < t0 {
+        return out;
+    }
+    let sickness = [Kind::Pandemic, Kind::EngineeredEpidemic]
+        .map(|k| (k, Sign::RumorsOfSickness, "sickness_rumour", Reach::Hearsay));
+    let ground = tremors.then_some((
+        Kind::Volcano,
+        Sign::GroundTremor,
+        "volcano_signs",
+        Reach::Site { wakes: false },
+    ));
+    for (kind, sign, word, reach) in sickness.into_iter().chain(ground) {
+        let coming = match cw.coming(lat, lon, t0, t1, kind, sign) {
+            Ok(x) => x,
+            Err(e) => {
+                out.extend(
+                    st.gap("sim.hazards.cataclysm", format!("{site:?}:{e}"))
+                        .map(|e| (to, e)),
+                );
+                continue;
+            }
+        };
+        for c in coming {
+            let Some(shows) =
+                instant_of(&epoch, c.t - c.lead_years).filter(|t| *t > from && *t <= to)
+            else {
+                continue;
+            };
+            let dated = if kind == Kind::Volcano {
+                instant_of(&epoch, c.t)
+            } else {
+                Some(shows)
+            };
+            let Some(day) = dated.map(|t| clock.local(t).day) else {
+                continue;
+            };
+            let news = News {
+                kind: word,
+                day,
+                happened: shows,
+                strength: None,
+                address: None,
+                reach,
+            };
+            out.extend(
+                wide::tell(st, or, site, &news, shows, lived)
+                    .into_iter()
+                    .map(|e| (shows, e)),
+            );
+        }
+    }
+    out
+}
+
+/// What a sickness of the schedule does to one person, at its instant.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Infection {
+    /// He falls ill; `severe`: he belongs to those the node kills.
+    Ill { severe: bool },
+    /// He has no body for the illness: the node kills him.
+    Dies(NodeKind),
+}
+
+/// Days from the infection to the death of somebody without a body \[unverified\].
+const BODILESS_COURSE_DAYS: i64 = 14;
+
+/// \[NEW\] Who falls ill of the sicknesses of the schedule in `(from, to]`, in time order. The value of a Disease node is
+/// the share of the people it reaches (its attack), its death the share it kills. Whom it reaches and when depends on
+/// the node and the person alone (`u < attack`, at the moment the share reached is `u`), so a stretch cut anywhere gives
+/// each the same infection. Of those with a body so many fall ill severely that the deaths of the severe course
+/// (`IllnessSpec::death_severe`) are the deaths of the node; when it kills more than that every case is severe.
+fn infections(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    cw: &CataclysmWorld,
+    site: SiteId,
+    hsite: &hz::Site,
+    (from, to): (Instant, Instant),
+) -> (Vec<(Instant, PersonId, Infection)>, Vec<SimEvent>) {
+    let (mut out, mut gaps) = (Vec::new(), Vec::new());
+    let Some((lat, lon)) = st.sites.get(site).map(|s| (s.lat, s.lon)) else {
+        return (out, gaps);
+    };
+    let epoch = st.epoch;
+    // Who has no body dies of an infection from before the window.
+    let back = from.saturating_add(Span::std_days(-(BODILESS_COURSE_DAYS + 1)));
+    let (t0, t1) = (years_of(&epoch, back).max(0.0), years_of(&epoch, to));
+    if t1 < t0 {
+        return (out, gaps);
+    }
+    let nodes = match cw.nodes_at(lat, lon, t0, t1, hsite.query_site()) {
+        Ok(x) => x,
+        Err(e) => {
+            gaps.extend(st.gap("sim.hazards.cataclysm", format!("{site:?}:{e}")));
+            return (out, gaps);
+        }
+    };
+    let within = |t: &Instant| *t > from && *t <= to;
+    for n in nodes
+        .iter()
+        .filter(|n| n.channel == HazardChannel::Disease && n.value > 0.0)
+    {
+        let Some(death_severe) = or
+            .body
+            .illnesses
+            .get(&IllnessId::named(PANDEMIC))
+            .map(|s| s.death_severe)
+            .filter(|d| *d > 0.0)
+        else {
+            gaps.extend(st.gap("sim.hazards.no_illness", PANDEMIC));
+            break;
+        };
+        let s = crate::det::stream(st.seed, crate::det::D_WIDE)
+            .sub("infection")
+            .sub(n.node.as_str());
+        let attack = n.value.clamp(0.0, 1.0 - 1e-12);
+        let deaths_per_ill = (n.death / attack).min(1.0);
+        for pid in st.residents(site) {
+            let u = s.unit(pid);
+            if u >= attack {
+                continue;
+            }
+            let share = we_core::math::ln_1p(-u) / we_core::math::ln_1p(-attack);
+            let Some(t) = instant_of(&epoch, n.start + (n.end - n.start) * share) else {
+                continue;
+            };
+            let Some(p) = st
+                .people
+                .get(pid)
+                .filter(|p| p.core.born <= t && p.core.dies > t)
+            else {
+                continue;
+            };
+            if p.body.is_some() {
+                out.extend(Some(t).filter(within).map(|t| {
+                    (
+                        t,
+                        pid,
+                        Infection::Ill {
+                            severe: s.sub("severe").unit(pid) < deaths_per_ill / death_severe,
+                        },
+                    )
+                }));
+            } else if s.sub("bodiless").unit(pid) < deaths_per_ill {
+                let end = t.saturating_add(Span::std_days(BODILESS_COURSE_DAYS));
+                out.extend(
+                    Some(end)
+                        .filter(|e| within(e) && p.core.dies > *e)
+                        .map(|e| (e, pid, Infection::Dies(n.kind))),
+                );
+            }
+        }
+    }
+    out.sort_by_key(|(t, pid, _)| (*t, *pid));
+    (out, gaps)
+}
+
+/// The illness of a pandemic node in the table of the bodies.
+const PANDEMIC: &str = "pandemic_fever";
+
+/// One infection happens. `illness::give` brings the body to `t` first, a healthy one at rest.
+fn infect(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    what: Infection,
+    t: Instant,
+) -> Vec<(Instant, SimEvent)> {
+    match what {
+        Infection::Ill { severe } => {
+            crate::illness::give(st, or, pid, IllnessId::named(PANDEMIC), Some(severe), t)
+                .into_iter()
+                .map(|e| (t, e))
+                .collect()
+        }
+        Infection::Dies(kind) => apply_deaths_at(st, or, &[(pid, cataclysm_cause(kind), t)]),
+    }
+}
+
+/// Steps the cataclysm consequences of one local day at a site (p5 8.6, s10 6.1) \[NEW\]. The strikes of the schedule
+/// (shaking, wave, ash, blast) are not among them: they are events of the ledger (`draw_day`). A node new at the site is
+/// reported once, as `Hazard { kind: "cataclysm" }`, and told as news; one that acted before the first look is no news.
+/// A sickness gives its illness to those it reaches (`infections`). Each living resident dies
+/// with one keyed roll against `1 - exp(-H)` of the integrated hazard of the other nodes over the
+/// day (H times `HOME_SHELTER` for the part of the day he was in an indoor place of the
+/// site, `shelter_over`, on the channels a roof keeps off, `is_roofed`; an unknown place gives no shelter and the gap
+/// `NO_PLACE_GAP`). Who is held by a scene counts for the whole day like everybody, by his trail: no scene settles these
+/// nodes. The cause is the node kind with the largest integrated hazard; who survives the roll
+/// is frightened by the chance of death from the nodes new at the site (`frighten`, spec-mind-perc:F4; in a scene the
+/// fear is the scene's): a node that goes on for years
 /// frightens at its onset, not again every midnight. A node is new on the local day it arrives and,
 /// when it arrives in the second half of that day, on the next day too: whatever the clock time of
-/// its start, people meet the fear of at least its first half day, or of all of a shorter node. No
+/// its start, people meet the fear of at least its first half day, or of all of a shorter node. What the day takes of
+/// the counted people is noted (`note_losses`). No
 /// schedule = nothing happens (a world without cataclysms is a valid configuration); a failed query
 /// is a gap.
-pub fn cataclysm_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant) -> Vec<SimEvent> {
+pub fn cataclysm_day(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+) -> Vec<SimEvent> {
     let lived = was_lived(st, site, at);
     cataclysm_day_as(st, or, site, day, at, lived)
 }
 
 /// `cataclysm_day` for a caller that knows whether the people of the site were stepped through the day (`lived`).
-pub(crate) fn cataclysm_day_as(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay, at: Instant, lived: bool) -> Vec<SimEvent> {
+pub(crate) fn cataclysm_day_as(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+    lived: bool,
+) -> Vec<SimEvent> {
     let mut out = Vec::new();
-    let Some(cw) = or.cataclysm.as_ref() else { return out };
-    let Some(s) = st.sites.get(site) else { return out };
-    let (point, day_min) = ((s.lat, s.lon), i64::from(s.day_min));
+    let Some(cw) = or.cataclysm.as_ref() else {
+        return out;
+    };
+    if st.sites.get(site).is_none() {
+        return out;
+    }
+    let hsite = match site_facts(st, or, site) {
+        Ok(x) => x,
+        Err(gap) => {
+            out.extend(gap);
+            return out;
+        }
+    };
+    let Some(s) = st.sites.get(site) else {
+        return out;
+    };
+    let (point, len) = ((s.lat, s.lon), s.local_day.len);
     let mut seen = s.cataclysm_seen.clone();
-    let day_start = at.saturating_add(Span::minutes(-day_min));
-    let scan = match CataclysmScan::over(cw, &st.epoch, point, day_start, at) {
+    let (epoch, day_start) = (st.epoch, at.saturating_add(-len));
+    let scan = match CataclysmScan::over(cw, &epoch, point, day_start, at, hsite.query_site()) {
         Ok(x) => x,
         Err(e) => {
             out.extend(st.gap("sim.hazards.cataclysm", format!("{site:?}:{e}")));
             return out;
         }
     };
-    for a in scan.quiet() {
-        if seen.insert(a.node.clone()) {
-            out.push(onset_row(site, &a.node, a.kind, a.channel));
+    let began = years_of(&epoch, day_start);
+    for (node, kind, channel, start) in scan.nodes() {
+        if seen.insert(node.clone()) && start >= began {
+            out.push(onset_row(site, &node, kind, channel));
+            let start = instant_of(&epoch, start)
+                .unwrap_or(day_start)
+                .clamp(day_start, at);
+            out.extend(cataclysm_news(st, or, site, kind, start, at, lived));
         }
     }
     out.extend(set_cataclysm_price(st, site, scan.acting.values()));
-    for x in scan.lethal() {
-        if seen.insert(x.node.clone()) {
-            out.push(onset_row(site, &x.node, x.kind, x.channel));
-        }
-    }
     // Keep only nodes still acting so the set does not grow without bound.
-    seen.retain(|n| scan.acting.contains_key(n) || scan.exposure.iter().any(|x| x.node == *n));
+    seen.retain(|n| scan.has(n));
     if let Some(s) = st.sites.get_mut(site) {
         s.cataclysm_seen = seen;
     }
-    let Some((total, cause)) = scan.toll() else { return out };
-    // The part of `total` from new nodes: those that did not act yet at the noon before this day
-    // began. The world has no time before its epoch: what acts there arrives with it.
-    let noon = years_of(&st.epoch, at.saturating_add(Span::minutes(-day_min - day_min / 2)));
-    let onset: f64 = scan.lethal().filter(|x| noon < 0.0 || x.start > noon).map(|x| x.integrated_hazard).sum();
-    let roll = crate::det::stream(st.seed, crate::det::D_WIDE).sub("cataclysm").sub(site).sub(day);
-    let mut deaths = Vec::new();
-    let mut fear = Vec::new();
-    let (rolls, unplaced) = roll_cataclysm(st, or.place_graph(site), site, day, lived.then_some((day_start, at)), total, roll);
-    for (pid, shelter, dies) in rolls {
-        if dies {
-            deaths.push((pid, cause.clone()));
-        } else if onset > 0.0 {
-            fear.push((pid, 100.0 * p_death(onset, shelter)));
+    let (ill, gaps) = infections(st, or, cw, site, &hsite, (day_start, at));
+    out.extend(gaps);
+    for (t, pid, what) in ill {
+        out.extend(infect(st, or, pid, what, t).into_iter().map(|(_, e)| e));
+    }
+    note_losses(st, site, &scan, at);
+    out.extend(day_toll(st, or, site, day, at, lived, &scan, len));
+    out.extend(
+        sign_news(st, or, cw, site, (day_start, at), false, lived)
+            .into_iter()
+            .map(|(_, e)| e),
+    );
+    out
+}
+
+/// The deaths and the fear of a cataclysm day (`cataclysm_day`).
+#[allow(clippy::too_many_arguments)]
+fn day_toll(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+    lived: bool,
+    scan: &CataclysmScan,
+    len: Span,
+) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    // The nodes that did not act yet at the noon before this day began. The world has no time before its epoch: what
+    // acts there arrives with it.
+    let noon = years_of(
+        &st.epoch,
+        at.saturating_add(Span::ms(-(len.as_ms() + len.as_ms() / 2))),
+    );
+    let onset: Vec<(HazardChannel, f64)> = scan
+        .lethal()
+        .filter(|x| noon < 0.0 || x.start > noon)
+        .map(|x| (x.channel, x.integrated_hazard))
+        .collect();
+    let toll = scan.toll();
+    if toll.is_none() && onset.iter().all(|(_, h)| *h <= 0.0) {
+        return out;
+    }
+    let (total, cause) = toll.unwrap_or_default();
+    let day_start = at.saturating_add(-len);
+    let roll = crate::det::stream(st.seed, crate::det::D_WIDE)
+        .sub("cataclysm")
+        .sub(site)
+        .sub(day);
+    let (rolls, unplaced) = roll_cataclysm(
+        st,
+        or.place_graph(site),
+        site,
+        day_start,
+        lived.then_some((day_start, at)),
+        &total,
+        roll,
+    );
+    let (mut deaths, mut fear) = (Vec::new(), Vec::new());
+    for r in rolls {
+        let risk = met(&onset, r.indoor);
+        if r.dies {
+            deaths.push((r.pid, cause.clone()));
+        } else if risk > 0.0 && st.people.get(r.pid).is_some_and(|p| p.scene_held.is_none()) {
+            fear.push((r.pid, 100.0 * p_death(risk)));
         }
     }
     out.extend(no_place_gaps(st, site, unplaced));
-    out.extend(apply_deaths(st, &deaths, at));
+    out.extend(apply_deaths(st, or, &deaths, at));
     out.extend(frighten(st, or, at, "cataclysm", fear));
     out
 }
@@ -861,18 +2728,29 @@ pub(crate) fn cataclysm_day_as(st: &mut WorldState, or: &WorldOracles, site: Sit
 /// so cutting it at a year boundary changes nothing. The windows of a site must follow each other without
 /// overlap, those of `cataclysm_day` included: each brings the hazard of all its time.
 ///
-/// Per year (or part of one) there is one scan of the schedule. A node new at the site is reported once,
-/// at the instant it arrives there (`from` when it acted before the window). The food shock sets the
-/// grain price factor to its value at the end of the window, and only the nodes still acting then stay in
-/// `cataclysm_seen`: the next window neither reports them again nor loses them. Each living resident no
-/// scene holds dies at the end of the window with one roll against `1 - exp(-H)` (sheltered as in
+/// Per year (or part of one) there is one scan of the schedule. The strikes of the window and the infections of its
+/// sicknesses come first, each at its own instant and by the same events, dice and keys as on days settled one by
+/// one: the strikes go through the ledger of the site. Who is hurt or ill lives his days between them. A node new at
+/// the site is reported and told once, at the instant it arrives there; one that acted before the window is no news.
+/// The food shock sets the grain price factor to its value at the end of the window, and only the nodes
+/// still acting then stay in `cataclysm_seen`: the next window neither reports them again nor loses them. Each living
+/// resident dies with one roll against `1 - exp(-H)` (sheltered as in
 /// `cataclysm_day`: nobody moves the people of such a site, so they are at home), keyed by the site, the
-/// window (its first minute, so two parts of one year never share a draw) and the person. Who dies of
-/// age by then is left to `life::settle_deaths`. Nobody is frightened: the events are long past when
+/// window (its first minute, so two parts of one year never share a draw) and the person, at the instant that roll gives
+/// (`death_time`). Who dies of
+/// age by the end of the window is left to `life::settle_deaths`. Nobody is frightened: the events are long past when
 /// anybody can act again. The rows come in ascending time order.
-pub(crate) fn cataclysm_span(st: &mut WorldState, or: &WorldOracles, site: SiteId, from: Instant, to: Instant) -> Vec<(Instant, SimEvent)> {
+pub(crate) fn cataclysm_span(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    from: Instant,
+    to: Instant,
+) -> Vec<(Instant, SimEvent)> {
     let mut out = Vec::new();
-    let Some(cw) = or.cataclysm.as_ref() else { return out };
+    let Some(cw) = or.cataclysm.as_ref() else {
+        return out;
+    };
     let mut start = from;
     while start < to {
         let year_end = Instant::at_minute((start.year() + 1).saturating_mul(MINUTES_PER_YEAR));
@@ -883,71 +2761,240 @@ pub(crate) fn cataclysm_span(st: &mut WorldState, or: &WorldOracles, site: SiteI
     out
 }
 
+/// What happens in a window of `cataclysm_span` at an instant of its own.
+enum Happening {
+    Strike(hz::HazardEvent),
+    Infection(PersonId, Infection),
+}
+
+/// A strike of the planet schedule in a skip: the hurt have lived their days up to it, the others rested.
+fn strike_in_skip(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    hsite: &hz::Site,
+    ev: &hz::HazardEvent,
+    t: Instant,
+) -> Vec<(Instant, SimEvent)> {
+    let mut out = crate::daily::settle_unwell(st, or, site, t, &mut BTreeMap::new());
+    crate::daily::rest_bodies(st, site, t, |p| !crate::daily::lives_day(p, or));
+    let Some((lat, lon, clock)) = st
+        .sites
+        .get(site)
+        .map(|s| (s.lat, s.lon, s.clock(st.epoch)))
+    else {
+        return out;
+    };
+    // Only an eruption asks for the weather, for the rain on its ash. An oracle that does not know it leaves a gap.
+    let src = or.weather.as_ref().map(|wx| OracleDays {
+        wx: wx.as_ref(),
+        lat,
+        lon,
+        clock,
+        missing: core::cell::RefCell::new(Vec::new()),
+    });
+    let asks = matches!(ev.data, hz::HazardKind::Eruption { .. });
+    let weather: &dyn hz::WeatherSource = match src.as_ref().filter(|_| asks) {
+        Some(s) => s,
+        None => &NoWeather,
+    };
+    let (gaps, fx) = settle_site(
+        st,
+        or,
+        site,
+        t,
+        false,
+        hsite,
+        weather,
+        Vec::new(),
+        Crowd::Residents,
+        &|ledger, ctx, stands| {
+            let ev = hz::in_weather(ev, &ctx.weather.hours(ev.day), ctx.site.g_m_s2);
+            hz::settle_events(ledger, ctx, vec![ev], stands)
+        },
+    );
+    out.extend(gaps.into_iter().map(|e| (t, e)));
+    if asks && src.is_none() {
+        out.extend(
+            st.gap("sim.hazards.no_weather", format!("{site:?}"))
+                .map(|e| (t, e)),
+        );
+    }
+    for (code, d) in src.map(|s| s.missing.take()).unwrap_or_default() {
+        out.extend(st.gap(code, format!("{site:?}:d{d}")).map(|e| (t, e)));
+    }
+    stop_clocks(st, &fx, t, false);
+    out.extend(
+        apply_world_effects_as(st, or, site, LocalDay(ev.day), t, &fx, false)
+            .into_iter()
+            .map(|e| (t, e)),
+    );
+    out
+}
+
 /// One window of `cataclysm_span`.
-fn cataclysm_window(st: &mut WorldState, or: &WorldOracles, cw: &CataclysmWorld, site: SiteId, from: Instant, to: Instant) -> Vec<(Instant, SimEvent)> {
+fn cataclysm_window(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    cw: &CataclysmWorld,
+    site: SiteId,
+    from: Instant,
+    to: Instant,
+) -> Vec<(Instant, SimEvent)> {
     let mut out: Vec<(Instant, SimEvent)> = Vec::new();
-    let Some(s) = st.sites.get(site) else { return out };
-    let (lat, lon) = (s.lat, s.lon);
-    // The local day that ends at `to` or is under way then: the homes of that day shelter the people.
-    let last_day = s.clock(st.epoch).local(to.saturating_add(Span::ms(-1))).day;
-    let mut seen = s.cataclysm_seen.clone();
-    let t1 = years_of(&st.epoch, to);
-    // The scan gives the highest level of a node in the window; what acts at its end, and how
-    // strongly, is a question about that one instant.
-    let asked = CataclysmScan::over(cw, &st.epoch, (lat, lon), from, to).and_then(|scan| Ok((scan, cw.acting(lat, lon, t1, t1, Detail::Near, None)?)));
-    let (scan, last) = match asked {
+    if st.sites.get(site).is_none() {
+        return out;
+    }
+    let hsite = match site_facts(st, or, site) {
         Ok(x) => x,
-        Err(e) => {
-            out.extend(st.gap("sim.hazards.cataclysm", format!("{site:?}:{e}")).map(|e| (to, e)));
+        Err(gap) => {
+            out.extend(gap.map(|e| (to, e)));
             return out;
         }
     };
-    let epoch = st.epoch;
-    // An arrival too far back for the timeline lies before the window like any other.
-    let stamp = |start: f64| epoch.instant_at_seconds(start * JULIAN_YEAR_SECONDS).unwrap_or(from).clamp(from, to);
-    for a in scan.quiet() {
-        if seen.insert(a.node.clone()) {
-            let arrival = arrival_of(cw, &a.node, lat, lon);
-            if arrival.is_none() {
-                out.extend(st.gap("sim.hazards.cataclysm", format!("{}:no arrival", a.node)).map(|e| (from, e)));
-            }
-            out.push((arrival.map_or(from, stamp), onset_row(site, &a.node, a.kind, a.channel)));
+    let Some(s) = st.sites.get(site) else {
+        return out;
+    };
+    let (epoch, query) = (st.epoch, hsite.query_site());
+    let (lat, lon, clock, day_min) = (s.lat, s.lon, s.clock(epoch), i64::from(s.day_min()));
+    let mut seen = s.cataclysm_seen.clone();
+    let (t0, t1) = (years_of(&epoch, from).max(0.0), years_of(&epoch, to));
+    // The scan gives the highest level of a node in the window; what acts at its end, and how
+    // strongly, is a question about that one instant.
+    let asked = CataclysmScan::over(cw, &epoch, (lat, lon), from, to, query).and_then(|scan| {
+        Ok((
+            scan,
+            cw.acting(lat, lon, t1, t1, Detail::Near, Some(query))?,
+            planet_events(st, cw, site, &hsite, from, to)?,
+        ))
+    });
+    let (scan, last, strikes) = match asked {
+        Ok(x) => x,
+        Err(e) => {
+            out.extend(
+                st.gap("sim.hazards.cataclysm", format!("{site:?}:{e}"))
+                    .map(|e| (to, e)),
+            );
+            return out;
+        }
+    };
+    let (ill, gaps) = infections(st, or, cw, site, &hsite, (from, to));
+    out.extend(gaps.into_iter().map(|e| (to, e)));
+    let mut happenings: Vec<(Instant, Happening)> = strikes
+        .into_iter()
+        .map(|(t, ev)| (t, Happening::Strike(ev)))
+        .collect();
+    happenings.extend(
+        ill.into_iter()
+            .map(|(t, pid, what)| (t, Happening::Infection(pid, what))),
+    );
+    happenings.sort_by_key(|(t, _)| *t);
+    for (t, h) in happenings {
+        out.extend(match h {
+            Happening::Strike(ev) => strike_in_skip(st, or, site, &hsite, &ev, t),
+            Happening::Infection(pid, what) => infect(st, or, pid, what, t),
+        });
+    }
+    let end = clock.ledger_minute(to);
+    let closed = st
+        .sites
+        .get_mut(site)
+        .map(|s| hz::close_window(&mut s.hazards, end))
+        .unwrap_or_default();
+    out.extend(
+        apply_world_effects_as(
+            st,
+            or,
+            site,
+            LocalDay(end.div_euclid(day_min)),
+            to,
+            &closed,
+            false,
+        )
+        .into_iter()
+        .map(|e| (to, e)),
+    );
+    for (node, kind, channel, start) in scan.nodes() {
+        if seen.insert(node.clone()) && start >= t0 {
+            let arrival = instant_of(&epoch, start).unwrap_or(from).clamp(from, to);
+            out.push((arrival, onset_row(site, &node, kind, channel)));
+            out.extend(
+                cataclysm_news(st, or, site, kind, arrival, arrival, false)
+                    .into_iter()
+                    .map(|e| (arrival, e)),
+            );
         }
     }
-    for x in scan.lethal() {
-        if seen.insert(x.node.clone()) {
-            out.push((stamp(x.start), onset_row(site, &x.node, x.kind, x.channel)));
-        }
-    }
-    out.sort_by_key(|(t, _)| *t);
+    out.extend(sign_news(st, or, cw, site, (from, to), true, false));
     out.extend(set_cataclysm_price(st, site, last.iter()).map(|e| (to, e)));
     seen.retain(|n| last.iter().any(|a| a.node == *n));
     if let Some(s) = st.sites.get_mut(site) {
         s.cataclysm_seen = seen;
     }
-    let Some((total, cause)) = scan.toll() else { return out };
-    let roll = crate::det::stream(st.seed, crate::det::D_WIDE).sub("cataclysm_span").sub(site).sub(from.minute().0);
-    let (rolls, unplaced) = roll_cataclysm(st, or.place_graph(site), site, last_day, None, total, roll);
-    out.extend(no_place_gaps(st, site, unplaced).into_iter().map(|e| (to, e)));
-    let deaths: Vec<(PersonId, String)> = rolls
-        .into_iter()
-        .filter(|(pid, _, dies)| *dies && st.people.get(*pid).is_some_and(|p| p.core.dies > to))
-        .map(|(pid, _, _)| (pid, cause.clone()))
-        .collect();
-    out.extend(apply_deaths(st, &deaths, to).into_iter().map(|e| (to, e)));
+    note_losses(st, site, &scan, to);
+    if let Some((total, cause)) = scan.toll() {
+        // The local day that ends at `to` or is under way then: the homes it began with shelter the people.
+        let last_day = clock.day_start(clock.local(to.saturating_add(Span::ms(-1))).day);
+        let roll = crate::det::stream(st.seed, crate::det::D_WIDE)
+            .sub("cataclysm_span")
+            .sub(site)
+            .sub(from.minute().0);
+        let (rolls, unplaced) =
+            roll_cataclysm(st, or.place_graph(site), site, last_day, None, &total, roll);
+        out.extend(
+            no_place_gaps(st, site, unplaced)
+                .into_iter()
+                .map(|e| (to, e)),
+        );
+        let parts: Vec<(HazardChannel, f64, f64, f64)> = scan
+            .rolled()
+            .filter(|x| x.integrated_hazard > 0.0)
+            .map(|x| {
+                (
+                    x.channel,
+                    x.integrated_hazard,
+                    x.start.max(t0),
+                    x.end.min(t1),
+                )
+            })
+            .filter(|r| r.3 > r.2)
+            .collect();
+        let mut deaths: Vec<(PersonId, String, Instant)> = Vec::new();
+        for r in rolls
+            .into_iter()
+            .filter(|r| r.dies && st.people.get(r.pid).is_some_and(|p| p.core.dies > to))
+        {
+            let rows: Vec<(f64, f64, f64)> = parts
+                .iter()
+                .map(|(c, h, a, b)| (h * reaching(*c, r.indoor), *a, *b))
+                .collect();
+            let t = death_time(&rows, r.u)
+                .and_then(|t| instant_of(&epoch, t))
+                .map_or(to, |t| in_window(t, from, to));
+            deaths.push((r.pid, cause.clone(), t));
+        }
+        for (pid, _, t) in &deaths {
+            crate::daily::end_clock(st, *pid, *t);
+        }
+        out.extend(apply_deaths_at(st, or, &deaths));
+    }
+    out.sort_by_key(|(t, _)| *t);
     out
 }
 
-/// Arrival of a node at a point, Julian years since the world epoch, as `Exposure.start` has it for the
-/// nodes that can kill: its start plus the travel delay, which does not depend on the coast or the height
-/// of the point. None = the schedule has no such node.
-fn arrival_of(cw: &CataclysmWorld, node: &str, lat: f64, lon: f64) -> Option<f64> {
-    let (event, _) = node.rsplit_once('/')?;
-    let chain = cw.chain(&event.parse::<EventId>().ok()?)?;
-    let n = chain.nodes.iter().chain(chain.aftershocks.iter()).find(|n| n.id == node)?;
-    let anywhere = QuerySite { coast_km: 0.0, elev_m: 0.0 };
-    let (_, _, delay) = field_at(&n.field, n.lat, n.lon, lat, lon, anywhere, cw.planet());
-    Some(n.t_start + delay)
+/// `t` on the next whole minute, inside `(from, to]`.
+fn in_window(t: Instant, from: Instant, to: Instant) -> Instant {
+    let whole = Instant::at_minute(t.minute().0);
+    let up = if whole < t {
+        whole.saturating_add(Span::minutes(1))
+    } else {
+        whole
+    };
+    if up <= from {
+        from.saturating_add(Span::ms(1)).min(to)
+    } else {
+        up.min(to)
+    }
 }
 
 /// Largest extra grain price share a cataclysm food shock adds \[NEW\] \[unverified\]: x3 at most
@@ -957,7 +3004,10 @@ pub const CATACLYSM_GRAIN_MAX: f64 = 2.0;
 /// Channels that hit the harvest \[NEW\].
 pub fn is_food_channel(c: HazardChannel) -> bool {
     use HazardChannel as C;
-    matches!(c, C::CropFailure | C::Drought | C::Hunger | C::Ash | C::Cooling)
+    matches!(
+        c,
+        C::CropFailure | C::Drought | C::Hunger | C::Ash | C::Cooling
+    )
 }
 
 /// Grain price factor of a food-channel level \[NEW\]: 1 + MAX * (1 - exp(-level)).
@@ -968,14 +3018,18 @@ pub fn cataclysm_grain_factor(level: f64) -> f64 {
     1.0 + CATACLYSM_GRAIN_MAX * (1.0 - we_core::math::exp(-level))
 }
 
-/// Grain price factor of a site today (1 when there is no open shock): the local hazard shock times
-/// the cataclysm food shock. No purchase reads it yet: the household prices of we-mind are shares of
-/// the reference income (`person::money::unit_price`), so a shock is stored and logged, but nobody
-/// pays more for food (requests/we-sim.md 39).
-pub fn grain_price_factor(st: &WorldState, site: SiteId) -> f64 {
-    let local = st.sites.get(site).and_then(|s| s.hazards.prices.get(&hz::Good::Grain)).map(|p| p.factor).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(1.0);
-    let cat = st.sites.get(site).map(|s| s.cataclysm_price).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(1.0);
-    local * cat
+/// What the open shocks of a site make of its grain price at `at` (1 = no shock is open): the larger of the
+/// local drought and the cataclysm food shock, not their product, because both tell of one harvest. The
+/// price people pay is made of it in `prices::grain_price`.
+pub fn grain_price_factor(st: &WorldState, site: SiteId, at: Instant) -> f64 {
+    let Some(s) = st.sites.get(site) else {
+        return 1.0;
+    };
+    let local = hz::price_factor(&s.hazards, hz::Good::Grain, s.ledger_minute(st.epoch, at));
+    [local, s.cataclysm_price]
+        .into_iter()
+        .filter(|f| f.is_finite())
+        .fold(1.0, f64::max)
 }
 
 #[cfg(test)]

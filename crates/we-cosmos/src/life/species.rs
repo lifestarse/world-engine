@@ -1,6 +1,7 @@
 //! Species: conditions -> BioCard, the species generator, the template human and the compact
 //! profile handed to society (s03 3.26-3.31). Life sees a planet only through `PlanetConditions`.
 
+use super::biology;
 use super::tables::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -42,6 +43,9 @@ pub const MIND_EPOCH: f64 = 0.68;
 /// Id of the template (human) species. Generated ids never collide with it.
 pub const HUMAN_ID: SpeciesId = we_contracts::keys::HUMAN_SPECIES;
 
+/// Walking pace scale of the template human (`Species::speed`).
+pub const HUMAN_SPEED: f64 = 2.0;
+
 /// Epoch of a year.
 pub fn epoch_of(year: f64) -> i64 {
     (year / BIO_EPOCH_YEARS).floor() as i64
@@ -60,7 +64,10 @@ pub fn minds(r: &PlanetRef, epoch: i64) -> u32 {
     if m.unit("world") >= MIND_WORLDS || m.unit(("epoch", epoch)) >= MIND_EPOCH {
         return 0;
     }
-    let roll = Stream::root(r.seed).domain(LIFE_COUNT_DOMAIN).sub(world).unit(epoch);
+    let roll = Stream::root(r.seed)
+        .domain(LIFE_COUNT_DOMAIN)
+        .sub(world)
+        .unit(epoch);
     1 + u32::from(roll < 0.34) + u32::from(roll < 0.1)
 }
 
@@ -100,7 +107,11 @@ pub fn biocard(c: &PlanetConditions) -> BioCard {
         Air::Normal
     };
     // An Earth with 0.82-0.88 sea stays a land world; "ocean world" for biology <=> sea >= 0.92.
-    let water = if c.sea_fraction >= OCEAN_WORLD { c.sea_fraction.max(OCEAN) } else { c.sea_fraction.min(OCEAN - 0.001) };
+    let water = if c.sea_fraction >= OCEAN_WORLD {
+        c.sea_fraction.max(OCEAN)
+    } else {
+        c.sea_fraction.min(OCEAN - 0.001)
+    };
     BioCard {
         gravity: c.gravity_g,
         temperature_c: c.t_surface_k - 273.15,
@@ -122,7 +133,10 @@ pub fn human_can_live(c: &PlanetConditions) -> bool {
         && c.o2_bar >= 0.10
         && (0.3..=3.0).contains(&c.pressure_bar)
         && c.land_fraction >= 0.08
-        && matches!(c.star_class.chars().next().map(|x| x.to_ascii_uppercase()), Some('F' | 'G' | 'K' | 'M'))
+        && matches!(
+            c.star_class.chars().next().map(|x| x.to_ascii_uppercase()),
+            Some('F' | 'G' | 'K' | 'M')
+        )
 }
 
 /// Breathing limits by profile habitat: (o2_min, p_min, p_max), bar.
@@ -145,7 +159,9 @@ pub fn profile_habitat(h: Habitat) -> ProfileHabitat {
 
 /// Does the plan fit the card (gravity, temperature, water, air, light).
 pub fn plan_fits(row: &PlanRow, card: &BioCard) -> bool {
-    if !(row.gravity.0..=row.gravity.1).contains(&card.gravity) || !(row.temp_c.0..=row.temp_c.1).contains(&card.temperature_c) {
+    if !(row.gravity.0..=row.gravity.1).contains(&card.gravity)
+        || !(row.temp_c.0..=row.temp_c.1).contains(&card.temperature_c)
+    {
         return false;
     }
     if row.is_aquatic() {
@@ -234,21 +250,30 @@ pub fn human() -> Species {
         grip: 1.0,
         mass_kg: 70.0,
         cover: Cover::Skin,
-        senses: BTreeMap::from([(Sense::Sight, 12.0), (Sense::Hearing, 8.0), (Sense::Smell, 2.0)]),
+        senses: BTreeMap::from([
+            (Sense::Sight, 12.0),
+            (Sense::Hearing, 8.0),
+            (Sense::Smell, 2.0),
+        ]),
         night_eyes: false,
         comm: vec![Signal::Speech, Signal::Gesture],
         life_y: 70.0,
         teen_y: 12.0,
         adult_y: 18.0,
         old_y: 55.0,
-        stages: [StageName::Child, StageName::Teen, StageName::Adult, StageName::Elder],
+        stages: [
+            StageName::Child,
+            StageName::Teen,
+            StageName::Adult,
+            StageName::Elder,
+        ],
         repro: (ReproMode::LiveBirth, 1),
         sex_system: SexSystem::Two,
         diet: Diet::Omnivore,
         social: Social::Communes,
         fire: true,
         tech_cap: 16,
-        speed: 2.0,
+        speed: HUMAN_SPEED,
         scene_group: 8,
         growth: 1.0,
         war: 1.0,
@@ -295,12 +320,7 @@ pub fn profile_diet(d: Diet) -> &'static str {
 
 /// Society's communication class of a primary signal.
 pub fn profile_comm(s: Signal) -> Communication {
-    match s {
-        Signal::Speech => Communication::Speech,
-        Signal::Whistle | Signal::VibrationSignal | Signal::EchoSignal => Communication::Song,
-        Signal::Gesture | Signal::SkinPattern | Signal::ElectricSignal => Communication::Sign,
-        Signal::Scent => Communication::Chemical,
-    }
+    s.class()
 }
 
 impl Species {
@@ -310,7 +330,11 @@ impl Species {
     pub fn profile(&self) -> SpeciesProfile {
         let row = plan_row(self.plan);
         let habitat = profile_habitat(self.habitat);
-        let ((o2, p_min, p_max), (t_min, t_max)) = if self.template { ((0.10, 0.3, 3.0), (-12.0, 38.0)) } else { (breathing(habitat), row.temp_c) };
+        let ((o2, p_min, p_max), (t_min, t_max)) = if self.template {
+            ((0.10, 0.3, 3.0), (-12.0, 38.0))
+        } else {
+            (breathing(habitat), row.temp_c)
+        };
         SpeciesProfile {
             species_id: self.id,
             is_human: self.template,
@@ -320,7 +344,10 @@ impl Species {
             diet: prop(profile_diet(self.diet)),
             fire: self.fire,
             density: round_to(self.abundance, 3).max(0.05),
-            communication: self.comm.first().map_or(Communication::Chemical, |s| profile_comm(*s)),
+            communication: self
+                .comm
+                .first()
+                .map_or(Communication::Chemical, |s| profile_comm(*s)),
             lifespan_y: self.life_y,
             maturity_y: self.adult_y,
             o2_min_bar: o2,
@@ -332,6 +359,13 @@ impl Species {
             sex_system: self.sex_system,
             manipulator: self.grip,
             tech_cap: self.tech_cap,
+            signals: self.comm.clone(),
+            senses: self.senses.clone(),
+            night_eyes: self.night_eyes,
+            pace: round_to(self.speed / HUMAN_SPEED, 4),
+            run: biology::can(self, Capability::Run, None).is_ok(),
+            swim: biology::can(self, Capability::Swim, None).is_ok(),
+            dig: biology::can(self, Capability::Dig, None).is_ok(),
         }
     }
     pub fn has(&self, s: Sense) -> bool {
@@ -346,7 +380,10 @@ impl Species {
     }
 }
 
-const SYLLABLES: [&str; 16] = ["ka", "lo", "mi", "ren", "tu", "sha", "vel", "or", "ni", "dax", "ul", "eth", "zo", "qui", "ban", "yr"];
+const SYLLABLES: [&str; 16] = [
+    "ka", "lo", "mi", "ren", "tu", "sha", "vel", "or", "ni", "dax", "ul", "eth", "zo", "qui",
+    "ban", "yr",
+];
 
 /// Placeholder name of a species: 2-4 syllables keyed by (world, epoch, slot).
 /// [NEW] Deviation from s03 3.30: the Python name came from its 16-syllable generator seeded with
@@ -355,7 +392,9 @@ const SYLLABLES: [&str; 16] = ["ka", "lo", "mi", "ren", "tu", "sha", "vel", "or"
 /// local placeholder from the same 16 syllables (the names subsystem may rename it from
 /// `name_seed`). Both are pure in (seed, world, epoch, slot); neither matches Python bit for bit.
 pub fn species_name(seed: WorldSeed, world: u64, epoch: i64, slot: u32) -> (u64, String) {
-    let s = Stream::root(seed).domain(KIND_NAME_DOMAIN).sub((world, epoch, slot));
+    let s = Stream::root(seed)
+        .domain(KIND_NAME_DOMAIN)
+        .sub((world, epoch, slot));
     let name_seed = s.u64("seed");
     let n = 2 + (s.u64("len") % 3) as usize;
     let mut name = String::new();
@@ -372,7 +411,10 @@ pub fn species_name(seed: WorldSeed, world: u64, epoch: i64, slot: u32) -> (u64,
 
 /// Id of a generated species.
 pub fn species_id(seed: WorldSeed, world: u64, epoch: i64, slot: u32) -> SpeciesId {
-    let id: SpeciesId = derive_id(Stream::root(seed).domain(SPECIES_ID_DOMAIN), (world, epoch, slot));
+    let id: SpeciesId = derive_id(
+        Stream::root(seed).domain(SPECIES_ID_DOMAIN),
+        (world, epoch, slot),
+    );
     if id.0 <= HUMAN_ID.0 {
         SpeciesId(id.0 + 2)
     } else {
@@ -384,8 +426,18 @@ pub fn species_id(seed: WorldSeed, world: u64, epoch: i64, slot: u32) -> Species
 /// aquatic species with good grip can use as a heat source (s03 8.10). They raise its `tech_cap` from 0 to 2,
 /// but are not fire: `fire` stays false, and in the society a species without fire stays Neolithic whatever its
 /// cap (s04b C.5 rule 1, DECISIONS.md 41).
-pub fn make_species(seed: WorldSeed, world: u64, epoch: i64, slot: u32, row: &PlanRow, card: &BioCard, vents: bool) -> Species {
-    let k = Stream::root(seed).domain(KIND_DOMAIN).sub((world, epoch, slot));
+pub fn make_species(
+    seed: WorldSeed,
+    world: u64,
+    epoch: i64,
+    slot: u32,
+    row: &PlanRow,
+    card: &BioCard,
+    vents: bool,
+) -> Species {
+    let k = Stream::root(seed)
+        .domain(KIND_DOMAIN)
+        .sub((world, epoch, slot));
     let unit = |f: &str| k.unit(f);
     fn pick<T: Copy>(k: Stream, options: &[T], f: &str) -> T {
         options[(k.u64(f) % options.len() as u64) as usize]
@@ -398,7 +450,9 @@ pub fn make_species(seed: WorldSeed, world: u64, epoch: i64, slot: u32, row: &Pl
     let mut senses: BTreeMap<Sense, f64> = row.senses.iter().copied().collect();
     if let Some(reach) = senses.get_mut(&Sense::Sight) {
         *reach = r1(*reach * (0.7 + 0.5 * light));
-        let dark_home = habitat == Habitat::Burrow || (habitat == Habitat::Water && card.water >= 0.9) || light < 0.5;
+        let dark_home = habitat == Habitat::Burrow
+            || (habitat == Habitat::Water && card.water >= 0.9)
+            || light < 0.5;
         if dark_home && unit("blind") < 0.55 {
             senses.remove(&Sense::Sight);
         }
@@ -406,7 +460,10 @@ pub fn make_species(seed: WorldSeed, world: u64, epoch: i64, slot: u32, row: &Pl
     if habitat == Habitat::Water && unit("electro") < 0.5 {
         senses.insert(Sense::Electroreception, r1(5.0 + 7.0 * unit("electro-r")));
     }
-    if matches!(habitat, Habitat::Water | Habitat::Air | Habitat::Burrow) && !senses.contains_key(&Sense::Echolocation) && unit("echo") < 0.3 {
+    if matches!(habitat, Habitat::Water | Habitat::Air | Habitat::Burrow)
+        && !senses.contains_key(&Sense::Echolocation)
+        && unit("echo") < 0.3
+    {
         senses.insert(Sense::Echolocation, r1(6.0 + 7.0 * unit("echo-r")));
     }
     if (card.temperature_c < 5.0 || habitat == Habitat::Burrow) && unit("heat") < 0.4 {
@@ -423,17 +480,34 @@ pub fn make_species(seed: WorldSeed, world: u64, epoch: i64, slot: u32, row: &Pl
     let (low, high) = row.mass_kg;
     let mass = r1(low * math::powf(high / low, unit("mass")) / g.max(0.6)); // heavier gravity -> lighter bodies
     let cold = 1.0 + (5.0 - card.temperature_c).max(0.0) / 80.0;
-    let life = clamp(r1(30.0 * math::powf(mass, 0.2) * row.life * cold * (0.7 + 0.6 * unit("life"))), 6.0, 1200.0);
+    let life = clamp(
+        r1(30.0 * math::powf(mass, 0.2) * row.life * cold * (0.7 + 0.6 * unit("life"))),
+        6.0,
+        1200.0,
+    );
     let season = clamp(math::powf(card.year_days / 365.0, 0.12), 0.8, 1.4); // long year -> rarer growth seasons (reference: a year of 365 days)
-    let adult = round_to((0.34 * life).min(life * (0.12 + 0.2 * unit("mature")) * season), 2);
+    let adult = round_to(
+        (0.34 * life).min(life * (0.12 + 0.2 * unit("mature")) * season),
+        2,
+    );
     let teen = round_to(adult * TEEN, 3);
     let old = round_to(0.8 * life, 2);
-    let night_eyes = senses.contains_key(&Sense::Sight) && card.day_hours >= 40.0 && unit("night") < 0.6;
-    let mut comm: Vec<Signal> = row.signals.iter().copied().filter(|s| senses.contains_key(&s.sense())).collect();
+    let night_eyes =
+        senses.contains_key(&Sense::Sight) && card.day_hours >= 40.0 && unit("night") < 0.6;
+    let mut comm: Vec<Signal> = row
+        .signals
+        .iter()
+        .copied()
+        .filter(|s| senses.contains_key(&s.sense()))
+        .collect();
     if comm.is_empty() {
         // s03 7.11: the first signal (enum order) the species can receive; if it can receive none,
         // [NEW] it keeps the plan's primary signal and grows a short-range sense for it.
-        match Signal::ALL.iter().copied().find(|s| senses.contains_key(&s.sense())) {
+        match Signal::ALL
+            .iter()
+            .copied()
+            .find(|s| senses.contains_key(&s.sense()))
+        {
             Some(s) => comm.push(s),
             None => {
                 senses.insert(row.signals[0].sense(), 3.0);
@@ -442,8 +516,17 @@ pub fn make_species(seed: WorldSeed, world: u64, epoch: i64, slot: u32, row: &Pl
         }
     }
     let wet = habitat == Habitat::Water || card.water >= WET; // roe needs water
-    let repro_options: Vec<(ReproMode, u32)> = row.repro.iter().copied().filter(|(m, _)| *m != ReproMode::Spawn || wet).collect();
-    let (mode, litter) = if repro_options.is_empty() { row.repro[0] } else { pick(k, &repro_options, "repro") };
+    let repro_options: Vec<(ReproMode, u32)> = row
+        .repro
+        .iter()
+        .copied()
+        .filter(|(m, _)| *m != ReproMode::Spawn || wet)
+        .collect();
+    let (mode, litter) = if repro_options.is_empty() {
+        row.repro[0]
+    } else {
+        pick(k, &repro_options, "repro")
+    };
     let social = pick(k, row.social, "social");
     let sex_system = pick(k, row.sexes, "sexes");
     let cover = pick(k, row.covers, "cover");
@@ -454,10 +537,18 @@ pub fn make_species(seed: WorldSeed, world: u64, epoch: i64, slot: u32, row: &Pl
     if habitat == Habitat::Water {
         let v = vents && row.grip >= 0.5;
         cap = cap.min(if v { 2 } else { 0 });
-        limits.push(if v { Limit::VentsOnly } else { Limit::NoFireUnderwater });
+        limits.push(if v {
+            Limit::VentsOnly
+        } else {
+            Limit::NoFireUnderwater
+        });
     } else if !fire {
         cap = cap.min(NO_FIRE_CAP);
-        limits.push(if card.air == Air::Thin { Limit::ThinAir } else { Limit::NoGrip });
+        limits.push(if card.air == Air::Thin {
+            Limit::ThinAir
+        } else {
+            Limit::NoGrip
+        });
     }
     if row.grip < 0.25 {
         cap = cap.min(1);
@@ -470,13 +561,29 @@ pub fn make_species(seed: WorldSeed, world: u64, epoch: i64, slot: u32, row: &Pl
         cap = cap.min(MACHINE_TECH - 1);
         limits.push(Limit::TightTunnels);
     }
-    let drag = if habitat != Habitat::Water { g.max(0.45) } else { 1.0 };
-    let speed = round_to(row.speed * (0.8 + 0.4 * unit("speed")) / math::sqrt(drag), 3);
-    let mut pace = clamp((0.7 + math::log2(1.0 + f64::from(litter)) / 8.0) * mode.survival(), 0.5, 1.8);
+    let drag = if habitat != Habitat::Water {
+        g.max(0.45)
+    } else {
+        1.0
+    };
+    let speed = round_to(
+        row.speed * (0.8 + 0.4 * unit("speed")) / math::sqrt(drag),
+        3,
+    );
+    let mut pace = clamp(
+        (0.7 + math::log2(1.0 + f64::from(litter)) / 8.0) * mode.survival(),
+        0.5,
+        1.8,
+    );
     if diet == Diet::Photosynth {
         pace = (pace * light).max(0.4);
     }
-    let food = diet.food() * if diet.is_plant_food() && card.water < DRY { 0.7 } else { 1.0 };
+    let food = diet.food()
+        * if diet.is_plant_food() && card.water < DRY {
+            0.7
+        } else {
+            1.0
+        };
     let (group, war) = social.group_war();
     let group = group - if mass > 800.0 { 2 } else { 0 } - if food < 0.8 { 1 } else { 0 };
     let (name_seed, name) = species_name(seed, world, epoch, slot);
@@ -519,6 +626,7 @@ pub fn make_species(seed: WorldSeed, world: u64, epoch: i64, slot: u32, row: &Pl
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use we_contracts::scales::HUMAN_SIGNALS;
     use we_contracts::validate::Record;
     use we_contracts::world::{CosmicYear, PlanetCalendar, TECH_CAP_MAX};
     use we_core::canon::Hash128;
@@ -527,7 +635,11 @@ pub(crate) mod tests {
     /// Earth-like conditions for tests; `i` varies the address.
     pub(crate) fn earthlike(seed: u64, i: i64) -> PlanetConditions {
         PlanetConditions {
-            planet: PlanetRef { seed: WorldSeed(seed), path: [i, i % 100, i % 1000, i * 17, 0], planet_id: PlanetId(i as u64 + 5) },
+            planet: PlanetRef {
+                seed: WorldSeed(seed),
+                path: [i, i % 100, i % 1000, i * 17, 0],
+                planet_id: PlanetId(i as u64 + 5),
+            },
             world_type: "terran".into(),
             star_class: "G".into(),
             star_mass_sun: 1.0,
@@ -551,7 +663,12 @@ pub(crate) mod tests {
             air_gas_constant: 287.05,
             air_cp_j_kg_k: 1004.0,
             lapse_k_per_km: 6.5,
-            calendar: Some(PlanetCalendar { months: 12, equinox_offset_s: 0.0, obliquity_deg: 23.44, tidally_locked: false }),
+            calendar: Some(PlanetCalendar {
+                months: 12,
+                equinox_offset_s: 0.0,
+                obliquity_deg: 23.44,
+                tidally_locked: false,
+            }),
         }
     }
 
@@ -571,7 +688,10 @@ pub(crate) mod tests {
         let with = 4000 - counts[0];
         // 0.62 * 0.68 = 0.42 of world-epochs have minds.
         assert!((1450..1900).contains(&with), "{counts:?}");
-        assert!(counts[1] > counts[2] && counts[2] > counts[3] && counts[3] > 0, "{counts:?}");
+        assert!(
+            counts[1] > counts[2] && counts[2] > counts[3] && counts[3] > 0,
+            "{counts:?}"
+        );
     }
 
     #[test]
@@ -581,7 +701,10 @@ pub(crate) mod tests {
         assert_eq!((card.air, card.star), (Air::Normal, StarLight::YellowDwarf));
         assert!((card.temperature_c - 14.85).abs() < 1e-9 && card.water == 0.7);
         c.sea_fraction = 0.85;
-        assert!(biocard(&c).water < OCEAN, "0.82-0.88 sea stays a land world");
+        assert!(
+            biocard(&c).water < OCEAN,
+            "0.82-0.88 sea stays a land world"
+        );
         c.sea_fraction = 0.95;
         assert_eq!(biocard(&c).water, 0.95);
         c.sea_fraction = 0.1;
@@ -646,18 +769,59 @@ pub(crate) mod tests {
             sex_system: SexSystem::Two,
             manipulator: 1.0,
             tech_cap: 16,
+            signals: vec![Signal::Speech, Signal::Gesture],
+            senses: BTreeMap::from([
+                (Sense::Sight, 12.0),
+                (Sense::Hearing, 8.0),
+                (Sense::Smell, 2.0),
+            ]),
+            night_eyes: false,
+            pace: 1.0,
+            run: true,
+            swim: true,
+            dig: true,
         };
         assert_eq!(p, want);
+        for s in Sense::ALL {
+            assert_eq!(p.reach_m(*s), s.human_reach_m(), "{s}");
+        }
+        assert_eq!(p.signals, HUMAN_SIGNALS);
         // The profile is a view of the record, for the template too: changed body data shows in it.
-        let other = Species { mass_kg: 65.0, grip: 0.9, tech_cap: 12, sex_system: SexSystem::Three, life_y: 80.0, adult_y: 20.0, ..human() }.profile();
-        assert_eq!((other.mass_kg, other.manipulator, other.tech_cap, other.sex_system), (65.0, 0.9, 12, SexSystem::Three));
+        let other = Species {
+            mass_kg: 65.0,
+            grip: 0.9,
+            tech_cap: 12,
+            sex_system: SexSystem::Three,
+            life_y: 80.0,
+            adult_y: 20.0,
+            ..human()
+        }
+        .profile();
+        assert_eq!(
+            (
+                other.mass_kg,
+                other.manipulator,
+                other.tech_cap,
+                other.sex_system
+            ),
+            (65.0, 0.9, 12, SexSystem::Three)
+        );
         assert_eq!((other.lifespan_y, other.maturity_y), (80.0, 20.0));
         assert!(other.is_human && !is_template(&other));
         assert!(p.check().is_ok());
         assert!(is_template(&p));
-        assert!(!is_template(&SpeciesProfile { lifespan_y: 71.0, ..p.clone() }));
-        assert!(!is_template(&SpeciesProfile { species_id: SpeciesId(99), ..p.clone() }));
-        assert!(!is_template(&SpeciesProfile { is_human: false, ..p }));
+        assert!(!is_template(&SpeciesProfile {
+            lifespan_y: 71.0,
+            ..p.clone()
+        }));
+        assert!(!is_template(&SpeciesProfile {
+            species_id: SpeciesId(99),
+            ..p.clone()
+        }));
+        assert!(!is_template(&SpeciesProfile {
+            is_human: false,
+            ..p
+        }));
     }
 
     #[test]
@@ -668,14 +832,26 @@ pub(crate) mod tests {
         for (slot, row) in PLANS.iter().enumerate() {
             for epoch in 0..40 {
                 let sp = make_species(seed, 77, epoch, slot as u32, row, &card, false);
-                assert_eq!(sp, make_species(seed, 77, epoch, slot as u32, row, &card, false));
+                assert_eq!(
+                    sp,
+                    make_species(seed, 77, epoch, slot as u32, row, &card, false)
+                );
                 assert!(sp.id != HUMAN_ID && !sp.template);
                 assert!(sp.mass_kg > 0.0 && (6.0..=1200.0).contains(&sp.life_y));
-                assert!(sp.teen_y < sp.adult_y && sp.adult_y <= 0.34 * sp.life_y + 0.01 && sp.adult_y < sp.old_y && sp.old_y < sp.life_y);
+                assert!(
+                    sp.teen_y < sp.adult_y
+                        && sp.adult_y <= 0.34 * sp.life_y + 0.01
+                        && sp.adult_y < sp.old_y
+                        && sp.old_y < sp.life_y
+                );
                 assert!(!sp.comm.is_empty() && sp.comm.iter().all(|s| sp.has(s.sense())));
                 assert!(sp.scene_group >= 2 && sp.tech_cap <= TECH_CAP_MAX && sp.speed > 0.0);
                 assert!((0.4..=1.8).contains(&sp.growth) && sp.abundance > 0.0);
-                assert!(row.sexes.contains(&sp.sex_system) && !sexes_of(sp.sex_system).is_empty() && sp.name.len() >= 4);
+                assert!(
+                    row.sexes.contains(&sp.sex_system)
+                        && !sexes_of(sp.sex_system).is_empty()
+                        && sp.name.len() >= 4
+                );
                 if sp.habitat == Habitat::Water {
                     assert!(!sp.fire && sp.tech_cap == 0 && sp.limited(Limit::NoFireUnderwater));
                 }
@@ -686,6 +862,11 @@ pub(crate) mod tests {
                 assert!(p.check().is_ok(), "{:?}", p.errors());
                 assert!(!p.is_human && !is_template(&p) && p.density >= 0.05);
                 assert_eq!(p.solo_mind, !row.is_collective());
+                assert_eq!(
+                    (&p.signals, &p.senses, p.night_eyes),
+                    (&sp.comm, &sp.senses, sp.night_eyes)
+                );
+                assert_eq!(p.pace, round_to(sp.speed / 2.0, 4));
             }
         }
         // Vents give aquatic species with grip a cap of 2 (s03 8.10), but no fire (s04b C.5 rule 1).
@@ -694,7 +875,10 @@ pub(crate) mod tests {
         let whale = make_species(seed, 77, 0, 0, plan_row(BodyPlan::Cetacean), &card, true);
         assert!(whale.tech_cap == 0 && whale.limited(Limit::NoFineWork));
         // Thin air: no fire on land.
-        let thin = BioCard { air: Air::Thin, ..card.clone() };
+        let thin = BioCard {
+            air: Air::Thin,
+            ..card.clone()
+        };
         let up = make_species(seed, 77, 0, 0, plan_row(BodyPlan::Upright), &thin, false);
         assert!(!up.fire && up.tech_cap == NO_FIRE_CAP && up.limited(Limit::ThinAir));
     }
@@ -703,22 +887,45 @@ pub(crate) mod tests {
     fn plan_fitness() {
         let c = earthlike(1, 1);
         let card = biocard(&c);
-        let fits: Vec<BodyPlan> = PLANS.iter().filter(|r| plan_can_live(r, &card, &c)).map(|r| r.plan).collect();
-        assert!(fits.contains(&BodyPlan::Upright) && fits.contains(&BodyPlan::Cetacean) && fits.contains(&BodyPlan::Plantlike));
+        let fits: Vec<BodyPlan> = PLANS
+            .iter()
+            .filter(|r| plan_can_live(r, &card, &c))
+            .map(|r| r.plan)
+            .collect();
+        assert!(
+            fits.contains(&BodyPlan::Upright)
+                && fits.contains(&BodyPlan::Cetacean)
+                && fits.contains(&BodyPlan::Plantlike)
+        );
         assert!(!fits.contains(&BodyPlan::Furred), "too warm");
-        assert!(!fits.contains(&BodyPlan::Squat) && !fits.contains(&BodyPlan::Flyer), "gravity");
+        assert!(
+            !fits.contains(&BodyPlan::Squat) && !fits.contains(&BodyPlan::Flyer),
+            "gravity"
+        );
         let mut ocean = c.clone();
         ocean.sea_fraction = 0.95;
         let oc = biocard(&ocean);
-        assert!(PLANS.iter().filter(|r| plan_fits(r, &oc)).all(|r| r.is_aquatic()));
+        assert!(PLANS
+            .iter()
+            .filter(|r| plan_fits(r, &oc))
+            .all(|r| r.is_aquatic()));
         let mut dry = c.clone();
         dry.sea_fraction = 0.05;
         let dc = biocard(&dry);
-        assert!(PLANS.iter().filter(|r| plan_fits(r, &dc)).all(|r| !r.is_aquatic()));
+        assert!(PLANS
+            .iter()
+            .filter(|r| plan_fits(r, &dc))
+            .all(|r| !r.is_aquatic()));
         let mut airless = c.clone();
         airless.o2_bar = 0.0;
-        assert!(PLANS.iter().filter(|r| plan_can_live(r, &card, &airless)).all(|r| r.is_aquatic()));
-        let red = BioCard { star: StarLight::BlueStar, ..card };
+        assert!(PLANS
+            .iter()
+            .filter(|r| plan_can_live(r, &card, &airless))
+            .all(|r| r.is_aquatic()));
+        let red = BioCard {
+            star: StarLight::BlueStar,
+            ..card
+        };
         assert!(!plan_fits(plan_row(BodyPlan::Plantlike), &red));
     }
 }

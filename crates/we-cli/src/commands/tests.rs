@@ -27,14 +27,20 @@ fn the_final_result_of_a_run_lists_the_scenes_a_link_error_stopped() {
 #[test]
 fn a_scene_stopped_by_the_last_deferral_is_in_the_result() {
     let (mut e, want, people) = engine_with_a_failing_scene(MemStore::new(), Point::Resolve);
-    let c = e.attach(people[0], we_world::ControlMode::External).unwrap();
+    let c = e
+        .attach(people[0], we_world::ControlMode::External)
+        .unwrap();
     let r = e.run_until_decision(Span::minutes(1)).unwrap();
     assert_eq!(r.stopped, StopReason::NeedDecision);
     e.defer(c).unwrap();
     // The run starts at its end: it makes no call that could report the failure.
     let target = e.now();
     let v = run_to(&mut e, target, false, None, |_| Ok(())).unwrap();
-    assert_eq!((v["calls"].as_u64(), &v["failed"]), (Some(0), &json!([val(&want)])), "{v}");
+    assert_eq!(
+        (v["calls"].as_u64(), &v["failed"]),
+        (Some(0), &json!([val(&want)])),
+        "{v}"
+    );
 }
 
 /// Runs 20 minutes in which a link error stops a scene and the run itself fails too: the
@@ -60,7 +66,15 @@ fn a_failed_run_names_the_scenes_stopped_before_it() {
     let break_store = |s: &Shared<MemStore>| s.0.borrow_mut().fail_next_appends(1);
     // The close fails after the only call, whose progress line `--quiet` threw away.
     let store = new_store();
-    let err = failed_run(None, &store, |_| { break_store(&store); Ok(()) }, || ());
+    let err = failed_run(
+        None,
+        &store,
+        |_| {
+            break_store(&store);
+            Ok(())
+        },
+        || (),
+    );
     assert_eq!((err.exit, err.code), (EXIT_RUNTIME, "io"), "{err}");
     assert!(err.detail.contains("injected append failure"), "{err}");
     // The progress line that carries the failure cannot be written.
@@ -77,11 +91,19 @@ fn a_failed_run_names_the_scenes_stopped_before_it() {
         Ok(())
     };
     let err = failed_run(Some(Span::minutes(1)), &store, after_report, || ());
-    assert_eq!((err.exit, err.code), (EXIT_RUNTIME, "commit_failed"), "{err}");
+    assert_eq!(
+        (err.exit, err.code),
+        (EXIT_RUNTIME, "commit_failed"),
+        "{err}"
+    );
     // The call that stops the scene cannot commit, so it returns no report.
     let store = new_store();
     let err = failed_run(None, &store, |_| Ok(()), || break_store(&store));
-    assert_eq!((err.exit, err.code), (EXIT_RUNTIME, "commit_failed"), "{err}");
+    assert_eq!(
+        (err.exit, err.code),
+        (EXIT_RUNTIME, "commit_failed"),
+        "{err}"
+    );
 }
 
 /// A fresh bare save of two people (`we new`).
@@ -180,7 +202,11 @@ fn verify_reports_another_snapshot_format_with_and_without_replay() {
         );
         // The other fields of that format are not read, so nothing is said about them.
         let names = &v["versions"]["names_generator"];
-        assert_eq!((&names["save"], &names["match"]), (&Value::Null, &Value::Null), "{v}");
+        assert_eq!(
+            (&names["save"], &names["match"]),
+            (&Value::Null, &Value::Null),
+            "{v}"
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -209,8 +235,8 @@ fn verify_reports_another_names_generator_with_and_without_replay() {
 #[test]
 fn a_manifest_that_disagrees_with_the_log_fails_verification() {
     let current = new_save("manifest-current");
-    let older = std::env::temp_dir()
-        .join(format!("we-cli-cmd-{}-manifest-older", std::process::id()));
+    let older =
+        std::env::temp_dir().join(format!("we-cli-cmd-{}-manifest-older", std::process::id()));
     let sound = DirStore::open_read_only(&current)
         .unwrap()
         .current_snapshot()
@@ -223,8 +249,14 @@ fn a_manifest_that_disagrees_with_the_log_fails_verification() {
     // Nor does a stamp of the snapshot, which no command reads from a damaged save.
     let stamps = [
         ("the stamps of this build", None),
-        ("another format", Some(("format", json!(SNAPSHOT_FORMAT - 1)))),
-        ("another names generator", Some(("names_generator", json!("5a".repeat(16))))),
+        (
+            "another format",
+            Some(("format", json!(SNAPSHOT_FORMAT - 1))),
+        ),
+        (
+            "another names generator",
+            Some(("names_generator", json!("5a".repeat(16)))),
+        ),
     ];
     for (case, stamp) in stamps {
         let mut snap: Value = serde_json::from_slice(&sound).unwrap();
@@ -240,12 +272,23 @@ fn a_manifest_that_disagrees_with_the_log_fails_verification() {
         assert_eq!(v["problems"], json!(["manifest_mismatch"]), "{case}: {v}");
         for stamp in ["snapshot_format", "names_generator"] {
             let stamp = &v["versions"][stamp];
-            assert_eq!((&stamp["save"], &stamp["match"]), (&Value::Null, &Value::Null), "{case}: {v}");
+            assert_eq!(
+                (&stamp["save"], &stamp["match"]),
+                (&Value::Null, &Value::Null),
+                "{case}: {v}"
+            );
         }
         let (exit, v) = verify(&older, true);
         assert_eq!(exit, EXIT_VERIFY, "{case}: {v}");
-        assert_eq!(v["problems"], json!(["manifest_mismatch", "replay"]), "{case}: {v}");
-        assert_eq!(v["replay"]["error"]["code"], "manifest_mismatch", "{case}: {v}");
+        assert_eq!(
+            v["problems"],
+            json!(["manifest_mismatch", "replay"]),
+            "{case}: {v}"
+        );
+        assert_eq!(
+            v["replay"]["error"]["code"], "manifest_mismatch",
+            "{case}: {v}"
+        );
 
         // The same save, the same answer: a read-only open, a writable one and an in-memory copy.
         let (mut input, mut out) = (std::io::empty(), Vec::<u8>::new());
@@ -298,7 +341,11 @@ fn a_manifest_that_disagrees_with_the_log_fails_verification() {
         ];
         for (name, result) in opened {
             let e = result.expect_err(name);
-            assert_eq!((e.exit, e.code), (EXIT_VERIFY, "manifest_mismatch"), "{case}, {name}: {e}");
+            assert_eq!(
+                (e.exit, e.code),
+                (EXIT_VERIFY, "manifest_mismatch"),
+                "{case}, {name}: {e}"
+            );
         }
     }
     let _ = std::fs::remove_dir_all(&current);
@@ -310,8 +357,7 @@ fn a_manifest_that_disagrees_with_the_log_fails_verification() {
 #[test]
 fn an_intact_save_of_another_build_is_not_reported_as_damaged() {
     let current = new_save("other-build-source");
-    let other = std::env::temp_dir()
-        .join(format!("we-cli-cmd-{}-other-build", std::process::id()));
+    let other = std::env::temp_dir().join(format!("we-cli-cmd-{}-other-build", std::process::id()));
     let mut snap = saved_snapshot(&current).unwrap().expect("a snapshot");
     snap["cfg"]["gone_key"] = json!(1);
     snap["names_generator"] = json!("5a".repeat(16));
@@ -336,7 +382,11 @@ fn an_intact_save_of_another_build_is_not_reported_as_damaged() {
             assert_eq!(v["snapshot_errors"], json!([]), "{v}");
             for stamp in ["snapshot_format", "names_generator"] {
                 let stamp = &v["versions"][stamp];
-                assert_eq!((&stamp["save"], &stamp["match"]), (&Value::Null, &Value::Null), "{v}");
+                assert_eq!(
+                    (&stamp["save"], &stamp["match"]),
+                    (&Value::Null, &Value::Null),
+                    "{v}"
+                );
             }
             assert_eq!(v["world_file"], uncompared_world_file(), "{v}");
         }
@@ -393,7 +443,11 @@ fn a_tampered_snapshot_is_not_a_version_mismatch() {
     // Nothing of it was compared: null, not a match.
     for stamp in ["snapshot_format", "names_generator"] {
         let stamp = &v["versions"][stamp];
-        assert_eq!((&stamp["save"], &stamp["match"]), (&Value::Null, &Value::Null), "{v}");
+        assert_eq!(
+            (&stamp["save"], &stamp["match"]),
+            (&Value::Null, &Value::Null),
+            "{v}"
+        );
     }
     assert_eq!(v["world_file"], uncompared_world_file(), "{v}");
     // Nor is world.json blamed for a snapshot that is not even JSON.
@@ -438,15 +492,23 @@ fn a_snapshot_without_a_names_generator_hash_fails_verification() {
             let snap = snap.as_object_mut().unwrap();
             match hash {
                 None => snap.remove("names_generator").expect("the hash is stored"),
-                Some(h) => snap.insert("names_generator".into(), json!(h)).unwrap_or_default(),
+                Some(h) => snap
+                    .insert("names_generator".into(), json!(h))
+                    .unwrap_or_default(),
             };
         });
         let (exit, v) = verify(&dir, false);
         assert_eq!(exit, EXIT_VERIFY, "{hash:?}: {v}");
         assert_eq!(v["problems"], json!(["snapshot"]), "{hash:?}: {v}");
         let names = &v["versions"]["names_generator"];
-        assert_eq!((&names["save"], &names["match"]), (&Value::Null, &Value::Null), "{v}");
-        let detail = v["snapshot_errors"][0]["detail"].as_str().expect("a detail");
+        assert_eq!(
+            (&names["save"], &names["match"]),
+            (&Value::Null, &Value::Null),
+            "{v}"
+        );
+        let detail = v["snapshot_errors"][0]["detail"]
+            .as_str()
+            .expect("a detail");
         assert!(detail.contains("names_generator"), "{detail}");
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -461,7 +523,9 @@ fn an_undecodable_snapshot_spec_does_not_blame_the_world_file() {
     let (exit, v) = verify(&dir, false);
     assert_eq!(exit, EXIT_VERIFY, "{v}");
     assert_eq!(v["problems"], json!(["snapshot"]), "{v}");
-    let detail = v["snapshot_errors"][0]["detail"].as_str().expect("a detail");
+    let detail = v["snapshot_errors"][0]["detail"]
+        .as_str()
+        .expect("a detail");
     assert!(detail.contains("gone_key"), "{detail}");
     assert_eq!(v["world_file"]["seed_match"], true, "{v}");
     assert_eq!(v["world_file"]["genesis_match"], Value::Null, "{v}");
@@ -497,7 +561,10 @@ fn a_rollback_to_a_save_point_of_another_build_exits_with_the_version_code() {
             .unwrap()
             .seq;
         record
-            .commit(Some(SnapshotWrite { bytes: current.clone(), keep: false }))
+            .commit(Some(SnapshotWrite {
+                bytes: current.clone(),
+                keep: false,
+            }))
             .unwrap();
         drop(record);
         let err = cmd_rollback(&RollbackArgs {
@@ -509,7 +576,10 @@ fn a_rollback_to_a_save_point_of_another_build_exits_with_the_version_code() {
         // Refused before the record was rewound: the current snapshot is still the one of this
         // build (the open before the refusal only appended its `Resumed` row).
         let record = Record::open(DirStore::open_read_only(&dir).unwrap()).unwrap();
-        assert!(record.load_snapshot().unwrap() == Some(current), "{key}: the current snapshot is kept");
+        assert!(
+            record.load_snapshot().unwrap() == Some(current),
+            "{key}: the current snapshot is kept"
+        );
         drop(record);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -582,7 +652,12 @@ fn a_run_with_a_bad_span_keeps_the_saved_config() {
     ] {
         args.span = bad;
         let err = cmd_run(&args, &mut io).unwrap_err();
-        assert_eq!((err.exit, err.code), (EXIT_USAGE, "span"), "{:?}: {err}", args.span);
+        assert_eq!(
+            (err.exit, err.code),
+            (EXIT_USAGE, "span"),
+            "{:?}: {err}",
+            args.span
+        );
         assert_eq!(saved_config(&dir).unwrap(), saved, "{:?}", args.span);
         assert_eq!(head(), before, "{:?}", args.span);
     }
@@ -590,8 +665,128 @@ fn a_run_with_a_bad_span_keeps_the_saved_config() {
     args.span = span(None, None, Some(1), None);
     cmd_run(&args, &mut io).unwrap();
     let cfg = saved_config(&dir).unwrap();
-    assert_eq!((cfg.snapshot_every_rows, cfg.skip_threshold_days), (every, days));
+    assert_eq!(
+        (cfg.snapshot_every_rows, cfg.skip_threshold_days),
+        (every, days)
+    );
     let _ = std::fs::remove_file(&file);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `we verify` beside a writer that commits between the open and the check: the pass is repeated.
+#[test]
+fn verify_beside_a_writer_finds_no_damage() {
+    let dir = new_save("verify-beside-writer");
+    let every = saved_config(&dir).unwrap().snapshot_every_rows + 1;
+    let mut torn = Vec::new();
+    let check = read_unless_torn(
+        || DirStore::open_read_only(&dir).map_err(CliError::from),
+        |store| {
+            if torn.is_empty() {
+                recommit(&dir, |snap| {
+                    snap["cfg"]["snapshot_every_rows"] = json!(every)
+                });
+            }
+            let c = check_record(store);
+            torn.push(c.torn);
+            c
+        },
+        |c| c.torn,
+    )
+    .unwrap();
+    assert_eq!(
+        torn,
+        [true, false],
+        "the race is real, and the second pass is whole"
+    );
+    assert!(check.problems.is_empty(), "{:?}", check.problems);
+    assert!(check.snapshot_readable && check.version_ok && check.data_ok);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A run refused for its target writes nothing either: the changed configuration would else hold
+/// for every run after it.
+#[test]
+fn a_refused_target_keeps_the_saved_config() {
+    let dir = new_save("bad-target");
+    let saved = saved_config(&dir).unwrap();
+    let head = || DirStore::open_read_only(&dir).unwrap().head().seq;
+    let now = || {
+        let store = DirStore::open_read_only(&dir).unwrap();
+        Engine::open_read_only(store, None).unwrap().now()
+    };
+    let (before, start) = (head(), now());
+    let every = saved.snapshot_every_rows + 1;
+    let (mut input, mut out) = (std::io::empty(), Vec::<u8>::new());
+    let mut io = Io {
+        input: &mut input,
+        out: &mut out,
+        pretty: false,
+    };
+    let past = start.checked_add(Span::minutes(-1)).unwrap();
+    for (years, until, code) in [
+        (Some(10_001.0), None, "span_too_long"),
+        (None, Some(past.to_string()), "past_target"),
+    ] {
+        let mut args = run_args(&dir, 1, Some(every));
+        args.span = SpanArgs {
+            days: None,
+            years,
+            minutes: None,
+            until,
+        };
+        let err = cmd_run(&args, &mut io).unwrap_err();
+        assert_eq!((err.exit, err.code), (EXIT_USAGE, code), "{err}");
+        assert_eq!(saved_config(&dir).unwrap(), saved, "{code}");
+        assert_eq!(head(), before, "{code}: not even a `Resumed` row");
+    }
+    // With a good target the same change is stored.
+    cmd_run(&run_args(&dir, 1, Some(every)), &mut io).unwrap();
+    assert_eq!(saved_config(&dir).unwrap().snapshot_every_rows, every);
+    assert_eq!(now(), start.checked_add(Span::minutes(1)).unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_longest_run_is_allowed_and_one_minute_more_is_not() {
+    let now = Instant::at_minute(1000);
+    let most = MAX_RUN_YEARS * MINUTES_PER_YEAR;
+    assert_eq!(most, 5_256_000_000);
+    let run = |minutes: i64, live: bool| RunEnd::After(Span::minutes(minutes)).allowed(now, live);
+    assert_eq!(run(most, false).unwrap(), Instant::at_minute(1000 + most));
+    let err = run(most + 1, false).unwrap_err();
+    assert_eq!((err.exit, err.code), (EXIT_USAGE, "span_too_long"), "{err}");
+    // A live run is cut into slices.
+    assert!(run(most, true).is_ok() && run(most + 1, true).is_ok());
+    // The instant of the clock itself is no past.
+    assert_eq!(RunEnd::At(now).allowed(now, false).unwrap(), now);
+}
+
+/// After a writer that did not close, the snapshot is behind the log; the clock is that of the log.
+#[test]
+fn the_target_is_measured_from_the_last_committed_instant() {
+    let dir = new_save("target-after-crash");
+    let saved = saved_config(&dir).unwrap();
+    let mut e = open_engine(open_dir(&dir).unwrap(), None).unwrap();
+    let start = e.now();
+    e.advance(Span::minutes(60)).unwrap();
+    drop(e);
+    let (mut input, mut out) = (std::io::empty(), Vec::<u8>::new());
+    let mut io = Io {
+        input: &mut input,
+        out: &mut out,
+        pretty: false,
+    };
+    let mut args = run_args(&dir, 1, Some(saved.snapshot_every_rows + 1));
+    args.span = SpanArgs {
+        days: None,
+        years: None,
+        minutes: None,
+        until: Some(start.checked_add(Span::minutes(30)).unwrap().to_string()),
+    };
+    let err = cmd_run(&args, &mut io).unwrap_err();
+    assert_eq!((err.exit, err.code), (EXIT_USAGE, "past_target"), "{err}");
+    assert_eq!(saved_config(&dir).unwrap(), saved);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -644,7 +839,11 @@ fn an_anchor_that_cannot_be_written_is_in_the_result_and_in_verify() {
     let dir = new_save("anchor-lag");
     let mut record = Record::open(DirStore::open(&dir).unwrap()).unwrap();
     let bytes = record.load_snapshot().unwrap().expect("a snapshot");
-    let to = record.commit(Some(SnapshotWrite { bytes, keep: true })).unwrap().seq.0;
+    let to = record
+        .commit(Some(SnapshotWrite { bytes, keep: true }))
+        .unwrap()
+        .seq
+        .0;
     drop(record);
     let run = || {
         let (mut input, mut out) = (std::io::empty(), Vec::<u8>::new());
@@ -653,7 +852,10 @@ fn an_anchor_that_cannot_be_written_is_in_the_result_and_in_verify() {
             out: &mut out,
             pretty: false,
         };
-        cmd_run(&run_args(&dir, 1, None), &mut io).unwrap().value.expect("a summary")
+        cmd_run(&run_args(&dir, 1, None), &mut io)
+            .unwrap()
+            .value
+            .expect("a summary")
     };
     let rollback = || {
         let args = RollbackArgs {
@@ -674,7 +876,11 @@ fn an_anchor_that_cannot_be_written_is_in_the_result_and_in_verify() {
     assert_eq!((exit, &v["problems"]), (EXIT_OK, &json!([])), "{v}");
     let lag = v["record"]["anchor_lag"].as_str().unwrap_or_default();
     let head = v["record"]["head"].as_u64().expect("a head");
-    assert_eq!(lag, format!("anchor at row {to}, head at row {head}"), "{v}");
+    assert_eq!(
+        lag,
+        format!("anchor at row {to}, head at row {head}"),
+        "{v}"
+    );
     // The next writer catches it up.
     std::fs::remove_dir(&blocked).unwrap();
     for (name, v) in [("run", run()), ("rollback", rollback())] {
@@ -692,8 +898,7 @@ fn a_failed_close_keeps_the_engine_error() {
         persons: 2,
         ..Default::default()
     };
-    let mut e =
-        Engine::genesis(WorldSeed(78), &spec, base_config(true), MemStore::new()).unwrap();
+    let mut e = Engine::genesis(WorldSeed(78), &spec, base_config(true), MemStore::new()).unwrap();
     close(&mut e).unwrap();
     let mut e = Engine::open_read_only(e.into_store(), None).unwrap();
     let err = close(&mut e).unwrap_err();

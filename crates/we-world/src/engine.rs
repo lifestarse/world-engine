@@ -106,6 +106,35 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// of its year (`PEvent.frac`), the configuration the place of a bare world (`EngineConfig::bare_place`), and the
 /// states of the weather, the planet, the polity and the cataclysms have new numbers of their own. The log
 /// after an older snapshot would be replayed in other air, under another calendar and with other disasters.
+/// 19 (DECISIONS.md, the entries from 80 on: the parts of the engine act on each other). One number for all of it.
+/// Clock and place: a site holds the exact day of its calendar (`SiteState.local_day`), its townspeople as a share
+/// (`urban_share`), its species, its reasons and its ground, and follows the tier of the year; it keeps its province
+/// (`society`), what its people were lost to (`losses`; `pop_anchor` is the count without them) and the instant up to
+/// which its births are lived (`vital_done`). The world keeps the seed of its languages (`WorldState.lang_seed`), and
+/// `Snapshot.rosters` holds one epoch per settlement with residents, with all it is drawn from.
+/// Hazards: the events of a local day are drawn when it begins and strike at their own minute (`HazardLedger.ahead`,
+/// `shocks_done`, `aftershocks`), who is in a scene keeps since when (`Person.held_since`), the news of a loss and
+/// the repairs are in `WideState`, a plot keeps its snow (`Plot.snow`), the land store the strikes of days it has not
+/// ticked, the hazard ledger the water standing at places, and the world the struck ground not told yet.
+/// Persons: a person keeps the hours that passed without a decision and the meals they owe (`PlanExt.off`), why it did
+/// not work on the last day (`PlanExt.no_work`), a pregnancy (`maternity`), a journey and the home it left (`journey`,
+/// `left`), the kit of its country (`issued`), its given name, whether it lives in town (`PersonCore.in_town`) and in
+/// the household of its child (`lives_in`), whom it succeeded as head (`succeeded`), and its job whether it is paid in
+/// food (`Job.food`). Deaths wait for their estate in `WorldState.open_deaths`; who knows whom is in
+/// `WorldState.acquainted`.
+/// Bodies and things: bodies hold food poisonings, the world the instant up to which each food is aged, and exposure is
+/// rolled by the local day; a thing can lie inside another one (the third form of `ItemAt`) and keeps its burnt time;
+/// the locks of things (`WorldState::locked`), the held results of long social acts and the open offers (`ActsExt`).
+/// Law and country: a law case knows the site, the things and the wounds of its deed; captivity is held once, in
+/// `SocietyStore.captives` (`Captive.captor` is typed, `side` is gone), and `LinkWorldData` has neither `captives` nor
+/// `law_queue`; battles and fines are kept by year (`SocietyStore.outside`).
+/// Scenes: a scene actor carries the profile of his native species (`SceneActor.species`), his sight, his lost hands and
+/// the load the scene has no items for, a body and its mover the pace of the species (`BodyProfile.pace`,
+/// `MoverView.pace`), and a heard line the sense it came by (`HeardItem.channel`); the run keeps the words, the unheard
+/// sounds and the felt deeds that are not told yet; hiding has its instant (`Marks.hidden_since`).
+/// Control: a session keeps a deferral apart from the autopilot, the account of the time lived without a decision
+/// (`Session.lived`), its news and what is left of its last intent; menus and handles name doors, journeys and
+/// settlements (`MenuKind`, `HKey`), and the place graphs have the doors of the houses.
 ///
 /// `Snapshot::decode` refuses every other number, so it must rise with every change of the snapshot
 /// layout or its meaning, and with every change of an RNG domain name or draw key layout outside
@@ -115,7 +144,7 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// The number is all that tells two layouts apart at a load, so one number never stands for two
 /// layouts: a merge that brings in another layout takes the next free number and says here what
 /// changed, also when both sides carry the same number and git reports no conflict (DECISIONS 29).
-pub const SNAPSHOT_FORMAT: u32 = 18;
+pub const SNAPSHOT_FORMAT: u32 = 19;
 
 /// \[NEW\] (DECISIONS 66) The longest span of one `advance` or `run_until_decision`, in standard years. A long skip
 /// keeps the rows of every site and every year in memory until its commit, so its length is bounded; a
@@ -199,8 +228,8 @@ pub(crate) struct Snapshot {
     pub spec: GenesisSpec,
     pub cfg: EngineConfig,
     pub info: GenesisInfo,
-    /// Which generation of residents the roster of the home settlement is (the roster itself is derived).
-    pub roster: genesis::RosterEpoch,
+    /// Which generation of residents fills each settlement, in site order (the rosters themselves are derived from it).
+    pub rosters: Vec<genesis::RosterEpoch>,
     /// The world state (the whereabouts registry included, with the movements since the last hazard pass).
     pub state: WorldState,
     pub link: LinkWorldData,
@@ -253,7 +282,7 @@ struct SnapshotRef<'a> {
     spec: &'a GenesisSpec,
     cfg: &'a EngineConfig,
     info: &'a GenesisInfo,
-    roster: genesis::RosterEpoch,
+    rosters: Vec<genesis::RosterEpoch>,
     state: &'a WorldState,
     link: &'a LinkWorldData,
     scenes: Vec<&'a SceneRun>,
@@ -289,9 +318,9 @@ pub struct Engine<S: EventStore> {
     /// Derived: the place graph of every site with materialised people, as of the last
     /// `refresh_places` (saved only while the state has moved on: `Snapshot.places`).
     pub(crate) graphs: BTreeMap<SiteId, SiteGraph>,
-    /// The statistical resident roster of the home settlement (owner decision 10): derived from the seed,
-    /// the spec and its epoch, and the snapshot keeps the epoch.
-    pub(crate) roster: genesis::Roster,
+    /// The statistical resident rosters of the settlements that have residents (owner decision 10): each derived
+    /// from the seed and its epoch, and the snapshot keeps the epochs. The home always has one.
+    pub(crate) rosters: BTreeMap<SiteId, genesis::Roster>,
     pub(crate) record: Record<S>,
     /// Replay of a save: nothing is appended to the record.
     pub(crate) replaying: bool,
@@ -315,6 +344,9 @@ pub struct Engine<S: EventStore> {
     /// The things moved by the effects applied since the running `Engine::moves_of` began (scene.rs;
     /// None: none is running). Never serialized.
     pub(crate) moves_seen: Option<BTreeSet<we_core::id::ItemId>>,
+    /// Whom the things thrown by the running effects were thrown at: they fall at his feet (scene/gear.rs, which
+    /// clears it). Never serialized.
+    pub(crate) thrown_at: BTreeMap<we_core::id::ItemId, ActorId>,
 }
 
 /// The named files of `crates/` as embedded tables.
@@ -405,13 +437,14 @@ impl<S: EventStore> Engine<S> {
         let derived = genesis::derive(seed, spec, &cfg)?;
         let (or, gaps) = genesis::oracles(seed, spec, &cfg, &derived, Epoch::new(derived.start()));
         let (st, sim_events, info) = genesis::populate(seed, spec, &cfg, &derived, &or)?;
-        let roster = genesis::roster(
-            seed,
-            spec,
-            &cfg,
-            &derived,
-            genesis::first_epoch(&derived, &st),
-        )?;
+        let epochs = genesis::first_epochs(spec, &cfg, &derived, &st, &or);
+        let rosters = genesis::plan_rosters(seed, epochs, &or)?;
+        if !rosters.contains_key(&info.home_site) {
+            return Err(GenesisError::Sim(format!(
+                "no roster for the home {:?}",
+                info.home_site
+            )));
+        }
         let mut e = Engine {
             cfg,
             seed,
@@ -429,7 +462,7 @@ impl<S: EventStore> Engine<S> {
             reported_dead: BTreeSet::new(),
             ended: false,
             graphs: BTreeMap::new(),
-            roster,
+            rosters,
             record,
             replaying: false,
             events: 0,
@@ -441,6 +474,7 @@ impl<S: EventStore> Engine<S> {
             failures: Vec::new(),
             acts_ext: Default::default(),
             moves_seen: None,
+            thrown_at: BTreeMap::new(),
         };
         if let Some(model) = e.derived.model.clone() {
             let rec = model.materialized();
@@ -468,6 +502,9 @@ impl<S: EventStore> Engine<S> {
                 .map(|(id, _)| id)
                 .collect();
         e.refresh_places();
+        // The hazards of the day the world begins in: drawn before anybody lives it.
+        let rows = we_sim::hazards::draw_open_days(&mut e.st, &e.or);
+        e.log_sim_at(rows);
         let persons = e.st.people.len() as u32;
         let (site, year) = (e.info.home_site, e.info.year);
         e.emit(WorldEvent::Started {
@@ -514,9 +551,20 @@ impl<S: EventStore> Engine<S> {
         self.record.into_store()
     }
     /// The statistical resident roster of the home settlement: every household of it, whether
-    /// materialised yet or not (owner decision 10).
+    /// materialised yet or not (owner decision 10). It is always there: genesis plans it or fails, and a load
+    /// without it is refused.
     pub fn roster(&self) -> &genesis::Roster {
-        &self.roster
+        self.rosters
+            .get(&self.info.home_site)
+            .expect("the home has a roster")
+    }
+    /// The rosters of all settlements that have residents, the home's among them.
+    pub fn rosters(&self) -> &BTreeMap<SiteId, genesis::Roster> {
+        &self.rosters
+    }
+    /// What the rosters are planned from, in site order (the saved part of them).
+    pub(crate) fn epochs(&self) -> Vec<genesis::RosterEpoch> {
+        self.rosters.values().map(|r| r.epoch.clone()).collect()
     }
 }
 

@@ -15,9 +15,10 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use we_body::body::Body;
 use we_body::types::{HeadPos, LocCause};
+use we_contracts::actions::CodeKey;
 use we_contracts::env::{EnvPoint, WaterAt};
-use we_contracts::keys::{SceneKey, SideId};
-use we_contracts::scales::{CastTier, FightStatus, Light, SceneKind, SightLevel};
+use we_contracts::keys::{PropKey, SceneKey, SideId};
+use we_contracts::scales::{CastTier, FightStatus, Light, SceneKind, SightLevel, WadeLevel};
 use we_contracts::scene::{CastRole, SceneSpec};
 use we_core::geo::Xy;
 use we_core::id::{ActorId, PersonId, PlaceId, SceneId, SiteId};
@@ -36,6 +37,9 @@ pub struct EnvCache {
     pub water_hour: Option<i64>,
     #[serde(default)]
     pub water: Option<WaterAt>,
+    /// The flood water at the scene place and the weather hour of its temperature.
+    #[serde(default)]
+    pub flood: Option<(i64, WaterAt)>,
 }
 
 /// Default standing height when a body has none, m (\[NEW\] \[unverified\]).
@@ -69,11 +73,10 @@ pub(crate) fn put_under(scene: &Scene, a: ActorId, b: &Body, fight_move: Option<
     }
 }
 
-/// The sky over a point at an instant, in a world with a planet model (`Engine::outdoor_sky`).
+/// The weather over a point at an instant, in a world with a planet model (`Engine::outdoor_sky`).
 struct OutdoorSky {
     wx: we_sim::EngineWeather,
     hour: we_environ::weather::WeatherHour,
-    view: we_sky::light::SkyView,
 }
 
 /// A pursuit to open after a fight scene closed in flight (w3 8.10).
@@ -101,6 +104,12 @@ impl<S: EventStore> Engine<S> {
         let Some((lat, lon)) = self.st.sites.get(site).map(|x| (x.lat, x.lon)) else {
             return;
         };
+        let height = s
+            .actors
+            .values()
+            .map(|a| a.sheet.height_m)
+            .find(|h| h.is_finite() && *h > 0.0)
+            .unwrap_or(DEFAULT_HEIGHT_M);
         let Some(model) = self.or.model.clone() else {
             // A bare world (no planet model): the coarse weather oracle and the sky light of the
             // site, without water detail (w3 3.6.1, \[NEW\] fallback).
@@ -117,10 +126,15 @@ impl<S: EventStore> Engine<S> {
             };
             // No sky: the constant light of a bare world reads as a sun above the horizon. No
             // terrain: the slope is None, level ground.
-            let hour = surround::sample_hour(&w, self.or.bare.sun_elev_deg, 1000.0 * self.or.bare.physics.pressure_bar);
+            let hour = surround::sample_hour(
+                &w,
+                self.or.bare.sun_elev_deg,
+                1000.0 * self.or.bare.physics.pressure_bar,
+            );
             let out = surround::outside_point(&hour, lux, ground, None);
             s.env = Some(surround::inside_point(&out, s.light, None));
             s.outside = Some(out);
+            self.flood_scene(s, site, at, height, None, c);
             return;
         };
         let sky = match self.outdoor_sky(&model, lat, lon, at) {
@@ -143,19 +157,84 @@ impl<S: EventStore> Engine<S> {
             return;
         };
         let out = surround::outside_point(&sky.hour, lux, ground, Some(slope));
-        let height = s
-            .actors
-            .values()
-            .map(|a| a.sheet.height_m)
-            .find(|h| h.is_finite() && *h > 0.0)
-            .unwrap_or(DEFAULT_HEIGHT_M);
         let w = if water {
-            self.water_of(&model, &sky.wx, (lat, lon), at, sky.view.flux_ratio, height, c)
+            self.water_of(&model, &sky.wx, (lat, lon), at, height, c)
         } else {
             None
         };
         s.env = Some(surround::inside_point(&out, s.light, w));
         s.outside = Some(out);
+        self.flood_scene(s, site, at, height, Some((&sky.wx, (lat, lon))), c);
+    }
+
+    /// The flood standing at the place of the scene (the world's hazard ledger), over its environment.
+    /// `sky`: the weather and the point of a world with a planet; without it the temperature of the
+    /// water is a gap of the point.
+    fn flood_scene(
+        &mut self,
+        s: &mut Scene,
+        site: SiteId,
+        at: Instant,
+        height: f64,
+        sky: Option<(&we_sim::EngineWeather, (f64, f64))>,
+        c: &mut EnvCache,
+    ) {
+        let Some(f) = we_sim::flood::at(&self.st, site, s.place, at).cloned() else {
+            c.flood = None;
+            return;
+        };
+        let hour = sky.map_or(0, |(wx, _)| wx.base.weather_hour_index(at));
+        let kept = c
+            .flood
+            .as_ref()
+            .filter(|(h, w)| *h == hour && w.depth_m == f.depth_m && w.flow_ms == f.flow_ms)
+            .map(|(_, w)| w.clone());
+        let water = match kept {
+            Some(w) => w,
+            None => {
+                // Water that came down the valley: it has lived in the weather of the hours before
+                // like any water of its depth.
+                let temp = sky.and_then(|(wx, p)| self.water_temp(wx, p, hour, f.depth_m));
+                let t = temp.as_ref().and_then(|x| x.valid_c());
+                let (Ok(bottom), Ok(kind)) = (PropKey::new("unknown"), PropKey::new("flood"))
+                else {
+                    return;
+                };
+                let why = if temp.is_some() {
+                    "env.water.window"
+                } else {
+                    "env.water.no_history"
+                };
+                WaterAt {
+                    depth_m: f.depth_m,
+                    flow_ms: f.flow_ms,
+                    flow_to: None,
+                    temp_c: t,
+                    temp_gap: if t.is_none() {
+                        CodeKey::new(why).ok()
+                    } else {
+                        None
+                    },
+                    temp_hours_needed: t
+                        .is_none()
+                        .then(|| we_environ::water_temp::hours_needed(f.depth_m)),
+                    bottom,
+                    kind,
+                    wade: we_contracts::env::wade_level(
+                        f.depth_m,
+                        height,
+                        we_contracts::env::SWIM_DEPTH_FRAC,
+                    )
+                    .unwrap_or(WadeLevel::Swim),
+                    lake_depth_m: None,
+                    temp_window_full: temp.as_ref().is_some_and(|x| x.full()),
+                }
+            }
+        };
+        c.flood = Some((hour, water.clone()));
+        if let Some(e) = s.env.as_mut() {
+            surround::flood_point(e, water);
+        }
     }
 
     /// The open ground at the point of a scene in `light`, for its environment. Without weather there
@@ -189,8 +268,8 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// The sky and the weather hour over a point of a world with a planet model. The light they give
-    /// is `lux_of`.
+    /// The weather and its hour over a point of a world with a planet model, under the dust of a
+    /// cataclysm. The light is `lux_of`.
     fn outdoor_sky(
         &self,
         model: &we_cosmos::assembly::PlanetModel,
@@ -198,14 +277,13 @@ impl<S: EventStore> Engine<S> {
         lon: f64,
         at: Instant,
     ) -> Result<OutdoorSky, String> {
-        let wx = we_sim::EngineWeather::from_model(model, self.st.epoch);
+        let wx = we_sim::EngineWeather::from_model(model, self.st.epoch)
+            .under(self.or.cataclysm.clone());
         let hour = wx
             .hour(lat, lon, at)
             .map(|h| we_environ::weather::WeatherHour::from(&h))
             .ok_or("no weather hour")?;
-        let view = we_sky::light::sky_view(&model.sky, lat, lon, self.st.epoch.seconds(at))
-            .map_err(|e| e.to_string())?;
-        Ok(OutdoorSky { wx, hour, view })
+        Ok(OutdoorSky { wx, hour })
     }
 
     /// Temperature of the open water of a site at `at`, C, for an act that draws from it (w3 3.16). None
@@ -220,7 +298,14 @@ impl<S: EventStore> Engine<S> {
                 return None;
             }
         };
-        let water = self.water_of(&model, &sky.wx, (lat, lon), at, sky.view.flux_ratio, DEFAULT_HEIGHT_M, &mut EnvCache::default());
+        let water = self.water_of(
+            &model,
+            &sky.wx,
+            (lat, lon),
+            at,
+            DEFAULT_HEIGHT_M,
+            &mut EnvCache::default(),
+        );
         water?.temp_c
     }
 
@@ -231,7 +316,6 @@ impl<S: EventStore> Engine<S> {
         wx: &we_sim::EngineWeather,
         (lat, lon): (f64, f64),
         at: Instant,
-        flux: f64,
         height: f64,
         c: &mut EnvCache,
     ) -> Option<WaterAt> {
@@ -247,40 +331,7 @@ impl<S: EventStore> Engine<S> {
         };
         let law = model.planet.channel_law();
         let temp = match we_environ::water::body_depth(&h, &law) {
-            Ok(depth) if flux.is_finite() && flux > 0.0 => {
-                let (start, _) = surround::temp_window(hour, depth);
-                let mut rows = Vec::new();
-                let mut i = start;
-                let mut ok = true;
-                let p = we_sky::weather::engine::WeatherPoint::new(lat, lon);
-                while i <= hour {
-                    let k = ((hour - i + 1) as usize).min(surround::WEATHER_CHUNK_H);
-                    match wx.engine.hours(p, i, k) {
-                        Ok(r) => rows.extend(r.iter().map(we_environ::weather::WeatherHour::from)),
-                        Err(e) => {
-                            self.gap("water.temp", e.to_string());
-                            ok = false;
-                            break;
-                        }
-                    }
-                    i += k as i64;
-                }
-                if ok {
-                    match surround::water_temp_of(&rows, depth, flux) {
-                        Ok(s) => Some(s),
-                        Err(e) => {
-                            self.gap("water.temp", e);
-                            None
-                        }
-                    }
-                } else {
-                    None
-                }
-            }
-            Ok(_) => {
-                self.gap("water.temp", "no stellar flux");
-                None
-            }
+            Ok(depth) => self.water_temp(wx, (lat, lon), hour, depth),
             Err(code) => {
                 self.gap("water.temp", code);
                 None
@@ -294,22 +345,74 @@ impl<S: EventStore> Engine<S> {
         w
     }
 
+    /// Temperature state of a water body of this mean depth at weather hour `hour`: the weather of the
+    /// hours before, each with the starlight of its own hour. None with the gap `water.temp`.
+    fn water_temp(
+        &mut self,
+        wx: &we_sim::EngineWeather,
+        (lat, lon): (f64, f64),
+        hour: i64,
+        depth: f64,
+    ) -> Option<we_environ::water_temp::WaterTempState> {
+        let (start, _) = surround::temp_window(hour, depth);
+        let mut rows: Vec<(we_environ::weather::WeatherHour, f64)> = Vec::new();
+        let mut i = start;
+        while i <= hour {
+            let k = ((hour - i + 1) as usize).min(surround::WEATHER_CHUNK_H);
+            match wx.hours(lat, lon, i, k) {
+                Ok(r) => rows.extend(r.iter().zip(i..).map(|(h, j)| {
+                    (
+                        we_environ::weather::WeatherHour::from(h),
+                        wx.flux_ratio_of_hour(j),
+                    )
+                })),
+                Err(e) => {
+                    self.gap("water.temp", e);
+                    return None;
+                }
+            }
+            i += k as i64;
+        }
+        if rows
+            .iter()
+            .any(|(_, flux)| !flux.is_finite() || *flux <= 0.0)
+        {
+            self.gap("water.temp", "no stellar flux");
+            return None;
+        }
+        match surround::water_temp_of(&rows, depth) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                self.gap("water.temp", e);
+                None
+            }
+        }
+    }
+
     /// Seats the cast of a scene (w3 3.3 `stage_seat.seat`): relation by sides or society stance
     /// (one direction is enough for Apart), groups as far apart as they still see each other at
-    /// Figure level in the light of the place.
+    /// Figure level in the light of the place. Who already has a position in the place, because he
+    /// has not left it since, keeps it.
     pub(crate) fn seat_cast(
         &mut self,
         spec: &SceneSpec,
         env: Option<&EnvPoint>,
         side_m: f64,
     ) -> BTreeMap<ActorId, (Xy, f64)> {
+        let stood = |a: ActorId| -> Option<Xy> {
+            let w = self.st.whereabouts.where_is(a)?;
+            let inside = |v: f64| (0.0..=side_m).contains(&v);
+            w.pos.filter(|p| {
+                w.transit.is_none() && w.place == spec.place && inside(p.x) && inside(p.y)
+            })
+        };
         let seats: Vec<Seat> = spec
             .cast
             .iter()
             .map(|c| Seat {
                 actor: c.actor,
                 side: c.side.map(|x| x.0),
-                fixed: c.at_m,
+                fixed: c.at_m.or_else(|| stood(c.actor)),
             })
             .collect();
         let heights: BTreeMap<ActorId, f64> = spec
@@ -496,7 +599,6 @@ impl<S: EventStore> Engine<S> {
             }
         }
     }
-
 }
 
 #[cfg(test)]

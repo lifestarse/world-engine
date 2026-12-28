@@ -22,6 +22,13 @@ pub const TEMPER_P: (i64, i64) = (0, 200);
 /// TEMPER_A = (-100, 100) \[own\].
 pub const TEMPER_A: (i64, i64) = (-100, 100);
 
+/// \[NEW\] \[unverified\] Pleasure of a memory that makes one point of feeling for the person it is about.
+pub const FEELING_STEP: f64 = 20.0;
+/// \[NEW\] \[unverified\] The most that memories make of a feeling, for or against.
+pub const FEELING_MAX: f64 = 30.0;
+/// \[NEW\] \[unverified\] Memories of a person that come to mind at once.
+const FEELING_EVENTS: usize = 8;
+
 /// Stored mood anchor: value at minute `m`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoodAnchor {
@@ -68,15 +75,36 @@ fn clamp_axis(x: i64) -> i16 {
 pub fn mood_at(anchor: &MoodAnchor, t: Temper, now: i64, cfg: &MoodConfig) -> (i16, i16) {
     let dt = now - anchor.m;
     (
-        clamp_axis(decay(i64::from(anchor.p), i64::from(t.p), dt, cfg.mood_half_min)),
-        clamp_axis(decay(i64::from(anchor.a), i64::from(t.a), dt, cfg.mood_half_min)),
+        clamp_axis(decay(
+            i64::from(anchor.p),
+            i64::from(t.p),
+            dt,
+            cfg.mood_half_min,
+        )),
+        clamp_axis(decay(
+            i64::from(anchor.a),
+            i64::from(t.a),
+            dt,
+            cfg.mood_half_min,
+        )),
     )
 }
 
 /// New anchor after a shift at `now`.
-pub fn shift(anchor: &MoodAnchor, t: Temper, now: i64, dp: i32, da: i32, cfg: &MoodConfig) -> MoodAnchor {
+pub fn shift(
+    anchor: &MoodAnchor,
+    t: Temper,
+    now: i64,
+    dp: i32,
+    da: i32,
+    cfg: &MoodConfig,
+) -> MoodAnchor {
     let (p, a) = mood_at(anchor, t, now, cfg);
-    MoodAnchor { m: now, p: clamp_axis(i64::from(p) + i64::from(dp)), a: clamp_axis(i64::from(a) + i64::from(da)) }
+    MoodAnchor {
+        m: now,
+        p: clamp_axis(i64::from(p) + i64::from(dp)),
+        a: clamp_axis(i64::from(a) + i64::from(da)),
+    }
 }
 
 /// Stress at `now` (half-life 1440 min toward 0).
@@ -86,7 +114,11 @@ pub fn stress_at(s: &StressAnchor, now: i64, cfg: &MoodConfig) -> i16 {
 
 /// New stress anchor after adding `dv` at `now`.
 pub fn stress_add(s: &StressAnchor, now: i64, dv: i32, cfg: &MoodConfig) -> StressAnchor {
-    StressAnchor { m: now, v: (i64::from(stress_at(s, now, cfg)) + i64::from(dv)).clamp(0, i64::from(STRESS_MAX)) as i16 }
+    StressAnchor {
+        m: now,
+        v: (i64::from(stress_at(s, now, cfg)) + i64::from(dv)).clamp(0, i64::from(STRESS_MAX))
+            as i16,
+    }
 }
 
 /// OCC emotion, 17 kinds.
@@ -157,7 +189,12 @@ impl Emotion {
     }
     /// Parse a snake_case key.
     pub fn from_key(s: &str) -> MindResult<Emotion> {
-        serde_json::from_value(serde_json::Value::String(s.to_string())).map_err(|_| MindError::UnknownKey { scale: "Emotion", key: s.to_string() })
+        serde_json::from_value(serde_json::Value::String(s.to_string())).map_err(|_| {
+            MindError::UnknownKey {
+                scale: "Emotion",
+                key: s.to_string(),
+            }
+        })
     }
 }
 
@@ -180,7 +217,11 @@ pub fn appraise(e: Emotion, strength: u8, cfg: &MoodConfig) -> MindResult<Apprai
     let dp = math::div_half_even_signed(p * s, 1000);
     let da = math::div_half_even_signed(a * s, 1000);
     let stress = (-dp).max(0).div_euclid(cfg.stress_per_pain.max(1));
-    Ok(Appraisal { dp: dp as i16, da: da as i16, stress: stress as i16 })
+    Ok(Appraisal {
+        dp: dp as i16,
+        da: da as i16,
+        stress: stress as i16,
+    })
 }
 
 /// One remembered event.
@@ -194,11 +235,14 @@ pub struct MemoryEvent {
     pub who: Option<PersonId>,
     /// 1..=10.
     pub weight: u8,
+    /// Change of pleasure asked for, with its sign: the weight has none.
+    pub dp: i16,
 }
 
 /// weight = clamp(1 + (|dp| + |da| + |ds|) // 40, 1, 10).
 pub fn weight(dp: i32, da: i32, ds: i32, cfg: &MoodConfig) -> u8 {
-    let sum = i64::from(dp.unsigned_abs()) + i64::from(da.unsigned_abs()) + i64::from(ds.unsigned_abs());
+    let sum =
+        i64::from(dp.unsigned_abs()) + i64::from(da.unsigned_abs()) + i64::from(ds.unsigned_abs());
     (1 + sum / cfg.weight_step.max(1)).clamp(1, 10) as u8
 }
 
@@ -229,9 +273,28 @@ pub fn recall(events: &[MemoryEvent], now: i64, k: usize, cfg: &MoodConfig) -> V
     let mut idx: Vec<usize> = (0..events.len()).collect();
     idx.sort_by(|&a, &b| {
         let (ra, rb) = (rank(&events[a], now, cfg), rank(&events[b], now, cfg));
-        rb.total_cmp(&ra).then(events[b].m.cmp(&events[a].m)).then(a.cmp(&b))
+        rb.total_cmp(&ra)
+            .then(events[b].m.cmp(&events[a].m))
+            .then(a.cmp(&b))
     });
     idx.into_iter().take(k).map(|i| events[i].clone()).collect()
+}
+
+/// \[NEW\] What the memories of `who` make him feel for `who` now, -30..=30: pleasant ones draw, unpleasant ones repel, and
+/// both fade as they grow old.
+pub fn feeling_for(events: &[MemoryEvent], who: PersonId, now: i64, cfg: &MoodConfig) -> i16 {
+    let of_him: Vec<MemoryEvent> = events
+        .iter()
+        .filter(|e| e.who == Some(who) && e.m <= now)
+        .cloned()
+        .collect();
+    let sum: f64 = recall(&of_him, now, FEELING_EVENTS, cfg)
+        .iter()
+        .map(|e| {
+            f64::from(e.dp) / FEELING_STEP * math::powf(cfg.recency, (now - e.m) as f64 / 60.0)
+        })
+        .sum();
+    math::round_half_even(sum.clamp(-FEELING_MAX, FEELING_MAX)) as i16
 }
 
 #[cfg(test)]
@@ -254,9 +317,23 @@ mod tests {
         let t = Temper { p: 0, a: 0 };
         let a0 = MoodAnchor { m: 0, p: 900, a: 0 };
         let a1 = shift(&a0, t, 0, 500, -50, &c());
-        assert_eq!(a1, MoodAnchor { m: 0, p: 1000, a: -50 });
+        assert_eq!(
+            a1,
+            MoodAnchor {
+                m: 0,
+                p: 1000,
+                a: -50
+            }
+        );
         let a2 = shift(&a1, t, 480, -100, 0, &c());
-        assert_eq!(a2, MoodAnchor { m: 480, p: 400, a: -25 });
+        assert_eq!(
+            a2,
+            MoodAnchor {
+                m: 480,
+                p: 400,
+                a: -25
+            }
+        );
         let before = a2;
         for _ in 0..50 {
             let _ = mood_at(&a2, t, 1000, &c());
@@ -283,8 +360,22 @@ mod tests {
 
     #[test]
     fn appraise_spec() {
-        assert_eq!(appraise(Emotion::Joy, 5, &c()).unwrap(), Appraisal { dp: 100, da: 50, stress: 0 });
-        assert_eq!(appraise(Emotion::Fear, 10, &c()).unwrap(), Appraisal { dp: -320, da: 300, stress: 160 });
+        assert_eq!(
+            appraise(Emotion::Joy, 5, &c()).unwrap(),
+            Appraisal {
+                dp: 100,
+                da: 50,
+                stress: 0
+            }
+        );
+        assert_eq!(
+            appraise(Emotion::Fear, 10, &c()).unwrap(),
+            Appraisal {
+                dp: -320,
+                da: 300,
+                stress: 160
+            }
+        );
         assert!(appraise(Emotion::Joy, 11, &c()).is_err());
         assert!(appraise(Emotion::Joy, 0, &c()).is_err());
         assert!(Emotion::from_key("bliss").is_err());
@@ -293,13 +384,48 @@ mod tests {
         assert_eq!(appraise(Emotion::Anger, 1, &c()).unwrap().da, 30);
         let t = Temper { p: 0, a: 0 };
         let d = appraise(Emotion::Distress, 10, &c()).unwrap();
-        let a = shift(&MoodAnchor { m: 0, p: 0, a: 0 }, t, 0, d.dp.into(), d.da.into(), &c());
+        let a = shift(
+            &MoodAnchor { m: 0, p: 0, a: 0 },
+            t,
+            0,
+            d.dp.into(),
+            d.da.into(),
+            &c(),
+        );
         let a = shift(&a, t, 0, d.dp.into(), d.da.into(), &c());
         assert!(a.p < c().low_pleasure);
     }
 
     fn ev(m: i64, w: u8) -> MemoryEvent {
-        MemoryEvent { m, kind: VerbKey::new("talk").expect("static key"), who: None, weight: w }
+        MemoryEvent {
+            m,
+            kind: VerbKey::new("talk").expect("static key"),
+            who: None,
+            weight: w,
+            dp: 0,
+        }
+    }
+
+    #[test]
+    fn an_unpleasant_memory_counts_and_fades() {
+        let with = |dp: i16| {
+            [MemoryEvent {
+                who: Some(PersonId(2)),
+                dp,
+                ..ev(0, 6)
+            }]
+        };
+        let of =
+            |evs: &[MemoryEvent], who: u64, now: i64| feeling_for(evs, PersonId(who), now, &c());
+        let bad = with(-200);
+        assert_eq!(
+            (of(&bad, 2, 0), of(&bad, 2, 1440), of(&bad, 2, 30 * 1440)),
+            (-10, -9, 0)
+        );
+        assert_eq!(of(&with(200), 2, 0), 10);
+        assert_eq!(of(&bad, 3, 0), 0, "a memory of somebody else");
+        assert_eq!(of(&bad, 2, -1), 0, "not yet lived through");
+        assert_eq!(of(&with(-1000), 2, 0), -30, "bounded");
     }
 
     #[test]

@@ -85,7 +85,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 - we-links: SceneEvent of a fight row keeps only code, actor and target. The fight's own per-event data (the forced flag, weapon, body part) is lost, so we-world's w3 3.12.1 move-failure attribution can only spot forced rows by the code "forced" and the forced phase. Wanted: SceneEventKind::Fight { code, forced: bool, weapon: Option<WeaponKey>, part: Option<BodyPart> } (serde-default fields).
 - we-links: registry.perceive mutates the scene (wake rolls, attention). we-world needs the percepts after resolution (w3 3.12 perceive_rows), so it runs perceive on a clone of the Scene every moment. Wanted: a read-only percepts_of(&Scene) -> Percepts.
 - we-body / we-contracts: there is no conversion from we_body::types::Wound to the contract Wound that sits on ActorSheet. we-world converts with a serde round trip (the extra fields land in Wound.extra). Wanted: From<&we_body::types::Wound> for we_contracts::body::Wound, plus a Body -> ActorSheet builder (age, mass, height, sex, wounds, blood loss, conditions).
-- we-sky / we-sim: no calendar oracle for the planet (its year length and seasons by latitude) is reachable from WorldOracles. PerceivedTime.season and day_of_year therefore come from the standard year ([unverified] in stage::calendar_view). Wanted: WorldOracles.calendar giving (season, day_of_year, year) at (lat, instant).
+- [CLOSED 28 Dec 2026, fix/r11-links: season, day and year come from the calendar of the planet.] we-sky / we-sim: no calendar oracle for the planet (its year length and seasons by latitude) is reachable from WorldOracles. PerceivedTime.season and day_of_year therefore come from the standard year ([unverified] in stage::calendar_view). Wanted: WorldOracles.calendar giving (season, day_of_year, year) at (lat, instant).
 - we-fight: the options and the outcome need a Cx, which we-world builds by hand from we_links::fight::ScenePorts::of and FightCtx::new. Wanted: we_links::fight::{options_of(&Scene, ActorId), outcome_of(&Scene)} so that the ports and context stay in one place.
 
 ## Pass 3 additions
@@ -147,7 +147,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 - OPEN: works of acts and scenes share `LinkWorldData.features`, but a scene begins a job anew instead of going on with an unfinished feature (we-links water.rs `timed`), gives nobody the cover of a shelter that stands there, and an act cannot draw from a finished ice hole (`water_near`). Finished features, an ice hole too, are never dropped.
 - OPEN: a scene knows how much water is in a wet thing (`SceneItem.soak_kg` from `Item.soak`), but what `water.dry` of a scene dries stays in the scene's copy: no effect brings it to the record, so after the scene the thing is as wet as before.
 - OPEN: the heat of a fire does not reach the body of who warms himself at it (`el.warm_self`); it is the gap `world.acts.element`.
-- OPEN: the energy an act costs does not reach the body, for any family. `ActEvent::EnergySpent` and `ActsStore::met_now` have no reader, and the body tick of a scene uses `met_min` only for the time it lags behind. What a staged act says it spent is the gap `world.acts.residue` (`body:need:kcal:spent`, `body:need:ml:spent`) and no meal or drink (tests `a_spent_need_is_a_gap_and_no_meal`, `plowing_is_no_meal`). When the charge is added for all families, the rows of the land acts must not be charged a second time.
+- MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 91; not built yet; the effort is charged to the body once, `ActsStore::met_over`): the energy an act costs does not reach the body, for any family. `ActEvent::EnergySpent` and `ActsStore::met_now` have no reader, and the body tick of a scene uses `met_min` only for the time it lags behind. What a staged act says it spent is the gap `world.acts.residue` (`body:need:kcal:spent`, `body:need:ml:spent`) and no meal or drink (tests `a_spent_need_is_a_gap_and_no_meal`, `plowing_is_no_meal`). When the charge is added for all families, the rows of the land acts must not be charged a second time.
 - OPEN: the water in a vessel (`ActsExt.elements`) is no food of the food family. A drink from it, or a boiling that needs it, is not staged and is the gap `world.acts.typed` (test `the_water_in_a_vessel_is_a_gap_of_the_food_acts`).
 - OPEN: `port_view` (`dispatch/elements.rs`) takes the roof and the water source of a place from the derived place graph.
 - OPEN: the numeric notes of made things (`lot`, `grain_kg`) have no field in the item record; each is the gap `world.acts.residue` (test `the_notes_of_a_made_thing_are_gaps`).
@@ -205,7 +205,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
     (`genesis::RosterEpoch`) fills the home settlement, after the local hazards up to the last yearly step
     (`Engine::hazards_to_cursor`) and the missed days of the last year are settled. Every window
     of the matrix asserts that somebody lives there. The save keeps the epoch: `SNAPSHOT_FORMAT` 14 -> 15.
-  - OPEN: later generations take their jobs from the tech tier and size rank of the genesis year
+  - MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 60 and 66; not built yet; the tier of a site follows the year): later generations take their jobs from the tech tier and size rank of the genesis year
     (`genesis::roster`). Needed: a tech tier of the site that follows the timeline.
   - The +1000 y window needs `sim.rollup`, `sim.rolled_up` and `hazard:cataclysm` events for both planet seeds, and
     `sim.war_declared` for seed 2 (249 in the first run). Seed 1 had none in that run, and the reason is its map, not
@@ -219,7 +219,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
     (`a_far_skip_of_the_same_world_ends_in_the_same_world`, `the_yearly_rows_of_a_far_skip_are_in_time_order`: it needs a war
     and a cataclysm of the home within 80 years, so it runs planet seed 2, whose home country is at war from year 26; with
     seed 1 it failed, for the reason above. A trial run with seed 2 passed).
-  - OPEN (order of the log only, no effect on the state): `Engine::retier` logs the `LodChanged` and `SiteLod` rows of a
+  - RESOLVED (28 Dec 2026, fix/r11-links; not built yet; `Engine::change_lod` changes the level, `Engine::tell_lod` logs it after the catch-up): `Engine::retier` logs the `LodChanged` and `SiteLod` rows of a
     promotion at the instant of the return and after them the rows of the hazard catch-up up to the last yearly step
     (`hazards_to_cursor`) together with those of `settle_missed`, sorted by time, which carry the earlier instants of
     that step and of the missed days. So the log after a far skip is in time order for the yearly rows, not as a whole. Logging the missed
@@ -258,7 +258,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   defaults of w1 3.7.1 step 5 hold. The NPC side does not reach a contest either: the we-mind request builders
   (`agency/queue.rs` pick, `agency/choose.rs` `Chosen::request`) never set `versus`. Needs a choice first: up to 3 x `SEEN_MAX` rows compete for a menu of `can_max` rows,
   and w3 3.10 does not list these verbs. It changes the menu order and so possibly the controlled-scene goldens.
-- OPEN: the marks a contest leaves have no reader. `Marks::held_by`, `holding`, `hidden_from`, `forced_of` and
+- MENDED IN CODE for holds, hiding, lies and signals (28 Dec 2026, fix/r11-links, DECISIONS 103; not built yet): the marks a contest leaves have no reader. `Marks::held_by`, `holding`, `hidden_from`, `forced_of` and
   `caught_lies` are called only by tests. Wanted: a held person cannot leave, a hidden one is neither shown nor a target.
   The marks need an end first: there is no `release` verb, `Marks::sweep` keeps grabs and hidden, the close of a scene
   clears nothing, `release_out_of_reach` drops the grab without an Effect, and moving away ends no concealment.
@@ -315,7 +315,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 - PARTLY: the pass 4 `SensesBodyView` row. `Engine::seat_sight` now also passes the functions of eyes, ears and head
   left by the wounds (`part_functions`; test `a_head_wound_lowers_the_sight_for_the_seating`). The view is still built
   in we-world; a `Body -> SensesBodyView` builder is still wanted.
-- OPEN (w3 3.6.3): the senses of the body apply to the seating only. `Engine::seat_sight` keeps just
+- OPEN, the part of the species is done (28 Dec 2026, fix/r11-links, DECISIONS 101; not built yet: the percepts read the senses of the species) (w3 3.6.3): the senses of the body apply to the seating only. `Engine::seat_sight` keeps just
   `Senses.sight`; from moment 0 on the percepts of we-links use the constant `perception::SIGHT = 1.0` and
   `SceneActor.hearing_loss_db` of the body profile. A severity-4 head wound (eyes and ears 0.2) therefore seats a
   person nearer, but in the scene he sees and hears as if unhurt; age, alcohol and fatigue do not lower his sight
@@ -412,9 +412,9 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   in `CaptiveDisarm` (society.rs). Note for the fix: link effects are applied only after the moment resolves, so a queued `ItemMoved`
   can overwrite a free act of the same moment on that thing. The record should be written from the scene's final holder.
 - OPEN: a named tool (`Need::Tool`) is not checked for reach by the judge, so a knife lying elsewhere still serves when it is named.
-- OPEN: a held mass (`MatEffect::Num` "mass_kg": drying, baking, frying) is still the mass planned at the start of the act, so what
+- MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 91; not built yet; scaled by the share left): a held mass (`MatEffect::Num` "mass_kg": drying, baking, frying) is still the mass planned at the start of the act, so what
   others took of the thing meanwhile comes back when it lands.
-- OPEN, needs a decision: a held residue (`dispatch/residue.rs`, `rows_left`) and a late contract (`we_sim::effects::settle_late`) check
+- DECIDED AND MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 91; not built yet; use and product are scaled by the share left, countable goods are made whole or not at all): a held residue (`dispatch/residue.rs`, `rows_left`) and a late contract (`we_sim::effects::settle_late`) check
   only that a used-up thing still exists, not that enough of it is left. When another person took part of it meanwhile, the act takes
   the rest and still gives its full food or product. Decide whether the food and product are scaled by the share left or left out with
   a `world.acts.late` gap.
@@ -459,7 +459,7 @@ Read from the code only; nothing of this was built or run yet.
   `Displaced.home`). For later merges: git does not always report a conflict when two branches take one number; the
   command that lists who claims which is in requests/we-sim.md, "Integration v3, chunk r1-hazards-places: goldens".
 - OPEN, owner: NPCs flee from a fear of 60, but the first fear state shown (Shaken) starts at 70 (DECISIONS 29).
-- OPEN, owner (DECISIONS 29): the fear of the daily hazard pass does not interrupt a controlled person who is busy outside
+- MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 29 and 65 as amended; not built yet; he is interrupted at the minute of the hazard): the fear of the daily hazard pass does not interrupt a controlled person who is busy outside
   a scene. `hazards::break_off` covers only `ControlKind::Npc`, and `needs_decision` waits for `plan.busy_until`, so the
   fear has usually calmed by the next decision point. If the owner wants the interruption: `Engine::next_instant` must
   also stop at the next local midnight of the site of each busy controlled person (a check after `advance_world` alone
@@ -499,7 +499,7 @@ Read from the code only; nothing of this was built or run yet.
 
 ## Integration v3 round 1 status (2026-12-24, chunk r1-species-profile)
 
-- OPEN (new; DECISIONS.md 41, requests/we-cosmos.md "follows from item 3"): the people of a non-human species are created by
+- MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 97; not built yet; the gap `world.genesis.species_body` is gone) (new; DECISIONS.md 41, requests/we-cosmos.md "follows from item 3"): the people of a non-human species are created by
   the human person model. `Roster::draw` picks Female or Male evenly and builds two-sex human households, and
   `PersonInit` carries only the species id. Only the genesis head gets a sex of its own species
   (`genesis::genesis_sex`). The gap `world.genesis.species_body` records it.
@@ -528,7 +528,7 @@ Merged into main in 9328eef (2026-12-26). The test result is in requests/we-soci
   the home itself has to pass, and died of heatstroke on day 3 (seed 42, tests/determinism.rs
   `the_world_lives_people_eat_work_sleep_talk_and_the_weather_changes`). The test now holds for his settlement too
   (DECISIONS.md 52). Test: we-society `engine::tests::relatives_live_only_where_the_caller_lets_people_live`.
-- OPEN: in a world with `harsh_home` (no tried settlement passed, for example seed 43 with 24 persons on this branch) the
+- MENDED IN CODE (28 Dec 2026, fix/r11-links; not built yet; a relative goes to the neighbouring town where people live longest, or to the home itself, never to a worse place): in a world with `harsh_home` (no tried settlement passed, for example seed 43 with 24 persons on this branch) the
   relatives are not tested either, so they can still die of the weather there; the gap `world.genesis.harsh_home` says so.
 
 ## Integration v3 round 1 status (2026-12-25, chunk r1-fight-records)

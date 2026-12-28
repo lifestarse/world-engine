@@ -16,9 +16,17 @@ pub const FORECAST_DOMAIN: Domain = Domain("sky.weather.forecast");
 /// Snow share of an hour's precipitation from which the hour is snow (`precip_kind`).
 pub const SNOW_KIND_SHARE: f64 = 0.9;
 
-/// Precipitation type from amount (mm/h), snow fraction, air and wet-bulb temperatures (C).
+/// Precipitation type from amount (mm/h), snow fraction, air and wet-bulb temperatures (C); `conv_share` is
+/// the share of the hour's rain that falls from showers.
 /// Freezing rain: mostly liquid with Tc <= 0; hail: thunder, Tw in [-5, 15], rate > 5 mm/h.
-pub fn precip_kind(pr: f64, snow_fraction: f64, tc: f64, tw: f64, thunder: bool, conv_share: f64) -> PrecipKind {
+pub fn precip_kind(
+    pr: f64,
+    snow_fraction: f64,
+    tc: f64,
+    tw: f64,
+    thunder: bool,
+    conv_share: f64,
+) -> PrecipKind {
     if pr <= 0.0 {
         return PrecipKind::None;
     }
@@ -151,7 +159,13 @@ pub const FORECAST_SIGMA_K: (f64, f64) = (1.0, 0.15);
 
 /// Forecast issued at `issue_h` for `issue_h + lead_h` with forecaster skill in (0, 10].
 /// Same (seed, point, issue, lead) always gives the same forecast; the oracle is never returned bare.
-pub fn forecast(w: &WeatherEngine, p: WeatherPoint, issue_h: f64, lead_h: f64, skill: f64) -> SkyResult<Forecast> {
+pub fn forecast(
+    w: &WeatherEngine,
+    p: WeatherPoint,
+    issue_h: f64,
+    lead_h: f64,
+    skill: f64,
+) -> SkyResult<Forecast> {
     let issue = fin(issue_h, "issue_h")?.floor();
     let lead = fin(lead_h, "lead_h")?;
     let skill = fin(skill, "skill")?;
@@ -161,7 +175,12 @@ pub fn forecast(w: &WeatherEngine, p: WeatherPoint, issue_h: f64, lead_h: f64, s
     let target = (issue + lead).floor() as i64;
     let truth = w.hour(p, target as f64)?;
     let sigma = (FORECAST_SIGMA_K.0 + FORECAST_SIGMA_K.1 * lead) / skill;
-    let key = w.to_state(false).seed.domain(FORECAST_DOMAIN).sub((F64Bits(p.lat_deg), F64Bits(p.lon_deg), issue as i64, target));
+    let key = w.to_state(false).seed.domain(FORECAST_DOMAIN).sub((
+        F64Bits(p.lat_deg),
+        F64Bits(p.lon_deg),
+        issue as i64,
+        target,
+    ));
     let z_t = key.normal("temp");
     let z_w = key.normal("wind");
     let z_c = key.normal("cloud");
@@ -221,10 +240,18 @@ pub trait OverlayFn {
 }
 
 /// Apply overlays (sorted by id) to an hour at point p. Strength fades linearly to the rim.
-pub fn apply_overlays(overlays: &[WeatherOverlay], planet_radius_km: f64, p: WeatherPoint, h: &mut HourWeather) {
+pub fn apply_overlays(
+    overlays: &[WeatherOverlay],
+    planet_radius_km: f64,
+    p: WeatherPoint,
+    h: &mut HourWeather,
+) {
     let mut ov: Vec<&WeatherOverlay> = overlays.iter().collect();
     ov.sort_by_key(|o| o.id);
-    let here = GeoPoint { lat_deg: p.lat_deg, lon_deg: p.lon_deg };
+    let here = GeoPoint {
+        lat_deg: p.lat_deg,
+        lon_deg: p.lon_deg,
+    };
     let t = h.t_h as f64;
     for o in ov {
         if t < o.t0_h || t >= o.t1_h || o.radius_km <= 0.0 {
@@ -294,7 +321,13 @@ pub struct WeatherEvent {
 pub const MAX_EVENT_WINDOW_H: f64 = 100_000.0;
 
 /// Weather events at a point (and storms within `radius_km` of it) in [t0_h, t1_h), ordered by time.
-pub fn events_between(w: &WeatherEngine, p: WeatherPoint, radius_km: f64, t0_h: f64, t1_h: f64) -> SkyResult<Vec<WeatherEvent>> {
+pub fn events_between(
+    w: &WeatherEngine,
+    p: WeatherPoint,
+    radius_km: f64,
+    t0_h: f64,
+    t1_h: f64,
+) -> SkyResult<Vec<WeatherEvent>> {
     let t0 = fin(t0_h, "t0_h")?;
     let t1 = fin(t1_h, "t1_h")?;
     let radius = fin(radius_km, "radius_km")?;
@@ -302,11 +335,25 @@ pub fn events_between(w: &WeatherEngine, p: WeatherPoint, radius_km: f64, t0_h: 
         return Err(invalid("t1_h", "must be after t0_h"));
     }
     if t1 - t0 > MAX_EVENT_WINDOW_H {
-        return Err(SkyError::ScanTooLong { steps: (t1 - t0) as u64 });
+        return Err(SkyError::ScanTooLong {
+            steps: (t1 - t0) as u64,
+        });
     }
     let r_planet = w.planet().radius_km * 1000.0;
-    let here = GeoPoint { lat_deg: p.lat_deg, lon_deg: p.lon_deg };
-    let near = |lat: f64, lon: f64| here.distance_m(GeoPoint { lat_deg: lat.clamp(-90.0, 90.0), lon_deg: crate::weather::climate::wrap_lon(lon) }, r_planet) / 1000.0 <= radius;
+    let here = GeoPoint {
+        lat_deg: p.lat_deg,
+        lon_deg: p.lon_deg,
+    };
+    let near = |lat: f64, lon: f64| {
+        here.distance_m(
+            GeoPoint {
+                lat_deg: lat.clamp(-90.0, 90.0),
+                lon_deg: crate::weather::climate::wrap_lon(lon),
+            },
+            r_planet,
+        ) / 1000.0
+            <= radius
+    };
     let mut out = Vec::new();
     let dh = f64::from(w.day_h());
     let d_first = ((t0 - crate::weather::storms::MAX_LIFE_H) / dh).floor() as i64;
@@ -315,20 +362,34 @@ pub fn events_between(w: &WeatherEngine, p: WeatherPoint, radius_km: f64, t0_h: 
         for s in w.storms_born_on(d).iter() {
             let n0 = &s.nodes[0];
             if t0 <= s.born_h && s.born_h < t1 && near(n0.lat, n0.lon) {
-                out.push(WeatherEvent { t_h: s.born_h, event: WeatherEventKind::StormBorn { id: s.id } });
+                out.push(WeatherEvent {
+                    t_h: s.born_h,
+                    event: WeatherEventKind::StormBorn { id: s.id },
+                });
             }
             if t0 <= s.end_h && s.end_h < t1 {
                 if let Some((la, lo, ..)) = crate::weather::storms::position(s, s.end_h) {
                     if near(la, lo) {
-                        out.push(WeatherEvent { t_h: s.end_h, event: WeatherEventKind::StormDissipated { id: s.id } });
+                        out.push(WeatherEvent {
+                            t_h: s.end_h,
+                            event: WeatherEventKind::StormDissipated { id: s.id },
+                        });
                     }
                 }
             }
             if s.kind == StormKind::Tropical {
                 for pair in s.nodes.windows(2) {
                     let (a, b) = (&pair[0], &pair[1]);
-                    if !w.coarse_land(a.lat, a.lon) && w.coarse_land(b.lat, b.lon) && t0 <= b.t_h && b.t_h < t1 && near(b.lat, b.lon) {
-                        out.push(WeatherEvent { t_h: b.t_h, event: WeatherEventKind::StormLandfall { id: s.id } });
+                    if !w.coarse_land(a.lat, a.lon)
+                        && w.coarse_land(b.lat, b.lon)
+                        && t0 <= b.t_h
+                        && b.t_h < t1
+                        && near(b.lat, b.lon)
+                    {
+                        out.push(WeatherEvent {
+                            t_h: b.t_h,
+                            event: WeatherEventKind::StormLandfall { id: s.id },
+                        });
                         break;
                     }
                 }
@@ -392,15 +453,25 @@ pub fn events_between(w: &WeatherEngine, p: WeatherPoint, radius_km: f64, t0_h: 
         let t = h as f64;
         if t >= t0 {
             if cur.thunder && !last.thunder {
-                out.push(WeatherEvent { t_h: t, event: WeatherEventKind::Thunderstorm });
+                out.push(WeatherEvent {
+                    t_h: t,
+                    event: WeatherEventKind::Thunderstorm,
+                });
             }
             if cur.fog && !last.fog {
-                out.push(WeatherEvent { t_h: t, event: WeatherEventKind::Fog });
+                out.push(WeatherEvent {
+                    t_h: t,
+                    event: WeatherEventKind::Fog,
+                });
             }
         }
         last = cur;
     }
-    out.sort_by(|a, b| a.t_h.total_cmp(&b.t_h).then(rank(&a.event).cmp(&rank(&b.event))));
+    out.sort_by(|a, b| {
+        a.t_h
+            .total_cmp(&b.t_h)
+            .then(rank(&a.event).cmp(&rank(&b.event)))
+    });
     Ok(out)
 }
 

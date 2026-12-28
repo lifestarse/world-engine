@@ -3,7 +3,6 @@
 use super::*;
 
 impl<S: EventStore> Engine<S> {
-
     /// The open state key acts left on an entity: a place's from `Effect::PlaceState`, any other's
     /// from `Effect::EntityState`. None = no act changed it.
     pub(super) fn open_state(&self, id: &TargetRef) -> Option<&StateKey> {
@@ -40,15 +39,27 @@ impl<S: EventStore> Engine<S> {
     /// Whether an actor lives: by the scene he is in, his record and his body. A beast without any is taken
     /// to live.
     pub(super) fn living(&self, a: ActorId, scene: Option<&crate::scene::SceneRun>) -> bool {
-        scene.and_then(|run| run.scene.actors.get(&a)).is_none_or(|x| x.alive)
+        scene
+            .and_then(|run| run.scene.actors.get(&a))
+            .is_none_or(|x| x.alive)
             && a.person().is_none_or(|p| {
-                self.st.people.get(p).is_some_and(|q| q.core.alive && q.body.as_ref().is_none_or(|b| b.vit.alive))
+                self.st
+                    .people
+                    .get(p)
+                    .is_some_and(|q| q.core.alive && q.body.as_ref().is_none_or(|b| b.vit.alive))
             })
     }
 
     /// The place an act of the actor starts at: that of his scene, else where he is.
-    pub(super) fn act_place(&self, actor: ActorId, scene: Option<&crate::scene::SceneRun>) -> Option<PlaceId> {
-        scene.map_or_else(|| self.st.whereabouts.place_of(actor), |run| Some(run.scene.place))
+    pub(super) fn act_place(
+        &self,
+        actor: ActorId,
+        scene: Option<&crate::scene::SceneRun>,
+    ) -> Option<PlaceId> {
+        scene.map_or_else(
+            || self.st.whereabouts.place_of(actor),
+            |run| Some(run.scene.place),
+        )
     }
 
     /// Where a scene has a thing that its links moved: the place of the scene and who has the thing
@@ -57,7 +68,17 @@ impl<S: EventStore> Engine<S> {
     /// brings the copies in step (`with_open_gear`), so a copy with another holder than the record is
     /// the newer of the two. `scene`: the one that is running, out of `self.scenes` meanwhile; it goes
     /// before the other open ones. None = no scene has moved it.
-    pub(crate) fn moved_copy(&self, it: &we_contracts::items::Item, scene: Option<&crate::scene::SceneRun>) -> Option<(PlaceId, Option<ActorId>)> {
+    ///
+    /// A thing inside a container has no holder of its own: it goes where the container goes, so there is
+    /// nothing to ask of it (`item_reach` asks of the outermost container).
+    pub(crate) fn moved_copy(
+        &self,
+        it: &we_contracts::items::Item,
+        scene: Option<&crate::scene::SceneRun>,
+    ) -> Option<(PlaceId, Option<ActorId>)> {
+        if it.at.container().is_some() {
+            return None;
+        }
         scene
             .into_iter()
             .chain(self.scenes.values())
@@ -67,17 +88,134 @@ impl<S: EventStore> Engine<S> {
 
     /// The facts of a person for an act (`act_facts_without`) without the things that were dropped or
     /// wrested from him in an open scene (`moved_copy`): the record still has them on him, but he can
-    /// no longer act on them as his own, the hands that held them are free and he does not carry them.
-    pub(super) fn own_facts(&mut self, person: PersonId, cat: &ActsCatalog, scene: Option<&crate::scene::SceneRun>) -> we_acts::Facts {
+    /// no longer act on them as his own, the hands that held them are free and he does not carry them. What
+    /// lies inside such a thing went with it. In a scene his load and the light on him are those of the scene.
+    pub(super) fn own_facts(
+        &mut self,
+        person: PersonId,
+        cat: &ActsCatalog,
+        scene: Option<&crate::scene::SceneRun>,
+    ) -> we_acts::Facts {
         let on_him = self.st.items.on(ActorId::Person(person));
-        let gone: BTreeSet<ItemId> = on_him.into_iter().filter(|it| self.moved_copy(it, scene).is_some()).map(|it| it.id).collect();
-        self.act_facts_without(person, cat, &gone)
+        let gone: BTreeSet<ItemId> = on_him
+            .into_iter()
+            .filter(|it| self.moved_copy(it, scene).is_some())
+            .map(|it| it.id)
+            .collect();
+        let me = ActorId::Person(person);
+        let load = scene.map(|run| run.scene.load_kg(&self.st, me));
+        let mut f = self.act_facts_without(person, cat, &gone, load);
+        if let Some(run) = scene {
+            f.place.lux = self.scene_lux(run, me);
+            f.place.lux_ok = self.light_enough(person, f.place.lux);
+        }
+        f
+    }
+
+    /// Whether a light is enough for the hands of a person: by the eyes of his own species, for night eyes
+    /// need less and a body without eyes needs none. An unknown light is never enough.
+    pub(super) fn light_enough(&self, person: PersonId, lux: Option<f64>) -> bool {
+        lux.is_some_and(|l| self.work_lux(person, l) >= LUX_OK)
+    }
+
+    /// The light of a place as the eyes of this person's species have it for work, lx.
+    pub(super) fn work_lux(&self, person: PersonId, lux: f64) -> f64 {
+        self.native_of(person)
+            .map_or(lux, |p| we_perception::senses::observer::work_lux(p, lux))
+    }
+
+    /// Sunlight of this world over that of the Earth (the unit of the snow and light laws).
+    pub(super) fn sun_ratio(&self) -> f64 {
+        self.or
+            .model
+            .as_ref()
+            .map_or(self.or.bare.sun_w_m2, |m| m.sky.mean_flux_w_m2())
+            / we_sky::consts::SOLAR_CONSTANT_W_M2
+    }
+
+    /// How the people at the place of an actor outside scenes perceive him (we-acts notice), in actor order.
+    /// The daily mode keeps no positions inside a place: everybody is the mean distance of two points of it
+    /// away (`SiteGraph::apart_m`; a place without an area has the side a scene gives it). They see him
+    /// by `daily_sight`, through the stems of a forest, and hear his steps over the quiet of the place.
+    /// Unknown light or senses give no level, and who perceives nothing is no row.
+    pub(crate) fn observers_daily(
+        &self,
+        actor: ActorId,
+        at: Instant,
+    ) -> Vec<we_acts::notice::ObserverView> {
+        use we_contracts::scales::{BearingKey, HearLevel, SightLevel, SmellLevel};
+        use we_perception::senses::{light, sound};
+        let Some(here) = self.st.whereabouts.place_at(actor, at) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for a in self.st.whereabouts.present_at(here, at) {
+            let Some(p) = a.person().filter(|_| a != actor && self.attends(a)) else {
+                continue;
+            };
+            let Some((site, senses)) = self
+                .st
+                .people
+                .get(p)
+                .map(|x| x.core.site)
+                .zip(self.waking_senses(p))
+            else {
+                continue;
+            };
+            let Some((g, pl)) = self
+                .graphs
+                .get(&site)
+                .and_then(|g| Some((g, g.place(here)?)))
+            else {
+                continue;
+            };
+            let d = g.apart_m(here).unwrap_or_else(|| {
+                let open = matches!(
+                    pl.kind,
+                    we_contracts::scales::PlaceKind::Forest
+                        | we_contracts::scales::PlaceKind::Field
+                );
+                let side: f64 = if open { OPEN_SIDE_M } else { ROOM_SIDE_M };
+                crate::places::mean_distance_m(side * side)
+            });
+            let lux = self.lux_at(site, Some(here));
+            let seen = actor.person().map_or(SightLevel::None, |who| {
+                self.daily_sight(&senses, lux, Some(d), who)
+            });
+            let seen = light::forest_level(seen, d, pl.sight_path_m, true);
+            let quiet = if g.indoors(here) {
+                sound::BgKind::Indoors
+            } else {
+                sound::BgKind::Quiet
+            };
+            let steps = sound::level_at(
+                sound::SoundEvent::Footsteps.db_1m(),
+                d,
+                0.0,
+                sound::AIR_ABSORPTION_DB_M,
+            );
+            let heard = senses.hearing_loss_db.map_or(HearLevel::None, |loss| {
+                sound::hear_level(steps, quiet.db(), loss, false)
+            });
+            if seen == SightLevel::None && heard == HearLevel::None {
+                continue;
+            }
+            out.push(we_acts::notice::ObserverView {
+                observer: a,
+                seen,
+                heard,
+                smelt: SmellLevel::None,
+                bearing: BearingKey::Ahead,
+            });
+        }
+        out
     }
 
     /// Whether a thing is in reach of the actor when he is at `here`: on him; on another within arm's
     /// reach in the scene (one who left it is not), or at the same place outside scenes; or lying at
     /// that place. Who has a thing in a scene is what the scene's copy of it says, for those outside
-    /// that scene too (`moved_copy`).
+    /// that scene too (`moved_copy`). A thing in a container is where the outermost container is; one whose
+    /// container is gone is nowhere.
     pub(super) fn item_reach(
         &self,
         actor: ActorId,
@@ -86,16 +224,32 @@ impl<S: EventStore> Engine<S> {
         here: Option<PlaceId>,
     ) -> bool {
         use we_contracts::items::ItemAt;
-        let own = scene.and_then(|run| Some((run.scene.place, run.scene.items.get(&it.id)?.holder)));
-        let (holder, lies) = match (self.moved_copy(it, scene).or(own), &it.at) {
+        // The outermost container; a chain that goes round has none, and `root` says so below.
+        let mut outer = it;
+        for _ in 0..self.st.items.len() {
+            let Some(c) = outer.at.container().and_then(|c| self.st.items.get(c)) else {
+                break;
+            };
+            outer = c;
+        }
+        let own =
+            scene.and_then(|run| Some((run.scene.place, run.scene.items.get(&outer.id)?.holder)));
+        let (holder, lies) = match (
+            self.moved_copy(outer, scene).or(own),
+            self.st.items.root(&it.at),
+        ) {
+            (_, None | Some(ItemAt::In { .. })) => return false,
             (Some((place, holder)), _) => (holder, Some(place)),
-            (None, ItemAt::Person { holder, .. }) => (Some(*holder), None),
-            (None, ItemAt::Place { holder, .. }) => (None, Some(*holder)),
+            (None, Some(ItemAt::Person { holder, .. })) => (Some(*holder), None),
+            (None, Some(ItemAt::Place { holder, .. })) => (None, Some(*holder)),
         };
         match holder {
             Some(h) if h == actor => true,
             Some(h) => match scene.filter(|run| here == Some(run.scene.place)) {
-                Some(run) => run.scene.dist(actor, h).is_some_and(|d| d <= crate::stage::ARM_REACH_M),
+                Some(run) => run
+                    .scene
+                    .dist(actor, h)
+                    .is_some_and(|d| d <= crate::stage::ARM_REACH_M),
                 None => here.is_some() && self.st.whereabouts.place_of(h) == here,
             },
             None => here.is_some() && lies == here,
@@ -123,10 +277,16 @@ impl<S: EventStore> Engine<S> {
         let mut reach: BTreeMap<&TargetRef, bool> = BTreeMap::new();
         for step in &plan.steps {
             for need in &cat.prim(step.prim).needs {
-                let (Need::Reach(role) | Need::Held(role)) = need else { continue };
-                let Some(id) = step.entity(*role).filter(|id| !taken.contains(id)) else { continue };
+                let (Need::Reach(role) | Need::Held(role)) = need else {
+                    continue;
+                };
+                let Some(id) = step.entity(*role).filter(|id| !taken.contains(id)) else {
+                    continue;
+                };
                 let TargetRef::Item(i) = id else { continue };
-                let Some(it) = self.st.items.get(*i) else { continue };
+                let Some(it) = self.st.items.get(*i) else {
+                    continue;
+                };
                 let near = self.item_reach(actor, it, None, here);
                 reach.entry(id).and_modify(|r| *r &= near).or_insert(near);
             }
@@ -170,8 +330,18 @@ impl<S: EventStore> Engine<S> {
                 continue;
             }
             if let TargetRef::Item(i) = id {
-                let Some(it) = self.st.items.get(*i) else { continue };
-                match thing_facts(cat, it, self.open_state(id), self.st.attached.contains(i), actor, false, self.item_reach(actor, it, scene, self.act_place(actor, scene))) {
+                let Some(it) = self.st.items.get(*i) else {
+                    continue;
+                };
+                match thing_facts(
+                    cat,
+                    it,
+                    self.open_state(id),
+                    self.st.attached.contains(i),
+                    actor,
+                    false,
+                    self.item_reach(actor, it, scene, self.act_place(actor, scene)),
+                ) {
                     Ok(f) => {
                         facts.entities.insert(id.clone(), f);
                     }
@@ -198,12 +368,20 @@ impl<S: EventStore> Engine<S> {
 /// stored by place must not be looked up there.
 pub(super) fn open_site(st: &we_sim::WorldState, place: PlaceId) -> Option<SiteId> {
     let keys: Vec<String> = crate::places::open_keys().collect();
-    st.sites.keys().find(|s| keys.iter().any(|k| crate::places::place_id(st.seed, *s, k) == place))
+    st.sites.keys().find(|s| {
+        keys.iter()
+            .any(|k| crate::places::place_id(st.seed, *s, k) == place)
+    })
 }
 
 impl<S: EventStore> we_acts::DailyWorld for DayWorld<'_, S> {
-    fn weather(&self, place: &TargetRef, day: i64) -> Option<we_acts::DayWeatherView> {
-        let w = self.day_weather(place, day);
+    fn weather(
+        &self,
+        place: &TargetRef,
+        day: i64,
+        snow: we_acts::SnowPack,
+    ) -> Option<we_acts::DayWeatherView> {
+        let w = self.day_weather(place, day, snow);
         if w.is_none() {
             self.misses.borrow_mut().insert(format!("{place:?}"));
         }
@@ -212,33 +390,102 @@ impl<S: EventStore> we_acts::DailyWorld for DayWorld<'_, S> {
 }
 
 impl<S: EventStore> DayWorld<'_, S> {
-    pub(super) fn day_weather(&self, place: &TargetRef, day: i64) -> Option<we_acts::DayWeatherView> {
-        let TargetRef::Place(p) = place else { return None };
+    /// The day of open ground: `snow` is what lay there when it began. None = the weather does not know the
+    /// whole day, or a law of the snow refused it.
+    pub(super) fn day_weather(
+        &self,
+        place: &TargetRef,
+        day: i64,
+        snow: we_acts::SnowPack,
+    ) -> Option<we_acts::DayWeatherView> {
+        let TargetRef::Place(p) = place else {
+            return None;
+        };
         let e = self.eng;
-        let site = (*self.sites.borrow_mut().entry(*p).or_insert_with(|| open_site(&e.st, *p)))?;
+        let site = (*self
+            .sites
+            .borrow_mut()
+            .entry(*p)
+            .or_insert_with(|| open_site(&e.st, *p)))?;
+        let rows = self.day_hours(site, day)?;
+        let mut pack = we_environ::snow::SnowState {
+            swe_mm: snow.swe_mm,
+            melted: snow.melted,
+        };
+        let (mut t, mut water) = (0.0, 0.0);
+        for (h, flux) in rows.iter() {
+            t += h.temp_c;
+            water += h.rain_mm + pack.step_hour(h, *flux).ok()?;
+        }
+        let kind = e
+            .graphs
+            .get(&site)
+            .and_then(|g| g.place(*p))
+            .map(|pl| pl.kind);
+        Some(we_acts::DayWeatherView {
+            t_c: t / rows.len() as f64,
+            rain_mm: water,
+            snow: we_acts::SnowPack {
+                swe_mm: pack.swe_mm,
+                melted: pack.melted,
+            },
+            density: kind.map(|k| e.game_at(site, k)).unwrap_or_default(),
+        })
+    }
+
+    /// The 24 weather hours of standard day `day` at a site, each with the sunlight above the air in it
+    /// over that of the Earth; None = the weather does not know them all.
+    fn day_hours(&self, site: SiteId, day: i64) -> HourRows {
+        if let Some((d, rows)) = self.hours.borrow().get(&site) {
+            if *d == day {
+                return rows.clone();
+            }
+        }
+        let rows = self.read_hours(site, day).map(std::rc::Rc::new);
+        self.hours.borrow_mut().insert(site, (day, rows.clone()));
+        rows
+    }
+
+    fn read_hours(&self, site: SiteId, day: i64) -> Option<Vec<HourRow>> {
+        const HOURS: u32 = 24;
+        let e = self.eng;
         let s = e.st.sites.get(site)?;
         let wx = e.or.weather.as_ref()?;
         let start = day.checked_mul(we_core::time::STD_DAY_MINUTES)?;
-        let (mut t, mut rain, mut n) = (0.0, 0.0, 0.0);
-        for k in 0..4i64 {
-            let at = Instant::at_minute(start + k * we_core::time::STD_DAY_MINUTES / 4);
-            let w = wx.at(s.lat, s.lon, at)?;
-            t += w.air_c;
-            rain += w.precip_mm_h.max(0.0);
-            n += 1.0;
+        if let Some(rows) = wx.hazard_hours(s.lat, s.lon, Instant::at_minute(start), HOURS) {
+            return (rows.len() == HOURS as usize).then(|| {
+                rows.iter()
+                    .map(|r| (r.to_environ(), r.flux_ratio))
+                    .collect()
+            });
         }
-        Some(we_acts::DayWeatherView { t_c: t / n, rain_mm: rain / n * 24.0, density: BTreeMap::new() })
+        // A bare world has no hourly rows: its weather is asked hour by hour, under its constant sun and air.
+        if e.or.model.is_some() {
+            return None;
+        }
+        let (sun, hpa) = (
+            e.or.bare.sun_elev_deg,
+            1000.0 * e.or.bare.physics.pressure_bar,
+        );
+        (0..i64::from(HOURS))
+            .map(|h| {
+                wx.at(s.lat, s.lon, Instant::at_minute(start + 60 * h))
+                    .map(|w| (crate::surround::sample_hour(&w, sun, hpa), e.sun_ratio()))
+            })
+            .collect()
     }
 }
+
+/// Side of a field or a forest whose area nobody states, m, and of any other such place (we-space `arena`).
+const OPEN_SIDE_M: f64 = 410.0;
+const ROOM_SIDE_M: f64 = 10.0;
 
 /// Whether the hand of a grasp slot cannot work (s11 8.4 `Lost`): its arm has no function left
 /// (a tourniquet, s06 3.12) or a wound on it has cost the limb (s06 `LimbLost`). The mouth has
 /// no arm to lose.
 pub(super) fn hand_lost(wounds: &[we_body::types::Wound], hand: SlotKind) -> bool {
-    hand.arm().is_some_and(|arm| {
-        we_body::injury::part_factors(wounds)[arm as usize] <= 0.0
-            || wounds.iter().any(|w| w.part == arm && w.limb_told >= 2)
-    })
+    hand.arm()
+        .is_some_and(|arm| !we_body::injury::arm_works(wounds, arm))
 }
 
 /// The facts of an actor or a place a role of an act names (a thing has `thing_facts`): its
@@ -253,7 +500,10 @@ pub(super) fn role_entity(
     state: Option<StateKey>,
     scene: Option<&crate::scene::SceneRun>,
 ) -> EntityFacts {
-    let props = state.as_ref().map(|k| cat.props_of(&format!("state:{k}")).to_vec()).unwrap_or_default();
+    let props = state
+        .as_ref()
+        .map(|k| cat.props_of(&format!("state:{k}")).to_vec())
+        .unwrap_or_default();
     EntityFacts {
         kind,
         words: Vec::new(),
@@ -283,7 +533,11 @@ pub(super) fn ref_name(target: &EntityRef) -> String {
 /// Whether an actor or a place a role names is in the actor's reach (`role_entity`): in a scene
 /// another actor is when an arm bridges the gap between the two bodies, as for the touch of the menu
 /// (we-links `touch`); everything else is. A thing has `Engine::item_reach`.
-pub(super) fn role_reach(actor: ActorId, id: &TargetRef, scene: Option<&crate::scene::SceneRun>) -> bool {
+pub(super) fn role_reach(
+    actor: ActorId,
+    id: &TargetRef,
+    scene: Option<&crate::scene::SceneRun>,
+) -> bool {
     match (id, scene) {
         (TargetRef::Actor(a), Some(run)) if *a != actor => {
             let radius = |x: ActorId| run.scene.actors.get(&x).map_or(0.0, |s| s.r_body());
@@ -305,22 +559,34 @@ impl ProcessWorld for ProcWorld {
         self.rows.get(&actor).and_then(|r| r.0.clone())
     }
     fn observers(&self, actor: ActorId) -> Vec<we_acts::notice::ObserverView> {
-        self.rows.get(&actor).map(|r| r.1.clone()).unwrap_or_default()
+        self.rows
+            .get(&actor)
+            .map(|r| r.1.clone())
+            .unwrap_or_default()
     }
 }
 
 /// The s11 3.4 species card of a native species, from its profile. The grip is the manipulator grade
 /// and the grade decides fine work (`FINE_GRIP`). The profile has no hand count
 /// (requests/we-links.md item 8), so the hands follow from the grip too (`population::hands_of`, the
-/// rule the scenes share). The rest is the human card: the people of a running world come from the human person model (gap
-/// `world.genesis.species_body`).
+/// rule the scenes share). It has words when it has a channel for them, and a voice when that channel is
+/// sound. Only the mouth is still the human's: every body plan of s03 3.30 takes food in, and the profile
+/// says nothing of teeth. The body, the age and the household of a person follow his species through
+/// `we_sim::life::PersonKind`, not through this card.
 pub(crate) fn species_caps(p: &SpeciesProfile) -> SpeciesCaps {
-    let human = we_acts::human_caps();
     SpeciesCaps {
         hands: we_links::population::hands_of(p),
         grip: p.manipulator,
         fine: p.manipulator >= FINE_GRIP,
-        ..human
+        speech: !p.signals.is_empty(),
+        voice: p
+            .signals
+            .first()
+            .is_some_and(|s| s.sense() == we_contracts::scales::Sense::Hearing),
+        swim: p.swim,
+        dig: p.dig,
+        fire: p.fire,
+        mouth: we_acts::human_caps().mouth,
     }
 }
 
@@ -341,14 +607,17 @@ pub fn coarse_posture(
     }
 }
 
-/// How the others of a scene perceive the actor this moment (we-acts notice): the best sight
-/// and hearing level of each viewer's percepts of him, with the bearing of the best one.
+/// How the others of a scene perceive the actor this moment (we-acts notice): the best sight, hearing
+/// and smell level of each viewer's percepts of him, with the bearing of the best one. A body felt through
+/// the ground, by echo or by its warmth is as a noise: something is there.
 pub(crate) fn observers_of(
     run: &crate::scene::SceneRun,
     actor: ActorId,
 ) -> Vec<we_acts::notice::ObserverView> {
     use we_contracts::perception::PerceptSource;
-    use we_contracts::scales::{BearingKey, HearLevel, PerceptLevel, SightLevel};
+    use we_contracts::scales::{
+        BearingKey, HearLevel, PerceptLevel, SightLevel, SmellLevel, VibrationLevel,
+    };
     let mut out = Vec::new();
     for (viewer, ps) in &run.percepts {
         if *viewer == actor {
@@ -356,6 +625,7 @@ pub(crate) fn observers_of(
         }
         let mut seen = SightLevel::None;
         let mut heard = HearLevel::None;
+        let mut smelt = SmellLevel::None;
         let mut bearing = BearingKey::Ahead;
         for p in ps.iter().filter(|p| p.src == PerceptSource::Actor(actor)) {
             match p.level {
@@ -369,17 +639,24 @@ pub(crate) fn observers_of(
                         bearing = p.bearing;
                     }
                 }
+                PerceptLevel::Smell(l) if l > smelt => smelt = l,
+                PerceptLevel::Vibration(VibrationLevel::Felt) if heard < HearLevel::Noise => {
+                    heard = HearLevel::Noise;
+                    if seen == SightLevel::None {
+                        bearing = p.bearing;
+                    }
+                }
                 _ => {}
             }
         }
-        if seen == SightLevel::None && heard == HearLevel::None {
+        if seen == SightLevel::None && heard == HearLevel::None && smelt == SmellLevel::None {
             continue;
         }
         out.push(we_acts::notice::ObserverView {
             observer: *viewer,
             seen,
             heard,
-            smelt: we_contracts::scales::SmellLevel::None,
+            smelt,
             bearing,
         });
     }
@@ -408,13 +685,20 @@ pub(crate) fn thing_facts(
     let words = vec![it.spec.as_str().to_string()];
     let closed = match it.state {
         we_contracts::scales::ItemState::Whole => None,
-        s => Some(StateKey::new(s.key()).map_err(|e| format!("{:?} state {}: {e}", it.id, s.key()))?),
+        s => Some(
+            StateKey::new(s.key()).map_err(|e| format!("{:?} state {}: {e}", it.id, s.key()))?,
+        ),
     };
     let worn = matches!(
         it.at,
-        we_contracts::items::ItemAt::Person { slot: we_contracts::scales::PersonSlot::Worn, .. }
+        we_contracts::items::ItemAt::Person {
+            slot: we_contracts::scales::PersonSlot::Worn,
+            ..
+        }
     );
-    let mut extra = open.map(|k| cat.props_of(&format!("state:{k}")).to_vec()).unwrap_or_default();
+    let mut extra = open
+        .map(|k| cat.props_of(&format!("state:{k}")).to_vec())
+        .unwrap_or_default();
     for (joined, key) in [(worn, "state:worn"), (attached, "state:attached")] {
         if joined {
             extra.extend_from_slice(cat.props_of(key));

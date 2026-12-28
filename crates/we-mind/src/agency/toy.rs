@@ -2,12 +2,14 @@
 //! and the mind (integration test of the daily policy).
 
 use crate::agency::choose::AgentView;
-use crate::agency::queue::{default_verbs, step_people, AgencyEvent, DailyDecision, DailyWorld, Plan, PlanInputs};
+use crate::agency::queue::{
+    default_verbs, step_people, AgencyEvent, DailyDecision, DailyWorld, Plan, PlanInputs,
+};
 use crate::agency::schedule::{wake, Role};
 use crate::config::MindConfig;
 use crate::mind::mood::temper;
 use crate::mind::MindState;
-use crate::person::money::{good, goods, rent_owed, Accounts, Stock};
+use crate::person::money::{good, goods, rent_owed, Accounts, SitePrices, Stock};
 use crate::person::verbs::{finish_verb, outcome_effects, precheck, NeedGain, OpenCtx, VerbArgs};
 use crate::person::work::{start_econ, StartEcon, WeekCalendar};
 use crate::person::{apply_batch, total_cash, Econ};
@@ -45,7 +47,20 @@ impl Toy {
         let seed = WorldSeed(seed);
         let mut people = BTreeMap::new();
         for i in 1..=n {
-            let s = StartEcon { seed, pid: PersonId(i), day: LocalDay(0), day_minutes: 1440, median: Money(9000), occupation: Some("cook"), workplace: Some(PlaceId(9)), hirer: Party::Place(PlaceId(9)), landlord: Party::World, home: None };
+            let s = StartEcon {
+                seed,
+                pid: PersonId(i),
+                day: LocalDay(0),
+                day_minutes: 1440,
+                median: Money(9000),
+                occupation: Some("cook"),
+                workplace: Some(PlaceId(9)),
+                hirer: Party::Place(PlaceId(9)),
+                landlord: Party::World,
+                home: None,
+                money: true,
+                given: None,
+            };
             let mut econ = start_econ(&s, &cfg.work).expect("econ");
             // Every home rents and falls due within the run (rent day 3 + i), so the rent path of the
             // planner is exercised end to end (s07 7.11).
@@ -56,20 +71,43 @@ impl Toy {
                 }
                 h.paid_to = LocalDay(2 + i as i64);
             }
-            people.insert(PersonId(i), Person { econ, mind: MindState::fresh(seed, PersonId(i), 0), slept_until: 0, awake_since: -60, food_m: -60, drink_m: -60, wash_m: -60, talk_m: -60 });
+            people.insert(
+                PersonId(i),
+                Person {
+                    econ,
+                    mind: MindState::fresh(seed, PersonId(i), 0),
+                    slept_until: 0,
+                    awake_since: -60,
+                    food_m: -60,
+                    drink_m: -60,
+                    wash_m: -60,
+                    talk_m: -60,
+                },
+            );
         }
         let mut acc = Accounts::default();
         acc.cash.insert(Party::Place(PlaceId(9)), Money(10_000_000));
         let mut st = Stock::default();
         st.apply(&good(goods::GROCERIES), 10_000).expect("stock");
         acc.goods.insert(Party::Place(PlaceId(7)), st);
-        Toy { seed, cal: WeekCalendar::of_seed(seed), people, acc, cfg, shop: Party::Place(PlaceId(7)), external: None }
+        Toy {
+            seed,
+            cal: WeekCalendar::of_seed(seed),
+            people,
+            acc,
+            cfg,
+            shop: Party::Place(PlaceId(7)),
+            external: None,
+        }
     }
     fn day(pm: i64) -> LocalDay {
         LocalDay(pm.div_euclid(1440))
     }
     fn econs(&mut self) -> BTreeMap<PersonId, Econ> {
-        self.people.iter().map(|(k, p)| (*k, p.econ.clone())).collect()
+        self.people
+            .iter()
+            .map(|(k, p)| (*k, p.econ.clone()))
+            .collect()
     }
 }
 
@@ -81,7 +119,11 @@ impl DailyWorld for Toy {
         let mut v = AgentView::new(pid, self.seed, pm, 1440);
         v.workday = job.is_some_and(|j| self.cal.is_workday(day, j.workdays));
         v.shift_std = job.and_then(|j| j.shift).map(|s| s.to_std(1440));
-        v.awake_min = Some(if pm < p.slept_until { 0 } else { (pm - p.awake_since).max(0) as u32 });
+        v.awake_min = Some(if pm < p.slept_until {
+            0
+        } else {
+            (pm - p.awake_since).max(0) as u32
+        });
         v.food_min = Some((pm - p.food_m).max(0) as u32);
         v.drink_min = Some((pm - p.drink_m).max(0) as u32);
         v.wash_min = Some((pm - p.wash_m).max(0) as u32);
@@ -89,7 +131,19 @@ impl DailyWorld for Toy {
         let t = temper(self.seed, pid);
         v.mood_p = p.mind.mood_at(t, pm, &self.cfg.mood).0;
         v.stress = p.mind.stress_at(pm, &self.cfg.mood);
-        v.rent_overdue_min = p.econ.home.as_ref().filter(|h| rent_owed(h, day).0 > 0).map(|h| (pm - h.paid_to.0 * 1440).max(1) as u32);
+        v.rent_overdue_min = p
+            .econ
+            .home
+            .as_ref()
+            .filter(|h| rent_owed(h, day).0 > 0)
+            .map(|h| (pm - h.paid_to.0 * 1440).max(1) as u32);
+        // Who is awake can be talked to.
+        v.partners = self
+            .people
+            .iter()
+            .filter(|(k, o)| **k != pid && pm >= o.slept_until)
+            .map(|(k, _)| *k)
+            .collect();
         v
     }
     fn local_minute(&self, _pid: PersonId, pm: i64) -> u32 {
@@ -106,7 +160,7 @@ impl DailyWorld for Toy {
         let sh = self.people[&pid].econ.job.as_ref().and_then(|j| j.shift);
         let w = wake(sh.map(|s| s.to_std(1440))) as u32;
         PlanInputs {
-            ref_income: Money(9000),
+            prices: SitePrices::normal(Money(9000)),
             cal: self.cal,
             day: Toy::day(pm),
             minute: m,
@@ -119,7 +173,13 @@ impl DailyWorld for Toy {
         let args = VerbArgs::from_simple(&req.args).map_err(|e| e.to_string())?;
         let day = Toy::day(at);
         let cal = self.cal;
-        let ctx = OpenCtx { minute: at.rem_euclid(1440) as u32, day_minutes: 1440, day, cal: &cal, ref_income: Money(9000) };
+        let ctx = OpenCtx {
+            minute: at.rem_euclid(1440) as u32,
+            day_minutes: 1440,
+            day,
+            cal: &cal,
+            prices: SitePrices::normal(Money(9000)),
+        };
         let plan = {
             let p = &self.people[&pid];
             precheck(&req.verb, &args, Some(&p.econ), 0, &ctx).map_err(|l| l.key().to_string())?
@@ -128,7 +188,14 @@ impl DailyWorld for Toy {
         let o = finish_verb(&plan, Some(1), &stock).map_err(|e| e.to_string())?;
         let (source, payee) = match req.verb.as_str() {
             "buy" => (self.shop, self.shop),
-            "pay_rent" => (Party::World, self.people[&pid].econ.home.as_ref().map_or(Party::World, |h| h.landlord)),
+            "pay_rent" => (
+                Party::World,
+                self.people[&pid]
+                    .econ
+                    .home
+                    .as_ref()
+                    .map_or(Party::World, |h| h.landlord),
+            ),
             "work" => (Party::World, Party::World),
             _ => (Party::World, Party::World),
         };
@@ -162,9 +229,27 @@ impl DailyWorld for Toy {
             "eat" => p.drink_m = p.drink_m.max(end - 120),
             _ => {}
         }
-        let mood: Vec<_> = fx.iter().filter_map(|f| if let Effect::Mood { delta, .. } = f { Some(*delta) } else { None }).collect();
+        let mood: Vec<_> = fx
+            .iter()
+            .filter_map(|f| {
+                if let Effect::Mood { delta, .. } = f {
+                    Some(*delta)
+                } else {
+                    None
+                }
+            })
+            .collect();
         if !mood.is_empty() {
-            p.mind.feel(t, end, req.verb.clone(), None, i32::from(o.mood.0), i32::from(o.mood.1), 0, &mcfg);
+            p.mind.feel(
+                t,
+                end,
+                req.verb.clone(),
+                None,
+                i32::from(o.mood.0),
+                i32::from(o.mood.1),
+                0,
+                &mcfg,
+            );
         }
         Ok(o.minutes)
     }
@@ -173,9 +258,14 @@ impl DailyWorld for Toy {
     }
 }
 
-fn run_days(seed: u64, cfg: MindConfig, days: i64) -> (Toy, Vec<AgencyEvent>, BTreeMap<PersonId, Plan>) {
+fn run_days(
+    seed: u64,
+    cfg: MindConfig,
+    days: i64,
+) -> (Toy, Vec<AgencyEvent>, BTreeMap<PersonId, Plan>) {
     let mut toy = Toy::new(seed, 4, cfg.clone());
-    let mut plans: BTreeMap<PersonId, Plan> = toy.people.keys().map(|k| (*k, Plan::default())).collect();
+    let mut plans: BTreeMap<PersonId, Plan> =
+        toy.people.keys().map(|k| (*k, Plan::default())).collect();
     let mut events = Vec::new();
     let mut clock = 0;
     while clock < days * 1440 {
@@ -187,7 +277,9 @@ fn run_days(seed: u64, cfg: MindConfig, days: i64) -> (Toy, Vec<AgencyEvent>, BT
 }
 
 fn count(ev: &[AgencyEvent], verb: &str) -> usize {
-    ev.iter().filter(|e| matches!(e, AgencyEvent::Chosen { verb: v, .. } if v.as_str() == verb)).count()
+    ev.iter()
+        .filter(|e| matches!(e, AgencyEvent::Chosen { verb: v, .. } if v.as_str() == verb))
+        .count()
 }
 
 #[test]
@@ -199,15 +291,30 @@ fn planner_feeds_and_houses_people() {
     }
     assert!(plans.values().all(|p| p.busy_until >= 12 * 1440 - 1440));
     // Money is conserved by every committed verb.
-    let econs: BTreeMap<PersonId, Econ> = toy.people.iter().map(|(k, p)| (*k, p.econ.clone())).collect();
+    let econs: BTreeMap<PersonId, Econ> = toy
+        .people
+        .iter()
+        .map(|(k, p)| (*k, p.econ.clone()))
+        .collect();
     let start = Toy::new(3, 4, MindConfig::default());
-    let econs0: BTreeMap<PersonId, Econ> = start.people.iter().map(|(k, p)| (*k, p.econ.clone())).collect();
-    assert_eq!(total_cash(&econs, &toy.acc), total_cash(&econs0, &start.acc));
+    let econs0: BTreeMap<PersonId, Econ> = start
+        .people
+        .iter()
+        .map(|(k, p)| (*k, p.econ.clone()))
+        .collect();
+    assert_eq!(
+        total_cash(&econs, &toy.acc),
+        total_cash(&econs0, &start.acc)
+    );
     // Nobody starved: each person ate at least twice a day on average.
     let eats = count(&ev, "eat");
     assert!(eats >= 4 * 12 * 2, "eats {eats}");
     // Rent is paid when due (the parity brain never paid, s07 7.11).
-    assert!(start.people.values().all(|p| p.econ.home.as_ref().is_some_and(|h| h.rent.0 > 0 && h.paid_to.0 <= 11)));
+    assert!(start.people.values().all(|p| p
+        .econ
+        .home
+        .as_ref()
+        .is_some_and(|h| h.rent.0 > 0 && h.paid_to.0 <= 11)));
     let paid = count(&ev, "pay_rent");
     assert!(paid >= 4, "pay_rent chosen {paid} times");
     // Nobody is still overdue at the end of the run.
@@ -232,7 +339,9 @@ fn parity_brain_runs_and_starves_of_portions() {
     let (_, ev, _) = run_days(3, MindConfig::python_parity(), 4);
     assert_eq!(count(&ev, "cook"), 0);
     assert_eq!(count(&ev, "buy"), 0);
-    assert!(ev.iter().any(|e| matches!(e, AgencyEvent::Refused { verb, .. } if verb.as_str() == "eat")));
+    assert!(ev
+        .iter()
+        .any(|e| matches!(e, AgencyEvent::Refused { verb, .. } if verb.as_str() == "eat")));
 }
 
 #[test]
@@ -240,8 +349,12 @@ fn external_controller_waits() {
     let cfg = MindConfig::default();
     let mut toy = Toy::new(3, 2, cfg.clone());
     toy.external = Some(PersonId(1));
-    let mut plans: BTreeMap<PersonId, Plan> = toy.people.keys().map(|k| (*k, Plan::default())).collect();
+    let mut plans: BTreeMap<PersonId, Plan> =
+        toy.people.keys().map(|k| (*k, Plan::default())).collect();
     let r = step_people(&mut toy, &mut plans, 0, 10, &cfg);
-    assert!(!r.events.iter().any(|e| matches!(e, AgencyEvent::Chosen { pid, .. } if *pid == PersonId(1))));
+    assert!(!r
+        .events
+        .iter()
+        .any(|e| matches!(e, AgencyEvent::Chosen { pid, .. } if *pid == PersonId(1))));
     assert_eq!(plans[&PersonId(1)].busy_until, 45);
 }

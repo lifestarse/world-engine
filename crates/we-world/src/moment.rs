@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use we_body::exertion::Activity;
 use we_body::sleep::DozePosture;
 use we_contracts::perception::{Percept, PerceptSource};
-use we_contracts::scales::{HearLevel, PerceptLevel, Posture, SightLevel, SwimMode};
+use we_contracts::scales::{
+    HearLevel, PerceptLevel, Posture, SightLevel, SwimMode, VibrationLevel,
+};
 use we_core::id::ActorId;
 use we_mind::person::ties::{DeedKind, TieRole};
 
@@ -29,8 +31,16 @@ impl FightRow {
         }
     }
     /// A row with the fight's forced flag.
-    pub fn flagged(code: &str, actor: Option<ActorId>, target: Option<ActorId>, forced: bool) -> FightRow {
-        FightRow { forced: forced || code == "forced", ..FightRow::new(code, actor, target) }
+    pub fn flagged(
+        code: &str,
+        actor: Option<ActorId>,
+        target: Option<ActorId>,
+        forced: bool,
+    ) -> FightRow {
+        FightRow {
+            forced: forced || code == "forced",
+            ..FightRow::new(code, actor, target)
+        }
     }
 }
 
@@ -321,14 +331,21 @@ pub struct Sensed<'a> {
 
 impl Sensed<'_> {
     /// The viewer perceives the outcome of the actor's move: it is his own, or he sees the actor
-    /// at Figure or better, or he heard the actor's utterance (w3 3.12 perceive_rows).
+    /// at Figure or better, or he felt the actor through the ground, or he heard the actor's utterance
+    /// (w3 3.12 perceive_rows).
     pub fn perceives(&self, viewer: ActorId, actor: ActorId) -> bool {
         if viewer == actor {
             return true;
         }
         let Some(p) = self.percepts else { return true };
         let seen = p.get(&viewer).is_some_and(|ps| sees_figure(ps, actor));
-        seen || self.heard.get(&viewer).is_some_and(|h| h.contains(&actor))
+        let felt = p.get(&viewer).is_some_and(|ps| {
+            ps.iter().any(|x| {
+                x.src == PerceptSource::Actor(actor)
+                    && x.level == PerceptLevel::Vibration(VibrationLevel::Felt)
+            })
+        });
+        seen || felt || self.heard.get(&viewer).is_some_and(|h| h.contains(&actor))
     }
 }
 
@@ -452,6 +469,27 @@ pub fn moment_salience(a: ActorId, ev: &[FightRow]) -> Option<(&'static str, u8)
         }
     }
     best
+}
+
+/// The strongest emotion of the moment for `a` toward each one who did something to him: fight code,
+/// emotion, strength; ties keep the first.
+pub fn salience_by(a: ActorId, ev: &[FightRow]) -> BTreeMap<ActorId, (String, &'static str, u8)> {
+    let mut out: BTreeMap<ActorId, (String, &'static str, u8)> = BTreeMap::new();
+    for e in ev {
+        let (Some(by), Some(t)) = (e.actor, e.target) else {
+            continue;
+        };
+        if t != a || by == a {
+            continue;
+        }
+        let Some((emotion, strength)) = salience_of(&e.code) else {
+            continue;
+        };
+        if out.get(&by).is_none_or(|b| strength > b.2) {
+            out.insert(by, (e.code.clone(), emotion, strength));
+        }
+    }
+    out
 }
 
 /// A body event as others can perceive it (w3 3.12.6).
@@ -684,6 +722,50 @@ mod tests {
     }
 
     #[test]
+    fn each_doer_is_felt_at_his_strongest() {
+        let ev = vec![
+            r("miss", Some(2), Some(1)),
+            r("hit", Some(2), Some(1)),
+            r("pushed", Some(3), Some(1)),
+            r("hit", Some(1), Some(2)),
+            r("hit", Some(1), Some(1)),
+            r("hit", None, Some(1)),
+            r("chosen", Some(4), Some(1)),
+        ];
+        assert_eq!(
+            salience_by(p(1), &ev),
+            BTreeMap::from([
+                (p(2), ("hit".to_string(), "fear", 7)),
+                (p(3), ("pushed".to_string(), "anger", 4)),
+            ])
+        );
+        // Equal strength: the first row stands.
+        let ev = vec![
+            r("free_strike", Some(2), Some(1)),
+            r("hit", Some(2), Some(1)),
+        ];
+        assert_eq!(salience_by(p(1), &ev)[&p(2)].0, "free_strike");
+        assert!(salience_by(p(3), &ev).is_empty());
+    }
+
+    #[test]
+    fn who_feels_the_actor_through_the_ground_perceives_his_outcome() {
+        let felt = |l: VibrationLevel| {
+            let mut x = sight(p(2), SightLevel::Figure);
+            x.level = PerceptLevel::Vibration(l);
+            BTreeMap::from([(p(1), vec![x])])
+        };
+        let near = felt(VibrationLevel::Felt);
+        let s = Sensed {
+            percepts: Some(&near),
+            heard: BTreeMap::new(),
+        };
+        assert!(s.perceives(p(1), p(2)));
+        assert!(!s.perceives(p(1), p(3)));
+        assert!(!s.perceives(p(2), p(1)));
+    }
+
+    #[test]
     fn own_miss_and_out_of_reach_fail_the_move() {
         let ev = vec![r("chosen", Some(1), Some(2)), r("miss", Some(1), Some(2))];
         assert_eq!(move_fail(p(1), &ev, Some(&mv("strike", Some(2)))), Some(1));
@@ -797,7 +879,15 @@ mod tests {
         assert!(!settle(p(1), true, &ev, &prone, "stand", Some(&mv("stand", None))).failed);
         assert_eq!(deed_row(p(1), &mv("stand", None), &ev), Some(1));
         // a row the fight flagged as forced is no deed of a chosen move
-        let forced = vec![r("chosen", Some(1), None), FightRow::flagged("stood_up", Some(ActorId::Person(we_core::id::PersonId(1))), None, true)];
+        let forced = vec![
+            r("chosen", Some(1), None),
+            FightRow::flagged(
+                "stood_up",
+                Some(ActorId::Person(we_core::id::PersonId(1))),
+                None,
+                true,
+            ),
+        ];
         assert!(forced[1].forced && !FightRow::flagged("stood_up", None, None, false).forced);
         assert_eq!(deed_row(p(1), &mv("stand", None), &forced), None);
     }

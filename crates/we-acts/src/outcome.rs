@@ -14,7 +14,10 @@ use we_contracts::actions::EntityId;
 use we_contracts::effect::{Effect, Location, Signature, ThingSpec, TraceKind, WoundSpec};
 use we_contracts::items::ItemAt;
 use we_contracts::keys::{ActorId, PlaceId, SpecKey, StateKey, TraceKey};
-use we_contracts::scales::{Channel, DoorState, EntityKind, Feel, GestureKind, ItemKind, ItemState, Manner, PersonSlot, PlaceSlot, Posture, Role, WoundKind};
+use we_contracts::scales::{
+    Channel, DoorState, EntityKind, Feel, GestureKind, ItemKind, ItemState, Manner, PersonSlot,
+    PlaceSlot, Posture, Role, WoundKind,
+};
 use we_core::scale::{BodyPart, Degree, SkillId};
 use we_core::time::Span;
 
@@ -62,36 +65,127 @@ pub enum MoveTo {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActEffect {
-    StateChange { entity: EntityId, from: Option<StateKey>, to: StateKey },
-    Made { key: MadeKey, kind: SpecKey, from: Vec<EntityId>, by: ActorId, at: Option<PlaceId> },
+    StateChange {
+        entity: EntityId,
+        from: Option<StateKey>,
+        to: StateKey,
+    },
+    Made {
+        key: MadeKey,
+        kind: SpecKey,
+        from: Vec<EntityId>,
+        by: ActorId,
+        at: Option<PlaceId>,
+    },
     /// 'life' None = permanent. 'kind' is the coarse class (default lifetime); 'channel' the sense that finds
     /// the trace, from the family's trace table (a core trace: 'channel_of(kind)'); 'key' the exact trace key
     /// (a family key such as "lock_scratches"; a core trace: 'TraceKey::from(kind)').
-    Trace { place: Option<PlaceId>, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, life: Option<Span> },
+    Trace {
+        place: Option<PlaceId>,
+        kind: TraceKind,
+        key: TraceKey,
+        channel: Channel,
+        by: ActorId,
+        life: Option<Span>,
+    },
     /// 'who' is the wounded body, 'by' the actor whose act caused it (the same for a mishap to
     /// oneself; the patient's body when the tool slips into a living patient).
-    Wound { who: ActorId, by: ActorId, n: u64, kind: ActWound, site: WoundSite, severity: Severity },
-    Hold { who: ActorId, entity: EntityId },
-    Drop { who: ActorId, entity: EntityId, at: Option<EntityId> },
-    MoveEntity { entity: EntityId, to: MoveTo },
-    MoveSelf { who: ActorId, to: EntityId, from: Option<EntityId> },
-    Posture { who: ActorId, to: Option<Posture> },
+    Wound {
+        who: ActorId,
+        by: ActorId,
+        n: u64,
+        kind: ActWound,
+        site: WoundSite,
+        severity: Severity,
+    },
+    Hold {
+        who: ActorId,
+        entity: EntityId,
+    },
+    Drop {
+        who: ActorId,
+        entity: EntityId,
+        at: Option<EntityId>,
+    },
+    /// \[NEW\] The thing 'by' threw came to the body of 'who' with this degree. What it does there is worked out
+    /// by the body ('we_body::injury::thrown_hit'), so 'lower' leaves it out.
+    Hit {
+        who: ActorId,
+        by: ActorId,
+        thing: EntityId,
+        n: u64,
+        degree: Degree,
+    },
+    MoveEntity {
+        entity: EntityId,
+        to: MoveTo,
+    },
+    MoveSelf {
+        who: ActorId,
+        to: EntityId,
+        from: Option<EntityId>,
+    },
+    Posture {
+        who: ActorId,
+        to: Option<Posture>,
+    },
     /// A body need is served for 'seconds' (the body crate turns it into reserves).
-    Need { who: ActorId, need: BodyNeed, seconds: f64, source: Option<EntityId> },
-    Signal { from: ActorId, kind: SignalKind, to: Option<EntityId>, topic: Option<String>, manner: Option<Manner> },
-    Learn { who: ActorId, about: KnowRef },
-    Practice { who: ActorId, topic: Option<String>, seconds: f64 },
+    Need {
+        who: ActorId,
+        need: BodyNeed,
+        seconds: f64,
+        source: Option<EntityId>,
+    },
+    Signal {
+        from: ActorId,
+        kind: SignalKind,
+        to: Option<EntityId>,
+        topic: Option<String>,
+        manner: Option<Manner>,
+    },
+    Learn {
+        who: ActorId,
+        about: KnowRef,
+    },
+    Practice {
+        who: ActorId,
+        topic: Option<String>,
+        seconds: f64,
+    },
     /// The thing belongs to 'to' from now on. Ownership only: handing it over is a 'MoveEntity', which a
     /// producer that also hands the thing over adds itself.
-    OwnerChange { entity: EntityId, to: EntityId },
-    Obligation { from: ActorId, to: Option<EntityId>, topic: Option<String> },
-    Found { who: ActorId, entity: Option<EntityId>, place: Option<PlaceId> },
-    Wait { who: ActorId, seconds: f64 },
-    ProcessControl { who: ActorId, ask: ProcessAsk },
+    OwnerChange {
+        entity: EntityId,
+        to: EntityId,
+    },
+    Obligation {
+        from: ActorId,
+        to: Option<EntityId>,
+        topic: Option<String>,
+    },
+    Found {
+        who: ActorId,
+        entity: Option<EntityId>,
+        place: Option<PlaceId>,
+    },
+    Wait {
+        who: ActorId,
+        seconds: f64,
+    },
+    ProcessControl {
+        who: ActorId,
+        ask: ProcessAsk,
+    },
     /// A skill was used (growth happens in the mind crate).
-    SkillUsed { who: ActorId, skill: SkillId },
+    SkillUsed {
+        who: ActorId,
+        skill: SkillId,
+    },
     /// Time charged to the actor's clock.
-    Time { who: ActorId, seconds: f64 },
+    Time {
+        who: ActorId,
+        seconds: f64,
+    },
 }
 
 /// Result of an act.
@@ -131,7 +225,9 @@ pub fn feel_of(degree: Degree) -> Feel {
 
 /// Is there a wound of the actor's own body among the effects? Only that is felt as `Hurt` (s11 3.9).
 pub(crate) fn wounds_self(effects: &[ActEffect], actor: ActorId) -> bool {
-    effects.iter().any(|e| matches!(e, ActEffect::Wound { who, .. } if *who == actor))
+    effects
+        .iter()
+        .any(|e| matches!(e, ActEffect::Wound { who, .. } if *who == actor))
 }
 
 /// What 'outcome' needs besides the plan.
@@ -153,8 +249,19 @@ fn state_key(s: &str) -> Option<StateKey> {
 
 fn trace(ctx: &OutcomeCtx<'_>, kind: TraceKind) -> ActEffect {
     let p = &ctx.facts.place;
-    let env = TraceEnv { indoors: p.indoors, rain: p.rain, wind: p.wind };
-    ActEffect::Trace { place: ctx.place, kind, key: TraceKey::from(kind), channel: channel_of(kind), by: ctx.actor, life: Some(life_of(kind, env)) }
+    let env = TraceEnv {
+        indoors: p.indoors,
+        rain: p.rain,
+        wind: p.wind,
+    };
+    ActEffect::Trace {
+        place: ctx.place,
+        kind,
+        key: TraceKey::from(kind),
+        channel: channel_of(kind),
+        by: ctx.actor,
+        life: Some(life_of(kind, env)),
+    }
 }
 
 /// How many times its own base time a step that serves a body need lasts in an act of 'seconds': a family may make
@@ -162,42 +269,97 @@ fn trace(ctx: &OutcomeCtx<'_>, kind: TraceKind) -> ActEffect {
 fn need_stretch(ctx: &OutcomeCtx<'_>, plan: &Plan, seconds: f64) -> f64 {
     let (mut need, mut other) = (0.0, 0.0);
     for s in &plan.steps {
-        let serves = ctx.cat.prim(s.prim).effects.iter().any(|e| matches!(e, EffectSpec::Need(_)));
+        let serves = ctx
+            .cat
+            .prim(s.prim)
+            .effects
+            .iter()
+            .any(|e| matches!(e, EffectSpec::Need(_)));
         *(if serves { &mut need } else { &mut other }) += step_seconds(ctx.cat, s, ctx.facts);
     }
-    if need > 0.0 { (seconds - other).max(0.0) / need } else { 1.0 }
+    if need > 0.0 {
+        (seconds - other).max(0.0) / need
+    } else {
+        1.0
+    }
 }
 
-/// 'stretch': see 'need_stretch'.
-fn step_effects(ctx: &OutcomeCtx<'_>, step: &Step, k: usize, stretch: f64, out: &mut Vec<ActEffect>) {
+/// 'stretch': see 'need_stretch'. 'degree' is that of the whole act.
+fn step_effects(
+    ctx: &OutcomeCtx<'_>,
+    step: &Step,
+    k: usize,
+    stretch: f64,
+    degree: Degree,
+    out: &mut Vec<ActEffect>,
+) {
     let def = ctx.cat.prim(step.prim);
     let who = ctx.actor;
-    let key = MadeKey { n: ctx.n, k: k as u32 };
-    let bound = |r: Role| -> Option<EntityId> { step.entity(r).cloned().or_else(|| if def.roles.contains(&r) { ctx.ruling.and_then(|g| g.bind.get(&r).cloned()) } else { None }) };
-    let tool_props = bound(Role::Instrument).and_then(|id| ctx.facts.entity(&id).map(|e| e.props.clone())).unwrap_or_default();
+    let key = MadeKey {
+        n: ctx.n,
+        k: k as u32,
+    };
+    let bound = |r: Role| -> Option<EntityId> {
+        step.entity(r).cloned().or_else(|| {
+            if def.roles.contains(&r) {
+                ctx.ruling.and_then(|g| g.bind.get(&r).cloned())
+            } else {
+                None
+            }
+        })
+    };
+    let tool_props = bound(Role::Instrument)
+        .and_then(|id| ctx.facts.entity(&id).map(|e| e.props.clone()))
+        .unwrap_or_default();
     let secs = step_seconds(ctx.cat, step, ctx.facts);
     let mut made_done = false;
     let mut ruled: Vec<EntityId> = Vec::new();
     // The rule of this primitive for an entity: state change and product.
-    let apply_rule = |id: &EntityId, default_to: Option<&StateKey>, out: &mut Vec<ActEffect>, made_done: &mut bool| {
-        let Some(e) = ctx.facts.entity(id) else { return };
-        let rule = ctx.cat.rule_for(step.prim, &e.props, e.state.as_ref(), &tool_props);
+    let apply_rule = |id: &EntityId,
+                      default_to: Option<&StateKey>,
+                      out: &mut Vec<ActEffect>,
+                      made_done: &mut bool| {
+        let Some(e) = ctx.facts.entity(id) else {
+            return;
+        };
+        let rule = ctx
+            .cat
+            .rule_for(step.prim, &e.props, e.state.as_ref(), &tool_props);
         // A declared state without a rule is the default for things, substances and places; on a living
         // target it is left to the family that owns the class (a strike on a person is a fight move).
-        let living = matches!(e.kind, EntityKind::Person | EntityKind::Beast | EntityKind::Myself);
-        let to = rule.as_ref().and_then(|r| r.to.clone()).or_else(|| default_to.filter(|_| !living).cloned());
+        let living = matches!(
+            e.kind,
+            EntityKind::Person | EntityKind::Beast | EntityKind::Myself
+        );
+        let to = rule
+            .as_ref()
+            .and_then(|r| r.to.clone())
+            .or_else(|| default_to.filter(|_| !living).cloned());
         if let Some(to) = to {
             // Worn is on whoever has the thing (the s11 row of 'wear' has only the worn state), so the actor
             // takes it first: off the ground, or from the other who has it (DECISIONS.md 28). Also when he
             // holds it now, where the taking changes nothing: the effects of a long act are applied at its end,
             // and somebody may have taken the thing from him or he may have laid it down by then.
             if step.prim == Prim::Wear {
-                out.push(ActEffect::Hold { who, entity: id.clone() });
+                out.push(ActEffect::Hold {
+                    who,
+                    entity: id.clone(),
+                });
             }
-            out.push(ActEffect::StateChange { entity: id.clone(), from: e.state.clone(), to });
+            out.push(ActEffect::StateChange {
+                entity: id.clone(),
+                from: e.state.clone(),
+                to,
+            });
         }
         if let Some(kind) = rule.and_then(|r| r.made) {
-            out.push(ActEffect::Made { key, kind, from: vec![id.clone()], by: who, at: ctx.place });
+            out.push(ActEffect::Made {
+                key,
+                kind,
+                from: vec![id.clone()],
+                by: who,
+                at: ctx.place,
+            });
             *made_done = true;
         }
     };
@@ -220,22 +382,38 @@ fn step_effects(ctx: &OutcomeCtx<'_>, step: &Step, k: usize, stretch: f64, out: 
                     }
                 }
                 if !made_done {
-                    let mut from: Vec<EntityId> = [Role::Material, Role::Patient].iter().filter_map(|r| step.entity(*r).cloned()).collect();
+                    let mut from: Vec<EntityId> = [Role::Material, Role::Patient]
+                        .iter()
+                        .filter_map(|r| step.entity(*r).cloned())
+                        .collect();
                     from.sort();
                     from.dedup();
-                    out.push(ActEffect::Made { key, kind: kind.clone(), from, by: who, at: ctx.place });
+                    out.push(ActEffect::Made {
+                        key,
+                        kind: kind.clone(),
+                        from,
+                        by: who,
+                        at: ctx.place,
+                    });
                     made_done = true;
                 }
             }
             EffectSpec::Trace(kind) => out.push(trace(ctx, *kind)),
             EffectSpec::Hold(r) => {
                 if let Some(id) = step.entity(*r) {
-                    out.push(ActEffect::Hold { who, entity: id.clone() });
+                    out.push(ActEffect::Hold {
+                        who,
+                        entity: id.clone(),
+                    });
                 }
             }
             EffectSpec::Drop(r) => {
                 if let Some(id) = step.entity(*r) {
-                    out.push(ActEffect::Drop { who, entity: id.clone(), at: step.entity(Role::Destination).cloned() });
+                    out.push(ActEffect::Drop {
+                        who,
+                        entity: id.clone(),
+                        at: step.entity(Role::Destination).cloned(),
+                    });
                 }
             }
             EffectSpec::At(r, target) => {
@@ -244,31 +422,75 @@ fn step_effects(ctx: &OutcomeCtx<'_>, step: &Step, k: usize, stretch: f64, out: 
                         AtTarget::Actor => Some(MoveTo::WithActor(who)),
                         AtTarget::Role(t) => step.entity(*t).cloned().map(MoveTo::At),
                     };
-                    if let Some(to) = to {
-                        out.push(ActEffect::MoveEntity { entity: id.clone(), to });
+                    match to {
+                        // Thrown at somebody: it strikes him and lies on the ground, not in his hand.
+                        Some(MoveTo::At(EntityId::Actor(at))) if step.prim == Prim::Throw => {
+                            out.push(ActEffect::Drop {
+                                who,
+                                entity: id.clone(),
+                                at: None,
+                            });
+                            out.push(ActEffect::Hit {
+                                who: at,
+                                by: who,
+                                thing: id.clone(),
+                                n: ctx.n,
+                                degree,
+                            });
+                        }
+                        Some(to) => out.push(ActEffect::MoveEntity {
+                            entity: id.clone(),
+                            to,
+                        }),
+                        // Nowhere named: it lies where the actor stands.
+                        None if matches!(step.prim, Prim::Throw | Prim::Place) => {
+                            out.push(ActEffect::Drop {
+                                who,
+                                entity: id.clone(),
+                                at: None,
+                            })
+                        }
+                        None => {}
                     }
                 }
             }
             EffectSpec::PlaceActor => {
                 if let Some(to) = step.entity(Role::Destination) {
-                    out.push(ActEffect::MoveSelf { who, to: to.clone(), from: step.entity(Role::Source).cloned() });
+                    out.push(ActEffect::MoveSelf {
+                        who,
+                        to: to.clone(),
+                        from: step.entity(Role::Source).cloned(),
+                    });
                 }
             }
             EffectSpec::Posture => {
                 // [NEW] the manner text may name the posture ("sit", "lie_down", "stand"...).
-                out.push(ActEffect::Posture { who, to: step.text(Role::Manner).and_then(Posture::from_key) });
+                out.push(ActEffect::Posture {
+                    who,
+                    to: step.text(Role::Manner).and_then(Posture::from_key),
+                });
             }
-            EffectSpec::Need(n) => out.push(ActEffect::Need { who, need: *n, seconds: secs * stretch, source: step.entity(Role::Patient).cloned() }),
+            EffectSpec::Need(n) => out.push(ActEffect::Need {
+                who,
+                need: *n,
+                seconds: secs * stretch,
+                source: step.entity(Role::Patient).cloned(),
+            }),
             EffectSpec::Signal(kind) => out.push(ActEffect::Signal {
                 from: who,
                 kind: *kind,
-                to: step.entity(Role::Recipient).or_else(|| step.entity(Role::Patient)).cloned(),
+                to: step
+                    .entity(Role::Recipient)
+                    .or_else(|| step.entity(Role::Patient))
+                    .cloned(),
                 topic: step.text(Role::Topic).map(str::to_string),
                 manner: step.manner(),
             }),
             EffectSpec::Known(r) => {
                 let about = match step.roles.get(r) {
-                    Some(we_contracts::acts::RoleFill::Entity(e)) => Some(KnowRef::Entity(e.clone())),
+                    Some(we_contracts::acts::RoleFill::Entity(e)) => {
+                        Some(KnowRef::Entity(e.clone()))
+                    }
                     Some(we_contracts::acts::RoleFill::Text(t)) => Some(KnowRef::Topic(t.clone())),
                     None => None,
                 };
@@ -276,7 +498,11 @@ fn step_effects(ctx: &OutcomeCtx<'_>, step: &Step, k: usize, stretch: f64, out: 
                     out.push(ActEffect::Learn { who, about });
                 }
             }
-            EffectSpec::Skill(r) => out.push(ActEffect::Practice { who, topic: step.text(*r).map(str::to_string), seconds: secs }),
+            EffectSpec::Skill(r) => out.push(ActEffect::Practice {
+                who,
+                topic: step.text(*r).map(str::to_string),
+                seconds: secs,
+            }),
             EffectSpec::Owner(r, to) => {
                 if let (Some(id), Some(to)) = (step.entity(*r), step.entity(*to)) {
                     // Handed over by the actor. 'exchange' is the giving side of a trade (sell, barter): the
@@ -288,17 +514,44 @@ fn step_effects(ctx: &OutcomeCtx<'_>, step: &Step, k: usize, stretch: f64, out: 
                     // same reason the family that has the class tags the sale of someone else's thing as the
                     // theft it is (s13 6.2 sell), not the judge of the core. A class that only agrees on
                     // something (negotiate) must have no 'exchange' step at all.
-                    out.push(ActEffect::MoveEntity { entity: id.clone(), to: MoveTo::At(to.clone()) });
-                    let own = ctx.facts.entity(id).is_some_and(|e| e.mine || e.owner.is_none());
+                    out.push(ActEffect::MoveEntity {
+                        entity: id.clone(),
+                        to: MoveTo::At(to.clone()),
+                    });
+                    let own = ctx
+                        .facts
+                        .entity(id)
+                        .is_some_and(|e| e.mine || e.owner.is_none());
                     if own || step.prim == Prim::Exchange {
-                        out.push(ActEffect::OwnerChange { entity: id.clone(), to: to.clone() });
+                        out.push(ActEffect::OwnerChange {
+                            entity: id.clone(),
+                            to: to.clone(),
+                        });
                     }
                 }
             }
-            EffectSpec::Obligation => out.push(ActEffect::Obligation { from: who, to: step.entity(Role::Recipient).cloned(), topic: step.text(Role::Topic).map(str::to_string) }),
-            EffectSpec::Found => out.push(ActEffect::Found { who, entity: step.entity(Role::Patient).cloned(), place: ctx.place }),
-            EffectSpec::Time => out.push(ActEffect::Wait { who, seconds: step.amount().unwrap_or(secs) }),
-            EffectSpec::Process => out.push(ActEffect::ProcessControl { who, ask: if step.prim == Prim::Stop { ProcessAsk::Stop } else { ProcessAsk::Keep } }),
+            EffectSpec::Obligation => out.push(ActEffect::Obligation {
+                from: who,
+                to: step.entity(Role::Recipient).cloned(),
+                topic: step.text(Role::Topic).map(str::to_string),
+            }),
+            EffectSpec::Found => out.push(ActEffect::Found {
+                who,
+                entity: step.entity(Role::Patient).cloned(),
+                place: ctx.place,
+            }),
+            EffectSpec::Time => out.push(ActEffect::Wait {
+                who,
+                seconds: step.amount().unwrap_or(secs),
+            }),
+            EffectSpec::Process => out.push(ActEffect::ProcessControl {
+                who,
+                ask: if step.prim == Prim::Stop {
+                    ProcessAsk::Stop
+                } else {
+                    ProcessAsk::Keep
+                },
+            }),
         }
     }
     // PY-BUG-2: a primitive without a state or made effect still transforms its patient by rule
@@ -317,14 +570,19 @@ fn step_effects(ctx: &OutcomeCtx<'_>, step: &Step, k: usize, stretch: f64, out: 
 }
 
 /// The outcome of a plan at a degree (s11 3.9). 'degree' None = no roll = full success.
-pub fn outcome(ctx: &OutcomeCtx<'_>, plan: &Plan, degree: Option<Degree>, seconds: f64) -> ActResult {
+pub fn outcome(
+    ctx: &OutcomeCtx<'_>,
+    plan: &Plan,
+    degree: Option<Degree>,
+    seconds: f64,
+) -> ActResult {
     let degree = degree.unwrap_or(Degree::Critical);
     let d = degree.value();
     let mut effects = Vec::new();
     if d >= 1 {
         let stretch = need_stretch(ctx, plan, seconds);
         for (k, step) in plan.steps.iter().enumerate() {
-            step_effects(ctx, step, k, stretch, &mut effects);
+            step_effects(ctx, step, k, stretch, degree, &mut effects);
         }
     } else if d <= -2 {
         if let Some(last) = plan.steps.last() {
@@ -332,9 +590,15 @@ pub fn outcome(ctx: &OutcomeCtx<'_>, plan: &Plan, degree: Option<Degree>, second
             let spoil = |effects: &mut Vec<ActEffect>| {
                 if let Some(p) = last.entity(Role::Patient) {
                     if let Some(e) = ctx.facts.entity(p) {
-                        if matches!(e.kind, EntityKind::Thing | EntityKind::Substance) && def.has_state_effect() {
+                        if matches!(e.kind, EntityKind::Thing | EntityKind::Substance)
+                            && def.has_state_effect()
+                        {
                             if let Some(to) = state_key("spoiled") {
-                                effects.push(ActEffect::StateChange { entity: p.clone(), from: e.state.clone(), to });
+                                effects.push(ActEffect::StateChange {
+                                    entity: p.clone(),
+                                    from: e.state.clone(),
+                                    to,
+                                });
                             }
                         }
                     }
@@ -343,13 +607,31 @@ pub fn outcome(ctx: &OutcomeCtx<'_>, plan: &Plan, degree: Option<Degree>, second
             match def.risk {
                 Some(risk) if d <= -3 => match wound_of_risk(risk) {
                     Some(kind) => {
-                        let severity = if d == -3 { Severity::Minor } else { Severity::Moderate };
+                        let severity = if d == -3 {
+                            Severity::Minor
+                        } else {
+                            Severity::Moderate
+                        };
                         let (who, site) = match living_patient(ctx, last, def.group, risk) {
                             Some(victim) => (victim, WoundSite::Body),
                             None if risk == Risk::Fall => (ctx.actor, WoundSite::Leg),
-                            None => (ctx.actor, if matches!(def.group, PrimGroup::Matter | PrimGroup::Thing) { WoundSite::Hand } else { WoundSite::Body }),
+                            None => (
+                                ctx.actor,
+                                if matches!(def.group, PrimGroup::Matter | PrimGroup::Thing) {
+                                    WoundSite::Hand
+                                } else {
+                                    WoundSite::Body
+                                },
+                            ),
                         };
-                        effects.push(ActEffect::Wound { who, by: ctx.actor, n: ctx.n, kind, site, severity });
+                        effects.push(ActEffect::Wound {
+                            who,
+                            by: ctx.actor,
+                            n: ctx.n,
+                            kind,
+                            site,
+                            severity,
+                        });
                     }
                     // [NEW] a spill: the thing is spoiled and a stain is left.
                     None => {
@@ -362,16 +644,44 @@ pub fn outcome(ctx: &OutcomeCtx<'_>, plan: &Plan, degree: Option<Degree>, second
         }
     }
     let mut feel = feel_of(degree);
-    let has_state = effects.iter().any(|e| matches!(e, ActEffect::StateChange { .. }));
+    let has_state = effects
+        .iter()
+        .any(|e| matches!(e, ActEffect::StateChange { .. }));
     // `Hurt` is the actor's own body. A slip that wounded the patient is an act gone wrong: `Spoiled`.
     let is_hurt = wounds_self(&effects, ctx.actor);
     if d == -2 && !has_state {
         feel = Feel::Partial;
     }
     if d <= -3 && !is_hurt {
-        feel = if effects.is_empty() { Feel::Partial } else { Feel::Spoiled };
+        feel = if effects.is_empty() {
+            Feel::Partial
+        } else {
+            Feel::Spoiled
+        };
     }
-    ActResult { done: d >= 1, feel, degree, effects, seconds }
+    // A throw that goes wrong leaves the hand all the same, and strikes nobody.
+    if d < 1 {
+        for step in plan.steps.iter().filter(|s| s.prim == Prim::Throw) {
+            if let Some(thing) = step.entity(Role::Patient) {
+                let at = step
+                    .entity(Role::Destination)
+                    .filter(|to| matches!(to, EntityId::Place(_)))
+                    .cloned();
+                effects.push(ActEffect::Drop {
+                    who: ctx.actor,
+                    entity: thing.clone(),
+                    at,
+                });
+            }
+        }
+    }
+    ActResult {
+        done: d >= 1,
+        feel,
+        degree,
+        effects,
+        seconds,
+    }
 }
 
 /// \[NEW\] spec-acts ACTS-2 (DECISIONS 39): the body a mishap of the last step wounds when it is
@@ -381,14 +691,22 @@ pub fn outcome(ctx: &OutcomeCtx<'_>, plan: &Plan, degree: Option<Degree>, second
 /// patient. The tool only gets to a body within the actor's reach, and not every primitive asks for
 /// that (assemble has no reach need), so a patient out of reach leaves the slip to the actor's own
 /// hand. Strain, a fall, a blow and choking stay the actor's own (s11 3.9 'who=actor').
-fn living_patient(ctx: &OutcomeCtx<'_>, step: &Step, group: PrimGroup, risk: Risk) -> Option<ActorId> {
+fn living_patient(
+    ctx: &OutcomeCtx<'_>,
+    step: &Step,
+    group: PrimGroup,
+    risk: Risk,
+) -> Option<ActorId> {
     if group != PrimGroup::Matter || !matches!(risk, Risk::Cut | Risk::Burn) {
         return None;
     }
     let id = step.entity(Role::Patient)?;
     let e = ctx.facts.entity(id)?;
     let who = id.actor()?;
-    (matches!(e.kind, EntityKind::Person | EntityKind::Beast) && (e.reach || e.held) && who != ctx.actor).then_some(who)
+    (matches!(e.kind, EntityKind::Person | EntityKind::Beast)
+        && (e.reach || e.held)
+        && who != ctx.actor)
+        .then_some(who)
 }
 
 /// Wound of the body schema for an outcome wound (Python life_acts._as_wound): cut -> cut, burn ->
@@ -410,7 +728,14 @@ pub fn body_wound(kind: ActWound, site: WoundSite, severity: Severity) -> Option
         Severity::Minor => 1,
         Severity::Moderate => 2,
     };
-    Some(WoundSpec { id: None, part: Some(part), kind: k, severity, bleed_ml_min: 0.0, dirty_water: false })
+    Some(WoundSpec {
+        id: None,
+        part: Some(part),
+        kind: k,
+        severity,
+        bleed_ml_min: 0.0,
+        dirty_water: false,
+    })
 }
 
 /// The closed item state of a state key: the keys of the contract scale and the rule keys that mean one
@@ -439,7 +764,7 @@ fn seconds_span(s: f64) -> Span {
 }
 
 /// Lower typed effects to the contract effects the world already routes (ARCHITECTURE.md 8.3). Effects
-/// with no contract counterpart yet (learning, needs, obligations) are skipped here and stay available in
+/// with no contract counterpart yet (learning, needs, obligations, the hit of a thrown thing) are skipped here and stay available in
 /// their typed form; see requests/we-acts.md.
 ///
 /// Every step of a plan reads the facts from before the act, so a second change of one entity expects the
@@ -461,33 +786,97 @@ pub fn lower(effects: &[ActEffect], facts: &Facts) -> Vec<Effect> {
         match fx {
             ActEffect::StateChange { entity, from, to } => {
                 let from = left.insert(entity, to).or(from.as_ref());
-                match (entity, item_state_of(to.as_str()), DoorState::from_key(to.as_str())) {
+                match (
+                    entity,
+                    item_state_of(to.as_str()),
+                    DoorState::from_key(to.as_str()),
+                ) {
                     (EntityId::Item(item), Some(st), _) => {
                         let from = from.and_then(|f| item_state_of(f.as_str()));
                         if from != Some(st) {
-                            out.push(Effect::ItemState { item: *item, from, to: st });
+                            out.push(Effect::ItemState {
+                                item: *item,
+                                from,
+                                to: st,
+                            });
                         }
                     }
-                    (EntityId::Door(door), _, Some(st)) => out.push(Effect::Door { door: *door, to: st }),
-                    (EntityId::Place(place), ..) => out.push(Effect::PlaceState { place: *place, from: from.cloned(), to: to.clone() }),
+                    (EntityId::Door(door), _, Some(st)) => out.push(Effect::Door {
+                        door: *door,
+                        to: st,
+                    }),
+                    (EntityId::Place(place), ..) => out.push(Effect::PlaceState {
+                        place: *place,
+                        from: from.cloned(),
+                        to: to.clone(),
+                    }),
                     // An open key. A closed 'from' is a record of we-space, not of the open-state store.
-                    _ => out.push(Effect::EntityState { entity: entity.clone(), from: from.filter(|f| !closed_state(entity, f)).cloned(), to: to.clone() }),
+                    _ => out.push(Effect::EntityState {
+                        entity: entity.clone(),
+                        from: from.filter(|f| !closed_state(entity, f)).cloned(),
+                        to: to.clone(),
+                    }),
                 }
             }
-            ActEffect::Made { kind, from, by, at, .. } => {
-                let items: Vec<_> = from.iter().filter_map(|e| if let EntityId::Item(i) = e { Some(*i) } else { None }).collect();
-                let mass: f64 = from.iter().filter_map(|e| facts.entity(e).and_then(|f| f.mass_kg)).sum();
+            ActEffect::Made {
+                kind, from, by, at, ..
+            } => {
+                let items: Vec<_> = from
+                    .iter()
+                    .filter_map(|e| {
+                        if let EntityId::Item(i) = e {
+                            Some(*i)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                let mass: f64 = from
+                    .iter()
+                    .filter_map(|e| facts.entity(e).and_then(|f| f.mass_kg))
+                    .sum();
                 if let (Some(at), true) = (at.or(here), mass > 0.0) {
                     let item_kind = match kind.as_str() {
                         "produce" | "mixture" => ItemKind::Food,
                         "text" => ItemKind::Text,
                         _ => ItemKind::Misc,
                     };
-                    made.push(Effect::ItemMade { spec: ThingSpec { spec: kind.clone(), kind: item_kind, mass_kg: mass, from: items, state: ItemState::Whole }, by: *by, at });
+                    made.push(Effect::ItemMade {
+                        spec: ThingSpec {
+                            spec: kind.clone(),
+                            kind: item_kind,
+                            mass_kg: mass,
+                            from: items,
+                            state: ItemState::Whole,
+                        },
+                        by: *by,
+                        at,
+                    });
                 }
             }
-            ActEffect::Trace { place: Some(place), kind, key, channel, by, life } => out.push(Effect::Trace { place: *place, kind: *kind, key: key.clone(), channel: *channel, by: *by, life: life.unwrap_or(Span::MAX) }),
-            ActEffect::Wound { who, by, n, kind, site, severity } => {
+            ActEffect::Trace {
+                place: Some(place),
+                kind,
+                key,
+                channel,
+                by,
+                life,
+            } => out.push(Effect::Trace {
+                place: *place,
+                kind: *kind,
+                key: key.clone(),
+                channel: *channel,
+                by: *by,
+                life: life.unwrap_or(Span::MAX),
+            }),
+            ActEffect::Wound {
+                who,
+                by,
+                n,
+                kind,
+                site,
+                severity,
+            } => {
                 if let Some(mut wound) = body_wound(*kind, *site, *severity) {
                     // [NEW] s11 8.4: a hand mishap lands on the arm that does the work (the
                     // facts are the actor's, so only for a wound of the actor's own body).
@@ -501,30 +890,135 @@ pub fn lower(effects: &[ActEffect], facts: &Facts) -> Vec<Effect> {
                     out.push(Effect::Wound { who: *who, wound });
                 }
             }
-            ActEffect::Hold { who, entity: EntityId::Item(item) } => out.push(Effect::ItemMoved { item: *item, to: ItemAt::Person { slot: PersonSlot::Hand, holder: *who } }),
-            ActEffect::Drop { entity: EntityId::Item(item), at, .. } => match at {
-                Some(EntityId::Place(p)) => out.push(Effect::ItemMoved { item: *item, to: ItemAt::Place { slot: PlaceSlot::Place, holder: *p, pos: None } }),
-                Some(EntityId::Actor(a)) => out.push(Effect::ItemMoved { item: *item, to: ItemAt::Person { slot: PersonSlot::Hand, holder: *a } }),
+            ActEffect::Hold {
+                who,
+                entity: EntityId::Item(item),
+            } => out.push(Effect::ItemMoved {
+                item: *item,
+                to: ItemAt::Person {
+                    slot: PersonSlot::Hand,
+                    holder: *who,
+                },
+            }),
+            ActEffect::Drop {
+                entity: EntityId::Item(item),
+                at,
+                ..
+            } => match at {
+                Some(EntityId::Place(p)) => out.push(Effect::ItemMoved {
+                    item: *item,
+                    to: ItemAt::Place {
+                        slot: PlaceSlot::Place,
+                        holder: *p,
+                        pos: None,
+                    },
+                }),
+                Some(EntityId::Actor(a)) => out.push(Effect::ItemMoved {
+                    item: *item,
+                    to: ItemAt::Person {
+                        slot: PersonSlot::Hand,
+                        holder: *a,
+                    },
+                }),
+                Some(EntityId::Item(c)) => out.push(Effect::ItemMoved {
+                    item: *item,
+                    to: ItemAt::In { container: *c },
+                }),
                 _ => {
                     if let Some(p) = here {
-                        out.push(Effect::ItemMoved { item: *item, to: ItemAt::Place { slot: PlaceSlot::Place, holder: p, pos: None } });
+                        out.push(Effect::ItemMoved {
+                            item: *item,
+                            to: ItemAt::Place {
+                                slot: PlaceSlot::Place,
+                                holder: p,
+                                pos: None,
+                            },
+                        });
                     }
                 }
             },
-            ActEffect::MoveEntity { entity: EntityId::Item(item), to } => match to {
-                MoveTo::WithActor(a) | MoveTo::At(EntityId::Actor(a)) => out.push(Effect::ItemMoved { item: *item, to: ItemAt::Person { slot: PersonSlot::Hand, holder: *a } }),
-                MoveTo::At(EntityId::Place(p)) => out.push(Effect::ItemMoved { item: *item, to: ItemAt::Place { slot: PlaceSlot::Place, holder: *p, pos: None } }),
+            ActEffect::MoveEntity {
+                entity: EntityId::Item(item),
+                to,
+            } => match to {
+                MoveTo::WithActor(a) | MoveTo::At(EntityId::Actor(a)) => {
+                    out.push(Effect::ItemMoved {
+                        item: *item,
+                        to: ItemAt::Person {
+                            slot: PersonSlot::Hand,
+                            holder: *a,
+                        },
+                    })
+                }
+                MoveTo::At(EntityId::Place(p)) => out.push(Effect::ItemMoved {
+                    item: *item,
+                    to: ItemAt::Place {
+                        slot: PlaceSlot::Place,
+                        holder: *p,
+                        pos: None,
+                    },
+                }),
+                MoveTo::At(EntityId::Item(c)) => out.push(Effect::ItemMoved {
+                    item: *item,
+                    to: ItemAt::In { container: *c },
+                }),
                 _ => {}
             },
-            ActEffect::MoveSelf { who, to: EntityId::Place(p), .. } => out.push(Effect::Move { who: *who, to: Location { place: *p, pos: None } }),
-            ActEffect::Posture { who, to: Some(to) } => out.push(Effect::Posture { who: *who, to: *to }),
-            ActEffect::Signal { from, kind: SignalKind::Gesture, to, topic, manner } => {
-                let gesture = topic.as_deref().and_then(GestureKind::from_key).unwrap_or(if *manner == Some(Manner::Hard) { GestureKind::Threaten } else { GestureKind::Point });
-                out.push(Effect::Signal { from: *from, signature: Signature { gesture, to: to.as_ref().and_then(EntityId::actor) } });
+            ActEffect::MoveSelf {
+                who,
+                to: EntityId::Place(p),
+                ..
+            } => out.push(Effect::Move {
+                who: *who,
+                to: Location {
+                    place: *p,
+                    pos: None,
+                },
+            }),
+            ActEffect::Posture { who, to: Some(to) } => {
+                out.push(Effect::Posture { who: *who, to: *to })
             }
-            ActEffect::OwnerChange { entity: EntityId::Item(item), to: EntityId::Actor(a) } => out.push(Effect::ItemOwner { item: *item, to: Some(*a) }),
-            ActEffect::SkillUsed { who: ActorId::Person(p), skill } => out.push(Effect::Skill { who: *p, skill: *skill, mark: true }),
-            ActEffect::Time { who, seconds } => out.push(Effect::Time { who: *who, spent: seconds_span(*seconds) }),
+            ActEffect::Signal {
+                from,
+                kind: SignalKind::Gesture,
+                to,
+                topic,
+                manner,
+            } => {
+                let gesture = topic.as_deref().and_then(GestureKind::from_key).unwrap_or(
+                    if *manner == Some(Manner::Hard) {
+                        GestureKind::Threaten
+                    } else {
+                        GestureKind::Point
+                    },
+                );
+                out.push(Effect::Signal {
+                    from: *from,
+                    signature: Signature {
+                        gesture,
+                        to: to.as_ref().and_then(EntityId::actor),
+                    },
+                });
+            }
+            ActEffect::OwnerChange {
+                entity: EntityId::Item(item),
+                to: EntityId::Actor(a),
+            } => out.push(Effect::ItemOwner {
+                item: *item,
+                to: Some(*a),
+            }),
+            ActEffect::SkillUsed {
+                who: ActorId::Person(p),
+                skill,
+            } => out.push(Effect::Skill {
+                who: *p,
+                skill: *skill,
+                mark: true,
+            }),
+            ActEffect::Time { who, seconds } => out.push(Effect::Time {
+                who: *who,
+                spent: seconds_span(*seconds),
+            }),
             _ => {}
         }
     }
@@ -550,7 +1044,11 @@ mod tests {
         StateKey::new(s).unwrap()
     }
     fn change(e: EntityId, from: Option<&str>, to: &str) -> ActEffect {
-        ActEffect::StateChange { entity: e, from: from.map(key), to: key(to) }
+        ActEffect::StateChange {
+            entity: e,
+            from: from.map(key),
+            to: key(to),
+        }
     }
     /// Facts with item 1 in the given state.
     fn with_state(state: Option<&str>) -> Facts {
@@ -568,12 +1066,31 @@ mod tests {
         let door = EntityId::Door(we_contracts::keys::DoorId(4));
         for &s in DoorState::ALL {
             assert!(closed_state(&door, &key(s.key())), "{}", s.key());
-            let low = lower(&[change(door.clone(), None, s.key())], &crate::plan::human_facts());
-            assert_eq!(low, vec![Effect::Door { door: we_contracts::keys::DoorId(4), to: s }]);
+            let low = lower(
+                &[change(door.clone(), None, s.key())],
+                &crate::plan::human_facts(),
+            );
+            assert_eq!(
+                low,
+                vec![Effect::Door {
+                    door: we_contracts::keys::DoorId(4),
+                    to: s
+                }]
+            );
         }
         // A loaded thing that is struck: "loaded" is a record of we-space, not an open key to expect.
-        let low = lower(&[change(item(1), Some("loaded"), "struck")], &with_state(Some("loaded")));
-        assert_eq!(low, vec![Effect::EntityState { entity: item(1), from: None, to: key("struck") }]);
+        let low = lower(
+            &[change(item(1), Some("loaded"), "struck")],
+            &with_state(Some("loaded")),
+        );
+        assert_eq!(
+            low,
+            vec![Effect::EntityState {
+                entity: item(1),
+                from: None,
+                to: key("struck")
+            }]
+        );
     }
 
     #[test]
@@ -585,14 +1102,48 @@ mod tests {
             let mut e = entity(EntityKind::Thing, &["grabbable"]);
             (e.held, e.mine) = (true, owner == Some(1));
             e.owner = owner.map(person);
-            let facts = crate::plan::human_facts().with_entity(item(1), e).with_entity(to.clone(), entity(EntityKind::Person, &["alive"]));
-            let roles = [(Role::Patient, item(1)), (Role::Recipient, to.clone())].into_iter().map(|(r, e)| (r, RoleFill::Entity(e))).collect();
-            let plan = decompose(&cat, &ActFrame { cls: ClassId::new(cls).unwrap(), lemma: None, roles, unbound: vec![], source: FrameSource::Free }).unwrap();
-            let ctx = OutcomeCtx { cat: &cat, actor: person(1), facts: &facts, ruling: None, place: None, n: 1 };
+            let facts = crate::plan::human_facts()
+                .with_entity(item(1), e)
+                .with_entity(to.clone(), entity(EntityKind::Person, &["alive"]));
+            let roles = [(Role::Patient, item(1)), (Role::Recipient, to.clone())]
+                .into_iter()
+                .map(|(r, e)| (r, RoleFill::Entity(e)))
+                .collect();
+            let plan = decompose(
+                &cat,
+                &ActFrame {
+                    cls: ClassId::new(cls).unwrap(),
+                    lemma: None,
+                    roles,
+                    unbound: vec![],
+                    source: FrameSource::Free,
+                },
+            )
+            .unwrap();
+            let ctx = OutcomeCtx {
+                cat: &cat,
+                actor: person(1),
+                facts: &facts,
+                ruling: None,
+                place: None,
+                n: 1,
+            };
             lower(&outcome(&ctx, &plan, None, 1.0).effects, &facts)
         };
-        let moved = Effect::ItemMoved { item: ItemId(1), to: ItemAt::Person { slot: PersonSlot::Hand, holder: person(2) } };
-        let passed = vec![moved.clone(), Effect::ItemOwner { item: ItemId(1), to: Some(person(2)) }];
+        let moved = Effect::ItemMoved {
+            item: ItemId(1),
+            to: ItemAt::Person {
+                slot: PersonSlot::Hand,
+                holder: person(2),
+            },
+        };
+        let passed = vec![
+            moved.clone(),
+            Effect::ItemOwner {
+                item: ItemId(1),
+                to: Some(person(2)),
+            },
+        ];
         for owner in [Some(1), None] {
             assert_eq!(given("transfer_possession", owner), passed, "{owner:?}");
         }
@@ -611,19 +1162,52 @@ mod tests {
             let mut cloak = entity(EntityKind::Thing, &["grabbable", "wearable"]);
             (cloak.reach, cloak.held) = (true, held);
             let facts = crate::plan::human_facts().with_entity(item(1), cloak);
-            let roles = [(Role::Patient, RoleFill::Entity(item(1)))].into_iter().collect();
-            let plan = decompose(&cat, &ActFrame { cls: ClassId::new("dress").unwrap(), lemma: None, roles, unbound: vec![], source: FrameSource::Free }).unwrap();
+            let roles = [(Role::Patient, RoleFill::Entity(item(1)))]
+                .into_iter()
+                .collect();
+            let plan = decompose(
+                &cat,
+                &ActFrame {
+                    cls: ClassId::new("dress").unwrap(),
+                    lemma: None,
+                    roles,
+                    unbound: vec![],
+                    source: FrameSource::Free,
+                },
+            )
+            .unwrap();
             // The judge allows both: within reach is as good as held.
             assert!(crate::judge::judge(&cat, &plan, &facts).ok, "held {held}");
-            let ctx = OutcomeCtx { cat: &cat, actor: person(1), facts: &facts, ruling: None, place: None, n: 1 };
+            let ctx = OutcomeCtx {
+                cat: &cat,
+                actor: person(1),
+                facts: &facts,
+                ruling: None,
+                place: None,
+                n: 1,
+            };
             lower(&outcome(&ctx, &plan, None, 1.0).effects, &facts)
         };
-        let worn = Effect::EntityState { entity: item(1), from: None, to: key("worn") };
+        let worn = Effect::EntityState {
+            entity: item(1),
+            from: None,
+            to: key("worn"),
+        };
         // DECISIONS.md 28: worn is on whoever has it, so the actor takes it into the hand first. Held at the
         // start as well: a long act applies this at its end, when another may have the thing.
-        let taken = Effect::ItemMoved { item: ItemId(1), to: ItemAt::Person { slot: PersonSlot::Hand, holder: person(1) } };
+        let taken = Effect::ItemMoved {
+            item: ItemId(1),
+            to: ItemAt::Person {
+                slot: PersonSlot::Hand,
+                holder: person(1),
+            },
+        };
         for held in [true, false] {
-            assert_eq!(dressed(held), vec![taken.clone(), worn.clone()], "held {held}");
+            assert_eq!(
+                dressed(held),
+                vec![taken.clone(), worn.clone()],
+                "held {held}"
+            );
         }
     }
 
@@ -635,11 +1219,35 @@ mod tests {
         other.reach = reach;
         let mut facts = crate::plan::human_facts().with_entity(EntityId::Actor(person(2)), other);
         facts.place.props = vec![we_contracts::keys::PropKey::new("fire").unwrap()];
-        let roles = [(Role::Patient, RoleFill::Entity(EntityId::Actor(person(2))))].into_iter().collect();
-        let plan = decompose(&cat, &ActFrame { cls: ClassId::new(cls).unwrap(), lemma: None, roles, unbound: vec![], source: FrameSource::Free }).unwrap();
+        let roles = [(Role::Patient, RoleFill::Entity(EntityId::Actor(person(2))))]
+            .into_iter()
+            .collect();
+        let plan = decompose(
+            &cat,
+            &ActFrame {
+                cls: ClassId::new(cls).unwrap(),
+                lemma: None,
+                roles,
+                unbound: vec![],
+                source: FrameSource::Free,
+            },
+        )
+        .unwrap();
         let ruling = crate::judge::judge(&cat, &plan, &facts);
         assert!(ruling.ok, "{cls} reach {reach}: {ruling:?}");
-        outcome(&OutcomeCtx { cat: &cat, actor: person(1), facts: &facts, ruling: Some(&ruling), place: None, n: 1 }, &plan, Some(degree), 1.0)
+        outcome(
+            &OutcomeCtx {
+                cat: &cat,
+                actor: person(1),
+                facts: &facts,
+                ruling: Some(&ruling),
+                place: None,
+                n: 1,
+            },
+            &plan,
+            Some(degree),
+            1.0,
+        )
     }
 
     #[test]
@@ -647,7 +1255,11 @@ mod tests {
         for degree in [Degree::Fumble, Degree::Impossible] {
             for cls in ["heat", "sew"] {
                 let r = done_to_person_2(cls, true, degree);
-                assert!(matches!(&r.effects[..], [ActEffect::Wound { who, by, .. }] if *who == person(2) && *by == person(1)), "{cls}: {:?}", r.effects);
+                assert!(
+                    matches!(&r.effects[..], [ActEffect::Wound { who, by, .. }] if *who == person(2) && *by == person(1)),
+                    "{cls}: {:?}",
+                    r.effects
+                );
                 assert_eq!(r.feel, Feel::Spoiled, "{cls} {degree:?}");
             }
         }
@@ -657,7 +1269,17 @@ mod tests {
     fn a_slip_does_not_wound_a_patient_out_of_reach() {
         // 'assemble' has no reach need, so the judge lets the sewing through at any distance.
         let r = done_to_person_2("sew", false, Degree::Fumble);
-        assert_eq!(r.effects, vec![ActEffect::Wound { who: person(1), by: person(1), n: 1, kind: ActWound::Cut, site: WoundSite::Hand, severity: Severity::Minor }]);
+        assert_eq!(
+            r.effects,
+            vec![ActEffect::Wound {
+                who: person(1),
+                by: person(1),
+                n: 1,
+                kind: ActWound::Cut,
+                site: WoundSite::Hand,
+                severity: Severity::Minor
+            }]
+        );
         assert_eq!(r.feel, Feel::Hurt);
     }
 
@@ -668,25 +1290,59 @@ mod tests {
         let door = EntityId::Door(id);
         let facts = crate::plan::human_facts();
         // Open and closed are the door's record; any other key is an open state.
-        let low = lower(&[change(door.clone(), None, "open"), change(door.clone(), None, "closed"), change(door.clone(), None, "operated")], &facts);
+        let low = lower(
+            &[
+                change(door.clone(), None, "open"),
+                change(door.clone(), None, "closed"),
+                change(door.clone(), None, "operated"),
+            ],
+            &facts,
+        );
         assert_eq!(
             low,
             vec![
-                Effect::Door { door: id, to: DoorState::Open },
-                Effect::Door { door: id, to: DoorState::Closed },
-                Effect::EntityState { entity: door, from: None, to: key("operated") },
+                Effect::Door {
+                    door: id,
+                    to: DoorState::Open
+                },
+                Effect::Door {
+                    door: id,
+                    to: DoorState::Closed
+                },
+                Effect::EntityState {
+                    entity: door,
+                    from: None,
+                    to: key("operated")
+                },
             ]
         );
-        assert_eq!(low.iter().map(Effect::owner).collect::<Vec<_>>(), [StoreOwner::Space, StoreOwner::Space, StoreOwner::Acts]);
+        assert_eq!(
+            low.iter().map(Effect::owner).collect::<Vec<_>>(),
+            [StoreOwner::Space, StoreOwner::Space, StoreOwner::Acts]
+        );
         // Both steps read the place before the act; the second expects what the first one left.
         let place = PlaceId(3);
         let room = EntityId::Place(place);
-        let low = lower(&[change(room.clone(), Some("dirty"), "swept"), change(room, Some("dirty"), "wet")], &facts);
+        let low = lower(
+            &[
+                change(room.clone(), Some("dirty"), "swept"),
+                change(room, Some("dirty"), "wet"),
+            ],
+            &facts,
+        );
         assert_eq!(
             low,
             vec![
-                Effect::PlaceState { place, from: Some(key("dirty")), to: key("swept") },
-                Effect::PlaceState { place, from: Some(key("swept")), to: key("wet") },
+                Effect::PlaceState {
+                    place,
+                    from: Some(key("dirty")),
+                    to: key("swept")
+                },
+                Effect::PlaceState {
+                    place,
+                    from: Some(key("swept")),
+                    to: key("wet")
+                },
             ]
         );
         assert!(low.iter().all(|e| e.owner() == StoreOwner::Acts));
@@ -701,16 +1357,47 @@ mod tests {
         let facts = crate::plan::human_facts().with_entity(item(1), rope);
         let (by, at) = (person(1), PlaceId(9));
         let spec = SpecKey::new("thing").unwrap();
-        let made = ActEffect::Made { key: MadeKey { n: 1, k: 1 }, kind: spec.clone(), from: vec![item(1)], by, at: Some(at) };
-        let low = lower(&[change(item(1), Some("broken"), "attached"), made, change(item(1), None, "whole")], &facts);
-        let thing = ThingSpec { spec, kind: ItemKind::Misc, mass_kg: 0.5, from: vec![ItemId(1)], state: ItemState::Whole };
+        let made = ActEffect::Made {
+            key: MadeKey { n: 1, k: 1 },
+            kind: spec.clone(),
+            from: vec![item(1)],
+            by,
+            at: Some(at),
+        };
+        let low = lower(
+            &[
+                change(item(1), Some("broken"), "attached"),
+                made,
+                change(item(1), None, "whole"),
+            ],
+            &facts,
+        );
+        let thing = ThingSpec {
+            spec,
+            kind: ItemKind::Misc,
+            mass_kg: 0.5,
+            from: vec![ItemId(1)],
+            state: ItemState::Whole,
+        };
         // The mending stands with or without the last row, which the world leaves out for a staged act.
         assert_eq!(
             low,
             vec![
-                Effect::EntityState { entity: item(1), from: None, to: key("attached") },
-                Effect::ItemState { item: ItemId(1), from: None, to: ItemState::Whole },
-                Effect::ItemMade { spec: thing, by, at },
+                Effect::EntityState {
+                    entity: item(1),
+                    from: None,
+                    to: key("attached")
+                },
+                Effect::ItemState {
+                    item: ItemId(1),
+                    from: None,
+                    to: ItemState::Whole
+                },
+                Effect::ItemMade {
+                    spec: thing,
+                    by,
+                    at
+                },
             ]
         );
     }
@@ -719,9 +1406,35 @@ mod tests {
     fn a_trace_keeps_its_exact_key_and_channel() {
         // REQ-TRACEKEY: neither the key nor the sense is coarsened to that of the kind.
         let (place, kind, by) = (PlaceId(9), TraceKind::Debris, person(1));
-        let trace = |key: &str, channel| ActEffect::Trace { place: Some(place), kind, key: TraceKey::new(key).unwrap(), channel, by, life: None };
-        let low = lower(&[trace("lock_scratches", Channel::Sight), trace("offal", Channel::Smell)], &crate::plan::human_facts());
-        let laid = |key: &str, channel| Effect::Trace { place, kind, key: TraceKey::new(key).unwrap(), channel, by, life: Span::MAX };
-        assert_eq!(low, vec![laid("lock_scratches", Channel::Sight), laid("offal", Channel::Smell)]);
+        let trace = |key: &str, channel| ActEffect::Trace {
+            place: Some(place),
+            kind,
+            key: TraceKey::new(key).unwrap(),
+            channel,
+            by,
+            life: None,
+        };
+        let low = lower(
+            &[
+                trace("lock_scratches", Channel::Sight),
+                trace("offal", Channel::Smell),
+            ],
+            &crate::plan::human_facts(),
+        );
+        let laid = |key: &str, channel| Effect::Trace {
+            place,
+            kind,
+            key: TraceKey::new(key).unwrap(),
+            channel,
+            by,
+            life: Span::MAX,
+        };
+        assert_eq!(
+            low,
+            vec![
+                laid("lock_scratches", Channel::Sight),
+                laid("offal", Channel::Smell)
+            ]
+        );
     }
 }

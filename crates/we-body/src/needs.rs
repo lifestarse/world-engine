@@ -68,7 +68,8 @@ pub fn awake_equiv_min(s: f64) -> f64 {
 }
 /// Circadian process C, permille: 120 cos(2 pi (local/day - 17/24)).
 pub fn circadian_pm(local_min: f64, day_min: f64) -> f64 {
-    (C_AMP_PM * math::cos(2.0 * core::f64::consts::PI * (local_min / day_min - C_PEAK_FRACTION))).round()
+    (C_AMP_PM * math::cos(2.0 * core::f64::consts::PI * (local_min / day_min - C_PEAK_FRACTION)))
+        .round()
 }
 
 /// Sleep anchor (Rust: f64 minutes, no rounding, 7.21). Times are absolute world minutes.
@@ -88,7 +89,13 @@ pub struct SleepAnchor {
 
 impl SleepAnchor {
     pub fn awake(since: f64, s0: f64) -> SleepAnchor {
-        SleepAnchor { asleep: false, since, s0, until: since, q: None }
+        SleepAnchor {
+            asleep: false,
+            since,
+            s0,
+            until: since,
+            q: None,
+        }
     }
     /// s_at(anchor, t).
     pub fn s_at(&self, t: f64) -> f64 {
@@ -115,7 +122,13 @@ impl SleepAnchor {
         }
         let begin = start.max(self.since);
         let s = self.s_at(begin);
-        SleepAnchor { asleep: true, since: begin, s0: s, until: begin + minutes, q }
+        SleepAnchor {
+            asleep: true,
+            since: begin,
+            s0: s,
+            until: begin + minutes,
+            q,
+        }
     }
     /// Wake at t: truncate the sleep (the awake anchor carries the pressure reached).
     pub fn wake_at(&self, t: f64) -> SleepAnchor {
@@ -239,10 +252,18 @@ pub struct Reserves {
     /// \[NEW\] 8.2 animals use Kleiber BMR and a water need scaled by BMR.
     #[serde(default)]
     pub kleiber: bool,
+    /// \[NEW\] Mass of an adult of the species over a human's (1 = human): the human formulas are read at the size of a
+    /// human of the same build and scaled by Kleiber's law. Animals (`kleiber`) keep 1.
+    #[serde(default = "one")]
+    pub mass_k: f64,
     /// Water norm, ml/day (`water_norm_for` the mass, age and sex; renewed by `Body::grow_to`).
     pub water_norm_ml_day: f64,
     pub dead: Option<ReserveDeath>,
     pub flags: BTreeSet<ReserveFlag>,
+}
+
+fn one() -> f64 {
+    1.0
 }
 
 /// Longest piece of the water/energy ledger, min (conservation feedback). // [NEW]
@@ -262,13 +283,26 @@ pub struct StepLosses {
     pub insensible_ml: Option<f64>,
     /// \[NEW\] 8.10 extra energy demand, kcal/day.
     pub extra_kcal_day: f64,
+    /// \[NEW\] Water lost in a food poisoning over the step, ml.
+    pub purge_ml: f64,
 }
 
 impl Reserves {
     /// new_reserves(kg, cm, age, sex, fat_frac).
     pub fn new(kg: f64, cm: f64, age: f64, sex: Option<Sex>, fat_frac: f64) -> Reserves {
+        Reserves::of_kind(kg, cm, age, sex, fat_frac, 1.0)
+    }
+    /// \[NEW\] The reserves of a body of a species whose adult has `mass_k` times the mass of a human one.
+    pub fn of_kind(
+        kg: f64,
+        cm: f64,
+        age: f64,
+        sex: Option<Sex>,
+        fat_frac: f64,
+        mass_k: f64,
+    ) -> Reserves {
         let fat = kg * fat_frac;
-        Reserves {
+        let mut r = Reserves {
             kg0: kg,
             kg,
             cm,
@@ -277,23 +311,40 @@ impl Reserves {
             fat_kg: fat,
             lean0_kg: kg - fat,
             lean_kg: kg - fat,
-            tbw0_l: tbw_l(kg, cm, age, sex),
+            tbw0_l: 0.0,
             water_def_ml: 0.0,
             store_kcal: 0.0,
             gut_kcal: 0.0,
             gut_ml: 0.0,
             kleiber: false,
-            water_norm_ml_day: water_norm_for(kg, age, sex),
+            mass_k,
+            water_norm_ml_day: 0.0,
             dead: None,
             flags: BTreeSet::new(),
-        }
+        };
+        r.tbw0_l = r.tbw_of();
+        r.water_norm_ml_day = r.norm_of();
+        r
+    }
+    /// Total body water of the starting mass at this age and height, L: that of a human of the same build (`tbw_l`), by
+    /// the mass.
+    pub(crate) fn tbw_of(&self) -> f64 {
+        let k = self.mass_k;
+        k * tbw_l(self.kg0 / k, self.cm / math::cbrt(k), self.age, self.sex)
+    }
+    /// Water norm of the mass now, ml/day: that of a human of the same build (`water_norm_for`), by Kleiber's law.
+    pub(crate) fn norm_of(&self) -> f64 {
+        let k = self.mass_k;
+        math::powf(k, 0.75) * water_norm_for(self.kg / k, self.age, self.sex)
     }
     /// BMR now, kcal/day.
     pub fn bmr(&self) -> f64 {
         if self.kleiber {
             kleiber_kcal_day(self.kg)
         } else {
-            bmr_kcal_day(self.kg, self.cm, self.age, self.sex)
+            let k = self.mass_k;
+            math::powf(k, 0.75)
+                * bmr_kcal_day(self.kg / k, self.cm / math::cbrt(k), self.age, self.sex)
         }
     }
     pub fn kcal_per_min(&self) -> f64 {
@@ -308,7 +359,8 @@ impl Reserves {
     }
     /// Water store capacity, ml.
     pub fn water_cap(&self, day_min: f64, p: &BodyParams) -> f64 {
-        self.ml_per_min() * (day_min * WATER_STORE_DAYS).max(p.food_store_floor_h * 60.0 * WATER_STORE_DAYS)
+        self.ml_per_min()
+            * (day_min * WATER_STORE_DAYS).max(p.food_store_floor_h * 60.0 * WATER_STORE_DAYS)
     }
     /// dehydration_pct = deficit / 1000 / kg0 * 100.
     pub fn dehydration_pct(&self) -> f64 {
@@ -349,24 +401,30 @@ impl Reserves {
     /// \[NEW\] Least urine per Earth day, ml: `MIN_URINE_ML_DAY` (an adult's solute load) scaled by
     /// the water norm against the adult norm of the sex. The solute load follows the energy turnover,
     /// and so does the maintenance water (Holliday & Segar: about 1 ml per kcal), so a child's least
-    /// urine is the same share of its norm as an adult's. Adults keep 500 ml exactly.
+    /// urine is the same share of its norm as an adult's. Adults keep 500 ml exactly; another species has both by its
+    /// mass to the power 0.75.
     pub fn min_urine_ml_day(&self) -> f64 {
-        let adult = water_norm_ml_day(self.sex);
+        let f = math::powf(self.mass_k, 0.75);
+        let adult = f * water_norm_ml_day(self.sex);
+        let least = f * MIN_URINE_ML_DAY;
         if self.water_norm_ml_day >= adult || adult <= 0.0 {
-            MIN_URINE_ML_DAY
+            least
         } else {
-            MIN_URINE_ML_DAY * (self.water_norm_ml_day / adult).max(0.0)
+            least * (self.water_norm_ml_day / adult).max(0.0)
         }
     }
     /// \[NEW\] Energy the ledger spends over `minutes` world minutes at a mean MET `met` (a value
     /// <= 0 counts as rest, 1) with an extra demand of `extra_kcal_day`, kcal: BMR per Earth day plus
     /// the work above rest, exactly the debit of `step` (s06 3.3). Physiological rates run per Earth
     /// minute whatever the local day length, so a ration sized by this keeps the mass, while a ration
-    /// per local day overfeeds on a short day and starves on a long one (integration v2, T1).
+    /// per local day overfeeds on a short day and starves on a long one (integration v2, T1). The work of a small
+    /// species costs more per kg, so that a MET stays the same multiple of its rest.
     pub fn spend_kcal(&self, minutes: f64, met: f64, extra_kcal_day: f64) -> f64 {
         let minutes = minutes.max(0.0);
         let met = if met > 0.0 { met } else { 1.0 };
-        self.bmr() / EARTH_DAY_MIN * minutes + (met - 1.0).max(0.0) * self.kg * minutes / 60.0 + extra_kcal_day / EARTH_DAY_MIN * minutes
+        self.bmr() / EARTH_DAY_MIN * minutes
+            + (met - 1.0).max(0.0) * self.kg * math::powf(self.mass_k, -0.25) * minutes / 60.0
+            + extra_kcal_day / EARTH_DAY_MIN * minutes
     }
     /// \[NEW\] Water the norm turns over in `minutes` world minutes, ml: the water norm per Earth day
     /// (the resting loss of `step` when the thermal model gives no insensible loss).
@@ -467,7 +525,13 @@ impl Reserves {
     /// step_reserves (s06 3.3 + 8.2) over 'minutes' world minutes. Returns once-only events and a death.
     /// What is in the gut at the start is intake of this step: it arrives evenly over the step (see the
     /// module header) and is absorbed as it arrives, at most at the gut rates of `BodyParams`.
-    pub fn step(&mut self, minutes: f64, loss: &StepLosses, day_min: f64, p: &BodyParams) -> (Vec<BodyEventKind>, Option<DeathCause>) {
+    pub fn step(
+        &mut self,
+        minutes: f64,
+        loss: &StepLosses,
+        day_min: f64,
+        p: &BodyParams,
+    ) -> (Vec<BodyEventKind>, Option<DeathCause>) {
         // The conservation rule depends on the deficit, so long steps are cut into LEDGER_CHUNK_MIN
         // pieces (losses spread evenly; episode counts go to the first piece).
         let n = (minutes / LEDGER_CHUNK_MIN).ceil().max(1.0);
@@ -499,6 +563,7 @@ impl Reserves {
                 diuresis_ml: loss.diuresis_ml * k,
                 insensible_ml: loss.insensible_ml.map(|x| x * k),
                 extra_kcal_day: loss.extra_kcal_day,
+                purge_ml: loss.purge_ml * k,
             };
             let (e, d) = self.step_once(minutes * k, &part, day_min, p, kcal, ml);
             ev.extend(e);
@@ -510,16 +575,30 @@ impl Reserves {
     }
 
     /// One ledger piece; `kcal_in` and `ml_in` are the gut contents this piece may absorb (arrived).
-    fn step_once(&mut self, minutes: f64, loss: &StepLosses, day_min: f64, p: &BodyParams, kcal_in: f64, ml_in: f64) -> (Vec<BodyEventKind>, Option<DeathCause>) {
+    fn step_once(
+        &mut self,
+        minutes: f64,
+        loss: &StepLosses,
+        day_min: f64,
+        p: &BodyParams,
+        kcal_in: f64,
+        ml_in: f64,
+    ) -> (Vec<BodyEventKind>, Option<DeathCause>) {
         let mut ev = Vec::new();
         if self.dead.is_some() || minutes <= 0.0 {
             return (ev, None);
         }
         let cap = self.food_cap(day_min, p);
         // gut absorption of what has arrived, linear in time up to the gut rates
-        let k_abs = kcal_in.min(self.gut_kcal).min(p.gut_absorb_kcal_min * minutes).max(0.0);
+        let k_abs = kcal_in
+            .min(self.gut_kcal)
+            .min(p.gut_absorb_kcal_min * minutes)
+            .max(0.0);
         self.gut_kcal -= k_abs;
-        let ml_abs = ml_in.min(self.gut_ml).min(p.gut_absorb_ml_min * minutes).max(0.0);
+        let ml_abs = ml_in
+            .min(self.gut_ml)
+            .min(p.gut_absorb_ml_min * minutes)
+            .max(0.0);
         self.gut_ml -= ml_abs;
         let need = self.spend_kcal(minutes, loss.met, loss.extra_kcal_day);
         self.credit(k_abs, cap);
@@ -534,11 +613,20 @@ impl Reserves {
                 water -= (water - low) * (pct / 3.0).min(1.0);
             }
         }
-        let out = water + loss.sweat_ml + p.cfg.vomit_ml * f64::from(loss.vomit) + p.cfg.diarrhea_ml * f64::from(loss.diarrhea) + loss.diuresis_ml;
+        let out = water
+            + loss.sweat_ml
+            + p.cfg.vomit_ml * f64::from(loss.vomit)
+            + p.cfg.diarrhea_ml * f64::from(loss.diarrhea)
+            + loss.diuresis_ml
+            + loss.purge_ml;
         self.water_def_ml = (self.water_def_ml + out - ml_abs).max(0.0);
         // events
         let pct = self.dehydration_pct();
-        for (edge, flag) in EVENT_PCT.iter().zip([ReserveFlag::Dehyd2, ReserveFlag::Dehyd5, ReserveFlag::Dehyd10]) {
+        for (edge, flag) in EVENT_PCT.iter().zip([
+            ReserveFlag::Dehyd2,
+            ReserveFlag::Dehyd5,
+            ReserveFlag::Dehyd10,
+        ]) {
             if pct >= *edge && self.flags.insert(flag) {
                 ev.push(BodyEventKind::Dehydration { pct: *edge as u8 });
             }
@@ -550,7 +638,9 @@ impl Reserves {
         let death = if self.water_def_ml / 1000.0 >= LETHAL_TBW_FRAC * self.tbw0_l {
             self.dead = Some(ReserveDeath::Water);
             Some(DeathCause::Thirst)
-        } else if (self.fat_kg <= ess && self.lean_kg <= (1.0 - LETHAL_LEAN_FRAC) * self.lean0_kg) || self.lean_kg <= 0.55 * self.lean0_kg {
+        } else if (self.fat_kg <= ess && self.lean_kg <= (1.0 - LETHAL_LEAN_FRAC) * self.lean0_kg)
+            || self.lean_kg <= 0.55 * self.lean0_kg
+        {
             self.dead = Some(ReserveDeath::Starvation);
             Some(DeathCause::Starvation)
         } else {
@@ -590,7 +680,10 @@ fn level_of(x: f64, thresholds: &[f64]) -> u8 {
 /// (s06 3.2: `SLEEP_LEVEL_H` hours of a 24 h day, stretched with the day; an edge belongs to the higher
 /// level). It is the level of the sleep pressure, asleep or not; `NeedsView::sleep_level` is 0 in sleep.
 pub fn sleep_level_of(awake_min: f64, day_min: f64) -> u8 {
-    level_of(awake_min, &SLEEP_LEVEL_H.map(|h| h * 60.0 * day_min / EARTH_DAY_MIN))
+    level_of(
+        awake_min,
+        &SLEEP_LEVEL_H.map(|h| h * 60.0 * day_min / EARTH_DAY_MIN),
+    )
 }
 
 /// Slow needs of one organism.
@@ -635,14 +728,23 @@ pub struct NeedsView {
 impl Needs {
     /// Start state (owner): woke at 07:00 local, not more than 16 h ago; S at wake = s_norm; food
     /// store 1/3 day of BMR; water 1/4 of the daily norm (as a deficit).
-    pub fn start(reserves: Reserves, now_min: f64, local_min: f64, day_min: f64, p: &BodyParams) -> Needs {
+    pub fn start(
+        reserves: Reserves,
+        now_min: f64,
+        local_min: f64,
+        day_min: f64,
+        p: &BodyParams,
+    ) -> Needs {
         let wake_local = START_WAKE_FRACTION * day_min;
         let ago = (local_min - wake_local).rem_euclid(day_min).min(NORM_WAKE);
         let mut r = reserves;
         r.store_kcal = r.kcal_per_min() * day_min / 3.0;
         let cap = r.water_cap(day_min, p);
         r.water_def_ml = (cap - 0.25 * r.water_norm_ml_day * day_min / EARTH_DAY_MIN).max(0.0);
-        Needs { sleep: SleepAnchor::awake(now_min - ago, s_norm()), reserves: r }
+        Needs {
+            sleep: SleepAnchor::awake(now_min - ago, s_norm()),
+            reserves: r,
+        }
     }
 
     /// Levels and read-outs at world minute t.
@@ -652,11 +754,21 @@ impl Needs {
         let s = self.sleep.s_at(t);
         let asleep = self.sleep.asleep_at(t);
         let awake_min = awake_equiv_min(s);
-        let sleep_level = if asleep { 0 } else { sleep_level_of(awake_min, day_min) };
-        let food_th: Vec<f64> = FOOD_LEVEL_DAYS.iter().map(|d| d * EARTH_DAY_MIN * k).collect();
+        let sleep_level = if asleep {
+            0
+        } else {
+            sleep_level_of(awake_min, day_min)
+        };
+        let food_th: Vec<f64> = FOOD_LEVEL_DAYS
+            .iter()
+            .map(|d| d * EARTH_DAY_MIN * k)
+            .collect();
         let food_level = level_of(r.owed_min(), &food_th);
         let lethal = r.lethal_pct();
-        let mut water_th: Vec<f64> = [1.0, 2.0, 5.0, 10.0].iter().map(|x: &f64| x.min(lethal)).collect();
+        let mut water_th: Vec<f64> = [1.0, 2.0, 5.0, 10.0]
+            .iter()
+            .map(|x: &f64| x.min(lethal))
+            .collect();
         water_th.push(lethal);
         let pct = r.dehydration_pct();
         let water_level = level_of(pct, &water_th);
@@ -709,13 +821,28 @@ mod tests {
         let a = SleepAnchor::awake(100.0, 0.2);
         assert!((a.s_at(100.0) - 0.2).abs() < 1e-15);
         assert!((a.s_at(100.0 + TAU_WAKE_MIN) - (1.0 - 0.8 / core::f64::consts::E)).abs() < 1e-12);
-        let s = SleepAnchor { asleep: true, since: 0.0, s0: 0.6, until: 1e6, q: None };
+        let s = SleepAnchor {
+            asleep: true,
+            since: 0.0,
+            s0: 0.6,
+            until: 1e6,
+            q: None,
+        };
         assert!((s.s_at(TAU_SLEEP_MIN) - 0.6 / core::f64::consts::E).abs() < 1e-12);
-        let s2 = SleepAnchor { asleep: true, since: 0.0, s0: 0.6, until: 100.0, q: None };
+        let s2 = SleepAnchor {
+            asleep: true,
+            since: 0.0,
+            s0: 0.6,
+            until: 100.0,
+            q: None,
+        };
         assert!(s2.asleep_at(99.0));
         assert!(!s2.asleep_at(100.0));
         // quality scales only sleep minutes
-        let q = SleepAnchor { q: Some(0.5), ..s2.clone() };
+        let q = SleepAnchor {
+            q: Some(0.5),
+            ..s2.clone()
+        };
         assert!((q.s_at(100.0) - s_sleep(0.6, 50.0)).abs() < 1e-15);
         assert!((q.s_at(150.0) - s_wake(s_sleep(0.6, 50.0), 50.0)).abs() < 1e-15);
     }
@@ -745,11 +872,93 @@ mod tests {
         assert_eq!(water_norm_ml_day(None), 2250.0);
         assert_eq!(effort_kcal(35.0 * 60.0, 60.0), 210.0);
         assert_eq!(effort_kcal(-5.0, 60.0), 0.0);
-        assert!((tbw_l(70.0, 175.0, 30.0, Some(Sex::Male)) - (2.447 - 0.09516 * 30.0 + 0.1074 * 175.0 + 0.3362 * 70.0)).abs() < 1e-12);
+        assert!(
+            (tbw_l(70.0, 175.0, 30.0, Some(Sex::Male))
+                - (2.447 - 0.09516 * 30.0 + 0.1074 * 175.0 + 0.3362 * 70.0))
+                .abs()
+                < 1e-12
+        );
     }
 
     fn res() -> Reserves {
         Reserves::new(70.0, 175.0, 30.0, Some(Sex::Male), 0.2)
+    }
+
+    #[test]
+    fn a_small_species_burns_and_drinks_by_its_mass() {
+        let sex = Some(Sex::Male);
+        let k = 5.0 / 70.0;
+        let small = Reserves::of_kind(5.0, 175.0 * math::cbrt(k), 30.0, sex, 0.2, k);
+        let man = Reserves::of_kind(70.0, 175.0, 30.0, sex, 0.2, 1.0);
+        assert_eq!(man, res(), "a human as before");
+        assert_eq!(man.bmr(), bmr_kcal_day(70.0, 175.0, 30.0, sex));
+        assert_eq!(
+            (man.tbw0_l, man.water_norm_ml_day, man.min_urine_ml_day()),
+            (tbw_l(70.0, 175.0, 30.0, sex), 2500.0, MIN_URINE_ML_DAY)
+        );
+        assert_eq!(
+            man.spend_kcal(60.0, 3.0, 0.0),
+            man.bmr() / EARTH_DAY_MIN * 60.0 + 2.0 * 70.0 * 60.0 / 60.0
+        );
+        let f = math::powf(k, 0.75);
+        assert!(
+            (small.bmr() - 227.8).abs() < 0.1 && (small.bmr() / man.bmr() - f).abs() < 1e-9,
+            "{}",
+            small.bmr()
+        );
+        assert!(
+            (small.water_norm_ml_day - 345.4).abs() < 0.1,
+            "{}",
+            small.water_norm_ml_day
+        );
+        assert!((small.tbw0_l - 2.994).abs() < 0.01, "{}", small.tbw0_l);
+        assert!(
+            (small.min_urine_ml_day() - 69.1).abs() < 0.1,
+            "{}",
+            small.min_urine_ml_day()
+        );
+        // work is the same multiple of rest for both
+        let share = |r: &Reserves| r.spend_kcal(60.0, 3.0, 0.0) / r.spend_kcal(60.0, 1.0, 0.0);
+        assert!((share(&small) - share(&man)).abs() < 1e-9);
+        // a save without the field is a human
+        let mut j = serde_json::to_value(&man).unwrap();
+        j.as_object_mut().unwrap().remove("mass_k");
+        assert_eq!(serde_json::from_value::<Reserves>(j).unwrap(), man);
+    }
+
+    #[test]
+    fn a_purge_leaves_the_ledger_whatever_the_step() {
+        let p = BodyParams::default();
+        let run = |n: usize| {
+            let mut r = res();
+            for _ in 0..n {
+                r.step(
+                    600.0 / n as f64,
+                    &StepLosses {
+                        met: 1.0,
+                        purge_ml: 300.0 / n as f64,
+                        ..StepLosses::default()
+                    },
+                    1440.0,
+                    &p,
+                );
+            }
+            r.water_def_ml
+        };
+        let dry = {
+            let mut r = res();
+            r.step(
+                600.0,
+                &StepLosses {
+                    met: 1.0,
+                    ..StepLosses::default()
+                },
+                1440.0,
+                &p,
+            );
+            r.water_def_ml
+        };
+        assert!((run(1) - dry - 300.0).abs() < 1e-9 && (run(1) - run(60)).abs() < 1e-6);
     }
 
     #[test]
@@ -781,7 +990,9 @@ mod tests {
         assert!((a.fat_kg - b.fat_kg).abs() < 1e-9 && (a.lean_kg - b.lean_kg).abs() < 1e-9);
         // energy conservation of the partition
         let r = res();
-        let e = (r.fat_kg - a.fat_kg) * 0.0 + FORBES_C * LEAN_KCAL_PER_KG * math::ln(r.fat_kg / a.fat_kg) + FAT_KCAL_PER_KG * (r.fat_kg - a.fat_kg);
+        let e = (r.fat_kg - a.fat_kg) * 0.0
+            + FORBES_C * LEAN_KCAL_PER_KG * math::ln(r.fat_kg / a.fat_kg)
+            + FAT_KCAL_PER_KG * (r.fat_kg - a.fat_kg);
         assert!((e - 30_000.0).abs() < 1e-6);
         assert!(a.lean_kg < r.lean_kg);
     }
@@ -792,16 +1003,38 @@ mod tests {
         let mut r = res();
         r.water_def_ml = 0.03 * 70.0 * 1000.0; // 3 %
         let before = r.water_def_ml;
-        let l = StepLosses { met: 1.0, insensible_ml: Some(10.0), ..StepLosses::default() };
+        let l = StepLosses {
+            met: 1.0,
+            insensible_ml: Some(10.0),
+            ..StepLosses::default()
+        };
         r.step(60.0, &l, 1440.0, &p);
         let got = r.water_def_ml - before;
         let low = 10.0 + 500.0 / 1440.0 * 60.0;
         assert!((got - low).abs() < 1e-9, "{got} vs {low}");
         let mut r0 = res();
-        r0.step(60.0, &StepLosses { met: 1.0, insensible_ml: Some(10.0), ..StepLosses::default() }, 1440.0, &p);
+        r0.step(
+            60.0,
+            &StepLosses {
+                met: 1.0,
+                insensible_ml: Some(10.0),
+                ..StepLosses::default()
+            },
+            1440.0,
+            &p,
+        );
         assert!((r0.water_def_ml - 2500.0 / 24.0).abs() < 1e-9);
         let mut r1 = res();
-        r1.step(60.0, &StepLosses { met: 1.0, sweat_ml: 123.0, ..StepLosses::default() }, 1440.0, &p);
+        r1.step(
+            60.0,
+            &StepLosses {
+                met: 1.0,
+                sweat_ml: 123.0,
+                ..StepLosses::default()
+            },
+            1440.0,
+            &p,
+        );
         assert!((r1.water_def_ml - 2500.0 / 24.0 - 123.0).abs() < 1e-9);
     }
 
@@ -812,7 +1045,15 @@ mod tests {
         let mut died = None;
         let mut t = 0.0;
         while died.is_none() && t < 30.0 * 1440.0 {
-            let (_, d) = n.reserves.step(60.0, &StepLosses { met: 1.0, ..StepLosses::default() }, 1440.0, &p);
+            let (_, d) = n.reserves.step(
+                60.0,
+                &StepLosses {
+                    met: 1.0,
+                    ..StepLosses::default()
+                },
+                1440.0,
+                &p,
+            );
             died = d;
             t += 60.0;
         }
@@ -824,7 +1065,10 @@ mod tests {
     #[test]
     fn sleep_level_edges() {
         let p = BodyParams::default();
-        let n = Needs { sleep: SleepAnchor::awake(0.0, s_norm()), reserves: res() };
+        let n = Needs {
+            sleep: SleepAnchor::awake(0.0, s_norm()),
+            reserves: res(),
+        };
         // awake_equiv rounds; find the minute where the level turns
         let t20 = 20.0 * 60.0;
         assert_eq!(n.view(t20 - 1.0, 0.0, 1440.0, &p).sleep_level, 0);
@@ -832,8 +1076,16 @@ mod tests {
         // Every edge belongs to the higher level, and stretches with the world day.
         for (i, h) in [20.0, 28.0, 40.0, 52.0, 72.0].into_iter().enumerate() {
             for (day_min, m) in [(1440.0, h * 60.0), (2880.0, h * 120.0)] {
-                assert_eq!(sleep_level_of(m - 1.0, day_min) as usize, i, "{h} h, day {day_min}");
-                assert_eq!(sleep_level_of(m, day_min) as usize, i + 1, "{h} h, day {day_min}");
+                assert_eq!(
+                    sleep_level_of(m - 1.0, day_min) as usize,
+                    i,
+                    "{h} h, day {day_min}"
+                );
+                assert_eq!(
+                    sleep_level_of(m, day_min) as usize,
+                    i + 1,
+                    "{h} h, day {day_min}"
+                );
             }
         }
     }
@@ -845,10 +1097,16 @@ mod tests {
         let kpm = r.kcal_per_min();
         for (i, d) in FOOD_LEVEL_DAYS.iter().enumerate() {
             r.store_kcal = -kpm * d * 1440.0;
-            let n = Needs { sleep: SleepAnchor::awake(0.0, s_norm()), reserves: r.clone() };
+            let n = Needs {
+                sleep: SleepAnchor::awake(0.0, s_norm()),
+                reserves: r.clone(),
+            };
             assert_eq!(n.view(0.0, 0.0, 1440.0, &p).food_level as usize, i + 1);
             r.store_kcal = -kpm * (d * 1440.0 - 1.0);
-            let n = Needs { sleep: SleepAnchor::awake(0.0, s_norm()), reserves: r.clone() };
+            let n = Needs {
+                sleep: SleepAnchor::awake(0.0, s_norm()),
+                reserves: r.clone(),
+            };
             assert_eq!(n.view(0.0, 0.0, 1440.0, &p).food_level as usize, i);
         }
     }
@@ -870,7 +1128,15 @@ mod tests {
         r.store_kcal = -1000.0;
         let fat0 = r.fat_kg;
         r.eat(1500.0, 0.0);
-        r.step(600.0, &StepLosses { met: 1.0, ..StepLosses::default() }, 1440.0, &p);
+        r.step(
+            600.0,
+            &StepLosses {
+                met: 1.0,
+                ..StepLosses::default()
+            },
+            1440.0,
+            &p,
+        );
         assert!(r.gut_kcal == 0.0);
         assert!(r.fat_kg > fat0 - 0.2);
     }

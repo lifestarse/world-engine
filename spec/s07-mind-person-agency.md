@@ -463,7 +463,7 @@ All money integer. Spending shares after BLS Consumer Expenditure Survey [UNVERI
 housing ~33%.
 ~~~
 share(income, permille) = permille == 0 ? 0 : max(1, income * permille // 1000)
-meal_price(income)      = max(1, income * FOOD_PERMILLE(130) // (1000 * MEALS_PER_MONTH(90)))
+meal_price(income)      = max(1, income * FOOD_PERMILLE(130) // (1000 * MEALS_PER_MONTH(90)))   // [NEW] (DECISIONS 95) times the food factor 1 + 0.4 (grain - 1), grain = price of grain of the site (1 = a normal year); so groceries, portions and eating out follow it, soap and water do not
 eating out              = 3 * meal_price (OUTSIDE_TIMES), 45 min, 900 kcal, mood p +15, needs a cafe
 unit_price(groceries)   = 3 * meal_price      // groceries = ingredients for 3 portions
 unit_price(soap)        = share(income, 2);  unit_price(water) = share(income, 1)

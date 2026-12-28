@@ -4,11 +4,11 @@
 //! used by tests and by we-world between scenes.
 use crate::action::ActExecutor;
 use crate::effects::apply_effects;
+use crate::error::{bad, SimResult};
 use crate::events::SimEvent;
-use crate::life::{apply_deaths, settle_deaths, settle_deaths_at};
+use crate::life::{apply_deaths, apply_deaths_at, settle_deaths, settle_deaths_at, PersonKind};
 use crate::oracles::WorldOracles;
 use crate::state::{ControlKind, Person, WorldState};
-use crate::error::{bad, SimResult};
 use we_body::body::{Body, BodyAction, StepCtx};
 use we_checks::{DiceScope, DiceSource};
 use we_contracts::body::BodyEnv;
@@ -35,7 +35,7 @@ pub enum DailySystem {
     Enlistment,
     Attendance,
     Law,
-    /// \[NEW\] births and birthdays of the day (`vital`).
+    /// \[NEW\] births, marriages, coming of age and birthdays of the day (`vital::vital_day`).
     Vital,
     /// \[NEW\] the day's weather class, reported when it changes (`vital::weather_day`).
     Weather,
@@ -50,18 +50,21 @@ enum DayMode {
     OffScreen,
     /// Part of a fold: `OffScreen`, and only the systems of `DailySystem::in_fold` run.
     Folded,
+    /// Only the courses already open in the bodies go on (the steps of a Statistical site, the sampled part of a
+    /// fold): nobody falls ill anew. Only `bodies` ever gets it.
+    Course,
 }
 
-/// The fixed order (w1 8.6): arrivals, bodies, knowledge upkeep, ties decay, hazards, obligations,
-/// economy, languages and literacy, gear sync, polity refresh, enlistment, attendance, law.
+/// The fixed order (w1 8.6). The economy stands before the bodies: the body of a day eats what its household had
+/// that day. It stands before the hazards too: a day is paid at the prices known when it began, as on screen.
 pub const DAILY_PIPELINE: [DailySystem; 15] = [
     DailySystem::Arrivals,
+    DailySystem::Economy,
     DailySystem::Bodies,
     DailySystem::Knowledge,
     DailySystem::TiesDecay,
     DailySystem::Hazards,
     DailySystem::Obligations,
-    DailySystem::Economy,
     DailySystem::Languages,
     DailySystem::GearSync,
     DailySystem::PolityRefresh,
@@ -107,7 +110,8 @@ pub fn wound_body(body: &mut Body, w: &WoundSpec) -> bool {
             }
             let id = w.id.unwrap_or_else(|| next_wound_id(body));
             let part = w.part.unwrap_or(we_core::scale::BodyPart::Chest);
-            let mut bw = we_body::types::Wound::new(id, part, w.kind, w.severity.min(5), 0.0, body.now());
+            let mut bw =
+                we_body::types::Wound::new(id, part, w.kind, w.severity.min(5), 0.0, body.now());
             bw.dirty_water = w.dirty_water;
             let mut sink = Vec::new();
             body.add_wound(bw, &mut sink);
@@ -118,24 +122,44 @@ pub fn wound_body(body: &mut Body, w: &WoundSpec) -> bool {
         return true;
     }
     let id = w.id.unwrap_or_else(|| next_wound_id(body));
-    let cw = we_checks::Wound { id, part: w.part.unwrap_or(we_core::scale::BodyPart::Chest), kind, severity: w.severity.min(5), bleed_ml_min: w.bleed_ml_min.max(0.0), age_s: 0.0 };
+    let cw = we_checks::Wound {
+        id,
+        part: w.part.unwrap_or(we_core::scale::BodyPart::Chest),
+        kind,
+        severity: w.severity.min(5),
+        bleed_ml_min: w.bleed_ml_min.max(0.0),
+        age_s: 0.0,
+    };
     let mut sink = Vec::new();
     body.add_check_wound(&cw, &mut sink);
     true
 }
 
 /// Contacts per person and illness for the daily exposure (w1 3.15 d): for every living resident
-/// with a place, the illnesses of the *other* living residents in that place, counted by carrier.
-pub fn illness_contacts(st: &WorldState, site: SiteId) -> std::collections::BTreeMap<PersonId, Vec<(we_body::types::IllnessId, u32)>> {
+/// with a place, also who is in a scene, the illnesses of the *other* living residents in that place, counted by
+/// carrier.
+pub fn illness_contacts(
+    st: &WorldState,
+    site: SiteId,
+) -> std::collections::BTreeMap<PersonId, Vec<(we_body::types::IllnessId, u32)>> {
     use std::collections::BTreeMap;
-    let mut at: BTreeMap<we_core::id::PlaceId, Vec<(PersonId, Vec<we_body::types::IllnessId>)>> = BTreeMap::new();
+    let mut at: BTreeMap<we_core::id::PlaceId, Vec<(PersonId, Vec<we_body::types::IllnessId>)>> =
+        BTreeMap::new();
     for pid in st.residents(site) {
-        let Some(p) = st.people.get(pid) else { continue };
-        if !p.core.alive || p.scene_held.is_some() {
+        let Some(p) = st.people.get(pid) else {
+            continue;
+        };
+        if !p.core.alive || !p.is_at(site) {
             continue;
         }
-        let Some(place) = st.whereabouts.place_of(we_core::id::ActorId::Person(pid)) else { continue };
-        let ills: Vec<we_body::types::IllnessId> = p.body.as_ref().map(|b| b.illnesses.iter().map(|i| i.id).collect()).unwrap_or_default();
+        let Some(place) = st.whereabouts.place_of(we_core::id::ActorId::Person(pid)) else {
+            continue;
+        };
+        let ills: Vec<we_body::types::IllnessId> = p
+            .body
+            .as_ref()
+            .map(|b| b.illnesses.iter().map(|i| i.id).collect())
+            .unwrap_or_default();
         at.entry(place).or_default().push((pid, ills));
     }
     let mut out: BTreeMap<PersonId, Vec<(we_body::types::IllnessId, u32)>> = BTreeMap::new();
@@ -171,7 +195,11 @@ pub fn mean_met(met_min: i64, cover_min: i64, span_min: f64) -> Option<f64> {
         return None;
     }
     let (met, cover) = (met_min as f64 / 10.0, cover_min.max(0) as f64);
-    let mean = if cover > span_min { met / cover } else { (met + (span_min - cover)) / span_min };
+    let mean = if cover > span_min {
+        met / cover
+    } else {
+        (met + (span_min - cover)) / span_min
+    };
     Some(mean.clamp(0.8, 6.0))
 }
 
@@ -181,7 +209,11 @@ pub fn mean_met(met_min: i64, cover_min: i64, span_min: f64) -> Option<f64> {
 pub fn take_met(ext: &mut crate::state::PlanExt, span_min: f64) -> Option<f64> {
     let (met, cover) = (ext.met_min, ext.met_cover_min);
     let mean = mean_met(met, cover, span_min);
-    let lived = if cover as f64 > span_min { span_min.max(0.0).round() as i64 } else { cover };
+    let lived = if cover as f64 > span_min {
+        span_min.max(0.0).round() as i64
+    } else {
+        cover
+    };
     if lived < cover {
         ext.met_min = met - (met as f64 * lived as f64 / cover as f64).round() as i64;
         ext.met_cover_min = cover - lived;
@@ -195,46 +227,120 @@ pub fn take_met(ext: &mut crate::state::PlanExt, span_min: f64) -> Option<f64> {
 /// (FAO/WHO/UNU 2004: 1.40-1.69 is a sedentary or light lifestyle).
 pub const OFFSCREEN_PAL: f64 = 1.4;
 
-/// The food and water of an off-screen span of `minutes` world minutes (w1 3.15 e). Food brings
+/// Standard days in a span of world minutes; 0 for a span that is no number.
+fn std_days(minutes: f64) -> f64 {
+    let minutes = if minutes.is_finite() {
+        minutes.max(0.0)
+    } else {
+        0.0
+    };
+    minutes / we_body::needs::EARTH_DAY_MIN
+}
+
+/// \[NEW\] The food of an off-screen span of `minutes` world minutes (w1 3.15 e), at most `meals` portions
+/// (None = no limit): what the household put on the table is all there is. It brings
 /// the body's short-term store up to what the body spends over the span (we-body `spend_kcal`:
-/// BMR per *standard* day plus the effort of the mean MET `met`), never more than the reference
+/// BMR per *standard* day plus the effort of the mean MET `met` and what a pregnant or nursing woman needs
+/// besides), never more than the reference
 /// ration per kg (or `OFFSCREEN_PAL` x BMR for small bodies) per standard day; what is already in
 /// the store or in the gut (the day's tracked meals) counts against it, and a debt in the store is
 /// paid back. The estimate does not know when the body will sleep (MET 1), so it is an upper bound;
 /// counting the store closes the loop, and an overestimate is eaten the next day instead of being
-/// laid down as fat. Water is the reference per kg (never less than the body's own norm) per
-/// standard day, less what is in the gut, plus the deficit.
+/// laid down as fat.
 /// (Integration v2, life:WB-01: the ration used to be a fixed norm per *local* day on top of the
 /// store, so on a 1130-minute day everybody was fed about 850 kcal a day too much and gained fat
-/// without limit.)
-pub(crate) fn ration(b: &mut Body, cfg: &crate::oracles::SimConfig, params: &we_body::params::BodyParams, minutes: f64, met: Option<f64>) {
+/// without limit.) Returns the ml of water in the food.
+pub(crate) fn eat_ration(
+    b: &mut Body,
+    cfg: &crate::oracles::SimConfig,
+    minutes: f64,
+    met: Option<f64>,
+    meals: Option<u32>,
+) -> f64 {
+    let extra = b.extra_kcal_day;
     let r = &b.needs.reserves;
-    let minutes = if minutes.is_finite() { minutes.max(0.0) } else { 0.0 };
-    let std_days = minutes / we_body::needs::EARTH_DAY_MIN;
+    let days = std_days(minutes);
     // The per-kg adult figure starves infants and children (their need per kg is 2-3 times
     // higher), so the cap is never below a light activity level of the body's own BMR.
-    let cap_kcal = (cfg.offscreen_kcal_per_kg * r.kg).max(r.bmr() * OFFSCREEN_PAL) * std_days;
-    let spent = r.spend_kcal(minutes, met.unwrap_or(1.0), 0.0);
+    let cap_kcal = ((cfg.offscreen_kcal_per_kg * r.kg).max(r.bmr() * OFFSCREEN_PAL) + extra) * days;
+    let spent = r.spend_kcal(
+        days * we_body::needs::EARTH_DAY_MIN,
+        met.unwrap_or(1.0),
+        extra,
+    );
     let kcal = spent.min(cap_kcal) - r.store_kcal - r.gut_kcal;
-    let ml = (cfg.offscreen_ml_per_kg * r.kg).max(r.water_norm_ml_day) * std_days + r.water_def_ml - r.gut_ml;
-    if kcal > 0.0 {
-        b.eat(kcal, 0.0);
+    let kcal = meals.map_or(kcal, |n| {
+        kcal.min(f64::from(n) * f64::from(we_mind::person::money::PORTION_KCAL))
+    });
+    if kcal <= 0.0 {
+        return 0.0;
     }
+    let water = kcal * crate::effects::MEAL_WATER_ML_PER_KCAL;
+    b.eat(kcal, water);
+    water
+}
+
+/// \[NEW\] The water of an off-screen span, free at the place: the reference per kg (never less than the body's
+/// own norm) per standard day, less what is in the gut, plus the deficit. `eaten_ml` came with the food just eaten
+/// (`eat_ration`) and is part of it. `foul`: the local day on which this water is foul (`illness::water_fouled`).
+/// Returns the illness caught by drinking it.
+pub(crate) fn drink_ration(
+    b: &mut Body,
+    cfg: &crate::oracles::SimConfig,
+    params: &we_body::params::BodyParams,
+    minutes: f64,
+    eaten_ml: f64,
+    foul: Option<i64>,
+    day_min: f64,
+) -> Option<we_body::types::IllnessId> {
+    let r = &b.needs.reserves;
+    // The gut as it was before the food.
+    let gut = r.gut_ml - eaten_ml;
+    let due = (cfg.offscreen_ml_per_kg * r.kg).max(r.water_norm_ml_day) * std_days(minutes)
+        + r.water_def_ml
+        - gut;
+    let ml = due - eaten_ml;
     if ml > 0.0 {
-        b.drink(ml, false, false, params);
+        b.drink_on(ml, false, foul, day_min, params)
+    } else {
+        None
     }
+}
+
+/// Food without a limit and water of an off-screen span, one after the other (`eat_ration`, `drink_ration`).
+pub(crate) fn ration(
+    b: &mut Body,
+    cfg: &crate::oracles::SimConfig,
+    params: &we_body::params::BodyParams,
+    minutes: f64,
+    met: Option<f64>,
+    foul: Option<i64>,
+    day_min: f64,
+) -> Option<we_body::types::IllnessId> {
+    let eaten_ml = eat_ration(b, cfg, minutes, met, None);
+    drink_ration(b, cfg, params, minutes, eaten_ml, foul, day_min)
 }
 
 /// \[NEW\] Steps a body from `from` to `to` in its dwelling (w1 7.3: weather in slices of at most
 /// an hour): through the room slices of the day (`sky::shelter_slices`), dressed for the air of each
-/// slice; a span before the first slice (a cursor left behind) is lived in the day's mean room
+/// slice as he feels it (`PopulationParams::heat_shift_c` of his species); a span before the first slice (a cursor left behind) is lived in the day's mean room
 /// `day_env`, and so is the whole span when the day has no slices.
 /// What is in the gut at `from` is the span's intake (the day's meals and drinks, which the body
 /// takes to arrive evenly over a step): it is released to the gut slice by slice in proportion to
 /// the time, so slicing the day does not move the whole day's food into the first hour (where it
 /// would overflow the short-term store into fat).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn step_sheltered(b: &mut Body, slices: &[crate::sky::RoomSlice], day_env: &BodyEnv, from: Instant, to: Instant, met: Option<f64>, ctx: &StepCtx, params: &we_body::params::BodyParams, sink: &mut Vec<we_body::types::BodyEvent>) {
+pub(crate) fn step_sheltered(
+    b: &mut Body,
+    slices: &[crate::sky::RoomSlice],
+    day_env: &BodyEnv,
+    from: Instant,
+    to: Instant,
+    met: Option<f64>,
+    ctx: &StepCtx,
+    params: &we_body::params::BodyParams,
+    sink: &mut Vec<we_body::types::BodyEvent>,
+) {
     let span = to.since(from).as_seconds_f64();
     if span <= 0.0 {
         return;
@@ -256,10 +362,18 @@ pub(crate) fn step_sheltered(b: &mut Body, slices: &[crate::sky::RoomSlice], day
         b.needs.reserves.gut_ml += held.1 - ml;
         *held = (k, ml);
         if let Some(air) = env.air_c {
-            b.clothing.clo = crate::sky::dress_clo(air, met.unwrap_or(1.0), env.wind_m_s.unwrap_or(0.0), crate::sky::p_rel_of(env));
+            b.clothing.clo = crate::sky::dress_clo(
+                air - b.profile.pop.heat_shift_c,
+                met.unwrap_or(1.0),
+                env.wind_m_s.unwrap_or(0.0),
+                crate::sky::p_rel_of(env),
+            );
             b.clothing.worn = b.clothing.clo > 0.0;
         }
-        let act = BodyAction { met, ..BodyAction::default() };
+        let act = BodyAction {
+            met,
+            ..BodyAction::default()
+        };
         b.step(dt, env, &act, ctx, params, sink);
     };
     let first = slices.first().map_or(to, |s| s.from.max(from).min(to));
@@ -282,85 +396,268 @@ pub(crate) fn step_sheltered(b: &mut Body, slices: &[crate::sky::RoomSlice], day
     b.needs.reserves.gut_ml += held.1;
 }
 
-/// Ages of the reference bodies of `livable`, years \[NEW\]: an adult and a small child.
+/// Ages of the reference bodies of `lived_days`, in years of a human body \[NEW\]: an adult and a small child.
 pub const LIVABLE_AGES_Y: [f64; 2] = [30.0, 2.0];
 
-/// \[NEW\] Whether people can live at a point: reference bodies (an adult and a small child),
-/// housed, dressed, fed and watered exactly as the daily body tick does it, live through `days`
-/// local days of the point's weather from `from`. None when the weather is unknown or a body
+/// \[NEW\] How long people of a kind can live at a point: reference bodies (an adult and a small child),
+/// housed, dressed, fed and watered exactly as the daily body tick does it, live through up to `days`
+/// local days of length `day` of the point's weather from `from`. Some(days) = both live through all of them, less =
+/// the full days lived before the first died. None when the weather is unknown or a body
 /// cannot be made. Genesis uses it so that the first home is not a place where the body model
-/// kills everybody in the first hot or cold season.
-pub fn livable(or: &WorldOracles, lat: f64, lon: f64, day_min: u32, from: Instant, days: u32) -> Option<bool> {
+/// kills everybody in the first hot or cold season. It asks for the climate, not for the well: the water is clean.
+pub fn lived_days(
+    or: &WorldOracles,
+    kind: &PersonKind,
+    lat: f64,
+    lon: f64,
+    day: Span,
+    from: Instant,
+    days: u32,
+) -> Option<u32> {
     or.weather.as_ref()?;
-    let day_min = day_min.max(1);
-    let ctx = StepCtx { day_min: f64::from(day_min), local_min: 0.0 };
+    let day_min = day.as_seconds_f64() / 60.0;
+    let ctx = StepCtx {
+        day_min,
+        local_min: 0.0,
+    };
     let seed = we_core::id::WorldSeed(0);
+    let pop = we_body::profile::PopulationParams {
+        mass_k: kind.mass_k,
+        heat_shift_c: kind.heat_shift_c,
+        ..Default::default()
+    };
     let mut people = Vec::new();
     for (i, age) in LIVABLE_AGES_Y.into_iter().enumerate() {
         let pid = PersonId(i as u64);
-        let sex = if i % 2 == 0 { we_contracts::scales::Sex::Male } else { we_contracts::scales::Sex::Female };
-        let prof = we_body::profile::make_profile(seed, pid, age, Some(sex), None, false, &we_body::profile::PopulationParams::default(), &[], &or.body).ok()?;
-        people.push(Body::new(we_core::id::ActorId::Person(pid), seed, prof, from, &ctx, &or.body).ok()?);
+        let sex = kind.body_sex(if i % 2 == 0 {
+            we_contracts::scales::Sex::Male
+        } else {
+            we_contracts::scales::Sex::Female
+        });
+        let prof = we_body::profile::make_profile(
+            seed,
+            pid,
+            age,
+            Some(sex),
+            None,
+            false,
+            &pop,
+            &[],
+            &or.body,
+        )
+        .ok()?;
+        people.push(
+            Body::new(
+                we_core::id::ActorId::Person(pid),
+                seed,
+                prof,
+                from,
+                &ctx,
+                &or.body,
+            )
+            .ok()?,
+        );
     }
-    let dt = f64::from(day_min) * 60.0;
-    for d in 1..=i64::from(days) {
-        let at = from.saturating_add(we_core::time::Span::minutes(d * i64::from(day_min)));
-        let env = crate::sky::shelter_at(or, lat, lon, day_min, at)?;
-        let slices = crate::sky::shelter_slices(or, lat, lon, day_min, at)?;
-        let start = at.saturating_add(we_core::time::Span::minutes(-i64::from(day_min)));
+    for lived in 0..days {
+        let at = from.saturating_add(day * (i64::from(lived) + 1));
+        let env = crate::sky::shelter_at(or, lat, lon, day, at)?;
+        let slices = crate::sky::shelter_slices(or, lat, lon, day, at)?;
+        let start = at.saturating_add(-day);
         for b in &mut people {
             let mut sink = Vec::new();
-            ration(b, &or.cfg, &or.body, dt / 60.0, None);
+            ration(b, &or.cfg, &or.body, day_min, None, None, day_min);
             b.fall_asleep(None, None, &ctx, &mut sink);
             step_sheltered(b, &slices, &env, start, at, None, &ctx, &or.body, &mut sink);
             if !b.vit.alive {
-                return Some(false);
+                return Some(lived);
             }
         }
     }
-    Some(true)
+    Some(days)
 }
 
-/// Whether a person has a wound that has not healed yet, or an illness that is not over.
-fn is_unwell(p: &crate::state::Person) -> bool {
-    p.body.as_ref().is_some_and(|b| !b.wounds.is_empty() || !b.illnesses.is_empty())
+/// Whether something runs its course in the body of a person: a wound, an illness, a poisoning, alcohol, a dose or
+/// a faint.
+pub(crate) fn is_unwell(p: &Person, or: &WorldOracles) -> bool {
+    p.body.as_ref().is_some_and(|b| b.course_open(&or.body))
 }
 
-/// The body clocks of the residents of a site who are `skipped` jump to `at`: they were fed, watered and
-/// slept, and their bodies are as they were.
-fn rest_bodies(st: &mut WorldState, site: SiteId, at: Instant, skipped: impl Fn(&crate::state::Person) -> bool) {
+/// \[NEW\] Whether a body owes more energy than a standard day at rest spends: it has starved and is not over it.
+fn is_famished(p: &Person) -> bool {
+    p.body
+        .as_ref()
+        .is_some_and(|b| b.needs.reserves.store_kcal < -b.needs.reserves.bmr())
+}
+
+/// \[NEW\] Who lives a folded or a skipped day in the body: the hurt, the ill and the starved.
+pub(crate) fn lives_day(p: &Person, or: &WorldOracles) -> bool {
+    is_unwell(p, or) || is_famished(p) || p.ext.off.short > 0
+}
+
+/// \[NEW\] The body clock of a person who was fed, watered and slept up to `at` jumps there. The body is as it was, but
+/// for what runs on in a rested one (`Body::pass_rested`).
+pub(crate) fn rest_one(p: &mut Person, at: Instant) {
+    if at <= p.cursor {
+        return;
+    }
+    let minutes = at.since(p.cursor).as_seconds_f64() / 60.0;
+    if let Some(b) = p.body.as_mut() {
+        b.pass_rested(minutes);
+    }
+    p.cursor = at;
+}
+
+/// The body clocks of the residents of a site who are `skipped` jump to `at` (`rest_one`). What they ate that day
+/// they also spent.
+pub(crate) fn rest_bodies(
+    st: &mut WorldState,
+    site: SiteId,
+    at: Instant,
+    skipped: impl Fn(&Person) -> bool,
+) {
     for (_, p) in st.people.iter_mut() {
-        if p.core.alive && p.core.site == site && p.scene_held.is_none() && skipped(p) {
-            p.cursor = p.cursor.max(at);
+        if p.core.alive && p.is_at(site) && p.scene_held.is_none() && skipped(p) {
+            rest_one(p, at);
+            p.ext.off.eaten = 0;
         }
     }
 }
 
-/// \[NEW\] The local midnights at which the hurt and the ill of a site settled in longer steps have a day to
+/// \[NEW\] The local midnights at which the hurt, the ill and the starved (`lives_day`) of a site settled in longer
+/// steps have a day to
 /// live in their bodies (`unwell_day`): for each of them the first one after its body cursor and `after`, up
 /// to what `until` gives for the site (None = not this site). Who dies of age by that midnight has no day to
-/// live. The body cursors say what is lived, so nothing is lived twice and a split of the skip changes nothing.
-fn unwell_days<'a>(st: &'a WorldState, after: Instant, until: impl Fn(SiteId) -> Option<Instant> + 'a) -> impl Iterator<Item = (Instant, SiteId, LocalDay)> + 'a {
-    st.people.values().filter(|p| p.core.alive && p.scene_held.is_none() && is_unwell(p)).filter_map(move |p| {
-        let site = p.core.site;
-        let end = until(site)?;
-        let s = st.sites.get(site)?;
-        let (day, t) = s.clock(st.epoch).days_between(after.max(s.daily_done).max(p.cursor), end).next()?;
-        (p.core.dies > t).then_some((t, site, day))
-    })
+/// live, and who is on the road lives his there. The body cursors say what is lived, so nothing is lived twice and a
+/// split of the skip changes nothing.
+fn unwell_days<'a>(
+    st: &'a WorldState,
+    or: &'a WorldOracles,
+    after: Instant,
+    until: impl Fn(SiteId) -> Option<Instant> + 'a,
+) -> impl Iterator<Item = (Instant, SiteId, LocalDay)> + 'a {
+    st.people
+        .values()
+        .filter(move |p| p.core.alive && !p.on_road() && p.scene_held.is_none() && lives_day(p, or))
+        .filter_map(move |p| {
+            let site = p.core.site;
+            let end = until(site)?;
+            let s = st.sites.get(site)?;
+            let (day, t) = s
+                .clock(st.epoch)
+                .days_between(after.max(s.daily_done).max(p.cursor), end)
+                .next()?;
+            (p.core.dies > t).then_some((t, site, day))
+        })
 }
 
-/// \[NEW\] The hurt and the ill of a site live the day that ends at the local midnight `at` in their bodies,
-/// like on a folded day (`bodies`); nothing happens when nobody has a day to live there. The natural deaths
+/// \[NEW\] The hurt, the ill and the starved of a site live the day that ends at the local midnight `at` in their
+/// bodies, like on a folded day (`bodies`); nothing happens when nobody has a day to live there. The natural deaths
 /// up to `at` go first, so nobody dies of a wound after the end of the life span. The cursor of the site stays.
-fn unwell_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Vec<(Instant, SimEvent)> {
-    if !st.people.values().any(|p| p.core.alive && p.core.site == site && p.scene_held.is_none() && is_unwell(p) && p.cursor < at && p.core.dies > at) {
+/// No economy runs on such a day (a Statistical site buys nothing, a sampled stretch has settled it by the month), so
+/// each of them sits down to the meals of the day, less those the stretch could not pay (`OffHours::short`).
+fn unwell_day(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    at: Instant,
+) -> Vec<(Instant, SimEvent)> {
+    let lives = |p: &Person| {
+        p.core.alive
+            && p.is_at(site)
+            && p.scene_held.is_none()
+            && lives_day(p, or)
+            && p.cursor < at
+            && p.core.dies > at
+    };
+    if !st.people.values().any(lives) {
         return Vec::new();
     }
-    let mut out = settle_off_screen(st, site, at);
+    let mut out = settle_off_screen(st, or, site, at);
+    let day_min = st.sites.get(site).map_or(0, |s| i64::from(s.day_min()));
+    for (_, p) in st.people.iter_mut() {
+        if lives(p) {
+            let due = meals_due(p, day_min);
+            let miss = p.ext.off.short.min(due);
+            p.ext.off.short -= miss;
+            p.ext.off.eaten = due - miss;
+        }
+    }
     let mut ev = Vec::new();
-    bodies(st, or, site, at, DayMode::Folded, &mut ev);
+    bodies(st, or, site, at, DayMode::Course, &mut ev);
     out.extend(ev.into_iter().map(|e| (at, e)));
+    out
+}
+
+/// \[NEW\] Every how many local days the local hazards of a site settled in longer steps are brought up to date. Below
+/// the `catch_up_days` (366) of the ledger, so no day is lost; each day keeps its own weather and dice.
+pub const SPAN_HAZARD_DAYS: i64 = 30;
+
+/// \[NEW\] What a site settled in longer steps has to do at one midnight.
+#[derive(Copy, Clone)]
+struct DayWork {
+    hazards: bool,
+    law: bool,
+}
+
+/// \[NEW\] The work at the midnight `at`, which starts `day`; None = the day passes without a step.
+fn day_work(st: &WorldState, site: SiteId, day: LocalDay, at: Instant) -> Option<DayWork> {
+    if !st.people.values().any(|p| p.core.alive && p.is_at(site)) {
+        return None;
+    }
+    let w = DayWork {
+        hazards: day.0.rem_euclid(SPAN_HAZARD_DAYS) == 0,
+        law: crate::law::is_due(st, site, day, at),
+    };
+    (w.hazards || w.law).then_some(w)
+}
+
+/// \[NEW\] The first midnight in `(after, until]` with work. The 30th day bounds the search.
+fn next_work(
+    st: &WorldState,
+    site: SiteId,
+    after: Instant,
+    until: Instant,
+) -> Option<(Instant, SiteId, LocalDay)> {
+    let s = st.sites.get(site)?;
+    s.clock(st.epoch)
+        .days_between(after.max(s.daily_done), until)
+        .find(|(day, t)| day_work(st, site, *day, *t).is_some())
+        .map(|(day, t)| (t, site, day))
+}
+
+/// \[NEW\] The day of a site settled in longer steps, at the midnight `at` that starts `day`: what `day_work` finds,
+/// then the bodies of the hurt, the ill and the starved. A hazard strikes at its own minute, up to 30 days
+/// before, so who is hurt by it lives all his days since then here, one by one. `unfit` counts the days
+/// each was unfit for work (`settle_unwell`).
+fn lived_day(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+    unfit: &mut std::collections::BTreeMap<PersonId, u32>,
+) -> Vec<(Instant, SimEvent)> {
+    let mut out = Vec::new();
+    if let Some(w) = day_work(st, site, day, at) {
+        // Those whose life span ended by now meet nothing any more.
+        out.extend(settle_off_screen(st, or, site, at));
+        let ended = LocalDay(day.0 - 1);
+        if w.hazards {
+            out.extend(crate::hazards::local_day_timed(st, or, site, ended, at));
+            out.extend(
+                crate::wide::repair(st, or, site, ended, at)
+                    .into_iter()
+                    .map(|e| (at, e)),
+            );
+        }
+        if w.law {
+            let mut ev = crate::law::take_new(st);
+            ev.extend(crate::law::step(st, or, site, day, at));
+            ev.extend(crate::law::end_captivities(st, site, at));
+            out.extend(ev.into_iter().map(|e| (at, e)));
+        }
+    }
+    out.extend(settle_unwell(st, or, site, at, unfit));
     out
 }
 
@@ -383,6 +680,8 @@ struct Dwelling {
     /// Midnight before the instant: the start of its local day. For a midnight it is that of the day
     /// that ends there (`since`).
     midnight: Instant,
+    /// The local day on which the common water of the place is foul (`illness::water_fouled`).
+    foul: Option<i64>,
 }
 
 /// \[NEW\] Minutes. What is left of a sleep below this is the rounding of the body's clock: the sleep is over.
@@ -391,12 +690,10 @@ const SLEEP_ROUNDING_MIN: f64 = 1e-3;
 /// \[NEW\] Days between two rehearsals of the facts of one's own daily life.
 pub const OWN_LIFE_REHEARSE_DAYS: i64 = 30;
 
-/// Days of living costs sampled per resident for the part of a fold beyond `ROLLUP_EXACT_DAYS` \[NEW\]:
-/// one week. What falls due by the month is not sampled (`sampled_economy`).
-pub const ROLLUP_SAMPLE_DAYS: u32 = 7;
 /// Folded days that run day by day (`folded_day`) \[NEW\]: ten years. Within this span a rollup moves the
 /// same money as the full pipeline and has its talks, weather and hazards, so none of them depends on
-/// where an advance is split; only in folds longer than this the living costs are sampled and scaled.
+/// where an advance is split. In folds longer than this the living costs are settled by the month
+/// (`sampled_economy`), and only the talks and the weather rows are missing.
 pub const ROLLUP_EXACT_DAYS: u32 = 3660;
 /// Yearly population growth of a settlement \[NEW\] \[unverified\]: 0.1 % (pre-modern long-run
 /// growth was about 0.04-0.1 % a year). It holds within a year, and over years nobody has counted.
@@ -436,13 +733,47 @@ mod wound_id_tests {
     #[test]
     fn a_new_wound_repeats_no_id_of_an_open_or_healed_one() {
         let or = WorldOracles::bare();
-        let ctx = StepCtx { day_min: 1440.0, local_min: 0.0 };
+        let ctx = StepCtx {
+            day_min: 1440.0,
+            local_min: 0.0,
+        };
         let (seed, pid) = (we_core::id::WorldSeed(5), PersonId(1));
         let sex = Some(we_contracts::scales::Sex::Male);
-        let prof = we_body::profile::make_profile(seed, pid, 30.0, sex, None, false, &we_body::profile::PopulationParams::default(), &[], &or.body).expect("profile");
-        let fresh = Body::new(we_core::id::ActorId::Person(pid), seed, prof, Instant::at_minute(0), &ctx, &or.body).expect("body");
-        for kind in [WoundKind::Burn, WoundKind::Frost, WoundKind::Crush, WoundKind::Cut] {
-            let spec = WoundSpec { id: None, part: Some(we_core::scale::BodyPart::LeftArm), kind, severity: 2, bleed_ml_min: 0.0, dirty_water: false };
+        let prof = we_body::profile::make_profile(
+            seed,
+            pid,
+            30.0,
+            sex,
+            None,
+            false,
+            &we_body::profile::PopulationParams::default(),
+            &[],
+            &or.body,
+        )
+        .expect("profile");
+        let fresh = Body::new(
+            we_core::id::ActorId::Person(pid),
+            seed,
+            prof,
+            Instant::at_minute(0),
+            &ctx,
+            &or.body,
+        )
+        .expect("body");
+        for kind in [
+            WoundKind::Burn,
+            WoundKind::Frost,
+            WoundKind::Crush,
+            WoundKind::Cut,
+        ] {
+            let spec = WoundSpec {
+                id: None,
+                part: Some(we_core::scale::BodyPart::LeftArm),
+                kind,
+                severity: 2,
+                bleed_ml_min: 0.0,
+                dirty_water: false,
+            };
             for healed in [&[0usize][..], &[1], &[0, 1]] {
                 let mut b = fresh.clone();
                 // two wounds at one instant
@@ -453,15 +784,34 @@ mod wound_id_tests {
                 for i in healed {
                     b.wounds[*i].healed = 1.0;
                 }
-                b.step(3600.0, &BodyEnv::default(), &BodyAction::default(), &ctx, &or.body, &mut Vec::new());
+                b.step(
+                    3600.0,
+                    &BodyEnv::default(),
+                    &BodyAction::default(),
+                    &ctx,
+                    &or.body,
+                    &mut Vec::new(),
+                );
                 let open: Vec<_> = b.wounds.iter().map(|w| w.id).collect();
-                let left: Vec<_> = old.iter().enumerate().filter(|(i, _)| !healed.contains(i)).map(|(_, id)| *id).collect();
+                let left: Vec<_> = old
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !healed.contains(i))
+                    .map(|(_, id)| *id)
+                    .collect();
                 assert_eq!(open, left, "{kind:?}, healed {healed:?}");
                 assert!(wound_body(&mut b, &spec));
                 let now: Vec<_> = b.wounds.iter().map(|w| w.id).collect();
-                assert_eq!(now.len(), open.len() + 1, "{kind:?}, healed {healed:?}: an open wound was replaced");
+                assert_eq!(
+                    now.len(),
+                    open.len() + 1,
+                    "{kind:?}, healed {healed:?}: an open wound was replaced"
+                );
                 assert_eq!(now[..open.len()], open[..], "{kind:?}, healed {healed:?}");
-                assert!(!old.contains(&now[open.len()]), "{kind:?}, healed {healed:?}: {now:?} repeats one of {old:?}");
+                assert!(
+                    !old.contains(&now[open.len()]),
+                    "{kind:?}, healed {healed:?}: {now:?} repeats one of {old:?}"
+                );
             }
         }
     }
@@ -488,8 +838,20 @@ mod livable_tests {
 
     fn world(air_c: f64, rh: f64) -> WorldOracles {
         let mut or = WorldOracles::bare();
-        or.weather = Some(Arc::new(Const(WeatherSample { air_c, rh, wind_m_s: 3.0, cloud: 0.5, precip_mm_h: 0.0, snow_mm_h: 0.0, fog: false })));
+        or.weather = Some(Arc::new(Const(WeatherSample {
+            air_c,
+            rh,
+            wind_m_s: 3.0,
+            cloud: 0.5,
+            precip_mm_h: 0.0,
+            snow_mm_h: 0.0,
+            fog: false,
+        })));
         or
+    }
+
+    fn day() -> Span {
+        Span::minutes(1440)
     }
 
     #[test]
@@ -497,15 +859,94 @@ mod livable_tests {
         let from = Instant::at_minute(5_000_000);
         // The adult and the child of the reference household live through two months: the
         // ration covers a small child's need too (the per-kg adult figure alone starved children).
-        assert_eq!(livable(&world(16.0, 0.6), 45.0, 10.0, 1440, from, 60), Some(true));
+        assert_eq!(
+            lived_days(
+                &world(16.0, 0.6),
+                &PersonKind::human(),
+                45.0,
+                10.0,
+                day(),
+                from,
+                60
+            ),
+            Some(60)
+        );
         // A hearth and winter clothes carry people through hard frost.
-        assert_eq!(livable(&world(-25.0, 0.7), 60.0, 10.0, 1440, from, 60), Some(true));
+        assert_eq!(
+            lived_days(
+                &world(-25.0, 0.7),
+                &PersonKind::human(),
+                60.0,
+                10.0,
+                day(),
+                from,
+                60
+            ),
+            Some(60)
+        );
         // Dry heat is survivable in the shade with water.
-        assert_eq!(livable(&world(34.0, 0.2), 20.0, 10.0, 1440, from, 30), Some(true));
+        assert_eq!(
+            lived_days(
+                &world(34.0, 0.2),
+                &PersonKind::human(),
+                20.0,
+                10.0,
+                day(),
+                from,
+                30
+            ),
+            Some(30)
+        );
         // A wet-bulb temperature above the skin's is not (Sherwood & Huber 2010, PNAS 107:9552).
-        assert_eq!(livable(&world(40.0, 0.9), 10.0, 10.0, 1440, from, 30), Some(false));
+        assert!(lived_days(
+            &world(40.0, 0.9),
+            &PersonKind::human(),
+            10.0,
+            10.0,
+            day(),
+            from,
+            30
+        )
+        .is_some_and(|n| n < 30));
         // Unknown weather is unknown, not livable by default.
-        assert_eq!(livable(&WorldOracles::bare(), 0.0, 0.0, 1440, from, 5), None);
+        assert_eq!(
+            lived_days(
+                &WorldOracles::bare(),
+                &PersonKind::human(),
+                0.0,
+                0.0,
+                day(),
+                from,
+                5
+            ),
+            None
+        );
+    }
+
+    /// Rain that falls through hot dry air cools it as it evaporates: the wet hour is bearable. The same moisture in
+    /// air that stayed as hot as before is not, for sweat cannot cool there.
+    #[test]
+    fn rain_in_hot_dry_air_does_not_kill() {
+        use we_sky::weather::physics::{es_hpa, MoistAir};
+        let from = Instant::at_minute(5_000_000);
+        let air = MoistAir {
+            r_dry: 287.05,
+            cp_j_kg_k: 1005.0,
+        };
+        let (tc, e) = air.moisten(38.0, 0.5 * es_hpa(38.0), 1013.25, 0.92, 1.0);
+        assert!(
+            (tc - 29.7).abs() < 0.3 && (e / es_hpa(tc) - 0.92).abs() < 0.01,
+            "{tc} C, {e} hPa"
+        );
+        let people = PersonKind::human();
+        assert_eq!(
+            lived_days(&world(29.68, 0.92), &people, 20.0, 10.0, day(), from, 30),
+            Some(30)
+        );
+        assert!(
+            lived_days(&world(38.0, 0.92), &people, 20.0, 10.0, day(), from, 30)
+                .is_some_and(|n| n < 30)
+        );
     }
 }
 
@@ -532,3 +973,9 @@ pub use pipeline::*;
 
 mod clock_advance;
 pub use clock_advance::*;
+
+/// Journeys between settlements.
+pub mod road;
+
+#[cfg(test)]
+mod road_tests;

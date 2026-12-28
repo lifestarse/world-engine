@@ -138,19 +138,12 @@ Decision and deviations: DECISIONS.md 41.
   `world::tests::{species_profile_body_ranges, species_profile_new_fields_required, species_profile_round_trip}`.
   Remaining limit: `BodyDraft.sex` is two-valued. An even index in the species' sex list is Female, an odd one Male, and
   a requested sex that the species has no body for is an error.
-- OPEN (we-sim item 41, we-body, we-world; follows from item 3): `mass_kg` does not shape the people of a running world yet,
-  and `sex_system` decides only the sex of the genesis head of a native species (we-world `genesis::genesis_sex`, through
-  `LifeService::genesis_body_of`; a sex the species has no body for is `GenesisError::Spec`). No engine code calls
-  `brain_power` or `young_body`. we-sim `WorldState::add_person_at` builds every body with
-  `we_body::profile::make_profile`, which takes no species, so a resident of a native species still gets a human mass,
-  height, age and span, and everybody but that head gets one of two sexes from an even draw or the relation word. Genesis
-  records this as the gap `world.genesis.species_body`. Needed: a species body reference in `make_profile` and
-  `BodyProfile::grow`, then the profile passed in from `add_person_at`, then `Roster::draw` and `vital::births` by sex
-  system. (`manipulator` and `tech_cap` do reach the world, through the we-society tech tree; `manipulator` also
-  through the species gate of the act pipeline, we-world
-  `dispatch::tests::the_grip_of_the_species_gates_the_acts_of_its_people`. `hydrothermal_vents` reaches
-  the species profiles, but its cap of 2 changes nothing in society, because a species without fire stays Neolithic: s04b
-  C.5 rule 1.)
+- MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 97 and 101; not built yet) (we-sim item 41, we-body, we-world; followed from item 3): timing, mass, warm
+  limit and sex system of the profile shape every person (`we_sim` `PersonKind`), and the residents are of the species counted at their
+  settlement. The gap `world.genesis.species_body` is gone. Signals, senses, night eyes, pace, run, swim and dig are fields of
+  `SpeciesProfile`; `we_cosmos::life::species_card` gives the card of a person. Only the mouth stays that of a human, because the
+  profile says nothing of teeth. (`hydrothermal_vents` reaches the species profiles, but its cap of 2 changes nothing in society, because
+  a species without fire stays Neolithic: s04b C.5 rule 1.)
 - RESOLVED: item 4 - `PlanetConditions.hydrothermal_vents` is filled by `service::hydrothermal_vents` (plate tectonics or
   volcanism >= High, and a sea); `LifeService::set_env` and `LifeEnv` are gone. Tests:
   `life::service::tests::vents_change_aquatic_caps`,

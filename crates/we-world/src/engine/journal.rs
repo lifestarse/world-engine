@@ -3,7 +3,6 @@
 use super::*;
 
 impl<S: EventStore> Engine<S> {
-
     pub(crate) fn snapshot_bytes(&self) -> Result<Vec<u8>, EngineError> {
         let names_generator = self
             .or
@@ -17,7 +16,7 @@ impl<S: EventStore> Engine<S> {
             spec: &self.spec,
             cfg: &self.cfg,
             info: &self.info,
-            roster: self.roster.epoch,
+            rosters: self.epochs(),
             state: &self.st,
             link: &self.link,
             scenes: self.scenes.values().collect(),
@@ -71,10 +70,39 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
+    /// Whoever goes away or takes up work for his hands has left the work he attended (`ResidueRouter::cancel`),
+    /// also when the world decided it for him. Runs in a replay too.
+    fn note_left_work<'a>(&mut self, evs: impl Iterator<Item = &'a SimEvent>) {
+        for ev in evs {
+            match ev {
+                SimEvent::Arrived { who, .. } => {
+                    self.acts_ext.router.cancel(*who);
+                }
+                SimEvent::Action {
+                    actor,
+                    verb,
+                    done: true,
+                    ..
+                } if we_sim::action::leaves_work(verb.as_str()) => {
+                    self.acts_ext.router.cancel(*actor);
+                }
+                SimEvent::PersonDied { who, .. } => {
+                    self.acts_ext.router.cancel(ActorId::Person(*who));
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Appends world-state events. A replay appends none, but it still notes the things they moved, so
-    /// that it brings the open scenes in step the same way.
+    /// that it brings the open scenes in step the same way, and it still counts them for the attended work, the
+    /// accounts of the time lived without a decision and the news of the sessions.
     pub(crate) fn log_sim(&mut self, evs: Vec<SimEvent>) {
         self.note_moves(&evs);
+        self.note_left_work(evs.iter());
+        self.note_lived(evs.iter());
+        let now = self.st.now;
+        self.note_news(evs.iter().map(|e| (now, e)));
         if self.replaying || evs.is_empty() {
             return;
         }
@@ -89,8 +117,12 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Appends world-state events, each at the instant it happened.
+    /// Appends world-state events, each at the instant it happened. A replay appends none but still counts them, as
+    /// in `log_sim`.
     pub(crate) fn log_sim_at(&mut self, evs: Vec<(Instant, SimEvent)>) {
+        self.note_left_work(evs.iter().map(|(_, e)| e));
+        self.note_lived(evs.iter().map(|(_, e)| e));
+        self.note_news(evs.iter().map(|(t, e)| (*t, e)));
         if self.replaying || evs.is_empty() {
             return;
         }
@@ -132,7 +164,10 @@ impl<S: EventStore> Engine<S> {
 
     /// Records gaps in the world, each once, and logs the new ones.
     pub(crate) fn report_gaps(&mut self, gaps: impl IntoIterator<Item = we_core::gap::Gap>) {
-        let evs: Vec<SimEvent> = gaps.into_iter().filter_map(|g| self.st.report_gap(g)).collect();
+        let evs: Vec<SimEvent> = gaps
+            .into_iter()
+            .filter_map(|g| self.st.report_gap(g))
+            .collect();
         self.log_sim(evs);
     }
 
@@ -159,7 +194,11 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    pub(super) fn commit_rows(&mut self, snapshot: bool, keep: bool) -> Result<EventSeq, EngineError> {
+    pub(super) fn commit_rows(
+        &mut self,
+        snapshot: bool,
+        keep: bool,
+    ) -> Result<EventSeq, EngineError> {
         let due = snapshot || self.rows_since_snapshot >= self.cfg.snapshot_every_rows;
         let snap = if due {
             Some(SnapshotWrite {
@@ -187,7 +226,9 @@ impl<S: EventStore> Engine<S> {
         if self.read_only {
             return Ok(());
         }
-        self.commit(false, false).map(|_| ()).map_err(|e| e.to_string())
+        self.commit(false, false)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     /// Refuses an input while the engine is degraded: first retries the failed commit; the input
@@ -196,7 +237,9 @@ impl<S: EventStore> Engine<S> {
         if self.degraded.is_none() {
             return Ok(());
         }
-        self.commit(false, false).map(|_| ()).map_err(|e| e.to_string())
+        self.commit(false, false)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     /// Why the engine refuses inputs: the error of the last failed journal commit, until a
@@ -233,9 +276,13 @@ impl<S: EventStore> Engine<S> {
         if snap.seed != self.seed || snap.spec != self.spec {
             return Err("snapshot of another world".to_string());
         }
-        if snap.roster != self.roster.epoch {
-            self.roster = genesis::roster(self.seed, &self.spec, &self.cfg, &self.derived, snap.roster)
+        if snap.rosters != self.epochs() {
+            let rosters = genesis::plan_rosters(self.seed, snap.rosters, &self.or)
                 .map_err(|e| e.to_string())?;
+            if !rosters.contains_key(&snap.info.home_site) {
+                return Err(format!("no roster for the home {:?}", snap.info.home_site));
+            }
+            self.rosters = rosters;
         }
         self.st = snap.state;
         self.link = snap.link;
@@ -252,6 +299,7 @@ impl<S: EventStore> Engine<S> {
         self.ended = snap.ended;
         self.failures.clear();
         self.acts_ext = snap.acts_ext;
+        self.thrown_at.clear();
         self.scripted.clear();
         for s in self.sessions.values_mut() {
             s.scripted = false;

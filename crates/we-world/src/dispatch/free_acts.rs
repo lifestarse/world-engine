@@ -1,6 +1,13 @@
-//! Runs a free act through its family: the way it leads, whom it walks up to, when it ends and the gap of a missing sheet.
+//! Runs a free act through its family: the way it leads, whom it walks up to, when it ends, what it costs the body and
+//! the gap of a missing sheet.
 
+use super::social_way::{alias, SocialWay};
 use super::*;
+use crate::control::NoWay;
+use we_contracts::scales::{Manner, NeedKey, Role};
+
+/// The effort of standing by, MET: what the minutes the clock adds to an act are lived at.
+const REST_MET: f64 = 1.0;
 
 impl<S: EventStore> Engine<S> {
     /// A person whose stored data make no character sheet: a gap, once per person. His act is
@@ -14,15 +21,21 @@ impl<S: EventStore> Engine<S> {
     /// act"): the step length bounds the act, the scene cast are its observers (with the levels
     /// at which each perceives the actor this moment) and an actor out of arm's reach is not in
     /// reach of the act. A thing a role names is in reach only where it is (`item_reach`), outside
-    /// scenes from where the act has led the actor by then (`reach_along`).
+    /// scenes from where the act has led the actor by then (`reach_along`). Outside scenes those at the place
+    /// see and hear it (`observers_daily`), and it costs the body the effort of its MET.
+    ///
+    /// `manner`: how the controller has him do it; it fills the role of the classes that take one. Which way an
+    /// act of the social families goes is chosen by `social_way`.
     pub(crate) fn dispatch_free_in(
         &mut self,
         c: ControllerId,
         person: PersonId,
         frame: &Frame,
         scene: Option<&crate::scene::SceneRun>,
+        manner: Option<Manner>,
     ) -> FreeRun {
-        let verb = frame.class.as_str().to_string();
+        let class = alias(&frame.class);
+        let verb = class.as_str().to_string();
         let actor = ActorId::Person(person);
         let fail = |verb: String| FreeRun {
             done: false,
@@ -31,9 +44,42 @@ impl<S: EventStore> Engine<S> {
             seconds: 0.0,
             verb,
             feel: Feel::Refused,
-            refusal: None,
+            refusal: Some(RefuseReason::World),
+            degree: None,
             by_leave: false,
         };
+        // A journey to another settlement has one law, that of its verb.
+        if NEEDS_A_WAY.contains(&verb.as_str()) {
+            let site = frame.roles.values().find_map(|r| match r {
+                EntityRef::Place(h) => match self.sessions.get(&c)?.resolve(h.0)? {
+                    HKey::Site(s) => Some(s),
+                    _ => None,
+                },
+                _ => None,
+            });
+            if let Some(to) = site {
+                if scene.is_some() {
+                    return FreeRun {
+                        refusal: Some(RefuseReason::ExitByLeave),
+                        by_leave: true,
+                        ..fail(verb)
+                    };
+                }
+                let out = self.travel(person, to);
+                let refusal = self.why(&out.verdict);
+                return FreeRun {
+                    done: out.done,
+                    going: false,
+                    minutes: i64::from(out.cost.minutes).max(1),
+                    seconds: f64::from(out.cost.minutes) * 60.0,
+                    verb,
+                    feel: if out.done { Feel::Done } else { Feel::Refused },
+                    refusal,
+                    degree: out.degree,
+                    by_leave: false,
+                };
+            }
+        }
         // The registry of the engine (built once, ACTS-10); the Arc keeps it borrowable while
         // the engine itself is changed below.
         let acts = Arc::clone(&self.acts);
@@ -49,7 +95,10 @@ impl<S: EventStore> Engine<S> {
         if let Some(p) = self.st.people.get(person) {
             let site = p.core.site;
             if self.lux_of(site, self.st.now).is_none() {
-                self.gap("world.dispatch.lux", format!("{site:?}: light unknown, taken as dark"));
+                self.gap(
+                    "world.dispatch.lux",
+                    format!("{site:?}: light unknown, taken as dark"),
+                );
             }
         }
         let mut roles = BTreeMap::new();
@@ -73,7 +122,8 @@ impl<S: EventStore> Engine<S> {
                 ),
                 Some(HKey::Item(i)) => (TargetRef::Item(i), EntityKind::Thing),
                 Some(HKey::Place(p)) => (TargetRef::Place(p), EntityKind::Place),
-                None => {
+                // No other act reaches a settlement, and who was only heard is nobody one can act on.
+                Some(HKey::Site(_) | HKey::Unseen(_)) | None => {
                     unbound.push(Unbound::role(*role, ref_name(target)));
                     continue;
                 }
@@ -86,11 +136,22 @@ impl<S: EventStore> Engine<S> {
             if let TargetRef::Item(i) = id {
                 // A thing named by a role has the facts of its item record (s11 3.8).
                 let Some(it) = self.st.items.get(i) else {
-                    self.gap("world.dispatch.item", format!("{i:?}: named by a role, not in the item registry"));
+                    self.gap(
+                        "world.dispatch.item",
+                        format!("{i:?}: named by a role, not in the item registry"),
+                    );
                     unbound.push(Unbound::role(*role, ref_name(target)));
                     continue;
                 };
-                match thing_facts(cat, it, self.open_state(&id), self.st.attached.contains(&i), actor, false, self.item_reach(actor, it, scene, self.act_place(actor, scene))) {
+                match thing_facts(
+                    cat,
+                    it,
+                    self.open_state(&id),
+                    self.st.attached.contains(&i),
+                    actor,
+                    false,
+                    self.item_reach(actor, it, scene, self.act_place(actor, scene)),
+                ) {
                     Ok(f) => {
                         facts.entities.insert(id.clone(), f);
                         roles.insert(*role, RoleFill::Entity(id));
@@ -106,64 +167,153 @@ impl<S: EventStore> Engine<S> {
             facts.entities.insert(id.clone(), seen);
             roles.insert(*role, RoleFill::Entity(id));
         }
-        name_destination(cat, &frame.class, &mut roles, &unbound);
+        name_destination(cat, &class, &mut roles, &unbound);
+        // A thing that does not fit into another is not put there: for this act it is no container.
+        if let (
+            Some(RoleFill::Entity(TargetRef::Item(p))),
+            Some(RoleFill::Entity(TargetRef::Item(into))),
+        ) = (roles.get(&Role::Patient), roles.get(&Role::Destination))
+        {
+            if !self.st.items.fits(*p, *into) {
+                if let Some(e) = facts.entities.get_mut(&TargetRef::Item(*into)) {
+                    e.props.retain(|k| k.as_str() != "container");
+                }
+            }
+        }
+        if let Some(m) = manner.filter(|_| self.takes_manner(&class)) {
+            roles
+                .entry(Role::Manner)
+                .or_insert_with(|| RoleFill::Text(m.key().to_string()));
+        }
+        let terms = ActTerms {
+            topic: frame
+                .topic
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string),
+            amount: frame.amount.clone(),
+            due_days: frame.due_days,
+        };
+        if let Some(t) = &terms.topic {
+            roles
+                .entry(Role::Topic)
+                .or_insert_with(|| RoleFill::Text(t.clone()));
+        }
         let mut af = ActFrame {
-            cls: frame.class.clone(),
+            cls: class.clone(),
             lemma: None,
             roles,
             unbound,
             source: we_contracts::scales::FrameSource::Free,
         };
         // A frame with no plan is refused by the attempt. In a scene no act leads elsewhere (below).
-        if let (None, Ok(plan)) = (scene, we_acts::decompose(cat, &af)) {
-            self.reach_along(cat, actor, &plan, &mut facts);
+        let plan = we_acts::decompose(cat, &af);
+        if let (None, Ok(plan)) = (scene, &plan) {
+            self.reach_along(cat, actor, plan, &mut facts);
         }
-        let fam_id = reg.route(cat, &frame.class);
+        let hands = plan.is_ok_and(|p| takes_hands(cat, &p));
+        let fam_id = reg.route(cat, &class);
         let family = fam_id
             .as_ref()
             .map(family_key)
             .unwrap_or_else(|| "core".to_string());
         let now = self.st.now;
-        // A new act: the actor has left any attended work still in progress.
-        self.acts_ext.router.cancel(actor);
         // An act that carries the actor to another place takes at least the minutes of his own way
         // there, as the Go move does. Nobody gets there without a walking speed or on a road nobody
         // knows, nor out of a scene: a scene is left by its Leave move (DECISIONS.md 54).
         let mut walk = None;
         // A walk that names neither a place to go to nor somebody or something to walk up to leads nowhere: it is
         // refused, not done where he stands. A name nobody could resolve keeps its own refusal.
-        let to_somewhere = af.roles.contains_key(&we_contracts::scales::Role::Destination)
+        let to_somewhere = af.roles.contains_key(&Role::Destination)
             || af.roles.values().any(|f| match f {
                 RoleFill::Entity(TargetRef::Actor(a)) => *a != actor,
                 RoleFill::Entity(TargetRef::Item(_)) => true,
                 _ => false,
             });
         if NEEDS_A_WAY.contains(&verb.as_str()) && af.unbound.is_empty() && !to_somewhere {
-            self.emit(WorldEvent::FamilyAct { actor, family, class: verb.clone(), done: false, seconds: 0.0 });
-            return FreeRun { refusal: Some(RefuseReason::ThingNone), ..fail(verb) };
+            return self.refused_act(actor, family, fail(verb), RefuseReason::ThingNone);
         }
-        if let Some(to) = way_of(cat, &af, self.act_place(actor, scene)) {
-            let road = scene.is_none().then(|| self.go_road(person, to, now));
-            if road == Some(RoadTime::Unknown) {
-                self.gap(GO_ROAD_GAP, GO_ROAD_ABOUT);
+        let leads_to = way_of(cat, &af, self.act_place(actor, scene));
+        if leads_to.is_some() && scene.is_none() {
+            // Out of a cell nobody walks by an act of his own. In a scene the way out is refused below in any case.
+            if we_sim::law::in_custody(&self.st, person) {
+                return self.refused_act(actor, family, fail(verb), RefuseReason::LawCustody);
             }
-            let Some(RoadTime::Minutes(minutes)) = road else {
+            if we_sim::marks::held_fast(&self.st, person).is_some() {
+                return self.refused_act(actor, family, fail(verb), RefuseReason::BodyHeld);
+            }
+        }
+        if self.opens_locked(cat, &af) {
+            return self.refused_act(actor, family, fail(verb), RefuseReason::ThingUnfit);
+        }
+        let stage = match self.social_way(person, &af, &terms, &facts, scene) {
+            SocialWay::Stage => true,
+            SocialWay::Table => false,
+            SocialWay::Refuse(why) => return self.refused_act(actor, family, fail(verb), why),
+            SocialWay::Verb {
+                verb: of_world,
+                target,
+            } => {
+                let run = self.run_verb(person, of_world, target);
+                let seconds = run.minutes as f64 * 60.0;
                 self.emit(WorldEvent::FamilyAct {
                     actor,
                     family,
                     class: verb.clone(),
-                    done: false,
-                    seconds: 0.0,
+                    done: run.done,
+                    seconds,
                 });
+                if run.done {
+                    self.keep_promises(person, &af);
+                }
                 return FreeRun {
-                    refusal: (road == Some(RoadTime::CannotWalk))
-                        .then_some(RefuseReason::BodyPosture),
-                    by_leave: scene.is_some(),
-                    ..fail(verb)
+                    done: run.done,
+                    going: false,
+                    minutes: run.minutes,
+                    seconds,
+                    verb,
+                    feel: match (run.done, run.refusal) {
+                        (true, _) => Feel::Done,
+                        // The roll or the contest was lost: it was tried.
+                        (false, None | Some(RefuseReason::ContestLost)) => Feel::Partial,
+                        (false, Some(_)) => Feel::Refused,
+                    },
+                    refusal: run.refusal,
+                    degree: run.degree,
+                    by_leave: false,
                 };
+            }
+        };
+        if let Some(to) = leads_to {
+            if scene.is_some() {
+                let run = self.refused_act(actor, family, fail(verb), RefuseReason::ExitByLeave);
+                return FreeRun {
+                    by_leave: true,
+                    ..run
+                };
+            }
+            let minutes = match self.way_minutes(person, to, now) {
+                Ok(m) => m,
+                Err(no) => {
+                    let why = match no {
+                        NoWay::CannotWalk => RefuseReason::BodyPosture,
+                        NoWay::Unknown => RefuseReason::PlaceNoRoad,
+                        NoWay::Locked => RefuseReason::PlaceLocked,
+                    };
+                    return self.refused_act(actor, family, fail(verb), why);
+                }
             };
-            let way = Span::minutes((minutes.ceil() as i64).max(1));
-            walk = Some((way, self.go_ground_gaps(person, to, now)));
+            // Read before the act moves him.
+            walk = Some((
+                Span::minutes(minutes.max(1)),
+                self.go_ground_gaps(person, to, now),
+                self.go_pace(person, to, now),
+            ));
+        }
+        // Who puts his hands to something new has left the attended work still in progress.
+        if hands {
+            self.acts_ext.router.cancel(actor);
         }
         // The staging and role binding below read the family states (the land store).
         acts.load_states(&self.st.acts);
@@ -175,8 +325,16 @@ impl<S: EventStore> Engine<S> {
             person,
             &mut af,
             &mut facts,
+            frame.amount.as_ref(),
             scene.map(|r| r.spec.step_seconds()),
+            &terms,
+            stage,
         );
+        if frame.amount.is_some() && staged == residue::Staged::No {
+            // How much was said and nobody could read it: doing some other amount is not what he asked for.
+            self.settle_adapters(&acts, &verb);
+            return self.refused_act(actor, family, fail(verb), RefuseReason::Unclear);
+        }
         let mut sheets = BTreeMap::new();
         match we_sim::action::sheet_of(&self.st, &self.or, person, now) {
             Ok(Some(sheet)) => {
@@ -192,7 +350,7 @@ impl<S: EventStore> Engine<S> {
         };
         let observers: Vec<we_acts::notice::ObserverView> = scene
             .map(|run| observers_of(run, actor))
-            .unwrap_or_default();
+            .unwrap_or_else(|| self.observers_daily(actor, now));
         let ctx = we_acts::system::AttemptCtx {
             cat,
             families: &fams,
@@ -206,14 +364,15 @@ impl<S: EventStore> Engine<S> {
             .st
             .acts
             .attempt(&ctx, &mut self.st.ids, actor, &facts, &af);
-        let done = report.observation.done;
+        let mut done = report.observation.done;
         let going = report.observation.going;
-        let feel = report.observation.feel;
-        let refusal = report.observation.refused.as_ref().map(|r| r.reason);
+        let mut feel = report.observation.feel;
+        let mut refusal = report.observation.refused.as_ref().map(|r| r.reason);
         let mut seconds = report.ledger.seconds;
         // The way is charged when the act did move him: a failed one leaves him where he is.
         let mut undecided = Vec::new();
-        if let Some((way, ground)) = walk.filter(|_| moves(&report.contract, actor)) {
+        let mut met = report.ledger.met;
+        if let Some((way, ground, pace)) = walk.filter(|_| moves(&report.contract, actor)) {
             seconds = seconds.max(way.as_seconds_f64());
             for fx in &mut report.contract {
                 if let we_contracts::effect::Effect::Time { who, spent } = fx {
@@ -223,6 +382,30 @@ impl<S: EventStore> Engine<S> {
                 }
             }
             undecided = ground;
+            met = pace.and_then(we_acts::walk_met);
+        }
+        if scene.is_none() {
+            // In a scene the scene charges the effort of the moment. It stands in one batch with the Time effect,
+            // which says what the body has already lived.
+            let spent = report.contract.iter().find_map(|e| match e {
+                we_contracts::effect::Effect::Time { who, spent } if *who == actor => Some(*spent),
+                _ => None,
+            });
+            if let Some(spent) = spent.filter(|s| *s > Span::ZERO) {
+                match met {
+                    Some(met) => {
+                        let delta = effort_of(met, spent);
+                        if delta != 0 {
+                            report.contract.push(we_contracts::effect::Effect::Need {
+                                who: person,
+                                need: NeedKey::Fatigue,
+                                delta,
+                            });
+                        }
+                    }
+                    None => self.gap("world.acts.effort", verb.clone()),
+                }
+            }
         }
         // The things a staged act makes come with their mass and food state in the residue.
         let residue_makes = matches!(staged, residue::Staged::Material { .. });
@@ -238,7 +421,25 @@ impl<S: EventStore> Engine<S> {
         for (code, about) in undecided {
             self.gap(code, about);
         }
-        self.settle_act(reg, &staged, actor, &af.cls, &report, &facts, now);
+        if done || going {
+            // Who works, breaks or speaks is seen, and his hands let go of whom he held.
+            self.st.marks.acted(actor, verb.as_str());
+        }
+        let end = self.settle_act(reg, &staged, actor, &af.cls, &report, &facts, now);
+        if !end.ok {
+            // The other did not agree, or the world could not carry it out.
+            done = false;
+            feel = match (end.refusal, feel) {
+                (Some(_), _) => Feel::Refused,
+                (None, Feel::Done | Feel::DoneSlow) => Feel::Partial,
+                (None, f) => f,
+            };
+        }
+        refusal = refusal.or(end.refusal);
+        self.note_deed(&report.noticed, now, now);
+        if done && !going {
+            self.keep_promises(person, &af);
+        }
         self.emit(WorldEvent::FamilyAct {
             actor,
             family,
@@ -257,18 +458,95 @@ impl<S: EventStore> Engine<S> {
             done,
             going,
             minutes,
-            seconds: if seconds.is_finite() { seconds.max(0.0) } else { 0.0 },
+            seconds: if seconds.is_finite() {
+                seconds.max(0.0)
+            } else {
+                0.0
+            },
             verb,
             feel,
             refusal,
+            degree: if going { None } else { report.ledger.degree },
             by_leave: false,
         }
     }
+
+    /// An act that was not begun: it is told as such, with its reason.
+    fn refused_act(
+        &mut self,
+        actor: ActorId,
+        family: String,
+        run: FreeRun,
+        why: RefuseReason,
+    ) -> FreeRun {
+        self.emit(WorldEvent::FamilyAct {
+            actor,
+            family,
+            class: run.verb.clone(),
+            done: false,
+            seconds: 0.0,
+        });
+        FreeRun {
+            refusal: Some(why),
+            ..run
+        }
+    }
+
+    /// Whether the way a person does an act of this class (`Manner`) is read by a step of its plan. Two readers
+    /// of the role mean something else by it: what is built (`el.*`) and the posture taken.
+    pub(crate) fn takes_manner(&self, class: &ClassId) -> bool {
+        use we_acts::StepBind;
+        let cat = &self.acts.catalog;
+        !class.as_str().starts_with("el.")
+            && class.as_str() != "posture"
+            && cat.class(class).is_some_and(|c| {
+                c.plan.iter().any(|t| match &t.bind {
+                    StepBind::AllKnown => cat.prim(t.prim).roles.contains(&Role::Manner),
+                    StepBind::Explicit(l) => l.iter().any(|(_, theirs)| *theirs == Role::Manner),
+                })
+            })
+    }
+}
+
+/// What `spent` of an act of this MET takes from a body, tenths of a MET minute: the act itself, and the rest of
+/// its last begun minute at ease.
+pub(super) fn effort_of(met: f64, spent: Span) -> i32 {
+    let s = spent.as_seconds_f64() / 60.0;
+    let whole = spent.as_minutes_ceil() as f64;
+    (10.0 * (met * s + REST_MET * (whole - s))).round() as i32
+}
+
+/// Does a plan take the hands of its actor? Going, talking, a nod, a look and thinking do not.
+pub(super) fn takes_hands(cat: &ActsCatalog, plan: &we_acts::Plan) -> bool {
+    use we_acts::{Prim, PrimGroup};
+    plan.steps.iter().any(|s| {
+        matches!(
+            cat.prim(s.prim).group,
+            PrimGroup::Thing | PrimGroup::Matter | PrimGroup::BodyEx
+        ) || matches!(
+            s.prim,
+            Prim::Grasp
+                | Prim::Carry
+                | Prim::ExertForce
+                | Prim::Throw
+                | Prim::Strike
+                | Prim::Search
+                | Prim::WriteMark
+                | Prim::TransferPossession
+                | Prim::Exchange
+                | Prim::ControlCreature
+        )
+    })
 }
 
 impl<S: EventStore> Engine<S> {
     /// Whom a free act of plain going leads `actor` up to: the other person its frame names.
-    pub(crate) fn walks_up_to(&self, c: ControllerId, actor: ActorId, frame: &Frame) -> Option<ActorId> {
+    pub(crate) fn walks_up_to(
+        &self,
+        c: ControllerId,
+        actor: ActorId,
+        frame: &Frame,
+    ) -> Option<ActorId> {
         let class = frame.class.as_str();
         if class != "motion.approach" && !NEEDS_A_WAY.contains(&class) {
             return None;
@@ -323,10 +601,12 @@ pub(super) fn way_of(cat: &ActsCatalog, af: &ActFrame, here: Option<PlaceId>) ->
         .iter()
         .rev()
         .filter(|s| s.prim == we_acts::Prim::MoveSelf)
-        .find_map(|s| match s.entity(we_contracts::scales::Role::Destination) {
-            Some(TargetRef::Place(p)) if Some(*p) != here => Some(*p),
-            _ => None,
-        })
+        .find_map(
+            |s| match s.entity(we_contracts::scales::Role::Destination) {
+                Some(TargetRef::Place(p)) if Some(*p) != here => Some(*p),
+                _ => None,
+            },
+        )
 }
 
 /// Whether a contract moves the actor to a place.
@@ -338,11 +618,14 @@ pub(super) fn moves(contract: &[we_contracts::effect::Effect], actor: ActorId) -
 
 /// When what `contract` reports of `who` from `from` on is over: its Time effect says how long the act, or
 /// the reported tick of a long act, took. A long act that only starts, or is broken off, has none.
-pub(super) fn act_end(contract: &[we_contracts::effect::Effect], who: ActorId, from: Instant) -> Instant {
+pub(super) fn act_end(
+    contract: &[we_contracts::effect::Effect],
+    who: ActorId,
+    from: Instant,
+) -> Instant {
     let spent = contract.iter().rev().find_map(|e| match e {
         we_contracts::effect::Effect::Time { who: w, spent } if *w == who => Some(*spent),
         _ => None,
     });
     from.saturating_add(spent.unwrap_or(we_core::time::Span::ZERO))
 }
-

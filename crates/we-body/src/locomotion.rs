@@ -112,7 +112,19 @@ pub enum Gait {
 }
 
 /// Walking speed by age (Bohannon & Andrews 2011, Physiotherapy 97:182; child points [unverified]).
-pub const WALK_MS: [(f64, f64); 11] = [(3.0, 0.9), (6.0, 1.1), (10.0, 1.2), (16.0, 1.3), (20.0, 1.35), (30.0, 1.43), (50.0, 1.40), (60.0, 1.30), (70.0, 1.20), (80.0, 0.96), (90.0, 0.8)];
+pub const WALK_MS: [(f64, f64); 11] = [
+    (3.0, 0.9),
+    (6.0, 1.1),
+    (10.0, 1.2),
+    (16.0, 1.3),
+    (20.0, 1.35),
+    (30.0, 1.43),
+    (50.0, 1.40),
+    (60.0, 1.30),
+    (70.0, 1.20),
+    (80.0, 0.96),
+    (90.0, 0.8),
+];
 /// Crawl speed share when lying (kernel PRONE_SPEED_SHARE).
 pub const CRAWL_SHARE: f64 = we_checks::combat::PRONE_SPEED_SHARE;
 /// Reference unloaded walking speed of the load model, m/s.
@@ -141,13 +153,29 @@ pub struct MoverView {
     pub swim_skill: f64,
     /// Carried load as share of body mass.
     pub load_frac: f64,
+    /// \[NEW\] Speed of the species as a share of the human one, applied once by `sprint_ms`, the walk of `speed_ms` and
+    /// `swim_speed`.
+    pub pace: f64,
 }
 
 impl MoverView {
     /// A light carrier view: a healthy, unloaded adult on land of the given age, height and mass, with mean
     /// agility and strength and no swim skill (for callers that know only those three numbers).
     pub fn light(age: f64, height_m: f64, mass_kg: f64) -> MoverView {
-        MoverView { age, height_m, mass_kg, speed_cap: 1.0, healthy_speed_cap: 1.0, effort_speed: 1.0, lying: false, agility: 1.0, strength: 1.0, swim_skill: 0.0, load_frac: 0.0 }
+        MoverView {
+            age,
+            height_m,
+            mass_kg,
+            speed_cap: 1.0,
+            healthy_speed_cap: 1.0,
+            effort_speed: 1.0,
+            lying: false,
+            agility: 1.0,
+            strength: 1.0,
+            swim_skill: 0.0,
+            load_frac: 0.0,
+            pace: 1.0,
+        }
     }
 }
 
@@ -166,7 +194,13 @@ pub struct MoveEnv {
 
 impl Default for MoveEnv {
     fn default() -> Self {
-        MoveEnv { slope: 0.0, ground: Ground::Dirt, depth_m: 0.0, lux: None, load_kg: 0.0 }
+        MoveEnv {
+            slope: 0.0,
+            ground: Ground::Dirt,
+            depth_m: 0.0,
+            lux: None,
+            load_kg: 0.0,
+        }
     }
 }
 
@@ -195,7 +229,11 @@ impl MoveEnv {
     /// The same place inside a building: dry ground there is a floor (s06 3.6 TERRAIN_ETA 1.0), not the
     /// earth (1.1) that `Surface::Dry` means in the open. A muddy, snowy, icy or wet surface stays.
     pub fn on_floor(self) -> MoveEnv {
-        let ground = if self.ground == Ground::Dirt { Ground::Floor } else { self.ground };
+        let ground = if self.ground == Ground::Dirt {
+            Ground::Floor
+        } else {
+            self.ground
+        };
         MoveEnv { ground, ..self }
     }
 }
@@ -263,7 +301,7 @@ pub fn walk_base(age: f64) -> f64 {
 
 /// Sprint speed of a mover (lying: crawl), without the effort: `speed_ms` applies `effort_speed`.
 pub fn sprint_ms(v: &MoverView) -> f64 {
-    let s = v.speed_cap * we_checks::body_ref::REF_SPRINT_M_S;
+    let s = v.speed_cap * we_checks::body_ref::REF_SPRINT_M_S * v.pace;
     if v.lying {
         s * CRAWL_SHARE
     } else {
@@ -271,10 +309,14 @@ pub fn sprint_ms(v: &MoverView) -> f64 {
     }
 }
 
-/// Swim speed of a mover: still_speed(skill, 1) * min(1, speed/healthy speed) * effort.
+/// Swim speed of a mover: still_speed(skill, 1) * min(1, speed/healthy speed) * effort * pace.
 pub fn swim_speed(v: &MoverView, p: &BodyParams) -> f64 {
-    let lame = if v.healthy_speed_cap > 0.0 { (v.speed_cap / v.healthy_speed_cap).min(1.0) } else { 0.0 };
-    crate::swim::still_speed(v.swim_skill, 1.0, p) * lame * v.effort_speed
+    let lame = if v.healthy_speed_cap > 0.0 {
+        (v.speed_cap / v.healthy_speed_cap).min(1.0)
+    } else {
+        0.0
+    };
+    crate::swim::still_speed(v.swim_skill, 1.0, p) * lame * v.effort_speed * v.pace
 }
 
 /// speed_ms(view, mode, env) of s06 3.6.
@@ -286,10 +328,14 @@ pub fn speed_ms(v: &MoverView, mode: Gait, env: &MoveEnv, p: &BodyParams) -> f64
     if env.depth_m >= p.cfg.swim_depth_frac * v.height_m {
         return swim_speed(v, p);
     }
-    let healthy = v.healthy_speed_cap * we_checks::body_ref::REF_SPRINT_M_S;
-    let lame = if healthy > 0.0 { (sprint / healthy).min(1.0) } else { 0.0 };
+    let healthy = v.healthy_speed_cap * we_checks::body_ref::REF_SPRINT_M_S * v.pace;
+    let lame = if healthy > 0.0 {
+        (sprint / healthy).min(1.0)
+    } else {
+        0.0
+    };
     let mut s = match mode {
-        Gait::Walk => (walk_base(v.age) * lame).min(sprint),
+        Gait::Walk => (walk_base(v.age) * v.pace * lame).min(sprint),
         Gait::Run => p.cfg.run_of_sprint * sprint,
         Gait::Sprint => sprint,
     };
@@ -304,7 +350,12 @@ pub fn speed_ms(v: &MoverView, mode: Gait, env: &MoveEnv, p: &BodyParams) -> f64
         };
     }
     if env.depth_m > 0.0 {
-        let met = if mode == Gait::Walk { met_of_speed(walk_base(v.age)) } else { met_of_speed(s) };
+        // the effort is that of a human gait of the same kind, not that of a human at this speed
+        let met = if mode == Gait::Walk {
+            met_of_speed(walk_base(v.age))
+        } else {
+            met_of_speed(if v.pace > 0.0 { s / v.pace } else { 0.0 })
+        };
         s = s.min(wade_speed(v.height_m, v.mass_kg, env.depth_m, met, p));
     }
     s * dark_factor(env.lux) * v.effort_speed
@@ -346,12 +397,21 @@ pub fn fall_chance(env: &MoveEnv, mode: Gait, agility: f64, p: &BodyParams) -> f
     if have >= need {
         return 0.0;
     }
-    let deficit = if need.is_infinite() { 1.0 } else { 1.0 - have / need };
+    let deficit = if need.is_infinite() {
+        1.0
+    } else {
+        1.0 - have / need
+    };
     (p.cfg.slip_k * deficit * deficit * (2.0 - agility).max(1.0)).min(1.0)
 }
 
 /// roll_fall(steps): total = 1 - (1-p)^steps; falls when roll(1..=10000) <= round(total 10000).
-pub fn roll_fall(p_step: f64, steps: u32, dice: &we_checks::DiceSource, key: &we_checks::RollKey) -> bool {
+pub fn roll_fall(
+    p_step: f64,
+    steps: u32,
+    dice: &we_checks::DiceSource,
+    key: &we_checks::RollKey,
+) -> bool {
     let total = 1.0 - math::powi(1.0 - p_step.clamp(0.0, 1.0), steps as i32);
     f64::from(dice.roll(key, 10_000)) <= (total * 10_000.0).round()
 }
@@ -382,7 +442,12 @@ pub struct DragEnv {
 impl DragEnv {
     /// Land, given ground, slope and gravity (m/s2).
     pub fn land(ground: Ground, slope: f64, g: f64) -> DragEnv {
-        DragEnv { medium: DragMedium::Land, ground, slope, g_m_s2: g }
+        DragEnv {
+            medium: DragMedium::Land,
+            ground,
+            slope,
+            g_m_s2: g,
+        }
     }
     /// The same environment on a planet of surface gravity `g` (m/s2).
     pub fn with_g(mut self, g: f64) -> DragEnv {
@@ -428,9 +493,21 @@ pub fn need_force(body: f64, gear: f64, env: &DragEnv, v: f64, p: &BodyParams) -
 }
 
 /// drag_plan(carriers, body_kg, gear_kg, env, dist) of s06 3.7.
-pub fn drag_plan(carriers: &[Carrier], body_kg: f64, gear_kg: f64, env: &DragEnv, dist_m: f64, p: &BodyParams) -> DragPlan {
+pub fn drag_plan(
+    carriers: &[Carrier],
+    body_kg: f64,
+    gear_kg: f64,
+    env: &DragEnv,
+    dist_m: f64,
+    p: &BodyParams,
+) -> DragPlan {
     let mut order: Vec<usize> = (0..carriers.len()).collect();
-    order.sort_by(|&a, &b| carriers[b].max_force_n.total_cmp(&carriers[a].max_force_n).then(a.cmp(&b)));
+    order.sort_by(|&a, &b| {
+        carriers[b]
+            .max_force_n
+            .total_cmp(&carriers[a].max_force_n)
+            .then(a.cmp(&b))
+    });
     let active: Vec<usize> = order.into_iter().take(p.cfg.max_pullers as usize).collect();
     let force: f64 = active.iter().map(|&i| carriers[i].max_force_n).sum();
     let stat = need_force(body_kg, gear_kg, env, 0.0, p);
@@ -446,7 +523,15 @@ pub fn drag_plan(carriers: &[Carrier], body_kg: f64, gear_kg: f64, env: &DragEnv
         reason: None,
     };
     if active.is_empty() || force <= 0.0 || stat / force > 1.0 {
-        return impossible(stat, force, if force > 0.0 { stat / force } else { f64::INFINITY });
+        return impossible(
+            stat,
+            force,
+            if force > 0.0 {
+                stat / force
+            } else {
+                f64::INFINITY
+            },
+        );
     }
     let in_water = matches!(env.medium, DragMedium::Water);
     let speed_of = |c: &Carrier| -> f64 {
@@ -455,12 +540,34 @@ pub fn drag_plan(carriers: &[Carrier], body_kg: f64, gear_kg: f64, env: &DragEnv
         } else {
             let mut v = c.view.clone();
             v.load_frac = 0.0;
-            p.cfg.backward_of_walk * speed_ms(&v, Gait::Walk, &MoveEnv { slope: env.slope, ground: env.ground, ..MoveEnv::default() }, p)
+            p.cfg.backward_of_walk
+                * speed_ms(
+                    &v,
+                    Gait::Walk,
+                    &MoveEnv {
+                        slope: env.slope,
+                        ground: env.ground,
+                        ..MoveEnv::default()
+                    },
+                    p,
+                )
         }
     };
-    let cap = active.iter().map(|&i| speed_of(&carriers[i])).fold(f64::INFINITY, f64::min);
-    let (met_full, eff) = if in_water { (7.0, SWIM_EFF) } else { (7.8, 0.22) };
-    let power: f64 = active.iter().map(|&i| mech_power_w(met_full, carriers[i].view.mass_kg, eff) * carriers[i].view.effort_speed).sum();
+    let cap = active
+        .iter()
+        .map(|&i| speed_of(&carriers[i]))
+        .fold(f64::INFINITY, f64::min);
+    let (met_full, eff) = if in_water {
+        (7.0, SWIM_EFF)
+    } else {
+        (7.8, 0.22)
+    };
+    let power: f64 = active
+        .iter()
+        .map(|&i| {
+            mech_power_w(met_full, carriers[i].view.mass_kg, eff) * carriers[i].view.effort_speed
+        })
+        .sum();
     let need_at = |v: f64| need_force(body_kg, gear_kg, env, v, p);
     let v = if cap <= 0.0 || !cap.is_finite() {
         0.0
@@ -491,16 +598,38 @@ pub fn drag_plan(carriers: &[Carrier], body_kg: f64, gear_kg: f64, env: &DragEnv
     let mut k = active.len();
     for n in 1..=active.len() {
         let f: f64 = active[..n].iter().map(|&i| carriers[i].max_force_n).sum();
-        let pw: f64 = active[..n].iter().map(|&i| mech_power_w(met_full, carriers[i].view.mass_kg, eff) * carriers[i].view.effort_speed).sum();
+        let pw: f64 = active[..n]
+            .iter()
+            .map(|&i| {
+                mech_power_w(met_full, carriers[i].view.mass_kg, eff)
+                    * carriers[i].view.effort_speed
+            })
+            .sum();
         if f >= need && need * v <= pw * 1.001 {
             k = n;
             break;
         }
     }
     let mut redundant: Vec<u32> = active[k..].iter().map(|&i| i as u32).collect();
-    redundant.extend(carriers.iter().enumerate().filter(|(i, _)| !active.contains(i)).map(|(i, _)| i as u32));
+    redundant.extend(
+        carriers
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !active.contains(i))
+            .map(|(i, _)| i as u32),
+    );
     redundant.sort_unstable();
-    DragPlan { possible: true, speed_ms: v, seconds: Some(seconds), met, redundant, need_n: need, force_n: force, frac_of_max: need / force, reason: None }
+    DragPlan {
+        possible: true,
+        speed_ms: v,
+        seconds: Some(seconds),
+        met,
+        redundant,
+        need_n: need,
+        force_n: force,
+        frac_of_max: need / force,
+        reason: None,
+    }
 }
 
 /// A carry plan.
@@ -540,8 +669,16 @@ impl HoldLimits {
     /// strength as (left + right)/2, s06), so an arm that is out halves it. The hand that is left is as
     /// strong as before: the force is shared by the usable hands only. \[NEW\] \[unverified\]
     pub fn of(max_force_n: f64, hands: u8, g: f64, p: &BodyParams) -> HoldLimits {
-        let one_hand_kg = if hands == 0 { 0.0 } else { max_force_n / g * f64::from(HANDS) / f64::from(hands) };
-        HoldLimits { carry_kg: carry_limit_kg(max_force_n, g, p), one_hand_kg, hands }
+        let one_hand_kg = if hands == 0 {
+            0.0
+        } else {
+            max_force_n / g * f64::from(HANDS) / f64::from(hands)
+        };
+        HoldLimits {
+            carry_kg: carry_limit_kg(max_force_n, g, p),
+            one_hand_kg,
+            hands,
+        }
     }
 
     /// Can the body take a thing of `kg` into its hands, with `held_kg` in them already and `hands_used`
@@ -555,7 +692,10 @@ impl HoldLimits {
             return false;
         }
         let free = self.hands.saturating_sub(hands_used);
-        free > 0 && kg <= self.one_hand_kg * f64::from(free) && held_kg >= 0.0 && held_kg + kg <= self.carry_kg
+        free > 0
+            && kg <= self.one_hand_kg * f64::from(free)
+            && held_kg >= 0.0
+            && held_kg + kg <= self.carry_kg
     }
 
     /// Can the body carry `total_kg` in all (hands, bag, clothes)?
@@ -565,17 +705,43 @@ impl HoldLimits {
 }
 
 /// carry_plan(view, load): limit = 2 max_force/g; speed with the load; MET from Pandolf.
-pub fn carry_plan(v: &MoverView, max_force_n: f64, load_kg: f64, env: &MoveEnv, dist_m: f64, g: f64, p: &BodyParams) -> CarryPlan {
+pub fn carry_plan(
+    v: &MoverView,
+    max_force_n: f64,
+    load_kg: f64,
+    env: &MoveEnv,
+    dist_m: f64,
+    g: f64,
+    p: &BodyParams,
+) -> CarryPlan {
     let limit = carry_limit_kg(max_force_n, g, p);
     if load_kg > limit {
-        return CarryPlan { possible: false, limit_kg: limit, speed_ms: 0.0, seconds: None, met: 1.0 };
+        return CarryPlan {
+            possible: false,
+            limit_kg: limit,
+            speed_ms: 0.0,
+            seconds: None,
+            met: 1.0,
+        };
     }
     let mut e = env.clone();
     e.load_kg += load_kg;
     let s = speed_ms(v, Gait::Walk, &e, p);
     let total_load = load_kg + v.load_frac * v.mass_kg;
-    let met = pandolf_w(v.mass_kg, total_load, s, 100.0 * env.slope, env.ground.eta()) / (v.mass_kg * 3.5 / 1000.0 * 20.9 * 1000.0 / 60.0);
-    CarryPlan { possible: s > 0.0, limit_kg: limit, speed_ms: s, seconds: (s > 0.0).then(|| dist_m / s), met }
+    let met = pandolf_w(
+        v.mass_kg,
+        total_load,
+        s,
+        100.0 * env.slope,
+        env.ground.eta(),
+    ) / (v.mass_kg * 3.5 / 1000.0 * 20.9 * 1000.0 / 60.0);
+    CarryPlan {
+        possible: s > 0.0,
+        limit_kg: limit,
+        speed_ms: s,
+        seconds: (s > 0.0).then(|| dist_m / s),
+        met,
+    }
 }
 
 #[cfg(test)]
@@ -583,7 +749,51 @@ mod tests {
     use super::*;
     use we_checks::body_ref::G;
     fn adult() -> MoverView {
-        MoverView { age: 30.0, height_m: 1.75, mass_kg: 70.0, speed_cap: 0.97, healthy_speed_cap: 0.97, effort_speed: 1.0, lying: false, agility: 1.0, strength: 1.0, swim_skill: 45.0, load_frac: 0.0 }
+        MoverView {
+            age: 30.0,
+            height_m: 1.75,
+            mass_kg: 70.0,
+            speed_cap: 0.97,
+            healthy_speed_cap: 0.97,
+            effort_speed: 1.0,
+            lying: false,
+            agility: 1.0,
+            strength: 1.0,
+            swim_skill: 45.0,
+            load_frac: 0.0,
+            pace: 1.0,
+        }
+    }
+
+    #[test]
+    fn the_pace_of_the_species_scales_every_gait() {
+        let p = BodyParams::default();
+        // a floor: bare earth already slows a walk
+        let flat = MoveEnv {
+            ground: Ground::Floor,
+            ..MoveEnv::default()
+        };
+        let of = |pace: f64, speed_cap: f64| MoverView {
+            speed_cap,
+            healthy_speed_cap: 1.0,
+            pace,
+            ..adult()
+        };
+        let slug = of(0.015, 1.0);
+        assert!((speed_ms(&slug, Gait::Walk, &flat, &p) - 0.02145).abs() < 1e-9);
+        assert!((speed_ms(&slug, Gait::Sprint, &flat, &p) - 0.1125).abs() < 1e-9);
+        assert!((swim_speed(&slug, &p) - 0.015 * swim_speed(&of(1.0, 1.0), &p)).abs() < 1e-12);
+        // the lameness counts once
+        assert!((speed_ms(&of(0.015, 0.5), Gait::Walk, &flat, &p) - 0.010725).abs() < 1e-9);
+        assert!((speed_ms(&of(2.5, 1.0), Gait::Walk, &flat, &p) - 3.575).abs() < 1e-9);
+        // who does not move at all wades nowhere, without a NaN
+        let wade = MoveEnv {
+            depth_m: 0.5,
+            ..flat
+        };
+        for mode in [Gait::Walk, Gait::Run, Gait::Sprint] {
+            assert_eq!(speed_ms(&of(0.0, 1.0), mode, &wade, &p), 0.0, "{mode:?}");
+        }
     }
 
     #[test]
@@ -592,52 +802,128 @@ mod tests {
         let v = adult();
         let w = speed_ms(&v, Gait::Walk, &MoveEnv::default(), &p);
         assert!((1.0..1.6).contains(&w), "{w}");
-        assert!(speed_ms(&v, Gait::Sprint, &MoveEnv::default(), &p) > speed_ms(&v, Gait::Run, &MoveEnv::default(), &p));
-        let ice = MoveEnv { ground: Ground::Ice, ..MoveEnv::default() };
+        assert!(
+            speed_ms(&v, Gait::Sprint, &MoveEnv::default(), &p)
+                > speed_ms(&v, Gait::Run, &MoveEnv::default(), &p)
+        );
+        let ice = MoveEnv {
+            ground: Ground::Ice,
+            ..MoveEnv::default()
+        };
         assert!(speed_ms(&v, Gait::Walk, &ice, &p) < w);
-        let dark = MoveEnv { lux: Some(0.1), ..MoveEnv::default() };
+        let dark = MoveEnv {
+            lux: Some(0.1),
+            ..MoveEnv::default()
+        };
         assert!((speed_ms(&v, Gait::Walk, &dark, &p) - 0.45 * w).abs() < 1e-12);
-        let up = MoveEnv { slope: 0.2, ..MoveEnv::default() };
+        let up = MoveEnv {
+            slope: 0.2,
+            ..MoveEnv::default()
+        };
         assert!(speed_ms(&v, Gait::Walk, &up, &p) < w);
-        let deep = MoveEnv { depth_m: 1.5, ..MoveEnv::default() };
+        let deep = MoveEnv {
+            depth_m: 1.5,
+            ..MoveEnv::default()
+        };
         assert!((speed_ms(&v, Gait::Walk, &deep, &p) - swim_speed(&v, &p)).abs() < 1e-12);
-        let wade = MoveEnv { depth_m: 0.8, ..MoveEnv::default() };
-        assert!(speed_ms(&v, Gait::Run, &wade, &p) < speed_ms(&v, Gait::Run, &MoveEnv::default(), &p));
+        let wade = MoveEnv {
+            depth_m: 0.8,
+            ..MoveEnv::default()
+        };
+        assert!(
+            speed_ms(&v, Gait::Run, &wade, &p) < speed_ms(&v, Gait::Run, &MoveEnv::default(), &p)
+        );
         let mut lying = v.clone();
         lying.lying = true;
-        assert!((speed_ms(&lying, Gait::Walk, &MoveEnv::default(), &p) - 0.97 * 7.5 * 0.15).abs() < 1e-12);
+        assert!(
+            (speed_ms(&lying, Gait::Walk, &MoveEnv::default(), &p) - 0.97 * 7.5 * 0.15).abs()
+                < 1e-12
+        );
         lying.effort_speed = 0.6;
-        assert!((speed_ms(&lying, Gait::Walk, &MoveEnv::default(), &p) - 0.6 * 0.97 * 7.5 * 0.15).abs() < 1e-12, "a spent body crawls slower");
+        assert!(
+            (speed_ms(&lying, Gait::Walk, &MoveEnv::default(), &p) - 0.6 * 0.97 * 7.5 * 0.15).abs()
+                < 1e-12,
+            "a spent body crawls slower"
+        );
         assert!((tobler_factor(-0.05) - math::exp(0.175)).abs() < 1e-12);
         assert!((tobler_factor(0.0) - 1.0).abs() < 1e-12);
     }
 
     /// A dry, level, waterless point.
     fn dry_level() -> BodyEnv {
-        BodyEnv { slope_deg: Some(0.0), surface: Some(Surface::Dry), depth_m: Some(0.0), ..BodyEnv::default() }
+        BodyEnv {
+            slope_deg: Some(0.0),
+            surface: Some(Surface::Dry),
+            depth_m: Some(0.0),
+            ..BodyEnv::default()
+        }
     }
 
     #[test]
     fn body_env_sets_the_move_cost() {
         let p = BodyParams::default();
         let v = adult();
-        let walk = |env: &BodyEnv, load_kg: f64| speed_ms(&v, Gait::Walk, &MoveEnv { load_kg, ..MoveEnv::from_body_env(env) }, &p);
+        let walk = |env: &BodyEnv, load_kg: f64| {
+            speed_ms(
+                &v,
+                Gait::Walk,
+                &MoveEnv {
+                    load_kg,
+                    ..MoveEnv::from_body_env(env)
+                },
+                &p,
+            )
+        };
         let base = walk(&dry_level(), 0.0);
         assert_eq!(base, speed_ms(&v, Gait::Walk, &MoveEnv::default(), &p));
 
-        let hill = walk(&BodyEnv { slope_deg: Some(15.0), ..dry_level() }, 0.0);
-        assert!((hill - base * tobler_factor(math::tan(15f64.to_radians()))).abs() < 1e-12 && hill < base, "{hill} {base}");
+        let hill = walk(
+            &BodyEnv {
+                slope_deg: Some(15.0),
+                ..dry_level()
+            },
+            0.0,
+        );
+        assert!(
+            (hill - base * tobler_factor(math::tan(15f64.to_radians()))).abs() < 1e-12
+                && hill < base,
+            "{hill} {base}"
+        );
         let loaded = walk(&dry_level(), 30.0);
         assert!(loaded < base, "{loaded} {base}");
         for s in [Surface::Mud, Surface::Snow] {
-            let w = walk(&BodyEnv { surface: Some(s), ..dry_level() }, 30.0);
+            let w = walk(
+                &BodyEnv {
+                    surface: Some(s),
+                    ..dry_level()
+                },
+                30.0,
+            );
             assert!(w < loaded, "{s}: {w} {loaded}");
         }
-        let ice = walk(&BodyEnv { surface: Some(Surface::Ice), ..dry_level() }, 0.0);
+        let ice = walk(
+            &BodyEnv {
+                surface: Some(Surface::Ice),
+                ..dry_level()
+            },
+            0.0,
+        );
         assert!(ice < base, "{ice} {base}");
-        let dark = walk(&BodyEnv { lux: Some(0.1), ..dry_level() }, 0.0);
+        let dark = walk(
+            &BodyEnv {
+                lux: Some(0.1),
+                ..dry_level()
+            },
+            0.0,
+        );
         assert!((dark - 0.45 * base).abs() < 1e-12, "{dark} {base}");
-        let wade = walk(&BodyEnv { depth_m: Some(0.8), ..dry_level() }, 0.0);
+        let wade = walk(
+            &BodyEnv {
+                depth_m: Some(0.8),
+                ..dry_level()
+            },
+            0.0,
+        );
         assert!(wade > 0.0 && wade < base, "{wade} {base}");
     }
 
@@ -645,7 +931,14 @@ mod tests {
     fn body_env_cliff_has_no_speed_and_no_nan() {
         let p = BodyParams::default();
         for depth_m in [0.0, 0.5] {
-            let env = MoveEnv { load_kg: 10.0, ..MoveEnv::from_body_env(&BodyEnv { slope_deg: Some(90.0), depth_m: Some(depth_m), ..dry_level() }) };
+            let env = MoveEnv {
+                load_kg: 10.0,
+                ..MoveEnv::from_body_env(&BodyEnv {
+                    slope_deg: Some(90.0),
+                    depth_m: Some(depth_m),
+                    ..dry_level()
+                })
+            };
             assert!(env.slope.is_finite() && env.slope > 1e6, "{}", env.slope);
             for mode in [Gait::Walk, Gait::Run, Gait::Sprint] {
                 let s = speed_ms(&adult(), mode, &env, &p);
@@ -657,23 +950,66 @@ mod tests {
     #[test]
     fn body_env_unknowns_and_every_surface() {
         // nothing known: the default environment, and the darkness stays unknown
-        assert_eq!(MoveEnv::from_body_env(&BodyEnv::default()), MoveEnv::default());
-        let full = BodyEnv { slope_deg: Some(45.0), surface: Some(Surface::Mud), depth_m: Some(0.3), lux: Some(5.0), ..BodyEnv::default() };
+        assert_eq!(
+            MoveEnv::from_body_env(&BodyEnv::default()),
+            MoveEnv::default()
+        );
+        let full = BodyEnv {
+            slope_deg: Some(45.0),
+            surface: Some(Surface::Mud),
+            depth_m: Some(0.3),
+            lux: Some(5.0),
+            ..BodyEnv::default()
+        };
         let m = MoveEnv::from_body_env(&full);
         assert!((m.slope - 1.0).abs() < 1e-12, "{}", m.slope);
-        assert_eq!((m.ground, m.depth_m, m.lux, m.load_kg), (Ground::Mud, 0.3, Some(5.0), 0.0));
+        assert_eq!(
+            (m.ground, m.depth_m, m.lux, m.load_kg),
+            (Ground::Mud, 0.3, Some(5.0), 0.0)
+        );
 
-        let want = [Ground::Dirt, Ground::Mud, Ground::Snow, Ground::Ice, Ground::Riverbed];
-        let got: Vec<Ground> = Surface::ALL.iter().map(|&s| MoveEnv::from_body_env(&BodyEnv { surface: Some(s), ..dry_level() }).ground).collect();
+        let want = [
+            Ground::Dirt,
+            Ground::Mud,
+            Ground::Snow,
+            Ground::Ice,
+            Ground::Riverbed,
+        ];
+        let got: Vec<Ground> = Surface::ALL
+            .iter()
+            .map(|&s| {
+                MoveEnv::from_body_env(&BodyEnv {
+                    surface: Some(s),
+                    ..dry_level()
+                })
+                .ground
+            })
+            .collect();
         assert_eq!(got, want);
     }
 
     #[test]
     fn dry_ground_indoors_is_a_floor_and_nothing_else_changes() {
         for &s in Surface::ALL.iter() {
-            let env = BodyEnv { surface: Some(s), slope_deg: Some(5.0), depth_m: Some(0.1), lux: Some(3.0), ..BodyEnv::default() };
-            let open = MoveEnv { load_kg: 7.0, ..MoveEnv::from_body_env(&env) };
-            let want = MoveEnv { ground: if s == Surface::Dry { Ground::Floor } else { open.ground }, ..open.clone() };
+            let env = BodyEnv {
+                surface: Some(s),
+                slope_deg: Some(5.0),
+                depth_m: Some(0.1),
+                lux: Some(3.0),
+                ..BodyEnv::default()
+            };
+            let open = MoveEnv {
+                load_kg: 7.0,
+                ..MoveEnv::from_body_env(&env)
+            };
+            let want = MoveEnv {
+                ground: if s == Surface::Dry {
+                    Ground::Floor
+                } else {
+                    open.ground
+                },
+                ..open.clone()
+            };
             assert_eq!(open.on_floor(), want, "{s}");
         }
         let p = BodyParams::default();
@@ -689,7 +1025,10 @@ mod tests {
         let heavy = load_speed_factor(70.0, 60.0, 2.1, &p);
         assert!(heavy < 0.8);
         assert_eq!(fall_chance(&MoveEnv::default(), Gait::Walk, 1.0, &p), 0.0);
-        let ice = MoveEnv { ground: Ground::WetIce, ..MoveEnv::default() };
+        let ice = MoveEnv {
+            ground: Ground::WetIce,
+            ..MoveEnv::default()
+        };
         let c = fall_chance(&ice, Gait::Sprint, 0.5, &p);
         assert!(c > 0.0 && c <= 1.0);
         assert!(required_friction(10.0, Gait::Sprint, &p).is_infinite());
@@ -698,7 +1037,10 @@ mod tests {
     #[test]
     fn drag_and_carry() {
         let p = BodyParams::default();
-        let c = Carrier { view: adult(), max_force_n: crate::exertion::max_force_n(1.0, 70.0, 1.0, None) };
+        let c = Carrier {
+            view: adult(),
+            max_force_n: crate::exertion::max_force_n(1.0, 70.0, 1.0, None),
+        };
         let env = DragEnv::land(Ground::Grass, 0.0, G);
         let one = drag_plan(std::slice::from_ref(&c), 70.0, 0.0, &env, 10.0, &p);
         assert!(one.possible, "{one:?}");
@@ -711,16 +1053,46 @@ mod tests {
         let ratio = need_force(70.0, 0.0, &moon, 0.0, &p) / need_force(70.0, 0.0, &env, 0.0, &p);
         assert!((ratio - 1.62 / G).abs() < 1e-12, "{ratio}");
         let heavy = 150.0 * c.max_force_n / need_force(100.0, 0.0, &env, 0.0, &p);
-        assert!(!drag_plan(std::slice::from_ref(&c), heavy, 0.0, &env, 10.0, &p).possible, "too heavy at 1 g");
-        assert!(drag_plan(std::slice::from_ref(&c), heavy, 0.0, &moon, 10.0, &p).possible, "the same load slides on the moon");
+        assert!(
+            !drag_plan(std::slice::from_ref(&c), heavy, 0.0, &env, 10.0, &p).possible,
+            "too heavy at 1 g"
+        );
+        assert!(
+            drag_plan(std::slice::from_ref(&c), heavy, 0.0, &moon, 10.0, &p).possible,
+            "the same load slides on the moon"
+        );
         assert_eq!(env.g(), G);
         let light = MoverView::light(30.0, 1.75, 70.0);
         assert!(speed_ms(&light, Gait::Walk, &MoveEnv::default(), &p) > 0.5);
-        let water = DragEnv { medium: DragMedium::Water, ground: Ground::Riverbed, slope: 0.0, g_m_s2: G };
+        let water = DragEnv {
+            medium: DragMedium::Water,
+            ground: Ground::Riverbed,
+            slope: 0.0,
+            g_m_s2: G,
+        };
         assert!(drag_plan(std::slice::from_ref(&c), 70.0, 0.0, &water, 10.0, &p).possible);
-        let cp = carry_plan(&adult(), c.max_force_n, 20.0, &MoveEnv::default(), 100.0, G, &p);
+        let cp = carry_plan(
+            &adult(),
+            c.max_force_n,
+            20.0,
+            &MoveEnv::default(),
+            100.0,
+            G,
+            &p,
+        );
         assert!(cp.possible && cp.met > 1.0);
-        assert!(!carry_plan(&adult(), c.max_force_n, 200.0, &MoveEnv::default(), 100.0, G, &p).possible);
+        assert!(
+            !carry_plan(
+                &adult(),
+                c.max_force_n,
+                200.0,
+                &MoveEnv::default(),
+                100.0,
+                G,
+                &p
+            )
+            .possible
+        );
     }
 
     #[test]
@@ -729,13 +1101,25 @@ mod tests {
         // the reference adult: 41 kgf in each hand, twice that carried
         let force = crate::exertion::max_force_n(1.0, 70.0, 1.0, None);
         let two = HoldLimits::of(force, HANDS, G, &p);
-        assert_eq!(two.carry_kg, carry_plan(&adult(), force, 1.0, &MoveEnv::default(), 1.0, G, &p).limit_kg);
-        assert!((two.one_hand_kg - 41.0).abs() < 1e-9 && (two.carry_kg - 82.0).abs() < 1e-9, "{two:?}");
+        assert_eq!(
+            two.carry_kg,
+            carry_plan(&adult(), force, 1.0, &MoveEnv::default(), 1.0, G, &p).limit_kg
+        );
+        assert!(
+            (two.one_hand_kg - 41.0).abs() < 1e-9 && (two.carry_kg - 82.0).abs() < 1e-9,
+            "{two:?}"
+        );
 
         assert!(two.can_hold(50.0, 0.0, 0), "with both hands");
-        assert!(!two.can_hold(50.0, 0.0, 1), "too heavy for the hand that is left");
+        assert!(
+            !two.can_hold(50.0, 0.0, 1),
+            "too heavy for the hand that is left"
+        );
         assert!(two.can_hold(30.0, 40.0, 1));
-        assert!(!two.can_hold(30.0, 60.0, 1), "too heavy together with what is held");
+        assert!(
+            !two.can_hold(30.0, 60.0, 1),
+            "too heavy together with what is held"
+        );
         for used in [2, 3, u8::MAX] {
             assert!(!two.can_hold(0.1, 0.0, used), "no free hand: {used}");
         }
@@ -749,12 +1133,35 @@ mod tests {
 
         // one arm out: half the mean force, the other hand as strong as before
         let one = HoldLimits::of(force / 2.0, 1, G, &p);
-        assert!((one.one_hand_kg - two.one_hand_kg).abs() < 1e-9 && (one.carry_kg - two.carry_kg / 2.0).abs() < 1e-9, "{one:?}");
+        assert!(
+            (one.one_hand_kg - two.one_hand_kg).abs() < 1e-9
+                && (one.carry_kg - two.carry_kg / 2.0).abs() < 1e-9,
+            "{one:?}"
+        );
         // half the gravity: the same force lifts twice the mass
         let light = HoldLimits::of(force, HANDS, G / 2.0, &p);
-        assert!((light.carry_kg - 2.0 * two.carry_kg).abs() < 1e-9 && (light.one_hand_kg - 2.0 * two.one_hand_kg).abs() < 1e-9, "{light:?}");
-        assert!(carry_plan(&adult(), force, 120.0, &MoveEnv::default(), 1.0, G / 2.0, &p).limit_kg > 120.0);
+        assert!(
+            (light.carry_kg - 2.0 * two.carry_kg).abs() < 1e-9
+                && (light.one_hand_kg - 2.0 * two.one_hand_kg).abs() < 1e-9,
+            "{light:?}"
+        );
+        assert!(
+            carry_plan(
+                &adult(),
+                force,
+                120.0,
+                &MoveEnv::default(),
+                1.0,
+                G / 2.0,
+                &p
+            )
+            .limit_kg
+                > 120.0
+        );
         let none = HoldLimits::of(force, 0, G, &p);
-        assert!(none.one_hand_kg == 0.0 && !none.can_hold(0.1, 0.0, 0), "no usable hand");
+        assert!(
+            none.one_hand_kg == 0.0 && !none.can_hold(0.1, 0.0, 0),
+            "no usable hand"
+        );
     }
 }

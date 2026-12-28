@@ -23,13 +23,12 @@ fn world_of(seed: u64, persons: u32) -> (Engine<MemStore>, Vec<PersonId>) {
     s.persons = persons;
     let mut e =
         Engine::genesis(WorldSeed(seed), &s, EngineConfig::bare(), MemStore::new()).unwrap();
-    let p: Vec<PersonId> = e
-        .st
-        .people
-        .iter()
-        .filter(|(_, x)| x.core.alive && x.body.is_some())
-        .map(|(p, _)| p)
-        .collect();
+    let p: Vec<PersonId> =
+        e.st.people
+            .iter()
+            .filter(|(_, x)| x.core.alive && x.body.is_some())
+            .map(|(p, _)| p)
+            .collect();
     let place = e.st.whereabouts.place_of(ActorId::Person(p[0])).unwrap();
     for x in &p {
         crate::engine::put(&mut e.st, ActorId::Person(*x), place);
@@ -134,7 +133,10 @@ fn a_sleeper_brings_his_sleep_phase_and_his_drink() {
             assert_eq!(s.actors[&a].bac_g_l, 1.5, "admitted {admitted}");
             let got = s.body.asleep_min.get(&a).copied().expect("a sleep phase");
             assert!((got - slept_min).abs() < 1e-6, "admitted {admitted}: {got}");
-            assert!(!s.body.asleep_min.contains_key(&ActorId::Person(p[0])), "awake: no phase");
+            assert!(
+                !s.body.asleep_min.contains_key(&ActorId::Person(p[0])),
+                "awake: no phase"
+            );
         }
     }
 }
@@ -178,12 +180,19 @@ fn a_newcomers_old_wounds_are_not_fresh_ones() {
     let actor = ActorId::Person(who);
     let s = &e.scenes[&id].scene;
     assert_eq!(s.actors[&actor].sheet.wounds.len(), 1);
-    assert_eq!(s.body.seen.get(&actor), Some(&1), "the fear step knows the wound");
+    assert_eq!(
+        s.body.seen.get(&actor),
+        Some(&1),
+        "the fear step knows the wound"
+    );
     assert!(s.society.start_wounds[&actor].contains(&we_core::id::WoundId(7)));
     e.run_until_decision(Span::seconds(30)).unwrap();
     let s = &e.scenes[&id].scene;
     assert_eq!(s.moment, 1);
-    assert_eq!(s.actors[&actor].fear, we_contracts::scales::FearState::Steady);
+    assert_eq!(
+        s.actors[&actor].fear,
+        we_contracts::scales::FearState::Steady
+    );
     assert!(!s
         .events
         .iter()
@@ -195,15 +204,9 @@ fn a_bound_captive_is_admitted_bound_and_stays_a_captive() {
     use we_contracts::scales::Posture;
     let (mut e, p) = world();
     let (captor, actor) = (ActorId::Person(p[0]), ActorId::Person(p[2]));
-    let held = we_links::society::Captive {
-        captor,
-        state: we_links::society::CaptiveState::Bound,
-        since_min: 0,
-        bound: true,
-        disarmed: false,
-        guarded_by: None,
-    };
-    e.link.captives.insert(actor, held.clone());
+    let now = e.st.now;
+    let held = bound_by(captor, p[2], now);
+    e.st.society.captives.insert(p[2], held.clone());
     let b = e.st.people.get_mut(p[2]).unwrap().body.as_mut().unwrap();
     b.posture = Posture::Stand;
     let id = open(&mut e, &p[..2]).unwrap();
@@ -217,10 +220,103 @@ fn a_bound_captive_is_admitted_bound_and_stays_a_captive() {
     assert_eq!(s.moment, 1);
     assert!(s.actors[&actor].bound);
     assert_eq!(s.actors[&actor].posture, Posture::Sit);
-    assert_eq!(e.st.people.get(p[2]).unwrap().body.as_ref().unwrap().posture, Posture::Sit);
+    assert_eq!(
+        e.st.people
+            .get(p[2])
+            .unwrap()
+            .body
+            .as_ref()
+            .unwrap()
+            .posture,
+        Posture::Sit
+    );
     // The end of the scene does not take him for one released in it.
     e.close_scene(id, "test", None).unwrap();
-    assert_eq!(e.link.captives.get(&actor), Some(&held));
+    assert_eq!(e.st.society.captives.get(&p[2]), Some(&held));
+}
+
+/// The record of `who`, whom `captor` holds bound since `at`.
+fn bound_by(captor: ActorId, who: PersonId, at: Instant) -> we_sim::law::Captive {
+    use we_sim::law::{accept, bind, surrender, Captor};
+    let by = Captor::Actor(captor);
+    let held = accept(by, surrender(who, by, at), at).unwrap();
+    bind(held).unwrap()
+}
+
+/// Minutes of the acts of `who` in the event log.
+fn acted(e: &Engine<MemStore>, who: PersonId) -> Vec<i64> {
+    let evs = e.god().events_of::<we_sim::SimEvent>().unwrap();
+    evs.into_iter()
+        .filter_map(|ev| match ev {
+            we_sim::SimEvent::Action { actor, start, .. } if actor == ActorId::Person(who) => {
+                Some(start.minute().0)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The start of the local day `days` after today, where `who` lives.
+fn midnight(e: &Engine<MemStore>, who: PersonId, days: i64) -> Instant {
+    let clock = e.st.clock_of(who);
+    let today = clock.local(e.st.now).day;
+    clock.day_start(we_core::time::LocalDay(today.0 + days))
+}
+
+/// Who was taken in a scene stays with his captor after it, over the midnight too, and does nothing of his
+/// own. The death of the captor sets him free, and the next scene has him unbound.
+#[test]
+fn one_taken_in_a_scene_does_not_go_home_after_it() {
+    use we_sim::law::in_custody;
+    let (mut e, p) = world();
+    let (captor, taken) = (p[0], p[2]);
+    let me = ActorId::Person(taken);
+    let home = e.st.people.get(captor).unwrap().ext.home.expect("a home");
+    for who in [captor, taken] {
+        assert!(crate::engine::put(&mut e.st, ActorId::Person(who), home));
+    }
+    let id = open(&mut e, &[captor, taken]).unwrap();
+    let rec = bound_by(ActorId::Person(captor), taken, e.st.now);
+    let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+    s.society.captives.insert(me, rec);
+    e.close_scene(id, "test", None).unwrap();
+    assert!(
+        in_custody(&e.st, taken),
+        "the world has the record of the scene"
+    );
+
+    let day = midnight(&e, taken, 1);
+    e.advance(day.saturating_add(Span::hours(1)) - e.st.now)
+        .unwrap();
+    assert!(in_custody(&e.st, taken));
+    assert_eq!(e.st.whereabouts.place_of(me), Some(home));
+    assert_eq!(
+        acted(&e, taken),
+        Vec::<i64>::new(),
+        "a captive does nothing of his own"
+    );
+
+    let now = e.st.now;
+    let rows = [(captor, "test".to_string())];
+    let evs = we_sim::life::apply_deaths(&mut e.st, &e.or, &rows, now);
+    e.log_sim(evs);
+    let free_from = midnight(&e, taken, 1);
+    e.advance(free_from.saturating_add(Span::std_days(1)) - e.st.now)
+        .unwrap();
+    assert!(!in_custody(&e.st, taken));
+    let rec = &e.st.society.captives[&taken];
+    assert_eq!(rec.ended_by, "release:captor_dead");
+    let acts = acted(&e, taken);
+    assert!(
+        acts.iter().any(|m| *m >= free_from.minute().0),
+        "free, he acts again: {acts:?}"
+    );
+
+    let place = e.st.whereabouts.place_of(me).unwrap();
+    assert!(crate::engine::put(&mut e.st, ActorId::Person(p[1]), place));
+    let id = open(&mut e, &[taken, p[1]]).unwrap();
+    let s = &e.scenes[&id].scene;
+    assert!(!s.actors[&me].bound && !we_links::society::is_captive(s, me));
 }
 
 /// DECISIONS 66: a prisoner two days in custody comes into a scene, as its cast or later, and is freed at its end.
@@ -229,7 +325,7 @@ fn a_bound_captive_is_admitted_bound_and_stays_a_captive() {
 fn a_prisoner_freed_in_a_scene_does_not_bring_the_hunger_of_the_custody() {
     use we_contracts::effect::OffenceKind;
     use we_core::time::LocalDay;
-    use we_sim::law::{accept, in_custody, surrender, LawCase, LawStep, LawStepKind, RawCase, Sentence};
+    use we_sim::law::{in_custody, law_custody, LawCase, LawStep, LawStepKind, RawCase, Sentence};
     for admitted in [false, true] {
         let (mut e, p) = world();
         let me = p[2];
@@ -240,12 +336,27 @@ fn a_prisoner_freed_in_a_scene_does_not_bring_the_hunger_of_the_custody() {
         let site = x.core.site;
         x.plan.busy_until = arrest.minute().0;
         let old = arrest.minute().0 - 60;
-        (x.ext.last_meal, x.ext.last_drink, x.ext.woke, x.ext.last_wash, x.ext.last_talk) = (old, old, old, old, old);
+        (
+            x.ext.last_meal,
+            x.ext.last_drink,
+            x.ext.woke,
+            x.ext.last_wash,
+            x.ext.last_talk,
+        ) = (old, old, old, old, old);
         let acts_from = x.ext.acts_from;
-        e.st.society.captives.insert(me, accept("guard", surrender(me, "", arrest), arrest).unwrap());
-        let raw = RawCase { at: arrest, kind: OffenceKind::Stole, actor: me, victim: Some(p[0]), witnesses: vec![], victim_alive: true, actor_left: false, self_defence: false, at_war_with_victim: false };
-        let steps = vec![LawStep { kind: LawStepKind::Rumor, after: None }];
-        e.st.society.cases.push(LawCase { n: 1, raw, site, steps, done: Vec::new(), held: true, held_day: Some(LocalDay(today.0 - 2)), sentence: Some(Sentence::Prison), fine: None, release_day: Some(today), death: false, closed: false });
+        e.st.society.captives.insert(me, law_custody(me, arrest));
+        let raw = RawCase::new(arrest, OffenceKind::Stole, me, Some(p[0]), site);
+        let steps = vec![LawStep {
+            kind: LawStepKind::Rumor,
+            after: None,
+        }];
+        e.st.society.cases.push(LawCase {
+            held: true,
+            held_day: Some(LocalDay(today.0 - 2)),
+            sentence: Some(Sentence::Prison),
+            release_day: Some(today),
+            ..LawCase::new(1, raw, steps)
+        });
 
         let id = if admitted {
             let id = open(&mut e, &p[..2]).unwrap();
@@ -255,12 +366,28 @@ fn a_prisoner_freed_in_a_scene_does_not_bring_the_hunger_of_the_custody() {
             open(&mut e, &p[..3]).unwrap()
         };
         e.close_scene(id, "test", None).unwrap();
-        assert!(!in_custody(&e.st, me) && e.st.society.cases[0].closed, "admitted {admitted}: released");
+        assert!(
+            !in_custody(&e.st, me) && e.st.society.cases[0].closed,
+            "admitted {admitted}: released"
+        );
         let x = e.st.people.get(me).unwrap();
         assert_eq!(x.plan.busy_until, now.minute().0, "admitted {admitted}");
         let fed = now.minute().0 - 60;
-        assert_eq!([x.ext.last_meal, x.ext.last_drink, x.ext.woke, x.ext.last_wash, x.ext.last_talk], [fed; 5], "admitted {admitted}");
-        assert_eq!(x.ext.acts_from, acts_from, "admitted {admitted}: he decided for himself up to the arrest");
+        assert_eq!(
+            [
+                x.ext.last_meal,
+                x.ext.last_drink,
+                x.ext.woke,
+                x.ext.last_wash,
+                x.ext.last_talk
+            ],
+            [fed; 5],
+            "admitted {admitted}"
+        );
+        assert_eq!(
+            x.ext.acts_from, acts_from,
+            "admitted {admitted}: he decided for himself up to the arrest"
+        );
     }
 }
 
@@ -297,22 +424,27 @@ fn a_sleeper_woken_in_the_scene_is_awake_in_his_body() {
         assert_eq!(s.moment, 1);
         let b = e.st.people.get(p[2]).unwrap().body.as_ref().unwrap();
         assert_eq!(b.asleep(), cause.is_none(), "{cause:?}: the body");
-        assert_eq!(s.actors[&on].asleep, cause.is_none(), "{cause:?}: the scene copy");
+        assert_eq!(
+            s.actors[&on].asleep,
+            cause.is_none(),
+            "{cause:?}: the scene copy"
+        );
         let woke: Vec<String> = e
             .god()
             .events_of::<WorldEvent>()
             .unwrap()
             .into_iter()
             .filter_map(|w| match w {
-                WorldEvent::BodyEvent { actor, kind, cause, .. }
-                    if actor == on && kind == "woke" =>
-                {
-                    cause
-                }
+                WorldEvent::BodyEvent {
+                    actor, kind, cause, ..
+                } if actor == on && kind == "woke" => cause,
                 _ => None,
             })
             .collect();
-        assert_eq!(woke, cause.map(String::from).into_iter().collect::<Vec<_>>());
+        assert_eq!(
+            woke,
+            cause.map(String::from).into_iter().collect::<Vec<_>>()
+        );
     }
 }
 
@@ -330,7 +462,9 @@ fn a_sleeper_whose_body_lags_is_caught_up_once_and_woken_at_the_moment() {
     assert_eq!(body(&e).now(), at, "the open brings him up to its instant");
     assert!(body(&e).asleep());
     let s = &mut e.scenes.get_mut(&id).unwrap().scene;
-    s.perception.spoke.insert(ActorId::Person(p[0]), Volume::Shout);
+    s.perception
+        .spoke
+        .insert(ActorId::Person(p[0]), Volume::Shout);
     e.run_until_decision(Span::seconds(30)).unwrap();
     assert_eq!(e.scenes[&id].scene.moment, 1);
     // The lag and the moment, each lived once.
@@ -342,7 +476,10 @@ fn a_sleeper_whose_body_lags_is_caught_up_once_and_woken_at_the_moment() {
     assert!(!b.asleep());
     let since = b.needs.sleep.since;
     let want = at.total_ms() as f64 / 60_000.0;
-    assert!(!b.needs.sleep.asleep && (since - want).abs() < 1e-5, "{since} for {want}");
+    assert!(
+        !b.needs.sleep.asleep && (since - want).abs() < 1e-5,
+        "{since} for {want}"
+    );
 }
 
 /// Outside scenes a body is stepped once a day. Who enters a scene enters as he is at that
@@ -374,15 +511,34 @@ fn a_body_behind_the_clock_enters_the_scene_as_it_is_now() {
         let a = ActorId::Person(who);
         (s.actors[&a].clone(), s.body.asleep_min.get(&a).copied())
     };
-    let sleep = |m: i32| move |who| vec![Effect::Need { who, need: NeedKey::Sleep, delta: m }];
-    let drink = |who| vec![Effect::Intox { who: ActorId::Person(who), ethanol_g: 60.0 }];
+    let sleep = |m: i32| {
+        move |who| {
+            vec![Effect::Need {
+                who,
+                need: NeedKey::Sleep,
+                delta: m,
+            }]
+        }
+    };
+    let drink = |who| {
+        vec![Effect::Intox {
+            who: ActorId::Person(who),
+            ethanol_g: 60.0,
+        }]
+    };
     for admitted in [false, true] {
         // Asleep from 11:30 for nine hours, the scene at 21:00.
         let (x, phase) = entered(570, admitted, &sleep(540));
-        assert!(!x.asleep && phase.is_none(), "admitted {admitted}: {phase:?}");
+        assert!(
+            !x.asleep && phase.is_none(),
+            "admitted {admitted}: {phase:?}"
+        );
         let (x, phase) = entered(60, admitted, &sleep(480));
         let phase = phase.expect("a sleep phase");
-        assert!(x.asleep && (phase - 60.0).abs() < 1e-3, "admitted {admitted}: {phase}");
+        assert!(
+            x.asleep && (phase - 60.0).abs() < 1e-3,
+            "admitted {admitted}: {phase}"
+        );
         let (x, _) = entered(60, admitted, &drink);
         assert!(x.bac_g_l > 0.0, "admitted {admitted}");
     }
@@ -419,13 +575,22 @@ fn a_neighbour_is_awake_by_the_clock_of_the_moment() {
     let (mut e, p) = world();
     let id = open(&mut e, &p[..2]).unwrap();
     let (site, place) = (e.scenes[&id].site, e.scenes[&id].spec.place);
-    assert_eq!(e.awake_next_door(&e.scenes[&id], e.st.now), 0, "all are at the scene place");
+    assert_eq!(
+        e.awake_next_door(&e.scenes[&id], e.st.now),
+        0,
+        "all are at the scene place"
+    );
     let next = e.graphs[&site].neighbours(place)[0].0;
     assert!(crate::engine::put(&mut e.st, ActorId::Person(p[2]), next));
     let at = e.st.now;
     let from = at - Span::hours(6);
     let folded = from - Span::std_days(400);
-    for (epoch, left_min, up) in [(from, -30.0, true), (from, 30.0, false), (folded, -30.0, true), (folded, 30.0, false)] {
+    for (epoch, left_min, up) in [
+        (from, -30.0, true),
+        (from, 30.0, false),
+        (folded, -30.0, true),
+        (folded, 30.0, false),
+    ] {
         let x = e.st.people.get_mut(p[2]).unwrap();
         x.cursor = from;
         let b = x.body.as_mut().unwrap();
@@ -438,7 +603,11 @@ fn a_neighbour_is_awake_by_the_clock_of_the_moment() {
             q: None,
         };
         assert!(b.asleep());
-        assert_eq!(e.awake_next_door(&e.scenes[&id], at) > 0, up, "{left_min} min of sleep left, body clock from {epoch:?}");
+        assert_eq!(
+            e.awake_next_door(&e.scenes[&id], at) > 0,
+            up,
+            "{left_min} min of sleep left, body clock from {epoch:?}"
+        );
     }
 }
 
@@ -453,7 +622,9 @@ fn one_who_dies_on_the_way_to_the_open_is_not_cast() {
     let got = open(&mut e, &p[..3]);
     assert!(matches!(got, Err(SceneError::Spec(_))), "{got:?}");
     assert!(e.scenes.is_empty());
-    assert!(p.iter().all(|x| e.st.people.get(*x).unwrap().scene_held.is_none()));
+    assert!(p
+        .iter()
+        .all(|x| e.st.people.get(*x).unwrap().scene_held.is_none()));
     let core = &e.st.people.get(p[2]).unwrap().core;
     assert!(!core.alive, "his death stands");
     assert_eq!(core.dies, at);
@@ -485,7 +656,11 @@ fn no_scene_opens_for_one_who_has_bled_to_death() {
         let deaths = e.god().deaths(EventSeq(1), EventSeq(u64::MAX)).unwrap();
         assert_eq!(deaths, vec![p[2]], "he dies once");
     }
-    let refused = e.st.gaps.seen().filter(|(c, _)| c.as_str() == "world.scene.auto").count();
+    let refused =
+        e.st.gaps
+            .seen()
+            .filter(|(c, _)| c.as_str() == "world.scene.auto")
+            .count();
     assert_eq!(refused, 1);
 }
 
@@ -523,7 +698,11 @@ fn a_visitor_who_dies_on_the_way_in_does_not_enter() {
     assert!(!run.scene.actors.contains_key(&a));
     assert!(!run.visitors.contains(&a) && !run.greet.contains(&a));
     assert!(e.st.people.get(p[2]).unwrap().scene_held.is_none());
-    assert!(e.st.gaps.seen().any(|(c, _)| c.as_str() == "world.scene.visitor"));
+    assert!(e
+        .st
+        .gaps
+        .seen()
+        .any(|(c, _)| c.as_str() == "world.scene.visitor"));
     e.commit(false, false).unwrap();
     let log = e.god().events_of::<WorldEvent>().unwrap();
     assert!(!log.iter().any(|w| matches!(
@@ -541,11 +720,21 @@ fn a_controlled_sleeper_is_awake_and_knows_it_when_he_is_asked() {
     slept_out(&mut e, p[2], Span::ZERO);
     let id = open(&mut e, &p[..3]).unwrap();
     let s = &mut e.scenes.get_mut(&id).unwrap().scene;
-    s.perception.spoke.insert(ActorId::Person(p[0]), Volume::Shout);
+    s.perception
+        .spoke
+        .insert(ActorId::Person(p[0]), Volume::Shout);
     let r = e.run_until_decision(Span::seconds(30)).unwrap();
     assert_eq!((r.stopped, r.waiting), (StopReason::NeedDecision, vec![c]));
     assert_eq!(e.scenes[&id].scene.moment, 0, "nothing is resolved yet");
-    assert!(!e.st.people.get(p[2]).unwrap().body.as_ref().unwrap().asleep());
+    assert!(!e
+        .st
+        .people
+        .get(p[2])
+        .unwrap()
+        .body
+        .as_ref()
+        .unwrap()
+        .asleep());
     let woke = FeltItem {
         kind: FeltKind::Other,
         from: None,
@@ -564,16 +753,32 @@ fn who_is_woken_from_his_exhaustion_is_asked_when_the_scene_lets_him_go() {
     let c = e.attach(p[2], ControlMode::External).unwrap();
     slept_out(&mut e, p[2], Span::ZERO);
     let now = e.st.now.minute().0;
-    assert!(e.run_until_decision(Span::ZERO).unwrap().waiting.is_empty(), "asked asleep");
+    assert!(
+        e.run_until_decision(Span::ZERO).unwrap().waiting.is_empty(),
+        "asked asleep"
+    );
     let busy = |e: &Engine<MemStore>| e.st.people.get(p[2]).unwrap().plan.busy_until;
     assert!(busy(&e) > now + 60, "busy until {} at {now}", busy(&e));
 
     let id = open(&mut e, &p[..3]).unwrap();
     let s = &mut e.scenes.get_mut(&id).unwrap().scene;
-    s.perception.spoke.insert(ActorId::Person(p[0]), Volume::Shout);
-    assert_eq!(e.run_until_decision(Span::seconds(30)).unwrap().waiting, vec![c]);
+    s.perception
+        .spoke
+        .insert(ActorId::Person(p[0]), Volume::Shout);
+    assert_eq!(
+        e.run_until_decision(Span::seconds(30)).unwrap().waiting,
+        vec![c]
+    );
     e.close_scene(id, "test", None).unwrap();
-    assert!(!e.st.people.get(p[2]).unwrap().body.as_ref().unwrap().asleep());
+    assert!(!e
+        .st
+        .people
+        .get(p[2])
+        .unwrap()
+        .body
+        .as_ref()
+        .unwrap()
+        .asleep());
     assert_eq!(busy(&e), now);
     assert_eq!(e.waiting(), vec![c]);
 }
@@ -595,6 +800,7 @@ fn a_person_whose_skills_cannot_be_read_is_refused_not_unskilled() {
             "occupation": "clerk",
             "hirer": we_contracts::effect::Party::World,
             "wage": 0,
+            "food": 0,
             "period_days": 7,
             "paid_to": 0,
             "state": "employed",
@@ -613,7 +819,9 @@ fn a_person_whose_skills_cannot_be_read_is_refused_not_unskilled() {
         // Cast at the open: no scene, nobody is held.
         refused_for_skills(open(&mut e, &p[..3]), p[2]);
         assert!(e.scenes.is_empty());
-        assert!(p.iter().all(|x| e.st.people.get(*x).unwrap().scene_held.is_none()));
+        assert!(p
+            .iter()
+            .all(|x| e.st.people.get(*x).unwrap().scene_held.is_none()));
         // Admitted later: the scene goes on without him.
         let id = open(&mut e, &p[..2]).unwrap();
         refused_for_skills(e.admit(id, p[2]), p[2]);
@@ -628,13 +836,25 @@ fn sweeping() -> (Engine<MemStore>, ControllerId, SceneId, ActorId) {
     let (mut e, p) = world_of(63, 4);
     let c = e.attach(p[0], ControlMode::External).unwrap();
     let id = open(&mut e, &p[..2]).unwrap();
-    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().waiting, vec![c]);
+    assert_eq!(
+        e.run_until_decision(Span::minutes(5)).unwrap().waiting,
+        vec![c]
+    );
     let sweep = Frame {
         class: ClassId::new("sweep").unwrap(),
         roles: [(Role::Patient, EntityRef::Me)].into_iter().collect(),
         amount: None,
+        topic: None,
+        due_days: None,
     };
-    e.submit(c, Intent { choice: Choice::Free(sweep), ..Intent::wait() }).unwrap();
+    e.submit(
+        c,
+        Intent {
+            choice: Choice::Free(sweep),
+            ..Intent::wait()
+        },
+    )
+    .unwrap();
     let me = ActorId::Person(p[0]);
     assert!(e.scenes[&id].busy.contains_key(&me), "the act runs on");
     (e, c, id, me)
@@ -647,7 +867,14 @@ fn a_long_act_survives_a_save_and_goes_on_to_its_end() {
         while !e.scenes[&id].busy.is_empty() {
             assert!(moments < 8, "the long act never finished");
             e.run_until_decision(Span::minutes(5)).unwrap();
-            e.submit(c, Intent { choice: Choice::Continue, ..Intent::wait() }).unwrap();
+            e.submit(
+                c,
+                Intent {
+                    choice: Choice::Continue,
+                    ..Intent::wait()
+                },
+            )
+            .unwrap();
             moments += 1;
         }
         assert!(moments > 0);
@@ -674,16 +901,18 @@ fn a_long_act_survives_a_save_and_goes_on_to_its_end() {
     // The same world, never saved in between, ends the act the same way.
     let (mut straight, c, id, _) = sweeping();
     finish(&mut straight, c, id);
-    assert_eq!(again.fingerprint().unwrap(), straight.fingerprint().unwrap());
+    assert_eq!(
+        again.fingerprint().unwrap(),
+        straight.fingerprint().unwrap()
+    );
 }
 
 #[test]
 fn a_running_act_in_the_old_saved_form_is_refused() {
     let (e, _, id, _) = sweeping();
     let run = &e.scenes[&id];
-    let read = |v: &serde_json::Value| {
-        canon::from_json_bytes::<SceneRun>(&canon::value_bytes(v).unwrap())
-    };
+    let read =
+        |v: &serde_json::Value| canon::from_json_bytes::<SceneRun>(&canon::value_bytes(v).unwrap());
     let mut saved = canon::to_value(run).unwrap();
     assert_eq!(read(&saved).unwrap().busy, run.busy);
     // Before, the value was the verb with the seconds left.

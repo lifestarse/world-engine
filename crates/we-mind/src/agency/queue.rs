@@ -4,12 +4,14 @@
 //! acts several times in a row. Each turn: up to TRIES = 3 choices, each judged by the world without
 //! advancing the clock; a refusal adds the verb to the refused set and the next choice avoids it. The slot
 //! is at least MIN_MINUTES = 30. No MAX_PEOPLE cap (fixes s07 7.10): a per-call turn budget instead.
+//! Who cannot decide now (`DailyWorld::hold`: he lies unconscious) waits and is asked again.
 //! [NEW] 8.6: an external decision hook (`DailyWorld::external`) may act, wait, or defer to this policy.
 
-use crate::agency::choose::{best_roles, choose, talk_target, AgentView, Chosen};
-use crate::agency::planner::{expand, refusal_key, PlanCtx};
+use crate::agency::choose::{best_roles, choose, help_target, talk_target, AgentView, Chosen};
+use crate::agency::planner::{expand, refusal_key, PlanCtx, SEEK_CARE};
 use crate::agency::schedule::Role;
 use crate::config::MindConfig;
+use crate::person::money::SitePrices;
 use crate::person::verbs::{vkey, VerbArgs};
 use crate::person::work::WeekCalendar;
 use crate::person::Econ;
@@ -19,7 +21,6 @@ use we_contracts::actions::{ActionRequest, TargetRef};
 use we_contracts::keys::VerbKey;
 use we_core::id::{ActorId, PersonId, PlaceId};
 use we_core::time::LocalDay;
-use we_core::units::Money;
 
 /// Where a person is during a slot.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -53,7 +54,7 @@ pub enum DailyDecision {
 /// Planner inputs the world supplies.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanInputs {
-    pub ref_income: Money,
+    pub prices: SitePrices,
     pub cal: WeekCalendar,
     pub day: LocalDay,
     pub minute: u32,
@@ -64,7 +65,8 @@ pub struct PlanInputs {
 
 /// What the queue needs from the world.
 pub trait DailyWorld {
-    /// The view at personal minute pm (partners and refusals are filled by the queue when empty).
+    /// The view at personal minute pm (refusals are filled by the queue). The world fills `partners` with whoever the
+    /// person can talk to now; empty = nobody, and Talk is not chosen.
     /// `AgentView.last` must come from the live plan the queue is advancing, not from a stored
     /// copy of it: reading a stored plan makes the result depend on how the run was cut into
     /// steps (requests/we-sim.md 8).
@@ -77,11 +79,15 @@ pub trait DailyWorld {
     fn econ(&self, pid: PersonId) -> Option<&Econ>;
     /// Planner inputs at pm.
     fn plan_inputs(&self, pid: PersonId, pm: i64) -> PlanInputs;
-    /// Road minutes to where the role is done (0 = here) for a person who sets out at personal minute
+    /// Road minutes to where the request is done (0 = here) for a person who sets out at personal minute
     /// `pm`. The road may depend on the weather: read it at `pm`, never at the world clock, which
     /// depends on how the run was cut into steps.
-    fn road_minutes(&self, _pid: PersonId, _role: Role, _pm: i64) -> u32 {
+    fn road_minutes(&self, _pid: PersonId, _req: &ActionRequest, _pm: i64) -> u32 {
         0
+    }
+    /// Called once at the start of a turn. Some(m) = he cannot decide now; he is asked again after m minutes.
+    fn hold(&mut self, _pid: PersonId, _pm: i64) -> Option<u32> {
+        None
     }
     /// Judge (and, if the world wants, commit) a request starting at `at`; Ok(minutes) or Err(law key).
     fn run(&mut self, pid: PersonId, req: &ActionRequest, at: i64) -> Result<u32, String>;
@@ -95,9 +101,24 @@ pub trait DailyWorld {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgencyEvent {
-    Chosen { pid: PersonId, verb: VerbKey, role: Option<Role>, target: Option<PersonId>, pm: i64, minutes: u32 },
-    Refused { pid: PersonId, verb: VerbKey, law: String, pm: i64 },
-    Idle { pid: PersonId, pm: i64 },
+    Chosen {
+        pid: PersonId,
+        verb: VerbKey,
+        role: Option<Role>,
+        target: Option<PersonId>,
+        pm: i64,
+        minutes: u32,
+    },
+    Refused {
+        pid: PersonId,
+        verb: VerbKey,
+        law: String,
+        pm: i64,
+    },
+    Idle {
+        pid: PersonId,
+        pm: i64,
+    },
 }
 
 /// One call's report.
@@ -114,20 +135,48 @@ struct Candidate {
     key: VerbKey,
 }
 
-fn pick(world: &dyn DailyWorld, pid: PersonId, view: &AgentView, cfg: &MindConfig) -> Option<Candidate> {
+fn pick(
+    world: &dyn DailyWorld,
+    pid: PersonId,
+    view: &AgentView,
+    cfg: &MindConfig,
+) -> Option<Candidate> {
     let minute = world.local_minute(pid, view.pm);
     let verbs = world.verbs(pid);
     if !cfg.agency.planner {
         let c: Chosen = choose(view, minute, &verbs, cfg)?;
-        return Some(Candidate { req: c.request(pid), role: c.role, key: c.verb });
+        return Some(Candidate {
+            req: c.request(pid),
+            role: c.role,
+            key: c.verb,
+        });
     }
     let inp = world.plan_inputs(pid, view.pm);
     let empty = Econ::default();
     let econ = world.econ(pid).unwrap_or(&empty);
-    let ctx = PlanCtx { econ, ref_income: inp.ref_income, day: inp.day, minute: inp.minute, day_minutes: inp.day_minutes, cal: &inp.cal, to_wake: inp.to_wake, to_shift_end: inp.to_shift_end };
-    let target = talk_target(view, cfg);
+    let partner = talk_target(view, cfg);
+    let hurt = help_target(view);
+    let ctx = PlanCtx {
+        econ,
+        prices: inp.prices,
+        day: inp.day,
+        minute: inp.minute,
+        day_minutes: inp.day_minutes,
+        cal: &inp.cal,
+        to_wake: inp.to_wake,
+        to_shift_end: inp.to_shift_end,
+        wound: view.body.wound,
+        healer: view.healer.is_some(),
+        help: hurt.map(|(_, need)| need),
+    };
     for (role, _) in best_roles(view, minute, cfg) {
-        if role == Role::Talk && target.is_none() {
+        // Whom the role is about.
+        let aim = match role {
+            Role::Talk => partner,
+            Role::Help => hurt.map(|(p, _)| p),
+            _ => None,
+        };
+        if matches!(role, Role::Talk | Role::Help) && aim.is_none() {
             continue;
         }
         for st in expand(role, &ctx, &view.refused) {
@@ -138,9 +187,12 @@ fn pick(world: &dyn DailyWorld, pid: PersonId, view: &AgentView, cfg: &MindConfi
             if st.args != VerbArgs::default() {
                 req.args = st.args.to_simple();
             }
-            if role == Role::Talk {
-                req.target = target.map(|t| TargetRef::Actor(ActorId::Person(t)));
-            }
+            let aim = if st.verb.as_str() == SEEK_CARE {
+                view.healer
+            } else {
+                aim
+            };
+            req.target = aim.map(|t| TargetRef::Actor(ActorId::Person(t)));
             let key = refusal_key(&st);
             return Some(Candidate { req, role, key });
         }
@@ -149,29 +201,46 @@ fn pick(world: &dyn DailyWorld, pid: PersonId, view: &AgentView, cfg: &MindConfi
 }
 
 /// Run the queue until nobody is ready at `clock` or `limit` turns were taken.
-pub fn step_people(world: &mut dyn DailyWorld, plans: &mut BTreeMap<PersonId, Plan>, clock: i64, limit: usize, cfg: &MindConfig) -> StepReport {
+pub fn step_people(
+    world: &mut dyn DailyWorld,
+    plans: &mut BTreeMap<PersonId, Plan>,
+    clock: i64,
+    limit: usize,
+    cfg: &MindConfig,
+) -> StepReport {
     let mut rep = StepReport::default();
-    let mut ready: BTreeSet<(i64, PersonId)> = plans.iter().filter(|(_, p)| p.busy_until <= clock).map(|(id, p)| (p.busy_until, *id)).collect();
-    let everyone: Vec<PersonId> = plans.keys().copied().collect();
+    let mut ready: BTreeSet<(i64, PersonId)> = plans
+        .iter()
+        .filter(|(_, p)| p.busy_until <= clock)
+        .map(|(id, p)| (p.busy_until, *id))
+        .collect();
     while rep.turns < limit {
-        let Some((pm, pid)) = ready.pop_first() else { break };
+        let Some((pm, pid)) = ready.pop_first() else {
+            break;
+        };
         rep.turns += 1;
         let mut refused: BTreeSet<VerbKey> = BTreeSet::new();
         let mut done: Option<(Role, u32)> = None;
-        let mut waited: Option<u32> = None;
+        let mut waited: Option<u32> = world.hold(pid, pm);
         let last = plans.get(&pid).and_then(|p| p.goal);
-        for _ in 0..cfg.agency.tries.max(1) {
+        let tries = if waited.is_none() {
+            cfg.agency.tries.max(1)
+        } else {
+            0
+        };
+        for _ in 0..tries {
             let mut view = world.view(pid, pm);
             view.pm = pm;
-            if view.partners.is_empty() {
-                view.partners = everyone.iter().copied().filter(|p| *p != pid).collect();
-            }
             view.refused.extend(refused.iter().cloned());
             if view.last.is_none() {
                 view.last = last;
             }
             let cand = match world.external(pid, &view) {
-                Some(DailyDecision::Act(req)) => Some(Candidate { key: req.verb.clone(), req, role: Role::Rest }),
+                Some(DailyDecision::Act(req)) => Some(Candidate {
+                    key: req.verb.clone(),
+                    req,
+                    role: Role::Rest,
+                }),
                 Some(DailyDecision::Wait(m)) => {
                     waited = Some(m);
                     break;
@@ -179,16 +248,33 @@ pub fn step_people(world: &mut dyn DailyWorld, plans: &mut BTreeMap<PersonId, Pl
                 _ => pick(world, pid, &view, cfg),
             };
             let Some(c) = cand else { break };
-            let road = world.road_minutes(pid, c.role, pm);
+            let road = world.road_minutes(pid, &c.req, pm);
             match world.run(pid, &c.req, pm + i64::from(road)) {
                 Ok(min) => {
-                    let target = c.req.target.as_ref().and_then(|t| t.actor()).and_then(|a| a.person());
-                    rep.events.push(AgencyEvent::Chosen { pid, verb: c.req.verb.clone(), role: Some(c.role), target, pm, minutes: road + min });
+                    let target = c
+                        .req
+                        .target
+                        .as_ref()
+                        .and_then(|t| t.actor())
+                        .and_then(|a| a.person());
+                    rep.events.push(AgencyEvent::Chosen {
+                        pid,
+                        verb: c.req.verb.clone(),
+                        role: Some(c.role),
+                        target,
+                        pm,
+                        minutes: road + min,
+                    });
                     done = Some((c.role, road + min));
                     break;
                 }
                 Err(law) => {
-                    rep.events.push(AgencyEvent::Refused { pid, verb: c.req.verb.clone(), law, pm });
+                    rep.events.push(AgencyEvent::Refused {
+                        pid,
+                        verb: c.req.verb.clone(),
+                        law,
+                        pm,
+                    });
                     refused.insert(c.key);
                 }
             }
@@ -202,10 +288,14 @@ pub fn step_people(world: &mut dyn DailyWorld, plans: &mut BTreeMap<PersonId, Pl
             }
         };
         let plan = plans.entry(pid).or_default();
-        plan.busy_until = pm + i64::from(minutes.max(cfg.agency.min_minutes));
+        plan.busy_until = pm.saturating_add(i64::from(minutes.max(cfg.agency.min_minutes)));
         if let Some((role, _)) = done {
             plan.goal = Some(role);
-            plan.where_ = if role == Role::Work { WhereLabel::Work } else { WhereLabel::Home };
+            plan.where_ = if role == Role::Work {
+                WhereLabel::Work
+            } else {
+                WhereLabel::Home
+            };
         }
         if plan.busy_until <= clock {
             ready.insert((plan.busy_until, pid));
@@ -217,7 +307,18 @@ pub fn step_people(world: &mut dyn DailyWorld, plans: &mut BTreeMap<PersonId, Pl
 /// The verb menu of the Python parity brain (7 selectable verbs) plus, for the planner, cook, buy and
 /// pay_rent (fixes s07 7.11).
 pub fn default_verbs(planner: bool) -> BTreeMap<VerbKey, Role> {
-    let mut m: BTreeMap<VerbKey, Role> = [("sleep", Role::Sleep), ("eat", Role::Eat), ("drink", Role::Drink), ("work", Role::Work), ("rest", Role::Rest), ("talk", Role::Talk), ("wash", Role::Wash)].into_iter().map(|(k, r)| (vkey(k), r)).collect();
+    let mut m: BTreeMap<VerbKey, Role> = [
+        ("sleep", Role::Sleep),
+        ("eat", Role::Eat),
+        ("drink", Role::Drink),
+        ("work", Role::Work),
+        ("rest", Role::Rest),
+        ("talk", Role::Talk),
+        ("wash", Role::Wash),
+    ]
+    .into_iter()
+    .map(|(k, r)| (vkey(k), r))
+    .collect();
     if planner {
         m.insert(vkey("cook"), Role::Eat);
         m.insert(vkey("buy"), Role::Eat);
@@ -253,7 +354,7 @@ mod tests {
         fn plan_inputs(&self, _pid: PersonId, _pm: i64) -> PlanInputs {
             unreachable!("the external controller decides every turn")
         }
-        fn road_minutes(&self, _pid: PersonId, _role: Role, pm: i64) -> u32 {
+        fn road_minutes(&self, _pid: PersonId, _req: &ActionRequest, pm: i64) -> u32 {
             if pm < self.snow_from {
                 7
             } else {
@@ -265,7 +366,10 @@ mod tests {
             Ok(30)
         }
         fn external(&mut self, pid: PersonId, _view: &AgentView) -> Option<DailyDecision> {
-            Some(DailyDecision::Act(ActionRequest::new(ActorId::Person(pid), vkey("rest"))))
+            Some(DailyDecision::Act(ActionRequest::new(
+                ActorId::Person(pid),
+                vkey("rest"),
+            )))
         }
     }
 
@@ -276,9 +380,23 @@ mod tests {
         let cfg = MindConfig::default();
         let pid = PersonId(1);
         let go = |clocks: &[i64]| {
-            let mut world = SnowyRoad { snow_from: 100, starts: Vec::new() };
-            let mut plans: BTreeMap<PersonId, Plan> = [(pid, Plan { busy_until: 50, ..Plan::default() })].into_iter().collect();
-            let events: Vec<AgencyEvent> = clocks.iter().flat_map(|c| step_people(&mut world, &mut plans, *c, 100, &cfg).events).collect();
+            let mut world = SnowyRoad {
+                snow_from: 100,
+                starts: Vec::new(),
+            };
+            let mut plans: BTreeMap<PersonId, Plan> = [(
+                pid,
+                Plan {
+                    busy_until: 50,
+                    ..Plan::default()
+                },
+            )]
+            .into_iter()
+            .collect();
+            let events: Vec<AgencyEvent> = clocks
+                .iter()
+                .flat_map(|c| step_people(&mut world, &mut plans, *c, 100, &cfg).events)
+                .collect();
             let turns: Vec<(i64, u32)> = events
                 .iter()
                 .map(|e| match e {
@@ -292,5 +410,60 @@ mod tests {
         let want = (vec![57, 94, 164], vec![(50, 37), (87, 37), (124, 70)], 194);
         assert_eq!(go(&[140]), want, "one call");
         assert_eq!(go(&[60, 110, 140]), want, "the same run in three calls");
+    }
+
+    /// A world that holds everybody until minute 90; it records when each request starts.
+    struct Held {
+        starts: Vec<i64>,
+    }
+
+    impl DailyWorld for Held {
+        fn view(&self, pid: PersonId, pm: i64) -> AgentView {
+            AgentView::new(pid, WorldSeed(1), pm, 1440)
+        }
+        fn local_minute(&self, _pid: PersonId, pm: i64) -> u32 {
+            pm.rem_euclid(1440) as u32
+        }
+        fn verbs(&self, _pid: PersonId) -> BTreeMap<VerbKey, Role> {
+            default_verbs(false)
+        }
+        fn econ(&self, _pid: PersonId) -> Option<&Econ> {
+            None
+        }
+        fn plan_inputs(&self, _pid: PersonId, _pm: i64) -> PlanInputs {
+            unreachable!("the external controller decides every turn")
+        }
+        fn hold(&mut self, _pid: PersonId, pm: i64) -> Option<u32> {
+            (pm < 90).then_some(30)
+        }
+        fn run(&mut self, _pid: PersonId, _req: &ActionRequest, at: i64) -> Result<u32, String> {
+            self.starts.push(at);
+            Ok(30)
+        }
+        fn external(&mut self, pid: PersonId, _view: &AgentView) -> Option<DailyDecision> {
+            Some(DailyDecision::Act(ActionRequest::new(
+                ActorId::Person(pid),
+                vkey("rest"),
+            )))
+        }
+    }
+
+    #[test]
+    fn who_is_held_waits_and_runs_nothing() {
+        let cfg = MindConfig::default();
+        let pid = PersonId(1);
+        let mut world = Held { starts: Vec::new() };
+        let mut plans: BTreeMap<PersonId, Plan> = [(pid, Plan::default())].into_iter().collect();
+        let rep = step_people(&mut world, &mut plans, 60, 100, &cfg);
+        assert_eq!(
+            (rep.turns, rep.events.len()),
+            (3, 0),
+            "turns at 0, 30 and 60 do nothing"
+        );
+        assert!(world.starts.is_empty());
+        assert_eq!((plans[&pid].busy_until, plans[&pid].goal), (90, None));
+        let rep = step_people(&mut world, &mut plans, 90, 100, &cfg);
+        assert_eq!((rep.turns, rep.events.len()), (1, 1));
+        assert_eq!(world.starts, [90]);
     }
 }

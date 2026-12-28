@@ -1,6 +1,7 @@
 //! Builds the full observation of a session and records the gap when a person decides in an unknown light.
 
 use super::*;
+use crate::dispatch::Ask;
 
 impl<S: EventStore> Engine<S> {
     /// Builds the observation of a session and stores its menu in the session.
@@ -12,6 +13,12 @@ impl<S: EventStore> Engine<S> {
             .people
             .get(pid)
             .ok_or_else(|| ControlError::Observation("no person".into()))?;
+        // He is not asked before he arrives, and the street of the town he left is not what he sees.
+        if p.on_road() {
+            return Err(ControlError::Observation(
+                "on the road between settlements".into(),
+            ));
+        }
         let (_, here) = self
             .place_of(pid)
             .ok_or_else(|| ControlError::Observation("the person is nowhere".into()))?;
@@ -40,17 +47,31 @@ impl<S: EventStore> Engine<S> {
                 let sc = &run.scene;
                 let actor = sc.actors.get(&me);
                 // Seen (w3 3.6.7 `perceived`): the viewer's percepts folded by source in order of
-                // first occurrence over Sight, Touch and Hearing; the bearing is that of the
-                // first percept of the best channel (Sight > Touch > Hearing), the sight level
-                // the highest one.
+                // first occurrence; the bearing is that of the first percept of the best channel
+                // (Sight > Touch > Hearing > felt at a distance > Smell), the sight level the
+                // highest one. So who has no eyes has the people round him too.
                 let mut order: Vec<PerceptSource> = Vec::new();
                 let mut best: BTreeMap<PerceptSource, (u8, SightLevel, BearingKey)> =
                     BTreeMap::new();
+                let mut gestures: BTreeMap<ActorId, GestureKind> = BTreeMap::new();
                 for q in run.percepts.get(&me).map(|v| v.as_slice()).unwrap_or(&[]) {
+                    if let PerceptSource::Actor(a) = q.src {
+                        let made = q
+                            .what
+                            .iter()
+                            .find_map(|w| GestureKind::from_key(w.as_str()));
+                        if let Some(g) = made {
+                            gestures.insert(a, g);
+                        }
+                    }
                     let (via, sight) = match q.level {
                         PerceptLevel::Sight(l) if l != SightLevel::None => (0u8, l),
                         PerceptLevel::Touch(_) => (1, SightLevel::None),
                         PerceptLevel::Hearing(h) if h != HearLevel::None => (2, SightLevel::None),
+                        PerceptLevel::Vibration(v) if v != VibrationLevel::None => {
+                            (3, SightLevel::None)
+                        }
+                        PerceptLevel::Smell(v) if v != SmellLevel::None => (4, SightLevel::None),
                         _ => continue,
                     };
                     match best.get_mut(&q.src) {
@@ -130,6 +151,7 @@ impl<S: EventStore> Engine<S> {
                                 thing: None,
                                 what: None,
                                 side_sign: None,
+                                gesture: gestures.get(&a).copied(),
                             });
                         }
                         PerceptSource::Item(it) => {
@@ -147,6 +169,7 @@ impl<S: EventStore> Engine<S> {
                                 thing: Some(ThingClass::Item),
                                 what,
                                 side_sign: None,
+                                gesture: None,
                             });
                         }
                         _ => {}
@@ -254,6 +277,7 @@ impl<S: EventStore> Engine<S> {
                             kind: MenuKind::Leave { to },
                         });
                     }
+                    drafts.extend(self.door_drafts(s, pid, g, run.spec.place));
                 }
                 (
                     TickMode::Scene {
@@ -265,33 +289,59 @@ impl<S: EventStore> Engine<S> {
                 )
             }
             None => {
-                let mut there: Vec<PersonId> = self
-                    .st
-                    .whereabouts
-                    .who_at(here)
-                    .into_iter()
-                    .filter_map(|a| a.person())
-                    .filter(|o| *o != pid && self.st.people.get(*o).is_some_and(|x| x.core.alive))
-                    .collect();
+                let site = p.core.site;
+                let lux = self.lux_at(site, Some(here));
+                let apart = self.graphs.get(&site).and_then(|g| g.apart_m(here));
+                // The living first, then the dead, by id.
+                let mut there: Vec<(bool, PersonId, SightLevel)> = Vec::new();
+                if let Some(senses) = self.waking_senses(pid) {
+                    for o in self.who_is_at(here).into_iter().filter(|o| *o != pid) {
+                        let Some(x) = self.st.people.get(o) else {
+                            continue;
+                        };
+                        let level = self.daily_sight(&senses, lux, apart, o);
+                        if level > SightLevel::None && !self.st.hidden_from(ActorId::Person(o), me)
+                        {
+                            there.push((!x.core.alive, o, level));
+                        }
+                    }
+                }
                 there.sort();
                 there.truncate(SEEN_MAX);
-                for o in there {
+                // A gesture is seen while its minute lasts: a daily decision takes at least one.
+                let fresh = self.st.now.saturating_add(Span::minutes(-1));
+                let mut shown: Vec<(PersonId, EntityRef)> = Vec::new();
+                for (dead, o, level) in there {
                     let (who, name) = self.person_ref(s, pid, o);
+                    // A name needs a face, as in a scene.
+                    let name = name.filter(|_| level >= SightLevel::Face);
+                    if !dead {
+                        shown.push((o, who));
+                    }
                     if let (EntityRef::Known(h), Some(n)) = (&who, &name) {
                         names.insert(*h, n.clone());
                     }
-                    let signs = self.signs_seen(ActorId::Person(o), SightLevel::Face, None);
+                    let signs = self.signs_seen(ActorId::Person(o), level, None);
+                    let gesture = self
+                        .st
+                        .marks
+                        .signals
+                        .iter()
+                        .rev()
+                        .find(|g| g.from == ActorId::Person(o) && g.at >= fresh)
+                        .map(|g| g.gesture);
                     seen.push(SeenEntity {
                         who,
                         kind: EntityKind::Person,
-                        level: SightLevel::Face,
+                        level,
                         bearing: None,
-                        distance: None,
+                        distance: apart.map(stage::dist_band),
                         signs,
                         name,
                         thing: None,
                         what: None,
                         side_sign: None,
+                        gesture,
                     });
                 }
                 for (verb, verdict) in we_sim::action::menu(&self.st, &self.or, pid) {
@@ -313,18 +363,74 @@ impl<S: EventStore> Engine<S> {
                         },
                     });
                 }
-                if let Some((g, _)) = self.place_of(pid) {
-                    for to in self.ways_out(pid, g, here) {
+                // What he can do to somebody he sees: hide from him, wrestle with him, let him go. A lie has no
+                // row: it is told by words.
+                let holds = self.st.marks.holding(me);
+                for (o, who) in shown {
+                    let other = ActorId::Person(o);
+                    for verb in ["hide", "wrestle", "release"] {
+                        if verb == "release" && !holds.contains(&other) {
+                            continue;
+                        }
+                        let Ok(key) = VerbKey::new(verb) else {
+                            continue;
+                        };
+                        let mut req = ActionRequest::new(me, key);
+                        req.target = Some(TargetRef::Actor(other));
+                        req.versus = (verb != "release").then_some(other);
+                        let verdict = we_sim::action::judge(&self.st, &self.or, &req);
+                        if !verdict.ok {
+                            continue;
+                        }
+                        let minutes = verdict.cost.as_ref().map_or(0.0, |c| f64::from(c.minutes));
                         drafts.push(Draft {
-                            verb: "go".into(),
-                            class: MoveClass::Leave,
-                            target: Some(EntityRef::Place(Handle(s.handle(HKey::Place(to))))),
-                            target_kind: TargetKind::Place,
-                            cost: CostClass::Minutes,
+                            verb: verb.to_string(),
+                            class: move_class(false, None, Some(verb)),
+                            target: Some(who),
+                            target_kind: TargetKind::Person,
+                            cost: stage::cost_class(minutes),
                             urgent: false,
-                            kind: MenuKind::Go { to },
+                            kind: MenuKind::World {
+                                verb: verb.to_string(),
+                                target: Some(other),
+                            },
                         });
                     }
+                }
+                if let Some((g, _)) = self.place_of(pid) {
+                    // Neither a prisoner nor who is held fast walks out.
+                    let free = !we_sim::law::in_custody(&self.st, pid)
+                        && we_sim::marks::held_fast(&self.st, pid).is_none();
+                    if free {
+                        for to in self.ways_out(pid, g, here) {
+                            drafts.push(Draft {
+                                verb: "go".into(),
+                                class: MoveClass::Leave,
+                                target: Some(EntityRef::Place(Handle(s.handle(HKey::Place(to))))),
+                                target_kind: TargetKind::Place,
+                                cost: CostClass::Minutes,
+                                urgent: false,
+                                kind: MenuKind::Go { to },
+                            });
+                        }
+                    }
+                    drafts.extend(self.door_drafts(s, pid, g, here));
+                }
+                for (to, minutes) in we_sim::action::journeys(&self.st, &self.or, pid) {
+                    let h = Handle(s.handle(HKey::Site(to)));
+                    if let Some(n) = self.st.sites.get(to).and_then(|x| x.name.clone()) {
+                        names.insert(h, n);
+                    }
+                    drafts.push(Draft {
+                        verb: "travel".into(),
+                        class: MoveClass::Leave,
+                        // `EntityRef::Place` is a place or a settlement.
+                        target: Some(EntityRef::Place(h)),
+                        target_kind: TargetKind::Place,
+                        cost: stage::cost_class(f64::from(minutes)),
+                        urgent: false,
+                        kind: MenuKind::Travel { to },
+                    });
                 }
                 (
                     TickMode::Daily,
@@ -336,22 +442,105 @@ impl<S: EventStore> Engine<S> {
         };
         // Heard: the speaker becomes a handle of this listener.
         let raw = s.inbox.heard.clone();
-        let mut heard = Vec::with_capacity(raw.len());
+        // Who spoke the row of the same number, for the engine.
+        let speakers: Vec<Option<ActorId>> = raw.iter().map(|h| h.from).collect();
+        let mut heard: Vec<HeardItem> = Vec::with_capacity(raw.len());
         for h in raw {
             let mut item = h.item;
-            item.from = h.from.map(|a| match a.person() {
-                Some(op) => {
-                    let (r, n) = self.person_ref(s, pid, op);
-                    if let (EntityRef::Known(hd), Some(n)) = (&r, n) {
-                        names.insert(*hd, n);
-                    }
-                    r
+            let ago = self.st.now.since(h.at).as_minutes_floor();
+            item.ago_min = u32::try_from(ago).ok().filter(|m| *m > 0);
+            if let Some(a) = h.from {
+                let door = run.is_some_and(|r| r.at_door.contains_key(&a));
+                let (r, n) = self.sound_ref(s, pid, a, item.level, door);
+                if let (Some(EntityRef::Known(hd)), Some(n)) = (&r, n) {
+                    names.insert(*hd, n);
                 }
-                None => EntityRef::Stranger(Handle(s.handle(HKey::Actor(a)))),
-            });
+                item.from = r;
+            }
             heard.push(item);
         }
-        let ways = if tick_mode == TickMode::Daily { WAYS_KEPT } else { 1 };
+        let noise = |level: HearLevel, sound: SoundKind, bearing: Option<BearingKey>| HeardItem {
+            from: None,
+            level,
+            act: None,
+            text: None,
+            lang: None,
+            sound: Some(sound),
+            bearing,
+            volume: None,
+            to_me: false,
+            ago_min: None,
+            channel: None,
+        };
+        for k in self.sky_sounds(pid, p.core.site, run.is_none()) {
+            // The start of the rain is in the inbox already.
+            if !heard.iter().any(|h| h.sound == Some(k)) {
+                heard.push(noise(HearLevel::Noise, k, None));
+            }
+        }
+        // Felt: what the inbox holds; the fires of the moment, read from its percepts, so that they are not
+        // repeated once the fire is out; in the daily mode the hands on him.
+        let mut felt = s.inbox.felt.clone();
+        if let Some(run) = run {
+            let mut crackle: Option<(HearLevel, BearingKey)> = None;
+            let mut smoke: Option<(SmellLevel, BearingKey)> = None;
+            for q in run.percepts.get(&me).map(|v| v.as_slice()).unwrap_or(&[]) {
+                if !matches!(q.src, PerceptSource::Transient(n) if n >= we_links::fire::FIRE_SRC_BASE)
+                {
+                    continue;
+                }
+                // Of each kind the strongest one.
+                match q.level {
+                    PerceptLevel::Hearing(l)
+                        if l != HearLevel::None && crackle.is_none_or(|(b, _)| l > b) =>
+                    {
+                        crackle = Some((l, q.bearing));
+                    }
+                    PerceptLevel::Smell(l)
+                        if l != SmellLevel::None && smoke.is_none_or(|(b, _)| l > b) =>
+                    {
+                        smoke = Some((l, q.bearing));
+                    }
+                    _ => {}
+                }
+            }
+            if let Some((level, bearing)) = crackle {
+                heard.push(noise(level, SoundKind::Fire, Some(bearing)));
+            }
+            if let Some((_, bearing)) = smoke {
+                felt.push(FeltItem {
+                    kind: FeltKind::Smoke,
+                    from: None,
+                    part: None,
+                    strength: None,
+                    bearing: Some(bearing),
+                });
+            }
+        } else {
+            let touch = |kind: FeltKind, from: Option<EntityRef>| FeltItem {
+                kind,
+                from,
+                part: None,
+                strength: None,
+                bearing: None,
+            };
+            for h in self.st.marks.held_by(me) {
+                let who = self.actor_ref(s, pid, h).0;
+                felt.push(touch(FeltKind::Grab, Some(who)));
+            }
+            let pushed = self.st.marks.forced.get(&me).is_some_and(|(cause, at)| {
+                *cause == we_contracts::scales::ForcedCause::Pushed
+                    && self.st.now.since(*at) < Span::minutes(1)
+            });
+            if pushed {
+                felt.push(touch(FeltKind::Push, None));
+            }
+        }
+        let ways = if tick_mode == TickMode::Daily {
+            WAYS_KEPT
+        } else {
+            1
+        };
         let menu = self.finish_menu(s, kind, fight, ways, drafts);
         // Near and far (w3 3.4, s09 3.15 place_view split): within a few steps is near, the rest
         // far; in the daily mode everybody seen shares the room. One entry per entity.
@@ -372,31 +561,88 @@ impl<S: EventStore> Engine<S> {
         // Pending (w3 3.4): speech addressed to the person that awaits an answer, and visitors
         // waiting at the closed door of the scene place.
         let mut pending: Vec<PendingItem> = Vec::new();
-        for h in &heard {
+        for (h, speaker) in heard.iter().zip(&speakers) {
             let (Some(from), Some(act), true) = (h.from, h.act, h.to_me) else {
                 continue;
             };
             if let Some(kind) = stage::pending_kind(act) {
+                // What the words asked of him, by the order the scene keeps.
+                let asked = run
+                    .filter(|_| matches!(kind, PendingKind::Order | PendingKind::Request))
+                    .and_then(|r| {
+                        we_links::social::orders_for(&r.scene, me)
+                            .into_iter()
+                            .rev()
+                            .find(|o| Some(o.by) == *speaker)
+                            .and_then(|o| o.what.clone())
+                    });
+                let (what, about) = match asked {
+                    Some(ask) => self.asked_view(s, pid, &ask),
+                    None => (None, None),
+                };
                 pending.push(PendingItem {
                     kind,
                     from,
-                    what: None,
-                    about: None,
+                    what,
+                    about,
                     text: h.text.clone(),
                 });
             }
         }
         if let Some(run) = run {
             for v in run.at_door.keys() {
+                // The handle of the knock: it does not betray who he is.
+                let Some(from) = self.sound_ref(s, pid, *v, HearLevel::Noise, true).0 else {
+                    continue;
+                };
                 pending.push(PendingItem {
-                    kind: we_contracts::scales::PendingKind::Request,
-                    from: EntityRef::Stranger(Handle(s.handle(HKey::Actor(*v)))),
+                    kind: PendingKind::Request,
+                    from,
                     what: VerbKey::new("open_door").ok(),
                     about: None,
                     text: None,
                 });
             }
         }
+        // What others offer him and he has not answered.
+        for o in self.offers_to(me) {
+            let (from, name) = self.actor_ref(s, pid, o.from);
+            if let (EntityRef::Known(h), Some(n)) = (&from, name) {
+                names.insert(*h, n);
+            }
+            let (kind, about, text) = match &o.ask {
+                Ask::Things(f) => {
+                    let (thing, text) = self.offer_terms(p.core.site, f);
+                    let about = thing.map(|i| EntityRef::Thing(Handle(s.handle(HKey::Item(i)))));
+                    (PendingKind::Offer, about, text)
+                }
+                Ask::Talk { .. } => (PendingKind::Proposal, None, None),
+            };
+            pending.push(PendingItem {
+                kind,
+                from,
+                what: VerbKey::new(o.cls.as_str()).ok(),
+                about,
+                text: text.map(SpeechText),
+            });
+        }
+        let clock = self.st.clock_of(pid);
+        let news = s
+            .news
+            .iter()
+            .map(|row| NewsItem {
+                days_ago: u32::try_from((lt.day.0 - clock.local(row.at).day.0).max(0))
+                    .unwrap_or(u32::MAX),
+                what: row.what.clone(),
+            })
+            .collect();
+        let at_war = self
+            .st
+            .sites
+            .get(p.core.site)
+            .and_then(|x| x.polity_now.as_ref())
+            .is_some_and(|n| !n.wars.is_empty());
+        let lived = self.lived_view(s);
         let knowledge = self.knowledge_view(s, pid, names)?;
         let numeric = (self.cfg.detail == ObservationDetail::Numeric)
             .then_some(NumericDetail { values: numeric });
@@ -410,10 +656,13 @@ impl<S: EventStore> Engine<S> {
             place,
             seen,
             heard,
-            felt: s.inbox.felt.clone(),
+            felt,
             results: s.inbox.results.clone(),
             knowledge,
             pending,
+            at_war,
+            news,
+            lived,
             menu,
             // Free act frames: in the daily mode and in a scene outside a live fight (w3 3.12
             // step 4 "free act").
@@ -426,27 +675,113 @@ impl<S: EventStore> Engine<S> {
         })
     }
 
+    /// What an order or a request asks of its hearer: the verb, and the thing, the person or the place it is
+    /// done to.
+    fn asked_view(
+        &self,
+        s: &mut Session,
+        pid: PersonId,
+        ask: &we_links::social::AskedAct,
+    ) -> (Option<VerbKey>, Option<EntityRef>) {
+        use we_links::social::AskedAct;
+        match ask {
+            AskedAct::Leave { to } => (
+                VerbKey::new("leave").ok(),
+                Some(EntityRef::Place(Handle(s.handle(HKey::Place(*to))))),
+            ),
+            AskedAct::Link { action, target } => {
+                let about = match target {
+                    Target::Myself => Some(EntityRef::Me),
+                    Target::Actor(a) if *a == ActorId::Person(pid) => Some(EntityRef::Me),
+                    Target::Actor(a) => Some(self.actor_ref(s, pid, *a).0),
+                    Target::Item(i) => Some(EntityRef::Thing(Handle(s.handle(HKey::Item(*i))))),
+                    Target::Place(to) => Some(EntityRef::Place(Handle(s.handle(HKey::Place(*to))))),
+                    _ => None,
+                };
+                (VerbKey::new(crate::scene::kind_code(action)).ok(), about)
+            }
+        }
+    }
+
+    /// The thing of an offer and what is said aloud of its terms: so many of a good and their price, or the
+    /// price of a thing.
+    fn offer_terms(
+        &self,
+        site: SiteId,
+        f: &we_acts_social::things::XFrame,
+    ) -> (Option<ItemId>, Option<String>) {
+        use we_acts_social::things::{XCls, XEnt};
+        let thing = f.patient.iter().find_map(|e| match e {
+            XEnt::Item(i) => Some(*i),
+            _ => None,
+        });
+        if thing.is_some() {
+            // With a thing the amount is its price.
+            return (thing, f.amount.map(|price| price.to_string()));
+        }
+        let good = f.patient.iter().find_map(|e| match e {
+            XEnt::Counted(g) => Some(g),
+            _ => None,
+        });
+        let text = match (good, f.amount) {
+            (Some(g), Some(n)) => {
+                let price = matches!(f.cls, XCls::Buy | XCls::Sell)
+                    .then(|| self.price_here(site, g))
+                    .flatten();
+                Some(match price {
+                    Some(each) => {
+                        format!("{n} {} / {}", g.as_str(), u64::from(n) * u64::from(each))
+                    }
+                    None => format!("{n} {}", g.as_str()),
+                })
+            }
+            // Money.
+            (None, Some(n)) => Some(n.to_string()),
+            _ => None,
+        };
+        (None, text)
+    }
+
     /// The date of a site by the year of this world, or why the calendar cannot tell it, and the latitude
     /// of the site; None for an unknown site.
-    pub(crate) fn local_date(&self, site: we_core::id::SiteId) -> Option<(Result<stage::LocalDate, String>, f64)> {
+    pub(crate) fn local_date(
+        &self,
+        site: we_core::id::SiteId,
+    ) -> Option<(Result<stage::LocalDate, String>, f64)> {
         let s = self.st.sites.get(site)?;
         let date = match self.or.model.as_ref() {
-            Some(m) => stage::LocalDate::of_planet(m, self.st.epoch, s.lon, self.st.now).map_err(|e| e.to_string()),
+            Some(m) => stage::LocalDate::of_planet(m, self.st.epoch, s.lon, self.st.now)
+                .map_err(|e| e.to_string()),
             None => Ok(stage::LocalDate::of_bare(&self.or.bare, self.st.now)),
         };
         Some((date, s.lat))
     }
 
     /// Records that the person of a session decides in a light nobody knows (a gap, once per
-    /// site), or without a date because the calendar of the planet cannot tell it (`world.calendar`).
+    /// site), at a place whose size nobody knows (`world.place.area`: he sees nobody there), or without a date because the calendar of the planet cannot tell it (`world.calendar`).
     /// It belongs to the applied decision (`apply_intent`, `wait_inner`, `defer_inner`),
     /// which the live run and the replay both execute; looking is not an input of the log, so
     /// `build_observation` must not change the world.
     pub(crate) fn note_unknown_light(&mut self, c: ControllerId) {
         let person = self.sessions.get(&c).map(|s| s.person);
-        let site = person.and_then(|p| self.st.people.get(p)).map(|p| p.core.site);
+        let site = person
+            .and_then(|p| self.st.people.get(p))
+            .map(|p| p.core.site);
         if let Some(site) = site.filter(|x| self.lux_of(*x, self.st.now).is_none()) {
             self.gap(LUX_GAP, format!("{site:?}: light unknown, shown as dark"));
+        }
+        let unmeasured = person
+            .filter(|p| {
+                self.st
+                    .people
+                    .get(*p)
+                    .is_some_and(|x| x.scene_held.is_none())
+            })
+            .and_then(|p| self.place_of(p))
+            .filter(|(g, here)| g.apart_m(*here).is_none())
+            .map(|(_, here)| here);
+        if let Some(here) = unmeasured {
+            self.gap("world.place.area", format!("{here:?}"));
         }
         if let Some((Err(e), _)) = site.and_then(|x| self.local_date(x)) {
             self.gap("world.calendar", e);

@@ -30,7 +30,16 @@ pub struct MoodConfig {
 
 impl Default for MoodConfig {
     fn default() -> Self {
-        MoodConfig { mood_half_min: 480.0, stress_half_min: 1440.0, pad_scale: 50, stress_per_pain: 2, low_pleasure: -300, events_max: 32, weight_step: 40, recency: 0.995 }
+        MoodConfig {
+            mood_half_min: 480.0,
+            stress_half_min: 1440.0,
+            pad_scale: 50,
+            stress_per_pain: 2,
+            low_pleasure: -300,
+            events_max: 32,
+            weight_step: 40,
+            recency: 0.995,
+        }
     }
 }
 
@@ -101,7 +110,13 @@ pub struct WorkConfig {
 
 impl Default for WorkConfig {
     fn default() -> Self {
-        WorkConfig { late_grace_min: 0, deduct_factor: 1.0, fire_after: None, renting_permille: 500, income_spread_permille: 200 }
+        WorkConfig {
+            late_grace_min: 0,
+            deduct_factor: 1.0,
+            fire_after: None,
+            renting_permille: 500,
+            income_spread_permille: 200,
+        }
     }
 }
 
@@ -123,7 +138,13 @@ pub struct TieConfig {
 
 impl Default for TieConfig {
     fn default() -> Self {
-        TieConfig { fear_half_days: 7.0, respect_half_days: 90.0, grudge_half_days: 30.0, max_step: 30, talk_gap_min: 60 }
+        TieConfig {
+            fear_half_days: 7.0,
+            respect_half_days: 90.0,
+            grudge_half_days: 30.0,
+            max_step: 30,
+            talk_gap_min: 60,
+        }
     }
 }
 
@@ -141,6 +162,14 @@ pub struct AgencyConfig {
     pub planner: bool,
     /// [NEW] 8.5: fear makes a Flee role.
     pub fear_role: bool,
+    /// [NEW] Cold, heat, pain, illness and wounds, his own and those of who lies beside him, count in the choice.
+    pub body_needs: bool,
+    /// [NEW] Nobody seeks the company of somebody who is worth less to him than this. // [unverified]
+    pub partner_floor: i16,
+    /// [NEW] The grudge from which two people under one roof can quarrel. // [unverified]
+    pub quarrel_grudge: u8,
+    /// [NEW] The chance of a quarrel per hour that they are together. // [unverified]
+    pub quarrel_per_h: f64,
     /// Retries on refusal (TRIES = 3).
     pub tries: u32,
     /// MIN_MINUTES = 30: the shortest slot.
@@ -149,14 +178,32 @@ pub struct AgencyConfig {
 
 impl Default for AgencyConfig {
     fn default() -> Self {
-        AgencyConfig { personality: true, extra_needs: true, planner: true, fear_role: true, tries: 3, min_minutes: 30 }
+        AgencyConfig {
+            personality: true,
+            extra_needs: true,
+            planner: true,
+            fear_role: true,
+            body_needs: true,
+            partner_floor: -15,
+            quarrel_grudge: 20,
+            quarrel_per_h: 0.02,
+            tries: 3,
+            min_minutes: 30,
+        }
     }
 }
 
 impl AgencyConfig {
     /// Python behaviour: no [NEW] terms.
     pub fn python_parity() -> Self {
-        AgencyConfig { personality: false, extra_needs: false, planner: false, fear_role: false, ..AgencyConfig::default() }
+        AgencyConfig {
+            personality: false,
+            extra_needs: false,
+            planner: false,
+            fear_role: false,
+            body_needs: false,
+            ..AgencyConfig::default()
+        }
     }
 }
 
@@ -173,7 +220,10 @@ pub struct SkillConfig {
 impl Default for SkillConfig {
     fn default() -> Self {
         // s07 8.10 is "[NEW, optional] ... (off by default)".
-        SkillConfig { decay: false, decay_half_years: 5.0 }
+        SkillConfig {
+            decay: false,
+            decay_half_years: 5.0,
+        }
     }
 }
 
@@ -192,13 +242,21 @@ pub struct MindConfig {
 impl MindConfig {
     /// Python-parity behaviour (the [NEW] behavioural switches off).
     pub fn python_parity() -> Self {
-        MindConfig { agency: AgencyConfig::python_parity(), skills: SkillConfig { decay: false, ..SkillConfig::default() }, ..MindConfig::default() }
+        MindConfig {
+            agency: AgencyConfig::python_parity(),
+            skills: SkillConfig {
+                decay: false,
+                ..SkillConfig::default()
+            },
+            ..MindConfig::default()
+        }
     }
 
     /// [NEW] s07 8.8: the config override path. Reads a (partial) JSON override, where absent fields keep their
     /// defaults and unknown fields are refused, then validates it.
     pub fn from_json(s: &str) -> crate::MindResult<Self> {
-        let c: MindConfig = serde_json::from_str(s).map_err(|_| crate::error::bad("config", "malformed JSON or unknown field"))?;
+        let c: MindConfig = serde_json::from_str(s)
+            .map_err(|_| crate::error::bad("config", "malformed JSON or unknown field"))?;
         c.validate()?;
         Ok(c)
     }
@@ -209,7 +267,7 @@ impl MindConfig {
     }
 
     /// Checks the ranges every consumer relies on: half-lives finite and > 0, shares in [0, 1], a non-empty
-    /// memory, recency in (0, 1], at least one try and slot minute.
+    /// memory, recency in (0, 1], at least one try and slot minute, the chance of a quarrel in [0, 1].
     pub fn validate(&self) -> crate::MindResult<()> {
         use crate::error::bad;
         let pos = |x: f64| x.is_finite() && x > 0.0;
@@ -219,29 +277,71 @@ impl MindConfig {
             return Err(bad("mood", "half-lives must be finite and > 0"));
         }
         if m.events_max == 0 || m.pad_scale <= 0 || m.weight_step <= 0 || m.stress_per_pain < 0 {
-            return Err(bad("mood", "events_max, pad_scale, weight_step must be > 0, stress_per_pain >= 0"));
+            return Err(bad(
+                "mood",
+                "events_max, pad_scale, weight_step must be > 0, stress_per_pain >= 0",
+            ));
         }
         if !(m.recency.is_finite() && m.recency > 0.0 && m.recency <= 1.0) {
             return Err(bad("mood.recency", "must be in (0, 1]"));
         }
         let mo = &self.morale;
-        let shares = [mo.own_fell_p, mo.enemy_rear, mo.enemy_flank, mo.leader_fell, mo.leader_fled, mo.cold, mo.water, mo.dark, mo.unknown, mo.cover_share, mo.cohesion_damp];
+        let shares = [
+            mo.own_fell_p,
+            mo.enemy_rear,
+            mo.enemy_flank,
+            mo.leader_fell,
+            mo.leader_fled,
+            mo.cold,
+            mo.water,
+            mo.dark,
+            mo.unknown,
+            mo.cover_share,
+            mo.cohesion_damp,
+        ];
         if !shares.iter().all(|&x| unit(x)) {
             return Err(bad("morale", "probability terms must be in [0, 1]"));
         }
-        if !pos(mo.fear_half_min) || ![mo.panic_shift, mo.bravery_shift, mo.stress_shift, mo.rally_max, mo.flee_threshold].iter().all(|x| x.is_finite() && *x >= 0.0) {
-            return Err(bad("morale", "fear half-life > 0; shifts, rally_max, flee_threshold finite and >= 0"));
+        if !pos(mo.fear_half_min)
+            || ![
+                mo.panic_shift,
+                mo.bravery_shift,
+                mo.stress_shift,
+                mo.rally_max,
+                mo.flee_threshold,
+            ]
+            .iter()
+            .all(|x| x.is_finite() && *x >= 0.0)
+        {
+            return Err(bad(
+                "morale",
+                "fear half-life > 0; shifts, rally_max, flee_threshold finite and >= 0",
+            ));
         }
         let w = &self.work;
-        if !(w.deduct_factor.is_finite() && w.deduct_factor >= 0.0) || w.renting_permille > 1000 || w.income_spread_permille > 1000 {
+        if !(w.deduct_factor.is_finite() && w.deduct_factor >= 0.0)
+            || w.renting_permille > 1000
+            || w.income_spread_permille > 1000
+        {
             return Err(bad("work", "deduct_factor >= 0; permille fields <= 1000"));
         }
         let t = &self.ties;
-        if !pos(t.fear_half_days) || !pos(t.respect_half_days) || !pos(t.grudge_half_days) || t.max_step <= 0 || t.talk_gap_min < 0 {
-            return Err(bad("ties", "half-lives > 0, max_step > 0, talk_gap_min >= 0"));
+        if !pos(t.fear_half_days)
+            || !pos(t.respect_half_days)
+            || !pos(t.grudge_half_days)
+            || t.max_step <= 0
+            || t.talk_gap_min < 0
+        {
+            return Err(bad(
+                "ties",
+                "half-lives > 0, max_step > 0, talk_gap_min >= 0",
+            ));
         }
         if self.agency.tries == 0 || self.agency.min_minutes == 0 {
             return Err(bad("agency", "tries and min_minutes must be > 0"));
+        }
+        if !unit(self.agency.quarrel_per_h) {
+            return Err(bad("agency", "quarrel_per_h must be in [0, 1]"));
         }
         if !pos(self.skills.decay_half_years) {
             return Err(bad("skills.decay_half_years", "must be finite and > 0"));
@@ -272,6 +372,7 @@ mod tests {
         assert_eq!(p.work.fire_after, Some(2));
         assert_eq!(p.mood, MoodConfig::default());
         assert!(!MindConfig::python_parity().agency.planner);
+        assert!(c.agency.body_needs && !MindConfig::python_parity().agency.body_needs);
     }
 
     #[test]
@@ -288,6 +389,7 @@ mod tests {
             r#"{"morale":{"cold":2}}"#,
             r#"{"work":{"renting_permille":1001}}"#,
             r#"{"agency":{"tries":0}}"#,
+            r#"{"agency":{"quarrel_per_h":1.5}}"#,
             r#"{"skills":{"decay_half_years":-1}}"#,
             r#"{"nonsense":1}"#,
             "not json",

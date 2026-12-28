@@ -166,7 +166,7 @@ pub fn role_block(scores: &we_mind::agency::schedule::RoleScores) -> BlockKind {
         Some(Role::Work) => BlockKind::Work,
         Some(Role::Eat | Role::Drink) => BlockKind::Meal,
         Some(Role::Rest) => BlockKind::Rest,
-        Some(Role::Flee) => BlockKind::Other,
+        Some(Role::Flee | Role::Help | Role::Care) => BlockKind::Other,
         Some(Role::Wash | Role::Housing | Role::Talk) | None => BlockKind::Home,
     }
 }

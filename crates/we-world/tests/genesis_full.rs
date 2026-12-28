@@ -94,16 +94,28 @@ fn polity_facts_come_from_the_polity_simulator() {
     let info = e.info().clone();
     e.advance(Span::hours(72)).unwrap();
     let g = e.god();
-    let home = g.site(info.home_site).expect("home site").polity.expect("home country");
+    let home = g
+        .site(info.home_site)
+        .expect("home site")
+        .polity
+        .expect("home country");
     let polity = g.oracles().polity.clone().expect("polity oracle");
     let y0 = info.year.floor() as i64;
-    assert_eq!(polity.facts(home, y0 - 1), Err(PolityUnavailable::BeforeHome), "the simulator does not run before the home year");
+    assert_eq!(
+        polity.facts(home, y0 - 1),
+        Err(PolityUnavailable::BeforeHome),
+        "the simulator does not run before the home year"
+    );
     let f0 = polity.facts(home, y0).expect("facts at the home year");
     assert_eq!(f0.polity, home);
     assert!(f0.population > 0);
     assert!(f0.law.is_some(), "law code of the state");
     assert!(f0.land.is_some(), "land law of the state");
-    assert!(f0.food_months.is_some_and(|m| m.is_finite() && m > 0.0), "food stock: {:?}", f0.food_months);
+    assert!(
+        f0.food_months.is_some_and(|m| m.is_finite() && m > 0.0),
+        "food stock: {:?}",
+        f0.food_months
+    );
     let later = polity.facts(home, y0 + 5).expect("facts five years on");
     assert!(later.army > 0, "the state keeps an army: {later:?}");
     for f in [&f0, &later] {
@@ -124,16 +136,32 @@ fn polity_facts_come_from_the_polity_simulator() {
         .settlements
         .iter()
         .map(|s| {
-            let n = polity.site_guard(s.settlement_id, y0).expect("a settlement of the genesis map");
-            assert!(n * 125 <= s.population, "{:?}: {n} guards of {} people", s.settlement_id, s.population);
+            let n = polity
+                .site_guard(s.settlement_id, y0)
+                .expect("a settlement of the genesis map");
+            assert!(
+                n * 125 <= s.population,
+                "{:?}: {n} guards of {} people",
+                s.settlement_id,
+                s.population
+            );
             n
         })
         .collect();
     assert!(guards.iter().any(|n| *n > 0), "{guards:?}");
-    let now = g.site(info.home_site).and_then(|s| s.polity_now.clone()).expect("the facts of the first days");
-    assert_eq!(Ok(u64::from(now.guard)), polity.site_guard(info.home_site, now.year));
+    let now = g
+        .site(info.home_site)
+        .and_then(|s| s.polity_now.clone())
+        .expect("the facts of the first days");
+    assert_eq!(
+        Ok(u64::from(now.guard)),
+        polity.site_guard(info.home_site, now.year)
+    );
     let countries: Vec<_> = map.countries.iter().map(|c| c.country_id).collect();
-    assert!(countries.contains(&home), "{home:?} is not a country of the genesis map: {countries:?}");
+    assert!(
+        countries.contains(&home),
+        "{home:?} is not a country of the genesis map: {countries:?}"
+    );
     let (year, country, war) = (y0..y0 + WAR_YEARS)
         .find_map(|y| {
             countries.iter().find_map(|c| {
@@ -143,10 +171,18 @@ fn polity_facts_come_from_the_polity_simulator() {
         })
         .unwrap_or_else(|| panic!("no war between map countries within {WAR_YEARS} years (seed 1, countries {countries:?})"));
     assert_eq!(war.polity, country);
-    assert!(!war.wars.contains(&country) && war.wars.is_disjoint(&war.allies), "{country:?} in {year}: {war:?}");
+    assert!(
+        !war.wars.contains(&country) && war.wars.is_disjoint(&war.allies),
+        "{country:?} in {year}: {war:?}"
+    );
     for enemy in &war.wars {
-        let theirs = polity.facts(*enemy, year).expect("the enemy is a map country");
-        assert!(theirs.wars.contains(&country), "{enemy:?} against {country:?} in {year}: {theirs:?}");
+        let theirs = polity
+            .facts(*enemy, year)
+            .expect("the enemy is a map country");
+        assert!(
+            theirs.wars.contains(&country),
+            "{enemy:?} against {country:?} in {year}: {theirs:?}"
+        );
     }
     // Asking for an earlier year again rebuilds the simulator: same answer as the first time.
     assert_eq!(polity.facts(home, y0), Ok(f0));
@@ -166,23 +202,57 @@ fn known_people_of_the_home_keep_their_occupations() {
     let mut working = 0;
     for k in &home.people {
         let natural = format!("genesis.kin.{}", k.person_id.0);
-        let (_, p) = st.people.iter().find(|(_, p)| p.core.natural == natural).expect("every known person is in the world");
-        assert_eq!(p.core.occupation.as_deref(), k.occupation.as_ref().map(|o| o.as_str()), "{natural} ({})", k.relation.as_str());
+        let (_, p) = st
+            .people
+            .iter()
+            .find(|(_, p)| p.core.natural == natural)
+            .expect("every known person is in the world");
+        assert_eq!(
+            p.core.occupation.as_deref(),
+            k.occupation.as_ref().map(|o| o.as_str()),
+            "{natural} ({})",
+            k.relation.as_str()
+        );
         working += usize::from(k.occupation.is_some());
     }
     assert!(working > 0, "no known person of the home has an occupation");
-    assert_eq!(working, home.people.iter().filter(|k| known_person_works(k.relation.as_str())).count());
-    let head = st.people.iter().find(|(_, p)| p.core.natural == "genesis.head").expect("head").1;
+    assert_eq!(
+        working,
+        home.people
+            .iter()
+            .filter(|k| known_person_works(k.relation.as_str()))
+            .count()
+    );
+    let head = st
+        .people
+        .iter()
+        .find(|(_, p)| p.core.natural == "genesis.head")
+        .expect("head")
+        .1;
     let place = |p: &we_sim::state::Person| p.econ.job.as_ref().and_then(|j| j.place);
     assert!(place(head).is_some(), "the head has a workplace");
     for r in ["colleague", "boss"] {
-        let k = home.people.iter().find(|k| k.relation.as_str() == r).expect("every home has a colleague and a boss");
+        let k = home
+            .people
+            .iter()
+            .find(|k| k.relation.as_str() == r)
+            .expect("every home has a colleague and a boss");
         assert!(k.occupation.is_some(), "the {r} works with the head");
         let natural = format!("genesis.kin.{}", k.person_id.0);
-        let p = st.people.iter().find(|(_, p)| p.core.natural == natural).expect("a known person").1;
+        let p = st
+            .people
+            .iter()
+            .find(|(_, p)| p.core.natural == natural)
+            .expect("a known person")
+            .1;
         assert_eq!(place(p), place(head), "the {r} works where the head does");
     }
-    assert_eq!(head.core.occupation.as_deref(), Some(home.occupation.as_str()));
+    // Of a child it is the job of the parent who holds the home; the default spec asks for no child.
+    assert_eq!(home.holder, None, "the head earns his own living");
+    assert_eq!(
+        head.core.occupation.as_deref(),
+        Some(home.occupation.as_str())
+    );
 }
 
 /// REQ-COSMOS-10 and stubs:S16: the cataclysm schedule of a planet world has its regions peopled

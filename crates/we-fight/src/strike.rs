@@ -14,7 +14,9 @@ use we_contracts::actions::TargetRef;
 use we_contracts::body::Wound;
 use we_contracts::fight::*;
 use we_contracts::keys::ItemId;
-use we_contracts::scales::{CombatantKind, Defense, FightItemKind, FightStatus, GrabWhat, MoveMode, RelSide};
+use we_contracts::scales::{
+    CombatantKind, Defense, FightItemKind, FightStatus, GrabWhat, MoveMode, RelSide,
+};
 use we_core::gap::{Gap, Known};
 use we_core::id::ActorId;
 
@@ -28,7 +30,14 @@ pub fn pulled_apart(cx: &Cx, st: &FightState, holder: ActorId, target: ActorId) 
 
 /// Does the observer notice 'other' (s10 5.5 step 4)? One who is not able (fainted, dead, out) notices nobody,
 /// not even who holds him; for the others see 'able_notices'.
-pub fn noticed(cx: &Cx, st: &FightState, observer: ActorId, other: ActorId, rear: bool, source_db: Option<f64>) -> Known<bool> {
+pub fn noticed(
+    cx: &Cx,
+    st: &FightState,
+    observer: ActorId,
+    other: ActorId,
+    rear: bool,
+    source_db: Option<f64>,
+) -> Known<bool> {
     if !able(cx, st, observer) {
         return Known::Value(false);
     }
@@ -42,23 +51,43 @@ pub fn noticed(cx: &Cx, st: &FightState, observer: ActorId, other: ActorId, rear
 /// signal {distance, size = other's height, occluded = rear, source_db, ambient_db = env}: a rear
 /// attacker is out of sight, but a loud enough sound still gives it away. 'source_db' None = silent: only a
 /// melee strike has a level in the contract (`FightEnv.blow_db`), shots and steps have none.
-pub fn able_notices(cx: &Cx, st: &FightState, observer: ActorId, other: ActorId, rear: bool, source_db: Option<f64>) -> Known<bool> {
+pub fn able_notices(
+    cx: &Cx,
+    st: &FightState,
+    observer: ActorId,
+    other: ActorId,
+    rear: bool,
+    source_db: Option<f64>,
+) -> Known<bool> {
     if let Some(f) = cx.ctx.percepts {
         return Known::Value(f(observer, other));
     }
     let holds = |h: ActorId, t: ActorId| {
-        st.grabbed.get(&h).is_some_and(|g| g.target == t && g.what == GrabWhat::Body) && pulled_apart(cx, st, h, t).is_none()
+        st.grabbed
+            .get(&h)
+            .is_some_and(|g| g.target == t && g.what == GrabWhat::Body)
+            && pulled_apart(cx, st, h, t).is_none()
     };
     if holds(other, observer) || holds(observer, other) {
         return Known::Value(true);
     }
-    let Some(s) = st.bodies.get(&observer) else { return Known::Value(false) };
-    let Some(o) = st.bodies.get(&other) else { return Known::Gap(Gap::new("fight.no_sheet").about(other)) };
+    let Some(s) = st.bodies.get(&observer) else {
+        return Known::Value(false);
+    };
+    let Some(o) = st.bodies.get(&other) else {
+        return Known::Gap(Gap::new("fight.no_sheet").about(other));
+    };
     let d = match dist(cx, st, observer, other) {
         Known::Value(d) => d,
         Known::Gap(g) => return Known::Gap(g),
     };
-    let sig = FightSignal { distance_m: d, size_m: o.height_m, occluded: rear, source_db, ambient_db: st.env.ambient_db };
+    let sig = FightSignal {
+        distance_m: d,
+        size_m: o.height_m,
+        occluded: rear,
+        source_db,
+        ambient_db: st.env.ambient_db,
+    };
     cx.p.passive_attention(s, &sig, &st.env).map(|r| r.possible)
 }
 
@@ -68,47 +97,90 @@ fn defense_item(st: &FightState, a: ActorId) -> Option<ItemId> {
     hands
         .iter()
         .copied()
-        .find(|i| st.items.get(i).is_some_and(|x| x.kind == FightItemKind::Shield))
-        .or_else(|| hands.iter().copied().find(|i| st.items.get(i).is_some_and(|x| x.weapon.is_some())))
+        .find(|i| {
+            st.items
+                .get(i)
+                .is_some_and(|x| x.kind == FightItemKind::Shield)
+        })
+        .or_else(|| {
+            hands
+                .iter()
+                .copied()
+                .find(|i| st.items.get(i).is_some_and(|x| x.weapon.is_some()))
+        })
 }
 
 /// One strike of 'att' at 'def' against the snapshot 'st'. 'free' = a free strike at a leaver (rear, no
 /// defense).
-pub fn strike(cx: &Cx, st: &FightState, att: ActorId, def: ActorId, b: &mut Budgets, free: bool) -> Vec<Ev> {
+pub fn strike(
+    cx: &Cx,
+    st: &FightState,
+    att: ActorId,
+    def: ActorId,
+    b: &mut Budgets,
+    free: bool,
+) -> Vec<Ev> {
     let m = cx.m;
     // A free strike is a blow of its own: its dice never repeat the attacker's strike of the same moment
     // at the same foe (two blows, two exchanges in the attack ledger).
     let tag = if free { "free_strike" } else { "strike" };
     let tgt = Some(TargetRef::Actor(def));
     if !able(cx, st, att) {
-        return vec![Ev::new(Code::NoOption, m).actor(att).target(tgt).data(json!({"key": "strike", "why": "not_able"}))];
+        return vec![Ev::new(Code::NoOption, m)
+            .actor(att)
+            .target(tgt)
+            .data(json!({"key": "strike", "why": "not_able"}))];
     }
     if !st.bodies.contains_key(&def) {
-        return vec![Ev::new(Code::NoOption, m).actor(att).target(tgt).data(json!({"key": "strike", "why": "no_target"}))];
+        return vec![Ev::new(Code::NoOption, m)
+            .actor(att)
+            .target(tgt)
+            .data(json!({"key": "strike", "why": "no_target"}))];
     }
     let (w, item) = match wielded(cx, st, att) {
         Known::Value(x) => x,
-        Known::Gap(g) => return vec![Ev::new(Code::NoWeapon, m).actor(att).target(tgt.clone()).data(json!({"why": g.code.as_str()})), gap_ev(cx, &g, Some(att))],
+        Known::Gap(g) => {
+            return vec![
+                Ev::new(Code::NoWeapon, m)
+                    .actor(att)
+                    .target(tgt.clone())
+                    .data(json!({"why": g.code.as_str()})),
+                gap_ev(cx, &g, Some(att)),
+            ]
+        }
     };
     let mut d = match dist(cx, st, att, def) {
         Known::Value(d) => d,
         Known::Gap(g) => return vec![gap_ev(cx, &g, Some(att))],
     };
     if d > w.reach_m + 1e-9 {
-        return vec![Ev::new(Code::OutOfReach, m).actor(att).target(tgt).data(json!({"distance_m": d, "reach_m": w.reach_m, "weapon": w.key.as_str()}))];
+        return vec![Ev::new(Code::OutOfReach, m)
+            .actor(att)
+            .target(tgt)
+            .data(json!({"distance_m": d, "reach_m": w.reach_m, "weapon": w.key.as_str()}))];
     }
     // \[NEW\] A missile shot at a foe within arm reach is awkward (FightParams.point_blank_disadvantage).
     let ranged = w.range_m;
-    let point_blank = ranged.is_some() && arm_reach(cx, st, att).value().is_some_and(|r| d <= r + 1e-9);
+    let point_blank = ranged.is_some()
+        && arm_reach(cx, st, att)
+            .value()
+            .is_some_and(|r| d <= r + 1e-9);
     let mut out = Vec::new();
     // 2. cover
     let mut defender = def;
     if let Some(&c) = st.covers.get(&def) {
         if c != att && able(cx, st, c) {
-            match (body_width(st, def).zip(body_width(st, c)), pos(st, att), pos(st, def), pos(st, c)) {
+            match (
+                body_width(st, def).zip(body_width(st, c)),
+                pos(st, att),
+                pos(st, def),
+                pos(st, c),
+            ) {
                 (Known::Value((ww, wc)), Some(pa), Some(pw), Some(pc)) => {
                     let share = intercept_share(pa, pw, pc, ww, wc);
-                    if share > 0.0 && f64::from(cx.d100(("cover", m, att, def, c))) <= (100.0 * share).round() {
+                    if share > 0.0
+                        && f64::from(cx.d100(("cover", m, att, def, c))) <= (100.0 * share).round()
+                    {
                         defender = c;
                         out.push(Ev::new(Code::CoverTaken, m).actor(c).target(Some(TargetRef::Actor(def))).data(json!({"share": share, "attacker": serde_json::to_value(att).unwrap_or_default()})));
                         if let Known::Value(nd) = dist(cx, st, att, c) {
@@ -123,7 +195,12 @@ pub fn strike(cx: &Cx, st: &FightState, att: ActorId, def: ActorId, b: &mut Budg
     }
     // 3. side
     let side = if free
-        || st.rear.get(&att).is_some_and(|r| r.of.contains(&defender) && r.facing.get(&defender).is_some_and(|f| (f.deg() - facing(st, defender).deg()).abs() < 1e-9)) {
+        || st.rear.get(&att).is_some_and(|r| {
+            r.of.contains(&defender)
+                && r.facing
+                    .get(&defender)
+                    .is_some_and(|f| (f.deg() - facing(st, defender).deg()).abs() < 1e-9)
+        }) {
         RelSide::Rear
     } else {
         match rel_side(cx, st, defender, att) {
@@ -135,7 +212,11 @@ pub fn strike(cx: &Cx, st: &FightState, att: ActorId, def: ActorId, b: &mut Budg
         }
     };
     // 4. awareness ('blow_db' is the level of a melee blow; a shot has none in the contract)
-    let blow_db = if ranged.is_some() { None } else { st.env.blow_db };
+    let blow_db = if ranged.is_some() {
+        None
+    } else {
+        st.env.blow_db
+    };
     let aware = if free {
         false
     } else {
@@ -151,28 +232,50 @@ pub fn strike(cx: &Cx, st: &FightState, att: ActorId, def: ActorId, b: &mut Budg
     let mut defense = None;
     if aware && !st.has_status(defender, FightStatus::Frozen) {
         let parry_kit = defense_item(st, defender).is_some();
-        let kind = if parry_kit && side != RelSide::Rear { Defense::Parry } else { Defense::Dodge };
+        let kind = if parry_kit && side != RelSide::Rear {
+            Defense::Parry
+        } else {
+            Defense::Dodge
+        };
         if let Known::Value(t) = budget(cx, st, b, defender) {
             if cx.p.spend(t, TurnSpend::Reaction, 1.0) {
                 defense = Some(kind);
             }
         }
     }
-    let def_item = if defense == Some(Defense::Parry) { defense_item(st, defender) } else { None };
+    let def_item = if defense == Some(Defense::Parry) {
+        defense_item(st, defender)
+    } else {
+        None
+    };
     // 6. physics
-    let (Some(sa), Some(sd)) = (st.bodies.get(&att), st.bodies.get(&defender)) else { return out };
-    let armor = st.gear.get(&defender).map(|g| g.worn.clone()).unwrap_or_default();
+    let (Some(sa), Some(sd)) = (st.bodies.get(&att), st.bodies.get(&defender)) else {
+        return out;
+    };
+    let armor = st
+        .gear
+        .get(&defender)
+        .map(|g| g.worn.clone())
+        .unwrap_or_default();
     let spec = StrikeSpec {
         weapon: w.key.clone(),
         defense,
         anticipated: aware,
         advantage: 0,
-        disadvantage: if point_blank { cx.ctx.params.point_blank_disadvantage } else { 0 },
+        disadvantage: if point_blank {
+            cx.ctx.params.point_blank_disadvantage
+        } else {
+            0
+        },
         defense_disadvantage: u32::from(side == RelSide::Flank && defense.is_some()),
         armor,
         distance_m: d,
+        sharp: item.and_then(|i| st.items.get(&i)).is_some_and(|x| x.sharp),
     };
-    let r = match cx.p.strike_wound(sa, sd, &spec, cx.key((tag, m, att, defender)), &st.env) {
+    let r = match cx
+        .p
+        .strike_wound(sa, sd, &spec, cx.key((tag, m, att, defender)), &st.env)
+    {
         Known::Value(r) => r,
         Known::Gap(g) => {
             out.push(gap_ev(cx, &g, Some(att)));
@@ -191,7 +294,13 @@ pub fn strike(cx: &Cx, st: &FightState, att: ActorId, def: ActorId, b: &mut Budg
         let mut ops = Vec::new();
         // A wound id comes from the dice key of its blow. When the sheet held the id before the blow, an earlier
         // blow had the same key (a scene key used twice): the sheet cannot take this wound, and a gap tells it.
-        let refused = |who: ActorId, w: &Wound| gap_ev(cx, &Gap::new("fight.wound_id").about(format!("{who} {}", w.id)), Some(who));
+        let refused = |who: ActorId, w: &Wound| {
+            gap_ev(
+                cx,
+                &Gap::new("fight.wound_id").about(format!("{who} {}", w.id)),
+                Some(who),
+            )
+        };
         let held = |s: &ActorSheet, w: &Wound| s.wounds.iter().any(|x| x.id == w.id);
         let mut new_wounds: Vec<Wound> = Vec::new();
         for wd in r.sheet.wounds.iter().chain(r.wound.iter()) {
@@ -218,7 +327,15 @@ pub fn strike(cx: &Cx, st: &FightState, att: ActorId, def: ActorId, b: &mut Budg
             }
         }
         let code = if free { Code::FreeStrike } else { Code::Hit };
-        out.push(Ev::new(code, m).actor(att).target(dt.clone()).part(r.part).sound(Some(Sound::Blow)).data(data).ops(ops));
+        out.push(
+            Ev::new(code, m)
+                .actor(att)
+                .target(dt.clone())
+                .part(r.part)
+                .sound(Some(Sound::Blow))
+                .data(data)
+                .ops(ops),
+        );
         for wd in &new_wounds {
             out.push(Ev::new(Code::Wound, m).actor(defender).target(Some(TargetRef::Actor(att))).part(wd.part).data(json!({"kind": wd.kind.key(), "severity": wd.severity, "bleed_ml_min": wd.bleed_ml_min, "id": wd.id.0})));
         }
@@ -238,7 +355,13 @@ pub fn strike(cx: &Cx, st: &FightState, att: ActorId, def: ActorId, b: &mut Budg
             Some(Defense::Dodge) if r.attack.degree.is_success() => Code::Dodged,
             _ => Code::Miss,
         };
-        out.push(Ev::new(code, m).actor(att).target(dt).sound(Some(Sound::Blow)).data(data));
+        out.push(
+            Ev::new(code, m)
+                .actor(att)
+                .target(dt)
+                .sound(Some(Sound::Blow))
+                .data(data),
+        );
     }
     out
 }
@@ -253,7 +376,9 @@ pub fn free_strikes(cx: &Cx, st: &FightState, leaver: ActorId, b: &mut Budgets) 
         if !able(cx, st, e) || out_of_it(st, e) || st.has_status(e, FightStatus::Panic) {
             continue;
         }
-        let Some(d) = dist(cx, st, e, leaver).value() else { continue };
+        let Some(d) = dist(cx, st, e, leaver).value() else {
+            continue;
+        };
         match melee_reach(cx, st, e) {
             Known::Value(r) if d <= r + 1e-9 => who.push(e),
             Known::Value(_) => {}
@@ -292,7 +417,9 @@ fn prey_kind(st: &FightState, prey: ActorId) -> Option<DietItem> {
 
 /// Hungry, both able, prey in the diet, prey noticed (s10 5.11; hunger and diet are FighterInfo's).
 pub fn wants_to_attack(cx: &Cx, st: &FightState, beast: ActorId, prey: ActorId) -> Known<bool> {
-    let Some(info) = st.info.get(&beast) else { return Known::Value(false) };
+    let Some(info) = st.info.get(&beast) else {
+        return Known::Value(false);
+    };
     if !hunting(st, beast) || !able(cx, st, beast) || !able(cx, st, prey) {
         return Known::Value(false);
     }
@@ -310,16 +437,29 @@ pub fn choose_prey(cx: &Cx, st: &FightState, beast: ActorId) -> Option<ActorId> 
         .copied()
         .filter(|x| *x != beast && side(st, *x) != side(st, beast))
         .filter(|x| wants_to_attack(cx, st, beast, *x).value().unwrap_or(false))
-        .filter_map(|x| dist(cx, st, beast, x).value().map(|d| (d, cx.d100(("prey", cx.m, beast, x)), x)))
+        .filter_map(|x| {
+            dist(cx, st, beast, x)
+                .value()
+                .map(|d| (d, cx.d100(("prey", cx.m, beast, x)), x))
+        })
         .collect();
     rows.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
     rows.first().map(|r| r.2)
 }
 
 /// A beast attack: event, closing in up to its run budget if beyond reach, then a strike if in reach.
-pub fn beast_attack(cx: &Cx, st: &FightState, beast: ActorId, prey: ActorId, b: &mut Budgets) -> Vec<Ev> {
+pub fn beast_attack(
+    cx: &Cx,
+    st: &FightState,
+    beast: ActorId,
+    prey: ActorId,
+    b: &mut Budgets,
+) -> Vec<Ev> {
     let m = cx.m;
-    let mut out = vec![Ev::new(Code::BeastAttack, m).actor(beast).on(prey).sound(Some(Sound::Growl))];
+    let mut out = vec![Ev::new(Code::BeastAttack, m)
+        .actor(beast)
+        .on(prey)
+        .sound(Some(Sound::Growl))];
     let (r, d) = match reach(cx, st, beast).zip(dist(cx, st, beast, prey)) {
         Known::Value(x) => x,
         Known::Gap(g) => {
@@ -337,13 +477,22 @@ pub fn beast_attack(cx: &Cx, st: &FightState, beast: ActorId, prey: ActorId, b: 
             }
         };
         let (Some(pb), Some(pp)) = (pos(st, beast), pos(st, prey)) else {
-            out.push(gap_ev(cx, &Gap::new("fight.position").about(beast), Some(beast)));
+            out.push(gap_ev(
+                cx,
+                &Gap::new("fight.position").about(beast),
+                Some(beast),
+            ));
             return out;
         };
         let go = limit.min(d - r);
         let point = toward(pb, pp, go);
         crate::turns::spend_move(cx, st, b, beast, go);
-        let e = Ev::new(Code::Step, m).actor(beast).on(prey).sound(Some(Sound::Steps)).data(json!({"moved_m": go})).op(Op::Pos(beast, point));
+        let e = Ev::new(Code::Step, m)
+            .actor(beast)
+            .on(prey)
+            .sound(Some(Sound::Steps))
+            .data(json!({"moved_m": go}))
+            .op(Op::Pos(beast, point));
         apply(&mut cur, &e.ops, cx.p);
         out.push(e);
         if point.dist(pp) > r + 1e-9 {
@@ -374,25 +523,51 @@ mod tests {
     /// Fighter 2 at the origin facing north (+y), fighter 1 of another side 'y' metres north of it, in
     /// daylight where a blow is loud.
     fn state(y: f64) -> FightState {
-        let mut st = fight_state(&[(p(1), Xy::new(0.0, y), SideId(1)), (p(2), Xy::new(0.0, 0.0), SideId(2))]);
+        let mut st = fight_state(&[
+            (p(1), Xy::new(0.0, y), SideId(1)),
+            (p(2), Xy::new(0.0, 0.0), SideId(2)),
+        ]);
         st.env.blow_db = Some(80.0);
         st
     }
 
     /// Put a weapon of this key in the first hand.
     fn arm(st: &mut FightState, n: u64, key: &str) {
-        let item = FightItem { kind: FightItemKind::Weapon, weapon: Some(WeaponKey::new(key).unwrap()), mass_kg: 1.0, width_m: None, pos: None, wet_mass_kg: None, consumed: false };
+        let item = FightItem {
+            kind: FightItemKind::Weapon,
+            weapon: Some(WeaponKey::new(key).unwrap()),
+            mass_kg: 1.0,
+            width_m: None,
+            pos: None,
+            wet_mass_kg: None,
+            consumed: false,
+            sharp: false,
+        };
         st.items.insert(ItemId(n), item);
-        st.gear.insert(p(n), Gear { hands: vec![Some(ItemId(n)), None], worn: vec![], carried: vec![] });
+        st.gear.insert(
+            p(n),
+            Gear {
+                hands: vec![Some(ItemId(n)), None],
+                worn: vec![],
+                carried: vec![],
+            },
+        );
     }
 
     /// Whether fighter 2 is aware of the one strike of fighter 1.
     fn aware(cx: &Cx, st: &FightState) -> bool {
         // each call is a world of its own: the ledger refuses another strike under the same key
         let k = KernelPorts::new();
-        let cx = Cx { p: &k, ctx: cx.ctx, m: cx.m };
+        let cx = Cx {
+            p: &k,
+            ctx: cx.ctx,
+            m: cx.m,
+        };
         let out = strike(&cx, st, p(1), p(2), &mut Budgets::new(), false);
-        let told: Vec<_> = out.iter().filter_map(|e| e.event.data.get().get("aware").and_then(|v| v.as_bool())).collect();
+        let told: Vec<_> = out
+            .iter()
+            .filter_map(|e| e.event.data.get().get("aware").and_then(|v| v.as_bool()))
+            .collect();
         assert_eq!(told.len(), 1, "one strike");
         told[0]
     }
@@ -401,30 +576,64 @@ mod tests {
     fn a_hold_gives_a_silent_rear_attacker_away() {
         let k = KernelPorts::new();
         let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
-        let cx = Cx { p: &k, ctx: &ctx, m: 0 };
+        let cx = Cx {
+            p: &k,
+            ctx: &ctx,
+            m: 0,
+        };
         let aware = |hold: Option<(ActorId, ActorId, GrabWhat)>| {
             let mut st = state(-0.5);
             st.env.blow_db = None;
             if let Some((h, target, what)) = hold {
-                st.grabbed.insert(h, Grab { target, what, item: None });
+                st.grabbed.insert(
+                    h,
+                    Grab {
+                        target,
+                        what,
+                        item: None,
+                    },
+                );
             }
             aware(&cx, &st)
         };
         assert!(!aware(None), "behind the back, silent, not touching");
-        assert!(aware(Some((p(1), p(2), GrabWhat::Body))), "held by the attacker");
-        assert!(aware(Some((p(2), p(1), GrabWhat::Body))), "holding the attacker");
-        assert!(!aware(Some((p(1), p(2), GrabWhat::Item))), "a grip on a thing is no touch of the body");
+        assert!(
+            aware(Some((p(1), p(2), GrabWhat::Body))),
+            "held by the attacker"
+        );
+        assert!(
+            aware(Some((p(2), p(1), GrabWhat::Body))),
+            "holding the attacker"
+        );
+        assert!(
+            !aware(Some((p(1), p(2), GrabWhat::Item))),
+            "a grip on a thing is no touch of the body"
+        );
     }
 
     #[test]
     fn a_fainted_body_notices_nobody_not_even_its_holder() {
         let k = KernelPorts::new();
         let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
-        let cx = Cx { p: &k, ctx: &ctx, m: 0 };
+        let cx = Cx {
+            p: &k,
+            ctx: &ctx,
+            m: 0,
+        };
         let mut st = state(0.5);
-        st.grabbed.insert(p(1), Grab { target: p(2), what: GrabWhat::Body, item: None });
+        st.grabbed.insert(
+            p(1),
+            Grab {
+                target: p(2),
+                what: GrabWhat::Body,
+                item: None,
+            },
+        );
         assert!(aware(&cx, &st), "awake, held and struck from the front");
-        st.status.entry(p(2)).or_default().insert(FightStatus::Fainted);
+        st.status
+            .entry(p(2))
+            .or_default()
+            .insert(FightStatus::Fainted);
         assert!(!aware(&cx, &st));
     }
 
@@ -432,54 +641,111 @@ mod tests {
     fn a_holder_who_walks_out_of_the_hold_unseen_is_gone_in_the_same_moment() {
         let k = KernelPorts::new();
         let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
-        let cx = Cx { p: &k, ctx: &ctx, m: 0 };
+        let cx = Cx {
+            p: &k,
+            ctx: &ctx,
+            m: 0,
+        };
         let mut st = state(-0.5);
-        st.grabbed.insert(p(1), Grab { target: p(2), what: GrabWhat::Body, item: None });
+        st.grabbed.insert(
+            p(1),
+            Grab {
+                target: p(2),
+                what: GrabWhat::Body,
+                item: None,
+            },
+        );
         // the held one has no reaction left for a free strike
-        st.turns.insert(p(2), TurnBudget { action: 0, reaction: 0, move_m: 0.0 });
-        assert_eq!(escaped(&cx, &st, p(1), &[]).value(), Some(false), "within the hold it is touched");
+        st.turns.insert(
+            p(2),
+            TurnBudget {
+                action: 0,
+                reaction: 0,
+                move_m: 0.0,
+            },
+        );
+        assert_eq!(
+            escaped(&cx, &st, p(1), &[]).value(),
+            Some(false),
+            "within the hold it is touched"
+        );
         assert!(release_far(&cx, &st).is_empty());
 
         let evs = retreat(&cx, &st, p(1), p(2), &mut Budgets::new(), &[]);
-        assert_eq!(evs.iter().map(|e| e.code().unwrap()).collect::<Vec<_>>(), vec![Code::Retreat, Code::Fled]);
+        assert_eq!(
+            evs.iter().map(|e| e.code().unwrap()).collect::<Vec<_>>(),
+            vec![Code::Retreat, Code::Fled]
+        );
         // the end of the same moment drops the hold for the same reason
         for e in &evs {
             apply(&mut st, &e.ops, &k);
         }
-        assert_eq!(release_far(&cx, &st).iter().map(|e| e.code().unwrap()).collect::<Vec<_>>(), vec![Code::Released]);
+        assert_eq!(
+            release_far(&cx, &st)
+                .iter()
+                .map(|e| e.code().unwrap())
+                .collect::<Vec<_>>(),
+            vec![Code::Released]
+        );
     }
 
     #[test]
     fn a_shot_from_behind_does_not_sound_like_a_melee_blow() {
         let k = KernelPorts::new();
         let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
-        let cx = Cx { p: &k, ctx: &ctx, m: 0 };
+        let cx = Cx {
+            p: &k,
+            ctx: &ctx,
+            m: 0,
+        };
         // at 60 m the level of a melee blow would still be over the background ...
         let mut far = state(-60.0);
         arm(&mut far, 1, "longbow_arrow");
-        assert_eq!(noticed(&cx, &far, p(2), p(1), true, far.env.blow_db).value(), Some(true));
+        assert_eq!(
+            noticed(&cx, &far, p(2), p(1), true, far.env.blow_db).value(),
+            Some(true)
+        );
         // ... but the arrow is no such blow, from there or from right behind
         assert!(!aware(&cx, &far));
         let mut near = state(-0.5);
         arm(&mut near, 1, "longbow_arrow");
         assert!(!aware(&cx, &near));
-        assert!(aware(&cx, &state(-0.5)), "the fist from the same place is heard");
+        assert!(
+            aware(&cx, &state(-0.5)),
+            "the fist from the same place is heard"
+        );
     }
 
     #[test]
     fn an_unknown_reach_of_an_enemy_is_a_gap_at_a_free_strike() {
         let ports = StubPorts::default();
         let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
-        let cx = Cx { p: &ports, ctx: &ctx, m: 0 };
+        let cx = Cx {
+            p: &ports,
+            ctx: &ctx,
+            m: 0,
+        };
         // the enemies 2 and 3 stand half a metre from the leaver 1
-        let mut st = fight_state(&[(p(1), Xy::new(0.0, 0.0), SideId(1)), (p(2), Xy::new(0.0, 0.5), SideId(2)), (p(3), Xy::new(0.5, 0.0), SideId(2))]);
+        let mut st = fight_state(&[
+            (p(1), Xy::new(0.0, 0.0), SideId(1)),
+            (p(2), Xy::new(0.0, 0.5), SideId(2)),
+            (p(3), Xy::new(0.5, 0.0), SideId(2)),
+        ]);
         let told = |st: &FightState, code: Code| -> Vec<ActorId> {
-            free_strikes(&cx, st, p(1), &mut Budgets::new()).iter().filter(|e| e.code() == Some(code)).filter_map(|e| e.event.actor).collect()
+            free_strikes(&cx, st, p(1), &mut Budgets::new())
+                .iter()
+                .filter(|e| e.code() == Some(code))
+                .filter_map(|e| e.event.actor)
+                .collect()
         };
         assert_eq!(told(&st, Code::Gap), vec![]);
         assert_eq!(told(&st, Code::FreeStrike).len(), 2);
         arm(&mut st, 2, "no_such_weapon");
-        assert_eq!(told(&st, Code::Gap), vec![p(2)], "nobody knows whether it reaches the leaver");
+        assert_eq!(
+            told(&st, Code::Gap),
+            vec![p(2)],
+            "nobody knows whether it reaches the leaver"
+        );
         assert_eq!(told(&st, Code::FreeStrike), vec![p(3)]);
     }
 
@@ -487,14 +753,28 @@ mod tests {
     fn an_unknown_turn_budget_of_an_enemy_is_a_gap_at_a_free_strike() {
         let k = KernelPorts::new();
         let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
-        let cx = Cx { p: &k, ctx: &ctx, m: 0 };
+        let cx = Cx {
+            p: &k,
+            ctx: &ctx,
+            m: 0,
+        };
         let codes = |st: &FightState| -> Vec<(Code, ActorId)> {
-            free_strikes(&cx, st, p(2), &mut Budgets::new()).iter().filter_map(|e| Some((e.code()?, e.event.actor?))).collect()
+            free_strikes(&cx, st, p(2), &mut Budgets::new())
+                .iter()
+                .filter_map(|e| Some((e.code()?, e.event.actor?)))
+                .collect()
         };
         let mut st = state(0.5);
         assert!(!codes(&st).iter().any(|(c, _)| *c == Code::Gap));
         // a reaction already spent is known: no strike and no gap
-        st.turns.insert(p(1), TurnBudget { action: 0, reaction: 0, move_m: 0.0 });
+        st.turns.insert(
+            p(1),
+            TurnBudget {
+                action: 0,
+                reaction: 0,
+                move_m: 0.0,
+            },
+        );
         assert_eq!(codes(&st), vec![]);
         // the kernel refuses a body without mass, so nobody knows whether a reaction is left
         st.turns.clear();
@@ -505,7 +785,14 @@ mod tests {
 
     /// A free strike of fighter 1 at fighter 2 in the moment 'm' of the fight 'ctx'; 'st' takes its ops.
     fn blow(ports: &dyn FightPorts, ctx: &FightCtx, m: u32, st: &mut FightState) -> Vec<Ev> {
-        let evs = strike(&Cx { p: ports, ctx, m }, st, p(1), p(2), &mut Budgets::new(), true);
+        let evs = strike(
+            &Cx { p: ports, ctx, m },
+            st,
+            p(1),
+            p(2),
+            &mut Budgets::new(),
+            true,
+        );
         for e in &evs {
             apply(st, &e.ops, ports);
         }
@@ -523,13 +810,18 @@ mod tests {
 
     /// The fighters of the events with this code.
     fn told(evs: &[Ev], code: Code) -> Vec<ActorId> {
-        evs.iter().filter(|e| e.code() == Some(code)).filter_map(|e| e.event.actor).collect()
+        evs.iter()
+            .filter(|e| e.code() == Some(code))
+            .filter_map(|e| e.event.actor)
+            .collect()
     }
 
     /// Whether the events tell the gap of this refused wound.
     fn refused(evs: &[Ev], who: ActorId, id: WoundId) -> bool {
         let data = json!({"what": "fight.wound_id", "about": format!("{who} {id}")});
-        evs.iter().any(|e| e.code() == Some(Code::Gap) && e.event.actor == Some(who) && *e.event.data.get() == data)
+        evs.iter().any(|e| {
+            e.code() == Some(Code::Gap) && e.event.actor == Some(who) && *e.event.data.get() == data
+        })
     }
 
     /// Two fights of the same people under one key: the second repeats the wound ids of the first, and a wound
@@ -544,13 +836,32 @@ mod tests {
         let first = blow(&stub, &used, 0, &mut st);
         let new = wounds(&first);
         assert_eq!(new.iter().map(|x| x.0).collect::<Vec<_>>(), vec![p(2)]);
-        assert_eq!((told(&first, Code::Wound), told(&first, Code::Gap)), (vec![p(2)], vec![]));
+        assert_eq!(
+            (told(&first, Code::Wound), told(&first, Code::Gap)),
+            (vec![p(2)], vec![])
+        );
         let again = blow(&stub, &used, 0, &mut st);
-        assert_eq!(told(&again, Code::FreeStrike), vec![p(1)], "the blow still lands");
-        assert_eq!((wounds(&again), told(&again, Code::Wound), told(&again, Code::Gap)), (vec![], vec![], vec![p(2)]));
+        assert_eq!(
+            told(&again, Code::FreeStrike),
+            vec![p(1)],
+            "the blow still lands"
+        );
+        assert_eq!(
+            (
+                wounds(&again),
+                told(&again, Code::Wound),
+                told(&again, Code::Gap)
+            ),
+            (vec![], vec![], vec![p(2)])
+        );
         assert!(refused(&again, p(2), new[0].1));
         // under a key of its own the second fight wounds him again
-        let other = blow(&stub, &FightCtx::new(Stream::root(WorldSeed(8)), 3.0), 0, &mut st);
+        let other = blow(
+            &stub,
+            &FightCtx::new(Stream::root(WorldSeed(8)), 3.0),
+            0,
+            &mut st,
+        );
         assert_eq!((wounds(&other).len(), told(&other, Code::Gap)), (1, vec![]));
         assert_eq!(st.bodies[&p(2)].wounds.len(), 2);
 
@@ -561,10 +872,15 @@ mod tests {
             st.gear.get_mut(&p(2)).unwrap().worn = vec![WeaponKey::new("mail").unwrap()];
             let first = blow(&KernelPorts::new(), &used, m, &mut st);
             assert_eq!(told(&first, Code::Gap), vec![], "moment {m}");
-            let Some((_, hand)) = wounds(&first).into_iter().find(|(a, _)| *a == p(1)) else { continue };
+            let Some((_, hand)) = wounds(&first).into_iter().find(|(a, _)| *a == p(1)) else {
+                continue;
+            };
             // each fight has ports of its own, so their ledger does not refuse the repeated blow
             let again = blow(&KernelPorts::new(), &used, m, &mut st);
-            assert!(!told(&again, Code::Wound).contains(&p(1)), "moment {m}: the hand has no second wound to tell");
+            assert!(
+                !told(&again, Code::Wound).contains(&p(1)),
+                "moment {m}: the hand has no second wound to tell"
+            );
             seen += usize::from(refused(&again, p(1), hand));
         }
         assert!(seen > 0, "no blow hurt the hand in both fights");
@@ -574,10 +890,17 @@ mod tests {
     fn the_blow_level_does_not_give_a_leaver_away() {
         let k = KernelPorts::new();
         let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
-        let cx = Cx { p: &k, ctx: &ctx, m: 0 };
+        let cx = Cx {
+            p: &k,
+            ctx: &ctx,
+            m: 0,
+        };
         let behind = state(-5.0);
         // the same signal with the blow's sound would be heard at that distance ...
-        assert_eq!(noticed(&cx, &behind, p(2), p(1), true, behind.env.blow_db).value(), Some(true));
+        assert_eq!(
+            noticed(&cx, &behind, p(2), p(1), true, behind.env.blow_db).value(),
+            Some(true)
+        );
         // ... but leaving is not a blow: out of sight, the leaver is gone
         assert_eq!(escaped(&cx, &behind, p(1), &[]).value(), Some(true));
         // in plain sight it is not

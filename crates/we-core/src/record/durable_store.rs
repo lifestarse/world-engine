@@ -4,7 +4,10 @@ use super::*;
 
 impl DirStore {
     pub(super) fn write_anchor(&self, h: Head) -> Result<(), StoreError> {
-        let a = AnchorFile { seq: h.seq.0, head: h.hash.hex() };
+        let a = AnchorFile {
+            seq: h.seq.0,
+            head: h.hash.hex(),
+        };
         put_file(&self.anchor_path(), &canon::to_canon_bytes(&a)?)
     }
 
@@ -29,7 +32,11 @@ impl EventStore for DirStore {
         self.head
     }
 
-    fn append(&mut self, rows: &[Row], snapshot: Option<&SnapshotWrite>) -> Result<Head, StoreError> {
+    fn append(
+        &mut self,
+        rows: &[Row],
+        snapshot: Option<&SnapshotWrite>,
+    ) -> Result<Head, StoreError> {
         if self.read_only {
             return Err(StoreError::ReadOnly("store opened read-only".into()));
         }
@@ -75,9 +82,16 @@ impl EventStore for DirStore {
                 if i == rows.len() {
                     // The commit point of the whole batch: written with (and after) its last row.
                     let last = &rows[rows.len() - 1];
-                    buf.extend_from_slice(&commit_line(Head { seq: last.seq, hash: last.hash }));
+                    buf.extend_from_slice(&commit_line(Head {
+                        seq: last.seq,
+                        hash: last.hash,
+                    }));
                 }
-                let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(io_err)?;
+                let mut f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                    .map_err(io_err)?;
                 f.write_all(&buf).map_err(io_err)?;
                 f.sync_all().map_err(io_err)?;
             }
@@ -117,7 +131,10 @@ impl EventStore for DirStore {
             }
         }
         let last = &rows[rows.len() - 1];
-        self.head = Head { seq: last.seq, hash: last.hash };
+        self.head = Head {
+            seq: last.seq,
+            hash: last.hash,
+        };
         if let Err(e) = self.write_anchor(self.head) {
             lag.push(format!("anchor not written: {e}"));
         }
@@ -134,10 +151,16 @@ impl EventStore for DirStore {
         let mut out = Vec::with_capacity((to.0 - from.0 + 1).min(1 << 16) as usize);
         for k in seg_of(from)..=seg_of(to) {
             let scan = self.read_segment(k)?;
-            out.extend(scan.rows.into_iter().filter(|r| r.seq >= from && r.seq <= to));
+            out.extend(
+                scan.rows
+                    .into_iter()
+                    .filter(|r| r.seq >= from && r.seq <= to),
+            );
         }
         if out.len() as u64 != to.0 - from.0 + 1 {
-            return Err(StoreError::Corrupt(format!("rows {from}..={to} incomplete")));
+            return Err(StoreError::Corrupt(format!(
+                "rows {from}..={to} incomplete"
+            )));
         }
         Ok(out)
     }
@@ -165,7 +188,10 @@ impl EventStore for DirStore {
         for e in entries {
             let e = e.map_err(io_err)?;
             let name = e.file_name().to_string_lossy().to_string();
-            if let Some(s) = name.strip_suffix(".json").and_then(|s| s.parse::<u64>().ok()) {
+            if let Some(s) = name
+                .strip_suffix(".json")
+                .and_then(|s| s.parse::<u64>().ok())
+            {
                 if s <= self.head.seq.0 {
                     out.insert(EventSeq(s));
                 }
@@ -181,7 +207,9 @@ impl EventStore for DirStore {
         if seq <= self.head.seq {
             if let Some(old) = read_opt(&p)? {
                 if old != bytes {
-                    return Err(StoreError::Corrupt(format!("checkpoint at {seq} already exists")));
+                    return Err(StoreError::Corrupt(format!(
+                        "checkpoint at {seq} already exists"
+                    )));
                 }
                 return Ok(());
             }
@@ -195,15 +223,27 @@ impl EventStore for DirStore {
         read_opt(&self.checkpoint_path(seq))
     }
     fn anchor(&self) -> Result<Option<Head>, StoreError> {
-        let Some(b) = read_opt(&self.anchor_path())? else { return Ok(None) };
-        let a: AnchorFile = serde_json::from_slice(&b).map_err(|_| StoreError::Corrupt("anchor malformed".into()))?;
-        let hash = Hash128::from_hex(&a.head).ok_or_else(|| StoreError::Corrupt("anchor malformed".into()))?;
-        Ok(Some(Head { seq: EventSeq(a.seq), hash }))
+        if let Some(a) = self.anchor_read {
+            return Ok(Some(a));
+        }
+        let Some(b) = read_opt(&self.anchor_path())? else {
+            return Ok(None);
+        };
+        let a: AnchorFile = serde_json::from_slice(&b)
+            .map_err(|_| StoreError::Corrupt("anchor malformed".into()))?;
+        let hash = Hash128::from_hex(&a.head)
+            .ok_or_else(|| StoreError::Corrupt("anchor malformed".into()))?;
+        Ok(Some(Head {
+            seq: EventSeq(a.seq),
+            hash,
+        }))
     }
     fn manifest(&self) -> Result<Option<Versions>, StoreError> {
         match read_opt(&self.manifest_path())? {
             None => Ok(None),
-            Some(b) => serde_json::from_slice(&b).map(Some).map_err(|e| StoreError::Corrupt(format!("manifest: {e}"))),
+            Some(b) => serde_json::from_slice(&b)
+                .map(Some)
+                .map_err(|e| StoreError::Corrupt(format!("manifest: {e}"))),
         }
     }
     fn anchor_lag(&self) -> Option<String> {

@@ -186,6 +186,7 @@ fn a_controller_inside_a_scene_decides_every_moment() {
         to: None,
         lang: None,
         about: None,
+        content: None,
     });
     e.submit(c, say).unwrap();
     let r = e.run_until_decision(Span::minutes(30)).unwrap();
@@ -360,7 +361,10 @@ fn two_controllers_talk_and_a_third_person_is_admitted() {
         6,
     );
     let id = e.open_scene(spec).unwrap();
-    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().waiting, vec![ca, cb]);
+    assert_eq!(
+        e.run_until_decision(Span::minutes(5)).unwrap().waiting,
+        vec![ca, cb]
+    );
     let mut hello = Intent::wait();
     hello.speech = Some(Speech {
         act: SpeechAct::Greeting,
@@ -369,6 +373,7 @@ fn two_controllers_talk_and_a_third_person_is_admitted() {
         to: None,
         lang: None,
         about: None,
+        content: None,
     });
     e.submit(ca, hello).unwrap();
     // The moment waits for the second controller.
@@ -464,10 +469,21 @@ fn run_rejected(
     rejecting: &[we_links::LinkId],
     point: we_links::Point,
     from_moment: u32,
-) -> (Engine<MemStore>, we_core::id::SceneId, we_world::StepReport, Vec<PersonId>) {
+) -> (
+    Engine<MemStore>,
+    we_core::id::SceneId,
+    we_world::StepReport,
+    Vec<PersonId>,
+) {
     let links = rejecting
         .iter()
-        .map(|&link| Box::new(Rejects { link, point, from_moment }) as Box<dyn we_links::Link>)
+        .map(|&link| {
+            Box::new(Rejects {
+                link,
+                point,
+                from_moment,
+            }) as Box<dyn we_links::Link>
+        })
         .collect();
     let reg = we_links::LinkRegistry::build(links).unwrap();
     let mut e = bare(61, 4);
@@ -559,7 +575,10 @@ fn the_missing_inputs_of_a_scene_are_gaps_of_the_world() {
     let (mut e, spec, p) = world();
     let who = e.attach(p[0], ControlMode::External).unwrap();
     let id = e.open_scene(spec).unwrap();
-    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().waiting, vec![who]);
+    assert_eq!(
+        e.run_until_decision(Span::minutes(5)).unwrap().waiting,
+        vec![who]
+    );
     assert!(logged(&e).is_empty());
     e.submit(who, Intent::wait()).unwrap();
     assert!(e.god().scene(id).is_some_and(|r| r.scene.moment >= 1));
@@ -569,7 +588,10 @@ fn the_missing_inputs_of_a_scene_are_gaps_of_the_world() {
     e.open_scene(spec).unwrap();
     e.run_until_decision(Span::minutes(20)).unwrap();
     assert!(e.open_scenes().is_empty());
-    assert_eq!(logged(&e), ["test.moment:Perception: x", "test.end:Perception: x"]);
+    assert_eq!(
+        logged(&e),
+        ["test.moment:Perception: x", "test.end:Perception: x"]
+    );
 }
 
 #[test]
@@ -579,7 +601,9 @@ fn a_link_error_fails_the_scene_loudly() {
     let (e, id, r, _) = run_rejected(&[LinkId::Perception], Point::Resolve, u32::MAX);
     assert!(r.failed.is_empty());
     let rows = scene_rows(&e, id);
-    assert!(!rows.iter().any(|w| matches!(w, WorldEvent::SceneFailed { .. })));
+    assert!(!rows
+        .iter()
+        .any(|w| matches!(w, WorldEvent::SceneFailed { .. })));
     assert!(rows.iter().any(
         |w| matches!(w, WorldEvent::SceneClosed { end, .. } if end != we_world::SCENE_FAILED)
     ));
@@ -646,7 +670,11 @@ fn a_link_error_fails_the_scene_loudly() {
             .all(|x| e.god().person(*x).is_some_and(|q| q.scene_held.is_none())));
         // A failure is reported once.
         let mut e = e;
-        assert!(e.run_until_decision(Span::minutes(5)).unwrap().failed.is_empty());
+        assert!(e
+            .run_until_decision(Span::minutes(5))
+            .unwrap()
+            .failed
+            .is_empty());
     }
 }
 
@@ -669,7 +697,11 @@ fn a_failing_scene_end_fails_the_scene_but_releases_the_cast() {
     assert_eq!(failed.len(), 1);
     assert!(matches!(
         failed[0],
-        WorldEvent::SceneFailed { link: LinkId::Perception, point: Point::SceneEnd, .. }
+        WorldEvent::SceneFailed {
+            link: LinkId::Perception,
+            point: Point::SceneEnd,
+            ..
+        }
     ));
     assert!(rows.iter().any(|w| matches!(
         w,
@@ -683,7 +715,10 @@ fn a_failing_scene_end_fails_the_scene_but_releases_the_cast() {
     assert!(why.starts_with("rejects moment "), "{why}");
     assert_eq!(
         scene_gaps(&e),
-        [format!("scene_end:Perception: {why}"), format!("scene_end:Touch: {why}")]
+        [
+            format!("scene_end:Perception: {why}"),
+            format!("scene_end:Touch: {why}")
+        ]
     );
     assert!(e.open_scenes().is_empty());
     assert!(e.god().state().scenes.is_empty());

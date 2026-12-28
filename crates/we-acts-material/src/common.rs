@@ -67,12 +67,18 @@ pub fn difficulty_of(s: &str) -> Option<Difficulty> {
 
 /// Built-in skill by its snake_case name.
 pub fn skill_of(s: &str) -> Option<SkillId> {
-    SkillId::BUILTIN_NAMES.iter().position(|n| *n == s).map(|i| SkillId(i as u16))
+    SkillId::BUILTIN_NAMES
+        .iter()
+        .position(|n| *n == s)
+        .map(|i| SkillId(i as u16))
 }
 
 /// Name of a built-in skill ("?" for others).
 pub fn skill_name(s: SkillId) -> &'static str {
-    SkillId::BUILTIN_NAMES.get(s.0 as usize).copied().unwrap_or("?")
+    SkillId::BUILTIN_NAMES
+        .get(s.0 as usize)
+        .copied()
+        .unwrap_or("?")
 }
 
 /// Tool bonus of a check (s12 2 CheckSpec.tool): quality -25..25 for the listed skills.
@@ -97,7 +103,14 @@ pub struct CheckSpec {
 
 impl CheckSpec {
     pub fn new(skill: SkillId, difficulty: Difficulty) -> CheckSpec {
-        CheckSpec { skill, difficulty, modifier: 0, advantage: 0, disadvantage: 0, tool: None }
+        CheckSpec {
+            skill,
+            difficulty,
+            modifier: 0,
+            advantage: 0,
+            disadvantage: 0,
+            tool: None,
+        }
     }
 }
 
@@ -113,7 +126,12 @@ pub struct FamRefusal {
 
 impl FamRefusal {
     pub fn new(family: &str, code: &str) -> FamRefusal {
-        FamRefusal { family: family.to_string(), code: code.to_string(), attempted: false, seconds: 0.0 }
+        FamRefusal {
+            family: family.to_string(),
+            code: code.to_string(),
+            attempted: false,
+            seconds: 0.0,
+        }
     }
     #[must_use]
     pub fn tried(mut self, seconds: f64) -> FamRefusal {
@@ -131,12 +149,25 @@ impl FamRefusal {
     }
     /// The contract refusal (reason plus the code as detail).
     pub fn refusal(&self) -> Refusal {
-        Refusal { reason: self.reason(), role: None, detail: CodeKey::new(sanitize(&self.key())).ok() }
+        Refusal {
+            reason: self.reason(),
+            role: None,
+            detail: CodeKey::new(sanitize(&self.key())).ok(),
+        }
     }
 }
 
 fn sanitize(s: &str) -> String {
-    let mut out: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' { c.to_ascii_lowercase() } else { '_' }).collect();
+    let mut out: String = s
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
     while out.contains("..") {
         out = out.replace("..", ".");
     }
@@ -148,25 +179,42 @@ pub fn reason_of(code: &str) -> RefuseReason {
     let c = code.rsplit('.').next().unwrap_or(code);
     let head = c.split(':').next().unwrap_or(c);
     match head {
-        "unknown" | "unclear" | "not_understood" | "unknown_product" | "unknown_thing" => RefuseReason::Unclear,
-        "species" | "species_cannot" | "no_manip" | "no_fine" | "not_lactating" | "unable" | "no_breath" | "draft_beast" => RefuseReason::SpeciesCannot,
+        "unknown" | "unclear" | "not_understood" | "unknown_product" | "unknown_thing" => {
+            RefuseReason::Unclear
+        }
+        "species" | "species_cannot" | "no_manip" | "no_fine" | "not_lactating" | "unable"
+        | "no_breath" | "draft_beast" => RefuseReason::SpeciesCannot,
         "dead" | "asleep" | "awake" | "conscious" | "alive" => RefuseReason::BodyDown,
         "not_standing" | "standing" | "underwater" | "in_water" => RefuseReason::BodyPosture,
         "too_tired" | "tired" => RefuseReason::BodyTired,
         "no_hands" | "hands_busy" | "hands1" | "hands2" => RefuseReason::BodyNoHands,
         "too_heavy" | "weak_grip" | "can_lift" => RefuseReason::BodyWeak,
-        "no_patient" | "no_recipient" | "no_beast" | "nothing_to_spit" | "no_second" | "frame.no_patient" => RefuseReason::ThingNone,
+        "no_patient" | "no_recipient" | "no_beast" | "no_game" | "no_fish" | "nothing_to_spit"
+        | "no_second" | "frame.no_patient" => RefuseReason::ThingNone,
         "patient_unseen" | "recipient_unseen" => RefuseReason::ThingNotSeen,
         "out_of_reach" => RefuseReason::ThingNoReach,
-        "no_water" | "no_water_source" | "no_water_in_hand" | "no_flow" => RefuseReason::PlaceNoWater,
-        "no_heat" | "heat_wrong" | "heat_low" | "no_fire" | "no_fire_lit" | "no_flame" | "no_air" => RefuseReason::PlaceNoFire,
-        "no_ground" | "not_diggable" | "no_soil" | "frozen_ground" | "bad_surface" | "no_surface" => RefuseReason::PlaceNoGround,
+        "no_water" | "no_water_source" | "no_water_in_hand" | "no_flow" => {
+            RefuseReason::PlaceNoWater
+        }
+        "no_heat" | "heat_wrong" | "heat_low" | "no_fire" | "no_fire_lit" | "no_flame"
+        | "no_air" => RefuseReason::PlaceNoFire,
+        "no_ground" | "not_diggable" | "no_soil" | "frozen_ground" | "bad_surface"
+        | "no_surface" => RefuseReason::PlaceNoGround,
         "no_room" | "indoors" => RefuseReason::PlaceNoRoom,
         "too_dark" | "light" => RefuseReason::PlaceDark,
-        "wrong_medium" | "no_medium" | "no_place" | "no_cold" | "no_frost" | "no_trees" | "no_grass" | "no_forage" | "too_cold" | "raining" => RefuseReason::PlaceMedium,
-        "no_material" | "no_salt" | "no_seed" | "no_feed" | "no_thread" | "no_substance" | "no_fuel" | "no_snow" | "no_ice" => RefuseReason::ThingNoMaterial,
+        "wrong_medium" | "no_medium" | "no_place" | "no_cold" | "no_frost" | "no_trees"
+        | "no_grass" | "no_forage" | "too_cold" | "raining" => RefuseReason::PlaceMedium,
+        "no_material" | "no_salt" | "no_seed" | "no_feed" | "no_thread" | "no_substance"
+        | "no_fuel" | "no_snow" | "no_ice" => RefuseReason::ThingNoMaterial,
         "no_light" | "not_held" => RefuseReason::ThingNotHeld,
-        c if c.starts_with("no_") || c.starts_with("tool") || c == "nothing_to_break" || c == "nothing_to_bail" || c == "needs_draft" => RefuseReason::ThingNoTool,
+        c if c.starts_with("no_")
+            || c.starts_with("tool")
+            || c == "nothing_to_break"
+            || c == "nothing_to_bail"
+            || c == "needs_draft" =>
+        {
+            RefuseReason::ThingNoTool
+        }
         _ => RefuseReason::ThingUnfit,
     }
 }
@@ -203,7 +251,14 @@ pub struct SocialQual {
 
 impl SocialQual {
     pub fn new(kind: QualKind, key: &str, actor: ActorId) -> SocialQual {
-        SocialQual { kind, key: key.to_string(), actor, victim: None, thing: None, offence: offence_of(key) }
+        SocialQual {
+            kind,
+            key: key.to_string(),
+            actor,
+            victim: None,
+            thing: None,
+            offence: offence_of(key),
+        }
     }
     #[must_use]
     pub fn victim(mut self, v: Option<EntityId>) -> SocialQual {
@@ -221,11 +276,26 @@ impl SocialQual {
 pub fn offence_of(key: &str) -> Option<OffenceKind> {
     Some(match key {
         "robbed" => OffenceKind::Robbed,
-        "stole" | "consume" | "take_produce" | "wood_take" | "water_take" | "issue_without_right" | "extortion" => OffenceKind::Stole,
+        "stole"
+        | "consume"
+        | "take_produce"
+        | "wood_take"
+        | "water_take"
+        | "issue_without_right"
+        | "extortion" => OffenceKind::Stole,
         "damaged" | "property_damage" | "use" => OffenceKind::Damaged,
         "arson" => OffenceKind::Arson,
-        "trespass" | "land_use" | "water_rights" | "dig_without_right" | "let_not_own" | "trespass_if_owned" => OffenceKind::Trespassed,
-        "insulted" | "insult" | "touch_unasked" | "force_feed" | "public_indecency" | "public_nudity" | "order_without_right" | "overreach" | "insult_if_person" => OffenceKind::Insulted,
+        "trespass" | "land_use" | "water_rights" | "dig_without_right" | "let_not_own"
+        | "trespass_if_owned" => OffenceKind::Trespassed,
+        "insulted"
+        | "insult"
+        | "touch_unasked"
+        | "force_feed"
+        | "public_indecency"
+        | "public_nudity"
+        | "order_without_right"
+        | "overreach"
+        | "insult_if_person" => OffenceKind::Insulted,
         "wounded" | "medical_harm" => OffenceKind::Wounded,
         "abducted" => OffenceKind::Abducted,
         _ => return None,
@@ -279,7 +349,12 @@ pub struct Sign {
 impl Sign {
     /// A sign that shows the class itself when the data gives no tag.
     pub fn of_class(class: &str) -> Sign {
-        Sign { sight: Some(class.to_string()), sound: None, smell: None, loud: 0 }
+        Sign {
+            sight: Some(class.to_string()),
+            sound: None,
+            smell: None,
+            loud: 0,
+        }
     }
 }
 
@@ -299,7 +374,9 @@ pub struct KeyedDice {
 
 impl KeyedDice {
     pub fn new(root: Stream, actor: ActorId, seq: u64) -> KeyedDice {
-        KeyedDice { stream: root.domain(DOMAIN).sub((actor, seq)) }
+        KeyedDice {
+            stream: root.domain(DOMAIN).sub((actor, seq)),
+        }
     }
     pub fn from_stream(stream: Stream) -> KeyedDice {
         KeyedDice { stream }
@@ -368,9 +445,14 @@ impl Dice for FixedDice {
 #[serde(rename_all = "snake_case")]
 pub enum NeedKind {
     Kcal,
+    /// Water of a place, drunk to satiety.
     Ml,
     /// Sea water drunk (same volume, salt load).
     SeaMl,
+    /// \[NEW\] Exact water of a thing that was drunk.
+    ItemMl,
+    /// \[NEW\] Exact water in solid food; it is no drink.
+    FoodMl,
 }
 
 /// A food poisoning (s12 3.1.2 poison()).
@@ -391,6 +473,8 @@ pub struct FoodPoison {
 pub enum PoisonAgent {
     Spoiled,
     Raw,
+    /// \[NEW\] The food itself is toxic.
+    Toxic,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -426,7 +510,17 @@ pub struct MadeThing {
 
 impl MadeThing {
     pub fn new(spec: &str, kg: f64) -> MadeThing {
-        MadeThing { spec: spec.to_string(), kg, count: 1, tags: Vec::new(), at: None, from: Vec::new(), owner: None, notes: BTreeMap::new(), food: None }
+        MadeThing {
+            spec: spec.to_string(),
+            kg,
+            count: 1,
+            tags: Vec::new(),
+            at: None,
+            from: Vec::new(),
+            owner: None,
+            notes: BTreeMap::new(),
+            food: None,
+        }
     }
 }
 
@@ -438,33 +532,109 @@ pub type PortCallBox = Box<crate::elements::PortCall>;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MatEffect {
-    Time { who: ActorId, seconds: f64 },
-    Consumed { thing: EntityId, kg: Option<f64>, count: Option<i32> },
+    Time {
+        who: ActorId,
+        seconds: f64,
+    },
+    Consumed {
+        thing: EntityId,
+        kg: Option<f64>,
+        count: Option<i32>,
+    },
     Made(MadeThing),
     /// Symbolic state patch of an entity (labels, states, marks).
-    State { entity: EntityId, key: String, value: String },
+    State {
+        entity: EntityId,
+        key: String,
+        value: String,
+    },
     /// Numeric patch of an entity (mass_kg, spoil, cook, tame progress...).
-    Num { entity: EntityId, key: String, value: f64 },
-    Need { who: EntityId, need: NeedKind, delta: f64 },
-    Intox { who: EntityId, ethanol_g: f64 },
-    Poison { who: EntityId, poison: FoodPoison },
+    Num {
+        entity: EntityId,
+        key: String,
+        value: f64,
+    },
+    Need {
+        who: EntityId,
+        need: NeedKind,
+        delta: f64,
+    },
+    Intox {
+        who: EntityId,
+        ethanol_g: f64,
+    },
+    Poison {
+        who: EntityId,
+        poison: FoodPoison,
+    },
     /// The poison of an earlier meal is cut by a share (spit, vomit).
-    PoisonCut { who: EntityId, share: f64 },
-    Wound { who: EntityId, kind: String, part: String, sev: u8, cause: String },
-    Mood { who: EntityId, axis: we_contracts::scales::MoodAxis, delta: i16 },
-    Trace { place: Option<EntityId>, kind: String, sense: Sense, fade_h: f64, by: ActorId },
+    PoisonCut {
+        who: EntityId,
+        share: f64,
+    },
+    /// \[NEW\] Foul water was drunk; the body rolls what comes of it, not the food engine.
+    FoulWater {
+        who: EntityId,
+    },
+    Wound {
+        who: EntityId,
+        kind: String,
+        part: String,
+        sev: u8,
+        cause: String,
+    },
+    Mood {
+        who: EntityId,
+        axis: we_contracts::scales::MoodAxis,
+        delta: i16,
+    },
+    Trace {
+        place: Option<EntityId>,
+        kind: String,
+        sense: Sense,
+        fade_h: f64,
+        by: ActorId,
+    },
     /// Deferred effects that land when the passive phase ends.
-    Process { left_s: f64, attend: bool, then: Vec<MatEffect> },
-    Creature { id: EntityId, key: String, value: String },
-    Event { kind: String, actor: ActorId, other: Option<EntityId>, loud: u8 },
+    Process {
+        left_s: f64,
+        attend: bool,
+        then: Vec<MatEffect>,
+    },
+    Creature {
+        id: EntityId,
+        key: String,
+        value: String,
+    },
+    Event {
+        kind: String,
+        actor: ActorId,
+        other: Option<EntityId>,
+        loud: u8,
+    },
     Qual(SocialQual),
     /// Body-care / trades symbolic delta (restore, improve, set:x...) resolved by the receiving crate.
     /// 'who' is the bound entity of 'role' (None when the role is a literal or unbound).
-    Symbolic { who: Option<EntityId>, role: String, what: String, key: String, delta: String },
+    Symbolic {
+        who: Option<EntityId>,
+        role: String,
+        what: String,
+        key: String,
+        delta: String,
+    },
     /// The food state of a thing is replaced (labels, spoil, doneness).
-    FoodSet { thing: EntityId, state: crate::food::FoodState },
-    /// Perceived result (taste, smell, examine) for the actor's knowledge.
-    Perceived { who: ActorId, channel: Sense, tag: String },
+    FoodSet {
+        thing: EntityId,
+        state: crate::food::FoodState,
+    },
+    /// Perceived result (taste, smell, examine) for the actor's knowledge; 'thing' is what it was perceived of.
+    Perceived {
+        who: ActorId,
+        channel: Sense,
+        tag: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thing: Option<EntityId>,
+    },
     Port(PortCallBox),
 }
 
@@ -474,10 +644,20 @@ pub mod pairs {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::collections::BTreeMap;
 
-    pub fn serialize<K: Serialize, V: Serialize, S: Serializer>(m: &BTreeMap<K, V>, s: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<K: Serialize, V: Serialize, S: Serializer>(
+        m: &BTreeMap<K, V>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
         s.collect_seq(m.iter())
     }
-    pub fn deserialize<'de, K: Deserialize<'de> + Ord, V: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<K, V>, D::Error> {
+    pub fn deserialize<
+        'de,
+        K: Deserialize<'de> + Ord,
+        V: Deserialize<'de>,
+        D: Deserializer<'de>,
+    >(
+        d: D,
+    ) -> Result<BTreeMap<K, V>, D::Error> {
         let v: Vec<(K, V)> = Vec::deserialize(d)?;
         Ok(v.into_iter().collect())
     }
@@ -502,14 +682,20 @@ pub fn deg(d: Option<Degree>) -> Option<i8> {
 
 /// Piecewise linear interpolation through sorted points; clamps outside.
 pub fn piecewise(points: &[(f64, f64)], x: f64) -> f64 {
-    let Some(first) = points.first() else { return 1.0 };
+    let Some(first) = points.first() else {
+        return 1.0;
+    };
     if !x.is_finite() || x <= first.0 {
         return first.1;
     }
     for w in points.windows(2) {
         let (a, b) = (w[0], w[1]);
         if x <= b.0 {
-            let t = if b.0 > a.0 { (x - a.0) / (b.0 - a.0) } else { 0.0 };
+            let t = if b.0 > a.0 {
+                (x - a.0) / (b.0 - a.0)
+            } else {
+                0.0
+            };
             return a.1 + (b.1 - a.1) * t;
         }
     }

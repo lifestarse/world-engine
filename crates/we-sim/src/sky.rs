@@ -7,9 +7,9 @@ use crate::state::{SiteState, WorldState};
 use serde::{Deserialize, Serialize};
 use we_contracts::body::BodyEnv;
 use we_contracts::env::{PlacePhysics, SWIM_DEPTH_FRAC};
-use we_contracts::scales::{Footing, Surface};
-use we_core::id::SiteId;
-use we_core::time::{Instant, LocalDay};
+use we_contracts::scales::{Footing, Light, Surface};
+use we_core::id::{PlaceId, SiteId};
+use we_core::time::{Instant, LocalDay, Span};
 use we_environ::cell::CellClimate;
 use we_environ::ground::{ground_at, FootingReason, GroundCell, GroundCtx};
 use we_environ::snow::SnowState;
@@ -44,19 +44,38 @@ pub fn phase_of(elev_deg: f64, horizon_deg: f64) -> DayPhase {
 /// \[NEW\] Elevation of the sun at its rise and set, degrees: the disc of the star seen from the planet and the
 /// refraction of its air (s10 4.7). None without a planet model.
 pub fn horizon_deg(or: &WorldOracles) -> Option<f64> {
-    or.model.as_ref().map(|m| we_sky::sky::horizon_deg(&m.sky)).filter(|h| h.is_finite())
+    or.model
+        .as_ref()
+        .map(|m| we_sky::sky::horizon_deg(&m.sky))
+        .filter(|h| h.is_finite())
 }
 
 /// Sun elevation in degrees at a point and instant; None without a planet model (never a default sky).
-pub fn sun_elevation(st: &WorldState, or: &WorldOracles, lat: f64, lon: f64, at: Instant) -> Option<f64> {
+pub fn sun_elevation(
+    st: &WorldState,
+    or: &WorldOracles,
+    lat: f64,
+    lon: f64,
+    at: Instant,
+) -> Option<f64> {
     let m = or.model.as_ref()?;
-    we_sky::sky::sun_at(&m.sky, lat, lon, st.epoch.seconds(at)).ok().map(|s| s.altitude_deg)
+    we_sky::sky::sun_at(&m.sky, lat, lon, st.epoch.seconds(at))
+        .ok()
+        .map(|s| s.altitude_deg)
 }
 
 /// Day phase at a site; None when the sky is unknown.
-pub fn day_phase(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<DayPhase> {
+pub fn day_phase(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    at: Instant,
+) -> Option<DayPhase> {
     let s = st.sites.get(site)?;
-    Some(phase_of(sun_elevation(st, or, s.lat, s.lon, at)?, horizon_deg(or)?))
+    Some(phase_of(
+        sun_elevation(st, or, s.lat, s.lon, at)?,
+        horizon_deg(or)?,
+    ))
 }
 
 /// Outdoor lux at a site (`lux_under` in the weather of `at`).
@@ -66,13 +85,67 @@ pub fn lux_at(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> 
     lux_under(st, or, s.lat, s.lon, at, w.as_ref())
 }
 
+/// Daylight factor of a room with windows (\[NEW\] \[unverified\]: 2 % is the usual "adequately
+/// daylit" average daylight factor of building guidance, e.g. BS 8206-2).
+pub const DF_WINDOW: f64 = 0.02;
+/// Daylight factor of an inner room lit only through doors and gaps (\[NEW\] \[unverified\]).
+pub const DF_INNER: f64 = 0.002;
+
+/// Daylight factor of a place by its light class; None outdoors (the full sky).
+pub fn daylight_factor(light: Light) -> Option<f64> {
+    match light {
+        Light::Outdoor => None,
+        Light::Window => Some(DF_WINDOW),
+        Light::Indoor => Some(DF_INNER),
+    }
+}
+
+/// \[NEW\] The daylight at a place of a site, lx: the outdoor light times the daylight factor of the light class of the
+/// place, outdoors times the share of the sky under a canopy (no share = open sky). A place these roads know no
+/// graph for has the outdoor light. None = the outdoor light is unknown.
+pub fn lux_in(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    place: Option<PlaceId>,
+    at: Instant,
+) -> Option<f64> {
+    let lux = lux_at(st, or, site, at)?;
+    let spot = place.and_then(|h| or.place_graph(site)?.place(h).ok());
+    Some(
+        lux * spot.map_or(1.0, |p| {
+            daylight_factor(p.light).unwrap_or_else(|| p.sky_light.unwrap_or(1.0))
+        }),
+    )
+}
+
+/// \[NEW\] Does it thunder in the hour of `at` at a site: the hourly row a scene reads too. None = no hourly weather.
+pub fn thunder_at(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<bool> {
+    let s = st.sites.get(site)?;
+    let clock = s.clock(st.epoch);
+    let start = clock.day_start(clock.local(at).day);
+    let hour = u32::try_from(at.since(start).as_minutes_floor() / 60).ok()?;
+    let rows = or
+        .weather
+        .as_ref()?
+        .hazard_hours(s.lat, s.lon, start, hour + 1)?;
+    rows.get(hour as usize).map(|r| r.thunder)
+}
+
 /// Outdoor horizontal light at a point in the weather `w` of that hour (None = unknown), lux: the sky
 /// of the planet, that is sun, moons and stars with eclipses and the star's own flux, under the cloud and
 /// the fog of the hour (w1 3.27 `lux_fn_of`); without a planet model the decided constant light of the
 /// world (`WorldOracles::bare_lux`). None if the sky, the weather or that value is unknown. The one rule
 /// for every reader (scenes, roads, wild patches, `GodView::sky_at`), so a scene and a road of the same
 /// minute lie in the same light.
-pub fn lux_under(st: &WorldState, or: &WorldOracles, lat: f64, lon: f64, at: Instant, w: Option<&WeatherSample>) -> Option<f64> {
+pub fn lux_under(
+    st: &WorldState,
+    or: &WorldOracles,
+    lat: f64,
+    lon: f64,
+    at: Instant,
+    w: Option<&WeatherSample>,
+) -> Option<f64> {
     let Some(m) = or.model.as_ref() else {
         return or.bare_lux.filter(|l| l.is_finite() && *l >= 0.0);
     };
@@ -85,7 +158,9 @@ pub fn lux_under(st: &WorldState, or: &WorldOracles, lat: f64, lon: f64, at: Ins
 /// value (an unknown slope is never level ground).
 pub fn slope_deg(or: &WorldOracles, lat: f64, lon: f64) -> Option<f64> {
     let g = or.model.as_ref()?.planet.gradient(lat, lon, 1.0).ok()?;
-    g.slope_deg.is_finite().then(|| g.slope_deg.clamp(0.0, 90.0))
+    g.slope_deg
+        .is_finite()
+        .then(|| g.slope_deg.clamp(0.0, 90.0))
 }
 
 /// \[NEW\] Rain and snow of a sample, mm/h water equivalent: the one split for every reader of a
@@ -94,7 +169,11 @@ pub fn slope_deg(or: &WorldOracles, lat: f64, lon: f64) -> Option<f64> {
 /// come without): then all of it is snow at or below 0 C and rain otherwise. Precipitation that is
 /// not a finite number counts as none, and an air temperature that is not one is no frost.
 pub fn rain_and_snow(w: &WeatherSample) -> (f64, f64) {
-    let p = if w.precip_mm_h.is_finite() { w.precip_mm_h.max(0.0) } else { 0.0 };
+    let p = if w.precip_mm_h.is_finite() {
+        w.precip_mm_h.max(0.0)
+    } else {
+        0.0
+    };
     if w.snow_mm_h > 0.0 {
         let snow = w.snow_mm_h.min(p);
         (p - snow, snow)
@@ -149,7 +228,12 @@ pub const SNOW_GAP: &str = "env.snow_cover";
 
 /// \[NEW\] The open ground of a site (s09 3.16 `ground_at` on earth): its snowpack and the `MOIST_H` hours
 /// that end with the hour of `at`. None when the weather of that hour is unknown.
-pub fn outside_ground(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<OutsideGround> {
+pub fn outside_ground(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    at: Instant,
+) -> Option<OutsideGround> {
     let s = st.sites.get(site)?;
     let wx = or.weather.as_ref()?.as_ref();
     let now = wx.at(s.lat, s.lon, at)?;
@@ -160,45 +244,63 @@ pub fn outside_ground(st: &WorldState, or: &WorldOracles, site: SiteId, at: Inst
 /// snowpack the hazard stepper of the site left (`HazardState::swe_mm`), carried by the stepper's own
 /// balance (`step_snow`) over the hourly rows since. The stepper has done yesterday or, for a turn that
 /// comes before the daily tick of its midnight (`daily::advance_timed`), the day before: yesterday is then
-/// stepped here as the tick is about to do it. The rows start with the weather hour of midnight, so the
-/// hour of `at` may be missing. While snow older than the first stepped day may still lie
+/// stepped here as the tick is about to do it. The hour of `at` has begun and is always in. While snow older than the first stepped day may still lie
 /// (`HazardState::snow_unseen_mm` is not 0), the value is the least there is. None = unknown: the
 /// stepper is further behind (a young or bare world, a site not simulated), or the hours cannot be read.
-fn snowpack_mm(st: &WorldState, s: &SiteState, wx: &dyn crate::oracles::WeatherOracle, at: Instant) -> Option<(f64, bool)> {
+fn snowpack_mm(
+    st: &WorldState,
+    s: &SiteState,
+    wx: &dyn crate::oracles::WeatherOracle,
+    at: Instant,
+) -> Option<(f64, bool)> {
     let clock = s.clock(st.epoch);
     let today = clock.local(at).day;
     let state = &s.hazards.state;
     let last = state.day?;
-    // The melt goes by the sunlight of the planet; the stepper left no snowpack at a site without its facts.
-    let flux = s.hazard_site.as_ref()?.flux_ratio;
-    let mut snow = SnowState { swe_mm: state.swe_mm, melted: state.snow_melted };
+    // The stepper left no snowpack at a site without its facts.
+    s.hazard_site.as_ref()?;
+    let mut snow = SnowState {
+        swe_mm: state.swe_mm,
+        melted: state.snow_melted,
+    };
     let mut unseen_mm = state.snow_unseen_mm;
-    let mut carry = |day: LocalDay, hours: u32| -> Option<()> {
-        let rows = wx.hazard_hours(s.lat, s.lon, clock.day_start(day), hours).filter(|r| r.len() == hours as usize)?;
-        for row in &rows {
-            step_snow(&mut snow, &mut unseen_mm, row, flux);
+    let mut carry = |from: Instant, to: Instant| -> Option<()> {
+        for row in &crate::oracles::hours_between(wx, s.lat, s.lon, from, to)?.rows {
+            step_snow(&mut snow, &mut unseen_mm, row);
         }
         Some(())
     };
+    let midnight = clock.day_start(today);
     match today.0.checked_sub(last)? {
         1 => {}
-        // As many rows as `hazards::local_day` reads for a whole day.
-        2 => carry(LocalDay(last + 1), s.day_min.div_ceil(60).max(1))?,
+        2 => carry(clock.day_start(LocalDay(last + 1)), midnight)?,
         _ => return None,
     }
-    carry(today, u32::try_from(at.since(clock.day_start(today)).as_minutes_floor() / 60 + 1).ok()?)?;
+    // The hour of `at` has begun, so it counts.
+    carry(midnight, at.saturating_add(Span::ms(1)))?;
     Some((snow.swe_mm, unseen_mm.is_some_and(|mm| mm <= 0.0)))
 }
 
 /// `outside_ground` with the sample `now` of `at` already read. The snow of the window counts as lying
 /// while no hour since its fall was above freezing; a thaw or an hour without a sample leaves its
 /// remainder to the snowpack, or unknown without one.
-fn ground_over(st: &WorldState, s: &SiteState, wx: &dyn crate::oracles::WeatherOracle, at: Instant, now: &WeatherSample, mud_rain_mm: Option<f64>) -> OutsideGround {
+fn ground_over(
+    st: &WorldState,
+    s: &SiteState,
+    wx: &dyn crate::oracles::WeatherOracle,
+    at: Instant,
+    now: &WeatherSample,
+    mud_rain_mm: Option<f64>,
+) -> OutsideGround {
     let (lat, lon) = (s.lat, s.lon);
     let mut cell = CellClimate::default();
     let mut snow_sign = false;
     for back in (0..MOIST_H as i64).rev() {
-        let hour = if back == 0 { Some(*now) } else { wx.at(lat, lon, at.saturating_add(we_core::time::Span::minutes(-60 * back))) };
+        let hour = if back == 0 {
+            Some(*now)
+        } else {
+            wx.at(lat, lon, at.saturating_add(Span::minutes(-60 * back)))
+        };
         let Some(w) = hour else {
             cell.snow.swe_mm = 0.0;
             snow_sign = true;
@@ -221,16 +323,37 @@ fn ground_over(st: &WorldState, s: &SiteState, wx: &dyn crate::oracles::WeatherO
         cell.snow.swe_mm = cell.snow.swe_mm.max(swe_mm);
         snow_sign &= !whole;
     }
-    // Dry land: the body height only grades the depth of water.
-    let ctx = GroundCtx { water_depth_m: 0.0, height_m: 0.0, swim_frac: SWIM_DEPTH_FRAC, air_c: Some(now.air_c).filter(|t| t.is_finite()), indoors: false, mud_rain_mm };
+    // The dry land of a whole site, which has no place: flood water stands at places (`outside_body_env_at`).
+    // The body height only grades the depth of water.
+    let ctx = GroundCtx {
+        water_depth_m: 0.0,
+        height_m: 0.0,
+        swim_frac: SWIM_DEPTH_FRAC,
+        air_c: Some(now.air_c).filter(|t| t.is_finite()),
+        indoors: false,
+        mud_rain_mm,
+    };
     let g = ground_at(&GroundCell::default(), &cell, &ctx);
     let surface = (g.at.surface != Surface::Dry).then_some(g.at.surface);
-    OutsideGround { surface, footing: g.at.footing, snow_we_mm: g.at.snow_we_mm, mud_unknown: g.reasons.contains(&FootingReason::MudUnknown), snow_unknown: surface.is_none() && snow_sign }
+    OutsideGround {
+        surface,
+        footing: g.at.footing,
+        snow_we_mm: g.at.snow_we_mm,
+        mud_unknown: g.reasons.contains(&FootingReason::MudUnknown),
+        snow_unknown: surface.is_none() && snow_sign,
+    }
 }
 
 /// Body environment outdoors from a weather sample and the light, the slope and the ground surface
-/// at the point, and the gravity and air of the place (None = unknown).
-pub fn body_env(w: &WeatherSample, place: Option<PlacePhysics>, lux: Option<f64>, slope_deg: Option<f64>, surface: Option<Surface>) -> BodyEnv {
+/// at the point, and the gravity and air of the place (None = unknown). It is dry land: the flood water of a
+/// place comes with `outside_body_env_at`.
+pub fn body_env(
+    w: &WeatherSample,
+    place: Option<PlacePhysics>,
+    lux: Option<f64>,
+    slope_deg: Option<f64>,
+    surface: Option<Surface>,
+) -> BodyEnv {
     BodyEnv {
         air_c: Some(w.air_c),
         rh: Some(w.rh.clamp(0.0, 1.0)),
@@ -246,25 +369,49 @@ pub fn body_env(w: &WeatherSample, place: Option<PlacePhysics>, lux: Option<f64>
 /// \[NEW\] An environment that knows only the gravity and the air pressure of its place. None = both unknown:
 /// the body then reports the gaps.
 pub(crate) fn place_env(place: Option<PlacePhysics>) -> BodyEnv {
-    BodyEnv { gravity_ms2: place.map(|p| p.gravity_ms2), pressure_hpa: place.map(|p| p.pressure_bar * HPA_PER_BAR), ..BodyEnv::default() }
+    BodyEnv {
+        gravity_ms2: place.map(|p| p.gravity_ms2),
+        pressure_hpa: place.map(|p| p.pressure_bar * HPA_PER_BAR),
+        ..BodyEnv::default()
+    }
 }
 
 /// The outside weather sample at a site alone, for callers that need no light and no ground
 /// (`outside_body_env` also samples the terrain, the sun, the hours before and the snowpack).
-pub fn outside_weather(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<WeatherSample> {
+pub fn outside_weather(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    at: Instant,
+) -> Option<WeatherSample> {
     let s = st.sites.get(site)?;
     or.weather.as_ref()?.at(s.lat, s.lon, at)
 }
 
 /// The body environment one outside weather sample of a site makes (w1 3.15 step 2, 3.27 `outside_env`) on
 /// the known terrain slope, and the ground in it. None when the weather is unknown.
-fn outside_env_on(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant, slope_deg: Option<f64>) -> Option<(BodyEnv, OutsideGround)> {
+fn outside_env_on(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    at: Instant,
+    slope_deg: Option<f64>,
+) -> Option<(BodyEnv, OutsideGround)> {
     let s = st.sites.get(site)?;
     let wx = or.weather.as_ref()?.as_ref();
     let w = wx.at(s.lat, s.lon, at)?;
     let lux = lux_under(st, or, s.lat, s.lon, at, Some(&w));
     let ground = ground_over(st, s, wx, at, &w, or.cfg.mud_rain_mm);
-    Some((body_env(&w, or.place(st, s.lat, s.lon, at), lux, slope_deg, ground.surface), ground))
+    Some((
+        body_env(
+            &w,
+            or.place(st, s.lat, s.lon, at),
+            lux,
+            slope_deg,
+            ground.surface,
+        ),
+        ground,
+    ))
 }
 
 /// \[NEW\] Terrain slope at a site (`slope_deg`). It never changes, so a caller may keep it.
@@ -280,19 +427,54 @@ pub fn outside_body_env(st: &WorldState, or: &WorldOracles, site: SiteId, at: In
     outside_body_env_ground(st, or, site, at).0
 }
 
+/// \[NEW\] `outside_body_env` at one open place of the site: with the flood water standing there.
+pub fn outside_body_env_at(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    place: PlaceId,
+    at: Instant,
+) -> BodyEnv {
+    crate::flood::wet_env(
+        outside_body_env(st, or, site, at),
+        crate::flood::at(st, site, place, at),
+    )
+}
+
 /// \[NEW\] `outside_body_env` with the open ground it was read from (`outside_ground`), in one reading of
 /// the weather; None without weather.
-pub fn outside_body_env_ground(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> (BodyEnv, Option<OutsideGround>) {
+pub fn outside_body_env_ground(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    at: Instant,
+) -> (BodyEnv, Option<OutsideGround>) {
     outside_body_env_on(st, or, site, at, site_slope(st, or, site))
 }
 
 /// `outside_body_env_ground` on the known terrain slope of the site.
-pub(crate) fn outside_body_env_on(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant, slope_deg: Option<f64>) -> (BodyEnv, Option<OutsideGround>) {
+pub(crate) fn outside_body_env_on(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    at: Instant,
+    slope_deg: Option<f64>,
+) -> (BodyEnv, Option<OutsideGround>) {
     match outside_env_on(st, or, site, at, slope_deg) {
         Some((env, ground)) => (env, Some(ground)),
         None => {
-            let place = st.sites.get(site).and_then(|s| or.place(st, s.lat, s.lon, at));
-            (BodyEnv { lux: lux_at(st, or, site, at), slope_deg, ..place_env(place) }, None)
+            let place = st
+                .sites
+                .get(site)
+                .and_then(|s| or.place(st, s.lat, s.lon, at));
+            (
+                BodyEnv {
+                    lux: lux_at(st, or, site, at),
+                    slope_deg,
+                    ..place_env(place)
+                },
+                None,
+            )
         }
     }
 }
@@ -311,28 +493,62 @@ pub const CLO_MAX: f64 = 4.0;
 
 /// \[NEW\] The environment of a person who lives the day in and around a dwelling (the daily body
 /// tick, w1 3.15): see `shelter_at`. None when the weather is unknown.
-pub fn sheltered_env(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<BodyEnv> {
+pub fn sheltered_env(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    at: Instant,
+) -> Option<BodyEnv> {
     let s = st.sites.get(site)?;
-    shelter_at(or, s.lat, s.lon, s.day_min, at)
+    shelter_at(or, s.lat, s.lon, s.local_day.len, at)
 }
 
-/// \[NEW\] The air of a dwelling over the local day that ends at `at`: the mean outside air of four
+/// \[NEW\] The air of a dwelling over the local day of length `day` that ends at `at`: the mean outside air of four
 /// samples a quarter of a day apart, never colder than a hearth keeps the room; still air in the
 /// cold, the outside wind (up to `VENT_WIND_M_S`) through the open house in the heat; the mean
 /// vapour pressure of the samples (a room holds the water of the air that fills it) as relative
 /// humidity at the room's temperature. The gravity and the air pressure are those of the place at `at`.
-pub fn shelter_at(or: &WorldOracles, lat: f64, lon: f64, day_min: u32, at: Instant) -> Option<BodyEnv> {
-    let (air, wind, vap) = day_means(or.weather.as_ref()?.as_ref(), lat, lon, day_min, at)?;
+pub fn shelter_at(
+    or: &WorldOracles,
+    lat: f64,
+    lon: f64,
+    day: Span,
+    at: Instant,
+) -> Option<BodyEnv> {
+    let (air, wind, vap) = day_means(or.weather.as_ref()?.as_ref(), lat, lon, day, at)?;
     Some(room(air, wind, vap, or.place_at(lat, lon, at)))
+}
+
+/// \[NEW\] Mean outside air of the `day_min` minutes that end at `at`, C. None when the weather is unknown.
+pub(crate) fn day_air(
+    or: &WorldOracles,
+    lat: f64,
+    lon: f64,
+    day_min: u32,
+    at: Instant,
+) -> Option<f64> {
+    day_means(
+        or.weather.as_ref()?.as_ref(),
+        lat,
+        lon,
+        Span::minutes(i64::from(day_min)),
+        at,
+    )
+    .map(|m| m.0)
 }
 
 /// Mean outside air (C), wind (m/s) and vapour pressure (kPa) of four samples a quarter of the
 /// local day ending at `at` apart.
-fn day_means(wx: &dyn crate::oracles::WeatherOracle, lat: f64, lon: f64, day_min: u32, at: Instant) -> Option<(f64, f64, f64)> {
-    let day_min = i64::from(day_min.max(1));
+fn day_means(
+    wx: &dyn crate::oracles::WeatherOracle,
+    lat: f64,
+    lon: f64,
+    day: Span,
+    at: Instant,
+) -> Option<(f64, f64, f64)> {
     let (mut sum, mut wind, mut vap, mut n) = (0.0, 0.0, 0.0, 0.0);
     for k in 1..=4i64 {
-        let t = at.saturating_add(we_core::time::Span::minutes(-day_min + k * day_min / 4));
+        let t = at.saturating_add(Span::ms(-day.as_ms() + k * day.as_ms() / 4));
         if let Some(w) = wx.at(lat, lon, t) {
             sum += w.air_c;
             wind += w.wind_m_s.max(0.0);
@@ -349,8 +565,20 @@ fn day_means(wx: &dyn crate::oracles::WeatherOracle, lat: f64, lon: f64, day_min
 fn room(air: f64, wind: f64, vap_kpa: f64, place: Option<PlacePhysics>) -> BodyEnv {
     let air = air.max(HEARTH_C);
     let rh = (vap_kpa / we_body::thermal::p_sat_kpa(air).max(1e-9)).clamp(0.0, 1.0);
-    let draught = if air > VENT_FROM_C { wind.clamp(INDOOR_WIND_M_S, VENT_WIND_M_S) } else { INDOOR_WIND_M_S };
-    BodyEnv { air_c: Some(air), rh: Some(rh), wind_m_s: Some(draught), depth_m: Some(0.0), slope_deg: Some(0.0), surface: Some(Surface::Dry), ..place_env(place) }
+    let draught = if air > VENT_FROM_C {
+        wind.clamp(INDOOR_WIND_M_S, VENT_WIND_M_S)
+    } else {
+        INDOOR_WIND_M_S
+    };
+    BodyEnv {
+        air_c: Some(air),
+        rh: Some(rh),
+        wind_m_s: Some(draught),
+        depth_m: Some(0.0),
+        slope_deg: Some(0.0),
+        surface: Some(Surface::Dry),
+        ..place_env(place)
+    }
 }
 
 /// \[NEW\] Thermal time constant of a dwelling, hours \[unverified\]: heavy pre-industrial houses
@@ -370,7 +598,7 @@ pub struct RoomSlice {
 }
 
 /// \[NEW\] The dwelling's air slice by slice (at most `SLICE_MIN` each) over the local day of
-/// `day_min` minutes that ends at `at`, so the daily body tick follows the day's weather (w1 7.3):
+/// length `day` that ends at `at`, so the daily body tick follows the day's weather (w1 7.3):
 /// the unheated room starts at the day's mean outside air (`shelter_at`) and follows the outside
 /// air of each slice (sampled at its middle) as a first-order lag of `DWELLING_TAU_H`, and so does
 /// the room's water vapour (it starts at the day's mean vapour pressure: the walls and the stored
@@ -379,27 +607,38 @@ pub struct RoomSlice {
 /// relative humidity at the room's air are those of `shelter_at`, per slice.
 /// A slice without a sample keeps the room's air with the day's mean wind and vapour. The air pressure is
 /// that of the middle of each slice. None when the day has no weather at all.
-pub fn shelter_slices(or: &WorldOracles, lat: f64, lon: f64, day_min: u32, at: Instant) -> Option<Vec<RoomSlice>> {
+pub fn shelter_slices(
+    or: &WorldOracles,
+    lat: f64,
+    lon: f64,
+    day: Span,
+    at: Instant,
+) -> Option<Vec<RoomSlice>> {
     let wx = or.weather.as_ref()?.as_ref();
-    let (mean, mean_wind, mean_vap) = day_means(wx, lat, lon, day_min, at)?;
-    let start = at.saturating_add(we_core::time::Span::minutes(-i64::from(day_min.max(1))));
+    let (mean, mean_wind, mean_vap) = day_means(wx, lat, lon, day, at)?;
+    let start = at.saturating_add(-day);
     let (mut inside, mut vap_in) = (mean, mean_vap);
     let mut out = Vec::new();
     let mut t = start;
     while t < at {
-        let next = t.saturating_add(we_core::time::Span::minutes(SLICE_MIN)).min(at);
+        let next = t.saturating_add(Span::minutes(SLICE_MIN)).min(at);
         let secs = next.since(t).as_seconds_f64();
-        let mid = t.saturating_add(we_core::time::Span::seconds((secs / 2.0) as i64));
+        let mid = t.saturating_add(Span::seconds((secs / 2.0) as i64));
         let wind = match wx.at(lat, lon, mid) {
             Some(w) => {
                 let k = 1.0 - we_core::math::exp(-secs / 3600.0 / DWELLING_TAU_H);
                 inside += (w.air_c - inside) * k;
-                vap_in += (w.rh.clamp(0.0, 1.0) * we_body::thermal::p_sat_kpa(w.air_c) - vap_in) * k;
+                vap_in +=
+                    (w.rh.clamp(0.0, 1.0) * we_body::thermal::p_sat_kpa(w.air_c) - vap_in) * k;
                 w.wind_m_s.max(0.0)
             }
             None => mean_wind,
         };
-        out.push(RoomSlice { from: t, to: next, env: room(inside, wind, vap_in, or.place_at(lat, lon, mid)) });
+        out.push(RoomSlice {
+            from: t,
+            to: next,
+            env: room(inside, wind, vap_in, or.place_at(lat, lon, mid)),
+        });
         t = next;
     }
     Some(out)
@@ -419,31 +658,46 @@ pub fn dress_clo(air_c: f64, met: f64, wind_m_s: f64, p_rel: f64) -> f64 {
     if !air_c.is_finite() {
         return 0.0;
     }
-    let met = if met.is_finite() { met.clamp(0.8, 6.0) } else { 1.0 };
-    let wind = if wind_m_s.is_finite() { wind_m_s.max(0.0) } else { 0.0 };
+    let met = if met.is_finite() {
+        met.clamp(0.8, 6.0)
+    } else {
+        1.0
+    };
+    let wind = if wind_m_s.is_finite() {
+        wind_m_s.max(0.0)
+    } else {
+        0.0
+    };
     let heat = BASAL_W_M2 * met.max(SUSTAINED_FACTOR);
-    (((37.0 - air_c) / heat - TISSUE_R - 1.0 / we_body::thermal::air_h(wind, p_rel)) / CLO_R).clamp(0.0, CLO_MAX)
+    (((37.0 - air_c) / heat - TISSUE_R - 1.0 / we_body::thermal::air_h(wind, p_rel)) / CLO_R)
+        .clamp(0.0, CLO_MAX)
 }
 
 /// \[NEW\] Air pressure of an environment over the reference pressure of the heat formulas of the body (one
 /// standard atmosphere, where they were measured). An unknown pressure counts as the reference, as in
 /// the body step, which reports it (the gap `body_env.pressure`).
 pub fn p_rel_of(env: &BodyEnv) -> f64 {
-    env.pressure_hpa.map_or(1.0, |p| p / (we_core::units::ATM_PA / PA_PER_HPA))
+    env.pressure_hpa
+        .map_or(1.0, |p| p / (we_core::units::ATM_PA / PA_PER_HPA))
 }
 
 /// Pascals in a hectopascal (a unit).
 const PA_PER_HPA: f64 = 100.0;
 
 /// Hourly air temperatures and sun elevations over one local day starting at `start`.
-pub fn day_profile(st: &WorldState, or: &WorldOracles, site: SiteId, start: Instant) -> Option<(Vec<f64>, Vec<f64>)> {
+pub fn day_profile(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    start: Instant,
+) -> Option<(Vec<f64>, Vec<f64>)> {
     let s = st.sites.get(site)?;
     let wx = or.weather.as_ref()?;
-    let hours = (s.day_min / 60).max(1);
+    let hours = (s.day_min() / 60).max(1);
     let mut temps = Vec::new();
     let mut sun = Vec::new();
     for h in 0..hours {
-        let t = start.saturating_add(we_core::time::Span::minutes(i64::from(h) * 60));
+        let t = start.saturating_add(Span::minutes(i64::from(h) * 60));
         temps.push(wx.at(s.lat, s.lon, t)?.air_c);
         sun.push(sun_elevation(st, or, s.lat, s.lon, t)?);
     }
@@ -462,6 +716,50 @@ mod tests {
             assert_eq!(phase_of(-0.9, horizon), want);
             assert_eq!(phase_of(-6.1, horizon), DayPhase::Night);
         }
+    }
+
+    #[test]
+    fn a_room_has_its_share_of_the_daylight() {
+        use crate::tests::{oracles, site_a, spot, world};
+        use we_contracts::scales::PlaceKind;
+        let mut or = oracles(false);
+        or.bare_lux = Some(10_000.0);
+        let (room, street, wood) = (PlaceId(1), PlaceId(2), PlaceId(3));
+        let mut shade = spot(wood, PlaceKind::Street, Light::Outdoor);
+        shade.sky_light = Some(0.3);
+        let graph = we_contracts::space::PlaceGraph {
+            seed: we_core::id::WorldSeed(1),
+            settlement: site_a(),
+            places: vec![
+                spot(room, PlaceKind::Room, Light::Indoor),
+                spot(street, PlaceKind::Street, Light::Outdoor),
+                shade,
+            ],
+            links: vec![],
+            doors: vec![],
+            home: None,
+            work: None,
+        };
+        or.roads = Some(std::sync::Arc::new(crate::oracles::GraphRoads {
+            graphs: [(site_a(), graph)].into(),
+            opts: Default::default(),
+        }));
+        let (st, _) = world(5, &or);
+        let lux = |p: Option<PlaceId>| lux_in(&st, &or, site_a(), p, st.now).expect("light");
+        for (place, want) in [
+            (Some(room), 10_000.0 * DF_INNER),
+            (Some(street), 10_000.0),
+            (Some(wood), 3000.0),
+            (Some(PlaceId(9)), 10_000.0),
+            (None, 10_000.0),
+        ] {
+            assert!((lux(place) - want).abs() < 1e-9, "{place:?}");
+        }
+        assert_eq!(
+            thunder_at(&st, &or, site_a(), st.now),
+            None,
+            "no hourly weather"
+        );
     }
 }
 

@@ -8,16 +8,20 @@
 use crate::card::{self, CardInput, SettlementCard};
 use crate::culture::Authority;
 use crate::geo::{PolityGeo, Reason};
-use crate::polity::{make_name, Gov, LedgerRow, PEvent, PKind, PolitySim, PolityState, Journal, Role, Scope, SimConfig, TreatyKind, Year, TRAITS};
+use crate::polity::{
+    make_name, Gov, Journal, LedgerRow, PEvent, PKind, PolitySim, PolityState, Role, Scope,
+    SimConfig, TreatyKind, Year, TRAITS,
+};
 use crate::rngx;
 use crate::tech::{tier_of, SizeTier};
 use crate::{DOM_PLACE, DOM_POLITY};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use we_contracts::polity::{PeopleFactor, PolityYearInput, ProvinceSpot, RulerCard};
 use we_contracts::scales::Sex;
 use we_core::canon::Hash128;
-use we_core::id::SiteId;
+use we_core::id::{CellId, SiteId};
 use we_core::math;
 
 /// Time ticks per year: exact fixed-point time, so ten steps of 0.1 are exactly one year (B.5 uses a
@@ -101,6 +105,8 @@ pub struct StateCard {
     pub allies: Vec<u32>,
     pub treaties: Vec<(TreatyKind, u32, Option<Year>)>,
     pub neighbours: Vec<u32>,
+    /// \[NEW\] who rules it (the last ruler of a dead state).
+    pub ruler: RulerCard,
 }
 
 /// The levy way of a conscription law (the contract scale of the polity port).
@@ -144,6 +150,10 @@ impl From<&StateCard> for we_contracts::polity::PolityCard {
             wars: c.wars.clone(),
             allies: c.allies.clone(),
             neighbours: c.neighbours.clone(),
+            ruler: c.ruler,
+            language: c.language,
+            faith: c.faith,
+            faith_kind: c.faith_kind.to_string(),
         }
     }
 }
@@ -163,6 +173,8 @@ pub struct DayRow {
     /// Local day of the polity year, from 0.
     pub day: u32,
     pub population: u64,
+    /// The price of the card with the season and the noise of a market day: a forecast of the society alone. It does
+    /// not know the open hazards of the site; what is paid is we-sim `prices::site_prices`.
     pub grain_price: f64,
     pub food: f64,
     pub market: bool,
@@ -254,7 +266,8 @@ pub struct PolityWorld {
 
 /// Hash of a geography (save identity).
 pub fn geo_hash(g: &PolityGeo) -> Hash128 {
-    let b = we_core::canon::to_canon_bytes(g).unwrap_or_else(|_| serde_json::to_vec(g).unwrap_or_default());
+    let b = we_core::canon::to_canon_bytes(g)
+        .unwrap_or_else(|_| serde_json::to_vec(g).unwrap_or_default());
     we_core::canon::hash128(&b)
 }
 
@@ -262,7 +275,11 @@ impl PolityWorld {
     /// Wrap a simulator; 'now' starts at the simulator's year.
     pub fn new(sim: PolitySim) -> PolityWorld {
         let now = sim.st.year * TICKS;
-        PolityWorld { sim, now, pinned: BTreeMap::new() }
+        PolityWorld {
+            sim,
+            now,
+            pinned: BTreeMap::new(),
+        }
     }
 
     /// Current time in years.
@@ -276,7 +293,8 @@ impl PolityWorld {
 
     /// Local day of the polity year of "now".
     pub fn today(&self) -> u32 {
-        let day = (self.now.rem_euclid(TICKS) as f64 * self.sim.cfg.days_per_year / TICKS as f64).floor() as u32;
+        let day = (self.now.rem_euclid(TICKS) as f64 * self.sim.cfg.days_per_year / TICKS as f64)
+            .floor() as u32;
         day.min(self.sim.cfg.local_days() - 1)
     }
 
@@ -310,7 +328,12 @@ impl PolityWorld {
     }
 
     pub fn province_name(&self, p: u32) -> String {
-        make_name(self.seed(), self.geo().provs[p as usize].lang, "province", u64::from(p))
+        make_name(
+            self.seed(),
+            self.geo().provs[p as usize].lang,
+            "province",
+            u64::from(p),
+        )
     }
 
     pub fn state_of(&self, cell: u32) -> Option<u32> {
@@ -318,39 +341,110 @@ impl PolityWorld {
     }
 
     pub fn province_of(&self, cell: u32) -> Option<u32> {
-        self.geo().pcell.get(cell as usize).copied().filter(|p| *p >= 0).map(|p| p as u32)
+        self.geo()
+            .pcell
+            .get(cell as usize)
+            .copied()
+            .filter(|p| *p >= 0)
+            .map(|p| p as u32)
     }
 
     pub fn states(&self, alive_only: bool) -> Vec<u32> {
-        self.sim.st.states.iter().filter(|s| !alive_only || s.alive).map(|s| s.id).collect()
+        self.sim
+            .st
+            .states
+            .iter()
+            .filter(|s| !alive_only || s.alive)
+            .map(|s| s.id)
+            .collect()
     }
 
     /// Roads of a settlement (all roads for None): indices into geo.roads.
     pub fn roads(&self, s: Option<u32>) -> Vec<usize> {
-        self.geo().roads.iter().enumerate().filter(|(_, r)| s.is_none_or(|x| r.a == x || r.b == x)).map(|(i, _)| i).collect()
+        self.geo()
+            .roads
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| s.is_none_or(|x| r.a == x || r.b == x))
+            .map(|(i, _)| i)
+            .collect()
     }
 
     fn border_province(&self, p: u32) -> bool {
         let o = self.sim.owner(p);
-        self.geo().padj[p as usize].iter().any(|(q, _)| self.sim.owner(*q) != o)
+        self.geo().padj[p as usize]
+            .iter()
+            .any(|(q, _)| self.sim.owner(*q) != o)
     }
 
     /// \[NEW\] The number of the settlement at a site of the map (its cell and its place in the cell); None
     /// for a site this geography does not have.
     pub fn settlement_at(&self, site: SiteId) -> Option<u32> {
-        self.geo().sites.iter().position(|s| (s.cell, s.slot) == (site.cell.0, site.nth)).map(|i| i as u32)
+        self.geo()
+            .sites
+            .iter()
+            .position(|s| (s.cell, s.slot) == (site.cell.0, site.nth))
+            .map(|i| i as u32)
+    }
+
+    /// \[NEW\] The kind of a faith ("sky_cult", ...).
+    pub fn faith_kind(&self, faith: u32) -> &'static str {
+        crate::geo::FAITH_KINDS
+            [usize::from(self.geo().faiths.get(faith as usize).copied().unwrap_or(0)).min(6)]
+    }
+
+    /// \[NEW\] The input of the year that the next step simulates; replaces one fed before. 'peek' and 'events_for' of the
+    /// running year show it only once it was fed; `MapPolity` feeds right before it steps and asks neither.
+    pub fn feed(&mut self, input: PolityYearInput) {
+        self.sim.st.input = input;
+    }
+
+    /// \[NEW\] All provinces with a settlement, ascending: the number and the cell of the main settlement.
+    pub fn province_spots(&self) -> Vec<ProvinceSpot> {
+        let g = self.geo();
+        (0u32..)
+            .zip(&g.provs)
+            .filter(|(_, p)| !p.sites.is_empty())
+            .map(|(id, p)| ProvinceSpot {
+                id,
+                cell: CellId(g.sites[p.main as usize].cell),
+            })
+            .collect()
+    }
+
+    /// \[NEW\] How far the people of settlement 'i' are from the undisturbed history of the map.
+    pub fn people_factor(&self, i: u32) -> Result<PeopleFactor, PolityError> {
+        let p = self
+            .geo()
+            .sites
+            .get(i as usize)
+            .ok_or(PolityError::UnknownSettlement(i))?
+            .prov as usize;
+        Ok(PeopleFactor {
+            moved: self.sim.st.moved[p],
+            lost: self.sim.st.lost[p],
+        })
     }
 
     /// settlement(id) card (B.5).
     pub fn settlement(&self, i: u32) -> Result<SettlementView, PolityError> {
         let g = self.geo();
-        let site = g.sites.get(i as usize).ok_or(PolityError::UnknownSettlement(i))?;
+        let site = g
+            .sites
+            .get(i as usize)
+            .ok_or(PolityError::UnknownSettlement(i))?;
         let owner = self.sim.settlement_owner(i as usize);
         let st = owner.and_then(|o| self.sim.state(o));
         let capital = st.is_some_and(|s| s.capital == i);
         let (urban, rural) = self.sim.urban_rural(i as usize);
         let r = self.sim.cfg.res[i as usize];
-        let m = self.sim.cfg.res_more.get(i as usize).copied().unwrap_or([0.0; 3]);
+        let m = self
+            .sim
+            .cfg
+            .res_more
+            .get(i as usize)
+            .copied()
+            .unwrap_or([0.0; 3]);
         let card = card::card(&CardInput {
             seed: self.seed(),
             id: i,
@@ -374,21 +468,77 @@ impl PolityWorld {
             res_fertile: m[1],
             res_fresh: m[2],
         });
-        let tier = if capital { "capital" } else { tier_of(urban).key() };
-        Ok(SettlementView { id: i, name: self.settlement_name(i), cell: site.cell, lat: self.sim.cfg.lat[i as usize], tier, population: urban + rural, urban, rural, state: owner, province: site.prov, reasons: site.reasons.clone(), card })
+        let tier = if capital {
+            "capital"
+        } else {
+            tier_of(urban).key()
+        };
+        Ok(SettlementView {
+            id: i,
+            name: self.settlement_name(i),
+            cell: site.cell,
+            lat: self.sim.cfg.lat[i as usize],
+            tier,
+            population: urban + rural,
+            urban,
+            rural,
+            state: owner,
+            province: site.prov,
+            reasons: site.reasons.clone(),
+            card,
+        })
     }
 
     /// state(id) card (B.5); dead states are readable.
     pub fn state_card(&self, id: u32) -> Result<StateCard, PolityError> {
         let s = self.sim.state(id).ok_or(PolityError::UnknownState(id))?;
         let g = self.geo();
-        let sites: Vec<usize> = s.provinces.iter().flat_map(|p| g.provs[*p as usize].sites.iter().map(|x| *x as usize)).collect();
+        let sites: Vec<usize> = s
+            .provinces
+            .iter()
+            .flat_map(|p| g.provs[*p as usize].sites.iter().map(|x| *x as usize))
+            .collect();
         let population = sites.iter().map(|i| self.sim.pop(*i)).sum();
         let urban = sites.iter().map(|i| self.sim.urban_rural(*i).0).sum();
-        let guard = sites.iter().map(|i| card::guard_of(self.sim.urban_rural(*i).0, s.stability)).sum();
-        let wars = self.sim.st.wars.iter().filter_map(|w| if w.a == id { Some(w.b) } else if w.b == id { Some(w.a) } else { None }).collect();
-        let treaties: Vec<(TreatyKind, u32, Option<Year>)> = self.sim.st.treaties.iter().filter_map(|t| if t.a == id { Some((t.kind, t.b, t.until)) } else if t.b == id { Some((t.kind, t.a, t.until)) } else { None }).collect();
-        let allies = treaties.iter().filter(|t| t.0 == TreatyKind::Alliance).map(|t| t.1).collect();
+        let guard = sites
+            .iter()
+            .map(|i| card::guard_of(self.sim.urban_rural(*i).0, s.stability))
+            .sum();
+        let wars = self
+            .sim
+            .st
+            .wars
+            .iter()
+            .filter_map(|w| {
+                if w.a == id {
+                    Some(w.b)
+                } else if w.b == id {
+                    Some(w.a)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let treaties: Vec<(TreatyKind, u32, Option<Year>)> = self
+            .sim
+            .st
+            .treaties
+            .iter()
+            .filter_map(|t| {
+                if t.a == id {
+                    Some((t.kind, t.b, t.until))
+                } else if t.b == id {
+                    Some((t.kind, t.a, t.until))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let allies = treaties
+            .iter()
+            .filter(|t| t.0 == TreatyKind::Alliance)
+            .map(|t| t.1)
+            .collect();
         Ok(StateCard {
             id,
             name: self.state_name(id),
@@ -403,7 +553,7 @@ impl PolityWorld {
             food: s.food,
             language: s.language,
             faith: s.faith,
-            faith_kind: crate::geo::FAITH_KINDS[usize::from(g.faiths.get(s.faith as usize).copied().unwrap_or(0)).min(6)],
+            faith_kind: self.faith_kind(s.faith),
             factions: s.factions.clone(),
             house: s.house,
             house_name: make_name(self.seed(), s.language, "family", u64::from(s.house)),
@@ -419,13 +569,31 @@ impl PolityWorld {
             urban,
             guard,
             provinces: s.provinces.clone(),
-            cells: s.provinces.iter().map(|p| g.provs[*p as usize].cells.len()).sum(),
-            area_km2: s.provinces.iter().map(|p| g.provs[*p as usize].area_km2).sum(),
+            cells: s
+                .provinces
+                .iter()
+                .map(|p| g.provs[*p as usize].cells.len())
+                .sum(),
+            area_km2: s
+                .provinces
+                .iter()
+                .map(|p| g.provs[*p as usize].area_km2)
+                .sum(),
             vassals: self.sim.vassals(id),
             wars,
             allies,
             treaties,
-            neighbours: if s.alive { self.sim.neighbours(id) } else { vec![] },
+            neighbours: if s.alive {
+                self.sim.neighbours(id)
+            } else {
+                vec![]
+            },
+            ruler: RulerCard {
+                figure: s.ruler.fig,
+                since: s.ruler.since,
+                sex: self.sim.st.figures[s.ruler.fig as usize].sex,
+                house: s.house,
+            },
         })
     }
 
@@ -450,10 +618,15 @@ impl PolityWorld {
                 if set.is_some() && e.settlement == set {
                     return true;
                 }
-                if e.prov == Some(prov) && (set.is_none() || e.scope != Scope::Place || e.settlement.is_none()) {
+                if e.prov == Some(prov)
+                    && (set.is_none() || e.scope != Scope::Place || e.settlement.is_none())
+                {
                     return true;
                 }
-                e.scope == Scope::State && e.prov.is_none() && e.state.is_some() && self.owner_at(prov, e.year) == e.state
+                e.scope == Scope::State
+                    && e.prov.is_none()
+                    && e.state.is_some()
+                    && self.owner_at(prov, e.year) == e.state
             }
         }
     }
@@ -470,12 +643,25 @@ impl PolityWorld {
     fn check_place(&self, place: PlaceRef) -> Result<(), PolityError> {
         match place {
             PlaceRef::World => Ok(()),
-            PlaceRef::Settlement(i) => self.geo().sites.get(i as usize).map(|_| ()).ok_or(PolityError::UnknownSettlement(i)),
-            PlaceRef::Province(p) => self.geo().provs.get(p as usize).map(|_| ()).ok_or(PolityError::UnknownProvince(p)),
+            PlaceRef::Settlement(i) => self
+                .geo()
+                .sites
+                .get(i as usize)
+                .map(|_| ())
+                .ok_or(PolityError::UnknownSettlement(i)),
+            PlaceRef::Province(p) => self
+                .geo()
+                .provs
+                .get(p as usize)
+                .map(|_| ())
+                .ok_or(PolityError::UnknownProvince(p)),
             PlaceRef::State(s) => {
                 let now = self.now();
                 let known = self.sim.state(s).is_some()
-                    || (self.now.rem_euclid(TICKS) > 0 && self.peek().log.events[self.sim.log.events.len()..].iter().any(|e| e.t() < now && self.touches(e, place)));
+                    || (self.now.rem_euclid(TICKS) > 0
+                        && self.peek().log.events[self.sim.log.events.len()..]
+                            .iter()
+                            .any(|e| e.t() < now && self.touches(e, place)));
                 known.then_some(()).ok_or(PolityError::UnknownState(s))
             }
         }
@@ -483,20 +669,45 @@ impl PolityWorld {
 
     /// events_for(place, t0, t1): half-open \[t0, t1), never beyond now, sorted by (t, kind, state, place).
     /// An unknown place is an error whatever the window; an empty list means that nothing happened there.
-    pub fn events_for(&self, place: PlaceRef, t0: f64, t1: f64) -> Result<Vec<PEvent>, PolityError> {
+    pub fn events_for(
+        &self,
+        place: PlaceRef,
+        t0: f64,
+        t1: f64,
+    ) -> Result<Vec<PEvent>, PolityError> {
         self.check_place(place)?;
         let now = self.now();
         let t1 = t1.min(now);
         if !(t0 < t1) {
             return Ok(vec![]);
         }
-        let mut out: Vec<PEvent> = self.sim.log.events.iter().filter(|e| e.t() >= t0 && e.t() < t1 && self.touches(e, place)).cloned().collect();
+        let mut out: Vec<PEvent> = self
+            .sim
+            .log
+            .events
+            .iter()
+            .filter(|e| e.t() >= t0 && e.t() < t1 && self.touches(e, place))
+            .cloned()
+            .collect();
         if t1 > self.year() as f64 && self.now.rem_euclid(TICKS) > 0 {
             let p = self.peek();
             let n = self.sim.log.events.len();
-            out.extend(p.log.events[n..].iter().filter(|e| e.t() >= t0 && e.t() < t1 && e.t() < now && self.touches(e, place)).cloned());
+            out.extend(
+                p.log.events[n..]
+                    .iter()
+                    .filter(|e| e.t() >= t0 && e.t() < t1 && e.t() < now && self.touches(e, place))
+                    .cloned(),
+            );
         }
-        out.sort_by(|a, b| a.t().total_cmp(&b.t()).then(a.kind.cmp(&b.kind)).then(a.state.cmp(&b.state)).then(a.settlement.cmp(&b.settlement)).then(a.prov.cmp(&b.prov)).then(a.id.cmp(&b.id)));
+        out.sort_by(|a, b| {
+            a.t()
+                .total_cmp(&b.t())
+                .then(a.kind.cmp(&b.kind))
+                .then(a.state.cmp(&b.state))
+                .then(a.settlement.cmp(&b.settlement))
+                .then(a.prov.cmp(&b.prov))
+                .then(a.id.cmp(&b.id))
+        });
         Ok(out)
     }
 
@@ -518,11 +729,23 @@ impl PolityWorld {
         let north = self.sim.cfg.lat[s.capital as usize] >= 0.0;
         let cfg = &self.sim.cfg;
         let (peak, cycle) = (cfg.harvest_month(year, north), cfg.season_months());
-        let tax = card::monthly_tax(math::round_half_even(row.tax) as i64, cfg.months, peak, cycle);
+        let tax = card::monthly_tax(
+            math::round_half_even(row.tax) as i64,
+            cfg.months,
+            peak,
+            cycle,
+        );
         let rows = (0..cfg.months).zip(tax).map(|(month, tax)| {
             let mf = f64::from(month);
-            let wave = peak.map_or(0.0, |p| 0.5 * math::cos(2.0 * std::f64::consts::PI * (mf - p) / cycle));
-            MonthRow { month, people: row.p0 + (row.p1 - row.p0) * mf / f64::from(cfg.months), tax, food: (row.food + wave).max(0.0) }
+            let wave = peak.map_or(0.0, |p| {
+                0.5 * math::cos(2.0 * std::f64::consts::PI * (mf - p) / cycle)
+            });
+            MonthRow {
+                month,
+                people: row.p0 + (row.p1 - row.p0) * mf / f64::from(cfg.months),
+                tax,
+                food: (row.food + wave).max(0.0),
+            }
         });
         Some(rows.collect())
     }
@@ -537,57 +760,111 @@ impl PolityWorld {
         let p0 = v.population as f64;
         let today = self.today();
         let north = v.lat >= 0.0;
-        let food = v.state.and_then(|s| self.sim.state(s)).map_or(card::STATELESS_FOOD, |s| s.food);
+        let food = v
+            .state
+            .and_then(|s| self.sim.state(s))
+            .map_or(card::STATELESS_FOOD, |s| s.food);
         let kd = rngx::key(self.seed(), DOM_PLACE, ("grain", i, year));
         let cfg = &self.sim.cfg;
         let (per_year, last) = (cfg.days_per_year, cfg.local_days());
         let share = |d: u32| (f64::from(d) / per_year).min(1.0);
         let pop_on = |d: u32| math::round_half_even(p0 + (next - p0) * share(d)).max(0.0) as u64;
-        Ok((start_day.min(last)..start_day.saturating_add(days).min(last))
-            .map(|d| {
-                let forecast = d > today;
-                let population = pop_on(if forecast { today } else { d });
-                let (pf, df) = card::season(cfg.season_phase(year, share(d)), north);
-                let urban = if v.population > 0 { (v.urban as f64 * population as f64 / v.population as f64) as u64 } else { 0 };
-                DayRow {
-                    year,
-                    day: d,
-                    population,
-                    grain_price: v.card.prices.grain * pf * (0.97 + 0.06 * rngx::unit(kd, u64::from(d), 0)),
-                    food: (food + df).max(0.0),
-                    market: v.card.market != card::Market::None && card::market_day(self.seed(), i, d),
-                    crimes: card::crimes_on(self.seed(), i, year, d, v.card.crime_per_1000_y, urban, per_year),
-                    forecast,
-                }
-            })
-            .collect())
+        Ok(
+            (start_day.min(last)..start_day.saturating_add(days).min(last))
+                .map(|d| {
+                    let forecast = d > today;
+                    let population = pop_on(if forecast { today } else { d });
+                    let (pf, df) = card::season(cfg.season_phase(year, share(d)), north);
+                    let urban = if v.population > 0 {
+                        (v.urban as f64 * population as f64 / v.population as f64) as u64
+                    } else {
+                        0
+                    };
+                    DayRow {
+                        year,
+                        day: d,
+                        population,
+                        grain_price: v.card.prices.grain
+                            * pf
+                            * (0.97 + 0.06 * rngx::unit(kd, u64::from(d), 0)),
+                        food: (food + df).max(0.0),
+                        market: v.card.market != card::Market::None
+                            && card::market_day(self.seed(), i, d),
+                        crimes: card::crimes_on(
+                            self.seed(),
+                            i,
+                            year,
+                            d,
+                            v.card.crime_per_1000_y,
+                            urban,
+                            per_year,
+                        ),
+                        forecast,
+                    }
+                })
+                .collect(),
+        )
     }
 
     pub fn summary(&self) -> Summary {
         let n = self.geo().sites.len();
-        let unowned = (0..n).filter(|i| self.sim.settlement_owner(*i).is_none()).map(|i| self.sim.pop(i)).sum();
-        let states = self.sim.alive().into_iter().map(|id| self.line(id)).collect();
-        Summary { year: self.year(), population: self.sim.world_population(), unowned_population: unowned, alive: self.sim.alive().len(), wars: self.sim.st.wars.len(), states }
+        let unowned = (0..n)
+            .filter(|i| self.sim.settlement_owner(*i).is_none())
+            .map(|i| self.sim.pop(i))
+            .sum();
+        let states = self
+            .sim
+            .alive()
+            .into_iter()
+            .map(|id| self.line(id))
+            .collect();
+        Summary {
+            year: self.year(),
+            population: self.sim.world_population(),
+            unowned_population: unowned,
+            alive: self.sim.alive().len(),
+            wars: self.sim.st.wars.len(),
+            states,
+        }
     }
 
     fn line(&self, id: u32) -> SummaryLine {
         let s = &self.sim.st.states[id as usize];
-        let population = s.provinces.iter().flat_map(|p| self.geo().provs[*p as usize].sites.iter()).map(|i| self.sim.pop(*i as usize)).sum();
-        SummaryLine { id, name: self.state_name(id), gov: s.gov, population, provinces: s.provinces.len(), at_war: self.sim.wars_of(id) > 0 }
+        let population = s
+            .provinces
+            .iter()
+            .flat_map(|p| self.geo().provs[*p as usize].sites.iter())
+            .map(|i| self.sim.pop(*i as usize))
+            .sum();
+        SummaryLine {
+            id,
+            name: self.state_name(id),
+            gov: s.gov,
+            population,
+            provinces: s.provinces.len(),
+            at_war: self.sim.wars_of(id) > 0,
+        }
     }
 
     /// observe(home, place) \[NEW\] s04 8.5: Daily at home, Monthly for the own state, Yearly for its
     /// neighbours, Summary beyond.
     pub fn observe(&self, home: u32, place: PlaceRef) -> Detail {
         let g = self.geo();
-        let Some(site) = g.sites.get(home as usize) else { return Detail::Summary };
+        let Some(site) = g.sites.get(home as usize) else {
+            return Detail::Summary;
+        };
         let own = self.sim.settlement_owner(home as usize);
         let state_of = |p: PlaceRef| -> (Option<u32>, Option<u32>) {
             match p {
                 PlaceRef::World => (None, None),
                 PlaceRef::State(s) => (Some(s), None),
                 PlaceRef::Province(q) => (self.sim.owner(q), Some(q)),
-                PlaceRef::Settlement(i) => (g.sites.get(i as usize).and_then(|_| self.sim.settlement_owner(i as usize)), g.sites.get(i as usize).map(|x| x.prov)),
+                PlaceRef::Settlement(i) => (
+                    g.sites
+                        .get(i as usize)
+                        .and_then(|_| self.sim.settlement_owner(i as usize)),
+                    g.sites.get(i as usize).map(|x| x.prov),
+                ),
             }
         };
         if place == PlaceRef::Settlement(home) {
@@ -600,7 +877,12 @@ impl PolityWorld {
         match (own, st) {
             (Some(o), Some(s)) if o == s => Detail::Monthly,
             (Some(o), Some(s)) if self.sim.neighbours(o).contains(&s) => Detail::Yearly,
-            (None, _) if prov.is_some_and(|q| g.padj[site.prov as usize].iter().any(|(x, _)| *x == q)) => Detail::Yearly,
+            (None, _)
+                if prov
+                    .is_some_and(|q| g.padj[site.prov as usize].iter().any(|(x, _)| *x == q)) =>
+            {
+                Detail::Yearly
+            }
             _ => Detail::Summary,
         }
     }
@@ -617,8 +899,20 @@ impl PolityWorld {
         let nb: Vec<u32> = hv.state.map(|s| self.sim.neighbours(s)).unwrap_or_default();
         let neighbours = nb.iter().map(|s| (*s, self.ledger(*s, last))).collect();
         let skip: BTreeSet<u32> = nb.iter().copied().chain(hv.state).collect();
-        let far = self.sim.alive().into_iter().filter(|s| !skip.contains(s)).map(|s| self.line(s)).collect();
-        Ok(View { home: hv, days, own, neighbours, far })
+        let far = self
+            .sim
+            .alive()
+            .into_iter()
+            .filter(|s| !skip.contains(s))
+            .map(|s| self.line(s))
+            .collect();
+        Ok(View {
+            home: hv,
+            days,
+            own,
+            neighbours,
+            far,
+        })
     }
 
     // ------------------------------------------------------------ figures
@@ -627,7 +921,19 @@ impl PolityWorld {
         ((0.22 * self.sim.cfg.lifespan_y).floor() as i64).max(6)
     }
 
-    fn card_of(&self, id: u64, state: u32, role: Role, rank: Option<u32>, house: Option<u32>, sex: Sex, birth: Year, death: Year, since: Year, until: Option<Year>) -> FigureCard {
+    fn card_of(
+        &self,
+        id: u64,
+        state: u32,
+        role: Role,
+        rank: Option<u32>,
+        house: Option<u32>,
+        sex: Sex,
+        birth: Year,
+        death: Year,
+        since: Year,
+        until: Option<Year>,
+    ) -> FigureCard {
         if let Some(p) = self.pinned.get(&id) {
             return p.clone();
         }
@@ -667,7 +973,18 @@ impl PolityWorld {
         let year = self.year();
         let mut out = Vec::new();
         let r = &self.sim.st.figures[s.ruler.fig as usize];
-        out.push(self.card_of(u64::from(r.id), id, Role::Ruler, None, Some(r.house), r.sex, r.birth, r.death, s.ruler.since, None));
+        out.push(self.card_of(
+            u64::from(r.id),
+            id,
+            Role::Ruler,
+            None,
+            Some(r.house),
+            r.sex,
+            r.birth,
+            r.death,
+            s.ruler.since,
+            None,
+        ));
         if !s.alive {
             return Ok(out);
         }
@@ -675,14 +992,26 @@ impl PolityWorld {
         for h in &s.ruler.heirs {
             let f = &self.sim.st.figures[*h as usize];
             if f.birth <= year && year < f.death {
-                out.push(self.card_of(u64::from(f.id), id, Role::Heir, Some(rank), Some(f.house), f.sex, f.birth, f.death, f.birth, None));
+                out.push(self.card_of(
+                    u64::from(f.id),
+                    id,
+                    Role::Heir,
+                    Some(rank),
+                    Some(f.house),
+                    f.sex,
+                    f.birth,
+                    f.death,
+                    f.birth,
+                    None,
+                ));
                 rank += 1;
             }
         }
         let tenure = self.tenure();
         let (life, mat) = (self.sim.cfg.lifespan_y, self.sim.cfg.maturity_y);
         for (ri, role) in Role::OFFICES.iter().enumerate() {
-            let phase = (rngx::u(self.seed(), DOM_POLITY, ("tenure", id, ri as u32)) * tenure as f64) as i64;
+            let phase = (rngx::u(self.seed(), DOM_POLITY, ("tenure", id, ri as u32))
+                * tenure as f64) as i64;
             let n = (year + phase).div_euclid(tenure);
             let since = n * tenure - phase;
             let until = since + tenure;
@@ -690,15 +1019,32 @@ impl PolityWorld {
             let fid = (1u64 << 63) | (rngx::mix(k, 0, 0) >> 1);
             let birth = since - (mat + rngx::unit(k, 0, 1) * 0.4 * life) as i64;
             let death = (until + 1).max(birth + (life * (0.55 + 0.6 * rngx::unit(k, 0, 2))) as i64);
-            let sex = if rngx::unit(k, 0, 3) < 0.5 { Sex::Male } else { Sex::Female };
-            out.push(self.card_of(fid, id, *role, None, None, sex, birth, death, since, Some(until)));
+            let sex = if rngx::unit(k, 0, 3) < 0.5 {
+                Sex::Male
+            } else {
+                Sex::Female
+            };
+            out.push(self.card_of(
+                fid,
+                id,
+                *role,
+                None,
+                None,
+                sex,
+                birth,
+                death,
+                since,
+                Some(until),
+            ));
         }
         Ok(out)
     }
 
     /// fix_figure(id): pin the card as it is now, so it never changes and is saved. False if unknown.
     pub fn fix_figure(&mut self, state: u32, id: u64) -> bool {
-        let Ok(cards) = self.figures(state) else { return false };
+        let Ok(cards) = self.figures(state) else {
+            return false;
+        };
         match cards.into_iter().find(|c| c.id == id) {
             Some(mut c) => {
                 c.pinned = true;
@@ -714,29 +1060,56 @@ impl PolityWorld {
     pub fn validate(&self) -> Vec<String> {
         let mut v = self.sim.validate();
         if self.sim.st.year != self.year() {
-            v.push(format!("simulated to {} but now is {}", self.sim.st.year, self.now()));
+            v.push(format!(
+                "simulated to {} but now is {}",
+                self.sim.st.year,
+                self.now()
+            ));
         }
         v
     }
 
     /// Fingerprint of the world (state, time and pinned cards; journals excluded).
     pub fn fingerprint(&self) -> Hash128 {
-        let b = we_core::canon::to_canon_bytes(&(self.sim.fingerprint().hex(), self.now, &self.pinned)).unwrap_or_default();
+        let b =
+            we_core::canon::to_canon_bytes(&(self.sim.fingerprint().hex(), self.now, &self.pinned))
+                .unwrap_or_default();
         we_core::canon::hash128(&b)
     }
 
     pub fn to_json(&self) -> String {
-        let s = Save { version: crate::polity::POLITY_VERSION, geo: geo_hash(&self.sim.geo).hex(), cfg: self.sim.cfg.clone(), st: self.sim.st.clone(), log: self.sim.log.clone(), now: self.now, pinned: self.pinned.clone() };
+        let s = Save {
+            version: crate::polity::POLITY_VERSION,
+            geo: geo_hash(&self.sim.geo).hex(),
+            cfg: self.sim.cfg.clone(),
+            st: self.sim.st.clone(),
+            log: self.sim.log.clone(),
+            now: self.now,
+            pinned: self.pinned.clone(),
+        };
         serde_json::to_string(&s).unwrap_or_default()
     }
 
     /// Load a save onto its geography; refuses another geography or model version.
     pub fn from_json(geo: Arc<PolityGeo>, json: &str) -> Result<PolityWorld, PolityError> {
         let s: Save = serde_json::from_str(json).map_err(|e| PolityError::Decode(e.to_string()))?;
-        if s.version != crate::polity::POLITY_VERSION || s.geo != geo_hash(&geo).hex() || s.st.own.len() != geo.provs.len() || s.st.t.len() != geo.sites.len() {
+        if s.version != crate::polity::POLITY_VERSION
+            || s.geo != geo_hash(&geo).hex()
+            || s.st.own.len() != geo.provs.len()
+            || s.st.t.len() != geo.sites.len()
+        {
             return Err(PolityError::Mismatch);
         }
-        Ok(PolityWorld { sim: PolitySim { geo, cfg: s.cfg, st: s.st, log: s.log }, now: s.now, pinned: s.pinned })
+        Ok(PolityWorld {
+            sim: PolitySim {
+                geo,
+                cfg: s.cfg,
+                st: s.st,
+                log: s.log,
+            },
+            now: s.now,
+            pinned: s.pinned,
+        })
     }
 
     /// The authority of a settlement (for scene code).
@@ -751,7 +1124,12 @@ impl PolityWorld {
 
     /// Count of events of a kind so far (diagnostics).
     pub fn count(&self, kind: PKind) -> usize {
-        self.sim.log.events.iter().filter(|e| e.kind == kind).count()
+        self.sim
+            .log
+            .events
+            .iter()
+            .filter(|e| e.kind == kind)
+            .count()
     }
 }
 
@@ -796,20 +1174,33 @@ mod tests {
         assert!(!c.provinces.is_empty());
         let row = w.ledger(id, w.year() - 1).unwrap();
         let m = w.monthly(id, w.year() - 1).unwrap();
-        assert_eq!(m.iter().map(|r| r.tax).sum::<i64>(), math::round_half_even(row.tax) as i64);
-        assert!(w.ledger(id, w.year()).is_none(), "the running year is not in the ledger");
+        assert_eq!(
+            m.iter().map(|r| r.tax).sum::<i64>(),
+            math::round_half_even(row.tax) as i64
+        );
+        assert!(
+            w.ledger(id, w.year()).is_none(),
+            "the running year is not in the ledger"
+        );
         let s = w.settlement(c.capital).unwrap();
         assert_eq!(s.tier, "capital");
         assert_eq!(s.state, Some(id));
         assert_eq!(s.urban + s.rural, s.population);
         let sum = w.summary();
-        assert_eq!(sum.population, sum.states.iter().map(|l| l.population).sum::<u64>() + sum.unowned_population);
+        assert_eq!(
+            sum.population,
+            sum.states.iter().map(|l| l.population).sum::<u64>() + sum.unowned_population
+        );
         // A state's guard is the sum of its settlements' card guards.
         let n = w.geo().sites.len() as u32;
         let mut any = false;
         for id in w.states(true) {
             let card = w.state_card(id).unwrap();
-            let want: u64 = (0..n).map(|i| w.settlement(i).unwrap()).filter(|s| s.state == Some(id)).map(|s| s.card.guard).sum();
+            let want: u64 = (0..n)
+                .map(|i| w.settlement(i).unwrap())
+                .filter(|s| s.state == Some(id))
+                .map(|s| s.card.guard)
+                .sum();
             assert_eq!(card.guard, want, "state {id}");
             any |= card.guard > 0;
         }
@@ -832,9 +1223,15 @@ mod tests {
         let st = w.events_for(PlaceRef::State(id), 0.0, 1e12).unwrap();
         assert!(here.len() <= all.len() && st.len() <= all.len());
         // events of the running half year are the peek's events.
-        let before = w.events_for(PlaceRef::World, w.year() as f64, now).unwrap().len();
+        let before = w
+            .events_for(PlaceRef::World, w.year() as f64, now)
+            .unwrap()
+            .len();
         w.advance(0.5).unwrap();
-        let after = w.events_for(PlaceRef::World, (w.year() - 1) as f64, w.year() as f64).unwrap().len();
+        let after = w
+            .events_for(PlaceRef::World, (w.year() - 1) as f64, w.year() as f64)
+            .unwrap()
+            .len();
         assert!(after >= before);
     }
 
@@ -842,24 +1239,59 @@ mod tests {
     #[test]
     fn events_of_an_unknown_place_are_an_error() {
         let w = world();
-        let (sites, provs, states) = (w.geo().sites.len() as u32, w.geo().provs.len() as u32, w.sim.st.states.len() as u32);
+        let (sites, provs, states) = (
+            w.geo().sites.len() as u32,
+            w.geo().provs.len() as u32,
+            w.sim.st.states.len() as u32,
+        );
         for (place, err) in [
-            (PlaceRef::Settlement(sites), PolityError::UnknownSettlement(sites)),
-            (PlaceRef::Settlement(9_999_999), PolityError::UnknownSettlement(9_999_999)),
-            (PlaceRef::Province(provs), PolityError::UnknownProvince(provs)),
-            (PlaceRef::Province(9_999_999), PolityError::UnknownProvince(9_999_999)),
+            (
+                PlaceRef::Settlement(sites),
+                PolityError::UnknownSettlement(sites),
+            ),
+            (
+                PlaceRef::Settlement(9_999_999),
+                PolityError::UnknownSettlement(9_999_999),
+            ),
+            (
+                PlaceRef::Province(provs),
+                PolityError::UnknownProvince(provs),
+            ),
+            (
+                PlaceRef::Province(9_999_999),
+                PolityError::UnknownProvince(9_999_999),
+            ),
             (PlaceRef::State(states), PolityError::UnknownState(states)),
-            (PlaceRef::State(9_999_999), PolityError::UnknownState(9_999_999)),
+            (
+                PlaceRef::State(9_999_999),
+                PolityError::UnknownState(9_999_999),
+            ),
         ] {
-            assert_eq!(w.events_for(place, 0.0, 1e12).as_ref(), Err(&err), "{place:?}");
-            assert_eq!(w.events_for(place, 5.0, 5.0).as_ref(), Err(&err), "{place:?}, empty window");
+            assert_eq!(
+                w.events_for(place, 0.0, 1e12).as_ref(),
+                Err(&err),
+                "{place:?}"
+            );
+            assert_eq!(
+                w.events_for(place, 5.0, 5.0).as_ref(),
+                Err(&err),
+                "{place:?}, empty window"
+            );
         }
-        for place in [PlaceRef::Settlement(sites - 1), PlaceRef::Province(provs - 1)] {
+        for place in [
+            PlaceRef::Settlement(sites - 1),
+            PlaceRef::Province(provs - 1),
+        ] {
             assert!(w.events_for(place, 0.0, 1e12).is_ok(), "{place:?}");
         }
         // Every state of the history is known, the fallen ones too.
         for id in w.states(false) {
-            assert!(!w.events_for(PlaceRef::State(id), 0.0, 1e12).unwrap().is_empty(), "state {id} was founded");
+            assert!(
+                !w.events_for(PlaceRef::State(id), 0.0, 1e12)
+                    .unwrap()
+                    .is_empty(),
+                "state {id} was founded"
+            );
         }
     }
 
@@ -881,13 +1313,26 @@ mod tests {
         }
         let new = new.expect("a world without stability splits within a century");
         let (y, place) = (w.year() as f64, PlaceRef::State(new));
-        assert_eq!(w.events_for(place, 0.0, 1e12), Err(PolityError::UnknownState(new)), "the future is not revealed");
+        assert_eq!(
+            w.events_for(place, 0.0, 1e12),
+            Err(PolityError::UnknownState(new)),
+            "the future is not revealed"
+        );
         w.advance(0.999).unwrap();
         assert!(w.sim.state(new).is_none(), "the year is not finished");
         let seen = w.events_for(place, 0.0, 1e12).unwrap();
-        assert!(seen.iter().any(|e| e.kind == PKind::StateFounded && e.state == Some(new)));
-        assert_eq!(w.events_for(place, 0.0, y), Ok(vec![]), "nothing happened to it before this year");
-        assert_eq!(w.events_for(PlaceRef::State(9_999_999), 0.0, 1e12), Err(PolityError::UnknownState(9_999_999)));
+        assert!(seen
+            .iter()
+            .any(|e| e.kind == PKind::StateFounded && e.state == Some(new)));
+        assert_eq!(
+            w.events_for(place, 0.0, y),
+            Ok(vec![]),
+            "nothing happened to it before this year"
+        );
+        assert_eq!(
+            w.events_for(PlaceRef::State(9_999_999), 0.0, 1e12),
+            Err(PolityError::UnknownState(9_999_999))
+        );
     }
 
     #[test]
@@ -898,15 +1343,25 @@ mod tests {
         assert_eq!(f[0].role, Role::Ruler);
         assert!(f.iter().filter(|c| c.role != Role::Heir).count() >= 5);
         let y = w.year();
-        assert!(f.iter().all(|c| c.death.is_none_or(|d| d <= y) && c.until.is_none_or(|u| u <= y)));
-        assert!(f.iter().all(|c| (0.25..=0.95).contains(&c.skill) && (0.2..=0.95).contains(&c.loyalty) && c.traits.len() == 2 && c.traits[0] != c.traits[1]));
+        assert!(f
+            .iter()
+            .all(|c| c.death.is_none_or(|d| d <= y) && c.until.is_none_or(|u| u <= y)));
+        assert!(f.iter().all(|c| (0.25..=0.95).contains(&c.skill)
+            && (0.2..=0.95).contains(&c.loyalty)
+            && c.traits.len() == 2
+            && c.traits[0] != c.traits[1]));
         let general = f.iter().find(|c| c.role == Role::General).unwrap().clone();
         assert!(w.fix_figure(id, general.id));
         w.advance(200.0).unwrap();
         let (y0, y) = (y, w.year());
         let later = w.figures(id).unwrap();
         assert_eq!(later[0].role, Role::Ruler);
-        assert!(later.iter().all(|c| c.death.is_none_or(|d| d <= y) && c.until.is_none_or(|u| u <= y)), "year {y}: {later:?}");
+        assert!(
+            later
+                .iter()
+                .all(|c| c.death.is_none_or(|d| d <= y) && c.until.is_none_or(|u| u <= y)),
+            "year {y}: {later:?}"
+        );
         // Two centuries are many tenures: every office of a living state has a holder whose term began
         // after the old "now" and covers the new one. A dead state shows only its last ruler.
         let tenure = w.tenure();
@@ -919,11 +1374,17 @@ mod tests {
             }
             for role in Role::OFFICES {
                 let c = cards.iter().find(|c| c.role == role).unwrap();
-                assert!(c.since > y0 && c.since <= y && y < c.since + tenure, "state {s}, year {y}, tenure {tenure}: {c:?}");
+                assert!(
+                    c.since > y0 && c.since <= y && y < c.since + tenure,
+                    "state {s}, year {y}, tenure {tenure}: {c:?}"
+                );
                 assert_ne!(c.id, general.id, "the pinned general's term is over");
             }
         }
-        assert_eq!(w.pinned.get(&general.id).map(|c| c.name.clone()), Some(general.name.clone()));
+        assert_eq!(
+            w.pinned.get(&general.id).map(|c| c.name.clone()),
+            Some(general.name.clone())
+        );
     }
 
     #[test]
@@ -962,7 +1423,11 @@ mod tests {
             w.sim.cfg.season_origin = w.year() - 1;
             let m = w.monthly(id, w.year() - 1).unwrap();
             assert_eq!(m.len(), 12);
-            assert_eq!(m.iter().max_by_key(|r| r.tax).unwrap().month, peak, "latitude {lat}: {m:?}");
+            assert_eq!(
+                m.iter().max_by_key(|r| r.tax).unwrap().month,
+                peak,
+                "latitude {lat}: {m:?}"
+            );
         }
     }
 
@@ -972,22 +1437,54 @@ mod tests {
     fn a_fast_planet_has_its_own_days_months_and_harvests() {
         let sim = crate::polity::tests::sim_on(|c| {
             (c.solar_day_h, c.year_days) = (12.0, 100.0);
-            c.calendar = Some(we_contracts::world::PlanetCalendar { months: 4, equinox_offset_s: -20.0 * 86_400.0, obliquity_deg: 25.0, tidally_locked: false });
+            c.calendar = Some(we_contracts::world::PlanetCalendar {
+                months: 4,
+                equinox_offset_s: -20.0 * 86_400.0,
+                obliquity_deg: 25.0,
+                tidally_locked: false,
+            });
         });
         let mut w = PolityWorld::new(sim);
         w.advance(3.5).unwrap();
-        assert_eq!((w.sim.cfg.local_days(), w.sim.cfg.months, w.today()), (730, 15, 365));
+        assert_eq!(
+            (w.sim.cfg.local_days(), w.sim.cfg.months, w.today()),
+            (730, 15, 365)
+        );
         let id = w.states(true)[0];
         let m = w.monthly(id, w.year() - 1).unwrap();
         let row = w.ledger(id, w.year() - 1).unwrap();
-        assert_eq!((m.len(), m.iter().map(|r| r.tax).sum::<i64>()), (15, math::round_half_even(row.tax) as i64));
+        assert_eq!(
+            (m.len(), m.iter().map(|r| r.tax).sum::<i64>()),
+            (15, math::round_half_even(row.tax) as i64)
+        );
         // Grain is cheapest at each harvest: once every 200 local days, not once in the polity year.
         let cfg = &w.sim.cfg;
-        let price = |d: u32| card::season(cfg.season_phase(w.year(), f64::from(d) / cfg.days_per_year), true).0;
-        let harvests: Vec<u32> = (1..729).filter(|d| price(*d) < price(d - 1) && price(*d) <= price(d + 1)).collect();
-        assert!((3..=4).contains(&harvests.len()) && harvests.windows(2).all(|h| (199..=201).contains(&(h[1] - h[0]))), "{harvests:?}");
+        let price = |d: u32| {
+            card::season(
+                cfg.season_phase(w.year(), f64::from(d) / cfg.days_per_year),
+                true,
+            )
+            .0
+        };
+        let harvests: Vec<u32> = (1..729)
+            .filter(|d| price(*d) < price(d - 1) && price(*d) <= price(d + 1))
+            .collect();
+        assert!(
+            (3..=4).contains(&harvests.len())
+                && harvests
+                    .windows(2)
+                    .all(|h| (199..=201).contains(&(h[1] - h[0]))),
+            "{harvests:?}"
+        );
         let cap = w.state_card(id).unwrap().capital;
-        assert_eq!(w.daily(cap, 700, 100).unwrap().iter().map(|r| r.day).collect::<Vec<_>>(), (700..730).collect::<Vec<_>>());
+        assert_eq!(
+            w.daily(cap, 700, 100)
+                .unwrap()
+                .iter()
+                .map(|r| r.day)
+                .collect::<Vec<_>>(),
+            (700..730).collect::<Vec<_>>()
+        );
         assert_eq!(w.daily(cap, u32::MAX, 7).unwrap(), vec![]);
     }
 
@@ -995,22 +1492,54 @@ mod tests {
     #[test]
     fn a_planet_without_seasons_has_none() {
         use we_contracts::world::PlanetCalendar;
-        let cal = PlanetCalendar { months: 12, equinox_offset_s: 0.0, obliquity_deg: 23.0, tidally_locked: false };
+        let cal = PlanetCalendar {
+            months: 12,
+            equinox_offset_s: 0.0,
+            obliquity_deg: 23.0,
+            tidally_locked: false,
+        };
         for (what, calendar) in [
-            ("no tilt", Some(PlanetCalendar { obliquity_deg: 1.0, ..cal })),
-            ("upside down without a tilt", Some(PlanetCalendar { obliquity_deg: 179.0, ..cal })),
-            ("locked", Some(PlanetCalendar { tidally_locked: true, ..cal })),
+            (
+                "no tilt",
+                Some(PlanetCalendar {
+                    obliquity_deg: 1.0,
+                    ..cal
+                }),
+            ),
+            (
+                "upside down without a tilt",
+                Some(PlanetCalendar {
+                    obliquity_deg: 179.0,
+                    ..cal
+                }),
+            ),
+            (
+                "locked",
+                Some(PlanetCalendar {
+                    tidally_locked: true,
+                    ..cal
+                }),
+            ),
             ("no sky", None),
         ] {
-            let sim = crate::polity::tests::sim_on(|c| (c.solar_day_h, c.calendar) = (30.0, calendar));
+            let sim =
+                crate::polity::tests::sim_on(|c| (c.solar_day_h, c.calendar) = (30.0, calendar));
             let mut w = PolityWorld::new(sim);
             w.advance(2.0).unwrap();
             // The day of a locked planet is the accounting day.
-            assert_eq!(w.sim.cfg.local_days(), if what == "locked" { 365 } else { 292 }, "{what}");
+            assert_eq!(
+                w.sim.cfg.local_days(),
+                if what == "locked" { 365 } else { 292 },
+                "{what}"
+            );
             assert_eq!(w.sim.cfg.season_phase(w.year(), 0.3), None, "{what}");
             let m = w.monthly(w.states(true)[0], w.year() - 1).unwrap();
             assert_eq!(m.len(), 12, "{what}");
-            assert!(m.iter().all(|r| (r.tax - m[0].tax).abs() <= 12 && r.food == m[0].food), "{what}: {m:?}");
+            assert!(
+                m.iter()
+                    .all(|r| (r.tax - m[0].tax).abs() <= 12 && r.food == m[0].food),
+                "{what}: {m:?}"
+            );
         }
     }
 
@@ -1027,6 +1556,9 @@ mod tests {
         w.advance(20.0).unwrap();
         assert_eq!(back.fingerprint(), w.fingerprint());
         let other = sim(TechTier::Iron);
-        assert_eq!(PolityWorld::from_json(other.geo.clone(), &j).err(), Some(PolityError::Mismatch));
+        assert_eq!(
+            PolityWorld::from_json(other.geo.clone(), &j).err(),
+            Some(PolityError::Mismatch)
+        );
     }
 }

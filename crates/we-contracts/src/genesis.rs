@@ -38,7 +38,9 @@ pub fn can_use_fire(species_fire: bool, habitat: crate::scales::Habitat, o2_bar:
 
 key_type!(
     /// A gift (knowledge granted from outside) of the chronicle model.
-    GiftKey, crate::keys::is_dotted);
+    GiftKey,
+    crate::keys::is_dotted
+);
 
 /// Settings of the chronicle model (s04b part C).
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -61,7 +63,10 @@ pub enum TechConfig {
     /// Same tier for every species and year.
     Fixed(TechTier),
     /// 'initial' before the first change, else the tier of the last change with year <= year.
-    Schedule { initial: TechTier, changes: Vec<(i64, TechTier)> },
+    Schedule {
+        initial: TechTier,
+        changes: Vec<(i64, TechTier)>,
+    },
     /// Part C simulation.
     Chronicle(ChronicleConfig),
 }
@@ -78,9 +83,14 @@ impl TechConfig {
     pub fn scheduled_tier(&self, year: i64) -> Option<TechTier> {
         match self {
             TechConfig::Fixed(t) => Some(*t),
-            TechConfig::Schedule { initial, changes } => {
-                Some(changes.iter().take_while(|(y, _)| *y <= year).last().map(|(_, t)| *t).unwrap_or(*initial))
-            }
+            TechConfig::Schedule { initial, changes } => Some(
+                changes
+                    .iter()
+                    .take_while(|(y, _)| *y <= year)
+                    .last()
+                    .map(|(_, t)| *t)
+                    .unwrap_or(*initial),
+            ),
             TechConfig::Chronicle(_) => None,
         }
     }
@@ -88,14 +98,24 @@ impl TechConfig {
     pub fn scheduled_changes(&self, from: i64, to: i64) -> Option<Vec<(i64, TechTier)>> {
         match self {
             TechConfig::Fixed(_) => Some(Vec::new()),
-            TechConfig::Schedule { changes, .. } => Some(changes.iter().filter(|(y, _)| *y > from && *y <= to).copied().collect()),
+            TechConfig::Schedule { changes, .. } => Some(
+                changes
+                    .iter()
+                    .filter(|(y, _)| *y > from && *y <= to)
+                    .copied()
+                    .collect(),
+            ),
             TechConfig::Chronicle(_) => None,
         }
     }
     pub fn errors(&self) -> Vec<ContractError> {
         let mut e = Errs::new();
         if let TechConfig::Schedule { changes, .. } = self {
-            e.rule(changes.windows(2).any(|w| w[0].0 >= w[1].0), "tech.changes", "years must strictly increase");
+            e.rule(
+                changes.windows(2).any(|w| w[0].0 >= w[1].0),
+                "tech.changes",
+                "years must strictly increase",
+            );
         }
         e.finish()
     }
@@ -115,7 +135,9 @@ pub enum PlanetPreset {
 
 impl Default for PlanetPreset {
     fn default() -> PlanetPreset {
-        PlanetPreset::Random { host_age_gyr: DEFAULT_HOST_AGE_GYR }
+        PlanetPreset::Random {
+            host_age_gyr: DEFAULT_HOST_AGE_GYR,
+        }
     }
 }
 
@@ -137,12 +159,15 @@ pub struct GenesisSpec {
     pub species: Option<SpeciesId>,
     /// Tech stage the society must have reached.
     pub tech: TechTier,
-    /// Calendar year of the genesis; None = the first year that has 'tech' (Fixed mode: year 0).
+    /// Calendar (cosmic) year of the genesis: the only year tried, refused if it is before the snapshot of the
+    /// planet, outside the time of its minds or not at the tier 'tech'. None = the first candidate year that has
+    /// 'tech'.
     pub tech_year: Option<i64>,
     pub planet_preset: PlanetPreset,
     /// None = drawn by the names subsystem.
     pub name: Option<String>,
-    /// How many genesis persons to place (DECISIONS 10: one Active settlement around them).
+    /// Persons of the home settlement; also asked for in every other settlement with residents. Never more than
+    /// its people.
     pub persons: u32,
     /// Settlements simulated in the Active tier at genesis (the rest are Statistical).
     pub active_settlements: u32,
@@ -169,7 +194,8 @@ impl GenesisSpec {
     /// preset that names no species means the template human. The biosphere of a genesis and the
     /// placement of its home both ask here, so they agree.
     pub fn wanted_species(&self) -> Option<SpeciesId> {
-        self.species.or(matches!(self.planet_preset, PlanetPreset::Earth).then_some(HUMAN_SPECIES))
+        self.species
+            .or(matches!(self.planet_preset, PlanetPreset::Earth).then_some(HUMAN_SPECIES))
     }
 }
 
@@ -178,15 +204,29 @@ impl Record for GenesisSpec {
         let mut e = Errs::new();
         e.opt_range("genesis.age_years", self.age_years, 0.0, 1.0e4);
         if let PlanetPreset::Random { host_age_gyr } = self.planet_preset {
-            e.range("genesis.host_age_gyr", host_age_gyr, HOST_AGE_RANGE_GYR.0, HOST_AGE_RANGE_GYR.1);
+            e.range(
+                "genesis.host_age_gyr",
+                host_age_gyr,
+                HOST_AGE_RANGE_GYR.0,
+                HOST_AGE_RANGE_GYR.1,
+            );
         }
         if let Some(n) = &self.name {
             e.non_empty("genesis.name", n);
         }
+        e.rule(
+            self.tech_year.is_some_and(|y| y < 0),
+            "genesis.tech_year",
+            "a year is not negative",
+        );
         if self.persons == 0 {
             e.bad("genesis.persons", InvalidReason::Empty);
         }
-        e.rule(self.active_settlements == 0, "genesis.active_settlements", "at least one active settlement");
+        e.rule(
+            self.active_settlements == 0,
+            "genesis.active_settlements",
+            "at least one active settlement",
+        );
         e.finish()
     }
 }
@@ -206,21 +246,37 @@ mod tests {
 
     #[test]
     fn tech_schedule() {
-        let t = TechConfig::Schedule { initial: TechTier::Bronze, changes: vec![(100, TechTier::Iron), (200, TechTier::Medieval)] };
+        let t = TechConfig::Schedule {
+            initial: TechTier::Bronze,
+            changes: vec![(100, TechTier::Iron), (200, TechTier::Medieval)],
+        };
         assert_eq!(t.scheduled_tier(50), Some(TechTier::Bronze));
         assert_eq!(t.scheduled_tier(100), Some(TechTier::Iron));
         assert_eq!(t.scheduled_tier(250), Some(TechTier::Medieval));
-        assert_eq!(t.scheduled_changes(100, 200).unwrap(), vec![(200, TechTier::Medieval)]);
+        assert_eq!(
+            t.scheduled_changes(100, 200).unwrap(),
+            vec![(200, TechTier::Medieval)]
+        );
         for y in 0..300 {
             let before = t.scheduled_tier(y - 1).unwrap();
             let now = t.scheduled_tier(y).unwrap();
             let steps = t.scheduled_changes(y - 1, y).unwrap();
-            assert_eq!(before != now, !steps.is_empty(), "changes agree with tiers at {y}");
+            assert_eq!(
+                before != now,
+                !steps.is_empty(),
+                "changes agree with tiers at {y}"
+            );
         }
         assert!(t.errors().is_empty());
-        let bad = TechConfig::Schedule { initial: TechTier::Bronze, changes: vec![(2, TechTier::Iron), (2, TechTier::Iron)] };
+        let bad = TechConfig::Schedule {
+            initial: TechTier::Bronze,
+            changes: vec![(2, TechTier::Iron), (2, TechTier::Iron)],
+        };
         assert_eq!(bad.errors().len(), 1);
-        assert_eq!(TechConfig::default().scheduled_tier(-5), Some(TechTier::Medieval));
+        assert_eq!(
+            TechConfig::default().scheduled_tier(-5),
+            Some(TechTier::Medieval)
+        );
         assert_eq!(TechTier::Modern.capped_by_fire(false), TechTier::Neolithic);
         assert!(!can_use_fire(true, crate::scales::Habitat::Water, 0.21));
         assert!(can_use_fire(true, crate::scales::Habitat::Land, 0.21));
@@ -229,7 +285,9 @@ mod tests {
     #[test]
     fn genesis_defaults_have_no_canon() {
         let g = GenesisSpec::default();
-        assert!(g.sex.is_none() && g.age_years.is_none() && g.name.is_none() && g.species.is_none());
+        assert!(
+            g.sex.is_none() && g.age_years.is_none() && g.name.is_none() && g.species.is_none()
+        );
         assert_eq!(g.tech, TechTier::Medieval);
         assert_eq!(g.planet_preset, PlanetPreset::Random { host_age_gyr: 4.6 });
         let back: GenesisSpec = parse(&to_json(&g).unwrap()).unwrap();
@@ -241,17 +299,59 @@ mod tests {
 
     #[test]
     fn the_earth_preset_means_the_human_unless_a_species_is_named() {
-        let wanted = |planet_preset, species| GenesisSpec { planet_preset, species, ..GenesisSpec::default() }.wanted_species();
+        let wanted = |planet_preset, species| {
+            GenesisSpec {
+                planet_preset,
+                species,
+                ..GenesisSpec::default()
+            }
+            .wanted_species()
+        };
         assert_eq!(wanted(PlanetPreset::Earth, None), Some(HUMAN_SPECIES));
-        assert_eq!(wanted(PlanetPreset::Earth, Some(SpeciesId(7))), Some(SpeciesId(7)));
+        assert_eq!(
+            wanted(PlanetPreset::Earth, Some(SpeciesId(7))),
+            Some(SpeciesId(7))
+        );
         assert_eq!(wanted(PlanetPreset::default(), None), None);
-        assert_eq!(wanted(PlanetPreset::Path([0; 5]), Some(SpeciesId(7))), Some(SpeciesId(7)));
+        assert_eq!(
+            wanted(PlanetPreset::Path([0; 5]), Some(SpeciesId(7))),
+            Some(SpeciesId(7))
+        );
+    }
+
+    #[test]
+    fn the_genesis_year_is_not_negative() {
+        let errors = |tech_year| {
+            GenesisSpec {
+                tech_year,
+                ..GenesisSpec::default()
+            }
+            .errors()
+        };
+        for year in [None, Some(0), Some(4_600_000_000)] {
+            assert!(errors(year).is_empty(), "{year:?}");
+        }
+        let e = errors(Some(-1));
+        assert_eq!(
+            e.iter().map(|x| x.field()).collect::<Vec<_>>(),
+            [Some("genesis.tech_year")]
+        );
     }
 
     #[test]
     fn the_host_age_has_a_range() {
-        let errors = |host_age_gyr: f64| GenesisSpec { planet_preset: PlanetPreset::Random { host_age_gyr }, ..GenesisSpec::default() }.errors();
-        for age in [HOST_AGE_RANGE_GYR.0, DEFAULT_HOST_AGE_GYR, HOST_AGE_RANGE_GYR.1] {
+        let errors = |host_age_gyr: f64| {
+            GenesisSpec {
+                planet_preset: PlanetPreset::Random { host_age_gyr },
+                ..GenesisSpec::default()
+            }
+            .errors()
+        };
+        for age in [
+            HOST_AGE_RANGE_GYR.0,
+            DEFAULT_HOST_AGE_GYR,
+            HOST_AGE_RANGE_GYR.1,
+        ] {
             assert!(errors(age).is_empty(), "{age}");
         }
         for age in [-1.0, 0.0, 0.1, 0.79, 12.01, 50.0, f64::NAN, f64::INFINITY] {

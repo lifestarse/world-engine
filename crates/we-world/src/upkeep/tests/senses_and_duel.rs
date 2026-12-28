@@ -72,7 +72,14 @@ pub(super) fn the_seat_sight_is_the_sight_of_the_persons_senses() {
     assert!(sober.sight > 0.0 && sober.smell > 0.0);
     assert_eq!(e.seat_sight(p), Some(sober.sight));
 
-    e.st.people.get_mut(p).unwrap().body.as_mut().unwrap().intox.bac_g_l = 2.0;
+    e.st.people
+        .get_mut(p)
+        .unwrap()
+        .body
+        .as_mut()
+        .unwrap()
+        .intox
+        .bac_g_l = 2.0;
     let drunk = e.seat_sight(p).unwrap();
     assert!(drunk < sober.sight, "{drunk} < {}", sober.sight);
 
@@ -112,7 +119,13 @@ pub(super) fn a_head_wound_takes_the_sight_and_hearing_of_the_persons_senses() {
 
     let mut wounded = |part: BodyPart, severity: u8| {
         let w = Wound::new(WoundId(1), part, WoundKind::Blunt, severity, 0.0, now);
-        e.st.people.get_mut(p).unwrap().body.as_mut().unwrap().wounds = vec![w];
+        e.st.people
+            .get_mut(p)
+            .unwrap()
+            .body
+            .as_mut()
+            .unwrap()
+            .wounds = vec![w];
         let s = e.person_senses(p).unwrap();
         assert_eq!(e.seat_sight(p), Some(s.sight));
         s
@@ -130,6 +143,29 @@ pub(super) fn a_head_wound_takes_the_sight_and_hearing_of_the_persons_senses() {
     let blind = wounded(BodyPart::Head, 5);
     assert_eq!((blind.sight, blind.hearing), (0.0, 0.0));
     assert!(!sees_mark(&blind));
+}
+
+/// Two people of one age do not see alike: each has the acuity he was born with, in the seating and in the
+/// traces.
+#[test]
+pub(super) fn each_sees_with_his_own_eyes() {
+    let mut e = bare(61, 2, |_| {});
+    let p = people(&e)[0];
+    let mut with = |acuity: f64| {
+        e.st.people
+            .get_mut(p)
+            .unwrap()
+            .body
+            .as_mut()
+            .unwrap()
+            .profile
+            .sight = acuity;
+        let s = e.person_senses(p).unwrap().sight;
+        assert_eq!(e.seat_sight(p), Some(s));
+        s
+    };
+    let (dull, sharp) = (with(0.84), with(1.0));
+    assert!((dull / sharp - 0.84).abs() < 1e-12, "{dull} of {sharp}");
 }
 
 /// w3 3.6.3: a person in blood-loss shock sees half as sharply and hears 10 dB worse, for the
@@ -259,8 +295,8 @@ pub(super) fn a_fight_faint_reaches_the_body_and_the_sheet() {
         .vit
         .loc_cause
         .is_none());
-    // The fight's body-environment state is not the world body's: the sync keeps it whole, in
-    // water too, where the fight's port alone rules its breath clock.
+    // The breath of the fight is not the world body's: the sync keeps it, in water too, where the
+    // fight's port alone rules its clock. The core is the body's.
     let state = we_contracts::fight::BodyState {
         core_c: Some(34.5),
         breath_held_s: Some(14.0),
@@ -282,7 +318,16 @@ pub(super) fn a_fight_faint_reaches_the_body_and_the_sheet() {
         .as_ref()
         .unwrap()
         .has_status(a, FightStatus::Under));
-    assert_eq!(run.scene.actors[&a].sheet.body, state);
+    let got = &run.scene.actors[&a].sheet.body;
+    assert_eq!(
+        (got.breath_held_s, got.sank_unconscious),
+        (state.breath_held_s, true)
+    );
+    assert_ne!(
+        got.core_c,
+        Some(34.5),
+        "the core is that of the body, not of the fight"
+    );
     e.scenes.insert(id, run);
 }
 

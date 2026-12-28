@@ -13,7 +13,10 @@ use we_contracts::env::{EnvPoint, PlacePhysics};
 use we_contracts::fight::{ActorSheet, FightState, SpeciesCard};
 use we_contracts::keys::{GroupId, ItemId, LangId, PlaceId, SideId, SpeciesId, WeaponKey, ZoneId};
 use we_contracts::perception::Percept;
-use we_contracts::scales::{Breath, FearState, Feel, ItemKind, ItemState, LangLevel, Light, PersonSlot, PlaceKind, Posture, SceneKind, Volume};
+use we_contracts::scales::{
+    Breath, FearState, Feel, ItemKind, ItemState, LangLevel, Light, PersonSlot, PlaceKind, Posture,
+    SceneKind, Sense, Signal, Volume, HUMAN_SIGNALS,
+};
 use we_core::geo::Xy;
 use we_core::id::{ActorId, WorldSeed};
 use we_core::rng::{Domain, KeyPart, Stream};
@@ -83,6 +86,26 @@ pub struct BeastInfo {
     pub fled: bool,
 }
 
+/// The species of a person who is not of the template human: its profile and what a body of his age can do.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpeciesBody {
+    pub profile: we_contracts::world::SpeciesProfile,
+    pub card: SpeciesCard,
+}
+
+/// A hearing loss in a saved scene: a deaf ear (an infinite loss) is written as null.
+mod loss_db {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &f64, s: S) -> Result<S::Ok, S::Error> {
+        v.is_finite().then_some(*v).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+        Ok(Option::<f64>::deserialize(d)?.unwrap_or(f64::INFINITY))
+    }
+}
+
 /// One cast member present in the scene.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SceneActor {
@@ -109,8 +132,10 @@ pub struct SceneActor {
     pub walk_ms: Option<f64>,
     /// Run speed, m/s, set like `walk_ms`.
     pub run_ms: Option<f64>,
-    /// Hands (None = empty hand); a beast has none.
+    /// Hands that work (None = empty hand); a lost hand is not in the list, a beast has none.
     pub hands: Vec<Option<ItemId>>,
+    /// One entry per hand of the species, right first: true = its arm bears nothing. Empty for a beast.
+    pub lost_hands: Vec<bool>,
     pub clothing: Clothing,
     /// Extra radiant heat into the body for its thermal step, W (fire link).
     pub extra_heat_w: f64,
@@ -135,7 +160,8 @@ pub struct SceneActor {
     /// Ties to others: (closeness, trust) in -100..100.
     #[serde(with = "we_contracts::validate::pairs")]
     pub ties: BTreeMap<ActorId, (i8, i8)>,
-    /// Others this actor knows by face (relation ties).
+    /// Others this actor knows by name, with their last meeting. Copied from the world
+    /// (`population::load_known`); an introduction in the scene writes both.
     #[serde(with = "we_contracts::validate::pairs")]
     pub known: BTreeMap<ActorId, Instant>,
     pub beast: Option<BeastInfo>,
@@ -147,9 +173,13 @@ pub struct SceneActor {
     pub antidotes: Vec<String>,
     /// \[NEW\] Sheltered: wind and rain on the body cut by the cover share (w2 8).
     pub shelter: Option<f64>,
-    /// Hearing loss, dB (0 = normal hearing; infinite = deaf): raises the hearing floor (w2 3.7
-    /// chase 'hears', 3.8 speech).
-    #[serde(default)]
+    /// Acuity 0.. (1 = 20/20, 0 = blind) of the actor awake.
+    pub sight: f64,
+    /// What his eyes make of the light (age of the lens, night eyes).
+    pub lux_factor: f64,
+    /// Hearing loss, dB (0 = normal hearing; infinite = deaf, saved as null): raises the hearing floor
+    /// (w2 3.7 chase `hears`, 3.8 speech).
+    #[serde(with = "loss_db")]
     pub hearing_loss_db: f64,
     /// Swimming speed in still water, m/s (None = unknown: deep water stops the actor in a chase). A host
     /// that knows the body sets it from the body (we-body `locomotion::swim_speed`).
@@ -172,6 +202,15 @@ pub struct SceneActor {
     /// hand-built actor).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub world_body: bool,
+    /// He lives in the built-up part of his settlement (None = nobody of the world stands behind him).
+    #[serde(default)]
+    pub in_town: Option<bool>,
+    /// Load on him that the scene has no items for, kg (`Scene::load_kg`).
+    #[serde(default)]
+    pub unlisted_kg: f64,
+    /// None = the human card (the template human, a person without a species, a bare world) or a beast.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub species: Option<SpeciesBody>,
 }
 
 impl SceneActor {
@@ -180,7 +219,19 @@ impl SceneActor {
     pub fn person(id: ActorId, pos: Xy) -> SceneActor {
         SceneActor {
             id,
-            sheet: ActorSheet { actor: id, age_years: 30.0, mass_kg: 70.0, height_m: crate::geom::DEFAULT_HEIGHT_M, sex: None, conditions: BTreeMap::new(), wounds: vec![], blood_lost_l: 0.0, skills: BTreeMap::new(), body: we_contracts::fight::BodyState::default() },
+            sheet: ActorSheet {
+                actor: id,
+                age_years: 30.0,
+                mass_kg: 70.0,
+                height_m: crate::geom::DEFAULT_HEIGHT_M,
+                sex: None,
+                conditions: BTreeMap::new(),
+                wounds: vec![],
+                blood_lost_l: 0.0,
+                skills: BTreeMap::new(),
+                body: we_contracts::fight::BodyState::default(),
+                state: None,
+            },
             pos: Some(pos),
             facing: Compass::new(0.0),
             side: None,
@@ -196,7 +247,14 @@ impl SceneActor {
             walk_ms: Some(1.4),
             run_ms: Some(4.0),
             hands: vec![None, None],
-            clothing: Clothing { clo: 1.0, hold_kg: 1.5, dry_kg: 1.5, worn: true, ..Clothing::default() },
+            lost_hands: vec![false, false],
+            clothing: Clothing {
+                clo: 1.0,
+                hold_kg: 1.5,
+                dry_kg: 1.5,
+                worn: true,
+                ..Clothing::default()
+            },
             extra_heat_w: 0.0,
             heat_pain: 0.0,
             needs: None,
@@ -217,12 +275,17 @@ impl SceneActor {
             doses: BTreeMap::new(),
             antidotes: vec![],
             shelter: None,
+            sight: 1.0,
+            lux_factor: 1.0,
             hearing_loss_db: 0.0,
             swim_ms: Some(0.8), // [unverified] leisure breaststroke of an untrained adult
             mover: None,
             kin: BTreeMap::new(),
             income: None,
             world_body: false,
+            in_town: None,
+            unlisted_kg: 0.0,
+            species: None,
         }
     }
     pub fn height_m(&self) -> f64 {
@@ -248,6 +311,42 @@ impl SceneActor {
     pub fn holds(&self, i: ItemId) -> bool {
         self.hands.contains(&Some(i))
     }
+    /// His eyes as the optics take them.
+    pub fn eye(&self) -> crate::perception::Eye {
+        crate::perception::Eye {
+            sight: self.sight,
+            lux_factor: self.lux_factor,
+        }
+    }
+    /// The light as his eyes have it, lx.
+    pub fn eye_lux(&self, lux: f64) -> f64 {
+        lux * self.lux_factor
+    }
+    /// Loss of his ears, dB; None = deaf.
+    pub fn ear_loss_db(&self) -> Option<f64> {
+        self.hearing_loss_db
+            .is_finite()
+            .then_some(self.hearing_loss_db)
+    }
+    /// His kind can make and keep a fire (the human can).
+    pub fn makes_fire(&self) -> bool {
+        self.species.as_ref().is_none_or(|x| x.profile.fire)
+    }
+    /// What his words go by.
+    pub fn signal(&self) -> Signal {
+        self.signals()[0]
+    }
+    pub fn signals(&self) -> &[Signal] {
+        self.species
+            .as_ref()
+            .map_or(&HUMAN_SIGNALS[..], |x| &x.profile.signals[..])
+    }
+    /// Reach of a sense at scene scale, m; 0 = none.
+    pub fn reach_m(&self, s: Sense) -> f64 {
+        self.species
+            .as_ref()
+            .map_or(s.human_reach_m(), |x| x.profile.reach_m(s))
+    }
     pub fn wound_ids(&self) -> Vec<we_contracts::keys::WoundId> {
         self.sheet.wounds.iter().map(|w| w.id).collect()
     }
@@ -265,6 +364,8 @@ pub struct SceneItem {
     pub kind: ItemKind,
     pub mass_kg: f64,
     pub holder: Option<ActorId>,
+    /// Whose it is (None = nobody's, or not known).
+    pub owner: Option<ActorId>,
     pub slot: Option<PersonSlot>,
     /// On the ground (arena metres).
     pub at: Option<Xy>,
@@ -296,27 +397,70 @@ pub struct SceneItem {
     pub substance: Option<String>,
     /// Temperature of the content, C.
     pub temp_c: Option<f64>,
+    /// Seconds burnt so far (the record's, then the moments of the scene).
+    #[serde(default)]
+    pub burnt_s: f64,
+    /// Whetted and not yet dulled.
+    #[serde(default)]
+    pub sharp: bool,
 }
 
 impl SceneItem {
     pub fn new(id: ItemId, spec: &str, kind: ItemKind, mass_kg: f64) -> SceneItem {
-        SceneItem { id, spec: spec.to_string(), kind, mass_kg, holder: None, slot: None, at: None, state: ItemState::Whole, material: None, wet: false, soak_kg: None, burn_min: None, lumen: None, length_m: None, cap_l: None, water_units: 0, grips: 1, weapon: None, firewood: false, torch: false, closed_light: false, worn: false, substance: None, temp_c: None }
+        SceneItem {
+            id,
+            spec: spec.to_string(),
+            kind,
+            mass_kg,
+            holder: None,
+            owner: None,
+            slot: None,
+            at: None,
+            state: ItemState::Whole,
+            material: None,
+            wet: false,
+            soak_kg: None,
+            burn_min: None,
+            lumen: None,
+            length_m: None,
+            cap_l: None,
+            water_units: 0,
+            grips: 1,
+            weapon: None,
+            firewood: false,
+            torch: false,
+            closed_light: false,
+            worn: false,
+            substance: None,
+            temp_c: None,
+            burnt_s: 0.0,
+            sharp: false,
+        }
     }
     /// A scene item of a world item (we-world request pass 4, w3 3.13): id, spec, kind, mass,
     /// state, grips and soak of the record; the holder ('holder', else the record's person holder)
     /// and the person slot (worn when the slot is Worn); a place item lies at its position; a
-    /// weapon gets the weapon key of its spec; a "torch" burns as a self-fuel torch. A wet record
-    /// with a soak figure carries that water (else its water share is unknown).
-    pub fn from_item(it: &we_contracts::items::Item, holder: Option<ActorId>) -> SceneItem {
+    /// weapon gets the fight row of its spec; a "torch" burns as a self-fuel torch. A wet record
+    /// with a soak figure carries that water (else its water share is unknown). A light takes its burn
+    /// time, light and length from the one table of lights, and what it has burnt up to `now` from the
+    /// record. Whether it is whetted is not in the record: the host sets `sharp`.
+    pub fn from_item(
+        it: &we_contracts::items::Item,
+        holder: Option<ActorId>,
+        now: Instant,
+    ) -> SceneItem {
         let spec = it.spec.as_str();
         let mut x = SceneItem::new(it.id, spec, it.kind, it.mass_kg);
         x.holder = holder.or_else(|| it.at.holder_actor());
+        x.owner = it.owner;
         match &it.at {
             we_contracts::items::ItemAt::Person { slot, .. } => {
                 x.slot = Some(*slot);
                 x.worn = *slot == PersonSlot::Worn;
             }
             we_contracts::items::ItemAt::Place { pos, .. } => x.at = *pos,
+            // Inside another thing it has no slot of its own; the callers build no scene item for it.
+            we_contracts::items::ItemAt::In { .. } => {}
         }
         x.state = it.state;
         x.wet = it.state == ItemState::Wet;
@@ -325,13 +469,24 @@ impl SceneItem {
         }
         x.grips = it.grips;
         if it.kind == ItemKind::Weapon {
-            x.weapon = WeaponKey::new(spec).ok();
+            x.weapon = WeaponKey::new(we_checks::combat::weapon_row(spec)).ok();
         }
         x.torch = spec == "torch";
+        if let Some(r) = we_sim::lights::light_row(spec, it.mass_kg) {
+            x.burn_min = Some(r.burn_s / 60.0);
+            x.lumen = Some(r.lumen());
+            x.length_m = r.length_m;
+            x.closed_light = r.closed;
+        }
+        x.burnt_s = it.burnt_s_at(now);
         x
     }
     pub fn lit(&self) -> bool {
         self.state == ItemState::Lit
+    }
+    /// A light whose burn time is over.
+    pub fn burnt_out(&self) -> bool {
+        self.burn_min.is_some_and(|m| self.burnt_s >= m * 60.0)
     }
     pub fn in_bag(&self) -> bool {
         self.slot == Some(PersonSlot::Bag)
@@ -342,7 +497,11 @@ impl SceneItem {
             return Some(0.0);
         }
         let s = self.soak_kg?;
-        Some(if self.mass_kg > 0.0 { s / self.mass_kg } else { 0.0 })
+        Some(if self.mass_kg > 0.0 {
+            s / self.mass_kg
+        } else {
+            0.0
+        })
     }
 }
 
@@ -368,6 +527,8 @@ pub enum DeathCause {
     Lightning,
     Fire,
     Wounds,
+    /// The blast of an impact.
+    Blast,
     Other(String),
 }
 
@@ -385,36 +546,75 @@ pub enum FireLine {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SceneEventKind {
-    FireOut { fire: FireId, cause: FireOutCause },
-    FireSpread { fire: FireId },
-    FireLit { fire: FireId },
-    Burned { degree: u8 },
+    FireOut {
+        fire: FireId,
+        cause: FireOutCause,
+    },
+    FireSpread {
+        fire: FireId,
+    },
+    FireLit {
+        fire: FireId,
+    },
+    Burned {
+        degree: u8,
+    },
     CoDown,
     FireLine(FireLine),
     FearShaken,
     FearPanic,
-    Hazard { kind: String, event: String },
-    Death { cause: DeathCause },
-    ChestCompression { ventilation: f64, seconds: f64 },
+    Hazard {
+        kind: String,
+        event: String,
+    },
+    Death {
+        cause: DeathCause,
+    },
+    ChestCompression {
+        ventilation: f64,
+        seconds: f64,
+    },
     KnockedDown,
     Caught,
     GotAway,
     BackExposed,
     /// A member left his rank (w2 3.7).
-    RankLeft { side: SideId, rank: u32, file: u32 },
+    RankLeft {
+        side: SideId,
+        rank: u32,
+        file: u32,
+    },
     /// A front gap was taken from behind; the filler walks there.
-    GapFilled { side: SideId, rank: u32, file: u32 },
+    GapFilled {
+        side: SideId,
+        rank: u32,
+        file: u32,
+    },
     DoorJam,
-    ZonePacked { zone: ZoneId },
-    ZoneContested { zone: ZoneId },
-    ZoneTaken { side: SideId },
+    ZonePacked {
+        zone: ZoneId,
+    },
+    ZoneContested {
+        zone: ZoneId,
+    },
+    ZoneTaken {
+        side: SideId,
+    },
     Touch,
     Woke,
     OrderGiven,
-    Addressed { kind: String },
-    Captive { state: String },
-    LawCase { offence: String },
-    ProcessDone { kind: String },
+    Addressed {
+        kind: String,
+    },
+    Captive {
+        state: String,
+    },
+    LawCase {
+        offence: String,
+    },
+    ProcessDone {
+        kind: String,
+    },
     /// A fight row (s10 event): its code, and the fight's own data on it: forced (a forced-phase row),
     /// the weapon used, the body part struck, and the cause the fight gave (of a death, a faint, a sinking).
     Fight {
@@ -445,7 +645,13 @@ pub struct SceneEvent {
 
 impl SceneEvent {
     pub fn new(kind: SceneEventKind, actor: Option<ActorId>, moment: u32) -> SceneEvent {
-        SceneEvent { kind, actor, target: Target::None, moment, public: true }
+        SceneEvent {
+            kind,
+            actor,
+            target: Target::None,
+            moment,
+            public: true,
+        }
     }
     pub fn on(mut self, t: Target) -> SceneEvent {
         self.target = t;
@@ -474,11 +680,31 @@ pub struct Intent {
     /// \[NEW\] Seconds of the hand work of draw and stow for the body of the actor as he is now, set by the
     /// host for these two (the links do not see the world's body, w2 3.12). None = not known.
     pub hands: Option<crate::timing::HandSeconds>,
+    /// What an order tells its hearers to do (only Order reads it).
+    pub ask: Option<crate::social::AskedAct>,
 }
 
 impl Intent {
     pub fn new(action: ActionId, target: Target) -> Intent {
-        Intent { action, target, volume: None, amount: None, hands: None }
+        Intent {
+            action,
+            target,
+            volume: None,
+            amount: None,
+            hands: None,
+            ask: None,
+        }
+    }
+}
+
+/// The word the links, the fight and the bodies read for a free act class. They know plain verbs; the
+/// class id stays in the views, in `run.busy` and in the log.
+pub fn link_verb(class: &str) -> &str {
+    match class {
+        "violence.flee" => "flee",
+        "motion.run" => "run",
+        "violence.surrender" => "surrender",
+        other => other,
     }
 }
 
@@ -486,9 +712,16 @@ impl Intent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Delegate {
-    Fight { move_key: String, target: Option<ActorId> },
-    Go { place: PlaceId },
-    Speech { volume: Volume },
+    Fight {
+        move_key: String,
+        target: Option<ActorId>,
+    },
+    Go {
+        place: PlaceId,
+    },
+    Speech {
+        volume: Volume,
+    },
 }
 
 /// Result of applying an action.
@@ -505,13 +738,26 @@ pub struct ActionResult {
 
 impl ActionResult {
     pub fn done(feel: Feel) -> ActionResult {
-        ActionResult { done: true, feel: Some(feel), ..Default::default() }
+        ActionResult {
+            done: true,
+            feel: Some(feel),
+            ..Default::default()
+        }
     }
     pub fn refused(why: PortFail) -> ActionResult {
-        ActionResult { done: false, feel: Some(Feel::Refused), reason: Some(why), ..Default::default() }
+        ActionResult {
+            done: false,
+            feel: Some(Feel::Refused),
+            reason: Some(why),
+            ..Default::default()
+        }
     }
     pub fn going() -> ActionResult {
-        ActionResult { done: false, feel: Some(Feel::Going), ..Default::default() }
+        ActionResult {
+            done: false,
+            feel: Some(Feel::Going),
+            ..Default::default()
+        }
     }
     pub fn on(mut self, t: Target) -> ActionResult {
         self.target = t;
@@ -624,7 +870,10 @@ pub struct Scene {
     /// Attack records of the fight moments not yet taken by the world (p6 8.1: the engine's attack
     /// ledger; the world layer moves them into `WorldState.attacks` after every resolved moment and
     /// when the scene closes).
-    #[serde(default, skip_serializing_if = "we_checks::combat::AttackLedger::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "we_checks::combat::AttackLedger::is_empty"
+    )]
     pub attacks: we_checks::combat::AttackLedger,
     /// Every event of the scene (end rule "event").
     pub events: Vec<SceneEvent>,
@@ -638,7 +887,17 @@ impl Scene {
     /// A scene of a kind at a place with a square arena, in the air and gravity of that place
     /// (`WorldOracles::place`) and under the sunlight of its planet (W/m2 above the air).
     #[allow(clippy::too_many_arguments)]
-    pub fn new(seed: WorldSeed, key: &str, kind: SceneKind, place: PlaceId, start: Instant, step_s: f64, side_m: f64, physics: &PlacePhysics, sun_w_m2: f64) -> Scene {
+    pub fn new(
+        seed: WorldSeed,
+        key: &str,
+        kind: SceneKind,
+        place: PlaceId,
+        start: Instant,
+        step_s: f64,
+        side_m: f64,
+        physics: &PlacePhysics,
+        sun_w_m2: f64,
+    ) -> Scene {
         Scene {
             key: key.to_string(),
             kind,
@@ -698,7 +957,13 @@ impl Scene {
 
     /// The physics of the place as one value; None while its pressure or its oxygen is unknown.
     pub fn physics(&self) -> Option<PlacePhysics> {
-        Some(PlacePhysics { gravity_ms2: self.gravity, pressure_bar: self.air_bar?, o2_bar: self.o2_bar?, r_dry: self.r_dry, cp_j_kg_k: self.cp_j_kg_k })
+        Some(PlacePhysics {
+            gravity_ms2: self.gravity,
+            pressure_bar: self.air_bar?,
+            o2_bar: self.o2_bar?,
+            r_dry: self.r_dry,
+            cp_j_kg_k: self.cp_j_kg_k,
+        })
     }
 
     /// Keyed stream under the scene stream.
@@ -716,7 +981,11 @@ impl Scene {
 
     /// Records a missing input once per (link, code, subject); it reaches the world's gap ledger.
     pub fn gap(&mut self, link: LinkId, code: &str, subject: impl std::fmt::Display) {
-        let d = Diag { link, code: code.to_string(), subject: subject.to_string() };
+        let d = Diag {
+            link,
+            code: code.to_string(),
+            subject: subject.to_string(),
+        };
         if !self.diag.contains(&d) {
             self.diag.push(d);
         }
@@ -741,7 +1010,11 @@ impl Scene {
     }
     /// Actors on the arena (present now), id order.
     pub fn present(&self) -> Vec<ActorId> {
-        self.actors.values().filter(|a| a.pos.is_some()).map(|a| a.id).collect()
+        self.actors
+            .values()
+            .filter(|a| a.pos.is_some())
+            .map(|a| a.id)
+            .collect()
     }
     pub fn pos(&self, a: ActorId) -> Option<Xy> {
         self.actors.get(&a).and_then(|x| x.pos)
@@ -758,7 +1031,9 @@ impl Scene {
     }
     /// Fight is live.
     pub fn fight_live(&self) -> bool {
-        self.fight.as_ref().is_some_and(|f| f.active_sides().len() >= 2)
+        self.fight
+            .as_ref()
+            .is_some_and(|f| f.active_sides().len() >= 2)
     }
     /// Advances the scene clock by one moment.
     pub fn advance_clock(&mut self) {
@@ -786,7 +1061,11 @@ impl Scene {
     }
     /// The nearest other present actor.
     /// Nearest other actor on the arena that passes 'keep', with its distance (ties by id).
-    pub fn nearest_where(&self, a: ActorId, keep: impl Fn(&SceneActor) -> bool) -> Option<(ActorId, f64)> {
+    pub fn nearest_where(
+        &self,
+        a: ActorId,
+        keep: impl Fn(&SceneActor) -> bool,
+    ) -> Option<(ActorId, f64)> {
         let me = self.pos(a)?;
         let mut best: Option<(f64, ActorId)> = None;
         for o in self.actors.values() {
@@ -820,7 +1099,96 @@ impl Scene {
     }
     /// Items held in the hands of an actor.
     pub fn held_items(&self, a: ActorId) -> Vec<ItemId> {
-        self.actors.get(&a).map(|x| x.hands.iter().flatten().copied().collect()).unwrap_or_default()
+        self.actors
+            .get(&a)
+            .map(|x| x.hands.iter().flatten().copied().collect())
+            .unwrap_or_default()
+    }
+    /// The arms of an actor now: true = lost, one per hand, right first. What a newly lost hand held falls at his feet,
+    /// a thing for two hands also when one is left. Returns the fallen things: the host tells the world.
+    pub fn lose_hands(&mut self, a: ActorId, lost: &[bool]) -> Vec<ItemId> {
+        let Some(x) = self.actors.get_mut(&a) else {
+            return vec![];
+        };
+        if x.lost_hands == lost {
+            return vec![];
+        }
+        let at = x.pos;
+        let mut held = x.hands.iter().copied();
+        let slots: Vec<Option<ItemId>> = x
+            .lost_hands
+            .iter()
+            .map(|l| if *l { None } else { held.next().flatten() })
+            .collect();
+        let working = lost.iter().filter(|l| !**l).count();
+        let mut fell: BTreeSet<ItemId> = slots
+            .iter()
+            .zip(lost)
+            .filter(|(_, l)| **l)
+            .filter_map(|(h, _)| *h)
+            .collect();
+        for i in slots.iter().flatten() {
+            if self
+                .items
+                .get(i)
+                .is_some_and(|it| usize::from(it.grips) > working)
+            {
+                fell.insert(*i);
+            }
+        }
+        x.hands = slots
+            .iter()
+            .zip(lost)
+            .filter(|(_, l)| !**l)
+            .map(|(h, _)| h.filter(|i| !fell.contains(i)))
+            .collect();
+        x.lost_hands = lost.to_vec();
+        for i in &fell {
+            if let Some(it) = self.items.get_mut(i) {
+                it.holder = None;
+                it.slot = None;
+                it.at = at;
+            }
+            self.touch.hand.remove(i);
+        }
+        fell.into_iter().collect()
+    }
+    /// Puts a thing into as many free hands as it needs; true at once when he holds it already. Too few
+    /// free hands: false, and nothing changes.
+    pub fn take_in_hands(&mut self, a: ActorId, i: ItemId) -> bool {
+        let Some(need) = self.items.get(&i).map(|it| usize::from(it.grips.max(1))) else {
+            return false;
+        };
+        let Some(x) = self.actors.get_mut(&a) else {
+            return false;
+        };
+        if x.holds(i) {
+            return true;
+        }
+        if x.free_hands() < need {
+            return false;
+        }
+        for h in x.hands.iter_mut().filter(|h| h.is_none()).take(need) {
+            *h = Some(i);
+        }
+        true
+    }
+    /// The whole load on an actor, kg: the things he has in the scene with the water soaked into them and
+    /// what lies inside them, and the counted goods of a person that have no thing of their own.
+    pub fn load_kg(&self, st: &we_sim::WorldState, a: ActorId) -> f64 {
+        let things: f64 = self
+            .items
+            .values()
+            .filter(|i| i.holder == Some(a))
+            .map(|i| {
+                i.mass_kg
+                    + if i.wet { i.soak_kg.unwrap_or(0.0) } else { 0.0 }
+                    + st.items.contents_kg(i.id)
+            })
+            .sum();
+        things
+            + a.person()
+                .map_or(0.0, |p| we_sim::gear::uncounted_kg(st, p))
     }
     /// Removes an item from the scene (consumed): out of hands, recorded for fold-back.
     pub fn consume(&mut self, i: ItemId) {
@@ -839,7 +1207,11 @@ impl Scene {
     }
     /// Items an actor carries (any slot), id order.
     pub fn carried_items(&self, a: ActorId) -> Vec<ItemId> {
-        self.items.values().filter(|i| i.holder == Some(a)).map(|i| i.id).collect()
+        self.items
+            .values()
+            .filter(|i| i.holder == Some(a))
+            .map(|i| i.id)
+            .collect()
     }
 }
 

@@ -52,8 +52,16 @@ impl PlacePhysics {
     }
     /// The same air at another pressure (another height or weather): the oxygen keeps its share.
     pub fn at_pressure(&self, pressure_bar: f64) -> PlacePhysics {
-        let share = if self.pressure_bar > 0.0 { self.o2_bar / self.pressure_bar } else { 0.0 };
-        PlacePhysics { pressure_bar, o2_bar: share * pressure_bar, ..*self }
+        let share = if self.pressure_bar > 0.0 {
+            self.o2_bar / self.pressure_bar
+        } else {
+            0.0
+        };
+        PlacePhysics {
+            pressure_bar,
+            o2_bar: share * pressure_bar,
+            ..*self
+        }
     }
 }
 
@@ -63,7 +71,11 @@ impl Record for PlacePhysics {
         e.positive("place.gravity_ms2", self.gravity_ms2);
         e.nonneg("place.pressure_bar", self.pressure_bar);
         e.nonneg("place.o2_bar", self.o2_bar);
-        e.rule(self.o2_bar > self.pressure_bar, "place.o2_bar", "partial pressure above total");
+        e.rule(
+            self.o2_bar > self.pressure_bar,
+            "place.o2_bar",
+            "partial pressure above total",
+        );
         e.positive("place.r_dry", self.r_dry);
         e.positive("place.cp_j_kg_k", self.cp_j_kg_k);
         e.finish()
@@ -82,10 +94,39 @@ pub struct BodyFractions {
 }
 
 /// Drillis and Contini 1966.
-pub const BODY_FRACTIONS: BodyFractions = BodyFractions { ankle: 0.039, knee: 0.285, hip: 0.530, chest: 0.720, shoulder: 0.818 };
+pub const BODY_FRACTIONS: BodyFractions = BodyFractions {
+    ankle: 0.039,
+    knee: 0.285,
+    hip: 0.530,
+    chest: 0.720,
+    shoulder: 0.818,
+};
 
 /// Default share of standing height from which a person swims (config body.swim_depth_frac).
 pub const SWIM_DEPTH_FRAC: f64 = 0.75;
+
+/// What a hazard does to open ground once, at the minute it strikes.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroundHarm {
+    /// A fire front (or a pyroclastic flow) went over it.
+    Burnt,
+    /// Water stands on it for one flood day.
+    Flooded { depth_m: f64 },
+    /// A slide or an avalanche lies on it.
+    Buried,
+}
+
+/// Depth (m) x speed (m/s) of water, for a body of SWEPT_REF_MASS_KG, above which it takes the feet away (s13 ford hv_swept).
+pub const HV_SWEPT: f64 = 1.2;
+/// The mass `HV_SWEPT` holds for, kg.
+pub const SWEPT_REF_MASS_KG: f64 = 70.0;
+/// The feet hold: below the swim depth, and the current does not sweep him away.
+pub fn feet_hold(depth_m: f64, flow_ms: f64, height_m: f64, mass_kg: f64, swim_frac: f64) -> bool {
+    depth_m < swim_frac * height_m
+        && mass_kg > 0.0
+        && depth_m * flow_ms * (SWEPT_REF_MASS_KG / mass_kg) <= HV_SWEPT
+}
 
 /// \[NEW\] Wade level of a person of standing height 'height_m' in water of depth 'depth_m'
 /// (s01 3.9, s01 8.12): depth <= 0 Dry; >= swim_frac*h Swim (tested first, so a configured
@@ -220,7 +261,10 @@ pub struct CheckEnv {
 
 impl EnvPoint {
     pub fn check_env(&self) -> CheckEnv {
-        CheckEnv { lux: self.lux, footing: self.ground.footing }
+        CheckEnv {
+            lux: self.lux,
+            footing: self.ground.footing,
+        }
     }
     /// \[NEW\] The body-step environment of this point: humidity, water and radiant heat carried over,
     /// nothing invented. 'skin_area_m2' is the body's surface area (Clothing.area_m2, or the body
@@ -241,7 +285,11 @@ impl EnvPoint {
             wave_m: None,
             flow_ms: self.water.as_ref().map(|w| w.flow_ms),
             flow_to: self.water.as_ref().and_then(|w| w.flow_to),
-            heat_w_m2: if self.heat_sources.is_empty() { None } else { area.map(|a| heat / a) },
+            heat_w_m2: if self.heat_sources.is_empty() {
+                None
+            } else {
+                area.map(|a| heat / a)
+            },
             water_density: None,
             water_clean: None,
             lux: Some(self.lux),
@@ -272,7 +320,11 @@ impl Record for EnvPoint {
             e.nonneg("env.water.depth_m", w.depth_m);
             e.nonneg("env.water.flow_ms", w.flow_ms);
             e.opt_positive("env.water.lake_depth_m", w.lake_depth_m);
-            e.rule(w.temp_c.is_some() && w.temp_gap.is_some(), "env.water.temp_gap", "a gap reason with a known temperature");
+            e.rule(
+                w.temp_c.is_some() && w.temp_gap.is_some(),
+                "env.water.temp_gap",
+                "a gap reason with a known temperature",
+            );
         }
         for h in &self.heat_sources {
             e.nonneg("env.heat.dist_m", h.dist_m);
@@ -299,7 +351,11 @@ impl Record for WeatherVaporRow {
         let mut e = Errs::new();
         e.nonneg("vapor_hpa", self.vapor_hpa);
         e.positive("pressure_hpa", self.pressure_hpa);
-        e.rule(self.vapor_hpa > self.pressure_hpa, "vapor_hpa", "vapour above total pressure");
+        e.rule(
+            self.vapor_hpa > self.pressure_hpa,
+            "vapor_hpa",
+            "vapour above total pressure",
+        );
         e.finish()
     }
 }
@@ -319,11 +375,25 @@ mod tests {
     fn place_physics_follows_the_planet() {
         // Named reference: the sea level of the Earth at 15 C (ISA density 1.225 kg/m3); 0.2095 bar of oxygen is 22.8 % of the mass.
         let earth = crate::config::BarePlace::default().physics;
-        assert!((earth.density(15.0) - 1.225).abs() < 1e-3, "{}", earth.density(15.0));
-        assert!((earth.o2_mass_fraction() - 0.2284).abs() < 1e-3, "{}", earth.o2_mass_fraction());
+        assert!(
+            (earth.density(15.0) - 1.225).abs() < 1e-3,
+            "{}",
+            earth.density(15.0)
+        );
+        assert!(
+            (earth.o2_mass_fraction() - 0.2284).abs() < 1e-3,
+            "{}",
+            earth.o2_mass_fraction()
+        );
         assert!((earth.o2_pct().unwrap() - 20.68).abs() < 0.01);
         // A thin cold CO2 air: density and heat capacity are those of that air.
-        let mars = PlacePhysics { gravity_ms2: 3.71, pressure_bar: 0.006, o2_bar: 0.0, r_dry: 188.9, cp_j_kg_k: 770.0 };
+        let mars = PlacePhysics {
+            gravity_ms2: 3.71,
+            pressure_bar: 0.006,
+            o2_bar: 0.0,
+            r_dry: 188.9,
+            cp_j_kg_k: 770.0,
+        };
         assert!((mars.density(-63.0) - 600.0 / (188.9 * 210.15)).abs() < 1e-12);
         assert!((mars.rho_cp(-63.0) - 770.0 * mars.density(-63.0)).abs() < 1e-12);
         assert_eq!((mars.o2_mass_fraction(), mars.o2_pct()), (0.0, Some(0.0)));
@@ -331,24 +401,91 @@ mod tests {
         let high = earth.at_pressure(earth.pressure_bar / 2.0);
         assert!((high.o2_bar - earth.o2_bar / 2.0).abs() < 1e-12);
         assert!((high.o2_pct().unwrap() - earth.o2_pct().unwrap()).abs() < 1e-9);
-        assert_eq!((high.gravity_ms2, high.r_dry, high.cp_j_kg_k), (earth.gravity_ms2, earth.r_dry, earth.cp_j_kg_k));
+        assert_eq!(
+            (high.gravity_ms2, high.r_dry, high.cp_j_kg_k),
+            (earth.gravity_ms2, earth.r_dry, earth.cp_j_kg_k)
+        );
         // No air.
-        let moon = PlacePhysics { gravity_ms2: 1.62, pressure_bar: 0.0, o2_bar: 0.0, ..earth };
-        assert_eq!((moon.density(0.0), moon.o2_mass_fraction(), moon.o2_pct()), (0.0, 0.0, None));
+        let moon = PlacePhysics {
+            gravity_ms2: 1.62,
+            pressure_bar: 0.0,
+            o2_bar: 0.0,
+            ..earth
+        };
+        assert_eq!(
+            (moon.density(0.0), moon.o2_mass_fraction(), moon.o2_pct()),
+            (0.0, 0.0, None)
+        );
         assert_eq!(moon.at_pressure(1.0).o2_bar, 0.0);
         for p in [earth, mars, high, moon] {
-            assert_eq!(crate::validate::parse::<PlacePhysics>(&crate::validate::to_json(&p).unwrap()).unwrap(), p);
+            assert_eq!(
+                crate::validate::parse::<PlacePhysics>(&crate::validate::to_json(&p).unwrap())
+                    .unwrap(),
+                p
+            );
         }
         for bad in [
-            PlacePhysics { gravity_ms2: 0.0, ..earth },
-            PlacePhysics { pressure_bar: -1.0, o2_bar: -1.0, ..earth },
-            PlacePhysics { o2_bar: 2.0, ..earth },
-            PlacePhysics { r_dry: f64::NAN, ..earth },
-            PlacePhysics { cp_j_kg_k: 0.0, ..earth },
+            PlacePhysics {
+                gravity_ms2: 0.0,
+                ..earth
+            },
+            PlacePhysics {
+                pressure_bar: -1.0,
+                o2_bar: -1.0,
+                ..earth
+            },
+            PlacePhysics {
+                o2_bar: 2.0,
+                ..earth
+            },
+            PlacePhysics {
+                r_dry: f64::NAN,
+                ..earth
+            },
+            PlacePhysics {
+                cp_j_kg_k: 0.0,
+                ..earth
+            },
         ] {
             assert!(bad.check().is_err(), "{bad:?}");
         }
-        assert!(crate::validate::parse::<PlacePhysics>("{}").is_err(), "no default place");
+        assert!(
+            crate::validate::parse::<PlacePhysics>("{}").is_err(),
+            "no default place"
+        );
+    }
+
+    #[test]
+    fn the_current_takes_the_feet() {
+        let holds =
+            |depth: f64, flow: f64, mass: f64| feet_hold(depth, flow, 1.7, mass, SWIM_DEPTH_FRAC);
+        assert!(holds(0.0, 9.0, 70.0), "dry ground");
+        assert!(
+            holds(0.5, 2.4, 70.0) && !holds(0.5, 2.5, 70.0),
+            "depth x speed up to HV_SWEPT"
+        );
+        // the light one is swept where the heavy one stands
+        assert!(!holds(0.5, 1.5, 35.0) && holds(0.5, 1.5, 70.0));
+        assert!(
+            !holds(0.75 * 1.7, 0.0, 70.0),
+            "still water of the swim depth"
+        );
+        assert!(!holds(0.1, 0.1, 0.0) && !holds(f64::NAN, 0.0, 70.0));
+    }
+
+    #[test]
+    fn ground_harm_round_trips() {
+        for (h, j) in [
+            (GroundHarm::Burnt, r#""burnt""#),
+            (
+                GroundHarm::Flooded { depth_m: 0.5 },
+                r#"{"flooded":{"depth_m":0.5}}"#,
+            ),
+            (GroundHarm::Buried, r#""buried""#),
+        ] {
+            assert_eq!(serde_json::to_string(&h).unwrap(), j);
+            assert_eq!(serde_json::from_str::<GroundHarm>(j).unwrap(), h);
+        }
     }
 
     #[test]
@@ -356,10 +493,22 @@ mod tests {
         let h = 1.7;
         assert_eq!(wade_level(0.0, h, SWIM_DEPTH_FRAC), Some(WadeLevel::Dry));
         assert_eq!(wade_level(0.1, h, SWIM_DEPTH_FRAC), Some(WadeLevel::Ankle));
-        assert_eq!(wade_level(0.285 * h, h, SWIM_DEPTH_FRAC), Some(WadeLevel::Knee));
-        assert_eq!(wade_level(0.6 * h, h, SWIM_DEPTH_FRAC), Some(WadeLevel::Waist));
-        assert_eq!(wade_level(0.73 * h, h, SWIM_DEPTH_FRAC), Some(WadeLevel::Chest));
-        assert_eq!(wade_level(0.75 * h, h, SWIM_DEPTH_FRAC), Some(WadeLevel::Swim));
+        assert_eq!(
+            wade_level(0.285 * h, h, SWIM_DEPTH_FRAC),
+            Some(WadeLevel::Knee)
+        );
+        assert_eq!(
+            wade_level(0.6 * h, h, SWIM_DEPTH_FRAC),
+            Some(WadeLevel::Waist)
+        );
+        assert_eq!(
+            wade_level(0.73 * h, h, SWIM_DEPTH_FRAC),
+            Some(WadeLevel::Chest)
+        );
+        assert_eq!(
+            wade_level(0.75 * h, h, SWIM_DEPTH_FRAC),
+            Some(WadeLevel::Swim)
+        );
         assert_eq!(wade_level(1.0, 0.0, SWIM_DEPTH_FRAC), None);
         let mut last = WadeLevel::Dry;
         for i in 0..200 {
@@ -375,20 +524,56 @@ mod tests {
         // a configured swim threshold below the chest landmark is applied, not shadowed
         assert_eq!(wade_level(0.62 * h, h, 0.6), Some(WadeLevel::Swim));
         assert_eq!(wade_level(0.59 * h, h, 0.6), Some(WadeLevel::Waist));
-        let mut c = crate::config::BodyConfig { swim_depth_frac: 0.0, ..Default::default() };
-        assert!(c.validate().iter().any(|e| format!("{e:?}").contains("swim_depth_frac")));
+        let mut c = crate::config::BodyConfig {
+            swim_depth_frac: 0.0,
+            ..Default::default()
+        };
+        assert!(c
+            .validate()
+            .iter()
+            .any(|e| format!("{e:?}").contains("swim_depth_frac")));
         c.swim_depth_frac = 0.6;
-        assert!(!c.validate().iter().any(|e| format!("{e:?}").contains("swim_depth_frac")));
+        assert!(!c
+            .validate()
+            .iter()
+            .any(|e| format!("{e:?}").contains("swim_depth_frac")));
     }
 
     fn point(heat: &[f64]) -> EnvPoint {
         EnvPoint {
-            air_c: 10.0, wind_ms: 0.0, wind_from: Compass::new(0.0), rain_mm: 0.0, snow_mm: 0.0, lux: 100.0, is_day: true,
+            air_c: 10.0,
+            wind_ms: 0.0,
+            wind_from: Compass::new(0.0),
+            rain_mm: 0.0,
+            snow_mm: 0.0,
+            lux: 100.0,
+            is_day: true,
             water: None,
-            ground: GroundAt { footing: Footing::Good, slope_deg: 0.0, surface: Surface::Dry, snow_we_mm: 0.0 },
-            cover: vec![], indoors: false,
-            heat_sources: heat.iter().map(|w| HeatSource { kind: PropKey::new("fire").unwrap(), power_w: 5000.0, dist_m: 1.0, heat_w: *w, lux: 50.0 }).collect(),
-            gust_ms: 0.0, cloud: 0.0, fog: false, humidity: Some(0.5), feels_like_c: None, sun_elev_deg: None, smoke: None,
+            ground: GroundAt {
+                footing: Footing::Good,
+                slope_deg: 0.0,
+                surface: Surface::Dry,
+                snow_we_mm: 0.0,
+            },
+            cover: vec![],
+            indoors: false,
+            heat_sources: heat
+                .iter()
+                .map(|w| HeatSource {
+                    kind: PropKey::new("fire").unwrap(),
+                    power_w: 5000.0,
+                    dist_m: 1.0,
+                    heat_w: *w,
+                    lux: 50.0,
+                })
+                .collect(),
+            gust_ms: 0.0,
+            cloud: 0.0,
+            fog: false,
+            humidity: Some(0.5),
+            feels_like_c: None,
+            sun_elev_deg: None,
+            smoke: None,
         }
     }
 
@@ -396,7 +581,10 @@ mod tests {
     fn body_env_heat_is_per_m2() {
         let p = point(&[200.0, 160.0]);
         let e = p.body_env(Some(1.8));
-        assert!((e.heat_w_m2.unwrap() - 200.0).abs() < 1e-9, "360 W over 1.8 m2 = 200 W/m2");
+        assert!(
+            (e.heat_w_m2.unwrap() - 200.0).abs() < 1e-9,
+            "360 W over 1.8 m2 = 200 W/m2"
+        );
         assert_eq!(p.body_env(None).heat_w_m2, None, "no area: gap, not watts");
         assert_eq!(p.body_env(Some(0.0)).heat_w_m2, None);
         assert_eq!(point(&[]).body_env(Some(1.8)).heat_w_m2, None);
@@ -408,8 +596,15 @@ mod tests {
         p.ground.slope_deg = 12.0;
         p.ground.surface = Surface::Snow;
         let e = p.body_env(Some(1.8));
-        assert_eq!((e.lux, e.slope_deg, e.surface), (Some(100.0), Some(12.0), Some(Surface::Snow)));
-        assert_eq!((e.gravity_ms2, e.pressure_hpa), (None, None), "a point does not know its planet");
+        assert_eq!(
+            (e.lux, e.slope_deg, e.surface),
+            (Some(100.0), Some(12.0), Some(Surface::Snow))
+        );
+        assert_eq!(
+            (e.gravity_ms2, e.pressure_hpa),
+            (None, None),
+            "a point does not know its planet"
+        );
         assert!(e.check().is_ok());
     }
 
@@ -418,9 +613,17 @@ mod tests {
         let mut p = point(&[]);
         for flow_to in [None, Some(Compass::new(90.0))] {
             p.water = Some(WaterAt {
-                depth_m: 1.0, flow_ms: 1.0, flow_to, temp_c: Some(15.0), temp_gap: None, temp_hours_needed: None,
-                bottom: PropKey::new("sand").unwrap(), kind: PropKey::new("river").unwrap(), wade: WadeLevel::Waist,
-                lake_depth_m: None, temp_window_full: true,
+                depth_m: 1.0,
+                flow_ms: 1.0,
+                flow_to,
+                temp_c: Some(15.0),
+                temp_gap: None,
+                temp_hours_needed: None,
+                bottom: PropKey::new("sand").unwrap(),
+                kind: PropKey::new("river").unwrap(),
+                wade: WadeLevel::Waist,
+                lake_depth_m: None,
+                temp_window_full: true,
             });
             let e = p.body_env(None);
             assert_eq!((e.flow_ms, e.flow_to), (Some(1.0), flow_to));
@@ -429,7 +632,17 @@ mod tests {
 
     #[test]
     fn vapor_rows() {
-        assert!(WeatherVaporRow { vapor_hpa: 10.0, pressure_hpa: 1000.0 }.check().is_ok());
-        assert!(WeatherVaporRow { vapor_hpa: 1001.0, pressure_hpa: 1000.0 }.check().is_err());
+        assert!(WeatherVaporRow {
+            vapor_hpa: 10.0,
+            pressure_hpa: 1000.0
+        }
+        .check()
+        .is_ok());
+        assert!(WeatherVaporRow {
+            vapor_hpa: 1001.0,
+            pressure_hpa: 1000.0
+        }
+        .check()
+        .is_err());
     }
 }

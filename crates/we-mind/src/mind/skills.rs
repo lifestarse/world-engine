@@ -11,7 +11,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use we_checks::dice::{DiceSource, RollKey};
 use we_core::id::{PersonId, WorldSeed};
 use we_core::scale::SkillId;
-use we_core::time::LocalDay;
 
 /// Number of built-in skills.
 pub const N_SKILLS: usize = 17;
@@ -37,7 +36,9 @@ pub const GROW_DIE: u32 = 10;
 
 /// Base levels of an untrained adult, adapted from Call of Cthulhu 7e base chances
 /// [UNVERIFIED; dodge, parry, archery, craft, composure are own]. Index = `SkillId.0`.
-pub const BASE: [u8; N_SKILLS] = [20, 5, 20, 25, 25, 10, 20, 20, 20, 1, 1, 5, 25, 10, 5, 10, 20];
+pub const BASE: [u8; N_SKILLS] = [
+    20, 5, 20, 25, 25, 10, 20, 20, 20, 1, 1, 5, 25, 10, 5, 10, 20,
+];
 
 /// Every built-in skill in sheet order.
 pub fn all_skills() -> impl Iterator<Item = SkillId> {
@@ -79,12 +80,23 @@ impl SkillSheet {
 /// No tenure: occupation skills get `max(BASE, 30 + h % 41)`. With tenure (years >= 0): the novice level
 /// `20 + h % 21` approaches the cap 90 as `1 - exp(-years / 6)`. The same hash feeds both, so equal tenure
 /// still spreads people. Negative or non-finite years are an error.
-pub fn derived_sheet(seed: WorldSeed, pid: PersonId, occ: Option<&str>, years: Option<f64>) -> MindResult<SkillSheet> {
+pub fn derived_sheet(
+    seed: WorldSeed,
+    pid: PersonId,
+    occ: Option<&str>,
+    years: Option<f64>,
+) -> MindResult<SkillSheet> {
     derived_sheet_in(OccupationTable::builtin(), seed, pid, occ, years)
 }
 
 /// [`derived_sheet`] with a data-driven occupation table (s07 8.8).
-pub fn derived_sheet_in(table: &OccupationTable, seed: WorldSeed, pid: PersonId, occ: Option<&str>, years: Option<f64>) -> MindResult<SkillSheet> {
+pub fn derived_sheet_in(
+    table: &OccupationTable,
+    seed: WorldSeed,
+    pid: PersonId,
+    occ: Option<&str>,
+    years: Option<f64>,
+) -> MindResult<SkillSheet> {
     if let Some(y) = years {
         if !y.is_finite() || y < 0.0 {
             return Err(MindError::BadYears(y));
@@ -94,12 +106,25 @@ pub fn derived_sheet_in(table: &OccupationTable, seed: WorldSeed, pid: PersonId,
     for &s in table.skills(occ) {
         let i = idx(s)?;
         let lvl = match years {
-            None => det_range(seed, D_SKILL, (pid, s), i64::from(LEVEL_MIN), i64::from(LEVEL_MAX)) as u8,
+            None => det_range(
+                seed,
+                D_SKILL,
+                (pid, s),
+                i64::from(LEVEL_MIN),
+                i64::from(LEVEL_MAX),
+            ) as u8,
             Some(y) => {
-                let novice = det_range(seed, D_SKILL, (pid, s), i64::from(NOVICE_MIN), i64::from(NOVICE_MAX)) as f64;
+                let novice = det_range(
+                    seed,
+                    D_SKILL,
+                    (pid, s),
+                    i64::from(NOVICE_MIN),
+                    i64::from(NOVICE_MAX),
+                ) as f64;
                 let cap = f64::from(TENURE_CAP.min(SKILL_MAX));
                 let top = cap.max(novice);
-                let l = (novice + (top - novice) * (1.0 - we_core::math::exp(-y / TENURE_TAU_Y))).floor();
+                let l = (novice + (top - novice) * (1.0 - we_core::math::exp(-y / TENURE_TAU_Y)))
+                    .floor();
                 l.min(f64::from(SKILL_MAX)) as u8
             }
         };
@@ -109,12 +134,25 @@ pub fn derived_sheet_in(table: &OccupationTable, seed: WorldSeed, pid: PersonId,
 }
 
 /// Current levels: derived, then overwritten by the learned levels (unknown learned skill = error).
-pub fn skill_sheet(seed: WorldSeed, pid: PersonId, occ: Option<&str>, years: Option<f64>, learned: &BTreeMap<SkillId, u8>) -> MindResult<SkillSheet> {
+pub fn skill_sheet(
+    seed: WorldSeed,
+    pid: PersonId,
+    occ: Option<&str>,
+    years: Option<f64>,
+    learned: &BTreeMap<SkillId, u8>,
+) -> MindResult<SkillSheet> {
     skill_sheet_in(OccupationTable::builtin(), seed, pid, occ, years, learned)
 }
 
 /// [`skill_sheet`] with a data-driven occupation table (s07 8.8).
-pub fn skill_sheet_in(table: &OccupationTable, seed: WorldSeed, pid: PersonId, occ: Option<&str>, years: Option<f64>, learned: &BTreeMap<SkillId, u8>) -> MindResult<SkillSheet> {
+pub fn skill_sheet_in(
+    table: &OccupationTable,
+    seed: WorldSeed,
+    pid: PersonId,
+    occ: Option<&str>,
+    years: Option<f64>,
+    learned: &BTreeMap<SkillId, u8>,
+) -> MindResult<SkillSheet> {
     let mut sheet = derived_sheet_in(table, seed, pid, occ, years)?;
     for (&s, &v) in learned {
         sheet.0[idx(s)?] = v.min(SKILL_MAX);
@@ -159,25 +197,33 @@ pub fn grow_on_sleep(
     gains
 }
 
-/// Roll key of a growth die: `("grow", pid, local_day, skill)` then `sides`.
-pub fn grow_key(pid: PersonId, day: LocalDay, s: SkillId, sides: u32) -> RollKey {
-    RollKey::new(("grow", pid, day, s)).sub(u64::from(sides))
+/// Roll key of a growth die: `("grow", pid, start_min, skill)` then `sides`, keyed by the minute the sleep starts, so
+/// two sleeps of one local day roll separately.
+pub fn grow_key(pid: PersonId, start_min: i64, s: SkillId, sides: u32) -> RollKey {
+    RollKey::new(("grow", pid, start_min, s)).sub(u64::from(sides))
 }
 
-/// `grow_on_sleep` with the keyed dice of the daily scope.
+/// `grow_on_sleep` with the keyed dice of the daily scope, for the sleep that starts at minute `start_min`.
 pub fn grow_on_sleep_keyed(
     marks: &mut BTreeSet<SkillId>,
     learned: &mut BTreeMap<SkillId, u8>,
     sheet: &SkillSheet,
     dice: &DiceSource,
     pid: PersonId,
-    day: LocalDay,
+    start_min: i64,
 ) -> Vec<(SkillId, u8)> {
-    grow_on_sleep(marks, learned, sheet, |s, sides| dice.roll(&grow_key(pid, day, s, sides), sides))
+    grow_on_sleep(marks, learned, sheet, |s, sides| {
+        dice.roll(&grow_key(pid, start_min, s, sides), sides)
+    })
 }
 
 /// Skill effect of an action: `learned[s] = clamp(current + delta, 0, 100)`.
-pub fn apply_skill_delta(learned: &mut BTreeMap<SkillId, u8>, sheet: &SkillSheet, s: SkillId, delta: i32) -> MindResult<u8> {
+pub fn apply_skill_delta(
+    learned: &mut BTreeMap<SkillId, u8>,
+    sheet: &SkillSheet,
+    s: SkillId,
+    delta: i32,
+) -> MindResult<u8> {
     let cur = i32::from(sheet.get(s)?);
     let v = (cur + delta).clamp(0, i32::from(SKILL_MAX)) as u8;
     learned.insert(s, v);
@@ -186,7 +232,12 @@ pub fn apply_skill_delta(learned: &mut BTreeMap<SkillId, u8>, sheet: &SkillSheet
 
 /// [NEW] s07 8.10: a learned level above the derived one decays toward it with a half-life (standard
 /// years). Levels at or below the derived level are dropped from `learned` when they meet it.
-pub fn decay_learned(learned: &mut BTreeMap<SkillId, u8>, derived: &SkillSheet, years: f64, half_years: f64) {
+pub fn decay_learned(
+    learned: &mut BTreeMap<SkillId, u8>,
+    derived: &SkillSheet,
+    years: f64,
+    half_years: f64,
+) {
     if !(years > 0.0) || !(half_years > 0.0) {
         return;
     }
@@ -238,32 +289,73 @@ mod tests {
     #[test]
     fn derived_sheet_reads_the_table() {
         use crate::mind::occupations::{OccupationData, Workplace};
-        let t = OccupationTable::new(vec![OccupationData { id: "x".into(), skills: vec![SkillId::SURGERY, SkillId::CLIMBING, SkillId::STEALTH, SkillId::DODGE], income_permille: 1000, literate: false, workplace: Workplace::Home }]).unwrap();
+        let t = OccupationTable::new(vec![OccupationData {
+            id: "x".into(),
+            skills: vec![
+                SkillId::SURGERY,
+                SkillId::CLIMBING,
+                SkillId::STEALTH,
+                SkillId::DODGE,
+            ],
+            income_permille: 1000,
+            literate: false,
+            workplace: Workplace::Home,
+        }])
+        .unwrap();
         let a = derived_sheet_in(&t, S7, PersonId(1), Some("x"), None).unwrap();
         assert!(a.level(SkillId::SURGERY) >= 30);
-        assert_eq!(derived_sheet(S7, PersonId(1), None, None).unwrap(), derived_sheet_in(&OccupationTable::default(), S7, PersonId(1), None, None).unwrap());
-        assert_eq!(derived_sheet(S7, PersonId(1), Some("nurse"), None).unwrap(), derived_sheet_in(OccupationTable::builtin(), S7, PersonId(1), Some("nurse"), None).unwrap());
+        assert_eq!(
+            derived_sheet(S7, PersonId(1), None, None).unwrap(),
+            derived_sheet_in(&OccupationTable::default(), S7, PersonId(1), None, None).unwrap()
+        );
+        assert_eq!(
+            derived_sheet(S7, PersonId(1), Some("nurse"), None).unwrap(),
+            derived_sheet_in(
+                OccupationTable::builtin(),
+                S7,
+                PersonId(1),
+                Some("nurse"),
+                None
+            )
+            .unwrap()
+        );
     }
 
     #[test]
     fn quick_sheet() {
         let a = derived_sheet(S7, PersonId(1), Some("nurse"), None).unwrap();
-        assert_eq!(a, derived_sheet(S7, PersonId(1), Some("nurse"), None).unwrap());
-        for s in [SkillId::SURGERY, SkillId::ATTENTION, SkillId::INSIGHT, SkillId::COMPOSURE] {
+        assert_eq!(
+            a,
+            derived_sheet(S7, PersonId(1), Some("nurse"), None).unwrap()
+        );
+        for s in [
+            SkillId::SURGERY,
+            SkillId::ATTENTION,
+            SkillId::INSIGHT,
+            SkillId::COMPOSURE,
+        ] {
             let l = a.level(s);
             assert!((30..=70).contains(&l), "{s:?} {l}");
         }
         assert_eq!(a.level(SkillId::LOCKPICKING), 1);
-        let others: Vec<_> = (0..20).map(|i| derived_sheet(WorldSeed(100 + i), PersonId(1), Some("nurse"), None).unwrap()).collect();
+        let others: Vec<_> = (0..20)
+            .map(|i| derived_sheet(WorldSeed(100 + i), PersonId(1), Some("nurse"), None).unwrap())
+            .collect();
         assert!(others.iter().any(|o| *o != a));
-        assert_eq!(derived_sheet(S7, PersonId(1), Some("zzz"), None).unwrap(), derived_sheet(S7, PersonId(1), None, None).unwrap());
+        assert_eq!(
+            derived_sheet(S7, PersonId(1), Some("zzz"), None).unwrap(),
+            derived_sheet(S7, PersonId(1), None, None).unwrap()
+        );
     }
 
     #[test]
     fn tenure_curve() {
         let ys = [0.0, 0.5, 1.0, 2.0, 3.5, 5.0, 8.0, 12.0, 20.0, 40.0, 80.0];
         for p in 0..10 {
-            let sheets: Vec<_> = ys.iter().map(|y| derived_sheet(S7, PersonId(p), Some("warrior"), Some(*y)).unwrap()).collect();
+            let sheets: Vec<_> = ys
+                .iter()
+                .map(|y| derived_sheet(S7, PersonId(p), Some("warrior"), Some(*y)).unwrap())
+                .collect();
             for w in sheets.windows(2) {
                 for s in all_skills() {
                     assert!(w[0].level(s) <= w[1].level(s));
@@ -272,7 +364,13 @@ mod tests {
         }
         let huge = derived_sheet(S7, PersonId(3), Some("warrior"), Some(1e6)).unwrap();
         assert!(huge.level(SkillId::MELEE) <= 90);
-        let melee: BTreeSet<u8> = (0..30).map(|p| derived_sheet(S7, PersonId(p), Some("warrior"), Some(5.0)).unwrap().level(SkillId::MELEE)).collect();
+        let melee: BTreeSet<u8> = (0..30)
+            .map(|p| {
+                derived_sheet(S7, PersonId(p), Some("warrior"), Some(5.0))
+                    .unwrap()
+                    .level(SkillId::MELEE)
+            })
+            .collect();
         assert!(melee.len() > 1);
         assert!(derived_sheet(S7, PersonId(1), None, Some(-1.0)).is_err());
         assert!(derived_sheet(S7, PersonId(1), None, Some(f64::NAN)).is_err());
@@ -282,14 +380,22 @@ mod tests {
     fn learned_overrides() {
         let mut l = BTreeMap::new();
         l.insert(SkillId::CRAFT, 77);
-        assert_eq!(skill_sheet(S7, PersonId(1), None, None, &l).unwrap().level(SkillId::CRAFT), 77);
+        assert_eq!(
+            skill_sheet(S7, PersonId(1), None, None, &l)
+                .unwrap()
+                .level(SkillId::CRAFT),
+            77
+        );
         l.insert(SkillId(40), 5);
         assert!(skill_sheet(S7, PersonId(1), None, None, &l).is_err());
         let mut m = BTreeSet::new();
         mark_success(&mut m, SkillId::CRAFT).unwrap();
         mark_success(&mut m, SkillId::CRAFT).unwrap();
         mark_success(&mut m, SkillId::MELEE).unwrap();
-        assert_eq!(m.iter().copied().collect::<Vec<_>>(), vec![SkillId::MELEE, SkillId::CRAFT]);
+        assert_eq!(
+            m.iter().copied().collect::<Vec<_>>(),
+            vec![SkillId::MELEE, SkillId::CRAFT]
+        );
         assert!(mark_success(&mut m, SkillId(99)).is_err());
     }
 
@@ -308,7 +414,9 @@ mod tests {
                 (_, _) => 100,
             }
         };
-        let mut marks: BTreeSet<SkillId> = [SkillId::CRAFT, SkillId::STEALTH, SkillId::INSIGHT].into_iter().collect();
+        let mut marks: BTreeSet<SkillId> = [SkillId::CRAFT, SkillId::STEALTH, SkillId::INSIGHT]
+            .into_iter()
+            .collect();
         let mut learned = BTreeMap::new();
         let g = grow_on_sleep(&mut marks, &mut learned, &sheet, dice(41));
         assert_eq!(g, vec![(SkillId::STEALTH, 1), (SkillId::CRAFT, 7)]);
@@ -326,18 +434,49 @@ mod tests {
         let run = || {
             let mut m: BTreeSet<SkillId> = all_skills().collect();
             let mut l = BTreeMap::new();
-            grow_on_sleep_keyed(&mut m, &mut l, &sheet, &dice, PersonId(4), LocalDay(10))
+            grow_on_sleep_keyed(&mut m, &mut l, &sheet, &dice, PersonId(4), 14_400)
         };
         assert_eq!(run(), run());
         assert!(!run().is_empty());
+    }
+
+    /// A nap in the first hour and the night of the same local day are two sleeps.
+    #[test]
+    fn two_sleeps_of_one_day_roll_twice() {
+        let dice = DiceSource::new(S7, we_checks::DiceScope::Daily);
+        assert_ne!(
+            grow_key(PersonId(1), 30, SkillId::CRAFT, 100),
+            grow_key(PersonId(1), 1380, SkillId::CRAFT, 100)
+        );
+        let d100 =
+            |p: u64, start: i64| dice.roll(&grow_key(PersonId(p), start, SkillId::CRAFT, 100), 100);
+        assert!((0..100).any(|p| d100(p, 30) != d100(p, 1380)));
+        let gains = |p: u64, start: i64| {
+            let mut marks: BTreeSet<SkillId> = all_skills().collect();
+            grow_on_sleep_keyed(
+                &mut marks,
+                &mut BTreeMap::new(),
+                &SkillSheet::base(),
+                &dice,
+                PersonId(p),
+                start,
+            )
+        };
+        assert_eq!(gains(1, 30), gains(1, 30));
     }
 
     #[test]
     fn deltas_tiers_decay() {
         let sheet = SkillSheet::base();
         let mut l = BTreeMap::new();
-        assert_eq!(apply_skill_delta(&mut l, &sheet, SkillId::MELEE, 500).unwrap(), 100);
-        assert_eq!(apply_skill_delta(&mut l, &sheet, SkillId::LOCKPICKING, -5).unwrap(), 0);
+        assert_eq!(
+            apply_skill_delta(&mut l, &sheet, SkillId::MELEE, 500).unwrap(),
+            100
+        );
+        assert_eq!(
+            apply_skill_delta(&mut l, &sheet, SkillId::LOCKPICKING, -5).unwrap(),
+            0
+        );
         assert_eq!(tier(0), SkillTier::Novice);
         assert_eq!(tier(20), SkillTier::Apprentice);
         assert_eq!(tier(74), SkillTier::Skilled);

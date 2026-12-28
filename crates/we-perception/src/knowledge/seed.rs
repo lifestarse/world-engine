@@ -33,11 +33,22 @@ fn row(actor: ActorId, key: &[&str], value: Value, t: Instant, imp: f64) -> Opti
 
 /// s08 3.21: the first-life rows of any person. Only listed fields pass (no planet, biome or
 /// coordinates); people are keyed `n<index>` (world ids never enter fact keys).
-pub fn first_life_rows(spec: &GenesisSpec, home: &HomeSetup, actor: ActorId, t: Instant) -> Vec<MemoryRow> {
+pub fn first_life_rows(
+    spec: &GenesisSpec,
+    home: &HomeSetup,
+    actor: ActorId,
+    t: Instant,
+) -> Vec<MemoryRow> {
     let mut out = Vec::new();
     let mut push = |r: Option<MemoryRow>| out.extend(r);
     if let Some(n) = &spec.name {
-        push(row(actor, &["self", "name"], Value::text(n.clone()), t, 1.0));
+        push(row(
+            actor,
+            &["self", "name"],
+            Value::text(n.clone()),
+            t,
+            1.0,
+        ));
     }
     if let Some(s) = spec.sex {
         push(row(actor, &["self", "sex"], Value::text(s.key()), t, 0.95));
@@ -50,26 +61,122 @@ pub fn first_life_rows(spec: &GenesisSpec, home: &HomeSetup, actor: ActorId, t: 
     for (i, p) in home.people.iter().enumerate() {
         let k = format!("n{i}");
         let imp = if i < CLOSE_PEOPLE { 0.75 } else { 0.28 };
-        push(row(actor, &["person", &k, "name"], Value::text(p.name.clone()), t, imp));
-        push(row(actor, &["person", &k, "relation"], Value::text(p.relation.to_string()), t, imp));
-        push(row(actor, &["person", &k, "city"], Value::text(p.city.clone()), t, 0.25));
+        push(row(
+            actor,
+            &["person", &k, "name"],
+            Value::text(p.name.clone()),
+            t,
+            imp,
+        ));
+        push(row(
+            actor,
+            &["person", &k, "relation"],
+            Value::text(p.relation.to_string()),
+            t,
+            imp,
+        ));
+        push(row(
+            actor,
+            &["person", &k, "city"],
+            Value::text(p.city.clone()),
+            t,
+            0.25,
+        ));
     }
-    push(row(actor, &["work", "occupation"], Value::text(home.occupation.to_string()), t, 0.85));
-    push(row(actor, &["work", "place"], Value::text(home.workplace.to_string()), t, 0.8));
-    push(row(actor, &["home", "city"], Value::text(home.point.settlement_name.clone()), t, 0.95));
-    push(row(actor, &["home", "city_kind"], Value::text(home.city_kind.to_string()), t, 0.7));
-    push(row(actor, &["home", "housing"], Value::text(home.housing.to_string()), t, 0.8));
-    push(row(actor, &["home", "address"], Value::text(home.address.clone()), t, 0.85));
-    push(row(actor, &["home", "province"], Value::text(home.point.province_name.clone()), t, 0.7));
+    push(row(
+        actor,
+        &["work", "occupation"],
+        Value::text(home.occupation.to_string()),
+        t,
+        0.85,
+    ));
+    push(row(
+        actor,
+        &["work", "place"],
+        Value::text(home.workplace.to_string()),
+        t,
+        0.8,
+    ));
+    push(row(
+        actor,
+        &["home", "city"],
+        Value::text(home.point.settlement_name.clone()),
+        t,
+        0.95,
+    ));
+    push(row(
+        actor,
+        &["home", "city_kind"],
+        Value::text(home.city_kind.to_string()),
+        t,
+        0.7,
+    ));
+    push(row(
+        actor,
+        &["home", "housing"],
+        Value::text(home.housing.to_string()),
+        t,
+        0.8,
+    ));
+    push(row(
+        actor,
+        &["home", "address"],
+        Value::text(home.address.clone()),
+        t,
+        0.85,
+    ));
+    push(row(
+        actor,
+        &["home", "province"],
+        Value::text(home.point.province_name.clone()),
+        t,
+        0.7,
+    ));
     if let Some(c) = &home.point.country_name {
-        push(row(actor, &["home", "country"], Value::text(c.clone()), t, 0.9));
+        push(row(
+            actor,
+            &["home", "country"],
+            Value::text(c.clone()),
+            t,
+            0.9,
+        ));
     }
-    push(row(actor, &["money", "currency"], Value::text(home.currency.to_string()), t, 0.8));
-    push(row(actor, &["money", "monthly_income"], Value::Int(home.monthly_income.0), t, 0.75));
-    push(row(actor, &["money", "monthly_rent"], Value::Int(home.monthly_rent.0), t, 0.75));
-    push(row(actor, &["money", "savings"], Value::Int(home.savings.0), t, 0.7));
+    push(row(
+        actor,
+        &["money", "currency"],
+        Value::text(home.currency.to_string()),
+        t,
+        0.8,
+    ));
+    push(row(
+        actor,
+        &["money", "monthly_income"],
+        Value::Int(home.monthly_income.0),
+        t,
+        0.75,
+    ));
+    push(row(
+        actor,
+        &["money", "monthly_rent"],
+        Value::Int(home.monthly_rent.0),
+        t,
+        0.75,
+    ));
+    push(row(
+        actor,
+        &["money", "savings"],
+        Value::Int(home.savings.0),
+        t,
+        0.7,
+    ));
     for (i, g) in home.belongings.iter().enumerate() {
-        push(row(actor, &["things", "owned", &format!("n{i}")], Value::text(g.to_string()), t, 0.25));
+        push(row(
+            actor,
+            &["things", "owned", &format!("n{i}")],
+            Value::text(g.to_string()),
+            t,
+            0.25,
+        ));
     }
     out
 }
@@ -97,11 +204,15 @@ pub fn ingest(l: &mut Ledger, rows: &[MemoryRow]) -> KResult<usize> {
     for r in rows {
         let value = Value::from_json(r.value.get())?;
         let from = match r.frm {
-            Some(f) => Provenance::One(TellerRef::new(Some(f), PersonRef::Someone)),
+            Some(f) => Provenance::One(TellerRef::new(Some(f), PersonRef::actor(f))),
             None => Provenance::None,
         };
         let before = count(l, r.actor);
-        let lr = Learn::new(r.fact_id.clone(), value, r.t).with_source(r.source).with_from(from).with_conf(r.confidence).with_imp(r.importance);
+        let lr = Learn::new(r.fact_id.clone(), value, r.t)
+            .with_source(r.source)
+            .with_from(from)
+            .with_conf(r.confidence)
+            .with_imp(r.importance);
         match l.learn(r.actor, lr) {
             Ok(_) => {
                 if count(l, r.actor) > before {
@@ -116,7 +227,8 @@ pub fn ingest(l: &mut Ledger, rows: &[MemoryRow]) -> KResult<usize> {
 }
 
 fn count(l: &Ledger, a: ActorId) -> usize {
-    l.memory(a).map_or(0, |m| m.records.values().map(Vec::len).sum())
+    l.memory(a)
+        .map_or(0, |m| m.records.values().map(Vec::len).sum())
 }
 
 /// The ledger as the knowledge port of the world (s01 4.1).
@@ -131,7 +243,13 @@ impl Knowledge for KnowledgeService {
     fn ingest(&self, l: &mut Ledger, rows: &[MemoryRow]) -> usize {
         ingest(l, rows).unwrap_or(0)
     }
-    fn genesis_rows(&self, spec: &GenesisSpec, home: &HomeSetup, actor: ActorId, t: Instant) -> Vec<MemoryRow> {
+    fn genesis_rows(
+        &self,
+        spec: &GenesisSpec,
+        home: &HomeSetup,
+        actor: ActorId,
+        t: Instant,
+    ) -> Vec<MemoryRow> {
         first_life_rows(spec, home, actor, t)
     }
     fn body_lost(&self, l: &mut Ledger, actor: ActorId, t: Instant) {
@@ -147,9 +265,22 @@ impl Knowledge for KnowledgeService {
             .take(limit)
             .filter_map(|r| {
                 let v = SimpleValue::new(r.item.value.to_json()).ok()?;
-                let mut row = MemoryRow::new(actor, r.item.fact.clone(), v, r.belief.record.t, shown_source(r.belief.record.source));
+                let mut row = MemoryRow::new(
+                    actor,
+                    r.item.fact.clone(),
+                    v,
+                    r.belief.record.t,
+                    shown_source(r.belief.record.source),
+                );
                 row.topic = Some(topic_of(&r.item.fact));
-                row.frm = r.belief.record.from.tellers().into_iter().find_map(|x| x.actor).filter(|x| *x != actor);
+                row.frm = r
+                    .belief
+                    .record
+                    .from
+                    .tellers()
+                    .into_iter()
+                    .find_map(|x| x.actor)
+                    .filter(|x| *x != actor);
                 if row.frm.is_none() && matches!(row.source, MemorySource::Heard) {
                     row.source = MemorySource::Guess; // a teller not known to the engine: hearsay from nobody
                 }
@@ -163,8 +294,15 @@ impl Knowledge for KnowledgeService {
         we_core::canon::to_canon_string(&l.to_snapshot()).unwrap_or_default()
     }
     fn load(&self, text: &str) -> Result<Ledger, ContractError> {
-        let s: crate::knowledge::ledger::LedgerSnapshot = serde_json::from_str(text).map_err(|e| ContractError::Parse { what: "ledger", reason: e.to_string() })?;
-        Ledger::from_snapshot(s).map_err(|e| ContractError::Parse { what: "ledger", reason: e.to_string() })
+        let s: crate::knowledge::ledger::LedgerSnapshot =
+            serde_json::from_str(text).map_err(|e| ContractError::Parse {
+                what: "ledger",
+                reason: e.to_string(),
+            })?;
+        Ledger::from_snapshot(s).map_err(|e| ContractError::Parse {
+            what: "ledger",
+            reason: e.to_string(),
+        })
     }
 }
 

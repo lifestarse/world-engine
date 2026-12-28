@@ -8,13 +8,22 @@ use we_core::math;
 use we_core::scale::BodyPart;
 
 /// Wound and old-wound part factors with healing and tourniquets (finer than the checks Wound).
-pub fn wound_caps(base: &Capacities, wounds: &[Wound], old: &[crate::profile::OldWound]) -> Capacities {
+pub fn wound_caps(
+    base: &Capacities,
+    wounds: &[Wound],
+    old: &[crate::profile::OldWound],
+) -> Capacities {
     let mut f = crate::injury::part_factors(wounds);
     for o in old {
         f[o.part as usize] *= crate::profile::old_wound_factor(o.severity);
     }
     let g = |p: BodyPart| f[p as usize];
-    let (la, ra, ll, rl) = (g(BodyPart::LeftArm), g(BodyPart::RightArm), g(BodyPart::LeftLeg), g(BodyPart::RightLeg));
+    let (la, ra, ll, rl) = (
+        g(BodyPart::LeftArm),
+        g(BodyPart::RightArm),
+        g(BodyPart::LeftLeg),
+        g(BodyPart::RightLeg),
+    );
     let head = g(BodyPart::Head) * g(BodyPart::Neck);
     let trunk = g(BodyPart::Chest) * g(BodyPart::Abdomen);
     let mut c = *base;
@@ -45,7 +54,13 @@ pub fn shock_caps(c: &Capacities, class: u8) -> Capacities {
 }
 
 /// Full capacities: base x wounds x shock x state.
-pub fn full_caps(phys: &Body, wounds: &[Wound], old: &[crate::profile::OldWound], blood_lost_l: f64, state: &Capacities) -> Capacities {
+pub fn full_caps(
+    phys: &Body,
+    wounds: &[Wound],
+    old: &[crate::profile::OldWound],
+    blood_lost_l: f64,
+    state: &Capacities,
+) -> Capacities {
     let base = Capacities::of_body(phys);
     let w = wound_caps(&base, wounds, old);
     let s = shock_caps(&w, shock_class(blood_lost_l, phys));
@@ -55,7 +70,18 @@ pub fn full_caps(phys: &Body, wounds: &[Wound], old: &[crate::profile::OldWound]
 
 fn clamp_caps(c: &Capacities) -> Capacities {
     let f = |x: f64| if x.is_finite() { x.max(0.0) } else { 0.0 };
-    Capacities { strength: f(c.strength), speed: f(c.speed), reaction: f(c.reaction), agility: f(c.agility), fine: f(c.fine), endurance: f(c.endurance), speech: f(c.speech), cognition: f(c.cognition), vision: f(c.vision), hearing: f(c.hearing).min(1.0) }
+    Capacities {
+        strength: f(c.strength),
+        speed: f(c.speed),
+        reaction: f(c.reaction),
+        agility: f(c.agility),
+        fine: f(c.fine),
+        endurance: f(c.endurance),
+        speech: f(c.speech),
+        cognition: f(c.cognition),
+        vision: f(c.vision),
+        hearing: f(c.hearing).min(1.0),
+    }
 }
 
 fn ratio(target: f64, checks: f64, base: f64) -> f64 {
@@ -66,15 +92,13 @@ fn ratio(target: f64, checks: f64, base: f64) -> f64 {
     }
 }
 
-/// Bake target capacities into a physical body, so that capacities(actor with these wounds and blood loss)
-/// gives the target: each attribute = base x target / checks(base, wounds).
-pub fn bake(phys: &Body, check_wounds: &[we_checks::actor::Wound], blood_lost_l: f64, target: &Capacities, id: we_core::id::ActorId) -> Body {
-    let mut probe = Actor::new(id, phys.clone());
-    probe.wounds = check_wounds.to_vec();
-    probe.blood_lost_l = blood_lost_l;
-    let ch = capacities(&probe);
-    let base = Capacities::of_body(phys);
-    let mut b = phys.clone();
+/// Bake target capacities into the physical body of an actor, so that capacities(actor with that body) gives the
+/// target: each attribute = base x target / checks(actor). `probe` has the physical body, its wounds with their care,
+/// the blood loss and the Exhausted condition already set, so what these take counts once.
+pub fn bake(probe: &Actor, target: &Capacities) -> Body {
+    let ch = capacities(probe);
+    let base = Capacities::of_body(&probe.body);
+    let mut b = probe.body.clone();
     b.grip_kg = ratio(target.strength, ch.strength, base.strength) * REF_GRIP_KG;
     b.sprint_m_s = ratio(target.speed, ch.speed, base.speed) * REF_SPRINT_M_S;
     let r = ratio(target.reaction, ch.reaction, base.reaction);
@@ -101,7 +125,14 @@ mod tests {
     #[test]
     fn bake_roundtrip() {
         let phys = Body::reference(30.0).unwrap();
-        let mut w = Wound::new(WoundId(1), BodyPart::LeftArm, WoundKind::Cut, 3, 15.0, Instant::ZERO);
+        let mut w = Wound::new(
+            WoundId(1),
+            BodyPart::LeftArm,
+            WoundKind::Cut,
+            3,
+            15.0,
+            Instant::ZERO,
+        );
         w.healed = 0.5;
         let ws = vec![w];
         let mut state = caps_one();
@@ -110,11 +141,19 @@ mod tests {
         let target = full_caps(&phys, &ws, &[], 1.0, &state);
         let cw: Vec<_> = ws.iter().filter_map(|w| w.to_check()).collect();
         let id = ActorId::Person(PersonId(1));
-        let mut a = Actor::new(id, bake(&phys, &cw, 1.0, &target, id));
+        let mut a = Actor::new(id, phys.clone());
         a.wounds = cw;
         a.blood_lost_l = 1.0;
+        a.body = bake(&a, &target);
         let got = capacities(&a);
-        for (x, y) in [(got.strength, target.strength), (got.fine, target.fine), (got.cognition, target.cognition), (got.speed, target.speed), (got.reaction, target.reaction), (got.hearing, target.hearing)] {
+        for (x, y) in [
+            (got.strength, target.strength),
+            (got.fine, target.fine),
+            (got.cognition, target.cognition),
+            (got.speed, target.speed),
+            (got.reaction, target.reaction),
+            (got.hearing, target.hearing),
+        ] {
             assert!((x - y).abs() < 1e-9, "{x} {y}");
         }
         assert!(target.fine < 0.5);

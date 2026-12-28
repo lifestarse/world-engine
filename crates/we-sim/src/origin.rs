@@ -1,6 +1,6 @@
 //! Origin (w1 3.17, 8.5): parents, lineage, birthplace by a gravity model, native languages.
 //! Derived once at person creation and stored on the person (fixes w1 7.18).
-use crate::det::{stream, D_ORIGIN};
+use crate::det::{person_id, stream, D_ORIGIN};
 use crate::state::{Origin, Relation, WorldState};
 use we_contracts::keys::{LangId, ProvinceId};
 use we_core::geo::GeoPoint;
@@ -54,19 +54,35 @@ pub fn provinces(st: &WorldState, radius_km: f64) -> Vec<ProvinceInfo> {
     ids.dedup();
     let mut out = Vec::new();
     for id in ids {
-        let sites: Vec<_> = st.sites.values().filter(|s| s.province == Some(id)).collect();
+        let sites: Vec<_> = st
+            .sites
+            .values()
+            .filter(|s| s.province == Some(id))
+            .collect();
         let pop: f64 = sites.iter().map(|s| s.population as f64).sum();
         if !(pop > 0.0) {
             continue;
         }
-        let lat = sites.iter().map(|s| s.lat * s.population as f64).sum::<f64>() / pop;
-        let lon = sites.iter().map(|s| s.lon * s.population as f64).sum::<f64>() / pop;
+        let lat = sites
+            .iter()
+            .map(|s| s.lat * s.population as f64)
+            .sum::<f64>()
+            / pop;
+        let lon = sites
+            .iter()
+            .map(|s| s.lon * s.population as f64)
+            .sum::<f64>()
+            / pop;
         let mut num = 0.0;
         let mut den = 0.0;
         for a in &sites {
             for b in &sites {
                 let w = a.population as f64 * b.population as f64;
-                let d = if a.id == b.id { mean_city_trip_km(a.population as f64) } else { km((a.lat, a.lon), (b.lat, b.lon), radius_km) };
+                let d = if a.id == b.id {
+                    mean_city_trip_km(a.population as f64)
+                } else {
+                    km((a.lat, a.lon), (b.lat, b.lon), radius_km)
+                };
                 if d.is_finite() {
                     num += w * d;
                     den += w;
@@ -74,8 +90,19 @@ pub fn provinces(st: &WorldState, radius_km: f64) -> Vec<ProvinceInfo> {
             }
         }
         let self_km = if den > 0.0 { (num / den).max(1.0) } else { 1.0 };
-        let lang = sites.iter().max_by_key(|s| (s.population, core::cmp::Reverse(s.id))).and_then(|s| s.lang);
-        out.push(ProvinceInfo { id, pop, lat, lon, self_km, lang, sites: sites.iter().map(|s| (s.id, s.population as f64)).collect() });
+        let lang = sites
+            .iter()
+            .max_by_key(|s| (s.population, core::cmp::Reverse(s.id)))
+            .and_then(|s| s.lang);
+        out.push(ProvinceInfo {
+            id,
+            pop,
+            lat,
+            lon,
+            self_km,
+            lang,
+            sites: sites.iter().map(|s| (s.id, s.population as f64)).collect(),
+        });
     }
     out
 }
@@ -83,13 +110,24 @@ pub fn provinces(st: &WorldState, radius_km: f64) -> Vec<ProvinceInfo> {
 /// Gravity weights (Ravenstein 1885; Zipf 1946): a resident of province `i` was born in `j` with
 /// weight pop_j / d(i,j)^2, d(i,i) = self_km_i, d(i,j) = max(self_km_i, km between centroids).
 pub fn gravity_weights(provs: &[ProvinceInfo], i: usize, radius_km: f64) -> Vec<f64> {
-    let Some(home) = provs.get(i) else { return Vec::new() };
+    let Some(home) = provs.get(i) else {
+        return Vec::new();
+    };
     provs
         .iter()
         .enumerate()
         .map(|(j, p)| {
-            let d = if i == j { home.self_km } else { home.self_km.max(km((home.lat, home.lon), (p.lat, p.lon), radius_km)) };
-            if d.is_finite() && d > 0.0 { p.pop / (d * d) } else { 0.0 }
+            let d = if i == j {
+                home.self_km
+            } else {
+                home.self_km
+                    .max(km((home.lat, home.lon), (p.lat, p.lon), radius_km))
+            };
+            if d.is_finite() && d > 0.0 {
+                p.pop / (d * d)
+            } else {
+                0.0
+            }
         })
         .collect()
 }
@@ -127,14 +165,22 @@ pub fn child_of(natural: &str) -> Option<String> {
     if path.is_empty() || !path.chars().all(|c| c == 'm' || c == 'f') {
         return None;
     }
-    if path.len() == 1 { Some(base.to_string()) } else { Some(format!("anc:{}:{}", base, &path[..path.len() - 1])) }
+    if path.len() == 1 {
+        Some(base.to_string())
+    } else {
+        Some(format!("anc:{}:{}", base, &path[..path.len() - 1]))
+    }
 }
 
 /// Generation interval of a parent in years: Normal(mean, 6) clamped to the fertile window.
 pub fn generation_interval(seed: WorldSeed, parent_natural: &str, mother: bool) -> f64 {
     let u = stream(seed, D_ORIGIN).sub("gen").unit_open(parent_natural);
     let z = normal_from_unit(u);
-    let (mean, (lo, hi)) = if mother { (GEN_MOTHER_Y, FERTILE_MOTHER) } else { (GEN_FATHER_Y, FERTILE_FATHER) };
+    let (mean, (lo, hi)) = if mother {
+        (GEN_MOTHER_Y, FERTILE_MOTHER)
+    } else {
+        (GEN_FATHER_Y, FERTILE_FATHER)
+    };
     (mean + GEN_SD_Y * z).clamp(lo, hi)
 }
 
@@ -157,7 +203,11 @@ pub fn lineage(seed: WorldSeed, natural: &str, born_y: f64, depth: u8) -> Vec<An
             let [m, f] = parents_of(child);
             for (key, mother) in [(m, true), (f, false)] {
                 let b = cb - generation_interval(seed, &key, mother);
-                out.push(Ancestor { natural: key.clone(), mother, born_y: (b * 100.0).round() / 100.0 });
+                out.push(Ancestor {
+                    natural: key.clone(),
+                    mother,
+                    born_y: (b * 100.0).round() / 100.0,
+                });
                 next.push((key, b));
             }
         }
@@ -166,8 +216,28 @@ pub fn lineage(seed: WorldSeed, natural: &str, born_y: f64, depth: u8) -> Vec<An
     out
 }
 
-/// Derives and stores the origin of a person (w1 8.5). Real parents are used when the household
-/// has them (the head's mother and father; a child's parents are the head and its partner).
+/// \[NEW\] The natural key of a recorded parent of `natural`: that of the person when he is in the world, else the key
+/// of his household whose id it is, else the virtual ancestor whose id it is.
+pub fn recorded_key(st: &WorldState, natural: &str, parent: PersonId) -> Option<String> {
+    if let Some(p) = st.people.get(parent) {
+        return Some(p.core.natural.clone());
+    }
+    let house = natural
+        .split_once(".child.")
+        .map(|(h, _)| h)
+        .or_else(|| natural.rsplit_once('.').map(|(h, _)| h));
+    let mut keys: Vec<String> = parents_of(natural).to_vec();
+    if let Some(h) = house {
+        keys.extend(["head", "partner", "elder"].map(|m| format!("{h}.{m}")));
+    }
+    // The parents a sibling of the genesis head shares with him.
+    keys.extend(["anc:genesis.head:m", "anc:genesis.head:f"].map(str::to_string));
+    keys.into_iter().find(|k| person_id(st.seed, k) == parent)
+}
+
+/// Derives and stores the origin of a person (w1 8.5). A recorded parent (`core.mother`, `core.father`) wins over the
+/// household, which a succession changes. Without one real parents are used when the household has them (the head's
+/// mother and father; a child's parents are the head and its partner).
 pub fn assign(st: &mut WorldState, pid: PersonId, radius_km: f64) -> Option<Origin> {
     let p = st.people.get(pid)?;
     if p.core.origin.is_some() {
@@ -177,7 +247,18 @@ pub fn assign(st: &mut WorldState, pid: PersonId, radius_km: f64) -> Option<Orig
     let site = p.core.site;
     let rel = p.core.relation;
     let head = p.core.head;
-    let find = |r: &[Relation], of: Option<PersonId>| st.people.iter().find(|(_, x)| x.core.head == of && x.core.relation.is_some_and(|k| r.contains(&k))).map(|(_, x)| x.core.natural.clone());
+    let recorded = [p.core.mother, p.core.father];
+    // An orphan who became head of the household was born where he lives too.
+    let born_here = matches!(
+        rel,
+        Some(Relation::Son | Relation::Daughter | Relation::Grandson | Relation::Granddaughter)
+    ) || natural.contains(".child.");
+    let find = |r: &[Relation], of: Option<PersonId>| {
+        st.people
+            .iter()
+            .find(|(_, x)| x.core.head == of && x.core.relation.is_some_and(|k| r.contains(&k)))
+            .map(|(_, x)| x.core.natural.clone())
+    };
     let mut parents = parents_of(&natural);
     match rel {
         Some(Relation::Head) => {
@@ -190,9 +271,21 @@ pub fn assign(st: &mut WorldState, pid: PersonId, radius_km: f64) -> Option<Orig
         }
         Some(Relation::Son | Relation::Daughter) => {
             if let Some(h) = head.and_then(|h| st.people.get(h)) {
-                let partner = find(&[Relation::Husband, Relation::Wife, Relation::Spouse, Relation::Partner], head);
+                let partner = find(
+                    &[
+                        Relation::Husband,
+                        Relation::Wife,
+                        Relation::Spouse,
+                        Relation::Partner,
+                    ],
+                    head,
+                );
                 let head_is_mother = h.core.sex != Some(we_contracts::scales::Sex::Male);
-                let (m, f) = if head_is_mother { (Some(h.core.natural.clone()), partner) } else { (partner, Some(h.core.natural.clone())) };
+                let (m, f) = if head_is_mother {
+                    (Some(h.core.natural.clone()), partner)
+                } else {
+                    (partner, Some(h.core.natural.clone()))
+                };
                 if let Some(m) = m {
                     parents[0] = m;
                 }
@@ -203,12 +296,17 @@ pub fn assign(st: &mut WorldState, pid: PersonId, radius_km: f64) -> Option<Orig
         }
         _ => {}
     }
+    for (slot, parent) in parents.iter_mut().zip(recorded) {
+        if let Some(k) = parent.and_then(|id| recorded_key(st, &natural, id)) {
+            *slot = k;
+        }
+    }
     let provs = provinces(st, radius_km);
     let here = st.sites.get(site).and_then(|s| s.province);
     let i = here.and_then(|h| provs.iter().position(|p| p.id == h));
     let s = stream(st.seed, D_ORIGIN).sub(pid);
     let (born_province, born_site) = match i {
-        Some(i) if !matches!(rel, Some(Relation::Son | Relation::Daughter)) => {
+        Some(i) if !born_here => {
             let j = gravity(&provs, i, s.unit("born"), radius_km);
             if j == i {
                 (here, Some(site))
@@ -221,7 +319,10 @@ pub fn assign(st: &mut WorldState, pid: PersonId, radius_km: f64) -> Option<Orig
         _ => (here, Some(site)),
     };
     let mut native: Vec<LangId> = Vec::new();
-    let lang_of = |pr: Option<ProvinceId>| pr.and_then(|id| provs.iter().find(|p| p.id == id)).and_then(|p| p.lang);
+    let lang_of = |pr: Option<ProvinceId>| {
+        pr.and_then(|id| provs.iter().find(|p| p.id == id))
+            .and_then(|p| p.lang)
+    };
     if let Some(l) = lang_of(born_province).or_else(|| st.sites.get(site).and_then(|s| s.lang)) {
         native.push(l);
     }
@@ -237,7 +338,12 @@ pub fn assign(st: &mut WorldState, pid: PersonId, radius_km: f64) -> Option<Orig
             }
         }
     }
-    let origin = Origin { parents, born_province, born_site, native };
+    let origin = Origin {
+        parents,
+        born_province,
+        born_site,
+        native,
+    };
     if let Some(p) = st.people.get_mut(pid) {
         p.core.origin = Some(origin.clone());
         if let (Some(bs), true) = (born_site, born_site != Some(site)) {
@@ -251,7 +357,9 @@ pub fn assign(st: &mut WorldState, pid: PersonId, radius_km: f64) -> Option<Orig
 
 /// Birth time in world years of a person.
 pub fn born_years(st: &WorldState, pid: PersonId) -> Option<f64> {
-    st.people.get(pid).map(|p| p.core.born.minute().0 as f64 / MINUTES_PER_YEAR as f64)
+    st.people
+        .get(pid)
+        .map(|p| p.core.born.minute().0 as f64 / MINUTES_PER_YEAR as f64)
 }
 
 #[cfg(test)]
@@ -259,7 +367,15 @@ mod tests {
     use super::*;
 
     fn prov(id: u64, pop: f64, lat: f64, lon: f64) -> ProvinceInfo {
-        ProvinceInfo { id: ProvinceId(id as u32), pop, lat, lon, self_km: 10.0, lang: None, sites: vec![] }
+        ProvinceInfo {
+            id: ProvinceId(id as u32),
+            pop,
+            lat,
+            lon,
+            self_km: 10.0,
+            lang: None,
+            sites: vec![],
+        }
     }
 
     #[test]
@@ -279,7 +395,11 @@ mod tests {
         assert_eq!(l.len(), 2 + 4 + 8);
         for a in &l[..2] {
             let gap = 1000.0 - a.born_y;
-            let (lo, hi) = if a.mother { FERTILE_MOTHER } else { FERTILE_FATHER };
+            let (lo, hi) = if a.mother {
+                FERTILE_MOTHER
+            } else {
+                FERTILE_FATHER
+            };
             assert!(gap >= lo - 0.01 && gap <= hi + 0.01);
         }
         assert_eq!(l, lineage(WorldSeed(3), "p", 1000.0, 3));
@@ -287,10 +407,51 @@ mod tests {
 
     #[test]
     fn gravity_prefers_big_and_near() {
-        let provs = vec![prov(1, 1000.0, 0.0, 0.0), prov(2, 1000.0, 0.0, 1.0), prov(3, 1000.0, 0.0, 40.0), prov(4, 50_000.0, 0.0, 41.0)];
+        let provs = vec![
+            prov(1, 1000.0, 0.0, 0.0),
+            prov(2, 1000.0, 0.0, 1.0),
+            prov(3, 1000.0, 0.0, 40.0),
+            prov(4, 50_000.0, 0.0, 41.0),
+        ];
         let w = gravity_weights(&provs, 0, 6371.0);
         assert!(w[0] > w[1] && w[1] > w[2]);
         assert!(w[3] > w[2]);
         assert_eq!(gravity(&provs, 0, 0.0, 6371.0), 0);
+    }
+
+    /// The recorded mother is the mother, also when she is dead and gone, and whoever is the head now.
+    #[test]
+    fn a_recorded_parent_wins_over_the_household() {
+        let or = crate::oracles::WorldOracles::bare();
+        let (mut st, ids) = crate::tests::world(9, &or);
+        let child = ids[2];
+        let key = "res:1.child.0";
+        assert_eq!(
+            recorded_key(&st, key, ids[1]).as_deref(),
+            Some("a1"),
+            "she is in the world"
+        );
+        assert_eq!(
+            recorded_key(&st, key, person_id(st.seed, "res:1.partner")).as_deref(),
+            Some("res:1.partner"),
+            "she is not"
+        );
+        assert_eq!(
+            recorded_key(&st, key, person_id(st.seed, "anc:res:1.child.0:f")).as_deref(),
+            Some("anc:res:1.child.0:f")
+        );
+        assert_eq!(recorded_key(&st, key, PersonId(1)), None);
+        {
+            let core = &mut st.people.get_mut(child).expect("child").core;
+            (core.relation, core.head, core.mother) =
+                (Some(Relation::Daughter), Some(ids[0]), Some(ids[1]));
+        }
+        let o = assign(&mut st, child, 6371.0).expect("origin");
+        assert_eq!(o.parents[0], "a1");
+        assert_eq!(
+            o.born_site,
+            Some(crate::tests::site_a()),
+            "a child is born where it lives"
+        );
     }
 }

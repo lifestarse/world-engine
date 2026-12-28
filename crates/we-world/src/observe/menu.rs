@@ -4,7 +4,8 @@ use super::*;
 
 impl<S: EventStore> Engine<S> {
     /// Ranks the drafts (w3 3.10): class order of the scene kind, stable inside a class; the cap
-    /// keeps the best rows, always keeps one retreat row and (\[NEW\]) the first `ways` leave rows, and
+    /// keeps the best rows, always keeps one retreat row, (\[NEW\]) the first `ways` leave rows and, when there
+    /// is room for it, the nearest journey, and
     /// always ends with Wait.
     pub(super) fn finish_menu(
         &self,
@@ -48,16 +49,24 @@ impl<S: EventStore> Engine<S> {
             // A way out is never cut: one retreat row and the first leave rows survive the cap.
             let mut retreats = 1;
             let mut leaves = ways.min(cap.saturating_sub(1).max(1));
-            let (mut kept, mut rest): (Vec<Draft>, Vec<Draft>) = drafts.into_iter().partition(|d| {
-                let left = match d.class {
-                    MoveClass::Retreat => &mut retreats,
-                    MoveClass::Leave => &mut leaves,
-                    _ => return false,
-                };
-                let keep = *left > 0;
-                *left -= usize::from(keep);
-                keep
-            });
+            // The settlements cut from the menu keep their names and handles, and a free act reaches them.
+            let mut far = usize::from(cap > ways + 2);
+            let (mut kept, mut rest): (Vec<Draft>, Vec<Draft>) =
+                drafts.into_iter().partition(|d| {
+                    if matches!(d.kind, MenuKind::Travel { .. }) {
+                        let keep = far > 0;
+                        far -= usize::from(keep);
+                        return keep;
+                    }
+                    let left = match d.class {
+                        MoveClass::Retreat => &mut retreats,
+                        MoveClass::Leave => &mut leaves,
+                        _ => return false,
+                    };
+                    let keep = *left > 0;
+                    *left -= usize::from(keep);
+                    keep
+                });
             rest.truncate(cap.saturating_sub(kept.len()));
             kept.extend(rest);
             drafts = kept;

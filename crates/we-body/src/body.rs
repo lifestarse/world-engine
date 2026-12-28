@@ -10,21 +10,27 @@ use crate::bleeding::{anemia_factor, Blood};
 use crate::caps::{bake, full_caps};
 use crate::exertion::{self, HoldOutcome};
 use crate::healing::{fever_c, step_healing, HealCtx};
-use crate::illness::{ill_fever, ill_mult, illness_days, Illness, Stage};
+use crate::illness::{
+    ill_fever, ill_mult, illness_days, FoodPoisoning, Illness, IllnessSpec, Stage, FOOD_POISONING,
+};
 use crate::intox::{bac_mods, widmark_r, Intox, UNCONSCIOUS_BAC};
 use crate::needs::{Needs, NeedsView, Reserves, StepLosses};
 use crate::pain::{band, pain_level, PainStates};
 use crate::params::BodyParams;
 use crate::pharma::{Dose, Pharma};
 use crate::profile::{deurenberg_fat, BodyProfile, GROWTH_END_Y};
-use crate::sleep::{inertia_min, sleep_mods, sleep_stage, wake_chance, wake_threshold_db, DozePosture, Woke};
-use crate::swim::{buoyancy_n, gear_in_water_kg, float_share, head_support_n, swim_met, Floater, Lungs};
+use crate::sleep::{
+    inertia_min, sleep_mods, sleep_stage, wake_chance, wake_threshold_db, DozePosture, Woke,
+};
+use crate::swim::{
+    buoyancy_n, float_share, gear_in_water_kg, head_support_n, swim_met, Floater, Lungs,
+};
 use crate::thermal::{self, step_thermal, ThermalIn, ThermalSignal, ThermalState};
 use crate::types::*;
 use crate::water::{after_mods, resuscitate, Asphyxia, Immersion, WaterIn};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use we_checks::actor::{Actor, Capacities};
+use we_checks::actor::{Actor, Capacities, CondState, Condition, WoundCare};
 use we_checks::body_ref::{blood_volume_l, bsa_m2};
 use we_checks::ids::{WoundId, WoundIds};
 use we_checks::{CheckError, DiceScope, DiceSource, Judge, RollKey};
@@ -73,7 +79,17 @@ pub struct BodyAction {
 
 impl Default for BodyAction {
     fn default() -> Self {
-        BodyAction { met: None, hold_force_n: None, swim: SwimMode::Tread, threat: 0.0, posture: None, ambient_db: None, bare_ground: false, extra_heat_w: 0.0, head_under: false }
+        BodyAction {
+            met: None,
+            hold_force_n: None,
+            swim: SwimMode::Tread,
+            threat: 0.0,
+            posture: None,
+            ambient_db: None,
+            bare_ground: false,
+            extra_heat_w: 0.0,
+            head_under: false,
+        }
     }
 }
 
@@ -89,7 +105,10 @@ pub struct StepCtx {
 impl Default for StepCtx {
     /// Noon of a day of 24 h: a fixture for tests. A world passes the day of its planet.
     fn default() -> Self {
-        StepCtx { day_min: 1440.0, local_min: 12.0 * 60.0 }
+        StepCtx {
+            day_min: 1440.0,
+            local_min: 12.0 * 60.0,
+        }
     }
 }
 
@@ -128,6 +147,9 @@ pub struct Body {
     pub arousal: Arousal,
     pub needs: Needs,
     pub illnesses: Vec<Illness>,
+    /// \[NEW\] Courses of food poisoning, from the meal to their end. No illness of the table: nobody catches one from him.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub poisonings: Vec<FoodPoisoning>,
     /// Immunity until (world minute; None = lifelong).
     pub immune: BTreeMap<IllnessId, Option<f64>>,
     pub mods: Vec<Mod>,
@@ -155,9 +177,23 @@ fn epoch_min(i: Instant) -> f64 {
 
 impl Body {
     /// new_body(profile) at world instant 'now'.
-    pub fn new(id: ActorId, seed: WorldSeed, profile: BodyProfile, now: Instant, ctx: &StepCtx, p: &BodyParams) -> Result<Body, CheckError> {
+    pub fn new(
+        id: ActorId,
+        seed: WorldSeed,
+        profile: BodyProfile,
+        now: Instant,
+        ctx: &StepCtx,
+        p: &BodyParams,
+    ) -> Result<Body, CheckError> {
         let phys = profile.phys()?;
-        let reserves = Reserves::new(profile.kg, profile.cm, profile.age, profile.sex, profile.fat_frac);
+        let reserves = Reserves::of_kind(
+            profile.kg,
+            profile.cm,
+            profile.age,
+            profile.sex,
+            profile.fat_frac,
+            profile.pop.mass_k,
+        );
         let needs = Needs::start(reserves, epoch_min(now), ctx.local_min, ctx.day_min, p);
         let effort = exertion::fresh_effort(profile.age, profile.sex, profile.fitness, profile.kg);
         let immune = profile.immunity.iter().map(|i| (*i, None)).collect();
@@ -186,6 +222,7 @@ impl Body {
             arousal: Arousal::default(),
             needs,
             illnesses: Vec::new(),
+            poisonings: Vec::new(),
             immune,
             mods: Vec::new(),
             woke: None,
@@ -202,7 +239,11 @@ impl Body {
 
     /// World instant now.
     pub fn now(&self) -> Instant {
-        Sink { epoch: self.epoch, out: &mut Vec::new() }.instant(self.t_s)
+        Sink {
+            epoch: self.epoch,
+            out: &mut Vec::new(),
+        }
+        .instant(self.t_s)
     }
     /// World minute now (fractional).
     pub fn now_min(&self) -> f64 {
@@ -224,7 +265,8 @@ impl Body {
         self.needs.sleep.asleep_at(self.now_min())
     }
     pub fn needs_view(&self, ctx: &StepCtx, p: &BodyParams) -> NeedsView {
-        self.needs.view(self.now_min(), ctx.local_min, ctx.day_min, p)
+        self.needs
+            .view(self.now_min(), ctx.local_min, ctx.day_min, p)
     }
 
     fn exhausted_level_of(&self, nv: &NeedsView) -> u8 {
@@ -243,7 +285,10 @@ impl Body {
     }
     /// Scene exhaustion (s06 3.27): max(exhausted_day, exhausted_level(W')) capped 5.
     pub fn scene_exhausted(&self, ctx: &StepCtx, p: &BodyParams) -> u8 {
-        self.needs_view(ctx, p).exhausted.max(exertion::exhausted_level(self.effort.frac(), p)).min(5)
+        self.needs_view(ctx, p)
+            .exhausted
+            .max(exertion::exhausted_level(self.effort.frac(), p))
+            .min(5)
     }
     /// [NEW] Alcohol or a substance is still being absorbed or active: long calm steps are split into
     /// CHEM_DT_S chunks so faint, vomit, seizure and lethal-roll events land near their true time.
@@ -253,8 +298,25 @@ impl Body {
         }
         let t = self.now_min();
         p.cfg.substances.as_ref().is_some_and(|table| {
-            self.pharma.doses.iter().any(|d| table.spec_of(&d.substance).is_some_and(|s| t >= d.t_min - 1e-9 && t - d.t_min < s.active_window_min()))
+            self.pharma.doses.iter().any(|d| {
+                table
+                    .spec_of(&d.substance)
+                    .is_some_and(|s| t >= d.t_min - 1e-9 && t - d.t_min < s.active_window_min())
+            })
         })
+    }
+
+    /// \[NEW\] A course is open that must not stand still while the world goes on: a wound, an illness, a poisoning,
+    /// alcohol or its hangover, a dose at work, a faint, a timed effect. Each of them ends by itself in a body that is
+    /// stepped.
+    pub fn course_open(&self, p: &BodyParams) -> bool {
+        !self.wounds.is_empty()
+            || !self.illnesses.is_empty()
+            || !self.poisonings.is_empty()
+            || self.chem_active(p)
+            || self.intox.hangover(self.now_min()) > 0.0
+            || self.vit.loc_cause.is_some()
+            || self.mods.iter().any(|m| m.until_s.is_some())
     }
 
     /// Anything acute going on (decides 1 s sub-steps).
@@ -268,7 +330,10 @@ impl Body {
             || self.hold_other.is_some()
             || self.arousal.level > 0.05
             || self.effort.frac() < 0.999
-            || self.vit.loc_cause.is_some_and(|c| c != LocCause::Alcohol && c != LocCause::Substance)
+            || self
+                .vit
+                .loc_cause
+                .is_some_and(|c| c != LocCause::Alcohol && c != LocCause::Substance)
     }
 
     /// State multipliers of the capacities (everything but wounds and blood-loss shock).
@@ -283,7 +348,42 @@ impl Body {
     ///
     /// `effort` is the W' factor to count (`exertion::effort_mods`), or a part of it where the caller
     /// applies the rest itself (`mover_view`).
-    fn state_mult_x(&self, ctx: &StepCtx, p: &BodyParams, with_needs: bool, effort: &Capacities) -> Capacities {
+    fn state_mult_x(
+        &self,
+        ctx: &StepCtx,
+        p: &BodyParams,
+        with_needs: bool,
+        effort: &Capacities,
+    ) -> Capacities {
+        let mut m = self.awake_mult_x(ctx, p, with_needs, effort);
+        if !self.vit.conscious() || !self.vit.alive {
+            m = Capacities {
+                strength: 0.0,
+                speed: 0.0,
+                reaction: 0.0,
+                agility: 0.0,
+                fine: 0.0,
+                endurance: 0.0,
+                speech: 0.0,
+                cognition: 0.0,
+                vision: 0.0,
+                hearing: 0.0,
+            };
+        } else if self.asleep() {
+            m.vision = 0.0;
+            m.speech = 0.0;
+        }
+        m
+    }
+
+    /// `state_mult_x` of this body as if it were awake and conscious.
+    fn awake_mult_x(
+        &self,
+        ctx: &StepCtx,
+        p: &BodyParams,
+        with_needs: bool,
+        effort: &Capacities,
+    ) -> Capacities {
         let mut m = caps_mul(effort, &mods_product(&self.mods));
         let hf = thermal::hand_function(self.thermal.hand_exposure, self.thermal.shiver);
         m.fine *= hf;
@@ -308,12 +408,20 @@ impl Body {
         if let Some(h) = self.needs.reserves.hunger_mods(p).filter(|_| with_needs) {
             m = caps_mul(&m, &h);
         }
-        let an = anemia_factor(self.blood_volume_l(), self.blood.lost_l, self.blood.rbc_lost_l);
+        let an = anemia_factor(
+            self.blood_volume_l(),
+            self.blood.lost_l,
+            self.blood.rbc_lost_l,
+        );
         m.endurance *= an;
         // s06 A.2 Exhausted(level): strength, speed, endurance *= max(0, 1 - 0.15 level)
         // (left out of the shivering capacity: needs and core change within a calm step, and the closed
         // form holds its inputs fixed over the step) [NEW]
-        let ex = if with_needs { (1.0 - 0.15 * f64::from(self.exhausted_level_of(&nv))).max(0.0) } else { 1.0 };
+        let ex = if with_needs {
+            (1.0 - 0.15 * f64::from(self.exhausted_level_of(&nv))).max(0.0)
+        } else {
+            1.0
+        };
         m.strength *= ex;
         m.speed *= ex;
         m.endurance *= ex;
@@ -325,35 +433,79 @@ impl Body {
                 }
             }
         }
+        // bad meals weaken like one illness, however many there are
+        if let Some(severe) = self
+            .poisonings
+            .iter()
+            .filter(|c| c.is_sick(t))
+            .map(|c| c.severe)
+            .max()
+        {
+            m = caps_mul(&m, &ill_mult(severe));
+        }
         let d = self.pharma.effects.drowsy;
         m.cognition *= 1.0 - d;
         m.reaction *= 1.0 - 0.5 * d; // [unverified]
         m.fine *= 1.0 - 0.3 * self.arousal.tremor(p);
-        if !self.vit.conscious() || !self.vit.alive {
-            m = Capacities { strength: 0.0, speed: 0.0, reaction: 0.0, agility: 0.0, fine: 0.0, endurance: 0.0, speech: 0.0, cognition: 0.0, vision: 0.0, hearing: 0.0 };
-        } else if self.asleep() {
-            m.vision = 0.0;
-            m.speech = 0.0;
-        }
         m
     }
 
     /// The ten capacities now.
     pub fn caps(&self, ctx: &StepCtx, p: &BodyParams) -> Capacities {
-        full_caps(&self.phys, &self.wounds, &self.profile.old_wounds, self.blood.lost_l, &self.state_mult(ctx, p))
+        full_caps(
+            &self.phys,
+            &self.wounds,
+            &self.profile.old_wounds,
+            self.blood.lost_l,
+            &self.state_mult(ctx, p),
+        )
     }
 
-    /// The we-checks sheet: capacities(sheet) == caps().
+    /// \[NEW\] The ten capacities this body has awake and conscious now. Sleep and faint are flags and conditions of their
+    /// own in a scene and a fight, where one can be woken inside a moment.
+    pub fn waking_caps(&self, ctx: &StepCtx, p: &BodyParams) -> Capacities {
+        let m = self.awake_mult_x(ctx, p, true, &exertion::effort_mods(self.effort.frac(), p));
+        full_caps(
+            &self.phys,
+            &self.wounds,
+            &self.profile.old_wounds,
+            self.blood.lost_l,
+            &m,
+        )
+    }
+
+    /// The we-checks sheet: capacities(sheet) == caps(). Exhausted is a condition on it for its -10 a level; the
+    /// capacity it takes counts once.
     pub fn actor_sheet(&self, ctx: &StepCtx, p: &BodyParams) -> Actor {
-        let cw: Vec<_> = self.wounds.iter().filter_map(|w| w.to_check()).collect();
-        let target = self.caps(ctx, p);
-        let mut a = Actor::new(self.id, bake(&self.phys, &cw, self.blood.lost_l, &target, self.id));
-        a.body.immunity = self.immune.keys().copied().collect();
-        a.wounds = cw;
+        let mut a = Actor::new(self.id, self.phys.clone());
+        for w in &self.wounds {
+            let Some(c) = w.to_check() else { continue };
+            // without its care a healed wound would take all it took when it was fresh
+            let care = WoundCare {
+                healed: w.healed.clamp(0.0, 1.0),
+                tourniquet: w.tourniquet_s.is_some() && w.on_limb(),
+            };
+            if care != WoundCare::default() {
+                a.wound_care.insert(c.id, care);
+            }
+            a.wounds.push(c);
+        }
         a.blood_lost_l = self.blood.lost_l;
         a.fatigue = 1.0 - self.effort.frac();
+        let level = self.exhausted_level(ctx, p);
+        if level > 0 {
+            a.conditions.insert(
+                Condition::Exhausted,
+                CondState {
+                    level,
+                    until_s: None,
+                },
+            );
+        }
+        a.body = bake(&a, &self.caps(ctx, p));
+        a.body.immunity = self.immune.keys().copied().collect();
         if self.posture.is_lying() {
-            if let Ok(x) = we_checks::actor::add_condition(&a, we_checks::actor::Condition::Prone, None, 1) {
+            if let Ok(x) = we_checks::actor::add_condition(&a, Condition::Prone, None, 1) {
                 a = x;
             }
         }
@@ -361,13 +513,26 @@ impl Body {
     }
 
     fn floater(&self) -> Floater {
-        Floater { kg: self.profile.kg, fat_frac: self.profile.fat_frac, height_m: self.profile.cm / 100.0, age: self.profile.age, sex: self.profile.sex }
+        Floater {
+            kg: self.profile.kg,
+            fat_frac: self.profile.fat_frac,
+            height_m: self.profile.cm / 100.0,
+            age: self.profile.age,
+            sex: self.profile.sex,
+        }
     }
 
     /// Floats with head out (own buoyancy, gear, aids or someone holding) in water of density 'rho' under gravity
     /// 'g', m/s2.
     pub fn buoyant(&self, rho: f64, g: f64, p: &BodyParams) -> bool {
-        let n = buoyancy_n(&self.floater(), gear_in_water_kg(&self.clothing.armor), float_share(&self.clothing.floats), Lungs::Normal, rho, g);
+        let n = buoyancy_n(
+            &self.floater(),
+            gear_in_water_kg(&self.clothing.armor),
+            float_share(&self.clothing.floats),
+            Lungs::Normal,
+            rho,
+            g,
+        );
         self.water.held_by.is_some() || n >= head_support_n(self.profile.kg, g, p)
     }
 
@@ -391,7 +556,15 @@ impl Body {
 
     /// Advance the body by dt seconds; events appended to 'out'. Gravity and air pressure come from 'env'; where it
     /// has none the reference value stands in and `gaps` says so (gravity counts in water, pressure in air).
-    pub fn step(&mut self, dt: f64, env: &we_contracts::body::BodyEnv, act: &BodyAction, ctx: &StepCtx, p: &BodyParams, out: &mut Vec<BodyEvent>) {
+    pub fn step(
+        &mut self,
+        dt: f64,
+        env: &we_contracts::body::BodyEnv,
+        act: &BodyAction,
+        ctx: &StepCtx,
+        p: &BodyParams,
+        out: &mut Vec<BodyEvent>,
+    ) {
         if !(dt > 0.0) {
             return;
         }
@@ -403,7 +576,10 @@ impl Body {
             let mut done = 0.0;
             while done < dt - 1e-9 {
                 let h = CHEM_DT_S.min(dt - done);
-                let c = StepCtx { day_min: ctx.day_min, local_min: (ctx.local_min + done / 60.0).rem_euclid(ctx.day_min) };
+                let c = StepCtx {
+                    day_min: ctx.day_min,
+                    local_min: (ctx.local_min + done / 60.0).rem_euclid(ctx.day_min),
+                };
                 self.step(h, env, act, &c, p, out);
                 done += h;
             }
@@ -418,9 +594,7 @@ impl Body {
         }
         // posture
         if let Some(want) = act.posture {
-            if self.vit.conscious() && !self.water.in_water {
-                self.posture = want;
-            }
+            self.take_posture(want);
         }
         // water entry / exit
         if env.in_water() && !self.water.in_water {
@@ -430,10 +604,18 @@ impl Body {
             }
             thermal::soak(&mut self.clothing);
         } else if !env.in_water() && self.water.in_water {
-            let mut sink = Sink { epoch: self.epoch, out };
-            self.water.leave(&self.vit, &mut sink, start_s, Cause::Climbed);
+            let mut sink = Sink {
+                epoch: self.epoch,
+                out,
+            };
+            self.water
+                .leave(&self.vit, &mut sink, start_s, Cause::Climbed);
             if self.posture == Posture::Swim {
-                self.posture = if self.vit.conscious() { Posture::Stand } else { Posture::LieDown };
+                self.posture = if self.vit.conscious() {
+                    Posture::Stand
+                } else {
+                    Posture::LieDown
+                };
             }
         }
         self.water.diving = act.head_under && self.water.in_water;
@@ -449,11 +631,26 @@ impl Body {
         let mut insensible: Option<f64> = None;
         let mut met_s = 0.0;
         while done < dt - 1e-9 {
-            let h = if acute { ACUTE_DT_S.min(dt - done) } else { dt - done };
+            let h = if acute {
+                ACUTE_DT_S.min(dt - done)
+            } else {
+                dt - done
+            };
             let at0 = start_s + done;
             let met = self.step_met(act);
             met_s += met * h;
-            self.fast_step(h, at0, met, env, act, ctx, p, out, &mut sweat_ml, &mut insensible);
+            self.fast_step(
+                h,
+                at0,
+                met,
+                env,
+                act,
+                ctx,
+                p,
+                out,
+                &mut sweat_ml,
+                &mut insensible,
+            );
             self.check_hold(at0 + h, out);
             done += h;
             if self.vit.death_reported {
@@ -463,13 +660,14 @@ impl Body {
         self.t_s = start_s + dt;
         let minutes = dt / 60.0;
         let avg_met = met_s / dt;
-        self.slow_step(minutes, start_min, avg_met, sweat_ml, insensible, act, ctx, p, out);
+        self.slow_step(
+            minutes, start_min, avg_met, sweat_ml, insensible, act, ctx, p, out,
+        );
         // a hold is valid for one step (s06 3.10): it lapses for both sides at the step end
         self.hold_other = None;
         self.water.held_by = None;
         out.sort_by_key(|e| e.at);
     }
-
 }
 
 /// Result of a strike through the combat kernel.

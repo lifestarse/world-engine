@@ -9,7 +9,12 @@ use serde::{Deserialize, Serialize};
 pub use we_core::scale::{BodyPart, Degree, Difficulty, SkillId};
 
 /// Limbs in combat-part order (s01 3.8).
-pub const LIMBS: [BodyPart; 4] = [BodyPart::LeftArm, BodyPart::RightArm, BodyPart::LeftLeg, BodyPart::RightLeg];
+pub const LIMBS: [BodyPart; 4] = [
+    BodyPart::LeftArm,
+    BodyPart::RightArm,
+    BodyPart::LeftLeg,
+    BodyPart::RightLeg,
+];
 
 // ---------------------------------------------------------------- persons and life
 
@@ -17,18 +22,79 @@ scale!(
     /// Biological sex of a body.
     Sex { Female => "female", Male => "male" });
 scale!(
-    /// \[NEW\] Sex system of a species: which body sexes it has (table of sexes per system: s03 3.29).
-    /// The `Sex` of a body stays the two-valued contract scale; this says how many the species really has.
-    SexSystem {
-        Two => "two", Hermaphrodite => "hermaphrodite", Unisex => "unisex", Three => "three", Four => "four",
-        Sequential => "sequential", Swarm => "swarm", Colony => "colony"
-    });
+/// \[NEW\] Sex system of a species: which body sexes it has (table of sexes per system: s03 3.29).
+/// The `Sex` of a body stays the two-valued contract scale; this says how many the species really has.
+SexSystem {
+    Two => "two", Hermaphrodite => "hermaphrodite", Unisex => "unisex", Three => "three", Four => "four",
+    Sequential => "sequential", Swarm => "swarm", Colony => "colony"
+});
 scale!(
     /// Where a species lives (s01 3.4).
     Habitat { Land => "land", Water => "water", Underground => "underground" });
 scale!(
     /// How a species communicates (s01 3.4).
     Communication { Speech => "speech", Song => "song", Sign => "sign", Chemical => "chemical", Radio => "radio" });
+scale!(
+    /// Senses of a species; the reach of each is in metres at scene scale (s03 2.8).
+    Sense { Sight => "sight", Hearing => "hearing", Smell => "smell", Vibration => "vibration", Echolocation => "echolocation", Electroreception => "electroreception", Heat => "heat", Light => "light" });
+scale!(
+    /// Signal channels a species can produce (s03 2.8).
+    Signal { Speech => "speech", Whistle => "whistle", Gesture => "gesture", SkinPattern => "skin_pattern", Scent => "scent", VibrationSignal => "vibration_signal", EchoSignal => "echo_signal", ElectricSignal => "electric_signal" });
+
+/// What the template human signals with, the primary one first.
+pub const HUMAN_SIGNALS: [Signal; 2] = [Signal::Speech, Signal::Gesture];
+
+impl Sense {
+    /// Reach of the template human, m; 0 = he has no such sense.
+    pub const fn human_reach_m(self) -> f64 {
+        match self {
+            Sense::Sight => 12.0,
+            Sense::Hearing => 8.0,
+            Sense::Smell => 2.0,
+            Sense::Vibration
+            | Sense::Echolocation
+            | Sense::Electroreception
+            | Sense::Heat
+            | Sense::Light => 0.0,
+        }
+    }
+}
+
+impl Signal {
+    /// The sense that receives the signal.
+    pub fn sense(self) -> Sense {
+        match self {
+            Signal::Speech | Signal::Whistle => Sense::Hearing,
+            Signal::Gesture | Signal::SkinPattern => Sense::Sight,
+            Signal::Scent => Sense::Smell,
+            Signal::VibrationSignal => Sense::Vibration,
+            Signal::EchoSignal => Sense::Echolocation,
+            Signal::ElectricSignal => Sense::Electroreception,
+        }
+    }
+    /// Society's communication class of a primary signal.
+    pub fn class(self) -> Communication {
+        match self {
+            Signal::Speech => Communication::Speech,
+            Signal::Whistle | Signal::VibrationSignal | Signal::EchoSignal => Communication::Song,
+            Signal::Gesture | Signal::SkinPattern | Signal::ElectricSignal => Communication::Sign,
+            Signal::Scent => Communication::Chemical,
+        }
+    }
+    /// The best a receiver can make of words sent by this signal: nothing without the sense that
+    /// receives it; that something is meant (Voice) with the sense alone; words when his own kind
+    /// signals through the same sense.
+    pub fn best_level(self, has_sense: bool, own: &[Signal]) -> HearLevel {
+        if !has_sense {
+            HearLevel::None
+        } else if own.iter().any(|s| s.sense() == self.sense()) {
+            HearLevel::Words
+        } else {
+            HearLevel::Voice
+        }
+    }
+}
+
 scale!(
     /// Source of a memory row ("shown" exists only for readers and is excluded, s01 3.4).
     MemorySource { Seen => "seen", Heard => "heard", Inferred => "inferred", Guess => "guess", Lie => "lie" });
@@ -316,7 +382,11 @@ impl BearingKey {
     /// \[NEW\] Eight-sector bearing of a relative compass angle (degrees clockwise from the facing):
     /// sectors of 45 degrees centred on ahead (0), ahead-right (45), right (90) ...
     pub fn from_relative_deg(rel: f64) -> BearingKey {
-        let r = if rel.is_finite() { we_core::math::wrap_deg(rel) } else { 0.0 };
+        let r = if rel.is_finite() {
+            we_core::math::wrap_deg(rel)
+        } else {
+            0.0
+        };
         let sector = (((r + 22.5) / 45.0).floor() as i64).rem_euclid(8);
         match sector {
             0 => BearingKey::Ahead,
@@ -370,7 +440,10 @@ impl PerceptLevel {
 /// Rank of a level on a channel (s01 3.10 'level_rank'); a level of another channel is an error.
 pub fn level_rank(ch: Channel, level: PerceptLevel) -> Result<usize, crate::error::ContractError> {
     if level.channel() != ch {
-        return Err(crate::error::ContractError::rule("level", "level of another channel"));
+        return Err(crate::error::ContractError::rule(
+            "level",
+            "level of another channel",
+        ));
     }
     Ok(level.rank())
 }
@@ -527,7 +600,10 @@ impl FightPhase {
 impl TargetKind {
     /// Person kinds are perception-gated in menus (w3 3.10).
     pub fn is_person_kind(self) -> bool {
-        matches!(self, TargetKind::Enemy | TargetKind::AllyUp | TargetKind::AllyDown | TargetKind::Person)
+        matches!(
+            self,
+            TargetKind::Enemy | TargetKind::AllyUp | TargetKind::AllyDown | TargetKind::Person
+        )
     }
 }
 
@@ -641,8 +717,10 @@ scale!(
     /// Thematic roles (VerbNet-like); the actor is implicit, never a role.
     Role { Patient => "patient", Instrument => "instrument", Material => "material", Source => "source", Destination => "destination", Recipient => "recipient", Place => "place", Manner => "manner", Amount => "amount", Topic => "topic" });
 scale!(
-    /// The only reasons to refuse an act: physically impossible or not understood.
-    RefuseReason { Unclear => "unclear", SpeciesCannot => "species.cannot", BodyDown => "body.down", BodyPosture => "body.posture", BodyTired => "body.tired", BodyNoHands => "body.no_hands", BodyWeak => "body.weak", BodyHurt => "body.hurt", ThingNone => "thing.none", ThingNotSeen => "thing.not_seen", ThingNoReach => "thing.no_reach", ThingNoTool => "thing.no_tool", ThingNoMaterial => "thing.no_material", ThingUnfit => "thing.unfit", ThingNotHeld => "thing.not_held", PlaceNoWater => "place.no_water", PlaceNoFire => "place.no_fire", PlaceNoGround => "place.no_ground", PlaceNoRoom => "place.no_room", PlaceDark => "place.dark", PlaceMedium => "place.medium" });
+    /// Why an act was refused or came to nothing: his body, the thing, the place, the law, the means, a contest
+    /// he lost, another who did not agree, words not understood, or a class whose result the world does not
+    /// have yet. `World` = the world has a reason he cannot know.
+    RefuseReason { Unclear => "unclear", SpeciesCannot => "species.cannot", BodyDown => "body.down", BodyPosture => "body.posture", BodyTired => "body.tired", BodyNoHands => "body.no_hands", BodyWeak => "body.weak", BodyHurt => "body.hurt", ThingNone => "thing.none", ThingNotSeen => "thing.not_seen", ThingNoReach => "thing.no_reach", ThingNoTool => "thing.no_tool", ThingNoMaterial => "thing.no_material", ThingUnfit => "thing.unfit", ThingNotHeld => "thing.not_held", PlaceNoWater => "place.no_water", PlaceNoFire => "place.no_fire", PlaceNoGround => "place.no_ground", PlaceNoRoom => "place.no_room", PlaceDark => "place.dark", PlaceMedium => "place.medium", LawCustody => "law.custody", CostMoney => "cost.money", CostThings => "cost.things", PlaceClosed => "place.closed", PlaceNoRoad => "place.no_road", PlaceLocked => "place.locked", ExitHeld => "exit.held", ExitByLeave => "exit.by_leave", ContestLost => "contest.lost", Already => "already", SpeechNoBreath => "speech.no_breath", SpeechNoWords => "speech.no_words", BodyHeld => "body.held", LawService => "law.service", OtherRefused => "other.refused", PriceUnknown => "price.unknown", NoOutcome => "act.no_outcome", World => "world" });
 scale!(
     /// \[NEW\] Where a frame came from.
     FrameSource { Menu => "menu", Free => "free", Npc => "npc", Forced => "forced" });
@@ -686,13 +764,19 @@ scale!(
     GestureKind { Point => "point", Nod => "nod", Shake => "shake", Wave => "wave", Beckon => "beckon", Halt => "halt", Threaten => "threaten", Bow => "bow", Shrug => "shrug", Surrender => "surrender" });
 scale!(
     /// \[NEW\] Kinds of non-speech sounds an observer can tell apart.
-    SoundKind { Footsteps => "footsteps", Struggle => "struggle", Crash => "crash", Fire => "fire", Water => "water", Animal => "animal", Bell => "bell", Cry => "cry", Wind => "wind", Rain => "rain", Tool => "tool", Other => "other" });
+    SoundKind { Footsteps => "footsteps", Struggle => "struggle", Crash => "crash", Fire => "fire", Water => "water", Animal => "animal", Bell => "bell", Cry => "cry", Wind => "wind", Rain => "rain", Thunder => "thunder", Tool => "tool", Other => "other" });
 scale!(
     /// \[NEW\] Kinds of felt contacts (touch, smell, vibration).
     FeltKind { Touch => "touch", Push => "push", Grab => "grab", Hit => "hit", Heat => "heat", Cold => "cold", Wet => "wet", Tremor => "tremor", Smoke => "smoke", Food => "food", Rot => "rot", Blood => "blood", Animal => "animal", Other => "other" });
 scale!(
     /// Feeling of an own outcome (s11 Feel, refusals carried separately).
     Feel { Done => "done", DoneSlow => "done_slow", Partial => "partial", Spoiled => "spoiled", Hurt => "hurt", Going => "going", Stopped => "stopped", Refused => "refused" });
+scale!(
+    /// \[NEW\] A sentence as the condemned is told it.
+    SentenceKind { Fine => "fine", Prison => "prison", Death => "death" });
+scale!(
+    /// \[NEW\] Rank in a levy as the soldier is told it.
+    ServiceRank { Private => "private", Sergeant => "sergeant", Captain => "captain" });
 scale!(
     /// \[NEW\] Kinds of pending items addressed to the observer.
     PendingKind { Order => "order", Proposal => "proposal", Question => "question", Request => "request", Offer => "offer", Challenge => "challenge" });
@@ -720,13 +804,104 @@ mod tests {
     fn keys_round_trip() {
         for p in PlaceKind::ALL {
             assert_eq!(p.key().parse::<PlaceKind>().unwrap(), *p);
-            assert_eq!(serde_json::to_string(p).unwrap(), format!("\"{}\"", p.key()));
+            assert_eq!(
+                serde_json::to_string(p).unwrap(),
+                format!("\"{}\"", p.key())
+            );
         }
         assert!("woods".parse::<PlaceKind>().is_err());
         assert_eq!("forest".parse::<PlaceKind>().unwrap(), PlaceKind::Forest);
         assert_eq!(RefuseReason::SpeciesCannot.key(), "species.cannot");
-        assert_eq!(serde_json::from_str::<RefuseReason>("\"place.medium\"").unwrap(), RefuseReason::PlaceMedium);
+        assert_eq!(
+            serde_json::from_str::<RefuseReason>("\"place.medium\"").unwrap(),
+            RefuseReason::PlaceMedium
+        );
         assert_eq!(MemoryTopic::Myself.key(), "self");
+    }
+
+    /// The reasons stand in the order they were added: the old ones keep their place.
+    #[test]
+    fn refuse_reasons_are_appended() {
+        let at = |r: RefuseReason| RefuseReason::ALL.iter().position(|x| *x == r).unwrap();
+        assert_eq!(
+            at(RefuseReason::LawCustody),
+            at(RefuseReason::PlaceMedium) + 1
+        );
+        let keys: Vec<&str> = RefuseReason::ALL[at(RefuseReason::LawCustody)..]
+            .iter()
+            .map(|r| r.key())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "law.custody",
+                "cost.money",
+                "cost.things",
+                "place.closed",
+                "place.no_road",
+                "place.locked",
+                "exit.held",
+                "exit.by_leave",
+                "contest.lost",
+                "already",
+                "speech.no_breath",
+                "speech.no_words",
+                "body.held",
+                "law.service",
+                "other.refused",
+                "price.unknown",
+                "act.no_outcome",
+                "world"
+            ]
+        );
+        for r in RefuseReason::ALL {
+            assert_eq!(RefuseReason::from_key(r.key()), Some(*r));
+        }
+    }
+
+    #[test]
+    fn signals_reach_the_sense_that_receives_them() {
+        // the same sense and a signal of his own in it: words, though the signals differ
+        assert_eq!(
+            Signal::Speech.best_level(true, &[Signal::Whistle]),
+            HearLevel::Words
+        );
+        assert_eq!(
+            Signal::Gesture.best_level(true, &[Signal::SkinPattern, Signal::Scent]),
+            HearLevel::Words
+        );
+        // the sense alone: that something is meant
+        assert_eq!(
+            Signal::Scent.best_level(true, &HUMAN_SIGNALS),
+            HearLevel::Voice
+        );
+        // no such sense: nothing, whatever he signals with
+        assert_eq!(
+            Signal::ElectricSignal.best_level(false, &[Signal::ElectricSignal]),
+            HearLevel::None
+        );
+        assert_eq!(HUMAN_SIGNALS[0].class(), Communication::Speech);
+        assert_eq!(Signal::EchoSignal.class(), Communication::Song);
+        assert_eq!(Signal::ElectricSignal.class(), Communication::Sign);
+        assert_eq!(Signal::Scent.class(), Communication::Chemical);
+        // the template human receives what he signals with
+        assert!(HUMAN_SIGNALS
+            .iter()
+            .all(|s| s.sense().human_reach_m() > 0.0));
+        assert_eq!(
+            Sense::ALL
+                .iter()
+                .filter(|s| s.human_reach_m() > 0.0)
+                .count(),
+            3
+        );
+        for s in Signal::ALL {
+            assert!(Sense::ALL.contains(&s.sense()));
+            assert_eq!(
+                serde_json::to_string(s).unwrap(),
+                format!("\"{}\"", s.key())
+            );
+        }
     }
 
     #[test]
@@ -746,7 +921,10 @@ mod tests {
         assert!(!at_least(face, PerceptLevel::Hearing(HearLevel::None)));
         assert_eq!(level_rank(Channel::Sight, face).unwrap(), 4);
         assert!(level_rank(Channel::Hearing, face).is_err());
-        assert_eq!(hear_level(Some("fragments")).unwrap(), Some(HearLevel::Voice));
+        assert_eq!(
+            hear_level(Some("fragments")).unwrap(),
+            Some(HearLevel::Voice)
+        );
         assert_eq!(hear_level(None).unwrap(), None);
         assert!(hear_level(Some("x")).is_err());
     }

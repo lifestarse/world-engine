@@ -76,7 +76,11 @@ pub fn near_duplicate(a: &str, b: &str) -> bool {
     let one_edit = if wa.len() == wb.len() {
         wa.iter().zip(&wb).filter(|(x, y)| x != y).count() <= 1
     } else if wa.len().abs_diff(wb.len()) == 1 {
-        let (s, l) = if wa.len() < wb.len() { (&wa, &wb) } else { (&wb, &wa) };
+        let (s, l) = if wa.len() < wb.len() {
+            (&wa, &wb)
+        } else {
+            (&wb, &wa)
+        };
         let i = s.iter().zip(l.iter()).take_while(|(x, y)| x == y).count();
         s[i..] == l[i + 1..]
     } else {
@@ -86,7 +90,7 @@ pub fn near_duplicate(a: &str, b: &str) -> bool {
 }
 
 /// A heard speech act that the hearer must answer (w3 3.11 "must speak": asked a question,
-/// greeted, called, given an order or a request) when it was addressed to him.
+/// greeted, called, given an order or a request, threatened or insulted) when it was addressed to him.
 pub fn must_answer(act: SpeechAct) -> bool {
     matches!(
         act,
@@ -97,6 +101,7 @@ pub fn must_answer(act: SpeechAct) -> bool {
             | SpeechAct::Order
             | SpeechAct::Plea
             | SpeechAct::Threat
+            | SpeechAct::Insult
     )
 }
 
@@ -283,7 +288,12 @@ pub struct LocalDate {
 impl LocalDate {
     /// The date on a planet by its own calendar and orbit (`we_sky`). No seasons where the tilt is within
     /// 3 degrees of none (`we_sky::sky::season_at`) or one side always faces the star.
-    pub fn of_planet(model: &we_cosmos::PlanetModel, epoch: we_core::time::Epoch, lon_deg: f64, now: we_core::time::Instant) -> we_sky::SkyResult<LocalDate> {
+    pub fn of_planet(
+        model: &we_cosmos::PlanetModel,
+        epoch: we_core::time::Epoch,
+        lon_deg: f64,
+        now: we_core::time::Instant,
+    ) -> we_sky::SkyResult<LocalDate> {
         let t_s = epoch.seconds(now);
         let date = model.calendar.date_at(t_s, lon_deg)?;
         let sun = we_sky::sky::season_at(&model.sky, 0.0, t_s)?;
@@ -296,7 +306,10 @@ impl LocalDate {
     }
 
     /// The date of a bare world by the day, year and equinox of its place, counted from minute 0.
-    pub fn of_bare(place: &we_contracts::config::BarePlace, now: we_core::time::Instant) -> LocalDate {
+    pub fn of_bare(
+        place: &we_contracts::config::BarePlace,
+        now: we_core::time::Instant,
+    ) -> LocalDate {
         let (year, into_s) = bare_year(place, now);
         let day_s = f64::from(place.day_min) * 60.0;
         let days = place.year_s / day_s;
@@ -313,18 +326,32 @@ impl LocalDate {
 /// The year of a bare world and the seconds gone in it.
 fn bare_year(place: &we_contracts::config::BarePlace, now: we_core::time::Instant) -> (i64, f64) {
     let t_s = now.minute().0 as f64 * 60.0;
-    ((t_s / place.year_s).floor() as i64, t_s.rem_euclid(place.year_s))
+    (
+        (t_s / place.year_s).floor() as i64,
+        t_s.rem_euclid(place.year_s),
+    )
 }
 
 /// \[NEW\] The year of a place: its length in local days and the share of it gone since its first day. None
 /// when the calendar of the planet cannot tell it.
-pub fn year_at(or: &we_sim::WorldOracles, epoch: we_core::time::Epoch, lon_deg: f64, now: we_core::time::Instant) -> Option<(f64, f64)> {
+pub fn year_at(
+    or: &we_sim::WorldOracles,
+    epoch: we_core::time::Epoch,
+    lon_deg: f64,
+    now: we_core::time::Instant,
+) -> Option<(f64, f64)> {
     let Some(m) = or.model.as_ref() else {
         let place = &or.bare;
-        return Some((place.year_s / (f64::from(place.day_min) * 60.0), bare_year(place, now).1 / place.year_s));
+        return Some((
+            place.year_s / (f64::from(place.day_min) * 60.0),
+            bare_year(place, now).1 / place.year_s,
+        ));
     };
     let d = m.calendar.date_at(epoch.seconds(now), lon_deg).ok()?;
-    Some((m.calendar.days_per_year, (f64::from(d.day_of_year) + d.day_fraction) / f64::from(d.days_in_year.max(1))))
+    Some((
+        m.calendar.days_per_year,
+        (f64::from(d.day_of_year) + d.day_fraction) / f64::from(d.days_in_year.max(1)),
+    ))
 }
 
 /// What a person can tell of the calendar (w3 8.9 "fill the declared perception gaps"; \[NEW\]):
@@ -342,7 +369,9 @@ pub fn calendar_view(
     Option<i64>,
 ) {
     use we_contracts::scales::Season;
-    let Some(date) = date else { return (None, None, None) };
+    let Some(date) = date else {
+        return (None, None, None);
+    };
     let season = Some(lat_deg)
         .filter(|l| date.seasons && l.is_finite() && l.abs() >= 10.0)
         .map(|lat| {
@@ -427,18 +456,23 @@ pub fn action_kind(verb: &str) -> Option<we_body::timing::ActionKind> {
 
 /// \[NEW\] The words of an NPC reply by speech act. The engine has no language model: an NPC says
 /// a fixed short line of the act; the listener's copy carries the act, so the line only fills
-/// the text slot. Order and request are agreed to unless the asker is on another side.
-pub fn npc_reply(heard: SpeechAct, hostile: bool) -> Option<(SpeechAct, &'static str)> {
+/// the text slot. `agreed`: how he decided what was asked of him; None = the words named nothing he
+/// could do. Nothing is granted to an enemy.
+pub fn npc_reply(
+    heard: SpeechAct,
+    hostile: bool,
+    agreed: Option<bool>,
+) -> Option<(SpeechAct, &'static str)> {
     Some(match heard {
         SpeechAct::Question | SpeechAct::Call => (SpeechAct::Answer, "I do not know."),
         SpeechAct::Greeting => (SpeechAct::Greeting, "Good day."),
         SpeechAct::Farewell => (SpeechAct::Farewell, "Farewell."),
-        SpeechAct::Request | SpeechAct::Order | SpeechAct::Plea if hostile => {
-            (SpeechAct::Refusal, "No.")
-        }
-        SpeechAct::Request | SpeechAct::Order | SpeechAct::Plea => {
-            (SpeechAct::Agreement, "Very well.")
-        }
+        SpeechAct::Request | SpeechAct::Order | SpeechAct::Plea => match agreed {
+            _ if hostile => (SpeechAct::Refusal, "No."),
+            Some(true) => (SpeechAct::Agreement, "Very well."),
+            Some(false) => (SpeechAct::Refusal, "No."),
+            None => (SpeechAct::Question, "What is it?"),
+        },
         SpeechAct::Threat | SpeechAct::Insult => (SpeechAct::Refusal, "Leave me be."),
         SpeechAct::Promise => (SpeechAct::Agreement, "Good."),
         SpeechAct::Statement | SpeechAct::Answer | SpeechAct::Refusal | SpeechAct::Agreement => {

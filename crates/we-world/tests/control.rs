@@ -238,6 +238,7 @@ fn speech_reaches_the_people_at_the_same_place() {
         to: None,
         lang: None,
         about: None,
+        content: None,
     });
     let issues = e.submit(ca, say).unwrap();
     assert!(!issues.contains(&IntentIssue::IdText));
@@ -380,6 +381,8 @@ fn a_free_act_goes_through_the_family_dispatcher() {
             class: class.clone(),
             roles: Default::default(),
             amount: None,
+            topic: None,
+            due_days: None,
         }),
         ..Intent::wait()
     };

@@ -237,7 +237,7 @@ we-acts          -> contracts, checks
 we-society       -> contracts, names
 we-mind          -> contracts, checks, body, perception
 we-space         -> contracts, checks, body, environ
-we-hazards       -> contracts, checks, planet, sky, environ
+we-hazards       -> contracts, checks, body, planet, sky, environ
 we-sim           -> contracts, checks, names, planet, sky, cosmos, body, perception, environ, acts,
                     society, mind, space, hazards
 we-acts-material -> contracts, checks, sky, cosmos, body, environ, acts, space
@@ -312,7 +312,7 @@ be identical everywhere.
   (orbits), standard years since timeline start (stars, cosmos, society). Differences from the epoch are
   exact in `f64` for the whole playable range.
 * Local time: `DayClock` gives local day index and local minute from the planet's solar day and the
-  longitude of the *site concerned* (not of a global focus; fixes w1 7.12). Schedules use "standard minutes"
+  longitude of the *site concerned* (not of a global focus; fixes w1 7.12). The site keeps the exact length and shift of its day (`we_sim` `SiteDay`, DECISIONS 96); `day_minutes` is a rounded scale and is never added to an instant. Schedules use "standard minutes"
   (1440 per local day) through `LocalTime::to_std`.
 * SI units inside all math: metres, seconds, kilograms, kelvin, pascal, watt, joule. Boundary types use the
   `units` newtypes where a mix-up is plausible (`Kelvin` vs `Celsius`, `Compass` vs math angle, `Lux`,
@@ -600,6 +600,8 @@ pub mod time {
         pub fn offset_ms(&self) -> i64;                    // round_half_even(lon/360 * solar_day ms)
         pub fn local(&self, at: Instant) -> LocalTime;     // exact ms: day = t div solar_day, minute = (t mod solar_day)/60000
         pub fn day_start(&self, day: LocalDay) -> Instant; // exact ms: epoch + day * solar_day - offset
+        pub fn ledger_minute(&self, at: Instant) -> i64;  // nominal grid of the hazard ledger: day * day_minutes + minute
+        pub fn ledger_instant(&self, m: i64) -> Instant;  // its way back; a minute past the end of a day belongs to the next days
         /// Start instants of every local day in (from, to]. The fixed integration boundaries of daily systems.
         pub fn days_between(&self, from: Instant, to: Instant) -> impl Iterator<Item = (LocalDay, Instant)>;
     }
@@ -1783,11 +1785,20 @@ loop:
 
 * **The engine never waits.** `step` returns `NeedDecision`; if the client calls `step` again without
   submitting, the person is driven by the NPC policy for that decision (`Defer`). `advance` always defers.
+  A deferral is a state of its own (`Session.defer_until`) and not the autopilot, which stands until it is switched off
+  (DECISIONS 83). A living attached person without the standing autopilot blocks the long skip of `advance` and
+  `run_until_decision`, whether he is asked, busy or deferred: his days are lived in full.
+* **Durable inputs.** Every public input (`attach`, `detach`, `submit`, `wait`, `defer`, the autopilot, `watch`) ends with a
+  commit: it is durable when it returns. `wait` and `defer` are taken only at a decision point (`not_asked`) and not from who is
+  on autopilot (`autopilot`); a refused one writes nothing.
 * **Blind and simultaneous in scenes.** All observations of a moment are built before any intent is applied;
   all intents of the moment are resolved together in reaction-time order (w3 3.12).
 * **Daily mode.** Outside scenes a decision point occurs when `busy_until <= now`; the menu is the judged
   catalogue of world verbs and family offers (w1 4.1 `menu`, s11 `offer`). A body outside scenes stands at its
   last daily step; before a decision point the person's body and those at his place are brought to the clock.
+  Who is unconscious is not asked until he comes to; a prisoner has no `go` rows. What reached the person since the last
+  observation adds up in his inbox, at most 32 rows of a kind, and `Observation.lived` tells shortly how the time between
+  went by (by habit, asleep, unconscious).
 * **Validation.** `submit` checks menu membership, target handles, speech budget and volume (w3 3.11), and
   for free frames that every role refers to a perceived or held entity (s11 frame validation).
 * **Replay.** A run with controllers replays from the record without them. Intents and their normalized form
@@ -1979,7 +1990,8 @@ we laws why <thing> <law> [--file <file>] [--laws-dir <dir>]   # why a law does 
 Exit codes: 0 ok, 1 usage, 2 verification failed, 3 version mismatch (including a save of another snapshot
 format, error code `version_mismatch`, or of another names generator, error code `names_generator`),
 4 runtime failure (I/O, a locked save, a genesis that found no place, an engine that cannot finish a step, a
-snapshot or a commit; DECISIONS.md 20; for `config --dir` also a save whose snapshot a live writer kept replacing
+snapshot or a commit; DECISIONS.md 20; for every command that reads a save without the lock of its writer (`config --dir`, `inspect`, `verify`, `rollback`
+without `--to`, `serve` and `observe` with `--dry-run`) also a save whose snapshot a live writer kept replacing
 during the read, error code `busy`). All output is JSON or JSON lines unless `--pretty` is given; there is
 no prose output.
 
@@ -2011,7 +2023,13 @@ cannot be kept, or a thing that needs something not in this build is a usage err
 `run` checks the span arguments before it opens the save, so a run refused for them (code `span`) does not store
 the configuration of `--config` / `--save-every`. A run of more than 10 000 years is a usage error too (code
 `span_too_long`, 7.2), found once the clock of the save is known; with `--live` the limit does not apply, because the run is cut
-into short ones.
+into short ones. A span over the limit and an instant before the clock of the save (code `past_target`) are refused before
+the configuration is stored.
+
+`inspect weather` takes 1 to 336 hours; another number is a usage error (code `hours`), never a shorter answer.
+
+`observe` on a person who has an open session continues it (`continued` in the first line) and, without `--keep`, detaches him
+at the end.
 
 `verify` reports the snapshot format (`version_mismatch`) and the names generator (`names_generator`) with
 exit 3 also without `--replay`, which adds a full read-only open of the world. A save without a snapshot is the
@@ -2050,10 +2068,14 @@ A response, success or failure, also has `"failed":[{scene, link, point, error}]
 scenes (w2 3.1) that no earlier response named; each is named once (9.4 Stopped scenes).
 The responses to `info`, `close` and `quit` have `anchor_lag` (10.3). A session that ends with its input instead of
 `quit` has no response after its last commit; `we verify` shows a lag of that commit.
+A line that is not UTF-8 is answered with `bad_json` and an unknown field with `bad_request`, before anything runs; the session
+goes on. `wait` and `defer` with nothing to decide are refused (`not_asked`), for a person on autopilot with `autopilot`. `info`
+lists the open `sessions` with their modes. Ids are text, because they are too big for the numbers of many JSON readers. The
+protocol number (`format` of `hello`) is 2.
 
 ~~~text
 -> {"id":1,"op":"hello"}
-<- {"id":1,"ok":true,"engine":"0.1.0","format":1,"now":{"minute":7257600000,"ms":0},"fingerprint":"9f..."}
+<- {"id":1,"ok":true,"engine":"0.1.0","format":2,"now":{"minute":7257600000,"ms":0},"fingerprint":"9f..."}
 -> {"id":2,"op":"candidates","filter":{"site":"...","adult":true,"limit":5}}
 <- {"id":2,"ok":true,"people":[{"person":"p_00c3...","age_band":"adult","site":"..."}]}
 -> {"id":3,"op":"attach","person":"p_00c3..."}

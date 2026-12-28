@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::effect::{ProcessOp, TextOp};
 use we_contracts::keys::{ClassId, DoorId, ItemId};
 use we_contracts::scales::{DoorState, ForcedCause, GestureKind};
-use we_core::id::{ActorId, ProcessId};
+use we_core::id::{ActorId, PersonId, PlaceId, ProcessId};
 use we_core::time::{Instant, Span};
 use we_core::units::Permille;
 
@@ -23,6 +23,34 @@ pub const SIGNAL_LIFE_MIN: i64 = 1440;
 pub const LIE_LIFE_MIN: i64 = 30 * 1440;
 /// Finished processes are kept this long after their end \[NEW\].
 pub const PROCESS_KEEP_MIN: i64 = 1440;
+
+/// \[NEW\] The state of a door nobody has touched yet: the one first state for ports, roads, scenes and the
+/// place graph. Every road and every scene of the world runs with open doors until someone shuts one.
+pub const UNTOUCHED_DOOR: DoorState = DoorState::Open;
+
+/// \[NEW\] The door of an indoor place: it has the number of its place.
+pub fn door_of(place: PlaceId) -> DoorId {
+    DoorId(place.0)
+}
+
+/// Verbs a holder can do without letting go, and verbs that do not give a hidden one away. Both name the
+/// catalogue verbs and the free classes of the same deeds \[NEW\].
+const KEEPS_HOLD: [&str; 13] = [
+    "grab",
+    "hold",
+    "drag_out",
+    "wrestle",
+    "release",
+    "wait",
+    "talk",
+    "lie",
+    "gesture",
+    "nod",
+    "point",
+    "sign",
+    "violence.wrestle",
+];
+const KEEPS_HIDING: [&str; 5] = ["hide", "wait", "rest", "sleep", "violence.hide"];
 
 /// One lie told.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,6 +116,9 @@ pub struct Marks {
     /// (actor hidden from everyone, observer that found it all the same).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub found: BTreeSet<(ActorId, ActorId)>,
+    /// Since when each hider hides. He is hidden only while he has not moved since (`WorldState::hidden_from`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hidden_since: BTreeMap<ActorId, Instant>,
     #[serde(default)]
     pub lies: Vec<LieRow>,
     #[serde(default)]
@@ -105,21 +136,31 @@ impl Marks {
     pub fn door(&self, d: DoorId) -> Option<DoorState> {
         self.doors.get(&d).copied()
     }
-    /// Who holds `who` (in holder order). No rule reads this yet: the judge lets a held person leave.
-    /// Nothing ends a hold by itself either, and no catalogue verb releases one, so a refusal needs a
-    /// way out first (requests/we-world.md, "Review pass 1 of chunk r1-dead-won (C6)").
+    /// \[NEW\] The state of a door now: what an effect set, else `UNTOUCHED_DOOR`.
+    pub fn door_now(&self, d: DoorId) -> DoorState {
+        self.door(d).unwrap_or(UNTOUCHED_DOOR)
+    }
+    /// Who holds `who` (in holder order), by the rows alone. Whether the hold still binds him is `held_fast`, which
+    /// the judge, the roads and the scenes ask.
     pub fn held_by(&self, who: ActorId) -> Vec<ActorId> {
-        self.grabs.iter().filter(|(_, t)| *t == who).map(|(h, _)| *h).collect()
+        self.grabs
+            .iter()
+            .filter(|(_, t)| *t == who)
+            .map(|(h, _)| *h)
+            .collect()
     }
     /// Whom `who` holds.
     pub fn holding(&self, who: ActorId) -> Vec<ActorId> {
-        self.grabs.iter().filter(|(h, _)| *h == who).map(|(_, t)| *t).collect()
+        self.grabs
+            .iter()
+            .filter(|(h, _)| *h == who)
+            .map(|(_, t)| *t)
+            .collect()
     }
     /// Whether `who` is hidden from `observer`: by a row of his own, or hidden from everyone and not
-    /// found by him. No rule reads this yet:
-    /// daily observations and the judge treat `who` as seen, and moving away does not end the mark
-    /// (requests/we-world.md, "Review pass 1 of chunk r1-dead-won (C6)").
-    pub fn hidden_from(&self, who: ActorId, observer: ActorId) -> bool {
+    /// found by him. The rows alone. Rules ask `WorldState::hidden_from`, which also knows whether he has moved:
+    /// daily sight, the choice of a talk partner and the sight in a scene.
+    pub(crate) fn hidden_from(&self, who: ActorId, observer: ActorId) -> bool {
         let from_all = self.hidden.contains(&(who, None)) && !self.found.contains(&(who, observer));
         from_all || self.hidden.contains(&(who, Some(observer)))
     }
@@ -127,11 +168,15 @@ impl Marks {
     /// unconsciousness, which lasts until an effect or the body clears it).
     pub fn forced_of(&self, who: ActorId, now: Instant) -> Option<ForcedCause> {
         let (c, at) = self.forced.get(&who)?;
-        (*c == ForcedCause::Unconscious || now.since(*at) < Span::minutes(FORCED_LIFE_MIN)).then_some(*c)
+        (*c == ForcedCause::Unconscious || now.since(*at) < Span::minutes(FORCED_LIFE_MIN))
+            .then_some(*c)
     }
     /// Lies `listener` was told by `speaker` and did not believe.
     pub fn caught_lies(&self, speaker: ActorId, listener: ActorId) -> usize {
-        self.lies.iter().filter(|l| l.speaker == speaker && l.listener == listener && !l.believed).count()
+        self.lies
+            .iter()
+            .filter(|l| l.speaker == speaker && l.listener == listener && !l.believed)
+            .count()
     }
     pub fn set_door(&mut self, d: DoorId, s: DoorState) {
         self.doors.insert(d, s);
@@ -171,6 +216,32 @@ impl Marks {
                 }
             }
         }
+        self.forget_since(who);
+    }
+    /// He who has no hidden row hides since nowhen.
+    fn forget_since(&mut self, who: ActorId) {
+        if !self.hidden.iter().any(|(w, _)| *w == who) {
+            self.hidden_since.remove(&who);
+        }
+    }
+    /// \[NEW\] He went elsewhere, or the scene let him go: nobody holds him, he holds nobody, and hiding was
+    /// hiding at that place.
+    pub fn end_contacts(&mut self, who: ActorId) {
+        self.grabs.retain(|(h, t)| *h != who && *t != who);
+        self.hidden.retain(|(w, o)| *w != who && *o != Some(who));
+        self.found.retain(|(w, o)| *w != who && *o != who);
+        // Who hid from him alone hides from nobody now.
+        let left: BTreeSet<ActorId> = self.hidden.iter().map(|(w, _)| *w).collect();
+        self.hidden_since.retain(|w, _| left.contains(w));
+    }
+    /// \[NEW\] He did `verb`: hands that work let go, and who does something is seen.
+    pub fn acted(&mut self, who: ActorId, verb: &str) {
+        if !KEEPS_HOLD.contains(&verb) {
+            self.grabs.retain(|(h, _)| *h != who);
+        }
+        if !KEEPS_HIDING.contains(&verb) {
+            self.set_hidden(who, None, false);
+        }
     }
     pub fn text(&mut self, who: ActorId, item: ItemId, op: TextOp, at: Instant) {
         let t = self.texts.entry(item).or_default();
@@ -185,11 +256,32 @@ impl Marks {
     /// id for progress/finish/interrupt, or a start of an id already going).
     pub fn process(&mut self, op: &ProcessOp, at: Instant) -> bool {
         match op {
-            ProcessOp::Start { id, actor, class, until } => {
-                if self.processes.get(id).is_some_and(|p| p.state == ExtProcState::Going) {
+            ProcessOp::Start {
+                id,
+                actor,
+                class,
+                until,
+            } => {
+                if self
+                    .processes
+                    .get(id)
+                    .is_some_and(|p| p.state == ExtProcState::Going)
+                {
                     return false;
                 }
-                self.processes.insert(*id, ExtProcess { actor: *actor, class: class.clone(), started: at, until: *until, done: Permille::ZERO, state: ExtProcState::Going, ended: None, why: None });
+                self.processes.insert(
+                    *id,
+                    ExtProcess {
+                        actor: *actor,
+                        class: class.clone(),
+                        started: at,
+                        until: *until,
+                        done: Permille::ZERO,
+                        state: ExtProcState::Going,
+                        ended: None,
+                        why: None,
+                    },
+                );
                 true
             }
             ProcessOp::Progress { id, done } => match self.processes.get_mut(id) {
@@ -221,19 +313,188 @@ impl Marks {
     }
     /// Drops lapsed rows; returns how many went. Called by the daily pipeline.
     pub fn sweep(&mut self, now: Instant) -> usize {
-        let before = self.lies.len() + self.signals.len() + self.forced.len() + self.processes.len();
-        self.lies.retain(|l| now.since(l.at) < Span::minutes(LIE_LIFE_MIN));
-        self.signals.retain(|s| now.since(s.at) < Span::minutes(SIGNAL_LIFE_MIN));
-        self.forced.retain(|_, (c, at)| *c == ForcedCause::Unconscious || now.since(*at) < Span::minutes(FORCED_LIFE_MIN));
-        self.processes.retain(|_, p| p.ended.is_none_or(|e| now.since(e) < Span::minutes(PROCESS_KEEP_MIN)));
+        let before =
+            self.lies.len() + self.signals.len() + self.forced.len() + self.processes.len();
+        self.lies
+            .retain(|l| now.since(l.at) < Span::minutes(LIE_LIFE_MIN));
+        self.signals
+            .retain(|s| now.since(s.at) < Span::minutes(SIGNAL_LIFE_MIN));
+        self.forced.retain(|_, (c, at)| {
+            *c == ForcedCause::Unconscious || now.since(*at) < Span::minutes(FORCED_LIFE_MIN)
+        });
+        self.processes.retain(|_, p| {
+            p.ended
+                .is_none_or(|e| now.since(e) < Span::minutes(PROCESS_KEEP_MIN))
+        });
         before - (self.lies.len() + self.signals.len() + self.forced.len() + self.processes.len())
+    }
+}
+
+/// \[NEW\] Who holds `who` so that he cannot walk off: a holder at his place, alive, conscious and awake. Nobody is
+/// stuck: a holder who sleeps, faints, dies, goes or does anything else lets go.
+pub fn held_fast(st: &crate::WorldState, who: PersonId) -> Option<ActorId> {
+    let me = ActorId::Person(who);
+    let here = st.whereabouts.place_of(me)?;
+    st.marks.held_by(me).into_iter().find(|h| {
+        st.whereabouts.place_of(*h) == Some(here)
+            && match h {
+                ActorId::Person(p) => st.people.get(*p).is_some_and(|p| {
+                    p.core.alive
+                        && p.body
+                            .as_ref()
+                            .is_none_or(|b| b.vit.conscious() && !crate::contacts::abed(p, st.now))
+                }),
+                ActorId::Creature(c) => st.creatures.get(*c).is_some_and(|c| c.alive),
+            }
+    })
+}
+
+#[cfg(test)]
+mod contact_tests {
+    use super::*;
+    use crate::tests::{oracles, world};
+
+    const HERE: PlaceId = PlaceId(801);
+    const THERE: PlaceId = PlaceId(802);
+
+    fn p(n: u64) -> ActorId {
+        ActorId::Person(PersonId(n))
+    }
+
+    #[test]
+    fn a_door_nobody_touched_is_open() {
+        let mut m = Marks::default();
+        let d = door_of(HERE);
+        assert_eq!(d, DoorId(801));
+        assert_eq!((m.door(d), m.door_now(d)), (None, UNTOUCHED_DOOR));
+        m.set_door(d, DoorState::Closed);
+        assert_eq!(m.door_now(d), DoorState::Closed);
+    }
+
+    /// The minute of the hiding lives as long as a hidden row of the hider does.
+    #[test]
+    fn the_time_of_hiding_goes_with_the_last_row() {
+        let (who, b, c) = (p(1), p(2), p(3));
+        let since = Instant::at_minute(50);
+        let mut m = Marks::default();
+        for o in [b, c] {
+            m.set_hidden(who, Some(o), true);
+            m.hidden_since.insert(who, since);
+        }
+        m.set_hidden(who, Some(b), false);
+        assert_eq!(
+            m.hidden_since.get(&who),
+            Some(&since),
+            "still hidden from the other"
+        );
+        m.set_hidden(who, Some(c), false);
+        assert!(m.hidden_since.is_empty());
+        // Found by one, he still hides from the others.
+        m.set_hidden(who, None, true);
+        m.hidden_since.insert(who, since);
+        m.set_hidden(who, Some(b), false);
+        assert_eq!(m.hidden_since.len(), 1);
+        m.set_hidden(who, None, false);
+        assert!(m.hidden_since.is_empty());
+    }
+
+    #[test]
+    fn who_goes_leaves_no_hold_and_no_hiding() {
+        let (a, b, c) = (p(1), p(2), p(3));
+        let mut m = Marks::default();
+        m.set_grab(a, b, true);
+        m.set_grab(b, a, true);
+        m.set_grab(b, c, true);
+        for (who, from) in [(a, None), (b, Some(a)), (c, Some(b))] {
+            m.set_hidden(who, from, true);
+            m.hidden_since.insert(who, Instant::at_minute(7));
+        }
+        m.end_contacts(a);
+        assert_eq!(m.grabs, BTreeSet::from([(b, c)]));
+        assert_eq!(m.hidden, BTreeSet::from([(c, Some(b))]));
+        assert_eq!(m.hidden_since.keys().copied().collect::<Vec<_>>(), [c]);
+    }
+
+    #[test]
+    fn a_deed_ends_the_hold_and_the_hiding_unless_it_keeps_them() {
+        let (a, b) = (p(1), p(2));
+        for (verb, holds, hides) in [
+            ("wait", true, true),
+            ("talk", true, false),
+            ("sleep", false, true),
+            ("cook", false, false),
+            ("violence.wrestle", true, false),
+        ] {
+            let mut m = Marks::default();
+            m.set_grab(a, b, true);
+            m.set_hidden(a, None, true);
+            m.hidden_since.insert(a, Instant::at_minute(7));
+            m.acted(a, verb);
+            assert_eq!(
+                (m.holding(a) == [b], m.hidden_from(a, b)),
+                (holds, hides),
+                "{verb}"
+            );
+            assert_eq!(m.hidden_since.is_empty(), !hides, "{verb}");
+            // What the held one does frees him of nothing.
+            m.set_grab(a, b, true);
+            m.acted(b, verb);
+            assert_eq!(m.held_by(b), [a], "{verb}");
+        }
+    }
+
+    #[test]
+    fn only_an_able_holder_at_the_same_place_holds_fast() {
+        let or = oracles(false);
+        let (start, ids) = world(33, &or);
+        let (me, he) = (ids[2], ids[0]);
+        let holder = ActorId::Person(he);
+        let mut start = start;
+        for id in [me, he] {
+            start
+                .whereabouts
+                .relocate(ActorId::Person(id), HERE, None, start.now);
+        }
+        assert_eq!(held_fast(&start, me), None);
+        start.marks.set_grab(holder, ActorId::Person(me), true);
+        assert_eq!(held_fast(&start, me), Some(holder));
+        assert_eq!(
+            held_fast(&start, he),
+            None,
+            "the holder goes where he likes"
+        );
+
+        let mut st = start.clone();
+        st.whereabouts.relocate(holder, THERE, None, st.now);
+        assert_eq!(held_fast(&st, me), None, "he went away");
+
+        let mut st = start.clone();
+        st.people.get_mut(he).expect("he").core.alive = false;
+        assert_eq!(held_fast(&st, me), None, "dead hands hold nobody");
+
+        let mut st = start.clone();
+        st.people
+            .get_mut(he)
+            .and_then(|p| p.body.as_mut())
+            .expect("a body")
+            .vit
+            .loc_cause = Some(we_body::types::LocCause::Alcohol);
+        assert_eq!(held_fast(&st, me), None, "he fainted");
+
+        let mut st = start.clone();
+        let ctx = st.step_ctx(he, st.now);
+        st.people
+            .get_mut(he)
+            .and_then(|p| p.body.as_mut())
+            .expect("a body")
+            .fall_asleep(Some(480.0), None, &ctx, &mut Vec::new());
+        assert_eq!(held_fast(&st, me), None, "he sleeps");
     }
 }
 
 #[cfg(test)]
 mod hidden_tests {
     use super::*;
-    use we_core::id::PersonId;
 
     /// One observer finds who hides from everyone: he stays hidden from the others.
     #[test]
@@ -252,6 +513,9 @@ mod hidden_tests {
         assert!(m.hidden_from(who, b));
         m.set_hidden(who, Some(b), false);
         m.set_hidden(who, None, false);
-        assert!(!m.hidden_from(who, c) && m.hidden.is_empty() && m.found.is_empty(), "{m:?}");
+        assert!(
+            !m.hidden_from(who, c) && m.hidden.is_empty() && m.found.is_empty(),
+            "{m:?}"
+        );
     }
 }

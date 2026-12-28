@@ -1,4 +1,4 @@
-//! Food tables (s12 3.1.1): foods (35 rows), tools, classes (40), traces and the spoilage constants,
+//! Food tables (s12 3.1.1): foods (38 rows), tools, classes (40), traces and the spoilage constants,
 //! embedded and validated once (s12 3.1.6).
 //!
 //! Sources kept from the original tables: USDA SR orders of magnitude for kcal and water [unverified],
@@ -9,24 +9,91 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-/// Closed set of food properties (s12 3.1.1 FoodProp). \[NEW\] "alcoholic" is added for fermented drinks.
+/// Closed set of food properties (s12 3.1.1 FoodProp). \[NEW\] "alcoholic" is added for fermented drinks, "fungus_food"
+/// for who lives on fungi, and "staple" for what a people prepares and sells as its own daily food: everybody eats it.
 pub const FOOD_PROPS: &[&str] = &[
-    "edible", "drinkable", "pourable", "liquid", "boilable", "cookable", "sliceable", "peelable", "guttable", "pluckable",
-    "butcherable", "washable", "mixable", "kneadable", "saltable", "smokable", "dryable", "fermentable", "grindable", "crackable",
-    "churnable", "meltable", "steepable", "perishable", "dry_store", "raw_meat", "herbivore_food", "carnivore_food", "fragile",
-    "cooked", "fermented", "salt", "fat", "alcoholic",
+    "edible",
+    "drinkable",
+    "pourable",
+    "liquid",
+    "boilable",
+    "cookable",
+    "sliceable",
+    "peelable",
+    "guttable",
+    "pluckable",
+    "butcherable",
+    "washable",
+    "mixable",
+    "kneadable",
+    "saltable",
+    "smokable",
+    "dryable",
+    "fermentable",
+    "grindable",
+    "crackable",
+    "churnable",
+    "meltable",
+    "steepable",
+    "perishable",
+    "dry_store",
+    "raw_meat",
+    "herbivore_food",
+    "carnivore_food",
+    "fragile",
+    "cooked",
+    "fermented",
+    "salt",
+    "fat",
+    "alcoholic",
+    "staple",
+    "fungus_food",
 ];
 
 /// Tool capabilities (s12 3.1.1 ToolCap).
-pub const TOOL_CAPS: &[&str] = &["edge", "pot", "pan", "skewer", "container", "lid", "cloth", "grind", "crush", "churn", "surface", "store", "full"];
+pub const TOOL_CAPS: &[&str] = &[
+    "edge",
+    "pot",
+    "pan",
+    "skewer",
+    "container",
+    "lid",
+    "cloth",
+    "grind",
+    "crush",
+    "churn",
+    "surface",
+    "store",
+    "full",
+];
 /// Heat modes.
-pub const HEAT_MODES: &[&str] = &["boil", "fry", "roast", "smoke", "bake_embers", "bake", "melt", "melt_soft", "dry", "thaw"];
+pub const HEAT_MODES: &[&str] = &[
+    "boil",
+    "fry",
+    "roast",
+    "smoke",
+    "bake_embers",
+    "bake",
+    "melt",
+    "melt_soft",
+    "dry",
+    "thaw",
+];
 /// Passive kinds.
 pub const PASSIVE: &[&str] = &["cook", "dry", "ferment", "melt", "chill", "thaw", "steep"];
 /// Work units.
 pub const UNITS: &[&str] = &["kg", "item", "l", "fixed", "milk"];
 /// Step roles of the plans.
-pub const STEP_ROLES: &[&str] = &["patient", "instrument", "material", "source", "recipient", "destination", "actor", "place"];
+pub const STEP_ROLES: &[&str] = &[
+    "patient",
+    "instrument",
+    "material",
+    "source",
+    "recipient",
+    "destination",
+    "actor",
+    "place",
+];
 
 /// Spoil kind of a food.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -121,7 +188,6 @@ pub struct ToolsFile {
     pub milk: BTreeMap<String, MilkDef>,
     pub skill_pace: SkillPace,
     pub breastfeed: Breastfeed,
-    pub dirty_water_risk: f64,
     pub place_water: Vec<String>,
     pub place_cold: Vec<String>,
     pub beast_milk: BTreeMap<String, String>,
@@ -251,6 +317,10 @@ pub struct SpoilFile {
     pub salt_frac: f64,
     pub burn_after: f64,
     pub under_cook_risk_share: f64,
+    /// Risk of one meal of a thing that is itself toxic, per mille \[unverified\].
+    pub poisonous_permille: f64,
+    /// Share of its energy raw meat loses as dripping fat on dry heat, 0..1 \[unverified\].
+    pub drip_kcal_share: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -278,9 +348,16 @@ impl FoodData {
     pub fn parse(foods: &str, tools: &str, classes: &str, spoil: &str) -> Result<FoodData, String> {
         let f: FoodsFile = serde_json::from_str(foods).map_err(|e| format!("food foods: {e}"))?;
         let t: ToolsFile = serde_json::from_str(tools).map_err(|e| format!("food tools: {e}"))?;
-        let c: ClassesFile = serde_json::from_str(classes).map_err(|e| format!("food classes: {e}"))?;
+        let c: ClassesFile =
+            serde_json::from_str(classes).map_err(|e| format!("food classes: {e}"))?;
         let s: SpoilFile = serde_json::from_str(spoil).map_err(|e| format!("food spoil: {e}"))?;
-        let d = FoodData { foods: f.foods, tools: t, classes: c.classes, traces: c.traces, spoil: s };
+        let d = FoodData {
+            foods: f.foods,
+            tools: t,
+            classes: c.classes,
+            traces: c.traces,
+            spoil: s,
+        };
         let errs = d.validate();
         if errs.is_empty() {
             Ok(d)
@@ -298,10 +375,20 @@ impl FoodData {
                     e.push(format!("food {id}: unknown prop {p}"));
                 }
             }
-            if !(f.kcal_100g >= 0.0 && (0.0..=100.0).contains(&f.water_pct) && f.unit_kg > 0.0 && f.shelf_h >= 0.0 && f.raw_risk >= 0.0) {
+            if !(f.kcal_100g >= 0.0
+                && (0.0..=100.0).contains(&f.water_pct)
+                && f.unit_kg > 0.0
+                && f.shelf_h >= 0.0
+                && f.raw_risk >= 0.0)
+            {
                 e.push(format!("food {id}: numbers out of range"));
             }
-            for t in f.into.values().chain(f.sours_into.iter()).chain(f.ferment_needs.iter()) {
+            for t in f
+                .into
+                .values()
+                .chain(f.sours_into.iter())
+                .chain(f.ferment_needs.iter())
+            {
                 if !self.foods.contains_key(t) {
                     e.push(format!("food {id}: target {t} does not exist"));
                 }
@@ -334,7 +421,9 @@ impl FoodData {
                 }
             }
             if c.skill.is_some() != c.difficulty.is_some() {
-                e.push(format!("class {id}: skill and difficulty must both be set or both null"));
+                e.push(format!(
+                    "class {id}: skill and difficulty must both be set or both null"
+                ));
             }
             if let Some(s) = &c.skill {
                 if crate::common::skill_of(s).is_none() {
@@ -385,6 +474,36 @@ impl FoodData {
                 if !TOOL_CAPS.contains(&c.as_str()) {
                     e.push(format!("tool {k}: unknown cap {c}"));
                 }
+            }
+        }
+        let s = &self.spoil;
+        if !(0.0..=1000.0).contains(&s.poisonous_permille) {
+            e.push(format!(
+                "spoil: poisonous_permille {} is not in 0..=1000",
+                s.poisonous_permille
+            ));
+        }
+        if !(0.0..1.0).contains(&s.drip_kcal_share) {
+            e.push(format!(
+                "spoil: drip_kcal_share {} is not in 0..1",
+                s.drip_kcal_share
+            ));
+        }
+        for k in ["spoiled", "raw", "toxic"] {
+            if !s.onset_min.contains_key(k) {
+                e.push(format!("spoil: onset_min has no {k}"));
+            }
+        }
+        for (k, set) in &self.tools.diet {
+            for p in set {
+                if !FOOD_PROPS.contains(&p.as_str()) {
+                    e.push(format!("diet {k}: unknown prop {p}"));
+                }
+            }
+        }
+        for (k, d) in &self.tools.beast_diet {
+            if !self.tools.diet.contains_key(d) {
+                e.push(format!("beast diet {k}: unknown diet {d}"));
             }
         }
         e

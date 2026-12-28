@@ -9,23 +9,26 @@
 //!   line is read);
 //! * otherwise the NPC policy decides (`defer`, logged like any decision).
 //!
+//! \[NEW\] A session of this person that is still open is continued, with its handles and the people he
+//! knows; `continued` in the final object says in which mode it was found (null: a new session).
+//!
 //! \[NEW\] Other external controllers of the save that the engine waits for meanwhile are
 //! deferred to the NPC policy, so a stale session never blocks the clock. The final object lists
 //! under `failed` every scene a link error stopped during the session (w2 3.1), and under `anchor_lag`
-//! what the last commit could not finish after its rows were durable. At the end the session
-//! is detached (unless `--keep`) and the world is closed (snapshot), also after an error; the error
+//! what the last commit could not finish after its rows were durable. At the end the session,
+//! also a continued one, is detached (unless `--keep`) and the world is closed (snapshot), also after an error; the error
 //! then names every one of these steps that failed too, and the stopped scenes. With `--dry-run`
 //! all of it happens on an in-memory copy.
 use crate::commands::{close, with_stopped_scenes, Io, Outcome};
 use crate::error::CliError;
-use crate::json::{person_text, val};
+use crate::json::{person_text, read_line, val};
 use serde_json::{json, Value};
 use we_contracts::control::Intent;
 use we_contracts::keys::ControllerId;
 use we_core::id::PersonId;
 use we_core::record::EventStore;
 use we_core::time::Span;
-use we_world::{ControlMode, Engine, SceneFailure, StopReason};
+use we_world::{AttachError, ControlMode, Engine, SceneFailure, SessionMode, StopReason};
 
 /// \[NEW\] Most `advance` calls spent waiting for one decision before the step gives up.
 pub const MAX_WAIT_CALLS: u32 = 10_000;
@@ -45,6 +48,12 @@ pub fn parse_answer(line: &str) -> Result<Answer, String> {
     let Value::Object(m) = &v else {
         return Err("an answer is a JSON object".into());
     };
+    // An answer is one thing.
+    for key in ["quit", "defer", "wait_ms"] {
+        if m.contains_key(key) && m.len() > 1 {
+            return Err(format!("\"{key}\" stands alone in an answer"));
+        }
+    }
     if m.get("quit").and_then(Value::as_bool) == Some(true) {
         return Ok(Answer::Quit);
     }
@@ -87,8 +96,11 @@ fn until_decision<S: EventStore>(
                     return Ok((true, r.stopped));
                 }
                 for o in r.waiting {
-                    e.defer(o)?;
-                    *others += 1;
+                    // The decision of one can end the wait of the next.
+                    if e.waiting().contains(&o) {
+                        e.defer(o)?;
+                        *others += 1;
+                    }
                 }
             }
             StopReason::ControlledPersonDied(d) if d == c => return Ok((false, r.stopped)),
@@ -107,11 +119,18 @@ fn until_decision<S: EventStore>(
 /// The error of a session that did not end cleanly: the first of `errors` (in the order the steps
 /// ran) with its code and exit; its detail also names every later error and the scenes a link error
 /// stopped, which no result object lists then. None when nothing failed.
-fn session_error(errors: [(&str, Option<CliError>); 3], failed: &[SceneFailure]) -> Option<CliError> {
-    let mut errors = errors.into_iter().filter_map(|(step, e)| e.map(|e| (step, e)));
+fn session_error(
+    errors: [(&str, Option<CliError>); 3],
+    failed: &[SceneFailure],
+) -> Option<CliError> {
+    let mut errors = errors
+        .into_iter()
+        .filter_map(|(step, e)| e.map(|e| (step, e)));
     let (_, mut first) = errors.next()?;
     for (step, e) in errors {
-        first.detail.push_str(&format!("; the {step} also failed: {e}"));
+        first
+            .detail
+            .push_str(&format!("; the {step} also failed: {e}"));
     }
     Some(with_stopped_scenes(first, failed))
 }
@@ -126,76 +145,100 @@ pub fn observe_on<S: EventStore>(
     keep: bool,
     io: &mut Io<'_>,
 ) -> Result<Value, CliError> {
-    let c = e.attach(who, ControlMode::External)?;
+    // A session of this person that is still open is continued: its handles and the people he knows stay.
+    let (c, continued) = match e.attach(who, ControlMode::External) {
+        Ok(c) => (c, None),
+        Err(AttachError::Taken(_, c)) => {
+            let mode = e
+                .sessions()
+                .into_iter()
+                .find(|s| s.controller == c)
+                .map(|s| s.mode);
+            // A standing autopilot would never ask. A one-off deferral ends by itself.
+            if mode == Some(SessionMode::Autopilot) {
+                e.set_autopilot(c, false)?;
+            }
+            (c, mode)
+        }
+        Err(x) => return Err(x.into()),
+    };
     let mut others = 0u64;
     let mut failed: Vec<SceneFailure> = Vec::new();
     let mut done = 0u32;
     let mut end = "steps";
     let mut session = || -> Result<(), CliError> {
-    'steps: for step in 0..steps {
-        let (ready, why) = until_decision(e, c, budget, &mut others, &mut failed)?;
-        if !ready {
-            io.line(&json!({"step": step, "now": val(&e.now()), "stopped": val(&why)}))?;
-            match why {
-                StopReason::ControlledPersonDied(_) => {
-                    end = "died";
-                    break;
+        'steps: for step in 0..steps {
+            let (ready, why) = until_decision(e, c, budget, &mut others, &mut failed)?;
+            if !ready {
+                io.line(&json!({"step": step, "now": val(&e.now()), "stopped": val(&why)}))?;
+                match why {
+                    StopReason::ControlledPersonDied(_) => {
+                        end = "died";
+                        break;
+                    }
+                    StopReason::WorldEnded => {
+                        end = "world_ended";
+                        break;
+                    }
+                    _ => continue,
                 }
-                StopReason::WorldEnded => {
-                    end = "world_ended";
-                    break;
-                }
-                _ => continue,
             }
-        }
-        let obs = e.observe(c)?;
-        io.line(&json!({"step": step, "now": val(&e.now()), "observation": val(&obs)}))?;
-        if !interactive {
-            e.defer(c)?;
-            io.line(&json!({"step": step, "decision": "defer"}))?;
-            done += 1;
-            continue;
-        }
-        loop {
-            let mut line = String::new();
-            if io.input.read_line(&mut line)? == 0 {
-                end = "input_ended";
-                break 'steps;
-            }
-            if line.trim().is_empty() {
+            let obs = e.observe(c)?;
+            io.line(&json!({"step": step, "now": val(&e.now()), "observation": val(&obs)}))?;
+            if !interactive {
+                e.defer(c)?;
+                io.line(&json!({"step": step, "decision": "defer"}))?;
+                done += 1;
                 continue;
             }
-            match parse_answer(line.trim()) {
-                Ok(Answer::Quit) => {
-                    end = "quit";
-                    break 'steps;
-                }
-                Ok(Answer::Defer) => {
-                    e.defer(c)?;
-                    io.line(&json!({"step": step, "decision": "defer"}))?;
-                }
-                Ok(Answer::Wait(span)) => {
-                    e.wait(c, span)?;
-                    io.line(&json!({"step": step, "decision": "wait", "ms": span.as_ms()}))?;
-                }
-                Ok(Answer::Act(intent)) => {
-                    let issues = e.submit(c, *intent)?;
-                    io.line(&json!({"step": step, "decision": "intent", "issues": val(&issues)}))?;
-                }
-                Err(err) => {
-                    io.line(&json!({"step": step, "ok": false, "error": {"code": "bad_answer", "detail": err}}))?;
+            loop {
+                let line = match read_line(&mut *io.input)? {
+                    None => {
+                        end = "input_ended";
+                        break 'steps;
+                    }
+                    Some(line) => line,
+                };
+                if line.as_ref().is_ok_and(|l| l.trim().is_empty()) {
                     continue;
                 }
+                match line.and_then(|l| parse_answer(l.trim())) {
+                    Ok(Answer::Quit) => {
+                        end = "quit";
+                        break 'steps;
+                    }
+                    Ok(Answer::Defer) => {
+                        e.defer(c)?;
+                        io.line(&json!({"step": step, "decision": "defer"}))?;
+                    }
+                    Ok(Answer::Wait(span)) => {
+                        e.wait(c, span)?;
+                        io.line(&json!({"step": step, "decision": "wait", "ms": span.as_ms()}))?;
+                    }
+                    Ok(Answer::Act(intent)) => {
+                        let issues = e.submit(c, *intent)?;
+                        io.line(
+                            &json!({"step": step, "decision": "intent", "issues": val(&issues)}),
+                        )?;
+                    }
+                    Err(err) => {
+                        io.line(&json!({"step": step, "ok": false, "error": {"code": "bad_answer", "detail": err}}))?;
+                        continue;
+                    }
+                }
+                done += 1;
+                break;
             }
-            done += 1;
-            break;
         }
-    }
-    Ok(())
+        Ok(())
     };
     let res = session();
     // Whatever happened, a session the user did not ask to keep leaves no controller behind.
-    let detached = if keep { Ok(()) } else { e.detach(c).map_err(CliError::from) };
+    let detached = if keep {
+        Ok(())
+    } else {
+        e.detach(c).map_err(CliError::from)
+    };
     // A decision call (defer, wait, submit) can stop a scene too, and it returns no step report:
     // what no later report handed out is still with the engine.
     failed.extend(e.take_failures());
@@ -215,6 +258,7 @@ pub fn observe_on<S: EventStore>(
         "ok": true,
         "person": person_text(who),
         "controller": c.0,
+        "continued": continued.map(|m| val(&m)),
         "decisions": done,
         "end": end,
         "deferred_others": others,
@@ -229,11 +273,10 @@ pub fn observe_on<S: EventStore>(
 
 /// `we observe`.
 pub fn cmd_observe(a: &crate::args::ObserveArgs, io: &mut Io<'_>) -> Result<Outcome, CliError> {
-    let person = a
-        .person
-        .as_deref()
-        .or(a.who.as_deref())
-        .ok_or_else(|| CliError::usage("person", "give a person id (positional or --person)"))?;
+    let person =
+        a.person.as_deref().or(a.who.as_deref()).ok_or_else(|| {
+            CliError::usage("person", "give a person id (positional or --person)")
+        })?;
     let who = crate::json::parse_person(person).map_err(|e| CliError::usage("person", e))?;
     if a.budget_min <= 0 {
         return Err(CliError::usage("budget", "--budget-min must be > 0"));
@@ -292,7 +335,10 @@ pub(crate) mod fixture {
         store: S,
         point: Point,
     ) -> (Engine<S>, SceneFailure, Vec<PersonId>) {
-        assert!(matches!(point, Point::BeforeInputs | Point::Resolve), "{point:?}");
+        assert!(
+            matches!(point, Point::BeforeInputs | Point::Resolve),
+            "{point:?}"
+        );
         let spec = GenesisSpec {
             persons: 4,
             ..Default::default()
@@ -361,11 +407,25 @@ mod tests {
             (true, "{\"wait_ms\":60000}\n"),
             (true, "{\"choice\":\"wait\"}\n"),
         ] {
-            let (mut e, want, people) = engine_with_a_failing_scene(MemStore::new(), Point::Resolve);
+            let (mut e, want, people) =
+                engine_with_a_failing_scene(MemStore::new(), Point::Resolve);
             let mut input: &[u8] = answer.as_bytes();
             let mut out: Vec<u8> = Vec::new();
-            let mut io = Io { input: &mut input, out: &mut out, pretty: false };
-            let v = observe_on(&mut e, people[0], 1, interactive, Span::minutes(30), false, &mut io).unwrap();
+            let mut io = Io {
+                input: &mut input,
+                out: &mut out,
+                pretty: false,
+            };
+            let v = observe_on(
+                &mut e,
+                people[0],
+                1,
+                interactive,
+                Span::minutes(30),
+                false,
+                &mut io,
+            )
+            .unwrap();
             assert_eq!(v["decisions"], 1, "{answer:?}: {v}");
             assert_eq!(v["failed"], json!([val(&want)]), "{answer:?}: {v}");
         }
@@ -393,15 +453,31 @@ mod tests {
         let (mut e, want, people) = engine_with_a_failing_scene(store.clone(), Point::Resolve);
         let mut input: &[u8] = b"";
         let mut out = BreaksAtTheDecision(store);
-        let mut io = Io { input: &mut input, out: &mut out, pretty: false };
-        let err = observe_on(&mut e, people[0], 1, false, Span::minutes(30), false, &mut io).unwrap_err();
+        let mut io = Io {
+            input: &mut input,
+            out: &mut out,
+            pretty: false,
+        };
+        let err = observe_on(
+            &mut e,
+            people[0],
+            1,
+            false,
+            Span::minutes(30),
+            false,
+            &mut io,
+        )
+        .unwrap_err();
         // The session's own error keeps its code and exit.
         assert_eq!((err.exit, err.code), (EXIT_RUNTIME, "io"), "{err}");
         assert!(err.detail.starts_with("output closed"), "{err}");
         // The close keeps the code of the store error (`StoreError::Io`).
         assert!(err.detail.contains("the close also failed: io: "), "{err}");
         assert!(err.detail.contains("injected append failure"), "{err}");
-        assert!(err.detail.contains(&json!([val(&want)]).to_string()), "{err}");
+        assert!(
+            err.detail.contains(&json!([val(&want)]).to_string()),
+            "{err}"
+        );
     }
 
     #[test]
@@ -409,22 +485,44 @@ mod tests {
         let store = Shared::new(MemStore::new());
         let (mut e, _, people) = engine_with_a_failing_scene(store.clone(), Point::Resolve);
         // The anchor of every commit of the first session fails, that of the second none.
-        for (fails, want) in [(u32::MAX, json!("injected anchor write failure")), (0, Value::Null)] {
+        for (fails, want) in [
+            (u32::MAX, json!("injected anchor write failure")),
+            (0, Value::Null),
+        ] {
             store.0.borrow_mut().fail_next_anchor_writes(fails);
             let mut input: &[u8] = b"";
             let mut out: Vec<u8> = Vec::new();
-            let mut io = Io { input: &mut input, out: &mut out, pretty: false };
-            let v = observe_on(&mut e, people[2], 1, false, Span::minutes(5), false, &mut io).unwrap();
+            let mut io = Io {
+                input: &mut input,
+                out: &mut out,
+                pretty: false,
+            };
+            let v = observe_on(
+                &mut e,
+                people[2],
+                1,
+                false,
+                Span::minutes(5),
+                false,
+                &mut io,
+            )
+            .unwrap();
             assert_eq!(v.get("anchor_lag"), Some(&want), "{v}");
         }
     }
 
     #[test]
     fn a_session_error_keeps_the_first_error_and_names_the_later_ones() {
-        assert_eq!(session_error([("session", None), ("detach", None), ("close", None)], &[]), None);
+        assert_eq!(
+            session_error([("session", None), ("detach", None), ("close", None)], &[]),
+            None
+        );
         let errors = [
             ("session", None),
-            ("detach", Some(CliError::runtime("commit_failed", "disk full"))),
+            (
+                "detach",
+                Some(CliError::runtime("commit_failed", "disk full")),
+            ),
             ("close", Some(CliError::runtime("store", "still full"))),
         ];
         assert_eq!(
@@ -439,12 +537,26 @@ mod tests {
     /// The scene fails while the observed person, who is not in it, lives on.
     #[test]
     fn the_final_result_lists_the_scenes_a_link_error_stopped() {
-        let (mut e, want, people) = engine_with_a_failing_scene(MemStore::new(), Point::BeforeInputs);
+        let (mut e, want, people) =
+            engine_with_a_failing_scene(MemStore::new(), Point::BeforeInputs);
         let outsider = people[2];
         let mut input: &[u8] = b"";
         let mut out: Vec<u8> = Vec::new();
-        let mut io = Io { input: &mut input, out: &mut out, pretty: false };
-        let v = observe_on(&mut e, outsider, 5, false, Span::minutes(30), false, &mut io).unwrap();
+        let mut io = Io {
+            input: &mut input,
+            out: &mut out,
+            pretty: false,
+        };
+        let v = observe_on(
+            &mut e,
+            outsider,
+            5,
+            false,
+            Span::minutes(30),
+            false,
+            &mut io,
+        )
+        .unwrap();
         assert_eq!(v["failed"], json!([val(&want)]), "{v}");
         // A later session lists only its own failures; the key is there when there are none.
         let v = observe_on(&mut e, outsider, 1, false, Span::minutes(5), false, &mut io).unwrap();
@@ -468,6 +580,14 @@ mod tests {
             Answer::Act(Box::new(Intent::wait()))
         );
         assert!(parse_answer(r#"{"wait_ms":-1}"#).is_err());
+        for two in [
+            r#"{"defer":true,"wait_ms":5}"#,
+            r#"{"quit":true,"defer":true}"#,
+            r#"{"wait_ms":5,"choice":"wait"}"#,
+        ] {
+            let e = parse_answer(two).unwrap_err();
+            assert!(e.contains("stands alone"), "{two}: {e}");
+        }
         assert!(parse_answer("[1]").is_err());
         assert!(parse_answer(r#"{"choice":{"fly":1}}"#).is_err());
     }

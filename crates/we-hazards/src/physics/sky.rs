@@ -2,10 +2,10 @@
 //! drowning and drought crop loss. Fuel tables and Rothermel/Schroeder physics are owned by
 //! `we_environ::fire::fuel` and reused here.
 
-pub use we_environ::fire::fuel::{emc_pct, ignition_probability, ros_m_s, Fuel, IgnitionTool};
-use we_environ::fire::fuel::wood_ncv_dry_j_kg;
-use we_environ::fire::radiant::RADIATIVE_FRACTION;
 use we_core::math::{exp, ln, norm_cdf, powf, sqrt, PI};
+use we_environ::fire::fuel::wood_ncv_dry_j_kg;
+pub use we_environ::fire::fuel::{emc_pct, ignition_probability, ros_m_s, Fuel, IgnitionTool};
+use we_environ::fire::radiant::RADIATIVE_FRACTION;
 use we_planet::ChannelLaw;
 
 /// Saturated dead-fuel moisture after rain, % (Fosberg & Deeming 1971; NFDRS 1978).
@@ -55,7 +55,11 @@ pub fn time_lag_h(f: Fuel) -> f64 {
 /// One hour of dead-fuel moisture response: target 35 % with rain, else EMC (Simard 1968);
 /// m + (target - m)(1 - exp(-1/TL)).
 pub fn step_fuel(m: f64, air_c: f64, rh_pct: f64, rain_mm: f64, f: Fuel) -> f64 {
-    let target = if rain_mm > 0.0 { M_SAT } else { emc_pct(air_c, rh_pct) };
+    let target = if rain_mm > 0.0 {
+        M_SAT
+    } else {
+        emc_pct(air_c, rh_pct)
+    };
     m + (target - m) * (1.0 - exp(-1.0 / time_lag_h(f)))
 }
 
@@ -85,13 +89,22 @@ pub fn lightning_ignition_p(fuel: Option<Fuel>, m: f64, air_c: f64) -> f64 {
 /// \[NEW\] Probability that a ground flash starts a fire that spreads (DECISIONS 65): a long continuing current
 /// (`lightning_ignition_p`) x the Schroeder probability that the fuel takes a brand x `LCC_SPREAD_SHARE`.
 pub fn lightning_fire_p(fuel: Fuel, m: f64, air_c: f64) -> f64 {
-    lightning_ignition_p(Some(fuel), m, air_c) * ignition_probability(air_c, m, IgnitionTool::Ember, fuel) * LCC_SPREAD_SHARE
+    lightning_ignition_p(Some(fuel), m, air_c)
+        * ignition_probability(air_c, m, IgnitionTool::Ember, fuel)
+        * LCC_SPREAD_SHARE
 }
 /// \[NEW\] Height the smoke of a fire of `burn_kg_s` rises to, m: final rise of a buoyant plume in neutral air
 /// (Briggs 1971 in Hanna, Briggs & Hosker 1982): F = g Q_c / (pi c_p rho T) = g Q_c / (pi (c_p/R) p), m4/s3,
 /// with the convective heat Q_c in W, the gravity `g` m/s2, the pressure p and c_p/R of the air (`cp_over_r`);
 /// 8.8e-6 Q_c on the Earth. Without air nothing rises; 21.425 F^0.75 / u below F = 55, 38.71 F^0.6 / u from there on, wind at least 1 m/s.
-pub fn smoke_rise_m(burn_kg_s: f64, moisture_pct: f64, wind_ms: f64, g: f64, pressure_hpa: f64, cp_over_r: f64) -> f64 {
+pub fn smoke_rise_m(
+    burn_kg_s: f64,
+    moisture_pct: f64,
+    wind_ms: f64,
+    g: f64,
+    pressure_hpa: f64,
+    cp_over_r: f64,
+) -> f64 {
     if !(pressure_hpa > 0.0) || !(cp_over_r > 0.0) {
         return 0.0;
     }
@@ -151,7 +164,9 @@ pub fn wind_damage(gust_ms: f64) -> u8 {
 }
 
 /// Tree damage profile (s10 9.2).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum TreeProfile {
     /// Python constants: ramp 74 -> 110 mph for every forest.
@@ -203,7 +218,12 @@ pub fn wind_collapse_legacy(level: u8) -> f64 {
 /// River stage of a water input over 3 days: m = max(P, 1)/year_days; bank = 3 m ratio; returns
 /// (input3 / bank, ratio). `year_days` counts the days of that input in the year of `precip_yr_mm`; the
 /// ratio is that of the planet's channel law.
-pub fn flood_stage(input3_mm: f64, precip_yr_mm: f64, year_days: f64, law: &ChannelLaw) -> (f64, f64) {
+pub fn flood_stage(
+    input3_mm: f64,
+    precip_yr_mm: f64,
+    year_days: f64,
+    law: &ChannelLaw,
+) -> (f64, f64) {
     let m = precip_yr_mm.max(1.0) / year_days;
     let ratio = law.ratio;
     let bank = 3.0 * m * ratio;
@@ -244,7 +264,15 @@ pub fn drown_share(depth_m: f64, fast: bool) -> f64 {
 }
 /// Flood depth profile over the day's hours (no routing, upper bound): running total from the two
 /// previous days, one value per hour boundary (n_h + 1 values).
-pub fn flood_depths(q: Option<f64>, in_prev: f64, inputs: &[f64], precip_yr_mm: f64, above_m: f64, year_days: f64, law: &ChannelLaw) -> Vec<f64> {
+pub fn flood_depths(
+    q: Option<f64>,
+    in_prev: f64,
+    inputs: &[f64],
+    precip_yr_mm: f64,
+    above_m: f64,
+    year_days: f64,
+    law: &ChannelLaw,
+) -> Vec<f64> {
     let mut total = in_prev;
     let mut out = Vec::with_capacity(inputs.len() + 1);
     for w in std::iter::once(0.0).chain(inputs.iter().copied()) {
@@ -261,7 +289,11 @@ pub fn max_rise(depths: &[f64]) -> f64 {
 /// [NEW] (s10 9.5) Linear-reservoir routing of hourly inputs with lag k hours: out_i = out_{i-1} +
 /// (in_i - out_{i-1}) (1 - exp(-1/k)). Total volume is conserved over a long enough tail.
 pub fn route_linear(inputs: &[f64], lag_h: f64, carry: f64) -> (Vec<f64>, f64) {
-    let a = if lag_h > 0.0 { 1.0 - exp(-1.0 / lag_h) } else { 1.0 };
+    let a = if lag_h > 0.0 {
+        1.0 - exp(-1.0 / lag_h)
+    } else {
+        1.0
+    };
     let mut store = carry;
     let mut out = Vec::with_capacity(inputs.len());
     for &w in inputs {
@@ -272,12 +304,15 @@ pub fn route_linear(inputs: &[f64], lag_h: f64, carry: f64) -> (Vec<f64>, f64) {
     }
     (out, store)
 }
-/// Grain yield loss of a precipitation deficit (Doorenbos & Kassam 1979; Ky 1.05).
-pub fn crop_loss(precip_mm: f64, norm_mm: f64) -> f64 {
-    if !(norm_mm > 0.0) {
+/// Grain yield loss of a lack of rain (Doorenbos & Kassam 1979; Ky 1.05). The crop lacks only what falls short of
+/// its need: rain above `need_mm` was no use to it, so losing that costs nothing. Where the usual rain is under the
+/// need, the crops are those of the usual rain. All three for the same span, mm.
+pub fn crop_loss(precip_mm: f64, norm_mm: f64, need_mm: f64) -> f64 {
+    let base = norm_mm.min(need_mm);
+    if !(base > 0.0) {
         return 0.0;
     }
-    (KY_GRAIN * (1.0 - precip_mm / norm_mm).clamp(0.0, 1.0)).clamp(0.0, 1.0)
+    (KY_GRAIN * (1.0 - precip_mm / base).clamp(0.0, 1.0)).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -298,7 +333,9 @@ mod tests {
     #[test]
     fn fire() {
         assert_eq!(fire_danger(Some(Fuel::Grass), 13.0, 10.0), 0.0);
-        assert!(fire_danger(Some(Fuel::Grass), 4.0, 10.0) > fire_danger(Some(Fuel::Grass), 4.0, 0.0));
+        assert!(
+            fire_danger(Some(Fuel::Grass), 4.0, 10.0) > fire_danger(Some(Fuel::Grass), 4.0, 0.0)
+        );
         assert_eq!(lightning_ignition_p(Some(Fuel::Grass), 40.0, 30.0), 0.0);
         assert_eq!(lightning_ignition_p(None, 4.0, 30.0), 0.0);
         // Few flashes on dry litter start a spreading fire, none on wet litter.
@@ -310,7 +347,8 @@ mod tests {
 
     #[test]
     fn smoke_rises_with_the_heat_and_leans_in_the_wind() {
-        let rise = |burn: f64, wind: f64| smoke_rise_m(burn, 8.0, wind, we_core::units::G0, 1013.25, 3.5);
+        let rise =
+            |burn: f64, wind: f64| smoke_rise_m(burn, 8.0, wind, we_core::units::G0, 1013.25, 3.5);
         assert_eq!(rise(0.0, 3.0), 0.0);
         let campfire = rise(0.002, 3.0);
         assert!((1.0..30.0).contains(&campfire), "{campfire} m");
@@ -367,7 +405,10 @@ mod tests {
         let short = &ChannelLaw::for_year(60.0);
         assert!(flood_stage(50.0, 600.0, yd, short).0 > flood_stage(50.0, 600.0, yd, law).0);
         assert!(river_speed_ms(80.0, 80.0, short) < river_speed_ms(80.0, 80.0, law));
-        assert!(overbank_depth_m(Some(50.0), 2.0, short.ratio, short) < overbank_depth_m(Some(50.0), 2.0, r, law));
+        assert!(
+            overbank_depth_m(Some(50.0), 2.0, short.ratio, short)
+                < overbank_depth_m(Some(50.0), 2.0, r, law)
+        );
     }
 
     #[test]
@@ -407,8 +448,9 @@ mod tests {
 
     #[test]
     fn crops() {
-        assert_eq!(crop_loss(100.0, 0.0), 0.0);
-        assert!(crop_loss(20.0, 100.0) > 0.8);
-        assert_eq!(crop_loss(200.0, 100.0), 0.0);
+        assert_eq!(crop_loss(100.0, 0.0, f64::INFINITY), 0.0);
+        assert!(crop_loss(20.0, 100.0, f64::INFINITY) > 0.8);
+        assert_eq!(crop_loss(200.0, 100.0, f64::INFINITY), 0.0);
+        assert_eq!(crop_loss(567.0, 900.0, 400.0), 0.0);
     }
 }

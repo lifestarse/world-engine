@@ -27,15 +27,26 @@ pub enum RowBody {
     /// Domain events of all crates.
     Event(Event),
     /// Mark of a stored world snapshot.
-    Snapshot { hash: Hash128, kept: bool },
+    Snapshot {
+        hash: Hash128,
+        kept: bool,
+    },
     /// Mark of a history checkpoint (bytes stored under the seq of this row).
-    Checkpoint { scope: Scope, year: i64, hash: Hash128 },
+    Checkpoint {
+        scope: Scope,
+        year: i64,
+        hash: Hash128,
+    },
     Identity(crate::ledger::IdentityRow),
     Edit(crate::ledger::EditRow),
     Rollup(crate::ledger::RollupRow),
-    Seal { at: Instant },
+    Seal {
+        at: Instant,
+    },
     /// Rollback: continue from a kept snapshot.
-    Branch { to: EventSeq },
+    Branch {
+        to: EventSeq,
+    },
     Manifest(Versions),
 }
 
@@ -56,7 +67,10 @@ impl RowBody {
     }
     /// Rows the ledger reduces over (identity, edit, rollup, seal).
     pub fn is_ledger(&self) -> bool {
-        matches!(self, RowBody::Identity(_) | RowBody::Edit(_) | RowBody::Rollup(_) | RowBody::Seal { .. })
+        matches!(
+            self,
+            RowBody::Identity(_) | RowBody::Edit(_) | RowBody::Rollup(_) | RowBody::Seal { .. }
+        )
     }
 }
 
@@ -79,14 +93,29 @@ struct Hashed<'a> {
 
 impl Row {
     /// Chain link of a row: `BLAKE2b-128(prev || canon({seq, at, body}))`.
-    pub fn link(prev: Hash128, seq: EventSeq, at: Instant, body: &RowBody) -> Result<Hash128, CanonError> {
+    pub fn link(
+        prev: Hash128,
+        seq: EventSeq,
+        at: Instant,
+        body: &RowBody,
+    ) -> Result<Hash128, CanonError> {
         let bytes = canon::to_canon_bytes(&Hashed { seq, at, body })?;
         Ok(hash128_chain(prev, &bytes))
     }
     /// A row chained to `prev`.
-    pub fn chained(prev: Hash128, seq: EventSeq, at: Instant, body: RowBody) -> Result<Row, CanonError> {
+    pub fn chained(
+        prev: Hash128,
+        seq: EventSeq,
+        at: Instant,
+        body: RowBody,
+    ) -> Result<Row, CanonError> {
         let hash = Row::link(prev, seq, at, &body)?;
-        Ok(Row { seq, at, body, hash })
+        Ok(Row {
+            seq,
+            at,
+            body,
+            hash,
+        })
     }
     /// Does this row chain correctly to `prev`?
     pub fn check(&self, prev: Hash128) -> bool {
@@ -103,7 +132,10 @@ pub struct Head {
 }
 
 impl Head {
-    pub const EMPTY: Head = Head { seq: EventSeq(0), hash: Hash128::ZERO };
+    pub const EMPTY: Head = Head {
+        seq: EventSeq(0),
+        hash: Hash128::ZERO,
+    };
 }
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -151,7 +183,11 @@ pub trait EventStore {
     fn head(&self) -> Head;
     /// Append rows chained to the current head. If `snapshot` is given, the last row must be its
     /// `Snapshot` mark; the bytes become the current snapshot (and a kept one under that row's seq).
-    fn append(&mut self, rows: &[Row], snapshot: Option<&SnapshotWrite>) -> Result<Head, StoreError>;
+    fn append(
+        &mut self,
+        rows: &[Row],
+        snapshot: Option<&SnapshotWrite>,
+    ) -> Result<Head, StoreError>;
     /// Rows with seq in [from, to_inclusive], clamped to the log.
     fn rows(&self, from: EventSeq, to_inclusive: EventSeq) -> Result<Vec<Row>, StoreError>;
     /// Canonical JSON bytes of the current snapshot.
@@ -172,7 +208,11 @@ pub trait EventStore {
 }
 
 /// Checks every store performs before writing anything.
-fn validate_append(head: Head, rows: &[Row], snapshot: Option<&SnapshotWrite>) -> Result<(), StoreError> {
+fn validate_append(
+    head: Head,
+    rows: &[Row],
+    snapshot: Option<&SnapshotWrite>,
+) -> Result<(), StoreError> {
     let Some(first) = rows.first() else {
         return if snapshot.is_some() {
             Err(StoreError::Corrupt("snapshot without its mark row".into()))
@@ -181,7 +221,10 @@ fn validate_append(head: Head, rows: &[Row], snapshot: Option<&SnapshotWrite>) -
         };
     };
     if first.seq != head.seq.next() {
-        return Err(StoreError::StaleSeq { expected: head.seq.next(), got: first.seq });
+        return Err(StoreError::StaleSeq {
+            expected: head.seq.next(),
+            got: first.seq,
+        });
     }
     let mut prev = head.hash;
     let mut seq = head.seq;
@@ -197,8 +240,13 @@ fn validate_append(head: Head, rows: &[Row], snapshot: Option<&SnapshotWrite>) -
     }
     if let Some(s) = snapshot {
         match rows.last().map(|r| &r.body) {
-            Some(RowBody::Snapshot { hash, kept }) if *hash == hash128(&s.bytes) && *kept == s.keep => {}
-            _ => return Err(StoreError::Corrupt("snapshot does not match its mark row".into())),
+            Some(RowBody::Snapshot { hash, kept })
+                if *hash == hash128(&s.bytes) && *kept == s.keep => {}
+            _ => {
+                return Err(StoreError::Corrupt(
+                    "snapshot does not match its mark row".into(),
+                ))
+            }
         }
     }
     Ok(())
@@ -243,7 +291,10 @@ impl MemStore {
     }
     /// A store created with a manifest (like `DirStore::create`).
     pub fn with_manifest(v: Versions) -> MemStore {
-        MemStore { manifest: Some(v), ..MemStore::default() }
+        MemStore {
+            manifest: Some(v),
+            ..MemStore::default()
+        }
     }
     /// The next `n` appends fail with `Io` before writing anything.
     pub fn fail_next_appends(&mut self, n: u32) {
@@ -305,9 +356,16 @@ impl MemStore {
 
 impl EventStore for MemStore {
     fn head(&self) -> Head {
-        self.rows.last().map_or(Head::EMPTY, |r| Head { seq: r.seq, hash: r.hash })
+        self.rows.last().map_or(Head::EMPTY, |r| Head {
+            seq: r.seq,
+            hash: r.hash,
+        })
     }
-    fn append(&mut self, rows: &[Row], snapshot: Option<&SnapshotWrite>) -> Result<Head, StoreError> {
+    fn append(
+        &mut self,
+        rows: &[Row],
+        snapshot: Option<&SnapshotWrite>,
+    ) -> Result<Head, StoreError> {
         if self.fail_appends > 0 {
             self.fail_appends -= 1;
             return Err(StoreError::Io("injected append failure".into()));
@@ -342,7 +400,12 @@ impl EventStore for MemStore {
         Ok(head)
     }
     fn rows(&self, from: EventSeq, to_inclusive: EventSeq) -> Result<Vec<Row>, StoreError> {
-        Ok(self.rows.iter().filter(|r| r.seq >= from && r.seq <= to_inclusive).cloned().collect())
+        Ok(self
+            .rows
+            .iter()
+            .filter(|r| r.seq >= from && r.seq <= to_inclusive)
+            .cloned()
+            .collect())
     }
     fn current_snapshot(&self) -> Result<Option<Vec<u8>>, StoreError> {
         Ok(self.current.clone())
@@ -357,7 +420,9 @@ impl EventStore for MemStore {
         if seq <= self.head().seq {
             if let Some(old) = self.checkpoints.get(&seq) {
                 if old.as_slice() != bytes {
-                    return Err(StoreError::Corrupt(format!("checkpoint at {seq} already exists")));
+                    return Err(StoreError::Corrupt(format!(
+                        "checkpoint at {seq} already exists"
+                    )));
                 }
                 return Ok(());
             }
@@ -436,6 +501,9 @@ pub struct DirStore {
     /// The open, OS-locked lock file of a writer (None when read-only).
     lock: Option<std::fs::File>,
     anchor_lag: Option<String>,
+    /// Read-only stores: the anchor as it was before the log was scanned. The writer makes rows durable before it
+    /// moves the anchor, so this one is never ahead of the head that was found after it.
+    anchor_read: Option<Head>,
 }
 
 /// One parsed segment: its complete rows and its last commit marker (the seq it names and the byte

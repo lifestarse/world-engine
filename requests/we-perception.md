@@ -37,7 +37,7 @@
 ## Integration round 5 (fixer, 2026-12-20)
 
 - NEW API for we-sim request 7: `we_perception::senses::plain::{perceive, perceive_in, Segment, Walls}`. You pass an observer, sources and wall segments in plain metres, plus the ambient lux (None means 0 lx; lamps among the sources still give light). It calls `perceive_one` through a segment geometry. Sight and smell are blocked by any crossed segment, and the sound losses of all crossed segments add up. Tests are in `senses/plain.rs`. The patch side is still OPEN in we-sim: `PatchRun::sense` has to be replaced by this call.
-- s08 8.2 bridge: `learn_percepts` now also skips percepts carrying `PerceptFlag::Stale`, not only `Noticed.stale`. New `bridge::learn_noticed(&[Percept])` and `bridge::SceneNoticed` gather the best non-stale percept per (observer, source, channel) over a scene and run one bridge pass with `learn_into`. The wiring is still OPEN in we-links. `PerceptionLink::perceive` should call `SceneNoticed::note` after `attend`, and a scene-end hook with `LinkWorld` should call `learn_into(&mut w.state.knowledge, ..)`.
+- s08 8.2 bridge: `learn_percepts` now also skips percepts carrying `PerceptFlag::Stale`, not only `Noticed.stale`. New `bridge::learn_noticed(&[Percept])` and `bridge::SceneNoticed` gather the best non-stale percept per (observer, source, channel) over a scene and run one bridge pass with `learn_into`. The wiring is DONE (28 Dec 2026, fix/r11-links; not built yet): `PerceptionLink::perceive` notes, `KnowledgeLink::scene_end` and `knowledge::leave` learn.
 
 ## Integration v3 round 1 status (branch fix/r1-effects-contract)
 

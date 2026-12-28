@@ -54,6 +54,10 @@
   "raw": [
    360,
    4320
+  ],
+  "toxic": [
+   360,
+   1440
   ]
  },
  "severity_cut": {
@@ -94,5 +98,7 @@
  },
  "salt_frac": 0.03,
  "burn_after": 2,
- "under_cook_risk_share": 0.5
+ "under_cook_risk_share": 0.5,
+ "poisonous_permille": 800,
+ "drip_kcal_share": 0.1
 }

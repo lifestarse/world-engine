@@ -6,12 +6,18 @@ use crate::error::LinkResult;
 use crate::geom;
 use crate::ids::{ActionId, LinkId, Target};
 use crate::registry::{ActionDecl, Link, LinkWorld};
-use crate::scene::{ActionResult, Intent, Moves, Percepts, Scene, SceneEvent, SceneEventKind};
+use crate::scene::{
+    ActionResult, Intent, Moves, Percepts, Scene, SceneActor, SceneEvent, SceneEventKind,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use we_contracts::perception::{Percept, PerceptSource, WhatKey};
-use we_contracts::scales::{BearingKey, Feel, HearLevel, PerceptFlag, PerceptLevel, SightLevel, Volume};
+use we_contracts::perception::{Barrier, Percept, PerceptSource, WhatKey};
+use we_contracts::scales::{
+    BearingKey, Feel, HearLevel, PerceptFlag, PerceptLevel, Sense, SightLevel, SmellLevel,
+    VibrationLevel, Volume,
+};
 use we_core::id::ActorId;
+use we_perception::senses::channels;
 use we_perception::senses::light::{self, GestureSize};
 use we_perception::senses::sound;
 
@@ -28,18 +34,25 @@ pub const SOUND_HZ: f64 = 1000.0;
 pub const AMBIENT_DB: f64 = 35.0;
 /// Contrast of a person against the scene (no smoke) // [unverified]
 pub const CONTRAST: f64 = 1.0;
-/// Visual acuity of a normal-sighted observer (1.0 = 20/20).
-pub const SIGHT: f64 = 1.0;
 /// Fallback sound loss through a wall, dB (a single masonry wall, STC about 45) // [unverified]
 pub const WALL_LOSS_DB: f64 = 45.0;
 
 /// The room barrier of the scene between two points (w2 3.8 `room_barriers(rect, door_xy, closed,
 /// door_loss_db, wall_loss_db, width)`): only indoors and when a room rectangle is set; the door
 /// state is read now (a door opened during the scene lets sight through). None = no barrier.
-pub fn barrier(s: &Scene, a: we_core::geo::Xy, b: we_core::geo::Xy) -> Option<we_contracts::perception::Barrier> {
+pub fn barrier(
+    s: &Scene,
+    a: we_core::geo::Xy,
+    b: we_core::geo::Xy,
+) -> Option<we_contracts::perception::Barrier> {
     use we_perception::senses::rooms::{room_barriers, Door};
     let room = s.perception.room?;
-    let door = s.door_xy.map(|at| Door { at, width_m: Some(crate::attend::door_width_m(s)), closed: !s.door_open, loss_db: s.config.door_loss_db });
+    let door = s.door_xy.map(|at| Door {
+        at,
+        width_m: Some(crate::attend::door_width_m(s)),
+        closed: !s.door_open,
+        loss_db: s.config.door_loss_db,
+    });
     let wall = s.perception.wall_loss_db.unwrap_or(WALL_LOSS_DB);
     room_barriers(room, door, wall).ok()?.between(a, b)
 }
@@ -58,15 +71,48 @@ pub fn smoke_contrast(s: &Scene, d: f64) -> Option<f64> {
     Some(CONTRAST * light::smoke_contrast(c, d))
 }
 
-/// Sight level of a figure of height h at distance d for the scene: light, smoke cap, barrier,
-/// forest path (w2 3.7 / 3.8).
-pub fn sight_of(s: &Scene, from: we_core::geo::Xy, to: we_core::geo::Xy, h: f64, lux: f64, moving: bool, face: bool) -> SightLevel {
+/// The eyes of an observer as the optics take them.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Eye {
+    /// Acuity, 1 = 20/20, 0 = blind.
+    pub sight: f64,
+    /// Share of the light his eyes make use of.
+    pub lux_factor: f64,
+}
+
+/// Sight level of a figure of height h at distance d for these eyes: light, smoke cap, barrier, forest
+/// path (w2 3.7 / 3.8). `lux` is the light that falls on the seen one (`fire::lux_at` where he is).
+pub fn sight_of(
+    s: &Scene,
+    eye: Eye,
+    from: we_core::geo::Xy,
+    to: we_core::geo::Xy,
+    h: f64,
+    lux: f64,
+    moving: bool,
+    face: bool,
+) -> SightLevel {
     let d = from.dist(to).max(0.1);
     if barrier(s, from, to).is_some_and(|b| b.sight_blocked) {
         return SightLevel::None;
     }
-    let Some(contrast) = smoke_contrast(s, d) else { return SightLevel::None };
-    light::forest_level(light::sight_level(d, h, lux, contrast, SIGHT, moving, face), d, s.config.sight_path_m, moving)
+    let Some(contrast) = smoke_contrast(s, d) else {
+        return SightLevel::None;
+    };
+    light::forest_level(
+        light::sight_level(
+            d,
+            h,
+            lux * eye.lux_factor,
+            contrast,
+            eye.sight,
+            moving,
+            face,
+        ),
+        d,
+        s.config.sight_path_m,
+        moving,
+    )
 }
 
 /// Perception store of the scene.
@@ -78,7 +124,8 @@ pub struct PerceptionState {
     /// Speech of the last moment: speaker -> volume.
     #[serde(with = "we_contracts::validate::pairs")]
     pub spoke: BTreeMap<ActorId, Volume>,
-    /// Who heard whom in words over the scene (rumor at scene end).
+    /// Who heard whom in words over the scene (the talk ties at its end). Rumours read
+    /// `KnowledgeScene::telling` instead.
     #[serde(with = "we_contracts::validate::pairs")]
     pub heard: BTreeMap<ActorId, BTreeSet<ActorId>>,
     /// Gestures made this moment: (by, what, size).
@@ -107,16 +154,28 @@ pub struct PerceptionState {
     /// every engaged pair, (position, dB at 1 m).
     #[serde(default)]
     pub bg_sources: Vec<(we_core::geo::Xy, f64)>,
+    /// (who, observer): who is hidden from the eyes of the observer; the host's marks, taken at scene start.
+    #[serde(default)]
+    pub hidden: BTreeSet<(ActorId, ActorId)>,
 }
 
 /// Battle sources (w2 3.8 before_inputs / resolve): the midpoint of every opposite-side pair of
 /// the fight within max(reach_a, reach_b) (the weapon in hand, else the fist 0.7 m; plus both body
 /// radii, the reach being measured between body edges) is one weapon clash at 1 m.
 pub fn battle_sources(s: &Scene) -> Vec<(we_core::geo::Xy, f64)> {
-    let Some(f) = s.fight.as_ref() else { return vec![] };
+    let Some(f) = s.fight.as_ref() else {
+        return vec![];
+    };
     let reach = crate::formations::weapons(s);
-    let reach_of = |a: &ActorId| reach.get(a).map_or(geom::FIST_REACH_M, |g| g.reach_m.max(geom::FIST_REACH_M));
-    let r_of = |a: &ActorId| s.actor(*a).map_or(geom::body_radius_m(geom::DEFAULT_HEIGHT_M), |x| x.r_body());
+    let reach_of = |a: &ActorId| {
+        reach
+            .get(a)
+            .map_or(geom::FIST_REACH_M, |g| g.reach_m.max(geom::FIST_REACH_M))
+    };
+    let r_of = |a: &ActorId| {
+        s.actor(*a)
+            .map_or(geom::body_radius_m(geom::DEFAULT_HEIGHT_M), |x| x.r_body())
+    };
     let act = f.active();
     let mut out = Vec::new();
     for (i, a) in act.iter().enumerate() {
@@ -124,9 +183,14 @@ pub fn battle_sources(s: &Scene) -> Vec<(we_core::geo::Xy, f64)> {
             if f.sides.get(a) == f.sides.get(b) {
                 continue;
             }
-            let (Some(p), Some(q)) = (f.arena.pos.get(a), f.arena.pos.get(b)) else { continue };
+            let (Some(p), Some(q)) = (f.arena.pos.get(a), f.arena.pos.get(b)) else {
+                continue;
+            };
             if p.dist(*q) <= reach_of(a).max(reach_of(b)) + r_of(a) + r_of(b) {
-                out.push((we_core::geo::Xy::new((p.x + q.x) / 2.0, (p.y + q.y) / 2.0), CLASH_DB));
+                out.push((
+                    we_core::geo::Xy::new((p.x + q.x) / 2.0, (p.y + q.y) / 2.0),
+                    CLASH_DB,
+                ));
             }
         }
     }
@@ -136,7 +200,12 @@ pub fn battle_sources(s: &Scene) -> Vec<(we_core::geo::Xy, f64)> {
 /// Sound the air of the scene absorbs, dB/m; None while its temperature, humidity or pressure is unknown.
 pub fn air_absorption(s: &Scene) -> Option<f64> {
     let e = s.env.as_ref()?;
-    Some(sound::air_absorption_db_m(SOUND_HZ, e.air_c, e.humidity?, s.air_bar.filter(|p| *p > 0.0)?))
+    Some(sound::air_absorption_db_m(
+        SOUND_HZ,
+        e.air_c,
+        e.humidity?,
+        s.air_bar.filter(|p| *p > 0.0)?,
+    ))
 }
 
 /// [`air_absorption`], or the reference air of [`sound::AIR_ABSORPTION_DB_M`] while it is unknown ([`pass`]
@@ -152,30 +221,36 @@ pub fn battle_db(s: &Scene) -> Option<f64> {
 }
 
 /// Battle noise at a point from a source list, dB, in air that absorbs `absorption_db_m` (None = no battle).
-pub fn battle_db_at(src: &[(we_core::geo::Xy, f64)], at: we_core::geo::Xy, absorption_db_m: f64) -> Option<f64> {
+pub fn battle_db_at(
+    src: &[(we_core::geo::Xy, f64)],
+    at: we_core::geo::Xy,
+    absorption_db_m: f64,
+) -> Option<f64> {
     if src.is_empty() {
         return None;
     }
-    let levels: Vec<f64> = src.iter().map(|(p, db)| sound::level_at(*db, p.dist(at).max(1.0), 0.0, absorption_db_m)).collect();
+    let levels: Vec<f64> = src
+        .iter()
+        .map(|(p, db)| sound::level_at(*db, p.dist(at).max(1.0), 0.0, absorption_db_m))
+        .collect();
     Some(sound::energy_sum(&levels))
 }
 
 /// Background at a point, dB: the ambient floor plus the battle sources of the moment heard there.
 /// Without sources (a host that sets only the centre level) the centre level is used.
 pub fn background_at(s: &Scene, at: we_core::geo::Xy) -> f64 {
-    let battle = if s.perception.bg_sources.is_empty() { s.perception.battle_db } else { battle_db_at(&s.perception.bg_sources, at, absorption_db_m(s)) };
+    let battle = if s.perception.bg_sources.is_empty() {
+        s.perception.battle_db
+    } else {
+        battle_db_at(&s.perception.bg_sources, at, absorption_db_m(s))
+    };
     sound::energy_sum(&[AMBIENT_DB, battle.unwrap_or(f64::NEG_INFINITY)])
 }
 
-fn shares_lang(a: &crate::scene::SceneActor, b: &crate::scene::SceneActor) -> bool {
-    if a.langs.is_empty() || b.langs.is_empty() {
-        return true;
-    }
-    a.langs.iter().any(|(l, _)| b.langs.iter().any(|(m, _)| m == l))
-}
-
-fn bearing(me: &crate::scene::SceneActor, other: we_core::geo::Xy) -> BearingKey {
-    let Some(p) = me.pos else { return BearingKey::Near };
+pub(crate) fn bearing(me: &SceneActor, other: we_core::geo::Xy) -> BearingKey {
+    let Some(p) = me.pos else {
+        return BearingKey::Near;
+    };
     // "near" within Hall's personal distance (w2 3.8), else the Spector sector
     if p.dist(other) <= geom::HALL_PERSONAL_M {
         return BearingKey::Near;
@@ -183,20 +258,69 @@ fn bearing(me: &crate::scene::SceneActor, other: we_core::geo::Xy) -> BearingKey
     geom::rel_deg(p, me.facing, other).map_or(BearingKey::Near, BearingKey::from_relative_deg)
 }
 
+/// What the senses beyond the human ones tell an awake observer of another body near him. Only of a native
+/// species, and a nose only where it is keener than the human one (what a human smells of a person is not
+/// modelled).
+pub(crate) fn near_percepts(
+    s: &Scene,
+    me: &SceneActor,
+    o: &SceneActor,
+    d: f64,
+    wall: Option<&Barrier>,
+) -> Vec<PerceptLevel> {
+    let mut out = Vec::new();
+    if me.species.is_none() {
+        return out;
+    }
+    let within = |x: Sense| {
+        let r = crate::attend::sense_reach_m(s, me, o, x);
+        r > 0.0 && d <= r
+    };
+    let sight_blocked = wall.is_some_and(|b| b.sight_blocked);
+    if within(Sense::Vibration)
+        || (!sight_blocked
+            && [Sense::Echolocation, Sense::Electroreception, Sense::Heat]
+                .into_iter()
+                .any(within))
+    {
+        out.push(PerceptLevel::Vibration(VibrationLevel::Felt));
+    }
+    let r = crate::attend::sense_reach_m(s, me, o, Sense::Smell);
+    if me.reach_m(Sense::Smell) > Sense::Smell.human_reach_m()
+        && !wall.is_some_and(|b| b.smell_blocked)
+        && d <= r
+    {
+        out.push(PerceptLevel::Smell(if d <= r * channels::CLEAR_SHARE {
+            SmellLevel::Clear
+        } else {
+            SmellLevel::Faint
+        }));
+    }
+    out
+}
+
 /// The base pass: sight and speech of every other actor on the arena, for every awake observer.
 ///
 /// A seen actor is at his true distance (the 0.1 m floor of the optics is not a distance) and in the
 /// scene place. A voice alone gives neither: an ear does not measure metres, and a speaker behind the
-/// wall of the room (see [`barrier`]) is heard like one inside it, so 'place' would be a guess.
+/// wall of the room (see [`barrier`]) is heard like one inside it, so `place` would be a guess.
+/// Sight goes by the light that falls on the seen one.
 pub fn pass(s: &mut Scene) -> Percepts {
-    let lux = s.lux().unwrap_or(0.0);
-    if air_absorption(s).is_none() && !(s.perception.spoke.is_empty() && s.perception.bg_sources.is_empty()) {
+    let voiceless = s.perception.spoke.keys().all(|a| {
+        s.actor(*a)
+            .is_none_or(|x| x.signal().sense() != Sense::Hearing)
+    });
+    if air_absorption(s).is_none() && !(voiceless && s.perception.bg_sources.is_empty()) {
         s.gap(LinkId::Perception, "perception.air_absorption", s.place);
     }
-    let absorption = absorption_db_m(s);
+    let light: BTreeMap<ActorId, f64> = s
+        .actors
+        .values()
+        .filter_map(|a| Some((a.id, crate::fire::lux_at(s, a.pos?).unwrap_or(0.0))))
+        .collect();
     let mut out: Percepts = BTreeMap::new();
     let mut heard: Vec<(ActorId, ActorId)> = Vec::new();
-    let actors: Vec<crate::scene::SceneActor> = s.actors.values().cloned().collect();
+    let actors: Vec<SceneActor> = s.actors.values().cloned().collect();
     // sounds reaching sleepers: (sleeper, percept, level dB, background dB, words)
     let mut at_sleepers: Vec<(ActorId, Percept, f64, f64, bool)> = Vec::new();
     for me in actors.iter().filter(|a| a.alive && !a.unconscious) {
@@ -218,35 +342,88 @@ pub fn pass(s: &mut Scene) -> Percepts {
                 flags.push(PerceptFlag::Threat);
             }
             let wall = barrier(s, p, q);
-            if !me.asleep {
-                let sight = sight_of(s, p, q, o.height_m(), lux, false, o.beast.is_none());
+            if !me.asleep && !s.perception.hidden.contains(&(o.id, me.id)) {
+                let lux = light.get(&o.id).copied().unwrap_or(0.0);
+                let sight = sight_of(
+                    s,
+                    me.eye(),
+                    p,
+                    q,
+                    o.height_m(),
+                    lux,
+                    false,
+                    o.beast.is_none(),
+                );
                 if sight != SightLevel::None {
-                    let strength = light::sight_strength(d, o.height_m(), lux, smoke_contrast(s, d).unwrap_or(0.0), SIGHT);
+                    let strength = light::sight_strength(
+                        d,
+                        o.height_m(),
+                        me.eye_lux(lux),
+                        smoke_contrast(s, d).unwrap_or(0.0),
+                        me.sight,
+                    );
                     let mut fl = flags.clone();
                     if !matches!(sight, SightLevel::Face | SightLevel::Detail) {
                         fl.retain(|f| *f != PerceptFlag::Familiar);
                     }
-                    list.push(Percept { src: PerceptSource::Actor(o.id), level: PerceptLevel::Sight(sight), bearing: b, what: vec![], traits: vec![], flags: fl, strength, dist_m: Some(p.dist(q)), place: Some(s.place) });
+                    list.push(Percept {
+                        src: PerceptSource::Actor(o.id),
+                        level: PerceptLevel::Sight(sight),
+                        bearing: b,
+                        what: vec![],
+                        traits: vec![],
+                        flags: fl,
+                        strength,
+                        dist_m: Some(p.dist(q)),
+                        place: Some(s.place),
+                    });
+                }
+            }
+            if !me.asleep {
+                for level in near_percepts(s, me, o, p.dist(q), wall.as_ref()) {
+                    let place = matches!(level, PerceptLevel::Vibration(_)).then_some(s.place);
+                    list.push(Percept {
+                        src: PerceptSource::Actor(o.id),
+                        level,
+                        bearing: b,
+                        what: vec![],
+                        traits: vec![],
+                        flags: flags.clone(),
+                        strength: 1.0,
+                        dist_m: None,
+                        place,
+                    });
                 }
             }
             if let Some(v) = s.perception.spoke.get(&o.id) {
-                // barrier plus the water-surface loss between the two heads (s08 3.11, once per path)
-                let losses = wall.map_or(0.0, |b| b.sound_loss_db) + crate::attend::medium_loss_db(s, o.id, me.id);
-                let sig = sound::level_at(sound::voice_db(*v), p.dist(q), losses, absorption);
-                let mut lvl = sound::hear_level(sig, bg, me.hearing_loss_db, true);
-                if lvl == HearLevel::Words && !shares_lang(me, o) {
-                    lvl = HearLevel::Voice;
-                }
-                if lvl == HearLevel::None {
+                let Some(mut t) = crate::attend::words_reach(s, o, me, *v, bg) else {
                     continue;
+                };
+                if t.level == HearLevel::Words && crate::attend::foreign(&o.langs, &me.langs, s.rng)
+                {
+                    t.level = HearLevel::Voice;
+                    if let PerceptLevel::Hearing(l) = &mut t.percept {
+                        *l = HearLevel::Voice;
+                    }
                 }
-                let pc = Percept { src: PerceptSource::Actor(o.id), level: PerceptLevel::Hearing(lvl), bearing: b, what: vec![], traits: vec![], flags: flags.clone(), strength: sound::snr(sig, bg, me.hearing_loss_db), dist_m: None, place: None };
-                if me.asleep {
+                let by_eye = matches!(t.percept, PerceptLevel::Sight(_));
+                let pc = Percept {
+                    src: PerceptSource::Actor(o.id),
+                    level: t.percept,
+                    bearing: b,
+                    what: vec![],
+                    traits: vec![],
+                    flags: flags.clone(),
+                    strength: t.strength,
+                    dist_m: by_eye.then(|| p.dist(q)),
+                    place: by_eye.then_some(s.place),
+                };
+                if let (true, Some(db)) = (me.asleep, t.at_ear_db) {
                     // a sleeper hears only what wakes him (the wake roll of the body, w2 3.10)
-                    at_sleepers.push((me.id, pc, sig - me.hearing_loss_db.max(0.0), bg, lvl == HearLevel::Words));
+                    at_sleepers.push((me.id, pc, db, bg, t.level == HearLevel::Words));
                     continue;
                 }
-                if lvl == HearLevel::Words {
+                if t.level == HearLevel::Words {
                     heard.push((me.id, o.id));
                 }
                 list.push(pc);
@@ -291,7 +468,7 @@ fn gestures(s: &mut Scene, out: &mut Percepts) {
     if s.perception.gestures.is_empty() {
         return;
     }
-    let Some(lux) = s.lux() else {
+    let Some(ambient) = s.lux() else {
         s.gap(LinkId::Perception, "perception.gesture_no_lux", s.place);
         s.perception.gestures.clear();
         return;
@@ -299,16 +476,44 @@ fn gestures(s: &mut Scene, out: &mut Percepts) {
     let g = std::mem::take(&mut s.perception.gestures);
     for (by, what, size) in g {
         let Some(q) = s.pos(by) else { continue };
-        let Ok(w) = WhatKey::new(what.clone()) else { continue };
-        for me in s.actors.values().filter(|a| a.id != by && a.alive && !a.asleep && !a.unconscious) {
+        // the light that falls on the one who makes the gesture
+        let lux = crate::fire::lux_at(s, q).unwrap_or(ambient);
+        let Ok(w) = WhatKey::new(what.clone()) else {
+            continue;
+        };
+        for me in s
+            .actors
+            .values()
+            .filter(|a| a.id != by && a.alive && !a.asleep && !a.unconscious)
+        {
             let Some(p) = me.pos else { continue };
             let rel = geom::rel_deg(p, me.facing, q).unwrap_or(0.0);
             let cone = we_perception::senses::bearing::in_cone(rel, GESTURE_FOV_DEG);
             let d = p.dist(q);
             let blocked = barrier(s, p, q).is_some_and(|b| b.sight_blocked);
             let contrast = smoke_contrast(s, d);
-            if contrast.is_some_and(|c| light::gesture_seen_in(d, gesture_size(size), lux, c, SIGHT, blocked, cone)) {
-                out.entry(me.id).or_default().push(Percept { src: PerceptSource::Actor(by), level: PerceptLevel::Sight(SightLevel::Figure), bearing: bearing(me, q), what: vec![w.clone()], traits: vec![], flags: vec![], strength: 1.0, dist_m: Some(d), place: Some(s.place) });
+            if contrast.is_some_and(|c| {
+                light::gesture_seen_in(
+                    d,
+                    gesture_size(size),
+                    me.eye_lux(lux),
+                    c,
+                    me.sight,
+                    blocked,
+                    cone,
+                )
+            }) {
+                out.entry(me.id).or_default().push(Percept {
+                    src: PerceptSource::Actor(by),
+                    level: PerceptLevel::Sight(SightLevel::Figure),
+                    bearing: bearing(me, q),
+                    what: vec![w.clone()],
+                    traits: vec![],
+                    flags: vec![],
+                    strength: 1.0,
+                    dist_m: Some(d),
+                    place: Some(s.place),
+                });
             }
         }
     }
@@ -325,7 +530,12 @@ fn offer_palm(s: &Scene, a: ActorId) -> Vec<Target> {
 /// Show the open palm (a gesture of peace, made big with the whole arm, w2 3.8).
 fn apply_palm(s: &mut Scene, a: ActorId, _i: &Intent) -> ActionResult {
     s.perception.gestures.push((a, "open_palm".into(), 0));
-    ActionResult { done: true, feel: Some(Feel::Done), public: Some(SceneEventKind::Gesture), ..Default::default() }
+    ActionResult {
+        done: true,
+        feel: Some(Feel::Done),
+        public: Some(SceneEventKind::Gesture),
+        ..Default::default()
+    }
 }
 
 /// The perception link.
@@ -335,14 +545,32 @@ impl Link for PerceptionLink {
     fn id(&self) -> LinkId {
         LinkId::Perception
     }
-    fn scene_start(&self, s: &mut Scene, _w: &mut LinkWorld<'_>) -> LinkResult<()> {
+    fn scene_start(&self, s: &mut Scene, w: &mut LinkWorld<'_>) -> LinkResult<()> {
         let preset = s.perception.door_width_m;
         let room = s.perception.room;
-        s.perception = PerceptionState { door_width_m: preset, room, ..Default::default() };
+        s.perception = PerceptionState {
+            door_width_m: preset,
+            room,
+            ..Default::default()
+        };
+        let ids: Vec<ActorId> = s.actors.keys().copied().collect();
+        for who in &ids {
+            for o in ids
+                .iter()
+                .filter(|o| *o != who && w.state.hidden_from(*who, **o))
+            {
+                s.perception.hidden.insert((*who, *o));
+            }
+        }
         crate::attend::measure_door(s);
         if s.indoors {
             if s.perception.room.is_none() {
-                s.perception.room = Some(we_perception::senses::rooms::Room { x0: 0.0, y0: 0.0, x1: s.side_m, y1: s.side_m });
+                s.perception.room = Some(we_perception::senses::rooms::Room {
+                    x0: 0.0,
+                    y0: 0.0,
+                    x1: s.side_m,
+                    y1: s.side_m,
+                });
             }
             s.perception.wall_loss_db = Some(match s.config.wall_loss_db {
                 Some(w) => w,
@@ -368,12 +596,18 @@ impl Link for PerceptionLink {
         for (k, v) in base {
             p.entry(k).or_default().extend(v);
         }
+        // crackle and smoke of the fires, before attention chooses
+        crate::fire::percepts(s, p);
         Ok(())
     }
     /// Recognition and attention over everything sensed and added by the chain so far.
     fn perceive(&self, s: &mut Scene, p: &mut Percepts) -> LinkResult<()> {
         crate::attend::attend(s, p);
         s.perception.last = p.clone();
+        let now = s.start + we_core::time::Span::seconds(s.seconds.floor() as i64);
+        for (obs, list) in p.iter() {
+            s.knowledge.noticed.note(*obs, list, now);
+        }
         Ok(())
     }
     /// Speech and attention of the moment are kept for the next pass.
@@ -382,7 +616,10 @@ impl Link for PerceptionLink {
         s.perception.bg_sources = battle_sources(s);
         s.perception.battle_db = battle_db(s);
         // hearing levels of the moment's speakers, the other simultaneous speakers as maskers (w2 3.8)
-        let speakers: Vec<(ActorId, Volume)> = moves.iter().filter_map(|(a, m)| m.speech.map(|v| (*a, v))).collect();
+        let speakers: Vec<(ActorId, Volume)> = moves
+            .iter()
+            .filter_map(|(a, m)| m.speech.map(|v| (*a, v)))
+            .collect();
         s.perception.levels.clear();
         for (a, v) in &speakers {
             for (l, lvl) in crate::attend::hears(s, *a, *v, &speakers) {
@@ -400,7 +637,12 @@ impl Link for PerceptionLink {
         Ok(vec![])
     }
     fn actions(&self) -> Vec<ActionDecl> {
-        vec![ActionDecl { id: ActionId::ShowPalm, offer: Some(offer_palm), apply: apply_palm, hidden: false }]
+        vec![ActionDecl {
+            id: ActionId::ShowPalm,
+            offer: Some(offer_palm),
+            apply: apply_palm,
+            hidden: false,
+        }]
     }
 }
 
@@ -410,8 +652,18 @@ mod tests {
 
     #[test]
     fn closer_is_louder() {
-        let near = sound::level_at(sound::voice_db(Volume::Normal), 1.0, 0.0, sound::AIR_ABSORPTION_DB_M);
-        let far = sound::level_at(sound::voice_db(Volume::Normal), 20.0, 0.0, sound::AIR_ABSORPTION_DB_M);
+        let near = sound::level_at(
+            sound::voice_db(Volume::Normal),
+            1.0,
+            0.0,
+            sound::AIR_ABSORPTION_DB_M,
+        );
+        let far = sound::level_at(
+            sound::voice_db(Volume::Normal),
+            20.0,
+            0.0,
+            sound::AIR_ABSORPTION_DB_M,
+        );
         assert!(near > far);
     }
 

@@ -54,21 +54,25 @@ impl<'a, S: EventStore> GodView<'a, S> {
     pub fn links(&self) -> &'a we_links::LinkWorldData {
         &self.engine.link
     }
-    /// Life stage of a person now (`child` / `teen` / `adult` / `elder`), on the timing of the person
-    /// model that gave its age (`control::life_stage`).
+    /// Life stage of a person now, or at death for the dead (`child` / `teen` / `adult` / `elder`), on the timing
+    /// of its own species (`control::life_stage`).
     pub fn life_stage(&self, id: PersonId) -> Option<&'static str> {
         let p = self.engine.st.people.get(id)?;
-        let age = self.engine.st.now.since(p.core.born).as_minutes_floor().max(0) as f64 / we_core::time::MINUTES_PER_YEAR as f64;
-        Some(crate::control::life_stage(age))
+        let age = p.core.lived_years(self.engine.st.now);
+        let kind = we_sim::life::kind_or_human(&self.engine.or, p.core.species);
+        Some(crate::control::life_stage(&kind, age))
     }
     /// \[NEW\] True when genesis found no settlement that passes the livability test
-    /// (`we_sim::daily::livable`) and the home is the untested choice.
+    /// (`we_sim::daily::lived_days`): the home is the tried place that people live in longest.
     pub fn harsh_home(&self) -> bool {
         self.engine.derived.harsh_home
     }
     /// The sky at (lat, lon) degrees at `at` (requests/we-cli.md 1). None for a point out of range.
     pub fn sky_at(&self, lat: f64, lon: f64, at: we_core::time::Instant) -> Option<SkySample> {
-        if !(lat.is_finite() && lon.is_finite()) || !(-90.0..=90.0).contains(&lat) || !(-360.0..=360.0).contains(&lon) {
+        if !(lat.is_finite() && lon.is_finite())
+            || !(-90.0..=90.0).contains(&lat)
+            || !(-360.0..=360.0).contains(&lon)
+        {
             return None;
         }
         let st = &self.engine.st;
@@ -78,11 +82,23 @@ impl<'a, S: EventStore> GodView<'a, S> {
         let cloud = w.map(|w| w.cloud);
         let lux = we_sim::sky::lux_under(st, or, lat, lon, at, w.as_ref());
         let Some(m) = or.model.as_ref() else {
-            return Some(SkySample { t_s, sun: None, view: None, cloud, lux });
+            return Some(SkySample {
+                t_s,
+                sun: None,
+                view: None,
+                cloud,
+                lux,
+            });
         };
         let sun = we_sky::sky::sun_at(&m.sky, lat, lon, t_s).ok()?;
         let view = we_sky::light::sky_view(&m.sky, lat, lon, t_s).ok();
-        Some(SkySample { t_s, sun: Some(sun), view, cloud, lux })
+        Some(SkySample {
+            t_s,
+            sun: Some(sun),
+            view,
+            cloud,
+            lux,
+        })
     }
     /// The derived place graph of a site.
     pub fn places(&self, site: SiteId) -> Option<&'a SiteGraph> {

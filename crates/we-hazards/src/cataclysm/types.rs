@@ -72,7 +72,10 @@ impl Kind {
     }
     /// Technogenic kinds come from tech epochs.
     pub fn is_tech(self) -> bool {
-        matches!(self, Kind::NuclearWar | Kind::ReactorAccident | Kind::EngineeredEpidemic | Kind::StationFall)
+        matches!(
+            self,
+            Kind::NuclearWar | Kind::ReactorAccident | Kind::EngineeredEpidemic | Kind::StationFall
+        )
     }
     /// Tier key prefix: two letters for natural kinds; first two + last two letters for technogenic
     /// kinds (p5 3.3).
@@ -116,11 +119,19 @@ pub struct TierKey {
 
 impl TierKey {
     pub fn natural(kind: Kind, band: u8) -> TierKey {
-        TierKey { kind, band, epoch_t0: None }
+        TierKey {
+            kind,
+            band,
+            epoch_t0: None,
+        }
     }
     /// Parts absorbed into RNG keys.
     pub fn key_part(&self) -> (u64, u64, Option<we_core::rng::F64Bits>) {
-        (self.kind.code(), u64::from(self.band), self.epoch_t0.map(we_core::rng::F64Bits))
+        (
+            self.kind.code(),
+            u64::from(self.band),
+            self.epoch_t0.map(we_core::rng::F64Bits),
+        )
     }
 }
 
@@ -137,15 +148,14 @@ impl PartialOrd for TierKey {
 }
 impl Ord for TierKey {
     fn cmp(&self, o: &TierKey) -> Ordering {
-        self.kind
-            .cmp(&o.kind)
-            .then(self.band.cmp(&o.band))
-            .then(match (self.epoch_t0, o.epoch_t0) {
+        self.kind.cmp(&o.kind).then(self.band.cmp(&o.band)).then(
+            match (self.epoch_t0, o.epoch_t0) {
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Less,
                 (Some(_), None) => Ordering::Greater,
                 (Some(a), Some(b)) => a.total_cmp(&b),
-            })
+            },
+        )
     }
 }
 
@@ -163,13 +173,27 @@ impl FromStr for TierKey {
     type Err = String;
     fn from_str(s: &str) -> Result<TierKey, String> {
         let (head, epoch) = match s.split_once("_t") {
-            Some((h, e)) => (h, Some(e.parse::<f64>().map_err(|_| format!("bad epoch in tier key {s}"))?)),
+            Some((h, e)) => (
+                h,
+                Some(
+                    e.parse::<f64>()
+                        .map_err(|_| format!("bad epoch in tier key {s}"))?,
+                ),
+            ),
             None => (s, None),
         };
-        let split = head.find(|c: char| c.is_ascii_digit()).ok_or_else(|| format!("bad tier key {s}"))?;
+        let split = head
+            .find(|c: char| c.is_ascii_digit())
+            .ok_or_else(|| format!("bad tier key {s}"))?;
         let kind = Kind::from_prefix(&head[..split]).ok_or_else(|| format!("bad tier kind {s}"))?;
-        let band = head[split..].parse::<u8>().map_err(|_| format!("bad band {s}"))?;
-        Ok(TierKey { kind, band, epoch_t0: epoch })
+        let band = head[split..]
+            .parse::<u8>()
+            .map_err(|_| format!("bad band {s}"))?;
+        Ok(TierKey {
+            kind,
+            band,
+            epoch_t0: epoch,
+        })
     }
 }
 
@@ -210,7 +234,10 @@ impl FromStr for EventId {
     type Err = String;
     fn from_str(s: &str) -> Result<EventId, String> {
         if let Some(rest) = s.strip_prefix("ice@") {
-            return rest.parse::<i64>().map(EventId::Ice).map_err(|_| format!("bad id {s}"));
+            return rest
+                .parse::<i64>()
+                .map(EventId::Ice)
+                .map_err(|_| format!("bad id {s}"));
         }
         if let Some(rest) = s.strip_prefix('F') {
             if let Some((i, k)) = rest.split_once(':') {
@@ -221,7 +248,10 @@ impl FromStr for EventId {
         }
         if let Some(rest) = s.strip_prefix('S') {
             if let Some((i, "supernova")) = rest.split_once(':') {
-                return i.parse::<u32>().map(EventId::Stellar).map_err(|_| format!("bad id {s}"));
+                return i
+                    .parse::<u32>()
+                    .map(EventId::Stellar)
+                    .map_err(|_| format!("bad id {s}"));
             }
         }
         let (tier, rest) = s.split_once('@').ok_or_else(|| format!("bad id {s}"))?;
@@ -275,7 +305,9 @@ impl Impactor {
         }
     }
     pub fn from_name(s: &str) -> Option<Impactor> {
-        [Impactor::Comet, Impactor::Iron, Impactor::Stone].into_iter().find(|b| b.name() == s)
+        [Impactor::Comet, Impactor::Iron, Impactor::Stone]
+            .into_iter()
+            .find(|b| b.name() == s)
     }
 }
 
@@ -283,8 +315,22 @@ impl Impactor {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventParams {
-    Earthquake { mw: f64, boundary: BoundaryKind, depth_km: f64, offshore: bool, thrust: bool, rupture_km: f64, slip_m: f64, energy_j: f64 },
-    Volcano { vei: f64, volume_km3: f64, so2_mt: f64, supervolcano: bool },
+    Earthquake {
+        mw: f64,
+        boundary: BoundaryKind,
+        depth_km: f64,
+        offshore: bool,
+        thrust: bool,
+        rupture_km: f64,
+        slip_m: f64,
+        energy_j: f64,
+    },
+    Volcano {
+        vei: f64,
+        volume_km3: f64,
+        so2_mt: f64,
+        supervolcano: bool,
+    },
     Impact {
         diameter_km: f64,
         body: Impactor,
@@ -299,11 +345,29 @@ pub enum EventParams {
         burst_km: f64,
         crater_km: f64,
     },
-    Flare { energy_j: f64 },
-    Supernova { distance_pc: f64, ozone_loss: f64, dose_gy: f64, radiation_death: f64 },
-    IceAge { cooling_k: f64, duration_years: f64 },
-    Drought { deficit: f64, duration_years: f64, radius_km: f64 },
-    CropBlight { loss: f64, duration_years: f64, radius_km: f64 },
+    Flare {
+        energy_j: f64,
+    },
+    Supernova {
+        distance_pc: f64,
+        ozone_loss: f64,
+        dose_gy: f64,
+        radiation_death: f64,
+    },
+    IceAge {
+        cooling_k: f64,
+        duration_years: f64,
+    },
+    Drought {
+        deficit: f64,
+        duration_years: f64,
+        radius_km: f64,
+    },
+    CropBlight {
+        loss: f64,
+        duration_years: f64,
+        radius_km: f64,
+    },
     Greenhouse {
         gtc: f64,
         warming_k: f64,
@@ -314,11 +378,44 @@ pub enum EventParams {
         runaway_warming_k: Option<f64>,
         runaway_onset_years: Option<f64>,
     },
-    Pandemic { r0: f64, attack: f64, ifr: f64, mortality: f64, speed_km_yr: f64, duration_years: f64 },
-    EngineeredEpidemic { severity: f64, r0: f64, attack: f64, ifr: f64, mortality: f64, speed_km_yr: f64, duration_years: f64 },
-    NuclearWar { share_used: f64, warheads_used: u32, warhead_kt: f64, total_mt: f64, targets: Vec<(f64, f64)>, soot_tg: f64, strikes_per_target: u32 },
-    ReactorAccident { severity: f64, exclusion_km: f64, contamination_km: f64 },
-    StationFall { severity: f64, mass_t: f64, energy_j: f64, surviving_t: f64, footprint_km: f64 },
+    Pandemic {
+        r0: f64,
+        attack: f64,
+        ifr: f64,
+        mortality: f64,
+        speed_km_yr: f64,
+        duration_years: f64,
+    },
+    EngineeredEpidemic {
+        severity: f64,
+        r0: f64,
+        attack: f64,
+        ifr: f64,
+        mortality: f64,
+        speed_km_yr: f64,
+        duration_years: f64,
+    },
+    NuclearWar {
+        share_used: f64,
+        warheads_used: u32,
+        warhead_kt: f64,
+        total_mt: f64,
+        targets: Vec<(f64, f64)>,
+        soot_tg: f64,
+        strikes_per_target: u32,
+    },
+    ReactorAccident {
+        severity: f64,
+        exclusion_km: f64,
+        contamination_km: f64,
+    },
+    StationFall {
+        severity: f64,
+        mass_t: f64,
+        energy_j: f64,
+        surviving_t: f64,
+        footprint_km: f64,
+    },
 }
 
 impl EventParams {
@@ -490,12 +587,20 @@ impl NodeKind {
             NodeKind::KnowledgeLoss => "knowledge_loss",
             NodeKind::RunawayGreenhouse => "runaway_greenhouse",
             NodeKind::Aftershock => "aftershock",
-            other => Kind::ALL.iter().copied().find(|k| NodeKind::of(*k) == other).map(|k| k.name()).unwrap_or("unknown"),
+            other => Kind::ALL
+                .iter()
+                .copied()
+                .find(|k| NodeKind::of(*k) == other)
+                .map(|k| k.name())
+                .unwrap_or("unknown"),
         }
     }
     /// Social stages (p5 8.2): emergent in a living society, abstract otherwise.
     pub fn is_social(self) -> bool {
-        matches!(self, NodeKind::Refugees | NodeKind::War | NodeKind::StateCollapse | NodeKind::KnowledgeLoss)
+        matches!(
+            self,
+            NodeKind::Refugees | NodeKind::War | NodeKind::StateCollapse | NodeKind::KnowledgeLoss
+        )
     }
 }
 
@@ -503,22 +608,61 @@ impl NodeKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Field {
-    Global { peak: f64, death: f64 },
+    Global {
+        peak: f64,
+        death: f64,
+    },
     /// Gaussian exp(-(d/r)^2), cut at 2.5 r.
-    Radial { r_km: f64, peak: f64, death: f64 },
+    Radial {
+        r_km: f64,
+        peak: f64,
+        death: f64,
+    },
     /// Global, arrival delay d/speed.
-    Spread { peak: f64, death: f64, speed_km_yr: f64 },
-    Mmi { mw: f64, rupture_km: f64, r_eq_km: f64, standoff_km: f64, depth_km: f64 },
-    WaveQuake { mw: f64, deep_m: f64 },
-    WaveImpact { transient_km: f64, deep_m: f64 },
-    Ash { volume_km3: f64 },
-    Blast { yield_kt: f64, height_km: f64 },
-    Targets { targets: Vec<(f64, f64)>, yield_kt: f64, strikes: u32 },
+    Spread {
+        peak: f64,
+        death: f64,
+        speed_km_yr: f64,
+    },
+    Mmi {
+        mw: f64,
+        rupture_km: f64,
+        r_eq_km: f64,
+        standoff_km: f64,
+        depth_km: f64,
+    },
+    WaveQuake {
+        mw: f64,
+        deep_m: f64,
+    },
+    WaveImpact {
+        transient_km: f64,
+        deep_m: f64,
+    },
+    Ash {
+        volume_km3: f64,
+    },
+    Blast {
+        yield_kt: f64,
+        height_km: f64,
+    },
+    Targets {
+        targets: Vec<(f64, f64)>,
+        yield_kt: f64,
+        strikes: u32,
+    },
 }
 
 impl Field {
     pub fn is_compact(&self) -> bool {
-        matches!(self, Field::Mmi { .. } | Field::Ash { .. } | Field::Blast { .. } | Field::Radial { .. } | Field::Targets { .. })
+        matches!(
+            self,
+            Field::Mmi { .. }
+                | Field::Ash { .. }
+                | Field::Blast { .. }
+                | Field::Radial { .. }
+                | Field::Targets { .. }
+        )
     }
     pub fn is_global(&self) -> bool {
         matches!(self, Field::Global { .. } | Field::Spread { .. })
@@ -537,7 +681,13 @@ pub struct Losses {
 
 impl Losses {
     pub fn all(&self) -> [f64; 5] {
-        [self.deaths, self.displaced, self.crops, self.infrastructure, self.knowledge]
+        [
+            self.deaths,
+            self.displaced,
+            self.crops,
+            self.infrastructure,
+            self.knowledge,
+        ]
     }
 }
 
@@ -604,9 +754,52 @@ pub struct ActiveNode {
     pub node: String,
     pub kind: NodeKind,
     pub channel: HazardChannel,
+    /// \[NEW\] Arrival at the point, Julian years since the epoch.
+    pub start: f64,
     pub level: f64,
     pub death_share: f64,
     pub death_rate_per_year: f64,
+}
+
+/// \[NEW\] A node as one site meets it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SiteNode {
+    pub node: String,
+    pub event: EventId,
+    pub kind: NodeKind,
+    pub channel: HazardChannel,
+    /// Arrival and end at the site, Julian years since the epoch.
+    pub start: f64,
+    pub end: f64,
+    /// Field value and death share at the site.
+    pub value: f64,
+    pub death: f64,
+    pub dist_km: f64,
+    pub field: Field,
+}
+
+/// \[NEW\] An event still to come whose sign can be noticed at a point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Coming {
+    pub event: EventId,
+    /// When it happens, Julian years since the epoch.
+    pub t: f64,
+    /// How long before it the sign shows, years.
+    pub lead_years: f64,
+    pub dist_km: f64,
+}
+
+/// \[NEW\] What the cataclysms of a time window do to one point, at the level of a population.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct YearShock {
+    /// Share of the harvest of the window lost.
+    pub crops: f64,
+    /// Share of the people who die in the window, those of a famine left out.
+    pub deaths: f64,
+    /// Share of the people driven out in the window.
+    pub displaced: f64,
+    /// The state falls in the window.
+    pub collapse: bool,
 }
 
 /// Glacial baseline.
@@ -674,9 +867,24 @@ mod tests {
     #[test]
     fn id_round_trip() {
         let ids = [
-            EventId::Tier { tier: TierKey::natural(Kind::Earthquake, 0), bucket: -3, i: 7 },
-            EventId::Tier { tier: TierKey { kind: Kind::NuclearWar, band: 1, epoch_t0: Some(0.0) }, bucket: 12, i: 0 },
-            EventId::Forced { i: 2, kind: Kind::CropBlight },
+            EventId::Tier {
+                tier: TierKey::natural(Kind::Earthquake, 0),
+                bucket: -3,
+                i: 7,
+            },
+            EventId::Tier {
+                tier: TierKey {
+                    kind: Kind::NuclearWar,
+                    band: 1,
+                    epoch_t0: Some(0.0),
+                },
+                bucket: 12,
+                i: 0,
+            },
+            EventId::Forced {
+                i: 2,
+                kind: Kind::CropBlight,
+            },
             EventId::Ice(-5),
             EventId::Stellar(3),
         ];

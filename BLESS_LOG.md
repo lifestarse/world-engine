@@ -2,6 +2,8 @@
 
 One row per golden key whose value changed, or that a per-key bless reason named for review (old = new: the unchanged value was checked). Rows are appended by the bless helper (`check_golden` in `crates/we-world/tests/common/mod.rs`), never edited. A golden value that is not the latest `new` of its key here fails `crates/we-world/tests/golden_log.rs`. Values are JSON (`-` = absent).
 
+Note of 28 Dec 2026 (branch fix/r11-links, DECISIONS 80 to 103): nothing is blessed for it yet, so no row stands here. Every fingerprint will move, because the layout of the state changes (`SNAPSHOT_FORMAT` 19) and with it the days of all people: the price of food follows that of grain and groceries weigh 1.5 kg (95), births and marriages run every day (80), meals, work and talks off screen are those on screen (85, 92). The planet worlds also move by the weather (81, 98), the exact local day (96) and the one schedule of cataclysms (93). A golden of a part that takes no input from these (the skies, the names and the maps of the planet) should not move; if one does, find the cause before a bless.
+
 | date (UTC) | test | golden | key | old | new | reason |
 |---|---|---|---|---|---|---|
 | 2026-12-20T20:21:53Z | we-world::full_genesis_builds_a_home_in_a_country_and_is_deterministic | crates/we-world/tests/golden/genesis.json | after_30h | - | `"b29b7b43a51a1d84ed2cf2aabbfb4f8f"` | BASELINE, NOT A REVIEW (integration v2, lane 4, TW-03): the value in the golden at snapshot 149a8d6, re-blessed by integration v1 (rounds r1-r4) with no recorded reason. Logged so that any further change needs a logged reason; to be regenerated once with a reviewed reason when integration v2 is final. |

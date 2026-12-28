@@ -89,7 +89,8 @@ pub enum AttachError {
     #[error("person {0} is already driven by controller {1:?}")]
     Taken(PersonId, ControllerId),
     /// The journal could not be committed: the engine is degraded and refuses inputs until a
-    /// commit succeeds (requests/_external-review.md B3).
+    /// commit succeeds (requests/_external-review.md B3). When the commit at the end of `attach` fails the
+    /// session exists in memory; the next `attach` that can commit answers `Taken` with its controller.
     #[error("journal commit failed: {0}")]
     Commit(String),
 }
@@ -101,6 +102,13 @@ pub enum ControlError {
     NotAttached(ControllerId),
     #[error("the person of controller {0:?} died")]
     Died(ControllerId),
+    /// `wait` or `defer` outside a decision point: he is busy, asleep, unconscious, already deferred or has
+    /// decided. Nothing was changed or logged.
+    #[error("the person of controller {0:?} is not at a decision point")]
+    NotAsked(ControllerId),
+    /// `wait` or `defer` while the standing autopilot is on; switch it off first.
+    #[error("controller {0:?} is on autopilot")]
+    OnAutopilot(ControllerId),
     #[error("observation: {0}")]
     Observation(String),
     /// The journal could not be committed: the input may be applied in memory but is not

@@ -1,5 +1,6 @@
 //! Items (s01 3.15). 'ItemAt' is an enum; the Python location grammar is only its text form:
-//! 'at := slot ":" holder [ "@" x "," y ]' with %g-formatted coordinates.
+//! 'at := slot ":" holder [ "@" x "," y ]' with %g-formatted coordinates; a thing inside another is "in:<item id>",
+//! without a position.
 
 use crate::error::ContractError;
 use crate::keys::*;
@@ -7,17 +8,25 @@ use crate::scales::*;
 use crate::validate::{is_default, is_false, Errs, Record};
 use serde::{Deserialize, Serialize};
 use we_core::geo::Xy;
+use we_core::time::Instant;
 
 /// Where an item is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemAt {
-    Person { slot: PersonSlot, holder: ActorId },
+    Person {
+        slot: PersonSlot,
+        holder: ActorId,
+    },
     Place {
         slot: PlaceSlot,
         holder: PlaceId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pos: Option<Xy>,
+    },
+    /// Inside another item (a chest, a sack); text form "in:<item id>".
+    In {
+        container: ItemId,
     },
 }
 
@@ -25,7 +34,14 @@ impl ItemAt {
     pub fn holder_actor(&self) -> Option<ActorId> {
         match self {
             ItemAt::Person { holder, .. } => Some(*holder),
-            ItemAt::Place { .. } => None,
+            ItemAt::Place { .. } | ItemAt::In { .. } => None,
+        }
+    }
+    /// The item it lies in.
+    pub fn container(&self) -> Option<ItemId> {
+        match self {
+            ItemAt::In { container } => Some(*container),
+            ItemAt::Person { .. } | ItemAt::Place { .. } => None,
         }
     }
     pub fn in_hand_of(&self, a: ActorId) -> bool {
@@ -39,7 +55,13 @@ pub fn fmt_g(x: f64) -> String {
         return "0".into();
     }
     if !x.is_finite() {
-        return if x.is_nan() { "nan".into() } else if x > 0.0 { "inf".into() } else { "-inf".into() };
+        return if x.is_nan() {
+            "nan".into()
+        } else if x > 0.0 {
+            "inf".into()
+        } else {
+            "-inf".into()
+        };
     }
     let sci = format!("{:.5e}", x);
     let (mant, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
@@ -64,6 +86,7 @@ impl core::fmt::Display for ItemAt {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             ItemAt::Person { slot, holder } => write!(f, "{}:{}", slot.key(), holder),
+            ItemAt::In { container } => write!(f, "in:{container}"),
             ItemAt::Place { slot, holder, pos } => {
                 write!(f, "{}:{}", slot.key(), holder)?;
                 if let Some(p) = pos {
@@ -78,7 +101,10 @@ impl core::fmt::Display for ItemAt {
 impl core::str::FromStr for ItemAt {
     type Err = ContractError;
     fn from_str(s: &str) -> Result<ItemAt, ContractError> {
-        let bad = |r: &str| ContractError::Parse { what: "item_at", reason: format!("{r}: {s:?}") };
+        let bad = |r: &str| ContractError::Parse {
+            what: "item_at",
+            reason: format!("{r}: {s:?}"),
+        };
         let (slot, rest) = s.split_once(':').ok_or_else(|| bad("no slot"))?;
         let (holder, pos) = match rest.split_once('@') {
             Some((h, p)) => (h, Some(p)),
@@ -86,6 +112,13 @@ impl core::str::FromStr for ItemAt {
         };
         if holder.is_empty() {
             return Err(bad("empty holder"));
+        }
+        if slot == "in" {
+            if pos.is_some() {
+                return Err(bad("position on a container"));
+            }
+            let container: ItemId = holder.parse().map_err(|_| bad("holder"))?;
+            return Ok(ItemAt::In { container });
         }
         if let Some(ps) = PersonSlot::from_key(slot) {
             if pos.is_some() {
@@ -108,7 +141,11 @@ impl core::str::FromStr for ItemAt {
                 Some(Xy::new(x, y))
             }
         };
-        Ok(ItemAt::Place { slot: pl, holder, pos })
+        Ok(ItemAt::Place {
+            slot: pl,
+            holder,
+            pos,
+        })
     }
 }
 
@@ -124,9 +161,19 @@ pub fn at_of(at: &ItemAt) -> Result<String, ContractError> {
     let s = at.to_string();
     let back: ItemAt = s.parse()?;
     match (&back, at) {
-        (ItemAt::Person { .. }, _) if back == *at => Ok(s),
-        (ItemAt::Place { slot, holder, .. }, ItemAt::Place { slot: s2, holder: h2, .. }) if slot == s2 && holder == h2 => Ok(s),
-        _ => Err(ContractError::Parse { what: "item_at", reason: "does not re-parse".into() }),
+        (ItemAt::Person { .. } | ItemAt::In { .. }, _) if back == *at => Ok(s),
+        (
+            ItemAt::Place { slot, holder, .. },
+            ItemAt::Place {
+                slot: s2,
+                holder: h2,
+                ..
+            },
+        ) if slot == s2 && holder == h2 => Ok(s),
+        _ => Err(ContractError::Parse {
+            what: "item_at",
+            reason: "does not re-parse".into(),
+        }),
     }
 }
 
@@ -166,6 +213,12 @@ pub struct Item {
     pub grips: u8,
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
+    /// Seconds this thing has burnt so far, without the burning going on now (a torch, a candle, the oil of a lamp).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub burnt_s: f64,
+    /// Since when it burns: set with the state Lit, None otherwise (None on a lit thing: the start is not known).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lit_since: Option<Instant>,
 }
 
 fn one() -> u8 {
@@ -180,6 +233,13 @@ impl Item {
     pub fn moved(&self, at: ItemAt) -> Item {
         Item { at, ..self.clone() }
     }
+    /// Seconds it has burnt by `at`, the present fire included.
+    pub fn burnt_s_at(&self, at: Instant) -> f64 {
+        self.burnt_s
+            + self
+                .lit_since
+                .map_or(0.0, |t| at.since(t).as_ms().max(0) as f64 / 1000.0)
+    }
 }
 
 impl Record for Item {
@@ -190,7 +250,17 @@ impl Record for Item {
         e.opt_nonneg("item.clo", self.clo);
         e.opt_nonneg("item.soak", self.soak);
         e.rule(self.grips > 2, "item.grips", "0..=2 hands");
-        e.rule(self.lang.is_some() && self.text.is_none(), "item.lang", "a language without a text");
+        e.rule(
+            self.lang.is_some() && self.text.is_none(),
+            "item.lang",
+            "a language without a text",
+        );
+        e.nonneg("item.burnt_s", self.burnt_s);
+        e.rule(
+            self.lit_since.is_some() && self.state != ItemState::Lit,
+            "item.lit_since",
+            "only a lit thing burns",
+        );
         e.finish()
     }
 }
@@ -218,16 +288,64 @@ mod tests {
     fn location_grammar() {
         let p1 = ActorId::Person(PersonId(1));
         let hand: ItemAt = format!("hand:{}", PersonId(1)).parse().unwrap();
-        assert_eq!(hand, ItemAt::Person { slot: PersonSlot::Hand, holder: p1 });
+        assert_eq!(
+            hand,
+            ItemAt::Person {
+                slot: PersonSlot::Hand,
+                holder: p1
+            }
+        );
         let kitchen = PlaceId(5);
         let at: ItemAt = format!("place:{kitchen}@1.5,2").parse().unwrap();
-        assert_eq!(at, ItemAt::Place { slot: PlaceSlot::Place, holder: kitchen, pos: Some(Xy::new(1.5, 2.0)) });
-        assert_eq!(ItemAt::Place { slot: PlaceSlot::Place, holder: kitchen, pos: Some(Xy::new(1.0, 2.0)) }.to_string(), format!("place:{kitchen}@1,2"));
-        assert!(format!("hand:{}@1,2", PersonId(1)).parse::<ItemAt>().is_err());
+        assert_eq!(
+            at,
+            ItemAt::Place {
+                slot: PlaceSlot::Place,
+                holder: kitchen,
+                pos: Some(Xy::new(1.5, 2.0))
+            }
+        );
+        assert_eq!(
+            ItemAt::Place {
+                slot: PlaceSlot::Place,
+                holder: kitchen,
+                pos: Some(Xy::new(1.0, 2.0))
+            }
+            .to_string(),
+            format!("place:{kitchen}@1,2")
+        );
+        assert!(format!("hand:{}@1,2", PersonId(1))
+            .parse::<ItemAt>()
+            .is_err());
         assert!("pocket:x".parse::<ItemAt>().is_err());
         assert!("hand:".parse::<ItemAt>().is_err());
         assert!(at_of(&at).is_ok());
         assert!(at.to_string().parse::<ItemAt>().unwrap() == at);
+    }
+
+    #[test]
+    fn a_thing_lies_in_a_container() {
+        let chest = ItemId(9);
+        let at = ItemAt::In { container: chest };
+        assert_eq!(at.to_string(), format!("in:{chest}"));
+        assert_eq!(at.to_string().parse::<ItemAt>().unwrap(), at);
+        assert_eq!(at_of(&at).unwrap(), at.to_string());
+        assert_eq!((at.container(), at.holder_actor()), (Some(chest), None));
+        assert_eq!(
+            ItemAt::Place {
+                slot: PlaceSlot::Place,
+                holder: PlaceId(5),
+                pos: None
+            }
+            .container(),
+            None
+        );
+        assert!("in:".parse::<ItemAt>().is_err());
+        assert!(format!("in:{chest}@1,2").parse::<ItemAt>().is_err());
+        assert!(format!("in:{}", PersonId(1)).parse::<ItemAt>().is_err());
+        let j = serde_json::to_string(&at).unwrap();
+        assert_eq!(j, r#"{"in":{"container":9}}"#);
+        assert_eq!(serde_json::from_str::<ItemAt>(&j).unwrap(), at);
     }
 
     #[test]
@@ -238,7 +356,10 @@ mod tests {
             mass_kg: 1.2,
             size: ItemSize::Small,
             owner: None,
-            at: ItemAt::Person { slot: PersonSlot::Sheath, holder: ActorId::Person(PersonId(1)) },
+            at: ItemAt::Person {
+                slot: PersonSlot::Sheath,
+                holder: ActorId::Person(PersonId(1)),
+            },
             state: ItemState::Whole,
             spec: SpecKey::new("knife").unwrap(),
             text: None,
@@ -248,14 +369,80 @@ mod tests {
             soak: None,
             grips: 1,
             hidden: false,
+            burnt_s: 0.0,
+            lit_since: None,
         };
         assert!(it.check().is_ok());
         let j = to_json(&it).unwrap();
-        assert!(!j.contains("grips") && !j.contains("hidden"), "sparse like every record (B8)");
+        assert!(
+            !j.contains("grips")
+                && !j.contains("hidden")
+                && !j.contains("burnt_s")
+                && !j.contains("lit_since"),
+            "sparse like every record (B8)"
+        );
         assert_eq!(parse::<Item>(&j).unwrap(), it);
-        assert!(Item { mass_kg: 0.0, ..it.clone() }.check().is_err());
-        assert!(Item { grips: 3, ..it.clone() }.check().is_err());
-        let moved = it.moved(ItemAt::Place { slot: PlaceSlot::Place, holder: PlaceId(3), pos: None });
+        assert!(Item {
+            mass_kg: 0.0,
+            ..it.clone()
+        }
+        .check()
+        .is_err());
+        assert!(Item {
+            grips: 3,
+            ..it.clone()
+        }
+        .check()
+        .is_err());
+        let moved = it.moved(ItemAt::Place {
+            slot: PlaceSlot::Place,
+            holder: PlaceId(3),
+            pos: None,
+        });
         assert_eq!(moved.id, it.id);
+        // a candle: it burnt ten minutes before and is lit again at minute 100
+        let lit = Item {
+            state: ItemState::Lit,
+            burnt_s: 600.0,
+            lit_since: Some(Instant::at_minute(100)),
+            ..it.clone()
+        };
+        assert!(lit.check().is_ok());
+        assert_eq!(parse::<Item>(&to_json(&lit).unwrap()).unwrap(), lit);
+        assert_eq!(lit.burnt_s_at(Instant::at_minute(102)), 720.0);
+        assert_eq!(
+            lit.burnt_s_at(Instant::at_minute(90)),
+            600.0,
+            "never less than it had"
+        );
+        assert_eq!(
+            Item {
+                lit_since: None,
+                ..lit.clone()
+            }
+            .burnt_s_at(Instant::at_minute(102)),
+            600.0
+        );
+        assert!(
+            Item {
+                lit_since: None,
+                ..lit.clone()
+            }
+            .check()
+            .is_ok(),
+            "lit by hand, the start not known"
+        );
+        assert!(Item {
+            state: ItemState::Whole,
+            ..lit.clone()
+        }
+        .check()
+        .is_err());
+        assert!(Item {
+            burnt_s: -1.0,
+            ..it.clone()
+        }
+        .check()
+        .is_err());
     }
 }

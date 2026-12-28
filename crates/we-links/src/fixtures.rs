@@ -3,11 +3,12 @@
 
 use crate::ids::{ActionId, Target};
 use crate::registry::{LinkRegistry, LinkWorld, LinkWorldData};
-use crate::scene::{Intent, Scene, SceneActor, SceneItem};
+use crate::scene::{Intent, Scene, SceneActor, SceneItem, SpeciesBody};
 use we_contracts::config::BarePlace;
 use we_contracts::env::{EnvPoint, GroundAt, PlacePhysics};
-use we_contracts::keys::{ItemId, PlaceId, SideId};
+use we_contracts::keys::{ItemId, PlaceId, SideId, SpeciesId};
 use we_contracts::scales::{Footing, ItemKind, ItemState, PersonSlot, SceneKind, Surface};
+use we_contracts::world::SpeciesProfile;
 use we_core::geo::Xy;
 use we_core::id::{ActorId, PersonId, WorldSeed};
 use we_core::time::Instant;
@@ -40,7 +41,12 @@ pub fn env() -> EnvPoint {
         lux: 10_000.0,
         is_day: true,
         water: None,
-        ground: GroundAt { footing: Footing::Good, slope_deg: 0.0, surface: Surface::Dry, snow_we_mm: 0.0 },
+        ground: GroundAt {
+            footing: Footing::Good,
+            slope_deg: 0.0,
+            surface: Surface::Dry,
+            snow_we_mm: 0.0,
+        },
         cover: vec![],
         indoors: false,
         heat_sources: vec![],
@@ -63,7 +69,17 @@ pub fn place() -> (PlacePhysics, f64) {
 /// An outdoor 20 m scene with moments of 6 s and the standard env.
 pub fn scene(key: &str) -> Scene {
     let (air, sun) = place();
-    let mut s = Scene::new(SEED, key, SceneKind::Daily, PlaceId(1), start(), 6.0, 20.0, &air, sun);
+    let mut s = Scene::new(
+        SEED,
+        key,
+        SceneKind::Daily,
+        PlaceId(1),
+        start(),
+        6.0,
+        20.0,
+        &air,
+        sun,
+    );
     s.env = Some(env());
     s.outside = Some(env());
     s
@@ -72,7 +88,17 @@ pub fn scene(key: &str) -> Scene {
 /// The same indoors (a 6 m room).
 pub fn room(key: &str) -> Scene {
     let (air, sun) = place();
-    let mut s = Scene::new(SEED, key, SceneKind::Daily, PlaceId(1), start(), 6.0, 6.0, &air, sun);
+    let mut s = Scene::new(
+        SEED,
+        key,
+        SceneKind::Daily,
+        PlaceId(1),
+        start(),
+        6.0,
+        6.0,
+        &air,
+        sun,
+    );
     let mut e = env();
     e.indoors = true;
     e.wind_ms = 0.0;
@@ -105,7 +131,11 @@ pub fn give(s: &mut Scene, n: u64, spec: &str, kind: ItemKind, kg: f64, to: Acto
     it.slot = Some(PersonSlot::Hand);
     s.items.insert(id, it);
     let a = s.actors.get_mut(&to).unwrap();
-    let h = a.hands.iter_mut().find(|h| h.is_none()).expect("a free hand");
+    let h = a
+        .hands
+        .iter_mut()
+        .find(|h| h.is_none())
+        .expect("a free hand");
     *h = Some(id);
     id
 }
@@ -114,7 +144,10 @@ pub fn give(s: &mut Scene, n: u64, spec: &str, kind: ItemKind, kg: f64, to: Acto
 pub fn by_hand(action: ActionId, item: ItemId) -> Intent {
     let p = we_body::params::BodyParams::default();
     let hands = crate::timing::HandSeconds::of(&we_body::timing::TimingView::reference(&p), &p);
-    Intent { hands: Some(hands), ..Intent::new(action, Target::Item(item)) }
+    Intent {
+        hands: Some(hands),
+        ..Intent::new(action, Target::Item(item))
+    }
 }
 
 /// A lit torch (0.5 kg timber, 45 min) in the hand of an actor.
@@ -139,29 +172,142 @@ pub fn plank(s: &mut Scene, n: u64, kg: f64, to: ActorId) -> ItemId {
     id
 }
 
-/// The genesis planet of seed 1 with a biosphere of native species: (species id, manipulator grade).
+/// The genesis planet of seed 1 with a biosphere of native species that are human but for their hands:
+/// (species id, manipulator grade).
 pub fn native_model(natives: &[(u64, f64)]) -> std::sync::Arc<we_cosmos::PlanetModel> {
+    let row = |(id, manipulator): &(u64, f64)| SpeciesProfile {
+        species_id: SpeciesId(*id),
+        is_human: false,
+        manipulator: *manipulator,
+        ..we_cosmos::life::species::human_profile()
+    };
+    native_planet(natives.iter().map(row).collect())
+}
+
+/// Four native peoples by their body plan: what they signal with, what they sense, and what their bodies
+/// can do.
+pub(crate) fn people_of(id: u64, plan: &str) -> SpeciesProfile {
+    use we_contracts::scales::Sense::{Hearing, Light, Sight, Smell, Vibration};
+    use we_contracts::scales::Signal;
+    let h = SpeciesProfile {
+        species_id: SpeciesId(id),
+        is_human: false,
+        ..we_cosmos::life::species::human_profile()
+    };
+    let (signals, senses): (Vec<Signal>, Vec<_>) = match plan {
+        "flyer" => (
+            vec![Signal::Whistle, Signal::Gesture],
+            vec![(Sight, 16.0), (Hearing, 9.0)],
+        ),
+        "many_legged" => (
+            vec![Signal::Scent, Signal::VibrationSignal],
+            vec![(Sight, 6.0), (Smell, 8.0), (Vibration, 8.0)],
+        ),
+        "burrower" => (
+            vec![Signal::VibrationSignal, Signal::Scent, Signal::Whistle],
+            vec![(Hearing, 7.0), (Smell, 9.0), (Vibration, 10.0)],
+        ),
+        "plantlike" => (
+            vec![Signal::Scent, Signal::VibrationSignal],
+            vec![(Light, 10.0), (Smell, 6.0), (Vibration, 5.0)],
+        ),
+        _ => panic!("{plan}"),
+    };
+    let base = SpeciesProfile {
+        communication: signals[0].class(),
+        signals,
+        senses: senses.into_iter().collect(),
+        ..h
+    };
+    match plan {
+        "flyer" => SpeciesProfile {
+            manipulator: 0.4,
+            fire: false,
+            pace: 2.5,
+            ..base
+        },
+        "plantlike" => SpeciesProfile {
+            manipulator: 0.3,
+            fire: false,
+            pace: 0.015,
+            run: false,
+            swim: false,
+            dig: false,
+            ..base
+        },
+        "burrower" => SpeciesProfile {
+            manipulator: 0.55,
+            pace: 0.5,
+            ..base
+        },
+        _ => base,
+    }
+}
+
+/// What a country knows of its own year: its army and whom it is at war with.
+pub(crate) fn polity_now(
+    st: &WorldState,
+    polity: u32,
+    army: u64,
+    wars: &[u32],
+) -> we_sim::polity::PolityNow {
+    use we_contracts::keys::PolityId;
+    we_sim::polity::PolityNow {
+        year: st.now.year(),
+        polity: PolityId(polity),
+        wars: wars.iter().map(|w| PolityId(*w)).collect(),
+        allies: Default::default(),
+        army,
+        conscription: we_contracts::world_acts::LevyWay::Levy,
+        guard: 0,
+        since: Default::default(),
+        war_year: (!wars.is_empty()).then(|| st.now.year()),
+        food_months: None,
+        state: None,
+    }
+}
+
+/// Makes a scene actor one of a people of [`people_of`], with a grown body.
+pub(crate) fn make_native(s: &mut Scene, a: ActorId, id: u64, plan: &str) {
+    let profile = people_of(id, plan);
+    let card = we_cosmos::life::service::species_card(&profile, 30.0);
+    s.actors.get_mut(&a).unwrap().species = Some(SpeciesBody { profile, card });
+}
+
+/// The genesis planet of seed 1 with these native species, in equal shares.
+pub(crate) fn native_planet(
+    species: Vec<SpeciesProfile>,
+) -> std::sync::Arc<we_cosmos::PlanetModel> {
     use we_contracts::genesis::GenesisSpec;
-    use we_contracts::keys::SpeciesId;
-    use we_contracts::world::{Biosphere, CosmicYear, SpeciesProfile};
+    use we_contracts::world::{Biosphere, CosmicYear};
     use we_cosmos::{CosmosConfig, PlanetCosmosService};
-    let cosmos = PlanetCosmosService::new(CosmosConfig { subdiv: 2, ..CosmosConfig::default() }).unwrap();
-    let planet = cosmos.try_genesis_world(WorldSeed(1), &GenesisSpec::default()).unwrap();
+    let cosmos = PlanetCosmosService::new(CosmosConfig {
+        subdiv: 2,
+        ..CosmosConfig::default()
+    })
+    .unwrap();
+    let planet = cosmos
+        .try_genesis_world(WorldSeed(1), &GenesisSpec::default())
+        .unwrap();
     let mut model = we_cosmos::assemble(&cosmos, &planet).unwrap();
-    let species = natives.iter().map(|(id, manipulator)| SpeciesProfile { species_id: SpeciesId(*id), is_human: false, manipulator: *manipulator, ..we_cosmos::life::species::human_profile() });
+    let shares = vec![1.0 / species.len() as f64; species.len()];
     model.biosphere = Some(Biosphere {
         planet: model.refs.clone(),
         epoch: 0,
         year: CosmicYear(0.0),
-        species: species.collect(),
-        shares: vec![1.0 / natives.len() as f64; natives.len()],
+        species,
+        shares,
         genesis: true,
     });
     std::sync::Arc::new(model)
 }
 
 /// Starts a scene with the standard registry.
-pub fn begin(s: &mut Scene, st: &mut WorldState, data: &mut LinkWorldData) -> &'static LinkRegistry {
+pub fn begin(
+    s: &mut Scene,
+    st: &mut WorldState,
+    data: &mut LinkWorldData,
+) -> &'static LinkRegistry {
     let reg = crate::registry::standard();
     let mut w = LinkWorld::new(st, data);
     reg.install(&mut w).unwrap();

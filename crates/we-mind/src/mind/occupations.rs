@@ -52,99 +52,661 @@ pub const DEFAULT_SKILLS: &[S] = &[S::ATTENTION, S::INSIGHT, S::PERSUASION, S::C
 
 /// The table, sorted by nothing in particular: lookups go through `occupation`.
 pub const OCCUPATIONS: &[OccupationRow] = &[
-    occ!("shop_assistant", [ATTENTION, PERSUASION, INSIGHT, DECEPTION, COMPOSURE], 800, false, Shop),
-    occ!("nurse", [SURGERY, ATTENTION, INSIGHT, COMPOSURE], 950, false, Clinic),
-    occ!("teacher", [PERSUASION, INSIGHT, COMPOSURE, ATTENTION], 1000, true, School),
-    occ!("nursery_teacher", [ATTENTION, INSIGHT, PERSUASION, COMPOSURE, ATHLETICS], 850, false, School),
-    occ!("cook", [CRAFT, ATTENTION, ATHLETICS, COMPOSURE], 850, false, Kitchen),
-    occ!("hairdresser", [CRAFT, INSIGHT, PERSUASION, ATTENTION], 800, false, Shop),
-    occ!("postman", [ATHLETICS, ATTENTION, DODGE, PERSUASION], 800, false, Road),
-    occ!("social_worker", [INSIGHT, PERSUASION, COMPOSURE, ATTENTION], 850, false, Office),
-    occ!("accountant", [ATTENTION, INSIGHT, DECEPTION, COMPOSURE], 1200, true, Office),
-    occ!("pharmacist", [ATTENTION, CRAFT, INSIGHT, SURGERY], 1150, true, Clinic),
-    occ!("administrator", [PERSUASION, INSIGHT, ATTENTION, COMPOSURE, DECEPTION], 1100, true, Office),
-    occ!("lab_assistant", [ATTENTION, CRAFT, COMPOSURE, SURGERY], 900, false, Workshop),
-    occ!("delivery_dispatcher", [ATTENTION, COMPOSURE, PERSUASION, INSIGHT], 900, false, Office),
-    occ!("lawyer", [PERSUASION, INSIGHT, DECEPTION, ATTENTION, COMPOSURE], 1600, true, Office),
-    occ!("cost_engineer", [ATTENTION, CRAFT, INSIGHT, COMPOSURE], 1300, true, Office),
-    occ!("programmer", [ATTENTION, CRAFT, COMPOSURE, INSIGHT], 1500, true, Office),
-    occ!("designer", [CRAFT, ATTENTION, INSIGHT, PERSUASION], 1200, false, Workshop),
-    occ!("translator", [ATTENTION, INSIGHT, PERSUASION, COMPOSURE], 1100, true, Office),
-    occ!("journalist", [PERSUASION, INSIGHT, DECEPTION, ATTENTION, STEALTH], 1100, true, Office),
-    occ!("resident_doctor", [SURGERY, ATTENTION, INSIGHT, COMPOSURE, PERSUASION], 1400, true, Clinic),
-    occ!("freight_dispatcher", [ATTENTION, COMPOSURE, PERSUASION, ATHLETICS], 950, false, Office),
-    occ!("customs_declarant", [ATTENTION, INSIGHT, DECEPTION, PERSUASION], 1100, true, Office),
-    occ!("fish_plant_technologist", [CRAFT, ATTENTION, COMPOSURE, ATHLETICS], 1000, false, Workshop),
-    occ!("fishery_inspector", [ATTENTION, STEALTH, ATHLETICS, FIREARMS, INSIGHT, COMPOSURE], 1050, false, Water),
-    occ!("fish_farm_worker", [ATHLETICS, CRAFT, ATTENTION, CLIMBING], 750, false, Water),
-    occ!("hydrologist", [ATTENTION, ATHLETICS, CRAFT, CLIMBING], 1150, true, Water),
-    occ!("water_plant_operator", [ATTENTION, CRAFT, COMPOSURE, ATHLETICS], 950, false, Workshop),
-    occ!("river_dispatcher", [ATTENTION, COMPOSURE, PERSUASION, INSIGHT], 950, false, Office),
-    occ!("ferry_keeper", [ATHLETICS, ATTENTION, CRAFT, CLIMBING], 800, false, Water),
-    occ!("road_foreman", [ATHLETICS, CRAFT, ATTENTION, COMPOSURE, CLIMBING], 1000, false, Road),
-    occ!("mine_surveyor", [ATTENTION, CLIMBING, CRAFT, ATHLETICS], 1150, true, Field),
-    occ!("assay_lab_assistant", [ATTENTION, CRAFT, COMPOSURE, INSIGHT], 900, false, Workshop),
-    occ!("salt_works_lab_assistant", [ATTENTION, CRAFT, COMPOSURE, ATHLETICS], 850, false, Workshop),
-    occ!("merchandiser", [ATTENTION, PERSUASION, INSIGHT, DECEPTION], 1000, false, Shop),
-    occ!("agronomist", [ATTENTION, CRAFT, ATHLETICS, INSIGHT], 1100, true, Field),
-    occ!("veterinary_assistant", [SURGERY, ATTENTION, WRESTLING, COMPOSURE, ATHLETICS], 900, false, Field),
-    occ!("farm_worker", [ATHLETICS, CRAFT, WRESTLING, ATTENTION], 700, false, Field),
-    occ!("warrior", [MELEE, PARRY, DODGE, WRESTLING, ATHLETICS, COMPOSURE], 1000, false, Barracks),
-    occ!("retainer", [MELEE, PARRY, WRESTLING, DODGE, COMPOSURE, ATHLETICS], 1100, false, Barracks),
-    occ!("militiaman", [MELEE, ATHLETICS, PARRY, CRAFT], 700, false, Field),
-    occ!("spearman", [MELEE, PARRY, ATHLETICS, COMPOSURE], 850, false, Barracks),
-    occ!("archer", [ARCHERY, ATTENTION, ATHLETICS, DODGE, COMPOSURE], 900, false, Barracks),
-    occ!("rifleman", [FIREARMS, ATTENTION, DODGE, COMPOSURE, ATHLETICS], 950, false, Barracks),
-    occ!("guard", [MELEE, ATTENTION, WRESTLING, INSIGHT, COMPOSURE], 900, false, Barracks),
-    occ!("decurion", [MELEE, PARRY, PERSUASION, COMPOSURE, ATTENTION, INSIGHT], 1200, false, Barracks),
-    occ!("centurion", [PERSUASION, COMPOSURE, INSIGHT, MELEE, PARRY, ATTENTION], 1500, false, Barracks),
-    occ!("bandit", [MELEE, STEALTH, DODGE, DECEPTION, WRESTLING], 600, false, Wild),
-    occ!("hunter", [ARCHERY, STEALTH, ATTENTION, ATHLETICS, CRAFT], 800, false, Wild),
-    occ!("smith", [CRAFT, ATHLETICS, MELEE, ATTENTION], 1100, false, Workshop),
-    occ!("fisher", [ATHLETICS, CRAFT, ATTENTION, CLIMBING], 750, false, Water),
-    occ!("boatman", [ATHLETICS, CRAFT, ATTENTION, COMPOSURE], 800, false, Water),
-    occ!("carrier", [ATHLETICS, CRAFT, ATTENTION, PERSUASION], 800, false, Road),
-    occ!("sailor", [ATHLETICS, CLIMBING, CRAFT, WRESTLING, COMPOSURE], 900, false, Water),
-    occ!("farmer", [ATHLETICS, CRAFT, ATTENTION, INSIGHT], 800, false, Field),
-    occ!("weaver", [CRAFT, ATTENTION, COMPOSURE, INSIGHT], 750, false, Home),
+    occ!(
+        "shop_assistant",
+        [ATTENTION, PERSUASION, INSIGHT, DECEPTION, COMPOSURE],
+        800,
+        false,
+        Shop
+    ),
+    occ!(
+        "nurse",
+        [SURGERY, ATTENTION, INSIGHT, COMPOSURE],
+        950,
+        false,
+        Clinic
+    ),
+    occ!(
+        "teacher",
+        [PERSUASION, INSIGHT, COMPOSURE, ATTENTION],
+        1000,
+        true,
+        School
+    ),
+    occ!(
+        "nursery_teacher",
+        [ATTENTION, INSIGHT, PERSUASION, COMPOSURE, ATHLETICS],
+        850,
+        false,
+        School
+    ),
+    occ!(
+        "cook",
+        [CRAFT, ATTENTION, ATHLETICS, COMPOSURE],
+        850,
+        false,
+        Kitchen
+    ),
+    occ!(
+        "hairdresser",
+        [CRAFT, INSIGHT, PERSUASION, ATTENTION],
+        800,
+        false,
+        Shop
+    ),
+    occ!(
+        "postman",
+        [ATHLETICS, ATTENTION, DODGE, PERSUASION],
+        800,
+        false,
+        Road
+    ),
+    occ!(
+        "social_worker",
+        [INSIGHT, PERSUASION, COMPOSURE, ATTENTION],
+        850,
+        false,
+        Office
+    ),
+    occ!(
+        "accountant",
+        [ATTENTION, INSIGHT, DECEPTION, COMPOSURE],
+        1200,
+        true,
+        Office
+    ),
+    occ!(
+        "pharmacist",
+        [ATTENTION, CRAFT, INSIGHT, SURGERY],
+        1150,
+        true,
+        Clinic
+    ),
+    occ!(
+        "administrator",
+        [PERSUASION, INSIGHT, ATTENTION, COMPOSURE, DECEPTION],
+        1100,
+        true,
+        Office
+    ),
+    occ!(
+        "lab_assistant",
+        [ATTENTION, CRAFT, COMPOSURE, SURGERY],
+        900,
+        false,
+        Workshop
+    ),
+    occ!(
+        "delivery_dispatcher",
+        [ATTENTION, COMPOSURE, PERSUASION, INSIGHT],
+        900,
+        false,
+        Office
+    ),
+    occ!(
+        "lawyer",
+        [PERSUASION, INSIGHT, DECEPTION, ATTENTION, COMPOSURE],
+        1600,
+        true,
+        Office
+    ),
+    occ!(
+        "cost_engineer",
+        [ATTENTION, CRAFT, INSIGHT, COMPOSURE],
+        1300,
+        true,
+        Office
+    ),
+    occ!(
+        "programmer",
+        [ATTENTION, CRAFT, COMPOSURE, INSIGHT],
+        1500,
+        true,
+        Office
+    ),
+    occ!(
+        "designer",
+        [CRAFT, ATTENTION, INSIGHT, PERSUASION],
+        1200,
+        false,
+        Workshop
+    ),
+    occ!(
+        "translator",
+        [ATTENTION, INSIGHT, PERSUASION, COMPOSURE],
+        1100,
+        true,
+        Office
+    ),
+    occ!(
+        "journalist",
+        [PERSUASION, INSIGHT, DECEPTION, ATTENTION, STEALTH],
+        1100,
+        true,
+        Office
+    ),
+    occ!(
+        "resident_doctor",
+        [SURGERY, ATTENTION, INSIGHT, COMPOSURE, PERSUASION],
+        1400,
+        true,
+        Clinic
+    ),
+    occ!(
+        "freight_dispatcher",
+        [ATTENTION, COMPOSURE, PERSUASION, ATHLETICS],
+        950,
+        false,
+        Office
+    ),
+    occ!(
+        "customs_declarant",
+        [ATTENTION, INSIGHT, DECEPTION, PERSUASION],
+        1100,
+        true,
+        Office
+    ),
+    occ!(
+        "fish_plant_technologist",
+        [CRAFT, ATTENTION, COMPOSURE, ATHLETICS],
+        1000,
+        false,
+        Workshop
+    ),
+    occ!(
+        "fishery_inspector",
+        [ATTENTION, STEALTH, ATHLETICS, FIREARMS, INSIGHT, COMPOSURE],
+        1050,
+        false,
+        Water
+    ),
+    occ!(
+        "fish_farm_worker",
+        [ATHLETICS, CRAFT, ATTENTION, CLIMBING],
+        750,
+        false,
+        Water
+    ),
+    occ!(
+        "hydrologist",
+        [ATTENTION, ATHLETICS, CRAFT, CLIMBING],
+        1150,
+        true,
+        Water
+    ),
+    occ!(
+        "water_plant_operator",
+        [ATTENTION, CRAFT, COMPOSURE, ATHLETICS],
+        950,
+        false,
+        Workshop
+    ),
+    occ!(
+        "river_dispatcher",
+        [ATTENTION, COMPOSURE, PERSUASION, INSIGHT],
+        950,
+        false,
+        Office
+    ),
+    occ!(
+        "ferry_keeper",
+        [ATHLETICS, ATTENTION, CRAFT, CLIMBING],
+        800,
+        false,
+        Water
+    ),
+    occ!(
+        "road_foreman",
+        [ATHLETICS, CRAFT, ATTENTION, COMPOSURE, CLIMBING],
+        1000,
+        false,
+        Road
+    ),
+    occ!(
+        "mine_surveyor",
+        [ATTENTION, CLIMBING, CRAFT, ATHLETICS],
+        1150,
+        true,
+        Field
+    ),
+    occ!(
+        "assay_lab_assistant",
+        [ATTENTION, CRAFT, COMPOSURE, INSIGHT],
+        900,
+        false,
+        Workshop
+    ),
+    occ!(
+        "salt_works_lab_assistant",
+        [ATTENTION, CRAFT, COMPOSURE, ATHLETICS],
+        850,
+        false,
+        Workshop
+    ),
+    occ!(
+        "merchandiser",
+        [ATTENTION, PERSUASION, INSIGHT, DECEPTION],
+        1000,
+        false,
+        Shop
+    ),
+    occ!(
+        "agronomist",
+        [ATTENTION, CRAFT, ATHLETICS, INSIGHT],
+        1100,
+        true,
+        Field
+    ),
+    occ!(
+        "veterinary_assistant",
+        [SURGERY, ATTENTION, WRESTLING, COMPOSURE, ATHLETICS],
+        900,
+        false,
+        Field
+    ),
+    occ!(
+        "farm_worker",
+        [ATHLETICS, CRAFT, WRESTLING, ATTENTION],
+        700,
+        false,
+        Field
+    ),
+    occ!(
+        "warrior",
+        [MELEE, PARRY, DODGE, WRESTLING, ATHLETICS, COMPOSURE],
+        1000,
+        false,
+        Barracks
+    ),
+    occ!(
+        "retainer",
+        [MELEE, PARRY, WRESTLING, DODGE, COMPOSURE, ATHLETICS],
+        1100,
+        false,
+        Barracks
+    ),
+    occ!(
+        "militiaman",
+        [MELEE, ATHLETICS, PARRY, CRAFT],
+        700,
+        false,
+        Field
+    ),
+    occ!(
+        "spearman",
+        [MELEE, PARRY, ATHLETICS, COMPOSURE],
+        850,
+        false,
+        Barracks
+    ),
+    occ!(
+        "archer",
+        [ARCHERY, ATTENTION, ATHLETICS, DODGE, COMPOSURE],
+        900,
+        false,
+        Barracks
+    ),
+    occ!(
+        "rifleman",
+        [FIREARMS, ATTENTION, DODGE, COMPOSURE, ATHLETICS],
+        950,
+        false,
+        Barracks
+    ),
+    occ!(
+        "guard",
+        [MELEE, ATTENTION, WRESTLING, INSIGHT, COMPOSURE],
+        900,
+        false,
+        Barracks
+    ),
+    occ!(
+        "decurion",
+        [MELEE, PARRY, PERSUASION, COMPOSURE, ATTENTION, INSIGHT],
+        1200,
+        false,
+        Barracks
+    ),
+    occ!(
+        "centurion",
+        [PERSUASION, COMPOSURE, INSIGHT, MELEE, PARRY, ATTENTION],
+        1500,
+        false,
+        Barracks
+    ),
+    occ!(
+        "bandit",
+        [MELEE, STEALTH, DODGE, DECEPTION, WRESTLING],
+        600,
+        false,
+        Wild
+    ),
+    occ!(
+        "hunter",
+        [ARCHERY, STEALTH, ATTENTION, ATHLETICS, CRAFT],
+        800,
+        false,
+        Wild
+    ),
+    occ!(
+        "smith",
+        [CRAFT, ATHLETICS, MELEE, ATTENTION],
+        1100,
+        false,
+        Workshop
+    ),
+    occ!(
+        "fisher",
+        [ATHLETICS, CRAFT, ATTENTION, CLIMBING],
+        750,
+        false,
+        Water
+    ),
+    occ!(
+        "boatman",
+        [ATHLETICS, CRAFT, ATTENTION, COMPOSURE],
+        800,
+        false,
+        Water
+    ),
+    occ!(
+        "carrier",
+        [ATHLETICS, CRAFT, ATTENTION, PERSUASION],
+        800,
+        false,
+        Road
+    ),
+    occ!(
+        "sailor",
+        [ATHLETICS, CLIMBING, CRAFT, WRESTLING, COMPOSURE],
+        900,
+        false,
+        Water
+    ),
+    occ!(
+        "farmer",
+        [ATHLETICS, CRAFT, ATTENTION, INSIGHT],
+        800,
+        false,
+        Field
+    ),
+    occ!(
+        "weaver",
+        [CRAFT, ATTENTION, COMPOSURE, INSIGHT],
+        750,
+        false,
+        Home
+    ),
     // [NEW] writer occupations of Py WRITER_JOBS without a skill row.
-    occ!("scribe", [ATTENTION, CRAFT, INSIGHT, COMPOSURE], 1100, true, Office),
-    occ!("clerk", [ATTENTION, INSIGHT, PERSUASION, COMPOSURE], 1000, true, Office),
-    occ!("priest", [PERSUASION, INSIGHT, COMPOSURE, ATTENTION], 1100, true, Temple),
-    occ!("merchant", [PERSUASION, INSIGHT, DECEPTION, ATTENTION, COMPOSURE], 1400, true, Shop),
-    occ!("doctor", [SURGERY, ATTENTION, INSIGHT, COMPOSURE, PERSUASION], 1600, true, Clinic),
-    occ!("secretary", [ATTENTION, PERSUASION, COMPOSURE, INSIGHT], 950, true, Office),
-    occ!("librarian", [ATTENTION, INSIGHT, COMPOSURE, CRAFT], 900, true, Office),
-    occ!("student", [ATTENTION, INSIGHT, PERSUASION, CRAFT], 0, true, School),
-    occ!("scholar", [ATTENTION, INSIGHT, PERSUASION, COMPOSURE], 1200, true, School),
-    occ!("engineer", [ATTENTION, CRAFT, INSIGHT, COMPOSURE, CLIMBING], 1400, true, Workshop),
+    occ!(
+        "scribe",
+        [ATTENTION, CRAFT, INSIGHT, COMPOSURE],
+        1100,
+        true,
+        Office
+    ),
+    occ!(
+        "clerk",
+        [ATTENTION, INSIGHT, PERSUASION, COMPOSURE],
+        1000,
+        true,
+        Office
+    ),
+    occ!(
+        "priest",
+        [PERSUASION, INSIGHT, COMPOSURE, ATTENTION],
+        1100,
+        true,
+        Temple
+    ),
+    occ!(
+        "merchant",
+        [PERSUASION, INSIGHT, DECEPTION, ATTENTION, COMPOSURE],
+        1400,
+        true,
+        Shop
+    ),
+    occ!(
+        "doctor",
+        [SURGERY, ATTENTION, INSIGHT, COMPOSURE, PERSUASION],
+        1600,
+        true,
+        Clinic
+    ),
+    occ!(
+        "secretary",
+        [ATTENTION, PERSUASION, COMPOSURE, INSIGHT],
+        950,
+        true,
+        Office
+    ),
+    occ!(
+        "librarian",
+        [ATTENTION, INSIGHT, COMPOSURE, CRAFT],
+        900,
+        true,
+        Office
+    ),
+    occ!(
+        "student",
+        [ATTENTION, INSIGHT, PERSUASION, CRAFT],
+        0,
+        true,
+        School
+    ),
+    occ!(
+        "scholar",
+        [ATTENTION, INSIGHT, PERSUASION, COMPOSURE],
+        1200,
+        true,
+        School
+    ),
+    occ!(
+        "engineer",
+        [ATTENTION, CRAFT, INSIGHT, COMPOSURE, CLIMBING],
+        1400,
+        true,
+        Workshop
+    ),
     // [NEW] Pre-industrial rows of the we-society household pack that had no skill row (WB-10:
     // genesis households draw these occupations). Income levels as above. // [unverified]
-    occ!("herder", [ATHLETICS, ATTENTION, CRAFT, INSIGHT], 750, false, Field),
-    occ!("ploughman", [ATHLETICS, CRAFT, ATTENTION, COMPOSURE], 800, false, Field),
-    occ!("woodcutter", [ATHLETICS, CRAFT, CLIMBING, ATTENTION], 750, false, Wild),
-    occ!("charcoal_burner", [CRAFT, ATTENTION, ATHLETICS, COMPOSURE], 700, false, Wild),
-    occ!("beekeeper", [CRAFT, ATTENTION, COMPOSURE, CLIMBING], 800, false, Field),
-    occ!("thatcher", [CRAFT, CLIMBING, ATHLETICS, ATTENTION], 800, false, Road),
-    occ!("potter", [CRAFT, ATTENTION, INSIGHT, COMPOSURE], 850, false, Workshop),
-    occ!("carpenter", [CRAFT, ATHLETICS, ATTENTION, INSIGHT], 950, false, Workshop),
-    occ!("tanner", [CRAFT, ATHLETICS, ATTENTION, COMPOSURE], 800, false, Workshop),
-    occ!("shoemaker", [CRAFT, ATTENTION, INSIGHT, PERSUASION], 850, false, Workshop),
-    occ!("tailor", [CRAFT, ATTENTION, INSIGHT, PERSUASION], 850, false, Workshop),
-    occ!("cooper", [CRAFT, ATHLETICS, ATTENTION, INSIGHT], 950, false, Workshop),
-    occ!("wheelwright", [CRAFT, ATHLETICS, ATTENTION, INSIGHT, COMPOSURE], 1050, false, Workshop),
-    occ!("mason", [CRAFT, ATHLETICS, CLIMBING, ATTENTION], 1000, false, Road),
-    occ!("miller", [CRAFT, ATTENTION, PERSUASION, INSIGHT, ATHLETICS], 1100, false, Workshop),
-    occ!("brewer", [CRAFT, ATTENTION, INSIGHT, PERSUASION], 950, false, Kitchen),
-    occ!("baker", [CRAFT, ATTENTION, ATHLETICS, PERSUASION], 900, false, Kitchen),
-    occ!("butcher", [CRAFT, MELEE, ATHLETICS, ATTENTION], 950, false, Shop),
-    occ!("innkeeper", [PERSUASION, INSIGHT, ATTENTION, CRAFT, COMPOSURE], 1100, false, Kitchen),
-    occ!("healer", [SURGERY, INSIGHT, ATTENTION, PERSUASION], 950, false, Home),
-    occ!("midwife", [SURGERY, ATTENTION, INSIGHT, COMPOSURE], 900, false, Home),
-    occ!("ferryman", [ATHLETICS, CRAFT, ATTENTION, PERSUASION], 800, false, Water),
-    occ!("carter", [ATHLETICS, CRAFT, ATTENTION, PERSUASION], 800, false, Road),
-    occ!("miner", [ATHLETICS, CRAFT, CLIMBING, ATTENTION, COMPOSURE], 950, false, Wild),
-    occ!("salt_boiler", [CRAFT, ATHLETICS, ATTENTION, COMPOSURE], 800, false, Workshop),
+    occ!(
+        "herder",
+        [ATHLETICS, ATTENTION, CRAFT, INSIGHT],
+        750,
+        false,
+        Field
+    ),
+    occ!(
+        "ploughman",
+        [ATHLETICS, CRAFT, ATTENTION, COMPOSURE],
+        800,
+        false,
+        Field
+    ),
+    occ!(
+        "woodcutter",
+        [ATHLETICS, CRAFT, CLIMBING, ATTENTION],
+        750,
+        false,
+        Wild
+    ),
+    occ!(
+        "charcoal_burner",
+        [CRAFT, ATTENTION, ATHLETICS, COMPOSURE],
+        700,
+        false,
+        Wild
+    ),
+    occ!(
+        "beekeeper",
+        [CRAFT, ATTENTION, COMPOSURE, CLIMBING],
+        800,
+        false,
+        Field
+    ),
+    occ!(
+        "thatcher",
+        [CRAFT, CLIMBING, ATHLETICS, ATTENTION],
+        800,
+        false,
+        Road
+    ),
+    occ!(
+        "potter",
+        [CRAFT, ATTENTION, INSIGHT, COMPOSURE],
+        850,
+        false,
+        Workshop
+    ),
+    occ!(
+        "carpenter",
+        [CRAFT, ATHLETICS, ATTENTION, INSIGHT],
+        950,
+        false,
+        Workshop
+    ),
+    occ!(
+        "tanner",
+        [CRAFT, ATHLETICS, ATTENTION, COMPOSURE],
+        800,
+        false,
+        Workshop
+    ),
+    occ!(
+        "shoemaker",
+        [CRAFT, ATTENTION, INSIGHT, PERSUASION],
+        850,
+        false,
+        Workshop
+    ),
+    occ!(
+        "tailor",
+        [CRAFT, ATTENTION, INSIGHT, PERSUASION],
+        850,
+        false,
+        Workshop
+    ),
+    occ!(
+        "cooper",
+        [CRAFT, ATHLETICS, ATTENTION, INSIGHT],
+        950,
+        false,
+        Workshop
+    ),
+    occ!(
+        "wheelwright",
+        [CRAFT, ATHLETICS, ATTENTION, INSIGHT, COMPOSURE],
+        1050,
+        false,
+        Workshop
+    ),
+    occ!(
+        "mason",
+        [CRAFT, ATHLETICS, CLIMBING, ATTENTION],
+        1000,
+        false,
+        Road
+    ),
+    occ!(
+        "miller",
+        [CRAFT, ATTENTION, PERSUASION, INSIGHT, ATHLETICS],
+        1100,
+        false,
+        Workshop
+    ),
+    occ!(
+        "brewer",
+        [CRAFT, ATTENTION, INSIGHT, PERSUASION],
+        950,
+        false,
+        Kitchen
+    ),
+    occ!(
+        "baker",
+        [CRAFT, ATTENTION, ATHLETICS, PERSUASION],
+        900,
+        false,
+        Kitchen
+    ),
+    occ!(
+        "butcher",
+        [CRAFT, MELEE, ATHLETICS, ATTENTION],
+        950,
+        false,
+        Shop
+    ),
+    occ!(
+        "innkeeper",
+        [PERSUASION, INSIGHT, ATTENTION, CRAFT, COMPOSURE],
+        1100,
+        false,
+        Kitchen
+    ),
+    occ!(
+        "healer",
+        [SURGERY, INSIGHT, ATTENTION, PERSUASION],
+        950,
+        false,
+        Home
+    ),
+    occ!(
+        "midwife",
+        [SURGERY, ATTENTION, INSIGHT, COMPOSURE],
+        900,
+        false,
+        Home
+    ),
+    occ!(
+        "ferryman",
+        [ATHLETICS, CRAFT, ATTENTION, PERSUASION],
+        800,
+        false,
+        Water
+    ),
+    occ!(
+        "carter",
+        [ATHLETICS, CRAFT, ATTENTION, PERSUASION],
+        800,
+        false,
+        Road
+    ),
+    occ!(
+        "miner",
+        [ATHLETICS, CRAFT, CLIMBING, ATTENTION, COMPOSURE],
+        950,
+        false,
+        Wild
+    ),
+    // [NEW] Trades of the industrial tiers and of the locks. // [unverified]
+    occ!(
+        "driver",
+        [ATTENTION, CRAFT, COMPOSURE, ATHLETICS],
+        1000,
+        false,
+        Road
+    ),
+    occ!(
+        "docker",
+        [ATHLETICS, CRAFT, WRESTLING, ATTENTION, CLIMBING],
+        1100,
+        false,
+        Water
+    ),
+    occ!(
+        "lock_keeper",
+        [ATTENTION, CRAFT, ATHLETICS, COMPOSURE],
+        900,
+        false,
+        Water
+    ),
+    occ!(
+        "salt_boiler",
+        [CRAFT, ATHLETICS, ATTENTION, COMPOSURE],
+        800,
+        false,
+        Workshop
+    ),
 ];
 
 /// Row of an occupation id.
@@ -199,7 +761,10 @@ pub struct OccupationTable {
 impl Default for OccupationTable {
     fn default() -> Self {
         OccupationTable {
-            rows: OCCUPATIONS.iter().map(|r| (r.id.to_string(), OccupationData::from(r))).collect(),
+            rows: OCCUPATIONS
+                .iter()
+                .map(|r| (r.id.to_string(), OccupationData::from(r)))
+                .collect(),
             default_skills: DEFAULT_SKILLS.to_vec(),
         }
     }
@@ -214,7 +779,8 @@ impl OccupationTable {
 
     /// Income relative to the settlement median, permille (1000 for none or unknown).
     pub fn income_permille(&self, id: Option<&str>) -> u32 {
-        id.and_then(|i| self.rows.get(i)).map_or(1000, |r| r.income_permille)
+        id.and_then(|i| self.rows.get(i))
+            .map_or(1000, |r| r.income_permille)
     }
 
     /// Build from rows. Each row needs a non-empty unique id and 4..=6 distinct skills (s07 3.2).
@@ -222,30 +788,51 @@ impl OccupationTable {
         let mut map = std::collections::BTreeMap::new();
         for r in rows {
             if r.id.is_empty() {
-                return Err(crate::MindError::BadArg { field: "occupation.id", why: "empty" });
+                return Err(crate::MindError::BadArg {
+                    field: "occupation.id",
+                    why: "empty",
+                });
             }
             if !(4..=6).contains(&r.skills.len()) {
-                return Err(crate::MindError::BadArg { field: "occupation.skills", why: "need 4..=6 skills" });
+                return Err(crate::MindError::BadArg {
+                    field: "occupation.skills",
+                    why: "need 4..=6 skills",
+                });
             }
             let set: std::collections::BTreeSet<_> = r.skills.iter().collect();
             if set.len() != r.skills.len() {
-                return Err(crate::MindError::BadArg { field: "occupation.skills", why: "duplicate skill" });
+                return Err(crate::MindError::BadArg {
+                    field: "occupation.skills",
+                    why: "duplicate skill",
+                });
             }
             if !r.skills.iter().all(|s| s.is_builtin()) {
-                return Err(crate::MindError::BadArg { field: "occupation.skills", why: "unknown skill" });
+                return Err(crate::MindError::BadArg {
+                    field: "occupation.skills",
+                    why: "unknown skill",
+                });
             }
             let id = r.id.clone();
             if map.insert(id, r).is_some() {
-                return Err(crate::MindError::BadArg { field: "occupation.id", why: "duplicate id" });
+                return Err(crate::MindError::BadArg {
+                    field: "occupation.id",
+                    why: "duplicate id",
+                });
             }
         }
-        Ok(OccupationTable { rows: map, default_skills: DEFAULT_SKILLS.to_vec() })
+        Ok(OccupationTable {
+            rows: map,
+            default_skills: DEFAULT_SKILLS.to_vec(),
+        })
     }
 
     /// Load from a JSON array of rows.
     pub fn from_json(text: &str) -> crate::MindResult<Self> {
-        let rows: Vec<OccupationData> = serde_json::from_str(text)
-            .map_err(|_| crate::MindError::BadArg { field: "occupations", why: "malformed JSON" })?;
+        let rows: Vec<OccupationData> =
+            serde_json::from_str(text).map_err(|_| crate::MindError::BadArg {
+                field: "occupations",
+                why: "malformed JSON",
+            })?;
         Self::new(rows)
     }
 
@@ -273,11 +860,13 @@ impl OccupationTable {
 
     /// Skills of an occupation (the default four for none or unknown).
     pub fn skills(&self, id: Option<&str>) -> &[S] {
-        id.and_then(|i| self.rows.get(i)).map_or(&self.default_skills[..], |r| &r.skills[..])
+        id.and_then(|i| self.rows.get(i))
+            .map_or(&self.default_skills[..], |r| &r.skills[..])
     }
 
     pub fn is_writer(&self, id: Option<&str>) -> bool {
-        id.and_then(|i| self.rows.get(i)).is_some_and(|r| r.literate)
+        id.and_then(|i| self.rows.get(i))
+            .is_some_and(|r| r.literate)
     }
 }
 

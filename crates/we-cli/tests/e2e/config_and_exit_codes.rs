@@ -94,6 +94,116 @@ pub(super) fn a_kept_session_is_deferred_by_later_runs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A kept session is not lost to its own user: the next `observe` of the same person goes on with it.
+#[test]
+pub(super) fn a_kept_session_is_continued_by_the_next_observe() {
+    let dir = tmp("continue");
+    new_bare(&dir, 53, 3);
+    let (_, p) = we1(&["inspect", &s(&dir), "people"]);
+    let who = p["result"]["people"][1]["person"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The minute of the first observation and the final object.
+    let observe = |keep: bool| -> (i64, Value) {
+        let d = s(&dir);
+        let mut args = vec!["observe", d.as_str(), "--person", who.as_str()];
+        if keep {
+            args.push("--keep");
+        }
+        let (code, mut out) = we(&args, "");
+        assert_eq!(code, 0, "{out:?}");
+        let seen = out.iter().find(|v| v.get("observation").is_some());
+        let at = seen.expect("an observation")["now"]["minute"]
+            .as_i64()
+            .unwrap();
+        (at, out.pop().unwrap())
+    };
+    let sessions = || we1(&["inspect", &s(&dir), "world"]).1["result"]["sessions"].clone();
+
+    let (t1, sum) = observe(true);
+    assert_eq!(
+        (&sum["controller"], &sum["continued"]),
+        (&json!(1), &Value::Null),
+        "{sum}"
+    );
+    assert_eq!(sum["attached"], true, "{sum}");
+    assert_eq!(
+        sessions(),
+        json!([{"controller": 1, "person": who, "mode": "deferred", "died": false}])
+    );
+    // The policy decides for him for an hour; then he is asked again, in the same session.
+    let (t2, sum) = observe(false);
+    assert_eq!(
+        (&sum["controller"], &sum["continued"]),
+        (&json!(1), &json!("deferred")),
+        "{sum}"
+    );
+    assert_eq!(sum["attached"], false, "{sum}");
+    assert!(t2 >= t1 + 60, "{t1} and {t2}");
+    assert_eq!(sessions(), json!([]));
+    let (_, sum) = observe(false);
+    assert_eq!(
+        (&sum["controller"], &sum["continued"]),
+        (&json!(2), &Value::Null),
+        "{sum}"
+    );
+    let (code, v) = we1(&["verify", &s(&dir), "--replay"]);
+    assert_eq!(code, 0, "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A line that is not UTF-8, or that says two things at once, is a bad answer; the next line is read.
+#[test]
+pub(super) fn an_unreadable_answer_does_not_end_the_session() {
+    let dir = tmp("bad-answers");
+    new_bare(&dir, 54, 3);
+    let (_, p) = we1(&["inspect", &s(&dir), "people"]);
+    let who = p["result"]["people"][0]["person"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let inputs: [&[u8]; 2] = [
+        b"\xff\n{\"defer\":true}\n",
+        b"{\"defer\":true,\"wait_ms\":5}\n{\"defer\":true}\n",
+    ];
+    for mut input in inputs {
+        let mut out: Vec<u8> = Vec::new();
+        let d = s(&dir);
+        let args = [
+            "we",
+            "observe",
+            &d,
+            "--person",
+            &who,
+            "--steps",
+            "1",
+            "--interactive",
+            "--dry-run",
+        ];
+        let code = run_cli(args, &mut input, &mut out);
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(code, 0, "{text}");
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let bad = lines
+            .iter()
+            .filter(|v| v["error"]["code"] == "bad_answer")
+            .count();
+        assert_eq!(bad, 1, "{text}");
+        let decisions: Vec<&Value> = lines
+            .iter()
+            .filter(|v| v.get("decision").is_some())
+            .collect();
+        assert_eq!(decisions.len(), 1, "{text}");
+        assert_eq!(decisions[0]["decision"], "defer", "{text}");
+        assert_eq!(lines.last().unwrap()["decisions"], 1, "{text}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 pub(super) fn config_lists_pending_keys_and_validates_files() {
     let (code, v) = we1(&["config", "--pending"]);
@@ -125,7 +235,10 @@ pub(super) fn config_lists_pending_keys_and_validates_files() {
     assert_eq!(v["config"]["scene"]["idle_moments"], 6);
     assert_eq!(v["config"]["scene"]["min_moments"], 3);
     for key in ["sim.death_penalty", "sim.hazards.grain_demand_elasticity"] {
-        assert!(!v["pending"].as_array().unwrap().contains(&json!(key)), "{key}");
+        assert!(
+            !v["pending"].as_array().unwrap().contains(&json!(key)),
+            "{key}"
+        );
     }
     let bad = dir.join("bad.json");
     std::fs::write(&bad, r#"{"no_such_key": 1}"#).unwrap();
@@ -204,7 +317,13 @@ pub(super) fn a_planet_path_outside_the_tree_is_a_usage_error() {
         (1, Some("genesis_spec")),
         "{v}"
     );
-    assert!(v["error"]["detail"].as_str().unwrap().contains("component 4 = 12"), "{v}");
+    assert!(
+        v["error"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("component 4 = 12"),
+        "{v}"
+    );
     assert!(!save.exists(), "nothing is left behind for a bad spec");
     let _ = std::fs::remove_dir_all(&dir);
 }

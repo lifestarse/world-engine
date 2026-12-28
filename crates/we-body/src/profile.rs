@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use we_checks::body_ref::{make_body, Body, BodyAttr, BodyOverrides, MAX_AGE_Y};
 use we_checks::error::CheckError;
 use we_core::id::{PersonId, WorldSeed};
+use we_core::math;
 use we_core::scale::BodyPart;
 
 /// Within-population height SD (~7 cm at 171; NCD-RisC 2016).
@@ -84,7 +85,10 @@ impl Occupation {
     }
     /// Occupations at risk of old wounds.
     pub fn risky(self) -> bool {
-        matches!(self, Occupation::Soldier | Occupation::Warrior | Occupation::Hunter | Occupation::Lumberjack)
+        matches!(
+            self,
+            Occupation::Soldier | Occupation::Warrior | Occupation::Hunter | Occupation::Lumberjack
+        )
     }
     pub fn water_trade(self) -> bool {
         matches!(self, Occupation::Fisher | Occupation::Sailor)
@@ -101,16 +105,35 @@ pub struct PopulationParams {
     pub bmi_k: f64,
     pub bmi_shift: f64,
     pub bmi_sd_frac: f64,
+    /// \[NEW\] Mass of an adult of the species over a human's; 1 = human. The same build at another size: lengths go with
+    /// its cube root.
+    pub mass_k: f64,
+    /// \[NEW\] How much warmer than a human the species lives, C; 0 = human. The heat model reads air and water less this.
+    pub heat_shift_c: f64,
 }
 
 impl Default for PopulationParams {
     fn default() -> Self {
-        PopulationParams { height_k: 1.0, sex_half_frac: SEX_HALF_FRAC, height_sd_frac: HEIGHT_SD_FRAC, bmi_k: 1.0, bmi_shift: 0.0, bmi_sd_frac: BMI_SD_FRAC }
+        PopulationParams {
+            height_k: 1.0,
+            sex_half_frac: SEX_HALF_FRAC,
+            height_sd_frac: HEIGHT_SD_FRAC,
+            bmi_k: 1.0,
+            bmi_shift: 0.0,
+            bmi_sd_frac: BMI_SD_FRAC,
+            mass_k: 1.0,
+            heat_shift_c: 0.0,
+        }
     }
 }
 
 /// population(seed, key, food_months?, t_mean_c?) of s06 3.1.
-pub fn population_params(seed: WorldSeed, key: &str, food_months: Option<f64>, t_mean_c: Option<f64>) -> PopulationParams {
+pub fn population_params(
+    seed: WorldSeed,
+    key: &str,
+    food_months: Option<f64>,
+    t_mean_c: Option<f64>,
+) -> PopulationParams {
     let tag = ("pop", key);
     let (stunt, bmi_food) = match food_months {
         None => (1.0, 1.0),
@@ -126,11 +149,14 @@ pub fn population_params(seed: WorldSeed, key: &str, food_months: Option<f64>, t
     };
     PopulationParams {
         height_k: (1.0 + POP_HEIGHT_SD_FRAC * normal(seed, tag, "height")) * stunt,
-        sex_half_frac: SEX_HALF_FRAC * (1.0 + SEX_HALF_SD_FRAC * normal(seed, tag, "dimorph")).max(0.0),
+        sex_half_frac: SEX_HALF_FRAC
+            * (1.0 + SEX_HALF_SD_FRAC * normal(seed, tag, "dimorph")).max(0.0),
         height_sd_frac: HEIGHT_SD_FRAC,
         bmi_k: bmi_food,
         bmi_shift: t_mean_c.map_or(0.0, |t| BERGMANN_BMI_PER_C * (t - T_REF_C)),
         bmi_sd_frac: BMI_SD_FRAC,
+        mass_k: 1.0,
+        heat_shift_c: 0.0,
     }
 }
 
@@ -174,6 +200,7 @@ pub const GROWTH_END_Y: f64 = 20.0;
 #[serde(deny_unknown_fields)]
 pub struct BodyProfile {
     pub pid: PersonId,
+    /// Body age in human years: the age of a human of the same maturity.
     pub age: f64,
     pub sex: Option<Sex>,
     pub cm: f64,
@@ -199,6 +226,17 @@ pub struct BodyProfile {
     pub z_fit: f64,
     /// The population parameters used (needed to regrow).
     pub pop: PopulationParams,
+    /// \[NEW\] Speed of the species as a share of the human one (1 = human).
+    pub pace: f64,
+}
+
+/// \[NEW\] What sets the eyes and ears of one person apart from the average of his age.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct OwnSenses {
+    /// Sharpness of the eyes over the average of the age (1 = average).
+    pub acuity: f64,
+    /// Hearing loss beyond that of the age, dB (>= 0).
+    pub hearing_loss_db: f64,
 }
 
 /// Deurenberg, Weststrate, Seidell 1991 (Br J Nutr 65:105): fat share from BMI, age and sex.
@@ -208,20 +246,31 @@ pub fn deurenberg_fat(bmi: f64, age: f64, sex: Option<Sex>) -> f64 {
         Some(Sex::Female) => 0.0,
         None => 0.5,
     };
-    let pct = if age >= 16.0 { 1.2 * bmi + 0.23 * age - 10.8 * s - 5.4 } else { 1.51 * bmi - 0.70 * age - 3.6 * s + 1.4 };
+    let pct = if age >= 16.0 {
+        1.2 * bmi + 0.23 * age - 10.8 * s - 5.4
+    } else {
+        1.51 * bmi - 0.70 * age - 3.6 * s + 1.4
+    };
     clamp(pct / 100.0, 0.03, 0.6)
 }
 
 /// Anthropometry of an age along fixed z-scores (shared by make_profile and grow).
-fn anthropometry(age: f64, sex: Option<Sex>, pop: &PopulationParams, z_cm: f64, z_bmi: f64) -> Result<(f64, f64), CheckError> {
+fn anthropometry(
+    age: f64,
+    sex: Option<Sex>,
+    pop: &PopulationParams,
+    z_cm: f64,
+    z_bmi: f64,
+) -> Result<(f64, f64), CheckError> {
     let base = make_body(clamp(age, 0.0, MAX_AGE_Y), 0.0, &[], &BodyOverrides::new())?;
     let adult_k = clamp((age - 11.0) / 7.0, 0.0, 1.0);
     let h_sex = base.height_m * pop.height_k * (1.0 + pop.sex_half_frac * adult_k * sex_k(sex));
     let cm = h_sex * 100.0 * (1.0 + pop.height_sd_frac * z_cm);
     let bmi_ref = base.mass_kg / (base.height_m * base.height_m) * pop.bmi_k + pop.bmi_shift;
     let bmi = (bmi_ref * (1.0 + pop.bmi_sd_frac * z_bmi)).max(11.0);
-    let kg = bmi * (cm / 100.0) * (cm / 100.0);
-    Ok((cm, kg))
+    // the build of a human at the size of the species
+    let kg = bmi * (cm / 100.0) * (cm / 100.0) * pop.mass_k;
+    Ok((cm * math::cbrt(pop.mass_k), kg))
 }
 
 /// make_profile(seed, pid, age, sex, occupation, near_water, population, parents) of s06 3.1.
@@ -240,18 +289,30 @@ pub fn make_profile(
 ) -> Result<BodyProfile, CheckError> {
     let age = clamp(age, 0.0, MAX_AGE_Y);
     let base = make_body(age, 0.0, &[], &BodyOverrides::new())?;
-    let pz_cm: Vec<f64> = parents.iter().take(2).map(|p| normal(seed, *p, "cm")).collect();
-    let pz_bmi: Vec<f64> = parents.iter().take(2).map(|p| normal(seed, *p, "bmi")).collect();
+    let pz_cm: Vec<f64> = parents
+        .iter()
+        .take(2)
+        .map(|p| normal(seed, *p, "cm"))
+        .collect();
+    let pz_bmi: Vec<f64> = parents
+        .iter()
+        .take(2)
+        .map(|p| normal(seed, *p, "bmi"))
+        .collect();
     let z_cm = inherit_z(normal(seed, pid, "cm"), &pz_cm, H2_HEIGHT);
     let z_bmi = inherit_z(normal(seed, pid, "bmi"), &pz_bmi, H2_BMI);
     let (cm, kg) = anthropometry(age, sex, pop, z_cm, z_bmi)?;
-    let bmi = kg / (cm / 100.0 * cm / 100.0);
+    let bmi = kg / (cm / 100.0 * cm / 100.0) / math::cbrt(pop.mass_k);
     let occ = occupation.unwrap_or(Occupation::None);
     let (m0, mdiv, noise) = params.cfg.fit_from_met;
     let z_fit = normal(seed, pid, "fit");
     let fitness = clamp((occ.met() - m0) / mdiv + noise * z_fit, -1.0, 1.0);
     let fat_frac = deurenberg_fat(bmi, age, sex);
-    let sight = clamp(base.vision * (1.0 + 0.08 * normal(seed, pid, "sight")), 0.0, 1.0);
+    let sight = clamp(
+        base.vision * (1.0 + 0.08 * normal(seed, pid, "sight")),
+        0.0,
+        1.0,
+    );
     let hearing_db = (base.hearing_db + 5.0 * normal(seed, pid, "hear").abs()).max(0.0);
     let hearing = clamp(1.0 - hearing_db / 100.0, 0.0, 1.0);
     // Swim skill (owner body.swim_odds).
@@ -265,21 +326,39 @@ pub fn make_profile(
     let swim = if unit(seed, pid, "swim") >= p {
         0.0
     } else {
-        let level = if occ.water_trade() { 3 } else { 1 + (unit(seed, pid, "swim_level") * 3.0).floor() as usize };
+        let level = if occ.water_trade() {
+            3
+        } else {
+            1 + (unit(seed, pid, "swim_level") * 3.0).floor() as usize
+        };
         f64::from(params.cfg.skill_of_level(level.min(3)))
     };
     // Old wounds (owner body.old_wound_rate).
-    let rate = if occ.risky() { params.cfg.old_wound_rate.risk } else { params.cfg.old_wound_rate.normal } * (age - 16.0).max(0.0) / 10.0;
+    let rate = if occ.risky() {
+        params.cfg.old_wound_rate.risk
+    } else {
+        params.cfg.old_wound_rate.normal
+    } * (age - 16.0).max(0.0)
+        / 10.0;
     let mut left = rate;
     let mut old_wounds = Vec::new();
-    let parts = [BodyPart::LeftArm, BodyPart::RightArm, BodyPart::LeftLeg, BodyPart::RightLeg, BodyPart::Chest, BodyPart::Head];
+    let parts = [
+        BodyPart::LeftArm,
+        BodyPart::RightArm,
+        BodyPart::LeftLeg,
+        BodyPart::RightLeg,
+        BodyPart::Chest,
+        BodyPart::Head,
+    ];
     for n in 0..6 {
         if left <= 0.0 {
             break;
         }
         if unit(seed, pid, &format!("wound{n}")) < left.min(1.0) {
-            let part = parts[((unit(seed, pid, &format!("wound_part{n}")) * 6.0).floor() as usize).min(5)];
-            let severity = 1 + ((unit(seed, pid, &format!("wound_sev{n}")) * 2.0).floor() as u8).min(1);
+            let part =
+                parts[((unit(seed, pid, &format!("wound_part{n}")) * 6.0).floor() as usize).min(5)];
+            let severity =
+                1 + ((unit(seed, pid, &format!("wound_sev{n}")) * 2.0).floor() as u8).min(1);
             old_wounds.push(OldWound { part, severity });
         }
         left -= 1.0;
@@ -304,23 +383,51 @@ pub fn make_profile(
         z_bmi,
         z_fit,
         pop: pop.clone(),
+        pace: 1.0,
     })
 }
 
 impl BodyProfile {
     /// The physical body of the profile: make_body(age, fitness) with the generated height, mass,
-    /// sight and hearing as overrides, and the profile's immunity.
+    /// sight and hearing as overrides, and the profile's immunity. The grip of another species goes with its mass to the
+    /// power 2/3 (the cross-section of the muscle).
     pub fn phys(&self) -> Result<Body, CheckError> {
         let mut ov = BodyOverrides::new();
         ov.insert(BodyAttr::HeightM, self.cm / 100.0);
         ov.insert(BodyAttr::MassKg, self.kg);
         ov.insert(BodyAttr::Vision, self.sight);
         ov.insert(BodyAttr::HearingDb, self.hearing_db);
-        make_body(self.age, self.fitness, &self.immunity, &ov)
+        let mut b = make_body(self.age, self.fitness, &self.immunity, &ov)?;
+        if self.pop.mass_k != 1.0 {
+            b.grip_kg *= math::powf(self.pop.mass_k, 2.0 / 3.0);
+        }
+        Ok(b)
     }
     /// BMI, kg/m2.
     pub fn bmi(&self) -> f64 {
         self.kg / (self.cm / 100.0 * self.cm / 100.0)
+    }
+    /// \[NEW\] BMI of the same build at human size, kg/m2: what the human formulas of body fat read.
+    pub fn human_bmi(&self) -> f64 {
+        self.bmi() / math::cbrt(self.pop.mass_k)
+    }
+    /// \[NEW\] What sets these eyes and ears apart from the average of the age. The age itself is in the tables of the
+    /// senses.
+    pub fn own_senses(&self) -> Result<OwnSenses, CheckError> {
+        let base = make_body(
+            clamp(self.age, 0.0, MAX_AGE_Y),
+            0.0,
+            &[],
+            &BodyOverrides::new(),
+        )?;
+        Ok(OwnSenses {
+            acuity: if base.vision > 0.0 {
+                self.sight / base.vision
+            } else {
+                0.0
+            },
+            hearing_loss_db: (self.hearing_db - base.hearing_db).max(0.0),
+        })
     }
     /// \[NEW\] 8.10 growth and ageing: the profile at a new age along the same percentiles (height z,
     /// BMI z, fitness noise). Adults (>= `GROWTH_END_Y`) keep their height; mass follows the BMI curve.
@@ -331,12 +438,20 @@ impl BodyProfile {
         let mut out = self.clone();
         out.age = new_age;
         // Keep any individual deviation (starvation, overrides) as a ratio to the curve.
-        out.cm = if self.age >= GROWTH_END_Y && new_age >= GROWTH_END_Y { self.cm } else { self.cm * cm_new / cm_old.max(1e-9) };
+        out.cm = if self.age >= GROWTH_END_Y && new_age >= GROWTH_END_Y {
+            self.cm
+        } else {
+            self.cm * cm_new / cm_old.max(1e-9)
+        };
         out.kg = self.kg * kg_new / kg_old.max(1e-9);
-        out.fat_frac = deurenberg_fat(out.bmi(), new_age, self.sex);
+        out.fat_frac = deurenberg_fat(out.human_bmi(), new_age, self.sex);
         let base = make_body(new_age, 0.0, &[], &BodyOverrides::new())?;
         let base_old = make_body(self.age, 0.0, &[], &BodyOverrides::new())?;
-        out.sight = clamp(self.sight * base.vision / base_old.vision.max(1e-9), 0.0, 1.0);
+        out.sight = clamp(
+            self.sight * base.vision / base_old.vision.max(1e-9),
+            0.0,
+            1.0,
+        );
         out.hearing_db = (self.hearing_db + base.hearing_db - base_old.hearing_db).max(0.0);
         out.hearing = clamp(1.0 - out.hearing_db / 100.0, 0.0, 1.0);
         Ok(out)
@@ -348,7 +463,18 @@ mod tests {
     use super::*;
 
     fn prof(seed: u64, pid: u64, parents: &[PersonId]) -> BodyProfile {
-        make_profile(WorldSeed(seed), PersonId(pid), 30.0, Some(Sex::Male), Some(Occupation::Peasant), true, &PopulationParams::default(), parents, &BodyParams::default()).unwrap()
+        make_profile(
+            WorldSeed(seed),
+            PersonId(pid),
+            30.0,
+            Some(Sex::Male),
+            Some(Occupation::Peasant),
+            true,
+            &PopulationParams::default(),
+            parents,
+            &BodyParams::default(),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -377,7 +503,11 @@ mod tests {
         let mut sum = 0.0;
         let n = 400;
         for i in 0..n {
-            sum += inherit_z(normal(WorldSeed(3), PersonId(i), "cm"), &[2.0, 2.0], H2_HEIGHT);
+            sum += inherit_z(
+                normal(WorldSeed(3), PersonId(i), "cm"),
+                &[2.0, 2.0],
+                H2_HEIGHT,
+            );
         }
         let mean = sum / f64::from(n as u32);
         assert!((mean - 1.6).abs() < 0.15, "{mean}");
@@ -402,11 +532,127 @@ mod tests {
     }
 
     #[test]
+    fn a_small_species_is_a_human_build_at_its_size() {
+        let mass_k = 5.0 / 70.0;
+        let of = |pop: &PopulationParams| {
+            make_profile(
+                WorldSeed(1),
+                PersonId(5),
+                30.0,
+                Some(Sex::Male),
+                Some(Occupation::Peasant),
+                true,
+                pop,
+                &[],
+                &BodyParams::default(),
+            )
+            .unwrap()
+        };
+        let (man, small) = (
+            of(&PopulationParams::default()),
+            of(&PopulationParams {
+                mass_k,
+                ..PopulationParams::default()
+            }),
+        );
+        let l = math::cbrt(mass_k);
+        assert!(
+            (small.cm / man.cm - l).abs() < 1e-12 && (small.kg / man.kg - mass_k).abs() < 1e-12
+        );
+        assert!(
+            (small.human_bmi() - man.bmi()).abs() < 1e-9
+                && (small.fat_frac - man.fat_frac).abs() < 1e-9
+        );
+        assert_eq!(man.human_bmi(), man.bmi());
+        // 175 cm and 70 kg become 72.6 cm and 5.0 kg of the same build
+        let by_hand = BodyProfile {
+            cm: 175.0 * l,
+            kg: 70.0 * mass_k,
+            ..small.clone()
+        };
+        assert!(
+            (by_hand.cm - 72.6).abs() < 0.05
+                && (by_hand.kg - 5.0).abs() < 1e-9
+                && (by_hand.human_bmi() - 22.86).abs() < 0.01
+        );
+        // the grip follows the cross-section of the muscle
+        let grip = small.phys().unwrap().grip_kg
+            / BodyProfile {
+                pop: PopulationParams::default(),
+                ..small.clone()
+            }
+            .phys()
+            .unwrap()
+            .grip_kg;
+        assert!((grip - 0.17215).abs() < 1e-4, "{grip}");
+        // it grows along the same curve
+        let (big, little) = (man.grow(45.0).unwrap(), small.grow(45.0).unwrap());
+        assert!(
+            (little.kg / big.kg - mass_k).abs() < 1e-9
+                && (little.fat_frac - big.fat_frac).abs() < 1e-9
+        );
+    }
+
+    #[test]
+    fn own_senses_leave_the_age_out() {
+        let base = make_body(30.0, 0.0, &[], &BodyOverrides::new()).unwrap();
+        let p = BodyProfile {
+            sight: 0.84 * base.vision,
+            hearing_db: base.hearing_db + 5.0,
+            ..prof(1, 5, &[])
+        };
+        let own = p.own_senses().unwrap();
+        assert!(
+            (own.acuity - 0.84).abs() < 1e-12 && (own.hearing_loss_db - 5.0).abs() < 1e-12,
+            "{own:?}"
+        );
+        let average = BodyProfile {
+            sight: base.vision,
+            hearing_db: 0.0,
+            ..p
+        };
+        assert_eq!(
+            average.own_senses().unwrap(),
+            OwnSenses {
+                acuity: 1.0,
+                hearing_loss_db: 0.0
+            }
+        );
+    }
+
+    #[test]
     fn growth_keeps_percentile() {
-        let kid = make_profile(WorldSeed(2), PersonId(11), 6.0, Some(Sex::Female), None, false, &PopulationParams::default(), &[], &BodyParams::default()).unwrap();
+        let kid = make_profile(
+            WorldSeed(2),
+            PersonId(11),
+            6.0,
+            Some(Sex::Female),
+            None,
+            false,
+            &PopulationParams::default(),
+            &[],
+            &BodyParams::default(),
+        )
+        .unwrap();
         let grown = kid.grow(20.0).unwrap();
-        let direct = make_profile(WorldSeed(2), PersonId(11), 20.0, Some(Sex::Female), None, false, &PopulationParams::default(), &[], &BodyParams::default()).unwrap();
-        assert!((grown.cm - direct.cm).abs() < 1e-6, "{} vs {}", grown.cm, direct.cm);
+        let direct = make_profile(
+            WorldSeed(2),
+            PersonId(11),
+            20.0,
+            Some(Sex::Female),
+            None,
+            false,
+            &PopulationParams::default(),
+            &[],
+            &BodyParams::default(),
+        )
+        .unwrap();
+        assert!(
+            (grown.cm - direct.cm).abs() < 1e-6,
+            "{} vs {}",
+            grown.cm,
+            direct.cm
+        );
         assert!(grown.cm > kid.cm);
     }
 }

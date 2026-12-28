@@ -2,12 +2,12 @@
 
 use super::*;
 use crate::observe::fixture::engine_with_a_failing_scene;
-use we_links::{Link, LinkId, LinkRegistry, Point, Scene};
 use crate::unreadable::Unreadable;
 use std::cell::Cell;
 use we_core::canon::{self, Versions};
 use we_core::id::ActorId;
-use we_core::record::{Head, MemStore, Record, Row, SnapshotWrite, StoreError};
+use we_core::record::{Head, MemStore, Record, Row, Shared, SnapshotWrite, StoreError};
+use we_links::{Link, LinkId, LinkRegistry, Point, Scene};
 use we_world::engine::SNAPSHOT_FORMAT;
 use we_world::{EngineConfig, WorldEvent};
 
@@ -148,7 +148,9 @@ fn the_response_to_a_decision_names_the_scene_it_stopped() {
         let mut s = Server::new(e, false);
         let c = at_the_decision(&mut s, people[0]);
         let mut decision = req.clone();
-        decision["controller"] = c;
+        if req["op"] != "step" {
+            decision["controller"] = c;
+        }
         let got = s.handle(&decision.to_string());
         assert_eq!(got[0]["ok"], true, "{req}: {got:?}");
         assert_eq!(got[0]["failed"], json!([val(&want)]), "{req}: {got:?}");
@@ -172,7 +174,10 @@ fn a_session_that_ends_after_a_decision_has_named_the_scene_it_stopped() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines, [json!({"id": null, "ok": true, "failed": [val(&want)]})]);
+    assert_eq!(
+        lines,
+        [json!({"id": null, "ok": true, "failed": [val(&want)]})]
+    );
     assert!(s.engine_mut().take_failures().is_empty());
 }
 
@@ -383,20 +388,41 @@ fn rollback_over_the_protocol_names_a_save_point_of_another_build() {
     let other_names = "5a".repeat(16);
     let older = SNAPSHOT_FORMAT - 1;
     let cases = [
-        ("names_generator", json!(other_names), "names_generator", other_names.clone()),
-        ("format", json!(older), "version_mismatch", format!("snapshot format {older}")),
+        (
+            "names_generator",
+            json!(other_names),
+            "names_generator",
+            other_names.clone(),
+        ),
+        (
+            "format",
+            json!(older),
+            "version_mismatch",
+            format!("snapshot format {older}"),
+        ),
     ];
     for (key, value, code, named) in cases {
         // The save point is the genesis snapshot with one stamp changed; the current snapshot
         // stays one of this build, so the world itself opens.
         let mut record = Record::open(server(6, false).into_engine().into_store()).unwrap();
-        let current = record.load_snapshot().unwrap().expect("genesis writes a snapshot");
+        let current = record
+            .load_snapshot()
+            .unwrap()
+            .expect("genesis writes a snapshot");
         let mut snap: Value = serde_json::from_slice(&current).unwrap();
         assert_ne!(snap[key], value, "{key}: the stamp is changed");
         snap[key] = value;
         let bytes = canon::to_canon_bytes(&snap).unwrap();
-        let seq = record.commit(Some(SnapshotWrite { bytes, keep: true })).unwrap().seq;
-        record.commit(Some(SnapshotWrite { bytes: current, keep: false })).unwrap();
+        let seq = record
+            .commit(Some(SnapshotWrite { bytes, keep: true }))
+            .unwrap()
+            .seq;
+        record
+            .commit(Some(SnapshotWrite {
+                bytes: current,
+                keep: false,
+            }))
+            .unwrap();
         let e = Engine::open(record.into_store(), None).unwrap();
         let mut s = Server::new(e, false);
 
@@ -509,14 +535,25 @@ fn a_refused_rollback_keeps_who_was_waiting() {
 fn who_left_a_scene_is_asked_again_before_he_is_deferred() {
     // The decision of the one who stays, who is asked after it, and the deferrals he chose.
     for (last, asked, deferred) in [
-        (json!({"op": "submit", "controller": 2, "intent": {"choice": "wait"}}), json!([1, 2]), 0),
-        (json!({"op": "wait", "controller": 2, "span_ms": 60_000}), json!([1, 2]), 0),
+        (
+            json!({"op": "submit", "controller": 2, "intent": {"choice": "wait"}}),
+            json!([1, 2]),
+            0,
+        ),
+        (
+            json!({"op": "wait", "controller": 2, "span_ms": 60_000}),
+            json!([1, 2]),
+            0,
+        ),
         (json!({"op": "defer", "controller": 2}), json!([1]), 1),
     ] {
         let mut s = server(6, true);
         let cast: Vec<ActorId> = s
             .engine()
-            .candidates(&BodyFilter { limit: 2, ..BodyFilter::default() })
+            .candidates(&BodyFilter {
+                limit: 2,
+                ..BodyFilter::default()
+            })
             .into_iter()
             .map(|c| ActorId::Person(c.person))
             .collect();
@@ -527,8 +564,10 @@ fn who_left_a_scene_is_asked_again_before_he_is_deferred() {
             let c = ask(&mut s, json!({"op": "attach", "person": who}));
             assert_eq!(c["controller"], i + 1, "{c}");
         }
-        let roles: Vec<Value> =
-            cast.iter().map(|a| json!({"actor": val(a), "tier": "lead"})).collect();
+        let roles: Vec<Value> = cast
+            .iter()
+            .map(|a| json!({"actor": val(a), "tier": "lead"}))
+            .collect();
         let spec = json!({
             "key": "t.pair",
             "kind": "daily",
@@ -545,9 +584,14 @@ fn who_left_a_scene_is_asked_again_before_he_is_deferred() {
 
         let obs = ask(&mut s, json!({"op": "observe", "controller": 1}));
         let menu = obs["observation"]["menu"].as_array().expect("a menu");
-        let exit = menu.iter().find(|m| m["verb"] == "leave" && !m["target"].is_null());
+        let exit = menu
+            .iter()
+            .find(|m| m["verb"] == "leave" && !m["target"].is_null());
         let exit = exit.expect("an exit")["id"].clone();
-        ask(&mut s, json!({"op": "submit", "controller": 1, "intent": {"choice": {"move": exit}}}));
+        ask(
+            &mut s,
+            json!({"op": "submit", "controller": 1, "intent": {"choice": {"move": exit}}}),
+        );
         ask(&mut s, last.clone());
         let outside = place_of(&s, cast[0]);
         assert!(outside.is_some_and(|p| p != place), "{last}: he left");
@@ -561,6 +605,216 @@ fn who_left_a_scene_is_asked_again_before_he_is_deferred() {
         ask(&mut s, json!({"op": "step", "budget_ms": 0}));
         assert!(deferrals(&s) > deferred, "{last}");
     }
+}
+
+/// Runs a whole session on `input`; its response lines.
+fn session<S: EventStore>(s: &mut Server<S>, mut input: &[u8]) -> Vec<Value> {
+    let mut out: Vec<u8> = Vec::new();
+    run(s, &mut input, &mut out).unwrap();
+    String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_line_that_is_not_utf8_is_answered_and_the_session_goes_on() {
+    let store = Shared::new(MemStore::new());
+    let mut s = server_on(6, false, store.clone());
+    let [a, _] = two_people(&mut s);
+    let mut input = json!({"id": 1, "op": "attach", "person": a})
+        .to_string()
+        .into_bytes();
+    input.extend_from_slice(b"\n\xff\xfe\n{\"id\":2,\"op\":\"info\"}\n");
+    let got = session(&mut s, &input);
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert_eq!(got[0]["ok"], true, "{got:?}");
+    assert_eq!(
+        (&got[1]["id"], &got[1]["error"]["code"]),
+        (&Value::Null, &json!("bad_json")),
+        "{got:?}"
+    );
+    assert_eq!(
+        (&got[2]["id"], &got[2]["ok"]),
+        (&json!(2), &json!(true)),
+        "{got:?}"
+    );
+    assert_eq!(
+        got[2]["sessions"].as_array().map(Vec::len),
+        Some(1),
+        "{got:?}"
+    );
+    // The end of the input closed the world: the session is in the save.
+    drop(s);
+    let again = Engine::open(store, None).unwrap();
+    assert_eq!(again.sessions().len(), 1);
+}
+
+/// An output that breaks after its first line.
+#[derive(Default)]
+struct OneLine {
+    lines: usize,
+}
+
+impl Write for OneLine {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.lines > 0 {
+            return Err(std::io::Error::other("output closed"));
+        }
+        self.lines += buf.iter().filter(|b| **b == b'\n').count();
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_broken_output_still_closes_the_world() {
+    let store = Shared::new(MemStore::new());
+    let mut s = server_on(6, false, store.clone());
+    let [a, _] = two_people(&mut s);
+    let input = format!(
+        "{}\n{}\n",
+        json!({"op": "attach", "person": a}),
+        json!({"op": "info"})
+    );
+    let err = run(&mut s, &mut input.as_bytes(), &mut OneLine::default()).unwrap_err();
+    assert_eq!(err.code, "io", "{err}");
+    assert!(err.detail.contains("output closed"), "{err}");
+    drop(s);
+    let again = Engine::open(store, None).unwrap();
+    assert_eq!(again.sessions().len(), 1);
+}
+
+#[test]
+fn an_unknown_field_is_refused_before_anything_runs() {
+    let mut s = server(6, true);
+    let (head, now) = (s.engine().head(), s.engine().now());
+    for (req, key) in [
+        (json!({"op": "step", "budgetms": 5}), "budgetms"),
+        (json!({"op": "save_point", "x": 1}), "\"x\""),
+    ] {
+        let out = s.handle(&req.to_string());
+        assert_eq!(out[0]["error"]["code"], "bad_request", "{out:?}");
+        assert!(
+            out[0]["error"]["detail"].as_str().unwrap().contains(key),
+            "{out:?}"
+        );
+        assert_eq!((s.engine().head(), s.engine().now()), (head, now), "{req}");
+    }
+    assert_eq!(
+        ask(&mut s, json!({"op": "save_points"}))["save_points"],
+        json!([])
+    );
+    let out = s.handle(&json!({"op": "inspect", "selct": "people"}).to_string());
+    assert_eq!(out[0]["error"]["code"], "bad_selector", "{out:?}");
+    // Two ways to name one person are one too many.
+    let [a, _] = two_people(&mut s);
+    ask(&mut s, json!({"op": "attach", "person": a}));
+    let out = s.handle(&json!({"op": "day_plan", "controller": 1, "person": a}).to_string());
+    assert_eq!(out[0]["error"]["code"], "bad_request", "{out:?}");
+    // No operation was forgotten; the fields of `inspect` are those of its selector.
+    for op in OPS.iter().chain(GOD_OPS).filter(|op| **op != "inspect") {
+        assert!(fields_of(op).is_some(), "{op}");
+    }
+}
+
+#[test]
+fn an_advance_to_the_past_is_refused() {
+    let mut s = server(6, false);
+    ask(&mut s, json!({"op": "advance", "span_ms": 600_000}));
+    let t = s.engine().now().minute().0;
+    let out = s.handle(&json!({"op": "advance", "until": format!("m{}", t - 1)}).to_string());
+    assert_eq!(out[0]["error"]["code"], "past_target", "{out:?}");
+    assert_eq!(s.engine().now(), Instant::at_minute(t));
+    for (until, now) in [(t, t), (t + 5, t + 5)] {
+        ask(
+            &mut s,
+            json!({"op": "advance", "until": format!("m{until}")}),
+        );
+        assert_eq!(s.engine().now(), Instant::at_minute(now));
+    }
+}
+
+#[test]
+fn serve_and_inspect_name_the_same_people_and_places() {
+    let mut s = server(6, true);
+    let info = ask(&mut s, json!({"op": "info"}))["info"].clone();
+    let world = ask(&mut s, json!({"op": "inspect", "select": "world"}));
+    assert_eq!(world["result"]["info"], info);
+    let head = info["head"].as_str().expect("the head of a household");
+    assert!(head.starts_with("p_"), "{info}");
+    assert!(
+        info["home_site"].as_str().unwrap().starts_with("s_"),
+        "{info}"
+    );
+    let got = ask(&mut s, json!({"op": "attach", "person": head}));
+    assert_eq!(got["person"], head, "{got}");
+}
+
+#[test]
+fn open_sessions_are_listed_by_mode() {
+    let store = Shared::new(MemStore::new());
+    let mut s = server_on(6, false, store.clone());
+    let [a, b] = two_people(&mut s);
+    ask(&mut s, json!({"op": "attach", "person": a}));
+    ask(
+        &mut s,
+        json!({"op": "attach", "person": b, "autopilot": true}),
+    );
+    let r = ask(&mut s, json!({"op": "step", "budget_ms": 3_600_000}));
+    assert_eq!(r["waiting"], json!([1]), "{r}");
+    ask(&mut s, json!({"op": "defer", "controller": 1}));
+    let of_a = json!({"controller": 1, "person": a, "mode": "deferred", "died": false});
+    let of_b = json!({"controller": 2, "person": b, "mode": "autopilot", "died": false});
+    assert_eq!(
+        ask(&mut s, json!({"op": "info"}))["sessions"],
+        json!([of_a, of_b])
+    );
+    ask(&mut s, json!({"op": "quit"}));
+    drop(s);
+    let mut s = Server::new(Engine::open(store, None).unwrap(), false);
+    let listed = ask(&mut s, json!({"op": "info"}))["sessions"].clone();
+    assert_eq!(listed, json!([of_a, of_b]));
+    ask(
+        &mut s,
+        json!({"op": "detach", "controller": listed[0]["controller"]}),
+    );
+    assert_eq!(
+        ask(&mut s, json!({"op": "info"}))["sessions"],
+        json!([of_b])
+    );
+}
+
+/// `wait` answers a question. Without one it changes nothing, and the answer says why.
+#[test]
+fn a_wait_that_nobody_asked_for_is_refused() {
+    let mut s = server(6, false);
+    let [a, _] = two_people(&mut s);
+    attach_and_step(&mut s, &a);
+    ask(
+        &mut s,
+        json!({"op": "wait", "controller": 1, "span_ms": 21_600_000}),
+    );
+    let refused = |s: &mut Server<MemStore>, code: &str| {
+        let before = (s.engine().waiting(), s.engine().now(), s.engine().head());
+        for op in ["wait", "defer"] {
+            let out = s.handle(&json!({"op": op, "controller": 1}).to_string());
+            assert_eq!(out[0]["error"]["code"], code, "{op}: {out:?}");
+        }
+        assert_eq!(
+            (s.engine().waiting(), s.engine().now(), s.engine().head()),
+            before
+        );
+    };
+    refused(&mut s, "not_asked");
+    ask(
+        &mut s,
+        json!({"op": "autopilot", "controller": 1, "on": true}),
+    );
+    refused(&mut s, "autopilot");
 }
 
 #[test]
@@ -597,7 +851,6 @@ fn god_only_ops_are_refused_without_god() {
 
 #[test]
 fn a_failed_journal_commit_is_a_protocol_error_until_a_commit_succeeds() {
-    use we_core::record::Shared;
     let store = Shared::new(MemStore::new());
     let spec = we_contracts::genesis::GenesisSpec {
         persons: 3,

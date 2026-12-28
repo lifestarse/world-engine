@@ -209,6 +209,14 @@ impl NameRecord {
     pub fn display(&self) -> &str {
         &self.draft.display
     }
+    /// The given name: the `Given` part, or the whole display of a single-word name.
+    pub fn given(&self) -> &str {
+        self.draft
+            .parts
+            .iter()
+            .find(|p| p.role == PartRole::Given)
+            .map_or(self.draft.display.as_str(), |p| p.draft.display.as_str())
+    }
     /// Re-key the record and, recursively, its part records (`<key>#<i>`, s05 3.7), for a record moved to
     /// another entity.
     pub fn rekey(&mut self, key: NameKey) {

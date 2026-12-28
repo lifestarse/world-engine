@@ -10,11 +10,11 @@ use std::collections::BTreeMap;
 use we_contracts::keys::PolityId;
 use we_core::id::{ActorId, EventSeq, PersonId, SiteId};
 use we_core::record::EventStore;
-use we_core::time::{Instant, Span, MINUTES_PER_YEAR};
+use we_core::time::{Instant, Span};
 use we_world::stage::LocalDate;
-use we_world::Engine;
+use we_world::{Engine, GenesisInfo};
 
-/// \[NEW\] Most hours one `weather` query returns (two standard weeks).
+/// \[NEW\] Most hours one `weather` query returns (two standard weeks); more are refused.
 pub const MAX_WEATHER_HOURS: u32 = 336;
 /// \[NEW\] Most events one `events` query returns unless a limit is given.
 pub const DEFAULT_EVENT_LIMIT: usize = 10_000;
@@ -91,6 +91,25 @@ impl Selector {
             Selector::Scenes => "scenes",
         }
     }
+
+    /// A selector from its protocol form; a key that the selector does not have is refused.
+    pub fn read(v: Value) -> Result<Selector, String> {
+        let other = v
+            .as_object()
+            .and_then(|m| m.keys().find(|k| k.as_str() != "select").cloned());
+        let sel: Selector = serde_json::from_value(v).map_err(|e| e.to_string())?;
+        match (&sel, other) {
+            (
+                Selector::World
+                | Selector::Planet
+                | Selector::Gaps
+                | Selector::Fingerprint
+                | Selector::Scenes,
+                Some(k),
+            ) => Err(format!("\"{}\" has no field \"{k}\"", sel.name())),
+            _ => Ok(sel),
+        }
+    }
 }
 
 /// Why an inspection gave no answer.
@@ -107,9 +126,30 @@ fn not_found(what: &str, id: impl std::fmt::Display) -> InspectError {
     }
 }
 
-/// Age in standard years at `now` of someone born at `born`.
-pub fn age_years(born: Instant, now: Instant) -> f64 {
-    now.since(born).as_minutes_floor().max(0) as f64 / MINUTES_PER_YEAR as f64
+/// What genesis settled on, with ids in their text form: the one form of `info` in `we new`, `inspect world` and serve.
+pub fn info_json(info: &GenesisInfo) -> Value {
+    json!({
+        "home_site": site_text(info.home_site),
+        "head": info.head.map(person_text),
+        "year": info.year,
+        "attempts": info.attempts,
+        "persons": info.persons,
+    })
+}
+
+/// Every open session: controller, person and who decides for him.
+pub fn sessions_json<S: EventStore>(e: &Engine<S>) -> Vec<Value> {
+    e.sessions()
+        .into_iter()
+        .map(|s| {
+            json!({
+                "controller": s.controller.0,
+                "person": person_text(s.person),
+                "mode": val(&s.mode),
+                "died": s.died,
+            })
+        })
+        .collect()
 }
 
 /// Answers one selector about the engine's whole record.
@@ -128,7 +168,7 @@ pub fn inspect_upto<S: EventStore>(
         Selector::World => world(e, head),
         Selector::Planet => Ok(planet(e)),
         Selector::Sky { at } => Ok(sky(e, *at)),
-        Selector::Weather { at, hours } => Ok(weather(e, *at, *hours)),
+        Selector::Weather { at, hours } => weather(e, *at, *hours),
         Selector::Site { site } => site_view(e, *site),
         Selector::Polity { polity } => polity_view(e, *polity),
         Selector::Person { person } => person_view(e, *person),
@@ -188,13 +228,7 @@ fn world<S: EventStore>(e: &Engine<S>, head: EventSeq) -> Result<Value, InspectE
         "head": head.0,
         "fingerprint": val(&fingerprint(e)?),
         "versions": val(&we_world::engine::versions()),
-        "info": {
-            "home_site": site_text(e.info().home_site),
-            "head": e.info().head.map(person_text),
-            "year": e.info().year,
-            "attempts": e.info().attempts,
-            "persons": e.info().persons,
-        },
+        "info": info_json(e.info()),
         "planet": g.oracles().model.is_some(),
         "genesis": val(&e.config().genesis),
         "sites": sites,
@@ -202,6 +236,7 @@ fn world<S: EventStore>(e: &Engine<S>, head: EventSeq) -> Result<Value, InspectE
         "open_scenes": g.open_scenes().iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         "watched": g.watched().into_iter().map(site_text).collect::<Vec<_>>(),
         "waiting": e.waiting().iter().map(|c| c.0).collect::<Vec<_>>(),
+        "sessions": sessions_json(e),
         "save_points": save_points,
         "pending_config": e.config().pending(),
     }))
@@ -237,7 +272,11 @@ fn sky<S: EventStore>(e: &Engine<S>, (lat, lon): (f64, f64)) -> Value {
     };
     let mut gaps: Vec<&str> = Vec::new();
     if s.lux.is_none() {
-        gaps.push(if s.sun.is_some() { "cli.sky.cloud: no weather sample, so no outdoor light" } else { "cli.sky.bare: no light configured" });
+        gaps.push(if s.sun.is_some() {
+            "cli.sky.cloud: no weather sample, so no outdoor light"
+        } else {
+            "cli.sky.bare: no light configured"
+        });
     }
     if date.is_none() {
         gaps.push("cli.sky.calendar: the calendar of the planet cannot tell this date");
@@ -268,8 +307,17 @@ fn sky<S: EventStore>(e: &Engine<S>, (lat, lon): (f64, f64)) -> Value {
 /// Light like day: no light penalty for vision (we-sky `DAY_LUX`, lux >= 100).
 pub const DAY_LUX: f64 = 100.0;
 
-fn weather<S: EventStore>(e: &Engine<S>, (lat, lon): (f64, f64), hours: u32) -> Value {
-    let hours = hours.clamp(1, MAX_WEATHER_HOURS);
+fn weather<S: EventStore>(
+    e: &Engine<S>,
+    (lat, lon): (f64, f64),
+    hours: u32,
+) -> Result<Value, InspectError> {
+    if !(1..=MAX_WEATHER_HOURS).contains(&hours) {
+        return Err(InspectError {
+            code: "hours",
+            detail: format!("{hours} hours asked: one query gives 1 to {MAX_WEATHER_HOURS}"),
+        });
+    }
     let now = e.now();
     let start = Instant::at_minute(now.minute().0.div_euclid(60) * 60);
     let oracle = e.god().oracles().weather.clone();
@@ -284,7 +332,7 @@ fn weather<S: EventStore>(e: &Engine<S>, (lat, lon): (f64, f64), hours: u32) -> 
     if oracle.is_none() {
         out["gap"] = json!("cli.weather.none: this world has no weather oracle");
     }
-    out
+    Ok(out)
 }
 
 fn site_view<S: EventStore>(e: &Engine<S>, id: SiteId) -> Result<Value, InspectError> {
@@ -346,7 +394,7 @@ fn person_view<S: EventStore>(e: &Engine<S>, id: PersonId) -> Result<Value, Insp
     let stage = g
         .life_stage(id)
         .ok_or_else(|| not_found("person", person_text(id)))?;
-    let age = age_years(p.core.born, e.now());
+    let age = p.core.lived_years(e.now());
     let place = g
         .state()
         .whereabouts
@@ -367,7 +415,7 @@ fn person_view<S: EventStore>(e: &Engine<S>, id: PersonId) -> Result<Value, Insp
 /// The row of one person in a listing.
 pub fn person_row<S: EventStore>(e: &Engine<S>, id: PersonId) -> Option<Value> {
     let p = e.god().person(id)?;
-    let age = age_years(p.core.born, e.now());
+    let age = p.core.lived_years(e.now());
     Some(json!({
         "person": person_text(id),
         "name": p.core.name,
@@ -510,6 +558,49 @@ mod tests {
             json!({"select": "weather", "at": "1,2", "extra": 1})
         )
         .is_err());
+        // serde lets a key beside a unit variant pass; `read` does not.
+        assert_eq!(
+            Selector::read(json!({"select": "gaps"})),
+            Ok(Selector::Gaps)
+        );
+        let e = Selector::read(json!({"select": "world", "selct": "people"})).unwrap_err();
+        assert!(e.contains("selct"), "{e}");
+        assert!(Selector::read(json!({"select": "weather", "at": "1,2", "extra": 1})).is_err());
+    }
+
+    #[test]
+    fn weather_hours_are_given_or_refused_never_cut() {
+        let spec = we_contracts::genesis::GenesisSpec {
+            persons: 2,
+            ..Default::default()
+        };
+        let e = Engine::genesis(
+            we_core::id::WorldSeed(9),
+            &spec,
+            we_world::EngineConfig::bare(),
+            we_core::record::MemStore::new(),
+        )
+        .unwrap();
+        let ask = |hours: u32| {
+            inspect(
+                &e,
+                &Selector::Weather {
+                    at: (45.0, 10.0),
+                    hours,
+                },
+            )
+        };
+        assert_eq!(ask(1).unwrap()["hours"].as_array().unwrap().len(), 1);
+        let most = ask(MAX_WEATHER_HOURS).unwrap();
+        assert_eq!(most["hours"].as_array().unwrap().len(), 336);
+        for hours in [0, MAX_WEATHER_HOURS + 1] {
+            let err = crate::error::CliError::from(ask(hours).unwrap_err());
+            assert_eq!(
+                (err.exit, err.code),
+                (crate::error::EXIT_USAGE, "hours"),
+                "{err}"
+            );
+        }
     }
 
     #[test]
@@ -538,17 +629,6 @@ mod tests {
         assert_eq!(
             (err.exit, err.code),
             (crate::error::EXIT_USAGE, "not_found")
-        );
-    }
-
-    #[test]
-    fn age_is_counted_in_standard_years() {
-        assert_eq!(
-            age_years(
-                Instant::at_minute(0),
-                Instant::at_minute(MINUTES_PER_YEAR * 2)
-            ),
-            2.0
         );
     }
 }

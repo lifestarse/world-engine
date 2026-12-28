@@ -1,13 +1,14 @@
 {
  "foods": {
   "groceries": {
-   "kcal_100g": 150,
-   "water_pct": 60,
+   "kcal_100g": 140,
+   "water_pct": 68,
    "unit_kg": 1.5,
    "props": [
     "edible",
     "cookable",
-    "perishable"
+    "perishable",
+    "staple"
    ],
    "shelf_h": 120,
    "spoil_kind": "rot",
@@ -21,6 +22,9 @@
    },
    "into": {
     "cook": "portion"
+   },
+   "yield": {
+    "cook": 0.8
    }
   },
   "portion": {
@@ -30,7 +34,8 @@
    "props": [
     "edible",
     "perishable",
-    "cooked"
+    "cooked",
+    "staple"
    ],
    "shelf_h": 24,
    "spoil_kind": "rot",
@@ -169,7 +174,8 @@
     "edible",
     "cookable",
     "perishable",
-    "fragile"
+    "fragile",
+    "carnivore_food"
    ],
    "shelf_h": 500,
    "spoil_kind": "rot",
@@ -298,7 +304,8 @@
    "props": [
     "edible",
     "perishable",
-    "cooked"
+    "cooked",
+    "herbivore_food"
    ],
    "shelf_h": 24,
    "spoil_kind": "sour",
@@ -404,7 +411,8 @@
     "smokable",
     "meltable",
     "fat",
-    "perishable"
+    "perishable",
+    "carnivore_food"
    ],
    "shelf_h": 120,
    "spoil_kind": "sour",
@@ -597,7 +605,8 @@
     "dryable",
     "saltable",
     "perishable",
-    "washable"
+    "washable",
+    "fungus_food"
    ],
    "shelf_h": 24,
    "spoil_kind": "rot",
@@ -685,6 +694,77 @@
    "shelf_h": 8760,
    "spoil_kind": "mould",
    "raw_risk": 0
+  },
+  "peas": {
+   "kcal_100g": 352,
+   "water_pct": 9,
+   "unit_kg": 1,
+   "props": [
+    "cookable",
+    "dry_store",
+    "herbivore_food"
+   ],
+   "shelf_h": 8760,
+   "spoil_kind": "mould",
+   "raw_risk": 0,
+   "cook": {
+    "core_c": 95,
+    "boil": 90
+   },
+   "into": {
+    "boil": "porridge"
+   },
+   "needs_water": {
+    "boil": 2
+   }
+  },
+  "turnip": {
+   "kcal_100g": 28,
+   "water_pct": 92,
+   "unit_kg": 0.3,
+   "props": [
+    "edible",
+    "sliceable",
+    "cookable",
+    "perishable",
+    "washable",
+    "peelable",
+    "herbivore_food"
+   ],
+   "shelf_h": 2000,
+   "spoil_kind": "rot",
+   "raw_risk": 10,
+   "cook": {
+    "core_c": 85,
+    "boil": 25,
+    "fry": 15,
+    "roast": 30,
+    "bake": 40
+   }
+  },
+  "potato": {
+   "kcal_100g": 77,
+   "water_pct": 79,
+   "unit_kg": 0.3,
+   "props": [
+    "edible",
+    "sliceable",
+    "cookable",
+    "perishable",
+    "washable",
+    "peelable",
+    "herbivore_food"
+   ],
+   "shelf_h": 2000,
+   "spoil_kind": "rot",
+   "raw_risk": 10,
+   "cook": {
+    "core_c": 90,
+    "boil": 25,
+    "fry": 15,
+    "roast": 40,
+    "bake": 50
+   }
   }
  }
 }

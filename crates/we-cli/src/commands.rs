@@ -5,15 +5,15 @@ use crate::args::{
     ServeArgs, SpanArgs, VerifyArgs,
 };
 use crate::error::{CliError, EXIT_OK, EXIT_VERIFY, EXIT_VERSION};
-use crate::inspect::{inspect_upto, Selector};
+use crate::inspect::{info_json, inspect_upto, Selector};
 use crate::json::{
     days_span, parse_instant, parse_lat_lon, parse_person, parse_site, render, site_text, val,
     years_span,
 };
 use crate::store::{
-    base_config, config_from, fork, genesis_from, open_dir, open_engine, read_world_file,
-    saved_config, saved_snapshot, snapshot_config, snapshot_format, snapshot_names_generator,
-    snapshot_seed, snapshot_spec, write_world_file,
+    base_config, config_from, fork, genesis_from, open_dir, open_engine, read_save,
+    read_unless_torn, read_world_file, saved_config, saved_snapshot, snapshot_config,
+    snapshot_format, snapshot_names_generator, snapshot_seed, snapshot_spec, write_world_file,
 };
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -21,12 +21,12 @@ use std::path::Path;
 use we_contracts::genesis::GenesisSpec;
 use we_contracts::laws::LawSet;
 use we_contracts::matter::ContactTry;
-use we_core::canon::Hash128;
+use we_core::canon::{Hash128, Versions};
 use we_core::id::{EventSeq, WorldSeed};
-use we_core::record::{DirStore, EventStore, Record};
-use we_core::time::{Instant, Span};
-use we_world::engine::SNAPSHOT_FORMAT;
-use we_world::{Engine, LoadError, SceneFailure, StopReason};
+use we_core::record::{DirStore, EventStore, Record, VerifyProblem};
+use we_core::time::{Instant, Span, MINUTES_PER_YEAR};
+use we_world::engine::{MAX_RUN_YEARS, SNAPSHOT_FORMAT};
+use we_world::{Engine, EngineError, LoadError, SceneFailure, StopReason};
 
 /// \[NEW\] Most `advance` calls one `we run` makes (each deferral of a waiting controller costs
 /// one); beyond it the run stops and reports `stalled`.
@@ -112,11 +112,10 @@ fn remove_partial(dir: &Path, existed: bool) {
 /// A failed genesis leaves no half-made save behind (the directory is restored to its state
 /// before: absent or empty).
 pub fn cmd_new(a: &NewArgs) -> Result<Outcome, CliError> {
-    let dir: &Path = a
-        .dir
-        .as_deref()
-        .or(a.out.as_deref())
-        .ok_or_else(|| CliError::usage("dir", "give the save directory (positional or --out)"))?;
+    let dir: &Path =
+        a.dir.as_deref().or(a.out.as_deref()).ok_or_else(|| {
+            CliError::usage("dir", "give the save directory (positional or --out)")
+        })?;
     let cfg = config_from(&base_config(a.bare), a.config.as_deref())?;
     let spec = genesis_from(a.genesis.as_deref(), a.persons)?;
     let data = match &a.data_dir {
@@ -167,7 +166,7 @@ pub fn cmd_new(a: &NewArgs) -> Result<Outcome, CliError> {
         "fingerprint": val(&e.fingerprint()?),
         "genesis": val(&cfg.genesis),
         "home_site": site_text(info.home_site),
-        "info": val(&info),
+        "info": info_json(&info),
         "persons": e.god().state().people.len(),
         "data_dir": data,
     })))
@@ -203,10 +202,10 @@ impl RunEnd {
         }
     }
 
-    /// The absolute end of a run that starts at `now`.
+    /// The absolute end of a run that starts at `now`; an instant before it is refused.
     pub fn target(self, now: Instant) -> Result<Instant, CliError> {
         match self {
-            RunEnd::At(t) => Ok(t),
+            RunEnd::At(t) => not_past(t, now).map(|()| t),
             RunEnd::After(d) => now
                 .checked_add(d)
                 .ok_or_else(|| CliError::usage("span", "the run ends beyond the clock range")),
@@ -214,11 +213,40 @@ impl RunEnd {
     }
 }
 
+/// Refuses a run to an instant that has passed: the clock only goes forward.
+pub(crate) fn not_past(target: Instant, now: Instant) -> Result<(), CliError> {
+    if target < now {
+        return Err(CliError::usage(
+            "past_target",
+            format!("{target} is before the clock of the world, {now}"),
+        ));
+    }
+    Ok(())
+}
+
+impl RunEnd {
+    /// The end of a run that starts at `now`, refused as the engine would refuse it. A `live` run is cut into slices
+    /// of its own, so the longest span of one run does not bound it.
+    fn allowed(self, now: Instant, live: bool) -> Result<Instant, CliError> {
+        let target = self.target(now)?;
+        if !live && target.since(now).as_minutes_floor() > MAX_RUN_YEARS * MINUTES_PER_YEAR {
+            return Err(EngineError::SpanTooLong {
+                max_years: MAX_RUN_YEARS,
+            }
+            .into());
+        }
+        Ok(target)
+    }
+}
+
 /// Names the scenes a link error stopped in the detail of an error that takes the place of the
 /// result object listing them.
 pub(crate) fn with_stopped_scenes(mut err: CliError, failed: &[SceneFailure]) -> CliError {
     if !failed.is_empty() {
-        err.detail.push_str(&format!("; scenes stopped by a link error: {}", val(failed)));
+        err.detail.push_str(&format!(
+            "; scenes stopped by a link error: {}",
+            val(failed)
+        ));
     }
     err
 }
@@ -280,7 +308,11 @@ fn advance_to<S: EventStore>(
         let before = e.now();
         let rest = target.since(before);
         let span = slice.map_or(rest, |s| rest.min(s));
-        let r = if no_defer { e.run_until_decision(span)? } else { e.advance(span)? };
+        let r = if no_defer {
+            e.run_until_decision(span)?
+        } else {
+            e.advance(span)?
+        };
         calls += 1;
         events += r.events;
         deferred += r.deferred;
@@ -299,8 +331,11 @@ fn advance_to<S: EventStore>(
                     break;
                 }
                 for c in &r.waiting {
-                    e.defer(*c)?;
-                    deferred += 1;
+                    // The decision of one can end the wait of the next.
+                    if e.waiting().contains(c) {
+                        e.defer(*c)?;
+                        deferred += 1;
+                    }
                 }
             }
             StopReason::ControlledPersonDied(c) => controlled_died.push(c.0),
@@ -342,7 +377,10 @@ pub fn refuse_world_keys(
     } else {
         Err(CliError::usage(
             "config",
-            format!("a saved world cannot change its genesis keys: {}", bad.join(", ")),
+            format!(
+                "a saved world cannot change its genesis keys: {}",
+                bad.join(", ")
+            ),
         ))
     }
 }
@@ -365,14 +403,22 @@ pub fn cmd_run(a: &RunArgs, io: &mut Io<'_>) -> Result<Outcome, CliError> {
             }
             c.snapshot_every_rows = n;
         }
-        Some(c)
+        (c != saved).then_some(c)
     } else {
         None
     };
+    if over.is_some() {
+        // Opening stores the changed configuration at once, so the target is checked first. The clock of a save is
+        // that of its replayed log: after a writer that did not close, the snapshot is behind it.
+        let now = Engine::open_read_only(DirStore::open_read_only(&a.dir)?, None)?.now();
+        end.allowed(now, a.live)?;
+    }
     let mut e = open_engine(store, over)?;
-    let target = end.target(e.now())?;
+    let target = end.allowed(e.now(), a.live)?;
     let quiet = a.quiet;
-    let slice = a.live.then(|| Span::minutes(e.config().skip_threshold_days.max(1) * 1440));
+    let slice = a
+        .live
+        .then(|| Span::minutes(e.config().skip_threshold_days.max(1) * 1440));
     let v = run_to(&mut e, target, a.no_defer, slice, |line| {
         if quiet {
             Ok(())
@@ -422,12 +468,13 @@ pub fn selector_of(w: Option<&InspectWhat>) -> Result<Selector, CliError> {
 }
 
 /// `we inspect`: the god view of the save itself, opened read-only (`Engine::open_read_only`;
-/// nothing is written).
+/// nothing is written), all of one moment of the save (`read_save`).
 pub fn cmd_inspect(a: &InspectArgs) -> Result<Outcome, CliError> {
     let sel = selector_of(a.what.as_ref())?;
-    let store = DirStore::open_read_only(&a.dir)?;
-    let head = EventSeq(store.head().seq.0);
-    let e = Engine::open_read_only(store, None).map_err(CliError::from)?;
+    let (e, head) = read_save(&a.dir, |store| {
+        let head = store.head().seq;
+        Ok((Engine::open_read_only(store, None)?, head))
+    })?;
     let v = inspect_upto(&e, &sel, head)?;
     Ok(Outcome::value(
         json!({"ok": true, "select": sel.name(), "result": v}),
@@ -493,18 +540,20 @@ fn replay_failed(e: &CliError) -> Value {
     json!({"ok": false, "error": {"code": e.code, "detail": e.detail}})
 }
 
-/// `we verify`: chain, anchor, current and kept snapshots, checkpoints, branch targets and
-/// manifest (`Record::verify`), the versions of this build, the format and the names generator (s05
-/// 8.10) of the current snapshot, the world file and, with `--replay`, a full read-only open of the
-/// world. Exit 2 on any problem, 3 when another build wrote the save: the problems `version` and
-/// `data` (manifest), `version_mismatch` (snapshot format) and `names_generator`. A save without a
-/// snapshot is the problem `empty`, one whose fields do not decode `snapshot` (the texts are in
-/// `snapshot_errors`); the snapshot of a save with the problem `version` or `data` is not decoded,
-/// so it has neither. A `match` that could not be compared is null, never true. `record.anchor_lag` is
-/// what the last commit left undone (an anchor behind the head, a snapshot not renamed yet), read from
-/// the files. It is no problem: the next writer catches it up.
-pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
-    let store = DirStore::open_read_only(&a.dir)?;
+/// What one pass over the record finds, all of it of one moment of the save.
+struct RecordCheck {
+    have: Option<Versions>,
+    problems: Vec<Value>,
+    version_ok: bool,
+    data_ok: bool,
+    /// Whether the fields of the current snapshot are read (see `check_record`).
+    snapshot_readable: bool,
+    report: Value,
+    /// A snapshot file is not the one its mark names: damage, or a commit during the pass.
+    torn: bool,
+}
+
+fn check_record(store: DirStore) -> RecordCheck {
     let want = we_world::engine::versions();
     let (have, manifest_problem) = match store.manifest() {
         Ok(Some(h)) => (Some(h), None),
@@ -525,6 +574,7 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     // save, that build is this one (`manifest_ok`; the fields of another build need not decode
     // here), and the snapshot is the one the log names.
     let mut snapshot_readable = false;
+    let mut torn = false;
     let report = match Record::open(store) {
         Ok(rec) => {
             let rep = rec.verify();
@@ -534,8 +584,9 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
             }
             // `rec.verify()` lists every error of the first check as `manifest_mismatch` or
             // `manifest_missing` and every error of the second as `snapshot_hash`.
-            snapshot_readable =
-                rec.versions().is_ok() && manifest_ok && rec.load_snapshot().is_ok();
+            let loaded = rec.load_snapshot();
+            snapshot_readable = rec.versions().is_ok() && manifest_ok && loaded.is_ok();
+            torn = rep.problems.contains(&VerifyProblem::SnapshotHash) || loaded.is_err();
             // An error here is the problem `kept_missing` of `rec.verify()`.
             let save_points = match rec.save_points() {
                 Ok(v) => json!(v.iter().map(|s| s.0).collect::<Vec<_>>()),
@@ -556,6 +607,45 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
             json!({"ok": false, "error": err.to_string()})
         }
     };
+    RecordCheck {
+        have,
+        problems,
+        version_ok,
+        data_ok,
+        snapshot_readable,
+        report,
+        torn,
+    }
+}
+
+/// `we verify`: chain, anchor, current and kept snapshots, checkpoints, branch targets and
+/// manifest (`Record::verify`), the versions of this build, the format and the names generator (s05
+/// 8.10) of the current snapshot, the world file and, with `--replay`, a full read-only open of the
+/// world. Exit 2 on any problem, 3 when another build wrote the save: the problems `version` and
+/// `data` (manifest), `version_mismatch` (snapshot format) and `names_generator`. A save without a
+/// snapshot is the problem `empty`, one whose fields do not decode `snapshot` (the texts are in
+/// `snapshot_errors`); the snapshot of a save with the problem `version` or `data` is not decoded,
+/// so it has neither. A `match` that could not be compared is null, never true. `record.anchor_lag` is
+/// what the last commit left undone (an anchor behind the head, a snapshot not renamed yet), read from
+/// the files. It is no problem: the next writer catches it up. Neither is a writer that commits during the
+/// check: the pass over the record is repeated then, and a save whose snapshot is replaced during every
+/// pass is `busy` (exit 4).
+pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
+    let RecordCheck {
+        have,
+        mut problems,
+        version_ok,
+        data_ok,
+        snapshot_readable,
+        report,
+        torn: _,
+    } = read_unless_torn(
+        || DirStore::open_read_only(&a.dir).map_err(CliError::from),
+        check_record,
+        |c| c.torn,
+    )?;
+    let want = we_world::engine::versions();
+    let manifest_ok = version_ok && data_ok;
     // Fields that are not read are not reported either, whatever format number or hash the snapshot
     // shows: the save already has its problem above (`manifest_mismatch`, `manifest_missing`,
     // `snapshot_hash` or `open`) or gets it below (`version` or `data`).
@@ -613,10 +703,9 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
     };
     let mut replay_version_ok = true;
     let replay = if a.replay {
-        match DirStore::open_read_only(&a.dir)
-            .map_err(LoadError::from)
-            .and_then(|s| Engine::open_read_only(s, None))
-        {
+        match read_save(&a.dir, |s| {
+            Engine::open_read_only(s, None).map_err(CliError::from)
+        }) {
             Ok(e) => match e.fingerprint() {
                 Ok(fp) => json!({"ok": true, "now": val(&e.now()), "fingerprint": val(&fp)}),
                 Err(err) => {
@@ -624,9 +713,10 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
                     replay_failed(&CliError::from(err))
                 }
             },
+            // Nobody knows then whether the save is sound.
+            Err(err) if err.code == "busy" => return Err(err),
             // The shared mapping of `CliError` decides, as for every command that opens the world.
             Err(err) => {
-                let err = CliError::from(err);
                 if err.exit == EXIT_VERSION {
                     // Another build wrote the save: not a verification failure. It repeats the
                     // problem "version", "data", "version_mismatch" or "names_generator" reported
@@ -707,14 +797,15 @@ pub fn cmd_verify(a: &VerifyArgs) -> Result<Outcome, CliError> {
 /// `we rollback`: without `--to`, lists the save points (read-only).
 pub fn cmd_rollback(a: &RollbackArgs) -> Result<Outcome, CliError> {
     let Some(to) = a.to else {
-        let store = DirStore::open_read_only(&a.dir)?;
-        let head = store.head().seq.0;
-        let e = Engine::open_read_only(store, None).map_err(CliError::from)?;
+        let (e, head) = read_save(&a.dir, |store| {
+            let head = store.head().seq;
+            Ok((Engine::open_read_only(store, None)?, head))
+        })?;
         let sp = e.save_points()?;
         return Ok(Outcome::value(json!({
             "ok": true,
             "now": val(&e.now()),
-            "head": head,
+            "head": head.0,
             "save_points": sp.iter().map(|s| s.0).collect::<Vec<_>>(),
         })));
     };
@@ -758,12 +849,12 @@ pub fn cmd_config(a: &ConfigArgs) -> Result<Outcome, CliError> {
 pub fn cmd_laws(a: &LawsArgs) -> Result<Outcome, CliError> {
     match &a.what {
         LawsWhat::Try { file } => {
-            let refuse = |why: String| {
-                CliError::usage("contact", format!("{}: {why}", file.display()))
-            };
+            let refuse =
+                |why: String| CliError::usage("contact", format!("{}: {why}", file.display()));
             // Read from the text and not from a JSON value: a key given twice is refused.
             let text = std::fs::read_to_string(file).map_err(|e| refuse(e.to_string()))?;
-            let input: ContactTry = we_contracts::parse(&text).map_err(|e| refuse(e.to_string()))?;
+            let input: ContactTry =
+                we_contracts::parse(&text).map_err(|e| refuse(e.to_string()))?;
             let out = we_world::laws::try_contact(&LawSet::default(), &input)
                 .map_err(|e| refuse(e.to_string()))?;
             Ok(Outcome::value(

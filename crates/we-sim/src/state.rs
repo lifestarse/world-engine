@@ -1,27 +1,32 @@
 //! `WorldState` (struct of tables, ARCHITECTURE.md 8.2) and the `Person` aggregate.
 use crate::det::person_id;
-use crate::error::{SimError, SimResult};
+use crate::error::{bad, SimError, SimResult};
 use crate::events::SimEvent;
 use crate::law::SocietyStore;
 use crate::life;
 use crate::oracles::WorldOracles;
 use crate::patch::PatchRun;
 use crate::polity::{PolityLost, PolityNow, SquadMembership};
+use crate::time::SiteDay;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use we_body::body::{Body, StepCtx};
 use we_contracts::effect::Party;
+use we_contracts::env::GroundHarm;
 use we_contracts::genesis::TechTier;
-use we_contracts::keys::{ControllerId, LangId, PolityId, ProvinceId, SpeciesId};
+use we_contracts::keys::{ControllerId, GoodId, LangId, PolityId, ProvinceId, SpeciesId};
+use we_contracts::polity::SiteReason;
 use we_contracts::scales::{LangLevel, Sex};
-use we_contracts::world::PlanetRef;
+use we_contracts::world::{PlanetRef, SpeciesCount};
 use we_contracts::world_acts::{GuestSource, LevyWay};
 use we_core::canon::{self, Hash128};
 use we_core::gap::{Gap, GapLog};
-use we_core::id::{ActorId, CreatureId, IdAlloc, PersonId, PlaceId, SceneId, SiteId, WorldSeed};
+use we_core::id::{
+    ActorId, CreatureId, IdAlloc, ItemId, PersonId, PlaceId, SceneId, SiteId, WorldSeed,
+};
 use we_core::sched::{Agenda, Lod, Phase};
 use we_core::store::Table;
-use we_core::time::{DayClock, Epoch, Instant, LocalDay};
+use we_core::time::{DayClock, Epoch, Instant, LocalDay, Span};
 use we_core::units::Money;
 use we_mind::agency::queue::{Plan, WhereLabel};
 use we_mind::person::money::{Accounts, Stock};
@@ -50,6 +55,9 @@ pub enum Relation {
     Partner,
     Son,
     Daughter,
+    /// \[NEW\] The child of a child of the head.
+    Grandson,
+    Granddaughter,
     Cousin,
     Acquaintance,
     Neighbor,
@@ -66,6 +74,7 @@ impl Relation {
             Relation::Head => (0, 0),
             Relation::Mother | Relation::Father => (70, 80),
             Relation::Son | Relation::Daughter => (80, 70),
+            Relation::Grandson | Relation::Granddaughter => (75, 70),
             Relation::Husband | Relation::Wife | Relation::Spouse | Relation::Partner => (75, 75),
             Relation::Brother | Relation::Sister => (55, 60),
             Relation::Grandmother | Relation::Grandfather => (50, 65),
@@ -80,14 +89,27 @@ impl Relation {
     /// The sex a relation word implies \[NEW\]; None when the word does not say.
     pub fn implied_sex(self) -> Option<Sex> {
         match self {
-            Relation::Mother | Relation::Sister | Relation::Grandmother | Relation::Wife | Relation::Daughter => Some(Sex::Female),
-            Relation::Father | Relation::Brother | Relation::Grandfather | Relation::Husband | Relation::Son => Some(Sex::Male),
+            Relation::Mother
+            | Relation::Sister
+            | Relation::Grandmother
+            | Relation::Wife
+            | Relation::Daughter
+            | Relation::Granddaughter => Some(Sex::Female),
+            Relation::Father
+            | Relation::Brother
+            | Relation::Grandfather
+            | Relation::Husband
+            | Relation::Son
+            | Relation::Grandson => Some(Sex::Male),
             _ => None,
         }
     }
     /// A married or cohabiting partner of the household head.
     pub fn is_partner(self) -> bool {
-        matches!(self, Relation::Husband | Relation::Wife | Relation::Spouse | Relation::Partner)
+        matches!(
+            self,
+            Relation::Husband | Relation::Wife | Relation::Spouse | Relation::Partner
+        )
     }
 }
 
@@ -143,24 +165,142 @@ pub struct PersonCore {
     /// Scheduled natural death; overwritten with the actual time on a violent death. Never observable.
     pub dies: Instant,
     pub alive: bool,
+    /// Where he is; while `ext.journey` is set, the settlement he left. Ask `Person::is_at` for presence,
+    /// `Person::home_site` for belonging.
     pub site: SiteId,
     pub relation: Option<Relation>,
     /// Head of the household this person was created for.
     pub head: Option<PersonId>,
     pub origin: Option<Origin>,
     pub occupation: Option<String>,
-    /// \[NEW\] Mother and father of a person born in the simulated world (`vital::births`).
+    /// \[NEW\] Mother and father, by id. Kept when that person is not in the world (died before anybody saw him,
+    /// or a virtual ancestor).
     #[serde(default)]
     pub mother: Option<PersonId>,
     #[serde(default)]
     pub father: Option<PersonId>,
+    /// \[NEW\] Variant of the names request the given name came from (`vital::name_person`).
+    #[serde(default)]
+    pub name_variant: u16,
+    /// \[NEW\] The given name alone; None = not named by the name service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given: Option<String>,
+    /// \[NEW\] The head this person followed as head of the household (a house keeps the name of its first head).
+    #[serde(default)]
+    pub succeeded: Option<PersonId>,
+    /// \[NEW\] Lives in the town part of the settlement, not in the country around it.
+    pub in_town: bool,
+    /// \[NEW\] Lives under the roof of the head although the relation alone does not say so.
+    #[serde(default)]
+    pub lives_in: bool,
 }
 
 impl PersonCore {
     /// Age in standard years at `at`.
     pub fn age_years(&self, at: Instant) -> f64 {
-        (at.since(self.born).as_minutes_floor().max(0)) as f64 / we_core::time::MINUTES_PER_YEAR as f64
+        (at.since(self.born).as_minutes_floor().max(0)) as f64
+            / we_core::time::MINUTES_PER_YEAR as f64
     }
+    /// \[NEW\] Years lived up to `now`: the age of the living, the age at death of the dead (`dies` is the actual
+    /// instant once `alive` is false).
+    pub fn lived_years(&self, now: Instant) -> f64 {
+        self.age_years(if self.alive { now } else { self.dies })
+    }
+}
+
+/// \[NEW\] Bearing a child (`vital`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Maternity {
+    Pregnant {
+        father: PersonId,
+        conceived: Instant,
+        due: Instant,
+    },
+    /// After a birth: no new conception before `until`.
+    Nursing { child: PersonId, until: Instant },
+}
+
+/// \[NEW\] What the hours without a decision still owe to the daily pass and to the body.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OffHours {
+    /// World minutes \[from, to) that passed without a decision (`daily::pass_off_screen`), ascending, not settled yet.
+    pub spans: Vec<(i64, i64)>,
+    /// Meals the body eats at its next step.
+    pub eaten: u32,
+    /// Off-screen meals of the running local day.
+    pub had: u32,
+    /// Off-screen meals of the running local day nobody could pay.
+    pub missed: u32,
+    /// Meals missed in the sampled part of a fold that the body has not gone without yet.
+    pub short: u32,
+}
+
+impl OffHours {
+    /// The minutes \[from, to) went by off screen.
+    pub fn add(&mut self, from: i64, to: i64) {
+        if from >= to {
+            return;
+        }
+        match self.spans.last_mut() {
+            Some(l) if from <= l.1 => l.1 = l.1.max(to),
+            _ => self.spans.push((from, to)),
+        }
+    }
+    pub fn holds(&self, m: i64) -> bool {
+        self.spans.iter().any(|(a, b)| *a <= m && m < *b)
+    }
+    /// How many of the minutes \[from, to) went by off screen.
+    pub fn within(&self, from: i64, to: i64) -> i64 {
+        self.spans
+            .iter()
+            .map(|(a, b)| ((*b).min(to) - (*a).max(from)).max(0))
+            .sum()
+    }
+    /// The end of the span that holds `m`.
+    pub fn end_of(&self, m: i64) -> Option<i64> {
+        self.spans
+            .iter()
+            .find(|(a, b)| *a <= m && m < *b)
+            .map(|(_, b)| *b)
+    }
+    /// The local day that ends at `to` is settled.
+    pub fn settle(&mut self, to: i64) {
+        self.spans.retain(|(_, b)| *b > to);
+        if let Some(f) = self.spans.first_mut() {
+            f.0 = f.0.max(to);
+        }
+        (self.had, self.missed) = (0, 0);
+    }
+}
+
+/// \[NEW\] A journey between two settlements, under way until `arrive`. In a dead person: he died on it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Journey {
+    pub from: SiteId,
+    pub to: SiteId,
+    pub depart: Instant,
+    /// A whole minute.
+    pub arrive: Instant,
+    pub km: f64,
+    pub mode: we_contracts::scales::TravelMode,
+    /// His pace while he walks, m/s; None = he is carried.
+    pub walk_ms: Option<f64>,
+    /// Up to where the road has been lived (`daily::road::settle`).
+    pub lived: Instant,
+}
+
+/// \[NEW\] What stays at the settlement a person belongs to while he is away from it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LeftHome {
+    pub site: SiteId,
+    /// Local day of `site` on which he left.
+    pub since: LocalDay,
+    pub address: Option<we_contracts::space::Address>,
+    pub home: Option<PlaceId>,
+    pub displaced: Option<crate::wide::Displaced>,
+    pub job: Option<we_mind::person::work::Job>,
+    pub lease: Option<we_mind::person::money::Home>,
 }
 
 /// Person state owned by we-sim next to we-mind's `Plan` (w1 2 `Plan`, bug 7.14: positions are state).
@@ -168,6 +308,15 @@ impl PersonCore {
 pub struct PlanExt {
     pub home: Option<PlaceId>,
     pub squad: Option<SquadMembership>,
+    /// \[NEW\] The kit of the country this person holds (`polity::issue_kit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issued: Option<crate::polity::IssuedKit>,
+    /// \[NEW\] Pregnant or nursing; None = neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maternity: Option<Maternity>,
+    /// \[NEW\] What is left of a portion opened at home, kcal.
+    #[serde(default)]
+    pub plate_kcal: i32,
     /// Minutes of the last meal, drink, wake-up, wash and talk (inputs of the NPC view, w1 3.14).
     pub last_meal: i64,
     pub last_drink: i64,
@@ -184,6 +333,10 @@ pub struct PlanExt {
     /// or since the end of the last hours that went by without a decision (`daily::pass_off_screen`). A shift that
     /// began before is not judged (`work::judge_day`). Custody does not move it: `law::Captive` keeps its hours.
     pub acts_from: Instant,
+    /// \[NEW\] What the hours without a decision still owe to the daily pass and to the body.
+    pub off: OffHours,
+    /// \[NEW\] What kept this person from the work of a local day (`work::withhold`); None = nothing did.
+    pub no_work: Option<(LocalDay, crate::work::NoWork)>,
     /// MET x 10 x minutes accumulated since the last body step (w1 3.10 `met_min`).
     pub met_min: i64,
     /// Minutes of the day covered by actions that reported MET-minutes (`met_min`), so the
@@ -193,16 +346,20 @@ pub struct PlanExt {
     pub met_cover_min: i64,
     /// First arrival at the workplace per local day (w1 7.14: attendance reads this field).
     pub arrived_work: Option<(LocalDay, u32)>,
+    /// \[NEW\] The local day whose work last marked the work skill: one mark a day, however many shifts.
+    #[serde(default)]
+    pub practised: Option<LocalDay>,
     /// Address of the dwelling (see `homes`).
     pub address: Option<we_contracts::space::Address>,
     pub displaced: Option<crate::wide::Displaced>,
     /// Where the person has lived: (site, since) rows (w1 3.26.1).
     pub trail: Vec<(SiteId, Instant)>,
-    /// Counted carried gear by catalogue key after the last sync (w1 3.20).
-    pub gear: BTreeMap<String, u32>,
-    /// Body posture set by acts (`Effect::Posture`); None = standing, never set.
-    #[serde(default)]
-    pub posture: Option<we_contracts::scales::Posture>,
+    /// \[NEW\] The journey between two settlements he is on; None = he is at `core.site`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journey: Option<Journey>,
+    /// \[NEW\] What waits for him at the settlement he belongs to while he is away; None = he is not away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<LeftHome>,
 }
 
 /// One person across all tiers (ARCHITECTURE.md 8.2).
@@ -221,6 +378,9 @@ pub struct Person {
     /// Up to where the body of this person has been simulated.
     pub cursor: Instant,
     pub scene_held: Option<SceneId>,
+    /// \[NEW\] Since when that scene holds him; Some exactly while `scene_held` is Some.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_since: Option<Instant>,
     pub card: Option<GuestCard>,
 }
 
@@ -232,6 +392,18 @@ impl Person {
     pub fn body_min(&self, at: Instant) -> Option<f64> {
         let b = self.body.as_ref()?;
         Some(b.now_min() + at.since(self.cursor).as_seconds_f64() / 60.0)
+    }
+    /// \[NEW\] Under way between two settlements: in no place and nobody's resident.
+    pub fn on_road(&self) -> bool {
+        self.ext.journey.is_some()
+    }
+    /// \[NEW\] Present in `site`. The one test of presence: never compare `core.site` for it.
+    pub fn is_at(&self, site: SiteId) -> bool {
+        self.core.site == site && !self.on_road()
+    }
+    /// \[NEW\] The settlement he belongs to, wherever he is.
+    pub fn home_site(&self) -> SiteId {
+        self.ext.left.as_ref().map_or(self.core.site, |l| l.site)
     }
 }
 
@@ -277,20 +449,30 @@ pub struct SiteState {
     pub lod: Lod,
     pub lat: f64,
     pub lon: f64,
-    /// Local solar day in minutes; the unit day of the world on a tidally locked planet or where the day is
-    /// unknown (`time::day_minutes`, w1 3.1).
-    pub day_min: u32,
+    /// \[NEW\] The local solar day and its shift by longitude, exact to the ms (`time::SiteDay`).
+    pub local_day: SiteDay,
     /// Persisted cursor of the daily pipeline (w1 7.5).
     pub daily_done: Instant,
+    /// \[NEW\] The last local midnight whose vital day was lived (`vital::vital_day`).
+    pub vital_done: Instant,
     pub population: u64,
+    /// Written with `tech_k` by `set_tech`.
     pub tech: TechTier,
     pub polity: Option<PolityId>,
     pub province: Option<ProvinceId>,
     pub lang: Option<LangId>,
     /// Reference monthly income of the settlement (w1 8.9 instead of "the head's income").
     pub ref_income: Money,
-    /// Multi-flat housing (town) or houses (village).
-    pub urban: bool,
+    /// \[NEW\] Share of the people who live in the town part, 0..=1; the others live in the country around.
+    pub urban_share: f64,
+    /// \[NEW\] Ground the trades need within a daily walk of the site (`we_society::geo::ground_at`), read once.
+    pub ground: BTreeSet<we_society::geo::Ground>,
+    /// \[NEW\] People by species in the year last read; empty = not counted (bare world).
+    pub species: Vec<SpeciesCount>,
+    /// \[NEW\] Why the settlement stands here (map of the year last read).
+    pub reasons: Vec<SiteReason>,
+    /// \[NEW\] The province of the site in the year last read; None = nobody knows it.
+    pub society: Option<crate::oracles::SiteSociety>,
     pub hazards: we_hazards::local::HazardLedger,
     pub wide: crate::wide::WideState,
     pub polity_now: Option<PolityNow>,
@@ -303,7 +485,8 @@ pub struct SiteState {
     /// Facts of the site for the local hazard stepper, read once from the planet (s10 2.1).
     #[serde(default)]
     pub hazard_site: Option<we_hazards::local::Site>,
-    /// Technology level of the map lore (w1 3.26.3); None = unknown, literacy is then None.
+    /// Technology level (w1 3.26.3): the index of `tech`, written with it by `set_tech`; None = never set (tests),
+    /// literacy is then None.
     #[serde(default)]
     pub tech_k: Option<f64>,
     /// Law code of the settlement (we-society culture); None = the customary default.
@@ -321,6 +504,8 @@ pub struct SiteState {
     /// Grain price factor of the open cataclysm food shock (1 = none) \[NEW\].
     #[serde(default = "one_f64")]
     pub cataclysm_price: f64,
+    /// \[NEW\] What the cataclysm nodes took of the people of the site, by node id.
+    pub losses: BTreeMap<String, NodeLoss>,
     /// Patch observations not yet reported: they are reported once per local day, at the day
     /// boundary, so the event stream does not depend on how an advance is split \[NEW\].
     #[serde(default)]
@@ -339,10 +524,25 @@ pub struct SiteState {
     /// Index of the settlement's language in the names generator (map lore) \[NEW\]; None = 0.
     #[serde(default)]
     pub name_lang: Option<u32>,
+    /// \[NEW\] The life of the open country around, read once from the planet (`patch::wild_site`); None = not read.
+    #[serde(default)]
+    pub wild: Option<crate::patch::WildSite>,
 }
 
-/// Closed-form population growth anchor of a site \[NEW\]: `population(t) = round(base *
-/// exp(g * std_years(t - at)))`. In a year whose people the polity oracle knows the anchor is that count at
+/// \[NEW\] What one cataclysm node took of the people of a site.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NodeLoss {
+    /// Arrival at the site, Julian years since the epoch (`Exposure.start`, not below 0).
+    pub start: f64,
+    /// Integrated hazard met behind the shelter of a home, summed over the windows settled so far.
+    pub toll: f64,
+}
+
+/// \[NEW\] Growth per year of a population that makes up a loss \[unverified\].
+pub const LOSS_RECOVERY_PER_Y: f64 = 0.02;
+
+/// Closed-form population growth anchor of a site \[NEW\]: `population(t) = round(base * exp(g * years) *
+/// kept_share(t))`, with `years` the standard years since `at`; `base` is the count without the losses. In a year whose people the polity oracle knows the anchor is that count at
 /// the start of the year (DECISIONS 66). In any other year a population changed by another system (the
 /// written value differs from `last`) re-anchors at the instant of the next update.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -371,22 +571,125 @@ impl SiteState {
         self.hazard_seen.push_back(id.to_string());
         true
     }
-    /// A site with defaults: Background tier, medieval tech. `day_min` is the local day of the planet.
+    /// A site with defaults and a day of whole minutes: a world without a planet.
     pub fn new(id: SiteId, lat: f64, lon: f64, now: Instant, day_min: u32) -> SiteState {
-        SiteState { id, name: None, lod: Lod::Background, lat, lon, day_min, daily_done: now, population: 0, tech: TechTier::DEFAULT, polity: None, province: None, lang: None, ref_income: Money(3000), urban: false, hazards: Default::default(), wide: Default::default(), polity_now: None, polity_lost: None, patch: None, hazard_site: None, tech_k: None, law_code: None, land_law: None, cataclysm_seen: Default::default(), cataclysm_price: 1.0, patch_pending: 0, pop_since: Some(now), pop_anchor: None, weather_last: None, name_lang: None, hazard_seen: Default::default() }
+        SiteState::on_day(id, lat, lon, now, SiteDay::unit(day_min, lon))
+    }
+    /// \[NEW\] A site with defaults: Background tier, medieval tech. `local_day` is the local day of the planet.
+    pub fn on_day(id: SiteId, lat: f64, lon: f64, now: Instant, local_day: SiteDay) -> SiteState {
+        SiteState {
+            id,
+            name: None,
+            lod: Lod::Background,
+            lat,
+            lon,
+            local_day,
+            daily_done: now,
+            vital_done: now,
+            population: 0,
+            tech: TechTier::DEFAULT,
+            polity: None,
+            province: None,
+            lang: None,
+            ref_income: Money(3000),
+            urban_share: 0.0,
+            ground: BTreeSet::new(),
+            species: Vec::new(),
+            reasons: Vec::new(),
+            society: None,
+            hazards: Default::default(),
+            wide: Default::default(),
+            polity_now: None,
+            polity_lost: None,
+            patch: None,
+            hazard_site: None,
+            tech_k: None,
+            law_code: None,
+            land_law: None,
+            cataclysm_seen: Default::default(),
+            cataclysm_price: 1.0,
+            losses: BTreeMap::new(),
+            patch_pending: 0,
+            pop_since: Some(now),
+            pop_anchor: None,
+            weather_last: None,
+            name_lang: None,
+            hazard_seen: Default::default(),
+            wild: None,
+        }
+    }
+    /// \[NEW\] The local day in whole minutes, rounded. A SCALE only (rates per day, share of the day, the grid of the
+    /// hazard ledger): never added to or taken from an instant. One day before `at` is `at + (-local_day.len)`.
+    pub fn day_min(&self) -> u32 {
+        self.local_day.minutes()
+    }
+    /// \[NEW\] More people live in the town part than in the country around it.
+    pub fn town(&self) -> bool {
+        self.urban_share > 0.5
+    }
+    /// \[NEW\] Townspeople.
+    pub fn urban_people(&self) -> u64 {
+        (self.population as f64 * self.urban_share).round() as u64
+    }
+    /// \[NEW\] The only writer of `tech` and `tech_k` outside tests.
+    pub fn set_tech(&mut self, tier: TechTier) {
+        self.tech = tier;
+        self.tech_k = Some(tier.index() as f64);
+    }
+    /// \[NEW\] What the site still misses at `t_years` (Julian years since the epoch) of the people the cataclysm nodes
+    /// took, as -ln of the kept share. The whole toll of a node counts from its arrival, so the result does not depend
+    /// on how a stretch was cut; for a node that kills for years the recovery starts early.
+    pub fn lost_ln(&self, t_years: f64) -> f64 {
+        let mut rows: Vec<NodeLoss> = self
+            .losses
+            .values()
+            .copied()
+            .filter(|l| l.start <= t_years)
+            .collect();
+        rows.sort_by(|a, b| a.start.total_cmp(&b.start)); // stable: equal starts keep the order of the ids
+        let (mut left, mut prev) = (0.0f64, 0.0f64);
+        for l in rows {
+            left = (left - LOSS_RECOVERY_PER_Y * (l.start - prev)).max(0.0) + l.toll;
+            prev = l.start;
+        }
+        (left - LOSS_RECOVERY_PER_Y * (t_years - prev)).max(0.0)
+    }
+    /// \[NEW\] The share of the people the nodes left, 0..=1.
+    pub fn kept_share(&self, t_years: f64) -> f64 {
+        we_core::math::exp(-self.lost_ln(t_years))
     }
     /// Local clock of the site.
     pub fn clock(&self, epoch: Epoch) -> DayClock {
-        crate::time::site_clock(epoch.origin, self.day_min, self.lon)
+        self.local_day.clock(epoch)
     }
     /// \[NEW\] (DECISIONS 29) The instant on the minute scale of the site's hazard ledger
     /// (`HazardEvent.start`, `BurningPlace.until`): local day times the day length plus the minute of
     /// that day, on the site's own clock, as the daily step stamps its events. Never the world
     /// minute: the two differ by the epoch and by the longitude of the site.
     pub fn ledger_minute(&self, epoch: Epoch, at: Instant) -> i64 {
-        let l = self.clock(epoch).local(at);
-        l.day.0 * i64::from(l.day_minutes) + i64::from(l.minute)
+        self.clock(epoch).ledger_minute(at)
     }
+}
+
+/// \[NEW\] Open ground a hazard struck.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GroundStrike {
+    pub place: PlaceId,
+    pub at: Instant,
+    pub harm: GroundHarm,
+}
+
+/// \[NEW\] A trade one person offered another, open until `until`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TradeOffer {
+    pub from: PersonId,
+    pub to: PersonId,
+    /// Which of the two sells.
+    pub seller: PersonId,
+    pub good: String,
+    pub count: i64,
+    pub price: Money,
+    pub until: Instant,
 }
 
 /// Action counter and idempotency keys (w1 3.7.1).
@@ -414,6 +717,9 @@ pub struct WorldState {
     pub items: we_space::items::ItemRegistry,
     pub whereabouts: we_space::whereabouts::WhereaboutsRegistry,
     pub ties: TieBook,
+    /// Who knows whom by name, and when they last met (see `acquaintance`) \[NEW\].
+    #[serde(default)]
+    pub acquainted: crate::acquaintance::Acquaintances,
     pub obligations: ObligationStore,
     /// Balances of non-person parties (shops, polities, the world sink).
     pub accounts: Accounts,
@@ -421,6 +727,9 @@ pub struct WorldState {
     pub polity: Option<we_society::polity::PolityState>,
     pub society: SocietyStore,
     pub names: we_names::NameRegistry,
+    /// \[NEW\] Seed of the languages of this world (`LanguageId::base`): that of the names on the map. The seed of the
+    /// world where there is no map.
+    pub lang_seed: WorldSeed,
     pub acts: we_acts::ActsStore,
     pub scenes: Table<SceneId, SceneSlot>,
     pub agenda: Agenda<Wake>,
@@ -432,21 +741,70 @@ pub struct WorldState {
     pub place_states: BTreeMap<we_core::id::PlaceId, we_contracts::keys::StateKey>,
     /// Open state keys of other entities set by acts (`Effect::EntityState`, e.g. a rope "tied")
     /// \[NEW\] (requests REQ-ACTS-2). Written as pairs: an entity id is not a JSON map key.
-    #[serde(default, with = "we_contracts::validate::pairs", skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        with = "we_contracts::validate::pairs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub entity_states: BTreeMap<we_contracts::actions::EntityId, we_contracts::keys::StateKey>,
     /// Things an act attached to another (key "attached" of `Effect::EntityState`) until they are
     /// detached or mended \[NEW\]. Kept apart from `entity_states`: it holds next to the condition of the
     /// thing (cut, wet).
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub attached: std::collections::BTreeSet<we_core::id::ItemId>,
+    /// Things whose lock is shut (keys "locked" / "unlocked" of `Effect::EntityState`) \[NEW\]. Apart from
+    /// `entity_states`: a chest is locked and scratched at once.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub locked: BTreeSet<ItemId>,
+    /// \[NEW\] The instant up to which the ageing of a food item is counted; at first the instant it came to be.
+    #[serde(
+        default,
+        with = "we_contracts::validate::pairs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub food_aged: BTreeMap<ItemId, Instant>,
+    /// \[NEW\] Trades offered and not answered yet.
+    #[serde(default)]
+    pub trade_offers: Vec<TradeOffer>,
+    /// \[NEW\] Deaths whose consequences are not all done yet (`estate`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub open_deaths: BTreeMap<PersonId, crate::estate::OpenDeath>,
     /// Scene-scale marks: doors, holds, concealment, lies, signals, texts, forced states and
     /// external processes (see `marks`) \[NEW\].
     #[serde(default)]
     pub marks: crate::marks::Marks,
     /// The engine's attack ledger (p6 8.1): every attack the fights resolved, kept so that a saved and
     /// reopened world holds the same records (loading checks each record's digest and id).
-    #[serde(default, skip_serializing_if = "we_checks::combat::AttackLedger::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "we_checks::combat::AttackLedger::is_empty"
+    )]
     pub attacks: we_checks::combat::AttackLedger,
+    /// \[NEW\] Open ground the hazards struck and the land store has not been told of yet; the facade takes it after
+    /// every move of the clock.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ground_struck: Vec<GroundStrike>,
+}
+
+/// \[NEW\] How a new person comes to what he has.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Means {
+    /// Drawn from his trade and the income of the settlement.
+    #[default]
+    Drawn,
+    /// Nothing of his own.
+    Newborn,
+    /// The means the home was drawn with.
+    Home(we_mind::person::work::GivenHome),
+}
+
+/// \[NEW\] Which food stock of the country a body is made with.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum FoodStock {
+    /// That of the instant he comes into the world.
+    Now,
+    /// This one, months of food; None = unknown.
+    Of(Option<f64>),
 }
 
 /// What `add_person` needs.
@@ -466,16 +824,42 @@ pub struct PersonInit {
     /// and handed to `make_profile` for the heredity of stature and build (we-links request 11).
     pub mother: Option<PersonId>,
     pub father: Option<PersonId>,
+    /// \[NEW\] Lives in the town part; None = as the head of his household, else drawn by the share of the townspeople.
+    pub in_town: Option<bool>,
+    /// \[NEW\] Things he owns from the start, by catalogue or counter name.
+    pub belongings: Vec<String>,
+    pub means: Means,
+    /// \[NEW\] Length of his life in years; None = drawn. Needs an `age` below it.
+    pub span: Option<f64>,
+    /// \[NEW\] Lives under the roof of the head although the relation alone does not say so.
+    pub lives_in: bool,
+    pub food: FoodStock,
 }
 
 impl PersonInit {
     pub fn new(natural: impl Into<String>, site: SiteId) -> PersonInit {
-        PersonInit { natural: natural.into(), site, relation: None, head: None, age: None, sex: None, species: None, occupation: None, name: None, control: ControlKind::Npc, mother: None, father: None }
+        PersonInit {
+            natural: natural.into(),
+            site,
+            relation: None,
+            head: None,
+            age: None,
+            sex: None,
+            species: None,
+            occupation: None,
+            name: None,
+            control: ControlKind::Npc,
+            mother: None,
+            father: None,
+            in_town: None,
+            belongings: Vec::new(),
+            means: Means::Drawn,
+            span: None,
+            lives_in: false,
+            food: FoodStock::Now,
+        }
     }
 }
-
-/// Working age \[NEW\]: below it a person has no job and no rent.
-pub const WORK_AGE_Y: f64 = 14.0;
 
 impl WorldState {
     /// An empty world at `now`; the epoch is the creation instant (w1 3.1).
@@ -492,12 +876,14 @@ impl WorldState {
             items: Default::default(),
             whereabouts: Default::default(),
             ties: TieBook::default(),
+            acquainted: Default::default(),
             obligations: ObligationStore::default(),
             accounts: Accounts::default(),
             knowledge: we_perception::knowledge::Ledger::new(seed),
             polity: None,
             society: SocietyStore::default(),
             names: Default::default(),
+            lang_seed: seed,
             acts: Default::default(),
             scenes: Table::new(),
             agenda: Agenda::new(),
@@ -507,16 +893,70 @@ impl WorldState {
             place_states: BTreeMap::new(),
             entity_states: BTreeMap::new(),
             attached: Default::default(),
+            locked: BTreeSet::new(),
+            food_aged: BTreeMap::new(),
+            trade_offers: Vec::new(),
+            open_deaths: BTreeMap::new(),
             marks: Default::default(),
             attacks: Default::default(),
+            ground_struck: Vec::new(),
         }
     }
 
-    /// Takes an item out of the registry together with its open state key and its place in `attached`.
+    /// Takes an item out of the registry together with all that is kept beside it (open state, lock, age of food,
+    /// place in `attached`). What it held falls to where it was, and the counters of its holder follow.
     pub fn remove_item(&mut self, id: we_core::id::ItemId) -> Option<we_contracts::items::Item> {
-        self.entity_states.remove(&we_contracts::actions::EntityId::Item(id));
+        let keys = crate::gear::keys_in(self, id);
+        let holder = self.items.holder_of(id);
+        let inside: Vec<ItemId> = self.items.inside(id).iter().map(|i| i.id).collect();
+        if let Some(at) = self.items.get(id).map(|i| i.at.clone()) {
+            for held in inside {
+                if let Some(it) = self.items.get_mut(held) {
+                    it.at = at.clone();
+                }
+            }
+        }
+        self.entity_states
+            .remove(&we_contracts::actions::EntityId::Item(id));
         self.attached.remove(&id);
-        self.items.remove(id)
+        self.locked.remove(&id);
+        self.food_aged.remove(&id);
+        let gone = self.items.remove(id);
+        if let Some(ActorId::Person(pid)) = holder {
+            crate::gear::recount(self, pid, &keys);
+        }
+        gone
+    }
+
+    /// \[NEW\] Whether `observer` does not know where `who` hides. Hiding ends by moving away and by being found
+    /// (a lost contest, or being heard).
+    pub fn hidden_from(&self, who: ActorId, observer: ActorId) -> bool {
+        self.marks.hidden_from(who, observer) && self.still_hides(who)
+    }
+
+    /// He is where he hid. A rebuilt place graph is no movement (`rehome`). `moves_between` leaves out both ends: the
+    /// walk to the hiding place, at the instant of hiding, does not end it; a move at `now` does.
+    fn still_hides(&self, who: ActorId) -> bool {
+        let Some(since) = self.marks.hidden_since.get(&who) else {
+            return false;
+        };
+        let next = self.now.saturating_add(Span::ms(1));
+        self.whereabouts.place_of(who).is_some()
+            && self.whereabouts.moves_between(who, *since, next).is_empty()
+    }
+
+    /// \[NEW\] Drops the marks of those who have moved since they hid.
+    pub fn end_hiding(&mut self) {
+        let gone: Vec<ActorId> = self
+            .marks
+            .hidden
+            .iter()
+            .map(|(w, _)| *w)
+            .filter(|w| !self.still_hides(*w))
+            .collect();
+        for w in gone {
+            self.marks.set_hidden(w, None, false);
+        }
     }
 
     /// Canonical JSON bytes of the whole state: the snapshot (ARCHITECTURE.md 8.2).
@@ -553,31 +993,45 @@ impl WorldState {
     }
 
     pub fn site(&self, id: SiteId) -> SimResult<&SiteState> {
-        self.sites.get(id).ok_or_else(|| SimError::UnknownSite(format!("{id:?}")))
+        self.sites
+            .get(id)
+            .ok_or_else(|| SimError::UnknownSite(format!("{id:?}")))
     }
 
     pub fn person(&self, id: PersonId) -> SimResult<&Person> {
-        self.people.get(id).ok_or_else(|| SimError::UnknownPerson(format!("{id:?}")))
+        self.people
+            .get(id)
+            .ok_or_else(|| SimError::UnknownPerson(format!("{id:?}")))
     }
 
     /// Local clock of the site a person lives in (w1 7.12: per-settlement longitude). A person without a
     /// known site has no local day: his clock counts the standard day (a unit) at longitude 0.
     pub fn clock_of(&self, id: PersonId) -> DayClock {
-        match self.people.get(id).and_then(|p| self.sites.get(p.core.site)) {
+        match self
+            .people
+            .get(id)
+            .and_then(|p| self.sites.get(p.core.site))
+        {
             Some(s) => s.clock(self.epoch),
-            None => crate::time::site_clock(self.epoch.origin, we_core::time::STD_DAY_MINUTES as u32, 0.0),
+            None => SiteDay::unit(we_core::time::STD_DAY_MINUTES as u32, 0.0).clock(self.epoch),
         }
     }
 
     /// Body step context of a person at `at`.
     pub fn step_ctx(&self, id: PersonId, at: Instant) -> StepCtx {
         let lt = self.clock_of(id).local(at);
-        StepCtx { day_min: f64::from(lt.day_minutes), local_min: f64::from(lt.minute) }
+        StepCtx {
+            day_min: f64::from(lt.day_minutes),
+            local_min: f64::from(lt.minute),
+        }
     }
 
     /// Sets who drives a person (w1 4.1 `set_controlled`).
     pub fn set_control(&mut self, id: PersonId, control: ControlKind) -> SimResult<()> {
-        let p = self.people.get_mut(id).ok_or_else(|| SimError::UnknownPerson(format!("{id:?}")))?;
+        let p = self
+            .people
+            .get_mut(id)
+            .ok_or_else(|| SimError::UnknownPerson(format!("{id:?}")))?;
         p.control = control;
         Ok(())
     }
@@ -585,116 +1039,291 @@ impl WorldState {
     /// (Re)schedules the NPC wake-up of a person on the agenda at its `busy_until`.
     pub fn schedule_wake(&mut self, id: PersonId, old_busy: Option<i64>) {
         if let Some(old) = old_busy {
-            self.agenda.cancel(Instant::at_minute(old), PHASE_WAKE, id.0);
+            self.agenda
+                .cancel(Instant::at_minute(old), PHASE_WAKE, id.0);
         }
         if let Some(p) = self.people.get(id) {
             if p.core.alive {
-                self.agenda.push(Instant::at_minute(p.plan.busy_until), PHASE_WAKE, id.0, Wake::Person(id));
+                self.agenda.push(
+                    Instant::at_minute(p.plan.busy_until),
+                    PHASE_WAKE,
+                    id.0,
+                    Wake::Person(id),
+                );
             }
         }
     }
 
     /// Adds a person by natural key and runs the section starters (w1 3.9-3.13). Idempotent:
     /// the same natural key gives the same id and an existing person is returned unchanged.
-    pub fn add_person(&mut self, or: &WorldOracles, init: PersonInit) -> SimResult<(PersonId, Vec<SimEvent>)> {
+    pub fn add_person(
+        &mut self,
+        or: &WorldOracles,
+        init: PersonInit,
+    ) -> SimResult<(PersonId, Vec<SimEvent>)> {
         let now = self.now;
         self.add_person_at(or, init, now)
     }
 
     /// `add_person` at an explicit instant \[NEW\]: daily systems run at a boundary instant that
     /// the clock has not reached yet (`vital::births`), so the creation instant is passed in.
-    pub fn add_person_at(&mut self, or: &WorldOracles, mut init: PersonInit, now: Instant) -> SimResult<(PersonId, Vec<SimEvent>)> {
+    pub fn add_person_at(
+        &mut self,
+        or: &WorldOracles,
+        mut init: PersonInit,
+        now: Instant,
+    ) -> SimResult<(PersonId, Vec<SimEvent>)> {
         let pid = person_id(self.seed, &init.natural);
         if self.people.contains(pid) {
             return Ok((pid, Vec::new()));
         }
         let site = self.site(init.site)?.clone();
         let mut events = Vec::new();
+        // One look at the species: its years and bodies, and the pace it moves at. A species the planet does not list is
+        // a gap and lives and moves like a human.
+        let (kind, pace) = match life::species_profile(or, init.species) {
+            Ok(p) => (
+                p.map_or_else(life::PersonKind::human, life::PersonKind::of),
+                p.map_or(1.0, |p| p.pace),
+            ),
+            Err(gap) => {
+                events.extend(self.report_gap(gap));
+                (life::PersonKind::human(), 1.0)
+            }
+        };
+        init.relation = init.relation.map(|r| kind.relation(r));
         let rel = init.relation.unwrap_or(Relation::Acquaintance);
         // [NEW] Everybody has a sex: the given one, else the one the relation word implies, else
         // a keyed even draw (the body, names and births need it).
-        if init.sex.is_none() {
-            init.sex = rel.implied_sex().or_else(|| Some(if crate::det::stream(self.seed, crate::det::D_LIFE).sub(pid).unit("sex") < 0.5 { Sex::Female } else { Sex::Male }));
+        let sex = init
+            .sex
+            .or_else(|| rel.implied_sex())
+            .unwrap_or_else(|| life::drawn_sex(self.seed, pid));
+        init.sex = Some(kind.body_sex(sex));
+        if let Some(a) = init.age {
+            if !(a.is_finite() && (0.0..=kind.max_age_y()).contains(&a)) {
+                return Err(bad(
+                    "age",
+                    format!("{a} years, the species lives at most {}", kind.max_age_y()),
+                ));
+            }
         }
-        let (age, span) = match init.age {
-            Some(a) if a.is_finite() && a >= 0.0 => {
-                let a = a.min(120.0);
-                // A household head always draws the first-person span (w1 3.2 step 4, 3.4).
-                (a, life::span_of(self.seed, pid, rel, a))
+        if let Some(s) = init.span {
+            if !(s.is_finite() && init.age.is_some_and(|a| s > a)) {
+                return Err(bad("span", format!("{s} years at age {:?}", init.age)));
             }
-            _ if rel == Relation::Head => {
-                let (a, _) = life::contact_years(self.seed, pid, Relation::Acquaintance);
-                (a, life::span_of_first(self.seed, pid, a))
-            }
-            _ => life::contact_years(self.seed, pid, rel),
-        };
+        }
+        // The age of a head is that of any grown-up of the place; the length of every life is of one table.
+        let age = init.age.unwrap_or_else(|| {
+            life::contact_years(
+                &kind,
+                self.seed,
+                pid,
+                if rel == Relation::Head {
+                    Relation::Acquaintance
+                } else {
+                    rel
+                },
+                site.tech,
+            )
+            .0
+        });
+        let span = init
+            .span
+            .unwrap_or_else(|| life::span_of(&kind, self.seed, pid, site.tech, age));
         let (born, dies) = life::born_dies(now, age, span);
         let lt = site.clock(self.epoch).local(now);
-        let ctx = StepCtx { day_min: f64::from(lt.day_minutes), local_min: f64::from(lt.minute) };
-        // Heredity from the recorded parents (h2 of stature and build, we-body); the population
-        // parameters of the site are still the defaults (we-links request 11, population port).
-        let (mother, father) = (init.mother.filter(|m| self.people.contains(*m)), init.father.filter(|f| self.people.contains(*f)));
-        let parents: Vec<PersonId> = [mother, father].into_iter().flatten().collect();
-        let body = match we_body::profile::make_profile(self.seed, pid, age, init.sex, None, false, &we_body::profile::PopulationParams::default(), &parents, &or.body)
-            .and_then(|prof| Body::new(ActorId::Person(pid), self.seed, prof, now, &ctx, &or.body))
-        {
+        let ctx = StepCtx {
+            day_min: f64::from(lt.day_minutes),
+            local_min: f64::from(lt.minute),
+        };
+        let food = match init.food {
+            FoodStock::Now => life::food_stock(self, or, init.site, now),
+            FoodStock::Of(f) => f,
+        };
+        // A world without a polity oracle has that gap already.
+        if let (None, Some(country), true) = (food, site.polity, or.polity.is_some()) {
+            events.extend(self.gap("sim.population.food", format!("{country:?}")));
+        }
+        let population = life::population_of(self.seed, &site, &kind, food);
+        // Heredity from the recorded parents (h2 of stature and build, we-body) needs only their ids: a parent who is not
+        // in the world counts too. One recorded parent alone stands at the mother's place, the other counts 0.
+        let parents: Vec<PersonId> = [init.mother, init.father].into_iter().flatten().collect();
+        let body = match we_body::profile::make_profile(
+            self.seed,
+            pid,
+            kind.human_years(age),
+            init.sex,
+            None,
+            false,
+            &population,
+            &parents,
+            &or.body,
+        )
+        .and_then(|mut prof| {
+            prof.pace = pace;
+            Body::new(ActorId::Person(pid), self.seed, prof, now, &ctx, &or.body)
+        }) {
             Ok(b) => Some(b),
             Err(e) => {
                 events.extend(self.gap("sim.body.start", format!("{pid:?}:{e}")));
                 None
             }
         };
-        let econ = if age < WORK_AGE_Y {
-            Econ { stock: Stock::start(), ..Econ::default() }
+        let in_town = init
+            .in_town
+            .or_else(|| {
+                init.head
+                    .and_then(|h| self.people.get(h))
+                    .filter(|h| h.core.site == init.site)
+                    .map(|h| h.core.in_town)
+            })
+            .unwrap_or_else(|| {
+                crate::det::stream(self.seed, crate::det::D_HOME)
+                    .sub(pid)
+                    .unit("in_town")
+                    < site.urban_share
+            });
+        let mut econ = if init.means == Means::Newborn {
+            Econ::default()
+        } else if age < kind.years(life::work_age_y(site.tech)) {
+            Econ {
+                stock: Stock::start(),
+                ..Econ::default()
+            }
         } else {
-            let s = we_mind::person::work::StartEcon { seed: self.seed, pid, day: lt.day, day_minutes: lt.day_minutes, median: site.ref_income, occupation: init.occupation.as_deref(), workplace: None, hirer: Party::World, landlord: Party::World, home: None };
+            let given = match &init.means {
+                Means::Home(g) => Some(g),
+                Means::Drawn | Means::Newborn => None,
+            };
+            let s = we_mind::person::work::StartEcon {
+                seed: self.seed,
+                pid,
+                day: lt.day,
+                day_minutes: lt.day_minutes,
+                median: site.ref_income,
+                occupation: init.occupation.as_deref(),
+                workplace: None,
+                hirer: Party::World,
+                landlord: Party::World,
+                home: None,
+                money: site.tech >= TechTier::Bronze,
+                given,
+            };
             match we_mind::person::work::start_econ(&s, &or.mind.work) {
                 Ok(e) => e,
                 Err(e) => {
                     events.extend(self.gap("sim.econ.start", format!("{pid:?}:{e}")));
-                    Econ { stock: Stock::start(), ..Econ::default() }
+                    Econ {
+                        stock: Stock::start(),
+                        ..Econ::default()
+                    }
                 }
             }
         };
+        if init.means != Means::Newborn {
+            for thing in &init.belongings {
+                match GoodId::new(crate::gear::alias(thing)) {
+                    Ok(good) => *econ.stock.0.entry(good).or_insert(0) += 1,
+                    Err(_) => events.extend(self.gap("sim.gear.bad_key", thing)),
+                }
+            }
+        }
+        // What he starts with came from outside the modelled economy.
+        self.accounts.issue(econ.wallet.cash, &econ.stock);
         let m = now.minute().0;
-        let occupation = init.occupation.clone().or_else(|| econ.job.as_ref().map(|j| j.occupation.clone()));
+        let occupation = econ.job.as_ref().map(|j| j.occupation.clone());
         let person = Person {
-            core: PersonCore { id: pid, natural: init.natural.clone(), name: init.name, species: init.species, sex: init.sex, born, dies, alive: true, site: init.site, relation: init.relation, head: init.head, origin: None, occupation, mother, father },
+            core: PersonCore {
+                id: pid,
+                natural: init.natural.clone(),
+                name: init.name,
+                species: init.species,
+                sex: init.sex,
+                born,
+                dies,
+                alive: true,
+                site: init.site,
+                relation: init.relation,
+                head: init.head,
+                origin: None,
+                occupation,
+                mother: init.mother,
+                father: init.father,
+                name_variant: 0,
+                given: None,
+                succeeded: None,
+                in_town,
+                lives_in: init.lives_in,
+            },
             body,
             mind: MindState::fresh(self.seed, pid, m),
             econ,
-            plan: Plan { busy_until: m, where_: WhereLabel::Home, goal: None },
-            ext: PlanExt { last_meal: m, last_drink: m, woke: m, last_wash: m, last_talk: m, acts_from: now, trail: vec![(init.site, born)], ..PlanExt::default() },
+            plan: Plan {
+                busy_until: m,
+                where_: WhereLabel::Home,
+                goal: None,
+            },
+            ext: PlanExt {
+                last_meal: m,
+                last_drink: m,
+                woke: m,
+                last_wash: m,
+                last_talk: m,
+                acts_from: now,
+                trail: vec![(init.site, born)],
+                ..PlanExt::default()
+            },
             langs: Vec::new(),
             literacy: None,
             control: init.control,
             cursor: now,
             scene_held: None,
+            held_since: None,
             card: None,
         };
         self.people.insert(pid, person);
         self.lod.insert(pid, site.lod);
+        let mut kin: Vec<(PersonId, (i8, i8))> = Vec::new();
         if let Some(head) = init.head {
-            if head != pid && self.people.contains(head) {
-                let (c, t) = rel.tie_start();
-                if self.ties.get(pid, head).is_none() {
-                    self.ties.insert(pid, head, Tie::new(c, t, m));
+            kin.push((head, rel.tie_start()));
+        }
+        // A recorded parent has the tie of a parent, whoever is the head.
+        kin.extend(parents.into_iter().map(|p| (p, Relation::Son.tie_start())));
+        for (other, (c, t)) in kin {
+            if other == pid || !self.people.contains(other) {
+                continue;
+            }
+            for (a, b) in [(pid, other), (other, pid)] {
+                if self.ties.get(a, b).is_none() {
+                    self.ties.insert(a, b, Tie::new(c, t, m));
                 }
-                if self.ties.get(head, pid).is_none() {
-                    self.ties.insert(head, pid, Tie::new(c, t, m));
-                }
+                // Who later leaves the household is still known to it.
+                self.acquainted.acquaint(a, b, m);
             }
         }
         self.schedule_wake(pid, None);
-        events.push(SimEvent::Materialised { who: pid, natural: init.natural, site: init.site });
+        events.push(SimEvent::Materialised {
+            who: pid,
+            natural: init.natural,
+            site: init.site,
+        });
         Ok((pid, events))
     }
 
     /// Changes the tier of a site and of everybody living there; tier changes are events (7.3).
     pub fn set_site_lod(&mut self, site: SiteId, lod: Lod) -> SimResult<Vec<SimEvent>> {
-        let s = self.sites.get_mut(site).ok_or_else(|| SimError::UnknownSite(format!("{site:?}")))?;
+        let s = self
+            .sites
+            .get_mut(site)
+            .ok_or_else(|| SimError::UnknownSite(format!("{site:?}")))?;
         s.lod = lod;
-        let ids: Vec<PersonId> = self.people.iter().filter(|(_, p)| p.core.site == site).map(|(id, _)| id).collect();
+        let ids: Vec<PersonId> = self
+            .people
+            .iter()
+            .filter(|(_, p)| p.is_at(site))
+            .map(|(id, _)| id)
+            .collect();
         let mut out = Vec::new();
         for id in ids {
             if self.lod.get(id) != Some(&lod) {
@@ -705,9 +1334,13 @@ impl WorldState {
         Ok(out)
     }
 
-    /// Alive persons living at a site, in id order.
+    /// Alive persons present at a site, in id order.
     pub fn residents(&self, site: SiteId) -> Vec<PersonId> {
-        self.people.iter().filter(|(_, p)| p.core.alive && p.core.site == site).map(|(id, _)| id).collect()
+        self.people
+            .iter()
+            .filter(|(_, p)| p.core.alive && p.is_at(site))
+            .map(|(id, _)| id)
+            .collect()
     }
 }
 
@@ -724,19 +1357,47 @@ mod snapshot_layout_tests {
     fn a_state_with_traces_round_trips_and_a_trace_without_its_key_is_refused() {
         let now = Instant::at_minute(0);
         let mut st = WorldState::new(WorldSeed(1), now);
-        st.acts.traces.add(PlaceId(77), TraceKind::Ash, TraceKey::from(TraceKind::Ash), Channel::Sight, ActorId::Person(PersonId(5)), now, we_acts::FamilyId::core(), Some(we_core::time::Span::std_days(3)), we_contracts::simple::SimpleValue::NULL);
+        st.acts.traces.add(
+            PlaceId(77),
+            TraceKind::Ash,
+            TraceKey::from(TraceKind::Ash),
+            Channel::Sight,
+            ActorId::Person(PersonId(5)),
+            now,
+            we_acts::FamilyId::core(),
+            Some(we_core::time::Span::std_days(3)),
+            we_contracts::simple::SimpleValue::NULL,
+        );
         let bytes = st.snapshot().expect("snapshot");
         let back: WorldState = canon::from_json_bytes(&bytes).expect("this layout");
         assert_eq!(back.acts, st.acts);
         assert_eq!(back.snapshot().expect("snapshot"), bytes);
         let mut keyless = serde_json::from_slice::<serde_json::Value>(&bytes).expect("json");
-        assert!(keyless.get("format").is_none(), "one number for the whole snapshot");
-        let places = keyless["acts"]["traces"]["by_place"].as_object_mut().expect("places");
-        for trace in places.values_mut().flat_map(|l| l.as_array_mut().expect("traces")) {
-            assert!(trace.as_object_mut().expect("trace").remove("key").is_some());
+        assert!(
+            keyless.get("format").is_none(),
+            "one number for the whole snapshot"
+        );
+        let places = keyless["acts"]["traces"]["by_place"]
+            .as_object_mut()
+            .expect("places");
+        for trace in places
+            .values_mut()
+            .flat_map(|l| l.as_array_mut().expect("traces"))
+        {
+            assert!(trace
+                .as_object_mut()
+                .expect("trace")
+                .remove("key")
+                .is_some());
         }
-        let refused = canon::from_json_bytes::<WorldState>(&serde_json::to_vec(&keyless).expect("bytes")).err().expect("the state was accepted");
-        assert!(refused.to_string().contains("missing field `key`"), "{refused}");
+        let refused =
+            canon::from_json_bytes::<WorldState>(&serde_json::to_vec(&keyless).expect("bytes"))
+                .err()
+                .expect("the state was accepted");
+        assert!(
+            refused.to_string().contains("missing field `key`"),
+            "{refused}"
+        );
     }
 }
 
@@ -752,16 +1413,29 @@ mod remove_item_tests {
     fn dropped_extra_gear_leaves_no_open_state() {
         let or = WorldOracles::bare();
         let now = Instant::at_minute(10_000);
-        let site = SiteId { cell: CellId(7), nth: 0 };
+        let site = SiteId {
+            cell: CellId(7),
+            nth: 0,
+        };
         let mut st = WorldState::new(WorldSeed(6), now);
         st.add_site(SiteState::new(site, 45.0, 10.0, now, 1440));
         let mut init = PersonInit::new("p0", site);
         init.age = Some(30.0);
         let who = st.add_person(&or, init).expect("person").0;
         let ropes = |st: &mut WorldState, n: u32| -> Vec<ItemId> {
-            st.people.get_mut(who).expect("person").ext.gear = BTreeMap::from([("rope".to_string(), n)]);
+            st.people
+                .get_mut(who)
+                .expect("person")
+                .econ
+                .stock
+                .0
+                .insert(GoodId::new("rope").expect("good"), n);
             crate::gear::materialize_items(st, who);
-            st.items.on(ActorId::Person(who)).iter().map(|i| i.id).collect()
+            st.items
+                .on(ActorId::Person(who))
+                .iter()
+                .map(|i| i.id)
+                .collect()
         };
         let two = ropes(&mut st, 2);
         assert_eq!(two.len(), 2);
@@ -773,7 +1447,10 @@ mod remove_item_tests {
         let left = ropes(&mut st, 1);
         assert_eq!(left.len(), 1);
         // Only the rope still carried keeps its state and stays attached.
-        assert_eq!(st.entity_states, BTreeMap::from([(EntityId::Item(left[0]), tied)]));
+        assert_eq!(
+            st.entity_states,
+            BTreeMap::from([(EntityId::Item(left[0]), tied)])
+        );
         assert_eq!(st.attached.into_iter().collect::<Vec<_>>(), left);
     }
 }
@@ -784,7 +1461,16 @@ mod hazard_seen_tests {
 
     #[test]
     fn a_hazard_event_is_reported_once_and_the_memory_is_bounded() {
-        let mut s = SiteState::new(SiteId { cell: we_core::id::CellId(1), nth: 0 }, 0.0, 0.0, Instant::at_minute(0), 1440);
+        let mut s = SiteState::new(
+            SiteId {
+                cell: we_core::id::CellId(1),
+                nth: 0,
+            },
+            0.0,
+            0.0,
+            Instant::at_minute(0),
+            1440,
+        );
         assert!(s.note_hazard_event("wildfire.d1.wf1"));
         assert!(!s.note_hazard_event("wildfire.d1.wf1"));
         assert!(s.note_hazard_event("wildfire.d1.wf2"));
@@ -792,5 +1478,129 @@ mod hazard_seen_tests {
             assert!(s.note_hazard_event(&format!("quake.d{i}")));
         }
         assert_eq!(s.hazard_seen.len(), HAZARD_EVENTS_KEPT);
+    }
+}
+
+#[cfg(test)]
+mod site_and_hours_tests {
+    use super::*;
+
+    fn site() -> SiteState {
+        SiteState::new(
+            SiteId {
+                cell: we_core::id::CellId(1),
+                nth: 0,
+            },
+            0.0,
+            30.0,
+            Instant::at_minute(0),
+            1440,
+        )
+    }
+
+    /// The minutes that went by off screen join where they touch, and settling a day leaves only what comes after it.
+    #[test]
+    fn off_screen_minutes_join_and_are_settled_by_the_day() {
+        let mut o = OffHours::default();
+        o.add(100, 200);
+        o.add(200, 260);
+        o.add(300, 300);
+        o.add(400, 500);
+        assert_eq!(o.spans, [(100, 260), (400, 500)]);
+        assert!(o.holds(100) && !o.holds(260) && o.holds(499));
+        assert_eq!((o.within(0, 1000), o.within(250, 410)), (260, 20));
+        assert_eq!((o.end_of(150), o.end_of(300)), (Some(260), None));
+        (o.had, o.missed, o.short) = (2, 1, 3);
+        o.settle(450);
+        assert_eq!(o.spans, [(450, 500)]);
+        assert_eq!(
+            (o.had, o.missed, o.short),
+            (0, 0, 3),
+            "the debt of the body outlives the day"
+        );
+    }
+
+    /// Two nodes: the second meets what is left of the first, and the people come back in time.
+    #[test]
+    fn the_losses_of_the_nodes_add_up_and_heal() {
+        let mut s = site();
+        assert_eq!(s.kept_share(5.0), 1.0);
+        s.losses.insert(
+            "b".to_string(),
+            NodeLoss {
+                start: 10.0,
+                toll: 0.3,
+            },
+        );
+        s.losses.insert(
+            "a".to_string(),
+            NodeLoss {
+                start: 0.0,
+                toll: 0.5,
+            },
+        );
+        assert!((s.lost_ln(0.0) - 0.5).abs() < 1e-12);
+        assert!(
+            (s.lost_ln(9.0) - 0.32).abs() < 1e-12,
+            "nine years at two in a hundred"
+        );
+        assert!((s.lost_ln(10.0) - 0.6).abs() < 1e-12);
+        assert_eq!(s.lost_ln(40.0), 0.0);
+        assert_eq!(s.kept_share(40.0), 1.0);
+    }
+
+    #[test]
+    fn a_town_has_more_people_inside_than_around_it() {
+        let mut s = site();
+        s.population = 1000;
+        assert!(!s.town() && s.urban_people() == 0);
+        s.urban_share = 0.6;
+        assert!(s.town());
+        assert_eq!(s.urban_people(), 600);
+        s.set_tech(TechTier::Industrial);
+        assert_eq!(
+            (s.tech, s.tech_k),
+            (
+                TechTier::Industrial,
+                Some(TechTier::Industrial.index() as f64)
+            )
+        );
+    }
+
+    /// The dead keep the age they died at; the scheduled death of the living is not shown.
+    #[test]
+    fn years_lived_stop_at_death() {
+        let or = WorldOracles::bare();
+        let now = Instant::at_minute(we_core::time::MINUTES_PER_YEAR * 100);
+        let mut st = WorldState::new(WorldSeed(3), now);
+        st.add_site(site());
+        let mut init = PersonInit::new("p", site().id);
+        init.age = Some(30.0);
+        let pid = st.add_person(&or, init).expect("person").0;
+        let core = &mut st.people.get_mut(pid).expect("p").core;
+        let later = Instant::at_minute(we_core::time::MINUTES_PER_YEAR * 110);
+        assert!((core.lived_years(later) - 40.0).abs() < 1e-6);
+        (core.alive, core.dies) = (false, now);
+        assert!((core.lived_years(later) - 30.0).abs() < 1e-6);
+    }
+
+    /// An age or a span the species cannot have is refused aloud, and nobody is written.
+    #[test]
+    fn an_impossible_age_or_span_is_refused() {
+        let or = WorldOracles::bare();
+        let mut st = WorldState::new(WorldSeed(3), Instant::at_minute(0));
+        st.add_site(site());
+        for (age, span) in [
+            (Some(121.0), None),
+            (Some(-1.0), None),
+            (Some(f64::NAN), None),
+            (Some(40.0), Some(39.0)),
+            (None, Some(70.0)),
+        ] {
+            let mut init = PersonInit::new("p", site().id);
+            (init.age, init.span) = (age, span);
+            assert!(st.add_person(&or, init).is_err(), "{age:?} {span:?}");
+        }
+        assert!(st.people.is_empty());
     }
 }

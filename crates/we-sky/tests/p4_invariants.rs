@@ -53,7 +53,19 @@ fn instant_wrappers_match_weather_hours() {
     let sys = build_system(&earth_spec(), seed(1)).unwrap();
     let cal = Calendar::new(&sys, CalendarConfig::default());
     let (c, _) = fixtures::earth_like(600);
-    let w = WeatherEngine::new(c, PlanetParams::from_system(&sys, &cal, 1.0, we_sky::weather::physics::R_DRY, 6.5), seed(3)).unwrap();
+    let w = WeatherEngine::new(
+        c,
+        PlanetParams::from_system(
+            &sys,
+            &cal,
+            1.0,
+            we_sky::weather::physics::R_DRY,
+            we_sky::weather::physics::CP_DRY,
+            6.5,
+        ),
+        seed(3),
+    )
+    .unwrap();
     let epoch = Epoch::new(Instant::new(0, 0).unwrap());
     let base = cal.time_base(epoch);
     let clock = w.clock(base);
@@ -85,8 +97,18 @@ fn instant_wrappers_match_weather_hours() {
     assert_eq!(clock.hours_between(p, from, to, 5).unwrap().len(), 5);
     assert!(clock.hours_between(p, to, from, 100).unwrap().is_empty());
     for k in [-5000i64, -1, 0, 1, 100, 99_999] {
-        assert_eq!(base.weather_hour_index(clock.instant_of_hour(k).unwrap()), k, "hour {k}");
-        assert_eq!(clock.hour(p, clock.instant_of_hour(k).unwrap()).unwrap().t_h, k);
+        assert_eq!(
+            base.weather_hour_index(clock.instant_of_hour(k).unwrap()),
+            k,
+            "hour {k}"
+        );
+        assert_eq!(
+            clock
+                .hour(p, clock.instant_of_hour(k).unwrap())
+                .unwrap()
+                .t_h,
+            k
+        );
     }
     let f = clock.forecast(p, from, 24.0, 2.0).unwrap();
     assert_eq!(f.target_h, 124);
@@ -106,26 +128,43 @@ fn storm_superposition_is_capped() {
                 all.push(((d, i), s.clone()));
             }
         }
-        let active: Vec<(storms::ActiveStorm, storms::Storm)> =
-            all.into_iter().filter_map(|(k, s)| storms::prepare(&s, t, radius, k).map(|a| (a, s))).collect();
+        let active: Vec<(storms::ActiveStorm, storms::Storm)> = all
+            .into_iter()
+            .filter_map(|(k, s)| storms::prepare(&s, t, radius, k).map(|a| (a, s)))
+            .collect();
         assert!(active.len() > 3, "{} active at {t}", active.len());
-        let refs: Vec<(storms::ActiveStorm, &storms::Storm)> = active.iter().map(|(a, s)| (a.clone(), s)).collect();
+        let refs: Vec<(storms::ActiveStorm, &storms::Storm)> =
+            active.iter().map(|(a, s)| (a.clone(), s)).collect();
         for (a, _) in &active {
             // Probe at the centre and a little off it, where neighbours overlap most.
             for off in [0.0, 3.0, -4.0] {
-                let site = w.site(WeatherPoint::new((a.lat + off).clamp(-89.0, 89.0), a.lon + off)).unwrap();
+                let site = w
+                    .site(WeatherPoint::new(
+                        (a.lat + off).clamp(-89.0, 89.0),
+                        a.lon + off,
+                    ))
+                    .unwrap();
                 let e = storms::effect(&refs, site.x, site.east, site.north);
                 let mut deepest: f64 = 0.0;
                 let mut best: f64 = 0.0;
                 for r in &refs {
-                    let one = storms::effect(std::slice::from_ref(r), site.x, site.east, site.north);
+                    let one =
+                        storms::effect(std::slice::from_ref(r), site.x, site.east, site.north);
                     deepest = deepest.max(-one.d_p);
                     best = best.max(one.best_wind);
                 }
-                assert!(-e.d_p <= 1.25 * deepest + 1e-9, "dp {} vs deepest {deepest}", e.d_p);
+                assert!(
+                    -e.d_p <= 1.25 * deepest + 1e-9,
+                    "dp {} vs deepest {deepest}",
+                    e.d_p
+                );
                 assert!(e.d_p <= 0.0);
                 assert!((e.best_wind - best).abs() < 1e-9);
-                assert!(math::hypot(e.du, e.dv) <= 1.15 * best + 1e-9, "wind {} vs best {best}", math::hypot(e.du, e.dv));
+                assert!(
+                    math::hypot(e.du, e.dv) <= 1.15 * best + 1e-9,
+                    "wind {} vs best {best}",
+                    math::hypot(e.du, e.dv)
+                );
                 assert!(e.cloud <= 1.0 && e.rain_mm_h >= 0.0);
                 tested += 1;
             }
@@ -138,9 +177,19 @@ fn storm_superposition_is_capped() {
 fn a_strong_storm_lowers_the_pressure() {
     let w = earth();
     for t in (0..3000).map(|k| k as f64 * 6.0) {
-        if let Some(s) = w.storms_at(t).unwrap().into_iter().find(|s| s.kind == StormKind::Extratropical && s.intensity > 0.7) {
+        if let Some(s) = w
+            .storms_at(t)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.kind == StormKind::Extratropical && s.intensity > 0.7)
+        {
             let h = w.hour(WeatherPoint::new(s.lat, s.lon), t).unwrap();
-            assert!(h.pressure_hpa < 1012.0, "{} hPa under a storm of intensity {}", h.pressure_hpa, s.intensity);
+            assert!(
+                h.pressure_hpa < 1012.0,
+                "{} hPa under a storm of intensity {}",
+                h.pressure_hpa,
+                s.intensity
+            );
             return;
         }
     }
@@ -150,12 +199,25 @@ fn a_strong_storm_lowers_the_pressure() {
 #[test]
 fn elevation_relapse_and_limits() {
     let w = earth();
-    let low = w.hour(WeatherPoint::at(45.0, 10.0, -430.0), 5000.0).unwrap();
+    let low = w
+        .hour(WeatherPoint::at(45.0, 10.0, -430.0), 5000.0)
+        .unwrap();
     let zero = w.hour(WeatherPoint::at(45.0, 10.0, 0.0), 5000.0).unwrap();
-    assert!((low.pressure_hpa - zero.pressure_hpa - 54.0).abs() < 6.0, "{} vs {}", low.pressure_hpa, zero.pressure_hpa);
-    let high = w.hour(WeatherPoint::at(45.0, 10.0, 60_000.0), 5000.0).unwrap();
+    assert!(
+        (low.pressure_hpa - zero.pressure_hpa - 54.0).abs() < 6.0,
+        "{} vs {}",
+        low.pressure_hpa,
+        zero.pressure_hpa
+    );
+    let high = w
+        .hour(WeatherPoint::at(45.0, 10.0, 60_000.0), 5000.0)
+        .unwrap();
     assert!(high.temp_c + 273.15 > 150.0, "{}", high.temp_c);
-    assert!(0.01 < high.pressure_hpa && high.pressure_hpa < 2.0, "{}", high.pressure_hpa);
+    assert!(
+        0.01 < high.pressure_hpa && high.pressure_hpa < 2.0,
+        "{}",
+        high.pressure_hpa
+    );
     assert!(w.hour(WeatherPoint::at(45.0, 10.0, 1e6), 5000.0).is_err());
     // Monotone lapse: higher is colder and thinner (same point, same hour, same anomalies).
     let mut prev = w.hour(WeatherPoint::at(45.0, 10.0, 0.0), 5000.0).unwrap();
@@ -186,7 +248,18 @@ fn season_is_limited_to_forty_percent_of_the_mean() {
     c.tj = Some(vec![200.0; n]);
     c.td = Some(vec![20.0; n]);
     c.precip = vec![0.0; n];
-    let w = WeatherEngine::new(c, PlanetParams { pressure_bar: 1e-5, lapse_k_per_km: 6.5e-3, rotation_h: 153.0, year_h: 90_560.0 * 24.0, ..p }, seed(1)).unwrap();
+    let w = WeatherEngine::new(
+        c,
+        PlanetParams {
+            pressure_bar: 1e-5,
+            lapse_k_per_km: 6.5e-3,
+            rotation_h: 153.0,
+            year_h: 90_560.0 * 24.0,
+            ..p
+        },
+        seed(1),
+    )
+    .unwrap();
     for t in (0..400).step_by(2) {
         let h = w.hour(WeatherPoint::new(0.0, 0.0), t as f64).unwrap();
         assert!(h.temp_c + 273.15 >= 15.0, "{}", h.temp_c);
@@ -195,10 +268,21 @@ fn season_is_limited_to_forty_percent_of_the_mean() {
 
 #[test]
 fn water_phases_on_thin_and_hot_worlds() {
-    for (tk, bar) in [(285.0, 0.004), (300.0, 0.01), (330.0, 0.1), (400.0, 1.0), (500.0, 1.0)] {
+    for (tk, bar) in [
+        (285.0, 0.004),
+        (300.0, 0.01),
+        (330.0, 0.1),
+        (400.0, 1.0),
+        (500.0, 1.0),
+    ] {
         let w = uniform(tk, bar);
-        let rows = w.hours(WeatherPoint::new(20.0, 20.0), 3000, 24 * 40).unwrap();
-        assert!(rows.iter().all(|r| r.vapor_hpa <= r.pressure_hpa), "{tk} K {bar} bar");
+        let rows = w
+            .hours(WeatherPoint::new(20.0, 20.0), 3000, 24 * 40)
+            .unwrap();
+        assert!(
+            rows.iter().all(|r| r.vapor_hpa <= r.pressure_hpa),
+            "{tk} K {bar} bar"
+        );
         let rain: f64 = rows.iter().map(|r| r.rain_mm).sum();
         assert_eq!(rain, 0.0, "{tk} K {bar} bar rains {rain} mm");
     }
@@ -207,17 +291,32 @@ fn water_phases_on_thin_and_hot_worlds() {
         let p = WeatherPoint::new(20.0, 20.0);
         for mo in [3i64, 40] {
             let m = w.month(p, mo as f64, false).unwrap();
-            let days: Vec<DayWeather> = (w.month_start(mo)..w.month_start(mo + 1)).map(|d| w.day(p, d as f64).unwrap()).collect();
+            let days: Vec<DayWeather> = (w.month_start(mo)..w.month_start(mo + 1))
+                .map(|d| w.day(p, d as f64).unwrap())
+                .collect();
             let ps: f64 = days.iter().map(|d| d.precip_mm).sum();
             let ts = days.iter().map(|d| d.temp_c).sum::<f64>() / days.len() as f64;
-            assert!((ps - m.precip_mm).abs() < 1e-7 * m.precip_mm.max(1.0), "{tk}: {ps} vs {}", m.precip_mm);
+            assert!(
+                (ps - m.precip_mm).abs() < 1e-7 * m.precip_mm.max(1.0),
+                "{tk}: {ps} vs {}",
+                m.precip_mm
+            );
             assert!((ts - m.temp_c).abs() < 1e-7);
         }
         let rows = w.hours(p, 3000, 24 * 60).unwrap();
         let limit = ph::saturation_temp_k(rows[0].pressure_hpa) + 3.0;
-        assert!(rows.iter().filter(|r| r.precip_mm > 0.0).all(|r| r.temp_c + 273.15 < limit), "{tk} K");
+        assert!(
+            rows.iter()
+                .filter(|r| r.precip_mm > 0.0)
+                .all(|r| r.temp_c + 273.15 < limit),
+            "{tk} K"
+        );
         if bar < 0.006 {
-            assert_eq!(rows.iter().map(|r| r.rain_mm).sum::<f64>(), 0.0, "no liquid rain below the triple point");
+            assert_eq!(
+                rows.iter().map(|r| r.rain_mm).sum::<f64>(),
+                0.0,
+                "no liquid rain below the triple point"
+            );
         }
     }
 }
@@ -238,10 +337,18 @@ fn monsoon_site_and_flag() {
     }
     let (lat, lon) = found.expect("a monsoon site in 10-25 degrees");
     let p = WeatherPoint::new(lat, lon);
-    let vals: Vec<f64> = (0..12).map(|m| w.climate_normal(p, m as f64).unwrap().1).collect();
-    let (mx, mn) = (vals.iter().cloned().fold(f64::MIN, f64::max), vals.iter().cloned().fold(f64::MAX, f64::min));
+    let vals: Vec<f64> = (0..12)
+        .map(|m| w.climate_normal(p, m as f64).unwrap().1)
+        .collect();
+    let (mx, mn) = (
+        vals.iter().cloned().fold(f64::MIN, f64::max),
+        vals.iter().cloned().fold(f64::MAX, f64::min),
+    );
     assert!(mx > 1.6 * mn, "{vals:?}");
-    assert!((0..12).any(|m| w.month(p, m as f64, false).unwrap().monsoon), "the monsoon flag fires");
+    assert!(
+        (0..12).any(|m| w.month(p, m as f64, false).unwrap().monsoon),
+        "the monsoon flag fires"
+    );
     // A site without monsoon never raises the flag.
     let dry = WeatherPoint::new(60.0, 170.0);
     assert!(w.site(dry).unwrap().monsoon < 0.2);
@@ -275,7 +382,13 @@ fn drought_frequency_and_classes() {
     let mut hits = 0;
     let mut classes = std::collections::BTreeMap::new();
     for i in 0..800i64 {
-        let m = w.month(WeatherPoint::new(30.0 + (i % 20) as f64, 7.0 * i as f64), (i * 5) as f64, false).unwrap();
+        let m = w
+            .month(
+                WeatherPoint::new(30.0 + (i % 20) as f64, 7.0 * i as f64),
+                (i * 5) as f64,
+                false,
+            )
+            .unwrap();
         let want = if m.spi3 <= -2.0 {
             Some(DroughtClass::Extreme)
         } else if m.spi3 <= -1.5 {
@@ -293,7 +406,10 @@ fn drought_frequency_and_classes() {
         *classes.entry(format!("{:?}", m.drought_class)).or_insert(0) += 1;
     }
     let share = f64::from(hits) / 800.0;
-    assert!(0.07 < share && share < 0.26, "drought share {share} {classes:?}");
+    assert!(
+        0.07 < share && share < 0.26,
+        "drought share {share} {classes:?}"
+    );
     assert!(classes.len() >= 3, "{classes:?}");
 }
 
@@ -307,17 +423,38 @@ fn weather_event_semantics() {
     assert!(ev.windows(2).all(|x| x[0].t_h <= x[1].t_h));
     let days: Vec<DayWeather> = (-31..730).map(|d| w.day(p, d as f64).unwrap()).collect();
     let day = |d: i64| &days[(d + 31) as usize];
-    let at = |k: &WeatherEventKind| ev.iter().filter(|e| e.event == *k).map(|e| (e.t_h as i64) / dh).collect::<Vec<i64>>();
+    let at = |k: &WeatherEventKind| {
+        ev.iter()
+            .filter(|e| e.event == *k)
+            .map(|e| (e.t_h as i64) / dh)
+            .collect::<Vec<i64>>()
+    };
     // Day-flag transitions are reported exactly, in both directions.
     type Flag = fn(&DayWeather) -> bool;
     let pairs: [(WeatherEventKind, WeatherEventKind, Flag); 3] = [
-        (WeatherEventKind::DroughtStart, WeatherEventKind::DroughtEnd, |d| d.drought),
-        (WeatherEventKind::HeatwaveStart, WeatherEventKind::HeatwaveEnd, |d| d.heatwave),
-        (WeatherEventKind::ColdwaveStart, WeatherEventKind::ColdwaveEnd, |d| d.coldwave),
+        (
+            WeatherEventKind::DroughtStart,
+            WeatherEventKind::DroughtEnd,
+            |d| d.drought,
+        ),
+        (
+            WeatherEventKind::HeatwaveStart,
+            WeatherEventKind::HeatwaveEnd,
+            |d| d.heatwave,
+        ),
+        (
+            WeatherEventKind::ColdwaveStart,
+            WeatherEventKind::ColdwaveEnd,
+            |d| d.coldwave,
+        ),
     ];
     for (start, end, flag) in pairs {
-        let want_s: Vec<i64> = (0..730).filter(|&d| flag(day(d)) && !flag(day(d - 1))).collect();
-        let want_e: Vec<i64> = (0..730).filter(|&d| !flag(day(d)) && flag(day(d - 1))).collect();
+        let want_s: Vec<i64> = (0..730)
+            .filter(|&d| flag(day(d)) && !flag(day(d - 1)))
+            .collect();
+        let want_e: Vec<i64> = (0..730)
+            .filter(|&d| !flag(day(d)) && flag(day(d - 1)))
+            .collect();
         assert_eq!(at(&start), want_s, "{start:?}");
         assert_eq!(at(&end), want_e, "{end:?}");
     }
@@ -330,7 +467,12 @@ fn weather_event_semantics() {
     }
     assert!(frosts.len() <= 3, "one first frost per autumn: {frosts:?}");
     // Thunder and fog are onsets.
-    for e in ev.iter().filter(|e| matches!(e.event, WeatherEventKind::Thunderstorm | WeatherEventKind::Fog)) {
+    for e in ev.iter().filter(|e| {
+        matches!(
+            e.event,
+            WeatherEventKind::Thunderstorm | WeatherEventKind::Fog
+        )
+    }) {
         let cur = w.hour(p, e.t_h).unwrap();
         let prev = w.hour(p, e.t_h - 1.0).unwrap();
         match e.event {
@@ -346,7 +488,13 @@ fn storm_events_birth_death_and_landfall() {
     let p = WeatherPoint::new(0.0, 0.0);
     // A radius larger than half the circumference covers the planet.
     let ev = events_between(w, p, 25_000.0, 0.0, 24.0 * 120.0).unwrap();
-    let find = |id: we_sky::weather::StormId| w.storms_born_on(id.birth_day).iter().find(|s| s.id == id).cloned().unwrap();
+    let find = |id: we_sky::weather::StormId| {
+        w.storms_born_on(id.birth_day)
+            .iter()
+            .find(|s| s.id == id)
+            .cloned()
+            .unwrap()
+    };
     let mut landfalls = 0;
     let mut born = 0;
     for e in &ev {
@@ -364,7 +512,10 @@ fn storm_events_birth_death_and_landfall() {
                 assert!(w.coarse_land(s.nodes[i].lat, s.nodes[i].lon));
                 assert!(!w.coarse_land(s.nodes[i - 1].lat, s.nodes[i - 1].lon));
                 // Only the first landfall of a storm is reported.
-                assert!(s.nodes[..i].windows(2).all(|x| !(!w.coarse_land(x[0].lat, x[0].lon) && w.coarse_land(x[1].lat, x[1].lon))));
+                assert!(s.nodes[..i]
+                    .windows(2)
+                    .all(|x| !(!w.coarse_land(x[0].lat, x[0].lon)
+                        && w.coarse_land(x[1].lat, x[1].lon))));
                 landfalls += 1;
             }
             _ => {}
@@ -373,7 +524,16 @@ fn storm_events_birth_death_and_landfall() {
     assert!(born > 300, "{born} storms born in 120 days");
     assert!(landfalls > 0, "no tropical landfall in 120 days");
     // Events never repeat.
-    let ids: Vec<_> = ev.iter().filter_map(|e| if let WeatherEventKind::StormLandfall { id } = e.event { Some(id) } else { None }).collect();
+    let ids: Vec<_> = ev
+        .iter()
+        .filter_map(|e| {
+            if let WeatherEventKind::StormLandfall { id } = e.event {
+                Some(id)
+            } else {
+                None
+            }
+        })
+        .collect();
     let mut dedup = ids.clone();
     dedup.sort();
     dedup.dedup();
@@ -386,7 +546,9 @@ fn polar_night_has_no_diurnal_cycle() {
     let harmonic = |lat: f64| {
         let day0 = (0.75 * w.planet().year_h) as i64 / 24;
         let n = 24 * 20;
-        let rows = w.hours(WeatherPoint::new(lat, 3.0), (day0 - 10) * 24, n).unwrap();
+        let rows = w
+            .hours(WeatherPoint::new(lat, 3.0), (day0 - 10) * 24, n)
+            .unwrap();
         let (mut re, mut im) = (0.0, 0.0);
         for r in &rows {
             let a = std::f64::consts::TAU * r.t_h as f64 / 24.0;
@@ -409,12 +571,20 @@ fn ranges_over_random_hours() {
         let lon = -180.0 + 360.0 * r.unit(("lon", i));
         let t = 100_000.0 * r.unit(("t", i));
         let h = w.hour(WeatherPoint::new(lat, lon), t).unwrap();
-        assert!(-90.0 < h.temp_c && h.temp_c < 62.0, "{lat} {lon} {t}: {}", h.temp_c);
+        assert!(
+            -90.0 < h.temp_c && h.temp_c < 62.0,
+            "{lat} {lon} {t}: {}",
+            h.temp_c
+        );
         assert!((0.0..=100.0).contains(&h.rh_pct));
         assert!((0.0..=1.0).contains(&h.cloud));
         assert!(h.rain_mm >= 0.0 && h.snow_mm >= 0.0);
         assert!(h.dew_point_c <= h.temp_c + 0.05);
-        assert!(800.0 < h.pressure_hpa && h.pressure_hpa < 1040.0, "{}", h.pressure_hpa);
+        assert!(
+            800.0 < h.pressure_hpa && h.pressure_hpa < 1040.0,
+            "{}",
+            h.pressure_hpa
+        );
         assert!(h.visibility_m > 0.0);
     }
 }
@@ -423,18 +593,34 @@ fn ranges_over_random_hours() {
 #[test]
 fn another_planet_has_another_air_column_and_storms() {
     let (c, p) = fixtures::earth_like(600);
-    let at = |p: &PlanetParams, h: f64| WeatherEngine::new(c.clone(), p.clone(), seed(5)).unwrap().site(WeatherPoint::at(45.0, -90.0, h)).unwrap();
-    let steep = PlanetParams { lapse_k_per_km: 9.0, ..p.clone() };
+    let at = |p: &PlanetParams, h: f64| {
+        WeatherEngine::new(c.clone(), p.clone(), seed(5))
+            .unwrap()
+            .site(WeatherPoint::at(45.0, -90.0, h))
+            .unwrap()
+    };
+    let steep = PlanetParams {
+        lapse_k_per_km: 9.0,
+        ..p.clone()
+    };
     let drop = |p: &PlanetParams| at(p, 1000.0).tm_k - at(p, 3000.0).tm_k;
     assert!((drop(&p) - 13.0).abs() < 1e-9 && (drop(&steep) - 18.0).abs() < 1e-9);
-    let heavy_gas = PlanetParams { r_dry: 188.9, ..p.clone() };
-    let light = PlanetParams { gravity_g: 0.4, ..p.clone() };
+    let heavy_gas = PlanetParams {
+        r_dry: 188.9,
+        ..p.clone()
+    };
+    let light = PlanetParams {
+        gravity_g: 0.4,
+        ..p.clone()
+    };
     let ps = |p: &PlanetParams| at(p, 3000.0).p_s_hpa;
     assert!(ps(&heavy_gas) < ps(&p) && ps(&p) < ps(&light));
     // The same pressure deficit moves a heavier gas more slowly: wind goes with sqrt(R).
     let storm = |p: &PlanetParams| {
         let w = WeatherEngine::new(c.clone(), p.clone(), seed(5)).unwrap();
-        let s = (0..30).flat_map(|d| w.storms_born_on(d).iter().cloned().collect::<Vec<_>>()).find(|s| s.kind == StormKind::Extratropical);
+        let s = (0..30)
+            .flat_map(|d| w.storms_born_on(d).iter().cloned().collect::<Vec<_>>())
+            .find(|s| s.kind == StormKind::Extratropical);
         s.expect("an extratropical storm in 30 days")
     };
     let (a, b) = (storm(&p), storm(&heavy_gas));

@@ -29,10 +29,12 @@
 //! ```
 
 use crate::actor::{
-    add_condition, can_act, capacities, is_limb, part_factors_of, remove_condition, Actor, Condition, DamageKind, Wound,
-    EXHAUSTED_MAX,
+    add_condition, can_act, capacities, is_limb, part_factors_of, remove_condition, Actor,
+    Condition, DamageKind, Wound, EXHAUSTED_MAX,
 };
-use crate::body_ref::{blood_volume_l, hit_shares, Body, REF_MASS_KG, REF_REACTION_MS, REF_SPRINT_M_S};
+use crate::body_ref::{
+    blood_volume_l, hit_shares, Body, REF_MASS_KG, REF_REACTION_MS, REF_SPRINT_M_S,
+};
 use crate::dice::{DiceSource, RollKey};
 use crate::error::{finite, non_negative, CheckError};
 use crate::ids::{AttackId, WoundId, WoundIds};
@@ -72,7 +74,14 @@ pub const BLEED_ML_MIN: [f64; 6] = [0.0, 0.0, 3.0, 15.0, 60.0, 800.0];
 /// Bleeding factor by kind (Blunt, Cut, Pierce).
 pub const BLEED_KIND: [f64; 3] = [0.15, 1.0, 0.7];
 /// Clotting time constant by severity, s; None = never clots.
-pub const CLOT_TAU_S: [Option<f64>; 6] = [Some(1.0), Some(120.0), Some(300.0), Some(900.0), Some(1200.0), None];
+pub const CLOT_TAU_S: [Option<f64>; 6] = [
+    Some(1.0),
+    Some(120.0),
+    Some(300.0),
+    Some(900.0),
+    Some(1200.0),
+    None,
+];
 /// Pressing a wound multiplies its bleeding (owner).
 pub const PRESS_FACTOR: f64 = 0.2;
 /// Bandage floor for severity 5 (owner).
@@ -202,20 +211,42 @@ impl Weapon {
         non_negative(self.contact_cm2, "weapon.contact_cm2")?;
         non_negative(self.drag_per_m, "weapon.drag_per_m")?;
         finite(self.quality, "weapon.quality")?;
-        for v in [self.reach_m, self.range_m, self.max_range_m].into_iter().flatten() {
+        for v in [self.reach_m, self.range_m, self.max_range_m]
+            .into_iter()
+            .flatten()
+        {
             non_negative(v, "weapon.range")?;
         }
         if self.range_m == Some(0.0) {
-            return Err(InvalidInput::new("weapon.range_m", InvalidReason::Other("must be > 0")).into());
+            return Err(
+                InvalidInput::new("weapon.range_m", InvalidReason::Other("must be > 0")).into(),
+            );
         }
         Ok(())
+    }
+    /// \[NEW\] The same weapon with an edge or a point whetted by 'gain' (> 1): the smaller contact area cuts as a tool of
+    /// that gain does (penetration goes with the fourth root of the energy density). Blunt and ranged: unchanged.
+    #[must_use]
+    pub fn sharpened(&self, gain: f64) -> Weapon {
+        let mut w = self.clone();
+        if w.kind != DamageKind::Blunt && !w.is_ranged() {
+            w.contact_cm2 /= math::powf(gain, 4.0);
+        }
+        w
     }
     /// Fingerprint of every stat (frozen in an attack record: same name, other stats is another weapon).
     pub fn print(&self) -> Hash128 {
         self.fingerprint()
     }
     #[allow(clippy::too_many_arguments)]
-    fn melee(name: &str, kind: DamageKind, mass: f64, speed: f64, contact: f64, reach: f64) -> Weapon {
+    fn melee(
+        name: &str,
+        kind: DamageKind,
+        mass: f64,
+        speed: f64,
+        contact: f64,
+        reach: f64,
+    ) -> Weapon {
         Weapon {
             name: name.into(),
             skill: SkillId::MELEE,
@@ -233,7 +264,16 @@ impl Weapon {
         }
     }
     #[allow(clippy::too_many_arguments)]
-    fn missile(name: &str, skill: SkillId, mass: f64, speed: f64, contact: f64, range: f64, max: f64, drag: f64) -> Weapon {
+    fn missile(
+        name: &str,
+        skill: SkillId,
+        mass: f64,
+        speed: f64,
+        contact: f64,
+        range: f64,
+        max: f64,
+        drag: f64,
+    ) -> Weapon {
         Weapon {
             name: name.into(),
             skill,
@@ -277,8 +317,31 @@ impl ArmorLayer {
         }
         Ok(())
     }
-    fn new(name: &str, parts: &[BodyPart], cut: f64, pierce: f64, blunt: f64, rigid: bool) -> ArmorLayer {
-        ArmorLayer { name: name.into(), parts: parts.iter().copied().collect(), absorb_j: [blunt, cut, pierce], rigid }
+    fn new(
+        name: &str,
+        parts: &[BodyPart],
+        cut: f64,
+        pierce: f64,
+        blunt: f64,
+        rigid: bool,
+    ) -> ArmorLayer {
+        ArmorLayer {
+            name: name.into(),
+            parts: parts.iter().copied().collect(),
+            absorb_j: [blunt, cut, pierce],
+            rigid,
+        }
+    }
+}
+
+/// \[NEW\] The catalogue row a thing of this spec strikes with: a shooting weapon strikes with its missile, any other
+/// thing with the row of its own name.
+pub fn weapon_row(spec: &str) -> &str {
+    match spec {
+        "bow" => "longbow_arrow",
+        "crossbow" => "crossbow_bolt",
+        "pistol" => "pistol_9mm",
+        _ => spec,
     }
 }
 
@@ -297,7 +360,7 @@ impl Default for Catalog {
 }
 
 impl Catalog {
-    /// Weapons fist, knife, club, sword, spear, axe, mace, shield_bash, longbow_arrow, pistol_9mm; armour
+    /// Weapons fist, knife, club, sword, spear, axe, mace, shield_bash, longbow_arrow, crossbow_bolt, pistol_9mm; armour
     /// leather, gambeson, mail, plate_2mm, helmet. Derived rows: axe/mace speed = mean of club and sword;
     /// shield_bash v = 8 sqrt(2.5/7.5), mass = fist + shield 5 kg, reach = fist.
     pub fn standard() -> Catalog {
@@ -314,8 +377,37 @@ impl Catalog {
             Weapon::melee("axe", Cut, 1.2, 12.0, 2.4, 1.5),
             Weapon::melee("mace", Blunt, 1.5, 12.0, 4.0, 1.3),
             Weapon::melee("shield_bash", Blunt, 7.5, 4.62, 15.0, 0.7),
-            Weapon::missile("longbow_arrow", SkillId::ARCHERY, 0.06, 55.0, 0.5, 60.0, 220.0, 0.0012),
-            Weapon::missile("pistol_9mm", SkillId::FIREARMS, 0.008, 360.0, 0.64, 25.0, 200.0, 0.0024),
+            Weapon::missile(
+                "longbow_arrow",
+                SkillId::ARCHERY,
+                0.06,
+                55.0,
+                0.5,
+                60.0,
+                220.0,
+                0.0012,
+            ),
+            // a bolt of 80 g at 50 m/s, 100 J // [unverified]
+            Weapon::missile(
+                "crossbow_bolt",
+                SkillId::ARCHERY,
+                0.08,
+                50.0,
+                0.6,
+                50.0,
+                190.0,
+                0.0015,
+            ),
+            Weapon::missile(
+                "pistol_9mm",
+                SkillId::FIREARMS,
+                0.008,
+                360.0,
+                0.64,
+                25.0,
+                200.0,
+                0.0024,
+            ),
         ];
         let torso = [Chest, Abdomen];
         let arms_torso = [Chest, Abdomen, LeftArm, RightArm];
@@ -333,15 +425,18 @@ impl Catalog {
         }
     }
     pub fn weapon(&self, name: &str) -> Result<&Weapon, CheckError> {
-        self.weapons.get(name).ok_or_else(|| CheckError::UnknownEntry(name.to_string()))
+        self.weapons
+            .get(name)
+            .ok_or_else(|| CheckError::UnknownEntry(name.to_string()))
     }
-
 }
 
 // ------------------------------------------------------------------------------------------ attack
 
 /// Defence chosen by the defender (the reaction is spent by the caller's turn bookkeeping).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Defense {
     #[default]
@@ -528,3 +623,48 @@ pub use attack::*;
 
 mod damage_and_turns;
 pub use damage_and_turns::*;
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    #[test]
+    fn a_shooting_weapon_has_the_row_of_its_missile() {
+        let c = Catalog::standard();
+        for (spec, row) in [
+            ("bow", "longbow_arrow"),
+            ("crossbow", "crossbow_bolt"),
+            ("pistol", "pistol_9mm"),
+        ] {
+            assert_eq!(weapon_row(spec), row);
+            let w = c.weapon(row).unwrap();
+            assert!(w.is_ranged() && w.validate().is_ok(), "{row}");
+        }
+        assert_eq!(
+            (weapon_row("sword"), weapon_row("spoon")),
+            ("sword", "spoon")
+        );
+        let bolt = c.weapon("crossbow_bolt").unwrap();
+        assert!((0.5 * bolt.mass_kg * bolt.speed_m_s * bolt.speed_m_s - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_whetted_edge_cuts_deeper_and_a_club_has_none() {
+        let c = Catalog::standard();
+        let sword = c.weapon("sword").unwrap();
+        let sharp = sword.sharpened(1.15);
+        // the fourth root of the energy density grows by the gain
+        assert!((math::powf(sword.contact_cm2 / sharp.contact_cm2, 0.25) - 1.15).abs() < 1e-12);
+        assert_eq!(
+            Weapon {
+                contact_cm2: sword.contact_cm2,
+                ..sharp
+            },
+            *sword
+        );
+        for name in ["club", "longbow_arrow", "fist"] {
+            let w = c.weapon(name).unwrap();
+            assert_eq!(w.sharpened(1.15), *w, "{name}");
+        }
+    }
+}

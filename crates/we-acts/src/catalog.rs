@@ -5,10 +5,10 @@ use crate::error::CatalogError;
 use crate::prim::{parse_primitives, tsv_rows, MetKey, Need, Prim, PrimDef};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use we_contracts::acts::SpeciesCaps;
 use we_contracts::effect::OffenceKind;
 use we_contracts::keys::{ClassId, PropKey, SpecKey, StateKey};
 use we_contracts::scales::{ItemKind, ItemState, PlaceKind, PlaceMedium, Role};
-use we_contracts::acts::SpeciesCaps;
 
 /// Key of an action family ("core" for the built-in classes).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -96,7 +96,9 @@ pub fn parse_plan(plan: &str) -> Result<Vec<StepTemplate>, CatalogError> {
         let s: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
         let (name, args) = match s.split_once('(') {
             Some((n, rest)) => {
-                let inner = rest.strip_suffix(')').ok_or_else(|| CatalogError::bad(ctx, format!("unclosed step '{s}'")))?;
+                let inner = rest
+                    .strip_suffix(')')
+                    .ok_or_else(|| CatalogError::bad(ctx, format!("unclosed step '{s}'")))?;
                 (n, Some(inner))
             }
             None => (s.as_str(), None),
@@ -104,15 +106,20 @@ pub fn parse_plan(plan: &str) -> Result<Vec<StepTemplate>, CatalogError> {
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
             return Err(CatalogError::bad(ctx, format!("bad step '{s}'")));
         }
-        let prim = Prim::from_key(name).ok_or_else(|| CatalogError::bad(ctx, format!("unknown primitive '{name}'")))?;
+        let prim = Prim::from_key(name)
+            .ok_or_else(|| CatalogError::bad(ctx, format!("unknown primitive '{name}'")))?;
         let bind = match args {
             None | Some("") => StepBind::AllKnown,
             Some(list) => {
                 let mut v = Vec::new();
                 for spec in list.split(',') {
                     let (mine, theirs) = spec.split_once('=').unwrap_or((spec, spec));
-                    let m = Role::from_key(mine).ok_or_else(|| CatalogError::bad(ctx, format!("unknown role '{mine}' in '{s}'")))?;
-                    let t = Role::from_key(theirs).ok_or_else(|| CatalogError::bad(ctx, format!("unknown role '{theirs}' in '{s}'")))?;
+                    let m = Role::from_key(mine).ok_or_else(|| {
+                        CatalogError::bad(ctx, format!("unknown role '{mine}' in '{s}'"))
+                    })?;
+                    let t = Role::from_key(theirs).ok_or_else(|| {
+                        CatalogError::bad(ctx, format!("unknown role '{theirs}' in '{s}'"))
+                    })?;
                     v.push((m, t));
                 }
                 StepBind::Explicit(v)
@@ -128,12 +135,31 @@ pub fn parse_plan(plan: &str) -> Result<Vec<StepTemplate>, CatalogError> {
 
 impl ClassDef {
     /// A class from its plan template.
-    pub fn new(id: &str, family: &FamilyId, plan: &str, work: f64) -> Result<ClassDef, CatalogError> {
-        let cid = ClassId::new(id).map_err(|_| CatalogError::bad("classes", format!("bad class id '{id}'")))?;
+    pub fn new(
+        id: &str,
+        family: &FamilyId,
+        plan: &str,
+        work: f64,
+    ) -> Result<ClassDef, CatalogError> {
+        let cid = ClassId::new(id)
+            .map_err(|_| CatalogError::bad("classes", format!("bad class id '{id}'")))?;
         if !(work.is_finite() && work >= 0.0) {
-            return Err(CatalogError::bad("classes", format!("{id}: work must be >= 0")));
+            return Err(CatalogError::bad(
+                "classes",
+                format!("{id}: work must be >= 0"),
+            ));
         }
-        Ok(ClassDef { id: cid, family: family.clone(), vn_ref: None, plan: parse_plan(plan)?, work, durative: false, atus: Vec::new(), needs: Vec::new(), contact_offence: None })
+        Ok(ClassDef {
+            id: cid,
+            family: family.clone(),
+            vn_ref: None,
+            plan: parse_plan(plan)?,
+            work,
+            durative: false,
+            atus: Vec::new(),
+            needs: Vec::new(),
+            contact_offence: None,
+        })
     }
     #[must_use]
     pub fn durative(mut self) -> ClassDef {
@@ -158,11 +184,16 @@ pub fn parse_classes(tsv: &str, family: &FamilyId) -> Result<Vec<ClassDef>, Cata
     let mut out = Vec::new();
     for (line, c) in tsv_rows(tsv, "class") {
         if c.len() < 2 {
-            return Err(CatalogError::bad(ctx, format!("line {line}: class and plan expected")));
+            return Err(CatalogError::bad(
+                ctx,
+                format!("line {line}: class and plan expected"),
+            ));
         }
         let work = match c.get(2).copied().unwrap_or("") {
             "" => 1.0,
-            w => w.parse::<f64>().map_err(|_| CatalogError::bad(ctx, format!("line {line}: bad work")))?,
+            w => w
+                .parse::<f64>()
+                .map_err(|_| CatalogError::bad(ctx, format!("line {line}: bad work")))?,
         };
         let mut def = ClassDef::new(c[0], family, c[1], work)?;
         def.vn_ref = c.get(3).filter(|s| !s.is_empty()).map(|s| (*s).to_string());
@@ -172,13 +203,21 @@ pub fn parse_classes(tsv: &str, family: &FamilyId) -> Result<Vec<ClassDef>, Cata
             } else if let Some(n) = flag.strip_prefix("need:") {
                 def.needs.push(Need::parse(n)?);
             } else if let Some(a) = flag.strip_prefix("atus:") {
-                let code: u32 = a.parse().map_err(|_| CatalogError::bad(ctx, format!("line {line}: bad atus code")))?;
+                let code: u32 = a
+                    .parse()
+                    .map_err(|_| CatalogError::bad(ctx, format!("line {line}: bad atus code")))?;
                 if a.len() != 6 || !crate::timeuse::valid_code(code) {
-                    return Err(CatalogError::bad(ctx, format!("line {line}: '{a}' is not a six-digit ATUS code")));
+                    return Err(CatalogError::bad(
+                        ctx,
+                        format!("line {line}: '{a}' is not a six-digit ATUS code"),
+                    ));
                 }
                 def.atus.push(code);
             } else {
-                return Err(CatalogError::bad(ctx, format!("line {line}: unknown flag '{flag}'")));
+                return Err(CatalogError::bad(
+                    ctx,
+                    format!("line {line}: unknown flag '{flag}'"),
+                ));
             }
         }
         out.push(def);
@@ -216,16 +255,44 @@ pub fn parse_rules(tsv: &str) -> Result<Vec<RuleRow>, CatalogError> {
         let cell = |i: usize| c.get(i).copied().unwrap_or("");
         let bad = |what: &str| CatalogError::bad(ctx, format!("line {line}: bad {what}"));
         let prim = Prim::from_key(cell(0)).ok_or_else(|| bad("primitive"))?;
-        let opt_star = |s: &str| if s == "*" || s.is_empty() { None } else { Some(s.to_string()) };
-        let need = opt_star(cell(1)).map(PropKey::new).transpose().map_err(|_| bad("need"))?;
-        let from = opt_star(cell(2)).map(StateKey::new).transpose().map_err(|_| bad("from"))?;
-        let to = opt_star(cell(3)).map(StateKey::new).transpose().map_err(|_| bad("to"))?;
-        let made = opt_star(cell(4)).map(SpecKey::new).transpose().map_err(|_| bad("made"))?;
-        let tool = opt_star(cell(5)).map(PropKey::new).transpose().map_err(|_| bad("tool"))?;
+        let opt_star = |s: &str| {
+            if s == "*" || s.is_empty() {
+                None
+            } else {
+                Some(s.to_string())
+            }
+        };
+        let need = opt_star(cell(1))
+            .map(PropKey::new)
+            .transpose()
+            .map_err(|_| bad("need"))?;
+        let from = opt_star(cell(2))
+            .map(StateKey::new)
+            .transpose()
+            .map_err(|_| bad("from"))?;
+        let to = opt_star(cell(3))
+            .map(StateKey::new)
+            .transpose()
+            .map_err(|_| bad("to"))?;
+        let made = opt_star(cell(4))
+            .map(SpecKey::new)
+            .transpose()
+            .map_err(|_| bad("made"))?;
+        let tool = opt_star(cell(5))
+            .map(PropKey::new)
+            .transpose()
+            .map_err(|_| bad("tool"))?;
         if to.is_none() && made.is_none() {
             return Err(bad("row (neither to nor made)"));
         }
-        out.push(RuleRow { prim, need, from, to, made, tool });
+        out.push(RuleRow {
+            prim,
+            need,
+            from,
+            to,
+            made,
+            tool,
+        });
     }
     Ok(out)
 }
@@ -250,8 +317,24 @@ pub fn parse_props(tsv: &str) -> Result<Vec<PropRow>, CatalogError> {
         if !key.contains(':') {
             return Err(bad("key"));
         }
-        let props = c.get(1).copied().unwrap_or("").split(',').filter(|s| !s.is_empty()).map(|s| PropKey::new(s.trim())).collect::<Result<Vec<_>, _>>().map_err(|_| bad("props"))?;
-        let offers = c.get(2).copied().unwrap_or("").split(',').filter(|s| !s.is_empty()).map(|s| ClassId::new(s.trim())).collect::<Result<Vec<_>, _>>().map_err(|_| bad("offers"))?;
+        let props = c
+            .get(1)
+            .copied()
+            .unwrap_or("")
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(|s| PropKey::new(s.trim()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| bad("props"))?;
+        let offers = c
+            .get(2)
+            .copied()
+            .unwrap_or("")
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(|s| ClassId::new(s.trim()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| bad("offers"))?;
         out.push(PropRow { key, props, offers });
     }
     Ok(out)
@@ -319,20 +402,62 @@ pub struct FamilyData {
 }
 
 /// Primitives a handless animal may do with its mouth (s11 3.4).
-pub const MOUTH_OK: &[Prim] = &[Prim::Grasp, Prim::Release, Prim::Carry, Prim::Ingest, Prim::Groom, Prim::BodyContact, Prim::Strike, Prim::ExertForce];
+pub const MOUTH_OK: &[Prim] = &[
+    Prim::Grasp,
+    Prim::Release,
+    Prim::Carry,
+    Prim::Ingest,
+    Prim::Groom,
+    Prim::BodyContact,
+    Prim::Strike,
+    Prim::ExertForce,
+];
 /// Primitives open to any animal body (s11 3.4).
 pub const ANIMAL_OK: &[Prim] = &[
-    Prim::MoveSelf, Prim::Posture, Prim::Rest, Prim::Sleep, Prim::Expel, Prim::BreatheHold, Prim::Perceive, Prim::Search,
-    Prim::EmitSound, Prim::Express, Prim::Gesture, Prim::Wait, Prim::KeepDoing, Prim::Stop, Prim::Recall,
+    Prim::MoveSelf,
+    Prim::Posture,
+    Prim::Rest,
+    Prim::Sleep,
+    Prim::Expel,
+    Prim::BreatheHold,
+    Prim::Perceive,
+    Prim::Search,
+    Prim::EmitSound,
+    Prim::Express,
+    Prim::Gesture,
+    Prim::Wait,
+    Prim::KeepDoing,
+    Prim::Stop,
+    Prim::Recall,
 ];
 /// Human abilities.
 pub fn human_caps() -> SpeciesCaps {
-    SpeciesCaps { hands: 2, grip: 1.0, fine: true, speech: true, swim: true, dig: true, mouth: true }
+    SpeciesCaps {
+        hands: 2,
+        grip: 1.0,
+        fine: true,
+        speech: true,
+        swim: true,
+        dig: true,
+        mouth: true,
+        fire: true,
+        voice: true,
+    }
 }
 
 /// Abilities of a beast without a species card (Python fallback).
 pub fn beast_caps() -> SpeciesCaps {
-    SpeciesCaps { hands: 0, grip: 0.0, fine: false, speech: false, swim: false, dig: false, mouth: true }
+    SpeciesCaps {
+        hands: 0,
+        grip: 0.0,
+        fine: false,
+        speech: false,
+        swim: false,
+        dig: false,
+        mouth: true,
+        fire: false,
+        voice: false,
+    }
 }
 
 /// The immutable catalogue.
@@ -368,10 +493,16 @@ impl ActsCatalog {
         let mut classes: BTreeMap<ClassId, ClassDef> = BTreeMap::new();
         let mut add = |def: ClassDef| -> Result<(), CatalogError> {
             if !(def.work.is_finite() && def.work >= 0.0) {
-                return Err(CatalogError::bad("classes", format!("{}: work must be >= 0", def.id)));
+                return Err(CatalogError::bad(
+                    "classes",
+                    format!("{}: work must be >= 0", def.id),
+                ));
             }
             if def.plan.is_empty() {
-                return Err(CatalogError::bad("classes", format!("{}: empty plan", def.id)));
+                return Err(CatalogError::bad(
+                    "classes",
+                    format!("{}: empty plan", def.id),
+                ));
             }
             if classes.contains_key(&def.id) {
                 return Err(CatalogError::DuplicateClass(def.id.to_string()));
@@ -393,7 +524,9 @@ impl ActsCatalog {
         let mut rules = Vec::new();
         let mut prop_rows = parse_props(&core.props_tsv)?;
         for f in families {
-            let fid = f.id.clone().ok_or_else(|| CatalogError::bad("family", "a family without an id"))?;
+            let fid =
+                f.id.clone()
+                    .ok_or_else(|| CatalogError::bad("family", "a family without an id"))?;
             if !fam_ids.insert(fid.clone()) {
                 return Err(CatalogError::DuplicateFamily(fid.to_string()));
             }
@@ -417,20 +550,51 @@ impl ActsCatalog {
         for (key, cls) in &offers {
             for c in cls {
                 if !classes.contains_key(c) {
-                    return Err(CatalogError::bad("props", format!("{key}: offer of unknown class '{c}'")));
+                    return Err(CatalogError::bad(
+                        "props",
+                        format!("{key}: offer of unknown class '{c}'"),
+                    ));
                 }
             }
         }
         for m in MetKey::ALL {
             match core.met.get(m) {
                 Some(v) if v.is_finite() && *v > 0.0 => {}
-                _ => return Err(CatalogError::bad("met", format!("no MET value for '{}'", m.key()))),
+                _ => {
+                    return Err(CatalogError::bad(
+                        "met",
+                        format!("no MET value for '{}'", m.key()),
+                    ))
+                }
             }
         }
         let class_ids = classes.keys().cloned().collect();
-        let needs = prims.iter().flat_map(|p| p.needs.iter()).chain(classes.values().flat_map(|c| c.needs.iter()));
-        let tool_props = needs.filter_map(|n| if let Need::Tool(_, alts) = n { Some(alts) } else { None }).flatten().cloned().collect();
-        Ok(ActsCatalog { prims, classes, class_ids, rules, props, offers, met: core.met.clone(), families: fam_ids, tool_props })
+        let needs = prims
+            .iter()
+            .flat_map(|p| p.needs.iter())
+            .chain(classes.values().flat_map(|c| c.needs.iter()));
+        let tool_props = needs
+            .filter_map(|n| {
+                if let Need::Tool(_, alts) = n {
+                    Some(alts)
+                } else {
+                    None
+                }
+            })
+            .flatten()
+            .cloned()
+            .collect();
+        Ok(ActsCatalog {
+            prims,
+            classes,
+            class_ids,
+            rules,
+            props,
+            offers,
+            met: core.met.clone(),
+            families: fam_ids,
+            tool_props,
+        })
     }
 
     /// The embedded core catalogue without families.
@@ -471,11 +635,18 @@ impl ActsCatalog {
 
     /// Primitives a species can do at all (species gate over the whole table).
     pub fn available_prims(&self, abil: &SpeciesCaps) -> Vec<Prim> {
-        Prim::ALL.iter().copied().filter(|p| self.species_allowed(*p, abil)).collect()
+        Prim::ALL
+            .iter()
+            .copied()
+            .filter(|p| self.species_allowed(*p, abil))
+            .collect()
     }
 
     /// Species gate (s11 3.4).
     pub fn species_allowed(&self, prim: Prim, abil: &SpeciesCaps) -> bool {
+        if prim == Prim::Ignite && !abil.fire {
+            return false;
+        }
         let def = self.prim(prim);
         let hands = abil.has_hands();
         if def.has_need(|n| matches!(n, Need::Speech)) && !abil.speech {
@@ -491,7 +662,9 @@ impl ActsCatalog {
             return abil.dig;
         }
         if !hands && !abil.speech {
-            return ANIMAL_OK.contains(&prim) || (MOUTH_OK.contains(&prim) && abil.mouth) || (prim == Prim::Dig && abil.dig);
+            return ANIMAL_OK.contains(&prim)
+                || (MOUTH_OK.contains(&prim) && abil.mouth)
+                || (prim == Prim::Dig && abil.dig);
         }
         true
     }
@@ -510,7 +683,13 @@ impl ActsCatalog {
     /// \[NEW\] DECISIONS 40: a broken thing is no working tool, so its kind and labels no longer give the
     /// props a tool need of this catalogue asks for (a broken knife is not sharp). Its other props, those
     /// of the state row and the extras stay.
-    pub fn thing_props(&self, kind: Option<ItemKind>, words: &[String], state: Option<&StateKey>, extra: &[PropKey]) -> Vec<PropKey> {
+    pub fn thing_props(
+        &self,
+        kind: Option<ItemKind>,
+        words: &[String],
+        state: Option<&StateKey>,
+        extra: &[PropKey],
+    ) -> Vec<PropKey> {
         let mut out = Vec::new();
         let k = kind.unwrap_or(ItemKind::Misc);
         push_unique(&mut out, self.props_of(&format!("kind:{}", k.key())));
@@ -537,7 +716,10 @@ impl ActsCatalog {
     /// Props of a living entity ("person:*" or "beast:*", plus "species:tame" for tame beasts).
     pub fn living_props(&self, person: bool, tame: bool) -> Vec<PropKey> {
         let mut out = Vec::new();
-        push_unique(&mut out, self.props_of(if person { "person:*" } else { "beast:*" }));
+        push_unique(
+            &mut out,
+            self.props_of(if person { "person:*" } else { "beast:*" }),
+        );
         if tame {
             push_unique(&mut out, self.props_of("species:tame"));
         }
@@ -545,7 +727,13 @@ impl ActsCatalog {
     }
 
     /// Props of a place: union over kind, medium, tags and environment flags.
-    pub fn place_props(&self, kind: Option<PlaceKind>, medium: Option<PlaceMedium>, tags: &[&str], env: &[&str]) -> Vec<PropKey> {
+    pub fn place_props(
+        &self,
+        kind: Option<PlaceKind>,
+        medium: Option<PlaceMedium>,
+        tags: &[&str],
+        env: &[&str],
+    ) -> Vec<PropKey> {
         let mut out = Vec::new();
         if let Some(k) = kind {
             push_unique(&mut out, self.props_of(&format!("place:{}", k.key())));
@@ -564,7 +752,13 @@ impl ActsCatalog {
 
     /// The first rule row of a primitive that matches the entity props, its state and the instrument
     /// props.
-    pub fn rule_for(&self, prim: Prim, props: &[PropKey], state: Option<&StateKey>, tool_props: &[PropKey]) -> Option<Transform> {
+    pub fn rule_for(
+        &self,
+        prim: Prim,
+        props: &[PropKey],
+        state: Option<&StateKey>,
+        tool_props: &[PropKey],
+    ) -> Option<Transform> {
         self.rules
             .iter()
             .find(|r| {
@@ -573,7 +767,10 @@ impl ActsCatalog {
                     && r.from.as_ref().is_none_or(|f| Some(f) == state)
                     && r.tool.as_ref().is_none_or(|t| tool_props.contains(t))
             })
-            .map(|r| Transform { to: r.to.clone(), made: r.made.clone() })
+            .map(|r| Transform {
+                to: r.to.clone(),
+                made: r.made.clone(),
+            })
     }
 }
 
@@ -593,14 +790,22 @@ mod tests {
 
     /// Props of a thing of this kind and word in this state of its record.
     fn props(cat: &ActsCatalog, kind: ItemKind, word: &str, state: ItemState) -> Vec<PropKey> {
-        cat.thing_props(Some(kind), &[word.to_string()], Some(&StateKey::new(state.key()).unwrap()), &[])
+        cat.thing_props(
+            Some(kind),
+            &[word.to_string()],
+            Some(&StateKey::new(state.key()).unwrap()),
+            &[],
+        )
     }
 
     #[test]
     fn a_broken_thing_loses_its_tool_props() {
         let cat = ActsCatalog::standard();
         let whole = props(&cat, ItemKind::Tool, "knife", ItemState::Whole);
-        assert!(whole.contains(&pk("sharp")) && whole.contains(&pk("grabbable")), "{whole:?}");
+        assert!(
+            whole.contains(&pk("sharp")) && whole.contains(&pk("grabbable")),
+            "{whole:?}"
+        );
         let broken = props(&cat, ItemKind::Tool, "knife", ItemState::Broken);
         assert!(!broken.contains(&pk("sharp")), "{broken:?}");
         for p in ["grabbable", "hard", "broken", "breakable"] {
@@ -609,17 +814,29 @@ mod tests {
         // Another state takes nothing away.
         assert!(props(&cat, ItemKind::Tool, "knife", ItemState::Wet).contains(&pk("sharp")));
 
-        assert!(props(&cat, ItemKind::Container, "jug", ItemState::Whole).contains(&pk("container")));
+        assert!(
+            props(&cat, ItemKind::Container, "jug", ItemState::Whole).contains(&pk("container"))
+        );
         let jug = props(&cat, ItemKind::Container, "jug", ItemState::Broken);
-        assert!(!jug.contains(&pk("container")) && jug.contains(&pk("grabbable")), "{jug:?}");
+        assert!(
+            !jug.contains(&pk("container")) && jug.contains(&pk("grabbable")),
+            "{jug:?}"
+        );
         assert!(!props(&cat, ItemKind::Tool, "pen", ItemState::Broken).contains(&pk("writing")));
-        assert!(!props(&cat, ItemKind::Tool, "whetstone", ItemState::Broken).contains(&pk("sharpener")));
+        assert!(
+            !props(&cat, ItemKind::Tool, "whetstone", ItemState::Broken).contains(&pk("sharpener"))
+        );
     }
 
     /// The record of spoiled food says broken too: it can still be eaten, cut and cooked.
     #[test]
     fn broken_food_stays_edible() {
-        let bread = props(&ActsCatalog::standard(), ItemKind::Food, "bread", ItemState::Broken);
+        let bread = props(
+            &ActsCatalog::standard(),
+            ItemKind::Food,
+            "bread",
+            ItemState::Broken,
+        );
         for p in ["grabbable", "edible", "cuttable", "cookable", "broken"] {
             assert!(bread.contains(&pk(p)), "{p}: {bread:?}");
         }
@@ -629,7 +846,12 @@ mod tests {
     #[test]
     fn a_broken_thing_keeps_its_extra_props() {
         let cat = ActsCatalog::standard();
-        let shard = cat.thing_props(Some(ItemKind::Tool), &["knife".to_string()], Some(&StateKey::new("broken").unwrap()), &[pk("sharp")]);
+        let shard = cat.thing_props(
+            Some(ItemKind::Tool),
+            &["knife".to_string()],
+            Some(&StateKey::new("broken").unwrap()),
+            &[pk("sharp")],
+        );
         assert!(shard.contains(&pk("sharp")), "{shard:?}");
     }
 
@@ -637,15 +859,34 @@ mod tests {
     #[test]
     fn the_tool_props_come_from_the_loaded_needs() {
         let core = ActsCatalog::standard();
-        assert_eq!(core.tool_props, ["sharp", "container", "writing", "sharpener"].into_iter().map(pk).collect::<BTreeSet<_>>());
+        assert_eq!(
+            core.tool_props,
+            ["sharp", "container", "writing", "sharpener"]
+                .into_iter()
+                .map(pk)
+                .collect::<BTreeSet<_>>()
+        );
         assert!(props(&core, ItemKind::Tool, "hammer", ItemState::Broken).contains(&pk("hammer")));
 
         let fam = FamilyId::new("craft").unwrap();
-        let nail = ClassDef::new("drive_nail", &fam, "attach(patient,destination)", 1.0).unwrap().with_need(Need::parse("tool:instrument:hammer").unwrap());
-        let cat = ActsCatalog::load(&CoreData::embedded(), &[FamilyData { id: Some(fam), classes: vec![nail], ..FamilyData::default() }]).unwrap();
+        let nail = ClassDef::new("drive_nail", &fam, "attach(patient,destination)", 1.0)
+            .unwrap()
+            .with_need(Need::parse("tool:instrument:hammer").unwrap());
+        let cat = ActsCatalog::load(
+            &CoreData::embedded(),
+            &[FamilyData {
+                id: Some(fam),
+                classes: vec![nail],
+                ..FamilyData::default()
+            }],
+        )
+        .unwrap();
         assert!(props(&cat, ItemKind::Tool, "hammer", ItemState::Whole).contains(&pk("hammer")));
         let broken = props(&cat, ItemKind::Tool, "hammer", ItemState::Broken);
-        assert!(!broken.contains(&pk("hammer")) && broken.contains(&pk("grabbable")), "{broken:?}");
+        assert!(
+            !broken.contains(&pk("hammer")) && broken.contains(&pk("grabbable")),
+            "{broken:?}"
+        );
     }
 
     #[test]
@@ -658,15 +899,33 @@ mod tests {
             let mut k = entity(EntityKind::Thing, &[]);
             k.held = true;
             k.props = props(&cat, ItemKind::Tool, "knife", state);
-            let facts = human_facts().with_entity(bread.clone(), b).with_entity(knife.clone(), k);
-            let roles = [(Role::Patient, &bread), (Role::Instrument, &knife)].into_iter().map(|(r, e)| (r, RoleFill::Entity(e.clone()))).collect();
-            let frame = ActFrame { cls: ClassId::new("cut").unwrap(), lemma: None, roles, unbound: Vec::new(), source: FrameSource::Free };
+            let facts = human_facts()
+                .with_entity(bread.clone(), b)
+                .with_entity(knife.clone(), k);
+            let roles = [(Role::Patient, &bread), (Role::Instrument, &knife)]
+                .into_iter()
+                .map(|(r, e)| (r, RoleFill::Entity(e.clone())))
+                .collect();
+            let frame = ActFrame {
+                cls: ClassId::new("cut").unwrap(),
+                lemma: None,
+                roles,
+                unbound: Vec::new(),
+                source: FrameSource::Free,
+            };
             judge(&cat, &decompose(&cat, &frame).unwrap(), &facts)
         };
         // A mended knife is whole again (we-sim effects), so this is its case too.
         let whole = ruling(ItemState::Whole);
         assert!(whole.ok, "{whole:?}");
         let broken = ruling(ItemState::Broken);
-        assert_eq!((broken.ok, broken.reason, broken.role), (false, Some(RefuseReason::ThingNoTool), Some(Role::Instrument)));
+        assert_eq!(
+            (broken.ok, broken.reason, broken.role),
+            (
+                false,
+                Some(RefuseReason::ThingNoTool),
+                Some(Role::Instrument)
+            )
+        );
     }
 }

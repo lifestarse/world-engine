@@ -1,12 +1,13 @@
 //! Planet, cosmos, life, society, scene-request and memory records (s01 3.4).
 
-use crate::error::ContractError;
 use crate::env::PlacePhysics;
+use crate::error::ContractError;
 use crate::keys::*;
 use crate::scales::*;
 use crate::simple::SimpleValue;
 use crate::validate::{is_default, is_false, Errs, Record};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use we_core::canon::Hash128;
 use we_core::error::InvalidReason;
 use we_core::geo::{GeoPoint, Xy};
@@ -93,9 +94,17 @@ pub struct PlanetCalendar {
 impl Record for PlanetCalendar {
     fn errors(&self) -> Vec<ContractError> {
         let mut e = Errs::new();
-        e.rule(self.months == 0, "calendar.months", "a year has at least one month");
+        e.rule(
+            self.months == 0,
+            "calendar.months",
+            "a year has at least one month",
+        );
         e.finite("calendar.equinox_offset_s", self.equinox_offset_s);
-        e.rule(self.equinox_offset_s > 0.0, "calendar.equinox_offset_s", "the equinox lies at or before the epoch");
+        e.rule(
+            self.equinox_offset_s > 0.0,
+            "calendar.equinox_offset_s",
+            "the equinox lies at or before the epoch",
+        );
         e.range("calendar.obliquity_deg", self.obliquity_deg, 0.0, 180.0);
         e.finish()
     }
@@ -123,15 +132,27 @@ impl Record for PlanetConditions {
         e.positive("gravity_g", self.gravity_g);
         e.nonneg("pressure_bar", self.pressure_bar);
         e.nonneg("o2_bar", self.o2_bar);
-        e.rule(self.o2_bar > self.pressure_bar, "o2_bar", "partial pressure above total");
+        e.rule(
+            self.o2_bar > self.pressure_bar,
+            "o2_bar",
+            "partial pressure above total",
+        );
         e.positive("t_surface_k", self.t_surface_k);
         e.share("sea_fraction", self.sea_fraction);
         e.share("land_fraction", self.land_fraction);
         e.share("ice_fraction", self.ice_fraction);
         e.positive("solar_day_h", self.solar_day_h);
         e.positive("year_days", self.year_days);
-        e.rule(!self.has_life && self.biosphere_from.is_some(), "biosphere_from", "no life but a biosphere start");
-        e.rule(self.minds_from.is_some() && self.biosphere_from.is_none(), "minds_from", "minds without a biosphere");
+        e.rule(
+            !self.has_life && self.biosphere_from.is_some(),
+            "biosphere_from",
+            "no life but a biosphere start",
+        );
+        e.rule(
+            self.minds_from.is_some() && self.biosphere_from.is_none(),
+            "minds_from",
+            "minds without a biosphere",
+        );
         if let (Some(b), Some(m)) = (self.biosphere_from, self.minds_from) {
             e.rule(m.0 < b.0, "minds_from", "minds before the biosphere");
         }
@@ -175,6 +196,33 @@ pub struct SpeciesProfile {
     pub manipulator: f64,
     /// Highest tech tier the body allows, 0..=16 (s03 3.30, 8.10; s04b C.3.1 step 2).
     pub tech_cap: u8,
+    /// Signals the species produces, the primary one first; never empty.
+    pub signals: Vec<Signal>,
+    /// Senses with their reach at scene scale, m.
+    pub senses: BTreeMap<Sense, f64>,
+    /// Sees in the dark (a tapetum).
+    pub night_eyes: bool,
+    /// Own speed as a share of the template human's (1 = human).
+    pub pace: f64,
+    /// The grown body can run, swim, dig (s03 3.34).
+    pub run: bool,
+    pub swim: bool,
+    pub dig: bool,
+}
+
+impl SpeciesProfile {
+    /// The signal its words go by.
+    pub fn signal(&self) -> Signal {
+        self.signals[0]
+    }
+    /// Reach of a sense, m; 0 = none.
+    pub fn reach_m(&self, s: Sense) -> f64 {
+        self.senses.get(&s).copied().unwrap_or(0.0)
+    }
+    /// What it makes at best of words sent by `s`.
+    pub fn takes_in(&self, s: Signal) -> HearLevel {
+        s.best_level(self.reach_m(s.sense()) > 0.0, &self.signals)
+    }
 }
 
 /// Highest tech tier of the scale (`SpeciesProfile::tech_cap` <= this).
@@ -192,17 +240,58 @@ impl Record for SpeciesProfile {
         e.nonneg("species.density", self.density);
         e.positive("species.lifespan_y", self.lifespan_y);
         e.positive("species.maturity_y", self.maturity_y);
-        e.rule(self.maturity_y >= self.lifespan_y, "species.maturity_y", "maturity at or after the lifespan");
+        e.rule(
+            self.maturity_y >= self.lifespan_y,
+            "species.maturity_y",
+            "maturity at or after the lifespan",
+        );
         e.nonneg("species.o2_min_bar", self.o2_min_bar);
         e.finite("species.t_min_c", self.t_min_c);
         e.finite("species.t_max_c", self.t_max_c);
-        e.rule(self.t_min_c >= self.t_max_c, "species.t_min_c", "empty temperature window");
+        e.rule(
+            self.t_min_c >= self.t_max_c,
+            "species.t_min_c",
+            "empty temperature window",
+        );
         e.nonneg("species.p_min_bar", self.p_min_bar);
         e.nonneg("species.p_max_bar", self.p_max_bar);
-        e.rule(self.p_min_bar > self.p_max_bar, "species.p_min_bar", "empty pressure window");
+        e.rule(
+            self.p_min_bar > self.p_max_bar,
+            "species.p_min_bar",
+            "empty pressure window",
+        );
         e.positive("species.mass_kg", self.mass_kg);
         e.share("species.manipulator", self.manipulator);
-        e.rule(self.tech_cap > TECH_CAP_MAX, "species.tech_cap", "above the highest tech tier");
+        e.rule(
+            self.tech_cap > TECH_CAP_MAX,
+            "species.tech_cap",
+            "above the highest tech tier",
+        );
+        e.rule(
+            self.signals.is_empty(),
+            "species.signals",
+            "a species that signals nothing has no people",
+        );
+        e.rule(
+            self.signals
+                .iter()
+                .any(|s| !self.senses.contains_key(&s.sense())),
+            "species.signals",
+            "a signal its own kind cannot receive",
+        );
+        e.rule(
+            self.signals
+                .first()
+                .is_some_and(|s| s.class() != self.communication),
+            "species.communication",
+            "not the class of the primary signal",
+        );
+        e.rule(
+            self.senses.values().any(|r| !(r.is_finite() && *r > 0.0)),
+            "species.senses",
+            "a reach is a positive number of metres",
+        );
+        e.positive("species.pace", self.pace);
         e.finish()
     }
 }
@@ -236,14 +325,22 @@ impl Record for Biosphere {
     fn errors(&self) -> Vec<ContractError> {
         let mut e = Errs::new();
         e.finite("biosphere.year", self.year.0);
-        e.rule(self.species.len() != self.shares.len(), "biosphere.shares", "one share per species");
+        e.rule(
+            self.species.len() != self.shares.len(),
+            "biosphere.shares",
+            "one share per species",
+        );
         e.unique("biosphere.species", &self.species, |s| s.species_id);
         for s in &self.shares {
             e.share("biosphere.shares", *s);
         }
         if !self.shares.is_empty() {
             let sum = we_core::math::sum_neumaier(self.shares.iter().copied());
-            e.rule((sum - 1.0).abs() >= 1e-9, "biosphere.shares", "shares must sum to 1");
+            e.rule(
+                (sum - 1.0).abs() >= 1e-9,
+                "biosphere.shares",
+                "shares must sum to 1",
+            );
         }
         for s in &self.species {
             e.nested(s);
@@ -293,7 +390,11 @@ impl Record for BodyDraft {
         let mut e = Errs::new();
         e.nonneg("draft.age_years", self.age_years);
         e.positive("draft.span_years", self.span_years);
-        e.rule(self.age_years > self.span_years, "draft.age_years", "older than the life span");
+        e.rule(
+            self.age_years > self.span_years,
+            "draft.age_years",
+            "older than the life span",
+        );
         e.finish()
     }
 }
@@ -323,10 +424,14 @@ pub struct SpeciesCount {
 
 key_type!(
     /// Settlement tier key of the political map ("village", "town", "city", "big_city").
-    TierKey, crate::keys::is_dotted);
+    TierKey,
+    crate::keys::is_dotted
+);
 key_type!(
     /// Relation key of a known person ("mother", "friend", "employer").
-    RelationKey, crate::keys::is_dotted);
+    RelationKey,
+    crate::keys::is_dotted
+);
 
 /// A settlement of the political map.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -407,7 +512,14 @@ impl Record for PoliticalMap {
             e.range("settlement.lat", s.lat, -90.0, 90.0);
             e.range("settlement.lon", s.lon, -180.0, 180.0);
         }
-        e.0.extend(crate::consistency::population_errors(self).into_iter().map(|i| ContractError::Inconsistent { what: "political_map", issue: i.to_string() }));
+        e.0.extend(
+            crate::consistency::population_errors(self)
+                .into_iter()
+                .map(|i| ContractError::Inconsistent {
+                    what: "political_map",
+                    issue: i.to_string(),
+                }),
+        );
         e.finish()
     }
 }
@@ -423,7 +535,11 @@ pub struct PlaceQuery {
 impl Record for PlaceQuery {
     fn errors(&self) -> Vec<ContractError> {
         let mut e = Errs::new();
-        e.rule(!(self.roll >= 0.0 && self.roll < 1.0), "place_query.roll", "roll must be in [0, 1)");
+        e.rule(
+            !(self.roll >= 0.0 && self.roll < 1.0),
+            "place_query.roll",
+            "roll must be in [0, 1)",
+        );
         e.finish()
     }
 }
@@ -465,7 +581,11 @@ impl Record for ScenePoint {
         e.range("point.lon", self.lon, -180.0, 180.0);
         e.finite("point.elev_m", self.elev_m);
         e.finite("point.t_mean_c", self.t_mean_c);
-        e.rule(self.country_id.is_some() != self.country_name.is_some(), "point.country_name", "country id and name go together");
+        e.rule(
+            self.country_id.is_some() != self.country_name.is_some(),
+            "point.country_name",
+            "country id and name go together",
+        );
         e.finish()
     }
 }
@@ -486,6 +606,20 @@ pub struct KnownPerson {
     /// (older saves, stubs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occupation: Option<PropKey>,
+    /// Does the person live in the town part of the settlement?
+    pub in_town: bool,
+}
+
+/// \[NEW\] What is fixed about the head of a genesis home before the home is drawn.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeadFacts {
+    pub age_years: f64,
+    pub sex: Sex,
+    /// From this age a person works.
+    pub work_age_y: f64,
+    /// From this age a person has a partner; a child at home a year later.
+    pub partner_age_y: f64,
 }
 
 /// The starting household of ANY person (Python FirstHome, generalised).
@@ -505,6 +639,13 @@ pub struct HomeSetup {
     pub people: Vec<KnownPerson>,
     pub belongings: Vec<GoodId>,
     pub point: ScenePoint,
+    /// Does the household live in the town part of the settlement?
+    pub in_town: bool,
+    /// The parent who earns, rents and owns here when the head is below the working age; None = the head
+    /// himself. occupation, workplace, monthly_income, monthly_rent, savings and belongings are the holder's.
+    /// The key is required: a record without it is refused.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub holder: Option<PersonId>,
 }
 
 impl Record for HomeSetup {
@@ -580,8 +721,24 @@ fn default_importance() -> f64 {
 }
 
 impl MemoryRow {
-    pub fn new(actor: ActorId, fact_id: FactId, value: SimpleValue, t: Instant, source: MemorySource) -> MemoryRow {
-        MemoryRow { actor, fact_id, value, t, source, topic: None, frm: None, confidence: default_confidence(), importance: default_importance() }
+    pub fn new(
+        actor: ActorId,
+        fact_id: FactId,
+        value: SimpleValue,
+        t: Instant,
+        source: MemorySource,
+    ) -> MemoryRow {
+        MemoryRow {
+            actor,
+            fact_id,
+            value,
+            t,
+            source,
+            topic: None,
+            frm: None,
+            confidence: default_confidence(),
+            importance: default_importance(),
+        }
     }
 }
 
@@ -589,8 +746,16 @@ impl Record for MemoryRow {
     fn errors(&self) -> Vec<ContractError> {
         let mut e = Errs::new();
         e.rule(!self.value.is_simple(), "memory.value", "simple data only");
-        e.rule(matches!(self.source, MemorySource::Heard | MemorySource::Lie) && self.frm.is_none(), "memory.frm", "heard or lie needs a teller");
-        e.rule(self.frm == Some(self.actor), "memory.frm", "told by oneself");
+        e.rule(
+            matches!(self.source, MemorySource::Heard | MemorySource::Lie) && self.frm.is_none(),
+            "memory.frm",
+            "heard or lie needs a teller",
+        );
+        e.rule(
+            self.frm == Some(self.actor),
+            "memory.frm",
+            "told by oneself",
+        );
         e.share("memory.confidence", self.confidence);
         e.share("memory.importance", self.importance);
         e.finish()
@@ -658,9 +823,23 @@ impl Record for TieRow {
     fn errors(&self) -> Vec<ContractError> {
         let mut e = Errs::new();
         e.rule(self.a == self.b, "tie.b", "a tie to oneself");
-        for (f, v) in [("tie.close", self.close), ("tie.trust", self.trust), ("tie.fear", self.fear), ("tie.respect", self.respect), ("tie.grudge", self.grudge), ("tie.debt", self.debt)] {
+        for (f, v) in [
+            ("tie.close", self.close),
+            ("tie.trust", self.trust),
+            ("tie.fear", self.fear),
+            ("tie.respect", self.respect),
+            ("tie.grudge", self.grudge),
+            ("tie.debt", self.debt),
+        ] {
             if !(TIE_MIN..=TIE_MAX).contains(&v) {
-                e.bad(f, InvalidReason::OutOfRange { lo: TIE_MIN as f64, hi: TIE_MAX as f64, got: v as f64 });
+                e.bad(
+                    f,
+                    InvalidReason::OutOfRange {
+                        lo: TIE_MIN as f64,
+                        hi: TIE_MAX as f64,
+                        got: v as f64,
+                    },
+                );
             }
         }
         e.finish()
@@ -776,12 +955,32 @@ impl Record for PlanetColumns {
             self.coal.len(),
         ];
         e.rule(n == 0, "columns.area_frac", "no cells");
-        e.rule(lens.iter().any(|l| *l != n), "columns", "one entry per cell in every column");
-        e.rule(self.area_frac.iter().any(|a| !(a.is_finite() && *a >= 0.0)), "columns.area_frac", "finite and non-negative");
+        e.rule(
+            lens.iter().any(|l| *l != n),
+            "columns",
+            "one entry per cell in every column",
+        );
+        e.rule(
+            self.area_frac.iter().any(|a| !(a.is_finite() && *a >= 0.0)),
+            "columns.area_frac",
+            "finite and non-negative",
+        );
         let total: f64 = self.area_frac.iter().sum();
-        e.rule(n > 0 && (total - 1.0).abs() > 1e-6, "columns.area_frac", "sums to 1");
-        e.rule(self.flow_km3y.iter().any(|f| !(f.is_finite() && *f >= 0.0)), "columns.flow_km3y", "finite and non-negative");
-        e.rule(self.next.iter().flatten().any(|c| c.0 as usize >= n), "columns.next", "a cell of the planet");
+        e.rule(
+            n > 0 && (total - 1.0).abs() > 1e-6,
+            "columns.area_frac",
+            "sums to 1",
+        );
+        e.rule(
+            self.flow_km3y.iter().any(|f| !(f.is_finite() && *f >= 0.0)),
+            "columns.flow_km3y",
+            "finite and non-negative",
+        );
+        e.rule(
+            self.next.iter().flatten().any(|c| c.0 as usize >= n),
+            "columns.next",
+            "a cell of the planet",
+        );
         let share = |v: &[f64]| v.iter().any(|x| !(0.0..=1.0).contains(x));
         e.rule(share(&self.volcano), "columns.volcano", "within 0..1");
         for (field, v) in [
@@ -835,7 +1034,11 @@ impl Record for RefinedPatch {
     fn errors(&self) -> Vec<ContractError> {
         let mut e = Errs::new();
         let nn = (self.n as usize) * (self.n as usize);
-        e.rule(self.elev_m.len() != nn || self.land.len() != nn, "patch", "n x n samples");
+        e.rule(
+            self.elev_m.len() != nn || self.land.len() != nn,
+            "patch",
+            "n x n samples",
+        );
         e.positive("patch.spacing_m", self.spacing_m);
         e.finish()
     }

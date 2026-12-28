@@ -8,18 +8,20 @@
 
 pub mod data;
 pub mod ops;
-pub mod tick;
 #[cfg(test)]
 mod tests;
+pub mod tick;
 
 pub use data::{data, LaClass, ToolAlt};
 pub use ops::{run_step, StepEnv, StepResult};
-pub use tick::{beast_step, daily, offer, DayWeather, LaOption};
+pub use tick::{beast_step, daily, offer, sheaves_lost, DayWeather, LaOption};
 
 use crate::common::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use we_acts::SnowPack;
 use we_contracts::actions::EntityId;
+use we_contracts::env::GroundHarm;
 use we_core::id::ActorId;
 use we_core::scale::{Degree, Difficulty};
 
@@ -27,10 +29,18 @@ use we_core::scale::{Degree, Difficulty};
 pub const TRY_S: f64 = 20.0;
 /// Default plot area: a quarter hectare.
 pub const PLOT_M2: f64 = 2500.0;
+/// Ground around a place that its game lives on: radius 1 km, km2 [unverified].
+pub const GAME_AREA_KM2: f64 = std::f64::consts::PI;
+/// Share of the taken animals that others replace per day [unverified].
+pub const GAME_RETURN_PER_DAY: f64 = 0.01;
 /// Ops whose speed follows walking speed.
-pub const WALK_OPS: &[&str] = &["till", "sow", "water", "herd", "lead", "hunt", "gather", "graze"];
+pub const WALK_OPS: &[&str] = &[
+    "till", "sow", "water", "herd", "lead", "hunt", "gather", "graze",
+];
 /// Ops whose place-kind patient makes the place owner the victim.
-pub const PLACE_OPS: &[&str] = &["till", "sow", "weed", "water", "gather", "fell", "hunt", "trap_set", "fish"];
+pub const PLACE_OPS: &[&str] = &[
+    "till", "sow", "weed", "water", "gather", "fell", "hunt", "trap_set", "fish",
+];
 
 /// What an act is done to.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -72,7 +82,15 @@ impl LaRef {
         }
     }
     fn place_kind(&self) -> bool {
-        matches!(self, LaRef::Plot(_) | LaRef::Tree(..) | LaRef::Forage(..) | LaRef::Water(_) | LaRef::Tracks(_) | LaRef::Place(_))
+        matches!(
+            self,
+            LaRef::Plot(_)
+                | LaRef::Tree(..)
+                | LaRef::Forage(..)
+                | LaRef::Water(_)
+                | LaRef::Tracks(_)
+                | LaRef::Place(_)
+        )
     }
 }
 
@@ -145,7 +163,19 @@ impl LaActor {
         if behave.iter().any(|b| b == "dig") {
             can.insert("dig".to_string());
         }
-        LaActor { human: false, hands: 0, free_hands: 0, grip: 0.0, grip_kg: 0.0, diet, behave, can, kg, sp: Some(sp.into()), ..LaActor::human(id) }
+        LaActor {
+            human: false,
+            hands: 0,
+            free_hands: 0,
+            grip: 0.0,
+            grip_kg: 0.0,
+            diet,
+            behave,
+            can,
+            kg,
+            sp: Some(sp.into()),
+            ..LaActor::human(id)
+        }
     }
 }
 
@@ -166,15 +196,30 @@ pub struct LaItem {
 
 impl LaItem {
     pub fn new(id: EntityId, spec: &str, kg: f64) -> LaItem {
-        LaItem { id, spec: spec.into(), kind: None, kg, crop: None, in_hand: true, broken: false }
+        LaItem {
+            id,
+            spec: spec.into(),
+            kind: None,
+            kg,
+            crop: None,
+            in_hand: true,
+            broken: false,
+        }
     }
     /// Tags: tool row, item kind, seed items, fodder. What the thing is, whole or broken;
     /// what it can do as a tool is in `tool_tags`.
     pub fn tags(&self) -> BTreeSet<String> {
         let d = data();
-        let mut t: BTreeSet<String> = d.tools.tools.get(&self.spec).map(|x| x.tags.iter().cloned().collect()).unwrap_or_default();
+        let mut t: BTreeSet<String> = d
+            .tools
+            .tools
+            .get(&self.spec)
+            .map(|x| x.tags.iter().cloned().collect())
+            .unwrap_or_default();
         match self.kind.as_deref() {
-            Some("rope") => t.extend(["bind", "lead", "snare_cord", "harness_poor"].map(String::from)),
+            Some("rope") => {
+                t.extend(["bind", "lead", "snare_cord", "harness_poor"].map(String::from))
+            }
             Some("food") => {
                 t.insert("feed".into());
             }
@@ -204,7 +249,11 @@ impl LaItem {
         if self.broken {
             return 0.0;
         }
-        data().tools.tools.get(&self.spec).map_or(0.0, |t| t.quality)
+        data()
+            .tools
+            .tools
+            .get(&self.spec)
+            .map_or(0.0, |t| t.quality)
     }
     /// Litres it holds as a vessel: None when it is broken or no vessel.
     pub fn cap_l(&self) -> Option<f64> {
@@ -214,7 +263,13 @@ impl LaItem {
         data().tools.tools.get(&self.spec).and_then(|t| t.cap_l)
     }
     pub fn crop_id(&self) -> Option<String> {
-        self.crop.clone().or_else(|| data().crops.crops.contains_key(&self.spec).then(|| self.spec.clone()))
+        self.crop.clone().or_else(|| {
+            data()
+                .crops
+                .crops
+                .contains_key(&self.spec)
+                .then(|| self.spec.clone())
+        })
     }
 }
 
@@ -230,6 +285,9 @@ pub struct LaCreature {
     pub trapped: bool,
     pub lactating: bool,
     pub owner: Option<ActorId>,
+    /// \[NEW\] Met in the wild for this act only: no creature of the world stands behind it.
+    #[serde(default)]
+    pub game: bool,
 }
 
 /// The place.
@@ -254,11 +312,36 @@ pub struct LaPlace {
     pub wet_days: u32,
     /// Fish per km2.
     pub fish_density: f64,
+    /// \[NEW\] Animals per km2 by species, before what was taken here. A species that is not listed does not
+    /// live here.
+    pub game: BTreeMap<String, f64>,
+    /// \[NEW\] Snow lying here now, mm of water.
+    pub snow_we_mm: f64,
 }
 
 impl LaPlace {
     pub fn field(id: EntityId) -> LaPlace {
-        LaPlace { id, owner: None, medium: "land".into(), soil: true, trees: 0, grass: true, water: false, water_near: false, biome: Some("grassland".into()), t_c: 15.0, rain_mm: 0.0, snow_mm: 0.0, surface: None, lux: 10_000.0, richness: 1.0, wet_days: 0, fish_density: 400.0 }
+        LaPlace {
+            id,
+            owner: None,
+            medium: "land".into(),
+            soil: true,
+            trees: 0,
+            grass: true,
+            water: false,
+            water_near: false,
+            biome: Some("grassland".into()),
+            t_c: 15.0,
+            rain_mm: 0.0,
+            snow_mm: 0.0,
+            surface: None,
+            lux: 10_000.0,
+            richness: 1.0,
+            wet_days: 0,
+            fish_density: 400.0,
+            game: data().beasts.trap.ref_density.clone(),
+            snow_we_mm: 0.0,
+        }
     }
 }
 
@@ -275,11 +358,24 @@ pub struct LaFacts {
     pub consent: BTreeSet<ActorId>,
     pub now_min: i64,
     pub day: i64,
+    /// \[NEW\] Seconds a hunter searched and met nothing; 0 = he did not search.
+    pub searched_s: f64,
 }
 
 impl LaFacts {
     pub fn new(actor: LaActor, place: LaPlace) -> LaFacts {
-        LaFacts { actor, held: Vec::new(), near: Vec::new(), creatures: Vec::new(), persons: Vec::new(), place, consent: BTreeSet::new(), now_min: 0, day: 0 }
+        LaFacts {
+            actor,
+            held: Vec::new(),
+            near: Vec::new(),
+            creatures: Vec::new(),
+            persons: Vec::new(),
+            place,
+            consent: BTreeSet::new(),
+            now_min: 0,
+            day: 0,
+            searched_s: 0.0,
+        }
     }
     pub fn creature(&self, id: &EntityId) -> Option<&LaCreature> {
         self.creatures.iter().find(|c| &c.id == id)
@@ -312,11 +408,43 @@ pub struct Plot {
     /// touch the plot, so the crop never grows for days before it was in the ground.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sown_day: Option<i64>,
+    /// \[NEW\] The snow lying on it at the end of its last day.
+    #[serde(default)]
+    pub snow: SnowPack,
+}
+
+impl Plot {
+    /// Nothing stands on it any more.
+    pub(super) fn clear_crop(&mut self) {
+        self.crop = None;
+        self.sown = 0.0;
+        self.ripe = false;
+        self.gdd = 0.0;
+        self.cut = 0.0;
+        self.loss = 0.0;
+        self.sown_day = None;
+    }
 }
 
 impl Default for Plot {
     fn default() -> Plot {
-        Plot { area_m2: PLOT_M2, tilled: 0.0, crop: None, sown: 0.0, density: 0.0, gdd: 0.0, ripe: false, weeds: 0.0, moisture: 0.5, loss: 0.0, cut: 0.0, owner: None, watered: false, sown_day: None }
+        Plot {
+            area_m2: PLOT_M2,
+            tilled: 0.0,
+            crop: None,
+            sown: 0.0,
+            density: 0.0,
+            gdd: 0.0,
+            ripe: false,
+            weeds: 0.0,
+            moisture: 0.5,
+            loss: 0.0,
+            cut: 0.0,
+            owner: None,
+            watered: false,
+            sown_day: None,
+            snow: SnowPack::default(),
+        }
     }
 }
 
@@ -391,6 +519,14 @@ pub struct LaTrace {
     pub life_h: f64,
 }
 
+/// \[NEW\] Ground struck by a hazard on a standard day.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LaStrike {
+    pub day: i64,
+    pub place: EntityId,
+    pub harm: GroundHarm,
+}
+
 /// A multi-step continuation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaProc {
@@ -435,6 +571,12 @@ pub struct LandStore {
     #[serde(default)]
     #[serde(with = "crate::common::pairs")]
     pub seen: BTreeMap<(ActorId, EntityId), i64>,
+    /// \[NEW\] Animals taken around a place, by species, that others have not replaced yet.
+    #[serde(with = "crate::common::pairs", default)]
+    pub taken: BTreeMap<(EntityId, String), f64>,
+    /// \[NEW\] Strikes of days the store has not ticked yet, in the order they came.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strikes: Vec<LaStrike>,
     /// Places whose daily tick ran last on this day.
     pub last_day: Option<i64>,
     pub n: u64,
@@ -481,7 +623,53 @@ impl LandStore {
     pub fn hide(&mut self, place: &EntityId, thing: EntityId) {
         self.hidden.entry(place.clone()).or_default().insert(thing);
     }
+    /// \[NEW\] Animals per km2 left around a place of the 'base' that live there untouched.
+    pub fn density_now(&self, place: &EntityId, sp: &str, base: f64) -> f64 {
+        let taken = self
+            .taken
+            .get(&(place.clone(), sp.to_string()))
+            .copied()
+            .unwrap_or(0.0);
+        (base - taken / GAME_AREA_KM2).max(0.0)
+    }
+    /// \[NEW\] So many animals of a species were caught or killed at a place.
+    pub fn take_game(&mut self, place: &EntityId, sp: &str, n: f64) {
+        if n > 0.0 {
+            *self
+                .taken
+                .entry((place.clone(), sp.to_string()))
+                .or_insert(0.0) += n;
+        }
+    }
+    /// \[NEW\] Ground struck by a hazard. It acts once the store has ticked its day: now, or in the catch-up
+    /// ('tick::settle_strikes'). A place without a plot has nothing to lose.
+    pub fn strike(&mut self, s: LaStrike) {
+        if !self.plots.contains_key(&s.place) {
+            return;
+        }
+        self.strikes.push(s);
+        if let Some(d) = self.last_day {
+            tick::settle_strikes(self, d);
+        }
+    }
+    /// \[NEW\] A share of a lot is lost with its sheaves; a lot with nothing left is gone.
+    pub fn lose_from_lot(&mut self, lot: u64, share: f64) {
+        if share >= 1.0 {
+            self.lots.remove(&lot);
+        } else if let Some(l) = self.lots.get_mut(&lot) {
+            l.grain_kg *= 1.0 - share.max(0.0);
+        }
+    }
+}
 
+/// \[NEW\] The key of the food table for a thing of the land: a crop, else a kind of forage. None when it is
+/// neither or is no food.
+pub fn food_key(spec: &str) -> Option<&'static str> {
+    let d = data();
+    match d.crops.crops.get(spec) {
+        Some(c) => c.food.as_deref(),
+        None => d.forage.kinds.get(spec).and_then(|k| k.food.as_deref()),
+    }
 }
 
 /// A typed land intent.

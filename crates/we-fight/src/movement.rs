@@ -48,14 +48,24 @@ pub fn escaped(cx: &Cx, st: &FightState, leaver: ActorId, chasers: &[ActorId]) -
 }
 
 fn fled_ev(cx: &Cx, who: ActorId, out: bool, how: &str) -> Ev {
-    let mut e = Ev::new(Code::Fled, cx.m).actor(who).data(json!({"out": out, "how": how})).op(Op::Status(who, FightStatus::Fled, true));
+    let mut e = Ev::new(Code::Fled, cx.m)
+        .actor(who)
+        .data(json!({"out": out, "how": how}))
+        .op(Op::Status(who, FightStatus::Fled, true));
     if out {
         e = e.op(Op::Status(who, FightStatus::Out, true));
     }
     e
 }
 
-fn after_escape_rule(cx: &Cx, st: &FightState, who: ActorId, chasers: &[ActorId], how: &str, out: &mut Vec<Ev>) {
+fn after_escape_rule(
+    cx: &Cx,
+    st: &FightState,
+    who: ActorId,
+    chasers: &[ActorId],
+    how: &str,
+    out: &mut Vec<Ev>,
+) {
     if st.has_status(who, FightStatus::Fled) {
         return; // already fled: no second fled event before it reaches the exit
     }
@@ -77,23 +87,54 @@ fn leave(cx: &Cx, st: &FightState, who: ActorId, b: &mut Budgets) -> (Vec<Ev>, F
     (evs, cur, ok)
 }
 
-fn move_ev(cx: &Cx, who: ActorId, key: &str, target: Option<TargetRef>, to: Xy, moved: f64, sound: Sound) -> Ev {
-    Ev::new(Code::Retreat, cx.m).actor(who).target(target).sound(Some(sound)).data(json!({"move": key, "moved_m": moved})).op(Op::Pos(who, to)).op(Op::Rear(who, None))
+fn move_ev(
+    cx: &Cx,
+    who: ActorId,
+    key: &str,
+    target: Option<TargetRef>,
+    to: Xy,
+    moved: f64,
+    sound: Sound,
+) -> Ev {
+    Ev::new(Code::Retreat, cx.m)
+        .actor(who)
+        .target(target)
+        .sound(Some(sound))
+        .data(json!({"move": key, "moved_m": moved}))
+        .op(Op::Pos(who, to))
+        .op(Op::Rear(who, None))
 }
 
 /// Move toward a place; at an exit: Fled + Out; else the escape rule.
 #[allow(clippy::too_many_arguments)]
-pub fn withdraw(cx: &Cx, st: &FightState, who: ActorId, place: ZoneId, mode: MoveMode, b: &mut Budgets, chasers: &[ActorId], key: &str) -> Vec<Ev> {
+pub fn withdraw(
+    cx: &Cx,
+    st: &FightState,
+    who: ActorId,
+    place: ZoneId,
+    mode: MoveMode,
+    b: &mut Budgets,
+    chasers: &[ActorId],
+    key: &str,
+) -> Vec<Ev> {
     let (mut out, cur, ok) = leave(cx, st, who, b);
     if !ok {
         return out;
     }
     let Some(pl) = cur.arena.places.get(&place).cloned() else {
-        out.push(Ev::new(Code::NoOption, cx.m).actor(who).data(json!({"key": key, "why": "no_place"})));
+        out.push(
+            Ev::new(Code::NoOption, cx.m)
+                .actor(who)
+                .data(json!({"key": key, "why": "no_place"})),
+        );
         return out;
     };
     let Some(p0) = pos(&cur, who) else {
-        out.push(gap_ev(cx, &Gap::new("fight.position").about(who), Some(who)));
+        out.push(gap_ev(
+            cx,
+            &Gap::new("fight.position").about(who),
+            Some(who),
+        ));
         return out;
     };
     let l = match move_budget(cx, &cur, b, who, mode) {
@@ -106,8 +147,20 @@ pub fn withdraw(cx: &Cx, st: &FightState, who: ActorId, place: ZoneId, mode: Mov
     let to = toward(p0, pl.pos, l);
     let moved = p0.dist(to);
     spend_move(cx, &cur, b, who, moved);
-    let snd = if mode == MoveMode::Walk { Sound::Steps } else { Sound::Running };
-    out.push(move_ev(cx, who, key, Some(TargetRef::Zone(place)), to, moved, snd));
+    let snd = if mode == MoveMode::Walk {
+        Sound::Steps
+    } else {
+        Sound::Running
+    };
+    out.push(move_ev(
+        cx,
+        who,
+        key,
+        Some(TargetRef::Zone(place)),
+        to,
+        moved,
+        snd,
+    ));
     let mut after = cur.clone();
     after.arena.pos.insert(who, to);
     if pl.kind == FightPlaceKind::Exit && to.dist(pl.pos) <= pl.r_m.max(1e-9) {
@@ -133,7 +186,14 @@ pub fn nearest_exit(cx: &Cx, st: &FightState, who: ActorId) -> Option<ZoneId> {
 }
 
 /// Flee: to the given place or the nearest exit; with none, run away from the nearest able enemy.
-pub fn flee(cx: &Cx, st: &FightState, who: ActorId, place: Option<ZoneId>, b: &mut Budgets, chasers: &[ActorId]) -> Vec<Ev> {
+pub fn flee(
+    cx: &Cx,
+    st: &FightState,
+    who: ActorId,
+    place: Option<ZoneId>,
+    b: &mut Budgets,
+    chasers: &[ActorId],
+) -> Vec<Ev> {
     if let Some(z) = place.or_else(|| nearest_exit(cx, st, who)) {
         return withdraw(cx, st, who, z, MoveMode::Run, b, chasers, "flee");
     }
@@ -149,9 +209,23 @@ pub fn flee(cx: &Cx, st: &FightState, who: ActorId, place: Option<ZoneId>, b: &m
 }
 
 #[allow(clippy::too_many_arguments)]
-fn away(cx: &Cx, cur: &FightState, who: ActorId, from: ActorId, mode: MoveMode, b: &mut Budgets, chasers: &[ActorId], key: &str, mut out: Vec<Ev>) -> Vec<Ev> {
+fn away(
+    cx: &Cx,
+    cur: &FightState,
+    who: ActorId,
+    from: ActorId,
+    mode: MoveMode,
+    b: &mut Budgets,
+    chasers: &[ActorId],
+    key: &str,
+    mut out: Vec<Ev>,
+) -> Vec<Ev> {
     let (Some(p0), Some(pe)) = (pos(cur, who), pos(cur, from)) else {
-        out.push(gap_ev(cx, &Gap::new("fight.position").about(who), Some(who)));
+        out.push(gap_ev(
+            cx,
+            &Gap::new("fight.position").about(who),
+            Some(who),
+        ));
         return out;
     };
     let l = match move_budget(cx, cur, b, who, mode) {
@@ -164,8 +238,20 @@ fn away(cx: &Cx, cur: &FightState, who: ActorId, from: ActorId, mode: MoveMode, 
     let (ux, uy) = unit(pe, p0);
     let to = Xy::new(p0.x + ux * l, p0.y + uy * l);
     spend_move(cx, cur, b, who, l);
-    let snd = if mode == MoveMode::Walk { Sound::Steps } else { Sound::Running };
-    out.push(move_ev(cx, who, key, Some(TargetRef::Actor(from)), to, l, snd));
+    let snd = if mode == MoveMode::Walk {
+        Sound::Steps
+    } else {
+        Sound::Running
+    };
+    out.push(move_ev(
+        cx,
+        who,
+        key,
+        Some(TargetRef::Actor(from)),
+        to,
+        l,
+        snd,
+    ));
     let mut after = cur.clone();
     after.arena.pos.insert(who, to);
     after_escape_rule(cx, &after, who, chasers, key, &mut out);
@@ -173,16 +259,39 @@ fn away(cx: &Cx, cur: &FightState, who: ActorId, from: ActorId, mode: MoveMode, 
 }
 
 /// Retreat: walk straight away from an enemy (coincident: +x), free strikes first, then the escape rule.
-pub fn retreat(cx: &Cx, st: &FightState, who: ActorId, enemy: ActorId, b: &mut Budgets, chasers: &[ActorId]) -> Vec<Ev> {
+pub fn retreat(
+    cx: &Cx,
+    st: &FightState,
+    who: ActorId,
+    enemy: ActorId,
+    b: &mut Budgets,
+    chasers: &[ActorId],
+) -> Vec<Ev> {
     let (out, cur, ok) = leave(cx, st, who, b);
     if !ok {
         return out;
     }
-    away(cx, &cur, who, enemy, MoveMode::Walk, b, chasers, "retreat", out)
+    away(
+        cx,
+        &cur,
+        who,
+        enemy,
+        MoveMode::Walk,
+        b,
+        chasers,
+        "retreat",
+        out,
+    )
 }
 
 /// Approach an enemy: stop at 2 body radii (else arm reach).
-pub fn approach(cx: &Cx, st: &FightState, who: ActorId, enemy: ActorId, b: &mut Budgets) -> Vec<Ev> {
+pub fn approach(
+    cx: &Cx,
+    st: &FightState,
+    who: ActorId,
+    enemy: ActorId,
+    b: &mut Budgets,
+) -> Vec<Ev> {
     let m = cx.m;
     let stop = match st.arena.body_r_m {
         Some(r) => 2.0 * r,
@@ -196,20 +305,33 @@ pub fn approach(cx: &Cx, st: &FightState, who: ActorId, enemy: ActorId, b: &mut 
         Known::Gap(g) => return vec![gap_ev(cx, &g, Some(who))],
     };
     if d <= stop + 1e-12 {
-        return vec![Ev::new(Code::NoOption, m).actor(who).on(enemy).data(json!({"key": "approach", "why": "adjacent"}))];
+        return vec![Ev::new(Code::NoOption, m)
+            .actor(who)
+            .on(enemy)
+            .data(json!({"key": "approach", "why": "adjacent"}))];
     }
     let l = match move_budget(cx, st, b, who, MoveMode::Run) {
         Known::Value(l) => l,
         Known::Gap(g) => return vec![gap_ev(cx, &g, Some(who))],
     };
     let (Some(p0), Some(pe)) = (pos(st, who), pos(st, enemy)) else {
-        return vec![gap_ev(cx, &Gap::new("fight.position").about(who), Some(who))];
+        return vec![gap_ev(
+            cx,
+            &Gap::new("fight.position").about(who),
+            Some(who),
+        )];
     };
     let walk = l.min(d - stop).max(0.0);
     let to = toward(p0, pe, walk);
     spend_move(cx, st, b, who, walk);
     let face = to.bearing_to(pe).unwrap_or_else(|| facing(st, who));
-    vec![Ev::new(Code::Approach, m).actor(who).on(enemy).sound(Some(Sound::Running)).data(json!({"moved_m": walk, "left_m": d - stop - walk})).op(Op::Pos(who, to)).op(Op::Facing(who, face))]
+    vec![Ev::new(Code::Approach, m)
+        .actor(who)
+        .on(enemy)
+        .sound(Some(Sound::Running))
+        .data(json!({"moved_m": walk, "left_m": d - stop - walk}))
+        .op(Op::Pos(who, to))
+        .op(Op::Facing(who, face))]
 }
 
 /// Distance from a point to a segment.
@@ -228,10 +350,18 @@ pub fn seg_dist(p: Xy, a: Xy, b: Xy) -> f64 {
 /// engagement reach of the line segment (or, with no segment, of the gap's rim). A gap nobody of the enemy
 /// side flanks is no enemy line. The second list holds the enemies whose reach is unknown and who do not stand
 /// on the line itself: nobody can tell whether they belong to it.
-pub fn line_members(cx: &Cx, st: &FightState, who: ActorId, pl: &FightPlace) -> (Vec<ActorId>, Vec<(ActorId, Gap)>) {
+pub fn line_members(
+    cx: &Cx,
+    st: &FightState,
+    who: ActorId,
+    pl: &FightPlace,
+) -> (Vec<ActorId>, Vec<(ActorId, Gap)>) {
     let (mut members, mut unknown) = (Vec::new(), Vec::new());
     for e in enemies(st, who) {
-        if !able(cx, st, e) || out_of_it(st, e) || pl.line_side.is_some_and(|s| st.sides.get(&e) != Some(&s)) {
+        if !able(cx, st, e)
+            || out_of_it(st, e)
+            || pl.line_side.is_some_and(|s| st.sides.get(&e) != Some(&s))
+        {
             continue;
         }
         let Some(q) = pos(st, e) else { continue };
@@ -259,16 +389,36 @@ pub fn breach(cx: &Cx, st: &FightState, who: ActorId, place: ZoneId, b: &mut Bud
     let m = cx.m;
     let tz = Some(TargetRef::Zone(place));
     let Some(pl) = st.arena.places.get(&place) else {
-        return vec![Ev::new(Code::BreachBlocked, m).actor(who).target(tz).data(json!({"why": "no_place"}))];
+        return vec![Ev::new(Code::BreachBlocked, m)
+            .actor(who)
+            .target(tz)
+            .data(json!({"why": "no_place"}))];
     };
     if pl.kind != FightPlaceKind::Gap {
-        return vec![Ev::new(Code::BreachBlocked, m).actor(who).target(tz).data(json!({"why": "not_gap"}))];
+        return vec![Ev::new(Code::BreachBlocked, m)
+            .actor(who)
+            .target(tz)
+            .data(json!({"why": "not_gap"}))];
     }
-    let occupied = st.bodies.keys().any(|x| *x != who && alive(cx, st, *x) && !st.has_status(*x, FightStatus::Out) && pos(st, *x).is_some_and(|q| q.dist(pl.pos) <= pl.r_m));
+    let occupied = st.bodies.keys().any(|x| {
+        *x != who
+            && alive(cx, st, *x)
+            && !st.has_status(*x, FightStatus::Out)
+            && pos(st, *x).is_some_and(|q| q.dist(pl.pos) <= pl.r_m)
+    });
     if occupied {
-        return vec![Ev::new(Code::BreachBlocked, m).actor(who).target(tz).data(json!({"why": "occupied"}))];
+        return vec![Ev::new(Code::BreachBlocked, m)
+            .actor(who)
+            .target(tz)
+            .data(json!({"why": "occupied"}))];
     }
-    let Some(p0) = pos(st, who) else { return vec![gap_ev(cx, &Gap::new("fight.position").about(who), Some(who))] };
+    let Some(p0) = pos(st, who) else {
+        return vec![gap_ev(
+            cx,
+            &Gap::new("fight.position").about(who),
+            Some(who),
+        )];
+    };
     let end = pl.beyond.unwrap_or(pl.pos);
     let path = p0.dist(pl.pos) + pl.pos.dist(end);
     let l = match move_budget(cx, st, b, who, MoveMode::Run) {
@@ -276,15 +426,24 @@ pub fn breach(cx: &Cx, st: &FightState, who: ActorId, place: ZoneId, b: &mut Bud
         Known::Gap(g) => return vec![gap_ev(cx, &g, Some(who))],
     };
     if path > l + 1e-9 {
-        return vec![Ev::new(Code::BreachBlocked, m).actor(who).target(tz).data(json!({"why": "too_far", "path_m": path, "budget_m": l}))];
+        return vec![Ev::new(Code::BreachBlocked, m)
+            .actor(who)
+            .target(tz)
+            .data(json!({"why": "too_far", "path_m": path, "budget_m": l}))];
     }
     let (members, unknown) = line_members(cx, st, who, pl);
-    let mut out: Vec<Ev> = unknown.iter().map(|(e, g)| gap_ev(cx, g, Some(*e))).collect();
+    let mut out: Vec<Ev> = unknown
+        .iter()
+        .map(|(e, g)| gap_ev(cx, g, Some(*e)))
+        .collect();
     if members.is_empty() {
         if !out.is_empty() {
             return out; // the line is unknown, not absent
         }
-        return vec![Ev::new(Code::BreachBlocked, m).actor(who).target(tz).data(json!({"why": "not_enemy_line"}))];
+        return vec![Ev::new(Code::BreachBlocked, m)
+            .actor(who)
+            .target(tz)
+            .data(json!({"why": "not_enemy_line"}))];
     }
     let my_reach = match melee_reach(cx, st, who) {
         Known::Value(r) => r,
@@ -293,32 +452,67 @@ pub fn breach(cx: &Cx, st: &FightState, who: ActorId, place: ZoneId, b: &mut Bud
             return out;
         }
     };
-    let of: Vec<ActorId> = members.into_iter().filter(|e| pos(st, *e).is_some_and(|q| q.dist(end) <= my_reach + 1e-9)).collect();
-    let facing_map: BTreeMap<ActorId, we_core::units::Compass> = of.iter().map(|e| (*e, facing(st, *e))).collect();
+    let of: Vec<ActorId> = members
+        .into_iter()
+        .filter(|e| pos(st, *e).is_some_and(|q| q.dist(end) <= my_reach + 1e-9))
+        .collect();
+    let facing_map: BTreeMap<ActorId, we_core::units::Compass> =
+        of.iter().map(|e| (*e, facing(st, *e))).collect();
     spend_move(cx, st, b, who, path);
-    let rear = RearInfo { of: of.clone(), facing: facing_map };
-    out.push(Ev::new(Code::Breach, m).actor(who).target(tz).sound(Some(Sound::Running)).data(json!({"path_m": path, "behind": of.len()})).op(Op::Pos(who, end)).op(Op::Rear(who, Some(rear))));
+    let rear = RearInfo {
+        of: of.clone(),
+        facing: facing_map,
+    };
+    out.push(
+        Ev::new(Code::Breach, m)
+            .actor(who)
+            .target(tz)
+            .sound(Some(Sound::Running))
+            .data(json!({"path_m": path, "behind": of.len()}))
+            .op(Op::Pos(who, end))
+            .op(Op::Rear(who, Some(rear))),
+    );
     out
 }
 
 /// Swept by water: position += flow * step_s.
 pub fn swept(cx: &Cx, st: &FightState, who: ActorId) -> Vec<Ev> {
-    let Some(p0) = pos(st, who) else { return vec![] };
-    let Some(w) = in_water(cx, st, who) else { return vec![] };
+    let Some(p0) = pos(st, who) else {
+        return vec![];
+    };
+    let Some(w) = in_water(cx, st, who) else {
+        return vec![];
+    };
     let s = cx.ctx.step_s;
     let to = Xy::new(p0.x + w.flow_m_s.x * s, p0.y + w.flow_m_s.y * s);
-    vec![Ev::new(Code::Swept, cx.m).actor(who).forced().sound(Some(Sound::Splash)).data(json!({"depth_m": w.depth_m, "flow": [w.flow_m_s.x, w.flow_m_s.y]})).op(Op::Pos(who, to))]
+    vec![Ev::new(Code::Swept, cx.m)
+        .actor(who)
+        .forced()
+        .sound(Some(Sound::Splash))
+        .data(json!({"depth_m": w.depth_m, "flow": [w.flow_m_s.x, w.flow_m_s.y]}))
+        .op(Op::Pos(who, to))]
 }
 
 /// Contested steps and swims to places: per place the best (reaction, dice) moves, others lose the step.
-pub fn settle_steps(cx: &Cx, st: &FightState, wants: &BTreeMap<ActorId, ZoneId>, swim: &[ActorId], b: &mut Budgets) -> Vec<Ev> {
+pub fn settle_steps(
+    cx: &Cx,
+    st: &FightState,
+    wants: &BTreeMap<ActorId, ZoneId>,
+    swim: &[ActorId],
+    b: &mut Budgets,
+) -> Vec<Ev> {
     let m = cx.m;
     let mut out = Vec::new();
     let mut bids: BTreeMap<ZoneId, Vec<(f64, u32, ActorId)>> = BTreeMap::new();
     for (who, z) in wants {
         let tz = Some(TargetRef::Zone(*z));
         let Some(pl) = st.arena.places.get(z) else {
-            out.push(Ev::new(Code::NoOption, m).actor(*who).target(tz).data(json!({"why": "no_place"})));
+            out.push(
+                Ev::new(Code::NoOption, m)
+                    .actor(*who)
+                    .target(tz)
+                    .data(json!({"why": "no_place"})),
+            );
             continue;
         };
         let Some(p0) = pos(st, *who) else { continue };
@@ -339,25 +533,58 @@ pub fn settle_steps(cx: &Cx, st: &FightState, wants: &BTreeMap<ActorId, ZoneId>,
             }
         };
         if p0.dist(pl.pos) > l + 1e-9 {
-            out.push(Ev::new(Code::NoOption, m).actor(*who).target(tz).data(json!({"why": "too_far"})));
+            out.push(
+                Ev::new(Code::NoOption, m)
+                    .actor(*who)
+                    .target(tz)
+                    .data(json!({"why": "too_far"})),
+            );
             continue;
         }
-        let occupied = st.bodies.keys().any(|x| x != who && !wants.contains_key(x) && able(cx, st, *x) && pos(st, *x).is_some_and(|q| q.dist(pl.pos) <= pl.r_m));
+        let occupied = st.bodies.keys().any(|x| {
+            x != who
+                && !wants.contains_key(x)
+                && able(cx, st, *x)
+                && pos(st, *x).is_some_and(|q| q.dist(pl.pos) <= pl.r_m)
+        });
         if occupied {
-            out.push(Ev::new(Code::StepLost, m).actor(*who).target(tz).data(json!({"why": "occupied"})));
+            out.push(
+                Ev::new(Code::StepLost, m)
+                    .actor(*who)
+                    .target(tz)
+                    .data(json!({"why": "occupied"})),
+            );
             continue;
         }
-        bids.entry(*z).or_default().push((reaction_ms(cx, st, *who), cx.d100(("place", m, *z, *who)), *who));
+        bids.entry(*z).or_default().push((
+            reaction_ms(cx, st, *who),
+            cx.d100(("place", m, *z, *who)),
+            *who,
+        ));
     }
     for (z, mut rows) in bids {
         rows.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-        let Some(pl) = st.arena.places.get(&z) else { continue };
+        let Some(pl) = st.arena.places.get(&z) else {
+            continue;
+        };
         let winner = rows[0].2;
         let p0 = pos(st, winner).unwrap_or(pl.pos);
         let moved = p0.dist(pl.pos);
         spend_move(cx, st, b, winner, moved);
-        let (code, snd) = if swim.contains(&winner) { (Code::Swam, Sound::Splash) } else { (Code::Step, Sound::Steps) };
-        out.push(Ev::new(code, m).actor(winner).target(Some(TargetRef::Zone(z))).sound(Some(snd)).data(json!({"moved_m": moved})).op(Op::Pos(winner, pl.pos)).op(Op::Rear(winner, None)));
+        let (code, snd) = if swim.contains(&winner) {
+            (Code::Swam, Sound::Splash)
+        } else {
+            (Code::Step, Sound::Steps)
+        };
+        out.push(
+            Ev::new(code, m)
+                .actor(winner)
+                .target(Some(TargetRef::Zone(z)))
+                .sound(Some(snd))
+                .data(json!({"moved_m": moved}))
+                .op(Op::Pos(winner, pl.pos))
+                .op(Op::Rear(winner, None)),
+        );
         for r in rows.iter().skip(1) {
             out.push(Ev::new(Code::StepLost, m).actor(r.2).target(Some(TargetRef::Zone(z))).data(json!({"why": "winner", "winner": serde_json::to_value(winner).unwrap_or_default()})));
         }
@@ -384,14 +611,43 @@ mod tests {
     /// Fighter 1 south of a gap flanked by the enemies 2 and 3; those in 'odd' hold a weapon the catalogue
     /// does not know.
     fn state(odd: &[u64]) -> FightState {
-        let at = [(p(1), Xy::new(0.0, -3.0), SideId(1)), (p(2), Xy::new(-0.4, 0.0), SideId(2)), (p(3), Xy::new(0.4, 0.0), SideId(2))];
-        let gap = FightPlace { pos: Xy::new(0.0, 0.0), r_m: 0.2, kind: FightPlaceKind::Gap, beyond: Some(Xy::new(0.0, 0.4)), drop_m: None, line: None, line_side: None, surface: None };
-        let odd_item = FightItem { kind: FightItemKind::Weapon, weapon: Some(WeaponKey::new("no_such_weapon").unwrap()), mass_kg: 1.0, width_m: None, pos: None, wet_mass_kg: None, consumed: false };
+        let at = [
+            (p(1), Xy::new(0.0, -3.0), SideId(1)),
+            (p(2), Xy::new(-0.4, 0.0), SideId(2)),
+            (p(3), Xy::new(0.4, 0.0), SideId(2)),
+        ];
+        let gap = FightPlace {
+            pos: Xy::new(0.0, 0.0),
+            r_m: 0.2,
+            kind: FightPlaceKind::Gap,
+            beyond: Some(Xy::new(0.0, 0.4)),
+            drop_m: None,
+            line: None,
+            line_side: None,
+            surface: None,
+        };
+        let odd_item = FightItem {
+            kind: FightItemKind::Weapon,
+            weapon: Some(WeaponKey::new("no_such_weapon").unwrap()),
+            mass_kg: 1.0,
+            width_m: None,
+            pos: None,
+            wet_mass_kg: None,
+            consumed: false,
+            sharp: false,
+        };
         let mut st = fight_state(&at);
         st.arena.places.insert(GAP, gap);
         for n in odd {
             st.items.insert(ItemId(*n), odd_item.clone());
-            st.gear.insert(p(*n), Gear { hands: vec![Some(ItemId(*n)), None], worn: vec![], carried: vec![] });
+            st.gear.insert(
+                p(*n),
+                Gear {
+                    hands: vec![Some(ItemId(*n)), None],
+                    worn: vec![],
+                    carried: vec![],
+                },
+            );
         }
         st
     }
@@ -400,22 +656,49 @@ mod tests {
     fn breached(st: &FightState) -> (Vec<(Code, ActorId)>, Option<Vec<ActorId>>) {
         let ports = StubPorts::default();
         let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
-        let evs = breach(&Cx { p: &ports, ctx: &ctx, m: 0 }, st, p(1), GAP, &mut Budgets::new());
+        let evs = breach(
+            &Cx {
+                p: &ports,
+                ctx: &ctx,
+                m: 0,
+            },
+            st,
+            p(1),
+            GAP,
+            &mut Budgets::new(),
+        );
         let behind = evs.iter().flat_map(|e| &e.ops).find_map(|o| match o {
             Op::Rear(_, Some(r)) => Some(r.of.clone()),
             _ => None,
         });
-        (evs.iter().map(|e| (e.code().unwrap(), e.event.actor.unwrap())).collect(), behind)
+        (
+            evs.iter()
+                .map(|e| (e.code().unwrap(), e.event.actor.unwrap()))
+                .collect(),
+            behind,
+        )
     }
 
     #[test]
     fn an_unknown_reach_in_a_breach_is_a_gap_not_zero_metres() {
         // control: both flank the gap
-        assert_eq!(breached(&state(&[])), (vec![(Code::Breach, p(1))], Some(vec![p(2), p(3)])));
+        assert_eq!(
+            breached(&state(&[])),
+            (vec![(Code::Breach, p(1))], Some(vec![p(2), p(3)]))
+        );
         // nobody knows how far the flanking enemies reach: a gap each, not "no enemy line"
-        assert_eq!(breached(&state(&[2, 3])), (vec![(Code::Gap, p(2)), (Code::Gap, p(3))], None));
+        assert_eq!(
+            breached(&state(&[2, 3])),
+            (vec![(Code::Gap, p(2)), (Code::Gap, p(3))], None)
+        );
         // one known member makes the line; the other is reported and left out
-        assert_eq!(breached(&state(&[2])), (vec![(Code::Gap, p(2)), (Code::Breach, p(1))], Some(vec![p(3)])));
+        assert_eq!(
+            breached(&state(&[2])),
+            (
+                vec![(Code::Gap, p(2)), (Code::Breach, p(1))],
+                Some(vec![p(3)])
+            )
+        );
         // the breacher's own reach decides the rear contact: unknown, it does not go through without one
         assert_eq!(breached(&state(&[1])), (vec![(Code::Gap, p(1))], None));
     }
@@ -423,7 +706,11 @@ mod tests {
     #[test]
     fn an_enemy_on_the_line_is_a_member_whatever_its_reach() {
         let mut st = state(&[2]);
-        st.arena.places.get_mut(&GAP).unwrap().line = Some((Xy::new(-2.0, 0.0), Xy::new(-0.2, 0.0)));
-        assert_eq!(breached(&st), (vec![(Code::Breach, p(1))], Some(vec![p(2), p(3)])));
+        st.arena.places.get_mut(&GAP).unwrap().line =
+            Some((Xy::new(-2.0, 0.0), Xy::new(-0.2, 0.0)));
+        assert_eq!(
+            breached(&st),
+            (vec![(Code::Breach, p(1))], Some(vec![p(2), p(3)]))
+        );
     }
 }

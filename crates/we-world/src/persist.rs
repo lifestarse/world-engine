@@ -37,15 +37,26 @@ impl<S: EventStore> Engine<S> {
     /// Opens a save without writing to it (requests/we-cli.md 2): no `Resumed` row is appended
     /// and every later commit is refused (`StoreError::ReadOnly`), so it runs on
     /// `DirStore::open_read_only`. The world can still be inspected (and even advanced in memory).
-    pub fn open_read_only(store: S, cfg_override: Option<EngineConfig>) -> Result<Engine<S>, LoadError> {
+    pub fn open_read_only(
+        store: S,
+        cfg_override: Option<EngineConfig>,
+    ) -> Result<Engine<S>, LoadError> {
         Self::open_with(store, cfg_override, true)
     }
 
-    fn open_with(store: S, cfg_override: Option<EngineConfig>, read_only: bool) -> Result<Engine<S>, LoadError> {
+    fn open_with(
+        store: S,
+        cfg_override: Option<EngineConfig>,
+        read_only: bool,
+    ) -> Result<Engine<S>, LoadError> {
         let record = Record::open(store)?;
         let have = record.versions()?.ok_or(LoadError::Empty)?;
         let want = versions();
-        if have.format != want.format || have.rng != want.rng || have.engine != want.engine || have.data != want.data {
+        if have.format != want.format
+            || have.rng != want.rng
+            || have.engine != want.engine
+            || have.data != want.data
+        {
             return Err(LoadError::VersionMismatch {
                 save: format!("{}/{}/{}/{}", have.format, have.engine, have.rng, have.data),
                 engine: format!("{}/{}/{}/{}", want.format, want.engine, want.rng, want.data),
@@ -82,7 +93,13 @@ impl<S: EventStore> Engine<S> {
             }
         }
         same_home(&snap, &cfg, &derived)?;
-        let roster = genesis::roster(snap.seed, &snap.spec, &cfg, &derived, snap.roster)?;
+        let rosters = genesis::plan_rosters(snap.seed, snap.rosters.clone(), &or)?;
+        if !rosters.contains_key(&snap.info.home_site) {
+            return Err(LoadError::Snapshot(format!(
+                "no roster for the home {:?}",
+                snap.info.home_site
+            )));
+        }
         let mut e = Engine {
             cfg,
             seed: snap.seed,
@@ -100,7 +117,7 @@ impl<S: EventStore> Engine<S> {
             reported_dead: BTreeSet::new(),
             ended: false,
             graphs: BTreeMap::new(),
-            roster,
+            rosters,
             record,
             replaying: false,
             events: 0,
@@ -112,6 +129,7 @@ impl<S: EventStore> Engine<S> {
             degraded: None,
             acts_ext: Default::default(),
             moves_seen: None,
+            thrown_at: BTreeMap::new(),
         };
         e.or.cfg = e.cfg.sim.clone();
         e.load_snapshot(snap).map_err(LoadError::Snapshot)?;
@@ -219,16 +237,23 @@ impl<S: EventStore> Engine<S> {
                     .attach(*person, crate::control::ControlMode::External)
                     .map_err(|e| format!("attach: {e}"))?;
                 if c != *controller {
-                    return Err(format!("attach gave controller {c:?}, the log {controller:?}"));
+                    return Err(format!(
+                        "attach gave controller {c:?}, the log {controller:?}"
+                    ));
                 }
             }
             WorldEvent::Detached { controller, .. } => {
-                self.detach(*controller).map_err(|e| format!("detach: {e}"))?;
+                self.detach(*controller)
+                    .map_err(|e| format!("detach: {e}"))?;
             }
             WorldEvent::Observed { controller } => {
                 self.attached(*controller, "observe")?;
                 // Logged only at a decision point; elsewhere looking changes nothing.
-                if !self.sessions.get(controller).is_some_and(|s| self.needs_decision(s)) {
+                if !self
+                    .sessions
+                    .get(controller)
+                    .is_some_and(|s| self.needs_decision(s))
+                {
                     return Err(format!(
                         "observe: controller {controller:?} has no decision to make"
                     ));
@@ -292,14 +317,16 @@ impl<S: EventStore> Engine<S> {
                 let p = actor
                     .person()
                     .ok_or_else(|| format!("admitted {actor:?} is not a person"))?;
-                self.admit(*scene, p).map_err(|e| format!("admit: {e}"))?;
+                self.admit_inner(*scene, p)
+                    .map_err(|e| format!("admit: {e}"))?;
             }
-            WorldEvent::LongSkip { to, .. } => self
-                .long_skip(*to)
-                .map_err(|e| format!("long skip: {e}"))?,
+            WorldEvent::LongSkip { to, .. } => {
+                self.long_skip(*to).map_err(|e| format!("long skip: {e}"))?
+            }
             WorldEvent::Advanced { to } => {
                 // One run, as logged; a run that moved nothing still settles the world.
-                self.run(*to, true).map_err(|e| format!("run to {to:?}: {e}"))?;
+                self.run(*to, true)
+                    .map_err(|e| format!("run to {to:?}: {e}"))?;
                 if self.st.now != *to {
                     return Err(format!("run to {to:?} stopped at {:?}", self.st.now));
                 }
@@ -337,7 +364,9 @@ impl<S: EventStore> Engine<S> {
         let kept = self.record.kept_snapshot(to)?;
         let probe = decode_for(&kept, &self.or.names)?;
         if probe.seed != self.seed || probe.spec != self.spec {
-            return Err(RollbackError::Snapshot("save point of another world".into()));
+            return Err(RollbackError::Snapshot(
+                "save point of another world".into(),
+            ));
         }
         let reconfigured = probe.cfg != self.cfg;
         let at = self.st.now;
@@ -347,7 +376,11 @@ impl<S: EventStore> Engine<S> {
         // The save point has its own configuration. If the engine has another one, a snapshot is due
         // now, as if the row limit were reached: the count is reset only by a committed snapshot, so
         // the retry of a failed commit writes it too.
-        self.rows_since_snapshot = if reconfigured { self.cfg.snapshot_every_rows } else { 0 };
+        self.rows_since_snapshot = if reconfigured {
+            self.cfg.snapshot_every_rows
+        } else {
+            0
+        };
         let fingerprint = self
             .fingerprint()
             .map_err(|e| RollbackError::Snapshot(e.to_string()))?;
@@ -371,8 +404,12 @@ enum SnapshotRefusal {
 impl From<SnapshotRefusal> for LoadError {
     fn from(r: SnapshotRefusal) -> LoadError {
         match r {
-            SnapshotRefusal::Version { save, engine } => LoadError::VersionMismatch { save, engine },
-            SnapshotRefusal::NamesGenerator { save, engine } => LoadError::NamesGenerator { save, engine },
+            SnapshotRefusal::Version { save, engine } => {
+                LoadError::VersionMismatch { save, engine }
+            }
+            SnapshotRefusal::NamesGenerator { save, engine } => {
+                LoadError::NamesGenerator { save, engine }
+            }
             SnapshotRefusal::Unreadable(m) => LoadError::Snapshot(m),
         }
     }
@@ -381,8 +418,12 @@ impl From<SnapshotRefusal> for LoadError {
 impl From<SnapshotRefusal> for RollbackError {
     fn from(r: SnapshotRefusal) -> RollbackError {
         match r {
-            SnapshotRefusal::Version { save, engine } => RollbackError::VersionMismatch { save, engine },
-            SnapshotRefusal::NamesGenerator { save, engine } => RollbackError::NamesGenerator { save, engine },
+            SnapshotRefusal::Version { save, engine } => {
+                RollbackError::VersionMismatch { save, engine }
+            }
+            SnapshotRefusal::NamesGenerator { save, engine } => {
+                RollbackError::NamesGenerator { save, engine }
+            }
             SnapshotRefusal::Unreadable(m) => RollbackError::Snapshot(m),
         }
     }
@@ -407,19 +448,26 @@ fn decode_for(bytes: &[u8], names: &NameService) -> Result<Snapshot, SnapshotRef
         .generator_hash()
         .map_err(|e| SnapshotRefusal::Unreadable(e.to_string()))?;
     if snap.names_generator != engine {
-        return Err(SnapshotRefusal::NamesGenerator { save: snap.names_generator, engine });
+        return Err(SnapshotRefusal::NamesGenerator {
+            save: snap.names_generator,
+            engine,
+        });
     }
     Ok(snap)
 }
 
 /// The home and the genesis year derived under `cfg` must be those the world was created with: the
-/// state, the weather epoch and the resident roster all hang on them. Genesis picks the home (and
+/// state, the weather epoch and the resident rosters all hang on them. Genesis picks the home (and
 /// so the year it settles on) by living reference bodies through the local weather under
-/// `cfg.sim` (`we_sim::daily::livable`), which is not a genesis-defining key as a whole: an
+/// `cfg.sim` (`we_sim::daily::lived_days`), which is not a genesis-defining key as a whole: an
 /// override of it is refused only when it moves the home or the year. Under the saved `sim` a
 /// difference is drift of the build.
-fn same_home(snap: &Snapshot, cfg: &EngineConfig, derived: &genesis::Derived) -> Result<(), LoadError> {
-    let (site, _) = genesis::home_place(&snap.spec, derived)?;
+fn same_home(
+    snap: &Snapshot,
+    cfg: &EngineConfig,
+    derived: &genesis::Derived,
+) -> Result<(), LoadError> {
+    let site = genesis::home_site(derived);
     let info = &snap.info;
     if site == info.home_site && derived.year == info.year {
         return Ok(());
@@ -438,7 +486,9 @@ fn same_home(snap: &Snapshot, cfg: &EngineConfig, derived: &genesis::Derived) ->
 /// The planet record of a log: the first `PlanetMaterialized` row of the live line. Genesis
 /// writes it among the first rows, so the scan stops after the first segment instead of reading
 /// the whole log. A planet row that does not decode is drift, not "no record".
-fn planet_record<S: EventStore>(record: &Record<S>) -> Result<Option<PlanetMaterialized>, LoadError> {
+fn planet_record<S: EventStore>(
+    record: &Record<S>,
+) -> Result<Option<PlanetMaterialized>, LoadError> {
     let head = record.head().seq;
     let mut from = EventSeq(1);
     while from <= head {
@@ -448,10 +498,9 @@ fn planet_record<S: EventStore>(record: &Record<S>) -> Result<Option<PlanetMater
                 continue;
             }
             if let RowBody::Event(ev) = &row.body {
-                if let Some(rec) = ev
-                    .decode::<PlanetMaterialized>()
-                    .map_err(|x| LoadError::Drift(format!("planet record row {}: {x}", row.seq.0)))?
-                {
+                if let Some(rec) = ev.decode::<PlanetMaterialized>().map_err(|x| {
+                    LoadError::Drift(format!("planet record row {}: {x}", row.seq.0))
+                })? {
                     return Ok(Some(rec));
                 }
             }
@@ -495,7 +544,10 @@ fn visitor_admissions(log: &[(&Row, WorldEvent)]) -> BTreeSet<usize> {
     let mut out = BTreeSet::new();
     for (j, (row, w)) in log.iter().enumerate() {
         let WorldEvent::Visitor {
-            scene, actor, state, ..
+            scene,
+            actor,
+            state,
+            ..
         } = w
         else {
             continue;
@@ -542,7 +594,9 @@ fn same_outcome(
         (Ok(Some(a)), Some(b)) if a == b => Ok(()),
         (Ok(None), None) | (Err(_), None) => Ok(()),
         (Ok(a), b) => Err(format!("{what} opened {a:?} on replay, the log {b:?}")),
-        (Err(e), Some(b)) => Err(format!("{what} failed on replay ({e}), the log opened {b:?}")),
+        (Err(e), Some(b)) => Err(format!(
+            "{what} failed on replay ({e}), the log opened {b:?}"
+        )),
     }
 }
 

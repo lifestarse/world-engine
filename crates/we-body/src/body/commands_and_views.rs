@@ -4,33 +4,76 @@ use super::*;
 
 impl Body {
     /// Fall from height onto a surface under gravity 'g', m/s2.
-    pub fn fall(&mut self, height_m: f64, surface: crate::injury::FallSurface, g: f64, out: &mut Vec<BodyEvent>) -> crate::injury::FallResult {
-        let r = crate::injury::fall(&self.phys, height_m, surface, g, None, &self.dice(), &self.key().sub(("fall", self.ms_key())), self.now());
+    pub fn fall(
+        &mut self,
+        height_m: f64,
+        surface: crate::injury::FallSurface,
+        g: f64,
+        out: &mut Vec<BodyEvent>,
+    ) -> crate::injury::FallResult {
+        let r = crate::injury::fall(
+            &self.phys,
+            height_m,
+            surface,
+            g,
+            None,
+            &self.dice(),
+            &self.key().sub(("fall", self.ms_key())),
+            self.now(),
+        );
         if let Some(w) = r.wound.clone() {
             self.add_wound(w, out);
         }
         if !self.posture.is_lying() {
             self.posture = Posture::LieDown;
-            Sink { epoch: self.epoch, out }.push(BodyEventKind::Prone, Some(Cause::Fall), self.t_s);
+            Sink {
+                epoch: self.epoch,
+                out,
+            }
+            .push(BodyEventKind::Prone, Some(Cause::Fall), self.t_s);
         }
         r
     }
 
     /// Burn by a radiant flux over exposed parts.
-    pub fn burn(&mut self, flux_kw_m2: f64, seconds: f64, parts: &[BodyPart], side_share: f64, out: &mut Vec<BodyEvent>) -> crate::injury::BurnResult {
-        let r = crate::injury::burn(&self.phys, flux_kw_m2, seconds, parts, side_share, &self.key().sub(("burn", self.ms_key())), self.now());
+    pub fn burn(
+        &mut self,
+        flux_kw_m2: f64,
+        seconds: f64,
+        parts: &[BodyPart],
+        side_share: f64,
+        out: &mut Vec<BodyEvent>,
+    ) -> crate::injury::BurnResult {
+        let r = crate::injury::burn(
+            &self.phys,
+            flux_kw_m2,
+            seconds,
+            parts,
+            side_share,
+            &self.key().sub(("burn", self.ms_key())),
+            self.now(),
+        );
         for w in r.wounds.clone() {
             self.add_wound(w, out);
         }
         if r.burn_shock {
-            Sink { epoch: self.epoch, out }.push(BodyEventKind::BurnShock, Some(Cause::Burn), self.t_s);
+            Sink {
+                epoch: self.epoch,
+                out,
+            }
+            .push(BodyEventKind::BurnShock, Some(Cause::Burn), self.t_s);
         }
         r
     }
 
     /// First aid with a degree the caller already rolled: press (PRESS_FACTOR 0.2), bandage (degree; severity-5
     /// floor), tourniquet (all wounds on the limb), legs up. See care::aid_by for the helper's own check.
-    pub fn aid(&mut self, kind: we_contracts::scales::AidKind, wound: Option<WoundId>, degree: we_core::scale::Degree) -> bool {
+    pub fn aid(
+        &mut self,
+        kind: we_contracts::scales::AidKind,
+        wound: Option<WoundId>,
+        degree: we_core::scale::Degree,
+    ) -> bool {
         use we_contracts::scales::AidKind;
         match kind {
             AidKind::LegsUp => {
@@ -39,7 +82,9 @@ impl Body {
             }
             _ => {
                 let Some(id) = wound else { return false };
-                let Some(w) = self.wounds.iter().find(|w| w.id == id) else { return false };
+                let Some(w) = self.wounds.iter().find(|w| w.id == id) else {
+                    return false;
+                };
                 let (on_limb, part) = (w.on_limb(), w.part);
                 match kind {
                     AidKind::Press => {
@@ -93,7 +138,14 @@ impl Body {
             return false;
         }
         let at = self.t_s;
-        self.vit.faint(cause, &mut Sink { epoch: self.epoch, out }, at);
+        self.vit.faint(
+            cause,
+            &mut Sink {
+                epoch: self.epoch,
+                out,
+            },
+            at,
+        );
         self.vit.unconscious_s = FIGHT_FAINT_ON_S;
         true
     }
@@ -122,7 +174,15 @@ impl Body {
             }
         }
         let (at, blood_down) = (self.t_s, self.blood.keeps_down(self.blood_volume_l()));
-        self.vit.end_faint(blood_down, cause, &mut Sink { epoch: self.epoch, out }, at)
+        self.vit.end_faint(
+            blood_down,
+            cause,
+            &mut Sink {
+                epoch: self.epoch,
+                out,
+            },
+            at,
+        )
     }
 
     /// A death in a fight (w3 3.15): the body dies of `cause` at its clock, the Death event goes to `out`. False
@@ -132,7 +192,14 @@ impl Body {
             return false;
         }
         let at = self.t_s;
-        self.vit.die(cause, &mut Sink { epoch: self.epoch, out }, at);
+        self.vit.die(
+            cause,
+            &mut Sink {
+                epoch: self.epoch,
+                out,
+            },
+            at,
+        );
         true
     }
 
@@ -148,9 +215,18 @@ impl Body {
             return None;
         }
         let limit = crate::water::apnea_s(1.0, 0.0, self.profile.apnea_trained);
-        let r = resuscitate(self.water.under_s, self.water.water_c, limit, &self.dice(), &self.key());
+        let r = resuscitate(
+            self.water.under_s,
+            self.water.water_c,
+            limit,
+            &self.dice(),
+            &self.key(),
+        );
         let at = self.t_s;
-        let mut sink = Sink { epoch: self.epoch, out };
+        let mut sink = Sink {
+            epoch: self.epoch,
+            out,
+        };
         if self.water.arrest {
             if r.alive && !self.vit.death_reported {
                 self.vit.alive = true;
@@ -169,42 +245,207 @@ impl Body {
             m.strength = strength;
             m.cognition = cog;
             self.mods.retain(|x| x.name != ModName::AfterDrowning);
-            self.mods.push(Mod { name: ModName::AfterDrowning, until_s: Some(at + secs), mult: m, cough: true });
+            self.mods.push(Mod {
+                name: ModName::AfterDrowning,
+                until_s: Some(at + secs),
+                mult: m,
+                cough: true,
+            });
         }
         Some(r)
     }
 
-    /// `expose_on` in a day of 24 h (`StepCtx::default`).
+    /// `expose_on` in a day of 24 h (`StepCtx::default`), with dice of this very moment.
     pub fn expose(&mut self, id: IllnessId, contacts: u32, mult: f64, p: &BodyParams) -> bool {
-        self.expose_on(id, contacts, mult, StepCtx::default().day_min, p)
+        self.expose_on(
+            id,
+            contacts,
+            mult,
+            self.ms_key(),
+            StepCtx::default().day_min,
+            p,
+        )
     }
 
     /// Contact with the sick: one disease save per illness with n contacts (s06 3.15), on a planet whose day has
-    /// 'day_min' minutes.
-    pub fn expose_on(&mut self, id: IllnessId, contacts: u32, mult: f64, day_min: f64, p: &BodyParams) -> bool {
+    /// 'day_min' minutes. The dice are those of 'day': the same day asked twice answers the same.
+    pub fn expose_on(
+        &mut self,
+        id: IllnessId,
+        contacts: u32,
+        mult: f64,
+        day: i64,
+        day_min: f64,
+        p: &BodyParams,
+    ) -> bool {
         let dice = self.dice();
-        let key = self.key().sub(("expose", self.ms_key()));
+        let key = self.key().sub(("expose", day));
         self.catch(id, contacts, mult, day_min, p, &dice, &key)
     }
 
-    /// The save is made with the strength the body has at noon.
+    /// The body as a save against a disease reads it: with the strength it has at noon.
+    fn noon_sheet(&self, day_min: f64, p: &BodyParams) -> Actor {
+        self.actor_sheet(
+            &StepCtx {
+                day_min,
+                local_min: 0.5 * day_min,
+            },
+            p,
+        )
+    }
+
+    /// One save against an illness; it breaks out when the save fails.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn catch(&mut self, id: IllnessId, n: u32, mult: f64, day_min: f64, p: &BodyParams, dice: &DiceSource, key: &RollKey) -> bool {
-        let Some(spec) = p.illnesses.get(&id) else { return false };
+    pub(super) fn catch(
+        &mut self,
+        id: IllnessId,
+        n: u32,
+        mult: f64,
+        day_min: f64,
+        p: &BodyParams,
+        dice: &DiceSource,
+        key: &RollKey,
+    ) -> bool {
+        let Some(spec) = p.illnesses.get(&id) else {
+            return false;
+        };
         if self.illnesses.iter().any(|i| i.id == id) || self.immune.contains_key(&id) || n == 0 {
             return false;
         }
         let v = crate::illness::effective_virulence(spec.virulence, n, mult);
-        let ctx = StepCtx { day_min, local_min: 0.5 * day_min };
-        let sheet = self.actor_sheet(&ctx, p);
-        let Ok(res) = Judge::standard().save_disease(&sheet, id, v, dice, &key.sub(("disease", id))) else { return false };
+        let sheet = self.noon_sheet(day_min, p);
+        let Ok(res) =
+            Judge::standard().save_disease(&sheet, id, v, dice, &key.sub(("disease", id)))
+        else {
+            return false;
+        };
         if res.success {
             return false;
         }
-        let severe = res.effect == we_checks::saves::SaveEffect::Severe;
-        let days = illness_days(spec, dice.unit(&key.sub(("days", id))));
-        self.illnesses.push(Illness { id, since: self.now_min(), days, severe });
+        self.start_illness(
+            id,
+            spec,
+            res.effect == we_checks::saves::SaveEffect::Severe,
+            dice,
+            key,
+        );
         true
+    }
+
+    fn start_illness(
+        &mut self,
+        id: IllnessId,
+        spec: &IllnessSpec,
+        severe: bool,
+        dice: &DiceSource,
+        key: &RollKey,
+    ) {
+        let days = illness_days(spec, dice.unit(&key.sub(("days", id))));
+        self.illnesses.push(Illness {
+            id,
+            since: self.now_min(),
+            days,
+            severe,
+        });
+    }
+
+    /// \[NEW\] An illness the world has decided on. 'severe' None: a save decides how bad it is, not whether he is ill.
+    /// False: he has it already, is immune to it, is dead, or the table has no such row.
+    pub fn fall_ill(
+        &mut self,
+        id: IllnessId,
+        severe: Option<bool>,
+        day: i64,
+        day_min: f64,
+        p: &BodyParams,
+    ) -> bool {
+        let Some(spec) = p.illnesses.get(&id) else {
+            return false;
+        };
+        if !self.vit.alive
+            || self.illnesses.iter().any(|i| i.id == id)
+            || self.immune.contains_key(&id)
+        {
+            return false;
+        }
+        let dice = self.dice();
+        let key = self.key().sub(("fall_ill", day));
+        let severe = match severe {
+            Some(s) => s,
+            None => {
+                let sheet = self.noon_sheet(day_min, p);
+                let Ok(res) = Judge::standard().save_disease(
+                    &sheet,
+                    id,
+                    spec.virulence,
+                    &dice,
+                    &key.sub(("disease", id)),
+                ) else {
+                    return false;
+                };
+                res.effect == we_checks::saves::SaveEffect::Severe
+            }
+        };
+        self.start_illness(id, spec, severe, &dice, &key);
+        true
+    }
+
+    /// \[NEW\] A bad meal begins its course. False, and nothing kept: a number of it is no number, or no time at all.
+    pub fn eat_poison(&mut self, c: FoodPoisoning) -> bool {
+        let fit = [c.from_min, c.onset_min, c.duration_min, c.fluid_ml]
+            .iter()
+            .all(|x| x.is_finite())
+            && c.duration_min > 0.0
+            && c.onset_min >= 0.0
+            && c.fluid_ml >= 0.0;
+        if fit {
+            self.poisonings.push(c);
+        }
+        fit
+    }
+
+    /// Row of the poisoning eaten last; the later row at a tie.
+    fn latest_poison_row(&self) -> Option<usize> {
+        self.poisonings
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.from_min.total_cmp(&b.1.from_min).then(a.0.cmp(&b.0)))
+            .map(|(i, _)| i)
+    }
+
+    /// \[NEW\] The food poisoning eaten last.
+    pub fn latest_poisoning(&self) -> Option<&FoodPoisoning> {
+        self.latest_poison_row().map(|i| &self.poisonings[i])
+    }
+
+    /// \[NEW\] The share 0..1 of the last bad meal that leaves the body (vomited in time, bound by charcoal): the course
+    /// is shorter and weaker by it, the whole share ends it. False when there is none.
+    pub fn cut_poison(&mut self, share: f64) -> bool {
+        let Some(i) = self.latest_poison_row() else {
+            return false;
+        };
+        let k = 1.0 - share.clamp(0.0, 1.0);
+        if k == 0.0 {
+            self.poisonings.remove(i);
+        } else {
+            let c = &mut self.poisonings[i];
+            c.fluid_ml *= k;
+            c.duration_min *= k;
+        }
+        true
+    }
+
+    /// \[NEW\] The world went on by 'minutes' and this body did not (a healthy body at rest is not stepped): its
+    /// immunities run on.
+    pub fn pass_rested(&mut self, minutes: f64) {
+        if !(minutes > 0.0) {
+            return;
+        }
+        let now = self.now_min();
+        for until in self.immune.values_mut().flatten() {
+            *until -= minutes;
+        }
+        self.immune.retain(|_, until| until.is_none_or(|u| u > now));
     }
 
     /// Mover view for locomotion (s06 3.7) from the current capacities.
@@ -213,10 +454,21 @@ impl Body {
     /// formulas of s06 3.6 and 3.7 multiply by `effort_speed` themselves (also the speeds that water
     /// limits and the power of a drag). `caps().speed` is `speed_cap * effort_speed`. `strength` holds
     /// the effort already, so `max_force_n` gets the factor 1.
-    pub fn mover_view(&self, load_kg: f64, ctx: &StepCtx, p: &BodyParams) -> crate::locomotion::MoverView {
+    pub fn mover_view(
+        &self,
+        load_kg: f64,
+        ctx: &StepCtx,
+        p: &BodyParams,
+    ) -> crate::locomotion::MoverView {
         let mut effort = exertion::effort_mods(self.effort.frac(), p);
         let effort_speed = std::mem::replace(&mut effort.speed, 1.0);
-        let c = full_caps(&self.phys, &self.wounds, &self.profile.old_wounds, self.blood.lost_l, &self.state_mult_x(ctx, p, true, &effort));
+        let c = full_caps(
+            &self.phys,
+            &self.wounds,
+            &self.profile.old_wounds,
+            self.blood.lost_l,
+            &self.state_mult_x(ctx, p, true, &effort),
+        );
         let healthy = Capacities::of_body(&self.phys);
         crate::locomotion::MoverView {
             age: self.profile.age,
@@ -230,14 +482,41 @@ impl Body {
             strength: c.strength,
             swim_skill: self.profile.swim,
             load_frac: load_kg / self.profile.kg.max(1.0),
+            pace: self.profile.pace,
         }
     }
 
     /// Speech budget of the body for a window (s06 3.22).
-    pub fn speech_budget(&self, seconds: f64, volume: we_contracts::scales::Volume, ctx: &StepCtx, p: &BodyParams) -> we_contracts::body::SpeechBudget {
-        let sev = |part: BodyPart| self.wounds.iter().filter(|w| w.part == part).map(|w| w.severity).max().unwrap_or(0);
-        let silenced = !self.vit.alive || !self.vit.conscious() || self.asleep() || (self.water.in_water && self.water.head != HeadPos::Above) || matches!(self.airway, AirwayState::Held | AirwayState::Choking | AirwayState::None);
-        let cs = thermal::cold_shock(self.water.in_water, self.water.water_c, self.water.immersed_s);
+    pub fn speech_budget(
+        &self,
+        seconds: f64,
+        volume: we_contracts::scales::Volume,
+        ctx: &StepCtx,
+        p: &BodyParams,
+    ) -> we_contracts::body::SpeechBudget {
+        let sev = |part: BodyPart| {
+            self.wounds
+                .iter()
+                .filter(|w| w.part == part)
+                .map(|w| w.severity)
+                .max()
+                .unwrap_or(0)
+        };
+        let silenced = !self.vit.alive
+            || !self.vit.conscious()
+            || self.asleep()
+            || (self.water.in_water && self.water.head != HeadPos::Above)
+            || matches!(
+                self.airway,
+                AirwayState::Held | AirwayState::Choking | AirwayState::None
+            );
+        let cs = thermal::cold_shock(
+            self.water.in_water,
+            self.water
+                .water_c
+                .map(|w| w - self.profile.pop.heat_shift_c),
+            self.water.immersed_s,
+        );
         let inp = crate::speech::SpeechInput {
             breath: Some(exertion::breath(&self.effort, None, false, p)),
             chest_sev: sev(BodyPart::Chest),
@@ -255,13 +534,46 @@ impl Body {
         crate::speech::speech_budget(&inp, seconds, volume, p)
     }
 
+    /// \[NEW\] Words of a species whose signal is not a voice (scent, sign, vibration ...): neither breath, chest, throat
+    /// nor water at the mouth count. Who is dead, unconscious or asleep signals nothing. The rate is that of unhurried
+    /// speech, slowed by what slows the mind and the body (shock, arousal, drink, pain).
+    pub fn signal_budget(
+        &self,
+        seconds: f64,
+        volume: we_contracts::scales::Volume,
+        p: &BodyParams,
+    ) -> we_contracts::body::SpeechBudget {
+        let head_sev = self
+            .wounds
+            .iter()
+            .filter(|w| w.part == BodyPart::Head)
+            .map(|w| w.severity)
+            .max()
+            .unwrap_or(0);
+        let inp = crate::speech::SpeechInput {
+            breath: Some(we_contracts::scales::Breath::Even),
+            chest_sev: 0,
+            neck_sev: 0,
+            head_sev,
+            shock_class: crate::bleeding::shock_class_of(self.blood.lost_l, self.blood_volume_l()),
+            arousal: self.arousal.level,
+            shiver: 0.0,
+            bac: self.intox.bac_g_l,
+            pain: self.pain,
+            speech_cap: 1.0,
+            silenced: !self.vit.alive || !self.vit.conscious() || self.asleep(),
+            extra_mult: 1.0,
+        };
+        crate::speech::speech_budget(&inp, seconds, volume, p)
+    }
+
     /// The body's bmi-independent skin area, m2.
     pub fn bsa_m2(&self) -> f64 {
         bsa_m2(&self.phys)
     }
 
-    /// \[NEW\] 8.10 age the body to `new_age` years (the identity age: the caller calls it as the
-    /// person ages, e.g. at the daily tick or on a birthday). The profile regrows along its
+    /// \[NEW\] 8.10 age the body to `new_age` (body age in human years, the age of a human of the same
+    /// maturity: the caller calls it as the person ages, e.g. at the daily tick or on a birthday). The profile regrows along its
     /// percentiles (`BodyProfile::grow`) and everything built from the age follows it:
     /// * reserves: age and height. A child (younger than `GROWTH_END_Y` before the call) adds the
     ///   growth of its curve mass up to `GROWTH_END_Y` as tissue. The fat part is the change of the
@@ -283,10 +595,20 @@ impl Body {
         self.sync_mass();
         let growing = self.profile.age < GROWTH_END_Y;
         // The growth ends inside this call: grow up to its end first, then age as an adult.
-        let grown = self.profile.grow(if growing && new_age > GROWTH_END_Y { GROWTH_END_Y } else { new_age })?;
+        let grown = self.profile.grow(if growing && new_age > GROWTH_END_Y {
+            GROWTH_END_Y
+        } else {
+            new_age
+        })?;
         let mut r = self.needs.reserves.clone();
         if growing {
-            let fat_ref = |kg0: f64, at: &BodyProfile| kg0 * deurenberg_fat(kg0 / (at.cm / 100.0 * at.cm / 100.0), at.age, at.sex);
+            let fat_ref = |kg0: f64, at: &BodyProfile| {
+                kg0 * deurenberg_fat(
+                    kg0 / (at.cm / 100.0 * at.cm / 100.0) / we_core::math::cbrt(at.pop.mass_k),
+                    at.age,
+                    at.sex,
+                )
+            };
             let dk = grown.kg - self.profile.kg;
             let kg0 = (r.kg0 + dk).max(1e-3);
             let d_fat = fat_ref(kg0, &grown) - fat_ref(r.kg0, &self.profile);
@@ -299,12 +621,16 @@ impl Body {
             r.kg0 = kg0;
             r.lean0_kg = (r.lean0_kg + dk - d_fat).max(1e-3);
         }
-        let mut np = if grown.age < new_age { grown.grow(new_age)? } else { grown };
+        let mut np = if grown.age < new_age {
+            grown.grow(new_age)?
+        } else {
+            grown
+        };
         r.age = np.age;
         r.cm = np.cm;
-        r.tbw0_l = crate::needs::tbw_l(r.kg0, r.cm, r.age, r.sex);
+        r.tbw0_l = r.tbw_of();
         if !r.kleiber {
-            r.water_norm_ml_day = crate::needs::water_norm_for(r.kg, r.age, r.sex);
+            r.water_norm_ml_day = r.norm_of();
         }
         if r.kg > 0.0 {
             np.kg = r.kg;
@@ -352,7 +678,9 @@ impl Body {
     /// `Reserves::owed_kcal` keeps the body's mass (integration v2, T1). A step cut into chemistry or
     /// acute pieces re-reads the MET per piece, so this is exact for one calm piece only.
     pub fn spend_kcal(&self, minutes: f64, act: &BodyAction) -> f64 {
-        self.needs.reserves.spend_kcal(minutes, self.step_met(act), self.extra_kcal_day)
+        self.needs
+            .reserves
+            .spend_kcal(minutes, self.step_met(act), self.extra_kcal_day)
     }
 
     /// Maximal force of a hand at these capacities, N (s06 3.5). The strength holds the effort and the
@@ -361,14 +689,39 @@ impl Body {
         exertion::max_force_n(caps.strength, self.profile.kg, 1.0, None)
     }
 
+    /// \[NEW\] [right, left]: the hand can hold and work. An arm wound of severity 5, a tourniquet or a lost limb takes it
+    /// away.
+    pub fn hands_work(&self) -> [bool; 2] {
+        [BodyPart::RightArm, BodyPart::LeftArm].map(|a| crate::injury::arm_works(&self.wounds, a))
+    }
+
+    /// \[NEW\] Takes a posture by his own will. False: unconscious or in water, nothing changed.
+    pub fn take_posture(&mut self, to: Posture) -> bool {
+        if !self.vit.conscious() || self.water.in_water {
+            return false;
+        }
+        self.posture = to;
+        true
+    }
+
+    /// \[NEW\] Thrown down or fainted: he lies, unless the water holds him.
+    pub fn lie_down_forced(&mut self) {
+        if !self.water.in_water {
+            self.posture = Posture::LieDown;
+        }
+    }
+
     /// \[NEW\] What the body can take into its hands and carry now under gravity 'g', m/s2 (s09 3.18 hold check),
-    /// from the same maximal force as `timing_view`. A hand is usable while its arm bears anything: an arm wound of
-    /// severity 5 or a tourniquet takes it away. Who is unconscious or dead has no usable hand and no
+    /// from the same maximal force as `timing_view`. The hands are those of `hands_work`. Who is unconscious or dead has no usable hand and no
     /// strength.
-    pub fn hold_limits(&self, g: f64, ctx: &StepCtx, p: &BodyParams) -> crate::locomotion::HoldLimits {
-        let arms = crate::injury::part_factors(&self.wounds);
+    pub fn hold_limits(
+        &self,
+        g: f64,
+        ctx: &StepCtx,
+        p: &BodyParams,
+    ) -> crate::locomotion::HoldLimits {
         let hands = if self.vit.conscious() {
-            [BodyPart::LeftArm, BodyPart::RightArm].into_iter().filter(|&a| arms[a as usize] > 0.0).count() as u8
+            self.hands_work().into_iter().filter(|&w| w).count() as u8
         } else {
             0
         };
@@ -386,7 +739,14 @@ impl Body {
     /// never in both. Only `walk_ms` reads `env`: `sprint_ms` is the sprint speed with the effort left
     /// and nothing of the ground (the vmax of a dash in s06 3.23) and `rise_s` knows only `load_kg`. The view does
     /// not know its planet: `TimingView::with_g` tells it.
-    pub fn timing_view(&self, load_kg: f64, env: &crate::locomotion::MoveEnv, reaction_ms: f64, ctx: &StepCtx, p: &BodyParams) -> crate::timing::TimingView {
+    pub fn timing_view(
+        &self,
+        load_kg: f64,
+        env: &crate::locomotion::MoveEnv,
+        reaction_ms: f64,
+        ctx: &StepCtx,
+        p: &BodyParams,
+    ) -> crate::timing::TimingView {
         let mover = self.mover_view(load_kg, ctx, p);
         let caps = self.caps(ctx, p);
         crate::timing::TimingView {
@@ -406,7 +766,18 @@ impl Body {
 /// striker's hand bruise applied to the attacker. Melee: the defender's dodge/parry is rolled here with
 /// 'defense_dis' and compared by opposed(); missiles: defence disadvantage becomes attacker advantage.
 #[allow(clippy::too_many_arguments)]
-pub fn strike(attacker: &mut Body, defender: &mut Body, weapon: &we_checks::combat::Weapon, opts: &we_checks::combat::AttackOpts, defense_dis: u32, ctx: &StepCtx, p: &BodyParams, key: &RollKey, out_att: &mut Vec<BodyEvent>, out_def: &mut Vec<BodyEvent>) -> Result<StrikeResult, CheckError> {
+pub fn strike(
+    attacker: &mut Body,
+    defender: &mut Body,
+    weapon: &we_checks::combat::Weapon,
+    opts: &we_checks::combat::AttackOpts,
+    defense_dis: u32,
+    ctx: &StepCtx,
+    p: &BodyParams,
+    key: &RollKey,
+    out_att: &mut Vec<BodyEvent>,
+    out_def: &mut Vec<BodyEvent>,
+) -> Result<StrikeResult, CheckError> {
     let judge = Judge::standard();
     let src = DiceSource::new(defender.seed, DiceScope::Fight);
     let att = attacker.actor_sheet(ctx, p);
@@ -424,11 +795,24 @@ pub fn strike(attacker: &mut Body, defender: &mut Body, weapon: &we_checks::comb
     let hit = rec.hit();
     let at = defender.t_s;
     if !hit {
-        Sink { epoch: defender.epoch, out: out_def }.push(BodyEventKind::Miss, Some(Cause::Fight), at);
-        return Ok(StrikeResult { hit: false, part: rec.part(), wound: None, striker_wound: None });
+        Sink {
+            epoch: defender.epoch,
+            out: out_def,
+        }
+        .push(BodyEventKind::Miss, Some(Cause::Fight), at);
+        return Ok(StrikeResult {
+            hit: false,
+            part: rec.part(),
+            wound: None,
+            striker_wound: None,
+        });
     }
     let dmg = judge.resolve_damage(&rec, &att, &def, weapon, &src, None)?;
-    Sink { epoch: defender.epoch, out: out_def }.push(BodyEventKind::Hit, Some(Cause::Fight), at);
+    Sink {
+        epoch: defender.epoch,
+        out: out_def,
+    }
+    .push(BodyEventKind::Hit, Some(Cause::Fight), at);
     let wound = dmg.wound().map(|w| {
         defender.add_check_wound(w, out_def);
         w.id
@@ -437,24 +821,45 @@ pub fn strike(attacker: &mut Body, defender: &mut Body, weapon: &we_checks::comb
         attacker.add_check_wound(w, out_att);
         w.id
     });
-    let legs_out = defender.wounds.iter().any(|w| matches!(w.part, BodyPart::LeftLeg | BodyPart::RightLeg) && w.severity >= 4);
+    let legs_out = defender
+        .wounds
+        .iter()
+        .any(|w| matches!(w.part, BodyPart::LeftLeg | BodyPart::RightLeg) && w.severity >= 4);
     if legs_out && !defender.posture.is_lying() && !defender.water.in_water {
         defender.posture = Posture::LieDown;
-        Sink { epoch: defender.epoch, out: out_def }.push(BodyEventKind::Prone, Some(Cause::Fight), at);
+        Sink {
+            epoch: defender.epoch,
+            out: out_def,
+        }
+        .push(BodyEventKind::Prone, Some(Cause::Fight), at);
     }
-    Ok(StrikeResult { hit: true, part: rec.part(), wound, striker_wound })
+    Ok(StrikeResult {
+        hit: true,
+        part: rec.part(),
+        wound,
+        striker_wound,
+    })
 }
 
 impl Body {
     /// threat (s06 3.17-3.18): intensity from facts; with dice a fear save sets the fear state.
-    pub fn threat(&mut self, kind: &crate::arousal::ThreatKind<'_>, roll: bool, ctx: &StepCtx, p: &BodyParams) -> (f64, Option<FearState>) {
+    pub fn threat(
+        &mut self,
+        kind: &crate::arousal::ThreatKind<'_>,
+        roll: bool,
+        ctx: &StepCtx,
+        p: &BodyParams,
+    ) -> (f64, Option<FearState>) {
         let i = crate::arousal::threat_level(kind, &self.phys, self.blood_volume_l(), p);
         if !roll || i <= 0.0 || !self.vit.conscious() {
             return (i, None);
         }
         let sheet = self.actor_sheet(ctx, p);
         let key = self.key().sub(("fear", self.ms_key(), (i * 10.0) as i64));
-        let st = match Judge::standard().save_fear(&sheet, i, &self.dice(), &key).map(|r| r.effect) {
+        let st = match Judge::standard()
+            .save_fear(&sheet, i, &self.dice(), &key)
+            .map(|r| r.effect)
+        {
             Ok(we_checks::saves::SaveEffect::Panic) => FearState::Panic,
             Ok(we_checks::saves::SaveEffect::Shaken) => FearState::Shaken,
             _ => FearState::Steady,
@@ -464,11 +869,35 @@ impl Body {
     }
 
     /// Frostbite from a wind chill exposure on parts.
-    pub fn frostbite(&mut self, air_c: f64, wind_kmh: f64, minutes: f64, parts: &[BodyPart], p: &BodyParams, out: &mut Vec<BodyEvent>) {
+    pub fn frostbite(
+        &mut self,
+        air_c: f64,
+        wind_kmh: f64,
+        minutes: f64,
+        parts: &[BodyPart],
+        p: &BodyParams,
+        out: &mut Vec<BodyEvent>,
+    ) {
         let g = p.cfg.frost_grades;
-        let ws = crate::injury::frostbite(air_c, wind_kmh, minutes, parts, g, &self.key().sub(("frost", self.ms_key())), self.now());
+        let ws = crate::injury::frostbite(
+            air_c,
+            wind_kmh,
+            minutes,
+            parts,
+            g,
+            &self.key().sub(("frost", self.ms_key())),
+            self.now(),
+        );
         for w in ws {
-            Sink { epoch: self.epoch, out }.push(BodyEventKind::Frostbite { part: w.part }, Some(Cause::Frost), self.t_s);
+            Sink {
+                epoch: self.epoch,
+                out,
+            }
+            .push(
+                BodyEventKind::Frostbite { part: w.part },
+                Some(Cause::Frost),
+                self.t_s,
+            );
             self.add_wound(w, out);
         }
     }
@@ -480,23 +909,40 @@ impl Body {
         self.needs.reserves.eat(kcal, water_ml);
     }
 
-    /// `drink_on` in a day of 24 h (`StepCtx::default`); the day counts for dirty water only.
+    /// `drink_on` in a day of 24 h (`StepCtx::default`), with dice of this very moment for dirty water.
     pub fn drink(&mut self, ml: f64, sea: bool, dirty: bool, p: &BodyParams) -> Option<IllnessId> {
-        self.drink_on(ml, sea, dirty, StepCtx::default().day_min, p)
+        let foul = dirty.then(|| self.ms_key());
+        self.drink_on(ml, sea, foul, StepCtx::default().day_min, p)
     }
 
-    /// Drink water; dirty water may carry a waterborne illness (rolled with the body's dice). 'day_min' = minutes in
-    /// a day of the planet.
-    pub fn drink_on(&mut self, ml: f64, sea: bool, dirty: bool, day_min: f64, p: &BodyParams) -> Option<IllnessId> {
+    /// Drink water. 'foul_day' = the day on which this water is foul (None = clean): `expose_water` of that day.
+    /// 'day_min' = minutes in a day of the planet.
+    pub fn drink_on(
+        &mut self,
+        ml: f64,
+        sea: bool,
+        foul_day: Option<i64>,
+        day_min: f64,
+        p: &BodyParams,
+    ) -> Option<IllnessId> {
         self.needs.reserves.drink(ml, sea);
         self.blood.drank_ml += ml;
-        if !dirty {
-            return None;
-        }
+        foul_day.and_then(|d| self.expose_water(d, day_min, p))
+    }
+
+    /// \[NEW\] Foul water may carry a waterborne illness (rolled with the body's dice). All drinks of one day are one roll.
+    pub fn expose_water(&mut self, day: i64, day_min: f64, p: &BodyParams) -> Option<IllnessId> {
         let dice = self.dice();
-        let key = self.key().sub(("dirty", self.ms_key()));
-        let waterborne: Vec<IllnessId> = p.illnesses.iter().filter(|(_, s)| s.waterborne).map(|(k, _)| *k).collect();
-        waterborne.into_iter().find(|&id| self.catch(id, 1, 1.0, day_min, p, &dice, &key))
+        let key = self.key().sub(("dirty", day));
+        let waterborne: Vec<IllnessId> = p
+            .illnesses
+            .iter()
+            .filter(|(_, s)| s.waterborne)
+            .map(|(k, _)| *k)
+            .collect();
+        waterborne
+            .into_iter()
+            .find(|&id| self.catch(id, 1, 1.0, day_min, p, &dice, &key))
     }
 
     /// Alcohol: grams of ethanol, fed or fasted.
@@ -508,24 +954,42 @@ impl Body {
     /// Take a substance dose.
     pub fn dose(&mut self, substance: &str, mg: f64) {
         let t = self.now_min();
-        self.pharma.doses.push(Dose { substance: substance.to_string(), mg, t_min: t });
+        self.pharma.doses.push(Dose {
+            substance: substance.to_string(),
+            mg,
+            t_min: t,
+        });
     }
 
     /// An antidote blocks a substance by a share.
     pub fn antidote(&mut self, substance: &str, block: f64) {
-        let e = self.pharma.antidotes.entry(substance.to_string()).or_insert(0.0);
+        let e = self
+            .pharma
+            .antidotes
+            .entry(substance.to_string())
+            .or_insert(0.0);
         *e = e.max(block.clamp(0.0, 1.0));
     }
 
     /// Fall asleep for 'minutes' (None = 8 h of the world day).
-    pub fn fall_asleep(&mut self, minutes: Option<f64>, quality: Option<f64>, ctx: &StepCtx, out: &mut Vec<BodyEvent>) {
+    pub fn fall_asleep(
+        &mut self,
+        minutes: Option<f64>,
+        quality: Option<f64>,
+        ctx: &StepCtx,
+        out: &mut Vec<BodyEvent>,
+    ) {
         if !self.vit.conscious() || self.asleep() {
             return;
         }
         let m = minutes.unwrap_or(8.0 * ctx.day_min / 24.0);
         self.needs.sleep = self.needs.sleep.apply_sleep(self.now_min(), m, quality);
         self.asleep_told = true;
-        Sink { epoch: self.epoch, out }.push(BodyEventKind::FellAsleep, None, self.t_s);
+        Sink {
+            epoch: self.epoch,
+            out,
+        }
+        .push(BodyEventKind::FellAsleep, None, self.t_s);
     }
 
     /// Wake now (forced).
@@ -538,21 +1002,47 @@ impl Body {
         let lvl = self.needs_view(ctx, p).sleep_level;
         self.needs.sleep = self.needs.sleep.wake_at(now);
         let total = inertia_min(stage, lvl, p);
-        self.woke = Some(Woke { stage, total_min: total, left_min: total });
+        self.woke = Some(Woke {
+            stage,
+            total_min: total,
+            left_min: total,
+        });
         self.asleep_told = false;
-        Sink { epoch: self.epoch, out }.push(BodyEventKind::Woke, Some(cause), self.t_s);
+        Sink {
+            epoch: self.epoch,
+            out,
+        }
+        .push(BodyEventKind::Woke, Some(cause), self.t_s);
     }
 
     /// A sound reaches a sleeper: rolls the wake chance; true when woken.
-    pub fn hear_sound(&mut self, db: f64, meaningful: bool, ambient_db: Option<f64>, ctx: &StepCtx, p: &BodyParams, out: &mut Vec<BodyEvent>) -> bool {
+    pub fn hear_sound(
+        &mut self,
+        db: f64,
+        meaningful: bool,
+        ambient_db: Option<f64>,
+        ctx: &StepCtx,
+        p: &BodyParams,
+        out: &mut Vec<BodyEvent>,
+    ) -> bool {
         if !self.asleep() || !self.vit.conscious() {
             return false;
         }
         let stage = sleep_stage(self.now_min() - self.needs.sleep.since);
         let lvl = self.needs_view(ctx, p).sleep_level;
-        let th = wake_threshold_db(stage, self.profile.age, lvl, self.intox.bac_g_l, meaningful, p);
+        let th = wake_threshold_db(
+            stage,
+            self.profile.age,
+            lvl,
+            self.intox.bac_g_l,
+            meaningful,
+            p,
+        );
         let pw = wake_chance(db, th, ambient_db, p);
-        let roll = self.dice().roll(&self.key().sub(("sound", self.ms_key(), (db * 10.0) as i64)), 10_000);
+        let roll = self.dice().roll(
+            &self.key().sub(("sound", self.ms_key(), (db * 10.0) as i64)),
+            10_000,
+        );
         if f64::from(roll) <= (pw * 10_000.0).round() {
             self.wake(Cause::Sound, ctx, p, out);
             true
@@ -564,7 +1054,10 @@ impl Body {
     /// Add a wound (combat, falls, burns...).
     pub fn add_wound(&mut self, w: Wound, out: &mut Vec<BodyEvent>) {
         let at = self.t_s;
-        let mut sink = Sink { epoch: self.epoch, out };
+        let mut sink = Sink {
+            epoch: self.epoch,
+            out,
+        };
         if w.severity >= 5 && matches!(w.part, BodyPart::Head | BodyPart::Neck | BodyPart::Chest) {
             self.vit.die(DeathCause::Wound, &mut sink, at);
         }

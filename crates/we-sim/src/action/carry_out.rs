@@ -2,16 +2,33 @@
 
 use super::*;
 
+/// Minutes the dressing of a wound by a healer takes \[NEW\] \[unverified\]: the shortest slot of the day.
+pub const CARE_MIN: i64 = 30;
+
 /// `contest_after` (w1 3.7.4) through the p6 contest rules of we-checks: hide = stealth vs the
 /// versus side's attention (detected -> lost, and the actor is not hidden from it any more), lie =
 /// deception vs insight with plausibility and evidence (seen through -> lost, and the listener knows
 /// it was lied to), wrestle = force vs force (a win holds the other side, a loss is `overpowered`).
 /// The verdict's CheckSpec applies to the actor's own check (w1 8.7; fixes w1 7.10), on top of the
 /// plausibility or the force shift.
-pub(super) fn contest_after(st: &WorldState, or: &WorldOracles, n: u64, args: &ContestArgs, spec: &CheckSpec, req: &ActionRequest, j: &Judged) -> SimResult<ContestRoll> {
-    let Some(mine) = j.sheet.as_ref() else { return Ok(ContestRoll::none(Done::fail("actor.sheet"))) };
-    let Some(vs) = person_of(req.versus) else { return Ok(ContestRoll::none(Done::fail("versus.none"))) };
-    let Some(theirs) = opponent_sheet(st, or, vs, j.start)? else { return Ok(ContestRoll::none(Done::fail("versus.sheet"))) };
+pub(super) fn contest_after(
+    st: &WorldState,
+    or: &WorldOracles,
+    n: u64,
+    args: &ContestArgs,
+    spec: &CheckSpec,
+    req: &ActionRequest,
+    j: &Judged,
+) -> SimResult<ContestRoll> {
+    let Some(mine) = j.sheet.as_ref() else {
+        return Ok(ContestRoll::none(Done::fail("actor.sheet")));
+    };
+    let Some(vs) = person_of(req.versus) else {
+        return Ok(ContestRoll::none(Done::fail("versus.none")));
+    };
+    let Some(theirs) = opponent_sheet(st, or, vs, j.start)? else {
+        return Ok(ContestRoll::none(Done::fail("versus.sheet")));
+    };
     let dice = DiceSource::new(st.seed, DiceScope::Act);
     let key = act_key(n, Role::Actor).map_err(check_failed)?;
     let own = check_ctx(spec)?;
@@ -19,24 +36,60 @@ pub(super) fn contest_after(st: &WorldState, or: &WorldOracles, n: u64, args: &C
     let other = ActorId::Person(vs);
     Ok(match args {
         ContestArgs::Stealth { signal, active } => {
-            let r = or.judge.stealth_vs_attention_with(mine, &theirs, &dice, &key, signal.as_ref(), *active, None, &own).map_err(check_failed)?;
+            let r = or
+                .judge
+                .stealth_vs_attention_with(
+                    mine,
+                    &theirs,
+                    &dice,
+                    &key,
+                    signal.as_ref(),
+                    *active,
+                    None,
+                    &own,
+                )
+                .map_err(check_failed)?;
             // Both outcomes set the mark: a detected actor may still be marked from an earlier hide.
-            let fx = vec![Effect::Hidden { who: me, from: Some(other), hidden: !r.detected }];
+            let fx = vec![Effect::Hidden {
+                who: me,
+                from: Some(other),
+                hidden: !r.detected,
+            }];
             ContestRoll {
-                done: if r.detected { Done::lost("detected", fx) } else { Done::ok(fx, Span::ZERO) },
+                done: if r.detected {
+                    Done::lost("detected", fx)
+                } else {
+                    Done::ok(fx, Span::ZERO)
+                },
                 degree: Some(r.hide.degree()),
                 versus_degree: r.seek.as_ref().map(|s| s.degree()),
                 won: Some(!r.detected),
             }
         }
-        ContestArgs::Lie { plausibility, evidence } => {
-            let r = or.judge.lie_vs_insight_with(mine, &theirs, &dice, &key, *plausibility, *evidence, &own).map_err(check_failed)?;
+        ContestArgs::Lie {
+            plausibility,
+            evidence,
+            claim,
+        } => {
+            let r = or
+                .judge
+                .lie_vs_insight_with(mine, &theirs, &dice, &key, *plausibility, *evidence, &own)
+                .map_err(check_failed)?;
             if r.barrier.is_some() {
                 return Ok(ContestRoll::none(Done::fail("not_understood")));
             }
-            let fx = vec![Effect::Lie { speaker: me, listener: other, believed: r.believed }];
+            let fx = vec![Effect::Lie {
+                speaker: me,
+                listener: other,
+                believed: r.believed,
+                claim: claim.clone(),
+            }];
             ContestRoll {
-                done: if r.believed { Done::ok(fx, Span::ZERO) } else { Done::lost("seen_through", fx) },
+                done: if r.believed {
+                    Done::ok(fx, Span::ZERO)
+                } else {
+                    Done::lost("seen_through", fx)
+                },
                 degree: r.lie.as_ref().map(|l| l.degree()),
                 versus_degree: r.probe.as_ref().map(|p| p.degree()),
                 won: Some(r.believed),
@@ -44,9 +97,32 @@ pub(super) fn contest_after(st: &WorldState, or: &WorldOracles, n: u64, args: &C
         }
         // Physics can decide without dice (`auto`): then neither side has a degree.
         ContestArgs::Force => {
-            let r = or.judge.force_vs_force_with(mine, &theirs, &dice, &key, &own).map_err(check_failed)?;
+            let r = or
+                .judge
+                .force_vs_force_with(mine, &theirs, &dice, &key, &own)
+                .map_err(check_failed)?;
+            let mut won = vec![Effect::Grab {
+                who: me,
+                target: other,
+                on: true,
+            }];
+            // A win over the one who holds him frees him first.
+            if st.marks.holding(other).contains(&me) {
+                won.insert(
+                    0,
+                    Effect::Grab {
+                        who: other,
+                        target: me,
+                        on: false,
+                    },
+                );
+            }
             ContestRoll {
-                done: if r.a_wins { Done::ok(vec![Effect::Grab { who: me, target: other, on: true }], Span::ZERO) } else { Done::lost("overpowered", Vec::new()) },
+                done: if r.a_wins {
+                    Done::ok(won, Span::ZERO)
+                } else {
+                    Done::lost("overpowered", Vec::new())
+                },
                 degree: r.a_check.as_ref().map(|c| c.degree()),
                 versus_degree: r.b_check.as_ref().map(|c| c.degree()),
                 won: Some(r.a_wins),
@@ -56,43 +132,128 @@ pub(super) fn contest_after(st: &WorldState, or: &WorldOracles, n: u64, args: &C
 }
 
 /// The degree of a plain check (w1 3.7.1 step 5), keyed by the action number.
-pub(super) fn plain_check(st: &WorldState, or: &WorldOracles, n: u64, sheet: &Actor, spec: &CheckSpec) -> SimResult<Degree> {
+pub(super) fn plain_check(
+    st: &WorldState,
+    or: &WorldOracles,
+    n: u64,
+    sheet: &Actor,
+    spec: &CheckSpec,
+) -> SimResult<Degree> {
     let dice = DiceSource::new(st.seed, DiceScope::Act);
     let key = act_key(n, Role::Actor).map_err(check_failed)?;
-    or.judge.check(sheet, spec.skill, &dice, &key, &check_ctx(spec)?).map(|r| r.degree()).map_err(check_failed)
+    or.judge
+        .check(sheet, spec.skill, &dice, &key, &check_ctx(spec)?)
+        .map(|r| r.degree())
+        .map_err(check_failed)
 }
 
 /// Runs one action (w1 3.7.1). `at` is the actor-local start minute given by the scheduler; None =
 /// `max(now, busy_until)`. Refusals are not logged and consume no number (a refusal because a person's
 /// data make no sheet is reported as a gap); a handler failure does consume the number and is logged
 /// with `done = false`.
-pub fn run(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, req: &ActionRequest, at: Option<Instant>) -> (Outcome, Vec<SimEvent>) {
+pub fn run(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    exec: &mut dyn ActExecutor,
+    req: &ActionRequest,
+    at: Option<Instant>,
+) -> (Outcome, Vec<SimEvent>) {
+    run_after_road(st, or, exec, req, at, 0)
+}
+
+/// \[NEW\] `run` for somebody who walked `road_min` minutes to where the act is done and arrives at its start:
+/// he left where he was at `start - road_min`.
+pub fn run_after_road(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    exec: &mut dyn ActExecutor,
+    req: &ActionRequest,
+    at: Option<Instant>,
+    road_min: u32,
+) -> (Outcome, Vec<SimEvent>) {
     if !req.key.is_empty() {
         if let Some(n) = st.act.keys.get(&req.key) {
-            return (Outcome::refused(*n, RefusalCode::KeyRepeat.verdict()), Vec::new());
+            return (
+                Outcome::refused(*n, RefusalCode::KeyRepeat.verdict()),
+                Vec::new(),
+            );
         }
     }
     let entry = entry(req.verb.as_str());
-    let j = facts_of(st, or, req, entry, at);
-    let verdict = verdict_of(&j, entry);
+    let mut j = facts_of(st, or, req, entry, at);
+    let mut verdict = verdict_of(&j, entry);
+    // Bodies are stepped once a day: before a roll those of both sides are brought to its minute, and the
+    // request is judged again by them (he may have died, fainted or be too drunk by then). A request that is
+    // refused at once changes nothing.
+    let mut lived = Vec::new();
+    if let (true, Some(pid)) = (verdict.ok && verdict.check.is_some(), req.actor.person()) {
+        let start = j.start;
+        lived = crate::daily::ready_to_act(st, or, pid, start);
+        if let Some(v) = person_of(req.versus)
+            .filter(|v| *v != pid && st.people.get(*v).is_some_and(|p| p.scene_held.is_none()))
+        {
+            lived.extend(crate::daily::catch_up_person(st, or, v, start));
+        }
+        j = facts_of(st, or, req, entry, Some(start));
+        verdict = verdict_of(&j, entry);
+    }
     let species_gap = j.gap.clone().and_then(|g| st.report_gap(g));
     let (Some(entry), true, Some(pid)) = (entry, verdict.ok, req.actor.person()) else {
         let mut gaps: Vec<SimEvent> = species_gap.into_iter().collect();
-        gaps.extend(j.sheet_errors.iter().filter_map(|(who, e)| sheet_gap(st, *who, e)));
+        gaps.extend(
+            j.sheet_errors
+                .iter()
+                .filter_map(|(who, e)| sheet_gap(st, *who, e)),
+        );
+        gaps.extend(lived);
         return (Outcome::refused(0, verdict), gaps);
     };
-    carry_out(st, or, exec, req, Accepted { pid, entry, judged: j, verdict, species_gap })
+    let (out, mut events) = carry_out(
+        st,
+        or,
+        exec,
+        req,
+        Accepted {
+            pid,
+            entry,
+            judged: j,
+            verdict,
+            road: Span::minutes(i64::from(road_min)),
+            species_gap,
+        },
+    );
+    // The action stays the first event.
+    events.extend(lived);
+    (out, events)
 }
 
 /// Steps 4-11 of w1 3.7.1 for an accepted request.
-pub(super) fn carry_out(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn ActExecutor, req: &ActionRequest, accepted: Accepted) -> (Outcome, Vec<SimEvent>) {
-    let Accepted { pid, entry, judged: j, verdict, species_gap } = accepted;
+pub(super) fn carry_out(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    exec: &mut dyn ActExecutor,
+    req: &ActionRequest,
+    accepted: Accepted,
+) -> (Outcome, Vec<SimEvent>) {
+    let Accepted {
+        pid,
+        entry,
+        judged: j,
+        verdict,
+        road,
+        species_gap,
+    } = accepted;
     st.act.n += 1;
     let n = st.act.n;
     if !req.key.is_empty() {
         st.act.keys.insert(req.key.clone(), n);
         while st.act.keys.len() > KEEP_KEYS {
-            let oldest = st.act.keys.iter().min_by_key(|(_, v)| **v).map(|(k, _)| k.clone());
+            let oldest = st
+                .act
+                .keys
+                .iter()
+                .min_by_key(|(_, v)| **v)
+                .map(|(k, _)| k.clone());
             match oldest {
                 Some(k) => st.act.keys.remove(&k),
                 None => break,
@@ -105,7 +266,10 @@ pub(super) fn carry_out(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn A
     // what it knows cannot be rolled (`body.impossible`, `args.value`), so an error here is an engine
     // error: the action is not done, and the text goes to the gap list.
     let contest = match (j.contest.as_ref(), verdict.check.as_ref()) {
-        (Some(args), Some(spec)) => Some(contest_after(st, or, n, args, spec, req, &j).unwrap_or_else(|e| ContestRoll::none(Done::error("contest.error", &e)))),
+        (Some(args), Some(spec)) => Some(
+            contest_after(st, or, n, args, spec, req, &j)
+                .unwrap_or_else(|e| ContestRoll::none(Done::error("contest.error", &e))),
+        ),
         _ => None,
     };
     // Set when a plain check could not be rolled: the handler does not run without its roll.
@@ -123,31 +287,70 @@ pub(super) fn carry_out(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn A
     };
     let check = verdict.check.as_ref().map(|spec| {
         let mut m = we_contracts::simple::SimpleMap::new();
-        m.insert("skill".to_string(), SimpleValue::int(i64::from(spec.skill.0)));
+        m.insert(
+            "skill".to_string(),
+            SimpleValue::int(i64::from(spec.skill.0)),
+        );
         if let Some(d) = degree {
             m.insert("degree".to_string(), SimpleValue::int(i64::from(d.value())));
         }
         if let Some(d) = contest.as_ref().and_then(|c| c.versus_degree) {
-            m.insert("versus_degree".to_string(), SimpleValue::int(i64::from(d.value())));
+            m.insert(
+                "versus_degree".to_string(),
+                SimpleValue::int(i64::from(d.value())),
+            );
         }
         if let Some(won) = contest.as_ref().and_then(|c| c.won) {
             m.insert("won".to_string(), SimpleValue::flag(won));
         }
         m
     });
-    // Daily commute (w1 3.14): an NPC walks to its workplace for a shift of work and home for the
-    // household verbs done there (`commute_target`). The queue runs the request at `pm + road`
+    // Daily commute (w1 3.14): an NPC walks to its workplace for a shift of work, to the shop, to its healer,
+    // and home for the household verbs done there (`destination`). The queue runs the request at `pm + road`
     // (`agents::role_road_minutes`, the agency's `DailyWorld::road_minutes`), so `start` is the
-    // arrival. Arriving at the workplace is the attendance record. Whoever cannot walk home does the
-    // verb where it stands (`facts_of` already refused a shift it cannot walk to).
+    // arrival, and he left where he was `road` earlier. Arriving at the workplace is the attendance record.
+    // Whoever cannot walk home or to the shop does the verb where it stands, somebody brings the goods
+    // (`facts_of` already refused a shift and a healer it cannot walk to).
     // The gaps of undecided mud or snow on this road are the queue's: it knows the minute he set out.
     let mut road_events = Vec::new();
-    if let Some(to) = commute_target(st, pid, req.verb.as_str(), start).filter(|to| entry.verb == verbs::verb::WORK || !cannot_walk(st, or, pid, *to, start)) {
-        let mv = [Effect::Move { who: req.actor, to: we_contracts::effect::Location { place: to, pos: None } }];
-        let unknown = st.whereabouts.place_of(req.actor).is_some_and(|here| road_unknown(st, or, pid, here, to));
+    if entry.verb == verbs::verb::BUY {
+        let known = st
+            .people
+            .get(pid)
+            .filter(|p| goes_about(p))
+            .map(|p| p.core.site)
+            .filter(|s| or.place_graph(*s).is_some());
+        if let (Some(site), Some(here)) = (known, st.whereabouts.place_of(req.actor)) {
+            if shop_of(st, or, pid, here).is_none() {
+                road_events.extend(st.gap("sim.buy.no_shop", format!("{site:?}")));
+            }
+        }
+    }
+    if let Some(to) = destination(st, or, pid, req, start).filter(|to| {
+        entry.verb == verbs::verb::WORK
+            || entry.verb == SEEK_CARE
+            || !cannot_walk(st, or, pid, *to, start)
+    }) {
+        let mv = [
+            Effect::Time {
+                who: req.actor,
+                spent: road,
+            },
+            Effect::Move {
+                who: req.actor,
+                to: we_contracts::effect::Location {
+                    place: to,
+                    pos: None,
+                },
+            },
+        ];
+        let unknown = st
+            .whereabouts
+            .place_of(req.actor)
+            .is_some_and(|here| road_unknown(st, or, pid, here, to));
         match apply_effects(st, or, &mv, None, start) {
             Ok(ev) => {
-                road_events = ev;
+                road_events.extend(ev);
                 // An unknown road has no minutes in the queue either, so he set out at `start`.
                 if unknown {
                     road_events.extend(st.gap(ROAD_GAP, ROAD_ABOUT));
@@ -157,34 +360,70 @@ pub(super) fn carry_out(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn A
         }
     }
     // Handler.
-    let target_person = req.target.as_ref().and_then(|t| t.actor()).and_then(|a| a.person());
+    let target_person = req
+        .target
+        .as_ref()
+        .and_then(|t| t.actor())
+        .and_then(|a| a.person());
     let done = unrolled.unwrap_or_else(|| match entry.handler {
         Handler::None => Done::ok(Vec::new(), Span::ZERO),
         Handler::Wait => match arg(req, "minutes").and_then(|v| v.as_i64()) {
-            Some(m) if (0..=i64::from(u32::MAX)).contains(&m) => Done::ok(Vec::new(), Span::minutes(m)),
+            Some(m) if (0..=i64::from(u32::MAX)).contains(&m) => {
+                Done::ok(Vec::new(), Span::minutes(m))
+            }
             _ => Done::fail("args.minutes"),
         },
-        Handler::Travel => match (target_site(req).and_then(|t| site_km(st, or, st.people.get(pid).map(|p| p.core.site)?, t).map(|km| (t, km))), level_ms(st, or, pid, start).filter(|ms| *ms > 0.0)) {
-            (Some((t, km)), Some(ms)) => {
-                let minutes = trip_minutes(km, ms);
-                st.whereabouts.depart(ActorId::Person(pid), start);
-                if let Some(p) = st.people.get_mut(pid) {
-                    p.core.site = t;
-                    // The dwelling stays behind, and the record of a lost one with it: both name places
-                    // of the old site (`homes::lost_addresses` reads the record at the present site). A
-                    // ruin there is kept by the `wide.damage` row of that site.
-                    p.ext.address = None;
-                    p.ext.home = None;
-                    p.ext.displaced = None;
+        Handler::Travel => match j.way {
+            Some(w) => {
+                // The hours up to now are lived at home, in the body too.
+                road_events.extend(crate::daily::catch_up_person(st, or, pid, start));
+                if st.people.get(pid).is_some_and(|p| p.core.alive) {
+                    // Whole minutes: he is asked at the minute he arrives in, never before.
+                    let arrive = Instant::at_minute(
+                        start
+                            .saturating_add(Span::ms(59_999))
+                            .minute()
+                            .0
+                            .saturating_add(w.minutes),
+                    );
+                    let from = st.people.get(pid).map_or(w.to, |p| p.core.site);
+                    road_events.push(SimEvent::JourneyBegan {
+                        who: pid,
+                        from,
+                        to: w.to,
+                        depart: start,
+                        arrive,
+                        km: w.km,
+                        mode: w.mode,
+                    });
+                    if w.walk_ms.is_none() {
+                        road_events.extend(
+                            st.gap("sim.travel.no_fare", "nobody knows what a ticket costs"),
+                        );
+                    }
+                    road_events.extend(
+                        st.gap("sim.road.hazards", "no hazard is known between settlements"),
+                    );
+                    crate::daily::road::set_out(
+                        st,
+                        pid,
+                        Journey {
+                            from,
+                            to: w.to,
+                            depart: start,
+                            arrive,
+                            km: w.km,
+                            mode: w.mode,
+                            walk_ms: w.walk_ms,
+                            lived: start,
+                        },
+                    );
+                    Done::ok(Vec::new(), arrive.since(start))
+                } else {
+                    Done::fail("body.impossible")
                 }
-                let lod = st.sites.get(t).map(|s| s.lod);
-                if let Some(l) = lod {
-                    st.lod.insert(pid, l);
-                }
-                Done::ok(Vec::new(), Span::minutes(minutes))
             }
-            (None, _) => Done::fail("place.unknown"),
-            (_, None) => Done::fail("body.impossible"),
+            None => Done::fail("place.unknown"),
         },
         Handler::GoPlace => match &req.target {
             Some(TargetRef::Place(place)) => {
@@ -202,41 +441,140 @@ pub(super) fn carry_out(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn A
             _ => Done::fail("no_such_place"),
         },
         Handler::Meet => match target_person {
-            Some(t) if st.people.get(t).is_some_and(|p| p.core.alive) => Done::ok(vec![Effect::Known { who: pid, whom: t }, Effect::Known { who: t, whom: pid }], Span::minutes(1)),
+            Some(t) if st.people.get(t).is_some_and(|p| p.core.alive) && !same_town(st, pid, t) => {
+                Done::fail("not_here")
+            }
+            Some(t) if st.people.get(t).is_some_and(|p| p.core.alive) => Done::ok(
+                vec![
+                    Effect::Known { who: pid, whom: t },
+                    Effect::Known { who: t, whom: pid },
+                ],
+                Span::minutes(1),
+            ),
             _ => Done::fail("no_such"),
         },
-        Handler::Household => household(st, pid, req, &j, degree, target_person, start),
+        Handler::Household => household(st, or, pid, req, &j, degree, target_person, start),
         Handler::ContestAfter => match contest {
             Some(c) => c.done,
             None => Done::fail("contest.none"),
         },
-        Handler::Flee => match (flee_target(st, or, pid, start), st.whereabouts.place_of(ActorId::Person(pid))) {
+        Handler::Flee => match (
+            flee_target(st, or, pid, start),
+            st.whereabouts.place_of(ActorId::Person(pid)),
+        ) {
             (Some(home), Some(here)) => {
                 let (road, told) = walk(st, or, pid, here, home, start);
                 road_events.extend(told);
-                Done::ok(vec![Effect::Move { who: req.actor, to: we_contracts::effect::Location { place: home, pos: None } }], road)
+                Done::ok(
+                    vec![Effect::Move {
+                        who: req.actor,
+                        to: we_contracts::effect::Location {
+                            place: home,
+                            pos: None,
+                        },
+                    }],
+                    road,
+                )
             }
             _ => Done::fail("flee.nowhere"),
         },
-        Handler::Exchange(deal) => exchange(st, pid, target_person, req, deal),
+        Handler::Exchange(deal) => exchange(st, or, pid, target_person, req, deal, start),
+        Handler::SeekCare => {
+            let place = st.whereabouts.place_of(req.actor);
+            match target_person.filter(|h| {
+                place.is_some()
+                    && st.whereabouts.place_of(ActorId::Person(*h)) == place
+                    && crate::contacts::conscious(st, *h)
+            }) {
+                None => Done::fail("care.no_healer"),
+                Some(h) => {
+                    // The healer is the actor of the aid, and it is his hand that rolls.
+                    let aid = ActionRequest {
+                        target: Some(TargetRef::Actor(req.actor)),
+                        ..ActionRequest::new(ActorId::Person(h), verbs::vkey(BANDAGE))
+                    };
+                    let spec = CheckSpec {
+                        difficulty: Difficulty::Average,
+                        ..CheckSpec::new(SkillId::SURGERY)
+                    };
+                    let rolled = sheet_of(st, or, h, start)
+                        .and_then(|s| s.map(|s| plain_check(st, or, n, &s, &spec)).transpose());
+                    match (rolled, super::entry(BANDAGE)) {
+                        (Ok(degree), Some(bandage)) => {
+                            let r = exec.execute(
+                                st,
+                                or,
+                                &PortCall {
+                                    req: &aid,
+                                    entry: bandage,
+                                    port: "aid",
+                                    fixed: "bandage",
+                                    degree,
+                                    start,
+                                },
+                            );
+                            Done {
+                                ok: r.ok,
+                                effects: r.effects,
+                                time: Span::minutes(CARE_MIN),
+                                reason: r.reason,
+                                error: None,
+                                things: r.things,
+                                money: r.money,
+                                keep: false,
+                                post: Vec::new(),
+                            }
+                        }
+                        (Err(e), _) => Done::error("check.error", &e),
+                        (_, None) => Done::fail("verb.unknown"),
+                    }
+                }
+            }
+        }
         Handler::Port(p, fixed) => {
-            let r = exec.execute(st, or, &PortCall { req, entry, port: p, fixed, degree, start });
+            let r = exec.execute(
+                st,
+                or,
+                &PortCall {
+                    req,
+                    entry,
+                    port: p,
+                    fixed,
+                    degree,
+                    start,
+                },
+            );
             // The port's own time, else that of his body (w1 3.7.5). What the body cannot do is not done;
             // a port that already refused keeps its reason.
             let time = match (r.time, entry.duration_key) {
                 (Some(t), _) => t,
                 (None, None) => Span::ZERO,
-                (None, Some(key)) => match person_seconds(st, or, pid, req, key, start).map(Span::from_seconds_f64) {
-                    Some(Ok(t)) => t,
-                    Some(Err(_)) if r.ok => return Done::fail("body.impossible"),
-                    None if r.ok => {
-                        road_events.extend(st.gap("sim.action.no_seconds", format!("{pid:?}:{}", req.verb.as_str())));
-                        Span::ZERO
+                (None, Some(key)) => {
+                    match person_seconds(st, or, pid, req, key, start).map(Span::from_seconds_f64) {
+                        Some(Ok(t)) => t,
+                        Some(Err(_)) if r.ok => return Done::fail("body.impossible"),
+                        None if r.ok => {
+                            road_events.extend(st.gap(
+                                "sim.action.no_seconds",
+                                format!("{pid:?}:{}", req.verb.as_str()),
+                            ));
+                            Span::ZERO
+                        }
+                        Some(Err(_)) | None => Span::ZERO,
                     }
-                    Some(Err(_)) | None => Span::ZERO,
-                },
+                }
             };
-            Done { ok: r.ok, effects: r.effects, time, reason: r.reason, error: None, things: r.things, money: r.money, keep: false, post: Vec::new() }
+            Done {
+                ok: r.ok,
+                effects: r.effects,
+                time,
+                reason: r.reason,
+                error: None,
+                things: r.things,
+                money: r.money,
+                keep: false,
+                post: Vec::new(),
+            }
         }
     });
     let end = start.saturating_add(done.time);
@@ -245,14 +583,29 @@ pub(super) fn carry_out(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn A
     let mut ok = done.ok;
     let mut reason = done.reason;
     if let (Some(e), Some(code)) = (&done.error, &reason) {
-        events.extend(engine_gap(st, "sim.action.handler", &format!("{pid:?}:{}:{}", req.verb.as_str(), code.as_str()), e));
+        events.extend(engine_gap(
+            st,
+            "sim.action.handler",
+            &format!("{pid:?}:{}:{}", req.verb.as_str(), code.as_str()),
+            e,
+        ));
     }
     let mut effects = done.effects;
     let mut posts = done.post;
     // A lost contest is a failed action whose consequences still happen (`Done::lost`).
     if ok || done.keep {
-        effects.push(Effect::Time { who: req.actor, spent: done.time });
-        let src = EffectSource { verb: req.verb.clone(), actor: pid, target: target_person };
+        // A journey is lived day by day (`daily::road`); its end is not an act on screen.
+        if entry.handler != Handler::Travel {
+            effects.push(Effect::Time {
+                who: req.actor,
+                spent: done.time,
+            });
+        }
+        let src = EffectSource {
+            verb: req.verb.clone(),
+            actor: pid,
+            target: target_person,
+        };
         match apply_effects(st, or, &effects, Some(&src), end) {
             Ok(ev) => events.extend(ev),
             Err(e) => {
@@ -260,7 +613,12 @@ pub(super) fn carry_out(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn A
                 let short = shortage_of(&e);
                 reason = CodeKey::new(short.map_or("effects.refused", RefusalCode::code)).ok();
                 if short.is_none() {
-                    events.extend(engine_gap(st, "sim.action.effects", &format!("{pid:?}:{}", req.verb.as_str()), &e.to_string()));
+                    events.extend(engine_gap(
+                        st,
+                        "sim.action.effects",
+                        &format!("{pid:?}:{}", req.verb.as_str()),
+                        &e.to_string(),
+                    ));
                 }
                 effects.clear();
                 posts.clear();
@@ -273,65 +631,223 @@ pub(super) fn carry_out(st: &mut WorldState, or: &WorldOracles, exec: &mut dyn A
     // (integration v2, stubs:S11: a refused batch used to keep the talk's tie shift).
     if ok {
         events.extend(apply_posts(st, or, pid, &posts, end));
+        // What he does shows who hid, and lets go whom he held.
+        st.marks.acted(req.actor, req.verb.as_str());
     }
     // Effort of the action (integration v2, life:WB-01): the MET minutes it reported, as kcal of
     // the actor's body (we-body `effort_kcal`).
-    let met_min: i64 = effects.iter().map(|e| match e {
-        Effect::Need { who, need: we_contracts::scales::NeedKey::Fatigue, delta } if *who == pid => i64::from((*delta).max(0)),
-        _ => 0,
-    }).sum();
-    let kg = st.people.get(pid).and_then(|p| p.body.as_ref()).map(|b| b.needs.reserves.kg).unwrap_or(0.0);
-    let effort_kcal = we_body::needs::effort_kcal(met_min as f64, kg).clamp(0.0, f64::from(u32::MAX)) as u32;
+    let met_min: i64 = effects
+        .iter()
+        .map(|e| match e {
+            Effect::Need {
+                who,
+                need: we_contracts::scales::NeedKey::Fatigue,
+                delta,
+            } if *who == pid => i64::from((*delta).max(0)),
+            _ => 0,
+        })
+        .sum();
+    let kg = st
+        .people
+        .get(pid)
+        .and_then(|p| p.body.as_ref())
+        .map(|b| b.needs.reserves.kg)
+        .unwrap_or(0.0);
+    let effort_kcal =
+        we_body::needs::effort_kcal(met_min as f64, kg).clamp(0.0, f64::from(u32::MAX)) as u32;
     // A job without a workplace has no arrival to record: its attendance is not judged
     // (`work::judge_day`, w1 3.25 "unknown"; integration v2, WSPEC-10).
     // Personal clock: an externally driven person is busy until the end (w1 8.1); NPCs are advanced by the scheduler.
     if let Some(p) = st.people.get_mut(pid) {
         if matches!(p.control, ControlKind::External(_)) && ok {
             let old = p.plan.busy_until;
-            p.plan.busy_until = old.max(start.saturating_add(Span::minutes(done.time.as_minutes_ceil())).minute().0);
+            p.plan.busy_until = old.max(
+                start
+                    .saturating_add(Span::minutes(done.time.as_minutes_ceil()))
+                    .minute()
+                    .0,
+            );
             st.schedule_wake(pid, Some(old));
         }
     }
-    let cost = Cost { minutes: done.time.as_minutes_ceil().clamp(0, i64::from(u32::MAX)) as u32, effort_kcal, things: done.things, money: done.money, seconds: done.time.as_seconds_f64() };
-    let fail_verdict = || Verdict { ok: false, code: CodeKey::new(format!("handler.{}", req.verb.as_str())).ok(), law: None, reason: reason.clone().or_else(|| CodeKey::new("failed").ok()), cost: None, check: None };
+    let cost = Cost {
+        minutes: done.time.as_minutes_ceil().clamp(0, i64::from(u32::MAX)) as u32,
+        effort_kcal,
+        things: done.things,
+        money: done.money,
+        seconds: done.time.as_seconds_f64(),
+    };
+    let fail_verdict = || Verdict {
+        ok: false,
+        code: CodeKey::new(format!("handler.{}", req.verb.as_str())).ok(),
+        law: None,
+        reason: reason.clone().or_else(|| CodeKey::new("failed").ok()),
+        cost: None,
+        check: None,
+    };
     let out_verdict = if ok { verdict } else { fail_verdict() };
     // The action comes first, then what happened on the way and what it did. An event without a time of
     // its own (a gap, a tie) is logged at the instant of the event before it (`daily::advance_timed`), so
     // it gets the time of this action, not of an unrelated earlier event; and an arrival at the end of the
     // action does not come before its start.
-    events.insert(0, SimEvent::Action { n, actor: req.actor, verb: req.verb.clone(), target: req.target.clone(), versus: entry.contest.and(req.versus), key: req.key.clone(), done: ok, code: out_verdict.code.as_ref().map(|c| c.as_str().to_string()), cost: cost.clone(), check: check.clone(), degree, start, end, forced: req.forced });
-    (Outcome { done: ok, n, verdict: out_verdict, check, degree, cost, effects, event: SimpleValue::NULL, seq: None }, events)
+    events.insert(
+        0,
+        SimEvent::Action {
+            n,
+            actor: req.actor,
+            verb: req.verb.clone(),
+            target: req.target.clone(),
+            versus: entry.contest.and(req.versus),
+            key: req.key.clone(),
+            done: ok,
+            code: out_verdict.code.as_ref().map(|c| c.as_str().to_string()),
+            cost: cost.clone(),
+            check: check.clone(),
+            degree,
+            start,
+            end,
+            forced: req.forced,
+        },
+    );
+    (
+        Outcome {
+            done: ok,
+            n,
+            verdict: out_verdict,
+            check,
+            degree,
+            cost,
+            effects,
+            event: SimpleValue::NULL,
+            seq: None,
+        },
+        events,
+    )
 }
 
-pub(super) fn household(st: &mut WorldState, pid: PersonId, req: &ActionRequest, j: &Judged, degree: Option<Degree>, target: Option<PersonId>, start: Instant) -> Done {
-    let Some(plan) = j.plan.as_ref() else { return Done::fail("args.value") };
-    let Some(p) = st.people.get(pid) else { return Done::fail("no_such") };
+pub(super) fn household(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    req: &ActionRequest,
+    j: &Judged,
+    degree: Option<Degree>,
+    target: Option<PersonId>,
+    start: Instant,
+) -> Done {
+    let Some(plan) = j.plan.as_ref() else {
+        return Done::fail("args.value");
+    };
+    let Some(p) = st.people.get(pid) else {
+        return Done::fail("no_such");
+    };
     if plan.needs_target {
         match target {
-            Some(t) if t != pid && st.people.get(t).is_some_and(|x| x.core.alive) => {}
+            Some(t) if t != pid && st.people.get(t).is_some_and(|x| x.core.alive) => {
+                if !same_town(st, pid, t) {
+                    return Done::fail("not_here");
+                }
+                // Who bears him a grudge or fears him does not talk to him.
+                if req.verb.as_str() == verbs::verb::TALK
+                    && crate::agents::regard(st, or, t, pid, start.minute().0)
+                        .is_some_and(|v| v < or.mind.agency.partner_floor)
+                {
+                    return Done::fail("talk.refused");
+                }
+            }
             _ => return Done::fail("no_such"),
+        }
+    }
+    // A meal is what he has room for. At home the rest of the opened portion stays on the plate for the next one;
+    // when he eats out it stays with the seller.
+    let mut plan = plan.clone();
+    let mut plate = None;
+    let kcal = plan.needs.iter().find_map(|n| match n {
+        verbs::NeedGain::Kcal(k) => Some(*k),
+        _ => None,
+    });
+    if let (true, Some(k), Some(room)) = (
+        req.verb.as_str() == verbs::verb::EAT,
+        kcal,
+        crate::effects::meal_room_kcal(st, or, pid, start),
+    ) {
+        let eaten = k.min(room.floor() as i32);
+        if eaten <= 0 {
+            return Done::fail("sated");
+        }
+        for n in &mut plan.needs {
+            if let verbs::NeedGain::Kcal(x) = n {
+                *x = eaten;
+            }
+        }
+        if !plan.uses.is_empty() {
+            let rest = p.ext.plate_kcal;
+            plate = Some(if rest >= eaten {
+                plan.uses.clear();
+                rest - eaten
+            } else {
+                rest + k - eaten
+            });
         }
     }
     // The household purse (integration v2, life:WB-02): a member uses its own goods and cash first,
     // then the head's.
     let pooled = crate::household::pooled_econ(st, pid).unwrap_or_else(|| p.econ.clone());
-    let out = match verbs::finish_verb(plan, degree.map(|d| d.value()), &pooled.stock) {
+    let out = match verbs::finish_verb(&plan, degree.map(|d| d.value()), &pooled.stock) {
         Ok(o) => o,
         // Only a degree without a time factor (0) is refused, and no `Degree` has that value.
         Err(e) => return Done::error("handler.error", &e),
     };
     let rent = req.verb.as_str() == verbs::verb::PAY_RENT;
-    let payee = if rent { p.econ.home.as_ref().map(|h| h.landlord).unwrap_or(Party::World) } else { Party::World };
-    let mut fx = crate::household::pay_from_purse(st, pid, verbs::outcome_effects(pid, plan, &out, Party::World, payee));
+    let payee = if rent {
+        p.econ
+            .home
+            .as_ref()
+            .map(|h| h.landlord)
+            .unwrap_or(Party::World)
+    } else {
+        Party::World
+    };
+    let mut fx = crate::household::pay_from_purse(
+        st,
+        pid,
+        verbs::outcome_effects(pid, &plan, &out, Party::World, payee),
+    );
     // The pipeline adds one Time effect for every action.
     fx.retain(|e| !matches!(e, Effect::Time { .. }));
     let mut post = Vec::new();
     if req.verb.as_str() == verbs::verb::WASH {
-        fx.push(Effect::Need { who: pid, need: we_contracts::scales::NeedKey::Hygiene, delta: 1 });
+        fx.push(Effect::Need {
+            who: pid,
+            need: we_contracts::scales::NeedKey::Hygiene,
+            delta: 1,
+        });
     }
     if req.verb.as_str() == verbs::verb::TALK {
-        fx.push(Effect::Need { who: pid, need: we_contracts::scales::NeedKey::Social, delta: 1 });
+        fx.push(Effect::Need {
+            who: pid,
+            need: we_contracts::scales::NeedKey::Social,
+            delta: 1,
+        });
         if let Some(t) = target {
+            // The other has talked too: his need and his mood, by the same numbers.
+            fx.push(Effect::Need {
+                who: t,
+                need: we_contracts::scales::NeedKey::Social,
+                delta: 1,
+            });
+            let moods: Vec<Effect> = fx
+                .iter()
+                .filter_map(|e| match e {
+                    Effect::Mood { who, axis, delta } if *who == pid => Some(Effect::Mood {
+                        who: t,
+                        axis: *axis,
+                        delta: *delta,
+                    }),
+                    _ => None,
+                })
+                .collect();
+            fx.extend(moods);
             // Verb rule of ties (w1 3.13): both sides shift, rate-limited per gap; applied and
             // logged after the batch (`Post::Talk`).
             post.push(Post::Talk(t));
@@ -342,7 +858,13 @@ pub(super) fn household(st: &mut WorldState, pid: PersonId, req: &ActionRequest,
         post.push(Post::RentPaid(day));
     }
     if req.verb.as_str() == verbs::verb::SLEEP && out.started {
-        post.push(Post::Sleep(day));
+        post.push(Post::Sleep(start.minute().0));
+    }
+    if req.verb.as_str() == verbs::verb::WORK && out.started {
+        post.push(Post::Worked(day));
+    }
+    if let (Some(left), true) = (plate, out.started) {
+        post.push(Post::Plate(left));
     }
     let mut d = Done::ok(fx, Span::minutes(i64::from(out.minutes)));
     d.post = post;
@@ -352,7 +874,13 @@ pub(super) fn household(st: &mut WorldState, pid: PersonId, req: &ActionRequest,
 }
 
 /// Applies the post-batch state changes of an action at `at` and reports them.
-pub(super) fn apply_posts(st: &mut WorldState, or: &WorldOracles, pid: PersonId, posts: &[Post], at: Instant) -> Vec<SimEvent> {
+pub(super) fn apply_posts(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    posts: &[Post],
+    at: Instant,
+) -> Vec<SimEvent> {
     use we_mind::events::{MindEvent, SkillGained};
     let mut out = Vec::new();
     for p in posts {
@@ -360,14 +888,51 @@ pub(super) fn apply_posts(st: &mut WorldState, or: &WorldOracles, pid: PersonId,
             Post::Talk(t) => out.extend(crate::contacts::talk(st, or, pid, *t, at.minute().0)),
             Post::RentPaid(day) => {
                 if let Some(h) = st.people.get_mut(pid).and_then(|p| p.econ.home.as_mut()) {
-                    h.paid_to = we_core::time::LocalDay(h.paid_to.0.max(day.0 - we_mind::person::money::MONTH_DAYS) + we_mind::person::money::MONTH_DAYS);
+                    h.paid_to = we_core::time::LocalDay(
+                        h.paid_to.0.max(day.0 - we_mind::person::money::MONTH_DAYS)
+                            + we_mind::person::money::MONTH_DAYS,
+                    );
                 }
             }
-            Post::Sleep(day) => {
+            Post::Worked(day) => {
+                let Some(person) = st
+                    .people
+                    .get_mut(pid)
+                    .filter(|p| p.ext.practised != Some(*day))
+                else {
+                    continue;
+                };
+                let Some(occupation) = person.econ.job.as_ref().map(|j| j.occupation.clone())
+                else {
+                    continue;
+                };
+                match person.mind.practise(
+                    we_mind::mind::occupations::OccupationTable::builtin(),
+                    &occupation,
+                    at.minute().0,
+                ) {
+                    Ok(_) => person.ext.practised = Some(*day),
+                    Err(e) => out.extend(st.gap("sim.action.work_skill", format!("{pid:?}:{e}"))),
+                }
+            }
+            Post::Plate(left) => {
+                if let Some(p) = st.people.get_mut(pid) {
+                    p.ext.plate_kcal = *left;
+                }
+            }
+            Post::Sleep(start_min) => {
                 let seed = st.seed;
-                let Some(person) = st.people.get_mut(pid) else { continue };
+                let Some(person) = st.people.get_mut(pid) else {
+                    continue;
+                };
                 let years = person.econ.job.as_ref().and_then(|j| j.years);
-                let sheet = match we_mind::mind::skills::skill_sheet(seed, pid, person.core.occupation.as_deref(), years, &person.mind.learned) {
+                let sheet = match we_mind::mind::skills::skill_sheet(
+                    seed,
+                    pid,
+                    person.core.occupation.as_deref(),
+                    years,
+                    &person.mind.learned,
+                ) {
                     Ok(s) => s,
                     Err(e) => {
                         out.extend(st.gap("sim.action.sleep_growth", format!("{pid:?}:{e}")));
@@ -376,8 +941,19 @@ pub(super) fn apply_posts(st: &mut WorldState, or: &WorldOracles, pid: PersonId,
                 };
                 let dice = DiceSource::new(seed, DiceScope::Daily);
                 let m = &mut person.mind;
-                for (skill, gain) in we_mind::mind::skills::grow_on_sleep_keyed(&mut m.marks, &mut m.learned, &sheet, &dice, pid, *day) {
-                    out.push(SimEvent::Mind(MindEvent::SkillGained(SkillGained { pid, skill, gain })));
+                for (skill, gain) in we_mind::mind::skills::grow_on_sleep_keyed(
+                    &mut m.marks,
+                    &mut m.learned,
+                    &sheet,
+                    &dice,
+                    pid,
+                    *start_min,
+                ) {
+                    out.push(SimEvent::Mind(MindEvent::SkillGained(SkillGained {
+                        pid,
+                        skill,
+                        gain,
+                    })));
                 }
             }
         }
@@ -385,10 +961,47 @@ pub(super) fn apply_posts(st: &mut WorldState, or: &WorldOracles, pid: PersonId,
     out
 }
 
-pub(super) fn exchange(st: &WorldState, me: PersonId, other: Option<PersonId>, req: &ActionRequest, deal: &str) -> Done {
-    let Some(other) = other.filter(|o| *o != me && st.people.get(*o).is_some_and(|p| p.core.alive)) else { return Done::fail("no_such") };
+/// \[NEW\] Are both in the same settlement, neither of them under way between two?
+pub(super) fn same_town(st: &WorldState, a: PersonId, b: PersonId) -> bool {
+    match (st.people.get(a), st.people.get(b)) {
+        (Some(a), Some(b)) => !a.on_road() && b.is_at(a.core.site),
+        _ => false,
+    }
+}
+
+/// Minutes an offer to somebody a controller drives stands open \[NEW\] \[unverified\].
+pub const OFFER_MIN: i64 = 60;
+
+/// A trade as it is asked for: who sells what for how much.
+struct Trade<'a> {
+    seller: PersonId,
+    buyer: PersonId,
+    good: &'a str,
+    count: i64,
+    price: Money,
+}
+
+pub(super) fn exchange(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    me: PersonId,
+    other: Option<PersonId>,
+    req: &ActionRequest,
+    deal: &str,
+    start: Instant,
+) -> Done {
+    let Some(other) = other.filter(|o| *o != me && st.people.get(*o).is_some_and(|p| p.core.alive))
+    else {
+        return Done::fail("no_such");
+    };
+    if !same_town(st, me, other) {
+        return Done::fail("not_here");
+    }
     // Both must stand in the same place when places are known (w1 3.29).
-    let (pa, pb) = (st.whereabouts.place_of(ActorId::Person(me)), st.whereabouts.place_of(ActorId::Person(other)));
+    let (pa, pb) = (
+        st.whereabouts.place_of(ActorId::Person(me)),
+        st.whereabouts.place_of(ActorId::Person(other)),
+    );
     if pa.is_some() && pb.is_some() && pa != pb {
         return Done::fail("not_here");
     }
@@ -404,58 +1017,345 @@ pub(super) fn exchange(st: &WorldState, me: PersonId, other: Option<PersonId>, r
         Ok(w) => w.unwrap_or("money"),
         Err(reason) => return Done::fail(reason),
     };
-    let (a, b) = (Party::Person(me), Party::Person(other));
-    let thing = |from: Party, to: Party| -> Option<Effect> {
-        if what == "money" { Some(Effect::Money { from, to, amount: Money(qty) }) } else { GoodId::new(what).ok().map(|good| Effect::Thing { from, to, good, count: qty as i32 }) }
-    };
     let fx = match deal {
-        "gift" => thing(a, b).map(|e| vec![e]),
+        "gift" => goods(st, or, me, other, what, qty, false, start),
         "sell" | "buy" => match arg(req, "price").and_then(|v| v.as_i64()) {
             Some(price) if price > 0 && what != "money" => {
-                let (seller, buyer) = if deal == "sell" { (a, b) } else { (b, a) };
-                thing(seller, buyer).map(|t| vec![Effect::Money { from: buyer, to: seller, amount: Money(price) }, t])
+                let (seller, buyer) = if deal == "sell" {
+                    (me, other)
+                } else {
+                    (other, me)
+                };
+                let trade = Trade {
+                    seller,
+                    buyer,
+                    good: what,
+                    count: qty,
+                    price: Money(price),
+                };
+                if let Err(no) = agrees(st, or, me, other, &trade, start) {
+                    return no;
+                }
+                // One batch: a shortage on either side refuses all of it.
+                goods(st, or, seller, buyer, what, qty, true, start).map(|things| {
+                    let mut fx = vec![Effect::Money {
+                        from: Party::Person(buyer),
+                        to: Party::Person(seller),
+                        amount: Money(price),
+                    }];
+                    fx.extend(things);
+                    fx
+                })
             }
             _ => return Done::fail("price_not_named"),
         },
-        _ => None,
+        _ => Err("args.what"),
     };
     match fx {
-        Some(fx) => Done::ok(fx, Span::minutes(1)),
-        None => Done::fail("args.what"),
+        Ok(fx) => Done::ok(fx, Span::minutes(1)),
+        Err(reason) => Done::fail(reason),
+    }
+}
+
+/// \[NEW\] What passes from `from` to `to`: money, the very items of a good of the gear catalogue (the oldest wear
+/// and all, into the slot they are carried in), else a count of the good. The receiver has to be able to carry the
+/// items. A sold thing becomes the buyer's; a gift does when it was the giver's.
+#[allow(clippy::too_many_arguments)]
+fn goods(
+    st: &WorldState,
+    or: &WorldOracles,
+    from: PersonId,
+    to: PersonId,
+    what: &str,
+    qty: i64,
+    sale: bool,
+    at: Instant,
+) -> Result<Vec<Effect>, &'static str> {
+    let (a, b) = (Party::Person(from), Party::Person(to));
+    if what == "money" {
+        return Ok(vec![Effect::Money {
+            from: a,
+            to: b,
+            amount: Money(qty),
+        }]);
+    }
+    let good = GoodId::new(what).map_err(|_| "args.what")?;
+    let count = i32::try_from(qty).map_err(|_| "args.amount")?;
+    if crate::gear::spec(what).is_none() {
+        return Ok(vec![Effect::Thing {
+            from: a,
+            to: b,
+            good,
+            count,
+        }]);
+    }
+    let things = crate::gear::pick(
+        st,
+        from,
+        what,
+        usize::try_from(count).map_err(|_| "args.amount")?,
+    )
+    .ok_or(RefusalCode::CostThings.code())?;
+    let body = st
+        .people
+        .get(to)
+        .and_then(|p| p.body.as_ref())
+        .ok_or(RefusalCode::BodyImpossible.code())?;
+    let more: f64 = things
+        .iter()
+        .filter_map(|i| st.items.get(*i))
+        .map(|it| we_space::items::load_kg(it) + st.items.contents_kg(it.id))
+        .sum();
+    if !body
+        .hold_limits(or.gravity_ms2(), &st.step_ctx(to, at), &or.body)
+        .load_ok(crate::gear::gear_kg(st, to) + more)
+    {
+        return Err("item.too_heavy");
+    }
+    let (giver, holder) = (ActorId::Person(from), ActorId::Person(to));
+    let mut fx = Vec::new();
+    for it in things.iter().filter_map(|i| st.items.get(*i)) {
+        fx.push(Effect::ItemMoved {
+            item: it.id,
+            to: ItemAt::Person {
+                slot: crate::gear::carry_slot(it),
+                holder,
+            },
+        });
+        if sale || it.owner == Some(giver) {
+            fx.push(Effect::ItemOwner {
+                item: it.id,
+                to: Some(holder),
+            });
+        }
+    }
+    Ok(fx)
+}
+
+/// \[NEW\] Does `other` agree to the trade `me` asks for? Err = he does not, as the action then fails. Whom a
+/// controller drives agrees by the mirrored act: what `me` asks stands as an offer for `OFFER_MIN` minutes. An
+/// NPC knows the price of the day: he takes a fair one, refuses a bad one and may be talked round in between. The
+/// dice are keyed by the offer and the day, so asking again gets the same answer.
+fn agrees(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    me: PersonId,
+    other: PersonId,
+    trade: &Trade<'_>,
+    start: Instant,
+) -> Result<(), Done> {
+    use we_checks::dice::RollKey;
+    use we_checks::ids::{GroundId, TopicId};
+    use we_checks::social::{Ask, Attitude, Ground, GroundKind, PersuadeOutcome};
+    use we_mind::person::exchange::{market_dice, price_at};
+    use we_mind::person::ties::TieAxis;
+    let no = |reason: &'static str| Err(Done::fail(reason));
+    let Some((control, site)) = st.people.get(other).map(|p| (p.control, p.core.site)) else {
+        return no("no_such");
+    };
+    if matches!(control, ControlKind::External(_)) {
+        let mirrored = |o: &TradeOffer| {
+            o.from == other
+                && o.to == me
+                && o.seller == trade.seller
+                && o.good == trade.good
+                && o.count == trade.count
+                && o.price == trade.price
+                && o.until >= start
+        };
+        if let Some(i) = st.trade_offers.iter().position(mirrored) {
+            st.trade_offers.remove(i);
+            return Ok(());
+        }
+        // Lapsed offers go, and the older one of the same good to him is taken back.
+        let now = st.now;
+        st.trade_offers
+            .retain(|o| o.until >= now && !(o.from == me && o.to == other && o.good == trade.good));
+        st.trade_offers.push(TradeOffer {
+            from: me,
+            to: other,
+            seller: trade.seller,
+            good: trade.good.to_string(),
+            count: trade.count,
+            price: trade.price,
+            until: start.saturating_add(Span::minutes(OFFER_MIN)),
+        });
+        return no("trade.offered");
+    }
+    let Ok(good) = GoodId::new(trade.good) else {
+        return no("args.what");
+    };
+    let Some(unit) = crate::prices::site_prices(st, or, site, start)
+        .and_then(|p| we_mind::person::money::unit_price(&good, p).ok())
+    else {
+        return no("trade.no_price");
+    };
+    let sheet = |who: PersonId| match opponent_sheet(st, or, who, start) {
+        Ok(Some(s)) => Ok(s),
+        Ok(None) => Err(Done::fail("trade.refused")),
+        Err(e) => Err(Done::error("trade.refused", &e)),
+    };
+    let (mine, his) = (sheet(me)?, sheet(other)?);
+    let i_sell = trade.seller == me;
+    let (seller, buyer) = if i_sell { (&mine, &his) } else { (&his, &mine) };
+    let day = st.clock_of(other).local(start).day;
+    // The price of the day is that of the place they trade at; people who stand nowhere trade at the market.
+    let place = st
+        .whereabouts
+        .place_of(ActorId::Person(other))
+        .unwrap_or_else(|| crate::hazards::place_id(st.seed, site, "market"));
+    let prices = std::collections::BTreeMap::from([(good.clone(), unit.0 as f64)]);
+    let dice = market_dice(st.seed, place, &good, day.0);
+    let quote = match price_at(
+        &prices,
+        &good,
+        seller.skill(SkillId::PERSUASION),
+        buyer.skill(SkillId::PERSUASION),
+        dice,
+        trade.count as f64,
+    ) {
+        Ok(q) => q,
+        Err(e) => return Err(Done::error("trade.no_price", &e)),
+    };
+    let (price, fair, ask, floor) = (trade.price.0, quote.fair.0, quote.ask.0, quote.floor.0);
+    let cost = if i_sell {
+        // He buys.
+        if price <= fair {
+            return Ok(());
+        }
+        if price > ask {
+            return no("trade.too_high");
+        }
+        100.0 * (price - fair) as f64 / (ask - fair) as f64
+    } else {
+        // He sells.
+        if price >= ask {
+            return Ok(());
+        }
+        if price < floor {
+            return no("trade.too_low");
+        }
+        100.0 * (ask - price) as f64 / (ask - floor) as f64
+    };
+    let bases = crate::kin::pair_bases(st, other, me);
+    let day_min = st.clock_of(other).day_minutes();
+    let trust = st.ties.value(
+        other,
+        me,
+        TieAxis::Trust,
+        start.minute().0,
+        &bases,
+        day_min,
+        &or.mind.ties,
+    );
+    let ground = Ground {
+        kind: GroundKind::Benefit,
+        id: GroundId::named("haggle.benefit.0"),
+        weight: 0.3,
+    };
+    let asked = Ask {
+        topic: TopicId::named(&format!("price.{}", trade.good)),
+        cost,
+    };
+    let key = RollKey::new(("trade", other, me, day)).sub((trade.good, trade.count, trade.price.0));
+    match or.judge.persuade(
+        &mine,
+        &his,
+        &Attitude::new(i32::from(trust)),
+        &asked,
+        &[ground],
+        &DiceSource::new(st.seed, DiceScope::Social),
+        &key,
+    ) {
+        Ok((r, _))
+            if matches!(
+                r.outcome,
+                PersuadeOutcome::Agreed | PersuadeOutcome::AlreadyAgreed
+            ) =>
+        {
+            Ok(())
+        }
+        Ok(_) => no("trade.refused"),
+        Err(e) => Err(Done::error("trade.refused", &e)),
     }
 }
 
 impl Done {
     pub(super) fn fail(reason: &'static str) -> Done {
-        Done { ok: false, effects: Vec::new(), time: Span::ZERO, reason: CodeKey::new(reason).ok(), error: None, things: Vec::new(), money: Money::ZERO, keep: false, post: Vec::new() }
+        Done {
+            ok: false,
+            effects: Vec::new(),
+            time: Span::ZERO,
+            reason: CodeKey::new(reason).ok(),
+            error: None,
+            things: Vec::new(),
+            money: Money::ZERO,
+            keep: false,
+            post: Vec::new(),
+        }
     }
 
     /// A failure caused by an engine error: a stable code for the verdict, the text for the gap list.
     pub(super) fn error(reason: &'static str, e: &impl core::fmt::Display) -> Done {
-        Done { error: Some(e.to_string()), ..Done::fail(reason) }
+        Done {
+            error: Some(e.to_string()),
+            ..Done::fail(reason)
+        }
     }
 
     pub(super) fn ok(effects: Vec<Effect>, time: Span) -> Done {
-        Done { ok: true, effects, time, reason: None, error: None, things: Vec::new(), money: Money::ZERO, keep: false, post: Vec::new() }
+        Done {
+            ok: true,
+            effects,
+            time,
+            reason: None,
+            error: None,
+            things: Vec::new(),
+            money: Money::ZERO,
+            keep: false,
+            post: Vec::new(),
+        }
     }
 
     /// A lost contest: `done = false` with `reason`, and its effects still happen.
     pub(super) fn lost(reason: &'static str, effects: Vec<Effect>) -> Done {
-        Done { ok: false, effects, time: Span::ZERO, reason: CodeKey::new(reason).ok(), error: None, things: Vec::new(), money: Money::ZERO, keep: true, post: Vec::new() }
+        Done {
+            ok: false,
+            effects,
+            time: Span::ZERO,
+            reason: CodeKey::new(reason).ok(),
+            error: None,
+            things: Vec::new(),
+            money: Money::ZERO,
+            keep: true,
+            post: Vec::new(),
+        }
     }
 }
 
 impl ContestRoll {
     /// No contest took place: the action fails as `done` says and there is nothing to record.
     pub(super) fn none(done: Done) -> ContestRoll {
-        ContestRoll { done, degree: None, versus_degree: None, won: None }
+        ContestRoll {
+            done,
+            degree: None,
+            versus_degree: None,
+            won: None,
+        }
     }
 }
 
 /// The p6 check context of a verdict's CheckSpec, through the bridge type of we-checks (p6 2.8). The
 /// contracts record carries the tool as simple data: a value that is no `Tool` is an error.
 pub(super) fn check_ctx(spec: &CheckSpec) -> SimResult<CheckCtx> {
-    let tool = if spec.tool.is_null() { None } else { Some(serde_json::from_value::<Tool>(spec.tool.get().clone()).map_err(|e| bad("check.tool", e.to_string()))?) };
+    let tool = if spec.tool.is_null() {
+        None
+    } else {
+        Some(
+            serde_json::from_value::<Tool>(spec.tool.get().clone())
+                .map_err(|e| bad("check.tool", e.to_string()))?,
+        )
+    };
     let bridge = we_checks::CheckSpec {
         skill: spec.skill,
         difficulty: spec.difficulty,
@@ -480,8 +1380,17 @@ pub(super) fn shortage_of(e: &SimError) -> Option<RefusalCode> {
 
 /// Reports an engine error of an action once per `about` (person, verb, reason). The error text goes
 /// to the event only: in the saved key every different amount or id would be a new gap.
-pub(super) fn engine_gap(st: &mut WorldState, code: &'static str, about: &str, text: &str) -> Option<SimEvent> {
-    st.gaps.report(Gap::new(code).about(about)).then(|| SimEvent::Gap { code: format!("{code}:{about}:{text}") })
+pub(super) fn engine_gap(
+    st: &mut WorldState,
+    code: &'static str,
+    about: &str,
+    text: &str,
+) -> Option<SimEvent> {
+    st.gaps
+        .report(Gap::new(code).about(about))
+        .then(|| SimEvent::Gap {
+            code: format!("{code}:{about}:{text}"),
+        })
 }
 
 /// Reports a person whose stored data make no character sheet (an error of `sheet_of`), once per

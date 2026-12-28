@@ -10,7 +10,7 @@ use we_contracts::keys::DoorId;
 use we_contracts::scales::{DoorKind, DoorState, FastenerKind, LinkKind};
 use we_contracts::space::{Door, Link, PlaceGraph};
 use we_core::gap::{Gap, Known};
-use we_core::id::{ActorId, PlaceId};
+use we_core::id::{ActorId, ItemId, PlaceId};
 use we_core::math;
 use we_environ::dwelling::{Build, WallMat};
 
@@ -81,7 +81,13 @@ pub struct DoorActor {
 impl DoorActor {
     /// The default adult inside with no keys.
     pub fn adult() -> DoorActor {
-        DoorActor { actor: None, keys: vec![], force_n: None, inside: true, fine_hands: Some(ADULT_FINE) }
+        DoorActor {
+            actor: None,
+            keys: vec![],
+            force_n: None,
+            inside: true,
+            fine_hands: Some(ADULT_FINE),
+        }
     }
     pub fn has_key(&self, d: DoorId) -> bool {
         self.keys.contains(&d)
@@ -90,7 +96,23 @@ impl DoorActor {
 
 /// Door ids named by key items: spec "key:<door id text>".
 pub fn keys_from_specs<'a>(specs: impl IntoIterator<Item = &'a str>) -> Vec<DoorId> {
-    let mut v: Vec<DoorId> = specs.into_iter().filter_map(|s| s.strip_prefix("key:")).filter_map(|t| t.parse::<DoorId>().ok()).collect();
+    let mut v: Vec<DoorId> = specs
+        .into_iter()
+        .filter_map(|s| s.strip_prefix("key:"))
+        .filter_map(|t| t.parse::<DoorId>().ok())
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// \[NEW\] Items (chests) named by key items: spec "key:<item id text>".
+pub fn item_keys_from_specs<'a>(specs: impl IntoIterator<Item = &'a str>) -> Vec<ItemId> {
+    let mut v: Vec<ItemId> = specs
+        .into_iter()
+        .filter_map(|s| s.strip_prefix("key:"))
+        .filter_map(|t| t.parse::<ItemId>().ok())
+        .collect();
     v.sort();
     v.dedup();
     v
@@ -160,7 +182,9 @@ pub fn door_strength_n(d: &Door, g_wood: Option<f64>) -> Known<f64> {
     let (dmm, lmm) = (dm * 1000.0, lm * 1000.0);
     let per = match kind {
         FastenerKind::Screw => 108.24 * g * g * dmm * lmm,
-        FastenerKind::Nail | FastenerKind::Spike | FastenerKind::Peg | FastenerKind::Strap => 54.12 * math::powf(g, 2.5) * dmm * lmm,
+        FastenerKind::Nail | FastenerKind::Spike | FastenerKind::Peg | FastenerKind::Strap => {
+            54.12 * math::powf(g, 2.5) * dmm * lmm
+        }
     };
     let f = f64::from(n) * per;
     if !f.is_finite() {
@@ -170,7 +194,12 @@ pub fn door_strength_n(d: &Door, g_wood: Option<f64>) -> Known<f64> {
 }
 
 /// Apply a verb to a door (state machine of s09 3.4). The graph is changed only on success.
-pub fn door_act(g: &mut PlaceGraph, d: DoorId, verb: DoorVerb, a: &DoorActor) -> Option<DoorOutcome> {
+pub fn door_act(
+    g: &mut PlaceGraph,
+    d: DoorId,
+    verb: DoorVerb,
+    a: &DoorActor,
+) -> Option<DoorOutcome> {
     let door = g.doors.iter_mut().find(|x| x.id == d)?;
     Some(door_act_on(door, verb, a))
 }
@@ -180,7 +209,15 @@ pub fn door_act(g: &mut PlaceGraph, d: DoorId, verb: DoorVerb, a: &DoorActor) ->
 /// the Door effect).
 pub fn door_break(d: &Door, force_n: f64) -> DoorOutcome {
     let mut door = d.clone();
-    door_act_on(&mut door, DoorVerb::Break, &DoorActor { force_n: Some(force_n), inside: false, ..DoorActor::adult() })
+    door_act_on(
+        &mut door,
+        DoorVerb::Break,
+        &DoorActor {
+            force_n: Some(force_n),
+            inside: false,
+            ..DoorActor::adult()
+        },
+    )
 }
 
 /// The state machine of s09 3.4 on one door; the door is changed only on success.
@@ -189,7 +226,16 @@ pub fn door_act_on(door: &mut Door, verb: DoorVerb, a: &DoorActor) -> DoorOutcom
     let from = door.state;
     let mut gaps = Vec::new();
     let by_key = !a.inside && a.has_key(d);
-    let fail = |r: DoorFail| DoorOutcome { ok: false, reason: Some(r), from, state: from, sound: None, cost_s: Known::Value(0.0), gaps: vec![], strength_n: None };
+    let fail = |r: DoorFail| DoorOutcome {
+        ok: false,
+        reason: Some(r),
+        from,
+        state: from,
+        sound: None,
+        cost_s: Known::Value(0.0),
+        gaps: vec![],
+        strength_n: None,
+    };
     let (to, sound) = match verb {
         DoorVerb::Open => match from {
             DoorState::Closed => (DoorState::Open, None),
@@ -197,7 +243,10 @@ pub fn door_act_on(door: &mut Door, verb: DoorVerb, a: &DoorActor) -> DoorOutcom
             DoorState::Open => return fail(DoorFail::AlreadyOpen),
         },
         DoorVerb::Close | DoorVerb::Slam => match from {
-            DoorState::Open => (DoorState::Closed, (verb == DoorVerb::Slam).then_some(DoorSoundKind::Slam)),
+            DoorState::Open => (
+                DoorState::Closed,
+                (verb == DoorVerb::Slam).then_some(DoorSoundKind::Slam),
+            ),
             _ => return fail(DoorFail::AlreadyClosed),
         },
         DoorVerb::Lock => {
@@ -248,11 +297,29 @@ pub fn door_act_on(door: &mut Door, verb: DoorVerb, a: &DoorActor) -> DoorOutcom
                     return o;
                 }
                 Known::Value(s) if force < s => {
-                    return DoorOutcome { ok: false, reason: Some(DoorFail::Held), from, state: from, sound: Some((DoorSoundKind::Break, level)), cost_s: Known::Value(BREAK_S), gaps, strength_n: Some(s) };
+                    return DoorOutcome {
+                        ok: false,
+                        reason: Some(DoorFail::Held),
+                        from,
+                        state: from,
+                        sound: Some((DoorSoundKind::Break, level)),
+                        cost_s: Known::Value(BREAK_S),
+                        gaps,
+                        strength_n: Some(s),
+                    };
                 }
                 Known::Value(s) => {
                     door.state = DoorState::Open;
-                    return DoorOutcome { ok: true, reason: None, from, state: DoorState::Open, sound: Some((DoorSoundKind::Break, level)), cost_s: Known::Value(BREAK_S), gaps, strength_n: Some(s) };
+                    return DoorOutcome {
+                        ok: true,
+                        reason: None,
+                        from,
+                        state: DoorState::Open,
+                        sound: Some((DoorSoundKind::Break, level)),
+                        cost_s: Known::Value(BREAK_S),
+                        gaps,
+                        strength_n: Some(s),
+                    };
                 }
             }
         }
@@ -263,7 +330,16 @@ pub fn door_act_on(door: &mut Door, verb: DoorVerb, a: &DoorActor) -> DoorOutcom
     }
     let sound = sound.map(|k| (k, door_sound_db(door, k).value()));
     door.state = to;
-    DoorOutcome { ok: true, reason: None, from, state: to, sound, cost_s: cost, gaps, strength_n: None }
+    DoorOutcome {
+        ok: true,
+        reason: None,
+        from,
+        state: to,
+        sound,
+        cost_s: cost,
+        gaps,
+        strength_n: None,
+    }
 }
 
 /// Whether a link can be passed (an opening or an open door).
@@ -291,7 +367,12 @@ pub const DWELLING_DOOR_DB: f64 = 30.0;
 
 /// Sound reduction of a link, dB, with the gap if a fallback was used: an opening or open door 0; a glazed
 /// window Rw(glass) - 3; a modern dwelling entrance 30; else the door's drawn fallback (gap "no seal data").
-pub fn sound_loss_db(link: &Link, door: Option<&Door>, entrance: bool, build: Option<&Build>) -> (f64, Option<Gap>) {
+pub fn sound_loss_db(
+    link: &Link,
+    door: Option<&Door>,
+    entrance: bool,
+    build: Option<&Build>,
+) -> (f64, Option<Gap>) {
     let Some(d) = door else { return (0.0, None) };
     if link.kind == LinkKind::Opening || d.state == DoorState::Open {
         return (0.0, None);
@@ -304,7 +385,10 @@ pub fn sound_loss_db(link: &Link, door: Option<&Door>, entrance: bool, build: Op
     if entrance && d.kind == DoorKind::Door && build.is_some_and(|b| b.tech == TechTier::Modern) {
         return (DWELLING_DOOR_DB, None);
     }
-    (d.sound_loss_db, Some(Gap::new("space.door.sound.no_seal").about(d.id)))
+    (
+        d.sound_loss_db,
+        Some(Gap::new("space.door.sound.no_seal").about(d.id)),
+    )
 }
 
 /// Test frequency of the mass law, Hz [unverified].
@@ -328,7 +412,10 @@ pub fn wall_loss_db(build: &Build, k: &crate::ids::Keyer) -> (f64, Option<Gap>) 
     };
     match rho {
         Some(r) => (mass_law_db(r * build.walls.thickness_m, MASS_LAW_HZ), None),
-        None => (k.pick_range(("wall_db", build.walls.material.key()), 45.0, 50.0), Some(Gap::new("space.wall.sound.rho"))),
+        None => (
+            k.pick_range(("wall_db", build.walls.material.key()), 45.0, 50.0),
+            Some(Gap::new("space.wall.sound.rho")),
+        ),
     }
 }
 
@@ -378,15 +465,32 @@ pub fn door_sound_db(d: &Door, kind: DoorSoundKind) -> Known<f64> {
 /// \[NEW\] Sound propagation over the place graph: from a source of 'db_1m' at 'from', the level in every
 /// reachable place = db_1m - sum of link losses - 20 log10(max(1, metres)). Paths minimise the loss, then the
 /// metres; places below 'floor_db' are dropped. Window links count (sound leaks through glass).
-pub fn sound_spread(m: &SiteMap, from: PlaceId, db_1m: f64, floor_db: f64, build: Option<&Build>) -> BTreeMap<PlaceId, f64> {
+pub fn sound_spread(
+    m: &SiteMap,
+    from: PlaceId,
+    db_1m: f64,
+    floor_db: f64,
+    build: Option<&Build>,
+) -> BTreeMap<PlaceId, f64> {
     let g = &m.graph;
     let mut best: BTreeMap<PlaceId, (f64, f64)> = BTreeMap::new();
     best.insert(from, (0.0, 0.0));
     let mut done = BTreeSet::new();
     let opts = m.path_opts(true);
     loop {
-        let cur = best.iter().filter(|(p, _)| !done.contains(*p)).min_by(|a, b| a.1 .0.total_cmp(&b.1 .0).then(a.1 .1.total_cmp(&b.1 .1)).then(a.0.cmp(b.0))).map(|(p, v)| (*p, *v));
-        let Some((p, (loss, metres))) = cur else { break };
+        let cur = best
+            .iter()
+            .filter(|(p, _)| !done.contains(*p))
+            .min_by(|a, b| {
+                a.1 .0
+                    .total_cmp(&b.1 .0)
+                    .then(a.1 .1.total_cmp(&b.1 .1))
+                    .then(a.0.cmp(b.0))
+            })
+            .map(|(p, v)| (*p, *v));
+        let Some((p, (loss, metres))) = cur else {
+            break;
+        };
         done.insert(p);
         for l in g.links.iter().filter(|l| l.a == p || l.b == p) {
             let Some(q) = l.other(p) else { continue };
@@ -397,7 +501,9 @@ pub fn sound_spread(m: &SiteMap, from: PlaceId, db_1m: f64, floor_db: f64, build
             let entrance = l.door_id.is_some_and(|d| m.sealed_entrances.contains(&d));
             let (dl, _) = sound_loss_db(l, door, entrance, build);
             let cand = (loss + dl, metres + opts.weight(l));
-            let better = best.get(&q).is_none_or(|old| cand.0 < old.0 || (cand.0 == old.0 && cand.1 < old.1));
+            let better = best
+                .get(&q)
+                .is_none_or(|old| cand.0 < old.0 || (cand.0 == old.0 && cand.1 < old.1));
             if better {
                 best.insert(q, cand);
             }
@@ -417,15 +523,25 @@ fn entrance_of(m: &SiteMap, l: &Link) -> bool {
 /// The door of a scene place: a dwelling entrance first, else the first door or gate, else the first window.
 pub fn scene_link(m: &SiteMap, here: PlaceId) -> Option<DoorId> {
     let g = &m.graph;
-    let links: Vec<&Link> = g.links.iter().filter(|l| (l.a == here || l.b == here) && l.door_id.is_some()).collect();
+    let links: Vec<&Link> = g
+        .links
+        .iter()
+        .filter(|l| (l.a == here || l.b == here) && l.door_id.is_some())
+        .collect();
     let door = |l: &&Link| l.door_id.and_then(|d| g.doors.iter().find(|x| x.id == d));
     if let Some(l) = links.iter().find(|l| entrance_of(m, l)) {
         return l.door_id;
     }
-    if let Some(l) = links.iter().find(|l| door(l).is_some_and(|d| d.kind != DoorKind::Window)) {
+    if let Some(l) = links
+        .iter()
+        .find(|l| door(l).is_some_and(|d| d.kind != DoorKind::Window))
+    {
         return l.door_id;
     }
-    links.iter().find(|l| door(l).is_some_and(|d| d.kind == DoorKind::Window)).and_then(|l| l.door_id)
+    links
+        .iter()
+        .find(|l| door(l).is_some_and(|d| d.kind == DoorKind::Window))
+        .and_then(|l| l.door_id)
 }
 
 #[cfg(test)]
@@ -446,7 +562,12 @@ mod tests {
         let s = door_strength_n(&door(), None).value().unwrap();
         assert!((s - 3473.3).abs() < 0.1, "{s}");
         let mut d = door();
-        d.fastener = Some(Fastener { kind: FastenerKind::Screw, n: 2, d_m: 0.00417, l_m: 0.019 });
+        d.fastener = Some(Fastener {
+            kind: FastenerKind::Screw,
+            n: 2,
+            d_m: 0.00417,
+            l_m: 0.019,
+        });
         assert!((door_strength_n(&d, None).value().unwrap() - 3473.3).abs() < 0.1);
         let w = Door::new(DoorId(2), DoorKind::Window, DoorState::Closed);
         assert!(door_strength_n(&w, None).gap().is_some());
@@ -456,51 +577,116 @@ mod tests {
     }
 
     fn graph_with(d: Door) -> PlaceGraph {
-        PlaceGraph { seed: we_core::id::WorldSeed(1), settlement: we_core::id::SiteId { cell: we_core::id::CellId(0), nth: 0 }, places: vec![], links: vec![], doors: vec![d], home: None, work: None }
+        PlaceGraph {
+            seed: we_core::id::WorldSeed(1),
+            settlement: we_core::id::SiteId {
+                cell: we_core::id::CellId(0),
+                nth: 0,
+            },
+            places: vec![],
+            links: vec![],
+            doors: vec![d],
+            home: None,
+            work: None,
+        }
     }
 
     #[test]
     fn state_machine() {
         let mut g = graph_with(door());
-        let out = DoorActor { inside: false, ..DoorActor::adult() };
+        let out = DoorActor {
+            inside: false,
+            ..DoorActor::adult()
+        };
         let r = door_act(&mut g, DoorId(1), DoorVerb::Lock, &out).unwrap();
         assert_eq!(r.reason, Some(DoorFail::NoKey));
         let r = door_act(&mut g, DoorId(1), DoorVerb::Lock, &DoorActor::adult()).unwrap();
         assert!(r.ok && r.state == DoorState::Locked, "inside needs no key");
-        assert_eq!(door_act(&mut g, DoorId(1), DoorVerb::Open, &DoorActor::adult()).unwrap().reason, Some(DoorFail::Locked));
-        let keyed = DoorActor { inside: false, keys: vec![DoorId(1)], ..DoorActor::adult() };
+        assert_eq!(
+            door_act(&mut g, DoorId(1), DoorVerb::Open, &DoorActor::adult())
+                .unwrap()
+                .reason,
+            Some(DoorFail::Locked)
+        );
+        let keyed = DoorActor {
+            inside: false,
+            keys: vec![DoorId(1)],
+            ..DoorActor::adult()
+        };
         let r = door_act(&mut g, DoorId(1), DoorVerb::Unlock, &keyed).unwrap();
         assert!(r.ok);
         assert!((r.cost_s.value().unwrap() - 3.417).abs() < 1e-3);
         let r = door_act(&mut g, DoorId(1), DoorVerb::Open, &DoorActor::adult()).unwrap();
         assert!((r.cost_s.value().unwrap() - 1.298).abs() < 1e-3);
-        assert_eq!(door_act(&mut g, DoorId(1), DoorVerb::Open, &DoorActor::adult()).unwrap().reason, Some(DoorFail::AlreadyOpen));
+        assert_eq!(
+            door_act(&mut g, DoorId(1), DoorVerb::Open, &DoorActor::adult())
+                .unwrap()
+                .reason,
+            Some(DoorFail::AlreadyOpen)
+        );
         let r = door_act(&mut g, DoorId(1), DoorVerb::Slam, &DoorActor::adult()).unwrap();
         assert!(r.ok && r.sound.unwrap().0 == DoorSoundKind::Slam && r.sound.unwrap().1.is_some());
         assert!((r.cost_s.value().unwrap() - 1.102).abs() < 1e-3);
-        let weak = DoorActor { force_n: Some(1000.0), ..DoorActor::adult() };
+        let weak = DoorActor {
+            force_n: Some(1000.0),
+            ..DoorActor::adult()
+        };
         let r = door_act(&mut g, DoorId(1), DoorVerb::Break, &weak).unwrap();
         assert_eq!(r.reason, Some(DoorFail::Held));
         assert_eq!(r.cost_s.value(), Some(3.0));
-        let strong = DoorActor { force_n: Some(5000.0), ..DoorActor::adult() };
+        let strong = DoorActor {
+            force_n: Some(5000.0),
+            ..DoorActor::adult()
+        };
         // the pure form decides the same and leaves the door as it is
         let closed = g.doors[0].clone();
         assert_eq!(door_break(&closed, 1000.0).reason, Some(DoorFail::Held));
         let pure = door_break(&closed, 5000.0);
         assert!(pure.ok && pure.state == DoorState::Open && closed.state != DoorState::Open);
-        assert!(door_act(&mut g, DoorId(1), DoorVerb::Break, &strong).unwrap().ok);
+        assert!(
+            door_act(&mut g, DoorId(1), DoorVerb::Break, &strong)
+                .unwrap()
+                .ok
+        );
         assert_eq!(g.doors[0].state, DoorState::Open);
-        assert_eq!(door_act(&mut g, DoorId(1), DoorVerb::Ring, &DoorActor::adult()).unwrap().reason, Some(DoorFail::NoBell));
-        assert!(door_act(&mut g, DoorId(1), DoorVerb::LookOut, &DoorActor::adult()).unwrap().ok, "open door");
-        assert!(door_act(&mut g, DoorId(1), DoorVerb::Knock, &DoorActor::adult()).unwrap().cost_s.gap().is_some());
+        assert_eq!(
+            door_act(&mut g, DoorId(1), DoorVerb::Ring, &DoorActor::adult())
+                .unwrap()
+                .reason,
+            Some(DoorFail::NoBell)
+        );
+        assert!(
+            door_act(&mut g, DoorId(1), DoorVerb::LookOut, &DoorActor::adult())
+                .unwrap()
+                .ok,
+            "open door"
+        );
+        assert!(
+            door_act(&mut g, DoorId(1), DoorVerb::Knock, &DoorActor::adult())
+                .unwrap()
+                .cost_s
+                .gap()
+                .is_some()
+        );
         assert!(door_act(&mut g, DoorId(9), DoorVerb::Open, &DoorActor::adult()).is_none());
-        assert_eq!(door_seconds(DoorVerb::Ring, Some(ADULT_FINE), false).value().map(|x| (x * 1000.0).round()), Some(855.0));
+        assert_eq!(
+            door_seconds(DoorVerb::Ring, Some(ADULT_FINE), false)
+                .value()
+                .map(|x| (x * 1000.0).round()),
+            Some(855.0)
+        );
         assert!(door_seconds(DoorVerb::Open, None, false).gap().is_some());
     }
 
     #[test]
     fn insulation() {
-        let l = Link { a: PlaceId(1), b: PlaceId(2), kind: LinkKind::Window, length_m: Some(0.0), door_id: Some(DoorId(2)) };
+        let l = Link {
+            a: PlaceId(1),
+            b: PlaceId(2),
+            kind: LinkKind::Window,
+            length_m: Some(0.0),
+            door_id: Some(DoorId(2)),
+        };
         let mut w = Door::new(DoorId(2), DoorKind::Window, DoorState::Closed);
         w.glass_m = Some(0.004);
         assert_eq!(sound_loss_db(&l, Some(&w), false, None), (27.0, None));
@@ -510,11 +696,31 @@ mod tests {
         assert_eq!(db, 26.0);
         assert!(gap.is_some());
         let b = crate::graph::tests_support::build(HousingClass::Flat, TechTier::Modern);
-        let dl = Link { kind: LinkKind::Stairs, ..l.clone() };
+        let dl = Link {
+            kind: LinkKind::Stairs,
+            ..l.clone()
+        };
         assert_eq!(sound_loss_db(&dl, Some(&door()), true, Some(&b)).0, 30.0);
         assert_eq!(sound_loss_db(&dl, None, true, Some(&b)).0, 0.0);
         assert!((mass_law_db(19.0, 500.0) - 31.55).abs() < 0.1);
         assert!(impact_db_1m(KNOCK_J, KNOCK_ETA) > 60.0 && impact_db_1m(KNOCK_J, KNOCK_ETA) < 90.0);
-        assert_eq!(keys_from_specs(["key:dr_0000000000000002", "knife", "key:bad"]), vec![DoorId(2)]);
+        assert_eq!(
+            keys_from_specs(["key:dr_0000000000000002", "knife", "key:bad"]),
+            vec![DoorId(2)]
+        );
+    }
+
+    #[test]
+    fn a_key_of_a_chest_is_no_key_of_a_door() {
+        let (door, chest) = (format!("key:{}", DoorId(2)), format!("key:{}", ItemId(2)));
+        let specs = [
+            door.as_str(),
+            chest.as_str(),
+            "knife",
+            "key:bad",
+            chest.as_str(),
+        ];
+        assert_eq!(keys_from_specs(specs), vec![DoorId(2)]);
+        assert_eq!(item_keys_from_specs(specs), vec![ItemId(2)]);
     }
 }

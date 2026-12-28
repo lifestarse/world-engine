@@ -48,7 +48,10 @@ pub struct CalendarConfig {
 
 impl Default for CalendarConfig {
     fn default() -> Self {
-        CalendarConfig { kind: CalendarKind::SolarUniform, week_len: 7 }
+        CalendarConfig {
+            kind: CalendarKind::SolarUniform,
+            week_len: 7,
+        }
     }
 }
 
@@ -69,10 +72,22 @@ pub fn calendar_day(sys: &PlanetSystem) -> CalendarDay {
     match sys.spin.solar_day_s {
         Some(s) if s <= year / 4.0 => {
             let min = MIN_CALENDAR_DAY_H * 3600.0;
-            let cycles = if s < min { ((min / s) - 1e-9).ceil().max(1.0) as u32 } else { 1 };
-            CalendarDay { day_s: s * f64::from(cycles), conventional: false, solar_cycles: cycles }
+            let cycles = if s < min {
+                ((min / s) - 1e-9).ceil().max(1.0) as u32
+            } else {
+                1
+            };
+            CalendarDay {
+                day_s: s * f64::from(cycles),
+                conventional: false,
+                solar_cycles: cycles,
+            }
         }
-        _ => CalendarDay { day_s: CONVENTIONAL_DAY_S, conventional: true, solar_cycles: 1 },
+        _ => CalendarDay {
+            day_s: CONVENTIONAL_DAY_S,
+            conventional: true,
+            solar_cycles: 1,
+        },
     }
 }
 
@@ -150,15 +165,24 @@ impl Calendar {
                     months = (math::round_half_even(year / syn) as i64).clamp(2, 24) as u32;
                 }
                 let signed = main.n_ecl - sys.orbit.n;
-                let elong0 = crate::sky::moon_vector(sys, main, 0.0).lon - crate::sky::sun_vector(sys, 0.0).lon;
+                let elong0 = crate::sky::moon_vector(sys, main, 0.0).lon
+                    - crate::sky::sun_vector(sys, 0.0).lon;
                 // Last t <= 0 with elongation = 0 mod 2 pi (mean lunation).
                 let phase = pymod(elong0, TAU);
-                let back = if signed > 0.0 { phase / rate } else { pymod(-phase, TAU) / rate };
+                let back = if signed > 0.0 {
+                    phase / rate
+                } else {
+                    pymod(-phase, TAU) / rate
+                };
                 new_moon0 = Some(-back);
             }
         }
         let months = months.clamp(1, (days_per_year.floor() as u32).max(1));
-        let sign = if sys.spin.omega_solar < 0.0 { -1.0 } else { 1.0 };
+        let sign = if sys.spin.omega_solar < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
         let weather_day_h = match sys.spin.solar_day_s {
             Some(s) if !cd.conventional && s / 3600.0 <= FAST_DAY_MAX_H => {
                 (math::round_half_even(cd.day_s / 3600.0) as u32).max(1)
@@ -169,7 +193,11 @@ impl Calendar {
         let m_eq = mean_from_true(-o.varpi, o.e);
         let t_eq = pymod(m_eq - o.m0, TAU) / o.n;
         let equinox_offset_s = if t_eq > 0.0 { t_eq - year } else { t_eq };
-        let kind = if synodic.is_none() { CalendarKind::SolarUniform } else { cfg.kind };
+        let kind = if synodic.is_none() {
+            CalendarKind::SolarUniform
+        } else {
+            cfg.kind
+        };
         Calendar {
             kind,
             week_len: cfg.week_len.max(1),
@@ -248,7 +276,9 @@ impl Calendar {
 
     /// Lunation containing a day.
     pub fn lunation_of_day(&self, day: i64) -> i64 {
-        let Some((syn, off)) = self.syn_days() else { return day };
+        let Some((syn, off)) = self.syn_days() else {
+            return day;
+        };
         let mut k = ((day as f64 + 0.5 - off) / syn).floor() as i64;
         for _ in 0..FIXUP_STEPS {
             if k < i64::MAX - 1 && self.lunation_start(k + 1) <= day {
@@ -288,7 +318,10 @@ impl Calendar {
         let lon = within(lon_deg, -360.0, 360.0, "lon_deg")?;
         let x = (t + self.lon_shift_s(lon)) / self.day_s;
         if !(x.abs() <= MAX_CALENDAR_DAYS) {
-            return Err(crate::error::invalid("t", "beyond the calendar range (|day| > 2^50)"));
+            return Err(crate::error::invalid(
+                "t",
+                "beyond the calendar range (|day| > 2^50)",
+            ));
         }
         let (day, frac) = self.day_index_at(t, lon);
         let (year, month, months_in_year, dom, doy, diy, dim) = match self.kind {
@@ -306,7 +339,15 @@ impl Calendar {
                 while month < months - 1 && start(month + 1) <= doy {
                     month += 1;
                 }
-                (year, month, months, doy - start(month), doy, length, start(month + 1) - start(month))
+                (
+                    year,
+                    month,
+                    months,
+                    doy - start(month),
+                    doy,
+                    length,
+                    start(month + 1) - start(month),
+                )
             }
             CalendarKind::Lunar => {
                 let k = self.lunation_of_day(day);
@@ -380,7 +421,10 @@ impl Calendar {
 
     /// Time base of this calendar for an epoch.
     pub fn time_base(&self, epoch: Epoch) -> TimeBase {
-        TimeBase { epoch, equinox_offset_s: self.equinox_offset_s }
+        TimeBase {
+            epoch,
+            equinox_offset_s: self.equinox_offset_s,
+        }
     }
 }
 
@@ -410,6 +454,11 @@ impl TimeBase {
     pub fn weather_hour_index(&self, at: Instant) -> i64 {
         self.weather_h(at).floor() as i64
     }
+    /// Index of the first weather hour that begins at or after `at`: the exact partner of
+    /// `instant_of_weather_h`. Asked at both ends of a day, neighbouring days share out the hours.
+    pub fn weather_hour_from(&self, at: Instant) -> i64 {
+        self.weather_hour_index(at.saturating_add(Span::ms(-1))) + 1
+    }
     /// The instant of sky time t.
     pub fn instant_of_sky_t(&self, t_s: f64) -> SkyResult<Instant> {
         Ok(self.epoch.instant_at_seconds(t_s)?)
@@ -419,13 +468,17 @@ impl TimeBase {
     pub fn instant_of_weather_h(&self, h: f64) -> SkyResult<Instant> {
         let h = fin(h, "weather_h")?;
         let t = h * 3600.0 + self.equinox_offset_s;
-        let mut at = self.instant_of_sky_t(t).map_err(|_| SkyError::Time(we_core::time::TimeError::OutOfRange))?;
+        let mut at = self
+            .instant_of_sky_t(t)
+            .map_err(|_| SkyError::Time(we_core::time::TimeError::OutOfRange))?;
         // Rounding to the millisecond grid can land just before h; step forward (at most a few ms).
         for _ in 0..4 {
             if self.weather_h(at) >= h {
                 break;
             }
-            at = at.checked_add(Span::ms(1)).ok_or(SkyError::Time(we_core::time::TimeError::OutOfRange))?;
+            at = at
+                .checked_add(Span::ms(1))
+                .ok_or(SkyError::Time(we_core::time::TimeError::OutOfRange))?;
         }
         Ok(at)
     }

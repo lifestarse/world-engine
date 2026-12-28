@@ -1,9 +1,15 @@
-//! Steps, breaks off and settles long acts, applies act contracts to the world and runs the day upkeep of acts.
+//! Steps, breaks off and settles long acts, applies act contracts to the world, tells the witnesses and runs the day
+//! upkeep of acts.
 
 use super::*;
+use we_acts::NoticeRec;
+use we_acts_material::land;
+use we_contracts::effect::{Effect, FactRef, KnowSource};
+use we_contracts::keys::VerbKey;
+use we_contracts::scales::MemorySource;
+use we_mind::mind::mood::{remember, MemoryEvent};
 
 impl<S: EventStore> Engine<S> {
-
     /// Applies the contract effects of an act done at once to the world state, then settles what
     /// the act made (`settle_made`).
     /// `residue_makes`: the act was staged on a material family, whose residue makes the things
@@ -48,7 +54,12 @@ impl<S: EventStore> Engine<S> {
         self.apply_contract_batch(&kept, at, code);
     }
 
-    pub(super) fn apply_contract_batch(&mut self, batch: &[we_contracts::effect::Effect], at: Instant, code: &'static str) {
+    pub(super) fn apply_contract_batch(
+        &mut self,
+        batch: &[we_contracts::effect::Effect],
+        at: Instant,
+        code: &'static str,
+    ) {
         if batch.is_empty() {
             return;
         }
@@ -69,7 +80,12 @@ impl<S: EventStore> Engine<S> {
     /// `world.acts.late`). `act`: the number of the act; the store commits all long acts that end in one
     /// moment before the first of them is settled, and the records of the others wait for their own
     /// report. None = the store has only the records of this act.
-    pub(super) fn settle_made(&mut self, contract: &[we_contracts::effect::Effect], residue_makes: bool, act: Option<u64>) {
+    pub(super) fn settle_made(
+        &mut self,
+        contract: &[we_contracts::effect::Effect],
+        residue_makes: bool,
+        act: Option<u64>,
+    ) {
         let (made, others): (Vec<_>, Vec<_>) = self
             .st
             .acts
@@ -223,7 +239,7 @@ impl<S: EventStore> Engine<S> {
     /// `typed::food_contract`), then the typed effects the contract has no variant for
     /// (`route_late`), then its end as an event. An act that stopped unfinished leaves its attended
     /// work with it, whoever stopped it: the residue held for its end (products, food states, needs,
-    /// moods) is dropped. Not so the residue of an act that is done, whatever he does next, and that
+    /// moods) is dropped, and so is the held outcome of a social act: a song broken off pleases nobody. Not so the residue of an act that is done, whatever he does next, and that
     /// of land work, whose step was done on the plot when it started (DECISIONS 47). Called before
     /// the processes are swept.
     /// `facts`: those of the re-check; None = an actor who is not a person.
@@ -240,7 +256,12 @@ impl<S: EventStore> Engine<S> {
             .acts
             .processes
             .get(&rep.id)
-            .map_or((None, false), |p| (Some(p.n), p.family.as_str() == we_acts_material::common::LAND));
+            .map_or((None, false), |p| {
+                (
+                    Some(p.n),
+                    p.family.as_str() == we_acts_material::common::LAND,
+                )
+            });
         let kept = rep.state == ProcState::Done || (rep.state == ProcState::Stopped && land);
         if let Some(n) = n.filter(|_| staged && kept) {
             self.keep_residue(rep.actor, n);
@@ -257,7 +278,177 @@ impl<S: EventStore> Engine<S> {
         self.apply_late_contract(&contract, staged, end, code);
         self.settle_made(&contract, staged, n);
         self.route_late(rep, staged, facts, at);
+        let since = self
+            .st
+            .acts
+            .processes
+            .get(&rep.id)
+            .map_or(at, |p| p.started_at);
+        self.note_deed(&rep.noticed, since, at);
+        if rep.state != ProcState::Going {
+            let held = self.acts_ext.held_social.remove(&rep.id);
+            if let Some(h) = held.filter(|_| rep.state == ProcState::Done) {
+                let why = match self.settle_outcome(&h, at) {
+                    SocialEnd { ok: true, .. } => None,
+                    SocialEnd { refusal: None, .. } => {
+                        Some("came to nothing at its end".to_string())
+                    }
+                    SocialEnd {
+                        refusal: Some(r), ..
+                    } => Some(format!("refused at its end: {}", r.key())),
+                };
+                if let Some(why) = why {
+                    self.gap("world.acts.social", format!("{}: {why}", h.cls.as_str()));
+                }
+            }
+            let frame = self
+                .st
+                .acts
+                .processes
+                .get(&rep.id)
+                .map(|p| p.plan.frame.clone());
+            if let (ProcState::Done, Some(p), Some(af)) = (rep.state, rep.actor.person(), frame) {
+                self.keep_promises(p, &af);
+            }
+        }
         self.emit_long_act(rep);
+    }
+
+    /// Whoever noticed an act remembers it and knows who did it: one memory and one fact for the whole act, though a
+    /// long one is noticed at every moment. `since`: when the act began, `at`: now.
+    pub(crate) fn note_deed(&mut self, noticed: &[NoticeRec], since: Instant, at: Instant) {
+        for n in noticed {
+            let (Some(who), Some(by)) = (n.observer.person(), n.actor.person()) else {
+                continue;
+            };
+            let Ok(kind) = VerbKey::new(n.class.as_str()) else {
+                self.gap(
+                    "world.acts.notice",
+                    format!("{}: no name for a memory", n.class.as_str()),
+                );
+                continue;
+            };
+            let Some(events) = self
+                .st
+                .people
+                .get_mut(who)
+                .filter(|p| p.core.alive)
+                .map(|p| &mut p.mind.events)
+            else {
+                continue;
+            };
+            let from = since.minute().0;
+            if events
+                .iter()
+                .any(|e| e.kind == kind && e.who == Some(by) && e.m >= from)
+            {
+                continue;
+            }
+            let m = at.minute().0;
+            let seen = MemoryEvent {
+                m,
+                kind,
+                who: Some(by),
+                weight: 1,
+                dp: 0,
+            };
+            remember(events, seen, m, &self.or.mind.mood);
+            let deed = format!(
+                "saw.{}.{}",
+                n.class.as_str(),
+                TargetRef::Actor(n.actor).fact_word()
+            );
+            let Some(fact) = fact_key(&deed) else {
+                self.gap("world.acts.notice", format!("{deed}: no fact key"));
+                continue;
+            };
+            let learnt = Effect::Learn {
+                who,
+                fact: FactRef {
+                    fact,
+                    value: SimpleValue::flag(true),
+                    topic: None,
+                },
+                source: KnowSource {
+                    kind: MemorySource::Seen,
+                    from: None,
+                },
+            };
+            match we_sim::apply_effects(&mut self.st, &self.or, &[learnt], None, at) {
+                Ok(ev) => self.log_sim(ev),
+                Err(e) => self.gap("world.acts.notice", e.to_string()),
+            }
+        }
+    }
+
+    /// Tells the land store what the hazards did to open ground since the last call: the sheaves lying there and their
+    /// lots at once, the plot as soon as its day is ticked (`LandStore::strike`). A world that never used the land has
+    /// nothing to lose. Sheaves carried away before the strike keep their lot: it follows them, not the field.
+    pub(crate) fn ground_struck(&mut self) {
+        let strikes = std::mem::take(&mut self.st.ground_struck);
+        if strikes.is_empty() {
+            return;
+        }
+        let id = match FamilyId::new(we_acts_material::common::LAND) {
+            Ok(id) => id,
+            Err(e) => {
+                self.gap("world.acts.families", e.to_string());
+                return;
+            }
+        };
+        if !self.st.acts.family_state.contains_key(&id) {
+            return;
+        }
+        let acts = Arc::clone(&self.acts);
+        let Some(fam) = acts.registry.material_of(&id) else {
+            self.gap("world.acts.families", "the land family is not registered");
+            return;
+        };
+        acts.load_states(&self.st.acts);
+        for s in strikes {
+            let share = land::sheaves_lost(&s.harm);
+            let lying: Vec<ItemId> = self
+                .st
+                .items
+                .at_place(s.place)
+                .into_iter()
+                .filter(|it| it.spec.as_str() == typed::SHEAVES)
+                .map(|it| it.id)
+                .collect();
+            for item in lying.into_iter().filter(|_| share > 0.0) {
+                let lots: Vec<(u64, land::Lot)> = fam.with_land(|x| {
+                    x.lots
+                        .iter()
+                        .filter(|(_, l)| l.grain_kg > 0.0)
+                        .map(|(k, l)| (*k, l.clone()))
+                        .collect()
+                });
+                // Found by the weight, so before the sheaves lose any.
+                let lot = self
+                    .st
+                    .items
+                    .get(item)
+                    .and_then(|it| typed::lot_of(it, &lots, s.place));
+                if let Some(lot) = lot {
+                    fam.with_land(|x| x.lose_from_lot(lot, share));
+                }
+                if share >= 1.0 {
+                    self.st.remove_item(item);
+                } else if let Some(it) = self.st.items.get_mut(item) {
+                    it.mass_kg *= 1.0 - share;
+                }
+            }
+            let day = s.at.minute().0.div_euclid(we_core::time::STD_DAY_MINUTES);
+            fam.with_land(|x| {
+                x.strike(land::LaStrike {
+                    day,
+                    place: TargetRef::Place(s.place),
+                    harm: s.harm,
+                })
+            });
+        }
+        self.st.acts.keep_family(fam);
+        self.settle_adapters(&acts, "ground struck by a hazard");
     }
 
     /// Unties the residue held for the end of act `n` from its actor: it lands at its time, also when
@@ -279,20 +470,37 @@ impl<S: EventStore> Engine<S> {
     /// Sleep is the exception: `Effect::Need` puts the person to sleep from now on for the length
     /// of the act, and here that time is already over. Applying it would make him sleep it a
     /// second time, so it is the gap `world.acts.effect` instead.
-    pub(super) fn route_late(&mut self, rep: &ProcessReport, staged: bool, facts: Option<&we_acts::Facts>, at: Instant) {
+    pub(super) fn route_late(
+        &mut self,
+        rep: &ProcessReport,
+        staged: bool,
+        facts: Option<&we_acts::Facts>,
+        at: Instant,
+    ) {
         let Some(p) = self.st.acts.processes.get(&rep.id) else {
-            self.gap("world.acts.effect", format!("{:?}: reported, not in the acts store", rep.id));
+            self.gap(
+                "world.acts.effect",
+                format!("{:?}: reported, not in the acts store", rep.id),
+            );
             return;
         };
         let verb = p.plan.frame.cls.as_str().to_string();
         let typed_food = staged && p.family.as_str() == we_acts_material::common::FOOD;
-        let (slept, rest): (Vec<we_acts::ActEffect>, Vec<we_acts::ActEffect>) = rep
-            .effects
-            .iter()
-            .cloned()
-            .partition(|e| matches!(e, we_acts::ActEffect::Need { need: we_acts::BodyNeed::Sleep, .. }));
+        let (slept, rest): (Vec<we_acts::ActEffect>, Vec<we_acts::ActEffect>) =
+            rep.effects.iter().cloned().partition(|e| {
+                matches!(
+                    e,
+                    we_acts::ActEffect::Need {
+                        need: we_acts::BodyNeed::Sleep,
+                        ..
+                    }
+                )
+            });
         if !slept.is_empty() {
-            self.gap("world.acts.effect", format!("{verb}:need:sleep: the time of the long act is over"));
+            self.gap(
+                "world.acts.effect",
+                format!("{verb}:need:sleep: the time of the long act is over"),
+            );
         }
         // The acts store lowers the effects of an actor without facts against the same ones.
         let human = we_acts::human_facts();
@@ -320,7 +528,10 @@ impl<S: EventStore> Engine<S> {
             actor: rep.actor,
             process: rep.id,
             end: end.to_string(),
-            refused: rep.refused.as_ref().map(|r| crate::scene::kind_code(&r.reason)),
+            refused: rep
+                .refused
+                .as_ref()
+                .map(|r| crate::scene::kind_code(&r.reason)),
         });
     }
 
@@ -335,7 +546,10 @@ impl<S: EventStore> Engine<S> {
             self.gap("world.acts.family_state", format!("{what}: {fault}"));
         }
         if !held.is_empty() {
-            self.gap("world.dispatch.held_state", format!("{what}: {}", held.join("; ")));
+            self.gap(
+                "world.dispatch.held_state",
+                format!("{what}: {}", held.join("; ")),
+            );
         }
         acts.release_states();
     }
@@ -349,25 +563,48 @@ impl<S: EventStore> Engine<S> {
     /// the skip passed; the families then catch up the days before it. `closes` is the day the acts logged
     /// since the last call were done on: the day before `day` at a midnight, the day a long skip began on,
     /// for nobody acts during a skip. The food states and the water of things that are gone
-    /// go too: the sync of a person's gear with the item registry removes items without an act.
+    /// go too: the sync of a person's gear with the item registry removes items without an act. All food ages by the
+    /// air it lay in since it was last looked at (`age_food`), and offers nobody can answer any more are gone.
     pub(crate) fn acts_day(&mut self, at: Instant, day: i64, closes: i64) {
+        // A strike of a path that did not go through the clock.
+        self.ground_struck();
         self.burn_elements(at);
         let items = &self.st.items;
         self.acts_ext.food.retain(|id, _| items.get(*id).is_some());
-        self.acts_ext.elements.retain_items(|id| items.get(id).is_some());
+        self.acts_ext
+            .elements
+            .retain_items(|id| items.get(id).is_some());
+        self.st.food_aged.retain(|id, _| items.get(*id).is_some());
+        self.age_food(at);
+        self.prune_offers(at);
         let acts = Arc::clone(&self.acts);
         match acts.registry.families() {
             Ok(fams) => {
                 // The store is taken out for the upkeep so that the weather adapter can read
                 // the rest of the engine.
                 let mut store = std::mem::take(&mut self.st.acts);
-                let world = DayWorld { eng: self, sites: Default::default(), misses: Default::default() };
-                store.daily(&fams, &we_acts::DailyCtx { day, now: at, world: &world });
+                let world = DayWorld {
+                    eng: self,
+                    sites: Default::default(),
+                    hours: Default::default(),
+                    misses: Default::default(),
+                };
+                store.daily(
+                    &fams,
+                    &we_acts::DailyCtx {
+                        day,
+                        now: at,
+                        world: &world,
+                    },
+                );
                 let misses = world.misses.into_inner();
                 self.st.acts = store;
                 if !misses.is_empty() {
                     let list: Vec<String> = misses.into_iter().collect();
-                    self.gap("world.acts.daily", format!("day {day}: weather unknown at {}", list.join(", ")));
+                    self.gap(
+                        "world.acts.daily",
+                        format!("day {day}: weather unknown at {}", list.join(", ")),
+                    );
                 }
                 self.settle_adapters(&acts, "day upkeep");
             }

@@ -87,6 +87,8 @@ we-core that -4 is never rolled, would settle it.
 * One attempt: `ActsStore::attempt(&AttemptCtx, &mut IdAlloc, actor, &Facts, &ActFrame) -> AttemptReport`
   (`report.contract` goes to `apply_effects` without its `Effect::Trace` rows, whose traces the store has laid; `report.effects` to the owners of the typed-only variants,
   `report.events` to the record through `ActEvent::envelope`, `report.noticed` to perception).
+  [28 Dec 2026, fix/r11-links, DECISIONS 91; not built yet: in the world too what an actor notices reaches his knowledge, and the menu, the free acts and the
+  acts of a scene take one common path.]
 * Scenes: pass `AttemptCtx.step_s = Some(step)`; long or durative acts become processes; call
   `advance_processes` once per moment and `sweep_processes` after routing the reports. The contract of a `ProcessReport` was planned
   when the act started: pass it through `we_sim::effects::settle_late` first and record what that leaves out as gaps.

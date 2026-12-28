@@ -10,8 +10,14 @@ pub(crate) fn native_model(natives: &[(u64, f64)]) -> Arc<we_cosmos::PlanetModel
     use we_contracts::keys::SpeciesId;
     use we_contracts::world::{Biosphere, CosmicYear};
     use we_cosmos::{CosmosConfig, PlanetCosmosService};
-    let cosmos = PlanetCosmosService::new(CosmosConfig { subdiv: 2, ..CosmosConfig::default() }).unwrap();
-    let planet = cosmos.try_genesis_world(we_core::id::WorldSeed(1), &GenesisSpec::default()).unwrap();
+    let cosmos = PlanetCosmosService::new(CosmosConfig {
+        subdiv: 2,
+        ..CosmosConfig::default()
+    })
+    .unwrap();
+    let planet = cosmos
+        .try_genesis_world(we_core::id::WorldSeed(1), &GenesisSpec::default())
+        .unwrap();
     let mut model = we_cosmos::assemble(&cosmos, &planet).unwrap();
     let species = natives.iter().map(|(id, manipulator)| SpeciesProfile {
         species_id: SpeciesId(*id),
@@ -58,7 +64,10 @@ fn bread_and_knife(
     let me = ActorId::Person(who);
     // Free hands: whatever genesis put in them goes to the bag.
     empty_hands(&mut e, who);
-    let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+    let hand = ItemAt::Person {
+        slot: PersonSlot::Hand,
+        holder: me,
+    };
     let bread = e.st.items.create(
         &mut e.st.ids,
         ItemKind::Food,
@@ -77,7 +86,9 @@ fn bread_and_knife(
         hand,
         Some(me),
     );
-    let c = e.attach(who, crate::control::ControlMode::External).unwrap();
+    let c = e
+        .attach(who, crate::control::ControlMode::External)
+        .unwrap();
     let obs = e.observe(c).unwrap();
     let h = |id| {
         let s = e.sessions.get(&c).unwrap();
@@ -97,15 +108,34 @@ fn frame(class: &str, roles: &[(we_contracts::scales::Role, EntityRef)]) -> Fram
         class: ClassId::new(class).unwrap(),
         roles: roles.iter().cloned().collect(),
         amount: None,
+        topic: None,
+        due_days: None,
     }
 }
 
 /// A world as in `bread_and_knife` in which the person has hardly an eye for things, so that many of
 /// his looks at the bread fail, and the frame of such a look: it takes nothing and changes nothing.
-fn poor_eye(seed: u64) -> (Engine<we_core::record::MemStore>, ControllerId, PersonId, Frame) {
+fn poor_eye(
+    seed: u64,
+) -> (
+    Engine<we_core::record::MemStore>,
+    ControllerId,
+    PersonId,
+    Frame,
+) {
     let (mut e, c, who, _, bread, _) = bread_and_knife(seed);
-    e.st.people.get_mut(who).unwrap().mind.learned.insert(we_core::scale::SkillId::ATTENTION, 5);
-    (e, c, who, frame("look", &[(we_contracts::scales::Role::Patient, bread)]))
+    e.st.people
+        .get_mut(who)
+        .unwrap()
+        .mind
+        .learned
+        .insert(we_core::scale::SkillId::ATTENTION, 5);
+    (
+        e,
+        c,
+        who,
+        frame("look", &[(we_contracts::scales::Role::Patient, bread)]),
+    )
 }
 
 /// s11 3.9: a free act is felt by the degree of its roll. One that was tried and failed is not a
@@ -115,16 +145,26 @@ fn a_free_act_is_felt_by_its_degree() {
     let (mut e, c, who, look) = poor_eye(72);
     let mut seen = BTreeSet::new();
     for _ in 0..200 {
-        let r = e.dispatch_free(c, who, &look);
+        let r = e.dispatch_free(c, who, &look, None);
         assert_eq!(r.refusal, None, "gaps {:?}", e.st.gaps);
-        let degree = e.st.acts.log.last().unwrap().degree.expect("a look is rolled").value();
+        let degree =
+            e.st.acts
+                .log
+                .last()
+                .unwrap()
+                .degree
+                .expect("a look is rolled")
+                .value();
         let felt = match degree {
             2 | 3 => r.feel == Feel::Done,
             1 => r.feel == Feel::DoneSlow,
             -1 => r.feel == Feel::Partial,
             _ => matches!(r.feel, Feel::Partial | Feel::Spoiled),
         };
-        assert!(felt && r.done == (degree >= 1) && !r.going, "degree {degree}: {r:?}");
+        assert!(
+            felt && r.done == (degree >= 1) && !r.going,
+            "degree {degree}: {r:?}"
+        );
         seen.insert(degree);
     }
     assert!(seen.contains(&1) && seen.contains(&-1), "{seen:?}");
@@ -138,16 +178,29 @@ fn the_view_tells_a_failed_free_act_from_a_refused_one() {
     let (mut e, c, _, look) = poor_eye(72);
     for _ in 0..40 {
         e.run_until_decision(Span::minutes(5)).unwrap();
-        e.submit(c, Intent { choice: Choice::Free(look.clone()), ..Intent::wait() }).unwrap();
+        e.submit(
+            c,
+            Intent {
+                choice: Choice::Free(look.clone()),
+                ..Intent::wait()
+            },
+        )
+        .unwrap();
         let row = e.st.acts.log.last().expect("the look is in the log");
         let degree = row.degree.expect("a look is rolled").value();
         let view = e.sessions[&c].inbox.results.last().expect("a view");
         assert_eq!((view.verb.as_str(), view.refusal), ("look", None));
         if degree >= 1 {
-            assert!(matches!(view.feel, Feel::Done | Feel::DoneSlow), "{degree}: {view:?}");
+            assert!(
+                matches!(view.feel, Feel::Done | Feel::DoneSlow),
+                "{degree}: {view:?}"
+            );
             continue;
         }
-        assert!(matches!(view.feel, Feel::Partial | Feel::Spoiled), "{degree}: {view:?}");
+        assert!(
+            matches!(view.feel, Feel::Partial | Feel::Spoiled),
+            "{degree}: {view:?}"
+        );
         return;
     }
     panic!("no look failed: {:?}", e.st.acts.log);
@@ -177,17 +230,19 @@ fn the_body_fills_the_grasp_slots_manual_factor_and_walking_speed() {
     let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
     let facts = e.act_facts(who, &cat);
     assert!(facts.check().is_ok(), "{:?}", facts.check());
-    let held: Vec<TargetRef> = e
-        .st
-        .items
-        .on(ActorId::Person(who))
-        .iter()
-        .filter(|it| it.at.in_hand_of(ActorId::Person(who)))
-        .map(|it| TargetRef::Item(it.id))
-        .collect();
+    let held: Vec<TargetRef> =
+        e.st.items
+            .on(ActorId::Person(who))
+            .iter()
+            .filter(|it| it.at.in_hand_of(ActorId::Person(who)))
+            .map(|it| TargetRef::Item(it.id))
+            .collect();
     assert_eq!(held.len(), 2);
     assert!(held.contains(&TargetRef::Item(bread)));
-    let (first, second) = (held.iter().min().unwrap().clone(), held.iter().max().unwrap().clone());
+    let (first, second) = (
+        held.iter().min().unwrap().clone(),
+        held.iter().max().unwrap().clone(),
+    );
     assert_eq!(
         facts.body.slots,
         Some(vec![
@@ -206,8 +261,15 @@ fn the_body_fills_the_grasp_slots_manual_factor_and_walking_speed() {
     let b = e.st.people.get(who).and_then(|p| p.body.as_ref()).unwrap();
     let p = &e.or.body;
     let ctx = e.st.step_ctx(who, e.st.now);
-    assert_eq!(facts.body.manual, 1.0 / b.caps(&ctx, p).fine.max(p.cfg.manual_floor));
-    assert!(facts.body.manual.is_finite() && facts.body.manual >= 1.0, "manual {}", facts.body.manual);
+    assert_eq!(
+        facts.body.manual,
+        1.0 / b.caps(&ctx, p).fine.max(p.cfg.manual_floor)
+    );
+    assert!(
+        facts.body.manual.is_finite() && facts.body.manual >= 1.0,
+        "manual {}",
+        facts.body.manual
+    );
 }
 
 #[test]
@@ -233,14 +295,26 @@ fn numb_hands_and_alcohol_slow_manual_work() {
 fn empty_hands(e: &mut Engine<we_core::record::MemStore>, who: PersonId) {
     use we_contracts::items::ItemAt;
     let me = ActorId::Person(who);
-    let held: Vec<_> = e.st.items.on(me).iter().filter(|it| it.at.in_hand_of(me)).map(|it| it.id).collect();
+    let held: Vec<_> =
+        e.st.items
+            .on(me)
+            .iter()
+            .filter(|it| it.at.in_hand_of(me))
+            .map(|it| it.id)
+            .collect();
     for id in held {
-        e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: we_contracts::scales::PersonSlot::Bag, holder: me };
+        e.st.items.get_mut(id).unwrap().at = ItemAt::Person {
+            slot: we_contracts::scales::PersonSlot::Bag,
+            holder: me,
+        };
     }
 }
 
 /// The facts of a person, checked against the contract, and the use of the right and left hand.
-fn hands_of(e: &mut Engine<we_core::record::MemStore>, who: PersonId) -> (we_acts::Facts, SlotUse, SlotUse) {
+fn hands_of(
+    e: &mut Engine<we_core::record::MemStore>,
+    who: PersonId,
+) -> (we_acts::Facts, SlotUse, SlotUse) {
     use we_contracts::validate::Record;
     let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
     let facts = e.act_facts(who, &cat);
@@ -260,14 +334,23 @@ fn a_two_handed_thing_fills_both_hands() {
     empty_hands(&mut e, who);
     let me = ActorId::Person(who);
     let (free, right, left) = hands_of(&mut e, who);
-    assert_eq!((free.body.free_hands, right, left), (2, SlotUse::Free, SlotUse::Free));
+    assert_eq!(
+        (free.body.free_hands, right, left),
+        (2, SlotUse::Free, SlotUse::Free)
+    );
 
-    let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+    let hand = ItemAt::Person {
+        slot: PersonSlot::Hand,
+        holder: me,
+    };
     let plank = put(&mut e, ItemKind::Float, "plank", 6.0, hand, Some(me));
     e.st.items.get_mut(plank).unwrap().grips = 2;
     let that = TargetRef::Item(plank);
     let (facts, right, left) = hands_of(&mut e, who);
-    assert_eq!((right, left), (SlotUse::Holds(that.clone()), SlotUse::Holds(that.clone())));
+    assert_eq!(
+        (right, left),
+        (SlotUse::Holds(that.clone()), SlotUse::Holds(that.clone()))
+    );
     assert_eq!(facts.body.free_hands, 0);
     assert_eq!(facts.hands_for(&[]), 0);
     assert_eq!(facts.hands_for(&[&that]), 2);
@@ -288,20 +371,39 @@ fn a_hand_whose_arm_does_not_work_is_lost() {
         let (mut e, _c, who, bread, _, _) = bread_and_knife(70);
         empty_hands(&mut e, who);
         let now = e.st.now;
-        let mut w = Wound::new(WoundId(1), BodyPart::LeftArm, we_contracts::scales::WoundKind::Cut, 3, 0.0, now);
+        let mut w = Wound::new(
+            WoundId(1),
+            BodyPart::LeftArm,
+            we_contracts::scales::WoundKind::Cut,
+            3,
+            0.0,
+            now,
+        );
         let hurt = |e: &mut Engine<we_core::record::MemStore>, w: &Wound| {
-            e.st.people.get_mut(who).unwrap().body.as_mut().unwrap().wounds = vec![w.clone()];
+            e.st.people
+                .get_mut(who)
+                .unwrap()
+                .body
+                .as_mut()
+                .unwrap()
+                .wounds = vec![w.clone()];
         };
         // The wound alone leaves the hand its use.
         hurt(&mut e, &w);
         let (facts, right, left) = hands_of(&mut e, who);
-        assert_eq!((facts.body.free_hands, right, left), (2, SlotUse::Free, SlotUse::Free));
+        assert_eq!(
+            (facts.body.free_hands, right, left),
+            (2, SlotUse::Free, SlotUse::Free)
+        );
 
         w.tourniquet_s = tourniquet_s;
         w.limb_told = limb_told;
         hurt(&mut e, &w);
         let (facts, right, left) = hands_of(&mut e, who);
-        assert_eq!((facts.body.free_hands, right, left), (1, SlotUse::Free, SlotUse::Lost));
+        assert_eq!(
+            (facts.body.free_hands, right, left),
+            (1, SlotUse::Free, SlotUse::Lost)
+        );
         assert_eq!(facts.hands_for(&[]), 1);
 
         // With the right arm hurt instead, what is held is in the left hand; a two-handed
@@ -310,11 +412,17 @@ fn a_hand_whose_arm_does_not_work_is_lost() {
         hurt(&mut e, &w);
         let me = ActorId::Person(who);
         let it = e.st.items.get_mut(bread).unwrap();
-        it.at = we_contracts::items::ItemAt::Person { slot: we_contracts::scales::PersonSlot::Hand, holder: me };
+        it.at = we_contracts::items::ItemAt::Person {
+            slot: we_contracts::scales::PersonSlot::Hand,
+            holder: me,
+        };
         it.grips = 2;
         let that = TargetRef::Item(bread);
         let (facts, right, left) = hands_of(&mut e, who);
-        assert_eq!((facts.body.free_hands, right, left), (0, SlotUse::Lost, SlotUse::Holds(that.clone())));
+        assert_eq!(
+            (facts.body.free_hands, right, left),
+            (0, SlotUse::Lost, SlotUse::Holds(that.clone()))
+        );
         assert_eq!(facts.hands_for(&[&that]), 1);
     }
 }
@@ -325,7 +433,10 @@ fn water_soaked_into_worn_things_slows_the_walk() {
     use we_contracts::scales::{ItemKind, ItemState, PersonSlot};
     let (mut e, _c, who, _, _, _) = bread_and_knife(70);
     let me = ActorId::Person(who);
-    let worn = ItemAt::Person { slot: PersonSlot::Worn, holder: me };
+    let worn = ItemAt::Person {
+        slot: PersonSlot::Worn,
+        holder: me,
+    };
     let cloak = put(&mut e, ItemKind::Clothing, "cloak", 1.5, worn, Some(me));
     let dry = hands_of(&mut e, who).0.body.speed_m_s.unwrap();
     let it = e.st.items.get_mut(cloak).unwrap();
@@ -343,7 +454,7 @@ fn a_free_act_without_a_sheet_is_a_gap() {
         "person": who,
         "occupation": "clerk",
         "hirer": we_contracts::effect::Party::World,
-        "wage": 0,
+        "wage": 0, "food": 0,
         "period_days": 7,
         "paid_to": 0,
         "state": "employed",
@@ -352,12 +463,15 @@ fn a_free_act_without_a_sheet_is_a_gap() {
     .unwrap();
     e.st.people.get_mut(who).unwrap().econ.job = Some(job);
     let gaps = |e: &Engine<we_core::record::MemStore>| {
-        e.st.gaps.seen().filter(|(code, _)| code.as_str() == "sim.action.sheet").count()
+        e.st.gaps
+            .seen()
+            .filter(|(code, _)| code.as_str() == "sim.action.sheet")
+            .count()
     };
     assert_eq!(gaps(&e), 0);
     use we_contracts::scales::Role;
     let cut = frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
-    e.dispatch_free(c, who, &cut);
+    e.dispatch_free(c, who, &cut, None);
     assert_eq!(gaps(&e), 1);
 }
 
@@ -380,18 +494,34 @@ fn snowfall_is_no_rain_for_an_act_and_washes_no_footprint_away() {
         let acts = Arc::clone(&e.acts);
         let at = e.act_facts(who, &acts.catalog).place;
         assert_eq!((at.id, at.indoors), (Some(place), !open));
-        let env = TraceEnv { indoors: at.indoors, rain: at.rain, wind: at.wind };
+        let env = TraceEnv {
+            indoors: at.indoors,
+            rain: at.rain,
+            wind: at.wind,
+        };
         (at.rain, life_of(TraceKind::Footprint, env))
     };
     let dry = life_of(TraceKind::Footprint, TraceEnv::default());
     let (rain, washed) = act(10.0, 0.0, true);
     assert!(rain && washed < dry, "{washed:?}");
-    assert_eq!(act(-10.0, 0.0, true), (false, dry), "a sample without a split");
-    assert_eq!(act(-10.0, 2.0, true), (false, dry), "a sample with its own split");
+    assert_eq!(
+        act(-10.0, 0.0, true),
+        (false, dry),
+        "a sample without a split"
+    );
+    assert_eq!(
+        act(-10.0, 2.0, true),
+        (false, dry),
+        "a sample with its own split"
+    );
     // The planet's split is a logistic of the wet bulb: some rain is left in every snowfall.
     let planet = 2.0 * (1.0 - 1e-10);
     assert!(planet < 2.0);
-    assert_eq!(act(-10.0, planet, true), (false, dry), "a snowfall of the planet's weather");
+    assert_eq!(
+        act(-10.0, planet, true),
+        (false, dry),
+        "a snowfall of the planet's weather"
+    );
     // Sleet: its rain part washes.
     assert_eq!(act(1.0, 1.0, true), (true, washed));
     // No rain falls under a roof.
@@ -403,31 +533,50 @@ fn snowfall_is_no_rain_for_an_act_and_washes_no_footprint_away() {
 fn way_out(
     class: &str,
     severity: u8,
-) -> (Engine<we_core::record::MemStore>, ControllerId, PersonId, PlaceId, Frame) {
+) -> (
+    Engine<we_core::record::MemStore>,
+    ControllerId,
+    PersonId,
+    PlaceId,
+    Frame,
+) {
     use we_contracts::scales::Role;
     let mut e = crate::scene::fixture::bare(43, 4, |_| {});
     let who = e.info().head.unwrap();
     // First: it rebuilds the place graphs and the roads.
-    let c = e.attach(who, crate::control::ControlMode::External).unwrap();
+    let c = e
+        .attach(who, crate::control::ControlMode::External)
+        .unwrap();
     for g in e.graphs.values_mut() {
         for l in &mut g.graph.links {
             l.length_m = Some(600.0);
         }
     }
-    let graphs = e.graphs.iter().map(|(k, g)| (*k, g.graph.clone())).collect();
-    e.or.roads = Some(Arc::new(we_sim::oracles::GraphRoads { graphs, opts: Default::default() }));
+    let graphs = e
+        .graphs
+        .iter()
+        .map(|(k, g)| (*k, g.graph.clone()))
+        .collect();
+    e.or.roads = Some(Arc::new(we_sim::oracles::GraphRoads {
+        graphs,
+        opts: Default::default(),
+    }));
     let now = e.st.now;
     let p = e.st.people.get_mut(who).unwrap();
     let site = p.core.site;
     if severity > 0 {
-        p.body.as_mut().unwrap().wounds.push(we_body::types::Wound::new(
-            we_core::id::WoundId(1),
-            we_core::scale::BodyPart::LeftLeg,
-            we_contracts::scales::WoundKind::Cut,
-            severity,
-            0.0,
-            now,
-        ));
+        p.body
+            .as_mut()
+            .unwrap()
+            .wounds
+            .push(we_body::types::Wound::new(
+                we_core::id::WoundId(1),
+                we_core::scale::BodyPart::LeftLeg,
+                we_contracts::scales::WoundKind::Cut,
+                severity,
+                0.0,
+                now,
+            ));
     }
     let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
     let to = e.graphs[&site].neighbours(here)[0].0;
@@ -452,7 +601,7 @@ fn a_free_act_to_another_place_takes_the_minutes_of_the_way() {
                 panic!("{class}: he can walk a known road");
             };
             let way = (road.ceil() as i64).max(1);
-            let minutes = e.dispatch_free(c, who, &act).minutes;
+            let minutes = e.dispatch_free(c, who, &act, None).minutes;
             if e.st.whereabouts.place_of(me) == Some(to) {
                 break (way, minutes);
             }
@@ -464,7 +613,11 @@ fn a_free_act_to_another_place_takes_the_minutes_of_the_way() {
         assert!(way > 1, "{class}: 600 m take {way} min");
         assert_eq!(minutes, way, "{class}");
         let until = e.st.people.get(who).unwrap().ext.onscreen;
-        assert_eq!(until, Some(now.saturating_add(Span::minutes(way))), "{class}");
+        assert_eq!(
+            until,
+            Some(now.saturating_add(Span::minutes(way))),
+            "{class}"
+        );
     }
 }
 

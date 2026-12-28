@@ -54,7 +54,7 @@ Upstream API needs found while implementing we-society. Each has a local workaro
     the crate defines `civ::space::TargetProvider` and ships the [NEW] `SyntheticTargets` (seeded neighbourhood
     of 1-3 same-system bodies and 4-15 nearby systems). Request: we-cosmos (or an integration crate) implements
     `TargetProvider` over sibling planets and `address::stars_within`, plugged in with
-    `SocietyEngine::with_targets(Arc<dyn TargetProvider>)`. Targets are used only when `ChronicleConfig.space` is on.
+    `SocietyEngine::with_targets(Arc<dyn TargetProvider>)`. Targets are used only when `ChronicleConfig.space` is on. [28 Dec 2026, fix/r11-links: the targets are shown with the facts of the country, but not yet used by the history.]
 
 12. **Coexistence query on the port (s04 8.9).** `SocietyEngine::try_coexistence` returns the per-species
     polity layers and contact edges. Request: expose it (or fold it into the polity port of request 9).

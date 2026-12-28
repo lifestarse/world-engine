@@ -82,7 +82,11 @@ pub fn moon_lux(elev_deg: f64, phase_angle_deg: f64, scale: f64) -> SkyResult<f6
 
 /// Share of light under clouds (Kasten & Czeplak 1980): 1 - 0.75 c^3.4; fog counts as full cover.
 pub fn cloud_factor(cloud: f64, fog: bool) -> SkyResult<f64> {
-    let c = if fog { 1.0 } else { fin(cloud, "cloud")?.clamp(0.0, 1.0) };
+    let c = if fog {
+        1.0
+    } else {
+        fin(cloud, "cloud")?.clamp(0.0, 1.0)
+    };
     Ok(1.0 - 0.75 * math::powf(c, 3.4))
 }
 
@@ -126,17 +130,28 @@ pub struct SkyView {
     pub moons: Vec<MoonLight>,
 }
 
+/// Star flux at the planet at sky time `t` over `SOLAR_CONSTANT_W_M2`.
+pub fn flux_ratio_at(sys: &PlanetSystem, t: f64) -> f64 {
+    let r = sky::sun_vector(sys, t).r;
+    sys.star.luminosity_w / (4.0 * math::PI * r * r) / SOLAR_CONSTANT_W_M2
+}
+
 /// The sky from the ephemeris (p6 3.17 sky_at).
 pub fn sky_view(sys: &PlanetSystem, lat_deg: f64, lon_deg: f64, t: f64) -> SkyResult<SkyView> {
     let sun = sky::sun_at(sys, lat_deg, lon_deg, t)?;
-    let flux_ratio = sun.flux_w_m2 / SOLAR_CONSTANT_W_M2;
+    let flux_ratio = flux_ratio_at(sys, t);
     let ecl = sky::eclipse_at(sys, lat_deg, lon_deg, t)?;
     let mut moons = Vec::new();
     for m in sky::moons_at(sys, lat_deg, lon_deg, t)? {
         let src = sys.moon(m.phase.moon_index)?;
         let radius_km = src.radius_m / 1000.0;
-        let size = math::powi(radius_km / m.phase.distance_km, 2) / math::powi(EARTH_MOON_RADIUS_KM / EARTH_MOON_DISTANCE_KM, 2);
-        let shadow = ecl.lunar.iter().find(|(i, _)| *i == src.index).map_or(1.0, |(_, f)| *f);
+        let size = math::powi(radius_km / m.phase.distance_km, 2)
+            / math::powi(EARTH_MOON_RADIUS_KM / EARTH_MOON_DISTANCE_KM, 2);
+        let shadow = ecl
+            .lunar
+            .iter()
+            .find(|(i, _)| *i == src.index)
+            .map_or(1.0, |(_, f)| *f);
         moons.push(MoonLight {
             index: src.index,
             illumination: m.phase.illumination,
@@ -146,19 +161,32 @@ pub fn sky_view(sys: &PlanetSystem, lat_deg: f64, lon_deg: f64, t: f64) -> SkyRe
             shadow,
         });
     }
-    Ok(SkyView { sun_elev_deg: sun.altitude_deg, sun_light: Some(sun.light), flux_ratio, sun_obscured: ecl.sun_obscured, moons })
+    Ok(SkyView {
+        sun_elev_deg: sun.altitude_deg,
+        sun_light: Some(sun.light),
+        flux_ratio,
+        sun_obscured: ecl.sun_obscured,
+        moons,
+    })
 }
 
 /// The sky without an ephemeris: sun elevation only (e.g. from weather), no moons (p6 sky_of_weather).
 /// `flux_ratio`: flux of the star at the planet over the solar constant.
 pub fn sky_of_sun_elevation(sun_elev_deg: f64, flux_ratio: f64) -> SkyResult<SkyView> {
     let flux_ratio = within(flux_ratio, 0.0, f64::MAX, "flux_ratio")?;
-    Ok(SkyView { sun_elev_deg: fin(sun_elev_deg, "sun_elevation_deg")?, sun_light: None, flux_ratio, sun_obscured: 0.0, moons: Vec::new() })
+    Ok(SkyView {
+        sun_elev_deg: fin(sun_elev_deg, "sun_elevation_deg")?,
+        sun_light: None,
+        flux_ratio,
+        sun_obscured: 0.0,
+        moons: Vec::new(),
+    })
 }
 
 /// Outdoor illuminance, lux: (sun + moons + starlight) times the cloud factor.
 pub fn lux_outdoor(view: &SkyView, cloud: f64, fog: bool) -> SkyResult<f64> {
-    let sun = sun_lux_clear(view.sun_elev_deg, view.flux_ratio)? * (1.0 - view.sun_obscured.clamp(0.0, 1.0));
+    let sun = sun_lux_clear(view.sun_elev_deg, view.flux_ratio)?
+        * (1.0 - view.sun_obscured.clamp(0.0, 1.0));
     let mut moon = 0.0;
     for m in &view.moons {
         moon += moon_lux(m.elev_deg, m.phase_angle_deg, m.scale)? * m.shadow;
@@ -177,7 +205,14 @@ pub fn day_at(view: &SkyView, cloud: f64, fog: bool) -> SkyResult<bool> {
 }
 
 /// Illuminance at a place and time from the ephemeris with cloud and fog as plain numbers.
-pub fn illuminance_lux(sys: &PlanetSystem, lat_deg: f64, lon_deg: f64, t: f64, cloud: f64, fog: bool) -> SkyResult<f64> {
+pub fn illuminance_lux(
+    sys: &PlanetSystem,
+    lat_deg: f64,
+    lon_deg: f64,
+    t: f64,
+    cloud: f64,
+    fog: bool,
+) -> SkyResult<f64> {
     lux_outdoor(&sky_view(sys, lat_deg, lon_deg, t)?, cloud, fog)
 }
 
@@ -198,6 +233,28 @@ mod tests {
     }
 
     #[test]
+    fn the_star_is_brighter_at_periapsis() {
+        let mut spec = crate::system::earth_spec();
+        spec.planet.eccentricity = Some(0.3);
+        let root = we_core::rng::Stream::root(we_core::id::WorldSeed(1));
+        let sys = crate::system::build_system(&spec, root).unwrap();
+        let flux: Vec<f64> = (0..400)
+            .map(|k| flux_ratio_at(&sys, sys.orbit.period_s * f64::from(k) / 400.0))
+            .collect();
+        let (hi, lo) = (
+            flux.iter().copied().fold(0.0, f64::max),
+            flux.iter().copied().fold(f64::INFINITY, f64::min),
+        );
+        // ((1 + 0.3) / (1 - 0.3))^2
+        assert!((hi / lo / 3.448_98 - 1.0).abs() < 0.005, "{hi} / {lo}");
+        let t = 1.0e6;
+        assert_eq!(
+            sky_view(&sys, 45.0, 0.0, t).unwrap().flux_ratio,
+            flux_ratio_at(&sys, t)
+        );
+    }
+
+    #[test]
     fn moon_light() {
         let z = moon_lux(90.0, 0.0, 1.0).unwrap();
         assert!((z - 0.25).abs() < 1e-3, "{z}");
@@ -209,7 +266,10 @@ mod tests {
     fn clouds_and_day() {
         assert_eq!(cloud_factor(0.0, false).unwrap(), 1.0);
         assert!((cloud_factor(1.0, false).unwrap() - 0.25).abs() < 1e-12);
-        assert_eq!(cloud_factor(0.0, true).unwrap(), cloud_factor(1.0, false).unwrap());
+        assert_eq!(
+            cloud_factor(0.0, true).unwrap(),
+            cloud_factor(1.0, false).unwrap()
+        );
         assert_eq!(shortwave_w_m2(-1.0, 0.0, false, 1.0).unwrap(), 0.0);
         assert!((shortwave_w_m2(90.0, 0.0, false, 1.0).unwrap() - 880.0).abs() < 1e-9);
         assert!(shortwave_w_m2(30.0, 0.0, false, -1.0).is_err());
@@ -220,15 +280,23 @@ mod tests {
         assert!((l - STARLIGHT_LUX).abs() < 1e-12);
         assert!(!day_at(&night, 0.0, false).unwrap());
         // A star half as bright at the planet gives half the daylight.
-        let sun = |flux: f64| lux_outdoor(&sky_of_sun_elevation(30.0, flux).unwrap(), 0.0, false).unwrap() - STARLIGHT_LUX;
+        let sun = |flux: f64| {
+            lux_outdoor(&sky_of_sun_elevation(30.0, flux).unwrap(), 0.0, false).unwrap()
+                - STARLIGHT_LUX
+        };
         assert!((sun(0.5) / sun(1.0) - 0.5).abs() < 1e-9);
-        assert!(sky_of_sun_elevation(30.0, -1.0).is_err() && sky_of_sun_elevation(30.0, f64::NAN).is_err());
+        assert!(
+            sky_of_sun_elevation(30.0, -1.0).is_err()
+                && sky_of_sun_elevation(30.0, f64::NAN).is_err()
+        );
         assert!(is_day(100.0).unwrap() && !is_day(99.9).unwrap());
     }
 
     #[test]
     fn light_never_falls_as_the_sun_climbs_and_cloud_and_fog_dim_it() {
-        let lux = |e: f64, cloud: f64, fog: bool| lux_outdoor(&sky_of_sun_elevation(e, 1.0).unwrap(), cloud, fog).unwrap();
+        let lux = |e: f64, cloud: f64, fog: bool| {
+            lux_outdoor(&sky_of_sun_elevation(e, 1.0).unwrap(), cloud, fog).unwrap()
+        };
         let mut last = 0.0;
         for e in [-30.0, -18.0, -12.0, -6.0, -3.0, 0.0, 1.0, 10.0, 45.0, 90.0] {
             let l = lux(e, 0.0, false);
@@ -236,6 +304,10 @@ mod tests {
             last = l;
         }
         assert!(lux(45.0, 1.0, false) < 0.3 * lux(45.0, 0.0, false));
-        assert_eq!(lux(45.0, 0.0, true), lux(45.0, 1.0, false), "fog counts as full cover");
+        assert_eq!(
+            lux(45.0, 0.0, true),
+            lux(45.0, 1.0, false),
+            "fog counts as full cover"
+        );
     }
 }

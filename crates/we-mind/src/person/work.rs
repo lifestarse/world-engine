@@ -3,13 +3,16 @@
 //!
 //! Fixes: one week calendar read by both choice and law (7.1); shifts always in local minutes (7.2);
 //! overnight shifts as circular intervals everywhere (7.3); workdays as a 7-bit mask (7.4); wages paid by
-//! the employer only, with conservation (7.5).
+//! the employer only, with conservation (7.5). Where there is no money, work is paid in food.
 
 use crate::config::WorkConfig;
 use crate::det::{det_u64, det_unit, D_JOB, D_SHIFT, D_WEEK};
 use crate::error::{bad, MindResult};
 use crate::mind::occupations::OccupationTable;
-use crate::person::money::{round_down_10, share, Due, Home, Housing, IncomeKind, Stock, Wallet, MONTH_DAYS, RENT_PERMILLE};
+use crate::person::money::{
+    good, goods, round_down_10, share, Due, Home, Housing, IncomeKind, Stock, Wallet, MONTH_DAYS,
+    RENT_PERMILLE,
+};
 use crate::person::Econ;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -28,6 +31,9 @@ pub const WEEK: i64 = 7;
 pub const WORKDAYS: u32 = 5;
 /// Pay period (days).
 pub const PERIOD_DAYS: u16 = 30;
+/// \[NEW\] \[unverified\] Units of groceries a day of work feeds with where there is no money: nine portions, for the worker
+/// and those who do not work.
+pub const FOOD_PER_DAY: u32 = 3;
 
 /// Half-open interval [s, e) on a circle of `len` minutes; s == e is empty.
 pub fn in_circle(m: u32, s: u32, e: u32, len: u32) -> bool {
@@ -69,13 +75,17 @@ impl Shift {
     }
     /// The shift in standard minutes (for schedule windows).
     pub fn to_std(&self, day_minutes: u32) -> (u16, u16) {
-        (to_std(self.start, day_minutes), to_std(self.end, day_minutes))
+        (
+            to_std(self.start, day_minutes),
+            to_std(self.end, day_minutes),
+        )
     }
 }
 
 /// to_std(local, day_minutes) = clamp(local * 1440 // day_minutes, 0, 1439).
 pub fn to_std(local: u32, day_minutes: u32) -> u16 {
-    (u64::from(local) * STD_DAY_MINUTES as u64 / u64::from(day_minutes.max(1))).min(STD_DAY_MINUTES as u64 - 1) as u16
+    (u64::from(local) * STD_DAY_MINUTES as u64 / u64::from(day_minutes.max(1)))
+        .min(STD_DAY_MINUTES as u64 - 1) as u16
 }
 
 /// Standard shift of a person: start hour from SHIFT_STARTS by hash, 8 h long, scaled to the day length:
@@ -85,7 +95,10 @@ pub fn shift_for(seed: WorldSeed, pid: PersonId, day_minutes: u32) -> Shift {
     let dm = day_minutes.max(1);
     let s = h * dm / 24;
     let e = (h + SHIFT_HOURS) * dm / 24;
-    Shift { start: s % dm, end: e % dm }
+    Shift {
+        start: s % dm,
+        end: e % dm,
+    }
 }
 
 /// Weekday bit mask (bit i = weekday i is worked). [NEW] fixes s07 7.4.
@@ -122,7 +135,9 @@ pub struct WeekCalendar {
 impl WeekCalendar {
     /// week offset = hash(seed, "week") % 7.
     pub fn of_seed(seed: WorldSeed) -> WeekCalendar {
-        WeekCalendar { offset: (det_u64(seed, D_WEEK, "week") % WEEK as u64) as u8 }
+        WeekCalendar {
+            offset: (det_u64(seed, D_WEEK, "week") % WEEK as u64) as u8,
+        }
     }
     pub fn weekday(&self, day: LocalDay) -> u8 {
         (day.0 + i64::from(self.offset)).rem_euclid(WEEK) as u8
@@ -160,6 +175,8 @@ pub struct Job {
     pub duties: Vec<String>,
     /// Per pay period.
     pub wage: Money,
+    /// \[NEW\] Units of groceries per pay period, paid in kind; 0 where work is paid in coin.
+    pub food: u32,
     pub period_days: u16,
     pub paid_to: LocalDay,
     /// 0 = rank and file.
@@ -182,8 +199,19 @@ impl Job {
 }
 
 /// on_shift(job, day, minute): employed, shift exists, some workdays, a workday, minute inside the shift.
-pub fn on_shift(job: &Job, cal: &WeekCalendar, day: LocalDay, minute: u32, day_minutes: u32) -> bool {
-    job.employed() && job.shift.is_some_and(|s| job.workdays.count() > 0 && cal.is_workday(day, job.workdays) && s.contains(minute, day_minutes))
+pub fn on_shift(
+    job: &Job,
+    cal: &WeekCalendar,
+    day: LocalDay,
+    minute: u32,
+    day_minutes: u32,
+) -> bool {
+    job.employed()
+        && job.shift.is_some_and(|s| {
+            job.workdays.count() > 0
+                && cal.is_workday(day, job.workdays)
+                && s.contains(minute, day_minutes)
+        })
 }
 
 /// Periods due: n = max(0, (day - paid_to) // period_days).
@@ -192,14 +220,28 @@ fn periods_due(job: &Job, day: LocalDay) -> i64 {
     ((day.0 - job.paid_to.0).div_euclid(p)).max(0)
 }
 
-/// Wage owed now as a transfer from the hirer to the person (empty when nothing is due).
+/// Wage and food owed now as transfers from the hirer to the person (empty when nothing is due).
 pub fn pay_due(job: &Job, day: LocalDay) -> Vec<Effect> {
     let n = periods_due(job, day);
+    let to = Party::Person(job.person);
+    let mut out = Vec::new();
     if n > 0 && job.wage.0 > 0 {
-        vec![Effect::Money { from: job.hirer, to: Party::Person(job.person), amount: Money(n * job.wage.0) }]
-    } else {
-        Vec::new()
+        out.push(Effect::Money {
+            from: job.hirer,
+            to,
+            amount: Money(n * job.wage.0),
+        });
     }
+    if n > 0 && job.food > 0 {
+        let count = i32::try_from(n * i64::from(job.food)).unwrap_or(i32::MAX);
+        out.push(Effect::Thing {
+            from: job.hirer,
+            to,
+            good: good(goods::GROCERIES),
+            count,
+        });
+    }
+    out
 }
 
 /// advance_pay: paid_to += n * period_days.
@@ -212,17 +254,44 @@ pub fn advance_pay(job: &mut Job, day: LocalDay) {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkEvent {
-    Late { who: PersonId, hirer: Party, minutes: u32 },
-    Absent { who: PersonId, hirer: Party, minutes: u32 },
-    Displeasure { boss: Party, who: PersonId, minutes: u32 },
-    Deduction { amount: Money, effect: Effect },
-    Warning { who: PersonId, strikes: u16 },
-    Fired { who: PersonId },
+    Late {
+        who: PersonId,
+        hirer: Party,
+        minutes: u32,
+    },
+    Absent {
+        who: PersonId,
+        hirer: Party,
+        minutes: u32,
+    },
+    Displeasure {
+        boss: Party,
+        who: PersonId,
+        minutes: u32,
+    },
+    Deduction {
+        amount: Money,
+        effect: Effect,
+    },
+    Warning {
+        who: PersonId,
+        strikes: u16,
+    },
+    Fired {
+        who: PersonId,
+    },
 }
 
 /// Attendance once per workday shift. `arrived` is the local minute of arrival (None = did not come).
 /// `boss` receives the displeasure and the deduction (boss_of, else the hirer).
-pub fn attendance(job: &mut Job, arrived: Option<u32>, workday: bool, boss: Party, day_minutes: u32, cfg: &WorkConfig) -> Vec<WorkEvent> {
+pub fn attendance(
+    job: &mut Job,
+    arrived: Option<u32>,
+    workday: bool,
+    boss: Party,
+    day_minutes: u32,
+    cfg: &WorkConfig,
+) -> Vec<WorkEvent> {
     let mut out = Vec::new();
     let Some(shift) = job.shift else { return out };
     if !workday || !job.employed() {
@@ -230,7 +299,8 @@ pub fn attendance(job: &mut Job, arrived: Option<u32>, workday: bool, boss: Part
     }
     let len = shift.len(day_minutes);
     let days = f64::from(job.workdays.count());
-    let rate = job.wage.0 as f64 / (f64::from(job.period_days) * days / 7.0 * f64::from(len)).max(1.0);
+    let rate =
+        job.wage.0 as f64 / (f64::from(job.period_days) * days / 7.0 * f64::from(len)).max(1.0);
     // Minutes since shift start on the circle.
     let rel = |m: u32| (m + day_minutes.max(1) - shift.start) % day_minutes.max(1);
     let dm = day_minutes.max(1);
@@ -248,11 +318,34 @@ pub fn attendance(job: &mut Job, arrived: Option<u32>, workday: bool, boss: Part
         Some(a) if rel(a) > cfg.late_grace_min => (false, rel(a)),
         Some(_) => return out,
     };
-    out.push(if absent { WorkEvent::Absent { who: job.person, hirer: job.hirer, minutes: missed } } else { WorkEvent::Late { who: job.person, hirer: job.hirer, minutes: missed } });
-    out.push(WorkEvent::Displeasure { boss, who: job.person, minutes: missed });
+    out.push(if absent {
+        WorkEvent::Absent {
+            who: job.person,
+            hirer: job.hirer,
+            minutes: missed,
+        }
+    } else {
+        WorkEvent::Late {
+            who: job.person,
+            hirer: job.hirer,
+            minutes: missed,
+        }
+    });
+    out.push(WorkEvent::Displeasure {
+        boss,
+        who: job.person,
+        minutes: missed,
+    });
     let cut = we_core::math::round_half_even(rate * f64::from(missed) * cfg.deduct_factor) as i64;
     if cut > 0 && boss != Party::Person(job.person) {
-        out.push(WorkEvent::Deduction { amount: Money(cut), effect: Effect::Money { from: Party::Person(job.person), to: boss, amount: Money(cut) } });
+        out.push(WorkEvent::Deduction {
+            amount: Money(cut),
+            effect: Effect::Money {
+                from: Party::Person(job.person),
+                to: boss,
+                amount: Money(cut),
+            },
+        });
     }
     if absent {
         job.strikes += 1;
@@ -261,7 +354,10 @@ pub fn attendance(job: &mut Job, arrived: Option<u32>, workday: bool, boss: Part
                 job.state = JobState::Fired;
                 out.push(WorkEvent::Fired { who: job.person });
             }
-            _ => out.push(WorkEvent::Warning { who: job.person, strikes: job.strikes }),
+            _ => out.push(WorkEvent::Warning {
+                who: job.person,
+                strikes: job.strikes,
+            }),
         }
     }
     out
@@ -273,9 +369,18 @@ pub fn work_rank(jobs: &BTreeMap<PersonId, Job>, p: PersonId) -> Option<(Option<
     if let Some(j) = jobs.get(&p).filter(|j| j.employed()) {
         return Some((j.place, j.rank));
     }
-    let places: Vec<Option<PlaceId>> = jobs.values().filter(|j| j.employed() && j.hirer == Party::Person(p)).map(|j| j.place).collect();
+    let places: Vec<Option<PlaceId>> = jobs
+        .values()
+        .filter(|j| j.employed() && j.hirer == Party::Person(p))
+        .map(|j| j.place)
+        .collect();
     let place = *places.first()?;
-    let top = jobs.values().filter(|j| j.employed() && j.place == place).map(|j| j.rank).max().unwrap_or(0);
+    let top = jobs
+        .values()
+        .filter(|j| j.employed() && j.place == place)
+        .map(|j| j.rank)
+        .max()
+        .unwrap_or(0);
     Some((place, top.saturating_add(1)))
 }
 
@@ -283,7 +388,13 @@ pub fn work_rank(jobs: &BTreeMap<PersonId, Job>, p: PersonId) -> Option<(Option<
 /// a person, else none.
 pub fn boss_of(jobs: &BTreeMap<PersonId, Job>, p: PersonId) -> Option<PersonId> {
     let j = jobs.get(&p).filter(|j| j.employed())?;
-    let above = jobs.iter().filter(|(q, o)| **q != p && o.employed() && o.place == j.place && Some(o.rank) == j.rank.checked_add(1)).map(|(q, _)| *q).next();
+    let above = jobs
+        .iter()
+        .filter(|(q, o)| {
+            **q != p && o.employed() && o.place == j.place && Some(o.rank) == j.rank.checked_add(1)
+        })
+        .map(|(q, _)| *q)
+        .next();
     above.or(match j.hirer {
         Party::Person(h) if h != p => Some(h),
         _ => None,
@@ -296,6 +407,15 @@ pub fn command_power(jobs: &BTreeMap<PersonId, Job>, boss: PersonId, sub: Person
         (Some((pa, ra)), Some((pb, rb))) if pa == pb => ra.saturating_sub(rb),
         _ => 0,
     }
+}
+
+/// \[NEW\] The means a home was drawn with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GivenHome {
+    pub income: Money,
+    pub rent: Money,
+    pub landlord: Party,
+    pub savings: Money,
 }
 
 /// Inputs of the starting economy generator.
@@ -313,10 +433,18 @@ pub struct StartEcon<'a> {
     pub hirer: Party,
     pub landlord: Party,
     pub home: Option<PlaceId>,
+    /// \[NEW\] People here use money. Without it there is no wage, rent or cash, and work is paid in food.
+    pub money: bool,
+    /// \[NEW\] The means his home was drawn with; None = drawn here.
+    pub given: Option<&'a GivenHome>,
 }
 
 /// Pick an occupation by labour demand (weights), keyed by person. [NEW] replaces the book's contact table.
-pub fn pick_occupation(seed: WorldSeed, pid: PersonId, demand: &BTreeMap<String, u32>) -> Option<&str> {
+pub fn pick_occupation(
+    seed: WorldSeed,
+    pid: PersonId,
+    demand: &BTreeMap<String, u32>,
+) -> Option<&str> {
     let total: u64 = demand.values().map(|w| u64::from(*w)).sum();
     if total == 0 {
         return None;
@@ -334,13 +462,18 @@ pub fn pick_occupation(seed: WorldSeed, pid: PersonId, demand: &BTreeMap<String,
 
 /// [NEW] generic start economy (s07 3.7): income = median * occupation permille * hash spread (rounded down
 /// to 10); renting with RENTING_PERMILLE; rent = round_down_10(share(income, 330)); first rent and pay
-/// days in day + 1 + h % 30; starting cash one month of income.
+/// days in day + 1 + h % 30; starting cash one month of income. A home that was drawn already keeps its income, rent,
+/// landlord and savings (`StartEcon.given`): its cash is the savings and what is left of the last wage.
 pub fn start_econ(s: &StartEcon<'_>, cfg: &WorkConfig) -> MindResult<Econ> {
     start_econ_in(OccupationTable::builtin(), s, cfg)
 }
 
 /// [`start_econ`] with a data-driven occupation table (s07 8.8): the income permille comes from `table`.
-pub fn start_econ_in(table: &OccupationTable, s: &StartEcon<'_>, cfg: &WorkConfig) -> MindResult<Econ> {
+pub fn start_econ_in(
+    table: &OccupationTable,
+    s: &StartEcon<'_>,
+    cfg: &WorkConfig,
+) -> MindResult<Econ> {
     if s.median.0 < 0 {
         return Err(bad("median", "negative"));
     }
@@ -348,37 +481,116 @@ pub fn start_econ_in(table: &OccupationTable, s: &StartEcon<'_>, cfg: &WorkConfi
     let spread = f64::from(cfg.income_spread_permille) / 1000.0;
     let u = det_unit(s.seed, D_JOB, (s.pid, "income"));
     let raw = s.median.0 as f64 * f64::from(permille) / 1000.0 * (1.0 + spread * (2.0 * u - 1.0));
-    let income = if s.occupation.is_some() { round_down_10(Money(raw.max(0.0) as i64)) } else { Money::ZERO };
+    let income = match s.given {
+        Some(g) => g.income,
+        None if s.money && s.occupation.is_some() => round_down_10(Money(raw.max(0.0) as i64)),
+        None => Money::ZERO,
+    };
     let renting = det_u64(s.seed, D_JOB, (s.pid, "rent")) % 1000 < u64::from(cfg.renting_permille);
     let rent_base = if income.0 > 0 { income } else { s.median };
-    let rent = if renting { round_down_10(share(rent_base, RENT_PERMILLE)?) } else { Money::ZERO };
-    let rent_day = LocalDay(s.day.0 + 1 + (det_u64(s.seed, D_JOB, (s.pid, "rent_day")) % MONTH_DAYS as u64) as i64);
-    let pay_day = LocalDay(s.day.0 + 1 + (det_u64(s.seed, D_JOB, (s.pid, "pay_day")) % MONTH_DAYS as u64) as i64);
-    let job = s.occupation.filter(|_| income.0 > 0).map(|occ| Job {
-        person: s.pid,
-        occupation: occ.to_string(),
-        place: s.workplace,
-        hirer: s.hirer,
-        shift: Some(shift_for(s.seed, s.pid, s.day_minutes)),
-        workdays: WeekMask::STANDARD,
-        duties: vec![occ.to_string()],
-        wage: income,
-        period_days: PERIOD_DAYS,
-        // pay is due when day - paid_to reaches one period: first pay day = pay_day.
-        paid_to: LocalDay(pay_day.0 - i64::from(PERIOD_DAYS)),
-        rank: 0,
-        strikes: 0,
-        state: JobState::Employed,
-        years: None,
-        lang: None,
-    });
-    let home = Home { place: s.home, housing: if rent.0 > 0 { Housing::Rented } else { Housing::Owned }, rent, paid_to: rent_day, landlord: s.landlord };
-    Ok(Econ { wallet: Wallet { cash: income.max(if job.is_none() { round_down_10(Money(s.median.0 / 10)) } else { Money::ZERO }) }, stock: Stock::start(), home: Some(home), job, dues: Vec::<Due>::new(), income })
+    let rent = match s.given {
+        Some(g) => g.rent,
+        None if s.money && renting => round_down_10(share(rent_base, RENT_PERMILLE)?),
+        None => Money::ZERO,
+    };
+    let landlord = s.given.map_or(s.landlord, |g| g.landlord);
+    let rent_day = LocalDay(
+        s.day.0 + 1 + (det_u64(s.seed, D_JOB, (s.pid, "rent_day")) % MONTH_DAYS as u64) as i64,
+    );
+    let pay_day = LocalDay(
+        s.day.0 + 1 + (det_u64(s.seed, D_JOB, (s.pid, "pay_day")) % MONTH_DAYS as u64) as i64,
+    );
+    let job = s
+        .occupation
+        .filter(|_| income.0 > 0 || !s.money)
+        .map(|occ| Job {
+            person: s.pid,
+            occupation: occ.to_string(),
+            place: s.workplace,
+            hirer: s.hirer,
+            shift: Some(shift_for(s.seed, s.pid, s.day_minutes)),
+            workdays: WeekMask::STANDARD,
+            duties: vec![occ.to_string()],
+            wage: income,
+            food: if s.money { 0 } else { FOOD_PER_DAY },
+            period_days: if s.money { PERIOD_DAYS } else { 1 },
+            // pay is due when day - paid_to reaches one period: first pay day = pay_day.
+            paid_to: if s.money {
+                LocalDay(pay_day.0 - i64::from(PERIOD_DAYS))
+            } else {
+                s.day
+            },
+            rank: 0,
+            strikes: 0,
+            state: JobState::Employed,
+            years: None,
+            lang: None,
+        });
+    let home = Home {
+        place: s.home,
+        housing: if rent.0 > 0 {
+            Housing::Rented
+        } else {
+            Housing::Owned
+        },
+        rent,
+        paid_to: rent_day,
+        landlord,
+    };
+    let cash = match s.given {
+        _ if !s.money => Money::ZERO,
+        Some(g) => Money(g.savings.0 + income.0 * (pay_day.0 - s.day.0) / i64::from(PERIOD_DAYS)),
+        None => income.max(if job.is_none() {
+            round_down_10(Money(s.median.0 / 10))
+        } else {
+            Money::ZERO
+        }),
+    };
+    Ok(Econ {
+        wallet: Wallet { cash },
+        stock: Stock::start(),
+        home: Some(home),
+        job,
+        dues: Vec::<Due>::new(),
+        income,
+    })
+}
+
+/// \[NEW\] The terms of a dwelling rented anew: the rent rule of `start_econ_in`, the first month due on the day of moving
+/// in.
+pub fn new_lease(
+    wage: Option<Money>,
+    median: Money,
+    place: Option<PlaceId>,
+    day: LocalDay,
+    landlord: Party,
+) -> MindResult<Home> {
+    if median.0 < 0 {
+        return Err(bad("median", "negative"));
+    }
+    let base = wage.filter(|w| w.0 > 0).unwrap_or(median);
+    let rent = if base.0 > 0 {
+        round_down_10(share(base, RENT_PERMILLE)?)
+    } else {
+        Money::ZERO
+    };
+    Ok(Home {
+        place,
+        housing: Housing::Rented,
+        rent,
+        paid_to: day,
+        landlord,
+    })
 }
 
 /// A recurring non-wage income (pension, stipend) paid by a treasury or group [NEW 7.5].
 pub fn pension(kind: IncomeKind, first: LocalDay, amount: Money, payer: Party) -> Due {
-    Due { kind, day: first, amount, payer }
+    Due {
+        kind,
+        day: first,
+        amount,
+        payer,
+    }
 }
 
 #[cfg(test)]
@@ -391,10 +603,14 @@ mod tests {
             occupation: "clerk".into(),
             place: Some(PlaceId(1)),
             hirer,
-            shift: Some(Shift { start: 480, end: 960 }),
+            shift: Some(Shift {
+                start: 480,
+                end: 960,
+            }),
             workdays: WeekMask::STANDARD,
             duties: vec![],
             wage: Money(9000),
+            food: 0,
             period_days: 30,
             paid_to: LocalDay(0),
             rank,
@@ -417,12 +633,16 @@ mod tests {
         for seed in 0..10 {
             let cal = WeekCalendar::of_seed(WorldSeed(seed));
             for d0 in 0..10 {
-                let n = (d0..d0 + 7).filter(|d| cal.is_workday(LocalDay(*d), WeekMask::STANDARD)).count();
+                let n = (d0..d0 + 7)
+                    .filter(|d| cal.is_workday(LocalDay(*d), WeekMask::STANDARD))
+                    .count();
                 assert_eq!(n, 5);
             }
         }
         let night = Shift::new(1320, 360, 1440).unwrap();
-        assert!(night.contains(1400, 1440) && night.contains(100, 1440) && !night.contains(400, 1440));
+        assert!(
+            night.contains(1400, 1440) && night.contains(100, 1440) && !night.contains(400, 1440)
+        );
         assert_eq!(night.len(1440), 480);
         assert!(Shift::new(5, 5, 1440).is_none());
         assert_eq!(to_std(1500, 3000), 720);
@@ -434,7 +654,14 @@ mod tests {
         let mut j = job(1, 0, Party::Place(PlaceId(1)));
         assert!(pay_due(&j, LocalDay(29)).is_empty());
         let fx = pay_due(&j, LocalDay(61));
-        assert_eq!(fx, vec![Effect::Money { from: Party::Place(PlaceId(1)), to: Party::Person(PersonId(1)), amount: Money(18000) }]);
+        assert_eq!(
+            fx,
+            vec![Effect::Money {
+                from: Party::Place(PlaceId(1)),
+                to: Party::Person(PersonId(1)),
+                amount: Money(18000)
+            }]
+        );
         advance_pay(&mut j, LocalDay(61));
         assert_eq!(j.paid_to, LocalDay(60));
     }
@@ -447,15 +674,27 @@ mod tests {
         let ev = attendance(&mut j, Some(510), true, boss, 1440, &cfg);
         assert_eq!(ev.len(), 3);
         assert!(matches!(ev[0], WorkEvent::Late { minutes: 30, .. }));
-        assert!(matches!(ev[2], WorkEvent::Deduction { amount: Money(26), .. }));
+        assert!(matches!(
+            ev[2],
+            WorkEvent::Deduction {
+                amount: Money(26),
+                ..
+            }
+        ));
         assert!(attendance(&mut j, Some(480), true, boss, 1440, &cfg).is_empty());
         assert!(attendance(&mut j, Some(470), true, boss, 1440, &cfg).is_empty());
         assert!(attendance(&mut j, None, false, boss, 1440, &cfg).is_empty());
         let ev = attendance(&mut j, None, true, boss, 1440, &cfg);
         assert_eq!(j.strikes, 1);
-        assert!(matches!(ev.last(), Some(WorkEvent::Warning { strikes: 1, .. })));
+        assert!(matches!(
+            ev.last(),
+            Some(WorkEvent::Warning { strikes: 1, .. })
+        ));
         assert!(j.employed());
-        let cfg2 = WorkConfig { fire_after: Some(2), ..WorkConfig::default() };
+        let cfg2 = WorkConfig {
+            fire_after: Some(2),
+            ..WorkConfig::default()
+        };
         let ev = attendance(&mut j, Some(1000), true, boss, 1440, &cfg2);
         assert!(matches!(ev.last(), Some(WorkEvent::Fired { .. })));
         assert_eq!(j.state, JobState::Fired);
@@ -477,27 +716,169 @@ mod tests {
     #[test]
     fn boss_of_top_rank_does_not_overflow() {
         let mk = |p: u64, rank: u8| {
-            let s = StartEcon { seed: WorldSeed(1), pid: PersonId(p), day: LocalDay(0), day_minutes: 1440, median: Money(9000), occupation: Some("cook"), workplace: Some(PlaceId(9)), hirer: Party::Place(PlaceId(9)), landlord: Party::World, home: None };
+            let s = StartEcon {
+                seed: WorldSeed(1),
+                pid: PersonId(p),
+                day: LocalDay(0),
+                day_minutes: 1440,
+                median: Money(9000),
+                occupation: Some("cook"),
+                workplace: Some(PlaceId(9)),
+                hirer: Party::Place(PlaceId(9)),
+                landlord: Party::World,
+                home: None,
+                money: true,
+                given: None,
+            };
             let mut j = start_econ(&s, &WorkConfig::default()).unwrap().job.unwrap();
             j.rank = rank;
             j
         };
-        let jobs: BTreeMap<PersonId, Job> = [(PersonId(1), mk(1, 255)), (PersonId(2), mk(2, 0))].into_iter().collect();
+        let jobs: BTreeMap<PersonId, Job> = [(PersonId(1), mk(1, 255)), (PersonId(2), mk(2, 0))]
+            .into_iter()
+            .collect();
         assert_eq!(boss_of(&jobs, PersonId(1)), None);
-        let jobs: BTreeMap<PersonId, Job> = [(PersonId(1), mk(1, 1)), (PersonId(2), mk(2, 0))].into_iter().collect();
+        let jobs: BTreeMap<PersonId, Job> = [(PersonId(1), mk(1, 1)), (PersonId(2), mk(2, 0))]
+            .into_iter()
+            .collect();
         assert_eq!(boss_of(&jobs, PersonId(2)), Some(PersonId(1)));
     }
 
     #[test]
     fn start_econ_reads_the_table() {
-        let s = StartEcon { seed: WorldSeed(1), pid: PersonId(3), day: LocalDay(0), day_minutes: 1440, median: Money(9000), occupation: Some("cook"), workplace: None, hirer: Party::World, landlord: Party::World, home: None };
+        let s = StartEcon {
+            seed: WorldSeed(1),
+            pid: PersonId(3),
+            day: LocalDay(0),
+            day_minutes: 1440,
+            median: Money(9000),
+            occupation: Some("cook"),
+            workplace: None,
+            hirer: Party::World,
+            landlord: Party::World,
+            home: None,
+            money: true,
+            given: None,
+        };
         let cfg = WorkConfig::default();
         use crate::mind::occupations::{OccupationData, Workplace};
         use we_core::scale::SkillId as Sk;
-        let rich = OccupationTable::new(vec![OccupationData { id: "cook".into(), skills: vec![Sk::CRAFT, Sk::ATTENTION, Sk::INSIGHT, Sk::COMPOSURE], income_permille: 5000, literate: true, workplace: Workplace::Shop }]).unwrap();
+        let rich = OccupationTable::new(vec![OccupationData {
+            id: "cook".into(),
+            skills: vec![Sk::CRAFT, Sk::ATTENTION, Sk::INSIGHT, Sk::COMPOSURE],
+            income_permille: 5000,
+            literate: true,
+            workplace: Workplace::Shop,
+        }])
+        .unwrap();
         let a = start_econ(&s, &cfg).unwrap().job.unwrap().wage;
         let b = start_econ_in(&rich, &s, &cfg).unwrap().job.unwrap().wage;
         assert!(b.0 > 3 * a.0, "{a:?} vs {b:?}");
+    }
+
+    #[test]
+    fn a_given_home_is_not_drawn_again() {
+        let given = GivenHome {
+            income: Money(1780),
+            rent: Money(400),
+            landlord: Party::Person(PersonId(7)),
+            savings: Money(500),
+        };
+        for p in 0..20 {
+            let s = StartEcon {
+                seed: WorldSeed(5),
+                pid: PersonId(p),
+                day: LocalDay(4),
+                day_minutes: 1440,
+                median: Money(9000),
+                occupation: Some("smith"),
+                workplace: Some(PlaceId(3)),
+                hirer: Party::Place(PlaceId(3)),
+                landlord: Party::World,
+                home: None,
+                money: true,
+                given: Some(&given),
+            };
+            let e = start_econ(&s, &WorkConfig::default()).unwrap();
+            let j = e.job.as_ref().unwrap();
+            assert_eq!((e.income, j.wage, j.food), (Money(1780), Money(1780), 0));
+            let h = e.home.as_ref().unwrap();
+            assert_eq!(
+                (h.rent, h.housing, h.landlord),
+                (Money(400), Housing::Rented, Party::Person(PersonId(7)))
+            );
+            let to_pay_day = j.paid_to.0 + 30 - 4;
+            assert_eq!(e.wallet.cash, Money(500 + 1780 * to_pay_day / 30));
+        }
+    }
+
+    #[test]
+    fn without_money_work_feeds() {
+        let s = StartEcon {
+            seed: WorldSeed(5),
+            pid: PersonId(1),
+            day: LocalDay(10),
+            day_minutes: 1440,
+            median: Money(9000),
+            occupation: Some("farmer"),
+            workplace: None,
+            hirer: Party::World,
+            landlord: Party::World,
+            home: None,
+            money: false,
+            given: None,
+        };
+        for p in 0..20 {
+            let e = start_econ(
+                &StartEcon {
+                    pid: PersonId(p),
+                    ..s.clone()
+                },
+                &WorkConfig::default(),
+            )
+            .unwrap();
+            let h = e.home.as_ref().unwrap();
+            assert_eq!(
+                (e.income, e.wallet.cash, h.rent, h.housing),
+                (Money::ZERO, Money::ZERO, Money::ZERO, Housing::Owned)
+            );
+            let j = e.job.as_ref().unwrap();
+            assert_eq!(j.wage, Money::ZERO);
+            let food = |count: i32| {
+                vec![Effect::Thing {
+                    from: Party::World,
+                    to: Party::Person(PersonId(p)),
+                    good: good(goods::GROCERIES),
+                    count,
+                }]
+            };
+            assert!(pay_due(j, LocalDay(10)).is_empty());
+            assert_eq!(pay_due(j, LocalDay(11)), food(3));
+            assert_eq!(pay_due(j, LocalDay(14)), food(12));
+        }
+    }
+
+    #[test]
+    fn a_new_lease_follows_the_wage_or_the_median() {
+        let rent = |wage: Option<Money>, median: i64| {
+            new_lease(
+                wage,
+                Money(median),
+                Some(PlaceId(8)),
+                LocalDay(40),
+                Party::World,
+            )
+            .unwrap()
+        };
+        assert_eq!(rent(None, 3000).rent, Money(990));
+        assert_eq!(rent(Some(Money(9000)), 3000).rent, Money(2970));
+        assert_eq!(rent(None, 0).rent, Money::ZERO);
+        let h = rent(None, 3000);
+        assert_eq!(
+            (h.place, h.housing, h.paid_to),
+            (Some(PlaceId(8)), Housing::Rented, LocalDay(40))
+        );
+        assert!(new_lease(None, Money(-1), None, LocalDay(0), Party::World).is_err());
     }
 
     #[test]
@@ -505,7 +886,20 @@ mod tests {
         let cfg = WorkConfig::default();
         let mut rented = 0;
         for p in 0..200 {
-            let s = StartEcon { seed: WorldSeed(5), pid: PersonId(p), day: LocalDay(0), day_minutes: 1440, median: Money(9000), occupation: Some("smith"), workplace: Some(PlaceId(3)), hirer: Party::Place(PlaceId(3)), landlord: Party::World, home: None };
+            let s = StartEcon {
+                seed: WorldSeed(5),
+                pid: PersonId(p),
+                day: LocalDay(0),
+                day_minutes: 1440,
+                median: Money(9000),
+                occupation: Some("smith"),
+                workplace: Some(PlaceId(3)),
+                hirer: Party::Place(PlaceId(3)),
+                landlord: Party::World,
+                home: None,
+                money: true,
+                given: None,
+            };
             let e = start_econ(&s, &cfg).unwrap();
             assert_eq!(e, start_econ(&s, &cfg).unwrap());
             assert!(e.income.0 % 10 == 0 && e.income.0 > 0);
@@ -517,14 +911,18 @@ mod tests {
                 assert!(h.rent.0 > 0 && h.rent.0 % 10 == 0);
             }
             let j = e.job.unwrap();
-            let first_pay = (1..=31).find(|d| !pay_due(&j, LocalDay(*d)).is_empty()).unwrap();
+            let first_pay = (1..=31)
+                .find(|d| !pay_due(&j, LocalDay(*d)).is_empty())
+                .unwrap();
             assert!((1..=30).contains(&first_pay));
         }
         assert!((60..140).contains(&rented), "{rented}");
         let mut demand = BTreeMap::new();
         demand.insert("farmer".to_string(), 9);
         demand.insert("smith".to_string(), 1);
-        let farmers = (0..500).filter(|p| pick_occupation(WorldSeed(1), PersonId(*p), &demand) == Some("farmer")).count();
+        let farmers = (0..500)
+            .filter(|p| pick_occupation(WorldSeed(1), PersonId(*p), &demand) == Some("farmer"))
+            .count();
         assert!(farmers > 400);
     }
 }

@@ -21,7 +21,11 @@ impl<S: EventStore> Engine<S> {
         let mut progress = false;
         for c in due {
             // The decision of an earlier controller may have changed this one's situation.
-            if !self.sessions.get(&c).is_some_and(|s| self.needs_decision(s)) {
+            if !self
+                .sessions
+                .get(&c)
+                .is_some_and(|s| self.needs_decision(s))
+            {
                 continue;
             }
             let Ok((obs, changed)) = self.observe_session(c, true) else {
@@ -34,7 +38,10 @@ impl<S: EventStore> Engine<S> {
             self.scripted.insert(c, ctl);
             // The `IntentSubmitted` row replays the observation by itself, but not that it was shown to
             // the controller; the others replay neither.
-            let shown = self.sessions.get(&c).is_some_and(|s| !nothing_shown(&s.shown));
+            let shown = self
+                .sessions
+                .get(&c)
+                .is_some_and(|s| !nothing_shown(&s.shown) || s.lived.shown || s.news_shown > 0);
             if changed && (shown || !matches!(decision, Decision::Act(_))) {
                 self.emit(WorldEvent::Observed { controller: c });
             }
@@ -82,7 +89,13 @@ impl<S: EventStore> Engine<S> {
         let at_point = self.needs_decision(&s);
         let obs = self.build_observation(&mut s)?;
         if shown {
-            s.shown = [s.inbox.heard.len(), s.inbox.felt.len(), s.inbox.results.len()];
+            s.shown = [
+                s.inbox.heard.len(),
+                s.inbox.felt.len(),
+                s.inbox.results.len(),
+            ];
+            s.news_shown = s.news.len();
+            s.lived.shown |= obs.lived.is_some();
         }
         let changed = at_point && self.sessions.get(&c) != Some(&s);
         if changed {
@@ -147,27 +160,39 @@ impl<S: EventStore> Engine<S> {
         Ok(issues)
     }
 
+    /// `wait` and `defer` answer a question. Refused when none was asked, before anything is changed or
+    /// logged.
+    fn refuse_unasked(&self, c: ControllerId) -> Result<(), ControlError> {
+        let s = self.sessions.get(&c).ok_or(ControlError::NotAttached(c))?;
+        if s.died || !self.person_lives(s.person) {
+            return Err(ControlError::Died(c));
+        }
+        if s.autopilot {
+            return Err(ControlError::OnAutopilot(c));
+        }
+        if !self.needs_decision(s) {
+            return Err(ControlError::NotAsked(c));
+        }
+        Ok(())
+    }
+
     /// One-off deferral: the NPC policy drives the person for a standard hour (\[NEW\]) or, in a
-    /// scene, for this moment.
+    /// scene, for this moment. Refused with `Died`, `OnAutopilot` or `NotAsked` when he was not asked.
     pub fn defer(&mut self, c: ControllerId) -> Result<(), ControlError> {
         self.refuse_if_degraded().map_err(ControlError::Commit)?;
-        if !self.sessions.contains_key(&c) {
-            return Err(ControlError::NotAttached(c));
-        }
+        self.refuse_unasked(c)?;
         self.defer_inner(c);
-        self.settle().map(|_| ()).map_err(ControlError::Engine)
+        self.settle().map_err(ControlError::Engine)?;
+        self.commit_input().map_err(ControlError::Commit)
     }
 
     pub(crate) fn defer_inner(&mut self, c: ControllerId) {
         self.note_unknown_light(c);
         let now = self.st.now;
-        let Some(s) = self.sessions.get_mut(&c) else {
+        self.answered(c);
+        let Some(person) = self.person_of(c) else {
             return;
         };
-        let person = s.person;
-        s.tick += 1;
-        s.decided();
-        s.autopilot = true;
         let in_scene = self
             .st
             .people
@@ -175,7 +200,11 @@ impl<S: EventStore> Engine<S> {
             .and_then(|p| p.scene_held)
             .and_then(|id| self.scenes.get(&id))
             .map(|run| run.time_of(run.scene.moment + 1));
-        s.defer_until = Some(in_scene.unwrap_or(now.saturating_add(Span::hours(1))));
+        if let Some(s) = self.sessions.get_mut(&c) {
+            s.tick += 1;
+            s.lived.by_habit = true;
+            s.defer_until = Some(in_scene.unwrap_or(now.saturating_add(Span::hours(1))));
+        }
         let _ = self.st.set_control(person, ControlKind::Npc);
         self.emit(WorldEvent::Deferred {
             controller: c,
@@ -183,24 +212,24 @@ impl<S: EventStore> Engine<S> {
         });
     }
 
-    /// The person waits for `span` (at least a minute) or, in a scene, for this moment.
+    /// The person waits for `span` (at least a minute) or, in a scene, for this moment. Refused
+    /// like `defer` when he was not asked.
     pub fn wait(&mut self, c: ControllerId, span: Span) -> Result<(), ControlError> {
         self.refuse_if_degraded().map_err(ControlError::Commit)?;
-        if !self.sessions.contains_key(&c) {
-            return Err(ControlError::NotAttached(c));
-        }
+        self.refuse_unasked(c)?;
         self.wait_inner(c, span);
-        self.settle().map(|_| ()).map_err(ControlError::Engine)
+        self.settle().map_err(ControlError::Engine)?;
+        self.commit_input().map_err(ControlError::Commit)
     }
 
     pub(crate) fn wait_inner(&mut self, c: ControllerId, span: Span) {
         self.note_unknown_light(c);
+        self.answered(c);
         let Some(s) = self.sessions.get_mut(&c) else {
             return;
         };
         let person = s.person;
         s.tick += 1;
-        s.decided();
         let minutes = span.as_minutes_ceil().max(1);
         self.emit(WorldEvent::Waited {
             controller: c,
@@ -214,6 +243,7 @@ impl<S: EventStore> Engine<S> {
             .is_some_and(|p| p.scene_held.is_some())
         {
             if let Some(s) = self.sessions.get_mut(&c) {
+                s.rest = PendingRest::default();
                 s.pending = Some(Pending {
                     kind: MenuKind::Wait,
                     say: None,
@@ -221,6 +251,8 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         } else {
+            // The event keeps the minutes that were asked for: it is the input, and a replay waits again.
+            let minutes = self.begin_wait(c, minutes);
             self.busy(person, minutes);
         }
     }
@@ -228,14 +260,15 @@ impl<S: EventStore> Engine<S> {
     /// Switches the autopilot of a session: while on, the NPC policy decides for the person.
     pub fn set_autopilot(&mut self, c: ControllerId, on: bool) -> Result<(), ControlError> {
         self.refuse_if_degraded().map_err(ControlError::Commit)?;
-        let s = self
-            .sessions
-            .get_mut(&c)
-            .ok_or(ControlError::NotAttached(c))?;
-        let person = s.person;
-        s.decided();
-        s.autopilot = on;
-        s.defer_until = None;
+        let person = self.person_of(c).ok_or(ControlError::NotAttached(c))?;
+        // Switched off, the account of the time on autopilot was not shown yet, so `answered` keeps it for
+        // the next look.
+        self.answered(c);
+        if let Some(s) = self.sessions.get_mut(&c) {
+            s.autopilot = on;
+            s.defer_until = None;
+            s.lived.by_habit |= on;
+        }
         let _ = self.st.set_control(
             person,
             if on {
@@ -249,15 +282,16 @@ impl<S: EventStore> Engine<S> {
             // As in `attach`: he may be asked at once.
             self.bodies_to_clock();
         }
-        Ok(())
+        self.commit_input().map_err(ControlError::Commit)
     }
 
-    /// Marks a person busy for `minutes` from now.
+    /// Marks a person busy for `minutes` from now; who is on the road is busy at least until he arrives.
     pub(crate) fn busy(&mut self, pid: PersonId, minutes: i64) {
         let until = self.st.now.minute().0.saturating_add(minutes.max(1));
         let old = self.st.people.get(pid).map(|p| p.plan.busy_until);
         if let Some(p) = self.st.people.get_mut(pid) {
-            p.plan.busy_until = until;
+            let arrives = p.ext.journey.as_ref().map(|j| j.arrive.minute().0);
+            p.plan.busy_until = arrives.map_or(until, |m| m.max(until));
         }
         self.st.schedule_wake(pid, old);
     }

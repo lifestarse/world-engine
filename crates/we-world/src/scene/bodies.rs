@@ -13,7 +13,7 @@ impl<S: EventStore> Engine<S> {
         at: Instant,
     ) -> Vec<ActorId> {
         let outside = LazyCell::new(|| {
-            we_sim::sky::outside_body_env(&self.st, &self.or, run.site, at)
+            we_sim::sky::outside_body_env_at(&self.st, &self.or, run.site, run.spec.place, at)
         });
         let rows: Vec<(ActorId, f64, f64)> = run
             .scene
@@ -47,8 +47,11 @@ impl<S: EventStore> Engine<S> {
             MenuKind::Fight { key, .. } => key.clone(),
             MenuKind::World { verb, .. } => verb.clone(),
             MenuKind::Go { .. } | MenuKind::Leave { .. } => "go".into(),
-            MenuKind::Free { frame } => frame.class.as_str().to_string(),
-            MenuKind::Wait | MenuKind::Continue => String::new(),
+            MenuKind::Free { frame } => {
+                we_links::scene::link_verb(frame.class.as_str()).to_string()
+            }
+            MenuKind::Door { verb, .. } => verb.clone(),
+            MenuKind::Wait | MenuKind::Continue | MenuKind::Travel { .. } => String::new(),
         };
         let timed = stage::action_kind(&verb);
         if timed.is_none() && p.say.is_none() {
@@ -60,13 +63,14 @@ impl<S: EventStore> Engine<S> {
         };
         let ground = ground_in(&run.scene, b, outside);
         let reaction_ms = self.reaction_of(a, at);
-        let Some(t) = we_links::timing::PersonTiming::new(
+        let Some(t) = we_links::timing::PersonTiming::new_loaded(
             &self.st,
             &self.or,
             a,
             at,
             &ground,
             reaction_ms,
+            run.scene.load_kg(&self.st, a),
         ) else {
             return 0.0;
         };
@@ -118,6 +122,7 @@ impl<S: EventStore> Engine<S> {
             if let Some(b) = inbox.remove(&ActorId::Person(s.person)) {
                 s.inbox.felt.extend(b.felt);
                 s.inbox.heard.extend(b.heard);
+                s.bound_inbox();
             }
         }
     }
@@ -172,13 +177,19 @@ impl<S: EventStore> Engine<S> {
         self.tell_body_events(id, &run.scene.present(), cues, percepts, inbox);
     }
 
-    /// The outside of the site of a scene at `at`, for the bodies of its cast (`body_env_in`). It samples
+    /// The outside of the place of a scene at `at`, with the flood that stands in it, for the bodies of its cast (`body_env_in`). It samples
     /// the terrain and the sun: it is read only for a scene without a point of its own, which is the only
     /// one that takes it.
-    pub(super) fn outside_of_bodies(&self, run: &SceneRun, at: Instant) -> we_contracts::body::BodyEnv {
+    pub(super) fn outside_of_bodies(
+        &self,
+        run: &SceneRun,
+        at: Instant,
+    ) -> we_contracts::body::BodyEnv {
         match run.scene.env {
             Some(_) => we_contracts::body::BodyEnv::default(),
-            None => we_sim::sky::outside_body_env(&self.st, &self.or, run.site, at),
+            None => {
+                we_sim::sky::outside_body_env_at(&self.st, &self.or, run.site, run.spec.place, at)
+            }
         }
     }
 
@@ -203,7 +214,7 @@ impl<S: EventStore> Engine<S> {
         after: &BTreeMap<ActorId, Vec<Percept>>,
         inbox: &mut BTreeMap<ActorId, Inbox>,
     ) {
-        let water = run.water;
+        let water = run.wet();
         let fighting: BTreeSet<ActorId> = run
             .scene
             .fight
@@ -222,7 +233,8 @@ impl<S: EventStore> Engine<S> {
                 if let Some(g) = ground.filter(|_| run.scene.light == Light::Outdoor) {
                     self.ground_gaps(&g);
                 }
-                env
+                let flood = we_sim::flood::at(&self.st, run.site, run.spec.place, at);
+                we_sim::flood::wet_env(env, flood)
             }
         };
         let params = self.or.body.clone();
@@ -238,13 +250,10 @@ impl<S: EventStore> Engine<S> {
                 }
             }
             for (holder, rec) in moves {
-                let swim_hold = rec
-                    .verb
-                    .as_deref()
-                    .is_some_and(|v| {
-                        matches!(v, "hold_on_water" | "tow_to_shore")
-                            && moment::swim_of_verb(v).is_some()
-                    });
+                let swim_hold = rec.verb.as_deref().is_some_and(|v| {
+                    matches!(v, "hold_on_water" | "tow_to_shore")
+                        && moment::swim_of_verb(v).is_some()
+                });
                 if let (true, Target::Actor(t)) = (swim_hold, &rec.target) {
                     holds.entry(*holder).or_insert(*t);
                 }
@@ -274,8 +283,20 @@ impl<S: EventStore> Engine<S> {
                     let (hp, tp) = (holder.person()?, target.person()?);
                     let mut other = self.st.people.get_mut(tp)?.body.take()?;
                     let r = match self.st.people.get_mut(hp).and_then(|p| p.body.as_mut()) {
-                        Some(hb) => we_body::care::hold_in_water(hb, &mut other, 0.0, 1000.0, run.scene.gravity, &params),
-                        None => we_body::care::HoldResult { held: false, mode: None, fail: Some(we_body::care::HoldFail::HolderCannotAct), need_n: 0.0 },
+                        Some(hb) => we_body::care::hold_in_water(
+                            hb,
+                            &mut other,
+                            0.0,
+                            1000.0,
+                            run.scene.gravity,
+                            &params,
+                        ),
+                        None => we_body::care::HoldResult {
+                            held: false,
+                            mode: None,
+                            fail: Some(we_body::care::HoldFail::HolderCannotAct),
+                            need_n: 0.0,
+                        },
                     };
                     if let Some(p) = self.st.people.get_mut(tp) {
                         p.body = Some(other);
@@ -313,6 +334,7 @@ impl<S: EventStore> Engine<S> {
             .collect();
         let mut cues: Vec<(ActorId, String, Option<String>)> = Vec::new();
         let mut unfit: Vec<String> = Vec::new();
+        let mut fell: Vec<(ActorId, Vec<ItemId>)> = Vec::new();
         for a in &cast {
             let Some(pid) = a.person() else { continue };
             let ctx0 = self.st.step_ctx(pid, at);
@@ -321,7 +343,9 @@ impl<S: EventStore> Engine<S> {
                 continue;
             };
             let env = body_env_in(&run.scene, b, || outside.clone());
-            let verb = verb_of.get(a).map(String::as_str);
+            let verb = verb_of.get(a).map(|v| we_links::scene::link_verb(v));
+            // A long act without a verb the body knows still costs its effort.
+            let own = self.st.acts.met_over(*a, at, t_end);
             let extra_heat = run.scene.actors.get(a).map_or(0.0, |x| x.extra_heat_w);
             let bound = run.scene.actors.get(a).is_some_and(|x| x.bound);
             let fight_live = run.scene.fight_live();
@@ -346,7 +370,7 @@ impl<S: EventStore> Engine<S> {
             let Some(b) = p.body.as_mut() else { continue };
             if dt > 0.0 {
                 let mut act = we_body::body::BodyAction {
-                    met: verb.and_then(moment::met_of_verb),
+                    met: verb.and_then(moment::met_of_verb).or(own),
                     extra_heat_w: extra_heat,
                     threat: if fight_live { FIGHT_THREAT } else { 0.0 },
                     head_under,
@@ -389,9 +413,8 @@ impl<S: EventStore> Engine<S> {
             unfit.extend(we_sim::daily::wound_row_gap(*a, b));
             p.cursor = p.cursor.max(t_end);
             // The scene copy follows the body (w3 3.15: the body owns blood and consciousness).
-            if let Some(x) = run.scene.actors.get_mut(a) {
-                follow_body(x, b, !fighting.contains(a) || water);
-            }
+            let posture = !fighting.contains(a) || water;
+            fell.push((*a, self.copy_body(run, *a, posture, &ctx, t_end)));
             cues.extend(evs.iter().map(|e| body_cue_row(*a, e)));
         }
         // A wound outside the schema is a gap of the world (w1 3.15 c), as in the daily tick, which
@@ -399,6 +422,7 @@ impl<S: EventStore> Engine<S> {
         for about in unfit {
             self.gap(we_sim::daily::WOUND_ROW_GAP, about);
         }
+        self.fallen_things(run, fell);
         // Who fell asleep or woke in this step: his sleep phase follows the body too.
         we_links::population::load_sleep(&mut run.scene, &self.st);
         // The fight sheets follow the bodies (w3 3.15 sync_fight_sheets).
@@ -427,29 +451,87 @@ impl<S: EventStore> Engine<S> {
             return;
         }
         let outside = self.outside_of_bodies(run, at);
+        let water = run.wet();
+        let mut fell: Vec<(ActorId, Vec<ItemId>)> = Vec::new();
         for pid in late {
+            let a = ActorId::Person(pid);
+            let ctx = self.st.step_ctx(pid, at);
             let body = self.st.people.get(pid).and_then(|p| p.body.as_ref());
-            if let Some(b) = body.filter(|b| run.water && b.water.in_water) {
-                let ctx = self.st.step_ctx(pid, at);
+            if let Some(b) = body.filter(|b| water && b.water.in_water) {
                 let env = body_env_in(&run.scene, b, || outside.clone());
+                let mut evs = Vec::new();
+                let mut from = None;
                 if let Some(p) = self.st.people.get_mut(pid) {
-                    // The body's own events of this time are not told, as those of the daily tick
-                    // are not.
-                    catch_up_body(p, at, &env, &ctx, &self.or.body, &mut Vec::new());
+                    from = p.body.as_ref().map(|b| (b.now(), p.cursor));
+                    catch_up_body(p, at, &env, &ctx, &self.or.body, &mut evs);
+                }
+                if let Some((body0, world0)) = from {
+                    let rows = we_sim::daily::body_rows(a, &evs, body0, world0, at, &self.or.body);
+                    self.log_sim(rows);
                 }
             } else {
-                let (evs, _) = we_sim::daily::live_to(&mut self.st, &self.or, pid, at);
+                let (evs, died) = we_sim::daily::live_to(&mut self.st, &self.or, pid, at);
                 self.log_sim(evs);
+                if let Some((_, t)) = died {
+                    run.died_at.insert(pid, t);
+                }
             }
-            let a = ActorId::Person(pid);
-            let fights = run.scene.fight.as_ref().is_some_and(|f| f.sides.contains_key(&a));
-            let body = self.st.people.get(pid).and_then(|p| p.body.as_ref());
-            if let (Some(b), Some(x)) = (body, run.scene.actors.get_mut(&a)) {
-                follow_body(x, b, !fights || run.water);
-            }
+            let fights = run
+                .scene
+                .fight
+                .as_ref()
+                .is_some_and(|f| f.sides.contains_key(&a));
+            fell.push((a, self.copy_body(run, a, !fights || water, &ctx, at)));
         }
+        self.fallen_things(run, fell);
         we_links::population::load_sleep(&mut run.scene, &self.st);
         self.sync_fight_sheets(run, at);
+    }
+
+    /// The scene copy of `a` follows his world body (`follow_body`) and loses the hands whose arm bears
+    /// nothing now. Gives what fell out of them.
+    fn copy_body(
+        &self,
+        run: &mut SceneRun,
+        a: ActorId,
+        posture: bool,
+        ctx: &we_body::body::StepCtx,
+        at: Instant,
+    ) -> Vec<ItemId> {
+        let Some((pid, p)) = a
+            .person()
+            .and_then(|pid| Some((pid, self.st.people.get(pid)?)))
+        else {
+            return Vec::new();
+        };
+        let (Some(b), Some(x)) = (p.body.as_ref(), run.scene.actors.get_mut(&a)) else {
+            return Vec::new();
+        };
+        let lost = we_links::population::lost_hands(b, x.lost_hands.len());
+        let native = self.native_of(pid);
+        if let Err(e) = follow_body(x, p, native, posture, ctx, &self.or.body, at) {
+            run.scene.gap(
+                we_links::LinkId::Body,
+                "body.scene_copy",
+                format!("{a}: {e}"),
+            );
+        }
+        run.scene.lose_hands(a, &lost)
+    }
+
+    /// What fell out of lost hands lies at the place of the scene in the world records too, from the same
+    /// moment. The scene has it already, and no effect of the links tells it a second time.
+    fn fallen_things(&mut self, run: &SceneRun, fell: Vec<(ActorId, Vec<ItemId>)>) {
+        let mut evs = Vec::new();
+        for (a, items) in fell {
+            let at = run.scene.pos(a);
+            for i in items {
+                evs.extend(we_sim::gear::lay_down(&mut self.st, i, run.scene.place, at));
+            }
+        }
+        if !evs.is_empty() {
+            self.log_sim(evs);
+        }
     }
 
     /// Is it the body that keeps `a` where he is (DECISIONS.md 54): legs that carry nobody, a speed
@@ -511,7 +593,10 @@ impl<S: EventStore> Engine<S> {
                                     bearing: None,
                                     volume: None,
                                     to_me: false,
+                                    ago_min: None,
+                                    channel: None,
                                 },
+                                at: self.st.now,
                             })
                         }
                         moment::CueSeen::Not => {}
@@ -530,20 +615,39 @@ impl<S: EventStore> Engine<S> {
 }
 
 /// The scene copy of an actor follows his world body (w3 3.15: the body owns blood and
-/// consciousness). `posture`: the body's posture too; that of a fighter on land is the fight's.
-pub(super) fn follow_body(x: &mut SceneActor, b: &we_body::body::Body, posture: bool) {
+/// consciousness): sleep, head, pain, alcohol, needs, senses, and the sheet the checks read.
+/// `posture`: the body's posture too; that of a fighter on land is the fight's.
+pub(super) fn follow_body(
+    x: &mut SceneActor,
+    p: &we_sim::Person,
+    native: Option<&we_contracts::world::SpeciesProfile>,
+    posture: bool,
+    ctx: &we_body::body::StepCtx,
+    params: &we_body::params::BodyParams,
+    at: Instant,
+) -> Result<(), String> {
+    use we_links::population;
+    let Some(b) = p.body.as_ref() else {
+        return Ok(());
+    };
     x.alive = x.alive && b.vit.alive;
     x.asleep = b.asleep();
     x.unconscious = b.vit.loc_cause.is_some();
     if b.pain.is_finite() {
         x.pain = we_body::pain::pain01(b.pain);
     }
-    if b.blood.lost_l.is_finite() {
-        x.sheet.blood_lost_l = x.sheet.blood_lost_l.max(b.blood.lost_l);
-    }
     if posture {
         x.posture = b.posture;
     }
+    if b.intox.bac_g_l.is_finite() {
+        x.bac_g_l = b.intox.bac_g_l.max(0.0);
+    }
+    x.needs = Some(population::needs_snap(b, ctx, params));
+    population::put_senses(
+        x,
+        &population::person_senses(p, native, at, ctx, params, true)?,
+    );
+    population::embody(&mut x.sheet, b, ctx, params).map_err(|e| e.to_string())
 }
 
 /// Steps a body that is behind `at` up to it, at the mean MET logged since its last step (as the

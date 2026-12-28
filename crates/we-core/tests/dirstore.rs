@@ -7,7 +7,9 @@ use we_core::canon::{Hash128, Versions};
 use we_core::event::{Event, EventPayload, Scope};
 use we_core::id::{EventSeq, WorldSeed};
 use we_core::ledger::{EntityKind, Ledger, Natural};
-use we_core::record::{DirStore, EventStore, Record, RowBody, SnapshotWrite, StoreError, VerifyProblem, SEGMENT_ROWS};
+use we_core::record::{
+    DirStore, EventStore, Record, RowBody, SnapshotWrite, StoreError, VerifyProblem, SEGMENT_ROWS,
+};
 use we_core::time::Instant;
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -19,7 +21,9 @@ impl EventPayload for Tick {
 }
 
 fn dir(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("we-core-dirstore").join(name);
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("we-core-dirstore")
+        .join(name);
     let _ = std::fs::remove_dir_all(&d);
     d
 }
@@ -41,11 +45,22 @@ fn create_write_reopen_verify() {
         let mut r = Record::open(store).unwrap();
         assert_eq!(r.read_only_reason(), None);
         r.add_events((0..10).map(tick));
-        r.commit(Some(SnapshotWrite { bytes: b"{\"a\":1}".to_vec(), keep: true })).unwrap();
-        assert_eq!(r.head().seq, EventSeq(12), "manifest + 10 events + snapshot");
+        r.commit(Some(SnapshotWrite {
+            bytes: b"{\"a\":1}".to_vec(),
+            keep: true,
+        }))
+        .unwrap();
+        assert_eq!(
+            r.head().seq,
+            EventSeq(12),
+            "manifest + 10 events + snapshot"
+        );
         assert!(r.verify().ok, "{:?}", r.verify());
     }
-    assert!(DirStore::create(&d, &versions()).is_err(), "refuses an existing store");
+    assert!(
+        DirStore::create(&d, &versions()).is_err(),
+        "refuses an existing store"
+    );
     let r = Record::open(DirStore::open(&d).unwrap()).unwrap();
     assert_eq!(r.head().seq, EventSeq(12));
     assert_eq!(r.load_snapshot().unwrap().unwrap(), b"{\"a\":1}".to_vec());
@@ -70,14 +85,26 @@ fn many_segments_and_ledger_round_trip() {
         }
         let mut l = Ledger::load(WorldSeed(1), &r).unwrap();
         let p = l
-            .prepare_promote(EntityKind::Person, Natural::list(["mass".into(), Natural::Int(1)]), None, serde_json::json!({"hp": 1}), None, Instant::ZERO)
+            .prepare_promote(
+                EntityKind::Person,
+                Natural::list(["mass".into(), Natural::Int(1)]),
+                None,
+                serde_json::json!({"hp": 1}),
+                None,
+                Instant::ZERO,
+            )
             .unwrap();
         l.write(&mut r, p).unwrap();
     }
     let r = Record::open(DirStore::open(&d).unwrap()).unwrap();
     assert_eq!(r.head().seq.0, n + 2);
-    let rows = r.rows(EventSeq(SEGMENT_ROWS - 2), EventSeq(SEGMENT_ROWS + 3)).unwrap();
-    assert_eq!(rows.iter().map(|x| x.seq.0).collect::<Vec<_>>(), (SEGMENT_ROWS - 2..=SEGMENT_ROWS + 3).collect::<Vec<_>>());
+    let rows = r
+        .rows(EventSeq(SEGMENT_ROWS - 2), EventSeq(SEGMENT_ROWS + 3))
+        .unwrap();
+    assert_eq!(
+        rows.iter().map(|x| x.seq.0).collect::<Vec<_>>(),
+        (SEGMENT_ROWS - 2..=SEGMENT_ROWS + 3).collect::<Vec<_>>()
+    );
     assert!(r.verify().ok);
     let l = Ledger::load(WorldSeed(1), &r).unwrap();
     assert_eq!(l.state().entities().count(), 1);
@@ -116,9 +143,17 @@ fn a_read_only_open_reads_a_committed_snapshot_that_was_not_renamed() {
     let (first, second) = (b"{\"s\":1}".to_vec(), b"{\"s\":2}".to_vec());
     {
         let mut r = Record::open(DirStore::create(&d, &versions()).unwrap()).unwrap();
-        r.commit(Some(SnapshotWrite { bytes: first.clone(), keep: false })).unwrap();
+        r.commit(Some(SnapshotWrite {
+            bytes: first.clone(),
+            keep: false,
+        }))
+        .unwrap();
         r.add_events([tick(1)]);
-        r.commit(Some(SnapshotWrite { bytes: second.clone(), keep: false })).unwrap();
+        r.commit(Some(SnapshotWrite {
+            bytes: second.clone(),
+            keep: false,
+        }))
+        .unwrap();
     }
     std::fs::rename(&path, &pending).unwrap();
     std::fs::write(&path, &first).unwrap();
@@ -144,7 +179,11 @@ fn an_unreadable_kept_directory_is_an_error() {
     let kept = d.join("kept");
     std::fs::remove_dir(&kept).unwrap();
     let ro = DirStore::open_read_only(&d).unwrap();
-    assert_eq!(ro.kept_seqs().unwrap(), Vec::new(), "no directory: no save points");
+    assert_eq!(
+        ro.kept_seqs().unwrap(),
+        Vec::new(),
+        "no directory: no save points"
+    );
     std::fs::write(&kept, b"").unwrap();
     assert!(matches!(ro.kept_seqs(), Err(StoreError::Io(_))));
 }
@@ -155,7 +194,11 @@ fn tampering_is_detected() {
     {
         let mut r = Record::open(DirStore::create(&d, &versions()).unwrap()).unwrap();
         r.add_events((0..3).map(tick));
-        r.commit(Some(SnapshotWrite { bytes: b"{\"k\":1}".to_vec(), keep: true })).unwrap();
+        r.commit(Some(SnapshotWrite {
+            bytes: b"{\"k\":1}".to_vec(),
+            keep: true,
+        }))
+        .unwrap();
     }
     // change one row's text
     let seg = d.join("log").join("000000.jsonl");
@@ -163,7 +206,10 @@ fn tampering_is_detected() {
     std::fs::write(&seg, text.replacen("{\"n\":1}", "{\"n\":7}", 1)).unwrap();
     let r = Record::open(DirStore::open_read_only(&d).unwrap()).unwrap();
     let v = r.verify();
-    assert!(!v.ok && v.problems.contains(&VerifyProblem::ChainBroken), "{v:?}");
+    assert!(
+        !v.ok && v.problems.contains(&VerifyProblem::ChainBroken),
+        "{v:?}"
+    );
     std::fs::write(&seg, text).unwrap();
     // kept snapshot replaced
     let kept = d.join("kept").join(format!("{:020}.json", 5));
@@ -176,12 +222,24 @@ fn tampering_is_detected() {
     let mt = std::fs::read_to_string(&m).unwrap();
     std::fs::write(&m, mt.replace("\"format\":1", "\"format\":2")).unwrap();
     let r = Record::open(DirStore::open_read_only(&d).unwrap()).unwrap();
-    assert!(r.verify().problems.contains(&VerifyProblem::ManifestMismatch));
+    assert!(r
+        .verify()
+        .problems
+        .contains(&VerifyProblem::ManifestMismatch));
     std::fs::write(&m, &mt).unwrap();
     // malformed anchors
     let a = d.join("head.anchor");
     let good = std::fs::read(&a).unwrap();
-    for bad in ["{}", "[]", "5", "null", "\"x\"", "{\"seq\":1}", "{\"head\":\"00\"}", "{\"seq\":0}"] {
+    for bad in [
+        "{}",
+        "[]",
+        "5",
+        "null",
+        "\"x\"",
+        "{\"seq\":1}",
+        "{\"head\":\"00\"}",
+        "{\"seq\":0}",
+    ] {
         std::fs::write(&a, bad).unwrap();
         let r = Record::open(DirStore::open_read_only(&d).unwrap()).unwrap();
         assert!(r.read_only_reason().is_some(), "{bad}");
@@ -195,27 +253,69 @@ fn tampering_is_detected() {
     assert!(ro.commit(None).is_err(), "read-only store refuses writes");
 }
 
+/// A reader opens the store, then the writer commits: the reader's record is that of its own moment.
+#[test]
+fn a_commit_during_a_read_only_check_is_no_damage() {
+    let d = dir("read-beside-writer");
+    let mut w = Record::open(DirStore::create(&d, &versions()).unwrap()).unwrap();
+    w.add_events((0..3).map(tick));
+    w.commit(None).unwrap();
+    let ro = DirStore::open_read_only(&d).unwrap();
+    w.add_events([tick(3)]);
+    w.commit(None).unwrap();
+    assert_eq!(w.head().seq, EventSeq(5));
+    let r = Record::open(ro).unwrap();
+    assert_eq!(r.head().seq, EventSeq(4));
+    assert_eq!(r.read_only_reason(), None);
+    let v = r.verify();
+    assert!(v.ok && v.rows == 4, "{v:?}");
+    // An anchor beyond the log is damage still.
+    let path = d.join("head.anchor");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let ahead = text.replacen("\"seq\":5", "\"seq\":9", 1);
+    assert_ne!(ahead, text);
+    std::fs::write(&path, ahead).unwrap();
+    let r = Record::open(DirStore::open_read_only(&d).unwrap()).unwrap();
+    assert!(r.verify().problems.contains(&VerifyProblem::AnchorMismatch));
+}
+
 #[test]
 fn rewind_on_disk() {
     let d = dir("rewind");
     let mut r = Record::open(DirStore::create(&d, &versions()).unwrap()).unwrap();
-    r.commit(Some(SnapshotWrite { bytes: b"{\"s\":0}".to_vec(), keep: true })).unwrap();
+    r.commit(Some(SnapshotWrite {
+        bytes: b"{\"s\":0}".to_vec(),
+        keep: true,
+    }))
+    .unwrap();
     let p = r.head().seq;
     r.add_events((0..5).map(tick));
-    r.commit(Some(SnapshotWrite { bytes: b"{\"s\":1}".to_vec(), keep: false })).unwrap();
+    r.commit(Some(SnapshotWrite {
+        bytes: b"{\"s\":1}".to_vec(),
+        keep: false,
+    }))
+    .unwrap();
     let bytes = r.rewind(p, Instant::at_minute(10)).unwrap();
     assert_eq!(bytes, b"{\"s\":0}".to_vec());
     drop(r);
     let r = Record::open(DirStore::open(&d).unwrap()).unwrap();
     assert_eq!(r.load_snapshot().unwrap().unwrap(), b"{\"s\":0}".to_vec());
     assert!(!r.on_line(EventSeq(p.0 + 1)).unwrap());
-    assert!(matches!(r.rows(r.head().seq, r.head().seq).unwrap()[0].body, RowBody::Snapshot { kept: false, .. }));
+    assert!(matches!(
+        r.rows(r.head().seq, r.head().seq).unwrap()[0].body,
+        RowBody::Snapshot { kept: false, .. }
+    ));
     assert!(r.verify().ok);
     assert!(r.store().anchor().unwrap().is_some());
 }
 
 fn without_last_lines(bytes: &[u8], n: usize) -> Vec<u8> {
-    let mut ends: Vec<usize> = bytes.iter().enumerate().filter(|(_, b)| **b == b'\n').map(|(i, _)| i + 1).collect();
+    let mut ends: Vec<usize> = bytes
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b'\n')
+        .map(|(i, _)| i + 1)
+        .collect();
     for _ in 0..n {
         ends.pop();
     }
@@ -242,19 +342,31 @@ fn an_uncommitted_batch_is_rolled_back_whole() {
         assert_eq!(r.head().seq, EventSeq(7));
     }
     let full = std::fs::read(&seg).unwrap();
-    assert_eq!(without_last_lines(&full, 4), committed, "3 rows + 1 commit marker per batch");
+    assert_eq!(
+        without_last_lines(&full, 4),
+        committed,
+        "3 rows + 1 commit marker per batch"
+    );
     for lost in 1..=3 {
         std::fs::write(&seg, without_last_lines(&full, lost)).unwrap();
         std::fs::write(d.join("head.anchor"), &anchor_before).unwrap();
         let ro = Record::open(DirStore::open_read_only(&d).unwrap()).unwrap();
-        assert_eq!(ro.head().seq, EventSeq(4), "read-only view ignores the uncommitted rows ({lost})");
+        assert_eq!(
+            ro.head().seq,
+            EventSeq(4),
+            "read-only view ignores the uncommitted rows ({lost})"
+        );
         drop(ro);
         let r = Record::open(DirStore::open(&d).unwrap()).unwrap();
         assert_eq!(r.head().seq, EventSeq(4), "lost {lost} line(s)");
         assert_eq!(r.read_only_reason(), None);
         assert!(r.verify().ok, "{:?}", r.verify());
         drop(r);
-        assert_eq!(std::fs::read(&seg).unwrap(), committed, "files repaired to the committed prefix");
+        assert_eq!(
+            std::fs::read(&seg).unwrap(),
+            committed,
+            "files repaired to the committed prefix"
+        );
     }
     // the store keeps working after the rollback
     let mut r = Record::open(DirStore::open(&d).unwrap()).unwrap();
@@ -309,7 +421,10 @@ fn a_crashed_writer_does_not_need_break_lock() {
     std::fs::write(d.join("lock"), b"we-core DirStore writer\npid 999999999\n").unwrap();
     let s = DirStore::open(&d).unwrap();
     assert!(matches!(DirStore::open(&d), Err(StoreError::Locked)));
-    assert!(matches!(DirStore::break_lock(&d), Err(StoreError::Locked)), "a live writer is never broken");
+    assert!(
+        matches!(DirStore::break_lock(&d), Err(StoreError::Locked)),
+        "a live writer is never broken"
+    );
     assert!(DirStore::open_read_only(&d).is_ok(), "readers need no lock");
     drop(s);
     DirStore::break_lock(&d).unwrap();

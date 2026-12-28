@@ -28,6 +28,7 @@
 
 pub mod catalog;
 pub mod cost;
+pub mod coverage;
 pub mod error;
 pub mod events;
 pub mod judge;
@@ -40,28 +41,47 @@ pub mod process;
 pub mod system;
 pub mod timeuse;
 pub mod trace;
-pub mod coverage;
 
 #[cfg(test)]
 mod tests;
 
-pub use catalog::{beast_caps, human_caps, ActsCatalog, ClassDef, CoreData, FamilyData, FamilyId, PropRow, RuleRow, StepBind, StepTemplate, Transform};
+pub use catalog::{
+    beast_caps, human_caps, ActsCatalog, ClassDef, CoreData, FamilyData, FamilyId, PropRow,
+    RuleRow, StepBind, StepTemplate, Transform,
+};
 pub use cost::{duration_class, plan_met, plan_seconds, step_seconds};
+pub use cost::{walk_met, WALK_MET};
+pub use coverage::{
+    text_verbs, verb_coverage, verb_lemma, LexiconReach, Reach, VerbCoverage, VerbReach, VnIndex,
+    VnStatus,
+};
 pub use error::CatalogError;
 pub use events::ActEvent;
-pub use judge::{judge, judge_family_plan, judge_step, judge_with, quals, ActRuling, JudgeRules, Offence};
+pub use judge::{
+    judge, judge_family_plan, judge_step, judge_with, quals, ActRuling, JudgeRules, Offence,
+};
 pub use notice::{noticed, notices, signature, ActSignature, NoticeRec, ObserverView};
 pub use offer::{offer, offer_default, OfferRow, OfferUtility, PlainUtility};
-pub use outcome::{body_wound, lower, outcome, ActEffect, ActResult, ActWound, MadeKey, OutcomeCtx, Severity, WoundSite};
+pub use outcome::{
+    body_wound, lower, outcome, ActEffect, ActResult, ActWound, MadeKey, OutcomeCtx, Severity,
+    WoundSite,
+};
 pub use plan::{decompose, entity, frame_faults, human_facts, Facts, FrameFault, Plan, Step};
-pub use prim::{BodyNeed, EffectSpec, MetKey, Need, Prim, PrimDef, PrimGroup, Risk, SightSig, SignalKind, SmellSig, SoundSig};
+pub use prim::{
+    BodyNeed, EffectSpec, MetKey, Need, Prim, PrimDef, PrimGroup, Risk, SightSig, SignalKind,
+    SmellSig, SoundSig,
+};
 pub use process::{ProcState, Process};
-pub use system::{ActFamily, ActLogEntry, ActObservation, ActsStore, AttemptCtx, AttemptReport, DailyCtx, DailyWorld, DayActs, DayWeatherView, Families, FixedRoller, MadeRec, MetRec, ProcessReport, ProcessWorld, RollSpec, Rolled, SheetRoller, SkillPort};
+pub use system::{
+    ActFamily, ActLogEntry, ActObservation, ActsStore, AttemptCtx, AttemptReport, DailyCtx,
+    DailyWorld, DayActs, DayWeatherView, Families, FixedRoller, MadeRec, MetRec, ProcessReport,
+    ProcessWorld, RollSpec, Rolled, SheetRoller, SkillPort, SnowPack,
+};
+pub use timeuse::{
+    compare_bls, time_use, BlsComparison, BlsDelta, BlsGroup, TimeUse, ATUS_MAJORS, BLS_2023,
+};
 pub use trace::{TraceEnv, TraceRec, TraceStore};
-pub use timeuse::{compare_bls, time_use, BlsComparison, BlsDelta, BlsGroup, TimeUse, ATUS_MAJORS, BLS_2023};
-pub use coverage::{text_verbs, verb_coverage, verb_lemma, LexiconReach, Reach, VerbCoverage, VerbReach, VnIndex, VnStatus};
 pub use we_contracts::acts::{GraspSlot, SlotKind, SlotUse, Unbound};
-pub use cost::{walk_met, WALK_MET};
 
 /// RNG domains owned by this crate: none (rolls use the we-checks dice domains).
 pub const DOMAINS: &[we_core::rng::Domain] = &[];

@@ -3,7 +3,9 @@
 //! frame -> plan -> judge -> cost -> roll -> outcome -> commit -> notice.
 
 use crate::catalog::{ActsCatalog, ClassDef, FamilyData, FamilyId, PropRow, RuleRow};
-use crate::cost::{attempt_met, attempt_seconds, duration_class, plan_met, plan_seconds, step_seconds, MET_HOLD_MIN_S, SLOW_FACTOR};
+use crate::cost::{
+    attempt_met, attempt_seconds, duration_class, plan_met, plan_seconds, step_seconds, SLOW_FACTOR,
+};
 use crate::error::CatalogError;
 use crate::events::ActEvent;
 use crate::judge::{judge_family_plan, judge_with, ActRuling, JudgeRules, Offence};
@@ -19,7 +21,7 @@ use we_checks::resolve::{Tool, IMPROVISED_QUALITY};
 use we_checks::{Actor, CheckCtx, DiceSource, Judge, RollKey};
 use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, Refusal};
-use we_contracts::effect::{Effect, ProcessOp, TraceKind};
+use we_contracts::effect::{Effect, OffenceKind, ProcessOp, Taken, TraceKind};
 use we_contracts::keys::{ActorId, ClassId, PlaceId, ProcessId, SpecKey, TraceKey};
 use we_contracts::scales::{Channel, CostClass, Feel, RefuseReason, Role};
 use we_contracts::simple::SimpleValue;
@@ -84,7 +86,16 @@ pub trait ActFamily: Send + Sync {
     /// act sequence number of the store, the same 'n' as in 'MadeKey', in the wounds of the core outcome
     /// and in 'ActLogEntry' (DECISIONS 39): a family's own things and wounds are named with them, also
     /// when the core outcome is empty and the facts carry no 'Myself' entity.
-    fn outcome_extra(&self, _plan: &Plan, _degree: Degree, _facts: &Facts, _actor: ActorId, _n: u64, _out: &mut Vec<ActEffect>) {}
+    fn outcome_extra(
+        &self,
+        _plan: &Plan,
+        _degree: Degree,
+        _facts: &Facts,
+        _actor: ActorId,
+        _n: u64,
+        _out: &mut Vec<ActEffect>,
+    ) {
+    }
     /// Opaque payload stored on a process this family's class starts.
     fn process_data(&self, _plan: &Plan, _facts: &Facts) -> SimpleValue {
         SimpleValue::NULL
@@ -106,22 +117,33 @@ pub trait ActFamily: Send + Sync {
 
 // ----------------------------------------------------------------------------------------- day upkeep
 
+/// \[NEW\] Snow lying on a piece of ground.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SnowPack {
+    /// Water equivalent, mm.
+    pub swe_mm: f64,
+    /// It has melted since the last snowfall (old snow takes more sun).
+    pub melted: bool,
+}
+
 /// \[NEW\] Weather of one world day at one place, as the world's weather and fauna oracles give it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DayWeatherView {
     /// Mean air temperature of the day, degrees C.
     pub t_c: f64,
-    /// Rain of the day, mm.
+    /// Water that reached the soil on this day, mm: rain and melted snow.
     pub rain_mm: f64,
+    /// The snow that lies at the end of the day.
+    pub snow: SnowPack,
     /// Wild animals per km2 by species class (empty when the world has no fauna model).
     pub density: BTreeMap<String, f64>,
 }
 
 /// \[NEW\] What the world supplies to a family's day upkeep.
 pub trait DailyWorld {
-    /// Weather of world day 'day' at 'place'; None = unknown (a family then does not run the day
-    /// on made-up weather).
-    fn weather(&self, place: &TargetRef, day: i64) -> Option<DayWeatherView>;
+    /// Weather of world day 'day' at 'place', where 'snow' lay before it; None = unknown (a family then does
+    /// not run the day on made-up weather).
+    fn weather(&self, place: &TargetRef, day: i64, snow: SnowPack) -> Option<DayWeatherView>;
 }
 
 /// \[NEW\] Inputs of one day upkeep ('ActFamily::daily').
@@ -146,7 +168,12 @@ pub struct DayActs {
 
 /// The rows of a family as catalogue input.
 pub fn family_data(f: &dyn ActFamily) -> FamilyData {
-    FamilyData { id: Some(f.id()), classes: f.classes().to_vec(), props: f.props().to_vec(), rules: f.rules().to_vec() }
+    FamilyData {
+        id: Some(f.id()),
+        classes: f.classes().to_vec(),
+        props: f.props().to_vec(),
+        rules: f.rules().to_vec(),
+    }
 }
 
 /// The registered families, by id.
@@ -157,7 +184,9 @@ pub struct Families<'a> {
 
 impl<'a> Families<'a> {
     pub fn new() -> Families<'a> {
-        Families { by_id: BTreeMap::new() }
+        Families {
+            by_id: BTreeMap::new(),
+        }
     }
     pub fn register(&mut self, f: &'a dyn ActFamily) -> Result<(), CatalogError> {
         let id = f.id();
@@ -250,16 +279,29 @@ fn check_ctx(spec: &RollSpec) -> CheckCtx {
 
 impl SkillPort for SheetRoller<'_> {
     fn roll(&self, spec: &RollSpec) -> Rolled {
-        let Some(sheet) = self.sheets.get(&spec.actor) else { return Rolled::NoSheet };
-        match self.judge.check(sheet, spec.skill, &self.dice, &spec.key(), &check_ctx(spec)) {
+        let Some(sheet) = self.sheets.get(&spec.actor) else {
+            return Rolled::NoSheet;
+        };
+        match self
+            .judge
+            .check(sheet, spec.skill, &self.dice, &spec.key(), &check_ctx(spec))
+        {
             Ok(res) if res.possible() => Rolled::Degree(res.degree()),
-            Ok(res) => Rolled::Cannot(res.plan.reasons.first().copied().map_or(RefuseReason::BodyDown, cannot_reason)),
+            Ok(res) => Rolled::Cannot(
+                res.plan
+                    .reasons
+                    .first()
+                    .copied()
+                    .map_or(RefuseReason::BodyDown, cannot_reason),
+            ),
             Err(_) => Rolled::NoSheet,
         }
     }
     fn expect(&self, spec: &RollSpec) -> Option<f64> {
         let sheet = self.sheets.get(&spec.actor)?;
-        self.judge.expected_success(sheet, spec.skill, &check_ctx(spec)).ok()
+        self.judge
+            .expected_success(sheet, spec.skill, &check_ctx(spec))
+            .ok()
     }
 }
 
@@ -411,42 +453,91 @@ pub trait ProcessWorld {
 }
 
 fn offence_effects(actor: ActorId, quals: &[Offence]) -> Vec<Effect> {
-    let Some(p) = actor.person() else { return Vec::new() };
-    quals.iter().filter(|o| o.victim != actor).map(|o| Effect::Offence { kind: o.kind, actor: p, victim: o.victim.person() }).collect()
+    let Some(p) = actor.person() else {
+        return Vec::new();
+    };
+    quals
+        .iter()
+        .filter(|o| o.victim != actor)
+        .map(|o| Effect::Offence {
+            kind: o.kind,
+            actor: p,
+            victim: o.victim.person(),
+            taken: o.item.map(Taken::Item).into_iter().collect(),
+        })
+        .collect()
 }
 
 fn patient_label(plan: &Plan, facts: &Facts) -> Option<String> {
     match plan.frame.roles.get(&Role::Patient) {
-        Some(we_contracts::acts::RoleFill::Entity(id)) => facts.entity(id).and_then(|e| e.words.first().cloned()),
+        Some(we_contracts::acts::RoleFill::Entity(id)) => {
+            facts.entity(id).and_then(|e| e.words.first().cloned())
+        }
         _ => None,
     }
 }
 
 fn span_of(seconds: f64) -> Span {
-    Span::from_seconds_f64(if seconds.is_finite() { seconds.max(0.0) } else { 0.0 }).unwrap_or(Span::MAX)
+    Span::from_seconds_f64(if seconds.is_finite() {
+        seconds.max(0.0)
+    } else {
+        0.0
+    })
+    .unwrap_or(Span::MAX)
 }
 
 /// The core's part of the ruling on a plan: the core judge, or only its gate for a plan the family judges
 /// 'alone'.
-fn core_ruling(cat: &ActsCatalog, rules: &JudgeRules, fam: Option<&dyn ActFamily>, plan: &Plan, facts: &Facts, alone: bool) -> ActRuling {
+fn core_ruling(
+    cat: &ActsCatalog,
+    rules: &JudgeRules,
+    fam: Option<&dyn ActFamily>,
+    plan: &Plan,
+    facts: &Facts,
+    alone: bool,
+) -> ActRuling {
     if alone {
-        judge_family_plan(cat, plan, facts, rules, fam.is_none_or(|f| f.uses_hands(plan)))
+        judge_family_plan(
+            cat,
+            plan,
+            facts,
+            rules,
+            fam.is_none_or(|f| f.uses_hands(plan)),
+        )
     } else {
         judge_with(cat, plan, facts, rules)
     }
 }
 
 /// The family's own judge on a plan the core allows.
-fn family_ruling(fam: Option<&dyn ActFamily>, plan: &Plan, facts: &Facts, core: ActRuling) -> ActRuling {
+fn family_ruling(
+    fam: Option<&dyn ActFamily>,
+    plan: &Plan,
+    facts: &Facts,
+    core: ActRuling,
+) -> ActRuling {
     if !core.ok {
         return core;
     }
-    fam.and_then(|f| f.judge_extra(plan, facts, &core)).unwrap_or(core)
+    fam.and_then(|f| f.judge_extra(plan, facts, &core))
+        .unwrap_or(core)
 }
 
 /// The ruling on a plan: the core's part ('core_ruling'), then the family's own judge.
-fn ruling_of(cat: &ActsCatalog, rules: &JudgeRules, fam: Option<&dyn ActFamily>, plan: &Plan, facts: &Facts, alone: bool) -> ActRuling {
-    family_ruling(fam, plan, facts, core_ruling(cat, rules, fam, plan, facts, alone))
+fn ruling_of(
+    cat: &ActsCatalog,
+    rules: &JudgeRules,
+    fam: Option<&dyn ActFamily>,
+    plan: &Plan,
+    facts: &Facts,
+    alone: bool,
+) -> ActRuling {
+    family_ruling(
+        fam,
+        plan,
+        facts,
+        core_ruling(cat, rules, fam, plan, facts, alone),
+    )
 }
 
 impl ActsStore {
@@ -461,7 +552,10 @@ impl ActsStore {
             return None;
         }
         let plan = decompose(ctx.cat, frame).ok()?;
-        let fam = ctx.cat.class(&frame.cls).and_then(|c| ctx.families.get(&c.family));
+        let fam = ctx
+            .cat
+            .class(&frame.cls)
+            .and_then(|c| ctx.families.get(&c.family));
         let alone = fam.is_some_and(|f| f.judges_alone(&plan, facts));
         if !ruling_of(ctx.cat, &ctx.rules, fam, &plan, facts, alone).ok {
             return None;
@@ -471,22 +565,74 @@ impl ActsStore {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn refuse(&mut self, ctx: &AttemptCtx<'_>, actor: ActorId, frame: &ActFrame, family: FamilyId, refusal: Refusal, attempt: bool, seconds: f64, met: Option<f64>) -> AttemptReport {
+    fn refuse(
+        &mut self,
+        ctx: &AttemptCtx<'_>,
+        actor: ActorId,
+        frame: &ActFrame,
+        family: FamilyId,
+        refusal: Refusal,
+        attempt: bool,
+        seconds: f64,
+        met: Option<f64>,
+    ) -> AttemptReport {
         let mut effects = Vec::new();
         if seconds > 0.0 {
-            effects.push(ActEffect::Time { who: actor, seconds });
+            effects.push(ActEffect::Time {
+                who: actor,
+                seconds,
+            });
             if let Some(m) = met {
-                self.met.insert(actor, MetRec { met: m, seconds, at: ctx.now });
+                self.met.insert(
+                    actor,
+                    MetRec {
+                        met: m,
+                        seconds,
+                        at: ctx.now,
+                    },
+                );
             }
         }
-        let ledger = ActLogEntry { n: 0, at: ctx.now, actor, class: frame.cls.clone(), family, ok: false, refusal: Some(refusal.clone()), skill: None, difficulty: Difficulty::Average, degree: None, seconds, met, effects: effects.clone(), quals: Vec::new(), process: None };
+        let ledger = ActLogEntry {
+            n: 0,
+            at: ctx.now,
+            actor,
+            class: frame.cls.clone(),
+            family,
+            ok: false,
+            refusal: Some(refusal.clone()),
+            skill: None,
+            difficulty: Difficulty::Average,
+            degree: None,
+            seconds,
+            met,
+            effects: effects.clone(),
+            quals: Vec::new(),
+            process: None,
+        };
         self.log.push(ledger.clone());
-        let mut events = vec![ActEvent::Refused { actor, class: frame.cls.clone(), reason: refusal.reason, role: refusal.role, attempt }];
+        let mut events = vec![ActEvent::Refused {
+            actor,
+            class: frame.cls.clone(),
+            reason: refusal.reason,
+            role: refusal.role,
+            attempt,
+        }];
         if let (Some(m), true) = (met, seconds > 0.0) {
-            events.push(ActEvent::EnergySpent { actor, met: m, seconds });
+            events.push(ActEvent::EnergySpent {
+                actor,
+                met: m,
+                seconds,
+            });
         }
         AttemptReport {
-            observation: ActObservation { done: false, feel: Feel::Refused, refused: Some(refusal), duration: duration_class(seconds), going: false },
+            observation: ActObservation {
+                done: false,
+                feel: Feel::Refused,
+                refused: Some(refusal),
+                duration: duration_class(seconds),
+                going: false,
+            },
             ledger,
             contract: lower(&effects, &crate::plan::human_facts()),
             effects,
@@ -498,19 +644,86 @@ impl ActsStore {
 
     /// Commit effects that belong to this store (traces, made things) and describe the rest. A trace
     /// effect carries its life: its maker has already applied the weather ('trace::life_of').
-    fn commit(&mut self, ctx_now: Instant, actor: ActorId, family: &FamilyId, effects: &[ActEffect], events: &mut Vec<ActEvent>) {
+    fn commit(
+        &mut self,
+        ctx_now: Instant,
+        actor: ActorId,
+        family: &FamilyId,
+        effects: &[ActEffect],
+        events: &mut Vec<ActEvent>,
+    ) {
         for fx in effects {
             match fx {
-                ActEffect::Trace { place: Some(place), kind, key, channel, by, life } => {
-                    self.traces.add(*place, *kind, key.clone(), *channel, *by, ctx_now, family.clone(), *life, SimpleValue::NULL);
-                    events.push(ActEvent::TraceLeft { place: *place, kind: *kind, key: key.clone(), by: *by, life: *life });
+                ActEffect::Trace {
+                    place: Some(place),
+                    kind,
+                    key,
+                    channel,
+                    by,
+                    life,
+                } => {
+                    self.traces.add(
+                        *place,
+                        *kind,
+                        key.clone(),
+                        *channel,
+                        *by,
+                        ctx_now,
+                        family.clone(),
+                        *life,
+                        SimpleValue::NULL,
+                    );
+                    events.push(ActEvent::TraceLeft {
+                        place: *place,
+                        kind: *kind,
+                        key: key.clone(),
+                        by: *by,
+                        life: *life,
+                    });
                 }
-                ActEffect::Made { key, kind, from, by, at } => {
-                    self.made.push(MadeRec { by: *by, key: *key, kind: kind.clone(), at: *at });
-                    events.push(ActEvent::ThingMade { key: *key, kind: kind.clone(), from: from.clone(), by: *by, at: *at });
+                ActEffect::Made {
+                    key,
+                    kind,
+                    from,
+                    by,
+                    at,
+                } => {
+                    self.made.push(MadeRec {
+                        by: *by,
+                        key: *key,
+                        kind: kind.clone(),
+                        at: *at,
+                    });
+                    events.push(ActEvent::ThingMade {
+                        key: *key,
+                        kind: kind.clone(),
+                        from: from.clone(),
+                        by: *by,
+                        at: *at,
+                    });
                 }
-                ActEffect::StateChange { entity, from, to } => events.push(ActEvent::EntityStateChanged { entity: entity.clone(), from: from.clone(), to: to.clone(), by: actor }),
-                ActEffect::Wound { who, by, kind, site, severity, .. } => events.push(ActEvent::WoundInflicted { actor: *by, victim: *who, kind: *kind, site: *site, severity: *severity }),
+                ActEffect::StateChange { entity, from, to } => {
+                    events.push(ActEvent::EntityStateChanged {
+                        entity: entity.clone(),
+                        from: from.clone(),
+                        to: to.clone(),
+                        by: actor,
+                    })
+                }
+                ActEffect::Wound {
+                    who,
+                    by,
+                    kind,
+                    site,
+                    severity,
+                    ..
+                } => events.push(ActEvent::WoundInflicted {
+                    actor: *by,
+                    victim: *who,
+                    kind: *kind,
+                    site: *site,
+                    severity: *severity,
+                }),
                 _ => {}
             }
         }
@@ -519,8 +732,18 @@ impl ActsStore {
     /// The full attempt (s11 4). Refusals cost no time unless the attempt had started (PY-BUG-11); a
     /// success "with difficulty" takes 1.5 times longer (PY-BUG-9); in a scene an act longer than the
     /// step, or a durative class, becomes a process whose outcome is deferred (PY-BUG-7).
-    pub fn attempt(&mut self, ctx: &AttemptCtx<'_>, ids: &mut IdAlloc, actor: ActorId, facts: &Facts, frame: &ActFrame) -> AttemptReport {
-        let fam = ctx.cat.class(&frame.cls).and_then(|c| ctx.families.get(&c.family));
+    pub fn attempt(
+        &mut self,
+        ctx: &AttemptCtx<'_>,
+        ids: &mut IdAlloc,
+        actor: ActorId,
+        facts: &Facts,
+        frame: &ActFrame,
+    ) -> AttemptReport {
+        let fam = ctx
+            .cat
+            .class(&frame.cls)
+            .and_then(|c| ctx.families.get(&c.family));
         if let Some(f) = fam {
             self.load_family(f);
         }
@@ -537,7 +760,8 @@ impl ActsStore {
     }
 
     /// Take the state of a stateful family back into the store (an empty state leaves no entry).
-    fn keep_family(&mut self, f: &dyn ActFamily) {
+    /// The world calls it too, after it has changed that state through the family itself.
+    pub fn keep_family(&mut self, f: &dyn ActFamily) {
         match f.state() {
             None => {}
             Some(s) if s.is_null() => {
@@ -552,7 +776,11 @@ impl ActsStore {
     /// As 'price', with the stored family state loaded into the family first (a family whose
     /// preconditions read its state, such as a plot that must exist, prices against the world's state).
     pub fn price_in(&self, ctx: &AttemptCtx<'_>, facts: &Facts, frame: &ActFrame) -> Option<f64> {
-        if let Some(f) = ctx.cat.class(&frame.cls).and_then(|c| ctx.families.get(&c.family)) {
+        if let Some(f) = ctx
+            .cat
+            .class(&frame.cls)
+            .and_then(|c| ctx.families.get(&c.family))
+        {
             self.load_family(f);
         }
         ActsStore::price(ctx, facts, frame)
@@ -570,7 +798,14 @@ impl ActsStore {
         }
     }
 
-    fn attempt_inner(&mut self, ctx: &AttemptCtx<'_>, ids: &mut IdAlloc, actor: ActorId, facts: &Facts, frame: &ActFrame) -> AttemptReport {
+    fn attempt_inner(
+        &mut self,
+        ctx: &AttemptCtx<'_>,
+        ids: &mut IdAlloc,
+        actor: ActorId,
+        facts: &Facts,
+        frame: &ActFrame,
+    ) -> AttemptReport {
         let class = ctx.cat.class(&frame.cls);
         let family = class.map_or_else(FamilyId::core, |c| c.family.clone());
         let fam = ctx.families.get(&family);
@@ -587,17 +822,35 @@ impl ActsStore {
         let alone = fam.is_some_and(|f| f.judges_alone(&plan, facts));
         let ruling = ruling_of(ctx.cat, &ctx.rules, fam, &plan, facts, alone);
         if !ruling.ok {
-            let refusal = Refusal { reason: ruling.reason.unwrap_or(RefuseReason::Unclear), role: ruling.role, detail: None };
+            let refusal = Refusal {
+                reason: ruling.reason.unwrap_or(RefuseReason::Unclear),
+                role: ruling.role,
+                detail: None,
+            };
             let (secs, met) = if ruling.attempt {
                 {
                     // A refusal with no step named came after the whole plan was tried.
-                    let upto = ruling.failed_step.unwrap_or(plan.steps.len().saturating_sub(1));
-                    (attempt_seconds(ctx.cat, &plan, facts, upto), attempt_met(ctx.cat, &plan, facts, upto))
+                    let upto = ruling
+                        .failed_step
+                        .unwrap_or(plan.steps.len().saturating_sub(1));
+                    (
+                        attempt_seconds(ctx.cat, &plan, facts, upto),
+                        attempt_met(ctx.cat, &plan, facts, upto),
+                    )
                 }
             } else {
                 (0.0, None)
             };
-            return self.refuse(ctx, actor, frame, family, refusal, ruling.attempt, secs, met);
+            return self.refuse(
+                ctx,
+                actor,
+                frame,
+                family,
+                refusal,
+                ruling.attempt,
+                secs,
+                met,
+            );
         }
         // 4. Cost.
         let base_s = plan_seconds(ctx.cat, &plan, facts);
@@ -613,11 +866,49 @@ impl ActsStore {
         let mut difficulty = ruling.difficulty;
         let degree = match ruling.skill {
             Some(skill) => {
-                difficulty = difficulty.harder(i32::from(fam.map_or(0, |f| f.difficulty_shift(&plan, facts))));
-                match ctx.roller.roll(&RollSpec { actor, skill, difficulty, family: family.clone(), n }) {
+                difficulty = difficulty.harder(i32::from(
+                    fam.map_or(0, |f| f.difficulty_shift(&plan, facts)),
+                ));
+                match ctx.roller.roll(&RollSpec {
+                    actor,
+                    skill,
+                    difficulty,
+                    family: family.clone(),
+                    n,
+                }) {
                     Rolled::Degree(d) => Some(d),
-                    Rolled::NoSheet => return self.refuse(ctx, actor, frame, family, Refusal { reason: RefuseReason::BodyDown, role: None, detail: None }, false, 0.0, None),
-                    Rolled::Cannot(reason) => return self.refuse(ctx, actor, frame, family, Refusal { reason, role: None, detail: None }, false, 0.0, None),
+                    Rolled::NoSheet => {
+                        return self.refuse(
+                            ctx,
+                            actor,
+                            frame,
+                            family,
+                            Refusal {
+                                reason: RefuseReason::BodyDown,
+                                role: None,
+                                detail: None,
+                            },
+                            false,
+                            0.0,
+                            None,
+                        )
+                    }
+                    Rolled::Cannot(reason) => {
+                        return self.refuse(
+                            ctx,
+                            actor,
+                            frame,
+                            family,
+                            Refusal {
+                                reason,
+                                role: None,
+                                detail: None,
+                            },
+                            false,
+                            0.0,
+                            None,
+                        )
+                    }
                 }
             }
             None => fam.and_then(|f| f.kept_degree(&plan, facts)),
@@ -626,7 +917,14 @@ impl ActsStore {
             seconds *= SLOW_FACTOR;
         }
         // 6. Outcome.
-        let octx = OutcomeCtx { cat: ctx.cat, actor, facts, ruling: Some(&ruling), place: facts.place.id, n };
+        let octx = OutcomeCtx {
+            cat: ctx.cat,
+            actor,
+            facts,
+            ruling: Some(&ruling),
+            place: facts.place.id,
+            n,
+        };
         let mut result = outcome(&octx, &plan, degree, seconds);
         if let Some(f) = fam {
             f.outcome_extra(&plan, result.degree, facts, actor, n, &mut result.effects);
@@ -637,25 +935,66 @@ impl ActsStore {
             }
         }
         if let (Some(skill), true) = (ruling.skill, degree.is_some()) {
-            result.effects.push(ActEffect::SkillUsed { who: actor, skill });
+            result
+                .effects
+                .push(ActEffect::SkillUsed { who: actor, skill });
         }
         let sig = signature(ctx.cat, &plan);
-        let noticed = notices(&sig, actor, &frame.cls, patient_label(&plan, facts).as_deref(), ctx.observers);
-        let mut events = vec![ActEvent::Attempted { actor, class: frame.cls.clone(), family: family.clone(), n, skill: ruling.skill, difficulty, degree, seconds, met }];
+        let noticed = notices(
+            &sig,
+            actor,
+            &frame.cls,
+            patient_label(&plan, facts).as_deref(),
+            ctx.observers,
+        );
+        let mut events = vec![ActEvent::Attempted {
+            actor,
+            class: frame.cls.clone(),
+            family: family.clone(),
+            n,
+            skill: ruling.skill,
+            difficulty,
+            degree,
+            seconds,
+            met,
+        }];
         let mut contract = offence_effects(actor, &ruling.quals);
         for q in &ruling.quals {
-            events.push(ActEvent::OffenceCommitted { kind: q.kind, actor, victim: q.victim, witnesses: noticed.iter().map(|x| x.observer).collect() });
+            events.push(ActEvent::OffenceCommitted {
+                kind: q.kind,
+                actor,
+                victim: q.victim,
+                witnesses: noticed.iter().map(|x| x.observer).collect(),
+            });
         }
         for x in &noticed {
-            events.push(ActEvent::Noticed { observer: x.observer, actor, channel: x.channel, level: x.level, bearing: x.bearing });
+            events.push(ActEvent::Noticed {
+                observer: x.observer,
+                actor,
+                channel: x.channel,
+                level: x.level,
+                bearing: x.bearing,
+            });
         }
         // 7. Long act: start a process, defer the outcome.
         let durative = class.is_some_and(|c| c.durative);
-        let long = ctx.step_s.is_some_and(|step| seconds > 0.0 && (seconds > step || durative));
+        let long = ctx
+            .step_s
+            .is_some_and(|step| seconds > 0.0 && (seconds > step || durative));
         if long {
             let pid: ProcessId = ids.alloc();
             // Work-seconds at tempo 1: the tick multiplies elapsed time by the tempo of the moment.
-            let mut p = Process::start(pid, actor, plan.clone(), seconds * facts.tempo(), facts.place.id, result.effects.clone(), family.clone(), fam.map_or(SimpleValue::NULL, |f| f.process_data(&plan, facts)), ctx.now);
+            let mut p = Process::start(
+                pid,
+                actor,
+                plan.clone(),
+                seconds * facts.tempo(),
+                facts.place.id,
+                result.effects.clone(),
+                family.clone(),
+                fam.map_or(SimpleValue::NULL, |f| f.process_data(&plan, facts)),
+                ctx.now,
+            );
             p.degree = degree;
             p.feel = result.feel;
             p.n = n;
@@ -664,39 +1003,146 @@ impl ActsStore {
             p.alone = alone;
             self.processes.insert(pid, p);
             if let Some(m) = met {
-                self.met.insert(actor, MetRec { met: m, seconds, at: ctx.now });
+                self.met.insert(
+                    actor,
+                    MetRec {
+                        met: m,
+                        seconds,
+                        at: ctx.now,
+                    },
+                );
             }
             let until = ctx.now.saturating_add(span_of(seconds));
-            contract.push(Effect::Process { op: ProcessOp::Start { id: pid, actor, class: frame.cls.clone(), until } });
-            events.push(ActEvent::ProcessStarted { pid, actor, family: family.clone() });
-            let ledger = ActLogEntry { n, at: ctx.now, actor, class: frame.cls.clone(), family, ok: true, refusal: None, skill: ruling.skill, difficulty, degree, seconds, met, effects: Vec::new(), quals: ruling.quals, process: Some(pid) };
+            contract.push(Effect::Process {
+                op: ProcessOp::Start {
+                    id: pid,
+                    actor,
+                    class: frame.cls.clone(),
+                    until,
+                },
+            });
+            events.push(ActEvent::ProcessStarted {
+                pid,
+                actor,
+                family: family.clone(),
+            });
+            let ledger = ActLogEntry {
+                n,
+                at: ctx.now,
+                actor,
+                class: frame.cls.clone(),
+                family,
+                ok: true,
+                refusal: None,
+                skill: ruling.skill,
+                difficulty,
+                degree,
+                seconds,
+                met,
+                effects: Vec::new(),
+                quals: ruling.quals,
+                process: Some(pid),
+            };
             self.log.push(ledger.clone());
-            return AttemptReport { observation: ActObservation { done: false, feel: Feel::Going, refused: None, duration: duration_class(seconds), going: true }, ledger, effects: Vec::new(), contract, events, noticed, process: Some(pid) };
+            return AttemptReport {
+                observation: ActObservation {
+                    done: false,
+                    feel: Feel::Going,
+                    refused: None,
+                    duration: duration_class(seconds),
+                    going: true,
+                },
+                ledger,
+                effects: Vec::new(),
+                contract,
+                events,
+                noticed,
+                process: Some(pid),
+            };
         }
         // 8. Commit at once.
-        result.effects.push(ActEffect::Time { who: actor, seconds });
+        result.effects.push(ActEffect::Time {
+            who: actor,
+            seconds,
+        });
         self.commit(ctx.now, actor, &family, &result.effects, &mut events);
         if let Some(m) = met {
-            self.met.insert(actor, MetRec { met: m, seconds, at: ctx.now });
-            events.push(ActEvent::EnergySpent { actor, met: m, seconds });
+            self.met.insert(
+                actor,
+                MetRec {
+                    met: m,
+                    seconds,
+                    at: ctx.now,
+                },
+            );
+            events.push(ActEvent::EnergySpent {
+                actor,
+                met: m,
+                seconds,
+            });
         }
         contract.extend(lower(&result.effects, facts));
-        let ledger = ActLogEntry { n, at: ctx.now, actor, class: frame.cls.clone(), family, ok: true, refusal: None, skill: ruling.skill, difficulty, degree, seconds, met, effects: result.effects.clone(), quals: ruling.quals, process: None };
+        let ledger = ActLogEntry {
+            n,
+            at: ctx.now,
+            actor,
+            class: frame.cls.clone(),
+            family,
+            ok: true,
+            refusal: None,
+            skill: ruling.skill,
+            difficulty,
+            degree,
+            seconds,
+            met,
+            effects: result.effects.clone(),
+            quals: ruling.quals,
+            process: None,
+        };
         self.log.push(ledger.clone());
-        AttemptReport { observation: ActObservation { done: result.done, feel: result.feel, refused: None, duration: duration_class(seconds), going: false }, ledger, effects: result.effects, contract, events, noticed, process: None }
+        AttemptReport {
+            observation: ActObservation {
+                done: result.done,
+                feel: result.feel,
+                refused: None,
+                duration: duration_class(seconds),
+                going: false,
+            },
+            ledger,
+            effects: result.effects,
+            contract,
+            events,
+            noticed,
+            process: None,
+        }
     }
 
     /// Advance every going process by 'dt_s' seconds at the actor's current tempo, in id order. A
     /// finished process commits its deferred effects, and an offence that only the re-check of its last
     /// tick finds (the owner had taken his thing back since) is tagged then; a process whose plan the
     /// judge now refuses is interrupted (s11 8.6); observers notice the step being worked on.
-    pub fn advance_processes(&mut self, cat: &ActsCatalog, rules: &JudgeRules, world: &dyn ProcessWorld, now: Instant, dt_s: f64) -> Vec<ProcessReport> {
+    pub fn advance_processes(
+        &mut self,
+        cat: &ActsCatalog,
+        rules: &JudgeRules,
+        world: &dyn ProcessWorld,
+        now: Instant,
+        dt_s: f64,
+    ) -> Vec<ProcessReport> {
         self.advance_processes_with(cat, rules, None, world, now, dt_s)
     }
 
     /// As 'advance_processes', and the mid-process re-check (s11 8.6) also runs the owning family's
     /// 'judge_extra', so family-only preconditions are re-checked while the process runs.
-    pub fn advance_processes_with(&mut self, cat: &ActsCatalog, rules: &JudgeRules, families: Option<&Families<'_>>, world: &dyn ProcessWorld, now: Instant, dt_s: f64) -> Vec<ProcessReport> {
+    pub fn advance_processes_with(
+        &mut self,
+        cat: &ActsCatalog,
+        rules: &JudgeRules,
+        families: Option<&Families<'_>>,
+        world: &dyn ProcessWorld,
+        now: Instant,
+        dt_s: f64,
+    ) -> Vec<ProcessReport> {
         self.advance_going(cat, rules, families, world, None, now, dt_s)
     }
 
@@ -704,16 +1150,43 @@ impl ActsStore {
     /// world runs one scene clock per scene, so a scene moment advances the long acts of its own
     /// cast and no others.
     #[allow(clippy::too_many_arguments)]
-    pub fn advance_processes_of(&mut self, cat: &ActsCatalog, rules: &JudgeRules, families: Option<&Families<'_>>, world: &dyn ProcessWorld, actors: &BTreeSet<ActorId>, now: Instant, dt_s: f64) -> Vec<ProcessReport> {
+    pub fn advance_processes_of(
+        &mut self,
+        cat: &ActsCatalog,
+        rules: &JudgeRules,
+        families: Option<&Families<'_>>,
+        world: &dyn ProcessWorld,
+        actors: &BTreeSet<ActorId>,
+        now: Instant,
+        dt_s: f64,
+    ) -> Vec<ProcessReport> {
         self.advance_going(cat, rules, families, world, Some(actors), now, dt_s)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn advance_going(&mut self, cat: &ActsCatalog, rules: &JudgeRules, families: Option<&Families<'_>>, world: &dyn ProcessWorld, actors: Option<&BTreeSet<ActorId>>, now: Instant, dt_s: f64) -> Vec<ProcessReport> {
-        let ids: Vec<ProcessId> = self.processes.iter().filter(|(_, p)| p.state == ProcState::Going && actors.is_none_or(|a| a.contains(&p.actor))).map(|(id, _)| *id).collect();
+    fn advance_going(
+        &mut self,
+        cat: &ActsCatalog,
+        rules: &JudgeRules,
+        families: Option<&Families<'_>>,
+        world: &dyn ProcessWorld,
+        actors: Option<&BTreeSet<ActorId>>,
+        now: Instant,
+        dt_s: f64,
+    ) -> Vec<ProcessReport> {
+        let ids: Vec<ProcessId> = self
+            .processes
+            .iter()
+            .filter(|(_, p)| {
+                p.state == ProcState::Going && actors.is_none_or(|a| a.contains(&p.actor))
+            })
+            .map(|(id, _)| *id)
+            .collect();
         let mut out = Vec::new();
         for id in ids {
-            let Some(p) = self.processes.get(&id).cloned() else { continue };
+            let Some(p) = self.processes.get(&id).cloned() else {
+                continue;
+            };
             let facts = world.facts(p.actor);
             // The offences the act is by the facts of now. Only those of the core judge (its gate, for a plan the
             // family judges alone): a family's own may rest on facts staged for the attempt alone, and it
@@ -731,7 +1204,11 @@ impl ActsStore {
                     self.keep_family(fam);
                 }
                 if !ruling.ok {
-                    let refusal = Refusal { reason: ruling.reason.unwrap_or(RefuseReason::Unclear), role: ruling.role, detail: None };
+                    let refusal = Refusal {
+                        reason: ruling.reason.unwrap_or(RefuseReason::Unclear),
+                        role: ruling.role,
+                        detail: None,
+                    };
                     if let Some(mut rep) = self.interrupt(id, now, facts.as_ref()) {
                         rep.refused = Some(refusal);
                         out.push(rep);
@@ -741,13 +1218,35 @@ impl ActsStore {
             }
             let human = crate::plan::human_facts();
             let f = facts.as_ref().unwrap_or(&human);
-            let secs: Vec<f64> = p.plan.steps.iter().map(|s| step_seconds(cat, s, f)).collect();
+            let secs: Vec<f64> = p
+                .plan
+                .steps
+                .iter()
+                .map(|s| step_seconds(cat, s, f))
+                .collect();
             let noticed = match p.plan.steps.get(p.current_step(&secs)) {
-                Some(step) => notices(&step_signature(cat, step), p.actor, &p.plan.frame.cls, patient_label(&p.plan, f).as_deref(), &world.observers(p.actor)),
+                Some(step) => notices(
+                    &step_signature(cat, step),
+                    p.actor,
+                    &p.plan.frame.cls,
+                    patient_label(&p.plan, f).as_deref(),
+                    &world.observers(p.actor),
+                ),
                 None => Vec::new(),
             };
-            let mut events: Vec<ActEvent> = noticed.iter().map(|x| ActEvent::Noticed { observer: x.observer, actor: p.actor, channel: x.channel, level: x.level, bearing: x.bearing }).collect();
-            let Some(live) = self.processes.get_mut(&id) else { continue };
+            let mut events: Vec<ActEvent> = noticed
+                .iter()
+                .map(|x| ActEvent::Noticed {
+                    observer: x.observer,
+                    actor: p.actor,
+                    channel: x.channel,
+                    level: x.level,
+                    bearing: x.bearing,
+                })
+                .collect();
+            let Some(live) = self.processes.get_mut(&id) else {
+                continue;
+            };
             let wall0 = live.wall_s;
             let finished = live.advance(dt_s, world.tempo(p.actor));
             let share = live.share();
@@ -757,35 +1256,103 @@ impl ActsStore {
             let mut feel = Feel::Going;
             if finished {
                 effects = p.effects.clone();
-                effects.push(ActEffect::Time { who: p.actor, seconds: tick_s });
+                effects.push(ActEffect::Time {
+                    who: p.actor,
+                    seconds: tick_s,
+                });
                 feel = p.feel;
                 self.commit(now, p.actor, &p.family, &effects, &mut events);
-                contract.push(Effect::Process { op: ProcessOp::Finish { id } });
-                let fresh: Vec<Offence> = quals.into_iter().filter(|q| !p.quals.contains(q)).collect();
+                contract.push(Effect::Process {
+                    op: ProcessOp::Finish { id },
+                });
+                // Taking a man's thing and harming it are one deed, tagged at the start under either name.
+                let of_things =
+                    |o: &Offence| matches!(o.kind, OffenceKind::Stole | OffenceKind::Damaged);
+                let told = |q: &Offence| {
+                    p.quals.contains(q)
+                        || (of_things(q)
+                            && p.quals.iter().any(|o| of_things(o) && o.victim == q.victim))
+                };
+                let fresh: Vec<Offence> = quals.into_iter().filter(|q| !told(q)).collect();
                 contract.extend(offence_effects(p.actor, &fresh));
                 for q in &fresh {
-                    events.push(ActEvent::OffenceCommitted { kind: q.kind, actor: p.actor, victim: q.victim, witnesses: noticed.iter().map(|x| x.observer).collect() });
+                    events.push(ActEvent::OffenceCommitted {
+                        kind: q.kind,
+                        actor: p.actor,
+                        victim: q.victim,
+                        witnesses: noticed.iter().map(|x| x.observer).collect(),
+                    });
                 }
                 contract.extend(lower(&effects, f));
-                events.push(ActEvent::ProcessFinished { pid: id, actor: p.actor, family: p.family.clone() });
+                events.push(ActEvent::ProcessFinished {
+                    pid: id,
+                    actor: p.actor,
+                    family: p.family.clone(),
+                });
                 if let Some(m) = p.met {
+                    self.met.insert(
+                        p.actor,
+                        MetRec {
+                            met: m,
+                            seconds: tick_s,
+                            at: now,
+                        },
+                    );
                     // Wall-clock seconds spent on it (not work-seconds at tempo 1).
-                    events.push(ActEvent::EnergySpent { actor: p.actor, met: m, seconds: wall_total });
+                    events.push(ActEvent::EnergySpent {
+                        actor: p.actor,
+                        met: m,
+                        seconds: wall_total,
+                    });
                 }
                 if let Some(row) = self.log.iter_mut().rev().find(|r| r.process == Some(id)) {
                     row.effects = effects.clone();
                     row.quals.extend(fresh);
                 }
             } else {
-                effects.push(ActEffect::Time { who: p.actor, seconds: dt_s.max(0.0) });
+                effects.push(ActEffect::Time {
+                    who: p.actor,
+                    seconds: dt_s.max(0.0),
+                });
                 if let Some(m) = p.met {
-                    self.met.insert(p.actor, MetRec { met: m, seconds: dt_s.max(0.0), at: now });
+                    self.met.insert(
+                        p.actor,
+                        MetRec {
+                            met: m,
+                            seconds: dt_s.max(0.0),
+                            at: now,
+                        },
+                    );
                 }
-                contract.push(Effect::Process { op: ProcessOp::Progress { id, done: Permille((share * 1000.0).floor() as i32) } });
+                contract.push(Effect::Process {
+                    op: ProcessOp::Progress {
+                        id,
+                        done: Permille((share * 1000.0).floor() as i32),
+                    },
+                });
                 contract.extend(lower(&effects, f));
-                events.push(ActEvent::ProcessAdvanced { pid: id, actor: p.actor, family: p.family.clone(), share });
+                events.push(ActEvent::ProcessAdvanced {
+                    pid: id,
+                    actor: p.actor,
+                    family: p.family.clone(),
+                    share,
+                });
             }
-            out.push(ProcessReport { id, actor: p.actor, state: if finished { ProcState::Done } else { ProcState::Going }, refused: None, feel, effects, contract, events, noticed });
+            out.push(ProcessReport {
+                id,
+                actor: p.actor,
+                state: if finished {
+                    ProcState::Done
+                } else {
+                    ProcState::Going
+                },
+                refused: None,
+                feel,
+                effects,
+                contract,
+                events,
+                noticed,
+            });
         }
         out
     }
@@ -793,27 +1360,62 @@ impl ActsStore {
     /// Interrupt a going process: deferred state changes become "half" if any work was done (a join such
     /// as worn or attached is left out, see `Process::interrupt`). None when the process does not exist
     /// or is not going.
-    pub fn interrupt(&mut self, id: ProcessId, now: Instant, facts: Option<&Facts>) -> Option<ProcessReport> {
-        let p = self.processes.get_mut(&id).filter(|p| p.state == ProcState::Going)?;
+    pub fn interrupt(
+        &mut self,
+        id: ProcessId,
+        now: Instant,
+        facts: Option<&Facts>,
+    ) -> Option<ProcessReport> {
+        let p = self
+            .processes
+            .get_mut(&id)
+            .filter(|p| p.state == ProcState::Going)?;
         let effects = p.interrupt();
         let (actor, family) = (p.actor, p.family.clone());
+        // The record of the start covers the whole planned time, which he no longer works.
+        self.met.remove(&actor);
         let mut events = Vec::new();
         self.commit(now, actor, &family, &effects, &mut events);
-        events.push(ActEvent::ProcessInterrupted { pid: id, actor, family });
+        events.push(ActEvent::ProcessInterrupted {
+            pid: id,
+            actor,
+            family,
+        });
         let mut contract = Vec::new();
         if let Ok(why) = we_contracts::actions::CodeKey::new("acts.interrupted") {
-            contract.push(Effect::Process { op: ProcessOp::Interrupt { id, why } });
+            contract.push(Effect::Process {
+                op: ProcessOp::Interrupt { id, why },
+            });
         }
         let human = crate::plan::human_facts();
         contract.extend(lower(&effects, facts.unwrap_or(&human)));
-        Some(ProcessReport { id, actor, state: ProcState::Stopped, refused: None, feel: Feel::Stopped, effects, contract, events, noticed: Vec::new() })
+        Some(ProcessReport {
+            id,
+            actor,
+            state: ProcState::Stopped,
+            refused: None,
+            feel: Feel::Stopped,
+            effects,
+            contract,
+            events,
+            noticed: Vec::new(),
+        })
     }
 
     /// Processes sorted by id, optionally of one family or actor, going only or all.
-    pub fn procs_of(&self, family: Option<&FamilyId>, actor: Option<ActorId>, going_only: bool) -> Vec<&Process> {
+    pub fn procs_of(
+        &self,
+        family: Option<&FamilyId>,
+        actor: Option<ActorId>,
+        going_only: bool,
+    ) -> Vec<&Process> {
         self.processes
             .values()
-            .filter(|p| family.is_none_or(|f| &p.family == f) && actor.is_none_or(|a| p.actor == a) && (!going_only || p.state == ProcState::Going))
+            .filter(|p| {
+                family.is_none_or(|f| &p.family == f)
+                    && actor.is_none_or(|a| p.actor == a)
+                    && (!going_only || p.state == ProcState::Going)
+            })
             .collect()
     }
 
@@ -826,14 +1428,33 @@ impl ActsStore {
 
     /// Start a family process directly (families run their own long actions on the shared store).
     #[allow(clippy::too_many_arguments)]
-    pub fn start_process(&mut self, ids: &mut IdAlloc, actor: ActorId, plan: Plan, need_s: f64, place: Option<PlaceId>, effects: Vec<ActEffect>, family: FamilyId, data: SimpleValue, now: Instant) -> ProcessId {
+    pub fn start_process(
+        &mut self,
+        ids: &mut IdAlloc,
+        actor: ActorId,
+        plan: Plan,
+        need_s: f64,
+        place: Option<PlaceId>,
+        effects: Vec<ActEffect>,
+        family: FamilyId,
+        data: SimpleValue,
+        now: Instant,
+    ) -> ProcessId {
         let pid: ProcessId = ids.alloc();
-        self.processes.insert(pid, Process::start(pid, actor, plan, need_s, place, effects, family, data, now));
+        self.processes.insert(
+            pid,
+            Process::start(pid, actor, plan, need_s, place, effects, family, data, now),
+        );
         pid
     }
 
     /// Traces alive at a place with their freshness.
-    pub fn traces_at(&self, place: PlaceId, now: Instant, family: Option<&FamilyId>) -> Vec<(TraceRec, f64)> {
+    pub fn traces_at(
+        &self,
+        place: PlaceId,
+        now: Instant,
+        family: Option<&FamilyId>,
+    ) -> Vec<(TraceRec, f64)> {
         self.traces.alive(place, now, family)
     }
 
@@ -841,19 +1462,34 @@ impl ActsStore {
     /// 'life' None = permanent. The weather does not change the life given here: for the lifetime of a
     /// kind in an environment pass 'Some(life_of(kind, env))'.
     #[allow(clippy::too_many_arguments)]
-    pub fn leave_trace(&mut self, place: PlaceId, kind: TraceKind, key: TraceKey, channel: Channel, by: ActorId, at: Instant, family: FamilyId, life: Option<Span>, extra: SimpleValue) {
-        self.traces.add(place, kind, key, channel, by, at, family, life, extra);
+    pub fn leave_trace(
+        &mut self,
+        place: PlaceId,
+        kind: TraceKind,
+        key: TraceKey,
+        channel: Channel,
+        by: ActorId,
+        at: Instant,
+        family: FamilyId,
+        life: Option<Span>,
+        extra: SimpleValue,
+    ) {
+        self.traces
+            .add(place, kind, key, channel, by, at, family, life, extra);
     }
 
     pub fn decay_traces(&mut self, now: Instant) {
         self.traces.decay(now);
     }
 
-    /// Energy load of the actor's current act: its MET while now <= at + max(seconds, 60), else None.
-    pub fn met_now(&self, actor: ActorId, now: Instant) -> Option<f64> {
+    /// \[NEW\] Mean energy load of the actor over the time from 'from' to 'to', MET: that of his act for the part of
+    /// the time it takes and rest (1 MET) for the other part. None when he does no act in this time.
+    pub fn met_over(&self, actor: ActorId, from: Instant, to: Instant) -> Option<f64> {
         let r = self.met.get(&actor)?;
-        let hold = span_of(r.seconds.max(MET_HOLD_MIN_S));
-        (now <= r.at.saturating_add(hold)).then_some(r.met)
+        let len = to.since(from).as_seconds_f64();
+        let end = r.at.saturating_add(span_of(r.seconds)).min(to);
+        let overlap = end.since(r.at.max(from)).as_seconds_f64();
+        (overlap > 0.0 && len > 0.0).then(|| (r.met * overlap + 1.0 * (len - overlap)) / len)
     }
 
     /// Take every log row. The day boundary uses 'close_day', which keeps the rows of going processes.
@@ -866,10 +1502,21 @@ impl ActsStore {
     /// sum the taken rows by ATUS code (s11 8.9). The world calls it once per day and keeps the
     /// summary, not the rows.
     pub fn close_day(&mut self, cat: &ActsCatalog, day: i64) -> DayActs {
-        let going = |r: &ActLogEntry| r.process.is_some_and(|id| self.processes.get(&id).is_some_and(|p| p.state == ProcState::Going));
-        let (keep, rows): (Vec<ActLogEntry>, Vec<ActLogEntry>) = std::mem::take(&mut self.log).into_iter().partition(going);
+        let going = |r: &ActLogEntry| {
+            r.process.is_some_and(|id| {
+                self.processes
+                    .get(&id)
+                    .is_some_and(|p| p.state == ProcState::Going)
+            })
+        };
+        let (keep, rows): (Vec<ActLogEntry>, Vec<ActLogEntry>) =
+            std::mem::take(&mut self.log).into_iter().partition(going);
         self.log = keep;
-        DayActs { day, time_use: time_use(cat, &rows), rows }
+        DayActs {
+            day,
+            time_use: time_use(cat, &rows),
+            rows,
+        }
     }
 
     /// Take the made-thing records (the items crate allocates real ids).
@@ -888,11 +1535,33 @@ mod tests {
     fn a_committed_trace_keeps_its_channel() {
         let (place, by, now) = (PlaceId(9), ActorId::Person(PersonId(1)), Instant::ZERO);
         let key = TraceKey::new("offal").expect("key");
-        let offal = ActEffect::Trace { place: Some(place), kind: TraceKind::Debris, key: key.clone(), channel: Channel::Smell, by, life: Some(Span::hours(1)) };
+        let offal = ActEffect::Trace {
+            place: Some(place),
+            kind: TraceKind::Debris,
+            key: key.clone(),
+            channel: Channel::Smell,
+            by,
+            life: Some(Span::hours(1)),
+        };
         let mut store = ActsStore::new();
         store.commit(now, by, &FamilyId::core(), &[offal], &mut Vec::new());
-        store.leave_trace(place, TraceKind::Smell, key, Channel::Sight, by, now, FamilyId::core(), Some(Span::hours(1)), SimpleValue::NULL);
-        let senses: Vec<Channel> = store.traces.present(place, now).iter().map(|t| t.channel).collect();
+        store.leave_trace(
+            place,
+            TraceKind::Smell,
+            key,
+            Channel::Sight,
+            by,
+            now,
+            FamilyId::core(),
+            Some(Span::hours(1)),
+            SimpleValue::NULL,
+        );
+        let senses: Vec<Channel> = store
+            .traces
+            .present(place, now)
+            .iter()
+            .map(|t| t.channel)
+            .collect();
         assert_eq!(senses, [Channel::Smell, Channel::Sight]);
     }
 
@@ -904,11 +1573,32 @@ mod tests {
         let lives = [Some(Span::minutes(7)), None];
         let mut store = ActsStore::new();
         for life in lives {
-            let fx = ActEffect::Trace { place: Some(place), kind: TraceKind::Smell, key: TraceKey::from(TraceKind::Smell), channel: Channel::Smell, by, life };
+            let fx = ActEffect::Trace {
+                place: Some(place),
+                kind: TraceKind::Smell,
+                key: TraceKey::from(TraceKind::Smell),
+                channel: Channel::Smell,
+                by,
+                life,
+            };
             store.commit(now, by, &FamilyId::core(), &[fx], &mut Vec::new());
-            store.leave_trace(place, TraceKind::Smell, TraceKey::from(TraceKind::Smell), Channel::Smell, by, now, FamilyId::core(), life, SimpleValue::NULL);
+            store.leave_trace(
+                place,
+                TraceKind::Smell,
+                TraceKey::from(TraceKind::Smell),
+                Channel::Smell,
+                by,
+                now,
+                FamilyId::core(),
+                life,
+                SimpleValue::NULL,
+            );
         }
-        let laid: Vec<Option<Span>> = store.traces_at(place, now, None).into_iter().map(|(t, _)| t.life).collect();
+        let laid: Vec<Option<Span>> = store
+            .traces_at(place, now, None)
+            .into_iter()
+            .map(|(t, _)| t.life)
+            .collect();
         assert_eq!(laid, [lives[0], lives[0], lives[1], lives[1]]);
     }
 }

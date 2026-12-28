@@ -5725,7 +5725,10 @@
    ]
   },
   "sign": {},
-  "process_always": true
+  "process_always": true,
+  "uses": {
+   "material": 1
+  }
  },
  "draw": {
   "domain": "info",
@@ -5784,7 +5787,10 @@
   "traces": [
    "paint_drips"
   ],
-  "process_always": true
+  "process_always": true,
+  "uses": {
+   "material": 1
+  }
  },
  "decide_quality": {
   "domain": "info",
@@ -5989,7 +5995,8 @@
   "made": {
    "name": "sample",
    "kind": "misc",
-   "mass_kg": 0.1
+   "mass_kg": 0.1,
+   "from": "patient"
   },
   "fx": {
    "full": [

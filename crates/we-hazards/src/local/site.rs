@@ -24,10 +24,90 @@ pub const PLATE_MM_YR: f64 = 50.0;
 /// A quake source near the site.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QuakeSource {
+    /// Distance to the middle of the segment (the centre of its cell), km.
     pub dist_km: f64,
     pub kind: BoundaryKind,
     pub sea: bool,
     pub length_km: f64,
+    /// \[NEW\] Cosine between the fault and the direction from the site to its middle: 0 = the fault runs across the
+    /// line of sight, 1 = along it.
+    pub along: f64,
+}
+
+/// Distance from the site to the point of a fault segment at the share `u` of its length, km (plane triangle).
+pub fn epicentre_km(dist_km: f64, length_km: f64, along: f64, u: f64) -> f64 {
+    let t = (u - 0.5) * length_km;
+    we_core::math::sqrt((dist_km * dist_km + t * t + 2.0 * dist_km * t * along).max(0.0))
+}
+
+/// Distance from the site to the nearest point of a fault segment, km.
+pub fn nearest_km(dist_km: f64, length_km: f64, along: f64) -> f64 {
+    let half = 0.5 * length_km.max(0.0);
+    let t = (-dist_km * along).clamp(-half, half);
+    we_core::math::sqrt((dist_km * dist_km + t * t + 2.0 * dist_km * t * along).max(0.0))
+}
+
+/// Cosine between the plate border through cell `j` and the direction from the site `at` (unit vector) to the cell.
+/// The border runs across the way to the neighbours on another plate; in a cell beside the border, across the way to
+/// the neighbours nearer to it. None: the cell has no such neighbour, so no fault.
+fn fault_along(planet: &Planet, at: [f64; 3], j: u32) -> Option<f64> {
+    let grid = planet.grid();
+    let (plate, dist) = (
+        planet.columns.plate.as_slice(),
+        planet.columns.boundary_dist.as_slice(),
+    );
+    let ju = j as usize;
+    let c = grid.xyz[ju];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    // tangent at the cell
+    let flat = |v: [f64; 3]| {
+        let k = dot(v, c);
+        [v[0] - k * c[0], v[1] - k * c[1], v[2] - k * c[2]]
+    };
+    let toward = |nb: u32| flat(grid.xyz[nb as usize]);
+    let mut across: Option<[f64; 3]> = None;
+    let mut first = [0.0; 3];
+    for &nb in planet.neighbors(j) {
+        let n = nb as usize;
+        let beyond = if dist[ju] == 0 {
+            plate[n] != plate[ju]
+        } else {
+            dist[n] < dist[ju]
+        };
+        if !beyond {
+            continue;
+        }
+        let v = toward(nb);
+        match &mut across {
+            None => {
+                first = v;
+                across = Some(v);
+            }
+            Some(s) => {
+                for k in 0..3 {
+                    s[k] += v[k];
+                }
+            }
+        }
+    }
+    let mut n = across?;
+    // borders on opposite sides cancel out: take the first
+    if dot(n, n) < 1e-12 {
+        n = first;
+    }
+    let fault = [
+        c[1] * n[2] - c[2] * n[1],
+        c[2] * n[0] - c[0] * n[2],
+        c[0] * n[1] - c[1] * n[0],
+    ];
+    let sight = flat([-at[0], -at[1], -at[2]]);
+    let size = we_core::math::sqrt(dot(fault, fault) * dot(sight, sight));
+    // the site at the middle of the segment sees it at the same distance both ways
+    Some(if size > 1e-12 {
+        we_core::math::round_to(dot(fault, sight) / size, 4)
+    } else {
+        0.0
+    })
 }
 
 /// Volcano vent kinds.
@@ -60,14 +140,16 @@ pub struct Site {
     pub slope_deg: f64,
     pub up_deg: f64,
     pub up_m: f64,
-    /// Mean discharge of the nearest river, m3/s.
+    /// Mean discharge of the nearest river, m3/s. None without a river whose distance is known.
     pub river_q_m3s: Option<f64>,
     pub river_dist_km: Option<f64>,
+    /// Distance to the shore itself, km (0 in the sea).
     pub coast_km: Option<f64>,
     pub sea_depth_m: Option<f64>,
     pub quake_sources: Vec<QuakeSource>,
     pub plate_mm_yr: f64,
     pub edge_km: f64,
+    /// Vents around the site: a fact of the place. Its eruptions come from the planet schedule.
     pub volcanoes: Vec<VolcanoSource>,
     pub volcanism: f64,
     pub radius_km: f64,
@@ -78,8 +160,6 @@ pub struct Site {
     /// `min(t_jan, t_jul)` of w1 3.18.2 (s09 3.2: turf walls and roofs below -10 C). Required on read:
     /// a site without it would get the walls of its annual mean.
     pub t_cold_c: f64,
-    /// Sunlight at the planet relative to the Earth's.
-    pub flux_ratio: f64,
     /// Channel geometry of the planet's rivers (its year sets the bank).
     pub channel: ChannelLaw,
     /// Gas constant and heat capacity of the planet's air, J/(kg K).
@@ -88,6 +168,13 @@ pub struct Site {
 }
 
 impl Site {
+    /// \[NEW\] The site as the planet schedule asks for it. A site without a coast is out of reach of every wave.
+    pub fn query_site(&self) -> crate::cataclysm::QuerySite {
+        crate::cataclysm::QuerySite {
+            coast_km: self.coast_km.unwrap_or(f64::INFINITY),
+            elev_m: self.elev_m,
+        }
+    }
     /// Named fixture on the Earth: a flat inland site with no tectonics, rivers or sea.
     pub fn flat(biome: Biome) -> Site {
         let (fuel, cover) = biome_fuel(biome);
@@ -118,7 +205,6 @@ impl Site {
             precip_mm: 800.0,
             t_mean_c: 12.0,
             t_cold_c: 12.0,
-            flux_ratio: 1.0,
             channel: ChannelLaw::earth(),
             r_dry: EARTH_R_DRY,
             cp_j_kg_k: EARTH_CP_J_KG_K,
@@ -194,9 +280,19 @@ pub fn slope_grid(z: &[Vec<f64>], spacing_m: f64) -> (f64, f64, f64) {
     (slope, up_deg, up_m)
 }
 
-fn patch_z(planet: &Planet, lat: f64, lon: f64, level: RefineLevel, n: u32) -> Result<(Vec<Vec<f64>>, f64), PlanetError> {
+fn patch_z(
+    planet: &Planet,
+    lat: f64,
+    lon: f64,
+    level: RefineLevel,
+    n: u32,
+) -> Result<(Vec<Vec<f64>>, f64), PlanetError> {
     let p = planet.refine(lat, lon, level, n)?;
-    let z = p.samples.iter().map(|row| row.iter().map(|s| s.s.elev_m).collect()).collect();
+    let z = p
+        .samples
+        .iter()
+        .map(|row| row.iter().map(|s| s.s.elev_m).collect())
+        .collect();
     Ok((z, p.spacing_km * 1000.0))
 }
 
@@ -208,8 +304,45 @@ pub fn slope_at(planet: &Planet, lat: f64, lon: f64) -> Result<f64, PlanetError>
 
 /// The single city-grid refine call shared by [`slope_at`] and [`site_of`] (s10 item 21):
 /// `refine(lat, lon, City, 9)`. Both go through here, so they make identical calls.
-pub(crate) fn city_patch(planet: &Planet, lat: f64, lon: f64) -> Result<(Vec<Vec<f64>>, f64), PlanetError> {
+pub(crate) fn city_patch(
+    planet: &Planet,
+    lat: f64,
+    lon: f64,
+) -> Result<(Vec<Vec<f64>>, f64), PlanetError> {
     patch_z(planet, lat, lon, RefineLevel::City, 9)
+}
+
+/// Sea cells looked at for the shore, nearest centres first.
+const COAST_LOOKS: usize = 6;
+/// Step of the look, km.
+const COAST_STEP_KM: f64 = 2.0;
+
+/// Distance from the site to the first sea on the way to the centre of sea cell `j`, `d` km off. A lake is land. A
+/// shore that lies in none of the directions looked at is told somewhat too far.
+fn shore_km(planet: &Planet, site: (f64, f64), j: u32, d: f64) -> f64 {
+    let grid = planet.grid();
+    let to = (grid.lat[j as usize], grid.lon[j as usize]);
+    let wet = |f: f64| {
+        let (la, lo) = crate::physics::geo::along_arc(site, to, f);
+        !planet.sample(la, lo).land
+    };
+    if wet(0.0) {
+        return 0.0;
+    }
+    let n = (d / COAST_STEP_KM).ceil().max(1.0) as usize;
+    let Some(k) = (1..=n).find(|k| wet(*k as f64 / n as f64)) else {
+        return d;
+    };
+    let (mut dry, mut sea) = ((k - 1) as f64 / n as f64, k as f64 / n as f64);
+    for _ in 0..8 {
+        let mid = 0.5 * (dry + sea);
+        if wet(mid) {
+            sea = mid;
+        } else {
+            dry = mid;
+        }
+    }
+    sea * d
 }
 
 /// A number the site needs from the planet; the error names it.
@@ -217,7 +350,12 @@ fn known(x: f64, lo: f64, key: &'static str) -> Result<f64, PlanetError> {
     if x.is_finite() && x >= lo {
         Ok(x)
     } else {
-        Err(PlanetError::OutOfRange { key, lo, hi: f64::INFINITY, got: x })
+        Err(PlanetError::OutOfRange {
+            key,
+            lo,
+            hi: f64::INFINITY,
+            got: x,
+        })
     }
 }
 
@@ -262,49 +400,84 @@ pub fn site_of(planet: &Planet, lat: f64, lon: f64) -> Result<Site, PlanetError>
     }
     let grid = planet.grid();
     let cols = &planet.columns;
-    let (boundary, sea, sea_id, volcano) = (cols.boundary.as_slice(), cols.sea.as_slice(), cols.sea_id.as_slice(), cols.volcano.as_slice());
+    let (boundary, sea, sea_id, volcano) = (
+        cols.boundary.as_slice(),
+        cols.sea.as_slice(),
+        cols.sea_id.as_slice(),
+        cols.volcano.as_slice(),
+    );
     let mut quake_sources = Vec::new();
     let mut volcanoes = Vec::new();
     let mut arc_cells = Vec::new();
-    let mut coast: Option<(f64, i32)> = None;
+    let mut seas: Vec<(f64, u32)> = Vec::new();
+    let at = crate::physics::geo::to_xyz(lat, lon);
     for &j in &seen {
         let ju = j as usize;
         let d = distance_km(lat, lon, grid.lat[ju], grid.lon[ju], radius_km);
         let b = boundary.get(ju).copied().unwrap_or_default();
         if let Some(k) = quake_kind(b) {
             if d <= FAR_KM {
-                quake_sources.push(QuakeSource { dist_km: we_core::math::round_to(d, 1), kind: k, sea: sea.get(ju).copied().unwrap_or(false), length_km: we_core::math::round_to(edge, 1) });
+                if let Some(along) = fault_along(planet, at, j) {
+                    quake_sources.push(QuakeSource {
+                        dist_km: we_core::math::round_to(d, 1),
+                        kind: k,
+                        sea: sea.get(ju).copied().unwrap_or(false),
+                        length_km: we_core::math::round_to(edge, 1),
+                        along,
+                    });
+                }
                 if is_arc_cell(b, sea.get(ju).copied().unwrap_or(false)) {
                     arc_cells.push(d);
                 }
             }
         }
         if volcano.get(ju).copied().unwrap_or(0.0) > VENT_MIN {
-            volcanoes.push(VolcanoSource { dist_km: d, kind: VentKind::Hot });
+            volcanoes.push(VolcanoSource {
+                dist_km: d,
+                kind: VentKind::Hot,
+            });
         }
-        if j != i && sea.get(ju).copied().unwrap_or(false) && coast.is_none_or(|(cd, _)| d < cd) {
-            coast = Some((d, sea_id.get(ju).copied().unwrap_or(-1)));
+        // its own cell too: a site on the shore can stand in a sea cell
+        if sea.get(ju).copied().unwrap_or(false) {
+            seas.push((d, j));
         }
     }
     let per_arc = (we_core::math::round_half_even(edge / ARC_SPACING_KM) as usize).max(1);
     for d in arc_cells {
         for _ in 0..per_arc {
-            volcanoes.push(VolcanoSource { dist_km: d, kind: VentKind::Arc });
+            volcanoes.push(VolcanoSource {
+                dist_km: d,
+                kind: VentKind::Arc,
+            });
         }
     }
-    let depths: BTreeMap<i32, f64> = planet.seas.iter().map(|s| (s.id as i32, s.max_depth_m)).collect();
+    let depths: BTreeMap<i32, f64> = planet
+        .seas
+        .iter()
+        .map(|s| (s.id as i32, s.max_depth_m))
+        .collect();
+    // the shore itself, not the edge of a cell: it decides whether a wave reaches the site
+    seas.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let coast = seas
+        .iter()
+        .take(COAST_LOOKS)
+        .map(|&(d, j)| (shore_km(planet, (lat, lon), j, d), j))
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let (coast_km, sea_depth_m) = match coast {
-        Some((d, sid)) => (Some(we_core::math::round_to((d - edge / 2.0).max(0.0), 1)), depths.get(&sid).copied().filter(|x| *x > 0.0)),
+        Some((d, j)) => (
+            Some(we_core::math::round_to(d, 2)),
+            sea_id
+                .get(j as usize)
+                .and_then(|sid| depths.get(sid))
+                .copied()
+                .filter(|x| *x > 0.0),
+        ),
         None => (None, None),
     };
     let law = planet.channel_law();
-    let river_q_m3s = if s.river_width_m > 0.0 {
-        Some(law.discharge(s.river_width_m) / law.ratio)
-    } else if cv.flow_km3y > 0.0 {
-        Some(cv.flow_km3y * we_planet::KM3Y_TO_M3S)
-    } else {
-        None
-    };
+    // The flow of a cell is that of its rivers wherever they run. Only a river whose distance is known can flood.
+    let river_q_m3s = (s.river_dist_km.is_some() && s.river_width_m > 0.0)
+        .then(|| law.discharge(s.river_width_m) / law.ratio);
     // w1 3.18.2: t_cold = min(t_jan, t_jul), the two solstice columns of the cell (s03 7.5), moved to
     // the elevation of the point by the difference of the means.
     let cold = cv.t_north_summer_c.min(cv.t_south_summer_c);
@@ -336,7 +509,6 @@ pub fn site_of(planet: &Planet, lat: f64, lon: f64) -> Result<Site, PlanetError>
         precip_mm: s.precip_mm,
         t_mean_c: s.t_mean_c,
         t_cold_c,
-        flux_ratio: planet.body.flux_earth,
         channel: law,
         r_dry: planet.atmosphere.gas_constant(),
         cp_j_kg_k: planet.atmosphere.heat_capacity(),
@@ -351,9 +523,14 @@ mod tests {
     fn plane_slope_exact() {
         let t = we_core::math::tan(we_core::math::to_rad(20.0));
         let s = 10.0;
-        let z: Vec<Vec<f64>> = (0..9).map(|_r| (0..9).map(|c| t * c as f64 * s).collect()).collect();
+        let z: Vec<Vec<f64>> = (0..9)
+            .map(|_r| (0..9).map(|c| t * c as f64 * s).collect())
+            .collect();
         let (slope, up, _) = slope_grid(&z, s);
-        assert!((we_core::math::round_to(slope, 2) - 20.0).abs() < 1e-9, "{slope}");
+        assert!(
+            (we_core::math::round_to(slope, 2) - 20.0).abs() < 1e-9,
+            "{slope}"
+        );
         assert!((up - 20.0).abs() < 1e-6);
     }
 
@@ -367,14 +544,29 @@ mod tests {
         let (gap, i) = (0..p.grid().n as u32)
             .map(|i| (p.cell(i).unwrap(), i))
             .filter(|(c, _)| !c.sea)
-            .map(|(c, i)| (c.t_month_c.iter().copied().fold(f64::INFINITY, f64::min) - solstice(&c), i))
+            .map(|(c, i)| {
+                (
+                    c.t_month_c.iter().copied().fold(f64::INFINITY, f64::min) - solstice(&c),
+                    i,
+                )
+            })
             .max_by(|a, b| a.0.total_cmp(&b.0))
             .unwrap();
-        assert!(gap > 0.2, "no cell tells the solstice from the months: {gap}");
+        assert!(
+            gap > 0.2,
+            "no cell tells the solstice from the months: {gap}"
+        );
         let s = site_of(&p, p.grid().lat[i as usize], p.grid().lon[i as usize]).unwrap();
         assert_eq!(s.cell, i);
         let c = p.cell(i).unwrap();
-        assert!(((s.t_mean_c - s.t_cold_c) - (c.t_mean_c - solstice(&c))).abs() < 0.011, "{} at mean {}, cell {} at {}", s.t_cold_c, s.t_mean_c, solstice(&c), c.t_mean_c);
+        assert!(
+            ((s.t_mean_c - s.t_cold_c) - (c.t_mean_c - solstice(&c))).abs() < 0.011,
+            "{} at mean {}, cell {} at {}",
+            s.t_cold_c,
+            s.t_mean_c,
+            solstice(&c),
+            c.t_mean_c
+        );
     }
 
     #[test]
@@ -383,11 +575,37 @@ mod tests {
         let i = p.columns.sea.as_slice().iter().position(|s| !s).unwrap();
         let (lat, lon) = (p.grid().lat[i], p.grid().lon[i]);
         let s = site_of(&p, lat, lon).unwrap();
-        assert_eq!((s.channel, s.flux_ratio), (p.channel_law(), p.body.flux_earth));
-        assert_eq!((s.r_dry, s.cp_j_kg_k), (p.atmosphere.gas_constant(), p.atmosphere.heat_capacity()));
-        assert_eq!((s.radius_km, s.g_m_s2, s.volcanism), (p.body.radius_km, p.body.gravity_ms2, p.interior.volcanism_index));
+        assert_eq!(s.channel, p.channel_law());
+        let q = s.query_site();
+        assert_eq!(
+            (q.coast_km, q.elev_m),
+            (s.coast_km.unwrap_or(f64::INFINITY), s.elev_m)
+        );
+        assert_eq!(
+            Site::flat(Biome::Grassland).query_site().coast_km,
+            f64::INFINITY,
+            "no coast is infinitely far"
+        );
+        assert_eq!(
+            (s.r_dry, s.cp_j_kg_k),
+            (p.atmosphere.gas_constant(), p.atmosphere.heat_capacity())
+        );
+        assert_eq!(
+            (s.radius_km, s.g_m_s2, s.volcanism),
+            (
+                p.body.radius_km,
+                p.body.gravity_ms2,
+                p.interior.volcanism_index
+            )
+        );
         // a missing number is an error that names it, not the Earth's
-        assert!(matches!(known(f64::NAN, 0.0, "volcanism_index"), Err(PlanetError::OutOfRange { key: "volcanism_index", .. })));
+        assert!(matches!(
+            known(f64::NAN, 0.0, "volcanism_index"),
+            Err(PlanetError::OutOfRange {
+                key: "volcanism_index",
+                ..
+            })
+        ));
         assert!(known(0.0, f64::MIN_POSITIVE, "radius_km").is_err());
     }
 
@@ -395,11 +613,18 @@ mod tests {
     /// refused, not reopened with the building materials of its annual mean.
     #[test]
     fn a_site_without_its_cold_season_is_refused() {
-        let site = Site { t_mean_c: 3.0, t_cold_c: -15.0, precip_mm: 400.0, ..Site::flat(Biome::Grassland) };
+        let site = Site {
+            t_mean_c: 3.0,
+            t_cold_c: -15.0,
+            precip_mm: 400.0,
+            ..Site::flat(Biome::Grassland)
+        };
         let mut json = serde_json::to_value(&site).unwrap();
         assert_eq!(serde_json::from_value::<Site>(json.clone()).unwrap(), site);
         assert!(json.as_object_mut().unwrap().remove("t_cold_c").is_some());
-        let e = serde_json::from_value::<Site>(json).unwrap_err().to_string();
+        let e = serde_json::from_value::<Site>(json)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("t_cold_c"), "{e}");
     }
 }

@@ -3,7 +3,9 @@
 
 use crate::error::LinkResult;
 use crate::ids::{LinkId, PortFail, PortId, Target};
-use crate::registry::{Feature, Link, LinkRegistry, LinkWorld, PortCall, PortFn, PortReply, Primitive};
+use crate::registry::{
+    Feature, Link, LinkRegistry, LinkWorld, PortCall, PortFn, PortReply, Primitive,
+};
 use crate::scene::Scene;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -40,8 +42,6 @@ pub struct Job {
 /// Water and earth state of a scene.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct WaterScene {
-    /// Seconds burnt per lit item (mirror of the world data; the fire-acts link owns the bookkeeping).
-    pub lit_s: BTreeMap<ItemId, f64>,
     #[serde(with = "we_contracts::validate::pairs")]
     pub jobs: BTreeMap<ActorId, Job>,
     /// Rain collected but not yet a whole unit, kg.
@@ -82,25 +82,41 @@ pub fn dry_kg(solar_w_m2: f64, air_c: f64, rh: f64, area_m2: f64, seconds: f64) 
 }
 
 fn container(s: &Scene, a: ActorId) -> Option<ItemId> {
-    s.held_items(a).into_iter().find(|i| s.items.get(i).is_some_and(|x| x.cap_l.is_some_and(|c| c > 0.0)))
+    s.held_items(a).into_iter().find(|i| {
+        s.items
+            .get(i)
+            .is_some_and(|x| x.cap_l.is_some_and(|c| c > 0.0))
+    })
 }
 
 fn water_items(s: &Scene, a: ActorId) -> Vec<ItemId> {
-    s.held_items(a).into_iter().filter(|i| s.items.get(i).is_some_and(|x| x.water_units > 0)).collect()
+    s.held_items(a)
+        .into_iter()
+        .filter(|i| s.items.get(i).is_some_and(|x| x.water_units > 0))
+        .collect()
 }
 
 /// Open water at the scene: env water, a water place, a well tag, or a finished own ice hole here.
 pub fn open_water(s: &Scene, a: ActorId) -> bool {
-    s.env.as_ref().and_then(|e| e.water.as_ref()).is_some_and(|w| w.depth_m > 0.0)
+    s.env
+        .as_ref()
+        .and_then(|e| e.water.as_ref())
+        .is_some_and(|w| w.depth_m > 0.0)
         || matches!(s.place_kind, Some(PlaceKind::Water) | Some(PlaceKind::Pier))
         || s.place_tags.contains("well")
         || s.place_tags.contains("water")
-        || s.water.features.iter().chain(s.water.made.iter()).any(|f| f.kind == "ice_hole" && f.by == a && f.frac >= 1.0)
+        || s.water
+            .features
+            .iter()
+            .chain(s.water.made.iter())
+            .any(|f| f.kind == "ice_hole" && f.by == a && f.frac >= 1.0)
 }
 
 /// water.draw: rain into a container per moment, or fill it at once from open water.
 fn port_draw(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
-    let Some(pot) = container(s, a) else { return PortReply::fail(PortFail::NoContainer) };
+    let Some(pot) = container(s, a) else {
+        return PortReply::fail(PortFail::NoContainer);
+    };
     let cap = s.items.get(&pot).and_then(|x| x.cap_l).unwrap_or(1.0);
     let full = (cap.round() as u32).max(1);
     if c.method.as_deref() == Some("rain") {
@@ -117,14 +133,24 @@ fn port_draw(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
             x.water_units += add;
         }
         let now = got + add;
-        return PortReply { ok: true, finished: now >= full, ..Default::default() }.with("units", f64::from(now));
+        return PortReply {
+            ok: true,
+            finished: now >= full,
+            ..Default::default()
+        }
+        .with("units", f64::from(now));
     }
     if !open_water(s, a) {
         return PortReply::fail(PortFail::NoWater);
     }
     if let Some(x) = s.items.get_mut(&pot) {
         x.water_units = full;
-        x.temp_c = s.env.as_ref().and_then(|e| e.water.as_ref()).and_then(|w| w.temp_c).or(x.temp_c);
+        x.temp_c = s
+            .env
+            .as_ref()
+            .and_then(|e| e.water.as_ref())
+            .and_then(|w| w.temp_c)
+            .or(x.temp_c);
     }
     PortReply::done().with("units", f64::from(full))
 }
@@ -140,9 +166,21 @@ fn port_carry(s: &mut Scene, a: ActorId, _c: &PortCall) -> PortReply {
 /// Water on a fire is the fire.quench port. A registry without that executor is a wiring fault, not a
 /// missing fire: the refusal stays NoPort and is noted in `Scene.diag`.
 fn quench(reg: &LinkRegistry, s: &mut Scene, a: ActorId, target: Target) -> PortReply {
-    let reply = reg.call_port(s, a, PortId::FireQuench, &PortCall { patient: target, ..Default::default() });
+    let reply = reg.call_port(
+        s,
+        a,
+        PortId::FireQuench,
+        &PortCall {
+            patient: target,
+            ..Default::default()
+        },
+    );
     if reply.reason == Some(PortFail::NoPort) {
-        s.gap(LinkId::WaterActs, "water.pour_no_quench", "fire.quench has no executor");
+        s.gap(
+            LinkId::WaterActs,
+            "water.pour_no_quench",
+            "fire.quench has no executor",
+        );
     }
     reply
 }
@@ -150,14 +188,26 @@ fn quench(reg: &LinkRegistry, s: &mut Scene, a: ActorId, target: Target) -> Port
 /// water.pour: onto a fire (quench), onto a body (clothes soak), or onto the ground.
 fn port_pour(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
     let items = water_items(s, a);
-    let have: u32 = items.iter().filter_map(|i| s.items.get(i)).map(|x| x.water_units).sum();
+    let have: u32 = items
+        .iter()
+        .filter_map(|i| s.items.get(i))
+        .map(|x| x.water_units)
+        .sum();
     if have == 0 {
         return PortReply::fail(PortFail::NoWater);
     }
-    let dest = if c.destination != Target::None { c.destination.clone() } else { c.patient.clone() };
+    let dest = if c.destination != Target::None {
+        c.destination.clone()
+    } else {
+        c.patient.clone()
+    };
     if matches!(dest, Target::Fire(_) | Target::House) || c.method.as_deref() == Some("fire") {
         // no fire named: fire.quench itself picks the nearest one it can put out
-        let target = if matches!(dest, Target::Fire(_) | Target::House) { dest } else { Target::None };
+        let target = if matches!(dest, Target::Fire(_) | Target::House) {
+            dest
+        } else {
+            Target::None
+        };
         return quench(crate::registry::standard(), s, a, target);
     }
     let n = have.min((c.amount.unwrap_or(f64::from(have)).round() as u32).max(1));
@@ -230,7 +280,14 @@ fn trace_of(kind: &str) -> Option<TraceRow> {
         "shelter" => (TraceKind::Debris, "shelter_made", 2160.0, 1.5, 2.0, false),
         _ => return None,
     };
-    Some(TraceRow { coarse, key, fade_h, rain_mult, wind_mult, snow_covers })
+    Some(TraceRow {
+        coarse,
+        key,
+        fade_h,
+        rain_mult,
+        wind_mult,
+        snow_covers,
+    })
 }
 
 /// The effect of a finished job: its trace at the scene place, with the life the weather there gives it.
@@ -244,7 +301,14 @@ fn job_trace(s: &mut Scene, a: ActorId, kind: &str) -> Option<Effect> {
     let weather = if s.indoors { None } else { s.env.as_ref() };
     let life = Span::from_seconds_f64(row.life_h(weather) * 3600.0).ok()?;
     // every row of that table for these keys is seen
-    Some(Effect::Trace { place: s.place, kind: row.coarse, key, channel: Channel::Sight, by: a, life })
+    Some(Effect::Trace {
+        place: s.place,
+        kind: row.coarse,
+        key,
+        channel: Channel::Sight,
+        by: a,
+        life,
+    })
 }
 
 /// A timed earthwork: need_s from the family cost; partial work persists on stop.
@@ -254,25 +318,57 @@ fn timed(s: &mut Scene, a: ActorId, c: &PortCall, port: PortId, kind: &str) -> P
     match c.primitive {
         Primitive::Stop => {
             if let Some(j) = s.water.jobs.remove(&a) {
-                let frac = if j.need_s > 0.0 { (j.done_s / j.need_s).clamp(0.0, 1.0) } else { 1.0 };
-                s.water.made.push(Feature { kind: j.kind, by: a, frac, minute });
+                let frac = if j.need_s > 0.0 {
+                    (j.done_s / j.need_s).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                s.water.made.push(Feature {
+                    kind: j.kind,
+                    by: a,
+                    frac,
+                    minute,
+                });
             }
             PortReply::done()
         }
         _ => {
-            let restart = c.primitive == Primitive::Plan || s.water.jobs.get(&a).is_none_or(|j| j.port != port || j.kind != kind);
+            let restart = c.primitive == Primitive::Plan
+                || s.water
+                    .jobs
+                    .get(&a)
+                    .is_none_or(|j| j.port != port || j.kind != kind);
             if restart {
-                let Some(need) = c.seconds.filter(|x| *x > 0.0) else { return PortReply::fail(PortFail::NoVerb) };
-                s.water.jobs.insert(a, Job { kind: kind.to_string(), need_s: need, done_s: 0.0, port });
+                let Some(need) = c.seconds.filter(|x| *x > 0.0) else {
+                    return PortReply::fail(PortFail::NoVerb);
+                };
+                s.water.jobs.insert(
+                    a,
+                    Job {
+                        kind: kind.to_string(),
+                        need_s: need,
+                        done_s: 0.0,
+                        port,
+                    },
+                );
             }
-            let Some(j) = s.water.jobs.get_mut(&a) else { return PortReply::fail(PortFail::NoVerb) };
+            let Some(j) = s.water.jobs.get_mut(&a) else {
+                return PortReply::fail(PortFail::NoVerb);
+            };
             j.done_s += step;
             if j.done_s >= j.need_s {
                 let j = j.clone();
                 // a kind without a trace of its own is refused, not given a made-up one
-                let Some(trace) = job_trace(s, a, &j.kind) else { return PortReply::fail(PortFail::NoVerb) };
+                let Some(trace) = job_trace(s, a, &j.kind) else {
+                    return PortReply::fail(PortFail::NoVerb);
+                };
                 s.water.jobs.remove(&a);
-                s.water.made.push(Feature { kind: j.kind.clone(), by: a, frac: 1.0, minute });
+                s.water.made.push(Feature {
+                    kind: j.kind.clone(),
+                    by: a,
+                    frac: 1.0,
+                    minute,
+                });
                 s.effects.push(trace);
                 return PortReply::done().with("frac", 1.0);
             }
@@ -301,17 +397,28 @@ fn port_break_ice(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
 
 /// water.wallow: soak the clothes in water or mud; snow melts on the body into the clothes.
 fn port_wallow(s: &mut Scene, a: ActorId, _c: &PortCall) -> PortReply {
-    let depth = s.env.as_ref().and_then(|e| e.water.as_ref()).map_or(0.0, |w| w.depth_m);
+    let depth = s
+        .env
+        .as_ref()
+        .and_then(|e| e.water.as_ref())
+        .map_or(0.0, |w| w.depth_m);
     let surface = s.env.as_ref().map(|e| e.ground.surface);
     let step = s.step_s;
-    let Some(x) = s.actor_mut(a) else { return PortReply::fail(PortFail::NoBody) };
+    let Some(x) = s.actor_mut(a) else {
+        return PortReply::fail(PortFail::NoBody);
+    };
     if depth > 0.0 || matches!(surface, Some(Surface::Mud) | Some(Surface::ShallowWater)) {
         x.clothing.water_kg = x.clothing.hold_kg;
         return PortReply::done();
     }
     if surface == Some(Surface::Snow) {
         let bsa = crate::fire::bsa_m2(x.sheet.mass_kg, x.height_m());
-        let kg = we_space::items::snow_melt_on_clothing_kg(SKIN_C, x.clothing.clo, (bsa / 2.0).max(0.1), step);
+        let kg = we_space::items::snow_melt_on_clothing_kg(
+            SKIN_C,
+            x.clothing.clo,
+            (bsa / 2.0).max(0.1),
+            step,
+        );
         x.clothing.water_kg = (x.clothing.water_kg + kg).min(x.clothing.hold_kg);
         return PortReply::done().with("kg", kg);
     }
@@ -320,15 +427,23 @@ fn port_wallow(s: &mut Scene, a: ActorId, _c: &PortCall) -> PortReply {
 
 /// water.dry: dry a loose item or the worn clothes in the sun (0 indoors).
 fn port_dry(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
-    let Some(e) = s.env.clone() else { return PortReply::fail(PortFail::NoEnv) };
+    let Some(e) = s.env.clone() else {
+        return PortReply::fail(PortFail::NoEnv);
+    };
     let Some(rh) = e.humidity else {
         s.gap(LinkId::WaterActs, "water.dry_rh", "no humidity");
         return PortReply::fail(PortFail::NoEnv);
     };
-    let sun = if s.indoors { 0.0 } else { solar_w_m2(s.sun_w_m2, e.sun_elev_deg.unwrap_or(-90.0), e.cloud) };
+    let sun = if s.indoors {
+        0.0
+    } else {
+        solar_w_m2(s.sun_w_m2, e.sun_elev_deg.unwrap_or(-90.0), e.cloud)
+    };
     let step = s.step_s;
     if let Some(i) = c.patient.item() {
-        let Some(it) = s.items.get_mut(&i) else { return PortReply::fail(PortFail::NoItem) };
+        let Some(it) = s.items.get_mut(&i) else {
+            return PortReply::fail(PortFail::NoItem);
+        };
         let soak = it.soak_kg.unwrap_or(0.0);
         let area = (it.mass_kg * 2.0).max(0.05);
         let left = (soak - dry_kg(sun, e.air_c, rh, area, step)).max(0.0);
@@ -340,13 +455,21 @@ fn port_dry(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
         }
         return PortReply::ok().with("kg", left);
     }
-    let Some(x) = s.actor_mut(a) else { return PortReply::fail(PortFail::NoBody) };
+    let Some(x) = s.actor_mut(a) else {
+        return PortReply::fail(PortFail::NoBody);
+    };
     // worn clothes: only the extra drying of the sun (the body step dries by ambient air already)
     let area = x.clothing.area_m2.unwrap_or(0.9);
-    let extra = (dry_kg(sun, e.air_c, rh, area, step) - dry_kg(0.0, e.air_c, rh, area, step)).max(0.0);
+    let extra =
+        (dry_kg(sun, e.air_c, rh, area, step) - dry_kg(0.0, e.air_c, rh, area, step)).max(0.0);
     x.clothing.water_kg = (x.clothing.water_kg - extra).max(0.0);
     let done = x.clothing.water_kg <= DRY_KG;
-    PortReply { ok: true, finished: done, ..Default::default() }.with("kg", x.clothing.water_kg)
+    PortReply {
+        ok: true,
+        finished: done,
+        ..Default::default()
+    }
+    .with("kg", x.clothing.water_kg)
 }
 
 /// hazard.shelter: building a shelter is a timed job that finishes (fix 7.1); "take cover" is a state.
@@ -366,7 +489,9 @@ fn port_shelter(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
         }
         return PortReply::done();
     }
-    let Some(x) = s.actor_mut(a) else { return PortReply::fail(PortFail::NoBody) };
+    let Some(x) = s.actor_mut(a) else {
+        return PortReply::fail(PortFail::NoBody);
+    };
     x.shelter = Some(x.shelter.unwrap_or(0.0).max(TAKE_COVER));
     PortReply::done().with("cover", TAKE_COVER)
 }
@@ -400,12 +525,26 @@ impl Link for WaterLink {
         s.water.made.clear();
         Ok(())
     }
-    fn scene_end(&self, s: &mut Scene, w: &mut LinkWorld<'_>, _log: Option<&we_contracts::scene::SceneLog>) -> LinkResult<()> {
+    fn scene_end(
+        &self,
+        s: &mut Scene,
+        w: &mut LinkWorld<'_>,
+        _log: Option<&we_contracts::scene::SceneLog>,
+    ) -> LinkResult<()> {
         // jobs still open leave their partial work
         let minute = s.minute;
         for (a, j) in std::mem::take(&mut s.water.jobs) {
-            let frac = if j.need_s > 0.0 { (j.done_s / j.need_s).clamp(0.0, 1.0) } else { 1.0 };
-            s.water.made.push(Feature { kind: j.kind, by: a, frac, minute });
+            let frac = if j.need_s > 0.0 {
+                (j.done_s / j.need_s).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            s.water.made.push(Feature {
+                kind: j.kind,
+                by: a,
+                frac,
+                minute,
+            });
         }
         let made = std::mem::take(&mut s.water.made);
         w.data.features.entry(s.place).or_default().extend(made);
@@ -444,7 +583,15 @@ mod tests {
         let fire = FireId::Kindled(1);
         let mut src = new_source(SourceKind::Campfire, 0.1, 0.0, true);
         src.power_w = Some(500.0);
-        s.fire.fires.insert(fire, PlaceFire { body: FireBody::Source(src), at: Xy::new(5.5, 5.0), label: FireLabel::Campfire, radius_m: 0.0 });
+        s.fire.fires.insert(
+            fire,
+            PlaceFire {
+                body: FireBody::Source(src),
+                at: Xy::new(5.5, 5.0),
+                label: FireLabel::Campfire,
+                radius_m: 0.0,
+            },
+        );
         let flask = give(&mut s, 1, "flask", ItemKind::Container, 1.0, a);
         s.items.get_mut(&flask).unwrap().water_units = 2;
 
@@ -457,7 +604,14 @@ mod tests {
 
         // wired: the same pour puts the fire out and records nothing
         s.diag.clear();
-        let r = port_pour(&mut s, a, &PortCall { destination: Target::Fire(fire), ..Default::default() });
+        let r = port_pour(
+            &mut s,
+            a,
+            &PortCall {
+                destination: Target::Fire(fire),
+                ..Default::default()
+            },
+        );
         assert!(r.ok && r.finished, "{r:?}");
         assert!(!s.fire.fires[&fire].lit());
         assert!(!s.has_gap("water.pour_no_quench"));
@@ -467,15 +621,36 @@ mod tests {
     fn small_fire(s: &mut Scene, id: FireId, x: f64, label: FireLabel) {
         let mut src = new_source(SourceKind::Campfire, 0.1, 0.0, true);
         src.power_w = Some(500.0);
-        s.fire.fires.insert(id, PlaceFire { body: FireBody::Source(src), at: Xy::new(x, 5.0), label, radius_m: 0.0 });
+        s.fire.fires.insert(
+            id,
+            PlaceFire {
+                body: FireBody::Source(src),
+                at: Xy::new(x, 5.0),
+                label,
+                radius_m: 0.0,
+            },
+        );
     }
 
     /// A pour on "fire" with no fire named, and the lit fires that remain.
     fn pour_on_fire(s: &mut Scene, a: ActorId) -> (PortReply, Vec<FireId>) {
         let flask = give(s, 1, "flask", ItemKind::Container, 1.0, a);
         s.items.get_mut(&flask).unwrap().water_units = 2;
-        let r = port_pour(s, a, &PortCall { method: Some("fire".into()), ..Default::default() });
-        let lit = s.fire.fires.iter().filter(|(_, f)| f.lit()).map(|(id, _)| *id).collect();
+        let r = port_pour(
+            s,
+            a,
+            &PortCall {
+                method: Some("fire".into()),
+                ..Default::default()
+            },
+        );
+        let lit = s
+            .fire
+            .fires
+            .iter()
+            .filter(|(_, f)| f.lit())
+            .map(|(id, _)| *id)
+            .collect();
         (r, lit)
     }
 
@@ -519,7 +694,10 @@ mod tests {
         let sun = crate::fixtures::place().1;
         assert_eq!(solar_w_m2(sun, -5.0, 0.0), 0.0);
         assert!(solar_w_m2(sun, 60.0, 0.0) > solar_w_m2(sun, 60.0, 1.0));
-        assert!((solar_w_m2(0.5 * sun, 60.0, 0.0) - 0.5 * solar_w_m2(sun, 60.0, 0.0)).abs() < 1e-9, "half the sunlight, half the power");
+        assert!(
+            (solar_w_m2(0.5 * sun, 60.0, 0.0) - 0.5 * solar_w_m2(sun, 60.0, 0.0)).abs() < 1e-9,
+            "half the sunlight, half the power"
+        );
         assert!(dry_kg(500.0, 20.0, 0.3, 1.0, 60.0) > dry_kg(0.0, 20.0, 0.3, 1.0, 60.0));
     }
 
@@ -529,30 +707,81 @@ mod tests {
     #[test]
     fn a_finished_job_leaves_the_trace_of_the_s12_table() {
         let jobs = [
-            (PortId::WaterDig, None, "ditch", TraceKind::Dug, "ditch", 8760),
-            (PortId::WaterDig, Some("pit"), "pit", TraceKind::Hole, "pit", 8760),
+            (
+                PortId::WaterDig,
+                None,
+                "ditch",
+                TraceKind::Dug,
+                "ditch",
+                8760,
+            ),
+            (
+                PortId::WaterDig,
+                Some("pit"),
+                "pit",
+                TraceKind::Hole,
+                "pit",
+                8760,
+            ),
             (PortId::WaterDam, None, "dam", TraceKind::Debris, "dam", 720),
-            (PortId::WaterDrain, None, "drained", TraceKind::Dug, "ditch_partial", 4380),
-            (PortId::WaterBreakIce, None, "ice_hole", TraceKind::Debris, "ice_hole", 12),
-            (PortId::HazardShelter, Some("build"), "shelter", TraceKind::Debris, "shelter_made", 2160),
+            (
+                PortId::WaterDrain,
+                None,
+                "drained",
+                TraceKind::Dug,
+                "ditch_partial",
+                4380,
+            ),
+            (
+                PortId::WaterBreakIce,
+                None,
+                "ice_hole",
+                TraceKind::Debris,
+                "ice_hole",
+                12,
+            ),
+            (
+                PortId::HazardShelter,
+                Some("build"),
+                "shelter",
+                TraceKind::Debris,
+                "shelter_made",
+                2160,
+            ),
         ];
         for (port, method, feature, kind, key, hours) in jobs {
             let mut s = crate::fixtures::scene("job_trace");
             let a = crate::fixtures::add(&mut s, 1, 5.0, 5.0);
             // one 6 s moment is the whole job
-            let call = PortCall { method: method.map(String::from), seconds: Some(6.0), ..Default::default() };
+            let call = PortCall {
+                method: method.map(String::from),
+                seconds: Some(6.0),
+                ..Default::default()
+            };
             let r = crate::registry::standard().call_port(&mut s, a, port, &call);
             assert!(r.ok && r.finished, "{key}: {r:?}");
             let laid: Vec<_> = s
                 .effects
                 .iter()
                 .filter_map(|e| match e {
-                    Effect::Trace { place, kind, key, channel: Channel::Sight, by, life } => Some((*place, *kind, key.as_str(), *by, *life)),
+                    Effect::Trace {
+                        place,
+                        kind,
+                        key,
+                        channel: Channel::Sight,
+                        by,
+                        life,
+                    } => Some((*place, *kind, key.as_str(), *by, *life)),
                     _ => None,
                 })
                 .collect();
             assert_eq!(laid, [(s.place, kind, key, a, Span::hours(hours))]);
-            let made: Vec<_> = s.water.made.iter().map(|f| (f.kind.as_str(), f.by, f.frac)).collect();
+            let made: Vec<_> = s
+                .water
+                .made
+                .iter()
+                .map(|f| (f.kind.as_str(), f.by, f.frac))
+                .collect();
             assert_eq!(made, [(feature, a, 1.0)]);
         }
     }
@@ -560,10 +789,24 @@ mod tests {
     /// The life of the one trace a job of 6 s leaves, h.
     fn life_h(s: &mut Scene, port: PortId, method: Option<&str>) -> f64 {
         let a = crate::fixtures::add(s, 1, 5.0, 5.0);
-        let call = PortCall { method: method.map(String::from), seconds: Some(6.0), ..Default::default() };
+        let call = PortCall {
+            method: method.map(String::from),
+            seconds: Some(6.0),
+            ..Default::default()
+        };
         let r = crate::registry::standard().call_port(s, a, port, &call);
         assert!(r.ok && r.finished, "{port:?}: {r:?}");
-        let lives: Vec<Span> = s.effects.iter().filter_map(|e| if let Effect::Trace { life, .. } = e { Some(*life) } else { None }).collect();
+        let lives: Vec<Span> = s
+            .effects
+            .iter()
+            .filter_map(|e| {
+                if let Effect::Trace { life, .. } = e {
+                    Some(*life)
+                } else {
+                    None
+                }
+            })
+            .collect();
         assert_eq!(lives.len(), 1, "{port:?}");
         lives[0].0 as f64 / 3_600_000.0
     }
@@ -579,16 +822,29 @@ mod tests {
             (PortId::WaterDam, None, [240.0, 720.0, 240.0, 720.0]),
             (PortId::WaterDrain, None, [2190.0, 4380.0, 2190.0, 6.0]),
             (PortId::WaterBreakIce, None, [12.0, 12.0, 12.0, 6.0]),
-            (PortId::HazardShelter, Some("build"), [1440.0, 1080.0, 720.0, 2160.0]),
+            (
+                PortId::HazardShelter,
+                Some("build"),
+                [1440.0, 1080.0, 720.0, 2160.0],
+            ),
         ];
         // the thresholds themselves count
-        let weathers = [(0.1, 0.0, 0.0), (0.0, 5.5, 0.0), (1.0, 8.0, 0.0), (0.0, 0.0, 0.5)];
+        let weathers = [
+            (0.1, 0.0, 0.0),
+            (0.0, 5.5, 0.0),
+            (1.0, 8.0, 0.0),
+            (0.0, 0.0, 0.5),
+        ];
         for (port, method, want) in jobs {
             for ((rain, wind, snow), h) in weathers.into_iter().zip(want) {
                 let mut s = crate::fixtures::scene("job_weather");
                 let e = s.env.as_mut().unwrap();
                 (e.rain_mm, e.wind_ms, e.snow_mm) = (rain, wind, snow);
-                assert_eq!(life_h(&mut s, port, method), h, "{port:?} {method:?}: rain {rain}, wind {wind}, snow {snow}");
+                assert_eq!(
+                    life_h(&mut s, port, method),
+                    h,
+                    "{port:?} {method:?}: rain {rain}, wind {wind}, snow {snow}"
+                );
                 assert!(!s.has_gap("water.trace_weather"));
             }
         }
@@ -601,7 +857,10 @@ mod tests {
         let mut calm = crate::fixtures::scene("job_calm");
         let e = calm.env.as_mut().unwrap();
         (e.rain_mm, e.wind_ms) = (0.09, 5.4);
-        assert_eq!(life_h(&mut calm, PortId::HazardShelter, Some("build")), 2160.0);
+        assert_eq!(
+            life_h(&mut calm, PortId::HazardShelter, Some("build")),
+            2160.0
+        );
 
         let mut room = crate::fixtures::room("job_room");
         let e = room.env.as_mut().unwrap();

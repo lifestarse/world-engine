@@ -44,7 +44,8 @@ pub fn level_confidence(level: PerceptLevel) -> f64 {
 pub fn percept_importance(p: &Percept) -> f64 {
     let ev = SalienceEvent {
         threat: p.flags.contains(&PerceptFlag::Threat),
-        addressed_me: p.flags.contains(&PerceptFlag::Addressed) || p.flags.contains(&PerceptFlag::Named),
+        addressed_me: p.flags.contains(&PerceptFlag::Addressed)
+            || p.flags.contains(&PerceptFlag::Named),
         involves_me: p.channel() == Channel::Touch,
         ..Default::default()
     };
@@ -62,7 +63,13 @@ fn is_stale(n: &Noticed) -> bool {
 /// Facts: `about.<s>.seen` / `heard` / `smelled` / `touched` / `felt` = level key,
 /// `about.<s>.where` = bearing, `about.<s>.what.<k>` = true for each descriptor and
 /// `about.<s>.trait.<k>` = value for each visible trait.
-pub fn learn_percepts(l: &mut Ledger, observer: ActorId, noticed: &[Noticed], subject: &mut dyn FnMut(&PerceptSource) -> Option<String>, t: Instant) -> KResult<Vec<FactId>> {
+pub fn learn_percepts(
+    l: &mut Ledger,
+    observer: ActorId,
+    noticed: &[Noticed],
+    subject: &mut dyn FnMut(&PerceptSource) -> Option<String>,
+    t: Instant,
+) -> KResult<Vec<FactId>> {
     let mut out = Vec::new();
     for n in noticed.iter().filter(|n| !is_stale(n)) {
         let p = &n.percept;
@@ -89,13 +96,23 @@ pub fn learn_percepts(l: &mut Ledger, observer: ActorId, noticed: &[Noticed], su
             facts.extend(key_of(&["about", &s, "where"]).map(|k| (k, Value::text(b))));
         }
         for w in &p.what {
-            facts.extend(key_of(&["about", &s, "what", w.as_str()]).map(|k| (k, Value::Bool(true))));
+            facts
+                .extend(key_of(&["about", &s, "what", w.as_str()]).map(|k| (k, Value::Bool(true))));
         }
         for (k, v) in &p.traits {
-            facts.extend(key_of(&["about", &s, "trait", k.as_str()]).map(|key| (key, Value::text(v.as_str()))));
+            facts.extend(
+                key_of(&["about", &s, "trait", k.as_str()])
+                    .map(|key| (key, Value::text(v.as_str()))),
+            );
         }
         for (k, v) in facts {
-            l.learn(observer, Learn::new(k.clone(), v, t).with_source(source).with_conf(conf).with_imp(imp))?;
+            l.learn(
+                observer,
+                Learn::new(k.clone(), v, t)
+                    .with_source(source)
+                    .with_conf(conf)
+                    .with_imp(imp),
+            )?;
             out.push(k);
         }
     }
@@ -103,32 +120,48 @@ pub fn learn_percepts(l: &mut Ledger, observer: ActorId, noticed: &[Noticed], su
 }
 
 /// `learn_percepts` over the plain percepts attention returns (stale ones carry `PerceptFlag::Stale`).
-pub fn learn_noticed(l: &mut Ledger, observer: ActorId, percepts: &[Percept], subject: &mut dyn FnMut(&PerceptSource) -> Option<String>, t: Instant) -> KResult<Vec<FactId>> {
-    let noticed: Vec<Noticed> = percepts.iter().map(|p| Noticed { percept: p.clone(), stale: p.flags.contains(&PerceptFlag::Stale) }).collect();
+pub fn learn_noticed(
+    l: &mut Ledger,
+    observer: ActorId,
+    percepts: &[Percept],
+    subject: &mut dyn FnMut(&PerceptSource) -> Option<String>,
+    t: Instant,
+) -> KResult<Vec<FactId>> {
+    let noticed: Vec<Noticed> = percepts
+        .iter()
+        .map(|p| Noticed {
+            percept: p.clone(),
+            stale: p.flags.contains(&PerceptFlag::Stale),
+        })
+        .collect();
     learn_percepts(l, observer, &noticed, subject, t)
 }
 
-/// One observer's best percept per (source, channel) and the moment it was noticed.
-pub type BestPercepts = BTreeMap<(PerceptSource, Channel), (Percept, Instant)>;
-
 /// \[NEW\] (s08 8.2) The noticed percepts of a scene, gathered moment by moment for one bridge pass
 /// at scene end: per observer, per (source, channel) the highest-level non-stale percept and the
-/// moment it was noticed (a later moment wins a tie, so `where` is the latest bearing).
+/// moment it was noticed (a later moment wins a tie, so `where` is the latest bearing). It is saved with the open
+/// scene: one flat key, written as pairs.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct SceneNoticed {
-    pub by: BTreeMap<ActorId, BestPercepts>,
+    /// (observer, source, channel) -> the best percept and the moment it was noticed.
+    #[serde(with = "we_contracts::validate::pairs")]
+    pub by: BTreeMap<(ActorId, PerceptSource, Channel), (Percept, Instant)>,
 }
 
 impl SceneNoticed {
     /// Add what `observer` noticed at `t`.
     pub fn note(&mut self, observer: ActorId, noticed: &[Percept], t: Instant) {
-        for p in noticed.iter().filter(|p| !p.flags.contains(&PerceptFlag::Stale) && level_confidence(p.level) > 0.0) {
-            let slot = self.by.entry(observer).or_default();
-            let k = (p.src, p.channel());
-            let better = slot.get(&k).is_none_or(|(q, tq)| p.level.rank() > q.level.rank() || (p.level.rank() == q.level.rank() && t >= *tq));
+        for p in noticed
+            .iter()
+            .filter(|p| !p.flags.contains(&PerceptFlag::Stale) && level_confidence(p.level) > 0.0)
+        {
+            let k = (observer, p.src, p.channel());
+            let better = self.by.get(&k).is_none_or(|(q, tq)| {
+                p.level.rank() > q.level.rank() || (p.level.rank() == q.level.rank() && t >= *tq)
+            });
             if better {
-                slot.insert(k, (p.clone(), t));
+                self.by.insert(k, (p.clone(), t));
             }
         }
     }
@@ -137,17 +170,44 @@ impl SceneNoticed {
         self.by.is_empty()
     }
 
+    /// \[NEW\] Takes out what 'only' noticed (None = everybody).
+    #[must_use]
+    pub fn take(&mut self, only: Option<ActorId>) -> SceneNoticed {
+        let all = std::mem::take(&mut self.by);
+        let (out, rest) = all
+            .into_iter()
+            .partition(|((o, _, _), _)| only.is_none_or(|a| a == *o));
+        self.by = rest;
+        SceneNoticed { by: out }
+    }
+
     /// Write everything gathered into the ledger, observers in id order, each percept at its own
     /// moment; `subject(observer, source)` names the source as that observer knows it (None = skip).
     /// Observers who died stop only their own records. Empties the gathering.
-    pub fn learn_into(&mut self, l: &mut Ledger, subject: &mut dyn FnMut(ActorId, &PerceptSource) -> Option<String>) -> KResult<BTreeMap<ActorId, Vec<FactId>>> {
+    pub fn learn_into(
+        &mut self,
+        l: &mut Ledger,
+        subject: &mut dyn FnMut(ActorId, &PerceptSource) -> Option<String>,
+    ) -> KResult<BTreeMap<ActorId, Vec<FactId>>> {
+        let mut per: BTreeMap<ActorId, Vec<(Percept, Instant)>> = BTreeMap::new();
+        for ((obs, _, _), x) in std::mem::take(&mut self.by) {
+            per.entry(obs).or_default().push(x);
+        }
         let mut out = BTreeMap::new();
-        for (obs, slot) in std::mem::take(&mut self.by) {
+        for (obs, mut items) in per {
             let mut facts = Vec::new();
-            let mut items: Vec<&(Percept, Instant)> = slot.values().collect();
             items.sort_by_key(|x| x.1);
             for (p, t) in items {
-                match learn_percepts(l, obs, &[Noticed { percept: p.clone(), stale: false }], &mut |s| subject(obs, s), *t) {
+                match learn_percepts(
+                    l,
+                    obs,
+                    &[Noticed {
+                        percept: p,
+                        stale: false,
+                    }],
+                    &mut |s| subject(obs, s),
+                    t,
+                ) {
                     Ok(f) => facts.extend(f),
                     Err(crate::error::KnowledgeError::Dead) => break,
                     Err(e) => return Err(e),

@@ -21,6 +21,7 @@ impl<S: EventStore> Engine<S> {
             self.refresh_places();
             // The residents it brought in may stand beside a controller who is asked next.
             self.bodies_to_clock();
+            self.commit_input().map_err(EngineError::Commit)?;
         }
         Ok(())
     }
@@ -74,7 +75,11 @@ impl<S: EventStore> Engine<S> {
         let mut n = 0;
         for c in self.waiting() {
             // A moment resolved for an earlier one can have taken this decision away.
-            if !self.sessions.get(&c).is_some_and(|s| self.needs_decision(s)) {
+            if !self
+                .sessions
+                .get(&c)
+                .is_some_and(|s| self.needs_decision(s))
+            {
                 continue;
             }
             self.defer_inner(c);
@@ -102,7 +107,9 @@ impl<S: EventStore> Engine<S> {
         let start = self.st.now;
         let minutes = target.since(start).as_minutes_floor();
         if many && !self.replaying && minutes > MAX_RUN_YEARS * MINUTES_PER_YEAR {
-            return Err(EngineError::SpanTooLong { max_years: MAX_RUN_YEARS });
+            return Err(EngineError::SpanTooLong {
+                max_years: MAX_RUN_YEARS,
+            });
         }
         let mut deferred = 0u64;
         // Whether the run changed the world without moving the clock (see `Advanced` below).
@@ -111,10 +118,11 @@ impl<S: EventStore> Engine<S> {
             changed |= self.settle()?;
             deferred += self.defer_waiting()?;
         }
+        // The same for both ways to run: `defer` changes who answers, not whether the days are lived.
         if many
             && !self.replaying
             && minutes > self.cfg.skip_threshold_days * STD_DAY_MINUTES
-            && !self.any_waiting_or_scripted()
+            && !self.bars_long_skip()
         {
             self.long_skip(target)?;
         }
@@ -142,10 +150,22 @@ impl<S: EventStore> Engine<S> {
                 break StopReason::BudgetSpent;
             }
             let next = self.next_instant(target);
-            self.advance_world(next);
+            if self.advance_world(next) && !self.ended {
+                // Somebody came to another settlement: it is in focus and has its graph before he is asked there.
+                self.reassign_lod();
+                self.refresh_places();
+            }
             self.grid_hooks(next);
             if !many {
+                // The replay of the `Advanced` row runs with `many` and meets the end and a death at the head of its
+                // loop; the live step meets them too.
+                if self.ended {
+                    break StopReason::WorldEnded;
+                }
                 self.settle()?;
+                if let Some(c) = self.next_dead() {
+                    break StopReason::ControlledPersonDied(c);
+                }
                 break if self.waiting().is_empty() {
                     StopReason::BudgetSpent
                 } else {
@@ -194,6 +214,10 @@ impl<S: EventStore> Engine<S> {
                 next = t;
             }
         }
+        // Every arrival is a fixed instant, also that of a person on autopilot.
+        if let Some(t) = we_sim::daily::road::next_arrival(&self.st, now) {
+            next = next.min(t);
+        }
         for s in self.scenes.values() {
             let t = s.next_time();
             if t > now && t < next {
@@ -209,20 +233,44 @@ impl<S: EventStore> Engine<S> {
             // A controlled person becomes free: a decision point of the daily mode.
             if let Some(p) = self.st.people.get(s.person) {
                 let free = Instant::at_minute(p.plan.busy_until);
-                if !s.autopilot && p.scene_held.is_none() && free > now && free < next {
+                if !s.by_npc() && p.scene_held.is_none() && free > now && free < next {
                     next = free;
+                }
+            }
+            // Due but unconscious: looked at again every minute, so that he is asked in the minute he comes to.
+            if self.due_daily(s) && !self.needs_decision(s) {
+                next = next.min(Instant::at_minute(now.minute().0 + 1));
+            }
+            // A hazard, or the pass at local midnight, can frighten who is busy: he is asked in that minute.
+            if let Some(p) = self
+                .st
+                .people
+                .get(s.person)
+                .filter(|p| p.core.alive && p.scene_held.is_none())
+            {
+                if !s.by_npc() && !s.died {
+                    if let Some(t) = we_sim::hazards::next_stop(&self.st, p.core.site, now) {
+                        next = next.min(t);
+                    }
                 }
             }
         }
         next
     }
 
-    /// Runs the world layer up to `until` (people in scenes are held by their scene).
-    pub(super) fn advance_world(&mut self, until: Instant) {
+    /// Runs the world layer up to `until` (people in scenes are held by their scene). True when somebody came to
+    /// the end of a journey: his settlement may have no graph and no tier for him yet.
+    pub(super) fn advance_world(&mut self, until: Instant) -> bool {
         let before = self.links_day();
         let mut exec = we_sim::ports::LocalExecutor;
+        let mut arrived = false;
         match we_sim::daily::advance_timed(&mut self.st, &self.or, &mut exec, until) {
-            Ok(ev) => self.log_sim_at(ev),
+            Ok(ev) => {
+                arrived = ev
+                    .iter()
+                    .any(|(_, e)| matches!(e, SimEvent::JourneyEnded { .. }));
+                self.log_sim_at(ev);
+            }
             Err(e) => {
                 self.gap("world.advance.failed", e.to_string());
                 self.ended = true;
@@ -234,18 +282,21 @@ impl<S: EventStore> Engine<S> {
             self.ended = true;
         }
         self.clock_moved(before);
+        arrived
     }
 
-    /// The facade work owed whenever the world layer has moved the clock: the deferred family effects
-    /// whose time has come (the passive phase of an act) and the links daily of the local days begun
-    /// since `before`, the `links_day` of the moment before the move.
+    /// The facade work owed whenever the world layer has moved the clock: the ground the hazards struck, the
+    /// deferred family effects whose time has come (the passive phase of an act) and the links daily of the
+    /// local days begun since `before`, the `links_day` of the moment before the move.
     pub(super) fn clock_moved(&mut self, before: Option<we_core::time::LocalDay>) {
+        self.ground_struck();
         self.residue_due();
         if self.ended {
             return;
         }
         if let Some(day) = self.links_day().filter(|d| before.is_none_or(|b| *d > b)) {
-            let mut w = we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
+            let mut w =
+                we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
             if let Err(err) = self.links.daily(&mut w, day.0) {
                 self.gap("world.links.daily", format!("{err:?}"));
             }
@@ -300,11 +351,14 @@ impl<S: EventStore> Engine<S> {
     /// the end of the skip and not on that of a slice. It moves the clock, with `max_catchup_days` 0 up
     /// to the target itself, so the facade work it owes is done at its end (`clock_moved`) and does not
     /// wait for a slice that may not come. A far skip has no daily pipeline: every site is Statistical and
-    /// settles its timeline years (`we_sim::daily`: polity, cataclysms, population). It runs in one piece
+    /// settles its timeline years (`we_sim::daily`: polity, cataclysms, population), and of their days only those
+    /// that hold a birth, a law case, a hazard or a hurt body. It runs in one piece
     /// and refreshes the graphs only at its end. There the sites in focus settle the local
     /// hazards of the last days of these years and what is left of their last year as missed days
-    /// (`retier`), and then a new generation of residents fills the places of the dead
-    /// (`next_generation`); a site out of focus stays Statistical.
+    /// (`retier`), and then a new generation of residents fills the places that the dead and those born since
+    /// leave open (`next_generation`); a site out of focus stays Statistical.
+    ///
+    /// At its end whoever the skip took off screen stands where the hour has him (`seat_by_schedule`).
     pub(crate) fn long_skip(&mut self, target: Instant) -> Result<(), EngineError> {
         let from = self.st.now;
         let far = target.since(from).as_minutes_floor()
@@ -364,9 +418,67 @@ impl<S: EventStore> Engine<S> {
         if day > began {
             self.acts_day(Instant::at_minute(day * STD_DAY_MINUTES), day, began);
         }
+        if self.st.now > from {
+            self.refresh_places();
+            self.seat_by_schedule(from);
+        }
         self.reassign_lod();
         self.refresh_places();
         Ok(())
+    }
+
+    /// Puts everybody whom a skip that began at `from` took off screen where his schedule has him now: at work inside
+    /// a shift, else at home. No arrival is noted: the attendance of a shift that began in the skip is not judged.
+    /// A soldier stays in the camp, a prisoner in custody, a traveller on his road, and whoever acts on past the end
+    /// of the skip where he acts.
+    pub(super) fn seat_by_schedule(&mut self, from: Instant) {
+        let (now, cal) = (self.st.now, we_sim::time::week_calendar(self.seed));
+        let mut seats: Vec<(PersonId, PlaceId, Option<PlaceId>)> = Vec::new();
+        for (pid, p) in self.st.people.iter() {
+            let a = ActorId::Person(pid);
+            if !p.core.alive
+                || p.scene_held.is_some()
+                || p.ext.squad.is_some()
+                || p.on_road()
+                || p.ext.acts_from <= from
+                || we_sim::law::in_custody(&self.st, pid)
+            {
+                continue;
+            }
+            // Nobody without a row, and nobody on a way.
+            if self
+                .st
+                .whereabouts
+                .where_is(a)
+                .is_none_or(|w| w.transit.is_some())
+            {
+                continue;
+            }
+            let Some(g) = self.graphs.get(&p.core.site) else {
+                continue;
+            };
+            let lt = self.st.clock_of(pid).local(now);
+            let work = p
+                .econ
+                .job
+                .as_ref()
+                .filter(|j| {
+                    we_mind::person::work::on_shift(j, &cal, lt.day, lt.minute, lt.day_minutes)
+                })
+                .and_then(|j| j.place)
+                .filter(|w| g.place(*w).is_some() && !self.cannot_walk(a, now));
+            seats.push((pid, g.home_of.get(&pid).copied().unwrap_or(g.street), work));
+        }
+        for (pid, home, work) in seats {
+            let a = ActorId::Person(pid);
+            self.st.whereabouts.remove(a);
+            // Without a time: he was at home all the hours before, as the hazards of the skip took it.
+            if let Err(e) = self.st.whereabouts.place(a, home, None, None) {
+                self.gap("world.skip.seat", format!("{pid:?}:{e}"));
+            } else if let Some(w) = work {
+                self.st.whereabouts.relocate(a, w, None, now);
+            }
+        }
     }
 
     /// Open scenes in id order.
@@ -388,18 +500,19 @@ impl<S: EventStore> Engine<S> {
     pub(super) fn graphs_of_state(&self) -> BTreeMap<SiteId, SiteGraph> {
         let mut sites: BTreeSet<SiteId> = BTreeSet::new();
         for (_, p) in self.st.people.iter() {
-            if p.core.alive {
+            if p.core.alive && !p.on_road() {
                 sites.insert(p.core.site);
             }
         }
         let mut graphs = BTreeMap::new();
         for site in sites {
-            // Open water at the site: only what the model says ([NEW]: a port or a river tile).
-            let water = self.derived.map.as_ref().is_some_and(|m| {
-                m.settlements
-                    .iter()
-                    .any(|s| s.settlement_id == site && s.is_port)
-            });
+            // Open water at the site: stored with it, from the hydrology of the planet, because this runs at every
+            // refresh and every snapshot.
+            let water = self
+                .st
+                .sites
+                .get(site)
+                .is_some_and(|s| s.ground.contains(&we_society::geo::Ground::Water));
             graphs.insert(site, site_graph(&self.st, site, water));
         }
         graphs
@@ -416,14 +529,14 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Rebuilds the place graphs from the state, takes them into use and puts people without a
-    /// place at their home. Who has another home in the new graph is registered there and does not
+    /// place at their home, a soldier in the camp; who is on a journey has no place. Who has another home in the new graph is registered there and does not
     /// move (DECISIONS 65). This changes where people are, so it runs at fixed instants and inputs
     /// only, never at a load (`load_snapshot`).
     pub(crate) fn refresh_places(&mut self) {
         let graphs = self.graphs_of_state();
         let mut moves: Vec<(PersonId, PlaceId, Option<PlaceId>)> = Vec::new();
         for (pid, p) in self.st.people.iter() {
-            if !p.core.alive {
+            if !p.core.alive || p.on_road() {
                 continue;
             }
             let Some(g) = graphs.get(&p.core.site) else {
@@ -433,11 +546,21 @@ impl<S: EventStore> Engine<S> {
             let here = self.st.whereabouts.place_of(ActorId::Person(pid));
             let known = here.is_some_and(|h| g.place(h).is_some());
             if !known || p.ext.home != home {
-                moves.push((pid, home.unwrap_or(g.street), home));
+                let at = if p.ext.squad.is_some() {
+                    we_sim::polity::muster_place(Some(&g.graph))
+                } else {
+                    home
+                };
+                moves.push((pid, at.unwrap_or(g.street), home));
             }
         }
         for (pid, at, home) in moves {
-            let Some(g) = self.st.people.get(pid).and_then(|p| graphs.get(&p.core.site)) else {
+            let Some(g) = self
+                .st
+                .people
+                .get(pid)
+                .and_then(|p| graphs.get(&p.core.site))
+            else {
                 continue;
             };
             // The home of the graph used until now: `ext.home` names a later one after two losses.
@@ -454,7 +577,12 @@ impl<S: EventStore> Engine<S> {
             if !here.is_some_and(|h| g.place(h).is_some()) {
                 put(&mut self.st, ActorId::Person(pid), at);
             }
-            if let Some(job) = self.st.people.get_mut(pid).and_then(|p| p.econ.job.as_mut()) {
+            if let Some(job) = self
+                .st
+                .people
+                .get_mut(pid)
+                .and_then(|p| p.econ.job.as_mut())
+            {
                 if job.place.is_none() {
                     job.place = g.work_of.get(&pid).copied();
                 }
@@ -463,14 +591,30 @@ impl<S: EventStore> Engine<S> {
         self.use_graphs(graphs);
     }
 
-    /// The place of a person and the graph it belongs to.
+    /// Where a person is at the world clock; None on the way from one place to another, and for who has no place.
+    pub(crate) fn here_now(&self, pid: PersonId) -> Option<PlaceId> {
+        self.st
+            .whereabouts
+            .place_at(ActorId::Person(pid), self.st.now)
+    }
+
+    /// The persons who are at a place at the world clock, in id order.
+    pub(crate) fn who_is_at(&self, place: PlaceId) -> Vec<PersonId> {
+        self.st
+            .whereabouts
+            .present_at(place, self.st.now)
+            .into_iter()
+            .filter_map(|a| a.person())
+            .collect()
+    }
+
+    /// The place of a person now and the graph it belongs to. Who is on the way between two places is in the
+    /// street, the road of a settlement; who is on a journey is in no settlement (None).
     pub(crate) fn place_of(&self, pid: PersonId) -> Option<(&SiteGraph, PlaceId)> {
-        let p = self.st.people.get(pid)?;
+        let p = self.st.people.get(pid).filter(|p| !p.on_road())?;
         let g = self.graphs.get(&p.core.site)?;
         let here = self
-            .st
-            .whereabouts
-            .place_of(ActorId::Person(pid))
+            .here_now(pid)
             .filter(|h| g.place(*h).is_some())
             .unwrap_or(g.street);
         Some((g, here))
@@ -478,12 +622,13 @@ impl<S: EventStore> Engine<S> {
 
     // ---- tiers --------------------------------------------------------------------------------
 
-    /// The focus set (ARCHITECTURE.md 7.3): sites of controlled persons and the watch points.
+    /// The focus set (ARCHITECTURE.md 7.3): sites of controlled persons and the watch points. Nobody watches the
+    /// town a traveller left; the next one comes into focus when he is there.
     pub(crate) fn focus(&self) -> BTreeSet<SiteId> {
         let mut f = self.watch.clone();
         for s in self.sessions.values() {
             if let Some(p) = self.st.people.get(s.person) {
-                if p.core.alive {
+                if p.core.alive && !p.on_road() {
                     f.insert(p.core.site);
                 }
             }
@@ -499,8 +644,9 @@ impl<S: EventStore> Engine<S> {
 
     /// Focus sites are Active, the others Background. Statistical sites stay Statistical until they enter
     /// the focus (ARCHITECTURE.md 7.3). What such a site missed, the local hazards of its yearly steps
-    /// (`hazards_to_cursor`) and the days since the last of them, is settled at once, by the people who
-    /// lived it: whoever is materialised after this did not.
+    /// (`we_sim::daily::hazards_to_cursor`) and the days since the last of them, is settled at once, by the people
+    /// who lived it: whoever is materialised after this did not. The rows of those days stand in the log before the
+    /// new tier of the site, and the hazards of the day that is open there are drawn before anybody acts in it.
     pub(crate) fn retier(&mut self) {
         let focus = self.focus();
         let plan: Vec<(SiteId, Lod)> = self
@@ -521,88 +667,176 @@ impl<S: EventStore> Engine<S> {
         let back: Vec<SiteId> = plan
             .iter()
             .map(|(site, _)| *site)
-            .filter(|site| self.st.sites.get(*site).is_some_and(|s| s.lod == Lod::Statistical))
+            .filter(|site| {
+                self.st
+                    .sites
+                    .get(*site)
+                    .is_some_and(|s| s.lod == Lod::Statistical)
+            })
             .collect();
+        // The tier changes first, because `settle_missed` settles only sites that are not Statistical; it is told
+        // after the rows of the missed days, which are older.
+        let mut untold = Vec::new();
         for (site, lod) in plan {
-            self.set_lod(site, lod);
+            if back.contains(&site) {
+                untold.extend(self.change_lod(site, lod).map(|rows| (site, lod, rows)));
+            } else {
+                self.set_lod(site, lod);
+            }
         }
         if !back.is_empty() {
             self.refresh_places();
             let before = self.links_day();
-            let mut past = self.hazards_to_cursor(&back);
+            let mut past = Vec::new();
+            for site in &back {
+                past.extend(we_sim::daily::hazards_to_cursor(
+                    &mut self.st,
+                    &self.or,
+                    *site,
+                ));
+            }
             past.extend(we_sim::daily::settle_missed(&mut self.st, &self.or));
             past.sort_by_key(|(t, _)| *t);
             self.log_sim_at(past);
+            for (site, lod, rows) in untold {
+                self.tell_lod(site, lod, rows);
+            }
             self.clock_moved(before);
+            let open = we_sim::hazards::draw_open_days(&mut self.st, &self.or);
+            self.log_sim_at(open);
         }
     }
 
-    /// \[NEW\] (DECISIONS 60) Brings the local hazards of `sites` up to their cursors (`daily_done`). The
-    /// yearly step of a Statistical site moves the cursor and not the hazard ledger, and the next daily
-    /// pass applies every day the ledger is behind to whoever lives there by then. A skip that ends
-    /// before the next local midnight leaves no missed day to do that in time. A ledger that was never
-    /// stepped starts with the day of its first pass and has nothing to catch up.
-    pub(super) fn hazards_to_cursor(&mut self, sites: &[SiteId]) -> Vec<(Instant, SimEvent)> {
-        let mut out = Vec::new();
-        for site in sites {
-            let Some(s) = self.st.sites.get(*site) else {
+    /// \[NEW\] (goldens:G6, DECISIONS 60) The return from a far skip: a new generation of residents fills every
+    /// settlement that has a roster, around those who still live there. The deaths, births and marriages of the skip
+    /// must be settled: the roster counts who lives there, so it fills only what the descendants leave open. The
+    /// tier, the townspeople, the species and the reasons of the settlement are those of the year of the return.
+    pub(super) fn next_generation(&mut self) {
+        let (now, year) = (self.st.now, self.st.now.year());
+        for site in self.rosters.keys().copied().collect::<Vec<_>>() {
+            let gap = we_sim::polity::refresh_place(&mut self.st, &self.or, site, year);
+            self.log_sim(gap.into_iter().collect());
+            let Some(prev) = self.rosters.get(&site) else {
                 continue;
             };
-            let at = s.daily_done;
-            // the local day that ended at the cursor
-            let day = we_core::time::LocalDay(s.clock(self.st.epoch).local(at).day.0 - 1);
-            if s.hazards.state.day.is_some_and(|last| last < day.0) {
-                let ev = we_sim::hazards::local_day(&mut self.st, &self.or, *site, day, at);
-                out.extend(ev.into_iter().map(|e| (at, e)));
+            let Some(epoch) = genesis::next_epoch(
+                &prev.epoch,
+                &self.spec,
+                &self.cfg,
+                &self.derived,
+                &self.st,
+                now,
+                &self.or,
+            ) else {
+                continue;
+            };
+            if let Some(about) = genesis::short_of(&self.spec, &epoch) {
+                self.gap("world.genesis.persons", about);
             }
+            let generation = epoch.generation;
+            let planned = genesis::Roster::plan(self.seed, epoch, &|s| {
+                we_sim::life::kind_or_human(&self.or, s)
+            });
+            self.take_generation(site, generation, planned);
         }
-        out
-    }
-
-    /// \[NEW\] (goldens:G6, DECISIONS 60) The return from a far skip: a new generation of residents fills the
-    /// home settlement around those who still live there. The deaths of the skip must be settled.
-    pub(super) fn next_generation(&mut self) {
-        let epoch = genesis::next_epoch(self.roster.epoch, &self.st, self.roster.site, self.st.now);
-        let planned = genesis::roster(self.seed, &self.spec, &self.cfg, &self.derived, epoch);
-        self.take_generation(epoch.generation, planned);
     }
 
     /// Takes a planned generation into use. One that cannot be planned is a gap in the log: the roster
     /// stays that of the generation before, of which only those are still materialised whose life span has
     /// not ended, so nobody dead comes back and the settlement may stay empty.
-    pub(super) fn take_generation(&mut self, generation: u32, planned: Result<genesis::Roster, GenesisError>) {
+    pub(super) fn take_generation(
+        &mut self,
+        site: SiteId,
+        generation: u32,
+        planned: Result<genesis::Roster, GenesisError>,
+    ) {
         match planned {
-            Ok(roster) => self.roster = roster,
-            Err(e) => self.gap("world.residents.generation", format!("generation {generation}: {e}")),
+            Ok(roster) => {
+                self.rosters.insert(site, roster);
+            }
+            Err(e) => self.gap(
+                "world.residents.generation",
+                format!("{site:?}, generation {generation}: {e}"),
+            ),
         }
     }
 
-    /// Materialises the roster households near the observed agents (owner decision 10, w1 8.5):
-    /// a watched home settlement observes the genesis household, a controlled resident its own
-    /// household; every household within `genesis::RESIDENT_WINDOW` roster positions of one of
-    /// them is added. Materialised residents stay (they only become unobserved).
+    /// Materialises the roster households near the observed agents (owner decision 10, w1 8.5): in a watched
+    /// settlement the household at position 0 (that of genesis, or the known people who live there), around a
+    /// controlled resident his own; every household within `genesis::RESIDENT_WINDOW` roster positions of one of
+    /// them is added. A settlement that is observed for the first time gets its roster here. Materialised residents
+    /// stay (they only become unobserved).
     pub(crate) fn materialise_near_observed(&mut self) {
-        let site = self.roster.site;
-        let mut anchors = BTreeSet::new();
-        if self.watch.contains(&site) {
-            anchors.insert(0);
+        let now = self.st.now;
+        let mut anchors: BTreeMap<SiteId, BTreeSet<u32>> = BTreeMap::new();
+        for site in &self.watch {
+            anchors.entry(*site).or_default().insert(0);
         }
+        let mut played: Vec<(SiteId, String)> = Vec::new();
         for s in self.sessions.values() {
-            if let Some(p) = self.st.people.get(s.person) {
-                if p.core.alive && p.core.site == site {
-                    anchors.insert(self.roster.position(&p.core.natural));
-                }
+            if let Some(p) = self
+                .st
+                .people
+                .get(s.person)
+                .filter(|p| p.core.alive && !p.on_road())
+            {
+                played.push((p.core.site, p.core.natural.clone()));
+                anchors.entry(p.core.site).or_default();
             }
         }
-        let now = self.st.now;
+        for site in anchors.keys() {
+            if self.rosters.contains_key(site) || !self.st.sites.contains(*site) {
+                continue;
+            }
+            let base = u32::try_from(self.st.residents(*site).len()).unwrap_or(u32::MAX);
+            let Some(epoch) = genesis::epoch_at(
+                &self.spec,
+                &self.cfg,
+                &self.derived,
+                &self.st,
+                *site,
+                0,
+                now,
+                base,
+                &self.or,
+            ) else {
+                continue;
+            };
+            let planned = genesis::Roster::plan(self.seed, epoch, &|s| {
+                we_sim::life::kind_or_human(&self.or, s)
+            });
+            self.take_generation(*site, 0, planned);
+        }
         let mut events = Vec::new();
         let mut new = BTreeSet::new();
-        for i in self.roster.near(&anchors) {
-            match genesis::materialise_household(&mut self.st, &self.or, &self.roster, i, now, &mut events) {
-                Ok(ids) => new.extend(ids),
-                Err(e) => {
-                    if let Some(g) = self.st.gap("world.residents.materialise", format!("household {i}:{e}")) {
-                        events.push(g);
+        for (site, mut at) in anchors {
+            // Materialising changes the state and never the rosters.
+            let Some(roster) = self.rosters.get(&site) else {
+                continue;
+            };
+            at.extend(
+                played
+                    .iter()
+                    .filter(|(s, _)| *s == site)
+                    .map(|(_, natural)| roster.position(natural)),
+            );
+            for i in roster.near(&at, genesis::RESIDENT_WINDOW) {
+                match genesis::materialise_household(
+                    &mut self.st,
+                    &self.or,
+                    roster,
+                    i,
+                    now,
+                    &mut events,
+                ) {
+                    Ok(ids) => new.extend(ids),
+                    Err(e) => {
+                        if let Some(g) = self.st.gap(
+                            "world.residents.materialise",
+                            format!("{site:?}, household {i}:{e}"),
+                        ) {
+                            events.push(g);
+                        }
                     }
                 }
             }
@@ -613,14 +847,28 @@ impl<S: EventStore> Engine<S> {
         self.log_sim(events);
     }
 
+    /// Changes the tier of a site and tells it.
     pub(crate) fn set_lod(&mut self, site: SiteId, lod: Lod) {
-        match self.st.set_site_lod(site, lod) {
-            Ok(ev) => {
-                self.log_sim(ev);
-                self.emit(WorldEvent::SiteLod { site, lod });
-            }
-            Err(e) => self.gap("world.lod", format!("{site:?}:{e}")),
+        if let Some(rows) = self.change_lod(site, lod) {
+            self.tell_lod(site, lod, rows);
         }
+    }
+
+    /// Changes the tier; the rows are for `tell_lod`. None = refused, and the gap is logged.
+    fn change_lod(&mut self, site: SiteId, lod: Lod) -> Option<Vec<SimEvent>> {
+        match self.st.set_site_lod(site, lod) {
+            Ok(ev) => Some(ev),
+            Err(e) => {
+                self.gap("world.lod", format!("{site:?}:{e}"));
+                None
+            }
+        }
+    }
+
+    /// Logs a changed tier.
+    fn tell_lod(&mut self, site: SiteId, lod: Lod, rows: Vec<SimEvent>) {
+        self.log_sim(rows);
+        self.emit(WorldEvent::SiteLod { site, lod });
     }
 }
 
@@ -630,9 +878,26 @@ pub(super) fn next_on_grid(now: Instant, grid: i64) -> Instant {
     Instant::at_minute(m.div_euclid(grid).saturating_add(1).saturating_mul(grid))
 }
 
-/// Moves an actor to a place at once, now (the registry's `place` is for first placement only).
+/// Moves an actor to a place at once, now (the registry's `place` is for first placement only). Whoever goes away lets
+/// go of whom he held and no longer hides.
 pub(crate) fn put(st: &mut WorldState, a: ActorId, to: PlaceId) -> bool {
+    let left = st.whereabouts.place_of(a) != Some(to);
     st.whereabouts.relocate(a, to, None, st.now);
+    if left {
+        st.marks.end_contacts(a);
+    }
     st.whereabouts.place_of(a) == Some(to)
 }
 
+/// Has an actor at a place now, as a deed of the world: the arrival counts for his work. Who is there already keeps
+/// his position and his trail.
+pub(crate) fn place_now(st: &mut WorldState, a: ActorId, to: PlaceId) {
+    let now = st.now;
+    if st.whereabouts.place_of(a) == Some(to) && st.whereabouts.place_at(a, now) == Some(to) {
+        return;
+    }
+    put(st, a, to);
+    if let Some(pid) = a.person() {
+        we_sim::effects::note_arrival(st, pid, to, now);
+    }
+}

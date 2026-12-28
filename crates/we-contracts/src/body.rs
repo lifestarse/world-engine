@@ -37,6 +37,7 @@ pub struct BodyView {
     pub pain: f64,
     /// -1..1.
     pub arousal: f64,
+    /// Core temperature, C, on the human scale (the real core minus the heat shift of the species).
     pub core_c: f64,
     /// 0 none, 1 light, 2 strong, 3 uncontrolled.
     pub shiver: u8,
@@ -136,7 +137,15 @@ pub struct EffortState {
 
 impl EffortState {
     pub fn new(w0_j: f64, vo2max: f64, vt_frac: f64, mass_kg: f64) -> EffortState {
-        EffortState { w_bal_j: w0_j, w0_j, vo2max, vt_frac, mass_kg, met: 1.0, vo2: 3.5 }
+        EffortState {
+            w_bal_j: w0_j,
+            w0_j,
+            vo2max,
+            vt_frac,
+            mass_kg,
+            met: 1.0,
+            vo2: 3.5,
+        }
     }
     /// clamp(w_bal / w0, 0, 1); 0 when w0 <= 0.
     pub fn frac(&self) -> f64 {
@@ -173,7 +182,10 @@ pub struct GripState {
 
 impl Default for GripState {
     fn default() -> GripState {
-        GripState { left: 1.0, held_s: 0.0 }
+        GripState {
+            left: 1.0,
+            held_s: 0.0,
+        }
     }
 }
 
@@ -197,7 +209,11 @@ impl Record for SpeechBudget {
         let mut e = Errs::new();
         e.finite("speech.db_at_1m", self.db_at_1m);
         e.nonneg("speech.seconds", self.seconds);
-        e.rule(self.phrase_syllables > self.syllables, "speech.phrase_syllables", "phrase longer than the budget");
+        e.rule(
+            self.phrase_syllables > self.syllables,
+            "speech.phrase_syllables",
+            "phrase longer than the budget",
+        );
         e.finish()
     }
 }
@@ -226,7 +242,11 @@ impl Record for DragPlan {
         e.opt_nonneg("drag.seconds", self.seconds);
         e.nonneg("drag.need_n", self.need_n);
         e.nonneg("drag.force_n", self.force_n);
-        e.rule(!self.possible && self.speed_ms > 0.0, "drag.speed_ms", "impossible drag has no speed");
+        e.rule(
+            !self.possible && self.speed_ms > 0.0,
+            "drag.speed_ms",
+            "impossible drag has no speed",
+        );
         e.finish()
     }
 }
@@ -375,7 +395,11 @@ impl Record for Clothing {
         e.nonneg("clothing.hold_kg", self.hold_kg);
         e.nonneg("clothing.water_kg", self.water_kg);
         e.nonneg("clothing.dry_kg", self.dry_kg);
-        e.rule(self.water_kg > self.hold_kg + 1e-9, "clothing.water_kg", "more water than the clothes hold");
+        e.rule(
+            self.water_kg > self.hold_kg + 1e-9,
+            "clothing.water_kg",
+            "more water than the clothes hold",
+        );
         for a in &self.armor {
             e.nonneg("clothing.armor.kg", a.kg);
             e.positive("clothing.armor.density", a.density_kg_m3);
@@ -412,7 +436,16 @@ pub struct StepAction {
 
 impl StepAction {
     pub fn rest(verb: VerbKey) -> StepAction {
-        StepAction { verb, met: 1.0, hold_frac: 0.0, volume: 0.0, posture: None, swim_mode: None, out_of_water: false, heat_w: 0.0 }
+        StepAction {
+            verb,
+            met: 1.0,
+            hold_frac: 0.0,
+            volume: 0.0,
+            posture: None,
+            swim_mode: None,
+            out_of_water: false,
+            heat_w: 0.0,
+        }
     }
 }
 
@@ -473,9 +506,21 @@ impl Record for BodyEvent {
         if let BodyEventAt::Second(s) = self.at {
             e.nonneg("body_event.at_s", s);
         }
-        e.rule(self.kind == BodyEventKind::ReleasedHold && self.other.is_none(), "body_event.other", "released_hold names the actor let go of");
-        e.rule(self.kind == BodyEventKind::Shock && self.level.is_some_and(|l| l > 4), "body_event.level", "shock class 0..=4");
-        e.rule(self.kind == BodyEventKind::Dehydration && self.level.is_some_and(|l| l > 100), "body_event.level", "percent 0..=100");
+        e.rule(
+            self.kind == BodyEventKind::ReleasedHold && self.other.is_none(),
+            "body_event.other",
+            "released_hold names the actor let go of",
+        );
+        e.rule(
+            self.kind == BodyEventKind::Shock && self.level.is_some_and(|l| l > 4),
+            "body_event.level",
+            "shock class 0..=4",
+        );
+        e.rule(
+            self.kind == BodyEventKind::Dehydration && self.level.is_some_and(|l| l > 100),
+            "body_event.level",
+            "percent 0..=100",
+        );
         e.finish()
     }
 }
@@ -514,7 +559,13 @@ pub struct Wound {
 }
 
 impl Wound {
-    pub fn new(id: WoundId, part: Option<BodyPart>, kind: WoundKind, severity: u8, since: Instant) -> Wound {
+    pub fn new(
+        id: WoundId,
+        part: Option<BodyPart>,
+        kind: WoundKind,
+        severity: u8,
+        since: Instant,
+    ) -> Wound {
         Wound {
             id,
             part,
@@ -541,13 +592,24 @@ impl Record for Wound {
     fn errors(&self) -> Vec<ContractError> {
         let mut e = Errs::new();
         if self.severity > SEVERITY_MAX {
-            e.bad("wound.severity", InvalidReason::OutOfRange { lo: 0.0, hi: f64::from(SEVERITY_MAX), got: f64::from(self.severity) });
+            e.bad(
+                "wound.severity",
+                InvalidReason::OutOfRange {
+                    lo: 0.0,
+                    hi: f64::from(SEVERITY_MAX),
+                    got: f64::from(self.severity),
+                },
+            );
         }
         e.nonneg("wound.bleed_ml_min", self.bleed_ml_min);
         e.nonneg("wound.age_s", self.age_s);
         e.opt_nonneg("wound.tourniquet_s", self.tourniquet_s);
         e.share("wound.healed", self.healed);
-        e.rule(self.extra.values().any(|v| !v.is_simple()), "wound.extra", "simple data only");
+        e.rule(
+            self.extra.values().any(|v| !v.is_simple()),
+            "wound.extra",
+            "simple data only",
+        );
         e.finish()
     }
 }
@@ -567,15 +629,40 @@ pub const HEAVY_SHOCK: u8 = 2;
 pub const MORTAL_SHOCK: u8 = 4;
 
 /// The single wound tier from severity 0..=5, lethality in [0, 1] and shock class 0..=4 (s01 3.8).
-pub fn tier_from(severity: u8, lethality: f64, shock: u8) -> Result<Option<WoundTier>, ContractError> {
+pub fn tier_from(
+    severity: u8,
+    lethality: f64,
+    shock: u8,
+) -> Result<Option<WoundTier>, ContractError> {
     if severity > SEVERITY_MAX {
-        return Err(ContractError::invalid("severity", InvalidReason::OutOfRange { lo: 0.0, hi: 5.0, got: f64::from(severity) }));
+        return Err(ContractError::invalid(
+            "severity",
+            InvalidReason::OutOfRange {
+                lo: 0.0,
+                hi: 5.0,
+                got: f64::from(severity),
+            },
+        ));
     }
     if shock > SHOCK_MAX {
-        return Err(ContractError::invalid("shock", InvalidReason::OutOfRange { lo: 0.0, hi: 4.0, got: f64::from(shock) }));
+        return Err(ContractError::invalid(
+            "shock",
+            InvalidReason::OutOfRange {
+                lo: 0.0,
+                hi: 4.0,
+                got: f64::from(shock),
+            },
+        ));
     }
     if !(lethality.is_finite() && (0.0..=1.0).contains(&lethality)) {
-        return Err(ContractError::invalid("lethality", InvalidReason::OutOfRange { lo: 0.0, hi: 1.0, got: lethality }));
+        return Err(ContractError::invalid(
+            "lethality",
+            InvalidReason::OutOfRange {
+                lo: 0.0,
+                hi: 1.0,
+                got: lethality,
+            },
+        ));
     }
     if lethality >= MORTAL_LETHALITY || shock >= MORTAL_SHOCK {
         return Ok(Some(WoundTier::Mortal));
@@ -666,16 +753,34 @@ impl VisibleSign {
     /// \[NEW\] Minimum range at which the sign is visible (big body states far, small cues near).
     pub fn min_range(self) -> ViewRange {
         match self {
-            VisibleSign::Posture(_) | VisibleSign::Still | VisibleSign::InWater | VisibleSign::StrugglingInWater | VisibleSign::Limp => ViewRange::Far,
-            VisibleSign::FaceDownInWater | VisibleSign::HeadUnder | VisibleSign::Asleep | VisibleSign::Blood | VisibleSign::Wet | VisibleSign::BreathHeavy | VisibleSign::Shivering => ViewRange::Mid,
-            VisibleSign::BloodOn(_) | VisibleSign::Pale | VisibleSign::Coughing | VisibleSign::Sweating | VisibleSign::Clutching(_) => ViewRange::Near,
+            VisibleSign::Posture(_)
+            | VisibleSign::Still
+            | VisibleSign::InWater
+            | VisibleSign::StrugglingInWater
+            | VisibleSign::Limp => ViewRange::Far,
+            VisibleSign::FaceDownInWater
+            | VisibleSign::HeadUnder
+            | VisibleSign::Asleep
+            | VisibleSign::Blood
+            | VisibleSign::Wet
+            | VisibleSign::BreathHeavy
+            | VisibleSign::Shivering => ViewRange::Mid,
+            VisibleSign::BloodOn(_)
+            | VisibleSign::Pale
+            | VisibleSign::Coughing
+            | VisibleSign::Sweating
+            | VisibleSign::Clutching(_) => ViewRange::Near,
         }
     }
 }
 
 /// Signs visible at a range (sorted, deduplicated).
 pub fn visible_at(signs: &[VisibleSign], range: ViewRange) -> Vec<VisibleSign> {
-    let mut v: Vec<VisibleSign> = signs.iter().copied().filter(|s| range != ViewRange::None && s.min_range() <= range).collect();
+    let mut v: Vec<VisibleSign> = signs
+        .iter()
+        .copied()
+        .filter(|s| range != ViewRange::None && s.min_range() <= range)
+        .collect();
     v.sort();
     v.dedup();
     v
@@ -709,7 +814,13 @@ mod tests {
 
     #[test]
     fn wound_open_schema() {
-        let mut w = Wound::new(WoundId(1), Some(BodyPart::LeftArm), WoundKind::Cut, 2, Instant::at_minute(10));
+        let mut w = Wound::new(
+            WoundId(1),
+            Some(BodyPart::LeftArm),
+            WoundKind::Cut,
+            2,
+            Instant::at_minute(10),
+        );
         w.bleed_ml_min = 3.0;
         w.extra.insert("note_key".into(), SimpleValue::text("x"));
         let j = to_json(&w).unwrap();
@@ -721,7 +832,10 @@ mod tests {
         bad.bleed_ml_min = -1.0;
         bad.healed = 2.0;
         assert_eq!(bad.errors().len(), 3, "every violation listed");
-        assert!(parse::<Wound>(&j.replace("\"treated\":\"none\"", "\"treated\":true")).is_err(), "bool treated rejected (B7)");
+        assert!(
+            parse::<Wound>(&j.replace("\"treated\":\"none\"", "\"treated\":true")).is_err(),
+            "bool treated rejected (B7)"
+        );
     }
 
     #[test]
@@ -739,64 +853,197 @@ mod tests {
 
     #[test]
     fn signs_gate_by_range() {
-        let s = [VisibleSign::Posture(ArenaPosture::Lie), VisibleSign::BloodOn(BodyPart::Chest), VisibleSign::Blood];
+        let s = [
+            VisibleSign::Posture(ArenaPosture::Lie),
+            VisibleSign::BloodOn(BodyPart::Chest),
+            VisibleSign::Blood,
+        ];
         assert_eq!(visible_at(&s, ViewRange::None), vec![]);
-        assert_eq!(visible_at(&s, ViewRange::Far), vec![VisibleSign::Posture(ArenaPosture::Lie)]);
+        assert_eq!(
+            visible_at(&s, ViewRange::Far),
+            vec![VisibleSign::Posture(ArenaPosture::Lie)]
+        );
         assert_eq!(visible_at(&s, ViewRange::Near).len(), 3);
         assert_eq!(ViewRange::of_sight(SightLevel::Figure), ViewRange::Mid);
-        assert_eq!(serde_json::to_string(&OwnSign::Wound(BodyPart::Head)).unwrap(), "{\"wound\":\"head\"}");
+        assert_eq!(
+            serde_json::to_string(&OwnSign::Wound(BodyPart::Head)).unwrap(),
+            "{\"wound\":\"head\"}"
+        );
     }
 
     #[test]
     fn env_gaps() {
-        let e = BodyEnv { depth_m: Some(1.0), ..BodyEnv::default() };
+        let e = BodyEnv {
+            depth_m: Some(1.0),
+            ..BodyEnv::default()
+        };
         assert!(e.in_water());
-        assert_eq!(e.gaps(true), vec!["body_env.water_c", "body_env.gravity", "body_env.pressure"]);
-        let placed = BodyEnv { gravity_ms2: Some(3.71), pressure_hpa: Some(6.0), ..e.clone() };
+        assert_eq!(
+            e.gaps(true),
+            vec!["body_env.water_c", "body_env.gravity", "body_env.pressure"]
+        );
+        let placed = BodyEnv {
+            gravity_ms2: Some(3.71),
+            pressure_hpa: Some(6.0),
+            ..e.clone()
+        };
         assert_eq!(placed.gaps(true), vec!["body_env.water_c"]);
-        assert_eq!(parse::<BodyEnv>(&to_json(&placed).unwrap()).unwrap(), placed);
-        assert!(BodyEnv { pressure_hpa: Some(0.0), ..BodyEnv::default() }.check().is_ok(), "no air is a known pressure");
-        for bad in [BodyEnv { gravity_ms2: Some(0.0), ..BodyEnv::default() }, BodyEnv { pressure_hpa: Some(-1.0), ..BodyEnv::default() }] {
+        assert_eq!(
+            parse::<BodyEnv>(&to_json(&placed).unwrap()).unwrap(),
+            placed
+        );
+        assert!(
+            BodyEnv {
+                pressure_hpa: Some(0.0),
+                ..BodyEnv::default()
+            }
+            .check()
+            .is_ok(),
+            "no air is a known pressure"
+        );
+        for bad in [
+            BodyEnv {
+                gravity_ms2: Some(0.0),
+                ..BodyEnv::default()
+            },
+            BodyEnv {
+                pressure_hpa: Some(-1.0),
+                ..BodyEnv::default()
+            },
+        ] {
             assert!(bad.check().is_err(), "{bad:?}");
         }
-        assert!(BodyEnv { rh: Some(1.5), ..BodyEnv::default() }.check().is_err());
+        assert!(BodyEnv {
+            rh: Some(1.5),
+            ..BodyEnv::default()
+        }
+        .check()
+        .is_err());
         assert_eq!(EffortState::new(0.0, 40.0, 0.6, 70.0).frac(), 0.0);
-        assert_eq!(EffortState { w_bal_j: 2.0, ..EffortState::new(1.0, 40.0, 0.6, 70.0) }.frac(), 1.0);
+        assert_eq!(
+            EffortState {
+                w_bal_j: 2.0,
+                ..EffortState::new(1.0, 40.0, 0.6, 70.0)
+            }
+            .frac(),
+            1.0
+        );
     }
 
     #[test]
     fn env_ground_and_light() {
         // Unset new fields are not written, so an old environment serialises as before.
         let old = serde_json::to_string(&BodyEnv::default()).unwrap();
-        assert!(!old.contains("lux") && !old.contains("slope_deg") && !old.contains("surface") && !old.contains("gravity") && !old.contains("pressure"), "{old}");
+        assert!(
+            !old.contains("lux")
+                && !old.contains("slope_deg")
+                && !old.contains("surface")
+                && !old.contains("gravity")
+                && !old.contains("pressure"),
+            "{old}"
+        );
         assert_eq!(parse::<BodyEnv>(&old).unwrap(), BodyEnv::default());
-        let e = BodyEnv { lux: Some(12.5), slope_deg: Some(8.0), surface: Some(Surface::Mud), ..BodyEnv::default() };
+        let e = BodyEnv {
+            lux: Some(12.5),
+            slope_deg: Some(8.0),
+            surface: Some(Surface::Mud),
+            ..BodyEnv::default()
+        };
         let j = serde_json::to_string(&e).unwrap();
-        assert!(j.contains(r#""lux":12.5"#) && j.contains(r#""slope_deg":8.0"#) && j.contains(r#""surface":"mud""#), "{j}");
+        assert!(
+            j.contains(r#""lux":12.5"#)
+                && j.contains(r#""slope_deg":8.0"#)
+                && j.contains(r#""surface":"mud""#),
+            "{j}"
+        );
         assert_eq!(parse::<BodyEnv>(&j).unwrap(), e);
-        assert!(BodyEnv { lux: Some(-1.0), ..BodyEnv::default() }.check().is_err());
-        assert!(BodyEnv { slope_deg: Some(91.0), ..BodyEnv::default() }.check().is_err());
-        assert!(BodyEnv { slope_deg: Some(f64::NAN), ..BodyEnv::default() }.check().is_err());
+        assert!(BodyEnv {
+            lux: Some(-1.0),
+            ..BodyEnv::default()
+        }
+        .check()
+        .is_err());
+        assert!(BodyEnv {
+            slope_deg: Some(91.0),
+            ..BodyEnv::default()
+        }
+        .check()
+        .is_err());
+        assert!(BodyEnv {
+            slope_deg: Some(f64::NAN),
+            ..BodyEnv::default()
+        }
+        .check()
+        .is_err());
     }
 
     #[test]
     fn body_event_payloads() {
-        let ev = |kind| BodyEvent { kind, at: BodyEventAt::Second(1.0), part: None, wound: None, other: None, level: None };
+        let ev = |kind| BodyEvent {
+            kind,
+            at: BodyEventAt::Second(1.0),
+            part: None,
+            wound: None,
+            other: None,
+            level: None,
+        };
         assert!(ev(BodyEventKind::Faint).check().is_ok());
-        assert!(ev(BodyEventKind::ReleasedHold).check().is_err(), "released_hold needs the other actor");
-        let rel = BodyEvent { other: Some(ActorId::Person(PersonId(3))), ..ev(BodyEventKind::ReleasedHold) };
+        assert!(
+            ev(BodyEventKind::ReleasedHold).check().is_err(),
+            "released_hold needs the other actor"
+        );
+        let rel = BodyEvent {
+            other: Some(ActorId::Person(PersonId(3))),
+            ..ev(BodyEventKind::ReleasedHold)
+        };
         assert!(rel.check().is_ok());
         let j = to_json(&rel).unwrap();
-        assert_eq!(j, r#"{"at":{"second":1.0},"kind":"released_hold","other":{"person":3}}"#);
+        assert_eq!(
+            j,
+            r#"{"at":{"second":1.0},"kind":"released_hold","other":{"person":3}}"#
+        );
         assert_eq!(parse::<BodyEvent>(&j).unwrap(), rel);
-        assert!(BodyEvent { level: Some(5), ..ev(BodyEventKind::Shock) }.check().is_err());
-        assert!(BodyEvent { level: Some(4), ..ev(BodyEventKind::Shock) }.check().is_ok());
-        assert!(BodyEvent { level: Some(101), ..ev(BodyEventKind::Dehydration) }.check().is_err());
+        assert!(BodyEvent {
+            level: Some(5),
+            ..ev(BodyEventKind::Shock)
+        }
+        .check()
+        .is_err());
+        assert!(BodyEvent {
+            level: Some(4),
+            ..ev(BodyEventKind::Shock)
+        }
+        .check()
+        .is_ok());
+        assert!(BodyEvent {
+            level: Some(101),
+            ..ev(BodyEventKind::Dehydration)
+        }
+        .check()
+        .is_err());
         // Scale indices of the kinds that existed before integration v2 are unchanged (RNG keys).
         assert_eq!(BodyEventKind::Faint.index(), 0);
         assert_eq!(BodyEventKind::Hangover.index(), 22);
         assert_eq!(BodyEventKind::ALL.len(), 40);
-        for k in ["heat_exhaustion", "infection_cleared", "frostbite", "released_hold", "woke", "drowned", "hypothermia", "heatstroke", "hands_numb", "cold_shock", "gasp", "aspirate", "out_of_water", "released_grip", "fell_asleep", "dehydration", "fat_low"] {
+        for k in [
+            "heat_exhaustion",
+            "infection_cleared",
+            "frostbite",
+            "released_hold",
+            "woke",
+            "drowned",
+            "hypothermia",
+            "heatstroke",
+            "hands_numb",
+            "cold_shock",
+            "gasp",
+            "aspirate",
+            "out_of_water",
+            "released_grip",
+            "fell_asleep",
+            "dehydration",
+            "fat_low",
+        ] {
             assert!(BodyEventKind::from_key(k).is_some(), "{k}");
         }
     }

@@ -26,8 +26,9 @@ Notes from pass 5 (no action needed upstream, for the architecture text):
 ## Integration round 1 status (2026-12-20)
 
 - RESOLVED: item 9 - the unused workspace `libm` warning is gone.
-- PARTLY: item 11 - `PersonCore` now records `mother`/`father` for people born in the world (`we_sim::vital`), and everybody has a sex; bodies are still built with `PopulationParams::default()` and take nothing from the parents.
-- OPEN: items 1-8, 10, 12-14 - not implemented; workarounds stay.
+- PARTLY: item 11 - `PersonCore` now records `mother`/`father` for people born in the world (`we_sim::vital`), and everybody has a sex. (The bodies: see the next row.)
+- MENDED IN CODE (28 Dec 2026, fix/r11-links; not built yet): item 8 - the card of a person's species comes from its profile and his age (`we_cosmos::life::species_card`, DECISIONS 101). Items 10 and 11 - the food stock of the country and the recorded parents reach the body when the person is made (`sim.population.food`, DECISIONS 84 and 97).
+- OPEN: items 1-7, 12-14 - not implemented; workarounds stay.
 
 ## Integration round 2 status (2026-12-20)
 
@@ -95,7 +96,7 @@ Decision and deviations: DECISIONS.md 41.
   state = communal; unknown = gap `society.no_land_law`). Tests: `social::tests::{job_and_income_give_the_status_ground,
   a_priest_stands_above_farmers_only_under_feudal_land_law, the_land_law_of_the_scene_moves_the_verdicts_of_an_address}`,
   `tests::t_pass2::a_scene_has_the_land_law_of_the_state_of_its_settlement`,
-  `tests::t_world::a_scene_actor_is_built_from_a_world_person`. `SceneActor.command_power` is still filled by nobody.
+  `tests::t_world::a_scene_actor_is_built_from_a_world_person`. `SceneActor.command_power` is filled by `apply_standing` too (28 Dec 2026, fix/r11-links, DECISIONS 102; not built yet).
 - DONE (with chunk r1-fight-ports, `Engine::log_link_gaps`): the gaps in `Scene.diag` reach the world gaps after the start, after
   every moment and at the end of the scene. Test: we-world `tests/scene.rs::the_missing_inputs_of_a_scene_are_gaps_of_the_world`.
 - DONE: we-world reads `ActionResult.public` and `Delegate::Speech` of every link action (`Engine::apply_link`), so a group

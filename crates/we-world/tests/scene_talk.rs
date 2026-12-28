@@ -4,8 +4,8 @@
 mod common;
 use common::*;
 use std::collections::BTreeMap;
-use we_contracts::control::{Choice, EntityRef, Frame, Intent, Speech, SpeechTo};
-use we_contracts::keys::SceneKey;
+use we_contracts::control::{Choice, EntityRef, Frame, Intent, Speech, SpeechContent, SpeechTo};
+use we_contracts::keys::{SceneKey, SideId, VerbKey};
 use we_contracts::perception::SpeechText;
 use we_contracts::scales::{CastTier, EntityKind, PendingKind, SceneKind, SpeechAct, Volume};
 use we_contracts::scene::{CastRole, SceneSpec};
@@ -70,6 +70,7 @@ fn say(act: SpeechAct, text: &str, to: Option<EntityRef>) -> Intent {
         to: to.map(SpeechTo::One),
         lang: None,
         about: None,
+        content: None,
     });
     i
 }
@@ -117,6 +118,102 @@ fn an_npc_answers_a_question_addressed_to_him() {
     let evs = e.god().events_of::<WorldEvent>().unwrap();
     assert!(evs.iter().any(|w| matches!(w,
         WorldEvent::Utterance { scene, speaker, .. } if *scene == id && *speaker == ActorId::Person(p[1]))));
+}
+
+/// What came of a request to somebody ten metres away in the street: how far he is after the moment he acts in, and
+/// the act and the words of his answer. `sides`: the two stand on different sides.
+fn asked(content: Option<SpeechContent>, sides: bool) -> (f64, SpeechAct, String) {
+    let mut e = bare(71, 4);
+    e.run_until_decision(Span::hours(11)).unwrap();
+    let p = people(&e);
+    let c = e.attach(p[0], ControlMode::External).unwrap();
+    let home = e.god().person(p[0]).unwrap().core.site;
+    let mut cast = vec![
+        lead(p[0], Xy::new(2.0, 5.0)),
+        lead(p[1], Xy::new(12.0, 5.0)),
+    ];
+    if sides {
+        cast[0].side = Some(SideId(1));
+        cast[1].side = Some(SideId(2));
+    }
+    let spec = SceneSpec {
+        key: SceneKey::new("t.come").unwrap(),
+        kind: SceneKind::Daily,
+        place: e.god().places(home).unwrap().street,
+        start: e.now(),
+        step: Span::minutes(1),
+        cast,
+        ends: vec![],
+        max_moments: 6,
+        beats: vec![],
+    };
+    let id = e.open_scene(spec).unwrap();
+    let apart = |e: &Engine<MemStore>| {
+        let actors = &e.god().scene(id).expect("the scene is open").scene.actors;
+        let at = |q: PersonId| {
+            actors[&ActorId::Person(q)]
+                .pos
+                .expect("a place in the arena")
+        };
+        at(p[0]).dist(at(p[1]))
+    };
+    assert!(
+        (apart(&e) - 10.0).abs() < 0.5,
+        "seated {} m apart",
+        apart(&e)
+    );
+    assert_eq!(
+        e.run_until_decision(Span::minutes(5)).unwrap().stopped,
+        StopReason::NeedDecision
+    );
+    let obs = e.observe(c).unwrap();
+    let him = obs
+        .seen
+        .iter()
+        .find(|s| s.kind == EntityKind::Person)
+        .map(|s| s.who)
+        .expect("the other is seen");
+    let mut request = say(SpeechAct::Request, "Come here.", Some(him));
+    if let Some(s) = request.speech.as_mut() {
+        s.volume = Volume::Loud;
+        s.content = content;
+    }
+    let issues = e.submit(c, request).unwrap();
+    assert!(issues.is_empty(), "{issues:?}");
+    for _ in 0..3 {
+        e.run_until_decision(Span::minutes(5)).unwrap();
+        let obs = e.observe(c).unwrap();
+        let said = obs.heard.iter().find(|h| h.to_me && h.from == Some(him));
+        if let Some((act, text)) = said.and_then(|h| Some((h.act?, h.text.as_ref()?.0.clone()))) {
+            return (apart(&e), act, text);
+        }
+        e.submit(c, Intent::wait()).unwrap();
+    }
+    panic!("he never answered");
+}
+
+/// Words that ask for an act are carried out by who hears them: he walks up and says so. From the other side he does
+/// not. Words that name no act are asked about.
+#[test]
+fn come_here_brings_him_and_words_without_an_act_are_asked_about() {
+    let come = || SpeechContent::Ask {
+        verb: VerbKey::new("approach").unwrap(),
+        target: Some(EntityRef::Me),
+    };
+    let (apart, act, text) = asked(Some(come()), false);
+    assert_eq!((act, text.as_str()), (SpeechAct::Agreement, "Very well."));
+    // The near distance of w2 3.6: twelve feet.
+    assert!(apart <= 3.66, "he stands {apart} m away");
+
+    let (apart, act, text) = asked(Some(come()), true);
+    assert_eq!((act, text.as_str()), (SpeechAct::Refusal, "No."));
+    assert!(
+        apart > 3.66,
+        "he does not come over for the other side: {apart} m"
+    );
+
+    let (_, act, text) = asked(None, false);
+    assert_eq!((act, text.as_str()), (SpeechAct::Question, "What is it?"));
 }
 
 #[test]
@@ -177,6 +274,8 @@ fn a_free_act_runs_inside_a_scene_and_the_log_has_per_viewer_outcomes() {
         class: obs.classes[0].clone(),
         roles: BTreeMap::new(),
         amount: None,
+        topic: None,
+        due_days: None,
     };
     let mut i = Intent::wait();
     i.choice = Choice::Free(frame);

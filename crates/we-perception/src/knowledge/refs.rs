@@ -1,5 +1,6 @@
 //! How an agent refers to people and how facts are keyed (s08 5.3, 8.1). World ids never enter an
-//! agent's view: a person is a known name, a personal label number, or "someone".
+//! agent's view: a person is a known name, a personal label number, or "someone". The engine keys people by
+//! actor id (`PersonRef::actor`); the observation builder replaces every id by a handle.
 
 use crate::knowledge::value::Value;
 use serde::{Deserialize, Serialize};
@@ -15,13 +16,19 @@ pub enum PersonRef {
     Name(String),
     /// A personal label number (s08 3.16).
     Label(u32),
-    /// Someone unidentified.
+    /// Someone unidentified (reports of nobody in particular). Never a teller or a hearer the engine knows: facts of
+    /// different people would share one key.
     Someone,
 }
 
 impl PersonRef {
     pub fn name(s: impl Into<String>) -> PersonRef {
         PersonRef::Name(s.into())
+    }
+    /// \[NEW\] The engine's own reference: the text form of the actor id, which is a valid slug. The observation builder
+    /// turns it into a handle of the session, so no agent sees it.
+    pub fn actor(a: ActorId) -> PersonRef {
+        PersonRef::Name(a.to_string())
     }
     /// Slug used inside fact keys (`[a-z0-9_]+`): lower-case name with other characters folded to '_';
     /// a name with no Latin letter or digit becomes "x" + 8 hex chars of its hash; labels are "n<k>".
@@ -76,7 +83,10 @@ impl TellerRef {
     }
     /// A teller known only by reference (no engine actor).
     pub fn known(known_as: PersonRef) -> TellerRef {
-        TellerRef { actor: None, known_as }
+        TellerRef {
+            actor: None,
+            known_as,
+        }
     }
 }
 
@@ -123,7 +133,9 @@ impl Provenance {
             Provenance::None => PortProvenance::None,
             Provenance::One(t) => PortProvenance::One(t.known_as.clone()),
             Provenance::Chain(v) if v.is_empty() => PortProvenance::None,
-            Provenance::Chain(v) => PortProvenance::Chain(v.iter().map(|t| t.known_as.clone()).collect()),
+            Provenance::Chain(v) => {
+                PortProvenance::Chain(v.iter().map(|t| t.known_as.clone()).collect())
+            }
         }
     }
     /// Number of hops (tellers) in the chain.
@@ -213,8 +225,16 @@ impl Fact {
             [] => (Subject::Abstract(String::new()), &[]),
         };
         let predicate = rest.first().map(|s| (*s).to_string()).unwrap_or_default();
-        let qualifier = if rest.len() > 1 { Some(rest[1..].join(".")) } else { None };
-        Fact { subject, predicate, qualifier }
+        let qualifier = if rest.len() > 1 {
+            Some(rest[1..].join("."))
+        } else {
+            None
+        };
+        Fact {
+            subject,
+            predicate,
+            qualifier,
+        }
     }
     /// The dotted key of this fact.
     pub fn key(&self) -> Option<FactId> {
@@ -237,7 +257,10 @@ impl Fact {
     /// The same fact seen by someone told it by `teller`: the teller's self becomes that person.
     pub fn told_by(&self, teller: &PersonRef) -> Fact {
         match &self.subject {
-            Subject::Myself => Fact { subject: Subject::Person(teller.slug()), ..self.clone() },
+            Subject::Myself => Fact {
+                subject: Subject::Person(teller.slug()),
+                ..self.clone()
+            },
             _ => self.clone(),
         }
     }
@@ -272,10 +295,28 @@ mod tests {
         assert_eq!(PersonRef::Label(3).slug(), "n3");
         assert!(PersonRef::name("Анна").slug().starts_with('x'));
         let a = PersonRef::name("Anna");
-        assert_eq!(target_key(&f("self.name"), &a).unwrap().as_str(), "about.anna.self.name");
-        assert_eq!(target_key(&f("about.bo.x"), &a).unwrap().as_str(), "about.bo.x");
+        assert_eq!(
+            target_key(&f("self.name"), &a).unwrap().as_str(),
+            "about.anna.self.name"
+        );
+        assert_eq!(
+            target_key(&f("about.bo.x"), &a).unwrap().as_str(),
+            "about.bo.x"
+        );
         assert!(target_key(&f("told.bo.x"), &a).is_none());
         assert!(target_key(&f("seen_by.bo.x"), &a).is_none());
+    }
+
+    #[test]
+    fn an_actor_is_a_slug_of_his_own() {
+        let refs: Vec<PersonRef> = [7, 8]
+            .map(|n| PersonRef::actor(ActorId::Person(we_core::id::PersonId(n))))
+            .into();
+        assert_ne!(refs[0].slug(), refs[1].slug());
+        for r in &refs {
+            let key = target_key(&f("home.address"), r).unwrap();
+            assert_eq!(key.as_str(), format!("about.{}.home.address", r.slug()));
+        }
     }
 
     #[test]
@@ -284,7 +325,10 @@ mod tests {
         let one = Provenance::chain(t("Anna"), &Provenance::None, 3);
         assert_eq!(one, Provenance::One(t("Anna")));
         let two = Provenance::chain(t("Bo"), &one, 3);
-        assert_eq!(two.view(), PortProvenance::Chain(vec![PersonRef::name("Bo"), PersonRef::name("Anna")]));
+        assert_eq!(
+            two.view(),
+            PortProvenance::Chain(vec![PersonRef::name("Bo"), PersonRef::name("Anna")])
+        );
         let four = Provenance::chain(t("D"), &Provenance::chain(t("C"), &two, 3), 3);
         assert_eq!(four.hops(), 3);
     }
@@ -293,7 +337,10 @@ mod tests {
     fn structured_facts() {
         let x = Fact::parse(&f("self.name"));
         assert_eq!(x.subject, Subject::Myself);
-        assert_eq!(x.told_by(&PersonRef::name("Anna")).key().unwrap().as_str(), "about.anna.name");
+        assert_eq!(
+            x.told_by(&PersonRef::name("Anna")).key().unwrap().as_str(),
+            "about.anna.name"
+        );
         let y = Fact::parse(&f("town.bridge.state"));
         assert_eq!(y.key().unwrap().as_str(), "town.bridge.state");
         assert_eq!(topic_of(&f("home.city")), MemoryTopic::Home);

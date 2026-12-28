@@ -39,7 +39,7 @@ pub mod validate;
 
 pub use atmosphere::{boiling_k, es_bar, make_atmosphere};
 pub use channel::{bankfull_ratio, ChannelGeometry, ChannelLaw, KM3Y_TO_M3S};
-pub use climate::{make_climate, Climate};
+pub use climate::{make_climate, pet_mm_y, Climate};
 pub use consts::MODEL_VERSION;
 pub use error::PlanetError;
 pub use grid::{grid, latlon_to_xyz, xyz_to_latlon, Grid};
@@ -47,8 +47,9 @@ pub use hydrology::{build_rivers, components, make_hydrology, Hydrology, Lake, R
 pub use noise::Noise;
 pub use overrides::{MoonSpec, PlanetOverrides};
 pub use planet::{
-    describe, generate, may_have_life, CellView, Col, Columns, FarCard, Planet, PlanetCard, PlanetData, Recipe,
-    SurfaceSummary, Volcano, VolcanoKind, PLATE_POLE_DEG_MYR, VOLCANO_CALDERA, VOLCANO_LISTED,
+    describe, generate, may_have_life, CellView, Col, Columns, FarCard, Planet, PlanetCard,
+    PlanetData, Recipe, SurfaceSummary, Volcano, VolcanoKind, PLATE_POLE_DEG_MYR, VOLCANO_CALDERA,
+    VOLCANO_LISTED,
 };
 pub use records::*;
 pub use refine::{Gradient, RefinedPatch, RefinedSample, Sample};

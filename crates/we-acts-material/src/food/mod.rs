@@ -136,8 +136,15 @@ pub struct FoodState {
     pub spoil: f64,
     /// Cumulative doneness (1 done, >= 2 burnt on dry heat).
     pub cook: f64,
+    /// Progress of drying (1 = dried).
     pub dry: f64,
     pub ferm: f64,
+    /// \[NEW\] Energy of one kg of this very thing, kcal.
+    pub kcal_kg: f64,
+    /// \[NEW\] Dry matter of one kg, 0..=1; the rest is water.
+    pub dry_share: f64,
+    /// \[NEW\] The thing itself is toxic. No cooking removes it.
+    pub poisonous: bool,
 }
 
 impl FoodState {
@@ -146,19 +153,54 @@ impl FoodState {
     }
     /// Props of the food plus its labels as keys.
     pub fn keys(&self) -> Vec<String> {
-        let mut v: Vec<String> = data().foods.get(&self.food).map(|f| f.props.clone()).unwrap_or_default();
+        let mut v: Vec<String> = data()
+            .foods
+            .get(&self.food)
+            .map(|f| f.props.clone())
+            .unwrap_or_default();
         v.extend(self.labels.iter().map(|l| l.key().to_string()));
         v
     }
     pub fn def(&self) -> Option<&'static FoodDef> {
         data().foods.get(&self.food)
     }
+    /// \[NEW\] 'm0' kg became 'm1' kg and only water came or went: the matter is the same.
+    #[must_use]
+    pub fn at_mass(mut self, m0: f64, m1: f64) -> FoodState {
+        if m0 > 0.0 && m1 > 0.0 {
+            self.kcal_kg *= m0 / m1;
+            self.dry_share = (self.dry_share * m0 / m1).min(1.0);
+        }
+        self
+    }
+    /// \[NEW\] The energy, the dry matter and the poison of 'from', per kg.
+    #[must_use]
+    pub fn with_matter(mut self, from: &FoodState) -> FoodState {
+        self.kcal_kg = from.kcal_kg;
+        self.dry_share = from.dry_share;
+        self.poisonous = from.poisonous;
+        self
+    }
+    /// \[NEW\] 'm0' kg of 'from' gave 'm1' kg of this: by its own table row, but never more than 'from' held.
+    #[must_use]
+    pub fn yielded(mut self, from: &FoodState, m0: f64, m1: f64) -> FoodState {
+        if m0 > 0.0 && m1 > 0.0 {
+            self.kcal_kg = self.kcal_kg.min(from.kcal_kg * m0 / m1);
+            self.dry_share = self.dry_share.min(from.dry_share * m0 / m1);
+        }
+        self.poisonous = from.poisonous;
+        self
+    }
 }
 
-/// new_state(food, labels, spoil) (s12 3.1.2).
+/// new_state(food, labels, spoil) (s12 3.1.2). Energy and dry matter are those of the table row; a food without a
+/// row feeds nobody and holds no water.
 pub fn new_state(food: &str, labels: &[FoodLabel], spoil: f64) -> FoodState {
     let mut l: BTreeSet<FoodLabel> = labels.iter().copied().collect();
+    let (mut kcal_kg, mut dry_share) = (0.0, 1.0);
     if let Some(d) = data().foods.get(food) {
+        kcal_kg = d.kcal_100g * 10.0;
+        dry_share = 1.0 - d.water_pct / 100.0;
         if d.has("cooked") {
             l.insert(FoodLabel::Cooked);
         } else if d.has("cookable") || d.has("raw_meat") {
@@ -168,7 +210,17 @@ pub fn new_state(food: &str, labels: &[FoodLabel], spoil: f64) -> FoodState {
             l.insert(FoodLabel::Fermented);
         }
     }
-    FoodState { food: food.to_string(), labels: l, spoil, cook: 0.0, dry: 0.0, ferm: 0.0 }
+    FoodState {
+        food: food.to_string(),
+        labels: l,
+        spoil,
+        cook: 0.0,
+        dry: 0.0,
+        ferm: 0.0,
+        kcal_kg,
+        dry_share,
+        poisonous: false,
+    }
 }
 
 /// 20 C-hour equivalents per hour at T (Q10 law).
@@ -187,28 +239,59 @@ pub fn life_h(fs: &FoodState) -> f64 {
         return 0.0;
     }
     let m = &data().spoil.life_mult;
-    fs.labels.iter().fold(d.shelf_h, |acc, l| acc * m.get(l.key()).copied().unwrap_or(1.0))
+    fs.labels.iter().fold(d.shelf_h, |acc, l| {
+        acc * m.get(l.key()).copied().unwrap_or(1.0)
+    })
 }
 
-/// Age a food state by 'hours' at 'air_c' (s12 3.1.2 age; called by the item tick for every food).
-pub fn food_age(fs: &FoodState, hours: f64, air_c: f64) -> FoodState {
-    let life = life_h(fs);
-    if life <= 0.0 || !(hours > 0.0) {
-        return fs.clone();
-    }
+/// \[NEW\] 20 C-hours per hour of this food in air of 'air_c'; a frozen thing keeps itself cold.
+pub fn food_rate(fs: &FoodState, air_c: f64) -> f64 {
     let s = &data().spoil;
-    let t = if fs.has(FoodLabel::Frozen) { air_c.min(s.freeze_c - 1.0) } else { air_c };
-    let mut out = fs.clone();
-    out.spoil += hours * spoil_rate(t) / life;
-    if let Some(into) = fs.def().and_then(|d| d.sours_into.clone()) {
-        if out.spoil >= 1.0 && !out.has(FoodLabel::Boiled) {
-            let keep: Vec<FoodLabel> = out.labels.iter().copied().filter(|l| matches!(l, FoodLabel::Covered | FoodLabel::Stored | FoodLabel::Chilled)).collect();
-            let mut n = new_state(&into, &keep, 0.0);
-            n.labels.insert(FoodLabel::Fermented);
-            return n;
-        }
+    spoil_rate(if fs.has(FoodLabel::Frozen) {
+        air_c.min(s.freeze_c - 1.0)
+    } else {
+        air_c
+    })
+}
+
+/// \[NEW\] Age a food state by 'eq20_h' hours at 20 C ('food_rate' times the hours). Many short steps give what one
+/// long step gives, also over the moment it sours.
+pub fn food_age_by(fs: &mut FoodState, eq20_h: f64) {
+    let life = life_h(fs);
+    if life <= 0.0 || !(eq20_h > 0.0) {
+        return;
     }
-    out
+    fs.spoil += eq20_h / life;
+    let into = fs.def().and_then(|d| d.sours_into.as_ref());
+    if let Some(into) = into.filter(|_| fs.spoil >= 1.0 && !fs.has(FoodLabel::Boiled)) {
+        // The time after it soured belongs to the soured food.
+        let over = (fs.spoil - 1.0) * life;
+        let keep: Vec<FoodLabel> = fs
+            .labels
+            .iter()
+            .copied()
+            .filter(|l| {
+                matches!(
+                    l,
+                    FoodLabel::Covered | FoodLabel::Stored | FoodLabel::Chilled
+                )
+            })
+            .collect();
+        let mut n = new_state(into, &keep, 0.0).yielded(fs, 1.0, 1.0);
+        n.labels.insert(FoodLabel::Fermented);
+        *fs = n;
+        // Soured food sours into nothing more: one step deep.
+        food_age_by(fs, over);
+    }
+}
+
+/// Age a food state by 'hours' at 'air_c' (s12 3.1.2 age).
+pub fn food_age(fs: &FoodState, hours: f64, air_c: f64) -> FoodState {
+    let mut s = fs.clone();
+    if hours > 0.0 {
+        food_age_by(&mut s, hours * food_rate(fs, air_c));
+    }
+    s
 }
 
 /// Spoil level of a state.
@@ -228,11 +311,17 @@ pub fn food_level(fs: &FoodState) -> SpoilLevel {
 
 /// Heat pace of a heat-source kind (unknown = 1).
 pub fn heat_pace(kind: Option<&str>) -> f64 {
-    kind.and_then(|k| data().tools.heat_pace.get(k).copied()).unwrap_or(1.0)
+    kind.and_then(|k| data().tools.heat_pace.get(k).copied())
+        .unwrap_or(1.0)
 }
 
 /// cook_minutes(fs, method, m, heat_kind): conduction, t ~ thickness^2 ~ m^(2/3).
-pub fn cook_minutes(fs: &FoodState, method: CookMethod, mass_kg: f64, heat: Option<&str>) -> Option<f64> {
+pub fn cook_minutes(
+    fs: &FoodState,
+    method: CookMethod,
+    mass_kg: f64,
+    heat: Option<&str>,
+) -> Option<f64> {
     let base = *fs.def()?.cook.get(method.key())?;
     let mut k = we_core::math::powf(mass_kg.max(0.05), 2.0 / 3.0);
     if fs.has(FoodLabel::Sliced) {
@@ -248,21 +337,49 @@ pub struct Cooked {
     pub transformed: bool,
 }
 
-/// cook_apply(fs, method, frac) (s12 3.1.2).
+/// cook_apply(fs, method, frac) (s12 3.1.2). It works per kg and conserves the matter; the water that comes or goes is
+/// the caller's ('FoodState::at_mass').
 pub fn cook_apply(fs: &FoodState, method: CookMethod, frac: f64) -> Cooked {
     let total = fs.cook + frac;
     if total < 1.0 {
         let mut s = fs.clone();
         s.labels.insert(FoodLabel::Under);
         s.cook = total;
-        return Cooked { state: s, transformed: false };
+        return Cooked {
+            state: s,
+            transformed: false,
+        };
     }
     let def = fs.def();
-    let target = def.and_then(|d| d.into.get(method.key()).or_else(|| d.into.get("cook"))).cloned();
+    let target = def
+        .and_then(|d| d.into.get(method.key()).or_else(|| d.into.get("cook")))
+        .cloned();
     let transformed = target.as_ref().is_some_and(|t| *t != fs.food);
     let name = target.unwrap_or_else(|| fs.food.clone());
-    let keep: Vec<FoodLabel> = fs.labels.iter().copied().filter(|l| matches!(l, FoodLabel::Sliced | FoodLabel::Salted | FoodLabel::Covered | FoodLabel::Washed | FoodLabel::Peeled | FoodLabel::Gutted | FoodLabel::Plucked)).collect();
-    let mut s = if transformed { new_state(&name, &keep, fs.spoil * 0.5) } else { let mut s = fs.clone(); s.labels = keep.iter().copied().collect(); s };
+    let keep: Vec<FoodLabel> = fs
+        .labels
+        .iter()
+        .copied()
+        .filter(|l| {
+            matches!(
+                l,
+                FoodLabel::Sliced
+                    | FoodLabel::Salted
+                    | FoodLabel::Covered
+                    | FoodLabel::Washed
+                    | FoodLabel::Peeled
+                    | FoodLabel::Gutted
+                    | FoodLabel::Plucked
+            )
+        })
+        .collect();
+    let mut s = if transformed {
+        new_state(&name, &keep, fs.spoil * 0.5).with_matter(fs)
+    } else {
+        let mut s = fs.clone();
+        s.labels = keep.iter().copied().collect();
+        s
+    };
     s.labels.insert(FoodLabel::Cooked);
     if method == CookMethod::Boil {
         s.labels.insert(FoodLabel::Boiled);
@@ -276,7 +393,10 @@ pub fn cook_apply(fs: &FoodState, method: CookMethod, frac: f64) -> Cooked {
     s.labels.remove(&FoodLabel::Raw);
     s.labels.remove(&FoodLabel::Under);
     s.cook = total;
-    Cooked { state: s, transformed }
+    Cooked {
+        state: s,
+        transformed,
+    }
 }
 
 /// Place drying conditions.
@@ -319,7 +439,9 @@ pub fn ferment_hours(fs: &FoodState, t_c: f64) -> Option<f64> {
 
 /// Litres of hand milking.
 pub fn milk_yield_l(species: &str, minutes: f64, share: f64) -> f64 {
-    data().tools.milk.get(species).map_or(0.0, |m| (m.l_per_milking.min(m.l_per_min * minutes)) * share)
+    data().tools.milk.get(species).map_or(0.0, |m| {
+        (m.l_per_milking.min(m.l_per_min * minutes)) * share
+    })
 }
 
 /// Salt needed to salt m kg.
@@ -332,12 +454,12 @@ pub fn split_mass(m: f64, unit_kg: f64) -> u32 {
     (m / (unit_kg / 4.0).max(0.01)).round().max(1.0) as u32
 }
 
-/// Nutrition of m kg: kcal and drinkable ml (water in solids is not counted).
+/// Nutrition of m kg of this very thing: kcal and ml of water, the water of solid food counted too.
 pub fn nutrition(fs: &FoodState, m: f64) -> (f64, f64) {
-    let Some(d) = fs.def() else { return (0.0, 0.0) };
-    let kcal = (d.kcal_100g * m * 10.0).round();
-    let ml = if d.has("drinkable") { (d.water_pct * m * 10.0).round() } else { 0.0 };
-    (kcal, ml)
+    (
+        (fs.kcal_kg * m).round(),
+        ((1.0 - fs.dry_share) * m * 1000.0).round(),
+    )
 }
 
 /// Ethanol grams in m kg.
@@ -358,7 +480,15 @@ pub fn food_risk_permille(fs: &FoodState, share: f64) -> u16 {
         if fs.has(FoodLabel::Washed) {
             raw *= 0.5;
         }
-        if [FoodLabel::Salted, FoodLabel::Smoked, FoodLabel::Dried, FoodLabel::Fermented].iter().any(|l| fs.has(*l)) {
+        if [
+            FoodLabel::Salted,
+            FoodLabel::Smoked,
+            FoodLabel::Dried,
+            FoodLabel::Fermented,
+        ]
+        .iter()
+        .any(|l| fs.has(*l))
+        {
             raw *= 0.5;
         }
     }
@@ -368,8 +498,18 @@ pub fn food_risk_permille(fs: &FoodState, share: f64) -> u16 {
         SpoilKind::Sour => "sour",
         SpoilKind::None => "none",
     };
-    let sp = s.risk_permille.get(food_level(fs).key()).copied().unwrap_or(0.0) * s.kind_risk.get(kind).copied().unwrap_or(0.0);
-    let mut p = 1.0 - (1.0 - raw / 1000.0) * (1.0 - sp / 1000.0);
+    let sp = s
+        .risk_permille
+        .get(food_level(fs).key())
+        .copied()
+        .unwrap_or(0.0)
+        * s.kind_risk.get(kind).copied().unwrap_or(0.0);
+    let tox = if fs.poisonous {
+        s.poisonous_permille / 1000.0
+    } else {
+        0.0
+    };
+    let mut p = 1.0 - (1.0 - raw / 1000.0) * (1.0 - sp / 1000.0) * (1.0 - tox);
     if share < 1.0 {
         p = 1.0 - we_core::math::powf(1.0 - p, share.max(0.0));
     }
@@ -377,18 +517,49 @@ pub fn food_risk_permille(fs: &FoodState, share: f64) -> u16 {
 }
 
 /// poison(risk, rolls, fs) (s12 3.1.2): None when the d1000 roll exceeds the risk.
-pub fn poison(risk: u16, r_ill: u32, r_sev: u32, r_onset: u32, fs: &FoodState, now_min: i64) -> Option<FoodPoison> {
+pub fn poison(
+    risk: u16,
+    r_ill: u32,
+    r_sev: u32,
+    r_onset: u32,
+    fs: &FoodState,
+    now_min: i64,
+) -> Option<FoodPoison> {
     if r_ill > u32::from(risk) {
         return None;
     }
     let s = &data().spoil;
     let level = food_level(fs);
-    let agent = if matches!(level, SpoilLevel::Spoiled | SpoilLevel::Rotten) { PoisonAgent::Spoiled } else { PoisonAgent::Raw };
-    let cut = s.severity_cut.get("mild").copied().unwrap_or(70.0) - if level == SpoilLevel::Rotten { s.rotten_shift } else { 0.0 };
-    let severity = if f64::from(r_sev) <= cut { PoisonSeverity::Mild } else { PoisonSeverity::Severe };
-    let (lo, hi) = s.onset_min.get(if agent == PoisonAgent::Spoiled { "spoiled" } else { "raw" }).copied().unwrap_or((60.0, 360.0));
+    let agent = if fs.poisonous {
+        PoisonAgent::Toxic
+    } else if matches!(level, SpoilLevel::Spoiled | SpoilLevel::Rotten) {
+        PoisonAgent::Spoiled
+    } else {
+        PoisonAgent::Raw
+    };
+    let onset_key = match agent {
+        PoisonAgent::Toxic => "toxic",
+        PoisonAgent::Spoiled => "spoiled",
+        PoisonAgent::Raw => "raw",
+    };
+    let cut = s.severity_cut.get("mild").copied().unwrap_or(70.0)
+        - if level == SpoilLevel::Rotten {
+            s.rotten_shift
+        } else {
+            0.0
+        };
+    let severity = if f64::from(r_sev) <= cut {
+        PoisonSeverity::Mild
+    } else {
+        PoisonSeverity::Severe
+    };
+    let (lo, hi) = s.onset_min.get(onset_key).copied().unwrap_or((60.0, 360.0));
     let onset = (lo + (hi - lo) * f64::from(r_onset.max(1) - 1) / 99.0) as i64;
-    let sev = if severity == PoisonSeverity::Mild { "mild" } else { "severe" };
+    let sev = if severity == PoisonSeverity::Mild {
+        "mild"
+    } else {
+        "severe"
+    };
     Some(FoodPoison {
         agent,
         severity,
@@ -402,7 +573,13 @@ pub fn poison(risk: u16, r_ill: u32, r_sev: u32, r_onset: u32, fs: &FoodState, n
 
 /// Roll the poison of one meal with the keyed dice (tags ":ill", ":sev", ":onset"; 'suffix' is the
 /// eater id when feeding someone). No dice: never poisons (s12 3.1.5).
-pub fn roll_poison(dice: &dyn Dice, suffix: &str, fs: &FoodState, share: f64, now_min: i64) -> Option<FoodPoison> {
+pub fn roll_poison(
+    dice: &dyn Dice,
+    suffix: &str,
+    fs: &FoodState,
+    share: f64,
+    now_min: i64,
+) -> Option<FoodPoison> {
     let risk = food_risk_permille(fs, share);
     if risk == 0 {
         return None;
@@ -413,15 +590,19 @@ pub fn roll_poison(dice: &dyn Dice, suffix: &str, fs: &FoodState, share: f64, no
     poison(risk, ill, sev, onset, fs, now_min)
 }
 
-/// Diets of beasts.
+/// Whether a being of this diet eats the food (None = a human). A diet without a row eats nothing.
 pub fn diet_ok(fs: &FoodState, diet: Option<&str>) -> bool {
     let keys = fs.keys();
     match diet {
         None => keys.iter().any(|k| k == "edible" || k == "drinkable"),
         // s12 3.1.1 beast-diet bridge: world species diets (graze, seeds, prey) map to the
         // diet classes (herbivore, carnivore) before the lookup.
-        Some(d) => match data().tools.diet.get(data().tools.beast_diet.get(d).map_or(d, String::as_str)) {
-            None => true,
+        Some(d) => match data()
+            .tools
+            .diet
+            .get(data().tools.beast_diet.get(d).map_or(d, String::as_str))
+        {
+            None => false,
             Some(set) => keys.iter().any(|k| set.contains(k)),
         },
     }

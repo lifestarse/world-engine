@@ -20,7 +20,10 @@ pub(super) fn a_fight_bandage_reaches_a_wound_struck_in_the_same_moment() {
         let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
         let mid = sc.side_m / 2.0;
         let x = sc.actors.get_mut(&fa).unwrap();
-        x.pos = Some(Xy { x: mid + 1.0, y: mid });
+        x.pos = Some(Xy {
+            x: mid + 1.0,
+            y: mid,
+        });
         x.hands = vec![Some(SWORD), None];
         x.sheet.skills.insert(SkillId::MELEE, 90);
         let mut it = we_links::SceneItem::new(SWORD, "sword", ItemKind::Weapon, 1.5);
@@ -37,9 +40,12 @@ pub(super) fn a_fight_bandage_reaches_a_wound_struck_in_the_same_moment() {
             _ => None,
         });
         let aid = copy.effects.iter().find_map(|x| match x {
-            Effect::Aid { who, wound, kind: AidKind::Bandage, degree } if *who == ca => {
-                Some((*wound, *degree))
-            }
+            Effect::Aid {
+                who,
+                wound,
+                kind: AidKind::Bandage,
+                degree,
+            } if *who == ca => Some((*wound, *degree)),
             _ => None,
         });
         // Not every blow lands, and not every bandage slows the wound.
@@ -75,17 +81,31 @@ pub(super) fn a_fight_bandage_reaches_a_wound_struck_in_the_same_moment() {
         assert_eq!(gap_subjects(&e, "sim.effects.aid"), Vec::<String>::new());
         let own: Vec<Wound> = body(&e, c).wounds.iter().map(Wound::from).collect();
         let bleed = |ws: &[Wound], id: WoundId| {
-            ws.iter().find(|w| w.id == id).map(|w| w.bleed_ml_min).unwrap()
+            ws.iter()
+                .find(|w| w.id == id)
+                .map(|w| w.bleed_ml_min)
+                .unwrap()
         };
         let fought = &copy.fight.as_ref().unwrap().bodies[&ca].wounds;
         for (whose, ws) in [("body", &own), ("fight", fought)] {
             let got = bleed(ws, treated);
             let want = blow.bleed_ml_min * factor;
-            assert!((got - want).abs() < 1e-9, "scene {n}, {whose}, {degree:?}: {got}, not {want}");
-            assert_eq!(bleed(ws, WoundId(1)), OLD, "scene {n}, {whose}: the old cut");
+            assert!(
+                (got - want).abs() < 1e-9,
+                "scene {n}, {whose}, {degree:?}: {got}, not {want}"
+            );
+            assert_eq!(
+                bleed(ws, WoundId(1)),
+                OLD,
+                "scene {n}, {whose}: the old cut"
+            );
         }
         let sc = &e.scenes[&id].scene;
-        assert_eq!(sc.fight.as_ref().unwrap().bodies[&ca].wounds, own, "scene {n}");
+        assert_eq!(
+            sc.fight.as_ref().unwrap().bodies[&ca].wounds,
+            own,
+            "scene {n}"
+        );
         assert!(!sc.items.contains_key(&BANDAGE), "the bandage is used up");
         return;
     }
@@ -113,17 +133,44 @@ pub(super) fn the_last_of_a_side_who_walks_out_of_a_fight_fled_it() {
                 1,
                 run.spec.start,
             );
-            run.scene.actors.get_mut(&leaves).unwrap().sheet.wounds.push(new.clone());
-            run.scene.fight.as_mut().unwrap().bodies.get_mut(&leaves).unwrap().wounds.push(new);
+            run.scene
+                .actors
+                .get_mut(&leaves)
+                .unwrap()
+                .sheet
+                .wounds
+                .push(new.clone());
+            run.scene
+                .fight
+                .as_mut()
+                .unwrap()
+                .bodies
+                .get_mut(&leaves)
+                .unwrap()
+                .wounds
+                .push(new);
             let mut own = leg_cut(0.0, e.st.now);
             (own.id, own.part, own.severity) = (WoundId(9_001), BodyPart::LeftArm, 1);
-            e.st.people.get_mut(b).unwrap().body.as_mut().unwrap().wounds.push(own);
+            e.st.people
+                .get_mut(b)
+                .unwrap()
+                .body
+                .as_mut()
+                .unwrap()
+                .wounds
+                .push(own);
         }
         let ctrl = e.attach(b, ControlMode::External).unwrap();
-        e.sessions.get_mut(&ctrl).unwrap().pending =
-            Some(Pending { kind: MenuKind::Leave { to }, say: None, to: None });
+        e.sessions.get_mut(&ctrl).unwrap().pending = Some(Pending {
+            kind: MenuKind::Leave { to },
+            say: None,
+            to: None,
+        });
         e.resolve_moment(id).unwrap();
-        assert!(!e.scenes.contains_key(&id), "the fight is over in the moment he goes");
+        assert!(
+            !e.scenes.contains_key(&id),
+            "the fight is over in the moment he goes"
+        );
         e.commit(false, false).unwrap();
         let events = e.god().events_of::<WorldEvent>().unwrap();
         assert!(events.iter().any(|w| matches!(
@@ -133,9 +180,12 @@ pub(super) fn the_last_of_a_side_who_walks_out_of_a_fight_fled_it() {
         let ends: Vec<(String, Option<FightEndReason>)> = events
             .into_iter()
             .filter_map(|w| match w {
-                WorldEvent::SceneClosed { scene, end, fight_reason, .. } if scene == id => {
-                    Some((end, fight_reason))
-                }
+                WorldEvent::SceneClosed {
+                    scene,
+                    end,
+                    fight_reason,
+                    ..
+                } if scene == id => Some((end, fight_reason)),
                 _ => None,
             })
             .collect();
@@ -157,16 +207,31 @@ pub(super) fn the_last_of_a_side_who_flees_through_the_door_in_sight_fled_the_fi
     all_wait(&mut e, &[a]);
     let ctrl = e.attach(b, ControlMode::External).unwrap();
     e.sessions.get_mut(&ctrl).unwrap().pending = Some(Pending {
-        kind: MenuKind::Fight { key: "flee".into(), target: None },
+        kind: MenuKind::Fight {
+            key: "flee".into(),
+            target: None,
+        },
         say: None,
         to: None,
     });
     let links = e.links;
+    // Behind the door: from a home the street.
+    let (site, place) = (e.scenes[&id].site, e.scenes[&id].spec.place);
+    let behind = e.graphs[&site].way_off(place).expect("a way out");
     let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
     let door = sc.door_xy.expect("a door");
     assert!(sc.door_open, "the set-up");
     // Out of reach of a free strike, face to face.
-    let (at, from) = (Xy { x: door.x - 0.5, y: door.y }, Xy { x: door.x - 3.0, y: door.y });
+    let (at, from) = (
+        Xy {
+            x: door.x - 0.5,
+            y: door.y,
+        },
+        Xy {
+            x: door.x - 3.0,
+            y: door.y,
+        },
+    );
     sc.set_pos(flees, at);
     sc.set_pos(stays, from);
     sc.actors.get_mut(&stays).unwrap().facing = from.bearing_to(at).unwrap();
@@ -174,12 +239,25 @@ pub(super) fn the_last_of_a_side_who_flees_through_the_door_in_sight_fled_the_fi
     links.perceive(sc, &mut BTreeMap::new()).unwrap();
     // Control: he is seen, so the fight alone does not let him go.
     let mut copy = sc.clone();
-    let rec = MoveRec { fight: Some("flee".into()), ..MoveRec::default() };
+    let rec = MoveRec {
+        fight: Some("flee".into()),
+        ..MoveRec::default()
+    };
     we_links::fight::run_moment(&mut copy, &Moves::from([(flees, rec)]));
-    assert!(!copy.fight.as_ref().unwrap().has_status(flees, FightStatus::Fled), "the set-up");
+    assert!(
+        !copy
+            .fight
+            .as_ref()
+            .unwrap()
+            .has_status(flees, FightStatus::Fled),
+        "the set-up"
+    );
     assert!(copy.pos(flees).is_some() && copy.fight_live(), "the set-up");
     e.resolve_moment(id).unwrap();
-    assert!(!e.scenes.contains_key(&id), "the fight is over in the moment he goes");
+    assert!(
+        !e.scenes.contains_key(&id),
+        "the fight is over in the moment he goes"
+    );
     e.commit(false, false).unwrap();
     let ends: Vec<(String, Option<FightEndReason>)> = e
         .god()
@@ -187,17 +265,31 @@ pub(super) fn the_last_of_a_side_who_flees_through_the_door_in_sight_fled_the_fi
         .unwrap()
         .into_iter()
         .filter_map(|w| match w {
-            WorldEvent::SceneClosed { scene, end, fight_reason, .. } if scene == id => Some((end, fight_reason)),
+            WorldEvent::SceneClosed {
+                scene,
+                end,
+                fight_reason,
+                ..
+            } if scene == id => Some((end, fight_reason)),
             _ => None,
         })
         .collect();
     assert_eq!(ends, vec![("fled".to_string(), Some(FightEndReason::Fled))]);
     let sides = &e.link.engagements.last().unwrap().sides;
-    assert_eq!((sides[&SideId(1)], sides[&SideId(2)]), ([0; 4], [0, 0, 1, 0]));
+    assert_eq!(
+        (sides[&SideId(1)], sides[&SideId(2)]),
+        ([0; 4], [0, 0, 1, 0])
+    );
     let open = e.open_scenes();
     assert_eq!(open.len(), 1, "the pursuit");
     let run = &e.scenes[&open[0]];
-    assert_eq!((run.spec.kind, run.auto.as_deref()), (SceneKind::Chase, Some("fight.fled")));
+    assert_eq!(
+        (run.spec.kind, run.auto.as_deref()),
+        (SceneKind::Chase, Some("fight.fled"))
+    );
+    // He got out of the room, so the pursuit is where he ran to.
+    assert_eq!(run.spec.place, behind);
+    assert_eq!(e.st.whereabouts.place_of(flees), Some(behind));
 }
 
 /// What was used up in the scene is still his in the world until the close; the gear of a person who
@@ -229,8 +321,14 @@ pub(super) fn an_item_used_up_in_the_scene_does_not_come_back_with_its_owner() {
     run.scene.consume(used);
     run.scene.items.remove(&kept);
     e.load_gear(&mut run.scene, me);
-    assert!(run.scene.items.contains_key(&kept), "his other things come with him");
-    assert!(!run.scene.items.contains_key(&used), "the bandage is used up");
+    assert!(
+        run.scene.items.contains_key(&kept),
+        "his other things come with him"
+    );
+    assert!(
+        !run.scene.items.contains_key(&used),
+        "the bandage is used up"
+    );
     let mut elsewhere = run.scene.clone();
     elsewhere.items.clear();
     elsewhere.consumed.clear();
@@ -243,7 +341,14 @@ pub(super) fn an_item_used_up_in_the_scene_does_not_come_back_with_its_owner() {
 pub(super) fn a_tended_wound_does_not_bleed_a_fighter_to_death() {
     use we_contracts::scales::AidKind;
     let lost = |e: &Engine<MemStore>, c: PersonId| {
-        e.st.people.get(c).unwrap().body.as_ref().unwrap().blood.lost_l
+        e.st.people
+            .get(c)
+            .unwrap()
+            .body
+            .as_ref()
+            .unwrap()
+            .blood
+            .lost_l
     };
     for kind in [AidKind::Tourniquet, AidKind::Press] {
         let (mut e, id, h, c) = pair(SceneKind::Fight);
@@ -284,7 +389,10 @@ pub(super) fn a_death_of_blood_loss_in_the_fight_is_the_world_bodys_own() {
     assert!(!v.alive);
     assert_eq!(v.death_cause, Some(we_body::types::DeathCause::BloodLoss));
     assert_eq!(causes(&mut e, c), vec!["blood_loss".to_string()]);
-    assert_eq!(gap_subjects(&e, "world.scene.body_death"), Vec::<String>::new());
+    assert_eq!(
+        gap_subjects(&e, "world.scene.body_death"),
+        Vec::<String>::new()
+    );
     assert_eq!(cause_gaps(&e), 0);
 }
 
@@ -303,13 +411,15 @@ pub(super) fn who_wounded_a_person_that_bleeds_to_death_in_the_fight_has_killed_
         part: None,
         sound: None,
         moment: 0,
-        data: we_contracts::simple::SimpleValue::new(serde_json::json!({"severity": 5}))
-            .unwrap(),
+        data: we_contracts::simple::SimpleValue::new(serde_json::json!({"severity": 5})).unwrap(),
     };
     let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
     we_links::society::note_fight_deeds(sc, &[wound]);
     idle_moment(&mut e, id, h, c);
-    assert_eq!(body(&e, c).vit.death_cause, Some(we_body::types::DeathCause::BloodLoss));
+    assert_eq!(
+        body(&e, c).vit.death_cause,
+        Some(we_body::types::DeathCause::BloodLoss)
+    );
     // The moment may have ended the scene already.
     if e.scenes.contains_key(&id) {
         e.close_scene(id, "skip", None).unwrap();
@@ -352,7 +462,10 @@ pub(super) fn the_wounds_of_an_admitted_person_are_no_new_wounds() {
     assert_eq!(new(&sc), None);
     let again = sc.actors[&wa].sheet.wounds[0].clone();
     sc.actors.get_mut(&wa).unwrap().sheet.wounds.push(again);
-    assert!(new(&sc).is_some_and(|l| l > 0.0), "a wound taken in the scene is new");
+    assert!(
+        new(&sc).is_some_and(|l| l > 0.0),
+        "a wound taken in the scene is new"
+    );
 }
 
 /// The world steps a body at the day boundary only: a scene that opens hours later brings it up to
@@ -367,9 +480,16 @@ pub(super) fn what_a_moment_does_to_a_body_hours_behind_runs_for_that_moment_onl
     let clock = body(&e, c).now_min();
     let id = e.open_scene(spec).unwrap();
     let lived = body(&e, c).now_min() - clock;
-    assert!((lived - 240.0).abs() < 1e-6, "the four hours were lived: {lived}");
+    assert!(
+        (lived - 240.0).abs() < 1e-6,
+        "the four hours were lived: {lived}"
+    );
     for p in [h, c] {
-        assert_eq!(e.st.people.get(p).unwrap().cursor, now, "up to the start of the scene");
+        assert_eq!(
+            e.st.people.get(p).unwrap().cursor,
+            now,
+            "up to the start of the scene"
+        );
     }
     // Moment 0: a cut of 100 ml/min, and a shock faint, which the body ends by itself after 20 s.
     let b = e.st.people.get_mut(c).unwrap().body.as_mut().unwrap();
@@ -377,13 +497,24 @@ pub(super) fn what_a_moment_does_to_a_body_hours_behind_runs_for_that_moment_onl
     b.faint_from_fight(LocCause::Shock, &mut Vec::new());
     let before = b.blood.lost_l;
     let mut run = e.scenes.remove(&id).unwrap();
-    run.scene.actors.get_mut(&ActorId::Person(c)).unwrap().unconscious = true;
+    run.scene
+        .actors
+        .get_mut(&ActorId::Person(c))
+        .unwrap()
+        .unconscious = true;
     e.sync_fight_sheets(&mut run, now);
     e.scenes.insert(id, run);
     idle_moment(&mut e, id, h, c);
     let lost = body(&e, c).blood.lost_l - before;
-    assert!(lost > 0.0 && lost < 0.0101, "six seconds of bleeding: {lost} l");
-    assert_eq!(body(&e, c).vit.loc_cause, Some(LocCause::Shock), "still out");
+    assert!(
+        lost > 0.0 && lost < 0.0101,
+        "six seconds of bleeding: {lost} l"
+    );
+    assert_eq!(
+        body(&e, c).vit.loc_cause,
+        Some(LocCause::Shock),
+        "still out"
+    );
     assert!(alive(&e, c));
     let end = now.saturating_add(Span::seconds(6));
     assert_eq!(e.st.people.get(c).unwrap().cursor, end);

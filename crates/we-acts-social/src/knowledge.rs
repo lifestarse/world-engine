@@ -10,7 +10,9 @@ use crate::contract::TOLD_BY;
 use crate::violence::keyed_enum;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use we_contracts::scales::{HearLevel, LangLevel, MemorySource, RefuseReason, Role, TRACE_FRESH, TRACE_OLD};
+use we_contracts::scales::{
+    HearLevel, LangLevel, MemorySource, RefuseReason, Role, TRACE_FRESH, TRACE_OLD,
+};
 use we_core::id::{ActorId, PlaceId};
 use we_core::scale::{Difficulty, SkillId};
 
@@ -76,7 +78,7 @@ pub fn fade_mark_min(s: SurfaceKind) -> f64 {
 // ---------------------------------------------------------------------------------------------
 
 keyed_enum!(
-    /// Knowledge classes (4 delegated, 22 own).
+    /// Knowledge classes (3 delegated, 23 own).
     KCls { Read => "read", Write => "write", Teach => "teach", TestSelf => "test_self",
         CopyText => "copy_text", ReadAloud => "read_aloud", DrawSign => "draw_sign", DrawMap => "draw_map", DrawPicture => "draw_picture",
         Count => "count", Reckon => "reckon", Measure => "measure", Weigh => "weigh", TallyDays => "tally_days", Observe => "observe",
@@ -91,7 +93,7 @@ keyed_enum!(
         MarkTool => "mark_tool", SurfaceMark => "surface_mark", SurfaceWritable => "surface_writable", Group => "group",
         LiftPatient => "lift_patient", PlacesKnown => "places_known", TracesHere => "traces_here", Outdoor => "outdoor", Sky => "sky",
         TeacherOrText => "teacher_or_text", SkillTopic => "skill_topic", TwoLangs => "two_langs", Measurable => "measurable",
-        SayOrText => "say_or_text" });
+        SayOrText => "say_or_text", Pupil => "pupil" });
 
 keyed_enum!(
     /// Work unit.
@@ -156,7 +158,14 @@ pub struct KClass {
 const AT: SkillId = SkillId::ATTENTION;
 
 /// Skills animals may practise.
-pub const BEAST_SKILLS: [SkillId; 6] = [SkillId::ATHLETICS, SkillId::STEALTH, SkillId::DODGE, SkillId::ATTENTION, SkillId::WRESTLING, SkillId::CLIMBING];
+pub const BEAST_SKILLS: [SkillId; 6] = [
+    SkillId::ATHLETICS,
+    SkillId::STEALTH,
+    SkillId::DODGE,
+    SkillId::ATTENTION,
+    SkillId::WRESTLING,
+    SkillId::CLIMBING,
+];
 
 /// Kind of an entity known to the actor.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -428,7 +437,7 @@ keyed_enum!(
         NotSeen => "thing.not_seen", NoReach => "thing.no_reach", Unfit => "thing.unfit", Foreign => "foreign", NoTool => "thing.no_tool",
         NoMaterial => "thing.no_material", NotGroup => "not_group", Weak => "body.weak", CannotMeasure => "cannot_measure",
         NothingKnown => "nothing_known", NoTraces => "no_traces", Indoors => "indoors", NoSky => "no_sky", NoTeacher => "no_teacher",
-        WhatSkill => "what_skill", NoWords => "no_words" });
+        WhatSkill => "what_skill", NoWords => "no_words", NoPupil => "no_pupil", TeacherWeak => "teacher_weak" });
 
 /// A custom (not law) qualification.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

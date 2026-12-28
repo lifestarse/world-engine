@@ -5,7 +5,10 @@ use crate::prim::Prim;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::EntityId;
-use we_contracts::acts::{frame_errors, ActFacts, ActFrame, BodyCaps, EntityFacts, FrameIssue, NeedLevels, PlaceFacts, Refusal, RoleFill};
+use we_contracts::acts::{
+    frame_errors, ActFacts, ActFrame, BodyCaps, EntityFacts, FrameIssue, NeedLevels, PlaceFacts,
+    Refusal, RoleFill,
+};
 use we_contracts::keys::PropKey;
 use we_contracts::scales::{CoarsePosture, EntityKind, Manner, RefuseReason, Role};
 
@@ -18,9 +21,33 @@ pub type Facts = ActFacts;
 pub fn human_facts() -> Facts {
     ActFacts {
         species: crate::catalog::human_caps(),
-        body: BodyCaps { conscious: true, asleep: false, posture: CoarsePosture::Standing, tired: 0, free_hands: 2, lift_kg: None, tempo: 1.0, cold_hands: false, pain: 0.0, hurt_hands: false, manual: 1.0, mouth_free: true, slots: None, speed_m_s: None },
+        body: BodyCaps {
+            conscious: true,
+            asleep: false,
+            posture: CoarsePosture::Standing,
+            tired: 0,
+            free_hands: 2,
+            lift_kg: None,
+            tempo: 1.0,
+            cold_hands: false,
+            pain: 0.0,
+            hurt_hands: false,
+            manual: 1.0,
+            mouth_free: true,
+            slots: None,
+            speed_m_s: None,
+        },
         entities: BTreeMap::new(),
-        place: PlaceFacts { id: None, props: Vec::new(), lux_ok: true, indoors: false, rain: false, wind: false, private: false },
+        place: PlaceFacts {
+            id: None,
+            props: Vec::new(),
+            lux_ok: true,
+            lux: None,
+            indoors: false,
+            rain: false,
+            wind: false,
+            private: false,
+        },
         skills: BTreeMap::new(),
         needs: NeedLevels::default(),
         consent: BTreeSet::new(),
@@ -29,7 +56,18 @@ pub fn human_facts() -> Facts {
 
 /// An entity record with the given kind and props, in reach, not held, unowned.
 pub fn entity(kind: EntityKind, props: &[&str]) -> EntityFacts {
-    EntityFacts { kind, words: Vec::new(), props: props.iter().filter_map(|p| PropKey::new(*p).ok()).collect(), reach: true, held: false, mass_kg: None, owner: None, state: None, mine: false, item_kind: None }
+    EntityFacts {
+        kind,
+        words: Vec::new(),
+        props: props.iter().filter_map(|p| PropKey::new(*p).ok()).collect(),
+        reach: true,
+        held: false,
+        mass_kg: None,
+        owner: None,
+        state: None,
+        mine: false,
+        item_kind: None,
+    }
 }
 
 /// Whether two prop lists share a prop.
@@ -64,7 +102,9 @@ impl Step {
     }
     /// The amount as a finite number.
     pub fn amount(&self) -> Option<f64> {
-        self.text(Role::Amount).and_then(|t| t.trim().parse::<f64>().ok()).filter(|x| x.is_finite())
+        self.text(Role::Amount)
+            .and_then(|t| t.trim().parse::<f64>().ok())
+            .filter(|x| x.is_finite())
     }
 }
 
@@ -106,9 +146,21 @@ impl FrameFault {
     /// The refusal a fault turns into: an unperceived entity is "not seen", everything else is "unclear".
     pub fn refusal(&self) -> Refusal {
         match self {
-            FrameFault::Issue(FrameIssue::NotVisible(r)) => Refusal { reason: RefuseReason::ThingNotSeen, role: Some(*r), detail: None },
-            FrameFault::Kind(r) => Refusal { reason: RefuseReason::ThingUnfit, role: Some(*r), detail: None },
-            _ => Refusal { reason: RefuseReason::Unclear, role: None, detail: None },
+            FrameFault::Issue(FrameIssue::NotVisible(r)) => Refusal {
+                reason: RefuseReason::ThingNotSeen,
+                role: Some(*r),
+                detail: None,
+            },
+            FrameFault::Kind(r) => Refusal {
+                reason: RefuseReason::ThingUnfit,
+                role: Some(*r),
+                detail: None,
+            },
+            _ => Refusal {
+                reason: RefuseReason::Unclear,
+                role: None,
+                detail: None,
+            },
         }
     }
 }
@@ -117,7 +169,10 @@ impl FrameFault {
 /// carry text, entity roles refer to perceived entities of an allowed kind, the amount is a number.
 pub fn frame_faults(cat: &ActsCatalog, frame: &ActFrame, facts: &Facts) -> Vec<FrameFault> {
     let visible = facts.visible_ids();
-    let mut out: Vec<FrameFault> = frame_errors(frame, cat.class_ids(), &visible).into_iter().map(FrameFault::Issue).collect();
+    let mut out: Vec<FrameFault> = frame_errors(frame, cat.class_ids(), &visible)
+        .into_iter()
+        .map(FrameFault::Issue)
+        .collect();
     for (role, fill) in &frame.roles {
         match fill {
             RoleFill::Entity(id) if role.takes_entity() => {
@@ -127,7 +182,13 @@ pub fn frame_faults(cat: &ActsCatalog, frame: &ActFrame, facts: &Facts) -> Vec<F
                     }
                 }
             }
-            RoleFill::Text(t) if *role == Role::Amount && !t.trim().parse::<f64>().is_ok_and(|x| x.is_finite() && x >= 0.0) => {
+            RoleFill::Text(t)
+                if *role == Role::Amount
+                    && !t
+                        .trim()
+                        .parse::<f64>()
+                        .is_ok_and(|x| x.is_finite() && x >= 0.0) =>
+            {
                 out.push(FrameFault::Amount);
             }
             _ => {}
@@ -138,7 +199,11 @@ pub fn frame_faults(cat: &ActsCatalog, frame: &ActFrame, facts: &Facts) -> Vec<F
 
 /// Decompose a frame into a plan (s11 3.2). An unknown class is "unclear".
 pub fn decompose(cat: &ActsCatalog, frame: &ActFrame) -> Result<Plan, Refusal> {
-    let class = cat.class(&frame.cls).ok_or(Refusal { reason: RefuseReason::Unclear, role: None, detail: None })?;
+    let class = cat.class(&frame.cls).ok_or(Refusal {
+        reason: RefuseReason::Unclear,
+        role: None,
+        detail: None,
+    })?;
     let mut steps = Vec::with_capacity(class.plan.len());
     for t in &class.plan {
         let mut roles = BTreeMap::new();
@@ -158,7 +223,14 @@ pub fn decompose(cat: &ActsCatalog, frame: &ActFrame) -> Result<Plan, Refusal> {
                 }
             }
         }
-        steps.push(Step { prim: t.prim, roles, work: class.work });
+        steps.push(Step {
+            prim: t.prim,
+            roles,
+            work: class.work,
+        });
     }
-    Ok(Plan { frame: frame.clone(), steps })
+    Ok(Plan {
+        frame: frame.clone(),
+        steps,
+    })
 }

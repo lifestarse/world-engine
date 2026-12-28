@@ -163,15 +163,17 @@ pub(crate) fn fallback_targets(s: &Scene, a: ActorId) -> Vec<(ActorId, bool)> {
 impl<S: EventStore> Engine<S> {
     /// Tie shifts of the perceived deeds of a moment (w3 3.12.5): one appraisal per perceiving
     /// person in his role; the actor is who the perceiver saw (the true actor: perception of the
-    /// fight does not misattribute deeds). \[NEW\] no base ties (NoBases).
+    /// fight does not misattribute deeds). Kin without a row start from their kin base.
     pub(super) fn tie_shifts(
         &mut self,
         id: SceneId,
+        scene: &Scene,
         rows: &[moment::FightRow],
         after: &BTreeMap<ActorId, Vec<Percept>>,
         present: &[ActorId],
         at: Instant,
     ) {
+        use we_mind::person::ties::{DeedKind, TieRole};
         for d in moment::tie_deeds(rows, Some(after), present) {
             self.emit(WorldEvent::TieDeed {
                 scene: id,
@@ -180,26 +182,121 @@ impl<S: EventStore> Engine<S> {
                 perceivers: d.perceivers.iter().map(|p| p.0).collect(),
             });
             let Some(ap) = d.actor.person() else { continue };
+            // Who strikes back wrongs nobody (the law's own rule).
+            if matches!(d.deed, DeedKind::Struck | DeedKind::Threatened)
+                && we_links::society::self_defence(scene, d.actor, d.target)
+            {
+                continue;
+            }
+            let cause = kind_code(&d.deed);
             for (v, role) in &d.perceivers {
                 let Some(vp) = v.person() else { continue };
+                // A victim who perceived nothing of the doer has nobody to blame.
+                let knows = *role == TieRole::Witness
+                    || after
+                        .get(v)
+                        .is_some_and(|ps| moment::any_percept(ps, d.actor));
+                let bases = we_sim::kin::pair_bases(&self.st, vp, ap);
                 let day_min = self.st.clock_of(vp).local(at).day_minutes;
                 let deed = we_mind::person::ties::PerceivedDeed {
                     kind: d.deed,
-                    actor: Some(ap),
+                    actor: knows.then_some(ap),
                     perceived_by: vec![vp],
                     with: None,
                     scale: 1.0,
                 };
-                let _ = we_mind::person::ties::apply_perceived(
+                let changes = we_mind::person::ties::apply_perceived(
                     &mut self.st.ties,
                     vp,
                     &deed,
                     *role,
                     at.minute().0,
-                    &we_mind::person::ties::NoBases,
+                    &bases,
                     day_min,
                     &self.or.mind.ties,
                 );
+                let rows = changes
+                    .into_iter()
+                    .map(|change| {
+                        we_sim::SimEvent::Mind(we_mind::events::MindEvent::TieChanged(
+                            we_mind::events::TieChanged {
+                                change,
+                                cause: cause.clone(),
+                            },
+                        ))
+                    })
+                    .collect();
+                self.log_sim(rows);
+            }
+        }
+    }
+
+    /// Notes what the rows of a moment did to those present, for `settle_minds`. Call it before the body
+    /// tick: a blow that knocks a man out was still felt; one he took when out cold was not. Who is struck
+    /// back in self-defence is frightened too.
+    pub(super) fn note_felt(
+        &self,
+        run: &mut SceneRun,
+        rows: &[moment::FightRow],
+        after: &BTreeMap<ActorId, Vec<Percept>>,
+    ) {
+        for a in run.scene.present() {
+            if run.scene.actors.get(&a).is_none_or(|x| x.unconscious) {
+                continue;
+            }
+            for (by, (code, emotion, strength)) in moment::salience_by(a, rows) {
+                let known = after.get(&a).is_some_and(|ps| moment::any_percept(ps, by));
+                let e = run.felt.entry((a, by)).or_insert_with(|| FeltDeed {
+                    code: code.clone(),
+                    emotion: emotion.to_string(),
+                    strength,
+                    known,
+                });
+                e.known |= known;
+                if strength > e.strength {
+                    (e.code, e.emotion, e.strength) = (code, emotion.to_string(), strength);
+                }
+            }
+        }
+    }
+
+    /// A violent act makes its doer and his victim opponents in the fight of the scene, which begins with
+    /// it unless one is going on. The sides others have stay.
+    pub(super) fn take_sides(&self, run: &mut SceneRun, a: ActorId, victim: ActorId) {
+        use we_contracts::keys::SideId;
+        let free = |s: &Scene| {
+            let used: BTreeSet<SideId> = s.actors.values().filter_map(|x| x.side).collect();
+            (1..).map(SideId).find(|x| !used.contains(x))
+        };
+        let side = |s: &Scene, who: ActorId| s.actors.get(&who).and_then(|x| x.side);
+        if side(&run.scene, a).is_none() {
+            let given = if side(&run.scene, victim) == Some(SideId(1)) {
+                free(&run.scene)
+            } else {
+                Some(SideId(1))
+            };
+            if let Some(x) = run.scene.actors.get_mut(&a) {
+                x.side = given;
+            }
+        }
+        let theirs = side(&run.scene, victim);
+        if theirs.is_none() || theirs == side(&run.scene, a) {
+            let given = free(&run.scene);
+            if let Some(x) = run.scene.actors.get_mut(&victim) {
+                x.side = given;
+            }
+        }
+        if !run.scene.fight_live() {
+            run.fight_opened = we_links::fight::open_fight(&mut run.scene) || run.fight_opened;
+        }
+        for who in [a, victim] {
+            let out = run
+                .scene
+                .fight
+                .as_ref()
+                .is_some_and(|f| !f.bodies.contains_key(&who));
+            if out {
+                we_links::fight::join_fight(&mut run.scene, who);
             }
         }
     }

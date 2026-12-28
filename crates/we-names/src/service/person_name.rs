@@ -166,6 +166,26 @@ impl NameService {
         )))
     }
 
+    /// \[NEW\] The first variant of the request whose given name nobody in `taken` (lower case) has, and that
+    /// variant. When all `UNIQUE_MAX_VARIANTS` are taken: the last one, as `person_names_unique` does.
+    pub fn person_name_apart(
+        &self,
+        tree: &LanguageTree,
+        req: &PersonNameRequest,
+        taken: &BTreeSet<String>,
+    ) -> Result<(u16, Arc<NameRecord>), NameError> {
+        let mut r = req.clone();
+        let mut v = 0u16;
+        loop {
+            r.variant = req.variant.saturating_add(v);
+            let rec = self.person_name(tree, &r)?;
+            v += 1;
+            if v >= UNIQUE_MAX_VARIANTS || !taken.contains(&rec.given().to_lowercase()) {
+                return Ok((r.variant, rec));
+            }
+        }
+    }
+
     /// \[NEW\] Full person names unique within a scope (s05 8.6: no two living siblings share a given name).
     /// Requests are resolved in key order; a request whose given name (the `Given` part, or the whole name
     /// of a single-word name) is taken advances its variant, up to `UNIQUE_MAX_VARIANTS`. Results come back
@@ -177,14 +197,6 @@ impl NameService {
     ) -> Result<Vec<Arc<NameRecord>>, NameError> {
         let mut order: Vec<usize> = (0..reqs.len()).collect();
         order.sort_by(|&a, &b| reqs[a].key.cmp(&reqs[b].key).then(a.cmp(&b)));
-        let given_of = |r: &NameRecord| -> String {
-            r.draft
-                .parts
-                .iter()
-                .find(|p| p.role == PartRole::Given)
-                .map_or(r.draft.display.as_str(), |p| p.draft.display.as_str())
-                .to_lowercase()
-        };
         let mut taken: BTreeSet<String> = BTreeSet::new();
         let mut out: Vec<Option<Arc<NameRecord>>> = vec![None; reqs.len()];
         for i in order {
@@ -193,7 +205,7 @@ impl NameService {
                 let mut r = reqs[i].clone();
                 r.variant = r.variant.saturating_add(v);
                 let rec = self.person_name(tree, &r)?;
-                let k = given_of(&rec);
+                let k = rec.given().to_lowercase();
                 let fresh = !taken.contains(&k);
                 chosen = Some(rec);
                 if fresh {
@@ -204,5 +216,32 @@ impl NameService {
             out[i] = chosen;
         }
         Ok(out.into_iter().flatten().collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_apart_steps_over_the_taken_ones_and_says_which_variant_it_is() {
+        let s = NameService::default_service();
+        let req = PersonNameRequest::new(
+            LanguageId::base(WorldSeed(42), 1),
+            NameKey::Person(7),
+            Sex::F,
+        );
+        let mut taken = BTreeSet::new();
+        let (v, first) = s.person_name_apart(&EMPTY_TREE, &req, &taken).unwrap();
+        assert_eq!((v, &first), (0, &s.person_name(&EMPTY_TREE, &req).unwrap()));
+        taken.insert(first.given().to_lowercase());
+        let (v, second) = s.person_name_apart(&EMPTY_TREE, &req, &taken).unwrap();
+        assert!(v > 0 && !taken.contains(&second.given().to_lowercase()));
+        // The stored variant gives the stored name again.
+        let again = PersonNameRequest {
+            variant: v,
+            ..req.clone()
+        };
+        assert_eq!(s.person_name(&EMPTY_TREE, &again).unwrap(), second);
     }
 }

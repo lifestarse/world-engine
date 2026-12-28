@@ -14,7 +14,13 @@ use we_core::record::MemStore;
 fn bare(seed: u64) -> (Engine<MemStore>, PersonId) {
     let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
     spec.persons = 3;
-    let e = Engine::genesis(WorldSeed(seed), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
+    let e = Engine::genesis(
+        WorldSeed(seed),
+        &spec,
+        EngineConfig::bare(),
+        MemStore::new(),
+    )
+    .unwrap();
     let who = e.info().head.unwrap();
     (e, who)
 }
@@ -22,20 +28,39 @@ fn bare(seed: u64) -> (Engine<MemStore>, PersonId) {
 /// A loaf in the hand of `who`.
 fn loaf(e: &mut Engine<MemStore>, who: PersonId) -> ItemId {
     let me = ActorId::Person(who);
-    let at = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
-    e.st.items.create(&mut e.st.ids, ItemKind::Food, SpecKey::new("bread").unwrap(), 0.8, ItemSize::Small, at, Some(me))
+    let at = ItemAt::Person {
+        slot: PersonSlot::Hand,
+        holder: me,
+    };
+    e.st.items.create(
+        &mut e.st.ids,
+        ItemKind::Food,
+        SpecKey::new("bread").unwrap(),
+        0.8,
+        ItemSize::Small,
+        at,
+        Some(me),
+    )
 }
 
 /// Routes the family effects of one act of `who` and applies the rows, as `settle_act` does.
 fn apply(e: &mut Engine<MemStore>, who: PersonId, class: &str, effects: Vec<MatEffect>) {
     let now = e.st.now;
-    let r = Residue { seq: 1, actor: ActorId::Person(who), class: ClassId::new(class).unwrap(), effects };
+    let r = Residue {
+        seq: 1,
+        actor: ActorId::Person(who),
+        class: ClassId::new(class).unwrap(),
+        effects,
+    };
     e.route_residues(&[r], now);
 }
 
 /// The rows the body-care table gives a full success of `class`.
 fn care_rows(class: &str, who: PersonId, patient: Option<PersonId>) -> Vec<MatEffect> {
-    let roles: BTreeMap<String, TargetRef> = patient.map(|p| ("patient".to_string(), TargetRef::Actor(ActorId::Person(p)))).into_iter().collect();
+    let roles: BTreeMap<String, TargetRef> = patient
+        .map(|p| ("patient".to_string(), TargetRef::Actor(ActorId::Person(p))))
+        .into_iter()
+        .collect();
     let c = &body_care::data().classes[format!("body_care.{class}").as_str()];
     body_care::effects_of(&c.fx["full"], &roles, ActorId::Person(who))
 }
@@ -43,16 +68,31 @@ fn care_rows(class: &str, who: PersonId, patient: Option<PersonId>) -> Vec<MatEf
 /// Pleasure and arousal now.
 fn mood(e: &Engine<MemStore>, who: PersonId) -> (i16, i16) {
     let temper = we_mind::mind::mood::temper(e.st.seed, who);
-    e.st.people.get(who).unwrap().mind.mood_at(temper, e.st.now.minute().0, &e.or.mind.mood)
+    e.st.people
+        .get(who)
+        .unwrap()
+        .mind
+        .mood_at(temper, e.st.now.minute().0, &e.or.mind.mood)
 }
 
 /// Kind and other party of every memory, oldest first.
 fn memories(e: &Engine<MemStore>, who: PersonId) -> Vec<(String, Option<PersonId>)> {
-    e.st.people.get(who).unwrap().mind.events.iter().map(|m| (m.kind.as_str().to_string(), m.who)).collect()
+    e.st.people
+        .get(who)
+        .unwrap()
+        .mind
+        .events
+        .iter()
+        .map(|m| (m.kind.as_str().to_string(), m.who))
+        .collect()
 }
 
 fn gaps(e: &Engine<MemStore>) -> Vec<String> {
-    e.st.gaps.seen().filter(|(c, _)| c.as_str().starts_with("world.acts.residue")).map(|(_, s)| s.unwrap_or("").to_string()).collect()
+    e.st.gaps
+        .seen()
+        .filter(|(c, _)| c.as_str().starts_with("world.acts.residue"))
+        .map(|(_, s)| s.unwrap_or("").to_string())
+        .collect()
 }
 
 /// s12 3.1.5: vomiting is mood -10, eating burnt food mood -5. The rows are the food engine's
@@ -64,11 +104,22 @@ fn the_moods_of_the_food_engine_reach_the_mind() {
     let me = ActorId::Person(who);
     let bread = TargetRef::Item(loaf(&mut e, who));
     let mut facts = FoodFacts::new(FoodActor::human(me));
-    facts.things.push(FoodThing::food(bread.clone(), food::new_state("bread", &[FoodLabel::Burnt], 0.0), Where::Hand, 0.8));
-    for (frame, want) in [(FoodFrame::new("vomit"), -10_i16), (FoodFrame::new("eat").with(Role::Patient, bread), -5)] {
+    facts.things.push(FoodThing::food(
+        bread.clone(),
+        food::new_state("bread", &[FoodLabel::Burnt], 0.0),
+        Where::Hand,
+        0.8,
+    ));
+    for (frame, want) in [
+        (FoodFrame::new("vomit"), -10_i16),
+        (FoodFrame::new("eat").with(Role::Patient, bread), -5),
+    ] {
         let v = food::judge(&frame, &facts).unwrap();
-        let moods: Vec<MatEffect> =
-            food::outcome(&v, None, &facts, &NoDice).effects.into_iter().filter(|x| matches!(x, MatEffect::Mood { .. })).collect();
+        let moods: Vec<MatEffect> = food::outcome(&v, None, &facts, &NoDice)
+            .effects
+            .into_iter()
+            .filter(|x| matches!(x, MatEffect::Mood { .. }))
+            .collect();
         assert_eq!(moods.len(), 1, "{}", frame.class);
         let ((p0, a0), mut known) = (mood(&e, who), memories(&e, who));
         let class = format!("food.{}", frame.class);
@@ -92,35 +143,88 @@ fn the_mood_steps_of_body_care_reach_the_mind() {
     let ((p0, a0), (q0, b0)) = (mood(&e, who), mood(&e, other));
 
     let then = care_rows("rest", who, None);
-    apply(&mut e, who, "body_care.rest", vec![MatEffect::Process { left_s: 0.0, attend: true, then }]);
-    assert_eq!((mood(&e, who), memories(&e, who)), ((p0, a0), mine.clone()), "still resting");
+    apply(
+        &mut e,
+        who,
+        "body_care.rest",
+        vec![MatEffect::Process {
+            left_s: 0.0,
+            attend: true,
+            then,
+        }],
+    );
+    assert_eq!(
+        (mood(&e, who), memories(&e, who)),
+        ((p0, a0), mine.clone()),
+        "still resting"
+    );
     e.residue_due();
     mine.push(("body_care.rest".into(), None));
-    assert_eq!((mood(&e, who), memories(&e, who)), ((p0 + step, a0), mine.clone()));
+    assert_eq!(
+        (mood(&e, who), memories(&e, who)),
+        ((p0 + step, a0), mine.clone())
+    );
 
-    apply(&mut e, who, "body_care.play_with", care_rows("play_with", who, Some(other)));
+    apply(
+        &mut e,
+        who,
+        "body_care.play_with",
+        care_rows("play_with", who, Some(other)),
+    );
     mine.push(("body_care.play_with".into(), Some(other)));
     theirs.push(("body_care.play_with".into(), Some(who)));
-    assert_eq!((mood(&e, who), memories(&e, who)), ((p0 + 2 * step, a0), mine.clone()));
-    assert_eq!((mood(&e, other), memories(&e, other)), ((q0 + step, b0), theirs.clone()));
+    assert_eq!(
+        (mood(&e, who), memories(&e, who)),
+        ((p0 + 2 * step, a0), mine.clone())
+    );
+    assert_eq!(
+        (mood(&e, other), memories(&e, other)),
+        ((q0 + step, b0), theirs.clone())
+    );
     assert!(gaps(&e).is_empty(), "{:?}", e.st.gaps);
 
     // Soothing: the pleasure has a size, the "calm" of the arousal has none.
-    apply(&mut e, who, "body_care.soothe", care_rows("soothe", who, Some(other)));
+    apply(
+        &mut e,
+        who,
+        "body_care.soothe",
+        care_rows("soothe", who, Some(other)),
+    );
     theirs.push(("body_care.soothe".into(), Some(who)));
-    assert_eq!((mood(&e, other), memories(&e, other)), ((q0 + 2 * step, b0), theirs));
-    assert_eq!((mood(&e, who), memories(&e, who)), ((p0 + 2 * step, a0), mine));
-    assert_eq!(gaps(&e), ["body:symbolic"]);
+    assert_eq!(
+        (mood(&e, other), memories(&e, other)),
+        ((q0 + 2 * step, b0), theirs)
+    );
+    assert_eq!(
+        (mood(&e, who), memories(&e, who)),
+        ((p0 + 2 * step, a0), mine)
+    );
+    assert_eq!(gaps(&e), ["body:symbolic:mood:a"]);
 }
 
 fn put(e: &mut Engine<MemStore>, who: PersonId, kind: ItemKind, spec: &str, kg: f64) -> ItemId {
     let me = ActorId::Person(who);
-    let at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
-    e.st.items.create(&mut e.st.ids, kind, SpecKey::new(spec).unwrap(), kg, ItemSize::Medium, at, Some(me))
+    let at = ItemAt::Person {
+        slot: PersonSlot::Bag,
+        holder: me,
+    };
+    e.st.items.create(
+        &mut e.st.ids,
+        kind,
+        SpecKey::new(spec).unwrap(),
+        kg,
+        ItemSize::Medium,
+        at,
+        Some(me),
+    )
 }
 
 fn details(e: &Engine<MemStore>, code: &str) -> Vec<String> {
-    e.st.gaps.seen().filter(|(c, _)| c.as_str() == code).map(|(_, s)| s.unwrap_or("").to_string()).collect()
+    e.st.gaps
+        .seen()
+        .filter(|(c, _)| c.as_str() == code)
+        .map(|(_, s)| s.unwrap_or("").to_string())
+        .collect()
 }
 
 /// The effects the elements engine gives a full kindle of `wood` where `who` stands.
@@ -130,10 +234,15 @@ fn kindle(e: &Engine<MemStore>, who: PersonId, wood: ItemId, flint: ItemId) -> V
     let mut f = ElFacts::human(me);
     f.at = e.st.whereabouts.place_of(me).map(TargetRef::Place);
     f.materials = ElFacts::place_materials("yard", Some("dry"), false);
-    f.held = vec![ElItem::of(TargetRef::Item(wood), "firewood", None, 2.0), ElItem::of(TargetRef::Item(flint), "flint_steel", None, 0.1)];
+    f.held = vec![
+        ElItem::of(TargetRef::Item(wood), "firewood", None, 2.0),
+        ElItem::of(TargetRef::Item(flint), "flint_steel", None, 0.1),
+    ];
     let fr = ElFrame::new("kindle");
     let ruling = judge(&fr, &f).unwrap();
-    outcome(&fr, &ruling, Some(we_core::scale::Degree::Great), &f).unwrap().effects
+    outcome(&fr, &ruling, Some(we_core::scale::Degree::Great), &f)
+        .unwrap()
+        .effects
 }
 
 /// REQ-ACTS-MAT-ELEM: the port calls of an elements act are served over the store of the world. The
@@ -142,7 +251,10 @@ fn kindle(e: &Engine<MemStore>, who: PersonId, wood: ItemId, flint: ItemId) -> V
 fn a_kindled_fire_is_kept_and_burns_out_in_the_world() {
     let (mut e, who) = bare(98);
     let place = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
-    let (wood, flint) = (put(&mut e, who, ItemKind::Misc, "firewood", 2.0), put(&mut e, who, ItemKind::Tool, "flint_steel", 0.1));
+    let (wood, flint) = (
+        put(&mut e, who, ItemKind::Misc, "firewood", 2.0),
+        put(&mut e, who, ItemKind::Tool, "flint_steel", 0.1),
+    );
     let fx = kindle(&e, who, wood, flint);
     apply(&mut e, who, "elements.kindle", fx);
     let fire = &e.acts_ext.elements.fires[&place];
@@ -152,7 +264,11 @@ fn a_kindled_fire_is_kept_and_burns_out_in_the_world() {
     for code in ["world.acts.port", "world.acts.element"] {
         assert!(details(&e, code).is_empty(), "{:?}", e.st.gaps);
     }
-    assert!(gaps(&e).iter().all(|g| !g.contains("port")), "{:?}", e.st.gaps);
+    assert!(
+        gaps(&e).iter().all(|g| !g.contains("port")),
+        "{:?}",
+        e.st.gaps
+    );
 
     let kept = e.acts_ext.elements.clone();
     e.close().unwrap();
@@ -161,7 +277,11 @@ fn a_kindled_fire_is_kept_and_burns_out_in_the_world() {
     let minute = e.now().minute().0 + 3 * we_core::time::STD_DAY_MINUTES;
     let day = minute.div_euclid(we_core::time::STD_DAY_MINUTES);
     e.acts_day(Instant::at_minute(minute), day, day - 1);
-    assert!(e.acts_ext.elements.is_empty(), "burnt out: {:?}", e.acts_ext.elements);
+    assert!(
+        e.acts_ext.elements.is_empty(),
+        "burnt out: {:?}",
+        e.acts_ext.elements
+    );
     // An idle store leaves no trace in the save.
     assert_eq!(serde_json::to_string(&ActsExt::default()).unwrap(), "{}");
 }
@@ -172,13 +292,22 @@ fn a_kindled_fire_is_kept_and_burns_out_in_the_world() {
 fn a_deferred_kindle_lights_its_fire_at_its_end_and_a_failed_call_is_a_gap() {
     let (mut e, who) = bare(99);
     let place = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
-    let (wood, flint) = (put(&mut e, who, ItemKind::Misc, "firewood", 2.0), put(&mut e, who, ItemKind::Tool, "flint_steel", 0.1));
+    let (wood, flint) = (
+        put(&mut e, who, ItemKind::Misc, "firewood", 2.0),
+        put(&mut e, who, ItemKind::Tool, "flint_steel", 0.1),
+    );
     let then = kindle(&e, who, wood, flint);
     let fan: Vec<MatEffect> = then
         .iter()
         .filter_map(|x| match x {
             MatEffect::Port(c) if c.primitive == "ignite" => {
-                let fan = PortCall { port: "fire.fan".into(), cls: "el.fan".into(), primitive: "exert_force".into(), roles: BTreeMap::new(), ..PortCall::clone(c) };
+                let fan = PortCall {
+                    port: "fire.fan".into(),
+                    cls: "el.fan".into(),
+                    primitive: "exert_force".into(),
+                    roles: BTreeMap::new(),
+                    ..PortCall::clone(c)
+                };
                 Some(MatEffect::Port(Box::new(fan)))
             }
             _ => None,
@@ -187,11 +316,27 @@ fn a_deferred_kindle_lights_its_fire_at_its_end_and_a_failed_call_is_a_gap() {
     assert_eq!(fan.len(), 1);
     apply(&mut e, who, "elements.fan", fan);
     assert_eq!(details(&e, "world.acts.port"), ["el.fan:fire.fan:no_fire"]);
-    assert!(gaps(&e).is_empty(), "a served call that fails is one gap: {:?}", e.st.gaps);
+    assert!(
+        gaps(&e).is_empty(),
+        "a served call that fails is one gap: {:?}",
+        e.st.gaps
+    );
     assert!(e.acts_ext.is_empty());
-    assert_eq!(e.st.items.get(wood).map(|it| (it.mass_kg, it.state)), Some((2.0, ItemState::Whole)));
+    assert_eq!(
+        e.st.items.get(wood).map(|it| (it.mass_kg, it.state)),
+        Some((2.0, ItemState::Whole))
+    );
 
-    apply(&mut e, who, "elements.kindle", vec![MatEffect::Process { left_s: 0.0, attend: true, then }]);
+    apply(
+        &mut e,
+        who,
+        "elements.kindle",
+        vec![MatEffect::Process {
+            left_s: 0.0,
+            attend: true,
+            then,
+        }],
+    );
     assert!(e.acts_ext.elements.is_empty(), "still at it");
     // He is somewhere else by the time it lands.
     let site = e.st.people.get(who).unwrap().core.site;
@@ -199,7 +344,17 @@ fn a_deferred_kindle_lights_its_fire_at_its_end_and_a_failed_call_is_a_gap() {
     let away = if place == home { street } else { home };
     assert!(crate::engine::put(&mut e.st, ActorId::Person(who), away));
     e.residue_due();
-    assert_eq!(e.acts_ext.elements.fires.keys().copied().collect::<Vec<_>>(), [place], "{:?}", e.st.gaps);
+    assert_eq!(
+        e.acts_ext
+            .elements
+            .fires
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [place],
+        "{:?}",
+        e.st.gaps
+    );
     assert!(e.acts_ext.elements.fires[&place].source.lit);
     assert!(e.st.items.get(wood).is_none());
 }
@@ -208,16 +363,30 @@ fn a_deferred_kindle_lights_its_fire_at_its_end_and_a_failed_call_is_a_gap() {
 #[test]
 fn a_chosen_sleep_lasts_as_long_as_the_act() {
     let (mut e, who) = bare(105);
-    let c = e.attach(who, crate::control::ControlMode::External).unwrap();
+    let c = e
+        .attach(who, crate::control::ControlMode::External)
+        .unwrap();
     let now = e.st.now.minute().0;
-    let sleep = we_contracts::control::Frame { class: ClassId::new("body_care.sleep").unwrap(), roles: Default::default(), amount: None };
-    let r = e.dispatch_free_in(c, who, &sleep, None);
+    let sleep = we_contracts::control::Frame {
+        class: ClassId::new("body_care.sleep").unwrap(),
+        roles: Default::default(),
+        amount: None,
+        topic: None,
+        due_days: None,
+    };
+    let r = e.dispatch_free_in(c, who, &sleep, None, None);
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
     assert!(r.minutes >= 240, "{r:?}");
     let p = e.st.people.get(who).unwrap();
     assert!(p.body.as_ref().unwrap().asleep());
     // Lying down takes a second or two of the act.
-    assert!((r.minutes - (p.ext.woke - now)).abs() <= 1, "{} of {} min, gaps {:?}", p.ext.woke - now, r.minutes, e.st.gaps);
+    assert!(
+        (r.minutes - (p.ext.woke - now)).abs() <= 1,
+        "{} of {} min, gaps {:?}",
+        p.ext.woke - now,
+        r.minutes,
+        e.st.gaps
+    );
 }
 
 /// Hours ago he ate and drank; the minutes of both, as the body view reads them.
@@ -233,22 +402,56 @@ fn fed(e: &Engine<MemStore>, who: PersonId) -> (i64, i64) {
     (ext.last_meal, ext.last_drink)
 }
 
-/// What an act takes out of a body is no meal and no drink; nothing charges it yet, so it is a gap.
+/// What an act takes out of a body is no meal and no drink. The work of the land is charged by its effort,
+/// so its rows are no gap; those of any other act are.
 /// What is eaten and drunk still counts.
 #[test]
 fn a_spent_need_is_a_gap_and_no_meal() {
     let (mut e, who) = bare(104);
     let me = TargetRef::Actor(ActorId::Person(who));
-    let need = |need: NeedKind, delta: f64| MatEffect::Need { who: me.clone(), need, delta };
+    let need = |need: NeedKind, delta: f64| MatEffect::Need {
+        who: me.clone(),
+        need,
+        delta,
+    };
     let then = fasting(&mut e, who);
-    apply(&mut e, who, "land.weed", vec![need(NeedKind::Kcal, -0.0), need(NeedKind::Ml, 0.0)]);
+    apply(
+        &mut e,
+        who,
+        "land.weed",
+        vec![need(NeedKind::Kcal, -0.0), need(NeedKind::Ml, 0.0)],
+    );
     assert_eq!(fed(&e, who), then);
     assert!(gaps(&e).is_empty(), "{:?}", e.st.gaps);
 
-    apply(&mut e, who, "land.plow", vec![need(NeedKind::Kcal, -350.0), need(NeedKind::Ml, -60.0)]);
+    apply(
+        &mut e,
+        who,
+        "land.plow",
+        vec![need(NeedKind::Kcal, -350.0), need(NeedKind::Ml, -60.0)],
+    );
+    assert_eq!(fed(&e, who), then, "work is no meal");
+    assert!(
+        gaps(&e).is_empty(),
+        "the effort charges it: {:?}",
+        e.st.gaps
+    );
+
+    apply(
+        &mut e,
+        who,
+        "tr.mine_ore",
+        vec![need(NeedKind::Kcal, -350.0), need(NeedKind::Ml, -60.0)],
+    );
     assert_eq!(fed(&e, who), then, "work is no meal");
     let got: BTreeSet<String> = gaps(&e).into_iter().collect();
-    assert_eq!(got, BTreeSet::from(["body:need:kcal:spent".to_string(), "body:need:ml:spent".to_string()]));
+    assert_eq!(
+        got,
+        BTreeSet::from([
+            "body:need:kcal:spent".to_string(),
+            "body:need:ml:spent".to_string()
+        ])
+    );
 
     let now = e.st.now.minute().0;
     apply(&mut e, who, "food.eat", vec![need(NeedKind::Kcal, 350.0)]);
@@ -257,8 +460,7 @@ fn a_spent_need_is_a_gap_and_no_meal() {
     assert_eq!(fed(&e, who), (now, now));
 }
 
-/// Plowing staged on the land family leaves the plowman as hungry as he was, and says that nobody
-/// charged his effort.
+/// Plowing staged on the land family feeds nobody, and its effort is charged to the plowman once.
 #[test]
 fn plowing_is_no_meal() {
     use crate::control::ControlMode;
@@ -268,20 +470,47 @@ fn plowing_is_no_meal() {
     let c = e.attach(who, ControlMode::External).unwrap();
     let carried: Vec<ItemId> = e.st.items.on(me).iter().map(|it| it.id).collect();
     for id in carried {
-        e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        e.st.items.get_mut(id).unwrap().at = ItemAt::Person {
+            slot: PersonSlot::Bag,
+            holder: me,
+        };
     }
-    let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
-    e.st.items.create(&mut e.st.ids, ItemKind::Tool, SpecKey::new("spade").unwrap(), 2.0, ItemSize::Small, hand, Some(me));
+    let hand = ItemAt::Person {
+        slot: PersonSlot::Hand,
+        holder: me,
+    };
+    e.st.items.create(
+        &mut e.st.ids,
+        ItemKind::Tool,
+        SpecKey::new("spade").unwrap(),
+        2.0,
+        ItemSize::Small,
+        hand,
+        Some(me),
+    );
     let site = e.st.people.get(who).unwrap().core.site;
     let field = e.graphs[&site].keys["field"];
     assert!(crate::engine::put(&mut e.st, me, field));
     let then = fasting(&mut e, who);
-    let plow = Frame { class: ClassId::new("land.plow").unwrap(), roles: BTreeMap::new(), amount: None };
+    let effort = |e: &Engine<MemStore>| e.st.people.get(who).unwrap().ext.met_min;
+    let before = effort(&e);
+    let plow = Frame {
+        class: ClassId::new("land.plow").unwrap(),
+        roles: BTreeMap::new(),
+        amount: None,
+        topic: None,
+        due_days: None,
+    };
     // A bad roll is tried again.
-    let done = (0..20).any(|_| e.dispatch_free(c, who, &plow).done);
+    let done = (0..20).any(|_| e.dispatch_free(c, who, &plow, None).done);
     assert!(done, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
     assert_eq!(fed(&e, who), then);
-    assert!(gaps(&e).contains(&"body:need:kcal:spent".to_string()), "{:?}", e.st.gaps);
+    assert!(effort(&e) > before, "plowing is work: {:?}", e.st.gaps);
+    assert!(
+        !gaps(&e).iter().any(|g| g.ends_with(":spent")),
+        "{:?}",
+        e.st.gaps
+    );
 }
 
 /// A made thing keeps its mass; the numbers its record has no field for are gaps, one each.
@@ -291,10 +520,21 @@ fn the_notes_of_a_made_thing_are_gaps() {
     let mut m = MadeThing::new("sheaves", 3.0);
     m.notes = BTreeMap::from([("grain_kg".to_string(), 1.2), ("lot".to_string(), 4.0)]);
     apply(&mut e, who, "land.reap", vec![MatEffect::Made(m)]);
-    let kg: Vec<f64> = e.st.items.iter().filter(|i| i.spec.as_str() == "sheaves").map(|i| i.mass_kg).collect();
+    let kg: Vec<f64> =
+        e.st.items
+            .iter()
+            .filter(|i| i.spec.as_str() == "sheaves")
+            .map(|i| i.mass_kg)
+            .collect();
     assert_eq!(kg, [3.0], "{:?}", e.st.gaps);
     let got: BTreeSet<String> = gaps(&e).into_iter().collect();
-    assert_eq!(got, BTreeSet::from(["made: sheaves keeps no grain_kg".to_string(), "made: sheaves keeps no lot".to_string()]));
+    assert_eq!(
+        got,
+        BTreeSet::from([
+            "made: sheaves keeps no grain_kg".to_string(),
+            "made: sheaves keeps no lot".to_string()
+        ])
+    );
 }
 
 /// The marks of a made thing (a raw pot, fine work) have no field in its record either: each is a gap,
@@ -305,10 +545,21 @@ fn the_marks_of_a_made_thing_are_gaps() {
     let mut m = MadeThing::new("raw_bowl", 0.6);
     m.tags = vec!["quality:fine".to_string(), "mark:raw".to_string()];
     apply(&mut e, who, "craft.mould", vec![MatEffect::Made(m)]);
-    let kg: Vec<f64> = e.st.items.iter().filter(|i| i.spec.as_str() == "raw_bowl").map(|i| i.mass_kg).collect();
+    let kg: Vec<f64> =
+        e.st.items
+            .iter()
+            .filter(|i| i.spec.as_str() == "raw_bowl")
+            .map(|i| i.mass_kg)
+            .collect();
     assert_eq!(kg, [0.6], "{:?}", e.st.gaps);
     let got: BTreeSet<String> = gaps(&e).into_iter().collect();
-    assert_eq!(got, BTreeSet::from(["made: raw_bowl keeps no mark:raw".to_string(), "made: raw_bowl keeps no quality:fine".to_string()]));
+    assert_eq!(
+        got,
+        BTreeSet::from([
+            "made: raw_bowl keeps no mark:raw".to_string(),
+            "made: raw_bowl keeps no quality:fine".to_string()
+        ])
+    );
 }
 
 /// What the ports change of things and bodies lands on the records of the world.
@@ -332,48 +583,130 @@ fn the_changes_of_the_ports_reach_things_and_bodies() {
         e.settle_elements(ports, &[], now);
     };
     let state = |e: &Engine<MemStore>, id: ItemId| e.st.items.get(id).unwrap().state;
-    change(&mut e, vec![ElementChange::Lit { item: torch, on: true }, ElementChange::Wet { item: shirt, soak_kg: 0.2 }]);
-    assert_eq!((state(&e, torch), state(&e, shirt)), (ItemState::Lit, ItemState::Wet));
+    change(
+        &mut e,
+        vec![
+            ElementChange::Lit {
+                item: torch,
+                on: true,
+            },
+            ElementChange::Wet {
+                item: shirt,
+                soak_kg: 0.2,
+            },
+        ],
+    );
+    assert_eq!(
+        (state(&e, torch), state(&e, shirt)),
+        (ItemState::Lit, ItemState::Wet)
+    );
     assert_eq!(e.st.items.get(shirt).unwrap().soak, Some(0.2));
     // Water over a lit torch: wet, and not made whole by going out.
-    change(&mut e, vec![ElementChange::Wet { item: torch, soak_kg: 0.1 }, ElementChange::Lit { item: torch, on: false }]);
+    change(
+        &mut e,
+        vec![
+            ElementChange::Wet {
+                item: torch,
+                soak_kg: 0.1,
+            },
+            ElementChange::Lit {
+                item: torch,
+                on: false,
+            },
+        ],
+    );
     assert_eq!(state(&e, torch), ItemState::Wet);
-    assert!(details(&e, "world.acts.element").is_empty(), "{:?}", e.st.gaps);
+    assert!(
+        details(&e, "world.acts.element").is_empty(),
+        "{:?}",
+        e.st.gaps
+    );
     // Half dry: the rest of the water is on the record.
-    change(&mut e, vec![ElementChange::Dried { item: shirt, kg: 0.05 }]);
+    change(
+        &mut e,
+        vec![ElementChange::Dried {
+            item: shirt,
+            kg: 0.05,
+        }],
+    );
     assert_eq!(state(&e, shirt), ItemState::Wet);
     assert!((e.st.items.get(shirt).unwrap().soak.unwrap() - 0.15).abs() < 1e-12);
-    assert!(details(&e, "world.acts.element").is_empty(), "{:?}", e.st.gaps);
-    change(&mut e, vec![ElementChange::Dried { item: shirt, kg: 0.2 }]);
+    assert!(
+        details(&e, "world.acts.element").is_empty(),
+        "{:?}",
+        e.st.gaps
+    );
+    change(
+        &mut e,
+        vec![ElementChange::Dried {
+            item: shirt,
+            kg: 0.2,
+        }],
+    );
     assert_eq!(state(&e, shirt), ItemState::Whole);
     assert_eq!(e.st.items.get(shirt).unwrap().soak, None);
 
     let clothes = |e: &Engine<MemStore>| {
-        let c = &e.st.people.get(who).unwrap().body.as_ref().unwrap().clothing;
+        let c = &e
+            .st
+            .people
+            .get(who)
+            .unwrap()
+            .body
+            .as_ref()
+            .unwrap()
+            .clothing;
         (c.water_kg, c.hold_kg)
     };
-    change(&mut e, vec![ElementChange::WetBody { who: me, kg: 1000.0 }]);
+    change(
+        &mut e,
+        vec![ElementChange::WetBody {
+            who: me,
+            kg: 1000.0,
+        }],
+    );
     let (water, hold) = clothes(&e);
     assert_eq!(water, hold, "clothes hold no more");
-    change(&mut e, vec![ElementChange::DriedBody { who: me, kg: 1000.0 }]);
+    change(
+        &mut e,
+        vec![ElementChange::DriedBody {
+            who: me,
+            kg: 1000.0,
+        }],
+    );
     assert_eq!(clothes(&e).0, 0.0);
     change(&mut e, vec![ElementChange::SoakBody { who: me }]);
     assert_eq!(clothes(&e).0, hold);
 
     // The water of a vessel goes with it.
-    e.acts_ext.elements.water.insert(pot, crate::dispatch::HeldWater { kg: 1.0, temp_c: 10.0, boiled: false });
+    e.acts_ext.elements.water.insert(
+        pot,
+        crate::dispatch::HeldWater {
+            kg: 1.0,
+            temp_c: 10.0,
+            boiled: false,
+        },
+    );
     assert!(e.set_mass(pot, 0.0));
     assert!(e.acts_ext.elements.is_empty());
 }
 
 /// The details of the `world.acts.late` gaps.
 fn late(e: &Engine<MemStore>) -> BTreeSet<String> {
-    e.st.gaps.seen().filter(|(c, _)| c.as_str() == "world.acts.late").map(|(_, s)| s.unwrap_or("").to_string()).collect()
+    e.st.gaps
+        .seen()
+        .filter(|(c, _)| c.as_str() == "world.acts.late")
+        .map(|(_, s)| s.unwrap_or("").to_string())
+        .collect()
 }
 
 /// The rows of a long act, held until its end.
 fn held(then: Vec<MatEffect>) -> Vec<MatEffect> {
-    vec![MatEffect::Process { left_s: 0.0, attend: true, then }]
+    vec![MatEffect::Process {
+        left_s: 0.0,
+        attend: true,
+        then,
+    }]
 }
 
 /// Two long meals on one (burnt) loaf, both planned while it was there: the first eats it, the
@@ -386,15 +719,45 @@ fn one_loaf_feeds_one_of_two_long_meals() {
     let id = TargetRef::Item(bread);
     for p in [first, who] {
         // Room in the stomach for a whole loaf.
-        e.st.people.get_mut(p).unwrap().body.as_mut().unwrap().needs.reserves.store_kcal = 0.0;
+        e.st.people
+            .get_mut(p)
+            .unwrap()
+            .body
+            .as_mut()
+            .unwrap()
+            .needs
+            .reserves
+            .store_kcal = 0.0;
         let mut facts = FoodFacts::new(FoodActor::human(ActorId::Person(p)));
-        facts.things.push(FoodThing::food(id.clone(), food::new_state("bread", &[FoodLabel::Burnt], 0.0), Where::Hand, 0.8));
-        let v = food::judge(&FoodFrame::new("eat").with(Role::Patient, id.clone()), &facts).unwrap();
+        facts.things.push(FoodThing::food(
+            id.clone(),
+            food::new_state("bread", &[FoodLabel::Burnt], 0.0),
+            Where::Hand,
+            0.8,
+        ));
+        let v = food::judge(
+            &FoodFrame::new("eat").with(Role::Patient, id.clone()),
+            &facts,
+        )
+        .unwrap();
         let meal = food::outcome(&v, None, &facts, &NoDice).effects;
-        assert!(meal.iter().any(|x| matches!(x, MatEffect::Consumed { .. })), "{meal:?}");
+        assert!(
+            meal.iter().any(|x| matches!(x, MatEffect::Consumed { .. })),
+            "{meal:?}"
+        );
         apply(&mut e, p, "food.eat", held(meal));
     }
-    let ate = |e: &Engine<MemStore>, p: PersonId| e.st.people.get(p).unwrap().body.as_ref().unwrap().needs.reserves.gut_kcal;
+    let ate = |e: &Engine<MemStore>, p: PersonId| {
+        e.st.people
+            .get(p)
+            .unwrap()
+            .body
+            .as_ref()
+            .unwrap()
+            .needs
+            .reserves
+            .gut_kcal
+    };
     let (ate1, ate2) = (ate(&e, first), ate(&e, who));
     let (mood2, known2) = (mood(&e, who), memories(&e, who));
     e.residue_due();
@@ -403,7 +766,11 @@ fn one_loaf_feeds_one_of_two_long_meals() {
     assert_eq!(ate(&e, who), ate2, "fed by a loaf that is gone");
     assert_eq!((mood(&e, who), memories(&e, who)), (mood2, known2));
     let late = late(&e);
-    for want in [format!("food.eat:consumed:{}", ent_key(&id)), "food.eat:need".into(), "food.eat:mood".into()] {
+    for want in [
+        format!("food.eat:consumed:{}", ent_key(&id)),
+        "food.eat:need".into(),
+        "food.eat:mood".into(),
+    ] {
         assert!(late.contains(&want), "{want}: {late:?}");
     }
 }
@@ -415,7 +782,12 @@ fn one_input_makes_one_of_two_long_products() {
     let (mut e, who) = bare(99);
     let other = e.st.people.keys().find(|p| *p != who).unwrap();
     let shared = loaf(&mut e, who);
-    let count = |e: &Engine<MemStore>| e.st.items.iter().filter(|i| i.spec.as_str() == "mixture").count();
+    let count = |e: &Engine<MemStore>| {
+        e.st.items
+            .iter()
+            .filter(|i| i.spec.as_str() == "mixture")
+            .count()
+    };
     let before = count(&e);
     let mut own = Vec::new();
     for p in [other, who] {
@@ -423,10 +795,21 @@ fn one_input_makes_one_of_two_long_products() {
         own.push(mine);
         let mut m = MadeThing::new("mixture", 1.0);
         m.from = vec![TargetRef::Item(shared), TargetRef::Item(mine)];
-        m.at = e.st.whereabouts.place_of(ActorId::Person(who)).map(TargetRef::Place);
+        m.at =
+            e.st.whereabouts
+                .place_of(ActorId::Person(who))
+                .map(TargetRef::Place);
         let rows = vec![
-            MatEffect::Consumed { thing: TargetRef::Item(shared), kg: None, count: None },
-            MatEffect::Consumed { thing: TargetRef::Item(mine), kg: Some(0.2), count: None },
+            MatEffect::Consumed {
+                thing: TargetRef::Item(shared),
+                kg: None,
+                count: None,
+            },
+            MatEffect::Consumed {
+                thing: TargetRef::Item(mine),
+                kg: Some(0.2),
+                count: None,
+            },
             MatEffect::Made(m),
         ];
         apply(&mut e, p, "craft.mix", held(rows));
@@ -452,12 +835,29 @@ fn a_held_row_on_a_thing_that_is_gone_is_a_gap() {
     let (mut e, who) = bare(100);
     let bread = loaf(&mut e, who);
     let id = TargetRef::Item(bread);
-    let num = |key: &str| MatEffect::Num { entity: id.clone(), key: key.into(), value: 0.5 };
+    let num = |key: &str| MatEffect::Num {
+        entity: id.clone(),
+        key: key.into(),
+        value: 0.5,
+    };
     let rows = [
-        ("food.chill", MatEffect::FoodSet { thing: id.clone(), state: food::new_state("bread", &[FoodLabel::Chilled], 0.0) }),
+        (
+            "food.chill",
+            MatEffect::FoodSet {
+                thing: id.clone(),
+                state: food::new_state("bread", &[FoodLabel::Chilled], 0.0),
+            },
+        ),
         ("food.bake", num("mass_kg")),
         ("food.dry", num("dry")),
-        ("food.eat", MatEffect::Consumed { thing: id.clone(), kg: Some(0.1), count: None }),
+        (
+            "food.eat",
+            MatEffect::Consumed {
+                thing: id.clone(),
+                kg: Some(0.1),
+                count: None,
+            },
+        ),
     ];
     for (class, row) in rows {
         apply(&mut e, who, class, held(vec![row]));
@@ -465,8 +865,18 @@ fn a_held_row_on_a_thing_that_is_gone_is_a_gap() {
     e.remove_item(bread);
     e.residue_due();
     let key = ent_key(&id);
-    let want = [("food.chill", "food_set"), ("food.bake", "num"), ("food.dry", "num"), ("food.eat", "consumed")];
-    assert_eq!(late(&e), want.iter().map(|(c, k)| format!("{c}:{k}:{key}")).collect::<BTreeSet<_>>());
+    let want = [
+        ("food.chill", "food_set"),
+        ("food.bake", "num"),
+        ("food.dry", "num"),
+        ("food.eat", "consumed"),
+    ];
+    assert_eq!(
+        late(&e),
+        want.iter()
+            .map(|(c, k)| format!("{c}:{k}:{key}"))
+            .collect::<BTreeSet<_>>()
+    );
     assert!(gaps(&e).is_empty(), "{:?}", e.st.gaps);
     assert!(!e.acts_ext.food.contains_key(&bread));
 }
@@ -479,7 +889,15 @@ fn food_that_is_good_again_is_whole() {
     let bread = loaf(&mut e, who);
     e.st.items.get_mut(bread).unwrap().state = ItemState::Broken;
     let good = food::new_state("bread", &[], 0.5);
-    apply(&mut e, who, "food.cut", vec![MatEffect::FoodSet { thing: TargetRef::Item(bread), state: good }]);
+    apply(
+        &mut e,
+        who,
+        "food.cut",
+        vec![MatEffect::FoodSet {
+            thing: TargetRef::Item(bread),
+            state: good,
+        }],
+    );
     let it = e.st.items.get(bread).unwrap();
     assert_eq!(it.state, ItemState::Whole);
     assert_eq!(e.food_of(it).map(|s| s.spoil), Some(0.5));
@@ -488,16 +906,33 @@ fn food_that_is_good_again_is_whole() {
 /// A tool in the hand of `who`.
 fn tool(e: &mut Engine<MemStore>, who: PersonId, spec: &str, kg: f64) -> ItemId {
     let me = ActorId::Person(who);
-    let at = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
-    e.st.items.create(&mut e.st.ids, ItemKind::Tool, SpecKey::new(spec).unwrap(), kg, ItemSize::Small, at, Some(me))
+    let at = ItemAt::Person {
+        slot: PersonSlot::Hand,
+        holder: me,
+    };
+    e.st.items.create(
+        &mut e.st.ids,
+        ItemKind::Tool,
+        SpecKey::new(spec).unwrap(),
+        kg,
+        ItemSize::Small,
+        at,
+        Some(me),
+    )
 }
 
 fn state_change(id: ItemId, key: &str) -> Effect {
-    Effect::EntityState { entity: TargetRef::Item(id), from: None, to: StateKey::new(key).unwrap() }
+    Effect::EntityState {
+        entity: TargetRef::Item(id),
+        from: None,
+        to: StateKey::new(key).unwrap(),
+    }
 }
 
 fn open_state(e: &Engine<MemStore>, id: ItemId) -> Option<&str> {
-    e.st.entity_states.get(&TargetRef::Item(id)).map(|k| k.as_str())
+    e.st.entity_states
+        .get(&TargetRef::Item(id))
+        .map(|k| k.as_str())
 }
 
 /// REQ-ACTS-MAT-5: a knife whetted with `craft.sharpen` has the edge of a sharp one in the craft
@@ -519,23 +954,50 @@ fn craft_sharpen_sharpens_a_plain_and_a_whetted_knife() {
             e.st.remove_item(id).unwrap();
         }
         // A practised hand; the roll may still fail.
-        e.st.people.get_mut(who).unwrap().mind.learned.insert(SkillId::CRAFT, 90);
+        e.st.people
+            .get_mut(who)
+            .unwrap()
+            .mind
+            .learned
+            .insert(SkillId::CRAFT, 90);
         let stone = tool(&mut e, who, "whetstone", 0.3);
         // The core step `wet` needs water: at hand, in the bag.
-        let bag = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
-        e.st.items.create(&mut e.st.ids, ItemKind::Misc, SpecKey::new("water").unwrap(), 1.0, ItemSize::Small, bag, Some(me));
+        let bag = ItemAt::Person {
+            slot: PersonSlot::Bag,
+            holder: me,
+        };
+        e.st.items.create(
+            &mut e.st.ids,
+            ItemKind::Misc,
+            SpecKey::new("water").unwrap(),
+            1.0,
+            ItemSize::Small,
+            bag,
+            Some(me),
+        );
         let edge = |e: &mut Engine<MemStore>, knife: ItemId| {
             let af = ActFrame {
                 cls: ClassId::new("craft.sharpen").unwrap(),
                 lemma: None,
-                roles: [(Role::Patient, knife), (Role::Instrument, stone)].into_iter().map(|(r, id)| (r, RoleFill::Entity(TargetRef::Item(id)))).collect(),
+                roles: [(Role::Patient, knife), (Role::Instrument, stone)]
+                    .into_iter()
+                    .map(|(r, id)| (r, RoleFill::Entity(TargetRef::Item(id))))
+                    .collect(),
                 unbound: Vec::new(),
                 source: we_contracts::scales::FrameSource::Free,
             };
             let acts = std::sync::Arc::clone(&e.acts);
             let facts = e.act_facts(who, &acts.catalog);
-            let Typed::Craft { facts, .. } = e.craft_typed(who, "sharpen", &af, &facts).unwrap() else { panic!("not a craft act") };
-            facts.thing(&TargetRef::Item(knife)).unwrap().cap("edge").unwrap()
+            let Typed::Craft { facts, .. } =
+                e.craft_typed(who, "sharpen", &af, &facts, None).unwrap()
+            else {
+                panic!("not a craft act")
+            };
+            facts
+                .thing(&TargetRef::Item(knife))
+                .unwrap()
+                .cap("edge")
+                .unwrap()
         };
         let mut tries = 0;
         let knife = loop {
@@ -543,18 +1005,30 @@ fn craft_sharpen_sharpens_a_plain_and_a_whetted_knife() {
             let knife = tool(&mut e, who, "knife", 0.15);
             if whetted {
                 let now = e.st.now;
-                assert!(e.apply_one(state_change(knife, SHARPENED), now), "{:?}", e.st.gaps);
+                assert!(
+                    e.apply_one(state_change(knife, SHARPENED), now),
+                    "{:?}",
+                    e.st.gaps
+                );
             }
             let before = if whetted { 1.15 } else { 1.0 };
             let cap = edge(&mut e, knife);
-            assert!((cap - before).abs() < 1e-9, "whetted {whetted}: cap {cap} before the act");
+            assert!(
+                (cap - before).abs() < 1e-9,
+                "whetted {whetted}: cap {cap} before the act"
+            );
             let s = e.sessions.get_mut(&c).unwrap();
             let frame = Frame {
                 class: ClassId::new("craft.sharpen").unwrap(),
-                roles: [(Role::Patient, knife), (Role::Instrument, stone)].into_iter().map(|(r, id)| (r, EntityRef::Thing(Handle(s.handle(HKey::Item(id)))))).collect(),
+                roles: [(Role::Patient, knife), (Role::Instrument, stone)]
+                    .into_iter()
+                    .map(|(r, id)| (r, EntityRef::Thing(Handle(s.handle(HKey::Item(id))))))
+                    .collect(),
                 amount: None,
+                topic: None,
+                due_days: None,
             };
-            let r = e.dispatch_free_in(c, who, &frame, None);
+            let r = e.dispatch_free_in(c, who, &frame, None, None);
             let log = e.st.acts.log.last().unwrap();
             assert!(log.ok && log.refusal.is_none(), "{log:?}");
             if r.done {
@@ -562,13 +1036,32 @@ fn craft_sharpen_sharpens_a_plain_and_a_whetted_knife() {
             }
             e.st.remove_item(knife).unwrap();
             tries += 1;
-            assert!(tries < 20, "no whetting succeeded: {:?}", e.st.acts.log.last());
+            assert!(
+                tries < 20,
+                "no whetting succeeded: {:?}",
+                e.st.acts.log.last()
+            );
         };
-        let failed: Vec<&str> = e.st.gaps.seen().map(|(k, _)| k.as_str()).filter(|k| ["world.acts.typed", "world.dispatch.effects", "world.acts.residue.apply"].contains(k)).collect();
+        let failed: Vec<&str> =
+            e.st.gaps
+                .seen()
+                .map(|(k, _)| k.as_str())
+                .filter(|k| {
+                    [
+                        "world.acts.typed",
+                        "world.dispatch.effects",
+                        "world.acts.residue.apply",
+                    ]
+                    .contains(k)
+                })
+                .collect();
         assert!(failed.is_empty(), "staged and applied: {:?}", e.st.gaps);
         assert_eq!(open_state(&e, knife), Some(SHARPENED), "whetted {whetted}");
         let cap = edge(&mut e, knife);
-        assert!((cap - 1.15).abs() < 1e-9, "whetted {whetted}: cap {cap} after the act");
+        assert!(
+            (cap - 1.15).abs() < 1e-9,
+            "whetted {whetted}: cap {cap} after the act"
+        );
     }
 }
 
@@ -577,30 +1070,72 @@ fn craft_sharpen_sharpens_a_plain_and_a_whetted_knife() {
 #[test]
 fn the_mark_of_a_long_whetting_lands_at_its_end() {
     let (mut e, who) = bare(107);
-    let (knife, lost) = (tool(&mut e, who, "knife", 0.15), tool(&mut e, who, "knife", 0.15));
-    let mark = |id: ItemId, key: &str| MatEffect::State { entity: TargetRef::Item(id), key: key.into(), value: "plain".into() };
+    let (knife, lost) = (
+        tool(&mut e, who, "knife", 0.15),
+        tool(&mut e, who, "knife", 0.15),
+    );
+    let mark = |id: ItemId, key: &str| MatEffect::State {
+        entity: TargetRef::Item(id),
+        key: key.into(),
+        value: "plain".into(),
+    };
     for id in [knife, lost] {
-        apply(&mut e, who, "craft.sharpen", held(vec![mark(id, MARK_SHARP)]));
+        apply(
+            &mut e,
+            who,
+            "craft.sharpen",
+            held(vec![mark(id, MARK_SHARP)]),
+        );
     }
     let now = e.st.now;
-    assert!(e.apply_one(state_change(knife, "moved"), now), "{:?}", e.st.gaps);
+    assert!(
+        e.apply_one(state_change(knife, "moved"), now),
+        "{:?}",
+        e.st.gaps
+    );
     e.remove_item(lost);
     e.residue_due();
     assert_eq!(open_state(&e, knife), Some(SHARPENED));
     assert_eq!(open_state(&e, lost), None);
-    assert_eq!(late(&e), BTreeSet::from([format!("craft.sharpen:state:{}", ent_key(&TargetRef::Item(lost)))]));
+    assert_eq!(
+        late(&e),
+        BTreeSet::from([format!(
+            "craft.sharpen:state:{}",
+            ent_key(&TargetRef::Item(lost))
+        )])
+    );
     assert!(gaps(&e).is_empty(), "{:?}", e.st.gaps);
 
-    apply(&mut e, who, "craft.polish", vec![mark(knife, "mark:polished")]);
+    apply(
+        &mut e,
+        who,
+        "craft.polish",
+        vec![mark(knife, "mark:polished")],
+    );
     assert_eq!(open_state(&e, knife), Some(SHARPENED));
-    assert!(matches!(gaps(&e).as_slice(), [g] if g.ends_with(":state")), "{:?}", e.st.gaps);
+    assert!(
+        matches!(gaps(&e).as_slice(), [g] if g.ends_with(":state")),
+        "{:?}",
+        e.st.gaps
+    );
 }
 
 /// Raw meat in the hand of `who`.
 fn meat(e: &mut Engine<MemStore>, who: PersonId) -> ItemId {
     let me = ActorId::Person(who);
-    let at = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
-    e.st.items.create(&mut e.st.ids, ItemKind::Food, SpecKey::new("meat").unwrap(), 0.5, ItemSize::Small, at, Some(me))
+    let at = ItemAt::Person {
+        slot: PersonSlot::Hand,
+        holder: me,
+    };
+    e.st.items.create(
+        &mut e.st.ids,
+        ItemKind::Food,
+        SpecKey::new("meat").unwrap(),
+        0.5,
+        ItemSize::Small,
+        at,
+        Some(me),
+    )
 }
 
 fn food_now(e: &Engine<MemStore>, id: ItemId) -> FoodState {
@@ -612,11 +1147,29 @@ fn food_now(e: &Engine<MemStore>, id: ItemId) -> FoodState {
 fn chill(e: &mut Engine<MemStore>, who: PersonId, id: ItemId) {
     let mut facts = FoodFacts::new(FoodActor::human(ActorId::Person(who)));
     facts.place.cold = true;
-    facts.things.push(FoodThing::food(TargetRef::Item(id), food_now(e, id), Where::Hand, 0.5));
-    let v = food::judge(&FoodFrame::new("chill").with(Role::Patient, TargetRef::Item(id)), &facts).unwrap();
+    facts.things.push(FoodThing::food(
+        TargetRef::Item(id),
+        food_now(e, id),
+        Where::Hand,
+        0.5,
+    ));
+    let v = food::judge(
+        &FoodFrame::new("chill").with(Role::Patient, TargetRef::Item(id)),
+        &facts,
+    )
+    .unwrap();
     let before = food_now(e, id);
-    apply(e, who, "food.chill", food::outcome(&v, None, &facts, &NoDice).effects);
-    assert_eq!((e.acts_ext.router.pending(), food_now(e, id)), (1, before), "the chilling waits");
+    apply(
+        e,
+        who,
+        "food.chill",
+        food::outcome(&v, None, &facts, &NoDice).effects,
+    );
+    assert_eq!(
+        (e.acts_ext.router.pending(), food_now(e, id)),
+        (1, before),
+        "the chilling waits"
+    );
 }
 
 /// The passive time of every held row is over.
@@ -625,7 +1178,11 @@ fn all_land(e: &mut Engine<MemStore>) {
         e.st.now = due_instant(due);
         e.residue_due();
     }
-    assert!(e.acts_ext.planned_from.is_empty(), "{:?}", e.acts_ext.planned_from);
+    assert!(
+        e.acts_ext.planned_from.is_empty(),
+        "{:?}",
+        e.acts_ext.planned_from
+    );
     assert!(late(e).is_empty() && gaps(e).is_empty(), "{:?}", e.st.gaps);
 }
 
@@ -637,7 +1194,20 @@ fn food_spoiled_while_it_chills_stays_spoiled() {
     let id = meat(&mut e, who);
     chill(&mut e, who, id);
     let now = e.st.now;
-    assert!(e.apply_one(Effect::ItemState { item: id, from: None, to: ItemState::Broken }, now), "{:?}", e.st.gaps);
+    assert!(
+        e.apply_one(
+            Effect::ItemState {
+                item: id,
+                from: None,
+                to: ItemState::Broken
+            },
+            now
+        ),
+        "{:?}",
+        e.st.gaps
+    );
+    // It goes on ageing up to the end of the chilling.
+    e.st.now = due_instant(e.acts_ext.router.next_due().unwrap());
     let mut want = food_now(&e, id);
     assert!(food::food_level(&want) >= SpoilLevel::Spoiled, "{want:?}");
     all_land(&mut e);
@@ -653,10 +1223,19 @@ fn food_cooked_while_it_chills_stays_cooked() {
     let id = meat(&mut e, who);
     chill(&mut e, who, id);
     let now = e.st.now;
-    let cooked = Effect::EntityState { entity: TargetRef::Item(id), from: None, to: StateKey::new("cooked").unwrap() };
+    let cooked = Effect::EntityState {
+        entity: TargetRef::Item(id),
+        from: None,
+        to: StateKey::new("cooked").unwrap(),
+    };
     e.apply_act_contract(&[cooked], false, now, "t.contract");
+    // It goes on ageing up to the end of the chilling.
+    e.st.now = due_instant(e.acts_ext.router.next_due().unwrap());
     let mut want = food_now(&e, id);
-    assert!(want.has(FoodLabel::Cooked) && !want.has(FoodLabel::Raw), "{want:?}");
+    assert!(
+        want.has(FoodLabel::Cooked) && !want.has(FoodLabel::Raw),
+        "{want:?}"
+    );
     all_land(&mut e);
     want.labels.insert(FoodLabel::Chilled);
     assert_eq!(food_now(&e, id), want);
@@ -670,13 +1249,22 @@ fn a_later_food_state_of_an_act_follows_its_first() {
         let (mut e, who) = bare(105);
         let id = meat(&mut e, who);
         let raw = food_now(&e, id);
-        let set = |state: &FoodState| MatEffect::FoodSet { thing: TargetRef::Item(id), state: state.clone() };
+        // The meat grows older all the while; what the act set is the rest.
+        let set_by_act = |s: &FoodState| (s.labels.clone(), s.ferm, s.cook, s.dry);
+        let set = |state: &FoodState| MatEffect::FoodSet {
+            thing: TargetRef::Item(id),
+            state: state.clone(),
+        };
         let mut first = raw.clone();
         first.labels.insert(FoodLabel::Fermenting);
         let mut last = raw.clone();
         last.labels.insert(FoodLabel::Fermented);
         last.ferm = 1.0;
-        let after = |left_s: f64, then: Vec<MatEffect>| MatEffect::Process { left_s, attend: false, then };
+        let after = |left_s: f64, then: Vec<MatEffect>| MatEffect::Process {
+            left_s,
+            attend: false,
+            then,
+        };
         let mut rows = vec![set(&first), after(600.0, vec![set(&last)])];
         if long {
             // The work itself took time too: both rows are held, one inside the other.
@@ -688,13 +1276,21 @@ fn a_later_food_state_of_an_act_follows_its_first() {
             e.st.now = due_instant(e.acts_ext.router.next_due().unwrap());
             e.residue_due();
         }
-        assert_eq!(food_now(&e, id), first, "long {long}");
+        assert_eq!(
+            set_by_act(&food_now(&e, id)),
+            set_by_act(&first),
+            "long {long}"
+        );
         let mut cut = first.clone();
         cut.labels.insert(FoodLabel::Sliced);
         assert!(e.set_food_state(id, cut));
         all_land(&mut e);
         last.labels.insert(FoodLabel::Sliced);
-        assert_eq!(food_now(&e, id), last, "long {long}");
+        assert_eq!(
+            set_by_act(&food_now(&e, id)),
+            set_by_act(&last),
+            "long {long}"
+        );
     }
 }
 
@@ -705,9 +1301,16 @@ fn a_food_change_is_rebased_on_the_food_of_now() {
     let raw = food::new_state("meat", &[], 0.0);
     let half = food::cook_apply(&raw, food::CookMethod::Roast, 0.6).state;
     let done = rebased(&half, &raw, &half);
-    assert!(done.has(FoodLabel::Cooked) && !done.has(FoodLabel::Under) && !done.has(FoodLabel::Raw), "{done:?}");
+    assert!(
+        done.has(FoodLabel::Cooked) && !done.has(FoodLabel::Under) && !done.has(FoodLabel::Raw),
+        "{done:?}"
+    );
     assert!((done.cook - 1.2).abs() < 1e-9);
-    assert_eq!(rebased(&raw, &raw, &half), half, "nothing happened in between");
+    assert_eq!(
+        rebased(&raw, &raw, &half),
+        half,
+        "nothing happened in between"
+    );
 
     let mut now = raw.clone();
     (now.spoil, now.dry, now.ferm) = (0.7, 0.4, 0.3);
@@ -731,7 +1334,14 @@ fn an_unresolved_staged_act_is_a_gap() {
     let class = ClassId::new("body_care.wash_hands").unwrap();
     let mut facts = BcFacts::new(me);
     facts.tempo = 0.0;
-    fam.stage(&class, Typed::BodyCare { frame: BcFrame::new("wash_hands"), facts }).unwrap();
+    fam.stage(
+        &class,
+        Typed::BodyCare {
+            frame: BcFrame::new("wash_hands"),
+            facts,
+        },
+    )
+    .unwrap();
     let frame = we_contracts::acts::ActFrame {
         cls: class,
         lemma: None,
@@ -739,10 +1349,24 @@ fn an_unresolved_staged_act_is_a_gap() {
         unbound: Vec::new(),
         source: we_contracts::scales::FrameSource::Free,
     };
-    fam.outcome_extra(&Plan { frame, steps: Vec::new() }, we_core::scale::Degree::Success, &we_acts::human_facts(), me, 1, &mut Vec::new());
+    fam.outcome_extra(
+        &Plan {
+            frame,
+            steps: Vec::new(),
+        },
+        we_core::scale::Degree::Success,
+        &we_acts::human_facts(),
+        me,
+        1,
+        &mut Vec::new(),
+    );
     e.report_unresolved(&fam);
     let seen = |e: &Engine<MemStore>| -> Vec<String> {
-        e.st.gaps.seen().filter(|(c, _)| c.as_str() == "world.acts.unresolved").map(|(_, s)| s.unwrap_or("").to_string()).collect()
+        e.st.gaps
+            .seen()
+            .filter(|(c, _)| c.as_str() == "world.acts.unresolved")
+            .map(|(_, s)| s.unwrap_or("").to_string())
+            .collect()
     };
     assert_eq!(seen(&e), ["body_care.wash_hands: tempo must be > 0"]);
     assert_eq!(fam.errors_len(), 0);
@@ -761,7 +1385,12 @@ fn a_long_meal_in_a_scene_uses_up_the_scenes_loaf() {
     use we_core::time::Span;
     for (kg, left) in [(0.8, None), (3.0, Some(2.2_f64))] {
         let (mut e, who) = bare(63);
-        let other = e.st.people.iter().find(|(p, x)| *p != who && x.core.alive && x.body.is_some()).unwrap().0;
+        let other =
+            e.st.people
+                .iter()
+                .find(|(p, x)| *p != who && x.core.alive && x.body.is_some())
+                .unwrap()
+                .0;
         let me = ActorId::Person(who);
         let place = e.st.whereabouts.place_of(me).unwrap();
         crate::engine::put(&mut e.st, ActorId::Person(other), place);
@@ -770,11 +1399,24 @@ fn a_long_meal_in_a_scene_uses_up_the_scenes_loaf() {
         for id in carried {
             let it = e.st.items.get_mut(id).unwrap();
             if it.at.in_hand_of(me) {
-                it.at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+                it.at = ItemAt::Person {
+                    slot: PersonSlot::Bag,
+                    holder: me,
+                };
             }
         }
         let bread = loaf(&mut e, who);
         e.st.items.get_mut(bread).unwrap().mass_kg = kg;
+        // Room in the stomach for the portion.
+        e.st.people
+            .get_mut(who)
+            .unwrap()
+            .body
+            .as_mut()
+            .unwrap()
+            .needs
+            .reserves
+            .store_kcal = 0.0;
         let c = e.attach(who, ControlMode::External).unwrap();
         let c_other = e.attach(other, ControlMode::External).unwrap();
         let role = |p: PersonId| CastRole {
@@ -797,16 +1439,44 @@ fn a_long_meal_in_a_scene_uses_up_the_scenes_loaf() {
             beats: vec![],
         };
         let scene = e.open_scene(spec).unwrap();
-        assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().waiting.len(), 2);
+        assert_eq!(
+            e.run_until_decision(Span::minutes(5))
+                .unwrap()
+                .waiting
+                .len(),
+            2
+        );
         // No role: the food engine takes what is in his hand.
-        let eat = Frame { class: ClassId::new("food.eat").unwrap(), roles: BTreeMap::new(), amount: None };
+        let eat = Frame {
+            class: ClassId::new("food.eat").unwrap(),
+            roles: BTreeMap::new(),
+            amount: None,
+            topic: None,
+            due_days: None,
+        };
         e.submit(c_other, Intent::wait()).unwrap();
-        e.submit(c, Intent { choice: Choice::Free(eat), ..Intent::wait() }).unwrap();
-        assert_eq!(e.acts_ext.router.pending(), 1, "the meal waits for its end: {:?}", e.st.gaps);
+        e.submit(
+            c,
+            Intent {
+                choice: Choice::Free(eat),
+                ..Intent::wait()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            e.acts_ext.router.pending(),
+            1,
+            "the meal waits for its end: {:?}",
+            e.st.gaps
+        );
         let hand = |e: &Engine<MemStore>| {
             let s = &e.scenes[&scene].scene;
             let a = &s.actors[&me];
-            (s.items.get(&bread).map(|x| x.mass_kg), a.holds(bread), a.free_hands())
+            (
+                s.items.get(&bread).map(|x| x.mass_kg),
+                a.holds(bread),
+                a.free_hands(),
+            )
         };
         assert_eq!(hand(&e), (Some(kg), true, 1), "still eating");
 
@@ -819,7 +1489,11 @@ fn a_long_meal_in_a_scene_uses_up_the_scenes_loaf() {
             assert!((is - want).abs() < 1e-9, "left {is}");
         }
         let holds = left.is_some();
-        assert_eq!(hand(&e), (record, holds, if holds { 1 } else { 2 }), "loaf of {kg} kg");
+        assert_eq!(
+            hand(&e),
+            (record, holds, if holds { 1 } else { 2 }),
+            "loaf of {kg} kg"
+        );
     }
 }
 
@@ -834,23 +1508,56 @@ fn spoiled_or_eaten_food_leaves_no_open_state() {
     let seen = |e: &mut Engine<MemStore>| {
         let acts = std::sync::Arc::clone(&e.acts);
         let facts = e.act_facts(who, &acts.catalog);
-        facts.entities.get(&TargetRef::Item(bread)).and_then(|x| x.state.as_ref()).map(|k| k.as_str().to_string())
+        facts
+            .entities
+            .get(&TargetRef::Item(bread))
+            .and_then(|x| x.state.as_ref())
+            .map(|k| k.as_str().to_string())
     };
     let now = e.st.now;
-    let cut_it = Effect::EntityState { entity: id.clone(), from: None, to: cut.clone() };
+    let cut_it = Effect::EntityState {
+        entity: id.clone(),
+        from: None,
+        to: cut.clone(),
+    };
     assert!(e.apply_one(cut_it.clone(), now), "{:?}", e.st.gaps);
     // Food still good keeps it.
     let fresh = food::new_state("bread", &[FoodLabel::Sliced], 0.0);
-    apply(&mut e, who, "food.cut", vec![MatEffect::FoodSet { thing: id.clone(), state: fresh }]);
+    apply(
+        &mut e,
+        who,
+        "food.cut",
+        vec![MatEffect::FoodSet {
+            thing: id.clone(),
+            state: fresh,
+        }],
+    );
     assert_eq!(seen(&mut e).as_deref(), Some("cut"));
     let rotten = food::new_state("bread", &[], super::super::typed::spoiled_from());
-    apply(&mut e, who, "food.cut", vec![MatEffect::FoodSet { thing: id.clone(), state: rotten }]);
+    apply(
+        &mut e,
+        who,
+        "food.cut",
+        vec![MatEffect::FoodSet {
+            thing: id.clone(),
+            state: rotten,
+        }],
+    );
     assert_eq!(e.st.entity_states.get(&id), None);
     assert_eq!(seen(&mut e).as_deref(), Some("broken"));
 
     assert!(e.apply_one(cut_it, now), "{:?}", e.st.gaps);
     assert_eq!(e.st.entity_states.get(&id), Some(&cut));
-    apply(&mut e, who, "food.eat", vec![MatEffect::Consumed { thing: id.clone(), kg: None, count: None }]);
+    apply(
+        &mut e,
+        who,
+        "food.eat",
+        vec![MatEffect::Consumed {
+            thing: id.clone(),
+            kg: None,
+            count: None,
+        }],
+    );
     assert!(e.st.items.get(bread).is_none());
     assert_eq!(e.st.entity_states.get(&id), None);
     assert!(!e.acts_ext.food.contains_key(&bread));

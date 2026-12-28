@@ -8,7 +8,7 @@
 //! (world, year) and never on the order of queries.
 
 use crate::alloc::{largest_remainder, split_species, to_weights, SCALE};
-use crate::civ::chronicle::{CivEventKind, SpaceTarget, BIO_EPOCH};
+use crate::civ::chronicle::{Chronicle, CivEventKind, SpaceTarget, BIO_EPOCH};
 use crate::civ::space::{SpaceBranch, TargetProvider};
 use crate::civ::{civ_people, Civ, CivMode, CivWorld};
 use crate::geo::{PolityGeo, Reason};
@@ -21,14 +21,19 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use we_contracts::genesis::{GenesisSpec, GiftKey, TechConfig, TechTier};
 use we_contracts::keys::{CurrencyKey, GoodId, PolityId, PropKey, ProvinceId, SpeciesId};
-use we_contracts::polity::{Coexistence, CountryCount, GenesisCounts, LedgerRow, PEvent, PolityCard, PolityPlace, PolityQuery, SocietyFault, SocietyWorld};
+use we_contracts::polity::{
+    Coexistence, ColonyLore, ContactLore, CountryCount, FireLimit, GenesisCounts, HomeTest,
+    LedgerRow, PEvent, PeopleFactor, PolityCard, PolityPlace, PolityQuery, PolityYearInput,
+    ProvinceSpot, SettlementFacts, SocietyFault, SocietyWorld, SpaceLore,
+};
 use we_contracts::ports::{PlanetHandle, Society};
 use we_contracts::scales::{Habitat, TravelMode};
 use we_contracts::world::{
-    Biosphere, CosmicYear, Country, HomeSetup, KnownPerson, NoLandRoute, PlaceQuery, PlanetConditions, PoliticalMap, Province, RelationKey, ScenePoint, Settlement,
-    SpeciesCount, TierKey, Trip,
+    Biosphere, CosmicYear, Country, HeadFacts, HomeSetup, KnownPerson, NoLandRoute, PlaceQuery,
+    PlanetConditions, PoliticalMap, Province, RelationKey, ScenePoint, Settlement, SpeciesCount,
+    SpeciesProfile, TierKey, Trip,
 };
-use we_core::id::{CellId, PersonId, SiteId, WorldSeed};
+use we_core::id::{CellId, PersonId, PlanetId, SiteId, WorldSeed};
 use we_core::math;
 use we_core::units::Money;
 use we_names::{LanguageId, NameKey, NameKind, NameRequest, NameService};
@@ -71,10 +76,25 @@ pub enum SocietyError {
     /// s04b C.5 rule 6: in Schedule mode the genesis year must have the requested tier.
     #[error("the tech schedule gives {have:?} at the genesis year, not the requested {want:?}")]
     TechMismatch { want: TechTier, have: TechTier },
+    /// No year mends this: the species has no fire.
+    #[error("species {species} stays {have:?} in every year, {want:?} was asked for: {why}")]
+    TechByFire {
+        species: SpeciesId,
+        want: TechTier,
+        have: TechTier,
+        why: FireLimit,
+    },
     #[error("roll must lie in [0, 1)")]
     BadRoll,
+    /// No settlement of the species stands on land (persons live on land).
+    #[error("species {species} has no settlement on land (it lives in water: {water})")]
+    NoLandHome { species: SpeciesId, water: bool },
+    /// There are land settlements, but none of the tried ones has a dry spot.
     #[error("no home could be placed on this map")]
     NoHome,
+    /// The caller cannot make a head of this species.
+    #[error("head: {0}")]
+    Head(String),
     #[error("gift: {0}")]
     Gift(String),
     /// s04 A.3.10: Chronicle mode cannot build a history here (no minds, outside the mind window, or no
@@ -106,7 +126,22 @@ impl From<SocietyError> for SocietyFault {
             SocietyError::UnknownSettlement => SocietyFault::UnknownSettlement,
             SocietyError::TechMismatch { want, have } => SocietyFault::TechMismatch { want, have },
             SocietyError::BadRoll => SocietyFault::BadRoll,
+            SocietyError::TechByFire {
+                species,
+                want,
+                have,
+                why,
+            } => SocietyFault::TechByFire {
+                species,
+                want,
+                have,
+                why,
+            },
+            SocietyError::NoLandHome { species, water } => {
+                SocietyFault::NoLandHome { species, water }
+            }
             SocietyError::NoHome => SocietyFault::NoHome,
+            SocietyError::Head(e) => SocietyFault::Head(e),
             SocietyError::Gift(g) => SocietyFault::Gift(g),
             SocietyError::HistoryUnavailable(w) => SocietyFault::HistoryUnavailable(w.to_string()),
             SocietyError::Household(p) => SocietyFault::Household(p.to_string()),
@@ -131,6 +166,8 @@ struct Reading {
     /// The total the civilisation or the genesis anchor dictates (None: the history's own people).
     scripted_total: Option<u64>,
     origin: HistoryOrigin,
+    /// What the space branch holds in that year.
+    space: SpaceLore,
 }
 
 /// The whole-number people of one reading: the one source of the map's records and of GenesisCounts.
@@ -142,28 +179,128 @@ struct Count {
     provinces: Vec<u64>,
     /// Living states with their people; none when nobody lives here.
     states: Vec<(u32, u64)>,
+    /// Townspeople per site.
+    urban: Vec<u64>,
+    /// The state of every main settlement of a capital province.
+    capital_of: BTreeMap<u32, u32>,
+    /// Per site: people by species of the world.
+    species: Vec<Vec<u64>>,
 }
 
 impl Reading {
-    fn count(&self) -> Count {
-        let (geo, hist) = (&self.geo, &self.hist);
+    fn count(&self, w: &World) -> Count {
+        let (lead, geo, hist) = (self.lead, &self.geo, &self.hist);
+        let t = tech(geo.tier);
+        let s = &w.surface;
         let mut raw = hist.settlement_people();
-        let total = self.scripted_total.unwrap_or_else(|| math::round_half_even(math::sum_neumaier(raw.iter().copied())).max(0.0) as u64);
+        let total = self.scripted_total.unwrap_or_else(|| {
+            math::round_half_even(math::sum_neumaier(raw.iter().copied())).max(0.0) as u64
+        });
         if !raw.iter().any(|x| *x > 0.0) {
-            raw = geo.sites.iter().map(|x| math::round_half_even(x.ks)).collect();
+            raw = geo
+                .sites
+                .iter()
+                .map(|x| math::round_half_even(x.ks))
+                .collect();
         }
         let people = largest_remainder(total, &to_weights(&raw));
-        let provinces: Vec<u64> = geo.provs.iter().map(|p| p.sites.iter().map(|i| people[*i as usize]).sum::<u64>()).collect();
+        let provinces: Vec<u64> = geo
+            .provs
+            .iter()
+            .map(|p| p.sites.iter().map(|i| people[*i as usize]).sum::<u64>())
+            .collect();
         let states: Vec<(u32, u64)> = if total > 0 {
-            hist.alive().map(|sid| (sid, hist.states[sid as usize].mem.iter().map(|p| provinces[*p as usize]).sum::<u64>())).collect()
+            hist.alive()
+                .map(|sid| {
+                    (
+                        sid,
+                        hist.states[sid as usize]
+                            .mem
+                            .iter()
+                            .map(|p| provinces[*p as usize])
+                            .sum::<u64>(),
+                    )
+                })
+                .collect()
         } else {
             Vec::new()
         };
-        Count { total, people, provinces, states }
+        // Capitals.
+        let mut capital_of: BTreeMap<u32, u32> = BTreeMap::new();
+        for sid in hist.alive() {
+            capital_of.insert(geo.provs[hist.states[sid as usize].cap as usize].main, sid);
+        }
+        let urban: Vec<u64> = geo
+            .sites
+            .iter()
+            .enumerate()
+            .map(|(i, st)| {
+                let mut f = st.uf;
+                if let Some(sid) = capital_of.get(&(i as u32)) {
+                    // B.3: the capital bonus ramps in over CAP_RAMP years from cap_since.
+                    let ramp = ((hist.year - hist.states[*sid as usize].cap_since) as f64
+                        / crate::hist::CAP_RAMP as f64)
+                        .clamp(0.0, 1.0);
+                    f += ((2.2 * f + 0.05).clamp(0.0, 0.85) - f) * ramp;
+                }
+                let pop = people[i];
+                pop.min(math::round_half_even((pop as f64 * f).min(t.max_city as f64)) as u64)
+            })
+            .collect();
+        // Species.
+        let aff = |sp: &Species, cell: usize| -> u128 {
+            let tm = s.t_mean_c[cell];
+            let medium = match sp.habitat {
+                Habitat::Water => {
+                    s.sea[cell] || s.lake[cell] || s.nbr[cell].iter().any(|j| s.sea[*j as usize])
+                }
+                _ => !s.sea[cell],
+            };
+            if sp.breathes(s.cell_o2_bar[cell], s.cell_pressure_bar[cell])
+                && medium
+                && sp.t_min_c <= tm
+                && tm <= sp.t_max_c
+            {
+                SCALE
+            } else {
+                0
+            }
+        };
+        let affinity: Vec<Vec<u128>> = geo
+            .sites
+            .iter()
+            .map(|st| {
+                w.species
+                    .iter()
+                    .enumerate()
+                    .map(|(j, sp)| {
+                        if j == lead {
+                            SCALE
+                        } else {
+                            aff(sp, st.cell as usize)
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let targets = largest_remainder(total, &to_weights(&w.shares));
+        let rows = split_species(&people, &targets, &affinity, lead);
+        Count {
+            total,
+            people,
+            provinces,
+            states,
+            urban,
+            capital_of,
+            species: rows,
+        }
     }
 
     fn site_id(&self, i: usize) -> SiteId {
-        SiteId { cell: CellId(self.geo.sites[i].cell), nth: self.geo.sites[i].slot }
+        SiteId {
+            cell: CellId(self.geo.sites[i].cell),
+            nth: self.geo.sites[i].slot,
+        }
     }
 
     /// The main settlement of the capital province of a state.
@@ -176,12 +313,66 @@ impl Reading {
         (total > 0).then(|| PolityId(self.hist.prov[p].owner))
     }
 
-    fn genesis_counts(&self) -> GenesisCounts {
-        let n = self.count();
+    fn genesis_counts(&self, w: &World) -> GenesisCounts {
+        let n = self.count(w);
+        let some = |x: &[u64]| -> BTreeMap<SiteId, u64> {
+            x.iter()
+                .enumerate()
+                .filter(|(_, n)| **n > 0)
+                .map(|(i, n)| (self.site_id(i), *n))
+                .collect()
+        };
+        let species = n
+            .species
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| n.people[*i] > 0);
         GenesisCounts {
-            countries: n.states.iter().map(|&(sid, population)| CountryCount { country_id: PolityId(sid), capital: self.capital(sid).cell, population }).collect(),
-            owners: self.geo.sites.iter().enumerate().filter_map(|(i, st)| Some((self.site_id(i), self.owner(n.total, st.prov as usize)?))).collect(),
-            people: n.people.iter().enumerate().filter(|(_, n)| **n > 0).map(|(i, n)| (self.site_id(i), *n)).collect(),
+            countries: n
+                .states
+                .iter()
+                .map(|&(sid, population)| CountryCount {
+                    country_id: PolityId(sid),
+                    capital: self.capital(sid).cell,
+                    population,
+                })
+                .collect(),
+            owners: self
+                .geo
+                .sites
+                .iter()
+                .enumerate()
+                .filter_map(|(i, st)| {
+                    Some((self.site_id(i), self.owner(n.total, st.prov as usize)?))
+                })
+                .collect(),
+            people: some(&n.people),
+            tech: self.geo.tier,
+            urban: some(&n.urban),
+            species: species
+                .map(|(i, row)| {
+                    (
+                        self.site_id(i),
+                        w.species
+                            .iter()
+                            .zip(row)
+                            .filter(|(_, n)| **n > 0)
+                            .map(|(sp, n)| SpeciesCount {
+                                species_id: sp.id,
+                                people: *n,
+                            })
+                            .collect(),
+                    )
+                })
+                .collect(),
+            reasons: self
+                .geo
+                .sites
+                .iter()
+                .enumerate()
+                .map(|(i, st)| (self.site_id(i), st.reasons.clone()))
+                .collect(),
+            space: self.space.clone(),
         }
     }
 }
@@ -193,6 +384,67 @@ struct World {
     species: Vec<Species>,
     shares: Vec<f64>,
     planet: we_contracts::world::PlanetRef,
+}
+
+/// \[NEW\] What the space branch of the chronicle holds in a year; empty without the branch.
+fn space_lore(w: &World, year: Year) -> SpaceLore {
+    let y = year as f64;
+    let CivMode::Chronicle { space: Some(_), .. } = &w.civ.mode else {
+        return SpaceLore::default();
+    };
+    let Some((e, start)) = w.civ.epoch_of(y) else {
+        return SpaceLore::default();
+    };
+    w.civ
+        .chronicle(e)
+        .map_or_else(SpaceLore::default, |ch| space_at(&ch, start, y))
+}
+
+/// The living colonies, the contacts and the empire of a chronicle that starts in the year 'start', in the year 'y'.
+fn space_at(ch: &Chronicle, start: f64, y: f64) -> SpaceLore {
+    let age = y - start;
+    let at = |a: f64| (start + a).floor() as Year;
+    let colonies = ch
+        .colonies
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.start <= age && age < c.end)
+        .map(|(i, c)| ColonyLore {
+            planet: PlanetId(c.to),
+            ly: c.ly,
+            since: at(c.start),
+            free: c.free.is_some_and(|f| f <= age),
+            people: ch.colony_people(i, age).round() as u64,
+        })
+        .collect();
+    // The first meeting of each planet.
+    let mut contacts: Vec<ContactLore> = Vec::new();
+    for x in ch
+        .events
+        .iter()
+        .filter(|x| x.kind == CivEventKind::Contact && x.age <= age)
+    {
+        match contacts.iter_mut().find(|c| c.planet == PlanetId(x.arg)) {
+            Some(c) => c.since = c.since.min(at(x.age)),
+            None => contacts.push(ContactLore {
+                planet: PlanetId(x.arg),
+                since: at(x.age),
+            }),
+        }
+    }
+    let empire = ch
+        .events
+        .iter()
+        .filter(|x| {
+            x.age <= age && matches!(x.kind, CivEventKind::Empire | CivEventKind::EmpireFell)
+        })
+        .max_by(|a, b| a.age.total_cmp(&b.age))
+        .is_some_and(|x| x.kind == CivEventKind::Empire);
+    SpaceLore {
+        colonies,
+        contacts,
+        empire,
+    }
 }
 
 /// The society engine. Construct once per world.
@@ -219,7 +471,9 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 fn key<K: std::str::FromStr + Clone>(s: &str, fallback: &str) -> K {
-    s.parse().or_else(|_| fallback.parse()).unwrap_or_else(|_| unreachable!("static fallback key"))
+    s.parse()
+        .or_else(|_| fallback.parse())
+        .unwrap_or_else(|_| unreachable!("static fallback key"))
 }
 
 fn tier_key(s: &str) -> TierKey {
@@ -232,21 +486,41 @@ fn prop(s: &str) -> PropKey {
 /// A key drawn from the built-in household pack (F.5) as a contract key. A key the contract refuses is a
 /// fault of the pack, never replaced or dropped.
 fn pack_key<K: TryFrom<String>>(key: &str) -> Result<K, crate::household::PackError> {
-    K::try_from(key.to_string()).map_err(|_| crate::household::PackError::BadKey { pack: crate::household::HouseholdPack::builtin().name.clone(), key: key.to_string() })
+    K::try_from(key.to_string()).map_err(|_| crate::household::PackError::BadKey {
+        pack: crate::household::HouseholdPack::builtin().name.clone(),
+        key: key.to_string(),
+    })
 }
 
 /// polity_seed: 48 bits of (seed, planet, path, epoch).
 pub fn polity_seed(c: &PlanetConditions, b: &Biosphere) -> u64 {
     let p = c.planet.path;
-    rngx::key(c.planet.seed.0, DOM_SEED, ((c.planet.planet_id.0, p[0], p[1]), (p[2], p[3], p[4]), b.epoch)) >> 16
+    rngx::key(
+        c.planet.seed.0,
+        DOM_SEED,
+        (
+            (c.planet.planet_id.0, p[0], p[1]),
+            (p[2], p[3], p[4]),
+            b.epoch,
+        ),
+    ) >> 16
+}
+
+/// \[NEW\] The seed of every language of the world.
+pub fn name_seed(c: &PlanetConditions, b: &Biosphere) -> WorldSeed {
+    WorldSeed(c.planet.seed.0 ^ polity_seed(c, b))
 }
 
 /// offset(lat, lon, km, turn, R) of F.3.
 pub fn offset(lat: f64, lon: f64, km: f64, turn: f64, radius_km: f64) -> (f64, f64) {
     let a = turn * 2.0 * std::f64::consts::PI;
     let dlat = math::to_deg(km * math::cos(a) / radius_km);
-    let dlon = math::to_deg(km * math::sin(a) / (radius_km * math::cos(math::to_rad(lat)).max(0.05)));
-    ((lat + dlat).clamp(-89.9, 89.9), (lon + dlon + 180.0).rem_euclid(360.0) - 180.0)
+    let dlon =
+        math::to_deg(km * math::sin(a) / (radius_km * math::cos(math::to_rad(lat)).max(0.05)));
+    (
+        (lat + dlat).clamp(-89.9, 89.9),
+        (lon + dlon + 180.0).rem_euclid(360.0) - 180.0,
+    )
 }
 
 fn gc_km(a: (f64, f64), b: (f64, f64), radius_km: f64) -> f64 {
@@ -262,7 +536,17 @@ impl SocietyEngine {
     /// its hash (s05 8.10), and the stored site and kin names come from this engine. There is no default,
     /// so a caller cannot end up with a second, unstamped generator.
     pub fn new(tech: TechConfig, names: Arc<NameService>) -> SocietyEngine {
-        SocietyEngine { tech, names, surfaces: Mutex::default(), civs: Mutex::default(), geos: Mutex::default(), hists: Mutex::default(), home_people: Mutex::default(), targets: None, skies: Mutex::default() }
+        SocietyEngine {
+            tech,
+            names,
+            surfaces: Mutex::default(),
+            civs: Mutex::default(),
+            geos: Mutex::default(),
+            hists: Mutex::default(),
+            home_people: Mutex::default(),
+            targets: None,
+            skies: Mutex::default(),
+        }
     }
 
     /// The names generator behind every name this engine gives.
@@ -275,8 +559,8 @@ impl SocietyEngine {
     /// without a provider and with 'Targets' when the provider cannot list its targets.
     /// Clears the caches so nothing simulated with old targets is reused.
     ///
-    /// The colonies, contacts and empires of the branch stay in the 'Chronicle': no map, history or tier
-    /// query reads them yet (requests/we-society.md item 11).
+    /// The colonies, contacts and empires of the branch: 'MapLore.space' and 'GenesisCounts.space' show them; no
+    /// history or tier query reads them yet (requests/we-society.md item 11).
     pub fn with_targets(mut self, provider: Arc<dyn TargetProvider>) -> SocietyEngine {
         self.targets = Some(provider);
         lock(&self.skies).clear();
@@ -287,7 +571,11 @@ impl SocietyEngine {
     }
 
     /// The surface behind a handle, built once per planet fingerprint from the port's cells and columns.
-    fn surface(&self, h: &dyn PlanetHandle, c: &PlanetConditions) -> Result<Arc<Surface>, SocietyError> {
+    fn surface(
+        &self,
+        h: &dyn PlanetHandle,
+        c: &PlanetConditions,
+    ) -> Result<Arc<Surface>, SocietyError> {
         let fp = h.fingerprint().hex();
         if let Some(s) = lock(&self.surfaces).get(&fp) {
             return Ok(s.clone());
@@ -297,7 +585,14 @@ impl SocietyEngine {
         Ok(s)
     }
 
-    fn world(&self, tech: &TechConfig, h: &dyn PlanetHandle, c: &PlanetConditions, b: &Biosphere, mut mode: CivMode) -> Result<World, SocietyError> {
+    fn world(
+        &self,
+        tech: &TechConfig,
+        h: &dyn PlanetHandle,
+        c: &PlanetConditions,
+        b: &Biosphere,
+        mut mode: CivMode,
+    ) -> Result<World, SocietyError> {
         if b.species.is_empty() {
             return Err(SocietyError::NoSpecies);
         }
@@ -309,8 +604,18 @@ impl SocietyEngine {
             }
         }
         let ck = format!("{}|{:?}|{:?}", surface.fingerprint.hex(), mode, cw);
-        let civ = lock(&self.civs).entry(ck).or_insert_with(|| Arc::new(Civ::new(mode, cw))).clone();
-        Ok(World { surface, seed: polity_seed(c, b), species: civ.world.species.clone(), shares: civ.world.shares.clone(), civ, planet: c.planet.clone() })
+        let civ = lock(&self.civs)
+            .entry(ck)
+            .or_insert_with(|| Arc::new(Civ::new(mode, cw)))
+            .clone();
+        Ok(World {
+            surface,
+            seed: polity_seed(c, b),
+            species: civ.world.species.clone(),
+            shares: civ.world.shares.clone(),
+            civ,
+            planet: c.planet.clone(),
+        })
     }
 
     fn space_branch(&self, cw: &CivWorld) -> Result<SpaceBranch, SocietyError> {
@@ -332,14 +637,23 @@ impl SocietyEngine {
         let mut m = CivMode::from_config(tech).map_err(|e| SocietyError::Gift(e.to_string()))?;
         if let CivMode::Chronicle { gifts: g, .. } = &mut m {
             let extra: Vec<String> = gifts.iter().map(|k| k.as_str().replace(':', "|")).collect();
-            g.extend(crate::civ::chronicle::Gift::parse_all(&extra).map_err(|e| SocietyError::Gift(e.to_string()))?);
+            g.extend(
+                crate::civ::chronicle::Gift::parse_all(&extra)
+                    .map_err(|e| SocietyError::Gift(e.to_string()))?,
+            );
             g.sort_by(|a, b| a.year.total_cmp(&b.year).then(a.node.cmp(&b.node)));
         }
         Ok(m)
     }
 
     fn geo(&self, w: &World, sp: &Species, tier: TechTier) -> (String, Arc<PolityGeo>) {
-        let k = format!("{}|{}|{}|{:?}", w.surface.fingerprint.hex(), w.seed, sp.cache_key(), tier);
+        let k = format!(
+            "{}|{}|{}|{:?}",
+            w.surface.fingerprint.hex(),
+            w.seed,
+            sp.cache_key(),
+            tier
+        );
         if let Some(g) = lock(&self.geos).get(&k) {
             return (k, g.clone());
         }
@@ -351,15 +665,42 @@ impl SocietyEngine {
     /// The lead species: the first of the lead order whose geo at its tier has sites (else the first).
     fn lead(&self, w: &World, year: Year) -> usize {
         let order = w.civ.world.lead_order();
-        order.iter().copied().find(|i| self.geo(w, &w.species[*i], w.civ.tech_tier(w.species[*i].id, year)).1.has_sites()).or(order.first().copied()).unwrap_or(0)
+        order
+            .iter()
+            .copied()
+            .find(|i| {
+                self.geo(w, &w.species[*i], w.civ.tech_tier(w.species[*i].id, year))
+                    .1
+                    .has_sites()
+            })
+            .or(order.first().copied())
+            .unwrap_or(0)
     }
 
-    fn hist_input(&self, w: &World, geo: &PolityGeo, lead: SpeciesId, start: Year, to: Year) -> HistInput {
+    fn hist_input(
+        &self,
+        w: &World,
+        geo: &PolityGeo,
+        lead: SpeciesId,
+        start: Year,
+        to: Year,
+    ) -> HistInput {
         let t = tech(geo.tier);
-        let adj = (0..geo.provs.len()).map(|p| geo.padj[p].iter().map(|(q, d)| (*q, *d, geo.near_km(&w.surface, p, *q as usize))).collect()).collect();
+        let adj = (0..geo.provs.len())
+            .map(|p| {
+                geo.padj[p]
+                    .iter()
+                    .map(|(q, d)| (*q, *d, geo.near_km(&w.surface, p, *q as usize)))
+                    .collect()
+            })
+            .collect();
         let fill = match w.civ.civ_fill(to as f64) {
             None => Fill::Emergent,
-            Some(_) => Fill::Scripted { series: (start..=to).map(|y| w.civ.civ_fill(y as f64).unwrap_or(0.0).max(1e-9)).collect() },
+            Some(_) => Fill::Scripted {
+                series: (start..=to)
+                    .map(|y| w.civ.civ_fill(y as f64).unwrap_or(0.0).max(1e-9))
+                    .collect(),
+            },
         };
         let mut shocks = Vec::new();
         if let (CivMode::Chronicle { .. }, Some(mf)) = (&w.civ.mode, w.civ.world.minds_from) {
@@ -367,10 +708,20 @@ impl SocietyEngine {
             // up to SHOCK_JITTER_YEARS earlier, so events up to to + jitter are read (the next epoch's
             // chronicle too when that crosses an epoch boundary).
             let reach = to as f64 + SHOCK_JITTER_YEARS;
-            let epochs: BTreeSet<u32> = [start as f64, to as f64, reach].into_iter().filter_map(|y| w.civ.epoch_of(y)).map(|x| x.0).collect();
+            let epochs: BTreeSet<u32> = [start as f64, to as f64, reach]
+                .into_iter()
+                .filter_map(|y| w.civ.epoch_of(y))
+                .map(|x| x.0)
+                .collect();
             for e in epochs {
                 let e0 = mf + f64::from(e) * BIO_EPOCH;
-                for (j, ev) in w.civ.chronicle(e).iter().flat_map(|c| c.events.iter()).enumerate() {
+                for (j, ev) in w
+                    .civ
+                    .chronicle(e)
+                    .iter()
+                    .flat_map(|c| c.events.iter())
+                    .enumerate()
+                {
                     let t = e0 + ev.age;
                     let kind = match ev.kind {
                         CivEventKind::Climate => ShockKind::Climate,
@@ -397,7 +748,18 @@ impl SocietyEngine {
             adj,
             area_km2: geo.provs.iter().map(|p| p.area_km2).collect(),
             prov_of: geo.sites.iter().map(|s| s.prov as i32).collect(),
-            share: geo.sites.iter().map(|s| { let k = geo.provs[s.prov as usize].k; if k > 0.0 { s.ks / k } else { 1.0 / geo.provs[s.prov as usize].sites.len().max(1) as f64 } }).collect(),
+            share: geo
+                .sites
+                .iter()
+                .map(|s| {
+                    let k = geo.provs[s.prov as usize].k;
+                    if k > 0.0 {
+                        s.ks / k
+                    } else {
+                        1.0 / geo.provs[s.prov as usize].sites.len().max(1) as f64
+                    }
+                })
+                .collect(),
             kmd: t.kmd,
             reach_km: std::array::from_fn(|i| TECHS[i].reach_km),
             yields: std::array::from_fn(|i| TECHS[i].yield_),
@@ -405,7 +767,12 @@ impl SocietyEngine {
             seed: w.seed,
             start,
             tech0: w.civ.tech_tier(lead, start).index(),
-            changes: w.civ.tech_changes(lead, start, to).into_iter().map(|(y, t)| (y, t.index())).collect(),
+            changes: w
+                .civ
+                .tech_changes(lead, start, to)
+                .into_iter()
+                .map(|(y, t)| (y, t.index()))
+                .collect(),
             shocks,
             fill,
         }
@@ -436,19 +803,42 @@ impl SocietyEngine {
         }
         let base = seg.0 - WINDOW;
         let n = (y - seg.0).div_euclid(HORIZON_YEARS).max(0);
-        HistoryOrigin { start: base + n * HORIZON_YEARS, segment: seg.0, cause: if n > 0 { RestartCause::Horizon } else { seg.1 } }
+        HistoryOrigin {
+            start: base + n * HORIZON_YEARS,
+            segment: seg.0,
+            cause: if n > 0 { RestartCause::Horizon } else { seg.1 },
+        }
     }
 
     /// The history at 'year', started at 'anchor'. Snapshots are reused when they lie in the past.
-    fn history(&self, w: &World, gk: &str, geo: &PolityGeo, lead: SpeciesId, anchor: Year, year: Year) -> Hist {
+    fn history(
+        &self,
+        w: &World,
+        gk: &str,
+        geo: &PolityGeo,
+        lead: SpeciesId,
+        anchor: Year,
+        year: Year,
+    ) -> Hist {
         let k = format!("{gk}|{anchor}|{:?}", w.civ.mode);
         let input = self.hist_input(w, geo, lead, anchor, year.max(anchor));
         // A cached run is reusable when every input entry it has already lived through is the same; a
         // run ahead of 'year' rewinds to a kept snapshot (A.3.4 step 10, s04 8.8).
         let same_past = |h: &Hist| {
-            let past = |v: &[(Year, usize)]| v.iter().filter(|x| x.0 <= h.year).copied().collect::<Vec<_>>();
-            let past_s = |v: &[(Year, ShockKind)]| v.iter().filter(|x| x.0 <= h.year).copied().collect::<Vec<_>>();
-            past(&h.input.changes) == past(&input.changes) && past_s(&h.input.shocks) == past_s(&input.shocks)
+            let past = |v: &[(Year, usize)]| {
+                v.iter()
+                    .filter(|x| x.0 <= h.year)
+                    .copied()
+                    .collect::<Vec<_>>()
+            };
+            let past_s = |v: &[(Year, ShockKind)]| {
+                v.iter()
+                    .filter(|x| x.0 <= h.year)
+                    .copied()
+                    .collect::<Vec<_>>()
+            };
+            past(&h.input.changes) == past(&input.changes)
+                && past_s(&h.input.shocks) == past_s(&input.shocks)
         };
         let cached = lock(&self.hists).get(&k).cloned().and_then(|mut h| {
             if h.year > year && !h.restore_to(year) {
@@ -477,21 +867,43 @@ impl SocietyEngine {
     }
 
     /// A sexed person name (s05: `NameRequest::person` with the known person's sex).
-    fn person_name(&self, seed: u64, lang: u32, id: PersonId, sex: we_contracts::scales::Sex) -> String {
-        let req = NameRequest::person(LanguageId::base(WorldSeed(seed), lang), NameKey::person(id), crate::names_sex(sex));
+    fn person_name(
+        &self,
+        seed: u64,
+        lang: u32,
+        id: PersonId,
+        sex: we_contracts::scales::Sex,
+    ) -> String {
+        let req = NameRequest::person(
+            LanguageId::base(WorldSeed(seed), lang),
+            NameKey::person(id),
+            crate::names_sex(sex),
+        );
         match self.names.make(&req) {
             Ok(r) => r.display().to_string(),
-            Err(_) => self.name(seed, lang, NameKind::Person, NameKey::person(id), || format!("N{}", id.0)),
+            Err(_) => self.name(seed, lang, NameKind::Person, NameKey::person(id), || {
+                format!("N{}", id.0)
+            }),
         }
     }
 
-    fn name(&self, seed: u64, lang: u32, kind: NameKind, key: NameKey, fallback: impl FnOnce() -> String) -> String {
-        match self.names.make(&NameRequest::new(LanguageId::base(WorldSeed(seed), lang), kind, key)) {
+    fn name(
+        &self,
+        seed: u64,
+        lang: u32,
+        kind: NameKind,
+        key: NameKey,
+        fallback: impl FnOnce() -> String,
+    ) -> String {
+        match self.names.make(&NameRequest::new(
+            LanguageId::base(WorldSeed(seed), lang),
+            kind,
+            key,
+        )) {
             Ok(r) => r.display().to_string(),
             Err(_) => fallback(),
         }
     }
-
 }
 
 #[cfg(test)]

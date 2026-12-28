@@ -9,26 +9,31 @@ use crate::error::ControlError;
 use crate::places::SiteGraph;
 use crate::stage;
 use std::collections::BTreeMap;
+use we_contracts::actions::{ActionRequest, TargetRef};
 use we_contracts::control::{
-    has_id_text, redact_ids, EntityRef, ExitView, FactValue, Handle, HeldView, KnowledgeView,
-    MenuItem, MoveId, NumericDetail, ObsTick, Observation, ObservationDetail, PendingItem,
-    PerceivedTime, SeenEntity, SelfView, TickMode, TraceView, WhereView, WoundView,
+    has_id_text, redact_ids, EntityRef, ExitView, FactValue, FeltItem, Handle, HeardItem, HeldView,
+    KnowledgeView, MenuItem, MoveId, NewsItem, NumericDetail, ObsTick, Observation,
+    ObservationDetail, PendingItem, PerceivedTime, SeenEntity, SelfView, ServiceView, TickMode,
+    TraceView, WhereView, WoundView,
 };
-use we_contracts::keys::{ControllerId, TopicKey, VerbKey};
-use we_contracts::perception::PerceptSource;
+use we_contracts::keys::{ControllerId, SpecKey, TopicKey, VerbKey};
+use we_contracts::perception::{PerceptSource, Senses, SpeechText};
 use we_contracts::scales::{
-    Band4, BearingKey, Breath, CostClass, EntityKind, FearState, HearLevel, LightView, MoveClass,
-    NeedKey, PainBand, PerceptLevel, Posture, SceneKind, SightLevel, TargetKind, ThingClass,
+    Band4, BearingKey, Breath, CostClass, DoorState, EntityKind, FearState, FeltKind, GestureKind,
+    HearLevel, LightView, MoveClass, NeedKey, PainBand, PendingKind, PerceptLevel, PersonSlot,
+    Posture, SceneKind, SightLevel, SmellLevel, SoundKind, TargetKind, ThingClass, VibrationLevel,
+    Volume,
 };
 use we_contracts::scene::{move_class, move_rank};
-use we_core::id::{ActorId, CreatureId, ItemId, PersonId, PlaceId};
+use we_core::id::{ActorId, CreatureId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::record::EventStore;
 use we_core::time::Span;
 use we_links::Target;
 use we_perception::senses::{perceive_traces, TraceAt};
 use we_space::whereabouts::Spot;
 
-/// Most people shown at a place in the daily mode (\[NEW\]: the nearest by id; a crowd is not a list).
+/// Most people shown at a place in the daily mode (\[NEW\]: the living first, then the dead, by id; a crowd is
+/// not a list).
 pub const SEEN_MAX: usize = 12;
 
 /// \[NEW\] Ways out a full menu of the daily mode keeps: home, work and the place he came from (`ways_out`).
@@ -79,7 +84,7 @@ fn world_key(word: &str) -> Option<HKey> {
 /// A fact key as its knower may see it: the observer's own id is "me", another entity is "n" and
 /// its session handle (the label form of `PersonRef::slug`), and the id of something a session
 /// has no handle for (a site, a scene) is "_".
-fn handle_key(s: &mut Session, me: ActorId, key: &str) -> String {
+pub(crate) fn handle_key(s: &mut Session, me: ActorId, key: &str) -> String {
     const SEPARATORS: [char; 3] = ['.', ':', '-'];
     let mut out = String::with_capacity(key.len());
     for part in key.split_inclusive(SEPARATORS) {
@@ -103,24 +108,151 @@ impl<S: EventStore> Engine<S> {
         other: PersonId,
     ) -> (EntityRef, Option<String>) {
         let h = Handle(s.handle(HKey::Actor(ActorId::Person(other))));
-        let mine = self.st.people.get(me);
-        let theirs = self.st.people.get(other);
-        let household = match (mine, theirs) {
-            (Some(a), Some(b)) => {
-                a.core.head == Some(other)
-                    || b.core.head == Some(me)
-                    || (a.core.head.is_some() && a.core.head == b.core.head)
-            }
-            _ => false,
-        };
-        if household || s.known.contains(&other) {
-            (
-                EntityRef::Known(h),
-                theirs.and_then(|p| p.core.name.clone()),
-            )
+        if we_sim::acquaintance::knows(&self.st, me, other) {
+            let name = self.st.people.get(other).and_then(|p| p.core.name.clone());
+            (EntityRef::Known(h), name)
         } else {
             (EntityRef::Stranger(h), None)
         }
+    }
+
+    /// The reference of any actor: a creature is a stranger.
+    fn actor_ref(&self, s: &mut Session, me: PersonId, a: ActorId) -> (EntityRef, Option<String>) {
+        match a.person() {
+            Some(p) => self.person_ref(s, me, p),
+            None => (EntityRef::Stranger(Handle(s.handle(HKey::Actor(a)))), None),
+        }
+    }
+
+    /// Whom a sound tells the listener of, the one rule for heard and pending rows. Words and a voice are his
+    /// whom he knows, else a stranger's. A mere noise names nobody; only who waits at the door is somebody
+    /// one can speak to, under a handle that is not his own.
+    fn sound_ref(
+        &self,
+        s: &mut Session,
+        me: PersonId,
+        from: ActorId,
+        level: HearLevel,
+        at_door: bool,
+    ) -> (Option<EntityRef>, Option<String>) {
+        if level < HearLevel::Voice {
+            let unseen = at_door.then(|| EntityRef::Stranger(Handle(s.handle(HKey::Unseen(from)))));
+            return (unseen, None);
+        }
+        let (r, name) = self.actor_ref(s, me, from);
+        (Some(r), name)
+    }
+
+    /// The senses of a person who is awake; None for a sleeper, the unconscious and who has no body.
+    pub(crate) fn waking_senses(&self, pid: PersonId) -> Option<Senses> {
+        let b = self.st.people.get(pid)?.body.as_ref()?;
+        // `conscious` is false for the dead too.
+        if !b.vit.conscious() || b.asleep() {
+            return None;
+        }
+        self.person_senses(pid)
+    }
+
+    /// How well a person sees another at his place in the daily mode, by the light, the distance and his
+    /// eyes. Unknown light is dark, as in `where_view`.
+    pub(crate) fn daily_sight(
+        &self,
+        senses: &Senses,
+        lux: Option<f64>,
+        apart: Option<f64>,
+        other: PersonId,
+    ) -> SightLevel {
+        let (Some(lux), Some(d)) = (lux, apart) else {
+            return SightLevel::None;
+        };
+        let height = self
+            .st
+            .people
+            .get(other)
+            .and_then(|p| p.body.as_ref())
+            .map_or(crate::upkeep::DEFAULT_HEIGHT_M, |b| b.profile.cm / 100.0);
+        we_perception::senses::light::sight_level(
+            d,
+            height,
+            lux * senses.lux_factor,
+            1.0,
+            senses.sight,
+            false,
+            true,
+        )
+    }
+
+    /// The rain that falls now, and in the daily mode the thunder of the hour: heard under a roof too. In a
+    /// scene the hazard link gives the thunder.
+    fn sky_sounds(&self, pid: PersonId, site: SiteId, daily: bool) -> Vec<SoundKind> {
+        use we_links::perception::AMBIENT_DB;
+        use we_perception::senses::sound;
+        let Some(loss) = self.waking_senses(pid).and_then(|s| s.hearing_loss_db) else {
+            return Vec::new();
+        };
+        let mm = we_sim::sky::outside_weather(&self.st, &self.or, site, self.st.now)
+            .map_or(0.0, |w| we_sim::sky::wetting_rain(&w));
+        let loud = sound::rain_bg(mm)
+            .is_some_and(|k| sound::hear_level(k.db(), AMBIENT_DB, loss, false) != HearLevel::None);
+        let mut out = Vec::new();
+        if mm >= stage::RAIN_HEARD_MM_H && loud {
+            out.push(SoundKind::Rain);
+        }
+        if daily && we_sim::sky::thunder_at(&self.st, &self.or, site, self.st.now) == Some(true) {
+            out.push(SoundKind::Thunder);
+        }
+        out
+    }
+
+    /// What the person holds, wears and carries, as handles of his own. In a running scene its copy tells who
+    /// holds a thing and how: the registry is older there. The things in the bags he carries follow, so that
+    /// what was put into one can be named again.
+    fn held_view(&self, s: &mut Session, pid: PersonId) -> Result<Vec<HeldView>, ControlError> {
+        let me = ActorId::Person(pid);
+        let run = self
+            .st
+            .people
+            .get(pid)
+            .and_then(|p| p.scene_held)
+            .and_then(|id| self.scenes.get(&id));
+        let mut rows: Vec<(ItemId, SpecKey, PersonSlot)> = Vec::new();
+        let copied = |id: &ItemId| run.is_some_and(|r| r.scene.items.contains_key(id));
+        for it in self.st.items.on(me) {
+            if let we_contracts::items::ItemAt::Person { slot, .. } = it.at {
+                if !copied(&it.id) {
+                    rows.push((it.id, it.spec.clone(), slot));
+                }
+            }
+        }
+        for it in run.iter().flat_map(|r| r.scene.items.values()) {
+            if let (Some(slot), true) = (it.slot, it.holder == Some(me)) {
+                let spec = SpecKey::new(it.spec.as_str())
+                    .map_err(|e| ControlError::Observation(format!("thing: {e:?}")))?;
+                rows.push((it.id, spec, slot));
+            }
+        }
+        rows.sort_by_key(|r| r.0);
+        let mut next = 0;
+        while let Some((id, ..)) = rows.get(next) {
+            let inside: Vec<_> = self
+                .st
+                .items
+                .inside(*id)
+                .into_iter()
+                .filter(|i| !copied(&i.id) && !rows.iter().any(|r| r.0 == i.id))
+                .map(|i| (i.id, i.spec.clone(), PersonSlot::Bag))
+                .collect();
+            rows.extend(inside);
+            next += 1;
+        }
+        Ok(rows
+            .into_iter()
+            .map(|(id, what, slot)| HeldView {
+                thing: Handle(s.handle(HKey::Item(id))),
+                what,
+                slot,
+            })
+            .collect())
     }
 
     fn self_view(
@@ -147,14 +279,10 @@ impl<S: EventStore> Engine<S> {
             needs.insert(NeedKey::Fatigue, band4(nv.exhausted));
             pain = we_body::pain::band(b.pain);
             posture = b.posture;
-            let sb = b.speech_budget(
-                step_s,
-                we_contracts::scales::Volume::Normal,
-                &ctx,
-                &self.or.body,
-            );
-            max_volume = sb.max_volume;
-            syll = Some(sb.syllables);
+            if let Some(sb) = self.budget_of(pid, step_s, Volume::Normal) {
+                max_volume = sb.max_volume;
+                syll = Some(sb.syllables);
+            }
         }
         let (breath, fear) = match scene {
             Some(a) => {
@@ -177,21 +305,30 @@ impl<S: EventStore> Engine<S> {
         let mut wounds: Vec<WoundView> = Vec::new();
         if let Some(b) = self.st.people.get(pid).and_then(|p| p.body.as_ref()) {
             let volume_l = b.blood_volume_l();
-            for w in b.wounds.iter().filter(|w| w.fits_schema() && w.healed < 1.0) {
+            for w in b
+                .wounds
+                .iter()
+                .filter(|w| w.fits_schema() && w.healed < 1.0)
+            {
                 wounds.extend(wound_view(w, volume_l)?);
             }
         }
-        // What the person holds, wears and carries (the item registry), as handles of his own.
-        let mut held: Vec<HeldView> = Vec::new();
-        for it in self.st.items.on(ActorId::Person(pid)) {
-            if let we_contracts::items::ItemAt::Person { slot, .. } = it.at {
-                held.push(HeldView {
-                    thing: Handle(s.handle(HKey::Item(it.id))),
-                    what: it.spec.clone(),
-                    slot,
-                });
-            }
-        }
+        let held = self.held_view(s, pid)?;
+        let today = self.st.clock_of(pid).local(self.st.now).day;
+        let custody = we_sim::law::custody_of(&self.st, pid, today);
+        let service = self
+            .st
+            .society
+            .drafted
+            .contains_key(&pid)
+            .then(|| ServiceView {
+                rank: self
+                    .st
+                    .people
+                    .get(pid)
+                    .and_then(|p| p.ext.squad.as_ref())
+                    .map(|q| q.rank.view()),
+            });
         Ok(SelfView {
             needs,
             pain,
@@ -204,6 +341,8 @@ impl<S: EventStore> Engine<S> {
             coins,
             max_volume,
             speech_syllables: syll,
+            custody,
+            service,
         })
     }
 
@@ -263,7 +402,11 @@ impl<S: EventStore> Engine<S> {
             .traces
             .present(here, self.st.now)
             .into_iter()
-            .map(|t| TraceAt { key: t.key, channel: t.channel, fresh: t.fresh })
+            .map(|t| TraceAt {
+                key: t.key,
+                channel: t.channel,
+                fresh: t.fresh,
+            })
             .collect();
         // Most places have no trace: the senses are worked out only when there is one.
         if present.is_empty() {
@@ -281,16 +424,28 @@ impl<S: EventStore> Engine<S> {
         let place = g.place(here)?;
         let indoors = g.indoors(here);
         let now = self.st.now;
-        // The light at the place, the same the person's acts have (`lux_at`). Unknown light is taken as
-        // dark, as in the dispatch of an act; `note_unknown_light` records the gap when the decision is
-        // applied.
-        let lux = self.lux_at(p.core.site, Some(here));
+        let run = p.scene_held.and_then(|id| self.scenes.get(&id));
+        let me = ActorId::Person(pid);
+        // The light at the place, the same the person's acts have (`lux_at`, on the arena `scene_lux`).
+        // Unknown light is taken as dark, as in the dispatch of an act; `note_unknown_light` records the gap
+        // when the decision is applied.
+        let lux = match run {
+            Some(r) => self.scene_lux(r, me),
+            None => self.lux_at(p.core.site, Some(here)),
+        };
         let light = match self.lux_of(p.core.site, now).map(stage::light_view) {
             None => LightView::Dark,
             Some(_) if indoors => lux.map_or(LightView::Dark, stage::light_view),
-            Some(open) => place
-                .sky_light
-                .map_or(open, |share| stage::canopy_light(open, share)),
+            Some(open) => {
+                let sky = place
+                    .sky_light
+                    .map_or(open, |share| stage::canopy_light(open, share));
+                // What fires add to the sky here.
+                let lit = lux
+                    .zip(self.sky_lux_at(p.core.site, Some(here)))
+                    .filter(|(l, s)| *l > *s + 1e-9);
+                lit.map_or(sky, |(l, _)| sky.max(stage::light_view(l)))
+            }
         };
         let weather = we_sim::sky::outside_weather(&self.st, &self.or, p.core.site, now);
         let warmth = weather.map(|w| stage::warmth_view(w.air_c));
@@ -306,10 +461,9 @@ impl<S: EventStore> Engine<S> {
                 }),
             )
         };
-        // Exits (w3 3.4): the door state of the link (the scene door as the scene has it) and,
-        // on the arena, the bearing of the door from the person's facing.
-        let run = p.scene_held.and_then(|id| self.scenes.get(&id));
-        let me = ActorId::Person(pid);
+        // Exits (w3 3.4): the door of the link as it is now (a scene changes the same mark) and, on the arena,
+        // the bearing of the door of the scene place from the person's facing.
+        let own_door = run.filter(|r| r.spec.place == here && indoors);
         let exits = g
             .neighbours(here)
             .into_iter()
@@ -320,27 +474,12 @@ impl<S: EventStore> Engine<S> {
                     .iter()
                     .find(|l| (l.a == here && l.b == to) || (l.b == here && l.a == to))
                     .and_then(|l| l.door_id);
-                let mut door = door_id.and_then(|d| g.graph.door(d).ok().map(|d| d.state));
-                let mut bearing = None;
-                if let (Some(run), Some(_)) = (run, door_id) {
-                    let sc = &run.scene;
-                    if let Some(dxy) = sc.door_xy {
-                        door = Some(if sc.door_open {
-                            we_contracts::scales::DoorState::Open
-                        } else if door == Some(we_contracts::scales::DoorState::Locked) {
-                            we_contracts::scales::DoorState::Locked
-                        } else {
-                            we_contracts::scales::DoorState::Closed
-                        });
-                        if let Some(x) = sc.actors.get(&me) {
-                            if let Some(pos) = x.pos {
-                                let rel = stage::facing(pos, dxy) - x.facing.deg();
-                                bearing =
-                                    Some(we_contracts::scales::BearingKey::from_relative_deg(rel));
-                            }
-                        }
-                    }
-                }
+                let door = door_id.map(|d| self.st.marks.door_now(d));
+                let bearing = own_door.filter(|_| door_id.is_some()).and_then(|run| {
+                    let x = run.scene.actors.get(&me)?;
+                    let rel = stage::facing(x.pos?, run.scene.door_xy?) - x.facing.deg();
+                    Some(BearingKey::from_relative_deg(rel))
+                });
                 ExitView {
                     exit: EntityRef::Place(Handle(s.handle(HKey::Place(to)))),
                     kind,
@@ -370,7 +509,8 @@ impl<S: EventStore> Engine<S> {
     /// `AgentPort` of this moment. The port knows people by the slug inside a fact key and the
     /// world keys them by actor id; here every such id becomes a handle of this session, in
     /// `about` and in the key. Only the `Display` form of an id is recognised, so every writer of
-    /// a fact key must use it. `names` are the names already perceived in this observation.
+    /// a fact key must use it. `names` are the names already perceived in this observation; to these come
+    /// all acquaintances.
     fn knowledge_view(
         &self,
         s: &mut Session,
@@ -379,22 +519,24 @@ impl<S: EventStore> Engine<S> {
     ) -> Result<KnowledgeView, ControlError> {
         let me = ActorId::Person(pid);
         let port = self.st.knowledge.port(me, self.st.now);
-        let mut view = port.knowledge_view(self.cfg.knowledge_limit, &mut |slug: &str| {
-            match world_key(slug)? {
-                HKey::Actor(a) if a == me => Some(EntityRef::Me),
-                HKey::Actor(ActorId::Person(p)) => {
-                    let (who, name) = self.person_ref(s, pid, p);
-                    if let (EntityRef::Known(h), Some(n)) = (who, name) {
-                        names.insert(h, n);
+        let mut view =
+            port.knowledge_view(
+                self.cfg.knowledge_limit,
+                &mut |slug: &str| match world_key(slug)? {
+                    HKey::Actor(a) if a == me => Some(EntityRef::Me),
+                    HKey::Actor(ActorId::Person(p)) => {
+                        let (who, name) = self.person_ref(s, pid, p);
+                        if let (EntityRef::Known(h), Some(n)) = (who, name) {
+                            names.insert(h, n);
+                        }
+                        Some(who)
                     }
-                    Some(who)
-                }
-                k @ HKey::Actor(ActorId::Creature(_)) => {
-                    Some(EntityRef::Stranger(Handle(s.handle(k))))
-                }
-                HKey::Item(_) | HKey::Place(_) => None,
-            }
-        });
+                    k @ HKey::Actor(ActorId::Creature(_)) => {
+                        Some(EntityRef::Stranger(Handle(s.handle(k))))
+                    }
+                    HKey::Item(_) | HKey::Place(_) | HKey::Unseen(_) | HKey::Site(_) => None,
+                },
+            );
         for f in &mut view.facts {
             if has_id_text(f.key.as_str()) {
                 f.key = TopicKey::new(handle_key(s, me, f.key.as_str()))
@@ -409,30 +551,117 @@ impl<S: EventStore> Engine<S> {
         }
         // A name perceived now wins over a remembered one.
         view.names.extend(names);
+        // Everybody he knows by name, also out of sight, so that he can name and address them. After the
+        // facts: the handles already given keep their numbers.
+        for p in we_sim::acquaintance::known_to(&self.st, pid) {
+            if let Some(n) = self.st.people.get(p).and_then(|x| x.core.name.clone()) {
+                let h = Handle(s.handle(HKey::Actor(ActorId::Person(p))));
+                view.names.insert(h, n);
+            }
+        }
         Ok(view)
     }
 
-    /// \[NEW\] The place the person was at before `here`, by his trail of the last two days.
-    fn came_from(&self, pid: PersonId, here: PlaceId) -> Option<PlaceId> {
-        let (me, now, seen) = (ActorId::Person(pid), self.st.now, &self.st.whereabouts);
-        seen.moves_between(me, now.saturating_add(Span::std_days(-2)), now.saturating_add(Span(1)))
+    /// The rows for the doors in reach: that of an indoor place he is in, and those of his home and his
+    /// workplace beside him. Only what the door and his keys allow is offered.
+    fn door_drafts(
+        &self,
+        s: &mut Session,
+        pid: PersonId,
+        g: &SiteGraph,
+        here: PlaceId,
+    ) -> Vec<Draft> {
+        let me = ActorId::Person(pid);
+        let visitors = self
+            .st
+            .people
+            .get(pid)
+            .and_then(|p| p.scene_held)
+            .and_then(|id| self.scenes.get(&id))
+            .is_some_and(|r| !r.at_door.is_empty());
+        let has_door = |place: PlaceId| {
+            let d = we_sim::marks::door_of(place);
+            g.graph
+                .links
+                .iter()
+                .any(|l| (l.a == here || l.b == here) && l.door_id == Some(d))
+        };
+        let near = g.neighbours(here);
+        let mut places: Vec<PlaceId> = Vec::new();
+        if g.indoors(here) {
+            places.push(here);
+        }
+        for p in [g.home_of.get(&pid), g.work_of.get(&pid)]
             .into_iter()
-            .rev()
-            .find_map(|t| match seen.spot_at(me, t.saturating_add(Span(-1))) {
-                Some(Spot::At(p)) if p != here => Some(p),
-                _ => None,
-            })
+            .flatten()
+        {
+            if near.iter().any(|(to, _)| to == p) && !places.contains(p) {
+                places.push(*p);
+            }
+        }
+        places.retain(|p| has_door(*p));
+        let mut out = Vec::new();
+        for place in places {
+            let d = we_sim::marks::door_of(place);
+            let verbs: &[&str] = match self.st.marks.door_now(d) {
+                DoorState::Open => &["close"],
+                DoorState::Closed => &["open", "lock"],
+                DoorState::Locked => &["unlock"],
+            };
+            for verb in verbs.iter().copied() {
+                if we_sim::ports::door_result(&self.st, &self.or, me, d, verb).is_err() {
+                    continue;
+                }
+                out.push(Draft {
+                    verb: verb.to_string(),
+                    class: move_class(false, None, Some(verb)),
+                    target: Some(EntityRef::Place(Handle(s.handle(HKey::Place(place))))),
+                    target_kind: TargetKind::Door,
+                    cost: CostClass::Moments,
+                    urgent: visitors && matches!(verb, "open" | "unlock"),
+                    kind: MenuKind::Door {
+                        verb: verb.to_string(),
+                        place,
+                    },
+                });
+            }
+        }
+        out
+    }
+
+    /// \[NEW\] The place the person was at before `here`, by his trail of the last two days.
+    pub(crate) fn came_from(&self, pid: PersonId, here: PlaceId) -> Option<PlaceId> {
+        let (me, now, seen) = (ActorId::Person(pid), self.st.now, &self.st.whereabouts);
+        seen.moves_between(
+            me,
+            now.saturating_add(Span::std_days(-2)),
+            now.saturating_add(Span(1)),
+        )
+        .into_iter()
+        .rev()
+        .find_map(|t| match seen.spot_at(me, t.saturating_add(Span(-1))) {
+            Some(Spot::At(p)) if p != here => Some(p),
+            _ => None,
+        })
     }
 
     /// \[NEW\] The places next to `here` in the order the menu offers them: his home, his workplace, the
     /// place he came from, then the others as the graph has them.
     fn ways_out(&self, pid: PersonId, g: &SiteGraph, here: PlaceId) -> Vec<PlaceId> {
-        let first = [g.home_of.get(&pid).copied(), g.work_of.get(&pid).copied(), self.came_from(pid, here)];
+        let first = [
+            g.home_of.get(&pid).copied(),
+            g.work_of.get(&pid).copied(),
+            self.came_from(pid, here),
+        ];
         let mut out: Vec<PlaceId> = g.neighbours(here).into_iter().map(|(to, _)| to).collect();
-        out.sort_by_key(|to| first.iter().position(|p| *p == Some(*to)).unwrap_or(first.len()));
+        out.sort_by_key(|to| {
+            first
+                .iter()
+                .position(|p| *p == Some(*to))
+                .unwrap_or(first.len())
+        });
         out
     }
-
 }
 
 #[cfg(test)]

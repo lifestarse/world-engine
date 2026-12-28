@@ -66,6 +66,7 @@ fn speech(act: SpeechAct, text: Option<&str>, to: Option<EntityRef>) -> Intent {
         to: to.map(SpeechTo::One),
         lang: None,
         about: None,
+        content: None,
     });
     i
 }
@@ -89,7 +90,10 @@ fn a_two_person_talk_menu_has_at_least_can_min_rows() {
     let p = people(&e);
     let c = e.attach(p[0], ControlMode::External).unwrap();
     open_talk(&mut e, "t.menu", &[p[0], p[1]], 6);
-    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().stopped, StopReason::NeedDecision);
+    assert_eq!(
+        e.run_until_decision(Span::minutes(5)).unwrap().stopped,
+        StopReason::NeedDecision
+    );
     let obs = e.observe(c).unwrap();
     assert!(obs.menu.len() >= CAN_MIN, "{:?}", obs.menu);
     assert!(obs.menu.len() <= we_contracts::scene::CAN_MAX);
@@ -110,7 +114,10 @@ fn an_npc_answers_every_question_even_with_the_same_line() {
     let p = people(&e);
     let c = e.attach(p[0], ControlMode::External).unwrap();
     let id = open_talk(&mut e, "t.ask", &[p[0], p[1]], 20);
-    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().stopped, StopReason::NeedDecision);
+    assert_eq!(
+        e.run_until_decision(Span::minutes(5)).unwrap().stopped,
+        StopReason::NeedDecision
+    );
     let him = e
         .observe(c)
         .unwrap()
@@ -119,7 +126,11 @@ fn an_npc_answers_every_question_even_with_the_same_line() {
         .find(|s| s.kind == EntityKind::Person)
         .map(|s| s.who)
         .unwrap();
-    for q in ["Where is the well", "Who owns the mill", "When is the market"] {
+    for q in [
+        "Where is the well",
+        "Who owns the mill",
+        "When is the market",
+    ] {
         e.submit(c, speech(SpeechAct::Question, Some(q), Some(him)))
             .unwrap();
         e.run_until_decision(Span::minutes(5)).unwrap();
@@ -128,7 +139,11 @@ fn an_npc_answers_every_question_even_with_the_same_line() {
     }
     // Three questions, three answers (all "I do not know."): a line said in another moment is
     // not a simultaneous duplicate.
-    assert!(utterances_of(&e, id, p[1]) >= 3, "{}", utterances_of(&e, id, p[1]));
+    assert!(
+        utterances_of(&e, id, p[1]) >= 3,
+        "{}",
+        utterances_of(&e, id, p[1])
+    );
 }
 
 #[test]
@@ -138,8 +153,12 @@ fn speech_without_words_is_voiced_by_the_act_line() {
     let p = people(&e);
     let c = e.attach(p[0], ControlMode::External).unwrap();
     let id = open_talk(&mut e, "t.mute", &[p[0], p[1]], 6);
-    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().stopped, StopReason::NeedDecision);
-    e.submit(c, speech(SpeechAct::Greeting, None, None)).unwrap();
+    assert_eq!(
+        e.run_until_decision(Span::minutes(5)).unwrap().stopped,
+        StopReason::NeedDecision
+    );
+    e.submit(c, speech(SpeechAct::Greeting, None, None))
+        .unwrap();
     e.run_until_decision(Span::minutes(5)).unwrap();
     assert_eq!(utterances_of(&e, id, p[0]), 1);
 }
@@ -152,7 +171,8 @@ fn the_npc_policy_as_a_controller_speaks() {
     // A talker who speaks at any urge (this cold, uneasy body would otherwise keep quiet).
     let mut pol = NpcPolicy::new(1.0);
     pol.weights.speak_at = 0.0;
-    e.attach(p[0], ControlMode::Scripted(Box::new(pol))).unwrap();
+    e.attach(p[0], ControlMode::Scripted(Box::new(pol)))
+        .unwrap();
     let id = open_talk(&mut e, "t.policy", &[p[0], p[1]], 6);
     e.run_until_decision(Span::minutes(10)).unwrap();
     assert!(utterances_of(&e, id, p[0]) >= 1);
@@ -170,7 +190,10 @@ fn closing_one_scene_keeps_the_decisions_given_in_another() {
     let c2 = e.attach(p[2], ControlMode::External).unwrap();
     open_talk(&mut e, "t.a", &[p[0], p[1]], 10);
     let b = open_talk(&mut e, "t.b", &[p[2], p[3]], 10);
-    assert_eq!(e.run_until_decision(Span::minutes(5)).unwrap().stopped, StopReason::NeedDecision);
+    assert_eq!(
+        e.run_until_decision(Span::minutes(5)).unwrap().stopped,
+        StopReason::NeedDecision
+    );
     let w = e.waiting();
     assert!(w.contains(&c0) && w.contains(&c2), "{w:?}");
     e.submit(c2, Intent::wait()).unwrap();
@@ -231,7 +254,10 @@ fn a_failed_journal_commit_fails_advance_and_refuses_inputs_until_a_commit_succe
     let (now, fp) = (e.now(), fingerprint_of(&e));
     let who = e.info().head.unwrap();
     let refused = e.attach(who, ControlMode::External);
-    assert!(matches!(refused, Err(AttachError::Commit(_))), "{refused:?}");
+    assert!(
+        matches!(refused, Err(AttachError::Commit(_))),
+        "{refused:?}"
+    );
     assert_eq!((e.now(), fingerprint_of(&e)), (now, fp));
     assert!(e.degraded().is_some());
     // The store works again: the next input commits the kept rows first, then runs.
@@ -263,7 +289,10 @@ fn a_failed_journal_commit_fails_submit() {
     assert_eq!(e.head(), head, "the submitted intent is not durable");
     // Refused while degraded (the retry fails too).
     let refused = e.defer(c);
-    assert!(matches!(refused, Err(ControlError::Commit(_))), "{refused:?}");
+    assert!(
+        matches!(refused, Err(ControlError::Commit(_))),
+        "{refused:?}"
+    );
     // The store works again: the next input commits the kept rows first, then runs.
     e.run_until_decision(Span::hours(1)).unwrap();
     assert!(e.degraded().is_none());
@@ -284,11 +313,21 @@ fn a_rollback_is_refused_while_a_failed_commit_cannot_be_retried() {
     e.advance(Span::hours(1)).unwrap();
     let sp = e.save_point().unwrap();
     store.0.borrow_mut().fail_next_appends(2);
-    assert!(matches!(e.advance(Span::hours(1)), Err(EngineError::Commit(_))));
+    assert!(matches!(
+        e.advance(Span::hours(1)),
+        Err(EngineError::Commit(_))
+    ));
     let (now, fp) = (e.now(), fingerprint_of(&e));
     let refused = e.rollback(sp);
-    assert!(matches!(refused, Err(RollbackError::Commit(_))), "{refused:?}");
-    assert_eq!((e.now(), fingerprint_of(&e)), (now, fp), "a refused rollback changes nothing");
+    assert!(
+        matches!(refused, Err(RollbackError::Commit(_))),
+        "{refused:?}"
+    );
+    assert_eq!(
+        (e.now(), fingerprint_of(&e)),
+        (now, fp),
+        "a refused rollback changes nothing"
+    );
     // The store works again: the kept rows are committed first, then the world goes back.
     e.rollback(sp).unwrap();
     assert!(e.degraded().is_none());
@@ -303,7 +342,10 @@ fn a_read_only_engine_advances_in_memory_without_a_commit_error() {
     let t0 = ro.now();
     let r = ro.advance(Span::hours(1)).unwrap();
     assert_eq!(r.now, t0.saturating_add(Span::hours(1)));
-    assert!(ro.degraded().is_none(), "nothing is committed by design: not degraded");
+    assert!(
+        ro.degraded().is_none(),
+        "nothing is committed by design: not degraded"
+    );
     assert!(ro.close().is_err(), "an explicit commit is still refused");
 }
 
@@ -323,6 +365,8 @@ fn free_acts_give_the_same_world_across_a_reopen() {
                     class,
                     roles: Default::default(),
                     amount: None,
+                    topic: None,
+                    due_days: None,
                 }),
                 ..Intent::wait()
             },

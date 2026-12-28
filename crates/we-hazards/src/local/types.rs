@@ -10,7 +10,8 @@ use we_core::id::PlaceId;
 pub type WorldDay = i64;
 /// Minute within a world day (may exceed the day: tsunami arrivals).
 pub type DayMinute = i64;
-/// Absolute world minute: day * day_min + minute.
+/// Minute of the ledger grid: day * day_min + minute; only `DayClock::ledger_minute` and `ledger_instant` turn it
+/// from and into an instant.
 pub type AbsMinute = i64;
 
 /// One hour of weather (p4); missing numeric fields read as 0.
@@ -34,43 +35,25 @@ pub struct HazardHour {
     pub cloud: f64,
     pub fog: bool,
     pub sun_elevation_deg: f64,
+    /// \[NEW\] Star flux at the planet in this hour, over the solar constant.
+    pub flux_ratio: f64,
 }
 
 impl HazardHour {
     /// A calm dry hour at the Earth's sea level (tests and fixtures).
     pub fn calm(temp_c: f64, rh_pct: f64) -> HazardHour {
-        HazardHour { temp_c, rh_pct, vapor_hpa: 8.0, pressure_hpa: 1013.25, ..HazardHour::default() }
-    }
-    /// The environment crate's row (snow melt step). The weather engine's split of rain and snow is a
-    /// logistic that never reaches 0, so every rain holds a trace of snow: at the rain end of the split
-    /// (`SNOW_KIND_SHARE`) it counts as rain and never lies (DECISIONS.md 57).
-    pub fn to_environ(&self) -> we_environ::weather::WeatherHour {
-        let fin = |x: f64| if x.is_finite() { x } else { 0.0 };
-        let pos = |x: f64| if x.is_finite() && x > 0.0 { x } else { 0.0 };
-        let (rain, snow) = (pos(self.rain_mm), pos(self.snow_mm));
-        let trace = snow <= (1.0 - we_sky::weather::extras::SNOW_KIND_SHARE) * (rain + snow);
-        let (rain_mm, snow_mm) = if trace { (rain + snow, 0.0) } else { (rain, snow) };
-        we_environ::weather::WeatherHour {
-            temp_c: fin(self.temp_c),
-            vapor_hpa: pos(self.vapor_hpa),
-            // As it is: 0 is no air, and a pressure that is no number stops the step of the hour.
-            pressure_hpa: self.pressure_hpa,
-            wind_ms: pos(self.wind_ms),
-            wind_from_deg: fin(self.wind_dir_deg),
-            gust_ms: pos(self.gust_ms),
-            cloud: pos(self.cloud),
-            fog: self.fog,
-            rain_mm,
-            snow_mm,
-            sun_elev_deg: fin(self.sun_elevation_deg),
-            rh: if self.rh_pct.is_finite() { Some((self.rh_pct / 100.0).clamp(0.0, 1.0)) } else { None },
-            feels_like_c: None,
+        HazardHour {
+            temp_c,
+            rh_pct,
+            vapor_hpa: 8.0,
+            pressure_hpa: 1013.25,
+            flux_ratio: 1.0,
+            ..HazardHour::default()
         }
     }
-}
-
-impl From<&we_sky::weather::engine::HourWeather> for HazardHour {
-    fn from(h: &we_sky::weather::engine::HourWeather) -> HazardHour {
+    /// The row of an hour of the weather engine under the light of that hour (`flux_ratio`: star flux at the
+    /// planet over the solar constant). Without its light no row can be made.
+    pub fn of_hour(h: &we_sky::weather::engine::HourWeather, flux_ratio: f64) -> HazardHour {
         HazardHour {
             temp_c: h.temp_c,
             rh_pct: h.rh_pct,
@@ -87,7 +70,72 @@ impl From<&we_sky::weather::engine::HourWeather> for HazardHour {
             cloud: h.cloud,
             fog: h.fog,
             sun_elevation_deg: h.sun_elevation_deg,
+            flux_ratio,
         }
+    }
+    /// The environment crate's row (snow melt step). The weather engine's split of rain and snow is a
+    /// logistic that never reaches 0, so every rain holds a trace of snow: at the rain end of the split
+    /// (`SNOW_KIND_SHARE`) it counts as rain and never lies (DECISIONS.md 57).
+    pub fn to_environ(&self) -> we_environ::weather::WeatherHour {
+        let fin = |x: f64| if x.is_finite() { x } else { 0.0 };
+        let pos = |x: f64| if x.is_finite() && x > 0.0 { x } else { 0.0 };
+        let (rain, snow) = (pos(self.rain_mm), pos(self.snow_mm));
+        let trace = snow <= (1.0 - we_sky::weather::extras::SNOW_KIND_SHARE) * (rain + snow);
+        let (rain_mm, snow_mm) = if trace {
+            (rain + snow, 0.0)
+        } else {
+            (rain, snow)
+        };
+        we_environ::weather::WeatherHour {
+            temp_c: fin(self.temp_c),
+            vapor_hpa: pos(self.vapor_hpa),
+            // As it is: 0 is no air, and a pressure that is no number stops the step of the hour.
+            pressure_hpa: self.pressure_hpa,
+            wind_ms: pos(self.wind_ms),
+            wind_from_deg: fin(self.wind_dir_deg),
+            gust_ms: pos(self.gust_ms),
+            cloud: pos(self.cloud),
+            fog: self.fog,
+            rain_mm,
+            snow_mm,
+            sun_elev_deg: fin(self.sun_elevation_deg),
+            rh: if self.rh_pct.is_finite() {
+                Some((self.rh_pct / 100.0).clamp(0.0, 1.0))
+            } else {
+                None
+            },
+            feels_like_c: None,
+        }
+    }
+}
+
+/// \[NEW\] The hours that start within one local day. Row h starts at minute first_min + 60 h of the day.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DayHours {
+    pub first_min: DayMinute,
+    pub rows: Vec<HazardHour>,
+}
+
+impl DayHours {
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+    /// Minute of the day at which row h starts, within a day of `day_min` minutes.
+    pub fn minute(&self, h: usize, day_min: i64) -> DayMinute {
+        (self.first_min + 60 * h as i64).min(day_min.max(1) - 1)
+    }
+    /// Row of the minute m; a minute before the first row has the first, one after the last the last. None: no rows.
+    pub fn row_at(&self, m: DayMinute) -> Option<usize> {
+        let last = self.rows.len().checked_sub(1)?;
+        Some((((m - self.first_min).max(0) / 60) as usize).min(last))
+    }
+}
+
+/// Rows from minute 0 on (tests, and sources of weather without an hour grid of their own).
+impl From<Vec<HazardHour>> for DayHours {
+    fn from(rows: Vec<HazardHour>) -> DayHours {
+        DayHours { first_min: 0, rows }
     }
 }
 
@@ -100,6 +148,23 @@ pub struct MonthClimate {
     pub spi3: f64,
     /// Months of the planet's year (its calendar); 0 = not known.
     pub months_per_year: f64,
+}
+
+impl MonthClimate {
+    /// \[NEW\] Share of the crop lost to drought in this month, 0 outside a drought (spi3 > -1). `t_mean_c` and
+    /// `precip_mm_y` are the climate of the place: the month's part of what a crop can use in a year is its part of
+    /// the potential evapotranspiration.
+    pub fn crop_loss(&self, t_mean_c: f64, precip_mm_y: f64) -> f64 {
+        if !(self.spi3 <= -1.0) {
+            return 0.0;
+        }
+        let need = if precip_mm_y > 0.0 {
+            self.norm_precip_mm * we_planet::pet_mm_y(t_mean_c) / precip_mm_y
+        } else {
+            0.0
+        };
+        crate::physics::crop_loss(self.precip_mm, self.norm_precip_mm, need)
+    }
 }
 
 /// One tracked wildfire.
@@ -224,24 +289,98 @@ pub enum IgnitionCause {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HazardKind {
-    Quake { mw: f64, dist_km: f64, mmi: f64, collapse: f64, main: bool, level: u8 },
-    Tsunami { wave_m: f64, death: f64, mw: f64 },
-    Eruption { vei: f64, dist_km: f64, wet: bool, ash_m: f64, collapse: f64, pyro: bool, death: f64 },
-    VolcanoSigns { days_left: u32, dist_km: f64 },
-    Landslide { n: u32, roll: f64 },
-    Mudflow { n: u32, roll: f64 },
-    Avalanche { n: u32, roll: f64 },
+    Quake {
+        mw: f64,
+        dist_km: f64,
+        mmi: f64,
+        collapse: f64,
+        main: bool,
+        level: u8,
+    },
+    Tsunami {
+        wave_m: f64,
+        death: f64,
+    },
+    /// \[NEW\] An explosion of the planet schedule: `death` is the share of the people it kills, those under fallen
+    /// buildings among them; `collapse` is the share of light timber houses it brings down.
+    Blast {
+        psi: f64,
+        death: f64,
+        collapse: f64,
+        level: u8,
+    },
+    Eruption {
+        vei: f64,
+        dist_km: f64,
+        wet: bool,
+        ash_m: f64,
+        collapse: f64,
+        pyro: bool,
+        death: f64,
+    },
+    VolcanoSigns {
+        days_left: u32,
+        dist_km: f64,
+    },
+    Landslide {
+        n: u32,
+        roll: f64,
+    },
+    Mudflow {
+        n: u32,
+        roll: f64,
+    },
+    Avalanche {
+        n: u32,
+        roll: f64,
+    },
     /// `gust_ms` is the gust in air of the reference density of the damage curves that presses as hard as the
     /// strongest gust of the day did (`physics::sky::equal_pressure_gust`); the raw one is `DaySummary::gust_max`.
-    Storm { gust_ms: f64, level: u8, trees: f64, cover: f64 },
-    Flood { depth_m: f64, rise_m_h: f64, fast: bool, onset: bool, flow_ms: f64 },
-    Thunder { hours: u32, ng: f64 },
-    LightningFire { roll: f64 },
-    Wildfire { fire: String, dist_km: f64, bearing: f64, cause: IgnitionCause },
-    WildfireReach { fire: String, fuel: Fuel, moisture: f64, ros: f64, bearing: f64, bldg_p: f64 },
-    HouseFire { place: PlaceId },
-    Drought { loss: f64, spi3: f64 },
-    DroughtEnd { spi3: f64 },
+    Storm {
+        gust_ms: f64,
+        level: u8,
+        trees: f64,
+        cover: f64,
+    },
+    /// `depth_m` is the depth at the lowest ground of the settlement; at another spot it is `flood_depth_at`.
+    Flood {
+        depth_m: f64,
+        rise_m_h: f64,
+        fast: bool,
+        onset: bool,
+        flow_ms: f64,
+    },
+    Thunder {
+        hours: u32,
+        ng: f64,
+    },
+    LightningFire {
+        roll: f64,
+    },
+    Wildfire {
+        fire: String,
+        dist_km: f64,
+        bearing: f64,
+        cause: IgnitionCause,
+    },
+    WildfireReach {
+        fire: String,
+        fuel: Fuel,
+        moisture: f64,
+        ros: f64,
+        bearing: f64,
+        bldg_p: f64,
+    },
+    HouseFire {
+        place: PlaceId,
+    },
+    Drought {
+        loss: f64,
+        spi3: f64,
+    },
+    DroughtEnd {
+        spi3: f64,
+    },
 }
 
 impl HazardKind {
@@ -250,6 +389,7 @@ impl HazardKind {
         match self {
             HazardKind::Quake { .. } => "quake",
             HazardKind::Tsunami { .. } => "tsunami",
+            HazardKind::Blast { .. } => "blast",
             HazardKind::Eruption { .. } => "eruption",
             HazardKind::VolcanoSigns { .. } => "volcano_signs",
             HazardKind::Landslide { .. } => "landslide",
@@ -270,6 +410,7 @@ impl HazardKind {
         match self {
             HazardKind::Quake { .. } => HazardCause::Quake,
             HazardKind::Tsunami { .. } => HazardCause::Tsunami,
+            HazardKind::Blast { .. } => HazardCause::Blast,
             HazardKind::Eruption { .. } | HazardKind::VolcanoSigns { .. } => HazardCause::Eruption,
             HazardKind::Landslide { .. } => HazardCause::Landslide,
             HazardKind::Mudflow { .. } => HazardCause::Mudflow,
@@ -302,6 +443,19 @@ impl HazardEvent {
     pub fn end(&self) -> AbsMinute {
         self.start + self.dur_min
     }
+    /// \[NEW\] The sequence an aftershock belongs to: the id of its planet event, or "as{day}" of a local main
+    /// shock. None for every other event.
+    pub fn sequence(&self) -> Option<String> {
+        if !matches!(self.data, HazardKind::Quake { main: false, .. }) {
+            return None;
+        }
+        let sub = self.id.splitn(3, '.').nth(2)?;
+        let head = sub
+            .split_once("/aftershock")
+            .map(|x| x.0)
+            .or_else(|| sub.split_once('.').map(|x| x.0));
+        Some(head.unwrap_or(sub).to_string())
+    }
 }
 
 /// Causes of hazard harm and damage.
@@ -320,6 +474,7 @@ pub enum HazardCause {
     Wildfire,
     HouseFire,
     Drought,
+    Blast,
 }
 
 /// Wind collapse model (s10 9.8).
@@ -366,8 +521,6 @@ pub struct HazardParams {
     pub routing_lag_h: Option<f64>,
     /// Python wildfire extinction (slow fuel vs the burning fuel's Mx, s10 9.3).
     pub legacy_extinction: bool,
-    /// Signal only the nearest future eruption (Python, s10 9.7).
-    pub legacy_signs: bool,
 }
 
 impl Default for HazardParams {
@@ -384,7 +537,6 @@ impl Default for HazardParams {
             flash_exponent: None,
             routing_lag_h: None,
             legacy_extinction: false,
-            legacy_signs: false,
         }
     }
 }
@@ -392,12 +544,19 @@ impl Default for HazardParams {
 impl HazardParams {
     /// Python-parity profile.
     pub fn legacy() -> HazardParams {
-        HazardParams { wind: WindFragility::Legacy, trees: TreeChoice::Legacy, legacy_extinction: true, legacy_signs: true, ..HazardParams::default() }
+        HazardParams {
+            wind: WindFragility::Legacy,
+            trees: TreeChoice::Legacy,
+            legacy_extinction: true,
+            ..HazardParams::default()
+        }
     }
     /// The defaults with the values the owner set in the config. An unset grain elasticity keeps the
     /// \[NEW\] default (s10 3.10); one that the rule of the section (`HazardsConfig::validate`) refuses is an
     /// error, never the default.
-    pub fn from_config(c: &we_contracts::config::HazardsConfig) -> Result<HazardParams, ConfigError> {
+    pub fn from_config(
+        c: &we_contracts::config::HazardsConfig,
+    ) -> Result<HazardParams, ConfigError> {
         if let Some(e) = c.validate().into_iter().next() {
             return Err(e);
         }
@@ -426,15 +585,74 @@ mod tests {
     use we_contracts::config::HazardsConfig;
 
     #[test]
+    fn an_aftershock_names_its_sequence() {
+        let ev = |id: &str, main: bool| HazardEvent {
+            id: id.into(),
+            day: 5,
+            minute: 0,
+            dur_min: 1,
+            near: true,
+            start: 7200,
+            data: HazardKind::Quake {
+                mw: 5.0,
+                dist_km: 10.0,
+                mmi: 6.0,
+                collapse: 0.0,
+                main,
+                level: 1,
+            },
+        };
+        assert_eq!(
+            ev("quake.d5.as3.12", false).sequence().as_deref(),
+            Some("as3")
+        );
+        assert_eq!(
+            ev("quake.d5.eq1@-2#7/aftershock14", false)
+                .sequence()
+                .as_deref(),
+            Some("eq1@-2#7")
+        );
+        assert_eq!(
+            ev("quake.d5.F0:earthquake/aftershock0", false)
+                .sequence()
+                .as_deref(),
+            Some("F0:earthquake")
+        );
+        assert_eq!(ev("quake.d5.main", true).sequence(), None);
+        let wave = HazardEvent {
+            data: HazardKind::Tsunami {
+                wave_m: 3.0,
+                death: 0.1,
+            },
+            ..ev("tsunami.d5.x", true)
+        };
+        assert_eq!((wave.sequence(), wave.data.code()), (None, "tsunami"));
+    }
+
+    #[test]
     fn the_configured_grain_elasticity_sets_the_drought_price() {
-        let params = |e: Option<f64>| HazardParams::from_config(&HazardsConfig { grain_demand_elasticity: e });
+        let params = |e: Option<f64>| {
+            HazardParams::from_config(&HazardsConfig {
+                grain_demand_elasticity: e,
+            })
+        };
         assert_eq!(params(None), Ok(HazardParams::default()));
         let set = params(Some(-0.6)).unwrap();
-        assert_eq!(set, HazardParams { grain_elasticity: -0.6, ..HazardParams::default() });
+        assert_eq!(
+            set,
+            HazardParams {
+                grain_elasticity: -0.6,
+                ..HazardParams::default()
+            }
+        );
         // half the harvest lost: 0.5^(1/-0.6) = 3.17, not the 10.08 of the default -0.3
         assert!((drought_price_factor(0.5, set.grain_elasticity) - 3.1748).abs() < 1e-3);
         for bad in [0.0, 0.3, f64::NAN, f64::NEG_INFINITY, -0.001, -1e-300] {
-            assert_eq!(params(Some(bad)).unwrap_err().key, "hazards.grain_demand_elasticity", "{bad}");
+            assert_eq!(
+                params(Some(bad)).unwrap_err().key,
+                "hazards.grain_demand_elasticity",
+                "{bad}"
+            );
         }
     }
 
@@ -444,7 +662,9 @@ mod tests {
     fn every_accepted_grain_elasticity_gives_a_finite_drought_price() {
         let (mut e, mut accepted, mut refused) = (-1.0, 0, 0);
         while e < 0.0 {
-            match HazardParams::from_config(&HazardsConfig { grain_demand_elasticity: Some(e) }) {
+            match HazardParams::from_config(&HazardsConfig {
+                grain_demand_elasticity: Some(e),
+            }) {
                 Ok(p) => {
                     let price = drought_price_factor(MAX_PRICE_LOSS, p.grain_elasticity);
                     assert!(price.is_finite() && price > 1.0, "{e}: {price}");
@@ -455,6 +675,9 @@ mod tests {
             e /= 2.0;
         }
         // the six values from -1 to -1/32 stay allowed
-        assert!(accepted >= 6 && refused > 0, "{accepted} accepted, {refused} refused");
+        assert!(
+            accepted >= 6 && refused > 0,
+            "{accepted} accepted, {refused} refused"
+        );
     }
 }

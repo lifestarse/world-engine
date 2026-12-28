@@ -6,7 +6,12 @@ use super::*;
 ///
 /// # Panics
 /// On a class trace without a valid row, as `data()` does: `FoodData::parse` refuses such tables.
-pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice: &dyn Dice) -> FoodOutcome {
+pub fn outcome(
+    v: &FoodVerdict,
+    degree: Option<Degree>,
+    facts: &FoodFacts,
+    dice: &dyn Dice,
+) -> FoodOutcome {
     let cls = v.class.as_str();
     let c = class(cls);
     let kind = outcome_kind(cls, degree);
@@ -18,11 +23,22 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
     let fs = patient.and_then(|t| t.food.clone());
     let mass = patient.map_or(0.0, FoodThing::mass);
     let deferred = v.cost.passive_s > 0.0;
-    let mut o = Out { facts, dice, now: vec![MatEffect::Time { who: me, seconds: v.cost.active_s }], later: Vec::new() };
+    let mut o = Out {
+        facts,
+        dice,
+        now: vec![MatEffect::Time {
+            who: me,
+            seconds: v.cost.active_s,
+        }],
+        later: Vec::new(),
+    };
     let full = kind == "full";
     let partial = kind == "partial";
     let spoil = kind == "spoil";
-    let container = f.get(Role::Instrument).or_else(|| f.get(Role::Destination)).cloned();
+    let container = f
+        .get(Role::Instrument)
+        .or_else(|| f.get(Role::Destination))
+        .cloned();
     let result = c.map_or("", |c| c.result.as_str());
     match (result, &pid, &fs) {
         ("slice" | "peel" | "gut" | "pluck" | "wash" | "cover", Some(p), Some(s)) => {
@@ -50,11 +66,27 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
             }
         }
         ("butcher", Some(p), Some(s)) => {
-            let share = if full { 1.0 } else if partial { 0.5 } else { 0.8 };
+            let share = if full {
+                1.0
+            } else if partial {
+                0.5
+            } else {
+                0.8
+            };
             if let Some(d) = s.def() {
-                let into = d.into.get("butcher").cloned().unwrap_or_else(|| "meat".into());
+                let into = d
+                    .into
+                    .get("butcher")
+                    .cloned()
+                    .unwrap_or_else(|| "meat".into());
                 let y = d.yield_.get("butcher").copied().unwrap_or(0.5);
-                o.made(false, new_state(&into, &[], s.spoil), mass * y * share, None, vec![p.clone()]);
+                o.made(
+                    false,
+                    new_state(&into, &[], s.spoil).yielded(s, mass, mass * y),
+                    mass * y * share,
+                    None,
+                    vec![p.clone()],
+                );
             }
             if partial {
                 o.mass(false, p, mass * 0.5);
@@ -68,15 +100,18 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
             if !partial {
                 match into {
                     Some(t) => {
-                        let water = mass * d.and_then(|d| d.needs_water.get("mix").copied()).unwrap_or(0.6);
-                        let mut st = new_state(&t, &[], if spoil { 0.5 } else { s.spoil });
+                        let water = water_needed(cls, f, facts);
+                        let mut st = new_state(&t, &[], if spoil { 0.5 } else { s.spoil })
+                            .with_matter(s)
+                            .at_mass(mass, mass + water);
                         if result == "knead" && full {
                             st.labels.insert(FoodLabel::Kneaded);
                         }
                         o.made(false, st, mass + water, container.clone(), vec![p.clone()]);
                         o.consume(false, p, None);
-                        if let Some(w) = facts.sorted_things().into_iter().find(|t| t.at.reach() && t.is_water() && &t.id != p) {
-                            o.consume(false, &w.id.clone(), Some(water));
+                        // Without a water thing that holds it, the place gave the water.
+                        if let Some(w) = water_thing(f, facts, water) {
+                            o.consume(false, &w, Some(water));
                         }
                     }
                     None => {
@@ -104,34 +139,68 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
                 if kind == "burnt" && m == CookMethod::Boil {
                     done.state.labels.insert(FoodLabel::Burnt);
                 }
-                let water_k = s.def().and_then(|d| d.needs_water.get("boil").copied()).unwrap_or(0.0);
-                if done.transformed {
-                    let k = match m {
-                        CookMethod::Boil => 1.0 + water_k,
-                        CookMethod::Bake => 0.85,
-                        _ => 1.0,
-                    };
-                    o.made(deferred, done.state, mass * k, container.clone(), vec![p.clone()]);
-                    o.consume(deferred, p, None);
-                    if m == CookMethod::Boil && water_k > 0.0 {
-                        if let Some(w) = facts.sorted_things().into_iter().find(|t| t.at.reach() && t.is_water() && &t.id != p) {
-                            o.consume(deferred, &w.id.clone(), Some(mass * water_k));
-                        }
-                    }
+                let water = water_needed(cls, f, facts);
+                let mut m1 = if done.transformed {
+                    // What is left of the mass when the row says it (groceries lose water); else by the method.
+                    let k = s
+                        .def()
+                        .and_then(|d| d.yield_.get("cook").copied())
+                        .unwrap_or(match m {
+                            CookMethod::Boil => {
+                                1.0 + s
+                                    .def()
+                                    .and_then(|d| d.needs_water.get("boil").copied())
+                                    .unwrap_or(0.0)
+                            }
+                            CookMethod::Bake => 0.85,
+                            _ => 1.0,
+                        });
+                    mass * k
                 } else {
-                    let k = match m {
+                    let k: f64 = match m {
                         CookMethod::Fry | CookMethod::Roast | CookMethod::Bake => 0.75,
                         CookMethod::Smoke => 0.6,
                         _ => 1.0,
                     };
-                    o.set(deferred, p, done.state);
-                    if k < 1.0 {
-                        o.mass(deferred, p, mass * k);
+                    // Fat drips off raw meat on dry heat: 9000 kcal per kg of fat.
+                    if matches!(m, CookMethod::Fry | CookMethod::Roast | CookMethod::Bake)
+                        && s.def().is_some_and(|d| d.has("raw_meat"))
+                    {
+                        let drip = data().spoil.drip_kcal_share * done.state.kcal_kg;
+                        done.state.kcal_kg -= drip;
+                        done.state.dry_share = (done.state.dry_share - drip / 9000.0).max(0.0);
+                    }
+                    // No more leaves than the water there is.
+                    mass * k.max(s.dry_share)
+                };
+                done.state = done.state.at_mass(mass, m1);
+                // The fat of the pan is used up and goes into the food.
+                if m == CookMethod::Fry {
+                    if let Some(fat) = f.get(Role::Material).and_then(|id| facts.thing(id)) {
+                        let fat_kg = fat.mass().min(0.02);
+                        if let Some(ff) = fat.food.as_ref().filter(|_| fat_kg > 0.0 && m1 > 0.0) {
+                            done.state.kcal_kg =
+                                (done.state.kcal_kg * m1 + ff.kcal_kg * fat_kg) / (m1 + fat_kg);
+                            done.state.dry_share =
+                                (done.state.dry_share * m1 + ff.dry_share * fat_kg) / (m1 + fat_kg);
+                            done.state.poisonous |= ff.poisonous;
+                            m1 += fat_kg;
+                        }
+                        o.consume(deferred, &fat.id, Some(fat_kg));
                     }
                 }
-                if m == CookMethod::Fry {
-                    if let Some(fat) = f.get(Role::Material) {
-                        o.consume(deferred, fat, Some(0.02));
+                if done.transformed {
+                    o.made(deferred, done.state, m1, container.clone(), vec![p.clone()]);
+                    o.consume(deferred, p, None);
+                    if water > 0.0 {
+                        if let Some(w) = water_thing(f, facts, water) {
+                            o.consume(deferred, &w, Some(water));
+                        }
+                    }
+                } else {
+                    o.set(deferred, p, done.state);
+                    if m1 != mass {
+                        o.mass(deferred, p, m1);
                     }
                 }
             }
@@ -156,8 +225,14 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
                 if spoil {
                     s2.spoil += 0.6;
                 }
-                let w = s.def().map_or(0.0, |d| d.water_pct);
-                o.mass(true, p, mass * (1.0 - 0.8 * w / 100.0));
+                // Four fifths of the water this very thing holds leave it; what is dried already loses none.
+                let m1 = if s.has(FoodLabel::Dried) {
+                    mass
+                } else {
+                    mass * (1.0 - 0.8 * (1.0 - s.dry_share))
+                };
+                s2 = s2.at_mass(mass, m1);
+                o.mass(true, p, m1);
             }
             o.set(true, p, s2);
         }
@@ -171,13 +246,28 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
                 let base_spoil = if spoil { s.spoil.max(1.6) } else { s.spoil };
                 match into {
                     Some(t) => {
-                        let w = d.and_then(|d| d.needs_water.get("ferment").copied()).unwrap_or(0.0);
-                        let mut st = new_state(&t, &[], base_spoil);
+                        let w = d
+                            .and_then(|d| d.needs_water.get("ferment").copied())
+                            .unwrap_or(0.0);
+                        let water = water_needed(cls, f, facts);
+                        let mut st =
+                            new_state(&t, &[], base_spoil).yielded(s, mass, mass * (1.0 + w));
                         st.labels.insert(FoodLabel::Fermented);
-                        o.made(true, st, mass * (1.0 + w), container.clone(), vec![p.clone()]);
+                        if let Some(from) = water_thing(f, facts, water).filter(|_| water > 0.0) {
+                            o.consume(true, &from, Some(water));
+                        }
+                        o.made(
+                            true,
+                            st,
+                            mass * (1.0 + w),
+                            container.clone(),
+                            vec![p.clone()],
+                        );
                         o.consume(true, p, None);
                         if let Some(need) = d.and_then(|d| d.ferment_needs.clone()) {
-                            if let Some(salt) = facts.sorted_things().into_iter().find(|t| t.at.reach() && t.food.as_ref().is_some_and(|x| x.food == need)) {
+                            if let Some(salt) = facts.sorted_things().into_iter().find(|t| {
+                                t.at.reach() && t.food.as_ref().is_some_and(|x| x.food == need)
+                            }) {
                                 o.consume(true, &salt.id.clone(), Some(salt_needed_kg(mass)));
                             }
                         }
@@ -201,10 +291,23 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
                 _ => 0.5,
             };
             let d = s.def();
-            let rate = if result == "grind" { 0.95 } else { d.and_then(|d| d.yield_.get("churn").copied()).unwrap_or(0.04) };
+            let rate = if result == "grind" {
+                0.95
+            } else {
+                d.and_then(|d| d.yield_.get("churn").copied())
+                    .unwrap_or(0.04)
+            };
             match d.and_then(|d| d.into.get(result).cloned()) {
                 Some(t) => {
-                    o.made(false, new_state(&t, &[], s.spoil), mass * share * rate, container.clone(), vec![p.clone()]);
+                    // What the mill loses is lost matter; the butter holds what the milk held of fat.
+                    let kept = if result == "grind" { 1.0 } else { rate };
+                    o.made(
+                        false,
+                        new_state(&t, &[], s.spoil).yielded(s, 1.0, kept),
+                        mass * share * rate,
+                        container.clone(),
+                        vec![p.clone()],
+                    );
                     if share < 1.0 {
                         o.mass(false, p, mass * (1.0 - share));
                     } else {
@@ -244,13 +347,20 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
             o.set(true, p, s2);
         }
         ("steep", Some(p), Some(s)) => {
-            let vessel = container.as_ref().and_then(|id| facts.thing(id)).and_then(FoodThing::tool_def).and_then(|d| d.vessel_l).unwrap_or(0.5);
+            let vessel = water_needed(cls, f, facts);
             if let Some(t) = s.def().and_then(|d| d.into.get("steep").cloned()) {
-                o.made(true, new_state(&t, &[FoodLabel::Boiled, FoodLabel::Cooked], 0.0), vessel, container.clone(), vec![p.clone()]);
+                o.made(
+                    true,
+                    new_state(&t, &[FoodLabel::Boiled, FoodLabel::Cooked], 0.0)
+                        .yielded(s, mass, vessel),
+                    vessel,
+                    container.clone(),
+                    vec![p.clone()],
+                );
             }
             o.consume(true, p, None);
-            if let Some(w) = facts.sorted_things().into_iter().find(|t| t.at.reach() && t.is_water() && &t.id != p) {
-                o.consume(true, &w.id.clone(), Some(vessel));
+            if let Some(w) = water_thing(f, facts, vessel) {
+                o.consume(true, &w, Some(vessel));
             }
         }
         ("strain", Some(p), _) => {
@@ -260,14 +370,27 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
         }
         ("pour", Some(p), Some(s)) => {
             let dest = f.get(Role::Destination).and_then(|id| facts.thing(id));
-            let cap = dest.and_then(FoodThing::tool_def).and_then(|d| d.vessel_l).unwrap_or(mass);
-            let moved = mass.min(cap);
-            o.made(false, s.clone(), moved, dest.map(|d| d.id.clone()), vec![p.clone()]);
+            let cap = dest
+                .and_then(FoodThing::tool_def)
+                .and_then(|d| d.vessel_l)
+                .unwrap_or(mass);
+            let moved = f.amount.map_or(mass, |a| a.of(mass)).min(cap);
+            o.made(
+                false,
+                s.clone(),
+                moved,
+                dest.map(|d| d.id.clone()),
+                vec![p.clone()],
+            );
             o.consume(false, p, Some(moved));
         }
         ("set_table", Some(p), _) => {
             if let Some(place) = facts.place.id.clone() {
-                o.now.push(MatEffect::State { entity: p.clone(), key: "at".into(), value: format!("{place:?}") });
+                o.now.push(MatEffect::State {
+                    entity: p.clone(),
+                    key: "at".into(),
+                    value: format!("{place:?}"),
+                });
             }
         }
         ("store", Some(p), Some(s)) => {
@@ -276,32 +399,52 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
             if facts.place.cold {
                 s2.labels.insert(FoodLabel::Chilled);
             }
-            if f.get(Role::Destination).and_then(|id| facts.thing(id)).is_some_and(|t| t.caps().iter().any(|c| c == "lid")) {
+            if f.get(Role::Destination)
+                .and_then(|id| facts.thing(id))
+                .is_some_and(|t| t.caps().iter().any(|c| c == "lid"))
+            {
                 s2.labels.insert(FoodLabel::Covered);
             }
             o.set(false, p, s2);
         }
         ("eat", Some(p), Some(s)) => {
-            let m = eat_mass(f, patient);
+            let m = eat_mass(f, patient, facts.actor.room_kcal);
             let share = if mass > 0.0 { (m / mass).min(1.0) } else { 1.0 };
             o.ingest(EntityId::Actor(me), "", s, m, share);
             o.consume(false, p, Some(m));
             if s.has(FoodLabel::Burnt) {
-                o.now.push(MatEffect::Mood { who: EntityId::Actor(me), axis: MoodAxis::Pleasure, delta: -5 });
+                o.now.push(MatEffect::Mood {
+                    who: EntityId::Actor(me),
+                    axis: MoodAxis::Pleasure,
+                    delta: -5,
+                });
             }
         }
         ("drink", Some(p), Some(s)) => {
-            let m = match f.amount {
-                Some(a) => mass * a.share(),
-                None => mass.min(0.25),
-            };
-            o.ingest(EntityId::Actor(me), "", s, m, if mass > 0.0 { (m / mass).min(1.0) } else { 1.0 });
+            let m = drink_mass(f, patient);
+            o.ingest(
+                EntityId::Actor(me),
+                "",
+                s,
+                m,
+                if mass > 0.0 { (m / mass).min(1.0) } else { 1.0 },
+            );
             o.consume(false, p, Some(m));
         }
         ("feed" | "give_drink", Some(p), Some(s)) => {
             if let Some(r) = f.get(Role::Recipient).cloned() {
-                let m = if result == "feed" { eat_mass(f, patient) } else { mass.min(0.25) };
-                o.ingest(r.clone(), &format!(":{r:?}"), s, m, if mass > 0.0 { (m / mass).min(1.0) } else { 1.0 });
+                let m = if result == "feed" {
+                    eat_mass(f, patient, None)
+                } else {
+                    drink_mass(f, patient)
+                };
+                o.ingest(
+                    r.clone(),
+                    &format!(":{r:?}"),
+                    s,
+                    m,
+                    if mass > 0.0 { (m / mass).min(1.0) } else { 1.0 },
+                );
                 o.consume(false, p, Some(m));
             }
         }
@@ -309,29 +452,48 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
             let unit = s.def().map_or(0.1, |d| d.unit_kg);
             let m = mass.min(unit * 0.1);
             o.ingest(EntityId::Actor(me), "", s, m, data().spoil.taste_share);
-            o.now.push(MatEffect::State { entity: EntityId::Actor(me), key: "mouth_has".into(), value: format!("{p:?}") });
+            o.consume(false, p, Some(m));
+            o.now.push(MatEffect::State {
+                entity: EntityId::Actor(me),
+                key: "mouth_has".into(),
+                value: format!("{p:?}"),
+            });
             if full {
-                o.now.push(MatEffect::Perceived { who: me, channel: Sense::Touch, tag: taste_tag(s) });
+                o.now.push(MatEffect::Perceived {
+                    who: me,
+                    channel: Sense::Touch,
+                    tag: taste_tag(s),
+                    thing: Some(p.clone()),
+                });
             }
         }
-        ("sniff", Some(_), Some(s)) if full => {
-            o.now.push(MatEffect::Perceived { who: me, channel: Sense::Smell, tag: food_level(s).key().to_string() });
+        ("sniff", Some(p), Some(s)) if full => {
+            o.now.push(MatEffect::Perceived {
+                who: me,
+                channel: Sense::Smell,
+                tag: food_level(s).key().to_string(),
+                thing: Some(p.clone()),
+            });
         }
         _ => {}
     }
     // Classes without a patient food.
     match result {
         "drink" if pid.is_none() => {
-            // From the place: 0.25 L of water; risk when the water is not clean; sea water.
-            o.now.push(MatEffect::Need { who: EntityId::Actor(me), need: if facts.place.salt_water { NeedKind::SeaMl } else { NeedKind::Ml }, delta: 250.0 });
-            if !facts.place.water_clean {
-                let risk = data().tools.dirty_water_risk as u16;
-                let ill = dice.die(":ill", 1000).unwrap_or(1000);
-                let sev = dice.die(":sev", 100).unwrap_or(100);
-                let on = dice.die(":onset", 100).unwrap_or(100);
-                if let Some(pz) = poison(risk, ill, sev, on, &new_state("water", &[], 0.0), facts.now_min) {
-                    o.now.push(MatEffect::Poison { who: EntityId::Actor(me), poison: pz });
-                }
+            // From the place, fresh or sea water. Foul water is told: the body rolls what it does, not this engine.
+            o.now.push(MatEffect::Need {
+                who: EntityId::Actor(me),
+                need: if facts.place.salt_water {
+                    NeedKind::SeaMl
+                } else {
+                    NeedKind::Ml
+                },
+                delta: 1000.0 * drink_mass(f, None),
+            });
+            if !facts.place.water_clean && !facts.place.salt_water {
+                o.now.push(MatEffect::FoulWater {
+                    who: EntityId::Actor(me),
+                });
             }
         }
         "milk" => {
@@ -345,11 +507,20 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
                 if let Some(sp) = milk_species(b) {
                     let mdef = data().tools.milk.get(&sp);
                     let minutes = mdef.map_or(1.0, |m| m.l_per_milking / m.l_per_min.max(1e-6));
-                    let cap = container.as_ref().and_then(|id| facts.thing(id)).and_then(FoodThing::tool_def).and_then(|d| d.vessel_l).unwrap_or(f64::INFINITY);
+                    let cap = container
+                        .as_ref()
+                        .and_then(|id| facts.thing(id))
+                        .and_then(FoodThing::tool_def)
+                        .and_then(|d| d.vessel_l)
+                        .unwrap_or(f64::INFINITY);
                     let litres = milk_yield_l(&sp, minutes, share).min(cap);
                     let st = new_state("milk", &[], if spoil { 0.5 } else { 0.0 });
                     o.made(false, st, litres, container.clone(), vec![b.id.clone()]);
-                    o.now.push(MatEffect::Num { entity: b.id.clone(), key: "milked_at".into(), value: facts.now_min as f64 });
+                    o.now.push(MatEffect::Num {
+                        entity: b.id.clone(),
+                        key: "milked_at".into(),
+                        value: facts.now_min as f64,
+                    });
                 }
             }
         }
@@ -357,23 +528,61 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
             if let Some(r) = f.get(Role::Recipient).cloned() {
                 let bf = &data().tools.breastfeed;
                 let kcal = (bf.ml * bf.kcal_100ml / 100.0).round();
-                o.now.push(MatEffect::Need { who: r.clone(), need: NeedKind::Kcal, delta: kcal });
-                o.now.push(MatEffect::Need { who: r, need: NeedKind::Ml, delta: bf.ml });
-                o.now.push(MatEffect::Need { who: EntityId::Actor(me), need: NeedKind::Kcal, delta: -kcal });
-                o.now.push(MatEffect::Need { who: EntityId::Actor(me), need: NeedKind::Ml, delta: -bf.ml });
+                o.now.push(MatEffect::Need {
+                    who: r.clone(),
+                    need: NeedKind::Kcal,
+                    delta: kcal,
+                });
+                o.now.push(MatEffect::Need {
+                    who: r,
+                    need: NeedKind::ItemMl,
+                    delta: bf.ml,
+                });
+                o.now.push(MatEffect::Need {
+                    who: EntityId::Actor(me),
+                    need: NeedKind::Kcal,
+                    delta: -kcal,
+                });
+                o.now.push(MatEffect::Need {
+                    who: EntityId::Actor(me),
+                    need: NeedKind::Ml,
+                    delta: -bf.ml,
+                });
             }
         }
         "spit" => {
-            o.now.push(MatEffect::State { entity: EntityId::Actor(me), key: "mouth_has".into(), value: String::new() });
-            o.now.push(MatEffect::PoisonCut { who: EntityId::Actor(me), share: data().spoil.spit_cut });
+            o.now.push(MatEffect::State {
+                entity: EntityId::Actor(me),
+                key: "mouth_has".into(),
+                value: String::new(),
+            });
+            // What is spat out is the mouthful of this minute, not the dinner of yesterday.
+            if facts
+                .actor
+                .poison
+                .as_ref()
+                .is_some_and(|p| facts.now_min - p.from_min <= 1)
+            {
+                o.now.push(MatEffect::PoisonCut {
+                    who: EntityId::Actor(me),
+                    share: data().spoil.spit_cut,
+                });
+            }
         }
         "vomit" => {
-            o.now.push(MatEffect::Mood { who: EntityId::Actor(me), axis: MoodAxis::Pleasure, delta: -10 });
+            o.now.push(MatEffect::Mood {
+                who: EntityId::Actor(me),
+                axis: MoodAxis::Pleasure,
+                delta: -10,
+            });
             if let Some(p) = &facts.actor.poison {
                 if (facts.now_min - p.from_min) as f64 <= data().spoil.vomit_window_min {
                     let r = dice.die(":vomit", 100).unwrap_or(100);
                     if f64::from(r) <= data().spoil.vomit_cut * 100.0 {
-                        o.now.push(MatEffect::PoisonCut { who: EntityId::Actor(me), share: 1.0 });
+                        o.now.push(MatEffect::PoisonCut {
+                            who: EntityId::Actor(me),
+                            share: 1.0,
+                        });
                     }
                 }
             }
@@ -388,7 +597,13 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
             "crush" => ("crush", "hand"),
             _ => ("blunt", "leg"),
         };
-        o.now.push(MatEffect::Wound { who: EntityId::Actor(me), kind: wk.into(), part: part.into(), sev: 1, cause: cls.into() });
+        o.now.push(MatEffect::Wound {
+            who: EntityId::Actor(me),
+            kind: wk.into(),
+            part: part.into(),
+            sev: 1,
+            cause: cls.into(),
+        });
     }
     // Traces (none on partial, except cut and butcher).
     if kind != "partial" || ["cut", "butcher"].contains(&cls) {
@@ -397,7 +612,13 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
                 Ok(row) => row,
                 Err(e) => panic!("embedded food tables are invalid: class {cls}: {e}"),
             };
-            o.now.push(MatEffect::Trace { place: facts.place.id.clone(), kind: t.clone(), sense, fade_h, by: me });
+            o.now.push(MatEffect::Trace {
+                place: facts.place.id.clone(),
+                kind: t.clone(),
+                sense,
+                fade_h,
+                by: me,
+            });
         }
     }
     for q in &v.quals {
@@ -405,10 +626,31 @@ pub fn outcome(v: &FoodVerdict, degree: Option<Degree>, facts: &FoodFacts, dice:
     }
     if !o.later.is_empty() || v.cost.passive_s > 0.0 {
         let then = std::mem::take(&mut o.later);
-        o.now.push(MatEffect::Process { left_s: v.cost.passive_s, attend: v.cost.attend, then });
+        o.now.push(MatEffect::Process {
+            left_s: v.cost.passive_s,
+            attend: v.cost.attend,
+            then,
+        });
     }
-    let sign = c.map_or_else(|| Sign::of_class(cls), |c| Sign { sight: c.sign.get("sight").cloned().or_else(|| Some(cls.to_string())), sound: c.sign.get("sound").cloned(), smell: c.sign.get("smell").cloned(), loud: 0 });
-    FoodOutcome { kind, grade, effects: o.now, sign }
+    let sign = c.map_or_else(
+        || Sign::of_class(cls),
+        |c| Sign {
+            sight: c
+                .sign
+                .get("sight")
+                .cloned()
+                .or_else(|| Some(cls.to_string())),
+            sound: c.sign.get("sound").cloned(),
+            smell: c.sign.get("smell").cloned(),
+            loud: 0,
+        },
+    );
+    FoodOutcome {
+        kind,
+        grade,
+        effects: o.now,
+        sign,
+    }
 }
 
 /// Perceived taste tag: the spoil level, or when fresh the first of burnt / raw / sour / salty.
@@ -433,24 +675,37 @@ pub fn taste_tag(s: &FoodState) -> String {
 /// interrupt(done_share): the half-done product of a passive process.
 pub fn interrupt(v: &FoodVerdict, done_share: f64, facts: &FoodFacts) -> Vec<MatEffect> {
     let share = done_share.clamp(0.0, 1.0);
-    let Some(p) = v.frame.get(Role::Patient).and_then(|id| facts.thing(id)) else { return Vec::new() };
+    let Some(p) = v.frame.get(Role::Patient).and_then(|id| facts.thing(id)) else {
+        return Vec::new();
+    };
     let Some(fs) = &p.food else { return Vec::new() };
     let c = class(&v.class);
     match c.and_then(|c| c.passive.as_deref()) {
         Some("cook") => {
-            let Some(m) = c.and_then(|c| c.method.as_deref()).and_then(CookMethod::of) else { return Vec::new() };
-            vec![MatEffect::FoodSet { thing: p.id.clone(), state: cook_apply(fs, m, share).state }]
+            let Some(m) = c.and_then(|c| c.method.as_deref()).and_then(CookMethod::of) else {
+                return Vec::new();
+            };
+            vec![MatEffect::FoodSet {
+                thing: p.id.clone(),
+                state: cook_apply(fs, m, share).state,
+            }]
         }
         Some("dry") => {
             let mut s = fs.clone();
             s.dry = (s.dry + share).min(1.0);
-            vec![MatEffect::FoodSet { thing: p.id.clone(), state: s }]
+            vec![MatEffect::FoodSet {
+                thing: p.id.clone(),
+                state: s,
+            }]
         }
         Some("ferment") => {
             let mut s = fs.clone();
             s.labels.insert(FoodLabel::Fermenting);
             s.ferm = (s.ferm + share).min(1.0);
-            vec![MatEffect::FoodSet { thing: p.id.clone(), state: s }]
+            vec![MatEffect::FoodSet {
+                thing: p.id.clone(),
+                state: s,
+            }]
         }
         _ => Vec::new(),
     }
@@ -461,12 +716,18 @@ pub fn offer(facts: &FoodFacts, limit: usize) -> Vec<ActionOption> {
     let mut rows: Vec<ActionOption> = Vec::new();
     let heat = !facts.heat_modes().is_empty();
     for (cls, c) in &data().classes {
-        if ["spit", "cook"].contains(&cls.as_str()) || (cls == "vomit" && facts.actor.poison.is_none()) {
+        if ["spit", "cook"].contains(&cls.as_str())
+            || (cls == "vomit" && facts.actor.poison.is_none())
+        {
             continue;
         }
         let mut frames: Vec<FoodFrame> = Vec::new();
         if c.roles.contains_key("patient") {
-            for t in facts.sorted_things().into_iter().filter(|t| t.food.is_some() && t.at.reach()) {
+            for t in facts
+                .sorted_things()
+                .into_iter()
+                .filter(|t| t.food.is_some() && t.at.reach())
+            {
                 frames.push(FoodFrame::new(cls).with(Role::Patient, t.id.clone()));
             }
         } else if c.need.beast_milk {
@@ -493,12 +754,23 @@ pub fn offer(facts: &FoodFacts, limit: usize) -> Vec<ActionOption> {
             }
         }
     }
-    rows.sort_by(|a, b| a.rank.total_cmp(&b.rank).then_with(|| a.class.cmp(&b.class)).then_with(|| a.bindings.cmp(&b.bindings)));
+    rows.sort_by(|a, b| {
+        a.rank
+            .total_cmp(&b.rank)
+            .then_with(|| a.class.cmp(&b.class))
+            .then_with(|| a.bindings.cmp(&b.bindings))
+    });
     rows.truncate(limit);
     rows
 }
 
-pub(super) fn push_row(rows: &mut Vec<ActionOption>, cls: &str, fr: &FoodFrame, facts: &FoodFacts, heat: bool) {
+pub(super) fn push_row(
+    rows: &mut Vec<ActionOption>,
+    cls: &str,
+    fr: &FoodFrame,
+    facts: &FoodFacts,
+    heat: bool,
+) {
     let Ok(v) = judge(fr, facts) else { return };
     if v.class != cls {
         return;
@@ -510,15 +782,25 @@ pub(super) fn push_row(rows: &mut Vec<ActionOption>, cls: &str, fr: &FoodFrame, 
         "sniff" | "taste" | "pour" | "cover" | "chill" | "store" | "thaw" => 70.0,
         _ => 50.0,
     };
-    let row = ActionOption { family: FOOD.into(), class: cls.into(), bindings: v.frame.roles.clone(), rank };
-    if !rows.iter().any(|r| r.class == row.class && r.bindings == row.bindings) {
+    let row = ActionOption {
+        family: FOOD.into(),
+        class: cls.into(),
+        bindings: v.frame.roles.clone(),
+        rank,
+    };
+    if !rows
+        .iter()
+        .any(|r| r.class == row.class && r.bindings == row.bindings)
+    {
         rows.push(row);
     }
 }
 
 /// Outcome kind of a degree (s12 3.1.5): full when no roll or degree >= 1, else the class fail map.
 pub fn outcome_kind(cls: &str, degree: Option<Degree>) -> String {
-    let Some(c) = class(cls) else { return "full".into() };
+    let Some(c) = class(cls) else {
+        return "full".into();
+    };
     match degree {
         None => "full".into(),
         Some(_) if c.skill.is_none() => "full".into(),
@@ -542,7 +824,10 @@ pub(super) fn grade_of_kind(kind: &str) -> Grade {
 
 impl Out<'_> {
     pub(super) fn set(&mut self, later: bool, thing: &EntityId, state: FoodState) {
-        let e = MatEffect::FoodSet { thing: thing.clone(), state };
+        let e = MatEffect::FoodSet {
+            thing: thing.clone(),
+            state,
+        };
         if later {
             self.later.push(e)
         } else {
@@ -551,7 +836,11 @@ impl Out<'_> {
     }
 
     pub(super) fn mass(&mut self, later: bool, thing: &EntityId, kg: f64) {
-        let e = MatEffect::Num { entity: thing.clone(), key: "mass_kg".into(), value: kg.max(0.0) };
+        let e = MatEffect::Num {
+            entity: thing.clone(),
+            key: "mass_kg".into(),
+            value: kg.max(0.0),
+        };
         if later {
             self.later.push(e)
         } else {
@@ -560,7 +849,11 @@ impl Out<'_> {
     }
 
     pub(super) fn consume(&mut self, later: bool, thing: &EntityId, kg: Option<f64>) {
-        let e = MatEffect::Consumed { thing: thing.clone(), kg, count: None };
+        let e = MatEffect::Consumed {
+            thing: thing.clone(),
+            kg,
+            count: None,
+        };
         if later {
             self.later.push(e)
         } else {
@@ -568,7 +861,14 @@ impl Out<'_> {
         }
     }
 
-    pub(super) fn made(&mut self, later: bool, food: FoodState, kg: f64, at: Option<EntityId>, from: Vec<EntityId>) {
+    pub(super) fn made(
+        &mut self,
+        later: bool,
+        food: FoodState,
+        kg: f64,
+        at: Option<EntityId>,
+        from: Vec<EntityId>,
+    ) {
         let mut m = MadeThing::new(&food.food, kg);
         m.at = at;
         m.from = from;
@@ -580,28 +880,68 @@ impl Out<'_> {
         }
     }
 
-    pub(super) fn ingest(&mut self, eater: EntityId, suffix: &str, fs: &FoodState, m: f64, share: f64) {
+    pub(super) fn ingest(
+        &mut self,
+        eater: EntityId,
+        suffix: &str,
+        fs: &FoodState,
+        m: f64,
+        share: f64,
+    ) {
         let (kcal, ml) = nutrition(fs, m);
         let salt = self.facts.place.salt_water && fs.food == "water";
         if kcal != 0.0 {
-            self.now.push(MatEffect::Need { who: eater.clone(), need: NeedKind::Kcal, delta: kcal });
+            self.now.push(MatEffect::Need {
+                who: eater.clone(),
+                need: NeedKind::Kcal,
+                delta: kcal,
+            });
         }
         if ml != 0.0 {
-            self.now.push(MatEffect::Need { who: eater.clone(), need: if salt { NeedKind::SeaMl } else { NeedKind::Ml }, delta: ml });
+            self.now.push(MatEffect::Need {
+                who: eater.clone(),
+                need: if salt {
+                    NeedKind::SeaMl
+                } else if fs.def().is_some_and(|d| d.has("drinkable")) {
+                    NeedKind::ItemMl
+                } else {
+                    NeedKind::FoodMl
+                },
+                delta: ml,
+            });
+        }
+        if fs.food == "water"
+            && !fs.has(FoodLabel::Boiled)
+            && !self.facts.place.water_clean
+            && !salt
+        {
+            self.now.push(MatEffect::FoulWater { who: eater.clone() });
         }
         let eth = ethanol_g(fs, m);
         if eth > 0.0 {
-            self.now.push(MatEffect::Intox { who: eater.clone(), ethanol_g: eth });
+            self.now.push(MatEffect::Intox {
+                who: eater.clone(),
+                ethanol_g: eth,
+            });
         }
         if let Some(p) = roll_poison(self.dice, suffix, fs, share, self.facts.now_min) {
-            self.now.push(MatEffect::Poison { who: eater, poison: p });
+            self.now.push(MatEffect::Poison {
+                who: eater,
+                poison: p,
+            });
         }
     }
 }
 
 /// Sense and lifetime (h) of a trace key; a key without a row, or a sense that is none, is an error.
-pub(super) fn trace_row(table: &BTreeMap<String, TraceDef>, key: &str) -> Result<(Sense, f64), String> {
-    let d = table.get(key).ok_or_else(|| format!("unknown trace {key}"))?;
-    let sense = Sense::of(&d.sense).ok_or_else(|| format!("trace {key}: unknown sense {:?}", d.sense))?;
+pub(super) fn trace_row(
+    table: &BTreeMap<String, TraceDef>,
+    key: &str,
+) -> Result<(Sense, f64), String> {
+    let d = table
+        .get(key)
+        .ok_or_else(|| format!("unknown trace {key}"))?;
+    let sense =
+        Sense::of(&d.sense).ok_or_else(|| format!("trace {key}: unknown sense {:?}", d.sense))?;
     Ok((sense, d.fade_h))
 }

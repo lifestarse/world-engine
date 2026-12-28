@@ -11,7 +11,10 @@ use crate::state::WorldState;
 use we_contracts::actions::{CodeKey, TargetRef};
 use we_contracts::effect::{Effect, ObligationOp, Party, Signature};
 use we_contracts::items::ItemAt;
-use we_contracts::scales::{AidKind, DoorState, ForcedCause, GestureKind, PersonSlot, PlaceSlot, Posture};
+use we_contracts::keys::DoorId;
+use we_contracts::scales::{
+    AidKind, DoorState, ForcedCause, GestureKind, ItemSize, PersonSlot, PlaceSlot, Posture,
+};
 use we_contracts::simple::SimpleValue;
 use we_contracts::world_acts::{HookResult, NO_ENGINE};
 use we_core::id::{ActorId, PersonId};
@@ -24,7 +27,15 @@ pub const DRINK_ETHANOL_G: f64 = 14.0;
 pub const LOAN_DAYS: i64 = 30;
 
 fn ok(effects: Vec<Effect>) -> HookResult {
-    HookResult { ok: true, effects, time: None, event: SimpleValue::NULL, reason: None, money: Money::ZERO, things: Vec::new() }
+    HookResult {
+        ok: true,
+        effects,
+        time: None,
+        event: SimpleValue::NULL,
+        reason: None,
+        money: Money::ZERO,
+        things: Vec::new(),
+    }
 }
 
 fn fail(code: &str) -> HookResult {
@@ -58,16 +69,112 @@ fn rolled_fail(call: &PortCall<'_>) -> bool {
 }
 
 fn gesture_of(call: &PortCall<'_>) -> GestureKind {
-    let named = |s: &str| serde_json::from_value::<GestureKind>(serde_json::Value::String(s.to_string())).ok();
+    let named = |s: &str| {
+        serde_json::from_value::<GestureKind>(serde_json::Value::String(s.to_string())).ok()
+    };
     match call.fixed {
         "nod" => GestureKind::Nod,
         "point" => GestureKind::Point,
-        _ => arg(call, "gesture").and_then(|v| v.as_str()).and_then(named).unwrap_or(GestureKind::Wave),
+        _ => arg(call, "gesture")
+            .and_then(|v| v.as_str())
+            .and_then(named)
+            .unwrap_or(GestureKind::Wave),
+    }
+}
+
+/// \[NEW\] Has `me` a key of `d`: the thing on him, or by the place graph (who lives or works there).
+pub fn holds_key(st: &WorldState, or: &WorldOracles, me: ActorId, d: DoorId) -> bool {
+    let holder = || {
+        let site = st.people.get(me.person()?)?.core.site;
+        Some(
+            or.place_graph(site)?
+                .door(d)
+                .ok()?
+                .key_holders
+                .contains(&me),
+        )
+    };
+    st.items.keys_of(me).contains(&d) || holder().unwrap_or(false)
+}
+
+/// \[NEW\] Can `me` work the lock of `d`: with a key, or from inside, where a bolt needs none.
+pub fn has_key(st: &WorldState, or: &WorldOracles, me: ActorId, d: DoorId) -> bool {
+    st.whereabouts
+        .place_of(me)
+        .is_some_and(|h| crate::marks::door_of(h) == d)
+        || holds_key(st, or, me, d)
+}
+
+/// \[NEW\] The state a door gets when `me` does `verb` to it (open, close, lock, unlock, break); Err = the code
+/// of the refusal. The one door rule, for daily life and for scenes. Whether a door gives way to force is
+/// rolled before: "break" here is a door that gave way.
+pub fn door_result(
+    st: &WorldState,
+    or: &WorldOracles,
+    me: ActorId,
+    d: DoorId,
+    verb: &str,
+) -> Result<DoorState, &'static str> {
+    let now = st.marks.door_now(d);
+    let to = match verb {
+        "open" if now == DoorState::Locked => return Err("door.locked"),
+        "open" | "break" => DoorState::Open,
+        "close" => DoorState::Closed,
+        "lock" | "unlock" if !has_key(st, or, me, d) => return Err("door.no_key"),
+        "lock" if now == DoorState::Open => return Err("door.open"),
+        "lock" => DoorState::Locked,
+        "unlock" if now != DoorState::Locked => return Err("door.not_locked"),
+        "unlock" => DoorState::Closed,
+        _ => return Err(NO_ENGINE),
+    };
+    if to == now {
+        return Err("door.already");
+    }
+    Ok(to)
+}
+
+/// \[NEW\] Can `a` take `item` into his hands now, by his strength, his free hands and all he carries?
+fn can_take(
+    st: &WorldState,
+    or: &WorldOracles,
+    a: ActorId,
+    item: we_core::id::ItemId,
+    at: we_core::time::Instant,
+) -> Result<(), &'static str> {
+    let Some((p, body)) = a
+        .person()
+        .and_then(|p| Some((p, st.people.get(p)?.body.as_ref()?)))
+    else {
+        return Err("body.impossible");
+    };
+    let Some(it) = st.items.get(item) else {
+        return Err("item.no_such");
+    };
+    let limits = body.hold_limits(or.gravity_ms2(), &st.step_ctx(p, at), &or.body);
+    match st.items.hold_fail(a, item, &limits) {
+        None => {}
+        Some(we_space::items::ItemFail::TooHeavy) => return Err("item.too_heavy"),
+        Some(_) => return Err("item.cannot_hold"),
+    }
+    let on_him = st.items.holder_of(item) == Some(a);
+    let more = if on_him {
+        0.0
+    } else {
+        we_space::items::load_kg(it) + st.items.contents_kg(item)
+    };
+    if limits.load_ok(crate::gear::gear_kg(st, p) + more) {
+        Ok(())
+    } else {
+        Err("item.too_heavy")
     }
 }
 
 /// The built-in handler of a port, or None when the port belongs to an upper crate.
-pub fn local_port(st: &mut WorldState, _or: &WorldOracles, call: &PortCall<'_>) -> Option<HookResult> {
+pub fn local_port(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    call: &PortCall<'_>,
+) -> Option<HookResult> {
     let me = call.req.actor;
     let pid: Option<PersonId> = me.person();
     let r = match call.port {
@@ -84,31 +191,31 @@ pub fn local_port(st: &mut WorldState, _or: &WorldOracles, call: &PortCall<'_>) 
             };
             ok(vec![Effect::Posture { who: me, to }])
         }
-        "signal" => ok(vec![Effect::Signal { from: me, signature: Signature { gesture: gesture_of(call), to: target_actor(call) } }]),
+        "signal" => ok(vec![Effect::Signal {
+            from: me,
+            signature: Signature {
+                gesture: gesture_of(call),
+                to: target_actor(call),
+            },
+        }]),
         "door_act" => {
-            let Some(TargetRef::Door(d)) = call.req.target.as_ref() else { return Some(fail("door.no_such")) };
+            let Some(TargetRef::Door(d)) = call.req.target.as_ref() else {
+                return Some(fail("door.no_such"));
+            };
             let d = *d;
-            // [NEW] A door no effect has touched counts as closed and unlocked.
-            let now = st.marks.door(d).unwrap_or(DoorState::Closed);
-            let has_key = st.items.keys_of(me).contains(&d);
-            let to = match call.fixed {
-                "open" if now == DoorState::Locked => return Some(fail("door.locked")),
-                "open" => DoorState::Open,
-                "close" => DoorState::Closed,
-                "lock" | "unlock" if !has_key => return Some(fail("door.no_key")),
-                "lock" if now == DoorState::Open => return Some(fail("door.open")),
-                "lock" => DoorState::Locked,
-                "unlock" if now != DoorState::Locked => return Some(fail("door.not_locked")),
-                "unlock" => DoorState::Closed,
-                "break" if rolled_fail(call) => return Some(fail("door.holds")),
-                "break" => DoorState::Open,
+            match call.fixed {
+                "open" | "close" | "lock" | "unlock" | "break" => {}
                 // knock, ring (a sound at the other side) and look_out (a percept of it) need the
                 // scene's sound and perception engines: not done here (integration v2, stubs:S13).
                 _ => return Some(HookResult::no_engine()),
-            };
-            if to == now {
-                return Some(fail("door.already"));
             }
+            if call.fixed == "break" && rolled_fail(call) {
+                return Some(fail("door.holds"));
+            }
+            let to = match door_result(st, or, me, d, call.fixed) {
+                Ok(to) => to,
+                Err(code) => return Some(fail(code)),
+            };
             ok(vec![Effect::Door { door: d, to }])
         }
         "aid" => {
@@ -119,122 +226,280 @@ pub fn local_port(st: &mut WorldState, _or: &WorldOracles, call: &PortCall<'_>) 
                 _ => AidKind::Bandage,
             };
             let who = target_actor(call).unwrap_or(me);
-            let Some(patient) = who.person() else { return Some(fail("aid.no_patient")) };
+            let Some(patient) = who.person() else {
+                return Some(fail("aid.no_patient"));
+            };
+            // He lays the legs of the unconscious up and stays with him: no wound is needed for that.
+            if kind == AidKind::LegsUp {
+                let laid = Effect::Aid {
+                    who,
+                    wound: we_contracts::keys::WoundId(0),
+                    kind,
+                    degree: we_core::scale::Degree::Success,
+                };
+                return Some(HookResult {
+                    time: Some(Span::minutes(30)),
+                    ..ok(vec![laid])
+                });
+            }
             let named = arg(call, "wound").and_then(|v| v.as_u64());
             // [NEW] Without a named wound the worst bleeder is treated.
             let wound = named.or_else(|| {
                 let b = st.people.get(patient)?.body.as_ref()?;
-                b.wounds.iter().filter(|w| w.healed < 1.0).max_by(|a, b| a.bleed_ml_min.total_cmp(&b.bleed_ml_min).then(a.severity.cmp(&b.severity)).then(b.id.0.cmp(&a.id.0))).map(|w| w.id.0)
+                b.wounds
+                    .iter()
+                    .filter(|w| w.healed < 1.0)
+                    .max_by(|a, b| {
+                        a.bleed_ml_min
+                            .total_cmp(&b.bleed_ml_min)
+                            .then(a.severity.cmp(&b.severity))
+                            .then(b.id.0.cmp(&a.id.0))
+                    })
+                    .map(|w| w.id.0)
             });
-            let Some(w) = wound else { return Some(fail("aid.no_wound")) };
+            let Some(w) = wound else {
+                return Some(fail("aid.no_wound"));
+            };
             // No roll = a plain success, as in `rolled_fail`.
             let degree = call.degree.unwrap_or(we_core::scale::Degree::Success);
-            ok(vec![Effect::Aid { who, wound: we_contracts::keys::WoundId(w), kind, degree }])
+            ok(vec![Effect::Aid {
+                who,
+                wound: we_contracts::keys::WoundId(w),
+                kind,
+                degree,
+            }])
         }
         "intox.drink" => {
-            let g = arg(call, "ethanol_g").and_then(|v| v.as_f64()).unwrap_or(DRINK_ETHANOL_G);
+            let g = arg(call, "ethanol_g")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(DRINK_ETHANOL_G);
             if !(g.is_finite() && g >= 0.0) {
                 return Some(fail("args.ethanol_g"));
             }
-            ok(vec![Effect::Intox { who: me, ethanol_g: g }])
+            ok(vec![Effect::Intox {
+                who: me,
+                ethanol_g: g,
+            }])
         }
         "text.read" | "text.write" => {
-            let Some(item) = thing_of(call.req) else { return Some(fail("text.no_item")) };
+            let Some(item) = thing_of(call.req) else {
+                return Some(fail("text.no_item"));
+            };
             if st.items.get(item).is_none() {
                 return Some(fail("text.no_item"));
             }
-            let literate = pid.and_then(|p| st.people.get(p)).and_then(|p| p.literacy).is_some_and(|l| l > 0);
+            let literate = pid
+                .and_then(|p| st.people.get(p))
+                .and_then(|p| p.literacy)
+                .is_some_and(|l| l > 0);
             if !literate {
                 return Some(fail("text.illiterate"));
             }
-            let op = if call.port == "text.read" { we_contracts::effect::TextOp::Read } else { we_contracts::effect::TextOp::Write };
+            let op = if call.port == "text.read" {
+                we_contracts::effect::TextOp::Read
+            } else {
+                we_contracts::effect::TextOp::Write
+            };
             ok(vec![Effect::Text { who: me, item, op }])
         }
         "fight.resolve" => {
             if call.fixed == "surrender" {
-                let Some(to) = target_actor(call) else { return Some(fail("no_such")) };
+                let Some(to) = target_actor(call) else {
+                    return Some(fail("no_such"));
+                };
                 return Some(ok(vec![Effect::Surrender { who: me, to }]));
             }
-            let Some(t) = target_actor(call).filter(|t| *t != me && alive(st, *t)) else { return Some(fail("no_such")) };
+            let Some(t) = target_actor(call).filter(|t| *t != me && alive(st, *t)) else {
+                return Some(fail("no_such"));
+            };
             if rolled_fail(call) {
                 return Some(fail("fight.failed"));
             }
             match call.fixed {
-                "grab" | "hold" | "drag" => ok(vec![Effect::Grab { who: me, target: t, on: true }, Effect::Forced { who: t, cause: ForcedCause::Grabbed }]),
-                "push" => ok(vec![Effect::Forced { who: t, cause: ForcedCause::Pushed }]),
-                "release" => ok(vec![Effect::Grab { who: me, target: t, on: false }]),
+                "grab" | "hold" | "drag" => ok(vec![
+                    Effect::Grab {
+                        who: me,
+                        target: t,
+                        on: true,
+                    },
+                    Effect::Forced {
+                        who: t,
+                        cause: ForcedCause::Grabbed,
+                    },
+                ]),
+                "push" => ok(vec![Effect::Forced {
+                    who: t,
+                    cause: ForcedCause::Pushed,
+                }]),
+                "release" => ok(vec![Effect::Grab {
+                    who: me,
+                    target: t,
+                    on: false,
+                }]),
                 _ => return None,
             }
         }
         "obligations.add" => {
-            let (Some(me_p), Some(t)) = (pid, target_actor(call).and_then(|a| a.person())) else { return Some(fail("no_such")) };
+            let (Some(me_p), Some(t)) = (pid, target_actor(call).and_then(|a| a.person())) else {
+                return Some(fail("no_such"));
+            };
             let amount = arg(call, "amount").and_then(|v| v.as_i64()).unwrap_or(0);
             if amount <= 0 {
                 return Some(fail("args.amount"));
             }
-            let days = arg(call, "due_days").and_then(|v| v.as_i64()).unwrap_or(LOAN_DAYS).max(0);
+            let days = arg(call, "due_days")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(LOAN_DAYS)
+                .max(0);
             // The term is counted in the days of the place where the loan is made.
-            let day = i64::from(st.clock_of(me_p).day_minutes());
-            let due = Some(call.start.saturating_add(Span::minutes(days.saturating_mul(day))));
+            let day = st.clock_of(me_p).solar_day;
+            let due = Some(call.start.saturating_add(day * days));
             let id = we_contracts::keys::ObligationId(st.obligations.next.max(1));
             match call.fixed {
                 "debt" => ok(vec![
-                    Effect::Money { from: Party::Person(me_p), to: Party::Person(t), amount: Money(amount) },
-                    Effect::Obligation { op: ObligationOp::Create { id, debtor: Party::Person(t), creditor: Party::Person(me_p), amount: Money(amount), due } },
+                    Effect::Money {
+                        from: Party::Person(me_p),
+                        to: Party::Person(t),
+                        amount: Money(amount),
+                    },
+                    Effect::Obligation {
+                        op: ObligationOp::Create {
+                            id,
+                            debtor: Party::Person(t),
+                            creditor: Party::Person(me_p),
+                            amount: Money(amount),
+                            due,
+                        },
+                    },
                 ]),
-                _ => ok(vec![Effect::Obligation { op: ObligationOp::Create { id, debtor: Party::Person(me_p), creditor: Party::Person(t), amount: Money(amount), due } }]),
+                _ => ok(vec![Effect::Obligation {
+                    op: ObligationOp::Create {
+                        id,
+                        debtor: Party::Person(me_p),
+                        creditor: Party::Person(t),
+                        amount: Money(amount),
+                        due,
+                    },
+                }]),
             }
         }
         "obligations.pay" => {
-            let Some(me_p) = pid else { return Some(fail("no_such")) };
+            let Some(me_p) = pid else {
+                return Some(fail("no_such"));
+            };
             let t = target_actor(call).and_then(|a| a.person());
-            // The named obligation, else the oldest open debt of the payer to the target.
-            let named = arg(call, "obligation").and_then(|v| v.as_u64()).map(we_contracts::keys::ObligationId);
+            // The named obligation, else the oldest debt in money of the payer to the target. Being late does
+            // not end a debt; a promised deed is not paid with coin.
+            let named = arg(call, "obligation")
+                .and_then(|v| v.as_u64())
+                .map(we_contracts::keys::ObligationId);
+            use we_mind::person::obligations::Owed;
             let ob = match named {
                 Some(id) => st.obligations.get(id),
-                None => st.obligations.open_of(me_p).into_iter().filter(|o| o.debtor == me_p && Some(o.creditor) == t).min_by_key(|o| (o.made, o.id)),
+                None => st
+                    .obligations
+                    .debts_of(me_p)
+                    .into_iter()
+                    .find(|o| Some(o.creditor) == t && o.what == Owed::Cash),
             };
-            let Some(ob) = ob.filter(|o| o.debtor == me_p) else { return Some(fail("obligation.none")) };
-            let left = i64::from(ob.amount.saturating_sub(ob.paid));
-            if left <= 0 {
+            let Some(ob) = ob.filter(|o| o.debtor == me_p && o.payable()) else {
                 return Some(fail("obligation.none"));
-            }
-            ok(vec![Effect::Money { from: Party::Person(me_p), to: Party::Person(ob.creditor), amount: Money(left) }, Effect::Obligation { op: ObligationOp::Close { id: ob.id } }])
+            };
+            let (from, to, left) = (Party::Person(me_p), Party::Person(ob.creditor), ob.owed());
+            let mut fx = match &ob.what {
+                Owed::Cash => vec![Effect::Money {
+                    from,
+                    to,
+                    amount: Money(i64::from(left)),
+                }],
+                Owed::Good(g) => {
+                    crate::estate::goods_fx(st, me_p, to, g, left, &mut Default::default())
+                }
+                Owed::Deed(_) => return Some(fail("obligation.deed")),
+            };
+            fx.push(Effect::Obligation {
+                op: ObligationOp::Close { id: ob.id },
+            });
+            ok(fx)
         }
         "item_act" => {
-            let Some(item) = thing_of(call.req) else { return Some(fail("item.no_such")) };
-            let Some(it) = st.items.get(item) else { return Some(fail("item.no_such")) };
-            let held = it.at.holder_actor() == Some(me);
-            let lying = matches!(it.at, ItemAt::Place { .. });
+            let Some(item) = thing_of(call.req) else {
+                return Some(fail("item.no_such"));
+            };
+            let Some(it) = st.items.get(item) else {
+                return Some(fail("item.no_such"));
+            };
+            // Where it is in the end: what lies in a bag he carries is on him.
+            let root = st.items.root(&it.at).cloned();
+            let held = matches!(&root, Some(ItemAt::Person { holder, .. }) if *holder == me);
             let here = st.whereabouts.place_of(me);
             let on_me = |slot| ItemAt::Person { slot, holder: me };
             let to = match call.fixed {
-                "take" | "pick_up" if !lying => return Some(fail("item.not_here")),
-                "take" | "pick_up" => match (&it.at, here) {
-                    (ItemAt::Place { holder, .. }, Some(h)) if *holder != h => return Some(fail("item.not_here")),
-                    _ => on_me(PersonSlot::Hand),
-                },
+                "take" | "pick_up" => {
+                    let reached = match (&root, here) {
+                        (Some(ItemAt::Place { holder, .. }), Some(h)) => *holder == h,
+                        (Some(ItemAt::Place { .. }), None) => true,
+                        _ => held && matches!(it.at, ItemAt::In { .. }),
+                    };
+                    if !reached {
+                        return Some(fail("item.not_here"));
+                    }
+                    on_me(PersonSlot::Hand)
+                }
                 "search" => return Some(ok(Vec::new())),
                 _ if !held => return Some(fail("item.not_held")),
                 "put" | "throw" | "hide" => match here {
-                    Some(h) => ItemAt::Place { slot: PlaceSlot::Place, holder: h, pos: None },
+                    Some(h) => ItemAt::Place {
+                        slot: PlaceSlot::Place,
+                        holder: h,
+                        pos: None,
+                    },
                     None => return Some(fail("place.unknown")),
                 },
                 "give" => match target_actor(call).filter(|t| *t != me && alive(st, *t)) {
-                    Some(t) => ItemAt::Person { slot: PersonSlot::Hand, holder: t },
+                    Some(t) => ItemAt::Person {
+                        slot: PersonSlot::Hand,
+                        holder: t,
+                    },
                     None => return Some(fail("no_such")),
                 },
                 "wear" => on_me(PersonSlot::Worn),
                 "take_off" | "draw" => on_me(PersonSlot::Hand),
-                "stow" => on_me(PersonSlot::Bag),
+                "stow" => {
+                    // Back where the catalogue carries it: a sword goes into its sheath.
+                    let slot = match crate::gear::spec(it.spec.as_str())
+                        .map(|s| crate::gear::item_slot(s).0)
+                    {
+                        None | Some(PersonSlot::Worn | PersonSlot::Hand) => PersonSlot::Bag,
+                        Some(s) => s,
+                    };
+                    if slot == PersonSlot::Bag
+                        && matches!(it.size, ItemSize::Large | ItemSize::Huge)
+                    {
+                        return Some(fail("item.too_big"));
+                    }
+                    on_me(slot)
+                }
                 _ => return None,
             };
+            // Whoever gets it into his hand has to be able to hold it and to carry it with all the rest.
+            if let (
+                "take" | "pick_up" | "take_off" | "draw" | "give",
+                ItemAt::Person { holder, .. },
+            ) = (call.fixed, &to)
+            {
+                if let Err(code) = can_take(st, or, *holder, item, call.start) {
+                    return Some(fail(code));
+                }
+            }
             // "hide" lays the item down and hides it (Effect::ItemHidden, requests/we-sim.md 24); any
             // other move of a hidden item brings it back into view.
             let hidden = call.fixed == "hide";
             // s09 3.18 'give': ownership passes only when the giver owned the thing.
             let heir = match &to {
-                ItemAt::Person { holder, .. } if call.fixed == "give" && it.owner == Some(me) => Some(*holder),
+                ItemAt::Person { holder, .. } if call.fixed == "give" && it.owner == Some(me) => {
+                    Some(*holder)
+                }
                 _ => None,
             };
             let mut fx = vec![Effect::ItemMoved { item, to }];
@@ -256,7 +521,12 @@ pub fn local_port(st: &mut WorldState, _or: &WorldOracles, call: &PortCall<'_>) 
 pub struct LocalExecutor;
 
 impl ActExecutor for LocalExecutor {
-    fn execute(&mut self, st: &mut WorldState, or: &WorldOracles, call: &PortCall<'_>) -> HookResult {
+    fn execute(
+        &mut self,
+        st: &mut WorldState,
+        or: &WorldOracles,
+        call: &PortCall<'_>,
+    ) -> HookResult {
         local_port(st, or, call).unwrap_or_else(HookResult::no_engine)
     }
 }
@@ -265,7 +535,12 @@ impl ActExecutor for LocalExecutor {
 pub struct WithLocal<E: ActExecutor>(pub E);
 
 impl<E: ActExecutor> ActExecutor for WithLocal<E> {
-    fn execute(&mut self, st: &mut WorldState, or: &WorldOracles, call: &PortCall<'_>) -> HookResult {
+    fn execute(
+        &mut self,
+        st: &mut WorldState,
+        or: &WorldOracles,
+        call: &PortCall<'_>,
+    ) -> HookResult {
         let r = self.0.execute(st, or, call);
         if !r.ok && r.reason.as_ref().is_some_and(|c| c.as_str() == NO_ENGINE) {
             if let Some(local) = local_port(st, or, call) {
@@ -283,7 +558,7 @@ mod tests {
     use crate::state::{PersonInit, SiteState};
     use we_contracts::actions::ActionRequest;
     use we_contracts::keys::{SpecKey, VerbKey, WoundId};
-    use we_contracts::scales::{ItemKind, ItemSize};
+    use we_contracts::scales::ItemKind;
     use we_core::id::{CellId, SiteId, WorldSeed};
     use we_core::scale::Degree;
     use we_core::time::Instant;
@@ -293,7 +568,10 @@ mod tests {
     fn hand_over_passes_the_owner_only_of_an_own_thing() {
         let or = WorldOracles::bare();
         let now = Instant::at_minute(10_000);
-        let site = SiteId { cell: CellId(7), nth: 0 };
+        let site = SiteId {
+            cell: CellId(7),
+            nth: 0,
+        };
         let mut st = WorldState::new(WorldSeed(8), now);
         st.add_site(SiteState::new(site, 45.0, 10.0, now, 1440));
         let [me, you, third] = ["a", "b", "c"].map(|name| {
@@ -301,16 +579,35 @@ mod tests {
             init.age = Some(30.0);
             ActorId::Person(st.add_person(&or, init).expect("person").0)
         });
-        for (owner, after) in [(Some(me), Some(you)), (Some(third), Some(third)), (None, None)] {
-            let in_hand = |holder| ItemAt::Person { slot: PersonSlot::Hand, holder };
-            let item = st.items.create(&mut st.ids, ItemKind::Misc, SpecKey::new("bread").expect("key"), 0.4, ItemSize::Small, in_hand(me), owner);
+        for (owner, after) in [
+            (Some(me), Some(you)),
+            (Some(third), Some(third)),
+            (None, None),
+        ] {
+            let in_hand = |holder| ItemAt::Person {
+                slot: PersonSlot::Hand,
+                holder,
+            };
+            let item = st.items.create(
+                &mut st.ids,
+                ItemKind::Misc,
+                SpecKey::new("bread").expect("key"),
+                0.4,
+                ItemSize::Small,
+                in_hand(me),
+                owner,
+            );
             let mut req = ActionRequest::new(me, VerbKey::new("hand_over").expect("verb"));
             req.target = Some(TargetRef::Actor(you));
             req.args = SimpleValue::of(&serde_json::json!({ "item": item })).expect("args");
             let (out, _) = action::run(&mut st, &or, &mut LocalExecutor, &req, None);
             assert!(out.done, "owner {owner:?}: {:?}", out.verdict);
             let it = st.items.get(item).expect("item");
-            assert_eq!((&it.at, it.owner), (&in_hand(you), after), "owner before: {owner:?}");
+            assert_eq!(
+                (&it.at, it.owner),
+                (&in_hand(you), after),
+                "owner before: {owner:?}"
+            );
         }
     }
 
@@ -319,7 +616,10 @@ mod tests {
     fn a_loan_runs_in_local_days() {
         let or = WorldOracles::bare();
         let now = Instant::at_minute(10_000);
-        let site = SiteId { cell: CellId(7), nth: 0 };
+        let site = SiteId {
+            cell: CellId(7),
+            nth: 0,
+        };
         for day_min in [1440, 2160] {
             let mut st = WorldState::new(WorldSeed(8), now);
             st.add_site(SiteState::new(site, 45.0, 10.0, now, day_min));
@@ -330,15 +630,31 @@ mod tests {
             });
             let mut req = ActionRequest::new(me, VerbKey::new("lend").expect("verb"));
             req.target = Some(TargetRef::Actor(you));
-            req.args = SimpleValue::of(&serde_json::json!({ "amount": 5, "due_days": 10 })).expect("args");
+            req.args =
+                SimpleValue::of(&serde_json::json!({ "amount": 5, "due_days": 10 })).expect("args");
             let entry = crate::action::entry("bandage").expect("a verb of the catalogue");
-            let call = PortCall { req: &req, entry, port: "obligations.add", fixed: "debt", degree: None, start: now };
+            let call = PortCall {
+                req: &req,
+                entry,
+                port: "obligations.add",
+                fixed: "debt",
+                degree: None,
+                start: now,
+            };
             let done = local_port(&mut st, &or, &call).expect("a local port");
             let due = done.effects.iter().find_map(|e| match e {
-                Effect::Obligation { op: ObligationOp::Create { due, .. } } => Some(*due),
+                Effect::Obligation {
+                    op: ObligationOp::Create { due, .. },
+                } => Some(*due),
                 _ => None,
             });
-            assert_eq!(due, Some(Some(now.saturating_add(Span::minutes(10 * i64::from(day_min))))), "{day_min}");
+            assert_eq!(
+                due,
+                Some(Some(
+                    now.saturating_add(Span::minutes(10 * i64::from(day_min)))
+                )),
+                "{day_min}"
+            );
         }
     }
 
@@ -349,15 +665,336 @@ mod tests {
         let start = Instant::at_minute(10_000);
         let mut st = WorldState::new(WorldSeed(22), start);
         let patient = ActorId::Person(PersonId(2));
-        let mut req = ActionRequest::new(ActorId::Person(PersonId(1)), VerbKey::new("bandage").expect("verb"));
+        let mut req = ActionRequest::new(
+            ActorId::Person(PersonId(1)),
+            VerbKey::new("bandage").expect("verb"),
+        );
         req.target = Some(TargetRef::Actor(patient));
         req.args = SimpleValue::of(&serde_json::json!({"wound": 7})).expect("args");
         let entry = crate::action::entry("bandage").expect("a verb of the catalogue");
-        for (rolled, degree) in [(Some(Degree::Great), Degree::Great), (Some(Degree::Failure), Degree::Failure), (Some(Degree::BadFailure), Degree::BadFailure), (None, Degree::Success)] {
-            let call = PortCall { req: &req, entry, port: "aid", fixed: "bandage", degree: rolled, start };
+        for (rolled, degree) in [
+            (Some(Degree::Great), Degree::Great),
+            (Some(Degree::Failure), Degree::Failure),
+            (Some(Degree::BadFailure), Degree::BadFailure),
+            (None, Degree::Success),
+        ] {
+            let call = PortCall {
+                req: &req,
+                entry,
+                port: "aid",
+                fixed: "bandage",
+                degree: rolled,
+                start,
+            };
             let done = local_port(&mut st, &or, &call).expect("a local port");
             assert!(done.ok);
-            assert_eq!(done.effects, vec![Effect::Aid { who: patient, wound: WoundId(7), kind: AidKind::Bandage, degree }]);
+            assert_eq!(
+                done.effects,
+                vec![Effect::Aid {
+                    who: patient,
+                    wound: WoundId(7),
+                    kind: AidKind::Bandage,
+                    degree
+                }]
+            );
         }
+    }
+
+    /// A bare world with people of the given ages at one site, each standing in the same place.
+    fn people(
+        ages: &[f64],
+    ) -> (
+        WorldOracles,
+        WorldState,
+        Vec<PersonId>,
+        we_core::id::PlaceId,
+    ) {
+        let or = WorldOracles::bare();
+        let now = Instant::at_minute(10_000);
+        let site = SiteId {
+            cell: CellId(7),
+            nth: 0,
+        };
+        let mut st = WorldState::new(WorldSeed(8), now);
+        st.add_site(SiteState::new(site, 45.0, 10.0, now, 1440));
+        let place = crate::hazards::place_id(st.seed, site, "square");
+        let mut who = Vec::new();
+        for (i, age) in ages.iter().enumerate() {
+            let mut init = PersonInit::new(format!("p{i}"), site);
+            init.age = Some(*age);
+            let p = st.add_person(&or, init).expect("person").0;
+            st.whereabouts
+                .relocate(ActorId::Person(p), place, None, now);
+            who.push(p);
+        }
+        (or, st, who, place)
+    }
+
+    fn act(
+        st: &mut WorldState,
+        or: &WorldOracles,
+        me: PersonId,
+        verb: &str,
+        target: Option<TargetRef>,
+        args: serde_json::Value,
+    ) -> we_contracts::actions::Outcome {
+        let mut req = ActionRequest::new(ActorId::Person(me), VerbKey::new(verb).expect("verb"));
+        req.target = target;
+        req.args = SimpleValue::of(&args).expect("args");
+        let at = st.now;
+        action::run(st, or, &mut LocalExecutor, &req, Some(at)).0
+    }
+
+    fn reason(o: &we_contracts::actions::Outcome) -> Option<&str> {
+        o.verdict.reason.as_ref().map(|c| c.as_str())
+    }
+
+    /// Strength decides what is picked up, and what is picked up weighs.
+    #[test]
+    fn a_child_leaves_the_heavy_thing_and_a_sack_weighs() {
+        let (or, mut st, who, place) = people(&[8.0, 30.0]);
+        let lying = ItemAt::Place {
+            slot: PlaceSlot::Place,
+            holder: place,
+            pos: None,
+        };
+        let chest = st.items.create(
+            &mut st.ids,
+            ItemKind::Misc,
+            SpecKey::new("chest").expect("key"),
+            60.0,
+            ItemSize::Large,
+            lying.clone(),
+            None,
+        );
+        let out = act(
+            &mut st,
+            &or,
+            who[0],
+            "pick_up",
+            None,
+            serde_json::json!({ "item": chest }),
+        );
+        assert!(!out.done);
+        assert!(
+            matches!(reason(&out), Some("item.too_heavy" | "item.cannot_hold")),
+            "{:?}",
+            out.verdict
+        );
+        assert_eq!(st.items.get(chest).expect("chest").at, lying);
+
+        let sack = st.items.create(
+            &mut st.ids,
+            ItemKind::Misc,
+            SpecKey::new("sack").expect("key"),
+            30.0,
+            ItemSize::Large,
+            lying,
+            None,
+        );
+        let (kg, at) = (crate::gear::gear_kg(&st, who[1]), st.now);
+        let walks = |st: &WorldState| {
+            crate::oracles::WalkPace::of(st, &or, who[1], at)
+                .expect("a body")
+                .outdoors_ms
+        };
+        let pace = walks(&st);
+        let out = act(
+            &mut st,
+            &or,
+            who[1],
+            "pick_up",
+            None,
+            serde_json::json!({ "item": sack }),
+        );
+        assert!(out.done, "{:?}", out.verdict);
+        assert!((crate::gear::gear_kg(&st, who[1]) - kg - 30.0).abs() < 1e-9);
+        assert!(walks(&st) < pace, "a load slows him");
+    }
+
+    /// The item is the truth: mail laid down is off his back at once, without a sync.
+    #[test]
+    fn mail_laid_down_weighs_no_more() {
+        let (or, mut st, who, _) = people(&[30.0]);
+        let me = ActorId::Person(who[0]);
+        st.people
+            .get_mut(who[0])
+            .expect("me")
+            .econ
+            .stock
+            .0
+            .insert(we_contracts::keys::GoodId::new("mail").expect("good"), 1);
+        crate::gear::materialize_items(&mut st, who[0]);
+        let mail = st
+            .items
+            .on(me)
+            .into_iter()
+            .find(|i| i.spec.as_str() == "mail")
+            .expect("mail")
+            .id;
+        let kg = crate::gear::gear_kg(&st, who[0]);
+        let out = act(
+            &mut st,
+            &or,
+            who[0],
+            "put",
+            None,
+            serde_json::json!({ "item": mail }),
+        );
+        assert!(out.done, "{:?}", out.verdict);
+        assert!((kg - crate::gear::gear_kg(&st, who[0]) - 9.0).abs() < 1e-9);
+    }
+
+    /// A door nobody has touched stands open; from inside a bolt needs no key, from outside a lock does.
+    #[test]
+    fn one_door_rule() {
+        let (or, mut st, who, place) = people(&[30.0, 30.0]);
+        let other = crate::hazards::place_id(
+            st.seed,
+            SiteId {
+                cell: CellId(7),
+                nth: 0,
+            },
+            "other",
+        );
+        let now = st.now;
+        st.whereabouts
+            .relocate(ActorId::Person(who[1]), other, None, now);
+        let (inside, outside, d) = (
+            ActorId::Person(who[0]),
+            ActorId::Person(who[1]),
+            crate::marks::door_of(place),
+        );
+        assert_eq!(
+            door_result(&st, &or, inside, d, "open"),
+            Err("door.already")
+        );
+        assert_eq!(door_result(&st, &or, inside, d, "lock"), Err("door.open"));
+        assert_eq!(
+            door_result(&st, &or, outside, d, "lock"),
+            Err("door.no_key")
+        );
+        let door = Some(TargetRef::Door(d));
+        for verb in ["close", "lock"] {
+            let req = ActionRequest {
+                target: door.clone(),
+                ..ActionRequest::new(inside, VerbKey::new("wait").expect("verb"))
+            };
+            let entry = action::entry("bandage").expect("a verb of the catalogue");
+            let call = PortCall {
+                req: &req,
+                entry,
+                port: "door_act",
+                fixed: verb,
+                degree: None,
+                start: now,
+            };
+            let done = local_port(&mut st, &or, &call).expect("a local port");
+            assert!(done.ok, "{verb}: {:?}", done.reason);
+            crate::effects::apply_effects(&mut st, &or, &done.effects, now, None)
+                .expect("the door moves");
+        }
+        assert_eq!(st.marks.door_now(d), DoorState::Locked);
+        assert_eq!(
+            door_result(&st, &or, outside, d, "open"),
+            Err("door.locked")
+        );
+        assert_eq!(
+            door_result(&st, &or, outside, d, "unlock"),
+            Err("door.no_key")
+        );
+        assert_eq!(
+            door_result(&st, &or, inside, d, "unlock"),
+            Ok(DoorState::Closed)
+        );
+        assert_eq!(
+            door_result(&st, &or, outside, d, "break"),
+            Ok(DoorState::Open)
+        );
+    }
+
+    /// Coin pays a debt in money, never a promised deed.
+    #[test]
+    fn repay_takes_money_only_for_money() {
+        use we_mind::person::obligations::Owed;
+        let (or, mut st, who, _) = people(&[30.0, 30.0]);
+        st.people
+            .get_mut(who[1])
+            .expect("creditor")
+            .econ
+            .wallet
+            .cash = Money(100);
+        let lent = act(
+            &mut st,
+            &or,
+            who[1],
+            "lend",
+            Some(TargetRef::Actor(ActorId::Person(who[0]))),
+            serde_json::json!({ "amount": 40 }),
+        );
+        assert!(lent.done, "{:?}", lent.verdict);
+        let id = st.obligations.debts_of(who[0]).first().expect("a debt").id;
+        let entry = action::entry("bandage").expect("a verb of the catalogue");
+        let mut req =
+            ActionRequest::new(ActorId::Person(who[0]), VerbKey::new("wait").expect("verb"));
+        req.target = Some(TargetRef::Actor(ActorId::Person(who[1])));
+        let start = st.now;
+        let pay = |st: &mut WorldState| {
+            local_port(
+                st,
+                &or,
+                &PortCall {
+                    req: &req,
+                    entry,
+                    port: "obligations.pay",
+                    fixed: "",
+                    degree: None,
+                    start,
+                },
+            )
+            .expect("a local port")
+        };
+        let done = pay(&mut st);
+        assert_eq!(
+            done.effects,
+            vec![
+                Effect::Money {
+                    from: Party::Person(who[0]),
+                    to: Party::Person(who[1]),
+                    amount: Money(40)
+                },
+                Effect::Obligation {
+                    op: ObligationOp::Close { id }
+                }
+            ]
+        );
+        // The same debt as a promise to help: nothing in money is owed any more, and named it is a deed.
+        st.obligations.items.get_mut(&id).expect("the debt").what =
+            Owed::Deed("help_harvest".to_string());
+        assert_eq!(
+            pay(&mut st)
+                .reason
+                .map(|c| c.as_str().to_string())
+                .as_deref(),
+            Some("obligation.none")
+        );
+        req.args = SimpleValue::of(&serde_json::json!({ "obligation": id.0 })).expect("args");
+        let named = local_port(
+            &mut st,
+            &or,
+            &PortCall {
+                req: &req,
+                entry,
+                port: "obligations.pay",
+                fixed: "",
+                degree: None,
+                start,
+            },
+        )
+        .expect("a local port");
+        assert_eq!(
+            named.reason.map(|c| c.as_str().to_string()).as_deref(),
+            Some("obligation.deed")
+        );
     }
 }
