@@ -1493,6 +1493,24 @@ fn out_of_fire(
         out.extend(crate::daily::ready_to_act(st, or, pid, at));
         if st.people.get(pid).is_some_and(|p| p.core.alive) {
             st.whereabouts.relocate(who, to, None, at);
+            // The heat wakes any sleeper, whatever he was at is over, and he is asked what he does now.
+            let (ctx, now) = (st.step_ctx(pid, at), at.minute().0);
+            let up =
+                |p: &&mut crate::state::Person| p.body.as_ref().is_some_and(|b| b.vit.conscious());
+            if let Some(p) = st.people.get_mut(pid).filter(up) {
+                if let Some(b) = p.body.as_mut().filter(|b| b.asleep()) {
+                    b.wake(
+                        we_body::types::Cause::Forced,
+                        &ctx,
+                        &or.body,
+                        &mut Vec::new(),
+                    );
+                }
+                p.ext.woke = p.ext.woke.min(now);
+                let old = p.plan.busy_until;
+                p.plan.busy_until = old.min(now);
+                st.schedule_wake(pid, Some(old));
+            }
         }
     }
     out

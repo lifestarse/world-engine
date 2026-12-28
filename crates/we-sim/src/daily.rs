@@ -859,7 +859,8 @@ fn go_short(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant) -
     };
     let day_min = i64::from(s.day_min());
     let lacks = 1.0 - crate::larder::fed_at(st, or, site, at, &mut out);
-    if !(lacks > 0.0) {
+    // Who lacks less than a day's food over the whole step is not famished by it (`is_famished`) and makes it up.
+    if !(lacks * SPAN_HAZARD_DAYS as f64 >= 1.0) {
         return out;
     }
     rest_bodies(st, site, at, |p| !lives_day(p, or));
