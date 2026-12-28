@@ -1,29 +1,12 @@
-//! Hearths of a dwelling as heat and light sources (s09 3.3 derive): the household hearth burns the day's
-//! firewood (stock::firewood_kg_day) over the burning hours of the day (burn_h_day, \[NEW\]: longer in the cold);
-//! its power, radiant heat and flame light follow; a closed stove lets out STOVE_LIGHT_SHARE of the light.
+//! Hearths and lights of a place (s09 3.17 fire_hearths): which fires a place has by its era and role, and which
+//! of them burn now. The heat of a home with a hearth is in `crate::hearth_house`.
 
-use super::fuel::wood_ncv_dry_j_kg;
 use super::sources::SourceKind;
 use crate::stock::hearth_kind;
 use serde::{Deserialize, Serialize};
 use we_contracts::genesis::TechTier;
-use super::radiant::{source_effect, RADIATIVE_FRACTION};
-use crate::dwelling::Build;
-use crate::error::{positive, EnvResult};
-use crate::stock::firewood_kg_day;
-use crate::water::pk;
-use we_contracts::env::{HeatSource, PlacePhysics};
 use we_contracts::scales::HearthKind;
 
-/// \[NEW\] Hours per 24 h a hearth burns when heating and cooking at the design cold (morning and evening fires
-/// plus banked heating) [unverified]; the floor of burn_h_day.
-pub const BURN_H_DAY: f64 = 8.0;
-/// \[NEW\] Cooking-only fire hours per 24 h when no heating is needed [unverified].
-pub const COOK_H_DAY: f64 = 3.0;
-/// \[NEW\] Outside temperature at which the hearth burns all day, deg C [unverified].
-pub const ALL_DAY_C: f64 = -15.0;
-/// \[NEW\] Share of a closed stove's flame light that escapes through its door and draught holes [unverified].
-pub const STOVE_LIGHT_SHARE: f64 = 0.05;
 /// Air-dry firewood moisture, % of dry mass (Wood Handbook: 12-20 %) [unverified].
 pub const FIREWOOD_MC_PCT: f64 = 20.0;
 
@@ -39,50 +22,6 @@ pub fn hearth_key(k: HearthKind) -> &'static str {
 /// freely; a closed stove or range only through its walls (radiative fraction kept, light 0).
 pub fn open_flame(k: HearthKind) -> bool {
     k == HearthKind::Hearth
-}
-
-/// \[NEW\] Burning hours in a local day of 'day_h' hours from the outside temperature: COOK_H_DAY at or above the
-/// heating base (no heating), rising linearly to BURN_H_DAY at the base minus a quarter of the span and to the
-/// whole day at ALL_DAY_C. The two constants are per 24 h and stand for the same share of any day.
-pub fn burn_h_day(t_out_c: f64, day_h: f64) -> f64 {
-    use crate::dwelling::HEATING_BASE_C;
-    let (cook, burn) = (COOK_H_DAY * (day_h / 24.0), BURN_H_DAY * (day_h / 24.0));
-    if !t_out_c.is_finite() {
-        return burn;
-    }
-    let span = HEATING_BASE_C - ALL_DAY_C;
-    let x = ((HEATING_BASE_C - t_out_c) / span).clamp(0.0, 1.0);
-    // piecewise: 0 -> cook, 0.25 -> burn, 1 -> the whole day
-    if x <= 0.25 {
-        cook + (burn - cook) * x / 0.25
-    } else {
-        burn + (day_h - burn) * (x - 0.25) / 0.75
-    }
-}
-
-/// Mean power of a burning hearth, W: kg/day x NCV_dry(20 %) / (burn hours x 3600).
-pub fn hearth_power_w(kg_day: f64, burn_h: f64) -> EnvResult<f64> {
-    let h = positive(burn_h, "burn_h")?;
-    Ok(kg_day.max(0.0) * wood_ncv_dry_j_kg(FIREWOOD_MC_PCT) / (h * 3600.0))
-}
-
-/// The hearth of a house as a heat source for a body at a distance; None without a hearth. 'air' is
-/// the air of the place, 'day_s' its local day.
-#[allow(clippy::too_many_arguments)]
-pub fn hearth_source(b: &Build, t_out_c: f64, residents: u32, kind: Option<HearthKind>, air_ratio: f64, dist_m: f64, bsa_m2: f64, air: &PlacePhysics, day_s: f64) -> EnvResult<Option<HeatSource>> {
-    let Some(k) = kind else { return Ok(None) };
-    let kg = firewood_kg_day(b, t_out_c, residents, Some(k), air_ratio, air, day_s)?;
-    let p = hearth_power_w(kg, burn_h_day(t_out_c, day_s / 3600.0))?;
-    let mut s = source_effect(pk(hearth_key(k)), p, dist_m, bsa_m2)?;
-    if !open_flame(k) {
-        s.lux *= STOVE_LIGHT_SHARE;
-    }
-    Ok(Some(s))
-}
-
-/// Radiant part of a hearth's power, W.
-pub fn radiant_w(power_w: f64) -> f64 {
-    RADIATIVE_FRACTION * power_w
 }
 
 /// Outdoor air below this is "cold" for the hearth rule: the heating base (CIBSE TM41 degree-days, UK base).
@@ -261,30 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn power() {
-        let p = hearth_power_w(10.3, 8.0).unwrap();
-        assert!(p > 4_000.0 && p < 8_000.0, "{p}");
-        assert!(hearth_power_w(1.0, 0.0).is_err());
-        assert_eq!(radiant_w(1000.0), 300.0);
-        assert!(open_flame(HearthKind::Hearth) && !open_flame(HearthKind::Stove));
-    }
-
-    #[test]
-    fn burn_hours_follow_the_cold() {
-        assert_eq!(burn_h_day(30.0, 24.0), COOK_H_DAY);
-        assert_eq!(burn_h_day(ALL_DAY_C - 10.0, 24.0), 24.0);
-        // another day length: the same shares of it
-        assert_eq!(burn_h_day(ALL_DAY_C - 10.0, 30.0), 30.0);
-        assert!((burn_h_day(5.0, 48.0) - 2.0 * burn_h_day(5.0, 24.0)).abs() < 1e-9);
-        let base = crate::dwelling::HEATING_BASE_C;
-        let q = base - 0.25 * (base - ALL_DAY_C);
-        assert!((burn_h_day(q, 24.0) - BURN_H_DAY).abs() < 1e-9);
-        let mut last = 0.0;
-        for t in (-30..30).rev() {
-            let h = burn_h_day(f64::from(t), 24.0);
-            assert!(h >= last && (COOK_H_DAY..=24.0).contains(&h));
-            last = h;
-        }
-        assert_eq!(burn_h_day(f64::NAN, 24.0), BURN_H_DAY);
+    fn only_the_open_hearth_shows_its_flame() {
+        assert!(open_flame(HearthKind::Hearth) && !open_flame(HearthKind::Stove) && !open_flame(HearthKind::Range));
     }
 }
