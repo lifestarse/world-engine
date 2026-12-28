@@ -1400,13 +1400,7 @@ pub(crate) fn board(
 }
 
 /// Cooks what is raw of a dish that comes from a place.
-fn cook_dish(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    from: FoodAt,
-    dish: &mut [Lot],
-    at: Instant,
-) {
+fn cook_dish(st: &mut WorldState, or: &WorldOracles, from: FoodAt, dish: &mut [Lot], at: Instant) {
     let air = site_of(st, from).and_then(|s| crate::sky::room_air(st, or, s, at));
     if let Some(air) = air {
         for lot in dish.iter_mut().filter(|l| !ready(l)) {

@@ -306,7 +306,11 @@ fn hands_for(
 
 /// How many of the townspeople without a name come when he has waited too long and nobody with a name can.
 fn townspeople(st: &WorldState, dead: PersonId, site: SiteId, at: Instant) -> usize {
-    let long = |d: &Person| d.core.dies.saturating_add(hours(times().wait_neighbours_d * DAY_H));
+    let long = |d: &Person| {
+        d.core
+            .dies
+            .saturating_add(hours(times().wait_neighbours_d * DAY_H))
+    };
     if !st.people.get(dead).is_some_and(|d| at >= long(d)) {
         return 0;
     }

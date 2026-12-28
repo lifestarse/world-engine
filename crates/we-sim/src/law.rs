@@ -1225,8 +1225,7 @@ fn restore(st: &mut WorldState, or: &WorldOracles, raw: &RawCase, at: Instant) -
             Taken::Food { spec, grams } => {
                 let grams = *grams;
                 let left = larder.entry(spec.clone()).or_insert_with(|| {
-                    crate::household::pooled_econ(st, raw.actor)
-                        .map_or(0, |e| e.larder.grams(spec))
+                    crate::household::pooled_econ(st, raw.actor).map_or(0, |e| e.larder.grams(spec))
                 });
                 let have = grams.min(*left);
                 *left -= have;
