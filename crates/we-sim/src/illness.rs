@@ -185,8 +185,8 @@ pub fn give(
     if p.cursor < at {
         if b.course_open(&or.body) {
             out.extend(crate::daily::catch_up_person(st, or, pid, at));
-        } else if let Some(p) = st.people.get_mut(pid) {
-            crate::daily::rest_one(p, at);
+        } else {
+            crate::daily::rest_person(st, pid, at);
         }
     }
     let lt = st.clock_of(pid).local(at);
@@ -413,7 +413,8 @@ mod tests {
         let days = |st: &WorldState, or: &WorldOracles| {
             (0..200)
                 .filter(|d| {
-                    water_fouled(st, or, site_b(), st.now.saturating_add(Span::std_days(*d))).is_some()
+                    water_fouled(st, or, site_b(), st.now.saturating_add(Span::std_days(*d)))
+                        .is_some()
                 })
                 .count()
         };

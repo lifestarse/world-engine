@@ -818,7 +818,13 @@ impl ActFamily for SocialFamily {
                         .is_some_and(|c| c.patient == crate::paf::PatientKind::Corpse) =>
                 {
                     out.retain(|e| {
-                        !matches!(e, ActEffect::MoveEntity { .. } | ActEffect::Drop { .. })
+                        !matches!(
+                            e,
+                            // The words over him are told to nobody who could hear them.
+                            ActEffect::MoveEntity { .. }
+                                | ActEffect::Drop { .. }
+                                | ActEffect::Signal { .. }
+                        )
                     })
                 }
                 _ => {}

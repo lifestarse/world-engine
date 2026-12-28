@@ -65,6 +65,11 @@ pub const SCORE_HELP_DOWN: i32 = 950;
 pub const SCORE_HELP_BLEEDING: i32 = 1800;
 /// \[NEW\] \[unverified\] He bleeds himself.
 pub const SCORE_CARE_BLEEDING: i32 = 1900;
+/// \[NEW\] \[unverified\] He owes his body the food of a day: above every window and what a dark mood makes of Rest (at
+/// most (500 + 300) x 2).
+pub const SCORE_STARVED: i32 = 1650;
+/// \[NEW\] \[unverified\] He lacks 2 % of his body in water: above hunger.
+pub const SCORE_PARCHED: i32 = 1700;
 
 /// urgency(min, limit) = 0 for None or <= 0, else min(1000, min^2 * 1000 // limit^2).
 pub fn urgency(min: Option<u32>, limit: u32) -> i32 {
@@ -175,6 +180,10 @@ pub struct AgentView {
     /// The state of his body.
     #[serde(default)]
     pub body: BodyNeeds,
+    /// How exhausted he is, 0..=5 (we-body `exhausted_level`): at 5 he does not choose what he cannot do
+    /// (`person::verbs::too_tired`).
+    #[serde(default)]
+    pub exhausted: u8,
     /// Who beside him needs help.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub beside: BTreeMap<PersonId, HelpNeed>,
@@ -209,6 +218,7 @@ impl AgentView {
             fear: 0.0,
             partner_value: BTreeMap::new(),
             body: BodyNeeds::default(),
+            exhausted: 0,
             beside: BTreeMap::new(),
             healer: None,
         }
@@ -344,6 +354,13 @@ pub fn scores(view: &AgentView, local_minute: u32, cfg: &MindConfig) -> RoleScor
             if out.get(&Role::Work) == Some(&0) {
                 out.remove(&Role::Work);
             }
+        }
+        // Whole needs of the body come before moods and habits, also when he has just drunk and still lacks water.
+        if view.body.thirst >= 1000 {
+            raise(&mut out, Role::Drink, SCORE_PARCHED);
+        }
+        if view.body.hunger >= 1000 && view.food_min.is_none_or(|f| f >= FED_MIN) {
+            raise(&mut out, Role::Eat, SCORE_STARVED);
         }
         match view.body.wound {
             WoundNeed::None => {}

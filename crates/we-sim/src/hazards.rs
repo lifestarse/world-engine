@@ -1464,6 +1464,69 @@ fn home_goods_lost(
     out
 }
 
+/// \[NEW\] Who was in a burning building and is alive after the harm was drawn got out of it: he is awake, and in the
+/// nearest place in the open. Who moved on since then, or is in a scene, is where that has him.
+fn out_of_fire(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    place: PlaceId,
+    at: Instant,
+) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    let Some(roads) = or.roads.as_ref() else {
+        return out;
+    };
+    for who in st.whereabouts.who_at(place) {
+        let Some(pid) = who.person() else { continue };
+        let here = st
+            .people
+            .get(pid)
+            .is_some_and(|p| p.core.alive && p.scene_held.is_none() && p.core.site == site);
+        let since = |m: &we_space::whereabouts::MoveEvent| m.person == who && m.t > at;
+        if !here || st.whereabouts.events_since(at, None).into_iter().any(since) {
+            continue;
+        }
+        let Some(to) = roads.nearest_outdoor(pid, site, place) else {
+            continue;
+        };
+        out.extend(crate::daily::ready_to_act(st, or, pid, at));
+        if st.people.get(pid).is_some_and(|p| p.core.alive) {
+            st.whereabouts.relocate(who, to, None, at);
+        }
+    }
+    out
+}
+
+/// \[NEW\] The air in a room that burns.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct BurningRoom {
+    pub kelvin: f64,
+    /// Share of oxygen in it.
+    pub o2_share: f64,
+}
+
+/// \[NEW\] The air in an indoor place of a site that is on fire at `at` by the ledger of hazards. None = it does not burn,
+/// or lies in the open.
+pub fn burning_room(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    place: PlaceId,
+    at: Instant,
+) -> Option<BurningRoom> {
+    let s = st.sites.get(site)?;
+    if !hz::burning_at(&s.hazards, place, s.ledger_minute(st.epoch, at)) {
+        return None;
+    }
+    let indoors = or.place_graph(site)?.place(place).ok()?.is_indoors();
+    let fire = we_contracts::makeup::fire();
+    indoors.then_some(BurningRoom {
+        kelvin: fire.room_k,
+        o2_share: fire.room_o2,
+    })
+}
+
 /// \[NEW\] How long a room burns.
 fn room_burns() -> Span {
     Span::minutes(we_contracts::makeup::fire().room_min.ceil() as i64)
@@ -1755,8 +1818,8 @@ fn wound_at(
     let p = st.people.get(pid).filter(|p| p.core.alive)?;
     if lived || crate::daily::is_unwell(p, or) {
         out.extend(crate::daily::catch_up_person(st, or, pid, at));
-    } else if let Some(p) = st.people.get_mut(pid) {
-        crate::daily::rest_one(p, at);
+    } else {
+        crate::daily::rest_person(st, pid, at);
     }
     let before = st
         .people
@@ -2062,6 +2125,13 @@ pub(crate) fn apply_world_effects_as(
         }
     }
     out.extend(apply_deaths(st, or, &deaths, at));
+    if lived {
+        for e in fx {
+            if let WorldEffect::PlaceBurning { place, .. } = e {
+                out.extend(out_of_fire(st, or, site, *place, at));
+            }
+        }
+    }
     if !lost.is_empty() {
         out.extend(rehouse(st, or, site, day, at, &lost));
     }

@@ -164,7 +164,8 @@ pub struct EngineConfig {
     /// `advance` over more than this many standard days closes scenes and demotes every site to
     /// Background for the skip (ARCHITECTURE.md 7.2).
     pub skip_threshold_days: i64,
-    /// Over more than this many standard years every site is Statistical for the skip.
+    /// Over more than this many standard years every site is Statistical for the skip, and already over more than
+    /// `sim.max_catchup_days` when that is above 0 and shorter.
     pub far_threshold_years: i64,
     /// A snapshot is written every this many committed rows (ARCHITECTURE.md 10.2).
     pub snapshot_every_rows: u64,

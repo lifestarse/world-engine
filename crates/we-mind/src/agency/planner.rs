@@ -1,6 +1,6 @@
 //! [NEW] s07 8.2: the needs-to-goals planner. When the chosen role cannot be satisfied directly it expands
-//! one level (bounded depth 2): Eat -> eat what is ready, else cook, else buy food if the shop is
-//! open and cash allows, else eat out if the cafe is open. Housing -> pay_rent. Drink, Wash, Sleep, Work,
+//! one level (bounded depth 2): Eat -> `meals`: eat what is ready, else cook, else buy food if the shop is
+//! open and cash and stall allow, else eat out if the cafe is open. Housing -> pay_rent. Drink, Wash, Sleep, Work,
 //! Rest, Talk map to their verb. Care -> go to a healer, else bandage himself; Help -> bandage who bleeds, tend who
 //! lies unconscious. Deterministic: the expansion order is fixed and refused verbs are
 //! skipped. Fixes s07 7.11 (cook, buy and pay were never chosen).
@@ -8,18 +8,19 @@
 use crate::agency::choose::HelpNeed;
 use crate::agency::schedule::{sleep_len, Role};
 use crate::person::money::{
-    food_price, grams_for, main_ware, meal_price, rent_owed, SitePrices, OUTSIDE_TIMES,
+    food_price, grams_for, meal_price, rent_owed, SitePrices, OUTSIDE_TIMES,
 };
 use crate::person::verbs::{
-    has_raw, is_open, shop_grams, verb, vkey, EatWhere, OpenKind, VerbArgs,
+    in_store, is_open, shop_grams, verb, vkey, EatWhere, OpenKind, VerbArgs, EAT_OUT_KCAL,
 };
 use crate::person::work::WeekCalendar;
 use crate::person::Econ;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use we_body::signs::WoundNeed;
-use we_contracts::keys::{GoodId, VerbKey};
+use we_contracts::keys::{GoodId, SpecKey, VerbKey};
 use we_contracts::larder::market;
+use we_contracts::makeup;
 use we_core::time::LocalDay;
 
 /// \[NEW\] Dress a wound, his own or another's.
@@ -28,6 +29,17 @@ pub const BANDAGE: &str = "bandage";
 pub const SEEK_CARE: &str = "seek_care";
 /// \[NEW\] Stay with somebody unconscious and see to him.
 pub const TEND: &str = "tend";
+
+/// \[NEW\] What lies on the stall of his settlement and is not rotten.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stall {
+    /// Grams of each food.
+    pub grams: BTreeMap<SpecKey, u32>,
+    /// Energy of it all; a cookshop makes its dish out of it.
+    pub kcal: f64,
+    /// When it does not feed everybody for a day: what his household gets of it.
+    pub share_kcal: Option<f64>,
+}
 
 /// What the planner reads.
 #[derive(Clone, Debug)]
@@ -49,6 +61,8 @@ pub struct PlanCtx<'a> {
     pub healer: bool,
     /// \[NEW\] What the person he would help needs.
     pub help: Option<HelpNeed>,
+    /// \[NEW\] The stall; None = not known.
+    pub stall: Option<&'a Stall>,
 }
 
 /// A concrete step: verb and arguments.
@@ -68,27 +82,121 @@ fn step(v: &str, args: VerbArgs, depth: u8) -> Step {
     }
 }
 
-/// \[NEW\] What he buys to eat: the main ware of the market, for the days until the next trip as far as his money goes, but
-/// not less than a meal.
-fn food_to_buy(cash: i64, prices: SitePrices) -> Option<VerbArgs> {
-    let spec = main_ware()?;
-    let full = shop_grams(spec)?;
-    let price = food_price(spec, full, prices).ok()?.0;
-    let grams = if cash >= price {
-        full
-    } else {
-        // The price goes with the weight.
-        u32::try_from(i128::from(full) * i128::from(cash.max(0)) / i128::from(price)).ok()?
-    };
-    let meal = grams_for(spec, market().meal_kcal)?.min(full);
-    if grams < meal {
-        return None;
+/// \[NEW\] \[unverified\] Less than this part of a meal nobody goes shopping for, or puts before a meal he can pay for.
+const LEAST_PART: f64 = 0.25;
+
+/// \[NEW\] What he buys to eat, for the days until the next trip as far as his money and the stall go: the ware people buy
+/// most of; when his money does not do for that, the one that feeds him cheapest.
+fn food_to_buy(cash: i64, prices: SitePrices, stall: Option<&Stall>) -> Option<VerbArgs> {
+    let data = market();
+    // Every ware for the same energy, so its price tells which is cheap.
+    let mut wares: Vec<(&SpecKey, f64, u32, i64)> = data
+        .sells
+        .iter()
+        .filter_map(|(spec, ware)| {
+            let full = shop_grams(spec)?;
+            Some((
+                spec,
+                ware.share,
+                full,
+                food_price(spec, full, prices).ok()?.0,
+            ))
+        })
+        .collect();
+    wares.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    if wares.first().is_some_and(|w| w.3 > cash) {
+        wares.sort_by(|a, b| a.3.cmp(&b.3).then_with(|| a.0.cmp(b.0)));
     }
+    let bags: Vec<(&SpecKey, u32, f64)> = wares
+        .into_iter()
+        .filter_map(|(spec, _, full, price)| {
+            // The price goes with the weight.
+            let paid = if cash >= price {
+                full
+            } else {
+                u32::try_from(i128::from(full) * i128::from(cash.max(0)) / i128::from(price))
+                    .ok()?
+            };
+            let there = stall.map_or(u32::MAX, |s| s.grams.get(spec).copied().unwrap_or(0));
+            let share = stall
+                .and_then(|s| s.share_kcal)
+                .and_then(|kcal| grams_for(spec, kcal.max(data.meal_kcal)))
+                .unwrap_or(u32::MAX);
+            let grams = paid.min(there).min(share);
+            let kcal = makeup::kcal_per_kg(spec.as_str()) * f64::from(grams) / 1000.0;
+            (grams > 0 && kcal >= LEAST_PART * data.meal_kcal).then_some((spec, grams, kcal))
+        })
+        .collect();
+    let (spec, grams, _) = bags
+        .iter()
+        .find(|b| b.2 + 1.0 >= data.meal_kcal)
+        .or_else(|| bags.iter().max_by(|a, b| a.2.total_cmp(&b.2)))?;
     Some(VerbArgs {
         good: Some(GoodId::new(spec.as_str()).ok()?),
-        grams: Some(grams),
+        grams: Some(*grams),
         ..VerbArgs::default()
     })
+}
+
+/// \[NEW\] The ways to a meal, best first: what is ready, what he can cook, what he can buy, a cookshop; remnants that
+/// make no meal when nothing better is to be had, and rotten food last of all.
+fn meals(ctx: &PlanCtx<'_>, shop: bool, cafe: bool) -> Vec<Step> {
+    let e = ctx.econ;
+    let meal = market().meal_kcal;
+    let (cooked, raw) = (
+        in_store(&e.larder, false, false),
+        in_store(&e.larder, true, false),
+    );
+    let eat = || step(verb::EAT, VerbArgs::default(), 1);
+    let cook = || step(verb::COOK, VerbArgs::default(), 2);
+    let mut out = Vec::new();
+    if cooked >= meal {
+        out.push(eat());
+    }
+    if raw > 0.0 && raw + cooked >= meal {
+        out.push(cook());
+    }
+    if shop {
+        let args = food_to_buy(e.wallet.cash.0, ctx.prices, ctx.stall);
+        out.extend(args.map(|args| step(verb::BUY, args, 2)));
+    }
+    let remnants = |out: &mut Vec<Step>| {
+        if cooked > 0.0 && cooked < meal {
+            out.push(eat());
+        }
+        if raw > 0.0 && raw + cooked < meal {
+            out.push(cook());
+        }
+    };
+    let some = raw + cooked >= LEAST_PART * meal;
+    if some {
+        remnants(&mut out);
+    }
+    if cafe
+        && meal_price(ctx.prices).is_ok_and(|m| e.wallet.cash.0 >= OUTSIDE_TIMES * m.0)
+        && ctx.stall.is_none_or(|s| s.kcal >= EAT_OUT_KCAL)
+    {
+        out.push(step(
+            verb::EAT,
+            VerbArgs {
+                where_: Some(EatWhere::Out),
+                ..VerbArgs::default()
+            },
+            2,
+        ));
+    }
+    if !some {
+        remnants(&mut out);
+    }
+    if cooked + raw <= 0.0 {
+        if in_store(&e.larder, false, true) > 0.0 {
+            out.push(eat());
+        }
+        if in_store(&e.larder, true, true) > 0.0 {
+            out.push(cook());
+        }
+    }
+    out
 }
 
 /// Candidate steps for a role, best first (refused verbs removed).
@@ -106,31 +214,7 @@ pub fn expand(role: Role, ctx: &PlanCtx<'_>, refused: &BTreeSet<VerbKey>) -> Vec
         )
     };
     match role {
-        Role::Eat => {
-            if e.larder.kcal(true) > 0.0 {
-                out.push(step(verb::EAT, VerbArgs::default(), 1));
-            }
-            if has_raw(&e.larder) {
-                out.push(step(verb::COOK, VerbArgs::default(), 2));
-            }
-            if open(OpenKind::Shop) {
-                if let Some(args) = food_to_buy(e.wallet.cash.0, ctx.prices) {
-                    out.push(step(verb::BUY, args, 2));
-                }
-            }
-            if open(OpenKind::Cafe)
-                && meal_price(ctx.prices).is_ok_and(|m| e.wallet.cash.0 >= OUTSIDE_TIMES * m.0)
-            {
-                out.push(step(
-                    verb::EAT,
-                    VerbArgs {
-                        where_: Some(EatWhere::Out),
-                        ..VerbArgs::default()
-                    },
-                    2,
-                ));
-            }
-        }
+        Role::Eat => out = meals(ctx, open(OpenKind::Shop), open(OpenKind::Cafe)),
         Role::Housing => {
             if e.home
                 .as_ref()

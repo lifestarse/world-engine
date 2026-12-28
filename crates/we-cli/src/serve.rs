@@ -28,7 +28,8 @@
 //!
 //! A field that the operation does not have is a `bad_request`, and nothing of that request runs.
 //! `advance` to an instant before now is `past_target`. `wait` and `defer` answer `not_asked` when no
-//! decision of the person is due, and `autopilot` while his standing autopilot is on.
+//! decision of the person is due, and `autopilot` while his standing autopilot is on. `submit` answers `not_asked` in
+//! both cases, and `stale` when the intent names the tick of an older observation; nothing is done then.
 use crate::commands::not_past;
 use crate::error::{attach_code, control_code, engine_code, rollback_code, scene_code, CliError};
 use crate::inspect::{event_json, info_json, inspect, sessions_json, Selector};
@@ -543,10 +544,33 @@ impl<S: EventStore> Server<S> {
             "submit" => {
                 let c = self.controller(&req)?;
                 let intent: Intent = take(&req, "intent")?;
+                // An answer that nobody waits for, or to another question, is not done, and that is an error.
+                let asked = self.engine.waiting().contains(&c);
+                if let Some(tick) = intent.tick.filter(|_| asked) {
+                    let obs = self
+                        .engine
+                        .observe(c)
+                        .map_err(|x| ProtoError::new(control_code(&x), x.to_string()))?;
+                    if obs.tick.n != tick {
+                        return Err(ProtoError::new(
+                            "stale",
+                            format!(
+                                "answers tick {tick}, but he is asked at tick {}: observe anew",
+                                obs.tick.n
+                            ),
+                        ));
+                    }
+                }
                 let issues = self
                     .engine
                     .submit(c, intent)
                     .map_err(|x| ProtoError::new(control_code(&x), x.to_string()))?;
+                if !asked && issues == [we_contracts::control::IntentIssue::Stale] {
+                    return Err(ProtoError::new(
+                        "not_asked",
+                        "no decision of his is due: step the clock and observe anew",
+                    ));
+                }
                 self.decided(c);
                 Ok(reply(json!({"issues": val(&issues)})))
             }

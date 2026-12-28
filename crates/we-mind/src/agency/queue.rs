@@ -8,11 +8,11 @@
 //! [NEW] 8.6: an external decision hook (`DailyWorld::external`) may act, wait, or defer to this policy.
 
 use crate::agency::choose::{best_roles, choose, help_target, talk_target, AgentView, Chosen};
-use crate::agency::planner::{expand, refusal_key, PlanCtx, SEEK_CARE};
+use crate::agency::planner::{expand, refusal_key, PlanCtx, Stall, SEEK_CARE};
 use crate::agency::schedule::Role;
 use crate::config::MindConfig;
 use crate::person::money::SitePrices;
-use crate::person::verbs::{vkey, VerbArgs};
+use crate::person::verbs::{too_tired, vkey, VerbArgs};
 use crate::person::work::WeekCalendar;
 use crate::person::Econ;
 use serde::{Deserialize, Serialize};
@@ -61,6 +61,8 @@ pub struct PlanInputs {
     pub day_minutes: u32,
     pub to_wake: Option<u32>,
     pub to_shift_end: Option<u32>,
+    /// \[NEW\] The stall he would buy at. None = not known: he goes and sees.
+    pub stall: Option<Stall>,
 }
 
 /// What the queue needs from the world.
@@ -168,6 +170,7 @@ fn pick(
         wound: view.body.wound,
         healer: view.healer.is_some(),
         help: hurt.map(|(_, need)| need),
+        stall: inp.stall.as_ref(),
     };
     for (role, _) in best_roles(view, minute, cfg) {
         // Whom the role is about.
@@ -180,7 +183,8 @@ fn pick(
             continue;
         }
         for st in expand(role, &ctx, &view.refused) {
-            if !verbs.contains_key(&st.verb) {
+            // What he is too exhausted for costs him no try: else he would only be refused all day.
+            if !verbs.contains_key(&st.verb) || too_tired(st.verb.as_str(), view.exhausted) {
                 continue;
             }
             let mut req = ActionRequest::new(ActorId::Person(pid), st.verb.clone());

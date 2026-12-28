@@ -16,8 +16,8 @@ impl<S: EventStore> Engine<S> {
             .map_or_else(Vec::new, |l| self.lump_signs(me, it.spec.as_str(), &l))
     }
 
-    /// The signs of a lump that is a thing of this spec to a person who feels it. What is dry by its make-up (grain, wood) has not dried
-    /// out.
+    /// The signs of a lump that is a thing of this spec to a person who feels it. What is dry by its make-up (grain, wood)
+    /// has not dried out.
     pub(super) fn lump_signs(
         &self,
         me: PersonId,
@@ -135,6 +135,65 @@ impl<S: EventStore> Engine<S> {
             side_sign: None,
             gesture: None,
         })
+    }
+
+    /// The places on fire by the ledger of hazards that a person sees from `here`: his own, and in the open those next
+    /// to it. A flame is seen in the dark.
+    fn burning_places(
+        &self,
+        s: &mut Session,
+        here: PlaceId,
+        site: SiteId,
+        senses: &Senses,
+    ) -> Vec<SeenEntity> {
+        use we_contracts::body::{visible_at, ViewRange, VisibleSign};
+        let (Some(g), Some(x)) = (self.graphs.get(&site), self.st.sites.get(site)) else {
+            return Vec::new();
+        };
+        let now = x.ledger_minute(self.st.epoch, self.st.now);
+        let mut near = vec![here];
+        if !g.indoors(here) {
+            near.extend(g.neighbours(here).into_iter().map(|(p, _)| p));
+        }
+        let mut out: Vec<SeenEntity> = Vec::new();
+        for place in near {
+            let burns = x.hazards.burning.get(&place);
+            if !burns.is_some_and(|b| b.burning_at(now)) {
+                continue;
+            }
+            // He stands before it as far as the place is wide.
+            let wide = g
+                .place(place)
+                .and_then(|p| p.area_m2)
+                .map_or(ROOM_HIGH_M, |a| a.max(1.0).sqrt());
+            let level = we_perception::senses::light::sight_level(
+                wide,
+                ROOM_HIGH_M,
+                FLAME_LUX * senses.lux_factor,
+                1.0,
+                senses.sight,
+                false,
+                false,
+            );
+            let who = EntityRef::Place(Handle(s.handle(HKey::Place(place))));
+            if level == SightLevel::None || out.iter().any(|e| e.who == who) {
+                continue;
+            }
+            out.push(SeenEntity {
+                who,
+                kind: EntityKind::Thing,
+                level,
+                bearing: None,
+                distance: Some(stage::dist_band(wide)),
+                signs: visible_at(&[VisibleSign::Burning], ViewRange::of_sight(level)),
+                name: None,
+                thing: Some(ThingClass::Fire),
+                what: None,
+                side_sign: None,
+                gesture: None,
+            });
+        }
+        out
     }
 
     /// What is seen of a dead body that lies at a place.
@@ -598,7 +657,11 @@ impl<S: EventStore> Engine<S> {
                 }
                 if let Some(senses) = self.waking_senses(pid) {
                     seen.extend(self.things_seen(s, pid, here, &senses, lux, apart, &bodies));
-                    seen.extend(self.fires_seen(s, here, &senses, lux, apart));
+                    let burning = self.burning_places(s, here, site, &senses);
+                    // A room on fire hides the fire that somebody lit in it.
+                    let small = self.fires_seen(s, here, &senses, lux, apart);
+                    seen.extend(small.filter(|f| burning.iter().all(|b| b.who != f.who)));
+                    seen.extend(burning);
                 }
                 let mine = self.self_view(s, pid, None, 60.0)?;
                 let mut wares: Vec<Draft> = Vec::new();
@@ -824,10 +887,16 @@ impl<S: EventStore> Engine<S> {
             if pushed {
                 felt.push(touch(FeltKind::Push, None));
             }
-            let burns = self
-                .fire_seen(here)
-                .is_some_and(|f| f.signs.contains(&we_contracts::body::VisibleSign::Burning));
+            let room =
+                we_sim::hazards::burning_room(&self.st, &self.or, p.core.site, here, self.st.now);
+            let burns = room.is_some()
+                || self
+                    .fire_seen(here)
+                    .is_some_and(|f| f.signs.contains(&we_contracts::body::VisibleSign::Burning));
             if let Some(n) = self.waking_senses(pid).filter(|_| burns) {
+                if room.is_some() {
+                    felt.push(touch(FeltKind::Heat, None));
+                }
                 if n.hearing_loss_db.is_some() {
                     heard.push(noise(HearLevel::Noise, SoundKind::Fire, None));
                 }

@@ -6,7 +6,7 @@ use crate::error::{bad, SimResult};
 use crate::events::SimEvent;
 use crate::oracles::{road_gaps, WalkPace, WorldOracles, ROAD_MUD_ABOUT, ROAD_SNOW_ABOUT};
 use crate::sky::{OutsideGround, MUD_GAP, SNOW_GAP};
-use crate::state::{Person, WorldState};
+use crate::state::{ControlKind, Person, WorldState};
 use std::cell::{Cell, RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
 use we_body::body::StepCtx;
@@ -14,17 +14,22 @@ use we_body::params::BodyParams;
 use we_body::signs::{sickness, urges, wound_need, WoundNeed};
 use we_contracts::actions::ActionRequest;
 use we_contracts::body::BodyEnv;
-use we_contracts::keys::VerbKey;
+use we_contracts::effect::{Effect, FoodAt, Party};
+use we_contracts::keys::{SpecKey, VerbKey};
+use we_contracts::larder::{market, Larder};
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::scale::SkillId;
 use we_core::sched::Lod;
 use we_core::time::Instant;
 use we_core::units::Money;
+use we_mind::agency::background::MEALS_PER_DAY;
 use we_mind::agency::choose::{BodyNeeds, HelpNeed};
+use we_mind::agency::planner::Stall;
 use we_mind::agency::queue::{default_verbs, DailyWorld, Plan, PlanInputs};
 use we_mind::agency::schedule::Role;
-use we_mind::person::money::SitePrices;
+use we_mind::person::money::{food_price, grams_for, main_ware, SitePrices};
 use we_mind::person::ties::TieAxis;
+use we_mind::person::verbs::{in_store, verb};
 use we_mind::{AgentView, Econ};
 
 /// Default NPC turns per explicit step (w1 3.9 `STEP_LIMIT`).
@@ -506,6 +511,126 @@ fn beside(
         .collect()
 }
 
+/// \[NEW\] The food of a larder or a stall that is not rotten: grams of each kind, and the energy of it all.
+fn sound(larder: &Larder) -> (BTreeMap<SpecKey, u32>, f64) {
+    let mut kg: BTreeMap<SpecKey, f64> = BTreeMap::new();
+    let mut kcal = 0.0;
+    for lot in &larder.0 {
+        if lot.lump.rot() < market().throw_at {
+            *kg.entry(lot.spec.clone()).or_default() += lot.lump.kg();
+            kcal += lot.lump.kcal();
+        }
+    }
+    let grams = kg
+        .into_iter()
+        .map(|(spec, kg)| (spec, (kg * 1000.0).floor() as u32))
+        .filter(|(_, g)| *g > 0)
+        .collect();
+    (grams, kcal)
+}
+
+/// \[NEW\] Energy of the meals of a day for so many people, kcal.
+fn day_kcal(people: usize) -> f64 {
+    people as f64 * f64::from(MEALS_PER_DAY) * market().meal_kcal
+}
+
+/// \[NEW\] How many eat out of the larder that feeds `pid`.
+fn mouths(st: &WorldState, pid: PersonId) -> usize {
+    let head = crate::household::purse_head(st, pid).unwrap_or(pid);
+    let site = st.people.get(pid).map(|p| p.core.site);
+    st.people
+        .iter()
+        .filter(|(id, p)| {
+            p.core.alive
+                && Some(p.core.site) == site
+                && (*id == head || crate::household::purse_head(st, *id) == Some(head))
+        })
+        .count()
+        .max(1)
+}
+
+/// \[NEW\] What `pid` finds on the stall of his settlement. While it holds less than a day's food for all, nobody takes
+/// more than the part of his household, as off screen (`larder::shop_for`).
+fn stall_for(st: &WorldState, pid: PersonId) -> Option<Stall> {
+    let site = st.people.get(pid)?.core.site;
+    let (grams, kcal) = sound(&st.sites.get(site)?.market.larder);
+    let all = st.residents(site).len().max(1);
+    let share_kcal = (kcal < day_kcal(all)).then(|| kcal * mouths(st, pid) as f64 / all as f64);
+    Some(Stall {
+        grams,
+        kcal,
+        share_kcal,
+    })
+}
+
+/// \[NEW\] Who is hungry, has nothing to eat and cannot buy a meal asks those of his settlement who have more than they
+/// need (`larder::helpers`), as off screen: the first who can gives him the food of a day out of his larder, else the
+/// money for it. Who gave, and the rows of it. None = he does not ask, or nobody gives.
+fn ask_for_food(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    at: Instant,
+) -> Option<(PersonId, Vec<SimEvent>)> {
+    let p = st.people.get(pid)?;
+    let site = p.core.site;
+    if body_needs(p, &st.step_ctx(pid, at), &or.body).hunger == 0 {
+        return None;
+    }
+    let econ = crate::household::pooled_econ(st, pid)?;
+    let meal = market().meal_kcal;
+    if in_store(&econ.larder, false, false) + in_store(&econ.larder, true, false) >= meal {
+        return None;
+    }
+    let ware = main_ware()?;
+    let prices = crate::prices::site_prices(st, or, site, at)?;
+    let price = |kcal: f64| food_price(ware, grams_for(ware, kcal)?, prices).ok();
+    let sold = sound(&st.sites.get(site)?.market.larder).1 >= meal;
+    if sold && econ.wallet.cash >= price(meal)? {
+        return None;
+    }
+    let me = Party::Person(pid);
+    let day = day_kcal(1);
+    for helper in crate::larder::helpers(st, or, site, pid) {
+        // Who is driven from outside gives when he chooses to.
+        let Some(h) = st
+            .people
+            .get(helper)
+            .filter(|h| !matches!(h.control, ControlKind::External(_)))
+        else {
+            continue;
+        };
+        let from = Party::Person(helper);
+        let keeps = day_kcal(mouths(st, helper)) * market().shop_days;
+        let (grams, kcal) = sound(&h.econ.larder);
+        let spare = (kcal - keeps).min(day);
+        let most = grams.iter().max_by_key(|(_, g)| **g);
+        let gift = match most {
+            Some((spec, there)) if spare >= meal => grams_for(spec, spare).map(|g| Effect::Food {
+                from: FoodAt::Of(from),
+                to: FoodAt::Of(me),
+                spec: spec.clone(),
+                grams: g.min(*there),
+            }),
+            _ if sold => price(day)
+                .filter(|m| {
+                    price(keeps).is_some_and(|k| h.econ.wallet.cash.0 >= k.0.saturating_add(m.0))
+                })
+                .map(|amount| Effect::Money {
+                    from,
+                    to: me,
+                    amount,
+                }),
+            _ => None,
+        };
+        let Some(gift) = gift else { continue };
+        if let Ok(ev) = crate::effects::apply_effects(st, or, &[gift], None, at) {
+            return Some((helper, ev));
+        }
+    }
+    None
+}
+
 /// The NPC's view at personal minute `pm` (w1 3.14, s07 8): needs, shift, mood, personality, fear,
 /// talk partners among `actors` (whom it can talk to), what each of them is worth to it, its body and who beside it
 /// needs help. The shift is the bare one of the
@@ -585,6 +710,9 @@ pub(crate) fn agent_view(
         // The stored anchor decays with FEAR_HALF_MIN (s07 8.5).
         fear: p.map(|p| p.mind.fear.at(pm, &cfg.morale)).unwrap_or(0.0),
         body,
+        exhausted: p
+            .and_then(|p| p.body.as_ref())
+            .map_or(0, |b| b.exhausted_level(&st.step_ctx(pid, at), &or.body)),
         beside: beside(st, or, pid, pm),
         healer: if body.wound == WoundNeed::None {
             None
@@ -674,6 +802,14 @@ impl DailyWorld for Daily<'_> {
             day_minutes: lt.day_minutes,
             to_wake: None,
             to_shift_end: None,
+            // Who has a meal at home does not ask what the stall has.
+            stall: self
+                .econ(pid)
+                .filter(|e| {
+                    in_store(&e.larder, false, false) + in_store(&e.larder, true, false)
+                        < market().meal_kcal
+                })
+                .and_then(|_| stall_for(self.st, pid)),
         }
     }
     /// A body is stepped once a day: who is hurt, ill, cold or down decides by the body he has at his own minute, so the
@@ -697,7 +833,15 @@ impl DailyWorld for Daily<'_> {
             return Some(u32::MAX);
         }
         let down = p.body.as_ref().is_some_and(|b| !b.vit.conscious());
-        down.then_some(self.or.mind.agency.min_minutes)
+        if down {
+            return Some(self.or.mind.agency.min_minutes);
+        }
+        if let Some((helper, ev)) = ask_for_food(self.st, self.or, pid, at) {
+            self.events.extend(ev);
+            self.repool(pid);
+            self.repool(helper);
+        }
+        None
     }
     fn run(&mut self, pid: PersonId, req: &ActionRequest, at: i64) -> Result<u32, String> {
         let undecided = self.ground_gaps.take();
@@ -723,11 +867,17 @@ impl DailyWorld for Daily<'_> {
                 self.told.insert((code, about));
             }
         }
-        // A talk or an act of care that began but was not done: the same turn goes on to the next choice.
+        // A talk, a meal or an act of care that began but was not done: the same turn goes on to the next choice.
         let failed = !out.done
             && matches!(
                 req.verb.as_str(),
-                "talk" | "bandage" | action::TEND | action::SEEK_CARE
+                "talk"
+                    | "bandage"
+                    | action::TEND
+                    | action::SEEK_CARE
+                    | verb::EAT
+                    | verb::COOK
+                    | verb::BUY
             );
         if out.n > 0 && !failed {
             Ok(out.cost.minutes)

@@ -34,7 +34,19 @@ struct Times {
     /// How long the dead waits for his kin, h, and for the neighbours, days.
     wait_kin_h: f64,
     wait_neighbours_d: f64,
+    /// Mass of a bearer, kg, and the most he moves as a share of it.
+    bearer_kg: f64,
+    most_load_of_bearer: f64,
 }
+
+/// Every way there is, in the order in which people without a known custom try them.
+pub const WAYS: [Way; 5] = [
+    Way::Inhume,
+    Way::Cairn,
+    Way::Cremate,
+    Way::Water,
+    Way::Expose,
+];
 
 static TIMES: OnceLock<Result<Times, String>> = OnceLock::new();
 
@@ -50,9 +62,9 @@ fn times() -> &'static Times {
 
 /// The standard minute of the day at which people begin.
 const MORNING_STD_MIN: u16 = 480;
-/// The most people who work at one grave \[unverified\].
+/// The most people who work at one grave, unless the dead is too heavy for them \[unverified\].
 const MOST_HANDS: usize = 4;
-/// Days until people try again when no way of their custom can be done \[unverified\].
+/// Days until people try again when no way at all can be done \[unverified\].
 const NO_WAY_DAYS: i64 = 7;
 const HOUR_MS: f64 = 3_600_000.0;
 const DAY_H: f64 = 24.0;
@@ -68,6 +80,14 @@ const TOOLS: [(&str, &[&str]); 3] = [
     ("dig_stick", &["stick", "spear", "club"]),
 ];
 const HANDS: &str = "hands";
+
+/// The most people who bury a body of this mass: as many as it takes to move it, never fewer than `MOST_HANDS`.
+pub fn most_hands(kg: f64) -> usize {
+    let t = times();
+    let bearers = (kg / (t.bearer_kg * t.most_load_of_bearer)).ceil();
+    // The cast stops at the ends of the type and makes nothing of no number.
+    MOST_HANDS.max(bearers as usize)
+}
 
 fn hours(h: f64) -> Span {
     Span::ms((h * HOUR_MS).round() as i64)
@@ -181,26 +201,42 @@ fn step(
     let mut plan = match row.plan.take() {
         Some(plan) => plan,
         None => {
+            let most = most_hands(it.lump.as_ref().map_or(0.0, Lump::kg));
             // Who carries him has not laid him down yet.
             let hands = if held {
                 Vec::new()
             } else {
-                hands_for(st, or, dead, row.site, at)
+                hands_for(st, or, dead, row.site, most, at)
             };
             let nameless = if held {
                 0
             } else {
-                townspeople(st, dead, row.site, at).min(MOST_HANDS - hands.len())
+                townspeople(st, dead, row.site, most, at).min(most.saturating_sub(hands.len()))
             };
             if hands.is_empty() && nameless == 0 {
                 row.next = tomorrow;
                 return Some(row);
             }
-            match take_on(st, or, item, row.site, (hands, nameless), &clock, at) {
+            let long = st.people.get(dead).is_some_and(|d| waited_long(d, at));
+            let mut ways = or
+                .rites
+                .as_ref()
+                .map_or_else(Vec::new, |r| r.ways(st, or, row.site));
+            if ways.is_empty() {
+                let gap = st.gap("sim.burial.no_custom", format!("{:?}", row.site));
+                out.extend(gap.map(|e| (at, e)));
+            }
+            // Custom only says what they would rather do. Where the land or their hands allow none of it, they do in the
+            // end what can be done.
+            if long || ways.is_empty() {
+                let rest: Vec<Way> = WAYS.into_iter().filter(|w| !ways.contains(w)).collect();
+                ways.extend(rest);
+            }
+            match take_on(st, or, item, row.site, ways, (hands, nameless), &clock, at) {
                 Ok(plan) => plan,
                 Err(why) => {
-                    // His own were too few; the neighbours come yet.
-                    if !st.people.get(dead).is_some_and(|d| waited_long(d, at)) {
+                    // His own were too few, or custom cannot be kept here; the neighbours come yet.
+                    if !long {
                         row.next = tomorrow;
                         return Some(row);
                     }
@@ -268,6 +304,7 @@ fn hands_for(
     or: &WorldOracles,
     dead: PersonId,
     site: SiteId,
+    most: usize,
     at: Instant,
 ) -> Vec<PersonId> {
     let Some(d) = st.people.get(dead) else {
@@ -298,7 +335,7 @@ fn hands_for(
             .collect();
     }
     // One who is left alone with him cannot always carry him: after so long the neighbours help, the nearest first.
-    if hands.len() < MOST_HANDS && waited_long(d, at) {
+    if hands.len() < most && waited_long(d, at) {
         let mut near: Vec<PersonId> = ready.into_iter().filter(|id| !hands.contains(id)).collect();
         near.sort_by_key(|id| {
             let of = st.people.get(*id).and_then(|p| p.ext.address);
@@ -306,7 +343,7 @@ fn hands_for(
         });
         hands.extend(near);
     }
-    hands.truncate(MOST_HANDS);
+    hands.truncate(most);
     hands
 }
 
@@ -319,13 +356,13 @@ fn waited_long(dead: &Person, at: Instant) -> bool {
 }
 
 /// How many of the townspeople without a name come when he has waited too long.
-fn townspeople(st: &WorldState, dead: PersonId, site: SiteId, at: Instant) -> usize {
+fn townspeople(st: &WorldState, dead: PersonId, site: SiteId, most: usize, at: Instant) -> usize {
     if !st.people.get(dead).is_some_and(|d| waited_long(d, at)) {
         return 0;
     }
     let all = st.sites.get(site).map_or(0, |s| s.population);
     let nameless = all.saturating_sub(u64::from(crate::vital::named_living(st, site, at)));
-    usize::try_from(nameless).map_or(MOST_HANDS, |n| n.min(MOST_HANDS))
+    usize::try_from(nameless).map_or(most, |n| n.min(most))
 }
 
 /// How far two addresses lie apart, as an order: by streets, then houses, then flats. Unknown ones come last.
@@ -389,23 +426,20 @@ fn ground_now(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> 
     })
 }
 
-/// They choose the first way of their custom that can be done here, and begin. Err = the gap: no custom is known, or no
-/// way can be done.
+/// They choose the first of the ways that can be done here, and begin. Err = the gap: none can be done.
+#[allow(clippy::too_many_arguments)]
 fn take_on(
     st: &WorldState,
     or: &WorldOracles,
     item: ItemId,
     site: SiteId,
+    ways: Vec<Way>,
     (hands, nameless): (Vec<PersonId>, usize),
     clock: &DayClock,
     at: Instant,
 ) -> Result<BurialPlan, &'static str> {
     const NO_WAY: &str = "sim.burial.no_way";
     let rites = or.rites.as_ref().ok_or("sim.burial.no_custom")?;
-    let ways = rites.ways(st, or, site);
-    if ways.is_empty() {
-        return Err("sim.burial.no_custom");
-    }
     let body = st
         .items
         .get(item)

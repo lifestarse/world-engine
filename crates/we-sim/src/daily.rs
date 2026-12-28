@@ -711,7 +711,30 @@ pub(crate) fn rest_one(p: &mut Person, at: Instant) {
     p.cursor = at;
 }
 
-/// The body clocks of the residents of a site who are `skipped` jump to `at` (`rest_one`). What they ate that day
+/// \[NEW\] Energy a body at rest spends from its cursor up to `at` and nobody has put on its table yet, kcal.
+fn unbooked_kcal(p: &Person, at: Instant) -> f64 {
+    let minutes = at.since(p.cursor).as_seconds_f64() / 60.0;
+    let spent = p.body.as_ref().map_or(0.0, |b| {
+        b.needs.reserves.spend_kcal(minutes, 1.0, b.extra_kcal_day)
+    });
+    (spent - f64::from(p.ext.off.kcal)).max(0.0)
+}
+
+/// \[NEW\] `rest_one` for a person of the world. The body stays as it was because it ate what it spent: where no household
+/// keeps a table (a Statistical site) that food comes out of the fields of the country, and here it is booked.
+pub(crate) fn rest_person(st: &mut WorldState, who: PersonId, at: Instant) {
+    let Some(p) = st.people.get(who) else { return };
+    if is_statistical(st, p.core.site) && !p.on_road() {
+        let kcal = unbooked_kcal(p, at);
+        crate::larder::off_fields(st, kcal, at);
+    }
+    if let Some(p) = st.people.get_mut(who) {
+        rest_one(p, at);
+        (p.ext.off.kcal, p.ext.off.water_ml) = (0, 0);
+    }
+}
+
+/// The body clocks of the residents of a site who are `skipped` jump to `at` (`rest_person`). What they ate that day
 /// they also spent.
 pub(crate) fn rest_bodies(
     st: &mut WorldState,
@@ -719,11 +742,14 @@ pub(crate) fn rest_bodies(
     at: Instant,
     skipped: impl Fn(&Person) -> bool,
 ) {
-    for (_, p) in st.people.iter_mut() {
-        if p.core.alive && p.is_at(site) && p.scene_held.is_none() && skipped(p) {
-            rest_one(p, at);
-            (p.ext.off.kcal, p.ext.off.water_ml) = (0, 0);
-        }
+    let rest: Vec<PersonId> = st
+        .people
+        .iter()
+        .filter(|(_, p)| p.core.alive && p.is_at(site) && p.scene_held.is_none() && skipped(p))
+        .map(|(id, _)| id)
+        .collect();
+    for who in rest {
+        rest_person(st, who, at);
     }
 }
 
@@ -780,12 +806,20 @@ fn unwell_day(
     }
     let mut out = settle_off_screen(st, or, site, at);
     let day_min = st.sites.get(site).map_or(0, |s| i64::from(s.day_min()));
+    // What a dear month lacks is missing on all its days alike (`go_short`).
+    let days_left = is_statistical(st, site)
+        .then(|| st.sites.get(site))
+        .flatten()
+        .map_or(1, |s| {
+            let day = s.clock(st.epoch).local(at).day.0;
+            SPAN_HAZARD_DAYS - (day - 1).rem_euclid(SPAN_HAZARD_DAYS)
+        }) as u32;
     let mut ev = Vec::new();
     let mut wants: Vec<(PersonId, f64)> = Vec::new();
     for (pid, p) in st.people.iter_mut() {
         if lives(p) {
             let due = meals_due(p, day_min);
-            let miss = p.ext.off.short.min(due);
+            let miss = ((p.ext.off.short + days_left / 2) / days_left).min(due);
             p.ext.off.short -= miss;
             wants.push((
                 pid,
@@ -811,6 +845,30 @@ fn unwell_day(
     bodies(st, or, site, at, DayMode::Course, &mut ev);
     out.extend(own_instants(ev, at));
     out.sort_by_key(|(t, _)| *t);
+    out
+}
+
+/// \[NEW\] In a dear time the people of a Statistical site go short up to its next step of hazards, by the share the stall of a
+/// simulated one would lack (`larder::fed_at`): their bodies live these days one by one (`lives_day`) and may starve. The
+/// time before `at` was lived in plenty. A cataclysm has its own dead among them (`hazards::cataclysm_span`), so
+/// its price starves nobody a second time.
+fn go_short(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    let Some(s) = st.sites.get(site).filter(|s| s.cataclysm_price <= 1.0) else {
+        return out;
+    };
+    let day_min = i64::from(s.day_min());
+    let lacks = 1.0 - crate::larder::fed_at(st, or, site, at, &mut out);
+    if !(lacks > 0.0) {
+        return out;
+    }
+    rest_bodies(st, site, at, |p| !lives_day(p, or));
+    for (_, p) in st.people.iter_mut() {
+        if p.core.alive && p.is_at(site) && p.scene_held.is_none() && p.body.is_some() {
+            let meals = f64::from(meals_due(p, day_min)) * SPAN_HAZARD_DAYS as f64;
+            p.ext.off.short = p.ext.off.short.max((meals * lacks).round() as u32);
+        }
+    }
     out
 }
 
@@ -884,6 +942,9 @@ fn lived_day(
         }
     }
     out.extend(settle_unwell(st, or, site, at, unfit));
+    if is_statistical(st, site) && day.0.rem_euclid(SPAN_HAZARD_DAYS) == 0 {
+        out.extend(go_short(st, or, site, at).into_iter().map(|e| (at, e)));
+    }
     let rites = crate::burial::settle(st, or, at);
     for (_, e) in &rites {
         if let SimEvent::Buried {

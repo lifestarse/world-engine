@@ -688,6 +688,8 @@ impl MaterialFamily {
             }
             _ => {}
         }
+        // A step of the plan that names no posture says nothing: the engine tells which one he takes.
+        out.retain(|e| !matches!(e, ActEffect::Posture { to: None, .. }));
         let mut l = lower_all(&effects, n, me);
         let hurt: Vec<ActorId> = out
             .iter()

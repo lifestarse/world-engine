@@ -16,20 +16,13 @@ use we_contracts::space::Place;
 use we_core::id::{PlaceId, SiteId};
 use we_core::record::EventStore;
 use we_core::time::Instant;
+pub(crate) use we_sim::burial::WAYS;
 use we_sim::oracles::{GroundNow, RiteNeed, RiteOracle};
 use we_sim::state::Way;
 use we_sim::{WorldOracles, WorldState};
 
 /// The class of the play/art/faith table whose variants are the ways.
 pub(crate) const BURY: &str = "bury";
-/// Every way, in the order in which people without a known custom try them.
-pub(crate) const WAYS: [Way; 5] = [
-    Way::Inhume,
-    Way::Cairn,
-    Way::Cremate,
-    Way::Water,
-    Way::Expose,
-];
 /// How long the laying down and the words over the dead take, h. \[unverified\]
 const WORDS_H: f64 = 1.0 / 3.0;
 /// What the ground of a place has to have for a grave, for a cairn and for a pyre (`elements_world.json`
@@ -149,13 +142,7 @@ impl RiteOracle for Rites {
     fn ways(&self, st: &WorldState, or: &WorldOracles, site: SiteId) -> Vec<Way> {
         let customs = customs_at(st, or, site);
         let modes = customs.map(|c| c.burial).unwrap_or_default();
-        let mut ways: Vec<Way> = modes.iter().filter_map(|m| way_of(m)).collect();
-        // Where the land allows none of what custom asks, people do what the land allows.
-        if !ways.is_empty() {
-            let rest = WAYS.into_iter().filter(|w| !ways.contains(w));
-            ways.extend(rest.collect::<Vec<_>>());
-        }
-        ways
+        modes.iter().filter_map(|m| way_of(m)).collect()
     }
 
     /// The body and the wood come the length of the road to the field of a settlement.

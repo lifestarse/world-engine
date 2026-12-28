@@ -632,6 +632,71 @@ pub fn catch_up_person(
     out
 }
 
+/// \[NEW\] The slices of a day as somebody lives them who is in a burning room for a part of the time from `from` to `to`:
+/// there he has the air of the fire and no other place to go to but by an act of his own. None = he is in none.
+fn slices_in_fire(
+    st: &WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    d: &Dwelling,
+    to: Instant,
+) -> Option<Vec<crate::sky::RoomSlice>> {
+    let p = st.people.get(pid)?;
+    let (site, who, from) = (p.core.site, ActorId::Person(pid), p.cursor);
+    let s = st.sites.get(site).filter(|_| d.active)?;
+    let clock = s.clock(st.epoch);
+    // From when to when each place burns, by the event that set it on fire.
+    let fires: Vec<(we_core::id::PlaceId, Instant, Instant)> = s
+        .hazards
+        .burning
+        .iter()
+        .filter_map(|(place, b)| {
+            let set = s.hazards.events.iter().filter(|e| e.end() == b.until);
+            let start = clock.ledger_instant(set.map(|e| e.start).min()?);
+            let end = clock.ledger_instant(b.until);
+            (start < to && end > from).then_some((*place, start, end))
+        })
+        .collect();
+    if fires.is_empty() {
+        return None;
+    }
+    let mut cuts = st.whereabouts.moves_between(who, from, to);
+    cuts.extend(fires.iter().flat_map(|(_, a, z)| [*a, *z]));
+    cuts.sort();
+    let mut burns = false;
+    let mut out = Vec::new();
+    for slice in &d.slices {
+        let inside = cuts.iter().filter(|t| **t > slice.from && **t < slice.to);
+        let mut a = slice.from;
+        for z in inside.copied().chain([slice.to]) {
+            if z <= a {
+                continue;
+            }
+            let mut part = crate::sky::RoomSlice {
+                from: a,
+                to: z,
+                ..slice.clone()
+            };
+            let lit = match st.whereabouts.spot_at(who, a.max(from)) {
+                Some(we_space::whereabouts::Spot::At(here)) if z > from => fires
+                    .iter()
+                    .filter(|(place, x, y)| *place == here && *x <= a && z <= *y)
+                    .find_map(|_| crate::hazards::burning_room(st, or, site, here, a)),
+                _ => None,
+            };
+            if let Some(room) = lit {
+                burns = true;
+                part.env.air_c = Some(room.kelvin - we_core::units::ZERO_CELSIUS_K);
+                part.env.o2_hpa = part.env.pressure_hpa.map(|p| p * room.o2_share);
+                part.other = None;
+            }
+            out.push(part);
+            a = z;
+        }
+    }
+    burns.then_some(out)
+}
+
 /// \[NEW\] The body step of `catch_up_person` alone, with the cause and the instant when the body died of it. The
 /// death is in the body only: whoever calls this records it. An open scene does so for a member whose body it
 /// brings up to a moment, with the other deaths of that moment.
@@ -660,6 +725,10 @@ pub fn live_to(
     out.extend(sit_down(st, or, pid, site, day, at, mode));
     let Some(d) = dwelling(st, or, site, at, &mut out) else {
         return (out, None);
+    };
+    let d = match slices_in_fire(st, or, pid, &d, at) {
+        Some(slices) => Dwelling { slices, ..d },
+        None => d,
     };
     let Some(p) = st.people.get_mut(pid) else {
         return (out, None);
@@ -719,6 +788,13 @@ pub(super) fn bodies(
     let mut gaps: Vec<(&'static str, String)> = Vec::new();
     let mut hands: Vec<(PersonId, [bool; 2])> = Vec::new();
     for pid in st.residents(site) {
+        let own = slices_in_fire(st, or, pid, &d, at).map(|slices| Dwelling {
+            slices,
+            env: d.env.clone(),
+            ctx: d.ctx.clone(),
+            ..d
+        });
+        let d = own.as_ref().unwrap_or(&d);
         let Some(p) = st.people.get_mut(pid) else {
             continue;
         };
@@ -733,7 +809,7 @@ pub(super) fn bodies(
         // The food of the hours off screen is what was put on the table before
         // (`sit_down`), and nobody is fed for free there either.
         let before = p.body.as_ref().map(|b| b.hands_work());
-        let lived = live_parts(p, or, &d, pid, at, true);
+        let lived = live_parts(p, or, d, pid, at, true);
         out.extend(lived.events);
         let unfit = p
             .body

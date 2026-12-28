@@ -381,11 +381,20 @@ impl<S: EventStore> Engine<S> {
     /// (`seat_by_schedule`).
     pub(crate) fn long_skip(&mut self, target: Instant) -> Result<(), EngineError> {
         let from = self.st.now;
-        let far = target.since(from).as_minutes_floor()
-            > self
-                .cfg
-                .far_threshold_years
-                .saturating_mul(MINUTES_PER_YEAR);
+        // Nobody lives such a skip as a character (`bars_long_skip`). Days are lived one by one only as far back as the
+        // world layer catches days up; a longer skip that lived them all took far more time than one of twice its length.
+        // Without a catch-up horizon the threshold of the years stands alone.
+        let years = self
+            .cfg
+            .far_threshold_years
+            .saturating_mul(MINUTES_PER_YEAR);
+        let caught_up = i64::from(self.or.cfg.max_catchup_days).saturating_mul(STD_DAY_MINUTES);
+        let lived = if caught_up > 0 {
+            years.min(caught_up)
+        } else {
+            years
+        };
+        let far = target.since(from).as_minutes_floor() > lived;
         self.emit(WorldEvent::LongSkip {
             from,
             to: target,

@@ -22,7 +22,8 @@ use crate::error::EngineError;
 use air::Cell;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use we_contracts::effect::{FoodAt, Party};
 use we_contracts::items::{Item, ItemAt};
 use we_contracts::keys::SpecKey;
@@ -91,6 +92,87 @@ pub(crate) struct Seen {
     /// None: only its smell was asked for.
     what: Option<Become>,
     stench: Option<f64>,
+}
+
+/// Food worked out for a look at a store.
+struct SeenLot {
+    /// The lot as it is stored, and where the store is.
+    of: FoodLot,
+    site: SiteId,
+    at: Instant,
+    found: FoodLot,
+    /// The outer None: nobody smelt at it yet; the inner: nobody knows.
+    stench: Option<Option<f64>>,
+}
+
+/// All that was worked out for looks at the present instant (`Engine.seen`).
+#[derive(Default)]
+pub(crate) struct SeenNow {
+    things: BTreeMap<ItemId, Seen>,
+    lots: Vec<SeenLot>,
+}
+
+impl SeenNow {
+    /// What was noted for another instant is of no use any more.
+    fn only(&mut self, at: Instant) {
+        self.things.retain(|_, s| s.at == at);
+        self.lots.retain(|s| s.at == at);
+    }
+}
+
+/// A stretch of the time of a lump with all that the laws ask of the world, so that it runs without the world.
+struct Stretch {
+    from: Instant,
+    end: Instant,
+    cells: Vec<Cell>,
+    sink: Sink,
+}
+
+/// A lump that is to be worked out beside others.
+struct Job {
+    id: ItemId,
+    lump: Lump,
+    spot: Spot,
+    stretches: Vec<Stretch>,
+    /// The stays that are not over yet.
+    rest: Vec<Stay>,
+    /// What lies around in the next minutes; None = nobody asks how it smells.
+    sniff: Option<Vec<Cell>>,
+}
+
+impl Job {
+    /// The same steps as `Engine::become_by`, so the same bits. None: the laws halted, and `become_by` tells of it.
+    fn run(&self, book: &Arc<Book>, thing: &Thing) -> Option<(Become, Option<f64>)> {
+        let mut now = self.lump.clone();
+        now.past.clear();
+        let mut rows = Vec::new();
+        for s in &self.stretches {
+            let (next, gained) = run_through(book, thing, &now, s.from, &s.cells).ok()?;
+            now = Lump {
+                aged_to: s.end,
+                ..next
+            };
+            rows.push((s.sink, gained));
+        }
+        now.past = self.rest.clone();
+        rows.retain(|(_, stuff)| !stuff.is_empty());
+        let sniff = self.sniff.as_ref();
+        let stench = sniff.and_then(|cells| stench_of(book, thing, &now, cells));
+        let what = Become {
+            next: (now != self.lump).then_some(now),
+            rows,
+            gaps: Vec::new(),
+        };
+        Some((what, stench))
+    }
+}
+
+/// The gas of rot that comes out of a lump through these rows of the next minutes, kg/s.
+fn stench_of(book: &Arc<Book>, thing: &Thing, lump: &Lump, cells: &[Cell]) -> Option<f64> {
+    let end = cells.last()?.until;
+    let (_, gained) = run_through(book, thing, lump, end - STENCH_OVER, cells).ok()?;
+    let kg = gained.get(STENCH).map_or(0.0, |g| g.kg());
+    Some(kg.max(0.0) / STENCH_OVER.as_seconds_f64())
 }
 
 impl Seen {
@@ -636,7 +718,140 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    fn seen(&self) -> MutexGuard<'_, BTreeMap<ItemId, Seen>> {
+    /// The stretches of a lump up to `at` and the stays that are not over then. None: a pyre, whose end only the laws tell, or
+    /// something unknown; then `become_by` goes step by step.
+    fn stretches(
+        &self,
+        lump: &Lump,
+        spot: &Spot,
+        at: Instant,
+    ) -> Option<(Vec<Stretch>, Vec<Stay>)> {
+        let mut out = Vec::new();
+        let mut from = lump.aged_to;
+        let lies = |spot: &Spot, from: Instant, end: Instant| {
+            let cells = self.around(spot, from, end).ok()?;
+            Some(Stretch {
+                from,
+                end,
+                cells,
+                sink: spot.sink(),
+            })
+        };
+        for (i, stay) in lump.past.iter().enumerate() {
+            let there = Spot::of_stay(stay);
+            let end = stay.until.min(at);
+            if from < end {
+                let smothered = there.wet || there.bed == Bed::Ground;
+                let stretch = match &stay.fire {
+                    Some(Blaze::Pyre { .. }) => return None,
+                    Some(Blaze::Room) if !smothered => {
+                        let s = self.st.sites.get(there.site)?;
+                        let place = self.or.place(&self.st, s.lat, s.lon, from)?;
+                        if place.o2_bar > 0.0 {
+                            let f = makeup::fire();
+                            let around = air::burning_room(&place, f.room_k, f.room_o2)?;
+                            Stretch {
+                                from,
+                                end,
+                                cells: vec![Cell { until: end, around }],
+                                sink: Sink::Air,
+                            }
+                        } else {
+                            lies(&there, from, end)?
+                        }
+                    }
+                    Some(Blaze::Room) | None => lies(&there, from, end)?,
+                };
+                out.push(stretch);
+                from = end;
+            }
+            if stay.until > at {
+                return Some((out, lump.past[i..].to_vec()));
+            }
+            // What is left of the fuel of a pyre goes into the ground.
+            if matches!(stay.fire, Some(Blaze::Pyre { .. })) {
+                return None;
+            }
+        }
+        if from < at {
+            out.push(lies(spot, from, at)?);
+        }
+        Some((out, Vec::new()))
+    }
+
+    /// Works out several things for now side by side and notes them, so that who asks for one of them next finds it. Each is a
+    /// function of itself and of its place alone: nothing but the time it takes hangs on how many run at once.
+    fn work_out(&self, ids: &[ItemId], sniff: bool) {
+        let now = self.st.now;
+        let Some((book, thing)) = self.matter_book().filter(|_| ids.len() > 1) else {
+            return;
+        };
+        let mut jobs = Vec::new();
+        for id in ids.iter().filter(|id| !self.is_burning(**id)) {
+            let it = self.st.items.get(*id);
+            let Some((lump, Some(spot))) = it.and_then(|it| self.bedded(it)) else {
+                continue;
+            };
+            let known = |s: &Seen| s.is_of(&lump, &spot, now) && s.what.is_some();
+            if lump.aged_to >= now || self.seen().things.get(id).is_some_and(known) {
+                continue;
+            }
+            let Some((stretches, rest)) = self.stretches(&lump, &spot, now) else {
+                continue;
+            };
+            let sniff = sniff.then(|| self.around(&spot, now, now + STENCH_OVER).ok());
+            jobs.push(Job {
+                id: *id,
+                lump,
+                spot,
+                stretches,
+                rest,
+                sniff: sniff.flatten(),
+            });
+        }
+        if jobs.len() < 2 {
+            return;
+        }
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let next = AtomicUsize::new(0);
+        let done = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..threads.min(jobs.len()) {
+                scope.spawn(|| {
+                    while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        if let Some((what, stench)) = job.run(&book, &thing) {
+                            let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
+                            done.push((job, what, stench));
+                        }
+                    }
+                });
+            }
+        });
+        for (job, what, stench) in done.into_inner().unwrap_or_else(PoisonError::into_inner) {
+            self.remember(job.id, &job.lump, job.spot, now, |s| {
+                s.what = Some(what);
+                s.stench = stench;
+            });
+        }
+    }
+
+    /// The things that lie open beside a thing, or that the same actor has on him, and stand too far back: who looks at one
+    /// of them looks at all.
+    fn lies_with(&self, it: &Item) -> Vec<ItemId> {
+        let now = self.st.now;
+        let same = |other: &Item| match (&it.at, &other.at) {
+            (ItemAt::Place { holder: a, .. }, ItemAt::Place { holder: b, .. }) => {
+                a == b && (!other.hidden || other.id == it.id)
+            }
+            (ItemAt::Person { holder: a, .. }, ItemAt::Person { holder: b, .. }) => a == b,
+            _ => false,
+        };
+        let items = self.st.items.iter();
+        let old = items.filter(|o| o.lump.as_ref().is_some_and(|l| is_old(l, now)) && same(o));
+        old.map(|o| o.id).collect()
+    }
+
+    fn seen(&self) -> MutexGuard<'_, SeenNow> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -654,6 +869,7 @@ impl<S: EventStore> Engine<S> {
         };
         let known = self
             .seen()
+            .things
             .get(&id)
             .filter(|s| s.is_of(lump, &here, at))
             .and_then(|s| s.what.clone());
@@ -675,7 +891,8 @@ impl<S: EventStore> Engine<S> {
         note: impl FnOnce(&mut Seen),
     ) {
         let mut seen = self.seen();
-        seen.retain(|_, s| s.at == at);
+        seen.only(at);
+        let seen = &mut seen.things;
         if !seen.get(&id).is_some_and(|s| s.is_of(of, &spot, at)) {
             let new = Seen {
                 of: of.clone(),
@@ -735,6 +952,13 @@ impl<S: EventStore> Engine<S> {
         if !is_old(&lump, now) || self.is_burning(it.id) {
             return Some(lump);
         }
+        if let Some(spot) = &spot {
+            let known = |s: &Seen| s.is_of(&lump, spot, now) && s.what.is_some();
+            let known = self.seen().things.get(&it.id).is_some_and(known);
+            if !known {
+                self.work_out(&self.lies_with(it), true);
+            }
+        }
         let run = self.become_of(it.id, &lump, spot, now, it.spec.as_str());
         Some(run.next.unwrap_or(lump))
     }
@@ -744,20 +968,23 @@ impl<S: EventStore> Engine<S> {
         let now = self.st.now;
         let (stored, spot) = self.bedded(it)?;
         let spot = spot?;
-        let known = self
-            .seen()
-            .get(&it.id)
-            .filter(|s| s.is_of(&stored, &spot, now))
-            .and_then(|s| s.stench);
-        if known.is_some() {
-            return known;
+        let known = || {
+            let seen = self.seen();
+            let seen = seen.things.get(&it.id);
+            seen.filter(|s| s.is_of(&stored, &spot, now))
+                .and_then(|s| s.stench)
+        };
+        if let Some(kg_s) = known() {
+            return Some(kg_s);
         }
         let lump = self.lump_seen(it)?;
+        // The look may have told it too.
+        if let Some(kg_s) = known() {
+            return Some(kg_s);
+        }
         let (book, thing) = self.matter_book()?;
         let cells = self.around(&spot, now, now + STENCH_OVER).ok()?;
-        let (_, gained) = run_through(&book, &thing, &lump, now, &cells).ok()?;
-        let kg = gained.get(STENCH).map_or(0.0, |g| g.kg());
-        let kg_s = kg.max(0.0) / STENCH_OVER.as_seconds_f64();
+        let kg_s = stench_of(&book, &thing, &lump, &cells)?;
         self.remember(it.id, &stored, spot, now, |s| s.stench = Some(kg_s));
         Some(kg_s)
     }
@@ -778,6 +1005,10 @@ impl<S: EventStore> Engine<S> {
         if !is_old(&lot.lump, now) {
             return Some(lot);
         }
+        let known = |s: &&SeenLot| s.at == now && s.site == site && s.of == lot;
+        if let Some(s) = self.seen().lots.iter().find(known) {
+            return Some(s.found.clone());
+        }
         let Some((book, thing)) = self.matter_book() else {
             return Some(lot);
         };
@@ -791,17 +1022,63 @@ impl<S: EventStore> Engine<S> {
         let Ok(cells) = self.around(&shelf, from, now) else {
             return Some(lot);
         };
-        Some(match port::run_lot(&book, &thing, &lot, from, &cells) {
+        let found = match port::run_lot(&book, &thing, &lot, from, &cells) {
             Ok((next, _)) => FoodLot {
                 lump: Lump {
                     aged_to: now,
                     ..next
                 },
                 along_h: None,
-                ..lot
+                ..lot.clone()
             },
-            Err(_) => lot,
-        })
+            Err(_) => lot.clone(),
+        };
+        let mut seen = self.seen();
+        seen.only(now);
+        seen.lots.push(SeenLot {
+            of: lot,
+            site,
+            at: now,
+            found: found.clone(),
+            stench: None,
+        });
+        Some(found)
+    }
+
+    /// How a lot that `lot_seen` gave smells now, by `sniff`, which is asked once for an instant.
+    pub(crate) fn lot_smelt(
+        &self,
+        found: &FoodLot,
+        site: SiteId,
+        sniff: impl FnOnce() -> Option<f64>,
+    ) -> Option<f64> {
+        let now = self.st.now;
+        let is_it = |s: &SeenLot| s.at == now && s.site == site && s.found == *found;
+        let known = self
+            .seen()
+            .lots
+            .iter()
+            .find(|s| is_it(s))
+            .and_then(|s| s.stench);
+        if let Some(stench) = known {
+            return stench;
+        }
+        let stench = sniff();
+        let mut seen = self.seen();
+        seen.only(now);
+        if let Some(s) = seen.lots.iter_mut().find(|s| is_it(s)) {
+            s.stench = Some(stench);
+        } else {
+            // It was dealt with a moment ago, so nothing had to be worked out to look at it.
+            seen.lots.push(SeenLot {
+                of: found.clone(),
+                site,
+                at: now,
+                found: found.clone(),
+                stench: Some(stench),
+            });
+        }
+        stench
     }
 
     /// Brings one thing to `at` and stores it. What has next to nothing left is gone.
@@ -842,6 +1119,9 @@ impl<S: EventStore> Engine<S> {
                 _ => false,
             });
         let near: Vec<ItemId> = near.map(|it| it.id).collect();
+        if at == self.st.now {
+            self.work_out(&near, false);
+        }
         for id in near {
             self.bring_item(id, at);
         }
@@ -868,6 +1148,7 @@ impl<S: EventStore> Engine<S> {
                 .is_some_and(|s| s.bed == Bed::Open && sites.contains(&s.site))
         });
         let old: Vec<ItemId> = old.map(|it| it.id).collect();
+        self.work_out(&old, false);
         for id in old {
             self.bring_item(id, now);
         }

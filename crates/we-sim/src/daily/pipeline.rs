@@ -671,6 +671,7 @@ fn table(
     for pid in st.residents(site) {
         out.extend(sit_down(st, or, pid, site, ended, at, mode));
     }
+    out.extend(crate::larder::tidy(st, or, site, at));
 }
 
 /// \[NEW\] The off-screen meals of the local day `day` of a person, from his body cursor to `to`, each at its own minute

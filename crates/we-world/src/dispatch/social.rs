@@ -46,7 +46,7 @@ use std::collections::BTreeMap;
 use we_acts::system::AttemptReport;
 use we_acts::{ActFamily, Facts};
 use we_acts_material::elements::{self, ElItem};
-use we_acts_social::common::{Ent, MoodAxis, ReasonKey, RollCtx, SocEffect};
+use we_acts_social::common::{Ent, MoodAxis, ReasonKey, RollCtx, SocEffect, TieAxis as SocTie};
 use we_acts_social::contract::{effect_source, lower_one, taken_of};
 use we_acts_social::family::{
     lower_act, lower_trace, SocialFamily, KNOWLEDGE, MOTION, PAF, TALK, THINGS, VIOLENCE,
@@ -77,6 +77,7 @@ use we_mind::person::money::{food_price, goods, unit_price};
 use we_mind::person::obligations::{NewObligation, ObligationKind, Owed};
 use we_mind::person::ties::TieAxis;
 use we_mind::EffectSource;
+use we_sim::events::SimEvent;
 use we_sim::state::Way;
 use we_space::route::route;
 
@@ -85,8 +86,6 @@ use we_space::route::route;
 const TOUCHING_M: f64 = 0.5;
 const APART_M: f64 = 2.0;
 
-/// At most so many bury one body together. \[unverified\]
-const MOST_HANDS: usize = 4;
 /// Row of the elements tables with the rates of digging, and its key for who has no tool.
 const DIG_ROW: &str = "dig_pit";
 const BARE_HANDS: &str = "hands";
@@ -139,6 +138,39 @@ pub(super) fn fx_mood(key: &str, delta: &str) -> Option<(MoodAxis, i32)> {
         ("stress", "relieve_much") => (MoodAxis::Stress, -2 * STEP_STRESS),
         _ => return None,
     })
+}
+
+/// \[NEW\] One step of a symbolic tie row of the play/art/faith table. s13 leaves its size open; it is the least that a tie
+/// can move. \[unverified\]
+const STEP_TIE: i32 = 1;
+
+/// Writes the symbolic tie rows as ties toward who did the act. Any other row, and a step without a size, stays as it is.
+fn ties_toward(rows: &mut [SocEffect], actor: ActorId) {
+    for e in rows {
+        let SocEffect::Fx {
+            who,
+            what,
+            key,
+            delta,
+        } = &*e
+        else {
+            continue;
+        };
+        let axis = SocTie::ALL.into_iter().find(|a| a.key() == key);
+        let delta = match delta.as_str() {
+            "up" => STEP_TIE,
+            "down" => -STEP_TIE,
+            _ => continue,
+        };
+        if let (true, Some(axis)) = (what == FxWhat::Tie.key(), axis) {
+            *e = SocEffect::Tie {
+                who: who.clone(),
+                toward: actor,
+                axis,
+                delta,
+            };
+        }
+    }
 }
 
 /// The contract effects of a row the world has an owner for; None = a gap. The lowering is the
@@ -1098,7 +1130,7 @@ impl<S: EventStore> Engine<S> {
         };
         let me = ActorId::Person(person);
         let helpers = x.partners.iter().flatten().filter(|a| **a != me).count();
-        let hands = (1 + helpers).min(MOST_HANDS) as u32;
+        let hands = (1 + helpers).min(we_sim::burial::most_hands(lump.kg())) as u32;
         let tool = self.dig_tool(me, here, f.instrument.as_ref());
         let asked = place_named(f);
         let ways: Vec<Way> = match (&f.manner, &x.customs) {
@@ -1384,6 +1416,7 @@ impl<S: EventStore> Engine<S> {
         let mut rows = self.with_terms(h);
         // What a rite does with the body is done to the body (below) and is no row of a store.
         let rite = take_rite(&mut rows);
+        ties_toward(&mut rows, h.actor);
         let mut end = SocialEnd::default();
         if h.family == THINGS {
             // The offence of a deed that did not happen is none: it goes with the batch.
@@ -1541,10 +1574,15 @@ impl<S: EventStore> Engine<S> {
             self.gap("world.rite.unknown", mode);
             return;
         };
+        let dead = person_of(&r.body).or_else(|| self.dead_in(&r.body));
         let bed = match way {
             Way::Cremate => {
                 // It lies there since the rite began (`begin_rite`) and has burnt as the fire's laws have it.
+                let lay = self.remains_named(&r.body);
                 self.burn_fires(at);
+                if let (Some(item), Some(here)) = (lay, self.st.whereabouts.place_of(by)) {
+                    self.log_rite(dead, item, way, here, by, at);
+                }
                 return;
             }
             Way::Inhume => Bed::Ground,
@@ -1559,9 +1597,39 @@ impl<S: EventStore> Engine<S> {
             .and_then(|(site, from)| self.rite_place(site, way, from));
         match to {
             Some(to) => {
-                self.move_remains(r, to, bed, at);
+                if let Some(item) = self.move_remains(r, to, bed, at) {
+                    self.log_rite(dead, item, way, to, by, at);
+                }
             }
             None => self.gap("world.rite.no_place", format!("{mode}: {by}")),
+        }
+    }
+
+    /// The record of a funeral that somebody did by hand, the same as of one that the people of a settlement did.
+    fn log_rite(
+        &mut self,
+        dead: Option<PersonId>,
+        item: ItemId,
+        way: Way,
+        place: PlaceId,
+        by: ActorId,
+        at: Instant,
+    ) {
+        let hand = by.person();
+        let site = hand
+            .and_then(|p| self.st.people.get(p))
+            .map(|p| p.core.site);
+        if let (Some(who), Some(hand), Some(site)) = (dead, hand, site) {
+            self.log_sim(vec![SimEvent::Buried {
+                who,
+                item,
+                site,
+                way,
+                place: place.to_string(),
+                hands: vec![hand],
+                begin: at,
+                at,
+            }]);
         }
     }
 
@@ -2174,6 +2242,9 @@ struct Rite {
     place: Option<PlaceId>,
 }
 
+/// The key of the record row of a burial.
+const FUNERAL: &str = "funeral";
+
 /// Takes the rite rows out of an outcome. None = it has none.
 fn take_rite(rows: &mut Vec<SocEffect>) -> Option<Rite> {
     let mut body = None;
@@ -2188,6 +2259,10 @@ fn take_rite(rows: &mut Vec<SocEffect>) -> Option<Rite> {
         else {
             return true;
         };
+        // The funeral itself is told by the event of the burial (`log_rite`).
+        if what == FxWhat::Record.key() {
+            return key != FUNERAL;
+        }
         if what != FxWhat::Rite.key() {
             return true;
         }

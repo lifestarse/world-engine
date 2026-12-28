@@ -92,9 +92,9 @@ pub(super) fn lapse_dues(econ: &mut we_mind::Econ, last: LocalDay) {
 /// The `rest` days of a fold beyond `ROLLUP_EXACT_DAYS`, from the site's cursor to `at`, the start of the last
 /// of them; `first` is the first. They are settled in windows that end with the timeline years (`year_ends`), the last
 /// one at `at`. In a window every midnight has the natural deaths, the hazards and cases due, the days of the hurt and
-/// ill (`lived_day`) and the vital day (`vital::vital_day`); at its end the incomes, the living costs and the rents are
-/// settled by the month (`sampled_economy`) and the cataclysms, the people and the country as in the Statistical
-/// tier. Returns the rows and the net cash moved to the residents.
+/// ill (`lived_day`) and the vital day (`vital::vital_day`); at the end of each month of it the incomes, the living costs
+/// and the rents are settled (`sampled_economy`), at its own end the cataclysms, the people and the country as in the
+/// Statistical tier. Returns the rows and the net cash moved to the residents.
 pub(super) fn sampled_days(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -114,8 +114,8 @@ pub(super) fn sampled_days(
     }
     let (mut out, mut net_cash) = (Vec::new(), 0i64);
     for (day, end) in windows {
-        let days = u32::try_from(day.0 - first.0 + 1).unwrap_or(0);
         let mut unfit: BTreeMap<PersonId, u32> = BTreeMap::new();
+        let (mut block, mut opened) = (0u32, first);
         for (d, t) in clock.days_between(from, end) {
             out.extend(age_folded(st, or, site, t));
             out.extend(settle_off_screen(st, or, site, t));
@@ -125,20 +125,27 @@ pub(super) fn sampled_days(
                     .into_iter()
                     .map(|e| (t, e)),
             );
-        }
-        // Who is well and still unfit at the end, for a lost limb say, was so all the time.
-        for pid in st.residents(site) {
-            if crate::work::unfit(st, or, pid) {
-                unfit.insert(pid, days);
+            block += 1;
+            if i64::from(block) < we_mind::person::money::MONTH_DAYS && t < end {
+                continue;
             }
+            // A month is settled when it is over: only then the shocks of its prices are open.
+            // Who is well and still unfit at its end, for a lost limb say, was so all the time.
+            for pid in st.residents(site) {
+                if crate::work::unfit(st, or, pid) {
+                    unfit.insert(pid, block);
+                }
+            }
+            let cash0 = resident_cash(st, site);
+            out.extend(
+                sampled_economy(st, or, site, opened, block, t, &unfit)
+                    .into_iter()
+                    .map(|e| (t, e)),
+            );
+            net_cash = net_cash.saturating_add(resident_cash(st, site).saturating_sub(cash0));
+            unfit.clear();
+            (block, opened) = (0, LocalDay(d.0 + 1));
         }
-        let cash0 = resident_cash(st, site);
-        out.extend(
-            sampled_economy(st, or, site, first, days, end, &unfit)
-                .into_iter()
-                .map(|e| (end, e)),
-        );
-        net_cash = net_cash.saturating_add(resident_cash(st, site).saturating_sub(cash0));
         out.extend(crate::hazards::cataclysm_span(st, or, site, from, end));
         // Whom a cataclysm hurt lives his days since, and who has meals missing goes without them now.
         out.extend(settle_unwell(st, or, site, end, &mut unfit));
@@ -1224,8 +1231,14 @@ pub(super) fn settle_off_screen(
         .filter(|(_, p)| p.core.alive && p.is_at(site))
         .map(|(id, p)| (id, p.core.dies.min(at)))
         .collect();
+    let fields = is_statistical(st, site);
     for (pid, t) in last {
         pass_off_screen(st, pid, t);
+        // Who dies of age ate up to his death.
+        let dying = st.people.get(pid).filter(|p| fields && p.core.dies <= at);
+        if let Some(kcal) = dying.map(|p| unbooked_kcal(p, t)) {
+            crate::larder::off_fields(st, kcal, t);
+        }
     }
     own_instants(settle_deaths_at(st, or, site, at), at)
 }

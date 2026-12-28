@@ -27,7 +27,7 @@ use we_core::math;
 use we_core::sched::Lod;
 use we_core::time::{Instant, LocalDay, Span, STD_DAY_MINUTES};
 use we_core::units::Money;
-use we_mind::person::money::{food_price, grams_for, main_ware, SitePrices};
+use we_mind::person::money::{food_price, grams_for, main_ware, SitePrices, FOOD_GRAIN_SHARE};
 use we_mind::person::ties::TieAxis;
 
 /// Marks of a lump.
@@ -635,12 +635,14 @@ pub(crate) fn cook_time(
     recipe(or, spec, &air).map(|r| (r.way, r.seconds))
 }
 
-/// Cooks one lot: exactly in the way named, else by the table.
+/// Cooks one lot: exactly in the way named, else by the table. `long`: so many seconds in the way named, whatever comes of
+/// it; None = until it is hot through.
 fn heat(
     or: &WorldOracles,
     lot: &mut Lot,
     air: &RoomAir,
     way: Option<&str>,
+    long: Option<f64>,
     book: &mut MatterBook,
 ) -> Result<f64, String> {
     let laws = or.matter.as_ref().ok_or("no laws of matter")?;
@@ -657,8 +659,8 @@ fn heat(
     }
     let before = (lot.pieces, lot.lump.shape);
     dish(lot);
-    let worked = laws
-        .seconds_to(lot, way, air, DONE_K)
+    let worked = long
+        .or_else(|| laws.seconds_to(lot, way, air, DONE_K))
         .filter(|s| s.is_finite() && *s >= 0.0)
         .ok_or_else(|| format!("{way}: it does not get hot through"))
         .and_then(|s| laws.heat(lot, way, air, s).map(|fate| (s, fate)));
@@ -669,7 +671,12 @@ fn heat(
             settle(lot, fate, around(way), book);
             lot.lump.aged_to = aged_to;
             lot.lump.past.clear();
-            done(lot);
+            // Who takes it off too early has it as raw inside as it is.
+            if long.is_none() || lot.lump.kelvin.is_some_and(|k| k >= DONE_K) {
+                done(lot);
+            } else if !lot.lump.has(COOKED) {
+                lot.lump.marks.insert(UNDER.to_string());
+            }
             Ok(s)
         }
         Err(e) => {
@@ -691,6 +698,25 @@ pub fn cook_lot(
     way: Option<&str>,
     at: Instant,
 ) -> Result<f64, String> {
+    cook_for(st, or, by, spec, kg, way, None, at)
+}
+
+/// So near to the time of the table, s, the cook takes it off when it is done: that time is told in whole seconds.
+const ON_TIME_S: f64 = 1.0;
+
+/// \[NEW\] `cook_lot` by a cook who leaves the food over the fire for so many seconds: too short and it stays raw inside,
+/// too long and it dries and chars, by the laws of matter alone. None = until it is hot through.
+#[allow(clippy::too_many_arguments)]
+pub fn cook_for(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    by: Party,
+    spec: &SpecKey,
+    kg: f64,
+    way: Option<&str>,
+    seconds: Option<f64>,
+    at: Instant,
+) -> Result<f64, String> {
     let from = FoodAt::Of(by);
     let pools = reach(st, from);
     let Some(home) = pools.first().and_then(|p| site_of(st, *p)) else {
@@ -700,8 +726,18 @@ pub fn cook_lot(
     // What it met is in the log of gaps already.
     let _ = age(st, or, from, at, exactly);
     let air = crate::sky::room_air(st, or, home, at).ok_or("the air is unknown")?;
-    // Far from the character the table tells it, when it is cooked in the way of the table.
-    let way = way.filter(|w| exactly || recipe(or, spec, &air).is_none_or(|r| r.way != *w));
+    let usual = recipe(or, spec, &air);
+    let of_table = |w: &str| usual.as_ref().is_some_and(|r| r.way == w);
+    let long = seconds.filter(|s| {
+        let on_time = |r: &Recipe| (s - r.seconds).abs() <= ON_TIME_S;
+        !(way.is_none_or(of_table) && usual.as_ref().is_some_and(on_time))
+    });
+    // Far from the character the table tells it, when it is cooked in the way and the time of the table.
+    let way = if long.is_some() {
+        way.or(usual.as_ref().map(|r| r.way.as_str()))
+    } else {
+        way.filter(|w| exactly || !of_table(*w))
+    };
     let mut longest: Option<f64> = None;
     let mut wrong = None;
     let mut left = kg;
@@ -711,11 +747,11 @@ pub fn cook_lot(
         }
         let raw = |l: &Lot| l.spec == *spec && !ready(l);
         let mut lots = larder_mut(st, pool)
-            .map(|l| draw(l, &raw, &raw, left, By::Kg))
+            .map(|l| draw(l, &raw, &|x| x.suits(true), left, By::Kg))
             .unwrap_or_default();
         for lot in &mut lots {
             left -= lot.lump.kg();
-            match heat(or, lot, &air, way, &mut st.matter_out) {
+            match heat(or, lot, &air, way, long, &mut st.matter_out) {
                 Ok(s) => longest = Some(longest.map_or(s, |l: f64| l.max(s))),
                 Err(e) => wrong = Some(e),
             }
@@ -868,7 +904,7 @@ fn taken(
         st,
         &pools,
         &|l| l.spec == *spec,
-        &|l| ready(l) == eaten,
+        &|l| l.suits(!eaten),
         kg,
         By::Kg,
     );
@@ -1113,8 +1149,9 @@ fn need_of(st: &WorldState, head: PersonId) -> f64 {
         .sum()
 }
 
-/// Share of the usual food people get at a price of grain: at that price they buy so much less because there is so much
-/// less.
+/// Share of the usual food people get at a price of grain: at that price they buy so much less grain because there is so
+/// much less. Only the part of the food that follows grain gets less, the same part by which its price follows that of
+/// grain (`SitePrices::food_factor`): one harvest is not told in two ways.
 fn fed(st: &mut WorldState, or: &WorldOracles, grain: f64, out: &mut Vec<SimEvent>) -> f64 {
     let e = match we_hazards::local::HazardParams::from_config(&or.cfg.hazards) {
         Ok(p) => p.grain_elasticity,
@@ -1124,9 +1161,33 @@ fn fed(st: &mut WorldState, or: &WorldOracles, grain: f64, out: &mut Vec<SimEven
         }
     };
     if grain > 0.0 {
-        math::powf(grain, e).clamp(0.0, 1.0)
+        let of_grain = math::powf(grain, e).clamp(0.0, 1.0);
+        1.0 - FOOD_GRAIN_SHARE * (1.0 - of_grain)
     } else {
         1.0
+    }
+}
+
+/// \[NEW\] Share of the usual food the people of a site get at an instant, at every level of detail.
+pub(crate) fn fed_at(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    at: Instant,
+    out: &mut Vec<SimEvent>,
+) -> f64 {
+    let grain = crate::prices::grain_price(st, or, site, at).unwrap_or(1.0);
+    fed(st, or, grain, out)
+}
+
+/// \[NEW\] So many kcal out of the fields and stores of the country into the mouths of those no household feeds, booked.
+pub(crate) fn off_fields(st: &mut WorldState, kcal: f64, at: Instant) {
+    let spec = &market().cookshop;
+    let per_kg = makeup::kcal_per_kg(spec.as_str());
+    if kcal > 0.0 && per_kg > 0.0 {
+        if let Some(lot) = grown(st, spec, kcal / per_kg, at) {
+            gone(&mut st.matter_out, &[lot], Sink::Eaten);
+        }
     }
 }
 
@@ -1410,7 +1471,7 @@ fn cook_dish(st: &mut WorldState, or: &WorldOracles, from: FoodAt, dish: &mut [L
     if let Some(air) = air {
         for lot in dish.iter_mut().filter(|l| !ready(l)) {
             // Where nothing cooks it is eaten as it is.
-            let _ = heat(or, lot, &air, None, &mut st.matter_out);
+            let _ = heat(or, lot, &air, None, None, &mut st.matter_out);
         }
     }
 }
@@ -1442,7 +1503,7 @@ fn cook_meal(
         let air = site_of(st, *pool).and_then(|s| crate::sky::room_air(st, or, s, at));
         for lot in &mut lots {
             let cooked = match &air {
-                Some(air) => heat(or, lot, air, None, &mut st.matter_out),
+                Some(air) => heat(or, lot, air, None, None, &mut st.matter_out),
                 None => Err("the air is unknown".to_string()),
             };
             match cooked {
@@ -1529,7 +1590,13 @@ pub(crate) fn ill_of(
     let mut left = f64::from(grams) / G_PER_KG;
     for pool in reach(st, from) {
         let mut l = larder_at(st, pool)?.clone();
-        let some = draw(&mut l, &|x| x.spec == *spec, &ready, left, By::Kg);
+        let some = draw(
+            &mut l,
+            &|x| x.spec == *spec,
+            &|x| x.suits(false),
+            left,
+            By::Kg,
+        );
         left -= some.iter().map(|x| x.lump.kg()).sum::<f64>();
         plate.extend(some);
         if plate.is_empty() && cookshop(from, spec) {
@@ -1538,7 +1605,7 @@ pub(crate) fn ill_of(
             let air = crate::sky::room_air(st, or, site_of(st, pool)?, at);
             for lot in plate.iter_mut().filter(|x| !ready(x)) {
                 if let Some(air) = &air {
-                    let _ = heat(or, lot, air, None, &mut MatterBook::default());
+                    let _ = heat(or, lot, air, None, None, &mut MatterBook::default());
                 }
             }
         }
@@ -1578,8 +1645,7 @@ pub(crate) fn fill(
     age_one(st, or, stall, at, false, &mut out);
     throw_bad(st, stall);
     let need: f64 = needs(st, site).values().sum();
-    let grain = crate::prices::grain_price(st, or, site, at).unwrap_or(1.0);
-    let fed = fed(st, or, grain, &mut out);
+    let fed = fed_at(st, or, site, at, &mut out);
     let full = need * market().stall_days * fed;
     let rooms: Vec<(SpecKey, f64)> = market()
         .sells
@@ -1609,6 +1675,34 @@ pub(crate) fn fill(
     }
     if let Some(s) = st.sites.get_mut(site) {
         s.market.filled = day;
+    }
+    out
+}
+
+/// \[NEW\] At the end of a day the households of a site throw away what is rotten, when they have good food for a day
+/// besides. Who is driven from outside does it himself.
+pub(crate) fn tidy(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    at: Instant,
+) -> Vec<SimEvent> {
+    let mut out = Vec::new();
+    for (head, need) in needs(st, site) {
+        let pool = of(head);
+        if larder_at(st, pool).is_none_or(Larder::is_empty) || driven(st, pool) {
+            continue;
+        }
+        age_one(st, or, pool, at, false, &mut out);
+        let fine: f64 = larder_at(st, pool)
+            .into_iter()
+            .flat_map(|l| l.0.iter())
+            .filter(|l| good(l))
+            .map(|l| l.lump.kcal())
+            .sum();
+        if fine >= need {
+            throw_bad(st, pool);
+        }
     }
     out
 }
@@ -1719,14 +1813,21 @@ pub(crate) fn month_round(
     if or.matter.is_none() {
         out.extend(st.gap("sim.larder.no_matter", "food stands still"));
     }
-    let prices = crate::prices::mean_prices(st, or, site, from, to);
+    // The market of the years, or the open shocks of these days when they are dearer: a drought starves here as on days
+    // that are lived one by one.
+    let shock = |t: Instant| crate::prices::grain_price(st, or, site, t).unwrap_or(1.0);
+    let dear = 0.5 * (shock(from) + shock(to));
+    let prices = crate::prices::mean_prices(st, or, site, from, to).map(|p| SitePrices {
+        grain: p.grain.max(dear),
+        ..p
+    });
     let fed = fed(st, or, prices.map_or(1.0, |p| p.grain), &mut out);
     let (mut got, mut water) = (0.0, 0.0);
     let mut eat = |st: &mut WorldState, mut lots: Vec<Lot>| -> f64 {
         if let Some(air) = &air {
             for lot in lots.iter_mut().filter(|l| !ready(l)) {
                 // Where nothing cooks it is eaten as it is.
-                let _ = heat(or, lot, air, None, &mut st.matter_out);
+                let _ = heat(or, lot, air, None, None, &mut st.matter_out);
             }
         }
         gone(&mut st.matter_out, &lots, Sink::Eaten);

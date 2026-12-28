@@ -1527,12 +1527,14 @@ pub fn apply_effects(
                 spec,
                 grams,
                 way,
+                seconds,
                 ..
             } => {
                 let (owner, effect) = (e.owner().key().to_string(), Box::new(e.clone()));
                 let way = Some(way.as_str()).filter(|w| !w.is_empty());
                 let kg = f64::from(*grams) / 1000.0;
-                match crate::larder::cook_lot(st, or, *by, spec, kg, way, at) {
+                let long = Some(f64::from(*seconds)).filter(|s| *s > 0.0);
+                match crate::larder::cook_for(st, or, *by, spec, kg, way, long, at) {
                     Ok(_) => out.push(SimEvent::Applied { owner, effect }),
                     Err(x) => {
                         out.push(SimEvent::Routed { owner, effect });

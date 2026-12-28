@@ -489,10 +489,7 @@ impl<S: EventStore> Engine<S> {
         self.described = Some(described);
         self.or.matter = self.matter_port();
         // What was worked out under other laws.
-        self.seen
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        *self.seen.get_mut().unwrap_or_else(PoisonError::into_inner) = Default::default();
         Ok(())
     }
 

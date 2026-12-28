@@ -1161,6 +1161,7 @@ must find its fuel at `a`. "Event" acts once, all others run.
 | `water.freezes` | water turns to `frozen_water` and back, at the point that belongs to how dry the rest is | `a.kg.water` `a.skin` | none |
 | `water.dries` | water leaves as steam into `b`, or comes back as dew; above the boiling point at `press` it boils off | `a.bare` `a.cover` `a.inner_k` `a.kg.water` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.press` `b.steam_D` `b.wind` `l.touch` `l.view` | none |
 | `water.seeps` | what lies around takes free water in through a bare surface, as earth does | `a.bare` `a.kg.water` `a.skin` `b.damp` `b.soaks` `l.touch` | `air` |
+| `starch.swells` | starch hotter than about 65 C in open water takes it in between its grains, up to 2.5 kg for a kg of starch [unverified]; `wets` above 0, and `b` must hold water | `a.bare` `a.kg.starch` `b.kg.water` `b.wets` `l.touch` | `pores` |
 | `water.soaks.in` | open water goes into a piece that is drier than water, through a bare surface; `wets` above 0, and `b` must hold water | `a.bare` `a.skin` `a.thick` `b.kg.water` `b.wets` `l.touch` | `air` |
 | `germs.die` | germs turn to `germ_remains`: slowly by age, and above 45 C by heat, at 60 C within minutes | `a.kg.germs` | none |
 | `gut.opens` | germs of the gut come into the flesh, fastest at 37 C, not at all below -10 C or above 45 C | `a.kg.gut_germs` | none |
@@ -1177,9 +1178,9 @@ must find its fuel at `a`. "Event" acts once, all others run.
 | `flames.spread` | the share `alight` of the skin that burns grows while the flame and the space give it more heat than it needs, and shrinks while they give less | `a.alight` `a.inner_k` `a.kg0` `a.kindles` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.wind` `l.touch` `l.view` | none |
 | `heat.chars` | what is `burnable` in the skin that burns turns to `char` and burnable gases, which go to `b`; `b` pays the heat | `a.alight` `a.inner_k` `a.kg.dry_wood` or another kind that burns, `a.kg0` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.wind` `l.touch` `l.view` | `flame` |
 | `layer.dries` | the water of the layer that burns goes to `b` as steam | `a.alight` `a.inner_k` `a.kg.water` `a.kg0` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.wind` `l.touch` `l.view` | `layer` |
-| `char.glows` | above 700 K char burns with the oxygen that reaches the skin; the heat stays in the piece | `a.kg.char` `a.kg0` `a.size` `a.skin` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.wind` `l.touch` | `glow` |
+| `char.glows` | above 700 K char burns with the oxygen that reaches the skin; its heat is set free at the skin and goes in or out as the ways let it, so a thick piece keeps little of it | `a.cover` `a.inner_k` `a.kg.char` `a.kg0` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.wind` `l.touch` `l.view` | `glow` |
 | `methane.flames`, `carbon_monoxide.flames`, `ethylene.flames` | the gas burns in the space, as fast as gas and air mix and as there is oxygen | `a.mixes` and the gas | none |
-| `fire.draws` | air goes into a fire space and smoke out of it, by the draught of what is hot; seven gases | `a.hollow` `a.kg.carbon_dioxide` `a.kg.carbon_monoxide` `a.kg.ethylene` `a.kg.methane` `a.kg.nitrogen` `a.kg.oxygen` `a.kg.steam` `a.rise` `a.room_kg` `b.press` `l.touch`, and the same gases in `b` | `flow` |
+| `fire.draws.oxygen`, and the same for `nitrogen`, `carbon_dioxide`, `steam`, `methane`, `carbon_monoxide`, `ethylene` | the gas goes into a fire space and out of it, by the draught of what is hot; a law for each gas, for a law is done as a whole and a gas that runs short would hold the others back | `a.hollow` `a.rise` `a.room_kg` `b.press` `l.touch`, and the gas in `a` and `b` | `flow` |
 | `fire.shines` | rays of a flame to what lies around it | `a.shines_m2` `l.view` | `rays` |
 
 What the shipped carriers send and what is felt of them. `within` is in the unit of what is sent, `least` in that of what is felt; "none" means no limit. All of them are told anew after a change by `step`.
@@ -1213,7 +1214,7 @@ engine runs every piece: there the host tells what lies around (16). The air of 
 | `wind`, `fluid_k`, `fluid_nu`, `fluid_a`, `fluid_swell`, `press` | around | speed, heat conductivity, viscosity, heat diffusivity, swelling (1/T for a gas) and pressure of air, water or ground alike |
 | `steam_D`, `falls_in` | around, only a gas | how fast water vapour spreads in it, and how fast dust settles out of it |
 | `soaks`, `damp` | around, only ground | how fast it takes free water in, and the water activity at which it takes no more |
-| `wets` | around, only water | share of the skin that open water lies against; `water.soaks.in` also needs `water` among the kinds of the outside node |
+| `wets` | around, only water | share of the skin that open water lies against; `water.soaks.in` and `starch.swells` also need `water` among the kinds of the outside node. **Leave the word out where there is no open water, do not write 0**: earth with `soaks` and `wets` is refused, for both laws move water by the path `air` |
 | `alight` | piece, a state | share of the skin that burns; 0 for what does not burn |
 | `touch`, `view` | link | 1 if the whole skin touches, and sees, what lies around |
 
@@ -1240,7 +1241,7 @@ By hand for `warm_stone`: 10 kg of rock at 37 C in air of 15 C. Film 5.4 and ray
 * What happens: the skin that is `alight` turns to `char` and burnable gases (`heat.chars`), the gases burn in the space if there is oxygen, `char` glows, and the draught brings air and takes smoke away. What cannot burn (`bone_mineral`, `salt`, metal, stone) is left as it is.
 * **The moisture of a fuel is the water of the piece and nothing else.** So wet wood burns slowly or goes out by the same laws by which dry wood burns.
 * Out of the laws, written nowhere: a single log goes out and a stack burns on; much water smothers a stack; a body on little wood is only warmed, on enough wood its fat burns too and bone and ash are left.
-* **A gas that is missing in `here` or in `space` puts `fire.draws` to sleep, and then the fire smothers.** This is the first thing to look at when nothing burns.
+* **A gas that is missing in `here` or in `space` puts its `fire.draws` to sleep: without oxygen the fire smothers, and any other gas piles up in the space.** This is the first thing to look at when nothing burns.
 * The link of a piece in a stack has a `view` below 1 (0.35 [unverified]), for its pieces see each other; a single piece has 1. A body on a pyre has 1 too.
 * A piece may also lie in burning air without a space of its own: give the outside node a temperature above 600 K, and the piece `kg0`, `kindles` and `alight` 0. It takes fire by itself.
 * The hearths (`burn`, `glow.spreads`, `glow.dies`) keep their own way for now. Do not give a pile `lit` and `alight` at once: its wood would burn twice.
@@ -1249,18 +1250,18 @@ What the shipped book gives, with wood at 20 % water in air of 15 C, a body of 7
 
 | What | Result |
 |---|---|
-| 4 kg of sticks 3 cm thick | after 2 h 0.032 kg of ash |
+| 4 kg of sticks 3 cm thick | after 2 h 0.028 kg of ash and 0.013 kg of char |
 | one log of 10 kg | goes out; 8.4 of 8.4 kg of dry wood left |
-| body on 30 kg at 45 % water | after 4 h bone mineral and 1.2 kg of char |
-| body on 60 kg | after 3 h bones with 1.0 kg of char, after 5 h bones |
+| body on 30 kg at 45 % water | only warmed: after 4 h 12.6 of 12.6 kg of fat left, 103 C |
+| body on 30 kg | after 1 h 5.1 kg of fat left, after 4 h bones, 1.7 kg of char and 2.4 kg of fat |
+| body on 60 kg | flesh and fat gone within 1 h, after 3 h bones with 1.4 kg of char, after 5 h with 0.7 kg |
 | body on 100 kg | flesh and fat gone within 1 h, bones and ash after 6 h |
-| body, 1 h in a room of 1150 K with 8 % oxygen | of 23.9 kg that can burn 5.2 kg are left, and 1.7 kg of char |
+| body, 1 h in a room of 1150 K with 8 % oxygen | flesh and fat gone, 2.1 kg of char, 877 C |
 
 Known limits of fire:
 
-* **A dry pyre of 30 kg (20 % water) smothers itself after some minutes** and leaves most of its wood, while the wet one burns through. The draught answers too slowly at the start. This is a fault and not solved.
+* **Little wood does too much to a body.** 14 kg of wood burn one of 60 kg to bones and char within 3 h, for its fat burns with all the skin that is alight and one node knows no wet core. In nature a pyre needs far more [unverified]. This is a fault and not solved.
 * Near the edge between burning on and going out the result hangs on `view`, `mixes`, the thickness of the sticks and the numbers of `flames.spread`. They were fitted to what is plausible, not measured [unverified].
-* A single piece of glowing char in hot air gets too hot: the log of 5 kg in the burning room ends near 2000 K.
 * `alight` stays as it was when all fuel is gone. Whether something burns is `alight` and fuel together.
 * There is no tar, no soot and no sulphur, ash does not melt and bone loses no carbon dioxide.
 

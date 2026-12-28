@@ -12,6 +12,7 @@ use crate::person::money::{
 use crate::person::work::{on_shift, WeekCalendar};
 use crate::person::Econ;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use we_contracts::effect::{Effect, FoodAt, Party};
 use we_contracts::keys::{GoodId, SiteId, SpecKey, VerbKey};
 use we_contracts::larder::{market, Larder, Lot};
@@ -21,7 +22,7 @@ use we_contracts::scales::{MoodAxis, NeedKey};
 use we_contracts::simple::SimpleValue;
 use we_core::id::{ActorId, PersonId};
 use we_core::scale::{Difficulty, SkillId};
-use we_core::time::{LocalDay, Span};
+use we_core::time::{Instant, LocalDay, Span};
 use we_core::units::Money;
 
 /// Verb ids of the household table.
@@ -43,8 +44,15 @@ pub fn vkey(s: &str) -> VerbKey {
     VerbKey::new(s).expect("static verb key")
 }
 
-/// Verbs still allowed at exhaustion level 5 (RESTORE).
-pub const RESTORE: [&str; 4] = [verb::EAT, verb::DRINK, verb::SLEEP, verb::REST];
+/// \[NEW\] Verbs nobody does at exhaustion level 5. What gives him back his strength he does as long as he can: also to
+/// fetch food and to cook it.
+const STRAINS: [&str; 4] = [verb::WASH, verb::WORK, verb::TALK, verb::PAY_RENT];
+
+/// \[NEW\] Whether somebody so exhausted (level 0..=5) does not do this any more.
+pub fn too_tired(verb: &str, exhausted: u8) -> bool {
+    exhausted >= 5 && STRAINS.contains(&verb)
+}
+
 /// Count range of a purchase; of food so many pieces.
 pub const BUY_MAX: u32 = 20;
 /// \[NEW\] \[unverified\] Energy of a meal at a cookshop, kcal.
@@ -167,46 +175,77 @@ fn ready(lot: &Lot) -> bool {
     makeup::of(lot.spec.as_str()).is_some_and(|m| m.ready) || lot.lump.has("cooked")
 }
 
-/// \[NEW\] Is there food that has to be cooked first?
-pub fn has_raw(larder: &Larder) -> bool {
-    larder.0.iter().any(|l| !ready(l))
+/// \[NEW\] So rotten that people throw it away.
+fn rotten(lot: &Lot) -> bool {
+    lot.lump.rot() >= market().throw_at
 }
 
-/// \[NEW\] Food for so many kcal out of the larder, as far as it goes: of the oldest that fits, and of what people throw
-/// away only when there is nothing else.
+/// \[NEW\] What lies in a larder of one kind: its energy, its weight in whole grams and when its oldest lot was born.
+/// Kinds that no scales show are left out: nobody makes a meal of crumbs.
+fn kinds<'a>(
+    larder: &'a Larder,
+    fits: impl Fn(&Lot) -> bool,
+) -> BTreeMap<&'a SpecKey, (f64, u32, Instant)> {
+    let mut all: BTreeMap<&SpecKey, (f64, f64, Instant)> = BTreeMap::new();
+    for lot in larder.0.iter().filter(|l| fits(l)) {
+        let k = all.entry(&lot.spec).or_insert((0.0, 0.0, lot.lump.born));
+        k.0 += lot.lump.kcal();
+        k.1 += lot.lump.kg() * 1000.0;
+        k.2 = k.2.min(lot.lump.born);
+    }
+    all.into_iter()
+        .map(|(spec, (kcal, g, born))| (spec, (kcal, g.round() as u32, born)))
+        .filter(|(_, (kcal, g, _))| *kcal > 0.0 && *g > 0)
+        .collect()
+}
+
+/// \[NEW\] Energy of the food in a larder that has to be cooked first (`raw`) or can be eaten as it is, of what is
+/// `bad` or is not.
+pub fn in_store(larder: &Larder, raw: bool, bad: bool) -> f64 {
+    kinds(larder, |l| ready(l) != raw && rotten(l) == bad)
+        .values()
+        .map(|k| k.0)
+        .sum()
+}
+
+/// \[NEW\] Food for so many kcal out of the larder, as far as it goes: of the oldest kind that makes a meal, else of the
+/// kind there is most of, and of what people throw away only when there is nothing else.
 fn from_larder(
     larder: &Larder,
     fits: impl Fn(&Lot) -> bool,
     kcal: f64,
 ) -> Option<(SpecKey, u32, f64)> {
-    let bad = |l: &Lot| l.lump.rot() >= market().throw_at;
-    let there = |spec: &SpecKey| -> f64 {
-        let lots = larder.0.iter().filter(|l| l.spec == *spec && fits(l));
-        (lots.map(|l| l.lump.kg()).sum::<f64>() * 1000.0).round()
-    };
-    let first = larder
-        .0
-        .iter()
-        // Nobody makes a meal of crumbs that no scales show.
-        .filter(|l| fits(l) && l.lump.kcal() > 0.0 && there(&l.spec) >= 1.0)
-        .min_by(|a, b| (bad(a), a.lump.born, &a.spec).cmp(&(bad(b), b.lump.born, &b.spec)))?;
-    let (mut kg, mut got) = (0.0, 0.0);
-    // The oldest of a kind goes first, as `Larder::take` takes it.
-    for lot in larder.0.iter().filter(|l| l.spec == first.spec && fits(l)) {
-        let all = lot.lump.kcal();
-        let share = if all > kcal - got {
-            (kcal - got) / all
-        } else {
-            1.0
-        };
-        kg += share * lot.lump.kg();
-        got += share * all;
-        if got >= kcal {
-            break;
+    [false, true].into_iter().find_map(|bad| {
+        let ok = |l: &Lot| fits(l) && rotten(l) == bad;
+        let kinds = kinds(larder, ok);
+        let (spec, there) = kinds
+            .iter()
+            .filter(|(_, k)| k.0 >= market().meal_kcal)
+            .min_by_key(|(spec, k)| (k.2, **spec))
+            .or_else(|| {
+                kinds
+                    .iter()
+                    .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0).then_with(|| b.0.cmp(a.0)))
+            })
+            .map(|(spec, k)| (*spec, k.1))?;
+        let (mut kg, mut got) = (0.0, 0.0);
+        // The oldest of a kind goes first, as `Larder::take` takes it.
+        for lot in larder.0.iter().filter(|l| l.spec == *spec && ok(l)) {
+            let all = lot.lump.kcal();
+            let share = if all > kcal - got {
+                (kcal - got) / all
+            } else {
+                1.0
+            };
+            kg += share * lot.lump.kg();
+            got += share * all;
+            if got >= kcal {
+                break;
+            }
         }
-    }
-    let grams = ((kg * 1000.0).ceil() as u32).min(there(&first.spec) as u32);
-    (grams > 0).then(|| (first.spec.clone(), grams, got))
+        let grams = ((kg * 1000.0).ceil() as u32).min(there);
+        (grams > 0).then(|| (spec.clone(), grams, got))
+    })
 }
 
 /// \[NEW\] What one eater buys in one trip: his meals until the next.
@@ -575,7 +614,7 @@ pub fn precheck(
     ctx: &OpenCtx<'_>,
 ) -> Result<VerbPlan, ResourceLaw> {
     let econ = econ.ok_or(ResourceLaw::ActorEcon)?;
-    if exhausted >= 5 && !RESTORE.contains(&verb.as_str()) {
+    if too_tired(verb.as_str(), exhausted) {
         return Err(ResourceLaw::BodyExhausted);
     }
     let mut plan =

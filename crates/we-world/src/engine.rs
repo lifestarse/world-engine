@@ -374,7 +374,7 @@ pub struct Engine<S: EventStore> {
     pub(crate) described: Option<Described>,
     /// The lumps worked out for the present instant (`crate::matter`). A pure function of the state: never serialized, emptied at a
     /// load and whenever the clock moves on.
-    pub(crate) seen: Mutex<BTreeMap<we_core::id::ItemId, crate::matter::Seen>>,
+    pub(crate) seen: Mutex<crate::matter::SeenNow>,
 }
 
 /// The named files of `crates/` as embedded tables.

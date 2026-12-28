@@ -427,6 +427,16 @@ impl Reserves {
         let felt = (self.water_def_ml - self.gut_ml).max(0.0);
         felt.min(DRINK_BOUT_MAX_ML).max(min_ml.max(0.0))
     }
+    /// \[NEW\] How far hunger has eaten into the lean tissue, 0..=5: fifths of the loss that kills a body without fat, so 5
+    /// comes with death, as with water. Who has only lived on his fat is hungry (`NeedsView::food_level`), not worn out.
+    /// \[unverified\]: the even steps.
+    pub fn wasting_level(&self) -> u8 {
+        if !(self.lean0_kg > 0.0) {
+            return 0;
+        }
+        let part = (1.0 - self.lean_kg / self.lean0_kg) / LETHAL_LEAN_FRAC;
+        level_of(part, &[0.2, 0.4, 0.6, 0.8, 1.0])
+    }
     /// The lethal dehydration, % mass.
     pub fn lethal_pct(&self) -> f64 {
         LETHAL_TBW_FRAC * self.tbw0_l / self.kg0 * 100.0
@@ -797,7 +807,7 @@ pub struct NeedsView {
     pub sleep_level: u8,
     pub food_level: u8,
     pub water_level: u8,
-    /// min(5, max(sleep, food, water)).
+    /// min(5, max(sleep, wasting, water)): hunger alone takes no strength, the tissue it burnt does.
     pub exhausted: u8,
     /// \[NEW\] Thirst level as felt (same thresholds as `water_level`, on
     /// `Reserves::felt_dehydration_pct`): what an observation reports and what thirst pain uses
@@ -871,7 +881,7 @@ impl Needs {
             sleep_level,
             food_level,
             water_level,
-            exhausted: sleep_level.max(food_level).max(water_level).min(5),
+            exhausted: sleep_level.max(r.wasting_level()).max(water_level).min(5),
             felt_water_level,
         }
     }

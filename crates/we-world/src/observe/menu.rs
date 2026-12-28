@@ -132,7 +132,9 @@ impl<S: EventStore> Engine<S> {
                 let signs = lot.as_ref().map_or_else(Vec::new, |lot| {
                     signs_at_hand(self.lump_signs(pid, spec.as_str(), &lot.lump), lit)
                 });
-                let kg_s = lot.and_then(|lot| self.lot_stench_kg_s(&lot, site));
+                let kg_s = lot.and_then(|lot| {
+                    self.lot_smelt(&lot, site, || self.lot_stench_kg_s(&lot, site))
+                });
                 let smell =
                     kg_s.and_then(|x| rot_band(x / plume_m3_s(AT_NOSE_M, CALM_M_S), &senses));
                 let price = match whose {
@@ -206,7 +208,8 @@ impl<S: EventStore> Engine<S> {
                 return Vec::new();
             }
             let cash = we_sim::household::pooled_econ(&self.st, pid).map_or(0, |e| e.wallet.cash.0);
-            return stores
+            // A short menu keeps the first ware: that is the piece that costs least.
+            let mut rows: Vec<(i64, Draft)> = stores
                 .iter()
                 .filter_map(|w| {
                     let piece = makeup::of(w.spec.as_str())
@@ -215,9 +218,13 @@ impl<S: EventStore> Engine<S> {
                     let grams = piece.min(w.grams);
                     let per = i64::from(PRICED_G);
                     let due = (w.price?.0.saturating_mul(i64::from(grams)) + per - 1) / per;
-                    row("things_exchange.buy", w.thing, Some(grams)).filter(|_| due <= cash)
+                    row("things_exchange.buy", w.thing, Some(grams))
+                        .filter(|_| due <= cash)
+                        .map(|d| (due, d))
                 })
                 .collect();
+            rows.sort_by_key(|(due, _)| *due);
+            return rows.into_iter().map(|(_, d)| d).collect();
         }
         let (class, fits): (&str, fn(&str, bool) -> bool) = match verb {
             "eat" => {
