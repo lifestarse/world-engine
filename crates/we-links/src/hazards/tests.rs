@@ -1033,10 +1033,12 @@ fn a_strike_frightens_in_a_scene_by_its_expected_lethality() {
         );
     }
     assert!(
-        grave.2 > mild.2,
-        "panicked: {} in the deadly slide, {} in the quake",
+        grave.2 * mild.0 > mild.2 * grave.0,
+        "panicked: {} of {} in the deadly slide, {} of {} in the quake",
         grave.2,
-        mild.2
+        grave.0,
+        mild.2,
+        mild.0
     );
     for (name, indoors, data) in [
         ("quake", true, quake(4.0, 0.0)),
@@ -1071,7 +1073,10 @@ fn a_harmless_event_of_the_moment_does_not_change_the_fear_of_a_deadly_one() {
         let run =
             |events: Vec<HazardEvent>| head_after(&format!("slide_and_storm_{k}"), false, events);
         // events of one minute stand in the order of their ids
-        let deadly = now_event("landslide.d0.b", HazardKind::Landslide { n: 1, roll: 0.0 });
+        let deadly = now_event(
+            &format!("landslide.d0.b{k}"),
+            HazardKind::Landslide { n: 1, roll: 0.0 },
+        );
         let alone = run(vec![deadly.clone()]);
         assert_eq!(
             run(vec![deadly.clone(), calm("z.storm")]),

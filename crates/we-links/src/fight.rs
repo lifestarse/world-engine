@@ -241,6 +241,10 @@ pub struct ScenePorts {
     pub gaps: RefCell<Vec<Gap>>,
 }
 
+/// \[NEW\] Below this light at the eyes it is dark, lx: a lamp-lit room or a street lamp is not. Work goes worse from
+/// 100 lx down (`light_modifier`), but nobody fears a dim room. \[unverified\]
+const DARK_LUX: f64 = 5.0;
+
 impl ScenePorts {
     pub fn of(s: &Scene) -> ScenePorts {
         let mut kernel = KernelPorts::new();
@@ -446,7 +450,7 @@ impl ScenePorts {
             .get(&actor)
             .copied()
             .or_else(|| self.light_at(actor, self.lux));
-        if lux.is_some_and(|l| we_checks::resolve::light_modifier(l) < 0.0) {
+        if lux.is_some_and(|l| l < DARK_LUX) {
             ev.push(MoraleEventKind::Dark);
         }
         if state

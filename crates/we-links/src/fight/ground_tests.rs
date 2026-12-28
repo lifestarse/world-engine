@@ -574,11 +574,11 @@ fn the_dark_is_no_hindrance_to_a_people_without_eyes() {
                 actor: a,
                 ..s.actors[&man].sheet.clone()
             };
-            sheet.skills.insert(SkillId::ATHLETICS, 90);
+            sheet.skills.insert(SkillId::MELEE, 90);
             ports
                 .check(
                     &sheet,
-                    SkillId::ATHLETICS,
+                    SkillId::MELEE,
                     Stream::root(we_core::id::WorldSeed(1)),
                     Difficulty::Average,
                     &SimpleValue::default(),

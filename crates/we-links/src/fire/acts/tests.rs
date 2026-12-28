@@ -34,7 +34,7 @@ fn burnt_at_night(place: PlaceId, indoor: bool, dur_min: i64) -> hz::HazardLedge
         id: place,
         indoor,
         home: None,
-        ground_burns: false,
+        ground_burns: !indoor,
         class: hz::BuildingClass::Timber,
         roof: we_hazards::physics::volcano::RoofClass::Timber,
     }];
@@ -55,13 +55,25 @@ fn burnt_at_night(place: PlaceId, indoor: bool, dur_min: i64) -> hz::HazardLedge
     // dry enough for the cells of an outdoor place to burn
     l.state.fuel.insert(Fuel::Timber, 10.0);
     l.events.push(HazardEvent {
-        id: "house_fire.d10.0".into(),
+        id: "fire.d10.0".into(),
         day: 10,
         minute: 1380,
         dur_min,
         near: true,
         start: 10 * 1440 + 1380,
-        data: HazardKind::HouseFire { place },
+        // a house burns by its own fire, an open place by the front that reaches it
+        data: if indoor {
+            HazardKind::HouseFire { place }
+        } else {
+            HazardKind::WildfireReach {
+                fire: "f1".to_string(),
+                fuel: Fuel::Timber,
+                moisture: 10.0,
+                ros: 0.5,
+                bearing: 0.0,
+                bldg_p: 0.0,
+            }
+        },
     });
     hz::daily(&mut l, &ctx, 10);
     assert_eq!(

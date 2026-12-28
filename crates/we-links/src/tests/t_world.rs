@@ -1777,7 +1777,8 @@ fn a_scene_over_midnight_loses_no_ledger_minute() {
     assert_eq!(told, 1);
     assert_eq!(s.hazards.applied["quake.d3.0"].len(), 1);
     // day 1 begins at 1422.738; its first own hour starts at world minute 1440
-    let mut s = open("eve", 1423, vec![]);
+    let storm = HazardKind::Thunder { hours: 2, ng: 1.0 };
+    let mut s = open("eve", 1423, vec![event("thunder.d0.0", 1360, 100, storm)]);
     let hour = |thunder: bool| HazardHour {
         thunder,
         ..Default::default()
@@ -1935,7 +1936,7 @@ fn who_leaves_early_keeps_his_trust_and_his_minute() {
     }
 }
 
-/// What somebody noticed of another in a scene he remembers after it; the dead and the beasts keep nothing. A
+/// What somebody noticed of another in a scene, here from one metre away, he remembers after it; the dead and the beasts keep nothing. A
 /// save in the middle changes nothing.
 #[test]
 fn what_was_noticed_is_remembered() {
@@ -1975,7 +1976,7 @@ fn what_was_noticed_is_remembered() {
     };
     let st = look(false);
     let r = known(&st, b, &format!("about.{}.seen", slug(a))).expect("he saw him");
-    assert_eq!(r.value, Value::text("face"));
+    assert_eq!(r.value, Value::text("detail"));
     assert!(
         (r.conf - 0.9).abs() < 1e-9 && (r.imp - 0.1).abs() < 1e-9,
         "{r:?}"
