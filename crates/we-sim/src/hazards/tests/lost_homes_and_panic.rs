@@ -383,7 +383,8 @@ pub(super) fn an_aftershock_does_not_find_him_in_the_ruin() {
             .iter()
             .all(|p| gone.contains(&p.id)));
         draw_day(&mut st, &or, site_a(), day, to);
-        strike_due(&mut st, &or, site_a(), minute_of(&st, day, 899), false);
+        let before = minute_of(&st, day, 899);
+        strike_due(&mut st, &or, site_a(), before, false);
         let ruins = st.sites.get(site_a()).expect("site").hazards.damage.clone();
         for pid in st.residents(site_a()) {
             let p = st.people.get(pid).expect("p");
@@ -416,7 +417,8 @@ pub(super) fn an_aftershock_does_not_find_him_in_the_ruin() {
                 )
             })
             .collect();
-        strike_due(&mut st, &or, site_a(), end_of(&st, day), false);
+        let end = end_of(&st, day);
+        strike_due(&mut st, &or, site_a(), end, false);
         let s = st.sites.get(site_a()).expect("site");
         for (place, d) in &ruins {
             assert_eq!(

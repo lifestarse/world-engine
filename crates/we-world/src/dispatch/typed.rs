@@ -595,7 +595,7 @@ impl<S: EventStore> Engine<S> {
     /// of the light class of the place, as the scene environment has it (`surround::inside_point`),
     /// outdoors times the share of the sky under a canopy (no share = open sky). Without a place of
     /// the graph (somebody on the way) it is the outdoor light. None = the outdoor light is unknown.
-    fn sky_lux_at(&self, site: SiteId, here: Option<PlaceId>) -> Option<f64> {
+    pub(crate) fn sky_lux_at(&self, site: SiteId, here: Option<PlaceId>) -> Option<f64> {
         let lux = self.lux_of(site, self.st.now)?;
         let place = here.and_then(|h| self.graphs.get(&site)?.place(h));
         let share = place.map_or(1.0, |p| {

@@ -119,6 +119,7 @@ fn hungry(st: &mut WorldState, who: PersonId, room_kcal: f64) {
 fn reserves(st: &WorldState, who: PersonId) -> (f64, f64) {
     let r = &st
         .person(who)
+        .ok()
         .and_then(|p| p.body.as_ref())
         .expect("a body")
         .needs
@@ -1206,6 +1207,7 @@ fn the_posture_is_that_of_the_body() {
     let me = ActorId::Person(who);
     let posture = |st: &WorldState| {
         st.person(who)
+            .ok()
             .and_then(|p| p.body.as_ref())
             .map(|b| b.posture)
     };
@@ -1475,6 +1477,7 @@ fn tie(st: &WorldState, or: &WorldOracles, of: PersonId, to: PersonId) -> [i8; 5
 /// The last memory: what, of whom, how strong.
 fn memory(st: &WorldState, who: PersonId) -> Option<(String, Option<PersonId>, u8)> {
     st.person(who)
+        .ok()
         .and_then(|p| p.mind.events.last())
         .map(|e| (e.kind.as_str().to_string(), e.who, e.weight))
 }

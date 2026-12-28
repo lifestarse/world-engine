@@ -611,7 +611,7 @@ fn a_wildfire_leaves_nothing_to_reap() {
         topic: None,
         due_days: None,
     };
-    e.dispatch_free_in(c, who, &reap, None);
+    e.dispatch_free_in(c, who, &reap, None, None);
     assert!(
         !e.st.items.iter().any(|it| it.spec.as_str() == "sheaves"),
         "nothing is reaped"

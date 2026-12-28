@@ -1199,9 +1199,13 @@ fn restore(st: &mut WorldState, or: &WorldOracles, raw: &RawCase, at: Instant) -
     let (me, him) = (ActorId::Person(raw.actor), ActorId::Person(to));
     let home = |p: PersonId| st.people.get(p).and_then(|x| x.ext.home);
     let (my_home, his_home) = (home(raw.actor), home(to));
-    let with = |place: &ItemAt, who: ActorId, home: Option<PlaceId>| match place {
-        ItemAt::Person { holder, .. } => *holder == who,
-        ItemAt::Place { holder, .. } => Some(*holder) == home,
+    // A thing in a chest or a bag is where the chest or the bag is.
+    let with = |items: &we_space::items::ItemRegistry, place: &ItemAt, who: ActorId, home: Option<PlaceId>| match items
+        .root(place)
+    {
+        Some(ItemAt::Person { holder, .. }) => *holder == who,
+        Some(ItemAt::Place { holder, .. }) => Some(*holder) == home,
+        _ => false,
     };
     let prices = crate::prices::site_prices(st, or, raw.site, at);
     let price =
@@ -1236,10 +1240,10 @@ fn restore(st: &mut WorldState, or: &WorldOracles, raw: &RawCase, at: Instant) -
             }
             Taken::Item(id) => {
                 let it = st.items.get(*id).filter(|it| it.state != ItemState::Broken);
-                if it.is_some_and(|it| with(&it.at, him, his_home)) {
+                if it.is_some_and(|it| with(&st.items, &it.at, him, his_home)) {
                     continue; // he has it back already
                 }
-                if it.is_some_and(|it| with(&it.at, me, my_home)) {
+                if it.is_some_and(|it| with(&st.items, &it.at, me, my_home)) {
                     let back = match his_home {
                         Some(holder) => ItemAt::Place {
                             slot: PlaceSlot::Place,

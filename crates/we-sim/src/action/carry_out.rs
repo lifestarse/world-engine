@@ -975,7 +975,6 @@ pub const OFFER_MIN: i64 = 60;
 /// A trade as it is asked for: who sells what for how much.
 struct Trade<'a> {
     seller: PersonId,
-    buyer: PersonId,
     good: &'a str,
     count: i64,
     price: Money,
@@ -1028,7 +1027,6 @@ pub(super) fn exchange(
                 };
                 let trade = Trade {
                     seller,
-                    buyer,
                     good: what,
                     count: qty,
                     price: Money(price),

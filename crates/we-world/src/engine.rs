@@ -38,7 +38,7 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// deferred residue effect keeps the class of its act (`ActsExt::router`) and the food state it was
 /// planned from (`ActsExt::planned_from`). An older save with traces cannot be read, and one without
 /// traces would replay its log under other effect rules. 6: the hazard state of an open scene carries
-/// the offset of the site's ledger clock (`HazardScene.ledger_off_min`), its building, the homes of the
+/// the offset of the site's ledger clock (`HazardScene.clock`), its building, the homes of the
 /// settlement (`homes`), its frights, the fear it raised and the burns it counted (`raised`, `burnt`); an
 /// older scene has no offset and would read the ledger on the wrong clock. It no longer has the flag
 /// `thunder`: the thunder sign is read from the hourly rows in `HazardScene.weather`. The place graphs in

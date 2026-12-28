@@ -1258,14 +1258,15 @@ fn movable(st: &WorldState, a: PersonId, b: PersonId) -> Option<(PersonId, Perso
             };
             let a_hosts = (of_a.len(), std::cmp::Reverse(a)) > (of_b.len(), std::cmp::Reverse(b));
             let order = if a_hosts {
-                [(a, b, &of_b), (b, a, &of_a)]
+                [(a, b, of_b.as_slice()), (b, a, of_a.as_slice())]
             } else {
-                [(b, a, &of_a), (a, b, &of_b)]
+                [(b, a, of_a.as_slice()), (a, b, of_b.as_slice())]
             };
-            order
+            let host = order
                 .into_iter()
                 .find(|(_, _, band)| follows(band))
-                .map(|(host, guest, _)| (host, guest, false))
+                .map(|(host, guest, _)| (host, guest, false));
+            host
         }
     }
 }

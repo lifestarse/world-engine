@@ -13,12 +13,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::{ActionRequest, TargetRef};
 use we_contracts::control::{
-    check_intent, normalize_intent, AddresseeGroup, Choice, Controller, Decision, Intent,
-    IntentIssue, LivedAct, LivedView, MoveId, NewsKind, Observation, OutcomeView,
+    check_intent, normalize_intent, Choice, Controller, Decision, Intent, IntentIssue, LivedAct,
+    LivedView, MoveId, NewsKind, Observation, OutcomeView,
 };
 use we_contracts::effect::FactRef;
 use we_contracts::keys::{ControllerId, SpeciesId, VerbKey};
 use we_contracts::perception::SpeechText;
+use we_contracts::scales::AddresseeGroup;
 use we_contracts::scales::{Feel, GestureKind, Manner, RefuseReason, Sex, Volume};
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::record::EventStore;

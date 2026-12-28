@@ -484,8 +484,7 @@ pub(super) fn selling_a_thing_of_a_third_person_is_a_theft_from_him() {
 }
 
 /// DECISIONS.md 68: who hands a thing to its owner steals nothing from him, by whatever act he does it. In
-/// the hands of anybody else the same thing is a theft from the owner; the exchange table knows no offence of
-/// giving a thing back to the wrong one.
+/// the hands of anybody else the same thing is a theft from the owner, also when it is "given back" to the wrong one.
 #[test]
 pub(super) fn handing_a_thing_to_its_owner_is_no_theft() {
     use we_contracts::control::{EntityRef, Handle};
@@ -506,8 +505,7 @@ pub(super) fn handing_a_thing_to_its_owner_is_no_theft() {
             assert!(crate::engine::put(&mut e.st, ActorId::Person(p), here));
             empty_hands(&mut e, p);
         }
-        let astray = (class != "things_exchange.return").then_some(owner);
-        for (to, want) in [(owner, None), (stranger, astray)] {
+        for (to, want) in [(owner, None), (stranger, Some(owner))] {
             // A roll may fail; each try is on a new thing.
             let done = (0..40).any(|_| {
                 empty_hands(&mut e, who);

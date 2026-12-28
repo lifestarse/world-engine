@@ -7,8 +7,6 @@ use we_contracts::scales::{CostClass, Role};
 
 /// \[NEW\] PY-BUG-9: "done with difficulty" (degree 1) takes this many times longer. \[unverified\]
 pub const SLOW_FACTOR: f64 = 1.5;
-/// Shortest time an energy record stays current, seconds (s11 3.6 'met_now').
-pub const MET_HOLD_MIN_S: f64 = 60.0;
 
 /// \[NEW\] s11 8.10: MET of carrying by carried mass (body exertion table: up to 11 kg 5.0, up to 22 kg
 /// 7.0, heavier 8.0; Compendium 17020 ff.). \[unverified\]
@@ -71,7 +69,11 @@ pub fn step_seconds(cat: &ActsCatalog, step: &Step, facts: &Facts) -> f64 {
             return a;
         }
     }
-    let work = if step.work.is_finite() { step.work.max(0.0) } else { 0.0 };
+    let work = if step.work.is_finite() {
+        step.work.max(0.0)
+    } else {
+        0.0
+    };
     let manual = if def.door { facts.manual_factor() } else { 1.0 };
     def.base_s * work / facts.tempo() * manual
 }
@@ -85,7 +87,12 @@ pub fn plan_seconds(cat: &ActsCatalog, plan: &Plan, facts: &Facts) -> f64 {
 pub fn step_met(cat: &ActsCatalog, step: &Step, facts: &Facts) -> Option<f64> {
     let key = cat.prim(step.prim).met?;
     if key == MetKey::Carry && step.prim == Prim::Carry {
-        if let Some(m) = step.entity(Role::Patient).and_then(|id| facts.entity(id)).and_then(|e| e.mass_kg).filter(|m| m.is_finite() && *m >= 0.0) {
+        if let Some(m) = step
+            .entity(Role::Patient)
+            .and_then(|id| facts.entity(id))
+            .and_then(|e| e.mass_kg)
+            .filter(|m| m.is_finite() && *m >= 0.0)
+        {
             return Some(carry_met(m));
         }
     }
@@ -126,12 +133,24 @@ pub fn plan_met(cat: &ActsCatalog, plan: &Plan, facts: &Facts) -> Option<f64> {
 /// \[NEW\] Seconds charged for a refusal that came after the attempt started (PY-BUG-11): the steps
 /// before the refused one plus the base time of the refused step.
 pub fn attempt_seconds(cat: &ActsCatalog, plan: &Plan, facts: &Facts, failed_step: usize) -> f64 {
-    plan.steps.iter().take(failed_step + 1).map(|s| step_seconds(cat, s, facts)).sum()
+    plan.steps
+        .iter()
+        .take(failed_step + 1)
+        .map(|s| step_seconds(cat, s, facts))
+        .sum()
 }
 
 /// \[NEW\] Time-weighted MET of the steps charged by 'attempt_seconds' (same rule as 'plan_met').
-pub fn attempt_met(cat: &ActsCatalog, plan: &Plan, facts: &Facts, failed_step: usize) -> Option<f64> {
-    let head = Plan { steps: plan.steps.iter().take(failed_step + 1).cloned().collect(), ..plan.clone() };
+pub fn attempt_met(
+    cat: &ActsCatalog,
+    plan: &Plan,
+    facts: &Facts,
+    failed_step: usize,
+) -> Option<f64> {
+    let head = Plan {
+        steps: plan.steps.iter().take(failed_step + 1).cloned().collect(),
+        ..plan.clone()
+    };
     plan_met(cat, &head, facts)
 }
 

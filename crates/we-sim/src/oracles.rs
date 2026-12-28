@@ -1048,12 +1048,13 @@ mod tests {
             (DoorState::Closed, false),
             (DoorState::Locked, true),
         ] {
+            let now = st.now;
             crate::effects::apply_effects(
                 &mut st,
                 &or,
                 &[Effect::Door { door, to: state }],
                 None,
-                st.now,
+                now,
             )
             .expect("door");
             assert_eq!(or.barred(&st, me, STREET, HOME), inward, "{state:?}: in");

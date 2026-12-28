@@ -1,6 +1,8 @@
 //! Tests of free acts: walks and refusals, touching, eating, species grip, sleep, screen time, traces, owners and item props.
 
 use super::*;
+use crate::control::GO_ROAD_GAP;
+use we_sim::oracles::RoadTime;
 
 /// s01 3.9, s09 3.16: a free act that carried the person over open ground records what is undecided
 /// of it, as the Go move does; a try that left him where he was records nothing.

@@ -1407,8 +1407,8 @@ mod tests {
 
     /// Two sites of countries 1 and 2, whose facts the test gives, with a person of each side.
     fn of_two_countries(
-        wars: &[u64],
-        allies: &[u64],
+        wars: &[u32],
+        allies: &[u32],
         people: &[(u32, SideId)],
     ) -> (
         we_sim::WorldState,
@@ -1417,7 +1417,7 @@ mod tests {
         Vec<ActorId>,
     ) {
         let (mut st, data) = crate::fixtures::world();
-        let set = |v: &[u64]| {
+        let set = |v: &[u32]| {
             v.iter()
                 .map(|x| PolityId(*x))
                 .collect::<BTreeSet<PolityId>>()
@@ -1428,7 +1428,7 @@ mod tests {
                 nth: 0,
             };
             let mut site = we_sim::SiteState::new(id, 50.0, 10.0, st.now, 1440);
-            let country = PolityId(u64::from(n));
+            let country = PolityId(n);
             site.polity = Some(country);
             // only the first country knows of the war or the alliance
             site.polity_now = Some(we_sim::polity::PolityNow {
@@ -1507,11 +1507,11 @@ mod tests {
         let (side, other) = (SideId(1), SideId(2));
         let (mut st, mut data, mut s, who) =
             of_two_countries(&[2], &[], &[(1, side), (1, side), (1, other), (1, other)]);
-        for (a, enemy) in who.iter().zip([2u64, 2, 2, 3]) {
+        for (a, enemy) in who.iter().zip([2u32, 2, 2, 3]) {
             let p = a.person().unwrap();
             st.people.get_mut(p).unwrap().ext.squad = Some(we_sim::polity::SquadMembership {
                 unit: format!("{enemy}:0"),
-                rank: we_society::culture::Rank::Private,
+                rank: we_sim::polity::Rank::Private,
                 leader: p,
                 enemy: PolityId(enemy),
                 kit: false,

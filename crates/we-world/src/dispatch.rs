@@ -18,7 +18,7 @@ pub use residue::{clock_s, due_instant, fact_key, ActsExt, HeldSocial, MASS_EPS_
 pub use social::{Ask, Offer};
 pub use typed::{spoiled_from, SUN_LUX};
 
-use crate::control::{HKey, GO_ROAD_ABOUT, GO_ROAD_GAP};
+use crate::control::HKey;
 use crate::engine::Engine;
 use crate::events::WorldEvent;
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,7 +38,6 @@ use we_contracts::world::{SpeciesProfile, FINE_GRIP};
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::record::EventStore;
 use we_core::time::{Instant, Span};
-use we_sim::oracles::RoadTime;
 
 /// Priority of the families when several could take an act (w2 3.14 `ORDER`).
 pub const ORDER: [&str; 12] = [

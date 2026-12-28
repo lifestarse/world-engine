@@ -126,11 +126,12 @@ mod tests {
     fn drought(st: &mut WorldState, factor: f64) {
         let (epoch, now) = (st.epoch, st.now);
         let s = st.sites.get_mut(site_a()).expect("site");
-        let since = s.clock(epoch).local(now).day.0;
+        let since = s.ledger_minute(epoch, now);
         s.hazards.prices.insert(
             hz::Good::Grain,
             hz::PriceShock {
                 good: hz::Good::Grain,
+                from: factor,
                 factor,
                 since,
             },

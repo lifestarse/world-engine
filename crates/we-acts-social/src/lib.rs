@@ -11,15 +11,15 @@
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::type_complexity)]
 pub mod common;
-pub mod violence;
-pub mod motion;
-pub mod knowledge;
-pub mod things;
-pub mod talk;
-pub mod paf;
-pub mod family;
 pub mod contract;
+pub mod family;
+pub mod knowledge;
+pub mod motion;
+pub mod paf;
 pub mod staging;
+pub mod talk;
+pub mod things;
+pub mod violence;
 
 #[cfg(test)]
 mod tests;
@@ -31,9 +31,13 @@ pub const DOMAINS: &[we_core::rng::Domain] = &[we_core::rng::Domain("acts_social
 /// Event kinds this crate defines, with their audiences (ARCHITECTURE.md 11 item 10). Act rows are we-acts kinds.
 pub const KIND_AUDIENCES: &[(&str, we_core::event::Audience)] = &[];
 
-
-pub use common::{Delegate, LawEvent, Offence, OfferRow, Outcome, Physics, FixedPhysics, JudgePhysics, RollCtx, SocEffect, Trace};
+pub use common::{
+    Delegate, FixedPhysics, JudgePhysics, LawEvent, Offence, OfferRow, Outcome, Physics, RollCtx,
+    SocEffect, Trace,
+};
+pub use contract::{
+    apply_mind, lower_outcome, lower_outcome_in, taken_of, IdSource, LowerCtx, Lowered, SeqIds,
+};
 pub use family::{register_all, SocialFamily};
-pub use contract::{apply_mind, lower_outcome, lower_outcome_in, IdSource, LowerCtx, Lowered, SeqIds};
-pub use staging::{Staged, StagedRun};
 pub use paf::{name_customs, CustomsNames};
+pub use staging::{Staged, StagedRun};

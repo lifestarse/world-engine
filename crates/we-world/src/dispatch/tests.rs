@@ -1,13 +1,86 @@
 //! Tests of free acts outside scenes: felt degree, facts of body, hands and held things, snowfall and the way.
 
 use super::*;
+use we_sim::oracles::RoadTime;
 use we_cosmos::life::species::HUMAN_ID;
+
+/// Four native peoples by their body plan: what they signal with, what they sense, and what their bodies
+/// can do.
+pub(crate) fn people_of(id: u64, plan: &str) -> SpeciesProfile {
+    use we_contracts::keys::SpeciesId;
+    use we_contracts::scales::Sense::{Hearing, Light, Sight, Smell, Vibration};
+    use we_contracts::scales::Signal;
+    let h = SpeciesProfile {
+        species_id: SpeciesId(id),
+        is_human: false,
+        ..we_cosmos::life::species::human_profile()
+    };
+    let (signals, senses): (Vec<Signal>, Vec<_>) = match plan {
+        "flyer" => (
+            vec![Signal::Whistle, Signal::Gesture],
+            vec![(Sight, 16.0), (Hearing, 9.0)],
+        ),
+        "many_legged" => (
+            vec![Signal::Scent, Signal::VibrationSignal],
+            vec![(Sight, 6.0), (Smell, 8.0), (Vibration, 8.0)],
+        ),
+        "burrower" => (
+            vec![Signal::VibrationSignal, Signal::Scent, Signal::Whistle],
+            vec![(Hearing, 7.0), (Smell, 9.0), (Vibration, 10.0)],
+        ),
+        "plantlike" => (
+            vec![Signal::Scent, Signal::VibrationSignal],
+            vec![(Light, 10.0), (Smell, 6.0), (Vibration, 5.0)],
+        ),
+        _ => panic!("{plan}"),
+    };
+    let base = SpeciesProfile {
+        communication: signals[0].class(),
+        signals,
+        senses: senses.into_iter().collect(),
+        ..h
+    };
+    match plan {
+        "flyer" => SpeciesProfile {
+            manipulator: 0.4,
+            fire: false,
+            pace: 2.5,
+            ..base
+        },
+        "plantlike" => SpeciesProfile {
+            manipulator: 0.3,
+            fire: false,
+            pace: 0.015,
+            run: false,
+            swim: false,
+            dig: false,
+            ..base
+        },
+        "burrower" => SpeciesProfile {
+            manipulator: 0.55,
+            pace: 0.5,
+            ..base
+        },
+        _ => base,
+    }
+}
 
 /// The genesis planet of seed 1 with a biosphere of native species: (species id, manipulator
 /// grade).
 pub(crate) fn native_model(natives: &[(u64, f64)]) -> Arc<we_cosmos::PlanetModel> {
-    use we_contracts::genesis::GenesisSpec;
     use we_contracts::keys::SpeciesId;
+    let species = natives.iter().map(|(id, manipulator)| SpeciesProfile {
+        species_id: SpeciesId(*id),
+        is_human: false,
+        manipulator: *manipulator,
+        ..we_cosmos::life::species::human_profile()
+    });
+    native_planet(species.collect())
+}
+
+/// The genesis planet of seed 1 with these native species, in equal shares.
+pub(crate) fn native_planet(species: Vec<SpeciesProfile>) -> Arc<we_cosmos::PlanetModel> {
+    use we_contracts::genesis::GenesisSpec;
     use we_contracts::world::{Biosphere, CosmicYear};
     use we_cosmos::{CosmosConfig, PlanetCosmosService};
     let cosmos = PlanetCosmosService::new(CosmosConfig {
@@ -19,18 +92,13 @@ pub(crate) fn native_model(natives: &[(u64, f64)]) -> Arc<we_cosmos::PlanetModel
         .try_genesis_world(we_core::id::WorldSeed(1), &GenesisSpec::default())
         .unwrap();
     let mut model = we_cosmos::assemble(&cosmos, &planet).unwrap();
-    let species = natives.iter().map(|(id, manipulator)| SpeciesProfile {
-        species_id: SpeciesId(*id),
-        is_human: false,
-        manipulator: *manipulator,
-        ..we_cosmos::life::species::human_profile()
-    });
+    let shares = vec![1.0 / species.len() as f64; species.len()];
     model.biosphere = Some(Biosphere {
         planet: model.refs.clone(),
         epoch: 0,
         year: CosmicYear(0.0),
-        species: species.collect(),
-        shares: vec![1.0 / natives.len() as f64; natives.len()],
+        species,
+        shares,
         genesis: true,
     });
     Arc::new(model)

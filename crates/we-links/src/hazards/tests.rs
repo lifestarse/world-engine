@@ -1962,7 +1962,8 @@ fn an_event_drawn_late_strikes_who_was_there() {
     );
     // the world's ledger does not know yet whom the scene settled: the scene keeps it
     s.advance_clock();
-    refresh(&mut s, &st, &or, Instant::at_minute(s.minute));
+    let now = Instant::at_minute(s.minute);
+    refresh(&mut s, &st, &or, now);
     assert_eq!(settled(&s), BTreeSet::from([old.person().unwrap()]));
     let before = s.effects.len();
     assert!(harm_step(&mut s)

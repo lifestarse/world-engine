@@ -69,7 +69,7 @@ impl<S: EventStore> Engine<S> {
         let air = if indoors {
             let start = Instant::at_minute(cell * CELL_MIN);
             self.st.sites.get(site).and_then(|s| {
-                we_sim::sky::shelter_at(&self.or, s.lat, s.lon, s.day_min(), start)?.air_c
+                we_sim::sky::shelter_at(&self.or, s.lat, s.lon, s.local_day.len, start)?.air_c
             })
         } else {
             let middle = Instant::at_minute(cell * CELL_MIN + CELL_MIN / 2);

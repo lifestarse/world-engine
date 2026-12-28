@@ -3,9 +3,9 @@
 use super::*;
 use crate::control::SaidWhat;
 use we_contracts::actions::ActionRequest;
-use we_contracts::effect::{Effect, FactRef};
+use we_contracts::effect::{Effect, FactRef, OffenceKind};
 use we_contracts::keys::FactId;
-use we_contracts::scales::{AddresseeGroup, Channel, OffenceKind, Sense, Signal, Understand};
+use we_contracts::scales::{AddresseeGroup, Channel, Sense, Signal, Understand};
 use we_contracts::scene::Addressee;
 use we_links::attend::Taken;
 use we_links::social::AskedAct;
@@ -773,7 +773,7 @@ impl<S: EventStore> Engine<S> {
 /// \[NEW\] The link actions that are speech (w2 3.9): the act, the line voiced when the actor gives
 /// no words of his own (like [`stage::act_line`], it only fills the text slot) and the volume.
 /// None = the action is no speech.
-pub(super) fn link_words(action: ActionId) -> Option<(SpeechAct, &'static str, Volume)> {
+pub(crate) fn link_words(action: ActionId) -> Option<(SpeechAct, &'static str, Volume)> {
     Some(match action {
         ActionId::Order => (
             SpeechAct::Order,

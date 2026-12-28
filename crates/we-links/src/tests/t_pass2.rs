@@ -811,7 +811,7 @@ fn give_two_grips(s: &mut Scene, n: u64, to: ActorId) -> ItemId {
     let mut it = crate::scene::SceneItem::new(ItemId(n), "bow", ItemKind::Weapon, 0.9);
     it.grips = 2;
     it.holder = Some(to);
-    it.slot = Some(we_contracts::items::PersonSlot::Hand);
+    it.slot = Some(we_contracts::scales::PersonSlot::Hand);
     s.items.insert(ItemId(n), it);
     s.actors.get_mut(&to).unwrap().hands = vec![Some(ItemId(n)); 2];
     ItemId(n)
@@ -858,7 +858,7 @@ fn item_ports_move_things_and_report_law_cases() {
     let to_b = Effect::ItemMoved {
         item: ItemId(1),
         to: we_contracts::items::ItemAt::Person {
-            slot: we_contracts::items::PersonSlot::Hand,
+            slot: we_contracts::scales::PersonSlot::Hand,
             holder: b,
         },
     };

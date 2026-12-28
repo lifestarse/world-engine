@@ -891,7 +891,7 @@ mod tests {
             };
             let done = local_port(&mut st, &or, &call).expect("a local port");
             assert!(done.ok, "{verb}: {:?}", done.reason);
-            crate::effects::apply_effects(&mut st, &or, &done.effects, now, None)
+            crate::effects::apply_effects(&mut st, &or, &done.effects, None, now)
                 .expect("the door moves");
         }
         assert_eq!(st.marks.door_now(d), DoorState::Locked);

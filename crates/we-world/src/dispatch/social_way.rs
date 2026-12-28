@@ -12,10 +12,10 @@ use we_acts::Prim;
 use we_acts_social::common::ReasonKey;
 use we_acts_social::family::{KNOWLEDGE, MOTION, TALK, THINGS, VIOLENCE};
 use we_acts_social::motion::{self, Ability, EntKind, MActor, MCls, MFacts, MFrame, PEnt};
+use we_contracts::actions::ActionRequest;
 use we_contracts::control::Quantity;
 use we_contracts::keys::VerbKey;
 use we_contracts::scales::{CoarsePosture, Degree, PlaceMedium, Role};
-use we_sim::action::ActionRequest;
 
 /// Classes whose result no store or law of the world holds yet.
 pub(super) const NO_OUTCOME: &[&str] = &[

@@ -88,7 +88,7 @@ fn arrives(e: &mut Engine<MemStore>, who: PersonId, c: ControllerId, home: SiteI
     let j = journey(e, who).expect("he is under way");
     assert_eq!((j.from, j.to), (home, to));
     let left = j.arrive.since(e.now());
-    e.run_until_decision(left.saturating_add(Span::std_days(1)))
+    e.run_until_decision(left + Span::std_days(1))
         .expect("run");
     assert_eq!((e.waiting(), e.now()), (vec![c], j.arrive));
     let p = e.st.people.get(who).expect("the traveller");
