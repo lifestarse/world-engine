@@ -856,6 +856,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "we-body",
+ "we-checks",
  "we-contracts",
  "we-core",
  "we-environ",

@@ -3,12 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::effect::{Effect, Party};
 use we_contracts::genesis::GenesisSpec;
 use we_core::canon::Hash128;
-use we_core::id::{CellId, EventSeq, ItemId, PersonId, SiteId, WorldSeed};
+use we_core::id::{ActorId, CellId, EventSeq, ItemId, PersonId, SiteId, WorldSeed};
 use we_core::record::MemStore;
 use we_core::time::Instant;
 use we_invariants::Ledger;
 use we_mind::events::{MindEvent, Transfer};
 use we_mind::person::exchange::What;
+use we_sim::gear;
 use we_sim::{PersonInit, SimEvent, SiteState, WorldOracles, WorldState};
 use we_world::{Engine, EngineConfig};
 
@@ -117,7 +118,6 @@ pub fn things(st: &WorldState) -> BTreeMap<ItemId, String> {
 /// Things that are held by somebody or something that does not exist.
 pub fn lost_things(st: &WorldState) -> Vec<String> {
     use we_contracts::items::ItemAt;
-    use we_core::id::ActorId;
     st.items
         .iter()
         .filter_map(|i| match &i.at {
@@ -234,6 +234,77 @@ pub fn made_things(rows: &[(Instant, SimEvent)]) -> BTreeMap<String, usize> {
                 *out.entry(spec.spec.as_str().to_string()).or_default() += 1;
             }
         }
+    }
+    out
+}
+
+/// What the world outside gave or took on the whole between two states. The balance tells it, so it is seen also where
+/// the log tells no payments, as on the folded days of a skip.
+pub fn net_of_outside(was: &Ledger, is: &Ledger) -> BTreeSet<String> {
+    is.kinds(was)
+        .into_iter()
+        .filter_map(|what| {
+            let gave = was.of(what, "world") - is.of(what, "world");
+            let what = match what.strip_prefix("good ") {
+                Some(name) if gear::spec(name).is_some() => format!("tool {name}"),
+                _ => what.clone(),
+            };
+            match gave {
+                0 => None,
+                n if n > 0 => Some(format!("{what}: world > person")),
+                _ => Some(format!("{what}: person > world")),
+            }
+        })
+        .collect()
+}
+
+/// Whether a line of `changed_things` is about a thing of the catalogue: those are counted as goods, and there the
+/// books see them.
+pub fn is_tool_flow(flow: &str) -> bool {
+    let name = flow
+        .strip_prefix("thing ")
+        .and_then(|f| f.split(':').next());
+    name.is_some_and(|n| gear::spec(n).is_some())
+}
+
+/// Things of the catalogue that the living carry and that their goods do not count, or the other way round.
+pub fn uncounted_tools(st: &WorldState) -> Vec<String> {
+    let mut out = Vec::new();
+    for (id, p) in st.people.iter().filter(|(_, p)| p.core.alive) {
+        let mut n: BTreeMap<&str, i64> = BTreeMap::new();
+        for (good, count) in &p.econ.stock.0 {
+            if let Some(s) = gear::spec(good.as_str()) {
+                *n.entry(s.key).or_default() += i64::from(*count);
+            }
+        }
+        for it in st.items.carried(ActorId::Person(id)) {
+            if let Some(s) = gear::spec(it.spec.as_str()) {
+                *n.entry(s.key).or_default() -= 1;
+            }
+        }
+        let odd = n.into_iter().filter(|(_, n)| *n != 0);
+        out.extend(odd.map(|(key, n)| format!("{id:?}: {n:+} {key} counted and not carried")));
+    }
+    out
+}
+
+/// Things that are there now and were not made by a booked act, and things that are gone.
+pub fn changed_things<K: Ord>(
+    was: &BTreeMap<K, String>,
+    is: &BTreeMap<K, String>,
+    mut made: BTreeMap<String, usize>,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (_, name) in is.iter().filter(|(i, _)| !was.contains_key(i)) {
+        match made.get_mut(name) {
+            Some(n) if *n > 0 => *n -= 1,
+            _ => {
+                out.insert(format!("thing {name}: appears"));
+            }
+        }
+    }
+    for (_, name) in was.iter().filter(|(i, _)| !is.contains_key(i)) {
+        out.insert(format!("thing {name}: is used up"));
     }
     out
 }

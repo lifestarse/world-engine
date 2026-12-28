@@ -1,4 +1,5 @@
 //! we-sim and the effects others give it: a gift, a purchase, a birth and a death move what there is.
+use crate::body_food::energy;
 use crate::common::*;
 use std::collections::BTreeSet;
 use we_contracts::actions::{ActionRequest, TargetRef};
@@ -11,7 +12,7 @@ use we_core::id::{ActorId, PersonId};
 use we_core::time::{LocalDay, Span};
 use we_core::units::Money;
 use we_invariants::none;
-use we_mind::person::money::good;
+use we_mind::person::money::{good, goods, PORTION_KCAL};
 use we_sim::ports::LocalExecutor;
 use we_sim::state::Maternity;
 use we_sim::{action, apply_effects, Relation, SimEvent, WorldOracles, WorldState};
@@ -24,6 +25,17 @@ fn on(st: &WorldState, who: PersonId, name: &str) -> usize {
 
 fn person(p: PersonId) -> Party {
     Party::Person(p)
+}
+
+fn give(st: &mut WorldState, or: &WorldOracles, to: PersonId, name: &str, count: i32) {
+    let got = Effect::Thing {
+        from: Party::World,
+        to: person(to),
+        good: good(name),
+        count,
+    };
+    let now = st.now;
+    apply_effects(st, or, &[got], None, now).unwrap();
 }
 
 #[test]
@@ -246,6 +258,7 @@ fn a_death_leaves_the_goods_in_the_world() {
     let or = WorldOracles::bare();
     let (mut st, father, mother) = family(&or);
     let (now, first) = (st.now, living(&st));
+    give(&mut st, &or, father, "knife", 1);
     let (was, had) = (money_and_goods(&st), things(&st));
     let dead = [(father, "fall".to_string())];
     let mut rows: Vec<(_, SimEvent)> = Vec::new();
@@ -313,4 +326,77 @@ fn a_product_is_not_more_than_its_material() {
         }
     }
     none("things made of nothing", &bad);
+}
+
+/// What a meal gives to the body was in the portions it took from the pantry.
+#[test]
+fn a_meal_gives_what_was_in_the_pantry() {
+    let or = WorldOracles::bare();
+    let (mut st, ids) = hamlet(&or, &["a"]);
+    let me = ids[0];
+    give(&mut st, &or, me, goods::PORTION, 3);
+    let body = st.people.get_mut(me).unwrap().body.as_mut().unwrap();
+    // Hungry, so that there is room for all of it.
+    body.needs.reserves.store_kcal = -1500.0;
+    let has = |st: &WorldState| {
+        let p = st.people.get(me).unwrap();
+        let portions = p.econ.stock.count(&good(goods::PORTION));
+        (portions, energy(&p.body.as_ref().unwrap().needs.reserves))
+    };
+    let was = has(&st);
+    let req = ActionRequest::new(ActorId::Person(me), VerbKey::new("eat").unwrap());
+    let (out, _) = action::run(&mut st, &or, &mut LocalExecutor, &req, None);
+    assert!(out.done, "{:?}", out.verdict);
+    let is = has(&st);
+    let (used, got) = (f64::from(was.0 - is.0), is.1 - was.1);
+    assert!(got > 0.0, "he ate and has nothing of it");
+    assert!(
+        got <= used * f64::from(PORTION_KCAL) + 1e-6,
+        "{got} kcal of {used} portions"
+    );
+}
+
+/// Who has neither food nor coins lives on his own flesh, also on days nobody watches.
+#[test]
+fn an_empty_pantry_feeds_nobody() {
+    let or = WorldOracles::bare();
+    let (mut st, ids) = hamlet(&or, &["a"]);
+    let me = ids[0];
+    let p = st.people.get_mut(me).unwrap();
+    (p.econ.job, p.econ.home) = (None, None);
+    p.econ.dues.clear();
+    p.econ.wallet.cash = Money(0);
+    p.econ.stock.0.clear();
+    let days = 4;
+    let until = st.now.saturating_add(Span::std_days(days));
+    let fat = |st: &WorldState| {
+        energy(
+            &st.people
+                .get(me)
+                .unwrap()
+                .body
+                .as_ref()
+                .unwrap()
+                .needs
+                .reserves,
+        )
+    };
+    let was = fat(&st);
+    let r = &st
+        .people
+        .get(me)
+        .unwrap()
+        .body
+        .as_ref()
+        .unwrap()
+        .needs
+        .reserves;
+    let rest = r.spend_kcal(days as f64 * 1440.0, 1.0, 0.0);
+    we_sim::daily::advance(&mut st, &or, &mut LocalExecutor, until).unwrap();
+    let lost = was - fat(&st);
+    println!("{lost} kcal lost, {rest} kcal of rest");
+    assert!(
+        lost > 0.8 * rest,
+        "in {days} days without food he lost {lost} kcal of the {rest} he spends at rest"
+    );
 }

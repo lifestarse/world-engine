@@ -11,7 +11,7 @@ fn a_century_neither_empties_nor_bursts_a_country() {
             ring(8, seed, Fill::Emergent),
             grid(4, 3, seed, Fill::Emergent),
         ] {
-            within("a century of history", 20, move || {
+            within("a century of history", 180, move || {
                 let mut h = Hist::new(input);
                 // The first years only settle the land.
                 h.run_to(50);

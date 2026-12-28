@@ -13,6 +13,7 @@ serde_json = { workspace = true }
 [dev-dependencies]
 we-core = { workspace = true }
 we-contracts = { workspace = true }
+we-checks = { workspace = true }
 we-laws = { workspace = true }
 we-sky = { workspace = true }
 we-planet = { workspace = true }

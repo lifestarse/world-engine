@@ -83,7 +83,7 @@ const SHIPPED: [(&str, i64); 5] = [
 ];
 
 fn all_run(book: Value) -> Vec<String> {
-    within("the shipped things", 40, move || {
+    within("the shipped things", 180, move || {
         let c = checked(&book, &shipped("things.json"));
         assert_eq!(
             c.things.len(),

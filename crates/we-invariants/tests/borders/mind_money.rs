@@ -1,15 +1,21 @@
 //! we-mind and the accounts: what one pays another has, and a purchase takes the price.
 use std::collections::BTreeMap;
+use we_checks::dice::{DiceScope, DiceSource};
 use we_contracts::effect::{net_flows, net_goods, Effect, Party};
-use we_core::id::PersonId;
+use we_core::id::{PersonId, PlaceId, WorldSeed};
 use we_core::time::LocalDay;
 use we_core::units::Money;
 use we_invariants::{none, Dice, Flow, Ledger};
-use we_mind::agency::background::provision;
+use we_mind::agency::background::{background_day, provision, BackgroundCtx};
+use we_mind::config::MindConfig;
 use we_mind::effects::econ_day;
+use we_mind::mind::mood::temper;
+use we_mind::mind::skills::SkillSheet;
+use we_mind::mind::MindState;
 use we_mind::person::money::{
     good, goods, Accounts, Due, IncomeKind, Stock, PORTIONS_PER_GROCERIES,
 };
+use we_mind::person::work::{start_econ, StartEcon, WeekCalendar};
 use we_mind::person::{apply_batch, Econ};
 
 type Table = BTreeMap<PersonId, Econ>;
@@ -212,4 +218,66 @@ fn income_comes_from_its_payer() {
     // Days 10, 40, 70 and 100, which is not reached.
     assert_eq!(t[&ME].wallet.cash, Money(270));
     assert_eq!(t[&PersonId(2)].wallet.cash, Money(10_000 - 270));
+}
+
+/// A day in the background and a day of a long skip pay the same: each month one wage.
+#[test]
+fn a_wage_is_paid_once() {
+    let seed = WorldSeed(11);
+    let cfg = MindConfig::default();
+    let start = start_econ(
+        &StartEcon {
+            seed,
+            pid: ME,
+            day: LocalDay(0),
+            day_minutes: 1440,
+            median: Money(9000),
+            occupation: Some("smith"),
+            workplace: Some(PlaceId(60)),
+            hirer: Party::World,
+            landlord: Party::World,
+            home: None,
+            money: true,
+            given: None,
+        },
+        &cfg.work,
+    )
+    .unwrap();
+    let wage = start.job.as_ref().unwrap().wage;
+    let (cal, dice) = (
+        WeekCalendar::of_seed(seed),
+        DiceSource::new(seed, DiceScope::Daily),
+    );
+    let (mut lived, mut skipped) = (start.clone(), start);
+    let mut mind = MindState::fresh(seed, ME, 0);
+    let paid = |fx: &[Effect]| -> i64 {
+        fx.iter()
+            .map(|e| match e {
+                Effect::Money { to, amount, .. } if *to == Party::Person(ME) => amount.0,
+                _ => 0,
+            })
+            .sum()
+    };
+    let (mut a, mut b) = (0, 0);
+    for day in 0..90 {
+        let ctx = BackgroundCtx {
+            seed,
+            pid: ME,
+            day: LocalDay(day),
+            pay_day: LocalDay(day + 1),
+            end_minute: (day + 1) * 1440,
+            cal: &cal,
+            temper: temper(seed, ME),
+            sheet: SkillSheet::base(),
+            dice: &dice,
+            works: true,
+            pays_rent: true,
+            eaten: 3,
+            missed: 0,
+            cfg: &cfg,
+        };
+        a += paid(&background_day(&mut lived, &mut mind, &ctx).effects);
+        b += paid(&econ_day(&mut skipped, ME, LocalDay(day + 1)).0);
+    }
+    assert_eq!((a, b), (3 * wage.0, 3 * wage.0), "three months of {wage:?}");
 }

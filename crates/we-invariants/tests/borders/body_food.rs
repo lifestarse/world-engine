@@ -5,7 +5,7 @@ use we_body::params::BodyParams;
 use we_body::profile::{make_profile, Occupation, PopulationParams};
 use we_body::types::BodyEventKind;
 use we_contracts::body::BodyEnv;
-use we_contracts::scales::Sex;
+use we_contracts::scales::{HeadPos, Sex};
 use we_core::canon::to_canon_string;
 use we_core::id::{ActorId, PersonId, WorldSeed};
 use we_core::time::Instant;
@@ -13,7 +13,7 @@ use we_invariants::{below_zero, none, Dice};
 
 /// All energy a body holds, kcal: in the gut, in the store, in fat and in lean tissue. A store below zero is tissue
 /// that has already been burned.
-fn energy(r: &Reserves) -> f64 {
+pub fn energy(r: &Reserves) -> f64 {
     r.gut_kcal + r.store_kcal.max(0.0) + FAT_KCAL_PER_KG * r.fat_kg + LEAN_KCAL_PER_KG * r.lean_kg
 }
 
@@ -221,4 +221,66 @@ fn a_body_feels_the_place_it_is_in() {
         thin.thermal.core_c,
         thick.thermal.core_c
     );
+}
+
+/// Work costs food: a MET is a kcal for each kg and hour, whatever else the body spends.
+#[test]
+fn a_body_pays_for_its_effort() {
+    let r = Reserves::new(70.0, 172.0, 30.0, Some(Sex::Male), 0.18);
+    let hour = |met: f64| r.spend_kcal(60.0, met, 0.0);
+    let work = hour(5.0) - hour(1.0);
+    assert!(hour(1.0) > 0.0);
+    assert!(
+        (work / (4.0 * r.kg) - 1.0).abs() < 0.2,
+        "an hour of 5 MET costs {work} kcal more than one of rest"
+    );
+}
+
+/// Half the weight, twice the load; and a stream piles up higher against him who stands in it.
+#[test]
+fn a_body_feels_the_weight_of_the_place_it_is_in() {
+    let p = BodyParams::default();
+    let ctx = StepCtx::default();
+    let me = PersonId(1);
+    let prof = make_profile(
+        WorldSeed(4),
+        me,
+        30.0,
+        None,
+        Some(Occupation::Peasant),
+        true,
+        &PopulationParams::default(),
+        &[],
+        &p,
+    )
+    .unwrap();
+    let start = Instant::at_minute(10_000);
+    let b = Body::new(ActorId::Person(me), WorldSeed(4), prof, start, &ctx, &p).unwrap();
+    let kg = |g: f64| b.hold_limits(g, &ctx, &p);
+    for (half, whole) in [
+        (kg(4.9).one_hand_kg, kg(9.8).one_hand_kg),
+        (kg(4.9).carry_kg, kg(9.8).carry_kg),
+    ] {
+        assert!(whole > 0.0 && (half / whole - 2.0).abs() < 1e-6);
+    }
+    let in_stream = |g: f64| {
+        let mut b = b.clone();
+        let env = BodyEnv {
+            air_c: Some(25.0),
+            water_c: Some(25.0),
+            rh: Some(0.5),
+            // With what a stream of 1 m/s piles up under 1.6 m/s2 the water stands at his mouth.
+            depth_m: Some(0.0091 * b.profile.cm - 1.0 / 3.2),
+            flow_ms: Some(1.0),
+            gravity_ms2: Some(g),
+            pressure_hpa: Some(1013.0),
+            ..BodyEnv::default()
+        };
+        for _ in 0..30 {
+            b.step(1.0, &env, &BodyAction::default(), &ctx, &p, &mut Vec::new());
+        }
+        b.water.head
+    };
+    assert_eq!(in_stream(9.8), HeadPos::Above);
+    assert_eq!(in_stream(1.6), HeadPos::MouthIn);
 }

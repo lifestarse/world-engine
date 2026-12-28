@@ -52,7 +52,8 @@ impl Ledger {
         self.rows.get(what).map_or(0, |r| r.values().sum())
     }
 
-    fn kinds<'a>(&'a self, other: &'a Ledger) -> BTreeSet<&'a String> {
+    /// Every commodity that stands in one of the two.
+    pub fn kinds<'a>(&'a self, other: &'a Ledger) -> BTreeSet<&'a String> {
         self.rows.keys().chain(other.rows.keys()).collect()
     }
 

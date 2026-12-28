@@ -1,7 +1,9 @@
 //! we-world and long skips: a town is still a town after a hundred years, and its books still close.
 use crate::common::*;
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 use we_core::time::{Instant, Span};
+use we_invariants::known::unknown;
 use we_invariants::{none, within};
 use we_sim::SimEvent;
 
@@ -21,6 +23,8 @@ struct Century {
     rows: Vec<(Instant, SimEvent)>,
     faults_of_people: Vec<String>,
     faults_of_books: Vec<String>,
+    /// What came from outside or went there on the whole, and things that appeared or are gone.
+    outside: BTreeSet<String>,
     hash: Result<(), String>,
 }
 
@@ -33,12 +37,20 @@ fn century(seed: u64) -> Century {
         (st.residents(home).len(), site.population)
     };
     let (start, first) = (size(&e), living(e.god().state()));
+    let (owned, had) = (money_and_goods(e.god().state()), things(e.god().state()));
     e.advance(Span::years(100).unwrap()).unwrap();
     let (now, st, rows) = (e.now(), e.god().state(), sim_rows(&e));
     let mut r = roll(&rows);
     r.came.retain(|p| !first.contains(p));
     let mut books = faults_of_books(st);
     books.extend(lost_things(st));
+    let mut outside = net_of_outside(&owned, &money_and_goods(st));
+    outside.extend(
+        changed_things(&had, &things(st), made_things(&rows))
+            .into_iter()
+            .filter(|flow| !is_tool_flow(flow)),
+    );
+    books.extend(uncounted_tools(st));
     let alive = st.people.values().filter(|p| p.core.alive);
     Century {
         seed,
@@ -53,6 +65,7 @@ fn century(seed: u64) -> Century {
         oldest: alive.map(|p| p.core.age_years(now)).fold(0.0, f64::max),
         faults_of_people: faults_of_people(&first, st, &r),
         faults_of_books: books,
+        outside,
         hash: e.fingerprint().map(|_| ()).map_err(|e| e.to_string()),
         rows,
     }
@@ -61,8 +74,11 @@ fn century(seed: u64) -> Century {
 /// A hundred years in one skip, once for all tests here. One town by default; the others only when the slow tests are
 /// asked for.
 fn centuries() -> &'static Century {
-    static RUN: OnceLock<Century> = OnceLock::new();
-    RUN.get_or_init(|| within("a century", 240, || century(1)))
+    static RUN: OnceLock<Option<Century>> = OnceLock::new();
+    // A century that fails or hangs does so once and not again for each test.
+    RUN.get_or_init(|| std::panic::catch_unwind(|| within("a century", 240, || century(1))).ok())
+        .as_ref()
+        .expect("the century came to no end: its panic is told once above")
 }
 
 #[test]
@@ -163,6 +179,23 @@ fn a_skip_makes_no_money_and_no_goods_holds(c: &Century) {
     none(&format!("seed {}", c.seed), &c.faults_of_books);
 }
 
+/// The folded days log no payments; what the outside gave in all of them has its line too.
+#[test]
+fn what_a_skip_takes_from_outside_is_known() {
+    what_a_skip_takes_from_outside_is_known_holds(centuries());
+}
+
+fn what_a_skip_takes_from_outside_is_known_holds(c: &Century) {
+    println!("seed {}: {:?}", c.seed, c.outside);
+    none(
+        &format!(
+            "seed {}: not in the list of known sources and sinks",
+            c.seed
+        ),
+        &unknown(&c.outside),
+    );
+}
+
 /// The state after a century is still numbers.
 #[test]
 fn a_century_leaves_no_nan() {
@@ -171,6 +204,31 @@ fn a_century_leaves_no_nan() {
 
 fn a_century_leaves_no_nan_holds(c: &Century) {
     assert_eq!(c.hash, Ok(()), "seed {}", c.seed);
+}
+
+/// Months in the background: the households live their closed-form days, which a century does not have.
+#[test]
+fn months_in_the_background_keep_the_books() {
+    let mut e = bare(33, 10);
+    let first = living(e.god().state());
+    let (owned, had) = (money_and_goods(e.god().state()), things(e.god().state()));
+    e.advance(Span::std_days(200)).unwrap();
+    let (st, rows) = (e.god().state(), sim_rows(&e));
+    let mut r = roll(&rows);
+    r.came.retain(|p| !first.contains(p));
+    none("books", &faults_of_books(st));
+    none("people", &faults_of_people(&first, st, &r));
+    none("things", &[lost_things(st), uncounted_tools(st)].concat());
+    let mut outside = net_of_outside(&owned, &money_and_goods(st));
+    outside.extend(
+        changed_things(&had, &things(st), made_things(&rows))
+            .into_iter()
+            .filter(|flow| !is_tool_flow(flow)),
+    );
+    none(
+        "not in the list of known sources and sinks",
+        &unknown(&outside),
+    );
 }
 
 /// The same of more towns.
@@ -185,6 +243,7 @@ fn a_century_of_other_towns() {
         generations_follow_each_other_holds(&c);
         nobody_comes_or_goes_without_a_row_in_a_skip_holds(&c);
         a_skip_makes_no_money_and_no_goods_holds(&c);
+        what_a_skip_takes_from_outside_is_known_holds(&c);
         a_century_leaves_no_nan_holds(&c);
     }
 }

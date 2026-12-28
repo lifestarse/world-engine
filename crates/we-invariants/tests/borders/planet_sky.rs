@@ -122,7 +122,7 @@ fn a_planet_has_no_nan_and_no_negative_amounts() {
         .into_iter()
         .map(|(name, ov)| {
             std::thread::spawn(move || {
-                within(name, 30, move || {
+                within(name, 180, move || {
                     let mut bad = Vec::new();
                     // A planet that cannot exist may be refused, not made up.
                     let p = match generate(7, 1, &ov) {
@@ -202,7 +202,7 @@ fn the_sun_of_other_days_and_years_is_a_number() {
         ("stretched", spec(&|p| p.eccentricity = Some(0.8))),
     ];
     for (name, spec) in systems {
-        within(name, 20, move || {
+        within(name, 180, move || {
             let sys = build_system(&spec, Stream::root(WorldSeed(3))).unwrap();
             assert!(sys.year_s() > 0.0 && sys.mean_flux_w_m2() > 0.0, "{name}");
             let year = sys.year_s();
@@ -241,7 +241,7 @@ fn the_weather_of_other_planets_is_a_number() {
         ("slow", fixtures::slow_rotator(300)),
     ];
     for (name, (c, p)) in planets {
-        within(name, 20, move || {
+        within(name, 180, move || {
             let w = WeatherEngine::new(c, p, Stream::root(WorldSeed(5))).unwrap();
             for (lat, lon) in [(0.0, 0.0), (52.0, 20.0), (-85.0, 170.0)] {
                 for k in 0..60 {

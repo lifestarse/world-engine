@@ -4,7 +4,8 @@
 /// A known source or sink.
 #[derive(Copy, Clone, Debug)]
 pub struct Known {
-    /// `cash: world > person`, `good <name>: person > world`, `thing <spec>: appears`; a `*` stands for any name.
+    /// `cash: world > person`, `good <name>: person > world`, `thing <spec>: appears`, and `tool <name>: ...` for a good
+    /// of the catalogue of things in the balance of a skip; a `*` stands for any name.
     pub flow: &'static str,
     pub reason: &'static str,
 }
@@ -33,6 +34,22 @@ pub const KNOWN: &[Known] = &[
     Known {
         flow: "good portion: person > world",
         reason: "eaten: its energy is in the body from then on, and the counter ends there",
+    },
+    Known {
+        flow: "good pouch: person > world",
+        reason: "left by the dead without kin in a land without a country, like the tools below; a pouch is no thing of the catalogue",
+    },
+    Known {
+        flow: "good herb_pouch: person > world",
+        reason: "as the pouch: the estate of who died without kin in a land without a country",
+    },
+    Known {
+        flow: "tool *: person > world",
+        reason: "over a skip: who dies without kin in a land without a country leaves his tools to nobody; only the net of a tool is seen",
+    },
+    Known {
+        flow: "tool *: world > person",
+        reason: "over a skip: newcomers bring the tools of their trade along; only the net of a tool is seen",
     },
     Known {
         flow: "wood: world > hearth",

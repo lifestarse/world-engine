@@ -25,6 +25,7 @@ struct Lives {
 fn life(seed: u64) -> Lives {
     let mut e = bare(seed, 16);
     let (first, had) = (living(e.god().state()), things(e.god().state()));
+    let owned = money_and_goods(e.god().state());
     let start = sim_rows(&e).len();
     let mut out = Lives::default();
     for day in 1..=DAYS {
@@ -37,7 +38,10 @@ fn life(seed: u64) -> Lives {
         for (to, from) in [
             (&mut out.books, faults_of_books(st)),
             (&mut out.people, faults_of_people(&first, st, &r)),
-            (&mut out.things, lost_things(st)),
+            (
+                &mut out.things,
+                [lost_things(st), uncounted_tools(st)].concat(),
+            ),
         ] {
             let told = from.into_iter();
             to.extend(told.map(|f| format!("seed {seed}, day {day}: {f}")));
@@ -48,28 +52,9 @@ fn life(seed: u64) -> Lives {
     out.food = free_food(st, &rows);
     out.outside = outside_flows(&rows);
     out.outside
+        .extend(net_of_outside(&owned, &money_and_goods(st)));
+    out.outside
         .extend(changed_things(&had, &things(st), made_things(&rows)));
-    out
-}
-
-/// Things that are there now and were not made by a booked act, and things that are gone.
-fn changed_things<K: Ord>(
-    was: &BTreeMap<K, String>,
-    is: &BTreeMap<K, String>,
-    mut made: BTreeMap<String, usize>,
-) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for (_, name) in is.iter().filter(|(i, _)| !was.contains_key(i)) {
-        match made.get_mut(name) {
-            Some(n) if *n > 0 => *n -= 1,
-            _ => {
-                out.insert(format!("thing {name}: appears"));
-            }
-        }
-    }
-    for (_, name) in was.iter().filter(|(i, _)| !is.contains_key(i)) {
-        out.insert(format!("thing {name}: is used up"));
-    }
     out
 }
 
