@@ -14,8 +14,13 @@ use we_core::time::Span;
 fn world(seed: u64, persons: u32, hours: i64) -> Engine<MemStore> {
     let mut spec: we_contracts::genesis::GenesisSpec = serde_json::from_str("{}").unwrap();
     spec.persons = persons;
-    let mut e =
-        Engine::genesis(WorldSeed(seed), &spec, EngineConfig::bare(), MemStore::new()).unwrap();
+    let mut e = Engine::genesis(
+        WorldSeed(seed),
+        &spec,
+        EngineConfig::bare(),
+        MemStore::new(),
+    )
+    .unwrap();
     e.run_until_decision(Span::hours(hours)).unwrap();
     e
 }
@@ -84,12 +89,20 @@ fn first_exit(e: &mut Engine<MemStore>, c: ControllerId) -> (MoveId, PlaceId) {
 /// Who came to the scene after its open: at its door, and let in.
 fn arrived(e: &Engine<MemStore>, id: SceneId) -> (Vec<ActorId>, Vec<ActorId>) {
     let run = &e.scenes[&id];
-    (run.at_door.keys().copied().collect(), run.visitors.iter().copied().collect())
+    (
+        run.at_door.keys().copied().collect(),
+        run.visitors.iter().copied().collect(),
+    )
 }
 
 /// Where the first row that `want` accepts stands in the log.
 fn row_of(e: &Engine<MemStore>, want: impl Fn(&WorldEvent) -> bool) -> usize {
-    e.god().events_of::<WorldEvent>().unwrap().iter().position(want).expect("the row")
+    e.god()
+        .events_of::<WorldEvent>()
+        .unwrap()
+        .iter()
+        .position(want)
+        .expect("the row")
 }
 
 /// The head of a world in the daily mode, attached and at a decision point.
@@ -111,8 +124,13 @@ struct Script {
 impl Controller for Script {
     fn decide(&mut self, obs: &Observation) -> Decision {
         if std::mem::take(&mut self.pick) {
-            let safe = |v: &str| crate::observe::SAFE_VERBS.contains(&v);
-            let row = obs.menu.iter().find(|m| safe(m.verb.as_str())).expect("a safe verb");
+            // The safe verbs only pad a short menu; `wait` closes every menu and changes nothing either.
+            let safe = |v: &str| v == "wait" || crate::observe::SAFE_VERBS.contains(&v);
+            let row = obs
+                .menu
+                .iter()
+                .find(|m| safe(m.verb.as_str()))
+                .expect("a safe verb");
             return Decision::Act(Intent::pick(row.id));
         }
         self.then.clone()
@@ -124,14 +142,26 @@ impl Controller for Script {
 #[test]
 fn a_scripted_decision_in_a_scene_opened_at_the_clock_is_replayed() {
     let wait = Decision::Wait(Span::minutes(1));
-    for (pick, then) in [(false, wait.clone()), (false, Decision::Defer), (true, wait)] {
+    for (pick, then) in [
+        (false, wait.clone()),
+        (false, Decision::Defer),
+        (true, wait),
+    ] {
         // The first moment alone, then several.
         for span in [Span::ZERO, Span::minutes(5)] {
             let case = format!("pick {pick}, {then:?}, {span:?}");
-            let script = |pick| Box::new(Script { pick, then: then.clone() });
+            let script = |pick| {
+                Box::new(Script {
+                    pick,
+                    then: then.clone(),
+                })
+            };
             let mut e = world(71, 4, 11);
-            let p: Vec<PersonId> =
-                e.candidates(&BodyFilter::default()).into_iter().map(|c| c.person).collect();
+            let p: Vec<PersonId> = e
+                .candidates(&BodyFilter::default())
+                .into_iter()
+                .map(|c| c.person)
+                .collect();
             let c = e.attach(p[0], ControlMode::Scripted(script(pick))).unwrap();
             open_now(&mut e, &p[..2]);
             e.run_until_decision(span).unwrap();
@@ -145,17 +175,22 @@ fn a_scripted_decision_in_a_scene_opened_at_the_clock_is_replayed() {
             assert!(
                 match next {
                     Some(WorldEvent::Observed { controller }) => !pick && *controller == c,
-                    Some(WorldEvent::IntentSubmitted { controller, .. }) => pick && *controller == c,
+                    Some(WorldEvent::IntentSubmitted { controller, .. }) =>
+                        pick && *controller == c,
                     _ => false,
                 },
                 "{case}: {next:?}"
             );
             let (fp, now) = (e.fingerprint().unwrap(), e.now());
-            let mut again = Engine::open(e.into_store(), None)
-                .unwrap_or_else(|x| panic!("{case}: {x}"));
+            let mut again =
+                Engine::open(e.into_store(), None).unwrap_or_else(|x| panic!("{case}: {x}"));
             // A reopened session has lost its in-process controller; that mark is state.
             again.reattach(c, script(false)).unwrap();
-            assert_eq!((again.fingerprint().unwrap(), again.now()), (fp, now), "{case}");
+            assert_eq!(
+                (again.fingerprint().unwrap(), again.now()),
+                (fp, now),
+                "{case}"
+            );
         }
     }
 }
@@ -165,8 +200,11 @@ fn a_scripted_decision_in_a_scene_opened_at_the_clock_is_replayed() {
 #[test]
 fn deferrals_in_two_scenes_due_at_one_instant_are_replayed() {
     let mut e = world(71, 6, 11);
-    let p: Vec<PersonId> =
-        e.candidates(&BodyFilter::default()).into_iter().map(|c| c.person).collect();
+    let p: Vec<PersonId> = e
+        .candidates(&BodyFilter::default())
+        .into_iter()
+        .map(|c| c.person)
+        .collect();
     let c0 = e.attach(p[0], ControlMode::External).unwrap();
     let c1 = e.attach(p[1], ControlMode::External).unwrap();
     assert!(c0 < c1);
@@ -181,7 +219,12 @@ fn deferrals_in_two_scenes_due_at_one_instant_are_replayed() {
             .unwrap()
     };
     let between = &log[deferred(c0)..deferred(c1)];
-    assert!(between.iter().any(|w| matches!(w, WorldEvent::MomentResolved { .. })), "{between:?}");
+    assert!(
+        between
+            .iter()
+            .any(|w| matches!(w, WorldEvent::MomentResolved { .. })),
+        "{between:?}"
+    );
     let (fp, now) = (e.fingerprint().unwrap(), e.now());
     let again = Engine::open(e.into_store(), None).unwrap();
     assert_eq!((again.fingerprint().unwrap(), again.now()), (fp, now));
@@ -204,7 +247,10 @@ fn replaying_a_look_runs_no_due_moment_of_another_scene() {
     let log = e.god().events_of::<WorldEvent>().unwrap();
     assert!(matches!(log.last(), Some(WorldEvent::Observed { controller }) if *controller == c));
     let moments = |e: &Engine<MemStore>| -> Vec<(bool, u32)> {
-        e.scenes.values().map(|r| (r.ready, r.scene.moment)).collect()
+        e.scenes
+            .values()
+            .map(|r| (r.ready, r.scene.moment))
+            .collect()
     };
     assert_eq!(moments(&e), [(false, 0)]);
     let fp = e.fingerprint().unwrap();
@@ -219,7 +265,8 @@ fn replaying_a_look_runs_no_due_moment_of_another_scene() {
 fn replaying_a_scripted_look_runs_the_moments_resolved_before_it() {
     let (mut e, who, c) = head_to_decide(85);
     let then = Decision::Wait(Span::minutes(1));
-    e.reattach(c, Box::new(Script { pick: false, then })).unwrap();
+    e.reattach(c, Box::new(Script { pick: false, then }))
+        .unwrap();
     let other = e
         .candidates(&BodyFilter::default())
         .into_iter()
@@ -229,7 +276,10 @@ fn replaying_a_scripted_look_runs_the_moments_resolved_before_it() {
     open_now(&mut e, &[other]);
     e.run_until_decision(Span::ZERO).unwrap();
     let moments = |e: &Engine<MemStore>| -> Vec<(bool, u32)> {
-        e.scenes.values().map(|r| (r.ready, r.scene.moment)).collect()
+        e.scenes
+            .values()
+            .map(|r| (r.ready, r.scene.moment))
+            .collect()
     };
     let live = moments(&e);
     assert_ne!(live, [(false, 0)], "the first moment is resolved");
@@ -260,7 +310,10 @@ struct Walk {
 impl Controller for Walk {
     fn decide(&mut self, obs: &Observation) -> Decision {
         if std::mem::take(&mut self.go) {
-            let exit = obs.menu.iter().find(|m| m.verb.as_str() == "go" && m.target.is_some());
+            let exit = obs
+                .menu
+                .iter()
+                .find(|m| m.verb.as_str() == "go" && m.target.is_some());
             return Decision::Act(Intent::pick(exit.expect("an exit").id));
         }
         Decision::Wait(Span::minutes(1))
@@ -282,7 +335,10 @@ fn a_moment_made_ready_before_a_scripted_walk_is_replayed_before_it() {
 
     assert_eq!(e.waiting(), vec![c2]);
     assert_eq!(e.st.whereabouts.place_of(ActorId::Person(who)), Some(to));
-    let ready = row_of(&e, |w| matches!(w, WorldEvent::MomentReady { scene, i: 0 } if *scene == id));
+    let ready = row_of(
+        &e,
+        |w| matches!(w, WorldEvent::MomentReady { scene, i: 0 } if *scene == id),
+    );
     let walk = row_of(
         &e,
         |w| matches!(w, WorldEvent::IntentSubmitted { controller, .. } if *controller == c),
@@ -313,15 +369,24 @@ fn moments_made_ready_before_a_deferral_are_replayed_before_it() {
     e.run_until_decision(Span::ZERO).unwrap();
     let (go, to) = first_exit(&mut e, c);
     e.submit(c, Intent::pick(go)).unwrap();
-    assert!(e.sessions[&c].pending.is_some(), "the moment waits for the keeper");
+    assert!(
+        e.sessions[&c].pending.is_some(),
+        "the moment waits for the keeper"
+    );
     let id = open_at(&mut e, to, &[host]);
     e.advance(Span::ZERO).unwrap();
 
     assert_eq!(e.st.whereabouts.place_of(ActorId::Person(who)), Some(to));
     let deferred = |c: ControllerId| {
-        row_of(&e, |w| matches!(w, WorldEvent::Deferred { controller, .. } if *controller == c))
+        row_of(
+            &e,
+            |w| matches!(w, WorldEvent::Deferred { controller, .. } if *controller == c),
+        )
     };
-    let ready = row_of(&e, |w| matches!(w, WorldEvent::MomentReady { scene, i: 0 } if *scene == id));
+    let ready = row_of(
+        &e,
+        |w| matches!(w, WorldEvent::MomentReady { scene, i: 0 } if *scene == id),
+    );
     let (first, second) = (deferred(c1), deferred(c2));
     assert!(ready < first && first < second, "{ready} {first} {second}");
     assert_eq!(e.scenes[&id].scene.moment, 1);

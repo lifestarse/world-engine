@@ -180,6 +180,15 @@ pub(super) fn the_pace_of_the_species_is_the_same_on_every_road() {
     let (mut e, mut run, me) = rainy_scene(true);
     let (pid, at) = (me.person().unwrap(), run.next_time());
     dry_day(&mut run);
+    // Who can swim, so that the species card has something to forbid.
+    e.st.people
+        .get_mut(pid)
+        .unwrap()
+        .body
+        .as_mut()
+        .unwrap()
+        .profile
+        .swim = 50.0;
     let speeds = |e: &Engine<MemStore>, run: &mut SceneRun| {
         e.load_speeds(&mut run.scene, run.site, at);
         let x = &run.scene.actors[&me];

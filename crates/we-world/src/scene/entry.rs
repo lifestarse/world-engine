@@ -402,27 +402,31 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// `catch_up` for a person to be admitted. One whose body does not live to `now` is refused and
-    /// left as he was, at his last daily step, with nothing logged (see `admit`): the world layer
+    /// left as he was, at his last daily step, the whole state as before and nothing logged (see `admit`): the world layer
     /// goes on with him as with anybody outside a scene.
     pub(super) fn catch_up_newcomer(
         &mut self,
         pid: PersonId,
         now: Instant,
     ) -> Result<(), SceneError> {
-        let before = self
+        let cursor = self
             .st
             .people
             .get(pid)
-            .cloned()
+            .map(|p| p.cursor)
             .ok_or_else(|| SceneError::Spec(format!("unknown person {pid:?}")))?;
-        let gaps = self.st.gaps.clone();
+        if cursor >= now && self.person_lives(pid) {
+            return Ok(());
+        }
+        // The way to this minute can cost his household money, and his death settles an estate: a refusal takes all of
+        // it back, not only him.
+        let before = self.st.clone();
         let evs = we_sim::daily::catch_up_person(&mut self.st, &self.or, pid, now);
         if self.person_lives(pid) {
             self.log_sim(evs);
             return Ok(());
         }
-        self.st.people.insert(pid, before);
-        self.st.gaps = gaps;
+        self.st = before;
         Err(SceneError::Spec(format!(
             "{pid:?} does not live to this minute"
         )))

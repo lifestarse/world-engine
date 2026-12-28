@@ -450,7 +450,12 @@ fn a_long_skip_ticks_the_land_store_like_the_same_days_in_steps() {
 /// The land store of a world.
 fn land_of(e: &Engine<MemStore>) -> we_acts_material::land::LandStore {
     let id = we_acts::FamilyId::new(we_acts_material::common::LAND).expect("family");
-    serde_json::from_value(e.st.acts.family_state[&id].get().clone()).expect("land store")
+    // An empty store is not kept.
+    e.st.acts
+        .family_state
+        .get(&id)
+        .map(|s| serde_json::from_value(s.get().clone()).expect("land store"))
+        .unwrap_or_default()
 }
 
 fn set_land(e: &mut Engine<MemStore>, store: &we_acts_material::land::LandStore) {
@@ -868,6 +873,9 @@ fn a_reopened_world_keeps_the_places_of_a_home_just_lost() {
         "the site lies east of longitude 0: {into_day}"
     );
 
+    // The facts of the ground, without which nothing burns.
+    e.st.sites.get_mut(site).expect("home site").hazard_site =
+        Some(hz::Site::flat(we_planet::Biome::Grassland));
     // Every house burns in the daily pass of the day that ended, and the survivors panic.
     let ev = we_sim::wide::house_fires(&mut e.st, &e.or, site, ended, midnight, 1.0);
     e.log_sim(ev);
@@ -1114,6 +1122,8 @@ fn penniless_brothers(seed: u64) -> (Engine<MemStore>, Vec<PersonId>) {
         p.econ = we_mind::Econ::default();
         p.core.relation = Some(Relation::Brother);
         p.core.head = Some(head);
+        // Only who has no address is given one.
+        (p.core.lives_in, p.ext.address) = (false, None);
     }
     let h = e.st.people.get_mut(head).expect("head");
     h.econ.wallet.cash = Money(1_000_000_000);

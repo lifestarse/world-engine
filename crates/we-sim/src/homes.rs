@@ -631,8 +631,19 @@ pub fn assign_new(st: &mut WorldState, new: &BTreeSet<PersonId>) -> Vec<SimEvent
         .filter(|(pid, _)| new.contains(pid))
         .map(|(pid, r)| (r.with_head, pid, r))
         .collect();
-    rows.sort_by_key(|(with_head, pid, _)| (*with_head, *pid));
     let mut waiting: BTreeSet<PersonId> = rows.iter().map(|(_, pid, _)| *pid).collect();
+    // A head comes before his members, also when he is himself the member of another newcomer: how many newcomers stand
+    // above him. Circles of heads are in `unhoused` already; the bound is only a guard.
+    let depth = |pid: PersonId| {
+        let head = |of: PersonId| {
+            let h = st.people.get(of).and_then(|p| p.core.head);
+            h.filter(|h| *h != of && waiting.contains(h))
+        };
+        std::iter::successors(head(pid), |h| head(*h))
+            .take(waiting.len())
+            .count()
+    };
+    rows.sort_by_cached_key(|(with_head, pid, _)| (*with_head, depth(*pid), *pid));
     let mut moved: BTreeMap<(SiteId, Address), Option<Address>> = BTreeMap::new();
     for (_, pid, rec) in rows {
         let head = st.people.get(pid).and_then(|p| p.core.head);

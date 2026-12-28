@@ -993,13 +993,22 @@ mod tests {
             // The day ends ahead of the clock: its people were stepped through it.
             let at = st.now.saturating_add(Span::minutes(1));
             let ev = house_fires(&mut st, &or, site_a(), LocalDay(3), at, 1.0);
+            // A house whose last resident died in the fire next door has nobody to lose it.
+            let lost_by = |who: &[PersonId]| {
+                ev.iter()
+                    .any(|e| matches!(e, SimEvent::Displaced { who: x, .. } if who.contains(x)))
+            };
             assert_eq!(
                 ev.iter()
                     .filter(|e| matches!(e, SimEvent::HomeDamaged { .. }))
                     .count(),
-                2,
+                usize::from(lost_by(&ids[..4])) + usize::from(lost_by(&ids[4..])),
                 "{ev:?}"
             );
+            for h in [HOUSE, NEXT] {
+                let burnt = |e: &SimEvent| matches!(e, SimEvent::Hazard { kind, detail, .. } if kind == "place_burning" && detail.ends_with(&format!(":{h:?}")));
+                assert!(ev.iter().any(burnt), "seed {seed}: {h:?} burns: {ev:?}");
+            }
             for e in &ev {
                 if let SimEvent::PersonDied { who, cause, .. } = e {
                     assert_eq!(cause, "fire");

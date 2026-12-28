@@ -548,7 +548,8 @@ skill replaces it when `index(step.diff) >= index(current)` (ties -> later step 
 `find_tool(facts, set, exclude)`: first pass held==true, second pass held==false && reach==true; within each pass iterate
 entity ids in **sorted order**; skip excluded ids; return first with props ∩ set ≠ ∅.
 
-`place_has(facts, set)`: true if place.props ∩ set ≠ ∅. Else expand: fire -> {heat_source, fire_starter, burning};
+`place_has(facts, set)`: true if place.props ∩ set ≠ ∅. Else expand: fire -> {heat_source, fire_starter, burning}
+(for the primitive heat without fire_starter: a flint lights a fire and heats nothing);
 water -> {liquid, water}; ground -> {ground}; if the expansion is non-empty, true iff find_tool(facts, expansion) finds
 an entity (held, or reachable). Else false.
 

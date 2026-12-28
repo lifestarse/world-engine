@@ -1312,6 +1312,17 @@ fn shelter_in_anothers_home_is_a_trespass() {
     assert_eq!(shelter(&mut e), [(OffenceKind::Trespassed, Some(other))]);
 }
 
+/// The weather of the bare world with an air pressure, which a world with a planet needs.
+struct WithPressure(f64);
+impl we_sim::oracles::WeatherOracle for WithPressure {
+    fn at(&self, _: f64, _: f64, _: we_core::time::Instant) -> Option<we_sim::WeatherSample> {
+        crate::config::EngineConfig::bare().bare_weather
+    }
+    fn pressure_hpa(&self, _: f64, _: f64, _: we_core::time::Instant) -> Option<f64> {
+        Some(self.0)
+    }
+}
+
 /// A people that makes no fire lights none, whatever it holds; the same hands of a human do.
 #[test]
 fn a_people_without_fire_lights_none() {
@@ -1325,7 +1336,9 @@ fn a_people_without_fire_lights_none() {
         .species[0]
         .fire = false;
     let (mut e, c, who, street) = with_nothing_at(105, "street");
+    let hpa = 1000.0 * model.conditions.sea_level().pressure_bar;
     e.or.model = Some(model);
+    e.or.weather = Some(Arc::new(WithPressure(hpa)));
     e.st.people.get_mut(who).unwrap().core.species = Some(SpeciesId(81));
     give(
         &mut e,

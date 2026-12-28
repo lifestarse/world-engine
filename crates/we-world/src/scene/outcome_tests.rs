@@ -878,6 +878,7 @@ fn brothers(e: &mut Engine<MemStore>) -> Vec<PersonId> {
     let p = strangers(e);
     for q in [p[0], p[1]] {
         let core = &mut e.st.people.get_mut(q).unwrap().core;
+        core.sex = Some(we_contracts::scales::Sex::Male);
         (core.relation, core.head) = (Some(Relation::Son), Some(p[2]));
     }
     assert!(e.st.ties.get(p[0], p[1]).is_none() && e.st.ties.get(p[1], p[0]).is_none());

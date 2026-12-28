@@ -362,10 +362,17 @@ fn meet_and_gift_route_through_the_stores() {
     let mut ex = NoExecutor;
     let mut m = req(a, "meet");
     m.target = Some(we_contracts::actions::TargetRef::Actor(ActorId::Person(b)));
-    assert!(action::run(&mut st, &or, &mut ex, &m, None).0.done);
+    let (out, ev) = action::run(&mut st, &or, &mut ex, &m, None);
+    assert!(out.done, "{:?}", out.verdict);
     assert!(st.ties.get(a, b).is_some() && st.ties.get(b, a).is_some());
     // They know each other now, since the end of the act.
-    let met = st.person(a).expect("a").plan.busy_until;
+    let met = ev
+        .iter()
+        .find_map(|e| match e {
+            SimEvent::Action { end, .. } => Some(end.minute().0),
+            _ => None,
+        })
+        .expect("the act is told");
     for (x, y) in [(a, b), (b, a)] {
         assert!(crate::acquaintance::knows(&st, x, y), "{x:?} knows {y:?}");
         assert_eq!(st.acquainted.last_met(x, y), Some(met));

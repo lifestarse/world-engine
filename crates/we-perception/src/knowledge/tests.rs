@@ -302,6 +302,17 @@ fn distortion_shapes() {
     }
     let v = l.view(a(1), y(3.0), 200);
     let items = l.ranked(a(1), y(3.0));
+    // The short ranking is the head of the whole one.
+    for n in [1, 8, 1000] {
+        let keep = |x: &FactId| !x.as_str().starts_with("z.");
+        let whole: Vec<Ranked> = items
+            .iter()
+            .filter(|r| keep(&r.item.fact) && !r.item.value.is_blurred())
+            .take(n)
+            .cloned()
+            .collect();
+        assert_eq!(l.ranked_first(a(1), y(3.0), n, keep), whole);
+    }
     let changed: Vec<&Value> = items
         .iter()
         .filter(|r| r.item.fact.as_str().starts_with("n.") && r.item.value != Value::Int(1000))

@@ -746,6 +746,11 @@ pub fn run_npcs(
             .is_some_and(|b| !b.vit.conscious())
         {
             woken.extend(crate::daily::catch_up_person(st, or, id, clock));
+            if let Some(p) = st.people.get_mut(id).filter(|p| !p.core.alive) {
+                let old = p.plan.busy_until;
+                p.plan.busy_until = p.core.dies.minute().0;
+                st.schedule_wake(id, Some(old));
+            }
         }
     }
     let ids = actors(st, None);
@@ -765,6 +770,14 @@ pub fn run_npcs(
             continue;
         };
         if !p.core.alive {
+            // His clock stops at his death, however the advance was cut.
+            let where_ = p.plan.where_;
+            p.plan = plan;
+            p.plan.busy_until = p.core.dies.minute().0;
+            if p.ext.squad.is_some() {
+                p.plan.where_ = where_;
+            }
+            st.schedule_wake(id, old);
             continue;
         }
         let changed = old != Some(plan.busy_until);
@@ -1372,31 +1385,39 @@ mod sleep_tests {
         let ev =
             crate::daily::advance_timed(&mut st, &or, &mut NoExecutor, day(8)).expect("advance");
         for me in &ids[..5] {
-            let sleeps: Vec<(i64, i64)> = ev
-                .iter()
-                .filter_map(|(_, e)| match e {
-                    SimEvent::Action {
-                        actor,
-                        verb,
-                        done: true,
-                        start,
-                        cost,
-                        ..
-                    } if *actor == ActorId::Person(*me) && verb.as_str() == "sleep" => Some((
-                        i64::from(clock.local(*start).minute),
-                        i64::from(cost.minutes),
-                    )),
-                    _ => None,
-                })
-                .collect();
-            let a_day = sleeps.iter().map(|(_, m)| *m).sum::<i64>() as f64 / 8.0;
+            // Each sleep with the minute the act before it began: an act under way is finished first.
+            let mut sleeps: Vec<(i64, i64, i64)> = Vec::new();
+            let mut last = day(0);
+            for (_, e) in &ev {
+                if let SimEvent::Action {
+                    actor,
+                    verb,
+                    done: true,
+                    start,
+                    cost,
+                    ..
+                } = e
+                {
+                    if *actor != ActorId::Person(*me) {
+                        continue;
+                    }
+                    if verb.as_str() == "sleep" {
+                        let of_day = |t: Instant| i64::from(clock.local(t).minute);
+                        sleeps.push((of_day(*start), i64::from(cost.minutes), of_day(last)));
+                    }
+                    last = *start;
+                }
+            }
+            let a_day = sleeps.iter().map(|(_, m, _)| *m).sum::<i64>() as f64 / 8.0;
             assert!(
                 (720.0..=880.0).contains(&a_day),
                 "{me:?}: {a_day} min a local day"
             );
             let near = |m: i64, to: i64| ((m - to + DAY / 2).rem_euclid(DAY) - DAY / 2).abs() <= 60;
             assert!(
-                sleeps.iter().all(|(m, _)| near(*m, 250) || near(*m, 1450)),
+                sleeps.iter().all(|(m, _, before)| [250, 1450]
+                    .into_iter()
+                    .any(|w| near(*m, w) || near(*before, w))),
                 "{me:?}: {sleeps:?}"
             );
         }

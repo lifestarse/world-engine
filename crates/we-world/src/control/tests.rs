@@ -698,7 +698,8 @@ fn a_quiet_moment_does_not_repeat_the_last_result() {
 }
 
 /// Two scripted controllers due at one instant: the first leaves his scene to the place where
-/// the second stands. The second looks after the first has arrived, live and on replay.
+/// the second stands. The second looks after the first has set out (he walks, so he is not there yet), live and on
+/// replay.
 #[test]
 fn a_scripted_controller_looks_after_the_decision_before_his_has_settled() {
     // Where the exit leads: a dry run of the same world.
@@ -750,14 +751,15 @@ fn a_scripted_controller_looks_after_the_decision_before_his_has_settled() {
 
         assert_eq!(e.st.whereabouts.place_of(ActorId::Person(first)), Some(to));
         let log = e.god().events_of::<WorldEvent>().expect("log");
-        assert!(log
+        let left = log.iter().position(
+            |w| matches!(w, WorldEvent::ActorLeft { actor, .. } if *actor == ActorId::Person(first)),
+        );
+        let looked = log
             .iter()
-            .any(|w| matches!(w, WorldEvent::Observed { controller } if *controller == c2)));
+            .position(|w| matches!(w, WorldEvent::Observed { controller } if *controller == c2));
         assert!(
-            e.sessions[&c2]
-                .handles
-                .contains_key(&HKey::Actor(ActorId::Person(first))),
-            "{then:?}: the second looked before the first arrived"
+            left.is_some() && looked.is_some() && left < looked,
+            "{then:?}: the second looked before the first had left: {left:?} {looked:?}"
         );
         let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
         let mut again = Engine::open(e.into_store(), None).expect("the save opens");
@@ -830,9 +832,18 @@ fn people_of_a_native_species_have_the_life_stages_of_their_own_timing() {
     let people = e.candidates(&BodyFilter::default());
     assert!(!people.is_empty());
     let mut moved = 0;
+    let bio = d.model.as_ref().unwrap().biosphere.as_ref().unwrap();
     for x in &people {
-        assert_eq!(x.species, Some(id));
-        let want = LIFE_STAGES[timing.stage_index(x.age_years).min(3)];
+        // A household of the roster is of one of the species counted in its settlement, that of genesis of the lead one.
+        let natural = &e.st.people.get(x.person).unwrap().core.natural;
+        if !natural.contains(".hh.") {
+            assert_eq!(x.species, Some(id), "{natural}");
+        }
+        let own = x
+            .species
+            .and_then(|s| bio.species(s))
+            .expect("a species of this planet");
+        let want = LIFE_STAGES[timing_of(own).stage_index(x.age_years).min(3)];
         assert_eq!(x.life_stage, want, "{x:?}");
         moved += usize::from(life_stage(&PersonKind::human(), x.age_years) != want);
     }
@@ -876,8 +887,15 @@ fn same_from_the_record(e: Engine<MemStore>, what: &str) {
     );
 }
 
+/// The world rows so far, also those that wait for their commit: the inner functions called here end with none.
 fn rows(e: &Engine<MemStore>) -> Vec<WorldEvent> {
-    e.god().events_of::<WorldEvent>().expect("log")
+    use we_core::record::RowBody;
+    let mut out = e.god().events_of::<WorldEvent>().expect("log");
+    out.extend(e.record.pending_rows().iter().filter_map(|(_, b)| match b {
+        RowBody::Event(ev) => ev.decode::<WorldEvent>().expect("a row"),
+        _ => None,
+    }));
+    out
 }
 
 fn long_skips(e: &Engine<MemStore>) -> usize {
@@ -1857,6 +1875,8 @@ fn an_insult_is_a_deed() {
         Some(&to_him(other)),
         None,
     );
+    // The law takes the new deeds up in its next pass.
+    we_sim::law::take_new(&mut e.st);
     assert_eq!(cases(&e), before + 1);
     let heard = &e.sessions[&c].inbox.heard;
     assert_eq!(

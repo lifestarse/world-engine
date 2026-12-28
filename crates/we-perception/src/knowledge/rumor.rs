@@ -28,15 +28,10 @@ pub const PASS_CONF: f64 = 0.7;
 
 /// The teller's retellable items with their rank place (1.0 for the top item, 1/n for the last).
 pub fn candidates(l: &Ledger, a: ActorId, now: Instant, cfg: &RumorConfig) -> Vec<(f64, Ranked)> {
-    let usable: Vec<Ranked> = l
-        .ranked(a, now)
-        .into_iter()
-        .filter(|r| {
-            let k = r.item.fact.as_str();
-            !k.starts_with("told.") && !k.starts_with("seen_by.") && !r.item.value.is_blurred()
-        })
-        .take(cfg.candidates)
-        .collect();
+    let usable = l.ranked_first(a, now, cfg.candidates, |f| {
+        let k = f.as_str();
+        !k.starts_with("told.") && !k.starts_with("seen_by.")
+    });
     let n = usable.len();
     usable
         .into_iter()
@@ -85,6 +80,19 @@ pub fn pass_facts(
     rng: Stream,
     cfg: &RumorConfig,
 ) -> KResult<Vec<FactId>> {
+    let items = candidates(l, m.teller, now, cfg);
+    pass_items(l, m, now, rng, cfg, items)
+}
+
+/// `pass_facts` with the candidates of the teller already ranked.
+fn pass_items(
+    l: &mut Ledger,
+    m: &Meeting<'_>,
+    now: Instant,
+    rng: Stream,
+    cfg: &RumorConfig,
+    items: Vec<(f64, Ranked)>,
+) -> KResult<Vec<FactId>> {
     let close = close_norm(m.tie_ab);
     let trust = trust_norm(m.tie_ba);
     let talk = m
@@ -98,7 +106,7 @@ pub fn pass_facts(
     );
     let mut passed = Vec::new();
     let mut sources = Vec::new();
-    for (place, item) in candidates(l, m.teller, now, cfg) {
+    for (place, item) in items {
         if passed.len() >= cfg.per_meeting {
             break;
         }
@@ -196,8 +204,9 @@ pub fn meet(
     rng: Stream,
     cfg: &RumorConfig,
 ) -> KResult<Vec<FactId>> {
-    if l.memory(m.teller).is_none() || candidates(l, m.teller, now, cfg).is_empty() {
+    let items = candidates(l, m.teller, now, cfg);
+    if items.is_empty() {
         return Ok(Vec::new());
     }
-    pass_facts(l, m, now, rng, cfg)
+    pass_items(l, m, now, rng, cfg, items)
 }

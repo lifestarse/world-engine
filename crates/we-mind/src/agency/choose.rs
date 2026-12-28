@@ -472,7 +472,7 @@ pub fn choose(
 pub fn best_roles(view: &AgentView, local_minute: u32, cfg: &MindConfig) -> Vec<(Role, i32)> {
     let sc = scores(view, local_minute, cfg);
     let mut v: Vec<(Role, i32)> = sc.into_iter().collect();
-    v.sort_by_key(|(r, s)| {
+    v.sort_by_cached_key(|(r, s)| {
         (
             -*s,
             det_u64(view.seed, D_CHOOSE, (view.id, view.pm, "role", r.key())),

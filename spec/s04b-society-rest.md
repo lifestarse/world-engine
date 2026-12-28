@@ -836,7 +836,6 @@ Rust: `tier = civ.tech_tier(lead, year)`; `total = civ_people(civ_fill)` when `S
 
 ~~~rust
 pub const CITY_PEOPLE_PER_KM2: f64 = 3000.0;
-pub const WILD_PEOPLE_PER_KM2: f64 = 1.0;    // below this rural density the place is wilderness (local people 0)
 pub const RURAL_REACH_KM2: f64 = 25.0;       // a rural spot gathers people from this area
 pub const RURAL_MAX_PEOPLE: u64 = 1999;      // a rural spot never becomes a town
 pub const RAIL_KMH: f64 = 120.0;  pub const RAIL_DETOUR: f64 = 1.25;
@@ -851,7 +850,7 @@ pub const RAIL_TIERS: [TechTier; 2] = [Industrial, Modern];
   neighbours of the settlement cell with the same land/sea medium and not occupied by another settlement (own cell if none);
   `reach = 0.5 sqrt(cell_area / π)`; base = that cell's centre (settlement point if the own cell); same offset rule; local people
   = `rural_here`.
-* `rural_here = 0` if `rural / round_km2 < 1`, else `min(rural, 1999, round(density × 25))`, where `round_km2` = area of the own cell
+* `rural_here = min(rural, 1999, round(density × 25))` (0, wilderness, where the 25 km² of a spot hold nobody), where `round_km2` = area of the own cell
   plus free same-medium neighbours.
 * `offset(lat, lon, km, turn, R)`: `dlat = deg(km cos a / R)`, `dlon = deg(km sin a / (R max(0.05, cos lat)))`; lat clamped to
   ±89.9, lon wrapped to [-180, 180).

@@ -1169,7 +1169,7 @@ pub(super) fn folded_day(
             DailySystem::TiesDecay => ev.retain(|e| !matches!(e, SimEvent::Mind(_))),
             _ => {}
         }
-        out.extend(ev.into_iter().map(|e| (at, e)));
+        out.extend(sys.rows_at(ev, at));
     }
     if let Some(s) = st.sites.get_mut(site) {
         s.daily_done = at;

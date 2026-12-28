@@ -5,13 +5,10 @@ use super::*;
 impl SocietyEngine {
     pub(super) fn rural_here(s: &Settlement, round_km2: f64) -> u64 {
         let density = s.rural as f64 / round_km2.max(1e-9);
-        if density < WILD_PEOPLE_PER_KM2 {
-            0
-        } else {
-            s.rural
-                .min(RURAL_MAX_PEOPLE)
-                .min(math::round_half_even(density * RURAL_REACH_KM2) as u64)
-        }
+        // Wilderness is where the reach of a spot holds nobody.
+        s.rural
+            .min(RURAL_MAX_PEOPLE)
+            .min(math::round_half_even(density * RURAL_REACH_KM2) as u64)
     }
 
     pub(super) fn point(

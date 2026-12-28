@@ -579,7 +579,9 @@ fn a_volcanic_winter_is_felt_in_the_town() {
     let (or, _) = oracles(WorldSeed(1), &d.world_spec, &cfg, &d, Epoch::new(d.start()));
     let quiet = or.cataclysm.clone().expect("a schedule");
     let home = d.home.as_ref().unwrap();
-    let mut spec = ForcedEventSpec::new(Kind::Volcano, 1.2).at(home.point.lat, home.point.lon);
+    let mut spec = ForcedEventSpec::new(Kind::Volcano, 1.2)
+        .num("vei", 8.0)
+        .at(home.point.lat, home.point.lon);
     spec.scale = Some(5);
     let mut dark = we_hazards::cataclysm::CataclysmWorld::from_state(quiet.state()).unwrap();
     dark.force(spec).unwrap();

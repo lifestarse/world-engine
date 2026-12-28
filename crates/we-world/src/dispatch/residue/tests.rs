@@ -1407,7 +1407,8 @@ fn a_long_meal_in_a_scene_uses_up_the_scenes_loaf() {
         }
         let bread = loaf(&mut e, who);
         e.st.items.get_mut(bread).unwrap().mass_kg = kg;
-        // Room in the stomach for the portion.
+        // Room for the whole portion, 0.8 kg x 2650 kcal = 2120 kcal: an empty store holds a day of basal need, so he
+        // also owes 1000 kcal.
         e.st.people
             .get_mut(who)
             .unwrap()
@@ -1416,7 +1417,7 @@ fn a_long_meal_in_a_scene_uses_up_the_scenes_loaf() {
             .unwrap()
             .needs
             .reserves
-            .store_kcal = 0.0;
+            .store_kcal = -1000.0;
         let c = e.attach(who, ControlMode::External).unwrap();
         let c_other = e.attach(other, ControlMode::External).unwrap();
         let role = |p: PersonId| CastRole {

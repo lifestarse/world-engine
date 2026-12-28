@@ -702,6 +702,10 @@ impl<S: EventStore> Engine<S> {
                 self.tell_lod(site, lod, rows);
             }
             self.clock_moved(before);
+            for site in &back {
+                let learnt = we_sim::daily::own_life_on_return(&mut self.st, *site);
+                self.log_sim(learnt);
+            }
             let open = we_sim::hazards::draw_open_days(&mut self.st, &self.or);
             self.log_sim_at(open);
         }

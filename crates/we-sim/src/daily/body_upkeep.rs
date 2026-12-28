@@ -746,14 +746,23 @@ pub(super) fn bodies(
     for (pid, before) in hands {
         out.extend(crate::gear::let_go_of_lost(st, or, pid, before, at));
     }
+    if !folded {
+        // Before the deaths: what follows a death in the rows has its instant.
+        creatures(st, or, site, at, &d.ctx, out);
+    }
     // Whose life span ended earlier in the day dies of age: `settle_deaths` writes that row.
     deaths.retain(|(pid, _, t)| st.people.get(*pid).is_some_and(|p| p.core.dies > *t));
+    if mode != DayMode::Watched {
+        // Nobody acts after his death: his off-screen clock stops with him.
+        for (pid, _, t) in &deaths {
+            end_clock(st, *pid, *t);
+        }
+    }
     out.extend(apply_deaths_at(st, or, &deaths).into_iter().map(|(_, e)| e));
     if folded {
         return;
     }
     out.extend(settle_deaths(st, or, at));
-    creatures(st, or, site, at, &d.ctx, out);
 }
 
 /// [NEW] Creature bodies of a site are stepped at the daily tick like persons: from their cursor

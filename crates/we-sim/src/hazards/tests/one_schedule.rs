@@ -452,7 +452,8 @@ fn the_ash_of_an_eruption_makes_grain_dear() {
 fn two_droughts_are_one_harvest() {
     let (mut st, mut or, _) = village(69);
     or.cfg.hazards.grain_demand_elasticity = Some(-0.6);
-    let day = today(&st);
+    // today began before the world did
+    let day = LocalDay(today(&st).0 + 1);
     // 0.5173^(1 / -0.6) = 3
     push_event(
         &mut st,

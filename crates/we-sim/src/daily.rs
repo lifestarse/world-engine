@@ -130,8 +130,11 @@ pub fn wound_body(body: &mut Body, w: &WoundSpec) -> bool {
         bleed_ml_min: w.bleed_ml_min.max(0.0),
         age_s: 0.0,
     };
+    // The checks know a crush only as a blunt blow; the body keeps what it is.
+    let mut bw = we_body::types::Wound::from_check(&cw, body.now());
+    bw.kind = w.kind;
     let mut sink = Vec::new();
-    body.add_check_wound(&cw, &mut sink);
+    body.add_wound(bw, &mut sink);
     true
 }
 
@@ -584,7 +587,8 @@ fn unwell_day(
     }
     let mut ev = Vec::new();
     bodies(st, or, site, at, DayMode::Course, &mut ev);
-    out.extend(ev.into_iter().map(|e| (at, e)));
+    out.extend(own_instants(ev, at));
+    out.sort_by_key(|(t, _)| *t);
     out
 }
 

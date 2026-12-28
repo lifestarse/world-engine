@@ -874,6 +874,20 @@ fn judge_reach_held_lift_place() {
         judge(&c, &plan_of(&c, &frame("dig", &[])), &f).reason,
         Some(RefuseReason::PlaceNoGround)
     );
+    // A flint in the bag strikes a spark and heats nothing.
+    let flint = kitchen().with_entity(
+        item(8),
+        entity(EntityKind::Thing, &["grabbable", "fire_starter"]),
+    );
+    assert_eq!(
+        judge(
+            &c,
+            &plan_of(&c, &frame("cook", &[(Role::Patient, item(1))])),
+            &flint
+        )
+        .reason,
+        Some(RefuseReason::PlaceNoFire)
+    );
     let hearth = kitchen().with_entity(item(8), entity(EntityKind::Thing, &["heat_source"]));
     assert!(
         judge(

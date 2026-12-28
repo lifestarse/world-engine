@@ -31,11 +31,20 @@ pub const MS_PER_YEAR: f64 = (MINUTES_PER_YEAR * MS_PER_MINUTE) as f64;
 pub const SNAPSHOT_VERSION: u32 = 2;
 
 /// Base weight of a source in belief choice (base._WEIGHT; "shown" dropped).
-pub const SOURCE_WEIGHT: [(MemorySource, f64); 5] =
-    [(MemorySource::Seen, 1.0), (MemorySource::Inferred, 0.8), (MemorySource::Heard, 0.7), (MemorySource::Lie, 0.7), (MemorySource::Guess, 0.4)];
+pub const SOURCE_WEIGHT: [(MemorySource, f64); 5] = [
+    (MemorySource::Seen, 1.0),
+    (MemorySource::Inferred, 0.8),
+    (MemorySource::Heard, 0.7),
+    (MemorySource::Lie, 0.7),
+    (MemorySource::Guess, 0.4),
+];
 
 pub fn source_weight(s: MemorySource) -> f64 {
-    SOURCE_WEIGHT.iter().find(|(k, _)| *k == s).map(|(_, w)| *w).unwrap_or(0.0)
+    SOURCE_WEIGHT
+        .iter()
+        .find(|(k, _)| *k == s)
+        .map(|(_, w)| *w)
+        .unwrap_or(0.0)
 }
 
 /// The externally visible source: an agent cannot tell a lie from hearsay.
@@ -151,7 +160,19 @@ pub struct Learn {
 
 impl Learn {
     pub fn new(fact: FactId, value: Value, t: Instant) -> Learn {
-        Learn { fact, value, t, source: MemorySource::Seen, from: Provenance::None, because: Vec::new(), conf: 0.9, imp: 0.5, alts: None, gist: None, supersedes: None }
+        Learn {
+            fact,
+            value,
+            t,
+            source: MemorySource::Seen,
+            from: Provenance::None,
+            because: Vec::new(),
+            conf: 0.9,
+            imp: 0.5,
+            alts: None,
+            gist: None,
+            supersedes: None,
+        }
     }
     pub fn with_source(mut self, s: MemorySource) -> Learn {
         self.source = s;
@@ -291,7 +312,11 @@ impl<'a> Mind<'a> {
         let mut start = start0;
         let mut segments = vec![(start, s)];
         if self.mem.immortal {
-            return Fate { segments, forget_at: f64::INFINITY, distort_at: f64::INFINITY };
+            return Fate {
+                segments,
+                forget_at: f64::INFINITY,
+                distort_at: f64::INFINITY,
+            };
         }
         let key = (self.actor, rec.id.0.as_str());
         let u = 0.05 + 0.90 * self.forget.unit(key);
@@ -318,7 +343,11 @@ impl<'a> Mind<'a> {
             start = sr;
             segments.push((start, s));
         }
-        Fate { segments, forget_at: forget_at.unwrap_or(start + s * k_forget), distort_at: distort_at.unwrap_or(start + s * k_distort) }
+        Fate {
+            segments,
+            forget_at: forget_at.unwrap_or(start + s * k_forget),
+            distort_at: distort_at.unwrap_or(start + s * k_distort),
+        }
     }
 
     /// (alive, R, distorted) of a record at subjective years `sub`.
@@ -327,7 +356,13 @@ impl<'a> Mind<'a> {
         if sub >= f.forget_at {
             return (false, 0.0, true);
         }
-        let seg = f.segments.iter().rev().find(|(st, _)| *st <= sub).copied().unwrap_or(f.segments[0]);
+        let seg = f
+            .segments
+            .iter()
+            .rev()
+            .find(|(st, _)| *st <= sub)
+            .copied()
+            .unwrap_or(f.segments[0]);
         let r = math::powf(1.0 + (sub - seg.0).max(0.0) / seg.1, -self.cfg.beta);
         (true, r, sub >= f.distort_at)
     }
@@ -358,6 +393,18 @@ impl<'a> Mind<'a> {
             return None;
         }
         let sub = self.tl.sub_years(t);
+        // One record: nothing replaces it and nothing competes with it.
+        if let [r] = recs[..] {
+            let (alive, rr, dist) = self.state_sub(r, sub);
+            return alive.then(|| Belief {
+                record: r.clone(),
+                r: rr,
+                value: self.remembered(r, dist),
+                eff: r.conf * (0.4 + 0.6 * rr),
+                stated: r.conf,
+                source: r.source,
+            });
+        }
         let mut succ: BTreeMap<&RecordId, &Record> = BTreeMap::new();
         for r in &recs {
             if let Some(p) = &r.supersedes {
@@ -386,7 +433,10 @@ impl<'a> Mind<'a> {
             // [NEW] Judged against the recorded value of the final record: a blurred former value goes
             // too, and a refuted theory (same value) stays (DECISIONS.md 34).
             let fin = final_of(*r);
-            if fin.id != r.id && self.state_sub(fin, sub).0 && v.canonical() != fin.value.canonical() {
+            if fin.id != r.id
+                && self.state_sub(fin, sub).0
+                && v.canonical() != fin.value.canonical()
+            {
                 continue;
             }
             latest.insert(v.canonical(), (*r, rr, v));
@@ -398,13 +448,48 @@ impl<'a> Mind<'a> {
             let order = source_weight(fin.source) * eff;
             let better = match &best {
                 None => true,
-                Some((o, b)) => order.total_cmp(o).then(rec.t.cmp(&b.record.t)).then(rec.id.cmp(&b.record.id)).is_gt(),
+                Some((o, b)) => order
+                    .total_cmp(o)
+                    .then(rec.t.cmp(&b.record.t))
+                    .then(rec.id.cmp(&b.record.id))
+                    .is_gt(),
             };
             if better {
-                best = Some((order, Belief { record: rec.clone(), r: rr, value: v, eff, stated: fin.conf, source: fin.source }));
+                best = Some((
+                    order,
+                    Belief {
+                        record: rec.clone(),
+                        r: rr,
+                        value: v,
+                        eff,
+                        stated: fin.conf,
+                        source: fin.source,
+                    },
+                ));
             }
         }
         best.map(|(_, b)| b)
+    }
+
+    /// A held fact with its belief as an item of a view at `t`.
+    pub(crate) fn ranked_item(
+        &self,
+        fact: &FactId,
+        b: Belief,
+        because: Vec<FactId>,
+        t: Instant,
+    ) -> Ranked {
+        let age_ms = (self.tl.sub_ms(t) - self.tl.sub_ms(b.record.t)).max(0);
+        let item = ViewItem {
+            fact: fact.clone(),
+            value: b.value.clone(),
+            source: shown_source(b.record.source),
+            from: b.record.from.view(),
+            because,
+            confidence: math::round_to(b.eff, 3),
+            age_years: math::round_to(age_ms as f64 / MS_PER_YEAR, 2),
+        };
+        Ranked { item, belief: b }
     }
 
     pub(crate) fn alive_at(&self, rec: &Record, t: Instant) -> bool {
@@ -419,12 +504,24 @@ pub fn shift_number(v: &Value, roll: f64) -> Option<Value> {
     match v {
         Value::Int(i) => {
             let m = math::round_half_even(*i as f64 * (1.0 + shift));
-            let m = if m.is_finite() && m.abs() < 9.0e18 { m as i64 } else { *i };
-            Some(Value::Int(if m != *i { m } else { i.saturating_add(sign as i64) }))
+            let m = if m.is_finite() && m.abs() < 9.0e18 {
+                m as i64
+            } else {
+                *i
+            };
+            Some(Value::Int(if m != *i {
+                m
+            } else {
+                i.saturating_add(sign as i64)
+            }))
         }
         Value::Float(x) => {
             let m = math::round_to(x * (1.0 + shift), 6);
-            let out = if m != *x { m } else { math::round_to(x + 0.1 * sign, 6) };
+            let out = if m != *x {
+                m
+            } else {
+                math::round_to(x + 0.1 * sign, 6)
+            };
             Value::float(out).ok()
         }
         _ => None,
@@ -450,7 +547,16 @@ impl Ledger {
         Ledger::with_config(seed, KnowledgeConfig::default())
     }
     pub fn with_config(seed: WorldSeed, cfg: KnowledgeConfig) -> Ledger {
-        Ledger { seed, cfg, now: None, truth: BTreeMap::new(), minds: BTreeMap::new(), evidence: BTreeMap::new(), experiments: BTreeMap::new(), observables: BTreeMap::new() }
+        Ledger {
+            seed,
+            cfg,
+            now: None,
+            truth: BTreeMap::new(),
+            minds: BTreeMap::new(),
+            evidence: BTreeMap::new(),
+            experiments: BTreeMap::new(),
+            observables: BTreeMap::new(),
+        }
     }
     pub fn seed(&self) -> WorldSeed {
         self.seed
@@ -462,7 +568,6 @@ impl Ledger {
     pub fn now(&self) -> Option<Instant> {
         self.now
     }
-
 }
 
 mod erased {

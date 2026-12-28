@@ -256,6 +256,8 @@ pub(super) fn a_gap_of_a_link_is_logged_once() {
     let start = we_links::hazards::window(&run.scene).0;
     let place = run.scene.place;
     let h = &mut run.scene.hazards;
+    // The waves and the missing class are of this scene alone: it takes nothing over from the world meanwhile.
+    h.seen_min = i64::MAX;
     assert!(h.building.take().is_some(), "the link knows the building");
     for k in 0..2 {
         let start = start + k;

@@ -1356,9 +1356,15 @@ fn a_believed_lie_is_learned() {
             at,
         )
         .expect("told");
+        // What one is told is kept under the name of the teller.
+        let told = we_perception::knowledge::refs::target_key(
+            &fact,
+            &we_perception::knowledge::PersonRef::actor(ActorId::Person(a)),
+        )
+        .expect("a key that may be told");
         let held = st
             .knowledge
-            .belief(ActorId::Person(b), &fact, at)
+            .belief(ActorId::Person(b), &told, at)
             .map(|x| x.value);
         assert_eq!(held, believed.then_some(Value::Int(1)));
         assert!(
@@ -1682,8 +1688,10 @@ fn a_case_names_what_was_taken() {
         ],
         vec![steal(vec![Taken::Money(Money(5))]), pay],
     ];
-    for batch in &batches {
-        apply_effects(&mut st, &or, batch, None, at).expect("a theft");
+    // Two deeds, a minute apart: at one instant they would be one.
+    for (n, batch) in (0..).zip(&batches) {
+        let when = at.saturating_add(we_core::time::Span::minutes(n));
+        apply_effects(&mut st, &or, batch, None, when).expect("a theft");
     }
     crate::law::take_new(&mut st);
     let taken: Vec<Vec<Taken>> = st

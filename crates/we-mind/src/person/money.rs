@@ -337,8 +337,12 @@ pub struct Accounts {
 }
 
 impl Accounts {
+    /// What a party that is not a person holds; of `Party::World` its running net (`world_cash`).
     pub fn balance(&self, p: Party) -> Money {
-        self.cash.get(&p).copied().unwrap_or_default()
+        match p {
+            Party::World => Money(self.world_cash),
+            other => self.cash.get(&other).copied().unwrap_or_default(),
+        }
     }
     /// \[NEW\] Books cash and goods that enter the modelled economy from `Party::World`.
     pub fn issue(&mut self, cash: Money, goods: &Stock) {

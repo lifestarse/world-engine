@@ -355,7 +355,7 @@ fn a_skipped_month_talks_and_spends_like_a_lived_one() {
 fn a_skipped_month_has_the_weather_and_hazards_of_a_lived_one() {
     for (seed, needs) in [
         (1, ["event", "place_damaged"]),
-        (2, ["cataclysm", "cataclysm_price"]),
+        (2, ["event", "cataclysm_price"]),
     ] {
         let (live, skip) = lived_and_skipped(&|| month_world(seed, 8, full_cfg()));
         let (live, skip) = (sim_rows(&live), sim_rows(&skip));

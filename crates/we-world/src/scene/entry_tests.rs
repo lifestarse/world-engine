@@ -627,7 +627,12 @@ fn one_who_dies_on_the_way_to_the_open_is_not_cast() {
         .all(|x| e.st.people.get(*x).unwrap().scene_held.is_none()));
     let core = &e.st.people.get(p[2]).unwrap().core;
     assert!(!core.alive, "his death stands");
-    assert_eq!(core.dies, at);
+    // At his own minute, inside the ten hours since his last step (death-birth-kin-body-death-at-step-end).
+    assert!(
+        core.dies > at.saturating_add(Span::hours(-10)) && core.dies < at,
+        "{:?}",
+        core.dies
+    );
     e.commit(false, false).unwrap();
     let deaths = e.god().deaths(EventSeq(1), EventSeq(u64::MAX)).unwrap();
     assert_eq!(deaths, vec![p[2]]);

@@ -1128,8 +1128,27 @@ fn a_veil_leaves_snow_where_the_climate_has_rain() {
     /// The war, in years since the epoch of the weather.
     const T: f64 = 0.1;
     let (climate, veiled) = (engine(), engine().under(Some(war(T))));
-    // The wettest day of the cold months whose hours all lie a little above freezing.
-    let mut day: Option<(f64, f64, f64, LocalDay)> = None;
+    // The snow on the ground at the end of a day, what a walker finds there, and his pace.
+    let after = |air: &crate::EngineWeather, lat: f64, lon: f64, day: LocalDay| {
+        let mut or = WorldOracles::bare();
+        let (mut st, ids) = crate::tests::world(77, &or);
+        let site = crate::tests::site_a();
+        let s = st.sites.get_mut(site).expect("site");
+        (s.lat, s.lon, s.local_day) = (lat, lon, crate::time::SiteDay::unit(1440, lon));
+        st.epoch = we_core::time::Epoch::default();
+        let clock = st.sites.get(site).expect("site").clock(st.epoch);
+        st.now = clock.day_start(day).saturating_add(Span::hours(1));
+        or.weather = Some(Arc::new(air.clone()));
+        lay_snow(&mut st, site, 0.0, 1);
+        end_day(&mut st, &or, site);
+        let swe_mm = st.sites.get(site).expect("site").hazards.state.swe_mm;
+        let ground = outside_ground(&st, &or, site, st.now).expect("weather");
+        let pace = WalkPace::of(&st, &or, ids[2], st.now).expect("a body");
+        (swe_mm, ground.surface, pace.outdoors_ms)
+    };
+    // The wettest day of the cold months whose hours all lie a little above freezing and whose snow, if any fell, does
+    // not stay on the ground: at such temperatures the wet bulb gives real snow too.
+    let mut found = None;
     for (lat, lon) in [
         (45.0, 10.0),
         (45.0, -100.0),
@@ -1145,40 +1164,27 @@ fn a_veil_leaves_snow_where_the_climate_has_rain() {
                 .day
                 .0
         };
+        let mut days: Vec<(f64, LocalDay)> = Vec::new();
         for d in of_year(T + 0.27)..of_year(T + 1.0) {
             let rows = climate
                 .hazard_hours(lat, lon, clock.day_start(LocalDay(d)), 24)
                 .expect("rows");
             let rain: f64 = rows.iter().map(|r| r.rain_mm).sum();
-            let mild = rows.iter().all(|r| (0.5..=4.0).contains(&r.temp_c));
-            if mild && rain >= 2.0 && day.is_none_or(|(most, ..)| rain > most) {
-                day = Some((rain, lat, lon, LocalDay(d)));
+            if rain >= 2.0 && rows.iter().all(|r| (0.5..=4.0).contains(&r.temp_c)) {
+                days.push((rain, LocalDay(d)));
             }
         }
-        if day.is_some() {
+        days.sort_by(|a, b| b.0.total_cmp(&a.0));
+        found = days.into_iter().find_map(|(rain, d)| {
+            let wet = after(&climate, lat, lon, d);
+            (wet.1 != Some(Surface::Snow)).then_some((rain, lat, lon, d, wet))
+        });
+        if found.is_some() {
             break;
         }
     }
-    let (rain, lat, lon, day) = day.expect("a day of cold rain");
-    // The snow on the ground at the end of that day, what a walker finds there, and his pace.
-    let after = |air: crate::EngineWeather| {
-        let mut or = WorldOracles::bare();
-        let (mut st, ids) = crate::tests::world(77, &or);
-        let site = crate::tests::site_a();
-        let s = st.sites.get_mut(site).expect("site");
-        (s.lat, s.lon, s.local_day) = (lat, lon, crate::time::SiteDay::unit(1440, lon));
-        st.epoch = we_core::time::Epoch::default();
-        let clock = st.sites.get(site).expect("site").clock(st.epoch);
-        st.now = clock.day_start(day).saturating_add(Span::hours(1));
-        or.weather = Some(Arc::new(air));
-        lay_snow(&mut st, site, 0.0, 1);
-        end_day(&mut st, &or, site);
-        let swe_mm = st.sites.get(site).expect("site").hazards.state.swe_mm;
-        let ground = outside_ground(&st, &or, site, st.now).expect("weather");
-        let pace = WalkPace::of(&st, &or, ids[2], st.now).expect("a body");
-        (swe_mm, ground.surface, pace.outdoors_ms)
-    };
-    let (wet, white) = (after(climate), after(veiled));
+    let (rain, lat, lon, day, wet) = found.expect("a day of cold rain that leaves no snow");
+    let white = after(&veiled, lat, lon, day);
     assert!(
         white.0 > wet.0,
         "{rain} mm at {lat}, {lon}: {white:?} under the veil, {wet:?} without"

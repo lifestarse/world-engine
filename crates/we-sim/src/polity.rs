@@ -17,7 +17,7 @@ use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::time::{Instant, LocalDay, Span};
 use we_core::units::Money;
 use we_mind::agency::queue::WhereLabel;
-use we_perception::knowledge::{Learn, Value};
+use we_perception::knowledge::{Learn, PersonRef, Provenance, TellerRef, Value};
 
 /// Soldiers per unit (w1 test 28, muster.UNIT_SIZE).
 pub const UNIT_SIZE: usize = 10;
@@ -540,16 +540,21 @@ fn tell_country(
         };
         for pid in st.residents(site) {
             let who = ActorId::Person(pid);
-            if same && st.knowledge.belief(who, &fact, at).is_some() {
+            let held = st.knowledge.belief(who, &fact, at).map(|b| b.record.id);
+            if same && held.is_some() {
                 continue;
             }
             // The importance is \[unverified\].
-            let l = Learn {
+            let mut l = Learn {
                 conf: 0.9,
                 imp: 0.4,
                 ..Learn::new(fact.clone(), Value::text(value.clone()), at)
             }
-            .with_source(MemorySource::Heard);
+            .with_source(MemorySource::Heard)
+            .with_from(Provenance::One(TellerRef::known(PersonRef::Someone)));
+            if let Some(id) = held {
+                l = l.with_supersedes(id);
+            }
             if let Err(e) = st.knowledge.learn(who, l) {
                 out.extend(st.gap("sim.polity.news", format!("{pid:?}:{key}:{e}")));
             }
@@ -913,8 +918,7 @@ fn casualties_of_span(
         return Vec::new();
     };
     let p_day = or.cfg.war_loss_per_day;
-    let p = loss_over(p_day, std_days(st, site, days));
-    if !(p > 0.0) {
+    if !(p_day > 0.0) {
         return Vec::new();
     }
     let from = clock.day_start(LocalDay(first.0 - 1));
@@ -924,9 +928,20 @@ fn casualties_of_span(
         .drafted
         .iter()
         .filter(|(pid, d)| may_fall(st, site, **pid, d))
-        .map(|(pid, _)| (*pid, s.unit(*pid)))
-        .filter(|(_, u)| *u < p)
-        .map(|(pid, u)| (pid, "war".to_string(), fall_instant(u, p_day, from, to)))
+        .filter_map(|(pid, d)| {
+            // Who is drafted in this stretch serves from the year of his war on, not from the last midnight of the old one.
+            let begin = if d.day.0 >= first.0 {
+                let year = clock.day_start(first).year();
+                from.max(Instant::at_minute(year * we_core::time::MINUTES_PER_YEAR))
+            } else {
+                from
+            };
+            let served =
+                to.since(begin).as_minutes_floor() as f64 / we_core::time::STD_DAY_MINUTES as f64;
+            let u = s.unit(*pid);
+            (u < loss_over(p_day, served))
+                .then(|| (*pid, "war".to_string(), fall_instant(u, p_day, begin, to)))
+        })
         .collect()
 }
 

@@ -373,9 +373,16 @@ pub(super) fn genesis_persons_of_the_earth_preset_are_human_also_under_a_native_
     let (st, _, _) = populate(seed, &spec, &cfg, &d, &or).unwrap();
     let mut household = 0;
     for (_, p) in st.people.iter() {
-        if p.core.natural.starts_with("genesis.hh.") {
+        // The residents of a settlement are of the species counted there; the household of the head and its kin are human.
+        let natural = &p.core.natural;
+        if natural.starts_with("genesis.hh.") || natural.starts_with("genesis.at.") {
+            let settlements = &d.map.as_ref().unwrap().settlements;
+            let town = settlements
+                .iter()
+                .find(|s| s.settlement_id == p.core.site)
+                .unwrap();
             assert!(
-                city.species
+                town.species
                     .iter()
                     .any(|c| Some(c.species_id) == p.core.species && c.people > 0),
                 "{}",
@@ -1097,6 +1104,14 @@ fn unseen(want: u32) -> (WorldState, WorldOracles, Roster) {
     (st, or, r)
 }
 
+/// The dwellings of the place graph (the engine sets them in `refresh_places`).
+fn register_homes(st: &mut WorldState) {
+    use we_sim::hazards::{dwelling_key, home_place_id};
+    for (_, p) in st.people.iter_mut() {
+        p.ext.home = Some(home_place_id(st.seed, p.core.site, &dwelling_key(p)));
+    }
+}
+
 /// persons T9: a household whose head died before anybody saw it is headed by his widow, else by its eldest child.
 #[test]
 pub(super) fn orphans_have_a_head() {
@@ -1129,6 +1144,7 @@ pub(super) fn orphans_have_a_head() {
                     .is_empty()
             );
             assert!(we_sim::homes::assign(&mut late).is_empty());
+            register_homes(&mut late);
             late
         };
         if dies(head) < dies(partner) {
@@ -1197,6 +1213,7 @@ pub(super) fn an_elder_of_the_house_lives_in_it() {
     let (mut st, or, r) = unseen(1000);
     materialise_all(&mut st, &or, &r);
     assert!(we_sim::homes::assign(&mut st).is_empty());
+    register_homes(&mut st);
     let mut elders = 0;
     for (pid, p) in st
         .people

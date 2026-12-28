@@ -82,7 +82,8 @@ fn eat_takes_one_portion_through_the_food_engine() {
             .reserves
             .gut_kcal
     };
-    // Room in the stomach for the portion.
+    // Room for the whole portion, 0.8 kg x 2650 kcal = 2120 kcal: an empty store holds a day of basal need, so he
+    // also owes 1000 kcal.
     e.st.people
         .get_mut(who)
         .unwrap()
@@ -91,7 +92,7 @@ fn eat_takes_one_portion_through_the_food_engine() {
         .unwrap()
         .needs
         .reserves
-        .store_kcal = 0.0;
+        .store_kcal = -1000.0;
     let kcal0 = gut(&e);
     let n0 = e.st.acts.log.len();
     let r = e.dispatch_free_in(c, who, &frame("food.eat"), None, None);
@@ -417,7 +418,7 @@ fn an_unstaged_land_class_is_reported_and_a_social_one_has_its_way() {
     let (_, seen) = run("land.fell");
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert!(
-        seen[0].starts_with("land_animals.fell: ") && seen[0].contains("trees, forage, grass"),
+        seen[0].starts_with("land_animals.fell: ") && seen[0].contains("trees, grass"),
         "{seen:?}"
     );
     for (class, why) in [

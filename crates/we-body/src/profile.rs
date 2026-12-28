@@ -254,7 +254,7 @@ pub fn deurenberg_fat(bmi: f64, age: f64, sex: Option<Sex>) -> f64 {
     clamp(pct / 100.0, 0.03, 0.6)
 }
 
-/// Anthropometry of an age along fixed z-scores (shared by make_profile and grow).
+/// Anthropometry of an age along fixed z-scores.
 fn anthropometry(
     age: f64,
     sex: Option<Sex>,
@@ -263,6 +263,19 @@ fn anthropometry(
     z_bmi: f64,
 ) -> Result<(f64, f64), CheckError> {
     let base = make_body(clamp(age, 0.0, MAX_AGE_Y), 0.0, &[], &BodyOverrides::new())?;
+    Ok(build_of(&base, age, sex, pop, z_cm, z_bmi))
+}
+
+/// Stature (cm) and mass (kg) of an age along fixed z-scores, from the reference body `base` of that age (shared by
+/// make_profile and grow).
+fn build_of(
+    base: &Body,
+    age: f64,
+    sex: Option<Sex>,
+    pop: &PopulationParams,
+    z_cm: f64,
+    z_bmi: f64,
+) -> (f64, f64) {
     let adult_k = clamp((age - 11.0) / 7.0, 0.0, 1.0);
     let h_sex = base.height_m * pop.height_k * (1.0 + pop.sex_half_frac * adult_k * sex_k(sex));
     let cm = h_sex * 100.0 * (1.0 + pop.height_sd_frac * z_cm);
@@ -270,7 +283,7 @@ fn anthropometry(
     let bmi = (bmi_ref * (1.0 + pop.bmi_sd_frac * z_bmi)).max(11.0);
     // the build of a human at the size of the species
     let kg = bmi * (cm / 100.0) * (cm / 100.0) * pop.mass_k;
-    Ok((cm * math::cbrt(pop.mass_k), kg))
+    (cm * math::cbrt(pop.mass_k), kg)
 }
 
 /// make_profile(seed, pid, age, sex, occupation, near_water, population, parents) of s06 3.1.
@@ -433,8 +446,11 @@ impl BodyProfile {
     /// BMI z, fitness noise). Adults (>= `GROWTH_END_Y`) keep their height; mass follows the BMI curve.
     pub fn grow(&self, new_age: f64) -> Result<BodyProfile, CheckError> {
         let new_age = clamp(new_age, 0.0, MAX_AGE_Y);
-        let (cm_new, kg_new) = anthropometry(new_age, self.sex, &self.pop, self.z_cm, self.z_bmi)?;
-        let (cm_old, kg_old) = anthropometry(self.age, self.sex, &self.pop, self.z_cm, self.z_bmi)?;
+        let base = make_body(new_age, 0.0, &[], &BodyOverrides::new())?;
+        let base_old = make_body(self.age, 0.0, &[], &BodyOverrides::new())?;
+        let build = |b, age| build_of(b, age, self.sex, &self.pop, self.z_cm, self.z_bmi);
+        let (cm_new, kg_new) = build(&base, new_age);
+        let (cm_old, kg_old) = build(&base_old, self.age);
         let mut out = self.clone();
         out.age = new_age;
         // Keep any individual deviation (starvation, overrides) as a ratio to the curve.
@@ -445,8 +461,6 @@ impl BodyProfile {
         };
         out.kg = self.kg * kg_new / kg_old.max(1e-9);
         out.fat_frac = deurenberg_fat(out.human_bmi(), new_age, self.sex);
-        let base = make_body(new_age, 0.0, &[], &BodyOverrides::new())?;
-        let base_old = make_body(self.age, 0.0, &[], &BodyOverrides::new())?;
         out.sight = clamp(
             self.sight * base.vision / base_old.vision.max(1e-9),
             0.0,

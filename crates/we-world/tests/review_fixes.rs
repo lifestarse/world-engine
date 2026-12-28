@@ -9,7 +9,8 @@ use we_contracts::control::{EntityRef, Intent, Speech, SpeechTo};
 use we_contracts::keys::SceneKey;
 use we_contracts::perception::SpeechText;
 use we_contracts::scales::{CastTier, EntityKind, MoveClass, SceneKind, SpeechAct, Volume};
-use we_contracts::scene::{CastRole, SceneSpec, CAN_MIN};
+use we_contracts::scene::{CastRole, SceneSpec};
+use we_core::geo::Xy;
 use we_core::id::{ActorId, PersonId, SceneId, WorldSeed};
 use we_core::record::{MemStore, Shared};
 use we_core::time::Span;
@@ -18,13 +19,13 @@ use we_world::{
     NpcPolicy, RollbackError, StopReason, WorldEvent,
 };
 
-fn lead(p: PersonId) -> CastRole {
+fn lead(p: PersonId, at: Xy) -> CastRole {
     CastRole {
         actor: ActorId::Person(p),
         tier: CastTier::Lead,
         side: None,
         group: None,
-        at_m: None,
+        at_m: Some(at),
         face_deg: None,
     }
 }
@@ -36,6 +37,8 @@ fn people(e: &Engine<MemStore>) -> Vec<PersonId> {
         .collect()
 }
 
+/// Opens a talk where `cast[0]` is, the members in a row 1 m apart: at an outdoor workplace the seating rule puts strangers
+/// too far apart to understand each other (w3 3.3).
 fn open_talk(e: &mut Engine<MemStore>, key: &str, cast: &[PersonId], max: u32) -> SceneId {
     let place = e
         .god()
@@ -49,7 +52,11 @@ fn open_talk(e: &mut Engine<MemStore>, key: &str, cast: &[PersonId], max: u32) -
         place,
         start: e.now(),
         step: Span::seconds(30),
-        cast: cast.iter().map(|p| lead(*p)).collect(),
+        cast: cast
+            .iter()
+            .enumerate()
+            .map(|(i, p)| lead(*p, Xy::new(2.0 + i as f64, 2.0)))
+            .collect(),
         ends: vec![],
         max_moments: max,
         beats: vec![],
@@ -85,7 +92,10 @@ fn utterances_of(e: &Engine<MemStore>, scene: SceneId, who: PersonId) -> usize {
 
 #[test]
 fn a_two_person_talk_menu_has_at_least_can_min_rows() {
-    let mut e = bare(71, 4);
+    // People carry things they can draw, so the menu is longer than the default floor: the floor is raised to the cap.
+    let mut cfg = EngineConfig::bare();
+    cfg.scene.can_min = we_contracts::scene::CAN_MAX;
+    let mut e = Engine::genesis(WorldSeed(71), &spec(4), cfg, MemStore::new()).unwrap();
     e.run_until_decision(Span::hours(11)).unwrap();
     let p = people(&e);
     let c = e.attach(p[0], ControlMode::External).unwrap();
@@ -95,7 +105,7 @@ fn a_two_person_talk_menu_has_at_least_can_min_rows() {
         StopReason::NeedDecision
     );
     let obs = e.observe(c).unwrap();
-    assert!(obs.menu.len() >= CAN_MIN, "{:?}", obs.menu);
+    assert!(obs.menu.len() >= e.config().scene.can_min, "{:?}", obs.menu);
     assert!(obs.menu.len() <= we_contracts::scene::CAN_MAX);
     assert_eq!(obs.menu.last().map(|m| m.verb.as_str()), Some("wait"));
     // A padding row is a safe verb and leaves the moment idle.

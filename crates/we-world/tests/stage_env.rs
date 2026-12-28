@@ -25,7 +25,12 @@ fn role(p: PersonId, side: Option<u64>) -> CastRole {
 }
 
 fn people(e: &Engine<MemStore>) -> Vec<PersonId> {
-    e.candidates(&BodyFilter::default())
+    // Relatives of the genesis household live in other settlements too: only who is at home.
+    let at_home = BodyFilter {
+        site: Some(e.info().home_site),
+        ..BodyFilter::default()
+    };
+    e.candidates(&at_home)
         .into_iter()
         .map(|c| c.person)
         .collect()

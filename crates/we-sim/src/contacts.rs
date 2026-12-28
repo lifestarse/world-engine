@@ -244,6 +244,12 @@ fn planned_talks(
             talk_min: since(w.talked),
             rent_overdue_min: None,
             fear: 0.0,
+            // A healthy body is not stepped on a folded day, so its cold, heat and pain of this midnight say nothing
+            // about the day: only an illness keeps him in.
+            body: we_mind::agency::choose::BodyNeeds {
+                ill: base.body.ill,
+                ..Default::default()
+            },
             partners: one,
             ..base.clone()
         };
@@ -1143,8 +1149,10 @@ mod tests {
                 .collect();
             assert_eq!(of, [(Some(other), 1)]);
         }
-        assert!(
-            !crate::acquaintance::knows(&st, a, b),
+        // They are of one household and know each other by that; the talk itself introduces nobody.
+        assert_eq!(
+            (st.acquainted.last_met(a, b), st.acquainted.last_met(b, a)),
+            (None, None),
             "words are no introduction"
         );
         conversed(&mut st, &or, &[(a, b, m + 30)], m + 30);

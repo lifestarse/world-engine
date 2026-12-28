@@ -281,7 +281,17 @@ pub(super) fn a_thing_laid_down_in_another_scene_does_not_come_back_with_its_bea
                 item: knife,
                 to: there.clone(),
             };
-            e.scenes.get_mut(&other).unwrap().scene.effects.push(put);
+            // As the links do it (`put`): the scene's own copy leaves the hand with the effect.
+            let s = &mut e.scenes.get_mut(&other).unwrap().scene;
+            let feet = s.pos(b);
+            for h in s.actors.get_mut(&b).unwrap().hands.iter_mut() {
+                if *h == Some(knife) {
+                    *h = None;
+                }
+            }
+            let x = s.items.get_mut(&knife).unwrap();
+            (x.holder, x.slot, x.at) = (None, None, feet);
+            s.effects.push(put);
             MenuKind::Wait
         };
         if way != "link at the end" {

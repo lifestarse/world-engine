@@ -770,11 +770,12 @@ pub(super) fn s14_refused_background_day_is_rolled_back() {
             .any(|e| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.daily.economy"))),
         "{ev:?}"
     );
-    assert_eq!(
-        st.people.get(me).expect("me").econ,
-        before,
-        "rent not marked paid, no money moved"
-    );
+    // His meals are paid by themselves: he ate them from his larder (food-land-stocks-13, -14).
+    let mut after = st.people.get(me).expect("me").econ.clone();
+    let portion = we_mind::person::money::good(we_mind::person::money::goods::PORTION);
+    assert_eq!(after.stock.count(&portion), 0, "his meals stay eaten");
+    after.stock = before.stock.clone();
+    assert_eq!(after, before, "rent not marked paid, no money moved");
 }
 
 /// A request of `a` to talk to `b`.
@@ -911,8 +912,19 @@ pub(super) fn watched_work_teaches() {
         .copied()
         .expect("a cook has a skill");
     let clock = st.clock_of(me);
-    let day = clock.local(st.now).day;
-    st.people.get_mut(me).expect("me").mind.marks.clear();
+    // The morning of tomorrow, when his shift begins.
+    let day = LocalDay(clock.local(st.now).day.0 + 1);
+    let start = clock.day_start(day).saturating_add(Span::minutes(540));
+    {
+        let p = st.people.get_mut(me).expect("me");
+        p.mind.marks.clear();
+        let job = p.econ.job.as_mut().expect("a job");
+        job.shift = Some(we_mind::person::work::Shift {
+            start: 540,
+            end: 1020,
+        });
+        job.workdays = we_mind::person::work::WeekMask(0x7f);
+    }
     let marks = |st: &WorldState| {
         st.people
             .get(me)
@@ -925,7 +937,7 @@ pub(super) fn watched_work_teaches() {
     };
     let hour = |verb: &str| with_args(req(me, verb), serde_json::json!({"minutes": 60}));
 
-    let (out, _) = action::run(&mut st, &or, &mut NoExecutor, &hour("work"), None);
+    let (out, _) = action::run(&mut st, &or, &mut NoExecutor, &hour("work"), Some(start));
     assert!(out.done, "{:?}", out.verdict);
     assert_eq!(marks(&st), [trade]);
     assert_eq!(st.people.get(me).expect("me").ext.practised, Some(day));
@@ -950,7 +962,8 @@ pub(super) fn watched_work_teaches() {
         me,
         s,
     );
-    let (out, ev) = action::run(&mut st, &or, &mut NoExecutor, &hour("sleep"), None);
+    let tired = Some(Instant::at_minute(s));
+    let (out, ev) = action::run(&mut st, &or, &mut NoExecutor, &hour("sleep"), tired);
     assert!(out.done, "{:?}", out.verdict);
     let got: Vec<_> = ev
         .iter()

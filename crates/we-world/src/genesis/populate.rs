@@ -578,6 +578,8 @@ pub fn materialise_household(
         let mut init = r.init;
         let age = r.age0 + elapsed_y;
         init.age = Some(age);
+        // The body of the epoch of the roster, grown to today.
+        init.body_age = Some(r.age0);
         // Only to pass the check of a life longer than the age: `born` and `dies` are set exactly below.
         init.span = Some(r.span.max(age + 1e-6));
         if n == 0 {

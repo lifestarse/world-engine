@@ -331,7 +331,16 @@ fn the_yearly_rows_of_a_far_skip_are_in_time_order() {
 fn the_world_lives_people_eat_work_sleep_talk_and_the_weather_changes() {
     let mut e = full(42, 24);
     let before = alive(&e);
-    assert_eq!(before, 24);
+    let home = e.info().home_site;
+    let at_home = e
+        .god()
+        .state()
+        .people
+        .values()
+        .filter(|p| p.core.alive && p.core.site == home)
+        .count();
+    assert_eq!(at_home, 24);
+    assert!(before > at_home, "the other settlements have people too");
     // Everybody has a sex, a name and a household; several people have work.
     {
         let g = e.god();

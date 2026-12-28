@@ -44,9 +44,17 @@ fn an_offscreen_day_without_a_skill_sheet_is_a_gap() {
             .any(|e| matches!(e, SimEvent::Background { who, .. } if *who == pid))
     };
     assert!(lived(good) && !lived(bad), "{ev:?}");
-    assert_eq!(
-        st.people.get(bad).expect("bad").econ,
-        before,
-        "the refused day moved nothing"
-    );
+    // His meals are paid by themselves: he ate them from his larder (food-land-stocks-13). The refused day moved nothing
+    // else.
+    use we_mind::person::money::goods;
+    let p = st.people.get(bad).expect("bad");
+    let mut want = before;
+    want.stock
+        .apply(
+            &we_mind::person::money::good(goods::PORTION),
+            -i64::from(p.ext.off.had),
+        )
+        .expect("he had what he ate");
+    assert!(p.ext.off.had > 0, "he had his meals");
+    assert_eq!(p.econ, want, "the refused day moved nothing but the meals");
 }

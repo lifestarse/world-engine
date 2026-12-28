@@ -401,7 +401,15 @@ impl NeedCtx<'_> {
                 }
             }
             Need::PlaceHas(set) => {
-                if place_has(facts, set) {
+                // What only strikes a spark lights a fire and heats nothing: a flint in the bag cooks no meat.
+                let hot = || {
+                    let warm: Vec<PropKey> = ["heat_source", "burning"]
+                        .iter()
+                        .filter_map(|p| PropKey::new(*p).ok())
+                        .collect();
+                    props_meet(&facts.place.props, set) || find_tool(facts, &warm, &[]).is_some()
+                };
+                if place_has(facts, set) && (prim != Some(Prim::Heat) || hot()) {
                     Ok(())
                 } else {
                     Err(place_lacks(set))

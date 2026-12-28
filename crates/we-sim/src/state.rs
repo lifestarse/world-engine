@@ -815,6 +815,9 @@ pub struct PersonInit {
     pub relation: Option<Relation>,
     pub head: Option<PersonId>,
     pub age: Option<f64>,
+    /// \[NEW\] The age at which his body is made, below `age`: it then grows to `age`, so that he has the same body whenever
+    /// he is first seen. None = `age`.
+    pub body_age: Option<f64>,
     pub sex: Option<Sex>,
     pub species: Option<SpeciesId>,
     pub occupation: Option<String>,
@@ -844,6 +847,7 @@ impl PersonInit {
             relation: None,
             head: None,
             age: None,
+            body_age: None,
             sex: None,
             species: None,
             occupation: None,
@@ -1149,10 +1153,11 @@ impl WorldState {
         // Heredity from the recorded parents (h2 of stature and build, we-body) needs only their ids: a parent who is not
         // in the world counts too. One recorded parent alone stands at the mother's place, the other counts 0.
         let parents: Vec<PersonId> = [init.mother, init.father].into_iter().flatten().collect();
+        let first = init.body_age.filter(|a| *a < age).unwrap_or(age);
         let body = match we_body::profile::make_profile(
             self.seed,
             pid,
-            kind.human_years(age),
+            kind.human_years(first),
             init.sex,
             None,
             false,
@@ -1161,6 +1166,9 @@ impl WorldState {
             &or.body,
         )
         .and_then(|mut prof| {
+            if first < age {
+                prof = prof.grow(kind.human_years(age))?;
+            }
             prof.pace = pace;
             Body::new(ActorId::Person(pid), self.seed, prof, now, &ctx, &or.body)
         }) {

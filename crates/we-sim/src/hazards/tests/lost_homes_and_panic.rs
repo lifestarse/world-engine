@@ -135,8 +135,12 @@ pub(super) fn a_quake_after_a_household_fire_of_the_same_night_keeps_the_new_hom
             let (mut st, or, both) = couple(seed);
             let (burnt, day, at) = (shared_address(&st, both), today(&st), st.now);
             crate::wide::house_fires(&mut st, &or, site_a(), day, at, 1.0);
+            // Every house burns, each at its own minute: the hosts' house must have burnt before they moved in.
+            let once = |p: &crate::state::Person| {
+                p.core.alive && p.ext.displaced.as_ref().is_some_and(|d| d.from == burnt)
+            };
             both.iter()
-                .all(|p| st.people.get(*p).is_some_and(|p| p.core.alive))
+                .all(|p| st.people.get(*p).is_some_and(once))
                 .then_some((st, or, both, burnt))
         })
         .expect("a couple that survives the fire");
@@ -258,6 +262,10 @@ pub(super) fn the_next_home_is_lost_without_a_rebuilt_place_graph() {
         let mut whole = 0;
         for seed in 61..69 {
             let (mut st, or, _) = calm_village(seed);
+            // Each is a household of his own: nobody is taken in by a neighbour whose house burns later that day.
+            for pid in st.residents(site_a()) {
+                st.people.get_mut(pid).expect("p").core.head = None;
+            }
             let s = st.sites.get_mut(site_a()).expect("site");
             s.local_day = crate::time::SiteDay::unit(day_min, s.lon);
             off_screen(&mut st);

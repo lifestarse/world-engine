@@ -68,7 +68,8 @@ pub use word::WordTrace;
 /// 4: a patronymic or an epithet that cannot be composed is an error; the name used to come back without it.
 ///    A married person who takes the spouse's surname (`MarriageRule::Take`) no longer needs the word of the own
 ///    line, so a birth surname that cannot be composed no longer makes that name an error.
-pub const GENERATOR_VERSION: u32 = 4;
+/// 5: a patronymic whose only direct form is forbidden is joined with the link vowel.
+pub const GENERATOR_VERSION: u32 = 5;
 
 /// RNG domains of this crate (ARCHITECTURE.md 5.3).
 pub mod domains {

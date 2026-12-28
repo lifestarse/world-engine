@@ -331,6 +331,8 @@ fn nobody_is_paid_for_the_years_of_a_far_skip() {
     let today = st.clock_of(me).local(st.now).day.0;
     {
         let p = st.people.get_mut(me).expect("me");
+        // Nobody marries him: a wedding would take his lease.
+        p.core.sex = None;
         p.core.dies = until.saturating_add(Span::minutes(MINUTES_PER_YEAR));
         p.econ.wallet.cash = Money(100 * EACH);
         let job = p.econ.job.as_mut().expect("job");
@@ -1686,45 +1688,58 @@ fn the_split_of_a_skip_does_not_move_a_birth() {
 #[test]
 fn a_settlement_lasts() {
     use we_contracts::{genesis::TechTier, scales::Sex};
+    /// The births, the married woman-years and the yearly growth of a village over 80 years, after 20 in which its first
+    /// generation pairs up.
+    fn village(tech: TechTier, seed: u64) -> (u32, f64, f64) {
+        const YEARS: u32 = 80;
+        let mut or = oracles(false);
+        no_first_cases(&mut or);
+        let mut st = WorldState::new(we_core::id::WorldSeed(seed), Instant::at_minute(10_000));
+        let mut a = crate::state::SiteState::new(site_a(), 45.0, 10.0, st.now, 1440);
+        a.lod = Lod::Statistical;
+        a.set_tech(tech);
+        st.add_site(a);
+        for i in 0..300u32 {
+            let mut init = crate::state::PersonInit::new(format!("p{i}"), site_a());
+            init.age = Some(f64::from(i * 7 % 60));
+            st.add_person(&or, init).expect("person");
+        }
+        crate::homes::assign(&mut st);
+        go(&mut st, &or, &[20 * MINUTES_PER_YEAR]);
+        let n0 = st.residents(site_a()).len() as f64;
+        let (mut births, mut wives) = (0, 0.0);
+        for _ in 0..YEARS {
+            let ev = go(&mut st, &or, &[MINUTES_PER_YEAR]);
+            births += ev
+                .iter()
+                .filter(|(_, e)| matches!(e, SimEvent::PersonBorn { .. }))
+                .count() as u32;
+            let fertile = |p: &Person| {
+                p.core.alive
+                    && p.core.sex == Some(Sex::Female)
+                    && (16.0..45.0).contains(&p.core.age_years(st.now))
+            };
+            wives += st
+                .people
+                .iter()
+                .filter(|(id, p)| fertile(p) && crate::vital::partner_of(&st, *id).is_some())
+                .count() as f64;
+        }
+        let n1 = st.residents(site_a()).len() as f64;
+        (births, wives, we_core::math::ln(n1 / n0) / f64::from(YEARS))
+    }
+    const SEEDS: u64 = 4;
     for (tech, rate) in [(TechTier::Medieval, 0.242), (TechTier::Modern, 0.120)] {
         let (mut births, mut wives, mut growth) = (0u32, 0.0f64, 0.0f64);
-        for seed in 1..=2u64 {
-            let mut or = oracles(false);
-            no_first_cases(&mut or);
-            let mut st = WorldState::new(we_core::id::WorldSeed(seed), Instant::at_minute(10_000));
-            let mut a = crate::state::SiteState::new(site_a(), 45.0, 10.0, st.now, 1440);
-            a.lod = Lod::Statistical;
-            a.set_tech(tech);
-            st.add_site(a);
-            for i in 0..200u32 {
-                let mut init = crate::state::PersonInit::new(format!("p{i}"), site_a());
-                init.age = Some(f64::from(i * 7 % 60));
-                st.add_person(&or, init).expect("person");
-            }
-            crate::homes::assign(&mut st);
-            // The first generation pairs up before anything is counted.
-            go(&mut st, &or, &[20 * MINUTES_PER_YEAR]);
-            let n0 = st.residents(site_a()).len() as f64;
-            for _ in 0..45 {
-                let ev = go(&mut st, &or, &[MINUTES_PER_YEAR]);
-                births += ev
-                    .iter()
-                    .filter(|(_, e)| matches!(e, SimEvent::PersonBorn { .. }))
-                    .count() as u32;
-                let fertile = |p: &Person| {
-                    p.core.alive
-                        && p.core.sex == Some(Sex::Female)
-                        && (16.0..45.0).contains(&p.core.age_years(st.now))
-                };
-                wives += st
-                    .people
-                    .iter()
-                    .filter(|(id, p)| fertile(p) && crate::vital::partner_of(&st, *id).is_some())
-                    .count() as f64;
-            }
-            growth += we_core::math::ln(st.residents(site_a()).len() as f64 / n0) / 90.0;
+        let runs: Vec<_> = (1..=SEEDS)
+            .map(|seed| std::thread::spawn(move || village(tech, seed)))
+            .collect();
+        for run in runs {
+            let (b, w, g) = run.join().expect("a village");
+            (births, wives, growth) = (births + b, wives + w, growth + g / SEEDS as f64);
         }
         let per = f64::from(births) / wives;
+        println!("{tech:?}: {per} births per married woman and year, {growth} a year");
         assert!(
             (per / rate - 1.0).abs() < 0.15,
             "{tech:?}: {per} births per married woman and year, {rate} in the table"
@@ -1752,6 +1767,10 @@ fn the_same_estate_on_every_path() {
                 Some(crate::state::Relation::Wife),
             );
             st.people.get_mut(head).expect("head").core.sex = Some(we_contracts::scales::Sex::Male);
+        }
+        // One roof: what makes them one household.
+        for x in [head, wife] {
+            st.people.get_mut(x).expect("p").ext.home = Some(we_core::id::PlaceId(61));
         }
         st.people.get_mut(head).expect("head").core.dies =
             st.now.saturating_add(Span::minutes(3 * 1440 + 100));
@@ -2008,6 +2027,13 @@ fn a_prisoner_works_nothing_and_eats_the_bread_of_the_law() {
                 ..law_custody(me, now)
             }
         };
+        if !by_law {
+            // He is kept in the house of his captor.
+            let house = we_core::id::PlaceId(61);
+            st.people.get_mut(boss).expect("boss").ext.home = Some(house);
+            st.whereabouts
+                .relocate(ActorId::Person(me), house, None, now);
+        }
         st.society.captives.insert(me, rec);
         let state0 = st.accounts.balance(Party::Polity(PolityId(1))).0;
         let mut ev = go(&mut st, &or, &[10 * 1440]);

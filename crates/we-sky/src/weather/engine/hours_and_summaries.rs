@@ -67,8 +67,14 @@ impl WeatherEngine {
             }
             m1 = m0 - f0 / slope;
         }
-        // What is left of the search (about 1e-10 K) is spread evenly, so the mean is exact.
-        let mut temps: Vec<f64> = rows.iter().map(|a| a.0 - f0).collect();
+        // What is left of the search is spread evenly, so the mean is exact: about 1e-10 K, but up to some 0.01 K on a day whose air passes 0 C, where the latent heat jumps and no m gives the mean.
+        // The vapour goes with the saturation pressure, so the relative humidity stays.
+        for (a, p) in rows.iter_mut().zip(p_hpa) {
+            let t = a.0 - f0;
+            a.1 = (a.1 * (ph::es_hpa(t) / ph::es_hpa(a.0).max(1e-9))).min(0.5 * p);
+            a.0 = t;
+        }
+        let mut temps: Vec<f64> = rows.iter().map(|a| a.0).collect();
         let floor_c = s.t_floor_k - 273.15;
         let low = temps.iter().copied().fold(f64::INFINITY, f64::min);
         if low < floor_c {

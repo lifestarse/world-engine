@@ -27,11 +27,12 @@ fn a_patronymic_that_cannot_be_composed_is_an_error() {
                 && l.morphemes(Slot::Patronymic)[0].first() == Some(&Phoneme::A)
         })
         .expect("a language with a patronymic in a-");
-    let child_of = |father: NameDraft| {
+    let child_in = |s: &NameService, father: NameDraft| {
         let mut r = PersonNameRequest::new(lang, NameKey::Person(1), Sex::M);
         r.father_given = Some(father);
         s.person_name(&EMPTY_TREE, &r)
     };
+    let child_of = |father: NameDraft| child_in(&s, father);
     let given = |p: &[Phoneme]| {
         let display = s.filter().orthography().render(p);
         assert!(!s.filter().text_hit(&display), "{display} is itself clean");
@@ -39,7 +40,19 @@ fn a_patronymic_that_cannot_be_composed_is_an_error() {
         d.phonemes = Some(morph(p));
         d
     };
-    assert!(is_exhausted(child_of(given(&[R, E, B, O])), "patronymic"));
+    // "Reba..." is forbidden: the link vowel and a link consonant part the stem and the morpheme.
+    let parted = child_of(given(&[R, E, B, O])).unwrap();
+    assert!(has_part(&parted, PartRole::Patronymic));
+    // With the stem itself reserved no form is left.
+    let reserved = NameService::new(NamesSettings {
+        reserved_substrings: vec!["reb".into()],
+        ..NamesSettings::default()
+    })
+    .unwrap();
+    assert!(is_exhausted(
+        child_in(&reserved, given(&[R, E, B, O])),
+        "patronymic"
+    ));
     let named = child_of(given(&[R, E, T, O])).unwrap();
     assert!(has_part(&named, PartRole::Patronymic));
     // A father's name from outside the generator has no phonemes: there is no patronymic to compose.
@@ -91,11 +104,7 @@ fn an_epithet_that_cannot_be_composed_is_an_error() {
 fn a_birth_surname_that_cannot_be_composed_fails_only_the_names_that_use_it() {
     let woman = NameKey::Person(1);
     let line = NameKey::Family(2);
-    for marriage in [
-        MarriageRule::Keep,
-        MarriageRule::Take,
-        MarriageRule::Double,
-    ] {
+    for marriage in [MarriageRule::Keep, MarriageRule::Take, MarriageRule::Double] {
         // Limits and a language in which her given name and her husband's surname compose and the
         // surname of her own line does not.
         let (s, lang, spouse) = (4..=12u8)

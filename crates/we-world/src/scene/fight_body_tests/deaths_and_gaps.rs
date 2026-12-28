@@ -41,7 +41,10 @@ pub(super) fn the_cast_of_a_scene_that_starts_later_is_brought_up_to_its_first_m
     e.st.now = start;
     e.run_scenes().unwrap();
     let run = &e.scenes[&id];
-    assert!(run.ready && run.scene.moment == 0, "moment 0 waits for its decision");
+    assert!(
+        run.ready && run.scene.moment == 0,
+        "moment 0 waits for its decision"
+    );
     for p in [a, b] {
         assert_eq!(e.st.people.get(p).unwrap().cursor, start);
     }
@@ -113,7 +116,12 @@ pub(super) fn the_body_tick_takes_a_fighter_under_water_and_up_again() {
     b.profile.swim = 100.0;
     b.profile.apnea_trained = 1.0;
     // Up; put under; still under; up again by his own move.
-    let steps = [("wait", false), ("dive", true), ("wait", true), ("float", false)];
+    let steps = [
+        ("wait", false),
+        ("dive", true),
+        ("wait", true),
+        ("float", false),
+    ];
     for (i, (key, under)) in steps.into_iter().enumerate() {
         if key == "dive" {
             let f = run.scene.fight.as_mut().unwrap();
@@ -156,8 +164,13 @@ pub(super) fn unmade_saves(e: &Engine<MemStore>) -> Vec<String> {
 }
 
 pub(super) fn saver(subject: &str) -> String {
-    let told = subject.strip_prefix("Fight: ").expect("the subject leads with the link");
-    told.split_once(':').expect("the actor, then the reason").0.to_string()
+    let told = subject
+        .strip_prefix("Fight: ")
+        .expect("the subject leads with the link");
+    told.split_once(':')
+        .expect("the actor, then the reason")
+        .0
+        .to_string()
 }
 
 /// Darkness calls for a fear save; a shift that is no number makes the save impossible.
@@ -212,7 +225,10 @@ pub(super) fn a_refused_fear_save_reaches_the_world_and_outlives_the_scene() {
     let (mut e, id, a, b) = pair(SceneKind::Fight);
     all_wait(&mut e, &[a, b]);
     spoil_fear_saves(&mut e, id, &[a, b]);
-    let mut want = vec![ActorId::Person(a).to_string(), ActorId::Person(b).to_string()];
+    let mut want = vec![
+        ActorId::Person(a).to_string(),
+        ActorId::Person(b).to_string(),
+    ];
     want.sort();
     assert_eq!(gap_subjects(&e, SAVE), Vec::<String>::new());
     e.resolve_moment(id).unwrap();
@@ -239,11 +255,7 @@ impl we_links::Link for RefusesStart {
     fn id(&self) -> we_links::LinkId {
         we_links::LinkId::Perception
     }
-    fn scene_start(
-        &self,
-        s: &mut Scene,
-        _w: &mut we_links::LinkWorld<'_>,
-    ) -> Result<(), String> {
+    fn scene_start(&self, s: &mut Scene, _w: &mut we_links::LinkWorld<'_>) -> Result<(), String> {
         s.gap(we_links::LinkId::Perception, "t.start", "x");
         Err("refused".into())
     }
@@ -256,7 +268,10 @@ pub(super) fn a_refused_start_still_tells_its_gaps() {
     e.set_links(Box::leak(Box::new(reg)));
     assert!(matches!(e.open_scene(spec), Err(SceneError::Link(_))));
     assert!(e.scenes.is_empty());
-    assert_eq!(gap_subjects(&e, "t.start"), vec!["Perception: x".to_string()]);
+    assert_eq!(
+        gap_subjects(&e, "t.start"),
+        vec!["Perception: x".to_string()]
+    );
     e.commit(false, false).unwrap();
     let logged = e.god().events_of::<GapReported>().unwrap();
     let logged: Vec<Option<String>> = logged
@@ -301,7 +316,10 @@ pub(super) fn the_body_state_of_an_open_fight_survives_a_save() {
     let sc = &again.scenes[&id].scene;
     assert_eq!(sc.actors[&ca].sheet.body, body);
     assert_eq!(sc.fight.as_ref().unwrap().bodies[&ca].body, body);
-    assert!(sc.actors[&ca].world_body, "his breath stays the world body's");
+    assert!(
+        sc.actors[&ca].world_body,
+        "his breath stays the world body's"
+    );
 }
 
 #[test]
@@ -344,8 +362,10 @@ pub(super) fn the_fight_rows_of_a_moment_tell_the_causes_of_its_deaths() {
         row("died", Some("asphyxia"), 2),
     ]);
     let want = [(2, "shock"), (3, "drowning")];
-    let want: BTreeMap<ActorId, String> =
-        want.into_iter().map(|(n, c)| (a(n), c.to_string())).collect();
+    let want: BTreeMap<ActorId, String> = want
+        .into_iter()
+        .map(|(n, c)| (a(n), c.to_string()))
+        .collect();
     assert_eq!(told, want);
     assert_eq!(link_death_code(&DeathCause::Other("fall".into())), "fall");
 }
@@ -356,7 +376,10 @@ impl we_links::Link for KillsByShock {
     }
     fn resolve(&self, s: &mut Scene, _m: &Moves) -> Result<Vec<SceneEvent>, String> {
         let f = s.fight.as_mut().ok_or("no fight")?;
-        f.status.entry(self.0).or_default().insert(FightStatus::Dead);
+        f.status
+            .entry(self.0)
+            .or_default()
+            .insert(FightStatus::Dead);
         s.actors.get_mut(&self.0).ok_or("nobody")?.alive = false;
         let died = SceneEventKind::Fight {
             code: we_fight::Code::Died.key().into(),
@@ -378,12 +401,21 @@ impl we_links::Link for KillsByShock {
 /// The log names what the body of the killed died of, not the word of the fight.
 #[test]
 pub(super) fn a_shock_death_is_recorded_by_the_cause_of_the_body() {
-    let (mut e, id, _, c) = pair(SceneKind::Fight);
+    let (mut e, id, a, c) = pair(SceneKind::Fight);
+    // Nobody acts: the only link of this test has no actions.
+    all_wait(&mut e, &[a, c]);
     let kills = KillsByShock(ActorId::Person(c));
     let reg = we_links::LinkRegistry::build(vec![Box::new(kills)]).unwrap();
     e.set_links(Box::leak(Box::new(reg)));
     // No wound on the body: the shock was one of its lost blood.
-    e.st.people.get_mut(c).unwrap().body.as_mut().unwrap().wounds.clear();
+    e.st.people
+        .get_mut(c)
+        .unwrap()
+        .body
+        .as_mut()
+        .unwrap()
+        .wounds
+        .clear();
     e.resolve_moment(id).unwrap();
     let own = Some(we_body::types::DeathCause::BloodLoss);
     assert_eq!(body(&e, c).vit.death_cause, own);

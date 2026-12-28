@@ -21,45 +21,144 @@ pub const SQRT_2PI: f64 = 2.506_628_274_631_000_2;
 pub const DEG_TO_RAD: f64 = PI / 180.0;
 pub const RAD_TO_DEG: f64 = 180.0 / PI;
 
-#[inline] pub fn sin(x: f64) -> f64 { libm::sin(x) }
-#[inline] pub fn cos(x: f64) -> f64 { libm::cos(x) }
-#[inline] pub fn tan(x: f64) -> f64 { libm::tan(x) }
-#[inline] pub fn asin(x: f64) -> f64 { libm::asin(x) }
-#[inline] pub fn acos(x: f64) -> f64 { libm::acos(x) }
-#[inline] pub fn atan(x: f64) -> f64 { libm::atan(x) }
-#[inline] pub fn atan2(y: f64, x: f64) -> f64 { libm::atan2(y, x) }
-#[inline] pub fn sinh(x: f64) -> f64 { libm::sinh(x) }
-#[inline] pub fn cosh(x: f64) -> f64 { libm::cosh(x) }
-#[inline] pub fn tanh(x: f64) -> f64 { libm::tanh(x) }
-#[inline] pub fn asinh(x: f64) -> f64 { libm::asinh(x) }
-#[inline] pub fn acosh(x: f64) -> f64 { libm::acosh(x) }
-#[inline] pub fn atanh(x: f64) -> f64 { libm::atanh(x) }
+#[inline]
+pub fn sin(x: f64) -> f64 {
+    libm::sin(x)
+}
+#[inline]
+pub fn cos(x: f64) -> f64 {
+    libm::cos(x)
+}
+#[inline]
+pub fn tan(x: f64) -> f64 {
+    libm::tan(x)
+}
+#[inline]
+pub fn asin(x: f64) -> f64 {
+    libm::asin(x)
+}
+#[inline]
+pub fn acos(x: f64) -> f64 {
+    libm::acos(x)
+}
+#[inline]
+pub fn atan(x: f64) -> f64 {
+    libm::atan(x)
+}
+#[inline]
+pub fn atan2(y: f64, x: f64) -> f64 {
+    libm::atan2(y, x)
+}
+#[inline]
+pub fn sinh(x: f64) -> f64 {
+    libm::sinh(x)
+}
+#[inline]
+pub fn cosh(x: f64) -> f64 {
+    libm::cosh(x)
+}
+#[inline]
+pub fn tanh(x: f64) -> f64 {
+    libm::tanh(x)
+}
+#[inline]
+pub fn asinh(x: f64) -> f64 {
+    libm::asinh(x)
+}
+#[inline]
+pub fn acosh(x: f64) -> f64 {
+    libm::acosh(x)
+}
+#[inline]
+pub fn atanh(x: f64) -> f64 {
+    libm::atanh(x)
+}
 /// Exact IEEE rounding operations (no libm involved), re-exported so every crate has one path.
-#[inline] pub fn floor(x: f64) -> f64 { x.floor() }
-#[inline] pub fn ceil(x: f64) -> f64 { x.ceil() }
-#[inline] pub fn trunc(x: f64) -> f64 { x.trunc() }
-#[inline] pub fn round(x: f64) -> f64 { x.round() }
-#[inline] pub fn exp(x: f64) -> f64 { libm::exp(x) }
-#[inline] pub fn exp_m1(x: f64) -> f64 { libm::expm1(x) }
-#[inline] pub fn ln(x: f64) -> f64 { libm::log(x) }
-#[inline] pub fn ln_1p(x: f64) -> f64 { libm::log1p(x) }
-#[inline] pub fn log10(x: f64) -> f64 { libm::log10(x) }
-#[inline] pub fn log2(x: f64) -> f64 { libm::log2(x) }
-#[inline] pub fn powf(x: f64, y: f64) -> f64 { libm::pow(x, y) }
-#[inline] pub fn cbrt(x: f64) -> f64 { libm::cbrt(x) }
-#[inline] pub fn hypot(x: f64, y: f64) -> f64 { libm::hypot(x, y) }
-#[inline] pub fn erf(x: f64) -> f64 { libm::erf(x) }
-#[inline] pub fn erfc(x: f64) -> f64 { libm::erfc(x) }
+#[inline]
+pub fn floor(x: f64) -> f64 {
+    x.floor()
+}
+#[inline]
+pub fn ceil(x: f64) -> f64 {
+    x.ceil()
+}
+#[inline]
+pub fn trunc(x: f64) -> f64 {
+    x.trunc()
+}
+#[inline]
+pub fn round(x: f64) -> f64 {
+    x.round()
+}
+#[inline]
+pub fn exp(x: f64) -> f64 {
+    libm::exp(x)
+}
+#[inline]
+pub fn exp_m1(x: f64) -> f64 {
+    libm::expm1(x)
+}
+#[inline]
+pub fn ln(x: f64) -> f64 {
+    libm::log(x)
+}
+#[inline]
+pub fn ln_1p(x: f64) -> f64 {
+    libm::log1p(x)
+}
+#[inline]
+pub fn log10(x: f64) -> f64 {
+    libm::log10(x)
+}
+#[inline]
+pub fn log2(x: f64) -> f64 {
+    libm::log2(x)
+}
+#[inline]
+pub fn powf(x: f64, y: f64) -> f64 {
+    libm::pow(x, y)
+}
+#[inline]
+pub fn cbrt(x: f64) -> f64 {
+    libm::cbrt(x)
+}
+#[inline]
+pub fn hypot(x: f64, y: f64) -> f64 {
+    libm::hypot(x, y)
+}
+#[inline]
+pub fn erf(x: f64) -> f64 {
+    libm::erf(x)
+}
+#[inline]
+pub fn erfc(x: f64) -> f64 {
+    libm::erfc(x)
+}
 /// ln |Gamma(x)|.
-#[inline] pub fn ln_gamma(x: f64) -> f64 { libm::lgamma(x) }
+#[inline]
+pub fn ln_gamma(x: f64) -> f64 {
+    libm::lgamma(x)
+}
 /// Gamma(x). A pole (0, -1, -2, ...) gives an infinite value or NaN.
-#[inline] pub fn gamma(x: f64) -> f64 { libm::tgamma(x) }
+#[inline]
+pub fn gamma(x: f64) -> f64 {
+    libm::tgamma(x)
+}
 /// Degrees to radians (one multiplication).
-#[inline] pub fn to_rad(deg: f64) -> f64 { deg * DEG_TO_RAD }
+#[inline]
+pub fn to_rad(deg: f64) -> f64 {
+    deg * DEG_TO_RAD
+}
 /// Radians to degrees (one multiplication).
-#[inline] pub fn to_deg(rad: f64) -> f64 { rad * RAD_TO_DEG }
+#[inline]
+pub fn to_deg(rad: f64) -> f64 {
+    rad * RAD_TO_DEG
+}
 /// Square root (IEEE, correctly rounded).
-#[inline] pub fn sqrt(x: f64) -> f64 { x.sqrt() }
+#[inline]
+pub fn sqrt(x: f64) -> f64 {
+    x.sqrt()
+}
 
 /// x^n by repeated squaring (exact sequence of multiplications; negative n gives 1 / x^|n|).
 pub fn powi(x: f64, n: i32) -> f64 {
@@ -90,19 +189,33 @@ pub fn norm_cdf(z: f64) -> f64 {
 #[allow(clippy::excessive_precision)] // Acklam's published coefficients, kept verbatim
 pub fn norm_inv(p: f64) -> f64 {
     const A: [f64; 6] = [
-        -3.969_683_028_665_376e1, 2.209_460_984_245_205e2, -2.759_285_104_469_687e2,
-        1.383_577_518_672_690e2, -3.066_479_806_614_716e1, 2.506_628_277_459_239,
+        -3.969_683_028_665_376e1,
+        2.209_460_984_245_205e2,
+        -2.759_285_104_469_687e2,
+        1.383_577_518_672_690e2,
+        -3.066_479_806_614_716e1,
+        2.506_628_277_459_239,
     ];
     const B: [f64; 5] = [
-        -5.447_609_879_822_406e1, 1.615_858_368_580_409e2, -1.556_989_798_598_866e2,
-        6.680_131_188_771_972e1, -1.328_068_155_288_572e1,
+        -5.447_609_879_822_406e1,
+        1.615_858_368_580_409e2,
+        -1.556_989_798_598_866e2,
+        6.680_131_188_771_972e1,
+        -1.328_068_155_288_572e1,
     ];
     const C: [f64; 6] = [
-        -7.784_894_002_430_293e-3, -3.223_964_580_411_365e-1, -2.400_758_277_161_838,
-        -2.549_732_539_343_734, 4.374_664_141_464_968, 2.938_163_982_698_783,
+        -7.784_894_002_430_293e-3,
+        -3.223_964_580_411_365e-1,
+        -2.400_758_277_161_838,
+        -2.549_732_539_343_734,
+        4.374_664_141_464_968,
+        2.938_163_982_698_783,
     ];
     const D: [f64; 4] = [
-        7.784_695_709_041_462e-3, 3.224_671_290_700_398e-1, 2.445_134_137_142_996, 3.754_408_661_907_416,
+        7.784_695_709_041_462e-3,
+        3.224_671_290_700_398e-1,
+        2.445_134_137_142_996,
+        3.754_408_661_907_416,
     ];
     const P_LOW: f64 = 0.024_25;
     if p.is_nan() {
@@ -147,12 +260,29 @@ pub fn round_half_even(x: f64) -> f64 {
     x.round_ties_even()
 }
 
+/// The powers of ten `round_to` works with directly; each is exact.
+const POW10: [f64; 10] = [1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9];
+
 /// Round to `decimals` places, half-even on the exact decimal value of x (as Python's round).
 /// Uses Rust's exact float formatting, which is correctly rounded with ties to even.
 pub fn round_to(x: f64, decimals: u32) -> f64 {
     if !x.is_finite() || decimals > 340 {
         return x;
     }
+    // Far enough from a tie the product decides the last digit, and the quotient of two exact numbers is the
+    // nearest float to the decimal, as the parse gives.
+    if let Some(p) = POW10.get(decimals as usize) {
+        let y = x * p;
+        if y.abs() < 1e12 && ((y - y.floor()) - 0.5).abs() > 1e-3 {
+            let v = y.round_ties_even() / p;
+            return if v == 0.0 { 0.0 } else { v };
+        }
+    }
+    round_to_by_text(x, decimals)
+}
+
+/// `round_to` through the exact decimal text of x.
+fn round_to_by_text(x: f64, decimals: u32) -> f64 {
     let s = format!("{:.*}", decimals as usize, x);
     let v: f64 = s.parse().unwrap_or(x);
     if v == 0.0 {
@@ -273,7 +403,10 @@ pub fn finite(x: f64, field: &'static str) -> Result<f64, InvalidInput> {
     if x.is_finite() {
         Ok(x)
     } else {
-        Err(InvalidInput { field, reason: InvalidReason::NonFinite })
+        Err(InvalidInput {
+            field,
+            reason: InvalidReason::NonFinite,
+        })
     }
 }
 
@@ -281,7 +414,10 @@ pub fn finite(x: f64, field: &'static str) -> Result<f64, InvalidInput> {
 pub fn in_range(x: f64, lo: f64, hi: f64, field: &'static str) -> Result<f64, InvalidInput> {
     let x = finite(x, field)?;
     if x < lo || x > hi {
-        return Err(InvalidInput { field, reason: InvalidReason::OutOfRange { lo, hi, got: x } });
+        return Err(InvalidInput {
+            field,
+            reason: InvalidReason::OutOfRange { lo, hi, got: x },
+        });
     }
     Ok(x)
 }
@@ -373,7 +509,10 @@ pub fn interp_linear(xs: &[f64], ys: &[f64], x: f64) -> f64 {
     if x >= xs[n - 1] {
         return ys[n - 1];
     }
-    let i = xs[..n].partition_point(|&v| v <= x).saturating_sub(1).min(n - 2);
+    let i = xs[..n]
+        .partition_point(|&v| v <= x)
+        .saturating_sub(1)
+        .min(n - 2);
     let (x0, x1, y0, y1) = (xs[i], xs[i + 1], ys[i], ys[i + 1]);
     if x1 == x0 {
         return y0;
@@ -486,6 +625,30 @@ pub fn rk4_step<const N: usize>(
 mod tests {
     use super::*;
 
+    /// The short way of `round_to` gives the bits of the exact text, also near and on the ties.
+    #[test]
+    fn round_to_is_the_exact_text() {
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        for i in 0..200_000u32 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let d = i % 10;
+            let unit = (x >> 11) as f64 / (1u64 << 53) as f64;
+            let wide = (unit - 0.5) * powi(10.0, (i % 14) as i32);
+            let tie = ((x % 200_001) as f64 - 100_000.0 + 0.5) / powi(10.0, d as i32);
+            for v in [wide, tie, tie.next_up(), tie.next_down()] {
+                let (got, want) = (round_to(v, d), round_to_by_text(v, d));
+                assert_eq!(
+                    got.to_bits(),
+                    want.to_bits(),
+                    "{v:?} to {d}: {got:?} {want:?}"
+                );
+            }
+        }
+        assert_eq!(round_to(-0.2, 0).to_bits(), 0.0f64.to_bits());
+    }
+
     /// Stored table of libm values: exact bit patterns, frozen with the pinned `libm = "=0.2.16"`
     /// (see `LIBM_VERSION`). libm is a pure-Rust port of musl, so these hold on every platform. The
     /// table includes hard arguments (huge sin/cos inputs, pow near 1, lgamma near poles and 1, 2).
@@ -518,13 +681,33 @@ mod tests {
             ("sin_big", sin(1e22), 0xbfeb453ab76bf397),
             ("cos_big", cos(1e22), 0x3fe0be2cef01c8f4),
             ("sin_huge", sin(1.0e300), 0xbfea2c16b010e385),
-            ("cos_pi2", cos(core::f64::consts::FRAC_PI_2), 0x3c91a62633145c07),
+            (
+                "cos_pi2",
+                cos(core::f64::consts::FRAC_PI_2),
+                0x3c91a62633145c07,
+            ),
             ("sin_near_pi", sin(PI), 0x3ca1a62633145c07),
-            ("tan_near_pi2", tan(core::f64::consts::FRAC_PI_2), 0x434d02967c31cdb5),
-            ("pow_near_1", powf(1.000_000_000_000_1, 1.0e15), 0x48f1ce06091c0e91),
-            ("pow_frac", powf(0.999_999_999_9, -3.5e9), 0x3ff6b480378a1905),
+            (
+                "tan_near_pi2",
+                tan(core::f64::consts::FRAC_PI_2),
+                0x434d02967c31cdb5,
+            ),
+            (
+                "pow_near_1",
+                powf(1.000_000_000_000_1, 1.0e15),
+                0x48f1ce06091c0e91,
+            ),
+            (
+                "pow_frac",
+                powf(0.999_999_999_9, -3.5e9),
+                0x3ff6b480378a1905,
+            ),
             ("pow_big", powf(10.0, 300.5), 0x7e52e34f399a87bc),
-            ("lgamma_pole_neg", ln_gamma(-2.000_000_001), 0x403407b5d9ccd94d),
+            (
+                "lgamma_pole_neg",
+                ln_gamma(-2.000_000_001),
+                0x403407b5d9ccd94d,
+            ),
             ("lgamma_near0", ln_gamma(1.0e-300), 0x4085963447f87fb5),
             ("lgamma_near1", ln_gamma(1.000_000_01), 0xbe38ca8da01572ee),
             ("lgamma_near2", ln_gamma(2.000_000_01), 0x3e3228901c5036c0),
@@ -538,7 +721,12 @@ mod tests {
             ("atan2_neg0", atan2(-0.0, -1.0), 0xc00921fb54442d18),
         ];
         for (name, got, want) in cases {
-            assert_eq!(got.to_bits(), *want, "{name}: {got} (0x{:016x}) vs 0x{want:016x}", got.to_bits());
+            assert_eq!(
+                got.to_bits(),
+                *want,
+                "{name}: {got} (0x{:016x}) vs 0x{want:016x}",
+                got.to_bits()
+            );
         }
         // The decimal reference values of the original table still agree to the bit.
         assert_eq!(sin(1.0), 0.841_470_984_807_896_5);
@@ -563,7 +751,11 @@ mod tests {
         assert_eq!(div_floor(7, -2), -4);
         assert_eq!(div_floor(-7, -2), 3);
         assert_eq!(div_floor(5, 0), 0);
-        assert_eq!(div_floor(i64::MIN, -1), i64::MAX, "saturates instead of overflowing");
+        assert_eq!(
+            div_floor(i64::MIN, -1),
+            i64::MAX,
+            "saturates instead of overflowing"
+        );
         assert_eq!(div_floor(i64::MIN, 1), i64::MIN);
         assert_eq!(div_floor(i64::MAX, -1), -i64::MAX);
         assert_eq!(mod_floor(i64::MIN, -1), 0);
@@ -575,7 +767,20 @@ mod tests {
 
     #[test]
     fn norm_inv_and_cdf() {
-        for &p in &[1e-12, 1e-6, 0.01, 0.024, 0.1, 0.3, 0.5, 0.7, 0.9, 0.976, 0.99, 1.0 - 1e-6] {
+        for &p in &[
+            1e-12,
+            1e-6,
+            0.01,
+            0.024,
+            0.1,
+            0.3,
+            0.5,
+            0.7,
+            0.9,
+            0.976,
+            0.99,
+            1.0 - 1e-6,
+        ] {
             let z = norm_inv(p);
             assert!((norm_cdf(z) - p).abs() < 1e-13 * p.max(1e-3), "p={p} z={z}");
         }
@@ -587,7 +792,15 @@ mod tests {
 
     #[test]
     fn integer_division_rounds_half_even() {
-        for (n, d, want) in [(5, 2, 2), (7, 2, 4), (50, 20, 2), (70, 20, 4), (0, 3, 0), (1, 3, 0), (2, 3, 1)] {
+        for (n, d, want) in [
+            (5, 2, 2),
+            (7, 2, 4),
+            (50, 20, 2),
+            (70, 20, 4),
+            (0, 3, 0),
+            (1, 3, 0),
+            (2, 3, 1),
+        ] {
             assert_eq!(div_half_even(n, d), want, "{n}/{d}");
         }
         assert_eq!(div_half_even(u64::MAX, 1), u64::MAX);
@@ -644,7 +857,10 @@ mod tests {
     #[test]
     fn validation() {
         assert!(finite(1.0, "x").is_ok());
-        assert_eq!(finite(f64::NAN, "x").unwrap_err().reason, InvalidReason::NonFinite);
+        assert_eq!(
+            finite(f64::NAN, "x").unwrap_err().reason,
+            InvalidReason::NonFinite
+        );
         assert!(share(1.0, "s").is_ok());
         assert!(share(1.5, "s").is_err());
         assert!(in_range(-0.1, 0.0, 1.0, "r").is_err());
@@ -654,9 +870,16 @@ mod tests {
     fn ordf64() {
         assert!(OrdF64::new(f64::NAN).is_none());
         assert_eq!(OrdF64::new(-0.0), OrdF64::new(0.0));
-        let mut v = [OrdF64::new(3.0).unwrap(), OrdF64::new(-1.0).unwrap(), OrdF64::new(2.0).unwrap()];
+        let mut v = [
+            OrdF64::new(3.0).unwrap(),
+            OrdF64::new(-1.0).unwrap(),
+            OrdF64::new(2.0).unwrap(),
+        ];
         v.sort();
-        assert_eq!(v.iter().map(|x| x.get()).collect::<Vec<_>>(), vec![-1.0, 2.0, 3.0]);
+        assert_eq!(
+            v.iter().map(|x| x.get()).collect::<Vec<_>>(),
+            vec![-1.0, 2.0, 3.0]
+        );
         assert!(serde_json::from_str::<OrdF64>("1.5").is_ok());
     }
 

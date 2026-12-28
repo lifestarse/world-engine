@@ -61,11 +61,12 @@ impl<S: EventStore> Engine<S> {
     /// The observation of a controller at the current instant (ARCHITECTURE.md 9.4). Outside a
     /// decision point the observation is built on a copy of the session, so that looking never
     /// changes the world's fingerprint; at a decision point a change of the session (new handles,
-    /// a new menu) is logged as `Observed`.
+    /// a new menu) is logged as `Observed` and committed, as every input (`ControlError::Commit` when that fails).
     pub fn observe(&mut self, c: ControllerId) -> Result<Observation, ControlError> {
         let (obs, changed) = self.observe_session(c, true)?;
         if changed {
             self.emit(WorldEvent::Observed { controller: c });
+            self.commit_input().map_err(ControlError::Commit)?;
         }
         Ok(obs)
     }

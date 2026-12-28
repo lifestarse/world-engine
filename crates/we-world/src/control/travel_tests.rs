@@ -48,6 +48,8 @@ fn two_towns() -> (Engine<MemStore>, PersonId, ControllerId, SiteId) {
     e.st.add_site(town);
     e.or.trips = Some(Arc::new(OneRoad));
     let c = e.attach(who, ControlMode::External).expect("attach");
+    // Genesis watches the home settlement; here only the traveller keeps a settlement in focus.
+    e.watch(home, false).expect("unwatch");
     e.run_until_decision(Span::std_days(1)).expect("run");
     assert_eq!(e.waiting(), vec![c]);
     // The second settlement is in no row of the record: a snapshot holds it.
@@ -88,8 +90,7 @@ fn arrives(e: &mut Engine<MemStore>, who: PersonId, c: ControllerId, home: SiteI
     let j = journey(e, who).expect("he is under way");
     assert_eq!((j.from, j.to), (home, to));
     let left = j.arrive.since(e.now());
-    e.run_until_decision(left + Span::std_days(1))
-        .expect("run");
+    e.run_until_decision(left + Span::std_days(1)).expect("run");
     assert_eq!((e.waiting(), e.now()), (vec![c], j.arrive));
     let p = e.st.people.get(who).expect("the traveller");
     assert!(p.is_at(to) && p.home_site() == home);

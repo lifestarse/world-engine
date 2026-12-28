@@ -347,9 +347,9 @@ pub(super) fn a_death_has_the_moment_its_roll_gives() {
     // -ln 0.7 = 0.35667 of the one hazard of the year
     let t = death_time(&[(1.0, 0.0, 1.0)], 0.3).expect("dies");
     assert!((t - 0.356_675).abs() < 1e-6, "{t}");
-    // 0.5 is gathered by 0.5, then the rate is 2: 0.5 + (0.91629 - 0.5) / 2
+    // 0.5 is gathered by 0.5, then the rate is 1 + 2 = 3: 0.5 + (0.91629 - 0.5) / 3
     let t = death_time(&[(1.0, 0.0, 1.0), (1.0, 0.5, 1.0)], 0.6).expect("dies");
-    assert!((t - 0.708_145).abs() < 1e-6, "{t}");
+    assert!((t - 0.638_764).abs() < 1e-6, "{t}");
     let (a, b) = (minute(100), minute(200));
     assert_eq!(
         in_window(minute(150).saturating_add(Span::ms(1)), a, b),

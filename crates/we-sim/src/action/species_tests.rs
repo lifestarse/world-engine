@@ -278,16 +278,20 @@ fn the_road_of_a_slow_species_is_long() {
             .clone()
     };
     assert_eq!(profile(&st, slow).pace, 0.015);
-    // The same body but for the pace.
+    // The same body but for the pace, as thirsty as the other.
     let mut same = profile(&st, human);
     same.pace = 0.015;
-    st.people
-        .get_mut(slow)
+    let needs = st
+        .people
+        .get(human)
         .unwrap()
         .body
-        .as_mut()
+        .as_ref()
         .unwrap()
-        .profile = same;
+        .needs
+        .clone();
+    let b = st.people.get_mut(slow).unwrap().body.as_mut().unwrap();
+    (b.profile, b.needs) = (same, needs);
     let [a, b] = [human, slow].map(|p| level_ms(&st, &or, p, now).unwrap());
     assert!((b / a - 0.015).abs() < 1e-12, "{b} / {a}");
     let minutes = (1000.0 / (b * 60.0 * TRAVEL_DAY_SHARE)).ceil();

@@ -136,7 +136,7 @@ pub(super) fn a_social_state_with_values_is_a_gap() {
 }
 
 /// s13 6.3.7: a thing handed over is in the other's hand. It becomes his only by a gift of what was
-/// the giver's; a loan, a hand-over and a thing of a third person keep the owner.
+/// the giver's; a loan and a hand-over keep the owner, and what is a third person's nobody can make a gift of.
 #[test]
 pub(super) fn only_a_gift_of_an_own_thing_changes_its_owner() {
     use we_contracts::control::{EntityRef, Handle};
@@ -171,13 +171,20 @@ pub(super) fn only_a_gift_of_an_own_thing_changes_its_owner() {
             .insert(Role::Recipient, EntityRef::Stranger(Handle(h)));
         f.due_days = (class == "things_exchange.lend").then_some(3);
         let r = e.dispatch_free_in(c, who, &f, None, None);
-        assert!(r.done, "{class}: {r:?} gaps {:?}", e.st.gaps);
+        let refused = class == "things_exchange.gift" && owner != me;
+        let why = refused.then_some(we_contracts::scales::RefuseReason::ThingUnfit);
+        assert_eq!(
+            (r.done, r.refusal),
+            (!refused, why),
+            "{class}, owner {owner:?}: {r:?} gaps {:?}",
+            e.st.gaps
+        );
         let it = e.st.items.get(bread).unwrap();
         assert_eq!(
             it.at,
             ItemAt::Person {
                 slot: PersonSlot::Hand,
-                holder: to
+                holder: if refused { me } else { to }
             },
             "{class}"
         );

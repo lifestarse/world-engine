@@ -507,13 +507,14 @@ fn who_fled_a_lost_home_sleeps_in_the_new_one() {
 }
 
 /// Review fix (spec-mind-perc:F4): the survivors of a household fire are frightened after they got
-/// their new addresses, so who panics breaks off its action at once when the hosts' house stands.
+/// their new addresses, so who panics breaks off its action at once when the hosts' house stands. The loss is given with
+/// a strong threat: an ordinary home fire, which kills one in 230, frightens too little for a panic (fire-buildings-10).
 #[test]
 fn a_panic_after_a_household_fire_breaks_off_for_the_hosts() {
+    use we_hazards::local::{Displaced, HazardCause, WorldEffect};
     let or = oracles(false);
     let (mut base, ids) = on_the_street(31, &or);
-    // The fire frightens only who is inside the burning home when it breaks out, up to a day before the
-    // pass (DECISIONS 65): everybody has been at home since days before.
+    // Everybody has been at home since days before.
     let since = base.now.saturating_add(Span::std_days(-3));
     for pid in &ids {
         let inside = home(&base, *pid);
@@ -524,13 +525,33 @@ fn a_panic_after_a_household_fire_breaks_off_for_the_hosts() {
     let mut to_hosts = 0;
     for k in 0..200 {
         let mut st = base.clone();
-        // the dice are keyed by the day (which houses burn) and the minute (who panics)
+        // the dice of the panic are keyed by the minute
         let at = st.now.saturating_add(Span::minutes(k));
         let late = at.minute().0 + 600;
         for pid in &ids {
             st.people.get_mut(*pid).expect("p").plan.busy_until = late;
         }
-        crate::wide::house_fires(&mut st, &or, site_a(), LocalDay(day.0 + k), at, 0.4);
+        let burnt = home(&base, ids[k as usize % ids.len()]);
+        let event = format!("house_fire.test.{k}");
+        let mut fx = Vec::new();
+        for who in ids.iter().copied().filter(|p| home(&base, *p) == burnt) {
+            fx.push(WorldEffect::Threat {
+                event: event.clone(),
+                person: who,
+                lethality: 0.5,
+            });
+            fx.push(WorldEffect::Displaced {
+                event: event.clone(),
+                person: who,
+                displaced: Displaced {
+                    day: day.0,
+                    cause: HazardCause::HouseFire,
+                    home: Some(burnt),
+                },
+                inside: true,
+            });
+        }
+        crate::hazards::apply_world_effects(&mut st, &or, site_a(), day, at, &fx);
         let acting = crate::agents::actors(&st, Some(site_a()));
         for me in ids.iter().filter(|p| acting.contains(p)) {
             let p = st.people.get(*me).expect("p");

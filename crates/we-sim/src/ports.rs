@@ -608,6 +608,11 @@ mod tests {
                 (&in_hand(you), after),
                 "owner before: {owner:?}"
             );
+            // His hands are free again for the next loaf.
+            st.items.get_mut(item).expect("item").at = ItemAt::Person {
+                slot: PersonSlot::Bag,
+                holder: you,
+            };
         }
     }
 

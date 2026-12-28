@@ -39,8 +39,6 @@ use we_core::units::Money;
 use we_names::{LanguageId, NameKey, NameKind, NameRequest, NameService};
 
 pub const CITY_PEOPLE_PER_KM2: f64 = 3000.0;
-/// Below this rural density the place is wilderness.
-pub const WILD_PEOPLE_PER_KM2: f64 = 1.0;
 /// A rural spot gathers people from this area.
 pub const RURAL_REACH_KM2: f64 = 25.0;
 /// A rural spot never becomes a town.

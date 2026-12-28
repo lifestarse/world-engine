@@ -1634,9 +1634,9 @@ fn a_whetted_edge_strikes_as_another_weapon_of_the_same_name() {
             advantage: 0,
             disadvantage: 0,
             defense_disadvantage: 0,
-            // Mail takes the blow into the range where the depth of the cut decides; on bare skin a sword cuts to
-            // the highest grade either way.
-            armor: vec![wkey("mail")],
+            // A gambeson takes 60 J of the 144 J of the blow, so the depth of the cut decides; mail (250 J) stops
+            // it whatever the edge, and on bare skin a sword cuts to the highest grade either way.
+            armor: vec![wkey("gambeson")],
             distance_m: 1.0,
             sharp,
         };

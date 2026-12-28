@@ -250,7 +250,8 @@ fn the_configured_elasticity_prices_a_drought() {
     let run = |elasticity: Option<f64>| {
         let (mut st, mut or, _) = calm_village(69);
         or.cfg.hazards.grain_demand_elasticity = elasticity;
-        let day = today(&st);
+        // today began before the world did
+        let day = LocalDay(today(&st).0 + 1);
         let s = st.sites.get_mut(site_a()).expect("site");
         let start = day.0 * i64::from(s.day_min());
         let data = hz::HazardKind::Drought {
@@ -644,13 +645,9 @@ fn a_resident_without_an_address_is_displaced_and_rehoused() {
 #[test]
 fn a_loss_without_any_address_is_a_gap() {
     let (mut st, or, _) = calm_village(61);
-    // the head of the first in id order is itself a member of a household, placed later
+    // heads that name each other in a circle give nobody a home
     let ids = st.residents(site_a());
-    for (pid, head) in [
-        (ids[0], Some(ids[1])),
-        (ids[1], Some(ids[2])),
-        (ids[2], None),
-    ] {
+    for (pid, head) in [(ids[0], Some(ids[1])), (ids[1], Some(ids[0]))] {
         st.people.get_mut(pid).expect("p").core.head = head;
     }
     st.people.get_mut(ids[0]).expect("p").ext.address = None;
@@ -695,7 +692,10 @@ fn couple(seed: u64) -> (WorldState, WorldOracles, [PersonId; 2]) {
             .expect("resident")
     };
     let both = [find(Relation::Head), find(Relation::Mother)];
-    st.people.get_mut(both[1]).expect("p").core.relation = Some(Relation::Wife);
+    let wife = st.people.get_mut(both[1]).expect("p");
+    wife.core.relation = Some(Relation::Wife);
+    // Only who has no address gets one: she moves in with her husband.
+    wife.ext.address = None;
     crate::homes::assign(&mut st);
     live_in(&mut st, &both, PlaceId(900));
     (st, or, both)
@@ -928,8 +928,8 @@ fn things_at(st: &WorldState, place: PlaceId) -> Vec<(String, ItemState)> {
         .collect()
 }
 
-/// One event of the afternoon of tomorrow, applied whole; None when one of the family died or is hurt in it, so that
-/// what they keep is a matter of the goods alone.
+/// One event of the afternoon of tomorrow, applied whole; None when one of the family died in it, so that
+/// what they keep is a matter of the goods alone. Who was in a fallen house is hurt.
 fn afternoon(
     seed: u64,
     name: &str,
@@ -959,11 +959,9 @@ fn afternoon(
             .expect("event"),
     );
     let rows = strike_one(&mut st, &or, site_a(), &ev, at, away, true);
-    let whole = both.iter().all(|p| {
-        st.people
-            .get(*p)
-            .is_some_and(|p| p.core.alive && p.body.as_ref().is_some_and(|b| b.wounds.is_empty()))
-    });
+    let whole = both
+        .iter()
+        .all(|p| st.people.get(*p).is_some_and(|p| p.core.alive));
     whole.then_some((st, rows, both))
 }
 

@@ -22,6 +22,13 @@ pub(super) fn own_life(st: &mut WorldState, site: SiteId, at: Instant) -> Vec<Si
     own_life_of(st, &people, at)
 }
 
+/// \[NEW\] `own_life` for a settlement that comes back from a far skip: who was born or moved in it knows his home and trade
+/// at the return, not from the next midnight on.
+pub fn own_life_on_return(st: &mut WorldState, site: SiteId) -> Vec<SimEvent> {
+    let at = st.now;
+    own_life(st, site, at)
+}
+
 /// \[NEW\] `own_life` for some people, each at the settlement he is in: also for who has just moved.
 pub(crate) fn own_life_of(st: &mut WorldState, people: &[PersonId], at: Instant) -> Vec<SimEvent> {
     use we_perception::knowledge::{seed::SEED_CONF, Learn, Value};
@@ -115,6 +122,15 @@ impl DailySystem {
                 DayMode::OffScreen
             },
         )
+    }
+
+    /// \[NEW\] The rows of the system with their instants: what happened in a body and a death in it have their own, the rest
+    /// stands at the midnight `at`.
+    pub(super) fn rows_at(self, rows: Vec<SimEvent>, at: Instant) -> Vec<(Instant, SimEvent)> {
+        match self {
+            DailySystem::Bodies => own_instants(rows, at),
+            _ => rows.into_iter().map(|e| (at, e)).collect(),
+        }
     }
 
     /// The systems of a folded day \[NEW\] (`folded_day`). Knowledge, languages and gear catch up by themselves on the
@@ -336,11 +352,8 @@ pub(super) fn settle_days(
         );
         out.extend(crate::hazards::strike_due(st, or, site, t, lived));
         for sys in DAILY_PIPELINE {
-            out.extend(
-                sys.run_as(st, or, site, day, t, mode)
-                    .into_iter()
-                    .map(|e| (t, e)),
-            );
+            let ev = sys.run_as(st, or, site, day, t, mode);
+            out.extend(sys.rows_at(ev, t));
         }
         if let Some(s) = st.sites.get_mut(site) {
             s.daily_done = t;
@@ -349,6 +362,7 @@ pub(super) fn settle_days(
         out.extend(crate::hazards::strike_due(st, or, site, t, lived));
         settle_hours(st, site, t);
     }
+    out.sort_by_key(|(t, _)| *t);
     out
 }
 

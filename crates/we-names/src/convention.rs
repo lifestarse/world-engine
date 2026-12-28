@@ -219,7 +219,8 @@ fn draft_of(lang: &Language, tokens: Morph, slot: Slot, sex: Sex, filter: &Filte
 }
 
 /// Patronymic from a parent's given name: the parent's stem (final vowel dropped) + the language's
-/// patronymic morpheme for the bearer's sex. None if the parent's name has no phonemes (a bank name) or
+/// patronymic morpheme for the bearer's sex. A stem in a consonant and a morpheme in a vowel have one written form;
+/// when it is forbidden, the language's link vowel and a link consonant part them. None if the parent's name has no phonemes (a bank name) or
 /// every link is forbidden.
 pub fn patronymic(
     lang: &Language,
@@ -239,7 +240,9 @@ pub fn patronymic(
         Sex::F => 1,
     };
     let m = ms.get(idx).or_else(|| ms.first())?;
-    let tokens = try_links(lang, &[&stem, m], filter, limits)?;
+    let glue = [lang.proto.link_vowel];
+    let tokens = try_links(lang, &[&stem, m], filter, limits)
+        .or_else(|| try_links(lang, &[&stem, &glue, m], filter, limits))?;
     let mut d = draft_of(lang, tokens, Slot::Patronymic, sex, filter);
     d.gender = sex.gender();
     Some(d)

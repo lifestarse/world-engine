@@ -271,9 +271,10 @@ pub fn remember(events: &mut Vec<MemoryEvent>, e: MemoryEvent, now: i64, cfg: &M
 /// Top k events by (-rank, -m, index).
 pub fn recall(events: &[MemoryEvent], now: i64, k: usize, cfg: &MoodConfig) -> Vec<MemoryEvent> {
     let mut idx: Vec<usize> = (0..events.len()).collect();
+    let ranks: Vec<f64> = events.iter().map(|e| rank(e, now, cfg)).collect();
     idx.sort_by(|&a, &b| {
-        let (ra, rb) = (rank(&events[a], now, cfg), rank(&events[b], now, cfg));
-        rb.total_cmp(&ra)
+        ranks[b]
+            .total_cmp(&ranks[a])
             .then(events[b].m.cmp(&events[a].m))
             .then(a.cmp(&b))
     });
