@@ -365,7 +365,8 @@
    "we-sim",
    "we-acts-material",
    "we-acts-social",
-   "we-links"
+   "we-links",
+   "we-laws"
   ],
   "wave": 6,
   "brief": "Engine facade (ARCHITECTURE.md 7, 9, 10.2): genesis from GenesisSpec, master advance/step loop with fixed boundaries and LOD assignment, automatic scene opening/closing, w3 scene moment loop (observe all -> decide all -> normalize -> step), Observation and menu builder, intent validation, family dispatcher and registry (w2 3.14), controller sessions (attach/observe/submit/detach, watch), NpcPolicy utility chooser, GodView, EngineConfig, save points, rollback, load/replay (w1 3.2, 3.3, 3.32, 4.1). Hosts workspace tests: determinism goldens, step-size independence, replay, no-leak, domain uniqueness, layering."

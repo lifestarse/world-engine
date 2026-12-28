@@ -844,3 +844,11 @@ The owner asked for a pure world engine, bold and complete, no book. Defaults ch
     - **Known limit.** Of all numbers of the place only the T of the air is told. Gravity, pressure, wind, sun and the gases of the air are those of the book and of the text of the thing, also a `w.T_air` that a law names itself.
     - **The save.** A hosted world writes one key more, `host`: the rooms with their T, and the room of each outside node. An ordinary one writes the same bytes as before, so the form stays 4.
     - Tests: we-laws `run_host.rs`. The numbers by hand hold to 0.01 K at the tolerance 0.01; at the ordinary one of 0.1 the steps alone are 0.011 K off after an hour, in an ordinary world too.
+81. **A book of laws is described to a world, and the save knows it [NEW].** Second piece of the join. Nothing can be placed under the book yet, so no law acts in the world.
+    - **One row holds everything.** `Engine::describe` puts the files together (`we_laws::Sources`), checks them (`we_laws::check`, without the worked examples, which `we laws check` runs) and writes their whole texts into one input row, `LawsDescribed`: about 2 MB with the shipped library, for each description. A smaller pack beside the save can come later. A second description takes the place of the first.
+    - **The snapshot only names it.** Its key `described` holds the number of the row, the hash of the files and the hash of the book; it is absent while nothing is described. So worlds without laws keep their bytes, and `SNAPSHOT_FORMAT` stays 18. The hash of the files is there because the hash of the book does not see the things.
+    - **Read before anything is changed.** An opening and a rollback read the row from the log, on the line of that snapshot, and compare both hashes. A row that is not the one described is refused with its number, and a refused rollback leaves the head and the world as they were.
+    - **Law worlds** will stand in a map by a name of their own, one for each home or placed thing: the kernel cannot take a thing out again, and a fault then stops one of them only. The map is empty in this build.
+    - **A refusal** is `EngineError::Laws` with the words of the kernel, and the mistake of the caller: code `laws`, exit 1.
+    - `we-world` may use `we-laws` from now on.
+    - Tests: `crates/we-world/tests/described.rs`.

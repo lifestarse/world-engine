@@ -3,9 +3,10 @@
 //! A save is the record: the manifest, the event rows and snapshots. Opening restores the latest
 //! snapshot, re-derives the oracles from `(seed, GenesisSpec, config)`, checks them against the
 //! planet record of the log and replays the logged inputs after the snapshot (controller
-//! decisions, watch points, scene requests, long skips) up to the last committed instant. The
+//! decisions, watch points, scene requests, described laws, long skips) up to the last committed instant. The
 //! engine regenerates every other row itself; during replay nothing is appended.
 use crate::config::EngineConfig;
+use crate::described::Described;
 use crate::dispatch::ActsSetup;
 use crate::engine::{versions, Engine, Snapshot, SnapshotError, SNAPSHOT_FORMAT};
 use crate::error::{EngineError, GenesisError, LoadError, RollbackError};
@@ -55,6 +56,8 @@ impl<S: EventStore> Engine<S> {
         // Checked before anything is derived: the names generator of a build depends on neither
         // seed, spec nor configuration, and deriving a planet takes seconds.
         let snap = decode_for(&bytes, &genesis::world_names())?;
+        let mark = record.last_snapshot_seq().unwrap_or(EventSeq::ZERO);
+        let described = Described::of_snapshot(&record, snap.described.as_ref(), mark)?;
         if let Some(over) = &cfg_override {
             let bad = snap.cfg.world_key_changes(over);
             if !bad.is_empty() {
@@ -112,9 +115,11 @@ impl<S: EventStore> Engine<S> {
             degraded: None,
             acts_ext: Default::default(),
             moves_seen: None,
+            described: None,
         };
         e.or.cfg = e.cfg.sim.clone();
         e.load_snapshot(snap).map_err(LoadError::Snapshot)?;
+        e.described = described;
         // Only the rows after the mark of the loaded snapshot are read and replayed (T6): the
         // log before it is not read a second time. The latest mark is always on the live line
         // (a rollback appends its own after the branch row).
@@ -196,7 +201,7 @@ impl<S: EventStore> Engine<S> {
             if std::mem::take(&mut settled) && !matches!(w, WorldEvent::Advanced { .. }) {
                 self.settle().map_err(|e| replay_error(row, e))?;
             }
-            self.apply_input(w, row.at, &log[i + 1..])
+            self.apply_input(w, row.seq, row.at, &log[i + 1..])
                 .map_err(|e| replay_error(row, e))?;
             // The run that skipped settles right after the skip.
             settled = matches!(w, WorldEvent::LongSkip { .. });
@@ -204,11 +209,12 @@ impl<S: EventStore> Engine<S> {
         Ok(())
     }
 
-    /// Applies one logged input of instant `at`; `after` are the world rows that follow it in
+    /// Applies one logged input, the row `seq` of instant `at`; `after` are the world rows that follow it in
     /// the log. The error says why the input does not apply as it did when it was logged.
     fn apply_input(
         &mut self,
         w: &WorldEvent,
+        seq: EventSeq,
         at: we_core::time::Instant,
         after: &[(&Row, WorldEvent)],
     ) -> Result<(), String> {
@@ -272,6 +278,9 @@ impl<S: EventStore> Engine<S> {
                     return Err(format!("watch {site:?} {on} changes nothing"));
                 }
                 self.watch(*site, *on).map_err(|e| format!("watch: {e}"))?;
+            }
+            WorldEvent::LawsDescribed { files } => {
+                self.describe_as(seq, files).map_err(|e| format!("describe: {e}"))?;
             }
             WorldEvent::SceneRequested { spec } => {
                 // A failed request is logged too (it may have left gaps): the replayed outcome
@@ -339,11 +348,13 @@ impl<S: EventStore> Engine<S> {
         if probe.seed != self.seed || probe.spec != self.spec {
             return Err(RollbackError::Snapshot("save point of another world".into()));
         }
+        let described = Described::of_snapshot(&self.record, probe.described.as_ref(), to)?;
         let reconfigured = probe.cfg != self.cfg;
         let at = self.st.now;
         // The rewind makes the bytes decoded above the current snapshot.
         self.record.rewind(to, at)?;
         self.load_snapshot(probe).map_err(RollbackError::Snapshot)?;
+        self.described = described;
         // The save point has its own configuration. If the engine has another one, a snapshot is due
         // now, as if the row limit were reached: the count is reset only by a committed snapshot, so
         // the retry of a failed commit writes it too.
@@ -474,6 +485,7 @@ impl WorldEvent {
                 | WorldEvent::Waited { .. }
                 | WorldEvent::Autopilot { .. }
                 | WorldEvent::Watch { .. }
+                | WorldEvent::LawsDescribed { .. }
                 | WorldEvent::SceneRequested { .. }
                 | WorldEvent::PlannedRequested { .. }
                 | WorldEvent::ActorAdmitted { .. }

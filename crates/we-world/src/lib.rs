@@ -9,6 +9,7 @@
 //! * [`dispatch`]: the act-family registry and dispatcher.
 //! * [`policy`]: `NpcPolicy`, a utility chooser that is a `Controller`.
 //! * [`persist`]: load, replay, rollback. [`god`]: the read-only god view.
+//! * [`described`]: a book of laws that is described to a world.
 //! * [`laws`]: the contact law on two described things, without a world.
 #![forbid(unsafe_code)]
 #![allow(clippy::too_many_arguments)]
@@ -18,6 +19,7 @@
 
 pub mod config;
 pub mod control;
+pub mod described;
 pub mod dispatch;
 pub mod engine;
 pub mod error;
@@ -39,6 +41,7 @@ pub mod upkeep;
 
 pub use config::{EngineConfig, GenesisMode, SayOverMode, SceneConfig, UrgeWeights};
 pub use control::{life_stage, BodyFilter, ControlMode, Embodiable, Session, LIFE_STAGES};
+pub use described::{Described, LawFile};
 pub use dispatch::{ActsSetup, FamilyRegistry};
 pub use engine::{Engine, SceneFailure, StepReport, StopReason};
 pub use error::{

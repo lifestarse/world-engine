@@ -218,6 +218,11 @@ pub enum WorldEvent {
         site: SiteId,
         on: bool,
     },
+    /// \[NEW\] A book of laws was described to the world (input). The whole texts stand here: the snapshot only
+    /// names this row, and every opening reads the book from it (`crate::described`).
+    LawsDescribed {
+        files: Vec<crate::described::LawFile>,
+    },
     /// A long skip folded detail (ARCHITECTURE.md 7.2).
     LongSkip {
         from: Instant,

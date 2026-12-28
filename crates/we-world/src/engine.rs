@@ -9,6 +9,7 @@
 //! into calls (step-size independence outside long skips).
 use crate::config::EngineConfig;
 use crate::control::Session;
+use crate::described::{Described, DescribedKey};
 use crate::error::{EngineError, GenesisError};
 use crate::events::WorldEvent;
 use crate::genesis::{self, Derived, GenesisInfo};
@@ -218,6 +219,9 @@ pub(crate) struct Snapshot {
     /// not in them yet. Absent = the graphs of the state.
     #[serde(default)]
     pub places: Option<BTreeMap<SiteId, SiteGraph>>,
+    /// The laws described to the world: the row of the log that holds them, and hashes (absent while nothing is described).
+    #[serde(default)]
+    pub described: Option<DescribedKey>,
 }
 
 impl Snapshot {
@@ -266,6 +270,8 @@ struct SnapshotRef<'a> {
     acts_ext: &'a crate::dispatch::ActsExt,
     #[serde(skip_serializing_if = "Option::is_none")]
     places: Option<&'a BTreeMap<SiteId, SiteGraph>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    described: Option<DescribedKey>,
 }
 
 /// The engine facade.
@@ -315,6 +321,8 @@ pub struct Engine<S: EventStore> {
     /// The things moved by the effects applied since the running `Engine::moves_of` began (scene.rs;
     /// None: none is running). Never serialized.
     pub(crate) moves_seen: Option<BTreeSet<we_core::id::ItemId>>,
+    /// The laws described to the world (described.rs). The book is derived from the log; the snapshot holds only its key.
+    pub(crate) described: Option<Described>,
 }
 
 /// The named files of `crates/` as embedded tables.
@@ -441,6 +449,7 @@ impl<S: EventStore> Engine<S> {
             failures: Vec::new(),
             acts_ext: Default::default(),
             moves_seen: None,
+            described: None,
         };
         if let Some(model) = e.derived.model.clone() {
             let rec = model.materialized();
