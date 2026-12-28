@@ -13,6 +13,8 @@ pub fn widmark_r(sex: Option<Sex>) -> f64 {
 /// Elimination, g/L/h (Jones 2010, Forensic Sci Int 200:1).
 pub const BETA: f64 = 0.15;
 /// Absorption rate /min and bioavailability, fasted and fed (Jones & Jonsson 1994). // [unverified]
+/// Gut kcal above which the stomach counts as having food for ethanol absorption (fed course). [unverified]
+pub const FED_GUT_KCAL_MIN: f64 = 20.0;
 pub const KA_FASTED: f64 = 0.07;
 pub const KA_FED: f64 = 0.025;
 pub const F_FASTED: f64 = 1.0;

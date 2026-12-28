@@ -323,7 +323,8 @@ pub(super) fn facts_of(st: &WorldState, or: &WorldOracles, req: &ActionRequest, 
         }
     }
     if let (Some(skill), Some(difficulty), Some(sh)) = (f.skill, f.difficulty, sheet.as_ref()) {
-        let ctx = CheckCtx { difficulty, ..CheckCtx::default() };
+        let tool = if skill == SkillId::SURGERY { Some(we_checks::Tool::new(we_checks::resolve::IMPROVISED_QUALITY, &[SkillId::SURGERY])) } else { None };
+        let ctx = CheckCtx { difficulty, tool, ..CheckCtx::default() };
         f.impossible = or.judge.compute_target(sh, skill, &ctx).map(|p| !p.possible).unwrap_or(true);
     }
     // `needs_ok` (w1 3.7.2): the hands of the species, less those the gear keeps busy.

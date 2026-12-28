@@ -179,6 +179,13 @@ pub enum Effect {
     Hidden { who: ActorId, from: Option<ActorId>, hidden: bool },
     Lie { speaker: ActorId, listener: ActorId, believed: bool },
     Intox { who: ActorId, ethanol_g: f64 },
+    /// Pharmacological dose into the body (`Body::dose`), in mg of `substance` of the substance table.
+    Dose { who: ActorId, substance: String, mg: f64 },
+    /// Antidote block share for a substance already taken (`Body::antidote`), 0..=1.
+    Antidote { who: ActorId, substance: String, block: f64 },
+    /// Use up an item (or `kg` kg of it): a whole item is removed, a part lowers its mass and the item
+    /// is removed when nothing meaningful remains. Stock-tracked gear counters of its holder go down too.
+    ConsumeItem { item: ItemId, kg: Option<f64> },
     Signal { from: ActorId, signature: Signature },
     Text { who: ActorId, item: ItemId, op: TextOp },
     Obligation { op: ObligationOp },
@@ -207,10 +214,10 @@ impl Effect {
     /// The crate whose store this effect changes.
     pub fn owner(&self) -> StoreOwner {
         match self {
-            Effect::Need { .. } | Effect::Wound { .. } | Effect::Aid { .. } | Effect::Intox { .. } | Effect::Posture { .. } | Effect::Forced { .. } => StoreOwner::Body,
+            Effect::Need { .. } | Effect::Wound { .. } | Effect::Aid { .. } | Effect::Intox { .. } | Effect::Dose { .. } | Effect::Antidote { .. } | Effect::Posture { .. } | Effect::Forced { .. } => StoreOwner::Body,
             Effect::Mood { .. } | Effect::Skill { .. } | Effect::Money { .. } | Effect::Thing { .. } | Effect::Tie { .. } | Effect::Obligation { .. } => StoreOwner::Mind,
             Effect::Learn { .. } | Effect::Known { .. } | Effect::Lie { .. } | Effect::Hidden { .. } | Effect::Signal { .. } | Effect::Text { .. } => StoreOwner::Perception,
-            Effect::ItemState { .. } | Effect::ItemMoved { .. } | Effect::ItemHidden { .. } | Effect::ItemOwner { .. } | Effect::ItemMade { .. } | Effect::Move { .. } | Effect::Transit { .. } | Effect::Door { .. } | Effect::Grab { .. } => StoreOwner::Space,
+            Effect::ItemState { .. } | Effect::ItemMoved { .. } | Effect::ItemHidden { .. } | Effect::ItemOwner { .. } | Effect::ItemMade { .. } | Effect::ConsumeItem { .. } | Effect::Move { .. } | Effect::Transit { .. } | Effect::Door { .. } | Effect::Grab { .. } => StoreOwner::Space,
             Effect::Surrender { .. } | Effect::Offence { .. } => StoreOwner::Society,
             Effect::PlaceState { .. } | Effect::EntityState { .. } | Effect::Trace { .. } | Effect::Process { .. } => StoreOwner::Acts,
             Effect::Time { .. } => StoreOwner::Clock,
@@ -242,6 +249,9 @@ impl Effect {
             Effect::Hidden { .. } => "hidden",
             Effect::Lie { .. } => "lie",
             Effect::Intox { .. } => "intox",
+            Effect::Dose { .. } => "dose",
+            Effect::Antidote { .. } => "antidote",
+            Effect::ConsumeItem { .. } => "consume_item",
             Effect::Signal { .. } => "signal",
             Effect::Text { .. } => "text",
             Effect::Obligation { .. } => "obligation",
@@ -284,6 +294,16 @@ impl Record for Effect {
                 e.nonneg("effect.wound.bleed_ml_min", wound.bleed_ml_min);
             }
             Effect::Intox { ethanol_g, .. } => e.nonneg("effect.intox.ethanol_g", *ethanol_g),
+            Effect::Dose { substance, mg, .. } => {
+                e.nonneg("effect.dose.mg", *mg);
+                e.rule(substance.trim().is_empty(), "effect.dose.substance", "empty substance");
+            }
+            Effect::Antidote { block, .. } => e.rule(!(0.0..=1.0).contains(block), "effect.antidote.block", "0..=1"),
+            Effect::ConsumeItem { kg, .. } => {
+                if let Some(kg) = kg {
+                    e.nonneg("effect.consume_item.kg", *kg);
+                }
+            }
             Effect::ItemMade { spec, .. } => e.positive("effect.item_made.mass_kg", spec.mass_kg),
             Effect::Learn { fact, source, who } => {
                 e.rule(!fact.value.is_simple(), "effect.learn.value", "simple data only");

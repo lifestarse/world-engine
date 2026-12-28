@@ -157,10 +157,14 @@ fn a_bandage_slows_the_body_by_the_degree_rolled() {
         };
         let (id, severity, before) = bleeding(&st);
         assert!(before > 0.0);
+        let helper_a = ActorId::Person(ids[0]);
+        let bid = st.items.create(&mut st.ids, ItemKind::Misc, we_contracts::keys::SpecKey::new("bandage").unwrap(), 0.1, we_contracts::scales::ItemSize::Small, we_contracts::items::ItemAt::Person { slot: we_contracts::scales::PersonSlot::Bag, holder: helper_a }, Some(helper_a));
+        st.whereabouts.relocate(helper_a, we_core::id::PlaceId(77), None, at);
+        st.whereabouts.relocate(patient, we_core::id::PlaceId(77), None, at);
         let call = action::PortCall { req: &r, entry, port: "aid", fixed: "bandage", degree: rolled, start: at };
         let done = crate::ports::local_port(&mut st, &or, &call).expect("a local port");
-        assert!(done.ok);
-        assert!(matches!(done.effects[..], [Effect::Aid { who, wound, degree: d, .. }] if who == patient && wound == id && d == degree), "{:?}", done.effects);
+        assert!(done.ok, "{:?}", done.reason);
+        assert!(matches!(done.effects[..], [Effect::Aid { who, wound, degree: d, .. }, Effect::ConsumeItem { item, kg: None }] if who == patient && wound == id && d == degree && item == bid), "{:?}", done.effects);
         crate::effects::apply_effects(&mut st, &or, &done.effects, None, at).expect("aid");
         let after = bleeding(&st).2;
         assert!((after - before * we_body::bleeding::bandage_bleed_factor(severity, degree)).abs() < 1e-9, "{degree:?}: {before} -> {after}");
@@ -206,7 +210,8 @@ fn local_ports_run_posture_doors_drink_and_loans() {
     lock.target = Some(TargetRef::Door(DoorId(3)));
     let (l, _) = action::run(&mut st, &or, &mut ex, &lock, None);
     assert!(!l.done, "no key, no lock");
-    // Drinking.
+    // Drinking (a real alcoholic drink item, used up by the drink).
+    st.items.create(&mut st.ids, ItemKind::Food, we_contracts::keys::SpecKey::new("mead").unwrap(), 1.0, we_contracts::scales::ItemSize::Medium, we_contracts::items::ItemAt::Person { slot: we_contracts::scales::PersonSlot::Bag, holder: ActorId::Person(me) }, Some(ActorId::Person(me)));
     let before = st.people.get(me).and_then(|p| p.body.as_ref()).map(|b| serde_json::to_string(b).unwrap_or_default());
     let (d, _) = action::run(&mut st, &or, &mut ex, &req(me, "drink_alcohol"), None);
     assert!(d.done, "{:?}", d.verdict);

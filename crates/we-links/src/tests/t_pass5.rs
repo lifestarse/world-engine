@@ -403,7 +403,8 @@ fn a_drink_is_used_up() {
     assert!(!s.items.contains_key(&wine), "the drink is gone");
     assert!(!s.actors[&a].holds(wine));
     assert!(!reg().apply(&mut s, a, &Intent::new(ActionId::Drink, Target::Item(wine))).unwrap().done);
-    assert!((s.actors[&a].bac_g_l - 14.0 / (0.68 * 70.0)).abs() < 1e-9, "one drink only");
+    let ints: Vec<f64> = s.effects.iter().filter_map(|e| if let we_contracts::effect::Effect::Intox { ethanol_g, .. } = e { Some(*ethanol_g) } else { None }).collect();
+    assert_eq!(ints, vec![14.0], "one drink only, ethanol passed to the body once");
 }
 
 // ---------------------------------------------------------------- space

@@ -47,6 +47,8 @@ const fn g(key: &'static str, slot: Slot, mass_kg: f64, size: Size, grips: u8, w
 /// Embedded gear catalogue (w1 3.20 alias targets). Mail 9.0 kg + helmet 2.0 kg as noted in w1 3.22.5.
 pub const CATALOG: &[GearSpec] = &[
     g("knife", Slot::Belt, 0.3, Size::Small, 1, true, false),
+    g("bandage", Slot::Bag, 0.1, Size::Small, 0, false, false),
+    g("tourniquet", Slot::Bag, 0.15, Size::Small, 0, false, false),
     g("club", Slot::Belt, 1.2, Size::Medium, 1, true, false),
     g("sword", Slot::Sheath, 1.3, Size::Medium, 1, true, false),
     g("spear", Slot::Back, 2.0, Size::Large, 1, true, false),
@@ -88,6 +90,7 @@ pub fn alias(name: &str) -> &str {
         "lamp" => "oil_lamp",
         "flint" => "flint_steel",
         "plate" => "plate_2mm",
+        "bandage_cloth" => "bandage",
         "leather_armour" | "leather_armor" => "leather",
         other => other,
     }

@@ -25,6 +25,14 @@ pub struct SpeechInput {
     pub chest_sev: u8,
     pub neck_sev: u8,
     pub head_sev: u8,
+    /// Blended per-part wound multipliers from the body's wounds (eased by healing, worst per part);
+    /// None falls back to `sev_mult` of the severity above.
+    #[serde(default)]
+    pub chest_mult: Option<f64>,
+    #[serde(default)]
+    pub neck_mult: Option<f64>,
+    #[serde(default)]
+    pub head_mult: Option<f64>,
     pub shock_class: u8,
     /// 0..1.
     pub arousal: f64,
@@ -41,7 +49,7 @@ pub struct SpeechInput {
     pub extra_mult: f64,
 }
 
-fn sev_mult(table: &[f64; 4], sev: u8) -> f64 {
+pub fn sev_mult(table: &[f64; 4], sev: u8) -> f64 {
     if sev >= 2 {
         table[usize::from(sev.min(5) - 2)]
     } else {
@@ -58,7 +66,9 @@ pub fn shiver_grade(shiver: f64, p: &BodyParams) -> usize {
 /// Body multiplier of speech (all owner, unverified).
 pub fn body_mult(i: &SpeechInput, p: &BodyParams) -> f64 {
     let m = &p.cfg.speech_mults;
-    let mut k = sev_mult(&m.chest_wound, i.chest_sev) * sev_mult(&m.neck, i.neck_sev) * sev_mult(&m.head, i.head_sev);
+    let mut k = i.chest_mult.unwrap_or_else(|| sev_mult(&m.chest_wound, i.chest_sev))
+        * i.neck_mult.unwrap_or_else(|| sev_mult(&m.neck, i.neck_sev))
+        * i.head_mult.unwrap_or_else(|| sev_mult(&m.head, i.head_sev));
     k *= m.shock[usize::from(i.shock_class.min(4))];
     let a_pm = i.arousal * 1000.0;
     if a_pm > m.fear_from {

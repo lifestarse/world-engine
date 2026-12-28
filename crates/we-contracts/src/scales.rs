@@ -193,7 +193,7 @@ scale!(
     BodyFunction { ArmL => "arm_l", ArmR => "arm_r", LegL => "leg_l", LegR => "leg_r", ChestBreath => "chest_breath", MouthSpeech => "mouth_speech", Eyes => "eyes", Ears => "ears", Head => "head" });
 scale!(
     /// First-aid kinds.
-    AidKind { Press => "press", Bandage => "bandage", Tourniquet => "tourniquet", LegsUp => "legs_up" });
+    AidKind { Press => "press", Bandage => "bandage", Tourniquet => "tourniquet", LegsUp => "legs_up", Clean => "clean", Debride => "debride", ReleaseTourniquet => "release_tourniquet" });
 scale!(
     /// Fear state (arousal_fear_level bounds 0.0 / 0.7 / 0.9).
     FearState { Steady => "steady", Shaken => "shaken", Panic => "panic" });

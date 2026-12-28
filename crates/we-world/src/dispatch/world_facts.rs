@@ -234,9 +234,10 @@ impl<S: EventStore> DayWorld<'_, S> {
 /// Whether the hand of a grasp slot cannot work (s11 8.4 `Lost`): its arm has no function left
 /// (a tourniquet, s06 3.12) or a wound on it has cost the limb (s06 `LimbLost`). The mouth has
 /// no arm to lose.
-pub(super) fn hand_lost(wounds: &[we_body::types::Wound], hand: SlotKind) -> bool {
+pub(super) fn hand_lost(wounds: &[we_body::types::Wound], lost_parts: &[we_core::scale::BodyPart], hand: SlotKind) -> bool {
     hand.arm().is_some_and(|arm| {
-        we_body::injury::part_factors(wounds)[arm as usize] <= 0.0
+        lost_parts.contains(&arm)
+            || we_body::injury::part_factors(wounds)[arm as usize] <= 0.0
             || wounds.iter().any(|w| w.part == arm && w.limb_told >= 2)
     })
 }

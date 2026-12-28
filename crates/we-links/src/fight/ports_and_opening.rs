@@ -259,6 +259,7 @@ pub fn open_fight(s: &mut Scene) -> bool {
         rear: BTreeMap::new(),
         carried: vec![],
         moment: s.moment,
+        aid_work: BTreeMap::new(),
         time_s: s.seconds,
     };
     note_no_env(s);
@@ -347,7 +348,7 @@ pub fn sync_gear(s: &mut Scene) {
             (ItemKind::Weapon, _) if weapon.is_some() => FightItemKind::Weapon,
             (ItemKind::Shield, _) => FightItemKind::Shield,
             // a used one went back to the world broken (`ItemsLink::scene_end`): it dresses nothing more
-            (_, "bandage") if it.state != ItemState::Broken => FightItemKind::Bandage,
+            (_, "bandage" | "rag" | "cloth") if it.state != ItemState::Broken => FightItemKind::Bandage,
             (_, "tourniquet") if it.state != ItemState::Broken => FightItemKind::Tourniquet,
             _ => FightItemKind::Thing,
         };

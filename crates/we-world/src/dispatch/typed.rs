@@ -697,6 +697,74 @@ impl<S: EventStore> Engine<S> {
         let mut x = BcFacts::new(ActorId::Person(person));
         x.caps = Some(abilities(&facts.species));
         x.flags = self.known_flags(person, facts);
+        let patient_person = frame.roles.get("patient").and_then(|e| match e {
+            TargetRef::Actor(a) | TargetRef::Part(a, _) => a.person(),
+            _ => None,
+        }).unwrap_or(person);
+        if let Some(pb) = self.st.people.get(patient_person).and_then(|p| p.body.as_ref()) {
+            let alive = self.st.people.get(patient_person).is_some_and(|p| p.core.alive) && pb.vit.alive;
+            let has_wound = pb.wounds.iter().any(|w| w.healed < 1.0);
+            let still = pb.vit.unconscious() || pb.asleep() || pb.posture.is_lying() || matches!(pb.posture, we_contracts::scales::Posture::Sit | we_contracts::scales::Posture::Kneel);
+            let can_swallow = alive && pb.vit.conscious() && matches!(pb.airway, we_body::types::AirwayState::Normal | we_body::types::AirwayState::Coughing);
+            for (k, v) in [
+                ("patient_has_wound", has_wound),
+                ("patient_alive", alive),
+                ("patient_conscious", pb.vit.conscious()),
+                ("patient_asleep", pb.asleep()),
+                ("patient_still", still),
+                ("patient_unconscious", pb.vit.unconscious()),
+                ("patient_can_swallow", can_swallow),
+            ] {
+                x.flags.insert(k.to_string(), v);
+            }
+        }
+        // Things in reach mapped to the body-care vocabulary (s12 3.2.1): specs and their role synonyms.
+        let table = self.or.body.cfg.substances.as_ref();
+        let mut have = std::collections::BTreeSet::new();
+        for s in self.seen_items(facts) {
+            if !s.facts.reach || s.item.state == ItemState::Broken {
+                continue;
+            }
+            let spec = s.item.spec.as_str();
+            have.insert(spec.to_string());
+            match spec {
+                "bandage" => {
+                    have.insert("bandage_cloth".into());
+                }
+                "rag" | "cloth" => {
+                    have.insert("cloth".into());
+                    have.insert("bandage_cloth".into());
+                }
+                "rope" | "cord" => {
+                    have.insert("cord".into());
+                }
+                "needle" => {}
+                "knife" | "blade" => {
+                    have.insert("blade".into());
+                    have.insert("metal".into());
+                }
+                "plank" => {
+                    have.insert("board".into());
+                }
+                "boiled_water" => {
+                    have.insert("water".into());
+                }
+                _ => {}
+            }
+            if let Some(sub) = table.and_then(|t| t.get(spec)) {
+                use we_contracts::substances::SubstanceUse as U;
+                match sub {
+                    U::Drug { .. } => {
+                        have.insert("drug".into());
+                    }
+                    U::Antidote { .. } => {
+                        have.insert("antidote".into());
+                    }
+                    U::Drink { .. } => {}
+                }
+            }
+        }
+        x.have = Some(have);
         x.hands_free = Some(usable_hands(af, facts));
         x.visible = Some(Self::visible_of(facts));
         x.place_id = facts.place.id.map(TargetRef::Place);

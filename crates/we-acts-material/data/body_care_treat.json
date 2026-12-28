@@ -56,7 +56,10 @@
   ],
   "cues": [
    "wounded_here"
-  ]
+  ],
+  "uses": {
+   "material": 1
+  }
  },
  "tourniquet": {
   "atus": "030302",
@@ -158,7 +161,10 @@
     ]
    ]
   },
-  "sign": {}
+  "sign": {},
+  "uses": {
+   "material": 1
+  }
  },
  "give_medicine": {
   "atus": "030302",

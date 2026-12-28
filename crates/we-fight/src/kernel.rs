@@ -581,6 +581,24 @@ impl FightPorts for KernelPorts {
                 }
             }
             AidKind::Press | AidKind::LegsUp => w.bleed_ml_min *= cb::PRESS_FACTOR,
+            AidKind::Clean => {
+                w.dirty_water = false;
+            }
+            AidKind::Debride => {
+                let (s, k) = src(rng);
+                let cctx = CheckCtx::default().with_tool(Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]));
+                let Ok(r) = self.judge.check(&h, SkillId::SURGERY, &s, &k, &cctx) else { return Known::Gap(Gap::new("fight.aid.check")) };
+                degree = Some(r.degree());
+                if r.degree().is_success() {
+                    w.treated = Treatment::Surgical;
+                }
+            }
+            AidKind::ReleaseTourniquet => {
+                let limb = w.part;
+                for w in sheet.wounds.iter_mut().filter(|w| w.part == limb) {
+                    w.tourniquet_s = None;
+                }
+            }
         }
         // Only the bandage is a check.
         let done = degree.is_none_or(Degree::is_success);
@@ -611,8 +629,9 @@ impl FightPorts for KernelPorts {
             "strike" => 0.6,
             "shove" | "grab" => 1.0,
             "drag" | "step" | "run" | "swim" => 1.0,
-            "bandage" => 30.0,
-            "tourniquet" => 20.0,
+            // Body action_s defaults (body_settings.rs): pressure bandage 60 s, tourniquet 30 s.
+            "bandage" => 60.0,
+            "tourniquet" => 30.0,
             "signal" => 0.5,
             "stand" => 1.5,
             _ => self.round_s,

@@ -30,6 +30,8 @@ pub const MASS_TABLE: &[(&str, f64, ItemSize)] = &[
     ("book", 0.5, ItemSize::Small),
     ("sign", 5.0, ItemSize::Large),
     ("knife", 0.15, ItemSize::Small),
+    ("bandage", 0.1, ItemSize::Small),
+    ("tourniquet", 0.15, ItemSize::Small),
     ("flask", 1.0, ItemSize::Small),
     ("pot", 0.8, ItemSize::Medium),
     ("blanket", 1.5, ItemSize::Large),

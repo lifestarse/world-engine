@@ -162,6 +162,35 @@ impl SubstanceTable {
     }
 }
 
+/// The one default substance table of a world, shared by body `body.substances` and scene links
+/// (`LinkConfig.substances`). Keys are item specs. Ethanol per item follows the food table for drinks
+/// it knows (mead 70 g/kg, brew 40 g/kg); ale is 500 ml of 5 %, wine 500 ml of 11 %. Salicin from willow
+/// bark with charcoal antidote (PK/PD numbers [unverified]).
+pub fn default_substance_table() -> SubstanceTable {
+    let salicin_spec = SubstanceSpec {
+        tmax_min: 60.0,
+        half_life_min: 180.0,
+        f: 0.9,
+        vd_l_kg: 0.7,
+        effects: [(PharmaEffect::Analgesia, EmaxCurve { ec50_mg_l: 40.0, emax: 0.6 })].into_iter().collect(),
+        ld50_mg_kg: Some(500.0),
+        antidote: Some(AntidoteSpec { name: "charcoal".into(), block: 0.6 }),
+    };
+    SubstanceTable(
+        [
+            ("ale".to_string(), SubstanceUse::Drink { ethanol_g: ethanol_g(500.0, 0.05), fed: false }),
+            ("brew".to_string(), SubstanceUse::Drink { ethanol_g: 40.0, fed: false }),
+            ("charcoal".to_string(), SubstanceUse::Antidote { substance: "salicin".into() }),
+            ("mead".to_string(), SubstanceUse::Drink { ethanol_g: 70.0, fed: false }),
+            ("willow_bark".to_string(), SubstanceUse::Drug { substance: "salicin".into(), dose_mg: 240.0, spec: Some(salicin_spec) }),
+            ("willow_tea".to_string(), SubstanceUse::Drug { substance: "salicin".into(), dose_mg: 60.0, spec: None }),
+            ("wine".to_string(), SubstanceUse::Drink { ethanol_g: ethanol_g(500.0, 0.11), fed: false }),
+        ]
+        .into_iter()
+        .collect(),
+    )
+}
+
 impl Record for SubstanceTable {
     fn errors(&self) -> Vec<ContractError> {
         let mut e = Errs::new();

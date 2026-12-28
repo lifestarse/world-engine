@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use we_checks::body_ref::{bsa_m2, Body};
 use we_checks::cold::{cold_state, convection_w_m2k, wind_chill_c, ColdExposure, BASAL_W_M2, BODY_HEAT_J_KG_K, CLO_R, MAX_METABOLIC_FACTOR, SHIVER_MIN_C, SHIVER_RESERVE_J_M2, SUSTAINED_FACTOR, TISSUE_R, WATER_CLO_FACTOR, WATER_H};
 use we_contracts::body::Clothing;
+use we_contracts::scales::Posture;
 use we_core::math;
 use we_core::scale::BodyPart;
 
@@ -345,6 +346,10 @@ impl Default for ThermalState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThermalIn {
     pub in_water: bool,
+    /// Share of the body surface immersed in water, 0..1 (0 = land, 1 = whole body in water). Partial
+    /// immersion weights water and air heat loss, wind, radiant heat and evaporation by it. 0 with
+    /// `in_water` = 1 means whole-body immersion (the pre-share form of the input).
+    pub water_share: f64,
     pub air_c: Option<f64>,
     pub water_c: Option<f64>,
     pub wind: f64,
@@ -430,29 +435,45 @@ pub fn step_thermal(st: &mut ThermalState, cl: &mut Clothing, body: &Body, secon
 fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &ThermalIn, p: &BodyParams, at0: f64, out: &mut ThermalOut) -> (Option<f64>, f64) {
     let before = st.core_c;
     let a = bsa_m2(body);
-    let medium = if inp.in_water { inp.water_c } else { inp.air_c };
-    let Some(medium) = medium else {
-        out.gap_air = true;
-        return (None, 0.0);
+    let ws = if inp.in_water && inp.water_share <= 0.0 { 1.0 } else { inp.water_share.clamp(0.0, 1.0) };
+    let (medium, gap_t) = match (ws > 0.0, ws < 1.0, inp.water_c, inp.air_c) {
+        (_, false, Some(w), _) => (w, false),
+        (false, _, _, Some(a)) => (a, false),
+        (true, true, Some(w), Some(ac)) => (ws * w + (1.0 - ws) * ac, false),
+        (true, _, Some(w), None) => (w, true),
+        (true, _, None, Some(ac)) => (ac, true),
+        (false, _, _, None) => (0.0, true),
+        (true, _, None, None) => (0.0, true),
     };
-    let rh = if inp.in_water { None } else { inp.rh.map(clamp01) };
-    if !inp.in_water && rh.is_none() {
-        out.gap_rh = true;
-    }
-    let wind = if inp.in_water { 0.0 } else { inp.wind };
-    let ext = if inp.in_water { 0.0 } else { inp.heat_w_m2 };
-    let p_rel = inp.p_rel;
-    // drying
-    let mut q_dry_w = 0.0;
-    if let (false, Some(rh)) = (inp.in_water, rh) {
-        let lost = dry_step(cl, dt, medium, rh, wind, ext, a, p_rel);
-        if cl.worn && dt > 0.0 {
-            q_dry_w = LATENT_J_KG * lost / dt;
+    if gap_t {
+        out.gap_air = true;
+        if (ws >= 1.0 && inp.water_c.is_none()) || (ws <= 0.0 && inp.air_c.is_none()) {
+            return (None, 0.0);
         }
     }
-    let h = if inp.in_water { WATER_H } else { air_h(wind, p_rel) };
+    let rh = if ws >= 1.0 { None } else { inp.rh.map(clamp01) };
+    if ws < 1.0 && rh.is_none() {
+        out.gap_rh = true;
+    }
+    let wind = inp.wind * (1.0 - ws);
+    let ext = inp.heat_w_m2 * (1.0 - ws);
+    let p_rel = inp.p_rel;
+    // drying (only the unimmersed share dries, in the air over the water)
+    let mut q_dry_w = 0.0;
+    if ws < 1.0 {
+        if let Some(rh_d) = rh {
+            let dry_air = inp.air_c.unwrap_or(medium);
+            let lost = dry_step(cl, dt, dry_air, rh_d, wind, ext, a, p_rel) * (1.0 - ws);
+            if cl.worn && dt > 0.0 {
+                q_dry_w = LATENT_J_KG * lost / dt;
+            }
+        }
+    }
+    let h_air = air_h(wind, p_rel);
+    let h = (1.0 - ws) * h_air + ws * WATER_H;
     let clo = cl.clo;
-    let r_sober = TISSUE_R + CLO_R * clo * if inp.in_water { WATER_CLO_FACTOR } else { 1.0 } + 1.0 / h;
+    let wclo = (1.0 - ws) + ws * WATER_CLO_FACTOR;
+    let r_sober = TISSUE_R + CLO_R * clo * wclo + 1.0 / h;
     let heat_loss = inp.heat_loss.max(1.0);
     let r = r_sober / heat_loss;
     let met = inp.met.max(1.0);
@@ -468,18 +489,18 @@ fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &T
     let shiver_to = if chills { t_set } else { t_set - (37.0 - (HYPO_C + 1.5)) };
     // warm equilibrium
     let m_w = BASAL_W_M2 * met;
-    let warm_ok = inp.in_water || rh.is_some();
+    let warm_ok = ws >= 1.0 || rh.is_some();
     let (e_res, e_diff, e_rest, ins_ml) = match rh {
         Some(rh) => {
-            let p_a = rh * p_sat_kpa(medium) * 1000.0;
+            let p_a = rh * p_sat_kpa(inp.air_c.unwrap_or(medium)) * 1000.0;
             let (er, ed) = insensible_w_m2(m_w, p_a);
             let fcl = clothing_area(cl, a) / a;
-            let emax = if clo > 0.0 { e_max_clothed_w(a, medium, rh, wind, clo, fcl, p.clothing_i_m, p_rel) } else { e_max_w(a, medium, rh, wind, p_rel) };
-            (er, ed, (emax - ed * a).max(0.0), Some(insensible_ml(m_w, p_a, a, dt)))
+            let emax = if clo > 0.0 { e_max_clothed_w(a, inp.air_c.unwrap_or(medium), rh, wind, clo, fcl, p.clothing_i_m, p_rel) } else { e_max_w(a, inp.air_c.unwrap_or(medium), rh, wind, p_rel) };
+            ((1.0 - ws) * er, (1.0 - ws) * ed, (emax - (1.0 - ws) * ed * a).max(0.0), Some(insensible_ml(m_w, p_a, a, dt) * (1.0 - ws)))
         }
         None => (0.0, 0.0, 0.0, None),
     };
-    let r_warm = (tissue_r(st.core_c, t_set, p) + CLO_R * clo * if inp.in_water { WATER_CLO_FACTOR } else { 1.0 } + 1.0 / h) / heat_loss;
+    let r_warm = (tissue_r(st.core_c, t_set, p) + CLO_R * clo * wclo + 1.0 / h) / heat_loss;
     let t_eq = env_t + (m_w - e_res - e_diff) * r_warm;
     let tau = body.mass_kg * BODY_HEAT_J_KG_K * r / a;
     let tau_warm = body.mass_kg * BODY_HEAT_J_KG_K * r_warm / a;
@@ -498,7 +519,7 @@ fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &T
             if core == t_set && e_req <= 0.0 {
                 break; // hold
             }
-            let (e, rate, eff) = if !inp.in_water && e_req > 0.0 { sweat_w(e_req, rh.unwrap_or(0.5), clo, e_rest) } else { (0.0, 0.0, 1.0) };
+            let (e, rate, eff) = if ws < 1.0 && e_req > 0.0 { sweat_w(e_req, rh.unwrap_or(0.5), clo, e_rest) } else { (0.0, 0.0, 1.0) };
             let t_star = if e_req > 0.0 { t_set + (e_req - e) * r_warm / a } else { t_eq };
             let (c, used) = relax_to(core, t_star, tau_warm, t_set, left);
             st.core_c = c;
@@ -528,8 +549,8 @@ fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &T
                 wind_m_s: wind,
                 clo,
                 hours: left / 3600.0,
-                wet: false,
-                in_water: inp.in_water,
+                wet: ws > 0.0 && ws < 1.0,
+                in_water: ws >= 1.0,
                 endurance: Some(endur),
                 start_c: core,
                 reserve: clamp01(st.reserve),
@@ -585,9 +606,10 @@ fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &T
         st.reserve = (st.reserve + dt / (we_checks::cold::RESERVE_REFILL_H * 3600.0)).min(1.0);
     }
     st.shiver = shiver_seen;
-    // hands
-    let hand_t = medium;
-    match hand_loss_s(hand_t, inp.in_water, wind, cl.hand_clo, p_rel, p) {
+    // hands (hands stay out of water while less than half the body is immersed)
+    let hand_in_water = ws >= 0.5;
+    let hand_t = if hand_in_water { inp.water_c.unwrap_or(medium) } else { inp.air_c.unwrap_or(medium) };
+    match hand_loss_s(hand_t, hand_in_water, inp.wind, cl.hand_clo, p_rel, p) {
         Some(loss) if loss > 0.0 => {
             let was = st.hand_exposure;
             st.hand_exposure = (st.hand_exposure + dt / loss).min(1.0);
@@ -598,9 +620,10 @@ fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &T
         }
         _ => st.hand_exposure = (st.hand_exposure - dt / HAND_REWARM_S).max(0.0),
     }
-    // frostbite [NEW 8.4]
-    if !inp.in_water {
-        let wc = wind_chill_c(medium, chill_wind(wind, p_rel) * 3.6);
+    // frostbite [NEW 8.4]: exposed parts above water still frost in wind chill
+    if ws < 1.0 {
+        let air_t = inp.air_c.unwrap_or(medium);
+        let wc = wind_chill_c(air_t, chill_wind(inp.wind, p_rel) * 3.6);
         match frost_limit_min(wc).filter(|_| wc <= p.frost_wind_chill_c) {
             Some(limit) => {
                 for part in exposed_parts(cl) {
@@ -614,14 +637,17 @@ fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &T
                 }
             }
             None => {
-                for m in &mut st.frost_min {
-                    *m = (*m - dt / 60.0).max(0.0);
+                for i in 0..st.frost_min.len() {
+                    st.frost_min[i] = (st.frost_min[i] - dt / 60.0).max(0.0);
+                    if st.frost_min[i] <= 0.0 {
+                        st.frost_sev[i] = 0;
+                    }
                 }
             }
         }
-        // radiant heat pain [NEW 8.4]
-        st.heat_pain = if ext > p.heat_pain_w_m2 { clamp01((ext - p.heat_pain_w_m2) / p.heat_pain_w_m2) } else { 0.0 };
     }
+    // radiant heat pain [NEW 8.4] (the dry share takes the radiant flux)
+    st.heat_pain = if ext > p.heat_pain_w_m2 { clamp01((ext - p.heat_pain_w_m2) / p.heat_pain_w_m2) } else { 0.0 };
     // stage events
     let after = st.core_c;
     let at = at0 + dt;
@@ -648,7 +674,64 @@ fn chunk(st: &mut ThermalState, cl: &mut Clothing, body: &Body, dt: f64, inp: &T
     } else {
         st.hot_s = 0.0;
     }
-    (ins_ml.filter(|_| !inp.in_water), sweat_ml)
+    (if ws >= 1.0 { None } else { ins_ml }, sweat_ml * (1.0 - ws))
+}
+
+/// Share of the body immersed in water of depth `depth_m` at posture `posture` for standing height
+/// `height_m`, m. Ankle-deep water (`WadeLevel::Ankle`) wets the feet only: its whole-body share is 0
+/// (the body stays on land thermally). Knee and deeper: the depth share of standing height, corrected
+/// for the lower body height in kneeling/sitting or lying postures [unverified posture heights]. Full
+/// water at `Swim` wade level is 1.
+pub fn immersed_share(depth_m: f64, height_m: f64, posture: Posture, swim_frac: f64) -> f64 {
+    use we_contracts::scales::WadeLevel;
+    let d = if depth_m.is_finite() { depth_m.max(0.0) } else { 0.0 };
+    let Some(wade) = we_contracts::env::wade_level(d, height_m, swim_frac) else { return 0.0 };
+    match wade {
+        WadeLevel::Dry | WadeLevel::Ankle => 0.0,
+        WadeLevel::Swim => 1.0,
+        _ => {
+            let h = height_m.max(0.1);
+            let body_h = match posture {
+                Posture::LieDown | Posture::LieUp => 0.3 * h,
+                Posture::Sit | Posture::Kneel => 0.6 * h,
+                _ => h,
+            };
+            (d / body_h.max(0.05)).clamp(0.0, 1.0)
+        }
+    }
+}
+
+/// Soak the clothing by `wet_share` of its remaining water capacity (1 = full soak).
+pub fn soak_share(c: &mut Clothing, wet_share: f64) {
+    let s = wet_share.clamp(0.0, 1.0);
+    if s <= 0.0 {
+        return;
+    }
+    if s >= 1.0 {
+        soak(c);
+    } else {
+        c.water_kg = (c.water_kg + (c.hold_kg - c.water_kg).max(0.0) * s).min(c.hold_kg);
+    }
+}
+
+/// Share of clothing water capacity wetted by the place water: full immersed share, or wet feet at
+/// ankle depth (up to `ANKLE_WET_MAX` [unverified] of the garment's hold).
+pub const ANKLE_WET_MAX: f64 = 0.1;
+
+pub fn clothing_wet_share(depth_m: f64, height_m: f64, posture: Posture, swim_frac: f64) -> f64 {
+    use we_contracts::scales::WadeLevel;
+    let s = immersed_share(depth_m, height_m, posture, swim_frac);
+    if s > 0.0 {
+        return s;
+    }
+    let d = if depth_m.is_finite() { depth_m.max(0.0) } else { 0.0 };
+    match we_contracts::env::wade_level(d, height_m, swim_frac) {
+        Some(WadeLevel::Ankle) if height_m > 0.0 => {
+            let knee_m = we_contracts::env::BODY_FRACTIONS.knee * height_m;
+            ANKLE_WET_MAX * (d / knee_m.max(1e-6)).clamp(0.0, 1.0)
+        }
+        _ => 0.0,
+    }
 }
 
 #[cfg(test)]
@@ -659,10 +742,10 @@ mod tests {
         Body::reference(30.0).unwrap()
     }
     fn water(t: f64) -> ThermalIn {
-        ThermalIn { in_water: true, air_c: Some(10.0), water_c: Some(t), wind: 0.0, rh: None, heat_w_m2: 0.0, met: 1.0, extra_heat_w: 0.0, t_set: 37.0, heat_loss: 1.0, endurance: 1.0, p_rel: 1.0 }
+        ThermalIn { in_water: true, water_share: 1.0, air_c: Some(10.0), water_c: Some(t), wind: 0.0, rh: None, heat_w_m2: 0.0, met: 1.0, extra_heat_w: 0.0, t_set: 37.0, heat_loss: 1.0, endurance: 1.0, p_rel: 1.0 }
     }
     fn land(t: f64, rh: f64) -> ThermalIn {
-        ThermalIn { in_water: false, air_c: Some(t), water_c: None, wind: 0.0, rh: Some(rh), ..water(0.0) }
+        ThermalIn { in_water: false, water_share: 0.0, air_c: Some(t), water_c: None, wind: 0.0, rh: Some(rh), ..water(0.0) }
     }
 
     #[test]

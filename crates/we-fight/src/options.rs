@@ -101,6 +101,9 @@ pub fn gate(cx: &Cx, st: &FightState, a: ActorId, k: MoveKind) -> Result<(), Gat
         return Err(GateReason::NotInWater);
     }
     if e.needs.hands > 0 {
+        if st.aid_work.contains_key(&a) {
+            return Err(GateReason::Hands);
+        }
         let have = free_hands(st, a) + e.needs.item.map_or(0, |kind| hands_with(st, a, kind));
         if have < usize::from(e.needs.hands) {
             return Err(GateReason::Hands);

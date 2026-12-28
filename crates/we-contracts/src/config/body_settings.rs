@@ -119,7 +119,7 @@ impl Default for BodyConfig {
             },
             starve_mods: StarveMods { strength: 1.2, endurance: 2.0, speed: 1.0, cognition: 0.3, floor: 0.1 },
             substance_event_at: 0.5,
-            substances: None,
+            substances: Some(crate::substances::default_substance_table()),
             swim_depth_frac: crate::env::SWIM_DEPTH_FRAC,
             swim_head_out_share: 0.5,
             swim_ms: [0.0, 0.3, 0.8, 1.2],

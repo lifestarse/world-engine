@@ -445,6 +445,7 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
     }
 
     // ---- 6. drag and aid
+    let mut aid_starts: Vec<(ActorId, AidWork)> = Vec::new();
     let mut pulls: BTreeMap<ActorId, Vec<ActorId>> = BTreeMap::new();
     for a in order(&cx, &r.w, chosen.keys().copied(), "drag") {
         let (k, mv) = chosen[&a].clone();
@@ -455,11 +456,17 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
                 }
             }
             MoveKind::Bandage | MoveKind::Tourniquet if able(&cx, &r.w, a) => {
-                let patient = actor_of(&mv).unwrap_or(a);
-                let kind = if k == MoveKind::Bandage { AidKind::Bandage } else { AidKind::Tourniquet };
-                let (evs, effs) = aid(&cx, &r.w, a, patient, kind);
-                r.add(evs, true);
-                r.effects.extend(effs);
+                // Aid lasts its body seconds with the helper's hands busy; the degree is applied at the end.
+                if !r.w.aid_work.contains_key(&a) {
+                    let patient = actor_of(&mv).unwrap_or(a);
+                    let kind = if k == MoveKind::Bandage { AidKind::Bandage } else { AidKind::Tourniquet };
+                    let key = if k == MoveKind::Bandage { "bandage" } else { "tourniquet" };
+                    if let (Some(sh), Ok(dk)) = (r.w.bodies.get(&a).cloned(), we_contracts::keys::DurationKey::new(key)) {
+                        if let Some(secs) = p.duration_s(&dk, &sh).value().filter(|t| t.is_finite() && *t > 0.0) {
+                            aid_starts.push((a, AidWork { patient, kind, left_s: secs }));
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -474,6 +481,38 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
                 let evs = drag(&cx, &r.w, &carriers, body, dest, &mut b);
                 r.add(evs, true);
             }
+        }
+    }
+    for (helper, work) in aid_starts {
+        r.w.aid_work.insert(helper, work);
+    }
+    // Progress ongoing aids once per moment: wound pressed meanwhile, helpers' hands occupied by aid_work,
+    // completion applies the check and the item use (aid()). Broken reach or unable helper interrupts it.
+    let mut pressed_now: BTreeMap<ActorId, we_contracts::keys::WoundId> = BTreeMap::new();
+    let ongoing: Vec<(ActorId, AidWork)> = r.w.aid_work.iter().map(|(a, w)| (*a, w.clone())).collect();
+    for (helper, wk) in ongoing {
+        let helper_ok = able(&cx, &r.w, helper) && alive(&cx, &r.w, wk.patient);
+        let near = helper == wk.patient || matches!((dist(&cx, &r.w, helper, wk.patient).value(), arm_reach(&cx, &r.w, helper).value()), (Some(d), Some(rr)) if d <= rr + 1e-9);
+        if !helper_ok || !near {
+            r.w.aid_work.remove(&helper);
+            r.add(vec![Ev::new(Code::AidFailed, m).actor(helper).target(Some(TargetRef::Actor(wk.patient))).data(json!({"why": "aid_interrupted"}))], false);
+            continue;
+        }
+        if let Some(sp) = r.w.bodies.get(&wk.patient) {
+            if let Some(wid) = crate::rescue::aid_target(sp, wk.kind) {
+                pressed_now.insert(wk.patient, wid);
+            }
+        }
+        let left = wk.left_s - ctx.step_s;
+        if left > 1e-9 {
+            if let Some(cur) = r.w.aid_work.get_mut(&helper) {
+                cur.left_s = left;
+            }
+        } else {
+            r.w.aid_work.remove(&helper);
+            let (evs, effs) = aid(&cx, &r.w, helper, wk.patient, wk.kind);
+            r.add(evs, true);
+            r.effects.extend(effs);
         }
     }
 
@@ -538,12 +577,23 @@ pub fn resolve_moment(st: &FightState, moves: &BTreeMap<ActorId, Move>, ctx: &Fi
             Airway::Open
         };
         let place = PlaceEnv { body_env: env, statuses: r.w.status.get(&a).cloned().unwrap_or_default(), posture: posture_of(&cx, &r.w, a), airway };
-        match p.env_advance(s, &place, ctx.step_s, cx.key(("env", m, a)), met) {
+        let mut s_in = s.clone();
+        if let Some(wid) = pressed_now.get(&a) {
+            for w in s_in.wounds.iter_mut().filter(|w| w.id == *wid) {
+                w.bleed_ml_min *= we_checks::combat::PRESS_FACTOR;
+            }
+        }
+        match p.env_advance(&s_in, &place, ctx.step_s, cx.key(("env", m, a)), met) {
             Known::Gap(g) => {
                 let e = port_gap(&cx, &r.w, a, &g);
                 r.add(vec![e], false);
             }
-            Known::Value(res) => {
+            Known::Value(mut res) => {
+                for w in &mut res.sheet.wounds {
+                    if let Some(orig) = s.wounds.iter().find(|ow| ow.id == w.id) {
+                        w.bleed_ml_min = orig.bleed_ml_min;
+                    }
+                }
                 r.op(Op::Sheet(a, res.sheet));
                 for x in res.events {
                     match x.kind {

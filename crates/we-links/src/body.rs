@@ -272,7 +272,8 @@ pub fn aimed_lethality(s: &Scene, attacker: Option<ActorId>, target: ActorId, we
 
 fn substance_of(s: &Scene, i: we_contracts::keys::ItemId) -> Option<Substance> {
     let it = s.items.get(&i)?;
-    s.config.substances.get(it.substance.as_deref()?).cloned()
+    let key = it.substance.as_deref().unwrap_or(it.spec.as_str());
+    s.config.substances.get(key).cloned()
 }
 
 fn offer_kind(s: &Scene, a: ActorId, drink: bool) -> Vec<Target> {
@@ -289,38 +290,83 @@ fn offer_take(s: &Scene, a: ActorId) -> Vec<Target> {
     offer_kind(s, a, false)
 }
 
-/// Drink one unit: ethanol into the blood by Widmark, an Intox effect for the body owner.
+/// Portion of a drink item taken in one drink when `amount` names no share, kg (the food engine's drink rule).
+const SCENE_DRINK_KG: f64 = 0.25;
+
+/// Drink through the food record and the body's own alcohol rule: energy and water as `Effect::Need`,
+/// ethanol as one `Effect::Intox` (the body absorbs it over time and decides `fed` from its gut), and
+/// the drunk mass used up. No instant scene BAC and no separate Widmark rule here. A non-food drink
+/// from the substance table gives its ethanol and uses one item.
 fn apply_drink(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
+    use we_acts_material::food;
     let Some(it) = i.target.item().filter(|x| offer_drink(s, a).contains(&Target::Item(*x))) else { return ActionResult::refused(PortFail::NoItem) };
-    let Some(Substance::Drink { ethanol_g, fed }) = substance_of(s, it) else { return ActionResult::refused(PortFail::NoItem) };
-    let units = i.amount.unwrap_or(1.0).max(0.0);
-    let g = ethanol_g * units;
-    let Some(x) = s.actor_mut(a) else { return ActionResult::refused(PortFail::NoBody) };
-    let r = match x.sheet.sex {
-        Some(we_contracts::scales::Sex::Female) => WIDMARK_R_FEMALE,
-        _ => WIDMARK_R_MALE,
-    };
-    let absorbed = if fed { g * FED_SHARE } else { g };
-    x.bac_g_l += widmark_g_l(absorbed, x.sheet.mass_kg, r);
-    s.effects.push(Effect::Intox { who: a, ethanol_g: g });
-    // the drink is used up (one unit per item, w2 3.10)
-    s.consume(it);
+    if !s.actor(a).is_some_and(|x| x.able()) {
+        return ActionResult::refused(PortFail::NoBody);
+    }
+    let spec = s.items.get(&it).map(|x| x.spec.clone()).unwrap_or_default();
+    let mass = s.items.get(&it).map_or(0.0, |x| x.mass_kg);
+    let pid = a.person();
+    if food::data().foods.contains_key(&spec) {
+        let Some(pid) = pid else { return ActionResult::refused(PortFail::NoBody) };
+        let fs = food::new_state(&spec, &[], 0.0);
+        let units = i.amount.unwrap_or(1.0).max(0.0);
+        let m = (mass.min(SCENE_DRINK_KG) * units.min(1.0)).min(mass).max(0.0);
+        if m <= 0.0 {
+            return ActionResult::refused(PortFail::NoItem);
+        }
+        let (kcal, ml) = food::nutrition(&fs, m);
+        let eth = food::ethanol_g(&fs, m);
+        if kcal.round() as i32 != 0 {
+            s.effects.push(Effect::Need { who: pid, need: we_contracts::scales::NeedKey::Hunger, delta: kcal.round() as i32 });
+        }
+        if ml.round() as i32 != 0 {
+            s.effects.push(Effect::Need { who: pid, need: we_contracts::scales::NeedKey::Thirst, delta: ml.round() as i32 });
+        }
+        if eth > 0.0 {
+            s.effects.push(Effect::Intox { who: a, ethanol_g: eth });
+        }
+        if m >= mass - 1e-6 {
+            s.consume(it);
+        } else {
+            if let Some(x) = s.items.get_mut(&it) {
+                x.mass_kg -= m;
+            }
+            s.effects.push(Effect::ConsumeItem { item: it, kg: Some(m) });
+        }
+    } else {
+        let Some(Substance::Drink { ethanol_g, .. }) = substance_of(s, it) else { return ActionResult::refused(PortFail::NoItem) };
+        s.effects.push(Effect::Intox { who: a, ethanol_g });
+        s.consume(it);
+    }
     ActionResult { done: true, feel: Some(Feel::Done), public: Some(SceneEventKind::Drank), target: Target::Item(it), ..Default::default() }
 }
 
-/// Take a drug or an antidote: the dose is recorded (the body owner applies it).
+/// Take a drug or an antidote: one item is used up and the dose reaches the world body through
+/// `Effect::Dose` / `Effect::Antidote` (`Body::dose` / `Body::antidote` -> pharma). `amount` does not
+/// multiply a single item into several doses.
 fn apply_take(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
     let Some(it) = i.target.item().filter(|x| offer_take(s, a).contains(&Target::Item(*x))) else { return ActionResult::refused(PortFail::NoItem) };
     let sub = substance_of(s, it);
-    let units = i.amount.unwrap_or(1.0).max(0.0);
+    let mut fx = Vec::new();
+    let ant_block = match &sub {
+        Some(Substance::Antidote { substance }) => we_contracts::substances::SubstanceTable(s.config.substances.clone())
+            .spec_of(substance)
+            .and_then(|sp| sp.antidote.as_ref())
+            .map(|sp| sp.block),
+        _ => None,
+    };
     let Some(x) = s.actor_mut(a) else { return ActionResult::refused(PortFail::NoBody) };
     match sub {
-        Some(Substance::Drug { substance, dose_mg }) => {
+        Some(Substance::Drug { substance, dose_mg, .. }) => {
             if !x.antidotes.contains(&substance) {
-                *x.doses.entry(substance).or_insert(0.0) += dose_mg * units;
+                *x.doses.entry(substance.clone()).or_insert(0.0) += dose_mg;
             }
+            fx.push(Effect::Dose { who: a, substance, mg: dose_mg });
         }
         Some(Substance::Antidote { substance }) => {
+            if let Some(block) = ant_block {
+                fx.push(Effect::Antidote { who: a, substance: substance.clone(), block });
+            }
             x.doses.remove(&substance);
             if !x.antidotes.contains(&substance) {
                 x.antidotes.push(substance);
@@ -329,6 +375,7 @@ fn apply_take(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
         _ => return ActionResult::refused(PortFail::NoItem),
     }
     s.consume(it);
+    s.effects.extend(fx);
     ActionResult::done(Feel::Done).on(Target::Item(it))
 }
 

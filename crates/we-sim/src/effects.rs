@@ -19,6 +19,9 @@ use we_core::time::Instant;
 use we_mind::person::ties::Tie;
 use we_mind::{EffectSource, Econ, MindState, MindStores};
 
+/// Mass left above which a partly consumed item still stands in the registry (kg). [unverified]
+const CONSUME_EPS_KG: f64 = 1e-6;
+
 fn persons_of(effects: &[Effect]) -> BTreeSet<PersonId> {
     let mut s = BTreeSet::new();
     let party = |p: &Party, s: &mut BTreeSet<PersonId>| {
@@ -172,6 +175,9 @@ impl<'a> Things<'a> {
                 }
             },
             Effect::ItemMade { spec, .. } => self.items.extend(spec.from.iter().map(|used| (*used, None))),
+            Effect::ConsumeItem { item, kg } if kg.is_none() => {
+                self.items.insert(*item, None);
+            }
             _ => {}
         }
     }
@@ -185,6 +191,7 @@ fn things_of(e: &Effect) -> &[ItemId] {
         | Effect::ItemMoved { item, .. }
         | Effect::ItemHidden { item, .. }
         | Effect::ItemOwner { item, .. }
+        | Effect::ConsumeItem { item, .. }
         | Effect::Text { item, .. } => std::slice::from_ref(item),
         Effect::ItemMade { spec, .. } => &spec.from,
         _ => &[],
@@ -204,6 +211,10 @@ fn precheck(st: &WorldState, effects: &[Effect], at: Instant) -> SimResult<()> {
     };
     for e in effects {
         match e {
+            Effect::ConsumeItem { item, .. } if things.item(*item).is_none() => return fail(format!("no item {item:?}")),
+            Effect::Dose { who: ActorId::Person(p), .. } | Effect::Antidote { who: ActorId::Person(p), .. } if !st.people.contains(*p) => {
+                return Err(SimError::UnknownPerson(format!("{p:?}")));
+            }
             Effect::ItemState { item, from, .. } => match things.item(*item) {
                 None => return fail(format!("no item {item:?}")),
                 Some(it) if from.is_some_and(|f| f != it.state) => return fail(format!("item {item:?} is not in the expected state")),
@@ -368,6 +379,44 @@ fn starts_a_course(e: &Effect) -> Option<PersonId> {
 /// A process op on a long act of the acts store only reports what that store has already done. An
 /// `Interrupt` of one still going is refused: stopping it yields effects that need its family, its
 /// staging and the facts of its actor, which only the world that runs the act has.
+/// Use up `kg` kg of item `item` (None = the whole item). A whole item removes its record and drops its
+/// spec from the holder's stock and gear counters by 1 so gear sync does not materialize a replacement.
+/// Returns false when there is no such item.
+pub(crate) fn consume_item_now(st: &mut WorldState, item: ItemId, kg: Option<f64>) -> bool {
+    let Some((mass, holder, spec)) = st.items.get(item).map(|it| (it.mass_kg, it.at.holder_actor().or(it.owner).and_then(|a| a.person()), it.spec.as_str().to_string())) else {
+        return false;
+    };
+    let left = kg.map_or(0.0, |k| mass - k.max(0.0));
+    if left.is_finite() && left > CONSUME_EPS_KG {
+        if let Some(it) = st.items.get_mut(item) {
+            it.mass_kg = left;
+        }
+    } else {
+        st.remove_item(item);
+        if let Some(pid) = holder {
+            if let Some(p) = st.people.get_mut(pid) {
+                if let Ok(g) = we_contracts::keys::GoodId::new(spec.clone()) {
+                    if let Some(n) = p.econ.stock.0.get(&g).copied() {
+                        if n > 1 {
+                            p.econ.stock.0.insert(g, n - 1);
+                        } else {
+                            p.econ.stock.0.remove(&g);
+                        }
+                    }
+                }
+                if let Some(n) = p.ext.gear.get(&spec).copied() {
+                    if n > 1 {
+                        p.ext.gear.insert(spec.clone(), n - 1);
+                    } else {
+                        p.ext.gear.remove(&spec);
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
 pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect], src: Option<&EffectSource>, at: Instant) -> SimResult<Vec<SimEvent>> {
     for e in effects {
         if let Some(err) = e.errors().into_iter().next() {
@@ -511,6 +560,25 @@ pub fn apply_effects(st: &mut WorldState, or: &WorldOracles, effects: &[Effect],
             Effect::Intox { who: ActorId::Person(pid), ethanol_g } => {
                 if let Some(b) = st.people.get_mut(*pid).and_then(|p| p.body.as_mut()) {
                     b.alcohol(*ethanol_g, true);
+                }
+            }
+            Effect::Dose { who: ActorId::Person(pid), substance, mg } => {
+                let done = st.people.get_mut(*pid).and_then(|p| p.body.as_mut()).map(|b| b.dose(substance, *mg));
+                match done {
+                    Some(()) => out.push(SimEvent::Applied { owner: "body".to_string(), effect: Box::new(e.clone()) }),
+                    None => out.extend(st.gap("sim.effects.dose", format!("{pid:?}"))),
+                }
+            }
+            Effect::Antidote { who: ActorId::Person(pid), substance, block } => {
+                let done = st.people.get_mut(*pid).and_then(|p| p.body.as_mut()).map(|b| b.antidote(substance, *block));
+                match done {
+                    Some(()) => out.push(SimEvent::Applied { owner: "body".to_string(), effect: Box::new(e.clone()) }),
+                    None => out.extend(st.gap("sim.effects.antidote", format!("{pid:?}"))),
+                }
+            }
+            Effect::ConsumeItem { item, kg } => {
+                if consume_item_now(st, *item, *kg) {
+                    out.push(SimEvent::Applied { owner: "space".to_string(), effect: Box::new(e.clone()) });
                 }
             }
             Effect::Wound { who: ActorId::Person(pid), wound } => {

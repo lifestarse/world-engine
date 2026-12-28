@@ -310,25 +310,51 @@ mod tests {
         st.gear.get_mut(&p(3)).expect("gear").hands[0] = Some(sword);
         st.bodies.get_mut(&p(1)).expect("a sheet").skills.insert(SkillId::SURGERY, 90);
         let mv = |a: ActorId, k: MoveKind, target_kind: TargetKind| (a, Move { actor: a, key: k.move_key(), target: Some(TargetRef::Actor(p(2))), target_kind });
-        let moves = [mv(p(1), MoveKind::Bandage, TargetKind::AllyUp), mv(p(3), MoveKind::Strike, TargetKind::Enemy)].into_iter().collect();
+        let moves: std::collections::BTreeMap<ActorId, we_contracts::fight::Move> = [mv(p(1), MoveKind::Bandage, TargetKind::AllyUp), mv(p(3), MoveKind::Strike, TargetKind::Enemy)].into_iter().collect();
         // Aids of a wound of the same moment, over the seeds: not every blow lands and not every check succeeds.
         let mut fresh = 0;
+        let mut total_aids = 0usize;
+        let mut dressed_old = 0usize;
+        let mut wounds_ev = 0usize;
         for seed in 0..60 {
-            let r = resolve_moment(&st, &moves, &FightCtx::new(Stream::root(WorldSeed(seed)), ROUND_S), &KernelPorts::new()).expect("resolves");
+            let mut st_run = st.clone();
+            // Move other combatants that could interrupt far after moment 0? Keep only moment-0 moves.
             let mut known = vec![old];
-            for e in &r.effects {
-                match e {
-                    Effect::Wound { who, wound } if *who == p(2) => known.push(wound.id.expect("a wound of the fight has an id")),
-                    Effect::Aid { who, wound, .. } => {
-                        assert_eq!(*who, p(2));
-                        assert!(known.contains(wound), "seed {seed}: {wound:?} is none of {known:?}");
-                        fresh += u32::from(*wound != old);
+            for m in 0..25u32 {
+                // Keep the helper at the patient for the full 60 s bandage; morale panic is not under test here.
+                st_run.forced.clear();
+                for a in [p(1), p(2)] {
+                    st_run.status.remove(&a);
+                    if let Some(s) = st_run.bodies.get_mut(&a) {
+                        s.conditions.remove(&we_contracts::keys::ConditionKey::new("fainted").unwrap());
                     }
-                    _ => {}
+                }
+                st_run.arena.pos.insert(p(1), Xy::new(0.0, 0.0));
+                st_run.arena.pos.insert(p(2), Xy::new(0.5, 0.0));
+                let mv_in: std::collections::BTreeMap<ActorId, we_contracts::fight::Move> = if m == 0 { moves.clone() } else { std::collections::BTreeMap::new() };
+                let r = resolve_moment(&st_run, &mv_in, &FightCtx::new(Stream::root(WorldSeed(seed)), ROUND_S), &KernelPorts::new()).expect("resolves");
+                let mut bandaged = false;
+                for e in &r.effects {
+                    match e {
+                        Effect::Wound { who, wound } if *who == p(2) => { wounds_ev += 1; known.push(wound.id.expect("a wound of the fight has an id")); },
+                        Effect::Aid { who, wound, .. } => {
+                            total_aids += 1;
+                            if *wound == old { dressed_old += 1; }
+                            assert_eq!(*who, p(2));
+                            assert!(known.contains(wound), "seed {seed}: {wound:?} is none of {known:?}");
+                            fresh += u32::from(*wound != old);
+                            bandaged = true;
+                        }
+                        _ => {}
+                    }
+                }
+                st_run = r.state;
+                if bandaged {
+                    break;
                 }
             }
         }
-        assert!(fresh > 0, "no seed had a hit and a bandage of its wound");
+        assert!(fresh > 0, "no seed had a hit and a bandage of its wound (total_aids={total_aids}, dressed_old={dressed_old}, wounds_ev={wounds_ev})");
     }
 
     #[test]

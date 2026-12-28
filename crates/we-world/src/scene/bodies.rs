@@ -323,6 +323,8 @@ impl<S: EventStore> Engine<S> {
             let env = body_env_in(&run.scene, b, || outside.clone());
             let verb = verb_of.get(a).map(String::as_str);
             let extra_heat = run.scene.actors.get(a).map_or(0.0, |x| x.extra_heat_w);
+            let fire_heat_pain = run.scene.actors.get(a).map_or(0.0, |x| x.heat_pain);
+            let co_fed = run.scene.fire.fed.get(a).copied().unwrap_or(0.0);
             let bound = run.scene.actors.get(a).is_some_and(|x| x.bound);
             let fight_live = run.scene.fight_live();
             let head_under = self
@@ -350,6 +352,8 @@ impl<S: EventStore> Engine<S> {
                     extra_heat_w: extra_heat,
                     threat: if fight_live { FIGHT_THREAT } else { 0.0 },
                     head_under,
+                    co_fed,
+                    fire_heat_pain,
                     ..we_body::body::BodyAction::default()
                 };
                 if !(fighting.contains(a) && !water) && !water {
@@ -364,27 +368,18 @@ impl<S: EventStore> Engine<S> {
                     // copy does, which follows it from here on.
                     act.posture = Some(Posture::Sit);
                 }
-                b.step(dt, &env, &act, &ctx, &params, &mut evs);
-                // Doze (involuntary sleep): not dead, not asleep, not in water.
-                if b.vit.alive && !b.asleep() && !water {
-                    let nv = b.needs_view(&ctx, &params);
-                    let chance = we_body::sleep::involuntary_chance(
-                        nv.sleepy_pm,
-                        moment::doze_posture(verb, b.posture),
-                        b.arousal.level,
-                        &params,
-                    );
-                    // Keyed by the moment index and the actor's stable id (w3 B2 fixed).
-                    let roll = run
-                        .scene
-                        .rng
-                        .sub(format!("doze:{}:m{}", actor_key(*a), run.scene.moment))
-                        .below("roll".to_string(), 100)
-                        + 1;
-                    if chance > 0.0 && (roll as f64) <= chance * 100.0 {
-                        b.fall_asleep(None, None, &ctx, &mut evs);
+                // An ongoing fight aid presses the patient's wound for this moment's body step only
+                // (Body::step clears press at its end). The bandage degree and item use come at completion.
+                if let Some(f) = run.scene.fight.as_ref() {
+                    for wk in f.aid_work.values().filter(|wk| wk.patient == *a) {
+                        if let Some(wid) = b.aid_target(wk.kind) {
+                            b.press.insert(wid, we_body::bleeding::PRESS_FACTOR);
+                        }
                     }
                 }
+                // Involuntary dozing is rolled once, by Body::step's sleep_step (its chance is scaled to
+                // dt); its FellAsleep event is in `evs` and load_sleep carries the sleep to the scene.
+                b.step(dt, &env, &act, &ctx, &params, &mut evs);
             }
             unfit.extend(we_sim::daily::wound_row_gap(*a, b));
             p.cursor = p.cursor.max(t_end);
@@ -581,10 +576,3 @@ pub(super) fn body_cue_row(
     (a, kind, cause)
 }
 
-/// A stable text key of an actor for RNG sub-streams: `p<id>` or `c<id>`.
-pub(crate) fn actor_key(a: ActorId) -> String {
-    match a {
-        ActorId::Person(p) => format!("p{}", p.0),
-        ActorId::Creature(c) => format!("c{}", c.0),
-    }
-}

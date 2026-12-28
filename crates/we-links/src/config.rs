@@ -4,17 +4,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// One row of the substances table (w2 3.10 `body.substances`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Substance {
-    /// A drink: ethanol grams per unit and whether it is a meal-like (fed) drink.
-    Drink { ethanol_g: f64, fed: bool },
-    /// A drug dose per unit.
-    Drug { substance: String, dose_mg: f64 },
-    /// An antidote that blocks a substance.
-    Antidote { substance: String },
-}
+/// One row of the substances table (w2 3.10 `body.substances`): the very row type of the body table,
+/// so links and body share one substance table (`default_substance_table`).
+pub use we_contracts::substances::SubstanceUse as Substance;
 
 /// Ethanol grams of a drink: volume (ml) x ABV x 0.789 g/ml (CRC Handbook, ethanol density at 20 C).
 pub fn ethanol_g(volume_ml: f64, abv: f64) -> f64 {
@@ -75,7 +67,7 @@ impl Default for LinkConfig {
     fn default() -> Self {
         LinkConfig {
             crackle_db_1m: None,
-            substances: BTreeMap::new(),
+            substances: we_contracts::substances::default_substance_table().0,
             meets_by_relation: 10.0,
             self_wound_lethality: [0.0, 0.05, 0.15, 0.35, 0.6, 0.9],
             sight_path_m: None,

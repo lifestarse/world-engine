@@ -92,19 +92,43 @@ pub(super) fn beside_a_downed_ally(items: &[FightItemKind], wounds: &[(u64, Body
 pub(super) fn a_tourniquet_reports_only_the_wounds_of_the_tied_limb() {
     let ports = KernelPorts::new();
     let c = ctx();
-    let aided = |wounds: &[(u64, BodyPart, WoundKind, f64)]| {
-        let st = beside_a_downed_ally(&[FightItemKind::Tourniquet], wounds);
-        let r = resolve_moment(&st, &[mv(p(1), MoveKind::Tourniquet, at(p(3)), TargetKind::AllyDown)].into_iter().collect(), &c, &ports).expect("resolves");
-        r.effects.iter().filter_map(|e| if let Effect::Aid { who, wound, kind, .. } = e { Some((*who, wound.0, *kind)) } else { None }).collect::<Vec<_>>()
+    let aided = |wounds: &[(u64, BodyPart, WoundKind, f64)]| -> (Vec<(we_core::id::ActorId, u64, AidKind)>, String) {
+        let mut cur = beside_a_downed_ally(&[FightItemKind::Tourniquet], wounds);
+        // Keep uninvolved enemies far away so the helper's hands and patient survive the aid seconds.
+        for (k, xy) in cur.arena.pos.iter_mut() {
+            if *k != p(1) && *k != p(3) {
+                *xy = we_core::geo::Xy::new(100.0, 100.0);
+            }
+        }
+        let first: std::collections::BTreeMap<_, _> = [mv(p(1), MoveKind::Tourniquet, at(p(3)), TargetKind::AllyDown)].into_iter().collect();
+        for m in 0..15 {
+            // This test checks which wounds a tourniquet reports, not morale: keep helper and patient in place.
+            cur.forced.clear();
+            for a in [p(1), p(3)] {
+                cur.status.remove(&a);
+                if let Some(s) = cur.bodies.get_mut(&a) {
+                    s.conditions.remove(&ck(cond::FAINTED));
+                }
+            }
+            cur.arena.pos.insert(p(1), Xy::new(0.0, 0.5));
+            cur.arena.pos.insert(p(3), Xy::new(0.0, 0.0));
+            let mv_in: std::collections::BTreeMap<_, _> = if m == 0 { first.clone() } else { std::collections::BTreeMap::new() };
+            let r = resolve_moment(&cur, &mv_in, &c, &ports).expect("resolves");
+            let aids: Vec<_> = r.effects.iter().filter_map(|e| if let Effect::Aid { who, wound, kind, .. } = e { Some((*who, wound.0, *kind)) } else { None }).collect();
+            cur = r.state;
+            if !aids.is_empty() {
+                return (aids, String::new());
+            }
+        }
+        (Vec::new(), String::new())
     };
     let chest = (3, BodyPart::Chest, WoundKind::Cut, 5.0);
     let bruise = (4, BodyPart::RightLeg, WoundKind::Blunt, 0.0);
     let got = aided(&[(1, BodyPart::RightArm, WoundKind::Cut, 8.0), (2, BodyPart::LeftArm, WoundKind::Cut, 20.0), chest, bruise]);
-    assert_eq!(got, [(p(3), 2, AidKind::Tourniquet)]);
-    assert!(aided(&[chest, bruise]).is_empty(), "no limb to tie");
+    assert_eq!(got.0, [(p(3), 2, AidKind::Tourniquet)], "diag: {}", got.1);
+    assert!(aided(&[chest, bruise]).0.is_empty(), "no limb to tie");
 }
 
-/// With both items at hand a chest gets the bandage and a bleeding arm the tourniquet.
 #[test]
 pub(super) fn a_helper_ties_only_a_limb_that_bleeds() {
     let ports = StubPorts::default();
@@ -489,4 +513,81 @@ pub(super) fn water_of_the_body_env_alone_keeps_a_diver_under() {
     assert_eq!(surfaced(&r), 1, "{:?}", r.events);
     assert!(!r.state.has_status(p(1), FightStatus::Under));
     assert!(r.state.bodies[&p(1)].body.breath_held_s.is_none());
+}
+
+
+#[cfg(test)]
+mod aid_duration_tests {
+    use super::*;
+    use crate::catalog::MoveKind;
+    use crate::ctx::FightCtx;
+    use crate::kernel::KernelPorts;
+    use we_contracts::effect::Effect;
+    use crate::options::GateReason;
+    use crate::resolve::resolve_moment;
+    use crate::stub::{fight_state, ROUND_S};
+    use std::collections::BTreeMap;
+    use we_contracts::fight::{FightPorts, Move};
+    use we_contracts::scales::AidKind;
+    use we_contracts::body::Wound;
+    use we_contracts::fight::FightItem;
+    use we_contracts::keys::{DurationKey, ItemId, SideId, WoundId};
+    use we_contracts::scales::{FightItemKind, TargetKind, WoundKind};
+    use we_core::id::{PersonId, WorldSeed};
+    use we_core::rng::Stream;
+
+    fn p(n: u64) -> ActorId {
+        ActorId::Person(PersonId(n))
+    }
+
+    fn state_with_bandage() -> FightState {
+        let mut st = fight_state(&[(p(1), Xy::new(0.0, 0.0), SideId(1)), (p(2), Xy::new(0.5, 0.0), SideId(1))]);
+        let item = ItemId(77);
+        st.items.insert(item, FightItem { kind: FightItemKind::Bandage, weapon: None, mass_kg: 0.1, width_m: None, pos: None, wet_mass_kg: None, consumed: true });
+        if let Some(g) = st.gear.get_mut(&p(1)) {
+            g.carried.push(item);
+        }
+        let mut w = Wound::new(WoundId(5), Some(we_core::scale::BodyPart::LeftArm), WoundKind::Cut, 3, we_core::time::Instant::at_minute(0));
+        w.bleed_ml_min = 60.0;
+        st.bodies.get_mut(&p(2)).unwrap().wounds.push(w);
+        st
+    }
+
+    fn bandage_move() -> BTreeMap<ActorId, Move> {
+        [(p(1), Move { actor: p(1), key: MoveKind::Bandage.move_key(), target: Some(TargetRef::Actor(p(2))), target_kind: TargetKind::AllyUp })].into_iter().collect()
+    }
+
+    #[test]
+    fn kernel_duration_matches_body_seconds() {
+        let ports = KernelPorts::new();
+        let sh = fight_state(&[(p(1), Xy::new(0.0, 0.0), SideId(1))]).bodies[&p(1)].clone();
+        assert!((ports.duration_s(&DurationKey::new("bandage").unwrap(), &sh).value().unwrap() - 60.0).abs() < 1e-9);
+        assert!((ports.duration_s(&DurationKey::new("tourniquet").unwrap(), &sh).value().unwrap() - 30.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn fight_bandage_lasts_seconds_with_busy_hands_and_applies_at_end() {
+        let ports = KernelPorts::new();
+        let ctx = FightCtx::new(Stream::root(WorldSeed(19)), ROUND_S);
+        let mut st = state_with_bandage();
+        let moves = bandage_move();
+        let bleed0 = st.bodies[&p(2)].wounds[0].bleed_ml_min;
+
+        // 60 s of work at ROUND_S = 3 s moments -> completes on moment 20.
+        let expected_moments = (60.0 / ROUND_S).ceil() as usize;
+        for m in 1..=expected_moments {
+            let r = resolve_moment(&st, &moves, &ctx, &ports).expect("resolves");
+            if m < expected_moments {
+                assert!(r.state.aid_work.contains_key(&p(1)), "moment {m}: aid still in progress");
+                assert!(!r.effects.iter().any(|e| matches!(e, Effect::Aid { kind: AidKind::Bandage, .. })), "moment {m}: no bandage Aid effect before completion");
+                assert_eq!(r.state.bodies[&p(2)].wounds.iter().find(|w| w.id == WoundId(5)).unwrap().bleed_ml_min, bleed0, "moment {m}: stored bleed rate unchanged until degree applied");
+                assert_eq!(crate::options::gate(&crate::ctx::Cx { p: &ports, ctx: &ctx, m: r.state.moment }, &r.state, p(1), MoveKind::Bandage), Err(GateReason::Hands), "hands busy during aid");
+            } else {
+                assert!(r.state.aid_work.is_empty(), "aid finished after its seconds");
+                assert!(r.effects.iter().any(|e| matches!(e, Effect::Aid { kind: AidKind::Bandage, who, .. } if *who == p(2))), "bandage Aid effect applied once at the end");
+                assert!(!r.state.items.contains_key(&ItemId(77)), "bandage item used up at the end");
+            }
+            st = r.state;
+        }
+    }
 }

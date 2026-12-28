@@ -373,7 +373,13 @@ pub fn start_econ_in(table: &OccupationTable, s: &StartEcon<'_>, cfg: &WorkConfi
         lang: None,
     });
     let home = Home { place: s.home, housing: if rent.0 > 0 { Housing::Rented } else { Housing::Owned }, rent, paid_to: rent_day, landlord: s.landlord };
-    Ok(Econ { wallet: Wallet { cash: income.max(if job.is_none() { round_down_10(Money(s.median.0 / 10)) } else { Money::ZERO }) }, stock: Stock::start(), home: Some(home), job, dues: Vec::<Due>::new(), income })
+    let mut stock = Stock::start();
+    // Healers (SURGERY occupations) stock bandages and tourniquets as their working kit [unverified counts].
+    if crate::mind::occupations::occupation_skills(s.occupation).contains(&we_core::scale::SkillId::SURGERY) {
+        stock.0.insert(crate::person::money::good(crate::person::money::goods::BANDAGE), 5);
+        stock.0.insert(crate::person::money::good(crate::person::money::goods::TOURNIQUET), 2);
+    }
+    Ok(Econ { wallet: Wallet { cash: income.max(if job.is_none() { round_down_10(Money(s.median.0 / 10)) } else { Money::ZERO }) }, stock, home: Some(home), job, dues: Vec::<Due>::new(), income })
 }
 
 /// A recurring non-wage income (pension, stipend) paid by a treasury or group [NEW 7.5].

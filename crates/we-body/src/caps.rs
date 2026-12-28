@@ -8,8 +8,11 @@ use we_core::math;
 use we_core::scale::BodyPart;
 
 /// Wound and old-wound part factors with healing and tourniquets (finer than the checks Wound).
-pub fn wound_caps(base: &Capacities, wounds: &[Wound], old: &[crate::profile::OldWound]) -> Capacities {
+pub fn wound_caps(base: &Capacities, wounds: &[Wound], old: &[crate::profile::OldWound], lost: &[BodyPart]) -> Capacities {
     let mut f = crate::injury::part_factors(wounds);
+    for &p in lost {
+        f[p as usize] = 0.0;
+    }
     for o in old {
         f[o.part as usize] *= crate::profile::old_wound_factor(o.severity);
     }
@@ -45,9 +48,9 @@ pub fn shock_caps(c: &Capacities, class: u8) -> Capacities {
 }
 
 /// Full capacities: base x wounds x shock x state.
-pub fn full_caps(phys: &Body, wounds: &[Wound], old: &[crate::profile::OldWound], blood_lost_l: f64, state: &Capacities) -> Capacities {
+pub fn full_caps(phys: &Body, wounds: &[Wound], old: &[crate::profile::OldWound], lost: &[BodyPart], blood_lost_l: f64, state: &Capacities) -> Capacities {
     let base = Capacities::of_body(phys);
-    let w = wound_caps(&base, wounds, old);
+    let w = wound_caps(&base, wounds, old, lost);
     let s = shock_caps(&w, shock_class(blood_lost_l, phys));
     let c = caps_mul(&s, state);
     clamp_caps(&c)
@@ -107,7 +110,7 @@ mod tests {
         let mut state = caps_one();
         state.cognition = 0.8;
         state.fine = 0.5;
-        let target = full_caps(&phys, &ws, &[], 1.0, &state);
+        let target = full_caps(&phys, &ws, &[], &[], 1.0, &state);
         let cw: Vec<_> = ws.iter().filter_map(|w| w.to_check()).collect();
         let id = ActorId::Person(PersonId(1));
         let mut a = Actor::new(id, bake(&phys, &cw, 1.0, &target, id));

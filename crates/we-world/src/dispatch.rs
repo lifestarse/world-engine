@@ -352,7 +352,7 @@ impl<S: EventStore> Engine<S> {
             act.body.tired = nv.exhausted.min(4);
             let signs = we_body::signs::own_signs(b, &ctx, &self.or.body);
             act.body.cold_hands = signs.contains(&we_contracts::body::OwnSign::HandsNumb);
-            lost = hands.map(|h| hand_lost(&b.wounds, h));
+            lost = hands.map(|h| hand_lost(&b.wounds, &b.lost_parts, h));
             act.body.hurt_hands = b.wounds.iter().any(|w| {
                 w.healed < 1.0
                     && w.severity >= 2

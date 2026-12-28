@@ -453,7 +453,7 @@ pub(super) fn same_seed_same_outcome() {
     assert_eq!(s1.n, 40);
     // an actor without a sheet cannot roll.
     let roller = SheetRoller { judge: &judge_k, dice: DiceSource::new(WorldSeed(7), DiceScope::Act), sheets: &sheets };
-    assert_eq!(roller.roll(&RollSpec { actor: person(9), skill: SkillId::CRAFT, difficulty: Difficulty::Easy, family: FamilyId::core(), n: 1 }), Rolled::NoSheet);
-    let p = roller.expect(&RollSpec { actor: person(1), skill: SkillId::CRAFT, difficulty: Difficulty::Easy, family: FamilyId::core(), n: 1 }).unwrap();
+    assert_eq!(roller.roll(&RollSpec { actor: person(9), skill: SkillId::CRAFT, difficulty: Difficulty::Easy, family: FamilyId::core(), n: 1, tool: None }), Rolled::NoSheet);
+    let p = roller.expect(&RollSpec { actor: person(1), skill: SkillId::CRAFT, difficulty: Difficulty::Easy, family: FamilyId::core(), n: 1, tool: None }).unwrap();
     assert!(p > 0.0 && p < 1.0);
 }

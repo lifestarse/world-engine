@@ -1606,7 +1606,25 @@
   "sign": {},
   "traces": [
    "blood"
-  ]
+  ],
+  "fx": {
+   "full": [
+    [
+     "patient",
+     "wound",
+     "wound",
+     "pressed"
+    ]
+   ],
+   "part": [
+    [
+     "patient",
+     "wound",
+     "wound",
+     "pressed"
+    ]
+   ]
+  }
  },
  "cool_patient": {
   "atus": "030302",

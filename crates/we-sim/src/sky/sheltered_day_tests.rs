@@ -80,7 +80,7 @@ fn live(env: &BodyEnv, clo: f64, days: u32) -> Lived {
     b.clothing.clo = clo;
     b.clothing.worn = clo > 0.0;
     let (mut th, mut cl) = (ThermalState::default(), Clothing { clo, worn: clo > 0.0, ..Clothing::default() });
-    let inp = ThermalIn { in_water: false, air_c: env.air_c, water_c: None, wind: env.wind_m_s.unwrap_or(0.0), rh: env.rh, heat_w_m2: 0.0, met: 1.0, extra_heat_w: 0.0, t_set: 37.0, heat_loss: 1.0, endurance: 1.0, p_rel: env.pressure_hpa.map_or(1.0, |p| p / we_checks::cold::P_REF_HPA) };
+    let inp = ThermalIn { in_water: false, water_share: 0.0, air_c: env.air_c, water_c: None, wind: env.wind_m_s.unwrap_or(0.0), rh: env.rh, heat_w_m2: 0.0, met: 1.0, extra_heat_w: 0.0, t_set: 37.0, heat_loss: 1.0, endurance: 1.0, p_rel: env.pressure_hpa.map_or(1.0, |p| p / we_checks::cold::P_REF_HPA) };
     let mut sweat_ml = 0.0;
     for _ in 0..days {
         let mut sink = Vec::new();

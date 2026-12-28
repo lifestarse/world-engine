@@ -294,9 +294,15 @@ impl<S: EventStore> Engine<S> {
                         side_sign: None,
                     });
                 }
+                let me_a = we_core::id::ActorId::Person(pid);
                 for (verb, verdict) in we_sim::action::menu(&self.st, &self.or, pid) {
-                    // Moving between places is offered per exit below, with its target.
-                    if !verdict.ok || move_class(false, None, Some(verb)) == MoveClass::Leave {
+                    // Moving between places is offered per exit below, with its target. Care and alcohol
+                    // verbs need their real thing at hand.
+                    if !verdict.ok
+                        || move_class(false, None, Some(verb)) == MoveClass::Leave
+                        || (verb == "bandage" && !we_sim::ports::has_bandage_in_reach(&self.st, me_a))
+                        || (verb == "drink_alcohol" && !we_sim::ports::has_alcoholic_drink(&self.st, &self.or, me_a))
+                    {
                         continue;
                     }
                     let minutes = verdict.cost.as_ref().map_or(0.0, |c| f64::from(c.minutes));

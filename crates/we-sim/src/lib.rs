@@ -51,6 +51,8 @@ pub mod wide;
 pub mod work;
 
 #[cfg(test)]
+mod care_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_body_wiring;

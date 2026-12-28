@@ -210,8 +210,9 @@ fn nobody_speaks_louder_than_his_body_lets_him() {
                     0.0,
                     now,
                 );
-                // Half healed, so that he has the syllables for the line.
-                w.healed = 0.5;
+                // A fifth healed: the neck wound is still severe enough (ceil(3 * 0.8) = 3) to cap at a
+                // whisper, and its healing blend eases the voice factor so he has the syllables for the line.
+                w.healed = 0.2;
                 b.wounds.push(w);
             });
         let run = &e.scenes[&id];

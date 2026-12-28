@@ -191,6 +191,28 @@ pub struct RollSpec {
     pub family: FamilyId,
     /// World-persistent roll counter.
     pub n: u64,
+    /// Tool of the check: the bound `Role::Instrument` for surgery when one is named, None = improvised.
+    pub tool: Option<Tool>,
+}
+
+/// Quality of a real instrument bound to a surgery act's frame (neutral scale middle; improvised is -15). [unverified]
+pub const SURGICAL_TOOL_QUALITY: f64 = 0.0;
+
+/// Tool for a SURGERY roll: the item bound as `Role::Instrument` at neutral quality, None when no instrument
+/// item is bound (check_ctx then supplies the improvised dressing of -15, s06 3.13).
+fn surgery_tool(_facts: &Facts, frame: &ActFrame, skill: SkillId) -> Option<Tool> {
+    if skill != SkillId::SURGERY {
+        return None;
+    }
+    let inst = frame.roles.get(&Role::Instrument)?;
+    let e = match inst {
+        we_contracts::acts::RoleFill::Entity(e) => e,
+        _ => return None,
+    };
+    match e {
+        TargetRef::Item(_) => Some(Tool::new(SURGICAL_TOOL_QUALITY, &[SkillId::SURGERY])),
+        _ => None,
+    }
 }
 
 impl RollSpec {
@@ -242,7 +264,8 @@ fn cannot_reason(r: we_checks::resolve::ImpossibleReason) -> RefuseReason {
 fn check_ctx(spec: &RollSpec) -> CheckCtx {
     let ctx = CheckCtx::at(spec.difficulty);
     if spec.skill == SkillId::SURGERY {
-        ctx.with_tool(Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]))
+        let t = spec.tool.clone().unwrap_or_else(|| Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]));
+        ctx.with_tool(t)
     } else {
         ctx
     }
@@ -614,7 +637,7 @@ impl ActsStore {
         let degree = match ruling.skill {
             Some(skill) => {
                 difficulty = difficulty.harder(i32::from(fam.map_or(0, |f| f.difficulty_shift(&plan, facts))));
-                match ctx.roller.roll(&RollSpec { actor, skill, difficulty, family: family.clone(), n }) {
+                match ctx.roller.roll(&RollSpec { actor, skill, difficulty, family: family.clone(), n, tool: surgery_tool(facts, frame, skill) }) {
                     Rolled::Degree(d) => Some(d),
                     Rolled::NoSheet => return self.refuse(ctx, actor, frame, family, Refusal { reason: RefuseReason::BodyDown, role: None, detail: None }, false, 0.0, None),
                     Rolled::Cannot(reason) => return self.refuse(ctx, actor, frame, family, Refusal { reason, role: None, detail: None }, false, 0.0, None),

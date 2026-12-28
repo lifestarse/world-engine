@@ -61,6 +61,8 @@ pub enum LocCause {
     Asphyxia,
     /// \[NEW\] a substance (drowsy effect >= 0.95 or a seizure) knocked the body out.
     Substance,
+    /// Carbon monoxide from smoke knocked the body out (FED >= 1); lifts when FED falls below 1.
+    Co,
 }
 
 /// Cause of death (s06 2).
@@ -511,7 +513,7 @@ impl Default for Vitals {
     }
 }
 
-fn cause_of_loc(c: LocCause) -> Cause {
+pub fn cause_of_loc(c: LocCause) -> Cause {
     match c {
         LocCause::Drowning => Cause::Drowning,
         LocCause::BloodLoss => Cause::BloodLoss,
@@ -519,7 +521,7 @@ fn cause_of_loc(c: LocCause) -> Cause {
         LocCause::Heatstroke => Cause::Heatstroke,
         LocCause::Alcohol => Cause::Alcohol,
         LocCause::Shock => Cause::Shock,
-        LocCause::Asphyxia => Cause::Asphyxia,
+        LocCause::Asphyxia | LocCause::Co => Cause::Asphyxia,
         LocCause::Substance => Cause::Substance,
     }
 }

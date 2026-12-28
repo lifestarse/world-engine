@@ -308,11 +308,115 @@ pub(super) fn bodies(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: I
         out.extend(st.gap(code, about));
     }
     out.extend(apply_deaths(st, &deaths, at));
+    healers_treat_day(st, or, site, at, out);
     if folded {
         return;
     }
     out.extend(settle_deaths(st, at));
     creatures(st, or, site, at, &d.ctx, out);
+}
+
+/// Most patients one healer treats in one local day [unverified] (bounded work of a shift).
+pub const HEALER_MAX_PATIENTS_DAY: usize = 6;
+
+/// Daily rule of surgical and first-aid care: a resident whose occupation carries SURGERY (doctor, nurse,
+/// healer, pharmacist, midwife, ...) treats the wounded of his site on his workday — live and folded days
+/// alike (`DailySystem::Bodies` is in the fold). Infected wounds go through `debride_by` and bleeding
+/// ones through `aid_by` (Bandage), with the healer's own SURGERY sheet and a bandage item from his or the
+/// place's reach, which is used up. Seconds are 0 here because `live_until` has just stepped every patient
+/// body to `at`: stepping them again inside `aid_by` would advance their clock past the day boundary.
+pub fn healers_treat_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant, out: &mut Vec<SimEvent>) {
+    use we_contracts::scales::AidKind;
+    use we_core::scale::{Degree, SkillId};
+    let cal = crate::time::week_calendar(st.seed);
+    let healers: Vec<PersonId> = st.residents(site).into_iter().filter(|pid| {
+        let p = st.people.get(*pid);
+        p.is_some_and(|p| {
+            if p.scene_held.is_some() || p.body.as_ref().is_none_or(|b| !b.vit.alive || !b.vit.conscious()) {
+                return false;
+            }
+            let occ = p.core.occupation.as_deref().or_else(|| p.econ.job.as_ref().map(|j| j.occupation.as_str()));
+            we_mind::mind::occupations::occupation_skills(occ).contains(&SkillId::SURGERY)
+        })
+    }).collect();
+    if healers.is_empty() {
+        return;
+    }
+    let patients: Vec<PersonId> = st.residents(site);
+    for hpid in healers {
+        let workday = st.people.get(hpid).and_then(|p| p.econ.job.as_ref()).map_or(true, |j| {
+            let lt = st.clock_of(hpid).local(at);
+            cal.is_workday(lt.day, j.workdays)
+        });
+        if !workday {
+            continue;
+        }
+        let Ok(Some(hsheet)) = crate::action::sheet_of(st, or, hpid, at) else { continue };
+        let env = we_contracts::body::BodyEnv::default();
+        let mut treated = 0usize;
+        for ppid in &patients {
+            if treated >= HEALER_MAX_PATIENTS_DAY {
+                break;
+            }
+            let need = st.people.get(*ppid).and_then(|p| p.body.as_ref()).map(|b| {
+                let infected = b.wounds.iter().any(|w| w.infected);
+                let bleeding = b.wounds.iter().any(|w| we_body::bleeding::bleeding_active(w) && w.tourniquet_s.is_none());
+                (infected, bleeding)
+            });
+            let Some((infected, bleeding)) = need else { continue };
+            if !infected && !bleeding {
+                continue;
+            }
+            let Some(p) = st.people.get_mut(*ppid) else { continue };
+            let Some(mut pb) = p.body.take() else { continue };
+            let ctx = st.step_ctx(*ppid, at);
+            let mut bevs = Vec::new();
+            if infected {
+                let r = pb.debride_by(None, &hsheet, None, Some(0.0), &env, &ctx, &or.body, &mut bevs);
+                if r.possible && r.ok {
+                    if let Some(w) = r.wound {
+                        out.push(SimEvent::Applied {
+                            owner: "body".to_string(),
+                            effect: Box::new(we_contracts::effect::Effect::Aid {
+                                who: ActorId::Person(*ppid),
+                                wound: we_contracts::keys::WoundId(w.0),
+                                kind: AidKind::Debride,
+                                degree: r.degree.unwrap_or(Degree::Success),
+                            }),
+                        });
+                    }
+                }
+            }
+            if bleeding {
+                let bid = crate::ports::bandage_item_in_reach(st, ActorId::Person(hpid), ActorId::Person(*ppid));
+                if let Some(bid) = bid {
+                    let r = pb.aid_by(AidKind::Bandage, None, &hsheet, None, Some(0.0), &env, &ctx, &or.body, &mut bevs);
+                    if r.possible {
+                        crate::effects::consume_item_now(st, bid, None);
+                        if let (Some(w), Some(deg)) = (r.wound, r.degree) {
+                            if r.ok {
+                                out.push(SimEvent::Applied {
+                                    owner: "body".to_string(),
+                                    effect: Box::new(we_contracts::effect::Effect::Aid {
+                                        who: ActorId::Person(*ppid),
+                                        wound: we_contracts::keys::WoundId(w.0),
+                                        kind: AidKind::Bandage,
+                                        degree: deg,
+                                    }),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(p) = st.people.get_mut(*ppid) {
+                p.body = Some(pb);
+            } else {
+                // Patient died/was removed meanwhile: keep body on a fallback only if still present (none -> drop).
+            }
+            treated += 1;
+        }
+    }
 }
 
 /// [NEW] Creature bodies of a site are stepped at the daily tick like persons: from their cursor

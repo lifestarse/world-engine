@@ -112,7 +112,7 @@ impl Controller for Script {
     fn decide(&mut self, obs: &Observation) -> Decision {
         if std::mem::take(&mut self.pick) {
             let safe = |v: &str| crate::observe::SAFE_VERBS.contains(&v);
-            let row = obs.menu.iter().find(|m| safe(m.verb.as_str())).expect("a safe verb");
+            let row = obs.menu.iter().find(|m| safe(m.verb.as_str())).unwrap_or_else(|| panic!("a safe verb, menu: {:?}", obs.menu.iter().map(|m| m.verb.as_str()).collect::<Vec<_>>()));
             return Decision::Act(Intent::pick(row.id));
         }
         self.then.clone()
