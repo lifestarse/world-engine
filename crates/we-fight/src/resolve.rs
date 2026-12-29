@@ -494,6 +494,34 @@ pub fn resolve_moment(
         }
     }
 
+    // \[NEW\] Who is driven to flee and lies gets on his feet first, at the price in time of any rising, and runs with
+    // what the moment leaves him.
+    let lying: Vec<ActorId> = forced
+        .iter()
+        .filter(|(a, f)| f.0 == ForcedVerb::Flee && prone(&r.w, **a) && able(&cx, &r.w, **a))
+        .map(|(a, _)| *a)
+        .collect();
+    for a in order(&cx, &r.w, lying, "rise_to_flee") {
+        let Known::Value(mut t) = budget(&cx, &r.w, &mut b, a).map(|t| t.clone()) else {
+            continue;
+        };
+        let Some(mut s) = r.w.bodies.get(&a).cloned() else {
+            continue;
+        };
+        match p.stand_up(&mut s, &mut t, ctx.step_s) {
+            Known::Value(()) if !has_cond(&s, cond::PRONE) => {
+                b.insert(a, t.clone());
+                let e = Ev::new(Code::StoodUp, m)
+                    .actor(a)
+                    .op(Op::Cond(a, ck(cond::PRONE), false, None))
+                    .op(Op::Turn(a, t));
+                r.add(vec![e], true);
+            }
+            Known::Value(()) => {}
+            Known::Gap(g) => r.add(vec![gap_ev(&cx, &g, Some(a))], false),
+        }
+    }
+
     // ---- 3. strike, all against one snapshot
     let snap = r.w.clone();
     let mut hits: Vec<Ev> = Vec::new();

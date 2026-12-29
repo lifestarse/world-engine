@@ -365,6 +365,21 @@ pub fn shove(
         )];
     };
     let (ux, uy) = unit(c, pt);
+    if let Some(side) = cx.ctx.walls_m {
+        // \[NEW\] A wall stops who is pushed against it, and with him those who push.
+        let room = |p: f64, u: f64| {
+            if u > 1e-12 {
+                (side - p) / u
+            } else if u < -1e-12 {
+                p / -u
+            } else {
+                f64::INFINITY
+            }
+        };
+        for p in row_t.iter().filter_map(|a| pos(st, *a)) {
+            x = x.min(room(p.x, ux).min(room(p.y, uy)).max(0.0));
+        }
+    }
     let mut out = Vec::new();
     let mut moved: Vec<ActorId> = row_t.clone();
     for a in &row_a {

@@ -422,6 +422,10 @@ pub fn actor_of(
     apply_profile(&mut a, &b.profile);
     a.posture = b.posture;
     a.asleep = b.asleep();
+    // \[NEW\] Nobody sleeps on his feet.
+    if a.asleep && a.posture == we_contracts::scales::Posture::Stand {
+        a.posture = we_contracts::scales::Posture::LieUp;
+    }
     a.pain = we_body::pain::pain01(b.pain);
     let ctx = st.step_ctx(pid, st.now);
     embody(&mut a.sheet, b, &ctx, &or.body).map_err(|e| ActorError::Body(pid, e.to_string()))?;

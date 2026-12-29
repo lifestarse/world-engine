@@ -136,7 +136,13 @@ pub fn visible_signs(b: &Body) -> Vec<VisibleSign> {
             s.push(VisibleSign::InWater);
         }
     } else {
-        s.push(VisibleSign::Posture(b.posture.arena(false)));
+        // \[NEW\] Nobody sleeps on his feet: who sleeps and was last told of as standing lies.
+        let posture = if b.asleep() && b.posture == Posture::Stand {
+            Posture::LieUp
+        } else {
+            b.posture
+        };
+        s.push(VisibleSign::Posture(posture.arena(false)));
         if out {
             s.push(VisibleSign::Still);
         } else if b.asleep() {

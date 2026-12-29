@@ -298,7 +298,8 @@ pub fn strike(
         },
         defense_disadvantage: u32::from(side == RelSide::Flank && defense.is_some()),
         armor,
-        distance_m: d,
+        // who stands at the very end of his reach is within it (the bound above)
+        distance_m: d.min(w.reach_m),
         sharp: item.and_then(|i| st.items.get(&i)).is_some_and(|x| x.sharp),
     };
     let r = match cx

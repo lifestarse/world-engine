@@ -1346,9 +1346,11 @@ impl<S: EventStore> Engine<S> {
             .copied()
             .filter(|a| run.scene.actors.get(a).is_some_and(|x| x.able()))
             .collect();
-        let sides: BTreeSet<Option<u64>> = able
+        // \[NEW\] A sleeper has not left the fight: he may wake, and who came to strike him is still at it.
+        let sides: BTreeSet<Option<u64>> = present
             .iter()
             .filter_map(|a| run.scene.actors.get(a))
+            .filter(|x| x.alive && !x.unconscious && x.pos.is_some())
             .map(|x| x.side.map(|s| s.0))
             .collect();
         let in_water = run

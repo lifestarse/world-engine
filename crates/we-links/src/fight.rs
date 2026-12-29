@@ -462,7 +462,12 @@ impl ScenePorts {
             .get(&actor)
             .copied()
             .or_else(|| self.light_at(actor, self.lux));
-        if lux.is_some_and(|l| l < DARK_LUX) {
+        // \[NEW\] The dark frightens by the foe who may strike out of it, not when all of them sleep or lie senseless.
+        let threatened = state
+            .sides
+            .iter()
+            .any(|(a, sd)| Some(sd) != my && !self.kernel.still.contains(a));
+        if threatened && lux.is_some_and(|l| l < DARK_LUX) {
             ev.push(MoraleEventKind::Dark);
         }
         if state

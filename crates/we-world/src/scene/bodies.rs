@@ -632,7 +632,12 @@ pub(super) fn follow_body(
         x.pain = we_body::pain::pain01(b.pain);
     }
     if posture {
-        x.posture = b.posture;
+        // \[NEW\] Nobody sleeps on his feet.
+        x.posture = if x.asleep && b.posture == we_contracts::scales::Posture::Stand {
+            we_contracts::scales::Posture::LieUp
+        } else {
+            b.posture
+        };
     }
     if b.intox.bac_g_l.is_finite() {
         x.bac_g_l = b.intox.bac_g_l.max(0.0);

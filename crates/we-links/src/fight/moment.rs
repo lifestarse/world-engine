@@ -505,6 +505,27 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     // a holder's dropped flight is a failure row of his own; last, because the forced phase (w3 3.12.1)
     // is read from the head of the rows
     out.extend(crate::society::refused_flights(s, moves, &r.events));
+    // \[NEW\] A blow or a missile that strikes a sleeper wakes him, from whatever distance it came.
+    let struck: BTreeSet<ActorId> = out
+        .iter()
+        .filter(|e| {
+            matches!(&e.kind, SceneEventKind::Fight { code, .. } if CONTACT_CODES.contains(&code.as_str()))
+        })
+        .filter_map(|e| match e.target {
+            Target::Actor(a) => Some(a),
+            _ => None,
+        })
+        .collect();
+    for a in struck {
+        if let Some(x) = s
+            .actors
+            .get_mut(&a)
+            .filter(|x| x.asleep && x.alive && !x.unconscious)
+        {
+            x.asleep = false;
+            out.push(SceneEvent::new(SceneEventKind::Woke, Some(a), s.moment).private());
+        }
+    }
     s.effects.extend(r.effects);
     mirror_gear(s, &r.state);
     // what the fight used up (a bandage on a wound) is gone from the scene too, else `sync_gear` brings it back
