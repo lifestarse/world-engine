@@ -1,8 +1,9 @@
 //! Atmosphere, water state and life (s03 3.6; Python `sim/planet/atmosphere.py`).
 
+use crate::dawn::{self, Dawn, Scene, Step};
 use crate::overrides::PlanetOverrides;
 use crate::records::*;
-use crate::rng::{gauss, u};
+use crate::stellar::decay_factor;
 use we_core::math::{self, clamp, powf, sqrt};
 use we_core::rng::SeqRng;
 
@@ -26,7 +27,12 @@ pub fn boiling_k(p_bar: f64) -> f64 {
 
 /// CO2 condensation limit, bar.
 pub fn co2_cap(t_k: f64) -> f64 {
-    1.013 * math::exp(clamp(3138.0 * (1.0 / 194.7 - 1.0 / t_k.max(60.0)), -60.0, 12.0))
+    1.013
+        * math::exp(clamp(
+            3138.0 * (1.0 / 194.7 - 1.0 / t_k.max(60.0)),
+            -60.0,
+            12.0,
+        ))
 }
 
 /// Output of the grey radiative balance at a trial temperature.
@@ -40,7 +46,15 @@ pub struct Radiative {
 }
 
 /// Grey radiative-equilibrium surface temperature for a trial temperature `t`.
-pub fn radiative(t: f64, s: f64, p_bg: f64, pco2: f64, wet: bool, p_ocean: f64, ch4: f64) -> Radiative {
+pub fn radiative(
+    t: f64,
+    s: f64,
+    p_bg: f64,
+    pco2: f64,
+    wet: bool,
+    p_ocean: f64,
+    ch4: f64,
+) -> Radiative {
     let (pv, th2o) = if wet {
         let pv = p_ocean.min(0.8 * es_bar(t));
         (pv, 0.56 * powf(es_bar(t).min(220.0) / es_bar(288.0), 0.55))
@@ -53,25 +67,43 @@ pub fn radiative(t: f64, s: f64, p_bg: f64, pco2: f64, wet: bool, p_ocean: f64, 
     let alb = if wet {
         let ice = clamp((272.0 - t) / 25.0, 0.0, 1.0);
         // ice-albedo + steam clouds
-        0.30 + 0.32 * ice + if t > 330.0 { 0.2f64.min((t - 330.0) / 300.0) } else { 0.0 }
+        0.30 + 0.32 * ice
+            + if t > 330.0 {
+                0.2f64.min((t - 330.0) / 300.0)
+            } else {
+                0.0
+            }
     } else {
         0.15 + 0.55 * 1.0f64.min(p / 30.0) // thick dry air is bright
     };
     let teq = 278.6 * powf(s * (1.0 - alb), 0.25);
-    Radiative { t: teq * powf(1.0 + 0.75 * tau, 0.25), tau, albedo: alb, p_total: p, p_vapour: pv }
+    Radiative {
+        t: teq * powf(1.0 + 0.75 * tau, 0.25),
+        tau,
+        albedo: alb,
+        p_total: p,
+        p_vapour: pv,
+    }
 }
 
-/// All stable fixed points of `f(T) = T` on 130..1800 K, ascending (5 K scan, 28 bisections).
-pub fn roots(mut f: impl FnMut(f64) -> f64) -> Vec<f64> {
+/// How finely the climate is sought: the step of the scan, K, and the halvings after it.
+pub type Fine = (f64, u32);
+/// The snapshot.
+pub const EXACT: Fine = (5.0, 28);
+/// \[NEW\] The ages before it, to a tenth of a kelvin.
+pub const ROUGH: Fine = (20.0, 8);
+
+/// All stable fixed points of `f(T) = T` on 30..1800 K, ascending.
+pub fn roots(mut f: impl FnMut(f64) -> f64, (step, halvings): Fine) -> Vec<f64> {
     let mut out = Vec::new();
-    let mut prev_t = 130.0;
+    let mut prev_t = 30.0;
     let mut prev = f(prev_t) - prev_t;
-    let mut t = 135.0;
+    let mut t = 30.0 + step;
     while t <= 1800.0 {
         let cur = f(t) - t;
         if prev > 0.0 && cur <= 0.0 {
             let (mut lo, mut hi) = (prev_t, t);
-            for _ in 0..28 {
+            for _ in 0..halvings {
                 let mid = 0.5 * (lo + hi);
                 if f(mid) - mid > 0.0 {
                     lo = mid;
@@ -83,7 +115,7 @@ pub fn roots(mut f: impl FnMut(f64) -> f64) -> Vec<f64> {
         }
         prev_t = t;
         prev = cur;
-        t += 5.0;
+        t += step;
     }
     out
 }
@@ -124,23 +156,39 @@ impl Inventory {
     }
 
     /// Solve the surface climate for a background pressure and methane.
-    pub fn solve(&self, p_bg: f64, ch4: f64) -> Solution {
+    pub fn solve(&self, p_bg: f64, ch4: f64, fine: Fine) -> Solution {
         let s = self.s;
         let p_ocean = self.p_ocean;
         let mut state = WaterState::None;
         if p_ocean > 0.05 && s < 1.107 {
             // an ocean can condense
             let f = |t: f64| radiative(t, s, p_bg, self.wet_co2(t), true, p_ocean, ch4).t;
-            let usable: Vec<f64> = roots(f)
+            let usable: Vec<f64> = roots(f, fine)
                 .into_iter()
                 .filter(|&r| r < boiling_k(p_bg + self.wet_co2(r) + p_ocean.min(0.8 * es_bar(r))))
                 .collect();
-            if let Some(&t) = usable.iter().min_by(|a, b| (*a - 288.0).abs().total_cmp(&(*b - 288.0).abs())) {
+            if let Some(&t) = usable
+                .iter()
+                .min_by(|a, b| (*a - 288.0).abs().total_cmp(&(*b - 288.0).abs()))
+            {
                 let pc = self.wet_co2(t);
                 let r = radiative(t, s, p_bg, pc, true, p_ocean, ch4);
                 if !(r.p_total < 0.00612 && t > 273.15) {
-                    state = if t >= 240.0 { WaterState::Liquid } else { WaterState::Frozen };
-                    return Solution { t, pco2: pc, pv: r.p_vapour, tau: r.tau, alb: r.albedo, p: r.p_total, p_ocean, state };
+                    state = if t >= 240.0 {
+                        WaterState::Liquid
+                    } else {
+                        WaterState::Frozen
+                    };
+                    return Solution {
+                        t,
+                        pco2: pc,
+                        pv: r.p_vapour,
+                        tau: r.tau,
+                        alb: r.albedo,
+                        p: r.p_total,
+                        p_ocean,
+                        state,
+                    };
                 }
             }
         }
@@ -154,7 +202,7 @@ impl Inventory {
         let mut t = 300.0;
         for _ in 0..6 {
             let f = |tt: f64| radiative(tt, s, p_bg + remnant, pc, false, 0.0, ch4).t;
-            let rs = roots(f);
+            let rs = roots(f, fine);
             t = match rs.last() {
                 Some(&x) => x,
                 None => f(300.0),
@@ -170,76 +218,117 @@ impl Inventory {
         if state == WaterState::Steam && t < boiling_k(r.p_total) {
             state = WaterState::None; // traces of vapour, no boiling ocean
         }
-        Solution { t, pco2: pc, pv: remnant, tau: r.tau, alb: r.albedo, p: r.p_total, p_ocean: 0.0, state }
+        Solution {
+            t,
+            pco2: pc,
+            pv: remnant,
+            tau: r.tau,
+            alb: r.albedo,
+            p: r.p_total,
+            p_ocean: 0.0,
+            state,
+        }
     }
 }
 
-/// Atmosphere (stream "atmosphere"). Draw order: uniform(ln 0.3, ln 3) for N2, the same for CO2,
-/// then u_life, u_photo, gauss(2.4, 0.6) for the oxidation time, u_f (always drawn).
-pub fn make_atmosphere(rng: &mut SeqRng, star: &Star, body: &Body, inner: &Interior, ov: &PlanetOverrides) -> Atmosphere {
-    let s = body.flux_earth;
+/// Atmosphere (stream "atmosphere"). Draw order: uniform(ln 0.3, ln 3) for N2, the same for CO2. \[NEW\] Life and all
+/// that comes from it, oxygen and methane, are told by [`dawn::tell`] with its own stream.
+pub fn make_atmosphere(
+    rng: &mut SeqRng,
+    luck: &mut SeqRng,
+    star: &Star,
+    body: &Body,
+    inner: &Interior,
+    ov: &PlanetOverrides,
+) -> Atmosphere {
     let g_rel = body.gravity_ms2 / crate::consts::G_E; // the inventories are given at the reference gravity
     let age = star.age_gyr;
     let v_rel = body.escape_kms / 11.186;
-    let xuv = if star.mass_sun < 0.6 { powf(0.6 / star.mass_sun, 2.0) } else { 1.0 }; // active M dwarfs
-    let loss = 0.03 * sqrt(s) * xuv / powf(v_rel.max(0.05), 6.0) * if inner.dynamo { 1.0 } else { 3.0 } * age / 4.5;
-    let retain = math::exp(-loss);
+    let xuv = if star.mass_sun < 0.6 {
+        powf(0.6 / star.mass_sun, 2.0)
+    } else {
+        1.0
+    }; // active M dwarfs
+    let loss = 0.03 * sqrt(body.flux_earth) * xuv / powf(v_rel.max(0.05), 6.0)
+        * if inner.dynamo { 1.0 } else { 3.0 }
+        / 4.5;
     let fn_s = math::exp(rng.range_f64(math::ln(0.3), math::ln(3.0)));
     let fc_s = math::exp(rng.range_f64(math::ln(0.3), math::ln(3.0)));
-    let u_life = u(rng);
-    let u_photo = u(rng);
-    let u_ox = gauss(rng, 2.4, 0.6);
-    let u_f = u(rng);
     let fnn = ov.n2_factor.unwrap_or(fn_s);
     let fc = ov.co2_factor.unwrap_or(fc_s);
-    let p_n2 = 0.78 * fnn * g_rel * g_rel * retain;
-    let p_ar = 0.0093 * g_rel * g_rel * retain * clamp(age / 4.5, 0.2, 2.0);
-    let co2_inv = 60.0 * fc * g_rel * g_rel * retain; // bar if fully outgassed
-    let m_w = body.water_fraction * body.mass_earth * crate::consts::M_E; // kg
-    let p_ocean = m_w * body.gravity_ms2 / (body.area_km2 * 1e6) / 1e5 * retain; // bar of water column
-    let inv = Inventory {
-        s,
-        age,
-        co2_inv,
-        p_ocean,
-        v_out: clamp(inner.heat_flow_w_m2 / 0.087, 0.2, 5.0),
+    let water = dawn::water_bar(
+        body.water_fraction,
+        body.mass_earth,
+        body.gravity_ms2,
+        body.area_km2,
+    );
+    let retained = |t: f64| math::exp(-loss * t);
+    let argon = |t: f64| 0.0093 * g_rel * g_rel * retained(t) * clamp(t / 4.5, 0.2, 2.0);
+    let nitrogen = |t: f64| 0.78 * fnn * g_rel * g_rel * retained(t);
+    // The star brightens as in `we_astro::stars::stage_light`; the ground cools as its elements decay.
+    let light = |t: f64| 1.0 / (1.0 + 0.4 * (1.0 - t / star.main_sequence_gyr / 0.457));
+    let heat = |t: f64| inner.heat_flow_w_m2 * decay_factor(t) / decay_factor(age);
+    // The planet at an age, Gyr; the snapshot is one of them.
+    let then = |t: f64| Inventory {
+        s: body.flux_earth * light(t) / light(age),
+        age: t,
+        co2_inv: 60.0 * fc * g_rel * g_rel * retained(t), // bar if fully outgassed
+        p_ocean: water * retained(t),                     // bar of water column
+        v_out: clamp(heat(t) / 0.087, 0.2, 5.0),
         tectonics: inner.plate_tectonics,
     };
+    let (p_n2, p_ar, retain) = (nitrogen(age), argon(age), retained(age));
+    let inv = then(age);
     let bg = p_n2 + p_ar;
-    let first = inv.solve(bg, 0.0);
-    let mut life = false;
-    let mut photo = false;
-    let mut o2 = 0.0;
-    let mut ch4 = 0.0;
-    if first.state == WaterState::Liquid && first.t > 255.0 && first.t < 345.0 && age > 0.7 {
-        life = u_life < 1.0 - math::exp(-(age - 0.4) / 0.6); // abiogenesis: e-fold 0.6 Gyr after 0.4 Gyr
-        photo = life && u_photo < 1.0 - math::exp(-(age - 1.0).max(0.0) / 1.2); // oxygenic photosynthesis
-    }
-    if let Some(p) = ov.photosynthesis {
-        photo = p && first.state == WaterState::Liquid;
-        life = life || photo;
-    }
-    if photo {
-        let t_ox = 1.0f64.max(u_ox); // Gyr until the oxidation event
-        if age > t_ox {
-            o2 = 0.21 * (1.0 - math::exp(-(age - t_ox) / 0.6)) * (0.5 + 0.9 * u_f);
+    let first = inv.solve(bg, 0.0, EXACT);
+    let useful = dawn::usable_light(star.teff_k);
+    let scene = |t: f64| {
+        let inv = then(t);
+        // The last of them is the snapshot itself.
+        let sol = if t >= age - 1.0e-9 {
+            first
+        } else {
+            inv.solve(nitrogen(t) + argon(t), 0.0, ROUGH)
+        };
+        let icy = body.water_fraction > 0.05;
+        let (sea, floor) = dawn::where_liquid(
+            sol.state,
+            sol.t,
+            inv.p_ocean,
+            body.gravity_ms2,
+            heat(t),
+            icy,
+        );
+        let depth_m = inv.p_ocean * 1.0e5 / (1000.0 * body.gravity_ms2);
+        Scene {
+            sea,
+            t_k: sol.t,
+            heat: heat(t) / 0.087,
+            floor,
+            light: inv.s * useful,
+            land: dawn::land_from_depth(depth_m, body.gravity_ms2),
+            area: body.area_km2 / 5.101e8,
+            tectonics: inner.plate_tectonics,
+            carbon_bar: inv.co2_inv,
         }
-        if let Some(x) = ov.o2_bar {
-            o2 = x;
-        }
-        ch4 = 1.7e-6;
-    } else if life {
-        ch4 = 1e-5; // anoxic biosphere: methane greenhouse
-    }
-    let mut fin = if o2 > 0.0 || ch4 > 0.0 { inv.solve(bg + o2, ch4) } else { first };
-    // s03 7.2 fix: the biosphere cannot outlive its ocean, whatever kept it alive
-    if fin.state != WaterState::Liquid {
-        o2 = 0.0;
-        photo = false;
-        life = false;
-        ch4 = 0.0;
+    };
+    let mut dawn = if ov.photosynthesis == Some(true) && first.state == WaterState::Liquid {
+        Dawn::of_earth(age, ov.o2_bar.unwrap_or(0.0))
+    } else {
+        dawn::tell(luck, age, ov.photosynthesis != Some(false), &scene)
+    };
+    let mut fin = if dawn.o2_bar > 0.0 || dawn.ch4_bar > 0.0 {
+        inv.solve(bg + dawn.o2_bar, dawn.ch4_bar, EXACT)
+    } else {
+        first
+    };
+    // s03 7.2 fix: life under the sky cannot outlive its ocean, whatever kept it alive
+    if first.state == WaterState::Liquid && fin.state != WaterState::Liquid {
+        dawn = Dawn::default();
         fin = first;
     }
+    let (o2, ch4) = (dawn.o2_bar, dawn.ch4_bar);
+    let photo = dawn.at(Step::WaterSplit).is_some();
     let gases = [
         (Gas::N2, p_n2),
         (Gas::O2, o2),
@@ -251,11 +340,15 @@ pub fn make_atmosphere(rng: &mut SeqRng, star: &Star, body: &Body, inner: &Inter
     let total: f64 = gases.iter().map(|g| g.1).sum();
     let partial_bar: GasMap = gases.iter().filter(|g| g.1 > 0.0).copied().collect();
     let fractions: GasMap = if total > 0.0 {
-        gases.iter().filter(|g| g.1 > 0.0).map(|&(k, v)| (k, v / total)).collect()
+        gases
+            .iter()
+            .filter(|g| g.1 > 0.0)
+            .map(|&(k, v)| (k, v / total))
+            .collect()
     } else {
         GasMap::new()
     };
-    let teq = 278.6 * powf(s * (1.0 - fin.alb), 0.25);
+    let teq = 278.6 * powf(inv.s * (1.0 - fin.alb), 0.25);
     Atmosphere {
         pressure_bar: total,
         partial_bar,
@@ -267,10 +360,15 @@ pub fn make_atmosphere(rng: &mut SeqRng, star: &Star, body: &Body, inner: &Inter
         greenhouse_k: fin.t - teq,
         t_boil_k: boiling_k(total),
         water_state: fin.state,
-        surface_water_km3: if fin.p_ocean > 0.0 { m_w / 1e12 * retain } else { 0.0 },
-        life,
+        surface_water_km3: if fin.p_ocean > 0.0 {
+            body.water_fraction * body.mass_earth * crate::consts::M_E / 1e12 * retain
+        } else {
+            0.0
+        },
+        life: dawn.alive(),
         photosynthesis: photo,
-        land_plants: photo && o2 >= 0.03,
+        land_plants: photo && dawn.at(Step::LandCover).is_some(),
+        dawn,
         atmosphere_retention: retain,
     }
 }

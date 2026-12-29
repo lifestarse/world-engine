@@ -120,8 +120,7 @@ pub fn make_body(
     let water = ov
         .water_fraction
         .unwrap_or(powf(10.0, clamp(lw, -6.0, -1.6)));
-    // [ATTR: Zeng, Sasselov & Jacobsen 2016]
-    let radius_e = (1.07 - 0.21 * cmf) * powf(mass, 1.0 / 3.7) * (1.0 + 0.5 * water);
+    let radius_e = ground_radius(mass, cmf, water);
     let m_kg = mass * M_E;
     let r_m = radius_e * R_E;
     let g = G * m_kg / (r_m * r_m);
@@ -272,6 +271,12 @@ pub fn make_body(
         water_fraction: water,
         flux_earth: star.luminosity_sun / (a * a * sqrt(1.0 - ecc * ecc)),
     })
+}
+
+/// Radius of a planet with ground, Earth radii, from its mass (Earth masses), core share and water share.
+/// [ATTR: Zeng, Sasselov & Jacobsen 2016]
+pub fn ground_radius(mass: f64, cmf: f64, water: f64) -> f64 {
+    (1.07 - 0.21 * cmf) * powf(mass, 1.0 / 3.7) * (1.0 + 0.5 * water)
 }
 
 /// Radiogenic decay factor relative to 4.5 Gyr: 238U, 235U, 232Th, 40K (fraction, lambda per Gyr).

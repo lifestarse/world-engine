@@ -364,7 +364,7 @@ impl LifeService {
 
     /// [NEW] The biosphere a genesis starts from (DECISIONS.md: no canon, "species None = the lead
     /// sapient species of the biosphere"). The natives are the natural biosphere of the year or,
-    /// when it has none, the species a living planet would grow if this epoch had minds.
+    /// when it has none, the species a planet with minds in its time would grow if this epoch had them.
     /// * The template is requested (by id or by the Earth preset): the natural biosphere when it
     ///   holds the template, else the template alone, whatever the planet.
     /// * Another species is requested: the natives, which must hold it (`MissingSpecies`).
@@ -388,8 +388,8 @@ impl LifeService {
             .biosphere(c, year)
             .map(|b| Biosphere { genesis: true, ..b });
         let grown = || {
-            let b = c
-                .has_life
+            // Bodies that could bear a mind are asked for: cells alone grow no natives.
+            let b = (c.has_life && c.minds_from.is_some())
                 .then(|| self.build_uncached(c, epoch_of(year), true))
                 .flatten()?;
             Some(Biosphere {

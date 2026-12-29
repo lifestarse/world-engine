@@ -27,6 +27,8 @@ pub mod names {
     pub const PERIHELION: &str = "perihelion";
     pub const INTERIOR: &str = "interior";
     pub const ATMOSPHERE: &str = "atmosphere";
+    /// The luck of life on its way ([`crate::dawn`]).
+    pub const DAWN: &str = "dawn";
     pub const RELIEF: &str = "relief";
     pub const RELIEF_NOISE: &str = "relief-noise";
     pub const RESOURCES: &str = "resources";
@@ -36,12 +38,18 @@ pub mod names {
 
 /// The named generation stream of a planet.
 pub fn stream(seed: u64, planet_id: u64, name: &str) -> SeqRng {
-    Stream::root(WorldSeed(seed)).domain(STREAM_DOMAIN).sub((planet_id, name)).seq()
+    Stream::root(WorldSeed(seed))
+        .domain(STREAM_DOMAIN)
+        .sub((planet_id, name))
+        .seq()
 }
 
 /// The meander stream of the river edge leaving cell `a` (Python "meander:{a}").
 pub fn meander_stream(seed: u64, planet_id: u64, a: u32) -> SeqRng {
-    Stream::root(WorldSeed(seed)).domain(MEANDER_DOMAIN).sub((planet_id, a)).seq()
+    Stream::root(WorldSeed(seed))
+        .domain(MEANDER_DOMAIN)
+        .sub((planet_id, a))
+        .seq()
 }
 
 /// `gauss(mu, sigma)` of the spec: one uniform, inverse CDF.

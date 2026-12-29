@@ -12,7 +12,7 @@
 
 use crate::address::{self, SYSTEM_DEPTH};
 use crate::error::{CosmosError, CosmosResult};
-use crate::habitat::GYR;
+use crate::habitat::{FIRST_MINDS_BEFORE_GYR, GYR, MINDS_DELAY_GYR};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -27,7 +27,7 @@ use we_core::id::WorldSeed;
 use we_core::math::{self, clamp};
 use we_core::rng::{Domain, Stream};
 use we_planet::{
-    describe, generate, FarCard, Gas, PlanetError, PlanetOverrides, StarMatter, WaterState,
+    describe, generate, FarCard, Gas, PlanetError, PlanetOverrides, StarMatter, Step, WaterState,
 };
 use we_sky::consts::DEFAULT_REFRACTION_DEG;
 use we_sky::system::{LockMode, MoonSpec as SkyMoon, PlanetSpec, StarSpec};
@@ -48,6 +48,8 @@ const STILL_CALM: f64 = 0.9;
 /// these the search does not ask further.
 const CHART_LIGHT: (f64, f64) = (0.30, 1.107);
 const CHART_MASS: (f64, f64) = (0.3, 3.0);
+/// Pull on the ground a charted world may have, against the Earth.
+const CHART_GRAVITY: std::ops::RangeInclusive<f64> = 0.7..=1.4;
 pub const CHART_DAY_H: (f64, f64) = (12.0, 48.0);
 /// Attempts of the search for a habitable charted world before it is refused.
 pub const MAX_CHART_ATTEMPTS: u32 = 4096;
@@ -128,6 +130,10 @@ pub fn system_of(seed: WorldSeed, system: &[u64; 4]) -> CosmosResult<Arc<StarAnd
 fn formed_around(stream: Stream, star: &SystemStar) -> CosmosResult<Option<StarSystem>> {
     let matter = star.matter.unwrap_or_else(|| StarMatter::of_feh(star.feh));
     let solids = matter.solids();
+    // The gas of the first stars holds neither rock nor ice: a disk of it has nothing to gather.
+    if solids.rock() <= 0.0 {
+        return Ok(None);
+    }
     let stuff = DiskStuff {
         rock: solids.rock(),
         core: solids.core_share(),
@@ -156,8 +162,14 @@ fn matter_of(
     normal: f64,
 ) -> CosmosResult<(f64, StarMatter)> {
     let there = history.feh_at(born_yr)?;
-    let feh = clamp(there + 0.15 * normal, -2.0, 0.5);
-    let k = math::powf(10.0, feh - there);
+    // Poor gas stays poor: what it lacks is not given. Below the least told there is as good as no iron at all.
+    const LEAST_FEH: f64 = -6.0;
+    let feh = clamp(there + 0.15 * normal, LEAST_FEH, 0.5);
+    let k = if there > LEAST_FEH {
+        math::powf(10.0, feh - there)
+    } else {
+        1.0
+    };
     let mix = history.mix_at(born_yr)?;
     let of = |e: Element| mix[e as usize];
     let matter = StarMatter {
@@ -463,7 +475,7 @@ impl Origin {
 #[derive(Clone, Debug, PartialEq)]
 enum Rejected {
     /// The far card does not suit the template species ([`far_suits_template`]).
-    Unsuited,
+    Unsuited(&'static str),
     /// The land share is outside [`CHART_LAND_RANGE`].
     BadLand,
     /// The attempt could not be built at all.
@@ -473,8 +485,8 @@ enum Rejected {
 /// [NEW] What the charted search met before it gave up.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChartFailure {
-    /// Attempts whose planet does not suit the template species.
-    pub unsuited: u32,
+    /// Attempts whose planet does not suit the template species, by the first thing amiss.
+    pub unsuited: BTreeMap<&'static str, u32>,
     /// Attempts whose planet suits, with a land share outside [`CHART_LAND_RANGE`].
     pub bad_land: u32,
     /// Attempts that ended in an error.
@@ -486,7 +498,7 @@ pub struct ChartFailure {
 impl ChartFailure {
     fn count(&mut self, r: Rejected) {
         match r {
-            Rejected::Unsuited => self.unsuited += 1,
+            Rejected::Unsuited(why) => *self.unsuited.entry(why).or_default() += 1,
             Rejected::BadLand => self.bad_land += 1,
             Rejected::Failed(e) => {
                 self.failed += 1;
@@ -500,8 +512,11 @@ impl std::fmt::Display for ChartFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} unsuited, {} with a bad land share, {} failed",
-            self.unsuited, self.bad_land, self.failed
+            "{} unsuited {:?}, {} with a bad land share, {} failed",
+            self.unsuited.values().sum::<u32>(),
+            self.unsuited,
+            self.bad_land,
+            self.failed
         )?;
         match &self.last_error {
             Some(e) => write!(f, " (last error: {e})"),
@@ -724,16 +739,33 @@ fn spec_from_orbits(sys: &StarSystem, far: &FarCard) -> SystemSpec {
 
 /// Does a far card suit the template species (everything of `human_can_live` but the land share).
 pub fn far_suits_template(far: &FarCard) -> bool {
+    unsuited(far).is_none()
+}
+
+/// [NEW] The first thing the template species cannot live with on a planet, the seldom changing ones first.
+fn unsuited(far: &FarCard) -> Option<&'static str> {
     let (a, b) = (&far.atmosphere, &far.body);
     let t_c = a.t_surface_k - 273.15;
-    a.life
-        && a.land_plants
-        && a.water_state == WaterState::Liquid
-        && (0.7..=1.4).contains(&b.gravity_g)
-        && (-5.0..=35.0).contains(&t_c)
-        && a.partial(Gas::O2) >= 0.10
-        && (0.3..=3.0).contains(&a.pressure_bar)
-        && !matches!(far.star.spectral_class, we_planet::SpectralClass::A)
+    let old_enough = |m: f64| far.star.age_gyr >= m + MINDS_DELAY_GYR.0 + FIRST_MINDS_BEFORE_GYR;
+    let rules = [
+        (CHART_GRAVITY.contains(&b.gravity_g), "gravity"),
+        (
+            !matches!(far.star.spectral_class, we_planet::SpectralClass::A),
+            "star",
+        ),
+        (a.water_state == WaterState::Liquid, "no open water"),
+        ((-5.0..=35.0).contains(&t_c), "heat"),
+        ((0.3..=3.0).contains(&a.pressure_bar), "pressure"),
+        (a.dawn.alive(), "no life"),
+        (a.photosynthesis, "no life that lets out oxygen"),
+        (a.partial(Gas::O2) >= 0.10, "little oxygen"),
+        (a.land_plants, "bare land"),
+        (
+            a.dawn.at(Step::Movers).is_some_and(old_enough),
+            "no bodies old enough for minds",
+        ),
+    ];
+    rules.into_iter().find(|r| !r.0).map(|r| r.1)
 }
 
 /// One attempt of the charted search.
@@ -793,7 +825,23 @@ fn chart_attempt(
         .map(|p| p.name.clone())
         .ok_or_else(|| CosmosError::Astro("no mild planet formed around this star".into()))?;
     sys.settle_on(&mild)?;
-    let r = resolve_home(seed, pid, Origin::Charted, star, None, sys)?;
+    // What the body alone tells is asked first: the climate and life of its past cost far more to reckon.
+    let home = sys.planet(&sys.home)?;
+    if let Some(b) = home.birth {
+        let mass = home.mass_kg / oc::MEARTH_KG;
+        let r = we_planet::ground_radius(mass, b.core, b.water);
+        if !CHART_GRAVITY.contains(&(mass / (r * r))) {
+            return Err(CosmosError::Astro(
+                "the mild planet pulls too weakly or too hard".into(),
+            ));
+        }
+    }
+    // Each attempt is another planet, with its own luck inside, in the air and in its life.
+    let part = PlanetOverrides {
+        redraw: (attempt > 0).then_some(attempt),
+        ..star_overrides(&star)
+    };
+    let r = resolve_home(seed, pid, Origin::Charted, star, Some(part), sys)?;
     match r.sky_error {
         Some(e) => Err(CosmosError::NoSky(e)),
         None => Ok(Resolved {
@@ -815,8 +863,11 @@ fn chart_candidate(
 ) -> Result<Resolved, Rejected> {
     let r = chart_attempt(seed, pid, history, host_age_gyr, attempt).map_err(Rejected::Failed)?;
     let day = r.far.body.rotation_h;
-    if !far_suits_template(&r.far) || !(CHART_DAY_H.0..=CHART_DAY_H.1).contains(&day) {
-        return Err(Rejected::Unsuited);
+    if let Some(why) = unsuited(&r.far) {
+        return Err(Rejected::Unsuited(why));
+    }
+    if !(CHART_DAY_H.0..=CHART_DAY_H.1).contains(&day) {
+        return Err(Rejected::Unsuited("length of the day"));
     }
     let coarse = PlanetOverrides {
         subdiv: Some(crate::service::COARSE_SUBDIV),
@@ -1110,13 +1161,13 @@ mod tests {
         let mut f = ChartFailure::default();
         let error = |s: &str| CosmosError::NoSky(s.to_string());
         for r in [
-            Rejected::Unsuited,
+            Rejected::Unsuited("heat"),
             Rejected::BadLand,
             Rejected::Failed(error("first")),
-            Rejected::Unsuited,
+            Rejected::Unsuited("heat"),
             Rejected::Failed(error("second")),
             Rejected::BadLand,
-            Rejected::Unsuited,
+            Rejected::Unsuited("heat"),
             Rejected::Failed(error("third")),
             Rejected::Failed(error("last")),
         ] {
@@ -1125,7 +1176,7 @@ mod tests {
         assert_eq!(
             f,
             ChartFailure {
-                unsuited: 3,
+                unsuited: BTreeMap::from([("heat", 3)]),
                 bad_land: 2,
                 failed: 4,
                 last_error: Some(error("last"))
@@ -1134,13 +1185,13 @@ mod tests {
         assert_eq!(
             f.to_string(),
             format!(
-                "3 unsuited, 2 with a bad land share, 4 failed (last error: {})",
+                "3 unsuited {{\"heat\": 3}}, 2 with a bad land share, 4 failed (last error: {})",
                 error("last")
             )
         );
         assert_eq!(
             ChartFailure::default().to_string(),
-            "0 unsuited, 0 with a bad land share, 0 failed"
+            "0 unsuited {}, 0 with a bad land share, 0 failed"
         );
     }
 

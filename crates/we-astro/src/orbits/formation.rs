@@ -481,7 +481,15 @@ pub fn form(
         at = next;
     }
     let seeds: f64 = bodies.iter().map(Body::mass).sum();
-    let fed = if seeds > 0.0 { CATCH_NEAR * dry } else { 0.0 };
+    // Gas of the first stars holds no rock: nothing is there to gather.
+    if seeds <= 0.0 {
+        bodies.clear();
+    }
+    let fed = if bodies.is_empty() {
+        0.0
+    } else {
+        CATCH_NEAR * dry
+    };
     for b in &mut bodies {
         let more = fed * b.mass() / seeds;
         b.metal += stuff.core * more;
@@ -587,7 +595,9 @@ pub fn form(
     account.left += far_rock + rest_ice;
     account.gone += pebble_ice + gas;
     let told = account.planets + account.moons + account.left + account.gone;
-    if (told / account.disk - 1.0).abs() > HOLDS {
+    // Also refuses a sum that is no number.
+    let holds = (told / account.disk - 1.0).abs() <= HOLDS;
+    if !holds {
         return Err(AstroError::BadParam(
             "the count of the matter of the disk does not hold",
         ));

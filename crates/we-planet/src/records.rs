@@ -440,6 +440,8 @@ pub struct Atmosphere {
     pub life: bool,
     pub photosynthesis: bool,
     pub land_plants: bool,
+    /// [NEW] How life came to that.
+    pub dawn: crate::dawn::Dawn,
     /// 0..1.
     pub atmosphere_retention: f64,
 }

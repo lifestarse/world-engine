@@ -305,8 +305,8 @@ impl Planet {
         {
             bad.push(Violation::WaterOnDryPlanet);
         }
-        // 6.6: life implies liquid water; land plants imply photosynthesis imply life
-        if (atm.life && atm.water_state != WaterState::Liquid)
+        // 6.6: life by light implies liquid water under the sky; land plants imply photosynthesis imply life
+        if (atm.photosynthesis && atm.water_state != WaterState::Liquid)
             || (atm.land_plants && !atm.photosynthesis)
             || (atm.photosynthesis && !atm.life)
         {

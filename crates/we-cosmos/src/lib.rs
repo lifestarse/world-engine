@@ -51,7 +51,6 @@ pub const DOMAINS: &[Domain] = &[
     address::POS_DOMAIN,
     address::PLANET_ID_DOMAIN,
     address::FIRST_WORLD_DOMAIN,
-    habitat::LIFE_START_DOMAIN,
     habitat::MINDS_START_DOMAIN,
     chain::SYSTEM_STAR_DOMAIN,
     chain::SKY_DOMAIN,

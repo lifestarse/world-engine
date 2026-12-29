@@ -353,6 +353,7 @@ pub fn physics(
     );
     let atm = make_atmosphere(
         &mut stream(seed, drawn_id(planet_id, ov), names::ATMOSPHERE),
+        &mut stream(seed, drawn_id(planet_id, ov), names::DAWN),
         &star,
         &body,
         &inner,
@@ -379,7 +380,7 @@ pub fn may_have_life(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<
         return Ok(false); // liquid water is impossible in make_atmosphere
     }
     // s03 7.15: only an override that forces photosynthesis on can bypass the age gate
-    Ok(ov.photosynthesis == Some(true) || star.age_gyr > 0.7)
+    Ok(ov.photosynthesis == Some(true) || star.age_gyr > crate::dawn::FIRST_SAFE_GYR)
 }
 
 /// Star, body, interior and atmosphere without a surface.
