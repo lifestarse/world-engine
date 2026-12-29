@@ -93,7 +93,7 @@ pub(super) fn road_unknown(
 /// carries nothing: speed 0, s09 3.5 "cannot walk")? An unknown road is no obstacle (0 minutes, w1 3.14),
 /// except to a body that walks nowhere, neither outside nor on a floor. False when he is there already
 /// and when his place or his speed is unknown.
-pub(super) fn cannot_walk(
+pub(crate) fn cannot_walk(
     st: &WorldState,
     or: &WorldOracles,
     pid: PersonId,
@@ -197,8 +197,9 @@ pub(crate) fn commute_from(
     way_home_from(st, pid, at, here)
 }
 
-/// \[NEW\] Where an NPC's request takes it when it sets out at `at`: to the shop for `buy`, to the healer for
-/// `seek_care`, else `commute_target`. In a settlement whose places have no shop it buys at home, as before.
+/// \[NEW\] Where a request takes its actor when he sets out at `at`: to the healer for `seek_care`, also one who is driven
+/// from outside (the healer opens his door to who comes for care); an NPC to the shop for `buy`, else
+/// `commute_target`. In a settlement whose places have no shop it buys at home, as before.
 /// Who is held buys where he is held.
 pub fn destination(
     st: &WorldState,
@@ -212,13 +213,18 @@ pub fn destination(
     if v != verb::BUY && v != SEEK_CARE {
         return commute_target(st, pid, v, at);
     }
-    st.people
-        .get(pid)
-        .filter(|p| goes_about(p) && !crate::law::in_custody(st, pid))?;
+    let p = st.people.get(pid)?;
     let here = st.whereabouts.place_of(ActorId::Person(pid))?;
     if v == SEEK_CARE {
+        // Whoever drives him, he goes on his own feet. Who is held or in custody is refused (`judging`).
+        if p.scene_held.is_some() || p.ext.squad.is_some() {
+            return None;
+        }
         let healer = req.target.as_ref()?.actor()?;
         return st.whereabouts.place_of(healer).filter(|to| *to != here);
+    }
+    if !goes_about(p) || crate::law::in_custody(st, pid) {
+        return None;
     }
     if crate::marks::held_fast(st, pid).is_some() {
         return None;

@@ -308,13 +308,15 @@ impl<S: EventStore> Engine<S> {
         }
         req.target = target;
         let mut exec = we_sim::ports::LocalExecutor;
-        let (out, ev) = we_sim::action::run(&mut self.st, &self.or, &mut exec, &req, Some(now));
+        let (out, ev, road) =
+            we_sim::agents::set_out_and_act(&mut self.st, &self.or, &mut exec, &req, now);
         self.log_sim(ev);
+        let minutes = out.cost.minutes.saturating_add(road);
         self.emit(WorldEvent::Acted {
             person,
             verb: verb.to_string(),
             done: out.done,
-            minutes: out.cost.minutes,
+            minutes,
         });
         // A lost contest was tried: he learns that it went against him.
         let lost = !out.done
@@ -340,7 +342,7 @@ impl<S: EventStore> Engine<S> {
             refusal,
             issues: issues.to_vec(),
         };
-        (i64::from(out.cost.minutes).max(1), Some(view))
+        (i64::from(minutes).max(1), Some(view))
     }
 
     /// Sets out for another settlement, from the menu or by a free act.

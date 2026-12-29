@@ -723,6 +723,31 @@ pub fn live_to(
     at: Instant,
 ) -> (Vec<SimEvent>, Option<(String, Instant)>) {
     let mut out = Vec::new();
+    // Where people act for themselves the wounded are cared for by their acts.
+    let unseen = st
+        .people
+        .get(pid)
+        .and_then(|p| st.sites.get(p.core.site))
+        .is_some_and(|s| s.lod < Lod::Active);
+    if unseen {
+        let died = tended(st, or, pid, at, &mut out);
+        if died.is_some() {
+            return (out, died);
+        }
+    }
+    let (ev, died) = live_on(st, or, pid, at);
+    out.extend(ev);
+    (out, died)
+}
+
+/// \[NEW\] `live_to` without the care of others.
+fn live_on(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    at: Instant,
+) -> (Vec<SimEvent>, Option<(String, Instant)>) {
+    let mut out = Vec::new();
     let Some(site) = st
         .people
         .get(pid)
@@ -825,6 +850,15 @@ pub(super) fn bodies(
             .any(|(_, p)| p.core.alive && p.is_at(site) && lives(p))
         {
             return;
+        }
+    }
+    if mode != DayMode::Watched {
+        for pid in st.residents(site) {
+            if let Some((cause, t)) = tended(st, or, pid, at, out) {
+                end_clock(st, pid, t);
+                let rows = apply_deaths_at(st, or, &[(pid, cause, t)]);
+                out.extend(rows.into_iter().map(|(_, e)| e));
+            }
         }
     }
     let Some(d) = dwelling(st, or, site, at, out) else {
@@ -1043,48 +1077,128 @@ pub fn healers_treat_day(
                     }
                 }
             }
-            if bleeding {
-                let bid = crate::ports::bandage_item_in_reach(
-                    st,
-                    ActorId::Person(hpid),
-                    ActorId::Person(*ppid),
-                );
-                if let Some(bid) = bid {
-                    let r = pb.aid_by(
-                        AidKind::Bandage,
-                        None,
-                        &hsheet,
-                        None,
-                        Some(0.0),
-                        &env,
-                        &ctx,
-                        &or.body,
-                        &mut bevs,
-                    );
-                    if r.possible {
-                        crate::effects::consume_item_now(st, bid, None);
-                        if let (Some(w), Some(deg)) = (r.wound, r.degree) {
-                            if r.ok {
-                                out.push(SimEvent::Applied {
-                                    owner: "body".to_string(),
-                                    effect: Box::new(we_contracts::effect::Effect::Aid {
-                                        who: ActorId::Person(*ppid),
-                                        wound: we_contracts::keys::WoundId(w.0),
-                                        kind: AidKind::Bandage,
-                                        degree: deg,
-                                    }),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
             if let Some(p) = st.people.get_mut(*ppid) {
                 p.body = Some(pb);
+            }
+            if bleeding {
+                dress_worst(st, or, hpid, &hsheet, *ppid, at, out);
             }
             treated += 1;
         }
     }
+}
+
+/// \[NEW\] The healer `by` dresses the worst bare wound of `whom` with a bandage in his reach, which is used up. The body
+/// is not stepped: it stands at `at`. False = no bandage, or no wound to dress.
+fn dress_worst(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    by: PersonId,
+    sheet: &we_checks::Actor,
+    whom: PersonId,
+    at: Instant,
+    out: &mut Vec<SimEvent>,
+) -> bool {
+    use we_contracts::scales::AidKind;
+    let (healer, patient) = (ActorId::Person(by), ActorId::Person(whom));
+    let Some(bandage) = crate::ports::bandage_item_in_reach(st, healer, patient) else {
+        return false;
+    };
+    let ctx = st.step_ctx(whom, at);
+    let Some(b) = st.people.get_mut(whom).and_then(|p| p.body.as_mut()) else {
+        return false;
+    };
+    let r = b.aid_by(
+        AidKind::Bandage,
+        None,
+        sheet,
+        None,
+        Some(0.0),
+        &we_contracts::body::BodyEnv::default(),
+        &ctx,
+        &or.body,
+        &mut Vec::new(),
+    );
+    if !r.possible {
+        return false;
+    }
+    crate::effects::consume_item_now(st, bandage, None);
+    if let (Some(w), Some(degree), true) = (r.wound, r.degree, r.ok) {
+        out.push(SimEvent::Applied {
+            owner: "body".to_string(),
+            effect: Box::new(we_contracts::effect::Effect::Aid {
+                who: patient,
+                wound: we_contracts::keys::WoundId(w.0),
+                kind: AidKind::Bandage,
+                degree,
+            }),
+        });
+    }
+    true
+}
+
+/// \[NEW\] `dress_worst` for every bare wound of `whom`, as long as there are bandages.
+fn dress_all(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    by: PersonId,
+    whom: PersonId,
+    at: Instant,
+    out: &mut Vec<SimEvent>,
+) {
+    let bare = |st: &WorldState| {
+        let b = st.people.get(whom).and_then(|p| p.body.as_ref());
+        b.map_or(0, |b| crate::agents::bare_wounds(b).count())
+    };
+    let Ok(Some(sheet)) = crate::action::sheet_of(st, or, by, at) else {
+        return;
+    };
+    for _ in 0..bare(st) {
+        if bare(st) == 0 || !dress_worst(st, or, by, &sheet, whom, at, out) {
+            return;
+        }
+    }
+}
+
+/// \[NEW\] The care of a wounded body that is about to live up to `until` with nobody acting, in the order of a day on screen
+/// (`we_mind` planner): he himself, or one beside him who heeds him, dresses the wounds with the bandages at
+/// hand; what is left is pressed, until the healer dresses it. His body lives up to the healer's coming. The
+/// cause and the instant when it died before that; the death is in the body only, as in `live_to`.
+fn tended(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    until: Instant,
+    out: &mut Vec<SimEvent>,
+) -> Option<(String, Instant)> {
+    let p = st.people.get(pid)?;
+    let from = p.cursor;
+    if p.scene_held.is_some() || p.on_road() || until <= from {
+        return None;
+    }
+    let awake = p.body.as_ref().filter(|b| b.bleeds())?.vit.conscious();
+    let helper = crate::agents::helper_beside(st, or, pid, from);
+    for by in [awake.then_some(pid), helper].into_iter().flatten() {
+        dress_all(st, or, by, pid, from, out);
+    }
+    let healer = crate::agents::healer_off_screen(st, or, pid, from, helper.is_some());
+    let hands = helper
+        .and_then(|h| st.people.get(h)?.body.as_ref())
+        .map(|b| b.hands_work());
+    let seconds = until.since(from).as_seconds_f64();
+    if let Some(b) = st.people.get_mut(pid).and_then(|p| p.body.as_mut()) {
+        b.hold_pressure(b.hands_work(), true, seconds);
+        if let Some(hands) = hands {
+            b.hold_pressure(hands, false, seconds);
+        }
+    }
+    let (healer, comes) = healer.filter(|(_, comes)| *comes < until)?;
+    let (ev, died) = live_on(st, or, pid, comes);
+    out.extend(ev);
+    if died.is_none() {
+        dress_all(st, or, healer, pid, comes, out);
+    }
+    died
 }
 
 /// [NEW] Creature bodies of a site are stepped at the daily tick like persons: from their cursor

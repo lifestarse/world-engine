@@ -443,21 +443,22 @@ impl<S: EventStore> Engine<S> {
         visible_at(&signs, ViewRange::of_sight(level))
     }
 
-    /// The things that lie open at a place of the daily mode and are seen, the largest first.
+    /// The things that lie open at a place of the daily mode and are seen or found by their echo, the largest first.
     fn things_seen(
         &self,
         s: &mut Session,
         me: PersonId,
         here: PlaceId,
-        senses: &Senses,
+        view: &DailyView,
         lux: Option<f64>,
-        apart: Option<f64>,
         shown: &[ItemId],
     ) -> Vec<SeenEntity> {
         use we_contracts::body::{visible_at, ViewRange};
-        let (Some(lux), Some(d)) = (lux, apart) else {
-            return Vec::new();
-        };
+        // He goes about the place, so a thing is met as from half way.
+        let (senses, d) = (&view.senses, (view.dist_m / 2.0).max(1.0));
+        // Without a light that is known his eyes find nothing.
+        let lux = lux.unwrap_or(0.0);
+        let by_echo = view.finds(d);
         let mut lies: Vec<_> = self.st.items.at_place(here);
         lies.retain(|it| !it.hidden && !shown.contains(&it.id));
         lies.sort_by(|a, b| b.mass_kg.total_cmp(&a.mass_kg).then(a.id.cmp(&b.id)));
@@ -466,10 +467,10 @@ impl<S: EventStore> Engine<S> {
             if out.len() >= SEEN_MAX {
                 break;
             }
-            // As long as a block of water of its mass; he goes about the place, so a thing is seen as from half way.
+            // As long as a block of water of its mass.
             let size = we_core::math::powf(it.mass_kg.max(0.0) / 1000.0, 1.0 / 3.0);
             let level = we_perception::senses::light::sight_level(
-                (d / 2.0).max(1.0),
+                d,
                 size,
                 lux * senses.lux_factor,
                 1.0,
@@ -477,7 +478,7 @@ impl<S: EventStore> Engine<S> {
                 false,
                 false,
             );
-            if level == SightLevel::None {
+            if level == SightLevel::None && !by_echo {
                 continue;
             }
             let was = it.lump.as_ref().is_some_and(|l| l.was.is_some());
@@ -486,7 +487,7 @@ impl<S: EventStore> Engine<S> {
                 kind: EntityKind::Thing,
                 level,
                 bearing: None,
-                distance: apart.map(stage::dist_band),
+                distance: Some(stage::dist_band(view.dist_m)),
                 signs: visible_at(&self.matter_signs(me, it), ViewRange::of_sight(level)),
                 name: None,
                 thing: Some(if was {
@@ -872,15 +873,21 @@ impl<S: EventStore> Engine<S> {
                 // The living first, then the dead, by id. A dead one is seen by the remains that lie here; only
                 // who died in a scene that still runs has his body on him.
                 let mut there: Vec<(bool, PersonId, SightLevel, Option<ItemId>)> = Vec::new();
-                if let Some(senses) = self.waking_senses(pid) {
+                // Whose blood he smells, seen or not.
+                let mut blood: std::collections::BTreeSet<PersonId> = Default::default();
+                let view = self.daily_view(pid, here);
+                if let Some(view) = &view {
                     for o in self.who_is_at(here).into_iter().filter(|o| *o != pid) {
                         let Some(x) = self.st.people.get(o) else {
                             continue;
                         };
-                        let level = self.daily_sight(&senses, lux, apart, o);
-                        if level > SightLevel::None && !self.st.hidden_from(ActorId::Person(o), me)
-                        {
-                            there.push((!x.core.alive, o, level, None));
+                        let how = self.daily_notice(view, o, !x.core.alive);
+                        if how.any() && !self.st.hidden_from(ActorId::Person(o), me) {
+                            there.push((!x.core.alive, o, how.seen, None));
+                            let bleeds = x.body.as_ref().is_some_and(|b| b.bleeds());
+                            if how.smelt == SmellLevel::Clear && bleeds {
+                                blood.insert(o);
+                            }
                         }
                     }
                     for (o, item) in we_sim::remains::dead_at(&self.st, here) {
@@ -888,9 +895,9 @@ impl<S: EventStore> Engine<S> {
                         if self.st.items.get(item).is_none_or(|it| it.hidden) {
                             continue;
                         }
-                        let level = self.daily_sight(&senses, lux, apart, o);
-                        if level > SightLevel::None {
-                            there.push((true, o, level, Some(item)));
+                        let how = self.daily_notice(view, o, true);
+                        if how.any() {
+                            there.push((true, o, how.seen, Some(item)));
                         }
                     }
                 }
@@ -899,7 +906,7 @@ impl<S: EventStore> Engine<S> {
                 // A gesture is seen while its minute lasts: a daily decision takes at least one.
                 let fresh = self.st.now.saturating_add(Span::minutes(-1));
                 let mut shown: Vec<(PersonId, EntityRef)> = Vec::new();
-                // Those of them who are seen bleeding or lying still.
+                // Those of them who are seen or smelt bleeding, or seen lying still.
                 let mut in_need: Vec<PersonId> = Vec::new();
                 let mut bodies: Vec<ItemId> = Vec::new();
                 for (dead, o, level, laid) in there {
@@ -918,10 +925,11 @@ impl<S: EventStore> Engine<S> {
                         None => self.signs_seen(ActorId::Person(o), level, None),
                     };
                     if !dead
-                        && signs.iter().any(|v| {
-                            use we_contracts::body::VisibleSign as V;
-                            matches!(v, V::Blood | V::BloodOn(_) | V::Still)
-                        })
+                        && (blood.contains(&o)
+                            || signs.iter().any(|v| {
+                                use we_contracts::body::VisibleSign as V;
+                                matches!(v, V::Blood | V::BloodOn(_) | V::Still)
+                            }))
                     {
                         in_need.push(o);
                     }
@@ -953,11 +961,11 @@ impl<S: EventStore> Engine<S> {
                         gesture,
                     });
                 }
-                if let Some(senses) = self.waking_senses(pid) {
-                    seen.extend(self.things_seen(s, pid, here, &senses, lux, apart, &bodies));
-                    let burning = self.burning_places(s, here, site, &senses);
+                if let Some(view) = &view {
+                    seen.extend(self.things_seen(s, pid, here, view, lux, &bodies));
+                    let burning = self.burning_places(s, here, site, &view.senses);
                     // A room on fire hides the fire that somebody lit in it.
-                    let small = self.fires_seen(s, here, &senses, lux, apart);
+                    let small = self.fires_seen(s, here, &view.senses, lux, apart);
                     seen.extend(small.filter(|f| burning.iter().all(|b| b.who != f.who)));
                     seen.extend(burning);
                 }

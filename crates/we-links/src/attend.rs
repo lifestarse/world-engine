@@ -166,12 +166,22 @@ fn life_medium(m: Medium) -> we_cosmos::life::tables::Medium {
 
 /// Reach of a sense of `me` to `other`, m, in the media their heads are in (s03 3.35).
 pub fn sense_reach_m(s: &Scene, me: &SceneActor, other: &SceneActor, sense: Sense) -> f64 {
-    we_cosmos::life::perception::reach(
+    reach_between(
         sense,
         me.reach_m(sense),
-        life_medium(head_medium(s, me.id)),
+        head_medium(s, me.id),
+        head_medium(s, other.id),
+    )
+}
+
+/// \[NEW\] `sense_reach_m` without a scene: `base_m` is the reach of the sense in its own medium.
+pub fn reach_between(sense: Sense, base_m: f64, me_in: Medium, other_in: Medium) -> f64 {
+    we_cosmos::life::perception::reach(
+        sense,
+        base_m,
+        life_medium(me_in),
         true,
-        Some(life_medium(head_medium(s, other.id))),
+        Some(life_medium(other_in)),
     )
 }
 

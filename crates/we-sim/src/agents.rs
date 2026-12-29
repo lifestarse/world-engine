@@ -452,6 +452,16 @@ pub(crate) fn regard(
 /// \[NEW\] The healer of his settlement a hurt person can go to at `at`: awake, at a known place, of a trade that knows
 /// surgery. One at his own place first, else the lowest id.
 pub fn healer_for(st: &WorldState, pid: PersonId, at: Instant) -> Option<PersonId> {
+    healer_among(st, pid, at, |p| p.ext.woke <= at.minute().0)
+}
+
+/// \[NEW\] The healer of his settlement nearest to `pid` of those for whom `up` holds.
+fn healer_among(
+    st: &WorldState,
+    pid: PersonId,
+    at: Instant,
+    up: impl Fn(&Person) -> bool,
+) -> Option<PersonId> {
     let place = |p: PersonId| place_at(st, p, at);
     let site = st.people.get(pid)?.core.site;
     let here = place(pid);
@@ -460,10 +470,7 @@ pub fn healer_for(st: &WorldState, pid: PersonId, at: Instant) -> Option<PersonI
             && crate::contacts::goes_about(st, *id)
             && crate::contacts::conscious(st, *id)
             && place(*id).is_some()
-            && st
-                .people
-                .get(*id)
-                .is_some_and(|p| p.ext.woke <= at.minute().0 && is_healer(p))
+            && st.people.get(*id).is_some_and(|p| up(p) && is_healer(p))
     };
     st.residents(site)
         .into_iter()
@@ -1158,7 +1165,6 @@ impl DailyWorld for Daily<'_> {
         if v == PRESS {
             return self.press(pid, req, at);
         }
-        let care = [we_mind::agency::planner::BANDAGE, action::SEEK_CARE].contains(&v);
         let goal = match req.target {
             Some(TargetRef::Place(place)) if v == GO_TO_PLACE => Some(place),
             _ => None,
@@ -1170,36 +1176,7 @@ impl DailyWorld for Daily<'_> {
             self.healer_to_fetch(pid, &near, pm)
                 .filter(|(_, _, place)| *place == goal)
         });
-        // On the way he keeps his hands on his wounds.
-        if v == action::SEEK_CARE || v == action::FLEE || goal.is_some() {
-            let minutes = road.saturating_add(self.or.mind.agency.press_minutes);
-            if let Some(b) = self
-                .st
-                .people
-                .get_mut(pid)
-                .and_then(|p| p.body.as_mut())
-                .filter(|b| b.bleeds())
-            {
-                b.hold_pressure(b.hands_work(), true, f64::from(minutes) * 60.0);
-            }
-        }
-        // A dressing works from now on, not for the time his body has not lived yet.
-        if care {
-            let patient = person_of(req).unwrap_or(pid);
-            for who in [pid, patient] {
-                let ev =
-                    crate::daily::catch_up_person(self.st, self.or, who, Instant::at_minute(at));
-                self.events.extend(ev);
-            }
-        }
-        let (out, ev) = action::run_after_road(
-            self.st,
-            self.or,
-            self.exec,
-            req,
-            Some(Instant::at_minute(at)),
-            road,
-        );
+        let (out, ev) = go_and_act(self.st, self.or, self.exec, pid, req, at, road);
         // Who is refused at the end of his road has lived the way there: then there are events.
         let changed = out.n > 0 || !ev.is_empty();
         self.events.extend(ev);
@@ -1243,6 +1220,142 @@ impl DailyWorld for Daily<'_> {
                 .unwrap_or_else(|| "refused".to_string()))
         }
     }
+}
+
+/// \[NEW\] `action::run` for `pid`, who walks `road` minutes and arrives at minute `at`: the one way of the queue and of who
+/// is driven from outside. On the way to care, away from danger or to a named place he keeps his hands on his
+/// wounds, and before an act of care both bodies live up to its minute.
+fn go_and_act(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    exec: &mut dyn ActExecutor,
+    pid: PersonId,
+    req: &ActionRequest,
+    at: i64,
+    road: u32,
+) -> (we_contracts::actions::Outcome, Vec<SimEvent>) {
+    let v = req.verb.as_str();
+    let goes = v == GO_TO_PLACE && matches!(req.target, Some(TargetRef::Place(_)));
+    if v == action::SEEK_CARE || v == action::FLEE || goes {
+        let minutes = road.saturating_add(or.mind.agency.press_minutes);
+        if let Some(b) = st
+            .people
+            .get_mut(pid)
+            .and_then(|p| p.body.as_mut())
+            .filter(|b| b.bleeds())
+        {
+            b.hold_pressure(b.hands_work(), true, f64::from(minutes) * 60.0);
+        }
+    }
+    let mut events = Vec::new();
+    // A dressing works from now on, not for the time his body has not lived yet.
+    if [action::BANDAGE, action::SEEK_CARE].contains(&v) {
+        let patient = person_of(req).unwrap_or(pid);
+        for who in [pid, patient] {
+            events.extend(crate::daily::catch_up_person(
+                st,
+                or,
+                who,
+                Instant::at_minute(at),
+            ));
+        }
+    }
+    let (out, ev) = action::run_after_road(st, or, exec, req, Some(Instant::at_minute(at)), road);
+    events.extend(ev);
+    (out, events)
+}
+
+/// \[NEW\] A request of somebody driven from outside, who sets out at `now`: he walks the road the same request would take
+/// an NPC (`action::destination`), and the act begins where it ends. Also the minutes of that road. Who is
+/// refused before he sets out has walked none.
+pub fn set_out_and_act(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    exec: &mut dyn ActExecutor,
+    req: &ActionRequest,
+    now: Instant,
+) -> (we_contracts::actions::Outcome, Vec<SimEvent>, u32) {
+    let ends = req
+        .actor
+        .person()
+        .and_then(|pid| Some((pid, request_road(st, or, pid, req, now)?)))
+        .filter(|_| action::judge(st, or, req).ok);
+    let Some((pid, (from, to))) = ends else {
+        let (out, ev) = action::run(st, or, exec, req, Some(now));
+        return (out, ev, 0);
+    };
+    let (road, ground) = road_and_ground(st, or, pid, from, to, now);
+    let mut events: Vec<SimEvent> = if road > 0 && road_outside(st, or, pid, from, to) {
+        road_gaps(ground.as_ref())
+            .into_iter()
+            .filter_map(|(code, about)| st.gap(code, about))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let at = now.minute().0.saturating_add(i64::from(road));
+    let (out, ev) = go_and_act(st, or, exec, pid, req, at, road);
+    events.extend(ev);
+    (out, events, road)
+}
+
+/// \[NEW\] The wounds of a body that bleed and that nobody has dressed.
+pub(crate) fn bare_wounds(b: &we_body::body::Body) -> impl Iterator<Item = &we_body::types::Wound> {
+    b.wounds.iter().filter(|w| {
+        w.treated == we_contracts::scales::Treatment::None && we_body::bleeding::bleeding_active(w)
+    })
+}
+
+/// \[NEW\] Who beside `pid` sees to his wounds at `at` on a day nobody acts out. A cry wakes a sleeper, so only their
+/// consciousness counts.
+pub(crate) fn helper_beside(
+    st: &WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    at: Instant,
+) -> Option<PersonId> {
+    let site = st.people.get(pid)?.core.site;
+    st.residents(site)
+        .into_iter()
+        .filter(|h| crate::contacts::together(st, *h, pid, at))
+        .filter(|h| st.people.get(*h).is_some_and(|x| x.scene_held.is_none()))
+        .find(|h| would_heed(st, or, *h, pid, at.minute().0))
+}
+
+/// \[NEW\] The healer who sees to the bare wounds of `pid`, whose body stands at `from`, on a day nobody acts out, and when:
+/// as on screen, who is conscious and can walk goes to him; else one beside him fetches the healer, who has to
+/// heed him. Counted from the wound, so a day lived in pieces has the same care. Who lies senseless and alone
+/// is found by nobody.
+pub(crate) fn healer_off_screen(
+    st: &WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    from: Instant,
+    helped: bool,
+) -> Option<(PersonId, Instant)> {
+    let b = st.people.get(pid)?.body.as_ref()?;
+    let hurt = bare_wounds(b).map(|w| w.since).min()?;
+    // Who comes for care at night wakes him, and what a day that nobody acted out says of his sleep is already the
+    // night after it.
+    let h = healer_among(st, pid, from, |_| true)?;
+    // Who is on his way somewhere goes on from there, as in `action::destination`.
+    let place = |p: PersonId| st.whereabouts.place_of(ActorId::Person(p));
+    let (his, mine) = (place(h)?, place(pid)?);
+    let road = if his == mine {
+        0
+    } else if b.vit.conscious() && !action::cannot_walk(st, or, pid, his, from) {
+        road_between(st, or, pid, mine, his, from)
+    } else if helped
+        && would_heed(st, or, h, pid, from.minute().0)
+        && !action::cannot_walk(st, or, h, mine, from)
+    {
+        // The messenger's way there and the healer's way back.
+        road_between(st, or, h, his, mine, from).saturating_mul(2)
+    } else {
+        return None;
+    };
+    let comes = hurt.saturating_add(we_core::time::Span::minutes(i64::from(road)));
+    Some((h, comes.max(from)))
 }
 
 /// The person a request is about.

@@ -133,18 +133,17 @@ impl<S: EventStore> Engine<S> {
             / we_sky::consts::SOLAR_CONSTANT_W_M2
     }
 
-    /// How the people at the place of an actor outside scenes perceive him (we-acts notice), in actor order.
-    /// The daily mode keeps no positions inside a place: everybody is the mean distance of two points of it
-    /// away (`SiteGraph::apart_m`; a place without an area has the side a scene gives it). They see him
-    /// by `daily_sight`, through the stems of a forest, and hear his steps over the quiet of the place.
-    /// Unknown light or senses give no level, and who perceives nothing is no row.
+    /// How the people at the place of an actor outside scenes perceive him (we-acts notice), in actor order: as
+    /// `daily_notice` has it, and they hear his steps over the quiet of the place. A body felt through the
+    /// ground, by echo or by its warmth is as a noise, as in a scene (`observers_of`). Unknown light or senses
+    /// give no level, and who perceives nothing is no row.
     pub(crate) fn observers_daily(
         &self,
         actor: ActorId,
         at: Instant,
     ) -> Vec<we_acts::notice::ObserverView> {
         use we_contracts::scales::{BearingKey, HearLevel, SightLevel, SmellLevel};
-        use we_perception::senses::{light, sound};
+        use we_perception::senses::sound;
         let Some(here) = self.st.whereabouts.place_at(actor, at) else {
             return Vec::new();
         };
@@ -153,58 +152,47 @@ impl<S: EventStore> Engine<S> {
             let Some(p) = a.person().filter(|_| a != actor && self.attends(a)) else {
                 continue;
             };
-            let Some((site, senses)) = self
+            let Some(view) = self.daily_view(p, here) else {
+                continue;
+            };
+            let (seen, felt, smelt) = match actor.person() {
+                Some(who) => {
+                    let how = self.daily_notice(&view, who, false);
+                    (how.seen, how.felt, how.smelt)
+                }
+                None => (SightLevel::None, false, SmellLevel::None),
+            };
+            let indoors = self
                 .st
                 .people
                 .get(p)
-                .map(|x| x.core.site)
-                .zip(self.waking_senses(p))
-            else {
-                continue;
-            };
-            let Some((g, pl)) = self
-                .graphs
-                .get(&site)
-                .and_then(|g| Some((g, g.place(here)?)))
-            else {
-                continue;
-            };
-            let d = g.apart_m(here).unwrap_or_else(|| {
-                let open = matches!(
-                    pl.kind,
-                    we_contracts::scales::PlaceKind::Forest
-                        | we_contracts::scales::PlaceKind::Field
-                );
-                let side: f64 = if open { OPEN_SIDE_M } else { ROOM_SIDE_M };
-                crate::places::mean_distance_m(side * side)
-            });
-            let lux = self.lux_at(site, Some(here));
-            let seen = actor.person().map_or(SightLevel::None, |who| {
-                self.daily_sight(&senses, lux, Some(d), who)
-            });
-            let seen = light::forest_level(seen, d, pl.sight_path_m, true);
-            let quiet = if g.indoors(here) {
+                .and_then(|x| self.graphs.get(&x.core.site))
+                .is_some_and(|g| g.indoors(here));
+            let quiet = if indoors {
                 sound::BgKind::Indoors
             } else {
                 sound::BgKind::Quiet
             };
             let steps = sound::level_at(
                 sound::SoundEvent::Footsteps.db_1m(),
-                d,
+                view.dist_m,
                 0.0,
                 sound::AIR_ABSORPTION_DB_M,
             );
-            let heard = senses.hearing_loss_db.map_or(HearLevel::None, |loss| {
+            let mut heard = view.senses.hearing_loss_db.map_or(HearLevel::None, |loss| {
                 sound::hear_level(steps, quiet.db(), loss, false)
             });
-            if seen == SightLevel::None && heard == HearLevel::None {
+            if felt {
+                heard = heard.max(HearLevel::Noise);
+            }
+            if seen == SightLevel::None && heard == HearLevel::None && smelt == SmellLevel::None {
                 continue;
             }
             out.push(we_acts::notice::ObserverView {
                 observer: a,
                 seen,
                 heard,
-                smelt: SmellLevel::None,
+                smelt,
                 bearing: BearingKey::Ahead,
             });
         }
@@ -475,10 +463,6 @@ impl<S: EventStore> DayWorld<'_, S> {
             .collect()
     }
 }
-
-/// Side of a field or a forest whose area nobody states, m, and of any other such place (we-space `arena`).
-const OPEN_SIDE_M: f64 = 410.0;
-const ROOM_SIDE_M: f64 = 10.0;
 
 /// Whether the hand of a grasp slot cannot work (s11 8.4 `Lost`): its arm has no function left
 /// (a tourniquet, s06 3.12) or a wound on it has cost the limb (s06 `LimbLost`). The mouth has

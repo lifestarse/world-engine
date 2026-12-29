@@ -56,6 +56,74 @@ const FLAME_LUX: f64 = 100.0;
 /// \[NEW\] Ways out a full menu of the daily mode keeps: home, work and the place he came from (`ways_out`).
 const WAYS_KEPT: usize = 3;
 
+/// Side of a field or a forest whose area nobody states, m, and of any other such place (we-space `arena`).
+const OPEN_SIDE_M: f64 = 410.0;
+const ROOM_SIDE_M: f64 = 10.0;
+
+/// \[NEW\] What somebody awake takes in the people and things of his place with (`Engine::daily_view`).
+pub(crate) struct DailyView {
+    pub senses: Senses,
+    /// None = the human card.
+    native: Option<we_contracts::world::SpeciesProfile>,
+    /// None = the light is not known: his eyes tell him nothing, his other senses do.
+    lux: Option<f64>,
+    pub dist_m: f64,
+    /// Mean free path of sight between stems, m.
+    stems_m: Option<f64>,
+    medium: we_contracts::scales::Medium,
+}
+
+/// \[NEW\] How somebody is noticed in the daily mode.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Noticed {
+    pub seen: SightLevel,
+    /// Felt through the ground, by echo, by its field or its warmth.
+    pub felt: bool,
+    pub smelt: SmellLevel,
+}
+
+impl Noticed {
+    pub(crate) fn any(self) -> bool {
+        self.seen > SightLevel::None || self.felt || self.smelt > SmellLevel::None
+    }
+}
+
+impl DailyView {
+    /// What the senses beyond the human ones tell of a body `dist_m` away; the sight is left at none.
+    fn near(&self, dist_m: f64, lives: bool) -> Noticed {
+        let mut out = Noticed {
+            seen: SightLevel::None,
+            felt: false,
+            smelt: SmellLevel::None,
+        };
+        let Some(native) = &self.native else {
+            return out;
+        };
+        let near = we_links::perception::NearBody {
+            dist_m,
+            me_in: self.medium,
+            it_in: self.medium,
+            sight_blocked: false,
+            smell_blocked: false,
+            lives,
+            warm: lives,
+        };
+        for level in we_links::perception::beyond_human(native, &near) {
+            match level {
+                PerceptLevel::Vibration(v) => out.felt |= v != VibrationLevel::None,
+                PerceptLevel::Smell(l) => out.smelt = l,
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Whether he finds a thing that lies `dist_m` away without his eyes: by its echo.
+    fn finds(&self, dist_m: f64) -> bool {
+        self.near(dist_m, false).felt
+    }
+}
+
 /// Gap: the light of the site is unknown, and the observation shows it as dark.
 const LUX_GAP: &str = "world.observe.lux";
 
@@ -252,6 +320,43 @@ impl<S: EventStore> Engine<S> {
             false,
             true,
         )
+    }
+
+    /// \[NEW\] What `pid` takes in the people of his place with in the daily mode; None = he is not awake, or `here` is no
+    /// place of his settlement. The daily mode keeps no positions inside a place: everybody is the mean distance
+    /// of two points of it away (`SiteGraph::apart_m`; a place without an area has the side a scene gives it).
+    pub(crate) fn daily_view(&self, pid: PersonId, here: PlaceId) -> Option<DailyView> {
+        use we_contracts::scales::PlaceKind;
+        let senses = self.waking_senses(pid)?;
+        let site = self.st.people.get(pid)?.core.site;
+        let g = self.graphs.get(&site)?;
+        let pl = g.place(here)?;
+        let dist_m = g.apart_m(here).unwrap_or_else(|| {
+            let open = matches!(pl.kind, PlaceKind::Forest | PlaceKind::Field);
+            let side: f64 = if open { OPEN_SIDE_M } else { ROOM_SIDE_M };
+            crate::places::mean_distance_m(side * side)
+        });
+        Some(DailyView {
+            senses,
+            native: self.native_of(pid).cloned(),
+            lux: self.lux_at(site, Some(here)),
+            dist_m,
+            stems_m: pl.sight_path_m,
+            medium: pl.medium.perception(),
+        })
+    }
+
+    /// \[NEW\] What a person takes in of another at his place in the daily mode: the one answer for what he is shown and for
+    /// who notices an act. By eye (`daily_sight`, through the stems of a forest), and by the senses beyond the
+    /// human ones as in a scene (`we_links::perception::beyond_human`), which need no light. `dead`: a body that
+    /// lies there; it does not move, and is as cold as the place.
+    pub(crate) fn daily_notice(&self, v: &DailyView, other: PersonId, dead: bool) -> Noticed {
+        let seen = self.daily_sight(&v.senses, v.lux, Some(v.dist_m), other);
+        let seen = we_perception::senses::light::forest_level(seen, v.dist_m, v.stems_m, !dead);
+        Noticed {
+            seen,
+            ..v.near(v.dist_m, !dead)
+        }
     }
 
     /// The rain that falls now, and in the daily mode the thunder of the hour: heard under a roof too. In a

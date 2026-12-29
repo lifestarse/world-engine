@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::perception::{Barrier, Percept, PerceptSource, WhatKey};
 use we_contracts::scales::{
-    BearingKey, Feel, HearLevel, PerceptFlag, PerceptLevel, Sense, SightLevel, SmellLevel,
+    BearingKey, Feel, HearLevel, Medium, PerceptFlag, PerceptLevel, Sense, SightLevel, SmellLevel,
     VibrationLevel, Volume,
 };
 use we_core::id::ActorId;
@@ -258,9 +258,59 @@ pub(crate) fn bearing(me: &SceneActor, other: we_core::geo::Xy) -> BearingKey {
     geom::rel_deg(p, me.facing, other).map_or(BearingKey::Near, BearingKey::from_relative_deg)
 }
 
-/// What the senses beyond the human ones tell an awake observer of another body near him. Only of a native
-/// species, and a nose only where it is keener than the human one (what a human smells of a person is not
-/// modelled).
+/// \[NEW\] A body near an observer, as the senses beyond the human ones meet it.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct NearBody {
+    pub dist_m: f64,
+    /// What the head of the observer is in, and what the body is in.
+    pub me_in: Medium,
+    pub it_in: Medium,
+    pub sight_blocked: bool,
+    pub smell_blocked: bool,
+    /// It lives: a dead body or a thing shakes no ground and has no field.
+    pub lives: bool,
+    /// It is warmer than what is round it.
+    pub warm: bool,
+}
+
+/// \[NEW\] What the senses beyond the human ones tell an awake observer of a native species of a body near him: the one
+/// rule of the scenes and of the daily mode. A nose counts only where it is keener than the human one (what a
+/// human smells of a person is not modelled).
+pub fn beyond_human(
+    me: &we_contracts::world::SpeciesProfile,
+    near: &NearBody,
+) -> Vec<PerceptLevel> {
+    let reach = |x: Sense| crate::attend::reach_between(x, me.reach_m(x), near.me_in, near.it_in);
+    let within = |x: Sense| {
+        let r = reach(x);
+        r > 0.0 && near.dist_m <= r
+    };
+    let mut out = Vec::new();
+    if (near.lives && within(Sense::Vibration))
+        || (!near.sight_blocked
+            && (within(Sense::Echolocation)
+                || (near.lives && within(Sense::Electroreception))
+                || (near.warm && within(Sense::Heat))))
+    {
+        out.push(PerceptLevel::Vibration(VibrationLevel::Felt));
+    }
+    let r = reach(Sense::Smell);
+    if me.reach_m(Sense::Smell) > Sense::Smell.human_reach_m()
+        && !near.smell_blocked
+        && near.dist_m <= r
+    {
+        out.push(PerceptLevel::Smell(
+            if near.dist_m <= r * channels::CLEAR_SHARE {
+                SmellLevel::Clear
+            } else {
+                SmellLevel::Faint
+            },
+        ));
+    }
+    out
+}
+
+/// `beyond_human` between two actors of a scene. Who died in it is still warm.
 pub(crate) fn near_percepts(
     s: &Scene,
     me: &SceneActor,
@@ -268,35 +318,19 @@ pub(crate) fn near_percepts(
     d: f64,
     wall: Option<&Barrier>,
 ) -> Vec<PerceptLevel> {
-    let mut out = Vec::new();
-    if me.species.is_none() {
-        return out;
-    }
-    let within = |x: Sense| {
-        let r = crate::attend::sense_reach_m(s, me, o, x);
-        r > 0.0 && d <= r
+    let Some(x) = &me.species else {
+        return Vec::new();
     };
-    let sight_blocked = wall.is_some_and(|b| b.sight_blocked);
-    if within(Sense::Vibration)
-        || (!sight_blocked
-            && [Sense::Echolocation, Sense::Electroreception, Sense::Heat]
-                .into_iter()
-                .any(within))
-    {
-        out.push(PerceptLevel::Vibration(VibrationLevel::Felt));
-    }
-    let r = crate::attend::sense_reach_m(s, me, o, Sense::Smell);
-    if me.reach_m(Sense::Smell) > Sense::Smell.human_reach_m()
-        && !wall.is_some_and(|b| b.smell_blocked)
-        && d <= r
-    {
-        out.push(PerceptLevel::Smell(if d <= r * channels::CLEAR_SHARE {
-            SmellLevel::Clear
-        } else {
-            SmellLevel::Faint
-        }));
-    }
-    out
+    let near = NearBody {
+        dist_m: d,
+        me_in: crate::attend::head_medium(s, me.id),
+        it_in: crate::attend::head_medium(s, o.id),
+        sight_blocked: wall.is_some_and(|b| b.sight_blocked),
+        smell_blocked: wall.is_some_and(|b| b.smell_blocked),
+        lives: o.alive,
+        warm: true,
+    };
+    beyond_human(&x.profile, &near)
 }
 
 /// The base pass: sight and speech of every other actor on the arena, for every awake observer.
