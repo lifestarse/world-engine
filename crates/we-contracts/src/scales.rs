@@ -542,7 +542,7 @@ impl Default for ArenaPosture {
 
 scale!(
     /// Target kinds: the union of fight, stage and world-act kinds (s01 7 B2).
-    TargetKind { Enemy => "enemy", AllyUp => "ally_up", AllyDown => "ally_down", Place => "place", Item => "item", Door => "door", None => "none", Free => "free", Person => "person" });
+    TargetKind { Enemy => "enemy", AllyUp => "ally_up", AllyDown => "ally_down", Place => "place", Item => "item", Door => "door", None => "none", Free => "free", Person => "person", House => "house", Grass => "grass", Fire => "fire" });
 scale!(
     /// Side of attack relative to the defender's facing (FlankL/FlankR normalised to Flank).
     RelSide { Front => "front", Flank => "flank", Rear => "rear" });

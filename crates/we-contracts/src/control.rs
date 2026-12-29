@@ -164,6 +164,32 @@ pub enum NewsKind {
     Enlisted {
         rank: ServiceRank,
     },
+    /// \[NEW\] A hazard he saw or heard of. `key` = "hazard.<kind>", as in his knowledge.
+    Hazard {
+        key: TopicKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strength: Option<Band3>,
+        /// true = by his own senses, false = he was told.
+        seen: bool,
+    },
+    /// \[NEW\] He got out of a burning building into the open.
+    OutOfFire,
+    /// \[NEW\] His home is lost. `cause` = "hazard.<cause>".
+    HomeLost {
+        cause: TopicKey,
+    },
+    /// \[NEW\] He was senseless for so long.
+    Fainted {
+        minutes: u32,
+    },
+    /// \[NEW\] Somebody he noticed came to where he is.
+    Came {
+        who: EntityRef,
+    },
+    /// \[NEW\] Somebody he had noticed went from where he is.
+    Left {
+        who: EntityRef,
+    },
 }
 
 /// \[NEW\] One piece of news and how old it is.
