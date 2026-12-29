@@ -13,6 +13,8 @@
 use crate::error::{CosmosError, CosmosResult};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
+use std::sync::OnceLock;
+use we_astro::stars::{growth, MatterHistory};
 use we_contracts::world::PlanetRef;
 use we_core::canon::Wide;
 use we_core::id::{derive_id, PlanetId, WorldSeed};
@@ -22,6 +24,8 @@ use we_core::rng::{Domain, Stream};
 pub const FANOUT_DOMAIN: Domain = Domain("cosmos.fanout");
 /// Affine star permutation of a galaxy.
 pub const STAR_MAP_DOMAIN: Domain = Domain("cosmos.star_map");
+/// The matter of a galaxy.
+pub const GALAXY_DOMAIN: Domain = Domain("cosmos.galaxy");
 /// Position of a star inside its lattice cell.
 pub const STAR_CELL_DOMAIN: Domain = Domain("cosmos.star_cell");
 /// Offsets of non-star nodes inside their parents.
@@ -85,8 +89,8 @@ pub const SUPERCLUSTERS: u64 = 10_000_000;
 pub const CLUSTERS: u64 = 100;
 /// Galaxies per cluster (d2).
 pub const GALAXIES: u64 = 1000;
-/// Stars per galaxy (d3).
-pub const STARS: u64 = 100_000_000_000;
+/// Most stars a galaxy of the tree has (d3); how many it has follows from its matter ([`galaxy`]).
+pub const STARS: u64 = STAR_CELLS;
 /// States per planet (d5).
 pub const STATES: u64 = 64;
 /// Places per district (d8).
@@ -96,43 +100,81 @@ pub const PLANETS_RANGE: (u64, u64) = (1, 12);
 pub const CITIES_RANGE: (u64, u64) = (3, 12);
 pub const DISTRICTS_RANGE: (u64, u64) = (4, 20);
 
-/// Galaxy lattice per axis; 4642^3 = 100 026 577 288 cells >= 1e11 stars (s02 2.6 STAR_GRID).
-pub const STAR_GRID: u64 = 4642;
+/// Lattice of a galaxy per axis: 10^12 cells, each with at most one star.
+pub const STAR_GRID: u64 = 10_000;
 /// Cells of the lattice.
 pub const STAR_CELLS: u64 = STAR_GRID * STAR_GRID * STAR_GRID;
-/// Half-size of a galaxy, ly (SCALE_LY d4).
-pub const GALAXY_HALF_LY: f64 = 5.0e4;
-/// Edge of a lattice cell, ly: 2 * 5e4 / 4642 = 21.5424...
-pub const STAR_CELL_LY: f64 = 2.0 * GALAXY_HALF_LY / STAR_GRID as f64;
-/// Mean star density, stars per cubic ly: 1e11 / (1e5)^3 = 1e-4.
-pub const STAR_DENSITY: f64 = 1.0e-4;
-/// Supercluster i sits on x around i * 4e9 ly (SECTOR_LY).
-pub const SECTOR_LY: f64 = 4.0e9;
+/// The disk of a galaxy ends at so many of its lengths, and its stars lie so thick against that length: 300 pc of 2600.
+pub const DISK_ENDS: f64 = 12.0;
+pub const DISK_THICK: f64 = 0.115;
+/// Light years in a parsec.
+pub const LY_PER_PC: f64 = 3.261_563_777;
+/// Superclusters lie in a cube with so many to a side; 216^3 holds them all.
+pub const SECTOR_GRID: u64 = 216;
+/// \[A\] Galaxies of one cluster lie so much closer than the mean: a lump of the cosmic web that has stopped spreading.
+pub const CLUSTER_CLOSER: f64 = 5.5;
 
 /// Fixed-point units per light year (ARCHITECTURE.md 5.4: 1 unit = 1e-6 ly, about 0.063 AU).
 pub const UNITS_PER_LY: i128 = 1_000_000;
-/// Half-extent of the offset of a node of depth d inside its parent, in units (SCALE_LY d1..d5:
-/// 2e9, 1e8, 5e6, 5e4, 1e-3 ly). Sub-planet levels have no cosmic offset. [NEW] The Python table
-/// gave states and cities offsets of 1e-7 ly and less, which meant nothing physically: places on
-/// a planet are located by the planet surface model, so their cosmic position is the planet's.
-pub const SCALE_UNITS: [i128; 6] = [0, 2_000_000_000_000_000, 100_000_000_000_000, 5_000_000_000_000, 50_000_000_000, 1000];
-const SECTOR_UNITS: i128 = 4_000_000_000_000_000;
-const GALAXY_SPAN_UNITS: i128 = 100_000_000_000;
+/// Half-extent of the offset of a planet inside its system, units (1e-3 ly). Sub-planet levels have no cosmic offset:
+/// places on a planet are located by the planet surface model, so their cosmic position is the planet's.
+const PLANET_UNITS: i128 = 1000;
+
+/// Edge of the cube of one supercluster and half-extents of clusters and galaxies in it, units. They follow from the count
+/// of matter: so many galaxies need the space that holds the matter of their lumps.
+fn spans() -> &'static [i128; 3] {
+    static ONE: OnceLock<[i128; 3]> = OnceLock::new();
+    ONE.get_or_init(|| {
+        let mpc3 = (CLUSTERS * GALAXIES) as f64 / growth::galaxies().1;
+        let units = |mpc3: f64| {
+            (we_core::math::cbrt(mpc3) * 1.0e6 * LY_PER_PC * UNITS_PER_LY as f64) as i128
+        };
+        let one = units(mpc3 / CLUSTERS as f64 / CLUSTER_CLOSER);
+        [units(mpc3), units(mpc3) / 2 - one / 2, one / 2]
+    })
+}
+
+/// [NEW] What a galaxy of the tree is made of: its lump is drawn among all lumps of the universe, all else follows.
+#[derive(Copy, Clone, Debug)]
+pub struct GalaxyFacts {
+    pub halo_msun: f64,
+    pub history: &'static MatterHistory,
+    pub stars: u64,
+    /// Length of its disk, ly.
+    pub disk_ly: f64,
+}
+
+pub fn galaxy(seed: WorldSeed, path: [u64; 3]) -> CosmosResult<GalaxyFacts> {
+    let u = Stream::root(seed).domain(GALAXY_DOMAIN).unit(path);
+    let halo_msun = growth::drawn_lump(u);
+    let history = MatterHistory::of_halo(halo_msun)?;
+    Ok(GalaxyFacts {
+        halo_msun,
+        history,
+        stars: (history.stars_now as u64).clamp(1, STARS),
+        disk_ly: growth::disk_length_pc(halo_msun) * LY_PER_PC,
+    })
+}
 const FRAC_BITS: u32 = 21;
 
 /// The path as text: components joined by "/" ("" for the root).
 pub fn key(path: &[u64]) -> String {
-    path.iter().map(u64::to_string).collect::<Vec<_>>().join("/")
+    path.iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Children of the node named by `path` (0 below places).
 pub fn fanout(seed: WorldSeed, path: &[u64]) -> u64 {
-    let hashed = |(lo, hi): (u64, u64)| lo + Stream::root(seed).domain(FANOUT_DOMAIN).u64(path) % (hi - lo + 1);
+    let hashed = |(lo, hi): (u64, u64)| {
+        lo + Stream::root(seed).domain(FANOUT_DOMAIN).u64(path) % (hi - lo + 1)
+    };
     match path.len() {
         0 => SUPERCLUSTERS,
         1 => CLUSTERS,
         2 => GALAXIES,
-        3 => STARS,
+        3 => galaxy(seed, [path[0], path[1], path[2]]).map_or(0, |g| g.stars),
         4 => hashed(PLANETS_RANGE),
         5 => STATES,
         6 => hashed(CITIES_RANGE),
@@ -150,7 +192,11 @@ pub fn validate(seed: WorldSeed, path: &[u64]) -> CosmosResult<Path> {
     for (index, &value) in path.iter().enumerate() {
         let f = fanout(seed, &path[..index]);
         if value >= f {
-            return Err(CosmosError::BadComponent { index, value, fanout: f });
+            return Err(CosmosError::BadComponent {
+                index,
+                value,
+                fanout: f,
+            });
         }
     }
     Ok(Path::from_slice(path))
@@ -160,7 +206,8 @@ pub fn validate(seed: WorldSeed, path: &[u64]) -> CosmosResult<Path> {
 pub fn path_from_i64<const N: usize>(path: [i64; N]) -> CosmosResult<[u64; N]> {
     let mut out = [0u64; N];
     for (index, &v) in path.iter().enumerate() {
-        out[index] = u64::try_from(v).map_err(|_| CosmosError::NegativeComponent { index, value: v })?;
+        out[index] =
+            u64::try_from(v).map_err(|_| CosmosError::NegativeComponent { index, value: v })?;
     }
     Ok(out)
 }
@@ -195,16 +242,20 @@ fn mod_inverse(a: u64, n: u64) -> u64 {
 
 /// The bijective star lattice of one galaxy (s02 3.5): star index -> cell by an affine
 /// permutation, so stars are findable by coordinates and no two share a cell.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct StarMap {
     pub a: u64,
     pub b: u64,
     pub inv: u64,
+    pub stars: u64,
+    /// Length of the disk, ly.
+    pub disk_ly: f64,
     cells: Stream,
 }
 
 impl StarMap {
-    pub fn new(seed: WorldSeed, galaxy: [u64; 3]) -> StarMap {
+    pub fn new(seed: WorldSeed, galaxy: [u64; 3]) -> CosmosResult<StarMap> {
+        let facts = self::galaxy(seed, galaxy)?;
         let s = Stream::root(seed).domain(STAR_MAP_DOMAIN).sub(galaxy);
         let n = STAR_CELLS;
         let mut a = 1 + s.u64("a") % (n - 1);
@@ -212,18 +263,26 @@ impl StarMap {
             a = a % (n - 1) + 1;
         }
         let b = s.u64("b") % n;
-        StarMap { a, b, inv: mod_inverse(a, n), cells: Stream::root(seed).domain(STAR_CELL_DOMAIN).sub(galaxy) }
+        Ok(StarMap {
+            a,
+            b,
+            inv: mod_inverse(a, n),
+            stars: facts.stars,
+            disk_ly: facts.disk_ly,
+            cells: Stream::root(seed).domain(STAR_CELL_DOMAIN).sub(galaxy),
+        })
     }
     /// Lattice cell of a star.
     pub fn cell(&self, star: u64) -> u64 {
-        ((u128::from(self.a) * u128::from(star) + u128::from(self.b)) % u128::from(STAR_CELLS)) as u64
+        ((u128::from(self.a) * u128::from(star) + u128::from(self.b)) % u128::from(STAR_CELLS))
+            as u64
     }
-    /// Star of a cell; None for the cells that stay empty (index >= 1e11).
+    /// Star of a cell; None for the cells that stay empty.
     pub fn star(&self, cell: u64) -> Option<u64> {
         let n = u128::from(STAR_CELLS);
         let c = (u128::from(cell % STAR_CELLS) + n - u128::from(self.b)) % n;
         let s = (u128::from(self.inv) * c % n) as u64;
-        (s < STARS).then_some(s)
+        (s < self.stars).then_some(s)
     }
     /// 63 random bits of a cell: three 21-bit in-cell fractions.
     pub fn cell_bits(&self, cell: u64) -> u64 {
@@ -231,23 +290,62 @@ impl StarMap {
     }
     /// Lattice index (x, y, z) of a cell.
     pub fn index(cell: u64) -> [u64; 3] {
-        [cell % STAR_GRID, (cell / STAR_GRID) % STAR_GRID, cell / (STAR_GRID * STAR_GRID)]
+        [
+            cell % STAR_GRID,
+            (cell / STAR_GRID) % STAR_GRID,
+            cell / (STAR_GRID * STAR_GRID),
+        ]
     }
     /// Cell of a lattice index.
     pub fn cell_of_index(idx: [u64; 3]) -> u64 {
         idx[0] + STAR_GRID * (idx[1] + STAR_GRID * idx[2])
     }
-    /// Offset of the star of `cell` from the galaxy centre along one axis, units.
-    pub fn in_cell_units(&self, cell: u64, axis: usize) -> i128 {
-        let idx = i128::from(StarMap::index(cell)[axis]);
-        let frac = i128::from((self.cell_bits(cell) >> (FRAC_BITS * axis as u32)) & 0x1F_FFFF);
-        ((idx << FRAC_BITS) + frac) * GALAXY_SPAN_UNITS / (i128::from(STAR_GRID) << FRAC_BITS) - GALAXY_SPAN_UNITS / 2
+    /// The lattice is even in the count of stars, not in space: its first axis runs outwards through the disk, the second
+    /// around it, the third up through it. This is the place of a point of it, ly from the centre.
+    fn place(&self, at: [f64; 3]) -> [f64; 3] {
+        let r = self.disk_ly * radius_of(at[0]);
+        let angle = we_core::math::TAU * at[1];
+        let up = 2.0 * at[2] - 1.0;
+        let z = -DISK_THICK * self.disk_ly * we_core::math::ln(1.0 - up.abs().min(1.0 - 1e-9));
+        [
+            r * we_core::math::cos(angle),
+            r * we_core::math::sin(angle),
+            if up < 0.0 { -z } else { z },
+        ]
+    }
+    /// Offset of the star of `cell` from the galaxy centre, units.
+    pub fn cell_offset_units(&self, cell: u64) -> [i128; 3] {
+        let (idx, bits) = (StarMap::index(cell), self.cell_bits(cell));
+        let at = [0u32, 1, 2].map(|k| {
+            let frac = ((bits >> (FRAC_BITS * k)) & 0x1F_FFFF) as f64 / (1u64 << FRAC_BITS) as f64;
+            (idx[k as usize] as f64 + frac) / STAR_GRID as f64
+        });
+        self.place(at).map(|x| (x * UNITS_PER_LY as f64) as i128)
     }
     /// Offset of a star from the galaxy centre, units.
     pub fn star_offset_units(&self, star: u64) -> [i128; 3] {
-        let c = self.cell(star);
-        [self.in_cell_units(c, 0), self.in_cell_units(c, 1), self.in_cell_units(c, 2)]
+        self.cell_offset_units(self.cell(star))
     }
+}
+
+/// Share of the stars of a disk within `x` of its lengths, of those within [`DISK_ENDS`].
+fn within(x: f64) -> f64 {
+    let f = |x: f64| 1.0 - (1.0 + x) * we_core::math::exp(-x);
+    f(x) / f(DISK_ENDS)
+}
+
+/// The inverse of [`within`].
+fn radius_of(share: f64) -> f64 {
+    let (mut lo, mut hi) = (0.0, DISK_ENDS);
+    for _ in 0..52 {
+        let mid = 0.5 * (lo + hi);
+        if within(mid) < share {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
 }
 
 /// Offset of node `part` inside its parent along one axis, in units.
@@ -257,14 +355,27 @@ pub fn offset_units(seed: WorldSeed, part: &[u64], axis: usize) -> i128 {
         return 0;
     }
     if d == SYSTEM_DEPTH {
-        let map = StarMap::new(seed, [part[0], part[1], part[2]]);
-        return map.in_cell_units(map.cell(part[3]), axis);
+        return StarMap::new(seed, [part[0], part[1], part[2]])
+            .map_or(0, |map| map.star_offset_units(part[3])[axis]);
     }
-    let scale = SCALE_UNITS[d];
-    let h = Stream::root(seed).domain(POS_DOMAIN).sub(part).u64(axis as u64);
+    let scale = match d {
+        1 => 0,
+        2 => spans()[1],
+        3 => spans()[2],
+        _ => PLANET_UNITS,
+    };
+    let h = Stream::root(seed)
+        .domain(POS_DOMAIN)
+        .sub(part)
+        .u64(axis as u64);
     let mut v = ((u128::from(h) * (2 * scale) as u128) >> 64) as i128 - scale;
-    if d == 1 && axis == 0 {
-        v += i128::from(part[0]) * SECTOR_UNITS; // superclusters are strung along +x
+    if d == 1 {
+        let i = [
+            part[0] % SECTOR_GRID,
+            (part[0] / SECTOR_GRID) % SECTOR_GRID,
+            part[0] / (SECTOR_GRID * SECTOR_GRID),
+        ][axis];
+        v += (i128::from(i) - i128::from(SECTOR_GRID / 2)) * spans()[0];
     }
     v
 }
@@ -277,25 +388,40 @@ pub struct CosmicPos {
 
 impl Serialize for CosmicPos {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        [Wide(self.units[0]), Wide(self.units[1]), Wide(self.units[2])].serialize(s)
+        [
+            Wide(self.units[0]),
+            Wide(self.units[1]),
+            Wide(self.units[2]),
+        ]
+        .serialize(s)
     }
 }
 
 impl<'de> Deserialize<'de> for CosmicPos {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<CosmicPos, D::Error> {
         let [x, y, z] = <[Wide; 3]>::deserialize(d)?;
-        Ok(CosmicPos { units: [x.0, y.0, z.0] })
+        Ok(CosmicPos {
+            units: [x.0, y.0, z.0],
+        })
     }
 }
 
 impl CosmicPos {
     /// Lossy light years (only for display: absolute values lose the sub-ly digits).
     pub fn to_ly(self) -> [f64; 3] {
-        [units_to_ly(self.units[0]), units_to_ly(self.units[1]), units_to_ly(self.units[2])]
+        [
+            units_to_ly(self.units[0]),
+            units_to_ly(self.units[1]),
+            units_to_ly(self.units[2]),
+        ]
     }
     /// Exact difference self - other, units.
     pub fn minus(self, o: CosmicPos) -> [i128; 3] {
-        [self.units[0] - o.units[0], self.units[1] - o.units[1], self.units[2] - o.units[2]]
+        [
+            self.units[0] - o.units[0],
+            self.units[1] - o.units[1],
+            self.units[2] - o.units[2],
+        ]
     }
     /// Distance in light years; the subtraction is exact, only the norm is floating point.
     pub fn distance_ly(self, o: CosmicPos) -> f64 {
@@ -362,13 +488,26 @@ pub fn check_ref(r: &PlanetRef) -> CosmosResult<[u64; 5]> {
     Ok(p)
 }
 
-/// The designated first world of a seed (s02 3.9 first_path): a keyed pick of supercluster,
-/// cluster, galaxy, star and one of the star's planets.
+/// The designated first world of a seed (s02 3.9 first_path): a keyed pick of a star among all stars, so a galaxy of many
+/// stars is hit more often than a small one, and of one of the star's planets.
 pub fn first_path(seed: WorldSeed) -> [u64; 5] {
     let k = Stream::root(seed).domain(FIRST_WORLD_DOMAIN);
-    let system = [k.u64("s") % SUPERCLUSTERS, k.u64("c") % CLUSTERS, k.u64("g") % GALAXIES, k.u64("z") % STARS];
-    let p = k.u64("p") % fanout(seed, &system);
-    [system[0], system[1], system[2], system[3], p]
+    let mut last = [0; 5];
+    for n in 0..4096u64 {
+        let at = [
+            k.u64(("s", n)) % SUPERCLUSTERS,
+            k.u64(("c", n)) % CLUSTERS,
+            k.u64(("g", n)) % GALAXIES,
+        ];
+        let star = k.u64(("z", n)) % STARS;
+        let system = [at[0], at[1], at[2], star];
+        if star < fanout(seed, &at) {
+            let p = k.u64(("p", n)) % fanout(seed, &system).max(1);
+            last = [at[0], at[1], at[2], star, p];
+            break;
+        }
+    }
+    last
 }
 
 /// A neighbouring star of the same galaxy.
@@ -380,45 +519,74 @@ pub struct NearStar {
 }
 
 /// Largest radius of [`stars_within`], ly (the scan visits (2 ceil(r / 21.5) + 1)^3 cells).
-pub const MAX_NEIGHBOUR_RADIUS_LY: f64 = 250.0;
+pub const MAX_NEIGHBOUR_RADIUS_LY: f64 = 100.0;
 
 /// [NEW] Stars of the same galaxy within `radius_ly` of a star, nearest first (ties by star
 /// index); the star itself is not listed. The bijective lattice makes this a bounded cell scan;
 /// it replaces the neighbourhood part of the dropped star-tube query (DECISIONS.md 2).
-pub fn stars_within(seed: WorldSeed, system: [u64; 4], radius_ly: f64) -> CosmosResult<Vec<NearStar>> {
+pub fn stars_within(
+    seed: WorldSeed,
+    system: [u64; 4],
+    radius_ly: f64,
+) -> CosmosResult<Vec<NearStar>> {
     if !(radius_ly > 0.0) || radius_ly > MAX_NEIGHBOUR_RADIUS_LY {
-        return Err(CosmosError::BadArg("radius_ly must be in (0, 250]"));
+        return Err(CosmosError::BadArg("radius_ly must be in (0, 100]"));
     }
     validate(seed, &system)?;
     let galaxy = [system[0], system[1], system[2]];
-    let map = StarMap::new(seed, galaxy);
+    let map = StarMap::new(seed, galaxy)?;
     let home_cell = map.cell(system[3]);
     let home = map.star_offset_units(system[3]);
-    let idx = StarMap::index(home_cell);
-    let reach = (radius_ly / STAR_CELL_LY).ceil() as i64;
+    let (x, y, z) = (
+        units_to_ly(home[0]),
+        units_to_ly(home[1]),
+        units_to_ly(home[2]),
+    );
+    let r = we_core::math::hypot(x, y);
+    // The part of the lattice that covers the ball: a ring, a sector of it and a layer.
     let g = STAR_GRID as i64;
+    let line = |share: f64| (share * STAR_GRID as f64).floor() as i64;
+    let ring = |r: f64| line(within((r / map.disk_ly).clamp(0.0, DISK_ENDS)));
+    let layer = |z: f64| {
+        let part = 0.5 * (1.0 - we_core::math::exp(-z.abs() / (DISK_THICK * map.disk_ly)));
+        line(if z < 0.0 { 0.5 - part } else { 0.5 + part }).clamp(0, g - 1)
+    };
+    let half = if r > radius_ly {
+        we_core::math::asin(radius_ly / r) / we_core::math::TAU
+    } else {
+        0.5
+    };
+    let angle = we_core::math::atan2(y, x) / we_core::math::TAU;
+    let (from, till) = (
+        line(angle - half),
+        line(angle + half).min(line(angle - half) + g - 1),
+    );
     let mut out = Vec::new();
-    for dz in -reach..=reach {
-        for dy in -reach..=reach {
-            for dx in -reach..=reach {
-                let (x, y, z) = (idx[0] as i64 + dx, idx[1] as i64 + dy, idx[2] as i64 + dz);
-                if x < 0 || y < 0 || z < 0 || x >= g || y >= g || z >= g {
-                    continue;
-                }
-                let cell = StarMap::cell_of_index([x as u64, y as u64, z as u64]);
+    for up in layer(z - radius_ly)..=layer(z + radius_ly) {
+        for around in from..=till {
+            for ring in ring(r - radius_ly)..=ring(r + radius_ly).min(g - 1) {
+                let at = [ring as u64, around.rem_euclid(g) as u64, up as u64];
+                let cell = StarMap::cell_of_index(at);
                 if cell == home_cell {
                     continue;
                 }
                 let Some(star) = map.star(cell) else { continue };
-                let p = [map.in_cell_units(cell, 0), map.in_cell_units(cell, 1), map.in_cell_units(cell, 2)];
+                let p = map.cell_offset_units(cell);
                 let gap = norm_ly([p[0] - home[0], p[1] - home[1], p[2] - home[2]]);
                 if gap <= radius_ly {
-                    out.push(NearStar { system: [galaxy[0], galaxy[1], galaxy[2], star], gap_ly: gap });
+                    out.push(NearStar {
+                        system: [galaxy[0], galaxy[1], galaxy[2], star],
+                        gap_ly: gap,
+                    });
                 }
             }
         }
     }
-    out.sort_by(|a, b| a.gap_ly.total_cmp(&b.gap_ly).then(a.system[3].cmp(&b.system[3])));
+    out.sort_by(|a, b| {
+        a.gap_ly
+            .total_cmp(&b.gap_ly)
+            .then(a.system[3].cmp(&b.system[3]))
+    });
     Ok(out)
 }
 
@@ -447,20 +615,42 @@ mod tests {
             assert_eq!(p, fanout(S, &[0, 0, 0, i]));
         }
         assert_eq!(seen.len(), 12, "every planet count occurs");
-        assert_ne!((0..50u64).map(|i| fanout(S, &[0, 0, 0, i])).collect::<Vec<_>>(), (0..50u64).map(|i| fanout(WorldSeed(8), &[0, 0, 0, i])).collect::<Vec<_>>());
+        assert_ne!(
+            (0..50u64)
+                .map(|i| fanout(S, &[0, 0, 0, i]))
+                .collect::<Vec<_>>(),
+            (0..50u64)
+                .map(|i| fanout(WorldSeed(8), &[0, 0, 0, i]))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
     fn validation() {
         assert!(validate(S, &[]).is_ok());
         assert!(validate(S, &[9_999_999, 99, 999, 99_999_999_999]).is_ok());
-        assert!(matches!(validate(S, &[10_000_000]), Err(CosmosError::BadComponent { index: 0, .. })));
-        assert!(matches!(validate(S, &[0, 0, 0, STARS]), Err(CosmosError::BadComponent { index: 3, .. })));
+        assert!(matches!(
+            validate(S, &[10_000_000]),
+            Err(CosmosError::BadComponent { index: 0, .. })
+        ));
+        assert!(matches!(
+            validate(S, &[0, 0, 0, STARS]),
+            Err(CosmosError::BadComponent { index: 3, .. })
+        ));
         let n = fanout(S, &[0, 0, 0, 5]);
         assert!(validate(S, &[0, 0, 0, 5, n - 1]).is_ok());
         assert!(validate(S, &[0, 0, 0, 5, n]).is_err());
-        assert!(matches!(validate(S, &[0; 10]), Err(CosmosError::PathTooLong(10))));
-        assert_eq!(path_from_i64([0, -1, 0]), Err(CosmosError::NegativeComponent { index: 1, value: -1 }));
+        assert!(matches!(
+            validate(S, &[0; 10]),
+            Err(CosmosError::PathTooLong(10))
+        ));
+        assert_eq!(
+            path_from_i64([0, -1, 0]),
+            Err(CosmosError::NegativeComponent {
+                index: 1,
+                value: -1
+            })
+        );
         assert_eq!(path_to_i64(path_from_i64([3, 4, 5]).unwrap()), [3, 4, 5]);
         assert_eq!(key(&[4, 70, 868]), "4/70/868");
         assert_eq!(key(&[]), "");
@@ -471,7 +661,10 @@ mod tests {
         for galaxy in [[0, 0, 0], [5, 6, 7]] {
             let m = StarMap::new(S, galaxy);
             assert_eq!(gcd(m.a, STAR_CELLS), 1);
-            assert_eq!((u128::from(m.a) * u128::from(m.inv)) % u128::from(STAR_CELLS), 1);
+            assert_eq!(
+                (u128::from(m.a) * u128::from(m.inv)) % u128::from(STAR_CELLS),
+                1
+            );
             for star in [0, 1, 2, 12345, STARS - 1, 77_777_777_777] {
                 let c = m.cell(star);
                 assert!(c < STAR_CELLS);
@@ -484,7 +677,10 @@ mod tests {
             let cells: std::collections::BTreeSet<u64> = (0..2000).map(|s| m.cell(s)).collect();
             assert_eq!(cells.len(), 2000);
             let empty = (0..40_000u64).filter(|c| m.star(*c).is_none()).count();
-            assert!(empty > 0 && empty < 200, "about 0.027 % of the cells are empty: {empty}");
+            assert!(
+                empty > 0 && empty < 200,
+                "about 0.027 % of the cells are empty: {empty}"
+            );
         }
     }
 
@@ -512,7 +708,11 @@ mod tests {
     fn distance_has_no_cancellation() {
         // Two planets of one star far from the origin: at most 2 * sqrt(3) * 1e-3 ly apart.
         let far = [9_999_999u64, 99, 999, 5];
-        let d = distance_ly(S, &[far[0], far[1], far[2], far[3], 0], &[far[0], far[1], far[2], far[3], 1]);
+        let d = distance_ly(
+            S,
+            &[far[0], far[1], far[2], far[3], 0],
+            &[far[0], far[1], far[2], far[3], 1],
+        );
         assert!(d > 0.0 && d <= 2.0 * 3f64.sqrt() * 1e-3, "{d}");
         // The same through absolute positions (exact in fixed point).
         let pa = position(S, &[far[0], far[1], far[2], far[3], 0]);
@@ -540,8 +740,14 @@ mod tests {
             ids.insert(id);
         }
         assert_eq!(ids.len(), 30);
-        assert_ne!(planet_id(S, &[0, 0, 0, 0, 0]), planet_id(S, &[0, 0, 0, 0, 1]));
-        assert_ne!(planet_id(S, &[0, 0, 0, 0, 0]), planet_id(WorldSeed(8), &[0, 0, 0, 0, 0]));
+        assert_ne!(
+            planet_id(S, &[0, 0, 0, 0, 0]),
+            planet_id(S, &[0, 0, 0, 0, 1])
+        );
+        assert_ne!(
+            planet_id(S, &[0, 0, 0, 0, 0]),
+            planet_id(WorldSeed(8), &[0, 0, 0, 0, 0])
+        );
     }
 
     #[test]
@@ -551,13 +757,21 @@ mod tests {
         // Density 1e-4 per ly^3: a 60 ly ball holds about 90 stars.
         assert!(near.len() > 40 && near.len() < 160, "{}", near.len());
         assert!(near.windows(2).all(|w| w[0].gap_ly <= w[1].gap_ly));
-        assert!(near.iter().all(|n| n.gap_ly <= 60.0 && n.system[3] != 4242 && n.system[3] < STARS));
+        assert!(near
+            .iter()
+            .all(|n| n.gap_ly <= 60.0 && n.system[3] != 4242 && n.system[3] < STARS));
         for n in near.iter().take(5) {
             let d = distance_ly(S, &sys, &n.system);
             assert!((d - n.gap_ly).abs() < 1e-9);
         }
         let small = stars_within(S, sys, 30.0).unwrap();
-        assert_eq!(small, near.iter().filter(|n| n.gap_ly <= 30.0).cloned().collect::<Vec<_>>());
+        assert_eq!(
+            small,
+            near.iter()
+                .filter(|n| n.gap_ly <= 30.0)
+                .cloned()
+                .collect::<Vec<_>>()
+        );
         assert!(stars_within(S, sys, 0.0).is_err());
         assert!(stars_within(S, sys, 1e4).is_err());
     }
@@ -566,15 +780,47 @@ mod tests {
     /// or the fixed-point maths, and such a change must be deliberate.
     #[test]
     fn frozen_vectors() {
-        assert_eq!(first_path(WorldSeed(0)), [4_656_103, 93, 817, 55_312_286_411, 4]);
-        assert_eq!(first_path(WorldSeed(7)), [879_543, 10, 692, 31_741_043_396, 0]);
-        assert_eq!(first_path(WorldSeed(42)), [7_369_511, 16, 527, 97_795_442_831, 2]);
+        assert_eq!(
+            first_path(WorldSeed(0)),
+            [4_656_103, 93, 817, 55_312_286_411, 4]
+        );
+        assert_eq!(
+            first_path(WorldSeed(7)),
+            [879_543, 10, 692, 31_741_043_396, 0]
+        );
+        assert_eq!(
+            first_path(WorldSeed(42)),
+            [7_369_511, 16, 527, 97_795_442_831, 2]
+        );
         let m = StarMap::new(S, [0, 0, 0]);
-        assert_eq!((m.a, m.b, m.inv), (19_639_246_815, 57_039_113_155, 46_973_577_839));
-        assert_eq!(m.star_offset_units(0), [43_171_198_334, -44_789_966_342, 7_029_294_228]);
-        assert_eq!(position(S, &[0]).units, [-1_080_100_483_321_573, 120_173_920_887_629, -635_815_092_298_253]);
-        assert_eq!(position(S, &[0, 1]).units, [-1_004_165_849_628_341, 113_019_026_656_035, -721_525_982_672_530]);
-        assert_eq!(distance_ly(S, &[0, 1, 2, 3, 0], &[0, 1, 2, 3, 1]).to_bits(), 4_563_047_943_196_369_194);
+        assert_eq!(
+            (m.a, m.b, m.inv),
+            (19_639_246_815, 57_039_113_155, 46_973_577_839)
+        );
+        assert_eq!(
+            m.star_offset_units(0),
+            [43_171_198_334, -44_789_966_342, 7_029_294_228]
+        );
+        assert_eq!(
+            position(S, &[0]).units,
+            [
+                -1_080_100_483_321_573,
+                120_173_920_887_629,
+                -635_815_092_298_253
+            ]
+        );
+        assert_eq!(
+            position(S, &[0, 1]).units,
+            [
+                -1_004_165_849_628_341,
+                113_019_026_656_035,
+                -721_525_982_672_530
+            ]
+        );
+        assert_eq!(
+            distance_ly(S, &[0, 1, 2, 3, 0], &[0, 1, 2, 3, 1]).to_bits(),
+            4_563_047_943_196_369_194
+        );
         assert_eq!(planet_id(S, &[0, 1, 2, 3, 0]).0, 1_268_408_455_781_236_831);
     }
 }

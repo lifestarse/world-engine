@@ -79,20 +79,20 @@ pub fn system_star(seed: WorldSeed, system: &[u64; 4]) -> CosmosResult<SystemSta
     let t_ms_gyr = we_astro::stars::ms_lifetime(mass)? / GYR;
     let oldest = (0.9 * t_ms_gyr).clamp(1.0, 10.5);
     let now = t_now();
-    let born_yr = MatterHistory::standard()?.birth_time(
-        s.unit("born"),
-        now - oldest * GYR,
-        now - 0.6 * GYR,
-    )?;
+    let history = address::galaxy(seed, [system[0], system[1], system[2]])?.history;
+    let born_yr = history.birth_time(s.unit("born"), now - oldest * GYR, now - 0.6 * GYR)?;
     let age_gyr = (now - born_yr) / GYR;
-    let (feh, matter) = matter_of(born_yr, s.normal("feh"))?;
+    let (feh, matter) = matter_of(history, born_yr, s.normal("feh"))?;
     host_at(mass, born_yr, age_gyr, feh, Some(matter))
 }
 
 /// [NEW] [Fe/H] and matter of a star born at a cosmic time: the gas of the galaxy then, and the difference from place to
 /// place, 0.15 dex [unverified], the same for all heavy elements.
-fn matter_of(born_yr: f64, normal: f64) -> CosmosResult<(f64, StarMatter)> {
-    let history = MatterHistory::standard()?;
+fn matter_of(
+    history: &MatterHistory,
+    born_yr: f64,
+    normal: f64,
+) -> CosmosResult<(f64, StarMatter)> {
     let there = history.feh_at(born_yr)?;
     let feh = clamp(there + 0.15 * normal, -2.0, 0.5);
     let k = math::powf(10.0, feh - there);
@@ -604,12 +604,13 @@ pub fn far_suits_template(far: &FarCard) -> bool {
 fn chart_attempt(
     seed: WorldSeed,
     pid: u64,
+    history: &MatterHistory,
     host_age_gyr: f64,
     attempt: u32,
 ) -> CosmosResult<Resolved> {
     let st = Stream::root(seed).domain(CHART_DOMAIN).sub(attempt);
     let now = t_now();
-    let (feh, matter) = matter_of(now - host_age_gyr * GYR, st.normal("feh"))?;
+    let (feh, matter) = matter_of(history, now - host_age_gyr * GYR, st.normal("feh"))?;
     let params = StarParams {
         z: StarParams::default().z * math::powf(10.0, feh),
         ..StarParams::default()
@@ -688,10 +689,11 @@ fn chart_attempt(
 fn chart_candidate(
     seed: WorldSeed,
     pid: u64,
+    history: &MatterHistory,
     host_age_gyr: f64,
     attempt: u32,
 ) -> Result<Resolved, Rejected> {
-    let r = chart_attempt(seed, pid, host_age_gyr, attempt).map_err(Rejected::Failed)?;
+    let r = chart_attempt(seed, pid, history, host_age_gyr, attempt).map_err(Rejected::Failed)?;
     if !far_suits_template(&r.far) {
         return Err(Rejected::Unsuited);
     }
@@ -713,12 +715,13 @@ fn chart_candidate(
 fn chart_search(
     seed: WorldSeed,
     pid: u64,
+    history: &MatterHistory,
     host_age_gyr: f64,
     attempts: u32,
 ) -> CosmosResult<Resolved> {
     let mut failure = ChartFailure::default();
     for attempt in 0..attempts {
-        match chart_candidate(seed, pid, host_age_gyr, attempt) {
+        match chart_candidate(seed, pid, history, host_age_gyr, attempt) {
             Ok(r) => return Ok(r),
             Err(why) => failure.count(why),
         }
@@ -745,7 +748,8 @@ pub fn resolve_charted(
 ) -> CosmosResult<Resolved> {
     let pid = address::planet_id(seed, path).0;
     let age = checked_host_age(host_age_gyr)?;
-    chart_search(seed, pid, age, MAX_CHART_ATTEMPTS)
+    let history = address::galaxy(seed, [path[0], path[1], path[2]])?.history;
+    chart_search(seed, pid, history, age, MAX_CHART_ATTEMPTS)
 }
 
 /// Resolve the genesis world itself under a preset (None = an ordinary planet).

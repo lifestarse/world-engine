@@ -23,9 +23,14 @@ impl Galaxy {
     pub fn new(cfg: StarsConfig) -> AstroResult<Arc<Galaxy>> {
         cfg.validated()?;
         let disk = DiskTable::new(cfg.disk_scale_length_pc);
-        let pop = Population::new(cfg);
+        let pop = Population::new(cfg)?;
         let rates = RateTable::new(&pop);
-        Ok(Arc::new(Galaxy { pop, rates, disk, t_now: t_now() }))
+        Ok(Arc::new(Galaxy {
+            pop,
+            rates,
+            disk,
+            t_now: t_now(),
+        }))
     }
 
     pub fn config(&self) -> &StarsConfig {

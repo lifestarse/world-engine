@@ -1,7 +1,9 @@
 //! Configuration of the stars model (p1 2.3 `StarsConfig`) and the observer's place in the galaxy.
 
-use super::consts::{DEFAULT_PROTON_LIFETIME_YR, Z_SUN};
+use super::consts::{DEFAULT_PROTON_LIFETIME_YR, EARLIEST_BIRTH_YR, Z_SUN};
 use super::cosmology::t_now;
+use super::growth::disk_length_pc;
+use super::matter::MatterHistory;
 use super::stellar::HzModel;
 use crate::error::{invalid, AstroResult};
 use serde::{Deserialize, Serialize};
@@ -34,14 +36,13 @@ pub enum FlashModel {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct StarsConfig {
-    /// Milky Way star-formation rate today, Msun/yr (Licquia & Newman 2015). >= 0.
-    pub sfr_now_msun_yr: f64,
+    /// \[NEW\] Mass of the lump of dark and ordinary matter the galaxy sits in, Msun (the Milky Way: 1.0e12 to 1.6e12).
+    /// Its gas, the birth of its stars and its first stars follow from it ([`MatterHistory`]).
+    pub halo_msun: f64,
     /// Power of the post-present SFR decline. > 0.
     pub sfr_decline_power: f64,
     /// Cut-off time of star formation, yr. > 0.
     pub star_formation_end_yr: f64,
-    /// First stars, yr. > 0.
-    pub first_stars_yr: f64,
     /// Proton lifetime, yr; None = stable protons.
     pub proton_lifetime_yr: Option<f64>,
     /// Galaxy evaporation by dynamical relaxation, yr.
@@ -79,15 +80,14 @@ pub struct StarsConfig {
 impl Default for StarsConfig {
     fn default() -> StarsConfig {
         StarsConfig {
-            sfr_now_msun_yr: 1.65,
+            halo_msun: 1.3e12,
             sfr_decline_power: 2.0,
             star_formation_end_yr: 1e14,
-            first_stars_yr: 1e8,
             proton_lifetime_yr: Some(DEFAULT_PROTON_LIFETIME_YR),
             relaxation_yr: 3e19,
             largest_black_hole_msun: 1e11,
             central_black_hole_msun: 4.3e6,
-            disk_scale_length_pc: 2600.0,
+            disk_scale_length_pc: disk_length_pc(1.3e12),
             neighbour_merger_yr: t_now() + 5e9,
             neighbours_naked_eye: 3.0,
             metallicity: Z_SUN,
@@ -115,6 +115,16 @@ impl StarsConfig {
         }
     }
 
+    /// \[NEW\] The matter of this galaxy over time.
+    pub fn history(&self) -> AstroResult<&'static MatterHistory> {
+        MatterHistory::of_halo(self.halo_msun)
+    }
+
+    /// \[NEW\] When the first stars of this galaxy were born, yr.
+    pub fn first_stars_yr(&self) -> f64 {
+        self.history().map_or(EARLIEST_BIRTH_YR, |h| h.first_yr)
+    }
+
     /// `Validate` as a Result of the crate error.
     pub fn validated(&self) -> AstroResult<()> {
         match self.validate().into_iter().next() {
@@ -128,7 +138,6 @@ impl Validate for StarsConfig {
     fn validate(&self) -> Vec<ConfigError> {
         let mut out = Vec::new();
         let non_neg = [
-            ("sfr_now_msun_yr", self.sfr_now_msun_yr),
             ("metallicity", self.metallicity),
             ("neighbours_naked_eye", self.neighbours_naked_eye),
         ];
@@ -152,7 +161,7 @@ impl Validate for StarsConfig {
         let mut pos = vec![
             ("sfr_decline_power", self.sfr_decline_power),
             ("star_formation_end_yr", self.star_formation_end_yr),
-            ("first_stars_yr", self.first_stars_yr),
+            ("halo_msun", self.halo_msun),
             ("relaxation_yr", self.relaxation_yr),
             ("largest_black_hole_msun", self.largest_black_hole_msun),
             ("central_black_hole_msun", self.central_black_hole_msun),
@@ -233,7 +242,6 @@ mod tests {
         };
         assert!(neg.validated().is_err());
         let ok_zero = StarsConfig {
-            sfr_now_msun_yr: 0.0,
             proton_lifetime_yr: None,
             ..StarsConfig::default()
         };

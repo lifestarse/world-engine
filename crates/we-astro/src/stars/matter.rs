@@ -1,18 +1,19 @@
-//! \[NEW\] The matter of the galaxy from the first minutes to now: one count of mass by element.
+//! \[NEW\] The matter of a galaxy from the first minutes to now: one count of mass by element.
 //!
-//! Hydrogen and helium of the beginning lie around the galaxy, fall in, become stars, and come back with what the stars
-//! made. Every solar mass is in one of the stores of [`Stores`]; a flow takes from one what it gives to another, and
-//! [`MatterHistory::new`] refuses a history whose sum does not hold or that would take what is not there.
+//! A lump of dark matter draws hydrogen and helium of the beginning with it; they fall in, become stars, and come back
+//! with what the stars made. Every solar mass is in one of the stores of [`Stores`]; a flow takes from one what it gives
+//! to another, and [`MatterHistory::new`] refuses a history whose sum does not hold or that would take what is not there.
 //!
-//! The rate of star birth is that of [`Population::sfr`], the lives and remnants are those of `stellar`: nothing of this is
-//! said here a second time. Numbers marked \[A\] are rounded and agree with each other and with the Sun; they were made up
-//! for this model after the usual ones of supernovae and giant stars and are \[unverified\].
+//! How many stars are born follows from the gas that is there; [`super::Population::sfr`] reads it from here. How the
+//! lump grows is said in `growth`, the lives and remnants of stars in `stellar`. Numbers marked \[A\] are rounded and agree
+//! with each other, with the Sun and with the Milky Way; they are \[unverified\].
 
+use super::beginning::beginning;
 use super::consts::{H_BURNING_LIMIT, M_MAX, OMEGA_B, OMEGA_M};
 use super::cosmology::t_now;
-use super::population::{Imf, Population};
+use super::growth::{circling_km_s, first_stars, lump_mass, GALAXY_LUMPS};
+use super::population::Imf;
 use super::stellar::{death_age, remnant_of, Death, Remnant, RemnantKind};
-use super::StarsConfig;
 use crate::error::{invalid, positive, AstroError, AstroResult};
 use std::sync::OnceLock;
 use we_core::error::InvalidReason;
@@ -39,18 +40,31 @@ pub const ELEMENTS: usize = 11;
 /// Masses by element, in the order of [`Element`].
 pub type Mix = [f64; ELEMENTS];
 
-/// Shares of the first minutes: hydrogen and a quarter of helium.
-pub const PRIMORDIAL: Mix = [0.753, 0.247, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+/// Shares of the first minutes ([`beginning`]).
+pub fn primordial() -> Mix {
+    let mut m = [0.0; ELEMENTS];
+    m[Element::He as usize] = beginning().helium;
+    m[Element::H as usize] = 1.0 - beginning().helium;
+    m
+}
+
 /// Surface of the Sun by mass (iron to hydrogen), the zero of [Fe/H]. [unverified]
 pub const SUN_FE_TO_H: f64 = 0.00129 / 0.7381;
 /// Share of the mass of burnt hydrogen that leaves as light. [unverified]
 const BURN: f64 = 0.0071;
-/// \[A\] Gas that falls in for the galaxy and its surroundings, Msun: enough for all its stars.
-const AROUND_MSUN: f64 = 3.0e11;
-/// \[A\] The gas a galaxy holds for each yearly solar mass of stars, yr.
+/// \[A\] The gas a galaxy holds for each yearly solar mass of stars today, yr; it falls with the age, as all of a galaxy
+/// circles faster when it is young.
 const GAS_YR: f64 = 4.0e9;
-/// \[A\] Gas blown out for good for each mass of stars born.
-const BLOWN: f64 = 0.9;
+/// \[A\] The blasts of new stars blow out as much gas as became stars where bodies circle so fast, km/s; more where they
+/// circle slower, for the blast has the same force everywhere and what it lifts out must be faster than the pull.
+const BLOWN_KM_S: f64 = 125.0;
+const BLOWN_POWER: f64 = 3.0;
+const BLOWN_MOST: f64 = 30.0;
+/// \[A\] In a heavier lump the gas that falls in is heated by the fall and stays out, Msun, and how sharply.
+const HOT_MSUN: f64 = 6.0e11;
+const HOT_POWER: f64 = 1.5;
+/// Heavy elements of the stars whose ends are reckoned, by mass.
+const METALS: [f64; 4] = [0.0002, 0.002, 0.008, 0.02];
 /// \[A\] White dwarfs that explode for each solar mass of stars born, over the age of the universe.
 const DWARF_BLASTS: f64 = 0.9e-3;
 /// \[A\] The first of them come so long after the birth, yr; then ever fewer, as 1/t.
@@ -126,7 +140,7 @@ fn made_by(m: f64, end: &Remnant) -> Mix {
 /// Where the mass is, Msun. The sum is the same for ever; `light` is the mass that left as light of the stars.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Stores {
-    /// Gas around the galaxy that may still fall in.
+    /// Ordinary matter of the lump that is not in the galaxy: still on its way or hot around it.
     pub around: f64,
     pub gas: Mix,
     /// Gas blown out for good.
@@ -169,41 +183,59 @@ pub struct MatterHistory {
     mixes: Vec<Mix>,
     /// Stars born until the end of each step, Msun.
     born: Vec<f64>,
-    first_yr: f64,
+    pub first_yr: f64,
+    pub halo_msun: f64,
+    /// Stars alive now, in number.
+    pub stars_now: f64,
     pub now: Stores,
 }
 
+fn kinds_of(z: f64) -> AstroResult<Vec<Kind>> {
+    let ratio = math::powf(M_MAX / H_BURNING_LIMIT, 1.0 / BINS as f64);
+    let mut kinds = Vec::with_capacity(BINS);
+    let mut lo = H_BURNING_LIMIT;
+    for i in 0..BINS {
+        let hi = if i + 1 == BINS { M_MAX } else { lo * ratio };
+        let number = Imf::number(lo, hi);
+        let mass = Imf::mass(lo, hi) / number;
+        let end = remnant_of(mass, z)?;
+        kinds.push(Kind {
+            number,
+            mass,
+            remnant: end.mass_msun,
+            dwarf: end.kind == RemnantKind::WhiteDwarf,
+            life_steps: (math::round(death_age(mass) / STEP_YR) as usize).max(1),
+            made: made_by(mass, &end),
+        });
+        lo = hi;
+    }
+    Ok(kinds)
+}
+
 impl MatterHistory {
-    /// The history that belongs to the default stars of the engine, reckoned once.
-    pub fn standard() -> AstroResult<&'static MatterHistory> {
-        static ONE: OnceLock<AstroResult<MatterHistory>> = OnceLock::new();
-        ONE.get_or_init(|| MatterHistory::new(&Population::new(StarsConfig::default())))
+    /// The history of a galaxy in a lump of this mass today, told in steps of 0.05 dex; each is reckoned once.
+    pub fn of_halo(halo_msun: f64) -> AstroResult<&'static MatterHistory> {
+        static ALL: [OnceLock<AstroResult<MatterHistory>>; GALAXY_LUMPS.2] =
+            [const { OnceLock::new() }; GALAXY_LUMPS.2];
+        let i = math::round(
+            (math::log10(positive("halo_msun", halo_msun)?) - GALAXY_LUMPS.0) / GALAXY_LUMPS.1,
+        )
+        .clamp(0.0, (GALAXY_LUMPS.2 - 1) as f64) as usize;
+        ALL[i]
+            .get_or_init(|| {
+                MatterHistory::new(math::powf(10.0, GALAXY_LUMPS.0 + i as f64 * GALAXY_LUMPS.1))
+            })
             .as_ref()
             .map_err(Clone::clone)
     }
 
-    pub fn new(pop: &Population) -> AstroResult<MatterHistory> {
-        pop.cfg.validated()?;
-        let z = pop.cfg.metallicity;
-        let ratio = math::powf(M_MAX / H_BURNING_LIMIT, 1.0 / BINS as f64);
-        let mut kinds = Vec::with_capacity(BINS);
-        let mut lo = H_BURNING_LIMIT;
-        for i in 0..BINS {
-            let hi = if i + 1 == BINS { M_MAX } else { lo * ratio };
-            let number = Imf::number(lo, hi);
-            let mass = Imf::mass(lo, hi) / number;
-            let end = remnant_of(mass, z)?;
-            kinds.push(Kind {
-                number,
-                mass,
-                remnant: end.mass_msun,
-                dwarf: end.kind == RemnantKind::WhiteDwarf,
-                life_steps: (math::round(death_age(mass) / STEP_YR) as usize).max(1),
-                made: made_by(mass, &end),
-            });
-            lo = hi;
-        }
-        let steps = (t_now() / STEP_YR) as usize;
+    pub fn new(halo_msun: f64) -> AstroResult<MatterHistory> {
+        let [a, b, c, d] = METALS.map(kinds_of);
+        let kinds = [a?, b?, c?, d?];
+        let first_yr = first_stars(halo_msun);
+        let new_gas = primordial();
+        let ordinary = halo_msun * OMEGA_B / OMEGA_M;
+        let steps = (t_now() / STEP_YR) as usize + 1;
         let blasts: Vec<f64> = (0..=steps)
             .map(|k| {
                 if k as f64 * STEP_YR < DWARF_FIRST_YR {
@@ -216,52 +248,69 @@ impl MatterHistory {
         let all: f64 = blasts.iter().sum();
 
         let mut st = Stores {
-            around: AROUND_MSUN,
+            around: ordinary,
             gas: [0.0; ELEMENTS],
             blown: [0.0; ELEMENTS],
             stars: 0.0,
             remnants: 0.0,
             light: 0.0,
-            dark: AROUND_MSUN * (OMEGA_M - OMEGA_B) / OMEGA_B,
+            dark: halo_msun - ordinary,
         };
         let whole = st.total();
         let mut dwarfs = 0.0;
+        let mut dead = 0.0;
         let mut births: Vec<f64> = Vec::with_capacity(steps);
         let mut mixes: Vec<Mix> = Vec::with_capacity(steps);
         let mut born = Vec::with_capacity(steps);
         for k in 0..steps {
             let (from, till) = (k as f64 * STEP_YR, (k + 1) as f64 * STEP_YR);
-            let birth = pop.formed_between(from, till);
-            let held = birth / STEP_YR * GAS_YR + birth * (1.0 + BLOWN);
-            let falls = (held - st.gas.iter().sum::<f64>()).max(0.0);
-            if falls > st.around {
-                return Err(AstroError::BadParam(
-                    "no gas is left for the stars that are born",
-                ));
-            }
+            let (from, till) = (from, till.min(t_now()));
+            let mid = 0.5 * (from + till);
+            let lump = lump_mass(halo_msun, mid);
+            let more = lump_mass(halo_msun, till)
+                - if k == 0 {
+                    0.0
+                } else {
+                    lump_mass(halo_msun, from)
+                };
+            let cold = 1.0 / (1.0 + math::powf(lump / HOT_MSUN, HOT_POWER));
+            let falls = (more.max(0.0) * OMEGA_B / OMEGA_M * cold).min(st.around);
             st.around -= falls;
-            for (g, p) in st.gas.iter_mut().zip(PRIMORDIAL) {
+            for (g, p) in st.gas.iter_mut().zip(new_gas) {
                 *g += falls * p;
             }
             let gas: f64 = st.gas.iter().sum();
             let mix = if gas > 0.0 {
                 st.gas.map(|g| g / gas)
             } else {
-                PRIMORDIAL
+                new_gas
             };
+            let speed = circling_km_s(lump, mid) / BLOWN_KM_S;
+            let blown = math::powf(speed, -BLOWN_POWER).min(BLOWN_MOST);
+            // Gas turns into stars and is blown out in proportion to what is left of it.
+            let part =
+                ((till - from.max(first_yr)).max(0.0) / (GAS_YR * mid / t_now())) * (1.0 + blown);
+            let birth = gas * (1.0 - math::exp(-part)) / (1.0 + blown);
             for i in 0..ELEMENTS {
-                st.gas[i] -= birth * mix[i] * (1.0 + BLOWN);
-                st.blown[i] += birth * mix[i] * BLOWN;
+                st.gas[i] -= birth * mix[i] * (1.0 + blown);
+                st.blown[i] += birth * mix[i] * blown;
             }
             st.stars += birth;
             births.push(birth);
             mixes.push(mix);
             born.push(born.last().copied().unwrap_or(0.0) + birth);
 
-            for s in &kinds {
-                let Some(b) = k.checked_sub(s.life_steps).filter(|b| births[*b] > 0.0) else {
+            for i in 0..BINS {
+                let Some(b) = k
+                    .checked_sub(kinds[0][i].life_steps)
+                    .filter(|b| births[*b] > 0.0)
+                else {
                     continue;
                 };
+                let metals = 1.0 - mixes[b][Element::H as usize] - mixes[b][Element::He as usize];
+                let row = METALS.iter().rposition(|z| metals >= *z).unwrap_or(0);
+                let s = &kinds[row][i];
+                dead += births[b] * s.number;
                 let n = births[b] * s.number;
                 let back = s.mass - s.remnant;
                 // What is new was hydrogen of this star; it makes no more than it has.
@@ -298,16 +347,18 @@ impl MatterHistory {
                 .chain(&st.blown)
                 .copied()
                 .fold(st.stars.min(st.remnants), f64::min);
-            if (st.total() / whole - 1.0).abs() > HOLDS || least < -HOLDS * AROUND_MSUN {
+            if (st.total() / whole - 1.0).abs() > HOLDS || least < -HOLDS * whole {
                 return Err(AstroError::BadParam(
                     "the count of the matter of the galaxy does not hold",
                 ));
             }
         }
         Ok(MatterHistory {
+            stars_now: births.iter().sum::<f64>() * Imf::number(H_BURNING_LIMIT, M_MAX) - dead,
             mixes,
             born,
-            first_yr: pop.cfg.first_stars_yr,
+            first_yr,
+            halo_msun,
             now: st,
         })
     }
@@ -330,6 +381,27 @@ impl MatterHistory {
         let mix = self.mix_at(t)?;
         let r = mix[Element::Fe as usize] / mix[Element::H as usize] / SUN_FE_TO_H;
         Ok(if r > 1.0e-5 { math::log10(r) } else { -5.0 })
+    }
+
+    /// Stars born in a year at the time `t` up to now, Msun.
+    pub fn births_per_yr(&self, t: f64) -> f64 {
+        if t < self.first_yr {
+            return 0.0;
+        }
+        let last = self.born.len() - 1;
+        let rate = |i: usize| {
+            let from = (i as f64 * STEP_YR).max(self.first_yr);
+            let till = ((i + 1) as f64 * STEP_YR).min(t_now());
+            let before = if i == 0 { 0.0 } else { self.born[i - 1] };
+            if till - from > 0.25 * STEP_YR {
+                (self.born[i] - before) / (till - from)
+            } else {
+                0.0
+            }
+        };
+        let x = (t / STEP_YR - 0.5).clamp(0.0, last as f64);
+        let i = (x as usize).min(last.saturating_sub(1));
+        rate(i) + (x - i as f64) * (rate(i + 1) - rate(i))
     }
 
     fn born_before(&self, t: f64) -> f64 {
@@ -374,9 +446,9 @@ mod tests {
 
     #[test]
     fn the_sun_comes_out_of_the_gas_of_its_time() {
-        let h = MatterHistory::standard().unwrap();
+        let h = MatterHistory::of_halo(1.3e12).unwrap();
         let ordinary = h.now.total() - h.now.dark;
-        assert!((ordinary / AROUND_MSUN - 1.0).abs() < HOLDS);
+        assert!((ordinary / (1.3e12 * OMEGA_B / OMEGA_M) - 1.0).abs() < 0.13);
         assert!(h.feh_at(t_now() - 4.57e9).unwrap().abs() < 0.15);
         assert!(h.feh_at(1.0e9).unwrap() < -1.0);
         let t = h.birth_time(0.5, 0.0, t_now()).unwrap();

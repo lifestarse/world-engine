@@ -4,10 +4,11 @@
 
 use super::config::{FlashModel, StarsConfig};
 use super::consts::*;
-use super::cosmology::{ln_scale_unchecked, t_now};
+use super::cosmology::t_now;
+use super::matter::MatterHistory;
 use super::stellar::{
-    black_hole_state, evaporation_start_raw, hawking_lifetime_raw, remnant_raw, schedule, spectral_class,
-    stage_light, BhStatus, RemnantKind, SpectralClass, Stage,
+    black_hole_state, evaporation_start_raw, hawking_lifetime_raw, remnant_raw, schedule,
+    spectral_class, stage_light, BhStatus, RemnantKind, SpectralClass, Stage,
 };
 use crate::error::{positive, AstroResult};
 use crate::util::{bisect_right, pow10, LN_10};
@@ -136,8 +137,11 @@ pub fn scale_height(m: f64) -> f64 {
 pub struct Imf;
 
 /// Segments (lo, hi, alpha, k): xi(m) = k m^-alpha, continuous at 0.08 and 0.5.
-pub const IMF_SEGMENTS: [(f64, f64, f64, f64); 3] =
-    [(M_BD, 0.08, 0.3, 1.0 / 0.08), (0.08, 0.5, 1.3, 1.0), (0.5, M_MAX, 2.3, 0.5)];
+pub const IMF_SEGMENTS: [(f64, f64, f64, f64); 3] = [
+    (M_BD, 0.08, 0.3, 1.0 / 0.08),
+    (0.08, 0.5, 1.3, 1.0),
+    (0.5, M_MAX, 2.3, 0.5),
+];
 
 fn moment(seg: (f64, f64, f64, f64), p: f64, a: f64, b: f64) -> f64 {
     let (_, _, alpha, k) = seg;
@@ -232,8 +236,8 @@ pub struct RemnantBin {
 #[derive(Clone, Debug)]
 pub struct Population {
     pub cfg: StarsConfig,
+    history: &'static MatterHistory,
     t_now: f64,
-    md_now: f64,
     pub log_t: Vec<f64>,
     pub formed: Vec<f64>,
     pub formed_total: f64,
@@ -242,17 +246,13 @@ pub struct Population {
     pub present_v: f64,
 }
 
-fn madau_dickinson(z: f64) -> f64 {
-    math::powf(1.0 + z, 2.7) / (1.0 + math::powf((1.0 + z) / 2.9, 5.6))
-}
-
 impl Population {
-    pub fn new(cfg: StarsConfig) -> Population {
+    pub fn new(cfg: StarsConfig) -> AstroResult<Population> {
         let n = math::round_half_even((GRID_HI - GRID_LO) / GRID_STEP) as usize;
         let mut pop = Population {
+            history: cfg.history()?,
             cfg,
             t_now: t_now(),
-            md_now: madau_dickinson(0.0),
             log_t: (0..=n).map(|i| GRID_LO + i as f64 * GRID_STEP).collect(),
             formed: vec![0.0; n + 1],
             formed_total: 0.0,
@@ -265,7 +265,8 @@ impl Population {
         for i in 1..=n {
             let t = pow10(pop.log_t[i]);
             let rate = pop.sfr(t);
-            pop.formed[i] = pop.formed[i - 1] + 0.5 * (prev_rate * prev_t + rate * t) * math::ln(t / prev_t);
+            pop.formed[i] =
+                pop.formed[i - 1] + 0.5 * (prev_rate * prev_t + rate * t) * math::ln(t / prev_t);
             prev_rate = rate;
             prev_t = t;
         }
@@ -273,24 +274,22 @@ impl Population {
         pop.entries = build_entries();
         pop.remnant_bins = build_remnants(pop.cfg.metallicity);
         pop.present_v = pop.v_light(pop.t_now);
-        pop
+        Ok(pop)
     }
 
     /// Star-formation rate at cosmic time t, Msun/yr (p1 3.4.2).
     pub fn sfr(&self, t: f64) -> f64 {
         let c = &self.cfg;
-        if t < c.first_stars_yr {
-            return 0.0;
-        }
         if t <= self.t_now {
-            let z = (math::exp(-ln_scale_unchecked(t)) - 1.0).max(0.0);
-            return c.sfr_now_msun_yr * madau_dickinson(z) / self.md_now;
+            return self.history.births_per_yr(t);
         }
         let x = t / c.star_formation_end_yr;
         if x > 30.0 {
             return 0.0;
         }
-        c.sfr_now_msun_yr * math::powf(t / self.t_now, -c.sfr_decline_power) * math::exp(-x * x)
+        self.history.births_per_yr(self.t_now)
+            * math::powf(t / self.t_now, -c.sfr_decline_power)
+            * math::exp(-x * x)
     }
 
     fn pos(t: f64) -> f64 {
@@ -344,7 +343,9 @@ impl Population {
             };
             self.slope(ia) * dpos
         } else {
-            self.slope(ia) * ((ia + 1) as f64 - pa) + (self.formed[ib] - self.formed[ia + 1]) + self.slope(ib) * (pb - ib as f64)
+            self.slope(ia) * ((ia + 1) as f64 - pa)
+                + (self.formed[ib] - self.formed[ia + 1])
+                + self.slope(ib) * (pb - ib as f64)
         };
         out.max(0.0)
     }
@@ -352,9 +353,15 @@ impl Population {
     /// Birth time for a fraction u of all mass that will ever form.
     pub fn sample_birth(&self, u: f64) -> f64 {
         let target = u * self.formed_total;
-        let i = bisect_right(&self.formed, target).saturating_sub(1).min(self.formed.len() - 2);
+        let i = bisect_right(&self.formed, target)
+            .saturating_sub(1)
+            .min(self.formed.len() - 2);
         let span = self.formed[i + 1] - self.formed[i];
-        let f = if span > 0.0 { (target - self.formed[i]) / span } else { 0.0 };
+        let f = if span > 0.0 {
+            (target - self.formed[i]) / span
+        } else {
+            0.0
+        };
         pow10(self.log_t[i] + f * GRID_STEP)
     }
 
@@ -362,7 +369,9 @@ impl Population {
         let mut total = 0.0;
         for e in &self.entries {
             if t > e.age_lo {
-                total += e.per_msun * self.formed_between(t - e.age_hi, t - e.age_lo) * pow10(-0.4 * e.mv);
+                total += e.per_msun
+                    * self.formed_between(t - e.age_hi, t - e.age_lo)
+                    * pow10(-0.4 * e.mv);
             }
         }
         total
@@ -370,7 +379,10 @@ impl Population {
 
     /// Visibility radius of every entry for a magnitude limit (recomputed: no cache, p1 3.4.5).
     pub fn radii(&self, limit: f64) -> Vec<f64> {
-        self.entries.iter().map(|e| visibility_radius(e.mv, limit, 0.001)).collect()
+        self.entries
+            .iter()
+            .map(|e| visibility_radius(e.mv, limit, 0.001))
+            .collect()
     }
 
     /// Share of stars of this mass in the thin disk near the observer.
@@ -412,7 +424,10 @@ impl Population {
         if t < 1e9 {
             return 0.0;
         }
-        BD_COLLISION_RATE * (t - 1e9).min(COLLISION_STAR_LIFE_YR) * self.bound_fraction(t) * self.baryon_fraction(t)
+        BD_COLLISION_RATE
+            * (t - 1e9).min(COLLISION_STAR_LIFE_YR)
+            * self.bound_fraction(t)
+            * self.baryon_fraction(t)
     }
 
     /// Fraction of a black-hole bin's holes that have not finished evaporating at t. Uses the
@@ -431,16 +446,24 @@ impl Population {
     }
 
     fn hole(&self, mass: f64, t: f64) -> HoleSummary {
-        if t < self.cfg.first_stars_yr {
-            return HoleSummary { mass_msun: 0.0, status: BhStatus::NotFormed, evaporation_end_yr: None };
+        if t < self.cfg.first_stars_yr() {
+            return HoleSummary {
+                mass_msun: 0.0,
+                status: BhStatus::NotFormed,
+                evaporation_end_yr: None,
+            };
         }
-        match black_hole_state(mass, t, self.cfg.first_stars_yr) {
+        match black_hole_state(mass, t, self.cfg.first_stars_yr()) {
             Ok(bh) => HoleSummary {
                 mass_msun: bh.mass_msun,
                 status: bh.status,
                 evaporation_end_yr: Some(bh.evaporation_end_yr),
             },
-            Err(_) => HoleSummary { mass_msun: 0.0, status: BhStatus::NotFormed, evaporation_end_yr: None },
+            Err(_) => HoleSummary {
+                mass_msun: 0.0,
+                status: BhStatus::NotFormed,
+                evaporation_end_yr: None,
+            },
         }
     }
 
@@ -524,7 +547,11 @@ impl Population {
             brown_dwarf_mass_msun: Imf::mass(M_BD, H_BURNING_LIMIT) * formed * keep,
             collision_lit_stars: self.collision_lit_stars(t),
             luminosity_lsun: lum_total,
-            mean_teff_k: if lum_total > 0.0 { Some(lum_t / lum_total) } else { None },
+            mean_teff_k: if lum_total > 0.0 {
+                Some(lum_t / lum_total)
+            } else {
+                None
+            },
             central_black_hole: central,
             largest_black_hole: self.largest_black_hole(t),
             fraction_still_bound: self.bound_fraction(t),
@@ -588,9 +615,21 @@ fn build_remnants(z: f64) -> Vec<RemnantBin> {
             // Spread of the end time over the bin: remnant masses at the bin edges.
             let lo_mass = remnant_raw(m1, z);
             let hi_mass = remnant_raw(m2, z);
-            let l1 = if lo_mass.kind == RemnantKind::BlackHole { math::log10(bh_end(lo_mass.mass_msun)) } else { math::log10(e) };
-            let l2 = if hi_mass.kind == RemnantKind::BlackHole { math::log10(bh_end(hi_mass.mass_msun)) } else { math::log10(e) };
-            (Some(e), math::log10(e), ((l2 - l1).abs() / math::sqrt(12.0)).max(0.05))
+            let l1 = if lo_mass.kind == RemnantKind::BlackHole {
+                math::log10(bh_end(lo_mass.mass_msun))
+            } else {
+                math::log10(e)
+            };
+            let l2 = if hi_mass.kind == RemnantKind::BlackHole {
+                math::log10(bh_end(hi_mass.mass_msun))
+            } else {
+                math::log10(e)
+            };
+            (
+                Some(e),
+                math::log10(e),
+                ((l2 - l1).abs() / math::sqrt(12.0)).max(0.05),
+            )
         } else {
             (None, 0.0, 1.0)
         };
@@ -656,7 +695,7 @@ mod tests {
     use super::*;
 
     fn pop() -> Population {
-        Population::new(StarsConfig::default())
+        Population::new(StarsConfig::default()).unwrap()
     }
 
     #[test]
@@ -684,7 +723,7 @@ mod tests {
     fn sfr_history() {
         let p = pop();
         let tn = t_now();
-        assert!((p.sfr(tn) - 1.65).abs() < 1e-9);
+        assert!((1.0..3.0).contains(&p.sfr(tn)));
         let mut best = (0.0, 0.0);
         let mut t = 1e9;
         while t < 1.3e10 {
@@ -720,15 +759,27 @@ mod tests {
     fn milky_way_today() {
         let p = pop();
         let c = p.census(t_now()).unwrap();
-        assert!(c.stellar_mass_msun > 3e10 && c.stellar_mass_msun < 8e10, "{}", c.stellar_mass_msun);
+        assert!(
+            c.stellar_mass_msun > 3e10 && c.stellar_mass_msun < 8e10,
+            "{}",
+            c.stellar_mass_msun
+        );
         assert!(c.stars > 5e10 && c.stars < 4e11, "{}", c.stars);
         assert!(c.luminosity_lsun > 2e10 && c.luminosity_lsun < 8e10);
         assert!(c.white_dwarfs > 5e9 && c.white_dwarfs < 2e10);
         assert!(c.neutron_stars > 3e8 && c.neutron_stars < 2e9);
         assert!(c.black_holes > 5e7 && c.black_holes < 5e8);
-        assert!((c.formed_msun / 8.897e10 - 1.0).abs() < 0.02, "{}", c.formed_msun);
+        assert!(
+            (c.formed_msun / 8.897e10 - 1.0).abs() < 0.02,
+            "{}",
+            c.formed_msun
+        );
         assert!((c.stars / 1.335e11 - 1.0).abs() < 0.03, "{}", c.stars);
-        assert!((c.brown_dwarfs / 8.61e10 - 1.0).abs() < 0.03, "{}", c.brown_dwarfs);
+        assert!(
+            (c.brown_dwarfs / 8.61e10 - 1.0).abs() < 0.03,
+            "{}",
+            c.brown_dwarfs
+        );
         assert!((c.sfr_msun_yr - 1.65).abs() < 1e-9);
         // p1 3.4.7 reference values (defaults, T_NOW), held to 1%.
         let near = |name: &str, v: f64, want: f64| {

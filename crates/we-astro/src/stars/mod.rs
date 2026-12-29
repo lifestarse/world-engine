@@ -3,12 +3,14 @@
 //! transients and severe events, radiation at a planet, the night sky, the host star and the
 //! time-skip state.
 
+pub mod beginning;
 pub mod config;
 pub mod consts;
 pub mod cosmology;
 pub mod eras;
 pub mod events;
 pub mod galaxy;
+pub mod growth;
 pub mod host;
 pub mod matter;
 pub mod population;
@@ -17,6 +19,7 @@ pub mod sky;
 pub mod state;
 pub mod stellar;
 
+pub use beginning::{beginning, Beginning};
 pub use config::{FlashModel, Observer, StarsConfig, VerticalModel};
 pub use cosmology::{
     cmb_peak_wavelength_m, cmb_temperature, ln_scale_factor, redshift, t_now, time_of_ln_scale,
