@@ -1,7 +1,9 @@
 //! Inputs of one moment besides the state and the moves: dice, moment length, percept oracle and tunables.
 
 use serde::{Deserialize, Serialize};
-use we_contracts::fight::FightPorts;
+use std::collections::{BTreeMap, BTreeSet};
+use we_contracts::fight::{FightPorts, FightState};
+use we_core::geo::Xy;
 use we_core::id::ActorId;
 use we_core::rng::Stream;
 
@@ -46,6 +48,51 @@ impl Default for FightParams {
 /// hearing alone is not enough).
 pub type Percepts<'a> = &'a dyn Fn(ActorId, ActorId) -> bool;
 
+/// \[NEW\] What the fighters are to each other beyond their sides: who is close to whom, who came in only to help, and
+/// who has laid hands on whom. Empty = the sides alone tell it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Bonds {
+    /// How close the second is to the first, 0..1; absent = not at all.
+    pub close: BTreeMap<(ActorId, ActorId), f64>,
+    /// Who stepped in for somebody attacked: he has no quarrel with those who attack nobody.
+    pub helpers: BTreeSet<ActorId>,
+    /// (Who, whom) of every attack of the scene, defence and help included.
+    pub begun: BTreeSet<(ActorId, ActorId)>,
+    /// Those of them that answered no attack.
+    pub wrongs: BTreeSet<(ActorId, ActorId)>,
+}
+
+impl Bonds {
+    pub fn closeness(&self, a: ActorId, b: ActorId) -> f64 {
+        self.close.get(&(a, b)).copied().unwrap_or(0.0)
+    }
+    /// Whether `a` holds `b` for a foe: of another side, and he attacked `a`, or `a` went for him, or, where one of
+    /// the two came in only to help, he attacked somebody of `a`'s side. Two who both have the fight for their own are
+    /// foes by their sides.
+    pub fn foe(&self, st: &FightState, a: ActorId, b: ActorId) -> bool {
+        let (Some(sa), Some(sb)) = (st.sides.get(&a), st.sides.get(&b)) else {
+            return false;
+        };
+        if a == b || sa == sb {
+            return false;
+        }
+        if self.begun.contains(&(b, a)) || self.wrongs.contains(&(a, b)) {
+            return true;
+        }
+        let on_mine = |set: &BTreeSet<(ActorId, ActorId)>| {
+            set.iter()
+                .any(|(by, on)| *by == b && st.sides.get(on) == Some(sa))
+        };
+        if self.helpers.contains(&a) {
+            on_mine(&self.wrongs)
+        } else if self.helpers.contains(&b) {
+            on_mine(&self.begun)
+        } else {
+            true
+        }
+    }
+}
+
 /// Everything a moment needs besides state and moves.
 #[derive(Clone)]
 pub struct FightCtx<'a> {
@@ -57,6 +104,9 @@ pub struct FightCtx<'a> {
     /// \[NEW\] Side of the square a fight between walls has, m, its corner at 0,0; None = open ground, where nothing
     /// stops who goes.
     pub walls_m: Option<f64>,
+    /// \[NEW\] The open door in those walls: who gets to it is out. None = no door, or a closed one.
+    pub door: Option<Xy>,
+    pub bonds: Bonds,
     pub params: FightParams,
 }
 
@@ -67,6 +117,8 @@ impl<'a> FightCtx<'a> {
             step_s,
             percepts: None,
             walls_m: None,
+            door: None,
+            bonds: Bonds::default(),
             params: FightParams::default(),
         }
     }

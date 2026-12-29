@@ -402,6 +402,10 @@ pub fn resolve_moment(
             }
             Known::Value(Some(f)) => {
                 let Some(v) = verb_of(&f) else { continue };
+                // Who cowers or gives himself up in his panic does not run as well.
+                if v == ForcedVerb::Flee && chosen.get(&a).is_some_and(|(k, _)| !v.replaces(*k)) {
+                    continue;
+                }
                 r.op(Op::Forced(a, Some(f.clone())));
                 let e = Ev::new(Code::Forced, m).actor(a).target(f.target.clone()).forced().data(json!({"verb": v.key(), "cause": f.cause.key(), "feeling": v.feeling().key(), "until_s": f.until_s}));
                 r.add(vec![e], false);
@@ -495,10 +499,15 @@ pub fn resolve_moment(
     }
 
     // \[NEW\] Who is driven to flee and lies gets on his feet first, at the price in time of any rising, and runs with
-    // what the moment leaves him.
+    // what the moment leaves him; whose legs do not carry him crawls.
     let lying: Vec<ActorId> = forced
         .iter()
-        .filter(|(a, f)| f.0 == ForcedVerb::Flee && prone(&r.w, **a) && able(&cx, &r.w, **a))
+        .filter(|(a, f)| {
+            f.0 == ForcedVerb::Flee
+                && prone(&r.w, **a)
+                && able(&cx, &r.w, **a)
+                && !legs_fail(&r.w, **a)
+        })
         .map(|(a, _)| *a)
         .collect();
     for a in order(&cx, &r.w, lying, "rise_to_flee") {
@@ -543,6 +552,18 @@ pub fn resolve_moment(
         };
         if k.entry().phase != we_contracts::scales::FightPhase::Strike {
             continue;
+        }
+        // \[NEW\] What the arms do now they do not do again in this moment (`strike::free_strikes_on_way`).
+        if matches!(
+            k,
+            MoveKind::Strike
+                | MoveKind::Shove
+                | MoveKind::Press
+                | MoveKind::Grab
+                | MoveKind::Wrest
+                | MoveKind::Keep
+        ) {
+            crate::turns::spend(&cx, &snap, &mut b, a, TurnSpend::Action, 1.0);
         }
         match (k, mv.target.clone()) {
             (MoveKind::Strike, Some(TargetRef::Actor(d))) => {

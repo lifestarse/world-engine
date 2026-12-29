@@ -62,6 +62,7 @@ fn is_grave(d: &Draft) -> bool {
                 | "seek_care"
                 | "call_for_help"
                 | "release"
+                | "bury"
         )
 }
 
@@ -322,15 +323,24 @@ impl<S: EventStore> Engine<S> {
     /// Ranks the drafts (w3 3.10): class order of the scene kind, inside a class by `weight`; the cap
     /// never touches the rows of `is_grave`, of the others it keeps the best, always keeps one retreat row, (\[NEW\]) the first `ways` leave rows and, when there
     /// is room for it, the nearest journey, and
-    /// always ends with Wait.
+    /// always ends with Wait. `foe`: whom he fights; a blow at anybody else stands behind the other moves of its class.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_menu(
         &self,
         s: &mut Session,
         kind: SceneKind,
         fight: bool,
         ways: usize,
+        foe: Option<ActorId>,
         mut drafts: Vec<Draft>,
     ) -> Vec<MenuItem> {
+        let place = |d: &Draft| {
+            let aside = foe.is_some()
+                && d.verb == "strike"
+                && matches!(d.kind, MenuKind::Fight { target: Some(t), .. } if Some(t) != foe);
+            let last = if aside { u8::MAX } else { weight(d) };
+            (move_rank(kind, d.class), last)
+        };
         if fight {
             // Fight filter (w3 3.10): rows of classes Daily and Other go, except urgent rows,
             // fight rows and the safe verbs (wait, look around, listen, be silent).
@@ -359,7 +369,7 @@ impl<S: EventStore> Engine<S> {
                 true
             }
         });
-        drafts.sort_by_key(|d| (move_rank(kind, d.class), weight(d)));
+        drafts.sort_by_key(place);
         // The cap is for the lesser rows: what his life hangs on stands in the menu whatever its length. Of those he could
         // speak to only the first counts so (`build_observation` puts whom he fought first).
         let mut spoken = false;
@@ -396,7 +406,7 @@ impl<S: EventStore> Engine<S> {
             drafts = kept;
         }
         drafts.extend(grave);
-        drafts.sort_by_key(|d| (move_rank(kind, d.class), weight(d)));
+        drafts.sort_by_key(place);
         // Pad short menus (w3 3.10 `CAN_MIN`): LookAround, Listen, BeSilent before Wait.
         let min_rows = self.cfg.scene.can_min.saturating_sub(1);
         for v in SAFE_VERBS {

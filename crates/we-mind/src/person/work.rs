@@ -572,6 +572,12 @@ pub fn start_econ_in(
             crate::person::money::good(crate::person::money::goods::TOURNIQUET),
             2,
         );
+    } else {
+        // \[NEW\] Everybody has one strip of cloth about him that will do for a dressing [unverified count].
+        stock.0.insert(
+            crate::person::money::good(crate::person::money::goods::BANDAGE),
+            1,
+        );
     }
     Ok(Econ {
         wallet: Wallet { cash },

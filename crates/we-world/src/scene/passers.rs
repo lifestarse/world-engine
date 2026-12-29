@@ -285,7 +285,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// What those who stand by do in the moment about to be resolved: who perceives the fight cries out first. Then he
-    /// steps in for whom he saw attacked, or for somebody he is close to; or he gets away, to the
+    /// steps in for whom he saw attacked, or who was attacked by or is somebody close to him; or he gets away, to the
     /// guard house where the settlement has one; or he stays and watches. A person with a controller decides for
     /// himself.
     pub(super) fn bystanders(&mut self, id: SceneId) {
@@ -375,6 +375,7 @@ impl<S: EventStore> Engine<S> {
                     if let (Some(side), Some(x)) = (side, run.scene.actors.get_mut(&a)) {
                         x.side = Some(side);
                         run.scene.society.start_sides.entry(a).or_insert(side);
+                        run.scene.morale.helpers.insert(a);
                         we_links::fight::join_fight(&mut run.scene, a);
                     }
                 }
@@ -426,17 +427,25 @@ impl<S: EventStore> Engine<S> {
                 .map_or(0.0, |t| (f64::from(t.0) / 100.0).max(0.0))
         };
         let nature = traits_of(self.seed, pid);
-        // Whom he can take to be in the right: who was attacked before his eyes.
-        let wronged = we_links::society::aggressions(s)
+        // For whom he can step in: who was attacked before his eyes, or is known to him by either of the two. The one who
+        // attacked he helps by nothing, however close to him: him too he parts from the other. So those who are close
+        // to both never come to stand against each other. Against whom his hands can do nothing he does not go.
+        let side = |x: ActorId| s.actors.get(&x).and_then(|y| y.side);
+        let near = |by: ActorId, on: ActorId| close(by).max(close(on));
+        let whom = we_links::society::aggressions(s)
             .into_iter()
             .filter(|(by, on, when)| {
-                *when >= since && fighters.contains(by) && fighters.contains(on)
+                fighters.contains(by)
+                    && fighters.contains(on)
+                    && side(*by) != side(*on)
+                    && (*when >= since || near(*by, *on) > 0.0)
+                    && we_links::fight::too_weak(s, a, *by) != Some(true)
             })
-            .map(|(_, on, _)| on);
-        let friend = fighters.iter().copied().filter(|b| close(*b) > 0.0);
-        let whom = wronged
-            .chain(friend)
-            .max_by(|x, y| close(*x).total_cmp(&close(*y)).then_with(|| y.cmp(x)));
+            .max_by(|x, y| {
+                near(x.0, x.1)
+                    .total_cmp(&near(y.0, y.1))
+                    .then_with(|| (y.1, y.0).cmp(&(x.1, x.0)))
+            });
         let bare = |armed: bool| if armed { 1.0 } else { BARE_HANDS };
         let danger = bare(fighters.iter().any(|f| we_links::society::armed(s, *f)));
         let own = if we_links::society::armed(s, a) {
@@ -445,9 +454,9 @@ impl<S: EventStore> Engine<S> {
             1.0
         };
         let heart = nature.share(Trait::Bravery) * nature.share(Trait::Honor);
-        if let Some(b) = whom.filter(|_| me.fear != FearState::Panic) {
-            if heart + close(b) > danger * own {
-                return Does::StepsIn(b);
+        if let Some((by, on, _)) = whom.filter(|_| me.fear != FearState::Panic) {
+            if heart + near(by, on) > danger * own {
+                return Does::StepsIn(on);
             }
         }
         if me.fear != FearState::Panic && nature.share(Trait::Panic) * danger <= heart {
@@ -461,7 +470,13 @@ impl<S: EventStore> Engine<S> {
                     .get(&run.site)
                     .is_some_and(|g| g.place(*p).is_some())
         });
-        let home = self.st.people.get(pid).and_then(|p| p.ext.home);
+        // Who is at home already has no home to run to.
+        let home = self
+            .st
+            .people
+            .get(pid)
+            .and_then(|p| p.ext.home)
+            .filter(|h| *h != run.spec.place);
         // The guard is called by who minds the order of the place.
         let calls = nature.share(Trait::Obedience) >= nature.share(Trait::Panic);
         guard

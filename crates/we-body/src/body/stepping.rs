@@ -592,6 +592,7 @@ impl Body {
         }
         let ids: Vec<WoundId> = self.wounds.iter().map(|w| w.id).collect();
         self.press.retain(|k, _| ids.contains(k));
+        self.hands.retain(|k, _| ids.contains(k));
         // illness
         self.illness_step(start_min, now_min, p, &dice, &key, out);
         // sleep

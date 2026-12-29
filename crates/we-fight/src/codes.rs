@@ -84,12 +84,14 @@ impl ForcedVerb {
     pub fn move_key(self) -> we_contracts::keys::MoveKey {
         crate::catalog::mk(self.key())
     }
-    /// Lie, Collapse, Swept and Flee replace any chosen move; Pushed and Escape replace only movement and
+    /// Lie, Collapse and Swept replace any chosen move, Flee any but giving up and freezing; Pushed and Escape replace only movement and
     /// hand-busy moves (s10 5.3 phase 1).
     pub fn replaces(self, chosen: crate::catalog::MoveKind) -> bool {
         use crate::catalog::MoveKind as K;
         match self {
-            ForcedVerb::Lie | ForcedVerb::Collapse | ForcedVerb::Swept | ForcedVerb::Flee => true,
+            ForcedVerb::Lie | ForcedVerb::Collapse | ForcedVerb::Swept => true,
+            // Panic is also to cower and to give oneself up.
+            ForcedVerb::Flee => !matches!(chosen, K::Surrender | K::Freeze),
             ForcedVerb::Pushed | ForcedVerb::Escape => matches!(
                 chosen,
                 K::Step

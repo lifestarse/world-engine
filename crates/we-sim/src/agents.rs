@@ -452,7 +452,7 @@ pub(crate) fn regard(
 /// \[NEW\] The healer of his settlement a hurt person can go to at `at`: awake, at a known place, of a trade that knows
 /// surgery. One at his own place first, else the lowest id.
 pub fn healer_for(st: &WorldState, pid: PersonId, at: Instant) -> Option<PersonId> {
-    let place = |p: PersonId| st.whereabouts.place_of(ActorId::Person(p));
+    let place = |p: PersonId| place_at(st, p, at);
     let site = st.people.get(pid)?.core.site;
     let here = place(pid);
     let heals = |id: &PersonId| {
@@ -486,7 +486,9 @@ fn beside(
     else {
         return BTreeMap::new();
     };
-    let Some(place) = st.whereabouts.place_of(ActorId::Person(pid)) else {
+    // Who has only set out for a place, he or the other, is not there yet.
+    let at = Instant::at_minute(pm);
+    let Some(place) = place_at(st, pid, at) else {
         return BTreeMap::new();
     };
     let need_of = |o: PersonId| {
@@ -500,7 +502,7 @@ fn beside(
         let need = match wound_need(b) {
             WoundNeed::Bleeding => HelpNeed::Bleeding,
             // A dressed wound that bleeds on and that nobody presses.
-            _ if b.bleeds() && b.pressure.is_none() => HelpNeed::Bleeding,
+            _ if b.bleeds() && b.hands.is_empty() => HelpNeed::Bleeding,
             _ if b.vit.unconscious() => HelpNeed::Down,
             WoundNeed::Open => HelpNeed::Open,
             WoundNeed::None => return None,
@@ -513,7 +515,7 @@ fn beside(
         .who_at(place)
         .into_iter()
         .filter_map(|a| a.person())
-        .filter(|o| *o != pid)
+        .filter(|o| *o != pid && place_at(st, *o, at) == Some(place))
         .filter_map(need_of)
         .collect()
 }
@@ -539,12 +541,17 @@ fn is_healer(p: &Person) -> bool {
 /// \[NEW\] Does `h` leave what he does for `of`, who bleeds? What that one is worth to him (kin start from their kin
 /// base) and the duty of a healer or a guard, against his own fear. Who bleeds himself sees to himself.
 fn heeds(st: &WorldState, or: &WorldOracles, h: PersonId, of: PersonId, pm: i64) -> bool {
+    crate::contacts::awake_at(st, h, Instant::at_minute(pm)) && would_heed(st, or, h, of, pm)
+}
+
+/// \[NEW\] `heeds` of one who is conscious, were he awake.
+fn would_heed(st: &WorldState, or: &WorldOracles, h: PersonId, of: PersonId, pm: i64) -> bool {
     let at = Instant::at_minute(pm);
     let Some(p) = st.people.get(h).filter(|p| {
         h != of
             && p.core.age_years(at) >= HELP_AGE_Y
             && p.body.as_ref().is_some_and(|b| !b.bleeds())
-            && crate::contacts::awake_at(st, h, at)
+            && crate::contacts::conscious(st, h)
     }) else {
         return false;
     };
@@ -557,37 +564,27 @@ fn heeds(st: &WorldState, or: &WorldOracles, h: PersonId, of: PersonId, pm: i64)
     worth + duty - p.mind.fear.at(pm, &or.mind.morale) >= f64::from(or.mind.agency.partner_floor)
 }
 
-/// \[NEW\] Does a cry of `from`, who stands at `here`, reach somebody at `there` as a voice? As loud as his breath and
-/// his wounds let him, along the way between the two places and through its doors. A road nobody knows carries nothing.
-fn cry_carries(
+/// \[NEW\] The level at which a cry of `from`, who stands at `here`, reaches somebody at `there` as a voice, dB. As loud as
+/// his breath and his wounds let him, along the way between the two places and through its doors. None = no voice
+/// reaches him; a road nobody knows carries nothing.
+fn cry_db(
     st: &WorldState,
     or: &WorldOracles,
     from: PersonId,
     here: PlaceId,
     there: PlaceId,
     at: Instant,
-) -> bool {
-    let Some((p, b)) = st
-        .people
-        .get(from)
-        .and_then(|p| p.body.as_ref().map(|b| (p, b)))
-    else {
-        return false;
-    };
+) -> Option<f64> {
+    let p = st.people.get(from)?;
+    let b = p.body.as_ref()?;
     let voice = b.speech_budget(10.0, Volume::Shout, &st.step_ctx(from, at), &or.body);
-    let Some(volume) = voice.max_volume else {
-        return false;
-    };
+    let volume = voice.max_volume?;
     if here == there {
-        return true;
+        return Some(sound::voice_db(volume));
     }
-    let Some(g) = or.place_graph(p.core.site) else {
-        return false;
-    };
+    let g = or.place_graph(p.core.site)?;
     let way = we_space::route::route(g, here, there, &we_space::graph::PathOpts::default());
-    let Some(metres) = way.metres_hi.or(way.metres).filter(|_| way.ok) else {
-        return false;
-    };
+    let metres = way.metres_hi.or(way.metres).filter(|_| way.ok)?;
     let losses: f64 = way
         .links
         .iter()
@@ -603,18 +600,47 @@ fn cry_carries(
         losses,
         sound::AIR_ABSORPTION_DB_M,
     );
-    sound::hear_level(db, sound::AMBIENT_DEFAULT_DB, 0.0, true) >= HearLevel::Voice
+    (sound::hear_level(db, sound::AMBIENT_DEFAULT_DB, 0.0, true) >= HearLevel::Voice).then_some(db)
+}
+
+/// \[NEW\] Does a cry that reaches the sleeper `pid` at `db` wake him at `at`? By the wake roll of his body
+/// (`Body::hear_sound`), as words said beside him do. Who wakes is up from that minute.
+fn woken_by_cry(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    db: f64,
+    at: Instant,
+    out: &mut Vec<SimEvent>,
+) -> bool {
+    out.extend(crate::daily::catch_up_person(st, or, pid, at));
+    let ctx = st.step_ctx(pid, at);
+    let Some(p) = st.people.get_mut(pid).filter(|p| p.core.alive) else {
+        return false;
+    };
+    let woke = p.body.as_mut().is_some_and(|b| {
+        let quiet = Some(sound::AMBIENT_DEFAULT_DB);
+        // The event of the body is his own waking: nobody is told of it here.
+        b.hear_sound(db, true, quiet, &ctx, &or.body, &mut Vec::new())
+    });
+    if woke {
+        p.ext.woke = p.ext.woke.min(at.minute().0);
+    }
+    woke
 }
 
 /// \[NEW\] He who bleeds cries for help at `at`: those of `actors` who hear him, or see him at his place, and heed it
 /// know from now on who needs them and where (`MindState::alarm`). Who knows it already is not called again to the same
-/// place. In id order.
+/// place. In id order. `voice`: he does cry out; else he is only seen. `wake`: his cry may wake sleepers, and the rows
+/// of that go there.
 fn cry(
     st: &mut WorldState,
     or: &WorldOracles,
     actors: &[PersonId],
     who: PersonId,
     at: Instant,
+    voice: bool,
+    mut wake: Option<&mut Vec<SimEvent>>,
 ) -> Vec<PersonId> {
     let (Some(here), Some(site)) = (
         place_at(st, who, at),
@@ -622,9 +648,11 @@ fn cry(
     ) else {
         return Vec::new();
     };
-    let aloud = crate::contacts::awake_at(st, who, at);
+    let aloud = voice && crate::contacts::awake_at(st, who, at);
+    let wakes = wake.is_some();
     let hiding = |o: PersonId| st.hidden_from(ActorId::Person(who), ActorId::Person(o));
-    let come: Vec<(PersonId, bool)> = actors
+    // Who comes, whether he is at the same place, and for a sleeper how loud the cry is to him.
+    let near: Vec<(PersonId, bool, Option<f64>)> = actors
         .iter()
         .copied()
         .filter(|o| *o != who)
@@ -644,12 +672,32 @@ fn cry(
                         .is_some_and(|b| b.bleeds())
                     && (alarm.place.is_some() || place_at(st, w, at) == Some(there))
             });
-            let perceives =
-                || (same && !hiding(o)) || (aloud && cry_carries(st, or, who, here, there, at));
-            (!knows && !engaged && heeds(st, or, o, who, at.minute().0) && perceives())
-                .then_some((o, same))
+            if knows || engaged || !would_heed(st, or, o, who, at.minute().0) {
+                return None;
+            }
+            let heard = || {
+                aloud
+                    .then(|| cry_db(st, or, who, here, there, at))
+                    .flatten()
+            };
+            if crate::contacts::awake_at(st, o, at) {
+                ((same && !hiding(o)) || heard().is_some()).then_some((o, same, None))
+            } else {
+                heard().filter(|_| wakes).map(|db| (o, same, Some(db)))
+            }
         })
         .collect();
+    let mut come: Vec<(PersonId, bool)> = Vec::new();
+    for (o, same, asleep) in near {
+        let up = match (asleep, wake.as_deref_mut()) {
+            (None, _) => true,
+            (Some(db), Some(out)) => woken_by_cry(st, or, o, db, at, out),
+            (Some(_), None) => false,
+        };
+        if up {
+            come.push((o, same));
+        }
+    }
     for (o, same) in &come {
         if let Some(p) = st.people.get_mut(*o) {
             p.mind.alarm.who = Some(who);
@@ -661,7 +709,7 @@ fn cry(
 }
 
 /// \[NEW\] `cry` of a person driven from outside, who cries out when he chooses to: whoever hears it and heeds it breaks
-/// off what he does. Who comes, in id order.
+/// off what he does. Who comes, in id order. Sleepers are left asleep: `cry_for_help_rows` wakes them.
 pub fn cry_for_help(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -669,15 +717,34 @@ pub fn cry_for_help(
     at: Instant,
 ) -> Vec<PersonId> {
     let ids = actors(st, None);
-    let come = cry(st, or, &ids, who, at);
-    for o in &come {
+    let come = cry(st, or, &ids, who, at, true, None);
+    break_off_for(st, &come, at);
+    come
+}
+
+/// \[NEW\] `cry_for_help` that wakes the sleepers it is loud enough for, with the rows of the bodies it brought to `at`.
+pub fn cry_for_help_rows(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    who: PersonId,
+    at: Instant,
+) -> (Vec<PersonId>, Vec<SimEvent>) {
+    let ids = actors(st, None);
+    let mut rows = Vec::new();
+    let come = cry(st, or, &ids, who, at, true, Some(&mut rows));
+    break_off_for(st, &come, at);
+    (come, rows)
+}
+
+/// \[NEW\] Those who heeded a cry are free from `at` on.
+fn break_off_for(st: &mut WorldState, come: &[PersonId], at: Instant) {
+    for o in come {
         if let Some(p) = st.people.get_mut(*o) {
             let old = p.plan.busy_until;
             p.plan.busy_until = old.min(at.minute().0);
             st.schedule_wake(*o, Some(old));
         }
     }
-    come
 }
 
 /// \[NEW\] The food of a larder or a stall that is not rotten: grams of each kind, and the energy of it all.
@@ -1028,7 +1095,8 @@ impl DailyWorld for Daily<'_> {
         }
     }
     /// A body is stepped once a day: who is hurt, ill, cold or down decides by the body he has at his own minute, so the
-    /// answer does not depend on how an advance is cut. Who lies unconscious waits, and is asked again.
+    /// answer does not depend on how an advance is cut. Who lies unconscious waits, and is asked again; who is still on
+    /// his way decides when he has arrived. A small child decides nothing: it only cries when it bleeds.
     fn hold(&mut self, pid: PersonId, pm: i64) -> Option<u32> {
         let at = Instant::at_minute(pm);
         let ctx = self.st.step_ctx(pid, at);
@@ -1047,12 +1115,34 @@ impl DailyWorld for Daily<'_> {
             // He died of it; his plan is not written back.
             return Some(u32::MAX);
         }
-        let down = p.body.as_ref().is_some_and(|b| !b.vit.conscious());
-        if down {
-            return Some(self.or.mind.agency.min_minutes);
+        let or = self.or;
+        let agency = &or.mind.agency;
+        let tended = crate::life::tended(or, &p.core, at);
+        if p.body.as_ref().is_some_and(|b| !b.vit.conscious()) {
+            return Some(if p.body.as_ref().is_some_and(|b| b.bleeds()) {
+                agency.press_minutes
+            } else {
+                agency.min_minutes
+            });
         }
-        if self.or.mind.agency.body_needs {
+        let me = ActorId::Person(pid);
+        if self.st.whereabouts.spot_at(me, at) == Some(Spot::OnTheWay) {
+            let next = self
+                .st
+                .whereabouts
+                .moves_between(me, at, Instant::MAX)
+                .first()
+                .copied();
+            if let Some(t) = next {
+                let minutes = (t.since(at).as_seconds_f64() / 60.0).ceil();
+                return Some(minutes.max(1.0) as u32);
+            }
+        }
+        if agency.body_needs {
             self.heed_alarm(pid, at);
+        }
+        if tended {
+            return Some(agency.press_minutes.max(1));
         }
         if let Some((helper, ev)) = ask_for_food(self.st, self.or, pid, at) {
             self.events.extend(ev);
@@ -1191,7 +1281,8 @@ impl Daily<'_> {
             }
         }
         if bleeds {
-            let come = cry(self.st, self.or, &self.actors, pid, at);
+            let rows = Some(&mut self.events);
+            let come = cry(self.st, self.or, &self.actors, pid, at, true, rows);
             self.pulled
                 .extend(come.into_iter().map(|o| (o, at.minute().0)));
         }
@@ -1215,7 +1306,7 @@ impl Daily<'_> {
         }
         let place = place_at(self.st, pid, at)?;
         let b = self.st.people.get(patient)?.body.as_ref()?;
-        if !b.vit.conscious() && b.pressure.is_none() {
+        if !b.vit.conscious() && b.hands.is_empty() {
             return None;
         }
         let healer = healer_for(self.st, patient, at)?;
@@ -1239,11 +1330,12 @@ impl Daily<'_> {
             self.pulled.push((healer, pm));
         }
     }
-    /// \[NEW\] Hands on the worst wounds of the one the request is about, or on his own, for `press_minutes`.
+    /// \[NEW\] Hands on the worst wounds of the one the request is about, or on his own, for `press_minutes`. While others'
+    /// hands hold every wound there is nothing for a helper to press, and the hurt man himself lies still.
     fn press(&mut self, pid: PersonId, req: &ActionRequest, pm: i64) -> Result<u32, String> {
         let at = Instant::at_minute(pm);
         let who = person_of(req).unwrap_or(pid);
-        if who != pid && place_at(self.st, who, at) != place_at(self.st, pid, at) {
+        if who != pid && !crate::contacts::together(self.st, who, pid, at) {
             return Err("aid.no_reach".to_string());
         }
         for p in [pid, who] {
@@ -1258,6 +1350,17 @@ impl Daily<'_> {
             .filter(|b| b.vit.conscious())
             .map_or([false; 2], |b| b.hands_work());
         let minutes = self.or.mind.agency.press_minutes;
+        let stay = self
+            .st
+            .people
+            .get(who)
+            .and_then(|p| p.body.as_ref())
+            .and_then(|b| b.hands_stay_s(hands, who == pid));
+        match stay {
+            Some(s) if who == pid => return Ok(((s / 60.0).ceil() as u32).max(1)),
+            Some(_) => return Err("aid.wound_held".to_string()),
+            None => {}
+        }
         let pressed: Option<BodyWoundId> = self
             .st
             .people
@@ -1320,7 +1423,7 @@ fn break_in(
                 .copied()
                 .filter(|o| here.is_some() && place_at(st, *o, now) == here)
                 .collect();
-            out.extend(cry(st, or, &by, who, now));
+            out.extend(cry(st, or, &by, who, now, false, None));
         }
     }
     out
@@ -1335,32 +1438,21 @@ pub fn run_npcs(
     clock: Instant,
     limit: usize,
 ) -> (usize, Vec<SimEvent>) {
-    // Who lay unconscious at his last step is brought to the clock first: he may have come to, or died of it.
-    let mut woken = Vec::new();
-    for id in actors(st, None) {
-        if st
-            .people
+    // A small child has no turns of its own: others tend it (`daily::pass_unwatched`). One that bleeds or lies
+    // unconscious is asked all the same: its body lives these minutes, and it cries. Its clock stays with the other pass.
+    let child = |st: &WorldState, id: PersonId| {
+        st.people
+            .get(id)
+            .is_some_and(|p| crate::life::tended(or, &p.core, st.now))
+    };
+    let down = |st: &WorldState, id: PersonId| {
+        st.people
             .get(id)
             .and_then(|p| p.body.as_ref())
             .is_some_and(|b| !b.vit.conscious())
-        {
-            woken.extend(crate::daily::catch_up_person(st, or, id, clock));
-            if let Some(p) = st.people.get_mut(id).filter(|p| !p.core.alive) {
-                let old = p.plan.busy_until;
-                p.plan.busy_until = p.core.dies.minute().0;
-                st.schedule_wake(id, Some(old));
-            }
-        }
-    }
-    // A small child has no turns: others tend it (`daily::pass_unwatched`).
-    let ids: Vec<PersonId> = actors(st, None)
-        .into_iter()
-        .filter(|id| {
-            st.people
-                .get(*id)
-                .is_some_and(|p| !crate::life::tended(or, &p.core, st.now))
-        })
-        .collect();
+    };
+    let (children, ids): (Vec<PersonId>, Vec<PersonId>) =
+        actors(st, None).into_iter().partition(|id| child(st, *id));
     let mut plans: BTreeMap<PersonId, Plan> = ids
         .iter()
         .filter_map(|id| st.people.get(*id).map(|p| (*id, p.plan.clone())))
@@ -1374,12 +1466,48 @@ pub fn run_npcs(
             }
         }
     }
+    // Who lies unconscious lives these minutes in his turns, beside those who help him.
+    let start = st.now.minute().0;
+    for (id, plan) in &mut plans {
+        if down(st, *id) {
+            plan.busy_until = plan.busy_until.min(start);
+        }
+    }
+    let press = i64::from(or.mind.agency.press_minutes.max(1));
+    let mut hurt: BTreeSet<PersonId> = children
+        .into_iter()
+        .filter(|id| {
+            down(st, *id)
+                || st
+                    .people
+                    .get(*id)
+                    .and_then(|p| p.body.as_ref())
+                    .is_some_and(|b| b.bleeds())
+        })
+        .collect();
+    for id in &hurt {
+        let Some(p) = st.people.get(*id) else {
+            continue;
+        };
+        // One that has cried already is asked at the same minutes however the advance is cut.
+        let first = if p.mind.alarm.own {
+            start + (-start).rem_euclid(press)
+        } else {
+            start
+        };
+        let mut plan = p.plan.clone();
+        plan.busy_until = first;
+        plans.insert(*id, plan);
+    }
     let (turns, events) = {
         let mut w = Daily::new(st, or, exec, ids);
         let rep = we_mind::step_people(&mut w, &mut plans, clock.minute().0, limit, &or.mind);
         (rep.turns, w.events)
     };
     for (id, plan) in plans {
+        if hurt.contains(&id) {
+            continue;
+        }
         let old = before.get(&id).copied();
         let Some(p) = st.people.get_mut(id) else {
             continue;
@@ -1407,8 +1535,22 @@ pub fn run_npcs(
             st.schedule_wake(id, old);
         }
     }
-    woken.extend(events);
-    (turns, woken)
+    // Who lies unconscious is brought to the clock after the turns: he may have come to, or died of it.
+    let mut events = events;
+    for id in actors(st, None) {
+        if down(st, id) {
+            events.extend(crate::daily::catch_up_person(st, or, id, clock));
+            hurt.insert(id);
+        }
+    }
+    for id in hurt {
+        if let Some(p) = st.people.get_mut(id).filter(|p| !p.core.alive) {
+            let old = p.plan.busy_until;
+            p.plan.busy_until = p.core.dies.minute().0;
+            st.schedule_wake(id, Some(old));
+        }
+    }
+    (turns, events)
 }
 
 /// Explicit NPC step (w1 3.9 `step_people`): `limit` outside 1..=64 is an error.

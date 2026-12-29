@@ -258,9 +258,10 @@ pub fn step_people(
         rep.turns += 1;
         let mut refused: BTreeSet<VerbKey> = BTreeSet::new();
         let mut done: Option<(Role, u32)> = None;
-        let mut waited: Option<u32> = world.hold(pid, pm);
+        let held: Option<u32> = world.hold(pid, pm);
+        let mut waited: Option<u32> = None;
         let last = plans.get(&pid).and_then(|p| p.goal);
-        let tries = match waited {
+        let tries = match held {
             Some(_) => 0,
             // A need that cannot wait is worth every way there is.
             None if world.urgent(pid, pm) => cfg.agency.tries.max(Role::ALL.len() as u32),
@@ -317,7 +318,7 @@ pub fn step_people(
                 }
             }
         }
-        let minutes = match (done, waited) {
+        let minutes = match (done, held.or(waited)) {
             (Some((_, m)), _) => m,
             (None, Some(w)) => w,
             (None, None) => {
@@ -326,7 +327,9 @@ pub fn step_people(
             }
         };
         // Who could do nothing about it looks again after a while; else the need waits for nothing but his act.
+        // Who cannot decide says himself when he can.
         let least = match (world.urgent(pid, pm), done.is_some()) {
+            _ if held.is_some() => 1,
             (true, true) => cfg.agency.urgent_minutes,
             (true, false) => cfg.agency.press_minutes,
             (false, _) => cfg.agency.min_minutes,

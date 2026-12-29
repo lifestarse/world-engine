@@ -466,9 +466,9 @@ pub fn sentence_for(raw: &RawCase, code: LawCode) -> Option<Sentence> {
 }
 
 /// What the law knows about a settlement (w1 3.24 `settlement_ctx`): the guards of the settlement
-/// (`polity_now.guard`, 0 while no facts are known), the settled area of the site's living local people
-/// (`we_environ::consts::settlement_area_km2`, the s09 6 rule) and no authority record (the pack's
-/// default judge).
+/// (`polity_now.guard`, 0 while no facts are known), the settled area of all its people, whom the guards watch over,
+/// not only of those the world knows by name (`we_environ::consts::settlement_area_km2`, the s09 6 rule), and no
+/// authority record (the pack's default judge).
 pub fn settlement_law(st: &WorldState, site: SiteId) -> SettlementLaw {
     let guard = st
         .sites
@@ -476,13 +476,67 @@ pub fn settlement_law(st: &WorldState, site: SiteId) -> SettlementLaw {
         .and_then(|s| s.polity_now.as_ref())
         .map(|p| u64::from(p.guard))
         .unwrap_or(0);
-    let people = st.residents(site).len();
+    let named = st.residents(site).len() as u64;
+    let people = st.sites.get(site).map_or(0, |s| s.population).max(named);
     let area_km2 = (people > 0).then(|| we_environ::consts::settlement_area_km2(people as f64));
     SettlementLaw {
         guard,
         area_km2,
         authority: None,
     }
+}
+
+/// \[NEW\] How long after somebody sets out for the guard of `site` the guard is where the deed was: the walk to the
+/// nearest guard and back, as in the chain of a case (`we_society::law::consequences`). None: no guard there.
+pub fn guard_comes_after(st: &WorldState, site: SiteId) -> Option<Span> {
+    let law = settlement_law(st, site);
+    let metres = we_society::law::guard_distance_m(law.guard, law.area_km2?)?;
+    let seconds = we_core::math::round_to(2.0 * metres / we_society::law::WALK_M_S, 0);
+    Some(Span::seconds(seconds as i64))
+}
+
+/// \[NEW\] The guards of `site` who can come at `at`, in id order: awake, on no road, in no scene, nobody's captives.
+pub fn guards_on_watch(st: &WorldState, site: SiteId, at: Instant) -> Vec<PersonId> {
+    st.people
+        .iter()
+        .filter(|(id, p)| {
+            p.core.occupation.as_deref() == Some(GUARD_KEY)
+                && to_be_found(p) == Some(site)
+                && !in_custody(st, *id)
+                && crate::contacts::awake_at(st, *id, at)
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// \[NEW\] When the next step of an open case of `site` is due that can be done now: a report, a rumour, or the guard for
+/// somebody he can reach. It may lie in the past. The court sits and a term ends at a midnight, which the daily
+/// pipeline keeps. None: nothing to wait for. Who drives the clock calls `step` then, else the guard comes only at
+/// the next midnight or the end of the next scene.
+pub fn next_due(st: &WorldState, or: &WorldOracles, site: SiteId) -> Option<Instant> {
+    st.society
+        .cases
+        .iter()
+        .filter(|c| !c.closed && c.site == site)
+        .flat_map(|c| {
+            let way = st
+                .people
+                .get(c.raw.actor)
+                .and_then(to_be_found)
+                .and_then(|there| guard_delay(st, or, site, there));
+            c.steps
+                .iter()
+                .filter(|s| !c.done.contains(&s.kind))
+                .filter_map(move |s| {
+                    let due = c.raw.at.saturating_add(s.after?);
+                    if s.kind == LawStepKind::Guard && !c.held {
+                        way.map(|d| due.saturating_add(d))
+                    } else {
+                        Some(due)
+                    }
+                })
+        })
+        .min()
 }
 
 /// The society chain (s04b D.3, `we_society::law::consequences`) of a raw case told by `witnesses`.
@@ -675,9 +729,9 @@ pub fn note_wound(
     }
 }
 
-/// The wound a dead person died of, by his own body: of blood loss the one that bled most, of a wound the
+/// \[NEW\] The wound a dead person died of, by his own body: of blood loss the one that bled most, of a wound the
 /// gravest, of sepsis the gravest septic one; the later one of two alike. None for every other cause.
-fn fatal_wound(st: &WorldState, dead: PersonId) -> Option<WoundId> {
+pub fn fatal_wound(st: &WorldState, dead: PersonId) -> Option<WoundId> {
     use we_body::types::{DeathCause as D, Wound};
     fn grave(w: &Wound) -> (u8, Instant, WoundId) {
         (w.severity, w.since, w.id)
@@ -1639,6 +1693,15 @@ pub fn step(
             case.done.push(S::Court);
             case.done.push(S::Punishment);
             let sentence = match sentence_for(&case.raw, code) {
+                // The law names another end beside the execution (exile, penal labour): where nobody is executed
+                // that is the sentence, and it is told as what it is.
+                Some(Sentence::Death) if or.cfg.death_penalty != Some(true) => {
+                    if or.cfg.death_penalty.is_none() {
+                        out.extend(st.gap("sim.law.death_undecided", "world.law.death"));
+                    }
+                    case.release_day = Some(term(or.cfg.prison_days.max(1) * 10));
+                    Sentence::Prison
+                }
                 Some(s) => s,
                 None => {
                     // The court knows no punishment for it: the shortest custody, told as a gap.
@@ -1682,24 +1745,22 @@ pub fn step(
                         case.release_day = Some(term(or.cfg.prison_days));
                     }
                 },
-                Sentence::Death => match or.cfg.death_penalty {
-                    Some(true) => {
-                        case.death = true;
-                        case.closed = true;
-                        out.extend(apply_deaths(
-                            st,
-                            or,
-                            &[(actor, "execution".to_string())],
-                            at,
-                        ));
-                        st.society.captives.remove(&actor);
-                    }
-                    _ => {
-                        out.extend(st.gap("sim.law.death_undecided", "world.law.death"));
-                        case.release_day = Some(term(or.cfg.prison_days.max(1) * 10));
-                    }
-                },
-                Sentence::Prison => case.release_day = Some(term(or.cfg.prison_days)),
+                Sentence::Death => {
+                    case.death = true;
+                    case.closed = true;
+                    out.extend(apply_deaths(
+                        st,
+                        or,
+                        &[(actor, "execution".to_string())],
+                        at,
+                    ));
+                    st.society.captives.remove(&actor);
+                }
+                // The term that stands for an execution is set already.
+                Sentence::Prison => {
+                    let days = term(or.cfg.prison_days);
+                    case.release_day.get_or_insert(days);
+                }
             }
             if let Some(d) = case.release_day {
                 news(

@@ -150,6 +150,11 @@ fn fight_key(cls: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether an act of this class against a person is a move of a fight: these can be named in a fight too.
+pub(crate) fn is_fight_move(cls: &ClassId) -> bool {
+    fight_key(cls.as_str()).is_some()
+}
+
 impl<S: EventStore> Engine<S> {
     /// The fight a free act opens: the key of its first move and whom it is against, a living other person at the
     /// same place. None = the act is no violence against a person.

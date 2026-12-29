@@ -237,7 +237,8 @@ impl FightPorts for ScenePorts {
     /// in water), self_wounded{lethality} (worst wound of this moment by the body physics; one that
     /// threatens nothing, like a closed bruise, is no event), plus the space extras. No events: no fear
     /// check. x = fear_intensity + fear_shift, clamped to 0..100; one composure save on the stream the
-    /// fight gives (keyed by it per moment and actor). The fear already held in the scene is a floor, also
+    /// fight gives (keyed by it per moment and actor). The fear already held in the scene is a floor as long as a foe can get
+    /// at him within the next moment; else it goes down by one step a moment (`held_now`). It is a floor also
     /// when the check cannot be made (`unmade_fear_check`: a gap that names the actor and the error). A
     /// creature (no person id) keeps the kernel rule.
     fn morale(
@@ -247,7 +248,7 @@ impl FightPorts for ScenePorts {
         events: &[FightEvent],
         rng: Stream,
     ) -> Known<MoraleResult> {
-        let held = self.fear.get(&actor).copied().unwrap_or(FearState::Steady);
+        let held = self.held_now(state, actor, rng);
         let floor = |mut r: MoraleResult| {
             if held > r.effect {
                 r.effect = held;

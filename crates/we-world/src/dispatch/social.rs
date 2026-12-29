@@ -1175,6 +1175,27 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
+    /// \[NEW\] How many minutes it takes a person alone to lay the dead body `item` away from where he is, by the first
+    /// way of custom that the ground, his tool and his strength allow (`ask_ground`). None = he cannot.
+    pub(crate) fn burial_minutes(&self, person: PersonId, item: ItemId) -> Option<f64> {
+        let me = ActorId::Person(person);
+        let here = self.st.whereabouts.place_of(me)?;
+        let lump = self.st.items.get(item)?.lump.as_ref()?;
+        let site = self.st.people.get(person)?.core.site;
+        let tool = self.dig_tool(me, here, None);
+        let customs = rites::customs_at(&self.st, &self.or, site);
+        let ways: Vec<Way> = match customs {
+            Some(c) if !c.burial.is_empty() => {
+                c.burial.iter().filter_map(|m| rites::way_of(m)).collect()
+            }
+            _ => rites::WAYS.to_vec(),
+        };
+        ways.into_iter().find_map(|way| {
+            let need = self.rite_need(site, way, here, None, lump, &tool, 1);
+            need.ok().map(|n| n.hours * 60.0)
+        })
+    }
+
     /// What a way needs that is begun at `here`, with the carrying to the place where it can be done.
     #[allow(clippy::too_many_arguments)]
     fn rite_need(

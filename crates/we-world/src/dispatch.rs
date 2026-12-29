@@ -586,7 +586,10 @@ mod long_act_tests;
 
 mod free_acts;
 use free_acts::*;
-pub(crate) use social_way::ActTerms;
+pub(crate) use social_way::{is_fight_move, ActTerms};
+
+mod care;
+pub(crate) use care::care_class;
 
 mod long_acts;
 

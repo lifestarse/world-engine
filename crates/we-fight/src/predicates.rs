@@ -219,6 +219,146 @@ pub fn wielded(cx: &Cx, st: &FightState, a: ActorId) -> Known<(WeaponRecord, Opt
     cx.p.weapon(&fist_key()).map(|w| (w, None))
 }
 
+/// \[NEW\] The weapon used at a foe `d` metres away: a missile weapon needs room to be drawn and aimed, so within the
+/// arm's reach the best other thing in the hands strikes, else the fist.
+pub fn wielded_at(
+    cx: &Cx,
+    st: &FightState,
+    a: ActorId,
+    d: f64,
+) -> Known<(WeaponRecord, Option<ItemId>)> {
+    let (w, i) = match wielded(cx, st, a) {
+        Known::Value(x) => x,
+        Known::Gap(g) => return Known::Gap(g),
+    };
+    let near = arm_reach(cx, st, a).value().is_some_and(|r| d <= r + 1e-9);
+    if !w.is_ranged() || !near || is_beast(st, a) {
+        return Known::Value((w, i));
+    }
+    let mut best: Option<(WeaponRecord, ItemId)> = None;
+    for h in st
+        .gear
+        .get(&a)
+        .into_iter()
+        .flat_map(|g| g.hands.iter().flatten())
+    {
+        let row = st
+            .items
+            .get(h)
+            .and_then(|x| x.weapon.as_ref())
+            .and_then(|k| cx.p.weapon(k).value())
+            .filter(|w| !w.is_ranged());
+        if let Some(w) = row {
+            if best.as_ref().is_none_or(|(b, _)| harm(&w) > harm(b)) {
+                best = Some((w, *h));
+            }
+        }
+    }
+    match best {
+        Some((w, h)) => Known::Value((w, Some(h))),
+        None => cx.p.weapon(&fist_key()).map(|w| (w, None)),
+    }
+}
+
+/// \[NEW\] What the blow of this body with this weapon does to the trunk of a body of `mass_kg`, as an injury ratio
+/// (`SEVERITY_LIMITS`). The arm drives the weapon as in `we_checks::combat::strike_speed`.
+pub fn harm_by(cx: &Cx, by: &ActorSheet, w: &WeaponRecord, mass_kg: f64) -> Known<f64> {
+    cx.p.capacities(by).map(|c| {
+        let arm = if w.is_ranged() {
+            1.0
+        } else {
+            math::sqrt(c.strength.clamp(0.0, 1.3))
+        };
+        let full = we_checks::combat::blow_harm(
+            crate::kernel::dk(w.kind),
+            w.mass_kg,
+            w.speed_m_s * arm,
+            w.contact_cm2,
+        );
+        full / we_checks::combat::size_factor(mass_kg)
+    })
+}
+
+/// \[NEW\] The harm `b` can do to `a` with what he has in his hands (`harm_by`); unknown = that of a wound that lays
+/// up, so nobody is taken for harmless on missing data.
+pub fn threat_of(cx: &Cx, st: &FightState, b: ActorId, a: ActorId) -> f64 {
+    let (Some(sb), Some(sa)) = (st.bodies.get(&b), st.bodies.get(&a)) else {
+        return 0.0;
+    };
+    wielded(cx, st, b)
+        .value()
+        .and_then(|(w, _)| harm_by(cx, sb, &w, sa.mass_kg).value())
+        .unwrap_or(1.0)
+}
+
+/// \[NEW\] `b` cannot even bruise `a`: his hardest blow stays below the first grade of an injury. So it is with a small
+/// child against a grown body, whatever its age is called; a child with a knife is not harmless.
+pub fn harmless(cx: &Cx, st: &FightState, b: ActorId, a: ActorId) -> bool {
+    threat_of(cx, st, b, a) < we_checks::combat::SEVERITY_LIMITS[0]
+}
+
+/// \[NEW\] The legs do not carry him any more: what wounds and lost blood leave of his speed is no more than a wound
+/// leaves under which a leg gives way (`we_checks::combat::knocks_down`, severity 3). A sheet the checks refuse tells
+/// nothing.
+pub fn legs_fail(st: &FightState, a: ActorId) -> bool {
+    let Some(s) = st.bodies.get(&a) else {
+        return false;
+    };
+    if s.wounds.is_empty() && s.blood_lost_l <= 0.0 {
+        return false;
+    }
+    let mut whole = s.clone();
+    whole.wounds.clear();
+    whole.blood_lost_l = 0.0;
+    match (crate::kernel::actor_of(s), crate::kernel::actor_of(&whole)) {
+        (Ok(now), Ok(was)) => {
+            let speed = |x: &we_checks::actor::Actor| we_checks::actor::capacities(x).speed;
+            speed(&now) <= we_checks::actor::WOUND_FACTOR[3] * speed(&was) + 1e-9
+        }
+        _ => false,
+    }
+}
+
+/// \[NEW\] Whether `e` can get at `a` within one moment: what he runs in it and what he reaches with. Unknown = he can.
+pub fn can_get_at(cx: &Cx, st: &FightState, e: ActorId, a: ActorId) -> bool {
+    let (Some(d), Some(s)) = (dist(cx, st, e, a).value(), st.bodies.get(&e)) else {
+        return true;
+    };
+    let run =
+        cx.p.move_speed_m_s(s, we_contracts::scales::MoveMode::Run)
+            .value();
+    let arm = wielded(cx, st, e)
+        .value()
+        .map(|(w, _)| w.range_m.unwrap_or(w.reach_m));
+    match (run, arm) {
+        (Some(v), Some(r)) => d <= v.max(0.0) * cx.ctx.step_s + r + 1e-9,
+        _ => true,
+    }
+}
+
+/// \[NEW\] Somebody threatens him now: a foe who is awake, in the fight, not in panic himself, and can get at him.
+pub fn menaced(cx: &Cx, st: &FightState, a: ActorId) -> bool {
+    st.bodies.keys().any(|e| {
+        *e != a
+            && cx.ctx.bonds.foe(st, a, *e)
+            && able(cx, st, *e)
+            && !out_of_it(st, *e)
+            && !st.has_status(*e, FightStatus::Panic)
+            && can_get_at(cx, st, *e, a)
+    })
+}
+
+/// \[NEW\] `a` will not strike `e`: he is closer to him than the blow threatened is heavy, or the other cannot harm him
+/// while he could harm the other.
+pub fn spares(cx: &Cx, st: &FightState, a: ActorId, e: ActorId) -> bool {
+    if is_beast(st, a) || is_beast(st, e) {
+        return false;
+    }
+    let near = cx.ctx.bonds.closeness(a, e);
+    (near > 0.0 && near > threat_of(cx, st, e, a))
+        || (harmless(cx, st, e, a) && !harmless(cx, st, a, e))
+}
+
 /// Free hand slots; no gear record: 2 for a person, 0 for a beast.
 pub fn free_hands(st: &FightState, a: ActorId) -> usize {
     match st.gear.get(&a) {

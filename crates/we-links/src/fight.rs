@@ -60,6 +60,9 @@ pub struct MoraleScene {
     /// or bled out of his senses in it, of which the fight has no row: their side fears it in the next one.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub fell_late: BTreeSet<ActorId>,
+    /// \[NEW\] Who stepped into the fight for somebody attacked (`we_fight::ctx::Bonds.helpers`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub helpers: BTreeSet<ActorId>,
 }
 
 impl MoraleScene {
@@ -68,6 +71,7 @@ impl MoraleScene {
             && self.config.is_none()
             && self.down.is_empty()
             && self.fell_late.is_empty()
+            && self.helpers.is_empty()
     }
 }
 
@@ -239,6 +243,10 @@ pub struct ScenePorts {
     /// Gaps of morale answers that still have a value (the fear the actor already holds): the port
     /// can answer a value or a gap, not both. `run_moment` moves them into `Scene.diag`.
     pub gaps: RefCell<Vec<Gap>>,
+    /// \[NEW\] What the fighters are to each other (`bonds_of`).
+    pub bonds: we_fight::ctx::Bonds,
+    /// \[NEW\] The fear that is left to each whom nobody threatens any more; `run_moment` writes it to the scene.
+    pub eased: RefCell<BTreeMap<ActorId, FearState>>,
 }
 
 /// \[NEW\] Below this light at the eyes it is dark, lx: a lamp-lit room or a street lamp is not. Work goes worse from
@@ -411,6 +419,8 @@ impl ScenePorts {
             stress,
             morale,
             gaps: RefCell::default(),
+            bonds: bonds_of(s),
+            eased: RefCell::default(),
             ground: fight_ground(s),
             water: SceneWater::of(s),
             at,
@@ -496,6 +506,31 @@ impl ScenePorts {
             }
         }
         ev
+    }
+
+    /// \[NEW\] The fear he brought into the moment, as far as it still holds him: all of it while somebody threatens him
+    /// (`we_fight::predicates::menaced`), one step less when nobody can get at him before the next moment.
+    fn held_now(&self, state: &FightState, actor: ActorId, rng: Stream) -> FearState {
+        let held = self.fear.get(&actor).copied().unwrap_or(FearState::Steady);
+        if held == FearState::Steady {
+            return held;
+        }
+        let mut ctx = FightCtx::new(rng, self.kernel.round_s);
+        ctx.bonds = self.bonds.clone();
+        let cx = we_fight::ctx::Cx {
+            p: self,
+            ctx: &ctx,
+            m: state.moment,
+        };
+        if we_fight::predicates::menaced(&cx, state, actor) {
+            return held;
+        }
+        let left = match held {
+            FearState::Panic => FearState::Shaken,
+            FearState::Shaken | FearState::Steady => FearState::Steady,
+        };
+        self.eased.borrow_mut().insert(actor, left);
+        left
     }
 
     /// The answer of a fear check that could not be made (DECISIONS 29: a gap, never a silent pass).

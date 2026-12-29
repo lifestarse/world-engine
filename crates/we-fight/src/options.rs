@@ -166,6 +166,9 @@ pub fn candidates(
                     pos(st, *x).is_some() && matches!((dist(cx, st, a, *x).value(), reach(cx, st, a).value()), (Some(d), Some(r)) if d > r)
                 } else if k == MoveKind::Keep {
                     st.grabbed.get(&a).is_some_and(|g| g.target == *x)
+                } else if k == MoveKind::Grab {
+                    // whom he holds already he keeps
+                    st.grabbed.get(&a).is_none_or(|g| g.target != *x)
                 } else {
                     true
                 }
@@ -177,6 +180,7 @@ pub fn candidates(
             .into_iter()
             .filter(|x| alive(cx, st, *x) && down(cx, st, *x) && !status(st, *x, FightStatus::Out))
             .filter(|x| k != MoveKind::Keep || st.grabbed.get(&a).is_some_and(|g| g.target == *x))
+            .filter(|x| k != MoveKind::Grab || st.grabbed.get(&a).is_none_or(|g| g.target != *x))
             .map(TargetRef::Actor)
             .collect(),
         TargetKind::Place => st

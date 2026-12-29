@@ -166,7 +166,8 @@ pub fn strike(
             .target(tgt)
             .data(json!({"key": "strike", "why": "no_target"}))];
     }
-    let (w, item) = match wielded(cx, st, att) {
+    let apart = dist(cx, st, att, def).value().unwrap_or(f64::INFINITY);
+    let (w, item) = match wielded_at(cx, st, att, apart) {
         Known::Value(x) => x,
         Known::Gap(g) => {
             return vec![
@@ -422,6 +423,10 @@ pub fn free_strikes_on_way(
         if !able(cx, st, e) || out_of_it(st, e) || st.has_status(e, FightStatus::Panic) {
             continue;
         }
+        // Who has no quarrel with him, or would not strike him to his face, does not strike him in the back.
+        if !cx.ctx.bonds.foe(st, e, leaver) || spares(cx, st, e, leaver) {
+            continue;
+        }
         let Some(d) = dist(cx, st, e, leaver).value() else {
             continue;
         };
@@ -434,7 +439,13 @@ pub fn free_strikes_on_way(
     let mut cur = st.clone();
     for e in order(cx, st, who, "free_strike") {
         let ok = match budget(cx, st, b, e) {
-            Known::Value(t) => cx.p.spend(t, TurnSpend::Reaction, 1.0),
+            // A blow takes the arm: the moment has time for one, chosen or free. Who stood on his guard has kept it
+            // for this (`defense::hold`).
+            Known::Value(t) => {
+                cx.p.spend(t, TurnSpend::Action, 1.0)
+                    || (st.has_status(e, FightStatus::Holding)
+                        && cx.p.spend(t, TurnSpend::Reaction, 1.0))
+            }
             Known::Gap(g) => {
                 out.push(gap_ev(cx, &g, Some(e)));
                 false

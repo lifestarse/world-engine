@@ -128,6 +128,10 @@ pub struct SocietyScene {
     /// Deeds of the fight in scene order (w2 3.9 law at scene end), recorded by the fight link.
     #[serde(default)]
     pub deeds: Vec<Deed>,
+    /// \[NEW\] Blows with a thing in the hand that did not land, wrongful ones only: the first of each attacker on each
+    /// victim. The law judges them (`deed_cases`); they are apart from `deeds`, which tell who struck whom.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attempts: Vec<Deed>,
     /// (Who, on whom) -> how his first attack on the other stands: he opened it, came at him armed, struck
     /// (landed or not), laid hands on him or choked him (`note_begun`). Self-defence is judged from it.
     #[serde(
@@ -335,12 +339,16 @@ pub struct Deed {
 /// Law code of a fight event code (w2 3.9 `LAW_OF_CODE`).
 pub fn law_of_code(code: &str) -> Option<&'static str> {
     Some(match code {
-        "hit" | "free_strike" => "struck",
+        "hit" | "free_strike" => STRUCK,
         "wound" => "wounded",
         "died" => KILLED,
         _ => return None,
     })
 }
+
+/// The offence of a blow (w2 3.9 `LAW_OF_CODE`), and of an armed one that was meant to land (`SocietyScene.attempts`):
+/// the law has no lighter row for raising a hand against somebody.
+const STRUCK: &str = "struck";
 
 /// The offence of a death (w2 3.9 `LAW_OF_CODE`).
 const KILLED: &str = "killed";
@@ -494,6 +502,26 @@ pub fn note_fight_deeds(s: &mut Scene, events: &[we_contracts::fight::FightEvent
             }
         }
     }
+    for e in events {
+        use we_fight::Code as C;
+        if !matches!(
+            C::from_key(e.code.as_str()),
+            Some(C::Miss | C::Parried | C::Dodged)
+        ) {
+            continue;
+        }
+        let (Some(a), Some(t)) = (e.actor, e.target.as_ref().and_then(|t| t.actor())) else {
+            continue;
+        };
+        let told = |d: &Deed| (d.actor, d.victim) == (a, t);
+        if a == t || s.held_items(a).is_empty() || s.society.attempts.iter().any(told) {
+            continue;
+        }
+        let d = deed_now(s, STRUCK, a, t);
+        if !d.self_defence {
+            s.society.attempts.push(d);
+        }
+    }
     // a choke lasts the whole moment, so it comes before the blows of its moment, though its row
     // stands after them
     for e in events
@@ -522,7 +550,7 @@ pub fn note_fight_deeds(s: &mut Scene, events: &[we_contracts::fight::FightEvent
         let data = e.data.get();
         let tgt = e.target.as_ref().and_then(|t| t.actor());
         let (actor, victim) = match off {
-            "struck" => match (e.actor, tgt) {
+            STRUCK => match (e.actor, tgt) {
                 (Some(a), Some(v)) => (a, v),
                 _ => continue,
             },
@@ -566,15 +594,16 @@ pub fn note_fight_deeds(s: &mut Scene, events: &[we_contracts::fight::FightEvent
     }
 }
 
-/// The killing behind the death of `dead` in his world body, by the body's own cause: the last wound
-/// a fighter gave him for a death of blood loss or of a wound (a blow that left no wound bleeds
-/// nobody), the last choke for asphyxia (on land only a choke shuts a body's breath). The killing is
+/// The killing behind the death of `dead` in his world body, by the body's own cause: the wound `fatal` the body
+/// died of for a death of blood loss or of a wound (the last wound of the fight when no row names it; a blow that
+/// left no wound bleeds nobody), the last choke for asphyxia (on land only a choke shuts a body's breath). The killing is
 /// that act, so it keeps the act's time, witnesses and self-defence. None for any other cause, when no
 /// fighter did it, and when the fight told the death itself.
 fn body_killing(
     so: &SocietyScene,
     dead: ActorId,
     cause: we_body::types::DeathCause,
+    fatal: Option<WoundId>,
 ) -> Option<Deed> {
     use we_body::types::DeathCause as D;
     if so
@@ -585,11 +614,12 @@ fn body_killing(
         return None;
     }
     let act = match cause {
-        D::BloodLoss | D::Wound => so
-            .deeds
-            .iter()
-            .rev()
-            .find(|d| d.offence == "wounded" && d.victim == dead),
+        D::BloodLoss | D::Wound => {
+            let gave = |d: &&Deed| d.offence == "wounded" && d.victim == dead;
+            let made = |d: &&Deed| gave(d) && d.wound.is_some() && d.wound == fatal;
+            let mut rows = so.deeds.iter().rev();
+            rows.clone().find(made).or_else(|| rows.find(gave))
+        }
         D::Asphyxia => so.last_choke.get(&dead),
         D::Drowning
         | D::Hypothermia
@@ -614,8 +644,9 @@ pub(crate) fn body_killings(s: &Scene, st: &we_sim::WorldState) -> Vec<Deed> {
         .values()
         .filter(|x| !x.alive)
         .filter_map(|x| {
-            let body = st.people.get(x.id.person()?)?.body.as_ref()?;
-            body_killing(&s.society, x.id, body.vit.death_cause?)
+            let pid = x.id.person()?;
+            let cause = st.people.get(pid)?.body.as_ref()?.vit.death_cause?;
+            body_killing(&s.society, x.id, cause, law::fatal_wound(st, pid))
         })
         .collect()
 }
@@ -640,10 +671,11 @@ fn gravity(offence: &str) -> u8 {
 /// Law cases of the scene's fight deeds: one per actor and victim, for the gravest deed (its first, if there are
 /// several), with the witnesses and the wounds of all of them. The blow, the wound and the death are rows of one
 /// attack and are judged once; what he did in self-defence and what he did after the other had given up are two.
-/// `SocietyScene.deeds` keeps every row: `body_killing` reads them.
+/// `SocietyScene.deeds` keeps every row: `body_killing` reads them. An armed attack that never landed
+/// (`SocietyScene.attempts`) is a case as a blow is; beside a blow it only adds its witnesses.
 pub fn deed_cases(s: &Scene) -> Vec<LawCase> {
     let mut out: Vec<LawCase> = Vec::new();
-    for d in &s.society.deeds {
+    for d in s.society.deeds.iter().chain(&s.society.attempts) {
         if let Some(c) = out.iter_mut().find(|c| {
             c.actor == d.actor && c.victim == Some(d.victim) && c.self_defence == d.self_defence
         }) {

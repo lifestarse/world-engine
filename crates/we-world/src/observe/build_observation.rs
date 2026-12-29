@@ -1,7 +1,7 @@
 //! Builds the full observation of a session and records the gap when a person decides in an unknown light.
 
 use super::*;
-use crate::dispatch::Ask;
+use crate::dispatch::{care_class, is_fight_move, Ask};
 use we_contracts::control::{Frame, StoreOf};
 use we_contracts::keys::ClassId;
 
@@ -20,14 +20,129 @@ fn of_use_in_a_fight(sc: &we_links::Scene, t: &Target) -> bool {
     })
 }
 
+/// The ports `LocalExecutor` carries out: daily life runs its verbs by it, and a verb of any other port could only be refused.
+const DAILY_PORTS: [&str; 11] = [
+    "arena.posture",
+    "signal",
+    "door_act",
+    "aid",
+    "intox.drink",
+    "text.read",
+    "text.write",
+    "fight.resolve",
+    "obligations.add",
+    "obligations.pay",
+    "item_act",
+];
+
+/// Whether a verb of the catalogue does anything outside a scene when it names no target.
+fn done_in_daily(verb: &str) -> bool {
+    we_sim::action::entry(verb).is_none_or(|e| match e.handler {
+        // Nobody has a facing outside a scene.
+        we_sim::action::Handler::Port("arena.posture", fixed) => fixed != "turn",
+        we_sim::action::Handler::Port(port, _) => DAILY_PORTS.contains(&port),
+        _ => true,
+    })
+}
+
+/// Whom of the fight he fights: the one it began with between them who still stands.
+fn main_foe(sc: &we_links::Scene, me: ActorId) -> Option<ActorId> {
+    sc.society
+        .begun
+        .iter()
+        .filter_map(|((by, on), b)| match me {
+            m if m == *by => Some((b.moment, false, *on)),
+            m if m == *on => Some((b.moment, true, *by)),
+            _ => None,
+        })
+        .filter(|(_, _, foe)| {
+            sc.actors
+                .get(foe)
+                .is_some_and(|x| x.alive && !x.unconscious && x.pos.is_some())
+        })
+        // Who has given himself up or run away is fought no longer.
+        .filter(|(_, _, foe)| {
+            use we_contracts::scales::FightStatus as St;
+            let out = [St::Surrendered, St::Captive, St::Fled];
+            sc.fight
+                .as_ref()
+                .is_none_or(|f| !out.into_iter().any(|x| f.has_status(*foe, x)))
+        })
+        .min()
+        .map(|(_, _, foe)| foe)
+}
+
 impl<S: EventStore> Engine<S> {
+    /// The row for a verb of care on himself (`target` None) or on somebody he sees, when he can do it now or once he has
+    /// put away what his hands hold.
+    fn care_draft(
+        &self,
+        me: PersonId,
+        verb: &str,
+        target: Option<(ActorId, EntityRef)>,
+    ) -> Option<Draft> {
+        let mut req = ActionRequest::new(ActorId::Person(me), VerbKey::new(verb).ok()?);
+        req.target = target.map(|(a, _)| TargetRef::Actor(a));
+        let verdict = we_sim::action::judge(&self.st, &self.or, &req);
+        let no_hand = we_sim::action::RefusalCode::BodyNeeds.code();
+        let full_hands = verdict.code.as_ref().is_some_and(|c| c.as_str() == no_hand);
+        if !verdict.ok && !(full_hands && self.hands_can_be_freed(me)) {
+            return None;
+        }
+        let who = target.map_or(EntityRef::Me, |(_, r)| r);
+        Some(Draft {
+            verb: verb.to_string(),
+            class: MoveClass::Urgent,
+            target: Some(who),
+            target_kind: match target {
+                Some(_) => TargetKind::Person,
+                None => TargetKind::None,
+            },
+            cost: CostClass::Minutes,
+            urgent: true,
+            kind: MenuKind::Free {
+                frame: Frame {
+                    class: care_class(verb)?,
+                    roles: BTreeMap::from([(we_contracts::scales::Role::Patient, who)]),
+                    amount: None,
+                    topic: None,
+                    due_days: None,
+                },
+            },
+        })
+    }
+
+    /// The row to lay away a dead person whose body lies here, when the ground, his tool and his strength allow it.
+    fn bury_draft(&self, me: PersonId, item: ItemId, who: EntityRef) -> Option<Draft> {
+        let class = ClassId::new("play_art_faith.bury").ok()?;
+        self.acts.catalog.class(&class)?;
+        let minutes = self.burial_minutes(me, item)?;
+        Some(Draft {
+            verb: "bury".into(),
+            class: MoveClass::Action,
+            target: Some(who),
+            target_kind: TargetKind::Person,
+            cost: stage::cost_class(minutes),
+            urgent: false,
+            kind: MenuKind::Free {
+                frame: Frame {
+                    class,
+                    roles: BTreeMap::from([(we_contracts::scales::Role::Patient, who)]),
+                    amount: None,
+                    topic: None,
+                    due_days: None,
+                },
+            },
+        })
+    }
+
     /// Whether a wound of his bleeds.
     fn bleeds(&self, pid: PersonId) -> bool {
         let body = self.st.people.get(pid).and_then(|p| p.body.as_ref());
         body.is_some_and(|b| b.wounds.iter().any(we_body::bleeding::bleeding_active))
     }
 
-    /// The row to call for help, for who has a voice in this world's acts.
+    /// The row to call for help. Who has no voice left may try, and is told that no sound came.
     fn help_draft(&self) -> Option<Draft> {
         let class = ClassId::new(CALL_CLASS).ok()?;
         self.acts.catalog.class(&class)?;
@@ -66,28 +181,26 @@ impl<S: EventStore> Engine<S> {
             return Vec::new();
         }
         let mut out = Vec::new();
-        let world = |verb: &str, target: Option<ActorId>, who: EntityRef| {
+        let healer = |h: PersonId, who: EntityRef| {
+            let verb = we_sim::action::SEEK_CARE;
             let mut req = ActionRequest::new(me, VerbKey::new(verb).ok()?);
-            req.target = target.map(TargetRef::Actor);
+            req.target = Some(TargetRef::Actor(ActorId::Person(h)));
             let verdict = we_sim::action::judge(&self.st, &self.or, &req);
             verdict.ok.then(|| Draft {
                 verb: verb.to_string(),
                 class: MoveClass::Urgent,
                 target: Some(who),
-                target_kind: match target {
-                    Some(_) => TargetKind::Person,
-                    None => TargetKind::None,
-                },
+                target_kind: TargetKind::Person,
                 cost: CostClass::Minutes,
                 urgent: true,
                 kind: MenuKind::World {
                     verb: verb.to_string(),
-                    target,
+                    target: Some(ActorId::Person(h)),
                 },
             })
         };
         if we_sim::ports::has_bandage_in_reach(&self.st, me) {
-            out.extend(world("bandage", None, EntityRef::Me));
+            out.extend(self.care_draft(pid, "bandage", None));
         }
         if bleeds {
             let ties = |x: &we_contracts::items::Item| {
@@ -98,14 +211,14 @@ impl<S: EventStore> Engine<S> {
             if self.st.items.on(me).iter().any(|x| ties(x))
                 || place.is_some_and(|p| self.st.items.at_place(p).iter().any(|x| ties(x)))
             {
-                out.extend(world("tourniquet", None, EntityRef::Me));
+                out.extend(self.care_draft(pid, "tourniquet", None));
             }
-            out.extend(world(we_sim::action::PRESS, None, EntityRef::Me));
+            out.extend(self.care_draft(pid, we_sim::action::PRESS, None));
         }
         // The same healer a person without a controller goes to.
         if let Some(h) = we_sim::agents::healer_for(&self.st, pid, self.st.now) {
             let who = self.person_ref(s, pid, h).0;
-            out.extend(world("seek_care", Some(ActorId::Person(h)), who));
+            out.extend(healer(h, who));
         }
         out.extend(self.help_draft());
         out
@@ -433,6 +546,8 @@ impl<S: EventStore> Engine<S> {
         } else {
             self.stores_view(s, pid, here)
         };
+        // Whom he fights: his rows stand before those of all others who are near.
+        let mut foe: Option<ActorId> = None;
         let (tick_mode, me_view, kind, fight) = match run {
             Some(run) => {
                 let sc = &run.scene;
@@ -572,6 +687,7 @@ impl<S: EventStore> Engine<S> {
                     }
                 }
                 let fight = sc.fight_live();
+                foe = main_foe(sc, me).filter(|_| fight);
                 if fight {
                     // Fight rows: the options of the fight itself (we-fight options), the target
                     // turned into a handle of the viewer; the nearest target first per key.
@@ -579,8 +695,20 @@ impl<S: EventStore> Engine<S> {
                     opts.sort_by(|a, b| {
                         let da = a.1.and_then(|t| sc.dist(me, t)).unwrap_or(f64::INFINITY);
                         let db = b.1.and_then(|t| sc.dist(me, t)).unwrap_or(f64::INFINITY);
-                        a.0.cmp(&b.0).then(da.total_cmp(&db)).then(a.1.cmp(&b.1))
+                        let other = |t: Option<ActorId>| foe.is_some() && t != foe;
+                        a.0.cmp(&b.0)
+                            .then(other(a.1).cmp(&other(b.1)))
+                            .then(da.total_cmp(&db))
+                            .then(a.1.cmp(&b.1))
                     });
+                    // Whom he has hold of already he does not grab anew.
+                    let has_hold = |t: ActorId| {
+                        sc.fight.as_ref().is_some_and(|f| {
+                            f.grabbed.get(&me).is_some_and(|g| {
+                                g.target == t && g.what == we_contracts::scales::GrabWhat::Body
+                            })
+                        })
+                    };
                     // What else than a person a move can be aimed at. The menu names a thing only when it is the
                     // one the move would take by itself.
                     let all = we_links::fight::options_of(sc, me);
@@ -588,6 +716,9 @@ impl<S: EventStore> Engine<S> {
                         actor.is_some_and(|a| a.wounds().iter().any(|x| x.bleed_ml_min > 0.0));
                     let mut seen_keys: Vec<(String, Option<ActorId>)> = Vec::new();
                     for (key, foe) in opts {
+                        if key == "grab" && foe.is_some_and(has_hold) {
+                            continue;
+                        }
                         // His own wound comes before that of another.
                         let own = hurt && matches!(key.as_str(), "bandage" | "tourniquet");
                         let foe = foe.filter(|_| !own);
@@ -781,6 +912,7 @@ impl<S: EventStore> Engine<S> {
                     let signs = match laid {
                         Some(item) => {
                             bodies.push(item);
+                            drafts.extend(self.bury_draft(pid, item, who));
                             self.remains_signs(pid, item, here, site, level)
                         }
                         None => self.signs_seen(ActorId::Person(o), level, None),
@@ -864,6 +996,7 @@ impl<S: EventStore> Engine<S> {
                     // Moving between places is offered per exit below, with its target. The care of his wounds has rows
                     // of its own, and alcohol needs its real thing at hand.
                     if !verdict.ok
+                        || !done_in_daily(verb)
                         || matches!(verb, "bandage" | "tourniquet" | we_sim::action::PRESS)
                         || move_class(false, None, Some(verb)) == MoveClass::Leave
                         || (verb == "drink_alcohol"
@@ -918,6 +1051,17 @@ impl<S: EventStore> Engine<S> {
                             || verb == "bandage"
                                 && !we_sim::ports::has_bandage_in_reach(&self.st, me)
                         {
+                            continue;
+                        }
+                        if care {
+                            let class = move_class(false, None, Some(verb));
+                            drafts.extend(self.care_draft(pid, verb, Some((other, who))).map(
+                                |d| Draft {
+                                    class,
+                                    urgent: false,
+                                    ..d
+                                },
+                            ));
                             continue;
                         }
                         let Ok(key) = VerbKey::new(verb) else {
@@ -1153,7 +1297,7 @@ impl<S: EventStore> Engine<S> {
         } else {
             1
         };
-        let menu = self.finish_menu(s, kind, fight, ways, drafts);
+        let menu = self.finish_menu(s, kind, fight, ways, foe, drafts);
         // Near and far (w3 3.4, s09 3.15 place_view split): within a few steps is near, the rest
         // far; in the daily mode everybody seen shares the room. One entry per entity.
         let mut place = place;
@@ -1289,9 +1433,11 @@ impl<S: EventStore> Engine<S> {
             stores,
             menu,
             // Free act frames: in the daily mode and in a scene outside a live fight (w3 3.12
-            // step 4 "free act").
+            // step 4 "free act"); in a fight those that are moves of it, so that what he may name to begin
+            // one he may name to go on with it.
             classes: if fight {
-                Vec::new()
+                let all = self.acts.classes.iter();
+                all.filter(|k| is_fight_move(k)).cloned().collect()
             } else {
                 self.acts.classes.clone()
             },

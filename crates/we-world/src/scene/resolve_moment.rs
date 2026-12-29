@@ -51,6 +51,13 @@ fn fight_end_word(s: &Scene, me: ActorId, sees: impl Fn(ActorId) -> bool) -> Opt
     })
 }
 
+/// Who means to lay hands on somebody he cannot reach yet goes up to him: a blow named from afar is no blow into the air.
+fn goes_up_first(s: &Scene, a: ActorId, key: &str, victim: ActorId) -> bool {
+    let offered = fight_options(s, a);
+    let has = |k: &str| offered.iter().any(|(o, t)| o == k && *t == Some(victim));
+    matches!(key, "strike" | "grab" | "shove") && !has(key) && has("approach")
+}
+
 impl<S: EventStore> Engine<S> {
     pub(super) fn resolve_moment(&mut self, id: SceneId) -> Result<(), EngineError> {
         let Some(mut run) = self.scenes.remove(&id) else {
@@ -78,8 +85,11 @@ impl<S: EventStore> Engine<S> {
             })
             .collect();
         for a in died {
-            if let Some(x) = run.scene.actors.get_mut(&a) {
-                x.alive = false;
+            // Whose death the scene knows of has been told once.
+            match run.scene.actors.get_mut(&a) {
+                Some(x) if !x.alive => continue,
+                Some(x) => x.alive = false,
+                None => {}
             }
             run.busy.remove(&a);
             self.interrupt_in_scene(a, &mut run, at);
@@ -249,6 +259,15 @@ impl<S: EventStore> Engine<S> {
                             key: key.to_string(),
                             target: Some(victim),
                         };
+                    }
+                    if let MenuKind::Fight {
+                        key,
+                        target: Some(victim),
+                    } = &mut p.kind
+                    {
+                        if goes_up_first(&run.scene, a, key, *victim) {
+                            *key = "approach".to_string();
+                        }
                     }
                     let mut issues = rest.issues.clone();
                     let mannered = matches!(&p.kind, MenuKind::Free { frame } if self.takes_manner(&frame.class));
@@ -1368,33 +1387,6 @@ impl<S: EventStore> Engine<S> {
         } else {
             None
         };
-        // The fight ended in this moment: each is told how it ended for him, and by what, as far as he saw it.
-        if was_fight && !run.scene.fight_live() {
-            for s in self.sessions.values_mut() {
-                let me = ActorId::Person(s.person);
-                // Who had left it before does not learn how it ended.
-                if !began.contains(&me) {
-                    continue;
-                }
-                let sees = |o: ActorId| {
-                    [&after, &seen_before]
-                        .into_iter()
-                        .any(|m| m.get(&me).is_some_and(|ps| moment::any_percept(ps, o)))
-                };
-                let word = fight_end_word(&run.scene, me, sees);
-                if let Some(verb) = word.and_then(|w| VerbKey::new(w).ok()) {
-                    let mut told = Inbox::default();
-                    told.results.push(OutcomeView {
-                        verb,
-                        feel: Feel::Done,
-                        degree: None,
-                        refusal: None,
-                        issues: Vec::new(),
-                    });
-                    s.deliver(told);
-                }
-            }
-        }
         // Objectives (w3 3.17 `objective_done`): water - nobody in water any more (`ashore`);
         // \[NEW\] chase - a chaser within arm's reach of an able quarry or a quarry down
         // (`caught`), or the quarry gone from the scene or unseen for CHASE_LOST_MOMENTS (`lost`).
@@ -1470,6 +1462,34 @@ impl<S: EventStore> Engine<S> {
                     > 1,
         };
         let end = stage::scene_end(&run.spec, &self.cfg.scene, &facts);
+        // The fight ended in this moment, by its own rule or because the scene closes (the last foe lies senseless): each
+        // is told how it ended for him, and by what, as far as he saw it.
+        if was_fight && (end.is_some() || !run.scene.fight_live()) {
+            for s in self.sessions.values_mut() {
+                let me = ActorId::Person(s.person);
+                // Who had left it before does not learn how it ended.
+                if !began.contains(&me) {
+                    continue;
+                }
+                let sees = |o: ActorId| {
+                    [&after, &seen_before]
+                        .into_iter()
+                        .any(|m| m.get(&me).is_some_and(|ps| moment::any_percept(ps, o)))
+                };
+                let word = fight_end_word(&run.scene, me, sees);
+                if let Some(verb) = word.and_then(|w| VerbKey::new(w).ok()) {
+                    let mut told = Inbox::default();
+                    told.results.push(OutcomeView {
+                        verb,
+                        feel: Feel::Done,
+                        degree: None,
+                        refusal: None,
+                        issues: Vec::new(),
+                    });
+                    s.deliver(told);
+                }
+            }
+        }
         self.scenes.insert(id, run);
         if let Some(kind) = end {
             let reason = match kind {

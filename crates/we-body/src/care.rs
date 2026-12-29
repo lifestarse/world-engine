@@ -50,7 +50,7 @@ impl AidResult {
     }
 }
 
-/// \[NEW\] Hands on the wounds of `Body.press` until an instant of the body clock.
+/// \[NEW\] A hand on a wound of `Body.press` until an instant of the body clock.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pressure {
@@ -119,9 +119,14 @@ pub fn hold_in_water(holder: &mut Body, other: &mut Body, floats_n: f64, rho_wat
 
 impl Body {
     /// \[NEW\] The wounds two hands can press, worst bleeding first, one for each hand of `hands` (right, left). `own`:
-    /// they are his own hands, and a hand does not reach the arm it belongs to.
+    /// they are his own hands, and a hand does not reach the arm it belongs to. A wound another's hands are on is left
+    /// to them.
     fn wounds_to_press(&self, hands: [bool; 2], own: bool) -> Vec<WoundId> {
-        let mut bleeding: Vec<&Wound> = self.wounds.iter().filter(|w| rate_now(w) > 0.0).collect();
+        let mut bleeding: Vec<&Wound> = self
+            .wounds
+            .iter()
+            .filter(|w| rate_now(w) > 0.0 && !self.others_hold(w.id))
+            .collect();
         bleeding.sort_by(|a, b| rate_now(b).total_cmp(&rate_now(a)).then(a.id.cmp(&b.id)));
         let mut free = hands;
         let mut out = Vec::new();
@@ -140,37 +145,93 @@ impl Body {
         out
     }
 
+    /// \[NEW\] Another's hands are on this wound now.
+    fn others_hold(&self, id: WoundId) -> bool {
+        self.hands
+            .get(&id)
+            .is_some_and(|x| !x.own && x.till_s > self.t_s + 1e-6)
+    }
+
     /// \[NEW\] Hands are laid on the worst bleeding wounds and stay there for `seconds` from now, however the time is cut
-    /// into steps: one wound for each hand (`hands`: right, left), each bleeding `PRESS_FACTOR` of its rate. Hands that
-    /// press already stay. False: nothing bleeds, or no hand reaches it; who is not conscious does not press himself.
+    /// into steps: one wound for each hand (`hands`: right, left), each bleeding `PRESS_FACTOR` of its rate. The hands of
+    /// several helpers lie on different wounds; another's hand relieves his own. When others hold every wound, new
+    /// hands take over from theirs and stay to the later end. False: nothing bleeds, or no hand reaches it; who is not
+    /// conscious does not press himself.
     pub fn hold_pressure(&mut self, hands: [bool; 2], own: bool, seconds: f64) -> bool {
         if !self.vit.alive || !(seconds > 0.0) || (own && !self.vit.conscious()) {
             return false;
         }
-        let on = self.wounds_to_press(hands, own);
-        if on.is_empty() {
-            return false;
-        }
         let till_s = self.t_s + seconds;
-        // Another's hands relieve his own; his own do not push another's away.
-        match self.pressure {
-            Some(x) if own && !x.own && x.till_s > self.t_s => {
-                return true;
+        let on = self.wounds_to_press(hands, own);
+        if own {
+            // His hands leave what they were on for what is worst now.
+            self.lift_hands(|x| x.own);
+        }
+        if on.is_empty() {
+            let now = self.t_s;
+            let free = hands.iter().filter(|h| **h).count();
+            let mut held = false;
+            for x in self
+                .hands
+                .values_mut()
+                .filter(|x| !x.own && x.till_s > now + 1e-6)
+                .take(if own { usize::MAX } else { free })
+            {
+                held = true;
+                if !own {
+                    x.till_s = x.till_s.max(till_s);
+                }
             }
-            _ => {
-                self.press.clear();
-                self.press
-                    .extend(on.into_iter().map(|id| (id, PRESS_FACTOR)));
-                self.pressure = Some(Pressure { till_s, own });
-            }
+            return held;
+        }
+        for id in on {
+            self.press.insert(id, PRESS_FACTOR);
+            self.hands.insert(id, Pressure { till_s, own });
         }
         true
     }
 
-    /// \[NEW\] The hands leave the wounds.
-    pub fn let_go_of_wounds(&mut self) {
-        self.press.clear();
-        self.pressure = None;
+    /// \[NEW\] How long the hands that lie on his wounds leave nothing to do for these, seconds: his own (`own`) are busy
+    /// already, or others hold every wound that bleeds. None = these hands are wanted now, or nobody presses anything.
+    pub fn hands_stay_s(&self, hands: [bool; 2], own: bool) -> Option<f64> {
+        let left = |mine: bool| {
+            self.hands
+                .values()
+                .filter(|x| x.own == mine)
+                .map(|x| x.till_s - self.t_s)
+                .filter(|s| *s > 1e-6)
+                .reduce(f64::min)
+        };
+        if let Some(s) = left(true).filter(|_| own) {
+            return Some(s);
+        }
+        if self.wounds_to_press(hands, own).is_empty() {
+            left(false)
+        } else {
+            None
+        }
+    }
+
+    /// \[NEW\] The hands for which `gone` holds leave the wounds.
+    fn lift_hands(&mut self, gone: impl Fn(&Pressure) -> bool) {
+        let press = &mut self.press;
+        self.hands.retain(|id, x| {
+            let stays = !gone(x);
+            if !stays {
+                press.remove(id);
+            }
+            stays
+        });
+    }
+
+    /// \[NEW\] The hands whose time is over at `t_s` of the body clock leave the wounds.
+    pub(crate) fn lift_due_hands(&mut self, t_s: f64) {
+        self.lift_hands(|x| x.till_s <= t_s + 1e-6);
+    }
+
+    /// \[NEW\] His own hands leave the wounds.
+    pub(crate) fn lift_own_hands(&mut self) {
+        self.lift_hands(|x| x.own);
     }
 
     /// \[NEW\] He bleeds so that he feels and others see it, dressed or not (`BLEED_SIGN_ML_MIN`).
@@ -378,6 +439,7 @@ impl Body {
         }
         w.cleaned = w.infected && degree.is_success();
         self.press.remove(&id);
+        self.hands.remove(&id);
         true
     }
 

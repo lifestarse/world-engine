@@ -71,7 +71,58 @@ pub fn scene_ctx<'a>(s: &Scene, see: we_fight::ctx::Percepts<'a>) -> FightCtx<'a
     ctx.percepts = (!s.perception.last.is_empty()).then_some(see);
     // Under the open sky the arena ends nowhere.
     ctx.walls_m = s.indoors.then_some(s.side_m);
+    ctx.door = s.door_xy.filter(|_| s.indoors && s.door_open);
+    ctx.bonds = bonds_of(s);
     ctx
+}
+
+/// \[NEW\] What the fighters of the scene are to each other: closeness from their ties, the attacks from the scene's
+/// ledger of who began (`society`), and who stepped in to help.
+pub fn bonds_of(s: &Scene) -> we_fight::ctx::Bonds {
+    let Some(f) = s.fight.as_ref() else {
+        return we_fight::ctx::Bonds::default();
+    };
+    let mut close = BTreeMap::new();
+    for a in f.sides.keys() {
+        let Some(x) = s.actor(*a) else { continue };
+        for (b, t) in x
+            .ties
+            .iter()
+            .filter(|(b, t)| t.0 > 0 && f.sides.contains_key(*b))
+        {
+            close.insert((*a, *b), f64::from(t.0) / 100.0);
+        }
+    }
+    we_fight::ctx::Bonds {
+        close,
+        helpers: s.morale.helpers.clone(),
+        begun: s.society.begun.keys().copied().collect(),
+        wrongs: crate::society::aggressions(s)
+            .into_iter()
+            .map(|(by, on, _)| (by, on))
+            .collect(),
+    }
+}
+
+/// \[NEW\] He can do nothing with his bare hands to one of this mass: his hardest blow would not bruise him
+/// (`we_fight::predicates::harmless`). An armed one is never too weak. None = no fight, or a body the checks refuse.
+pub fn too_weak(s: &Scene, a: ActorId, against: ActorId) -> Option<bool> {
+    let (me, him) = (s.actor(a)?, s.actor(against)?);
+    if crate::society::armed(s, a) {
+        return Some(false);
+    }
+    with_cx(s, |cx, _| {
+        let fist = cx.p.weapon(&we_fight::predicates::fist_key()).value()?;
+        let x = we_fight::predicates::harm_by(cx, &me.sheet, &fist, him.sheet.mass_kg).value()?;
+        Some(x < we_checks::combat::SEVERITY_LIMITS[0])
+    })
+    .flatten()
+}
+
+/// \[NEW\] Nobody in the fight goes for anybody any more (`we_fight::outcome::at_rest`): it is over though both sides
+/// stand. False without a fight.
+pub fn at_rest(s: &Scene) -> bool {
+    with_cx(s, we_fight::outcome::at_rest).unwrap_or(false)
 }
 
 /// Runs `f` with the fight rule context of the scene (ports, context, current moment) over the scene's
@@ -118,6 +169,19 @@ pub fn to_draw(s: &Scene, a: ActorId, chosen: &str) -> Option<ItemId> {
     }
     a.person()?;
     let me = s.actor(a).filter(|x| x.able() && !x.bound)?;
+    // Against those he would not strike he takes no weapon.
+    let earnest = with_cx(s, |cx, st| {
+        use we_fight::predicates::{able, enemies, out_of_it, spares};
+        enemies(st, a).into_iter().any(|e| {
+            cx.ctx.bonds.foe(st, a, e)
+                && able(cx, st, e)
+                && !out_of_it(st, e)
+                && !spares(cx, st, a, e)
+        })
+    });
+    if earnest != Some(true) {
+        return None;
+    }
     let free = me.free_hands();
     let held = |f: &dyn Fn(&SceneItem) -> bool| {
         s.held_items(a).iter().filter_map(|i| s.items.get(i)).any(f)
@@ -374,6 +438,11 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     for g in ports.gaps.take() {
         let subject = g.subject.unwrap_or_else(|| s.key.clone());
         s.gap(LinkId::Fight, g.code.as_str(), subject);
+    }
+    for (a, left) in ports.eased.take() {
+        if let Some(x) = s.actors.get_mut(&a) {
+            x.fear = left;
+        }
     }
     let (r, dead) = match resolved {
         Ok(x) => x,

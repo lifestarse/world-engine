@@ -725,6 +725,19 @@ impl<S: EventStore> Engine<S> {
         let spec = self.auto_spec(SceneKind::Fight, scene_key, place, now, &cast);
         let id = self.open_scene_inner(spec, Some("act.violence".into()))?;
         self.note_opening(id, ActorId::Person(person), victim);
+        // Whom he cannot reach yet he goes up to first: a blow at the air would lose him the moment.
+        let me = ActorId::Person(person);
+        let offered = self
+            .scenes
+            .get(&id)
+            .map(|r| fight_options(&r.scene, me))
+            .unwrap_or_default();
+        let can = |k: &str| offered.iter().any(|(o, t)| o == k && *t == Some(victim));
+        let key = if !can(key) && can("approach") {
+            "approach"
+        } else {
+            key
+        };
         if let Some(s) = self.sessions.get_mut(&c) {
             s.pending = Some(crate::control::Pending {
                 kind: MenuKind::Fight {

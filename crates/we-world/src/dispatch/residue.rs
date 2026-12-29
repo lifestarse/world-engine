@@ -2317,6 +2317,8 @@ impl<S: EventStore> Engine<S> {
                 // The engine of the family says itself what was found and what goes on.
                 ActEffect::Found { .. } | ActEffect::ProcessControl { .. }
                     if FOUND_BY_FAMILY.iter().any(|f| verb.starts_with(f)) => {}
+                // The sound of a call are the words said with it, which those around hear or do not.
+                ActEffect::Signal { .. } if verb == crate::observe::CALL_CLASS => {}
                 // Lowered by we-acts (`AttemptReport.contract`), else of an owner not wired here
                 // yet (practice, found things, process control, non-gesture signals, needs and
                 // learning of beings that are not persons): recorded, not dropped.

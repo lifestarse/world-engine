@@ -87,6 +87,25 @@ impl<S: EventStore> Engine<S> {
         scene: Option<&crate::scene::SceneRun>,
         manner: Option<Manner>,
     ) -> FreeRun {
+        if scene.is_none() {
+            if let Some(run) = self.care_act(c, person, frame) {
+                return run;
+            }
+        }
+        // Who has no voice left (a wound in the throat, no breath) opens his mouth, and nothing is heard.
+        if frame.class.as_str() == crate::observe::CALL_CLASS {
+            let me = ActorId::Person(person);
+            let seconds = scene.map_or(60.0, |r| r.spec.step_seconds());
+            let bodied = self.st.people.get(person).is_some_and(|p| p.body.is_some());
+            if bodied
+                && self
+                    .voice(me, seconds, we_contracts::scales::Volume::Shout)
+                    .0
+                    == 0
+            {
+                return self.no_food_act(person, frame, RefuseReason::SpeechNoBreath);
+            }
+        }
         let mut frame = frame.clone();
         frame.class = alias(&frame.class, self.about(c, person, &frame));
         let named = match scene {
@@ -305,7 +324,7 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// An act with food out of a store that was not begun.
+    /// An act that was not begun: with food out of a store, or a call without a voice.
     fn no_food_act(&mut self, person: PersonId, frame: &Frame, why: RefuseReason) -> FreeRun {
         let acts = Arc::clone(&self.acts);
         let family = acts.registry.route(&acts.catalog, &frame.class);
