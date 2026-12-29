@@ -40,7 +40,8 @@ impl<S: EventStore> Engine<S> {
         let body = self.st.people.get(speaker).and_then(|p| p.body.as_ref());
         if volume == Volume::Shout && body.is_some_and(bleeds) {
             let now = self.st.now;
-            we_sim::agents::cry_for_help(&mut self.st, &self.or, speaker, now);
+            let (_, rows) = we_sim::agents::cry_for_help_rows(&mut self.st, &self.or, speaker, now);
+            self.log_sim(rows);
         }
         if let Some(other) = heard {
             self.words_do(speaker, act, other, what);

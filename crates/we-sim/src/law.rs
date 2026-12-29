@@ -510,10 +510,15 @@ pub fn guards_on_watch(st: &WorldState, site: SiteId, at: Instant) -> Vec<Person
 }
 
 /// \[NEW\] When the next step of an open case of `site` is due that can be done now: a report, a rumour, or the guard for
-/// somebody he can reach. It may lie in the past. The court sits and a term ends at a midnight, which the daily
+/// somebody he can reach; only what falls due later than `after`. The court sits and a term ends at a midnight, which the daily
 /// pipeline keeps. None: nothing to wait for. Who drives the clock calls `step` then, else the guard comes only at
 /// the next midnight or the end of the next scene.
-pub fn next_due(st: &WorldState, or: &WorldOracles, site: SiteId) -> Option<Instant> {
+pub fn next_due(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    after: Instant,
+) -> Option<Instant> {
     st.society
         .cases
         .iter()
@@ -536,6 +541,7 @@ pub fn next_due(st: &WorldState, or: &WorldOracles, site: SiteId) -> Option<Inst
                     }
                 })
         })
+        .filter(|due| *due > after)
         .min()
 }
 

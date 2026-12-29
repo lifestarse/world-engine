@@ -1358,7 +1358,9 @@ impl<S: EventStore> Engine<S> {
             }
         }
         // End rules (w3 3.17).
-        let fight_over = run.fight_opened && !run.scene.fight_live();
+        // Also when nobody goes for anybody any more.
+        let fight_over =
+            run.fight_opened && (!run.scene.fight_live() || we_links::fight::at_rest(&run.scene));
         let present = run.scene.present();
         let able: Vec<ActorId> = present
             .iter()

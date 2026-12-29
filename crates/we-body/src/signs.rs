@@ -17,7 +17,7 @@ use we_core::scale::BodyPart;
 pub const BLEED_SIGN_ML_MIN: f64 = 1.0;
 
 fn shiver_on(b: &Body) -> bool {
-    b.thermal.shiver > 0.0
+    b.thermal.shiver > crate::thermal::SHIVER_SEEN
 }
 
 /// own_signs (alive and conscious only), sorted and deduplicated.

@@ -228,6 +228,9 @@ pub struct Session {
     /// How many of `news` an observation at this decision point has shown.
     #[serde(default)]
     pub news_shown: usize,
+    /// \[NEW\] Whom he cares for, and the minute his act ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tending: Option<(PersonId, i64)>,
     pub died: bool,
 }
 
@@ -473,6 +476,7 @@ impl<S: EventStore> Engine<S> {
                 rest: PendingRest::default(),
                 news: Vec::new(),
                 news_shown: 0,
+                tending: None,
                 died: false,
             },
         );
@@ -703,6 +707,60 @@ impl<S: EventStore> Engine<S> {
             .collect()
     }
 
+    /// \[NEW\] The controlled people busy with the care of somebody who bleeds or lies senseless: (who, whom).
+    pub(crate) fn cared_for(&self) -> Vec<(PersonId, PersonId)> {
+        let now = self.st.now.minute().0;
+        self.sessions
+            .values()
+            .filter(|s| !s.by_npc() && !s.died)
+            .filter_map(|s| {
+                let (whom, until) = s.tending?;
+                let me = self.st.people.get(s.person)?;
+                let him = self.st.people.get(whom)?;
+                (whom != s.person
+                    && now < until
+                    && me.plan.busy_until > now
+                    && me.scene_held.is_none()
+                    && him.core.alive
+                    && him.scene_held.is_none()
+                    && him
+                        .body
+                        .as_ref()
+                        .is_some_and(|b| b.bleeds() || !b.vit.conscious()))
+                .then_some((s.person, whom))
+            })
+            .collect()
+    }
+
+    /// \[NEW\] Lives the minutes of `cared_for` to the clock. Who sees the one he cares for faint, come to or die is asked
+    /// again. True when anybody was.
+    fn watch_the_cared_for(&mut self) -> bool {
+        let now = self.st.now;
+        let mut broken = false;
+        for (carer, whom) in self.cared_for() {
+            let state = |e: &Self| {
+                e.st.people
+                    .get(whom)
+                    .and_then(|p| p.body.as_ref().map(|b| (p.core.alive, b.vit.conscious())))
+            };
+            let before = state(self);
+            self.catch_up(whom, now);
+            if state(self) == before {
+                continue;
+            }
+            if let Some(p) = self.st.people.get_mut(carer) {
+                let old = std::mem::replace(&mut p.plan.busy_until, now.minute().0);
+                self.st.schedule_wake(carer, Some(old));
+                broken = true;
+            }
+            for s in self.sessions.values_mut().filter(|s| s.person == carer) {
+                s.waiting = false;
+                s.tending = None;
+            }
+        }
+        broken
+    }
+
     /// \[NEW\] Lives the minutes of `bleeding_while_busy` to the clock. Who feels himself sink into a deeper shock, or falls
     /// senseless, does not go on with what he does: he is asked again, or when he comes to. True when anybody was.
     fn watch_the_bleeding(&mut self) -> bool {
@@ -859,6 +917,7 @@ impl<S: EventStore> Engine<S> {
             let mut progress = self.run_scenes()?;
             progress |= self.restore_deferred();
             progress |= self.watch_the_bleeding();
+            progress |= self.watch_the_cared_for();
             progress |= self.bodies_to_clock();
             if !progress {
                 break;

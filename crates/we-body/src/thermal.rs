@@ -313,13 +313,28 @@ pub fn hand_function(hand_exposure: f64, shiver: f64) -> f64 {
     (1.0 - (1.0 - HAND_FLOOR) * clamp01(hand_exposure)) * (1.0 - SHIVER_HAND_LOSS * clamp01(shiver))
 }
 
-/// cold_level: 3 core < 35; 2 shiver > 0.2; 1 shiver > 0 or hands > 0.3; else 0.
+/// \[NEW\] Heat conductivity of living tissue between fat (0.21) and muscle (0.49), W/(m K) \[unverified mean\].
+const TISSUE_K_W_MK: f64 = 0.35;
+/// \[NEW\] Density of tissue, kg/m3.
+const TISSUE_KG_M3: f64 = 1050.0;
+/// \[NEW\] A shiver below this share of the most is none any more.
+pub(crate) const SHIVER_GONE: f64 = 0.01;
+/// \[NEW\] From this share of the most a shiver is felt and seen.
+pub(crate) const SHIVER_SEEN: f64 = 0.2;
+
+/// \[NEW\] Heat the shell of the body gives per m2 and degree its skin cools, J/(m2 K): the shell is as thick as its
+/// resistance `TISSUE_R` asks for, and cools on the mean half as far as the skin.
+fn shell_heat_j_m2k() -> f64 {
+    TISSUE_KG_M3 * BODY_HEAT_J_KG_K * (TISSUE_R * TISSUE_K_W_MK) / 2.0
+}
+
+/// cold_level: 3 core < 35; 2 shiver > 0.2; 1 shiver > 0.01 or hands > 0.3; else 0.
 pub fn cold_level(core: f64, shiver: f64, hand_exposure: f64) -> u8 {
     if core < HYPO_C {
         3
-    } else if shiver > 0.2 {
+    } else if shiver > SHIVER_SEEN {
         2
-    } else if shiver > 0.0 || hand_exposure > 0.3 {
+    } else if shiver > SHIVER_GONE || hand_exposure > 0.3 {
         1
     } else {
         0
@@ -772,7 +787,13 @@ fn chunk(
     if shiver_seen <= 0.0 && st.core_c >= shiver_to {
         st.reserve = (st.reserve + dt / (we_checks::cold::RESERVE_REFILL_H * 3600.0)).min(1.0);
     }
-    st.shiver = shiver_seen;
+    // [NEW] What shivers is a shell that has cooled, not the balance of the moment.
+    let r_shell = 1.0 / (1.0 / TISSUE_R + 1.0 / (r - TISSUE_R / heat_loss).max(1e-9));
+    let gain = 1.0 - we_core::math::exp(-dt / (shell_heat_j_m2k() * r_shell));
+    st.shiver += (shiver_seen - st.shiver) * gain;
+    if shiver_seen <= 0.0 && st.shiver < SHIVER_GONE {
+        st.shiver = 0.0;
+    }
     // hands (hands stay out of water while less than half the body is immersed)
     let hand_in_water = ws >= 0.5;
     let hand_t = if hand_in_water {

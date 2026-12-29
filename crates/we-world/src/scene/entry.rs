@@ -658,6 +658,20 @@ impl<S: EventStore> Engine<S> {
         cast: &[(PersonId, Option<u64>)],
     ) -> SceneSpec {
         let leads = if kind == SceneKind::Fight { 2 } else { 1 };
+        // The two opponents stand as far apart as they saw each other to stand before (`SiteGraph::apart_m`), not in
+        // opposite corners.
+        let stand = |i: usize| -> Option<we_core::geo::Xy> {
+            if kind != SceneKind::Fight || i >= leads || cast.len() < leads {
+                return None;
+            }
+            let g = self.graphs.values().find(|g| g.place(place).is_some())?;
+            let side = stage::arena_side(g.place(place)?.area_m2)?;
+            let off = g.apart_m(place)?.min(side) / 2.0;
+            Some(we_core::geo::Xy {
+                x: side / 2.0 + if i == 0 { -off } else { off },
+                y: side / 2.0,
+            })
+        };
         SceneSpec {
             key,
             kind,
@@ -676,7 +690,7 @@ impl<S: EventStore> Engine<S> {
                     },
                     side: side.map(we_contracts::keys::SideId),
                     group: None,
-                    at_m: None,
+                    at_m: stand(i),
                     face_deg: None,
                 })
                 .collect(),

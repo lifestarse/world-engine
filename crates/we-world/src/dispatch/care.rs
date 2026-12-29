@@ -83,12 +83,10 @@ impl<S: EventStore> Engine<S> {
         self.empty_hands(person, hands, now);
         let target = who.map(|p| TargetRef::Actor(ActorId::Person(p)));
         let run = self.run_verb(person, verb, target, None);
-        let mut minutes = run.minutes;
-        if let (true, Some(p)) = (run.done, who) {
-            // He sees the one he cares for faint or die, and does not go on as if nothing had happened.
-            if let Some(m) = self.sinks_within(p, minutes) {
-                minutes = m;
-            }
+        let minutes = run.minutes;
+        if let (true, Some(p), Some(s)) = (run.done, who, self.sessions.get_mut(&c)) {
+            // He sees what becomes of him meanwhile (`watch_the_cared_for`).
+            s.tending = Some((p, now.minute().0.saturating_add(minutes)));
         }
         self.emit(WorldEvent::Acted {
             person,
@@ -186,24 +184,5 @@ impl<S: EventStore> Engine<S> {
             };
             self.apply_one(Effect::ItemMoved { item, to }, at);
         }
-    }
-
-    /// The first of the next `minutes` in which blood loss, under the hands that press now, takes the consciousness of a
-    /// person, or the life of one who has none. None = he gets through them.
-    fn sinks_within(&self, who: PersonId, minutes: i64) -> Option<i64> {
-        let b = self.st.people.get(who)?.body.as_ref()?;
-        if !b.vit.alive {
-            return Some(1);
-        }
-        let volume = b.blood_volume_l();
-        let end = if b.vit.conscious() {
-            b.blood.faint_l(volume).min(b.blood.death_l(volume))
-        } else {
-            b.blood.death_l(volume)
-        };
-        (1..minutes).find(|m| {
-            let lost = we_body::bleeding::total_loss_l(&b.wounds, *m as f64 * 60.0, &b.press);
-            b.blood.lost_l + lost >= end
-        })
     }
 }

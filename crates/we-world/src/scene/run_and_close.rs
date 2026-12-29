@@ -176,6 +176,7 @@ impl<S: EventStore> Engine<S> {
                     if due {
                         self.arrivals(id);
                         self.passers_by(id);
+                        self.guard_comes(id);
                     }
                 }
                 let Some(run) = self.scenes.get_mut(&id) else {

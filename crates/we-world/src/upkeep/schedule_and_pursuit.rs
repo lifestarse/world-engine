@@ -335,12 +335,15 @@ impl<S: EventStore> Engine<S> {
         let place = *away.get(fled.first()?)?;
         fled.retain(|a| away.get(a) == Some(&place));
         let fled_sides: BTreeSet<_> = fled.iter().filter_map(|a| f.sides.get(a)).collect();
+        // Only who went for one of them unprovoked runs after him: who defended himself, or stepped in, lets him go.
+        let wrongs = we_links::fight::bonds_of(&run.scene).wrongs;
         let chasers: Vec<ActorId> = run
             .scene
             .present()
             .into_iter()
             .filter(|a| !fled.contains(a))
             .filter(|a| f.sides.get(a).is_some_and(|s| !fled_sides.contains(s)))
+            .filter(|a| fled.iter().any(|x| wrongs.contains(&(*a, *x))))
             .filter(|a| run.scene.actors.get(a).is_some_and(|x| x.able()))
             .collect();
         if chasers.is_empty() {

@@ -150,11 +150,13 @@ impl<S: EventStore> Engine<S> {
                 break StopReason::BudgetSpent;
             }
             let next = self.next_instant(target);
+            let left = self.st.now;
             if self.advance_world(next) && !self.ended {
                 // Somebody came to another settlement: it is in focus and has its graph before he is asked there.
                 self.reassign_lod();
                 self.refresh_places();
             }
+            self.law_falls_due(left);
             self.grid_hooks(next);
             if !many {
                 // The replay of the `Advanced` row runs with `many` and meets the end and a death at the head of its
@@ -198,6 +200,48 @@ impl<S: EventStore> Engine<S> {
         std::mem::take(&mut self.failures)
     }
 
+    /// \[NEW\] The whole minute in which the next step of an open law case falls due after `after`, and its settlements.
+    fn law_due(&self, after: Instant) -> Option<(Instant, Vec<SiteId>)> {
+        let open: BTreeSet<SiteId> = self
+            .st
+            .society
+            .cases
+            .iter()
+            .filter(|c| !c.closed)
+            .map(|c| c.site)
+            .collect();
+        let mut out: Option<(Instant, Vec<SiteId>)> = None;
+        for site in open {
+            let Some(due) = we_sim::law::next_due(&self.st, &self.or, site, after) else {
+                continue;
+            };
+            let at = Instant::at_minute(due.minute().0 + i64::from(due.ms_in_minute() != 0));
+            match &mut out {
+                Some((t, sites)) if *t == at => sites.push(site),
+                Some((t, _)) if *t < at => {}
+                _ => out = Some((at, vec![site])),
+            }
+        }
+        out
+    }
+
+    /// \[NEW\] The report is made and the guard comes when they are due, not at the next midnight: the steps that fell due
+    /// since `from`.
+    fn law_falls_due(&mut self, from: Instant) {
+        let now = self.st.now;
+        let Some((_, sites)) = self.law_due(from).filter(|(t, _)| *t <= now) else {
+            return;
+        };
+        for site in sites {
+            let rows = {
+                let mut w =
+                    we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
+                we_links::knowledge::law_step(&mut w, site, now)
+            };
+            self.log_sim(rows);
+        }
+    }
+
     /// The next fixed instant after now, not beyond `target`.
     pub(super) fn next_instant(&self, target: Instant) -> Instant {
         let now = self.st.now;
@@ -224,8 +268,12 @@ impl<S: EventStore> Engine<S> {
                 next = t;
             }
         }
-        // Who is busy while he bleeds is looked at every minute, like who lies unconscious.
-        if !self.bleeding_while_busy().is_empty() {
+        // The law comes when its step is due.
+        if let Some((t, _)) = self.law_due(now) {
+            next = next.min(t);
+        }
+        // Who is busy while he or the one he cares for bleeds is looked at every minute, like who lies unconscious.
+        if !self.bleeding_while_busy().is_empty() || !self.cared_for().is_empty() {
             next = next.min(Instant::at_minute(now.minute().0 + 1));
         }
         for s in self.sessions.values() {

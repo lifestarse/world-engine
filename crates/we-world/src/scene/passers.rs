@@ -31,6 +31,12 @@ pub struct Passers {
     /// Bystander -> what he has done so far.
     #[serde(with = "we_contracts::validate::pairs")]
     pub stand: BTreeMap<ActorId, Stand>,
+    /// When somebody left to call the guard; None = nobody did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called: Option<Instant>,
+    /// The guard who came for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<PersonId>,
 }
 
 /// A bystander of a fight.
@@ -195,6 +201,50 @@ impl<S: EventStore> Engine<S> {
                 }
                 Err(e) => self.gap("world.scene.passer", e.to_string()),
             }
+        }
+    }
+
+    /// \[NEW\] The guard somebody ran for comes to the fight that still goes on, after the way there and back.
+    pub(super) fn guard_comes(&mut self, id: SceneId) {
+        let Some(run) = self.scenes.get(&id).filter(|r| r.scene.fight_live()) else {
+            return;
+        };
+        let (Some(called), None) = (run.passers.called, run.passers.guard) else {
+            return;
+        };
+        let (site, at) = (run.site, run.next_time());
+        let here = we_sim::law::guard_comes_after(&self.st, site)
+            .is_some_and(|way| called.saturating_add(way) <= at);
+        if !here {
+            return;
+        }
+        let who = we_sim::law::guards_on_watch(&self.st, site, at)
+            .into_iter()
+            .find(|p| {
+                !self
+                    .sessions
+                    .values()
+                    .any(|s| s.person == *p && !s.by_npc())
+            });
+        // Nobody the world follows keeps the guard here.
+        let Some(who) = who else {
+            self.gap(
+                "world.scene.guard",
+                format!("{site:?}: no guard is followed"),
+            );
+            if let Some(run) = self.scenes.get_mut(&id) {
+                run.passers.called = None;
+            }
+            return;
+        };
+        match self.admit_inner(id, who) {
+            Ok(()) => {
+                if let Some(run) = self.scenes.get_mut(&id) {
+                    run.passers.guard = Some(who);
+                    run.world_seen.insert(ActorId::Person(who));
+                }
+            }
+            Err(e) => self.gap("world.scene.guard", e.to_string()),
         }
     }
 
@@ -386,6 +436,9 @@ impl<S: EventStore> Engine<S> {
                     {
                         continue;
                     }
+                    if to == we_sim::law::guard_place(self.st.seed, run.site) {
+                        run.passers.called.get_or_insert(at);
+                    }
                     run.busy.remove(&a);
                     self.interrupt_in_scene(a, run, at);
                     self.settle_minds(run, Some(a), at);
@@ -432,13 +485,15 @@ impl<S: EventStore> Engine<S> {
         // to both never come to stand against each other. Against whom his hands can do nothing he does not go.
         let side = |x: ActorId| s.actors.get(&x).and_then(|y| y.side);
         let near = |by: ActorId, on: ActorId| close(by).max(close(on));
+        // The guard was told of it on the way, and it is his duty.
+        let on_duty = run.passers.guard == Some(pid);
         let whom = we_links::society::aggressions(s)
             .into_iter()
             .filter(|(by, on, when)| {
                 fighters.contains(by)
                     && fighters.contains(on)
                     && side(*by) != side(*on)
-                    && (*when >= since || near(*by, *on) > 0.0)
+                    && (*when >= since || on_duty || near(*by, *on) > 0.0)
                     && we_links::fight::too_weak(s, a, *by) != Some(true)
             })
             .max_by(|x, y| {
@@ -455,7 +510,7 @@ impl<S: EventStore> Engine<S> {
         };
         let heart = nature.share(Trait::Bravery) * nature.share(Trait::Honor);
         if let Some((by, on, _)) = whom.filter(|_| me.fear != FearState::Panic) {
-            if heart + near(by, on) > danger * own {
+            if on_duty || heart + near(by, on) > danger * own {
                 return Does::StepsIn(on);
             }
         }
