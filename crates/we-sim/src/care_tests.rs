@@ -190,7 +190,7 @@ fn healer_treats_patients_daily_with_bandages_and_surgery() {
     let bandages_before = st.items.on(ActorId::Person(doc)).iter().filter(|it| it.spec.as_str() == "bandage").count();
     assert_eq!(bandages_before, 4);
     let mut out = Vec::new();
-    crate::daily::healers_treat_day(&mut st, &or, site, now, &mut out);
+    crate::daily::healers_treat_day(&mut st, &or, site, now, true, &mut out);
     assert!(bandages_before > st.items.on(ActorId::Person(doc)).iter().filter(|it| it.spec.as_str() == "bandage").count(), "healer used a bandage item");
     assert!(st.people.get(pat).unwrap().body.as_ref().unwrap().wounds.iter().any(|w| w.treated >= we_contracts::scales::Treatment::Dressing), "bleeding wound dressed");
 
@@ -201,7 +201,7 @@ fn healer_treats_patients_daily_with_bandages_and_surgery() {
             break;
         }
         st.people.get_mut(pat).unwrap().body.as_mut().unwrap().t_s += 86_400.0;
-        crate::daily::healers_treat_day(&mut st, &or, site, now + Span::minutes(1440 * day), &mut out);
+        crate::daily::healers_treat_day(&mut st, &or, site, now + Span::minutes(1440 * day), true, &mut out);
         surgical = st.people.get(pat).unwrap().body.as_ref().unwrap().wounds.iter().any(|w| w.treated == we_contracts::scales::Treatment::Surgical);
     }
     assert!(surgical, "healer's debride_by reached Treatment::Surgical on an infected wound");
