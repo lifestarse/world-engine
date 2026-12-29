@@ -6,8 +6,11 @@
 use super::catalog;
 use super::collision::{giant_radius_km, rocky_radius_km, CollisionOutcome, Regime};
 use super::consts::{AU_KM, DEG, G_SI, MU_SUN, TWO_PI, YEAR_S};
+use super::formation::Birth;
 use super::kepler::{position_raw, state_raw, Elements};
-use super::secular::{self, ClimateForcing, CyclePeriods, ObliquityResonance, SecularInput, SecularModel, Spin};
+use super::secular::{
+    self, ClimateForcing, CyclePeriods, ObliquityResonance, SecularInput, SecularModel, Spin,
+};
 use super::units::{Au, AuVec, BodyId, BodyKind, BodyRef, Kg, Km, Yr};
 use crate::domains;
 use crate::error::{number, positive, AstroError, AstroResult};
@@ -104,6 +107,9 @@ pub struct Planet {
     /// (see [`StarSystem::with_mean_motion_calibration`]). Added to every mean longitude.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub n_calibration_deg_yr: f64,
+    /// \[NEW\] What it got at its birth from the disk; None for the bodies of a catalogue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub birth: Option<Birth>,
 }
 
 fn is_zero(x: &f64) -> bool {
@@ -279,7 +285,11 @@ pub fn solar_system() -> StarSystem {
             let r = row.rates_per_century;
             Planet {
                 name: row.name.to_string(),
-                kind: if row.rocky { PlanetKind::Rocky } else { PlanetKind::Giant },
+                kind: if row.rocky {
+                    PlanetKind::Rocky
+                } else {
+                    PlanetKind::Giant
+                },
                 mass_msun: 1.0 / row.inverse_mass,
                 mass_kg: row.mass_kg,
                 radius_km: row.radius_km,
@@ -290,9 +300,16 @@ pub fn solar_system() -> StarSystem {
                 varpi_deg: el[4],
                 node_deg: el[5],
                 n_deg_yr: r[3] / 100.0,
-                rates_per_yr: Some(LinearRates { a: r[0] / 100.0, e: r[1] / 100.0, i: r[2] / 100.0, varpi: r[4] / 100.0, node: r[5] / 100.0 }),
+                rates_per_yr: Some(LinearRates {
+                    a: r[0] / 100.0,
+                    e: r[1] / 100.0,
+                    i: r[2] / 100.0,
+                    varpi: r[4] / 100.0,
+                    node: r[5] / 100.0,
+                }),
                 barycenter: row.name == "Earth",
                 n_calibration_deg_yr: 0.0,
+                birth: None,
             }
         })
         .collect();
@@ -324,12 +341,25 @@ pub fn solar_system() -> StarSystem {
             }
         })
         .collect();
-    let secular = SecularModel::build(&secular_inputs(&planets), 1.0, Some((&catalog::LASKAR_G, &catalog::LASKAR_S)), 0.0);
+    let secular = SecularModel::build(
+        &secular_inputs(&planets),
+        1.0,
+        Some((&catalog::LASKAR_G, &catalog::LASKAR_S)),
+        0.0,
+    );
     StarSystem {
         schema: SCHEMA,
         seed: None,
         name: "Solar".to_string(),
-        star: Star { mass_msun: 1.0, radius_km: 695_700.0, luminosity_lsun: 1.0, teff_k: Some(5772.0), age_yr: Some(4.57e9), host: None, epoch_cosmic_yr: None },
+        star: Star {
+            mass_msun: 1.0,
+            radius_km: 695_700.0,
+            luminosity_lsun: 1.0,
+            teff_k: Some(5772.0),
+            age_yr: Some(4.57e9),
+            host: None,
+            epoch_cosmic_yr: None,
+        },
         planets,
         moons,
         home: "Earth".to_string(),
@@ -352,14 +382,29 @@ pub fn solar_system() -> StarSystem {
 
 /// Default belts of a system: asteroid belt between `inner` and `outer` AU, giant at `giant_a`, home at `home_a`.
 pub fn default_belts(inner: f64, outer: f64, giant_a: f64, home_a: f64) -> Belts {
-    Belts { asteroid: AsteroidBelt { a_min: inner, a_max: outer, giant_a }, home_a }
+    Belts {
+        asteroid: AsteroidBelt {
+            a_min: inner,
+            a_max: outer,
+            giant_a,
+        },
+        home_a,
+    }
 }
 
 /// Secular-theory inputs of a planet list (one row per planet, same order).
 pub fn secular_inputs(planets: &[Planet]) -> Vec<SecularInput> {
     planets
         .iter()
-        .map(|p| SecularInput { name: p.name.clone(), mass_msun: p.mass_msun, a_au: p.a_au, e: p.e, i_deg: p.i_deg, varpi_deg: p.varpi_deg, node_deg: p.node_deg })
+        .map(|p| SecularInput {
+            name: p.name.clone(),
+            mass_msun: p.mass_msun,
+            a_au: p.a_au,
+            e: p.e,
+            i_deg: p.i_deg,
+            varpi_deg: p.varpi_deg,
+            node_deg: p.node_deg,
+        })
         .collect()
 }
 
@@ -390,7 +435,10 @@ impl StarSystem {
     }
 
     pub fn planet_index(&self, name: &str) -> AstroResult<usize> {
-        self.planets.iter().position(|p| p.name == name).ok_or_else(|| AstroError::UnknownBody(name.to_string()))
+        self.planets
+            .iter()
+            .position(|p| p.name == name)
+            .ok_or_else(|| AstroError::UnknownBody(name.to_string()))
     }
 
     pub fn planet(&self, name: &str) -> AstroResult<&Planet> {
@@ -403,12 +451,20 @@ impl StarSystem {
 
     /// The secular model that governs t (the last segment with epoch <= t, else the epoch model).
     pub fn secular_at(&self, t_yr: f64) -> &SecularModel {
-        self.segments.iter().rev().find(|s| s.epoch_yr <= t_yr).unwrap_or(&self.secular)
+        self.segments
+            .iter()
+            .rev()
+            .find(|s| s.epoch_yr <= t_yr)
+            .unwrap_or(&self.secular)
     }
 
     /// Mass factor product of events on `name` with t_event <= t.
     fn mass_factor(&self, name: &str, t_yr: f64) -> f64 {
-        self.events.iter().filter(|e| e.target == name && e.t_yr <= t_yr).map(|e| e.mass_factor).product()
+        self.events
+            .iter()
+            .filter(|e| e.target == name && e.t_yr <= t_yr)
+            .map(|e| e.mass_factor)
+            .product()
     }
 
     /// \[NEW\] Whether the body exists at t (born, not destroyed).
@@ -450,7 +506,11 @@ impl StarSystem {
         if m <= 0.0 {
             return Ok(0.0);
         }
-        Ok(if giant { r0 * giant_radius_km(m) / giant_radius_km(m0) } else { r0 * math::cbrt(m / m0) })
+        Ok(if giant {
+            r0 * giant_radius_km(m) / giant_radius_km(m0)
+        } else {
+            r0 * math::cbrt(m / m0)
+        })
     }
 
     /// Mean elements of a planet at t (p2 3.8).
@@ -463,29 +523,60 @@ impl StarSystem {
         let mut a = p.a_au;
         let l = (p.l_deg + p.n_deg_yr * t) * DEG + self.lambda_offset(p, t);
         let (e, inc, varpi, node) = match detail {
-            Detail::Coarse => (p.e, p.i_deg.abs() * DEG, p.varpi_deg * DEG, p.node_deg * DEG),
+            Detail::Coarse => (
+                p.e,
+                p.i_deg.abs() * DEG,
+                p.varpi_deg * DEG,
+                p.node_deg * DEG,
+            ),
             Detail::Fine => {
                 let model = self.secular_at(t);
-                let idx = model.names.iter().position(|n| n == name).ok_or(AstroError::BadParam("planet missing from the secular segment"))?;
+                let idx =
+                    model
+                        .names
+                        .iter()
+                        .position(|n| n == name)
+                        .ok_or(AstroError::BadParam(
+                            "planet missing from the secular segment",
+                        ))?;
                 let (mut z, mut zeta) = model.state(idx, t);
                 // The JPL series describe the undisturbed Solar System only.
-                if let (Some(r), true) = (p.rates_per_yr, model.epoch_yr == 0.0 && self.segments.iter().all(|s| s.epoch_yr > t)) {
+                if let (Some(r), true) = (
+                    p.rates_per_yr,
+                    model.epoch_yr == 0.0 && self.segments.iter().all(|s| s.epoch_yr > t),
+                ) {
                     a += r.a * t.clamp(-BLEND_END_YR, BLEND_END_YR);
                     let w = smoothstep_weight(t);
                     if w > 0.0 {
                         let e_l = p.e + r.e * t;
                         let i_l = (p.i_deg + r.i * t) * DEG;
                         let z_l = Complex::from_polar(e_l, (p.varpi_deg + r.varpi * t) * DEG);
-                        let zeta_l = Complex::from_polar(math::sin(i_l / 2.0), (p.node_deg + r.node * t) * DEG);
+                        let zeta_l = Complex::from_polar(
+                            math::sin(i_l / 2.0),
+                            (p.node_deg + r.node * t) * DEG,
+                        );
                         z = z_l.scale(w) + z.scale(1.0 - w);
                         zeta = zeta_l.scale(w) + zeta.scale(1.0 - w);
                     }
                 }
-                (z.abs().min(0.95), 2.0 * math::asin(zeta.abs().min(1.0)), math::atan2(z.im, z.re), math::atan2(zeta.im, zeta.re))
+                (
+                    z.abs().min(0.95),
+                    2.0 * math::asin(zeta.abs().min(1.0)),
+                    math::atan2(z.im, z.re),
+                    math::atan2(zeta.im, zeta.re),
+                )
             }
         };
         // p2 7.13: M wrapped.
-        Ok(Elements { a, e, inc, node, argp: varpi - node, mean_anomaly: wrap_2pi(l - varpi), varpi })
+        Ok(Elements {
+            a,
+            e,
+            inc,
+            node,
+            argp: varpi - node,
+            mean_anomaly: wrap_2pi(l - varpi),
+            varpi,
+        })
     }
 
     /// \[NEW\] (p2 7.12) Mean-longitude correction accumulated from the epoch to t, rad: the
@@ -499,9 +590,18 @@ impl StarSystem {
         }
         let rate = |tau: f64| -> f64 {
             let m = self.secular_at(tau);
-            m.names.iter().position(|n| *n == p.name).and_then(|i| m.dn_rad_yr.get(i)).copied().unwrap_or(0.0)
+            m.names
+                .iter()
+                .position(|n| *n == p.name)
+                .and_then(|i| m.dn_rad_yr.get(i))
+                .copied()
+                .unwrap_or(0.0)
         };
-        let (lo, hi, sign) = if t > 0.0 { (0.0, t, 1.0) } else { (t, 0.0, -1.0) };
+        let (lo, hi, sign) = if t > 0.0 {
+            (0.0, t, 1.0)
+        } else {
+            (t, 0.0, -1.0)
+        };
         let mut cur = lo;
         let mut total = 0.0;
         for s in &self.segments {
@@ -513,7 +613,6 @@ impl StarSystem {
         total += rate(cur) * (hi - cur);
         cal + sign * total
     }
-
 }
 
 mod motion;

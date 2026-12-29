@@ -4,7 +4,12 @@ use super::*;
 
 pub(crate) fn remnant_raw(m: f64, z: f64) -> Remnant {
     if m < H_BURNING_LIMIT {
-        return Remnant { kind: RemnantKind::BrownDwarf, mass_msun: m, death: Death::None, core: None };
+        return Remnant {
+            kind: RemnantKind::BrownDwarf,
+            mass_msun: m,
+            death: Death::None,
+            core: None,
+        };
     }
     if m < 8.0 {
         let core = if m < 0.5 {
@@ -41,8 +46,17 @@ pub(crate) fn remnant_raw(m: f64, z: f64) -> Remnant {
     }
     let cap = 45.0 - 25.0 * zr;
     let bh = cap.min(m * (0.25 + 0.2 * (1.0 - zr)));
-    let death = if m < 40.0 { Death::CoreCollapseSupernova } else { Death::DirectCollapse };
-    Remnant { kind: RemnantKind::BlackHole, mass_msun: bh.max(3.0), death, core: None }
+    let death = if m < 40.0 {
+        Death::CoreCollapseSupernova
+    } else {
+        Death::DirectCollapse
+    };
+    Remnant {
+        kind: RemnantKind::BlackHole,
+        mass_msun: bh.max(3.0),
+        death,
+        core: None,
+    }
 }
 
 // ------------------------------------------------------------------------------ compact objects
@@ -74,7 +88,11 @@ pub fn proton_decay_luminosity(m: f64, tau_p: Option<f64>) -> f64 {
 pub fn white_dwarf_luminosity(m: f64, cool_age: f64, tau_p: Option<f64>) -> f64 {
     let age = cool_age.max(0.0) + 1e5;
     let x = age / WD_DEBYE_YR;
-    let thermal = if x > 700.0 { 0.0 } else { m * math::powf(8.8e6 / age, 1.4) * math::exp(-x) };
+    let thermal = if x > 700.0 {
+        0.0
+    } else {
+        m * math::powf(8.8e6 / age, 1.4) * math::exp(-x)
+    };
     thermal + proton_decay_luminosity(m, tau_p)
 }
 
@@ -158,14 +176,21 @@ pub fn black_hole_state_with(
     } else if t <= start {
         (grown, BhStatus::Stable)
     } else {
-        (m_peak * math::cbrt(1.0 - (t - start) / life), BhStatus::Evaporating)
+        (
+            m_peak * math::cbrt(1.0 - (t - start) / life),
+            BhStatus::Evaporating,
+        )
     };
     Ok(BlackHoleState {
         mass_msun: mass,
         status,
         evaporation_start_yr: start,
         evaporation_end_yr: end,
-        hawking_temperature_k: if mass > 0.0 { Some(hawking_temperature_raw(mass)) } else { None },
+        hawking_temperature_k: if mass > 0.0 {
+            Some(hawking_temperature_raw(mass))
+        } else {
+            None
+        },
         schwarzschild_radius_km: schwarzschild_raw(mass),
     })
 }
@@ -173,7 +198,11 @@ pub fn black_hole_state_with(
 /// Blackbody temperature of a horizon-area emitter of the hole's luminosity (p1 B2: only on request).
 pub fn horizon_blackbody_teff(state: &StarState) -> f64 {
     if state.luminosity_lsun > 0.0 && state.radius_rsun > 0.0 {
-        T_SUN * math::powf(state.luminosity_lsun / (state.radius_rsun * state.radius_rsun), 0.25)
+        T_SUN
+            * math::powf(
+                state.luminosity_lsun / (state.radius_rsun * state.radius_rsun),
+                0.25,
+            )
     } else {
         0.0
     }
@@ -209,6 +238,24 @@ pub(super) fn fuel_limited(low: f64, high: f64, x: f64) -> f64 {
     low / (1.0 - x * (1.0 - low / high))
 }
 
+/// \[NEW\] Light of a star that does not burn yet: it shines by its own shrinking, 3/7 G M^2 / R of energy (a gas ball of
+/// index 3/2), at the nearly even temperature of the Hayashi track, till its light has fallen to that of its fusion.
+fn shrinking_light(m: f64, age_yr: f64, lm: f64, tm: f64) -> (f64, f64) {
+    // \[A\] 4300 K for the Sun, 3000 K for a tenth of it.
+    let t = (4300.0 * math::powf(m, 0.16)).min(tm);
+    let flux = SIGMA_SB * math::powi(t, 4);
+    let kg = m * M_SUN;
+    // Nobody sees it in its first hundred thousand years, in its cloud.
+    let s = age_yr.max(1.0e5) * YEAR;
+    let r = math::cbrt(G * kg * kg / (28.0 * math::PI * flux * s));
+    let light = 4.0 * math::PI * r * r * flux / L_SUN;
+    if light > lm {
+        (light, t)
+    } else {
+        (lm, tm)
+    }
+}
+
 /// (L Lsun, Teff K) at fraction x of a stage (p1 3.2.6). Stages outside the fusion schedule give (0, 0).
 pub fn stage_light(m: f64, stage: Stage, x: f64) -> (f64, f64) {
     let lm = ms_luminosity_raw(m);
@@ -216,7 +263,7 @@ pub fn stage_light(m: f64, stage: Stage, x: f64) -> (f64, f64) {
     let tm = T_SUN * math::powf(lm / (rm * rm), 0.25);
     let lend = end_ms_luminosity(lm);
     match stage {
-        Stage::PreMainSequence => (lm * (1.0 + 5.0 * (1.0 - x) * (1.0 - x)), 0.8 * tm + 0.2 * tm * x),
+        Stage::PreMainSequence => shrinking_light(m, x * pre_ms_time(m), lm, tm),
         Stage::MainSequence => {
             let lum = lm / (1.0 + 0.4 * (1.0 - x / 0.457));
             let rad = rm * math::powf(lum / lm, 0.3);
@@ -225,18 +272,28 @@ pub fn stage_light(m: f64, stage: Stage, x: f64) -> (f64, f64) {
         Stage::BlueDwarf => (lend * (1.0 + 9.0 * x), tm * (1.0 + 1.2 * x)),
         Stage::Subgiant => (lend * (1.0 + 2.0 * x), tm * (1.0 - 0.25 * x)),
         Stage::RedGiant => {
-            let tip = if m < 0.5 { 300.0 } else { (5.0 * lend).max(2400.0) };
+            let tip = if m < 0.5 {
+                300.0
+            } else {
+                (5.0 * lend).max(2400.0)
+            };
             let low = 3.0 * lend;
             let hi = tip.max(low);
             let lum = fuel_limited(low, hi, x);
-            (lum, 4800.0 - 1600.0 * math::ln(lum / low) / math::ln(hi / low).max(1e-9))
+            (
+                lum,
+                4800.0 - 1600.0 * math::ln(lum / low) / math::ln(hi / low).max(1e-9),
+            )
         }
         Stage::CoreHelium => ((1.5 * lend).max(50.0), 5000.0 + (300.0 * m).min(2000.0)),
         Stage::AsymptoticGiant => {
             let low = (1.5 * lend).max(50.0);
             let high = low.max(5000.0 * math::powf(m, 1.2));
             let lum = fuel_limited(low, high, x);
-            (lum, 3200.0 - 400.0 * math::ln(lum / low) / math::ln(high / low).max(1e-9))
+            (
+                lum,
+                3200.0 - 400.0 * math::ln(lum / low) / math::ln(high / low).max(1e-9),
+            )
         }
         Stage::PlanetaryNebula => (8000.0 * white_dwarf_mass(m), 100000.0),
         Stage::BlueSupergiant => (1.5 * lend, 20000.0),
@@ -347,7 +404,11 @@ pub(super) fn make_state(
         luminosity_lsun: lum,
         radius_rsun: rad,
         teff_k: teff,
-        spectral_class: if kind == ObjectKind::Star { Some(spectral_class(teff)) } else { None },
+        spectral_class: if kind == ObjectKind::Star {
+            Some(spectral_class(teff))
+        } else {
+            None
+        },
         habitable_zone: habitable_zone(lum, rad, mass, teff, stable, ordinary, hz_model),
         remnant: None,
         remnant_age_yr: None,
@@ -364,7 +425,16 @@ pub fn star_state(
     z: f64,
     proton_lifetime_yr: Option<f64>,
 ) -> AstroResult<StarState> {
-    star_state_with(m, age, &StarParams { birth_yr, z, proton_lifetime_yr, ..StarParams::default() })
+    star_state_with(
+        m,
+        age,
+        &StarParams {
+            birth_yr,
+            z,
+            proton_lifetime_yr,
+            ..StarParams::default()
+        },
+    )
 }
 
 /// Full state of a star of initial mass m at an age with explicit parameters.
@@ -385,7 +455,20 @@ pub fn star_state_with(m: f64, age: f64, p: &StarParams) -> AstroResult<StarStat
     let decay = |mass: f64| tau.map_or(mass, |tau| mass * math::exp(-t_obs / tau));
     let hz = p.hz_model;
     let dead = |stage: Stage| {
-        make_state(m, age, t_obs, ObjectKind::None, stage, 0.0, 0.0, 0.0, 0.0, false, 0.0, hz)
+        make_state(
+            m,
+            age,
+            t_obs,
+            ObjectKind::None,
+            stage,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            false,
+            0.0,
+            hz,
+        )
     };
 
     if m < H_BURNING_LIMIT {
@@ -403,7 +486,9 @@ pub fn star_state_with(m: f64, age: f64, p: &StarParams) -> AstroResult<StarStat
         } else {
             (ObjectKind::BrownDwarf, Stage::BrownDwarf)
         };
-        return Ok(make_state(m, age, t_obs, kind, stage, mass, lum, rad, teff, false, 0.0, hz));
+        return Ok(make_state(
+            m, age, t_obs, kind, stage, mass, lum, rad, teff, false, 0.0, hz,
+        ));
     }
 
     let model = Model::from_params(p);
@@ -430,14 +515,30 @@ pub fn star_state_with(m: f64, age: f64, p: &StarParams) -> AstroResult<StarStat
                 let (mut lum, mut teff) = light(span.stage, x);
                 if let (Some(f), true) = (blend_frac, k > 0) {
                     let w = blend_weight(age - span.age_start, f * (span.age_end - span.age_start));
-                    (lum, teff) = blend_light(light(sched[k - 1].stage, STAGE_END_X), (lum, teff), w);
+                    (lum, teff) =
+                        blend_light(light(sched[k - 1].stage, STAGE_END_X), (lum, teff), w);
                 }
                 let rad = radius_from_light(lum, teff);
                 let ordinary = span.stage == Stage::MainSequence;
-                let stable = if ordinary { sched[1].age_end - age } else { span.age_end - age };
+                let stable = if ordinary {
+                    sched[1].age_end - age
+                } else {
+                    span.age_end - age
+                };
                 let mass = mass_on_stage(m, age, &sched, z);
                 return Ok(make_state(
-                    m, age, t_obs, ObjectKind::Star, span.stage, mass, lum, rad, teff, ordinary, stable, hz,
+                    m,
+                    age,
+                    t_obs,
+                    ObjectKind::Star,
+                    span.stage,
+                    mass,
+                    lum,
+                    rad,
+                    teff,
+                    ordinary,
+                    stable,
+                    hz,
                 ));
             }
         }
@@ -468,7 +569,9 @@ pub fn star_state_with(m: f64, age: f64, p: &StarParams) -> AstroResult<StarStat
                     (ObjectKind::WhiteDwarf, Stage::WhiteDwarf)
                 };
                 let stable = 0.64 * cool.max(1e5);
-                make_state(m, age, t_obs, kind, stage, mass, lum, rad, teff, false, stable, hz)
+                make_state(
+                    m, age, t_obs, kind, stage, mass, lum, rad, teff, false, stable, hz,
+                )
             }
         }
         RemnantKind::NeutronStar => {
@@ -478,10 +581,22 @@ pub fn star_state_with(m: f64, age: f64, p: &StarParams) -> AstroResult<StarStat
                 let mass = decay(rem.mass_msun);
                 let rad = 12.0e3 / R_SUN;
                 let t_surf = 1e6 * math::powf(1.0 + cool / 1e5, -0.5);
-                let lum = rad * rad * math::powi(t_surf / T_SUN, 4) + proton_decay_luminosity(mass, tau);
+                let lum =
+                    rad * rad * math::powi(t_surf / T_SUN, 4) + proton_decay_luminosity(mass, tau);
                 let teff = T_SUN * math::powf(lum / (rad * rad), 0.25);
                 make_state(
-                    m, age, t_obs, ObjectKind::NeutronStar, Stage::NeutronStar, mass, lum, rad, teff, false, 0.0, hz,
+                    m,
+                    age,
+                    t_obs,
+                    ObjectKind::NeutronStar,
+                    Stage::NeutronStar,
+                    mass,
+                    lum,
+                    rad,
+                    teff,
+                    false,
+                    0.0,
+                    hz,
                 )
             }
         }
@@ -489,14 +604,20 @@ pub fn star_state_with(m: f64, age: f64, p: &StarParams) -> AstroResult<StarStat
             // Black holes are not reduced by proton decay.
             let bh = black_hole_state(rem.mass_msun, t_obs, birth + end)?;
             let mass = bh.mass_msun;
-            let lum = if mass > 0.0 { hawking_power_w(mass) / L_SUN } else { 0.0 };
+            let lum = if mass > 0.0 {
+                hawking_power_w(mass) / L_SUN
+            } else {
+                0.0
+            };
             let (kind, stage) = if mass > 0.0 {
                 (ObjectKind::BlackHole, Stage::BlackHole)
             } else {
                 (ObjectKind::None, Stage::Evaporated)
             };
             let rad = bh.schwarzschild_radius_km * 1000.0 / R_SUN;
-            let mut s = make_state(m, age, t_obs, kind, stage, mass, lum, rad, 0.0, false, 0.0, hz);
+            let mut s = make_state(
+                m, age, t_obs, kind, stage, mass, lum, rad, 0.0, false, 0.0, hz,
+            );
             s.black_hole = Some(bh);
             s
         }

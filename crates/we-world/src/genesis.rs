@@ -134,6 +134,8 @@ fn cosmos_error(e: CosmosError) -> GenesisError {
         | CosmosError::BadComponent { .. }
         | CosmosError::NegativeComponent { .. }
         | CosmosError::WrongDepth { .. }
+        | CosmosError::NoPlanet { .. }
+        | CosmosError::NoGround
         | CosmosError::MissingSpecies(_) => GenesisError::Spec(e.to_string()),
         CosmosError::ForgedRef
         | CosmosError::Life(_)

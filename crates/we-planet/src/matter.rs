@@ -15,6 +15,7 @@ use we_core::math::powf;
 pub struct StarMatter {
     pub h: f64,
     pub c: f64,
+    pub n: f64,
     pub o: f64,
     pub mg: f64,
     pub si: f64,
@@ -25,13 +26,14 @@ pub struct StarMatter {
 const SUN: StarMatter = StarMatter {
     h: 0.7381,
     c: 0.00236,
+    n: 0.00069,
     o: 0.00573,
     mg: 0.00071,
     si: 0.00067,
     fe: 0.00129,
 };
-/// \[A\] Gas of the disk for each mass of the star.
-const DISK_GAS: f64 = 0.01;
+/// \[A\] Gas of the disk for each mass of the star, as in `we_astro::orbits::formation`, which this crate cannot see.
+const DISK_GAS: f64 = 0.02;
 /// \[A\] The largest part of the rock of a disk that planets gather.
 pub const GATHERED: f64 = 0.5;
 /// \[A\] Part of the iron that rusts into the mantle.
@@ -67,6 +69,7 @@ impl StarMatter {
         StarMatter {
             h: SUN.h,
             c: SUN.c * k,
+            n: SUN.n * k,
             o: SUN.o * k,
             mg: SUN.mg * k,
             si: SUN.si * k,
@@ -75,7 +78,7 @@ impl StarMatter {
     }
 
     pub fn is_sane(&self) -> bool {
-        let all = [self.h, self.c, self.o, self.mg, self.si, self.fe];
+        let all = [self.h, self.c, self.n, self.o, self.mg, self.si, self.fe];
         all.iter().all(|x| x.is_finite() && *x >= 0.0)
             && all.iter().sum::<f64>() <= 1.0
             && self.h > 0.0

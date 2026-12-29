@@ -254,7 +254,7 @@ Constants (sim/cosmos/constants.py):
 | name | value | meaning |
 |---|---|---|
 | LEVELS | 10 names, see Level | |
-| FANOUT (children count of a node at depth d) | d0: 10^7, d1: 100, d2: 1000, d3: 10^11, d4: hashed 1..12, d5: 64, d6: hashed 3..12, d7: hashed 4..20, d8: 8, d>=9: 0 | superclusters per universe, clusters per SC, galaxies per cluster, stars per galaxy, planets per star, states per planet, cities per state, districts per city, places per district |
+| FANOUT (children count of a node at depth d) | d0: 10^7, d1: 100, d2: 1000, d3: 10^11, d4: 64 numbers, of which only the planets that formed exist, d5: 64, d6: hashed 3..12, d7: hashed 4..20, d8: 8, d>=9: 0 | superclusters per universe, clusters per SC, galaxies per cluster, stars per galaxy, planets per star, states per planet, cities per state, districts per city, places per district |
 | SCALE_LY (half-extent of offset of a node of depth d inside its parent) | d0: 0, d1: 2e9, d2: 1e8, d3: 5e6, d4: 5e4 (galaxy half-size), d5: 1e-3, d6: 1e-7, d7: 2e-8, d8: 2e-9, d9: 1e-10 | |
 | SECTOR_LY | 4e9 | supercluster i sits on x around i*4e9 |
 | SPACE_C | = laws.speed_c = 1e3 | ly per year |

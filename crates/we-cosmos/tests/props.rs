@@ -3,11 +3,19 @@
 
 use proptest::prelude::*;
 use we_core::id::WorldSeed;
-use we_cosmos::address::{self, distance_ly, fanout, first_path, path_from_i64, path_to_i64, planet_id, position, validate};
+use we_cosmos::address::{
+    self, distance_ly, fanout, first_path, path_from_i64, path_to_i64, planet_id, position,
+    validate,
+};
 use we_cosmos::{CosmosConfig, PlanetCosmosService};
 
 fn system(a: u64, b: u64, c: u64, d: u64) -> [u64; 4] {
-    [a % address::SUPERCLUSTERS, b % address::CLUSTERS, c % address::GALAXIES, d % address::STARS]
+    [
+        a % address::SUPERCLUSTERS,
+        b % address::CLUSTERS,
+        c % address::GALAXIES,
+        d % address::STARS,
+    ]
 }
 
 proptest! {
@@ -18,7 +26,7 @@ proptest! {
         let seed = WorldSeed(seed);
         let sys = system(a, b, c, d);
         let n = fanout(seed, &sys);
-        prop_assert!((address::PLANETS_RANGE.0..=address::PLANETS_RANGE.1).contains(&n));
+        prop_assert!((1..=address::PLANETS).contains(&n));
         prop_assert_eq!(n, fanout(seed, &sys));
         let ok = [sys[0], sys[1], sys[2], sys[3], p % n];
         prop_assert!(validate(seed, &ok).is_ok());

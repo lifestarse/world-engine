@@ -14,7 +14,7 @@ use we_core::math;
 pub enum Violation {
     /// 1. |G m / r^2 - gravity| > 1e-6 gravity.
     Gravity,
-    /// 2. density outside 2500..=14000.
+    /// 2. density outside 1500..=14000: the lightest are bodies half of ice (Pluto 1850).
     Density { density: f64 },
     /// 3. cell areas do not sum to the sphere.
     CellAreas,
@@ -82,13 +82,22 @@ impl Violation {
 /// Warmest stored temperature of a cell: annual mean, both solstices and the twelve [NEW] months
 /// (s03 8.5), C.
 pub(crate) fn warmest_c(c: &crate::planet::Columns, i: CellId) -> f64 {
-    let m = c.t_month_c[i].iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    c.t_mean_c[i].max(c.t_north_summer_c[i]).max(c.t_south_summer_c[i]).max(m)
+    let m = c.t_month_c[i]
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    c.t_mean_c[i]
+        .max(c.t_north_summer_c[i])
+        .max(c.t_south_summer_c[i])
+        .max(m)
 }
 
 /// Warmest summer of a cell: both solstices and the twelve months, C (s03 3.24 rule 9 with 8.5).
 pub(crate) fn summer_c(c: &crate::planet::Columns, i: CellId) -> f64 {
-    let m = c.t_month_c[i].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let m = c.t_month_c[i]
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
     c.t_north_summer_c[i].max(c.t_south_summer_c[i]).max(m)
 }
 
@@ -110,8 +119,10 @@ impl Planet {
             bad.push(Violation::Gravity);
         }
         // 2
-        if !(2500.0..=14000.0).contains(&b.density_kg_m3) {
-            bad.push(Violation::Density { density: b.density_kg_m3 });
+        if !(1500.0..=14000.0).contains(&b.density_kg_m3) {
+            bad.push(Violation::Density {
+                density: b.density_kg_m3,
+            });
         }
         // 3
         let total: f64 = g.frac.iter().map(|f| f * b.area_km2).sum();
@@ -148,14 +159,21 @@ impl Planet {
                     bad.push(Violation::BoilingSeaCell { cell: i as u32 });
                     break;
                 }
-            } else if has_sea && c.elev_m[id(i)] <= 0.0 && c.lake[id(i)] < 0 && !self.drains_inland(i) {
+            } else if has_sea
+                && c.elev_m[id(i)] <= 0.0
+                && c.lake[id(i)] < 0
+                && !self.drains_inland(i)
+            {
                 bad.push(Violation::LandBelowSea { cell: i as u32 });
                 break;
             }
         }
         // 8
         for i in 0..n {
-            if !c.sea[id(i)] && (c.river[id(i)] >= 0 || c.lake[id(i)] >= 0) && tmax(i) >= limit + 0.02 {
+            if !c.sea[id(i)]
+                && (c.river[id(i)] >= 0 || c.lake[id(i)] >= 0)
+                && tmax(i) >= limit + 0.02
+            {
                 bad.push(Violation::BoilingWater { cell: i as u32 });
                 break;
             }
@@ -168,7 +186,9 @@ impl Planet {
             }
         }
         // 10
-        if atm.water_state == WaterState::Steam && atm.partial(Gas::H2O) > es_bar(atm.t_surface_k) * 1.001 {
+        if atm.water_state == WaterState::Steam
+            && atm.partial(Gas::H2O) > es_bar(atm.t_surface_k) * 1.001
+        {
             bad.push(Violation::SupersaturatedSteam);
         }
         // 11
@@ -199,7 +219,10 @@ impl Planet {
             }
             match riv.end {
                 RiverEnd::Confluence { river } => {
-                    if d.rivers.get(river as usize).map(|x| x.id) != Some(river) || r2 < 0 || c.river[id(r2 as usize)] != river as i32 {
+                    if d.rivers.get(river as usize).map(|x| x.id) != Some(river)
+                        || r2 < 0
+                        || c.river[id(r2 as usize)] != river as i32
+                    {
                         bad.push(Violation::BadConfluence { river: riv.id });
                     }
                 }
@@ -226,16 +249,25 @@ impl Planet {
             }
         }
         // 13
-        let made: f64 = (0..n).filter(|&i| !c.sea[id(i)]).map(|i| c.runoff_mm[id(i)] * g.frac[i] * b.area_km2 * 1e-6).sum();
+        let made: f64 = (0..n)
+            .filter(|&i| !c.sea[id(i)])
+            .map(|i| c.runoff_mm[id(i)] * g.frac[i] * b.area_km2 * 1e-6)
+            .sum();
         let out: f64 = (0..n)
             .filter(|&i| !c.sea[id(i)] && (nxt[id(i)] < 0 || c.sea[id(nxt[id(i)] as usize)]))
             .map(|i| c.flow_km3y[id(i)])
             .sum();
         if out > made * 1.001 + 1.0 {
-            bad.push(Violation::WaterCreated { out_km3y: out, made_km3y: made });
+            bad.push(Violation::WaterCreated {
+                out_km3y: out,
+                made_km3y: made,
+            });
         }
         if d.lakes.is_empty() && (out - made).abs() > 0.001 * made + 1.0 {
-            bad.push(Violation::WaterNotConserved { out_km3y: out, made_km3y: made });
+            bad.push(Violation::WaterNotConserved {
+                out_km3y: out,
+                made_km3y: made,
+            });
         }
         // 15
         let mut state = vec![0u8; n]; // 0 unseen, 1 on path, 2 done
@@ -267,7 +299,9 @@ impl Planet {
         }
         // 6.6 / 7.1: no lakes, rivers or wetlands without condensed water
         if !atm.water_state.is_condensed()
-            && (!d.lakes.is_empty() || !d.rivers.is_empty() || c.wetland.as_slice().iter().any(|&w| w))
+            && (!d.lakes.is_empty()
+                || !d.rivers.is_empty()
+                || c.wetland.as_slice().iter().any(|&w| w))
         {
             bad.push(Violation::WaterOnDryPlanet);
         }
@@ -284,13 +318,16 @@ impl Planet {
         let mut part_ok = true;
         for s in &d.seas {
             for &x in &s.cells {
-                part_ok &= c.sea[CellId(x)] && !sea_seen[x as usize] && c.sea_id[CellId(x)] == s.id as i32;
+                part_ok &=
+                    c.sea[CellId(x)] && !sea_seen[x as usize] && c.sea_id[CellId(x)] == s.id as i32;
                 sea_seen[x as usize] = true;
             }
         }
         for l in &d.continents {
             for &x in &l.cells {
-                part_ok &= !c.sea[CellId(x)] && !land_seen[x as usize] && c.land_id[CellId(x)] == l.id as i32;
+                part_ok &= !c.sea[CellId(x)]
+                    && !land_seen[x as usize]
+                    && c.land_id[CellId(x)] == l.id as i32;
                 land_seen[x as usize] = true;
             }
         }
@@ -299,7 +336,10 @@ impl Planet {
             bad.push(Violation::BadPartition);
         }
         for (k, lk) in d.lakes.iter().enumerate() {
-            if lk.id as usize != k || lk.cells_n as usize != lk.cells.len() || lk.cells.iter().any(|&x| c.lake[CellId(x)] != k as i32) {
+            if lk.id as usize != k
+                || lk.cells_n as usize != lk.cells.len()
+                || lk.cells.iter().any(|&x| c.lake[CellId(x)] != k as i32)
+            {
                 bad.push(Violation::BadLakeRecord { lake: k as u32 });
             }
         }

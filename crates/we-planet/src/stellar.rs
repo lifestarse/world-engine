@@ -156,7 +156,9 @@ pub fn make_body(
         }
     }
     let sidereal_d = rot / 24.0;
-    let beat = (1.0 / sidereal_d - 1.0 / year_days).abs();
+    // A planet that lies past its side turns against its way round the star, so the two add up.
+    let way = if obl > 90.0 { -1.0 } else { 1.0 };
+    let beat = (1.0 / sidereal_d - way / year_days).abs();
     let solar_day_h = if beat < 1e-9 || locked {
         None
     } else {

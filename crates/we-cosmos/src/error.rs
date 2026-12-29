@@ -15,7 +15,11 @@ pub enum CosmosError {
     PathTooLong(usize),
     /// A path component outside its parent's fan-out.
     #[error("address component {index} = {value} is outside 0..{fanout}")]
-    BadComponent { index: usize, value: u64, fanout: u64 },
+    BadComponent {
+        index: usize,
+        value: u64,
+        fanout: u64,
+    },
     /// A negative component of a contract path: no level has one, whatever its fan-out.
     #[error("address component {index} = {value} is negative")]
     NegativeComponent { index: usize, value: i64 },
@@ -38,6 +42,12 @@ pub enum CosmosError {
     /// The sky system of a planet cannot be built, so no full model exists for it.
     #[error("no sky system for this planet: {0}")]
     NoSky(String),
+    /// [NEW] The star has no planet with this number.
+    #[error("this star has {have} planets, there is no planet {slot}")]
+    NoPlanet { slot: u64, have: usize },
+    /// [NEW] A planet of gas: there is no ground, so no surface, sea or life of this model.
+    #[error("a planet of gas has no ground")]
+    NoGround,
     /// A stored audit record does not match the regenerated model (model drift, s03 4.3).
     #[error("model drift: {what} fingerprint differs from the record")]
     Drift { what: &'static str },
@@ -75,15 +85,27 @@ impl From<CosmosError> for PortError {
             CosmosError::PathTooLong(_)
             | CosmosError::BadComponent { .. }
             | CosmosError::NegativeComponent { .. }
-            | CosmosError::WrongDepth { .. } => PortError::BadAddress(e.to_string()),
+            | CosmosError::WrongDepth { .. }
+            | CosmosError::NoPlanet { .. } => PortError::BadAddress(e.to_string()),
             CosmosError::ForgedRef => PortError::ForgedRef,
-            CosmosError::Life(_) | CosmosError::MissingSpecies(_) => PortError::BadArg(e.to_string()),
+            CosmosError::Life(_) | CosmosError::MissingSpecies(_) => {
+                PortError::BadArg(e.to_string())
+            }
             CosmosError::BadArg(rule) => PortError::BadArg(rule.to_string()),
             CosmosError::BadRecord(broken) => PortError::BadArg(broken.to_string()),
-            CosmosError::FounderUnfit => PortError::Unavailable { what: "biosphere", reason: e.to_string() },
-            CosmosError::NoSky(_) | CosmosError::Drift { .. } | CosmosError::Planet(_) | CosmosError::Astro(_) | CosmosError::Sky(_) => {
-                PortError::Unavailable { what: "planet model", reason: e.to_string() }
-            }
+            CosmosError::FounderUnfit => PortError::Unavailable {
+                what: "biosphere",
+                reason: e.to_string(),
+            },
+            CosmosError::NoSky(_)
+            | CosmosError::NoGround
+            | CosmosError::Drift { .. }
+            | CosmosError::Planet(_)
+            | CosmosError::Astro(_)
+            | CosmosError::Sky(_) => PortError::Unavailable {
+                what: "planet model",
+                reason: e.to_string(),
+            },
         }
     }
 }
@@ -100,8 +122,14 @@ mod tests {
     fn every_error_reaches_the_port_with_its_kind_and_cause() {
         let address = |s: &str| PortError::BadAddress(s.to_string());
         let arg = |s: &str| PortError::BadArg(s.to_string());
-        let planet = |s: &str| PortError::Unavailable { what: "planet model", reason: s.to_string() };
-        let life = |s: &str| PortError::Unavailable { what: "biosphere", reason: s.to_string() };
+        let planet = |s: &str| PortError::Unavailable {
+            what: "planet model",
+            reason: s.to_string(),
+        };
+        let life = |s: &str| PortError::Unavailable {
+            what: "biosphere",
+            reason: s.to_string(),
+        };
         let table = [
             (
                 CosmosError::PathTooLong(10),
@@ -109,12 +137,19 @@ mod tests {
                 "bad address: address path has 10 levels, at most 9 are allowed",
             ),
             (
-                CosmosError::BadComponent { index: 4, value: 12, fanout: 7 },
+                CosmosError::BadComponent {
+                    index: 4,
+                    value: 12,
+                    fanout: 7,
+                },
                 address("address component 4 = 12 is outside 0..7"),
                 "bad address: address component 4 = 12 is outside 0..7",
             ),
             (
-                CosmosError::NegativeComponent { index: 0, value: -1 },
+                CosmosError::NegativeComponent {
+                    index: 0,
+                    value: -1,
+                },
                 address("address component 0 = -1 is negative"),
                 "bad address: address component 0 = -1 is negative",
             ),
@@ -123,11 +158,26 @@ mod tests {
                 address("address has 4 levels, 5 are required"),
                 "bad address: address has 4 levels, 5 are required",
             ),
-            (CosmosError::ForgedRef, PortError::ForgedRef, "planet ref is forged: the id does not match the path"),
-            (CosmosError::Life("year must be finite"), arg("life: year must be finite"), "bad argument: life: year must be finite"),
-            (CosmosError::BadArg("subdiv must be in 2..=7"), arg("subdiv must be in 2..=7"), "bad argument: subdiv must be in 2..=7"),
             (
-                CosmosError::from(ContractError::rule("species.tech_cap", "above the highest tech tier")),
+                CosmosError::ForgedRef,
+                PortError::ForgedRef,
+                "planet ref is forged: the id does not match the path",
+            ),
+            (
+                CosmosError::Life("year must be finite"),
+                arg("life: year must be finite"),
+                "bad argument: life: year must be finite",
+            ),
+            (
+                CosmosError::BadArg("subdiv must be in 2..=7"),
+                arg("subdiv must be in 2..=7"),
+                "bad argument: subdiv must be in 2..=7",
+            ),
+            (
+                CosmosError::from(ContractError::rule(
+                    "species.tech_cap",
+                    "above the highest tech tier",
+                )),
                 arg("species.tech_cap: above the highest tech tier"),
                 "bad argument: species.tech_cap: above the highest tech tier",
             ),
@@ -156,8 +206,16 @@ mod tests {
                 planet("planet fingerprint mismatch"),
                 "planet model unavailable: planet fingerprint mismatch",
             ),
-            (CosmosError::Astro("no star".to_string()), planet("astro: no star"), "planet model unavailable: astro: no star"),
-            (CosmosError::Sky("no moon".to_string()), planet("sky: no moon"), "planet model unavailable: sky: no moon"),
+            (
+                CosmosError::Astro("no star".to_string()),
+                planet("astro: no star"),
+                "planet model unavailable: astro: no star",
+            ),
+            (
+                CosmosError::Sky("no moon".to_string()),
+                planet("sky: no moon"),
+                "planet model unavailable: sky: no moon",
+            ),
         ];
         for (error, want, text) in table {
             let got = PortError::from(error.clone());
@@ -169,7 +227,13 @@ mod tests {
     /// Inside the crate's own errors a broken record reads like any other bad argument, rule included.
     #[test]
     fn a_broken_record_names_the_field_and_the_rule() {
-        let e = CosmosError::from(ContractError::rule("o2_bar", "partial pressure above total"));
-        assert_eq!(e.to_string(), "bad argument: o2_bar: partial pressure above total");
+        let e = CosmosError::from(ContractError::rule(
+            "o2_bar",
+            "partial pressure above total",
+        ));
+        assert_eq!(
+            e.to_string(),
+            "bad argument: o2_bar: partial pressure above total"
+        );
     }
 }

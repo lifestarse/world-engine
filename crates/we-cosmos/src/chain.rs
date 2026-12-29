@@ -1,9 +1,8 @@
 //! The physical chain behind every planet (ARCHITECTURE.md 12.4, 12.5, critic C1):
 //!
 //! host star (`we_astro::stars`, the single source of mass, luminosity, radius and temperature)
-//! -> orbit, moons and spin (`we_astro::orbits` for charted worlds, the planet model's own
-//! sampling otherwise) -> `we_sky::build_system` judges moon fate, lock and day -> the surviving
-//! moons, rotation and obliquity go to `we_planet` as overrides.
+//! -> the system that formed from its disk (`we_astro::orbits::formation`): orbits, masses, cores, water, air, moons and
+//! spin -> `we_sky::build_system` judges moon fate, lock and day -> all of it goes to `we_planet` as overrides.
 //!
 //! [NEW] Every planet of a star system shares one host star: the Python planet model drew a
 //! private star per planet id, so siblings disagreed about their sun. This holds for the genesis
@@ -15,18 +14,20 @@ use crate::address::{self, SYSTEM_DEPTH};
 use crate::error::{CosmosError, CosmosResult};
 use crate::habitat::GYR;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
-use we_astro::orbits::{self, consts as oc, GenOptions, StarSystem};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use we_astro::orbits::{self, consts as oc, DiskStuff, GenOptions, PlanetKind, StarSystem};
 use we_astro::stars::{
-    cosmology::t_now, star_state_with, Element, HostStar, MatterHistory, StarParams, StarState,
+    consts::H_BURNING_LIMIT, cosmology::t_now, star_state_with, Element, HostStar, Imf,
+    MatterHistory, StarParams, StarState,
 };
+use we_astro::AstroError;
 use we_contracts::genesis::PlanetPreset;
 use we_core::id::WorldSeed;
 use we_core::math::{self, clamp};
 use we_core::rng::{Domain, Stream};
 use we_planet::{
     describe, generate, FarCard, Gas, PlanetError, PlanetOverrides, StarMatter, WaterState,
-    GATHERED,
 };
 use we_sky::consts::DEFAULT_REFRACTION_DEG;
 use we_sky::system::{LockMode, MoonSpec as SkyMoon, PlanetSpec, StarSpec};
@@ -39,10 +40,17 @@ pub const SKY_DOMAIN: Domain = Domain("cosmos.sky");
 /// The charted (genesis) world search.
 pub const CHART_DOMAIN: Domain = Domain("cosmos.chart");
 
-/// IMF range of host stars, Msun (the planet model's own range, s03 3.3).
-pub const HOST_MASS_RANGE: (f64, f64) = (0.35, 1.45);
+/// \[A\] Younger stars are not told, Gyr: their planets are still being hit.
+pub const YOUNGEST_GYR: f64 = 0.1;
+/// Part of its main sequence a star may have behind it to be told with its planets.
+const STILL_CALM: f64 = 0.9;
+/// \[A\] Light on a charted world against that on the Earth, its mass in Earth masses, and its day in hours: outside of
+/// these the search does not ask further.
+const CHART_LIGHT: (f64, f64) = (0.30, 1.107);
+const CHART_MASS: (f64, f64) = (0.3, 3.0);
+pub const CHART_DAY_H: (f64, f64) = (12.0, 48.0);
 /// Attempts of the search for a habitable charted world before it is refused.
-pub const MAX_CHART_ATTEMPTS: u32 = 256;
+pub const MAX_CHART_ATTEMPTS: u32 = 4096;
 /// Ages of the host star a charted world can be asked for, Gyr (`PlanetPreset::Random`). A request
 /// outside is refused, never folded into the range; `GenesisSpec::errors` checks the same bounds.
 pub use we_contracts::genesis::HOST_AGE_RANGE_GYR;
@@ -66,24 +74,78 @@ pub struct SystemStar {
     pub state: StarState,
 }
 
-/// The host star of a system (pure in seed and path): power-law IMF of slope -2.3 on
-/// [0.35, 1.45] Msun. [NEW] Its birth is drawn among the stars the galaxy has born till now that are 0.6 Gyr to
-/// min(10.5 Gyr, 0.9 of the main sequence) old, and its iron is that of the gas of that time ([`feh_of`]).
+/// The host star of a system (pure in seed and path). [NEW] Its birth is drawn among all births of its galaxy and its
+/// mass among all masses stars are born with; one that has already burnt out, or is too young, is drawn again, for the
+/// stars of the tree are those that shine now. Its elements are those of the gas of its time ([`matter_of`]).
 pub fn system_star(seed: WorldSeed, system: &[u64; 4]) -> CosmosResult<SystemStar> {
     let s = Stream::root(seed).domain(SYSTEM_STAR_DOMAIN).sub(system);
-    let (a, b) = HOST_MASS_RANGE;
-    let mass = math::powf(
-        math::powf(a, -1.3) + s.unit("mass") * (math::powf(b, -1.3) - math::powf(a, -1.3)),
-        -1.0 / 1.3,
-    );
-    let t_ms_gyr = we_astro::stars::ms_lifetime(mass)? / GYR;
-    let oldest = (0.9 * t_ms_gyr).clamp(1.0, 10.5);
     let now = t_now();
     let history = address::galaxy(seed, [system[0], system[1], system[2]])?.history;
-    let born_yr = history.birth_time(s.unit("born"), now - oldest * GYR, now - 0.6 * GYR)?;
-    let age_gyr = (now - born_yr) / GYR;
-    let (feh, matter) = matter_of(history, born_yr, s.normal("feh"))?;
-    host_at(mass, born_yr, age_gyr, feh, Some(matter))
+    for n in 0..10_000u32 {
+        let s = s.sub(n);
+        let mass = Imf::sample(s.unit("mass"), H_BURNING_LIMIT);
+        let born_yr = history.birth_time(s.unit("born"), 0.0, now)?;
+        let age_gyr = (now - born_yr) / GYR;
+        let calm = STILL_CALM * we_astro::stars::ms_lifetime(mass)? / GYR;
+        if (YOUNGEST_GYR..calm).contains(&age_gyr) {
+            let (feh, matter) = matter_of(history, born_yr, s.normal("feh"))?;
+            let star = host_at(mass, born_yr, age_gyr, feh, Some(matter))?;
+            // A light star is still shrinking for long before it burns.
+            if star.state.shining_by_fusion {
+                return Ok(star);
+            }
+        }
+    }
+    Err(CosmosError::Astro(
+        "no star of this galaxy shines now".into(),
+    ))
+}
+
+/// A star and what formed around it; None when no body of its disk grew to a planet.
+pub type StarAndSystem = (SystemStar, Option<StarSystem>);
+
+/// [NEW] The star at an address with its planets, reckoned once and kept while there is room.
+pub fn system_of(seed: WorldSeed, system: &[u64; 4]) -> CosmosResult<Arc<StarAndSystem>> {
+    static KEPT: Mutex<BTreeMap<(u64, [u64; 4]), Arc<StarAndSystem>>> = Mutex::new(BTreeMap::new());
+    let key = (seed.0, *system);
+    let lock = || KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(hit) = lock().get(&key) {
+        return Ok(hit.clone());
+    }
+    let star = system_star(seed, system)?;
+    let stream = Stream::root(seed).domain(SYSTEM_STAR_DOMAIN).sub(system);
+    let formed = formed_around(stream, &star)?;
+    let out = Arc::new((star, formed));
+    let mut kept = lock();
+    if kept.len() >= 4096 {
+        kept.clear();
+    }
+    kept.insert(key, out.clone());
+    Ok(out)
+}
+
+/// The system that forms from the disk of a star.
+fn formed_around(stream: Stream, star: &SystemStar) -> CosmosResult<Option<StarSystem>> {
+    let matter = star.matter.unwrap_or_else(|| StarMatter::of_feh(star.feh));
+    let solids = matter.solids();
+    let stuff = DiskStuff {
+        rock: solids.rock(),
+        core: solids.core_share(),
+        ice: solids.water,
+        carbon: matter.c,
+        nitrogen: matter.n,
+    };
+    match orbits::generate_system(
+        stream,
+        &star.host,
+        star.snapshot_yr,
+        &stuff,
+        &GenOptions::default(),
+    ) {
+        Ok(sys) => Ok(Some(sys)),
+        Err(AstroError::BadParam(why)) if why == orbits::gen::NO_PLANET => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// [NEW] [Fe/H] and matter of a star born at a cosmic time: the gas of the galaxy then, and the difference from place to
@@ -101,6 +163,7 @@ fn matter_of(
     let matter = StarMatter {
         h: of(Element::H),
         c: k * of(Element::C),
+        n: k * of(Element::N),
         o: k * of(Element::O),
         mg: k * of(Element::Mg),
         si: k * of(Element::Si),
@@ -469,51 +532,109 @@ pub struct Resolved {
     pub system_body: Option<String>,
 }
 
-/// Base (star-only) overrides of a generic planet: the input of the cheap life filter.
+/// What a body of a system gives the planet model: its star, orbit, mass and all it got at its birth. The planet model
+/// takes no more than a thousand times the air of the Earth; of a body of ice the rest stays frozen in it.
+fn body_overrides(star: PlanetOverrides, p: &orbits::Planet) -> CosmosResult<PlanetOverrides> {
+    if p.kind == PlanetKind::Giant {
+        return Err(CosmosError::NoGround);
+    }
+    let mut ov = PlanetOverrides {
+        a_au: Some(clamp(p.a_au, 0.01, 100.0)),
+        eccentricity: Some(clamp(p.e, 0.0, 0.95)),
+        mass: Some(clamp(p.mass_kg / oc::MEARTH_KG, 0.01, 20.0)),
+        ..star
+    };
+    if let Some(b) = p.birth {
+        ov.cmf = Some(clamp(b.core, 0.01, 0.9));
+        ov.water_fraction = Some(clamp(b.water, 0.0, 0.5));
+        ov.n2_factor = Some(clamp(b.nitrogen, 0.0, 1000.0));
+        ov.co2_factor = Some(clamp(b.carbon, 0.0, 1000.0));
+    }
+    Ok(ov)
+}
+
+/// The planet with this number around an ordinary star, counted outwards, and the system with it as home.
+fn body_at(seed: WorldSeed, path: &[u64; 5]) -> CosmosResult<(SystemStar, StarSystem)> {
+    let found = system_of(seed, &[path[0], path[1], path[2], path[3]])?;
+    let (star, system) = &*found;
+    let have = system.as_ref().map_or(0, |s| s.planets.len());
+    let slot = path[SYSTEM_DEPTH];
+    let (Some(system), true) = (system, slot < have as u64) else {
+        return Err(CosmosError::NoPlanet { slot, have });
+    };
+    let mut system = system.clone();
+    let name = system.planets[slot as usize].name.clone();
+    system.settle_on(&name)?;
+    Ok((star.clone(), system))
+}
+
+/// Overrides of a generic planet before the sky is judged: the input of the cheap life filter.
 pub fn base_overrides(
     seed: WorldSeed,
     path: &[u64; 5],
 ) -> CosmosResult<(SystemStar, PlanetOverrides)> {
-    let system = [path[0], path[1], path[2], path[3]];
-    debug_assert_eq!(system.len(), SYSTEM_DEPTH);
-    let star = system_star(seed, &system)?;
-    let base = star_overrides(&star);
+    let (star, sys) = body_at(seed, path)?;
+    let base = body_overrides(star_overrides(&star), sys.planet(&sys.home)?)?;
     Ok((star, base))
 }
 
-/// Resolve a generic planet. When the sky system cannot be built (a star or an orbit outside the
-/// sky model's ranges) the planet keeps the base overrides and has no sky.
+/// Resolve a generic planet: a body of the system that formed around its star.
 pub fn resolve_generic(seed: WorldSeed, path: &[u64; 5]) -> CosmosResult<Resolved> {
     let pid = address::planet_id(seed, path).0;
-    let (star, base) = base_overrides(seed, path)?;
-    let first = judge(seed, pid, &base, &spec_from_body);
-    // [NEW] Second chance: a spec pulled into the sky model's ranges, moons dropped and spin slowed
-    // below breakup. The judged spin is written back to the planet, so both models still agree on
-    // the day; only clamped star or body numbers (rare) differ, and `consistency()` reports them.
-    let first = match first {
-        Err(CosmosError::Sky(_)) | Err(CosmosError::NoSky(_)) => {
-            judge(seed, pid, &base, &sanitized_spec).or(first)
+    let (star, sys) = body_at(seed, path)?;
+    resolve_home(seed, pid, Origin::Generic, star, None, sys)
+}
+
+/// [NEW] Resolve the home body of a system. When the sky system cannot be built (a star or an orbit outside the sky
+/// model's ranges) a spec pulled into its ranges is tried, moons dropped and spin slowed below breakup; when that fails
+/// too the planet keeps the base overrides and has no sky. `star` replaces the overrides of the star (a preset's).
+fn resolve_home(
+    seed: WorldSeed,
+    pid: u64,
+    origin: Origin,
+    star: SystemStar,
+    star_part: Option<PlanetOverrides>,
+    mut sys: StarSystem,
+) -> CosmosResult<Resolved> {
+    let home = sys.planet(&sys.home)?.clone();
+    let base = body_overrides(star_part.unwrap_or_else(|| star_overrides(&star)), &home)?;
+    let spec = |far: &FarCard| {
+        if home.birth.is_some() {
+            spec_from_orbits(&sys, far)
+        } else {
+            spec_from_body(far)
+        }
+    };
+    let first = match judge(seed, pid, &base, &spec) {
+        Err(CosmosError::Sky(e)) | Err(CosmosError::NoSky(e)) => {
+            judge(seed, pid, &base, &sanitized_spec).or(Err(CosmosError::NoSky(e)))
         }
         other => other,
     };
+    let system_body = Some(sys.home.clone());
     match first {
-        Ok(j) => Ok(Resolved {
-            origin: Origin::Generic,
-            star,
-            overrides: j.overrides,
-            base,
-            far: j.far,
-            sky_spec: Some(j.sky_spec),
-            sky: Some(j.sky),
-            sky_error: None,
-            orbits: None,
-            attempt: 0,
-            system_body: None,
-        }),
-        Err(CosmosError::Sky(e)) | Err(CosmosError::NoSky(e)) => {
+        Ok(j) => {
+            if home.birth.is_some() {
+                write_back(&mut sys, &j);
+            }
+            Ok(Resolved {
+                origin,
+                star,
+                overrides: j.overrides,
+                base,
+                far: j.far,
+                sky_spec: Some(j.sky_spec),
+                sky: Some(j.sky),
+                sky_error: None,
+                orbits: Some(sys),
+                attempt: 0,
+                system_body,
+            })
+        }
+        Err(CosmosError::NoSky(e)) => {
             let far = describe(seed.0, pid, &base)?;
             Ok(Resolved {
-                origin: Origin::Generic,
+                origin,
                 star,
                 overrides: base.clone(),
                 base,
@@ -521,13 +642,28 @@ pub fn resolve_generic(seed: WorldSeed, path: &[u64; 5]) -> CosmosResult<Resolve
                 sky_spec: None,
                 sky: None,
                 sky_error: Some(e),
-                orbits: None,
+                orbits: Some(sys),
                 attempt: 0,
-                system_body: None,
+                system_body,
             })
         }
         Err(e) => Err(e),
     }
+}
+
+/// Write the verdict of the sky back: dropped home moons leave the orbit system, the spin is the judged one.
+fn write_back(sys: &mut StarSystem, j: &Judged) {
+    let home = sys.home.clone();
+    let mut k = 0;
+    sys.moons.retain(|m| {
+        if m.parent != home {
+            return true;
+        }
+        k += 1;
+        j.kept_moons.contains(&(k - 1))
+    });
+    sys.spin.rotation_h = j.far.body.rotation_h;
+    sys.spin.obliquity_deg = j.far.body.obliquity_deg;
 }
 
 /// Resolve the Earth preset: the Sun, the Solar System catalogue, the Sun-Earth-Moon sky.
@@ -615,14 +751,19 @@ fn chart_attempt(
         z: StarParams::default().z * math::powf(10.0, feh),
         ..StarParams::default()
     };
+    // Heavier stars have burnt out by this age.
+    let (lo, mut heaviest) = orbits::gen::HOST_MASS_RANGE;
+    while heaviest > lo && we_astro::stars::ms_lifetime(heaviest)? * STILL_CALM < host_age_gyr * GYR
+    {
+        heaviest -= 0.005;
+    }
     let host = HostStar::draw(
         st,
         orbits::gen::HOST_MASS_RANGE.0,
-        orbits::gen::HOST_MASS_RANGE.1,
+        heaviest,
         host_age_gyr * GYR,
         params,
     )?;
-    let mut sys = orbits::generate_system(st, &host, now, &GenOptions::default())?;
     let state = host.state_at(now)?;
     let age_gyr = state.age_yr / GYR;
     let star = SystemStar {
@@ -634,54 +775,33 @@ fn chart_attempt(
         state,
         host,
     };
-    // Its planets of rock are made of the rock of its disk.
-    let rock = GATHERED * matter.solids().disk_rock_earth(star.host.mass_initial_msun);
-    let weigh: f64 = (sys.planets.iter())
-        .filter(|p| p.kind == orbits::PlanetKind::Rocky)
-        .map(|p| p.mass_kg / oc::MEARTH_KG)
-        .sum();
-    if weigh > rock {
-        return Err(CosmosError::Astro(format!(
-            "planets of {weigh:.2} Earth masses need more rock than the {rock:.2} of the disk"
-        )));
+    let mut sys = formed_around(st, &star)?
+        .ok_or_else(|| CosmosError::Astro(orbits::gen::NO_PLANET.into()))?;
+    // The planet with ground and with light and mass nearest to those of the Earth.
+    let light = star.state.luminosity_lsun;
+    let odd = |p: &orbits::Planet| {
+        math::ln(light / (p.a_au * p.a_au)).abs() + math::ln(p.mass_kg / oc::MEARTH_KG).abs()
+    };
+    let mild = (sys.planets.iter())
+        .filter(|p| {
+            let (flux, m) = (light / (p.a_au * p.a_au), p.mass_kg / oc::MEARTH_KG);
+            p.kind == PlanetKind::Rocky
+                && (CHART_LIGHT.0..CHART_LIGHT.1).contains(&flux)
+                && (CHART_MASS.0..CHART_MASS.1).contains(&m)
+        })
+        .min_by(|x, y| odd(x).total_cmp(&odd(y)))
+        .map(|p| p.name.clone())
+        .ok_or_else(|| CosmosError::Astro("no mild planet formed around this star".into()))?;
+    sys.settle_on(&mild)?;
+    let r = resolve_home(seed, pid, Origin::Charted, star, None, sys)?;
+    match r.sky_error {
+        Some(e) => Err(CosmosError::NoSky(e)),
+        None => Ok(Resolved {
+            attempt,
+            system_body: None,
+            ..r
+        }),
     }
-    let home = sys.planet(&sys.home)?.clone();
-    let mut base = star_overrides(&star);
-    base.redraw = (attempt > 0).then_some(attempt);
-    base.a_au = Some(clamp(home.a_au, 0.01, 100.0));
-    base.eccentricity = Some(clamp(home.e, 0.0, 0.95));
-    base.mass = Some(clamp(home.mass_kg / oc::MEARTH_KG, 0.01, 20.0));
-    let j = judge(seed, pid, &base, &|far| spec_from_orbits(&sys, far))?;
-    // Write the verdict back: dropped home moons leave the orbit system, the spin is the judged one.
-    let home_moons: Vec<String> = sys
-        .moons
-        .iter()
-        .filter(|m| m.parent == sys.home)
-        .map(|m| m.name.clone())
-        .collect();
-    let kept: Vec<&String> = j
-        .kept_moons
-        .iter()
-        .filter_map(|i| home_moons.get(*i))
-        .collect();
-    let home_name = sys.home.clone();
-    sys.moons
-        .retain(|m| m.parent != home_name || kept.contains(&&m.name));
-    sys.spin.rotation_h = j.far.body.rotation_h;
-    sys.spin.obliquity_deg = j.far.body.obliquity_deg;
-    Ok(Resolved {
-        origin: Origin::Charted,
-        star,
-        overrides: j.overrides,
-        base,
-        far: j.far,
-        sky_spec: Some(j.sky_spec),
-        sky: Some(j.sky),
-        sky_error: None,
-        orbits: Some(sys),
-        attempt,
-        system_body: None,
-    })
 }
 
 /// An attempt whose planet suits the template species by its far card and has a workable land
@@ -694,7 +814,8 @@ fn chart_candidate(
     attempt: u32,
 ) -> Result<Resolved, Rejected> {
     let r = chart_attempt(seed, pid, history, host_age_gyr, attempt).map_err(Rejected::Failed)?;
-    if !far_suits_template(&r.far) {
+    let day = r.far.body.rotation_h;
+    if !far_suits_template(&r.far) || !(CHART_DAY_H.0..=CHART_DAY_H.1).contains(&day) {
         return Err(Rejected::Unsuited);
     }
     let coarse = PlanetOverrides {
@@ -799,10 +920,8 @@ pub fn resolve(
 
 /// [NEW] Address slots of the genesis system mapped onto the bodies of its orbit system, as
 /// (slot, index into `sys.planets`). The home body sits at the first world's slot; the other
-/// bodies fill the remaining slots in ascending order, inner bodies first. When the orbit
-/// system has more bodies than the address tree has slots the outermost ones are unaddressable;
-/// when it has fewer, the spare slots are not listed by `planets_of` (they still resolve, as
-/// unlisted bodies around the same star).
+/// bodies fill the remaining slots in ascending order, inner bodies first. A slot without a body has no
+/// planet and is refused.
 pub fn preset_slots(home_slot: u64, fanout: u64, sys: &StarSystem) -> Vec<(u64, usize)> {
     let Some(home) = sys.planets.iter().position(|p| p.name == sys.home) else {
         return Vec::new();
@@ -832,20 +951,25 @@ pub fn genesis_slots(seed: WorldSeed, genesis: &Resolved) -> Vec<(u64, Option<us
     }
 }
 
-/// [NEW] Resolve another planet of the genesis system: the genesis star's overrides (copied, so
-/// both see the very same star), and, if the slot holds a body of the genesis orbit system, its
-/// semi-major axis, eccentricity and mass (clamped into the planet model's ranges: a gas giant
-/// becomes a 20 Earth-mass world of the planet model, which has no gas giants). The rest (air,
-/// water, moons, spin) is sampled by the planet model and judged by the sky model as for an
-/// ordinary planet.
+/// [NEW] Resolve another planet of the genesis system: the genesis star's overrides (copied, so both see the very same
+/// star) and the body its slot holds.
 pub fn resolve_sibling(
     seed: WorldSeed,
     path: &[u64; 5],
     genesis: &Resolved,
 ) -> CosmosResult<Resolved> {
     let pid = address::planet_id(seed, path).0;
+    let slots = genesis_slots(seed, genesis);
+    let slot = path[SYSTEM_DEPTH];
+    let body = slots.iter().find(|(s, _)| *s == slot).and_then(|(_, i)| *i);
+    let (Some(i), Some(sys)) = (body, &genesis.orbits) else {
+        return Err(CosmosError::NoPlanet {
+            slot,
+            have: slots.len(),
+        });
+    };
     let g = &genesis.base;
-    let mut base = PlanetOverrides {
+    let star_part = PlanetOverrides {
         star_mass: g.star_mass,
         age_gyr: g.age_gyr,
         feh: g.feh,
@@ -855,59 +979,17 @@ pub fn resolve_sibling(
         star_teff: g.star_teff,
         ..PlanetOverrides::default()
     };
-    let slot = path[SYSTEM_DEPTH];
-    let body = genesis_slots(seed, genesis)
-        .into_iter()
-        .find(|(s, _)| *s == slot)
-        .and_then(|(_, i)| i);
-    let mut system_body = None;
-    if let (Some(i), Some(sys)) = (body, &genesis.orbits) {
-        let p = &sys.planets[i];
-        base.a_au = Some(clamp(p.a_au, 0.01, 100.0));
-        base.eccentricity = Some(clamp(p.e, 0.0, 0.95));
-        base.mass = Some(clamp(p.mass_kg / oc::MEARTH_KG, 0.01, 20.0));
-        system_body = Some(p.name.clone());
-    }
-    let first = judge(seed, pid, &base, &spec_from_body);
-    let first = match first {
-        Err(CosmosError::Sky(_)) | Err(CosmosError::NoSky(_)) => {
-            judge(seed, pid, &base, &sanitized_spec).or(first)
-        }
-        other => other,
-    };
-    let star = genesis.star.clone();
-    match first {
-        Ok(j) => Ok(Resolved {
-            origin: Origin::Sibling,
-            star,
-            overrides: j.overrides,
-            base,
-            far: j.far,
-            sky_spec: Some(j.sky_spec),
-            sky: Some(j.sky),
-            sky_error: None,
-            orbits: None,
-            attempt: 0,
-            system_body,
-        }),
-        Err(CosmosError::Sky(e)) | Err(CosmosError::NoSky(e)) => {
-            let far = describe(seed.0, pid, &base)?;
-            Ok(Resolved {
-                origin: Origin::Sibling,
-                star,
-                overrides: base.clone(),
-                base,
-                far,
-                sky_spec: None,
-                sky: None,
-                sky_error: Some(e),
-                orbits: None,
-                attempt: 0,
-                system_body,
-            })
-        }
-        Err(e) => Err(e),
-    }
+    let mut sys = sys.clone();
+    let name = sys.planets[i].name.clone();
+    sys.settle_on(&name)?;
+    resolve_home(
+        seed,
+        pid,
+        Origin::Sibling,
+        genesis.star.clone(),
+        Some(star_part),
+        sys,
+    )
 }
 
 #[cfg(test)]

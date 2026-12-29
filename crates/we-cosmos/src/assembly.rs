@@ -4,14 +4,14 @@
 //! of critic C1 (climate cell -> weather engine, planet -> cataclysm planet input) and the audit
 //! fingerprints of s03 4.3.
 
-use crate::chain::{Origin, Resolved, SystemStar};
+use crate::chain::{Origin, SystemStar};
 use crate::error::{CosmosError, CosmosResult};
 use crate::habitat::LifeSpan;
 use crate::life::service::{BiosphereResolved, LifeService};
 use crate::service::{PlanetCosmosService, SurfaceHandle};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use we_astro::orbits::{self, consts as oc, secular::Spin, SecularModel, StarSystem};
+use we_astro::orbits::{self, consts as oc, StarSystem};
 use we_astro::stars::{cosmology::t_now, HostStar};
 use we_contracts::genesis::GenesisSpec;
 use we_contracts::world::{Biosphere, PlanetConditions, PlanetRef};
@@ -29,8 +29,6 @@ use we_sky::PlanetSystem;
 
 /// The weather stream of a planet.
 pub const WEATHER_DOMAIN: Domain = Domain("cosmos.weather");
-/// Seeded angles of a mirrored single-planet orbit system.
-pub const ORBIT_DOMAIN: Domain = Domain("cosmos.orbit");
 
 /// Fingerprints of the parts of a model, logged at first materialization and compared on replay.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,110 +169,6 @@ pub fn weather_engine(
     Ok(WeatherEngine::new(climate_columns(planet), params, stream)?)
 }
 
-/// A single-planet orbit system mirrored from a generic planet and its judged sky system, so
-/// every model carries a `StarSystem` (charted worlds carry their generated one).
-pub fn mirror_system(seed: WorldSeed, res: &Resolved, sky: &PlanetSystem) -> StarSystem {
-    let (st, b) = (&res.star.state, &res.far.body);
-    let name = "P1".to_string();
-    let s = Stream::root(seed)
-        .domain(ORBIT_DOMAIN)
-        .sub(res.far.planet_id);
-    let mass_kg = b.mass_earth * oc::MEARTH_KG;
-    let mass_msun = mass_kg / oc::MSUN_KG;
-    let star_mass = res.far.star.mass_sun;
-    let varpi = math::to_deg(sky.orbit.varpi).rem_euclid(360.0);
-    let planet = orbits::Planet {
-        name: name.clone(),
-        kind: orbits::PlanetKind::Rocky,
-        mass_msun,
-        mass_kg,
-        radius_km: b.radius_km,
-        a_au: b.a_au,
-        e: b.eccentricity,
-        i_deg: 0.0,
-        l_deg: 360.0 * s.unit("l"),
-        varpi_deg: varpi,
-        node_deg: 0.0,
-        n_deg_yr: 360.0 / orbits::period_years(b.a_au, oc::MU_SUN * (star_mass + mass_msun)),
-        rates_per_yr: None,
-        barycenter: false,
-        n_calibration_deg_yr: 0.0,
-    };
-    let moons: Vec<orbits::Moon> = sky
-        .moons
-        .iter()
-        .enumerate()
-        .map(|(k, m)| orbits::Moon {
-            name: format!("{name}-m{}", k + 1),
-            parent: name.clone(),
-            a_km: m.a_m / 1000.0,
-            e: m.eccentricity,
-            i_deg: math::to_deg(m.inclination_rad),
-            l_deg: math::to_deg(m.m0 + m.argp + m.node0).rem_euclid(360.0),
-            varpi_deg: math::to_deg(m.argp + m.node0).rem_euclid(360.0),
-            node_deg: math::to_deg(m.node0).rem_euclid(360.0),
-            mass_kg: m.mass_ratio * mass_kg,
-            radius_km: m.radius_m / 1000.0,
-            varpi_rate_deg_yr: 0.0,
-            node_rate_deg_yr: 0.0,
-            n_deg_yr: None,
-            born_yr: None,
-            phase_nominal: false,
-            a_dot_km_per_yr: 0.0,
-        })
-        .collect();
-    let rotation_h = sky.spin.sidereal_s / 3600.0;
-    let obliquity = math::to_deg(sky.planet.obliquity_rad);
-    let ellipticity = orbits::spin_ellipticity(mass_kg, b.radius_km, rotation_h);
-    let moon_rows: Vec<(f64, f64, f64)> = moons.iter().map(|m| (m.mass_kg, m.a_km, m.e)).collect();
-    let alpha = orbits::secular::precession_constant(
-        star_mass,
-        b.a_au,
-        rotation_h,
-        ellipticity,
-        &moon_rows,
-        mass_kg,
-    );
-    let hz = math::sqrt(res.far.star.luminosity_sun.max(1e-12));
-    let secular = SecularModel::build(
-        &orbits::secular_inputs(std::slice::from_ref(&planet)),
-        star_mass,
-        None,
-        0.0,
-    );
-    StarSystem {
-        schema: orbits::system::SCHEMA,
-        seed: None,
-        name: format!("S{:016x}", res.far.planet_id),
-        star: orbits::Star {
-            mass_msun: st.mass_msun,
-            radius_km: res.far.star.radius_sun * oc::RSUN_KM,
-            luminosity_lsun: res.far.star.luminosity_sun,
-            teff_k: Some(res.far.star.teff_k),
-            age_yr: Some(res.star.age_gyr * 1e9),
-            host: Some(res.star.host.clone()),
-            epoch_cosmic_yr: Some(res.star.snapshot_yr),
-        },
-        planets: vec![planet],
-        moons,
-        home: name.clone(),
-        spin: Spin {
-            planet: name,
-            obliquity_deg: obliquity,
-            precession_arcsec_yr: alpha * math::cos(math::to_rad(obliquity)),
-            pole_longitude_deg: 360.0 * s.unit("pole"),
-            rotation_h,
-        },
-        belts: orbits::default_belts(2.06 * hz, 3.27 * hz, 5.2 * hz, b.a_au),
-        events: Vec::new(),
-        secular,
-        segments: Vec::new(),
-        generation_attempt: None,
-        stable_secular: None,
-        removed_small_bodies: Vec::new(),
-    }
-}
-
 /// Assemble the model of a planet. Fails with `NoSky` for the rare planet whose star or orbit is
 /// outside the sky model's ranges.
 pub fn assemble(cosmos: &PlanetCosmosService, r: &PlanetRef) -> CosmosResult<PlanetModel> {
@@ -285,10 +179,8 @@ pub fn assemble(cosmos: &PlanetCosmosService, r: &PlanetRef) -> CosmosResult<Pla
         .ok_or_else(|| CosmosError::NoSky(res.sky_error.clone().unwrap_or_default()))?;
     let surface = cosmos.try_planet(r)?;
     let planet = surface.planet.clone();
-    let system = match &res.orbits {
-        Some(s) => s.clone(),
-        None => mirror_system(r.seed, &res, &sky),
-    };
+    let system =
+        (res.orbits.clone()).ok_or_else(|| CosmosError::NoSky("no orbit system".into()))?;
     let calendar = Calendar::new(&sky, CalendarConfig::default());
     let weather = weather_engine(r.seed, &planet, &sky, &calendar)?;
     let conditions = cosmos.try_conditions(r)?;

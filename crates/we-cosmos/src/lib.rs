@@ -27,8 +27,13 @@ pub mod habitat;
 pub mod life;
 pub mod service;
 
-pub use address::{distance_ly, fanout, first_path, planet_id, position, stars_within, validate, CosmicPos, Level, Path};
-pub use assembly::{assemble, CataclysmPlanet, ModelFingerprints, PlanetMaterialized, PlanetModel, KIND_AUDIENCES};
+pub use address::{
+    distance_ly, fanout, first_path, planet_id, position, stars_within, validate, CosmicPos, Level,
+    Path,
+};
+pub use assembly::{
+    assemble, CataclysmPlanet, ModelFingerprints, PlanetMaterialized, PlanetModel, KIND_AUDIENCES,
+};
 pub use chain::{system_star, ChartFailure, Origin, Resolved, SystemStar};
 pub use error::{CosmosError, CosmosResult};
 pub use habitat::{life_span, life_span_with, HabitatOptions, LifeSpan};
@@ -40,6 +45,7 @@ use we_core::rng::Domain;
 /// RNG domains of this crate (`"cosmos.<purpose>"`, ARCHITECTURE.md 5.3).
 pub const DOMAINS: &[Domain] = &[
     address::FANOUT_DOMAIN,
+    address::GALAXY_DOMAIN,
     address::STAR_MAP_DOMAIN,
     address::STAR_CELL_DOMAIN,
     address::POS_DOMAIN,
@@ -51,7 +57,6 @@ pub const DOMAINS: &[Domain] = &[
     chain::SKY_DOMAIN,
     chain::CHART_DOMAIN,
     assembly::WEATHER_DOMAIN,
-    assembly::ORBIT_DOMAIN,
     life::species::LIFE_WORLD_DOMAIN,
     life::species::LIFE_MIND_DOMAIN,
     life::species::LIFE_COUNT_DOMAIN,
@@ -63,15 +68,30 @@ pub const DOMAINS: &[Domain] = &[
     life::species::YOUNG_BODY_DOMAIN,
 ];
 
-
 #[cfg(test)]
 mod tests {
     #[test]
     fn domains_and_kinds_are_unique() {
-        let all = [super::DOMAINS, we_core::DOMAINS, we_astro::DOMAINS, we_sky::DOMAINS, we_planet::DOMAINS, we_contracts::DOMAINS];
+        let all = [
+            super::DOMAINS,
+            we_core::DOMAINS,
+            we_astro::DOMAINS,
+            we_sky::DOMAINS,
+            we_planet::DOMAINS,
+            we_contracts::DOMAINS,
+        ];
         assert_eq!(we_core::rng::assert_unique_domains(&all), Ok(()));
         assert!(super::DOMAINS.iter().all(|d| d.0.starts_with("cosmos.")));
-        assert_eq!(we_core::event::check_kinds(&[super::KIND_AUDIENCES, we_core::event::KIND_AUDIENCES, we_astro::KIND_AUDIENCES]), Ok(()));
-        assert!(super::KIND_AUDIENCES.iter().all(|(k, _)| k.starts_with("cosmos.")));
+        assert_eq!(
+            we_core::event::check_kinds(&[
+                super::KIND_AUDIENCES,
+                we_core::event::KIND_AUDIENCES,
+                we_astro::KIND_AUDIENCES
+            ]),
+            Ok(())
+        );
+        assert!(super::KIND_AUDIENCES
+            .iter()
+            .all(|(k, _)| k.starts_with("cosmos.")));
     }
 }

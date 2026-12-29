@@ -13,7 +13,9 @@
 use crate::error::{CosmosError, CosmosResult};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
-use std::sync::OnceLock;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock, PoisonError};
+use we_astro::orbits::PlanetKind;
 use we_astro::stars::{growth, MatterHistory};
 use we_contracts::world::PlanetRef;
 use we_core::canon::Wide;
@@ -95,8 +97,9 @@ pub const STARS: u64 = STAR_CELLS;
 pub const STATES: u64 = 64;
 /// Places per district (d8).
 pub const PLACES: u64 = 8;
-/// Hashed fan-out bounds (inclusive): planets per star, cities per state, districts per city.
-pub const PLANETS_RANGE: (u64, u64) = (1, 12);
+/// Numbers a planet of a star may have; how many it has follows from its disk ([`crate::chain::system_of`]).
+pub const PLANETS: u64 = 64;
+/// Hashed fan-out bounds (inclusive): cities per state, districts per city.
 pub const CITIES_RANGE: (u64, u64) = (3, 12);
 pub const DISTRICTS_RANGE: (u64, u64) = (4, 20);
 
@@ -175,7 +178,7 @@ pub fn fanout(seed: WorldSeed, path: &[u64]) -> u64 {
         1 => CLUSTERS,
         2 => GALAXIES,
         3 => galaxy(seed, [path[0], path[1], path[2]]).map_or(0, |g| g.stars),
-        4 => hashed(PLANETS_RANGE),
+        4 => PLANETS,
         5 => STATES,
         6 => hashed(CITIES_RANGE),
         7 => hashed(DISTRICTS_RANGE),
@@ -489,8 +492,19 @@ pub fn check_ref(r: &PlanetRef) -> CosmosResult<[u64; 5]> {
 }
 
 /// The designated first world of a seed (s02 3.9 first_path): a keyed pick of a star among all stars, so a galaxy of many
-/// stars is hit more often than a small one, and of one of the star's planets.
+/// stars is hit more often than a small one, and of one of the star's planets with ground.
 pub fn first_path(seed: WorldSeed) -> [u64; 5] {
+    static KEPT: Mutex<BTreeMap<u64, [u64; 5]>> = Mutex::new(BTreeMap::new());
+    let lock = || KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(hit) = lock().get(&seed.0) {
+        return *hit;
+    }
+    let path = drawn_first_path(seed);
+    lock().insert(seed.0, path);
+    path
+}
+
+fn drawn_first_path(seed: WorldSeed) -> [u64; 5] {
     let k = Stream::root(seed).domain(FIRST_WORLD_DOMAIN);
     let mut last = [0; 5];
     for n in 0..4096u64 {
@@ -501,8 +515,19 @@ pub fn first_path(seed: WorldSeed) -> [u64; 5] {
         ];
         let star = k.u64(("z", n)) % STARS;
         let system = [at[0], at[1], at[2], star];
-        if star < fanout(seed, &at) {
-            let p = k.u64(("p", n)) % fanout(seed, &system).max(1);
+        if star >= fanout(seed, &at) {
+            continue;
+        }
+        let Ok(found) = crate::chain::system_of(seed, &system) else {
+            continue;
+        };
+        let solid: Vec<u64> = (found.1.iter())
+            .flat_map(|s| s.planets.iter().zip(0u64..))
+            .filter(|(p, _)| p.kind == PlanetKind::Rocky)
+            .map(|(_, i)| i)
+            .collect();
+        if !solid.is_empty() {
+            let p = solid[(k.u64(("p", n)) % solid.len() as u64) as usize];
             last = [at[0], at[1], at[2], star, p];
             break;
         }
