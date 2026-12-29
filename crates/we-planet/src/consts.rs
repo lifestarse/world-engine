@@ -12,7 +12,7 @@
 /// `L = R^2 (Teff/5772)^4`. 5: values of the planet instead of the Earth's: the lapse rate is g/cp of
 /// the planet's own air (wet: 2/3 of it), the perihelion is a property of the orbit (its own stream
 /// or an override) and `gravity_g` counts in the standard gravity `we_core::units::G0`.
-pub const MODEL_VERSION: u32 = 5;
+pub const MODEL_VERSION: u32 = 6;
 /// Gravitational constant, m3 kg-1 s-2 (model value, s03 2.1).
 pub const G: f64 = 6.674e-11;
 /// Stefan-Boltzmann constant, W m-2 K-4.

@@ -910,10 +910,6 @@ pub fn oracles(
     epoch: Epoch,
 ) -> (WorldOracles, Vec<String>) {
     let mut gaps = Vec::new();
-    if let Some(f) = d.model.as_ref().and_then(|m| m.forced.as_ref()) {
-        // No attempt of the charted search gave a usable planet: air and water were set by hand.
-        gaps.push(format!("world.genesis.forced_planet:{f}"));
-    }
     if let (None, Some(id)) = (&d.model, d.species.filter(|s| *s != HUMAN_ID)) {
         // A world without a planet has no biosphere to read the species from.
         gaps.push(format!(

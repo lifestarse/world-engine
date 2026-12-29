@@ -71,6 +71,9 @@ pub struct StarsConfig {
     pub neighbourhood_epoch_yr: Option<f64>,
     /// \[NEW\] (p1 8.8) binary companions of local stars (Raghavan et al. 2010 fractions).
     pub binary_companions: bool,
+    /// \[NEW\] How strongly dark matter turns into ordinary energy where something asks it to; 0 = never, as far as
+    /// is known of the real universe. Only 0 is taken: no law of such an exchange exists in this build.
+    pub dark_coupling: f64,
 }
 
 impl Default for StarsConfig {
@@ -94,6 +97,7 @@ impl Default for StarsConfig {
             flash_model: FlashModel::RemnantBins,
             neighbourhood_epoch_yr: Some(2.5e8),
             binary_companions: true,
+            dark_coupling: 0.0,
         }
     }
 }
@@ -128,6 +132,16 @@ impl Validate for StarsConfig {
             ("metallicity", self.metallicity),
             ("neighbours_naked_eye", self.neighbours_naked_eye),
         ];
+        if self.dark_coupling != 0.0 {
+            out.push(ConfigError::new(
+                "dark_coupling",
+                InvalidReason::OutOfRange {
+                    lo: 0.0,
+                    hi: 0.0,
+                    got: self.dark_coupling,
+                },
+            ));
+        }
         for (k, v) in non_neg {
             if !v.is_finite() {
                 out.push(ConfigError::new(k, InvalidReason::NonFinite));
@@ -156,7 +170,14 @@ impl Validate for StarsConfig {
             if !v.is_finite() {
                 out.push(ConfigError::new(k, InvalidReason::NonFinite));
             } else if v <= 0.0 {
-                out.push(ConfigError::new(k, InvalidReason::OutOfRange { lo: 0.0, hi: f64::MAX, got: v }));
+                out.push(ConfigError::new(
+                    k,
+                    InvalidReason::OutOfRange {
+                        lo: 0.0,
+                        hi: f64::MAX,
+                        got: v,
+                    },
+                ));
             }
         }
         out
@@ -177,7 +198,11 @@ pub struct Observer {
 
 impl Default for Observer {
     fn default() -> Observer {
-        Observer { galactocentric_pc: 8000.0, azimuth_deg: 0.0, z_pc: 0.0 }
+        Observer {
+            galactocentric_pc: 8000.0,
+            azimuth_deg: 0.0,
+            z_pc: 0.0,
+        }
     }
 }
 
@@ -191,18 +216,27 @@ impl Observer {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn defaults_validate_and_unknown_keys_fail() {
         assert!(StarsConfig::default().validated().is_ok());
-        let bad = StarsConfig { relaxation_yr: 0.0, ..StarsConfig::default() };
+        let bad = StarsConfig {
+            relaxation_yr: 0.0,
+            ..StarsConfig::default()
+        };
         assert!(bad.validated().is_err());
-        let neg = StarsConfig { metallicity: -1.0, ..StarsConfig::default() };
+        let neg = StarsConfig {
+            metallicity: -1.0,
+            ..StarsConfig::default()
+        };
         assert!(neg.validated().is_err());
-        let ok_zero = StarsConfig { sfr_now_msun_yr: 0.0, proton_lifetime_yr: None, ..StarsConfig::default() };
+        let ok_zero = StarsConfig {
+            sfr_now_msun_yr: 0.0,
+            proton_lifetime_yr: None,
+            ..StarsConfig::default()
+        };
         assert!(ok_zero.validated().is_ok());
         let j = r#"{"no_such_key": 1}"#;
         assert!(serde_json::from_str::<StarsConfig>(j).is_err());

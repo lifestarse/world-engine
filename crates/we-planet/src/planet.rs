@@ -21,8 +21,8 @@ use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 use we_core::canon::{self, Hash128};
-use we_core::math;
 use we_core::id::CellId;
+use we_core::math;
 use we_core::math::round_to;
 use we_core::store::Dense;
 
@@ -180,7 +180,13 @@ impl Deref for Planet {
 
 impl Clone for Planet {
     fn clone(&self) -> Planet {
-        Planet { data: self.data.clone(), grid: self.grid.clone(), caches: RefineCaches::new(self.caches.law), fp: OnceLock::new(), euler: OnceLock::new() }
+        Planet {
+            data: self.data.clone(),
+            grid: self.grid.clone(),
+            caches: RefineCaches::new(self.caches.law),
+            fp: OnceLock::new(),
+            euler: OnceLock::new(),
+        }
     }
 }
 
@@ -315,24 +321,58 @@ struct FullFile {
     planet: PlanetData,
 }
 
+/// [NEW] The key of the draws of star, body, inside and air ([`PlanetOverrides::redraw`]).
+fn drawn_id(planet_id: u64, ov: &PlanetOverrides) -> u64 {
+    let n = u64::from(ov.redraw.unwrap_or(0));
+    planet_id ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+}
+
 /// Star, body, interior and atmosphere: the one computation shared by `describe` and `generate`.
-pub fn physics(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<(Star, Body, Interior, Atmosphere), PlanetError> {
-    let star = make_star(&mut stream(seed, planet_id, names::STAR), ov);
-    let perihelion = draw_perihelion(&mut stream(seed, planet_id, names::PERIHELION));
-    let body = make_body(&mut stream(seed, planet_id, names::PLANET), &star, perihelion, ov)?;
-    let inner = make_interior(&mut stream(seed, planet_id, names::INTERIOR), &star, &body, ov);
-    let atm = make_atmosphere(&mut stream(seed, planet_id, names::ATMOSPHERE), &star, &body, &inner, ov);
+pub fn physics(
+    seed: u64,
+    planet_id: u64,
+    ov: &PlanetOverrides,
+) -> Result<(Star, Body, Interior, Atmosphere), PlanetError> {
+    let star = make_star(&mut stream(seed, drawn_id(planet_id, ov), names::STAR), ov);
+    let perihelion = draw_perihelion(&mut stream(
+        seed,
+        drawn_id(planet_id, ov),
+        names::PERIHELION,
+    ));
+    let body = make_body(
+        &mut stream(seed, drawn_id(planet_id, ov), names::PLANET),
+        &star,
+        perihelion,
+        ov,
+    )?;
+    let inner = make_interior(
+        &mut stream(seed, drawn_id(planet_id, ov), names::INTERIOR),
+        &star,
+        &body,
+        ov,
+    );
+    let atm = make_atmosphere(
+        &mut stream(seed, drawn_id(planet_id, ov), names::ATMOSPHERE),
+        &star,
+        &body,
+        &inner,
+        ov,
+    );
     Ok((star, body, inner, atm))
 }
 
 /// Cheapest tier (star + body only). False guarantees `atmosphere.life == false`.
 pub fn may_have_life(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<bool, PlanetError> {
     ov.validate()?;
-    let star = make_star(&mut stream(seed, planet_id, names::STAR), ov);
+    let star = make_star(&mut stream(seed, drawn_id(planet_id, ov), names::STAR), ov);
     let body = make_body(
-        &mut stream(seed, planet_id, names::PLANET),
+        &mut stream(seed, drawn_id(planet_id, ov), names::PLANET),
         &star,
-        draw_perihelion(&mut stream(seed, planet_id, names::PERIHELION)),
+        draw_perihelion(&mut stream(
+            seed,
+            drawn_id(planet_id, ov),
+            names::PERIHELION,
+        )),
         ov,
     )?;
     if body.flux_earth >= 1.107 {
@@ -346,7 +386,14 @@ pub fn may_have_life(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<
 pub fn describe(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<FarCard, PlanetError> {
     ov.validate()?;
     let (star, body, interior, atmosphere) = physics(seed, planet_id, ov)?;
-    Ok(FarCard { seed, planet_id, star, body, interior, atmosphere })
+    Ok(FarCard {
+        seed,
+        planet_id,
+        star,
+        body,
+        interior,
+        atmosphere,
+    })
 }
 
 /// Generate a full planet from `(seed, planet_id, overrides)`.
@@ -357,7 +404,15 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
     let n = g.n;
     let area = body.area_km2;
     let noise = Noise::new(&mut stream(seed, planet_id, names::RELIEF_NOISE));
-    let rel = make_relief(&g, &mut stream(seed, planet_id, names::RELIEF), &noise, &body, &interior, &star, ov);
+    let rel = make_relief(
+        &g,
+        &mut stream(seed, planet_id, names::RELIEF),
+        &noise,
+        &body,
+        &interior,
+        &star,
+        ov,
+    );
     let sl = apply_sea_level(&g, &rel.h, area, atm.surface_water_km3);
     let sea = sl.sea;
     let mut h = sl.h;
@@ -366,7 +421,9 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
     let mut clim = make_climate(&g, &body, &atm, &h, &sea, interior.heat_flow_w_m2);
     let t_boil = atm.t_boil_k;
     // s03 3.13, with the [NEW] monthly columns of 8.5: the warmest of mean, solstices and months
-    let hot: Vec<bool> = (0..n).map(|i| !sea[i] && clim.warmest(i) >= t_boil).collect();
+    let hot: Vec<bool> = (0..n)
+        .map(|i| !sea[i] && clim.warmest(i) >= t_boil)
+        .collect();
     for i in 0..n {
         if hot[i] {
             clim.precip[i] = 0.0;
@@ -378,7 +435,11 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
         &g,
         &h,
         &sea,
-        &WaterInputs { precip: &clim.precip, pet: &clim.pet, runoff: &clim.runoff },
+        &WaterInputs {
+            precip: &clim.precip,
+            pet: &clim.pet,
+            runoff: &clim.runoff,
+        },
         area,
         wet,
         &hot,
@@ -420,7 +481,18 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
     );
     let plants = atm.land_plants;
     let biome: Vec<Biome> = (0..n)
-        .map(|i| classify_biome(clim.tm[i] - 273.15, clim.precip[i], plants, ice[i], sea[i], hyd.lake[i] >= 0, wetland[i], h[i]))
+        .map(|i| {
+            classify_biome(
+                clim.tm[i] - 273.15,
+                clim.precip[i],
+                plants,
+                ice[i],
+                sea[i],
+                hyd.lake[i] >= 0,
+                wetland[i],
+                h[i],
+            )
+        })
         .collect();
     let (mut seas, sea_id, mut conts, land_id) = seas_and_land(&g, &sea, &h, &ice, area);
     // [NEW] productivity and soil
@@ -469,7 +541,8 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
         c.area_km2 = round_to(c.area_km2, 1);
         c.max_elev_m = round_to(c.max_elev_m, 1);
     }
-    let r12 = |a: &[f64; 12], f: &dyn Fn(f64) -> f64| -> [f64; 12] { std::array::from_fn(|m| f(a[m])) };
+    let r12 =
+        |a: &[f64; 12], f: &dyn Fn(f64) -> f64| -> [f64; 12] { std::array::from_fn(|m| f(a[m])) };
     let columns = Columns {
         elev_m: rcol(&h, 1),
         surface_m: rcol(&hyd.surface, 1),
@@ -490,8 +563,16 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
         t_mean_c: ccol(&clim.tm),
         t_north_summer_c: ccol(&clim.t_north_summer),
         t_south_summer_c: ccol(&clim.t_south_summer),
-        t_month_c: col(clim.months.iter().map(|a| r12(a, &|x| round_to(x - 273.15, 2))).collect()),
-        precip_share: col(clim.precip_share.iter().map(|a| r12(a, &|x| round_to(x, 4))).collect()),
+        t_month_c: col(clim
+            .months
+            .iter()
+            .map(|a| r12(a, &|x| round_to(x - 273.15, 2)))
+            .collect()),
+        precip_share: col(clim
+            .precip_share
+            .iter()
+            .map(|a| r12(a, &|x| round_to(x, 4)))
+            .collect()),
         precip_mm: rcol(&clim.precip, 1),
         pet_mm: rcol(&clim.pet, 1),
         runoff_mm: rcol(&clim.runoff, 1),
@@ -540,7 +621,11 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
 pub(crate) fn debug_validate(planet: &Planet) {
     #[cfg(all(debug_assertions, feature = "debug-validate"))]
     {
-        let bad: Vec<crate::validate::Violation> = planet.validate().into_iter().filter(|v| !v.is_plausibility()).collect();
+        let bad: Vec<crate::validate::Violation> = planet
+            .validate()
+            .into_iter()
+            .filter(|v| !v.is_plausibility())
+            .collect();
         assert!(
             bad.is_empty(),
             "we-planet: generated planet (seed {}, planet {}) violates s03 3.24: {:?}",
@@ -605,11 +690,14 @@ impl Planet {
         }
         let g = grid(data.subdiv);
         if !data.columns.len_ok(g.n) {
-            return Err(PlanetError::Decode("column length does not match the grid".into()));
+            return Err(PlanetError::Decode(
+                "column length does not match the grid".into(),
+            ));
         }
         let n = g.n as i64;
         let c = &data.columns;
-        let idx_ok = |v: &Col<i32>, hi: i64| v.as_slice().iter().all(|&x| x >= -1 && i64::from(x) < hi);
+        let idx_ok =
+            |v: &Col<i32>, hi: i64| v.as_slice().iter().all(|&x| x >= -1 && i64::from(x) < hi);
         if !idx_ok(&c.next, n)
             || !idx_ok(&c.lake, data.lakes.len() as i64)
             || !idx_ok(&c.river, data.rivers.len() as i64)
@@ -618,15 +706,33 @@ impl Planet {
         {
             return Err(PlanetError::Decode("index column out of range".into()));
         }
-        let cells_ok = data.rivers.iter().all(|r| !r.course.is_empty() && r.course.iter().all(|&x| i64::from(x) < n))
-            && data.lakes.iter().all(|l| l.cells.iter().all(|&x| i64::from(x) < n))
-            && data.seas.iter().all(|s| s.cells.iter().all(|&x| i64::from(x) < n))
-            && data.continents.iter().all(|s| s.cells.iter().all(|&x| i64::from(x) < n));
+        let cells_ok = data
+            .rivers
+            .iter()
+            .all(|r| !r.course.is_empty() && r.course.iter().all(|&x| i64::from(x) < n))
+            && data
+                .lakes
+                .iter()
+                .all(|l| l.cells.iter().all(|&x| i64::from(x) < n))
+            && data
+                .seas
+                .iter()
+                .all(|s| s.cells.iter().all(|&x| i64::from(x) < n))
+            && data
+                .continents
+                .iter()
+                .all(|s| s.cells.iter().all(|&x| i64::from(x) < n));
         if !cells_ok {
             return Err(PlanetError::Decode("record cell out of range".into()));
         }
         let law = ChannelLaw::for_year(data.body.year_days);
-        Ok(Planet { data, grid: g, caches: RefineCaches::new(law), fp: OnceLock::new(), euler: OnceLock::new() })
+        Ok(Planet {
+            data,
+            grid: g,
+            caches: RefineCaches::new(law),
+            fp: OnceLock::new(),
+            euler: OnceLock::new(),
+        })
     }
 
     /// The stored data.
@@ -677,10 +783,15 @@ impl Planet {
     pub fn plate_eulers(&self) -> &[[f64; 3]] {
         self.euler.get_or_init(|| {
             let s = math::to_rad(PLATE_POLE_DEG_MYR) / 1.0e6;
-            crate::relief::plate_poles(self.data.seed, self.data.planet_id, self.grid.n, self.data.n_plates)
-                .into_iter()
-                .map(|w| [w[0] * s, w[1] * s, w[2] * s])
-                .collect()
+            crate::relief::plate_poles(
+                self.data.seed,
+                self.data.planet_id,
+                self.grid.n,
+                self.data.n_plates,
+            )
+            .into_iter()
+            .map(|w| [w[0] * s, w[1] * s, w[2] * s])
+            .collect()
         })
     }
 
@@ -703,7 +814,11 @@ impl Planet {
             .filter(|(_, &v)| v >= VOLCANO_LISTED)
             .map(|(i, &v)| Volcano {
                 cell: i as u32,
-                kind: if v >= VOLCANO_CALDERA { VolcanoKind::Caldera } else { VolcanoKind::Shield },
+                kind: if v >= VOLCANO_CALDERA {
+                    VolcanoKind::Caldera
+                } else {
+                    VolcanoKind::Shield
+                },
                 strength: v,
             })
             .collect();
@@ -713,7 +828,10 @@ impl Planet {
 
     /// Any sea cell.
     pub fn has_sea(&self) -> bool {
-        *self.caches.has_sea.get_or_init(|| self.data.columns.sea.as_slice().iter().any(|&s| s))
+        *self
+            .caches
+            .has_sea
+            .get_or_init(|| self.data.columns.sea.as_slice().iter().any(|&s| s))
     }
 
     /// The far card of this planet (same numbers as `describe`).
@@ -769,7 +887,10 @@ impl Planet {
             WorldType::Terran
         };
         let fold = |v: &Col<f64>, mx: bool| {
-            v.as_slice().iter().copied().fold(if mx { f64::NEG_INFINITY } else { f64::INFINITY }, |a, b| if mx { a.max(b) } else { a.min(b) })
+            v.as_slice().iter().copied().fold(
+                if mx { f64::NEG_INFINITY } else { f64::INFINITY },
+                |a, b| if mx { a.max(b) } else { a.min(b) },
+            )
         };
         PlanetCard {
             seed: self.data.seed,
@@ -796,7 +917,10 @@ impl Planet {
                 t_min_c: fold(&c.t_mean_c, false),
                 t_max_c: fold(&c.t_mean_c, true),
                 land_precip_mm: land_precip,
-                biomes: biomes.into_iter().map(|(k, v)| (k, round_to(v, 4))).collect(),
+                biomes: biomes
+                    .into_iter()
+                    .map(|(k, v)| (k, round_to(v, 4)))
+                    .collect(),
             },
         }
     }
@@ -846,7 +970,10 @@ impl Planet {
             biome: c.biome[id],
             resources: self.resources_at_unchecked(iu),
             npp_g_m2_y: c.npp_g_m2_y[id],
-            soil: Soil { texture: c.soil_texture[id], depth_m: c.soil_depth_m[id] },
+            soil: Soil {
+                texture: c.soil_texture[id],
+                depth_m: c.soil_depth_m[id],
+            },
             endorheic: c.endorheic[id],
         })
     }
@@ -888,7 +1015,9 @@ impl Planet {
 
     /// 128-bit content fingerprint: BLAKE2b-128 over canonical JSON of all planet data (memoized).
     pub fn fingerprint(&self) -> Hash128 {
-        *self.fp.get_or_init(|| canon::Fingerprint::fingerprint(&self.data))
+        *self
+            .fp
+            .get_or_init(|| canon::Fingerprint::fingerprint(&self.data))
     }
 
     /// Recipe format.
@@ -909,7 +1038,10 @@ impl Planet {
             return Err(PlanetError::Decode(format!("format {}", r.format)));
         }
         if r.version != MODEL_VERSION {
-            return Err(PlanetError::VersionMismatch { found: r.version, expected: MODEL_VERSION });
+            return Err(PlanetError::VersionMismatch {
+                found: r.version,
+                expected: MODEL_VERSION,
+            });
         }
         let p = generate(r.seed, r.planet_id, &r.overrides)?;
         if p.fingerprint() != r.fingerprint {
@@ -930,24 +1062,32 @@ impl Planet {
             fingerprint: Hash128,
             planet: &'a PlanetData,
         }
-        let v = FullRef { format: "full", fingerprint: self.fingerprint(), planet: &self.data };
+        let v = FullRef {
+            format: "full",
+            fingerprint: self.fingerprint(),
+            planet: &self.data,
+        };
         canon::to_canon_bytes(&v).map_err(|e| PlanetError::Encode(e.to_string()))
     }
 
     /// Load the full format: checks the version and the fingerprint.
     pub fn from_full_bytes(b: &[u8]) -> Result<Planet, PlanetError> {
-        let f: FullFile = serde_json::from_slice(b).map_err(|e| PlanetError::Decode(e.to_string()))?;
+        let f: FullFile =
+            serde_json::from_slice(b).map_err(|e| PlanetError::Decode(e.to_string()))?;
         if f.format != "full" {
             return Err(PlanetError::Decode(format!("format {}", f.format)));
         }
         if f.planet.version != MODEL_VERSION {
-            return Err(PlanetError::VersionMismatch { found: f.planet.version, expected: MODEL_VERSION });
+            return Err(PlanetError::VersionMismatch {
+                found: f.planet.version,
+                expected: MODEL_VERSION,
+            });
         }
-        let fp = canon::Fingerprint::try_fingerprint(&f.planet).map_err(|e| PlanetError::Decode(e.to_string()))?;
+        let fp = canon::Fingerprint::try_fingerprint(&f.planet)
+            .map_err(|e| PlanetError::Decode(e.to_string()))?;
         if fp != f.fingerprint {
             return Err(PlanetError::FingerprintMismatch);
         }
         Planet::from_data(f.planet)
     }
 }
-

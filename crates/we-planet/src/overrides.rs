@@ -25,6 +25,10 @@ pub struct PlanetOverrides {
     /// 2..=7, default 5; cells n = 10*4^subdiv + 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subdiv: Option<u8>,
+    /// [NEW] Which draw of star, body, inside and air this is; none or 0 = the first. A search that turns a planet down
+    /// asks for the next draw; the relief stays that of the planet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redraw: Option<u32>,
     /// Msun, 0.08..=8.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub star_mass: Option<f64>,
@@ -34,6 +38,9 @@ pub struct PlanetOverrides {
     /// [Fe/H] dex, -2.0..=1.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feh: Option<f64>,
+    /// [NEW] The matter of the star by element; without it the Sun's, scaled by `feh`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub star_matter: Option<crate::matter::StarMatter>,
     /// AU, 0.01..=100.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub a_au: Option<f64>,
@@ -124,9 +131,11 @@ pub const RANGES: &[(&str, f64, f64)] = &[
 /// Every key the model knows.
 pub const KEYS: &[&str] = &[
     "subdiv",
+    "redraw",
     "star_mass",
     "age_gyr",
     "feh",
+    "star_matter",
     "a_au",
     "eccentricity",
     "mass",
@@ -151,14 +160,22 @@ pub const KEYS: &[&str] = &[
 ];
 
 fn range_of(key: &'static str) -> (f64, f64) {
-    RANGES.iter().find(|r| r.0 == key).map_or((f64::NEG_INFINITY, f64::INFINITY), |r| (r.1, r.2))
+    RANGES
+        .iter()
+        .find(|r| r.0 == key)
+        .map_or((f64::NEG_INFINITY, f64::INFINITY), |r| (r.1, r.2))
 }
 
 fn check(key: &'static str, v: Option<f64>) -> Result<(), PlanetError> {
     if let Some(x) = v {
         let (lo, hi) = range_of(key);
         if !x.is_finite() || x < lo || x > hi {
-            return Err(PlanetError::OutOfRange { key, lo, hi, got: x });
+            return Err(PlanetError::OutOfRange {
+                key,
+                lo,
+                hi,
+                got: x,
+            });
         }
     }
     Ok(())
@@ -182,7 +199,10 @@ impl PlanetOverrides {
             rotation_h: Some(23.934),
             obliquity: Some(23.44),
             perihelion_deg: Some(283.0),
-            moons: Some(vec![MoonSpec { mass_ratio: 0.0123, dist_r: 60.3 }]),
+            moons: Some(vec![MoonSpec {
+                mass_ratio: 0.0123,
+                dist_r: 60.3,
+            }]),
             tectonics: Some(true),
             photosynthesis: Some(true),
             o2_bar: Some(0.2095),
@@ -197,7 +217,10 @@ impl PlanetOverrides {
 
     /// The Earth preset at another subdivision.
     pub fn earth_at(subdiv: u8) -> PlanetOverrides {
-        PlanetOverrides { subdiv: Some(subdiv), ..PlanetOverrides::earth() }
+        PlanetOverrides {
+            subdiv: Some(subdiv),
+            ..PlanetOverrides::earth()
+        }
     }
 
     /// The subdivision level in effect (default 5).
@@ -219,6 +242,11 @@ impl PlanetOverrides {
         check("star_mass", self.star_mass)?;
         check("age_gyr", self.age_gyr)?;
         check("feh", self.feh)?;
+        if self.star_matter.is_some_and(|m| !m.is_sane()) {
+            return Err(PlanetError::BadType {
+                key: "star_matter".into(),
+            });
+        }
         check("a_au", self.a_au)?;
         check("eccentricity", self.eccentricity)?;
         check("mass", self.mass)?;
@@ -238,19 +266,33 @@ impl PlanetOverrides {
         if let Some(k) = self.n_plates {
             let hi = cells_for(subdiv).min(64) as u32;
             if k < 1 || k > hi {
-                return Err(PlanetError::OutOfRange { key: "n_plates", lo: 1.0, hi: f64::from(hi), got: f64::from(k) });
+                return Err(PlanetError::OutOfRange {
+                    key: "n_plates",
+                    lo: 1.0,
+                    hi: f64::from(hi),
+                    got: f64::from(k),
+                });
             }
         }
         if let Some(moons) = &self.moons {
             for (index, m) in moons.iter().enumerate() {
                 if !m.mass_ratio.is_finite() || !m.dist_r.is_finite() {
-                    return Err(PlanetError::BadMoon { index, reason: "moon parameters must be finite" });
+                    return Err(PlanetError::BadMoon {
+                        index,
+                        reason: "moon parameters must be finite",
+                    });
                 }
                 if !(m.mass_ratio > 0.0 && m.mass_ratio <= 0.1) {
-                    return Err(PlanetError::BadMoon { index, reason: "mass_ratio must be in (0, 0.1]" });
+                    return Err(PlanetError::BadMoon {
+                        index,
+                        reason: "mass_ratio must be in (0, 0.1]",
+                    });
                 }
                 if !(m.dist_r > 1.0 && m.dist_r <= 1e4) {
-                    return Err(PlanetError::BadMoon { index, reason: "dist_r must be in (1, 10000]" });
+                    return Err(PlanetError::BadMoon {
+                        index,
+                        reason: "dist_r must be in (1, 10000]",
+                    });
                 }
             }
         }
@@ -261,8 +303,14 @@ impl PlanetOverrides {
     /// booleans are not numbers, `n_plates` and `subdiv` must be integers, `tectonics` and
     /// `photosynthesis` strictly boolean, each moon has exactly the two fields. Ranges are checked too.
     pub fn from_json(v: &Value) -> Result<PlanetOverrides, PlanetError> {
-        let obj = v.as_object().ok_or_else(|| PlanetError::BadType { key: String::new() })?;
-        let mut unknown: Vec<String> = obj.keys().filter(|k| !KEYS.contains(&k.as_str())).cloned().collect();
+        let obj = v
+            .as_object()
+            .ok_or_else(|| PlanetError::BadType { key: String::new() })?;
+        let mut unknown: Vec<String> = obj
+            .keys()
+            .filter(|k| !KEYS.contains(&k.as_str()))
+            .cloned()
+            .collect();
         if !unknown.is_empty() {
             unknown.sort();
             return Err(PlanetError::UnknownKey(unknown));
@@ -272,33 +320,54 @@ impl PlanetOverrides {
             match obj.get(key) {
                 None => Ok(None),
                 Some(Value::Number(n)) => {
-                    n.as_f64().map(Some).ok_or_else(|| PlanetError::BadType { key: key.to_string() })
+                    n.as_f64().map(Some).ok_or_else(|| PlanetError::BadType {
+                        key: key.to_string(),
+                    })
                 }
-                Some(_) => Err(PlanetError::BadType { key: key.to_string() }),
+                Some(_) => Err(PlanetError::BadType {
+                    key: key.to_string(),
+                }),
             }
         };
         let int = |key: &str| -> Result<Option<u64>, PlanetError> {
             match obj.get(key) {
                 None => Ok(None),
                 Some(Value::Number(n)) => {
-                    n.as_u64().map(Some).ok_or_else(|| PlanetError::BadType { key: key.to_string() })
+                    n.as_u64().map(Some).ok_or_else(|| PlanetError::BadType {
+                        key: key.to_string(),
+                    })
                 }
-                Some(_) => Err(PlanetError::BadType { key: key.to_string() }),
+                Some(_) => Err(PlanetError::BadType {
+                    key: key.to_string(),
+                }),
             }
         };
         let boolean = |key: &str| -> Result<Option<bool>, PlanetError> {
             match obj.get(key) {
                 None => Ok(None),
                 Some(Value::Bool(b)) => Ok(Some(*b)),
-                Some(_) => Err(PlanetError::BadType { key: key.to_string() }),
+                Some(_) => Err(PlanetError::BadType {
+                    key: key.to_string(),
+                }),
             }
         };
         if let Some(s) = int("subdiv")? {
             ov.subdiv = Some(u8::try_from(s).unwrap_or(u8::MAX));
         }
+        if let Some(n) = int("redraw")? {
+            ov.redraw = Some(u32::try_from(n).unwrap_or(u32::MAX));
+        }
         ov.star_mass = num("star_mass")?;
         ov.age_gyr = num("age_gyr")?;
         ov.feh = num("feh")?;
+        if let Some(m) = obj.get("star_matter") {
+            ov.star_matter =
+                Some(
+                    serde_json::from_value(m.clone()).map_err(|_| PlanetError::BadType {
+                        key: "star_matter".into(),
+                    })?,
+                );
+        }
         ov.a_au = num("a_au")?;
         ov.eccentricity = num("eccentricity")?;
         ov.mass = num("mass")?;
@@ -322,20 +391,35 @@ impl PlanetOverrides {
             ov.n_plates = Some(u32::try_from(k).unwrap_or(u32::MAX));
         }
         if let Some(m) = obj.get("moons") {
-            let list = m.as_array().ok_or_else(|| PlanetError::BadType { key: "moons".into() })?;
+            let list = m.as_array().ok_or_else(|| PlanetError::BadType {
+                key: "moons".into(),
+            })?;
             let mut out = Vec::with_capacity(list.len());
             for (index, item) in list.iter().enumerate() {
-                let o = item
-                    .as_object()
-                    .ok_or(PlanetError::BadMoon { index, reason: "a moon is an object" })?;
+                let o = item.as_object().ok_or(PlanetError::BadMoon {
+                    index,
+                    reason: "a moon is an object",
+                })?;
                 if o.len() != 2 || !o.contains_key("mass_ratio") || !o.contains_key("dist_r") {
-                    return Err(PlanetError::BadMoon { index, reason: "a moon needs exactly mass_ratio and dist_r" });
+                    return Err(PlanetError::BadMoon {
+                        index,
+                        reason: "a moon needs exactly mass_ratio and dist_r",
+                    });
                 }
                 let f = |k: &str| match o.get(k) {
-                    Some(Value::Number(n)) => n.as_f64().ok_or(PlanetError::BadMoon { index, reason: "not a number" }),
-                    _ => Err(PlanetError::BadMoon { index, reason: "moon parameters must be finite numbers" }),
+                    Some(Value::Number(n)) => n.as_f64().ok_or(PlanetError::BadMoon {
+                        index,
+                        reason: "not a number",
+                    }),
+                    _ => Err(PlanetError::BadMoon {
+                        index,
+                        reason: "moon parameters must be finite numbers",
+                    }),
                 };
-                out.push(MoonSpec { mass_ratio: f("mass_ratio")?, dist_r: f("dist_r")? });
+                out.push(MoonSpec {
+                    mass_ratio: f("mass_ratio")?,
+                    dist_r: f("dist_r")?,
+                });
             }
             ov.moons = Some(out);
         }

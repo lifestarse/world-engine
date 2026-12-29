@@ -102,7 +102,9 @@ impl Resource {
 }
 
 /// Plate-boundary kind nearest to a cell, numeric codes as listed (s03 2.2).
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Boundary {
     #[default]
@@ -225,8 +227,12 @@ pub enum RefineLevel {
 }
 
 impl RefineLevel {
-    pub const ALL: [RefineLevel; 4] =
-        [RefineLevel::Region, RefineLevel::District, RefineLevel::City, RefineLevel::Street];
+    pub const ALL: [RefineLevel; 4] = [
+        RefineLevel::Region,
+        RefineLevel::District,
+        RefineLevel::City,
+        RefineLevel::Street,
+    ];
     /// Sample spacing, km: 20 / 2.5 / 0.3 / 0.01.
     pub fn spacing_km(self) -> f64 {
         match self {
@@ -314,7 +320,12 @@ impl Composition {
     /// Divide by the sum and round each fraction to 4 decimals (Python `_norm`).
     pub fn normalize(parts: &[(Oxide, f64)]) -> Composition {
         let s: f64 = parts.iter().map(|p| p.1).sum();
-        Composition(parts.iter().map(|&(k, v)| (k, we_core::math::round_to(v / s, 4))).collect())
+        Composition(
+            parts
+                .iter()
+                .map(|&(k, v)| (k, we_core::math::round_to(v / s, 4)))
+                .collect(),
+        )
     }
     /// The fraction of one component (0 when absent).
     pub fn get(&self, k: Oxide) -> f64 {
@@ -337,7 +348,10 @@ pub struct Star {
     pub hz_inner_au: f64,
     pub hz_outer_au: f64,
     pub frost_line_au: f64,
-    pub disk_mass_sun: f64,
+    /// [NEW] The matter the star was born from, and its planets with it.
+    pub matter: crate::matter::StarMatter,
+    /// [NEW] Rock of its disk, Earth masses: no planet weighs more than its part of it.
+    pub disk_rock_earth: f64,
 }
 
 /// One moon.
@@ -437,7 +451,10 @@ impl Atmosphere {
     }
     /// Gas constant of the air as mixed on this planet, J/(kg K). Without any gas: that of N2.
     pub fn gas_constant(&self) -> f64 {
-        let (n, m) = self.partial_bar.iter().fold((0.0, 0.0), |(n, m), (g, p)| (n + p, m + p * g.molar_mass()));
+        let (n, m) = self
+            .partial_bar
+            .iter()
+            .fold((0.0, 0.0), |(n, m), (g, p)| (n + p, m + p * g.molar_mass()));
         8.314_462_618 / if n > 0.0 { m / n } else { Gas::N2.molar_mass() }
     }
     /// Specific heat of the air as mixed on this planet at constant pressure, J/(kg K): mole-weighted

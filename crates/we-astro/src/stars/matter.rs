@@ -8,7 +8,7 @@
 //! said here a second time. Numbers marked \[A\] are rounded and agree with each other and with the Sun; they were made up
 //! for this model after the usual ones of supernovae and giant stars and are \[unverified\].
 
-use super::consts::{H_BURNING_LIMIT, M_MAX};
+use super::consts::{H_BURNING_LIMIT, M_MAX, OMEGA_B, OMEGA_M};
 use super::cosmology::t_now;
 use super::population::{Imf, Population};
 use super::stellar::{death_age, remnant_of, Death, Remnant, RemnantKind};
@@ -134,6 +134,9 @@ pub struct Stores {
     pub stars: f64,
     pub remnants: f64,
     pub light: f64,
+    /// Dark matter of the galaxy. It weighs and passes through all else; nothing takes from it or gives to it while
+    /// `StarsConfig::dark_coupling` is 0.
+    pub dark: f64,
 }
 
 impl Stores {
@@ -144,6 +147,7 @@ impl Stores {
             + self.stars
             + self.remnants
             + self.light
+            + self.dark
     }
 }
 
@@ -179,6 +183,7 @@ impl MatterHistory {
     }
 
     pub fn new(pop: &Population) -> AstroResult<MatterHistory> {
+        pop.cfg.validated()?;
         let z = pop.cfg.metallicity;
         let ratio = math::powf(M_MAX / H_BURNING_LIMIT, 1.0 / BINS as f64);
         let mut kinds = Vec::with_capacity(BINS);
@@ -217,7 +222,9 @@ impl MatterHistory {
             stars: 0.0,
             remnants: 0.0,
             light: 0.0,
+            dark: AROUND_MSUN * (OMEGA_M - OMEGA_B) / OMEGA_B,
         };
+        let whole = st.total();
         let mut dwarfs = 0.0;
         let mut births: Vec<f64> = Vec::with_capacity(steps);
         let mut mixes: Vec<Mix> = Vec::with_capacity(steps);
@@ -291,7 +298,7 @@ impl MatterHistory {
                 .chain(&st.blown)
                 .copied()
                 .fold(st.stars.min(st.remnants), f64::min);
-            if (st.total() / AROUND_MSUN - 1.0).abs() > HOLDS || least < -HOLDS * AROUND_MSUN {
+            if (st.total() / whole - 1.0).abs() > HOLDS || least < -HOLDS * AROUND_MSUN {
                 return Err(AstroError::BadParam(
                     "the count of the matter of the galaxy does not hold",
                 ));
@@ -368,7 +375,8 @@ mod tests {
     #[test]
     fn the_sun_comes_out_of_the_gas_of_its_time() {
         let h = MatterHistory::standard().unwrap();
-        assert!((h.now.total() / AROUND_MSUN - 1.0).abs() < HOLDS);
+        let ordinary = h.now.total() - h.now.dark;
+        assert!((ordinary / AROUND_MSUN - 1.0).abs() < HOLDS);
         assert!(h.feh_at(t_now() - 4.57e9).unwrap().abs() < 0.15);
         assert!(h.feh_at(1.0e9).unwrap() < -1.0);
         let t = h.birth_time(0.5, 0.0, t_now()).unwrap();

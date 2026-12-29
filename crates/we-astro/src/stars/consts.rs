@@ -30,6 +30,8 @@ pub const ERG: f64 = 1e-7;
 pub const H0_KM_S_MPC: f64 = 67.7;
 /// Matter density parameter (flat LCDM, radiation neglected).
 pub const OMEGA_M: f64 = 0.31;
+/// \[NEW\] The part of [`OMEGA_M`] that is ordinary matter (Planck 2018-like); the rest is dark.
+pub const OMEGA_B: f64 = 0.049;
 /// Dark-energy density parameter.
 pub const OMEGA_L: f64 = 0.69;
 /// CMB temperature today, K (Fixsen 2009).

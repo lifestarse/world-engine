@@ -4,7 +4,7 @@
 //! of critic C1 (climate cell -> weather engine, planet -> cataclysm planet input) and the audit
 //! fingerprints of s03 4.3.
 
-use crate::chain::{ChartFailure, Origin, Resolved, SystemStar};
+use crate::chain::{Origin, Resolved, SystemStar};
 use crate::error::{CosmosError, CosmosResult};
 use crate::habitat::LifeSpan;
 use crate::life::service::{BiosphereResolved, LifeService};
@@ -69,8 +69,6 @@ pub const KIND_AUDIENCES: &[(&str, Audience)] = &[
 pub struct PlanetModel {
     pub refs: PlanetRef,
     pub origin: Origin,
-    /// Set when the charted search failed and Earth-like conditions were forced: what it met.
-    pub forced: Option<ChartFailure>,
     pub star: SystemStar,
     pub host: HostStar,
     pub system: StarSystem,
@@ -311,7 +309,6 @@ pub fn assemble(cosmos: &PlanetCosmosService, r: &PlanetRef) -> CosmosResult<Pla
     Ok(PlanetModel {
         refs: r.clone(),
         origin: res.origin,
-        forced: res.forced.clone(),
         star: res.star.clone(),
         host: res.star.host.clone(),
         system,
@@ -1082,7 +1079,6 @@ impl PlanetModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chain::MAX_CHART_ATTEMPTS;
     use crate::service::CosmosConfig;
     use we_contracts::genesis::PlanetPreset;
     use we_contracts::world::LifeConfig;
@@ -1097,22 +1093,13 @@ mod tests {
         .unwrap()
     }
 
-    /// The first of a few seeds whose genesis world assembles after a search that failed (`forced`)
-    /// or not, with what the resolver says of that search.
-    fn first_model(
-        cosmos: &PlanetCosmosService,
-        spec: &GenesisSpec,
-        forced: bool,
-    ) -> (Option<ChartFailure>, PlanetModel) {
+    /// The first of a few seeds whose genesis world assembles.
+    fn first_model(cosmos: &PlanetCosmosService, spec: &GenesisSpec) -> PlanetModel {
         let mut passed = Vec::new();
         for s in 0..16u64 {
             let r = cosmos.try_genesis_world(WorldSeed(s), spec).unwrap();
-            match cosmos
-                .resolve(&r)
-                .and_then(|res| Ok((res.forced.clone(), assemble(cosmos, &r)?)))
-            {
-                Ok(found) if found.0.is_some() == forced => return found,
-                Ok((f, _)) => passed.push(format!("seed {s}: forced {f:?}")),
+            match assemble(cosmos, &r) {
+                Ok(m) => return m,
                 Err(e) => passed.push(format!("seed {s}: {e}")),
             }
         }
@@ -1120,32 +1107,21 @@ mod tests {
     }
 
     #[test]
-    fn a_model_says_what_its_failed_search_met() {
+    fn a_star_too_young_for_plants_gives_no_world() {
         let cosmos = svc();
-        // Around a host younger than 1 Gyr no planet has oxygenic photosynthesis yet, so none has
-        // land plants: every attempt is turned down on every seed, and the conditions are forced.
         let young = GenesisSpec {
             planet_preset: PlanetPreset::Random { host_age_gyr: 0.8 },
             ..GenesisSpec::default()
         };
-        let (resolved, model) = first_model(&cosmos, &young, true);
-        assert_eq!(model.forced, resolved);
-        let f = model.forced.expect("the model of a forced world says so");
-        assert_eq!(
-            f.unsuited + f.bad_land + f.failed,
-            MAX_CHART_ATTEMPTS,
-            "{f}"
-        );
-        // A world the search found was not forced, and its model does not claim it was.
-        let (_, model) = first_model(&cosmos, &GenesisSpec::default(), false);
-        assert_eq!(model.forced, None);
+        let r = cosmos.try_genesis_world(WorldSeed(0), &young);
+        assert!(r.and_then(|r| assemble(&cosmos, &r)).is_err());
     }
 
     #[test]
     fn with_life_hands_on_a_refusal_and_sets_no_biosphere() {
         let (cosmos, spec) = (svc(), GenesisSpec::default());
         let life = LifeService::new(LifeConfig { human_share: 0.01 }, None).unwrap();
-        let (_, mut m) = first_model(&cosmos, &spec, false);
+        let mut m = first_model(&cosmos, &spec);
         let year = m.window.snapshot;
         assert!(matches!(
             m.with_life(&life, &spec, f64::NAN),
@@ -1169,8 +1145,8 @@ mod tests {
             planet_preset: PlanetPreset::Earth,
             ..GenesisSpec::default()
         };
-        let (_, e) = first_model(&cosmos, &earth, false);
-        let (_, o) = first_model(&cosmos, &GenesisSpec::default(), false);
+        let e = first_model(&cosmos, &earth);
+        let o = first_model(&cosmos, &GenesisSpec::default());
         for m in [&e, &o] {
             let (c, p) = (m.cataclysm_planet(0.0), &m.planet);
             assert_eq!(
@@ -1236,7 +1212,7 @@ mod tests {
             planet_preset: PlanetPreset::Earth,
             ..GenesisSpec::default()
         };
-        let (_, m) = first_model(&cosmos, &earth, false);
+        let m = first_model(&cosmos, &earth);
         let listed = m.cataclysm_planet(0.0).volcanoes;
         let ids: std::collections::BTreeSet<&str> = listed.iter().map(|v| v.id.as_str()).collect();
         assert_eq!(ids.len(), listed.len(), "no cell is listed twice");

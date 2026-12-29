@@ -4,37 +4,6 @@ use super::*;
 use we_society::household::JobSite;
 
 #[test]
-pub(super) fn a_planet_with_forced_conditions_is_a_gap() {
-    use we_cosmos::chain::ChartFailure;
-    let (seed, spec, cfg) = (WorldSeed(1), GenesisSpec::default(), small_cfg());
-    let gaps_of = |forced: Option<ChartFailure>| {
-        let (_, mut model) = planet_of(seed, &spec, &cfg).unwrap();
-        model.forced = forced;
-        // A bare derivation with that planet: no society, so nothing else speaks up.
-        let mut d = derive(seed, &spec, &EngineConfig::bare()).unwrap();
-        d.model = Some(Arc::new(model));
-        let (_, gaps) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
-        gaps.into_iter()
-            .filter(|g| g.starts_with("world.genesis.forced_planet"))
-            .collect::<Vec<_>>()
-    };
-    let met = ChartFailure {
-        unsuited: 63,
-        failed: 1,
-        last_error: Some(CosmosError::NoSky("no orbit".into())),
-        ..ChartFailure::default()
-    };
-    let gaps = gaps_of(Some(met));
-    assert_eq!(gaps.len(), 1, "{gaps:?}");
-    assert!(
-        gaps[0].starts_with("world.genesis.forced_planet:63 unsuited")
-            && gaps[0].contains("no orbit"),
-        "{gaps:?}"
-    );
-    assert!(gaps_of(None).is_empty());
-}
-
-#[test]
 pub(super) fn a_year_with_the_wrong_tech_is_followed_by_the_next_year() {
     use we_contracts::genesis::{TechConfig, TechTier};
     let mut cfg = EngineConfig {

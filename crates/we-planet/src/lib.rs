@@ -25,6 +25,7 @@ pub mod consts;
 pub mod error;
 pub mod grid;
 pub mod hydrology;
+pub mod matter;
 pub mod noise;
 pub mod overrides;
 pub mod planet;
@@ -44,6 +45,7 @@ pub use consts::MODEL_VERSION;
 pub use error::PlanetError;
 pub use grid::{grid, latlon_to_xyz, xyz_to_latlon, Grid};
 pub use hydrology::{build_rivers, components, make_hydrology, Hydrology, Lake, River};
+pub use matter::{Solids, StarMatter, GATHERED};
 pub use noise::Noise;
 pub use overrides::{MoonSpec, PlanetOverrides};
 pub use planet::{
