@@ -184,7 +184,12 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// The reference of any actor: a creature is a stranger.
-    fn actor_ref(&self, s: &mut Session, me: PersonId, a: ActorId) -> (EntityRef, Option<String>) {
+    pub(crate) fn actor_ref(
+        &self,
+        s: &mut Session,
+        me: PersonId,
+        a: ActorId,
+    ) -> (EntityRef, Option<String>) {
         match a.person() {
             Some(p) => self.person_ref(s, me, p),
             None => (EntityRef::Stranger(Handle(s.handle(HKey::Actor(a)))), None),
@@ -378,6 +383,17 @@ impl<S: EventStore> Engine<S> {
                 posture = a.posture;
                 // The scene keeps pain on 0..1, the band rule reads the body's 0..100.
                 pain = pain.max(we_body::pain::band(a.pain * 100.0));
+                // He feels what takes him before it does: afraid while he still commands himself, in panic when his
+                // legs run whatever he chooses.
+                let sign = match a.fear {
+                    FearState::Panic => Some(we_contracts::body::OwnSign::Panic),
+                    FearState::Shaken => Some(we_contracts::body::OwnSign::Afraid),
+                    FearState::Steady => None,
+                };
+                if let Some(x) = sign.filter(|x| !signs.contains(x)) {
+                    signs.push(x);
+                    signs.sort();
+                }
                 (a.breath, a.fear)
             }
             None => {
@@ -385,7 +401,18 @@ impl<S: EventStore> Engine<S> {
                 let fear = self.st.people.get(pid).map_or(FearState::Steady, |p| {
                     we_links::population::felt_fear(p, &self.or, self.st.now)
                 });
-                (Breath::Even, fear)
+                // The breath of the effort he has made, as a scene has it.
+                let breath = self
+                    .st
+                    .people
+                    .get(pid)
+                    .and_then(|p| p.body.as_ref())
+                    .map_or(Breath::Even, |b| {
+                        use we_body::types::AirwayState as A;
+                        let apnea = matches!(b.airway, A::Held | A::None);
+                        we_body::exertion::breath(&b.effort, None, apnea, &self.or.body)
+                    });
+                (breath, fear)
             }
         };
         let coins = self.st.people.get(pid).map_or(0, |p| p.econ.wallet.cash.0);

@@ -103,6 +103,14 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         }
+        // A call without words of his own is a cry for help, as in a scene.
+        let calls =
+            matches!(&kind, MenuKind::Free { frame } if frame.class.as_str() == "talk.call");
+        let say = say.or_else(|| {
+            let act = we_contracts::scales::SpeechAct::Request;
+            let line = SpeechText(crate::stage::act_line(act).to_string());
+            calls.then_some((line, Volume::Shout, act))
+        });
         // The words are said where he stands now, before the act takes him anywhere.
         if let Some((text, volume, act)) = say {
             let to = to

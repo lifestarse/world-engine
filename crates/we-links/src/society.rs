@@ -128,6 +128,14 @@ pub struct SocietyScene {
     /// Deeds of the fight in scene order (w2 3.9 law at scene end), recorded by the fight link.
     #[serde(default)]
     pub deeds: Vec<Deed>,
+    /// (Who, on whom) -> how his first attack on the other stands: he opened it, came at him armed, struck
+    /// (landed or not), laid hands on him or choked him (`note_begun`). Self-defence is judged from it.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        with = "we_contracts::validate::pairs"
+    )]
+    pub begun: BTreeMap<(ActorId, ActorId), Begun>,
     /// (Holder, captive) -> how many deeds were recorded when the holder first choked the captive: the
     /// place of that attack in the order of the deeds. A choke itself is no law code (w2 3.9).
     #[serde(
@@ -297,6 +305,14 @@ pub fn load_kin(s: &mut Scene, st: &we_sim::WorldState) {
     s.society.urban = site.is_some_and(|x| x.town());
 }
 
+/// The first attack of one actor on another in this scene.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Begun {
+    pub moment: u32,
+    /// The other had wrongfully attacked him, or one of his side, before.
+    pub defence: bool,
+}
+
 /// One deed of the fight that the law may judge (w2 3.9 `LAW_OF_CODE`: hit -> struck, wound ->
 /// wounded, died -> killed).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -307,7 +323,7 @@ pub struct Deed {
     pub offence: String,
     pub actor: ActorId,
     pub victim: ActorId,
-    /// The victim had struck or choked the actor before the actor first did so to the victim in this scene.
+    /// The victim had begun the attack on the actor or his side, and had not given it up (`self_defence`).
     pub self_defence: bool,
     /// Observers who had perceived the actor by the time of the deed (alive, not actor or victim).
     pub witnesses: Vec<ActorId>,
@@ -332,28 +348,87 @@ const KILLED: &str = "killed";
 /// Cause of a `died` row that only a choke gives (the body port's asphyxia on land).
 const ASPHYXIA: &str = "asphyxia";
 
-/// The first attack of `by` on `on` in this scene, as its place in the order of the deeds: a deed, or
-/// the first choke, which comes before the deed recorded next.
-fn first_attack(so: &SocietyScene, by: ActorId, on: ActorId) -> Option<(usize, u8)> {
-    let choke = so.choked_since.get(&(by, on)).map(|n| (*n, 0));
-    let deed = so
-        .deeds
-        .iter()
-        .position(|d| d.actor == by && d.victim == on)
-        .map(|i| (i, 1));
-    choke.into_iter().chain(deed).min()
+/// Nothing more is to be feared of him: he surrendered, is bound or out cold. Who died of the blow being judged was
+/// to be feared until then.
+fn gave_up(s: &Scene, b: ActorId) -> bool {
+    surrendered(s, b) || s.actor(b).is_some_and(|x| x.unconscious)
 }
 
-/// Self-defence: the victim attacked (struck or choked) the actor before the actor first attacked the
-/// victim (an aggressor does not gain it by being struck back) \[NEW\] refinement of "victim already struck
-/// the actor".
+/// `on` has wrongfully begun an attack on `by` or on somebody of his side.
+fn attacked_by(s: &Scene, by: ActorId, on: ActorId) -> bool {
+    let side = |a: ActorId| s.actor(a).and_then(|x| x.side);
+    let mine = side(by);
+    s.society.begun.iter().any(|((a, v), b)| {
+        *a == on && !b.defence && (*v == by || (mine.is_some() && side(*v) == mine))
+    })
+}
+
+/// \[NEW\] `by` attacks `on` from now on. Only the first time counts: who began is not changed by what follows. The
+/// host calls it for an attack opened by a free act; what the fight tells is noted by `note_fight_deeds`.
+pub fn note_begun(s: &mut Scene, by: ActorId, on: ActorId) {
+    if by == on || s.society.begun.contains_key(&(by, on)) {
+        return;
+    }
+    let begun = Begun {
+        moment: s.moment,
+        defence: attacked_by(s, by, on) && !gave_up(s, on),
+    };
+    s.society.begun.insert((by, on), begun);
+}
+
+/// \[NEW\] The wrongful attacks of the scene: who, on whom, since which moment.
+pub fn aggressions(s: &Scene) -> Vec<(ActorId, ActorId, u32)> {
+    s.society
+        .begun
+        .iter()
+        .filter(|(_, b)| !b.defence)
+        .map(|((a, v), b)| (*a, *v, b.moment))
+        .collect()
+}
+
+/// Self-defence: the victim began the attack, on the actor or on somebody of his side (the opening of the
+/// attack, coming armed, the first blow, landed or not), and has not given it up. An aggressor does not gain it by
+/// being struck back.
 pub fn self_defence(s: &Scene, actor: ActorId, victim: ActorId) -> bool {
-    match (
-        first_attack(&s.society, victim, actor),
-        first_attack(&s.society, actor, victim),
-    ) {
-        (Some(v), Some(a)) => v < a,
-        (Some(_), None) => true,
+    let answers = s
+        .society
+        .begun
+        .get(&(actor, victim))
+        .map_or_else(|| attacked_by(s, actor, victim), |b| b.defence);
+    answers && !gave_up(s, victim)
+}
+
+/// \[NEW\] He holds a weapon in his hand. A tool of work makes nobody an armed man to look at (`fight::strike_key`).
+pub fn armed(s: &Scene, a: ActorId) -> bool {
+    s.held_items(a)
+        .iter()
+        .any(|i| s.items.get(i).is_some_and(|x| x.kind == ItemKind::Weapon))
+}
+
+/// Whether a row of the fight is an attack of its actor on its target: a blow however it ended, a grab, a choke, and
+/// coming armed at somebody of another side.
+fn attacks(s: &Scene, code: &str, a: ActorId, t: ActorId) -> bool {
+    use we_fight::Code as C;
+    match C::from_key(code) {
+        Some(
+            C::Hit
+            | C::FreeStrike
+            | C::Miss
+            | C::Parried
+            | C::Dodged
+            | C::Grabbed
+            | C::GrabFailed
+            | C::BeastAttack
+            | C::Choked,
+        ) => true,
+        Some(C::Approach) => {
+            let side = |x: ActorId| s.actor(x).and_then(|y| y.side);
+            armed(s, a)
+                && side(a).is_some()
+                && side(t).is_some()
+                && side(a) != side(t)
+                && !gave_up(s, t)
+        }
         _ => false,
     }
 }
@@ -403,6 +478,22 @@ pub fn note_fight_deeds(s: &mut Scene, events: &[we_contracts::fight::FightEvent
             })
             .and_then(|e| e.actor)
     };
+    // who began comes before what was done: a deed is judged from it. A choke was begun earlier than any blow of its
+    // moment (below)
+    let first = |c: &str| c != we_fight::Code::Choked.key();
+    let mut rows: Vec<&we_contracts::fight::FightEvent> = events.iter().collect();
+    rows.sort_by_key(|e| first(e.code.as_str()));
+    for e in rows {
+        if let (Some(a), Some(t)) = (e.actor, e.target.as_ref().and_then(|t| t.actor())) {
+            // The row of a man pushed away has him as its actor, that of a push that was held the pusher.
+            match we_fight::Code::from_key(e.code.as_str()) {
+                Some(we_fight::Code::Pushed) => note_begun(s, t, a),
+                Some(we_fight::Code::PushHeld) => note_begun(s, a, t),
+                _ if attacks(s, e.code.as_str(), a, t) => note_begun(s, a, t),
+                _ => {}
+            }
+        }
+    }
     // a choke lasts the whole moment, so it comes before the blows of its moment, though its row
     // stands after them
     for e in events
@@ -547,16 +638,15 @@ fn gravity(offence: &str) -> u8 {
 }
 
 /// Law cases of the scene's fight deeds: one per actor and victim, for the gravest deed (its first, if there are
-/// several), with the witnesses and the wounds of all of them and the self-defence flag of the first attack. The
-/// blow, the wound and the death are rows of one attack and are judged once. `SocietyScene.deeds` keeps every
-/// row: `first_attack` and `body_killing` read them.
+/// several), with the witnesses and the wounds of all of them. The blow, the wound and the death are rows of one
+/// attack and are judged once; what he did in self-defence and what he did after the other had given up are two.
+/// `SocietyScene.deeds` keeps every row: `body_killing` reads them.
 pub fn deed_cases(s: &Scene) -> Vec<LawCase> {
     let mut out: Vec<LawCase> = Vec::new();
     for d in &s.society.deeds {
-        if let Some(c) = out
-            .iter_mut()
-            .find(|c| c.actor == d.actor && c.victim == Some(d.victim))
-        {
+        if let Some(c) = out.iter_mut().find(|c| {
+            c.actor == d.actor && c.victim == Some(d.victim) && c.self_defence == d.self_defence
+        }) {
             if gravity(&d.offence) > gravity(&c.offence) {
                 c.offence = d.offence.clone();
                 c.minute = d.minute;

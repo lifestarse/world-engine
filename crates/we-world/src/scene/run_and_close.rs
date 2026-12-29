@@ -175,6 +175,7 @@ impl<S: EventStore> Engine<S> {
                     self.scenes.insert(id, r);
                     if due {
                         self.arrivals(id);
+                        self.passers_by(id);
                     }
                 }
                 let Some(run) = self.scenes.get_mut(&id) else {
@@ -216,6 +217,7 @@ impl<S: EventStore> Engine<S> {
                     }
                     break;
                 }
+                self.bystanders(id);
                 self.resolve_moment(id)?;
                 progress = true;
             }

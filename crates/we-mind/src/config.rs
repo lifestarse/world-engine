@@ -174,6 +174,10 @@ pub struct AgencyConfig {
     pub tries: u32,
     /// MIN_MINUTES = 30: the shortest slot.
     pub min_minutes: u32,
+    /// [NEW] The shortest slot while he bleeds or somebody he helps does: the grain of the plans.
+    pub urgent_minutes: u32,
+    /// [NEW] How long hands stay on a wound before he looks at it again. // [unverified]
+    pub press_minutes: u32,
 }
 
 impl Default for AgencyConfig {
@@ -189,6 +193,8 @@ impl Default for AgencyConfig {
             quarrel_per_h: 0.02,
             tries: 3,
             min_minutes: 30,
+            urgent_minutes: 1,
+            press_minutes: 10,
         }
     }
 }
@@ -337,8 +343,12 @@ impl MindConfig {
                 "half-lives > 0, max_step > 0, talk_gap_min >= 0",
             ));
         }
-        if self.agency.tries == 0 || self.agency.min_minutes == 0 {
-            return Err(bad("agency", "tries and min_minutes must be > 0"));
+        let ag = &self.agency;
+        if ag.tries == 0 || ag.min_minutes == 0 || ag.urgent_minutes == 0 || ag.press_minutes == 0 {
+            return Err(bad(
+                "agency",
+                "tries, min_minutes, urgent_minutes and press_minutes must be > 0",
+            ));
         }
         if !unit(self.agency.quarrel_per_h) {
             return Err(bad("agency", "quarrel_per_h must be in [0, 1]"));

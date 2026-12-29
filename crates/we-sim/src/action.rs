@@ -37,7 +37,7 @@ use we_mind::person::verbs::{self, OpenCtx, ResourceLaw, VerbArgs, VerbPlan};
 use we_mind::{EffectSource, MindError};
 
 /// The verbs of care a person plans by himself (we-mind planner steps).
-pub use we_mind::agency::planner::{BANDAGE, SEEK_CARE, TEND};
+pub use we_mind::agency::planner::{BANDAGE, PRESS, SEEK_CARE, TEND};
 
 /// Remembered idempotency keys (w1 3.7.1 `KEEP_KEYS`).
 pub const KEEP_KEYS: usize = 256;
@@ -502,6 +502,8 @@ pub static CATALOG: &[CatalogEntry] = &[
         target_kind: P,
         ..e(SEEK_CARE, Handler::SeekCare)
     },
+    // Keeps his hands on the wounds that bleed, his own or another's.
+    port(PRESS, "aid", "press", 1, None, None),
     // Lays the legs of an unconscious person up and stays with him.
     port(TEND, "aid", "legs_up", 0, P, None),
     port(

@@ -2,7 +2,7 @@
 //! holding another person's head above water, antidotes by name, and the melee defence roll with the
 //! defender's disadvantage.
 
-use crate::bleeding::{bandage_bleed_factor, PRESS_FACTOR};
+use crate::bleeding::{bandage_bleed_factor, rate_now, PRESS_FACTOR};
 use crate::body::{Body, BodyAction, StepCtx};
 use crate::params::BodyParams;
 use crate::swim::{can_hold_other, float_share, gear_in_water_kg, hold_lift_n, Floater};
@@ -48,6 +48,15 @@ impl AidResult {
     fn impossible() -> AidResult {
         AidResult { possible: false, ok: false, died: false, wound: None, degree: None, seconds: 0.0 }
     }
+}
+
+/// \[NEW\] Hands on the wounds of `Body.press` until an instant of the body clock.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pressure {
+    pub till_s: f64,
+    /// His own hands: they fall when he faints.
+    pub own: bool,
 }
 
 /// The hold a holder keeps for one step (s06 3.10, scene_hooks.hold_in_water).
@@ -109,6 +118,80 @@ pub fn hold_in_water(holder: &mut Body, other: &mut Body, floats_n: f64, rho_wat
 }
 
 impl Body {
+    /// \[NEW\] The wounds two hands can press, worst bleeding first, one for each hand of `hands` (right, left). `own`:
+    /// they are his own hands, and a hand does not reach the arm it belongs to.
+    fn wounds_to_press(&self, hands: [bool; 2], own: bool) -> Vec<WoundId> {
+        let mut bleeding: Vec<&Wound> = self.wounds.iter().filter(|w| rate_now(w) > 0.0).collect();
+        bleeding.sort_by(|a, b| rate_now(b).total_cmp(&rate_now(a)).then(a.id.cmp(&b.id)));
+        let mut free = hands;
+        let mut out = Vec::new();
+        for w in bleeding {
+            let reaches = |hand: usize| {
+                let arm = [BodyPart::RightArm, BodyPart::LeftArm][hand];
+                free[hand] && !(own && w.part == arm)
+            };
+            // The arms leave him one hand each; for the rest of the body either will do.
+            let Some(hand) = (0..2).find(|h| reaches(*h)) else {
+                continue;
+            };
+            free[hand] = false;
+            out.push(w.id);
+        }
+        out
+    }
+
+    /// \[NEW\] Hands are laid on the worst bleeding wounds and stay there for `seconds` from now, however the time is cut
+    /// into steps: one wound for each hand (`hands`: right, left), each bleeding `PRESS_FACTOR` of its rate. Hands that
+    /// press already stay. False: nothing bleeds, or no hand reaches it; who is not conscious does not press himself.
+    pub fn hold_pressure(&mut self, hands: [bool; 2], own: bool, seconds: f64) -> bool {
+        if !self.vit.alive || !(seconds > 0.0) || (own && !self.vit.conscious()) {
+            return false;
+        }
+        let on = self.wounds_to_press(hands, own);
+        if on.is_empty() {
+            return false;
+        }
+        let till_s = self.t_s + seconds;
+        // Another's hands relieve his own; his own do not push another's away.
+        match self.pressure {
+            Some(x) if own && !x.own && x.till_s > self.t_s => {
+                return true;
+            }
+            _ => {
+                self.press.clear();
+                self.press
+                    .extend(on.into_iter().map(|id| (id, PRESS_FACTOR)));
+                self.pressure = Some(Pressure { till_s, own });
+            }
+        }
+        true
+    }
+
+    /// \[NEW\] The hands leave the wounds.
+    pub fn let_go_of_wounds(&mut self) {
+        self.press.clear();
+        self.pressure = None;
+    }
+
+    /// \[NEW\] He bleeds so that he feels and others see it, dressed or not (`BLEED_SIGN_ML_MIN`).
+    pub fn bleeds(&self) -> bool {
+        self.vit.alive
+            && self.wounds.iter().map(rate_now).sum::<f64>() >= crate::signs::BLEED_SIGN_ML_MIN
+    }
+
+    /// \[NEW\] Does the blood he will have lost in `seconds`, his own hands on the worst wounds, leave him conscious?
+    pub fn keeps_conscious_for(&self, seconds: f64) -> bool {
+        let press: std::collections::BTreeMap<WoundId, f64> = self
+            .wounds_to_press(self.hands_work(), true)
+            .into_iter()
+            .map(|id| (id, PRESS_FACTOR))
+            .collect();
+        self.vit.conscious()
+            && self.blood.lost_l
+                + crate::bleeding::total_loss_l(&self.wounds, seconds.max(0.0), &press)
+                < self.blood.faint_l(self.blood_volume_l())
+    }
+
     /// \[NEW\] s06 8.5 surgical debridement by a helper: the wound is pressed (0.2) while the patient is
     /// stepped for 'seconds' (default DEBRIDE_S), then the helper rolls SURGERY (the item if it serves
     /// surgery, else improvised -15). Success -> treated = Surgical, cleaned, bleeding stopped (sepsis

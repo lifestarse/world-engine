@@ -7,6 +7,50 @@ use we_contracts::effect::Effect;
 use we_contracts::scales::GestureKind;
 use we_contracts::scene::Addressee;
 
+/// How a fight that is over ended for `me` and by what. None = he had no part in it or is in no state to tell. `sees`:
+/// whom of the others he perceived in its last moment.
+fn fight_end_word(s: &Scene, me: ActorId, sees: impl Fn(ActorId) -> bool) -> Option<&'static str> {
+    use we_contracts::scales::FightStatus as St;
+    let f = s.fight.as_ref()?;
+    let my_side = *f.sides.get(&me)?;
+    let down = |a: ActorId| {
+        [St::Dead, St::Drowned, St::Fainted]
+            .into_iter()
+            .any(|x| f.has_status(a, x))
+            || s.actors.get(&a).is_some_and(|x| !x.alive || x.unconscious)
+    };
+    if down(me) {
+        return None;
+    }
+    if f.has_status(me, St::Surrendered) || f.has_status(me, St::Captive) {
+        return Some("fight.lost.surrendered");
+    }
+    if f.has_status(me, St::Fled) {
+        return Some("fight.over.fled");
+    }
+    let foes = || {
+        f.sides
+            .iter()
+            .filter(move |(_, side)| **side != my_side)
+            .map(|(a, _)| *a)
+    };
+    let yielded = |a: ActorId| f.has_status(a, St::Surrendered) || f.has_status(a, St::Captive);
+    let fled = |a: ActorId| f.has_status(a, St::Fled);
+    if foes().any(|a| !yielded(a) && !fled(a) && !down(a)) {
+        return Some("fight.over.parted");
+    }
+    let saw = |what: &dyn Fn(ActorId) -> bool| foes().any(|a| what(a) && sees(a));
+    Some(if saw(&yielded) {
+        "fight.won.foe_surrendered"
+    } else if saw(&down) {
+        "fight.won.foe_down"
+    } else if saw(&fled) {
+        "fight.won.foe_fled"
+    } else {
+        "fight.over"
+    })
+}
+
 impl<S: EventStore> Engine<S> {
     pub(super) fn resolve_moment(&mut self, id: SceneId) -> Result<(), EngineError> {
         let Some(mut run) = self.scenes.remove(&id) else {
@@ -346,6 +390,12 @@ impl<S: EventStore> Engine<S> {
                                 let going = r.going;
                                 if going {
                                     run.busy.insert(a, r.verb.clone());
+                                }
+                                // A call without words of his own is a cry for help.
+                                if r.done && say.is_none() && r.verb == "talk.call" {
+                                    let act = SpeechAct::Request;
+                                    let line = SpeechText(stage::act_line(act).to_string());
+                                    say = Some((line, Volume::Shout, act));
                                 }
                                 if r.feel == Feel::Refused {
                                     // Out of the scene only the Leave move takes him.
@@ -791,17 +841,38 @@ impl<S: EventStore> Engine<S> {
         let rows: Vec<moment::FightRow> = events
             .iter()
             .filter_map(|ev| match &ev.kind {
-                we_links::scene::SceneEventKind::Fight { code, forced, .. } => {
-                    Some(moment::FightRow::flagged(
+                we_links::scene::SceneEventKind::Fight {
+                    code,
+                    forced,
+                    cause,
+                    ..
+                } => Some(moment::FightRow {
+                    why: cause.clone().filter(|_| code == "no_option"),
+                    ..moment::FightRow::flagged(
                         code,
                         ev.actor,
                         fight_row_target(&ev.target),
                         *forced,
-                    ))
-                }
+                    )
+                }),
                 _ => None,
             })
             .collect();
+        // The body part of each row, and what drove the body of each fighter instead of his own will.
+        let mut parts: Vec<Option<we_contracts::scales::BodyPart>> = Vec::new();
+        let mut driven: BTreeMap<ActorId, String> = BTreeMap::new();
+        for ev in &events {
+            let we_links::scene::SceneEventKind::Fight {
+                code, part, cause, ..
+            } = &ev.kind
+            else {
+                continue;
+            };
+            parts.push(*part);
+            if let ("forced", Some(a), Some(c)) = (code.as_str(), ev.actor, cause) {
+                driven.entry(a).or_insert_with(|| c.clone());
+            }
+        }
         // Faint rows reach the bodies (w3 3.15 body_faint).
         self.body_faint(&mut run, id, &rows, &fainted0);
         // Settle every fought move (w3 3.12.1): a failure row or a failed rise makes the row
@@ -809,11 +880,19 @@ impl<S: EventStore> Engine<S> {
         for (a, mv) in &fight_moves {
             let verb = verb_of.get(a).cloned().unwrap_or_default();
             let s = moment::settle(*a, true, &rows, &prone0, &verb, Some(mv));
-            if s.failed {
-                let cause = s
-                    .fail
-                    .map(|j| rows[j].code.clone())
-                    .unwrap_or_else(|| "rise_failed".into());
+            let sees = mv.target.is_none_or(|t| {
+                run.percepts
+                    .get(a)
+                    .is_some_and(|ps| moment::any_percept(ps, t))
+            });
+            let forced = driven.get(a).map(String::as_str);
+            let told = moment::told_of(*a, &rows, mv, forced, sees);
+            if s.failed || told.is_some() {
+                let cause = match (s.fail, told) {
+                    (Some(j), _) => rows[j].code.clone(),
+                    (None, Some(t)) => t.word.to_string(),
+                    (None, None) => "rise_failed".into(),
+                };
                 self.emit(WorldEvent::MoveFailed {
                     scene: id,
                     actor: *a,
@@ -821,11 +900,74 @@ impl<S: EventStore> Engine<S> {
                 });
                 if let Some(v) = views.get_mut(a) {
                     v.feel = Feel::Stopped;
+                    let word = told.map_or("failed", |t| t.word);
+                    if let Ok(k) = VerbKey::new(format!("{}.{word}", mv.key)) {
+                        v.verb = k;
+                    }
+                    v.refusal = told.and_then(|t| t.why);
+                }
+                // His body worked at what it did, not at what he had chosen.
+                if let Some(did) = told.and_then(|t| t.instead) {
+                    verb_of.insert(*a, did.into());
                 }
             } else if let Some(j) = moment::deed_row(*a, mv, &rows) {
                 if let (Some(v), Ok(k)) = (views.get_mut(a), VerbKey::new(&rows[j].code)) {
                     v.verb = k;
                 }
+            }
+        }
+        // What else the moment brought those who are driven by a controller: panic, holds, blows warded off.
+        let mut tidings: BTreeMap<ActorId, Vec<OutcomeView>> = BTreeMap::new();
+        let mut tell = |a: ActorId, verb: String, feel: Feel, why: Option<RefuseReason>| {
+            if !a.person().is_some_and(|p| by_person.contains_key(&p)) {
+                return;
+            }
+            let Ok(verb) = VerbKey::new(verb) else {
+                return;
+            };
+            let list = tidings.entry(a).or_default();
+            if !list.iter().any(|v| v.verb == verb) {
+                list.push(OutcomeView {
+                    verb,
+                    feel,
+                    degree: None,
+                    refusal: why,
+                    issues: Vec::new(),
+                });
+            }
+        };
+        for (a, cause) in &driven {
+            if fight_moves.contains_key(a) || !moment::takes_body(cause) {
+                continue;
+            }
+            // He chose no move of the fight, and his body did not ask him either.
+            let t = moment::driven_out(cause);
+            tell(*a, format!("body.{}", t.word), Feel::Stopped, t.why);
+            if let Some(did) = t.instead {
+                verb_of.insert(*a, did.into());
+            }
+        }
+        for e in &rows {
+            let both = [e.actor, e.target.filter(|t| Some(*t) != e.actor)];
+            for me in both.into_iter().flatten() {
+                let other = if e.actor == Some(me) {
+                    e.target
+                } else {
+                    e.actor
+                };
+                let sees = other.is_some_and(|o| {
+                    run.percepts
+                        .get(&me)
+                        .is_some_and(|ps| moment::any_percept(ps, o))
+                });
+                if let Some((verb, feel)) = moment::tidings(me, e, sees) {
+                    tell(me, verb.to_string(), feel, None);
+                }
+            }
+            // Who gives himself up shows it with his hands.
+            if let ("surrendered", Some(a)) = (e.code.as_str(), e.actor) {
+                let sign = GestureKind::Surrender.key().to_string();
+                run.scene.perception.gestures.push((a, sign, 1));
             }
         }
         // Percepts after the resolution (w3 3.12 perceive_rows), on a probe copy so that the
@@ -852,12 +994,42 @@ impl<S: EventStore> Engine<S> {
             heard,
         };
         // Felt contacts (w3 3.12.2).
-        for (t, j) in moment::felt_contacts(&rows, &sensed) {
+        let unseen = moment::felt_contacts(&rows, &sensed);
+        // Who perceives whose hand or blade it was feels it no less: he knows from whom it came.
+        for (j, e) in rows.iter().enumerate() {
+            let Some((by, whom)) = moment::doer_and_target(e) else {
+                continue;
+            };
+            let touches = moment::CONTACT_CODES.contains(&e.code.as_str())
+                && !matches!(e.code.as_str(), "released" | "kept_failed");
+            if by == whom || !touches || unseen.contains(&(whom, j)) {
+                continue;
+            }
+            let Some((pid, c)) = whom
+                .person()
+                .and_then(|p| Some((p, by_person.get(&p).copied()?)))
+            else {
+                continue;
+            };
+            let Some(mut s) = self.sessions.remove(&c) else {
+                continue;
+            };
+            let from = self.actor_ref(&mut s, pid, by).0;
+            self.sessions.insert(c, s);
+            inbox.entry(whom).or_default().felt.push(FeltItem {
+                kind: felt_kind(&e.code),
+                from: Some(from),
+                part: parts.get(j).copied().flatten(),
+                strength: None,
+                bearing: None,
+            });
+        }
+        for (t, j) in unseen {
             let code = rows[j].code.clone();
             inbox.entry(t).or_default().felt.push(FeltItem {
                 kind: felt_kind(&code),
                 from: None,
-                part: None,
+                part: parts.get(j).copied().flatten(),
                 strength: None,
                 bearing: None,
             });
@@ -1078,6 +1250,9 @@ impl<S: EventStore> Engine<S> {
         for (a, v) in &views {
             inbox.entry(*a).or_default().results.push(v.clone());
         }
+        for (a, rows) in tidings {
+            inbox.entry(a).or_default().results.extend(rows);
+        }
         // The row of his own act stands before that of the way he was called to.
         for a in called_away {
             if let Some(v) = leave_view(Feel::Done, None) {
@@ -1141,7 +1316,8 @@ impl<S: EventStore> Engine<S> {
         }
         run.scene.advance_clock();
         run.ready = false;
-        run.percepts.clear();
+        // Whom each one perceived as the moment began: who fled in it is seen no more.
+        let seen_before = std::mem::take(&mut run.percepts);
         run.idle = if acted { 0 } else { run.idle + 1 };
         run.still_run = if acted { 0 } else { run.still_run + 1 };
         run.spoke_last = spoke;
@@ -1190,6 +1366,33 @@ impl<S: EventStore> Engine<S> {
         } else {
             None
         };
+        // The fight ended in this moment: each is told how it ended for him, and by what, as far as he saw it.
+        if was_fight && !run.scene.fight_live() {
+            for s in self.sessions.values_mut() {
+                let me = ActorId::Person(s.person);
+                // Who had left it before does not learn how it ended.
+                if !began.contains(&me) {
+                    continue;
+                }
+                let sees = |o: ActorId| {
+                    [&after, &seen_before]
+                        .into_iter()
+                        .any(|m| m.get(&me).is_some_and(|ps| moment::any_percept(ps, o)))
+                };
+                let word = fight_end_word(&run.scene, me, sees);
+                if let Some(verb) = word.and_then(|w| VerbKey::new(w).ok()) {
+                    let mut told = Inbox::default();
+                    told.results.push(OutcomeView {
+                        verb,
+                        feel: Feel::Done,
+                        degree: None,
+                        refusal: None,
+                        issues: Vec::new(),
+                    });
+                    s.deliver(told);
+                }
+            }
+        }
         // Objectives (w3 3.17 `objective_done`): water - nobody in water any more (`ashore`);
         // \[NEW\] chase - a chaser within arm's reach of an able quarry or a quarry down
         // (`caught`), or the quarry gone from the scene or unseen for CHASE_LOST_MOMENTS (`lost`).

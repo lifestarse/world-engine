@@ -208,6 +208,18 @@ pub fn run_after_road(
         gaps.extend(lived);
         return (Outcome::refused(0, verdict), gaps);
     };
+    // Hands on a wound work from now on, not for the time the body has not lived yet.
+    let pressed = (entry.verb == PRESS)
+        .then(|| match req.target {
+            Some(TargetRef::Actor(a)) => a.person(),
+            _ => Some(pid),
+        })
+        .flatten();
+    if let Some(who) = pressed {
+        for p in std::collections::BTreeSet::from([pid, who]) {
+            lived.extend(crate::daily::catch_up_person(st, or, p, j.start));
+        }
+    }
     let (out, mut events) = carry_out(
         st,
         or,
@@ -222,6 +234,18 @@ pub fn run_after_road(
             species_gap,
         },
     );
+    if let Some(who) = pressed.filter(|_| out.done) {
+        let hands = st
+            .people
+            .get(pid)
+            .and_then(|p| p.body.as_ref())
+            .filter(|b| b.vit.conscious())
+            .map_or([false; 2], |b| b.hands_work());
+        let seconds = f64::from(or.mind.agency.press_minutes) * 60.0;
+        if let Some(b) = st.people.get_mut(who).and_then(|p| p.body.as_mut()) {
+            b.hold_pressure(hands, who == pid, seconds);
+        }
+    }
     // The action stays the first event.
     events.extend(lived);
     (out, events)

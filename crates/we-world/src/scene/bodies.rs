@@ -638,6 +638,7 @@ pub(super) fn follow_body(
         x.bac_g_l = b.intox.bac_g_l.max(0.0);
     }
     x.needs = Some(population::needs_snap(b, ctx, params));
+    population::put_breath(x, b, params);
     population::put_senses(
         x,
         &population::person_senses(p, native, at, ctx, params, true)?,
@@ -679,4 +680,3 @@ pub(super) fn body_cue_row(
     let (kind, cause) = body_event_codes(e);
     (a, kind, cause)
 }
-

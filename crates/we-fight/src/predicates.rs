@@ -181,14 +181,37 @@ pub fn best_natural(cx: &Cx, st: &FightState, a: ActorId) -> Known<WeaponRecord>
     Known::from_option(best, none)
 }
 
-/// The weapon used: first hand item with a weapon record; else a beast's natural weapon; else the fist.
+/// What a blow with this weapon does to a body, to compare what one could strike with.
+fn harm(w: &WeaponRecord) -> f64 {
+    we_checks::combat::blow_harm(
+        crate::kernel::dk(w.kind),
+        w.mass_kg,
+        w.speed_m_s,
+        w.contact_cm2,
+    )
+}
+
+/// The weapon used: of the things in the hands with a weapon record the one that harms most (ties: the first hand),
+/// be it made for the fight or for work; with none of them a beast has its natural weapon and a person the fist.
 pub fn wielded(cx: &Cx, st: &FightState, a: ActorId) -> Known<(WeaponRecord, Option<ItemId>)> {
+    let mut best: Option<(WeaponRecord, ItemId)> = None;
     if let Some(g) = st.gear.get(&a) {
         for h in g.hands.iter().flatten() {
-            if let Some(k) = st.items.get(h).and_then(|i| i.weapon.clone()) {
-                return cx.p.weapon(&k).map(|w| (w, Some(*h)));
+            let Some(k) = st.items.get(h).and_then(|i| i.weapon.as_ref()) else {
+                continue;
+            };
+            match cx.p.weapon(k) {
+                Known::Value(w) => {
+                    if best.as_ref().is_none_or(|(b, _)| harm(&w) > harm(b)) {
+                        best = Some((w, *h));
+                    }
+                }
+                Known::Gap(g) => return Known::Gap(g),
             }
         }
+    }
+    if let Some((w, i)) = best {
+        return Known::Value((w, Some(i)));
     }
     if is_beast(st, a) {
         return best_natural(cx, st, a).map(|w| (w, None));

@@ -34,7 +34,15 @@ impl<S: EventStore> Engine<S> {
         to: Option<&Addressee>,
         what: Option<&SaidWhat>,
     ) {
-        if let Some(other) = self.say_aloud(speaker, text, volume, act, to, what) {
+        let heard = self.say_aloud(speaker, text, volume, act, to, what);
+        // Who bleeds and shouts is heard beyond the place, and who heeds it comes, as for anybody else.
+        let bleeds = |b: &we_body::body::Body| b.bleeds();
+        let body = self.st.people.get(speaker).and_then(|p| p.body.as_ref());
+        if volume == Volume::Shout && body.is_some_and(bleeds) {
+            let now = self.st.now;
+            we_sim::agents::cry_for_help(&mut self.st, &self.or, speaker, now);
+        }
+        if let Some(other) = heard {
             self.words_do(speaker, act, other, what);
         }
     }

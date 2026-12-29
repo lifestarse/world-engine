@@ -46,6 +46,37 @@ fn to_cook(spec: &str, cooked: bool) -> bool {
         .is_some_and(|f| f.has("cookable") && f.cook.is_some())
 }
 
+/// A row the menu never loses: the moves of the fight, arms into the hand, whatever is urgent, the care of wounds, the call
+/// for help, letting go of whom he holds.
+fn is_grave(d: &Draft) -> bool {
+    d.urgent
+        || matches!(d.kind, MenuKind::Fight { .. })
+        || (d.verb == "draw" && d.class == MoveClass::Action)
+        || matches!(
+            d.verb.as_str(),
+            "bandage"
+                | "tourniquet"
+                | "press_wound"
+                | "press"
+                | "tend"
+                | "seek_care"
+                | "call_for_help"
+                | "release"
+        )
+}
+
+/// The order inside a class: free of a hold, the blow, arms, wounds, then all else.
+fn weight(d: &Draft) -> u8 {
+    match d.verb.as_str() {
+        "escape" | "break_free" => 0,
+        "strike" => 1,
+        "draw" => 2,
+        "bandage" | "tourniquet" | "press_wound" | "press" => 3,
+        "seek_care" | "tend" | "call_for_help" => 4,
+        _ => 5,
+    }
+}
+
 impl<S: EventStore> Engine<S> {
     /// Who keeps the larder a person eats from.
     fn purse_of(&self, pid: PersonId) -> PersonId {
@@ -288,8 +319,8 @@ impl<S: EventStore> Engine<S> {
             .collect()
     }
 
-    /// Ranks the drafts (w3 3.10): class order of the scene kind, stable inside a class; the cap
-    /// keeps the best rows, always keeps one retreat row, (\[NEW\]) the first `ways` leave rows and, when there
+    /// Ranks the drafts (w3 3.10): class order of the scene kind, inside a class by `weight`; the cap
+    /// never touches the rows of `is_grave`, of the others it keeps the best, always keeps one retreat row, (\[NEW\]) the first `ways` leave rows and, when there
     /// is room for it, the nearest journey, and
     /// always ends with Wait.
     pub(super) fn finish_menu(
@@ -328,7 +359,15 @@ impl<S: EventStore> Engine<S> {
                 true
             }
         });
-        drafts.sort_by_key(|d| move_rank(kind, d.class));
+        drafts.sort_by_key(|d| (move_rank(kind, d.class), weight(d)));
+        // The cap is for the lesser rows: what his life hangs on stands in the menu whatever its length. Of those he could
+        // speak to only the first counts so (`build_observation` puts whom he fought first).
+        let mut spoken = false;
+        let (grave, mut drafts): (Vec<Draft>, Vec<Draft>) = drafts.into_iter().partition(|d| {
+            let first_talk = matches!(d.verb.as_str(), "talk" | "meet") && !spoken;
+            spoken |= first_talk;
+            is_grave(d) || first_talk
+        });
         let cap = self.cfg.scene.can_max.max(self.cfg.scene.can_min).max(2) - 1;
         if drafts.len() > cap {
             // A way out is never cut: one retreat row and the first leave rows survive the cap.
@@ -355,8 +394,9 @@ impl<S: EventStore> Engine<S> {
             rest.truncate(cap.saturating_sub(kept.len()));
             kept.extend(rest);
             drafts = kept;
-            drafts.sort_by_key(|d| move_rank(kind, d.class));
         }
+        drafts.extend(grave);
+        drafts.sort_by_key(|d| (move_rank(kind, d.class), weight(d)));
         // Pad short menus (w3 3.10 `CAN_MIN`): LookAround, Listen, BeSilent before Wait.
         let min_rows = self.cfg.scene.can_min.saturating_sub(1);
         for v in SAFE_VERBS {
@@ -402,7 +442,7 @@ impl<S: EventStore> Engine<S> {
                 target: d.target,
                 target_kind: d.target_kind,
                 cost: d.cost,
-                rank: i as u8,
+                rank: u8::try_from(i).unwrap_or(u8::MAX),
                 urgent: d.urgent,
             });
             s.menu.push(MenuEntry { id, kind: d.kind });

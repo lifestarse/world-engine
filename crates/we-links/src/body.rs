@@ -354,7 +354,7 @@ pub fn aimed_lethality(
     weapon: Option<&we_contracts::keys::WeaponKey>,
 ) -> Option<f64> {
     let key = weapon?;
-    let cat = we_checks::combat::Catalog::standard();
+    let cat = we_sim::gear::fight_catalog();
     let att_mass = attacker
         .and_then(|a| s.actor(a))
         .map_or(70.0, |x| x.sheet.mass_kg);

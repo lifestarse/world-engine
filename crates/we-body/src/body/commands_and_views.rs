@@ -1118,6 +1118,15 @@ impl Body {
         if w.severity >= 5 && matches!(w.part, BodyPart::Head | BodyPart::Neck | BodyPart::Chest) {
             self.vit.die(DeathCause::Wound, &mut sink, at);
         }
+        // The rule of the damage (we-checks `apply_damage`): a severe wound of a leg or the head throws him down.
+        if w.severity >= 3
+            && matches!(
+                w.part,
+                BodyPart::Head | BodyPart::LeftLeg | BodyPart::RightLeg
+            )
+        {
+            self.lie_down_forced();
+        }
         self.wounds.retain(|x| x.id != w.id);
         self.wounds.push(w);
     }

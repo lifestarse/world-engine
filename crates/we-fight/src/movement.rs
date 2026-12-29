@@ -78,12 +78,28 @@ fn after_escape_rule(
 
 /// Run free strikes against a leaver and return (events, state after them, leaver still able).
 fn leave(cx: &Cx, st: &FightState, who: ActorId, b: &mut Budgets) -> (Vec<Ev>, FightState, bool) {
-    let evs = free_strikes(cx, st, who, b);
+    let mut evs = free_strikes(cx, st, who, b);
     let mut cur = st.clone();
     for e in &evs {
         apply(&mut cur, &e.ops, cx.p);
     }
-    let ok = able(cx, &cur, who);
+    let felled = prone(&cur, who) && !prone(st, who);
+    let ok = able(cx, &cur, who) && !felled;
+    if felled {
+        evs.push(
+            Ev::new(Code::Fell, cx.m)
+                .actor(who)
+                .forced()
+                .sound(Some(Sound::Fall)),
+        );
+    }
+    if !ok {
+        evs.push(
+            Ev::new(Code::NoOption, cx.m)
+                .actor(who)
+                .data(json!({"key": "leave", "why": if felled { "fell" } else { "not_able" }})),
+        );
+    }
     (evs, cur, ok)
 }
 

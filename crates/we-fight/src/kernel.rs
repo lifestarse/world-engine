@@ -351,7 +351,7 @@ fn cond_of(k: &str) -> Option<CCond> {
     }
 }
 
-fn dk(k: WoundKind) -> DamageKind {
+pub(crate) fn dk(k: WoundKind) -> DamageKind {
     match k {
         WoundKind::Cut => DamageKind::Cut,
         WoundKind::Pierce => DamageKind::Pierce,
@@ -789,6 +789,16 @@ impl FightPorts for KernelPorts {
                 let cw = wound_of(w);
                 if !sheet.wounds.iter().any(|x| x.id == cw.id) {
                     sheet.wounds.push(cw.clone());
+                    // the rule of `combat::apply_damage`: a leg cut deep, or a heavy blow on the head, brings him down
+                    if cb::knocks_down(w.part, w.severity) {
+                        sheet
+                            .conditions
+                            .entry(crate::ops::ck(cond::PRONE))
+                            .or_insert(SheetCondition {
+                                level: 1,
+                                until_s: None,
+                            });
+                    }
                 }
                 wound = Some(cw);
             }
@@ -886,8 +896,11 @@ impl FightPorts for KernelPorts {
             }
             AidKind::Debride => {
                 let (s, k) = src(rng);
-                let cctx = CheckCtx::default().with_tool(Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]));
-                let Ok(r) = self.judge.check(&h, SkillId::SURGERY, &s, &k, &cctx) else { return Known::Gap(Gap::new("fight.aid.check")) };
+                let cctx = CheckCtx::default()
+                    .with_tool(Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]));
+                let Ok(r) = self.judge.check(&h, SkillId::SURGERY, &s, &k, &cctx) else {
+                    return Known::Gap(Gap::new("fight.aid.check"));
+                };
                 degree = Some(r.degree());
                 if r.degree().is_success() {
                     w.treated = Treatment::Surgical;

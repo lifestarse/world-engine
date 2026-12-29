@@ -187,6 +187,10 @@ pub(crate) fn commute_from(
     if verb == verb::DRINK || verb == verb::TALK || verb == FLEE || verb == GO_TO_PLACE {
         return None;
     }
+    // He stays by the wounded.
+    if [BANDAGE, PRESS, TEND].contains(&verb) {
+        return None;
+    }
     if work != Some(here) && entry(verb).is_none_or(|e| e.handler != Handler::Household) {
         return None;
     }

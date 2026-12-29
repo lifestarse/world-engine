@@ -39,7 +39,8 @@ pub fn breath_sign(s: &Scene, b: ActorId) -> BreathSign {
     let Some(x) = s.actor(b) else {
         return BreathSign::NotBreathing;
     };
-    if !x.alive || x.breath == we_contracts::scales::Breath::None {
+    let holding = x.breath_held && !x.unconscious;
+    if !x.alive || (x.breath == we_contracts::scales::Breath::None && !holding) {
         BreathSign::NotBreathing
     } else if x.unconscious {
         if x.hoarse || x.breath == we_contracts::scales::Breath::Gasping {
@@ -455,14 +456,38 @@ fn finish_hand(s: &mut Scene, i: ItemId, m: &HandMove) {
             }
         }
         if let Some(it) = s.items.get_mut(&i) {
-            it.slot = m.from.or(Some(PersonSlot::Bag));
+            it.slot = m
+                .from
+                .or_else(|| we_sim::gear::stow_slot(&it.spec, it.kind))
+                .or(Some(PersonSlot::Bag));
         }
     }
 }
 
-/// The carried things he can draw into a free hand.
+/// Where he puts a thing out of the hand: back to the slot it was drawn from in this scene, unless that was a bag it does
+/// not fit in, else where its kind is carried (`we_sim::gear::stow_slot`). None = nowhere, he can only lay it down.
+pub(crate) fn stow_to(s: &Scene, i: ItemId) -> Option<PersonSlot> {
+    let it = s.items.get(&i)?;
+    let from = s.touch.origin.get(&i).copied();
+    from.filter(|sl| *sl != PersonSlot::Bag || !we_sim::gear::too_big_for_bag(&it.spec))
+        .or_else(|| we_sim::gear::stow_slot(&it.spec, it.kind))
+}
+
+/// What is in his hands, has a place on him and is not on its way there already.
+fn offer_stow(s: &Scene, a: ActorId) -> Vec<Target> {
+    offer_held(s, a)
+        .into_iter()
+        .filter(|t| {
+            t.item()
+                .is_some_and(|i| !s.touch.hand.contains_key(&i) && stow_to(s, i).is_some())
+        })
+        .collect()
+}
+
+/// The carried things he can draw now: as many hands free as the thing needs.
 pub(crate) fn offer_draw(s: &Scene, a: ActorId) -> Vec<Target> {
-    if !able(s, a) || s.actor(a).is_some_and(|x| x.free_hands() == 0) {
+    let free = s.actor(a).map_or(0, |x| x.free_hands());
+    if !able(s, a) || free == 0 {
         return vec![];
     }
     s.carried_items(a)
@@ -470,6 +495,7 @@ pub(crate) fn offer_draw(s: &Scene, a: ActorId) -> Vec<Target> {
         .filter(|i| {
             s.items.get(i).is_some_and(|x| {
                 !x.worn
+                    && usize::from(x.grips.max(1)) <= free
                     && x.slot
                         .is_some_and(|sl| sl != PersonSlot::Hand && sl != PersonSlot::Worn)
             }) && !s.touch.hand.contains_key(i)
@@ -544,19 +570,9 @@ fn apply_stow(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
     let Some(it) = i.target.item().filter(|x| s.held_items(a).contains(x)) else {
         return ActionResult::refused(PortFail::NoItem);
     };
-    // back to the slot it came from, else the carry slot of its kind, else the bag
-    let to = s
-        .touch
-        .origin
-        .get(&it)
-        .copied()
-        .unwrap_or(match s.items.get(&it) {
-            Some(x) if x.weapon.is_some() || x.kind == we_contracts::scales::ItemKind::Weapon => {
-                PersonSlot::Sheath
-            }
-            Some(x) if x.kind == we_contracts::scales::ItemKind::Shield => PersonSlot::Back,
-            _ => PersonSlot::Bag,
-        });
+    let Some(to) = stow_to(s, it) else {
+        return ActionResult::refused(PortFail::NoBody);
+    };
     let Some(t) = i.hands.as_ref().and_then(|h| h.stow.get(&to).copied()) else {
         s.gap(LinkId::GearHands, "hands.stow_s", it.to_string());
         return ActionResult::refused(PortFail::NoItem);
@@ -638,7 +654,7 @@ impl Link for GearHandsLink {
             },
             ActionDecl {
                 id: ActionId::Stow,
-                offer: Some(offer_held),
+                offer: Some(offer_stow),
                 apply: apply_stow,
                 hidden: false,
             },

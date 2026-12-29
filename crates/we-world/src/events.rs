@@ -316,4 +316,7 @@ impl EventPayload for WorldEvent {
 }
 
 /// Event kinds of this crate with their audience (workspace uniqueness test).
-pub const KIND_AUDIENCES: &[(&str, Audience)] = &[(WorldEvent::KIND, Audience::Engine)];
+pub const KIND_AUDIENCES: &[(&str, Audience)] = &[
+    (WorldEvent::KIND, Audience::Engine),
+    (crate::scene::Blow::KIND, Audience::Engine),
+];

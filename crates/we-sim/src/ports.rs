@@ -302,6 +302,9 @@ pub fn local_port(
             if kind == AidKind::Debride {
                 r.time = Span::from_seconds_f64(we_body::care::DEBRIDE_S).ok();
             }
+            if kind == AidKind::Press {
+                r.time = Some(Span::minutes(i64::from(or.mind.agency.press_minutes)));
+            }
             r
         }
         "intox.drink" => {

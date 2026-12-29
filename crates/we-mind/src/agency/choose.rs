@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use we_body::signs::WoundNeed;
 use we_contracts::actions::{ActionRequest, TargetRef};
 use we_contracts::keys::VerbKey;
-use we_core::id::{ActorId, PersonId, WorldSeed};
+use we_core::id::{ActorId, PersonId, PlaceId, WorldSeed};
 
 /// NEED_LIMIT sleep 1200 min awake \[own\].
 pub const LIMIT_SLEEP: u32 = 1200;
@@ -109,6 +109,9 @@ pub struct BodyNeeds {
     #[serde(default)]
     pub hunger: u16,
     pub wound: WoundNeed,
+    /// He bleeds, dressed or not: hands on the wound still slow it.
+    #[serde(default)]
+    pub bleeds: bool,
 }
 
 impl BodyNeeds {
@@ -190,6 +193,12 @@ pub struct AgentView {
     /// A healer of the settlement he can go to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub healer: Option<PersonId>,
+    /// Who cried for help within his hearing, and where: he has not got there yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called: Option<(PersonId, PlaceId)>,
+    /// Where the healer is whom he can fetch for the one who bleeds beside him.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch: Option<PlaceId>,
 }
 
 impl AgentView {
@@ -221,6 +230,8 @@ impl AgentView {
             exhausted: 0,
             beside: BTreeMap::new(),
             healer: None,
+            called: None,
+            fetch: None,
         }
     }
 
@@ -366,6 +377,12 @@ pub fn scores(view: &AgentView, local_minute: u32, cfg: &MindConfig) -> RoleScor
             WoundNeed::None => {}
             WoundNeed::Open => raise(&mut out, Role::Care, SCORE_CARE),
             WoundNeed::Bleeding => raise(&mut out, Role::Care, SCORE_CARE_BLEEDING),
+        }
+        if view.body.bleeds {
+            raise(&mut out, Role::Care, SCORE_CARE_BLEEDING);
+        }
+        if view.called.is_some() {
+            raise(&mut out, Role::Help, SCORE_HELP_BLEEDING);
         }
         if let Some((_, need)) = help_target(view) {
             let score = match need {

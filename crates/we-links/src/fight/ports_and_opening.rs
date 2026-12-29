@@ -522,6 +522,20 @@ pub fn hide_keys(a: &crate::scene::SceneActor) -> Vec<WeaponKey> {
     }
 }
 
+/// \[NEW\] The fight row a thing in the hand strikes and parries with: the weapon's own, else that of a tool
+/// (`we_sim::gear::TOOL_STRIKES`). `SceneItem.weapon` stays that of things made for the fight, so a man with a hoe is
+/// no armed man to look at. None = broken, or nothing to strike with.
+pub fn strike_key(it: &crate::scene::SceneItem) -> Option<WeaponKey> {
+    if it.state == ItemState::Broken {
+        return None;
+    }
+    match (&it.weapon, it.kind) {
+        (Some(w), _) => Some(w.clone()),
+        (None, ItemKind::Weapon) => WeaponKey::new(we_checks::combat::weapon_row(&it.spec)).ok(),
+        _ => WeaponKey::new(we_sim::gear::tool_strike(&it.spec)?.key).ok(),
+    }
+}
+
 /// \[NEW\] Brings the fight's gear and items in step with the scene: what each fighter holds in the
 /// hands (weapon key = the item's own, else the fight row of its spec; a weapon the catalogue does not
 /// know is a gap and fights as a thing, and so does a broken one), the armour he wears (a layer nobody
@@ -529,13 +543,7 @@ pub fn hide_keys(a: &crate::scene::SceneActor) -> Vec<WeaponKey> {
 /// link are seen by the resolver.
 pub fn sync_gear(s: &mut Scene) {
     let Some(mut f) = s.fight.take() else { return };
-    let catalog = we_checks::combat::Catalog::standard();
-    let known = |name: &str| {
-        catalog
-            .weapon(name)
-            .ok()
-            .and_then(|_| WeaponKey::new(name).ok())
-    };
+    let catalog = we_sim::gear::fight_catalog();
     let (mut unknown, mut unknown_armor): (Vec<ItemId>, Vec<ItemId>) = (Vec::new(), Vec::new());
     f.items.clear();
     for it in s.items.values() {
@@ -544,13 +552,8 @@ pub fn sync_gear(s: &mut Scene) {
             continue;
         }
         let broken = it.state == ItemState::Broken;
-        let row = match (&it.weapon, it.kind) {
-            _ if broken => None,
-            (Some(w), _) => Some(w.as_str()),
-            (None, ItemKind::Weapon) => Some(we_checks::combat::weapon_row(&it.spec)),
-            _ => None,
-        };
-        let weapon = row.and_then(known);
+        let row = strike_key(it);
+        let weapon = row.clone().filter(|k| catalog.weapon(k.as_str()).is_ok());
         if row.is_some() && weapon.is_none() {
             unknown.push(it.id);
         }

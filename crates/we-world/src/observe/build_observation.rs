@@ -2,9 +2,115 @@
 
 use super::*;
 use crate::dispatch::Ask;
-use we_contracts::control::StoreOf;
+use we_contracts::control::{Frame, StoreOf};
+use we_contracts::keys::ClassId;
+
+/// The menu's word for the act of calling out, and its class.
+const CALL_FOR_HELP: &str = "call_for_help";
+const CALL_CLASS: &str = "talk.call";
+
+/// A thing worth drawing in a fight: one to strike, ward off or dress a wound with.
+fn of_use_in_a_fight(sc: &we_links::Scene, t: &Target) -> bool {
+    let Target::Item(i) = t else { return false };
+    sc.items.get(i).is_some_and(|x| {
+        we_links::fight::strike_key(x).is_some()
+            || x.kind == we_contracts::scales::ItemKind::Shield
+            || we_sim::ports::BANDAGE_SPECS.contains(&x.spec.as_str())
+            || we_sim::ports::TOURNIQUET_SPECS.contains(&x.spec.as_str())
+    })
+}
 
 impl<S: EventStore> Engine<S> {
+    /// Whether a wound of his bleeds.
+    fn bleeds(&self, pid: PersonId) -> bool {
+        let body = self.st.people.get(pid).and_then(|p| p.body.as_ref());
+        body.is_some_and(|b| b.wounds.iter().any(we_body::bleeding::bleeding_active))
+    }
+
+    /// The row to call for help, for who has a voice in this world's acts.
+    fn help_draft(&self) -> Option<Draft> {
+        let class = ClassId::new(CALL_CLASS).ok()?;
+        self.acts.catalog.class(&class)?;
+        Some(Draft {
+            verb: CALL_FOR_HELP.into(),
+            class: MoveClass::Speech,
+            target: None,
+            target_kind: TargetKind::None,
+            cost: CostClass::Moments,
+            urgent: false,
+            kind: MenuKind::Free {
+                frame: Frame {
+                    class,
+                    roles: BTreeMap::new(),
+                    amount: None,
+                    topic: None,
+                    due_days: None,
+                },
+            },
+        })
+    }
+
+    /// What a wounded person can do for himself in the daily mode: dress the wound with what is at hand, press it with
+    /// his hand while it bleeds, go to the healer of his settlement, call for help.
+    fn care_drafts(&self, s: &mut Session, pid: PersonId) -> Vec<Draft> {
+        let me = ActorId::Person(pid);
+        let Some(b) = self.st.people.get(pid).and_then(|p| p.body.as_ref()) else {
+            return Vec::new();
+        };
+        let open = b
+            .wounds
+            .iter()
+            .any(|x| x.healed < 1.0 && x.treated == we_contracts::scales::Treatment::None);
+        let bleeds = self.bleeds(pid);
+        if !b.vit.conscious() || !(open || bleeds) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let world = |verb: &str, target: Option<ActorId>, who: EntityRef| {
+            let mut req = ActionRequest::new(me, VerbKey::new(verb).ok()?);
+            req.target = target.map(TargetRef::Actor);
+            let verdict = we_sim::action::judge(&self.st, &self.or, &req);
+            verdict.ok.then(|| Draft {
+                verb: verb.to_string(),
+                class: MoveClass::Urgent,
+                target: Some(who),
+                target_kind: match target {
+                    Some(_) => TargetKind::Person,
+                    None => TargetKind::None,
+                },
+                cost: CostClass::Minutes,
+                urgent: true,
+                kind: MenuKind::World {
+                    verb: verb.to_string(),
+                    target,
+                },
+            })
+        };
+        if we_sim::ports::has_bandage_in_reach(&self.st, me) {
+            out.extend(world("bandage", None, EntityRef::Me));
+        }
+        if bleeds {
+            let ties = |x: &we_contracts::items::Item| {
+                x.state != we_contracts::scales::ItemState::Broken
+                    && we_sim::ports::TOURNIQUET_SPECS.contains(&x.spec.as_str())
+            };
+            let place = self.st.whereabouts.place_of(me);
+            if self.st.items.on(me).iter().any(|x| ties(x))
+                || place.is_some_and(|p| self.st.items.at_place(p).iter().any(|x| ties(x)))
+            {
+                out.extend(world("tourniquet", None, EntityRef::Me));
+            }
+            out.extend(world(we_sim::action::PRESS, None, EntityRef::Me));
+        }
+        // The same healer a person without a controller goes to.
+        if let Some(h) = we_sim::agents::healer_for(&self.st, pid, self.st.now) {
+            let who = self.person_ref(s, pid, h).0;
+            out.extend(world("seek_care", Some(ActorId::Person(h)), who));
+        }
+        out.extend(self.help_draft());
+        out
+    }
+
     /// What a person sees of the state of a thing: its matter as it is now. A hand's breadth away he also feels whether it
     /// is cold to him.
     pub(super) fn matter_signs(
@@ -475,15 +581,48 @@ impl<S: EventStore> Engine<S> {
                         let db = b.1.and_then(|t| sc.dist(me, t)).unwrap_or(f64::INFINITY);
                         a.0.cmp(&b.0).then(da.total_cmp(&db)).then(a.1.cmp(&b.1))
                     });
+                    // What else than a person a move can be aimed at. The menu names a thing only when it is the
+                    // one the move would take by itself.
+                    let all = we_links::fight::options_of(sc, me);
+                    let hurt =
+                        actor.is_some_and(|a| a.wounds().iter().any(|x| x.bleed_ml_min > 0.0));
                     let mut seen_keys: Vec<String> = Vec::new();
                     for (key, foe) in opts {
+                        // His own wound comes before that of another.
+                        let own = hurt && matches!(key.as_str(), "bandage" | "tourniquet");
+                        let foe = foe.filter(|_| !own);
                         // One row per key: the nearest target (a menu of at most 8 rows).
                         if seen_keys.contains(&key) {
                             continue;
                         }
                         seen_keys.push(key.clone());
                         let my_side = actor.and_then(|a| a.side);
+                        let care = matches!(key.as_str(), "bandage" | "tourniquet");
+                        let mut thing: Option<ItemId> = None;
+                        if foe.is_none() {
+                            let of_key: Vec<_> =
+                                all.iter().filter(|o| o.key.key() == key).collect();
+                            let bare = of_key.iter().any(|o| o.target.is_none());
+                            if !bare {
+                                let [one] = of_key.as_slice() else {
+                                    // Which of them he means the move cannot say: it would come to nothing.
+                                    continue;
+                                };
+                                if let Some(TargetRef::Item(i)) = &one.target {
+                                    thing = Some(*i);
+                                }
+                            }
+                            // Without a name the care of a wound is that of his own.
+                            if care && !hurt {
+                                continue;
+                            }
+                        }
                         let (target, target_kind) = match foe {
+                            None if care => (Some(EntityRef::Me), TargetKind::None),
+                            None if thing.is_some() => (
+                                thing.map(|i| EntityRef::Thing(Handle(s.handle(HKey::Item(i))))),
+                                TargetKind::Item,
+                            ),
                             Some(f) if f != me => {
                                 let ally = sc
                                     .actors
@@ -510,7 +649,7 @@ impl<S: EventStore> Engine<S> {
                             target,
                             target_kind,
                             cost: CostClass::Moments,
-                            urgent: false,
+                            urgent: care && foe.is_none(),
                             kind: MenuKind::Fight {
                                 key: key.clone(),
                                 target: foe.filter(|f| *f != me),
@@ -541,19 +680,34 @@ impl<S: EventStore> Engine<S> {
                         }
                         _ => (None, TargetKind::None),
                     };
-                    let class = move_class(false, None, Some(&verb));
+                    // The menu of a fight keeps what is of use in it: arms into the hand, a hand on a wound, words.
+                    let class = match o.action {
+                        we_links::ActionId::Draw if !of_use_in_a_fight(sc, &o.target) => {
+                            MoveClass::Other
+                        }
+                        we_links::ActionId::Draw | we_links::ActionId::PressWound => {
+                            MoveClass::Action
+                        }
+                        a if crate::scene::link_words(a).is_some() => MoveClass::Speech,
+                        _ => move_class(false, None, Some(&verb)),
+                    };
+                    let own_wound = o.action == we_links::ActionId::PressWound
+                        && matches!(&o.target, Target::Myself);
                     drafts.push(Draft {
                         verb,
                         class,
                         target,
                         target_kind,
                         cost: CostClass::Moments,
-                        urgent: false,
+                        urgent: own_wound,
                         kind: MenuKind::Link {
                             action: o.action,
                             target: o.target.clone(),
                         },
                     });
+                }
+                if fight || self.bleeds(pid) {
+                    drafts.extend(self.help_draft());
                 }
                 if let Some((g, _)) = self.place_of(pid) {
                     for to in self.ways_out(pid, g, run.spec.place) {
@@ -612,6 +766,8 @@ impl<S: EventStore> Engine<S> {
                 // A gesture is seen while its minute lasts: a daily decision takes at least one.
                 let fresh = self.st.now.saturating_add(Span::minutes(-1));
                 let mut shown: Vec<(PersonId, EntityRef)> = Vec::new();
+                // Those of them who are seen bleeding or lying still.
+                let mut in_need: Vec<PersonId> = Vec::new();
                 let mut bodies: Vec<ItemId> = Vec::new();
                 for (dead, o, level, laid) in there {
                     let (who, name) = self.person_ref(s, pid, o);
@@ -627,6 +783,14 @@ impl<S: EventStore> Engine<S> {
                         }
                         None => self.signs_seen(ActorId::Person(o), level, None),
                     };
+                    if !dead
+                        && signs.iter().any(|v| {
+                            use we_contracts::body::VisibleSign as V;
+                            matches!(v, V::Blood | V::BloodOn(_) | V::Still)
+                        })
+                    {
+                        in_need.push(o);
+                    }
                     // Bones have no face to know him by.
                     let bare = signs.contains(&we_contracts::body::VisibleSign::Bones);
                     let name = name.filter(|_| !(laid.is_some() && bare));
@@ -664,6 +828,7 @@ impl<S: EventStore> Engine<S> {
                     seen.extend(burning);
                 }
                 let mine = self.self_view(s, pid, None, 60.0)?;
+                drafts.extend(self.care_drafts(s, pid));
                 let mut wares: Vec<Draft> = Vec::new();
                 let me_a = we_core::id::ActorId::Person(pid);
                 for (verb, verdict) in we_sim::action::menu(&self.st, &self.or, pid) {
@@ -694,12 +859,11 @@ impl<S: EventStore> Engine<S> {
                             continue;
                         }
                     }
-                    // Moving between places is offered per exit below, with its target. Care and alcohol
-                    // verbs need their real thing at hand.
+                    // Moving between places is offered per exit below, with its target. The care of his wounds has rows
+                    // of its own, and alcohol needs its real thing at hand.
                     if !verdict.ok
+                        || matches!(verb, "bandage" | "tourniquet" | we_sim::action::PRESS)
                         || move_class(false, None, Some(verb)) == MoveClass::Leave
-                        || (verb == "bandage"
-                            && !we_sim::ports::has_bandage_in_reach(&self.st, me_a))
                         || (verb == "drink_alcohol"
                             && !we_sim::ports::has_alcoholic_drink(&self.st, &self.or, me_a))
                     {
@@ -719,13 +883,39 @@ impl<S: EventStore> Engine<S> {
                         },
                     });
                 }
-                // What he can do to somebody he sees: hide from him, wrestle with him, let him go. A lie has no
-                // row: it is told by words.
+                // What he can do to somebody he sees: go up to him and speak, care for him when he bleeds or lies still,
+                // hide from him, wrestle with him, let him go. A lie has no row: it is told by words.
                 let holds = self.st.marks.holding(me);
+                // First whom he has fought: the menu keeps the first of a kind.
+                let fought: std::collections::BTreeSet<ActorId> = self
+                    .st
+                    .attacks
+                    .iter()
+                    .filter_map(|r| match (r.attacker(), r.defender()) {
+                        (a, b) if a == me => Some(b),
+                        (a, b) if b == me => Some(a),
+                        _ => None,
+                    })
+                    .collect();
+                shown.sort_by_key(|(o, _)| !fought.contains(&ActorId::Person(*o)));
                 for (o, who) in shown {
                     let other = ActorId::Person(o);
-                    for verb in ["hide", "wrestle", "release"] {
+                    let mut talks = false;
+                    for verb in [
+                        "talk", "meet", "bandage", "press", "tend", "hide", "wrestle", "release",
+                    ] {
                         if verb == "release" && !holds.contains(&other) {
+                            continue;
+                        }
+                        // Whom he can speak to as to one he knows he need not get to know first.
+                        if verb == "meet" && talks {
+                            continue;
+                        }
+                        let care = matches!(verb, "bandage" | "press" | "tend");
+                        if care && !in_need.contains(&o)
+                            || verb == "bandage"
+                                && !we_sim::ports::has_bandage_in_reach(&self.st, me)
+                        {
                             continue;
                         }
                         let Ok(key) = VerbKey::new(verb) else {
@@ -733,11 +923,12 @@ impl<S: EventStore> Engine<S> {
                         };
                         let mut req = ActionRequest::new(me, key);
                         req.target = Some(TargetRef::Actor(other));
-                        req.versus = (verb != "release").then_some(other);
+                        req.versus = matches!(verb, "hide" | "wrestle").then_some(other);
                         let verdict = we_sim::action::judge(&self.st, &self.or, &req);
                         if !verdict.ok {
                             continue;
                         }
+                        talks |= verb == "talk";
                         let minutes = verdict.cost.as_ref().map_or(0.0, |c| f64::from(c.minutes));
                         drafts.push(Draft {
                             verb: verb.to_string(),
@@ -828,6 +1019,46 @@ impl<S: EventStore> Engine<S> {
             // The start of the rain is in the inbox already.
             if !heard.iter().any(|h| h.sound == Some(k)) {
                 heard.push(noise(HearLevel::Noise, k, None));
+            }
+        }
+        // The state of a hold as both feel it: whose hands are on him, and whom he has hold of himself.
+        let mut results = s.inbox.results.clone();
+        let mut hold_facts: Vec<(&'static str, EntityRef)> = Vec::new();
+        let mut held_by: Vec<ActorId> = Vec::new();
+        let mut holding: Vec<ActorId> = Vec::new();
+        match run {
+            Some(run) => {
+                for (h, g) in run.scene.fight.iter().flat_map(|f| &f.grabbed) {
+                    if g.what != we_contracts::scales::GrabWhat::Body {
+                        continue;
+                    }
+                    if g.target == me {
+                        held_by.push(*h);
+                    } else if *h == me {
+                        holding.push(g.target);
+                    }
+                }
+            }
+            None => {
+                held_by = self.st.marks.held_by(me);
+                holding = self.st.marks.holding(me);
+            }
+        }
+        for h in &held_by {
+            hold_facts.push(("hold.held_by", self.actor_ref(s, pid, *h).0));
+        }
+        for t in &holding {
+            hold_facts.push(("hold.holding", self.actor_ref(s, pid, *t).0));
+        }
+        for (verb, on) in [("hold.held", &held_by), ("hold.holding", &holding)] {
+            if let (false, Ok(verb)) = (on.is_empty(), VerbKey::new(verb)) {
+                results.push(we_contracts::control::OutcomeView {
+                    verb,
+                    feel: we_contracts::scales::Feel::Going,
+                    degree: None,
+                    refusal: None,
+                    issues: Vec::new(),
+                });
             }
         }
         // Felt: what the inbox holds; the fires of the moment, read from its percepts, so that they are not
@@ -1022,7 +1253,18 @@ impl<S: EventStore> Engine<S> {
             .and_then(|x| x.polity_now.as_ref())
             .is_some_and(|n| !n.wars.is_empty());
         let lived = self.lived_view(s);
-        let knowledge = self.knowledge_view(s, pid, names)?;
+        let mut knowledge = self.knowledge_view(s, pid, names)?;
+        for (key, who) in hold_facts {
+            knowledge.facts.push(we_contracts::control::KnownFact {
+                topic: we_contracts::scales::MemoryTopic::Myself,
+                key: TopicKey::new(key)
+                    .map_err(|e| ControlError::Observation(format!("fact key: {e:?}")))?,
+                value: FactValue::Entity(who),
+                about: Some(who),
+                source: we_contracts::scales::MemorySource::Seen,
+                confidence: we_contracts::scales::Band3::High,
+            });
+        }
         let numeric = (self.cfg.detail == ObservationDetail::Numeric)
             .then_some(NumericDetail { values: numeric });
         Ok(Observation {
@@ -1036,7 +1278,7 @@ impl<S: EventStore> Engine<S> {
             seen,
             heard,
             felt,
-            results: s.inbox.results.clone(),
+            results,
             knowledge,
             pending,
             at_war,

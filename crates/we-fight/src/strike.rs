@@ -91,23 +91,52 @@ pub fn able_notices(
     cx.p.passive_attention(s, &sig, &st.env).map(|r| r.possible)
 }
 
-fn defense_item(st: &FightState, a: ActorId) -> Option<ItemId> {
+/// Whether a thing in the hand turns a blow aside: on the way along its own length the blow must be pushed off by half
+/// the width of the body behind it, so the thing must carry that share of the blow's momentum. A width nobody knows
+/// asks nothing.
+fn turns_blow(st: &FightState, a: ActorId, thing: &WeaponRecord, blow: &WeaponRecord) -> bool {
+    let half = body_width(st, a).value().map_or(0.0, |w| w / 2.0);
+    let share = if thing.reach_m > 0.0 {
+        (half / thing.reach_m).min(1.0)
+    } else {
+        1.0
+    };
+    thing.mass_kg * thing.speed_m_s >= share * blow.mass_kg * blow.speed_m_s
+}
+
+/// What a fighter parries this blow with: a shield, else of the things in his hands that can turn it the one with the
+/// most momentum (ties: the first hand).
+fn defense_item(cx: &Cx, st: &FightState, a: ActorId, blow: &WeaponRecord) -> Option<ItemId> {
     let g = st.gear.get(&a)?;
-    let hands: Vec<ItemId> = g.hands.iter().flatten().copied().collect();
-    hands
-        .iter()
-        .copied()
-        .find(|i| {
-            st.items
-                .get(i)
-                .is_some_and(|x| x.kind == FightItemKind::Shield)
-        })
-        .or_else(|| {
-            hands
-                .iter()
-                .copied()
-                .find(|i| st.items.get(i).is_some_and(|x| x.weapon.is_some()))
-        })
+    let hands = || g.hands.iter().flatten().copied();
+    let shield = hands().find(|i| {
+        st.items
+            .get(i)
+            .is_some_and(|x| x.kind == FightItemKind::Shield)
+    });
+    if shield.is_some() {
+        return shield;
+    }
+    let mut best: Option<(f64, ItemId)> = None;
+    for i in hands() {
+        let Some(w) = st
+            .items
+            .get(&i)
+            .and_then(|x| x.weapon.as_ref())
+            .and_then(|k| cx.p.weapon(k).value())
+        else {
+            continue;
+        };
+        // the row of a missile weapon is that of its missile, and nobody parries with an arrow
+        if w.is_ranged() || !turns_blow(st, a, &w, blow) {
+            continue;
+        }
+        let p = w.mass_kg * w.speed_m_s;
+        if best.is_none_or(|(b, _)| p > b) {
+            best = Some((p, i));
+        }
+    }
+    best.map(|(_, i)| i)
 }
 
 /// One strike of 'att' at 'def' against the snapshot 'st'. 'free' = a free strike at a leaver (rear, no
@@ -230,9 +259,9 @@ pub fn strike(
     };
     // 5. defense (one who is aware is able, see 'noticed')
     let mut defense = None;
+    let parry_kit = defense_item(cx, st, defender, &w);
     if aware && !st.has_status(defender, FightStatus::Frozen) {
-        let parry_kit = defense_item(st, defender).is_some();
-        let kind = if parry_kit && side != RelSide::Rear {
+        let kind = if parry_kit.is_some() && side != RelSide::Rear {
             Defense::Parry
         } else {
             Defense::Dodge
@@ -244,7 +273,7 @@ pub fn strike(
         }
     }
     let def_item = if defense == Some(Defense::Parry) {
-        defense_item(st, defender)
+        parry_kit
     } else {
         None
     };

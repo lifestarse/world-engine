@@ -160,6 +160,82 @@ pub(crate) fn fallback_targets(s: &Scene, a: ActorId) -> Vec<(ActorId, bool)> {
     out
 }
 
+/// \[NEW\] One blow of a fight as the save keeps it: who, on whom, with what, the dice of both, where it landed and
+/// what it did.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Blow {
+    /// Key of the scene.
+    pub scene: String,
+    pub moment: u32,
+    /// Start of the moment.
+    pub at: Instant,
+    pub by: ActorId,
+    pub on: ActorId,
+    pub weapon: String,
+    pub distance_m: f64,
+    pub speed_m_s: f64,
+    pub hit: bool,
+    pub part: Option<we_core::scale::BodyPart>,
+    /// The roll of the striker and that of the defence.
+    pub attack: Option<we_checks::CheckResult>,
+    pub defense: Option<we_checks::CheckResult>,
+    pub wounds: Vec<BlowWound>,
+}
+
+/// A wound a blow made.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BlowWound {
+    pub id: we_contracts::keys::WoundId,
+    pub kind: we_contracts::scales::WoundKind,
+    pub severity: u8,
+}
+
+impl we_core::event::EventPayload for Blow {
+    const KIND: &'static str = "world.blow";
+}
+
+impl Blow {
+    /// The record of an attack with the wounds the struck body has from it.
+    fn of(s: &Scene, rec: &we_checks::combat::AttackRecord) -> Blow {
+        let (by, on, part) = (rec.attacker(), rec.defender(), rec.part());
+        let made: BTreeSet<we_contracts::keys::WoundId> = s
+            .society
+            .deeds
+            .iter()
+            .filter(|d| d.moment == s.moment && d.actor == by && d.victim == on)
+            .filter_map(|d| d.wound)
+            .collect();
+        let wounds = s
+            .actors
+            .get(&on)
+            .filter(|_| rec.hit())
+            .into_iter()
+            .flat_map(|x| &x.sheet.wounds)
+            .filter(|w| made.contains(&w.id) && w.part == part)
+            .map(|w| BlowWound {
+                id: w.id,
+                kind: w.kind,
+                severity: w.severity,
+            })
+            .collect();
+        Blow {
+            scene: s.key.clone(),
+            moment: s.moment,
+            at: s.start + Span::seconds(s.seconds.floor() as i64),
+            by,
+            on,
+            weapon: rec.weapon().to_string(),
+            distance_m: rec.distance_m(),
+            speed_m_s: rec.impact_speed_m_s(),
+            hit: rec.hit(),
+            part,
+            attack: rec.attack_check().cloned(),
+            defense: rec.defense_check().cloned(),
+            wounds,
+        }
+    }
+}
+
 impl<S: EventStore> Engine<S> {
     /// Tie shifts of the perceived deeds of a moment (w3 3.12.5): one appraisal per perceiving
     /// person in his role; the actor is who the perceiver saw (the true actor: perception of the
@@ -299,6 +375,7 @@ impl<S: EventStore> Engine<S> {
                 we_links::fight::join_fight(&mut run.scene, who);
             }
         }
+        we_links::society::note_begun(&mut run.scene, a, victim);
     }
 
     /// A person the fight killed (`FightStatus::Dead`: a choke, a shock death) dies in his world body
@@ -340,9 +417,16 @@ impl<S: EventStore> Engine<S> {
     /// moment, attacker and defender. The keys of automatic fights differ by minute and first person,
     /// but `open_scene` does not refuse a key that an earlier scene had: a second fight of the same
     /// people under it repeats the dice and the ids, and its differing records end as that gap.
+    ///
+    /// Each record is told as an event of its own too ([`Blow`]), with the wounds it made.
     pub(crate) fn keep_attacks(&mut self, scene: &mut we_links::scene::Scene) {
         let moment = std::mem::take(&mut scene.attacks);
         for rec in moment.iter() {
+            let blow = Blow::of(scene, rec);
+            match we_core::event::Event::new(self.st.now, we_core::event::Scope::World, &blow) {
+                Ok(ev) => self.push_event(ev.by(blow.by).at_place(scene.place)),
+                Err(e) => self.gap("world.event.encode", e.to_string()),
+            }
             if let Err(e) = self.st.attacks.insert(rec.clone()) {
                 let (id, by, on) = (rec.id(), rec.attacker(), rec.defender());
                 let about = format!("{}: {id} {by} -> {on} {}: {e}", scene.key, rec.digest());

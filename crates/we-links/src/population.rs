@@ -237,6 +237,17 @@ pub fn put_senses(x: &mut SceneActor, s: &Senses) {
     x.hearing_loss_db = s.hearing_loss_db.unwrap_or(f64::INFINITY);
 }
 
+/// \[NEW\] Puts the breathing of a body on a scene actor: how hard he breathes after what he has done
+/// (`we_body::exertion::breath` over his spent effort), whether he holds his breath, whether it is hoarse. The host
+/// calls it whenever the scene copy follows the body.
+pub fn put_breath(x: &mut SceneActor, b: &Body, p: &BodyParams) {
+    use we_body::types::AirwayState as A;
+    x.breath_held = b.airway == A::Held;
+    x.hoarse = matches!(b.airway, A::Gasping | A::Choking | A::Coughing);
+    let apnea = matches!(b.airway, A::Held | A::None);
+    x.breath = we_body::exertion::breath(&b.effort, None, apnea, p);
+}
+
 /// Hunger, thirst and sleep debt of a body as the scene keeps them.
 pub fn needs_snap(b: &Body, ctx: &StepCtx, p: &BodyParams) -> NeedsSnap {
     let nv = b.needs_view(ctx, p);
@@ -421,6 +432,7 @@ pub fn actor_of(
     if b.intox.bac_g_l.is_finite() {
         a.bac_g_l = b.intox.bac_g_l.max(0.0);
     }
+    put_breath(&mut a, b, &or.body);
     a.alive = b.vit.alive;
     a.unconscious = b.vit.loc_cause.is_some();
     a.sheet.skills = skills.pairs().into_iter().collect();

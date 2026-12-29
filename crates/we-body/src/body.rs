@@ -152,6 +152,9 @@ pub struct Body {
     pub wounds: Vec<Wound>,
     /// Pressure on wounds (factor 0..1 of bleeding left).
     pub press: BTreeMap<WoundId, f64>,
+    /// \[NEW\] Hands that stay on the pressed wounds for longer than one step (`Body::hold_pressure`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure: Option<crate::care::Pressure>,
     pub intox: Intox,
     pub pharma: Pharma,
     pub arousal: Arousal,
@@ -235,6 +238,7 @@ impl Body {
             blood: Blood::default(),
             wounds: Vec::new(),
             press: BTreeMap::new(),
+            pressure: None,
             intox: Intox::default(),
             pharma: Pharma::default(),
             arousal: Arousal::default(),
@@ -690,6 +694,14 @@ impl Body {
                 }
             }
             let at0 = start_s + done;
+            // Split it also where the hands leave the wounds.
+            if let Some(hold) = self.pressure {
+                if hold.till_s <= at0 + 1e-6 {
+                    self.let_go_of_wounds();
+                } else {
+                    h = h.min(hold.till_s - at0);
+                }
+            }
             let met = self.step_met(act);
             met_s += met * h;
             self.fast_step(
@@ -705,6 +717,10 @@ impl Body {
                 &mut insensible,
             );
             self.check_hold(at0 + h, out);
+            // Who faints does not press his own wounds any longer.
+            if self.pressure.is_some_and(|x| x.own) && !self.vit.conscious() {
+                self.let_go_of_wounds();
+            }
             for w in self.wounds.iter_mut().filter(|w| {
                 w.tourniquet_s
                     .is_some_and(|t| t >= crate::bleeding::TQ_SAFE_S - 1e-6)
@@ -726,8 +742,10 @@ impl Body {
         self.hold_other = None;
         self.water.held_by = None;
         // press and legs-up are given for the body step they were given for: none survives into the next
-        // (scene, catch-up or daily) step
-        self.press.clear();
+        // (scene, catch-up or daily) step, but for hands that stay on the wound for a known time (`hold_pressure`)
+        if self.pressure.is_none_or(|x| x.till_s <= self.t_s + 1e-6) {
+            self.let_go_of_wounds();
+        }
         self.blood.legs_up = false;
         out.sort_by_key(|e| e.at);
     }

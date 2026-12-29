@@ -108,7 +108,7 @@ pub fn hands_busy(s: &Scene, a: ActorId) -> bool {
 /// \[NEW\] What a fighter without a controller takes in hand before his default move `chosen`. Only instead
 /// of strike, approach and hold: flight, water, first aid and surrender come before arms. Without a
 /// weapon in hand he draws the best he carries by mass x speed^2 (as `best_natural` ranks), a melee
-/// weapon before a missile one, ties by key then id. With one in hand and nobody in reach (no strike) he
+/// weapon before a missile one and a thing made for the fight before a tool, ties by key then id. With one in hand and nobody in reach (no strike) he
 /// takes his shield, if a hand is free.
 pub fn to_draw(s: &Scene, a: ActorId, chosen: &str) -> Option<ItemId> {
     if !matches!(chosen, "strike" | "approach" | "hold") {
@@ -125,21 +125,25 @@ pub fn to_draw(s: &Scene, a: ActorId, chosen: &str) -> Option<ItemId> {
         .filter_map(|t| s.items.get(&t.item()?))
         .filter(|i| i.state != ItemState::Broken && usize::from(i.grips.max(1)) <= free)
         .collect();
-    if !held(&|i: &SceneItem| i.weapon.is_some() && i.state != ItemState::Broken) {
+    if !held(&|i: &SceneItem| strike_key(i).is_some()) {
         let blow = |w: &WeaponRecord| w.mass_kg * w.speed_m_s * w.speed_m_s;
         return with_cx(s, |cx, _| {
             ready
                 .iter()
-                .filter_map(|i| cx.p.weapon(i.weapon.as_ref()?).value().map(|w| (w, i.id)))
-                .max_by(|(x, i), (y, j)| {
+                .filter_map(|i| {
+                    let w = cx.p.weapon(&strike_key(i)?).value()?;
+                    Some((w, i.weapon.is_some(), i.id))
+                })
+                .max_by(|(x, made, i), (y, made_y, j)| {
                     x.range_m
                         .is_none()
                         .cmp(&y.range_m.is_none())
+                        .then(made.cmp(made_y))
                         .then(blow(x).total_cmp(&blow(y)))
                         .then_with(|| y.key.cmp(&x.key))
                         .then_with(|| j.cmp(i))
                 })
-                .map(|(_, i)| i)
+                .map(|(_, _, i)| i)
         })
         .flatten();
     }
@@ -421,11 +425,14 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
             .get("weapon")
             .and_then(|v| v.as_str())
             .and_then(|w| WeaponKey::new(w).ok());
-        let cause = e
-            .data
-            .get()
-            .get("cause")
-            .and_then(|v| v.as_str())
+        // What took a chosen move from him, or ended his leaving, is the cause of its `no_option` row.
+        let data = e.data.get();
+        let word = |k: &str| data.get(k).and_then(|v| v.as_str());
+        let lost = e.code.as_str() == we_fight::Code::NoOption.key()
+            && (data.get("replaced").and_then(|v| v.as_bool()) == Some(true)
+                || word("key") == Some("leave"));
+        let cause = word("cause")
+            .or_else(|| word("why").filter(|_| lost))
             .map(str::to_string);
         let mut ev = SceneEvent::new(
             SceneEventKind::Fight {

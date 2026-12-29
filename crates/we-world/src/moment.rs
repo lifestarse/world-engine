@@ -6,7 +6,7 @@ use we_body::exertion::Activity;
 use we_body::sleep::DozePosture;
 use we_contracts::perception::{Percept, PerceptSource};
 use we_contracts::scales::{
-    HearLevel, PerceptLevel, Posture, SightLevel, SwimMode, VibrationLevel,
+    Feel, HearLevel, PerceptLevel, Posture, RefuseReason, SightLevel, SwimMode, VibrationLevel,
 };
 use we_core::id::ActorId;
 use we_mind::person::ties::{DeedKind, TieRole};
@@ -19,6 +19,8 @@ pub struct FightRow {
     pub actor: Option<ActorId>,
     pub target: Option<ActorId>,
     pub forced: bool,
+    /// Of a `no_option` row: what took the move he chose from him (a `ForcedCause` key, `pushed`, `fell`, `not_able`).
+    pub why: Option<String>,
 }
 
 impl FightRow {
@@ -28,6 +30,7 @@ impl FightRow {
             actor,
             target,
             forced: code == "forced",
+            why: None,
         }
     }
     /// A row with the fight's forced flag.
@@ -52,10 +55,21 @@ pub struct MoveSpec {
     pub forced: bool,
 }
 
-/// Codes by which an own move failed (w3 3.12.1 MOVE_FAIL_OWN).
+/// Codes by which an own move failed (w3 3.12.1 MOVE_FAIL_OWN): it did not do what it was meant to do.
 /// \[NEW\] `holds_ground`: he chose to flee and stood on a hold order; the dropped move has no "chosen"
 /// row (we-links `society::refused_flights`).
-pub const MOVE_FAIL_OWN: [&str; 6] = [
+pub const MOVE_FAIL_OWN: [&str; 17] = [
+    "parried",
+    "dodged",
+    "no_weapon",
+    "grab_failed",
+    "wrest_failed",
+    "kept_failed",
+    "aid_failed",
+    "drag_failed",
+    "cover_failed",
+    "breach_blocked",
+    "step_lost",
     "out_of_reach",
     "miss",
     "target_bad",
@@ -63,10 +77,11 @@ pub const MOVE_FAIL_OWN: [&str; 6] = [
     "no_option",
     we_links::society::HOLDS_GROUND,
 ];
-/// Codes by which a push was held (MOVE_FAIL_HELD): the one who stood firm is the actor.
+/// Codes by which a push was held (MOVE_FAIL_HELD): the actor is who pushed, the target who stood firm.
 pub const MOVE_FAIL_HELD: [&str; 1] = ["push_held"];
 /// Results of an own move (OWN_RESULT): the first one after "chosen" decides.
-pub const OWN_RESULT: [&str; 37] = [
+pub const OWN_RESULT: [&str; 38] = [
+    "grab_failed",
     "out_of_reach",
     "miss",
     "target_bad",
@@ -116,12 +131,13 @@ pub const AIMED: [&str; 7] = [
     "gap",
 ];
 /// Codes of a free strike block at a retreating enemy (FREE_BLOCK).
-pub const FREE_BLOCK: [&str; 9] = [
+pub const FREE_BLOCK: [&str; 10] = [
     "free_strike",
     "miss",
     "parried",
     "dodged",
     "wound",
+    "fell",
     "cover_taken",
     "gap",
     "no_weapon",
@@ -130,8 +146,32 @@ pub const FREE_BLOCK: [&str; 9] = [
 /// Notes of the chosen block (NOTE).
 pub const NOTE: [&str; 4] = ["chosen", "target_filled", "target_bad", "no_option"];
 
-fn held(a: ActorId, e: &FightRow) -> bool {
-    MOVE_FAIL_HELD.contains(&e.code.as_str()) && e.target == Some(a) && e.actor != Some(a)
+/// The push of `a` was held; several push one man as one row, which names the strongest of them. `aim`: whom he pushed.
+fn held(a: ActorId, aim: Option<ActorId>, e: &FightRow) -> bool {
+    MOVE_FAIL_HELD.contains(&e.code.as_str())
+        && (e.actor == Some(a) || (aim.is_some() && e.target == aim))
+}
+
+/// The keys of a move that pushes somebody.
+fn pushes(key: &str) -> bool {
+    matches!(key, "shove" | "press")
+}
+
+/// A row of going somewhere is the result of a move that goes there, not of a blow beside which he was driven off.
+fn goes_with(code: &str, key: &str) -> bool {
+    match code {
+        "retreat" => matches!(key, "retreat" | "withdraw" | "flee"),
+        "step" | "step_lost" => matches!(key, "step" | "withdraw") || pushes(key),
+        "approach" => key == "approach",
+        "swam" => key == "swim",
+        _ => true,
+    }
+}
+
+/// Who did it and whom it befell. The row of a pushed man has him as its actor.
+pub fn doer_and_target(e: &FightRow) -> Option<(ActorId, ActorId)> {
+    let (a, t) = (e.actor?, e.target?);
+    Some(if e.code == "pushed" { (t, a) } else { (a, t) })
 }
 
 /// Indices of the forced phase: after the leading notes, gaps without a target and forced rows,
@@ -163,7 +203,8 @@ pub fn free_strike(ev: &[FightRow], j: usize) -> bool {
         if e.code == "cover_taken" && e.actor == tgt {
             wards.insert(e.target);
         }
-        if e.code == "retreat" {
+        // He got away, or the blow itself ended his leaving.
+        if e.code == "retreat" || (e.code == "no_option" && e.why.is_some()) {
             return wards.contains(&e.actor);
         }
         if !FREE_BLOCK.contains(&e.code.as_str()) {
@@ -173,7 +214,8 @@ pub fn free_strike(ev: &[FightRow], j: usize) -> bool {
     false
 }
 
-fn own_fail(a: ActorId, ev: &[FightRow], start: usize, mv: &MoveSpec) -> Option<usize> {
+/// The row that tells how the own move of `a` came out.
+fn own_row(a: ActorId, ev: &[FightRow], start: usize, mv: &MoveSpec) -> Option<usize> {
     let aim = ev[start].target.or(mv.target);
     let early = forced_phase(ev);
     let mut wards: BTreeSet<ActorId> = BTreeSet::new();
@@ -187,7 +229,11 @@ fn own_fail(a: ActorId, ev: &[FightRow], start: usize, mv: &MoveSpec) -> Option<
         if e.actor != Some(a) || !OWN_RESULT.contains(&code) || early.contains(&j) {
             continue;
         }
-        if e.forced && !mv.forced {
+        if (e.forced && !mv.forced) || !goes_with(code, &mv.key) {
+            continue;
+        }
+        // His flight in panic is the flight he chose.
+        if mv.key == "flee" && e.why.as_deref() == Some("panic") {
             continue;
         }
         let aimed = AIMED.contains(&code);
@@ -197,7 +243,7 @@ fn own_fail(a: ActorId, ev: &[FightRow], start: usize, mv: &MoveSpec) -> Option<
         if aimed && code != "gap" && mv.key != "strike" && free_strike(ev, j) {
             continue;
         }
-        return MOVE_FAIL_OWN.contains(&code).then_some(j);
+        return Some(j);
     }
     None
 }
@@ -209,14 +255,154 @@ pub fn move_fail(a: ActorId, ev: &[FightRow], mv: Option<&MoveSpec>) -> Option<u
             .iter()
             .position(|e| e.code == "chosen" && e.actor == Some(a))
         {
-            if let Some(j) = own_fail(a, ev, start, m) {
-                return Some(j);
+            if pushes(&m.key) {
+                let aim = ev[start].target.or(m.target);
+                if let Some(j) = ev.iter().position(|e| held(a, aim, e)) {
+                    return Some(j);
+                }
             }
-            return ev.iter().position(|e| held(a, e));
+            return own_row(a, ev, start, m)
+                .filter(|j| MOVE_FAIL_OWN.contains(&ev[*j].code.as_str()));
         }
     }
     ev.iter().position(|e| {
-        (MOVE_FAIL_OWN.contains(&e.code.as_str()) && e.actor == Some(a)) || held(a, e)
+        (MOVE_FAIL_OWN.contains(&e.code.as_str()) && e.actor == Some(a)) || held(a, None, e)
+    })
+}
+
+/// How a chosen move that did not come off is told to who made it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Told {
+    /// What became of it; the view names it after the move: "strike.dodged".
+    pub word: &'static str,
+    pub why: Option<RefuseReason>,
+    /// What his body did instead, as the verb of its effort.
+    pub instead: Option<&'static str>,
+}
+
+/// The causes that take the whole body: nothing he chose is done beside them.
+pub fn takes_body(cause: &str) -> bool {
+    matches!(cause, "panic" | "swept" | "shock" | "unconscious")
+}
+
+/// What drove the move out, by the cause of the forced one (`ForcedCause`).
+pub fn driven_out(cause: &str) -> Told {
+    let (word, why, instead) = match cause {
+        "panic" => ("lost_to_panic", None, Some("flee")),
+        "grabbed" => (
+            "prevented_by_hold",
+            Some(RefuseReason::BodyHeld),
+            Some("escape"),
+        ),
+        "pushed" => ("prevented_by_push", None, None),
+        "swept" => ("swept_away", None, Some("swim")),
+        "shock" => ("collapsed", Some(RefuseReason::BodyDown), Some("lie")),
+        "unconscious" => ("senseless", Some(RefuseReason::BodyDown), Some("lie")),
+        "fell" => ("fell", Some(RefuseReason::BodyDown), None),
+        "not_able" => ("body_gave_out", Some(RefuseReason::BodyDown), None),
+        _ => ("prevented", None, None),
+    };
+    Told { word, why, instead }
+}
+
+/// How a failure row reads to who made the move. `sees`: he perceives whom he aimed at. Who strikes into the dark knows
+/// only that nothing was there; a parry he feels in his hand.
+fn fail_word(code: &str, sees: bool) -> Told {
+    use RefuseReason as R;
+    let (word, why) = match code {
+        "miss" => ("missed", None),
+        "dodged" if sees => ("dodged", Some(R::ContestLost)),
+        "dodged" => ("missed", None),
+        "parried" => ("parried", Some(R::ContestLost)),
+        "out_of_reach" => ("out_of_reach", Some(R::ThingNoReach)),
+        "no_weapon" => ("no_weapon", Some(R::ThingNoTool)),
+        "push_held" => ("held_firm", Some(R::ContestLost)),
+        "grab_failed" | "wrest_failed" | "kept_failed" => ("failed", Some(R::ContestLost)),
+        "breach_blocked" => ("blocked", None),
+        "step_lost" => ("place_taken", None),
+        "target_bad" => ("no_target", Some(R::ThingNoReach)),
+        "no_option" => ("not_possible", None),
+        "gap" => ("not_possible", Some(R::World)),
+        we_links::society::HOLDS_GROUND => ("held_by_order", None),
+        _ => ("failed", None),
+    };
+    Told {
+        word,
+        why,
+        instead: None,
+    }
+}
+
+/// What truly became of the move `mv` of `a`; None = it was done. `forced`: the cause of the forced move of his body in
+/// this moment.
+pub fn told_of(
+    a: ActorId,
+    ev: &[FightRow],
+    mv: &MoveSpec,
+    forced: Option<&str>,
+    sees: bool,
+) -> Option<Told> {
+    let fail = move_fail(a, ev, Some(mv));
+    let start = ev
+        .iter()
+        .position(|e| e.code == "chosen" && e.actor == Some(a));
+    let aim = start.and_then(|i| ev[i].target).or(mv.target);
+    let own = start.and_then(|i| own_row(a, ev, i, mv)).or(fail);
+    // His flight in panic is the flight he chose.
+    let fled = mv.key == "flee" && forced == Some("panic");
+    if let Some(c) = forced.filter(|c| takes_body(c) && !fled) {
+        if own.is_none() || fail.is_some_and(|j| NOTE.contains(&ev[j].code.as_str())) {
+            return Some(driven_out(c));
+        }
+    }
+    if let Some(j) = fail {
+        return Some(match &ev[j].why {
+            Some(c) => driven_out(c),
+            None => fail_word(&ev[j].code, sees),
+        });
+    }
+    let came_off = own.is_some()
+        || ev.iter().any(|e| match e.code.as_str() {
+            "pushed" => pushes(&mv.key) && aim.is_some() && e.actor == aim,
+            "released" => mv.key == "escape" && e.actor == Some(a),
+            _ => false,
+        });
+    if came_off || fled {
+        return None;
+    }
+    if let Some(c) = forced {
+        return Some(driven_out(c));
+    }
+    // A blow or a hold always leaves a row: without one it never came to it.
+    matches!(
+        mv.key.as_str(),
+        "strike" | "shove" | "press" | "grab" | "wrest" | "keep"
+    )
+    .then_some(Told {
+        word: "came_to_nothing",
+        why: None,
+        instead: None,
+    })
+}
+
+/// What a fight row tells a person beside the result of his own move: verb and feel. `sees`: he perceives the other one
+/// of the row.
+pub fn tidings(me: ActorId, e: &FightRow, sees: bool) -> Option<(&'static str, Feel)> {
+    let mine = e.actor == Some(me);
+    let at_me = !mine && e.target == Some(me);
+    Some(match e.code.as_str() {
+        // From now on his legs run, whatever he chooses.
+        "panic" if mine => ("panic.flight", Feel::Going),
+        "steady" if mine => ("panic.over", Feel::Done),
+        "released" if mine => ("hold.broken", Feel::Done),
+        "released" if at_me => ("hold.lost", Feel::Stopped),
+        "free_strike" if mine => ("free_strike.hit", Feel::Done),
+        "parried" if at_me => ("defence.parried", Feel::Done),
+        "dodged" if at_me => ("defence.dodged", Feel::Done),
+        "push_held" if at_me => ("defence.stood_firm", Feel::Done),
+        "miss" if at_me && sees => ("foe.missed", Feel::Done),
+        "fell" if mine => ("body.fell", Feel::Stopped),
+        _ => return None,
     })
 }
 
@@ -357,7 +543,7 @@ pub fn felt_contacts(ev: &[FightRow], sensed: &Sensed<'_>) -> Vec<(ActorId, usiz
     }
     let mut out = Vec::new();
     for (j, e) in ev.iter().enumerate() {
-        let (Some(a), Some(t)) = (e.actor, e.target) else {
+        let Some((a, t)) = doer_and_target(e) else {
             continue;
         };
         if a == t || !CONTACT_CODES.contains(&e.code.as_str()) {
@@ -404,7 +590,7 @@ pub fn tie_deeds(
 ) -> Vec<TieDeed> {
     let mut out = Vec::new();
     for e in ev {
-        let (Some(a), Some(t)) = (e.actor, e.target) else {
+        let Some((a, t)) = doer_and_target(e) else {
             continue;
         };
         if a == t {
@@ -459,7 +645,7 @@ pub fn salience_of(code: &str) -> Option<(&'static str, u8)> {
 pub fn moment_salience(a: ActorId, ev: &[FightRow]) -> Option<(&'static str, u8)> {
     let mut best: Option<(&'static str, u8)> = None;
     for e in ev {
-        if e.target != Some(a) || e.actor == Some(a) {
+        if doer_and_target(e).is_none_or(|(by, t)| t != a || by == a) {
             continue;
         }
         if let Some(s) = salience_of(&e.code) {
@@ -476,7 +662,7 @@ pub fn moment_salience(a: ActorId, ev: &[FightRow]) -> Option<(&'static str, u8)
 pub fn salience_by(a: ActorId, ev: &[FightRow]) -> BTreeMap<ActorId, (String, &'static str, u8)> {
     let mut out: BTreeMap<ActorId, (String, &'static str, u8)> = BTreeMap::new();
     for e in ev {
-        let (Some(by), Some(t)) = (e.actor, e.target) else {
+        let Some((by, t)) = doer_and_target(e) else {
             continue;
         };
         if t != a || by == a {
@@ -604,18 +790,23 @@ pub fn swim_of_verb(v: &str) -> Option<SwimMode> {
 pub fn met_of_verb(v: &str) -> Option<f64> {
     let a = match v {
         "sit" | "be_silent" => Activity::Sit,
+        "freeze" | "look_around" | "order" | "hearten" | "intimidate" | "incite" | "talk.call" => {
+            Activity::Stand
+        }
         "lie" | "sleep" => Activity::Lie,
         "stand" | "rise" | "stand_up" | "wait" | "look" | "listen" | "speak" | "say" => {
             Activity::Stand
         }
         "go" | "walk" | "leave" | "approach" | "withdraw" | "step" => Activity::Walk,
         "run" | "flee" | "chase" => Activity::Dash,
-        "strike" | "grab" | "push" | "wrest" | "keep" | "hold" | "breach" => Activity::Fight,
+        "strike" | "grab" | "push" | "wrest" | "keep" | "hold" | "breach" | "shove" | "press"
+        | "escape" => Activity::Fight,
         "cover" | "parry" | "dodge" | "retreat" | "surrender" | "signal" => Activity::FightSlow,
         "drag" | "tow_to_shore" => Activity::Drag,
-        "swim" => Activity::SwimLeisure,
-        "tread" | "hold_on_water" => Activity::Tread,
-        "bandage" | "tourniquet" | "aid" => Activity::HandWork,
+        "swim" | "dive" => Activity::SwimLeisure,
+        "tread" | "hold_on_water" | "float" => Activity::Tread,
+        "bandage" | "tourniquet" | "aid" | "press_wound" | "draw" | "stow" | "drop" | "touch"
+        | "check_breath" | "show_palm" => Activity::HandWork,
         "cook" | "food.cook" => Activity::Cooking,
         "carry" => Activity::Carry7Level,
         _ => return None,

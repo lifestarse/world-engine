@@ -1,8 +1,8 @@
 //! [NEW] s07 8.2: the needs-to-goals planner. When the chosen role cannot be satisfied directly it expands
 //! one level (bounded depth 2): Eat -> `meals`: eat what is ready, else cook, else buy food if the shop is
 //! open and cash and stall allow, else eat out if the cafe is open. Housing -> pay_rent. Drink, Wash, Sleep, Work,
-//! Rest, Talk map to their verb. Care -> go to a healer, else bandage himself; Help -> bandage who bleeds, tend who
-//! lies unconscious. Deterministic: the expansion order is fixed and refused verbs are
+//! Rest, Talk map to their verb. Care -> go to a healer, else bandage himself; who bleeds binds or
+//! presses the wound first. Help -> bandage or press who bleeds, tend who lies unconscious. Deterministic: the expansion order is fixed and refused verbs are
 //! skipped. Fixes s07 7.11 (cook, buy and pay were never chosen).
 
 use crate::agency::choose::HelpNeed;
@@ -27,6 +27,10 @@ use we_core::time::LocalDay;
 pub const BANDAGE: &str = "bandage";
 /// \[NEW\] Go to a healer.
 pub const SEEK_CARE: &str = "seek_care";
+/// \[NEW\] Keep hands on the bleeding wounds, his own or another's.
+pub const PRESS: &str = "press";
+/// \[NEW\] Walk to a place: to who cried for help, or to the healer to fetch him.
+pub const GO_TO_PLACE: &str = "go_to_place";
 /// \[NEW\] Stay with somebody unconscious and see to him.
 pub const TEND: &str = "tend";
 
@@ -57,7 +61,9 @@ pub struct PlanCtx<'a> {
     pub to_shift_end: Option<u32>,
     /// \[NEW\] The state of his own wounds.
     pub wound: WoundNeed,
-    /// \[NEW\] There is a healer he can go to.
+    /// \[NEW\] He bleeds, dressed or not.
+    pub bleeds: bool,
+    /// \[NEW\] There is a healer he can go to; for who bleeds: one he reaches before he faints.
     pub healer: bool,
     /// \[NEW\] What the person he would help needs.
     pub help: Option<HelpNeed>,
@@ -257,16 +263,28 @@ pub fn expand(role: Role, ctx: &PlanCtx<'_>, refused: &BTreeSet<VerbKey>) -> Vec
         Role::Talk => out.push(step(verb::TALK, VerbArgs::default(), 1)),
         Role::Flee => out.push(step("flee", VerbArgs::default(), 1)),
         Role::Care => {
-            // Who bleeds has no time for the way.
-            if ctx.healer && ctx.wound != WoundNeed::Bleeding {
+            let now = ctx.wound == WoundNeed::Bleeding;
+            // Who bleeds binds the wound first; without cloth he goes, his hand on it, to a healer he can reach in
+            // time, else he presses it where he is. A dressed wound that still bleeds is only pressed.
+            if now {
+                out.push(step(BANDAGE, VerbArgs::default(), 1));
+            }
+            if ctx.healer && (now || !ctx.bleeds) {
                 out.push(step(SEEK_CARE, VerbArgs::default(), 1));
             }
-            out.push(step(BANDAGE, VerbArgs::default(), 1));
+            if ctx.bleeds {
+                out.push(step(PRESS, VerbArgs::default(), 1));
+            }
+            if !now && ctx.wound == WoundNeed::Open {
+                out.push(step(BANDAGE, VerbArgs::default(), 1));
+            }
         }
         Role::Help => match ctx.help {
             Some(HelpNeed::Down) => out.push(step(TEND, VerbArgs::default(), 1)),
-            Some(HelpNeed::Open | HelpNeed::Bleeding) => {
-                out.push(step(BANDAGE, VerbArgs::default(), 1))
+            Some(HelpNeed::Open) => out.push(step(BANDAGE, VerbArgs::default(), 1)),
+            Some(HelpNeed::Bleeding) => {
+                out.push(step(BANDAGE, VerbArgs::default(), 1));
+                out.push(step(PRESS, VerbArgs::default(), 1));
             }
             None => {}
         },
@@ -303,8 +321,10 @@ mod tests {
             to_wake: Some(400),
             to_shift_end: None,
             wound: WoundNeed::None,
+            bleeds: false,
             healer: false,
             help: None,
+            stall: None,
         }
     }
 

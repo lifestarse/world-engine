@@ -109,7 +109,7 @@ pub fn heights(s: &Scene) -> Heights {
 /// up in the weapon catalogue), else the fist; a held shield widens the frontage by its length when
 /// the item gives one. Natural weapons of a beast are not formation weapons.
 pub fn weapons(s: &Scene) -> BTreeMap<ActorId, WeaponGeom> {
-    let catalog = we_checks::combat::Catalog::standard();
+    let catalog = we_sim::gear::fight_catalog();
     let mut out = BTreeMap::new();
     for a in s.actors.values().filter(|a| a.beast.is_none()) {
         let mut geom: Option<WeaponGeom> = None;
@@ -125,16 +125,9 @@ pub fn weapons(s: &Scene) -> BTreeMap<ActorId, WeaponGeom> {
                     .filter(|l| l.is_finite() && *l > 0.0)
                     .unwrap_or(0.0);
             }
-            let key = it
-                .weapon
-                .as_ref()
-                .map(|k| k.as_str().to_string())
-                .or_else(|| {
-                    (it.kind == ItemKind::Weapon)
-                        .then(|| we_checks::combat::weapon_row(&it.spec).to_string())
-                });
             if geom.is_none() {
-                geom = key.and_then(|k| catalog.weapon(&k).ok().map(WeaponGeom::of));
+                geom = crate::fight::strike_key(it)
+                    .and_then(|k| catalog.weapon(k.as_str()).ok().map(WeaponGeom::of));
             }
         }
         let mut g = match geom.or_else(|| catalog.weapon("fist").ok().map(WeaponGeom::of)) {

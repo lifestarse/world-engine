@@ -544,6 +544,19 @@ pub fn tellers_now(st: &WorldState, raw: &RawCase) -> Vec<PersonId> {
     who
 }
 
+/// \[NEW\] Whether somebody lived to tell the guard at `due`, also when the day of the case is settled after his death.
+fn told_by(st: &WorldState, raw: &RawCase, due: Instant) -> bool {
+    let victim = raw.victim.filter(|_| raw.victim_perceived);
+    let mut who = raw.witnesses.iter().copied().chain(victim);
+    who.any(|p| {
+        p != raw.actor
+            && st
+                .people
+                .get(p)
+                .is_some_and(|x| x.core.alive || x.core.dies > due)
+    })
+}
+
 /// Consequence chain of a case being taken (w1 3.24 take_new): `we_society::law::consequences`
 /// recomputed with the tellers and the settlement, `victim_alive = false, actor_left = true`
 /// [PY-BUG 7.7]. Delays come from the guard distance (Clark & Evans 1954, walking 1.4 m/s): the
@@ -1575,7 +1588,7 @@ pub fn step(
             {
                 continue;
             }
-            if s.kind == S::Report && tellers_now(st, &case.raw).is_empty() {
+            if s.kind == S::Report && !told_by(st, &case.raw, due) {
                 // Who could tell died on the way: no guard ever hears of it.
                 case.closed = true;
                 break;

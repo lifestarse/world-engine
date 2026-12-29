@@ -13,7 +13,7 @@ use morale::FearAnchor;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::keys::VerbKey;
-use we_core::id::{PersonId, WorldSeed};
+use we_core::id::{PersonId, PlaceId, WorldSeed};
 use we_core::scale::SkillId;
 
 /// The only stored mind data per person (s07 2.2). Traits, temper and the skill sheet are derived.
@@ -40,6 +40,31 @@ pub struct MindState {
     /// unused span since then.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub used: BTreeMap<SkillId, i64>,
+    /// \[NEW\] Whose need of help he knows of, his own or another's.
+    #[serde(default, skip_serializing_if = "Alarm::is_none")]
+    pub alarm: Alarm,
+}
+
+/// \[NEW\] What broke into what he was doing. Kept with the person, so an advance cut anywhere goes on the same.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Alarm {
+    /// He knows that he bleeds and has decided since.
+    pub own: bool,
+    /// Whose cry he heard, or whom he saw bleed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub who: Option<PersonId>,
+    /// Where that one was when he cried. None: he has got there, or saw him.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<PlaceId>,
+    /// The minute he learned it: a messenger on his way has not told him yet.
+    pub since: i64,
+}
+
+impl Alarm {
+    pub fn is_none(&self) -> bool {
+        *self == Alarm::default()
+    }
 }
 
 /// What one mood change did (for the MoodChanged event).
@@ -67,6 +92,7 @@ impl MindState {
             fear: FearAnchor { m: now, v: 0.0 },
             skills_m: now,
             used: BTreeMap::new(),
+            alarm: Alarm::default(),
         }
     }
 

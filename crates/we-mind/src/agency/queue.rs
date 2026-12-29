@@ -3,12 +3,17 @@
 //! Everyone ready (busy_until <= clock) acts in (busy_until, id) order; a person lagging behind the clock
 //! acts several times in a row. Each turn: up to TRIES = 3 choices, each judged by the world without
 //! advancing the clock; a refusal adds the verb to the refused set and the next choice avoids it. The slot
-//! is at least MIN_MINUTES = 30. No MAX_PEOPLE cap (fixes s07 7.10): a per-call turn budget instead.
+//! is at least MIN_MINUTES = 30, but for who bleeds or helps one who does (`DailyWorld::urgent`): his ends with the
+//! act, and whom a cry for help reaches (`DailyWorld::roused`) decides anew at once. No MAX_PEOPLE cap (fixes s07 7.10): a per-call turn budget instead.
 //! Who cannot decide now (`DailyWorld::hold`: he lies unconscious) waits and is asked again.
 //! [NEW] 8.6: an external decision hook (`DailyWorld::external`) may act, wait, or defer to this policy.
 
-use crate::agency::choose::{best_roles, choose, help_target, talk_target, AgentView, Chosen};
-use crate::agency::planner::{expand, refusal_key, PlanCtx, Stall, SEEK_CARE};
+use crate::agency::choose::{
+    best_roles, choose, help_target, talk_target, AgentView, Chosen, HelpNeed,
+};
+use crate::agency::planner::{
+    expand, refusal_key, PlanCtx, Stall, BANDAGE, GO_TO_PLACE, SEEK_CARE,
+};
 use crate::agency::schedule::Role;
 use crate::config::MindConfig;
 use crate::person::money::SitePrices;
@@ -91,6 +96,15 @@ pub trait DailyWorld {
     fn hold(&mut self, _pid: PersonId, _pm: i64) -> Option<u32> {
         None
     }
+    /// \[NEW\] Asked at the end of a turn: does a need that cannot wait keep him from idling out the shortest slot?
+    fn urgent(&self, _pid: PersonId, _pm: i64) -> bool {
+        false
+    }
+    /// \[NEW\] Taken at the end of a turn: whom something in it (a cry, a messenger) calls away from what he does, and at
+    /// which personal minute.
+    fn roused(&mut self) -> Vec<(PersonId, i64)> {
+        Vec::new()
+    }
     /// Judge (and, if the world wants, commit) a request starting at `at`; Ok(minutes) or Err(law key).
     fn run(&mut self, pid: PersonId, req: &ActionRequest, at: i64) -> Result<u32, String>;
     /// External controller hook; None or Defer = built-in policy.
@@ -168,11 +182,30 @@ fn pick(
         to_wake: inp.to_wake,
         to_shift_end: inp.to_shift_end,
         wound: view.body.wound,
+        bleeds: view.body.bleeds,
         healer: view.healer.is_some(),
         help: hurt.map(|(_, need)| need),
         stall: inp.stall.as_ref(),
     };
+    let walk = vkey(GO_TO_PLACE);
+    let by_him = hurt.is_some_and(|(_, need)| need == HelpNeed::Bleeding);
+    // Where help takes him: to who cried, or, when he has no cloth himself, to the healer.
+    let errand = if by_him {
+        view.fetch.filter(|_| !verbs.contains_key(&vkey(BANDAGE)))
+    } else {
+        view.called.map(|(_, place)| place)
+    }
+    .filter(|_| !view.refused.contains(&walk) && !too_tired(GO_TO_PLACE, view.exhausted));
     for (role, _) in best_roles(view, minute, cfg) {
+        if let (Role::Help, Some(place)) = (role, errand) {
+            let mut req = ActionRequest::new(ActorId::Person(pid), walk.clone());
+            req.target = Some(TargetRef::Place(place));
+            return Some(Candidate {
+                req,
+                role,
+                key: walk,
+            });
+        }
         // Whom the role is about.
         let aim = match role {
             Role::Talk => partner,
@@ -227,10 +260,11 @@ pub fn step_people(
         let mut done: Option<(Role, u32)> = None;
         let mut waited: Option<u32> = world.hold(pid, pm);
         let last = plans.get(&pid).and_then(|p| p.goal);
-        let tries = if waited.is_none() {
-            cfg.agency.tries.max(1)
-        } else {
-            0
+        let tries = match waited {
+            Some(_) => 0,
+            // A need that cannot wait is worth every way there is.
+            None if world.urgent(pid, pm) => cfg.agency.tries.max(Role::ALL.len() as u32),
+            None => cfg.agency.tries.max(1),
         };
         for _ in 0..tries {
             let mut view = world.view(pid, pm);
@@ -291,8 +325,14 @@ pub fn step_people(
                 0
             }
         };
+        // Who could do nothing about it looks again after a while; else the need waits for nothing but his act.
+        let least = match (world.urgent(pid, pm), done.is_some()) {
+            (true, true) => cfg.agency.urgent_minutes,
+            (true, false) => cfg.agency.press_minutes,
+            (false, _) => cfg.agency.min_minutes,
+        };
         let plan = plans.entry(pid).or_default();
-        plan.busy_until = pm.saturating_add(i64::from(minutes.max(cfg.agency.min_minutes)));
+        plan.busy_until = pm.saturating_add(i64::from(minutes.max(least)));
         if let Some((role, _)) = done {
             plan.goal = Some(role);
             plan.where_ = if role == Role::Work {
@@ -303,6 +343,16 @@ pub fn step_people(
         }
         if plan.busy_until <= clock {
             ready.insert((plan.busy_until, pid));
+        }
+        for (who, at) in world.roused() {
+            let Some(plan) = plans.get_mut(&who).filter(|p| p.busy_until > at) else {
+                continue;
+            };
+            ready.remove(&(plan.busy_until, who));
+            plan.busy_until = at;
+            if at <= clock {
+                ready.insert((at, who));
+            }
         }
     }
     rep

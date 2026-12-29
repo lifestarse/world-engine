@@ -58,7 +58,12 @@ pub struct MoveOption {
 
 impl MoveOption {
     pub fn to_move(&self, actor: ActorId) -> Move {
-        Move { actor, key: self.key.move_key(), target: self.target.clone(), target_kind: self.kind }
+        Move {
+            actor,
+            key: self.key.move_key(),
+            target: self.target.clone(),
+            target_kind: self.kind,
+        }
     }
 }
 
@@ -74,9 +79,15 @@ pub fn water_here(cx: &Cx, st: &FightState, at: Xy) -> Option<FightWater> {
             (Some(ms), Some(to)) => (Xy::new(0.0, 0.0).step(to, ms), None),
             (ms, _) => (Xy::new(0.0, 0.0), ms.filter(|ms| *ms > 0.0)),
         };
-        env.depth_m.map(|depth_m| FightWater { depth_m, flow_m_s, undirected_ms })
+        env.depth_m.map(|depth_m| FightWater {
+            depth_m,
+            flow_m_s,
+            undirected_ms,
+        })
     };
-    cx.p.water_at(&st.env, at).or_else(around).filter(|w| w.depth_m > 0.0)
+    cx.p.water_at(&st.env, at)
+        .or_else(around)
+        .filter(|w| w.depth_m > 0.0)
 }
 
 /// Water at the actor (None = land, or nowhere).
@@ -130,12 +141,21 @@ pub fn gate(cx: &Cx, st: &FightState, a: ActorId, k: MoveKind) -> Result<(), Gat
 
 fn place_free(cx: &Cx, st: &FightState, a: ActorId, pl: &FightPlace) -> bool {
     !st.bodies.keys().any(|x| {
-        *x != a && alive(cx, st, *x) && !status(st, *x, FightStatus::Out) && pos(st, *x).is_some_and(|q| q.dist(pl.pos) <= pl.r_m)
+        *x != a
+            && alive(cx, st, *x)
+            && !status(st, *x, FightStatus::Out)
+            && pos(st, *x).is_some_and(|q| q.dist(pl.pos) <= pl.r_m)
     })
 }
 
 /// Candidates of a move for one target kind, sorted by id.
-pub fn candidates(cx: &Cx, st: &FightState, a: ActorId, k: MoveKind, kind: TargetKind) -> Vec<TargetRef> {
+pub fn candidates(
+    cx: &Cx,
+    st: &FightState,
+    a: ActorId,
+    k: MoveKind,
+    kind: TargetKind,
+) -> Vec<TargetRef> {
     let e = k.entry();
     let mut out: Vec<TargetRef> = match kind {
         TargetKind::Enemy => enemies(st, a)
@@ -178,7 +198,8 @@ pub fn candidates(cx: &Cx, st: &FightState, a: ActorId, k: MoveKind, kind: Targe
             .filter(|(i, it)| match k {
                 MoveKind::Wrest => holder_of(st, **i).is_some_and(|h| h != a),
                 MoveKind::Keep => holder_of(st, **i) == Some(a),
-                _ => it.pos.is_some() || holder_of(st, **i) == Some(a),
+                // what he holds already is no thing to grab
+                _ => it.pos.is_some(),
             })
             .map(|(i, _)| TargetRef::Item(*i))
             .collect(),
@@ -186,15 +207,30 @@ pub fn candidates(cx: &Cx, st: &FightState, a: ActorId, k: MoveKind, kind: Targe
     };
     // distance filters
     if e.needs.reach || e.needs.adjacent {
-        let limit = if e.needs.reach { reach(cx, st, a).value() } else { arm_reach(cx, st, a).value() };
+        let limit = if e.needs.reach {
+            reach(cx, st, a).value()
+        } else {
+            arm_reach(cx, st, a).value()
+        };
         // A hungry beast closes in on its prey before it bites (s10 5.11), so its strike at that prey is not
         // limited to reach. At any other enemy (not in the diet, not noticed) it is.
-        let hunts = |t: &TargetRef| k == MoveKind::Strike && t.actor().is_some_and(|x| wants_to_attack(cx, st, a, x).value().unwrap_or(false));
+        let hunts = |t: &TargetRef| {
+            k == MoveKind::Strike
+                && t.actor()
+                    .is_some_and(|x| wants_to_attack(cx, st, a, x).value().unwrap_or(false))
+        };
         let near = |t: &TargetRef| {
             let Some(lim) = limit else { return false };
             let d = match t {
-                TargetRef::Item(i) if k == MoveKind::Wrest => holder_of(st, *i).and_then(|h| dist(cx, st, a, h).value()),
-                TargetRef::Item(i) if st.items.get(i).is_some_and(|x| x.pos.is_none()) && holder_of(st, *i) == Some(a) => return true,
+                TargetRef::Item(i) if k == MoveKind::Wrest => {
+                    holder_of(st, *i).and_then(|h| dist(cx, st, a, h).value())
+                }
+                TargetRef::Item(i)
+                    if st.items.get(i).is_some_and(|x| x.pos.is_none())
+                        && holder_of(st, *i) == Some(a) =>
+                {
+                    return true
+                }
                 _ => dist_to(cx, st, a, t).value(),
             };
             d.is_some_and(|d| d <= lim + 1e-9)
@@ -217,11 +253,21 @@ pub fn options(cx: &Cx, st: &FightState, a: ActorId) -> Vec<MoveOption> {
         let e = k.entry();
         for tk in e.targets {
             if *tk == TargetKind::None {
-                out.push(MoveOption { key: k, target: None, kind: TargetKind::None, costs: e.costs.to_vec() });
+                out.push(MoveOption {
+                    key: k,
+                    target: None,
+                    kind: TargetKind::None,
+                    costs: e.costs.to_vec(),
+                });
                 continue;
             }
             for t in candidates(cx, st, a, k, *tk) {
-                out.push(MoveOption { key: k, target: Some(t), kind: *tk, costs: e.costs.to_vec() });
+                out.push(MoveOption {
+                    key: k,
+                    target: Some(t),
+                    kind: *tk,
+                    costs: e.costs.to_vec(),
+                });
             }
         }
     }
@@ -229,17 +275,25 @@ pub fn options(cx: &Cx, st: &FightState, a: ActorId) -> Vec<MoveOption> {
 }
 
 fn bad(cx: &Cx, mv: &Move, why: &str, extra: serde_json::Value) -> Ev {
-    Ev::new(Code::TargetBad, cx.m).actor(mv.actor).target(mv.target.clone()).data(json!({"key": mv.key.as_str(), "why": why, "more": extra}))
+    Ev::new(Code::TargetBad, cx.m)
+        .actor(mv.actor)
+        .target(mv.target.clone())
+        .data(json!({"key": mv.key.as_str(), "why": why, "more": extra}))
 }
 
 /// Fill or check the target of a move (s10 5.2 'fill_target').
 pub fn fill_target(cx: &Cx, st: &FightState, mv: Move) -> (Move, Option<Ev>) {
     let Some(k) = MoveKind::of(&mv.key) else {
-        let e = Ev::new(Code::NoOption, cx.m).actor(mv.actor).data(json!({"key": mv.key.as_str(), "why": GateReason::UnknownMove.key()}));
+        let e = Ev::new(Code::NoOption, cx.m)
+            .actor(mv.actor)
+            .data(json!({"key": mv.key.as_str(), "why": GateReason::UnknownMove.key()}));
         return (mv, Some(e));
     };
     if let Err(r) = gate(cx, st, mv.actor, k) {
-        let e = Ev::new(Code::NoOption, cx.m).actor(mv.actor).target(mv.target.clone()).data(json!({"key": k.key(), "why": r.key()}));
+        let e = Ev::new(Code::NoOption, cx.m)
+            .actor(mv.actor)
+            .target(mv.target.clone())
+            .data(json!({"key": k.key(), "why": r.key()}));
         return (mv, Some(e));
     }
     let e = k.entry();
@@ -247,10 +301,17 @@ pub fn fill_target(cx: &Cx, st: &FightState, mv: Move) -> (Move, Option<Ev>) {
         return (mv, None);
     }
     if mv.target_kind != TargetKind::None && !e.allows(mv.target_kind) {
-        return (mv.clone(), Some(bad(cx, &mv, "kind", json!(mv.target_kind.key()))));
+        return (
+            mv.clone(),
+            Some(bad(cx, &mv, "kind", json!(mv.target_kind.key()))),
+        );
     }
     let kinds: Vec<TargetKind> = if mv.target_kind == TargetKind::None {
-        e.targets.iter().copied().filter(|t| *t != TargetKind::None).collect()
+        e.targets
+            .iter()
+            .copied()
+            .filter(|t| *t != TargetKind::None)
+            .collect()
     } else {
         vec![mv.target_kind]
     };
@@ -263,24 +324,48 @@ pub fn fill_target(cx: &Cx, st: &FightState, mv: Move) -> (Move, Option<Ev>) {
     match &mv.target {
         None => match all.len() {
             0 => {
-                let ev = Ev::new(Code::NoOption, cx.m).actor(mv.actor).data(json!({"key": k.key(), "why": "no_target"}));
+                let ev = Ev::new(Code::NoOption, cx.m)
+                    .actor(mv.actor)
+                    .data(json!({"key": k.key(), "why": "no_target"}));
                 (mv, Some(ev))
             }
             1 => {
                 let (tk, t) = all.remove(0);
-                let out = Move { target: Some(t.clone()), target_kind: tk, ..mv };
-                let ev = Ev::new(Code::TargetFilled, cx.m).actor(out.actor).target(Some(t)).data(json!({"key": k.key(), "kind": tk.key()}));
+                let out = Move {
+                    target: Some(t.clone()),
+                    target_kind: tk,
+                    ..mv
+                };
+                let ev = Ev::new(Code::TargetFilled, cx.m)
+                    .actor(out.actor)
+                    .target(Some(t))
+                    .data(json!({"key": k.key(), "kind": tk.key()}));
                 (out, Some(ev))
             }
             _ => {
-                let choices: Vec<serde_json::Value> = all.iter().map(|(_, t)| serde_json::to_value(t).unwrap_or_default()).collect();
+                let choices: Vec<serde_json::Value> = all
+                    .iter()
+                    .map(|(_, t)| serde_json::to_value(t).unwrap_or_default())
+                    .collect();
                 (mv.clone(), Some(bad(cx, &mv, "ambiguous", json!(choices))))
             }
         },
         Some(t) => {
-            if all.iter().any(|(tk, x)| x == t && (*tk == mv.target_kind || mv.target_kind == TargetKind::None)) {
-                let tk = all.iter().find(|(_, x)| x == t).map(|(tk, _)| *tk).unwrap_or(mv.target_kind);
-                return (Move { target_kind: tk, ..mv }, None);
+            if all.iter().any(|(tk, x)| {
+                x == t && (*tk == mv.target_kind || mv.target_kind == TargetKind::None)
+            }) {
+                let tk = all
+                    .iter()
+                    .find(|(_, x)| x == t)
+                    .map(|(tk, _)| *tk)
+                    .unwrap_or(mv.target_kind);
+                return (
+                    Move {
+                        target_kind: tk,
+                        ..mv
+                    },
+                    None,
+                );
             }
             // the same id under another allowed kind
             let mut other: Vec<TargetKind> = Vec::new();
@@ -290,9 +375,18 @@ pub fn fill_target(cx: &Cx, st: &FightState, mv: Move) -> (Move, Option<Ev>) {
                 }
             }
             if other.len() == 1 {
-                return (Move { target_kind: other[0], ..mv }, None);
+                return (
+                    Move {
+                        target_kind: other[0],
+                        ..mv
+                    },
+                    None,
+                );
             }
-            (mv.clone(), Some(bad(cx, &mv, "not_available", serde_json::Value::Null)))
+            (
+                mv.clone(),
+                Some(bad(cx, &mv, "not_available", serde_json::Value::Null)),
+            )
         }
     }
 }
@@ -313,11 +407,19 @@ mod tests {
     /// s10 5.11: beyond its reach a beast may strike only at the prey it wants (hungry, in the diet, noticed).
     #[test]
     fn a_hungry_beast_strikes_beyond_reach_only_at_its_prey() {
-        let (wolf, deer, man) = (ActorId::Creature(CreatureId(9)), ActorId::Creature(CreatureId(8)), ActorId::Person(PersonId(1)));
+        let (wolf, deer, man) = (
+            ActorId::Creature(CreatureId(9)),
+            ActorId::Creature(CreatureId(8)),
+            ActorId::Person(PersonId(1)),
+        );
         let species = SpeciesId::of_fauna(WorldSeed(1), "deer");
         let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
         let strikes = |man_m: f64, hungry: bool, eats: DietItem, blind: bool| {
-            let mut st = fight_state(&[(wolf, Xy::new(0.0, 0.0), SideId(1)), (deer, Xy::new(8.0, 0.0), SideId(2)), (man, Xy::new(man_m, 0.0), SideId(3))]);
+            let mut st = fight_state(&[
+                (wolf, Xy::new(0.0, 0.0), SideId(1)),
+                (deer, Xy::new(8.0, 0.0), SideId(2)),
+                (man, Xy::new(man_m, 0.0), SideId(3)),
+            ]);
             let w = st.info.get_mut(&wolf).unwrap();
             w.kind = CombatantKind::Beast;
             w.natural_weapons = vec![WeaponKey::new("teeth").unwrap()];
@@ -326,17 +428,43 @@ mod tests {
             let d = st.info.get_mut(&deer).unwrap();
             d.kind = CombatantKind::Beast;
             d.species = Some(species);
-            let ports = StubPorts { blind: blind.then_some(wolf).into_iter().collect(), ..StubPorts::default() };
-            let cx = Cx { p: &ports, ctx: &ctx, m: 0 };
+            let ports = StubPorts {
+                blind: blind.then_some(wolf).into_iter().collect(),
+                ..StubPorts::default()
+            };
+            let cx = Cx {
+                p: &ports,
+                ctx: &ctx,
+                m: 0,
+            };
             candidates(&cx, &st, wolf, MoveKind::Strike, TargetKind::Enemy)
         };
         let deer_only = DietItem::Species(species);
-        assert_eq!(strikes(6.0, true, deer_only.clone(), false), vec![TargetRef::Actor(deer)], "not the nearer man, whom it does not eat");
-        assert_eq!(strikes(6.0, true, DietItem::Sapient, false), vec![TargetRef::Actor(man)], "not the deer, which it does not eat");
-        assert_eq!(strikes(6.0, true, deer_only.clone(), true), vec![], "prey it does not notice");
-        assert_eq!(strikes(6.0, false, deer_only.clone(), false), vec![], "a sated beast does not close in");
+        assert_eq!(
+            strikes(6.0, true, deer_only.clone(), false),
+            vec![TargetRef::Actor(deer)],
+            "not the nearer man, whom it does not eat"
+        );
+        assert_eq!(
+            strikes(6.0, true, DietItem::Sapient, false),
+            vec![TargetRef::Actor(man)],
+            "not the deer, which it does not eat"
+        );
+        assert_eq!(
+            strikes(6.0, true, deer_only.clone(), true),
+            vec![],
+            "prey it does not notice"
+        );
+        assert_eq!(
+            strikes(6.0, false, deer_only.clone(), false),
+            vec![],
+            "a sated beast does not close in"
+        );
         // in reach it can bite whoever fights it, as a person can
-        assert_eq!(strikes(0.4, false, deer_only, false), vec![TargetRef::Actor(man)]);
+        assert_eq!(
+            strikes(0.4, false, deer_only, false),
+            vec![TargetRef::Actor(man)]
+        );
     }
 
     #[test]
@@ -346,26 +474,78 @@ mod tests {
         let at = Xy::new(0.0, 0.0);
         // no answer from the port, so the body environment is the water
         let no_map = StubPorts::default();
-        let cx = Cx { p: &no_map, ctx: &ctx, m: 0 };
+        let cx = Cx {
+            p: &no_map,
+            ctx: &ctx,
+            m: 0,
+        };
         let mut undirected = |depth_m, flow_ms, flow_to: Option<f64>, cx: &Cx| {
-            st.env.body = BodyEnv { depth_m, flow_ms, flow_to: flow_to.map(Compass::new), ..BodyEnv::default() };
+            st.env.body = BodyEnv {
+                depth_m,
+                flow_ms,
+                flow_to: flow_to.map(Compass::new),
+                ..BodyEnv::default()
+            };
             water_here(cx, &st, at).and_then(|w| w.undirected_ms)
         };
-        assert_eq!(undirected(Some(1.5), Some(2.0), None, &cx), Some(2.0), "the speed is known, the direction is not");
-        assert_eq!(undirected(Some(1.5), Some(2.0), Some(90.0), &cx), None, "a full current");
-        assert_eq!(undirected(Some(1.5), None, None, &cx), None, "no speed = still water");
-        assert_eq!(undirected(Some(1.5), Some(0.0), None, &cx), None, "still water needs no direction");
+        assert_eq!(
+            undirected(Some(1.5), Some(2.0), None, &cx),
+            Some(2.0),
+            "the speed is known, the direction is not"
+        );
+        assert_eq!(
+            undirected(Some(1.5), Some(2.0), Some(90.0), &cx),
+            None,
+            "a full current"
+        );
+        assert_eq!(
+            undirected(Some(1.5), None, None, &cx),
+            None,
+            "no speed = still water"
+        );
+        assert_eq!(
+            undirected(Some(1.5), Some(0.0), None, &cx),
+            None,
+            "still water needs no direction"
+        );
         assert_eq!(undirected(None, Some(2.0), None, &cx), None, "no water");
         assert_eq!(undirected(Some(0.0), Some(2.0), None, &cx), None, "land");
         // the water map answers with a whole vector and overrides the body environment
-        let map = StubPorts { water_x_min: Some(-1.0), ..StubPorts::default() };
-        let cx = Cx { p: &map, ctx: &ctx, m: 0 };
+        let map = StubPorts {
+            water_x_min: Some(-1.0),
+            ..StubPorts::default()
+        };
+        let cx = Cx {
+            p: &map,
+            ctx: &ctx,
+            m: 0,
+        };
         assert_eq!(undirected(Some(1.5), Some(2.0), None, &cx), None);
         // a water map can know the speed alone too
-        let zone = |undirected_ms| KernelPorts::new().with_water(WaterZone { center: at, r_m: 5.0, depth_m: 1.5, flow_m_s: Xy::new(0.0, 0.0), undirected_ms });
+        let zone = |undirected_ms| {
+            KernelPorts::new().with_water(WaterZone {
+                center: at,
+                r_m: 5.0,
+                depth_m: 1.5,
+                flow_m_s: Xy::new(0.0, 0.0),
+                undirected_ms,
+            })
+        };
         let maps = [Some(3.0), None].map(|speed| (speed, zone(speed)));
         for (speed, map) in &maps {
-            assert_eq!(undirected(Some(1.5), Some(2.0), None, &Cx { p: map, ctx: &ctx, m: 0 }), *speed);
+            assert_eq!(
+                undirected(
+                    Some(1.5),
+                    Some(2.0),
+                    None,
+                    &Cx {
+                        p: map,
+                        ctx: &ctx,
+                        m: 0
+                    }
+                ),
+                *speed
+            );
         }
     }
 }

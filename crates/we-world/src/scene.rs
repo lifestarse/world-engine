@@ -168,6 +168,9 @@ pub struct SceneRun {
     /// People the scene already knows of: those at the place at the open and visitors gone.
     #[serde(default)]
     pub world_seen: BTreeSet<ActorId>,
+    /// \[NEW\] The people of the place who came by the fight of the scene, and what they have done about it.
+    #[serde(default)]
+    pub passers: Passers,
     /// Visitors waiting at the closed door, with the moments waited (w3 8.8).
     #[serde(default, with = "we_contracts::validate::pairs")]
     pub at_door: BTreeMap<ActorId, u32>,
@@ -504,6 +507,9 @@ mod bodies;
 
 mod speech;
 pub(crate) use speech::*;
+
+mod passers;
+pub use passers::Passers;
 
 mod run_and_close;
 pub(crate) use run_and_close::*;

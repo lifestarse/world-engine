@@ -279,6 +279,12 @@ impl ScenePorts {
                 }
             }
         }
+        // the tools a man can strike with
+        for (name, w) in &we_sim::gear::fight_catalog().weapons {
+            if !kernel.catalog.weapons.contains_key(name) {
+                kernel.catalog.weapons.insert(name.clone(), w.clone());
+            }
+        }
         // the beasts' own natural weapons and hides, sized by their mass (w2 3.11)
         for a in s.actors.values() {
             let Some(b) = &a.beast else { continue };

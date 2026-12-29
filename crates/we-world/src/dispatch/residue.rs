@@ -1515,6 +1515,7 @@ impl<S: EventStore> Engine<S> {
             .and_then(|l| l.degree)
             .unwrap_or(we_core::scale::Degree::Success);
         let mut fx: Vec<Effect> = Vec::new();
+        let mut pressed: Vec<(PersonId, PersonId)> = Vec::new();
         for (idx, row) in act.iter().enumerate() {
             let MatEffect::Symbolic {
                 who,
@@ -1672,10 +1673,24 @@ impl<S: EventStore> Engine<S> {
                 kind,
                 degree: row_deg,
             });
+            if kind == AidKind::Press {
+                pressed.extend(row.actor.person().map(|by| (by, pid)));
+            }
             done.insert(idx);
         }
         if !fx.is_empty() {
             self.apply_all("body_care", &fx, None, at);
+        }
+        // The hands stay on the wound, as those of anybody else (`we_sim::action::PRESS`).
+        let seconds = f64::from(self.or.mind.agency.press_minutes) * 60.0;
+        for (by, on) in pressed {
+            let helper = self.st.people.get(by).and_then(|p| p.body.as_ref());
+            let hands = helper
+                .filter(|b| b.vit.conscious())
+                .map_or([false; 2], |b| b.hands_work());
+            if let Some(b) = self.st.people.get_mut(on).and_then(|p| p.body.as_mut()) {
+                b.hold_pressure(hands, by == on, seconds);
+            }
         }
         done
     }

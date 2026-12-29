@@ -177,9 +177,12 @@ fn port_act(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
             }
         }
         "stow" => {
+            let Some(to) = crate::touch::stow_to(s, i) else {
+                return PortReply::fail(PortFail::NoBody);
+            };
             unhand(s, a, i);
             if let Some(x) = s.items.get_mut(&i) {
-                set_slot(x, Some(PersonSlot::Bag));
+                set_slot(x, Some(to));
             }
         }
         "hide" | "search" => {}

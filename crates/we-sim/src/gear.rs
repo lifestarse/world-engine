@@ -6,7 +6,9 @@ use crate::oracles::WorldOracles;
 use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use we_checks::combat::{ArmorLayer, Catalog};
+use std::sync::OnceLock;
+use we_checks::actor::DamageKind;
+use we_checks::combat::{ArmorLayer, Catalog, Weapon};
 use we_contracts::effect::{Effect, Party};
 use we_contracts::items::{Item, ItemAt};
 use we_contracts::keys::{GoodId, SpecKey};
@@ -148,6 +150,136 @@ pub const CATALOG: &[GearSpec] = &[
     g("scales", Slot::Bag, 1.0, Size::Medium, 1, false, false),
     g("caliper", Slot::Bag, 0.2, Size::Small, 1, false, false),
 ];
+
+/// How a tool is struck with \[NEW\].
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum Blow {
+    /// Swung from the shoulder: how far it stands out beyond the foremost hand, and how far beyond that hand its mass
+    /// acts (radius of gyration), m.
+    Swing { beyond_m: f64, mass_at_m: f64 },
+    /// Pushed in with the hand, as a knife is.
+    Thrust,
+}
+
+/// What a tool is in a fight \[NEW\]: its shape alone. Its mass and the hands on it are those of its `CATALOG` row;
+/// the speed and the weight of the blow follow from the arm that swings it (`tool_weapon`).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ToolStrike {
+    pub key: &'static str,
+    pub blow: Blow,
+    pub kind: DamageKind,
+    /// The face, edge (length x thickness) or point that meets the body, cm2.
+    pub contact_cm2: f64,
+}
+
+const fn swung(
+    key: &'static str,
+    beyond_m: f64,
+    mass_at_m: f64,
+    kind: DamageKind,
+    contact_cm2: f64,
+) -> ToolStrike {
+    ToolStrike {
+        key,
+        blow: Blow::Swing {
+            beyond_m,
+            mass_at_m,
+        },
+        kind,
+        contact_cm2,
+    }
+}
+
+const fn thrust(key: &'static str, contact_cm2: f64) -> ToolStrike {
+    ToolStrike {
+        key,
+        blow: Blow::Thrust,
+        kind: DamageKind::Pierce,
+        contact_cm2,
+    }
+}
+
+/// \[NEW\] The tools a man can strike and parry with; one that is not here is no better than the fist. Shapes of
+/// the tools as they are made \[unverified\]; a working edge is 2 mm thick.
+pub const TOOL_STRIKES: &[ToolStrike] = &[
+    swung("hoe", 1.0, 0.85, DamageKind::Cut, 3.0),
+    swung("pick", 0.6, 0.55, DamageKind::Pierce, 1.0),
+    swung("rake", 1.1, 0.9, DamageKind::Blunt, 6.0),
+    swung("staff", 1.1, 0.6, DamageKind::Blunt, 10.0),
+    swung("pole", 2.0, 1.1, DamageKind::Blunt, 12.0),
+    swung("peel", 1.0, 0.75, DamageKind::Blunt, 10.0),
+    swung("mash_paddle", 1.0, 0.7, DamageKind::Blunt, 10.0),
+    swung("hammer", 0.25, 0.22, DamageKind::Blunt, 7.0),
+    swung("wrench", 0.2, 0.15, DamageKind::Blunt, 6.0),
+    swung("ladle", 0.25, 0.18, DamageKind::Blunt, 8.0),
+    swung("adze", 0.4, 0.35, DamageKind::Cut, 1.6),
+    swung("sickle", 0.35, 0.2, DamageKind::Cut, 1.0),
+    swung("cleaver", 0.2, 0.12, DamageKind::Cut, 2.0),
+    swung("thatching_knife", 0.35, 0.2, DamageKind::Cut, 2.0),
+    swung("hook", 0.3, 0.2, DamageKind::Pierce, 1.0),
+    swung("sack_hook", 0.1, 0.07, DamageKind::Pierce, 0.5),
+    thrust("shears", 0.6),
+    thrust("chisel", 0.5),
+    thrust("clay_knife", 0.5),
+    thrust("awl", 0.1),
+];
+
+/// The fight shape of a tool (after aliasing); None = nothing to strike with.
+pub fn tool_strike(name: &str) -> Option<&'static ToolStrike> {
+    let k = alias(name);
+    TOOL_STRIKES.iter().find(|t| t.key == k)
+}
+
+/// \[NEW\] The fight row of a tool, out of its shape, its mass and the bare arm of `base`. A swing: the arms turn about
+/// the shoulder and do on a tool the work they do on a bare blow (the `fist` row), each hand on the haft its own; that
+/// work turns the arms and the tool together, so a heavy or long tool comes slower and hits with more behind it. A
+/// thrust: the work of the `knife` row on a hand that holds this tool instead of a knife.
+fn tool_weapon(t: &ToolStrike, base: &Catalog) -> Option<Weapon> {
+    let row = spec(t.key)?;
+    let (fist, knife) = (base.weapon("fist").ok()?, base.weapon("knife").ok()?);
+    let arm = fist.reach_m?;
+    let work = |w: &Weapon| 0.5 * w.mass_kg * w.speed_m_s * w.speed_m_s;
+    let (mass_kg, work_j, reach_m) = match t.blow {
+        Blow::Swing {
+            beyond_m,
+            mass_at_m,
+        } => {
+            let hands = f64::from(row.grips.max(1));
+            let tip = arm + beyond_m;
+            let at = arm + mass_at_m;
+            let inertia = hands * fist.mass_kg * arm * arm + row.mass_kg * at * at;
+            (inertia / (tip * tip), hands * work(fist), tip)
+        }
+        Blow::Thrust => (
+            knife.mass_kg - spec("knife")?.mass_kg + row.mass_kg,
+            work(knife),
+            knife.reach_m?,
+        ),
+    };
+    let mut w = knife.clone();
+    w.name = t.key.to_string();
+    w.kind = t.kind;
+    w.mass_kg = mass_kg;
+    w.speed_m_s = (2.0 * work_j / mass_kg).sqrt();
+    w.contact_cm2 = t.contact_cm2;
+    w.reach_m = Some(reach_m);
+    Some(w)
+}
+
+/// \[NEW\] What a fight knows of weapons and armour: the standard catalogue and the tools of `TOOL_STRIKES`. A row the
+/// standard catalogue has of its own stays.
+pub fn fight_catalog() -> &'static Catalog {
+    static ALL: OnceLock<Catalog> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut all = Catalog::standard();
+        for t in TOOL_STRIKES {
+            if let Some(w) = tool_weapon(t, &all) {
+                all.weapons.entry(w.name.clone()).or_insert(w);
+            }
+        }
+        all
+    })
+}
 
 /// Reference masses of non-gear things (w1 3.20 `items.MASS_KG`) \[unverified\]. A thing without a
 /// reference mass is never created: its mass is not invented.
@@ -443,6 +575,27 @@ pub fn carry_slot(it: &Item) -> PersonSlot {
         Some(slot) => slot,
         None => PersonSlot::Bag,
     }
+}
+
+/// \[NEW\] Where a thing goes out of the hand: the slot its catalogue row carries it in, a taken off armour on the back;
+/// a thing without a row by its kind, into the bag at last. None = it is carried in the hands alone (a staff, a pole):
+/// it can be laid down, not put away.
+pub fn stow_slot(name: &str, kind: ItemKind) -> Option<PersonSlot> {
+    match spec(name).map(|s| item_slot(s).0) {
+        Some(PersonSlot::Hand) => None,
+        Some(PersonSlot::Worn) => Some(PersonSlot::Back),
+        Some(slot) => Some(slot),
+        None => Some(match kind {
+            ItemKind::Weapon => PersonSlot::Sheath,
+            ItemKind::Shield => PersonSlot::Back,
+            _ => PersonSlot::Bag,
+        }),
+    }
+}
+
+/// \[NEW\] Too long or too wide for a bag (a hoe, a spear).
+pub fn too_big_for_bag(name: &str) -> bool {
+    spec(name).is_some_and(|s| matches!(s.size, Size::Large | Size::Huge))
 }
 
 fn slot_rank(slot: PersonSlot) -> u8 {

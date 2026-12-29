@@ -266,6 +266,7 @@ impl<S: EventStore> Engine<S> {
                 envc,
                 visitors: BTreeSet::new(),
                 world_seen,
+                passers: Passers::default(),
                 at_door: BTreeMap::new(),
                 busy: BTreeMap::new(),
                 asked: BTreeMap::new(),
@@ -625,8 +626,16 @@ impl<S: EventStore> Engine<S> {
                 continue;
             };
             let spec = self.auto_spec(kind, key, place, now, &cast);
-            if let Err(e) = self.open_scene_inner(spec, Some(trigger)) {
-                self.gap("world.scene.auto", e.to_string());
+            let begins = trigger == "tie.grudge";
+            match self.open_scene_inner(spec, Some(trigger)) {
+                // The first of the pair is the one whose grudge broke out (`contacts::quarrel`).
+                Ok(id) => {
+                    if let (true, [a, b, ..]) = (begins, cast.as_slice()) {
+                        let (a, b) = (ActorId::Person(a.0), ActorId::Person(b.0));
+                        self.note_opening(id, a, b);
+                    }
+                }
+                Err(e) => self.gap("world.scene.auto", e.to_string()),
             }
         }
     }
@@ -706,7 +715,8 @@ impl<S: EventStore> Engine<S> {
         let scene_key = SceneKey::new(format!("act.fight.m{}.p{}", now.minute().0, person.0))
             .map_err(|e| SceneError::Spec(e.to_string()))?;
         let spec = self.auto_spec(SceneKind::Fight, scene_key, place, now, &cast);
-        self.open_scene_inner(spec, Some("act.violence".into()))?;
+        let id = self.open_scene_inner(spec, Some("act.violence".into()))?;
+        self.note_opening(id, ActorId::Person(person), victim);
         if let Some(s) = self.sessions.get_mut(&c) {
             s.pending = Some(crate::control::Pending {
                 kind: MenuKind::Fight {
@@ -718,6 +728,13 @@ impl<S: EventStore> Engine<S> {
             });
         }
         Ok(())
+    }
+
+    /// `by` opened the fight of the scene against `on`: the law judges from it who began.
+    fn note_opening(&mut self, id: SceneId, by: ActorId, on: ActorId) {
+        if let Some(run) = self.scenes.get_mut(&id) {
+            we_links::society::note_begun(&mut run.scene, by, on);
+        }
     }
 
     /// Walk, run and swim speeds of the persons of a scene (w2 3.12 `walk_speed(view)`): the body's own
