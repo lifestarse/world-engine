@@ -1,16 +1,16 @@
-//! Pass-2 tests: world hooks, fight law, war score, chase in water, barriers and smoke, formation
-//! rules, creatures, kin address, items and process ports, the grass fire, determinism.
+//! Pass-2 tests: world hooks, fight law, war score, speed in water, barriers and smoke, formation
+//! rules, creatures, kin address, the grass fire, determinism.
 
 use crate::fixtures::*;
-use crate::ids::{ActionId, FireId, PortFail, PortId, Target};
-use crate::registry::{LinkWorld, PortCall, Primitive};
+use crate::ids::{ActionId, FireId, Target};
+use crate::registry::LinkWorld;
 use crate::scene::{MoveRec, Moves, Scene, SceneEventKind};
 use crate::world_hooks::{HookRefusal, MoveTarget, TargetQuery, WorldActionContext};
 use std::collections::BTreeMap;
 use we_contracts::arena::{Rect, Zone};
 use we_contracts::effect::Effect;
 use we_contracts::keys::{ItemId, PlaceId, PolityId, SideId, ZoneId};
-use we_contracts::scales::{ItemKind, Light, LinkKind, PlaceKind, PlaceMedium, Posture, ZoneKind};
+use we_contracts::scales::{ItemKind, Light, LinkKind, PlaceKind, PlaceMedium, ZoneKind};
 use we_contracts::space::{Link as PLink, Place, PlaceGraph};
 use we_core::geo::Xy;
 use we_core::id::{ActorId, PersonId, SiteId};
@@ -412,26 +412,26 @@ fn ford(depth: f64) -> Zone {
 }
 
 #[test]
-fn chase_speed_follows_the_water() {
+fn the_speed_follows_the_water() {
     let mut s = scene("ford");
     let a = add(&mut s, 1, 10.0, 5.0);
     let dry = add(&mut s, 2, 2.0, 5.0);
-    assert_eq!(crate::space::chase_speed(&s, a), Some(4.0));
+    assert_eq!(crate::space::ground_speed(&s, a), Some(4.0));
     s.space.water.push(ford(0.5));
-    let wade = crate::space::chase_speed(&s, a).unwrap();
+    let wade = crate::space::ground_speed(&s, a).unwrap();
     assert!(
         wade < 4.0 && wade > 1.0,
         "wading at knee-to-hip depth: {wade}"
     );
-    assert_eq!(crate::space::chase_speed(&s, dry), Some(4.0));
+    assert_eq!(crate::space::ground_speed(&s, dry), Some(4.0));
     s.space.water[0].depth_m = 1.6;
     assert!(
-        (crate::space::chase_speed(&s, a).unwrap() - 0.8).abs() < 1e-9,
+        (crate::space::ground_speed(&s, a).unwrap() - 0.8).abs() < 1e-9,
         "deeper than the shoulders: swim"
     );
     s.actors.get_mut(&a).unwrap().swim_ms = None;
     assert_eq!(
-        crate::space::chase_speed(&s, a),
+        crate::space::ground_speed(&s, a),
         Some(0.0),
         "no swim speed: stuck"
     );
@@ -445,56 +445,7 @@ fn chase_speed_follows_the_water() {
 }
 
 #[test]
-fn a_lying_quarry_in_reach_of_the_budget_is_caught_at_once_and_a_runner_shows_his_back() {
-    let mut s = scene("stay");
-    let p = add_side(&mut s, 1, 2.0, 10.0, 1);
-    let q = add_side(&mut s, 2, 10.0, 10.0, 2);
-    s.actors.get_mut(&q).unwrap().posture = Posture::LieDown;
-    s.space.chases.insert(p, q);
-    let ev = crate::space::chase_step(&mut s, &Moves::new());
-    assert!(
-        ev.iter()
-            .any(|e| e.kind == SceneEventKind::Caught && e.actor == Some(p)),
-        "{ev:?}"
-    );
-    assert!(s.dist(p, q).unwrap() < 1.0);
-    // a runner with an enemy right behind him
-    let mut s = scene("back");
-    let p = add_side(&mut s, 1, 9.4, 10.0, 1);
-    let q = add_side(&mut s, 2, 10.0, 10.0, 2);
-    s.actors.get_mut(&q).unwrap().facing = we_core::units::Compass::new(90.0);
-    s.actors.get_mut(&p).unwrap().facing = we_core::units::Compass::new(90.0);
-    s.space.chases.insert(p, q);
-    let mut moves = Moves::new();
-    moves.insert(
-        q,
-        MoveRec {
-            verb: Some("flee".into()),
-            ..Default::default()
-        },
-    );
-    assert_eq!(crate::space::disengage_exposed(&s, q), vec![p]);
-    let ev = crate::space::chase_step(&mut s, &moves);
-    assert!(
-        ev.iter().any(|e| e.kind == SceneEventKind::BackExposed
-            && e.actor == Some(q)
-            && e.target == Target::Actor(p)),
-        "{ev:?}"
-    );
-    assert!(
-        s.space.chase_moved.contains(&q),
-        "the runner was moved by the chase, not again by the flight step"
-    );
-}
-
-#[test]
-fn a_deaf_pursuer_hears_nothing_and_walls_cut_sound_and_sight() {
-    let mut s = scene("deaf");
-    let p = add(&mut s, 1, 5.0, 5.0);
-    let q = add(&mut s, 2, 9.0, 5.0);
-    assert!(crate::space::chase_hears(&s, p, q));
-    s.actors.get_mut(&p).unwrap().hearing_loss_db = f64::INFINITY;
-    assert!(!crate::space::chase_hears(&s, p, q));
+fn walls_cut_sound_and_sight() {
     // a room of 6 m inside a 20 m arena: someone outside is behind its wall
     let (mut st, mut data) = world();
     let mut s = room("walls");
@@ -652,6 +603,8 @@ fn creatures_are_built_from_the_fauna_and_fight_with_their_own_weapons() {
         cid,
         7,
         4.0,
+        40.0,
+        true,
         Xy::new(10.0, 10.0),
     )
     .expect("a wolf");
@@ -669,6 +622,8 @@ fn creatures_are_built_from_the_fauna_and_fight_with_their_own_weapons() {
             cid,
             7,
             4.0,
+            40.0,
+            true,
             Xy::new(1.0, 1.0)
         ),
         None
@@ -683,6 +638,8 @@ fn creatures_are_built_from_the_fauna_and_fight_with_their_own_weapons() {
             cid,
             7,
             4.0,
+            40.0,
+            true,
             Xy::new(10.0, 10.0)
         )
         .unwrap(),
@@ -804,232 +761,6 @@ fn a_scene_has_the_land_law_of_the_state_of_its_settlement() {
     begin(&mut nowhere, &mut st, &mut data);
     assert_eq!(nowhere.society.land_law, None);
     assert!(!nowhere.society.urban);
-}
-
-/// A bow in the hands of an actor: it takes two.
-fn give_two_grips(s: &mut Scene, n: u64, to: ActorId) -> ItemId {
-    let mut it = crate::scene::SceneItem::new(ItemId(n), "bow", ItemKind::Weapon, 0.9);
-    it.grips = 2;
-    it.holder = Some(to);
-    it.slot = Some(we_contracts::scales::PersonSlot::Hand);
-    s.items.insert(ItemId(n), it);
-    s.actors.get_mut(&to).unwrap().hands = vec![Some(ItemId(n)); 2];
-    ItemId(n)
-}
-
-#[test]
-fn item_ports_move_things_and_report_law_cases() {
-    let mut s = scene("items");
-    let a = add(&mut s, 1, 5.0, 5.0);
-    let b = add(&mut s, 2, 5.5, 5.0);
-    let w = add(&mut s, 3, 9.0, 5.0);
-    let reg = crate::registry::standard();
-    let mut it = crate::scene::SceneItem::new(ItemId(1), "cup", ItemKind::Misc, 0.3);
-    it.at = Some(Xy::new(5.2, 5.0));
-    s.items.insert(ItemId(1), it);
-    let call = |p: &str| PortCall {
-        primitive: Primitive::Prim(p.into()),
-        patient: Target::Item(ItemId(1)),
-        ..Default::default()
-    };
-    assert!(
-        reg.call_port(&mut s, a, PortId::ItemsAct, &call("grasp"))
-            .ok
-    );
-    assert!(s.actors[&a].holds(ItemId(1)));
-    let props = reg.call_port(
-        &mut s,
-        a,
-        PortId::ItemsProps,
-        &PortCall {
-            patient: Target::Item(ItemId(1)),
-            ..Default::default()
-        },
-    );
-    assert_eq!(props.data["held"], 1.0);
-    assert!((props.data["mass_kg"] - 0.3).abs() < 1e-12);
-    // give: into the other's free hand; the thing itself changes hands, no counter of things moves
-    let give = PortCall {
-        recipient: Target::Actor(b),
-        ..call("transfer_possession")
-    };
-    assert!(reg.call_port(&mut s, a, PortId::ItemsAct, &give).ok);
-    assert!(s.actors[&b].holds(ItemId(1)) && !s.actors[&a].holds(ItemId(1)));
-    let to_b = Effect::ItemMoved {
-        item: ItemId(1),
-        to: we_contracts::items::ItemAt::Person {
-            slot: we_contracts::scales::PersonSlot::Hand,
-            holder: b,
-        },
-    };
-    assert!(s.effects.contains(&to_b), "{:?}", s.effects);
-    assert!(!s.effects.iter().any(|e| matches!(e, Effect::Thing { .. })));
-    // a bow for two hands does not go into the one that is free
-    let bow = give_two_grips(&mut s, 2, a);
-    let n = s.effects.len();
-    let give_bow = PortCall {
-        patient: Target::Item(bow),
-        ..give.clone()
-    };
-    assert_eq!(
-        reg.call_port(&mut s, a, PortId::ItemsAct, &give_bow).reason,
-        Some(PortFail::NoBody)
-    );
-    assert!(s.items[&bow].holder == Some(a) && s.effects.len() == n);
-    // only the holder can put it down
-    assert_eq!(
-        reg.call_port(&mut s, a, PortId::ItemsAct, &call("place"))
-            .reason,
-        Some(PortFail::NoItem)
-    );
-    assert!(
-        reg.call_port(&mut s, b, PortId::ItemsAct, &call("place"))
-            .ok
-    );
-    assert_eq!(s.items[&ItemId(1)].at, s.pos(b));
-    assert_eq!(
-        reg.call_port(&mut s, a, PortId::ItemsAct, &call("juggle"))
-            .reason,
-        Some(PortFail::NoVerb)
-    );
-    // money changes hands
-    let pay = PortCall {
-        topic: Some("money".into()),
-        recipient: Target::Actor(b),
-        amount: Some(12.0),
-        ..Default::default()
-    };
-    assert!(reg.call_port(&mut s, a, PortId::ExchangeTransfer, &pay).ok);
-    assert!(s
-        .effects
-        .iter()
-        .any(|e| matches!(e, Effect::Money { amount, .. } if amount.0 == 12)));
-    // a theft becomes a law case witnessed by the bystanders
-    let law = PortCall {
-        patient: Target::Actor(b),
-        society: vec!["theft".into()],
-        ..Default::default()
-    };
-    assert!(reg.call_port(&mut s, a, PortId::LawQualify, &law).ok);
-    let c = s.society.cases.last().unwrap();
-    assert_eq!(
-        (c.offence.as_str(), c.actor, c.victim),
-        ("stole", a, Some(b))
-    );
-    assert_eq!(c.witnesses, vec![w]);
-}
-
-#[test]
-fn the_process_runner_keeps_stops_and_pauses() {
-    let mut s = scene("proc");
-    let a = add(&mut s, 1, 5.0, 5.0);
-    let call = PortCall {
-        class: Some("el.dig_ditch".into()),
-        seconds: Some(30.0),
-        ..Default::default()
-    };
-    let (id, r) = crate::process::ProcessRunner::start(
-        &mut s,
-        a,
-        "dig",
-        PortId::WaterDig,
-        call.clone(),
-        false,
-    );
-    assert!(r.ok && !r.finished);
-    let dig = |s: &mut Scene| {
-        let mut m = Moves::new();
-        m.insert(
-            a,
-            MoveRec {
-                verb: Some("dig".into()),
-                ..Default::default()
-            },
-        );
-        crate::process::step(s, &m)
-    };
-    assert!(dig(&mut s).is_empty());
-    assert_eq!(
-        s.processes.procs[&id].state,
-        crate::process::ProcState::Running
-    );
-    // idle for two moments: paused
-    crate::process::step(&mut s, &Moves::new());
-    crate::process::step(&mut s, &Moves::new());
-    assert_eq!(
-        s.processes.procs[&id].state,
-        crate::process::ProcState::Paused
-    );
-    // resumed by the same verb, finished on time
-    let mut done = false;
-    for _ in 0..6 {
-        done |= dig(&mut s)
-            .iter()
-            .any(|e| matches!(&e.kind, SceneEventKind::ProcessDone { kind } if kind == "dig"));
-    }
-    assert!(done);
-    assert_eq!(
-        s.processes.procs[&id].state,
-        crate::process::ProcState::Finished
-    );
-    // another verb stops a running process
-    let (id2, _) =
-        crate::process::ProcessRunner::start(&mut s, a, "dig", PortId::WaterDig, call, false);
-    let mut m = Moves::new();
-    m.insert(
-        a,
-        MoveRec {
-            verb: Some("eat".into()),
-            ..Default::default()
-        },
-    );
-    crate::process::step(&mut s, &m);
-    assert_eq!(
-        s.processes.procs[&id2].state,
-        crate::process::ProcState::Stopped
-    );
-    assert!(s.processes.running_of(a).is_empty());
-    assert!(
-        !s.diag.iter().any(|d| d.code == "process.stop_refused"),
-        "an accepted stop leaves no gap"
-    );
-}
-
-#[test]
-fn a_refused_stop_still_stops_the_process_and_is_recorded() {
-    // stubs:S18: the Stop reply is read; a refusal is a gap, not swallowed
-    let mut s = scene("proc_refused");
-    let a = add(&mut s, 1, 5.0, 5.0);
-    let p = crate::process::Proc {
-        actor: a,
-        verb: "dig".into(),
-        port: PortId::FightMove,
-        call: PortCall::default(),
-        passive: false,
-        idle_s: 0.0,
-        state: crate::process::ProcState::Running,
-        moments: 1,
-    };
-    s.processes.procs.insert(7, p);
-    let mut m = Moves::new();
-    m.insert(
-        a,
-        MoveRec {
-            verb: Some("eat".into()),
-            ..Default::default()
-        },
-    );
-    crate::process::step(&mut s, &m);
-    assert_eq!(
-        s.processes.procs[&7].state,
-        crate::process::ProcState::Stopped
-    );
-    let g = s
-        .diag
-        .iter()
-        .find(|d| d.code == "process.stop_refused")
-        .expect("the refusal is recorded");
-    assert!(format!("{g:?}").contains("dig"));
 }
 
 #[test]
@@ -1191,32 +922,6 @@ fn daily_trims_by_the_world_clock_not_by_the_day_index() {
     );
 }
 
-#[test]
-fn same_seed_same_chase_through_water() {
-    let run = || {
-        let mut s = scene("det-ford");
-        s.space.water.push(ford(0.9));
-        let p = add_side(&mut s, 1, 2.0, 10.0, 1);
-        let q = add_side(&mut s, 2, 14.0, 10.0, 2);
-        s.space.chases.insert(p, q);
-        let mut m = Moves::new();
-        m.insert(
-            q,
-            MoveRec {
-                verb: Some("flee".into()),
-                ..Default::default()
-            },
-        );
-        let mut ev = vec![];
-        for _ in 0..5 {
-            ev.extend(crate::space::chase_step(&mut s, &m));
-            s.advance_clock();
-        }
-        serde_json::to_string(&(ev, s.actors.values().collect::<Vec<_>>())).unwrap()
-    };
-    assert_eq!(run(), run());
-}
-
 /// REQ-FIGHT-2: the fight's fighter info carries the beast's hunger and diet (s10 2.8 FighterInfo), and
 /// follows the scene beast when it is fed.
 #[test]
@@ -1231,6 +936,8 @@ fn fight_info_carries_the_beast_drive() {
         cid,
         7,
         4.0,
+        40.0,
+        true,
         Xy::new(10.0, 10.0),
     )
     .expect("a wolf");
@@ -1297,9 +1004,19 @@ fn a_beast_brings_its_prey_and_species_card_into_the_fight() {
     let mut s = scene("wolf_prey");
     let mut put = |n: u64, species: &str, age: f64, x: f64, side: u64| {
         let id = ActorId::Creature(we_core::id::CreatureId(n));
-        let mut a =
-            crate::creatures::individual(&s, &rows, 10.0, species, id, n, age, Xy::new(x, 10.0))
-                .expect("in the fauna");
+        let mut a = crate::creatures::individual(
+            &s,
+            &rows,
+            10.0,
+            species,
+            id,
+            n,
+            age,
+            40.0,
+            true,
+            Xy::new(x, 10.0),
+        )
+        .expect("in the fauna");
         a.side = Some(SideId(side));
         a.beast.as_mut().unwrap().eats_humans = false;
         s.actors.insert(id, a);

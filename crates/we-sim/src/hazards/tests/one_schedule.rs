@@ -90,8 +90,9 @@ fn day_by_day(
     for d in days {
         let at = end_of(st, LocalDay(d));
         out.extend(local_day_timed(st, or, site_a(), LocalDay(d), at));
+        let lived = was_lived(st, site_a(), at);
         out.extend(
-            cataclysm_day(st, or, site_a(), LocalDay(d), at)
+            cataclysm_day(st, or, site_a(), LocalDay(d), at, lived)
                 .into_iter()
                 .map(|e| (at, e)),
         );
@@ -708,7 +709,8 @@ fn what_acts_already_is_no_news() {
             .0
             - 1,
     );
-    let ev = cataclysm_day(&mut st, &or, site_a(), day, at);
+    let lived = was_lived(&st, site_a(), at);
+    let ev = cataclysm_day(&mut st, &or, site_a(), day, at, lived);
     assert!(
         !ev.iter()
             .any(|e| matches!(e, SimEvent::Hazard { kind, .. } if kind == "cataclysm")),

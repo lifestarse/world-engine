@@ -9,7 +9,7 @@
 //! the matter of a thing through `Engine::matter_op`, what is used up through `WorldState::use_up`, animals
 //! that fell through `we_sim::remains::lay_animal`, the craft mark
 //! `sharp` in the open state of the thing (`SHARPENED`). The element port calls (fire, water,
-//! earthworks, shelter) are served by `super::elements::WorldPorts` over `ActsExt.elements` and the
+//! earthworks, shelter) are served by `super::elements::WorldPorts` over the vessels, the fires and the
 //! features of the places (`LinkWorldData.features`); a call that fails is the gap
 //! `world.acts.port`. What the food did to the eater goes to his body: a poisoning with its course, the share
 //! of it that vomiting takes away, and foul water, of which the body itself rolls what comes. A row whose
@@ -33,7 +33,8 @@
 //! here too, by `Engine::route_typed`, which matches on the variants: needs to the body, learning to
 //! the knowledge store, a thrown thing to the body it hit. Those of a long act come when it ends,
 //! through `Engine::settle_long_act` and `route_late`.
-use super::elements::{port_calls, ElementStore, WorldPorts};
+use super::elements::{port_calls, WorldPorts};
+use super::row_store::{row_store, RowStore};
 use super::social::{fx_mood, Ask, Offer};
 use super::typed::SHARPENED;
 use crate::control::HKey;
@@ -50,22 +51,20 @@ use we_acts_material::common::{ent_key, MadeThing, MatEffect, MatterOp, NeedKind
 use we_acts_material::elements::{ElementPort, PortCall, PortReply};
 use we_acts_material::family::Residue;
 use we_acts_material::route::{Owner, ResidueRouter, ResidueSink};
-use we_acts_material::typed::{DELEGATED, REF_STEP};
 use we_acts_social::contract::effect_source;
 use we_checks::dice::{DiceScope, DiceSource, RollKey};
 use we_contracts::actions::TargetRef;
 use we_contracts::control::{EntityRef, FeltItem, Handle, OutcomeView};
-use we_contracts::effect::{Effect, FactRef, KnowSource, OffenceKind, Taken, ThingSpec};
+use we_contracts::effect::{Effect, FactRef, KnowSource, Taken, ThingSpec};
 use we_contracts::items::{Item, ItemAt};
 use we_contracts::keys::{ClassId, FactId, SpecKey, StateKey, VerbKey};
 use we_contracts::lump::{Lump, Rot, Sink};
 use we_contracts::makeup;
 use we_contracts::scales::{
     Band4, FeltKind, ItemKind, ItemSize, ItemState, MemorySource, NeedKey, PlaceSlot, RefuseReason,
-    TieScale,
 };
 use we_contracts::simple::SimpleValue;
-use we_core::id::{ActorId, ItemId, PersonId, ProcessId};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId, ProcessId};
 use we_core::record::EventStore;
 use we_core::scale::{Degree, SkillId};
 use we_core::time::Instant;
@@ -76,82 +75,6 @@ const MARK_SHARP: &str = "mark:sharp";
 
 /// Multiplier of a harm care row (`torn_more`, `widened`) on the wound's bleeding rate [unverified].
 pub const CARE_HARM_BLEED_MULT: f64 = 1.5;
-
-/// Wound a care row treats on `b`: the body's `aid_target` of the kind restricted to `part` when given.
-fn choose_care_wound(
-    b: &we_body::body::Body,
-    kind: we_contracts::scales::AidKind,
-    part: Option<we_core::scale::BodyPart>,
-) -> Option<we_contracts::keys::WoundId> {
-    use we_contracts::scales::AidKind;
-    let in_part = |w: &we_body::types::Wound| part.is_none_or(|p| w.part == p);
-    match kind {
-        AidKind::ReleaseTourniquet => b
-            .wounds
-            .iter()
-            .filter(|w| in_part(w) && w.tourniquet_s.is_some())
-            .max_by(|a, b| {
-                a.tourniquet_s
-                    .unwrap_or(0.0)
-                    .total_cmp(&b.tourniquet_s.unwrap_or(0.0))
-            })
-            .map(|w| w.id),
-        AidKind::Debride => b
-            .wounds
-            .iter()
-            .filter(|w| in_part(w) && w.infected)
-            .max_by(|a, b| {
-                (a.sepsis, a.severity)
-                    .cmp(&(b.sepsis, b.severity))
-                    .then(b.id.cmp(&a.id))
-            })
-            .map(|w| w.id)
-            .or_else(|| {
-                b.wounds
-                    .iter()
-                    .filter(|w| {
-                        in_part(w)
-                            && w.treated < we_contracts::scales::Treatment::Surgical
-                            && w.bleed_ml_min > 0.0
-                            && w.tourniquet_s.is_none()
-                    })
-                    .max_by(|a, b| {
-                        a.bleed_ml_min
-                            .total_cmp(&b.bleed_ml_min)
-                            .then(b.id.cmp(&a.id))
-                    })
-                    .map(|w| w.id)
-            }),
-        AidKind::Clean => b
-            .wounds
-            .iter()
-            .filter(|w| in_part(w) && (w.infected || w.dirty_water))
-            .max_by(|a, b| (a.infected, a.severity).cmp(&(b.infected, b.severity)))
-            .map(|w| w.id)
-            .or_else(|| {
-                b.wounds
-                    .iter()
-                    .filter(|w| in_part(w) && w.bleed_ml_min > 0.0)
-                    .max_by(|a, b| a.bleed_ml_min.total_cmp(&b.bleed_ml_min))
-                    .map(|w| w.id)
-            }),
-        _ => b
-            .wounds
-            .iter()
-            .filter(|w| {
-                in_part(w)
-                    && (kind != AidKind::Tourniquet || w.on_limb())
-                    && w.bleed_ml_min > 0.0
-                    && w.tourniquet_s.is_none()
-            })
-            .max_by(|a, b| {
-                a.bleed_ml_min
-                    .total_cmp(&b.bleed_ml_min)
-                    .then(b.id.cmp(&a.id))
-            })
-            .map(|w| w.id),
-    }
-}
 
 /// \[NEW\] World-side state of the act families that the contract records cannot carry. Part of
 /// the snapshot; absent from it while empty.
@@ -177,13 +100,6 @@ pub struct ActsExt {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub planned_dry_kg: BTreeMap<(u64, ItemId), f64>,
-    /// The going long acts staged on a material family: their residue makes the things, so
-    /// the contract of their end must not make them again.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub staged_procs: BTreeSet<ProcessId>,
-    /// Fires and water in vessels that acts left.
-    #[serde(default, skip_serializing_if = "ElementStore::is_empty")]
-    pub elements: ElementStore,
     /// The outcomes of the going long acts staged on a social family: they land when the act is done, and an
     /// act that is broken off leaves none.
     #[serde(
@@ -312,8 +228,6 @@ impl ActsExt {
         self.router.queue.is_empty()
             && self.planned_kg.is_empty()
             && self.planned_dry_kg.is_empty()
-            && self.staged_procs.is_empty()
-            && self.elements.is_empty()
             && self.held_social.is_empty()
             && self.offers.is_empty()
             && self.next_offer == 0
@@ -468,48 +382,9 @@ fn held_things(effects: &[MatEffect], held: bool, out: &mut BTreeSet<ItemId>) {
     }
 }
 
-/// The people the thefts among family effects were done to.
-fn stolen_from(effects: &[MatEffect], out: &mut Vec<TargetRef>) {
-    for e in effects {
-        match e {
-            MatEffect::Process { then, .. } => stolen_from(then, out),
-            MatEffect::Qual(q) if q.offence == Some(OffenceKind::Stole) => {
-                out.extend(q.victim.clone())
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Leaves each offence of an act once: `kept` has those the judge of the pipeline told already, by kind and
-/// victim. Who stole a thing did not damage it as well: `stolen` are the victims of the thefts of the act. A row
-/// with no offence or no victim stays.
-fn once(
-    effects: &mut Vec<MatEffect>,
-    kept: &mut Vec<(OffenceKind, TargetRef)>,
-    stolen: &[TargetRef],
-) {
-    effects.retain_mut(|e| match e {
-        MatEffect::Process { then, .. } => {
-            once(then, kept, stolen);
-            true
-        }
-        MatEffect::Qual(q) => {
-            let (Some(kind), Some(victim)) = (q.offence, q.victim.clone()) else {
-                return true;
-            };
-            if kind == OffenceKind::Damaged && stolen.contains(&victim) {
-                return false;
-            }
-            let row = (kind, victim);
-            if kept.contains(&row) {
-                return false;
-            }
-            kept.push(row);
-            true
-        }
-        _ => true,
-    });
+/// Whether a row is an offence the attempt alone is: it is told when the act begins, also when nothing comes of it.
+fn by_attempt(e: &MatEffect) -> bool {
+    matches!(e, MatEffect::Qual(q) if q.offence.is_some_and(|k| !we_acts::needs_result(k)))
 }
 
 /// The mood effect of a family row; None = no mood row, one of a being that is not a person, or
@@ -564,6 +439,7 @@ pub(crate) fn mat_kind(e: &MatEffect) -> &'static str {
         MatEffect::Consumed { .. } => "consumed",
         MatEffect::Made(_) => "made",
         MatEffect::State { .. } => "state",
+        MatEffect::Put { .. } => "put",
         MatEffect::Num { .. } => "num",
         MatEffect::Need { .. } => "need",
         MatEffect::Intox { .. } => "intox",
@@ -722,21 +598,6 @@ impl<S: EventStore> Engine<S> {
         self.acts_ext.router.route(r, now_s, port, sink);
     }
 
-    /// Uses up `kg` of an item, None = all of it, and books where its matter went; the water a used-up vessel held
-    /// goes with it. False = there is no such item (any more).
-    pub(super) fn use_up(&mut self, id: ItemId, kg: Option<f64>, to: Sink) -> bool {
-        let was = self.st.use_up(id, kg, to);
-        self.forget_water(id);
-        was
-    }
-
-    /// Forgets the water in a vessel that is no more.
-    fn forget_water(&mut self, id: ItemId) {
-        if self.st.items.get(id).is_none() {
-            self.acts_ext.elements.water.remove(&id);
-        }
-    }
-
     /// The mass left of an item; with less than `MASS_EPS_KG` left it is gone. What is missing is used up. A thing
     /// of known matter does not grow by a number: that is a gap. False = there is no such item (any more).
     #[must_use]
@@ -745,11 +606,11 @@ impl<S: EventStore> Engine<S> {
             return false;
         };
         if !(left_kg.is_finite() && left_kg > MASS_EPS_KG) {
-            return self.use_up(id, None, Sink::Used);
+            return self.st.use_up(id, None, Sink::Used);
         }
         let used = it.mass_kg - left_kg;
         if used > 0.0 {
-            return self.use_up(id, Some(used), Sink::Used);
+            return self.st.use_up(id, Some(used), Sink::Used);
         }
         if it.lump.is_none() {
             it.mass_kg = left_kg;
@@ -795,9 +656,6 @@ impl<S: EventStore> Engine<S> {
                 None
             }
         };
-        for x in std::iter::once(id).chain(poured) {
-            self.forget_water(x);
-        }
         // What nobody wanted cooked is neither done nor spoiled.
         let cooked = matches!(
             op,
@@ -838,7 +696,7 @@ impl<S: EventStore> Engine<S> {
         }
         let here = match place {
             TargetRef::Place(p) => Some(*p),
-            _ => self.st.whereabouts.place_of(row.actor),
+            _ => we_sim::agents::actor_at(&self.st, row.actor, self.st.now),
         };
         let site = row
             .actor
@@ -866,7 +724,6 @@ impl<S: EventStore> Engine<S> {
                 species: species.clone(),
                 kg: *kg,
                 fat_kg: None,
-                eaten_kg: 0.0,
                 kelvin: None,
                 owner: *owner,
                 died,
@@ -1044,7 +901,7 @@ impl<S: EventStore> Engine<S> {
         };
         let place = match &m.at {
             Some(TargetRef::Place(p)) => Some(*p),
-            _ => self.st.whereabouts.place_of(actor),
+            _ => we_sim::agents::actor_at(&self.st, actor, at),
         };
         let Some(place) = place else {
             self.gap(
@@ -1123,12 +980,9 @@ impl<S: EventStore> Engine<S> {
             ) {
                 // The act used it up all the same.
                 for part in parts {
-                    self.use_up(part, None, Sink::Used);
+                    self.st.use_up(part, None, Sink::Used);
                 }
                 return;
-            }
-            for part in parts {
-                self.forget_water(part);
             }
             let new: Vec<ItemId> = self
                 .st
@@ -1416,9 +1270,49 @@ impl<S: EventStore> Engine<S> {
             .copied()
     }
 
-    /// The rows of body-care and trades that say in words what has a store in the world: a cleaned body, a tie
-    /// between two people, a skill practised. False = no such row.
-    fn symbolic(&mut self, row: &Row, at: Instant) -> bool {
+    /// Lays the thing of a row down where the row says, when the actor has it with him there: in a vessel, else at the
+    /// place he stands at. False = he did not bring it there.
+    fn set_down(&mut self, row: &Row, thing: ItemId, to: &str) -> bool {
+        let (Some(by), Some(now_at)) = (
+            row.actor.person(),
+            row.actor.person().and_then(|p| self.here_now(p)),
+        ) else {
+            return false;
+        };
+        let near = self.st.items.holder_of(thing) == Some(ActorId::Person(by))
+            || self.st.items.place_of(thing) == Some(now_at);
+        if !near {
+            return false;
+        }
+        let to = to.strip_prefix("set:").unwrap_or(to);
+        let id = |sign: char| to.strip_prefix(sign).and_then(|n| n.parse::<u64>().ok());
+        if let Some(container) = id('t').map(ItemId) {
+            let to = ItemAt::In { container };
+            return self.apply_one(Effect::ItemMoved { item: thing, to }, self.st.now);
+        }
+        if id('a').is_some_and(|p| PlaceId(p) != now_at) {
+            return false;
+        }
+        let rows = we_sim::gear::lay_down(&mut self.st, thing, now_at, None);
+        let there = rows.is_some();
+        self.log_sim(rows.into_iter().collect());
+        there
+    }
+
+    /// The offer of the post that is open to who asks for work: it waits for his answer.
+    fn offer_post(&mut self, who: PersonId, cls: &ClassId, at: Instant) -> bool {
+        let Some(post) = we_sim::work::open_post(&self.st, &self.or, who, at) else {
+            return false;
+        };
+        let from = ActorId::Person(post.beside);
+        let ask = Some(Ask::Job(post));
+        self.make_offer(from, Some(ActorId::Person(who)), cls, ask, at);
+        true
+    }
+
+    /// A row that says in words what has a store in the world (`row_store`), given to that store. None = nothing keeps
+    /// it; false = it did not come about.
+    fn symbolic(&mut self, row: &Row, at: Instant) -> Option<bool> {
         let MatEffect::Symbolic {
             who,
             what,
@@ -1427,13 +1321,27 @@ impl<S: EventStore> Engine<S> {
             ..
         } = &row.effect
         else {
-            return false;
+            return None;
         };
-        let Some(who) = who.as_ref().and_then(person_of) else {
-            return false;
-        };
-        match (what.as_str(), key.as_str(), delta.as_str()) {
-            ("state", "body.clean", "restore" | "improve") => {
+        let store = row_store(what, key, delta)?;
+        let thing = who.as_ref().and_then(item_of);
+        match store {
+            RowStore::MoveThing => return Some(self.set_down(row, thing?, delta)),
+            RowStore::HandOver => {
+                let to = delta.strip_prefix('p')?.parse().ok().map(PersonId)?;
+                let was = self.st.items.get(thing?)?.owner;
+                // What is another's changes hands, not its owner.
+                if was.is_none_or(|o| o == row.actor) {
+                    let to = Some(ActorId::Person(to));
+                    self.apply_one(Effect::ItemOwner { item: thing?, to }, at);
+                }
+                return Some(true);
+            }
+            _ => {}
+        }
+        let who = who.as_ref().and_then(person_of)?;
+        match store {
+            RowStore::Hygiene => {
                 self.apply_one(
                     Effect::Need {
                         who,
@@ -1443,35 +1351,26 @@ impl<S: EventStore> Engine<S> {
                     at,
                 );
             }
-            ("tie", "actor", d) => {
-                let Some(by) = row.actor.person().filter(|b| *b != who) else {
-                    return false;
-                };
-                // [unverified]
-                let (scale, delta) = match d {
-                    "warm" => (TieScale::Close, 2),
-                    "resent" => (TieScale::Grudge, 4),
-                    "respect_down" => (TieScale::Respect, -3),
-                    _ => return false,
-                };
+            RowStore::Tie(scale, by_how_much) => {
+                let b = row.actor.person().filter(|b| *b != who)?;
                 self.apply_one(
                     Effect::Tie {
                         a: who,
-                        b: by,
+                        b,
                         scale,
-                        delta,
+                        delta: by_how_much,
                     },
                     at,
                 );
             }
-            ("skill", k @ ("athletics" | "trade"), d) => {
-                let skill = if k == "athletics" {
+            RowStore::Practice => {
+                let skill = if key == "athletics" {
                     Some(SkillId::ATHLETICS)
                 } else {
                     self.trade_skill(who, row.actor)
                 };
-                match (skill, d) {
-                    (Some(skill), "practice") => {
+                match skill {
+                    Some(skill) => {
                         self.apply_one(
                             Effect::Skill {
                                 who,
@@ -1481,18 +1380,22 @@ impl<S: EventStore> Engine<S> {
                             at,
                         );
                     }
-                    (Some(_), _) => self.gap(
-                        "world.acts.residue",
-                        format!("skill:{k}: too little to mark"),
-                    ),
-                    (None, _) => {
-                        self.gap("world.acts.residue", format!("skill:{k}: no occupation"))
-                    }
+                    None => self.gap("world.acts.residue", format!("skill:{key}: no occupation")),
                 }
             }
-            _ => return false,
+            RowStore::Wake => {
+                let mut rows = Vec::new();
+                let awake = we_sim::care::rouse(&mut self.st, &self.or, who, at, &mut rows);
+                self.log_sim(rows);
+                return Some(awake);
+            }
+            RowStore::JobOffer => return Some(self.offer_post(who, &row.class, at)),
+            // The care of wounds and medicine come before the rows (`apply_body_care_rows`): this one found no wound.
+            RowStore::Aid(_) | RowStore::WoundWorse | RowStore::Dose => return Some(false),
+            RowStore::Mood | RowStore::Elsewhere => return None,
+            RowStore::MoveThing | RowStore::HandOver => {}
         }
-        true
+        Some(true)
     }
 
     /// Route the wound-care and dosing symbolic rows of one body-care act to the patient's body: one
@@ -1515,7 +1418,7 @@ impl<S: EventStore> Engine<S> {
             .and_then(|l| l.degree)
             .unwrap_or(we_core::scale::Degree::Success);
         let mut fx: Vec<Effect> = Vec::new();
-        let mut pressed: Vec<(PersonId, PersonId)> = Vec::new();
+        let mut pressed: Vec<(usize, PersonId, PersonId, we_contracts::keys::WoundId)> = Vec::new();
         for (idx, row) in act.iter().enumerate() {
             let MatEffect::Symbolic {
                 who,
@@ -1610,7 +1513,10 @@ impl<S: EventStore> Engine<S> {
                     .people
                     .get(pid)
                     .and_then(|p| p.body.as_ref())
-                    .and_then(|b| choose_care_wound(b, AidKind::Bandage, part));
+                    .and_then(|b| {
+                        b.aid_target(AidKind::Press, part)
+                            .or_else(|| b.aid_target(AidKind::Bandage, part))
+                    });
                 if let (Some(wid), Some(p)) = (wid, self.st.people.get_mut(pid)) {
                     if let Some(b) = p.body.as_mut() {
                         if let Some(w) = b.wounds.iter_mut().find(|w| w.id == wid) {
@@ -1640,9 +1546,14 @@ impl<S: EventStore> Engine<S> {
             let Some(b) = self.st.people.get(pid).and_then(|p| p.body.as_ref()) else {
                 continue;
             };
-            let Some(wid) = choose_care_wound(b, kind, part) else {
+            let Some(wid) = b.aid_target(kind, part) else {
                 continue;
             };
+            if kind == AidKind::Press {
+                // The hands stay on the wound, as those of anybody else (`we_sim::action::PRESS`).
+                pressed.extend(row.actor.person().map(|by| (idx, by, pid, wid)));
+                continue;
+            }
             if needs_bandage {
                 // The cloth the act itself uses up, else one at hand; one cloth serves the whole act.
                 let own = act.iter().find_map(|r| match &r.effect {
@@ -1653,7 +1564,7 @@ impl<S: EventStore> Engine<S> {
                     }),
                     _ => None,
                 });
-                let near = || we_sim::ports::bandage_item_in_reach(&self.st, row.actor, target);
+                let near = || we_sim::ports::bandage_item_in_reach(&self.st, row.actor, target, at);
                 let Some(bid) = own.or_else(near) else {
                     continue;
                 };
@@ -1673,25 +1584,20 @@ impl<S: EventStore> Engine<S> {
                 kind,
                 degree: row_deg,
             });
-            if kind == AidKind::Press {
-                pressed.extend(row.actor.person().map(|by| (by, pid)));
-            }
             done.insert(idx);
         }
         if !fx.is_empty() {
             self.apply_all("body_care", &fx, None, at);
         }
-        // The hands stay on the wound, as those of anybody else (`we_sim::action::PRESS`).
         let seconds = f64::from(self.or.mind.agency.press_minutes) * 60.0;
-        for (by, on) in pressed {
-            let helper = self.st.people.get(by).and_then(|p| p.body.as_ref());
-            let hands = helper
-                .filter(|b| b.vit.conscious())
-                .map_or([false; 2], |b| b.hands_work());
-            if let Some(b) = self.st.people.get_mut(on).and_then(|p| p.body.as_mut()) {
-                b.hold_pressure(hands, by == on, seconds);
+        let mut rows = Vec::new();
+        for (idx, by, on, wound) in pressed {
+            let (st, or) = (&mut self.st, &self.or);
+            if we_sim::care::press(st, or, by, on, Some(wound), at, seconds, &mut rows).is_ok() {
+                done.insert(idx);
             }
         }
+        self.log_sim(rows);
         done
     }
 
@@ -1887,6 +1793,15 @@ impl<S: EventStore> Engine<S> {
                     ),
                 },
                 MatEffect::Fallen { .. } => self.lay_fallen(row),
+                // Lowered with the act; one that lands later goes the same way.
+                MatEffect::Put { thing, to } => {
+                    let moved = [ActEffect::MoveEntity {
+                        entity: thing.clone(),
+                        to: we_acts::outcome::MoveTo::At(to.clone()),
+                    }];
+                    let moved = we_acts::lower(&moved, &we_acts::human_facts());
+                    self.apply_act_contract(&moved, at, "world.acts.residue");
+                }
                 MatEffect::Num { entity, key, value } => match (item_of(entity), key.as_str()) {
                     (Some(id), "mass_kg") => {
                         let gone_over = stock.taken.contains_key(&id);
@@ -1933,13 +1848,11 @@ impl<S: EventStore> Engine<S> {
                         _ => {}
                     }
                 }
-                // Work the family engine left to the world, which has no runner for it yet.
-                MatEffect::Symbolic {
-                    what, key, delta, ..
-                } if [REF_STEP, DELEGATED].contains(&what.as_str()) => {
-                    self.gap("world.acts.residue", format!("{delta}:{what}:{key}"));
-                }
-                MatEffect::Symbolic { .. } if self.symbolic(row, at) => {}
+                MatEffect::Symbolic { .. } => match self.symbolic(row, at) {
+                    Some(true) => {}
+                    Some(false) => end = worse(end, Some(Degree::Failure)),
+                    None => self.gap("world.acts.residue", unrouted(&row.effect)),
+                },
                 // Owners the world has no store for yet (see the module doc), moods `mood_of` has no
                 // effect for, and calls of a port nobody serves.
                 MatEffect::Intox { .. }
@@ -1952,7 +1865,6 @@ impl<S: EventStore> Engine<S> {
                 | MatEffect::Trace { .. }
                 | MatEffect::Creature { .. }
                 | MatEffect::Event { .. }
-                | MatEffect::Symbolic { .. }
                 | MatEffect::Perceived { .. }
                 | MatEffect::Port(_)
                 | MatEffect::Process { .. } => {
@@ -1991,19 +1903,31 @@ impl<S: EventStore> Engine<S> {
             done: end.degree.is_success(),
             seconds: 0.0,
         });
-        let Some(who) = end.actor.person() else {
-            return;
-        };
-        let Ok(verb) = VerbKey::new(end.class.as_str()) else {
+        if let Some(who) = end.actor.person() {
+            let feel = we_acts::outcome::feel_of(end.degree);
+            self.tell_result(who, &end.class, feel, Some(end.degree), None);
+        }
+    }
+
+    /// Tells who drives a person how an act came out that was begun some time ago.
+    pub(super) fn tell_result(
+        &mut self,
+        who: PersonId,
+        cls: &ClassId,
+        feel: we_contracts::scales::Feel,
+        degree: Option<Degree>,
+        refusal: Option<RefuseReason>,
+    ) {
+        let Ok(verb) = VerbKey::new(cls.as_str()) else {
             return;
         };
         for s in self.sessions.values_mut().filter(|s| s.person == who) {
             s.deliver(Inbox {
                 results: vec![OutcomeView {
                     verb: verb.clone(),
-                    feel: we_acts::outcome::feel_of(end.degree),
-                    degree: Some(end.degree),
-                    refusal: None,
+                    feel,
+                    degree,
+                    refusal,
                     issues: Vec::new(),
                 }],
                 ..Inbox::default()
@@ -2020,9 +1944,9 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// After the attempt: the residue of a staged act goes to its owners, and the typed-only
-    /// effects of the pipeline are routed. An act the scene turned into a process keeps its
-    /// residue until its work time has passed (attended: leaving the work drops it, but for land work,
-    /// DECISIONS 47). An offence the judge of the pipeline told already is not told again. Returns how a
+    /// effects of the pipeline are routed. An act that became a process keeps its
+    /// residue until it is done, however fast he works (attended: leaving the work drops it, but for land work,
+    /// DECISIONS 47); only what the attempt alone is an offence of is told at once. Returns how a
     /// staged social act ended; any other has nothing against it. Also how the act came out where that is not told by its
     /// roll (heat, game).
     pub(crate) fn settle_act(
@@ -2036,7 +1960,6 @@ impl<S: EventStore> Engine<S> {
         at: Instant,
     ) -> SocialEnd {
         let mut end = SocialEnd::default();
-        let mut typed_food = false;
         if let Staged::Social {
             idx,
             target,
@@ -2072,31 +1995,24 @@ impl<S: EventStore> Engine<S> {
             };
             // Refused before the outcome: the staging was not consumed.
             fam.unstage(cls, actor);
-            typed_food = report.ledger.ok
-                && we_acts::ActFamily::id(fam).as_str() == we_acts_material::common::FOOD;
             let mut residues = fam.drain_residue();
-            let core = report.ledger.quals.iter();
-            let mut kept: Vec<(OffenceKind, TargetRef)> =
-                core.map(|q| (q.kind, TargetRef::Actor(q.victim))).collect();
-            let mut stolen: Vec<TargetRef> = kept
-                .iter()
-                .filter(|k| k.0 == OffenceKind::Stole)
-                .map(|k| k.1.clone())
-                .collect();
-            for r in &residues {
-                stolen_from(&r.effects, &mut stolen);
-            }
-            for r in &mut residues {
-                once(&mut r.effects, &mut kept, &stolen);
+            if report.ledger.ok {
+                let mut calls = Vec::new();
+                for r in &residues {
+                    port_calls(&r.effects, true, &mut calls);
+                }
+                self.sit_by_fire(&calls, report.ledger.seconds, at);
             }
             if report.process.is_some() {
                 for r in &mut residues {
-                    let then = std::mem::take(&mut r.effects);
-                    r.effects = vec![MatEffect::Process {
-                        left_s: report.ledger.seconds,
+                    let rows = std::mem::take(&mut r.effects);
+                    let (now, then) = rows.into_iter().partition(by_attempt);
+                    r.effects = now;
+                    r.effects.push(MatEffect::Process {
+                        left_s: we_acts_material::route::UNTIL_DONE_S,
                         attend: true,
                         then,
-                    }];
+                    });
                 }
             }
             let seqs: BTreeSet<u64> = residues.iter().map(|r| r.seq).collect();
@@ -2107,7 +2023,7 @@ impl<S: EventStore> Engine<S> {
                 .any(|d| seqs.contains(&d.seq) && tells_end(&d.effects));
             self.report_unresolved(fam);
         }
-        self.route_typed(cls.as_str(), &report.effects, typed_food, facts, at);
+        self.route_typed(cls.as_str(), &report.effects, report.owned, facts, at);
         end
     }
 
@@ -2232,13 +2148,12 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Routes the typed-only effects of an attempt (those `we_acts::lower` has no contract
-    /// effect for) to their owners. `typed_food`: the act ran a staged food engine, whose
-    /// residue already carries the nutrition of what was eaten.
+    /// effect for) to their owners. `owned`: what came of the act is its family's to say, who heard or saw it too.
     pub(crate) fn route_typed(
         &mut self,
         verb: &str,
         effects: &[ActEffect],
-        typed_food: bool,
+        owned: bool,
         facts: &we_acts::Facts,
         at: Instant,
     ) {
@@ -2263,7 +2178,6 @@ impl<S: EventStore> Engine<S> {
                             );
                         }
                     }
-                    BodyNeed::Food if typed_food => {}
                     // The generic step says how long, not how much: no unit the body takes.
                     other => self.gap("world.acts.effect", format!("need:{}", other.key())),
                 },
@@ -2314,9 +2228,10 @@ impl<S: EventStore> Engine<S> {
                 }
                 // The pipeline charged the time itself.
                 ActEffect::Time { .. } | ActEffect::Wait { .. } => {}
-                // The engine of the family says itself what was found and what goes on.
                 ActEffect::Found { .. } | ActEffect::ProcessControl { .. }
-                    if FOUND_BY_FAMILY.iter().any(|f| verb.starts_with(f)) => {}
+                    if verb == super::social_way::SEARCH => {}
+                // He is seen and heard by the notice of the act; what he said or meant by it is the family's row.
+                ActEffect::Signal { .. } if owned => {}
                 // The sound of a call are the words said with it, which those around hear or do not.
                 ActEffect::Signal { .. } if verb == crate::observe::CALL_CLASS => {}
                 // Lowered by we-acts (`AttemptReport.contract`), else of an owner not wired here
@@ -2332,11 +2247,8 @@ impl<S: EventStore> Engine<S> {
     }
 }
 
-/// The families whose own engines tell what an act of search or of standing by came to.
-const FOUND_BY_FAMILY: [&str; 4] = ["food.", "land.", "things_exchange.", "elements."];
-
-/// \[NEW\] Mass below which what is left of a consumed thing is gone, kg (one gram).
-pub const MASS_EPS_KG: f64 = 0.001;
+/// Mass below which what is left of a consumed thing is gone.
+pub use we_sim::fires::MASS_EPS_KG;
 
 #[cfg(test)]
 mod tests;

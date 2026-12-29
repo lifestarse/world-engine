@@ -593,6 +593,10 @@ pub(crate) fn hearths_of(
     site: SiteId,
     by: Instant,
 ) -> Vec<hz::Hearth> {
+    // Who makes no fire, or has no air for one, has none that gets loose.
+    if !crate::fires::makes_fire(st, or, site) {
+        return Vec::new();
+    }
     site_places(st, or.place_graph(site), site, by)
         .iter()
         .filter(|p| p.home == Some(p.id) && p.indoor)
@@ -615,12 +619,68 @@ enum Crowd {
     Only(PersonId),
 }
 
+/// What the hazards know of a settlement at any step on its ledger, that of the day and that of a scene alike.
+pub struct SiteRules {
+    pub tables: hz::HazardTables,
+    dice: DiceSource,
+    params: hz::HazardParams,
+    day_min: i64,
+    settle_km: f64,
+    tech: TechTier,
+}
+
+impl SiteRules {
+    /// `settle_km`: the radius of its disc (`sim_footprint_km`).
+    pub fn of(
+        seed: WorldSeed,
+        site: SiteId,
+        hsite: &hz::Site,
+        day_min: i64,
+        settle_km: f64,
+        tech: TechTier,
+        params: hz::HazardParams,
+    ) -> SiteRules {
+        SiteRules {
+            tables: hz::tables_for(hsite, day_min as f64),
+            dice: site_dice(seed, site),
+            params,
+            day_min,
+            settle_km,
+            tech,
+        }
+    }
+
+    /// The one builder of a `SettlementCtx`.
+    pub fn ctx<'a>(
+        &'a self,
+        site: &'a hz::Site,
+        weather: &'a dyn hz::WeatherSource,
+        places: &'a [PlaceInfo],
+        people: &'a [PersonInfo],
+        hearths: &'a [hz::Hearth],
+    ) -> hz::SettlementCtx<'a> {
+        hz::SettlementCtx {
+            site,
+            tables: &self.tables,
+            weather,
+            day_min: self.day_min,
+            settle_km: self.settle_km,
+            tech: self.tech,
+            places,
+            people,
+            hearths,
+            dice: &self.dice,
+            params: &self.params,
+        }
+    }
+}
+
 /// What runs on the ledger of a site.
 type Step<'a> =
     &'a dyn Fn(&mut hz::HazardLedger, &hz::SettlementCtx<'_>, hz::Stands<'_>) -> Vec<WorldEffect>;
 
-/// \[NEW\] The one builder of a `SettlementCtx`: the places, people and hearths of the site at `at` and where each
-/// person stands then, for one step `run` on its ledger. `lived`: the people of the site were stepped through `at`; who
+/// \[NEW\] The places, people and hearths of the site at `at` and where each person stands then (`SiteRules::ctx`), for
+/// one step `run` on its ledger. `lived`: the people of the site were stepped through `at`; who
 /// passed that hour off screen (`acts_from`) was at home all the same. `planet`: the strikes of the planet schedule for
 /// a draw. The gaps come first in the result, then the effects, which the caller applies.
 #[allow(clippy::too_many_arguments)]
@@ -650,11 +710,11 @@ fn settle_site(
             )
         }
     };
-    let mut tables = hz::tables_for(hsite, day_min as f64);
-    tables.planet = planet;
-    let dice = site_dice(st.seed, site);
     let graph = or.place_graph(site);
     let residents = st.residents(site);
+    let settle_km = sim_footprint_km(residents.len());
+    let mut rules = SiteRules::of(st.seed, site, hsite, day_min, settle_km, tech, params);
+    rules.tables.planet = planet;
     let hearths = if matches!(crowd, Crowd::Hearths) {
         hearths_of(st, or, site, at)
     } else {
@@ -718,19 +778,7 @@ fn settle_site(
                 hz::PersonSpot::Open
             }
         };
-        let ctx = hz::SettlementCtx {
-            site: hsite,
-            tables: &tables,
-            weather,
-            day_min,
-            settle_km: sim_footprint_km(residents.len()),
-            tech,
-            places: &places,
-            people: &people,
-            hearths: &hearths,
-            dice: &dice,
-            params: &params,
-        };
+        let ctx = rules.ctx(hsite, weather, &places, &people, &hearths);
         run(&mut ledger, &ctx, &stands)
     };
     if let Some(s) = st.sites.get_mut(site) {
@@ -961,6 +1009,128 @@ fn strike_until(
             s.hazards.done.insert(ev.id.clone());
         }
     }
+}
+
+/// \[NEW\] A room that burns by what somebody did, as the moment that saw it tells it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RoomBurn {
+    pub place: PlaceId,
+    pub from: Instant,
+    /// Until when it burns on; None = it is out.
+    pub until: Option<Instant>,
+    /// The share of what can burn in the room that is gone, 0..=1.
+    pub burnt: f64,
+    /// Whom that moment harms itself.
+    pub spared: BTreeSet<PersonId>,
+}
+
+impl RoomBurn {
+    /// A room somebody set on fire at `from`, which burns as long as a room burns.
+    pub fn set(place: PlaceId, from: Instant) -> RoomBurn {
+        RoomBurn {
+            place,
+            from,
+            until: Some(from.saturating_add(room_burns())),
+            burnt: 0.0,
+            spared: BTreeSet::new(),
+        }
+    }
+}
+
+/// \[NEW\] A room burns by what somebody did: the world learns it now, as it learns of any house fire. A fire that burns
+/// on, or took too much of the room to live in, strikes as an event of the ledger, with its harm to who is in the house,
+/// its things, its repair and its news; one that was put out leaves the damage of the room alone.
+pub fn room_burns_now(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    b: &RoomBurn,
+) -> Vec<(Instant, SimEvent)> {
+    let mut out: Vec<(Instant, SimEvent)> = Vec::new();
+    if let Err(gap) = site_facts(st, or, site) {
+        out.extend(gap.map(|e| (b.from, e)));
+    }
+    let epoch = st.epoch;
+    let Some(s) = st.sites.get_mut(site) else {
+        return out;
+    };
+    let day_min = i64::from(s.day_min()).max(1);
+    let start = s.ledger_minute(epoch, b.from);
+    let day = start.div_euclid(day_min);
+    // A room that is on fire by the ledger is told already; somebody may have put it out.
+    if hz::burning_at(&s.hazards, b.place, start) {
+        if b.until.is_none() {
+            s.hazards.burning.remove(&b.place);
+        }
+        return out;
+    }
+    // Quarters of the room, as its damage is told. // [unverified]
+    let level = (4.0 * b.burnt.clamp(0.0, 1.0)).ceil() as u8;
+    if b.until.is_some() || level >= hz::DISPLACE_LEVEL {
+        let end = b.until.map_or(start, |t| s.ledger_minute(epoch, t));
+        let ev = hz::HazardEvent {
+            id: format!("house_fire.d{day}.{}.m{start}", b.place),
+            day,
+            minute: start.rem_euclid(day_min),
+            dur_min: (end - start).max(0),
+            near: true,
+            start,
+            data: hz::HazardKind::HouseFire { place: b.place },
+        };
+        if hz::enter(&mut s.hazards, ev.clone(), &b.spared) {
+            let rows = strike_one(st, or, site, &ev, b.from, true, true);
+            out.extend(rows.into_iter().map(|e| (b.from, e)));
+        }
+        return out;
+    }
+    if level == 0 || hz::damage_of(&s.hazards, b.place).is_some_and(|d| d.level >= level) {
+        return out;
+    }
+    let damage = hz::PlaceDamage {
+        level,
+        cause: hz::HazardCause::HouseFire,
+        day,
+    };
+    s.hazards.damage.insert(b.place, damage);
+    let fx = [WorldEffect::PlaceDamaged {
+        event: format!("house_fire.d{day}.{}.m{start}", b.place),
+        place: b.place,
+        damage,
+    }];
+    let rows = apply_world_effects_as(st, or, site, LocalDay(day), b.from, &fx, true);
+    out.extend(rows.into_iter().map(|e| (b.from, e)));
+    out
+}
+
+/// \[NEW\] Whether the house of this place can be set on fire at `at`; else why not. Whether somebody has a flame at hand
+/// his caller knows.
+pub fn can_burn_house(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    place: PlaceId,
+    at: Instant,
+) -> Result<(), &'static str> {
+    let Some(s) = st.sites.get(site) else {
+        return Err("no_house_here");
+    };
+    if crate::air::in_open(or, site, place) {
+        return Err("no_house_here");
+    }
+    if hz::burning_at(&s.hazards, place, s.ledger_minute(st.epoch, at)) {
+        return Err("burns_already");
+    }
+    if hz::damage_of(&s.hazards, place).is_some_and(|d| d.level >= 4) {
+        return Err("nothing_left_to_burn");
+    }
+    if crate::flood::at(st, site, place, at).is_some_and(|w| w.depth_m > 0.0) {
+        return Err("too_wet");
+    }
+    let air = or.place(st, s.lat, s.lon, at);
+    if air.is_some_and(|p| !crate::fires::flame_lives(p.o2_bar)) {
+        return Err("no_flame_in_this_air");
+    }
+    Ok(())
 }
 
 /// \[NEW\] One event of the ledger strikes the site at `at`: its places, its people, its news. The felt shocks after a
@@ -1292,6 +1462,27 @@ pub(crate) fn frighten(
     out
 }
 
+/// \[NEW\] Something wakes a person and ends what he is at: he decides again at this minute.
+fn interrupt(st: &mut WorldState, or: &WorldOracles, pid: PersonId, at: Instant) {
+    let (ctx, now) = (st.step_ctx(pid, at), at.minute().0);
+    let Some(p) = st.people.get_mut(pid) else {
+        return;
+    };
+    if let Some(b) = p.body.as_mut().filter(|b| b.asleep()) {
+        b.wake(
+            we_body::types::Cause::Forced,
+            &ctx,
+            &or.body,
+            &mut Vec::new(),
+        );
+    }
+    p.ext.woke = p.ext.woke.min(now);
+    let old = p.plan.busy_until;
+    p.plan.busy_until = old.min(now);
+    st.schedule_wake(pid, Some(old));
+    crate::air::leave_fire(st, pid, at);
+}
+
 /// \[NEW\] (spec-mind-perc:F4) Ends the current action of the people whose fear calls for flight and
 /// who have somewhere to run, and wakes them, so the NPC loop decides again at this minute. The
 /// hazards of the night find most people asleep until morning, and fear halves every
@@ -1334,22 +1525,7 @@ pub fn break_off(st: &mut WorldState, or: &WorldOracles, at: Instant, who: &[Per
         if !acting.contains(&pid) && !driven(&*st, pid) {
             continue;
         }
-        let ctx = st.step_ctx(pid, t);
-        let Some(p) = st.people.get_mut(pid) else {
-            continue;
-        };
-        let old = p.plan.busy_until;
-        p.plan.busy_until = now;
-        p.ext.woke = p.ext.woke.min(now);
-        if let Some(b) = p.body.as_mut() {
-            b.wake(
-                we_body::types::Cause::Forced,
-                &ctx,
-                &or.body,
-                &mut Vec::new(),
-            );
-        }
-        st.schedule_wake(pid, Some(old));
+        interrupt(st, or, pid, t);
     }
 }
 
@@ -1477,8 +1653,8 @@ fn out_of_fire(
     let Some(roads) = or.roads.as_ref() else {
         return out;
     };
-    for who in st.whereabouts.who_at(place) {
-        let Some(pid) = who.person() else { continue };
+    for pid in crate::agents::people_at(st, place, at) {
+        let who = ActorId::Person(pid);
         let here = st
             .people
             .get(pid)
@@ -1493,23 +1669,16 @@ fn out_of_fire(
         out.extend(crate::daily::ready_to_act(st, or, pid, at));
         if st.people.get(pid).is_some_and(|p| p.core.alive) {
             st.whereabouts.relocate(who, to, None, at);
+            out.push(SimEvent::OutOfFire {
+                who: pid,
+                from: place,
+                to,
+                at,
+            });
             // The heat wakes any sleeper, whatever he was at is over, and he is asked what he does now.
-            let (ctx, now) = (st.step_ctx(pid, at), at.minute().0);
-            let up =
-                |p: &&mut crate::state::Person| p.body.as_ref().is_some_and(|b| b.vit.conscious());
-            if let Some(p) = st.people.get_mut(pid).filter(up) {
-                if let Some(b) = p.body.as_mut().filter(|b| b.asleep()) {
-                    b.wake(
-                        we_body::types::Cause::Forced,
-                        &ctx,
-                        &or.body,
-                        &mut Vec::new(),
-                    );
-                }
-                p.ext.woke = p.ext.woke.min(now);
-                let old = p.plan.busy_until;
-                p.plan.busy_until = old.min(now);
-                st.schedule_wake(pid, Some(old));
+            let up = |p: &Person| p.body.as_ref().is_some_and(|b| b.vit.conscious());
+            if st.people.get(pid).is_some_and(up) {
+                interrupt(st, or, pid, at);
             }
         }
     }
@@ -1546,26 +1715,15 @@ pub fn burning_room(
 }
 
 /// \[NEW\] How long a room burns.
-fn room_burns() -> Span {
+pub fn room_burns() -> Span {
     Span::minutes(we_contracts::makeup::fire().room_min.ceil() as i64)
 }
 
 /// \[NEW\] Things without a known make-up that burn all the same: clothes, ropes, writings and lights by their kind, and
 /// the wooden ones by their name (the words that the acts tables call flammable).
 fn takes_fire(it: &we_contracts::items::Item) -> bool {
-    const WOODEN: [&str; 12] = [
-        "blanket",
-        "branch",
-        "brushwood",
-        "charcoal",
-        "cloth",
-        "firewood",
-        "log",
-        "oil",
-        "paper",
-        "plank",
-        "rag",
-        "stick",
+    const WOODEN: [&str; 8] = [
+        "blanket", "branch", "cloth", "oil", "paper", "plank", "rag", "stick",
     ];
     matches!(
         it.kind,
@@ -1598,16 +1756,12 @@ fn things_hit(
     } else {
         BTreeSet::new()
     };
-    let mut ids: Vec<ItemId> = st.items.at_place(place).iter().map(|i| i.id).collect();
-    let mut k = 0;
-    while let Some(id) = ids.get(k).copied() {
-        for i in st.items.inside(id) {
-            if !ids.contains(&i.id) {
-                ids.push(i.id);
-            }
-        }
-        k += 1;
-    }
+    let ids: BTreeSet<ItemId> = st
+        .items
+        .at_place(place)
+        .iter()
+        .flat_map(|i| crate::remains::with_contents(st, i.id))
+        .collect();
     let mut out = Vec::new();
     let mut unknown: BTreeSet<String> = BTreeSet::new();
     // Whose state changes; what lies in the fire as matter keeps its own.
@@ -2751,20 +2905,8 @@ fn infect(
 /// its start, people meet the fear of at least its first half day, or of all of a shorter node. What the day takes of
 /// the counted people is noted (`note_losses`). No
 /// schedule = nothing happens (a world without cataclysms is a valid configuration); a failed query
-/// is a gap.
-pub fn cataclysm_day(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    site: SiteId,
-    day: LocalDay,
-    at: Instant,
-) -> Vec<SimEvent> {
-    let lived = was_lived(st, site, at);
-    cataclysm_day_as(st, or, site, day, at, lived)
-}
-
-/// `cataclysm_day` for a caller that knows whether the people of the site were stepped through the day (`lived`).
-pub(crate) fn cataclysm_day_as(
+/// is a gap. lived = the people of the site were stepped through the day.
+pub(crate) fn cataclysm_day(
     st: &mut WorldState,
     or: &WorldOracles,
     site: SiteId,
@@ -2942,7 +3084,7 @@ fn strike_in_skip(
     ev: &hz::HazardEvent,
     t: Instant,
 ) -> Vec<(Instant, SimEvent)> {
-    let mut out = crate::daily::settle_unwell(st, or, site, t, &mut BTreeMap::new());
+    let mut out = crate::daily::settle_unwell(st, or, site, t);
     crate::daily::rest_bodies(st, site, t, |p| !crate::daily::lives_day(p, or));
     let Some((lat, lon, clock)) = st
         .sites

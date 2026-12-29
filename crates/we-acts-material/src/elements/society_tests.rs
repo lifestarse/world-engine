@@ -34,12 +34,13 @@ fn named(class: &str, role: &str, id: EntityId) -> ElFrame {
     fr
 }
 
-/// The offences the act leaves to the law, beside those the core tags; every label of the ruling keeps its row.
+/// The offences the act tells the law; every label of the ruling keeps its row after those of the steps.
 fn offences(fr: &ElFrame, f: &ElFacts) -> Vec<(OffenceKind, Option<EntityId>)> {
     let r = judge(fr, f).unwrap();
     let o = outcome(fr, &r, Some(Degree::Success), f).unwrap();
     let rows: Vec<&SocialQual> = o.effects.iter().filter_map(|e| if let MatEffect::Qual(q) = e { Some(q) } else { None }).collect();
-    assert_eq!(rows.iter().map(|q| q.key.clone()).collect::<Vec<_>>(), r.society);
+    let labels = rows[rows.len() - r.society.len()..].iter().map(|q| q.key.clone());
+    assert_eq!(labels.collect::<Vec<_>>(), r.society);
     rows.into_iter().filter_map(|q| q.offence.map(|k| (k, q.victim.clone()))).collect()
 }
 
@@ -51,24 +52,21 @@ fn against(kind: OffenceKind, who: ActorId) -> (OffenceKind, Option<EntityId>) {
 fn fire_wrongs_the_owner_of_what_burns() {
     let light = |spec: &str, owner: Option<ActorId>| {
         let f = at_place(None, vec![item(1, "flint_steel", Some(ME)), item(2, spec, owner)]);
-        let fr = named("set_fire", "patient", thing(2));
-        let c = &data().classes["el.set_fire"];
-        (core_offences(c, &bind(&fr, &f), &f), offences(&fr, &f))
+        offences(&named("set_fire", "patient", thing(2)), &f)
     };
     for owner in [Some(ME), None] {
-        assert_eq!(light("torch", owner), (vec![], vec![]), "{owner:?}");
+        assert_eq!(light("torch", owner), NONE, "{owner:?}");
     }
-    // The core has the arson of another's thing: here is only the damage.
-    assert_eq!(light("firewood", Some(OTHER)), (vec![(OffenceKind::Arson, OTHER)], vec![against(OffenceKind::Damaged, OTHER)]));
+    let burnt = [against(OffenceKind::Arson, OTHER), against(OffenceKind::Damaged, OTHER)];
+    assert_eq!(light("firewood", Some(OTHER)), burnt);
 
-    // The core knows no owner of a place, so both are said here.
     let burn = |owner: Option<ActorId>| {
         let mut f = at_place(owner, vec![item(1, "flint_steel", Some(ME))]);
         // The stack that lies there.
         f.laid_fuel = true;
         offences(&named("set_fire", "patient", EntityId::Place(PlaceId(4))), &f)
     };
-    assert_eq!(burn(Some(OTHER)), [against(OffenceKind::Arson, OTHER), against(OffenceKind::Damaged, OTHER)]);
+    assert_eq!(burn(Some(OTHER)), burnt);
     assert_eq!(burn(Some(ME)), NONE);
     assert_eq!(burn(None), NONE);
 }
@@ -91,9 +89,9 @@ fn water_is_stolen_only_from_its_owner() {
     assert_eq!(draw(None, ME, true), NONE);
     assert_eq!(draw(Some(ME), ME, true), NONE);
     assert_eq!(draw(Some(OTHER), ME, true), [against(OffenceKind::Stole, OTHER)]);
-    // His mug was taken too: the core has that theft, and one act robs him once.
-    assert_eq!(draw(Some(OTHER), OTHER, true), NONE);
-    assert_eq!(draw(Some(OTHER), THIRD, true), [against(OffenceKind::Stole, OTHER)]);
+    // His mug was taken too, and one act robs him once.
+    assert_eq!(draw(Some(OTHER), OTHER, true), [against(OffenceKind::Stole, OTHER)]);
+    assert_eq!(draw(Some(OTHER), THIRD, true), [against(OffenceKind::Stole, THIRD), against(OffenceKind::Stole, OTHER)]);
 
     // Out of another's barrel, at a place of nobody.
     let mut f = at_place(None, vec![item(1, "mug", Some(ME))]);

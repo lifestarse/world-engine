@@ -320,7 +320,7 @@ fn a_fight_moves_on_the_ground_the_scene_is_walked_on() {
                     .body
                     .as_ref()
                     .unwrap();
-            let walked = ground_in(&run.scene, b, || unreachable!("the scene has a point"));
+            let walked = ground_in(&run.scene, me, b, || unreachable!("the scene has a point"));
             let fought = we_links::fight::ScenePorts::of(&run.scene).ground;
             assert_eq!(fought, walked, "street {on_street}");
             let floor = walked.ground == we_body::locomotion::Ground::Floor;
@@ -378,7 +378,7 @@ fn driven_scene() -> (
     (e, id, driven)
 }
 
-/// All of `who` pick the way to the street in the same moment, which is then resolved.
+/// All of `who` stand at the door and pick the way to the street in the same moment, which is then resolved.
 /// Returns the causes of the moves that failed.
 fn leave_together(
     e: &mut Engine<MemStore>,
@@ -386,7 +386,10 @@ fn leave_together(
     who: &[(ActorId, we_contracts::keys::ControllerId)],
 ) -> BTreeMap<ActorId, String> {
     let to = e.graphs[&e.scenes[&id].site].street;
-    for (_, c) in who {
+    let s = &mut e.scenes.get_mut(&id).unwrap().scene;
+    let door = s.door_xy.expect("a door");
+    for (a, c) in who {
+        s.set_pos(*a, door);
         e.sessions.get_mut(c).unwrap().pending = Some(Pending {
             kind: MenuKind::Leave { to },
             say: None,
@@ -418,7 +421,7 @@ fn who_cannot_walk_does_not_leave_the_scene() {
             lame_leg(&mut e, p[0]);
         }
         let id = open(&mut e, SceneKind::Daily, &[(p[0], None), (p[1], None)]);
-        let here = e.st.whereabouts.place_of(me);
+        let here = e.st.whereabouts.bound_for(me);
         e.run_until_decision(Span::minutes(30)).unwrap();
         e.observe(c).unwrap();
         let leave = e.sessions[&c]
@@ -429,7 +432,7 @@ fn who_cannot_walk_does_not_leave_the_scene() {
             .id;
         e.submit(c, we_contracts::control::Intent::pick(leave))
             .unwrap();
-        assert_eq!(e.st.whereabouts.place_of(me) == here, lame);
+        assert_eq!(e.st.whereabouts.bound_for(me) == here, lame);
         assert_eq!(
             e.st.people.get(p[0]).unwrap().scene_held,
             lame.then_some(id)
@@ -567,7 +570,7 @@ fn who_faints_in_the_moment_of_leaving_stays() {
             to: None,
         });
         let who = me.0.person().unwrap();
-        let here = e.st.whereabouts.place_of(me.0).unwrap();
+        let here = e.st.whereabouts.bound_for(me.0).unwrap();
         let now = e.st.now;
         let b = e.st.people.get_mut(who).unwrap().body.as_mut().unwrap();
         b.blood.lost_l = FAINT_SHARE * b.blood_volume_l() - short_l;
@@ -597,7 +600,7 @@ fn who_faints_in_the_moment_of_leaving_stays() {
             e.st.people.get(who).unwrap().scene_held,
             faints.then_some(id)
         );
-        assert_eq!(e.st.whereabouts.place_of(me.0) == Some(here), faints);
+        assert_eq!(e.st.whereabouts.bound_for(me.0) == Some(here), faints);
         assert_eq!(
             failed.get(&me.0).map(String::as_str),
             faints.then_some("exit.senseless")
@@ -621,34 +624,6 @@ fn who_faints_in_the_moment_of_leaving_stays() {
                 ("leave", Feel::Stopped, Some(RefuseReason::BodyDown))
             );
         }
-    }
-}
-
-/// w3 3.12.4: who runs off the arena lives the moment he runs in, though he is gone from it before the
-/// bodies are stepped. The scene still holds him, but the moments after it are not his.
-#[test]
-fn who_runs_off_the_arena_lives_that_moment_and_no_later_one() {
-    let (mut e, id, [me, other]) = driven_scene();
-    let run = e.scenes.get_mut(&id).unwrap();
-    let end = run.time_of(1);
-    let edge = we_core::geo::Xy {
-        x: 0.1,
-        y: run.scene.side_m / 2.0,
-    };
-    run.scene.set_pos(other.0, edge);
-    run.scene.actors.get_mut(&other.0).unwrap().run_ms = Some(3.0);
-    for next in ["flee", "wait"] {
-        for (c, verb) in [(me.1, "wait"), (other.1, next)] {
-            e.sessions.get_mut(&c).unwrap().pending = Some(act(verb));
-        }
-        e.resolve_moment(id).unwrap();
-        assert_eq!(
-            e.scenes[&id].scene.present(),
-            vec![me.0],
-            "{next}: he is off the arena"
-        );
-        let p = e.st.people.get(other.0.person().unwrap()).unwrap();
-        assert_eq!((p.scene_held, p.cursor), (Some(id), end), "{next}");
     }
 }
 
@@ -689,15 +664,54 @@ fn co_fed_scene_faint_survives_follow_body_and_comes_to_below_one() {
     let at = run.next_time();
     e.st.people.get_mut(pid).unwrap().cursor = at;
     run.scene.fire.fed.insert(me, 1.3);
-    e.body_tick(&mut run, id, at, at + we_core::time::Span::seconds(step_s as i64), &[me], &BTreeMap::new(), &BTreeMap::new(), &Moves::new(), &BTreeMap::new(), &mut BTreeMap::new());
+    e.body_tick(
+        &mut run,
+        id,
+        at,
+        at + we_core::time::Span::seconds(step_s as i64),
+        &[me],
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &Moves::new(),
+        &BTreeMap::new(),
+        &mut BTreeMap::new(),
+    );
     let b = e.st.people.get(pid).unwrap().body.as_ref().unwrap();
-    assert_eq!(b.vit.loc_cause, Some(we_body::types::LocCause::Co), "body fainted from CO");
-    assert!(run.scene.actors[&me].unconscious, "follow_body keeps the CO faint in the scene copy");
+    assert_eq!(
+        b.vit.loc_cause,
+        Some(we_body::types::LocCause::Co),
+        "body fainted from CO"
+    );
+    assert!(
+        run.scene.actors[&me].unconscious,
+        "follow_body keeps the CO faint in the scene copy"
+    );
 
     let t1 = at + we_core::time::Span::seconds(step_s as i64);
     run.scene.fire.fed.insert(me, 0.4);
-    e.body_tick(&mut run, id, t1, t1 + we_core::time::Span::seconds(step_s as i64), &[me], &BTreeMap::new(), &BTreeMap::new(), &Moves::new(), &BTreeMap::new(), &mut BTreeMap::new());
-    assert!(e.st.people.get(pid).unwrap().body.as_ref().unwrap().vit.conscious(), "body came to below FED 1");
+    e.body_tick(
+        &mut run,
+        id,
+        t1,
+        t1 + we_core::time::Span::seconds(step_s as i64),
+        &[me],
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &Moves::new(),
+        &BTreeMap::new(),
+        &mut BTreeMap::new(),
+    );
+    assert!(
+        e.st.people
+            .get(pid)
+            .unwrap()
+            .body
+            .as_ref()
+            .unwrap()
+            .vit
+            .conscious(),
+        "body came to below FED 1"
+    );
     assert!(!run.scene.actors[&me].unconscious);
 }
 
@@ -719,17 +733,66 @@ fn scene_body_tick_has_no_second_doze_roll() {
     let mut manual = e.st.people.get(pid).unwrap().body.clone().unwrap();
     let t_end = at + we_core::time::Span::seconds(step_s as i64);
     let ctx = e.st.step_ctx(pid, t_end);
-    manual.step(step_s as f64, &crate::scene::body_env_in(&run.scene, &manual, || we_contracts::body::BodyEnv::default()), &we_body::body::BodyAction { posture: Some(Posture::Sit), ..Default::default() }, &ctx, &e.or.body, &mut Vec::new());
+    manual.step(
+        step_s as f64,
+        &crate::scene::body_env_in(&run.scene, me, &manual, || {
+            we_contracts::body::BodyEnv::default()
+        }),
+        &we_body::body::BodyAction {
+            posture: Some(Posture::Sit),
+            ..Default::default()
+        },
+        &ctx,
+        &e.or.body,
+        &mut Vec::new(),
+    );
 
-    e.body_tick(&mut run, id, at, t_end, &[me], &BTreeMap::new(), &BTreeMap::new(), &Moves::new(), &BTreeMap::new(), &mut BTreeMap::new());
-    let after = &e.st.people.get(pid).unwrap().body.as_ref().unwrap().needs.sleep;
-    assert_eq!(after, &manual.needs.sleep, "body_tick adds no second doze roll beside Body::step");
+    e.body_tick(
+        &mut run,
+        id,
+        at,
+        t_end,
+        &[me],
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &Moves::new(),
+        &BTreeMap::new(),
+        &mut BTreeMap::new(),
+    );
+    let after = &e
+        .st
+        .people
+        .get(pid)
+        .unwrap()
+        .body
+        .as_ref()
+        .unwrap()
+        .needs
+        .sleep;
+    assert_eq!(
+        after, &manual.needs.sleep,
+        "body_tick adds no second doze roll beside Body::step"
+    );
 }
 
 #[test]
 fn comes_to_cues_cover_shock_substance_and_asphyxia() {
-    for c in ["shock", "substance", "asphyxia", "heatstroke", "blood_loss", "alcohol"] {
-        assert_eq!(crate::moment::body_cue("woke", Some(c)), Some(crate::moment::BodyCue::ComesTo), "{c}");
+    for c in [
+        "shock",
+        "substance",
+        "asphyxia",
+        "heatstroke",
+        "blood_loss",
+        "alcohol",
+    ] {
+        assert_eq!(
+            crate::moment::body_cue("woke", Some(c)),
+            Some(crate::moment::BodyCue::ComesTo),
+            "{c}"
+        );
     }
-    assert_eq!(crate::moment::body_cue("woke", Some("rested")), Some(crate::moment::BodyCue::WokeSleep));
+    assert_eq!(
+        crate::moment::body_cue("woke", Some("rested")),
+        Some(crate::moment::BodyCue::WokeSleep)
+    );
 }

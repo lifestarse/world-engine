@@ -51,6 +51,7 @@ pub(super) fn key_seconds(
         "ring_door" => ActionKind::Ring,
         "take" => ActionKind::Take,
         "hand_over" => ActionKind::HandOver,
+        "search:place" => return we_body::timing::item_seconds(key, v, p),
         "draw_weapon" => return we_body::timing::item_seconds(&format!("draw:{}", slot?), v, p),
         _ => return None,
     };
@@ -96,6 +97,19 @@ pub(super) fn person_seconds(
             _ => None,
         });
     key_seconds(key, slot, &view, p)
+}
+
+/// \[NEW\] How long `pid` takes to dress a wound, as he is at `at`. None = his body cannot do it.
+pub(crate) fn bandage_time(
+    st: &WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    at: Instant,
+) -> Option<Span> {
+    let req = ActionRequest::new(ActorId::Person(pid), verbs::vkey(BANDAGE));
+    person_seconds(st, or, pid, &req, "bandage", at)
+        .filter(|s| s.is_finite())
+        .map(|s| Span::ms((s * 1000.0) as i64))
 }
 
 /// The thing an item verb is about: the target, else the arg `item`.
@@ -442,8 +456,8 @@ pub(super) fn facts_of(
             st.creatures.get(*c).is_some_and(|c| c.alive)
         }
         (Some(TargetRef::Place(_)), ActTargetKind::Place)
-        | (Some(TargetRef::Door(_)), ActTargetKind::Door)
-        | (Some(TargetRef::Item(_)), ActTargetKind::Item) => true,
+        | (Some(TargetRef::Door(_)), ActTargetKind::Door) => true,
+        (_, ActTargetKind::Item) => thing_of(req).is_some_and(|i| st.items.get(i).is_some()),
         _ => false,
     });
     match entry.skill {
@@ -545,6 +559,9 @@ pub(super) fn facts_of(
     }
     if entry.handler == Handler::Travel {
         f.service = person.ext.squad.is_some() || st.society.drafted.contains_key(&pid);
+        // A small child does not set out for another settlement by himself.
+        let kind = crate::life::kind_or_human(or, person.core.species);
+        f.impossible |= person.core.age_years(start) < kind.years(crate::agents::HELP_AGE_Y);
         match target_site(req)
             .ok_or((RefusalCode::PlaceUnknown, None))
             .and_then(|to| way_to(st, or, pid, to, start))
@@ -571,7 +588,7 @@ pub(super) fn facts_of(
         if let Some(t) =
             person_of(req.target.as_ref().and_then(|t| t.actor())).filter(|t| *t != pid)
         {
-            f.trip = crate::contacts::can_talk(st, pid, t, start).err();
+            f.trip = crate::contacts::can_talk(st, or, pid, t, start).err();
         }
     }
     // A shift is worked at the workplace: whoever cannot walk there does not work, nor does he whose body is
@@ -587,14 +604,21 @@ pub(super) fn facts_of(
             .is_some_and(|w| crate::hazards::place_ruined(st, person.core.site, w));
         f.impossible |= crate::work::unfit(st, or, pid);
     }
-    // Who cannot walk to his healer dresses the wound himself (the next step of the same turn).
+    // Who cannot walk to his healer dresses the wound himself (the next step of the same turn). A healer without cloth,
+    // or none at all, is no reason to set out.
     if entry.handler == Handler::SeekCare {
+        let h = person_of(req.target.as_ref().and_then(|t| t.actor()));
+        f.trip = h
+            .ok_or(crate::care::NoCare::NoHealer)
+            .and_then(|h| crate::care::healer(st, h, pid, start))
+            .err()
+            .map(RefusalCode::Care);
         f.impossible |= destination(st, or, pid, req, start)
             .is_some_and(|to| cannot_walk(st, or, pid, to, start));
     }
     let leads_away = match entry.handler {
         Handler::GoPlace => {
-            !matches!(&req.target, Some(TargetRef::Place(p)) if st.whereabouts.place_of(req.actor) == Some(*p))
+            !matches!(&req.target, Some(TargetRef::Place(p)) if crate::agents::where_at(st, pid, start) == Some(*p))
         }
         Handler::Travel | Handler::Flee => true,
         Handler::SeekCare => destination(st, or, pid, req, start).is_some(),
@@ -602,7 +626,7 @@ pub(super) fn facts_of(
             entry.verb == verbs::verb::WORK && commute_target(st, pid, entry.verb, start).is_some()
         }
     };
-    f.held = leads_away && crate::marks::held_fast(st, pid).is_some();
+    f.held = leads_away && crate::marks::held_fast(st, pid, start).is_some();
     let mut plan = None;
     if entry.handler == Handler::Household {
         let cal = crate::time::week_calendar(st.seed);
@@ -642,8 +666,8 @@ pub(super) fn facts_of(
     }
 }
 
-/// \[NEW\] The plan of a verb that moves food, when the food is there: on the stall, on that of the cookshop or in the
-/// larder. Cooking takes as long as the fire needs to get it hot through.
+/// \[NEW\] The plan of a verb that moves goods, when they are there: a ware in the shop, food on the stall, on that of the
+/// cookshop or in the larder, and wood to cook with. Cooking takes as long as the fire needs to get it hot through.
 fn food_there(
     st: &WorldState,
     or: &WorldOracles,
@@ -651,10 +675,21 @@ fn food_there(
     mut plan: VerbPlan,
     at: Instant,
 ) -> Option<VerbPlan> {
+    // A ware the shop has not, nobody buys.
+    let site = st.people.get(pid)?.core.site;
+    let lacks = |(good, n): &(GoodId, u32)| {
+        trades::ware(good.as_str()).is_some() && crate::wares::on_sale(st, site, good.as_str()) < *n
+    };
+    if plan.verb.as_str() == verbs::verb::BUY && plan.gives.iter().any(lacks) {
+        return None;
+    }
     let Some(food) = &plan.food else {
         return Some(plan);
     };
     if food.from == food.to {
+        if !crate::larder::has_fuel(st, food.from, food.kcal) {
+            return None;
+        }
         // Where nobody knows how it cooks here the act itself says so.
         if let Some((_, s)) = crate::larder::cook_time(st, or, pid, &food.spec, at) {
             plan.minutes = plan.minutes.saturating_add((s / 60.0).ceil() as u32);

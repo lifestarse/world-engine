@@ -1,5 +1,5 @@
-//! Pass-3 tests: cataclysm consequences, engagement through we-society, the event-log envelope,
-//! store effects applied by the router, gear items, contests and the planet patch ground.
+//! Pass-3 tests: cataclysm consequences, the event-log envelope,
+//! store effects applied by the router, gear items and contests.
 use crate::action::NoExecutor;
 use crate::daily::advance_minutes;
 use crate::events::{to_event, SimEvent};
@@ -180,7 +180,8 @@ fn cataclysm_survivors_are_frightened() {
                         .sum(),
                 ]
             });
-            crate::hazards::cataclysm_day(&mut st, &or, site(), day, at);
+            let lived = crate::hazards::was_lived(&st, site(), at);
+            crate::hazards::cataclysm_day(&mut st, &or, site(), day, at, lived);
             let alive = ids
                 .iter()
                 .filter_map(|p| st.people.get(*p))
@@ -220,44 +221,6 @@ fn cataclysm_survivors_are_frightened() {
     let (_, calm) = run(None);
     assert_eq!(calm.len(), 40);
     assert!(calm.iter().all(|(_, f)| *f == 0.0), "{calm:?}");
-}
-
-#[test]
-fn engagement_tally_moves_the_war_score() {
-    let or = WorldOracles::bare();
-    let (mut st, ids) = small_world(5, &or, 6);
-    let mut sides = BTreeMap::new();
-    for (i, p) in ids.iter().enumerate() {
-        sides.insert(
-            *p,
-            if i < 3 {
-                "a".to_string()
-            } else {
-                "b".to_string()
-            },
-        );
-    }
-    let outcome = we_society::engagement::EngagementOutcome {
-        dead: vec![ActorId::Person(ids[3]), ActorId::Person(ids[4])],
-        ..Default::default()
-    };
-    let at = st.now;
-    // No polity on the site: sides have no country, the delta is zero but the tally is made.
-    let r =
-        crate::polity::settle_engagement(&mut st, &sides, &outcome, (PolityId(1), PolityId(2)), at)
-            .expect("two sides");
-    assert_eq!(r.tally.winner, r.side_ids.get("a").copied());
-    assert_eq!(r.delta.score, 0.0);
-    // A single side is no engagement.
-    let one: BTreeMap<PersonId, String> = ids.iter().map(|p| (*p, "a".to_string())).collect();
-    assert!(crate::polity::settle_engagement(
-        &mut st,
-        &one,
-        &outcome,
-        (PolityId(1), PolityId(2)),
-        at
-    )
-    .is_none());
 }
 
 #[test]
@@ -883,44 +846,4 @@ fn contests_use_opposed_rolls() {
         // The cases that tell the opposed rule from "own success" and from "higher roll wins".
         assert!(wins > 0 && beaten > 0 && better_failure > 0, "{verb}: {wins} won, {beaten} succeeded but were beaten, {better_failure} failed less badly");
     }
-}
-
-#[test]
-fn planet_refine_gives_a_real_patch_ground() {
-    let planet =
-        we_planet::generate(1, 0, &we_planet::PlanetOverrides::earth_at(3)).expect("planet");
-    let land = (0..planet.n_cells() as u32)
-        .filter_map(|i| planet.cell(i).ok())
-        .find(|c| c.land && !c.ice)
-        .expect("a land cell");
-    let r = planet
-        .refine(
-            land.lat,
-            land.lon,
-            we_planet::records::RefineLevel::Street,
-            crate::patch::GRID as u32,
-        )
-        .expect("refine");
-    let clock = crate::time::SiteDay::unit(1440, land.lon).clock(we_core::time::Epoch::default());
-    let g = crate::patch::PatchGround::from_refined(&r, Some(clock)).expect("ground");
-    assert!(g.real);
-    assert_eq!(g.tiles.len(), crate::patch::GRID * crate::patch::GRID);
-    assert!(g.t_c.is_finite());
-    let (p, t) = crate::patch::planet_land_means(&planet).expect("means");
-    let eco = crate::patch::PatchGround::eco_of(&r, p, t, 1.0);
-    assert!(eco.rich_land.is_finite() && eco.rich_land >= 0.0);
-    // Same planet, same ground.
-    let again = crate::patch::PatchGround::of_planet(&planet, land.lat, land.lon, Some(clock))
-        .expect("ground");
-    assert_eq!(g, again);
-    // A patch of the wrong size is refused.
-    let small = planet
-        .refine(
-            land.lat,
-            land.lon,
-            we_planet::records::RefineLevel::Street,
-            5,
-        )
-        .expect("refine");
-    assert!(crate::patch::PatchGround::from_refined(&small, None).is_err());
 }

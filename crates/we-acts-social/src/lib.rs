@@ -15,6 +15,7 @@ pub mod contract;
 pub mod family;
 pub mod knowledge;
 pub mod motion;
+pub mod names;
 pub mod paf;
 pub mod staging;
 pub mod talk;
@@ -35,9 +36,7 @@ pub use common::{
     Delegate, FixedPhysics, JudgePhysics, LawEvent, Offence, OfferRow, Outcome, Physics, RollCtx,
     SocEffect, Trace,
 };
-pub use contract::{
-    apply_mind, lower_outcome, lower_outcome_in, taken_of, IdSource, LowerCtx, Lowered, SeqIds,
-};
+pub use contract::{lower_made, lower_one, taken_of, used_material};
 pub use family::{register_all, SocialFamily};
 pub use paf::{name_customs, CustomsNames};
 pub use staging::{Staged, StagedRun};

@@ -147,15 +147,40 @@ impl<S: EventStore> Engine<S> {
         Some(people * share / ground).filter(|x| x.is_finite())
     }
 
-    /// Brings people of the place to a fight that goes on: at first those on the ground, then who walks into it. The
-    /// count is drawn from the crowd (Poisson), the persons are the next households of the roster of the residents.
-    /// A place without a crowd, or a settlement whose people are all followed already, has only those.
+    /// Brings people of the place to a fight that goes on: whoever of the followed is on his way through it, then of the
+    /// unnamed at first those on the ground, then who walks into it. Their count is drawn from the crowd (Poisson), the
+    /// persons are the next households of the roster of the residents. A place without a crowd, or a settlement whose
+    /// people are all followed already, has only the first.
     pub(super) fn passers_by(&mut self, id: SceneId) {
         let now = self.st.now;
         let Some(run) = self.scenes.get(&id).filter(|r| r.scene.fight_live()) else {
             return;
         };
         let (site, place) = (run.site, run.spec.place);
+        // Who walks through the place comes by it once: whoever stands there was known to the scene at its open.
+        let free = AUTO_CAST_MAX.saturating_sub(run.scene.actors.len());
+        let walking: Vec<PersonId> = self
+            .who_is_at(place)
+            .into_iter()
+            .filter(|p| {
+                let a = ActorId::Person(*p);
+                self.st.whereabouts.place_at(a, now).is_none()
+                    && !run.world_seen.contains(&a)
+                    && self.can_be_out(*p)
+                    && self
+                        .st
+                        .people
+                        .get(*p)
+                        .is_some_and(|x| x.is_at(site) && x.scene_held.is_none())
+            })
+            .take(free)
+            .collect();
+        for pid in walking {
+            self.comes_by(id, pid);
+        }
+        let Some(run) = self.scenes.get(&id) else {
+            return;
+        };
         let left = PASSERS_MAX.saturating_sub(run.passers.came as usize);
         let room = left.min(AUTO_CAST_MAX.saturating_sub(run.scene.actors.len()));
         if room == 0 {
@@ -192,16 +217,24 @@ impl<S: EventStore> Engine<S> {
             return;
         }
         for pid in self.bring_out(site, n) {
-            match self.admit_inner(id, pid) {
-                Ok(()) => {
-                    if let Some(run) = self.scenes.get_mut(&id) {
-                        run.passers.came += 1;
-                        run.world_seen.insert(ActorId::Person(pid));
-                    }
+            if self.comes_by(id, pid) {
+                if let Some(run) = self.scenes.get_mut(&id) {
+                    run.passers.came += 1;
                 }
-                Err(e) => self.gap("world.scene.passer", e.to_string()),
             }
         }
+    }
+
+    /// One more by the fight of a scene; the scene knows of him from now on. Whether he is in it.
+    fn comes_by(&mut self, id: SceneId, pid: PersonId) -> bool {
+        if let Some(run) = self.scenes.get_mut(&id) {
+            run.world_seen.insert(ActorId::Person(pid));
+        }
+        let got = self.admit_inner(id, pid);
+        if let Err(e) = &got {
+            self.gap("world.scene.passer", e.to_string());
+        }
+        got.is_ok()
     }
 
     /// \[NEW\] The guard somebody ran for comes to the fight that still goes on, after the way there and back.
@@ -379,6 +412,7 @@ impl<S: EventStore> Engine<S> {
             .filter_map(|a| Some((a, a.person()?)))
             .filter(|(a, p)| {
                 !driven.contains(p)
+                    && !run.leaving.contains_key(a)
                     && run
                         .scene
                         .actors
@@ -431,25 +465,12 @@ impl<S: EventStore> Engine<S> {
                 }
                 Does::Leaves(to) => {
                     if self.cannot_walk(a, at)
-                        || we_sim::marks::held_fast(&self.st, pid).is_some()
+                        || we_sim::marks::held_fast(&self.st, pid, at).is_some()
                         || self.way_minutes(pid, to, at).is_err()
                     {
                         continue;
                     }
-                    if to == we_sim::law::guard_place(self.st.seed, run.site) {
-                        run.passers.called.get_or_insert(at);
-                    }
-                    run.busy.remove(&a);
-                    self.interrupt_in_scene(a, run, at);
-                    self.settle_minds(run, Some(a), at);
-                    self.leave_scene(&mut run.scene, a, Some(to), at);
-                    run.percepts.remove(&a);
-                    self.emit(WorldEvent::ActorLeft {
-                        scene: id,
-                        actor: a,
-                        to: Some(to),
-                        reason: LeftReason::Fled,
-                    });
+                    run.leaving.insert(a, (to, LeftReason::Fled));
                 }
             }
         }

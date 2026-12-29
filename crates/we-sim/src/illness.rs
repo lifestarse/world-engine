@@ -101,7 +101,8 @@ pub(crate) fn take_ill(
     } else {
         day_of(st, or, site, day)
     };
-    let contacts = crate::daily::illness_contacts(st, site);
+    let since = at.saturating_add(-s.local_day.len);
+    let contacts = crate::daily::illness_contacts(st, site, since, at);
     let foul = if folded {
         water_fouled(st, or, site, within)
     } else {
@@ -127,7 +128,9 @@ pub(crate) fn take_ill(
         };
         let mut caught: Vec<IllnessId> = Vec::new();
         for (ill, n) in contacts.get(&pid).into_iter().flatten() {
-            if b.expose_on(*ill, *n, 1.0, day.0, day_min, &or.body) {
+            // Whole carriers, and how much of each he had.
+            let whole = n.ceil().max(1.0);
+            if b.expose_on(*ill, whole as u32, n / whole, day.0, day_min, &or.body) {
                 caught.push(*ill);
             }
         }

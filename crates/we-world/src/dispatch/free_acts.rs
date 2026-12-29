@@ -1,9 +1,9 @@
 //! Runs a free act through its family: the way it leads, whom it walks up to, when it ends, what it costs the body and
 //! the gap of a missing sheet.
 
-use super::social_way::{alias, About, SocialWay};
+use super::social_way::{alias, ActWay};
 use super::*;
-use crate::control::NoWay;
+use we_acts_social::names::AboutKind;
 use we_contracts::control::{AmountUnit, Handle, Quantity};
 use we_contracts::effect::{Effect, FoodAt, Party};
 use we_contracts::keys::SpecKey;
@@ -13,7 +13,9 @@ use we_sim::larder::{self, FoodNo};
 
 /// The effort of standing by, MET: what the minutes the clock adds to an act are lived at.
 const REST_MET: f64 = 1.0;
-/// \[NEW\] \[unverified\] Putting a small thing into the bag, s.
+/// The step of the clock of the daily mode, s.
+const MINUTE_S: f64 = 60.0;
+/// \[NEW\] \[unverified\] Putting a thing into the bag or down, s.
 const STOW_S: i64 = 3;
 
 /// The classes that say how much of a food they take; for any other the amount only says how much leaves the store.
@@ -75,7 +77,7 @@ impl<S: EventStore> Engine<S> {
     /// see and hear it (`observers_daily`), and it costs the body the effort of its MET.
     ///
     /// `manner`: how the controller has him do it; it fills the role of the classes that take one. Which way an
-    /// act of the social families goes is chosen by `social_way`.
+    /// act goes is chosen by `act_way`.
     ///
     /// Food in a store that the frame names is taken into the hand first, and the act is done with that thing; when it is
     /// refused, or only looked at the food, the food goes back. In a scene no store is at hand.
@@ -107,17 +109,34 @@ impl<S: EventStore> Engine<S> {
             }
         }
         let mut frame = frame.clone();
-        frame.class = alias(&frame.class, self.about(c, person, &frame));
+        let class = alias(&frame.class, &self.about(c, person, &frame));
+        if class != frame.class {
+            frame.class = class;
+            // The other word may call the thing it is about its material: the clothes somebody dresses himself in.
+            let himself = matches!(frame.roles.get(&Role::Patient), None | Some(EntityRef::Me));
+            if let Some(thing) = frame
+                .roles
+                .get(&Role::Material)
+                .copied()
+                .filter(|_| himself)
+            {
+                frame.roles.remove(&Role::Material);
+                frame.roles.insert(Role::Patient, thing);
+            }
+        }
         let named = match scene {
             None => self.named_food(c, &frame),
             Some(_) => Vec::new(),
         };
+        if let Some((good, n)) = ware_named(&frame).filter(|_| scene.is_none()) {
+            return self.buy_thing(person, &frame, &good, n);
+        }
         if named.is_empty() {
             // Who lays food in at home and names no store means that of his household.
             let homely = scene.is_none()
                 && LAYS_IN.contains(&frame.class.as_str())
                 && !frame.roles.keys().any(|r| *r != Role::Patient)
-                && self.about(c, person, &frame).food;
+                && self.about(c, person, &frame).contains(&AboutKind::Food);
             if homely {
                 let purse = we_sim::household::purse_head(&self.st, person).unwrap_or(person);
                 let home = FoodAt::Of(Party::Person(purse));
@@ -181,14 +200,14 @@ impl<S: EventStore> Engine<S> {
             }
         }
         let run = self.free_act(c, person, &frame, None, manner, None);
-        if run.feel == Feel::Refused || LOOKS.contains(&class.as_str()) {
+        if run.feel == Feel::Refused || LOOKS.contains(&class.as_str()) && !run.going {
             self.put_back(held);
         }
         run
     }
 
     /// What the act of a frame is about, as far as its class hangs on it (`alias`).
-    fn about(&self, c: ControllerId, person: PersonId, frame: &Frame) -> About {
+    fn about(&self, c: ControllerId, person: PersonId, frame: &Frame) -> Vec<AboutKind> {
         let session = self.sessions.get(&c);
         let key = |target: &EntityRef| match target {
             EntityRef::Thing(h) | EntityRef::Place(h) => session.and_then(|s| s.resolve(h.0)),
@@ -210,7 +229,10 @@ impl<S: EventStore> Engine<S> {
                 }
                 _ => false,
             });
-        About { food, water }
+        [(food, AboutKind::Food), (water, AboutKind::Water)]
+            .into_iter()
+            .filter_map(|(is, kind)| is.then_some(kind))
+            .collect()
     }
 
     /// The food in stores that a frame names, by role.
@@ -241,7 +263,7 @@ impl<S: EventStore> Engine<S> {
         let Some(p) = self.st.people.get(person) else {
             return far;
         };
-        let here = self.st.whereabouts.place_of(ActorId::Person(person));
+        let here = self.here_now(person);
         let graph = self.graphs.get(&p.core.site);
         match at {
             FoodAt::Of(Party::Person(purse)) => {
@@ -266,22 +288,34 @@ impl<S: EventStore> Engine<S> {
 
     /// How many grams of a food in a store an amount says, one piece when nothing is said; None = the amount is no such
     /// thing.
-    fn grams_of(&self, n: &Named, amount: Option<&Quantity>) -> Option<u32> {
+    fn grams_of(&mut self, n: &Named, amount: Option<&Quantity>) -> Option<u32> {
         let row = makeup::of(n.spec.as_str())?;
-        let larder = match n.at {
+        // What there was when he looked, and what is left of it now: food in the open dries and spoils.
+        let was = match n.at {
             FoodAt::Of(Party::Person(p)) => &self.st.people.get(p)?.econ.larder,
             FoodAt::Market(s) => &self.st.sites.get(s)?.market.larder,
             _ => return None,
-        };
+        }
+        .grams(&n.spec);
+        let now = self.st.now;
+        let left = larder::grams_now(&mut self.st, &self.or, n.at, &n.spec, now);
         // What is left of the last piece is a piece too.
         let piece = row.unit_kg.map(|kg| (kg * 1000.0).round().max(1.0) as u32);
-        let one = piece.map(|g| g.min(larder.grams(&n.spec).max(1)));
+        let one = piece.map(|g| g.min(left.max(1)));
         let Some(q) = amount else { return one };
+        // Who asks for all there was means all there is.
+        let there = |g: u32| {
+            if g > left && g <= was.saturating_add(1) {
+                left
+            } else {
+                g
+            }
+        };
         if let Some(kg) = q.kg() {
-            return Some((kg * 1000.0).round() as u32).filter(|g| *g > 0);
+            return Some(there((kg * 1000.0).round() as u32)).filter(|g| *g > 0);
         }
         match q.count() {
-            Some(n) => piece.map(|g| g.saturating_mul(n)),
+            Some(n) => piece.map(|g| there(g.saturating_mul(n))).filter(|g| *g > 0),
             // A share is one of the piece.
             None => q.share().and(one),
         }
@@ -408,6 +442,41 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
+    /// \[NEW\] Buys pieces of a ware of the shop (`we_sim::wares`) by the verb of the world: what is of the home comes home.
+    fn buy_thing(&mut self, person: PersonId, frame: &Frame, good: &str, n: u32) -> FreeRun {
+        let args = serde_json::json!({ "good": good, "count": n });
+        let run = self.run_world_verb(
+            person,
+            &VerbAsk {
+                verb: "buy",
+                args: Some(args),
+                ..VerbAsk::default()
+            },
+        );
+        let verb = frame.class.as_str().to_string();
+        let seconds = run.minutes as f64 * 60.0;
+        let acts = Arc::clone(&self.acts);
+        let family = acts.registry.route(&acts.catalog, &frame.class);
+        self.emit(WorldEvent::FamilyAct {
+            actor: ActorId::Person(person),
+            family: family.map_or_else(|| "core".to_string(), |f| family_key(&f)),
+            class: verb.clone(),
+            done: run.done,
+            seconds,
+        });
+        FreeRun {
+            done: run.done,
+            going: false,
+            minutes: run.minutes,
+            seconds,
+            verb,
+            feel: run.feel(),
+            refusal: run.refusal,
+            degree: run.degree,
+            by_leave: false,
+        }
+    }
+
     /// Buys food of the stall. The verb of the world pays, and what he bought is with him, not at home: he has it in the hand
     /// or, with both full, before his feet.
     fn buy_ware(
@@ -424,55 +493,7 @@ impl<S: EventStore> Engine<S> {
         frame.roles.remove(&ware.role);
         frame.amount = None;
         let bought = Some((ware.spec.clone(), grams));
-        // The verb books it into the larder of his household. What lay there of the same food waits aside meanwhile, so
-        // that what comes out again is what he bought.
-        let head = we_sim::household::purse_head(&self.st, person);
-        let purses: Vec<PersonId> = std::iter::once(person)
-            .chain(head.filter(|h| *h != person))
-            .collect();
-        let aside: Vec<(PersonId, Vec<we_contracts::larder::Lot>)> = purses
-            .iter()
-            .filter_map(|id| {
-                let larder = &mut self.st.people.get_mut(*id)?.econ.larder;
-                let (same, rest) = larder
-                    .drain()
-                    .into_iter()
-                    .partition(|l| l.spec == ware.spec);
-                larder.0 = rest;
-                Some((*id, same))
-            })
-            .collect();
-        let run = self.free_act(c, person, &frame, None, manner, bought);
-        if run.done {
-            for purse in &purses {
-                let at = FoodAt::Of(Party::Person(*purse));
-                let there = Named { at, ..ware.clone() };
-                let (kg, now) = (f64::from(grams) / 1000.0, self.st.now);
-                // Who has no hand at all has it laid in at home.
-                if larder::in_hand(
-                    &mut self.st,
-                    &self.or,
-                    person,
-                    there.at,
-                    &there.spec,
-                    kg,
-                    false,
-                    now,
-                )
-                .is_ok()
-                {
-                    break;
-                }
-            }
-        }
-        for (id, lots) in aside {
-            if let Some(p) = self.st.people.get_mut(id) {
-                for lot in lots {
-                    p.econ.larder.put(lot);
-                }
-            }
-        }
-        run
+        self.free_act(c, person, &frame, None, manner, bought)
     }
 
     /// A free act whose class and roles are those it is done with. `ware`: the food of the stall it buys, and how many
@@ -501,7 +522,7 @@ impl<S: EventStore> Engine<S> {
             by_leave: false,
         };
         // A journey to another settlement has one law, that of its verb.
-        if NEEDS_A_WAY.contains(&verb.as_str()) {
+        if is_going(&self.acts.catalog, &class) {
             let site = frame.roles.values().find_map(|r| match r {
                 EntityRef::Place(h) => match self.sessions.get(&c)?.resolve(h.0)? {
                     HKey::Site(s) => Some(s),
@@ -588,7 +609,7 @@ impl<S: EventStore> Engine<S> {
                 Some(HKey::Place(p)) => (TargetRef::Place(p), EntityKind::Place),
                 // No other act reaches a settlement, who was only heard is nobody one can act on, and food in a store
                 // was taken out of it before, or cannot be reached (in a scene).
-                Some(HKey::Site(_) | HKey::Unseen(_) | HKey::Lot { .. }) | None => {
+                Some(HKey::Site(_) | HKey::Unseen(_) | HKey::Lot { .. } | HKey::Cue(_)) | None => {
                     unbound.push(Unbound::role(*role, ref_name(target)));
                     continue;
                 }
@@ -633,18 +654,6 @@ impl<S: EventStore> Engine<S> {
             roles.insert(*role, RoleFill::Entity(id));
         }
         name_destination(cat, &class, &mut roles, &unbound);
-        // A thing that does not fit into another is not put there: for this act it is no container.
-        if let (
-            Some(RoleFill::Entity(TargetRef::Item(p))),
-            Some(RoleFill::Entity(TargetRef::Item(into))),
-        ) = (roles.get(&Role::Patient), roles.get(&Role::Destination))
-        {
-            if !self.st.items.fits(*p, *into) {
-                if let Some(e) = facts.entities.get_mut(&TargetRef::Item(*into)) {
-                    e.props.retain(|k| k.as_str() != "container");
-                }
-            }
-        }
         if let Some(m) = manner.filter(|_| self.takes_manner(&class)) {
             roles
                 .entry(Role::Manner)
@@ -679,20 +688,16 @@ impl<S: EventStore> Engine<S> {
             self.reach_along(cat, actor, plan, &mut facts);
         }
         let hands = plan.as_ref().is_ok_and(|p| takes_hands(cat, p));
-        let mut stowing = Span::ZERO;
-        if let (None, true, Ok(plan)) = (scene, hands, &plan) {
-            let put = self.free_hands_for(person, cat, plan, &af, &facts);
-            if !put.is_empty() {
-                stowing = Span::seconds(STOW_S * put.len() as i64);
-                let own = self.own_facts(person, cat, None);
-                facts.body = own.body;
-                for id in put.into_iter().map(TargetRef::Item) {
-                    if let Some(f) = own.entities.get(&id) {
-                        facts.entities.insert(id, f.clone());
-                    }
-                }
-            }
-        }
+        // Sleep runs in the body itself from its first minute on.
+        let sleeps = |p: &we_acts::Plan| p.steps.iter().any(|s| s.prim == we_acts::Prim::Sleep);
+        let sleeps = plan.as_ref().is_ok_and(sleeps);
+        let mut gaps = Gaps::new();
+        // What his hands still hold from an act before goes out of them first; he is judged as if it had.
+        let idle = match (scene, &plan) {
+            (None, Ok(plan)) if hands => self.idle_hands(person, cat, plan, &af, &facts),
+            _ => Vec::new(),
+        };
+        self.with_hands_free(person, &idle, &mut facts, &mut gaps);
         let fam_id = reg.route(cat, &class);
         let family = fam_id
             .as_ref()
@@ -702,41 +707,33 @@ impl<S: EventStore> Engine<S> {
         // An act that carries the actor to another place takes at least the minutes of his own way
         // there, as the Go move does. Nobody gets there without a walking speed or on a road nobody
         // knows, nor out of a scene: a scene is left by its Leave move (DECISIONS.md 54).
-        let mut walk = None;
-        // A walk that names neither a place to go to nor somebody or something to walk up to leads nowhere: it is
-        // refused, not done where he stands. A name nobody could resolve keeps its own refusal.
-        let to_somewhere = af.roles.contains_key(&Role::Destination)
-            || af.roles.values().any(|f| match f {
-                RoleFill::Entity(TargetRef::Actor(a)) => *a != actor,
-                RoleFill::Entity(TargetRef::Item(_)) => true,
-                _ => false,
-            });
-        if NEEDS_A_WAY.contains(&verb.as_str()) && af.unbound.is_empty() && !to_somewhere {
-            return self.refused_act(actor, family, fail(verb), RefuseReason::ThingNone);
-        }
-        let leads_to = way_of(cat, &af, self.act_place(actor, scene));
-        if leads_to.is_some() && scene.is_none() {
-            // Out of a cell nobody walks by an act of his own. In a scene the way out is refused below in any case.
-            if we_sim::law::in_custody(&self.st, person) {
-                return self.refused_act(actor, family, fail(verb), RefuseReason::LawCustody);
+        let ready = self.judge_ready(person, &af, &terms, &facts, scene, &mut gaps);
+        self.report_gaps(gaps);
+        let ReadyAct { way, road } = match ready {
+            Ok(ready) => ready,
+            Err(why) => {
+                let run = self.refused_act(actor, family, fail(verb), why);
+                return FreeRun {
+                    by_leave: why == RefuseReason::ExitByLeave,
+                    ..run
+                };
             }
-            if we_sim::marks::held_fast(&self.st, person).is_some() {
-                return self.refused_act(actor, family, fail(verb), RefuseReason::BodyHeld);
-            }
-        }
-        if self.opens_locked(cat, &af) {
-            return self.refused_act(actor, family, fail(verb), RefuseReason::ThingUnfit);
-        }
-        let stage = match self.social_way(person, &af, &terms, &facts, scene) {
-            SocialWay::Stage => true,
-            SocialWay::Table => false,
-            SocialWay::Refuse(why) => return self.refused_act(actor, family, fail(verb), why),
-            SocialWay::Verb {
+        };
+        let stage = match way {
+            ActWay::Stage => true,
+            ActWay::Table => false,
+            ActWay::Verb {
                 verb: of_world,
                 target,
                 ware,
             } => {
-                let run = self.run_verb(person, of_world, target, ware.as_ref());
+                let ask = VerbAsk {
+                    verb: of_world,
+                    target,
+                    ware: ware.as_ref(),
+                    args: None,
+                };
+                let run = self.run_world_verb(person, &ask);
                 let seconds = run.minutes as f64 * 60.0;
                 self.emit(WorldEvent::FamilyAct {
                     actor,
@@ -754,44 +751,22 @@ impl<S: EventStore> Engine<S> {
                     minutes: run.minutes,
                     seconds,
                     verb,
-                    feel: match (run.done, run.refusal) {
-                        (true, _) => Feel::Done,
-                        // The roll or the contest was lost: it was tried.
-                        (false, None | Some(RefuseReason::ContestLost)) => Feel::Partial,
-                        (false, Some(_)) => Feel::Refused,
-                    },
+                    feel: run.feel(),
                     refusal: run.refusal,
                     degree: run.degree,
                     by_leave: false,
                 };
             }
         };
-        if let Some(to) = leads_to {
-            if scene.is_some() {
-                let run = self.refused_act(actor, family, fail(verb), RefuseReason::ExitByLeave);
-                return FreeRun {
-                    by_leave: true,
-                    ..run
-                };
-            }
-            let minutes = match self.way_minutes(person, to, now) {
-                Ok(m) => m,
-                Err(no) => {
-                    let why = match no {
-                        NoWay::CannotWalk => RefuseReason::BodyPosture,
-                        NoWay::Unknown => RefuseReason::PlaceNoRoad,
-                        NoWay::Locked => RefuseReason::PlaceLocked,
-                    };
-                    return self.refused_act(actor, family, fail(verb), why);
-                }
-            };
-            // Read before the act moves him.
-            walk = Some((
-                Span::minutes(minutes.max(1)),
+        let stowing = self.stow(idle);
+        // Read before the act moves him.
+        let walk = road.map(|(to, minutes)| {
+            (
+                Span::minutes(minutes),
                 self.go_ground_gaps(person, to, now),
                 self.go_pace(person, to, now),
-            ));
-        }
+            )
+        });
         // Who puts his hands to something new has left the attended work still in progress.
         if hands {
             self.acts_ext.router.cancel(actor);
@@ -799,22 +774,25 @@ impl<S: EventStore> Engine<S> {
         // The staging and role binding below read the family states (the land store).
         acts.load_states(&self.st.acts);
         // The typed family facts of the world, staged on the family for this attempt (ACTS-1).
-        let staged = self.stage_act(
-            reg,
-            cat,
-            fam_id.as_ref(),
+        let ask = typed::StageAsk {
             person,
-            &mut af,
-            &mut facts,
-            frame.amount.as_ref(),
-            scene.map(|r| r.spec.step_seconds()),
-            &terms,
+            family: fam_id.as_ref(),
+            amount: frame.amount.as_ref(),
+            step_s: scene.map(|r| r.spec.step_seconds()),
+            terms: &terms,
             stage,
-        );
-        if frame.amount.is_some() && staged == residue::Staged::No {
-            // How much was said and nobody could read it: doing some other amount is not what he asked for.
+        };
+        let staged = self.stage_act(ask, &mut af, &mut facts);
+        if staged == residue::Staged::No && (frame.amount.is_some() || stage) {
+            // How much was said and nobody could read it: doing some other amount is not what he asked for. And an act
+            // whose only result is that of its engine has none without it.
             self.settle_adapters(&acts, &verb);
-            return self.refused_act(actor, family, fail(verb), RefuseReason::Unclear);
+            let why = if frame.amount.is_some() {
+                RefuseReason::Unclear
+            } else {
+                RefuseReason::NoOutcome
+            };
+            return self.refused_act(actor, family, fail(verb), why);
         }
         let mut sheets = BTreeMap::new();
         match we_sim::action::sheet_of(&self.st, &self.or, person, now) {
@@ -832,12 +810,17 @@ impl<S: EventStore> Engine<S> {
         let observers: Vec<we_acts::notice::ObserverView> = scene
             .map(|run| observers_of(run, actor))
             .unwrap_or_else(|| self.observers_daily(actor, now));
+        // Outside a scene the step of the clock is a minute: what takes longer goes on with it (`daily_acts`). On the way
+        // to another place he is seen by his way alone, so an act with a road is told whole.
+        let step_s = match scene {
+            Some(run) => Some(run.spec.step_seconds()),
+            None => Some(MINUTE_S).filter(|_| road.is_none() && !sleeps),
+        };
         let ctx = we_acts::system::AttemptCtx {
             cat,
             families: &fams,
-            rules: Default::default(),
             now,
-            step_s: scene.map(|r| r.spec.step_seconds()),
+            step_s,
             roller: &roller,
             observers: &observers,
         };
@@ -874,6 +857,11 @@ impl<S: EventStore> Engine<S> {
                     }
                 }
             }
+            let begun = report.process;
+            if let Some(p) = begun.and_then(|id| self.st.acts.processes.get_mut(&id)) {
+                p.need_s += stowing.as_seconds_f64() * facts.tempo();
+                seconds += stowing.as_seconds_f64();
+            }
         }
         if scene.is_none() {
             // In a scene the scene charges the effort of the moment. It stands in one batch with the Time effect,
@@ -898,27 +886,17 @@ impl<S: EventStore> Engine<S> {
                 }
             }
         }
-        // The things a staged act makes come with their mass and food state in the residue.
-        let residue_makes = matches!(staged, residue::Staged::Material { .. });
-        if residue_makes {
-            if let Some(pid) = report.process {
-                // A long act: its finished or broken-off contract must not make them again.
-                self.acts_ext.staged_procs.insert(pid);
-            }
+        if let Some(id) = report.process.filter(|_| going) {
+            self.begin_sleep(id, person, now);
         }
         let end = act_end(&report.contract, actor, now);
-        self.apply_act_contract(
-            &report.contract,
-            residue_makes,
-            end,
-            "world.dispatch.effects",
-        );
+        self.apply_act_contract(&report.contract, end, "world.dispatch.effects");
         for (code, about) in undecided {
             self.gap(code, about);
         }
         if done || going {
             // Who works, breaks or speaks is seen, and his hands let go of whom he held.
-            self.st.marks.acted(actor, verb.as_str());
+            self.st.acted(actor, verb.as_str(), now, seconds);
         }
         let end = self.settle_act(reg, &staged, actor, &af.cls, &report, &facts, now);
         if !end.ok {
@@ -942,6 +920,12 @@ impl<S: EventStore> Engine<S> {
             feel = Feel::Going;
         }
         refusal = refusal.or(end.refusal);
+        // In a scene a search is an act of the table; what is found the world tells.
+        let searched = done && !going && scene.is_some() && verb == social_way::SEARCH;
+        if searched && !self.finds(actor, scene, now) {
+            (done, feel) = (false, Feel::Partial);
+            refusal = Some(RefuseReason::ThingNone);
+        }
         self.note_deed(&report.noticed, now, now);
         if done && !going {
             self.keep_promises(person, &af);
@@ -984,78 +968,26 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// \[NEW\] Puts away into the bag what the hands still hold from an act before and this one does not name, as many
-    /// small things as it needs hands for: the flint after the fire, the half-eaten bread. What is too large for a bag
-    /// stays, and the act is refused for want of a hand. Returns what was put away.
-    fn free_hands_for(
-        &mut self,
-        person: PersonId,
-        cat: &ActsCatalog,
-        plan: &we_acts::Plan,
-        af: &ActFrame,
-        facts: &we_acts::Facts,
-    ) -> Vec<ItemId> {
-        use we_contracts::items::ItemAt;
-        use we_contracts::scales::{ItemSize, PersonSlot};
-        let named: BTreeSet<ItemId> = af
-            .roles
-            .values()
-            .filter_map(|f| match f {
-                RoleFill::Entity(TargetRef::Item(i)) => Some(*i),
-                _ => None,
-            })
-            .collect();
-        let asked = plan
-            .steps
-            .iter()
-            .flat_map(|s| &cat.prim(s.prim).needs)
-            .filter_map(|n| match n {
-                we_acts::Need::Hands(n) => Some(usize::from(*n)),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0);
-        let want = asked
-            .max(named.len())
-            .min(usize::from(we_body::locomotion::HANDS));
-        let short = want.saturating_sub(usize::from(typed::usable_hands(af, facts)));
-        if short == 0 {
-            return Vec::new();
-        }
-        let idle: Vec<ItemId> = self
-            .st
-            .items
-            .on(ActorId::Person(person))
-            .into_iter()
-            .filter(|it| {
-                matches!(
-                    it.at,
-                    ItemAt::Person {
-                        slot: PersonSlot::Hand,
-                        ..
-                    }
-                ) && it.size == ItemSize::Small
-                    && !named.contains(&it.id)
-                    && !self.st.attached.contains(&it.id)
-            })
-            .map(|it| it.id)
-            .take(short)
-            .collect();
+    /// \[NEW\] Puts the `idle` things out of his hands; the time it takes.
+    pub(super) fn stow(&mut self, idle: Vec<(ItemId, we_contracts::items::ItemAt)>) -> Span {
         let now = self.st.now;
-        idle.into_iter()
-            .filter(|item| {
-                self.apply_one(
-                    we_contracts::effect::Effect::ItemMoved {
-                        item: *item,
-                        to: ItemAt::Person {
-                            holder: ActorId::Person(person),
-                            slot: PersonSlot::Bag,
-                        },
-                    },
-                    now,
-                )
-            })
-            .collect()
+        let mut put = 0;
+        for (item, to) in idle {
+            // What does not go where it is carried is laid down.
+            let mut done = self.apply_one(Effect::ItemMoved { item, to }, now);
+            let holder = self.st.items.holder_of(item).and_then(|a| a.person());
+            let here = holder.and_then(|p| we_sim::agents::where_at(&self.st, p, now));
+            if let Some(holder) = here.filter(|_| !done) {
+                let to = we_contracts::items::ItemAt::Place {
+                    slot: we_contracts::scales::PlaceSlot::Place,
+                    holder,
+                    pos: None,
+                };
+                done = self.apply_one(Effect::ItemMoved { item, to }, now);
+            }
+            put += i64::from(done);
+        }
+        Span::seconds(STOW_S * put)
     }
 
     /// An act that was not begun: it is told as such, with its reason.
@@ -1093,6 +1025,17 @@ impl<S: EventStore> Engine<S> {
                 })
             })
     }
+}
+
+/// \[NEW\] The ware of the shop a frame buys from nobody in particular, and how many pieces.
+fn ware_named(frame: &Frame) -> Option<(String, u32)> {
+    if frame.class.as_str() != "things_exchange.buy" || !frame.roles.is_empty() {
+        return None;
+    }
+    let q = frame.amount.as_ref()?;
+    let good = q.good.as_ref()?.as_str();
+    we_mind::person::trades::ware(good)?;
+    Some((good.to_string(), q.count()?))
 }
 
 /// Whose goods those of an actor are; a creature has none in the books.
@@ -1139,8 +1082,8 @@ impl<S: EventStore> Engine<S> {
         actor: ActorId,
         frame: &Frame,
     ) -> Option<ActorId> {
-        let class = frame.class.as_str();
-        if class != "motion.approach" && !NEEDS_A_WAY.contains(&class) {
+        // Who draws back names whom he draws back from.
+        if frame.class.as_str() == "motion.retreat" || !is_going(&self.acts.catalog, &frame.class) {
             return None;
         }
         let s = self.sessions.get(&c)?;

@@ -36,6 +36,42 @@ impl<S: EventStore> Engine<S> {
         e
     }
 
+    /// \[NEW\] Whose a place is, for who acts there: his own when he or one of his household is among those it belongs to,
+    /// else the first of them by id. A dwelling belongs to who lives in it, `plot`: the tilled ground of the place to who
+    /// works it. The wild things of a field and the ground beside it are nobody's.
+    pub(super) fn ground_owner(
+        &self,
+        person: PersonId,
+        site: SiteId,
+        place: PlaceId,
+        plot: bool,
+    ) -> Option<ActorId> {
+        let mut owners = BTreeSet::new();
+        if plot {
+            let land = FamilyId::new(we_acts_material::common::LAND).ok();
+            if let Some(fam) = land.and_then(|id| self.acts.registry.material_of(&id)) {
+                let key = TargetRef::Place(place);
+                owners = fam.with_land(|x| {
+                    let p = x.plots.get(&key);
+                    p.map(|p| p.owners.clone()).unwrap_or_default()
+                });
+            }
+        }
+        if owners.is_empty() {
+            // An offence and its victim are stored, so the residents come from the saved state: `Engine.graphs` still
+            // has those who died since it was built. Water houses nobody.
+            let homes = crate::places::site_graph(&self.st, site, false).home_of;
+            let here = homes.iter().filter(|(_, p)| **p == place);
+            owners.extend(here.map(|(who, _)| ActorId::Person(*who)));
+        }
+        let head = |p: PersonId| we_sim::household::purse_head(&self.st, p).unwrap_or(p);
+        let mine = |o: &ActorId| o.person().is_some_and(|o| head(o) == head(person));
+        if owners.iter().any(mine) {
+            return Some(ActorId::Person(person));
+        }
+        owners.first().copied()
+    }
+
     /// Whether an actor lives: by the scene he is in, his record and his body. A beast without any is taken
     /// to live.
     pub(super) fn living(&self, a: ActorId, scene: Option<&crate::scene::SceneRun>) -> bool {
@@ -57,7 +93,7 @@ impl<S: EventStore> Engine<S> {
         scene: Option<&crate::scene::SceneRun>,
     ) -> Option<PlaceId> {
         scene.map_or_else(
-            || self.st.whereabouts.place_of(actor),
+            || we_sim::agents::actor_at(&self.st, actor, self.st.now),
             |run| Some(run.scene.place),
         )
     }
@@ -86,30 +122,24 @@ impl<S: EventStore> Engine<S> {
             .find(|(_, holder)| *holder != it.at.holder_actor())
     }
 
-    /// The facts of a person for an act (`act_facts_without`) without the things that were dropped or
-    /// wrested from him in an open scene (`moved_copy`): the record still has them on him, but he can
-    /// no longer act on them as his own, the hands that held them are free and he does not carry them. What
-    /// lies inside such a thing went with it. In a scene his load and the light on him are those of the scene.
+    /// The facts of a person for an act (`facts_now`), once the fires and the matter near him are what they are now.
     pub(super) fn own_facts(
         &mut self,
         person: PersonId,
         cat: &ActsCatalog,
         scene: Option<&crate::scene::SceneRun>,
     ) -> we_acts::Facts {
-        let on_him = self.st.items.on(ActorId::Person(person));
-        let gone: BTreeSet<ItemId> = on_him
-            .into_iter()
-            .filter(|it| self.moved_copy(it, scene).is_some())
-            .map(|it| it.id)
-            .collect();
-        let me = ActorId::Person(person);
-        let load = scene.map(|run| run.scene.load_kg(&self.st, me));
-        let mut f = self.act_facts_without(person, cat, &gone, load);
-        if let Some(run) = scene {
-            f.place.lux = self.scene_lux(run, me);
-            f.place.lux_ok = self.light_enough(person, f.place.lux);
+        let now = self.st.now;
+        self.burn_fires(now);
+        if let Some(here) = self.here_now(person) {
+            we_sim::fires::hearth_out(&mut self.st, &self.or, here, now);
         }
-        f
+        // What he can deal with is the matter it is now, not what it was when last looked at.
+        self.bring_near(person, now);
+        let mut gaps = Gaps::new();
+        let facts = self.facts_now(person, cat, scene, &[], &mut gaps);
+        self.report_gaps(gaps);
+        facts
     }
 
     /// Whether a light is enough for the hands of a person: by the eyes of his own species, for night eyes
@@ -133,66 +163,46 @@ impl<S: EventStore> Engine<S> {
             / we_sky::consts::SOLAR_CONSTANT_W_M2
     }
 
-    /// How the people at the place of an actor outside scenes perceive him (we-acts notice), in actor order: as
-    /// `daily_notice` has it, and they hear his steps over the quiet of the place. A body felt through the
-    /// ground, by echo or by its warmth is as a noise, as in a scene (`observers_of`). Unknown light or senses
-    /// give no level, and who perceives nothing is no row.
+    /// How the people at the place of an actor outside scenes perceive him (we-acts notice), in actor order: by the one
+    /// rule (`senses::notice`), as each of them is shown him. A body felt through the ground, by echo or by its warmth is
+    /// as a noise, as in a scene (`observers_of`). Who perceives nothing is no row.
     pub(crate) fn observers_daily(
         &self,
         actor: ActorId,
         at: Instant,
     ) -> Vec<we_acts::notice::ObserverView> {
-        use we_contracts::scales::{BearingKey, HearLevel, SightLevel, SmellLevel};
-        use we_perception::senses::sound;
-        let Some(here) = self.st.whereabouts.place_at(actor, at) else {
+        use we_contracts::scales::{BearingKey, HearLevel};
+        use we_sim::senses;
+        let (st, or) = (&self.st, &self.or);
+        let Some(who) = actor.person() else {
+            return Vec::new();
+        };
+        let Some(here) = we_sim::agents::where_at(st, who, at) else {
             return Vec::new();
         };
         let mut out = Vec::new();
-        for a in self.st.whereabouts.present_at(here, at) {
-            let Some(p) = a.person().filter(|_| a != actor && self.attends(a)) else {
+        for p in we_sim::agents::people_at(st, here, at) {
+            let a = ActorId::Person(p);
+            if a == actor || !self.attends(a) {
+                continue;
+            }
+            let Some(view) = senses::view_of(st, or, p, here, at) else {
                 continue;
             };
-            let Some(view) = self.daily_view(p, here) else {
+            let how = senses::notice(st, or, &view, view.light(st, or), who, false);
+            if !how.any() {
                 continue;
-            };
-            let (seen, felt, smelt) = match actor.person() {
-                Some(who) => {
-                    let how = self.daily_notice(&view, who, false);
-                    (how.seen, how.felt, how.smelt)
-                }
-                None => (SightLevel::None, false, SmellLevel::None),
-            };
-            let indoors = self
-                .st
-                .people
-                .get(p)
-                .and_then(|x| self.graphs.get(&x.core.site))
-                .is_some_and(|g| g.indoors(here));
-            let quiet = if indoors {
-                sound::BgKind::Indoors
+            }
+            let heard = if how.felt || how.touched {
+                how.heard.max(HearLevel::Noise)
             } else {
-                sound::BgKind::Quiet
+                how.heard
             };
-            let steps = sound::level_at(
-                sound::SoundEvent::Footsteps.db_1m(),
-                view.dist_m,
-                0.0,
-                sound::AIR_ABSORPTION_DB_M,
-            );
-            let mut heard = view.senses.hearing_loss_db.map_or(HearLevel::None, |loss| {
-                sound::hear_level(steps, quiet.db(), loss, false)
-            });
-            if felt {
-                heard = heard.max(HearLevel::Noise);
-            }
-            if seen == SightLevel::None && heard == HearLevel::None && smelt == SmellLevel::None {
-                continue;
-            }
             out.push(we_acts::notice::ObserverView {
                 observer: a,
-                seen,
+                seen: how.seen,
                 heard,
-                smelt,
+                smelt: how.smelt,
                 bearing: BearingKey::Ahead,
             });
         }
@@ -238,7 +248,7 @@ impl<S: EventStore> Engine<S> {
                     .scene
                     .dist(actor, h)
                     .is_some_and(|d| d <= crate::stage::ARM_REACH_M),
-                None => here.is_some() && self.st.whereabouts.place_of(h) == here,
+                None => here.is_some() && h.person().and_then(|p| self.here_now(p)) == here,
             },
             None => here.is_some() && lies == here,
         }

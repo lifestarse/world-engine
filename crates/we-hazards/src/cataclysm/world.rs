@@ -6,7 +6,6 @@ use super::glacial::{Glacial, ICE_GRID_YEARS};
 use super::input::*;
 use super::tiers::{build_tiers, invert_survivor, Tier};
 use super::types::*;
-use crate::lru::Lru;
 use crate::physics::{geo::distance_km, DAY_YEARS, HOUR_YEARS};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use we_core::id::WorldSeed;
 use we_core::math::{exp, ln};
 use we_core::rng::Stream;
+use we_core::store::Lru;
 
 /// Version of the persisted state.
 pub const STATE_VERSION: u32 = 2;
@@ -445,7 +445,7 @@ impl CataclysmWorld {
         let tier = &self.tiers[ti];
         let key = (tier.key, index);
         if let Some(v) = lock(&self.buckets).get(&key) {
-            return v;
+            return v.clone();
         }
         let kp = tier.key.key_part();
         let l = tier.bucket_years;
@@ -487,7 +487,7 @@ impl CataclysmWorld {
             out.push(ev);
         }
         let v = Arc::new(out);
-        lock(&self.buckets).put(key, v.clone());
+        lock(&self.buckets).insert(key, v.clone());
         v
     }
 
@@ -611,10 +611,10 @@ impl CataclysmWorld {
 
     fn chain_of(&self, ev: &Event) -> Arc<Chain> {
         if let Some(c) = lock(&self.chains).get(&ev.id) {
-            return c;
+            return c.clone();
         }
         let c = Arc::new(build_chain(&self.chain_ctx(), ev));
-        lock(&self.chains).put(ev.id, c.clone());
+        lock(&self.chains).insert(ev.id, c.clone());
         c
     }
 
@@ -643,7 +643,7 @@ impl CataclysmWorld {
     fn thermal_chains(&self, t: f64) -> Arc<Vec<Arc<Chain>>> {
         let year = t.floor() as i64;
         if let Some(v) = lock(&self.thermal).get(&year) {
-            return v;
+            return v.clone();
         }
         let from = year as f64;
         let chains = self.candidate_chains(0.0, 0.0, from, from + 1.0, 1, false, moves_temperature);
@@ -656,7 +656,7 @@ impl CataclysmWorld {
             })
         };
         let v = Arc::new(chains.into_iter().filter(has).collect::<Vec<_>>());
-        lock(&self.thermal).put(year, v.clone());
+        lock(&self.thermal).insert(year, v.clone());
         v
     }
 

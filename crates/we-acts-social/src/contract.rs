@@ -1,51 +1,19 @@
-//! [NEW] Lowering of the family journal ('SocEffect', traces and law events) to the closed contract
-//! 'we_contracts::effect::Effect' enum, so the world can route each part to the crate that owns its store,
-//! plus a thin wrapper that applies the mind-owned part through 'we_mind::apply_action_effects'.
-//!
-//! Lowering is total and lossless in the sense that every journal row ends either in 'effects' (typed
-//! contract effects) or in 'kept' (rows the contract has no variant for yet:
-//! records, estimates, symbolic fx, requests, obligations with goods ...; see
-//! requests/we-acts-social.md). Order is preserved; nothing is reordered by hashing. State flags of an
-//! actor (in_water, swept, riding...) stay in 'kept': an actor carries several at once, each on or off,
-//! and 'Effect::EntityState' holds one state per entity.
+//! [NEW] Lowering of the rows of the family journal ('SocEffect') to the closed contract
+//! 'we_contracts::effect::Effect' enum, so the world can route each row to the crate that owns its store. A row
+//! the contract has no variant for gives None, and the world has its own way for it or records a gap. State flags of an
+//! actor (in_water, swept, riding...) have none: an actor carries several at once, each on or off, and
+//! 'Effect::EntityState' holds one state per entity.
 
 use crate::common::*;
-use serde::{Deserialize, Serialize};
-use we_acts::ActEffect;
-use we_contracts::effect::{Effect, FactRef, KnowSource, Party, StoreOwner, Taken, WoundSpec};
+use we_contracts::effect::{Effect, FactRef, KnowSource, Party, Taken, TextOp, ThingSpec, WoundSpec};
 use we_contracts::items::ItemAt;
-use we_contracts::keys::{FactId, GoodId, VerbKey};
+use we_contracts::keys::{FactId, GoodId, SpecKey, VerbKey};
 use we_contracts::makeup::is_food;
-use we_contracts::scales::{PersonSlot, PlaceSlot, TieScale};
-use we_core::id::{ActorId, CreatureId, PersonId, WorldSeed};
+use we_contracts::scales::{ItemKind, ItemState, MemorySource, PersonSlot, PlaceSlot, TieScale};
+use we_contracts::simple::SimpleValue;
+use we_core::id::{ActorId, CreatureId, ItemId, PersonId, PlaceId};
 use we_core::time::Span;
 use we_core::units::Money;
-
-/// The lowered outcome.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Lowered {
-    pub effects: Vec<Effect>,
-    /// Journal rows with no contract variant (kept for the family-aware world systems).
-    pub kept: Vec<SocEffect>,
-    /// Traces without a place or with a key that is no 'TraceKey' (they cannot become 'Effect::Trace').
-    pub kept_traces: Vec<Trace>,
-    /// Law events whose actor is not a person (beasts commit no offence).
-    pub kept_law: Vec<LawEvent>,
-    /// [NEW] Process started by 'lower_outcome_in' (None from the context-free 'lower_outcome').
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started: Option<we_core::id::ProcessId>,
-}
-
-impl Lowered {
-    /// The contract effects owned by one store.
-    pub fn owned_by(&self, owner: StoreOwner) -> Vec<Effect> {
-        self.effects
-            .iter()
-            .filter(|e| e.owner() == owner)
-            .cloned()
-            .collect()
-    }
-}
 
 fn person(a: ActorId) -> Option<PersonId> {
     match a {
@@ -97,7 +65,7 @@ fn slot_person(s: Option<&str>) -> PersonSlot {
     }
 }
 
-/// Lower one journal row; None = no contract variant, or one that needs the context of 'lower_one_in'.
+/// Lower one journal row; None = no contract variant, or one that needs the place of the act ('lower_made').
 pub fn lower_one(e: &SocEffect) -> Option<Vec<Effect>> {
     Some(match e {
         SocEffect::Time { who, seconds } => vec![Effect::Time {
@@ -168,7 +136,7 @@ pub fn lower_one(e: &SocEffect) -> Option<Vec<Effect>> {
             to: party_of(to),
             amount: Money(i64::from(*amount)),
         }],
-        // Food is matter: it changes hands as an item, never as a count. Such a row stays in 'kept'.
+        // Food is matter: it changes hands as an item, never as a count. Such a row has no contract form.
         SocEffect::Goods { from, to, good, n } if !is_food(good) => vec![Effect::Thing {
             from: party_of(from),
             to: party_of(to),
@@ -264,7 +232,7 @@ pub fn taken_of(l: &LawEvent, effects: &[SocEffect]) -> Vec<Taken> {
             SocEffect::Goods { from, to, good, n }
                 if *n > 0 && !is_food(good) && from_victim(from, to) =>
             {
-                // A key that is no good is told by its own row, which stays in 'kept'.
+                // A key that is no good is told by its own row, which has no contract form.
                 if let (Ok(good), Ok(count)) = (GoodId::new(good.clone()), i32::try_from(*n)) {
                     out.push(Taken::Good { good, count });
                 }
@@ -273,65 +241,6 @@ pub fn taken_of(l: &LawEvent, effects: &[SocEffect]) -> Vec<Taken> {
         }
     }
     out
-}
-
-/// The offences of persons, each with what it took. They come before the rows of the act: the thing is
-/// still the victim's then, and a wound finds its offence.
-fn lower_law(o: &Outcome, out: &mut Lowered) {
-    for l in &o.law {
-        match person(l.actor) {
-            Some(actor) => out.effects.push(Effect::Offence {
-                kind: l.kind.kind(),
-                actor,
-                victim: l.victim.as_ref().and_then(ent_person),
-                taken: taken_of(l, &o.effects),
-            }),
-            None => out.kept_law.push(l.clone()),
-        }
-    }
-}
-
-/// Lower a whole outcome (offences of persons, journal, traces with a place).
-pub fn lower_outcome(o: &Outcome) -> Lowered {
-    let mut out = Lowered::default();
-    lower_law(o, &mut out);
-    for e in &o.effects {
-        match lower_one(e) {
-            Some(v) => out.effects.extend(v),
-            None => out.kept.push(e.clone()),
-        }
-    }
-    lower_traces(o, &mut out);
-    out
-}
-
-/// The traces of an outcome.
-fn lower_traces(o: &Outcome, out: &mut Lowered) {
-    for t in &o.traces {
-        // The key, kind, sense and lifetime rules are those of 'lower_trace'; a permanent trace lives
-        // 'Span::MAX', as in 'we_acts::lower'.
-        match (t.place, crate::family::lower_trace(t)) {
-            (
-                Some(place),
-                Some(ActEffect::Trace {
-                    kind,
-                    key,
-                    channel,
-                    by,
-                    life,
-                    ..
-                }),
-            ) => out.effects.push(Effect::Trace {
-                place,
-                kind,
-                key,
-                channel,
-                by,
-                life: life.unwrap_or(Span::MAX),
-            }),
-            _ => out.kept_traces.push(t.clone()),
-        }
-    }
 }
 
 /// The mind's memory source of an act: verb "<family>.<class>", the actor and its person target.
@@ -347,52 +256,10 @@ pub fn effect_source(
     })
 }
 
-/// Apply the mind-owned part of a lowered outcome (ties, mood, skills, money and goods) atomically through
-/// 'we_mind::apply_action_effects'. Non-mind effects are skipped by the mind crate itself.
-pub fn apply_mind<M: we_mind::MindTable, E: we_mind::person::EconTable>(
-    low: &Lowered,
-    source: Option<&we_mind::EffectSource>,
-    stores: &mut we_mind::MindStores<'_, M, E>,
-    now: i64,
-    seed: WorldSeed,
-    bases: &dyn we_mind::person::ties::TieBases,
-    day_min: u32,
-    cfg: &we_mind::MindConfig,
-) -> we_mind::MindResult<Vec<we_mind::events::MindEvent>> {
-    let mind = low.owned_by(StoreOwner::Mind);
-    we_mind::apply_action_effects(&mind, source, stores, now, seed, bases, day_min, cfg)
-}
-
-// =============================================================================================
-// [NEW] Context-aware lowering (pass 3)
-// =============================================================================================
-
-use we_contracts::effect::{Location, ObligationOp, ProcessOp, TextOp, ThingSpec};
-use we_contracts::keys::{ClassId, SpecKey, StateKey};
-use we_contracts::scales::{DoorState, ItemKind, ItemState, MemorySource, NeedKey};
-use we_contracts::simple::SimpleValue;
-use we_core::id::PlaceId;
-use we_core::time::{Instant, Minute};
-
 /// Planned mass of a thing whose journal row gives no 'mass_kg': all that its material holds. The world makes
 /// no more of a thing than there is in 'ThingSpec::from', so this is the sum of 'from', and it is never sent
 /// without a material.
 const ALL_OF_THE_MATERIAL_KG: f64 = f64::MAX;
-
-/// Allocator of store ids handed to the lowering: the contract type (requests/we-acts-social.md 3), not a
-/// copy of it. Only the type is shared so far. `SeqIds` is its one implementer and counts on its own, so a
-/// world that calls 'lower_outcome_in' must implement `IdSource` over the counters its stores already use:
-/// ids of a separate `SeqIds` could collide with those. `we_acts::lower` allocates no ids.
-pub use we_contracts::effect::{IdSource, SeqIds};
-
-/// [NEW] What the context-aware lowering needs beyond the journal.
-pub struct LowerCtx<'a> {
-    /// Moment of the act (process ends and due dates are measured from it).
-    pub now: Instant,
-    /// Place where the act happens (things made land here; None keeps 'Made' rows).
-    pub at: Option<PlaceId>,
-    pub ids: &'a mut dyn IdSource,
-}
 
 /// None = the value has no JSON form (a non-finite number).
 fn val_json(v: &Val) -> Option<serde_json::Value> {
@@ -478,7 +345,7 @@ pub fn made_kind(spec: &str) -> ItemKind {
     }
 }
 
-fn items_of(v: Option<&Val>) -> Vec<we_core::id::ItemId> {
+fn items_of(v: Option<&Val>) -> Vec<ItemId> {
     match v {
         Some(Val::Ent(Ent::Item(i))) => vec![*i],
         Some(Val::Ents(es)) => es
@@ -489,228 +356,68 @@ fn items_of(v: Option<&Val>) -> Vec<we_core::id::ItemId> {
     }
 }
 
-/// Lower one row with context; rows plain 'lower_one' handles are lowered the same way.
-pub fn lower_one_in(e: &SocEffect, cx: &mut LowerCtx<'_>) -> Option<Vec<Effect>> {
-    if let Some(v) = lower_one(e) {
-        return Some(v);
-    }
-    Some(match e {
-        SocEffect::Need { who, key, delta } => {
-            if !delta.is_finite() {
-                return None;
-            }
-            vec![Effect::Need {
-                who: person(*who)?,
-                need: NeedKey::from_key(key)?,
-                delta: delta.round().clamp(-1e9, 1e9) as i32,
-            }]
-        }
-        SocEffect::Move {
-            who,
-            target: Some(Ent::Place(pl)),
-            finished: true,
-            ..
-        } => vec![Effect::Move {
-            who: *who,
-            to: Location {
-                place: *pl,
-                pos: None,
-            },
-        }],
-        SocEffect::State {
-            who: Ent::Place(pl),
-            key,
-            on: true,
-            vals,
-        } if vals.is_empty() => vec![Effect::PlaceState {
-            place: *pl,
-            from: None,
-            to: StateKey::new(key.clone()).ok()?,
-        }],
-        // Not for actors: their flags hold side by side, and EntityState would keep only the last one.
-        // The closed scales of things and doors are records of we-space; only the open keys are EntityState.
-        SocEffect::State {
-            who,
-            key,
-            on: true,
-            vals,
-        } if vals.is_empty() && who.actor().is_none() => match (
-            who,
-            we_acts::outcome::item_state_of(key),
-            DoorState::from_key(key),
-        ) {
-            (Ent::Item(i), Some(to), _) => vec![Effect::ItemState {
-                item: *i,
-                from: None,
-                to,
-            }],
-            (Ent::Door(d), _, Some(to)) => vec![Effect::Door { door: *d, to }],
-            _ => vec![Effect::EntityState {
-                entity: who.clone(),
-                from: None,
-                to: StateKey::new(key.clone()).ok()?,
-            }],
-        },
-        SocEffect::Made {
-            by,
-            spec,
-            on: Some(Ent::Item(i)),
-            ..
-        } if made_kind(spec) == ItemKind::Text => vec![Effect::Text {
+/// \[NEW\] A 'Made' row: words set down on a thing, or a thing made at 'at'. One that names no material of its own is
+/// made of 'used', what the act used up as material; the first thing of an act takes it all, a second has nothing left
+/// to be made of. None = no such row, no place, or nothing to make it of.
+pub fn lower_made(e: &SocEffect, used: &mut Vec<ItemId>, at: Option<PlaceId>) -> Option<Effect> {
+    let SocEffect::Made { by, spec, on, vals } = e else {
+        return None;
+    };
+    match on {
+        Some(Ent::Item(i)) if made_kind(spec) == ItemKind::Text => Some(Effect::Text {
             who: *by,
             item: *i,
             op: TextOp::Write,
-        }],
-        SocEffect::Made {
-            by,
-            spec,
-            on: None,
-            vals,
-        } => {
-            let at = cx.at?;
-            let from = items_of(vals.get("from"));
+        }),
+        Some(_) => None,
+        None => {
+            let at = at?;
+            let own = items_of(vals.get("from"));
+            let from = if own.is_empty() { std::mem::take(used) } else { own };
             let mass_kg = match vals.get("mass_kg") {
                 Some(Val::Num(m)) if m.is_finite() && *m > 0.0 => *m,
-                // Neither a mass nor a material: nothing is made of nothing, the row is kept.
+                // Neither a mass nor a material: nothing is made of nothing.
                 _ if from.is_empty() => return None,
                 _ => ALL_OF_THE_MATERIAL_KG,
             };
-            let ts = ThingSpec {
-                spec: SpecKey::new(spec.clone()).ok()?,
-                kind: made_kind(spec),
-                mass_kg,
-                from,
-                state: ItemState::default(),
-            };
-            vec![Effect::ItemMade {
-                spec: ts,
+            Some(Effect::ItemMade {
+                spec: ThingSpec {
+                    spec: SpecKey::new(spec.clone()).ok()?,
+                    kind: made_kind(spec),
+                    mass_kg,
+                    from,
+                    state: ItemState::default(),
+                },
                 by: *by,
                 at,
-            }]
-        }
-        SocEffect::Obligation {
-            debtor,
-            creditor,
-            good: None,
-            amount,
-            due_min,
-            ..
-        } => {
-            let (d, c) = (party_of(debtor), party_of(creditor));
-            if d == c {
-                return None;
-            }
-            let due = due_min.map(|m| Instant::from_minute(Minute(m)));
-            vec![Effect::Obligation {
-                op: ObligationOp::Create {
-                    id: cx.ids.obligation(),
-                    debtor: d,
-                    creditor: c,
-                    amount: Money(i64::from(*amount)),
-                    due,
-                },
-            }]
-        }
-        SocEffect::Settle {
-            debtor,
-            creditor,
-            good: None,
-            ..
-        } => {
-            let id = cx
-                .ids
-                .open_obligation(party_of(debtor), party_of(creditor))?;
-            vec![Effect::Obligation {
-                op: ObligationOp::Close { id },
-            }]
-        }
-        _ => return None,
-    })
-}
-
-/// The things an outcome uses up as material (its "used" rows).
-fn used_material(o: &Outcome) -> Vec<we_core::id::ItemId> {
-    o.effects
-        .iter()
-        .filter_map(|e| match e {
-            SocEffect::Fx {
-                who: Ent::Item(i),
-                what,
-                key,
-                ..
-            } if what == "used" && key == "material" => Some(*i),
-            _ => None,
-        })
-        .collect()
-}
-
-/// [NEW] Lower an outcome with context: as 'lower_outcome', plus needs, finished moves to a
-/// place, states of places, items and other things (not of actors), made things and texts, money
-/// obligations (ids from 'cx.ids'), known settlements and the start of an unfinished process. The started
-/// process id is returned in 'Lowered.started'. A made thing that names no material of its own is made of what
-/// the outcome used up as material.
-pub fn lower_outcome_in(o: &Outcome, cx: &mut LowerCtx<'_>) -> Lowered {
-    let mut out = Lowered::default();
-    lower_law(o, &mut out);
-    let mut material = used_material(o);
-    for e in &o.effects {
-        let mut row = e.clone();
-        if let SocEffect::Made { on: None, vals, .. } = &mut row {
-            if !vals.contains_key("from") && !material.is_empty() {
-                // Once: a second thing of the same outcome has nothing left to be made of.
-                let used = std::mem::take(&mut material);
-                let used = used.into_iter().map(Ent::Item).collect();
-                vals.insert("from".into(), Val::Ents(used));
-            }
-        }
-        match lower_one_in(&row, cx) {
-            Some(v) => out.effects.extend(v),
-            None => out.kept.push(row),
+            })
         }
     }
-    lower_traces(o, &mut out);
-    if let Some(p) = o.process.as_ref().filter(|p| !p.finished) {
-        if let Ok(class) = ClassId::new(p.cls.clone()) {
-            let id = cx.ids.process();
-            let until = cx.now.saturating_add(span_s(p.seconds));
-            out.effects.push(Effect::Process {
-                op: ProcessOp::Start {
-                    id,
-                    actor: p.actor,
-                    class,
-                    until,
-                },
-            });
-            out.started = Some(id);
-        }
+}
+
+/// The thing a row says is used up as material.
+pub fn used_material(e: &SocEffect) -> Option<ItemId> {
+    match e {
+        SocEffect::Fx {
+            who: Ent::Item(i),
+            what,
+            key,
+            ..
+        } if what == "used" && key == "material" => Some(*i),
+        _ => None,
     }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use we_contracts::keys::DoorId;
-    use we_core::id::ItemId;
     use we_core::scale::Degree;
 
     fn p(n: u64) -> ActorId {
         ActorId::Person(PersonId(n))
     }
-    fn lower_rows(effects: Vec<SocEffect>) -> Lowered {
-        let mut ids = SeqIds::default();
-        let mut cx = LowerCtx {
-            now: Instant::from_minute(Minute(100)),
-            at: Some(PlaceId(5)),
-            ids: &mut ids,
-        };
-        lower_outcome_in(
-            &Outcome {
-                effects,
-                ..Outcome::default()
-            },
-            &mut cx,
-        )
+    fn lower_rows(effects: &[SocEffect]) -> Vec<Effect> {
+        effects.iter().filter_map(lower_one).flatten().collect()
     }
     fn state(who: Ent, key: &str, on: bool) -> SocEffect {
         SocEffect::State {
@@ -719,46 +426,6 @@ mod tests {
             on,
             vals: Vals::new(),
         }
-    }
-
-    #[test]
-    fn no_closed_state_lowers_to_entity_state() {
-        for &s in ItemState::ALL {
-            let low = lower_rows(vec![state(Ent::Item(ItemId(3)), s.key(), true)]);
-            assert_eq!(
-                low.effects,
-                vec![Effect::ItemState {
-                    item: ItemId(3),
-                    from: None,
-                    to: s
-                }],
-                "{}",
-                s.key()
-            );
-        }
-        let door = Ent::Door(DoorId(4));
-        for &s in DoorState::ALL {
-            let low = lower_rows(vec![state(door.clone(), s.key(), true)]);
-            assert_eq!(
-                low.effects,
-                vec![Effect::Door {
-                    door: DoorId(4),
-                    to: s
-                }],
-                "{}",
-                s.key()
-            );
-        }
-        // A door has its own scale: an item key is an open state of it.
-        let low = lower_rows(vec![state(door.clone(), "wet", true)]);
-        assert_eq!(
-            low.effects,
-            vec![Effect::EntityState {
-                entity: door,
-                from: None,
-                to: StateKey::new("wet").unwrap()
-            }]
-        );
     }
 
     #[test]
@@ -796,44 +463,43 @@ mod tests {
             &RollCtx::new(FAMILY, "put_in", p(1), None, 1000, 7),
         );
         assert!(r.ok, "{r:?}");
-        let low = lower_rows(r.effects);
+        let low = lower_rows(&r.effects);
         assert!(
-            low.effects.contains(&Effect::ItemHidden {
+            low.contains(&Effect::ItemHidden {
                 item: knife,
                 hidden: true
             }),
             "{low:?}"
         );
         assert!(
-            low.effects.contains(&Effect::ItemMoved {
+            low.contains(&Effect::ItemMoved {
                 item: knife,
                 to: ItemAt::In { container: chest }
             }),
             "{low:?}"
         );
         assert!(
-            !low.effects
-                .iter()
+            !low.iter()
                 .any(|e| matches!(e, Effect::EntityState { .. })),
             "{low:?}"
         );
         // Shown again: the same flag, cleared.
-        let low = lower_rows(vec![state(Ent::Item(knife), "hidden", false)]);
+        let low = lower_rows(&[state(Ent::Item(knife), "hidden", false)]);
         assert_eq!(
-            low.effects,
+            low,
             vec![Effect::ItemHidden {
                 item: knife,
                 hidden: false
             }]
         );
-        // How well it is hidden has no contract field: that row stays whole.
+        // How well it is hidden has no contract field.
         let hide = SocEffect::State {
             who: Ent::Item(knife),
             key: "hidden".into(),
             on: true,
             vals: vals(vec![("quality", Val::Int(2))]),
         };
-        assert_eq!(lower_rows(vec![hide.clone()]).kept, vec![hide]);
+        assert_eq!(lower_one(&hide), None);
     }
 
     /// A heard fact names who told it, as the store of beliefs asks; a seen one names nobody.
@@ -894,8 +560,7 @@ mod tests {
             1.0,
         )
         .unwrap();
-        let learned: Vec<Effect> = lower_outcome(&o)
-            .effects
+        let learned: Vec<Effect> = lower_rows(&o.effects)
             .into_iter()
             .filter(|e| matches!(e, Effect::Learn { .. }))
             .collect();
@@ -990,8 +655,7 @@ mod tests {
                 1.0,
             )
             .unwrap();
-            lower_outcome(&o)
-                .effects
+            lower_rows(&o.effects)
                 .into_iter()
                 .filter(|e| matches!(e, Effect::Learn { .. }))
                 .collect()
@@ -1023,9 +687,8 @@ mod tests {
         );
     }
 
-    /// A theft names what it took, and comes before the rows that move the things.
     #[test]
-    fn a_theft_is_told_first_with_what_it_took() {
+    fn a_theft_names_what_it_took() {
         let (thief, victim, chest) = (Ent::Actor(p(1)), Ent::Actor(p(2)), Ent::Item(ItemId(9)));
         let item = |i: u64, to: &Ent| SocEffect::Item {
             item: Ent::Item(ItemId(i)),
@@ -1069,90 +732,32 @@ mod tests {
         assert_eq!(taken_of(&law(Offence::Stole), &rows), took);
         assert_eq!(taken_of(&law(Offence::Robbed), &rows), took);
         assert_eq!(taken_of(&law(Offence::Struck), &rows), vec![]);
-        let o = Outcome {
-            effects: rows,
-            law: vec![law(Offence::Stole)],
-            ..Outcome::default()
-        };
-        let mut ids = SeqIds::default();
-        let mut cx = LowerCtx {
-            now: Instant::from_minute(Minute(100)),
-            at: Some(PlaceId(5)),
-            ids: &mut ids,
-        };
-        for low in [lower_outcome(&o), lower_outcome_in(&o, &mut cx)] {
-            assert_eq!(
-                low.effects.first(),
-                Some(&Effect::Offence {
-                    kind: we_contracts::effect::OffenceKind::Stole,
-                    actor: PersonId(1),
-                    victim: Some(PersonId(2)),
-                    taken: took.clone()
-                }),
-                "{low:?}"
-            );
-            assert_eq!(
-                low.effects
-                    .iter()
-                    .filter(|e| matches!(e, Effect::Offence { .. }))
-                    .count(),
-                1
-            );
-        }
     }
 
+    /// A thing is made of what the act used up, once, and words are set down on the thing that carries them.
     #[test]
-    fn a_trace_lowers_the_same_way_on_both_paths() {
-        // Permanent (a mark on paper) and a fade that is no whole number of milliseconds (60 000.6 ms).
-        for (fade_min, life) in [(f64::INFINITY, Span::MAX), (1.00001, Span(60_000))] {
-            let t = Trace {
-                place: Some(PlaceId(5)),
-                kind: "mark".into(),
-                on: None,
-                by: p(1),
-                fade_min,
-                strength: 1.0,
-                meaning: None,
-            };
-            let staged = we_acts::lower(
-                &[crate::family::lower_trace(&t).unwrap()],
-                &we_acts::human_facts(),
-            );
-            let low = lower_outcome(&Outcome {
-                traces: vec![t],
-                ..Outcome::default()
-            });
-            assert_eq!(low.effects, staged, "{fade_min}");
-            assert!(
-                matches!(&low.effects[..], [Effect::Trace { life: l, .. }] if *l == life),
-                "{fade_min}: {low:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn flags_of_one_actor_do_not_overwrite_each_other() {
-        use crate::motion::{outcome, MActor, MCls, MCost, MFacts, MFrame};
-        let f = MFrame::new(MCls::Ford, p(1)).dest(Ent::Item(ItemId(1)));
-        let o = outcome(
-            &f,
-            &MFacts::new(MActor::human(p(1))),
-            Some(-3),
-            &MCost::default(),
-        );
-        let low = lower_rows(o.effects);
-        assert_eq!(
-            low.kept,
-            vec![
-                state(Ent::Actor(p(1)), "in_water", true),
-                state(Ent::Actor(p(1)), "swept", true)
-            ]
-        );
+    fn a_made_thing_is_made_of_the_used_material() {
+        let row = |spec: &str, on: Option<Ent>| SocEffect::Made {
+            by: p(1),
+            spec: spec.into(),
+            on,
+            vals: Vals::new(),
+        };
+        let (wood, at) = (ItemId(3), Some(PlaceId(5)));
+        let mut used = vec![wood];
+        let made = lower_made(&row("figurine", None), &mut used, at);
         assert!(
-            !low.effects
-                .iter()
-                .any(|e| matches!(e, Effect::EntityState { .. })),
-            "{low:?}"
+            matches!(&made, Some(Effect::ItemMade { spec, .. }) if spec.from == [wood]),
+            "{made:?}"
+        );
+        assert_eq!(lower_made(&row("figurine", None), &mut used, at), None);
+        assert_eq!(
+            lower_made(&row("letter", Some(Ent::Item(wood))), &mut used, at),
+            Some(Effect::Text {
+                who: p(1),
+                item: wood,
+                op: TextOp::Write
+            })
         );
     }
 }

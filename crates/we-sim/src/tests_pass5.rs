@@ -1,5 +1,5 @@
 //! Pass-5 tests: step-size independence across the long-skip horizon, the MET baseline, atomic
-//! effect batches, patch deaths and knowledge, the commute lead, head spans and patch ties.
+//! effect batches, the commute lead and head spans.
 use crate::action::NoExecutor;
 use crate::daily::{advance_minutes, mean_met};
 use crate::events::SimEvent;
@@ -7,7 +7,7 @@ use crate::oracles::{RoadOracle, WorldOracles};
 use crate::state::{PersonInit, Relation, SiteState, WorldState};
 use std::sync::Arc;
 use we_contracts::effect::{Effect, Location, ThingSpec};
-use we_contracts::keys::{FactId, SpecKey};
+use we_contracts::keys::SpecKey;
 use we_contracts::scales::{ItemKind, ItemState, NeedKey};
 use we_core::id::{ActorId, CellId, PersonId, PlaceId, SiteId, WorldSeed};
 use we_core::sched::Lod;
@@ -261,62 +261,8 @@ fn a_placed_person_can_be_moved() {
             at,
         )
         .expect("move");
-        assert_eq!(st.whereabouts.place_of(me), Some(p));
+        assert_eq!(st.whereabouts.bound_for(me), Some(p));
     }
-}
-
-#[test]
-fn patch_kill_of_the_focus_reaches_the_world_and_rows_reach_knowledge() {
-    use crate::patch::{
-        Fatal, FatalCause, FocusBody, Medium, PatchBiome, PatchGround, PatchRequest, PatchRun, Tile,
-    };
-    let or = WorldOracles::bare();
-    let (mut st, ids) = small_world(55, &or, 1, 0);
-    let body = FocusBody {
-        person: Some(ids[0]),
-        species: we_contracts::keys::SpeciesId(1),
-        age_years: 30.0,
-        phase: 3,
-        medium: Medium::Land,
-        speech: true,
-        fire: true,
-        speed_ms: None,
-    };
-    let req = PatchRequest {
-        seed: st.seed,
-        minute: st.now.minute().0,
-        place_key: "wild".to_string(),
-        people_here: 0,
-        lit_streets: false,
-        body,
-        roster: Vec::new(),
-        contacts: Vec::new(),
-        spot: Some((100.0, 100.0)),
-        eco: None,
-    };
-    let ground = PatchGround::flat(Tile::Open, PatchBiome::Grassland, 15.0);
-    let run = PatchRun::open(&req, ground, None).expect("open");
-    st.sites.get_mut(site()).expect("site").patch = Some(run);
-    advance_minutes(&mut st, &or, &mut NoExecutor, 30).expect("advance");
-    let t = st.now;
-    let fact = FactId::new("here.ground").expect("fact");
-    assert!(
-        st.knowledge
-            .belief(ActorId::Person(ids[0]), &fact, t)
-            .is_some(),
-        "the focus remembers the ground"
-    );
-    assert!(st.people.get(ids[0]).is_some_and(|p| p.core.alive));
-    // A predator kill of the focus is a death in the world.
-    if let Some(r) = st.sites.get_mut(site()).and_then(|s| s.patch.as_mut()) {
-        r.fatal = Some(Fatal {
-            cause: FatalCause::Predator,
-            minute: r.minute,
-        });
-    }
-    let ev = advance_minutes(&mut st, &or, &mut NoExecutor, 5).expect("advance");
-    assert!(ev.iter().any(|e| matches!(e, SimEvent::PersonDied { who, cause, .. } if *who == ids[0] && cause == "predator")));
-    assert!(st.people.get(ids[0]).is_some_and(|p| !p.core.alive));
 }
 
 /// A road over open ground that takes the same minutes at any pace above 0.
@@ -652,69 +598,6 @@ fn a_head_with_an_age_draws_the_first_person_span() {
 }
 
 #[test]
-fn largest_remainder_ties_go_by_numeric_species_id() {
-    use crate::patch::{
-        population, FocusBody, Medium, PatchBiome, PatchGround, PatchRequest, RosterRow, Tile,
-    };
-    use we_contracts::keys::SpeciesId;
-    let body = FocusBody {
-        person: None,
-        species: SpeciesId(2),
-        age_years: 30.0,
-        phase: 3,
-        medium: Medium::Land,
-        speech: true,
-        fire: true,
-        speed_ms: None,
-    };
-    let row = |id: u64| RosterRow {
-        species: SpeciesId(id),
-        count: 100,
-        medium: Medium::Land,
-        lifespan_y: None,
-        speed_ms: None,
-    };
-    let req = PatchRequest {
-        seed: WorldSeed(1),
-        minute: 0,
-        place_key: "p".to_string(),
-        people_here: 3,
-        lit_streets: false,
-        body,
-        roster: vec![row(10), row(2)],
-        contacts: Vec::new(),
-        spot: None,
-        eco: None,
-    };
-    let g = population(
-        &req,
-        &PatchGround::flat(Tile::Open, PatchBiome::Grassland, 15.0),
-    );
-    let n = |k: &str| {
-        g.iter()
-            .filter(|x| x.mind && x.species == k)
-            .map(|x| x.count)
-            .sum::<u32>()
-    };
-    assert_eq!(
-        (n("sp2"), n("sp10")),
-        (2, 1),
-        "species 2 sorts before species 10"
-    );
-}
-
-#[test]
-fn deserts_count_as_vegetated_for_the_eco_share() {
-    use crate::patch::{vegetated, PatchBiome};
-    assert!(vegetated(PatchBiome::Desert));
-    assert!(
-        !vegetated(PatchBiome::IceSheet)
-            && !vegetated(PatchBiome::SeaIce)
-            && !vegetated(PatchBiome::Barren)
-    );
-}
-
-#[test]
 fn illness_contacts_count_other_carriers_in_the_same_place() {
     let or = WorldOracles::bare();
     let (mut st, ids) = small_world(58, &or, 3, 500);
@@ -739,6 +622,10 @@ fn illness_contacts_count_other_carriers_in_the_same_place() {
         )
         .expect("move");
     }
+    let day = |st: &WorldState| {
+        let to = at.saturating_add(we_core::time::Span::minutes(1440));
+        crate::daily::illness_contacts(st, site(), at, to)
+    };
     let b = st
         .people
         .get_mut(ids[1])
@@ -751,15 +638,15 @@ fn illness_contacts_count_other_carriers_in_the_same_place() {
         days: 7,
         severe: false,
     });
-    let c = crate::daily::illness_contacts(&st, site());
+    let c = day(&st);
     assert_eq!(
         c.get(&ids[0]),
-        Some(&vec![(ill, 1)]),
+        Some(&vec![(ill, 1.0)]),
         "the carrier's room-mate is exposed"
     );
     assert_eq!(c.get(&ids[1]), None, "nobody else is ill in that place");
     assert_eq!(c.get(&ids[2]), None, "another place");
-    assert_eq!(c, crate::daily::illness_contacts(&st, site()));
+    assert_eq!(c, day(&st));
     // Who is held by a scene is in his place all the same, and breathes there.
     let p = st.people.get_mut(ids[2]).expect("the third");
     p.scene_held = Some(we_core::id::SceneId(1));
@@ -773,15 +660,15 @@ fn illness_contacts_count_other_carriers_in_the_same_place() {
     });
     st.whereabouts
         .relocate(ActorId::Person(ids[2]), PlaceId(3), None, at);
-    let c = crate::daily::illness_contacts(&st, site());
+    let c = day(&st);
     assert_eq!(
         c.get(&ids[0]),
-        Some(&vec![(ill, 2)]),
+        Some(&vec![(ill, 2.0)]),
         "two carriers in the room, one of them in a scene"
     );
     assert_eq!(
         c.get(&ids[1]),
-        Some(&vec![(ill, 1)]),
+        Some(&vec![(ill, 1.0)]),
         "each carrier is exposed to the other"
     );
 }

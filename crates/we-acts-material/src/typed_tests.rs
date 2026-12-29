@@ -230,7 +230,7 @@ fn an_outcome_never_runs_the_staging_of_another_actor() {
 }
 
 #[test]
-fn staged_craft_makes_lowered_things_and_keeps_mass_in_residue() {
+fn staged_craft_makes_its_things_once_in_the_residue() {
     let fam = MaterialFamily::craft().unwrap();
     let mut f = craft::CraftFacts::new(craft::CraftActor::human(me()));
     f.things = vec![
@@ -251,8 +251,7 @@ fn staged_craft_makes_lowered_things_and_keeps_mass_in_residue() {
     let mut out = Vec::new();
     fam.outcome_extra(&p, Degree::Success, &g, me(), 9, &mut out);
     assert!(
-        out.iter()
-            .any(|e| matches!(e, ActEffect::Made { key, .. } if key.n == 9)),
+        !out.iter().any(|e| matches!(e, ActEffect::Made { .. })),
         "{out:?}"
     );
     let res: Vec<Residue> = fam.drain_residue();
@@ -326,11 +325,7 @@ fn staged_land_act_writes_the_owned_store_and_daily_catches_up() {
         "{:?}",
         seen.borrow()
     );
-    // the store survives set/get and a clone is independent
-    let c = fam.clone();
-    c.set_land_store(land::LandStore::default());
     assert_eq!(fam.land_store().last_day, Some(2003));
-    assert_eq!(c.land_store().last_day, None);
 }
 
 /// A day that is caught up is ticked at its own hour, as many hours back as the days between are long: a trace
@@ -653,7 +648,7 @@ fn a_staged_act_the_engine_cannot_resolve_is_an_error() {
 
 #[test]
 fn staged_act_through_the_shared_pipeline() {
-    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, JudgeRules, Rolled};
+    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, Rolled};
     use we_contracts::acts::RoleFill;
     use we_contracts::scales::Role;
     let fams = MaterialFamily::all().unwrap();
@@ -668,7 +663,6 @@ fn staged_act_through_the_shared_pipeline() {
     let ctx = AttemptCtx {
         cat: &cat,
         families: &reg,
-        rules: JudgeRules::default(),
         now: we_core::time::Instant::at_minute(10),
         step_s: None,
         roller: &roller,
@@ -784,7 +778,7 @@ fn staged_outcomes_are_deterministic() {
 
 #[test]
 fn prebind_fills_the_knife_and_the_residue_has_the_act_number() {
-    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, JudgeRules, Rolled};
+    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, Rolled};
     use we_contracts::acts::RoleFill;
     use we_contracts::scales::Role;
     let fams = MaterialFamily::all().unwrap();
@@ -798,7 +792,6 @@ fn prebind_fills_the_knife_and_the_residue_has_the_act_number() {
     let ctx = AttemptCtx {
         cat: &cat,
         families: &reg,
-        rules: JudgeRules::default(),
         now: we_core::time::Instant::at_minute(10),
         step_s: None,
         roller: &roller,
@@ -868,7 +861,7 @@ fn prebind_fills_the_knife_and_the_residue_has_the_act_number() {
 /// (DECISIONS 43): the steps of land.plow guide and force the spade, and the core knows no plot.
 #[test]
 fn a_staged_plow_passes_the_core_judge_and_an_unstaged_one_does_not() {
-    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, JudgeRules, Rolled};
+    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, Rolled};
     use we_contracts::acts::RoleFill;
     use we_contracts::scales::Role;
     let fam = MaterialFamily::land()
@@ -881,7 +874,6 @@ fn a_staged_plow_passes_the_core_judge_and_an_unstaged_one_does_not() {
     let ctx = AttemptCtx {
         cat: &cat,
         families: &reg,
-        rules: JudgeRules::default(),
         now: we_core::time::Instant::at_minute(10),
         step_s: None,
         roller: &roller,
@@ -982,7 +974,7 @@ fn a_staged_plow_passes_the_core_judge_and_an_unstaged_one_does_not() {
 /// mug that is named is not replaced by the full pot, and what to set on fire is not guessed.
 #[test]
 fn a_staged_act_with_a_thing_that_will_not_do_is_refused_and_leaves_nothing() {
-    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, JudgeRules, Rolled};
+    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, Rolled};
     use we_contracts::acts::RoleFill;
     use we_contracts::scales::Role;
     let fam = MaterialFamily::elements()
@@ -995,7 +987,6 @@ fn a_staged_act_with_a_thing_that_will_not_do_is_refused_and_leaves_nothing() {
     let ctx = AttemptCtx {
         cat: &cat,
         families: &reg,
-        rules: JudgeRules::default(),
         now: we_core::time::Instant::at_minute(10),
         step_s: None,
         roller: &roller,
@@ -1070,12 +1061,12 @@ fn a_staged_act_with_a_thing_that_will_not_do_is_refused_and_leaves_nothing() {
 
 /// A staged elements act is judged by its own engine (DECISIONS 43): the water drawn and poured and the fire
 /// put out are no things of the facts, so the core refuses these plans. What fire and water do is left to the
-/// ports: the core outcome sets no state beside them and lays no fuel anywhere. Only the vessel that was
+/// ports, and the core gives nothing beside them. Only the vessel that was
 /// carried goes where it was brought, and a worn shirt that dries is not taken in the hand.
 #[test]
 fn a_staged_elements_act_passes_the_core_judge_and_leaves_the_states_to_the_ports() {
     use we_acts::outcome::MoveTo;
-    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, JudgeRules, Rolled};
+    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, Rolled};
     use we_contracts::acts::RoleFill;
     use we_contracts::scales::Role;
     let fam = MaterialFamily::elements()
@@ -1088,7 +1079,6 @@ fn a_staged_elements_act_passes_the_core_judge_and_leaves_the_states_to_the_port
     let ctx = AttemptCtx {
         cat: &cat,
         families: &reg,
-        rules: JudgeRules::default(),
         now: we_core::time::Instant::at_minute(10),
         step_s: None,
         roller: &roller,
@@ -1245,7 +1235,7 @@ fn a_staged_elements_act_passes_the_core_judge_and_leaves_the_states_to_the_port
 /// plans list steps of the hands. `el.kindle` needs a hand and is refused.
 #[test]
 fn hurt_hands_refuse_only_the_elements_acts_that_need_hands() {
-    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, JudgeRules, Rolled};
+    use we_acts::{ActsStore, AttemptCtx, Families, FixedRoller, Rolled};
     let fam = MaterialFamily::elements()
         .unwrap()
         .with_root(Stream::root(WorldSeed(5)));
@@ -1256,7 +1246,6 @@ fn hurt_hands_refuse_only_the_elements_acts_that_need_hands() {
     let ctx = AttemptCtx {
         cat: &cat,
         families: &reg,
-        rules: JudgeRules::default(),
         now: we_core::time::Instant::at_minute(10),
         step_s: None,
         roller: &roller,

@@ -167,7 +167,7 @@ impl NameService {
     }
 
     /// \[NEW\] The first variant of the request whose given name nobody in `taken` (lower case) has, and that
-    /// variant. When all `UNIQUE_MAX_VARIANTS` are taken: the last one, as `person_names_unique` does.
+    /// variant (s05 8.6: no two living siblings share a given name). When all `UNIQUE_MAX_VARIANTS` are taken: the last.
     pub fn person_name_apart(
         &self,
         tree: &LanguageTree,
@@ -184,38 +184,6 @@ impl NameService {
                 return Ok((r.variant, rec));
             }
         }
-    }
-
-    /// \[NEW\] Full person names unique within a scope (s05 8.6: no two living siblings share a given name).
-    /// Requests are resolved in key order; a request whose given name (the `Given` part, or the whole name
-    /// of a single-word name) is taken advances its variant, up to `UNIQUE_MAX_VARIANTS`. Results come back
-    /// in input order.
-    pub fn person_names_unique(
-        &self,
-        tree: &LanguageTree,
-        reqs: &[PersonNameRequest],
-    ) -> Result<Vec<Arc<NameRecord>>, NameError> {
-        let mut order: Vec<usize> = (0..reqs.len()).collect();
-        order.sort_by(|&a, &b| reqs[a].key.cmp(&reqs[b].key).then(a.cmp(&b)));
-        let mut taken: BTreeSet<String> = BTreeSet::new();
-        let mut out: Vec<Option<Arc<NameRecord>>> = vec![None; reqs.len()];
-        for i in order {
-            let mut chosen = None;
-            for v in 0..UNIQUE_MAX_VARIANTS {
-                let mut r = reqs[i].clone();
-                r.variant = r.variant.saturating_add(v);
-                let rec = self.person_name(tree, &r)?;
-                let k = rec.given().to_lowercase();
-                let fresh = !taken.contains(&k);
-                chosen = Some(rec);
-                if fresh {
-                    taken.insert(k);
-                    break;
-                }
-            }
-            out[i] = chosen;
-        }
-        Ok(out.into_iter().flatten().collect())
     }
 }
 

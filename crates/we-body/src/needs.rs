@@ -304,13 +304,13 @@ pub struct StepLosses {
     pub met: f64,
     pub sweat_ml: f64,
     pub vomit: u32,
-    pub diarrhea: u32,
     pub diuresis_ml: f64,
     /// Insensible loss of the step from the thermal model, ml (None = use the norm).
     pub insensible_ml: Option<f64>,
     /// \[NEW\] 8.10 extra energy demand, kcal/day.
     pub extra_kcal_day: f64,
-    /// \[NEW\] Water an adult loses in a food poisoning over the step, ml; a smaller body loses less.
+    /// \[NEW\] Water a human adult loses over the step by the bowel, ml (an illness, a food poisoning); a smaller body
+    /// loses less.
     pub purge_ml: f64,
 }
 
@@ -359,11 +359,10 @@ impl Reserves {
         let k = self.mass_k;
         k * tbw_l(self.kg0 / k, self.cm / math::cbrt(k), self.age, self.sex)
     }
-    /// The water of this body over that of the adult the losses in a sickness are told for, at most 1: a child loses the
-    /// same share of its water as an adult does.
+    /// The water of this body over that of the human adult the losses in a sickness are told for: a child, or a body of
+    /// a small species, loses the same share of its water as he does. At most what the adult of its species has.
     fn loss_share(&self) -> f64 {
-        let adult = self.mass_k * tbw_l(70.0, 175.0, 30.0, self.sex);
-        (self.tbw0_l / adult).min(1.0)
+        (self.tbw0_l / tbw_l(70.0, 175.0, 30.0, self.sex)).min(self.mass_k.max(1.0))
     }
     /// Water norm of the mass now, ml/day: that of a human of the same build (`water_norm_for`), by Kleiber's law.
     pub(crate) fn norm_of(&self) -> f64 {
@@ -406,10 +405,6 @@ impl Reserves {
     /// (requests/we-sim.md 12: the daily intake a ration must still supply).
     pub fn owed_kcal(&self) -> f64 {
         (-self.store_kcal - self.gut_kcal).max(0.0)
-    }
-    /// \[NEW\] Water still owed, ml: the deficit less the water already in the gut.
-    pub fn owed_water_ml(&self) -> f64 {
-        (self.water_def_ml - self.gut_ml).max(0.0)
     }
     /// \[NEW\] Dehydration as the person feels it: the deficit less the water already in the gut.
     /// Drinking quenches thirst before the water is absorbed (pre-absorptive satiation: oral and
@@ -468,11 +463,6 @@ impl Reserves {
         self.bmr() / EARTH_DAY_MIN * minutes
             + (met - 1.0).max(0.0) * self.kg * math::powf(self.mass_k, -0.25) * minutes / 60.0
             + extra_kcal_day / EARTH_DAY_MIN * minutes
-    }
-    /// \[NEW\] Water the norm turns over in `minutes` world minutes, ml: the water norm per Earth day
-    /// (the resting loss of `step` when the thermal model gives no insensible loss).
-    pub fn norm_water_ml(&self, minutes: f64) -> f64 {
-        self.ml_per_min() * minutes.max(0.0)
     }
     /// BMR minutes owed.
     pub fn owed_min(&self) -> f64 {
@@ -623,7 +613,7 @@ impl Reserves {
         p: &BodyParams,
     ) -> (Vec<BodyEventKind>, Option<DeathCause>) {
         // The conservation rule depends on the deficit, so long steps are cut into LEDGER_CHUNK_MIN
-        // pieces (losses spread evenly; episode counts go to the first piece).
+        // pieces, and all the losses are spread evenly over them.
         let n = (minutes / LEDGER_CHUNK_MIN).ceil().max(1.0);
         if n <= 1.0 {
             let (kcal, ml) = (self.gut_kcal, self.gut_ml);
@@ -648,12 +638,11 @@ impl Reserves {
             let part = StepLosses {
                 met: loss.met,
                 sweat_ml: loss.sweat_ml * k,
-                vomit: if i == 0 { loss.vomit } else { 0 },
-                diarrhea: if i == 0 { loss.diarrhea } else { 0 },
+                vomit: 0,
                 diuresis_ml: loss.diuresis_ml * k,
                 insensible_ml: loss.insensible_ml.map(|x| x * k),
                 extra_kcal_day: loss.extra_kcal_day,
-                purge_ml: loss.purge_ml * k,
+                purge_ml: (loss.purge_ml + p.cfg.vomit_ml * f64::from(loss.vomit)) * k,
             };
             let (e, d) = self.step_once(minutes * k, &part, day_min, p, kcal, ml);
             ev.extend(e);
@@ -706,10 +695,7 @@ impl Reserves {
         let out = water
             + loss.sweat_ml
             + loss.diuresis_ml
-            + self.loss_share()
-                * (p.cfg.vomit_ml * f64::from(loss.vomit)
-                    + p.cfg.diarrhea_ml * f64::from(loss.diarrhea)
-                    + loss.purge_ml);
+            + self.loss_share() * (p.cfg.vomit_ml * f64::from(loss.vomit) + loss.purge_ml);
         self.water_def_ml = (self.water_def_ml + out - ml_abs).max(0.0);
         // events
         let pct = self.dehydration_pct();
@@ -1058,14 +1044,12 @@ mod tests {
     fn a_drink_quenches_felt_thirst_before_absorption() {
         let mut r = res();
         r.water_def_ml = 2100.0;
-        assert_eq!(r.owed_water_ml(), 2100.0);
         // Thirsty: drinks a full bout, more than a glass.
         assert_eq!(r.drink_to_satiety_ml(250.0), DRINK_BOUT_MAX_ML);
         r.drink(1000.0, false);
         assert_eq!(r.water_def_ml, 2100.0, "the gut has not absorbed it yet");
         assert!((r.felt_dehydration_pct() - 1100.0 / 1000.0 / r.kg0 * 100.0).abs() < 1e-9);
         assert!(r.felt_dehydration_pct() < r.dehydration_pct());
-        assert_eq!(r.owed_water_ml(), 1100.0);
         // Not thirsty: the verb's own sip.
         r.water_def_ml = 0.0;
         r.gut_ml = 0.0;

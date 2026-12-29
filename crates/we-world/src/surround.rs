@@ -149,8 +149,8 @@ fn under_water(land: &GroundAt, wade: WadeLevel) -> GroundAt {
 }
 
 /// The point inside the place (w3 3.6.1): outdoors it is the outside point (plus the water of a
-/// water place, which is then the ground stood on); indoors the air is the outside air without wind
-/// or precipitation, the natural light is the outside light times the daylight factor, the floor is
+/// water place, which is then the ground stood on); indoors there is no wind and no precipitation (its air is told by
+/// `in_room`), the natural light is the outside light times the daylight factor, the floor is
 /// dry and good. The day predicate stays the outside one (one formula of day for the whole engine).
 pub fn inside_point(out: &EnvPoint, light: Light, water: Option<WaterAt>) -> EnvPoint {
     let mut e = out.clone();
@@ -176,6 +176,16 @@ pub fn inside_point(out: &EnvPoint, light: Light, water: Option<WaterAt>) -> Env
         e.water = water;
     }
     e
+}
+
+/// The air of a room at an indoor point, as every body, act and thing under this roof has it (`we_sim::air::air_at`).
+pub fn in_room(e: &mut EnvPoint, air: &we_contracts::body::BodyEnv) {
+    let Some(c) = air.air_c.filter(|c| c.is_finite() && e.indoors) else {
+        return;
+    };
+    e.air_c = c;
+    e.feels_like_c = Some(c);
+    e.humidity = air.rh.map(|r| r.clamp(0.0, 1.0)).or(e.humidity);
 }
 
 /// Flood water over a point, out of doors or on a floor. It is the ground stood on when it is deeper than the water of the place.

@@ -336,16 +336,19 @@ pub fn can_get_at(cx: &Cx, st: &FightState, e: ActorId, a: ActorId) -> bool {
     }
 }
 
-/// \[NEW\] Somebody threatens him now: a foe who is awake, in the fight, not in panic himself, and can get at him.
+/// \[NEW\] `e` threatens `a` now: a foe who is awake, in the fight, not in panic himself, and can get at him.
+pub fn menaces(cx: &Cx, st: &FightState, e: ActorId, a: ActorId) -> bool {
+    e != a
+        && cx.ctx.bonds.foe(st, a, e)
+        && able(cx, st, e)
+        && !out_of_it(st, e)
+        && !st.has_status(e, FightStatus::Panic)
+        && can_get_at(cx, st, e, a)
+}
+
+/// \[NEW\] Somebody threatens him now.
 pub fn menaced(cx: &Cx, st: &FightState, a: ActorId) -> bool {
-    st.bodies.keys().any(|e| {
-        *e != a
-            && cx.ctx.bonds.foe(st, a, *e)
-            && able(cx, st, *e)
-            && !out_of_it(st, *e)
-            && !st.has_status(*e, FightStatus::Panic)
-            && can_get_at(cx, st, *e, a)
-    })
+    st.bodies.keys().any(|e| menaces(cx, st, *e, a))
 }
 
 /// \[NEW\] `a` will not strike `e`: he is closer to him than the blow threatened is heavy, or the other cannot harm him

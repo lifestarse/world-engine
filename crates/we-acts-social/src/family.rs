@@ -18,7 +18,6 @@ use we_acts::outcome::MoveTo;
 use we_acts::{
     ActEffect, ActFamily, ActRuling, ClassDef, Facts, FamilyId, Plan, Prim, StepBind, StepTemplate,
 };
-use we_contracts::acts::RoleFill;
 use we_contracts::effect::OffenceKind;
 use we_contracts::effect::TraceKind;
 use we_contracts::keys::{ClassId, TraceKey};
@@ -53,12 +52,6 @@ pub struct ClassMeta {
     /// return). In any class a plain hand-over of someone else's thing keeps its owner (the core outcome
     /// sees to that); a trade ('exchange': sell, barter, buy) always passes it (s13 6.3.3).
     pub keep_owner: bool,
-    /// The actor is the buyer, so the thing comes to him and is his (s13 6.3.3), when it is the named
-    /// seller's (see 'purchase'). The core 'exchange' step knows only the giving side of a trade.
-    pub to_actor: bool,
-    /// The actor sells the thing: when it is somebody else's, the sale is a theft from the owner (s13 6.3.5;
-    /// see 'theft_by_sale'). The core qualification has no rule for 'exchange'.
-    pub sells: bool,
     /// Plain going on foot (walk, travel, approach, retreat, carry): not rolled, who can walk arrives (owner,
     /// 26 Dec 2026).
     pub on_foot: bool,
@@ -77,8 +70,6 @@ impl ClassMeta {
             traces: Vec::new(),
             fine: false,
             keep_owner: false,
-            to_actor: false,
-            sells: false,
             on_foot: false,
         }
     }
@@ -192,62 +183,6 @@ pub(crate) fn keeps_owner(c: crate::things::XCls) -> bool {
     matches!(c, C::Give | C::Lend | C::Return)
 }
 
-/// The entity a frame names in a role.
-fn role_entity(plan: &Plan, r: Role) -> Option<&Ent> {
-    match plan.frame.roles.get(&r) {
-        Some(RoleFill::Entity(e)) => Some(e),
-        _ => None,
-    }
-}
-
-/// The thing the buyer 'me' gets by a class-table purchase (s13 6.3.1 'source_here', 'seller_has').
-/// Err: the role that has nothing to give, so there is no purchase: 'Recipient' when the frame names no
-/// person as the seller (the goods of a shop are not in the generic facts), 'Patient' when the thing is
-/// not a named seller's. The generic facts tell the owner of a thing and not who holds it, so "the seller
-/// has it" is read as "it is his".
-fn purchase<'p>(
-    plan: &'p Plan,
-    facts: &Facts,
-    me: Option<we_core::id::ActorId>,
-) -> Result<&'p Ent, Role> {
-    let sellers: Vec<_> = [Role::Recipient, Role::Source]
-        .into_iter()
-        .filter_map(|r| role_entity(plan, r)?.actor())
-        .filter(|a| Some(*a) != me)
-        .collect();
-    if sellers.is_empty() {
-        return Err(Role::Recipient);
-    }
-    let thing = role_entity(plan, Role::Patient).ok_or(Role::Patient)?;
-    let owner = facts.entity(thing).and_then(|e| e.owner);
-    if owner.is_some_and(|o| sellers.contains(&o)) {
-        Ok(thing)
-    } else {
-        Err(Role::Patient)
-    }
-}
-
-/// The theft in a class-table sale (s13 6.3.5, 'things::offences_of'): the actor sells a thing that is
-/// somebody else's. The owner who gets his own thing back, or who agreed to the sale, is no victim.
-fn theft_by_sale(plan: &Plan, facts: &Facts) -> Option<we_acts::Offence> {
-    let named = role_entity(plan, Role::Patient)?;
-    let thing = facts.entity(named)?;
-    let owner = thing.owner.filter(|_| !thing.mine)?;
-    let buyer = role_entity(plan, Role::Recipient).and_then(Ent::actor);
-    let fair =
-        facts.myself() == Some(owner) || buyer == Some(owner) || facts.consent.contains(&owner);
-    let item = if let Ent::Item(i) = named {
-        Some(*i)
-    } else {
-        None
-    };
-    (!fair).then_some(we_acts::Offence {
-        kind: OffenceKind::Stole,
-        victim: owner,
-        item,
-    })
-}
-
 /// Things-and-exchange class primitives.
 fn things_prims(c: crate::things::XCls) -> &'static [Prim] {
     use crate::things::XCls as C;
@@ -308,6 +243,7 @@ impl SocialFamily {
                 atus,
                 needs: Vec::new(),
                 contact_offence: offence,
+                plain: m.on_foot,
             });
             meta.insert(class_id, m);
         }
@@ -435,8 +371,6 @@ impl SocialFamily {
                 m.speech = k.pre.contains(&XPre::Speech);
                 m.beast_form = !k.pre.contains(&XPre::Trade);
                 m.keep_owner = keeps_owner(*c);
-                m.to_actor = matches!(c, XCls::Buy);
-                m.sells = matches!(c, XCls::Sell);
                 let offence = matches!(c, XCls::Steal).then_some(OffenceKind::Stole);
                 Ok((
                     c.key().to_string(),
@@ -644,6 +578,11 @@ impl ActFamily for SocialFamily {
             .and_then(|me| self.stage.get(me, &plan.frame.cls))
             .is_some_and(|s| s.alone())
     }
+    fn owns_outcome(&self, plan: &Plan, actor: we_core::id::ActorId) -> bool {
+        self.stage
+            .get(actor, &plan.frame.cls)
+            .is_some_and(|s| s.makes_outcome())
+    }
     fn judge_extra(&self, plan: &Plan, facts: &Facts, core: &ActRuling) -> Option<ActRuling> {
         let m = self.meta.get(&plan.frame.cls)?;
         if !core.ok {
@@ -677,41 +616,19 @@ impl ActFamily for SocialFamily {
         if m.fine && !sp.fine {
             return Some(ActRuling::refuse(RefuseReason::SpeciesCannot, None));
         }
-        // The typed engine judges the seller of a staged purchase itself.
-        if m.to_actor && staged.is_none() {
-            if let Err(role) = purchase(plan, facts, facts.myself()) {
-                return Some(ActRuling::refuse(RefuseReason::ThingNone, Some(role)));
-            }
-        }
         // Legs that do not carry him: the reason of the Go move. The staged engine asks for the legs itself.
         if m.on_foot && staged.is_none() && facts.body.speed_m_s.is_some_and(|v| v <= 0.0) {
             return Some(ActRuling::refuse(RefuseReason::BodyPosture, None));
         }
         let mut r = core.clone();
-        if m.on_foot {
-            r.skill = None;
-            r.difficulty = Difficulty::Average;
-        }
         if let Some(s) = m.skill {
             r.skill = Some(s);
             r.difficulty = m.difficulty;
-        }
-        // A staged sale carries the offences of the typed engine.
-        if m.sells && staged.is_none() {
-            r.quals
-                .extend(theft_by_sale(plan, facts).filter(|o| !core.quals.contains(o)));
         }
         if let Some(s) = &staged {
             if let Some((skill, difficulty)) = s.check() {
                 r.skill = Some(skill);
                 r.difficulty = difficulty;
-            }
-            // The typed engine tags its own offences; the core would call a purchase a theft.
-            if matches!(
-                s,
-                Staged::Things { .. } | Staged::Knowledge { .. } | Staged::Talk { .. }
-            ) {
-                r.quals.clear();
             }
         }
         Some(r)
@@ -785,50 +702,7 @@ impl ActFamily for SocialFamily {
         let Some(m) = self.meta.get(&plan.frame.cls) else {
             return;
         };
-        if m.keep_owner {
-            // 'transfer_possession' passes the ownership of the actor's own thing; this class does not.
-            out.retain(|e| !matches!(e, ActEffect::OwnerChange { .. }));
-        }
-        if let Some(thing) = role_entity(plan, Role::Patient).filter(|_| m.to_actor) {
-            // The core 'exchange' handed the thing to the seller: the wrong way round for a purchase.
-            out.retain(|e| !matches!(e, ActEffect::MoveEntity { entity, .. } | ActEffect::OwnerChange { entity, .. } if entity == thing));
-        }
         if let Some(s) = self.stage.remove(actor, &plan.frame.cls) {
-            // The typed engine tells the whole result: what the core steps of the class guessed goes.
-            match &s {
-                Staged::Things { .. } | Staged::Knowledge { .. } => out.retain(|e| {
-                    matches!(
-                        e,
-                        ActEffect::Time { .. }
-                            | ActEffect::SkillUsed { .. }
-                            | ActEffect::Signal { .. }
-                    )
-                }),
-                Staged::Talk { .. } => out.retain(|e| {
-                    !matches!(
-                        e,
-                        ActEffect::Obligation { .. }
-                            | ActEffect::MoveEntity { .. }
-                            | ActEffect::OwnerChange { .. }
-                    )
-                }),
-                // The rite itself does to the remains what is done to them.
-                Staged::Paf { f, .. }
-                    if crate::paf::class(&f.cls)
-                        .is_some_and(|c| c.patient == crate::paf::PatientKind::Corpse) =>
-                {
-                    out.retain(|e| {
-                        !matches!(
-                            e,
-                            // The words over him are told to nobody who could hear them.
-                            ActEffect::MoveEntity { .. }
-                                | ActEffect::Drop { .. }
-                                | ActEffect::Signal { .. }
-                        )
-                    })
-                }
-                _ => {}
-            }
             // The world applies all rows of a things act as one batch, from the typed outcome.
             let whole = matches!(&s, Staged::Things { .. });
             let run = s.run_at(degree);
@@ -859,20 +733,11 @@ impl ActFamily for SocialFamily {
             self.stage.finish(actor, &plan.frame.cls, run);
             return;
         }
+        if m.keep_owner {
+            // 'transfer_possession' passes the ownership of the actor's own thing; this class does not.
+            out.retain(|e| !matches!(e, ActEffect::OwnerChange { .. }));
+        }
         if degree.value() >= 1 {
-            // 'judge_extra' refuses a purchase that is none; without that ruling it still moves nothing.
-            if m.to_actor {
-                if let Ok(thing) = purchase(plan, facts, Some(actor)) {
-                    out.push(ActEffect::MoveEntity {
-                        entity: thing.clone(),
-                        to: MoveTo::WithActor(actor),
-                    });
-                    out.push(ActEffect::OwnerChange {
-                        entity: thing.clone(),
-                        to: Ent::Actor(actor),
-                    });
-                }
-            }
             for (t, life) in &m.traces {
                 out.push(ActEffect::Trace {
                     place: facts.place.id,
@@ -906,7 +771,7 @@ pub fn lower_trace(t: &Trace) -> Option<ActEffect> {
 /// hand (a stake, a purchase) goes with the pipeline's effects, in order with its owner change.
 ///
 /// These rows also stay in the typed outcome (None), because an 'ActEffect' would cut them short or put
-/// them in the wrong store (the rules of 'contract::lower_one_in'):
+/// them in the wrong store (the rules of 'contract::lower_one'):
 /// - a state that carries values (who stole it, which rope ties it): 'StateChange' holds only the key;
 /// - a flag of an actor (in_water, swept): he has several at once, and the open-state store that
 ///   'StateChange' ends in keeps one key per entity;
@@ -951,6 +816,15 @@ pub fn lower_act(e: &SocEffect) -> Option<ActEffect> {
             slot,
             ..
         } if matches!(slot.as_deref(), None | Some("hand")) => ActEffect::MoveEntity {
+            entity: item.clone(),
+            to: MoveTo::At(to.clone()),
+        },
+        SocEffect::Item {
+            item: item @ Ent::Item(_),
+            to: to @ (Ent::Item(_) | Ent::Place(_)),
+            slot: None,
+            ..
+        } => ActEffect::MoveEntity {
             entity: item.clone(),
             to: MoveTo::At(to.clone()),
         },

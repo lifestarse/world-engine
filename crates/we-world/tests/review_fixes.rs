@@ -44,7 +44,7 @@ fn open_talk(e: &mut Engine<MemStore>, key: &str, cast: &[PersonId], max: u32) -
         .god()
         .state()
         .whereabouts
-        .place_of(ActorId::Person(cast[0]))
+        .bound_for(ActorId::Person(cast[0]))
         .unwrap();
     e.open_scene(SceneSpec {
         key: SceneKey::new(key).unwrap(),

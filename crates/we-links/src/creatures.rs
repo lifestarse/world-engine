@@ -1,179 +1,39 @@
-//! Creatures in the scene (w2 3.11, link_creatures): the creature.react port, the lookup and patch
-//! API over the scene's beasts, and the reaction step.
+//! Creatures in the scene (w2 3.11, link_creatures): the lookup and patch API over the scene's beasts, and
+//! the reaction step.
 
 use crate::error::LinkResult;
-use crate::geom;
-use crate::ids::{LinkId, PortFail, PortId};
-use crate::registry::{Link, PortCall, PortFn, PortReply, Primitive};
+use crate::ids::LinkId;
+use crate::registry::Link;
 use crate::scene::{BeastInfo, Moves, Scene, SceneEvent, SceneEventKind};
 use we_contracts::fight::SpeciesCard;
-use we_core::id::{ActorId, ItemId};
+use we_core::id::ActorId;
 
-/// Share of its own mass that a beast without a row of its species takes at once // [unverified]
-const STOMACH_SHARE: f64 = 0.1;
-
-/// Primitives that feed a creature (w2 3.11).
-pub const FEED_PRIMS: [&str; 3] = ["transfer_possession", "place", "ingest"];
-/// Primitives that touch a creature (w2 3.11).
-pub const TOUCH_PRIMS: [&str; 7] = [
-    "strike",
-    "grasp",
-    "bind",
-    "throw",
-    "cut",
-    "body_contact",
-    "control_creature",
-];
-
-/// Reaction of a creature to what a person does near it.
+/// Reaction of a creature to a person near it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Reaction {
-    Eat,
     Stay,
     Attack,
     Flee,
 }
 
-impl Reaction {
-    /// Code of the reaction in a port reply ('reaction' datum).
-    pub fn code(self) -> f64 {
-        match self {
-            Reaction::Stay => 0.0,
-            Reaction::Flee => 1.0,
-            Reaction::Eat => 2.0,
-            Reaction::Attack => 3.0,
-        }
-    }
-}
-
-/// The reaction rule (w2 3.11 creature.react), in order: a feeding primitive and (tame or hungry)
-/// -> eat; tame / restrained / trapped -> stay; a hungry predator that eats humans -> attack; a
-/// touching primitive or the person inside the flight distance -> flee; else stay.
-pub fn react(s: &Scene, beast: ActorId, to: ActorId, prim: Option<&str>) -> Option<Reaction> {
+/// The reaction rule (w2 3.11 creature.react), in order: tame / restrained / trapped -> stay; a hungry
+/// predator that eats humans -> attack; the person inside the flight distance -> flee; else stay.
+pub fn react(s: &Scene, beast: ActorId, to: ActorId) -> Option<Reaction> {
     let b = s.actor(beast)?;
     let info = b.beast.as_ref()?;
     if !b.alive {
         return None;
     }
-    let hungry = info.full_min <= s.minute;
-    if prim.is_some_and(|p| FEED_PRIMS.contains(&p)) && (info.tame || hungry) {
-        return Some(Reaction::Eat);
-    }
     if info.tame || info.restrained || info.trapped {
         return Some(Reaction::Stay);
     }
-    if info.carnivore && hungry && info.eats_humans {
+    if info.carnivore && info.full_min <= s.minute && info.eats_humans {
         return Some(Reaction::Attack);
     }
-    let near = s.dist(beast, to).is_some_and(|d| d <= info.flee_m);
-    if prim.is_some_and(|p| TOUCH_PRIMS.contains(&p)) || near {
+    if s.dist(beast, to).is_some_and(|d| d <= info.flee_m) {
         return Some(Reaction::Flee);
     }
     Some(Reaction::Stay)
-}
-
-/// Flight of a creature from a person: away by speed (m/min) x step_s / 60, clamped to the arena;
-/// marked fled. Returns whether it moved.
-pub fn flee_from(s: &mut Scene, beast: ActorId, from: ActorId) -> bool {
-    let (Some(p), Some(q)) = (s.pos(beast), s.pos(from)) else {
-        return false;
-    };
-    let Some(speed) = s
-        .actor(beast)
-        .and_then(|b| b.beast.as_ref())
-        .map(|i| i.speed_m_min)
-    else {
-        return false;
-    };
-    let np = geom::clamp_arena(geom::away(p, q, speed * s.step_s / 60.0), s.side_m);
-    s.set_pos(beast, np);
-    if let Some(i) = s.actor_mut(beast).and_then(|b| b.beast.as_mut()) {
-        i.fled = true;
-    }
-    np != p
-}
-
-/// Energy in a thing, kcal per kg: by the make-up row of its spec; a whole dead body has no row, its matter
-/// is that of a body with the common fat share. 0 for what feeds nobody.
-fn kcal_per_kg(s: &Scene, spec: &str, kg: f64) -> f64 {
-    use we_contracts::{lump, makeup};
-    if !matches!(spec, "carcass" | "body") {
-        return makeup::kcal_per_kg(spec);
-    }
-    let was = lump::Was {
-        species: None,
-        person: None,
-    };
-    let fat = kg * makeup::data().bodies.beast_fat;
-    lump::Lump::of_body(kg, fat, 0.0, None, s.start, was).map_or(0.0, |l| l.kcal() / kg)
-}
-
-/// Minutes for which a beast is full after eating of a thing: it swallows what its stomach holds, at most
-/// the whole thing, and spends the energy of that by Kleiber's law. None when one of them is not here or
-/// the beast has no mass.
-fn full_for_min(s: &Scene, beast: ActorId, thing: ItemId) -> Option<i64> {
-    let b = s.actor(beast)?;
-    let it = s.items.get(&thing)?;
-    let kg = b.sheet.mass_kg;
-    let burns = we_body::needs::kleiber_kcal_day(kg);
-    if burns.is_nan() || burns <= 0.0 {
-        return None;
-    }
-    let share = b
-        .beast
-        .as_ref()
-        .and_then(|i| i.species)
-        .and_then(|sp| {
-            we_contracts::animals::animals()
-                .iter()
-                .find(|(name, _)| fauna_species_id(s.seed, name.as_str()) == sp)
-        })
-        .map_or(STOMACH_SHARE, |(_, row)| row.stomach);
-    let eaten = it.mass_kg.min(share * kg).max(0.0);
-    let kcal = eaten * kcal_per_kg(s, &it.spec, it.mass_kg);
-    Some((kcal / burns * 1440.0).round() as i64)
-}
-
-/// creature.react: the creature is the patient (or the source); the primitive of the call is what
-/// the actor does. Reply data: 'reaction' (0 stay, 1 flee, 2 eat, 3 attack), 'moved'.
-fn port_react(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
-    let Some(beast) = c
-        .patient
-        .actor()
-        .or(c.source.actor())
-        .or(c.recipient.actor())
-    else {
-        return PortReply::fail(PortFail::NoCreature);
-    };
-    let prim = match &c.primitive {
-        Primitive::Prim(p) => Some(p.as_str()),
-        _ => None,
-    };
-    let Some(r) = react(s, beast, a, prim) else {
-        return PortReply::fail(PortFail::NoCreature);
-    };
-    let mut moved = false;
-    match r {
-        Reaction::Flee => moved = flee_from(s, beast, a),
-        Reaction::Eat => {
-            // The food is the thing named in the call; without one it stays as full as it was.
-            let until = [&c.instrument, &c.patient, &c.source]
-                .into_iter()
-                .find_map(|t| t.item())
-                .and_then(|thing| full_for_min(s, beast, thing))
-                .map(|min| s.minute + min);
-            if let (Some(until), Some(i)) =
-                (until, s.actor_mut(beast).and_then(|b| b.beast.as_mut()))
-            {
-                // A bite does not make a full beast hungry sooner.
-                i.full_min = i.full_min.max(until);
-            }
-        }
-        _ => {}
-    }
-    PortReply::done()
-        .with("reaction", r.code())
-        .with("moved", if moved { 1.0 } else { 0.0 })
 }
 
 /// Creatures on the arena near an actor, nearest first, with distances (w2 4 creatures_near).
@@ -204,16 +64,20 @@ pub fn creature_body(s: &Scene, cid: ActorId) -> Option<&we_contracts::fight::Ac
     s.actor(cid).filter(|b| b.beast.is_some()).map(|b| &b.sheet)
 }
 
-/// \[NEW\] Flight distance of a wild animal, m: 10 m x (mass / 1 kg)^(1/4), clamped to 5..80 m
-/// (larger game flushes farther; Stankowich 2008 reports flight distances rising with body size)
-/// // [unverified] coefficients
-pub fn flee_distance_m(kg: f64) -> f64 {
-    (10.0 * we_core::math::powf(kg.max(0.01), 0.25)).clamp(5.0, 80.0)
-}
-
 /// \[NEW\] A predator takes people when it is at least this share of the human anchor mass (a wolf
 /// pack hunter of 35 kg on a 70 kg man: 0.5) // [unverified]
 pub const MAN_EATER_MASS_SHARE: f64 = 0.5;
+
+/// Height of an animal by its mass, m: that of a person of the same build.
+pub fn height_m(kg: f64) -> f64 {
+    let r = kg / we_body::animals::HUMAN_ANCHOR_KG;
+    crate::geom::DEFAULT_HEIGHT_M * we_core::math::cbrt(r.max(1e-6))
+}
+
+/// Whether an animal of this mass goes for people when it is hungry.
+pub fn man_eater(predator: bool, kg: f64) -> bool {
+    predator && kg >= MAN_EATER_MASS_SHARE * we_body::animals::HUMAN_ANCHOR_KG
+}
 
 /// \[NEW\] Growth share (of the adult mass) from which a young animal runs and swims: the maturity shares
 /// 0.15 and 0.25 of s03 3.34. The fauna has no age of adulthood, so the growth curve stands in for
@@ -246,23 +110,36 @@ pub fn species_card(
     }
 }
 
-/// Temperature that sizes the fauna of the scene (w2 3.11): the open scene's air, else the
-/// point's yearly mean.
-pub fn place_t_c(s: &Scene, t_mean_c: f64) -> f64 {
-    match s.air_c() {
-        Some(t) if !s.indoors && t.is_finite() => t,
-        _ => t_mean_c,
-    }
+/// \[NEW\] The body of one animal of the fauna and its species: the one answer for a scene, a hunt and a carcass.
+/// `t_mean_c` is the yearly mean of the place. None when the species is not in the fauna or the body cannot be built.
+pub fn body_of(
+    seed: we_core::id::WorldSeed,
+    rows: &[we_body::animals::EcologyRow],
+    gravity_ms2: f64,
+    t_mean_c: f64,
+    species: &str,
+    num: u64,
+    age_y: f64,
+) -> Option<(
+    we_body::animals::AnimalSpecies,
+    we_body::animals::AnimalBody,
+)> {
+    use we_body::animals::{animal_individual, fauna, HUMAN_ANCHOR_KG};
+    let g = (gravity_ms2 / we_core::units::G0).max(0.1);
+    let sp = fauna(seed, rows, g, t_mean_c).remove(species)?;
+    let body = animal_individual(&sp, seed, num, age_y.max(0.0), HUMAN_ANCHOR_KG).ok()?;
+    Some((sp, body))
 }
 
 /// A creature of the scene from the world's fauna (w2 3.11 link_creatures: `anatomy.individual(
 /// fauna_of(seed, ANIMALS, g, t_mean)[sp], seed, id, age, human_mass)`): the species table is the
-/// we-body fauna of the ecology rows at the planet's gravity and the place temperature; the
+/// we-body fauna of the ecology rows at the planet's gravity and the yearly mean of the place (`body_of`); the
 /// individual gets its sex, mass by age (von Bertalanffy) and scatter, its natural weapons and
 /// hide; the scene actor carries a size-scaled check sheet (height by the cube root of the mass
 /// ratio) and the beast record (carnivore = predator, prey = the fauna species of its ecology row's
-/// diet, man-eater by mass, species card, flight distance by mass, speed = sprint). None when the
-/// species is not in the fauna or the individual cannot be built.
+/// diet, man-eater by mass, species card, speed = sprint). `flee_m`: the distance at which its species flees;
+/// who is not `hungry` stays fed as long as the scene lasts. None when the species is not in the fauna or the
+/// individual cannot be built.
 pub fn individual(
     s: &Scene,
     rows: &[we_body::animals::EcologyRow],
@@ -271,18 +148,15 @@ pub fn individual(
     cid: ActorId,
     num: u64,
     age_y: f64,
+    flee_m: f64,
+    hungry: bool,
     pos: we_core::geo::Xy,
 ) -> Option<crate::scene::SceneActor> {
-    use we_body::animals::{animal_individual, fauna, HUMAN_ANCHOR_KG};
-    let g = (s.gravity / we_core::units::G0).max(0.1);
-    let table = fauna(s.seed, rows, g, place_t_c(s, t_mean_c));
-    let sp = table.get(species)?;
-    let body = animal_individual(sp, s.seed, num, age_y.max(0.0), HUMAN_ANCHOR_KG).ok()?;
+    let (sp, body) = body_of(s.seed, rows, s.gravity, t_mean_c, species, num, age_y)?;
     let mut a = crate::scene::SceneActor::person(cid, pos);
-    let r = body.kg / HUMAN_ANCHOR_KG;
     a.sheet.age_years = age_y.max(0.0);
     a.sheet.mass_kg = body.kg;
-    a.sheet.height_m = crate::geom::DEFAULT_HEIGHT_M * we_core::math::cbrt(r.max(1e-6));
+    a.sheet.height_m = height_m(body.kg);
     a.sheet.sex = Some(if body.female {
         we_contracts::scales::Sex::Female
     } else {
@@ -313,18 +187,18 @@ pub fn individual(
         .flat_map(|r| &r.diet);
     a.beast = Some(BeastInfo {
         species: Some(fauna_species_id(s.seed, species)),
-        card: Some(species_card(sp, &body)),
+        card: Some(species_card(&sp, &body)),
         carnivore: sp.predator,
         prey: diet
-            .filter(|d| table.contains_key(*d))
+            .filter(|d| rows.iter().any(|r| r.name == **d))
             .map(|d| fauna_species_id(s.seed, d))
             .collect(),
-        eats_humans: sp.predator && r >= MAN_EATER_MASS_SHARE,
-        full_min: s.minute,
+        eats_humans: man_eater(sp.predator, body.kg),
+        full_min: if hungry { s.minute } else { i64::MAX },
         tame: false,
         restrained: false,
         trapped: false,
-        flee_m: flee_distance_m(body.kg),
+        flee_m,
         speed_m_min: body.sprint_m_s * 60.0,
         weapons: keys,
         hide,
@@ -390,7 +264,7 @@ impl Link for CreaturesLink {
             let Some((p, _)) = s.nearest_where(b, |x| x.beast.is_none() && x.alive) else {
                 continue;
             };
-            if react(s, b, p, None) != Some(Reaction::Attack)
+            if react(s, b, p) != Some(Reaction::Attack)
                 || s.fight.as_ref().is_some_and(|f| f.sides.contains_key(&b))
             {
                 continue;
@@ -416,9 +290,6 @@ impl Link for CreaturesLink {
             }
         }
         Ok(out)
-    }
-    fn ports(&self) -> Vec<(PortId, PortFn)> {
-        vec![(PortId::CreatureReact, port_react as PortFn)]
     }
 }
 
@@ -463,10 +334,21 @@ mod tests {
             row("tortoise", 50.0, 0.5, Medium::Land, &["grass"]),
         ];
         let id = ActorId::Creature(CreatureId(1));
-        individual(s, &rows, 10.0, species, id, 1, 5.0, Xy::new(10.0, 10.0))
-            .expect("in the fauna")
-            .beast
-            .expect("a beast")
+        individual(
+            s,
+            &rows,
+            10.0,
+            species,
+            id,
+            1,
+            5.0,
+            40.0,
+            true,
+            Xy::new(10.0, 10.0),
+        )
+        .expect("in the fauna")
+        .beast
+        .expect("a beast")
     }
 
     /// REQ-FIGHT-2: the prey of a beast is the fauna species of its ecology row's diet, and its card says

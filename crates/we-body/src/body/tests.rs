@@ -996,7 +996,7 @@ fn live_day(b: &mut Body, day_min: f64, act: &BodyAction, sleep: bool, p: &BodyP
     }
     let r = &b.needs.reserves;
     let kcal = b.spend_kcal(day_min, act) + r.owed_kcal();
-    let ml = r.norm_water_ml(day_min) + r.owed_water_ml();
+    let ml = r.water_norm_ml_day * day_min / EARTH_DAY_MIN + (r.water_def_ml - r.gut_ml).max(0.0);
     b.eat(kcal, 0.0);
     b.drink(ml, false, false, p);
     b.step(day_min * 60.0, &land(), act, &ctx, p, &mut out);
@@ -1029,10 +1029,6 @@ fn spend_kcal_is_the_ledger_debit_per_earth_minute() {
         // per Earth minute: a local day of 1130 min spends 1130/1440 of an Earth day's BMR at rest
         assert!(
             (r0.spend_kcal(day_min, 1.0, 0.0) - r0.bmr() * day_min / EARTH_DAY_MIN).abs() < 1e-9
-        );
-        assert!(
-            (r0.norm_water_ml(day_min) - r0.water_norm_ml_day * day_min / EARTH_DAY_MIN).abs()
-                < 1e-9
         );
     }
 }
@@ -2009,7 +2005,9 @@ fn the_physical_body_follows_the_ledger_mass() {
     // five days on water alone: the ledger burns tissue, and the checks body, the profile and the
     // effort state carry the mass the ledger has left
     for _ in 0..5 {
-        let ml = b.needs.reserves.norm_water_ml(day_min) + b.needs.reserves.owed_water_ml();
+        let r = &b.needs.reserves;
+        let ml =
+            r.water_norm_ml_day * day_min / EARTH_DAY_MIN + (r.water_def_ml - r.gut_ml).max(0.0);
         b.drink(ml, false, false, &p);
         b.step(
             day_min * 60.0,

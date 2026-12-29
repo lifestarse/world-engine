@@ -11,8 +11,8 @@ impl<S: EventStore> Engine<S> {
     /// that ended cleanly (and the moments before) handed back, and links write part of their
     /// fold-back straight into the world, so dropping the queued rest would leave the world half
     /// folded. The cast is released either way, and who is in panic then, from the scene or from the
-    /// daily pass, drops the old plan (`act_on_fear`). Who got off the arena or fled is behind the exit he
-    /// took, also when the scene failed; the others stay where they stand.
+    /// daily pass, drops the old plan (`act_on_fear`). Who got out by an exit is behind it already
+    /// (`go_from`); the others stay where they stand. Whom nobody plays goes on from there (`go_on`).
     pub(crate) fn close_scene(
         &mut self,
         id: SceneId,
@@ -24,7 +24,7 @@ impl<S: EventStore> Engine<S> {
         };
         let at = run.next_time().max(self.st.now);
         let pursuit = if fight_reason == Some(FightEndReason::Fled) {
-            self.pursuit_of(&run)
+            self.pursuit_of(&run, at)
         } else {
             None
         };
@@ -37,6 +37,8 @@ impl<S: EventStore> Engine<S> {
             .filter_map(|(a, x)| Some((*a, x.pos?)))
             .collect();
         let log = scene_log(&run, end, fight_reason)?;
+        // The wood of a moment that failed is in the fire before the links tell what was used up.
+        self.settle_scene_fires(&mut run.scene, at);
         let ended = {
             let mut w =
                 we_links::LinkWorld::new(&mut self.st, &mut self.link).with_oracles(&self.or);
@@ -51,6 +53,7 @@ impl<S: EventStore> Engine<S> {
                 (SCENE_FAILED, None, None)
             }
         };
+        self.settle_scene_fires(&mut run.scene, at);
         let fx = std::mem::take(&mut run.scene.effects);
         self.apply_link_effects(&fx, at);
         self.fold_gear(&run.scene, None, at);
@@ -63,12 +66,10 @@ impl<S: EventStore> Engine<S> {
             .unwrap_or_default();
         let mut cast_persons: BTreeSet<PersonId> =
             run.scene.actors.keys().filter_map(|a| a.person()).collect();
-        // The long acts of the cast end with the scene: outside a scene no clock advances them.
-        let mut busy: BTreeSet<ActorId> = run.busy.keys().copied().collect();
-        busy.extend(run.scene.actors.keys().copied());
+        // A long act goes on after the scene (`daily_acts`); who got away has left it.
         self.with_open_gear(|e| {
-            for a in busy {
-                e.interrupt_acts_of(a, Some(&run), at);
+            for a in gone.keys() {
+                e.interrupt_acts_of(*a, Some(&run), at);
             }
         });
         run.busy.clear();
@@ -102,6 +103,7 @@ impl<S: EventStore> Engine<S> {
                 self.st.whereabouts.set_pos(a, Some(p));
             }
         }
+        self.settle_beasts(&run, &BTreeMap::new(), |_| None, at, true);
         self.st.scenes.remove(id);
         // Only the decisions of this scene's cast are void; controllers in other open scenes
         // keep the decision they already gave.
@@ -121,7 +123,65 @@ impl<S: EventStore> Engine<S> {
         if let Some(p) = pursuit {
             self.open_pursuit(p);
         }
+        self.go_on(&run, at);
         Ok(())
+    }
+
+    /// \[NEW\] Where somebody goes who got away: home, or from there out of the way (`SiteGraph::way_off`). `from`: what he
+    /// ran from; `here`: where he is.
+    pub(super) fn refuge(&self, pid: PersonId, from: PlaceId, here: PlaceId) -> Option<PlaceId> {
+        let g = self.graphs.get(&self.st.people.get(pid)?.core.site)?;
+        let home = g.home_of.get(&pid).copied();
+        home.filter(|h| *h != from && *h != here)
+            .or_else(|| g.way_off(here))
+    }
+
+    /// \[NEW\] After a scene nobody stands where it left him: who got away goes home, and whom it took in on his way goes on
+    /// with it. Who is played decides for himself, and so does the pursuit for those it holds.
+    fn go_on(&mut self, run: &SceneRun, at: Instant) {
+        let here = run.spec.place;
+        let mut ways: BTreeMap<PersonId, (PlaceId, Option<PlaceId>)> = BTreeMap::new();
+        for (a, to) in &run.bound {
+            if let Some(pid) = a.person() {
+                ways.insert(pid, (here, Some(*to)));
+            }
+        }
+        if !run.scene.indoors {
+            for pid in run.scene.actors.keys().filter_map(|a| a.person()) {
+                let fled = run.scene.fight.as_ref().is_some_and(|f| {
+                    f.has_status(
+                        ActorId::Person(pid),
+                        we_contracts::scales::FightStatus::Fled,
+                    )
+                });
+                if fled {
+                    ways.insert(pid, (here, self.refuge(pid, here, here)));
+                }
+            }
+        }
+        for (a, w) in &run.away {
+            if let Some(pid) = a.person() {
+                ways.insert(pid, (w.place, self.refuge(pid, here, w.place)));
+            }
+        }
+        for (pid, (from, to)) in ways {
+            let a = ActorId::Person(pid);
+            let up = self.st.people.get(pid).is_some_and(|p| {
+                let b = p.body.as_ref();
+                p.core.alive
+                    && p.scene_held.is_none()
+                    && b.is_some_and(|b| b.vit.conscious() && !b.asleep())
+            });
+            let there = self.st.whereabouts.place_at(a, self.st.now) == Some(from);
+            let kept = we_sim::law::in_custody(&self.st, pid)
+                || we_sim::marks::held_fast(&self.st, pid, self.st.now).is_some();
+            if let Some(to) = to.filter(|to| up && there && !kept && *to != from) {
+                if !self.driven(pid) {
+                    // Without a way he stays; `set_out` has written the gap.
+                    let _ = self.set_out(pid, to, at);
+                }
+            }
+        }
     }
 
     /// Lays down as matter the body of somebody who died in the scene, where the scene left him; `stood`: the
@@ -165,6 +225,8 @@ impl<S: EventStore> Engine<S> {
                     if due {
                         let (site, water, at) = (r.site, r.water, r.next_time());
                         we_links::hazards::refresh(&mut r.scene, &self.st, &self.or, at.min(now));
+                        we_links::fire::refresh(&mut r.scene, &self.st);
+                        we_links::fire::acts::refresh_rooms(&mut r.scene, &self.st, at.min(now));
                         let mut c = std::mem::take(&mut r.envc);
                         self.refresh_env(&mut r.scene, site, water, &mut c, at);
                         r.envc = c;
@@ -177,6 +239,7 @@ impl<S: EventStore> Engine<S> {
                         self.arrivals(id);
                         self.passers_by(id);
                         self.guard_comes(id);
+                        self.beasts_come(id);
                     }
                 }
                 let Some(run) = self.scenes.get_mut(&id) else {
@@ -253,15 +316,19 @@ impl<S: EventStore> Engine<S> {
         if let Some(to) = to {
             crate::engine::place_now(&mut self.st, a, to);
         }
-        self.st.marks.end_contacts(a);
+        self.st.end_contacts(a, at);
         self.st.marks.forced.remove(&a);
-        self.acts_ext.router.cancel(a);
+        let left = self.act_left_min(pid);
+        if left.is_none() {
+            self.acts_ext.router.cancel(a);
+        }
         let old = self.st.people.get(pid).map(|p| p.plan.busy_until);
         let mut since = None;
         if let Some(p) = self.st.people.get_mut(pid) {
             p.scene_held = None;
             since = p.held_since.take();
-            p.plan.busy_until = p.plan.busy_until.max(at.minute().0);
+            let until = at.minute().0.saturating_add(left.unwrap_or(0));
+            p.plan.busy_until = p.plan.busy_until.max(until);
         }
         self.st.schedule_wake(pid, old);
         if let Some(since) = since {

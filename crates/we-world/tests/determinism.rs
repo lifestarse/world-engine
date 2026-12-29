@@ -376,7 +376,6 @@ fn the_world_lives_people_eat_work_sleep_talk_and_the_weather_changes() {
         "no mind event in ten days"
     );
     // Nobody is killed by ordinary life at home: the home is a livable place.
-    assert!(!e.god().harsh_home());
     assert_eq!(
         alive(&e),
         before,

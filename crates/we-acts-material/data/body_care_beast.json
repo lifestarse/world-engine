@@ -197,6 +197,7 @@
   ]
  },
  "shake_off": {
+  "own_result": true,
   "atus": "010201",
   "group": "beast",
   "species": "fur",
@@ -522,6 +523,7 @@
   ]
  },
  "scratch": {
+  "own_result": true,
   "atus": "010201",
   "group": "beast",
   "species": "any",

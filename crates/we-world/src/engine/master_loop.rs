@@ -151,11 +151,13 @@ impl<S: EventStore> Engine<S> {
             }
             let next = self.next_instant(target);
             let left = self.st.now;
+            let beside = self.company();
             if self.advance_world(next) && !self.ended {
                 // Somebody came to another settlement: it is in focus and has its graph before he is asked there.
                 self.reassign_lod();
                 self.refresh_places();
             }
+            self.comings(beside);
             self.law_falls_due(left);
             self.grid_hooks(next);
             if !many {
@@ -258,6 +260,15 @@ impl<S: EventStore> Engine<S> {
                 next = t;
             }
         }
+        // The end of a long act: he is busy until then.
+        for p in self.st.acts.procs_of(None, None, true) {
+            let p = p.actor.person().and_then(|p| self.st.people.get(p));
+            let ends = p.filter(|p| p.scene_held.is_none());
+            let ends = ends.map(|p| Instant::at_minute(p.plan.busy_until));
+            if let Some(t) = ends.filter(|t| *t > now) {
+                next = next.min(t);
+            }
+        }
         // Every arrival is a fixed instant, also that of a person on autopilot.
         if let Some(t) = we_sim::daily::road::next_arrival(&self.st, now) {
             next = next.min(t);
@@ -280,6 +291,12 @@ impl<S: EventStore> Engine<S> {
             if let Some(t) = s.defer_until {
                 if t > now && t < next {
                     next = t;
+                }
+            }
+            // Who only waits is met at the minute somebody can come to him or speak to him.
+            if s.waiting && !s.by_npc() && !s.died {
+                if let Some(t) = we_sim::agents::next_call(&self.st, s.person, now) {
+                    next = next.min(t);
                 }
             }
             // A controlled person becomes free: a decision point of the daily mode.
@@ -346,6 +363,14 @@ impl<S: EventStore> Engine<S> {
         self.ground_struck();
         // The fires burn up to now before anything is done to them.
         self.burn_fires(self.st.now);
+        self.hearths_near();
+        if self.matter_book().is_some() {
+            for body in we_sim::burial::burnt_pyres(&self.st) {
+                self.bring_item(body, self.st.now);
+            }
+        }
+        // The long acts come to now, before what they held back for their end lands.
+        self.daily_acts();
         self.residue_due();
         if self.ended {
             return;
@@ -356,6 +381,16 @@ impl<S: EventStore> Engine<S> {
             if let Err(err) = self.links.daily(&mut w, day.0) {
                 self.gap("world.links.daily", format!("{err:?}"));
             }
+        }
+    }
+
+    /// \[NEW\] Where a controlled person is at home the hearth burns as a real fire: he sees it, feeds it and cooks on it.
+    fn hearths_near(&mut self) {
+        let who: BTreeSet<PersonId> = self.sessions.values().map(|s| s.person).collect();
+        let homes: BTreeSet<PlaceId> = who.into_iter().filter_map(|p| self.here_now(p)).collect();
+        for home in homes {
+            let now = self.st.now;
+            we_sim::fires::hearth_out(&mut self.st, &self.or, home, now);
         }
     }
 
@@ -386,6 +421,9 @@ impl<S: EventStore> Engine<S> {
             self.refresh_places();
             self.bring_the_dead();
         }
+        if m.rem_euclid(60) == 0 {
+            self.wild_hour();
+        }
         if self.cfg.auto_scenes && m.rem_euclid(60) == 0 {
             self.auto_scenes();
         }
@@ -405,6 +443,30 @@ impl<S: EventStore> Engine<S> {
             .map(|(id, _)| id)
             .collect();
         self.milestones(&sites);
+    }
+
+    /// \[NEW\] Whether a skip of this length is far: every site is Statistical for it. Nobody lives such a skip as a
+    /// character (`bars_long_skip`). Days are lived one by one only as far back as the world layer catches days up; a
+    /// longer skip that lived them all took far more time than one of twice its length. Without a catch-up horizon the
+    /// threshold of the years stands alone. What costs time is the count of local days, so a day shorter than half a
+    /// standard one counts as that half: at most twice as many local days are lived as standard ones.
+    pub(crate) fn is_far(&self, skip: Span) -> bool {
+        let years = self
+            .cfg
+            .far_threshold_years
+            .saturating_mul(MINUTES_PER_YEAR);
+        let caught_up = i64::from(self.or.cfg.max_catchup_days).saturating_mul(STD_DAY_MINUTES);
+        let lived = if caught_up > 0 {
+            years.min(caught_up)
+        } else {
+            years
+        };
+        let most = lived.saturating_mul(2) / STD_DAY_MINUTES;
+        let days = self.st.sites.iter().map(|(_, s)| s.local_day.len.as_ms());
+        let short = days
+            .min()
+            .map(|day| Span::ms(day.saturating_mul(most)).as_minutes_floor());
+        skip.as_minutes_floor() > short.map_or(lived, |s| s.min(lived))
     }
 
     /// A long skip (ARCHITECTURE.md 7.2): scenes close, every site is demoted for the skip and
@@ -433,20 +495,7 @@ impl<S: EventStore> Engine<S> {
     /// (`seat_by_schedule`).
     pub(crate) fn long_skip(&mut self, target: Instant) -> Result<(), EngineError> {
         let from = self.st.now;
-        // Nobody lives such a skip as a character (`bars_long_skip`). Days are lived one by one only as far back as the
-        // world layer catches days up; a longer skip that lived them all took far more time than one of twice its length.
-        // Without a catch-up horizon the threshold of the years stands alone.
-        let years = self
-            .cfg
-            .far_threshold_years
-            .saturating_mul(MINUTES_PER_YEAR);
-        let caught_up = i64::from(self.or.cfg.max_catchup_days).saturating_mul(STD_DAY_MINUTES);
-        let lived = if caught_up > 0 {
-            years.min(caught_up)
-        } else {
-            years
-        };
-        let far = target.since(from).as_minutes_floor() > lived;
+        let far = self.is_far(target.since(from));
         self.emit(WorldEvent::LongSkip {
             from,
             to: target,
@@ -545,7 +594,7 @@ impl<S: EventStore> Engine<S> {
         }
         for (a, home, free) in going {
             self.st.whereabouts.relocate(a, home, None, free);
-            self.st.marks.end_contacts(a);
+            self.st.end_contacts(a, free);
         }
     }
 
@@ -554,17 +603,11 @@ impl<S: EventStore> Engine<S> {
     /// A soldier stays in the camp, a prisoner in custody, a traveller on his road, and whoever acts on past the end
     /// of the skip where he acts.
     pub(super) fn seat_by_schedule(&mut self, from: Instant) {
-        let (now, cal) = (self.st.now, we_sim::time::week_calendar(self.seed));
-        let mut seats: Vec<(PersonId, PlaceId, Option<PlaceId>)> = Vec::new();
+        let now = self.st.now;
+        let mut seats: Vec<(PersonId, PlaceId, PlaceId)> = Vec::new();
         for (pid, p) in self.st.people.iter() {
             let a = ActorId::Person(pid);
-            if !p.core.alive
-                || p.scene_held.is_some()
-                || p.ext.squad.is_some()
-                || p.on_road()
-                || p.ext.acts_from <= from
-                || we_sim::law::in_custody(&self.st, pid)
-            {
+            if p.ext.acts_from <= from {
                 continue;
             }
             // Nobody without a row, and nobody on a way.
@@ -579,26 +622,21 @@ impl<S: EventStore> Engine<S> {
             let Some(g) = self.graphs.get(&p.core.site) else {
                 continue;
             };
-            let lt = self.st.clock_of(pid).local(now);
-            let work = p
-                .econ
-                .job
-                .as_ref()
-                .filter(|j| {
-                    we_mind::person::work::on_shift(j, &cal, lt.day, lt.minute, lt.day_minutes)
-                })
-                .and_then(|j| j.place)
-                .filter(|w| g.place(*w).is_some() && !self.cannot_walk(a, now));
-            seats.push((pid, g.home_of.get(&pid).copied().unwrap_or(g.street), work));
+            let Some(to) = we_sim::agents::by_schedule(&self.st, &self.or, pid, now)
+                .filter(|to| g.place(*to).is_some())
+            else {
+                continue;
+            };
+            seats.push((pid, g.home_of.get(&pid).copied().unwrap_or(g.street), to));
         }
-        for (pid, home, work) in seats {
+        for (pid, home, to) in seats {
             let a = ActorId::Person(pid);
             self.st.whereabouts.remove(a);
             // Without a time: he was at home all the hours before, as the hazards of the skip took it.
             if let Err(e) = self.st.whereabouts.place(a, home, None, None) {
                 self.gap("world.skip.seat", format!("{pid:?}:{e}"));
-            } else if let Some(w) = work {
-                self.st.whereabouts.relocate(a, w, None, now);
+            } else if to != home {
+                self.st.whereabouts.relocate(a, to, None, now);
             }
         }
     }
@@ -715,7 +753,7 @@ impl<S: EventStore> Engine<S> {
                 continue;
             };
             let home = g.home_of.get(&pid).copied();
-            let here = self.st.whereabouts.place_of(ActorId::Person(pid));
+            let here = self.st.whereabouts.bound_for(ActorId::Person(pid));
             let known = here.is_some_and(|h| g.place(h).is_some());
             if !known || p.ext.home != home {
                 let at = if p.ext.squad.is_some() {
@@ -749,6 +787,7 @@ impl<S: EventStore> Engine<S> {
             else {
                 continue;
             };
+            let left = self.st.people.get(pid).and_then(|p| p.ext.home);
             // Another home in the new graph is no movement, so this comes before `put`.
             we_sim::hazards::register_home(
                 &mut self.st,
@@ -759,7 +798,12 @@ impl<S: EventStore> Engine<S> {
                 label,
                 address,
             );
-            let here = self.st.whereabouts.place_of(ActorId::Person(pid));
+            let lives = self.st.people.get(pid).and_then(|p| p.ext.home);
+            if let (Some(from), Some(to)) = (left, lives) {
+                let (site, now) = (g.graph.settlement, self.st.now);
+                we_sim::home_goods::move_house(&mut self.st, site, from, to, now);
+            }
+            let here = self.st.whereabouts.bound_for(ActorId::Person(pid));
             if !here.is_some_and(|h| g.place(h).is_some()) {
                 put(&mut self.st, ActorId::Person(pid), at);
             }
@@ -781,6 +825,12 @@ impl<S: EventStore> Engine<S> {
             .collect();
         self.use_graphs(graphs);
         self.drop_empty_houses();
+        // Before anybody lives in it: a new home has its things and the wood of its season.
+        let now = self.st.now;
+        we_sim::home_goods::furnish_new(&mut self.st, &self.or, now);
+        for site in &come {
+            self.lay_out_fields(*site);
+        }
         // What lies in the open country of a settlement that comes into focus is as old as it is now.
         for site in come {
             self.bring_strays(site, self.st.now);
@@ -789,19 +839,12 @@ impl<S: EventStore> Engine<S> {
 
     /// Where a person is at the world clock; None on the way from one place to another, and for who has no place.
     pub(crate) fn here_now(&self, pid: PersonId) -> Option<PlaceId> {
-        self.st
-            .whereabouts
-            .place_at(ActorId::Person(pid), self.st.now)
+        we_sim::agents::where_at(&self.st, pid, self.st.now)
     }
 
     /// The persons who are at a place at the world clock, in id order.
     pub(crate) fn who_is_at(&self, place: PlaceId) -> Vec<PersonId> {
-        self.st
-            .whereabouts
-            .present_at(place, self.st.now)
-            .into_iter()
-            .filter_map(|a| a.person())
-            .collect()
+        we_sim::agents::people_at(&self.st, place, self.st.now)
     }
 
     /// The place of a person now and the graph it belongs to. Who is on the way between two places is in the
@@ -892,6 +935,11 @@ impl<S: EventStore> Engine<S> {
                 ));
             }
             past.extend(we_sim::daily::settle_missed(&mut self.st, &self.or));
+            for site in &back {
+                let now = self.st.now;
+                let kept = we_sim::home_goods::come_back(&mut self.st, &self.or, *site, now);
+                past.extend(kept.into_iter().map(|e| (now, e)));
+            }
             past.sort_by_key(|(t, _)| *t);
             self.log_sim_at(past);
             for (site, lod, rows) in untold {
@@ -1081,19 +1129,20 @@ pub(super) fn next_on_grid(now: Instant, grid: i64) -> Instant {
 /// Moves an actor to a place at once, now (the registry's `place` is for first placement only). Whoever goes away lets
 /// go of whom he held and no longer hides.
 pub(crate) fn put(st: &mut WorldState, a: ActorId, to: PlaceId) -> bool {
-    let left = st.whereabouts.place_of(a) != Some(to);
+    let left = st.whereabouts.bound_for(a) != Some(to);
     st.whereabouts.relocate(a, to, None, st.now);
     if left {
-        st.marks.end_contacts(a);
+        let now = st.now;
+        st.end_contacts(a, now);
     }
-    st.whereabouts.place_of(a) == Some(to)
+    st.whereabouts.bound_for(a) == Some(to)
 }
 
 /// Has an actor at a place now, as a deed of the world: the arrival counts for his work. Who is there already keeps
 /// his position and his trail.
 pub(crate) fn place_now(st: &mut WorldState, a: ActorId, to: PlaceId) {
     let now = st.now;
-    if st.whereabouts.place_of(a) == Some(to) && st.whereabouts.place_at(a, now) == Some(to) {
+    if st.whereabouts.bound_for(a) == Some(to) && st.whereabouts.place_at(a, now) == Some(to) {
         return;
     }
     put(st, a, to);

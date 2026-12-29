@@ -7,6 +7,7 @@ pub mod literacy;
 pub mod money;
 pub mod obligations;
 pub mod ties;
+pub mod trades;
 pub mod verbs;
 pub mod work;
 

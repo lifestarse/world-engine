@@ -152,9 +152,15 @@ pub struct Body {
     pub wounds: Vec<Wound>,
     /// Pressure on wounds (factor 0..1 of bleeding left).
     pub press: BTreeMap<WoundId, f64>,
-    /// \[NEW\] Hands that stay on a pressed wound for longer than one step (`Body::hold_pressure`), by wound.
+    /// \[NEW\] The hands of others on his wounds until a known instant (`Body::hold_pressure`), by wound.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hands: BTreeMap<WoundId, crate::care::Pressure>,
+    /// \[NEW\] Until this second of the body clock his own hands do something else than press his wounds.
+    #[serde(default)]
+    pub hands_busy_till_s: f64,
+    /// \[NEW\] Until this second of the body clock his legs lie raised, if he lies so long.
+    #[serde(default)]
+    pub legs_till_s: f64,
     pub intox: Intox,
     pub pharma: Pharma,
     pub arousal: Arousal,
@@ -171,9 +177,8 @@ pub struct Body {
     /// 0..100.
     pub pain: f64,
     pub airway: AirwayState,
-    /// Vomit/diarrhoea episodes not yet in the ledger.
+    /// Vomiting not yet in the ledger, times.
     pub vomit_pending: u32,
-    pub diarrhea_pending: u32,
     /// Daily-roll day of the last illness check (per illness, world day index).
     pub ill_day: BTreeMap<IllnessId, i64>,
     /// \[NEW\] 8.10 extra energy demand (pregnancy 300, lactation 500 kcal/day; set by the life subsystem).
@@ -218,6 +223,12 @@ impl Body {
         let needs = Needs::start(reserves, epoch_min(now), ctx.local_min, ctx.day_min, p);
         let effort = exertion::fresh_effort(profile.age, profile.sex, profile.fitness, profile.kg);
         let immune = profile.immunity.iter().map(|i| (*i, None)).collect();
+        // an infant lies, until he is of an age to stand
+        let posture = if crate::locomotion::stands_at(profile.age) {
+            Posture::Stand
+        } else {
+            Posture::LieUp
+        };
         Ok(Body {
             id,
             seed,
@@ -225,7 +236,7 @@ impl Body {
             epoch: now,
             t_s: 0.0,
             vit: Vitals::default(),
-            posture: Posture::Stand,
+            posture,
             clothing: Clothing::default(),
             effort,
             grip: GripState::default(),
@@ -239,6 +250,8 @@ impl Body {
             wounds: Vec::new(),
             press: BTreeMap::new(),
             hands: BTreeMap::new(),
+            hands_busy_till_s: 0.0,
+            legs_till_s: 0.0,
             intox: Intox::default(),
             pharma: Pharma::default(),
             arousal: Arousal::default(),
@@ -252,7 +265,6 @@ impl Body {
             pain: 0.0,
             airway: AirwayState::Normal,
             vomit_pending: 0,
-            diarrhea_pending: 0,
             ill_day: BTreeMap::new(),
             extra_kcal_day: 0.0,
             lost_parts: Vec::new(),
@@ -664,13 +676,6 @@ impl Body {
                 w.dirty_water = true;
             }
         }
-        // A tourniquet already past its safe window is taken off before this step.
-        for w in self.wounds.iter_mut().filter(|w| {
-            w.tourniquet_s
-                .is_some_and(|t| t >= crate::bleeding::TQ_SAFE_S)
-        }) {
-            w.tourniquet_s = None;
-        }
         let acute = self.is_acute(env);
         let mut done = 0.0;
         let mut sweat_ml = 0.0;
@@ -682,23 +687,13 @@ impl Body {
             } else {
                 dt - done
             };
-            // Split the step at a tourniquet's safe-window end (TQ_SAFE_S, 2 h) so no closed-form step
-            // jumps a tourniquet timer past the safe window into limb loss, and take it off at the boundary
-            // (live and folded days, catch-ups and scene steps alike). Wound bleeding resumes after release.
-            for t in self.wounds.iter().filter_map(|w| w.tourniquet_s) {
-                if t < crate::bleeding::TQ_SAFE_S {
-                    let to_safe = (crate::bleeding::TQ_SAFE_S - t).max(1e-6);
-                    if to_safe < h {
-                        h = to_safe;
-                    }
-                }
-            }
             let at0 = start_s + done;
-            // Split it also where the hands leave the wounds.
-            self.lift_due_hands(at0);
-            if let Some(till_s) = self.hands.values().map(|x| x.till_s).reduce(f64::min) {
-                h = h.min(till_s - at0);
+            // Split the step where hands come to the wounds or leave them, and where raised legs sink.
+            if let Some(t) = self.next_hold_change(at0) {
+                h = h.min(t - at0);
             }
+            self.blood.legs_up = at0 + 1e-6 < self.legs_till_s && self.posture.is_lying();
+            let laid = self.lay_hands(at0);
             let met = self.step_met(act);
             met_s += met * h;
             self.fast_step(
@@ -714,15 +709,8 @@ impl Body {
                 &mut insensible,
             );
             self.check_hold(at0 + h, out);
-            // Who faints does not press his own wounds any longer.
-            if !self.vit.conscious() {
-                self.lift_own_hands();
-            }
-            for w in self.wounds.iter_mut().filter(|w| {
-                w.tourniquet_s
-                    .is_some_and(|t| t >= crate::bleeding::TQ_SAFE_S - 1e-6)
-            }) {
-                w.tourniquet_s = None;
+            for id in laid {
+                self.press.remove(&id);
             }
             done += h;
             if self.vit.death_reported {
@@ -738,12 +726,11 @@ impl Body {
         // a hold is valid for one step (s06 3.10): it lapses for both sides at the step end
         self.hold_other = None;
         self.water.held_by = None;
-        // press and legs-up are given for the body step they were given for: none survives into the next
-        // (scene, catch-up or daily) step, but for hands that stay on the wound for a known time (`hold_pressure`)
-        self.lift_due_hands(self.t_s);
-        let hands = &self.hands;
-        self.press.retain(|id, _| hands.contains_key(id));
-        self.blood.legs_up = false;
+        // a press given for this step ends with it; hands that stay (`hold_pressure`) and raised legs have their own end
+        self.press.clear();
+        let now = self.t_s;
+        self.hands.retain(|_, x| x.till_s > now + 1e-6);
+        self.blood.legs_up = now + 1e-6 < self.legs_till_s && self.posture.is_lying();
         out.sort_by_key(|e| e.at);
     }
 }

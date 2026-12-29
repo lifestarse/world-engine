@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::fight::{FightPorts, FightState};
-use we_core::geo::Xy;
+use we_contracts::keys::ZoneId;
 use we_core::id::ActorId;
 use we_core::rng::Stream;
 
@@ -23,8 +23,6 @@ pub struct FightParams {
     pub met_float: f64,
     /// \[NEW\] Default controller: surrender when alone, wounded and facing at least this many enemies.
     pub surrender_enemies: usize,
-    /// \[NEW\] Disadvantage of a missile shot at a foe within the shooter's arm reach. // [unverified]
-    pub point_blank_disadvantage: u32,
 }
 
 impl Default for FightParams {
@@ -39,7 +37,6 @@ impl Default for FightParams {
             met_swim: 8.0,           // [unverified]
             met_float: 3.0,          // [unverified] treading water, light
             surrender_enemies: 2,
-            point_blank_disadvantage: 1,
         }
     }
 }
@@ -104,9 +101,14 @@ pub struct FightCtx<'a> {
     /// \[NEW\] Side of the square a fight between walls has, m, its corner at 0,0; None = open ground, where nothing
     /// stops who goes.
     pub walls_m: Option<f64>,
-    /// \[NEW\] The open door in those walls: who gets to it is out. None = no door, or a closed one.
-    pub door: Option<Xy>,
+    /// \[NEW\] What it costs a fighter to get through an exit, s: the door he has to open or unlock. No entry = it stands
+    /// open; None = it is shut to him.
+    pub exit_s: BTreeMap<(ActorId, ZoneId), Option<f64>>,
     pub bonds: Bonds,
+    /// \[NEW\] In the last moment nobody made a move against anybody (`MomentResult.quiet`). False = there was none yet.
+    pub quiet: bool,
+    /// \[NEW\] Who does nothing in this moment, though he could: held, he does not struggle.
+    pub still: BTreeSet<ActorId>,
     pub params: FightParams,
 }
 
@@ -117,14 +119,20 @@ impl<'a> FightCtx<'a> {
             step_s,
             percepts: None,
             walls_m: None,
-            door: None,
+            exit_s: BTreeMap::new(),
             bonds: Bonds::default(),
+            quiet: false,
+            still: BTreeSet::new(),
             params: FightParams::default(),
         }
     }
     pub fn with_percepts(mut self, f: Percepts<'a>) -> FightCtx<'a> {
         self.percepts = Some(f);
         self
+    }
+    /// \[NEW\] Seconds `a` needs to get the exit `z` open; None = it is shut to him.
+    pub fn exit_cost(&self, a: ActorId, z: ZoneId) -> Option<f64> {
+        self.exit_s.get(&(a, z)).copied().unwrap_or(Some(0.0))
     }
 }
 

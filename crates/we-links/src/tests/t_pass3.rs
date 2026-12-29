@@ -1,9 +1,8 @@
-//! Pass-3 tests: chase exits, human population and parents (w2 3.11), fauna species ids, the
+//! Pass-3 tests: the way out by an exit, human population and parents (w2 3.11), fauna species ids, the
 //! polity refresh at install and the law step at scene end with and without oracles (w2 3.13).
 
 use crate::fixtures::*;
 use crate::registry::LinkWorld;
-use crate::scene::{MoveRec, Moves, SceneEventKind};
 use std::sync::Arc;
 use we_contracts::arena::Exit;
 use we_contracts::keys::{ExitId, PlaceId, PolityId};
@@ -41,63 +40,47 @@ fn person(
     st.add_person(&WorldOracles::bare(), init).unwrap().0
 }
 
-fn flee() -> Moves {
-    let mut m = Moves::new();
-    m.insert(
-        pid(2),
-        MoveRec {
-            verb: Some("flee".into()),
-            ..Default::default()
-        },
-    );
-    m
-}
-
+/// Who leaves a room walks to its door, at his own pace, and gets it open first: a door that is shut to him lets
+/// nobody out, and one that takes him two seconds takes them from his moment.
 #[test]
-fn a_runner_gets_away_through_the_open_door_to_the_place_behind_it() {
-    let mut s = scene("door-chase");
-    s.door_xy = Some(Xy::new(20.0, 10.0));
-    s.space.door_to = Some(PlaceId(9));
-    let p = add_side(&mut s, 1, 4.0, 10.0, 1);
-    let q = add_side(&mut s, 2, 18.0, 10.0, 2);
-    s.space.chases.insert(p, q);
-    let arena = crate::formations::arena_of(&s);
-    assert_eq!(arena.exits.len(), 1);
-    assert_eq!(arena.exits[0].id, crate::formations::DOOR_EXIT);
-    let ev = crate::space::chase_step(&mut s, &flee());
-    assert!(
-        ev.iter()
-            .any(|e| e.kind == SceneEventKind::GotAway && e.actor == Some(q)),
-        "{ev:?}"
-    );
-    assert_eq!(s.pos(q), None, "off the scene");
-    assert!(s.space.exited.contains(&q));
-    assert_eq!(
-        s.space.exited_to.get(&q),
-        Some(&(crate::formations::DOOR_EXIT, Some(PlaceId(9))))
-    );
-    assert!(s.space.chases.is_empty());
-}
-
-#[test]
-fn a_shut_door_is_no_way_out() {
-    let mut s = scene("shut-door");
-    s.door_xy = Some(Xy::new(20.0, 10.0));
-    s.door_open = false;
-    let p = add_side(&mut s, 1, 4.0, 10.0, 1);
-    let q = add_side(&mut s, 2, 18.0, 10.0, 2);
-    s.space.chases.insert(p, q);
-    assert!(!crate::formations::arena_of(&s).exits[0].open);
-    crate::space::chase_step(&mut s, &flee());
-    assert!(
-        s.space.exited_to.is_empty(),
-        "nobody leaves through a shut door"
-    );
+fn who_leaves_a_room_walks_to_the_door_and_opens_it() {
+    let shut = [(None, false), (Some(None), false), (Some(Some(2.0)), true)];
+    for (cost, opens) in shut {
+        let mut s = scene("the-way-out");
+        s.indoors = true;
+        s.step_s = 3.0;
+        s.door_xy = Some(Xy::new(20.0, 10.0));
+        s.door_open = false;
+        s.space.door_to = Some(PlaceId(9));
+        let q = add_side(&mut s, 2, 14.0, 10.0, 2);
+        s.actors.get_mut(&q).unwrap().walk_ms = Some(1.5);
+        if let Some(c) = cost {
+            s.space.exit_s.insert((q, crate::formations::DOOR_EXIT), c);
+        }
+        let mut way = Vec::new();
+        for _ in 0..4 {
+            way.push((
+                crate::space::walk_out(&mut s, q, Some(PlaceId(9))),
+                s.pos(q).unwrap().x,
+            ));
+        }
+        if !opens {
+            assert!(way.iter().all(|w| *w == (None, 14.0)), "{way:?}");
+            assert!(!s.door_open);
+            continue;
+        }
+        assert_eq!(way[0], (None, 18.5), "he is still on his way: {way:?}");
+        assert_eq!(
+            way[1].0,
+            Some((crate::formations::DOOR_EXIT, Some(PlaceId(9))))
+        );
+        assert!(s.door_open);
+    }
 }
 
 #[test]
 fn host_exits_join_the_door_and_duplicates_are_dropped() {
-    let mut s = scene("gate-chase");
+    let mut s = scene("gate");
     s.door_xy = None;
     s.space.exits.push(Exit {
         id: ExitId(5),
@@ -116,20 +99,12 @@ fn host_exits_join_the_door_and_duplicates_are_dropped() {
         kind: LinkKind::Opening,
     });
     assert_eq!(crate::formations::exits_of(&s).len(), 1);
-    let p = add_side(&mut s, 1, 14.0, 10.0, 1);
+    s.indoors = true;
     let q = add_side(&mut s, 2, 2.0, 10.0, 2);
-    s.space.chases.insert(p, q);
-    let ev = crate::space::chase_step(&mut s, &flee());
-    assert!(
-        ev.iter().any(|e| e.kind == SceneEventKind::GotAway),
-        "{ev:?}"
+    assert_eq!(
+        crate::space::walk_out(&mut s, q, Some(PlaceId(3))),
+        Some((ExitId(5), Some(PlaceId(3))))
     );
-    assert_eq!(s.pos(q), None);
-    // either by the gate (exited_to) or off the arena edge next to it: never caught
-    assert!(!ev.iter().any(|e| e.kind == SceneEventKind::Caught));
-    if let Some((ex, to)) = s.space.exited_to.get(&q) {
-        assert_eq!((*ex, *to), (ExitId(5), Some(PlaceId(3))));
-    }
 }
 
 #[test]
@@ -259,10 +234,6 @@ fn parents_come_from_the_household_else_the_world_ancestors() {
             ["anc:fam.loner:m".to_string(), "anc:fam.loner:f".to_string()]
         );
     }
-    // ids are the world's deterministic person ids, so virtual ancestors are fixed draws too
-    let ids = crate::population::parent_ids(&st, son).unwrap();
-    assert_eq!(ids[0], head);
-    assert_eq!(ids[1], we_sim::det::person_id(st.seed, "fam.husband"));
     assert_eq!(crate::population::parents_of(&st, PersonId(424_242)), None);
 }
 
@@ -309,14 +280,34 @@ fn fauna_species_get_stable_ids_that_are_never_human() {
         cid,
         3,
         4.0,
+        40.0,
+        true,
         Xy::new(5.0, 5.0),
     )
     .unwrap();
     assert_eq!(wolf.beast.unwrap().species, Some(a));
 }
 
-fn oracles_at_war(st: &WorldState) -> WorldOracles {
-    let mut t = we_sim::PolityTimeline::new();
+/// One country in every year, and twenty guards in every settlement.
+struct AtWar(we_sim::PolityFacts);
+impl we_sim::PolityOracle for AtWar {
+    fn facts(
+        &self,
+        polity: PolityId,
+        _year: i64,
+    ) -> Result<we_sim::PolityFacts, we_sim::PolityUnavailable> {
+        if polity == self.0.polity {
+            Ok(self.0.clone())
+        } else {
+            Err(we_sim::PolityUnavailable::NotRecorded)
+        }
+    }
+    fn site_guard(&self, _site: SiteId, _year: i64) -> Result<u64, we_sim::PolityUnavailable> {
+        Ok(20)
+    }
+}
+
+fn oracles_at_war() -> WorldOracles {
     let f = we_sim::PolityFacts {
         polity: PolityId(7),
         population: 10_000,
@@ -329,12 +320,8 @@ fn oracles_at_war(st: &WorldState) -> WorldOracles {
         food_months: Some(2.5),
         state: None,
     };
-    t.insert(st.now.year(), f);
-    for site in st.sites.keys() {
-        t.insert_guard(st.now.year(), site, 20);
-    }
     let mut or = WorldOracles::bare();
-    or.polity = Some(Arc::new(t));
+    or.polity = Some(Arc::new(AtWar(f)));
     or
 }
 
@@ -356,7 +343,7 @@ fn install_refreshes_the_polity_only_with_oracles() {
     let (mut st, mut data) = world();
     let sid = site(&mut st, 1, Some(7));
     let _a = person(&mut st, "war.a", sid, None, Some(Sex::Male), 25.0);
-    let or = oracles_at_war(&st);
+    let or = oracles_at_war();
     {
         let reg = crate::registry::standard();
         let mut w = LinkWorld::new(&mut st, &mut data).with_oracles(&or);
@@ -421,7 +408,7 @@ fn the_law_step_at_scene_end_needs_oracles_and_is_idempotent() {
     };
     assert_eq!(st.society.cases.len(), 1, "intake runs without oracles");
     assert!(ev.iter().any(|e| matches!(e, we_sim::SimEvent::Gap { code } if code.starts_with("links.law_no_oracles"))), "{ev:?}");
-    let or = oracles_at_war(&st);
+    let or = oracles_at_war();
     let first = {
         let mut w = LinkWorld::new(&mut st, &mut data).with_oracles(&or);
         crate::knowledge::law_step(&mut w, sid, at)
@@ -449,22 +436,4 @@ fn the_law_step_at_scene_end_needs_oracles_and_is_idempotent() {
     let mut w = LinkWorld::new(&mut st, &mut data).with_oracles(&or);
     reg.scene_start(&mut s, &mut w).unwrap();
     reg.scene_end(&mut s, &mut w, None).unwrap();
-}
-
-#[test]
-fn same_seed_same_door_chase_and_same_profile() {
-    let run = || {
-        let mut s = scene("det-door");
-        s.door_xy = Some(Xy::new(20.0, 10.0));
-        let p = add_side(&mut s, 1, 6.0, 10.0, 1);
-        let q = add_side(&mut s, 2, 14.0, 10.0, 2);
-        s.space.chases.insert(p, q);
-        let mut ev = vec![];
-        for _ in 0..4 {
-            ev.extend(crate::space::chase_step(&mut s, &flee()));
-            s.advance_clock();
-        }
-        serde_json::to_string(&(ev, &s.space)).unwrap()
-    };
-    assert_eq!(run(), run());
 }

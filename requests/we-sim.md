@@ -1,6 +1,6 @@
 # Requests from we-sim (wave 4)
 
-Pass 3 status: items 3 (muster rules: `levy_rule`, `draft_eligible`, `muster_size`, `enlist` now come from `we_society::muster`), 4 (`polity::settle_engagement` runs `we_society::engagement::{tally, war_delta, side_country}`), 6 (`PatchGround::from_refined` / `of_planet`, `PatchGround::eco_of`, `planet_land_means`, `daily::open_patch`), 14 (`gear::materialize_items`: carried catalogue gear is real `ItemRegistry` items, synced daily from the counters) and 15 (`events::to_event` / `emit_all`: `SimEvent` is an `EventPayload` of kind `sim.event`, gaps become `core.gap`) are resolved inside we-sim. Item 13 is partly resolved: ItemState, ItemMoved, ItemMade, Transit, Posture, Aid, PlaceState and Trace are now applied by `apply_effects` (preconditions checked before any write) and reported as `SimEvent::Applied`. Door, Grab, Hidden, Lie, Signal, Text, Process and Forced are still routed.
+Pass 3 status: items 3 (muster rules: `levy_rule`, `draft_eligible`, `muster_size`, `enlist` now come from `we_society::muster`), 4 (`polity::settle_engagement` runs `we_society::engagement::{tally, war_delta, side_country}`), 6 (`PatchGround::from_refined` / `of_planet`, `PatchGround::eco_of`, `planet_land_means`, `daily::open_patch`; the wild patch was deleted 2026-12-29, never reached by a running world), 14 (`gear::materialize_items`: carried catalogue gear is real `ItemRegistry` items, synced daily from the counters) and 15 (`events::to_event` / `emit_all`: `SimEvent` is an `EventPayload` of kind `sim.event`, gaps become `core.gap`) are resolved inside we-sim. Item 13 is partly resolved: ItemState, ItemMoved, ItemMade, Transit, Posture, Aid, PlaceState and Trace are now applied by `apply_effects` (preconditions checked before any write) and reported as `SimEvent::Applied`. Door, Grab, Hidden, Lie, Signal, Text, Process and Forced are still routed.
 
 ## New in pass 3
 21. we-hazards: `CataclysmWorld::exposure` reports only nodes with a death share; non-lethal nodes (ash fall, crop failure without deaths) reaching a site are invisible to the daily step. A per-point "nodes acting in [t0, t1]" query would let we-sim report every onset.
@@ -15,7 +15,7 @@ Pass 2 status: items 1 (qualify/sentence now call `we_society::law::qualify` + `
 20. we-hazards: `daily` steps house fires itself; we-sim passes no hearths because its own household fires are rolled per address in `wide`. A flag to disable the internal house-fire roll would make this explicit.
 
 ## Pass 4
-Resolved inside we-sim: item 3 (`guests::muster_cards` / `materialize_recruit` call `we_society::muster::muster`),
+Resolved inside we-sim: item 3 (`guests::muster_cards` / `materialize_recruit` call `we_society::muster::muster`; `guests` was deleted 2026-12-29, never reached by a running world),
 item 11 (burn and frost wounds are added as body wounds of that kind, grade = severity) and the rest of item 13
 (Door, Grab, Hidden, Lie, Signal, Text, Forced and Process go to the `marks` store in `WorldState`; an interrupt of an
 acts-store process is forwarded to `ActsStore::interrupt`).
@@ -39,7 +39,7 @@ Each item has a local workaround in we-sim; none blocks the build.
 2. Polity facts per year. we-sim reads wars, allies, conscription and guard strength through its own
    `PolityOracle` trait (`oracles.rs`). Wanted: an adapter from `we_society::polity::PolityState` / history to
    `PolityFacts { polity, population, army, wars, allies, conscription }` (or the trait implemented upstream).
-3. Muster cards. `guests::materialize(GuestSource::Muster, ..)` takes a ready `MusterCard`; the roster generator
+3. (`guests` was deleted 2026-12-29, never reached by a running world.) Muster cards. `guests::materialize(GuestSource::Muster, ..)` takes a ready `MusterCard`; the roster generator
    (`we_society::muster`) is not called from we-sim.
 4. Sides / engagement. `polity::sides_for`, `stance`, `apply_engagement` are local; they should become thin calls
    into `we_society::sides` / `engagement`.
@@ -48,12 +48,12 @@ Each item has a local workaround in we-sim; none blocks the build.
 5. `WeatherOracle` adapter: `at(lat, lon, Instant) -> Option<WeatherSample { air_c, rh, wind_m_s, cloud, precip_mm_h }>`
    over `PlanetModel.weather`. Without it the daily body tick reports the gap `sim.daily.no_weather` and household
    fires report `sim.wide.no_weather_or_sky` (no guessed weather).
-6. Conversion `we_environ` ground / `planet.refine("street", 41)` -> `we_sim::patch::PatchGround` (41 x 41 tiles and
+6. (The wild patch was deleted 2026-12-29, never reached by a running world.) Conversion `we_environ` ground / `planet.refine("street", 41)` -> `we_sim::patch::PatchGround` (41 x 41 tiles and
    biomes, mean temperature, day length, longitude) and the `Eco` richness inputs (planet and local precipitation and
    temperature).
 
 ## we-perception
-7. Patch perception uses an interim local rule (`patch::PatchRun::sense`): light- and size-based sight range, point
+7. (The wild patch was deleted 2026-12-29, never reached by a running world.) Patch perception uses an interim local rule (`patch::PatchRun::sense`): light- and size-based sight range, point
    source hearing with 45 dB wall loss, 25 m vibration. Wanted: a compact `senses_of` + `perceive(observer, sources,
    barriers, light)` entry point that takes plain positions so the patch can call the real senses core (s10 4.7).
 
@@ -100,8 +100,7 @@ we-space place graphs); daily illness exposure from people in the same place.
     `Body::step`; a `BodyEvent` for an invalid wound row would let we-sim record the gap the spec asks for.
     - RESOLVED (merge 8161df5): c, as the world gap `sim.body.wound_row` (r1-body-wiring section below). OPEN: b.
 30. we-hazards / scene layer: s10 3.10 scene-time hazards (harm to scene actors at the start minute, cues) need the
-    scene window; we-sim only skips scene-held persons in `local_day`. Open wild patches are not treated as scenes.
-    - MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 65 as amended; not built yet): the events of a local day are drawn when it begins, and each
+    scene window; we-sim only skips scene-held persons in `local_day`.    - MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 65 as amended; not built yet): the events of a local day are drawn when it begins, and each
       strikes once, when the clock passes its minute: outside scenes by the world, in a scene by the scene. Nothing is marked done for
       people whom nobody has settled yet.
 
@@ -282,7 +281,7 @@ Still open (new):
     Needed: compare the present dwellings, as `hazards::home_on` does, with a test of a home lost inside a fold. We-world
     `the_place_graphs_follow_the_homes_inside_a_long_skip` proves the refresh at each midnight by the shared purse, so
     it then needs another witness.
-42. MENDED IN CODE (28 Dec 2026, fix/r11-links; not built yet; the sampled part lives month by month on the real household, DECISIONS 92) - we-sim (known limit of DECISIONS 60, sampled days; found by reading, not run): `daily::sampled_economy` does
+42. CLOSED (`daily::sampled_economy` was deleted 2026-12-29, never reached by a running world: every day of a fold is a folded day) - we-sim (known limit of DECISIONS 60, sampled days; found by reading, not run): `daily::sampled_economy` does
     not apply the goods and the money of a sampled day to its copy of the economy, so all 7 sample days start from the
     same larder: with food in it at the start the days have no food cost at all, with an empty one about double. Needed:
     apply the effects of each sampled day to the copy, with a test that compares the sampled cost of a stretch with the
@@ -316,7 +315,7 @@ All of them pass on the merged tree. The rules are in DECISIONS 60.
   skip against live; no fold in them). Their bounds come from the rules, not from a run: both print their numbers.
 - Found in review and fixed: paydays, incomes and rents of Statistical years lapse instead of being paid at the return
   (`daily::lapse_dues`), and those of sampled days are paid exactly by whole periods, outside the scaled sample
-  (`daily::settle_periodic`); wounds and illnesses pass in these stretches, at each local midnight of a Statistical site
+  (`daily::settle_periodic`, deleted 2026-12-29 with the sampled days, never reached by a running world); wounds and illnesses pass in these stretches, at each local midnight of a Statistical site
   (`daily::statistical_step`, so a split of the skip changes nothing:
   `a_split_far_skip_has_the_same_wounds_and_illnesses`) and at once in the sampled days (`daily::settle_unwell`);
   attendance is not judged on days nobody acted on; the owner of a site is read on its first refresh of each year at
@@ -454,7 +453,7 @@ Read from the code only; nothing was built, run or blessed. For the build step:
     - the kin of the genesis home: `we_society::household::person_sex` (the relation word, else an even draw between two
       sexes) fills `KnownPerson.sex` in the society engine, and we-world `genesis::populate` copies it;
     - `vital::births`;
-    - `guests::materialize`: Resident and Courier draw one of two sexes, Muster takes the sex of the `MusterCard`, which
+    - `guests::materialize` (deleted 2026-12-29, never reached by a running world): Resident and Courier draw one of two sexes, Muster takes the sex of the `MusterCard`, which
       `we_society::muster` picks from the levy rule of the culture pack.
     The three guest branches also leave `PersonInit.species` empty, so in a world led by a native species these people have
     no species at all. They must take the species of their settlement; `SiteState` does not record one yet.
@@ -526,7 +525,7 @@ REQ-BODY-2 are RESOLVED. Items 29 b and 30 stay OPEN. The test result is in requ
 - DONE: `WorldOracles::bare_lux` carries the constant light of a bare world (`EngineConfig::bare_lux`), so
   scenes and roads lie in the same light (`sky::lux_at`; we-world test
   `the_light_of_a_bare_world_is_the_light_of_its_roads`). On a planet `sky::lux_under` is the full sky of w1 3.27 (sun,
-  moons, stars, eclipses, flux, under cloud and fog) for scenes (`Engine::refresh_env`), roads, wild patches and
+  moons, stars, eclipses, flux, under cloud and fog) for scenes (`Engine::refresh_env`), roads and
   `GodView::sky_at` (tests `the_light_of_a_planet_is_its_full_sky_under_the_cloud_and_the_fog_of_the_hour`, we-world
   `the_light_of_a_planet_scene_is_the_light_of_its_roads`). `SkySample.lux_sky` is gone: `lux` is that light.
 - DONE: `SimConfig.mud_rain_mm` (owner value, None by default; pending key `sim.mud_rain_mm`).
@@ -699,8 +698,7 @@ above except the outdoor workplaces, which came later and were blessed on their 
   record of a captive keeps the end of the custody (`Captive.until`), so a release just past midnight does not wipe the day of the arrest; of
   two cases against one prisoner the last to end frees him. Tests: `work::tests::{a_prisoner_is_not_absent_from_work,
   an_arrest_after_the_start_of_the_shift_leaves_the_day_judged, a_release_before_the_attendance_leaves_the_last_day_of_custody_out,
-  a_release_past_midnight_leaves_the_day_of_the_arrest_judged, a_prisoner_draws_no_wage_for_the_days_in_custody,
-  the_sampled_days_of_a_fold_pay_no_wage_for_the_sentence}`, `law::tests::a_prisoner_of_two_cases_is_freed_by_the_last_to_end`.
+  a_release_past_midnight_leaves_the_day_of_the_arrest_judged, a_prisoner_draws_no_wage_for_the_days_in_custody}`, `law::tests::a_prisoner_of_two_cases_is_freed_by_the_last_to_end`.
 - RESOLVED (far-skip-rollup#22): no off-screen talks at minutes lived on screen. Test:
   `contacts::tests::the_hours_lived_on_screen_have_no_second_talks`.
 - RESOLVED (far-skip-rollup#0): the population of a settlement is the count of its year (`PolityOracle::site_people`), read before the

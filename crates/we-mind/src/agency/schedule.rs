@@ -62,9 +62,10 @@ pub fn waking_day(day_minutes: u32) -> u32 {
     sleep_cycle(day_minutes) * 2 / 3
 }
 
-/// \[NEW\] A full sleep: 1/3 of the cycle (480 of a 1440 min day).
-pub fn sleep_len(day_minutes: u32) -> u32 {
-    sleep_cycle(day_minutes) / 3
+/// \[NEW\] A full sleep of somebody of this age, human years (`we_body::sleep::sleep_need_min`): 480 of a 1440 min day
+/// for an adult.
+pub fn sleep_len(day_minutes: u32, human_age_y: f64) -> u32 {
+    we_body::sleep::sleep_need_min(human_age_y, f64::from(sleep_cycle(day_minutes))).round() as u32
 }
 
 /// Roles of the daily choice (Py agency.choose.ROLES) plus [NEW] Housing (8.2), Flee (8.5), and Help and Care for the
@@ -313,12 +314,16 @@ mod tests {
                 "day {day}"
             );
             assert_eq!(
-                (rested_min(day), waking_day(day), sleep_len(day)),
+                (rested_min(day), waking_day(day), sleep_len(day, 18.0)),
                 (rested, waking, sleep),
                 "day {day}"
             );
         }
         assert_eq!(sleep_cycle(0), SLEEP_CYCLE_MAX, "no division by zero");
+        assert!(
+            sleep_len(1440, 0.0) > sleep_len(1440, 6.0)
+                && sleep_len(1440, 6.0) > sleep_len(1440, 30.0)
+        );
     }
 
     #[test]

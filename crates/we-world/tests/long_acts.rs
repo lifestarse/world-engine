@@ -37,7 +37,7 @@ fn scene(seed: u64, max: u32) -> (Engine<MemStore>, ControllerId, PersonId, Scen
         .god()
         .state()
         .whereabouts
-        .place_of(ActorId::Person(p[0]))
+        .bound_for(ActorId::Person(p[0]))
         .unwrap();
     let spec = SceneSpec {
         key: SceneKey::new("t.long_act").unwrap(),

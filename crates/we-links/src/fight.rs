@@ -63,7 +63,90 @@ pub struct MoraleScene {
     /// \[NEW\] Who stepped into the fight for somebody attacked (`we_fight::ctx::Bonds.helpers`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub helpers: BTreeSet<ActorId>,
+    /// \[NEW\] What each fighter has been frightened by so far, and how long it holds him.
+    #[serde(
+        default,
+        with = "we_contracts::validate::pairs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub nerve: BTreeMap<ActorId, Nerve>,
+    /// \[NEW\] The last fight moment passed without a move of anybody against anybody (`MomentResult.quiet`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
+
+/// \[NEW\] A threat that stands for a while: it frightens when it begins or grows, not in every moment it is there.
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Dread {
+    Dark,
+    Water,
+    Cold,
+    Unknown,
+    Numbers,
+    Rear,
+    Flank,
+    Fleeing,
+    Wound,
+}
+
+impl Dread {
+    /// None = what happens once (somebody fell, the leader is gone) or is no threat.
+    fn of(k: &MoraleEventKind) -> Option<Dread> {
+        Some(match k {
+            MoraleEventKind::SelfWounded { .. } => Dread::Wound,
+            MoraleEventKind::EnemyOutnumber { .. } => Dread::Numbers,
+            MoraleEventKind::EnemyRear => Dread::Rear,
+            MoraleEventKind::EnemyFlank => Dread::Flank,
+            MoraleEventKind::NeighborsFleeing { .. } => Dread::Fleeing,
+            MoraleEventKind::Cold => Dread::Cold,
+            MoraleEventKind::Water => Dread::Water,
+            MoraleEventKind::Dark => Dread::Dark,
+            MoraleEventKind::Unknown => Dread::Unknown,
+            MoraleEventKind::OwnFellNear { .. }
+            | MoraleEventKind::LeaderFell
+            | MoraleEventKind::LeaderFled
+            | MoraleEventKind::Covered => return None,
+        })
+    }
+    /// What the one who began the fight saw before he began it.
+    fn chosen(self) -> bool {
+        matches!(self, Dread::Dark | Dread::Water | Dread::Numbers)
+    }
+}
+
+/// \[NEW\] The nerve of one fighter through the fight.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Nerve {
+    /// The threats he has answered already, each at the greatest share (`morale::event_p`) it had while it stood.
+    #[serde(with = "we_contracts::validate::pairs")]
+    pub felt: BTreeMap<Dread, f64>,
+    /// The fear that is left in him.
+    pub fear: FearState,
+    /// Since when nothing new has frightened or hurt him, s of the fight clock.
+    pub calm_since_s: Option<f64>,
+    /// Since when he is in panic without a break, s of the fight clock.
+    pub panic_since_s: Option<f64>,
+}
+
+impl Default for Nerve {
+    fn default() -> Nerve {
+        Nerve {
+            felt: BTreeMap::new(),
+            fear: FearState::Steady,
+            calm_since_s: None,
+            panic_since_s: None,
+        }
+    }
+}
+
+/// \[NEW\] Fear goes down by one step after this time in which nothing new frightened and nothing hurt him, whoever stands
+/// near, s. \[unverified\]
+const CALM_S: f64 = 20.0;
+/// \[NEW\] No panic lasts longer than this in one run, s: then it takes a new threat to raise it again. \[unverified\]
+const PANIC_MAX_S: f64 = 60.0;
 
 impl MoraleScene {
     pub fn is_empty(&self) -> bool {
@@ -72,6 +155,8 @@ impl MoraleScene {
             && self.down.is_empty()
             && self.fell_late.is_empty()
             && self.helpers.is_empty()
+            && self.nerve.is_empty()
+            && !self.quiet
     }
 }
 
@@ -139,7 +224,7 @@ pub fn load_morale(s: &mut Scene, w: &crate::registry::LinkWorld<'_>) {
     }
 }
 
-/// The water of a scene's fight: the scene's water zones by their exact outline (as in the chase) and the
+/// The water of a scene's fight: the scene's water zones by their exact outline and the
 /// water of the scene's env, which covers the whole arena. The one water rule of the scene: the options,
 /// speeds, forced moves, body step and morale of a fight ask it, and so does hearing
 /// (`attend::water_depth_at`).
@@ -231,6 +316,8 @@ pub struct ScenePorts {
     /// The mover of each actor's body as the moment starts (`SceneActor.mover`: old wounds, hunger, spent
     /// effort); absent = no body behind the sheet.
     pub movers: BTreeMap<ActorId, MoverView>,
+    /// \[NEW\] Walk and run speed of each beast's own body, m/s (`creatures::individual`).
+    pub beasts: BTreeMap<ActorId, (f64, f64)>,
     /// The share of the healthy speed the sheet of each actor gave as the moment started.
     pub sheet_share: BTreeMap<ActorId, f64>,
     /// Mass of everything each fighter has on him, kg: worn, in the hands and carried, with the water soaked
@@ -243,10 +330,12 @@ pub struct ScenePorts {
     /// Gaps of morale answers that still have a value (the fear the actor already holds): the port
     /// can answer a value or a gap, not both. `run_moment` moves them into `Scene.diag`.
     pub gaps: RefCell<Vec<Gap>>,
-    /// \[NEW\] What the fighters are to each other (`bonds_of`).
-    pub bonds: we_fight::ctx::Bonds,
-    /// \[NEW\] The fear that is left to each whom nobody threatens any more; `run_moment` writes it to the scene.
-    pub eased: RefCell<BTreeMap<ActorId, FearState>>,
+    /// \[NEW\] Who has begun an attack in this scene: the dark, the water and the numbers he chose himself.
+    pub began: BTreeSet<ActorId>,
+    /// \[NEW\] The nerve of each as the moment found it (`MoraleScene.nerve`).
+    pub nerve: BTreeMap<ActorId, Nerve>,
+    /// \[NEW\] The nerve of each as the moment leaves it; `run_moment` writes it to the scene.
+    pub nerve_after: RefCell<BTreeMap<ActorId, Nerve>>,
 }
 
 /// \[NEW\] Below this light at the eyes it is dark, lx: a lamp-lit room or a street lamp is not. Work goes worse from
@@ -293,12 +382,8 @@ impl ScenePorts {
                 }
             }
         }
-        // the tools a man can strike with
-        for (name, w) in &we_sim::gear::fight_catalog().weapons {
-            if !kernel.catalog.weapons.contains_key(name) {
-                kernel.catalog.weapons.insert(name.clone(), w.clone());
-            }
-        }
+        // with the tools a man can strike with
+        kernel.catalog = we_sim::gear::fight_catalog().clone();
         // the beasts' own natural weapons and hides, sized by their mass (w2 3.11)
         for a in s.actors.values() {
             let Some(b) = &a.beast else { continue };
@@ -394,6 +479,12 @@ impl ScenePorts {
             .values()
             .filter_map(|a| a.mover.clone().map(|m| (a.id, m)))
             .collect();
+        let beasts = s
+            .actors
+            .values()
+            .filter(|a| a.beast.is_some())
+            .filter_map(|a| Some((a.id, (a.walk_ms?, a.run_ms?))))
+            .collect();
         // a sheet the checks refuse has no share: `move_speed_m_s` names its gap
         let sheet_share = s
             .actors
@@ -419,13 +510,15 @@ impl ScenePorts {
             stress,
             morale,
             gaps: RefCell::default(),
-            bonds: bonds_of(s),
-            eased: RefCell::default(),
+            began: s.society.begun.keys().map(|(by, _)| *by).collect(),
+            nerve: s.morale.nerve.clone(),
+            nerve_after: RefCell::default(),
             ground: fight_ground(s),
             water: SceneWater::of(s),
             at,
             swim_ms,
             movers,
+            beasts,
             sheet_share,
             load_kg,
             flame_lux,
@@ -508,42 +601,106 @@ impl ScenePorts {
         ev
     }
 
-    /// \[NEW\] The fear he brought into the moment, as far as it still holds him: all of it while somebody threatens him
-    /// (`we_fight::predicates::menaced`), one step less when nobody can get at him before the next moment.
-    fn held_now(&self, state: &FightState, actor: ActorId, rng: Stream) -> FearState {
-        let held = self.fear.get(&actor).copied().unwrap_or(FearState::Steady);
-        if held == FearState::Steady {
-            return held;
+    /// \[NEW\] Of the threats of this moment those that are new or greater than what he has felt already, and what he has
+    /// felt with them. What has ended is forgotten, but for the wounds. Who began the fight chose what he found: only what
+    /// grows after that is new to him.
+    fn news(
+        &self,
+        actor: ActorId,
+        tr: &we_mind::Traits,
+        found: Vec<MoraleEventKind>,
+    ) -> (Vec<MoraleEventKind>, BTreeMap<Dread, f64>) {
+        let none = BTreeMap::new();
+        let before = self.nerve.get(&actor).map_or(&none, |n| &n.felt);
+        let began = self.began.contains(&actor);
+        let mut felt: BTreeMap<Dread, f64> = before
+            .iter()
+            .filter(|(d, _)| **d == Dread::Wound)
+            .map(|(d, x)| (*d, *x))
+            .collect();
+        let mut new = Vec::new();
+        for k in found {
+            let Some(d) = Dread::of(&k) else {
+                new.push(k);
+                continue;
+            };
+            let now = Some(we_mind::mind::morale::event_p(&k, tr, &self.morale))
+                .filter(|x| x.is_finite())
+                .unwrap_or(0.0);
+            let was = before
+                .get(&d)
+                .copied()
+                .or_else(|| (began && d.chosen()).then_some(now));
+            if was.is_none_or(|w| now > w + 1e-9) {
+                new.push(k);
+            }
+            felt.insert(d, was.map_or(now, |w| w.max(now)));
         }
-        let mut ctx = FightCtx::new(rng, self.kernel.round_s);
-        ctx.bonds = self.bonds.clone();
-        let cx = we_fight::ctx::Cx {
-            p: self,
-            ctx: &ctx,
-            m: state.moment,
-        };
-        if we_fight::predicates::menaced(&cx, state, actor) {
-            return held;
+        if new.iter().all(|k| *k == MoraleEventKind::Covered) {
+            new.clear();
         }
-        let left = match held {
-            FearState::Panic => FearState::Shaken,
-            FearState::Shaken | FearState::Steady => FearState::Steady,
-        };
-        self.eased.borrow_mut().insert(actor, left);
-        left
+        (new, felt)
+    }
+
+    /// \[NEW\] The nerve he brings to this moment's check: the fear of the scene or of the fight, whichever is greater, as
+    /// far as time has left it (`CALM_S`, `PANIC_MAX_S`), whoever stands near him. `stirred`: something new frightened
+    /// him now, or he was hurt.
+    fn nerve_now(&self, state: &FightState, actor: ActorId, stirred: bool) -> Nerve {
+        let now = state.time_s;
+        let mut n = self.nerve.get(&actor).cloned().unwrap_or_default();
+        n.fear = n
+            .fear
+            .max(self.fear.get(&actor).copied().unwrap_or(FearState::Steady));
+        if n.fear == FearState::Panic {
+            n.panic_since_s = n.panic_since_s.or(Some(now));
+        }
+        let calm_s = now - n.calm_since_s.unwrap_or(now);
+        let spent = n.panic_since_s.is_some_and(|t| now - t >= PANIC_MAX_S);
+        if stirred || n.calm_since_s.is_none() {
+            n.calm_since_s = Some(now);
+        }
+        if spent || (!stirred && calm_s >= CALM_S) {
+            n.fear = match n.fear {
+                FearState::Panic => FearState::Shaken,
+                FearState::Shaken | FearState::Steady => FearState::Steady,
+            };
+            n.calm_since_s = Some(now);
+            n.panic_since_s = None;
+        }
+        n
+    }
+
+    /// \[NEW\] The answer of the check: the greater of the fear left in him and what the save gave. It is kept for the next
+    /// moment.
+    fn answered(
+        &self,
+        state: &FightState,
+        actor: ActorId,
+        mut n: Nerve,
+        mut r: MoraleResult,
+    ) -> Known<MoraleResult> {
+        if r.effect == FearState::Panic {
+            n.panic_since_s = n.panic_since_s.or(Some(state.time_s));
+        }
+        n.fear = n.fear.max(r.effect);
+        r.effect = n.fear;
+        self.nerve_after.borrow_mut().insert(actor, n);
+        Known::Value(r)
     }
 
     /// The answer of a fear check that could not be made (DECISIONS 29: a gap, never a silent pass).
-    /// Fear the scene holds stays in force and the gap is kept in `gaps`. Without held fear, or
+    /// The fear he holds stays in force and the gap is kept in `gaps`. Without held fear, or
     /// when the fight itself has the actor in a panic worse than the held fear, the answer is the
     /// gap, and the resolver leaves the fight's own state of the actor as it is.
     fn unmade_fear_check(
         &self,
         state: &FightState,
         actor: ActorId,
+        n: Nerve,
         gap: Gap,
     ) -> Known<MoraleResult> {
-        let held = self.fear.get(&actor).copied().unwrap_or(FearState::Steady);
+        let held = n.fear;
+        self.nerve_after.borrow_mut().insert(actor, n);
         if held == FearState::Steady
             || (held < FearState::Panic && state.has_status(actor, FightStatus::Panic))
         {

@@ -11,7 +11,7 @@ use we_acts_material::grave;
 use we_acts_social::paf::{self, Customs};
 use we_contracts::lump::Lump;
 use we_contracts::makeup;
-use we_contracts::scales::{PlaceMedium, Surface};
+use we_contracts::scales::PlaceMedium;
 use we_contracts::space::Place;
 use we_core::id::{PlaceId, SiteId};
 use we_core::record::EventStore;
@@ -173,8 +173,9 @@ fn is_open_ground(p: &Place) -> bool {
 }
 
 impl<S: EventStore> Engine<S> {
-    /// The ground of a place as who buries finds it. Frost that nobody knows counts as none here; the act that digs
-    /// records that gap (`stage_social`).
+    /// The ground of a place as who buries finds it: what the settlement has around it (`burial::ground_now`), and what
+    /// lies at the place itself. Frost that nobody knows counts as none here; the act that digs records that gap
+    /// (`stage_social`).
     pub(crate) fn ground_now(&self, place: PlaceId, at: Instant) -> GroundNow {
         let mut out = GroundNow {
             frost_m: 0.0,
@@ -191,15 +192,18 @@ impl<S: EventStore> Engine<S> {
         let Some((site, p)) = found else {
             return out;
         };
-        out.open = is_open_ground(p);
-        out.water = p.medium == PlaceMedium::Water;
-        out.stones = has(p, STONES);
-        out.wood = has(p, BRANCHES) || self.lit_fire_at(Some(place)).is_some();
-        if out.open {
-            out.frost_m = self.frost_m(site, at).unwrap_or(0.0);
-            out.mud = we_sim::sky::outside_ground(&self.st, &self.or, site, at)
-                .is_some_and(|g| g.surface == Some(Surface::Mud));
+        let open = is_open_ground(p);
+        if let Some(around) = we_sim::burial::ground_now(&self.st, &self.or, site, at) {
+            out.stones = around.stones;
+            out.wood = around.wood;
+            if open {
+                (out.frost_m, out.mud) = (around.frost_m, around.mud);
+            }
         }
+        out.open = open;
+        out.water = p.medium == PlaceMedium::Water;
+        out.stones |= has(p, STONES);
+        out.wood |= has(p, BRANCHES) || self.lit_fire_at(Some(place)).is_some();
         out
     }
 

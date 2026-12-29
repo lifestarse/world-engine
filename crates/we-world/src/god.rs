@@ -44,6 +44,10 @@ impl<'a, S: EventStore> GodView<'a, S> {
     pub fn person(&self, id: PersonId) -> Option<&'a Person> {
         self.engine.st.people.get(id)
     }
+    /// \[NEW\] Where a person is now: who is on the way between two places is in the street, a traveller is nowhere.
+    pub fn where_now(&self, id: PersonId) -> Option<we_core::id::PlaceId> {
+        self.engine.here_now(id)
+    }
     pub fn site(&self, id: SiteId) -> Option<&'a SiteState> {
         self.engine.st.sites.get(id)
     }
@@ -61,11 +65,6 @@ impl<'a, S: EventStore> GodView<'a, S> {
         let age = p.core.lived_years(self.engine.st.now);
         let kind = we_sim::life::kind_or_human(&self.engine.or, p.core.species);
         Some(crate::control::life_stage(&kind, age))
-    }
-    /// \[NEW\] True when genesis found no settlement that passes the livability test
-    /// (`we_sim::daily::lived_days`): the home is the tried place that people live in longest.
-    pub fn harsh_home(&self) -> bool {
-        self.engine.derived.harsh_home
     }
     /// The sky at (lat, lon) degrees at `at` (requests/we-cli.md 1). None for a point out of range.
     pub fn sky_at(&self, lat: f64, lon: f64, at: we_core::time::Instant) -> Option<SkySample> {

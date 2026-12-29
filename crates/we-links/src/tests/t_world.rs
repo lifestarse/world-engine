@@ -1,8 +1,8 @@
 use crate::fire::FireBody;
 use crate::fixtures::*;
 use crate::hazards;
-use crate::ids::{PortFail, PortId, Target};
-use crate::registry::{LinkWorld, LinkWorldData, PortCall, Primitive};
+use crate::ids::Target;
+use crate::registry::{LinkWorld, LinkWorldData};
 use crate::scene::{DeathCause, MoveRec, Moves, Percepts, Scene, SceneEventKind};
 use we_contracts::scales::{ItemKind, PerceptFlag, Volume};
 use we_core::id::{CellId, SiteId};
@@ -105,11 +105,6 @@ fn resolve_announces_a_hazard_exactly_once() {
     let e1 = reg.resolve(&mut s, &Moves::new()).unwrap();
     let e2 = reg.resolve(&mut s, &Moves::new()).unwrap();
     assert_eq!((n(&e1), n(&e2)), (1, 0));
-    // the port sees it
-    let r = reg.call_port(&mut s, pid(1), PortId::HazardAt, &PortCall::default());
-    assert_eq!(r.data["quake"], 1.0);
-    assert_eq!(r.data["outdoor"], 1.0);
-    assert_eq!(r.data["damage"], 0.0);
 }
 
 #[test]
@@ -690,158 +685,15 @@ fn scene_start_copies_the_settlement_site_and_the_day_weather() {
 
 // ---------------------------------------------------------------- water, earth, items
 
-fn pot(s: &mut Scene, who: we_core::id::ActorId) -> we_contracts::keys::ItemId {
-    let p = give(s, 50, "pot", ItemKind::Container, 1.0, who);
-    s.items.get_mut(&p).unwrap().cap_l = Some(3.0);
-    p
-}
-
 #[test]
-fn water_is_drawn_from_open_water_or_rain() {
-    let mut s = scene("water");
-    let a = add(&mut s, 1, 5.0, 5.0);
-    let reg = crate::registry::standard();
-    assert_eq!(
-        reg.call_port(&mut s, a, PortId::WaterDraw, &PortCall::default())
-            .reason,
-        Some(PortFail::NoContainer)
-    );
-    let p = pot(&mut s, a);
-    assert_eq!(
-        reg.call_port(&mut s, a, PortId::WaterDraw, &PortCall::default())
-            .reason,
-        Some(PortFail::NoWater)
-    );
-    assert!(
-        !reg.call_port(&mut s, a, PortId::WaterCarry, &PortCall::default())
-            .ok
-    );
-    // rain: 1 mm on 1 m2 is 1 kg; no rain, no water
-    let rain = PortCall {
-        method: Some("rain".into()),
-        ..Default::default()
-    };
-    assert_eq!(
-        reg.call_port(&mut s, a, PortId::WaterDraw, &rain).reason,
-        Some(PortFail::NoRain)
-    );
-    assert!((crate::water::rain_kg(10.0, 1.0, 3600.0) - 10.0).abs() < 1e-9);
-    // open water fills the pot at once: round(cap) units of 1 kg
-    s.env.as_mut().unwrap().water = Some(we_contracts::env::WaterAt {
-        depth_m: 0.5,
-        flow_ms: 0.2,
-        flow_to: Some(we_core::units::Compass::new(90.0)),
-        temp_c: Some(8.0),
-        temp_gap: None,
-        temp_hours_needed: None,
-        bottom: we_contracts::keys::PropKey::new("gravel").unwrap(),
-        kind: we_contracts::keys::PropKey::new("river").unwrap(),
-        wade: we_contracts::scales::WadeLevel::Knee,
-        lake_depth_m: None,
-        temp_window_full: true,
-    });
-    let r = reg.call_port(&mut s, a, PortId::WaterDraw, &PortCall::default());
-    assert!(r.ok && r.finished);
-    assert_eq!(s.items[&p].water_units, 3);
-    assert_eq!(s.items[&p].temp_c, Some(8.0));
-    assert!(
-        reg.call_port(&mut s, a, PortId::WaterCarry, &PortCall::default())
-            .ok
-    );
-}
-
-#[test]
-fn earthworks_take_their_time_and_partial_work_persists() {
-    let (mut st, mut data) = world();
-    let mut s = scene("dig");
-    let a = add(&mut s, 1, 5.0, 5.0);
-    let reg = begin(&mut s, &mut st, &mut data);
-    let plan = PortCall {
-        class: Some("el.dig_ditch".into()),
-        seconds: Some(18.0),
-        ..Default::default()
-    };
-    let keep = PortCall {
-        primitive: Primitive::KeepDoing,
-        ..plan.clone()
-    };
-    let r1 = reg.call_port(&mut s, a, PortId::WaterDig, &plan);
-    assert!(r1.ok && !r1.finished);
-    assert!((r1.data["frac"] - 6.0 / 18.0).abs() < 1e-9);
-    let r2 = reg.call_port(&mut s, a, PortId::WaterDig, &keep);
-    assert!(!r2.finished);
-    let r3 = reg.call_port(&mut s, a, PortId::WaterDig, &keep);
-    assert!(r3.finished && r3.ok);
-    // REQ-TRACEKEY: the finished ditch leaves a Dug trace keyed by what it is.
-    assert!(s.effects.iter().any(|e| matches!(e, we_contracts::effect::Effect::Trace { kind: we_contracts::effect::TraceKind::Dug, key, .. } if key.as_str() == "ditch")), "{:?}", s.effects);
-    // a second job stopped half way leaves a partial feature
-    reg.call_port(
-        &mut s,
-        a,
-        PortId::WaterDam,
-        &PortCall {
-            seconds: Some(12.0),
-            ..Default::default()
-        },
-    );
-    let stop = reg.call_port(
-        &mut s,
-        a,
-        PortId::WaterDam,
-        &PortCall {
-            primitive: Primitive::Stop,
-            ..Default::default()
-        },
-    );
-    assert!(stop.finished);
-    let mut w = LinkWorld::new(&mut st, &mut data);
-    reg.scene_end(&mut s, &mut w, None).unwrap();
-    let f = crate::water::features_at(&w, s.place);
-    assert_eq!(f.len(), 2);
-    assert_eq!(f[0].frac, 1.0);
-    assert!((f[1].frac - 0.5).abs() < 1e-9);
-    assert_eq!(f[1].by, a);
-    // a job without a duration is refused (no invented norm)
-    assert_eq!(
-        reg.call_port(&mut s, a, PortId::WaterDrain, &PortCall::default())
-            .reason,
-        Some(PortFail::NoVerb)
-    );
-}
-
-#[test]
-fn shelter_is_a_state_and_cuts_wind_and_rain() {
+fn shelter_cuts_wind_and_rain() {
     let mut s = scene("shelter");
     let a = add(&mut s, 1, 5.0, 5.0);
     s.env.as_mut().unwrap().rain_mm = 4.0;
-    let reg = crate::registry::standard();
-    // taking cover is a state, finished at once (w2 7.1)
-    let r = reg.call_port(&mut s, a, PortId::HazardShelter, &PortCall::default());
-    assert!(r.ok && r.finished);
+    s.actors.get_mut(&a).unwrap().shelter = Some(crate::water::TAKE_COVER);
     let e = crate::water::sheltered_env(&s, a).unwrap();
     assert_eq!(e.rain_mm, 0.0);
     assert!((e.wind_ms - 3.0 * (1.0 - crate::water::TAKE_COVER)).abs() < 1e-9);
-    // building a shelter is a timed job that does finish
-    let build = PortCall {
-        method: Some("build".into()),
-        seconds: Some(12.0),
-        ..Default::default()
-    };
-    assert!(
-        !reg.call_port(&mut s, a, PortId::HazardShelter, &build)
-            .finished
-    );
-    let r = reg.call_port(
-        &mut s,
-        a,
-        PortId::HazardShelter,
-        &PortCall {
-            primitive: Primitive::KeepDoing,
-            ..build
-        },
-    );
-    assert!(r.finished && r.ok);
-    assert_eq!(s.actors[&a].shelter, Some(crate::water::SHELTER_COVER));
 }
 
 // ---------------------------------------------------------------- the whole pipeline
@@ -1670,7 +1522,6 @@ fn a_fire_that_is_out_is_not_burning_on_the_same_day() {
         add(&mut s, 1, 5.0, 5.0);
         let row = we_hazards::local::BurningPlace {
             fuel: we_hazards::physics::sky::Fuel::Timber,
-            area_m2: None,
             moisture_pct: 10.0,
             day: 0,
             until,
@@ -1681,12 +1532,9 @@ fn a_fire_that_is_out_is_not_burning_on_the_same_day() {
             .hazards
             .burning
             .insert(s.place, row);
-        let reg = begin(&mut s, &mut st, &mut data);
+        begin(&mut s, &mut st, &mut data);
         let w0 = hazards::window(&s).0;
         assert_eq!(w0, 600);
-        let port = reg
-            .call_port(&mut s, pid(1), PortId::HazardAt, &PortCall::default())
-            .data["burning"];
         // what hazard_fires lit: burning cells outdoors, the burning room indoors (a hearth or a
         // lamp of the place is a source, not a cell, so it does not count)
         let cells = s
@@ -1697,7 +1545,6 @@ fn a_fire_that_is_out_is_not_burning_on_the_same_day() {
         let room = s.fire.room.as_ref().is_some_and(|r| r.any_burning());
         let w = LinkWorld::new(&mut st, &mut data);
         (
-            port,
             hazards::place_fires(&w, site(), w0).contains_key(&s.place),
             cells,
             room,
@@ -1705,22 +1552,22 @@ fn a_fire_that_is_out_is_not_burning_on_the_same_day() {
     };
     assert_eq!(
         run(scene("burnt_out"), 500),
-        (0.0, false, false, false),
+        (false, false, false),
         "burnt out at 08:20, the scene opens at 10:00"
     );
     assert_eq!(
         run(scene("burnt_out"), 700),
-        (1.0, true, true, false),
+        (true, true, false),
         "still burning at 10:00"
     );
     assert_eq!(
         run(room("burnt_out_room"), 500),
-        (0.0, false, false, false),
+        (false, false, false),
         "the room burnt out at 08:20"
     );
     assert_eq!(
         run(room("burnt_out_room"), 700),
-        (1.0, true, false, true),
+        (true, false, true),
         "the room still burns at 10:00"
     );
 }

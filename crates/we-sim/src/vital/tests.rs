@@ -43,8 +43,8 @@ fn a_birth(
     st.whereabouts
         .place(ActorId::Person(mother), PlaceId(1), None, None)
         .expect("mother placed");
-    let day = 7i64;
-    let child = crate::det::person_id(st.seed, &format!("born.{}.{day}", mother.0));
+    let due = st.now.minute().0;
+    let child = crate::det::person_id(st.seed, &format!("born.{}.{due}", mother.0));
     if let Some(pl) = taken {
         st.whereabouts
             .place(ActorId::Person(child), pl, None, None)
@@ -52,7 +52,7 @@ fn a_birth(
     }
     let at = st.now;
     carry(&mut st, mother, father, at);
-    let ev = births(&mut st, or, site_a(), LocalDay(day), at);
+    let ev = births(&mut st, or, site_a(), at);
     assert!(
         ev.iter()
             .any(|e| matches!(e, SimEvent::PersonBorn { who, .. } if *who == child)),
@@ -74,14 +74,14 @@ fn gaps(ev: &[SimEvent], code: &str, child: PersonId) -> usize {
 fn c6_a_refused_placement_of_a_newborn_is_a_gap() {
     let (st, child, ev) = a_birth(&oracles(false), 0, None);
     assert_eq!(
-        st.whereabouts.place_of(ActorId::Person(child)),
+        st.whereabouts.bound_for(ActorId::Person(child)),
         Some(PlaceId(1))
     );
     assert_eq!(gaps(&ev, "sim.vital.place", child), 0, "{ev:?}");
     let (st, child, ev) = a_birth(&oracles(false), 0, Some(PlaceId(2)));
     assert_eq!(gaps(&ev, "sim.vital.place", child), 1, "{ev:?}");
     assert_eq!(
-        st.whereabouts.place_of(ActorId::Person(child)),
+        st.whereabouts.bound_for(ActorId::Person(child)),
         Some(PlaceId(2))
     );
 }
@@ -161,7 +161,7 @@ fn birth_from(
     st.people.get_mut(wife).expect("wife").core.born =
         at.saturating_add(Span::minutes(-20 * MINUTES_PER_YEAR));
     carry(st, wife, father, at);
-    let ev = births(st, or, site_a(), LocalDay(d), at);
+    let ev = births(st, or, site_a(), at);
     let (child, told) = ev
         .iter()
         .find_map(|e| match e {
@@ -1043,7 +1043,7 @@ fn a_child_born_after_the_loss_of_the_home_does_not_move_its_family() {
         );
         let at = st.now;
         carry(&mut st, mother, father, at);
-        let ev = births(&mut st, &or, site, day, at);
+        let ev = births(&mut st, &or, site, at);
         let child = ev
             .iter()
             .find_map(|e| match e {
@@ -1143,7 +1143,7 @@ fn a_birth_reaches_the_body_the_minds_and_the_ledger() {
         .blood
         .lost_l;
     carry(&mut st, mother, father, at);
-    let ev = births(&mut st, &or, site_a(), LocalDay(6), at);
+    let ev = births(&mut st, &or, site_a(), at);
     let child = ev
         .iter()
         .find_map(|e| match e {
@@ -1154,7 +1154,7 @@ fn a_birth_reaches_the_body_the_minds_and_the_ledger() {
     let p = st.people.get(mother).expect("mother");
     let b = p.body.as_ref().expect("body");
     assert_eq!(b.extra_kcal_day, 500.0);
-    assert!((b.blood.lost_l - lost - 0.5).abs() < 1e-12);
+    assert!((b.blood.lost_l - lost - BIRTH_BLOOD_SHARE * b.blood_volume_l()).abs() < 1e-12);
     let cuts: Vec<_> = b
         .wounds
         .iter()
@@ -1431,7 +1431,7 @@ fn two_grown_children_found_a_household() {
     // Their child is one of their household.
     let due = at.saturating_add(Span::minutes(GESTATION_DAYS * 1440));
     carry(&mut st, daughter, son, due);
-    let ev = births(&mut st, &or, site_a(), LocalDay(287), due);
+    let ev = births(&mut st, &or, site_a(), due);
     let child = ev
         .iter()
         .find_map(|e| match e {
@@ -1703,7 +1703,7 @@ fn a_settlement_does_not_wait_nine_months() {
     for seed in 0..2000 {
         st.seed = WorldSeed(seed);
         st.people.get_mut(woman).expect("p").ext.maternity = None;
-        start_maternity(&mut st, woman, at);
+        start_maternity(&mut st, &or, woman, at);
         match st.people.get(woman).expect("p").ext.maternity {
             Some(Maternity::Pregnant {
                 father,
@@ -1730,7 +1730,7 @@ fn a_settlement_does_not_wait_nine_months() {
         Some((man, Relation::Son)),
     );
     st.people.get_mut(woman).expect("p").ext.maternity = None;
-    start_maternity(&mut st, woman, at);
+    start_maternity(&mut st, &or, woman, at);
     let until = core(&st, baby)
         .born
         .saturating_add(Span::minutes(NURSING_DAYS * 1440));
@@ -1892,7 +1892,7 @@ fn a_born_child_knows_where_it_lives() {
     crate::homes::assign(&mut st);
     let at = st.now;
     carry(&mut st, mother, father, at);
-    let ev = births(&mut st, &or, site_a(), LocalDay(6), at);
+    let ev = births(&mut st, &or, site_a(), at);
     let child = ev
         .iter()
         .find_map(|e| match e {

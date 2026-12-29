@@ -232,20 +232,19 @@ fn plot_ops(cx: &mut Ctx, store: &mut LandStore, place: &EntityId) -> bool {
             };
             let left = (plot.sown * area - plot.cut).max(0.0);
             let mut m2 = units.min(left);
-            let mut mult =
-                plot.density * (1.0 - plot.loss) * (1.0 - d.crops.weeds.loss_full * plot.weeds);
+            let mut per_m2 = plot.yield_kg_m2();
             if grade == Grade::Spoil {
-                mult *= 0.7;
+                per_m2 *= 0.7;
                 m2 = m2.max(1.0_f64.min(left));
             }
             plot.cut += m2;
-            let grain = m2 * crop.yield_kg_m2 * mult;
+            let grain = m2 * per_m2;
             let finished = plot.cut >= plot.sown * area - 1e-9;
             if finished {
                 plot.clear_crop();
                 plot.tilled *= 0.3;
             }
-            let owner = plot.owner;
+            let owner = cx.r.owner;
             if crop.kind == "root" {
                 cx.made(&cid, grain, &[], vec![format!("crop:{cid}")]);
             } else if grain > 0.0 {
@@ -391,14 +390,6 @@ pub fn run_step(fr: &LaFrame, f: &LaFacts, store: &mut LandStore, env: StepEnv) 
     let ends = finished
         || (matches!(grade, Grade::Fail | Grade::Spoil | Grade::Harm) && c.unit != "job")
         || (c.unit == "job" && job_done);
-    // Game whose hunt is over is not met again under this id.
-    if ends && r.op == "hunt" {
-        if let LaRef::Creature(id) = &r.patient {
-            if f.creature(id).is_some_and(|x| x.game) {
-                store.herd.remove(id);
-            }
-        }
-    }
     let mut effects = vec![MatEffect::Time {
         who: me,
         seconds: used,

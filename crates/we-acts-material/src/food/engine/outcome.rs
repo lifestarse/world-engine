@@ -286,11 +286,11 @@ pub fn outcome(
             }
         }
         ("set_table", Some(p), _) => {
-            if let Some(place) = facts.place.id.clone() {
-                o.now.push(MatEffect::State {
-                    entity: p.clone(),
-                    key: "at".into(),
-                    value: format!("{place:?}"),
+            let table = f.get(Role::Destination).or(facts.place.id.as_ref());
+            if let Some(to) = table.cloned() {
+                o.now.push(MatEffect::Put {
+                    thing: p.clone(),
+                    to,
                 });
             }
         }
@@ -305,6 +305,12 @@ pub fn outcome(
                 &["stored"]
             };
             o.mark(false, p, marks, &[]);
+            if let Some(to) = f.get(Role::Destination).cloned() {
+                o.now.push(MatEffect::Put {
+                    thing: p.clone(),
+                    to,
+                });
+            }
         }
         ("eat", Some(p), Some(s)) => {
             let m = eat_mass(f, patient, facts.actor.room_kcal);

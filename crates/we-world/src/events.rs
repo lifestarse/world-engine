@@ -67,6 +67,12 @@ pub enum WorldEvent {
         actor: ActorId,
         door: bool,
     },
+    /// \[NEW\] An input: somebody was asked into a scene and is refused, because his body did not live to this minute. His
+    /// death stands before this row.
+    AdmissionRefused {
+        scene: SceneId,
+        person: PersonId,
+    },
     ActorLeft {
         scene: SceneId,
         actor: ActorId,

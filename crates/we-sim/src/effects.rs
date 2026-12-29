@@ -6,7 +6,7 @@ use crate::error::{SimError, SimResult};
 use crate::events::SimEvent;
 use crate::law::{in_custody, note_wound, record_offence, surrender, Captor, RawCase};
 use crate::oracles::WorldOracles;
-use crate::remains::{lies, with_contents, KnownPlace};
+use crate::remains::{lies, note_stay};
 use crate::state::WorldState;
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::actions::EntityId;
@@ -15,11 +15,11 @@ use we_contracts::effect::{
 };
 use we_contracts::items::{Item, ItemAt};
 use we_contracts::keys::StateKey;
-use we_contracts::lump::{Bed, Lump, Sink, Stay, Stuff};
+use we_contracts::lump::{Bed, Lump, Sink, Stuff};
 use we_contracts::scales::{HearLevel, ItemState, NeedKey, PersonSlot, Posture, Understand};
 use we_contracts::validate::Record;
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
-use we_core::time::Instant;
+use we_core::time::{Instant, Span};
 use we_mind::person::ties::Tie;
 use we_mind::{Econ, EffectSource, MindState, MindStores};
 use we_perception::knowledge::{HeardUtterance, PersonRef, TellerRef, Value};
@@ -569,7 +569,7 @@ pub fn settle_late(st: &WorldState, effects: &[Effect]) -> (Vec<Effect>, Vec<Eff
     let place_of = |went: &BTreeMap<ActorId, Option<PlaceId>>, a: ActorId| {
         went.get(&a)
             .copied()
-            .unwrap_or_else(|| st.whereabouts.place_of(a))
+            .unwrap_or_else(|| crate::agents::actor_at(st, a, st.now))
     };
     let mut not_taken: BTreeSet<ItemId> = BTreeSet::new();
     let (mut kept, mut left_out) = (Vec::new(), Vec::new());
@@ -688,49 +688,6 @@ fn planned_kg(spec: &ThingSpec) -> Option<f64> {
     (spec.mass_kg.is_finite() && spec.mass_kg > 0.0).then_some(spec.mass_kg)
 }
 
-/// \[NEW\] Writes into the matter of a thing that was moved at `at`, and of all that is in it, where it lay until then
-/// (`was`, from `lies`). Nobody worked out what became of it there; the laws do that when it is next asked for. What was
-/// brought to `at` before the move, and what lies as it lay, needs no such row. It is also what ends a stay in a fire.
-fn note_stay(
-    st: &mut WorldState,
-    item: ItemId,
-    was: Option<KnownPlace>,
-    at: Instant,
-) -> Option<SimEvent> {
-    let is = lies(st, item);
-    let mut unknown = false;
-    for id in with_contents(st, item) {
-        let Some(l) = st.items.get_mut(id).and_then(|it| it.lump.as_mut()) else {
-            continue;
-        };
-        // Taken out of a fire that was still to burn, it lay there up to now and no longer.
-        if let Some(mut fire) = l.past.iter().find(|s| s.until > at).cloned() {
-            fire.until = at;
-            l.stayed(fire);
-            continue;
-        }
-        if l.aged_to >= at || (was == is && l.bed == Bed::Open) {
-            continue;
-        }
-        match was {
-            Some(k) => l.stayed(Stay {
-                until: at,
-                site: k.site,
-                indoors: k.indoors,
-                wet: k.wet,
-                bed: l.bed,
-                fire: None,
-            }),
-            None => unknown = true,
-        }
-    }
-    if unknown {
-        st.gap("sim.effects.no_spot", format!("{item:?}"))
-    } else {
-        None
-    }
-}
-
 /// \[NEW\] Takes `kg` off a thing and gives the stuff that went (`Item::take_kg`). Stays that nobody has worked out yet
 /// go on with what is left, together with the fuel in them.
 pub(crate) fn take_off(it: &mut Item, kg: f64) -> Stuff {
@@ -810,7 +767,7 @@ fn make_item(
         out.extend(st.gap("sim.effects.no_material", name));
         return false;
     };
-    let was = parts.first().and_then(|id| lies(st, *id));
+    let was = parts.first().and_then(|id| lies(st, *id, at));
     let (mut lumps, mut bare_kg) = (Vec::new(), 0.0);
     for id in parts {
         let Some(it) = st.lift_item(id) else {
@@ -863,7 +820,7 @@ fn make_item(
         }
         set_state(it, spec.state, at);
     }
-    out.extend(note_stay(st, id, was, at));
+    out.extend(note_stay(st, id, was, true, at));
     if let Some(l) = st.items.get_mut(id).and_then(|it| it.lump.as_mut()) {
         l.bed = Bed::Open;
     }
@@ -1378,7 +1335,7 @@ pub fn apply_effects(
             }
             Effect::Move { who, to } => {
                 // The precheck refused one in transit.
-                let left = st.whereabouts.place_of(*who) != Some(to.place);
+                let left = st.whereabouts.bound_for(*who) != Some(to.place);
                 stand_up(st, *who);
                 match who {
                     // He sets out when his act began and arrives now.
@@ -1392,7 +1349,7 @@ pub fn apply_effects(
                     ActorId::Creature(_) => st.whereabouts.relocate(*who, to.place, to.pos, at),
                 }
                 if left {
-                    st.marks.end_contacts(*who);
+                    st.end_contacts(*who, at);
                 }
                 if let ActorId::Person(pid) = who {
                     note_arrival(st, *pid, to.place, at);
@@ -1568,11 +1525,11 @@ pub fn apply_effects(
             }
             Effect::ItemMoved { item, to } => {
                 let (keys, was) = (crate::gear::keys_in(st, *item), st.items.holder_of(*item));
-                let lay = lies(st, *item);
+                let lay = lies(st, *item, at);
                 if let Some(it) = st.items.get_mut(*item) {
                     it.at = to.clone();
                 }
-                out.extend(note_stay(st, *item, lay, at));
+                out.extend(note_stay(st, *item, lay, true, at));
                 if let Some(it) = st.items.get_mut(*item) {
                     // What lay in the ground or under stones is dug up by it.
                     if let Some(l) = it.lump.as_mut().filter(|l| l.bed != Bed::Open) {
@@ -1625,7 +1582,7 @@ pub fn apply_effects(
                     Ok(_) => {
                         // Who rides stood up to mount.
                         stand_up(st, *who);
-                        st.marks.end_contacts(*who);
+                        st.end_contacts(*who, transit.depart);
                     }
                     Err(x) => out.extend(st.gap("sim.effects.transit", format!("{who:?}:{x}"))),
                 }
@@ -1724,6 +1681,13 @@ pub fn apply_effects(
             }
             Effect::Grab { who, target, on } => {
                 st.marks.set_grab(*who, *target, *on);
+                let grip = Some(())
+                    .filter(|_| *on)
+                    .and_then(|_| crate::marks::grip_s(st, or, *who, *target, at));
+                if let Some(s) = grip {
+                    let till = at.saturating_add(Span::ms((s * 1000.0) as i64));
+                    st.marks.grip_till.insert(*who, till);
+                }
                 out.push(SimEvent::Applied {
                     owner: "space".to_string(),
                     effect: Box::new(e.clone()),

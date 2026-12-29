@@ -31,7 +31,7 @@ use we_contracts::larder::Lot as FoodLot;
 use we_contracts::lump::{Bed, Blaze, Grain, Lump, Shape, Sink, Stay, Stuff};
 use we_contracts::makeup;
 use we_contracts::scales::PlaceMedium;
-use we_core::id::{ActorId, ItemId, PersonId, SiteId};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::math;
 use we_core::record::EventStore;
 use we_core::time::{Instant, Span};
@@ -120,50 +120,147 @@ impl SeenNow {
     }
 }
 
+/// The laws that a lump runs under.
+struct Laws<'a> {
+    book: &'a Arc<Book>,
+    /// What a lump is laid down as.
+    lump: &'a Thing,
+    /// What a fire is laid down as; None = no law of a fire is described.
+    fire: Option<&'a Thing>,
+}
+
 /// A stretch of the time of a lump with all that the laws ask of the world, so that it runs without the world.
 struct Stretch {
-    from: Instant,
+    /// The stay of the lump that it is of; None: where it lies now.
+    stay: Option<usize>,
     end: Instant,
+    /// What lies around, as far as it is known.
     cells: Vec<Cell>,
     sink: Sink,
+    /// It lies on a pyre that can burn there.
+    pyre: bool,
+}
+
+/// The way of a lump up to an instant, as it was read from the world (`Engine::way_of`).
+struct Way {
+    lump: Lump,
+    stretches: Vec<Stretch>,
+    /// So many of its stays are over then.
+    over: usize,
+    /// What of the way is not known.
+    gaps: Vec<(&'static str, String)>,
 }
 
 /// A lump that is to be worked out beside others.
 struct Job {
     id: ItemId,
-    lump: Lump,
     spot: Spot,
-    stretches: Vec<Stretch>,
-    /// The stays that are not over yet.
-    rest: Vec<Stay>,
+    way: Way,
+    /// What it is, for the gaps.
+    about: String,
     /// What lies around in the next minutes; None = nobody asks how it smells.
     sniff: Option<Vec<Cell>>,
 }
 
-impl Job {
-    /// The same steps as `Engine::become_by`, so the same bits. None: the laws halted, and `become_by` tells of it.
-    fn run(&self, book: &Arc<Book>, thing: &Thing) -> Option<(Become, Option<f64>)> {
-        let mut now = self.lump.clone();
-        now.past.clear();
-        let mut rows = Vec::new();
-        for s in &self.stretches {
-            let (next, gained) = run_through(book, thing, &now, s.from, &s.cells).ok()?;
-            now = Lump {
-                aged_to: s.end,
+impl Stretch {
+    /// Runs the lump, and the fuel of its pyre with it, as far as the rows go. What left it goes into `rows`.
+    fn run(
+        &self,
+        laws: &Laws<'_>,
+        now: &mut Lump,
+        mut fuel: Option<&mut Lump>,
+        rows: &mut Vec<(Sink, Stuff)>,
+    ) -> Result<(), LawsError> {
+        let Some(reached) = self.cells.last().map(|c| c.until) else {
+            return Ok(());
+        };
+        let from = now.aged_to;
+        if let Some((fuel, law)) = fuel.as_deref_mut().zip(laws.fire) {
+            let hearth = fire::Hearth::of_stack(fuel.kg());
+            let pieces = [fuel.clone(), now.clone()];
+            let (book, long) = (laws.book, fire::PYRE);
+            let burnt =
+                fire::burn_through(book, law, &hearth, None, &pieces, from, &self.cells, long)?;
+            let mut gained = burnt.gained;
+            // Nobody keeps the gas of a fire that burns on: it goes, and new air comes in.
+            if let Some(space) = &burnt.space {
+                add_all(&mut gained, &space.stuff);
+            }
+            rows.push((Sink::Air, gained));
+            let mut pieces = burnt.pieces.into_iter();
+            if let (Some(left), Some(next)) = (pieces.next(), pieces.next()) {
+                (*fuel, *now) = (left, next);
+            }
+        }
+        // Without a fire, or when it went out before the end.
+        if now.aged_to < reached {
+            let later;
+            let cells = if now.aged_to == from {
+                &self.cells
+            } else {
+                later = between(&self.cells, now.aged_to, reached);
+                &later
+            };
+            let (next, gained) = run_through(laws.book, laws.lump, now, now.aged_to, cells)?;
+            *now = Lump {
+                aged_to: reached,
                 ..next
             };
-            rows.push((s.sink, gained));
+            rows.push((self.sink, gained));
         }
-        now.past = self.rest.clone();
-        rows.retain(|(_, stuff)| !stuff.is_empty());
-        let sniff = self.sniff.as_ref();
-        let stench = sniff.and_then(|cells| stench_of(book, thing, &now, cells));
-        let what = Become {
-            next: (now != self.lump).then_some(now),
-            rows,
-            gaps: Vec::new(),
+        if let Some(fuel) = fuel {
+            fuel.aged_to = now.aged_to;
+        }
+        Ok(())
+    }
+}
+
+impl Way {
+    /// What the laws make of the lump on its way. It has the stamp it reached: where the air is unknown or the laws halt,
+    /// the rest is made up later, and a stay that is not over keeps its rest.
+    fn run(&self, laws: &Laws<'_>, about: &str) -> Become {
+        let mut now = self.lump.clone();
+        let mut past = std::mem::take(&mut now.past);
+        let mut over = self.over;
+        let mut out = Become {
+            gaps: self.gaps.clone(),
+            ..Become::default()
         };
-        Some((what, stench))
+        for s in &self.stretches {
+            let fire = s.stay.filter(|_| s.pyre).and_then(|i| past.get_mut(i));
+            let fuel = fire.and_then(|stay| match &mut stay.fire {
+                Some(Blaze::Pyre { fuel }) => Some(&mut **fuel),
+                Some(Blaze::Room) | None => None,
+            });
+            if let Err(e) = s.run(laws, &mut now, fuel, &mut out.rows) {
+                out.gaps
+                    .push(("world.matter.halted", format!("{about}: {e}")));
+            }
+            if now.aged_to < s.end {
+                over = s.stay.unwrap_or(over);
+                break;
+            }
+        }
+        // Whoever leaves a pyre leaves its ash, its coals and the wood that did not burn.
+        for stay in past.drain(..over) {
+            if let Some(Blaze::Pyre { fuel }) = stay.fire {
+                out.rows.push((Sink::Ground, fuel.stuff));
+            }
+        }
+        now.past = past;
+        out.rows.retain(|(_, stuff)| !stuff.is_empty());
+        out.next = (now != self.lump).then_some(now);
+        out
+    }
+}
+
+impl Job {
+    fn run(&self, laws: &Laws<'_>) -> (Become, Option<f64>) {
+        let what = self.way.run(laws, &self.about);
+        let now = what.next.as_ref().unwrap_or(&self.way.lump);
+        let sniff = self.sniff.as_ref().filter(|_| what.gaps.is_empty());
+        let stench = sniff.and_then(|cells| stench_of(laws.book, laws.lump, now, cells));
+        (what, stench)
     }
 }
 
@@ -186,6 +283,8 @@ impl Seen {
 pub(crate) struct Spot {
     pub site: SiteId,
     pub indoors: bool,
+    /// The place itself; None = some room of the settlement.
+    pub room: Option<PlaceId>,
     pub bed: Bed,
     pub wet: bool,
 }
@@ -195,6 +294,7 @@ impl Spot {
         Spot {
             site: s.site,
             indoors: s.indoors,
+            room: None,
             bed: s.bed,
             wet: s.wet,
         }
@@ -259,14 +359,18 @@ fn from_kernel(stuff: &BTreeMap<String, Grains>) -> Result<Stuff, LawsError> {
     Ok(out)
 }
 
-/// Less than a molecule, grains: the mass of one of water. So little takes part in no reaction, and the kernel, that would
-/// turn a part of it over and over, gets no further.
+/// Less than a molecule, grains: the mass of one of water. So little takes part in no reaction.
 const MOLECULE: Grain = Grain(37_900);
+/// One part in so many of a lump decides nothing about it: a thousandth of the germs that the cleanest air brings. The
+/// kernel, that would turn a part of it over and over, would get no further. // [unverified]
+const TRACE: i128 = 1_000_000_000_000_000;
 
-/// What of some matter the laws can work on, and what of it is less than a molecule and stays as it is.
-fn whole_molecules(stuff: &Stuff) -> (Stuff, Stuff) {
+/// What of some matter the laws can work on, and the traces in it, which stay as they are.
+fn above_traces(stuff: &Stuff) -> (Stuff, Stuff) {
+    let all: i128 = stuff.values().map(|x| x.0).sum();
+    let least = MOLECULE.max(Grain(all / TRACE));
     let rows = stuff.iter().map(|(kind, x)| (kind.clone(), *x));
-    rows.partition(|(_, x)| *x >= MOLECULE)
+    rows.partition(|(_, x)| *x >= least)
 }
 
 /// Adds rows of matter; a row of nothing is no row.
@@ -368,7 +472,7 @@ impl Laid {
         lay(piece, lump, burns);
         // Never told: it has the temperature of what it lies in.
         let kelvin = lump.kelvin.unwrap_or(around.kelvin);
-        let (stuff, _) = whole_molecules(&lump.stuff);
+        let (stuff, _) = above_traces(&lump.stuff);
         let lot = Lot::at(book, to_kernel(&stuff)?, kelvin)?;
         let mut world = World::hosted(book.clone(), TOLERANCE)?;
         world.tell_around(HERE, around)?;
@@ -390,7 +494,7 @@ impl Laid {
         let mut out = lump.clone();
         out.kelvin = lot.kelvin(book).or(Some(self.kelvin));
         out.stuff = from_kernel(lot.stuff())?;
-        add_all(&mut out.stuff, &whole_molecules(&lump.stuff).1);
+        add_all(&mut out.stuff, &above_traces(&lump.stuff).1);
         out.alight = 0.0;
         if self.burns {
             out.alight = alight_of(&self.world, &node)?;
@@ -409,7 +513,7 @@ fn run_once(
     cells: &[Cell],
     burns: bool,
 ) -> Result<(Lump, Stuff), LawsError> {
-    let nothing = whole_molecules(&lump.stuff).0.is_empty();
+    let nothing = above_traces(&lump.stuff).0.is_empty();
     let Some(first) = cells.first().filter(|_| !nothing) else {
         return Ok((lump.clone(), Stuff::new()));
     };
@@ -499,9 +603,10 @@ impl<S: EventStore> Engine<S> {
 
     /// Where a thing lies, by the outermost thing it is in. None = nobody knows where it is.
     pub(crate) fn spot_of(&self, it: &Item) -> Option<Spot> {
-        let open = |site, indoors| Spot {
+        let open = |site, indoors, room| Spot {
             site,
             indoors,
+            room,
             bed: Bed::Open,
             wet: false,
         };
@@ -513,18 +618,17 @@ impl<S: EventStore> Engine<S> {
                 let site = self.st.people.get(*p)?.core.site;
                 // The people of a site out of focus live in their dwellings, as the daily tick has it; who is
                 // at no place is on the road.
-                let indoors = self.graphs.get(&site).is_none_or(|g| {
-                    self.st
-                        .whereabouts
-                        .place_of(ActorId::Person(*p))
-                        .is_some_and(|here| g.indoors(here))
-                });
-                Some(open(site, indoors))
+                let here = self.here_now(*p);
+                let (indoors, room) = match self.graphs.get(&site) {
+                    Some(g) => (here.is_some_and(|here| g.indoors(here)), here),
+                    None => (true, self.st.people.get(*p)?.ext.home),
+                };
+                Some(open(site, indoors, room))
             }
             ItemAt::Person {
                 holder: ActorId::Creature(c),
                 ..
-            } => Some(open(self.st.creatures.get(*c)?.site, false)),
+            } => Some(open(self.st.creatures.get(*c)?.site, false, None)),
             ItemAt::Place { holder, .. } => {
                 let mut graphs = self.graphs.iter();
                 let (site, indoors, wet) = graphs
@@ -543,247 +647,134 @@ impl<S: EventStore> Engine<S> {
                 Some(Spot {
                     bed: bed.unwrap_or_default(),
                     wet,
-                    ..open(site, indoors)
+                    ..open(site, indoors, Some(*holder))
                 })
             }
             ItemAt::In { .. } => None,
         }
     }
 
-    /// What becomes of a lump up to `at`, without changing the world: stay after stay, then where it lies now. It has the
-    /// stamp it reached: where the air is unknown that is the first unknown instant, and the rest is made up later. A stay that
-    /// ends after `at` keeps its rest.
+    /// The laws of matter and of fire; None = no laws of matter are described.
+    fn laws(&self) -> Option<Laws<'_>> {
+        let d = self.described.as_ref()?;
+        Some(Laws {
+            book: &d.book,
+            lump: d.things.get(LUMP)?,
+            fire: d.fire.as_ref(),
+        })
+    }
+
+    /// What becomes of a lump up to `at`, without changing the world: stay after stay, then where it lies now.
     fn become_by(&self, lump: &Lump, spot: Option<Spot>, at: Instant, about: &str) -> Become {
-        let mut out = Become::default();
-        let Some((book, thing)) = self.matter_book() else {
-            out.gaps.push((
-                "world.matter.no_book",
-                "no laws of matter are described".into(),
-            ));
-            return out;
-        };
-        let mut now = lump.clone();
-        let mut past = std::mem::take(&mut now.past).into_iter();
-        while let Some(mut stay) = past.next() {
-            let end = stay.until.min(at);
-            if now.aged_to < end {
-                self.lie_through(&book, &thing, &mut now, &mut stay, end, about, &mut out);
-            }
-            if now.aged_to < end || stay.until > at {
-                now.past.push(stay);
-                now.past.extend(past.by_ref());
-                break;
-            }
-            // Whoever leaves a pyre leaves its ash, its coals and the wood that did not burn.
-            if let Some(Blaze::Pyre { fuel }) = stay.fire {
-                out.rows.push((Sink::Ground, fuel.stuff));
-            }
+        match self.laws() {
+            Some(laws) => self.way_of(lump, spot, at, about).run(&laws, about),
+            None => Become {
+                gaps: vec![(
+                    "world.matter.no_book",
+                    "no laws of matter are described".into(),
+                )],
+                ..Become::default()
+            },
         }
-        if now.past.is_empty() && now.aged_to < at {
+    }
+
+    /// Reads all that the laws will ask about a lump up to `at`. It ends at the first instant that is unknown.
+    fn way_of(&self, lump: &Lump, spot: Option<Spot>, at: Instant, about: &str) -> Way {
+        let mut way = Way {
+            lump: lump.clone(),
+            stretches: Vec::new(),
+            over: 0,
+            gaps: Vec::new(),
+        };
+        let mut from = lump.aged_to;
+        for (i, stay) in lump.past.iter().enumerate() {
+            let end = stay.until.min(at);
+            if from < end {
+                let there = Spot::of_stay(stay);
+                if !self.go_through(&mut way, Some((i, stay)), &there, from, end) {
+                    return way;
+                }
+                from = end;
+            }
+            if stay.until > at {
+                return way;
+            }
+            way.over = i + 1;
+        }
+        if from < at {
             match spot {
-                Some(spot) => self.lie(&book, &thing, &mut now, &spot, at, about, &mut out),
-                None => out
+                Some(spot) => {
+                    self.go_through(&mut way, None, &spot, from, at);
+                }
+                None => way
                     .gaps
                     .push(("world.matter.air", format!("no place: {about}"))),
             }
         }
-        out.rows.retain(|(_, stuff)| !stuff.is_empty());
-        out.next = (now != *lump).then_some(now);
-        out
+        way
     }
 
-    /// It lies at a spot up to `end`, or up to the first instant at which the air is unknown.
-    fn lie(
+    /// Adds the stretch from `from` to `end` at a spot, in the fire of the stay if it had one. False: not all of it is known.
+    fn go_through(
         &self,
-        book: &Arc<Book>,
-        thing: &Thing,
-        now: &mut Lump,
+        way: &mut Way,
+        stay: Option<(usize, &Stay)>,
         spot: &Spot,
+        from: Instant,
         end: Instant,
-        about: &str,
-        out: &mut Become,
-    ) {
-        let cells = self.known_cells(spot, now.aged_to, end, out);
-        let Some(reached) = cells.last().map(|c| c.until) else {
-            return;
+    ) -> bool {
+        let unknown = ("world.matter.air", format!("{}: unknown", spot.site));
+        // In the water and in the ground nothing burns.
+        let smothered = spot.wet || spot.bed == Bed::Ground;
+        let blaze = stay.and_then(|(_, s)| s.fire.as_ref());
+        let blaze = blaze.filter(|_| !smothered);
+        let mut stretch = Stretch {
+            stay: stay.map(|(i, _)| i),
+            end,
+            cells: Vec::new(),
+            sink: spot.sink(),
+            pyre: matches!(blaze, Some(Blaze::Pyre { .. })),
         };
-        match run_through(book, thing, now, now.aged_to, &cells) {
-            Ok((next, gained)) => {
-                *now = Lump {
-                    aged_to: reached,
-                    ..next
-                };
-                out.rows.push((spot.sink(), gained));
-            }
-            Err(e) => out
-                .gaps
-                .push(("world.matter.halted", format!("{about}: {e}"))),
+        if stretch.pyre && self.described.as_ref().is_none_or(|d| d.fire.is_none()) {
+            way.gaps.push((
+                "world.matter.no_book",
+                "no law of a fire is described".into(),
+            ));
+            return false;
         }
-    }
-
-    /// The rows around a spot, as far as they are known; the first unknown is a gap.
-    fn known_cells(&self, spot: &Spot, from: Instant, to: Instant, out: &mut Become) -> Vec<Cell> {
-        match self.around(spot, from, to) {
-            Ok(cells) => cells,
-            Err((cells, _)) => {
-                out.gaps
-                    .push(("world.matter.air", format!("{}: unknown", spot.site)));
-                cells
+        if matches!(blaze, Some(Blaze::Room)) {
+            let site = self.st.sites.get(spot.site);
+            let Some(place) = site.and_then(|s| self.or.place(&self.st, s.lat, s.lon, from)) else {
+                way.gaps.push(unknown);
+                return false;
+            };
+            let f = makeup::fire();
+            // Without oxygen no room burns, and it lies there as in any other.
+            let burns = Some(place).filter(|p| p.o2_bar > 0.0);
+            if let Some(around) = burns.and_then(|p| air::burning_room(&p, f.room_k, f.room_o2)) {
+                stretch.cells.push(Cell { until: end, around });
+                stretch.sink = Sink::Air;
             }
         }
-    }
-
-    /// One stay up to `end`, in its fire if it had one.
-    fn lie_through(
-        &self,
-        book: &Arc<Book>,
-        thing: &Thing,
-        now: &mut Lump,
-        stay: &mut Stay,
-        end: Instant,
-        about: &str,
-        out: &mut Become,
-    ) {
-        let spot = Spot::of_stay(stay);
-        let halted = |e: LawsError| ("world.matter.halted", format!("{about}: {e}"));
-        match &mut stay.fire {
-            // In the water and in the ground nothing burns.
-            Some(_) if spot.wet || spot.bed == Bed::Ground => {}
-            None => {}
-            Some(Blaze::Room) => {
-                let place = self
-                    .st
-                    .sites
-                    .get(spot.site)
-                    .and_then(|s| self.or.place(&self.st, s.lat, s.lon, now.aged_to));
-                let Some(place) = place else {
-                    out.gaps
-                        .push(("world.matter.air", format!("{}: unknown", spot.site)));
-                    return;
-                };
-                if place.o2_bar > 0.0 {
-                    match fire::room_through(book, thing, now, &place, now.aged_to, end) {
-                        Ok((next, gained)) => {
-                            *now = Lump {
-                                aged_to: end,
-                                ..next
-                            };
-                            out.rows.push((Sink::Air, gained));
-                        }
-                        Err(e) => out.gaps.push(halted(e)),
-                    }
-                    return;
+        if stretch.cells.is_empty() {
+            stretch.cells = match self.around(spot, from, end) {
+                Ok(cells) => cells,
+                Err((cells, _)) => {
+                    way.gaps.push(unknown);
+                    cells
                 }
-            }
-            Some(Blaze::Pyre { fuel }) => {
-                let Some(law) = self.described.as_ref().and_then(|d| d.fire.as_ref()) else {
-                    out.gaps.push((
-                        "world.matter.no_book",
-                        "no law of a fire is described".into(),
-                    ));
-                    return;
-                };
-                let from = now.aged_to;
-                let cells = self.known_cells(&spot, from, end, out);
-                let hearth = fire::Hearth::of_stack(fuel.kg());
-                let pieces = [(**fuel).clone(), now.clone()];
-                let long = fire::PYRE;
-                match fire::burn_through(book, law, &hearth, None, &pieces, from, &cells, long) {
-                    Ok(burnt) => {
-                        let mut gained = burnt.gained;
-                        // Nobody keeps the gas of a fire that burns on: it goes, and new air comes in.
-                        if let Some(space) = &burnt.space {
-                            add_all(&mut gained, &space.stuff);
-                        }
-                        out.rows.push((Sink::Air, gained));
-                        let mut pieces = burnt.pieces.into_iter();
-                        if let (Some(left), Some(next)) = (pieces.next(), pieces.next()) {
-                            **fuel = left;
-                            *now = next;
-                        }
-                    }
-                    Err(e) => {
-                        out.gaps.push(halted(e));
-                        return;
-                    }
-                }
-            }
+            };
         }
-        // Without a fire, or when it went out before the end.
-        if now.aged_to < end {
-            self.lie(book, thing, now, &spot, end, about, out);
-        }
-        if let Some(Blaze::Pyre { fuel }) = &mut stay.fire {
-            fuel.aged_to = now.aged_to;
-        }
-    }
-
-    /// The stretches of a lump up to `at` and the stays that are not over then. None: a pyre, whose end only the laws tell, or
-    /// something unknown; then `become_by` goes step by step.
-    fn stretches(
-        &self,
-        lump: &Lump,
-        spot: &Spot,
-        at: Instant,
-    ) -> Option<(Vec<Stretch>, Vec<Stay>)> {
-        let mut out = Vec::new();
-        let mut from = lump.aged_to;
-        let lies = |spot: &Spot, from: Instant, end: Instant| {
-            let cells = self.around(spot, from, end).ok()?;
-            Some(Stretch {
-                from,
-                end,
-                cells,
-                sink: spot.sink(),
-            })
-        };
-        for (i, stay) in lump.past.iter().enumerate() {
-            let there = Spot::of_stay(stay);
-            let end = stay.until.min(at);
-            if from < end {
-                let smothered = there.wet || there.bed == Bed::Ground;
-                let stretch = match &stay.fire {
-                    Some(Blaze::Pyre { .. }) => return None,
-                    Some(Blaze::Room) if !smothered => {
-                        let s = self.st.sites.get(there.site)?;
-                        let place = self.or.place(&self.st, s.lat, s.lon, from)?;
-                        if place.o2_bar > 0.0 {
-                            let f = makeup::fire();
-                            let around = air::burning_room(&place, f.room_k, f.room_o2)?;
-                            Stretch {
-                                from,
-                                end,
-                                cells: vec![Cell { until: end, around }],
-                                sink: Sink::Air,
-                            }
-                        } else {
-                            lies(&there, from, end)?
-                        }
-                    }
-                    Some(Blaze::Room) | None => lies(&there, from, end)?,
-                };
-                out.push(stretch);
-                from = end;
-            }
-            if stay.until > at {
-                return Some((out, lump.past[i..].to_vec()));
-            }
-            // What is left of the fuel of a pyre goes into the ground.
-            if matches!(stay.fire, Some(Blaze::Pyre { .. })) {
-                return None;
-            }
-        }
-        if from < at {
-            out.push(lies(spot, from, at)?);
-        }
-        Some((out, Vec::new()))
+        let known = stretch.cells.last().is_some_and(|c| c.until >= end);
+        way.stretches.push(stretch);
+        known
     }
 
     /// Works out several things for now side by side and notes them, so that who asks for one of them next finds it. Each is a
     /// function of itself and of its place alone: nothing but the time it takes hangs on how many run at once.
     fn work_out(&self, ids: &[ItemId], sniff: bool) {
         let now = self.st.now;
-        let Some((book, thing)) = self.matter_book().filter(|_| ids.len() > 1) else {
+        let Some(laws) = self.laws().filter(|_| ids.len() > 1) else {
             return;
         };
         let mut jobs = Vec::new();
@@ -796,16 +787,13 @@ impl<S: EventStore> Engine<S> {
             if lump.aged_to >= now || self.seen().things.get(id).is_some_and(known) {
                 continue;
             }
-            let Some((stretches, rest)) = self.stretches(&lump, &spot, now) else {
-                continue;
-            };
+            let about = it.map_or("", |it| it.spec.as_str());
             let sniff = sniff.then(|| self.around(&spot, now, now + STENCH_OVER).ok());
             jobs.push(Job {
                 id: *id,
-                lump,
                 spot,
-                stretches,
-                rest,
+                way: self.way_of(&lump, Some(spot), now, about),
+                about: about.to_string(),
                 sniff: sniff.flatten(),
             });
         }
@@ -819,16 +807,15 @@ impl<S: EventStore> Engine<S> {
             for _ in 0..threads.min(jobs.len()) {
                 scope.spawn(|| {
                     while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        if let Some((what, stench)) = job.run(&book, &thing) {
-                            let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
-                            done.push((job, what, stench));
-                        }
+                        let (what, stench) = job.run(&laws);
+                        let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
+                        done.push((job, what, stench));
                     }
                 });
             }
         });
         for (job, what, stench) in done.into_inner().unwrap_or_else(PoisonError::into_inner) {
-            self.remember(job.id, &job.lump, job.spot, now, |s| {
+            self.remember(job.id, &job.way.lump, job.spot, now, |s| {
                 s.what = Some(what);
                 s.stench = stench;
             });
@@ -939,9 +926,9 @@ impl<S: EventStore> Engine<S> {
         Some((lump, spot))
     }
 
-    /// Whether a thing lies on a fire of the acts that burns. Then `burn_fires` works it out with the fire, and nobody else.
+    /// Whether a thing lies on a fire that burns. Then `burn_fires` works it out with the fire, and nobody else.
     fn is_burning(&self, id: ItemId) -> bool {
-        self.acts_ext.elements.burns(id)
+        we_sim::fires::burns(&self.st, id)
     }
 
     /// The matter of a thing as who looks at it now finds it. Looking is no input of the log, so nothing is stored: the
@@ -1001,7 +988,7 @@ impl<S: EventStore> Engine<S> {
             FoodAt::Of(_) | FoodAt::Out(_) => return None,
         };
         let lot = larder.first(spec, raw)?.clone();
-        let (now, from) = (self.st.now, lot.lump.aged_to);
+        let now = self.st.now;
         if !is_old(&lot.lump, now) {
             return Some(lot);
         }
@@ -1009,29 +996,9 @@ impl<S: EventStore> Engine<S> {
         if let Some(s) = self.seen().lots.iter().find(known) {
             return Some(s.found.clone());
         }
-        let Some((book, thing)) = self.matter_book() else {
-            return Some(lot);
-        };
-        let shelf = Spot {
-            site,
-            indoors: true,
-            bed: Bed::Open,
-            wet: false,
-        };
         // What is unknown is told as a gap by the daily round, which stores.
-        let Ok(cells) = self.around(&shelf, from, now) else {
+        let Some(found) = we_sim::larder::lot_at(&self.st, &self.or, at, &lot, now) else {
             return Some(lot);
-        };
-        let found = match port::run_lot(&book, &thing, &lot, from, &cells) {
-            Ok((next, _)) => FoodLot {
-                lump: Lump {
-                    aged_to: now,
-                    ..next
-                },
-                along_h: None,
-                ..lot.clone()
-            },
-            Err(_) => lot.clone(),
         };
         let mut seen = self.seen();
         seen.only(now);
@@ -1100,7 +1067,6 @@ impl<S: EventStore> Engine<S> {
         }
         if !(left_kg > MASS_EPS_KG) {
             self.st.remove_item(id);
-            self.acts_ext.elements.water.remove(&id);
         }
     }
 
@@ -1108,7 +1074,7 @@ impl<S: EventStore> Engine<S> {
     /// an hour back.
     pub(crate) fn bring_near(&mut self, who: PersonId, at: Instant) {
         let me = ActorId::Person(who);
-        let here = self.st.whereabouts.place_of(me);
+        let here = we_sim::agents::where_at(&self.st, who, at);
         let items = &self.st.items;
         let near = items
             .iter()
@@ -1167,6 +1133,7 @@ impl<S: EventStore> Engine<S> {
             let spot = Spot {
                 site,
                 indoors: false,
+                room: None,
                 bed: lump.bed,
                 wet: false,
             };

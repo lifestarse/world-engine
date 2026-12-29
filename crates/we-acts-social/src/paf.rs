@@ -181,6 +181,9 @@ pub struct PafClass {
     pub delegate: Option<PDelegate>,
     pub process_always: bool,
     pub passive: bool,
+    /// \[NEW\] The act is its own result: it promises no change of the world, of a body or of another person, so it is done
+    /// though no store keeps anything of it.
+    pub own_result: bool,
 }
 
 #[derive(Deserialize)]
@@ -273,6 +276,8 @@ struct RawClass {
     process_always: bool,
     #[serde(default)]
     passive: bool,
+    #[serde(default)]
+    own_result: bool,
 }
 
 /// Data errors of the embedded catalogue (validated by the tests; skipped rows are reported).

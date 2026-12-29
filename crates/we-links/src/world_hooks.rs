@@ -102,9 +102,9 @@ impl<'a> WorldActionContext<'a> {
         self.graph.and_then(|g| g.place(id).ok())
     }
 
-    /// Where the person stands (whereabouts registry), None = unknown.
-    pub fn place_of(&self, actor: PersonId) -> Option<PlaceId> {
-        self.st.whereabouts.place_of(ActorId::Person(actor))
+    /// Where the person is at `at`, None = unknown.
+    pub fn place_of(&self, actor: PersonId, at: Instant) -> Option<PlaceId> {
+        we_sim::agents::where_at(self.st, actor, at)
     }
 
     /// The local calendar moment of the person's settlement.
@@ -126,7 +126,7 @@ impl<'a> WorldActionContext<'a> {
     /// `place_ok(actor, place_kind)` (w2 10): where the actor stands unknown -> ok; "room" means a
     /// room or hall tagged home; else the kinds must be equal; then the place must be open now.
     pub fn place_ok(&self, actor: PersonId, want: &str, at: Instant) -> Result<(), HookRefusal> {
-        let Some(here) = self.place_of(actor) else {
+        let Some(here) = self.place_of(actor, at) else {
             return Ok(());
         };
         let Some(p) = self.place(here) else {
@@ -304,7 +304,7 @@ impl<'a> WorldActionContext<'a> {
             MoveTarget::Place(p) => *p,
             MoveTarget::Label(l) => self.resolve_label(l).ok_or(HookRefusal::UnknownTarget)?,
         };
-        let from = self.place_of(actor).ok_or(HookRefusal::NoPath)?;
+        let from = self.place_of(actor, now).ok_or(HookRefusal::NoPath)?;
         if from == dest {
             return Err(HookRefusal::AlreadyThere);
         }
@@ -334,7 +334,7 @@ impl<'a> WorldActionContext<'a> {
     pub fn summary(&self, actor: PersonId, at: Instant) -> BTreeMap<&'static str, String> {
         let mut out = BTreeMap::new();
         out.insert("hands", format!("{:?}", self.species_hands(actor)));
-        out.insert("place", format!("{:?}", self.place_of(actor)));
+        out.insert("place", format!("{:?}", self.place_of(actor, at)));
         out.insert("species", format!("{:?}", self.species_of(actor)));
         out.insert(
             "walk_pace",

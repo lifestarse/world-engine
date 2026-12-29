@@ -17,7 +17,7 @@ use we_contracts::control::{
     TickMode, TraceView, WhereView, WoundView,
 };
 use we_contracts::keys::{ControllerId, SpecKey, TopicKey, VerbKey};
-use we_contracts::perception::{PerceptSource, Senses, SpeechText};
+use we_contracts::perception::{Percept, PerceptSource, Senses, SpeechText};
 use we_contracts::scales::{
     Band4, BearingKey, Breath, CostClass, DoorState, EntityKind, FearState, FeltKind, GestureKind,
     HearLevel, LightView, MoveClass, NeedKey, PainBand, PendingKind, PerceptLevel, PersonSlot,
@@ -56,72 +56,43 @@ const FLAME_LUX: f64 = 100.0;
 /// \[NEW\] Ways out a full menu of the daily mode keeps: home, work and the place he came from (`ways_out`).
 const WAYS_KEPT: usize = 3;
 
-/// Side of a field or a forest whose area nobody states, m, and of any other such place (we-space `arena`).
-const OPEN_SIDE_M: f64 = 410.0;
-const ROOM_SIDE_M: f64 = 10.0;
-
-/// \[NEW\] What somebody awake takes in the people and things of his place with (`Engine::daily_view`).
-pub(crate) struct DailyView {
-    pub senses: Senses,
-    /// None = the human card.
-    native: Option<we_contracts::world::SpeciesProfile>,
-    /// None = the light is not known: his eyes tell him nothing, his other senses do.
-    lux: Option<f64>,
-    pub dist_m: f64,
-    /// Mean free path of sight between stems, m.
-    stems_m: Option<f64>,
-    medium: we_contracts::scales::Medium,
+/// \[NEW\] What a percept of a hazard is in an observation. What it was is told by the news.
+enum CueRow {
+    Heard(SoundKind),
+    Felt(FeltKind),
+    Seen(ThingClass),
 }
 
-/// \[NEW\] How somebody is noticed in the daily mode.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Noticed {
-    pub seen: SightLevel,
-    /// Felt through the ground, by echo, by its field or its warmth.
-    pub felt: bool,
-    pub smelt: SmellLevel,
+/// \[NEW\] The one reading of the percepts of hazards (`we_links::hazards::cue_percepts`), of a scene and of the daily mode.
+fn cue_row(q: &Percept) -> Option<CueRow> {
+    let key = q.what.first()?;
+    Some(match key.as_str() {
+        "hazard_quake" | "hazard_tremor" => CueRow::Felt(FeltKind::Tremor),
+        "hazard_tsunami" | "hazard_water_noise" => CueRow::Heard(SoundKind::Water),
+        "hazard_flood" => CueRow::Seen(ThingClass::Water),
+        "hazard_wind" => CueRow::Heard(SoundKind::Wind),
+        "hazard_trees" | "hazard_landslide" | "hazard_avalanche" | "hazard_mudflow"
+        | "hazard_blast" => CueRow::Heard(SoundKind::Crash),
+        "hazard_thunder" => CueRow::Heard(SoundKind::Thunder),
+        "hazard_smoke" => CueRow::Felt(FeltKind::Smoke),
+        "hazard_fire_near" => CueRow::Heard(SoundKind::Fire),
+        "hazard_smoke_far" | "hazard_glow_far" => CueRow::Seen(ThingClass::Fire),
+        "hazard_ash" | "hazard_damage" => CueRow::Seen(ThingClass::Structure),
+        // The rumble of a quake, the roar of a mountain, and whatever comes to be told by another sense.
+        _ => match q.level {
+            PerceptLevel::Hearing(_) => CueRow::Heard(SoundKind::Other),
+            PerceptLevel::Vibration(_) => CueRow::Felt(FeltKind::Tremor),
+            PerceptLevel::Smell(_) => CueRow::Felt(FeltKind::Smoke),
+            PerceptLevel::Sight(_) => CueRow::Seen(ThingClass::Structure),
+            _ => CueRow::Felt(FeltKind::Other),
+        },
+    })
 }
 
-impl Noticed {
-    pub(crate) fn any(self) -> bool {
-        self.seen > SightLevel::None || self.felt || self.smelt > SmellLevel::None
-    }
-}
-
-impl DailyView {
-    /// What the senses beyond the human ones tell of a body `dist_m` away; the sight is left at none.
-    fn near(&self, dist_m: f64, lives: bool) -> Noticed {
-        let mut out = Noticed {
-            seen: SightLevel::None,
-            felt: false,
-            smelt: SmellLevel::None,
-        };
-        let Some(native) = &self.native else {
-            return out;
-        };
-        let near = we_links::perception::NearBody {
-            dist_m,
-            me_in: self.medium,
-            it_in: self.medium,
-            sight_blocked: false,
-            smell_blocked: false,
-            lives,
-            warm: lives,
-        };
-        for level in we_links::perception::beyond_human(native, &near) {
-            match level {
-                PerceptLevel::Vibration(v) => out.felt |= v != VibrationLevel::None,
-                PerceptLevel::Smell(l) => out.smelt = l,
-                _ => {}
-            }
-        }
-        out
-    }
-
-    /// Whether he finds a thing that lies `dist_m` away without his eyes: by its echo.
-    fn finds(&self, dist_m: f64) -> bool {
-        self.near(dist_m, false).felt
-    }
+/// Whether a percept is one of a hazard.
+fn is_cue(q: &Percept) -> bool {
+    use we_links::{fire::FIRE_SRC_BASE, hazards::CUE_SRC_BASE};
+    matches!(q.src, PerceptSource::Transient(n) if (CUE_SRC_BASE..FIRE_SRC_BASE).contains(&n))
 }
 
 /// Gap: the light of the site is unknown, and the observation shows it as dark.
@@ -293,92 +264,65 @@ impl<S: EventStore> Engine<S> {
         self.person_senses(pid)
     }
 
-    /// How well a person sees another at his place in the daily mode, by the light, the distance and his
-    /// eyes. Unknown light is dark, as in `where_view`.
-    pub(crate) fn daily_sight(
-        &self,
-        senses: &Senses,
-        lux: Option<f64>,
-        apart: Option<f64>,
-        other: PersonId,
-    ) -> SightLevel {
-        let (Some(lux), Some(d)) = (lux, apart) else {
-            return SightLevel::None;
+    /// \[NEW\] The percepts of the hazards round `pid` now, in a scene and in the daily mode. A sleeper has those that wake.
+    fn hazard_percepts(&self, pid: PersonId, here: PlaceId) -> Vec<Percept> {
+        use we_hazards::local::{OutsideWeather, PlaceView};
+        let me = ActorId::Person(pid);
+        let Some(p) = self.st.people.get(pid) else {
+            return Vec::new();
         };
-        let height = self
-            .st
-            .people
-            .get(other)
-            .and_then(|p| p.body.as_ref())
-            .map_or(crate::upkeep::DEFAULT_HEIGHT_M, |b| b.profile.cm / 100.0);
-        we_perception::senses::light::sight_level(
-            d,
-            height,
-            lux * senses.lux_factor,
-            1.0,
-            senses.sight,
-            false,
-            true,
-        )
-    }
-
-    /// \[NEW\] What `pid` takes in the people of his place with in the daily mode; None = he is not awake, or `here` is no
-    /// place of his settlement. The daily mode keeps no positions inside a place: everybody is the mean distance
-    /// of two points of it away (`SiteGraph::apart_m`; a place without an area has the side a scene gives it).
-    pub(crate) fn daily_view(&self, pid: PersonId, here: PlaceId) -> Option<DailyView> {
-        use we_contracts::scales::PlaceKind;
-        let senses = self.waking_senses(pid)?;
-        let site = self.st.people.get(pid)?.core.site;
-        let g = self.graphs.get(&site)?;
-        let pl = g.place(here)?;
-        let dist_m = g.apart_m(here).unwrap_or_else(|| {
-            let open = matches!(pl.kind, PlaceKind::Forest | PlaceKind::Field);
-            let side: f64 = if open { OPEN_SIDE_M } else { ROOM_SIDE_M };
-            crate::places::mean_distance_m(side * side)
-        });
-        Some(DailyView {
-            senses,
-            native: self.native_of(pid).cloned(),
-            lux: self.lux_at(site, Some(here)),
-            dist_m,
-            stems_m: pl.sight_path_m,
-            medium: pl.medium.perception(),
-        })
-    }
-
-    /// \[NEW\] What a person takes in of another at his place in the daily mode: the one answer for what he is shown and for
-    /// who notices an act. By eye (`daily_sight`, through the stems of a forest), and by the senses beyond the
-    /// human ones as in a scene (`we_links::perception::beyond_human`), which need no light. `dead`: a body that
-    /// lies there; it does not move, and is as cold as the place.
-    pub(crate) fn daily_notice(&self, v: &DailyView, other: PersonId, dead: bool) -> Noticed {
-        let seen = self.daily_sight(&v.senses, v.lux, Some(v.dist_m), other);
-        let seen = we_perception::senses::light::forest_level(seen, v.dist_m, v.stems_m, !dead);
-        Noticed {
-            seen,
-            ..v.near(v.dist_m, !dead)
+        if let Some(run) = p.scene_held.and_then(|id| self.scenes.get(&id)) {
+            let all = run.percepts.get(&me).into_iter().flatten();
+            return all.filter(|q| is_cue(q)).cloned().collect();
         }
+        let (Some(b), Some(s)) = (p.body.as_ref(), self.st.sites.get(p.core.site)) else {
+            return Vec::new();
+        };
+        // `conscious` is false for the dead too.
+        if !b.vit.conscious() {
+            return Vec::new();
+        }
+        let (site, now) = (p.core.site, self.st.now);
+        let from = s.ledger_minute(self.st.epoch, now);
+        let place = PlaceView {
+            place: Some(here),
+            indoor: self.graphs.get(&site).is_some_and(|g| g.indoors(here)),
+            window: self
+                .graphs
+                .get(&site)
+                .and_then(|g| g.place(here))
+                .is_some_and(|x| x.light == we_contracts::scales::Light::Window),
+        };
+        let air = we_sim::sky::outside_weather(&self.st, &self.or, site, now);
+        let outside = OutsideWeather {
+            thunder: we_sim::sky::thunder_at(&self.st, &self.or, site, now) == Some(true),
+            wind_ms: air.map_or(0.0, |w| w.wind_m_s),
+            // The weather has no direction of the wind, as in the air of a scene (`surround`).
+            wind_from_deg: 0.0,
+            daylight: self
+                .lux_of(site, now)
+                .is_none_or(|l| we_sky::light::is_day(l).unwrap_or(false)),
+        };
+        let cues = we_links::hazards::place_cues(&s.hazards, (from, from + 1), &place, &outside);
+        let senses = we_sim::senses::person_senses(&self.st, &self.or, pid, now, true);
+        let (sees, hears) = senses.map_or((false, false), |n| {
+            (n.sight > 0.0, n.hearing_loss_db.is_some())
+        });
+        we_links::hazards::cue_percepts(&cues, b.asleep(), sees, hears)
     }
 
-    /// The rain that falls now, and in the daily mode the thunder of the hour: heard under a roof too. In a
-    /// scene the hazard link gives the thunder.
-    fn sky_sounds(&self, pid: PersonId, site: SiteId, daily: bool) -> Vec<SoundKind> {
-        use we_links::perception::AMBIENT_DB;
+    /// The rain that falls now is heard under a roof too. The thunder is a cue of the hazards (`hazard_percepts`).
+    fn rain_heard(&self, pid: PersonId, site: SiteId) -> bool {
         use we_perception::senses::sound;
         let Some(loss) = self.waking_senses(pid).and_then(|s| s.hearing_loss_db) else {
-            return Vec::new();
+            return false;
         };
         let mm = we_sim::sky::outside_weather(&self.st, &self.or, site, self.st.now)
             .map_or(0.0, |w| we_sim::sky::wetting_rain(&w));
-        let loud = sound::rain_bg(mm)
-            .is_some_and(|k| sound::hear_level(k.db(), AMBIENT_DB, loss, false) != HearLevel::None);
-        let mut out = Vec::new();
-        if mm >= stage::RAIN_HEARD_MM_H && loud {
-            out.push(SoundKind::Rain);
-        }
-        if daily && we_sim::sky::thunder_at(&self.st, &self.or, site, self.st.now) == Some(true) {
-            out.push(SoundKind::Thunder);
-        }
-        out
+        let loud = sound::rain_bg(mm).is_some_and(|k| {
+            sound::hear_level(k.db(), sound::AMBIENT_DEFAULT_DB, loss, false) != HearLevel::None
+        });
+        mm >= stage::RAIN_HEARD_MM_H && loud
     }
 
     /// What the person holds, wears and carries, as handles of his own. In a running scene its copy tells who
@@ -472,7 +416,9 @@ impl<S: EventStore> Engine<S> {
             // Own signs as the person feels them (w3 3.6, s06 3.24 own_signs).
             signs = we_body::signs::own_signs(b, &ctx, &self.or.body);
             let nv = b.needs_view(&ctx, &self.or.body);
-            needs.insert(NeedKey::Hunger, band4(nv.food_level));
+            // Hunger is felt long before it harms. \[unverified\] From half of the store of a day on.
+            let hungry = u8::from(nv.hunger_pm >= 500.0);
+            needs.insert(NeedKey::Hunger, band4(nv.food_level.max(hungry)));
             needs.insert(NeedKey::Thirst, band4(nv.felt_water_level));
             needs.insert(NeedKey::Sleep, band4(nv.sleep_level));
             needs.insert(NeedKey::Fatigue, band4(nv.exhausted));
@@ -663,7 +609,13 @@ impl<S: EventStore> Engine<S> {
                     .map_or(open, |share| stage::canopy_light(open, share));
                 // What fires add to the sky here.
                 let lit = lux
-                    .zip(self.sky_lux_at(p.core.site, Some(here)))
+                    .zip(we_sim::sky::daylight_in(
+                        &self.st,
+                        &self.or,
+                        p.core.site,
+                        Some(here),
+                        now,
+                    ))
                     .filter(|(l, s)| *l > *s + 1e-9);
                 lit.map_or(sky, |(l, _)| sky.max(stage::light_view(l)))
             }
@@ -759,7 +711,8 @@ impl<S: EventStore> Engine<S> {
                     | HKey::Place(_)
                     | HKey::Unseen(_)
                     | HKey::Site(_)
-                    | HKey::Lot { .. } => None,
+                    | HKey::Lot { .. }
+                    | HKey::Cue(_) => None,
                 },
             );
         for f in &mut view.facts {
@@ -834,7 +787,8 @@ impl<S: EventStore> Engine<S> {
                 DoorState::Locked => &["unlock"],
             };
             for verb in verbs.iter().copied() {
-                if we_sim::ports::door_result(&self.st, &self.or, me, d, verb).is_err() {
+                if we_sim::ports::door_result(&self.st, &self.or, me, d, verb, self.st.now).is_err()
+                {
                     continue;
                 }
                 out.push(Draft {

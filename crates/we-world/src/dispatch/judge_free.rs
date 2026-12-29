@@ -1,0 +1,301 @@
+//! \[NEW\] The one judge of a free act before it takes any time: a goal to go to, a door and hands that let him, somebody
+//! who carries out what the act promises, then the law of its family. The act itself, a row of the menu and a townsman are
+//! judged here. It changes nothing in the world.
+
+use super::*;
+use crate::control::{GO_ROAD_ABOUT, GO_ROAD_GAP};
+use we_contracts::items::ItemAt;
+use we_contracts::scales::Role;
+use we_sim::oracles::RoadTime;
+
+/// What is missing for a judgement, to be told by who acts; who only looks drops it.
+pub(crate) type Gaps = Vec<we_core::gap::Gap>;
+
+/// A note of something missing.
+pub(super) fn note(gaps: &mut Gaps, code: &'static str, about: impl core::fmt::Display) {
+    gaps.push(we_core::gap::Gap::new(code).about(about));
+}
+
+/// An act that may begin.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReadyAct {
+    pub way: ActWay,
+    /// Where it leads him, and the minutes of his way there.
+    pub road: Option<(PlaceId, i64)>,
+}
+
+/// What somebody who looks about sees of an act: the facts of his own body, his things and what is around him.
+pub(crate) struct Look<'a> {
+    fams: Families<'a>,
+    /// The scene he is in.
+    scene: Option<&'a crate::scene::SceneRun>,
+    pub facts: we_acts::Facts,
+}
+
+impl<S: EventStore> Engine<S> {
+    /// Whether an act may begin, and which way it goes. `af` has the class as `alias` gives it and its roles in ids of the
+    /// world.
+    pub(super) fn judge_ready(
+        &self,
+        person: PersonId,
+        af: &ActFrame,
+        terms: &ActTerms,
+        facts: &ActFacts,
+        scene: Option<&crate::scene::SceneRun>,
+        gaps: &mut Gaps,
+    ) -> Result<ReadyAct, RefuseReason> {
+        let cat = &self.acts.catalog;
+        let actor = ActorId::Person(person);
+        let here = self.act_place(actor, scene);
+        if is_going(cat, &af.cls) && af.unbound.is_empty() {
+            // A walk that names neither a place to go to nor somebody or something to walk up to leads nowhere. A name
+            // nobody could resolve keeps its own refusal.
+            let goal = af.roles.get(&Role::Destination);
+            let somebody = af.roles.values().any(|f| match f {
+                RoleFill::Entity(TargetRef::Actor(a)) => *a != actor,
+                RoleFill::Entity(TargetRef::Item(_)) => true,
+                _ => false,
+            });
+            match goal {
+                None if !somebody => return Err(RefuseReason::ThingNone),
+                Some(RoleFill::Entity(TargetRef::Place(p))) if Some(*p) == here => {
+                    return Err(RefuseReason::Already);
+                }
+                _ => {}
+            }
+        }
+        if self.acts.shut.contains(&af.cls) {
+            return Err(RefuseReason::NoOutcome);
+        }
+        // Who asks for work where nobody has any to give is told so.
+        if row_store::asks_for_work(&af.cls)
+            && we_sim::work::open_post(&self.st, &self.or, person, self.st.now).is_none()
+        {
+            return Err(RefuseReason::ThingNone);
+        }
+        let to = way_of(cat, af, here);
+        // A thing ends at another place only when he goes there with it.
+        if let Some(RoleFill::Entity(TargetRef::Place(p))) = af.roles.get(&Role::Destination) {
+            if to.is_none() && Some(*p) != here && row_store::moves_thing(&af.cls) {
+                return Err(RefuseReason::ThingNoReach);
+            }
+        }
+        if to.is_some() && scene.is_none() {
+            // Out of a cell nobody walks by an act of his own. In a scene the way out is refused below in any case.
+            if we_sim::law::in_custody(&self.st, person) {
+                return Err(RefuseReason::LawCustody);
+            }
+            if we_sim::marks::held_fast(&self.st, person, self.st.now).is_some() {
+                return Err(RefuseReason::BodyHeld);
+            }
+        }
+        if self.opens_locked(cat, af) {
+            return Err(RefuseReason::ThingUnfit);
+        }
+        if let (
+            Some(RoleFill::Entity(TargetRef::Item(thing))),
+            Some(RoleFill::Entity(TargetRef::Item(into))),
+        ) = (
+            af.roles.get(&Role::Patient),
+            af.roles.get(&Role::Destination),
+        ) {
+            if !self.st.items.fits(*thing, *into) {
+                return Err(RefuseReason::PlaceNoRoom);
+            }
+        }
+        let way = self.act_way(person, af, terms, facts, scene, gaps)?;
+        // A verb of the world has the road of its own law.
+        let to = to.filter(|_| !matches!(way, ActWay::Verb { .. }));
+        let road = match to {
+            None => None,
+            Some(_) if scene.is_some() => return Err(RefuseReason::ExitByLeave),
+            Some(to) => Some((to, self.road_or_why(person, to, gaps)?)),
+        };
+        Ok(ReadyAct { way, road })
+    }
+
+    /// The minutes of a way of an act (`way_minutes`), or why he does not get there.
+    fn road_or_why(
+        &self,
+        person: PersonId,
+        to: PlaceId,
+        gaps: &mut Gaps,
+    ) -> Result<i64, RefuseReason> {
+        let now = self.st.now;
+        match self.go_road(person, to, now) {
+            RoadTime::CannotWalk => Err(RefuseReason::BodyPosture),
+            RoadTime::Unknown => {
+                note(gaps, GO_ROAD_GAP, GO_ROAD_ABOUT);
+                Err(RefuseReason::PlaceNoRoad)
+            }
+            RoadTime::Minutes(m) => {
+                let here = self.place_of(person).map(|(_, here)| here);
+                if here.is_some_and(|here| self.or.barred(&self.st, person, here, to)) {
+                    return Err(RefuseReason::PlaceLocked);
+                }
+                Ok((m.ceil() as i64).max(1))
+            }
+        }
+    }
+
+    /// What the hands still hold from an act before and this one does not name, as many things as it needs hands for: the
+    /// flint after the fire, the half-eaten bread. They go out of the hand first (`we_sim::gear::out_of_hands`).
+    pub(super) fn idle_hands(
+        &self,
+        person: PersonId,
+        cat: &ActsCatalog,
+        plan: &we_acts::Plan,
+        af: &ActFrame,
+        facts: &we_acts::Facts,
+    ) -> Vec<(ItemId, ItemAt)> {
+        let named: BTreeSet<ItemId> = af
+            .roles
+            .values()
+            .filter_map(|f| match f {
+                RoleFill::Entity(TargetRef::Item(i)) => Some(*i),
+                _ => None,
+            })
+            .collect();
+        let asked = plan
+            .steps
+            .iter()
+            .flat_map(|s| &cat.prim(s.prim).needs)
+            .filter_map(|n| match n {
+                we_acts::Need::Hands(n) => Some(usize::from(*n)),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        let want = asked
+            .max(named.len())
+            .min(usize::from(we_body::locomotion::HANDS));
+        let short = want.saturating_sub(usize::from(typed::usable_hands(af, facts)));
+        let here = we_sim::agents::where_at(&self.st, person, self.st.now);
+        we_sim::gear::out_of_hands(&self.st, person, short as u8, here, |it| {
+            named.contains(&it.id)
+        })
+    }
+
+    /// The facts of an act once the `idle` things are out of his hands.
+    pub(super) fn with_hands_free(
+        &self,
+        person: PersonId,
+        idle: &[(ItemId, ItemAt)],
+        facts: &mut we_acts::Facts,
+        gaps: &mut Gaps,
+    ) {
+        if idle.is_empty() {
+            return;
+        }
+        let idle: Vec<ItemId> = idle.iter().map(|(id, _)| *id).collect();
+        facts.body = self
+            .facts_now(person, &self.acts.catalog, None, &idle, gaps)
+            .body;
+        for id in idle {
+            if let Some(e) = facts.entities.get_mut(&TargetRef::Item(id)) {
+                e.held = false;
+            }
+        }
+    }
+
+    /// What `person` could act on now, for the rows of his menu: himself, his things, the `people` and the
+    /// `things` he sees. None = the families of this world do not load.
+    pub(crate) fn look_about<'a>(
+        &'a self,
+        person: PersonId,
+        people: &[PersonId],
+        things: &[ItemId],
+        scene: Option<&'a crate::scene::SceneRun>,
+    ) -> Option<Look<'a>> {
+        let cat = &self.acts.catalog;
+        let me = ActorId::Person(person);
+        let mut facts = self.facts_now(person, cat, scene, &[], &mut Gaps::new());
+        let here = self.act_place(me, scene);
+        for p in people {
+            let id = TargetRef::Actor(ActorId::Person(*p));
+            let seen = self.role_facts(cat, me, EntityKind::Person, &id, scene);
+            facts.entities.insert(id, seen);
+        }
+        for it in things.iter().filter_map(|i| self.st.items.get(*i)) {
+            let id = TargetRef::Item(it.id);
+            if facts.entities.contains_key(&id) {
+                continue;
+            }
+            let (open, tied) = (self.open_state(&id), self.st.attached.contains(&it.id));
+            let reach = self.item_reach(me, it, scene, here);
+            if let Ok(f) = thing_facts(cat, it, open, tied, me, false, reach) {
+                facts.entities.insert(id, f);
+            }
+        }
+        let fams = self.acts.registry.families().ok()?;
+        Some(Look { fams, scene, facts })
+    }
+
+    /// The seconds an act would take him, or why it would be refused: for a row of the menu, by the judges the act itself
+    /// goes through.
+    pub(crate) fn judge_free(
+        &self,
+        person: PersonId,
+        look: &Look<'_>,
+        af: &ActFrame,
+    ) -> Result<f64, RefuseReason> {
+        let acts = &*self.acts;
+        let (cat, me) = (&acts.catalog, ActorId::Person(person));
+        let mut gaps = Gaps::new();
+        let mut facts = look.facts.clone();
+        let mut af = af.clone();
+        let terms = ActTerms::default();
+        // In a scene no act leads elsewhere, and his hands are as they are.
+        let plan = we_acts::decompose(cat, &af).ok();
+        if let Some(plan) = plan.filter(|_| look.scene.is_none()) {
+            self.reach_along(cat, me, &plan, &mut facts);
+            if takes_hands(cat, &plan) {
+                let idle = self.idle_hands(person, cat, &plan, &af, &facts);
+                self.with_hands_free(person, &idle, &mut facts, &mut gaps);
+            }
+        }
+        let ready = self.judge_ready(person, &af, &terms, &facts, look.scene, &mut gaps)?;
+        let stage = match &ready.way {
+            ActWay::Verb { verb, target, ware } => {
+                let ask = VerbAsk {
+                    verb,
+                    target: target.clone(),
+                    ware: ware.as_ref(),
+                    args: None,
+                };
+                let minutes = self.judge_world_verb(person, &ask)?;
+                return Ok(f64::from(minutes) * 60.0);
+            }
+            ActWay::Stage => true,
+            ActWay::Table => false,
+        };
+        acts.load_states(&self.st.acts);
+        let family = acts.registry.route(cat, &af.cls);
+        let staged = self.stage_look(
+            typed::StageAsk {
+                person,
+                family: family.as_ref(),
+                amount: None,
+                step_s: look.scene.map(|r| r.spec.step_seconds()),
+                terms: &terms,
+                stage,
+            },
+            &mut af,
+            &mut facts,
+        );
+        let out = if stage && staged == residue::Staged::No {
+            Err(RefuseReason::NoOutcome)
+        } else {
+            we_acts::ActsStore::foresee(cat, &look.fams, &facts, &af)
+        };
+        for m in &acts.registry.material {
+            m.unstage(&af.cls, me);
+        }
+        for f in &acts.registry.social {
+            f.unstage(me, &af.cls);
+        }
+        acts.release_states();
+        let road = ready.road.map_or(0.0, |(_, m)| m as f64 * 60.0);
+        out.map(|s| s.max(road))
+    }
+}

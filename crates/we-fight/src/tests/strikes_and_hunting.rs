@@ -716,7 +716,7 @@ pub(super) fn as_melee(ports: &StubPorts) -> StubPorts {
 }
 
 #[test]
-pub(super) fn ranged_strike_at_distance_and_point_blank() {
+pub(super) fn ranged_strike_at_distance() {
     let (st, ports) = bow_state();
     let c = ctx();
     let r = run(
@@ -737,23 +737,7 @@ pub(super) fn ranged_strike_at_distance_and_point_blank() {
         .find(|e| matches!(e.code.as_str(), "hit" | "miss" | "dodged" | "parried"))
         .expect("a shot");
     let d = hit.data.get();
-    assert_eq!(d["point_blank"], serde_json::json!(false));
     assert_eq!(d["ranged"]["range_m"], serde_json::json!(60.0));
-    // within arm reach the shot is point blank
-    let mut close = st.clone();
-    close.arena.pos.insert(p(2), Xy::new(0.5, 0.0));
-    let r = run(
-        &close,
-        vec![mv(p(1), MoveKind::Strike, at(p(2)), TargetKind::Enemy)],
-        &ports,
-        &c,
-    );
-    let hit = r
-        .events
-        .iter()
-        .find(|e| matches!(e.code.as_str(), "hit" | "miss" | "dodged" | "parried"))
-        .expect("a shot");
-    assert_eq!(hit.data.get()["point_blank"], serde_json::json!(true));
     // without range_m the same record is melee: 30 m is still within its 220 m reach_m
     let cxx = cx(&ports, &c, 0);
     assert!(crate::predicates::wields_ranged(&cxx, &st, p(1)));
@@ -784,14 +768,14 @@ pub(super) fn ranged_wielder_gets_no_free_strike() {
     st.arena.pos.insert(p(2), Xy::new(5.0, 0.0));
     let c = ctx();
     let cxx = cx(&ports, &c, 0);
-    let evs = crate::strike::free_strikes(&cxx, &st, p(2), &mut BTreeMap::new());
+    let evs = crate::strike::free_strikes_on_way(&cxx, &st, p(2), None, &mut BTreeMap::new());
     assert!(
         evs.is_empty(),
         "a bow does not threaten 5 m around its holder"
     );
     let melee = as_melee(&ports);
     let cxp = cx(&melee, &c, 0);
-    let evs = crate::strike::free_strikes(&cxp, &st, p(2), &mut BTreeMap::new());
+    let evs = crate::strike::free_strikes_on_way(&cxp, &st, p(2), None, &mut BTreeMap::new());
     assert!(!evs.is_empty(), "as melee its 220 m reach would threaten");
 }
 

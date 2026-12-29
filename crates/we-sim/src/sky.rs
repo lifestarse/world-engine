@@ -1,14 +1,13 @@
-//! Sky, light and weather glue (w1 3.27): sun elevation and day phase per site from the planet
-//! model, outdoor light under cloud and fog, and the outdoor body environment for the daily tick.
+//! Sky, light and weather glue (w1 3.27): sun elevation from the planet model, outdoor light under cloud and
+//! fog, and the outdoor body environment for the daily tick.
 //! Time convention: the sky system is queried with seconds since the world epoch
 //! (`Epoch::seconds`, exact differences, w1 3.1).
 use crate::oracles::{RoomAir, WeatherSample, WorldOracles, HPA_PER_BAR};
 use crate::state::{SiteState, WorldState};
-use serde::{Deserialize, Serialize};
 use we_contracts::body::BodyEnv;
 use we_contracts::env::{PlacePhysics, SWIM_DEPTH_FRAC};
 use we_contracts::scales::{Footing, Light, Surface};
-use we_core::id::{PlaceId, SiteId};
+use we_core::id::{PersonId, PlaceId, SiteId};
 use we_core::time::{Instant, LocalDay, Span};
 use we_environ::cell::CellClimate;
 use we_environ::ground::{ground_at, FootingReason, GroundCell, GroundCtx};
@@ -16,39 +15,6 @@ use we_environ::snow::SnowState;
 use we_environ::weather::MOIST_H;
 use we_hazards::local::step_snow;
 use we_sky::weather::extras::SNOW_KIND_SHARE;
-
-/// Civil twilight limit, degrees (a convention of light, the same for every planet).
-pub const TWILIGHT_ELEV_DEG: f64 = -6.0;
-
-/// Phase of the day at a point.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DayPhase {
-    Day,
-    Twilight,
-    Night,
-}
-
-/// Day phase from the sun's elevation and the horizon of the planet: the elevation at which the upper limb of
-/// its sun rises (`horizon_deg`), degrees.
-pub fn phase_of(elev_deg: f64, horizon_deg: f64) -> DayPhase {
-    if elev_deg >= horizon_deg {
-        DayPhase::Day
-    } else if elev_deg >= TWILIGHT_ELEV_DEG {
-        DayPhase::Twilight
-    } else {
-        DayPhase::Night
-    }
-}
-
-/// \[NEW\] Elevation of the sun at its rise and set, degrees: the disc of the star seen from the planet and the
-/// refraction of its air (s10 4.7). None without a planet model.
-pub fn horizon_deg(or: &WorldOracles) -> Option<f64> {
-    or.model
-        .as_ref()
-        .map(|m| we_sky::sky::horizon_deg(&m.sky))
-        .filter(|h| h.is_finite())
-}
 
 /// Sun elevation in degrees at a point and instant; None without a planet model (never a default sky).
 pub fn sun_elevation(
@@ -62,20 +28,6 @@ pub fn sun_elevation(
     we_sky::sky::sun_at(&m.sky, lat, lon, st.epoch.seconds(at))
         .ok()
         .map(|s| s.altitude_deg)
-}
-
-/// Day phase at a site; None when the sky is unknown.
-pub fn day_phase(
-    st: &WorldState,
-    or: &WorldOracles,
-    site: SiteId,
-    at: Instant,
-) -> Option<DayPhase> {
-    let s = st.sites.get(site)?;
-    Some(phase_of(
-        sun_elevation(st, or, s.lat, s.lon, at)?,
-        horizon_deg(or)?,
-    ))
 }
 
 /// Outdoor lux at a site (`lux_under` in the weather of `at`).
@@ -102,8 +54,8 @@ pub fn daylight_factor(light: Light) -> Option<f64> {
 
 /// \[NEW\] The daylight at a place of a site, lx: the outdoor light times the daylight factor of the light class of the
 /// place, outdoors times the share of the sky under a canopy (no share = open sky). A place these roads know no
-/// graph for has the outdoor light. None = the outdoor light is unknown.
-pub fn lux_in(
+/// graph for has the outdoor light. None = the outdoor light is unknown. What somebody sees by is `light_in`.
+pub fn daylight_in(
     st: &WorldState,
     or: &WorldOracles,
     site: SiteId,
@@ -119,24 +71,108 @@ pub fn lux_in(
     )
 }
 
-/// \[NEW\] Does it thunder in the hour of `at` at a site: the hourly row a scene reads too. None = no hourly weather.
+/// \[NEW\] The one light of a place, lx: the daylight there and the light of what burns there, that is lamps and torches,
+/// the fire somebody lit and a place on fire; out of doors also the fires of the places next to it. Who is at a place
+/// stands at its fire and at its lamps; a place that burns shines from half its side, a neighbour from as far as its
+/// link is long. None = the outdoor light is unknown.
+pub fn light_in(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    place: Option<PlaceId>,
+    at: Instant,
+) -> Option<f64> {
+    let sky = daylight_in(st, or, site, place, at)?;
+    Some(sky + place.map_or(0.0, |p| flames_at(st, or, site, p, at)))
+}
+
+/// \[NEW\] `light_in` for somebody where he is at `at`. Who is on a journey has the light of the sky.
+pub fn light_on(st: &WorldState, or: &WorldOracles, who: PersonId, at: Instant) -> Option<f64> {
+    let site = st.people.get(who)?.core.site;
+    light_in(st, or, site, crate::agents::where_at(st, who, at), at)
+}
+
+/// Half the side of a place whose size nobody knows, m \[NEW\] \[unverified\].
+const HALF_SIDE_M: f64 = 5.0;
+/// Burning ground of a place whose size nobody knows, m2 \[NEW\] \[unverified\].
+const BURNING_M2: f64 = 100.0;
+
+/// The light the flames give at a place, lx.
+fn flames_at(st: &WorldState, or: &WorldOracles, site: SiteId, here: PlaceId, at: Instant) -> f64 {
+    use we_contracts::items::ItemAt;
+    use we_contracts::perception::Pos3;
+    use we_contracts::scales::{ItemState, PersonSlot};
+    use we_environ::fire::wild::{FireCell, WildFire};
+    // Distance in m and light in cd of each flame.
+    let mut flames: Vec<(f64, f64)> = Vec::new();
+    flames.extend(crate::fires::flame_cd(st, here).map(|cd| (0.0, cd)));
+    // One walk over the things: hardly any of them is lit.
+    for it in st.items.iter().filter(|it| it.state == ItemState::Lit) {
+        let lies = match &it.at {
+            ItemAt::Person {
+                slot: PersonSlot::Bag,
+                ..
+            }
+            | ItemAt::In { .. } => None,
+            ItemAt::Person { holder, .. } => holder
+                .person()
+                .and_then(|p| crate::agents::where_at(st, p, at)),
+            ItemAt::Place { holder, .. } => Some(*holder),
+        };
+        if lies == Some(here) {
+            let row = crate::lights::light_row(it.spec.as_str(), it.mass_kg);
+            flames.extend(row.map(|r| (0.0, r.candela())));
+        }
+    }
+    if let (Some(g), Some(s)) = (or.place_graph(site), st.sites.get(site)) {
+        let now = s.ledger_minute(st.epoch, at);
+        let indoors = |p: PlaceId| g.place(p).is_ok_and(|x| x.is_indoors());
+        let area = |p: PlaceId| g.place(p).ok().and_then(|x| x.area_m2);
+        let half = |p: PlaceId| we_space::graph::half_side(area(p)).unwrap_or(HALF_SIDE_M);
+        let burns = |p: PlaceId| {
+            let b = s.hazards.burning.get(&p).filter(|b| b.burning_at(now))?;
+            let m2 = area(p).unwrap_or(BURNING_M2);
+            let cell = FireCell {
+                sheltered: indoors(p),
+                ..FireCell::new(Some(b.fuel), b.moisture_pct, m2)
+            };
+            Some(WildFire::cell_power_w(&cell, 0.0) / we_environ::fire::radiant::CANDLE_W)
+        };
+        flames.extend(burns(here).map(|cd| (half(here), cd)));
+        if !indoors(here) {
+            for l in &g.links {
+                let Some(n) = l.other(here) else { continue };
+                let d = l.length_m.unwrap_or_else(|| half(here) + half(n));
+                flames.extend(burns(n).map(|cd| (d, cd)));
+                if !indoors(n) {
+                    flames.extend(crate::fires::flame_cd(st, n).map(|cd| (d, cd)));
+                }
+            }
+        }
+    }
+    if flames.is_empty() {
+        return 0.0;
+    }
+    let flames: Vec<(Pos3, f64)> = flames
+        .into_iter()
+        .map(|(d, cd)| (Pos3::new(d, 0.0, 0.0), cd))
+        .collect();
+    we_perception::senses::light::lux_at(Pos3::new(0.0, 0.0, 0.0), 0.0, &flames)
+}
+
+/// \[NEW\] Does it thunder in the hour that holds `at` at a site. The hours are those of the weather, which do not begin at
+/// the local midnight. None = no hourly weather.
 pub fn thunder_at(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<bool> {
     let s = st.sites.get(site)?;
-    let clock = s.clock(st.epoch);
-    let start = clock.day_start(clock.local(at).day);
-    let hour = u32::try_from(at.since(start).as_minutes_floor() / 60).ok()?;
-    let rows = or
-        .weather
-        .as_ref()?
-        .hazard_hours(s.lat, s.lon, start, hour + 1)?;
-    rows.get(hour as usize).map(|r| r.thunder)
+    let rows = or.weather.as_ref()?.hazard_hours(s.lat, s.lon, at, 1)?;
+    rows.first().map(|r| r.thunder)
 }
 
 /// Outdoor horizontal light at a point in the weather `w` of that hour (None = unknown), lux: the sky
 /// of the planet, that is sun, moons and stars with eclipses and the star's own flux, under the cloud and
 /// the fog of the hour (w1 3.27 `lux_fn_of`); without a planet model the decided constant light of the
 /// world (`WorldOracles::bare_lux`). None if the sky, the weather or that value is unknown. The one rule
-/// for every reader (scenes, roads, wild patches, `GodView::sky_at`), so a scene and a road of the same
+/// for every reader (scenes, roads, `GodView::sky_at`), so a scene and a road of the same
 /// minute lie in the same light.
 pub fn lux_under(
     st: &WorldState,
@@ -492,20 +528,8 @@ pub const VENT_FROM_C: f64 = 24.0;
 /// Heaviest clothing (with bedding) a person wears, clo \[NEW\] \[unverified\].
 pub const CLO_MAX: f64 = 4.0;
 
-/// \[NEW\] The environment of a person who lives the day in and around a dwelling (the daily body
-/// tick, w1 3.15): see `shelter_at`. None when the weather is unknown.
-pub fn sheltered_env(
-    st: &WorldState,
-    or: &WorldOracles,
-    site: SiteId,
-    at: Instant,
-) -> Option<BodyEnv> {
-    let s = st.sites.get(site)?;
-    shelter_at(or, s.lat, s.lon, s.local_day.len, at)
-}
-
 /// \[NEW\] The air of a dwelling over the local day of length `day` that ends at `at`: the mean outside air of four
-/// samples a quarter of a day apart, never colder than a hearth keeps the room; still air in the
+/// samples a quarter of a day apart, with `fire` never colder than a hearth keeps the room; still air in the
 /// cold, the outside wind (up to `VENT_WIND_M_S`) through the open house in the heat; the mean
 /// vapour pressure of the samples (a room holds the water of the air that fills it) as relative
 /// humidity at the room's temperature. The gravity and the air pressure are those of the place at `at`.
@@ -515,17 +539,31 @@ pub fn shelter_at(
     lon: f64,
     day: Span,
     at: Instant,
+    fire: bool,
 ) -> Option<BodyEnv> {
     let (air, wind, vap) = day_means(or.weather.as_ref()?.as_ref(), lat, lon, day, at)?;
-    Some(room(air, wind, vap, or.place_at(lat, lon, at)))
+    let raw = RawAir {
+        air_c: air,
+        vapour_kpa: vap,
+        wind_m_s: wind,
+        place: or.place_at(lat, lon, at),
+    };
+    Some(raw.room(if fire { 1.0 } else { 0.0 }))
 }
 
-/// \[NEW\] The air inside the dwellings of a site at `at`, for the things that lie there: that of `shelter_at`, still.
-/// None when the weather or the pressure is unknown.
-pub fn room_air(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<RoomAir> {
+/// \[NEW\] The air at a place under a roof at `at`, for the things that lie there: that of `air::air_at`, still. None as
+/// the place = a room of the settlement that is no home (a stall, a store). None when the weather or the pressure is
+/// unknown.
+pub fn room_air(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    room: Option<PlaceId>,
+    at: Instant,
+) -> Option<RoomAir> {
     let s = st.sites.get(site)?;
     let place = or.place(st, s.lat, s.lon, at)?;
-    let env = shelter_at(or, s.lat, s.lon, s.local_day.len, at)?;
+    let env = crate::air::air_at(st, or, site, room, at)?;
     let (air_c, rh) = (env.air_c?, env.rh?);
     let vapour_kpa = rh.clamp(0.0, 1.0) * we_body::thermal::p_sat_kpa(air_c);
     let kelvin = air_c + we_core::units::ZERO_CELSIUS_K;
@@ -582,25 +620,37 @@ fn day_means(
     (n > 0.0).then(|| (sum / n, wind / n, vap / n))
 }
 
-/// A room whose unheated air would be `air` C, with the outside wind and vapour pressure, at `place`. Its floor
-/// is level and dry whatever the ground and the weather outside; the light inside over a slice of
-/// the day is not known here, so `lux` stays None.
-fn room(air: f64, wind: f64, vap_kpa: f64, place: Option<PlacePhysics>) -> BodyEnv {
-    let air = air.max(HEARTH_C);
-    let rh = (vap_kpa / we_body::thermal::p_sat_kpa(air).max(1e-9)).clamp(0.0, 1.0);
-    let draught = if air > VENT_FROM_C {
-        wind.clamp(INDOOR_WIND_M_S, VENT_WIND_M_S)
-    } else {
-        INDOOR_WIND_M_S
-    };
-    BodyEnv {
-        air_c: Some(air),
-        rh: Some(rh),
-        wind_m_s: Some(draught),
-        depth_m: Some(0.0),
-        slope_deg: Some(0.0),
-        surface: Some(Surface::Dry),
-        ..place_env(place)
+/// \[NEW\] What a room without a fire has of the outside: its air and its water vapour, the wind that blows through it when
+/// it is open, and the gravity and air pressure of the place.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct RawAir {
+    pub air_c: f64,
+    pub vapour_kpa: f64,
+    pub wind_m_s: f64,
+    pub place: Option<PlacePhysics>,
+}
+
+impl RawAir {
+    /// The room when its hearth gives the share `fire` (0..=1) of the heat that would keep it at `HEARTH_C`. Its floor
+    /// is level and dry whatever the ground and the weather outside; the light inside over a slice of
+    /// the day is not known here, so `lux` stays None.
+    pub fn room(&self, fire: f64) -> BodyEnv {
+        let air = self.air_c + fire.clamp(0.0, 1.0) * (HEARTH_C - self.air_c).max(0.0);
+        let rh = (self.vapour_kpa / we_body::thermal::p_sat_kpa(air).max(1e-9)).clamp(0.0, 1.0);
+        let draught = if air > VENT_FROM_C {
+            self.wind_m_s.clamp(INDOOR_WIND_M_S, VENT_WIND_M_S)
+        } else {
+            INDOOR_WIND_M_S
+        };
+        BodyEnv {
+            air_c: Some(air),
+            rh: Some(rh),
+            wind_m_s: Some(draught),
+            depth_m: Some(0.0),
+            slope_deg: Some(0.0),
+            surface: Some(Surface::Dry),
+            ..place_env(self.place)
+        }
     }
 }
 
@@ -618,36 +668,40 @@ pub struct RoomSlice {
     pub from: Instant,
     pub to: Instant,
     pub env: BodyEnv,
-    /// Where he may go instead when it is too hot: the shade out of doors (the outside air and wind, no sun), or the
-    /// camp of who walks a road. None = unknown.
+    /// The same room without a fire.
+    pub raw: RawAir,
+    /// Where he may go instead when it is too hot or too cold: the shade out of doors (the outside air and wind, no sun),
+    /// the room of who is out of doors, or the camp of who walks a road. None = unknown.
     pub other: Option<BodyEnv>,
     /// He is under way in `env`: only rest takes him to `other`.
     pub walks: bool,
 }
 
-/// \[NEW\] The dwelling's air slice by slice (at most `SLICE_MIN` each) over the local day of
-/// length `day` that ends at `at`, so the daily body tick follows the day's weather (w1 7.3):
-/// the unheated room starts at the day's mean outside air (`shelter_at`) and follows the outside
+/// \[NEW\] The dwelling's air slice by slice (at most `SLICE_MIN` each) from `from`, the start of a local day of
+/// length `day`, to `at`, so the daily body tick follows the day's weather (w1 7.3):
+/// the unheated room starts at the mean outside air of the day before (`day_means`) and follows the outside
 /// air of each slice (sampled at its middle) as a first-order lag of `DWELLING_TAU_H`, and so does
 /// the room's water vapour (it starts at the day's mean vapour pressure: the walls and the stored
 /// goods buffer moisture as the mass buffers heat; the noon vapour of a hot humid day put into a
-/// cooler room would saturate it); the hearth floor, the draught of an opened house and the
-/// relative humidity at the room's air are those of `shelter_at`, per slice.
-/// Each slice has the shade out of doors beside the room. A slice without a sample keeps the room's air with the day's mean wind and vapour. The air pressure is
-/// that of the middle of each slice. None when the day has no weather at all.
+/// cooler room would saturate it); the draught of an opened house and the relative humidity at the room's air are those
+/// of `RawAir::room`, per slice. `fire`: a hearth with wood enough burns there. It needs no world, so genesis asks it of
+/// places where nobody lives yet; who lives in the world has his air from `air`.
+/// Each slice has the shade out of doors beside the room. A slice without a sample keeps the room's air with the mean wind and vapour. The air pressure is
+/// that of the middle of each slice. None when there is no weather at all.
 pub fn shelter_slices(
     or: &WorldOracles,
     lat: f64,
     lon: f64,
     day: Span,
+    from: Instant,
     at: Instant,
+    fire: bool,
 ) -> Option<Vec<RoomSlice>> {
     let wx = or.weather.as_ref()?.as_ref();
-    let (mean, mean_wind, mean_vap) = day_means(wx, lat, lon, day, at)?;
-    let start = at.saturating_add(-day);
+    let (mean, mean_wind, mean_vap) = day_means(wx, lat, lon, day, from)?;
     let (mut inside, mut vap_in) = (mean, mean_vap);
     let mut out = Vec::new();
-    let mut t = start;
+    let mut t = from;
     while t < at {
         let next = t.saturating_add(Span::minutes(SLICE_MIN)).min(at);
         let secs = next.since(t).as_seconds_f64();
@@ -664,16 +718,49 @@ pub fn shelter_slices(
             }
             None => mean_wind,
         };
+        let raw = RawAir {
+            air_c: inside,
+            vapour_kpa: vap_in,
+            wind_m_s: wind,
+            place,
+        };
         out.push(RoomSlice {
             from: t,
             to: next,
-            env: room(inside, wind, vap_in, place),
-            other: outside.map(|w| body_env(&w, place, None, None, None)),
+            env: raw.room(if fire { 1.0 } else { 0.0 }),
+            other: outside.map(|w| body_env(&w, raw.place, None, None, None)),
+            raw,
             walks: false,
         });
         t = next;
     }
     Some(out)
+}
+
+/// \[NEW\] The whole local day of length `day` that ends at `at` as one slice, at the mean air of the day.
+pub(crate) fn mean_slice(
+    or: &WorldOracles,
+    lat: f64,
+    lon: f64,
+    day: Span,
+    at: Instant,
+) -> Option<RoomSlice> {
+    let (air_c, wind_m_s, vapour_kpa) =
+        day_means(or.weather.as_ref()?.as_ref(), lat, lon, day, at)?;
+    let raw = RawAir {
+        air_c,
+        vapour_kpa,
+        wind_m_s,
+        place: or.place_at(lat, lon, at),
+    };
+    Some(RoomSlice {
+        from: at.saturating_add(-day),
+        to: at,
+        env: raw.room(1.0),
+        raw,
+        other: None,
+        walks: false,
+    })
 }
 
 /// \[NEW\] Clothing (and bedding) a person puts on for the air around them and the effort of the
@@ -716,39 +803,9 @@ pub fn p_rel_of(env: &BodyEnv) -> f64 {
 /// Pascals in a hectopascal (a unit).
 const PA_PER_HPA: f64 = 100.0;
 
-/// Hourly air temperatures and sun elevations over one local day starting at `start`.
-pub fn day_profile(
-    st: &WorldState,
-    or: &WorldOracles,
-    site: SiteId,
-    start: Instant,
-) -> Option<(Vec<f64>, Vec<f64>)> {
-    let s = st.sites.get(site)?;
-    let wx = or.weather.as_ref()?;
-    let hours = (s.day_min() / 60).max(1);
-    let mut temps = Vec::new();
-    let mut sun = Vec::new();
-    for h in 0..hours {
-        let t = start.saturating_add(Span::minutes(i64::from(h) * 60));
-        temps.push(wx.at(s.lat, s.lon, t)?.air_c);
-        sun.push(sun_elevation(st, or, s.lat, s.lon, t)?);
-    }
-    Some((temps, sun))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn phases_go_by_the_horizon_of_the_planet() {
-        // The horizon of the Earth, and that of a planet close to its star under a thick air.
-        for (horizon, want) in [(-0.833, DayPhase::Twilight), (-2.5, DayPhase::Day)] {
-            assert_eq!(phase_of(10.0, horizon), DayPhase::Day);
-            assert_eq!(phase_of(-0.9, horizon), want);
-            assert_eq!(phase_of(-6.1, horizon), DayPhase::Night);
-        }
-    }
 
     #[test]
     fn a_room_has_its_share_of_the_daylight() {
@@ -777,7 +834,7 @@ mod tests {
             opts: Default::default(),
         }));
         let (st, _) = world(5, &or);
-        let lux = |p: Option<PlaceId>| lux_in(&st, &or, site_a(), p, st.now).expect("light");
+        let lux = |p: Option<PlaceId>| daylight_in(&st, &or, site_a(), p, st.now).expect("light");
         for (place, want) in [
             (Some(room), 10_000.0 * DF_INNER),
             (Some(street), 10_000.0),

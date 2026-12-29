@@ -1,9 +1,10 @@
 //! \[NEW\] Who perceives a deed outside a scene. A scene has its own list, from its own percepts
 //! (`law::how_witnessed`).
 use crate::oracles::WorldOracles;
+use crate::senses;
 use crate::state::WorldState;
 use we_contracts::effect::OffenceKind;
-use we_contracts::scales::ForcedCause;
+use we_contracts::scales::{ForcedCause, HearLevel, SightLevel, Volume};
 use we_core::id::{ActorId, PersonId};
 use we_core::time::Instant;
 
@@ -41,10 +42,9 @@ fn has_a_voice(k: OffenceKind) -> bool {
     )
 }
 
-/// Everybody awake at the place of the actor who can see him by the light there, or hears the voice of the deed. From
-/// whom he is hidden, that one cannot tell who did it, whatever he hears.
-/// The length of a room does not matter: at the weakest light in which an eye sees at all (0.0005 lx, 30') a
-/// person of 1.7 m is a figure up to 24 m.
+/// Everybody awake at the place of the actor who can say that it was he: who makes out his figure by the light there,
+/// feels him by hand, or hears the voice of the deed (`senses`). From whom he is hidden, that one cannot tell who did it,
+/// whatever he hears; nor can who hears it from another place.
 pub fn perceivers(
     st: &WorldState,
     or: &WorldOracles,
@@ -55,7 +55,7 @@ pub fn perceivers(
 ) -> Perceivers {
     let me = ActorId::Person(actor);
     let (Some(place), Some(site)) = (
-        st.whereabouts.place_of(me),
+        crate::agents::where_at(st, actor, at),
         st.people.get(actor).map(|p| p.core.site),
     ) else {
         return Perceivers {
@@ -63,16 +63,20 @@ pub fn perceivers(
             ..Perceivers::default()
         };
     };
-    let lux = crate::sky::lux_in(st, or, site, Some(place), at);
-    let light = lux.is_some_and(|l| we_perception::senses::light::acuity(l, 1.0, 1.0).is_some());
+    let lux = crate::sky::light_in(st, or, site, Some(place), at);
+    let voice = we_perception::senses::sound::voice_db(Volume::Loud);
     let perceives = |p: PersonId| {
-        (light || has_a_voice(kind)) && able(st, p, at) && !st.hidden_from(me, ActorId::Person(p))
+        able(st, p, at)
+            && !st.hidden_from(me, ActorId::Person(p))
+            && senses::view_of(st, or, p, place, at).is_some_and(|v| {
+                let how = senses::notice(st, or, &v, lux, actor, false);
+                how.seen >= SightLevel::Figure
+                    || how.touched
+                    || (has_a_voice(kind) && senses::hears(&v, voice, true) >= HearLevel::Voice)
+            })
     };
-    let here: Vec<PersonId> = st
-        .whereabouts
-        .who_at(place)
+    let here: Vec<PersonId> = crate::agents::people_at(st, place, at)
         .into_iter()
-        .filter_map(|a| a.person())
         .filter(|p| *p != actor)
         .collect();
     Perceivers {

@@ -45,7 +45,7 @@ pub(super) fn the_seed_that_is_left_stays_in_the_hand() {
             .clear();
         // A bad roll wastes seed.
         e.st.items.get_mut(seed).unwrap().mass_kg = 50.0;
-        e.dispatch_free(c, who, &frame("land.sow", &[]), None).done
+        e.act_through(c, who, &frame("land.sow", &[])).done
     });
     assert!(done, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
     let sown = land_of(&e).unwrap().plots[&plot].clone();
@@ -71,11 +71,10 @@ pub(super) fn a_long_skip_closes_the_acts_of_the_day_it_began_on() {
             .div_euclid(we_core::time::STD_DAY_MINUTES)
     };
     let began = day(&e);
-    e.dispatch_free(
+    e.act_through(
         c,
         who,
         &frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]),
-        None,
     );
     assert_eq!(e.st.acts.log.len(), 1);
     assert!(DAYS > e.cfg.skip_threshold_days, "a long skip");
@@ -387,7 +386,7 @@ pub(super) fn a_land_state_that_does_not_decode_is_a_gap_of_its_act_and_stays_st
     let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
     let raw = SimpleValue::new(serde_json::json!({"plots": 7})).unwrap();
     e.st.acts.family_state.insert(id.clone(), raw.clone());
-    e.dispatch_free(c, who, &frame("land.plow", &[]), None);
+    e.act_through(c, who, &frame("land.plow", &[]));
     let faults = details(&e, "world.acts.family_state");
     assert_eq!(faults.len(), 1, "{faults:?}");
     assert!(
@@ -411,7 +410,7 @@ pub(super) fn a_land_state_that_does_not_decode_is_a_gap_of_its_act_and_stays_st
     assert_eq!(e.acts.held_state(&e.st.acts), Vec::<String>::new());
     // With a sound state the next act has no gap of either kind.
     e.st.acts.family_state.remove(&id);
-    e.dispatch_free(c, who, &frame("land.weed", &[]), None);
+    e.act_through(c, who, &frame("land.weed", &[]));
     assert_eq!(details(&e, "world.acts.family_state"), faults);
     assert_eq!(details(&e, "world.acts.stage"), stage);
 }
@@ -440,30 +439,13 @@ pub(super) fn a_family_state_fault_is_recorded_once_under_its_own_act() {
 #[test]
 pub(super) fn a_free_act_finds_the_fires_burnt_down_to_now() {
     let (mut e, c, who, field) = on_field(84);
-    let source = we_links::fire::acts::new_source(
-        we_environ::fire::sources::SourceKind::Campfire,
-        5.0,
-        15.0,
-        true,
-    );
-    e.acts_ext.elements.fires.insert(
-        field,
-        ActFire {
-            source,
-            smoulder: false,
-            by: ActorId::Person(who),
-        },
-    );
+    crate::dispatch::tests_typed::put_fire(&mut e, who, field, true);
     let lit = e.st.now.minute().0;
-    e.acts_ext.elements.burnt_to = Some(lit);
-    e.dispatch_free(c, who, &frame("land.weed", &[]), None);
-    assert!(
-        e.acts_ext.elements.fires[&field].burning(),
-        "no time has passed"
-    );
+    e.act_through(c, who, &frame("land.weed", &[]));
+    assert!(e.st.fires[&field].burning(), "no time has passed");
     e.st.now = Instant::at_minute(lit + 3 * we_core::time::STD_DAY_MINUTES);
-    e.dispatch_free(c, who, &frame("land.weed", &[]), None);
-    assert!(e.acts_ext.elements.is_empty(), "{:?}", e.acts_ext.elements);
+    e.act_through(c, who, &frame("land.weed", &[]));
+    assert!(e.st.fires.is_empty(), "{:?}", e.st.fires);
 }
 
 #[test]

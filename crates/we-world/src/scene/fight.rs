@@ -1,4 +1,4 @@
-//! Fights and chases in a scene: options, targets, bearings, sides, felt contacts, end reason, deaths, tie shifts and attack records.
+//! Fights in a scene: options, targets, bearings, sides, felt contacts, end reason, deaths, tie shifts and attack records.
 
 use super::*;
 
@@ -98,29 +98,6 @@ pub(crate) fn fight_options(s: &Scene, a: ActorId) -> Vec<(String, Option<ActorI
             )
         })
         .collect()
-}
-
-/// The quarry and the chasers of a chase scene (\[NEW\]): the quarry is the side of the first
-/// cast role (the fled side of a pursuit); everyone present on another side chases. Without
-/// sides the first cast member is the quarry.
-pub(crate) fn chase_sides(run: &SceneRun) -> (Vec<ActorId>, Vec<ActorId>) {
-    let present = run.scene.present();
-    let Some(first) = run.spec.cast.first() else {
-        return (Vec::new(), Vec::new());
-    };
-    let side = run
-        .scene
-        .actors
-        .get(&first.actor)
-        .and_then(|x| x.side)
-        .or(first.side);
-    let is_quarry = |a: &ActorId| match side {
-        Some(s) => run.scene.actors.get(a).and_then(|x| x.side) == Some(s),
-        None => *a == first.actor,
-    };
-    let quarry = present.iter().copied().filter(|a| is_quarry(a)).collect();
-    let chasers = present.iter().copied().filter(|a| !is_quarry(a)).collect();
-    (quarry, chasers)
 }
 
 /// Living enemies of `a` in the fight within `a`'s engagement reach (w3 3.6.7 `noticed`), by id,

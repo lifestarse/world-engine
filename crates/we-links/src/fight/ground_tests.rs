@@ -668,6 +668,24 @@ fn worn_armour_is_in_the_fight() {
     assert!((ScenePorts::of(&s).load_kg[&a] - 14.0).abs() < 1e-9);
 }
 
+/// A sheaf of arrows on his back.
+fn carry_sheaf(s: &mut Scene, a: ActorId) {
+    let mut it = crate::scene::SceneItem::new(ItemId(59), SHEAF, ItemKind::Misc, 1.44);
+    (it.holder, it.slot) = (Some(a), Some(PersonSlot::Back));
+    s.items.insert(it.id, it);
+}
+
+/// Without arrows a bow is a stick.
+#[test]
+fn a_bow_needs_arrows() {
+    let (mut s, a) = field();
+    assert!(open_fight(&mut s));
+    give(&mut s, 50, "bow", ItemKind::Weapon, 0.9, a);
+    assert_eq!(wields(&mut s, a).0, "fist");
+    carry_sheaf(&mut s, a);
+    assert_eq!(wields(&mut s, a).0, "longbow_arrow");
+}
+
 /// What the fight takes the thing in this hand for.
 fn wields(s: &mut Scene, a: ActorId) -> (String, Option<ItemId>) {
     sync_gear(s);
@@ -684,6 +702,7 @@ fn a_thing_in_the_hand_fights_as_its_row() {
         let (mut s, a) = field();
         assert!(open_fight(&mut s));
         let i = give(&mut s, 50, spec, ItemKind::Weapon, 1.0, a);
+        carry_sheaf(&mut s, a);
         let x = s.items.get_mut(&i).unwrap();
         (x.state, x.weapon) = (state, key.map(|k| WeaponKey::new(k).unwrap()));
         let w = wields(&mut s, a).0;
@@ -913,6 +932,7 @@ fn a_fighter_draws_before_he_strikes() {
     let sword = carry(51, "sword", Some("sword"), ItemKind::Weapon, 1);
     let bow = carry(52, "bow", Some("longbow_arrow"), ItemKind::Weapon, 2);
     let shield = carry(53, "shield_round", None, ItemKind::Shield, 1);
+    carry(59, SHEAF, None, ItemKind::Misc, 1);
     assert!(open_fight(&mut s));
     assert_eq!(
         ["strike", "approach", "hold", "flee", "bandage"].map(|m| to_draw(&s, a, m)),

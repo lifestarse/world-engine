@@ -30,8 +30,6 @@ pub struct LinkConfig {
     /// Forest sight path of the place, m (w2 3.7: beyond it only motion, beyond twice it nothing);
     /// None = open ground.
     pub sight_path_m: Option<f64>,
-    /// \[NEW\] Fanning multiplies a campfire's power by (1 + fan_k) for the moment (w2 7.9: 0.3..0.5). // [unverified]
-    pub fan_k: f64,
     /// \[NEW\] Sources above this power are quenched only like cells (w2 7.8), W. // [unverified]
     pub small_flame_w: f64,
     /// \[NEW\] COHb elimination half-life on air, s (Weaver 2009: about 5 h).
@@ -71,7 +69,6 @@ impl Default for LinkConfig {
             meets_by_relation: 10.0,
             self_wound_lethality: [0.0, 0.05, 0.15, 0.35, 0.6, 0.9],
             sight_path_m: None,
-            fan_k: 0.4,
             small_flame_w: 2_000.0,
             cohb_half_life_s: 5.0 * 3600.0,
             item_ignition_kw_m2: 12.5,

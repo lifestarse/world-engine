@@ -224,6 +224,9 @@ pub fn how_witnessed(
     out
 }
 
+/// \[NEW\] The word for an armed attack that never landed. The scale of offences has no row of it yet.
+pub const ATTACKED: &str = "attacked";
+
 /// An offence as produced at the moment it happened; both flags are kept (fixes w1 7.7).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawCase {
@@ -244,9 +247,22 @@ pub struct RawCase {
     pub taken: Vec<Taken>,
     /// \[NEW\] The wounds of the victim's body the actor made by this deed.
     pub wounds: Vec<WoundId>,
+    /// \[NEW\] The armed blow did not land: he attacked and struck nobody. It is judged as the lightest deed of its kind
+    /// and told by its own word (`word`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missed: bool,
 }
 
 impl RawCase {
+    /// \[NEW\] What was done, as it is told and remembered.
+    pub fn word(&self) -> &'static str {
+        if self.missed {
+            ATTACKED
+        } else {
+            self.kind.key()
+        }
+    }
+
     /// \[NEW\] A deed nobody but its victim saw, who lives and knows who did it; nothing taken, no wound told of.
     pub fn new(
         at: Instant,
@@ -269,6 +285,7 @@ impl RawCase {
             at_war_with_victim: false,
             taken: Vec::new(),
             wounds: Vec::new(),
+            missed: false,
         }
     }
 }
@@ -915,7 +932,7 @@ pub(crate) fn feel_deeds(
                     out.extend(changes.into_iter().map(|change| {
                         SimEvent::Mind(MindEvent::TieChanged(TieChanged {
                             change,
-                            cause: raw.kind.key().to_string(),
+                            cause: raw.word().to_string(),
                         }))
                     }));
                 }
@@ -923,6 +940,7 @@ pub(crate) fn feel_deeds(
             // [NEW] The strengths of the scene table (we-world moment.rs salience_of): a blow that landed 7,
             // one that did not 3, a push 4.
             let (emotion, strength) = match (role, on_the_body(raw.kind)) {
+                (TieRole::Victim, true) if raw.missed => (Emotion::Fear, 3),
                 (TieRole::Victim, true) => (Emotion::Fear, 7),
                 (_, true) if raw.kind == OffenceKind::Killed => (Emotion::Fear, 7),
                 (_, true) => (Emotion::Fear, 3),
@@ -933,7 +951,7 @@ pub(crate) fn feel_deeds(
                 st,
                 or,
                 pid,
-                raw.kind.key(),
+                raw.word(),
                 known.then_some(actor),
                 emotion,
                 strength,
@@ -1070,7 +1088,7 @@ pub fn keep_captive(st: &mut WorldState, rec: Captive) {
 /// field, which keeps its prisoners, or spends the night where the captive is. The night is spent at home; a
 /// person driven by a controller on an Active site spends it where the controller left him. The registry
 /// place of anybody else is not asked: off screen nobody moves, so the answer would depend on who looks.
-fn keeps(st: &WorldState, holder: PersonId, captive: PersonId) -> bool {
+fn keeps(st: &WorldState, holder: PersonId, captive: PersonId, at: Instant) -> bool {
     let Some(h) = st.people.get(holder).filter(|h| h.core.alive) else {
         return false;
     };
@@ -1080,7 +1098,7 @@ fn keeps(st: &WorldState, holder: PersonId, captive: PersonId) -> bool {
     if h.ext.squad.is_some() {
         return true;
     }
-    let Some(place) = st.whereabouts.place_of(ActorId::Person(captive)) else {
+    let Some(place) = crate::agents::where_at(st, captive, at) else {
         return false;
     };
     let active = st
@@ -1088,7 +1106,7 @@ fn keeps(st: &WorldState, holder: PersonId, captive: PersonId) -> bool {
         .get(h.core.site)
         .is_some_and(|s| s.lod >= we_core::sched::Lod::Active);
     if active && matches!(h.control, crate::state::ControlKind::External(_)) {
-        st.whereabouts.place_of(ActorId::Person(holder)) == Some(place)
+        crate::agents::where_at(st, holder, at) == Some(place)
     } else {
         h.ext.home == Some(place)
     }
@@ -1137,7 +1155,7 @@ pub fn end_captivities(st: &mut WorldState, site: SiteId, at: Instant) -> Vec<Si
             .person()
             .into_iter()
             .chain(rec.guarded_by.iter().copied())
-            .any(|h| keeps(st, h, who))
+            .any(|h| keeps(st, h, who, at))
         {
             continue;
         }
@@ -1425,7 +1443,7 @@ fn slug(p: PersonId) -> String {
 
 /// \[NEW\] The fact "he did that to him", the key a scene teaches its witnesses too (we-links `knowledge::learn_deeds`).
 pub fn deed_key(raw: &RawCase) -> String {
-    let deed = format!("about.{}.{}", slug(raw.actor), raw.kind.key());
+    let deed = format!("about.{}.{}", slug(raw.actor), raw.word());
     match raw.victim {
         Some(v) => format!("{deed}.{}", slug(v)),
         None => deed,
@@ -1708,6 +1726,12 @@ pub fn step(
                     case.release_day = Some(term(or.cfg.prison_days.max(1) * 10));
                     Sentence::Prison
                 }
+                // Nobody decided the share, so no fine can be paid. The lightest sentence still ends: he sits it out, no
+                // longer than a prison sentence, and that is what is told.
+                Some(Sentence::Fine) if or.cfg.fine_permille.is_none() => {
+                    out.extend(st.gap("sim.law.fine_share_undecided", "world.law.fine_share"));
+                    Sentence::Prison
+                }
                 Some(s) => s,
                 None => {
                     // The court knows no punishment for it: the shortest custody, told as a gap.
@@ -1721,13 +1745,14 @@ pub fn step(
                 case: case.n,
                 step: format!("sentence:{word}"),
             });
-            let law_key = format!("about.{}.law.{}", slug(actor), case.raw.kind.key());
+            let law_key = format!("about.{}.law.{}", slug(actor), case.raw.word());
             news(st, &mut out, &case.raw, &law_key, Value::text(word), at);
             // The victim gets his own back before anybody takes a share of the purse.
             out.extend(restore(st, or, &case.raw, at));
             match sentence {
-                Sentence::Fine => match or.cfg.fine_permille {
-                    Some(share) => {
+                // A fine is a sentence only where its share is decided (above).
+                Sentence::Fine => {
+                    if let Some(share) = or.cfg.fine_permille {
                         let to = payee(st, &case.raw, code, site);
                         let (paid, ev) = pay_fine(st, or, actor, to, site, share, at);
                         out.extend(ev);
@@ -1744,13 +1769,7 @@ pub fn step(
                             );
                         }
                     }
-                    // Nobody decided the share, so nothing can be paid. The lightest sentence still ends: he sits
-                    // it out, no longer than a prison sentence.
-                    None => {
-                        out.extend(st.gap("sim.law.fine_share_undecided", "world.law.fine_share"));
-                        case.release_day = Some(term(or.cfg.prison_days));
-                    }
-                },
+                }
                 Sentence::Death => {
                     case.death = true;
                     case.closed = true;
@@ -2647,7 +2666,7 @@ mod tests {
         );
         assert!(st.society.cases[0].held);
         assert_eq!(
-            st.whereabouts.place_of(ActorId::Person(me)),
+            st.whereabouts.bound_for(ActorId::Person(me)),
             Some(guard_place(st.seed, site_b())),
             "he is held where he was found"
         );
@@ -2706,7 +2725,7 @@ mod tests {
         let p = st.people.get_mut(me).expect("me");
         (p.scene_held, p.held_since) = (None, None);
         midnight(&mut st, &or, today + 2);
-        let at = |st: &WorldState| st.whereabouts.place_of(ActorId::Person(me));
+        let at = |st: &WorldState| st.whereabouts.bound_for(ActorId::Person(me));
         assert_eq!(
             (in_custody(&st, me), at(&st)),
             (true, Some(guard_place(st.seed, site_a())))
@@ -3204,7 +3223,7 @@ mod tests {
             let c = &st.society.cases[0];
             assert_eq!(
                 (c.sentence, c.release_day, c.closed),
-                (Some(Sentence::Fine), Some(LocalDay(today + 4)), d == 4),
+                (Some(Sentence::Prison), Some(LocalDay(today + 4)), d == 4),
                 "day {d}"
             );
             assert_eq!(

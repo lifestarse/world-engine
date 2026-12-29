@@ -20,11 +20,20 @@ use we_contracts::scales::{
 use we_core::gap::{Gap, Known};
 use we_core::id::ActorId;
 
-/// The distance between a holder and its target when it is more than the hold spans (the holder's arm reach +
-/// body radius); None = the hold stands, also when the distance or the reach is unknown.
+/// How far from the middle of the holder to that of the held one a hold reaches, m: the arm and the bodies of both.
+fn hold_span(cx: &Cx, st: &FightState, holder: ActorId, target: ActorId) -> Option<f64> {
+    let half = |a: ActorId| {
+        let width = st.info.get(&a).and_then(|i| i.width_m);
+        width.map_or(st.arena.body_r_m.unwrap_or(0.0), |w| w / 2.0)
+    };
+    Some(arm_reach(cx, st, holder).value()? + half(holder) + half(target))
+}
+
+/// The distance between a holder and its target when it is more than the hold spans (`hold_span`); None = the hold
+/// stands, also when the distance or the reach is unknown.
 pub fn pulled_apart(cx: &Cx, st: &FightState, holder: ActorId, target: ActorId) -> Option<f64> {
     let d = dist(cx, st, holder, target).value()?;
-    let span = arm_reach(cx, st, holder).value()? + st.arena.body_r_m.unwrap_or(0.0);
+    let span = hold_span(cx, st, holder, target)?;
     (d > span + 1e-9).then_some(d)
 }
 
@@ -189,12 +198,7 @@ pub fn strike(
             .target(tgt)
             .data(json!({"distance_m": d, "reach_m": w.reach_m, "weapon": w.key.as_str()}))];
     }
-    // \[NEW\] A missile shot at a foe within arm reach is awkward (FightParams.point_blank_disadvantage).
     let ranged = w.range_m;
-    let point_blank = ranged.is_some()
-        && arm_reach(cx, st, att)
-            .value()
-            .is_some_and(|r| d <= r + 1e-9);
     let mut out = Vec::new();
     // 2. cover
     let mut defender = def;
@@ -292,11 +296,7 @@ pub fn strike(
         defense,
         anticipated: aware,
         advantage: 0,
-        disadvantage: if point_blank {
-            cx.ctx.params.point_blank_disadvantage
-        } else {
-            0
-        },
+        disadvantage: 0,
         defense_disadvantage: u32::from(side == RelSide::Flank && defense.is_some()),
         armor,
         // who stands at the very end of his reach is within it (the bound above)
@@ -318,7 +318,7 @@ pub fn strike(
         "defense": defense.map(|x| x.key()), "defense_item": def_item.map(|i| i.0),
         "p_hit": f64::from(r.attack.target) / 100.0, "mass_kg": w.mass_kg, "speed_m_s": w.speed_m_s, "reach_m": w.reach_m,
         "distance_m": d, "free": free,
-        "ranged": ranged.map(|r| json!({"range_m": r, "max_range_m": w.reach_m})), "point_blank": point_blank,
+        "ranged": ranged.map(|r| json!({"range_m": r, "max_range_m": w.reach_m})),
     });
     let dt = Some(TargetRef::Actor(defender));
     if r.hit {
@@ -397,15 +397,10 @@ pub fn strike(
     out
 }
 
-/// Free strikes at a leaver: every able enemy not panicking, fled, captive or surrendered with the leaver in
+/// Free strikes at a leaver on his way to `to` (None = he is gone): every able enemy not panicking, fled, captive or surrendered with the leaver in
 /// its reach, by (reaction, dice), each spending one reaction. An enemy whose reach or turn budget is unknown is
-/// a gap event and does not strike; one with no distance to the leaver is not on the arena.
-pub fn free_strikes(cx: &Cx, st: &FightState, leaver: ActorId, b: &mut Budgets) -> Vec<Ev> {
-    free_strikes_on_way(cx, st, leaver, None, b)
-}
-
-/// \[NEW\] `free_strikes` at one who goes to `to`: only by those whose reach he leaves with it. Who stays within it has not
-/// turned away from them. None = he is gone.
+/// a gap event and does not strike; one with no distance to the leaver is not on the arena. \[NEW\] Only those strike whose
+/// reach he leaves: who stays within it has not turned away from them.
 pub fn free_strikes_on_way(
     cx: &Cx,
     st: &FightState,
@@ -722,7 +717,7 @@ mod tests {
             },
         );
         assert_eq!(
-            escaped(&cx, &st, p(1), &[]).value(),
+            escaped(&cx, &st, p(1), &[], 1.0).value(),
             Some(false),
             "within the hold it is touched"
         );
@@ -789,7 +784,7 @@ mod tests {
             (p(3), Xy::new(0.5, 0.0), SideId(2)),
         ]);
         let told = |st: &FightState, code: Code| -> Vec<ActorId> {
-            free_strikes(&cx, st, p(1), &mut Budgets::new())
+            free_strikes_on_way(&cx, st, p(1), None, &mut Budgets::new())
                 .iter()
                 .filter(|e| e.code() == Some(code))
                 .filter_map(|e| e.event.actor)
@@ -816,7 +811,7 @@ mod tests {
             m: 0,
         };
         let codes = |st: &FightState| -> Vec<(Code, ActorId)> {
-            free_strikes(&cx, st, p(2), &mut Budgets::new())
+            free_strikes_on_way(&cx, st, p(2), None, &mut Budgets::new())
                 .iter()
                 .filter_map(|e| Some((e.code()?, e.event.actor?)))
                 .collect()
@@ -959,8 +954,11 @@ mod tests {
             Some(true)
         );
         // ... but leaving is not a blow: out of sight, the leaver is gone
-        assert_eq!(escaped(&cx, &behind, p(1), &[]).value(), Some(true));
+        assert_eq!(escaped(&cx, &behind, p(1), &[], 1.0).value(), Some(true));
         // in plain sight it is not
-        assert_eq!(escaped(&cx, &state(5.0), p(1), &[]).value(), Some(false));
+        assert_eq!(
+            escaped(&cx, &state(5.0), p(1), &[], 1.0).value(),
+            Some(false)
+        );
     }
 }

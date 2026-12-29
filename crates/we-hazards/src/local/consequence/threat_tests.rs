@@ -655,7 +655,6 @@ fn losing_the_next_home_displaces_again() {
 fn a_burning_row_without_its_end_is_refused() {
     let row = BurningPlace {
         fuel: Fuel::Timber,
-        area_m2: None,
         moisture_pct: 10.0,
         day: 3,
         until: 5000,

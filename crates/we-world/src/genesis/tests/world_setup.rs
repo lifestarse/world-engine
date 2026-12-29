@@ -299,8 +299,8 @@ pub(super) fn a_broken_star_map_ends_genesis_at_the_first_year() {
     let spec = GenesisSpec::default();
     let (life, model) = planet_of(WorldSeed(1), &spec, &cfg).unwrap();
     let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let society = SocietyEngine::new(cfg.tech.clone(), world_names())
-        .with_targets(Arc::new(BrokenSky(asked.clone())));
+    let society =
+        SocietyEngine::new(world_names()).with_targets(Arc::new(BrokenSky(asked.clone())));
     match first_home(model, &life, society, &spec, &cfg) {
         Err(GenesisError::Cosmos(e)) => assert_eq!(e, "space targets: the star map is torn"),
         Err(e) => panic!("not a cosmos error: {e}"),
@@ -322,13 +322,7 @@ pub(super) fn conditions_the_life_model_refuses_end_genesis_with_its_error() {
     model.conditions.star_age_gyr = f64::NAN;
     // The conditions are the same in every year: neither a year without a biosphere nor a home
     // under the biosphere the model already has.
-    match first_home(
-        model,
-        &life,
-        SocietyEngine::new(cfg.tech.clone(), world_names()),
-        &spec,
-        &cfg,
-    ) {
+    match first_home(model, &life, SocietyEngine::new(world_names()), &spec, &cfg) {
         Err(GenesisError::Cosmos(e)) => assert!(e.contains("star_age_gyr"), "{e}"),
         Err(e) => panic!("not a cosmos error: {e}"),
         Ok(_) => panic!("a home on a planet the life model refuses"),
@@ -372,12 +366,12 @@ pub(super) fn the_cataclysm_rates_are_those_of_the_planet() {
     );
 }
 
-/// The epochs come from `WorldConfig.tech`, not from the tech the society engine was built with.
+/// The epochs come from `WorldConfig.tech`.
 #[test]
 pub(super) fn the_cataclysm_tech_epochs_follow_the_tech_of_the_configuration() {
     use we_contracts::genesis::TechTier;
     let (seed, spec, cfg) = (WorldSeed(1), GenesisSpec::default(), small_cfg());
-    let mut d = derive(seed, &spec, &cfg).unwrap();
+    let d = derive(seed, &spec, &cfg).unwrap();
     // The species of the home, named, so that no other tech can move the lead to another one.
     let spec = GenesisSpec {
         species: d.species,
@@ -386,12 +380,6 @@ pub(super) fn the_cataclysm_tech_epochs_follow_the_tech_of_the_configuration() {
     assert_eq!(d.world_spec, spec);
     let from = d.year.floor() as i64;
     let step = from + TECH_HORIZON_YEARS / 4;
-    // The engine's own tech has another step at another year.
-    let own = TechConfig::Schedule {
-        initial: spec.tech,
-        changes: vec![(step + 100, TechTier::Industrial)],
-    };
-    d.society = Some(Arc::new(SocietyEngine::new(own, d.names.clone())));
     let epochs_under = |tech: TechConfig| {
         let cfg = EngineConfig {
             tech,
@@ -422,7 +410,7 @@ pub(super) fn the_cataclysm_tech_epochs_follow_the_tech_of_the_configuration() {
     assert_eq!(got, want);
     assert_eq!(got.len(), 2, "{got:?}");
     assert!(got[0].warheads == 0 && got[1].warheads > 0, "{got:?}");
-    // A tech that contradicts the genesis tier is a gap, not the timeline of the engine's own tech.
+    // A tech that contradicts the genesis tier is a gap, not a timeline.
     let (got, gaps) = epochs_under(TechConfig::Schedule {
         initial: TechTier::Modern,
         changes: Vec::new(),

@@ -44,7 +44,7 @@ fn spec_at<S: we_core::record::EventStore>(
         .god()
         .state()
         .whereabouts
-        .place_of(ActorId::Person(first))
+        .bound_for(ActorId::Person(first))
         .unwrap();
     SceneSpec {
         key: SceneKey::new(key).unwrap(),

@@ -2,16 +2,24 @@
 //! food a person stands before, and the rows of the menu that name food out of them or out of his hand.
 
 use super::*;
+use we_contracts::acts::{ActFrame, RoleFill};
 use we_contracts::body::VisibleSign;
 use we_contracts::control::{AmountUnit, Frame, Quantity, StoreOf};
 use we_contracts::effect::{FoodAt, Party};
+use we_contracts::items::ItemAt;
 use we_contracts::keys::ClassId;
 use we_contracts::larder::Larder;
 use we_contracts::lump::Lump;
 use we_contracts::makeup;
-use we_contracts::scales::{PlaceKind, Role};
+use we_contracts::scales::{FrameSource, PlaceKind, Role};
 use we_mind::person::verbs::{is_open, OpenKind};
 
+/// \[NEW\] How many of the acts his surroundings offer are asked for a menu.
+const ACTS_ASKED: usize = 8;
+const GIVE: &str = "things_exchange.give";
+const SET_FIRE: &str = "el.set_fire";
+/// Offered classes that stand in the menu as verbs of the world.
+const OWN_ROWS: [&str; 4] = ["ingest", "food.cook", "sleep", "rest"];
 /// The mark of what has been through the fire.
 const COOKED: &str = "cooked";
 /// How long a stretch tells how much gas comes out of food in a store.
@@ -101,7 +109,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// The food a person stands before: his own in the dwelling where it is kept, or anywhere when he has no home, and
-    /// that of the market while it sells and there is light to see it.
+    /// that of the market while it sells and he finds the wares by eye or by hand.
     pub(super) fn stores_view(
         &self,
         s: &mut Session,
@@ -129,7 +137,8 @@ impl<S: EventStore> Engine<S> {
         if homeless || g.home_of.get(&purse) == Some(&here) {
             open.push(StoreOf::Home);
         }
-        if lit && g.place(here).is_some_and(|x| x.kind == PlaceKind::Market) {
+        if (lit || senses.touch > 0.0) && g.place(here).is_some_and(|x| x.kind == PlaceKind::Market)
+        {
             let lt = self.st.clock_of(pid).local(now);
             let week = we_sim::time::week_calendar(self.st.seed);
             if is_open(
@@ -190,11 +199,309 @@ impl<S: EventStore> Engine<S> {
 
     /// The gas of rot that comes out of one piece of the food in a store now, kg/s: he sniffs at one. None = nobody knows.
     fn lot_stench_kg_s(&self, lot: &we_contracts::larder::Lot, site: SiteId) -> Option<f64> {
-        let air = we_sim::sky::room_air(&self.st, &self.or, site, self.st.now)?;
+        let air = we_sim::sky::room_air(&self.st, &self.or, site, None, self.st.now)?;
         let matter = self.or.matter.as_ref()?;
         let fate = matter.keep_exactly(lot, &[(air, SNIFF_OVER)]).ok()?;
         let kg = fate.gained.get(ROT_GAS).map_or(0.0, |g| g.kg());
         Some(kg.max(0.0) / SNIFF_OVER.as_seconds_f64() / lot.pieces.max(1.0))
+    }
+
+    /// The row of a verb of the world done to somebody or something, when its judge lets it.
+    pub(super) fn verb_draft(
+        &self,
+        pid: PersonId,
+        verb: &str,
+        (shown, target): (EntityRef, TargetRef),
+        target_kind: TargetKind,
+    ) -> Option<Draft> {
+        let ask = crate::dispatch::VerbAsk::of(verb, Some(target.clone()));
+        let minutes = self.judge_world_verb(pid, &ask).ok()?;
+        Some(Draft {
+            verb: verb.to_string(),
+            class: move_class(false, None, Some(verb)),
+            target: Some(shown),
+            target_kind,
+            cost: crate::stage::cost_class(f64::from(minutes)),
+            urgent: false,
+            kind: MenuKind::World {
+                verb: verb.to_string(),
+                target: Some(target),
+            },
+        })
+    }
+
+    /// \[NEW\] What he can do with each thing on him and before him: take it up, lay it down, put it on, stow it, draw it.
+    pub(super) fn item_drafts(
+        &self,
+        s: &Session,
+        pid: PersonId,
+        held: &[HeldView],
+        things: &[ItemId],
+    ) -> Vec<Draft> {
+        let (me, now) = (ActorId::Person(pid), self.st.now);
+        let mine = held.iter().filter_map(|h| match s.resolve(h.thing.0) {
+            Some(HKey::Item(i)) => Some(i),
+            _ => None,
+        });
+        let mut out = Vec::new();
+        for item in mine.chain(things.iter().copied()) {
+            let Some(h) = s.handle_of(&HKey::Item(item)) else {
+                continue;
+            };
+            let shown = EntityRef::Thing(Handle(h));
+            for verb in we_sim::ports::thing_verbs(&self.st, &self.or, me, item, now) {
+                let to = (shown, TargetRef::Item(item));
+                out.extend(self.verb_draft(pid, verb, to, TargetKind::Item));
+            }
+        }
+        out
+    }
+
+    /// \[NEW\] The free acts what he sees offers him (`we_acts::offer`), and to give what he holds to who stands near: only
+    /// those the judge of the act itself lets begin.
+    pub(super) fn act_drafts(
+        &self,
+        s: &Session,
+        pid: PersonId,
+        people: &[(PersonId, EntityRef)],
+        held: &[HeldView],
+        things: &[ItemId],
+    ) -> Vec<Draft> {
+        let near: Vec<PersonId> = people.iter().map(|(p, _)| *p).collect();
+        let Some(look) = self.look_about(pid, &near, things, None) else {
+            return Vec::new();
+        };
+        let house = self.here_now(pid).filter(|p| {
+            let site = self.st.people.get(pid).map(|x| x.core.site);
+            site.is_some_and(|s| {
+                we_sim::hazards::can_burn_house(&self.st, &self.or, s, *p, self.st.now).is_ok()
+            })
+        });
+        let shown = |t: &TargetRef| match t {
+            TargetRef::Actor(ActorId::Person(p)) => {
+                let who = people.iter().find(|(o, _)| o == p)?;
+                Some((who.1, TargetKind::Person))
+            }
+            TargetRef::Item(i) => {
+                let h = s.handle_of(&HKey::Item(*i))?;
+                Some((EntityRef::Thing(Handle(h)), TargetKind::Item))
+            }
+            // The place itself is asked for only as the house that can burn.
+            TargetRef::Place(p) if Some(*p) == house => {
+                let h = s.handle_of(&HKey::Place(*p))?;
+                Some((EntityRef::Place(Handle(h)), TargetKind::House))
+            }
+            _ => None,
+        };
+        let utility = &we_acts::PlainUtility;
+        let offered = we_acts::offer(&self.acts.catalog, &look.facts, ACTS_ASKED, utility);
+        let new = offered
+            .iter()
+            .filter(|r| !OWN_ROWS.contains(&r.class.as_str()));
+        let mut asked: Vec<ActFrame> = new.map(|row| row.frame()).collect();
+        for h in held {
+            let Some(HKey::Item(i)) = s.resolve(h.thing.0) else {
+                continue;
+            };
+            for p in &near {
+                asked.extend(ClassId::new(GIVE).ok().map(|cls| ActFrame {
+                    cls,
+                    lemma: None,
+                    roles: BTreeMap::from([
+                        (Role::Patient, RoleFill::Entity(TargetRef::Item(i))),
+                        (
+                            Role::Recipient,
+                            RoleFill::Entity(TargetRef::Actor(ActorId::Person(*p))),
+                        ),
+                    ]),
+                    unbound: Vec::new(),
+                    source: FrameSource::Menu,
+                }));
+            }
+        }
+        if let (Some(p), Ok(cls)) = (house, ClassId::new(SET_FIRE)) {
+            asked.push(ActFrame {
+                cls,
+                lemma: None,
+                roles: BTreeMap::from([(Role::Patient, RoleFill::Entity(TargetRef::Place(p)))]),
+                unbound: Vec::new(),
+                source: FrameSource::Menu,
+            });
+        }
+        let mut out = Vec::new();
+        for af in asked {
+            let mut roles = BTreeMap::new();
+            let mut target = None;
+            for (role, fill) in &af.roles {
+                let RoleFill::Entity(t) = fill else { continue };
+                let Some((who, kind)) = shown(t) else {
+                    continue;
+                };
+                roles.insert(*role, who);
+                if target.is_none() || *role == Role::Recipient {
+                    target = Some((who, kind));
+                }
+            }
+            if roles.len() != af.roles.len() {
+                continue;
+            }
+            let Ok(seconds) = self.judge_free(pid, &look, &af) else {
+                continue;
+            };
+            let verb = af.cls.as_str().to_string();
+            out.push(Draft {
+                class: move_class(false, None, Some(&verb)),
+                verb,
+                target: target.map(|t| t.0),
+                target_kind: target.map_or(TargetKind::None, |t| t.1),
+                cost: crate::stage::cost_class(seconds / 60.0),
+                urgent: false,
+                kind: MenuKind::Free {
+                    frame: Frame {
+                        class: af.cls,
+                        roles,
+                        amount: None,
+                        topic: None,
+                        due_days: None,
+                    },
+                },
+            });
+        }
+        out
+    }
+
+    /// \[NEW\] In a scene nobody dresses by himself: a row for each piece of clothing he has on him, to put it on or to take
+    /// it off, when the judge of the act lets him. The words are those of the menu outside a scene. The warmest comes first:
+    /// that one to put on and that one to take off stand with the daily acts, the others give way when the menu is full.
+    pub(super) fn dress_drafts(
+        &self,
+        s: &mut Session,
+        pid: PersonId,
+        run: &crate::scene::SceneRun,
+    ) -> Vec<Draft> {
+        let mut clothes: Vec<(f64, ItemId, bool)> = self
+            .st
+            .items
+            .on(ActorId::Person(pid))
+            .into_iter()
+            .filter_map(|it| {
+                let g = we_sim::clothes::garment(it.spec.as_str()).filter(|g| !g.bed)?;
+                let worn =
+                    matches!(&it.at, ItemAt::Person { slot, .. } if *slot == PersonSlot::Worn);
+                Some((g.clo, it.id, worn))
+            })
+            .collect();
+        clothes.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        if clothes.is_empty() {
+            return Vec::new();
+        }
+        let ids: Vec<ItemId> = clothes.iter().map(|(_, id, _)| *id).collect();
+        let Some(look) = self.look_about(pid, &[], &ids, Some(run)) else {
+            return Vec::new();
+        };
+        let mut out: Vec<Draft> = Vec::new();
+        for (_, id, worn) in clothes {
+            let (verb, cls) = if worn {
+                ("take_off", "undress")
+            } else {
+                ("put_on", "dress")
+            };
+            let Ok(cls) = ClassId::new(cls) else { continue };
+            let af = ActFrame {
+                cls: cls.clone(),
+                lemma: None,
+                roles: BTreeMap::from([(Role::Patient, RoleFill::Entity(TargetRef::Item(id)))]),
+                unbound: Vec::new(),
+                source: FrameSource::Menu,
+            };
+            let Ok(seconds) = self.judge_free(pid, &look, &af) else {
+                continue;
+            };
+            let thing = EntityRef::Thing(Handle(s.handle(HKey::Item(id))));
+            let class = if out.iter().any(|d| d.verb == verb) {
+                move_class(false, None, Some(verb))
+            } else {
+                MoveClass::Daily
+            };
+            out.push(Draft {
+                verb: verb.to_string(),
+                class,
+                target: Some(thing),
+                target_kind: TargetKind::Item,
+                cost: crate::stage::cost_class(seconds / 60.0),
+                urgent: false,
+                kind: MenuKind::Free {
+                    frame: Frame {
+                        class: cls,
+                        roles: BTreeMap::from([(Role::Patient, thing)]),
+                        amount: None,
+                        topic: None,
+                        due_days: None,
+                    },
+                },
+            });
+        }
+        out
+    }
+
+    /// \[NEW\] A row for a piece of each ware the shop of his settlement has and he can pay, the dearest last. They are done
+    /// as free acts that name the ware (`buy_thing`).
+    pub(super) fn shop_drafts(&self, pid: PersonId) -> Vec<Draft> {
+        use crate::dispatch::VerbAsk;
+        use we_mind::person::trades;
+        let Some(site) = self.st.people.get(pid).map(|p| p.core.site) else {
+            return Vec::new();
+        };
+        let Some(prices) = we_sim::prices::site_prices(&self.st, &self.or, site, self.st.now)
+        else {
+            return Vec::new();
+        };
+        let cash = we_sim::household::pooled_econ(&self.st, pid).map_or(0, |e| e.wallet.cash.0);
+        let mut rows: Vec<(i64, &str)> = trades::wares()
+            .keys()
+            .map(|spec| spec.as_str())
+            .filter(|spec| we_sim::wares::on_sale(&self.st, site, spec) > 0)
+            .filter_map(|spec| Some((trades::ware_price(spec, 1, prices).ok()?.0, spec)))
+            .filter(|(due, _)| *due <= cash)
+            .collect();
+        rows.sort_unstable();
+        // The shop is open for all of them or for none.
+        let Some((_, first)) = rows.first() else {
+            return Vec::new();
+        };
+        let ask = VerbAsk {
+            verb: "buy",
+            args: Some(serde_json::json!({ "good": first, "count": 1 })),
+            ..VerbAsk::default()
+        };
+        let Ok(minutes) = self.judge_world_verb(pid, &ask) else {
+            return Vec::new();
+        };
+        rows.into_iter()
+            .filter_map(|(_, spec)| {
+                Some(Draft {
+                    verb: format!("buy.{spec}"),
+                    class: move_class(false, None, Some("buy")),
+                    target: None,
+                    target_kind: TargetKind::None,
+                    cost: crate::stage::cost_class(f64::from(minutes)),
+                    urgent: false,
+                    kind: MenuKind::Free {
+                        frame: Frame {
+                            class: ClassId::new("things_exchange.buy").ok()?,
+                            roles: BTreeMap::new(),
+                            amount: Some(Quantity {
+                                n: 1,
+                                unit: AmountUnit::Count,
+                                good: Some(we_contracts::keys::GoodId::new(spec).ok()?),
+                            }),
+                            topic: None,
+                            due_days: None,
+                        },
+                    },
+                })
+            })
+            .collect()
     }
 
     /// The rows of a verb that name food by its handle: the best thing to eat, the best thing to put over the fire that
@@ -235,7 +542,7 @@ impl<S: EventStore> Engine<S> {
         };
         if verb == "buy" {
             if we_sim::law::in_custody(&self.st, pid)
-                || we_sim::marks::held_fast(&self.st, pid).is_some()
+                || we_sim::marks::held_fast(&self.st, pid, self.st.now).is_some()
             {
                 return Vec::new();
             }
@@ -274,26 +581,7 @@ impl<S: EventStore> Engine<S> {
                         .any(|v| matches!(v, VisibleSign::Burning | VisibleSign::Embers))
                 });
                 if !hot {
-                    // The hearth of his home cooks what lies in store there: what he has in the hand he lays in first.
-                    let home = FoodAt::Of(Party::Person(self.purse_of(pid)));
-                    if self.store_out_of_reach(pid, home).is_some() {
-                        return Vec::new();
-                    }
-                    let raw = held.iter().find(|h| {
-                        let Some(HKey::Item(i)) = s.resolve(h.thing.0) else {
-                            return false;
-                        };
-                        let lump = self.st.items.get(i).and_then(|it| it.lump.as_ref());
-                        lump.is_some_and(|l| to_cook(h.what.as_str(), l.has(COOKED)))
-                    });
-                    let lay = raw.and_then(|h| row("food.store", h.thing, None));
-                    return lay
-                        .map(|d| Draft {
-                            verb: "put_in".to_string(),
-                            ..d
-                        })
-                        .into_iter()
-                        .collect();
+                    return Vec::new();
                 }
                 ("food.cook", to_cook)
             }

@@ -1,14 +1,14 @@
 //! The element ports of the world (s12 3.5; REQ-ACTS-MAT-ELEM): fire, water, earthworks and shelter of
 //! acts done outside a scene.
 //!
-//! A scene has its own fires and water (we-links `fire::acts`, `water`). An act that runs on the world
-//! clock leaves its fire and its water in the `ElementStore`, which is saved with the world. Its earthworks
-//! and shelters are the `Feature`s of the place in `LinkWorldData`, the same that the scenes read and leave.
+//! A scene has its own fires and water (we-links `fire::acts`). An act that runs on the world
+//! clock leaves its fire in the store of the world's fires (`WorldState::fires`), which the scenes read too, and its water
+//! in the vessels as the matter it is (`we_sim::vessel`). Its earthworks and shelters are the `Feature`s of the place in `LinkWorldData`, which the knowledge of the place reads too.
 //! A fire is matter that burns: its fuel is a `Lump` like any other, and what lies on it burns by the same laws of the
 //! described book (`matter::fire`). Lighting, feeding, fanning and quenching only change that matter; whether it takes,
 //! how hot it gets and what is left of it the laws decide.
 //!
-//! `WorldPorts` serves the port calls of the elements family over that store. The engine burns the store to
+//! `WorldPorts` serves the port calls of the elements family over those stores. The engine burns the fires to
 //! the instant of the act (`Engine::burn_fires`), builds a `PortView` of what each actor has around at each
 //! place he worked at, routes the calls, takes the store and the features back and applies the
 //! `ElementChange`s to the things the world owns.
@@ -23,8 +23,6 @@ use super::elements_typed::water_near;
 use super::open_site;
 use super::residue::MASS_EPS_KG;
 use crate::engine::Engine;
-use crate::matter::fire::Space;
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_acts_material::common::{ent_key, MatEffect};
 use we_acts_material::elements::ports::{is_key_step, key_primitive, CARRIED_COALS_KG};
@@ -38,7 +36,6 @@ use we_contracts::effect::Effect;
 use we_contracts::items::{Item, ItemAt};
 use we_contracts::keys::SpecKey;
 use we_contracts::lump::{Bed, Grain, Lump, Shape, Sink, Stuff};
-use we_contracts::makeup;
 use we_contracts::scales::{ItemState, PersonSlot, PlaceSlot};
 use we_core::geo::Xy;
 use we_core::id::{ActorId, ItemId, PlaceId, SiteId};
@@ -47,7 +44,7 @@ use we_core::record::EventStore;
 use we_core::scale::Degree;
 use we_core::time::Instant;
 use we_core::units::ZERO_CELSIUS_K;
-use we_environ::fire::fuel::{wood_ncv_dry_j_kg, WOOD_FSP_PCT};
+use we_environ::fire::fuel::WOOD_FSP_PCT;
 use we_environ::fire::sources::{FireSource, SourceKind};
 use we_links::fire::acts::{
     new_source, source_area_m2, water_cooling_at_w, DROWN_KG_M2, POT_AREA_M2, QUENCH_HOLD_S,
@@ -61,6 +58,7 @@ use we_links::geom;
 use we_links::registry::Feature;
 use we_links::water::{dry_kg, pot_area, rain_kg, DRY_KG, SHELTER_COVER, TAKE_COVER};
 use we_links::LinkConfig;
+use we_sim::fires::{self, stacked, stick_m, Fire, Fires};
 use we_space::graph::PathOpts;
 use we_space::route::route;
 
@@ -69,7 +67,7 @@ const STEP_S: f64 = 60.0;
 /// \[NEW\] Distance at which a thing is hung to dry by a fire, m; nearer to a large fire than the safe
 /// flux allows, it is moved off until the flux is safe. // [unverified]
 const DRY_AT_M: f64 = 0.5;
-/// Clothed area of a body that dries by a fire, m2 (the default of the scene port `fire.dry`).
+/// Clothed area of a body that dries by a fire, m2.
 const BODY_AREA_M2: f64 = 0.9;
 /// \[NEW\] Water that soaked cloth holds, as a share of its dry mass: its own mass, as the clothes of the
 /// reference actor of the scenes do. // [unverified]
@@ -77,18 +75,9 @@ const CLOTH_SOAK: f64 = 1.0;
 /// \[NEW\] Water that stays on a thing of any other stuff, as a share of its mass: a wet surface.
 /// // [unverified]
 const SURFACE_SOAK: f64 = 0.05;
-/// Char hotter than this glows, K: the law `char.glows` has the same bound. // [unverified]
-const EMBER_K: f64 = 700.0;
-/// With less of its skin alight than this a fire is not alight any more. // [unverified]
-const LEAST_ALIGHT: f64 = 1e-3;
-/// Of what is left when a fire goes out, this much that can still burn, kg, or this share of it, makes no stack any
-/// more: it is ash with crumbs of char in it. // [unverified]
-const CRUMBS_KG: f64 = 0.05;
-const CRUMBS_SHARE: f64 = 0.1;
 /// The spec of what a fire leaves.
 const ASH: &str = "ash";
 /// Names of the laws.
-const CHAR: &str = "char";
 const WATER: &str = "water";
 const FROZEN_WATER: &str = "frozen_water";
 /// Water below this is none, kg.
@@ -153,176 +142,6 @@ fn dry_lump(lump: &mut Lump, kg: f64) -> Stuff {
     went
 }
 
-/// The thickness of the sticks that a thing is when it lies in a stack.
-fn stick_m(spec: &str, lump: &Lump) -> f64 {
-    makeup::of(spec)
-        .and_then(|row| row.stick_m)
-        .unwrap_or(lump.shape.thick_m)
-}
-
-/// Gives a lump the form of a stack of sticks so thick.
-fn stacked(lump: &mut Lump, stick_m: f64, inner_k: f64) {
-    lump.shape = Shape::stack(lump.kg(), stick_m, inner_k);
-}
-
-/// Water in fuel beyond what its fibres hold: people call such wood wet.
-pub(super) fn too_wet(fuel: &Lump) -> bool {
-    fuel.moisture() > WOOD_FSP_PCT / 100.0
-}
-
-/// A fire an act made at a place: a stack of fuel, lit or not, and what lies on it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ActFire {
-    /// The fuel as it is at `fuel.aged_to`, in the form of a stack. That is the clock of the fire.
-    pub fuel: Lump,
-    /// The things that burn on it, in the order they were laid. They lie at the place of the fire as things do.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub laid_on: Vec<ItemId>,
-    /// The hot gas in the stack; None: air like that around it. The ledger counts it as air.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub space: Option<Space>,
-    /// Who lit it last (who laid it, before that).
-    pub by: ActorId,
-    /// Heat freed in the last piece of its time, W.
-    #[serde(default)]
-    pub watts: f64,
-    /// What most of the fuel was when it was laid. For people; no law reads it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub what: Option<SpecKey>,
-}
-
-impl ActFire {
-    /// A stack of this fuel (already in the form of one), not lit unless the fuel burns.
-    fn of(fuel: Lump, what: Option<SpecKey>, by: ActorId) -> ActFire {
-        ActFire {
-            fuel: Lump {
-                bed: Bed::Open,
-                ..fuel
-            },
-            laid_on: Vec::new(),
-            space: None,
-            by,
-            watts: 0.0,
-            what,
-        }
-    }
-
-    /// Fuel that has not turned into char yet, kg.
-    fn unburnt_kg(&self) -> f64 {
-        (self.fuel.dry_kg() - self.fuel.of(CHAR)).max(0.0)
-    }
-
-    /// It burns with a flame.
-    pub fn lit(&self) -> bool {
-        self.fuel.alight >= makeup::fire().kindled && self.unburnt_kg() > MASS_EPS_KG
-    }
-
-    /// No flame, but it catches or glows.
-    pub fn smoulder(&self) -> bool {
-        let alight = self.fuel.alight > LEAST_ALIGHT;
-        let glows = self.fuel.of(CHAR) > MASS_EPS_KG
-            && self.fuel.kelvin.is_some_and(|k| k > EMBER_K)
-            && (alight || self.space.is_some());
-        !self.lit() && (glows || (alight && self.unburnt_kg() > MASS_EPS_KG))
-    }
-
-    /// Flame or embers.
-    pub fn burning(&self) -> bool {
-        self.lit() || self.smoulder()
-    }
-
-    /// Heat output now, W.
-    pub fn power_w(&self) -> f64 {
-        if self.burning() {
-            self.watts
-        } else {
-            0.0
-        }
-    }
-
-    /// A cold stack with something in it that can burn: laid, spoiled or put out. Whether it takes the laws decide.
-    pub(super) fn can_be_lit(&self) -> bool {
-        !self.burning() && self.fuel.dry_kg() > 0.0
-    }
-
-    /// How long the heat that is in the fuel would last at the output of now, s. A guess of who plans an act, reckoned
-    /// for wood; the fire itself burns by the laws.
-    fn outlook_s(&self) -> f64 {
-        let watts = self.power_w();
-        if watts > 0.0 {
-            self.fuel.dry_kg() * wood_ncv_dry_j_kg(100.0 * self.fuel.moisture()) / watts
-        } else {
-            0.0
-        }
-    }
-
-    /// The form of a stack for the mass it has now, of sticks as thick as before.
-    fn restack(&mut self) {
-        let Shape {
-            thick_m, inner_k, ..
-        } = self.fuel.shape;
-        stacked(&mut self.fuel, thick_m, inner_k);
-    }
-
-    /// Adds fuel that has the form of a stack. It is as old as the fuel here from now on: a fire runs in whole pieces of
-    /// a few minutes, and what is laid in between is there from the start of its piece.
-    fn add(&mut self, mut more: Lump, what: Option<SpecKey>) {
-        let (own, new) = (self.fuel.kg(), more.kg());
-        if !(new > 0.0) {
-            return;
-        }
-        if new > own {
-            self.what = what;
-        }
-        more.aged_to = self.fuel.aged_to;
-        more.born = more.born.min(more.aged_to);
-        // As much skin as the sticks of both have.
-        let per_m = own / self.fuel.shape.thick_m + new / more.shape.thick_m;
-        self.fuel.join(more);
-        let inner_k = self.fuel.shape.inner_k;
-        stacked(&mut self.fuel, (own + new) / per_m, inner_k);
-    }
-
-    /// Water falls on the fuel: it holds as much as its fibres can and the rest runs off. What it took.
-    fn pour(&mut self, kg: f64, kelvin: f64) -> Stuff {
-        let room = self.fuel.dry_kg() * WOOD_FSP_PCT / 100.0 - self.fuel.water_kg();
-        let water = Lump::of_spec(WATER, kg.min(room), Some(kelvin), self.fuel.aged_to);
-        let Some(mut water) = water else {
-            return Stuff::new();
-        };
-        water.born = self.fuel.born;
-        let came = water.stuff.clone();
-        let (alight, shape) = (self.fuel.alight, self.fuel.shape);
-        self.fuel.join(water);
-        self.fuel.alight = alight;
-        self.fuel.shape = shape;
-        self.restack();
-        came
-    }
-
-    /// A flame is held to so much of what people light at once.
-    fn kindle(&mut self, share: f64) {
-        self.fuel.alight = self.fuel.alight.max(makeup::fire().kindled * share);
-    }
-
-    /// The flames are beaten down.
-    fn die_down(&mut self) {
-        let least = makeup::fire().kindled * share(ElGrade::Partial);
-        self.fuel.alight = self.fuel.alight.min(least);
-    }
-
-    fn put_out(&mut self) {
-        self.fuel.alight = 0.0;
-        self.space = None;
-        self.watts = 0.0;
-    }
-
-    /// Too little is left that could burn: this is ash.
-    fn burnt_down(&self) -> bool {
-        self.fuel.dry_kg() <= CRUMBS_KG.max(CRUMBS_SHARE * self.fuel.kg())
-    }
-}
-
 /// A fire as who stands by sees it.
 pub(crate) struct FireSeen {
     pub signs: Vec<VisibleSign>,
@@ -330,8 +149,8 @@ pub(crate) struct FireSeen {
     pub kg: f64,
 }
 
-/// Water in a vessel.
-#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Water in a vessel, as the calls of one pass reckon with it.
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct HeldWater {
     pub kg: f64,
     pub temp_c: f64,
@@ -349,65 +168,81 @@ pub(super) fn shelter_share(features: &BTreeMap<PlaceId, Vec<Feature>>, place: P
         .fold(0.0, |best, f| best.max(f.frac))
 }
 
-/// Fires and water that acts left in the world. Part of the snapshot; empty maps are left out.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// \[NEW\] What the calls of a pass did to the water of the vessels; the world does the same to the matter in them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Flow {
+    /// From open water, the rain or melted snow.
+    In {
+        into: ItemId,
+        water: HeldWater,
+    },
+    Out {
+        from: ItemId,
+        kg: f64,
+    },
+    Over {
+        from: ItemId,
+        into: ItemId,
+        kg: f64,
+    },
+    Heated {
+        item: ItemId,
+        temp_c: f64,
+        boiled: bool,
+        steam_kg: f64,
+    },
+}
+
+/// The water of the vessels at hand while the calls of one pass are served: read from the vessels, and what the calls did
+/// goes back to them (`Engine::settle_elements`).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ElementStore {
-    /// The act-made fire of a place, which a frame names by the place.
-    #[serde(
-        default,
-        with = "we_contracts::validate::pairs",
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
-    pub fires: BTreeMap<PlaceId, ActFire>,
     /// Water by the vessel that holds it.
-    #[serde(
-        default,
-        with = "we_contracts::validate::pairs",
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
     pub water: BTreeMap<ItemId, HeldWater>,
+    pub flows: Vec<Flow>,
 }
 
 impl ElementStore {
-    pub fn is_empty(&self) -> bool {
-        self.fires.is_empty() && self.water.is_empty()
-    }
-
-    /// Whether this thing lies in a fire that burns: then the fire brings it on, and nothing else does.
-    pub(crate) fn burns(&self, item: ItemId) -> bool {
-        self.fires
-            .values()
-            .any(|f| f.laid_on.contains(&item) && f.burning())
-    }
-
-    /// Drops the stacks without anything in them.
-    fn settle(&mut self) {
-        self.fires.retain(|_, f| !f.fuel.stuff.is_empty());
-    }
-
-    /// Forgets the water of vessels that are gone, and what lay on a fire and is gone.
-    pub fn retain_items(&mut self, keep: impl Fn(ItemId) -> bool) {
-        self.water.retain(|i, _| keep(*i));
-        for f in self.fires.values_mut() {
-            f.laid_on.retain(|i| keep(*i));
+    fn of<'a>(st: &we_sim::state::WorldState, vessels: impl Iterator<Item = &'a ItemId>) -> Self {
+        let water = vessels.filter_map(|id| {
+            let w = we_sim::vessel::water_in(st, *id)?;
+            let (kg, temp_c, boiled) = (w.kg, w.temp_c, w.boiled);
+            Some((*id, HeldWater { kg, temp_c, boiled }))
+        });
+        Self {
+            water: water.collect(),
+            flows: Vec::new(),
         }
-    }
-
-    /// Puts the fire of a place.
-    fn put_fire(&mut self, place: PlaceId, fire: ActFire) {
-        self.fires.insert(place, fire);
-        self.settle();
     }
 
     fn water_kg(&self, id: ItemId) -> f64 {
         self.water.get(&id).map_or(0.0, |w| w.kg)
     }
 
-    /// Adds water to a vessel; the mixture has the mean temperature.
+    /// Adds water from outside to a vessel.
     fn add_water(&mut self, id: ItemId, add: HeldWater) {
-        if add.kg <= 0.0 {
-            return;
+        if add.kg > 0.0 {
+            self.mix(id, add);
+            self.flows.push(Flow::In {
+                into: id,
+                water: add,
+            });
         }
+    }
+
+    /// Pours water from one vessel into another.
+    fn pour_over(&mut self, from: ItemId, into: ItemId, kg: f64) {
+        let Some(w) = self.water.get(&from).copied().filter(|_| kg > 0.0) else {
+            return;
+        };
+        let kg = kg.min(w.kg);
+        self.less(from, kg);
+        self.mix(into, HeldWater { kg, ..w });
+        self.flows.push(Flow::Over { from, into, kg });
+    }
+
+    /// The mixture has the mean temperature.
+    fn mix(&mut self, id: ItemId, add: HeldWater) {
         let mixed = match self.water.get(&id) {
             None => add,
             Some(w) => {
@@ -424,6 +259,14 @@ impl ElementStore {
 
     /// Takes water out of a vessel, at most what is in it.
     fn take_water(&mut self, id: ItemId, kg: f64) {
+        let kg = kg.min(self.water_kg(id));
+        if kg > 0.0 {
+            self.less(id, kg);
+            self.flows.push(Flow::Out { from: id, kg });
+        }
+    }
+
+    fn less(&mut self, id: ItemId, kg: f64) {
         if let Some(w) = self.water.get_mut(&id) {
             w.kg -= kg;
             if w.kg <= WATER_EPS_KG {
@@ -502,6 +345,8 @@ pub struct PortView {
     pub water_c: Option<f64>,
     /// Open water, a well or a spring to draw from (rain is not one).
     pub water_source: bool,
+    /// The house of the place can be set on fire (`we_sim::hazards::can_burn_house`).
+    pub house_burns: bool,
     pub items: BTreeMap<ItemId, PortItem>,
 }
 
@@ -516,6 +361,8 @@ pub enum ElementChange {
         laid: Stuff,
         left: Option<Shape>,
     },
+    /// The house of a place was set on fire.
+    HouseSet { place: PlaceId, by: ActorId },
     /// Water out of vessels went into the fuel of a fire.
     Poured(Stuff),
     /// Coals that fell on the way.
@@ -541,9 +388,10 @@ pub enum ElementChange {
 /// The element ports over the store.
 #[derive(Clone, Debug)]
 pub struct WorldPorts {
-    /// Burnt to `minute` by the engine, up to the last mark of the clock of fires.
     pub store: ElementStore,
-    /// The works at the places of the world (`LinkWorldData.features`), which the scenes read and leave too.
+    /// The fires of the world, burnt to `minute` by the engine, up to the last mark of their clock.
+    pub fires: Fires,
+    /// The works at the places of the world (`LinkWorldData.features`).
     pub features: BTreeMap<PlaceId, Vec<Feature>>,
     /// One view per actor that may call and place of his calls (`view_key`); any other call fails with
     /// `no_env`. The ports keep the views in step with their own changes, so the calls of one pass cannot
@@ -763,6 +611,20 @@ fn fire_vessel<'a>(
 /// A thing that smothers a fire: a blanket, a cloak, a spade for earth.
 fn covers(it: &PortItem) -> bool {
     !it.worn && !it.broken && (tagged(&it.spec, "smother") || tagged(&it.spec, "smother_tool"))
+}
+
+/// For the tests: what water a vessel holds, and to have it hold so much.
+#[cfg(test)]
+pub(super) fn water_of(e: &Engine<we_core::record::MemStore>, vessel: ItemId) -> Option<HeldWater> {
+    ElementStore::of(&e.st, [vessel].iter())
+        .water
+        .remove(&vessel)
+}
+
+#[cfg(test)]
+pub(super) fn set_water(e: &mut Engine<we_core::record::MemStore>, vessel: ItemId, w: HeldWater) {
+    we_sim::vessel::take_water(&mut e.st, vessel, f64::INFINITY, Sink::Water);
+    we_sim::vessel::pour_in(&mut e.st, vessel, w.kg, w.temp_c, w.boiled);
 }
 
 const GONE: &str = "the thing is gone";

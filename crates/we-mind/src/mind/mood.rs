@@ -394,7 +394,7 @@ mod tests {
             &c(),
         );
         let a = shift(&a, t, 0, d.dp.into(), d.da.into(), &c());
-        assert!(a.p < c().low_pleasure);
+        assert!(a.p < crate::agency::choose::SAD);
     }
 
     fn ev(m: i64, w: u8) -> MemoryEvent {

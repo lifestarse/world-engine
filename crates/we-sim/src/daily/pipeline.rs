@@ -4,7 +4,6 @@ use super::*;
 use std::collections::BTreeMap;
 use we_contracts::effect::Effect;
 use we_contracts::larder::market;
-use we_contracts::lump::Sink;
 use we_contracts::makeup;
 use we_core::units::Money;
 use we_mind::agency::background::{
@@ -131,7 +130,7 @@ impl DailySystem {
     /// stands at the midnight `at`.
     pub(super) fn rows_at(self, rows: Vec<SimEvent>, at: Instant) -> Vec<(Instant, SimEvent)> {
         match self {
-            DailySystem::Bodies => own_instants(rows, at),
+            DailySystem::Bodies | DailySystem::Vital => own_instants(rows, at),
             _ => rows.into_iter().map(|e| (at, e)).collect(),
         }
     }
@@ -222,7 +221,7 @@ impl DailySystem {
                         .map(|(_, e)| e),
                 );
                 out.extend(crate::hazards::place_gaps(st, or, site, at, lived));
-                out.extend(crate::hazards::cataclysm_day_as(
+                out.extend(crate::hazards::cataclysm_day(
                     st, or, site, ended, at, lived,
                 ));
                 out.extend(crate::wide::repair(st, or, site, ended, at));
@@ -379,41 +378,23 @@ pub(super) fn settle_hours(st: &mut WorldState, site: SiteId, at: Instant) {
 }
 
 /// \[NEW\] Where the growth of a site up to `t` starts: the count of its year when one is known (`counted`), else the
-/// last anchor, or a new one when somebody set the count from outside. Such a count is that of the living, so the
-/// base is the one without the losses to cataclysms (`kept`, `SiteState::kept_share`) and without the struck
-/// (`SiteState::struck`); a first count is from before any loss.
+/// last anchor; at first the count the site was made with, from before any loss.
 fn anchor_at(
     s: &crate::state::SiteState,
     counted: Option<u64>,
     t: Instant,
     origin: Instant,
-    kept: f64,
 ) -> crate::state::PopAnchor {
     use crate::state::PopAnchor;
     match (counted, s.pop_anchor) {
         (Some(n), _) => PopAnchor {
             base: n,
             at: Instant::at_minute(t.year().saturating_mul(MINUTES_PER_YEAR)).max(origin),
-            last: n,
         },
-        (None, Some(a)) if a.last == s.population => a,
-        (None, Some(_)) => {
-            let whole = s.population.saturating_add(s.struck);
-            let whole = if kept > 0.0 {
-                (whole as f64 / kept).round() as u64
-            } else {
-                whole
-            };
-            PopAnchor {
-                base: whole,
-                at: t,
-                last: s.population,
-            }
-        }
+        (None, Some(a)) => a,
         (None, None) => PopAnchor {
             base: s.population,
             at: s.pop_since.unwrap_or(t).min(t),
-            last: s.population,
         },
     }
 }
@@ -464,7 +445,7 @@ pub(crate) fn people_at(
     };
     let s = st.sites.get(site)?;
     let kept = s.kept_share(we_hazards::cataclysm::years_of(&st.epoch, t));
-    let anchor = anchor_at(s, counted, t, st.epoch.origin, kept);
+    let anchor = anchor_at(s, counted, t, st.epoch.origin);
     Some(living_count(st, site, &anchor, t, kept))
 }
 
@@ -497,14 +478,11 @@ pub fn grow_population(
     let epoch = st.epoch;
     let s = st.sites.get(site)?;
     let kept = s.kept_share(we_hazards::cataclysm::years_of(&epoch, t));
-    let anchor = anchor_at(s, counted, t, epoch.origin, kept);
+    let anchor = anchor_at(s, counted, t, epoch.origin);
     let pop = living_count(st, site, &anchor, t, kept);
     let s = st.sites.get_mut(site)?;
     s.population = pop;
-    s.pop_anchor = Some(crate::state::PopAnchor {
-        last: pop,
-        ..anchor
-    });
+    s.pop_anchor = Some(anchor);
     gap
 }
 
@@ -582,37 +560,11 @@ pub(super) fn cooked_food(kcal: f64) -> (f64, f64) {
     (kcal, kcal / per_kg * makeup::water_share(spec) * ML_PER_KG)
 }
 
-/// \[NEW\] So many kcal eaten out of the fields and stores of the country, by whom no household feeds: the energy and the
-/// water, ml, as far as the book of matter has it.
-pub(super) fn off_the_fields(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    kcal: f64,
-    at: Instant,
-    out: &mut Vec<SimEvent>,
-) -> (f64, f64) {
-    let spec = &market().cookshop;
-    let per_kg = makeup::kcal_per_kg(spec.as_str());
-    if !(kcal > 0.0 && per_kg > 0.0) {
-        return (0.0, 0.0);
-    }
-    let grams = (kcal / per_kg * 1000.0).round() as u32;
-    if grams == 0 {
-        return (0.0, 0.0);
-    }
-    let e = Effect::Food {
-        from: FoodAt::Out(Sink::Grown),
-        to: FoodAt::Out(Sink::Eaten),
-        spec: spec.clone(),
-        grams,
-    };
-    match crate::larder::move_food(st, or, &e, at) {
-        Ok(()) => cooked_food(f64::from(grams) / 1000.0 * per_kg),
-        Err(e) => {
-            out.extend(st.gap("sim.daily.fields", format!("{e:?}")));
-            (0.0, 0.0)
-        }
-    }
+/// \[NEW\] So many kcal eaten out of the fields and stores of the country, by whom no household feeds
+/// (`larder::off_fields`): the energy and the water, ml.
+pub(super) fn off_the_fields(st: &mut WorldState, kcal: f64, at: Instant) -> (f64, f64) {
+    crate::larder::off_fields(st, kcal, at);
+    cooked_food(kcal)
 }
 
 /// \[NEW\] So many kcal for `eater` from the table of `payer`; where that is bare, from those of the settlement who have
@@ -668,6 +620,10 @@ fn table(
     let begin = s.clock(st.epoch).day_start(ended);
     out.extend(crate::prices::market_gap(st, or, site, begin));
     out.extend(crate::larder::fill(st, or, site, ended, at));
+    crate::wares::fill(st, or, site, ended, at);
+    // Before the hearths and the meals of the day ask for wood.
+    let watched = mode == DayMode::Watched;
+    out.extend(crate::home_goods::keep_up(st, or, site, ended, at, watched));
     for pid in st.residents(site) {
         out.extend(sit_down(st, or, pid, site, ended, at, mode));
     }
@@ -739,7 +695,7 @@ pub(super) fn sit_down(
     let (mut kcal, mut water) = (0.0, 0.0);
     let (mut had, mut missed, mut last) = (0u32, 0u32, None);
     if free {
-        (kcal, water) = off_the_fields(st, or, each * f64::from(meals), to, &mut out);
+        (kcal, water) = off_the_fields(st, each * f64::from(meals), to);
         if let Some(p) = st.people.get_mut(pid) {
             add_food(p, kcal, water);
         }
@@ -837,6 +793,17 @@ fn board_price(
     meal_price(x).map_err(|e| e.to_string())
 }
 
+/// A third of the day: the shift of a job without hours \[unverified\].
+const SHIFT_PART: i64 = 3;
+
+/// The seconds of work in the shift of a job, on a local day of so many minutes.
+fn shift_s(job: &we_mind::person::work::Job, day_min: i64) -> f64 {
+    let min = job.shift.map_or(day_min / SHIFT_PART, |s| {
+        (i64::from(s.end) - i64::from(s.start)).rem_euclid(day_min.max(1))
+    });
+    min as f64 * 60.0
+}
+
 /// \[NEW\] Every resident who is alive at the end of the day is paid and settled for it: what falls due on the day that
 /// opens, at every level of detail. Who lived hours of the ended day off screen lives the shift that began in them here;
 /// their meals were on the `table` before. No work, no wage (`work::withhold`).
@@ -858,7 +825,7 @@ pub(super) fn economy(
     let cal = crate::time::week_calendar(st.seed);
     let dice = DiceSource::new(st.seed, DiceScope::Daily);
     // Before the paydays, and also for whom a scene holds.
-    crate::work::withhold(st, or, site, ended, 1, None);
+    crate::work::withhold(st, or, site, ended);
     for pid in st.residents(site) {
         if st.people.get(pid).is_none_or(|p| p.scene_held.is_some()) {
             continue;
@@ -904,6 +871,7 @@ pub(super) fn economy(
             || serves
             || p.ext.onscreen.is_none_or(|t| t.minute().0 < start)
             || p.ext.off.within(start, end) > 0;
+        let mut worked_s = 0.0;
         let fx;
         // Every resident with hours off screen lives the closed-form day, with or without a job (integration v3,
         // life:WB-12: jobless residents used to keep their cash and larder frozen through every skip and fold).
@@ -963,6 +931,12 @@ pub(super) fn economy(
                 worked: sum.worked,
                 meals: sum.meals,
             });
+            worked_s = p
+                .econ
+                .job
+                .as_ref()
+                .filter(|_| sum.worked)
+                .map_or(0.0, |j| shift_s(j, end - start));
             // Growth on the day's sleep (s07 3.2; integration v2, F2): the gains are reported.
             for (skill, gain) in &sum.skill_gains {
                 day_events.push(SimEvent::Mind(we_mind::events::MindEvent::SkillGained(
@@ -997,6 +971,9 @@ pub(super) fn economy(
             Ok(ev) => {
                 out.extend(day_events);
                 out.extend(ev);
+                if worked_s > 0.0 {
+                    out.extend(crate::wares::shift_done(st, or, pid, worked_s, at));
+                }
             }
             Err(e) => {
                 if let Some(p) = st.people.get_mut(pid) {

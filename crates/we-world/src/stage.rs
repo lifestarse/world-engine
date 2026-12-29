@@ -282,12 +282,6 @@ pub struct Seating {
 /// breadth of the reference body (we-links `geom::body_radius_m`).
 pub const SEAT_MIN_M: f64 = SHOULDER_M;
 
-/// Thresholds of near-duplicate lines (`talk.repeat_ratio`, `talk.repeat_head`,
-/// `talk.repeat_min_words`; owner defaults 0.8 / 2 / 3 from `sim/stage/repeats.py`).
-pub const REPEAT_RATIO: f64 = 0.8;
-pub const REPEAT_HEAD: usize = 2;
-pub const REPEAT_MIN_WORDS: usize = 3;
-
 /// \[NEW\] [unverified] Mean seconds between the noises one awake neighbour makes that carry
 /// through a wall or a door (a step, a voice, a dropped thing): ten minutes.
 pub const NOISE_MEAN_S: f64 = 600.0;
@@ -328,10 +322,9 @@ pub struct EndFacts {
     pub codes: Vec<String>,
     /// A fight was opened and is over, with its reason.
     pub fight_end: Option<EndKind>,
-    /// The objective of the scene is reached (water: nobody in water any more; chase: the quarry
-    /// caught or lost).
+    /// The objective of the scene is reached (water: nobody in water any more).
     pub objective_done: bool,
-    /// Codes of the reached objectives (`ashore`, `caught`, `lost`), matched by a rule arg.
+    /// Codes of the reached objectives (`ashore`), matched by a rule arg.
     pub objectives: Vec<String>,
     /// One side stopped acting (all down, bound, fled or surrendered).
     pub side_stopped: bool,

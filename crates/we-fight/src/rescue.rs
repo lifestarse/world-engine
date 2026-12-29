@@ -181,8 +181,11 @@ pub fn drag(
         }
     }
     let dry = water_here(cx, st, to).is_none();
+    // One of them has to be able to get the door open.
     let exit = pl.kind == FightPlaceKind::Exit;
-    if arrived && (dry || exit) {
+    let shut = exit && team.iter().all(|c| cx.ctx.exit_cost(*c, dest).is_none());
+    let exit = exit && !shut;
+    if arrived && !shut && (dry || exit) {
         ops.push(Op::Status(body, FightStatus::Under, false));
         if exit {
             ops.push(Op::Status(body, FightStatus::Out, true));
@@ -215,15 +218,16 @@ pub fn drag(
 }
 
 /// \[NEW\] The wound an aid of this kind treats: the highest bleeding that is not under a tourniquet, on a limb for a
-/// tourniquet; ties by the lower id (the rule of `we_body::Body::aid_target` on a sheet). None = nothing to treat.
-/// A sheet keeps the rate of a wound under a tourniquet, so the rate alone does not tell that it bleeds.
-/// The one rule for the aid port (`KernelPorts::aid`, which the scene's port uses) and for the default
-/// controller's choice.
+/// tourniquet, not dressed yet for a bandage; ties by the lower id (the rule of `we_body::Body::aid_target` on a sheet,
+/// which does not tell how well a wound is dressed). None = nothing to treat. A sheet keeps the rate of a wound under a
+/// tourniquet, so the rate alone does not tell that it bleeds. The one rule for the aid port (`KernelPorts::aid`, which the
+/// scene's port uses) and for the default controller's choice.
 pub fn aid_target(patient: &ActorSheet, kind: AidKind) -> Option<WoundId> {
     patient
         .wounds
         .iter()
         .filter(|w| kind != AidKind::Tourniquet || w.part.is_some_and(|p| LIMBS.contains(&p)))
+        .filter(|w| kind != AidKind::Bandage || w.treated == we_contracts::scales::Treatment::None)
         .filter(|w| w.bleed_ml_min > 0.0 && w.tourniquet_s.is_none())
         .max_by(|a, b| {
             a.bleed_ml_min

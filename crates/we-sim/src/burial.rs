@@ -7,7 +7,7 @@
 use crate::events::SimEvent;
 use crate::hazards::place_id;
 use crate::oracles::{GroundNow, WorldOracles};
-use crate::state::{Burial, BurialPlan, ControlKind, Person, Way, WorldState};
+use crate::state::{Burial, BurialPlan, ControlKind, Person, Pyre, Way, WorldState};
 use crate::work::NoWork;
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -17,7 +17,7 @@ use we_contracts::lump::{Bed, Blaze, Lump, Shape, Sink};
 use we_contracts::makeup;
 use we_contracts::scales::Surface;
 use we_contracts::space::Address;
-use we_core::id::{ActorId, ItemId, PersonId, SiteId};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::sched::Lod;
 use we_core::time::{DayClock, Instant, LocalDay, LocalTime, Span};
 use we_environ::dwelling::{is_stony, STONE_SLOPE_DEG};
@@ -66,6 +66,8 @@ const MORNING_STD_MIN: u16 = 480;
 const MOST_HANDS: usize = 4;
 /// Days until people try again when no way at all can be done \[unverified\].
 const NO_WAY_DAYS: i64 = 7;
+/// What a pyre leaves of bones.
+const BONE_MINERAL: &str = "bone_mineral";
 const HOUR_MS: f64 = 3_600_000.0;
 const DAY_H: f64 = 24.0;
 /// The frost in the ground is that of so many spells of so many days before \[unverified\].
@@ -136,6 +138,7 @@ pub(crate) fn due(st: &mut WorldState, dead: PersonId, at: Instant) {
         site,
         next,
         plan: None,
+        pyre: Pyre::No,
     };
     st.burials.insert(dead, row);
 }
@@ -143,6 +146,56 @@ pub(crate) fn due(st: &mut WorldState, dead: PersonId, at: Instant) {
 /// Nobody has to bury him any more: somebody did, or his body is gone.
 pub fn drop_row(st: &mut WorldState, dead: PersonId) {
     st.burials.remove(&dead);
+}
+
+/// Somebody has laid him on a fire by hand: whether that laid him away is seen when it is out.
+pub fn on_pyre(st: &mut WorldState, dead: PersonId, by: PersonId, place: PlaceId, at: Instant) {
+    let Some(site) = st.people.get(dead).map(|p| p.core.site) else {
+        return;
+    };
+    let plan = BurialPlan {
+        way: Way::Cremate,
+        to: place,
+        hands: vec![by],
+        nameless: 0,
+        begin: at,
+        done: at,
+        wood_kg: 0.0,
+        stones_kg: 0.0,
+        earth_m3: 0.0,
+    };
+    let row = Burial {
+        site,
+        next: at.saturating_add(hours(makeup::fire().pyre_h)),
+        plan: Some(plan),
+        pyre: Pyre::Lit,
+    };
+    st.burials.insert(dead, row);
+}
+
+/// The remains on a pyre that has had its time: the laws are asked what it left.
+pub fn burnt_pyres(st: &WorldState) -> Vec<ItemId> {
+    let lit = st.burials.iter().filter(|(_, b)| b.pyre == Pyre::Lit);
+    let items = lit.filter_map(|(dead, _)| crate::remains::remains_of(st, *dead));
+    items
+        .filter(|i| pyre_until(st, *i).is_some_and(|t| t <= st.now))
+        .collect()
+}
+
+/// Until when he lies on a pyre by his record; None = on none, or the laws have worked it out.
+fn pyre_until(st: &WorldState, item: ItemId) -> Option<Instant> {
+    let stays = &st.items.get(item)?.lump.as_ref()?.past;
+    let pyres = stays
+        .iter()
+        .filter(|s| matches!(s.fire, Some(Blaze::Pyre { .. })));
+    pyres.map(|s| s.until).max()
+}
+
+/// Whether there is more of the dead that rots than bones: a pyre that leaves that has laid nobody away.
+fn has_flesh(lump: &Lump) -> bool {
+    let burnable = &makeup::fire().burnable;
+    let flesh: f64 = burnable.iter().map(|kind| lump.of(kind)).sum();
+    flesh + lump.water_kg() > lump.of(BONE_MINERAL)
 }
 
 /// The next instant after `after` at which a burial has to be looked at.
@@ -198,10 +251,34 @@ fn step(
         out.extend(st.gap("sim.burial.no_custom", "world").map(|e| (at, e)));
         return None;
     }
+    if row.pyre == Pyre::Lit {
+        if crate::fires::burns(st, item) {
+            row.next = tomorrow;
+            return Some(row);
+        }
+        if let Some(end) = pyre_until(st, item) {
+            // The laws are asked when the clock of the world stands still (`burnt_pyres`).
+            if at < end.saturating_add(Span::std_days(NO_WAY_DAYS)) {
+                row.next = end.max(tomorrow);
+                return Some(row);
+            }
+            let gap = st.gap("sim.burial.pyre_unknown", format!("{dead:?}"));
+            out.extend(gap.map(|e| (at, e)));
+        }
+        let flesh = st.items.get(item)?.lump.as_ref().is_some_and(has_flesh);
+        match row.plan.take().filter(|_| !flesh) {
+            Some(plan) => {
+                out.push((at, buried(dead, item, row.site, plan, at)));
+                return None;
+            }
+            None => row.pyre = Pyre::Failed,
+        }
+    }
     let mut plan = match row.plan.take() {
         Some(plan) => plan,
         None => {
-            let most = most_hands(it.lump.as_ref().map_or(0.0, Lump::kg));
+            let lump = st.items.get(item).and_then(|it| it.lump.as_ref());
+            let most = most_hands(lump.map_or(0.0, Lump::kg));
             // Who carries him has not laid him down yet.
             let hands = if held {
                 Vec::new()
@@ -228,8 +305,11 @@ fn step(
             }
             // Custom only says what they would rather do. Where the land or their hands allow none of it, they do in the
             // end what can be done.
+            let burn = row.pyre != Pyre::Failed && crate::fires::makes_fire(st, or, row.site);
+            ways.retain(|w| burn || *w != Way::Cremate);
             if long || ways.is_empty() {
-                let rest: Vec<Way> = WAYS.into_iter().filter(|w| !ways.contains(w)).collect();
+                let rest = WAYS.into_iter().filter(|w| burn || *w != Way::Cremate);
+                let rest: Vec<Way> = rest.filter(|w| !ways.contains(w)).collect();
                 ways.extend(rest);
             }
             match take_on(st, or, item, row.site, ways, (hands, nameless), &clock, at) {
@@ -260,8 +340,7 @@ fn step(
             row.plan = Some(plan);
             return Some(row);
         }
-        lay_away(st, dead, item, row.site, plan, at, out);
-        return None;
+        return lay_away(st, dead, item, row, plan, at, out);
     }
     let day = workday(&clock);
     let left = plan.done.since(at);
@@ -399,22 +478,32 @@ fn tool_of(st: &WorldState, hands: &[PersonId]) -> &'static str {
         .map_or(HANDS, |(rate, _)| *rate)
 }
 
-/// The ground of the site as they find it.
-fn ground_now(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<GroundNow> {
+/// How deep the open ground of a site is frozen, m, by the frost of the days before that no thaw since has taken back.
+/// None = the weather is unknown.
+pub fn frost_m(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Option<f64> {
     let s = st.sites.get(site)?;
-    let day_min = s.day_min();
-    // Degree-days of frost that no thaw since has taken back.
     let mut frost = 0.0f64;
     for back in (0..FROST_SPELLS).rev() {
         let t = at.saturating_add(Span::std_days(-back * FROST_SPELL_DAYS));
-        if let Some(air_c) = crate::sky::day_air(or, s.lat, s.lon, day_min, t) {
-            frost = (frost - air_c * FROST_SPELL_DAYS as f64).max(0.0);
-        }
+        let air_c = crate::sky::day_air(or, s.lat, s.lon, s.day_min(), t)?;
+        frost = (frost - air_c * FROST_SPELL_DAYS as f64).max(0.0);
     }
+    Some(we_environ::ground::frost_depth_m(frost))
+}
+
+/// The ground of a site as who buries finds it, the people off screen and a character alike. Frost that nobody knows
+/// counts as none.
+pub fn ground_now(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    at: Instant,
+) -> Option<GroundNow> {
+    let s = st.sites.get(site)?;
     let mud = crate::sky::outside_ground(st, or, site, at)
         .is_some_and(|g| g.surface == Some(Surface::Mud));
     Some(GroundNow {
-        frost_m: we_environ::ground::frost_depth_m(frost),
+        frost_m: frost_m(st, or, site, at).unwrap_or(0.0),
         mud,
         stones: s
             .hazard_site
@@ -540,16 +629,17 @@ fn spend(
     }
 }
 
-/// The work is done: he lies where custom wants him. What the pyre leaves of him, the laws say.
+/// The work is done: he lies where custom wants him. What the pyre leaves of him, the laws say, so who lies on one
+/// keeps his row.
 fn lay_away(
     st: &mut WorldState,
     dead: PersonId,
     item: ItemId,
-    site: SiteId,
+    row: Burial,
     plan: BurialPlan,
     at: Instant,
     out: &mut Vec<(Instant, SimEvent)>,
-) {
+) -> Option<Burial> {
     let bed = match plan.way {
         Way::Inhume => Bed::Ground,
         Way::Cairn => Bed::Stones,
@@ -563,16 +653,16 @@ fn lay_away(
             st.gap("sim.burial.no_fuel", format!("{dead:?}"))
                 .map(|e| (at, e)),
         );
-        return;
+        return None;
     }
     let wood = fuel.as_ref().map(|f| f.stuff.clone());
-    let burns = hours(makeup::fire().pyre_h);
+    let out_at = at.saturating_add(hours(makeup::fire().pyre_h));
     let fire = fuel.map(|fuel| {
         (
             Blaze::Pyre {
                 fuel: Box::new(fuel),
             },
-            at.saturating_add(burns),
+            out_at,
         )
     });
     if !crate::remains::shift(st, item, plan.to, bed, fire, at) {
@@ -580,24 +670,32 @@ fn lay_away(
             st.gap("sim.burial.no_place", format!("{dead:?}"))
                 .map(|e| (at, e)),
         );
-        return;
+        return None;
     }
     if let Some(wood) = wood {
         st.matter_out.came(Sink::Ground, &wood);
+        return Some(Burial {
+            next: out_at,
+            plan: Some(plan),
+            pyre: Pyre::Lit,
+            ..row
+        });
     }
-    out.push((
+    out.push((at, buried(dead, item, row.site, plan, at)));
+    None
+}
+
+fn buried(dead: PersonId, item: ItemId, site: SiteId, plan: BurialPlan, at: Instant) -> SimEvent {
+    SimEvent::Buried {
+        who: dead,
+        item,
+        site,
+        way: plan.way,
+        place: plan.to.to_string(),
+        hands: plan.hands,
+        begin: plan.begin,
         at,
-        SimEvent::Buried {
-            who: dead,
-            item,
-            site,
-            way: plan.way,
-            place: plan.to.to_string(),
-            hands: plan.hands,
-            begin: plan.begin,
-            at,
-        },
-    ));
+    }
 }
 
 /// So much wood, stacked and lit on all sides. None for no wood.

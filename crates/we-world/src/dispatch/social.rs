@@ -36,6 +36,7 @@
 //!
 //! Food is matter and no count: it changes hands here as an item. A lot of a larder or a stall becomes an item before the
 //! act, and a purchase at a stall is the verb `buy` (`super::free_acts`, `super::social_way`).
+use super::judge_free::{note, Gaps};
 use super::residue::{HeldSocial, SocialEnd, Staged};
 use super::social_way::ActTerms;
 use super::typed::{abilities, class_key, names_resolved, usable_hands, NotStaged};
@@ -47,7 +48,7 @@ use we_acts::system::AttemptReport;
 use we_acts::{ActFamily, Facts};
 use we_acts_material::elements::{self, ElItem};
 use we_acts_social::common::{Ent, MoodAxis, ReasonKey, RollCtx, SocEffect, TieAxis as SocTie};
-use we_acts_social::contract::{effect_source, lower_one, taken_of};
+use we_acts_social::contract::{effect_source, lower_made, lower_one, taken_of, used_material};
 use we_acts_social::family::{
     lower_act, lower_trace, SocialFamily, KNOWLEDGE, MOTION, PAF, TALK, THINGS, VIOLENCE,
 };
@@ -102,6 +103,8 @@ pub enum Ask {
         record: RecordKind,
         due_min: Option<i64>,
     },
+    /// The work somebody has for him who asked for it.
+    Job(we_sim::work::Post),
 }
 
 /// An offer to a person whom a controller drives, open until he answers, leaves, or a day has passed.
@@ -187,6 +190,12 @@ fn lower_soc(e: &SocEffect) -> Option<Vec<Effect>> {
         SocEffect::Mood { .. } | SocEffect::Tie { .. } | SocEffect::Owner { to: None, .. } => {
             lower_one(e)
         }
+        // Worn, or put in the bag: the pipeline knows the hand and where a thing is laid.
+        SocEffect::Item {
+            to: Ent::Actor(_),
+            slot: Some(_),
+            ..
+        } => lower_one(e),
         // Hidden and shown again; how well it is hidden has no field in the item record.
         SocEffect::State {
             who: Ent::Item(_),
@@ -287,11 +296,11 @@ pub(crate) fn soc_kind(e: &SocEffect) -> &'static str {
 
 impl<S: EventStore> Engine<S> {
     /// Builds and stages the typed facts of a social act on `reg.social[idx]`. `stage`: the way of the act is the
-    /// typed engine (`SocialWay::Stage`); play/art/faith always goes it. Any other is left to the class table. An act
+    /// typed engine (`ActWay::Stage`); play/art/faith always goes it. Any other is left to the class table. An act
     /// the world cannot give typed facts for is not staged and the reason recorded.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn stage_social(
-        &mut self,
+        &self,
         reg: &super::FamilyRegistry,
         idx: usize,
         person: PersonId,
@@ -300,6 +309,7 @@ impl<S: EventStore> Engine<S> {
         step_s: Option<f64>,
         terms: &ActTerms,
         stage: bool,
+        gaps: &mut Gaps,
     ) -> Staged {
         let fam = &reg.social[idx];
         let fid = fam.id();
@@ -322,24 +332,24 @@ impl<S: EventStore> Engine<S> {
         facts.entities.entry(me).or_insert(myself);
         if !stage && family != PAF {
             if terms.amount.is_some() {
-                self.gap(
-                    "world.acts.typed",
-                    format!("{family}.{cls}: takes no amount"),
-                );
+                let about = format!("{family}.{cls}: takes no amount");
+                note(gaps, "world.acts.typed", about);
             }
             return Staged::No;
         }
         let staged = match self.social_typed(family, cls, person, af, facts, step_s, terms) {
             Ok(s) => s,
             Err(why) => {
-                self.gap("world.acts.typed", why);
+                note(gaps, "world.acts.typed", why);
                 return Staged::No;
             }
         };
         if family == PAF && cls == rites::BURY {
             let site = self.st.people.get(person).map(|p| p.core.site);
-            if site.is_some_and(|s| self.frost_m(s, self.st.now).is_none()) {
-                self.gap("world.rite.frost", "how deep the ground is frozen");
+            if site.is_some_and(|s| {
+                we_sim::burial::frost_m(&self.st, &self.or, s, self.st.now).is_none()
+            }) {
+                note(gaps, "world.rite.frost", "how deep the ground is frozen");
             }
         }
         let target = other_party(&staged, af);
@@ -364,7 +374,7 @@ impl<S: EventStore> Engine<S> {
                 due_min,
             },
             Err(e) => {
-                self.gap("world.acts.stage", e);
+                note(gaps, "world.acts.stage", e);
                 Staged::No
             }
         }
@@ -436,7 +446,7 @@ impl<S: EventStore> Engine<S> {
                 let roll = roll(TALK, f.recipient.map(Ent::Actor));
                 Ok(SocStaged::Talk { f, x, roll })
             }
-            MOTION | VIOLENCE => Err(format!("{family}.{cls}: not staged, see social_way")),
+            MOTION | VIOLENCE => Err(format!("{family}.{cls}: not staged, see act_way")),
             other => Err(format!(
                 "{other}.{cls}: typed facts of this family are not built"
             )),
@@ -584,8 +594,11 @@ impl<S: EventStore> Engine<S> {
         x.minute = now.minute().0;
         x.manual = facts.manual_factor();
         x.present = here
-            .map(|p| self.st.whereabouts.present_at(p, now))
-            .unwrap_or_default();
+            .map(|p| we_sim::agents::people_at(&self.st, p, now))
+            .unwrap_or_default()
+            .into_iter()
+            .map(ActorId::Person)
+            .collect();
         x.present.retain(|a| *a != me && self.lives(*a));
         x.asleep = x
             .present
@@ -849,12 +862,8 @@ impl<S: EventStore> Engine<S> {
 
     /// Whether two people are at one place now.
     fn beside(&self, a: PersonId, b: PersonId) -> bool {
-        let at = |p: PersonId| {
-            self.st
-                .whereabouts
-                .place_at(ActorId::Person(p), self.st.now)
-        };
-        at(a).is_some_and(|x| at(b) == Some(x))
+        self.here_now(a)
+            .is_some_and(|x| self.here_now(b) == Some(x))
     }
 
     /// The typed frame and facts of a talk act (s13 7): the ties of the one it is for, who hears it, and the offer
@@ -927,8 +936,12 @@ impl<S: EventStore> Engine<S> {
             let id = ActorId::Person(p);
             let near = facts.entities.get(&Ent::Actor(id)).is_none_or(|e| e.reach);
             let awake = self.attends(id);
+            // A post was offered where he asked for work: he takes it without going there again.
+            let posted = offer.is_some_and(|o| matches!(o.ask, Ask::Job(_)));
+            let near = near || posted;
+            let awake = awake || posted;
             TRecipient {
-                present: self.beside(person, p),
+                present: posted || self.beside(person, p),
                 dist_m: if near { TOUCHING_M } else { APART_M },
                 hears: Some(if awake {
                     HearLevel::Words
@@ -949,10 +962,11 @@ impl<S: EventStore> Engine<S> {
         let around = facts
             .place
             .id
-            .map(|p| self.st.whereabouts.present_at(p, self.st.now))
+            .map(|p| self.who_is_at(p))
             .unwrap_or_default();
         x.audience = around
             .into_iter()
+            .map(ActorId::Person)
             .filter(|a| *a != me && a.person() != other && self.attends(*a))
             .map(|id| TWitness {
                 id,
@@ -963,7 +977,7 @@ impl<S: EventStore> Engine<S> {
         if let Some(o) = offer {
             let (record, topic) = match &o.ask {
                 Ask::Talk { f, record, .. } => (Some(*record), f.topic.clone()),
-                Ask::Things(_) => (None, None),
+                Ask::Things(_) | Ask::Job(_) => (None, None),
             };
             x.pending = Some(talk::Pending {
                 id: o.id,
@@ -1090,9 +1104,10 @@ impl<S: EventStore> Engine<S> {
         x.place = Some(self.paf_place(facts));
         // The engine takes the partners out of the audience itself (`paf::resolve`).
         x.audience = facts.place.id.map(|here| {
-            let mut v = self.st.whereabouts.present_at(here, self.st.now);
-            v.retain(|a| *a != me && self.attends(*a));
-            v
+            let there = self.who_is_at(here).into_iter().map(ActorId::Person);
+            there
+                .filter(|a| *a != me && self.attends(*a))
+                .collect::<Vec<_>>()
         });
         x.partners = self.partners_of(class, &f, x.audience.as_deref());
         // The engine counts the recipient of the frame as a partner whatever the list says, so a dead
@@ -1179,7 +1194,7 @@ impl<S: EventStore> Engine<S> {
     /// way of custom that the ground, his tool and his strength allow (`ask_ground`). None = he cannot.
     pub(crate) fn burial_minutes(&self, person: PersonId, item: ItemId) -> Option<f64> {
         let me = ActorId::Person(person);
-        let here = self.st.whereabouts.place_of(me)?;
+        let here = self.here_now(person)?;
         let lump = self.st.items.get(item)?.lump.as_ref()?;
         let site = self.st.people.get(person)?.core.site;
         let tool = self.dig_tool(me, here, None);
@@ -1392,7 +1407,7 @@ impl<S: EventStore> Engine<S> {
         let Some(outcome) = run.outcome else {
             return SocialEnd::default();
         };
-        let held = HeldSocial {
+        let mut held = HeldSocial {
             family: fam.id().as_str().to_string(),
             cls: cls.clone(),
             actor,
@@ -1403,10 +1418,42 @@ impl<S: EventStore> Engine<S> {
         };
         self.begin_rite(&held, at);
         if let Some(pid) = report.process {
+            // What the attempt alone is an offence of is told now, the rest when something came of it.
+            let law = std::mem::take(&mut held.outcome.law);
+            let (then, now) = law
+                .into_iter()
+                .partition(|l| we_acts::needs_result(l.kind.kind()));
+            held.outcome.law = now;
+            for fx in self.law_rows(&held) {
+                self.apply_soc_effects(cls, &[fx], None, at);
+            }
+            held.outcome.law = then;
             self.acts_ext.held_social.insert(pid, held);
             return SocialEnd::default();
         }
         self.settle_outcome(&held, at)
+    }
+
+    /// The offences of a social act against others. One with no person for its doer, or against himself, is a gap.
+    fn law_rows(&mut self, h: &HeldSocial) -> Vec<Effect> {
+        let mut law = Vec::new();
+        for l in &h.outcome.law {
+            match (l.actor.person(), l.victim.as_ref().and_then(person_of)) {
+                (Some(a), v) if v != Some(a) => {
+                    law.push(Effect::Offence {
+                        kind: l.kind.kind(),
+                        actor: a,
+                        victim: v,
+                        taken: taken_of(l, &h.outcome.effects),
+                    });
+                }
+                _ => self.gap(
+                    "world.acts.social",
+                    format!("{}:law:{}", h.cls.as_str(), l.kind.key()),
+                ),
+            }
+        }
+        law
     }
 
     /// The parts of the typed outcome of a social act that is done, each to its owner.
@@ -1417,23 +1464,7 @@ impl<S: EventStore> Engine<S> {
         let src = src.as_ref();
         let class = class_key(cls, &h.family);
         // The offence first: the thing is still the victim's, and a wound finds its offence.
-        let mut law = Vec::new();
-        for l in &o.law {
-            match (l.actor.person(), l.victim.as_ref().and_then(person_of)) {
-                (Some(a), v) if v != Some(a) => {
-                    law.push(Effect::Offence {
-                        kind: l.kind.kind(),
-                        actor: a,
-                        victim: v,
-                        taken: taken_of(l, &o.effects),
-                    });
-                }
-                _ => self.gap(
-                    "world.acts.social",
-                    format!("{}:law:{}", cls.as_str(), l.kind.key()),
-                ),
-            }
-        }
+        let law = self.law_rows(h);
         let mut rows = self.with_terms(h);
         // What a rite does with the body is done to the body (below) and is no row of a store.
         let rite = take_rite(&mut rows);
@@ -1543,7 +1574,7 @@ impl<S: EventStore> Engine<S> {
     /// after the rite.
     fn lay_on_pyre(&mut self, r: &Rite, by: ActorId, at: Instant) {
         let mode = r.mode.as_str();
-        let Some(here) = self.st.whereabouts.place_of(by) else {
+        let Some(here) = we_sim::agents::actor_at(&self.st, by, at) else {
             self.gap("world.rite.no_place", format!("{mode}: {by}"));
             return;
         };
@@ -1558,6 +1589,12 @@ impl<S: EventStore> Engine<S> {
         };
         if !self.lay_on(here, body) {
             self.gap("world.rite.no_fire", format!("{here:?}"));
+            return;
+        }
+        // The fire has laid him away when it leaves no flesh of him (`we_sim::burial`), not when the rite is over.
+        let dead = person_of(&r.body).or_else(|| self.dead_in(&r.body));
+        if let Some((dead, hand)) = dead.zip(by.person()) {
+            we_sim::burial::on_pyre(&mut self.st, dead, hand, here, at);
         }
     }
 
@@ -1569,7 +1606,7 @@ impl<S: EventStore> Engine<S> {
             if self.lies_on_fire(body) {
                 // On the fire it is the fire that brings it to now.
                 self.burn_fires(at);
-                for f in self.acts_ext.elements.fires.values_mut() {
+                for f in self.st.fires.values_mut() {
                     f.laid_on.retain(|i| *i != body);
                 }
             }
@@ -1597,13 +1634,9 @@ impl<S: EventStore> Engine<S> {
         };
         let dead = person_of(&r.body).or_else(|| self.dead_in(&r.body));
         let bed = match way {
+            // It lies there since the rite began (`lay_on_pyre`) and burns as the laws of the fire have it.
             Way::Cremate => {
-                // It lies there since the rite began (`begin_rite`) and has burnt as the fire's laws have it.
-                let lay = self.remains_named(&r.body);
                 self.burn_fires(at);
-                if let (Some(item), Some(here)) = (lay, self.st.whereabouts.place_of(by)) {
-                    self.log_rite(dead, item, way, here, by, at);
-                }
                 return;
             }
             Way::Inhume => Bed::Ground,
@@ -1612,7 +1645,9 @@ impl<S: EventStore> Engine<S> {
         };
         let site = by.person().and_then(|p| self.st.people.get(p));
         let site = site.map(|p| p.core.site);
-        let from = r.place.or_else(|| self.st.whereabouts.place_of(by));
+        let from = r
+            .place
+            .or_else(|| we_sim::agents::actor_at(&self.st, by, at));
         let to = site
             .zip(from)
             .and_then(|(site, from)| self.rite_place(site, way, from));
@@ -1654,9 +1689,9 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Whether a thing lies on a fire of the acts.
+    /// Whether a thing lies on a fire.
     fn lies_on_fire(&self, item: ItemId) -> bool {
-        let mut fires = self.acts_ext.elements.fires.values();
+        let mut fires = self.st.fires.values();
         fires.any(|f| f.laid_on.contains(&item))
     }
 
@@ -1839,14 +1874,13 @@ impl<S: EventStore> Engine<S> {
         if debtor == creditor || amount == 0 || due < made {
             return None;
         }
-        let here = self.st.whereabouts.place_at(ActorId::Person(debtor), at);
+        let here = we_sim::agents::where_at(&self.st, debtor, at);
         let present = here
-            .map(|p| self.st.whereabouts.present_at(p, at))
+            .map(|p| we_sim::agents::people_at(&self.st, p, at))
             .unwrap_or_default();
         let witnesses = present
             .into_iter()
-            .filter(|a| self.attends(*a))
-            .filter_map(ActorId::person)
+            .filter(|p| self.attends(ActorId::Person(*p)))
             .collect();
         Some(NewObligation {
             kind,
@@ -2038,7 +2072,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Stores what was asked of a person who answers himself; a new offer of the same kind takes the place of the old.
-    fn make_offer(
+    pub(super) fn make_offer(
         &mut self,
         from: ActorId,
         to: Option<ActorId>,
@@ -2071,13 +2105,14 @@ impl<S: EventStore> Engine<S> {
         );
     }
 
-    /// Whether an offer still stands: both are at one place, and not a day of the one who is asked has passed.
+    /// Whether an offer still stands: both are at one place, and not a day of the one who is asked has passed. A post waits
+    /// for its man wherever he is.
     fn stands(&self, o: &Offer, now: Instant) -> bool {
-        let at = |a: ActorId| self.st.whereabouts.place_at(a, now);
+        let at = |a: ActorId| we_sim::agents::where_at(&self.st, a.person()?, now);
         let day =
             o.to.person()
                 .map_or(0, |p| i64::from(self.st.clock_of(p).day_minutes()));
-        at(o.from).is_some_and(|x| at(o.to) == Some(x))
+        (matches!(o.ask, Ask::Job(_)) || at(o.from).is_some_and(|x| at(o.to) == Some(x)))
             && self.lives(o.from)
             && now.minute().0 - o.made.minute().0 < day
     }
@@ -2140,6 +2175,16 @@ impl<S: EventStore> Engine<S> {
             return SocialEnd::default();
         };
         match o.ask {
+            Ask::Job(post) => {
+                let taken = me
+                    .person()
+                    .is_some_and(|p| we_sim::work::take_post(&mut self.st, p, &post, at));
+                SocialEnd {
+                    ok: taken,
+                    refusal: (!taken).then_some(RefuseReason::Already),
+                    ..SocialEnd::default()
+                }
+            }
             Ask::Things(f) => match self.carry_out(&f, &o.cls, None, at) {
                 Ok(()) => SocialEnd::default(),
                 Err(why) => SocialEnd {
@@ -2198,7 +2243,20 @@ impl<S: EventStore> Engine<S> {
         at: Instant,
     ) {
         let mut mind = Vec::new();
+        let mut used: Vec<ItemId> = rows.iter().filter_map(used_material).collect();
         for e in rows.iter().filter(|e| !in_pipeline(e)) {
+            // A thing made, or words set down on one, where its maker is.
+            if let SocEffect::Made { by, .. } = e {
+                let at_place = by.person().and_then(|p| self.here_now(p));
+                match lower_made(e, &mut used, at_place) {
+                    Some(fx) => self.apply_soc_effects(cls, &[fx], src, at),
+                    None => self.gap(
+                        "world.acts.social",
+                        format!("{}:made:of nothing", cls.as_str()),
+                    ),
+                }
+                continue;
+            }
             if let SocEffect::Record(r) = e {
                 if r.kind == RecordKind::Marriage {
                     match (r.by.person(), r.to.and_then(ActorId::person)) {

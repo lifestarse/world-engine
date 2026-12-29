@@ -77,6 +77,9 @@ pub struct JobSpec {
     pub wage: f64,
     pub min_rank: usize,
     pub item: String,
+    /// \[NEW\] What the work item is of no use without (the arrows of a bow).
+    #[serde(default)]
+    pub with: Option<String>,
     pub scope: JobScope,
     pub first_tier: u8,
     pub last_tier: u8,
@@ -249,14 +252,15 @@ impl HouseholdPack {
             .iter()
             .filter(|k| k.first_tier <= tier && tier <= k.last_tier)
             .flat_map(|k| k.items.iter().cloned());
-        let tool = occupation
-            .and_then(|o| {
-                self.jobs
-                    .iter()
-                    .find(|j| j.occupation == o && j.first_tier <= tier && tier <= j.last_tier)
-            })
-            .map(|j| j.item.clone());
-        kit.chain(tool).collect()
+        let job = occupation.and_then(|o| {
+            self.jobs
+                .iter()
+                .find(|j| j.occupation == o && j.first_tier <= tier && tier <= j.last_tier)
+        });
+        let tool = job
+            .into_iter()
+            .flat_map(|j| std::iter::once(&j.item).chain(&j.with));
+        kit.chain(tool.cloned()).collect()
     }
 
     /// Keys must be valid property / good keys, wages positive, tier ranges ordered, and every tier from
@@ -270,7 +274,9 @@ impl HouseholdPack {
             for k in [&j.occupation, &j.workplace] {
                 we_contracts::keys::PropKey::new(k.as_str()).map_err(|_| bad(k))?;
             }
-            we_contracts::keys::GoodId::new(j.item.as_str()).map_err(|_| bad(&j.item))?;
+            for i in std::iter::once(&j.item).chain(&j.with) {
+                we_contracts::keys::GoodId::new(i.as_str()).map_err(|_| bad(i))?;
+            }
             if !(j.wage > 0.0) || !j.wage.is_finite() || j.first_tier > j.last_tier {
                 return Err(PackError::BadRow {
                     pack: self.name.clone(),
@@ -992,6 +998,7 @@ mod tests {
                 wage: 1.0,
                 min_rank: 0,
                 item: "smoker".into(),
+                with: None,
                 scope: JobScope::Anywhere,
                 first_tier: 0,
                 last_tier: 6,
@@ -1059,6 +1066,7 @@ mod tests {
             wage: 1.0,
             min_rank,
             item: "i".into(),
+            with: None,
             scope,
             first_tier: 1,
             last_tier: 4,

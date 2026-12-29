@@ -442,7 +442,7 @@ fn a_traveller_cannot_go_to_a_place_and_that_is_no_gap() {
     );
     let (gone, _) = run(&mut st, &or, &mut NoExecutor, &go(elsewhere), None);
     assert!(gone.done, "{:?}", gone.verdict);
-    assert_eq!(st.whereabouts.place_of(who), Some(elsewhere));
+    assert_eq!(st.whereabouts.bound_for(who), Some(elsewhere));
 }
 
 /// The dead keep their body but are no opponent: the judge refuses the contest, nothing is rolled
@@ -978,7 +978,7 @@ fn going_to_a_place_takes_a_real_road() {
         };
         assert_eq!(got, want, "{road:?} {:?}", r.args);
         assert_eq!(
-            st.whereabouts.place_of(who),
+            st.whereabouts.bound_for(who),
             Some(if want.is_ok() { to } else { from }),
             "{road:?} {:?}",
             r.args
@@ -1219,7 +1219,7 @@ fn who_is_held_goes_nowhere() {
     assert_eq!(code(&st, &go).as_deref(), Some("body.held"));
     let (out, _) = run(&mut st, &or, &mut NoExecutor, &go, Some(now));
     assert!(!out.done && out.n == 0);
-    assert_eq!(st.whereabouts.place_of(ActorId::Person(me)), Some(here));
+    assert_eq!(st.whereabouts.bound_for(ActorId::Person(me)), Some(here));
     assert!(judge(&st, &or, &req(me, "wait")).ok, "he can stay");
     let mut release = req(other, "release");
     release.target = Some(TargetRef::Actor(ActorId::Person(me)));
@@ -1358,74 +1358,23 @@ fn a_neighbour_trades_at_the_price_of_the_day() {
     );
 }
 
-/// Two controlled people agree by the mirrored act within the hour, and the very sword changes hands, broken as
-/// it is.
+/// Nobody binds a person whom a controller drives by the verb of a trade: he is asked by an offer he is shown.
 #[test]
-fn controlled_people_trade_by_offer_and_answer() {
-    use we_contracts::keys::ControllerId;
-    use we_contracts::scales::ItemState;
+fn a_controlled_person_is_not_bound_by_the_verb_of_a_trade() {
     let or = oracles(false);
     let (mut st, me, other) = traders(66, &or);
-    for (i, pid) in [me, other].into_iter().enumerate() {
-        st.people.get_mut(pid).expect("person").control =
-            ControlKind::External(ControllerId(i as u64 + 1));
-    }
-    st.people
-        .get_mut(me)
-        .expect("me")
-        .econ
-        .stock
-        .0
-        .insert(GoodId::new("sword").expect("good"), 1);
-    crate::gear::materialize_items(&mut st, me);
-    let sword = st
-        .items
-        .on(ActorId::Person(me))
-        .into_iter()
-        .find(|i| i.spec.as_str() == "sword")
-        .expect("a sword")
-        .id;
-    st.items.get_mut(sword).expect("the sword").state = ItemState::Broken;
+    st.people.get_mut(other).expect("person").control =
+        ControlKind::External(we_contracts::keys::ControllerId(1));
     let (now, args) = (
         st.now,
-        serde_json::json!({"what": "sword", "amount": 1, "price": 30}),
+        serde_json::json!({"what": "axe", "amount": 1, "price": 30}),
     );
-    assert_eq!(
-        trade(&mut st, &or, me, other, "sell", args.clone(), now),
-        Err("trade.offered".to_string())
-    );
-    // An answer after the hour is only a new offer.
-    let mut late = st.clone();
-    let after = now.saturating_add(Span::minutes(OFFER_MIN + 1));
-    assert_eq!(
-        trade(&mut late, &or, other, me, "buy_from", args.clone(), after),
-        Err("trade.offered".to_string())
-    );
-    // Another price is no answer.
-    let mut other_price = st.clone();
-    let less = serde_json::json!({"what": "sword", "amount": 1, "price": 29});
-    assert_eq!(
-        trade(&mut other_price, &or, other, me, "buy_from", less, now),
-        Err("trade.offered".to_string())
-    );
-    assert_eq!(
-        trade(&mut st, &or, other, me, "buy_from", args, now),
-        Ok(())
-    );
-    let it = st.items.get(sword).expect("the sword");
-    assert_eq!(
-        (st.items.holder_of(sword), it.owner, it.state),
-        (
-            Some(ActorId::Person(other)),
-            Some(ActorId::Person(other)),
-            ItemState::Broken
-        )
-    );
-    assert_eq!(
-        [me, other].map(|p| st.people.get(p).expect("person").econ.wallet.cash),
-        [Money(1030), Money(970)]
-    );
-    assert!(st.trade_offers.is_empty());
+    for verb in ["sell", "buy_from"] {
+        assert_eq!(
+            trade(&mut st, &or, me, other, verb, args.clone(), now),
+            Err("trade.refused".to_string())
+        );
+    }
 }
 
 /// Nobody opens a new portion while the plate still holds a meal.

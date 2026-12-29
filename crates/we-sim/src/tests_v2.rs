@@ -527,7 +527,10 @@ fn s12_each_lost_person_is_one_gap() {
     type Pass = fn(&mut WorldState, &WorldOracles, LocalDay, Instant) -> Vec<SimEvent>;
     let passes: [Pass; 3] = [
         |st, or, day, at| crate::hazards::local_day(st, or, site_a(), day, at),
-        |st, or, day, at| crate::hazards::cataclysm_day(st, or, site_a(), day, at),
+        |st, or, day, at| {
+            let lived = crate::hazards::was_lived(st, site_a(), at);
+            crate::hazards::cataclysm_day(st, or, site_a(), day, at, lived)
+        },
         |st, or, day, at| crate::wide::house_fires(st, or, site_a(), day, at, 1.0),
     ];
     for (n, pass) in passes.into_iter().enumerate() {
@@ -676,7 +679,8 @@ fn s12_cataclysm_shelter_is_the_roof_a_person_is_under() {
         st.sites.get_mut(site_a()).expect("site").hazard_site =
             Some(we_hazards::local::Site::flat(we_planet::Biome::Grassland));
         let at = day_end(&st, site_a(), d);
-        let ev = crate::hazards::cataclysm_day(&mut st, &or, site_a(), LocalDay(d), at);
+        let lived = crate::hazards::was_lived(&st, site_a(), at);
+        let ev = crate::hazards::cataclysm_day(&mut st, &or, site_a(), LocalDay(d), at, lived);
         let lost = matches!(stand, Stand::NoRow);
         assert_eq!(has_gap(&ev, crate::hazards::NO_PLACE_GAP), lost, "{ev:?}");
         ids.into_iter()

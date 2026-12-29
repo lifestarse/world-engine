@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::effect::{Effect, FoodAt, Party};
 use we_contracts::keys::{FactId, GoodId, PolityId, SpecKey};
 use we_contracts::lump::Sink;
-use we_contracts::scales::{MemorySource, ServiceRank, Sex};
+use we_contracts::scales::{MemorySource, ServiceRank};
 use we_contracts::world_acts::LevyWay;
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::time::{Instant, LocalDay, Span};
@@ -85,16 +85,6 @@ pub struct PolityNow {
     pub state: Option<StateFacts>,
 }
 
-/// \[NEW\] The years in which the facts of a site's country are missing (`SiteState.polity_lost`): a long
-/// skip asks once per year, and the log keeps every gap once, so the site remembers when it began.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PolityLost {
-    pub polity: PolityId,
-    /// The first timeline year without facts.
-    pub from: i64,
-    pub why: String,
-}
-
 /// One muster notice (w1 3.22.2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MusterNotice {
@@ -157,17 +147,6 @@ pub fn levy_rule_of(way: LevyWay) -> we_society::culture::LevyRule {
         None,
         we_society::culture::CulturePack::default_pack(),
     )
-}
-
-/// Conscription rule as (single sex or None for any, lowest age, highest age) in years.
-pub fn levy_rule(way: LevyWay) -> (Option<Sex>, f64, f64) {
-    let r = levy_rule_of(way);
-    let sex = if r.sex.len() == 1 {
-        r.sex.first().copied()
-    } else {
-        None
-    };
-    (sex, f64::from(r.age.0), f64::from(r.age.1))
 }
 
 /// Proportional muster size (w1 3.22.2, `we_society::muster::muster_size`):
@@ -256,8 +235,7 @@ pub fn lived_on_screen(p: &crate::state::Person) -> bool {
 /// never hear of the end of its wars. With the owner come the place itself (`refresh_place`) and its province
 /// (`refresh_society`).
 ///
-/// \[NEW\] Without facts of the country the site keeps what it last knew of it, its wars included, and the
-/// missing years are two gaps (`lose_facts`, `end_loss`).
+/// \[NEW\] Without facts of the country the site keeps what it last knew of it, its wars included, and one gap says why.
 pub fn refresh(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -300,11 +278,11 @@ pub fn refresh(
     let mut facts = match or.polity_facts(polity, year) {
         Ok(f) => f,
         Err(why) => {
-            out.extend(lose_facts(st, site, polity, year, why.to_string()));
+            // The text names no year: a gap is told once.
+            out.extend(st.gap("sim.polity.unavailable", format!("{polity:?}: {why}")));
             return out;
         }
     };
-    out.extend(end_loss(st, site, year));
     // The fallen of this year; next year the simulation of the countries has them.
     facts.army = facts
         .army
@@ -564,44 +542,6 @@ fn tell_country(
     out
 }
 
-/// The facts of the site's country are missing in `year`: one gap with the year and the reason when that
-/// begins, or when the country or the reason changes, and nothing for the days and years after it.
-fn lose_facts(
-    st: &mut WorldState,
-    site: SiteId,
-    polity: PolityId,
-    year: i64,
-    why: String,
-) -> Vec<SimEvent> {
-    let lost = st.sites.get(site).and_then(|s| s.polity_lost.as_ref());
-    if lost.is_some_and(|l| l.polity == polity && l.why == why) {
-        return Vec::new();
-    }
-    let mut out: Vec<SimEvent> = end_loss(st, site, year).into_iter().collect();
-    out.extend(st.gap(
-        "sim.polity.unavailable",
-        format!("{polity:?} from {year}: {why}"),
-    ));
-    if let Some(s) = st.sites.get_mut(site) {
-        s.polity_lost = Some(PolityLost {
-            polity,
-            from: year,
-            why,
-        });
-    }
-    out
-}
-
-/// A loss of a site's country ends in `year`, the first year with facts again or the one in which the country or the
-/// reason changed (`lose_facts`): one gap with the range, `year` excluded.
-fn end_loss(st: &mut WorldState, site: SiteId, year: i64) -> Option<SimEvent> {
-    let lost = st.sites.get_mut(site)?.polity_lost.take()?;
-    st.gap(
-        "sim.polity.years_unavailable",
-        format!("{site:?}:{:?}:{}..{year}", lost.polity, lost.from),
-    )
-}
-
 /// \[NEW\] Brings the service of everybody this settlement mustered in line with its country (w1 8.10, 7.20). The dead,
 /// the prisoners, who serves another country and, in peace, everybody leave it; who fought a war that is over goes to
 /// `enemy`, in his unit and with his kit. Who is held by a scene is discharged on the first refresh after it.
@@ -691,11 +631,8 @@ pub fn leave_service(
             // Who walked out of the camp by himself stays where he is.
             let me = ActorId::Person(pid);
             let camp = muster_place(or.place_graph(site));
-            if st
-                .whereabouts
-                .where_is(me)
-                .is_none_or(|w| w.transit.is_none() && Some(w.place) == camp)
-            {
+            let here = crate::agents::where_at(st, pid, at);
+            if st.whereabouts.where_is(me).is_none() || (here.is_some() && here == camp) {
                 st.whereabouts.relocate(me, home, None, at);
             }
         }
@@ -1120,13 +1057,22 @@ pub fn enlist(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant)
     out
 }
 
+/// Settlement number of a site in the muster generator's id space \[NEW\]: cell * 64 + nth
+/// (wrapping; it only keys the draws and recruit ids, so collisions across planets do not matter).
+fn settlement_no(site: SiteId) -> u32 {
+    site.cell
+        .0
+        .wrapping_mul(64)
+        .wrapping_add(u32::from(site.nth))
+}
+
 /// The gear rows of the muster of `n` soldiers of a site (w1 3.22.2 `muster_of(n)`): the
 /// we-society muster generator on the site's population, tech and conscription law (default
 /// culture pack), in recruit order. None without the site's country facts.
 pub fn muster_gear(st: &WorldState, site: SiteId, n: usize) -> Option<Vec<Vec<String>>> {
     let s = st.sites.get(site)?;
     let way = s.polity_now.as_ref()?.conscription;
-    let sn = crate::guests::settlement_no(site);
+    let sn = settlement_no(site);
     let ms = we_society::muster::MusterSettlement {
         id: sn,
         population: s.population,
@@ -1171,7 +1117,7 @@ pub struct Allegiance {
     pub allies: BTreeSet<PolityId>,
 }
 
-/// Allegiance from the settlement a person belongs to, wherever he is, and his squad (or muster card).
+/// Allegiance from the settlement a person belongs to, wherever he is, and his squad.
 pub fn allegiance(st: &WorldState, pid: PersonId) -> Allegiance {
     let Some(p) = st.people.get(pid) else {
         return Allegiance::default();
@@ -1182,12 +1128,7 @@ pub fn allegiance(st: &WorldState, pid: PersonId) -> Allegiance {
     Allegiance {
         site: Some(home),
         polity: site.and_then(|s| s.polity),
-        unit: p
-            .ext
-            .squad
-            .as_ref()
-            .map(|s| s.unit.clone())
-            .or_else(|| p.card.as_ref().and_then(|c| c.unit.clone())),
+        unit: p.ext.squad.as_ref().map(|s| s.unit.clone()),
         rank: p.ext.squad.as_ref().map(|s| s.rank),
         leader: p.ext.squad.as_ref().map(|s| s.leader),
         squad_enemy: p.ext.squad.as_ref().map(|s| s.enemy),
@@ -1317,7 +1258,7 @@ pub fn apply_engagement(
     *t.losses.entry(b).or_default() += losses_b;
 }
 
-/// \[NEW\] Share of the two armies that fought (`we_society::engagement::war_delta`). None = an army nobody knows.
+/// \[NEW\] Share of the two armies that fought. None = an army nobody knows.
 pub fn skirmish_weight(
     st: &WorldState,
     or: Option<&WorldOracles>,
@@ -1372,88 +1313,6 @@ pub fn book_fine(
         .entry(c)
         .or_default() += milli;
     None
-}
-
-/// Result of a skirmish applied to a war (w1 3.22.3).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct EngagementResult {
-    pub tally: we_society::engagement::Tally,
-    pub delta: we_society::engagement::WarDelta,
-    /// Side key -> side id used for the tally (sorted keys, ids from 1).
-    pub side_ids: BTreeMap<String, we_contracts::keys::SideId>,
-}
-
-/// Settles a skirmish through `we_society::engagement` (w1 3.22.3): sides come from the side keys
-/// (as `sides_for` gives them), each side's country is the majority country of its cast
-/// (`side_country`), the tally counts one outcome per person, and the war delta is added to the
-/// tally of `war` (score in millionths, losses = dead + captured). None = fewer than two sides.
-pub fn settle_engagement(
-    st: &mut WorldState,
-    sides: &BTreeMap<PersonId, String>,
-    outcome: &we_society::engagement::EngagementOutcome,
-    war: (PolityId, PolityId),
-    at: Instant,
-) -> Option<EngagementResult> {
-    use we_contracts::keys::{GroupId, SideId};
-    use we_contracts::social::GroupSpec;
-    let keys: BTreeSet<&String> = sides.values().collect();
-    if keys.len() < 2 {
-        return None;
-    }
-    let side_ids: BTreeMap<String, SideId> = keys
-        .iter()
-        .enumerate()
-        .map(|(i, k)| ((*k).clone(), SideId(i as u64 + 1)))
-        .collect();
-    let mut groups: Vec<GroupSpec> = Vec::new();
-    let mut side_state: BTreeMap<SideId, PolityId> = BTreeMap::new();
-    let mut armies: BTreeMap<PolityId, u64> = BTreeMap::new();
-    for (key, sid) in &side_ids {
-        let members: Vec<PersonId> = sides
-            .iter()
-            .filter(|(_, k)| *k == key)
-            .map(|(p, _)| *p)
-            .collect();
-        let countries: Vec<PolityId> = members
-            .iter()
-            .filter_map(|p| allegiance(st, *p).polity)
-            .collect();
-        if let Some(c) = we_society::engagement::side_country(&countries) {
-            side_state.insert(*sid, c);
-        }
-        for p in &members {
-            if let Some(now) = st
-                .people
-                .get(*p)
-                .and_then(|x| st.sites.get(x.home_site()))
-                .and_then(|s| s.polity_now.as_ref())
-            {
-                armies.entry(now.polity).or_insert(now.army);
-            }
-        }
-        let members: Vec<ActorId> = members.into_iter().map(ActorId::Person).collect();
-        groups.push(GroupSpec {
-            id: GroupId(sid.0),
-            side: *sid,
-            members,
-            leader: None,
-            deputy_chain: Vec::new(),
-            units: Vec::new(),
-            since_days: 0,
-            fights: 0,
-        });
-    }
-    let tally = we_society::engagement::tally(outcome, &groups);
-    let delta = we_society::engagement::war_delta(&tally, &side_state, war, &armies);
-    let ppm = (delta.score * 1e6).round();
-    let ppm = if ppm.is_finite() { ppm as i64 } else { 0 };
-    let loss = |c: PolityId| delta.army.get(&c).map_or(0, |v| v.unsigned_abs());
-    apply_engagement(st, war.0, war.1, ppm, loss(war.0), loss(war.1), at);
-    Some(EngagementResult {
-        tally,
-        delta,
-        side_ids,
-    })
 }
 
 #[cfg(test)]

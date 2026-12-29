@@ -160,7 +160,7 @@ fn a_refused_skill_sheet_is_told_for_the_cast_and_the_admitted() {
     let mut e = bare(64, 5);
     let p = people(&e);
     let (cast, admitted) = (p[0], p[1]);
-    let place = e.st.whereabouts.place_of(ActorId::Person(cast)).unwrap();
+    let place = e.st.whereabouts.bound_for(ActorId::Person(cast)).unwrap();
     let odd = SkillId(40);
     for who in [cast, admitted] {
         e.st.people
@@ -195,7 +195,7 @@ fn a_holder_who_flees_is_told_that_the_move_failed() {
         e.cfg.scene.can_max = 64;
         let p = people(&e);
         let me = ActorId::Person(p[0]);
-        let place = e.st.whereabouts.place_of(me).unwrap();
+        let place = e.st.whereabouts.bound_for(me).unwrap();
         let c = e.attach(p[0], ControlMode::External).unwrap();
         let cast = [(p[0], CastTier::Lead), (p[1], CastTier::Lead)];
         let mut spec = daily(&mut e, place, &cast, 3);
@@ -328,7 +328,10 @@ fn a_panic_of_a_scene_breaks_off_the_plan_and_the_person_flees() {
         vec![m],
         "flees at the minute the scene ended"
     );
-    assert_eq!(e.st.whereabouts.place_of(ActorId::Person(p[0])), Some(home));
+    assert_eq!(
+        e.st.whereabouts.bound_for(ActorId::Person(p[0])),
+        Some(home)
+    );
     assert_eq!(
         fear_rows(&e, p[0]),
         1,
@@ -753,7 +756,6 @@ fn the_storm_before_the_scene_counts() {
 #[test]
 fn a_fire_of_the_afternoon_reaches_the_scenes_after_it() {
     use we_hazards::local::{HazardKind, Site};
-    use we_links::{PortCall, PortId};
     // A world two minutes before 14:30 or earlier, with a fire of an hour in the house of the first two.
     let burning_house = |seed: u64, early_min: i64| {
         let mut e = bare(seed, 4);
@@ -780,7 +782,7 @@ fn a_fire_of_the_afternoon_reaches_the_scenes_after_it() {
     };
     let cast = |p: &[PersonId]| [(p[0], CastTier::Lead), (p[1], CastTier::Lead)];
     // Minutes after the strike at which the scene opens, and whether the house still burns then.
-    for (after_min, burns) in [(5, 1.0), (61, 0.0)] {
+    for (after_min, burns) in [(5, true), (61, false)] {
         let mut told = false;
         for seed in 61..81 {
             let (mut e, p, site, place, strike) = burning_house(seed, 2);
@@ -789,18 +791,18 @@ fn a_fire_of_the_afternoon_reaches_the_scenes_after_it() {
                 continue;
             }
             let ss = e.st.sites.get(site).unwrap();
-            if burns > 0.0 {
+            if burns {
                 let end = ss.ledger_minute(e.st.epoch, strike) + 60;
                 assert_eq!(ss.hazards.burning[&place].until, end, "until 15:30");
             }
             let spec = daily(&mut e, place, &cast(&p), 60);
             let id = e.open_scene(spec).unwrap();
-            let links = e.links;
-            let scene = &mut e.scenes.get_mut(&id).unwrap().scene;
-            let me = ActorId::Person(p[0]);
-            let port = links.call_port(scene, me, PortId::HazardAt, &PortCall::default());
+            let scene = &e.scenes[&id].scene;
+            let ledger = scene.hazards.ledger.as_ref().unwrap();
+            let now = we_links::hazards::window(scene).0;
             assert_eq!(
-                port.data["burning"], burns,
+                we_hazards::local::burning_at(ledger, scene.place, now),
+                burns,
                 "{after_min} min after it began"
             );
             told = true;
@@ -1231,7 +1233,7 @@ fn noting(fails: Option<Point>) -> (Engine<MemStore>, SceneSpec) {
     let reg = LinkRegistry::build(vec![Box::new(Notes { fails })]).unwrap();
     e.set_links(Box::leak(Box::new(reg)));
     let p = people(&e);
-    let place = e.st.whereabouts.place_of(ActorId::Person(p[0])).unwrap();
+    let place = e.st.whereabouts.bound_for(ActorId::Person(p[0])).unwrap();
     let spec = daily(
         &mut e,
         place,
@@ -1516,7 +1518,7 @@ fn who_dies_in_the_moment_of_leaving_stays_there() {
         })
         .collect();
     assert_eq!(left, vec![(None, LeftReason::Died)]);
-    assert_eq!(e.st.whereabouts.place_of(me), Some(place));
+    assert_eq!(e.st.whereabouts.bound_for(me), Some(place));
 }
 
 /// Who is choked to death in a fight died of that, though the body in the world had no such
@@ -1530,7 +1532,7 @@ fn a_death_in_a_fight_keeps_the_cause_of_the_fight() {
     let mut e = bare(64, 4);
     let p = people(&e);
     let (holder, held) = (ActorId::Person(p[0]), ActorId::Person(p[1]));
-    let place = e.st.whereabouts.place_of(holder).unwrap();
+    let place = e.st.whereabouts.bound_for(holder).unwrap();
     let c = e.attach(p[0], ControlMode::External).unwrap();
     // One moment is longer than the choke needs to kill.
     let step_s = CHOKE_DEATH_S as i64 + 60;

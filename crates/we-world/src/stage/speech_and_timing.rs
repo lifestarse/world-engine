@@ -5,8 +5,8 @@ use super::*;
 /// \[NEW\] The line voiced for a speech act that came without words (an NPC policy decision, or an
 /// external controller that gave only the act). The engine has no language model; like
 /// [`npc_reply`], the line only fills the text slot and the listener's copy carries the act.
-pub fn act_line(act: SpeechAct) -> &'static str {
-    match act {
+pub fn act_line(act: SpeechAct, human_age_y: f64) -> &'static str {
+    let line = match act {
         SpeechAct::Statement => "I see.",
         SpeechAct::Question => "What is it?",
         SpeechAct::Request => "Please help me.",
@@ -21,72 +21,34 @@ pub fn act_line(act: SpeechAct) -> &'static str {
         SpeechAct::Agreement => "Very well.",
         SpeechAct::Call => "Hey!",
         SpeechAct::Insult => "Coward!",
-    }
-}
-
-/// Lower-case word stems of a line (\[NEW\] simplified `repeats.stems`: letters and digits, no
-/// ending table, since the engine's lines are not Russian).
-pub(super) fn words_of(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric() && c != '-')
-        .filter(|w| !w.is_empty())
-        .map(|w| w.to_lowercase())
-        .collect()
-}
-
-/// Similarity of two strings, 2 * LCS / (|a| + |b|) over characters (stands in for
-/// `difflib.SequenceMatcher.ratio`; equal for equal strings, 0 for disjoint ones).
-pub(super) fn char_ratio(a: &str, b: &str) -> f64 {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    if a.is_empty() && b.is_empty() {
-        return 1.0;
-    }
-    let mut prev = vec![0usize; b.len() + 1];
-    for x in &a {
-        let mut cur = vec![0usize; b.len() + 1];
-        for (j, y) in b.iter().enumerate() {
-            cur[j + 1] = if x == y {
-                prev[j] + 1
-            } else {
-                cur[j].max(prev[j + 1])
-            };
-        }
-        prev = cur;
-    }
-    2.0 * prev[b.len()] as f64 / (a.len() + b.len()) as f64
-}
-
-/// Near-duplicate lines (w3 3.11 `say_dedupe` via `repeats.repeat_word`), symmetric: the word
-/// strings are at least [`REPEAT_RATIO`] similar; or both have [`REPEAT_MIN_WORDS`] words and
-/// the first [`REPEAT_HEAD`] agree; or both have that many words and differ by one word edit.
-pub fn near_duplicate(a: &str, b: &str) -> bool {
-    let (wa, wb) = (words_of(a), words_of(b));
-    if wa.is_empty() || wb.is_empty() {
-        return false;
-    }
-    if char_ratio(&wa.join(" "), &wb.join(" ")) >= REPEAT_RATIO {
-        return true;
-    }
-    if wa.len() < REPEAT_MIN_WORDS || wb.len() < REPEAT_MIN_WORDS {
-        return false;
-    }
-    if wa[..REPEAT_HEAD] == wb[..REPEAT_HEAD] {
-        return true;
-    }
-    let one_edit = if wa.len() == wb.len() {
-        wa.iter().zip(&wb).filter(|(x, y)| x != y).count() <= 1
-    } else if wa.len().abs_diff(wb.len()) == 1 {
-        let (s, l) = if wa.len() < wb.len() {
-            (&wa, &wb)
-        } else {
-            (&wb, &wa)
-        };
-        let i = s.iter().zip(l.iter()).take_while(|(x, y)| x == y).count();
-        s[i..] == l[i + 1..]
-    } else {
-        false
     };
-    one_edit
+    line_of_age(act, line, human_age_y)
+}
+
+/// \[NEW\] \[unverified\] Ages, in human years, from which a child says single words and whole sentences.
+const FIRST_WORDS_Y: f64 = 2.0;
+const SENTENCES_Y: f64 = 5.0;
+
+/// \[NEW\] A line of the engine in the mouth of one of this age: an infant only cries, a small child has a word or two.
+pub fn line_of_age(act: SpeechAct, line: &'static str, human_age_y: f64) -> &'static str {
+    if human_age_y >= SENTENCES_Y {
+        return line;
+    }
+    if human_age_y < FIRST_WORDS_Y {
+        return "Waah!";
+    }
+    match act {
+        SpeechAct::Statement | SpeechAct::Promise => "Me too.",
+        SpeechAct::Question => "What?",
+        SpeechAct::Request | SpeechAct::Plea => "Help!",
+        SpeechAct::Order | SpeechAct::Call => "Come!",
+        SpeechAct::Answer => "Don't know.",
+        SpeechAct::Greeting => "Hello!",
+        SpeechAct::Farewell => "Bye!",
+        SpeechAct::Threat | SpeechAct::Insult => "Go away!",
+        SpeechAct::Refusal => "No!",
+        SpeechAct::Agreement => "Yes!",
+    }
 }
 
 /// A heard speech act that the hearer must answer (w3 3.11 "must speak": asked a question,

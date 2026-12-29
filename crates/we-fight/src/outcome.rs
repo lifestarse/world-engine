@@ -86,19 +86,17 @@ pub fn losses(cx: &Cx, st: &FightState) -> Losses {
     l
 }
 
-/// \[NEW\] Nobody goes for anybody any more: after a moment in which every willing fighter stood on his guard or froze,
-/// and nobody holds a foe.
+/// \[NEW\] Nobody goes for anybody any more: a moment has passed in which nobody made a move against anybody
+/// (`FightCtx.quiet`; who made no move at all stood still), and nobody is at a wound.
 pub fn at_rest(cx: &Cx, st: &FightState) -> bool {
     let mut any = false;
     for a in st.bodies.keys().filter(|a| willing(cx, st, **a)) {
         any = true;
-        let still =
-            st.has_status(*a, FightStatus::Holding) || st.has_status(*a, FightStatus::Frozen);
-        if !still || st.grabbed.contains_key(a) || st.aid_work.contains_key(a) {
+        if st.aid_work.contains_key(a) {
             return false;
         }
     }
-    any
+    any && cx.ctx.quiet
 }
 
 /// The outcome, or None while the fight goes on. 'hits' unknown = 1 if anyone is wounded, killed or

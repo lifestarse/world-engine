@@ -5,8 +5,7 @@ use crate::events::SimEvent;
 use crate::law::SocietyStore;
 use crate::life;
 use crate::oracles::WorldOracles;
-use crate::patch::PatchRun;
-use crate::polity::{PolityLost, PolityNow, SquadMembership};
+use crate::polity::{PolityNow, SquadMembership};
 use crate::time::SiteDay;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,7 +20,6 @@ use we_contracts::lump::{Lump, MatterBook, Sink};
 use we_contracts::polity::SiteReason;
 use we_contracts::scales::{LangLevel, Sex};
 use we_contracts::world::{PlanetRef, SpeciesCount};
-use we_contracts::world_acts::{GuestSource, LevyWay};
 use we_core::canon::{self, Hash128};
 use we_core::gap::{Gap, GapLog};
 use we_core::id::{
@@ -143,18 +141,6 @@ pub struct LangSkill {
     pub accent: bool,
 }
 
-/// Card of a guest materialised on demand (w1 3.16).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GuestCard {
-    pub source: GuestSource,
-    pub key: String,
-    pub unit: Option<String>,
-    pub rank: Option<String>,
-    pub gear: Vec<String>,
-    pub way: Option<LevyWay>,
-    pub building: Option<String>,
-}
-
 /// Identity and life dates (w1 2 `PersonCore`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PersonCore {
@@ -220,6 +206,8 @@ pub enum Maternity {
         conceived: Instant,
         due: Instant,
     },
+    /// The pains have begun; the child comes at `due`.
+    Labour { father: PersonId, due: Instant },
     /// After a birth: no new conception before `until`.
     Nursing { child: PersonId, until: Instant },
 }
@@ -237,7 +225,7 @@ pub struct OffHours {
     pub had: u32,
     /// Off-screen meals of the running local day nobody could pay.
     pub missed: u32,
-    /// Meals missed in the sampled part of a fold that the body has not gone without yet.
+    /// Meals a dear month lacks that the body has not gone without yet (`daily::go_short`).
     pub short: u32,
 }
 
@@ -312,6 +300,9 @@ pub struct LeftHome {
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct PlanExt {
     pub home: Option<PlaceId>,
+    /// \[NEW\] He keeps the purse of a new household whose home has no things yet (`home_goods::furnish_new`).
+    #[serde(default)]
+    pub furnish: bool,
     pub squad: Option<SquadMembership>,
     /// \[NEW\] The kit of the country this person holds (`polity::issue_kit`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -319,6 +310,12 @@ pub struct PlanExt {
     /// \[NEW\] Pregnant or nursing; None = neither.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maternity: Option<Maternity>,
+    /// \[NEW\] Off screen: who sees to his wounds next, and when (`care::live_cared`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aid: Option<crate::care::Aid>,
+    /// \[NEW\] When he warmed himself at a fire since his body was last stepped, and the heat he took, W/m2.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_fire: Vec<(Instant, Instant, f64)>,
     /// Minutes of the last meal, drink, wake-up, wash and talk (inputs of the NPC view, w1 3.14).
     pub last_meal: i64,
     pub last_drink: i64,
@@ -387,7 +384,6 @@ pub struct Person {
     /// \[NEW\] Since when that scene holds him; Some exactly while `scene_held` is Some.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_since: Option<Instant>,
-    pub card: Option<GuestCard>,
 }
 
 impl Person {
@@ -424,6 +420,9 @@ pub struct Creature {
     /// Instant the body was last stepped to; None = not yet (the first daily tick only sets it).
     #[serde(default)]
     pub cursor: Option<Instant>,
+    /// \[NEW\] Name of its row in the ecology; empty = not from the wild.
+    #[serde(default)]
+    pub name: String,
 }
 
 /// Opaque scene slot: the Scene struct lives in we-links.
@@ -482,12 +481,6 @@ pub struct SiteState {
     pub hazards: we_hazards::local::HazardLedger,
     pub wide: crate::wide::WideState,
     pub polity_now: Option<PolityNow>,
-    /// \[NEW\] Since when, and why, the facts of the site's country are missing; None = they are known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub polity_lost: Option<PolityLost>,
-    /// Wild patch simulation of the open country at this site, when one is active. `advance`
-    /// steps it with the world clock while its focus body is alive.
-    pub patch: Option<PatchRun>,
     /// Facts of the site for the local hazard stepper, read once from the planet (s10 2.1).
     #[serde(default)]
     pub hazard_site: Option<we_hazards::local::Site>,
@@ -512,15 +505,11 @@ pub struct SiteState {
     pub cataclysm_price: f64,
     /// \[NEW\] What the cataclysm nodes took of the people of the site, by node id.
     pub losses: BTreeMap<String, NodeLoss>,
-    /// Patch observations not yet reported: they are reported once per local day, at the day
-    /// boundary, so the event stream does not depend on how an advance is split \[NEW\].
-    #[serde(default)]
-    pub patch_pending: u32,
     /// Instant the population count of this site refers to when it was last set from outside
     /// (site creation by default) \[NEW\]: growth is computed in closed form from here.
     #[serde(default)]
     pub pop_since: Option<Instant>,
-    /// Closed-form population anchor (base count, instant, last value written) \[NEW\].
+    /// Closed-form population anchor (base count, instant) \[NEW\].
     #[serde(default)]
     pub pop_anchor: Option<PopAnchor>,
     /// Weather class of the last simulated local day (`vital::weather_day`) \[NEW\]: a change of
@@ -530,12 +519,15 @@ pub struct SiteState {
     /// Index of the settlement's language in the names generator (map lore) \[NEW\]; None = 0.
     #[serde(default)]
     pub name_lang: Option<u32>,
-    /// \[NEW\] The life of the open country around, read once from the planet (`patch::wild_site`); None = not read.
+    /// \[NEW\] The life of the open country around, read once from the planet (`wild::wild_site`); None = not read.
     #[serde(default)]
-    pub wild: Option<crate::patch::WildSite>,
+    pub wild: Option<crate::wild::WildSite>,
     /// \[NEW\] The stall of the settlement: the food the followed households may buy (`larder::fill`).
     #[serde(default)]
     pub market: Market,
+    /// \[NEW\] The store of the settlement: what its trades make and its shop sells.
+    #[serde(default)]
+    pub wares: crate::wares::Wares,
     /// \[NEW\] Dwellings that were somebody's home and hold something or somebody, by place: the id of a place does not
     /// say which house it is.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -570,14 +562,12 @@ pub struct NodeLoss {
 pub const LOSS_RECOVERY_PER_Y: f64 = 0.02;
 
 /// Closed-form population growth anchor of a site \[NEW\]: `population(t) = round(base * exp(g * years) *
-/// kept_share(t))`, with `years` the standard years since `at`; `base` is the count without the losses. In a year whose people the polity oracle knows the anchor is that count at
-/// the start of the year (DECISIONS 66). In any other year a population changed by another system (the
-/// written value differs from `last`) re-anchors at the instant of the next update.
+/// kept_share(t))`, with `years` the standard years since `at`; `base` is the count without the losses. In a year whose
+/// people the polity oracle knows the anchor is that count at the start of the year (DECISIONS 66).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PopAnchor {
     pub base: u64,
     pub at: Instant,
-    pub last: u64,
 }
 
 fn one_f64() -> f64 {
@@ -628,8 +618,6 @@ impl SiteState {
             hazards: Default::default(),
             wide: Default::default(),
             polity_now: None,
-            polity_lost: None,
-            patch: None,
             hazard_site: None,
             tech_k: None,
             law_code: None,
@@ -637,7 +625,6 @@ impl SiteState {
             cataclysm_seen: Default::default(),
             cataclysm_price: 1.0,
             losses: BTreeMap::new(),
-            patch_pending: 0,
             pop_since: Some(now),
             pop_anchor: None,
             weather_last: None,
@@ -645,6 +632,7 @@ impl SiteState {
             hazard_seen: Default::default(),
             wild: None,
             market: Market::default(),
+            wares: Default::default(),
             houses: BTreeMap::new(),
             struck: 0,
             named0: None,
@@ -711,19 +699,6 @@ pub struct GroundStrike {
     pub harm: GroundHarm,
 }
 
-/// \[NEW\] A trade one person offered another, open until `until`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TradeOffer {
-    pub from: PersonId,
-    pub to: PersonId,
-    /// Which of the two sells.
-    pub seller: PersonId,
-    pub good: String,
-    pub count: i64,
-    pub price: Money,
-    pub until: Instant,
-}
-
 /// Action counter and idempotency keys (w1 3.7.1).
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ActState {
@@ -731,7 +706,7 @@ pub struct ActState {
     pub keys: BTreeMap<String, u64>,
 }
 
-/// \[NEW\] Remains that lie at no known place: on a road, in the open country of a settlement, in a patch.
+/// \[NEW\] Remains that lie at no known place: on a road, in the open country of a settlement.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stray {
     pub site: SiteId,
@@ -761,6 +736,21 @@ pub struct Burial {
     /// None = nobody has taken it on yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<BurialPlan>,
+    #[serde(default)]
+    pub pyre: Pyre,
+}
+
+/// \[NEW\] What a pyre did for a dead person: he is laid away when it has left no flesh of him, not when it is lit.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pyre {
+    /// He was on none.
+    #[default]
+    No,
+    /// He lies on it, or nobody has looked yet at what it left.
+    Lit,
+    /// It went out and left flesh: he has to be laid away in another way.
+    Failed,
 }
 
 /// \[NEW\] A burial that people have taken on.
@@ -846,9 +836,6 @@ pub struct WorldState {
     /// \[NEW\] The dead that wait for their rite, by person (`burial`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub burials: BTreeMap<PersonId, Burial>,
-    /// \[NEW\] Trades offered and not answered yet.
-    #[serde(default)]
-    pub trade_offers: Vec<TradeOffer>,
     /// \[NEW\] Deaths whose consequences are not all done yet (`estate`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub open_deaths: BTreeMap<PersonId, crate::estate::OpenDeath>,
@@ -863,6 +850,15 @@ pub struct WorldState {
         skip_serializing_if = "we_checks::combat::AttackLedger::is_empty"
     )]
     pub attacks: we_checks::combat::AttackLedger,
+    /// \[NEW\] The pile of firewood of each home (`home_goods`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub piles: BTreeMap<PlaceId, ItemId>,
+    /// \[NEW\] The one store of fires, by place (`fires`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fires: crate::fires::Fires,
+    /// \[NEW\] What the hearth of each home gave of the warmth people want in it (`fires::keep_hearths`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hearths: BTreeMap<PlaceId, crate::fires::Hearth>,
     /// \[NEW\] Open ground the hazards struck and the land store has not been told of yet; the facade takes it after
     /// every move of the clock.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -984,10 +980,12 @@ impl WorldState {
             strays: Vec::new(),
             matter_out: MatterBook::default(),
             burials: BTreeMap::new(),
-            trade_offers: Vec::new(),
             open_deaths: BTreeMap::new(),
             marks: Default::default(),
             attacks: Default::default(),
+            piles: BTreeMap::new(),
+            fires: BTreeMap::new(),
+            hearths: BTreeMap::new(),
             ground_struck: Vec::new(),
         }
     }
@@ -1040,7 +1038,18 @@ impl WorldState {
 
     /// \[NEW\] `lift_item` without the recount of the holder.
     pub(crate) fn take_record(&mut self, id: ItemId) -> Option<Item> {
-        let inside: Vec<ItemId> = self.items.inside(id).iter().map(|i| i.id).collect();
+        // Water without its vessel runs into the ground.
+        let (water, inside): (Vec<&Item>, Vec<&Item>) = self
+            .items
+            .inside(id)
+            .into_iter()
+            .partition(|i| i.spec.as_str() == crate::vessel::WATER);
+        let ids = |v: Vec<&Item>| -> Vec<ItemId> { v.into_iter().map(|i| i.id).collect() };
+        let (water, inside) = (ids(water), ids(inside));
+        for w in water {
+            let gone = self.items.remove(w);
+            self.book_gone(gone.as_ref(), Sink::Ground);
+        }
         if let Some(at) = self.items.get(id).map(|i| i.at.clone()) {
             for held in inside {
                 if let Some(it) = self.items.get_mut(held) {
@@ -1068,8 +1077,57 @@ impl WorldState {
             return false;
         };
         let next = self.now.saturating_add(Span::ms(1));
-        self.whereabouts.place_of(who).is_some()
+        // He may have hidden in a turn ahead of the world clock.
+        self.whereabouts
+            .place_at(who, self.now.max(*since))
+            .is_some()
             && self.whereabouts.moves_between(who, *since, next).is_empty()
+    }
+
+    /// \[NEW\] He began `verb` at `at` and is at it for `seconds`: hands that work let go of whom they held and of the wounds
+    /// they pressed, his own and those of others, and who does something is seen. The one consequence of any act, daily
+    /// or free, for the hands.
+    pub fn acted(&mut self, who: ActorId, verb: &str, at: Instant, seconds: f64) {
+        self.marks.acted(who, verb);
+        if crate::marks::HANDS_FREE.contains(&verb) {
+            return;
+        }
+        self.hands_off(who, at);
+        let p = who.person().and_then(|p| self.people.get_mut(p));
+        let Some(p) = p else { return };
+        if let Some(from_min) = p.body_min(at) {
+            if let Some(b) = p.body.as_mut() {
+                b.hands_at_work(from_min * 60.0 + seconds.max(0.0));
+            }
+        }
+    }
+
+    /// \[NEW\] He went elsewhere at `at`, or the scene let him go: nobody holds him, he holds nobody and presses nobody's
+    /// wound, and hiding was hiding at that place.
+    pub fn end_contacts(&mut self, who: ActorId, at: Instant) {
+        self.marks.end_contacts(who);
+        self.hands_off(who, at);
+        let by: Vec<ActorId> = self
+            .marks
+            .pressing
+            .iter()
+            .filter(|(_, on)| who.person() == Some(**on))
+            .map(|(h, _)| *h)
+            .collect();
+        for h in by {
+            self.hands_off(h, at);
+        }
+    }
+
+    /// \[NEW\] The hands of `helper` leave the wounds of whom he pressed at `at`.
+    pub fn hands_off(&mut self, helper: ActorId, at: Instant) {
+        let on = self.marks.pressing.remove(&helper);
+        let Some(p) = on.and_then(|p| self.people.get_mut(p)) else {
+            return;
+        };
+        if let (Some(min), Some(b)) = (p.body_min(at), p.body.as_mut()) {
+            b.hands_off(helper, min * 60.0);
+        }
     }
 
     /// \[NEW\] Drops the marks of those who have moved since they hid.
@@ -1353,6 +1411,12 @@ impl WorldState {
                 }
             }
         }
+        for spec in crate::clothes::outfit(&site, kind.heat_shift_c, &econ.stock) {
+            match GoodId::new(spec) {
+                Ok(good) => *econ.stock.0.entry(good).or_insert(0) += 1,
+                Err(_) => events.extend(self.gap("sim.gear.bad_key", spec)),
+            }
+        }
         // What he starts with came from outside the modelled economy.
         self.accounts.issue(econ.wallet.cash, &econ.stock);
         let m = now.minute().0;
@@ -1404,10 +1468,11 @@ impl WorldState {
             cursor: now,
             scene_held: None,
             held_since: None,
-            card: None,
         };
         self.people.insert(pid, person);
         self.lod.insert(pid, site.lod);
+        // Nobody is naked until the goods are looked through.
+        crate::gear::materialize_items(self, pid);
         let mut kin: Vec<(PersonId, (i8, i8))> = Vec::new();
         if let Some(head) = init.head {
             kin.push((head, rel.tie_start()));

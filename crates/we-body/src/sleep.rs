@@ -8,13 +8,40 @@ use we_core::math;
 /// Sleep cycle, min (Carskadon & Dement; shape simplified).
 pub const CYCLE_MIN: f64 = 90.0;
 
+/// \[NEW\] \[unverified\] Share of the day somebody sleeps, by his age in human years; straight between the rows.
+const SLEEP_SHARE: [(f64, f64); 5] = [
+    (0.0, 0.65),
+    (3.0, 0.5),
+    (10.0, 0.4),
+    (18.0, 1.0 / 3.0),
+    (70.0, 0.3),
+];
+
+/// \[NEW\] The sleep a day of `day_min` minutes asks of somebody of this age (human years), minutes. The one answer for
+/// the planned night, the day off screen and who falls asleep by himself.
+pub fn sleep_need_min(human_age_y: f64, day_min: f64) -> f64 {
+    let last = SLEEP_SHARE[SLEEP_SHARE.len() - 1].1;
+    let share = SLEEP_SHARE
+        .windows(2)
+        .find(|w| human_age_y < w[1].0)
+        .map_or(last, |w| {
+            let k = ((human_age_y - w[0].0) / (w[1].0 - w[0].0)).max(0.0);
+            w[0].1 + (w[1].1 - w[0].1) * k
+        });
+    share * day_min
+}
+
 /// sleep_stage(asleep_min).
 pub fn sleep_stage(asleep_min: f64) -> SleepStage {
     let m = asleep_min.max(0.0);
     let cycle = (m / CYCLE_MIN).floor() as usize;
     let pos = m % CYCLE_MIN;
     let rem_start = 80.0 - 10.0 * cycle.min(3) as f64;
-    let n3_end = [70.0, 55.0, 40.0].get(cycle).copied().unwrap_or(0.0_f64).min(rem_start);
+    let n3_end = [70.0, 55.0, 40.0]
+        .get(cycle)
+        .copied()
+        .unwrap_or(0.0_f64)
+        .min(rem_start);
     if pos < 5.0 {
         SleepStage::N1
     } else if pos >= rem_start {
@@ -27,7 +54,14 @@ pub fn sleep_stage(asleep_min: f64) -> SleepStage {
 }
 
 /// Wake threshold, dB.
-pub fn wake_threshold_db(stage: SleepStage, age: f64, sleep_level: u8, bac: f64, meaningful: bool, p: &BodyParams) -> f64 {
+pub fn wake_threshold_db(
+    stage: SleepStage,
+    age: f64,
+    sleep_level: u8,
+    bac: f64,
+    meaningful: bool,
+    p: &BodyParams,
+) -> f64 {
     let w = &p.cfg.wake_adj;
     let mut th = p.cfg.wake_db.get(&stage).copied().unwrap_or(55.0);
     if age < w.child_age {
@@ -94,7 +128,12 @@ pub enum DozePosture {
 }
 
 /// involuntary_chance = min(1, (sleepy - 800)/400) x posture x max(0, 1 - arousal).
-pub fn involuntary_chance(sleepy_pm: f64, posture: DozePosture, arousal: f64, p: &BodyParams) -> f64 {
+pub fn involuntary_chance(
+    sleepy_pm: f64,
+    posture: DozePosture,
+    arousal: f64,
+    p: &BodyParams,
+) -> f64 {
     let i = &p.cfg.involuntary;
     let base = ((sleepy_pm - i.from) / i.span).min(1.0);
     if base <= 0.0 {
@@ -110,10 +149,19 @@ pub fn involuntary_chance(sleepy_pm: f64, posture: DozePosture, arousal: f64, p:
 }
 
 /// quality = (0.85 bare ground else 1) - 0.25 max(0, 36.5 - core) - 0.6 pain/100 - 0.02 max(0, noise - 45), in [0.1, 1].
-pub fn sleep_quality(bare_ground: bool, core_c: f64, pain: f64, noise_db: Option<f64>, p: &BodyParams) -> f64 {
+pub fn sleep_quality(
+    bare_ground: bool,
+    core_c: f64,
+    pain: f64,
+    noise_db: Option<f64>,
+    p: &BodyParams,
+) -> f64 {
     let q = &p.cfg.sleep_quality;
     let base = if bare_ground { q.ground } else { 1.0 };
-    let v = base - q.cold_per_c * (36.5 - core_c).max(0.0) - q.pain_per_100 * pain / 100.0 - q.noise_per_db * noise_db.map_or(0.0, |n| (n - q.noise_from_db).max(0.0));
+    let v = base
+        - q.cold_per_c * (36.5 - core_c).max(0.0)
+        - q.pain_per_100 * pain / 100.0
+        - q.noise_per_db * noise_db.map_or(0.0, |n| (n - q.noise_from_db).max(0.0));
     v.clamp(q.floor, 1.0)
 }
 

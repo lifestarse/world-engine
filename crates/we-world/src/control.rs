@@ -11,7 +11,7 @@ use crate::events::WorldEvent;
 use crate::scene::Inbox;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use we_contracts::actions::{ActionRequest, TargetRef};
+use we_contracts::actions::TargetRef;
 use we_contracts::control::{
     check_intent, normalize_intent, Choice, Controller, Decision, Intent, IntentIssue, LivedAct,
     LivedView, MoveId, NewsKind, Observation, OutcomeView,
@@ -60,6 +60,9 @@ pub enum HKey {
         at: FoodAt,
         no: u16,
     },
+    /// What a hazard shows him: the number of the percept (`we_links::hazards::CUE_SRC_BASE` on). Nothing can be done to
+    /// it.
+    Cue(u32),
 }
 
 /// Why there is no way to a place now.
@@ -80,7 +83,7 @@ pub enum MenuKind {
     /// A world verb of the action catalog (w1 3.9).
     World {
         verb: String,
-        target: Option<ActorId>,
+        target: Option<TargetRef>,
     },
     /// A link action of the scene registry (w2 8).
     Link {
@@ -216,7 +219,7 @@ pub struct Session {
     pub shown: [usize; 3],
     /// The account of the time he lived without his controller.
     pub lived: Lived,
-    /// He is only waiting: words meant for him end it.
+    /// He is only waiting: anything that concerns him ends it (`Engine::concerns`).
     #[serde(default)]
     pub waiting: bool,
     /// The rest of the decision in `pending`.
@@ -231,6 +234,9 @@ pub struct Session {
     /// \[NEW\] Whom he cares for, and the minute his act ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tending: Option<(PersonId, i64)>,
+    /// \[NEW\] Since when he is senseless.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fainted_at: Option<Instant>,
     pub died: bool,
 }
 
@@ -319,6 +325,10 @@ impl Session {
         self.next_handle += 1;
         self.handles.insert(k, self.next_handle);
         self.next_handle
+    }
+    /// The handle an entity has already.
+    pub fn handle_of(&self, k: &HKey) -> Option<u32> {
+        self.handles.get(k).copied()
     }
     pub fn resolve(&self, h: u32) -> Option<HKey> {
         self.handles
@@ -477,6 +487,7 @@ impl<S: EventStore> Engine<S> {
                 news: Vec::new(),
                 news_shown: 0,
                 tending: None,
+                fainted_at: None,
                 died: false,
             },
         );
@@ -748,15 +759,8 @@ impl<S: EventStore> Engine<S> {
             if state(self) == before {
                 continue;
             }
-            if let Some(p) = self.st.people.get_mut(carer) {
-                let old = std::mem::replace(&mut p.plan.busy_until, now.minute().0);
-                self.st.schedule_wake(carer, Some(old));
-                broken = true;
-            }
-            for s in self.sessions.values_mut().filter(|s| s.person == carer) {
-                s.waiting = false;
-                s.tending = None;
-            }
+            self.free_now(carer);
+            broken = true;
         }
         broken
     }
@@ -781,14 +785,8 @@ impl<S: EventStore> Engine<S> {
             if conscious && (asleep || is <= was) {
                 continue;
             }
-            if let Some(p) = self.st.people.get_mut(pid).filter(|p| p.core.alive) {
-                let old = std::mem::replace(&mut p.plan.busy_until, now.minute().0);
-                self.st.schedule_wake(pid, Some(old));
-                broken = true;
-            }
-            for s in self.sessions.values_mut().filter(|s| s.person == pid) {
-                s.waiting = false;
-            }
+            broken |= self.st.people.get(pid).is_some_and(|p| p.core.alive);
+            self.free_now(pid);
         }
         broken
     }
@@ -924,6 +922,7 @@ impl<S: EventStore> Engine<S> {
             }
             any = true;
         }
+        self.note_faints();
         Ok(any)
     }
 

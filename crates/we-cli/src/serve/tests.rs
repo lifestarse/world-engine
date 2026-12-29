@@ -552,7 +552,7 @@ fn who_left_a_scene_is_asked_again_before_he_is_deferred() {
             .into_iter()
             .map(|c| ActorId::Person(c.person))
             .collect();
-        let place_of = |s: &Server<MemStore>, a| s.engine().god().state().whereabouts.place_of(a);
+        let place_of = |s: &Server<MemStore>, a| s.engine().god().state().whereabouts.bound_for(a);
         let place = place_of(&s, cast[0]).expect("a placed person");
         for (i, a) in cast.iter().enumerate() {
             let who = person_text(a.person().expect("a person"));

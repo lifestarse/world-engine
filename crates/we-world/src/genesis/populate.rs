@@ -307,7 +307,7 @@ pub fn map_site(
     // `derive` has already asked the calendar for its day, so this one has one.
     let day = we_sim::time::SiteDay::of_planet(&model.calendar, s.lon).ok()?;
     let mut site = SiteState::on_day(id, s.lat, s.lon, now, day);
-    site.name = Some(s.name.clone());
+    site.name = Some(s.name.clone()).filter(|n| !n.is_empty());
     site.lod = lod;
     site.population = s.population;
     site.set_tech(map.tech);
@@ -611,10 +611,8 @@ pub fn materialise_household(
     Ok(added)
 }
 
-/// \[NEW\] Gives every listed person without a real name one from the names generator, in the
-/// language of the settlement. The map's fallback names ("N" + id digits, used when the map could
-/// not name a person without a sex) are replaced too. A person the generator cannot name keeps what
-/// he has and is reported as a gap (`we_sim::vital::NAME_GAP`).
+/// \[NEW\] Gives every listed person without a name one from the names generator, in the language of the settlement.
+/// A person the generator cannot name stays without one and is reported as a gap (`we_sim::vital::NAME_GAP`).
 pub(super) fn name_people(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -625,12 +623,7 @@ pub(super) fn name_people(
         .people
         .iter()
         .filter(|(id, _)| ids.contains(id))
-        .filter(|(_, p)| match p.core.name.as_deref() {
-            None => true,
-            Some(n) => {
-                n.len() > 1 && n.starts_with('N') && n[1..].bytes().all(|b| b.is_ascii_digit())
-            }
-        })
+        .filter(|(_, p)| p.core.name.is_none())
         .filter_map(|(id, p)| p.core.sex.map(|s| (id, p.core.site, s)))
         .collect();
     for (pid, site, sex) in todo {
@@ -774,6 +767,10 @@ fn fill_larders(st: &mut WorldState, or: &WorldOracles, new: &BTreeSet<PersonId>
     let heads: Vec<PersonId> = new.iter().copied().filter(keeps_house).collect();
     for head in heads {
         we_sim::larder::start(st, or, head, at);
+        // The things of the home and its wood come with the first place graph (`home_goods::furnish_new`).
+        if let Some(p) = st.people.get_mut(head) {
+            p.ext.furnish = true;
+        }
     }
 }
 
@@ -790,7 +787,7 @@ pub fn settle_new(
     let now = st.now;
     name_people(st, or, new, events);
     for pid in new {
-        we_sim::vital::start_maternity(st, *pid, now);
+        we_sim::vital::start_maternity(st, or, *pid, now);
     }
     events.extend(we_sim::homes::assign_new(st, new));
     fill_larders(st, or, new);
@@ -912,10 +909,21 @@ pub fn populate(
             materialise_household(&mut st, or, &roster, i, now, &mut events)?;
         }
     }
+    if d.map.is_some() && or.names.settings().enabled {
+        let nameless: Vec<SiteId> = st
+            .sites
+            .iter()
+            .filter(|(_, s)| s.name.is_none())
+            .map(|(id, _)| id)
+            .collect();
+        for site in nameless {
+            events.extend(st.gap("world.genesis.site_name", format!("{site:?}")));
+        }
+    }
     let ids: BTreeSet<PersonId> = st.people.keys().collect();
     name_people(&mut st, or, &ids, &mut events);
     for pid in &ids {
-        we_sim::vital::start_maternity(&mut st, *pid, now);
+        we_sim::vital::start_maternity(&mut st, or, *pid, now);
     }
     events.extend(we_sim::homes::assign(&mut st));
     fill_larders(&mut st, or, &ids);
@@ -1218,7 +1226,7 @@ fn home_people(
         init.in_town = Some(k.known.in_town);
         // Kin are named with the head, so that the names of a family go together; the map has named the others.
         if k.age.is_none() {
-            init.name = Some(k.known.name.clone());
+            init.name = Some(k.known.name.clone()).filter(|n| !n.is_empty());
         }
         // A child below the working age has no trade.
         if k.age.is_none_or(|a| a >= work_age) {

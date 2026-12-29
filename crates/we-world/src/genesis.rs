@@ -79,9 +79,6 @@ pub struct Derived {
     /// the cataclysm schedule, the journeys): derived again at a load, while the snapshot keeps the spec as the
     /// player gave it.
     pub world_spec: GenesisSpec,
-    /// \[NEW\] No settlement can be lived in through a local year (`we_sim::daily::lived_days`); the home is the
-    /// tried place that people live in longest, and the world says so with a gap.
-    pub harsh_home: bool,
     /// Species of the genesis persons: the one the society placed the home for
     /// (`MapLore::species`). In a bare world (no biosphere) what the spec says.
     pub species: Option<SpeciesId>,
@@ -276,7 +273,6 @@ fn derive_with(
             prov_lang: Vec::new(),
             counts: None,
             world_spec: spec.clone(),
-            harsh_home: false,
             species: spec.species,
             head_sex: spec.sex,
             head_age: None,
@@ -299,8 +295,7 @@ fn derive_with(
     // Without life: the year search asks for the biosphere of each candidate year.
     let planet = cosmos.try_genesis_world(seed, spec).map_err(cosmos_error)?;
     let model = assemble(&cosmos, &planet).map_err(cosmos_error)?;
-    let society =
-        SocietyEngine::new(cfg.tech.clone(), names).with_targets(provider(cosmos.clone()));
+    let society = SocietyEngine::new(names).with_targets(provider(cosmos.clone()));
     first_home(model, &life, society, spec, cfg)
 }
 
@@ -327,7 +322,7 @@ fn first_home(
 fn first_home_with(
     model: PlanetModel,
     life: &LifeService,
-    society: SocietyEngine,
+    mut society: SocietyEngine,
     spec: &GenesisSpec,
     cfg: &EngineConfig,
     populate_year: impl Fn(&mut PlanetModel, f64) -> Result<(), CosmosError>,
@@ -367,10 +362,8 @@ fn first_home_with(
             absent += 1;
             continue;
         }
-        // [NEW] The home must be a place where the body model lets people live: a housed, fed adult and child of
-        // the species live through a local year of its weather. The relatives who live elsewhere live in places
-        // that pass the same test. If no tried settlement passes, the one lived in longest is the home, and the
-        // world records a gap.
+        // [NEW] People settle only where the body model lets them live: a housed, fed adult and child of the species
+        // live through the worst spells of every cell of the map, and at the home through this very year too.
         let start = Minute::from_years_ceil(year)
             .map(Instant::from_minute)
             .unwrap_or(Instant::ZERO);
@@ -392,8 +385,21 @@ fn first_home_with(
         } else {
             cfg.sim.max_catchup_days.max(1)
         };
+        let sea = model.conditions.sea_level();
+        let kind_of = |p: &SpeciesProfile| PersonKind::of(p).in_air(sea.o2_bar);
+        // It holds the weather, not the model: the next candidate year changes the model.
+        society = society.with_climate(Arc::new(we_sim::daily::livable::Livable::new(
+            model.weather.clone(),
+            sea,
+            cfg.sim.clone(),
+            day.len,
+            bio.species
+                .iter()
+                .map(|p| (p.species_id, (kind_of(p), p.maturity_y)))
+                .collect(),
+        )));
         let lived = |p: &SpeciesProfile, lat: f64, lon: f64| {
-            we_sim::daily::lived_days(&probe, &PersonKind::of(p), lat, lon, day.len, start, days)
+            we_sim::daily::lived_days(&probe, &kind_of(p), lat, lon, day.len, start, days)
         };
         let water =
             |lat: f64, lon: f64| crate::surround::hydro_of(&model.planet, lat, lon).is_some();
@@ -446,7 +452,6 @@ fn first_home_with(
                     let head = facts.get().ok_or_else(|| {
                         GenesisError::Sim("a home was drawn without its head".into())
                     })?;
-                    let harsh_home = lore.home_days.is_some_and(|d| d < days);
                     return Ok(Derived {
                         names: society.names().clone(),
                         model: Some(Arc::clone(&model)),
@@ -461,7 +466,6 @@ fn first_home_with(
                             species,
                             ..spec.clone()
                         },
-                        harsh_home,
                         species,
                         head_sex: Some(head.sex),
                         head_age: Some(head.age_years),

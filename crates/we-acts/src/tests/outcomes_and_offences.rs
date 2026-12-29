@@ -55,32 +55,22 @@ pub(super) fn social_qualification() {
         }]
     );
     let express = frame("express", &[(Role::Patient, other.clone())]);
-    assert!(quals(&c, &plan_of(&c, &express), &f, &JudgeRules::default()).is_empty());
+    assert!(quals(&c, &plan_of(&c, &express), &f).is_empty());
     // express takes only manner: the patient is not a role of the primitive, so even a hard manner tags nothing.
     assert!(quals(
         &c,
         &plan_of(&c, &with_text(express, Role::Manner, "hard")),
-        &f,
-        &JudgeRules::default()
+        &f
     )
     .is_empty());
-    // PY-BUG-6: a touch is an insult only when rude, or always under Python parity.
+    // A touch is an insult only when rude.
     let touch = frame("body_contact", &[(Role::Patient, other.clone())]);
-    assert!(quals(&c, &plan_of(&c, &touch), &f, &JudgeRules::default()).is_empty());
-    assert_eq!(
-        quals(&c, &plan_of(&c, &touch), &f, &JudgeRules::python_parity()),
-        vec![Offence {
-            kind: OffenceKind::Insulted,
-            victim: b,
-            item: None
-        }]
-    );
+    assert!(quals(&c, &plan_of(&c, &touch), &f).is_empty());
     assert_eq!(
         quals(
             &c,
             &plan_of(&c, &with_text(touch, Role::Manner, "insult")),
-            &f,
-            &JudgeRules::default()
+            &f
         )
         .len(),
         1
@@ -93,7 +83,7 @@ pub(super) fn social_qualification() {
             &[(Role::Patient, item(10)), (Role::Destination, other)],
         ),
     );
-    assert_eq!(quals(&c, &bring, &f, &JudgeRules::default()).len(), 1);
+    assert_eq!(quals(&c, &bring, &f).len(), 1);
 }
 
 /// A stone in the hand of person 1, person 2 before him, a chest and a bare stone in reach.
@@ -206,7 +196,7 @@ pub(super) fn the_offence_of_a_class_is_tagged_once() {
     ] {
         let plan = plan_of(&c, &frame(cls, &[(role, EntityId::Actor(person(2)))]));
         assert_eq!(
-            quals(&c, &plan, &f, &JudgeRules::default()),
+            quals(&c, &plan, &f),
             vec![Offence {
                 kind,
                 victim: person(2),
@@ -215,7 +205,7 @@ pub(super) fn the_offence_of_a_class_is_tagged_once() {
             "{cls}"
         );
         assert!(
-            quals(&c, &plan, &willing, &JudgeRules::default()).is_empty(),
+            quals(&c, &plan, &willing).is_empty(),
             "{cls}"
         );
     }
@@ -247,7 +237,7 @@ pub(super) fn an_owner_who_gets_his_thing_back_is_not_robbed() {
         roles.extend(to.map(|who| (Role::Recipient, EntityId::Actor(who))));
         let plan = plan_of(&c, &frame("transfer_possession", &roles));
         assert_eq!(
-            quals(&c, &plan, &f, &JudgeRules::default()),
+            quals(&c, &plan, &f),
             want,
             "to {to:?}"
         );
@@ -263,7 +253,7 @@ pub(super) fn an_owner_who_gets_his_thing_back_is_not_robbed() {
             ],
         ),
     );
-    assert_eq!(quals(&c, &grasp, &f, &JudgeRules::default()).len(), 1);
+    assert_eq!(quals(&c, &grasp, &f).len(), 1);
 }
 
 #[test]
@@ -1246,7 +1236,7 @@ pub(super) fn offer_ranks_feasible_rows() {
         );
     f.entities.get_mut(&item(1)).unwrap().item_kind = Some(ItemKind::Food);
     f.needs.hunger = 1.0;
-    let rows = offer(&c, &f, 10, &PlainUtility, &JudgeRules::default());
+    let rows = offer(&c, &f, 10, &PlainUtility);
     // ingest bread: reach 1 + hunger 3 = 4; ignite torch is infeasible (no fire) and dropped; cook needs fire too.
     assert_eq!(rows[0].class.as_str(), "ingest");
     assert_eq!((rows[0].label.as_str(), rows[0].weight), ("bread", 4.0));
@@ -1266,7 +1256,7 @@ pub(super) fn offer_ranks_feasible_rows() {
         .clone()
         .with_entity(EntityId::Actor(person(5)), far_person);
     assert_eq!(
-        offer(&c, &crowd, 10, &PlainUtility, &JudgeRules::default()),
+        offer(&c, &crowd, 10, &PlainUtility),
         rows,
         "a far person is a candidate, but a touch out of reach is not feasible"
     );
@@ -1276,7 +1266,7 @@ pub(super) fn offer_ranks_feasible_rows() {
         "one row per (class, label)"
     );
     assert_eq!(
-        offer(&c, &f, 1, &PlainUtility, &JudgeRules::default()).len(),
+        offer(&c, &f, 1, &PlainUtility).len(),
         1
     );
     for r in &rows {
@@ -1293,7 +1283,7 @@ pub(super) fn offer_ranks_feasible_rows() {
         .any(|r| r.class.as_str() == "ignite" && r.weight == 3.0));
     // [NEW] own needs offer acts on oneself; a utility hook can reorder.
     f.needs.sleep = 0.9;
-    let rows3 = offer(&c, &f, 10, &PlainUtility, &JudgeRules::default());
+    let rows3 = offer(&c, &f, 10, &PlainUtility);
     assert!(rows3
         .iter()
         .any(|r| r.class.as_str() == "sleep" && r.target.is_none()));
@@ -1308,7 +1298,7 @@ pub(super) fn offer_ranks_feasible_rows() {
         }
     }
     assert_eq!(
-        offer(&c, &f, 10, &Sleepy, &JudgeRules::default())[0]
+        offer(&c, &f, 10, &Sleepy)[0]
             .class
             .as_str(),
         "sleep"
@@ -1323,8 +1313,7 @@ pub(super) fn offer_ranks_feasible_rows() {
                 g
             },
             10,
-            &PlainUtility,
-            &JudgeRules::default()
+            &PlainUtility
         ),
         "deterministic"
     );
@@ -1352,7 +1341,6 @@ pub(super) fn ctx<'a>(
     AttemptCtx {
         cat: c,
         families: fams,
-        rules: JudgeRules::default(),
         now: Instant::at_minute(100),
         step_s,
         roller,

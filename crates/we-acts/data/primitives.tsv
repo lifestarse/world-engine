@@ -1,5 +1,5 @@
 # The 65 primitives (s11 3.1; Python sim/acts/data/core/primitives.tsv). Columns are tab separated.
-# carry has no skill: a load he can lift is carried without a roll (owner, 26 Dec 2026). The skill of move_self counts for feats only, see judge.rs PLAIN_GOING.
+# carry has no skill: a load he can lift is carried without a roll (owner, 26 Dec 2026). The skill of move_self counts for feats only, see `ClassDef::plain`.
 # src: timing:<key> = body timing table, MTM-1:<elements> = Methods-Time Measurement, est = order-of-magnitude estimate [unverified].
 prim	group	roles	needs	effects	sight	sound	smell	base_s	src	met	skill	diff	risk	trace
 move_self	body	destination,source,manner	awake	place:actor	motion	quiet		0.75	timing:step	walk	athletics	routine	fall	footprint

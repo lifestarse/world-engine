@@ -787,150 +787,6 @@ fn a_split_far_skip_has_the_same_wounds_and_illnesses() {
     }
 }
 
-/// So they are in the sampled days of a very long fold.
-#[test]
-fn wounds_and_illnesses_pass_in_the_sampled_days_of_a_fold() {
-    let or = oracles(true);
-    let (mut st, who) = unwell(&or, Lod::Background);
-    let before = st.clone();
-    let s = st.sites.get(site_a()).expect("a");
-    let clock = s.clock(st.epoch);
-    let first = LocalDay(clock.local(s.daily_done).day.0 + 1);
-    let at = clock.day_start(LocalDay(first.0 + 59));
-    sampled_days(&mut st, &or, site_a(), first, 60, at);
-    assert_well_again(&before, &st, who, at);
-}
-
-/// The sampled days pay each wage, pension and rent that falls due in them once, beside the food. The next of each falls due after these days.
-#[test]
-fn the_sampled_part_of_a_fold_pays_its_paydays_once() {
-    use we_core::units::Money;
-    use we_mind::person::money::{Due, Home, Housing, IncomeKind};
-    const CASH: i64 = 1_000_000;
-    let or = oracles(true);
-    // Cash after 70 sampled days with (or without) a job, a pension and a rent, and the days of their next.
-    let run = |periodic: bool| -> (i64, Option<[i64; 3]>) {
-        let (mut st, ids) = world(44, &or);
-        let s = st.sites.get(site_a()).expect("a");
-        let clock = s.clock(st.epoch);
-        let today = clock.local(s.daily_done).day.0;
-        let p = st.people.get_mut(ids[2]).expect("p");
-        p.core.dies = Instant::MAX;
-        let econ = &mut p.econ;
-        econ.wallet.cash = Money(CASH);
-        econ.stock = Default::default();
-        if periodic {
-            let job = econ.job.as_mut().expect("job");
-            (job.wage, job.period_days, job.paid_to) = (Money(9000), 30, LocalDay(today - 10));
-            econ.dues = vec![Due {
-                kind: IncomeKind::Pension,
-                day: LocalDay(today + 5),
-                amount: Money(700),
-                payer: Party::World,
-            }];
-            econ.home = Some(Home {
-                place: None,
-                housing: Housing::Rented,
-                rent: Money(300),
-                paid_to: LocalDay(today + 12),
-                landlord: Party::World,
-            });
-        } else {
-            (econ.job, econ.dues, econ.home) = (None, Vec::new(), None);
-        }
-        sampled_days(
-            &mut st,
-            &or,
-            site_a(),
-            LocalDay(today + 1),
-            70,
-            clock.day_start(LocalDay(today + 70)),
-        );
-        let econ = &st.people.get(ids[2]).expect("p").econ;
-        let next = econ.job.as_ref().zip(econ.home.as_ref()).map(|(j, h)| {
-            [
-                j.paid_to.0 + 30 - today,
-                econ.dues[0].day.0 - today,
-                h.paid_to.0 - today,
-            ]
-        });
-        (econ.wallet.cash.0, next)
-    };
-    let (fed, _) = run(false);
-    let (paid, next) = run(true);
-    assert!(fed < CASH, "the food of the days is paid");
-    // wages of the days 20 and 50, pensions of 5, 35 and 65, rents of 12 and 42
-    assert_eq!(
-        paid - fed,
-        2 * 9000 + 3 * 700 - 2 * 300,
-        "the payments, besides the same food"
-    );
-    // the day today + 70 itself is lived after the fold
-    assert_eq!(next, Some([80, 95, 72]));
-}
-
-/// What cannot be paid in the sampled days stays owed, as on any other day: a rent above the purse, and an
-/// income whose payer the books refuse, which is reported.
-#[test]
-fn the_sampled_part_of_a_fold_leaves_unpaid_dues_owed() {
-    use we_core::units::Money;
-    use we_mind::person::money::{Due, Home, Housing, IncomeKind};
-    let or = oracles(true);
-    let (mut st, ids) = world(44, &or);
-    let s = st.sites.get(site_a()).expect("a");
-    let clock = s.clock(st.epoch);
-    let today = clock.local(s.daily_done).day.0;
-    let nobody = Party::Person(PersonId(987_654_321));
-    let p = st.people.get_mut(ids[3]).expect("p");
-    p.core.dies = Instant::MAX;
-    p.econ.wallet.cash = Money(0);
-    // He does not starve of it: the larder lasts.
-    p.econ.stock.0.insert(
-        we_mind::person::money::good(we_mind::person::money::goods::PORTION),
-        1000,
-    );
-    p.econ.job = None;
-    p.econ.dues = vec![Due {
-        kind: IncomeKind::Pension,
-        day: LocalDay(today + 5),
-        amount: Money(700),
-        payer: nobody,
-    }];
-    p.econ.home = Some(Home {
-        place: None,
-        housing: Housing::Rented,
-        rent: Money(300),
-        paid_to: LocalDay(today + 12),
-        landlord: Party::World,
-    });
-    let (ev, _) = sampled_days(
-        &mut st,
-        &or,
-        site_a(),
-        LocalDay(today + 1),
-        70,
-        clock.day_start(LocalDay(today + 70)),
-    );
-    let econ = &st.people.get(ids[3]).expect("p").econ;
-    assert_eq!(econ.wallet.cash, Money(0));
-    assert_eq!(
-        econ.dues[0].day,
-        LocalDay(today + 5),
-        "the pension is still due"
-    );
-    assert_eq!(
-        econ.home.as_ref().expect("home").paid_to,
-        LocalDay(today + 12),
-        "the rent is still owed"
-    );
-    assert!(
-        ev.iter().any(
-            |(_, e)| matches!(e, SimEvent::Gap { code } if code.starts_with("sim.rollup.economy:"))
-        ),
-        "{ev:?}"
-    );
-}
-
 /// s07 3.11: a fold runs the daily decay of ties on each of its days, and a grudge or a respect fades in it
 /// by its half-life all the same.
 #[test]
@@ -1518,55 +1374,34 @@ fn the_last_year_of_a_skip_is_not_lived_twice() {
     assert_eq!(once.len(), rows.len(), "{rows:?}");
 }
 
-/// The sampled part of a fold runs in windows of its years: a war of the second year kills nobody in the first.
+/// A Statistical site settles a year at its last midnight. A year of very many short days is settled in parts, so that
+/// what is left of it after a skip stays short; the midnights do not depend on how the skip is split.
 #[test]
-fn sampled_windows_have_the_wars_of_their_years() {
-    let mut history = crate::society::PolityTimeline::new();
-    for year in 0..=5 {
-        let f = facts(PolityId(1), (year == 1).then_some(PolityId(2)));
-        history.insert(
-            year,
-            PolityFacts {
-                army: f.population,
-                ..f
-            },
+fn a_year_of_short_days_is_settled_in_parts() {
+    let year = |y: i64| Instant::at_minute(y * MINUTES_PER_YEAR);
+    for (day_min, parts) in [(1440, 1), (660, 1), (600, 2), (120, 6), (60, 11)] {
+        let clock = crate::time::SiteDay::unit(day_min, 0.0).clock(Default::default());
+        let ends: Vec<Instant> = year_ends(clock, year(2), year(4)).map(|(_, t)| t).collect();
+        assert_eq!(ends.len(), 2 * parts, "{day_min}");
+        assert!(
+            ends.iter()
+                .any(|t| t.year() == 2 && year(3).since(*t) <= Span::minutes(day_min.into())),
+            "{day_min}: the year ends at its last midnight"
         );
-        history.insert_guard(year, site_a(), 0);
+        assert!(
+            ends.windows(2).all(|w| {
+                w[1].since(w[0]) <= Span::minutes((MOST_LIVED_DAYS + 1) * i64::from(day_min))
+                    || parts == 1
+            }),
+            "{day_min}: {ends:?}"
+        );
+        let mid = ends[parts / 2];
+        let split: Vec<Instant> = year_ends(clock, year(2), mid)
+            .chain(year_ends(clock, mid, year(4)))
+            .map(|(_, t)| t)
+            .collect();
+        assert_eq!(split, ends, "{day_min}");
     }
-    let mut or = oracles(true);
-    no_first_cases(&mut or);
-    or.cfg.war_loss_per_day = 1.0;
-    or.polity = Some(Arc::new(history));
-    let (mut st, ids) = lasting(&or, 44, Lod::Background);
-    st.sites.get_mut(site_a()).expect("a").polity = Some(PolityId(1));
-    for pid in [ids[0], ids[2]] {
-        st.people.get_mut(pid).expect("p").core.sex = Some(we_contracts::scales::Sex::Male);
-    }
-    let s = st.sites.get(site_a()).expect("a");
-    let clock = s.clock(st.epoch);
-    let first = LocalDay(clock.local(s.daily_done).day.0 + 1);
-    let at = clock.day_start(LocalDay(first.0 + 799));
-    let (ev, _) = sampled_days(&mut st, &or, site_a(), first, 800, at);
-    let fallen: Vec<(i64, PersonId)> = ev
-        .iter()
-        .filter_map(|(t, e)| match e {
-            SimEvent::PersonDied { who, cause, .. } if cause == "war" => Some((t.year(), *who)),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        !fallen.is_empty() && fallen.iter().all(|(year, _)| *year == 1),
-        "{fallen:?}"
-    );
-    assert_eq!(
-        st.sites.get(site_a()).expect("a").daily_done,
-        at,
-        "the windows reach the end"
-    );
-    assert!(
-        ev.windows(2).all(|w| w[0].0 <= w[1].0),
-        "the rows never go back in time"
-    );
 }
 
 /// The people of a site fall with a cataclysm and come back, and its musters with them.
@@ -2092,81 +1927,6 @@ fn want_is_felt_on_a_watched_day() {
         };
         assert!(felt("hunger") > 0, "{lod:?}: hunger");
         assert!(felt("rent_missed") > 0, "{lod:?}: the rent");
-    }
-}
-
-/// A long stretch eats the larder once and buys the rest, two groceries at a time.
-#[test]
-fn a_long_stretch_eats_the_larder_once() {
-    use we_mind::person::money::{good, goods};
-    let or = oracles(true);
-    let (mut st, ids) = world(44, &or);
-    let me = ids[2];
-    alone(&mut st, me, 1_000_000);
-    st.people
-        .get_mut(me)
-        .expect("p")
-        .econ
-        .stock
-        .0
-        .insert(good(goods::PORTION), 6);
-    assert_eq!(meals_due(st.people.get(me).expect("p"), 1440), 3);
-    let unit = groceries(&st, &or);
-    let clock = st.sites.get(site_a()).expect("a").clock(st.epoch);
-    let first = LocalDay(clock.local(st.now).day.0 + 1);
-    let to = clock.day_start(LocalDay(first.0 + 359));
-    sampled_economy(&mut st, &or, site_a(), first, 360, to, &Default::default());
-    let p = st.people.get(me).expect("p");
-    // 1080 portions, 6 of them there: 358 groceries, 179 purchases.
-    assert_eq!(1_000_000 - p.econ.wallet.cash.0, 179 * 2 * unit);
-    assert_eq!(
-        (
-            p.econ.stock.count(&good(goods::PORTION)),
-            p.econ.stock.count(&good(goods::GROCERIES))
-        ),
-        (0, 0)
-    );
-    assert_eq!(p.ext.off.short, 0);
-}
-
-/// Who runs out of money in a long stretch starves in it; who can pay does not live one day of it in his body.
-#[test]
-fn a_long_stretch_without_money_starves() {
-    let or = oracles(true);
-    for (trips, lives) in [(10, false), (100, true)] {
-        let (mut st, ids) = world(44, &or);
-        let me = ids[2];
-        let cash = trips * 2 * groceries(&st, &or);
-        alone(&mut st, me, cash);
-        st.set_site_lod(site_a(), Lod::Background).expect("lod");
-        let clock = st.sites.get(site_a()).expect("a").clock(st.epoch);
-        let first = LocalDay(clock.local(st.now).day.0 + 1);
-        let at = clock.day_start(LocalDay(first.0 + 199));
-        let body0 = st
-            .people
-            .get(me)
-            .and_then(|p| p.body.as_ref())
-            .expect("body")
-            .now();
-        let (ev, _) = sampled_days(&mut st, &or, site_a(), first, 200, at);
-        let p = st.people.get(me).expect("p");
-        assert_eq!(p.core.alive, lives, "{trips} purchases");
-        if lives {
-            assert_eq!(p.ext.off.short, 0);
-            assert_eq!(
-                p.body.as_ref().expect("body").now(),
-                body0,
-                "no day of the body"
-            );
-        } else {
-            let cause = ev.iter().find_map(|(t, e)| match e {
-                SimEvent::PersonDied { who, cause, .. } if *who == me => {
-                    Some((*t <= at, cause.clone()))
-                }
-                _ => None,
-            });
-            assert_eq!(cause, Some((true, "starvation".to_string())));
-        }
     }
 }
 

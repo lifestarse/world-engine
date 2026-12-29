@@ -2080,6 +2080,7 @@
   ]
  },
  "sing": {
+  "own_result": true,
   "atus": "120306",
   "group": "music",
   "species": "voice",
@@ -4621,6 +4622,7 @@
   ]
  },
  "fast": {
+  "own_result": true,
   "atus": "140102",
   "group": "fast",
   "species": "speech",
@@ -4960,6 +4962,7 @@
   ]
  },
  "ablution": {
+  "own_result": true,
   "atus": "140102",
   "group": "purity",
   "species": "any",
@@ -6067,6 +6070,7 @@
   ]
  },
  "keep_mourning": {
+  "own_result": true,
   "atus": "1202",
   "group": "death",
   "species": "any",

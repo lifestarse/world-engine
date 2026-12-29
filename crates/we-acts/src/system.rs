@@ -8,9 +8,9 @@ use crate::cost::{
 };
 use crate::error::CatalogError;
 use crate::events::ActEvent;
-use crate::judge::{judge_family_plan, judge_with, ActRuling, JudgeRules, Offence};
+use crate::judge::{judge_family_plan, judge_steps, of_things, quals, ActRuling, Offence};
 use crate::notice::{notices, signature, step_signature, NoticeRec, ObserverView};
-use crate::outcome::{lower, outcome, wounds_self, ActEffect, MadeKey, OutcomeCtx};
+use crate::outcome::{lower, outcome, outcome_around, wounds_self, ActEffect, OutcomeCtx};
 use crate::plan::{decompose, frame_faults, Facts, Plan};
 use crate::process::{ProcState, Process};
 use crate::timeuse::{time_use, TimeUse};
@@ -21,8 +21,8 @@ use we_checks::resolve::{Tool, IMPROVISED_QUALITY};
 use we_checks::{Actor, CheckCtx, DiceSource, Judge, RollKey};
 use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, Refusal};
-use we_contracts::effect::{Effect, OffenceKind, ProcessOp, Taken, TraceKind};
-use we_contracts::keys::{ActorId, ClassId, PlaceId, ProcessId, SpecKey, TraceKey};
+use we_contracts::effect::{Effect, ProcessOp, Taken, TraceKind};
+use we_contracts::keys::{ActorId, ClassId, PlaceId, ProcessId, TraceKey};
 use we_contracts::scales::{Channel, CostClass, Feel, RefuseReason, Role};
 use we_contracts::simple::SimpleValue;
 use we_core::id::IdAlloc;
@@ -63,6 +63,13 @@ pub trait ActFamily: Send + Sync {
     /// when the typed facts are used up, so it must depend on the plan only.
     fn uses_hands(&self, _plan: &Plan) -> bool {
         true
+    }
+    /// \[NEW\] Whether what comes of this act is the family's to say: its engine has the act of 'actor' on its stage. The core
+    /// then does its part before and around it (the gates, the seconds, the roll, the way there, what he shows and what is
+    /// noticed, the start of a process) and gives no effect, no product and no offence of its own; all of them are the
+    /// family's ('outcome_extra' and what it hands to the world). When false the core alone makes them.
+    fn owns_outcome(&self, _plan: &Plan, _actor: ActorId) -> bool {
+        false
     }
     /// Seconds of the plan given the core price.
     fn cost_extra(&self, _plan: &Plan, _facts: &Facts, base_s: f64) -> f64 {
@@ -227,9 +234,12 @@ pub struct RollSpec {
 /// Quality of a real instrument bound to a surgery act's frame (neutral scale middle; improvised is -15). [unverified]
 pub const SURGICAL_TOOL_QUALITY: f64 = 0.0;
 
-/// Tool for a SURGERY roll: the item bound as `Role::Instrument` at neutral quality, None when no instrument
-/// item is bound (check_ctx then supplies the improvised dressing of -15, s06 3.13).
-fn surgery_tool(_facts: &Facts, frame: &ActFrame, skill: SkillId) -> Option<Tool> {
+/// What serves the care of a wound: what cuts or sews, and a dressing.
+const SURGICAL: [&str; 3] = ["sharp", "sewing", "dressing"];
+
+/// Tool for a SURGERY roll: the item bound as `Role::Instrument` when it is one for wounds, at neutral quality. None
+/// with no such item (check_ctx then supplies the improvised dressing of -15, s06 3.13): a spoon is no scalpel.
+fn surgery_tool(facts: &Facts, frame: &ActFrame, skill: SkillId) -> Option<Tool> {
     if skill != SkillId::SURGERY {
         return None;
     }
@@ -239,7 +249,11 @@ fn surgery_tool(_facts: &Facts, frame: &ActFrame, skill: SkillId) -> Option<Tool
         _ => return None,
     };
     match e {
-        TargetRef::Item(_) => Some(Tool::new(SURGICAL_TOOL_QUALITY, &[SkillId::SURGERY])),
+        TargetRef::Item(_) => {
+            let props = &facts.entity(e)?.props;
+            let serves = props.iter().any(|p| SURGICAL.contains(&p.as_str()));
+            serves.then(|| Tool::new(SURGICAL_TOOL_QUALITY, &[SkillId::SURGERY]))
+        }
         _ => None,
     }
 }
@@ -371,15 +385,6 @@ pub struct ActLogEntry {
     pub process: Option<ProcessId>,
 }
 
-/// A thing made by an act, waiting for the items crate to give it a real id.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct MadeRec {
-    pub by: ActorId,
-    pub key: MadeKey,
-    pub kind: SpecKey,
-    pub at: Option<PlaceId>,
-}
-
 /// Energy load of an actor's current act.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MetRec {
@@ -393,7 +398,6 @@ pub struct MetRec {
 pub struct ActsStore {
     pub traces: TraceStore,
     pub log: Vec<ActLogEntry>,
-    pub made: Vec<MadeRec>,
     pub processes: BTreeMap<ProcessId, Process>,
     #[serde(with = "we_contracts::validate::pairs")]
     pub met: BTreeMap<ActorId, MetRec>,
@@ -432,6 +436,9 @@ pub struct AttemptReport {
     pub noticed: Vec<NoticeRec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<ProcessId>,
+    /// \[NEW\] What came of it is the family's to say ('ActFamily::owns_outcome').
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owned: bool,
 }
 
 /// What one process did in a tick.
@@ -459,7 +466,6 @@ pub struct ProcessReport {
 pub struct AttemptCtx<'a> {
     pub cat: &'a ActsCatalog,
     pub families: &'a Families<'a>,
-    pub rules: JudgeRules,
     pub now: Instant,
     /// Length of the scene step in seconds; None outside scenes (daily mode: acts commit at once and
     /// the caller sets 'busy_until' from the seconds).
@@ -513,26 +519,24 @@ fn span_of(seconds: f64) -> Span {
 }
 
 /// The core's part of the ruling on a plan: the core judge, or only its gate for a plan the family judges
-/// 'alone'.
+/// 'alone'. It names the offences only when no family owns what comes of the act ('owned').
 fn core_ruling(
     cat: &ActsCatalog,
-    rules: &JudgeRules,
     fam: Option<&dyn ActFamily>,
     plan: &Plan,
     facts: &Facts,
     alone: bool,
+    owned: bool,
 ) -> ActRuling {
-    if alone {
-        judge_family_plan(
-            cat,
-            plan,
-            facts,
-            rules,
-            fam.is_none_or(|f| f.uses_hands(plan)),
-        )
+    let mut out = if alone {
+        judge_family_plan(cat, plan, facts, fam.is_none_or(|f| f.uses_hands(plan)))
     } else {
-        judge_with(cat, plan, facts, rules)
+        judge_steps(cat, plan, facts)
+    };
+    if out.ok && !owned {
+        out.quals = quals(cat, plan, facts);
     }
+    out
 }
 
 /// The family's own judge on a plan the core allows.
@@ -552,18 +556,14 @@ fn family_ruling(
 /// The ruling on a plan: the core's part ('core_ruling'), then the family's own judge.
 fn ruling_of(
     cat: &ActsCatalog,
-    rules: &JudgeRules,
     fam: Option<&dyn ActFamily>,
     plan: &Plan,
     facts: &Facts,
     alone: bool,
+    owned: bool,
 ) -> ActRuling {
-    family_ruling(
-        fam,
-        plan,
-        facts,
-        core_ruling(cat, rules, fam, plan, facts, alone),
-    )
+    let core = core_ruling(cat, fam, plan, facts, alone, owned);
+    family_ruling(fam, plan, facts, core)
 }
 
 impl ActsStore {
@@ -574,20 +574,29 @@ impl ActsStore {
     /// Expected seconds of a frame for this actor, without rolling or committing; None when the frame
     /// is refused.
     pub fn price(ctx: &AttemptCtx<'_>, facts: &Facts, frame: &ActFrame) -> Option<f64> {
-        if !frame_faults(ctx.cat, frame, facts).is_empty() {
-            return None;
+        ActsStore::foresee(ctx.cat, ctx.families, facts, frame).ok()
+    }
+
+    /// \[NEW\] The judgement of an attempt without the attempt: the seconds it would take, or why it would be refused.
+    pub fn foresee(
+        cat: &ActsCatalog,
+        families: &Families<'_>,
+        facts: &Facts,
+        frame: &ActFrame,
+    ) -> Result<f64, RefuseReason> {
+        if let Some(fault) = frame_faults(cat, frame, facts).first() {
+            return Err(fault.refusal().reason);
         }
-        let plan = decompose(ctx.cat, frame).ok()?;
-        let fam = ctx
-            .cat
-            .class(&frame.cls)
-            .and_then(|c| ctx.families.get(&c.family));
+        let plan = decompose(cat, frame).map_err(|r| r.reason)?;
+        let fam = cat.class(&frame.cls).and_then(|c| families.get(&c.family));
         let alone = fam.is_some_and(|f| f.judges_alone(&plan, facts));
-        if !ruling_of(ctx.cat, &ctx.rules, fam, &plan, facts, alone).ok {
-            return None;
+        // Whom it would wrong is not asked.
+        let ruling = ruling_of(cat, fam, &plan, facts, alone, true);
+        if !ruling.ok {
+            return Err(ruling.reason.unwrap_or(RefuseReason::Unclear));
         }
-        let base = plan_seconds(ctx.cat, &plan, facts);
-        Some(fam.map_or(base, |f| f.cost_extra(&plan, facts, base)))
+        let base = plan_seconds(cat, &plan, facts);
+        Ok(fam.map_or(base, |f| f.cost_extra(&plan, facts, base)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -665,6 +674,7 @@ impl ActsStore {
             events,
             noticed: Vec::new(),
             process: None,
+            owned: false,
         }
     }
 
@@ -714,12 +724,6 @@ impl ActsStore {
                     by,
                     at,
                 } => {
-                    self.made.push(MadeRec {
-                        by: *by,
-                        key: *key,
-                        kind: kind.clone(),
-                        at: *at,
-                    });
                     events.push(ActEvent::ThingMade {
                         key: *key,
                         kind: kind.clone(),
@@ -799,19 +803,6 @@ impl ActsStore {
         }
     }
 
-    /// As 'price', with the stored family state loaded into the family first (a family whose
-    /// preconditions read its state, such as a plot that must exist, prices against the world's state).
-    pub fn price_in(&self, ctx: &AttemptCtx<'_>, facts: &Facts, frame: &ActFrame) -> Option<f64> {
-        if let Some(f) = ctx
-            .cat
-            .class(&frame.cls)
-            .and_then(|c| ctx.families.get(&c.family))
-        {
-            self.load_family(f);
-        }
-        ActsStore::price(ctx, facts, frame)
-    }
-
     /// \[NEW\] Day upkeep of every registered family, in family id order, each with its stored state
     /// loaded before and taken back after. The world calls it once per world day.
     pub fn daily(&mut self, families: &Families<'_>, ctx: &DailyCtx<'_>) {
@@ -846,7 +837,8 @@ impl ActsStore {
         };
         // 3. Judge: physics forbids, society only qualifies.
         let alone = fam.is_some_and(|f| f.judges_alone(&plan, facts));
-        let ruling = ruling_of(ctx.cat, &ctx.rules, fam, &plan, facts, alone);
+        let owned = fam.is_some_and(|f| f.owns_outcome(&plan, actor));
+        let ruling = ruling_of(ctx.cat, fam, &plan, facts, alone, owned);
         if !ruling.ok {
             let refusal = Refusal {
                 reason: ruling.reason.unwrap_or(RefuseReason::Unclear),
@@ -952,7 +944,11 @@ impl ActsStore {
             place: facts.place.id,
             n,
         };
-        let mut result = outcome(&octx, &plan, degree, seconds);
+        let mut result = if owned {
+            outcome_around(&octx, &plan, degree, seconds)
+        } else {
+            outcome(&octx, &plan, degree, seconds)
+        };
         if let Some(f) = fam {
             f.outcome_extra(&plan, result.degree, facts, actor, n, &mut result.effects);
             // The family may be the one that wounds him: by the last step of the core plan alone he would
@@ -962,9 +958,11 @@ impl ActsStore {
             }
         }
         if let (Some(skill), true) = (ruling.skill, degree.is_some()) {
-            result
-                .effects
-                .push(ActEffect::SkillUsed { who: actor, skill });
+            // One roll is one use, also when the engine of the family counts it itself.
+            let used = ActEffect::SkillUsed { who: actor, skill };
+            if !result.effects.contains(&used) {
+                result.effects.push(used);
+            }
         }
         let sig = signature(ctx.cat, &plan);
         let noticed = notices(
@@ -1028,6 +1026,7 @@ impl ActsStore {
             p.met = met;
             p.quals = ruling.quals.clone();
             p.alone = alone;
+            p.owned = owned;
             self.processes.insert(pid, p);
             if let Some(m) = met {
                 self.met.insert(
@@ -1085,6 +1084,7 @@ impl ActsStore {
                 events,
                 noticed,
                 process: Some(pid),
+                owned,
             };
         }
         // 8. Commit at once.
@@ -1141,6 +1141,7 @@ impl ActsStore {
             events,
             noticed,
             process: None,
+            owned,
         }
     }
 
@@ -1151,12 +1152,11 @@ impl ActsStore {
     pub fn advance_processes(
         &mut self,
         cat: &ActsCatalog,
-        rules: &JudgeRules,
         world: &dyn ProcessWorld,
         now: Instant,
         dt_s: f64,
     ) -> Vec<ProcessReport> {
-        self.advance_processes_with(cat, rules, None, world, now, dt_s)
+        self.advance_processes_with(cat, None, world, now, dt_s)
     }
 
     /// As 'advance_processes', and the mid-process re-check (s11 8.6) also runs the owning family's
@@ -1164,13 +1164,12 @@ impl ActsStore {
     pub fn advance_processes_with(
         &mut self,
         cat: &ActsCatalog,
-        rules: &JudgeRules,
         families: Option<&Families<'_>>,
         world: &dyn ProcessWorld,
         now: Instant,
         dt_s: f64,
     ) -> Vec<ProcessReport> {
-        self.advance_going(cat, rules, families, world, None, now, dt_s)
+        self.advance_going(cat, families, world, None, now, dt_s)
     }
 
     /// \[NEW\] As 'advance_processes_with', for the going processes of the given actors only: the
@@ -1180,21 +1179,19 @@ impl ActsStore {
     pub fn advance_processes_of(
         &mut self,
         cat: &ActsCatalog,
-        rules: &JudgeRules,
         families: Option<&Families<'_>>,
         world: &dyn ProcessWorld,
         actors: &BTreeSet<ActorId>,
         now: Instant,
         dt_s: f64,
     ) -> Vec<ProcessReport> {
-        self.advance_going(cat, rules, families, world, Some(actors), now, dt_s)
+        self.advance_going(cat, families, world, Some(actors), now, dt_s)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn advance_going(
         &mut self,
         cat: &ActsCatalog,
-        rules: &JudgeRules,
         families: Option<&Families<'_>>,
         world: &dyn ProcessWorld,
         actors: Option<&BTreeSet<ActorId>>,
@@ -1215,13 +1212,12 @@ impl ActsStore {
                 continue;
             };
             let facts = world.facts(p.actor);
-            // The offences the act is by the facts of now. Only those of the core judge (its gate, for a plan the
-            // family judges alone): a family's own may rest on facts staged for the attempt alone, and it
-            // tagged them then.
+            // The offences the act is by the facts of now, by the core judge. An act whose outcome is its family's has
+            // none here: the family names them with what became of the things.
             let mut quals = Vec::new();
             if let Some(f) = &facts {
                 let fam = families.and_then(|fs| fs.get(&p.family));
-                let core = core_ruling(cat, rules, fam, &p.plan, f, p.alone);
+                let core = core_ruling(cat, fam, &p.plan, f, p.alone, p.owned);
                 quals = core.quals.clone();
                 if let Some(fam) = fam {
                     self.load_family(fam);
@@ -1293,12 +1289,12 @@ impl ActsStore {
                     op: ProcessOp::Finish { id },
                 });
                 // Taking a man's thing and harming it are one deed, tagged at the start under either name.
-                let of_things =
-                    |o: &Offence| matches!(o.kind, OffenceKind::Stole | OffenceKind::Damaged);
                 let told = |q: &Offence| {
                     p.quals.contains(q)
-                        || (of_things(q)
-                            && p.quals.iter().any(|o| of_things(o) && o.victim == q.victim))
+                        || (of_things(q.kind)
+                            && p.quals
+                                .iter()
+                                .any(|o| of_things(o.kind) && o.victim == q.victim))
                 };
                 let fresh: Vec<Offence> = quals.into_iter().filter(|q| !told(q)).collect();
                 contract.extend(offence_effects(p.actor, &fresh));
@@ -1544,11 +1540,6 @@ impl ActsStore {
             time_use: time_use(cat, &rows),
             rows,
         }
-    }
-
-    /// Take the made-thing records (the items crate allocates real ids).
-    pub fn drain_made(&mut self) -> Vec<MadeRec> {
-        std::mem::take(&mut self.made)
     }
 }
 

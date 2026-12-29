@@ -25,14 +25,28 @@ pub const ROUND_S: f64 = we_checks::combat::DEFAULT_ROUND_S;
 pub fn vo2max_ref(sex: Option<Sex>) -> f64 {
     crate::types::by_sex(sex, 37.0, 44.0, 40.5)
 }
-/// vo2max(age, sex, fitness) = ref * make_body(age, fitness).endurance.
+/// \[NEW\] \[unverified\] Least VO2max of a body that lives, METs: the infant and the very old still have some work in
+/// them, so that a shiver or a cry does not leave them breathless.
+pub const VO2MAX_FLOOR_MET: f64 = 6.0;
+
+/// vo2max(age, sex, fitness) = ref * make_body(age, fitness).endurance, at least `VO2MAX_FLOOR_MET`.
 pub fn vo2max(age: f64, sex: Option<Sex>, fitness: f64) -> f64 {
-    let e = make_body(clamp(age, 0.0, 120.0), clamp(fitness, -1.0, 1.0), &[], &BodyOverrides::new()).map_or(1.0, |b| b.endurance);
-    vo2max_ref(sex) * e
+    let e = make_body(
+        clamp(age, 0.0, 120.0),
+        clamp(fitness, -1.0, 1.0),
+        &[],
+        &BodyOverrides::new(),
+    )
+    .map_or(1.0, |b| b.endurance);
+    (vo2max_ref(sex) * e).max(VO2MAX_FLOOR_MET * VO2_PER_MET)
 }
 /// vt_frac(f) = 0.58 + (0.22 f if f >= 0 else 0.08 f) (Wasserman et al. 2012; Brooks).
 pub fn vt_frac(fitness: f64) -> f64 {
-    0.58 + if fitness >= 0.0 { 0.22 * fitness } else { 0.08 * fitness }
+    0.58 + if fitness >= 0.0 {
+        0.22 * fitness
+    } else {
+        0.08 * fitness
+    }
 }
 /// Respiratory compensation point: vt + rcp_share (1 - vt) (owner body.rcp_share).
 pub fn rcp_frac(vt: f64, p: &BodyParams) -> f64 {
@@ -61,7 +75,12 @@ pub fn recovery_tau(p_below: f64) -> f64 {
 
 /// A fresh effort state of a body.
 pub fn fresh_effort(age: f64, sex: Option<Sex>, fitness: f64, mass: f64) -> EffortState {
-    EffortState::new(w0_j(mass, fitness), vo2max(age, sex, fitness), vt_frac(fitness), mass)
+    EffortState::new(
+        w0_j(mass, fitness),
+        vo2max(age, sex, fitness),
+        vt_frac(fitness),
+        mass,
+    )
 }
 
 /// step_effort(state, met, dt): closed form per constant MET.
@@ -123,7 +142,11 @@ pub fn breath(s: &EffortState, met: Option<f64>, apnea: bool, p: &BodyParams) ->
             step_effort(&mut st, m, ROUND_S);
         }
     }
-    let rel = if st.vo2max > 0.0 { st.vo2 / st.vo2max } else { 1.0 };
+    let rel = if st.vo2max > 0.0 {
+        st.vo2 / st.vo2max
+    } else {
+        1.0
+    };
     let vt = st.vt_frac;
     let mut level = if rel < p.cfg.breath_easy_of_vt * vt {
         0
@@ -274,11 +297,36 @@ impl Activity {
 }
 
 /// Walk MET by km/h (codes 17150-17231).
-pub const WALK_MET: [(f64, f64); 6] = [(3.2, 2.8), (4.0, 3.0), (4.8, 3.5), (5.6, 4.3), (6.4, 5.0), (7.2, 7.0)];
+pub const WALK_MET: [(f64, f64); 6] = [
+    (3.2, 2.8),
+    (4.0, 3.0),
+    (4.8, 3.5),
+    (5.6, 4.3),
+    (6.4, 5.0),
+    (7.2, 7.0),
+];
 /// Run MET by km/h (12020-12140).
-pub const RUN_MET: [(f64, f64); 11] = [(6.4, 6.0), (8.0, 8.3), (9.7, 9.8), (11.3, 11.0), (12.9, 11.8), (14.5, 12.8), (16.1, 14.5), (17.7, 16.0), (19.3, 19.0), (20.9, 19.8), (22.5, 23.0)];
+pub const RUN_MET: [(f64, f64); 11] = [
+    (6.4, 6.0),
+    (8.0, 8.3),
+    (9.7, 9.8),
+    (11.3, 11.0),
+    (12.9, 11.8),
+    (14.5, 12.8),
+    (16.1, 14.5),
+    (17.7, 16.0),
+    (19.3, 19.0),
+    (20.9, 19.8),
+    (22.5, 23.0),
+];
 /// Upstairs MET by load kg (17070-17110). // [unverified]
-pub const UPSTAIRS_MET: [(f64, f64); 5] = [(7.0, 5.0), (11.0, 6.0), (22.0, 8.0), (34.0, 10.0), (f64::INFINITY, 12.0)];
+pub const UPSTAIRS_MET: [(f64, f64); 5] = [
+    (7.0, 5.0),
+    (11.0, 6.0),
+    (22.0, 8.0),
+    (34.0, 10.0),
+    (f64::INFINITY, 12.0),
+];
 
 /// met_of_speed(v): walking table up to 7.2 km/h (below 3.2: max(1.3, 2.8 kmh/3.2)), else running.
 pub fn met_of_speed(v_ms: f64) -> f64 {
@@ -305,7 +353,10 @@ pub fn carry_met(kg: f64) -> f64 {
 }
 /// Stair climbing MET with a load.
 pub fn upstairs_met(load_kg: f64) -> f64 {
-    UPSTAIRS_MET.iter().find(|(k, _)| load_kg <= *k).map_or(12.0, |(_, m)| *m)
+    UPSTAIRS_MET
+        .iter()
+        .find(|(k, _)| load_kg <= *k)
+        .map_or(12.0, |(_, m)| *m)
 }
 
 // ------------------------------------------------------------------------- static hold
@@ -332,7 +383,13 @@ pub enum HoldOutcome {
 }
 
 /// step_hold(grip, frac, dt, mods).
-pub fn step_hold(g: &mut GripState, frac: f64, dt: f64, mods: &[f64], p: &BodyParams) -> HoldOutcome {
+pub fn step_hold(
+    g: &mut GripState,
+    frac: f64,
+    dt: f64,
+    mods: &[f64],
+    p: &BodyParams,
+) -> HoldOutcome {
     let pp = frac * mods.iter().product::<f64>();
     if pp <= P_FREE {
         g.left = 1.0 - (1.0 - g.left) * math::exp(-dt / p.cfg.grip_recover_tau_s);
@@ -363,7 +420,12 @@ pub fn cold_hand_factor(hand_c: f64, p: &BodyParams) -> f64 {
 /// The kernel's effective_force_n: strength 41 kgf G (mass/70)^(1/3), times effort and hand factors. G turns the
 /// measured kgf into newtons: muscles are as strong on any planet.
 pub fn max_force_n(strength: f64, mass_kg: f64, effort_strength: f64, hand: Option<f64>) -> f64 {
-    strength * REF_GRIP_KG * G * math::cbrt(mass_kg / REF_MASS_KG) * effort_strength * hand.unwrap_or(1.0)
+    strength
+        * REF_GRIP_KG
+        * G
+        * math::cbrt(mass_kg / REF_MASS_KG)
+        * effort_strength
+        * hand.unwrap_or(1.0)
 }
 
 /// Share of maximum force a force needs.
@@ -409,7 +471,10 @@ mod tests {
         assert_eq!(breath(&s, None, true, &p), Breath::None);
         let mut hard = s.clone();
         step_effort(&mut hard, 14.0, 120.0);
-        assert!(matches!(breath(&hard, None, false, &p), Breath::Heavy | Breath::Gasping));
+        assert!(matches!(
+            breath(&hard, None, false, &p),
+            Breath::Heavy | Breath::Gasping
+        ));
     }
 
     #[test]
@@ -423,7 +488,10 @@ mod tests {
             last = t;
         }
         let p = BodyParams::default();
-        let mut g = GripState { left: 0.5, held_s: 0.0 };
+        let mut g = GripState {
+            left: 0.5,
+            held_s: 0.0,
+        };
         step_hold(&mut g, 0.1, 120.0, &[], &p);
         assert!(g.left > 0.5);
         let mut g = GripState::default();

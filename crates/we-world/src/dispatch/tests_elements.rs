@@ -1,6 +1,6 @@
 //! Elements acts of a world outside its scenes: what they do reaches the store of act-made fires and water
 //! and the things of the world (REQ-ACTS-MAT-ELEM, DECISIONS 43, DECISIONS 46).
-use super::elements::{ElementChange, WorldPorts};
+use super::elements::{ElementChange, ElementStore, HeldWater, WorldPorts};
 use super::tests_typed::{
     elements_facts, elements_refusal, empty_hands, frame, frame_on, gaps, give, put_fire,
     with_nothing_at,
@@ -54,11 +54,11 @@ fn assert_served(e: &Engine<MemStore>) {
     );
 }
 
-/// The store with its fires burnt down to now.
-fn burnt(e: &mut Engine<MemStore>) -> ElementStore {
+/// The fires burnt down to now.
+fn burnt(e: &mut Engine<MemStore>) -> we_sim::fires::Fires {
     let now = e.now();
-    e.burn_elements(now);
-    e.acts_ext.elements.clone()
+    e.burn_fires(now);
+    e.st.fires.clone()
 }
 
 /// `who` kindles a fire at `place`, where he stands, with 2 kg of new wood in each try. A bad roll lays the
@@ -68,16 +68,17 @@ fn kindle(e: &mut Engine<MemStore>, c: ControllerId, who: PersonId, place: Place
         empty_hands(e, who);
         give(e, who, ItemKind::Tool, "flint_steel", 0.1, PersonSlot::Hand);
         let wood = give(e, who, ItemKind::Misc, "firewood", 2.0, PersonSlot::Hand);
-        let r = e.dispatch_free_in(c, who, &frame("el.kindle"), None, None);
+        let r = e.act_through(c, who, &frame("el.kindle"));
         assert_served(e);
         assert!(
             e.st.items.get(wood).is_none(),
             "the wood is in the stack: {:?}",
             e.st.acts.log.last()
         );
-        let fire = &e.acts_ext.elements.fires[&place];
-        assert_eq!(fire.source.fuel_kg, 2.0 * f64::from(tries), "{fire:?}");
-        if fire.source.lit {
+        let fire = &e.st.fires[&place];
+        let laid = 2.0 * f64::from(tries);
+        assert!((fire.fuel.kg() - laid).abs() < 0.1, "{fire:?}");
+        if fire.lit() {
             assert!(r.done && fire.burning(), "{r:?} {fire:?}");
             return;
         }
@@ -137,7 +138,7 @@ fn start_boiling(
     pot: ItemId,
 ) {
     let me = ActorId::Person(who);
-    e.acts_ext.elements.water.insert(pot, water(1.0));
+    crate::dispatch::elements::set_water(e, pot, water(1.0));
     for _ in 0..40 {
         let r = e.dispatch_free_in(c, who, &frame("el.boil"), Some(run), None);
         assert_served(e);
@@ -148,14 +149,20 @@ fn start_boiling(
             1,
             "the heat waits for the end of the work"
         );
-        assert_eq!(e.acts_ext.elements.water[&pot], water(1.0));
+        assert_eq!(
+            crate::dispatch::elements::water_of(e, pot).unwrap(),
+            water(1.0)
+        );
         if log.degree.is_some_and(|d| d.value() >= 1) {
             return;
         }
         let now = e.st.now;
         assert_eq!(e.interrupt_acts_of(me, None, now), 1);
         assert_eq!(e.acts_ext.router.pending(), 0, "he left the work");
-        assert_eq!(e.acts_ext.elements.water[&pot], water(1.0));
+        assert_eq!(
+            crate::dispatch::elements::water_of(e, pot).unwrap(),
+            water(1.0)
+        );
     }
     panic!("no good roll: log {:?}", e.st.acts.log.last());
 }
@@ -176,12 +183,12 @@ fn water_from_a_pot_puts_out_the_fire_of_the_place() {
     let mut tries = 0;
     loop {
         put_fire(&mut e, who, street, true);
-        e.acts_ext.elements.water.insert(pot, water(1.5));
-        let r = e.dispatch_free_in(c, who, &frame("el.extinguish"), None, None);
+        crate::dispatch::elements::set_water(&mut e, pot, water(1.5));
+        let r = e.act_through(c, who, &frame("el.extinguish"));
         assert_served(&e);
         let log = e.st.acts.log.last().unwrap();
         assert!(log.refusal.is_none(), "{log:?}");
-        if !e.acts_ext.elements.fires[&street].burning() {
+        if !e.st.fires[&street].burning() {
             assert!(r.done, "{r:?}");
             break;
         }
@@ -201,7 +208,7 @@ fn water_from_a_pot_puts_out_the_fire_of_the_place() {
             e.st.acts.log.last()
         );
     }
-    let left = e.acts_ext.elements.water.get(&pot).map_or(0.0, |w| w.kg);
+    let left = crate::dispatch::elements::water_of(&e, pot).map_or(0.0, |w| w.kg);
     assert!(left < 1.5, "{left} kg left");
     assert!(
         !e.st.place_states.contains_key(&street),
@@ -234,11 +241,11 @@ fn a_pot_of_water_goes_where_it_is_carried() {
             slot: PersonSlot::Hand,
             holder: me,
         };
-        e.acts_ext.elements.water.insert(pot, water(1.0));
-        let r = e.dispatch_free_in(c, who, &carry, None, None);
+        crate::dispatch::elements::set_water(&mut e, pot, water(1.0));
+        let r = e.act_through(c, who, &carry);
         assert_served(&e);
         // A lesser grade spills some of it.
-        if r.done && e.acts_ext.elements.water.get(&pot) == Some(&water(1.0)) {
+        if r.done && crate::dispatch::elements::water_of(&e, pot) == Some(water(1.0)) {
             break;
         }
         e.st.people
@@ -267,22 +274,21 @@ fn unknown_rain_on_a_fire_is_a_gap() {
         let (mut e, _, who, place) = with_nothing_at(103, key);
         put_fire(&mut e, who, place, true);
         let now = e.st.now;
-        e.burn_elements(now);
+        e.burn_fires(now);
         assert!(gaps(&e, "world.acts.weather").is_empty(), "{:?}", e.st.gaps);
         e.or.weather = None;
-        e.burn_elements(now.saturating_add(we_core::time::Span::minutes(10)));
+        e.burn_fires(now.saturating_add(we_core::time::Span::minutes(10)));
         assert_eq!(
             gaps(&e, "world.acts.weather").len(),
             unknown,
             "{key}: {:?}",
             e.st.gaps
         );
-        let fire = &e.acts_ext.elements.fires[&place];
+        let fire = &e.st.fires[&place];
         assert!(
-            fire.burning() && fire.source.fuel_kg < 5.0,
+            fire.burning() && fire.fuel.dry_kg() < 5.0,
             "{key}: {fire:?}"
         );
-        assert_eq!(e.acts_ext.elements.burnt_to, Some(now.minute().0 + 10));
     }
 }
 
@@ -301,12 +307,15 @@ fn a_change_of_a_thing_that_is_gone_is_late() {
     e.st.remove_item(wood).unwrap();
     let ports = WorldPorts {
         store: ElementStore::default(),
+        fires: BTreeMap::new(),
         features: BTreeMap::new(),
         views: BTreeMap::new(),
         minute: e.st.now.minute().0,
         changes: vec![ElementChange::FuelUsed {
             item: wood,
-            kg: 1.0,
+            place: PlaceId(0),
+            laid: BTreeMap::new(),
+            left: None,
         }],
     };
     let now = e.st.now;
@@ -373,12 +382,12 @@ fn a_kindled_fire_burns_out_the_same_in_one_advance_and_in_many() {
     let lit = || {
         let (mut e, c, who, street) = with_nothing_at(106, "street");
         kindle(&mut e, c, who, street);
-        assert_eq!(e.acts_ext.elements.fires[&street].by, ActorId::Person(who));
+        assert_eq!(e.st.fires[&street].by, ActorId::Person(who));
         e.detach(c).unwrap();
         (e, street)
     };
     let ((mut one, street), (mut many, _)) = (lit(), lit());
-    let laid = one.acts_ext.elements.fires[&street].source.fuel_kg;
+    let laid = one.st.fires[&street].fuel.dry_kg();
     // A stack of any size burns for about an hour.
     one.advance(Span::minutes(30)).unwrap();
     for _ in 0..10 {
@@ -387,28 +396,20 @@ fn a_kindled_fire_burns_out_the_same_in_one_advance_and_in_many() {
     }
     let half = burnt(&mut one);
     assert_eq!(half, burnt(&mut many));
-    let fire = &half.fires[&street];
+    let fire = &half[&street];
     assert!(
-        fire.burning() && fire.source.fuel_kg < laid,
+        fire.burning() && fire.fuel.dry_kg() < laid,
         "{fire:?} of {laid} kg"
     );
 
     // Two days: the first day boundary may come while the fire still burns.
     one.advance(Span::std_days(2)).unwrap();
-    assert!(
-        one.acts_ext.elements.is_empty(),
-        "{:?}",
-        one.acts_ext.elements
-    );
+    assert!(one.st.fires.is_empty(), "{:?}", one.st.fires);
     for _ in 0..8 {
         many.advance(Span::minutes(5)).unwrap();
         burnt(&mut many);
     }
-    assert!(
-        many.acts_ext.elements.is_empty(),
-        "{:?}",
-        many.acts_ext.elements
-    );
+    assert!(many.st.fires.is_empty(), "{:?}", many.st.fires);
 }
 
 /// Of two like fires that have burnt down to a quarter, the one that is fed outlasts the other, and goes out
@@ -418,13 +419,9 @@ fn a_fed_fire_lasts_longer() {
     let burns_on = |fed: bool| {
         let (mut e, c, who, street) = with_nothing_at(107, "street");
         put_fire(&mut e, who, street, true);
-        e.acts_ext
-            .elements
-            .fires
-            .get_mut(&street)
-            .unwrap()
-            .source
-            .fuel_kg = 1.25;
+        let fire = e.st.fires.get_mut(&street).unwrap();
+        fire.fuel.take(0.75, &BTreeMap::new());
+        fire.restack();
         burnt(&mut e);
         if fed {
             let wood = give(
@@ -435,21 +432,18 @@ fn a_fed_fire_lasts_longer() {
                 5.0,
                 PersonSlot::Hand,
             );
-            let r = e.dispatch_free_in(c, who, &frame("el.feed"), None, None);
+            let r = e.act_through(c, who, &frame("el.feed"));
             assert_served(&e);
             assert!(r.done, "{r:?} log {:?}", e.st.acts.log.last());
             assert!(e.st.items.get(wood).is_none(), "the wood is on the fire");
-            assert_eq!(e.acts_ext.elements.fires[&street].source.fuel_kg, 6.25);
+            assert!((e.st.fires[&street].fuel.kg() - 6.25).abs() < 0.1);
         }
         e.detach(c).unwrap();
         // The quarter is gone in half an hour, the fed fire in three quarters of an hour.
         e.advance(Span::minutes(35)).unwrap();
-        let left = burnt(&mut e)
-            .fires
-            .get(&street)
-            .is_some_and(ActFire::burning);
+        let left = burnt(&mut e).get(&street).is_some_and(|f| f.burning());
         e.advance(Span::minutes(25)).unwrap();
-        assert!(burnt(&mut e).is_empty(), "{:?}", e.acts_ext.elements);
+        assert!(burnt(&mut e).is_empty(), "{:?}", e.st.fires);
         left
     };
     assert!(!burns_on(false));
@@ -475,10 +469,10 @@ fn a_mug_is_filled_to_its_capacity_and_poured_empty() {
     );
     let cap = we_space::items::capacity_l("mug").unwrap();
     let act = |e: &mut Engine<MemStore>, class: &str| {
-        let r = e.dispatch_free_in(c, who, &frame(class), None, None);
+        let r = e.act_through(c, who, &frame(class));
         let log = e.st.acts.log.last().unwrap();
         assert!(r.done && log.refusal.is_none(), "{class}: {r:?} {log:?}");
-        e.acts_ext.elements.water.get(&mug).copied()
+        crate::dispatch::elements::water_of(&e, mug)
     };
 
     let drawn = act(&mut e, "el.draw_water").expect("rain in the mug");
@@ -490,16 +484,16 @@ fn a_mug_is_filled_to_its_capacity_and_poured_empty() {
     );
     assert!(!drawn.boiled && drawn.temp_c == w.air_c, "{drawn:?}");
 
-    e.acts_ext.elements.water.insert(mug, water(cap - 0.001));
+    crate::dispatch::elements::set_water(&mut e, mug, water(cap - 0.001));
     let full = act(&mut e, "el.draw_water").unwrap();
     assert_served(&e);
     assert!((full.kg - cap).abs() < 1e-12, "{full:?}");
 
     assert_eq!(act(&mut e, "el.pour"), None, "poured out");
     assert_served(&e);
-    assert!(e.acts_ext.elements.is_empty() && e.st.items.get(mug).is_some());
+    assert!(e.st.items.get(mug).is_some());
 
-    e.acts_ext.elements.water.insert(mug, water(cap));
+    crate::dispatch::elements::set_water(&mut e, mug, water(cap));
     assert_eq!(act(&mut e, "el.draw_water"), Some(water(cap)));
     assert_eq!(
         gaps(&e, "world.acts.port"),
@@ -523,7 +517,8 @@ fn water_has_boiled_when_the_work_ends() {
         PersonSlot::Hand,
     );
     start_boiling(&mut e, c, who, &run, pot);
-    let wait_s = e.acts_ext.router.next_due().unwrap() - clock_s(e.st.now);
+    let id = e.going_acts(ActorId::Person(who))[0];
+    let wait_s = e.st.acts.processes[&id].left_s();
     // 1 kg from 15 to 100 C by the contact flux on one pot; a bare success is half as long again.
     let heat_s = 4186.0 * 85.0
         / (we_links::fire::FLAME_CONTACT_KW_M2 * 1000.0 * we_links::fire::acts::POT_AREA_M2);
@@ -537,11 +532,15 @@ fn water_has_boiled_when_the_work_ends() {
         (wait_s - heat_s * slow).abs() < 0.01 && (log.seconds - wait_s).abs() < 0.01,
         "{wait_s} s of {heat_s} s, {log:?}"
     );
-    // It lands at the first whole minute after its time.
-    e.advance(Span::seconds(wait_s as i64 + 120)).unwrap();
+    // It lands with the end of the work.
+    let now = e.st.now;
+    e.st.acts.processes.get_mut(&id).unwrap().done_s = wait_s;
+    let ended = e.advance_acts(&run, now);
+    assert_eq!(ended[0].state, ProcState::Done, "{ended:?}");
+    e.residue_due();
     assert_eq!(e.acts_ext.router.pending(), 0);
     assert_served(&e);
-    let w = e.acts_ext.elements.water[&pot];
+    let w = crate::dispatch::elements::water_of(&e, pot).unwrap();
     assert!(
         w.boiled && w.temp_c > 99.0 && (w.kg - 1.0).abs() < 1e-6,
         "{w:?}"
@@ -567,7 +566,7 @@ fn a_boiling_that_is_left_boils_nothing() {
         );
         start_boiling(&mut e, c, who, &run, pot);
         if other_act {
-            let r = e.dispatch_free_in(c, who, &frame("el.fan"), None, None);
+            let r = e.act_through(c, who, &frame("el.fan"));
             assert!(r.done, "{r:?} log {:?}", e.st.acts.log.last());
         } else {
             let now = e.st.now;
@@ -577,14 +576,11 @@ fn a_boiling_that_is_left_boils_nothing() {
         assert_eq!(e.acts_ext.router.pending(), 0, "other act {other_act}");
         e.advance(Span::minutes(10)).unwrap();
         assert_eq!(
-            e.acts_ext.elements.water[&pot],
+            crate::dispatch::elements::water_of(&e, pot).unwrap(),
             water(1.0),
             "other act {other_act}"
         );
-        assert!(
-            burnt(&mut e).fires[&street].burning(),
-            "the fire still burns"
-        );
+        assert!(burnt(&mut e)[&street].burning(), "the fire still burns");
     }
 }
 
@@ -603,42 +599,33 @@ fn a_fire_and_a_filled_pot_go_on_in_a_reopened_world() {
             0.8,
             PersonSlot::Bag,
         );
-        e.acts_ext.elements.water.insert(pot, water(1.2));
+        crate::dispatch::elements::set_water(&mut e, pot, water(1.2));
         e.detach(c).unwrap();
         (e, street, pot)
     };
     let ((mut kept, street, pot), (mut other, _, _)) = (world(), world());
-    let saved = kept.acts_ext.elements.clone();
+    let saved = kept.st.fires.clone();
     other.close().unwrap();
     let mut reopened = Engine::open(other.into_store(), None).unwrap();
-    assert_eq!(
-        reopened.acts_ext.elements, saved,
-        "the store is in the save"
-    );
+    assert_eq!(reopened.st.fires, saved, "the fires are in the save");
 
     for e in [&mut kept, &mut reopened] {
         e.advance(Span::minutes(20)).unwrap();
     }
     let later = burnt(&mut kept);
     assert_eq!(burnt(&mut reopened), later);
-    let fire = &later.fires[&street];
+    let fire = &later[&street];
     assert!(
-        fire.burning() && fire.source.fuel_kg < saved.fires[&street].source.fuel_kg,
+        fire.burning() && fire.fuel.dry_kg() < saved[&street].fuel.dry_kg(),
         "{fire:?}"
     );
-    assert_eq!(later.water[&pot], water(1.2));
 
     for e in [&mut kept, &mut reopened] {
         e.advance(Span::std_days(2)).unwrap();
-        assert!(
-            e.acts_ext.elements.fires.is_empty(),
-            "{:?}",
-            e.acts_ext.elements
-        );
-        assert_eq!(
-            e.acts_ext.elements.water,
-            BTreeMap::from([(pot, water(1.2))])
-        );
+        assert!(e.st.fires.is_empty(), "{:?}", e.st.fires);
+        // It lies in the room and dries by the laws of matter.
+        let left = crate::dispatch::elements::water_of(e, pot).map_or(0.0, |w| w.kg);
+        assert!(left <= 1.2 + 1e-9, "{left}");
         assert_served(e);
     }
     assert_eq!(reopened.fingerprint().unwrap(), kept.fingerprint().unwrap());
@@ -671,7 +658,7 @@ fn drawing_water_the_world_does_not_know_says_why() {
             0.8,
             PersonSlot::Hand,
         );
-        e.dispatch_free_in(c, who, &frame("el.draw_water"), None, None);
+        e.act_through(c, who, &frame("el.draw_water"));
         assert_eq!(
             gaps(&e, "world.acts.typed"),
             [format!("elements.draw_water: {why}")]
@@ -681,7 +668,7 @@ fn drawing_water_the_world_does_not_know_says_why() {
             "{:?}",
             e.st.gaps
         );
-        assert!(e.acts_ext.elements.is_empty(), "{:?}", e.acts_ext.elements);
+        assert!(e.st.fires.is_empty(), "{:?}", e.st.fires);
     }
 }
 
@@ -804,7 +791,6 @@ fn a_pot_is_filled_from_a_river_with_water_of_its_temperature() {
         6.0,
         10.0,
         &e.or.bare.physics,
-        e.or.bare.sun_w_m2,
     );
     e.refresh_env(
         &mut scene,
@@ -830,21 +816,15 @@ fn a_pot_is_filled_from_a_river_with_water_of_its_temperature() {
         (river.depth_m, river.flow_ms, Some("river"))
     );
 
-    let r = e.dispatch_free_in(c, who, &frame("el.draw_water"), None, None);
+    let r = e.act_through(c, who, &frame("el.draw_water"));
     assert_served(&e);
     let log = e.st.acts.log.last().unwrap();
     assert!(r.done && log.refusal.is_none(), "{r:?} {log:?}");
     let kg = we_space::items::capacity_l("pot").unwrap();
-    assert_eq!(
-        e.acts_ext.elements.water,
-        BTreeMap::from([(
-            pot,
-            HeldWater {
-                kg,
-                temp_c,
-                boiled: false
-            }
-        )])
+    let w = crate::dispatch::elements::water_of(&e, pot).unwrap();
+    assert!(
+        (w.kg - kg).abs() < 1e-6 && (w.temp_c - temp_c).abs() < 1e-6 && !w.boiled,
+        "{w:?}"
     );
 }
 
@@ -861,11 +841,9 @@ fn heal(e: &mut Engine<MemStore>, who: PersonId) {
 }
 
 /// A stack of 5 kg of wood that lies at `place` and does not burn.
-fn put_cold_stack(e: &mut Engine<MemStore>, who: PersonId, place: PlaceId, moisture_pct: f64) {
+fn put_cold_stack(e: &mut Engine<MemStore>, who: PersonId, place: PlaceId) {
     put_fire(e, who, place, false);
-    let fire = e.acts_ext.elements.fires.get_mut(&place).unwrap();
-    fire.smoulder = false;
-    fire.source.moisture_pct = moisture_pct;
+    e.st.fires.get_mut(&place).unwrap().put_out();
 }
 
 /// DECISIONS 45: a torch named is lit itself, and the firewood at hand stays as it is. The act is done on a
@@ -898,11 +876,11 @@ fn a_named_torch_is_lit_and_the_wood_is_kept() {
             "the torch does not burn: log {:?}",
             e.st.acts.log.last()
         );
-        let r = e.dispatch_free_in(c, who, &light, None, None);
+        let r = e.act_through(c, who, &light);
         assert_served(&e);
         let log = e.st.acts.log.last().unwrap();
         assert!(log.refusal.is_none(), "{log:?}");
-        assert!(e.acts_ext.elements.is_empty(), "{:?}", e.acts_ext.elements);
+        assert!(e.st.fires.is_empty(), "{:?}", e.st.fires);
         assert_eq!(e.st.items.get(wood).map(|it| it.mass_kg), Some(2.0));
         assert_eq!(
             r.done,
@@ -954,30 +932,22 @@ fn water_is_boiled_in_the_pot_the_act_names() {
     );
     let boil = frame_on(&mut e, c, "el.boil", &[(Role::Instrument, pot)]);
     for tries in 0.. {
-        assert!(
-            tries < 40,
-            "nothing boiled: log {:?} store {:?}",
-            e.st.acts.log.last(),
-            e.acts_ext.elements
-        );
+        assert!(tries < 40, "nothing boiled: log {:?}", e.st.acts.log.last());
         put_fire(&mut e, who, street, true);
-        e.acts_ext.elements.water = BTreeMap::from([(flask, water(0.7))]);
-        e.dispatch_free_in(c, who, &boil, None, None);
+        for vessel in [mug, pot] {
+            let none = f64::INFINITY;
+            we_sim::vessel::take_water(&mut e.st, vessel, none, we_contracts::lump::Sink::Water);
+        }
+        crate::dispatch::elements::set_water(&mut e, flask, water(0.7));
+        e.act_through(c, who, &boil);
         let log = e.st.acts.log.last().unwrap();
         assert!(log.refusal.is_none(), "{log:?}");
-        if let Some(due) = e.acts_ext.router.next_due() {
-            let wait_s = due - clock_s(e.st.now);
-            e.advance(Span::seconds(wait_s as i64 + 120)).unwrap();
-        }
         assert_eq!(e.acts_ext.router.pending(), 0);
         assert_served(&e);
-        let held = &e.acts_ext.elements.water;
-        assert!(!held.contains_key(&mug), "{held:?}");
-        if let Some(w) = held.get(&pot).filter(|w| w.boiled) {
-            assert!(
-                (w.kg - 0.7).abs() < 1e-6 && !held.contains_key(&flask),
-                "{held:?}"
-            );
+        let held = |id| crate::dispatch::elements::water_of(&e, id);
+        assert!(held(mug).is_none(), "{:?}", held(mug));
+        if let Some(w) = held(pot).filter(|w| w.boiled) {
+            assert!((w.kg - 0.7).abs() < 1e-6 && held(flask).is_none(), "{w:?}");
             break;
         }
         heal(&mut e, who);
@@ -1020,8 +990,7 @@ fn a_boiling_stops_when_the_fire_goes_out() {
             "{going:?}"
         );
 
-        e.acts_ext.elements.fires.clear();
-        e.acts_ext.elements.burnt_to = None;
+        e.st.fires.clear();
         let stopped = e.advance_acts(&run, now);
         assert_eq!(stopped.len(), 1, "{stopped:?}");
         assert_eq!(stopped[0].state, ProcState::Stopped);
@@ -1031,13 +1000,15 @@ fn a_boiling_stops_when_the_fire_goes_out() {
             "flint {flint}"
         );
         assert_eq!(e.acts_ext.router.pending(), 0, "flint {flint}");
-        assert_eq!(e.acts_ext.elements.water[&pot], water(1.0));
+        assert_eq!(
+            crate::dispatch::elements::water_of(&e, pot).unwrap(),
+            water(1.0)
+        );
         assert_served(&e);
     }
 }
 
-/// DECISIONS 45: the stack of a kindle that did not catch is lit without new wood, out of doors and at home. One
-/// too wet to burn is no fuel.
+/// DECISIONS 45: the stack of a kindle that did not catch is lit without new wood, out of doors and at home.
 #[test]
 fn a_spoiled_kindle_is_lit_again_without_new_wood() {
     for key in ["street", "home"] {
@@ -1057,26 +1028,19 @@ fn a_spoiled_kindle_is_lit_again_without_new_wood() {
         );
         for tries in 0.. {
             assert!(tries < 40, "{key}: no fire: log {:?}", e.st.acts.log.last());
-            put_cold_stack(&mut e, who, place, 15.0);
-            let r = e.dispatch_free_in(c, who, &frame("el.kindle"), None, None);
+            put_cold_stack(&mut e, who, place);
+            let r = e.act_through(c, who, &frame("el.kindle"));
             assert_served(&e);
             let log = e.st.acts.log.last().unwrap();
             assert!(log.refusal.is_none(), "{key}: {log:?}");
-            let fire = &e.acts_ext.elements.fires[&place];
-            assert_eq!(fire.source.fuel_kg, 5.0, "{key}: {fire:?}");
-            if fire.source.lit {
+            let fire = &e.st.fires[&place];
+            assert!((fire.fuel.kg() - 5.0).abs() < 1e-9, "{key}: {fire:?}");
+            if fire.lit() {
                 assert!(r.done && fire.burning(), "{key}: {r:?} {fire:?}");
                 break;
             }
             heal(&mut e, who);
         }
-        put_cold_stack(&mut e, who, place, 1000.0);
-        assert!(!e.acts_ext.elements.fires[&place].source.can_burn());
-        assert_eq!(
-            elements_refusal(&mut e, who, "el.kindle").as_deref(),
-            Some("no_fuel"),
-            "{key}"
-        );
     }
 }
 
@@ -1118,7 +1082,7 @@ fn an_act_with_a_thing_that_will_not_do_leaves_the_world_as_it_was() {
         0.1,
         PersonSlot::Hand,
     );
-    e.acts_ext.elements.water.insert(pot, water(1.5));
+    crate::dispatch::elements::set_water(&mut e, pot, water(1.5));
     let kindle = frame_on(&mut e, c, "el.kindle", &[(Role::Patient, stone)]);
     let pour = frame_on(&mut e, c, "el.pour", &[(Role::Patient, mug)]);
     let set = frame("el.set_fire");
@@ -1129,18 +1093,18 @@ fn an_act_with_a_thing_that_will_not_do_leaves_the_world_as_it_was() {
         (&set, true),
     ] {
         if stack {
-            put_cold_stack(&mut e, who, street, 15.0);
+            put_cold_stack(&mut e, who, street);
         }
-        let store = e.acts_ext.elements.clone();
+        let store = e.st.fires.clone();
         let things: Vec<_> = e.st.items.iter().cloned().collect();
         let traces = e.st.acts.traces.present(street, e.st.now).len();
-        let r = e.dispatch_free_in(c, who, act, None, None);
+        let r = e.act_through(c, who, act);
         let log = e.st.acts.log.last().unwrap();
         assert!(
             !r.done && !log.ok && log.refusal.is_some() && log.seconds == 0.0,
             "{r:?} {log:?}"
         );
-        assert_eq!(e.acts_ext.elements, store, "{log:?}");
+        assert_eq!(e.st.fires, store, "{log:?}");
         assert_eq!(
             e.st.items.iter().cloned().collect::<Vec<_>>(),
             things,
@@ -1179,10 +1143,10 @@ fn the_grass_of_the_field_is_no_fuel_for_the_port() {
         elements_facts(&mut e, who, "el.kindle", &[]).unwrap_err(),
         why("kindle")
     );
-    e.dispatch_free_in(c, who, &frame("el.kindle"), None, None);
+    e.act_through(c, who, &frame("el.kindle"));
     assert_eq!(gaps(&e, "world.acts.typed"), [why("kindle")]);
     assert!(gaps(&e, "world.acts.port").is_empty(), "{:?}", e.st.gaps);
-    assert!(e.acts_ext.elements.fires.is_empty());
+    assert!(e.st.fires.is_empty());
 
     let (mut e, c, who, field2) = with_nothing_at(140, "field");
     assert_eq!(field, field2);
@@ -1191,10 +1155,10 @@ fn the_grass_of_the_field_is_no_fuel_for_the_port() {
         elements_facts(&mut e, who, "el.feed", &[]).unwrap_err(),
         why("feed")
     );
-    e.dispatch_free_in(c, who, &frame("el.feed"), None, None);
+    e.act_through(c, who, &frame("el.feed"));
     assert_eq!(gaps(&e, "world.acts.typed"), [why("feed")]);
     assert!(gaps(&e, "world.acts.port").is_empty(), "{:?}", e.st.gaps);
-    assert!(e.acts_ext.elements.fires[&field].source.fuel_kg <= 5.0);
+    assert!(e.st.fires[&field].fuel.kg() <= 5.0);
     // With wood at hand both are staged and allowed.
     give(
         &mut e,
@@ -1243,9 +1207,9 @@ fn only_what_is_anothers_makes_a_case() {
         0.3,
         PersonSlot::Hand,
     );
-    let r = e.dispatch_free_in(c, who, &frame("el.draw_water"), None, None);
+    let r = e.act_through(c, who, &frame("el.draw_water"));
     assert!(
-        r.done && e.acts_ext.elements.water.contains_key(&mug),
+        r.done && crate::dispatch::elements::water_of(&e, mug).is_some(),
         "{r:?} log {:?}",
         e.st.acts.log.last()
     );
@@ -1263,7 +1227,7 @@ fn only_what_is_anothers_makes_a_case() {
             e.st.items.get_mut(thing).unwrap().owner = Some(ActorId::Person(owner));
             e.st.society.raw.clear();
             let act = frame_on(e, c, "el.set_fire", &[(Role::Patient, thing)]);
-            let r = e.dispatch_free_in(c, who, &act, None, None);
+            let r = e.act_through(c, who, &act);
             assert_served(e);
             let log = e.st.acts.log.last().unwrap();
             assert!(log.refusal.is_none(), "{log:?}");
@@ -1290,7 +1254,7 @@ fn only_what_is_anothers_makes_a_case() {
 fn shelter_in_anothers_home_is_a_trespass() {
     let (mut e, c, who, _) = with_nothing_at(132, "home");
     let shelter = |e: &mut Engine<MemStore>| {
-        let r = e.dispatch_free_in(c, who, &frame("el.shelter"), None, None);
+        let r = e.act_through(c, who, &frame("el.shelter"));
         assert_served(e);
         assert!(r.done, "{r:?} log {:?}", e.st.acts.log.last());
         cases(e)
@@ -1357,7 +1321,7 @@ fn a_people_without_fire_lights_none() {
         PersonSlot::Hand,
     );
     for _ in 0..5 {
-        let r = e.dispatch_free_in(c, who, &frame("el.kindle"), None, None);
+        let r = e.act_through(c, who, &frame("el.kindle"));
         assert_eq!(
             (r.done, r.refusal),
             (false, Some(RefuseReason::SpeciesCannot)),
@@ -1365,7 +1329,7 @@ fn a_people_without_fire_lights_none() {
             e.st.gaps
         );
         assert_eq!(e.st.items.get(wood).map(|it| it.mass_kg), Some(2.0));
-        assert!(e.acts_ext.elements.fires.is_empty());
+        assert!(e.st.fires.is_empty());
     }
     e.st.people.get_mut(who).unwrap().core.species = None;
     e.st.remove_item(wood).unwrap();

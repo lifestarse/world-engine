@@ -2,7 +2,7 @@
 //! and shelter.
 //!
 //! What the world knows: the body of the actor and the things he holds or has at hand (with the water in his
-//! vessels, `ElementStore.water`), the fire an act lit at his place (`ElementStore.fires`), the shelters built
+//! vessels, `we_sim::vessel`), the fire of his place (`WorldState::fires`), the shelters built
 //! at a place (`LinkWorldData.features`), the weather, the light, the kind of the place and, with a planet
 //! model, the depth and flow of the water at a water place.
 //!
@@ -10,14 +10,13 @@
 //! beyond what the snowpack of the site and the weather of the last hours tell (`Engine::act_outside`),
 //! the temperature of open water (the ports read it from the weather history, the facts do not), cover at a
 //! place that states none and has no finished shelter, the water supply of a building, the fuel that lies at
-//! a place (branches, grass, leaves), and the fires a scene derives for a room (`NO_HEARTH`). Such a fact is
+//! a place (branches, grass, leaves), and the ovens and ranges of a building (`NO_HEARTH`). Such a fact is
 //! never replaced by a default. The act is judged with the unknown facts at their best (`unknown`): if it
 //! could be done then, its outcome hangs on what nobody knows, and it is not staged; if it is refused even
 //! so, the refusal is certain and the act is staged to be refused.
-use super::elements::{shelter_share, too_wet};
-use super::typed::{fires_unknown, soil_of, usable_hands, NotStaged, Seen, NO_HEARTH};
+use super::elements::shelter_share;
+use super::typed::{soil_of, usable_hands, NotStaged, Seen, NO_HEARTH};
 use crate::engine::Engine;
-use crate::places::site_graph;
 use crate::surround;
 use we_acts::Facts;
 use we_acts_material::craft::CraftActor;
@@ -31,7 +30,7 @@ use we_contracts::scales::{ItemState, PersonSlot, Role, Surface};
 use we_contracts::space::Place;
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::record::EventStore;
-use we_links::fire::acts::FIRE_MIN_O2_BAR;
+use we_sim::fires::{fire_at, flame_lives, too_wet};
 
 /// What a broken thing still is: stuff to burn, eat, heat or dry. It is no tool, no vessel and no cover.
 const BROKEN_KEEPS: [&str; 8] = [
@@ -68,7 +67,7 @@ pub(super) fn water_near(pl: &Place, in_water: bool) -> Option<String> {
 
 /// What the world does not know about the surroundings of an act.
 struct Gaps {
-    /// Fires a scene would derive for the place.
+    /// The place may have a fire the world does not know.
     fires: bool,
     /// Depth and flow of the open water here.
     flow: bool,
@@ -399,7 +398,7 @@ impl<S: EventStore> Engine<S> {
             }
             let x = el_item(
                 &s,
-                self.acts_ext.elements.water.get(&s.item.id).map(|w| w.kg),
+                we_sim::vessel::water_in(&self.st, s.item.id).map(|w| w.kg),
             );
             if x.in_hand {
                 f.held.push(x);
@@ -422,12 +421,7 @@ impl<S: EventStore> Engine<S> {
                 .collect()
             }
             _ => {
-                let fire = self
-                    .acts_ext
-                    .elements
-                    .fires
-                    .get(&here)
-                    .filter(|x| x.burning());
+                let fire = fire_at(&self.st, here).filter(|x| x.burning());
                 fire.map(|x| ElFire {
                     id: at.clone(),
                     lit: x.lit(),
@@ -472,7 +466,7 @@ impl<S: EventStore> Engine<S> {
             }
         };
         if !indoors && DIGS.contains(&key) {
-            let frost_m = self.frost_m(site, self.st.now);
+            let frost_m = we_sim::burial::frost_m(&self.st, &self.or, site, self.st.now);
             f.frozen_ground = frost_m.map(|m| m > FROST_HINDERS_M);
         }
         f.env.surface = surface.map(str::to_string);
@@ -493,33 +487,18 @@ impl<S: EventStore> Engine<S> {
             .get(site)
             .and_then(|s| self.or.place(&self.st, s.lat, s.lon, self.st.now))
             .ok_or_else(|| err("the air pressure is unknown"))?;
-        f.o2_ok = air.o2_bar >= FIRE_MIN_O2_BAR;
-        // The home of the people who live there: his own when he is one of them, else the first of them by id.
-        // An offence and its victim are stored, so the residents come from the saved state: `Engine.graphs`
-        // still has those who died since it was built. Water houses nobody.
-        let homes = site_graph(&self.st, site, false).home_of;
-        let owner_at = |place: PlaceId| {
-            if homes.get(&person) == Some(&place) {
-                return Some(me);
-            }
-            homes
-                .iter()
-                .find(|(_, p)| **p == place)
-                .map(|(who, _)| ActorId::Person(*who))
-        };
+        f.o2_ok = flame_lives(air.o2_bar);
+        let owner_at = |place: PlaceId| self.ground_owner(person, site, place, false);
         f.place_owner = owner_at(here);
         f.dest_owner = match frame.roles.get("destination") {
             Some(TargetRef::Place(to)) if *to != here => owner_at(*to),
             _ => None,
         };
-        // The stack an act laid here and that does not burn.
-        let laid = self
-            .acts_ext
-            .elements
-            .fires
-            .get(&here)
-            .filter(|x| x.can_be_lit());
+        // The stack that is laid here, cold or down to its embers.
+        let laid = fire_at(&self.st, here).filter(|x| x.can_be_lit());
         f.laid_fuel = laid.is_some();
+        f.house_burns = key == "set_fire"
+            && we_sim::hazards::can_burn_house(&self.st, &self.or, site, here, self.st.now).is_ok();
         // The walk to another place is part of the act (s12 3.5.2).
         if matches!(key, "carry_fire" | "carry_water" | "shelter") {
             if let Some(TargetRef::Place(to)) = frame.roles.get("destination").filter(|d| **d != at)
@@ -586,7 +565,7 @@ impl<S: EventStore> Engine<S> {
         f.load_ok = load_ok;
 
         let gaps = Gaps {
-            fires: fires_unknown(facts),
+            fires: self.fires_unknown(person, facts),
             flow,
             in_water,
             cover: !indoors && pl.cover.is_none() && !built(here),
@@ -652,7 +631,7 @@ mod tests {
                 .insert(Role::Destination, EntityRef::Place(Handle(h)));
         }
         e.st.society.raw.clear();
-        let r = e.dispatch_free_in(c, who, &act, None, None);
+        let r = e.act_through(c, who, &act);
         assert!(gaps(e, "world.acts.typed").is_empty(), "{:?}", e.st.gaps);
         assert!(r.done, "{r:?} log {:?}", e.st.acts.log.last());
         e.st.society
@@ -704,7 +683,7 @@ mod tests {
         let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Place(field));
         act.roles
             .insert(Role::Destination, EntityRef::Place(Handle(h)));
-        e.dispatch_free_in(c, who, &act, None, None);
+        e.act_through(c, who, &act);
         assert_eq!(
             gaps(&e, "world.acts.typed"),
             [format!("elements.shelter: {NO_COVER}")]

@@ -42,7 +42,7 @@ pub(super) fn social_mood_and_tie_rows_reach_the_mind() {
     );
     // REQ-ACTS-2: a thing given up with no new owner loses its owner on the item record.
     let me = ActorId::Person(a);
-    let place = e.st.whereabouts.place_of(me).unwrap();
+    let place = e.st.whereabouts.bound_for(me).unwrap();
     let floor = we_contracts::items::ItemAt::Place {
         slot: we_contracts::scales::PlaceSlot::Place,
         holder: place,
@@ -152,7 +152,7 @@ pub(super) fn only_a_gift_of_an_own_thing_changes_its_owner() {
             .map(ActorId::Person)
             .collect();
     let (to, third) = (others[0], others[1]);
-    let here = e.st.whereabouts.place_of(me).unwrap();
+    let here = e.st.whereabouts.bound_for(me).unwrap();
     assert!(crate::engine::put(&mut e.st, to, here));
     for (class, owner, after) in [
         ("things_exchange.gift", me, to),
@@ -170,7 +170,7 @@ pub(super) fn only_a_gift_of_an_own_thing_changes_its_owner() {
         f.roles
             .insert(Role::Recipient, EntityRef::Stranger(Handle(h)));
         f.due_days = (class == "things_exchange.lend").then_some(3);
-        let r = e.dispatch_free_in(c, who, &f, None, None);
+        let r = e.act_through(c, who, &f);
         let refused = class == "things_exchange.gift" && owner != me;
         let why = refused.then_some(we_contracts::scales::RefuseReason::ThingUnfit);
         assert_eq!(
@@ -250,7 +250,7 @@ pub(super) fn the_stake_of_a_game_goes_to_the_winner() {
             let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Actor(to));
             f.roles
                 .insert(Role::Recipient, EntityRef::Stranger(Handle(h)));
-            let r = e.dispatch_free_in(c, who, &f, None, None);
+            let r = e.act_through(c, who, &f);
             assert!(
                 e.st.acts.log.last().is_some_and(|l| l.ok),
                 "the game was played: {r:?} log {:?} gaps {:?}",
@@ -301,7 +301,7 @@ pub(super) fn buying_brings_the_thing_and_negotiating_does_not() {
     let me = ActorId::Person(who);
     let other = e.st.people.keys().find(|p| *p != who).unwrap();
     let seller = ActorId::Person(other);
-    let place = e.st.whereabouts.place_of(me).unwrap();
+    let place = e.st.whereabouts.bound_for(me).unwrap();
     assert!(crate::engine::put(&mut e.st, seller, place));
     empty_hands(&mut e, other);
     set_cash(&mut e, who, 1000);
@@ -325,7 +325,7 @@ pub(super) fn buying_brings_the_thing_and_negotiating_does_not() {
             (f.topic, f.due_days) = (Some("things_exchange.gift".into()), Some(2));
         }
         for _ in 0..40 {
-            let r = e.dispatch_free_in(c, who, &f, None, None);
+            let r = e.act_through(c, who, &f);
             let it = e.st.items.get(soap).unwrap();
             let now = (it.at.clone(), it.owner);
             if r.done {
@@ -380,7 +380,7 @@ pub(super) fn a_purchase_from_nobody_is_refused() {
             .map(ActorId::Person)
             .collect();
     let (seller, third) = (others[0], others[1]);
-    let place = e.st.whereabouts.place_of(me).unwrap();
+    let place = e.st.whereabouts.bound_for(me).unwrap();
     let stall = ItemAt::Place {
         slot: PlaceSlot::Place,
         holder: place,
@@ -409,7 +409,7 @@ pub(super) fn a_purchase_from_nobody_is_refused() {
         (it.at, it.owner) = (stall.clone(), Some(owner));
         let mut f = frame_on(&mut e, c, "things_exchange.buy", &[(Role::Patient, soap)]);
         f.roles.extend(from);
-        let r = e.dispatch_free_in(c, who, &f, None, None);
+        let r = e.act_through(c, who, &f);
         assert_eq!(
             (r.done, r.refusal),
             (false, Some(RefuseReason::ThingNone)),
@@ -434,7 +434,7 @@ pub(super) fn selling_a_thing_of_a_third_person_is_a_theft_from_him() {
     let me = ActorId::Person(who);
     let others: Vec<PersonId> = e.st.people.keys().filter(|p| *p != who).collect();
     let (buyer, third) = (ActorId::Person(others[0]), others[1]);
-    let here = e.st.whereabouts.place_of(me).unwrap();
+    let here = e.st.whereabouts.bound_for(me).unwrap();
     assert!(crate::engine::put(&mut e.st, buyer, here));
     set_cash(&mut e, others[0], 1000);
     let thefts = |e: &Engine<MemStore>| -> Vec<Option<PersonId>> {
@@ -457,7 +457,7 @@ pub(super) fn selling_a_thing_of_a_third_person_is_a_theft_from_him() {
             let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Actor(buyer));
             f.roles
                 .insert(Role::Recipient, EntityRef::Stranger(Handle(h)));
-            if e.dispatch_free_in(c, who, &f, None, None).done {
+            if e.act_through(c, who, &f).done {
                 let it = e.st.items.get(soap).unwrap();
                 assert_eq!(
                     (&it.at, it.owner),
@@ -507,7 +507,7 @@ pub(super) fn handing_a_thing_to_its_owner_is_no_theft() {
         let c = e.attach(who, ControlMode::External).unwrap();
         let others: Vec<PersonId> = e.st.people.keys().filter(|p| *p != who).collect();
         let (owner, stranger) = (others[0], others[1]);
-        let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+        let here = e.st.whereabouts.bound_for(ActorId::Person(who)).unwrap();
         for p in [owner, stranger] {
             assert!(crate::engine::put(&mut e.st, ActorId::Person(p), here));
             empty_hands(&mut e, p);
@@ -527,7 +527,7 @@ pub(super) fn handing_a_thing_to_its_owner_is_no_theft() {
                     .handle(HKey::Actor(ActorId::Person(to)));
                 f.roles
                     .insert(Role::Recipient, EntityRef::Stranger(Handle(h)));
-                let done = e.dispatch_free_in(c, who, &f, None, None).done;
+                let done = e.act_through(c, who, &f).done;
                 let taken = ItemAt::Person {
                     slot: PersonSlot::Hand,
                     holder: ActorId::Person(to),
@@ -597,7 +597,7 @@ pub(super) fn a_mended_thing_is_whole() {
             "craft.repair",
             &[(Role::Patient, rope), (Role::Instrument, knife)],
         );
-        let r = e.dispatch_free_in(c, who, &f, None, None);
+        let r = e.act_through(c, who, &f);
         assert!(gaps(&e, "world.acts.typed").is_empty(), "{:?}", e.st.gaps);
         if r.done {
             break rope;
@@ -627,7 +627,7 @@ pub(super) fn a_mended_thing_is_whole() {
     whole(&e, rope);
 
     let rope = broken(&mut e);
-    let at = e.st.whereabouts.place_of(me).unwrap();
+    let at = e.st.whereabouts.bound_for(me).unwrap();
     let spec = ThingSpec {
         spec: SpecKey::new("thing").unwrap(),
         kind: ItemKind::Misc,
@@ -649,7 +649,7 @@ pub(super) fn a_mended_thing_is_whole() {
         Effect::ItemMade { spec, by: me, at },
     ];
     let now = e.st.now;
-    e.apply_late_contract(&contract, true, now, "t.contract");
+    e.apply_late_contract(&contract, now, "t.contract");
     whole(&e, rope);
     assert!(gaps(&e, "t.contract").is_empty(), "{:?}", e.st.gaps);
 }
@@ -665,7 +665,8 @@ pub(super) fn indoor_air_is_the_dwelling_air() {
         .act_air(who, true)
         .expect("the dwelling air of the bare weather");
     let site = e.st.people.get(who).unwrap().core.site;
-    let room = we_sim::sky::sheltered_env(&e.st, &e.or, site, e.st.now).unwrap();
+    let here = e.here_now(who);
+    let room = we_sim::air::air_at(&e.st, &e.or, site, here, e.st.now).unwrap();
     assert_eq!(Some(inside.0), room.air_c);
     assert_eq!(Some(inside.1 / 100.0), room.rh.map(|h| h.clamp(0.0, 1.0)));
     e.or.weather = None;
@@ -696,7 +697,7 @@ fn two_here(seed: u64) -> (Engine<MemStore>, ControllerId, PersonId, PersonId) {
     let who = e.info().head.unwrap();
     let c = e.attach(who, ControlMode::External).unwrap();
     let other = e.st.people.keys().find(|p| *p != who).unwrap();
-    let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+    let here = e.st.whereabouts.bound_for(ActorId::Person(who)).unwrap();
     assert!(crate::engine::put(&mut e.st, ActorId::Person(other), here));
     for p in [who, other] {
         empty_hands(&mut e, p);
@@ -767,7 +768,7 @@ pub(super) fn buying_soap_pays() {
     );
 
     set_cash(&mut e, who, 2 * price - 1);
-    let r = e.dispatch_free_in(c, who, &buy, None, None);
+    let r = e.act_through(c, who, &buy);
     assert_eq!(
         (r.done, r.refusal),
         (false, Some(RefuseReason::CostMoney)),
@@ -777,7 +778,7 @@ pub(super) fn buying_soap_pays() {
     assert_eq!((cash(&e, seller), soap_of(&e, seller)), (0, 2));
 
     set_cash(&mut e, who, 100);
-    let r = e.dispatch_free_in(c, who, &buy, None, None);
+    let r = e.act_through(c, who, &buy);
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
     assert_eq!((cash(&e, who), soap_of(&e, who)), (100 - 2 * price, 2));
     assert_eq!((cash(&e, seller), soap_of(&e, seller)), (2 * price, 0));
@@ -794,7 +795,7 @@ pub(super) fn lending_makes_a_debt() {
     let before = e.st.obligations.open_of(other).len();
     let mut lend = towards(&mut e, c, "things_exchange.lend", other, Some((30, None)));
     lend.due_days = Some(3);
-    let r = e.dispatch_free_in(c, who, &lend, None, None);
+    let r = e.act_through(c, who, &lend);
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
     assert_eq!((cash(&e, who), cash(&e, other)), (70, 30));
     let open = e.st.obligations.open_of(other);
@@ -837,7 +838,7 @@ pub(super) fn paying_half_leaves_half() {
     };
     for (n, left) in [(10, 20), (20, 0)] {
         let pay = towards(&mut e, c, "things_exchange.pay", other, Some((n, None)));
-        let r = e.dispatch_free_in(c, who, &pay, None, None);
+        let r = e.act_through(c, who, &pay);
         assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
         assert_eq!(owed(&e), left);
         assert_eq!(
@@ -866,7 +867,7 @@ pub(super) fn a_promise_is_kept_by_its_deed() {
     let before = owed(&e);
     let mut promise = towards(&mut e, c, "talk_society.promise", other, None);
     promise.topic = Some("things_exchange.gift".into());
-    let r = e.dispatch_free_in(c, who, &promise, None, None);
+    let r = e.act_through(c, who, &promise);
     assert_eq!(
         (r.done, r.refusal),
         (false, Some(RefuseReason::Unclear)),
@@ -875,7 +876,7 @@ pub(super) fn a_promise_is_kept_by_its_deed() {
     assert_eq!(owed(&e), before);
 
     promise.due_days = Some(2);
-    let r = e.dispatch_free_in(c, who, &promise, None, None);
+    let r = e.act_through(c, who, &promise);
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
     let due = e.st.now.minute().0 + 2 * i64::from(e.st.clock_of(who).day_minutes());
     let mut want = before.clone();
@@ -886,7 +887,7 @@ pub(super) fn a_promise_is_kept_by_its_deed() {
     let mut gift = frame_on(&mut e, c, "things_exchange.gift", &[(Role::Patient, ring)]);
     gift.roles
         .extend(towards(&mut e, c, "things_exchange.gift", other, None).roles);
-    let r = e.dispatch_free_in(c, who, &gift, None, None);
+    let r = e.act_through(c, who, &gift);
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
     assert_eq!(owed(&e), before, "the word is kept");
 }
@@ -897,13 +898,13 @@ pub(super) fn unmodelled_acts_say_so() {
     use we_contracts::scales::RefuseReason;
     let (mut e, c, who, _) = two_here(114);
     let acts = Arc::clone(&e.acts);
-    for class in super::super::social_way::NO_OUTCOME {
+    for class in we_acts_social::names::no_owner() {
         assert!(
-            acts.catalog.classes().any(|k| k.id.as_str() == *class),
+            acts.catalog.classes().any(|k| k.id.as_str() == class),
             "{class} is no class of the catalogue"
         );
         let logged = e.st.acts.log.len();
-        let r = e.dispatch_free_in(c, who, &frame(class), None, None);
+        let r = e.act_through(c, who, &frame(class));
         assert!(!r.done && !r.going && r.refusal.is_some(), "{class}: {r:?}");
         // The body, the ground or the thing may refuse a motion before that.
         if !class.starts_with("motion.") {
@@ -919,7 +920,7 @@ pub(super) fn a_locked_chest_stays_shut() {
     use we_contracts::scales::{PlaceSlot, RefuseReason, Role};
     let (mut e, c, who, other) = two_here(115);
     let c2 = e.attach(other, ControlMode::External).unwrap();
-    let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+    let here = e.st.whereabouts.bound_for(ActorId::Person(who)).unwrap();
     let chest = give(
         &mut e,
         who,
@@ -943,7 +944,7 @@ pub(super) fn a_locked_chest_stays_shut() {
     );
     let act = |e: &mut Engine<MemStore>, c: ControllerId, p: PersonId, class: &str| {
         let f = frame_on(e, c, class, &[(Role::Patient, chest)]);
-        e.dispatch_free_in(c, p, &f, None, None)
+        e.act_through(c, p, &f)
     };
     let r = act(&mut e, c, who, "things_exchange.lock");
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
@@ -993,7 +994,7 @@ pub(super) fn teaching_reaches_the_pupil() {
     }
     let mut teach = towards(&mut e, c, "knowledge.teach", pupil, None);
     assert!(
-        !e.dispatch_free_in(c, who, &teach, None, None).done,
+        !e.act_through(c, who, &teach).done,
         "a lesson in what?"
     );
     teach.topic = Some("craft".into());
@@ -1012,7 +1013,7 @@ pub(super) fn teaching_reaches_the_pupil() {
             .insert(SkillId::CRAFT, 0);
         // The lesson has a roll.
         let done = (0..40).any(|_| {
-            e.dispatch_free_in(c, who, &teach, None, None);
+            e.act_through(c, who, &teach);
             marked(&e, pupil)
         });
         assert_eq!(
@@ -1044,7 +1045,7 @@ pub(super) fn a_driven_seller_answers_himself() {
             seller,
             Some((2, Some("soap"))),
         );
-        e.dispatch_free_in(c, who, &buy, None, None);
+        e.act_through(c, who, &buy);
         assert_eq!(
             (cash(&e, who), soap_of(&e, seller)),
             (100, 2),
@@ -1055,7 +1056,7 @@ pub(super) fn a_driven_seller_answers_himself() {
         if spent {
             set_cash(&mut e, who, 0);
         }
-        let r = e.dispatch_free_in(c2, seller, &frame("talk_society.accept"), None, None);
+        let r = e.act_through(c2, seller, &frame("talk_society.accept"));
         assert_eq!(r.done, !spent, "{r:?} gaps {:?}", e.st.gaps);
         let (coins, sold) = if spent { (0, 0) } else { (2 * price, 2) };
         assert_eq!(

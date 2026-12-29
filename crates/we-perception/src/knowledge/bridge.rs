@@ -119,24 +119,6 @@ pub fn learn_percepts(
     Ok(out)
 }
 
-/// `learn_percepts` over the plain percepts attention returns (stale ones carry `PerceptFlag::Stale`).
-pub fn learn_noticed(
-    l: &mut Ledger,
-    observer: ActorId,
-    percepts: &[Percept],
-    subject: &mut dyn FnMut(&PerceptSource) -> Option<String>,
-    t: Instant,
-) -> KResult<Vec<FactId>> {
-    let noticed: Vec<Noticed> = percepts
-        .iter()
-        .map(|p| Noticed {
-            percept: p.clone(),
-            stale: p.flags.contains(&PerceptFlag::Stale),
-        })
-        .collect();
-    learn_percepts(l, observer, &noticed, subject, t)
-}
-
 /// \[NEW\] (s08 8.2) The noticed percepts of a scene, gathered moment by moment for one bridge pass
 /// at scene end: per observer, per (source, channel) the highest-level non-stale percept and the
 /// moment it was noticed (a later moment wins a tie, so `where` is the latest bearing). It is saved with the open

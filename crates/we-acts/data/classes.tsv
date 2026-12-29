@@ -1,10 +1,10 @@
 # Core classes (s11 3.2; Python data/core/classes.tsv). class<TAB>plan<TAB>work<TAB>vn<TAB>flags
-# flags [NEW]: durative | need:<need key> (class-level precondition) | atus:<code>
+# flags [NEW]: durative | plain (its going is not rolled) | need:<need key> (class-level precondition) | atus:<code>
 # ATUS 2025 codes (BLS Activity Lexicon) are this engine's picks of the nearest activity [unverified]; perception and
 # crawling stay uncoded (incidental, not a primary activity). VerbNet ids are checked against verbnet.json by the coverage test (the Python table wrote
 # 'see-30.1.1', which VerbNet does not have; the subclass is 'see-30.1-1').
 wash	wet(patient) > remove_substance(patient,instrument)	1	wipe_manner-10.4.1	atus:020203
-fetch	move_self(destination=source) > grasp(patient,source)	1	get-13.5.1	atus:020104
+fetch	move_self(destination=source) > grasp(patient,source)	1	get-13.5.1	atus:020104 plain
 bring	grasp(patient) > carry(patient,destination) > release(patient,destination)	1	bring-11.3	atus:020104
 put_in	grasp(patient) > place(patient,destination)	1	put-9.1	atus:020104
 fill	pour(patient=material,destination=patient)	1	fill-9.8	atus:020201

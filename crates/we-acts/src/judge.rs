@@ -79,49 +79,6 @@ impl ActRuling {
     }
 }
 
-/// Switches of the judge. The defaults are the improved behaviour (DECISIONS 11).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct JudgeRules {
-    /// PY-BUG-6 reproduced when true: any unconsented touch of a person is an insult whatever the manner.
-    pub contact_always_insult: bool,
-    /// \[NEW\] s11 8.5: makeshift tools are one step harder, own tools one step easier for craft.
-    pub tool_quality: bool,
-    /// PY-BUG-4 reproduced when false: an instrument named but not perceived, or left unresolved in
-    /// the frame, is silently replaced.
-    pub named_tool_must_be_seen: bool,
-    /// PY-BUG-5 fixed when true: a handless animal uses its mouth for 'hands:1'.
-    pub mouth_grasp: bool,
-}
-
-impl Default for JudgeRules {
-    fn default() -> Self {
-        JudgeRules {
-            contact_always_insult: false,
-            tool_quality: true,
-            named_tool_must_be_seen: true,
-            mouth_grasp: true,
-        }
-    }
-}
-
-impl JudgeRules {
-    /// The Python behaviour, defects included.
-    pub fn python_parity() -> JudgeRules {
-        JudgeRules {
-            contact_always_insult: true,
-            tool_quality: false,
-            named_tool_must_be_seen: false,
-            mouth_grasp: false,
-        }
-    }
-}
-
-/// Core classes whose going ('move_self') is no feat: who can walk arrives, without a roll (owner, 26 Dec 2026). What
-/// stops him is refused with its reason (down, tired, cannot walk). Climbing and crawling are still rolled; a
-/// family clears the skill of its own walking classes.
-const PLAIN_GOING: [&str; 2] = ["move_self", "fetch"];
-
 /// Outcome of one step.
 struct StepOk {
     skill: Option<SkillId>,
@@ -239,7 +196,6 @@ struct NeedCtx<'a> {
     cat: &'a ActsCatalog,
     facts: &'a Facts,
     plan: &'a Plan,
-    rules: &'a JudgeRules,
 }
 
 impl NeedCtx<'_> {
@@ -348,12 +304,10 @@ impl NeedCtx<'_> {
             Need::Tool(role, set) => {
                 let role = *role;
                 let quality = |e: &EntityFacts, shift: &mut i32| {
-                    if self.rules.tool_quality {
-                        if set.first().is_some_and(|f| !e.props.contains(f)) {
-                            *shift += 1;
-                        } else if e.mine {
-                            *shift -= 1;
-                        }
+                    if set.first().is_some_and(|f| !e.props.contains(f)) {
+                        *shift += 1;
+                    } else if e.mine {
+                        *shift -= 1;
                     }
                 };
                 if let Some(id) = named(role, bind) {
@@ -365,13 +319,10 @@ impl NeedCtx<'_> {
                             quality(e, shift);
                             return Ok(());
                         }
-                        None if self.rules.named_tool_must_be_seen => {
-                            return Err(no(RefuseReason::ThingNotSeen, Some(role)))
-                        }
-                        None => {}
+                        None => return Err(no(RefuseReason::ThingNotSeen, Some(role))),
                     }
-                } else if self.rules.named_tool_must_be_seen && unbound_for(self.plan, from, role) {
-                    // PY-BUG-4: the tool was named and is not there. No other one takes its place.
+                } else if unbound_for(self.plan, from, role) {
+                    // The tool was named and is not there. No other one takes its place.
                     return Err(no(RefuseReason::ThingNotSeen, Some(role)));
                 }
                 let exclude: Vec<&EntityId> = roles
@@ -384,12 +335,7 @@ impl NeedCtx<'_> {
                         }
                     })
                     .collect();
-                let found = if self.rules.tool_quality {
-                    find_tool_ranked(facts, set, &exclude).map(|(id, _)| id)
-                } else {
-                    find_tool(facts, set, &exclude)
-                };
-                match found {
+                match find_tool_ranked(facts, set, &exclude).map(|(id, _)| id) {
                     Some(id) => {
                         if let Some(e) = facts.entity(&id) {
                             quality(e, shift);
@@ -423,7 +369,7 @@ impl NeedCtx<'_> {
     /// admitted that way.
     fn hands(&self, n: u8, prim: Option<Prim>, hands: u32, mouth: bool) -> Result<(), StepNo> {
         let species = &self.facts.species;
-        if species.has_hands() || !self.rules.mouth_grasp {
+        if species.has_hands() {
             if hands < u32::from(n) {
                 return Err(no(RefuseReason::BodyNoHands, None));
             }
@@ -529,8 +475,8 @@ impl NeedCtx<'_> {
                 return Err(no(RefuseReason::ThingUnfit, Some(Role::Destination)));
             }
         }
-        let plain =
-            step.prim == Prim::MoveSelf && PLAIN_GOING.contains(&self.plan.frame.cls.as_str());
+        let class = self.cat.class(&self.plan.frame.cls);
+        let plain = step.prim == Prim::MoveSelf && class.is_some_and(|c| c.plain);
         let (skill, difficulty) = match def.skill.filter(|_| !plain) {
             Some(s) => {
                 // Own tools help only craft work (s11 8.5); a makeshift tool hurts any skill.
@@ -556,19 +502,8 @@ fn has_prop(e: &EntityFacts, p: &str) -> bool {
 }
 
 /// Judge one step alone (species gate, body gate, needs).
-pub fn judge_step(
-    cat: &ActsCatalog,
-    plan: &Plan,
-    index: usize,
-    facts: &Facts,
-    rules: &JudgeRules,
-) -> ActRuling {
-    let ctx = NeedCtx {
-        cat,
-        facts,
-        plan,
-        rules,
-    };
+pub fn judge_step(cat: &ActsCatalog, plan: &Plan, index: usize, facts: &Facts) -> ActRuling {
+    let ctx = NeedCtx { cat, facts, plan };
     match plan.steps.get(index).map(|s| ctx.step(index, s)) {
         Some(Ok(ok)) => ActRuling {
             skill: ok.skill,
@@ -585,20 +520,19 @@ pub fn judge_step(
     }
 }
 
-/// Judge a plan with the default rules.
+/// Judge a plan (s11 3.3): what can be done of it ('judge_steps'); offences are tagged on success.
 pub fn judge(cat: &ActsCatalog, plan: &Plan, facts: &Facts) -> ActRuling {
-    judge_with(cat, plan, facts, &JudgeRules::default())
+    let mut out = judge_steps(cat, plan, facts);
+    if out.ok {
+        out.quals = quals(cat, plan, facts);
+    }
+    out
 }
 
-/// Judge a plan (s11 3.3): steps in order, the first refusal wins; the hardest skilled step sets the
-/// roll (ties: the later step); class-level needs are judged last; offences are tagged on success.
-pub fn judge_with(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRules) -> ActRuling {
-    let ctx = NeedCtx {
-        cat,
-        facts,
-        plan,
-        rules,
-    };
+/// Whether a plan can be done: steps in order, the first refusal wins; the hardest skilled step sets the
+/// roll (ties: the later step); class-level needs are judged last.
+pub(crate) fn judge_steps(cat: &ActsCatalog, plan: &Plan, facts: &Facts) -> ActRuling {
+    let ctx = NeedCtx { cat, facts, plan };
     let mut out = ActRuling::allow();
     let mut hardest: (Option<SkillId>, Difficulty) = (None, Difficulty::Routine);
     for (i, step) in plan.steps.iter().enumerate() {
@@ -644,7 +578,6 @@ pub fn judge_with(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRu
     } else {
         Difficulty::Average
     };
-    out.quals = quals(cat, plan, facts, rules);
     out
 }
 
@@ -652,23 +585,12 @@ pub fn judge_with(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRu
 /// ('ActFamily::judges_alone', DECISIONS 43), at the start and in every re-check of a long act: the species
 /// and body gate of every step, the hands it needs (not lost, not hurt), the fire of the place for a step that
 /// heats, and every thing the frame names is perceived and in reach. The other needs of the primitives are
-/// left to the family. Offences are tagged as in 'judge_with'.
+/// left to the family, and so are the offences.
 /// 'hands' is the answer of 'ActFamily::uses_hands'. When it is false no step asks for hands: the plan of the
 /// class also lists steps the family does only under a condition (`el.dry` takes off what is worn), and an act
 /// that can be done without hands is not refused for them.
-pub fn judge_family_plan(
-    cat: &ActsCatalog,
-    plan: &Plan,
-    facts: &Facts,
-    rules: &JudgeRules,
-    hands: bool,
-) -> ActRuling {
-    let ctx = NeedCtx {
-        cat,
-        facts,
-        plan,
-        rules,
-    };
+pub fn judge_family_plan(cat: &ActsCatalog, plan: &Plan, facts: &Facts, hands: bool) -> ActRuling {
+    let ctx = NeedCtx { cat, facts, plan };
     for (i, step) in plan.steps.iter().enumerate() {
         if let Err(n) = ctx.family_step(step, hands) {
             return ActRuling {
@@ -688,10 +610,21 @@ pub fn judge_family_plan(
             Some(_) => {}
         }
     }
-    ActRuling {
-        quals: quals(cat, plan, facts, rules),
-        ..ActRuling::allow()
-    }
+    ActRuling::allow()
+}
+
+/// \[NEW\] Whether an offence is one against the things of its victim: under each of its names it is one and the same deed.
+pub fn of_things(kind: OffenceKind) -> bool {
+    matches!(
+        kind,
+        OffenceKind::Stole | OffenceKind::Robbed | OffenceKind::Damaged | OffenceKind::Arson
+    )
+}
+
+/// \[NEW\] Whether an offence is only done when something came of the act: a thing was taken or harmed, a body hurt. Any other
+/// (an insult, a trespass, a blow) is done by the attempt, also when the act is broken off.
+pub fn needs_result(kind: OffenceKind) -> bool {
+    of_things(kind) || matches!(kind, OffenceKind::Wounded | OffenceKind::Killed)
 }
 
 /// The offence a primitive can be: `OFFENCE_OF` of s11 3.5, plus `wear`, which s11 does not list (DECISIONS.md 28).
@@ -719,7 +652,7 @@ const LIVING_ONLY: &[Prim] = &[
 /// Social qualification (s11 3.5): tags offences, never forbids. Deduplicated by (kind, victim, thing), first
 /// occurrence order. \[NEW\] The offence of a class ('ClassDef::contact_offence') is tagged once against the
 /// person it is done to, whatever primitives it is made of.
-pub fn quals(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRules) -> Vec<Offence> {
+pub fn quals(cat: &ActsCatalog, plan: &Plan, facts: &Facts) -> Vec<Offence> {
     let class = cat.class(&plan.frame.cls);
     let class_offence = class.and_then(|c| c.contact_offence).and_then(|kind| {
         [Role::Patient, Role::Recipient].into_iter().find_map(|r| {
@@ -764,7 +697,7 @@ pub fn quals(cat: &ActsCatalog, plan: &Plan, facts: &Facts, rules: &JudgeRules) 
                 Prim::Expel | Prim::Express if !rude => continue,
                 Prim::BodyContact => match class.and_then(|c| c.contact_offence) {
                     Some(k) => kind = k,
-                    None if rude || rules.contact_always_insult => {}
+                    None if rude => {}
                     None => continue,
                 },
                 _ => {}
@@ -847,7 +780,7 @@ mod tests {
         let r = judge(cat, &plan, facts);
         assert!(!r.ok);
         if let Some(i) = r.failed_step {
-            let alone = judge_step(cat, &plan, i, facts, &JudgeRules::default());
+            let alone = judge_step(cat, &plan, i, facts);
             assert_eq!(
                 (alone.reason, alone.role),
                 (r.reason, r.role),
@@ -910,15 +843,8 @@ mod tests {
                 Some(0)
             )
         );
-        // Not named at all, the knife is found; so it is for Python, whatever was named.
+        // Not named at all, the knife is found.
         let r = judge(&cat, &plan(&cat, "cut", &on_bread, &[]), &facts);
-        assert_eq!((r.ok, r.bind.get(&Role::Instrument)), (true, Some(&knife)));
-        let r = judge_with(
-            &cat,
-            &plan(&cat, "cut", &on_bread, &[Role::Instrument]),
-            &facts,
-            &JudgeRules::python_parity(),
-        );
         assert_eq!((r.ok, r.bind.get(&Role::Instrument)), (true, Some(&knife)));
     }
 
@@ -1015,12 +941,10 @@ mod tests {
         let mut fams = Families::new();
         fams.register(&fam).unwrap();
         let cat = fams.catalog().unwrap();
-        let rules = JudgeRules::default();
         let roller = FixedRoller(Rolled::Degree(Degree::Great));
         let ctx = AttemptCtx {
             cat: &cat,
             families: &fams,
-            rules,
             now: Instant::at_minute(100),
             step_s: Some(60.0),
             roller: &roller,
@@ -1044,7 +968,6 @@ mod tests {
                 store.processes.get_mut(&pid).unwrap().need_s = 600.0;
                 let reps = store.advance_processes_with(
                     &cat,
-                    &rules,
                     Some(&fams),
                     &Now(now.clone()),
                     Instant::at_minute(101),
@@ -1062,7 +985,7 @@ mod tests {
                 (reps[0].refused.as_ref().map(|r| r.reason), now)
             }
         };
-        let r = judge_family_plan(&cat, &plan, seen, &rules, fam.uses_hands(&plan));
+        let r = judge_family_plan(&cat, &plan, seen, fam.uses_hands(&plan));
         assert_eq!(r.reason, reason);
         reason.map(|x| (x, r.attempt))
     }

@@ -198,7 +198,7 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
     match &patient {
         LaRef::Plot(p) => {
             let plot = store.plots.get(p).cloned().unwrap_or_default();
-            owner = plot.owner.or(pl.owner).or_else(|| store.claim_of(&pl.id));
+            owner = pl.owner.or_else(|| store.claim_of(&pl.id));
             if n.tilled_max.is_some_and(|m| plot.tilled >= m) {
                 return Err(refuse("already_tilled"));
             }

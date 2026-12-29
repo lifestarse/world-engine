@@ -115,26 +115,12 @@ impl EngineWeather {
     }
 }
 
-/// The plain sample of an hourly row: relative humidity and cloud as fractions 0..=1.
+/// The plain sample of an hourly row (`sample_of_row`; a sample holds nothing of the star, so its flux is of no matter).
 pub fn sample_of(h: &HourWeather) -> Option<WeatherSample> {
-    let ok = [h.temp_c, h.rh_pct, h.wind_ms, h.cloud, h.precip_mm]
-        .iter()
-        .all(|x| x.is_finite());
-    if !ok {
-        return None;
-    }
-    Some(WeatherSample {
-        air_c: h.temp_c,
-        rh: (h.rh_pct / 100.0).clamp(0.0, 1.0),
-        wind_m_s: h.wind_ms.max(0.0),
-        cloud: h.cloud.clamp(0.0, 1.0),
-        precip_mm_h: h.precip_mm.max(0.0),
-        snow_mm_h: h.snow_mm.clamp(0.0, h.precip_mm.max(0.0)),
-        fog: h.fog,
-    })
+    sample_of_row(&HazardHour::of_hour(h, 1.0))
 }
 
-/// \[NEW\] The plain sample of a row of the hazard stepper; the same rule as `sample_of`.
+/// \[NEW\] The plain sample of a row of the hazard stepper: relative humidity and cloud as fractions 0..=1.
 pub fn sample_of_row(h: &HazardHour) -> Option<WeatherSample> {
     let ok = [h.temp_c, h.rh_pct, h.wind_ms, h.cloud, h.precip_mm]
         .iter()

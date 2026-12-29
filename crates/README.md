@@ -25,7 +25,7 @@ Workspace members of the world engine. Design, rules and the foundation API are 
 | 3 | `we-mind` | Mind, person economy and ties, daily agency | s07-mind-person-agency | core, contracts, checks, body, perception |
 | 3 | `we-space` | Places, routes, whereabouts, arenas, crowds, items | s09-space | core, contracts, checks, body, environ |
 | 3 | `we-hazards` | Cataclysm schedule, local daily hazards, consequences | p5-cataclysms, s10-hazards-scene-fight | core, contracts, checks, planet, sky, environ |
-| 4 | `we-sim` | WorldState, persons, world-level actions, daily pipeline, wild patch | w1-world-core-life, s10-hazards-scene-fight | core, contracts, checks, names, planet, sky, cosmos, body, perception, environ, acts, society, mind, space, hazards |
+| 4 | `we-sim` | WorldState, persons, world-level actions, daily pipeline | w1-world-core-life, s10-hazards-scene-fight | core, contracts, checks, names, planet, sky, cosmos, body, perception, environ, acts, society, mind, space, hazards |
 | 4 | `we-acts-material` | Action families A: food, body care, craft, trades, elements, land and animals | s12-acts-families-a | core, contracts, checks, sky, cosmos, body, environ, acts, space |
 | 4 | `we-acts-social` | Action families B: violence, motion, knowledge, exchange, talk, play/art/faith | s13-acts-families-b | core, contracts, checks, names, body, perception, fight, acts, society, mind, space |
 | 5 | `we-links` | Scene context and ordered cross-subsystem scene systems | w2-world-links | core, contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim |

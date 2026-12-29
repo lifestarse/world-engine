@@ -45,31 +45,6 @@ pub fn site_prices(
     })
 }
 
-/// The mean prices of a stretch of years nobody lives day by day (the sampled part of a fold): the mean of
-/// the market over the timeline years it touches. The shocks open at its start are left out: they last
-/// months, and one price for the whole stretch would carry them over all the years.
-pub fn mean_prices(
-    st: &WorldState,
-    or: &WorldOracles,
-    site: SiteId,
-    from: Instant,
-    to: Instant,
-) -> Option<SitePrices> {
-    let ref_income = st.sites.get(site)?.ref_income;
-    if let Some(p) = &or.polity {
-        p.hear(&st.society.outside);
-    }
-    let (mut sum, mut n) = (0.0, 0u32);
-    for year in from.year()..=to.year() {
-        if let Ok(Some(g)) = market(or, site, year) {
-            sum += g;
-            n += 1;
-        }
-    }
-    let grain = if n > 0 { sum / f64::from(n) } else { 1.0 };
-    Some(SitePrices { ref_income, grain })
-}
-
 /// The gap of a year whose market cannot be read. The log keeps a gap once per site and reason.
 pub fn market_gap(
     st: &mut WorldState,
@@ -288,42 +263,6 @@ mod tests {
         purse(&mut st, me, 360);
         live(&mut st, &or, me, LocalDay(new_year.0 + 2));
         assert_eq!(cash(&st, me), 0);
-    }
-
-    #[test]
-    fn a_long_fold_pays_the_mean_of_its_years() {
-        let or = with_market(&[(0, 1.0), (1, 3.0)]);
-        let (mut st, _) = alone(&or, 0);
-        let (from, to) = (st.now, Instant::at_minute(MINUTES_PER_YEAR + 10));
-        for shock in [None, Some(10.0794)] {
-            if let Some(f) = shock {
-                drought(&mut st, f);
-            }
-            let p = mean_prices(&st, &or, site_a(), from, to).expect("prices");
-            assert_eq!((p.grain, groceries(p)), (2.0, 54), "{shock:?}");
-        }
-        let spent = |grain: f64| {
-            let or = with_market(&[(0, grain)]);
-            let (mut st, me) = alone(&or, 50_000);
-            st.sites.get_mut(site_a()).expect("site").lod = Lod::Background;
-            let clock = st.clock_of(me);
-            let first = clock.local(st.now).day.0 + 2;
-            crate::daily::sampled_economy(
-                &mut st,
-                &or,
-                site_a(),
-                LocalDay(first),
-                70,
-                clock.day_start(LocalDay(first + 69)),
-                &Default::default(),
-            );
-            50_000 - cash(&st, me)
-        };
-        let (normal, dear) = (spent(1.0), spent(10.0794));
-        assert!(
-            normal > 0 && dear > normal,
-            "{dear} in a dearth, {normal} in a normal year"
-        );
     }
 
     #[test]

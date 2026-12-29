@@ -50,7 +50,7 @@ proptest! {
         let mut store = ActsStore::new();
         let rep = store.attempt(&a, &mut IdAlloc::default(), person(1), &f, &fr);
         if rep.observation.refused.is_some() {
-            prop_assert!(store.traces.is_empty() && store.made.is_empty() && store.processes.is_empty());
+            prop_assert!(store.traces.is_empty() && store.processes.is_empty());
             let only_time = rep.effects.iter().all(|e| matches!(e, ActEffect::Time { .. }));
             prop_assert!(only_time);
         }

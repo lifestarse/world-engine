@@ -557,8 +557,6 @@ impl RoadOracle for GraphRoads {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SimConfig {
-    /// `world.daily.offscreen_fed` (w1 3.15): a day without a single action counts as lived off screen.
-    pub offscreen_fed: bool,
     /// `world.law.fine_share`: fraction of cash taken by a fine, permille. None = undecided (gap).
     pub fine_permille: Option<u16>,
     /// `world.law.death`: executions are carried out. None = undecided (gap).
@@ -597,7 +595,6 @@ pub struct SimConfig {
 impl Default for SimConfig {
     fn default() -> Self {
         SimConfig {
-            offscreen_fed: true,
             fine_permille: None,
             death_penalty: None,
             prison_days: 30,
@@ -734,7 +731,7 @@ pub struct WorldOracles {
     /// \[NEW\] Constant outdoor light of a world without a planet model, lx (`EngineConfig::bare_lux`).
     /// None = no owner value: the light is unknown. Not read when `model` is set (`sky::lux_at`).
     pub bare_lux: Option<f64>,
-    /// \[NEW\] The species that settled the home: guests, couriers and soldiers are of it where nobody is counted.
+    /// \[NEW\] The species that settled the home: the people of a site are of it where nobody is counted.
     pub species: Option<SpeciesId>,
     /// \[NEW\] The ways between settlements; None = nobody can set out for another one.
     pub trips: Option<Arc<dyn TripOracle>>,
@@ -906,7 +903,7 @@ impl WorldOracles {
             };
             st.marks.door_now(d) == DoorState::Locked
                 && crate::marks::door_of(*here) != d
-                && !crate::ports::has_key(st, self, ActorId::Person(who), d)
+                && !crate::ports::holds_key(st, self, ActorId::Person(who), d)
         })
     }
 

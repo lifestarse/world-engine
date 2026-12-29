@@ -13,13 +13,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::perception::{Barrier, Percept, PerceptSource, WhatKey};
 use we_contracts::scales::{
-    BearingKey, Feel, HearLevel, Medium, PerceptFlag, PerceptLevel, Sense, SightLevel, SmellLevel,
-    VibrationLevel, Volume,
+    BearingKey, Feel, HearLevel, PerceptFlag, PerceptLevel, Sense, SightLevel, Volume,
 };
 use we_core::id::ActorId;
-use we_perception::senses::channels;
 use we_perception::senses::light::{self, GestureSize};
 use we_perception::senses::sound;
+use we_sim::senses::{beyond_human, NearBody};
 
 /// Door width that lets sight through a doorway, m (a 0.8 m leaf, Neufert) // [unverified]
 pub const DOOR_W_M: f64 = 0.8;
@@ -30,8 +29,6 @@ pub const CLASH_DB: f64 = sound::WEAPON_CLASH_DB;
 /// Frequency the sounds of a scene are damped at, Hz: the main speech band, the one
 /// [`sound::AIR_ABSORPTION_DB_M`] is given for.
 pub const SOUND_HZ: f64 = 1000.0;
-/// Quiet ambient floor, dB(A) (rural night ~ 30 dB, WHO 2009).
-pub const AMBIENT_DB: f64 = 35.0;
 /// Contrast of a person against the scene (no smoke) // [unverified]
 pub const CONTRAST: f64 = 1.0;
 /// Fallback sound loss through a wall, dB (a single masonry wall, STC about 45) // [unverified]
@@ -244,7 +241,10 @@ pub fn background_at(s: &Scene, at: we_core::geo::Xy) -> f64 {
     } else {
         battle_db_at(&s.perception.bg_sources, at, absorption_db_m(s))
     };
-    sound::energy_sum(&[AMBIENT_DB, battle.unwrap_or(f64::NEG_INFINITY)])
+    sound::energy_sum(&[
+        sound::AMBIENT_DEFAULT_DB,
+        battle.unwrap_or(f64::NEG_INFINITY),
+    ])
 }
 
 pub(crate) fn bearing(me: &SceneActor, other: we_core::geo::Xy) -> BearingKey {
@@ -256,58 +256,6 @@ pub(crate) fn bearing(me: &SceneActor, other: we_core::geo::Xy) -> BearingKey {
         return BearingKey::Near;
     }
     geom::rel_deg(p, me.facing, other).map_or(BearingKey::Near, BearingKey::from_relative_deg)
-}
-
-/// \[NEW\] A body near an observer, as the senses beyond the human ones meet it.
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub struct NearBody {
-    pub dist_m: f64,
-    /// What the head of the observer is in, and what the body is in.
-    pub me_in: Medium,
-    pub it_in: Medium,
-    pub sight_blocked: bool,
-    pub smell_blocked: bool,
-    /// It lives: a dead body or a thing shakes no ground and has no field.
-    pub lives: bool,
-    /// It is warmer than what is round it.
-    pub warm: bool,
-}
-
-/// \[NEW\] What the senses beyond the human ones tell an awake observer of a native species of a body near him: the one
-/// rule of the scenes and of the daily mode. A nose counts only where it is keener than the human one (what a
-/// human smells of a person is not modelled).
-pub fn beyond_human(
-    me: &we_contracts::world::SpeciesProfile,
-    near: &NearBody,
-) -> Vec<PerceptLevel> {
-    let reach = |x: Sense| crate::attend::reach_between(x, me.reach_m(x), near.me_in, near.it_in);
-    let within = |x: Sense| {
-        let r = reach(x);
-        r > 0.0 && near.dist_m <= r
-    };
-    let mut out = Vec::new();
-    if (near.lives && within(Sense::Vibration))
-        || (!near.sight_blocked
-            && (within(Sense::Echolocation)
-                || (near.lives && within(Sense::Electroreception))
-                || (near.warm && within(Sense::Heat))))
-    {
-        out.push(PerceptLevel::Vibration(VibrationLevel::Felt));
-    }
-    let r = reach(Sense::Smell);
-    if me.reach_m(Sense::Smell) > Sense::Smell.human_reach_m()
-        && !near.smell_blocked
-        && near.dist_m <= r
-    {
-        out.push(PerceptLevel::Smell(
-            if near.dist_m <= r * channels::CLEAR_SHARE {
-                SmellLevel::Clear
-            } else {
-                SmellLevel::Faint
-            },
-        ));
-    }
-    out
 }
 
 /// `beyond_human` between two actors of a scene. Who died in it is still warm.
@@ -476,7 +424,12 @@ pub fn pass(s: &mut Scene) -> Percepts {
         };
         let clash = Percept {
             src: PerceptSource::Transient(0),
-            level: PerceptLevel::Hearing(sound::hear_level(db, AMBIENT_DB, 0.0, false)),
+            level: PerceptLevel::Hearing(sound::hear_level(
+                db,
+                sound::AMBIENT_DEFAULT_DB,
+                0.0,
+                false,
+            )),
             bearing: we_contracts::scales::BearingKey::Near,
             what: vec![],
             traits: vec![],
@@ -485,7 +438,7 @@ pub fn pass(s: &mut Scene) -> Percepts {
             dist_m: None,
             place: None,
         };
-        at_sleepers.push((me.id, clash, db, AMBIENT_DB, false));
+        at_sleepers.push((me.id, clash, db, sound::AMBIENT_DEFAULT_DB, false));
     }
     for (me, mut pc, level_db, bg, words) in at_sleepers {
         if !level_db.is_finite() || !crate::body::wake_check(s, me, level_db, Some(bg), words) {

@@ -124,7 +124,7 @@ pub(super) fn a_refused_free_act_tells_its_cause_and_its_reason() {
     ] {
         let (mut e, id, [me, _]) = driven_scene();
         let who = me.0.person().unwrap();
-        let here = e.st.whereabouts.place_of(me.0).unwrap();
+        let here = e.st.whereabouts.bound_for(me.0).unwrap();
         let mut roles = BTreeMap::new();
         if class == "climb" {
             let to = e.graphs[&e.scenes[&id].site].neighbours(here)[0].0;
@@ -160,7 +160,7 @@ pub(super) fn a_refused_free_act_tells_its_cause_and_its_reason() {
             })
             .collect();
         assert_eq!(causes, [cause], "{class}");
-        assert_eq!(e.st.whereabouts.place_of(me.0), Some(here), "{class}");
+        assert_eq!(e.st.whereabouts.bound_for(me.0), Some(here), "{class}");
         let view = e.sessions[&me.1].inbox.results.last().unwrap();
         assert_eq!(
             (view.feel, view.refusal),
@@ -178,7 +178,7 @@ pub(super) fn who_leaves_is_told_so_on_the_street() {
     assert!(leave_together(&mut e, id, &[me]).is_empty());
     let p = e.st.people.get(me.0.person().unwrap()).unwrap();
     assert_eq!((p.scene_held, p.on_road()), (None, false));
-    assert_eq!(e.st.whereabouts.place_of(me.0), Some(street));
+    assert_eq!(e.st.whereabouts.bound_for(me.0), Some(street));
     let results = e.observe(me.1).unwrap().results;
     let told: Vec<_> = results
         .iter()
@@ -271,39 +271,6 @@ pub(super) fn the_fight_moves_at_the_speeds_of_the_body() {
     tied.tourniquet_s = Some(0.0);
     body(&mut e, pid).wounds.push(tied);
     assert_eq!(speeds(&e, &mut run), [0.0; 3]);
-}
-
-/// requests:REQ-SIM-29: a wound outside the schema does not bleed, so it is no death risk and
-/// opens no scene; a valid one that bleeds does.
-#[test]
-pub(super) fn an_unfit_wound_opens_no_death_risk_scene() {
-    for (severity, opens) in [(9, false), (3, true)] {
-        let mut e = bare(65, 2, |_| {});
-        let p = people(&e);
-        let here = e.st.whereabouts.place_of(ActorId::Person(p[0])).unwrap();
-        assert!(crate::engine::put(&mut e.st, ActorId::Person(p[1]), here));
-        let now = e.st.now;
-        let mut w = we_body::types::Wound::new(
-            we_core::id::WoundId(1),
-            we_core::scale::BodyPart::LeftArm,
-            we_contracts::scales::WoundKind::Cut,
-            3,
-            50.0,
-            now,
-        );
-        (w.severity, w.age_s) = (severity, 10.0);
-        e.st.people
-            .get_mut(p[0])
-            .unwrap()
-            .body
-            .as_mut()
-            .unwrap()
-            .wounds
-            .push(w);
-        assert!(e.scenes.is_empty());
-        e.auto_scenes();
-        assert_eq!(!e.scenes.is_empty(), opens, "severity {severity}");
-    }
 }
 
 /// An act refused before it began costs the body what waiting costs: nobody walked, ran or went

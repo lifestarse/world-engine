@@ -1776,6 +1776,7 @@
   ]
  },
  "stand_guard": {
+  "own_result": true,
   "domain": "guard",
   "plan": [
    [
@@ -1858,6 +1859,7 @@
   "process_always": true
  },
  "patrol": {
+  "own_result": true,
   "domain": "guard",
   "plan": [
    [
@@ -4502,6 +4504,7 @@
   ]
  },
  "shift": {
+  "verb": "work",
   "domain": "shift",
   "plan": [
    [
@@ -4525,6 +4528,7 @@
   "sign": {}
  },
  "wait_work": {
+  "own_result": true,
   "domain": "shift",
   "plan": [
    [

@@ -15,7 +15,7 @@ pub mod tick;
 
 pub use data::{data, LaClass, ToolAlt};
 pub use ops::{run_step, StepEnv, StepResult};
-pub use tick::{beast_step, daily, offer, sheaves_lost, DayWeather, LaOption};
+pub use tick::{beast_step, daily, offer, sheaves_lost, work_plot, DayWeather, LaOption};
 
 use crate::common::*;
 use serde::{Deserialize, Serialize};
@@ -414,7 +414,9 @@ pub struct Plot {
     pub moisture: f64,
     pub loss: f64,
     pub cut: f64,
-    pub owner: Option<ActorId>,
+    /// \[NEW\] The people who work it, and whose households live on it. Nobody = common ground.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub owners: BTreeSet<ActorId>,
     pub watered: bool,
     /// [NEW] The day the crop was first sown. A tick of that day or of an earlier one that comes late does not
     /// touch the plot, so the crop never grows for days before it was in the ground.
@@ -426,6 +428,13 @@ pub struct Plot {
 }
 
 impl Plot {
+    /// \[NEW\] What a square metre of the standing crop gives, kg, before a bad hand spoils some.
+    pub fn yield_kg_m2(&self) -> f64 {
+        let d = data();
+        let crop = self.crop.as_ref().and_then(|c| d.crops.crops.get(c));
+        let full = crop.map_or(0.0, |c| c.yield_kg_m2);
+        full * self.density * (1.0 - self.loss) * (1.0 - d.crops.weeds.loss_full * self.weeds)
+    }
     /// Nothing stands on it any more.
     pub(super) fn clear_crop(&mut self) {
         self.crop = None;
@@ -452,7 +461,7 @@ impl Default for Plot {
             moisture: 0.5,
             loss: 0.0,
             cut: 0.0,
-            owner: None,
+            owners: BTreeSet::new(),
             watered: false,
             sown_day: None,
             snow: SnowPack::default(),

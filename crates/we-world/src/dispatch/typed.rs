@@ -9,23 +9,23 @@
 //! fishing of land/animals (its land store is the family state of `WorldState.acts`, saved with the world
 //! and ticked by the day upkeep, see `land_typed`) and elements (`super::elements_typed`).
 //!
-//! The fire an act lit at a place (`ElementStore.fires`) is a fire for every family: it cooks, it
-//! heats craft work, and the core steps that need a fire at the place find it. The hearths and
-//! lamps a scene derives for a room (`hearths::derive`) are not in the world state, and neither
-//! are ovens and forges: indoors an act that lacks a fire is not staged (`NO_HEARTH`). Outdoors
-//! there is no such fire, so there the act is staged and refused.
+//! The fire of a place (`WorldState::fires`), the hearth of a home among them, is a fire for every family: it cooks, it
+//! heats craft work, and the core steps that need a fire at the place find it. Ovens, forges and the ranges of a later
+//! time are not in the world state: in a building that may have one an act that lacks a fire is not staged
+//! (`NO_HEARTH`). In the open and in a home that burns wood there is no such fire, so there the act is staged and
+//! refused.
 //!
 //! Rule of this module: an act is staged only when the world holds every fact the typed engine
 //! reads for it, or when the engine reads a missing fact as unknown (body care and trades:
 //! "absent = unknown, never forbids"). A fact the world does not model (a derived hearth, a milk
 //! animal, lactation, a food the food table does not know) is never guessed: the act then takes the
 //! generic path as before and the reason is recorded as a gap (`world.acts.typed`).
-use super::elements::ActFire;
+use super::judge_free::{note, Gaps};
 use super::residue::Staged;
 use crate::engine::Engine;
 use crate::surround;
 use std::collections::{BTreeMap, BTreeSet};
-use we_acts::{ActsCatalog, Facts, FamilyId};
+use we_acts::{Facts, FamilyId};
 use we_acts_material::common::{FoodPoison, PoisonAgent, PoisonSeverity};
 use we_acts_material::food::{self, Foodstuff};
 use we_acts_material::land;
@@ -39,26 +39,31 @@ use we_contracts::larder::Lot;
 use we_contracts::scales::{EntityKind, ItemKind, ItemState, PlaceKind, Role, Surface};
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::record::EventStore;
-use we_core::rng::{Domain, Stream};
 use we_sim::oracles::RoomAir;
 
-/// RNG domain of the game a hunter meets.
-const HUNT: Domain = Domain("acts_material.hunt");
-/// \[NEW\] \[unverified\] Pace of a hunter who searches, km/h.
-const SEARCH_KM_H: f64 = 3.0;
 /// \[NEW\] \[unverified\] The most one drinks at once, kg: about one full stomach.
 const MAX_DRINK_KG: f64 = 1.5;
-/// \[NEW\] Half the side of a place without an area, m (the arena gives it 10 m).
-const HALF_SIDE_M: f64 = 5.0;
-/// \[NEW\] Ground of a burning place whose area nobody states, m2.
-const BURNING_M2: f64 = 100.0;
+
+/// \[NEW\] What is asked of the stage beside the frame and the facts.
+#[derive(Copy, Clone)]
+pub(crate) struct StageAsk<'a> {
+    pub person: PersonId,
+    pub family: Option<&'a FamilyId>,
+    /// How much the controller named; an act that cannot use it is not staged, and the caller refuses it.
+    pub amount: Option<&'a Quantity>,
+    /// The step of the scene; None outside.
+    pub step_s: Option<f64>,
+    /// For the social families: what was agreed on, and whether `act_way` wants the typed engine.
+    pub terms: &'a super::ActTerms,
+    pub stage: bool,
+}
 
 /// Why an act was not staged (the detail of the `world.acts.typed` gap).
 pub(crate) type NotStaged = String;
 
 /// Why an act that lacks a fire is not staged indoors.
 pub(crate) const NO_HEARTH: &str =
-    "no fire that an act lit burns here, and the hearth and lamps a scene derives for a room (hearths::derive) and the ovens and forges of a building are not in the world state";
+    "no fire burns here, and the ovens, forges and ranges of a building are not in the world state";
 
 /// The families whose acts are about a person as such, also about a dead one; what they do with his remains they
 /// find themselves.
@@ -76,12 +81,6 @@ const ACT_SNOW_ABOUT: &str = "snow on the ground of an act";
 
 /// The key of an act-made fire in the heat tables of the food and craft families.
 const ACT_FIRE: &str = "campfire";
-
-/// Whether the place may have a fire the world does not know: a building may, open ground has only
-/// what acts lit there. An actor on the way is at no place, and his camp is not known either.
-pub(crate) fn fires_unknown(facts: &Facts) -> bool {
-    facts.place.indoors || facts.place.id.is_none()
-}
 
 /// \[NEW\] \[unverified\] Outdoor light from which a dry place counts as sunlit for the food
 /// family (sun drying), lx: full daylight; an overcast day gives 1 000 to 2 000 lx.
@@ -237,6 +236,22 @@ fn role_entity(af: &ActFrame, r: Role) -> Option<TargetRef> {
     }
 }
 
+/// \[NEW\] An animal of the wild as the land family reads it: he comes upon it where it would flee.
+fn game_met(m: &crate::scene::Met) -> land::LaCreature {
+    land::LaCreature {
+        id: TargetRef::Actor(m.actor()),
+        sp: m.name.clone(),
+        kg: m.kg,
+        alive: true,
+        dist_m: m.flee_m,
+        breeding: false,
+        trapped: false,
+        lactating: false,
+        owner: None,
+        game: true,
+    }
+}
+
 /// The abilities of a species under the keys the class tables of body care, trades and
 /// play/art/faith name in `species` (s12 3.2.1 and 3.4.1, s13 8.1), from its card. Those judges
 /// read missing abilities as a human's, so a known card is always passed on. Speech = words by any
@@ -265,88 +280,133 @@ impl<S: EventStore> Engine<S> {
     /// family adapter for the next attempt of the actor (`MaterialFamily::stage`,
     /// `SocialFamily::stage`); the roles a material engine binds are copied into the frame
     /// (`MaterialFamily::prebind`). An act the world cannot give typed
-    /// facts for is left to the generic path and the reason recorded as a gap. `facts` are those of
-    /// `act_facts`, which burns the fires acts lit down to now. `amount`: how much the controller named;
-    /// an act that cannot use it is not staged, and the caller refuses it. `terms` and `stage` are for the
-    /// social families: what was agreed on, and whether `social_way` wants the typed engine.
-    #[allow(clippy::too_many_arguments)]
+    /// facts for is not staged and the reason recorded as a gap. `facts` are those of
+    /// `own_facts`, which brings the fires and the matter near him to now.
     pub(crate) fn stage_act(
         &mut self,
-        reg: &super::FamilyRegistry,
-        cat: &ActsCatalog,
-        family: Option<&FamilyId>,
-        person: PersonId,
+        ask: StageAsk<'_>,
         af: &mut ActFrame,
         facts: &mut Facts,
-        amount: Option<&Quantity>,
-        step_s: Option<f64>,
-        terms: &super::ActTerms,
-        stage: bool,
     ) -> Staged {
-        let Some(fid) = family else {
-            if amount.is_some() {
-                self.gap("world.acts.typed", format!("{}: takes no amount", af.cls));
+        let acts = std::sync::Arc::clone(&self.acts);
+        if ask
+            .family
+            .is_some_and(|f| f.as_str() == we_acts_material::common::LAND)
+        {
+            if let Some(site) = self.st.people.get(ask.person).map(|p| p.core.site) {
+                self.read_wild(site);
+            }
+        }
+        let mut gaps = Gaps::new();
+        let typed = self.typed_facts(&acts.registry, &ask, af, facts, &mut gaps);
+        let typed = typed.map(|(idx, mut t)| {
+            if let Typed::Elements { frame, facts } = &mut t {
+                facts.heat_s = self.heating_time(frame, facts, self.st.now);
+            }
+            (idx, t)
+        });
+        let staged = self.put_on_stage(&acts, &ask, af, facts, typed, &mut gaps);
+        self.report_gaps(gaps);
+        staged
+    }
+
+    /// \[NEW\] As `stage_act`, for somebody who only looks whether he could do it: nothing of the world changes, and how long
+    /// a heating takes stays open.
+    pub(super) fn stage_look(
+        &self,
+        ask: StageAsk<'_>,
+        af: &mut ActFrame,
+        facts: &mut Facts,
+    ) -> Staged {
+        let acts = &*self.acts;
+        let mut gaps = Gaps::new();
+        let typed = self.typed_facts(&acts.registry, &ask, af, facts, &mut gaps);
+        self.put_on_stage(acts, &ask, af, facts, typed, &mut gaps)
+    }
+
+    /// The typed facts of an act of a material family and the place of the family in the registry.
+    fn typed_facts(
+        &self,
+        reg: &super::FamilyRegistry,
+        ask: &StageAsk<'_>,
+        af: &ActFrame,
+        facts: &Facts,
+        gaps: &mut Gaps,
+    ) -> Option<(usize, Typed)> {
+        let fid = ask.family?;
+        let of = |m: &we_acts_material::MaterialFamily| &we_acts::ActFamily::id(m) == fid;
+        let idx = reg.material.iter().position(of)?;
+        let (person, step_s) = (ask.person, ask.step_s);
+        match self.material_typed(fid.as_str(), person, af, facts, ask.amount, step_s) {
+            Ok(t) => Some((idx, t)),
+            Err(why) => {
+                note(gaps, "world.acts.typed", why);
+                None
+            }
+        }
+    }
+
+    /// Stages the typed facts of a material family, or builds and stages those of a social one.
+    fn put_on_stage(
+        &self,
+        acts: &super::ActsSetup,
+        ask: &StageAsk<'_>,
+        af: &mut ActFrame,
+        facts: &mut Facts,
+        typed: Option<(usize, Typed)>,
+        gaps: &mut Gaps,
+    ) -> Staged {
+        let (reg, person) = (&acts.registry, ask.person);
+        let Some(fid) = ask.family else {
+            if ask.amount.is_some() {
+                note(
+                    gaps,
+                    "world.acts.typed",
+                    format!("{}: takes no amount", af.cls),
+                );
             }
             return Staged::No;
         };
-        let Some(idx) = reg
-            .material
-            .iter()
-            .position(|m| &we_acts::ActFamily::id(m) == fid)
-        else {
-            return match reg
-                .social
-                .iter()
-                .position(|m| &we_acts::ActFamily::id(m) == fid)
-            {
-                Some(idx) => self.stage_social(reg, idx, person, af, facts, step_s, terms, stage),
-                None => Staged::No,
-            };
-        };
-        let fam = &reg.material[idx];
-        if fid.as_str() == we_acts_material::common::LAND {
-            self.read_wild(person);
+        let of = |m: &we_acts_social::family::SocialFamily| &we_acts::ActFamily::id(m) == fid;
+        if let Some(idx) = reg.social.iter().position(of) {
+            let (step_s, terms, stage) = (ask.step_s, ask.terms, ask.stage);
+            return self.stage_social(reg, idx, person, af, facts, step_s, terms, stage, gaps);
         }
-        let mut typed = match self.material_typed(fid.as_str(), person, af, facts, amount, step_s) {
-            Ok(t) => t,
-            Err(why) => {
-                self.gap("world.acts.typed", why);
-                return Staged::No;
-            }
+        let Some((idx, typed)) = typed else {
+            return Staged::No;
         };
         if matches!(typed, Typed::Elements { .. } | Typed::Land { .. }) {
-            self.act_ground_gaps(person, facts);
+            self.act_ground_gaps(person, facts, gaps);
         }
         if let Typed::Land { frame, facts, .. } = &typed {
             if WILD_CLASSES.contains(&frame.class.as_str()) {
                 for sp in facts.place.game.keys() {
                     if !facts.place.game_kg.contains_key(sp) {
-                        self.gap("world.acts.wild", format!("{sp}: the weight is unknown"));
+                        note(
+                            gaps,
+                            "world.acts.wild",
+                            format!("{sp}: the weight is unknown"),
+                        );
                     }
                 }
             }
         }
-        if let Typed::Elements { frame, facts } = &mut typed {
-            facts.heat_s = self.heating_time(frame, facts, self.st.now);
-        }
+        let fam = &reg.material[idx];
         if let Err(e) = fam.stage(&af.cls, typed) {
-            self.gap("world.acts.stage", e);
+            note(gaps, "world.acts.stage", e);
             return Staged::No;
         }
-        *af = fam.prebind(cat, af, ActorId::Person(person), facts);
+        *af = fam.prebind(&acts.catalog, af, ActorId::Person(person), facts);
         Staged::Material { idx }
     }
 
-    /// Reads the life of the open country around the site of a person, once. It follows from the planet alone,
+    /// Reads the life of the open country around a site, once. It follows from the planet alone,
     /// so when it is read changes nothing.
-    fn read_wild(&mut self, person: PersonId) {
-        let Some(site) = self.st.people.get(person).map(|p| p.core.site) else {
-            return;
-        };
+    pub(crate) fn read_wild(&mut self, site: SiteId) {
         if self.st.sites.get(site).is_none_or(|s| s.wild.is_some()) {
             return;
         }
-        match we_sim::patch::wild_site(&self.st, &self.or, site) {
+        match we_sim::wild::wild_site(&self.st, &self.or, site) {
             Ok(Some(w)) => {
                 if let Some(s) = self.st.sites.get_mut(site) {
                     s.wild = Some(w);
@@ -362,7 +422,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Animals per km2 by species at a place of this kind, before what was taken there: those of the land in a
     /// field and a forest, those of the water in it and at a pier, none elsewhere or while nobody has read them.
-    pub(super) fn game_at(&self, site: SiteId, kind: PlaceKind) -> BTreeMap<String, f64> {
+    pub(crate) fn game_at(&self, site: SiteId, kind: PlaceKind) -> BTreeMap<String, f64> {
         let water = match kind {
             PlaceKind::Field | PlaceKind::Forest => false,
             PlaceKind::Water | PlaceKind::Pier => true,
@@ -373,7 +433,7 @@ impl<S: EventStore> Engine<S> {
         };
         s.wild
             .as_ref()
-            .map(|w| we_sim::patch::fauna_density(w, s.population, water))
+            .map(|w| we_sim::wild::fauna_density(w, s.population, water))
             .unwrap_or_default()
     }
 
@@ -407,9 +467,21 @@ impl<S: EventStore> Engine<S> {
             .collect()
     }
 
-    /// Air temperature and relative humidity (percent) where the actor is: the dwelling air
-    /// (`we_sim::sky::sheltered_env`) indoors, the weather outside. Err says which is unknown;
-    /// the room air is never taken from the weather outside.
+    /// Whether the place may have a fire the world does not know: a building may, but not a home that burns the wood of
+    /// its own pile. An actor on the way is at no place, and his camp is not known either.
+    pub(crate) fn fires_unknown(&self, person: PersonId, facts: &Facts) -> bool {
+        let Some(here) = facts.place.id else {
+            return true;
+        };
+        if !facts.place.indoors {
+            return false;
+        }
+        let site = self.st.people.get(person).map(|p| p.core.site);
+        let home = |s: SiteId| we_sim::fires::homes_at(&self.st, s).contains_key(&here);
+        !site.is_some_and(|s| we_sim::fires::by_wood(&self.st, s) && home(s))
+    }
+
+    /// Air temperature and relative humidity (percent) where the actor is (`place_air`).
     pub(crate) fn act_air(&self, person: PersonId, indoors: bool) -> Result<(f64, f64), NotStaged> {
         let site = self
             .st
@@ -418,9 +490,21 @@ impl<S: EventStore> Engine<S> {
             .ok_or("the actor is not a person of the world")?
             .core
             .site;
+        self.place_air(site, self.here_now(person), indoors)
+    }
+
+    /// Air temperature and relative humidity (percent) at a place: that of the room indoors
+    /// (`we_sim::air::air_at`), the weather outside. Err says which is unknown; the room air is never taken from the
+    /// weather outside.
+    pub(super) fn place_air(
+        &self,
+        site: SiteId,
+        place: Option<PlaceId>,
+        indoors: bool,
+    ) -> Result<(f64, f64), NotStaged> {
         let now = self.st.now;
         if indoors {
-            let env = we_sim::sky::sheltered_env(&self.st, &self.or, site, now)
+            let env = we_sim::air::air_at(&self.st, &self.or, site, place, now)
                 .ok_or("the dwelling air is unknown (no weather)")?;
             let (Some(air), Some(rh)) = (env.air_c, env.rh) else {
                 return Err("the dwelling air gives no temperature or humidity".into());
@@ -470,7 +554,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Records what is undecided of the open ground an act is judged on, as a scene does
     /// (`Engine::ground_gaps`): older snow, and the mud of the rain where it could make some.
-    fn act_ground_gaps(&mut self, person: PersonId, facts: &Facts) {
+    fn act_ground_gaps(&self, person: PersonId, facts: &Facts, gaps: &mut Gaps) {
         let Some(here) = facts.place.id.filter(|_| !facts.place.indoors) else {
             return;
         };
@@ -490,117 +574,21 @@ impl<S: EventStore> Engine<S> {
         let earth =
             kind.and_then(soil_of) != Some(false) || self.place_is_water(person, Some(here));
         if ground.mud_unknown && earth {
-            self.gap(we_sim::sky::MUD_GAP, ACT_MUD_ABOUT);
+            note(gaps, we_sim::sky::MUD_GAP, ACT_MUD_ABOUT);
         }
         if ground.snow_unknown {
-            self.gap(we_sim::sky::SNOW_GAP, ACT_SNOW_ABOUT);
+            note(gaps, we_sim::sky::SNOW_GAP, ACT_SNOW_ABOUT);
         }
     }
 
-    /// The light of the sky at a place of a site now, lx: indoors the outdoor light times the daylight factor
-    /// of the light class of the place, as the scene environment has it (`surround::inside_point`),
-    /// outdoors times the share of the sky under a canopy (no share = open sky). Without a place of
-    /// the graph (somebody on the way) it is the outdoor light. None = the outdoor light is unknown.
-    pub(crate) fn sky_lux_at(&self, site: SiteId, here: Option<PlaceId>) -> Option<f64> {
-        let lux = self.lux_of(site, self.st.now)?;
-        let place = here.and_then(|h| self.graphs.get(&site)?.place(h));
-        let share = place.map_or(1.0, |p| {
-            crate::surround::daylight_factor(p.light).unwrap_or_else(|| p.sky_light.unwrap_or(1.0))
-        });
-        Some(lux * share)
-    }
-
-    /// The light at a place of a site now, lx: that of the sky and of the flames there and next to it
-    /// (`fire_lux`). None = the outdoor light is unknown.
+    /// The light at a place of a site now, lx (`we_sim::sky::light_in`).
     pub(crate) fn lux_at(&self, site: SiteId, here: Option<PlaceId>) -> Option<f64> {
-        let sky = self.sky_lux_at(site, here)?;
-        Some(sky + self.fire_lux(site, here))
+        we_sim::sky::light_in(&self.st, &self.or, site, here, self.st.now)
     }
 
-    /// Light of the fire an act lit at a place, cd; None = no flame there.
-    fn act_fire_cd(&self, place: PlaceId) -> Option<f64> {
-        let w = self.lit_fire_at(Some(place))?.power_w();
-        Some(w / we_environ::fire::radiant::CANDLE_W)
-    }
-
-    /// Light the flames give at a place, lx. Who is at a place is at its fire and at the lights that burn there;
-    /// a place that burns shines from half its side, and out of doors so does a neighbour from as far as its
-    /// link is long.
-    fn fire_lux(&self, site: SiteId, here: Option<PlaceId>) -> f64 {
-        use we_contracts::items::ItemAt;
-        use we_contracts::scales::PersonSlot;
-        use we_environ::fire::wild::{FireCell, WildFire};
-        use we_perception::senses::light;
-        let Some(here) = here else { return 0.0 };
-        // Distance in m and light in cd of each flame.
-        let mut flames: Vec<(f64, f64)> = self
-            .act_fire_cd(here)
-            .map(|cd| (0.0, cd))
-            .into_iter()
-            .collect();
-        for it in self.st.items.iter().filter(|it| it.state == ItemState::Lit) {
-            let at = match &it.at {
-                ItemAt::Person {
-                    slot: PersonSlot::Bag,
-                    ..
-                }
-                | ItemAt::In { .. } => None,
-                ItemAt::Person { holder, .. } => self.st.whereabouts.place_of(*holder),
-                ItemAt::Place { holder, .. } => Some(*holder),
-            };
-            if at == Some(here) {
-                let row = we_sim::lights::light_row(it.spec.as_str(), it.mass_kg);
-                flames.extend(row.map(|r| (0.0, r.candela())));
-            }
-        }
-        if let (Some(g), Some(s)) = (self.graphs.get(&site), self.st.sites.get(site)) {
-            let now = s.ledger_minute(self.st.epoch, self.st.now);
-            let half = |p: PlaceId| {
-                g.place(p)
-                    .and_then(|x| we_space::graph::half_side(x.area_m2))
-                    .unwrap_or(HALF_SIDE_M)
-            };
-            let burns = |p: PlaceId| {
-                let b = s.hazards.burning.get(&p).filter(|b| b.burning_at(now))?;
-                let area = b
-                    .area_m2
-                    .or_else(|| g.place(p)?.area_m2)
-                    .unwrap_or(BURNING_M2);
-                let cell = FireCell {
-                    sheltered: g.indoors(p),
-                    ..FireCell::new(Some(b.fuel), b.moisture_pct, area)
-                };
-                Some(WildFire::cell_power_w(&cell, 0.0) / we_environ::fire::radiant::CANDLE_W)
-            };
-            flames.extend(burns(here).map(|cd| (half(here), cd)));
-            if !g.indoors(here) {
-                for l in &g.graph.links {
-                    let Some(n) = l.other(here) else { continue };
-                    let d = l.length_m.unwrap_or_else(|| half(here) + half(n));
-                    flames.extend(burns(n).map(|cd| (d, cd)));
-                    flames.extend(
-                        self.act_fire_cd(n)
-                            .filter(|_| !g.indoors(n))
-                            .map(|cd| (d, cd)),
-                    );
-                }
-            }
-        }
-        let flames: Vec<(we_contracts::perception::Pos3, f64)> = flames
-            .into_iter()
-            .map(|(d, cd)| (we_contracts::perception::Pos3::new(d, 0.0, 0.0), cd))
-            .collect();
-        light::lux_at(
-            we_contracts::perception::Pos3::new(0.0, 0.0, 0.0),
-            0.0,
-            &flames,
-        )
-    }
-
-    /// The light on somebody in a running scene, lx: that of the scene, of its flames where he stands, and of the
-    /// fire an act lit at the place, of which the scene has no copy. None = the light of the scene is unknown.
+    /// The light on somebody in a running scene, lx: that of the scene and of its flames where he stands. None = the
+    /// light of the scene is unknown.
     pub(crate) fn scene_lux(&self, run: &crate::scene::SceneRun, who: ActorId) -> Option<f64> {
-        use we_perception::senses::light;
         let env = run.scene.lux()?;
         let near = run
             .scene
@@ -608,11 +596,7 @@ impl<S: EventStore> Engine<S> {
             .get(&who)
             .and_then(|a| a.pos)
             .map_or(0.0, |p| we_links::fire::flame_lux_at(&run.scene, p));
-        let zero = we_contracts::perception::Pos3::new(0.0, 0.0, 0.0);
-        let fire = self
-            .act_fire_cd(run.scene.place)
-            .map_or(0.0, |cd| light::lux_at(zero, 0.0, &[(zero, cd)]));
-        Some(env + near + fire)
+        Some(env + near)
     }
 
     /// Whether a thing was whetted (the core class `sharpen` or `craft.sharpen`) and not dulled since.
@@ -621,19 +605,14 @@ impl<S: EventStore> Engine<S> {
             .is_some_and(|k| k.as_str() == SHARPENED)
     }
 
-    /// The light where the actor is, lx (`lux_at`).
+    /// The light where somebody is now, lx (`we_sim::sky::light_on`).
     pub(crate) fn act_lux(&self, person: PersonId) -> Option<f64> {
-        let site = self.st.people.get(person)?.core.site;
-        self.lux_at(site, self.st.whereabouts.place_of(ActorId::Person(person)))
+        we_sim::sky::light_on(&self.st, &self.or, person, self.st.now)
     }
 
-    /// The fire an act lit at a place, while it burns with a flame.
-    pub(crate) fn lit_fire_at(&self, place: Option<PlaceId>) -> Option<&ActFire> {
-        self.acts_ext
-            .elements
-            .fires
-            .get(&place?)
-            .filter(|f| f.lit())
+    /// The fire of a place, while it burns with a flame.
+    pub(crate) fn lit_fire_at(&self, place: Option<PlaceId>) -> Option<&we_sim::fires::Fire> {
+        we_sim::fires::fire_at(&self.st, place?).filter(|f| f.lit())
     }
 
     /// Is the place open water (the water place of a site)?
@@ -769,6 +748,30 @@ impl<S: EventStore> Engine<S> {
                 owner: it.owner,
             });
         }
+        // The water in the vessels at hand is where they are.
+        for i in 0..ff.things.len() {
+            let (vessel, at) = (&ff.things[i].id, ff.things[i].at);
+            let water = match vessel {
+                TargetRef::Item(v) => we_sim::vessel::water_in(&self.st, *v),
+                _ => None,
+            };
+            let Some(it) = water.and_then(|w| self.st.items.get(w.item)) else {
+                continue;
+            };
+            let id = TargetRef::Item(it.id);
+            if ff.things.iter().all(|t| t.id != id) {
+                ff.things.push(food::FoodThing {
+                    grips: ff.things[i].grips,
+                    id,
+                    food: self.food_of(it),
+                    tool: None,
+                    at,
+                    mass_kg: Some(it.mass_kg),
+                    count: 1,
+                    owner: it.owner,
+                });
+            }
+        }
         let indoors = facts.place.indoors;
         let here = facts.place.id;
         if self.lit_fire_at(here).is_some() {
@@ -783,7 +786,8 @@ impl<S: EventStore> Engine<S> {
                 .get(&h.kind)
                 .is_some_and(|modes| modes.iter().any(|m| c.need.heat.contains(m)))
         };
-        if !c.need.heat.is_empty() && !heat.iter().any(serves) && fires_unknown(facts) {
+        if !c.need.heat.is_empty() && !heat.iter().any(serves) && self.fires_unknown(person, facts)
+        {
             return Err(format!("food.{cls}: {NO_HEARTH}"));
         }
         let (air_c, rh_pct) = self
@@ -841,31 +845,14 @@ impl<S: EventStore> Engine<S> {
             heat,
             ..food::FoodPlace::default()
         };
-        // The water in a vessel (`ElementStore.water`) is no thing of the food engine: an act that would take
-        // it is not refused as if there were none.
-        let holds_water = |t: &food::FoodThing| {
-            t.at.reach()
-                && matches!(&t.id, TargetRef::Item(i) if self.acts_ext.elements.water.contains_key(i))
-        };
-        if ff.things.iter().any(holds_water) {
-            let named = role_entity(af, Role::Patient);
-            let vessel_named = named.as_ref().is_some_and(|p| {
-                ff.things
-                    .iter()
-                    .any(|t| t.id == *p && t.food.is_none() && holds_water(t))
-            });
-            let water_thing = ff
-                .things
-                .iter()
-                .any(|t| t.at.reach() && t.food.as_ref().is_some_and(|s| s.food == "water"));
-            let needs_it = (c.need.water && !water && !water_thing)
-                || (cls == "drink" && named.is_none() && !drinkable_thing);
-            if vessel_named || needs_it {
-                return Err(format!(
-                    "food.{cls}: the water in a vessel is not a food of the food engine yet"
-                ));
+        // Who names the vessel means the water in it.
+        let in_vessel = |t: TargetRef| match t {
+            TargetRef::Item(i) if ["drink", "pour", "give_drink"].contains(&cls) => {
+                let water = we_sim::vessel::water_in(&self.st, i);
+                TargetRef::Item(water.map_or(i, |w| w.item))
             }
-        }
+            t => t,
+        };
         let mut frame = food::FoodFrame::new(cls);
         frame.amount = amount;
         for r in [
@@ -876,14 +863,17 @@ impl<S: EventStore> Engine<S> {
             Role::Source,
             Role::Recipient,
         ] {
-            if let Some(e) = role_entity(af, r) {
+            if let Some(mut e) = role_entity(af, r) {
+                if matches!(r, Role::Patient | Role::Source) {
+                    e = in_vessel(e);
+                }
                 frame.roles.insert(r, food::Bind::Entity(e));
             }
         }
         ff.heat_s = self.heat_times(
             c,
             site,
-            indoors,
+            (here, indoors),
             role_entity(af, Role::Patient).as_ref(),
             &ff,
         )?;
@@ -897,7 +887,7 @@ impl<S: EventStore> Engine<S> {
         &self,
         c: &food::data::FoodClass,
         site: SiteId,
-        indoors: bool,
+        (here, indoors): (Option<PlaceId>, bool),
         named: Option<&TargetRef>,
         ff: &food::FoodFacts,
     ) -> Result<BTreeMap<(TargetRef, String), f64>, NotStaged> {
@@ -913,7 +903,7 @@ impl<S: EventStore> Engine<S> {
         }
         let matter = (self.or.matter.as_ref()).ok_or("food: no laws of matter are described")?;
         let air = self
-            .cooking_air(site, indoors)
+            .cooking_air(site, here, indoors)
             .ok_or("food: the air is unknown")?;
         for t in &ff.things {
             if !t.at.reach() || named.is_some_and(|n| *n != t.id) {
@@ -939,12 +929,11 @@ impl<S: EventStore> Engine<S> {
         Ok(out)
     }
 
-    /// The air in which somebody cooks now: that of the dwellings indoors, else that of the weather.
-    fn cooking_air(&self, site: SiteId, indoors: bool) -> Option<RoomAir> {
+    /// The air in which somebody cooks now: that of the room indoors, else that of the weather.
+    fn cooking_air(&self, site: SiteId, room: Option<PlaceId>, indoors: bool) -> Option<RoomAir> {
         let now = self.st.now;
-        let room = we_sim::sky::room_air(&self.st, &self.or, site, now);
         if indoors {
-            return room;
+            return we_sim::sky::room_air(&self.st, &self.or, site, room, now);
         }
         let s = self.st.sites.get(site)?;
         let w = we_sim::sky::outside_weather(&self.st, &self.or, site, now)?;
@@ -1119,10 +1108,11 @@ impl<S: EventStore> Engine<S> {
         frame.patient = role_entity(af, Role::Patient);
         frame.instrument = role_entity(af, Role::Instrument);
         frame.material = role_entity(af, Role::Material).into_iter().collect();
-        // The hearth or the forge of a building is not in the world: an act that needs more heat than
-        // the lit things in reach and the fire an act lit here give is left to the generic path there.
+        // The forge of a building is not in the world: an act that needs more heat than the lit things in reach and the
+        // fire of the place give is left to the generic path there.
         if let Err(r) = craft::judge(&frame, &cf) {
-            if matches!(r.code.as_str(), "place.no_heat" | "place.heat_low") && fires_unknown(facts)
+            if matches!(r.code.as_str(), "place.no_heat" | "place.heat_low")
+                && self.fires_unknown(person, facts)
             {
                 return Err(format!("craft.{cls}: {NO_HEARTH}"));
             }
@@ -1299,10 +1289,9 @@ impl<S: EventStore> Engine<S> {
         x.visible = Some(Self::visible_of(facts));
         x.place_id = facts.place.id.map(TargetRef::Place);
         x.people = facts.place.id.map(|here| {
-            self.st
-                .whereabouts
-                .present_at(here, self.st.now)
+            self.who_is_at(here)
                 .into_iter()
+                .map(ActorId::Person)
                 .filter(|a| *a != me)
                 .map(TargetRef::Actor)
                 .collect()
@@ -1408,7 +1397,7 @@ impl<S: EventStore> Engine<S> {
     /// soil) and the light. Ground under a flood deeper than the ankle is water. Threshing takes the
     /// sheaves at hand (`threshed`). The wild animals and the fish are those of the country around the site
     /// (`game_at`) with the weights this planet gives them; a hunter who names nothing meets them by chance
-    /// (`met_game`). A butcher has the carcasses lying at the place at hand, or the dead thing he names. Trees, grass, tame
+    /// (`beasts_met`), another goes for the one he names. A butcher has the carcasses lying at the place at hand, or the dead thing he names. Trees, grass, tame
     /// creatures and herds are not in the world: those classes, the beast classes, a soil the world does not know (a yard, a forest) and a draft tool
     /// (a plough needs a draft animal) take the generic path with a gap. So does a plot class on a
     /// patient that is not the ground he stands on, and threshing of a thing that is no sheaves: nothing
@@ -1535,7 +1524,13 @@ impl<S: EventStore> Engine<S> {
         };
         let place = LaPlace {
             id: TargetRef::Place(here),
-            owner: None,
+            owner: c
+                .society
+                .contains_key("owner_other")
+                .then(|| {
+                    self.ground_owner(person, site, here, c.patient.iter().any(|k| k == "plot"))
+                })
+                .flatten(),
             medium: medium.key().to_string(),
             soil: soil.unwrap_or(false),
             trees: 0,
@@ -1644,6 +1639,12 @@ impl<S: EventStore> Engine<S> {
                 Some(thing @ TargetRef::Item(_)) if cls == "butcher" => {
                     frame.patient = Some(LaRef::Carcass(thing));
                 }
+                // An animal he sees. One that is gone meanwhile is no patient: the family says so.
+                Some(TargetRef::Actor(ActorId::Creature(id))) if cls == "hunt" => {
+                    frame.patient = Some(LaRef::Creature(TargetRef::Actor(ActorId::Creature(id))));
+                    f.creatures
+                        .extend(self.beast_here(site, here, id).map(|m| game_met(&m)));
+                }
                 Some(_) => {
                     return Err(format!(
                         "land_animals.{cls}: the patient named is not the place the actor is at"
@@ -1651,10 +1652,11 @@ impl<S: EventStore> Engine<S> {
                 }
             }
         }
-        if cls == "hunt" && !f.place.game.is_empty() {
+        // Who names nothing hunts the heaviest of what he comes upon.
+        if cls == "hunt" && frame.patient.is_none() && !f.place.game.is_empty() {
             let hours = step_s.map_or(1.0, |s| s / 3600.0);
-            match self.met_game(person, &f.place, hours)? {
-                Some(met) => f.creatures.push(met),
+            match self.beasts_met(site, here, hours).first() {
+                Some(m) => f.creatures.push(game_met(m)),
                 None => f.searched_s = hours * 3600.0,
             }
         }
@@ -1683,62 +1685,6 @@ impl<S: EventStore> Engine<S> {
                     .is_some_and(|w| w.rain_mm >= 1.0)
             })
             .count() as u32
-    }
-
-    /// \[NEW\] The game a hunter meets in `hours` of search at a place, the heaviest of what he meets; None = he
-    /// meets nothing. He sees a strip as wide as twice the distance at which the species flees, and what lives
-    /// there is what the hunters before him left (`LandStore::density_now`). A species whose weight nobody knows is
-    /// not met (`stage_act` tells it).
-    fn met_game(
-        &self,
-        person: PersonId,
-        place: &land::LaPlace,
-        hours: f64,
-    ) -> Result<Option<land::LaCreature>, NotStaged> {
-        let id = FamilyId::new(we_acts_material::common::LAND).map_err(|e| e.to_string())?;
-        let fam = self
-            .acts
-            .registry
-            .material_of(&id)
-            .ok_or("the land family is not registered")?;
-        let root = Stream::root(self.seed)
-            .domain(HUNT)
-            .sub((person, self.st.now.total_ms()));
-        let mut best: Option<land::LaCreature> = None;
-        for (sp, base) in &place.game {
-            let Some(row) = land::data().beasts.species.get(sp) else {
-                continue;
-            };
-            let Some(kg) = place.game_kg.get(sp).copied() else {
-                continue;
-            };
-            let density = fam.with_land(|x| x.density_now(&place.id, sp, *base));
-            if density * land::GAME_AREA_KM2 < 1.0 {
-                continue;
-            }
-            let rate = density * SEARCH_KM_H * 2.0 * row.flee_m / 1000.0;
-            let key = root.sub(sp.as_str());
-            if key.unit("met") >= 1.0 - we_core::math::exp(-rate * hours)
-                || best.as_ref().is_some_and(|b| b.kg >= kg)
-            {
-                continue;
-            }
-            // Never the number of a creature of the world: those are counted from one.
-            let id = we_core::id::CreatureId(key.u64("id") | (1 << 63));
-            best = Some(land::LaCreature {
-                id: TargetRef::Actor(ActorId::Creature(id)),
-                sp: sp.clone(),
-                kg,
-                alive: true,
-                dist_m: row.flee_m,
-                breeding: false,
-                trapped: false,
-                lactating: false,
-                owner: None,
-                game: true,
-            });
-        }
-        Ok(best)
     }
 
     /// Typed facts of an act of a material family; `Err` says why the world cannot stage it.

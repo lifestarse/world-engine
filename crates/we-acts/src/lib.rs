@@ -58,7 +58,7 @@ pub use coverage::{
 pub use error::CatalogError;
 pub use events::ActEvent;
 pub use judge::{
-    judge, judge_family_plan, judge_step, judge_with, quals, ActRuling, JudgeRules, Offence,
+    judge, judge_family_plan, judge_step, needs_result, of_things, quals, ActRuling, Offence,
 };
 pub use notice::{noticed, notices, signature, ActSignature, NoticeRec, ObserverView};
 pub use offer::{offer, offer_default, OfferRow, OfferUtility, PlainUtility};
@@ -74,7 +74,7 @@ pub use prim::{
 pub use process::{ProcState, Process};
 pub use system::{
     ActFamily, ActLogEntry, ActObservation, ActsStore, AttemptCtx, AttemptReport, DailyCtx,
-    DailyWorld, DayActs, DayWeatherView, Families, FixedRoller, MadeRec, MetRec, ProcessReport,
+    DailyWorld, DayActs, DayWeatherView, Families, FixedRoller, MetRec, ProcessReport,
     ProcessWorld, RollSpec, Rolled, SheetRoller, SkillPort, SnowPack,
 };
 pub use timeuse::{

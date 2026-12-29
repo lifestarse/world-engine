@@ -54,13 +54,33 @@ impl FightPorts for ScenePorts {
         self.kernel.effective_force_n(sheet)
     }
     fn start_turn(&self, sheet: &ActorSheet, round_s: f64) -> Known<TurnBudget> {
-        self.kernel.start_turn(sheet, round_s)
+        let turn = self.kernel.start_turn(sheet, round_s);
+        // One speed for the whole fight: what he runs in the moment is his budget of metres.
+        match (turn, self.move_speed_m_s(sheet, MoveMode::Run)) {
+            (Known::Value(mut t), Known::Value(v)) => {
+                t.move_m = (v * round_s).max(0.0);
+                Known::Value(t)
+            }
+            (turn, _) => turn,
+        }
     }
     fn spend(&self, turn: &mut TurnBudget, what: TurnSpend, amount: f64) -> bool {
         self.kernel.spend(turn, what, amount)
     }
     fn stand_up(&self, sheet: &mut ActorSheet, turn: &mut TurnBudget, round_s: f64) -> Known<()> {
-        self.kernel.stand_up(sheet, turn, round_s)
+        let lying = we_fight::predicates::has_cond(sheet, cond::PRONE);
+        // What he has not used of the metres of the moment; rising takes half of them (s02 stand_up).
+        let share = match self.start_turn(sheet, round_s) {
+            Known::Value(all) if all.move_m > 0.0 => (turn.move_m / all.move_m).clamp(0.0, 1.0),
+            _ => 1.0,
+        };
+        let done = self.kernel.stand_up(sheet, turn, round_s);
+        if lying && !we_fight::predicates::has_cond(sheet, cond::PRONE) {
+            if let Known::Value(v) = self.move_speed_m_s(sheet, MoveMode::Run) {
+                turn.move_m = ((share - 0.5) * v * round_s).max(0.0);
+            }
+        }
+        done
     }
     fn add_condition(
         &self,
@@ -121,7 +141,20 @@ impl FightPorts for ScenePorts {
         self.kernel.round_s
     }
     fn duration_s(&self, key: &DurationKey, sheet: &ActorSheet) -> Known<f64> {
-        self.kernel.duration_s(key, sheet)
+        // the dressing of a wound is work of the hands: the one timing of the body, for the hands of the helper
+        let kind = match key.as_str() {
+            "bandage" => we_body::timing::ActionKind::Bandage,
+            "tourniquet" => we_body::timing::ActionKind::Tourniquet,
+            _ => return self.kernel.duration_s(key, sheet),
+        };
+        let Ok(a) = we_fight::kernel::actor_of(sheet) else {
+            return Known::Gap(Gap::new("fight.aid.helper_sheet"));
+        };
+        let view = we_body::timing::TimingView {
+            fine_hands: we_checks::actor::capacities(&a).fine,
+            ..we_body::timing::TimingView::reference(self.body)
+        };
+        Known::Value(we_body::timing::action_seconds(&kind, &view, self.body))
     }
     fn drag_plan(
         &self,
@@ -148,7 +181,7 @@ impl FightPorts for ScenePorts {
     fn water_at(&self, _env: &FightEnv, pos: Xy) -> Option<FightWater> {
         self.water.at(pos)
     }
-    /// The swim speed of the body (s06 3.6), the one the chase uses: wounds and effort are already in it.
+    /// The swim speed of the body (s06 3.6): wounds and effort are already in it.
     fn swim_speed_m_s(&self, sheet: &ActorSheet, _water: &FightWater) -> Known<f64> {
         match self.swim_ms.get(&sheet.actor) {
             Some(v) => Known::Value(*v),
@@ -173,6 +206,25 @@ impl FightPorts for ScenePorts {
         };
         if we_checks::combat::effective_speed(&a) <= 0.0 {
             return Known::Value(0.0);
+        }
+        // A beast goes at the speed of its own body, as far as its wounds let it.
+        if let Some((walk, run)) = self.beasts.get(&sheet.actor) {
+            let lying = a.has(we_checks::actor::Condition::Prone);
+            let water = self.at.get(&sheet.actor).and_then(|p| self.water.at(*p));
+            let swim_m = self.body.cfg.swim_depth_frac * a.body.height_m;
+            if let Some(w) = water.filter(|w| !lying && w.depth_m >= swim_m) {
+                return self.swim_speed_m_s(sheet, &w);
+            }
+            let own = match mode {
+                MoveMode::Walk => walk,
+                MoveMode::Run | MoveMode::Sprint => run,
+            };
+            let crawl = if lying {
+                we_body::locomotion::CRAWL_SHARE
+            } else {
+                1.0
+            };
+            return Known::Value(own * speed_share(&a).clamp(0.0, 1.0) * crawl);
         }
         let caps = we_checks::actor::capacities(&a);
         let healthy = we_checks::actor::Capacities::of_body(&a.body).speed;
@@ -235,10 +287,9 @@ impl FightPorts for ScenePorts {
     /// those who fell late in its last moment, and those who fell outside the fight since then, each once),
     /// dark (light modifier < 0), water (standing
     /// in water), self_wounded{lethality} (worst wound of this moment by the body physics; one that
-    /// threatens nothing, like a closed bruise, is no event), plus the space extras. No events: no fear
-    /// check. x = fear_intensity + fear_shift, clamped to 0..100; one composure save on the stream the
-    /// fight gives (keyed by it per moment and actor). The fear already held in the scene is a floor as long as a foe can get
-    /// at him within the next moment; else it goes down by one step a moment (`held_now`). It is a floor also
+    /// threatens nothing, like a closed bruise, is no event), plus the space extras. A threat that stands frightens
+    /// when it begins or grows (`news`); nothing new: no fear check. x = fear_intensity + fear_shift, clamped to 0..100; one composure save on the stream the
+    /// fight gives (keyed by it per moment and actor). The fear left in him is a floor (`nerve_now`), also
     /// when the check cannot be made (`unmade_fear_check`: a gap that names the actor and the error). A
     /// creature (no person id) keeps the kernel rule.
     fn morale(
@@ -248,35 +299,48 @@ impl FightPorts for ScenePorts {
         events: &[FightEvent],
         rng: Stream,
     ) -> Known<MoraleResult> {
-        let held = self.held_now(state, actor, rng);
-        let floor = |mut r: MoraleResult| {
-            if held > r.effect {
-                r.effect = held;
-            }
-            Known::Value(r)
-        };
-        let unmade = |code: &'static str, e: &dyn std::fmt::Display| {
-            self.unmade_fear_check(state, actor, Gap::new(code).about(format!("{actor}:{e}")))
-        };
         let (Some(pid), Some(sheet)) = (actor.person(), state.bodies.get(&actor)) else {
             return match self.kernel.morale(state, actor, events, rng) {
-                Known::Value(r) => floor(r),
+                Known::Value(r) => {
+                    let n = self.nerve_now(state, actor, r.effect > FearState::Steady);
+                    self.answered(state, actor, n, r)
+                }
                 Known::Gap(g) => {
                     let g = if g.subject.is_some() {
                         g
                     } else {
                         g.about(actor)
                     };
-                    self.unmade_fear_check(state, actor, g)
+                    let n = self.nerve_now(state, actor, false);
+                    self.unmade_fear_check(state, actor, n, g)
                 }
             };
         };
-        let ev = self.morale_events(state, actor, sheet, events);
+        let steady = MoraleResult {
+            effect: FearState::Steady,
+            until_s: None,
+        };
+        let hurt = sheet.wounds.len() > self.wounds_before.get(&actor).copied().unwrap_or(0);
+        let found = self.morale_events(state, actor, sheet, events);
+        // every person of the scene has traits: one without is not in it, and nobody knows his nerve
+        let Some(tr) = self.traits.get(&actor).copied() else {
+            let n = self.nerve_now(state, actor, hurt);
+            if found.is_empty() {
+                return self.answered(state, actor, n, steady);
+            }
+            let g = Gap::new("fight.morale.traits").about(actor);
+            return self.unmade_fear_check(state, actor, n, g);
+        };
+        let (ev, felt) = self.news(actor, &tr, found);
+        let n = self.nerve_now(state, actor, hurt || !ev.is_empty());
+        // a check that was not made leaves the threat unanswered
+        let unmade = |code: &'static str, e: &dyn std::fmt::Display| {
+            let g = Gap::new(code).about(format!("{actor}:{e}"));
+            self.unmade_fear_check(state, actor, n.clone(), g)
+        };
+        let answered = Nerve { felt, ..n.clone() };
         if ev.is_empty() {
-            return floor(MoraleResult {
-                effect: FearState::Steady,
-                until_s: None,
-            });
+            return self.answered(state, actor, answered, steady);
         }
         let perceived: Vec<PerceivedMoraleEvent> = ev
             .into_iter()
@@ -285,14 +349,6 @@ impl FightPorts for ScenePorts {
                 kind,
             })
             .collect();
-        // every person of the scene has traits: one without is not in it, and nobody knows his nerve
-        let Some(tr) = self.traits.get(&actor).copied() else {
-            return self.unmade_fear_check(
-                state,
-                actor,
-                Gap::new("fight.morale.traits").about(actor),
-            );
-        };
         let coh = self.cohesion.get(&actor).copied().unwrap_or(0.0);
         let stress = self.stress.get(&actor).copied().unwrap_or(0);
         let base = match fear_intensity(pid, &perceived, &tr, stress, coh, &self.morale) {
@@ -312,10 +368,11 @@ impl FightPorts for ScenePorts {
             Err(SaveRefused::Sheet(e)) => return unmade("fight.morale.sheet", &e),
             Err(SaveRefused::Save(e)) => return unmade("fight.morale.save", &e),
         };
-        floor(MoraleResult {
+        let r = MoraleResult {
             effect,
             until_s: None,
-        })
+        };
+        self.answered(state, actor, answered, r)
     }
     fn species_can(
         &self,
@@ -323,6 +380,18 @@ impl FightPorts for ScenePorts {
         action: &MoveKey,
         age_years: f64,
     ) -> (bool, Option<we_contracts::actions::CodeKey>) {
+        // An infant neither stands nor lays hands on anybody. The sheet has the age in the years of a human body.
+        let feet_or_hands = we_fight::catalog::MoveKind::of(action)
+            .is_some_and(|k| !k.keeps_quiet() && !matches!(k, we_fight::catalog::MoveKind::Float));
+        if info.kind == CombatantKind::Person
+            && feet_or_hands
+            && !we_body::locomotion::stands_at(age_years)
+        {
+            return (
+                false,
+                we_contracts::actions::CodeKey::new("species.too_young").ok(),
+            );
+        }
         self.kernel.species_can(info, action, age_years)
     }
     fn natural_weapons(&self, info: &CombatantInfo, sheet: &ActorSheet) -> Vec<WeaponRecord> {
@@ -414,12 +483,8 @@ fn seat(st: &mut FightState, a: &crate::scene::SceneActor, minute: i64) -> Optio
     Some(())
 }
 
-/// \[NEW\] Who lies or sleeps as he comes into a fight is down in it. A sleeper lies, whatever posture his body was last
-/// told of.
+/// \[NEW\] Who lies as he comes into a fight is down in it. A sleeper and an infant lie by their bodies.
 fn lay_down(a: &mut crate::scene::SceneActor) {
-    if a.asleep && a.posture == Posture::Stand {
-        a.posture = Posture::LieUp;
-    }
     if a.lying() {
         a.sheet.conditions.insert(
             we_fight::ops::ck(cond::PRONE),
@@ -454,6 +519,30 @@ pub fn join_fight(s: &mut Scene, who: ActorId) -> bool {
     seated
 }
 
+/// \[NEW\] The exits of a room as places of its fight, under the ids of the exits: who gets to one is out. Under the
+/// open sky the arena ends nowhere and has none.
+pub fn exit_places(s: &Scene) -> BTreeMap<ZoneId, FightPlace> {
+    if !s.indoors {
+        return BTreeMap::new();
+    }
+    crate::formations::exits_of(s)
+        .into_iter()
+        .map(|e| {
+            let place = FightPlace {
+                pos: Xy::new(e.x, e.y),
+                r_m: geom::body_radius_m(geom::DEFAULT_HEIGHT_M),
+                kind: FightPlaceKind::Exit,
+                beyond: None,
+                drop_m: None,
+                line: None,
+                line_side: None,
+                surface: None,
+            };
+            (ZoneId(e.id.0), place)
+        })
+        .collect()
+}
+
 /// Opens a fight over the scene's cast (the arena -> fight sync of w2 3.11): every living actor on
 /// the arena with a side becomes a combatant with its sheet, position and facing; beasts carry their
 /// natural weapons; the env takes the scene's light and footing. Replaces any fight already there.
@@ -466,7 +555,7 @@ pub fn open_fight(s: &mut Scene) -> bool {
         arena: FightArena {
             pos: BTreeMap::new(),
             facing: BTreeMap::new(),
-            places: BTreeMap::new(),
+            places: exit_places(s),
             place: Some(s.place),
             body_r_m: Some(geom::body_radius_m(geom::DEFAULT_HEIGHT_M)),
         },
@@ -512,6 +601,8 @@ pub fn open_fight(s: &mut Scene) -> bool {
     // who is down already is no news to his side
     s.morale.down = down_now(s);
     s.morale.fell_late.clear();
+    s.morale.nerve.clear();
+    s.morale.quiet = false;
     live
 }
 
@@ -560,6 +651,19 @@ pub fn strike_key(it: &crate::scene::SceneItem) -> Option<WeaponKey> {
     }
 }
 
+/// \[NEW\] What a bow shoots, and the sheaf of it a man carries (`we_mind::person::trades`).
+pub(super) const ARROW: &str = "longbow_arrow";
+pub(super) const SHEAF: &str = "arrows";
+
+/// \[NEW\] `strike_key` in the hands of who has the thing: a bow without arrows on him strikes nobody.
+pub(super) fn ready_key(s: &Scene, it: &crate::scene::SceneItem) -> Option<WeaponKey> {
+    let key = strike_key(it)?;
+    let sheaf = |x: &crate::scene::SceneItem| {
+        x.spec == SHEAF && x.holder.is_some() && x.holder == it.holder
+    };
+    (key.as_str() != ARROW || s.items.values().any(sheaf)).then_some(key)
+}
+
 /// \[NEW\] Brings the fight's gear and items in step with the scene: what each fighter holds in the
 /// hands (weapon key = the item's own, else the fight row of its spec; a weapon the catalogue does not
 /// know is a gap and fights as a thing, and so does a broken one), the armour he wears (a layer nobody
@@ -576,7 +680,7 @@ pub fn sync_gear(s: &mut Scene) {
             continue;
         }
         let broken = it.state == ItemState::Broken;
-        let row = strike_key(it);
+        let row = ready_key(s, it);
         let weapon = row.clone().filter(|k| catalog.weapon(k.as_str()).is_ok());
         if row.is_some() && weapon.is_none() {
             unknown.push(it.id);

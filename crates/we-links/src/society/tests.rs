@@ -152,18 +152,14 @@ fn a_choker_gains_no_self_defence_from_the_blows_of_his_captive() {
 }
 
 #[test]
-fn the_order_of_the_first_choke_survives_a_save() {
+fn the_last_choke_survives_a_save() {
     let (mut s, h, c, _) = three();
     let empty = serde_json::to_string(&s.society).unwrap();
-    assert!(
-        !empty.contains("choked_since") && !empty.contains("last_choke"),
-        "no choke, no field"
-    );
+    assert!(!empty.contains("last_choke"), "no choke, no field");
     note_fight_deeds(&mut s, &[choked(h, c)]);
     let back: SocietyScene =
         serde_json::from_str(&serde_json::to_string(&s.society).unwrap()).unwrap();
     assert_eq!(back, s.society);
-    assert_eq!(back.choked_since, BTreeMap::from([((h, c), 0)]));
     assert_eq!(back.last_choke[&c].actor, h);
 }
 

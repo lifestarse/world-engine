@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::control::{NoWay, PendingRest, SaidWhat};
+use crate::dispatch::PURSUE;
 use we_contracts::control::IntentIssue;
 use we_contracts::effect::Effect;
 use we_contracts::scales::GestureKind;
@@ -51,11 +52,55 @@ fn fight_end_word(s: &Scene, me: ActorId, sees: impl Fn(ActorId) -> bool) -> Opt
     })
 }
 
-/// Who means to lay hands on somebody he cannot reach yet goes up to him: a blow named from afar is no blow into the air.
+/// Who means to lay hands on somebody he cannot reach yet goes up to him: a blow named from afar is no blow into the
+/// air. Of every move a violent act can be (`fight_of`).
 fn goes_up_first(s: &Scene, a: ActorId, key: &str, victim: ActorId) -> bool {
     let offered = fight_options(s, a);
     let has = |k: &str| offered.iter().any(|(o, t)| o == k && *t == Some(victim));
-    matches!(key, "strike" | "grab" | "shove") && !has(key) && has("approach")
+    matches!(key, "strike" | "grab" | "shove" | "keep" | "drag") && !has(key) && has("approach")
+}
+
+/// He is in the live fight of the scene, and has not got away from it.
+fn fights(s: &Scene, a: ActorId) -> bool {
+    use we_contracts::scales::FightStatus::Fled;
+    s.fight_live()
+        && s.fight
+            .as_ref()
+            .is_some_and(|f| f.bodies.contains_key(&a) && !f.has_status(a, Fled))
+}
+
+/// \[NEW\] The move of one who is on his way out of the scene to `to`: he walks to the exit that leads there
+/// (`we_links::space::walk_out`); out of a live fight he runs, to that exit or, under the open sky, from his foes.
+fn way_out_move(s: &Scene, a: ActorId, to: PlaceId) -> MoveRec {
+    if !fights(s, a) {
+        return MoveRec {
+            verb: Some("leave".into()),
+            target: Target::Place(to),
+            ..MoveRec::default()
+        };
+    }
+    let exits = we_links::formations::exits_of(s);
+    let by = exits
+        .iter()
+        .find(|e| e.to_place == Some(to))
+        .or(exits.first())
+        .filter(|_| s.indoors);
+    MoveRec {
+        fight: Some("flee".into()),
+        target: by.map_or(Target::None, |e| {
+            Target::Zone(we_contracts::keys::ZoneId(e.id.0))
+        }),
+        ..MoveRec::default()
+    }
+}
+
+/// The flight of the fight, whoever chose it.
+fn flight() -> moment::MoveSpec {
+    moment::MoveSpec {
+        key: "flee".into(),
+        target: None,
+        forced: false,
+    }
 }
 
 impl<S: EventStore> Engine<S> {
@@ -120,6 +165,17 @@ impl<S: EventStore> Engine<S> {
         // Order (w3 3.12 step 1): reaction time of the body (240 ms / reaction capacity), then
         // the seconds of the chosen act (0 if unknown), then id; actors without a body go last.
         let order = self.moment_order(&run, &decided, at);
+        // Whom his work calls sets out in this moment (w3 3.14), if nothing keeps him. Who is played goes when he chooses to.
+        for (a, to) in self.schedule_leavers(&run, at) {
+            let led = a.person().is_some_and(|p| by_person.contains_key(&p));
+            if led
+                || run.leaving.contains_key(&a)
+                || self.kept_here(&run.scene, a, to, at).is_some()
+            {
+                continue;
+            }
+            run.leaving.insert(a, (to, LeftReason::Schedule));
+        }
         let mut moves: Moves = BTreeMap::new();
         let mut inbox: BTreeMap<ActorId, Inbox> = BTreeMap::new();
         let mut views: BTreeMap<ActorId, OutcomeView> = BTreeMap::new();
@@ -132,7 +188,6 @@ impl<S: EventStore> Engine<S> {
         // His view does not tell: `Partial` is also how a deed of a link that was done can feel.
         let mut undone: BTreeSet<ActorId> = BTreeSet::new();
         let mut intents: Vec<MomentIntent> = Vec::new();
-        let mut leaving: Vec<(ActorId, Option<PlaceId>)> = Vec::new();
         let mut spoke: Vec<ActorId> = Vec::new();
         // What everybody can see of the link actions of the moment, before its resolution.
         let mut deeds: Vec<SceneEvent> = Vec::new();
@@ -144,7 +199,7 @@ impl<S: EventStore> Engine<S> {
         for a in order {
             let able = run.scene.actors.get(&a).is_some_and(|x| x.able());
             let ctrl = a.person().and_then(|p| by_person.get(&p).copied());
-            let pending = decided.remove(&a);
+            let mut pending = decided.remove(&a);
             let rest = rests.remove(&a).unwrap_or_default();
             let mut what = rest.what.clone();
             let group = rest.group;
@@ -168,6 +223,32 @@ impl<S: EventStore> Engine<S> {
             if let (Some(p), Some(q)) = (run.scene.pos(a), toward) {
                 if let Some(x) = run.scene.actors.get_mut(&a) {
                     x.facing = we_core::units::Compass::new(stage::facing(p, q));
+                }
+            }
+            // Who is on his way out goes on with it until he is out, or does something else.
+            if let Some((to, why)) = run.leaving.get(&a).copied() {
+                if let Some(p) = pending.as_mut() {
+                    if matches!(p.kind, MenuKind::Continue) {
+                        p.kind = MenuKind::Leave { to };
+                    }
+                    if !matches!(p.kind, MenuKind::Leave { to: t } | MenuKind::Go { to: t } if t == to)
+                    {
+                        run.leaving.remove(&a);
+                    }
+                } else if let Ok(rec) = self.try_leave(&mut run, id, a, (to, why), at) {
+                    run.busy.remove(&a);
+                    self.interrupt_in_scene(a, &mut run, at);
+                    let verb = rec.fight.clone().unwrap_or_else(|| "leave".into());
+                    if rec.fight.is_some() {
+                        fight_moves.insert(a, flight());
+                    }
+                    if let Ok(v) = VerbKey::new(&verb) {
+                        intents.push(MomentIntent::new(a, v, IntentSource::Npc));
+                    }
+                    verb_of.insert(a, verb);
+                    moves.insert(a, rec);
+                    acted = true;
+                    continue;
                 }
             }
             // A long act is a process of the acts store; one that ended elsewhere is no longer
@@ -243,16 +324,43 @@ impl<S: EventStore> Engine<S> {
                 }
                 run.busy.remove(&a);
                 self.interrupt_in_scene(a, &mut run, at);
+                // He is told what his new choice broke off.
+                if let (Some(_), Ok(verb)) = (ctrl, VerbKey::new(&verb)) {
+                    inbox.entry(a).or_default().results.push(OutcomeView {
+                        verb,
+                        feel: Feel::Stopped,
+                        degree: None,
+                        refusal: None,
+                        issues: Vec::new(),
+                    });
+                }
             }
             match (ctrl, pending) {
                 (Some(_), Some(mut p)) => {
+                    let class = match &p.kind {
+                        MenuKind::Free { frame } => Some(frame.class.as_str().to_string()),
+                        _ => None,
+                    };
+                    let class = class.as_deref();
                     // A violent act against one of the scene is a move of its fight.
                     let blow = match (&p.kind, ctrl, a.person()) {
                         (MenuKind::Free { frame }, Some(c), Some(pid)) => self
                             .fight_of(c, pid, frame)
-                            .filter(|(_, v)| run.scene.actors.get(v).is_some_and(|x| x.alive)),
+                            .filter(|(_, v)| run.scene.actors.get(v).is_some_and(|x| x.alive))
+                            .filter(|_| class != Some(PURSUE) || run.scene.fight_live()),
                         _ => None,
                     };
+                    // To go after a foe who got out is to leave after him; to run from a fight is a move of the fight.
+                    match (class, run.after) {
+                        (Some(PURSUE), Some(to)) => p.kind = MenuKind::Leave { to },
+                        (Some("violence.flee"), _) if fights(&run.scene, a) => {
+                            p.kind = MenuKind::Fight {
+                                key: "flee".into(),
+                                target: None,
+                            }
+                        }
+                        _ => {}
+                    }
                     if let Some((key, victim)) = blow {
                         self.take_sides(&mut run, a, victim);
                         p.kind = MenuKind::Fight {
@@ -345,10 +453,21 @@ impl<S: EventStore> Engine<S> {
                         MenuKind::Leave { to } | MenuKind::Go { to } => {
                             verb_of.insert(a, "leave".into());
                             acted = true;
-                            match self.try_leave(&run, id, a, *to, at, &mut leaving) {
-                                Ok(()) => {
-                                    rec.verb = Some("leave".into());
-                                    rec.target = Target::Place(*to);
+                            let way = (*to, LeftReason::Go);
+                            match self.try_leave(&mut run, id, a, way, at) {
+                                // The way after a foe is the pursuit: he runs it when this scene ends.
+                                Ok(_) if run.after == Some(way.0) => {
+                                    run.leaving.remove(&a);
+                                    run.follows.insert(a);
+                                    view = leave_view(Feel::Going, None);
+                                }
+                                Ok(m) => {
+                                    if m.fight.is_some() {
+                                        fight_moves.insert(a, flight());
+                                        verb_of.insert(a, "flee".into());
+                                    }
+                                    rec = m;
+                                    view = leave_view(Feel::Going, None);
                                 }
                                 Err(why) => {
                                     view = leave_view(Feel::Refused, Some(why));
@@ -413,7 +532,9 @@ impl<S: EventStore> Engine<S> {
                                 // A call without words of his own is a cry for help.
                                 if r.done && say.is_none() && r.verb == crate::observe::CALL_CLASS {
                                     let act = SpeechAct::Request;
-                                    let line = SpeechText(stage::act_line(act).to_string());
+                                    let line = SpeechText(
+                                        stage::act_line(act, self.speech_age(pid)).to_string(),
+                                    );
                                     say = Some((line, Volume::Shout, act));
                                 }
                                 if r.feel == Feel::Refused {
@@ -643,6 +764,10 @@ impl<S: EventStore> Engine<S> {
                         acted = true;
                         continue;
                     }
+                    // An animal outside a fight goes by its own rule (`BeastLink`): it has no plans and no words.
+                    if a.person().is_none() {
+                        continue;
+                    }
                     if let Some(intent) = we_links::attend::utility_policy(reg, &mut run.scene, a) {
                         let rec = MoveRec {
                             action: Some(intent.action),
@@ -680,18 +805,12 @@ impl<S: EventStore> Engine<S> {
                         acted = true;
                     } else if let Some(to) = we_links::social::leave_agreed(&mut run.scene, a) {
                         // He goes where he was asked to; what keeps him is told by `try_leave`.
-                        if self.try_leave(&run, id, a, to, at, &mut leaving).is_ok() {
+                        let way = (to, LeftReason::Go);
+                        if let Ok(rec) = self.try_leave(&mut run, id, a, way, at) {
                             if let Ok(v) = VerbKey::new("leave") {
                                 intents.push(MomentIntent::new(a, v, IntentSource::Npc));
                             }
-                            moves.insert(
-                                a,
-                                MoveRec {
-                                    verb: Some("leave".into()),
-                                    target: Target::Place(to),
-                                    ..MoveRec::default()
-                                },
-                            );
+                            moves.insert(a, rec);
                             verb_of.insert(a, "leave".into());
                             acted = true;
                         }
@@ -717,6 +836,8 @@ impl<S: EventStore> Engine<S> {
                         None
                     };
                     if let Some((act, text, to)) = line {
+                        let age_y = a.person().map_or(f64::INFINITY, |p| self.speech_age(p));
+                        let text = stage::line_of_age(act, text, age_y);
                         let text = SpeechText(text.to_string());
                         let volume = Volume::Normal;
                         let said = self.utter(
@@ -809,8 +930,8 @@ impl<S: EventStore> Engine<S> {
                 if degree.is_some() {
                     v.degree = degree;
                 }
-                if rep.state == we_acts::ProcState::Stopped {
-                    v.refusal = rep.refused.as_ref().map(|r| r.reason);
+                if let Some(r) = &rep.refused {
+                    v.refusal = Some(r.reason);
                 }
             }
         }
@@ -856,6 +977,19 @@ impl<S: EventStore> Engine<S> {
         };
         self.log_link_gaps(&run.scene, &mut run.diag_logged);
         self.keep_attacks(&mut run.scene);
+        // A beast that goes for somebody opens the fight, or steps into the one going on.
+        for ev in &events {
+            if let (
+                we_links::scene::SceneEventKind::Fight { code, .. },
+                Some(b @ ActorId::Creature(_)),
+                Target::Actor(prey),
+            ) = (&ev.kind, ev.actor, &ev.target)
+            {
+                if code == "beast_attacks" {
+                    self.take_sides(&mut run, b, *prey);
+                }
+            }
+        }
         let outcomes = events.len() as u32;
         let rows: Vec<moment::FightRow> = events
             .iter()
@@ -968,7 +1102,13 @@ impl<S: EventStore> Engine<S> {
         }
         for e in &rows {
             let both = [e.actor, e.target.filter(|t| Some(*t) != e.actor)];
-            for me in both.into_iter().flatten() {
+            let mut about: Vec<ActorId> = both.into_iter().flatten().collect();
+            // Everybody who sees somebody fall knows it.
+            if e.code == "fell" {
+                let more = by_person.keys().map(|p| ActorId::Person(*p));
+                about.extend(more.filter(|a| !both.contains(&Some(*a))));
+            }
+            for me in about {
                 let other = if e.actor == Some(me) {
                     e.target
                 } else {
@@ -1063,13 +1203,35 @@ impl<S: EventStore> Engine<S> {
             if let (we_links::scene::SceneEventKind::Touch, Target::Actor(t)) =
                 (&ev.kind, &ev.target)
             {
-                inbox.entry(*t).or_default().felt.push(FeltItem {
-                    kind: FeltKind::Touch,
-                    from: None,
-                    part: None,
-                    strength: None,
-                    bearing: None,
-                });
+                // Skin on skin is felt by both; whose it is he knows whom he perceives, and who touches knows whom.
+                for (me, other, knows) in [
+                    (*t, ev.actor, false),
+                    (ev.actor.unwrap_or(*t), Some(*t), true),
+                ] {
+                    let other = other.filter(|o| *o != me);
+                    if knows && other.is_none() {
+                        continue;
+                    }
+                    let known = other.filter(|o| {
+                        knows || after.get(&me).is_some_and(|ps| moment::any_percept(ps, *o))
+                    });
+                    let from = known
+                        .zip(me.person())
+                        .and_then(|(o, p)| Some((o, p, by_person.get(&p).copied()?)))
+                        .and_then(|(o, pid, c)| {
+                            let mut s = self.sessions.remove(&c)?;
+                            let from = self.actor_ref(&mut s, pid, o).0;
+                            self.sessions.insert(c, s);
+                            Some(from)
+                        });
+                    inbox.entry(me).or_default().felt.push(FeltItem {
+                        kind: FeltKind::Touch,
+                        from,
+                        part: None,
+                        strength: None,
+                        bearing: None,
+                    });
+                }
                 self.emit(WorldEvent::Felt {
                     scene: id,
                     target: *t,
@@ -1091,6 +1253,7 @@ impl<S: EventStore> Engine<S> {
             }
         }
         acted |= was_fight || !events.is_empty();
+        self.settle_scene_fires(&mut run.scene, at);
         // Wounds and other effects leave the scene as effects on the world state.
         let fx = std::mem::take(&mut run.scene.effects);
         self.apply_link_effects(&fx, at);
@@ -1188,107 +1351,25 @@ impl<S: EventStore> Engine<S> {
             }
         }
         run.died_at.clear();
-        // Who died, fainted or fell asleep in the moment he chose to leave did not get out: he lies here,
-        // also when the links had let him through the door before his body gave way (DECISIONS.md 68).
-        let (stay, leaving): (Vec<_>, Vec<_>) = leaving.into_iter().partition(|(a, _)| {
-            run.scene
-                .actors
-                .get(a)
-                .is_none_or(|x| !x.alive || x.unconscious || x.asleep)
-        });
-        for (a, _) in stay {
-            we_links::space::exit_undo(&mut run.scene, a);
-            // A death is told as such (above).
-            if run.scene.actors.get(&a).is_some_and(|x| x.alive) {
-                self.emit(WorldEvent::MoveFailed {
-                    scene: id,
-                    actor: a,
-                    cause: "exit.senseless".into(),
-                });
-            }
-            if let Some(v) = leave_view(Feel::Stopped, Some(RefuseReason::BodyDown)) {
-                views.insert(a, v);
-            }
-        }
-        // Leaving (w3 3.14): the door lets only so many through in a moment, the others are held.
-        if !leaving.is_empty() {
-            let who: Vec<ActorId> = leaving.iter().map(|l| l.0).collect();
-            let held: BTreeSet<ActorId> = we_links::space::exit_held(&mut run.scene, &who);
-            let free: Vec<ActorId> = who.iter().copied().filter(|a| !held.contains(a)).collect();
-            let _ = we_links::space::exit_commit(&mut run.scene, &free);
-            we_links::fight::leave(&mut run.scene, &free);
-            for (a, to) in &leaving {
-                if held.contains(a) {
-                    self.emit(WorldEvent::MoveFailed {
-                        scene: id,
-                        actor: *a,
-                        cause: "exit.held".into(),
-                    });
-                    if let Some(v) = leave_view(Feel::Stopped, Some(RefuseReason::ExitHeld)) {
-                        views.insert(*a, v);
-                    }
-                    continue;
-                }
-                // Who leaves chose to: his long act was broken off with the choice (above).
-                self.settle_minds(&mut run, Some(*a), at);
-                self.leave_scene(&mut run.scene, *a, *to, at);
-                if let Some(v) = leave_view(Feel::Done, None) {
-                    views.insert(*a, v);
-                }
-                self.emit(WorldEvent::ActorLeft {
-                    scene: id,
-                    actor: *a,
-                    to: *to,
-                    reason: LeftReason::Go,
-                });
-            }
-        }
-        // Leave by schedule (w3 3.14): the outcome event is schedule:leave.
-        let by_schedule = self.schedule_leavers(&run, at);
-        let who: Vec<ActorId> = by_schedule.iter().map(|l| l.0).collect();
-        we_links::fight::leave(&mut run.scene, &who);
-        let mut called_away: Vec<ActorId> = Vec::new();
-        for (a, to) in by_schedule {
-            run.busy.remove(&a);
-            self.interrupt_in_scene(a, &mut run, at);
-            self.settle_minds(&mut run, Some(a), at);
-            self.leave_scene(&mut run.scene, a, Some(to), at);
-            if a.person().is_some_and(|p| by_person.contains_key(&p)) {
-                called_away.push(a);
-            }
-            if !run.codes.iter().any(|c| c == "schedule:leave") {
-                run.codes.push("schedule:leave".into());
-            }
-            self.emit(WorldEvent::ActorLeft {
-                scene: id,
-                actor: a,
-                to: Some(to),
-                reason: LeftReason::Schedule,
-            });
-        }
+        let causes: BTreeMap<ActorId, String> = link_causes.into_iter().chain(fought).collect();
+        let slayer = |b: ActorId| {
+            let hit = rows
+                .iter()
+                .rev()
+                .find(|e| e.target == Some(b) && e.actor != Some(b));
+            hit.and_then(|e| e.actor).filter(|a| a.person().is_some())
+        };
+        self.settle_beasts(&run, &causes, slayer, at, false);
+        // Leaving (w3 3.14).
+        self.let_out(&mut run, id, at, &mut views);
         for (a, v) in &views {
             inbox.entry(*a).or_default().results.push(v.clone());
         }
         for (a, rows) in tidings {
             inbox.entry(a).or_default().results.extend(rows);
         }
-        // The row of his own act stands before that of the way he was called to.
-        for a in called_away {
-            if let Some(v) = leave_view(Feel::Done, None) {
-                inbox.entry(a).or_default().results.push(v);
-            }
-        }
         // Who perceived which outcome (w3 3.12 perceive_rows): his own, or an actor no longer on
         // the arena, or one he saw at Figure or heard this moment (percepts after resolution).
-        // \[NEW\] Chase tracking: the quarry (the side of the first cast role, the fled side of a
-        // pursuit) is lost after CHASE_LOST_MOMENTS moments in which no chaser perceived it.
-        if run.spec.kind == SceneKind::Chase {
-            let (quarry, chasers) = chase_sides(&run);
-            let seen = chasers
-                .iter()
-                .any(|c| quarry.iter().any(|q| sensed.perceives(*c, *q)));
-            run.quarry_unseen = if seen { 0 } else { run.quarry_unseen + 1 };
-        }
         let before = moment::Sensed {
             percepts: Some(&run.percepts),
             heard: sensed.heard.clone(),
@@ -1339,7 +1420,6 @@ impl<S: EventStore> Engine<S> {
         let seen_before = std::mem::take(&mut run.percepts);
         run.idle = if acted { 0 } else { run.idle + 1 };
         run.still_run = if acted { 0 } else { run.still_run + 1 };
-        run.spoke_last = spoke;
         // Ambient events of the world itself (w3 8.8 (a)) and the ambient beat (w3 3.17).
         self.ambient(&mut run, id, at, &mut inbox);
         self.maybe_beat(&mut run, id, at, &mut inbox);
@@ -1361,7 +1441,16 @@ impl<S: EventStore> Engine<S> {
         // Also when nobody goes for anybody any more.
         let fight_over =
             run.fight_opened && (!run.scene.fight_live() || we_links::fight::at_rest(&run.scene));
-        let present = run.scene.present();
+        // An animal that takes no side does not keep a scene going.
+        let present: Vec<ActorId> = run
+            .scene
+            .present()
+            .into_iter()
+            .filter(|a| {
+                let x = run.scene.actors.get(a);
+                x.is_none_or(|x| x.beast.is_none() || x.side.is_some())
+            })
+            .collect();
         let able: Vec<ActorId> = present
             .iter()
             .copied()
@@ -1389,33 +1478,10 @@ impl<S: EventStore> Engine<S> {
         } else {
             None
         };
-        // Objectives (w3 3.17 `objective_done`): water - nobody in water any more (`ashore`);
-        // \[NEW\] chase - a chaser within arm's reach of an able quarry or a quarry down
-        // (`caught`), or the quarry gone from the scene or unseen for CHASE_LOST_MOMENTS (`lost`).
+        // Objectives (w3 3.17 `objective_done`): water - nobody in water any more (`ashore`).
         let mut objectives: Vec<String> = Vec::new();
-        match run.spec.kind {
-            SceneKind::Water if !in_water => objectives.push("ashore".into()),
-            SceneKind::Chase => {
-                let (quarry, chasers) = chase_sides(&run);
-                let sc = &run.scene;
-                let caught = quarry.iter().any(|q| {
-                    sc.actors.get(q).is_some_and(|x| !x.able())
-                        || chasers.iter().any(|c| {
-                            let (Some(d), Some(xq), Some(xc)) =
-                                (sc.dist(*q, *c), sc.actors.get(q), sc.actors.get(c))
-                            else {
-                                return false;
-                            };
-                            d - xq.r_body() - xc.r_body() <= stage::ARM_REACH_M
-                        })
-                });
-                if caught {
-                    objectives.push("caught".into());
-                } else if quarry.is_empty() || run.quarry_unseen >= CHASE_LOST_MOMENTS {
-                    objectives.push("lost".into());
-                }
-            }
-            _ => {}
+        if run.spec.kind == SceneKind::Water && !in_water {
+            objectives.push("ashore".into());
         }
         let mut stopped_sides: Vec<u64> = run
             .spec
@@ -1463,7 +1529,13 @@ impl<S: EventStore> Engine<S> {
                     .len()
                     > 1,
         };
-        let end = stage::scene_end(&run.spec, &self.cfg.scene, &facts);
+        let mut end = stage::scene_end(&run.spec, &self.cfg.scene, &facts);
+        if matches!(end, Some(EndKind::Fled)) && run.after.is_none() {
+            run.after = self.may_follow(&run);
+            if run.after.is_some() {
+                end = None;
+            }
+        }
         // The fight ended in this moment, by its own rule or because the scene closes (the last foe lies senseless): each
         // is told how it ended for him, and by what, as far as he saw it.
         if was_fight && (end.is_some() || !run.scene.fight_live()) {
@@ -1506,20 +1578,20 @@ impl<S: EventStore> Engine<S> {
         Ok(())
     }
 
-    /// Lets `a` go to `to` at the end of the moment, or says what keeps him: a guard, somebody who holds
-    /// him, his legs, a road nobody knows, a locked door. The links never hear of a refused leaver: they
-    /// would take him off the arena and count him at the door.
+    /// Lets `a` set out for `way`, or go on with it: his move of the moment, which takes him out once he is at the exit.
+    /// Or says what keeps him: a guard, somebody who holds him, his legs, a road nobody knows, a locked door. The links
+    /// never hear of a refused leaver: they would count him at the door.
     fn try_leave(
         &mut self,
-        run: &SceneRun,
+        run: &mut SceneRun,
         id: SceneId,
         a: ActorId,
-        to: PlaceId,
+        way: (PlaceId, LeftReason),
         at: Instant,
-        leaving: &mut Vec<(ActorId, Option<PlaceId>)>,
-    ) -> Result<(), RefuseReason> {
-        let kept = self.kept_here(&run.scene, a, to, at);
+    ) -> Result<MoveRec, RefuseReason> {
+        let kept = self.kept_here(&run.scene, a, way.0, at);
         if let Some((cause, why)) = kept {
+            run.leaving.remove(&a);
             self.emit(WorldEvent::MoveFailed {
                 scene: id,
                 actor: a,
@@ -1527,8 +1599,232 @@ impl<S: EventStore> Engine<S> {
             });
             return Err(why);
         }
-        leaving.push((a, Some(to)));
-        Ok(())
+        run.leaving.insert(a, way);
+        Ok(way_out_move(&run.scene, a, way.0))
+    }
+
+    /// \[NEW\] Whoever got out in the moment is out of the scene, all by one rule: who walked to the exit, who ran through
+    /// it in panic or by choice, whom his work called, and who got away from his foes under the open sky. Who died,
+    /// fainted or fell asleep in the moment did not get out: he lies where he is, also when the links had let him through
+    /// the door before his body gave way (DECISIONS.md 68). Whom the door did not let through goes on trying.
+    fn let_out(
+        &mut self,
+        run: &mut SceneRun,
+        id: SceneId,
+        at: Instant,
+        views: &mut BTreeMap<ActorId, OutcomeView>,
+    ) {
+        use we_contracts::scales::FightStatus::Fled;
+        let fled = |s: &Scene, a: ActorId| s.fight.as_ref().is_some_and(|f| f.has_status(a, Fled));
+        let mut out: BTreeSet<ActorId> = run.scene.space.out_now.clone();
+        if !run.scene.indoors {
+            // Who got away under the open sky has nothing more to do here. When all is over the close of the scene sends
+            // home whom nobody plays.
+            let live = run.scene.fight_live();
+            let got_off = run.scene.actors.keys().copied().filter(|a| {
+                let led = a.person().is_some_and(|p| self.driven(p));
+                a.person().is_some()
+                    && fled(&run.scene, *a)
+                    && (run.leaving.contains_key(a) || (live && !led))
+            });
+            out.extend(got_off);
+        }
+        let down = |a: &ActorId| {
+            run.scene
+                .actors
+                .get(a)
+                .is_none_or(|x| !x.alive || x.unconscious || x.asleep)
+        };
+        let stay: BTreeSet<ActorId> = out
+            .iter()
+            .chain(run.leaving.keys())
+            .copied()
+            .filter(down)
+            .collect();
+        for a in stay {
+            out.remove(&a);
+            we_links::space::exit_undo(&mut run.scene, a);
+            let chose = run.leaving.remove(&a).is_some();
+            // A death is told as such.
+            if run.scene.actors.get(&a).is_some_and(|x| x.alive) {
+                self.emit(WorldEvent::MoveFailed {
+                    scene: id,
+                    actor: a,
+                    cause: "exit.senseless".into(),
+                });
+            }
+            if let Some(v) = leave_view(Feel::Stopped, Some(RefuseReason::BodyDown)) {
+                if chose {
+                    views.insert(a, v);
+                }
+            }
+        }
+        // The door lets only so many through in a moment (w3 3.14).
+        let held: Vec<ActorId> = run.scene.space.held_at_exit.clone();
+        for a in held.into_iter().filter(|a| run.leaving.contains_key(a)) {
+            self.emit(WorldEvent::MoveFailed {
+                scene: id,
+                actor: a,
+                cause: "exit.held".into(),
+            });
+            if let Some(v) = leave_view(Feel::Stopped, Some(RefuseReason::ExitHeld)) {
+                views.insert(a, v);
+            }
+        }
+        if out.is_empty() {
+            return;
+        }
+        let door = we_links::formations::DOOR_EXIT;
+        let through = |s: &Scene, a: &ActorId| s.space.exited_to.get(a).map(|(e, _)| *e);
+        let first = out
+            .iter()
+            .copied()
+            .find(|a| run.scene.indoors && through(&run.scene, a) == Some(door));
+        if let Some(a) = first {
+            self.leave_door_open(run, id, a, at);
+        }
+        // Who ran, before the fight counts all of them as gone.
+        let who: Vec<(ActorId, bool)> = out.into_iter().map(|a| (a, fled(&run.scene, a))).collect();
+        let gone: Vec<ActorId> = who.iter().map(|(a, _)| *a).collect();
+        we_links::fight::leave(&mut run.scene, &gone);
+        for (a, ran) in who {
+            self.go_from(run, id, a, ran, at, views);
+        }
+    }
+
+    /// Takes one who got out from the scene and has him where he is now: behind the exit he ran through, else on the road
+    /// to where he goes.
+    fn go_from(
+        &mut self,
+        run: &mut SceneRun,
+        id: SceneId,
+        a: ActorId,
+        ran: bool,
+        at: Instant,
+        views: &mut BTreeMap<ActorId, OutcomeView>,
+    ) {
+        let chosen = run.leaving.remove(&a);
+        let off = self
+            .graphs
+            .get(&run.site)
+            .and_then(|g| g.way_off(run.spec.place));
+        let by = run.scene.space.exited_to.get(&a).copied();
+        let behind = by
+            .and_then(|(_, to)| to)
+            .or(run.scene.space.door_to)
+            .or(off);
+        // Who ran out of a room is behind its door now, with the lead his legs gave him.
+        let f = run.scene.fight.as_ref().filter(|_| ran);
+        let side = f.and_then(|f| f.sides.get(&a).copied());
+        let ran = side
+            .zip(behind)
+            .filter(|_| run.scene.indoors && run.fight_opened);
+        if let (Some((side, place)), Some(by)) = (ran, by) {
+            let exits = we_links::formations::exits_of(&run.scene);
+            let at_exit = exits.iter().find(|e| e.id == by.0).map(|e| (e.x, e.y));
+            let from = run.scene.space.scene_xy.get(&a).copied();
+            let run_ms = run.scene.actors.get(&a).and_then(|x| x.run_ms);
+            if let (Some((x, y)), Some(run_ms)) = (at_exit, run_ms.filter(|v| *v > 0.0)) {
+                let exit = we_core::geo::Xy { x, y };
+                let way = from.map_or(0.0, |(x, y)| exit.dist(we_core::geo::Xy { x, y }));
+                let opened = run.scene.space.exit_s.get(&(a, by.0)).copied();
+                let took_s = way / run_ms + opened.flatten().unwrap_or(0.0);
+                let took_s = took_s.min(run.spec.step_seconds());
+                run.away.insert(
+                    a,
+                    Away {
+                        place,
+                        exit,
+                        since: at.saturating_add(Span::ms((took_s * 1000.0).round() as i64)),
+                        run_ms,
+                        side,
+                    },
+                );
+            }
+        }
+        run.busy.remove(&a);
+        self.interrupt_in_scene(a, run, at);
+        self.settle_minds(run, Some(a), at);
+        let to = match (ran, chosen) {
+            (Some((_, place)), c) => {
+                self.leave_scene(&mut run.scene, a, None, at);
+                crate::engine::place_now(&mut self.st, a, place);
+                let on = c.map(|(to, _)| to).filter(|to| *to != place);
+                if let (Some(pid), Some(to)) = (a.person(), on) {
+                    // Without a way he stays behind the door; `set_out` has written the gap.
+                    let _ = self.set_out(pid, to, at);
+                }
+                on.or(Some(place))
+            }
+            (None, Some((to, _))) => {
+                self.leave_scene(&mut run.scene, a, Some(to), at);
+                Some(to)
+            }
+            (None, None) => {
+                let to = a
+                    .person()
+                    .and_then(|p| self.refuge(p, run.spec.place, run.spec.place));
+                self.leave_scene(&mut run.scene, a, to, at);
+                to
+            }
+        };
+        let why = chosen.map_or(LeftReason::Fled, |c| c.1);
+        if chosen.is_some() {
+            if let Some(v) = leave_view(Feel::Done, None) {
+                views.insert(a, v);
+            }
+        }
+        if why == LeftReason::Schedule && !run.codes.iter().any(|c| c == "schedule:leave") {
+            run.codes.push("schedule:leave".into());
+        }
+        // A bystander who runs for the guard is under way to him from now on.
+        if why == LeftReason::Fled
+            && to == Some(we_sim::law::guard_place(self.st.seed, run.site))
+            && run.passers.stand.contains_key(&a)
+        {
+            run.passers.called.get_or_insert(at);
+        }
+        self.emit(WorldEvent::ActorLeft {
+            scene: id,
+            actor: a,
+            to,
+            reason: why,
+        });
+    }
+
+    /// Who got out through the shut door of the room has it open behind him in the world too.
+    fn leave_door_open(&mut self, run: &mut SceneRun, id: SceneId, a: ActorId, at: Instant) {
+        use we_contracts::scales::DoorState;
+        let place = run.spec.place;
+        let state = self.st.marks.door_now(we_sim::marks::door_of(place));
+        if state == DoorState::Locked {
+            let _ = self.turn_door(run, id, a, place, "unlock", at);
+        }
+        if state != DoorState::Open {
+            let _ = self.turn_door(run, id, a, place, "open", at);
+        }
+    }
+
+    /// \[NEW\] The place the last foe of somebody played got out to, when he who stays could go after him: he is asked
+    /// once, nobody runs unasked.
+    fn may_follow(&self, run: &SceneRun) -> Option<PlaceId> {
+        let f = run.scene.fight.as_ref()?;
+        if !self.cfg.auto_scenes || run.spec.kind != SceneKind::Fight {
+            return None;
+        }
+        run.scene
+            .present()
+            .into_iter()
+            .filter(|a| a.person().is_some_and(|p| self.driven(p)))
+            .filter(|a| {
+                let x = run.scene.actors.get(a);
+                x.is_some_and(|x| x.able() && x.run_ms.is_some_and(|v| v > 0.0))
+            })
+            .filter_map(|a| f.sides.get(&a).copied())
+            .find_map(|side| {
+                let foes = run.away.values().filter(|w| w.side != side);
+                foes.max_by_key(|w| w.since).map(|w| w.place)
+            })
     }
 
     /// What keeps `a` from setting out to `to`: the cause for the log and the reason for him.
@@ -1550,7 +1846,7 @@ impl<S: EventStore> Engine<S> {
         if captive {
             return Some(("exit.custody", RefuseReason::LawCustody));
         }
-        if we_sim::marks::held_fast(&self.st, pid).is_some() {
+        if we_sim::marks::held_fast(&self.st, pid, at).is_some() {
             return Some(("exit.held", RefuseReason::BodyHeld));
         }
         if self.cannot_walk(a, at) {
@@ -1576,7 +1872,7 @@ impl<S: EventStore> Engine<S> {
         at: Instant,
     ) -> Result<(), Option<RefuseReason>> {
         let door = we_sim::marks::door_of(place);
-        let to = match we_sim::ports::door_result(&self.st, &self.or, a, door, verb) {
+        let to = match we_sim::ports::door_result(&self.st, &self.or, a, door, verb, at) {
             Ok(to) => to,
             Err(cause) => {
                 self.emit(WorldEvent::MoveFailed {

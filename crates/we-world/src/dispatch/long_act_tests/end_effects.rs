@@ -57,7 +57,7 @@ pub(super) fn defer_cooking(
     use we_contracts::items::ItemAt;
     use we_contracts::scales::{ItemSize, PlaceSlot};
     let me = ActorId::Person(p);
-    let holder = e.st.whereabouts.place_of(me).unwrap();
+    let holder = e.st.whereabouts.bound_for(me).unwrap();
     let loaf = e.st.items.create(
         &mut e.st.ids,
         ItemKind::Food,
@@ -103,7 +103,7 @@ pub(super) fn one_thing_makes_one_late_product() {
     use we_contracts::scales::{ItemSize, ItemState, PlaceSlot};
     let (mut e, _, p, _) = scene(96);
     let by = ActorId::Person(p[1]);
-    let at = e.st.whereabouts.place_of(by).unwrap();
+    let at = e.st.whereabouts.bound_for(by).unwrap();
     let floor = ItemAt::Place {
         slot: PlaceSlot::Place,
         holder: at,
@@ -137,7 +137,7 @@ pub(super) fn one_thing_makes_one_late_product() {
     };
     let now = e.st.now;
     for _ in 0..2 {
-        e.apply_late_contract(&made(), false, now, "t.contract");
+        e.apply_late_contract(&made(), now, "t.contract");
     }
     assert!(e.st.items.get(flour).is_none());
     assert_eq!(count(&e), before + 1, "gaps {:?}", e.st.gaps);
@@ -260,7 +260,7 @@ pub(super) fn only_a_long_act_that_cooks_leaves_food_cooked() {
         let me = ActorId::Person(p[1]);
         let floor = ItemAt::Place {
             slot: PlaceSlot::Place,
-            holder: e.st.whereabouts.place_of(me).unwrap(),
+            holder: e.st.whereabouts.bound_for(me).unwrap(),
             pos: None,
         };
         let meat = e.st.items.create(
@@ -281,9 +281,7 @@ pub(super) fn only_a_long_act_that_cooks_leaves_food_cooked() {
             from: None,
             to: StateKey::new("cooked").unwrap(),
         });
-        if staged {
-            e.acts_ext.staged_procs.insert(pid);
-        }
+        run.owned = staged;
         end_act(&mut e, c, p, pid, true);
         assert_eq!(ends(&e, p[1]), ["done"], "{cls}, staged {staged}");
         assert_eq!(
@@ -342,14 +340,8 @@ pub(super) fn a_staged_long_act_stopped_by_the_re_check_leaves_no_residue() {
     };
     start_with(&mut e, c, p, eat);
     let pid = e.going_acts(me)[0];
-    assert!(
-        e.acts_ext.staged_procs.contains(&pid),
-        "staged: {:?}",
-        e.st.gaps
-    );
+    assert!(e.st.acts.processes[&pid].owned, "staged: {:?}", e.st.gaps);
     assert_eq!(e.acts_ext.router.pending(), 1, "the meal waits for its end");
-    let due = e.acts_ext.router.next_due().unwrap();
-    assert!(due > clock_s(e.st.now));
     // Another took the loaf away.
     e.st.remove_item(loaf);
     go_on(&mut e, c);
@@ -371,7 +363,7 @@ pub(super) fn a_staged_long_act_stopped_by_the_re_check_leaves_no_residue() {
         )
     };
     let before = fed(&e);
-    e.st.now = due_instant(due);
+    e.st.now = e.st.now.saturating_add(Span::hours(1));
     e.residue_due();
     assert_eq!(fed(&e), before);
 }
@@ -410,8 +402,8 @@ pub(super) fn a_finished_long_act_teaches_what_it_learned() {
     }
 }
 
-/// What no store takes at the end of a long act is a gap, not lost in silence. Sleep is one:
-/// its time is over, so the person is not put to sleep for it again.
+/// What no store takes at the end of a long act is a gap, not lost in silence. Sleep is none: it was slept from the start
+/// of the act, so the person is not put to sleep for it again.
 #[test]
 pub(super) fn a_finished_long_act_records_the_effects_it_cannot_route() {
     let (mut e, c, p, _) = scene(63);
@@ -439,15 +431,11 @@ pub(super) fn a_finished_long_act_records_the_effects_it_cannot_route() {
         "no second sleep"
     );
     let got = effect_gaps(&e);
-    assert!(
-        got.iter().any(|g| g.starts_with("sweep:need:sleep")),
-        "{got:?}"
-    );
     assert!(got.iter().any(|g| g == "sweep:practice"), "{got:?}");
 }
 
-/// The residue of a staged food act carries what was eaten, also when the act was long: the
-/// generic need of its end is no gap. Without a staging it is one.
+/// What a staged act does comes of its engine, also when it was long: the signs of its steps are no gap. The core has no
+/// need of food beside the engine: that would be one.
 #[test]
 pub(super) fn the_need_of_a_staged_long_meal_is_carried_by_its_residue() {
     let (mut e, c, p, _) = scene(63);
@@ -455,28 +443,29 @@ pub(super) fn the_need_of_a_staged_long_meal_is_carried_by_its_residue() {
     let me = ActorId::Person(p[1]);
     let pid = e.going_acts(me)[0];
     e.st.acts.processes.get_mut(&pid).unwrap().family = FamilyId::new("food").unwrap();
-    let rep = ProcessReport {
+    let need = we_acts::ActEffect::Need {
+        who: me,
+        need: we_acts::BodyNeed::Food,
+        seconds: 60.0,
+        source: None,
+    };
+    let mut rep = ProcessReport {
         id: pid,
         actor: me,
         state: ProcState::Done,
         refused: None,
         feel: we_contracts::scales::Feel::Done,
-        effects: vec![we_acts::ActEffect::Need {
-            who: me,
-            need: we_acts::BodyNeed::Food,
-            seconds: 60.0,
-            source: None,
-        }],
+        effects: vec![],
         contract: Vec::new(),
         events: Vec::new(),
         noticed: Vec::new(),
     };
     let now = e.st.now;
-    e.acts_ext.staged_procs.insert(pid);
-    e.settle_long_act(&rep, None, now, "t.contract");
+    e.st.acts.processes.get_mut(&pid).unwrap().owned = true;
+    e.settle_long_act(&rep, None, now, now, "t.contract");
     assert_eq!(effect_gaps(&e), Vec::<String>::new());
-    // The staging is forgotten with the end of the act.
-    e.settle_long_act(&rep, None, now, "t.contract");
+    rep.effects.push(need);
+    e.settle_long_act(&rep, None, now, now, "t.contract");
     assert_eq!(effect_gaps(&e), ["need:food"]);
 }
 

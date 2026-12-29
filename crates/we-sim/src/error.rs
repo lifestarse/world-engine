@@ -26,7 +26,7 @@ pub enum SimError {
     /// Snapshot could not be encoded or decoded.
     #[error("snapshot: {0}")]
     Snapshot(String),
-    /// State machine misuse (captive, guest source).
+    /// State machine misuse (captive).
     #[error("not allowed: {0}")]
     NotAllowed(&'static str),
 }
@@ -35,5 +35,8 @@ pub enum SimError {
 pub type SimResult<T> = Result<T, SimError>;
 
 pub(crate) fn bad(what: &'static str, why: impl Into<String>) -> SimError {
-    SimError::BadInput { what, why: why.into() }
+    SimError::BadInput {
+        what,
+        why: why.into(),
+    }
 }

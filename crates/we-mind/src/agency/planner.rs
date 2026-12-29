@@ -6,7 +6,7 @@
 //! skipped. Fixes s07 7.11 (cook, buy and pay were never chosen).
 
 use crate::agency::choose::HelpNeed;
-use crate::agency::schedule::{sleep_len, Role};
+use crate::agency::schedule::Role;
 use crate::person::money::{
     food_price, grams_for, meal_price, rent_owed, SitePrices, OUTSIDE_TIMES,
 };
@@ -29,6 +29,8 @@ pub const BANDAGE: &str = "bandage";
 pub const SEEK_CARE: &str = "seek_care";
 /// \[NEW\] Keep hands on the bleeding wounds, his own or another's.
 pub const PRESS: &str = "press";
+/// \[NEW\] Take off a tourniquet nothing would bleed behind any more, before the limb dies of it.
+pub const RELEASE_TOURNIQUET: &str = "release_tourniquet";
 /// \[NEW\] Walk to a place: to who cried for help, or to the healer to fetch him.
 pub const GO_TO_PLACE: &str = "go_to_place";
 /// \[NEW\] Stay with somebody unconscious and see to him.
@@ -67,6 +69,8 @@ pub struct PlanCtx<'a> {
     pub healer: bool,
     /// \[NEW\] What the person he would help needs.
     pub help: Option<HelpNeed>,
+    /// \[NEW\] A full sleep of his age, local minutes (`schedule::sleep_len`).
+    pub sleep_min: u32,
     /// \[NEW\] The stall; None = not known.
     pub stall: Option<&'a Stall>,
 }
@@ -232,7 +236,7 @@ pub fn expand(role: Role, ctx: &PlanCtx<'_>, refused: &BTreeSet<VerbKey>) -> Vec
         Role::Sleep => {
             // At most 24 h of the human body in one sleep, the bound of the verb (`person::verbs`).
             // Without a wake time a full sleep of this day; 480 minutes are the default of the verb.
-            let own = sleep_len(ctx.day_minutes);
+            let own = ctx.sleep_min;
             let m = ctx
                 .to_wake
                 .map(|w| w.clamp(30, 1440))
@@ -269,7 +273,7 @@ pub fn expand(role: Role, ctx: &PlanCtx<'_>, refused: &BTreeSet<VerbKey>) -> Vec
             if now {
                 out.push(step(BANDAGE, VerbArgs::default(), 1));
             }
-            if ctx.healer && (now || !ctx.bleeds) {
+            if ctx.healer && (now || (!ctx.bleeds && ctx.wound == WoundNeed::Open)) {
                 out.push(step(SEEK_CARE, VerbArgs::default(), 1));
             }
             if ctx.bleeds {
@@ -278,20 +282,28 @@ pub fn expand(role: Role, ctx: &PlanCtx<'_>, refused: &BTreeSet<VerbKey>) -> Vec
             if !now && ctx.wound == WoundNeed::Open {
                 out.push(step(BANDAGE, VerbArgs::default(), 1));
             }
-        }
-        Role::Help => match ctx.help {
-            Some(HelpNeed::Down) => out.push(step(TEND, VerbArgs::default(), 1)),
-            Some(HelpNeed::Open) => out.push(step(BANDAGE, VerbArgs::default(), 1)),
-            Some(HelpNeed::Bleeding) => {
-                out.push(step(BANDAGE, VerbArgs::default(), 1));
-                out.push(step(PRESS, VerbArgs::default(), 1));
+            if ctx.wound == WoundNeed::Tourniquet {
+                out.push(step(RELEASE_TOURNIQUET, VerbArgs::default(), 1));
             }
-            None => {}
-        },
+        }
+        Role::Help => {
+            let verbs = ctx.help.map_or(&[][..], help_verbs);
+            out.extend(verbs.iter().map(|v| step(v, VerbArgs::default(), 1)));
+        }
     }
     // Eating out is refused apart from eating at home (refusal_key).
     out.retain(|s| !refused.contains(&refusal_key(s)));
     out
+}
+
+/// \[NEW\] What one does for somebody in this need, the best first; the next one when that cannot be done.
+pub fn help_verbs(need: HelpNeed) -> &'static [&'static str] {
+    match need {
+        HelpNeed::Down | HelpNeed::Labour => &[TEND],
+        HelpNeed::Tourniquet => &[RELEASE_TOURNIQUET],
+        HelpNeed::Open => &[BANDAGE],
+        HelpNeed::Bleeding => &[BANDAGE, PRESS],
+    }
 }
 
 /// Refusal key of a step (eating out is tracked apart from eating at home).
@@ -324,6 +336,7 @@ mod tests {
             bleeds: false,
             healer: false,
             help: None,
+            sleep_min: 480,
             stall: None,
         }
     }

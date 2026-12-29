@@ -19,19 +19,33 @@ use we_core::gap::{Gap, Known};
 use we_core::geo::Xy;
 use we_core::id::ActorId;
 
-/// The escape rule: Fled iff nobody chases AND no able enemy (not fled, captive or surrendered) who perceives the
-/// leaver could get at him in the next moment; one in panic himself, or without a quarrel with him, goes after nobody. With no percept oracle, passive attention decides, the leaver
-/// being occluded when it is in the enemy's rear (fix s10 9 #12).
-pub fn escaped(cx: &Cx, st: &FightState, leaver: ActorId, chasers: &[ActorId]) -> Known<bool> {
-    if !chasers.is_empty() {
+/// The escape rule on open ground: he has got `moved_m` metres away in this moment, and no able enemy (not fled, captive
+/// or surrendered) who perceives him goes after him or could get at him in the next moment; one in panic himself, or
+/// without a quarrel with him, goes after nobody. Between walls nobody has escaped who is still inside: only an exit
+/// lets him out. With no percept oracle, passive attention decides, the leaver being occluded when it is in the
+/// enemy's rear (fix s10 9 #12).
+pub fn escaped(
+    cx: &Cx,
+    st: &FightState,
+    leaver: ActorId,
+    chasers: &[ActorId],
+    moved_m: f64,
+) -> Known<bool> {
+    if cx.ctx.walls_m.is_some()
+        || !(moved_m > 0.0)
+        || prone(st, leaver)
+        || st.has_status(leaver, FightStatus::Frozen)
+    {
         return Known::Value(false);
     }
     for e in enemies(st, leaver) {
+        let after_him = chasers.contains(&e);
         if !able(cx, st, e)
             || out_of_it(st, e)
-            || st.has_status(e, FightStatus::Panic)
-            || !cx.ctx.bonds.foe(st, e, leaver)
-            || !can_get_at(cx, st, e, leaver)
+            || (!after_him
+                && (st.has_status(e, FightStatus::Panic)
+                    || !cx.ctx.bonds.foe(st, e, leaver)
+                    || !can_get_at(cx, st, e, leaver)))
         {
             continue;
         }
@@ -68,13 +82,14 @@ fn after_escape_rule(
     st: &FightState,
     who: ActorId,
     chasers: &[ActorId],
+    moved_m: f64,
     how: &str,
     out: &mut Vec<Ev>,
 ) {
     if st.has_status(who, FightStatus::Fled) {
         return; // already fled: no second fled event before it reaches the exit
     }
-    match escaped(cx, st, who, chasers) {
+    match escaped(cx, st, who, chasers, moved_m) {
         Known::Value(true) => out.push(fled_ev(cx, who, false, how)),
         Known::Value(false) => {}
         Known::Gap(g) => out.push(gap_ev(cx, &g, None)),
@@ -124,32 +139,46 @@ pub fn way_from(cx: &Cx, st: &FightState, who: ActorId, from: ActorId, l: f64) -
     best.map(|(_, to)| to)
 }
 
-/// \[NEW\] The open door, when no enemy stands in the way to it.
-pub fn way_out(cx: &Cx, st: &FightState, who: ActorId) -> Option<Xy> {
-    let (door, p0) = (cx.ctx.door?, pos(st, who)?);
-    let r = st.arena.body_r_m.unwrap_or(0.0);
-    enemies(st, who)
-        .into_iter()
-        .filter(|e| able(cx, st, *e) && !out_of_it(st, *e))
-        .filter_map(|e| pos(st, e))
-        .all(|q| seg_dist(q, p0, door) >= 2.0 * r)
-        .then_some(door)
-}
-
-/// \[NEW\] Nowhere to flee to: walls or bodies are in every way. On open ground, or with an exit, nobody is cornered.
-pub fn cornered(cx: &Cx, st: &FightState, who: ActorId) -> bool {
-    if cx.ctx.walls_m.is_none()
-        || nearest_exit(cx, st, who).is_some()
-        || way_out(cx, st, who).is_some()
-    {
+/// \[NEW\] He can get out of reach of whoever menaces him by his own running: he is on his feet, nobody holds him and his
+/// legs carry him, and either no foe who can get at him now is faster, or he is out of an exit before one catches him.
+/// Between walls with no exit left to him nobody gets away from a foe who menaces him.
+pub fn can_get_away(cx: &Cx, st: &FightState, who: ActorId) -> bool {
+    if !able(cx, st, who) || prone(st, who) || held(st, who) || legs_fail(st, who) {
         return false;
     }
-    let Some(e) = crate::defense::nearest_enemy(cx, st, who, "flee_from") else {
-        return false;
+    let run_ms = |a: ActorId| {
+        st.bodies
+            .get(&a)
+            .and_then(|s| cx.p.move_speed_m_s(s, MoveMode::Run).value())
     };
-    match move_budget(cx, st, &mut Budgets::new(), who, MoveMode::Run) {
-        Known::Value(l) => way_from(cx, st, who, e, l).is_none(),
-        Known::Gap(_) => false,
+    // an unknown speed bars nobody from running
+    let Some(mine) = run_ms(who) else { return true };
+    if mine <= 0.0 {
+        return false;
+    }
+    let after: Vec<ActorId> = st
+        .bodies
+        .keys()
+        .copied()
+        .filter(|e| menaces(cx, st, *e, who))
+        .collect();
+    // when the first of them has run him down, s; None = nobody does
+    let caught_s = after
+        .iter()
+        .filter_map(|e| {
+            let gain = run_ms(*e)? - mine;
+            (gain > 1e-9).then(|| dist(cx, st, *e, who).value().unwrap_or(0.0) / gain)
+        })
+        .reduce(f64::min);
+    let out_s = nearest_exit(cx, st, who).and_then(|z| {
+        let way_m = pos(st, who)?.dist(st.arena.places.get(&z)?.pos);
+        Some(way_m / mine + cx.ctx.exit_cost(who, z)?)
+    });
+    match (out_s, caught_s) {
+        (Some(_), None) => true,
+        (Some(out), Some(caught)) => out <= caught.max(cx.ctx.step_s),
+        (None, Some(_)) => false,
+        (None, None) => after.is_empty() || cx.ctx.walls_m.is_none(),
     }
 }
 
@@ -204,7 +233,8 @@ fn move_ev(
         .op(Op::Rear(who, None))
 }
 
-/// Move toward a place; at an exit: Fled + Out; else the escape rule.
+/// Move toward a place; through an exit: Fled + Out; else the escape rule. An exit takes the way to it and the time its door
+/// needs (`FightCtx::exit_s`): who has not enough of the moment left stands at it and goes on in the next one.
 #[allow(clippy::too_many_arguments)]
 pub fn withdraw(
     cx: &Cx,
@@ -237,6 +267,21 @@ pub fn withdraw(
         ));
         return out;
     };
+    let is_exit = pl.kind == FightPlaceKind::Exit;
+    let cost_s = if is_exit {
+        cx.ctx.exit_cost(who, place)
+    } else {
+        Some(0.0)
+    };
+    let Some(cost_s) = cost_s else {
+        out.push(
+            Ev::new(Code::NoOption, cx.m)
+                .actor(who)
+                .target(Some(TargetRef::Zone(place)))
+                .data(json!({"key": key, "why": "door_locked"})),
+        );
+        return out;
+    };
     let l = match move_budget(cx, &cur, b, who, mode) {
         Known::Value(l) => l,
         Known::Gap(g) => {
@@ -244,8 +289,17 @@ pub fn withdraw(
             return out;
         }
     };
+    let rim = pl.r_m.max(1e-9);
+    let at_it = p0.dist(pl.pos) <= rim;
     let to = toward(p0, pl.pos, l);
     let moved = p0.dist(to);
+    // What is left of the moment at the exit; who stood at it already has the whole of it for the door.
+    let step_s = cx.ctx.step_s;
+    let left_s = if at_it || l <= 0.0 {
+        step_s
+    } else {
+        step_s * (1.0 - moved / l)
+    };
     spend_move(cx, &cur, b, who, moved);
     let snd = if mode == MoveMode::Walk {
         Sound::Steps
@@ -263,22 +317,36 @@ pub fn withdraw(
     ));
     let mut after = cur.clone();
     after.arena.pos.insert(who, to);
-    if pl.kind == FightPlaceKind::Exit && to.dist(pl.pos) <= pl.r_m.max(1e-9) {
+    if is_exit && to.dist(pl.pos) <= rim && left_s + 1e-9 >= cost_s.min(step_s) {
         out.push(fled_ev(cx, who, true, key));
     } else {
-        after_escape_rule(cx, &after, who, chasers, key, &mut out);
+        after_escape_rule(cx, &after, who, chasers, moved, key, &mut out);
     }
     out
 }
 
-/// Nearest exit (ties by dice).
+/// Nearest exit (ties by dice) that is not shut to him; between walls, one no able enemy stands in the way to.
 pub fn nearest_exit(cx: &Cx, st: &FightState, who: ActorId) -> Option<ZoneId> {
     let p0 = pos(st, who)?;
+    let r = st.arena.body_r_m.unwrap_or(0.0);
+    let foes: Vec<Xy> = if cx.ctx.walls_m.is_some() {
+        enemies(st, who)
+            .into_iter()
+            .filter(|e| able(cx, st, *e) && !out_of_it(st, *e))
+            .filter_map(|e| pos(st, e))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut rows: Vec<(f64, u32, ZoneId)> = st
         .arena
         .places
         .iter()
-        .filter(|(_, pl)| pl.kind == FightPlaceKind::Exit)
+        .filter(|(z, pl)| {
+            pl.kind == FightPlaceKind::Exit
+                && cx.ctx.exit_cost(who, **z).is_some()
+                && foes.iter().all(|q| seg_dist(*q, p0, pl.pos) >= 2.0 * r)
+        })
         .map(|(z, pl)| (p0.dist(pl.pos), cx.d100(("exit", cx.m, who, *z)), *z))
         .collect();
     rows.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
@@ -297,52 +365,15 @@ pub fn flee(
     if let Some(z) = place.or_else(|| nearest_exit(cx, st, who)) {
         return withdraw(cx, st, who, z, MoveMode::Run, b, chasers, "flee");
     }
-    if let Some(door) = way_out(cx, st, who) {
-        return through_door(cx, st, who, door, b, chasers);
-    }
     let Some(e) = crate::defense::nearest_enemy(cx, st, who, "flee_from") else {
-        let mut out = Vec::new();
-        after_escape_rule(cx, st, who, chasers, "flee", &mut out);
-        return out;
+        // Nobody of the other side is left to run from.
+        return if cx.ctx.walls_m.is_none() && !st.has_status(who, FightStatus::Fled) {
+            vec![fled_ev(cx, who, false, "flee")]
+        } else {
+            Vec::new()
+        };
     };
     away(cx, st, who, e, MoveMode::Run, b, chasers, "flee")
-}
-
-/// \[NEW\] Runs for the open door; who gets to it is out.
-fn through_door(
-    cx: &Cx,
-    st: &FightState,
-    who: ActorId,
-    door: Xy,
-    b: &mut Budgets,
-    chasers: &[ActorId],
-) -> Vec<Ev> {
-    let (mut out, cur, ok) = leave(cx, st, who, Some(door), b);
-    if !ok {
-        return out;
-    }
-    let l = match move_budget(cx, &cur, b, who, MoveMode::Run) {
-        Known::Value(l) => l,
-        Known::Gap(g) => {
-            out.push(gap_ev(cx, &g, Some(who)));
-            return out;
-        }
-    };
-    let Some(p0) = pos(&cur, who) else {
-        return out;
-    };
-    let to = toward(p0, door, l);
-    let moved = p0.dist(to);
-    spend_move(cx, &cur, b, who, moved);
-    out.push(move_ev(cx, who, "flee", None, to, moved, Sound::Running));
-    if to.dist(door) <= st.arena.body_r_m.unwrap_or(0.0).max(1e-9) {
-        out.push(fled_ev(cx, who, true, "flee"));
-    } else {
-        let mut after = cur;
-        after.arena.pos.insert(who, to);
-        after_escape_rule(cx, &after, who, chasers, "flee", &mut out);
-    }
-    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -407,7 +438,7 @@ fn away(
     ));
     let mut after = cur.clone();
     after.arena.pos.insert(who, to);
-    after_escape_rule(cx, &after, who, chasers, key, &mut out);
+    after_escape_rule(cx, &after, who, chasers, l, key, &mut out);
     out
 }
 

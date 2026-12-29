@@ -15,19 +15,18 @@ use crate::scene::{NeedsSnap, Scene, SceneActor, SpeciesBody};
 use we_body::body::{Body, StepCtx};
 use we_body::needs::{EARTH_DAY_MIN, NORM_WAKE};
 use we_body::params::BodyParams;
-use we_body::profile::{BodyProfile, Occupation};
+use we_body::profile::BodyProfile;
 use we_checks::CheckError;
 use we_contracts::fight::{ActorSheet, SheetCondition};
-use we_contracts::perception::{Senses, SensesBodyView, SensesPartFunctions};
+use we_contracts::perception::Senses;
 use we_contracts::scales::FearState;
-use we_contracts::world::SpeciesProfile;
 use we_core::gap::Gap;
 use we_core::id::{ActorId, PersonId};
 use we_core::time::Instant;
-use we_perception::senses::observer::{senses_of, SenseTraits};
 use we_sim::{Person, Relation, WorldOracles, WorldState};
 
 pub use we_sim::action::{hands_of, native_profile};
+pub use we_sim::senses::{sense_functions, senses_of_body};
 
 /// Natural key of a household member of `head` with one of the relations (lowest id first).
 fn member(st: &WorldState, head: Option<PersonId>, rel: &[Relation]) -> Option<String> {
@@ -97,24 +96,8 @@ pub fn parents_of(st: &WorldState, pid: PersonId) -> Option<[String; 2]> {
     Some(out)
 }
 
-/// Person ids of the parents (real persons or virtual ancestors, both deterministic).
-pub fn parent_ids(st: &WorldState, pid: PersonId) -> Option<[PersonId; 2]> {
-    let [m, f] = parents_of(st, pid)?;
-    Some([
-        we_sim::det::person_id(st.seed, &m),
-        we_sim::det::person_id(st.seed, &f),
-    ])
-}
-
-/// Occupation of a person for the body rules: the we-sim occupation key read as a we-body
-/// occupation (snake_case name), None when it is not one of them.
-pub fn body_occupation(st: &WorldState, pid: PersonId) -> Option<Occupation> {
-    let key = st.people.get(pid)?.core.occupation.clone()?;
-    serde_json::from_value(serde_json::Value::String(key)).ok()
-}
-
 /// Puts a body profile on a scene actor: age, sex, height and mass. Non-finite figures are skipped. What
-/// his ears and eyes are worth comes from `person_senses`.
+/// his ears and eyes are worth comes from `senses_of_body`.
 pub fn apply_profile(a: &mut SceneActor, prof: &BodyProfile) {
     if prof.age.is_finite() {
         a.sheet.age_years = prof.age;
@@ -175,61 +158,6 @@ pub fn embody(
     Ok(())
 }
 
-/// The functions of eyes, ears and head left by the wounds (w3 3.6.3 `part_functions`); wounds
-/// that do not fit the schema are skipped.
-pub fn sense_functions(wounds: &[we_body::types::Wound]) -> SensesPartFunctions {
-    let fit: Vec<we_body::types::Wound> =
-        wounds.iter().filter(|w| w.fits_schema()).cloned().collect();
-    let f = we_body::injury::part_functions(&fit);
-    SensesPartFunctions {
-        eyes: Some(f.eyes),
-        ears: Some(f.ears),
-        head: Some(f.head),
-        ..Default::default()
-    }
-}
-
-/// The senses of a person (s08 3.9 senses_of): his species, his own acuity and hearing, age, blood
-/// alcohol, pain, fatigue, sleep, blood-loss shock, the head under water and the wounded eyes and ears
-/// (s06 3.12) of the body. `waking`: as he has them when awake, whatever he does now (a scene keeps the
-/// sleep of its actors apart). An error without a body or when the senses refuse the view.
-pub fn person_senses(
-    who: &Person,
-    native: Option<&SpeciesProfile>,
-    at: Instant,
-    ctx: &StepCtx,
-    p: &BodyParams,
-    waking: bool,
-) -> Result<Senses, String> {
-    let b = who.body.as_ref().ok_or_else(|| "no body".to_string())?;
-    let nv = b.needs_view(ctx, p);
-    let view = SensesBodyView {
-        bac_g_l: Some(b.intox.bac_g_l).filter(|x| x.is_finite()),
-        pain: Some(b.pain)
-            .filter(|x| x.is_finite())
-            .map(we_body::pain::pain01),
-        arousal: Some(0.0),
-        asleep: Some(b.asleep() && !waking),
-        age_years: Some(who.core.age_years(at)).filter(|x| x.is_finite()),
-        fatigue: Some(f64::from(nv.exhausted.min(3)) / 3.0),
-        // A wound has a part, not a side of the head: no eye is reported on its own.
-        part_functions: Some(sense_functions(&b.wounds)),
-        submerged: Some(b.water.in_water && b.water.head == we_body::types::HeadPos::Under),
-        // w3 3.6.3: the shock of the blood-loss share alone (class 2 begins at the 0.15 of
-        // the kernel's vital_status), not the cold shock.
-        shock: Some(we_body::bleeding::shock_class_of(b.blood.lost_l, b.blood_volume_l()) >= 2),
-        ..Default::default()
-    };
-    let own = b.profile.own_senses().map_err(|e| e.to_string())?;
-    let kind = native.map_or_else(SenseTraits::default, SenseTraits::of_species);
-    let traits = SenseTraits {
-        acuity: own.acuity,
-        hearing_loss_db: own.hearing_loss_db,
-        ..kind
-    };
-    senses_of(&view, &traits, None).map_err(|e| e.to_string())
-}
-
 /// Puts senses on a scene actor; no hearing loss figure = deaf.
 pub fn put_senses(x: &mut SceneActor, s: &Senses) {
     x.sight = s.sight;
@@ -246,6 +174,12 @@ pub fn put_breath(x: &mut SceneActor, b: &Body, p: &BodyParams) {
     x.hoarse = matches!(b.airway, A::Gasping | A::Choking | A::Coughing);
     let apnea = matches!(b.airway, A::Held | A::None);
     x.breath = we_body::exertion::breath(&b.effort, None, apnea, p);
+}
+
+/// \[NEW\] Puts the clothes of a body on a scene actor. The host calls it whenever the scene copy follows the body.
+pub fn put_clothes(x: &mut SceneActor, b: &Body) {
+    x.clothing = b.clothing.clone();
+    x.cloth_water_kg = b.clothing.water_kg;
 }
 
 /// Hunger, thirst and sleep debt of a body as the scene keeps them.
@@ -369,7 +303,7 @@ pub fn load_known(s: &mut Scene, st: &WorldState, now: Instant) {
 /// steps nothing, so the host first steps the body to the world's now: outside scenes a body lags at
 /// its last daily tick, and its sleep and blood alcohol are those of that minute. Standing at 'pos',
 /// with the stored body profile (age, sex, height, mass), the body on his sheet ([`embody`]), the senses
-/// he has awake ([`person_senses`]), the body's posture, sleep, pain,
+/// he has awake ([`senses_of_body`]), what he wears ([`put_clothes`]), the body's posture, sleep, pain,
 /// needs (hunger, thirst, sleep debt), blood alcohol, life, consciousness, blood loss and wounds, the
 /// occupation, the mind's skill sheet, the languages and the fear state of the stored fear
 /// ([`felt_fear`]) at `first`, the actor's first moment: a scene never lowers a fear state, so a fear
@@ -422,21 +356,18 @@ pub fn actor_of(
     apply_profile(&mut a, &b.profile);
     a.posture = b.posture;
     a.asleep = b.asleep();
-    // \[NEW\] Nobody sleeps on his feet.
-    if a.asleep && a.posture == we_contracts::scales::Posture::Stand {
-        a.posture = we_contracts::scales::Posture::LieUp;
-    }
     a.pain = we_body::pain::pain01(b.pain);
     let ctx = st.step_ctx(pid, st.now);
     embody(&mut a.sheet, b, &ctx, &or.body).map_err(|e| ActorError::Body(pid, e.to_string()))?;
     a.needs = Some(needs_snap(b, &ctx, &or.body));
-    let senses = person_senses(p, native, st.now, &ctx, &or.body, true)
+    let senses = senses_of_body(p, native, st.now, &ctx, &or.body, true)
         .map_err(|e| ActorError::Body(pid, e))?;
     put_senses(&mut a, &senses);
     if b.intox.bac_g_l.is_finite() {
         a.bac_g_l = b.intox.bac_g_l.max(0.0);
     }
     put_breath(&mut a, b, &or.body);
+    put_clothes(&mut a, b);
     a.alive = b.vit.alive;
     a.unconscious = b.vit.loc_cause.is_some();
     a.sheet.skills = skills.pairs().into_iter().collect();

@@ -143,8 +143,17 @@ pub(super) fn the_last_of_a_side_who_walks_out_of_a_fight_fled_it() {
         let to = e.graphs[&e.scenes[&id].site].street;
         all_wait(&mut e, &[a]);
         let run = e.scenes.get_mut(&id).unwrap();
-        // Nothing holds him: no door to queue at.
-        run.scene.door_xy = None;
+        // The open door is a step away, and his foe is not.
+        let door = run.scene.door_xy.expect("a door");
+        assert!(run.scene.door_open, "the set-up");
+        for (who, off) in [(leaves, 0.5), (stays, 3.0)] {
+            let at = Xy {
+                x: door.x - off,
+                y: door.y,
+            };
+            run.scene.set_pos(who, at);
+        }
+        we_links::Link::before_inputs(&we_links::fight::FightLink, &mut run.scene).unwrap();
         assert!(run.fight_opened && run.scene.fight_live());
         if hurt {
             let new = we_contracts::body::Wound::new(
@@ -218,8 +227,8 @@ pub(super) fn the_last_of_a_side_who_walks_out_of_a_fight_fled_it() {
 }
 
 /// w3 3.17, 8.10: the last fighter of a side flees by the fight move through the open door, in sight of
-/// his enemy. The fight's own escape rule does not mark him, but he is off the arena: the fight ends in
-/// flight in that moment, the record counts him as fled, and the pursuit opens.
+/// his enemy: he fled, though he is seen all the way. His enemy, who is played, is asked once whether he goes after him;
+/// then the fight ends in flight, the record counts him as fled, and the pursuit opens.
 #[test]
 pub(super) fn the_last_of_a_side_who_flees_through_the_door_in_sight_fled_the_fight() {
     let (mut e, id, a, b) = pair(SceneKind::Fight);
@@ -258,27 +267,45 @@ pub(super) fn the_last_of_a_side_who_flees_through_the_door_in_sight_fled_the_fi
     sc.actors.get_mut(&stays).unwrap().facing = from.bearing_to(at).unwrap();
     we_links::Link::before_inputs(&we_links::fight::FightLink, sc).unwrap();
     links.perceive(sc, &mut BTreeMap::new()).unwrap();
-    // Control: he is seen, so the fight alone does not let him go.
+    // The fight alone lets him go too: his legs brought him to the exit.
     let mut copy = sc.clone();
     let rec = MoveRec {
         fight: Some("flee".into()),
         ..MoveRec::default()
     };
     we_links::fight::run_moment(&mut copy, &Moves::from([(flees, rec)]));
-    assert!(
-        !copy
-            .fight
-            .as_ref()
-            .unwrap()
-            .has_status(flees, FightStatus::Fled),
-        "the set-up"
-    );
-    assert!(copy.pos(flees).is_some() && copy.fight_live(), "the set-up");
+    assert!(copy
+        .fight
+        .as_ref()
+        .unwrap()
+        .has_status(flees, FightStatus::Fled));
     e.resolve_moment(id).unwrap();
+    assert_eq!(e.st.whereabouts.bound_for(flees), Some(behind));
+    let run = &e.scenes[&id];
+    assert_eq!(run.after, Some(behind), "he who stays is asked");
     assert!(
-        !e.scenes.contains_key(&id),
+        !run.scene.fight_live(),
         "the fight is over in the moment he goes"
     );
+    let mut asked = e.sessions.iter().filter(|(_, s)| s.person == a);
+    let c = *asked.next().expect("a controller").0;
+    let menu = e.observe(c).unwrap().menu;
+    let chase = menu
+        .iter()
+        .filter(|m| m.verb.as_str() == crate::dispatch::PURSUE);
+    assert_eq!(chase.count(), 1, "he can go after him: {menu:?}");
+    let after = e
+        .sessions
+        .values_mut()
+        .find(|s| s.person == a)
+        .expect("a controller");
+    after.pending = Some(Pending {
+        kind: MenuKind::Leave { to: behind },
+        say: None,
+        to: None,
+    });
+    e.resolve_moment(id).unwrap();
+    assert!(!e.scenes.contains_key(&id), "asked once");
     e.commit(false, false).unwrap();
     let ends: Vec<(String, Option<FightEndReason>)> = e
         .god()
@@ -306,11 +333,13 @@ pub(super) fn the_last_of_a_side_who_flees_through_the_door_in_sight_fled_the_fi
     let run = &e.scenes[&open[0]];
     assert_eq!(
         (run.spec.kind, run.auto.as_deref()),
-        (SceneKind::Chase, Some("fight.fled"))
+        (SceneKind::Fight, Some("fight.fled"))
     );
+    let apart = run.scene.dist(stays, flees).expect("both are in it");
+    assert!(apart > 1.0, "he has the lead his legs gave him: {apart} m");
     // He got out of the room, so the pursuit is where he ran to.
     assert_eq!(run.spec.place, behind);
-    assert_eq!(e.st.whereabouts.place_of(flees), Some(behind));
+    assert_eq!(e.st.whereabouts.bound_for(flees), Some(behind));
 }
 
 /// What was used up in the scene is still his in the world until the close; the gear of a person who

@@ -66,6 +66,8 @@ pub struct PlanInputs {
     pub day_minutes: u32,
     pub to_wake: Option<u32>,
     pub to_shift_end: Option<u32>,
+    /// \[NEW\] A full sleep of his age, local minutes (`schedule::sleep_len`).
+    pub sleep_min: u32,
     /// \[NEW\] The stall he would buy at. None = not known: he goes and sees.
     pub stall: Option<Stall>,
 }
@@ -185,6 +187,7 @@ fn pick(
         bleeds: view.body.bleeds,
         healer: view.healer.is_some(),
         help: hurt.map(|(_, need)| need),
+        sleep_min: inp.sleep_min,
         stall: inp.stall.as_ref(),
     };
     let walk = vkey(GO_TO_PLACE);

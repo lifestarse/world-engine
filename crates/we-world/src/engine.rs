@@ -154,15 +154,17 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// remains (`PlanExt.remains`). `WorldState.strays` holds remains at no known place, `WorldState.matter_out` the ledger of what left the
 /// lumps and came into them. Gone are `WorldState.food_aged`, `ActsExt.food` and `ActsExt.planned_from` (new is `ActsExt.planned_dry_kg`), and the carcasses of the land
 /// store; a trap keeps what it caught and when that died (`Caught`), and the land store the work done on a thing that is being cut up
-/// (`LandStore.cut_kg`). A deferred effect of an act on matter is an operation, no planned state. The wild patch has format 3: a
-/// creature has its mass and what is in its gut, and the patch lists its dead in place of its kills.
+/// (`LandStore.cut_kg`). A deferred effect of an act on matter is an operation, no planned state.
 /// 21 -> 22: food, the dead and fire are one matter too. A household has a larder of lots (`Econ.larder`) and a settlement a stall
 /// (`SiteState.market`) in place of counted groceries and portions; the hours off screen owe kcal and water (`PlanExt.off`), and
 /// `PlanExt.plate_kcal` is gone. A lump keeps the stays that are not worked out yet (`Lump.past`) and the share of its skin that burns
 /// (`Lump.alight`), and can lie under stones (`Bed::Stones`). A settlement knows its dwellings by place (`SiteState.houses`), who died of
 /// what the life table does not hold (`struck`) and how many were named at first (`named0`); the world keeps the dead that wait for their
-/// rite (`WorldState.burials`). A fire of the acts holds its fuel as a lump and what is laid on it (`ActFire`).
-pub const SNAPSHOT_FORMAT: u32 = 22;
+/// rite (`WorldState.burials`). A fire of the acts holds its fuel as a lump and what is laid on it.
+/// 22 -> 23: one store for one question. The fires of the acts, the scenes and the hearths are `WorldState.fires` (no longer
+/// `ActsExt.elements.fires`), the warmth of the homes comes out of their piles of wood (`WorldState.piles`, `hearths`), and
+/// what a body wears are the things on him. With it go the new fields of the other causes that were cured together.
+pub const SNAPSHOT_FORMAT: u32 = 23;
 
 /// \[NEW\] (DECISIONS 66) The longest span of one `advance` or `run_until_decision`, in standard years. A long skip
 /// keeps the rows of every site and every year in memory until its commit, so its length is bounded; a
@@ -431,6 +433,7 @@ const EMBEDDED_DATA: &[Embedded] = embedded_tables![
     "we-environ/data/materials.json",
     "we-environ/data/service_life.json",
     "we-environ/data/trees.json",
+    "we-mind/data/trades.json",
     "we-names/data/meanings.tsv",
     "we-planet/data/biomes.json",
     "we-planet/data/resources.json",

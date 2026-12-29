@@ -176,7 +176,10 @@ impl<S: EventStore> Engine<S> {
         }
         let site = p.core.site;
         // Who is still on his way is in no place yet.
-        let Some(place) = self.here_now(pid) else {
+        let stands = |st: &we_sim::state::WorldState, p: PersonId| {
+            st.whereabouts.place_at(ActorId::Person(p), st.now)
+        };
+        let Some(place) = stands(&self.st, pid) else {
             return Ok(None);
         };
         if self
@@ -227,7 +230,7 @@ impl<S: EventStore> Engine<S> {
                     && x.body.is_some()
                     && x.scene_held.is_none()
                     && x.is_at(site)
-                    && self.here_now(*o) == Some(place)
+                    && stands(&self.st, *o) == Some(place)
             })
             .map(|(o, _)| (self.st.ties.get(pid, o).is_none(), o))
             .collect();
@@ -257,6 +260,10 @@ impl<S: EventStore> Engine<S> {
             pid.0
         ))
         .map_err(|e| SceneError::Spec(e.to_string()))?;
+        let who: Vec<ActorId> = cast.iter().map(|c| c.actor).collect();
+        for (c, at) in cast.iter_mut().zip(self.stand_in(place, &key, &who)) {
+            c.at_m = at;
+        }
         let spec = SceneSpec {
             key,
             kind: SceneKind::Daily,
@@ -291,22 +298,16 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Where each living member of the cast is who got off the arena (no scene position) or fled the
-    /// fight: behind the exit he took, else next door.
+    /// Where each living member of the cast is who is off the arena and still in the scene: behind the exit he took,
+    /// else next door.
     pub(crate) fn escaped(&self, run: &SceneRun) -> BTreeMap<ActorId, PlaceId> {
         let Some(g) = self.graphs.get(&run.site) else {
             return BTreeMap::new();
         };
-        let fled = |a: &ActorId| {
-            run.scene
-                .fight
-                .as_ref()
-                .is_some_and(|f| f.has_status(*a, FightStatus::Fled))
-        };
         run.scene
             .actors
             .iter()
-            .filter(|(a, x)| x.alive && (x.pos.is_none() || fled(a)))
+            .filter(|(_, x)| x.alive && x.pos.is_none())
             .filter_map(|(a, _)| {
                 let behind = run.scene.space.exited_to.get(a).and_then(|(_, to)| *to);
                 behind
@@ -317,90 +318,149 @@ impl<S: EventStore> Engine<S> {
             .collect()
     }
 
-    /// The pursuit after a fight that ended in flight (w3 8.10): those who fled to the same place as
-    /// the first of them (side 1) and the able fighters of the other sides (side 2), at that place.
-    pub(crate) fn pursuit_of(&self, run: &SceneRun) -> Option<Pursuit> {
+    /// \[NEW\] The pursuit after a fight that ended in flight (w3 8.10): the same fight behind the exit. `at`: now, the end of
+    /// the scene. A foe who is played runs only when he chose to; the others when they went for the fugitive unprovoked,
+    /// and only after one they can catch: who defended himself, or stepped in, lets him go.
+    pub(crate) fn pursuit_of(&self, run: &SceneRun, at: Instant) -> Option<Pursuit> {
         if !self.cfg.auto_scenes || run.spec.kind != SceneKind::Fight {
             return None;
         }
-        let f = run.scene.fight.as_ref()?;
-        let away = self.escaped(run);
-        let mut fled: Vec<ActorId> = f
-            .bodies
-            .keys()
-            .copied()
-            .filter(|a| f.has_status(*a, FightStatus::Fled))
-            .filter(|a| run.scene.actors.get(a).is_some_and(|x| x.alive))
-            .collect();
-        let place = *away.get(fled.first()?)?;
-        fled.retain(|a| away.get(a) == Some(&place));
-        let fled_sides: BTreeSet<_> = fled.iter().filter_map(|a| f.sides.get(a)).collect();
-        // Only who went for one of them unprovoked runs after him: who defended himself, or stepped in, lets him go.
-        let wrongs = we_links::fight::bonds_of(&run.scene).wrongs;
-        let chasers: Vec<ActorId> = run
-            .scene
-            .present()
+        let places: BTreeSet<PlaceId> = run.away.values().map(|w| w.place).collect();
+        places
             .into_iter()
-            .filter(|a| !fled.contains(a))
-            .filter(|a| f.sides.get(a).is_some_and(|s| !fled_sides.contains(s)))
-            .filter(|a| fled.iter().any(|x| wrongs.contains(&(*a, *x))))
-            .filter(|a| run.scene.actors.get(a).is_some_and(|x| x.able()))
-            .collect();
-        if chasers.is_empty() {
-            return None;
-        }
-        let mut cast: Vec<(PersonId, Option<u64>)> = Vec::new();
-        for a in fled.iter().chain(chasers.iter()).take(AUTO_CAST_MAX) {
-            if let Some(p) = a.person() {
-                cast.push((p, Some(if fled.contains(a) { 1 } else { 2 })));
-            }
-        }
-        (cast.len() >= 2).then_some((run.site, place, cast))
+            .find_map(|place| self.pursuit_to(run, place, at))
     }
 
-    /// Opens the pursuit scene (`fight.fled`) once the fight scene has released its cast.
-    pub(crate) fn open_pursuit(&mut self, p: Pursuit) {
-        let (site, place, cast) = p;
-        let now = self.st.now;
-        let cast: Vec<(PersonId, Option<u64>)> = cast
-            .into_iter()
-            .filter(|(pid, _)| {
-                self.st.people.get(*pid).is_some_and(|x| {
-                    x.core.alive && x.body.is_some() && x.scene_held.is_none() && x.is_at(site)
-                })
-            })
-            .collect();
-        if cast.len() < 2 || cast.iter().all(|c| c.1 == cast[0].1) {
-            return;
+    fn pursuit_to(&self, run: &SceneRun, place: PlaceId, at: Instant) -> Option<Pursuit> {
+        let f = run.scene.fight.as_ref()?;
+        let g = self.graphs.get(&run.site)?;
+        let side_m = stage::arena_side(g.place(place)?.area_m2)?;
+        let wrongs = we_links::fight::bonds_of(&run.scene).wrongs;
+        // In the moment he was asked in, he ran already.
+        let ran_s = if run.after.is_some() {
+            run.spec.step_seconds()
+        } else {
+            0.0
+        };
+        let mut found: BTreeMap<PersonId, (SideId, f64)> = BTreeMap::new();
+        let mut after: Vec<(PersonId, PersonId)> = Vec::new();
+        for (q, w) in run.away.iter().filter(|(_, w)| w.place == place) {
+            let Some(quarry) = q.person() else { continue };
+            let lead = w.run_ms * at.since(w.since).as_seconds_f64().max(0.0);
+            for a in run.scene.present() {
+                let (Some(pid), Some(x)) = (a.person(), run.scene.actors.get(&a)) else {
+                    continue;
+                };
+                let Some(side) = f.sides.get(&a).copied().filter(|s| *s != w.side) else {
+                    continue;
+                };
+                let (Some(p), Some(run_ms)) = (x.pos, x.run_ms.filter(|v| *v > 0.0)) else {
+                    continue;
+                };
+                let on = (run_ms * ran_s - p.dist(w.exit)).min(lead);
+                let gap = lead - on;
+                let gains = run_ms > w.run_ms || gap <= stage::ARM_REACH_M + 2.0 * x.r_body();
+                let goes = if self.driven(pid) {
+                    run.follows.contains(&a)
+                } else {
+                    wrongs.contains(&(a, *q)) && gains
+                };
+                // Who is farther off than the place is wide is out of it.
+                if x.able() && goes && gap < side_m {
+                    found.insert(quarry, (w.side, lead));
+                    found.insert(pid, (side, on));
+                    after.push((pid, quarry));
+                }
+            }
         }
-        let Ok(key) = SceneKey::new(format!("auto.chase.m{}.p{}", now.minute().0, cast[0].0 .0))
+        let at: Vec<(PersonId, SideId, f64)> = found
+            .into_iter()
+            .take(AUTO_CAST_MAX)
+            .map(|(p, (side, x))| (p, side, x))
+            .collect();
+        (!after.is_empty()).then_some(Pursuit {
+            site: run.site,
+            place,
+            at,
+            after,
+        })
+    }
+
+    /// Opens the pursuit (`fight.fled`) once the scene of the fight has released its cast: a fight whose people stand as
+    /// far from each other as they are, on a line through the exit.
+    pub(crate) fn open_pursuit(&mut self, p: Pursuit) {
+        let Pursuit {
+            site,
+            place,
+            at,
+            after,
+        } = p;
+        let now = self.st.now;
+        let free = |e: &Self, pid: PersonId| {
+            e.st.people.get(pid).is_some_and(|x| {
+                x.core.alive && x.body.is_some() && x.scene_held.is_none() && x.is_at(site)
+            })
+        };
+        // Who got out has been free since then: he may be elsewhere by now.
+        let hunts: Vec<(PersonId, PersonId)> = after
+            .into_iter()
+            .filter(|(a, q)| [a, q].iter().all(|p| at.iter().any(|r| r.0 == **p)))
+            .filter(|(a, q)| free(self, *a) && free(self, *q) && self.here_now(*q) == Some(place))
+            .collect();
+        let row: Vec<(PersonId, SideId, f64)> = at
+            .into_iter()
+            .filter(|(p, _, _)| hunts.iter().any(|(a, q)| a == p || q == p))
+            .collect();
+        let area = self.graphs.get(&site).and_then(|g| g.place(place)?.area_m2);
+        let (Some(first), Some(side_m)) = (row.first(), stage::arena_side(area)) else {
+            return;
+        };
+        let Ok(key) = SceneKey::new(format!("auto.pursuit.m{}.p{}", now.minute().0, first.0 .0))
         else {
             return;
         };
-        let roles: Vec<CastRole> = cast
+        // The line runs through the middle of the place, and the middle of those on it is there.
+        let xs = || row.iter().map(|r| r.2);
+        let mid =
+            (xs().fold(f64::INFINITY, f64::min) + xs().fold(f64::NEG_INFINITY, f64::max)) / 2.0;
+        let abreast = stage::SEAT_MIN_M;
+        let cast: Vec<CastRole> = row
             .iter()
-            .map(|(p, side)| CastRole {
+            .enumerate()
+            .map(|(i, (p, side, x))| CastRole {
                 actor: ActorId::Person(*p),
                 tier: CastTier::Lead,
-                side: side.map(SideId),
+                side: Some(*side),
                 group: None,
-                at_m: None,
+                at_m: Some(Xy {
+                    x: (side_m / 2.0 + x - mid).clamp(0.0, side_m),
+                    // Beside each other, not on one another's feet.
+                    y: side_m / 2.0 + abreast * (i as f64 - (row.len() as f64 - 1.0) / 2.0),
+                }),
                 face_deg: None,
             })
             .collect();
+        for (a, _) in &hunts {
+            crate::engine::place_now(&mut self.st, ActorId::Person(*a), place);
+        }
         let spec = SceneSpec {
             key,
-            kind: SceneKind::Chase,
+            kind: SceneKind::Fight,
             place,
             start: now,
-            step: SceneSpec::default_step(SceneKind::Chase),
-            cast: roles,
+            step: SceneSpec::default_step(SceneKind::Fight),
+            cast,
             ends: Vec::new(),
             max_moments: self.cfg.scene.auto_max_moments,
             beats: Vec::new(),
         };
-        if let Err(e) = self.open_scene_inner(spec, Some("fight.fled".into())) {
-            self.gap("world.scene.auto", e.to_string());
+        match self.open_scene_inner(spec, Some("fight.fled".into())) {
+            Ok(id) => {
+                for (a, q) in hunts {
+                    self.note_opening(id, ActorId::Person(a), ActorId::Person(q));
+                }
+            }
+            Err(e) => self.gap("world.scene.auto", e.to_string()),
         }
     }
 }

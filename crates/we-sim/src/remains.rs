@@ -3,7 +3,6 @@
 //! `WorldState::strays` where nobody knows the place, and what becomes of them is a matter of the laws alone.
 use crate::events::SimEvent;
 use crate::state::{Stray, WorldState};
-use std::collections::BTreeMap;
 use we_contracts::animals::animals;
 use we_contracts::items::ItemAt;
 use we_contracts::keys::{SpecKey, SpeciesId};
@@ -23,12 +22,10 @@ pub(crate) const ZERO_C_K: f64 = 273.15;
 #[derive(Clone, Debug, PartialEq)]
 pub struct BeastDead {
     pub species: String,
-    /// Mass at death, before anybody ate of it.
+    /// Mass at death.
     pub kg: f64,
     /// Fat in it; None = the usual share of a beast (`Bodies.beast_fat`).
     pub fat_kg: Option<f64>,
-    /// Of it, swallowed by who killed it.
-    pub eaten_kg: f64,
     /// Temperature at death; None = not told, it takes that of its place.
     pub kelvin: Option<f64>,
     pub owner: Option<ActorId>,
@@ -81,8 +78,7 @@ pub(crate) fn lay_down(
     let place = if road_to.is_some() {
         None
     } else {
-        st.whereabouts
-            .place_of(me)
+        crate::agents::where_at(st, who, at)
             .or_else(|| home.filter(|_| st.whereabouts.spot_at(me, at).is_none()))
     };
     // The dead are no people of any place or road any more, also he whose body was never known.
@@ -143,42 +139,8 @@ pub(crate) fn lay_down(
     item
 }
 
-/// Moves the body of a dead person, laid down where he was registered, to the open country of a settlement, where he
-/// really fell. `evs`: the events of his death; their rows of the remains name no thing any more.
-pub(crate) fn into_open(st: &mut WorldState, who: PersonId, site: SiteId, evs: &mut [SimEvent]) {
-    let (Some(id), Some(at)) = (remains_of(st, who), st.people.get(who).map(|p| p.core.dies))
-    else {
-        return;
-    };
-    // Nobody finds him to bury him.
-    crate::burial::drop_row(st, who);
-    note_stay(st, id, at);
-    let Some(lump) = st.lift_item(id).and_then(|it| it.lump) else {
-        return;
-    };
-    st.strays.push(Stray {
-        site,
-        road_to: None,
-        lump,
-    });
-    if let Some(p) = st.people.get_mut(who) {
-        p.ext.remains = None;
-    }
-    for e in evs {
-        if let SimEvent::Remains {
-            who: Some(w), item, ..
-        } = e
-        {
-            if *w == who {
-                *item = None;
-            }
-        }
-    }
-}
-
-/// The one gate for the death of any animal: its matter comes into the world, less what its hunter swallowed, and lies
-/// there from the hour of its death. Returns the item; None for a stray, for an animal without a mass, and when nothing
-/// of it is left.
+/// The one gate for the death of any animal: its matter comes into the world and lies there from the
+/// hour of its death. Returns the item; None for a stray and for an animal without a mass.
 pub fn lay_animal(st: &mut WorldState, b: BeastDead, spot: Spot) -> Option<ItemId> {
     let fat_kg = b
         .fat_kg
@@ -187,16 +149,9 @@ pub fn lay_animal(st: &mut WorldState, b: BeastDead, spot: Spot) -> Option<ItemI
         species: Some(b.species),
         person: None,
     };
-    let mut lump = Lump::of_body(b.kg, fat_kg, 0.0, b.kelvin, b.died, was)?;
+    let lump = Lump::of_body(b.kg, fat_kg, 0.0, b.kelvin, b.died, was)?;
     st.matter_out.came(Sink::Body, &lump.stuff);
     let size = size_of(&lump);
-    if b.eaten_kg > 0.0 {
-        let eaten = lump.take(share(b.eaten_kg, lump.kg()), &BTreeMap::new());
-        st.matter_out.out(Sink::Eaten, &eaten.stuff);
-    }
-    if !(lump.kg() > 0.0) {
-        return None;
-    }
     match spot {
         Spot::At(at) => put(st, lump, (ItemKind::Food, CARCASS, size), at, b.owner),
         Spot::Site(site) => {
@@ -240,33 +195,6 @@ fn size_of(l: &Lump) -> ItemSize {
     let s = &l.shape;
     let long = l.kg() / 1000.0 / (s.size_m * s.thick_m);
     ItemSize::of_largest_m(long.max(s.size_m)).unwrap_or(ItemSize::Huge)
-}
-
-/// `kg` of `whole` as a share of it, 0..=1.
-fn share(kg: f64, whole: f64) -> f64 {
-    if whole > 0.0 {
-        (kg / whole).clamp(0.0, 1.0)
-    } else {
-        0.0
-    }
-}
-
-/// What a hunter swallowed of a dead person whose body is laid down.
-pub(crate) fn eaten_of(st: &mut WorldState, who: PersonId, kg: f64) {
-    if !(kg > 0.0) {
-        return;
-    }
-    if let Some(item) = remains_of(st, who) {
-        st.use_up(item, Some(kg), Sink::Eaten);
-    } else if let Some(i) = stray_of(st, who) {
-        let lump = &mut st.strays[i].lump;
-        let eaten = lump.take(share(kg, lump.kg()), &BTreeMap::new());
-        let gone = !(lump.kg() > 0.0);
-        st.matter_out.out(Sink::Eaten, &eaten.stuff);
-        if gone {
-            st.strays.remove(i);
-        }
-    }
 }
 
 fn stray_of(st: &WorldState, who: PersonId) -> Option<usize> {
@@ -344,14 +272,14 @@ pub fn place_kind(st: &WorldState, place: PlaceId) -> Option<KnownPlace> {
     None
 }
 
-/// Where a thing lies now. What somebody carries lies where he is, and in the open while he is under way.
-pub(crate) fn lies(st: &WorldState, item: ItemId) -> Option<KnownPlace> {
+/// Where a thing lies at `at`. What somebody carries lies where he is, and in the open while he is under way.
+pub(crate) fn lies(st: &WorldState, item: ItemId, at: Instant) -> Option<KnownPlace> {
     let holder = match st.items.root(&st.items.get(item)?.at)? {
         ItemAt::Place { holder, .. } => return place_kind(st, *holder),
         ItemAt::Person { holder, .. } => *holder,
         ItemAt::In { .. } => return None,
     };
-    if let Some(place) = st.whereabouts.place_of(holder) {
+    if let Some(place) = crate::agents::actor_at(st, holder, at) {
         return place_kind(st, place);
     }
     let site = match holder {
@@ -380,16 +308,33 @@ pub(crate) fn with_contents(st: &WorldState, item: ItemId) -> Vec<ItemId> {
     out
 }
 
-/// Writes into the matter of a thing, and of all that is in it, that it lay up to `at` where it lies now. That is also
-/// what ends a stay in a fire.
-fn note_stay(st: &mut WorldState, item: ItemId, at: Instant) {
-    let here = lies(st, item);
+/// Writes into the matter of a thing that is moved or bedded otherwise at `at`, and of all that is in it, where it lay
+/// until then (`was`, from `lies`). Nobody worked out what became of it there; the laws do that when it is next asked for.
+/// What was brought to `at` before needs no such row, nor (`moved`: it lies at its new place already) what lies as it lay.
+/// It is also what ends a stay in a fire.
+pub(crate) fn note_stay(
+    st: &mut WorldState,
+    item: ItemId,
+    was: Option<KnownPlace>,
+    moved: bool,
+    at: Instant,
+) -> Option<SimEvent> {
+    let as_it_lay = moved && was == lies(st, item, at);
     let mut unknown = false;
     for id in with_contents(st, item) {
         let Some(l) = st.items.get_mut(id).and_then(|it| it.lump.as_mut()) else {
             continue;
         };
-        match here {
+        // Taken out of a fire that was still to burn, it lay there up to now and no longer, wherever that is.
+        if let Some(mut fire) = l.past.iter().find(|s| s.until > at).cloned() {
+            fire.until = at;
+            l.stayed(fire);
+            continue;
+        }
+        if l.aged_to >= at || (as_it_lay && l.bed == Bed::Open) {
+            continue;
+        }
+        match was {
             Some(k) => l.stayed(Stay {
                 until: at,
                 site: k.site,
@@ -398,12 +343,20 @@ fn note_stay(st: &mut WorldState, item: ItemId, at: Instant) {
                 bed: l.bed,
                 fire: None,
             }),
-            None => unknown |= l.aged_to < at,
+            None => unknown = true,
         }
     }
     if unknown {
-        st.gap("sim.remains.no_spot", format!("{item:?}"));
+        st.gap("sim.remains.no_spot", format!("{item:?}"))
+    } else {
+        None
     }
+}
+
+/// The same for what is about to be moved or bedded otherwise: up to `at` it lay where it lies.
+fn note_here(st: &mut WorldState, item: ItemId, at: Instant) {
+    let here = lies(st, item, at);
+    note_stay(st, item, here, false, at);
 }
 
 /// Writes a stay in a fire. The fuel of one that the matter does not take stays on the ground.
@@ -437,7 +390,7 @@ pub fn shift(
     let Some(new) = place_kind(st, to).filter(|_| st.items.get(item).is_some()) else {
         return false;
     };
-    note_stay(st, item, at);
+    note_here(st, item, at);
     if let Some(it) = st.items.get_mut(item) {
         it.at = ItemAt::Place {
             slot: PlaceSlot::Place,
@@ -491,7 +444,7 @@ pub(crate) fn in_fire(
         return out;
     };
     for top in tops {
-        note_stay(st, top, from);
+        note_here(st, top, from);
         for id in with_contents(st, top) {
             let Some(bed) = st
                 .items

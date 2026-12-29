@@ -1,37 +1,38 @@
 //! Fire as actions (w2 3.4, link_fire_acts + fire_acts_scene + fire_acts_grass): place fires from the
 //! world, the building / room fire and its CO dose, kindle, feed, set fire, torch, quench, flee, the
-//! grass grid and the heating ports.
+//! grass grid.
 
-use super::{
-    power_of, CellState, FireBody, FireCell, FireLabel, PlaceFire, CONTINUOUS_SAFE_KW_M2,
-    DEFAULT_STACK, HEARTH_LOAD_KG,
-};
+use super::{cell_of, power_of, FireBody, FireChange, FireLabel, PlaceFire, DEFAULT_STACK, STACK};
 use crate::error::LinkResult;
 use crate::geom;
-use crate::ids::{ActionId, FireId, LinkId, PortFail, PortId, Target};
-use crate::registry::{ActionDecl, Link, LinkWorld, PortCall, PortFn, PortReply, Primitive};
+use crate::ids::{ActionId, FireId, LinkId, PortFail, Target};
+use crate::registry::{ActionDecl, Link, LinkWorld};
 use crate::scene::{
     ActionResult, FireLine, FireOutCause, Intent, Moves, Scene, SceneEvent, SceneEventKind,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::effect::Effect;
 use we_contracts::keys::{ItemId, PlaceId};
+use we_contracts::makeup;
 use we_contracts::scales::{Feel, ItemState, PlaceKind, Posture};
 use we_core::geo::Xy;
-use we_core::id::ActorId;
+use we_core::id::{ActorId, PersonId};
 use we_core::math;
 use we_core::scale::SkillId;
+use we_core::time::Instant;
 use we_environ::fire::compartment::{self as comp, BuildingFire, RoomPhase};
 use we_environ::fire::fuel::{self as ffuel, Fuel};
 use we_environ::fire::hearths::{self, FireNeeds, PlaceFireRole};
 use we_environ::fire::kindle as fkindle;
 use we_environ::fire::smoke;
 use we_environ::fire::sources::{FireSource, SourceKind};
+use we_environ::fire::wild::{CellFireState, FireCell, WildFire};
 use we_environ::fire::RoomId;
+use we_sim::hazards::RoomBurn;
 
-/// Minimum O2 partial pressure for an open flame, bar (polity_base FIRE_MIN_O2_BAR).
-pub const FIRE_MIN_O2_BAR: f64 = 0.10;
+/// Piece of time in which a room that burns already is brought up to the opening of a scene, s.
+const ROOM_STEP_S: f64 = 10.0;
 /// Meal window half-width, min (schedule MEAL_MIN).
 pub const MEAL_MIN: f64 = 60.0;
 /// Meal times of the free schedule, local min (WAKE_FREE, LUNCH_FREE, SUPPER_FREE) // [unverified]
@@ -50,10 +51,8 @@ pub const CANDLE_KG: f64 = 0.1;
 pub use we_sim::lights::LAMP_BURN_MIN;
 /// Pot area for heating, m2 (a 20 cm pot) // [unverified]
 pub const POT_AREA_M2: f64 = 0.0314;
-/// Specific heat of water / ice, J/kgK, and latent heats (fuel tables).
+/// Specific heat of water, J/kgK, and its latent heat of evaporation (fuel tables).
 pub const WATER_C: f64 = ffuel::WATER_C_J_KG_K;
-pub const ICE_C: f64 = ffuel::ICE_C_J_KG_K;
-pub const L_FUSION: f64 = ffuel::L_FUSION_J_KG;
 pub const L_VAP: f64 = ffuel::WATER_LV_J_KG;
 
 /// The building fire of the scene (fire_spread): rooms, the scene room and the place of each room.
@@ -65,6 +64,12 @@ pub struct RoomFire {
     /// The ignition of `here` was already reported by the action that lit it (`apply_set`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lit_told: bool,
+    /// \[NEW\] The share of each room that had burnt before the scene opened; `building` has only the rest.
+    #[serde(default)]
+    pub before: BTreeMap<RoomId, f64>,
+    /// \[NEW\] The rooms whose fire the world knows of.
+    #[serde(default)]
+    pub known: BTreeSet<RoomId>,
 }
 
 impl RoomFire {
@@ -208,8 +213,8 @@ pub fn tinder_moisture(s: &Scene) -> Option<f64> {
 
 // ------------------------------------------------------------------ scene start: place fires
 
-/// Place fires of the world (w2 3.4 step 1): hearth role, cook, cold, dark, awake -> derive. A place whose
-/// people make no fire has none.
+/// The lights of the place (w2 3.4 step 1): dark, awake -> derive. A place whose people make no fire has none. What
+/// burns in its hearth is the fire of the world (`super::refresh`).
 pub fn place_fires_from_world(s: &mut Scene) {
     let kind = s.place_kind;
     let outdoor = !s.indoors;
@@ -260,8 +265,7 @@ pub fn place_fires_from_world(s: &mut Scene) {
     let nobody_makes_fire = people().next().is_some() && !people().any(|a| a.makes_fire());
     for pf in hearths::derive(role, s.tech, needs, s.fire.fire_ok && !nobody_makes_fire) {
         let (fuel, label) = match pf.role {
-            PlaceFireRole::Camp => (HEARTH_LOAD_KG, FireLabel::Campfire),
-            PlaceFireRole::Hearth(_) => (HEARTH_LOAD_KG, FireLabel::Hearth),
+            PlaceFireRole::Camp | PlaceFireRole::Hearth(_) => continue,
             PlaceFireRole::Light(_) => match pf.kind {
                 SourceKind::Candle => (CANDLE_KG, FireLabel::Candle),
                 // lamp oil = 5.46 g/h x burn time (QUT 7780)
@@ -276,15 +280,10 @@ pub fn place_fires_from_world(s: &mut Scene) {
             pf.at.0.clamp(0.0, 1.0) * s.side_m,
             pf.at.1.clamp(0.0, 1.0) * s.side_m,
         );
-        let moisture = if pf.kind == SourceKind::Campfire {
-            hearths::FIREWOOD_MC_PCT
-        } else {
-            0.0
-        };
         s.fire.fires.insert(
             FireId::World(n),
             PlaceFire {
-                body: FireBody::Source(new_source(pf.kind, fuel, moisture, pf.lit)),
+                body: FireBody::Source(new_source(pf.kind, fuel, 0.0, pf.lit)),
                 at,
                 label,
                 radius_m: 0.0,
@@ -330,7 +329,112 @@ pub fn build_room_fire(s: &mut Scene) {
         here,
         rooms,
         lit_told: false,
+        before: BTreeMap::new(),
+        known: BTreeSet::new(),
     });
+}
+
+/// \[NEW\] The rooms as the world has them when the scene opens: what burnt in them before is gone, and one that is on fire
+/// burns here as far on as it is there.
+pub fn rooms_as_they_are(s: &mut Scene, w: &LinkWorld<'_>) {
+    let Some(st) = s.site.and_then(|x| w.state.sites.get(x)) else {
+        return;
+    };
+    let at = st.ledger_minute(w.state.epoch, s.start);
+    let ledger = &st.hazards;
+    let Some(rf) = s.fire.room.as_mut() else {
+        return;
+    };
+    let mut oldest: f64 = 0.0;
+    for (place, id) in &rf.rooms {
+        let burns = ledger.burning.get(place).filter(|b| b.burning_at(at));
+        if let Some(b) = burns.filter(|_| s.fire.fire_ok) {
+            if rf.building.ignite(*id).unwrap_or(false) {
+                rf.known.insert(*id);
+                let min = makeup::fire().room_min - (b.until - at) as f64;
+                oldest = oldest.max(60.0 * min);
+            }
+            continue;
+        }
+        let by_fire = |c| {
+            use we_hazards::local::HazardCause as H;
+            matches!(c, H::HouseFire | H::Lightning | H::Wildfire)
+        };
+        let fire = we_hazards::local::damage_of(ledger, *place).filter(|d| by_fire(d.cause));
+        if let (Some(d), Some(r)) = (fire, rf.building.rooms.get_mut(id)) {
+            // Quarters of the room, as `we_sim::hazards::room_burns_now` counts them.
+            let gone = f64::from(d.level.min(4)) / 4.0;
+            r.e_total_j *= 1.0 - gone;
+            rf.before.insert(*id, gone);
+        }
+    }
+    let steps = (oldest / ROOM_STEP_S).floor().max(0.0) as u32;
+    let mut failed = None;
+    for _ in 0..steps {
+        if let Err(e) = rf.building.step(ROOM_STEP_S) {
+            failed = Some(e.to_string());
+            break;
+        }
+    }
+    if let Some(e) = failed {
+        s.gap(LinkId::FireActs, "fire.room_step", e);
+    }
+}
+
+/// \[NEW\] A room the world has set on fire since the scene opened burns here too. The host calls it before a moment that
+/// is due.
+pub fn refresh_rooms(s: &mut Scene, st: &we_sim::WorldState, at: Instant) {
+    let Some(x) = s.site.and_then(|x| st.sites.get(x)) else {
+        return;
+    };
+    let now = x.ledger_minute(st.epoch, at);
+    let Some(rf) = s.fire.room.as_mut().filter(|_| s.fire.fire_ok) else {
+        return;
+    };
+    for (place, id) in &rf.rooms {
+        let burns = we_hazards::local::burning_at(&x.hazards, *place, now);
+        if burns && rf.known.insert(*id) {
+            // One that burns here already goes on.
+            let _ = rf.building.ignite(*id);
+        }
+    }
+}
+
+/// \[NEW\] What the world does not know yet of the rooms that burnt here: each that stands in flames or was put out, and
+/// as the scene ends (`all`) each that lost something.
+pub fn tell_burnt(s: &mut Scene, all: bool) {
+    let from = crate::hazards::moment_at(s);
+    let spared: BTreeSet<PersonId> = s.actors.keys().filter_map(|a| a.person()).collect();
+    let Some(rf) = s.fire.room.as_mut() else {
+        return;
+    };
+    let long = we_sim::hazards::room_burns();
+    for (place, id) in &rf.rooms {
+        let Some(r) = rf.building.rooms.get(id) else {
+            continue;
+        };
+        if !(r.e_rel_j > 0.0) {
+            continue;
+        }
+        let whole = r.phase == RoomPhase::Full || (all && r.phase.burning());
+        // The world hears once that it burns and once that it is out.
+        let new = if r.phase == RoomPhase::Out {
+            rf.known.remove(id) || all
+        } else {
+            whole && rf.known.insert(*id)
+        };
+        if !new {
+            continue;
+        }
+        let before = rf.before.get(id).copied().unwrap_or(0.0);
+        s.fire.burnt.push(RoomBurn {
+            place: *place,
+            from,
+            until: whole.then(|| from.saturating_add(long)),
+            burnt: 1.0 - (1.0 - before) * (1.0 - r.e_rel_j / r.e_total_j),
+            spared: spared.clone(),
+        });
+    }
 }
 
 /// \[NEW\] The rooms beside the scene room as the world has them now. A door that changed is told to the building
@@ -367,31 +471,38 @@ pub fn add_cells(s: &mut Scene, fuel: Fuel, moisture: f64, area_m2: f64, burning
     let side = area_m2.max(1.0).sqrt().min(s.side_m.max(1.0));
     let n = (side / edge).ceil().max(1.0) as u16;
     let step = side / f64::from(n);
-    let sheltered = s.indoors;
     let label = if fuel == Fuel::Grass {
         FireLabel::BurningGrass
     } else {
         FireLabel::RoomFire
     };
+    // A hazard fire: the cell nearest the arena centre burns.
+    let mid = (n / 2, n / 2);
+    let mut wild = WildFire::new();
+    let mut refused = None;
     for i in 0..n {
         for j in 0..n {
             let c = Xy::new((f64::from(i) + 0.5) * step, (f64::from(j) + 0.5) * step);
-            let under = burning_at.is_some_and(|p| {
+            let under = burning_at.map_or((i, j) == mid, |p| {
                 (p.x - c.x).abs() <= step / 2.0 + 1e-9 && (p.y - c.y).abs() <= step / 2.0 + 1e-9
             });
-            let burning = under && moisture < fuel.mx_pct();
-            let cell = FireCell {
-                fuel,
-                moisture_pct: moisture,
-                area_m2: step * step,
-                sheltered,
-                state: if burning {
-                    CellState::Burning
-                } else {
-                    CellState::Unlit
-                },
-                burn_s: 0.0,
-            };
+            let mut cell = FireCell::new(Some(fuel), moisture, step * step);
+            cell.sheltered = s.indoors;
+            cell.xy = Some((c.x, c.y));
+            if under && moisture < fuel.mx_pct() {
+                cell.state = CellFireState::Burning;
+            }
+            let mut put = wild.add_cell(cell_of(i, j), cell.clone());
+            if i > 0 {
+                put = put.and_then(|()| wild.link(cell_of(i - 1, j), cell_of(i, j), 90.0, step));
+            }
+            if j > 0 {
+                put = put.and_then(|()| wild.link(cell_of(i, j - 1), cell_of(i, j), 0.0, step));
+            }
+            if let Err(e) = put {
+                refused = Some(e.to_string());
+                continue;
+            }
             s.fire.fires.insert(
                 FireId::Grass(i, j),
                 PlaceFire {
@@ -401,30 +512,11 @@ pub fn add_cells(s: &mut Scene, fuel: Fuel, moisture: f64, area_m2: f64, burning
                     radius_m: math::sqrt(step * step / math::PI),
                 },
             );
-            if i + 1 < n {
-                s.fire
-                    .cell_links
-                    .push((FireId::Grass(i, j), FireId::Grass(i + 1, j), 90.0, step));
-            }
-            if j + 1 < n {
-                s.fire
-                    .cell_links
-                    .push((FireId::Grass(i, j), FireId::Grass(i, j + 1), 0.0, step));
-            }
         }
     }
-    if burning_at.is_none() {
-        // a hazard fire: the cell nearest the arena centre burns
-        let mid = (n / 2, n / 2);
-        if let Some(PlaceFire {
-            body: FireBody::Cell(c),
-            ..
-        }) = s.fire.fires.get_mut(&FireId::Grass(mid.0, mid.1))
-        {
-            if c.moisture_pct < c.fuel.mx_pct() {
-                c.state = CellState::Burning;
-            }
-        }
+    s.fire.cell_links = wild.links;
+    if let Some(e) = refused {
+        s.gap(LinkId::FireActs, "fire.cells", e);
     }
 }
 
@@ -445,11 +537,9 @@ pub fn hazard_fires(s: &mut Scene, w: &LinkWorld<'_>) {
     let Some(bp) = fires.get(&s.place) else {
         return;
     };
-    if s.fire.room.is_some() && s.indoors {
-        ignite_room(s, None);
-    } else {
-        let area = bp.area_m2.unwrap_or(s.side_m * s.side_m);
-        add_cells(s, bp.fuel, bp.moisture_pct, area, None);
+    // A room burns as its building does (`rooms_as_they_are`).
+    if s.fire.room.is_none() || !s.indoors {
+        add_cells(s, bp.fuel, bp.moisture_pct, s.side_m * s.side_m, None);
     }
 }
 
@@ -618,6 +708,7 @@ fn room_step(s: &mut Scene) -> Vec<SceneEvent> {
     for l in lines {
         say_once(s, l, &mut out);
     }
+    tell_burnt(s, false);
     if let Some(r) = room {
         if r.phase.burning() {
             let q = r.q_w.max(0.0);
@@ -820,4 +911,3 @@ mod lighting_fires;
 use lighting_fires::*;
 
 mod quench_flee_ports;
-pub use quench_flee_ports::*;

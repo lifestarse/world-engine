@@ -63,7 +63,7 @@ fn food_cooked_on_the_core_path_is_not_raw_for_the_food_engine() {
         let item = in_hand(&mut e, who, ItemKind::Food, "meat", 0.5);
         let left = |e: &mut Engine<MemStore>, key: &str| {
             let now = e.st.now;
-            e.apply_act_contract(&[state_change(item, key)], false, now, "t.contract");
+            e.apply_act_contract(&[state_change(item, key)], now, "t.contract");
             assert_eq!(
                 e.st.entity_states
                     .get(&TargetRef::Item(item))
@@ -112,7 +112,7 @@ fn cooked_food_spoiled_later_is_spoiled_for_the_food_engine() {
     let (mut e, who) = world(74, EngineConfig::bare());
     let item = in_hand(&mut e, who, ItemKind::Food, "meat", 0.5);
     let now = e.st.now;
-    e.apply_act_contract(&[state_change(item, COOKED)], false, now, "t.contract");
+    e.apply_act_contract(&[state_change(item, COOKED)], now, "t.contract");
     let cooked = food_now(&e, item);
     assert_eq!(
         (
@@ -127,7 +127,7 @@ fn cooked_food_spoiled_later_is_spoiled_for_the_food_engine() {
         from: None,
         to: ItemState::Broken,
     };
-    e.apply_act_contract(&[spoil], false, now, "t.contract");
+    e.apply_act_contract(&[spoil], now, "t.contract");
     let bad = food_now(&e, item);
     assert!(
         food::food_level(&bad) >= food::SpoilLevel::Spoiled,
@@ -160,7 +160,6 @@ fn food_used_up_by_a_contract_leaves_no_food_state() {
     let now = e.st.now;
     e.apply_act_contract(
         &[state_change(used, COOKED), state_change(other, COOKED)],
-        false,
         now,
         "t.contract",
     );
@@ -173,13 +172,12 @@ fn food_used_up_by_a_contract_leaves_no_food_state() {
         from: vec![used],
         state: ItemState::Whole,
     };
-    let at = e.st.whereabouts.place_of(by).unwrap();
+    let at = e.st.whereabouts.bound_for(by).unwrap();
     e.apply_act_contract(
         &[
             state_change(used, COOKED),
             Effect::ItemMade { spec, by, at },
         ],
-        false,
         now,
         "t.contract",
     );
@@ -294,7 +292,7 @@ fn a_whetted_knife_has_a_sharper_edge() {
     };
     assert_eq!(edge(&mut e), (1.0, 1.0));
     let now = e.st.now;
-    e.apply_act_contract(&[state_change(knife, SHARPENED)], false, now, "t.contract");
+    e.apply_act_contract(&[state_change(knife, SHARPENED)], now, "t.contract");
     let (cap, q) = edge(&mut e);
     assert!(
         (cap - 1.15).abs() < 1e-9 && (q - 1.15).abs() < 1e-9,
@@ -312,7 +310,7 @@ fn a_broken_whetstone_does_not_polish() {
     let stone = in_hand(&mut e, who, ItemKind::Tool, "whetstone", 0.3);
     let polish = told(&mut e, c, "craft.polish", &[(Role::Patient, stick)]);
     e.st.items.get_mut(stone).unwrap().state = ItemState::Broken;
-    assert!(!e.dispatch_free_in(c, who, &polish, None, None).done);
+    assert!(!e.act_through(c, who, &polish).done);
     let log = e.st.acts.log.last().unwrap();
     assert_eq!(
         log.refusal.as_ref().map(|r| r.reason),
@@ -322,7 +320,7 @@ fn a_broken_whetstone_does_not_polish() {
 
     // Whole, it is let through to the roll (which may still fail).
     e.st.items.get_mut(stone).unwrap().state = ItemState::Whole;
-    e.dispatch_free_in(c, who, &polish, None, None);
+    e.act_through(c, who, &polish);
     let log = e.st.acts.log.last().unwrap();
     assert!(log.ok && log.refusal.is_none(), "{log:?}");
     assert!(
@@ -352,7 +350,7 @@ fn a_two_handed_thing_in_the_hands_can_be_delivered() {
     deliver
         .roles
         .insert(Role::Recipient, EntityRef::Stranger(Handle(to)));
-    let r = e.dispatch_free_in(c, who, &deliver, None, None);
+    let r = e.act_through(c, who, &deliver);
     assert!(
         r.done,
         "{r:?} log {:?} gaps {:?}",
@@ -447,7 +445,7 @@ fn a_vanished_thing_is_not_replaced_by_another() {
     let eat = told(&mut e, c, "food.eat", &[(Role::Patient, gone)]);
     e.st.remove_item(gone).unwrap();
     let before = e.st.items.get(bread).unwrap().clone();
-    assert!(!e.dispatch_free_in(c, who, &eat, None, None).done);
+    assert!(!e.act_through(c, who, &eat).done);
     assert_eq!(
         refused(&e),
         Some(RefuseReason::ThingNotSeen),
@@ -468,7 +466,7 @@ fn a_vanished_thing_is_not_replaced_by_another() {
     // One hand is free for a knife.
     to_bag(&mut e, who, bread);
     let before = e.st.items.get(bread).unwrap().clone();
-    assert!(!e.dispatch_free_in(c, who, &cut, None, None).done);
+    assert!(!e.act_through(c, who, &cut).done);
     assert_eq!(
         refused(&e),
         Some(RefuseReason::ThingNotSeen),
@@ -571,7 +569,7 @@ fn a_named_broken_spade_does_not_plow() {
 
     // In the world the act is not done and leaves no plot behind.
     let plow = told(&mut e, c, "land.plow", &named);
-    let r = e.dispatch_free_in(c, who, &plow, None, None);
+    let r = e.act_through(c, who, &plow);
     assert!(!r.done, "{r:?}");
     assert!(
         !e.st.acts.log.last().unwrap().ok,
@@ -814,7 +812,7 @@ fn an_act_on_open_earth_records_the_undecided_mud() {
         let (_, facts) = land_facts(&mut e, who, &act("land.thresh", &[])).unwrap();
         let muddy = facts.place.surface.as_deref() == Some("mud");
         let thresh = told(&mut e, c, "land.thresh", &[]);
-        e.dispatch_free_in(c, who, &thresh, None, None);
+        e.act_through(c, who, &thresh);
         let gap =
             e.st.gaps.seen().any(|(k, about)| {
                 k.as_str() == we_sim::sky::MUD_GAP && about == Some(ACT_MUD_ABOUT)
@@ -863,7 +861,7 @@ fn reaped(seed: u64) -> (Engine<MemStore>, PersonId, ControllerId, ItemId) {
             .wounds
             .clear();
         e.st.acts.family_state.insert(id.clone(), ripe.clone());
-        e.dispatch_free_in(c, who, &reap, None, None);
+        e.act_through(c, who, &reap);
         let made: Vec<ItemId> =
             e.st.items
                 .iter()
@@ -871,14 +869,6 @@ fn reaped(seed: u64) -> (Engine<MemStore>, PersonId, ControllerId, ItemId) {
                 .map(|it| it.id)
                 .collect();
         if let [sheaves] = made[..] {
-            assert!(
-                !e.st
-                    .gaps
-                    .seen()
-                    .any(|(k, _)| k.as_str() == "world.acts.made_lost"),
-                "the sheaves are made: {:?}",
-                e.st.gaps
-            );
             to_bag(&mut e, who, sickle);
             return (e, who, c, sheaves);
         }
@@ -917,7 +907,7 @@ fn a_struck_field_loses_the_sheaves_that_lie_on_it() {
         (flood, false, 0.5),
     ] {
         let (mut e, who, _, sheaves) = reaped(88);
-        let field = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+        let field = e.st.whereabouts.bound_for(ActorId::Person(who)).unwrap();
         if carried {
             to_bag(&mut e, who, sheaves);
         }
@@ -977,7 +967,7 @@ fn threshing_uses_up_the_sheaves() {
             .unwrap()
             .wounds
             .clear();
-        e.dispatch_free_in(c, who, &thresh, None, None);
+        e.act_through(c, who, &thresh);
     }
     let after = all(&e);
     let (lost, wheat, straw) = (before.0 - after.0, after.1 - before.1, after.2 - before.2);
@@ -995,14 +985,6 @@ fn threshing_uses_up_the_sheaves() {
             .seen()
             .any(|(k, _)| k.as_str() == "world.acts.typed"),
         "staged: {:?}",
-        e.st.gaps
-    );
-    assert!(
-        !e.st
-            .gaps
-            .seen()
-            .any(|(k, _)| k.as_str() == "world.acts.made_lost"),
-        "grain and straw are made: {:?}",
         e.st.gaps
     );
 }
@@ -1046,7 +1028,7 @@ fn threshing_needs_the_sheaves_themselves() {
     assert!(why.contains("no sheaves"), "{why}");
     let (land, wheat, kg) = (stored_land(&e), kg_of(&e, "wheat"), kg_of(&e, SHEAVES));
     let named = told(&mut e, c, "land.thresh", &[(Role::Patient, bread)]);
-    e.dispatch_free_in(c, who, &named, None, None);
+    e.act_through(c, who, &named);
     assert_eq!(
         (stored_land(&e).lots, kg_of(&e, "wheat"), kg_of(&e, SHEAVES)),
         (land.lots.clone(), wheat, kg)
@@ -1057,19 +1039,17 @@ fn threshing_needs_the_sheaves_themselves() {
     assert!(why.contains("are gone"), "{why}");
     let thresh = told(&mut e, c, "land.thresh", &[]);
     for _ in 0..5 {
-        e.dispatch_free_in(c, who, &thresh, None, None);
+        e.act_through(c, who, &thresh);
     }
     assert_eq!(
         (stored_land(&e).lots, kg_of(&e, "wheat")),
         (land.lots, wheat)
     );
 }
-
-/// The food engine knows no water in a vessel yet. A drink from it, or a boiling that would use it, is a gap
-/// that says so and no certain refusal; without any water the boiling is refused for the lack of it.
+/// The water in a vessel is what the food acts take: he boils with it and drinks it, whether he names the vessel or
+/// nothing. Without any water the boiling is refused for the lack of it.
 #[test]
-fn the_water_in_a_vessel_is_a_gap_of_the_food_acts() {
-    use super::super::elements::HeldWater;
+fn the_food_acts_take_the_water_in_a_vessel() {
     let (mut e, who, _, place) = on_field(90);
     let TargetRef::Place(place) = place else {
         panic!("no place")
@@ -1079,48 +1059,27 @@ fn the_water_in_a_vessel_is_a_gap_of_the_food_acts() {
     let meat = in_hand(&mut e, who, ItemKind::Food, "meat", 0.5);
     to_bag(&mut e, who, meat);
     let acts = std::sync::Arc::clone(&e.acts);
-    let stage = |e: &mut Engine<MemStore>, cls: &str, roles: &[(Role, ItemId)]| {
+    let judged = |e: &mut Engine<MemStore>, cls: &str, roles: &[(Role, ItemId)]| {
         let facts = e.act_facts(who, &acts.catalog);
-        e.food_typed(
-            who,
-            cls,
-            &act(&format!("food.{cls}"), roles),
-            &facts,
-            None,
-            None,
-        )
+        let af = act(&format!("food.{cls}"), roles);
+        let Typed::Food { frame, facts } = e.food_typed(who, cls, &af, &facts, None, None).unwrap()
+        else {
+            panic!("not a food act")
+        };
+        food::judge(&frame, &facts).err().map(|r| r.code)
     };
     let boil = [(Role::Patient, meat), (Role::Instrument, pot)];
-    let Typed::Food { frame, facts } = stage(&mut e, "boil", &boil).unwrap() else {
-        panic!("not a food act")
-    };
-    assert_eq!(
-        food::judge(&frame, &facts).err().map(|r| r.code),
-        Some("no_water".to_string())
-    );
+    assert_eq!(judged(&mut e, "boil", &boil), Some("no_water".to_string()));
 
-    e.acts_ext.elements.water.insert(
-        pot,
-        HeldWater {
-            kg: 1.5,
-            temp_c: 15.0,
-            boiled: false,
-        },
-    );
+    we_sim::vessel::pour_in(&mut e.st, pot, 1.5, 15.0, false).unwrap();
     let cases: [(&str, &[(Role, ItemId)]); 3] = [
         ("boil", &boil),
         ("drink", &[(Role::Patient, pot)]),
         ("drink", &[]),
     ];
     for (cls, roles) in cases {
-        let why = stage(&mut e, cls, roles).unwrap_err();
-        assert!(
-            why.contains("the water in a vessel is not a food"),
-            "{cls} {roles:?}: {why}"
-        );
+        assert_eq!(judged(&mut e, cls, roles), None, "{cls} {roles:?}");
     }
-    // An act that needs no water is not held up by it.
-    assert!(stage(&mut e, "eat", &[(Role::Patient, meat)]).is_ok());
 }
 
 /// Raw meat thawed over a lit torch is still raw, with the risk of raw meat.
@@ -1153,7 +1112,7 @@ fn thawed_meat_is_still_raw() {
     };
     // The heating step has a roll; the dice of each attempt differ.
     let mut tries = 0;
-    while !e.dispatch_free_in(c, who, &thaw, None, None).done {
+    while !e.act_through(c, who, &thaw).done {
         tries += 1;
         assert!(
             tries < 20,
@@ -1362,7 +1321,7 @@ fn body_care_and_trades_judge_a_native_by_its_own_hands() {
             topic: None,
             due_days: None,
         };
-        e.dispatch_free_in(c, who, &guard, None, None);
+        e.act_through(c, who, &guard);
         let row = e.st.acts.log.last().unwrap();
         assert_eq!(
             (row.class.as_str(), row.family.as_str()),

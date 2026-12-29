@@ -23,9 +23,10 @@ use we_perception::senses::attention::{select_attention, Focus};
 use we_perception::senses::channels;
 use we_perception::senses::light::{self, GestureSize};
 use we_perception::senses::recognize::{recognize, Acquaintance, Familiarity};
-use we_perception::senses::sound;
+use we_perception::senses::sound::{self, voice_at_ear, VoicePath};
 use we_perception::senses::understand::{heard_text, tokens, FamilyDistance, Repertoire};
 use we_perception::PerceptionConfig;
+use we_sim::senses::reach_between;
 
 /// Door width of the scene, m (w2 3.8 scene_start): the configured opening, else the shoulder
 /// width of the tallest body (0.259 h, Drillis & Contini 1966) with a gap unless outdoors.
@@ -59,7 +60,7 @@ pub fn door_width_m(s: &Scene) -> f64 {
 /// Background level at the arena, dB: the quiet floor plus the battle noise of the moment.
 pub fn background_db(s: &Scene) -> f64 {
     sound::energy_sum(&[
-        crate::perception::AMBIENT_DB,
+        sound::AMBIENT_DEFAULT_DB,
         s.perception.battle_db.unwrap_or(f64::NEG_INFINITY),
     ])
 }
@@ -102,31 +103,6 @@ pub fn medium_loss_db(s: &Scene, from: ActorId, to: ActorId) -> f64 {
     sound::medium_loss(head_medium(s, from), head_medium(s, to))
 }
 
-/// The way of a voice to one ear.
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub struct VoicePath {
-    pub dist_m: f64,
-    /// Walls and water surfaces, dB.
-    pub losses_db: f64,
-    pub background_db: f64,
-    pub absorption_db_m: f64,
-    pub hearing_loss_db: f64,
-}
-
-/// The one hearing rule of speech, in a scene and outside: the level at the ear, dB, and what it is heard as.
-pub fn voice_at_ear(volume: Volume, p: &VoicePath) -> (f64, HearLevel) {
-    let sig = sound::level_at(
-        sound::voice_db(volume),
-        p.dist_m,
-        p.losses_db,
-        p.absorption_db_m,
-    );
-    (
-        sig,
-        sound::hear_level(sig, p.background_db, p.hearing_loss_db, true),
-    )
-}
-
 /// The listener catches nothing of the speaker's tongue. Unknown languages are not foreign (`understood`
 /// notes the gap).
 pub fn foreign(spk: &Repertoire, lis: &Repertoire, key: Stream) -> bool {
@@ -157,13 +133,6 @@ pub struct WordsReach {
     pub at_ear_db: Option<f64>,
 }
 
-fn life_medium(m: Medium) -> we_cosmos::life::tables::Medium {
-    match m {
-        Medium::Water => we_cosmos::life::tables::Medium::Water,
-        Medium::Air | Medium::Ground => we_cosmos::life::tables::Medium::Air,
-    }
-}
-
 /// Reach of a sense of `me` to `other`, m, in the media their heads are in (s03 3.35).
 pub fn sense_reach_m(s: &Scene, me: &SceneActor, other: &SceneActor, sense: Sense) -> f64 {
     reach_between(
@@ -171,17 +140,6 @@ pub fn sense_reach_m(s: &Scene, me: &SceneActor, other: &SceneActor, sense: Sens
         me.reach_m(sense),
         head_medium(s, me.id),
         head_medium(s, other.id),
-    )
-}
-
-/// \[NEW\] `sense_reach_m` without a scene: `base_m` is the reach of the sense in its own medium.
-pub fn reach_between(sense: Sense, base_m: f64, me_in: Medium, other_in: Medium) -> f64 {
-    we_cosmos::life::perception::reach(
-        sense,
-        base_m,
-        life_medium(me_in),
-        true,
-        Some(life_medium(other_in)),
     )
 }
 

@@ -52,7 +52,7 @@ fn world() -> (Engine<MemStore>, PersonId) {
 /// Opens a scene of `who` alone, at his place, whose first moment is due now.
 fn open_alone(e: &mut Engine<MemStore>, who: PersonId) {
     let actor = ActorId::Person(who);
-    let place = e.st.whereabouts.place_of(actor).expect("a placed person");
+    let place = e.st.whereabouts.bound_for(actor).expect("a placed person");
     e.open_scene(SceneSpec {
         key: SceneKey::new("t.alone").expect("key"),
         kind: SceneKind::Daily,
@@ -111,7 +111,7 @@ fn who_is_asked_after_a_night_finds_the_bodies_at_the_clock() {
     let c = e.attach(head, ControlMode::External).expect("attach");
     let place =
         e.st.whereabouts
-            .place_of(ActorId::Person(head))
+            .bound_for(ActorId::Person(head))
             .expect("a placed person");
     // He is asked at noon, when there is light to see by.
     let day = e.st.clock_of(head).local(e.now());
@@ -229,7 +229,7 @@ fn who_sleeps_from_exhaustion_is_not_asked_and_does_not_walk() {
     assert!(body(&e, head).asleep());
     let state = |e: &Engine<MemStore>| {
         let p = e.st.people.get(head).expect("the head");
-        let place = e.st.whereabouts.place_of(ActorId::Person(head));
+        let place = e.st.whereabouts.bound_for(ActorId::Person(head));
         (
             place,
             p.ext.met_min,
@@ -290,7 +290,7 @@ fn two_of_one_house_taken_at_night_are_both_awake() {
     // No input puts him there: the snapshot of `close` keeps it.
     let place =
         e.st.whereabouts
-            .place_of(ActorId::Person(head))
+            .bound_for(ActorId::Person(head))
             .expect("a placed person");
     assert!(crate::engine::put(
         &mut e.st,
@@ -432,7 +432,7 @@ fn who_speaks_and_goes_is_heard_where_he_sets_out() {
     let (mut e, head) = world();
     let from =
         e.st.whereabouts
-            .place_of(ActorId::Person(head))
+            .bound_for(ActorId::Person(head))
             .expect("a placed person");
     let other = e
         .candidates(&BodyFilter::default())
@@ -465,7 +465,7 @@ fn who_speaks_and_goes_is_heard_where_he_sets_out() {
     e.submit(c, intent).expect("submit");
 
     assert_ne!(
-        e.st.whereabouts.place_of(ActorId::Person(head)),
+        e.st.whereabouts.bound_for(ActorId::Person(head)),
         Some(from),
         "he went"
     );
@@ -502,7 +502,7 @@ fn words_said_after_the_look_of_a_listener_reach_him() {
         let (mut e, head) = world();
         let from =
             e.st.whereabouts
-                .place_of(ActorId::Person(head))
+                .bound_for(ActorId::Person(head))
                 .expect("a placed person");
         let other = e
             .candidates(&BodyFilter::default())
@@ -749,7 +749,7 @@ fn a_scripted_controller_looks_after_the_decision_before_his_has_settled() {
         open_alone(&mut e, first);
         e.run_until_decision(Span::ZERO).expect("run");
 
-        assert_eq!(e.st.whereabouts.place_of(ActorId::Person(first)), Some(to));
+        assert_eq!(e.st.whereabouts.bound_for(ActorId::Person(first)), Some(to));
         let log = e.god().events_of::<WorldEvent>().expect("log");
         let left = log.iter().position(
             |w| matches!(w, WorldEvent::ActorLeft { actor, .. } if *actor == ActorId::Person(first)),
@@ -1114,7 +1114,7 @@ fn the_unconscious_are_not_asked() {
     b.vit.unconscious_s = 0.0;
     e.save_point().expect("a save point");
     let (from, before) = (e.now(), rows(&e).len());
-    let place = e.st.whereabouts.place_of(ActorId::Person(head));
+    let place = e.st.whereabouts.bound_for(ActorId::Person(head));
 
     assert!(e.waiting().is_empty());
     assert_eq!(
@@ -1126,7 +1126,7 @@ fn the_unconscious_are_not_asked() {
         Err(ControlError::NotAsked(_))
     ));
     assert_eq!(rows(&e).len(), before, "nothing was done or said");
-    assert_eq!(e.st.whereabouts.place_of(ActorId::Person(head)), place);
+    assert_eq!(e.st.whereabouts.bound_for(ActorId::Person(head)), place);
 
     // A shock without a loss of blood is over in seconds, and the clock is looked at every minute.
     e.run_until_decision(Span::hours(1)).expect("run");
@@ -1188,7 +1188,7 @@ fn a_prisoner_does_not_walk_out() {
             (Feel::Refused, Some(RefuseReason::LawCustody)),
             "{intent:?}"
         );
-        assert_eq!(e.st.whereabouts.place_of(ActorId::Person(head)), Some(home));
+        assert_eq!(e.st.whereabouts.bound_for(ActorId::Person(head)), Some(home));
         assert_eq!(busy_until(&e, head), now.minute().0 + 1);
     }
 
@@ -1205,7 +1205,7 @@ fn a_prisoner_does_not_walk_out() {
         .expect("a way out")
         .id;
     e.submit(c, Intent::pick(go)).expect("submit");
-    assert_eq!(e.st.whereabouts.place_of(ActorId::Person(head)), Some(to));
+    assert_eq!(e.st.whereabouts.bound_for(ActorId::Person(head)), Some(to));
 }
 
 /// Who is held fast by another goes nowhere, feels the hand, and is told why; let go, he may leave.
@@ -1221,7 +1221,10 @@ fn who_is_held_fast_does_not_go() {
     let c = e.attach(head, ControlMode::External).expect("attach");
     let (me, holder) = (ActorId::Person(head), ActorId::Person(other));
     e.st.marks.grabs.insert((holder, me));
-    assert_eq!(we_sim::marks::held_fast(&e.st, head), Some(holder));
+    assert_eq!(
+        we_sim::marks::held_fast(&e.st, head, e.st.now),
+        Some(holder)
+    );
     let obs = e.observe(c).expect("observation");
     assert!(!obs.menu.iter().any(|m| m.verb.as_str() == "go"));
     let grab = obs
@@ -1240,12 +1243,13 @@ fn who_is_held_fast_does_not_go() {
         (last.feel, last.refusal),
         (Feel::Refused, Some(RefuseReason::BodyHeld))
     );
-    assert_eq!(e.st.whereabouts.place_of(me), Some(home));
+    assert_eq!(e.st.whereabouts.bound_for(me), Some(home));
 
-    e.st.marks.end_contacts(holder);
+    let now = e.st.now;
+    e.st.end_contacts(holder, now);
     let from = e.now();
     let minutes = e.set_out(head, street, from).expect("the way is free");
-    assert_eq!(e.st.whereabouts.place_of(me), Some(street));
+    assert_eq!(e.st.whereabouts.bound_for(me), Some(street));
     assert_eq!(busy_until(&e, head), from.minute().0 + minutes);
 }
 
@@ -1734,28 +1738,6 @@ fn words_meant_for_him_end_his_wait() {
     }
 }
 
-/// How well one is seen in the daily mode by the light and the size of the place: a figure in a dark street,
-/// a face by day, only a figure across a field, and nobody in the dark.
-#[test]
-fn sight_of_the_daily_mode_goes_by_light_and_distance() {
-    use we_contracts::scales::SightLevel;
-    let (mut e, head) = world();
-    let eyes = we_contracts::perception::Senses::default();
-    let b =
-        e.st.people
-            .get_mut(head)
-            .and_then(|p| p.body.as_mut())
-            .expect("a body");
-    b.profile.cm = 170.0;
-    let level = |lux: Option<f64>, apart: Option<f64>| e.daily_sight(&eyes, lux, apart, head);
-    assert_eq!(level(Some(0.001), Some(15.64)), SightLevel::Figure);
-    assert_eq!(level(Some(10_000.0), Some(15.64)), SightLevel::Face);
-    assert_eq!(level(Some(10_000.0), Some(52.14)), SightLevel::Figure);
-    assert_eq!(level(Some(0.0), Some(15.64)), SightLevel::None);
-    assert_eq!(level(None, Some(15.64)), SightLevel::None);
-    assert_eq!(level(Some(10_000.0), None), SightLevel::None);
-}
-
 /// Who lies dead is seen, pale and still, and is no company to talk to.
 #[test]
 fn the_dead_are_seen_and_not_greeted() {
@@ -1933,7 +1915,7 @@ fn what_is_asked_in_words_is_done_or_refused() {
             Some(answer),
             "{ask:?}"
         );
-        let at = e.st.whereabouts.place_of(ActorId::Person(other));
+        let at = e.st.whereabouts.bound_for(ActorId::Person(other));
         assert_eq!(at, Some(if goes { street } else { home }), "{ask:?}");
     }
 }
@@ -2219,6 +2201,7 @@ fn words_to_nobody_wait_for_the_end_of_his_wait() {
     let home = home_graph(&e, head).home_of[&head];
     only_at(&mut e, home, &[head, other]);
     let c = e.attach(head, ControlMode::External).expect("attach");
+    let from = e.now();
     e.wait(c, Span::minutes(90)).expect("wait");
     let text = SpeechText("what a day".into());
     e.say_daily(
@@ -2236,7 +2219,57 @@ fn words_to_nobody_wait_for_the_end_of_his_wait() {
         .iter()
         .find(|h| h.text.as_ref() == Some(&text))
         .expect("the words");
-    assert_eq!((row.ago_min, row.to_me), (Some(90), false));
+    // Somebody who comes in may end it before its time.
+    let ago = u32::try_from(e.now().since(from).as_minutes_floor()).ok();
+    assert_eq!((row.ago_min, row.to_me), (ago, false));
+}
+
+/// A shout goes through the wall of a house into the street, a talk does not, whether he bleeds or not.
+#[test]
+fn a_shout_is_heard_in_the_street() {
+    use we_contracts::scales::SpeechAct;
+    let (mut e, head) = world();
+    let other = others(&e, head)[0];
+    let g = home_graph(&e, head);
+    let (home, street) = (g.home_of[&head], g.street);
+    only_at(&mut e, home, &[head]);
+    crate::engine::put(&mut e.st, ActorId::Person(other), street);
+    let c = e.attach(other, ControlMode::External).expect("attach");
+    let text = SpeechText("come out".into());
+    let mut heard = |volume| {
+        e.sessions
+            .get_mut(&c)
+            .expect("a session")
+            .inbox
+            .heard
+            .clear();
+        e.say_daily(head, &text, volume, SpeechAct::Statement, None, None);
+        !e.sessions[&c].inbox.heard.is_empty()
+    };
+    assert!(!heard(Volume::Normal));
+    assert!(heard(Volume::Shout));
+}
+
+/// Who comes into the room ends the wait of the one who sits in it, and he is told of him.
+#[test]
+fn who_comes_in_ends_a_wait() {
+    let (mut e, head) = world();
+    let other = others(&e, head)[0];
+    let g = home_graph(&e, head);
+    let home = g.home_of[&head];
+    only_at(&mut e, home, &[head]);
+    let c = e.attach(head, ControlMode::External).expect("attach");
+    awake(&mut e, other);
+    e.begin_wait(c, 480);
+    let before = e.company();
+    crate::engine::put(&mut e.st, ActorId::Person(other), home);
+    e.comings(before);
+    let s = &e.sessions[&c];
+    assert!(!s.waiting);
+    assert!(s
+        .news
+        .iter()
+        .any(|r| matches!(r.what, NewsKind::Came { .. })));
 }
 
 /// A house on fire lights the dark street in front of it until it is out, and no room behind walls.
@@ -2285,7 +2318,6 @@ fn a_burning_house_lights_the_street() {
         house,
         BurningPlace {
             fuel: we_environ::fire::fuel::Fuel::Timber,
-            area_m2: Some(100.0),
             moisture_pct: 10.0,
             day: at.div_euclid(1440),
             until: at + 60,

@@ -7,7 +7,7 @@ use crate::effects::apply_effects;
 use crate::error::{bad, SimError, SimResult};
 use crate::events::SimEvent;
 use crate::oracles::{RoadTime, TripUnavailable, WalkPace, WorldOracles};
-use crate::state::{ControlKind, Journey, TradeOffer, WorldState};
+use crate::state::{ControlKind, Journey, WorldState};
 use serde::Deserialize;
 use we_body::locomotion::{speed_ms, Gait, MoveEnv, MoverView};
 use we_body::params::BodyParams;
@@ -21,7 +21,7 @@ use we_contracts::actions::{
 };
 use we_contracts::effect::{Effect, FactRef, FoodAt, Party};
 use we_contracts::items::ItemAt;
-use we_contracts::keys::{GoodId, VerbKey};
+use we_contracts::keys::{GoodId, SpecKey, VerbKey};
 use we_contracts::scales::{PersonSlot, PlaceKind, RefuseReason, TravelMode};
 use we_contracts::simple::SimpleValue;
 use we_contracts::world::{SpeciesProfile, Trip};
@@ -33,11 +33,12 @@ use we_core::time::{Instant, Span};
 use we_core::units::Money;
 use we_hazards::local as hz;
 use we_mind::person::money::SitePrices;
+use we_mind::person::trades;
 use we_mind::person::verbs::{self, OpenCtx, ResourceLaw, VerbArgs, VerbPlan};
 use we_mind::{EffectSource, MindError};
 
 /// The verbs of care a person plans by himself (we-mind planner steps).
-pub use we_mind::agency::planner::{BANDAGE, PRESS, SEEK_CARE, TEND};
+pub use we_mind::agency::planner::{BANDAGE, PRESS, RELEASE_TOURNIQUET, SEEK_CARE, TEND};
 
 /// Remembered idempotency keys (w1 3.7.1 `KEEP_KEYS`).
 pub const KEEP_KEYS: usize = 256;
@@ -88,6 +89,8 @@ pub enum RefusalCode {
     PlaceClosed,
     CostThings,
     CostMoney,
+    /// \[NEW\] Nobody can dress his wound (`care::healer`).
+    Care(crate::care::NoCare),
     /// A hidden law refused: reported only as "world".
     Hidden,
 }
@@ -124,6 +127,7 @@ impl RefusalCode {
             RefusalCode::PlaceClosed => "place.closed",
             RefusalCode::CostThings => "cost.things",
             RefusalCode::CostMoney => "cost.money",
+            RefusalCode::Care(why) => why.code(),
             RefusalCode::Hidden => "world",
         }
     }
@@ -213,7 +217,8 @@ pub fn refuse_reason(v: &Verdict) -> Result<Option<RefuseReason>, String> {
         "travelling" => R::BodyPosture,
         "target.unknown" | "no_such" | "item.no_such" | "text.no_item" | "door.no_such"
         | "obligation.none" | "aid.no_patient" | "aid.no_wound" | "thing.none" | "contest.none"
-        | "versus.none" | "care.no_healer" => R::ThingNone,
+        | "versus.none" | "care.no_healer" | "care.no_wound" | "care.no_bandage"
+        | "search.nothing" => R::ThingNone,
         "not_here" | "item.not_here" | "target.away" | "aid.no_reach" => R::ThingNoReach,
         "item.not_held" => R::ThingNotHeld,
         "item.too_heavy" | "item.too_big" | "item.cannot_hold" => R::ThingUnfit,
@@ -223,7 +228,7 @@ pub fn refuse_reason(v: &Verdict) -> Result<Option<RefuseReason>, String> {
         | KEY_REPEAT => R::Already,
         "detected" | "overpowered" | "seen_through" | "failed" | "fight.failed" => R::ContestLost,
         "trade.no_price" => R::PriceUnknown,
-        "target.asleep" | "talk.refused" | "trade.offered" | "trade.too_low" | "trade.too_high"
+        "care.asked" | "target.asleep" | "talk.refused" | "trade.too_low" | "trade.too_high"
         | "trade.refused" => R::OtherRefused,
         "text.illiterate" | "not_understood" | "price_not_named" | "obligation.deed"
         | "verb.unknown" | "actor.unknown" | "args.skill" | "args.difficulty" | "args.value"
@@ -341,6 +346,8 @@ const fn house(verb: &'static str, restore: bool) -> CatalogEntry {
 }
 const P: Option<ActTargetKind> = Some(ActTargetKind::Person);
 const D: Option<ActTargetKind> = Some(ActTargetKind::Door);
+/// A thing: the target, else the arg `item` (`thing_of`), so the target can say to whom it goes.
+const I: Option<ActTargetKind> = Some(ActTargetKind::Item);
 
 /// The verb of the Flee role (we-mind planner step "flee").
 pub const FLEE: &str = "flee";
@@ -358,7 +365,7 @@ pub fn flee_target(
     at: Instant,
 ) -> Option<PlaceId> {
     let p = st.people.get(pid)?;
-    let here = st.whereabouts.place_of(ActorId::Person(pid))?;
+    let here = crate::agents::where_at(st, pid, at)?;
     match roof_of(st, pid, at) {
         Some(roof) => Some(roof).filter(|h| *h != here),
         None => {
@@ -516,10 +523,10 @@ pub static CATALOG: &[CatalogEntry] = &[
     ),
     port("drink_alcohol", "intox.drink", "", 1, None, None),
     port("surrender", "fight.resolve", "surrender", 0, None, None),
-    port("read", "text.read", "", 0, None, None),
+    port("read", "text.read", "", 0, I, None),
     CatalogEntry {
         fine: true,
-        ..port("write", "text.write", "", 1, None, None)
+        ..port("write", "text.write", "", 1, I, None)
     },
     // space verbs
     port("open", "door_act", "open", 0, D, Some("open_door")),
@@ -538,17 +545,24 @@ pub static CATALOG: &[CatalogEntry] = &[
         ..e(GO_TO_PLACE, Handler::GoPlace)
     },
     // items and exchange
-    port("take", "item_act", "take", 1, None, Some("take")),
-    port("put", "item_act", "put", 0, None, None),
-    port("hand_over", "item_act", "give", 1, None, Some("hand_over")),
-    port("throw", "item_act", "throw", 0, None, None),
-    port("pick_up", "item_act", "pick_up", 1, None, Some("take")),
-    port("hide_item", "item_act", "hide", 0, None, None),
-    port("put_on", "item_act", "wear", 1, None, None),
-    port("take_off", "item_act", "take_off", 0, None, None),
-    port("search", "item_act", "search", 0, None, None),
-    port("draw", "item_act", "draw", 1, None, Some("draw_weapon")),
-    port("stow", "item_act", "stow", 0, None, None),
+    port("take", "item_act", "take", 1, I, Some("take")),
+    port("put", "item_act", "put", 0, I, None),
+    port("hand_over", "item_act", "give", 1, I, Some("hand_over")),
+    port("throw", "item_act", "throw", 0, I, None),
+    port("pick_up", "item_act", "pick_up", 1, I, Some("take")),
+    port("hide_item", "item_act", "hide", 0, I, None),
+    port("put_on", "item_act", "wear", 1, I, None),
+    port("take_off", "item_act", "take_off", 0, I, None),
+    port(
+        "search",
+        "item_act",
+        "search",
+        0,
+        None,
+        Some("search:place"),
+    ),
+    port("draw", "item_act", "draw", 1, I, Some("draw_weapon")),
+    port("stow", "item_act", "stow", 0, I, None),
     CatalogEntry {
         target_kind: P,
         ..e("give", Handler::Exchange("gift"))
@@ -755,8 +769,13 @@ enum Post {
     Talk(PersonId),
     /// Rent paid up to one month past the later of the paid-to day and a month before `day`.
     RentPaid(we_core::time::LocalDay),
-    /// A shift done on this local day: marks the work skill, once a day.
-    Worked(we_core::time::LocalDay),
+    /// Hours of a shift, s, done on this local day: they bring forth what the trade makes, and mark the work skill once a
+    /// day.
+    Worked(we_core::time::LocalDay, f64),
+    /// \[NEW\] So many grams of a food of the stall, paid already, come into his hand.
+    InHand(FoodAt, SpecKey, u32),
+    /// \[NEW\] So many pieces of a ware, paid already, leave the store. The flag: he has them with him, not at home.
+    Bought(GoodId, u32, bool),
     /// Growth on the sleep that starts at this minute (s07 3.2, w1 3.11): the success marks are rolled and cleared.
     Sleep(i64),
     /// The meal was bad: its course begins in his body.

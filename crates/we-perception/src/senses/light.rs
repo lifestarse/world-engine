@@ -10,7 +10,15 @@ use we_core::math;
 pub const MIN_LUX: f64 = 0.0005;
 /// Minimum angle of resolution (arcmin) vs illuminance (lx), interpolated in log10(lux), clamped.
 /// Shlaer S. (1937) J Gen Physiol 21:165; scotopic ~10' and worse (Hecht 1928; Kalloniatis & Luu, Webvision).
-pub const ACUITY_BY_LUX: [(f64, f64); 7] = [(0.0005, 30.0), (0.001, 20.0), (0.01, 10.0), (0.1, 5.0), (1.0, 2.5), (10.0, 1.3), (100.0, 1.0)];
+pub const ACUITY_BY_LUX: [(f64, f64); 7] = [
+    (0.0005, 30.0),
+    (0.001, 20.0),
+    (0.01, 10.0),
+    (0.1, 5.0),
+    (1.0, 2.5),
+    (10.0, 1.3),
+    (100.0, 1.0),
+];
 /// Colours need about 1-3 lx (mesopic limit, Webvision).
 pub const COLOR_LUX: f64 = 3.0;
 /// Johnson criteria (Johnson 1958): thresholds across the critical size.
@@ -63,8 +71,18 @@ pub fn acuity(lux: f64, sight: f64, contrast: f64) -> Option<f64> {
 
 /// Johnson-criteria sight level of a target (s08 3.10 `sight_level`).
 #[allow(clippy::too_many_arguments)]
-pub fn sight_level(d: f64, size: f64, lux: f64, contrast: f64, sight: f64, moving: bool, has_face: bool) -> SightLevel {
-    let Some(mar) = acuity(lux, sight, contrast) else { return SightLevel::None };
+pub fn sight_level(
+    d: f64,
+    size: f64,
+    lux: f64,
+    contrast: f64,
+    sight: f64,
+    moving: bool,
+    has_face: bool,
+) -> SightLevel {
+    let Some(mar) = acuity(lux, sight, contrast) else {
+        return SightLevel::None;
+    };
     if !(size > 0.0) {
         return SightLevel::None;
     }
@@ -73,7 +91,11 @@ pub fn sight_level(d: f64, size: f64, lux: f64, contrast: f64, sight: f64, movin
         return SightLevel::None;
     }
     if n < N_SILHOUETTE {
-        return if moving { SightLevel::Motion } else { SightLevel::None };
+        return if moving {
+            SightLevel::Motion
+        } else {
+            SightLevel::None
+        };
     }
     if n < N_FIGURE {
         return SightLevel::Silhouette;
@@ -118,7 +140,13 @@ pub struct Ranges {
 /// Level ranges at a light level (size 1.7 m for a person). Lux 10 000 -> 2922 / 730.5 / 32.2 / 8.59 m.
 pub fn ranges(lux: f64, sight: f64, size: f64) -> Ranges {
     match acuity(lux, sight, 1.0) {
-        None => Ranges { silhouette: 0.0, figure: 0.0, face: 0.0, detail: 0.0, color: 0.0 },
+        None => Ranges {
+            silhouette: 0.0,
+            figure: 0.0,
+            face: 0.0,
+            detail: 0.0,
+            color: 0.0,
+        },
         Some(mar) => {
             let figure = range_for(N_FIGURE, size, mar);
             Ranges {
@@ -135,7 +163,9 @@ pub fn ranges(lux: f64, sight: f64, size: f64) -> Ranges {
 /// Forest occlusion: beyond 2 L hidden; beyond L only motion of a moving target. Size and strength
 /// are not reduced.
 pub fn forest_level(level: SightLevel, d: f64, path_m: Option<f64>, moving: bool) -> SightLevel {
-    let Some(l) = path_m.filter(|l| *l > 0.0) else { return level };
+    let Some(l) = path_m.filter(|l| *l > 0.0) else {
+        return level;
+    };
     if level == SightLevel::None {
         return level;
     }
@@ -144,7 +174,11 @@ pub fn forest_level(level: SightLevel, d: f64, path_m: Option<f64>, moving: bool
         return SightLevel::None;
     }
     if r > FOREST_DETAIL_L && level > SightLevel::Motion {
-        return if moving { SightLevel::Motion } else { SightLevel::None };
+        return if moving {
+            SightLevel::Motion
+        } else {
+            SightLevel::None
+        };
     }
     level
 }
@@ -166,8 +200,12 @@ pub fn smoke_contrast(c_g_m3: f64, d: f64) -> f64 {
 /// beta = 0.21 R^0.74 /km for rain R mm/h and 1.3 S^0.7 /km for snow S mm/h water equivalent;
 /// V = 3.912 / beta. None when neither falls. \[unverified\]
 pub fn precip_visibility_m(rain_mm_h: Option<f64>, snow_mm_h: Option<f64>) -> Option<f64> {
-    let rain = rain_mm_h.filter(|r| *r > 0.0).map_or(0.0, |r| 0.21 * math::powf(r, 0.74));
-    let snow = snow_mm_h.filter(|s| *s > 0.0).map_or(0.0, |s| 1.3 * math::powf(s, 0.7));
+    let rain = rain_mm_h
+        .filter(|r| *r > 0.0)
+        .map_or(0.0, |r| 0.21 * math::powf(r, 0.74));
+    let snow = snow_mm_h
+        .filter(|s| *s > 0.0)
+        .map_or(0.0, |s| 1.3 * math::powf(s, 0.7));
     let beta_km = rain + snow;
     (beta_km > 0.0).then(|| KOSCHMIEDER / beta_km * 1000.0)
 }
@@ -175,41 +213,12 @@ pub fn precip_visibility_m(rain_mm_h: Option<f64>, snow_mm_h: Option<f64>) -> Op
 /// \[NEW\] (s08 8.7) Two visibilities in series: extinctions add, 1/V = 1/V1 + 1/V2.
 /// None when both are None (clear air); non-positive or non-finite inputs count as clear.
 pub fn combine_visibility(a: Option<f64>, b: Option<f64>) -> Option<f64> {
-    let inv = |v: Option<f64>| v.filter(|x| x.is_finite() && *x > 0.0).map_or(0.0, |x| 1.0 / x);
+    let inv = |v: Option<f64>| {
+        v.filter(|x| x.is_finite() && *x > 0.0)
+            .map_or(0.0, |x| 1.0 / x)
+    };
     let s = inv(a) + inv(b);
     (s > 0.0).then(|| 1.0 / s)
-}
-
-/// \[NEW\] (s08 8.7) Named grades of fog and haze, by the upper bound of the international
-/// visibility code (WMO-No. 8 / the old international visibility scale): dense fog < 50 m,
-/// thick 200 m, moderate 500 m, light (mist) 1 km, thin 2 km, haze 4 km. \[unverified\]
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Haze {
-    DenseFog,
-    ThickFog,
-    ModerateFog,
-    LightFog,
-    ThinFog,
-    Haze,
-}
-
-impl Haze {
-    /// Meteorological visibility of the grade, m. \[unverified\]
-    pub fn visibility_m(self) -> f64 {
-        match self {
-            Haze::DenseFog => 50.0,
-            Haze::ThickFog => 200.0,
-            Haze::ModerateFog => 500.0,
-            Haze::LightFog => 1_000.0,
-            Haze::ThinFog => 2_000.0,
-            Haze::Haze => 4_000.0,
-        }
-    }
-    /// The grade of a visibility (the worst grade whose bound it does not exceed); None above 4 km.
-    pub fn of(visibility_m: f64) -> Option<Haze> {
-        [Haze::DenseFog, Haze::ThickFog, Haze::ModerateFog, Haze::LightFog, Haze::ThinFog, Haze::Haze].into_iter().find(|h| visibility_m <= h.visibility_m())
-    }
 }
 
 /// \[NEW\] (s08 8.7) Contrast left after a distance in air of meteorological visibility V:
@@ -243,18 +252,33 @@ pub struct DetectTarget {
 
 impl Default for DetectTarget {
     fn default() -> Self {
-        DetectTarget { size_m: we_contracts::perception::DEFAULT_SOURCE_SIZE_M, contrast: 1.0, moving: false, has_face: true, path_m: None }
+        DetectTarget {
+            size_m: we_contracts::perception::DEFAULT_SOURCE_SIZE_M,
+            contrast: 1.0,
+            moving: false,
+            has_face: true,
+            path_m: None,
+        }
     }
 }
 
 /// Largest distance at which the target is still perceived at `level` or better (60 bisection steps).
 pub fn detect_range_m(lux: f64, level: SightLevel, sight: f64, t: &DetectTarget) -> f64 {
-    let Some(mar) = acuity(lux, sight, t.contrast) else { return 0.0 };
+    let Some(mar) = acuity(lux, sight, t.contrast) else {
+        return 0.0;
+    };
     let hi = range_for(N_MOTION, t.size_m, mar);
     if !(hi > 0.0) {
         return 0.0;
     }
-    let ok = |d: f64| forest_level(sight_level(d, t.size_m, lux, t.contrast, sight, t.moving, t.has_face), d, t.path_m, t.moving) >= level;
+    let ok = |d: f64| {
+        forest_level(
+            sight_level(d, t.size_m, lux, t.contrast, sight, t.moving, t.has_face),
+            d,
+            t.path_m,
+            t.moving,
+        ) >= level
+    };
     if ok(hi) {
         return hi;
     }
@@ -293,16 +317,34 @@ impl GestureSize {
 }
 
 /// Gesture seen when not blocked, inside the cone and at Figure or Detail as a moving faceless object.
-pub fn gesture_seen(d: f64, size: GestureSize, lux: f64, sight: f64, blocked: bool, in_cone: bool) -> bool {
+pub fn gesture_seen(
+    d: f64,
+    size: GestureSize,
+    lux: f64,
+    sight: f64,
+    blocked: bool,
+    in_cone: bool,
+) -> bool {
     gesture_seen_in(d, size, lux, 1.0, sight, blocked, in_cone)
 }
 
 /// `gesture_seen` through smoke, fog or haze: `contrast` is the same factor the core sight percept
 /// uses (smoke x visibility); `lux` is the scene light at the gesture already times the observer's
 /// `lux_factor`.
-pub fn gesture_seen_in(d: f64, size: GestureSize, lux: f64, contrast: f64, sight: f64, blocked: bool, in_cone: bool) -> bool {
+pub fn gesture_seen_in(
+    d: f64,
+    size: GestureSize,
+    lux: f64,
+    contrast: f64,
+    sight: f64,
+    blocked: bool,
+    in_cone: bool,
+) -> bool {
     if blocked || !in_cone {
         return false;
     }
-    matches!(sight_level(d, size.metres(), lux, contrast, sight, true, false), SightLevel::Figure | SightLevel::Detail)
+    matches!(
+        sight_level(d, size.metres(), lux, contrast, sight, true, false),
+        SightLevel::Figure | SightLevel::Detail
+    )
 }

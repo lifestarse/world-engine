@@ -1,25 +1,22 @@
-//! Speech outside a scene: who at the place hears it and how well, who wakes, what the words do to the one
+//! Speech outside a scene: who hears it and how well, who wakes, what the words do to the one
 //! they are for, who answers, and the wait it ends.
 
 use super::*;
+use crate::dispatch::VerbAsk;
 use crate::scene::{channel_of, speech_item, HeardRaw, Words, CONVERSATION_M};
 use we_contracts::scales::{HearLevel, Sense, Signal, SpeechAct, Understand, HUMAN_SIGNALS};
 use we_contracts::scene::Addressee;
-use we_links::attend::{take_text, voice_at_ear, VoicePath};
-use we_links::perception::{AMBIENT_DB, SOUND_HZ};
+use we_links::attend::take_text;
+use we_links::perception::SOUND_HZ;
 use we_perception::senses::sound;
 use we_sim::polity::Stance;
 
 /// Seconds a line of the daily mode may take.
 const SAY_S: f64 = 60.0;
-/// Gap: the size of the place is unknown, so nobody can be said to hear.
-const AREA_GAP: &str = "world.place.area";
 
-/// How a line reaches the people of a place.
-struct Line {
-    signal: Signal,
-    volume: Volume,
-    absorption_db_m: f64,
+/// The walk of who agreed to leave.
+fn leave_ask(to: PlaceId) -> VerbAsk<'static> {
+    VerbAsk::of(we_sim::action::GO_TO_PLACE, Some(TargetRef::Place(to)))
 }
 
 impl<S: EventStore> Engine<S> {
@@ -34,15 +31,14 @@ impl<S: EventStore> Engine<S> {
         to: Option<&Addressee>,
         what: Option<&SaidWhat>,
     ) {
-        let heard = self.say_aloud(speaker, text, volume, act, to, what);
-        // Who bleeds and shouts is heard beyond the place, and who heeds it comes, as for anybody else.
-        let bleeds = |b: &we_body::body::Body| b.bleeds();
-        let body = self.st.people.get(speaker).and_then(|p| p.body.as_ref());
-        if volume == Volume::Shout && body.is_some_and(bleeds) {
+        // Who shouts for help calls those who hear him wherever they are, hurt or not; the words reach the rest.
+        let calls = matches!(act, SpeechAct::Request | SpeechAct::Plea | SpeechAct::Call);
+        if volume == Volume::Shout && calls {
             let now = self.st.now;
-            let (_, rows) = we_sim::agents::cry_for_help_rows(&mut self.st, &self.or, speaker, now);
+            let (_, rows) = we_sim::care::cry_for_help(&mut self.st, &self.or, speaker, now);
             self.log_sim(rows);
         }
+        let heard = self.say_aloud(speaker, text, volume, act, to, what);
         if let Some(other) = heard {
             self.words_do(speaker, act, other, what);
         }
@@ -66,10 +62,6 @@ impl<S: EventStore> Engine<S> {
         self.st.marks.set_hidden(me, None, false);
         let place = self.here_now(speaker)?;
         let site = self.st.people.get(speaker)?.core.site;
-        let Some(apart) = self.graphs.get(&site).and_then(|g| g.apart_m(place)) else {
-            self.gap(AREA_GAP, format!("{place:?}"));
-            return None;
-        };
         let signal = self
             .native_of(speaker)
             .map_or(Signal::Speech, |p| p.signal());
@@ -82,50 +74,19 @@ impl<S: EventStore> Engine<S> {
                 sound::AIR_ABSORPTION_DB_M
             }
         };
-        let line = Line {
-            signal,
-            volume,
-            absorption_db_m,
-        };
         // What he tells as true goes with the words; a lie is weighed against its one hearer (`words_do`).
         let claims = match what {
             Some(SaidWhat::Claim(f)) if !self.is_lie(speaker, f, at) => self.claims_of(f),
             _ => BTreeMap::new(),
         };
-        let mut there: Vec<PersonId> = self
-            .who_is_at(place)
-            .into_iter()
-            .filter(|p| *p != speaker)
-            .collect();
-        there.sort();
-        let own = self.langs_of(speaker);
+        let near = match to {
+            Some(Addressee::Person(a)) => a.person(),
+            _ => None,
+        };
+        let there = self.takers(speaker, site, place, signal, volume, absorption_db_m, near);
         let mut heard = Vec::new();
-        for pid in there {
-            let dist_m = if to == Some(&Addressee::Person(ActorId::Person(pid))) {
-                // Who is spoken to by name stands within reach of a talk.
-                apart.min(we_links::geom::HALL_PERSONAL_M)
-            } else {
-                apart
-            };
-            let level = self.ear(pid, &line, dist_m);
-            if level == HearLevel::None {
-                continue;
-            }
-            let theirs = self.langs_of(pid);
-            let (how, taken) = if level == HearLevel::Words && (own.is_empty() || theirs.is_empty())
-            {
-                // The rule of a scene (`attend::understood`): unknown languages let the words through.
-                self.gap("perception.no_languages", format!("{me}>{pid}"));
-                (Understand::Full, Some(kept.clone()))
-            } else {
-                let key = we_core::rng::Stream::root(self.seed).sub((
-                    "said_daily",
-                    me,
-                    ActorId::Person(pid),
-                    at.minute().0,
-                ));
-                take_text(&kept, &own, &theirs, level, key)
-            };
+        for (pid, level, dist_m) in there {
+            let (how, taken) = self.taken(speaker, pid, level, &kept);
             heard.push((pid, level, how, taken, dist_m));
         }
         let got: Vec<PersonId> = heard
@@ -138,15 +99,12 @@ impl<S: EventStore> Engine<S> {
         for (pid, level, how, taken, dist_m) in &heard {
             let named = self.meant_for(speaker, *pid, to);
             let item = speech_item(*level, *how, taken.as_deref(), act, volume, named, channel);
-            let meant = item.to_me;
-            if let Some(s) = self.sessions.values_mut().find(|s| s.person == *pid) {
-                s.inbox.heard.push(HeardRaw {
-                    from: Some(me),
-                    item,
-                    at,
-                });
-                s.bound_inbox();
-            }
+            let raw = HeardRaw {
+                from: Some(me),
+                item,
+                at,
+            };
+            self.concerns(*pid, at, news::Concern::Heard(raw));
             let w = Words {
                 speaker: me,
                 act,
@@ -161,9 +119,6 @@ impl<S: EventStore> Engine<S> {
                 },
             };
             self.hear_words(*pid, &w, at);
-            if meant {
-                self.end_wait(*pid);
-            }
         }
         self.emit(WorldEvent::Said {
             speaker,
@@ -178,6 +133,86 @@ impl<S: EventStore> Engine<S> {
             self.log_sim(ev);
         }
         addressee
+    }
+
+    /// \[NEW\] What `pid` makes of a line of `speaker` that reaches him so well.
+    fn taken(
+        &mut self,
+        speaker: PersonId,
+        pid: PersonId,
+        level: HearLevel,
+        kept: &str,
+    ) -> (Understand, Option<String>) {
+        let (own, theirs) = (self.langs_of(speaker), self.langs_of(pid));
+        let (me, him) = (ActorId::Person(speaker), ActorId::Person(pid));
+        if level == HearLevel::Words && (own.is_empty() || theirs.is_empty()) {
+            // The rule of a scene (`attend::understood`): unknown languages let the words through.
+            self.gap("perception.no_languages", format!("{me}>{pid}"));
+            return (Understand::Full, Some(kept.to_string()));
+        }
+        let at = self.st.now.minute().0;
+        let key = we_core::rng::Stream::root(self.seed).sub(("said_daily", me, him, at));
+        take_text(kept, &own, &theirs, level, key)
+    }
+
+    /// \[NEW\] A line said in a scene, for those who are in none: it goes from place to place like a line of the daily mode.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn overheard(
+        &mut self,
+        speaker: PersonId,
+        site: SiteId,
+        place: PlaceId,
+        kept: &str,
+        volume: Volume,
+        act: SpeechAct,
+        to: Option<&Addressee>,
+    ) {
+        let (me, at) = (ActorId::Person(speaker), self.st.now);
+        let signal = self
+            .native_of(speaker)
+            .map_or(Signal::Speech, |p| p.signal());
+        let absorption = self
+            .air_absorption(site)
+            .unwrap_or(sound::AIR_ABSORPTION_DB_M);
+        for (pid, level, dist_m) in
+            self.takers(speaker, site, place, signal, volume, absorption, None)
+        {
+            if self
+                .st
+                .people
+                .get(pid)
+                .is_none_or(|p| p.scene_held.is_some())
+            {
+                continue;
+            }
+            let (how, text) = self.taken(speaker, pid, level, kept);
+            let named = self.meant_for(speaker, pid, to);
+            let item = speech_item(
+                level,
+                how,
+                text.as_deref(),
+                act,
+                volume,
+                named,
+                channel_of(signal),
+            );
+            let raw = HeardRaw {
+                from: Some(me),
+                item,
+                at,
+            };
+            self.concerns(pid, at, news::Concern::Heard(raw));
+            let w = Words {
+                speaker: me,
+                act,
+                how,
+                text: text.as_deref(),
+                addressed: named,
+                close: dist_m <= CONVERSATION_M,
+                claims: BTreeMap::new(),
+            };
+            self.hear_words(pid, &w, at);
+        }
     }
 
     /// Whether words for `to` are meant for `who`. Outside a scene there are no sides: his own are his
@@ -235,19 +270,18 @@ impl<S: EventStore> Engine<S> {
         let sides = we_sim::polity::sides_for(&self.st, &[speaker, to], &BTreeMap::new());
         let hostile = matches!((sides.get(&speaker), sides.get(&to)), (Some(a), Some(b)) if a != b);
         if let Some((act, line)) = crate::stage::npc_reply(act, hostile, agreed) {
+            let line = crate::stage::line_of_age(act, line, self.speech_age(to));
             let text = SpeechText(line.to_string());
             let back = Addressee::Person(ActorId::Person(speaker));
             self.say_aloud(to, &text, Volume::Normal, act, Some(&back), None);
         }
         // He answers where he stands, and then goes.
-        let Some(req) = deed.filter(|_| !hostile) else {
+        let Some(place) = deed.filter(|_| !hostile) else {
             return;
         };
-        let mut exec = we_sim::ports::LocalExecutor;
-        let (out, ev) = we_sim::action::run(&mut self.st, &self.or, &mut exec, &req, Some(now));
-        self.log_sim(ev);
-        if out.done {
-            self.busy(to, i64::from(out.cost.minutes));
+        let run = self.run_world_verb(to, &leave_ask(place));
+        if run.done {
+            self.busy(to, run.minutes);
         }
     }
 
@@ -257,7 +291,7 @@ impl<S: EventStore> Engine<S> {
         speaker: PersonId,
         to: PersonId,
         ask: &AskedAct,
-    ) -> (Option<bool>, Option<ActionRequest>) {
+    ) -> (Option<bool>, Option<PlaceId>) {
         match ask {
             // They stand at one place already.
             AskedAct::Link {
@@ -267,108 +301,77 @@ impl<S: EventStore> Engine<S> {
             // The act exists on the arena of a scene only.
             AskedAct::Link { .. } => (Some(false), None),
             AskedAct::Leave { to: place } => {
-                let Ok(verb) = VerbKey::new(we_sim::action::GO_TO_PLACE) else {
-                    return (Some(false), None);
-                };
-                let mut req = ActionRequest::new(ActorId::Person(to), verb);
-                req.target = Some(TargetRef::Place(*place));
                 let willing = we_sim::polity::stance(&self.st, to, speaker) != Stance::Enemy;
-                let able = willing && {
-                    let v = we_sim::action::judge(&self.st, &self.or, &req);
-                    self.why(&v).is_none()
-                };
-                (Some(able), able.then_some(req))
+                let able = willing && self.judge_world_verb(to, &leave_ask(*place)).is_ok();
+                (Some(able), able.then_some(*place))
             }
         }
     }
 
-    /// What a line is to `pid` now. The dead and the unconscious take in nothing, nor does who lacks the
-    /// sense for it; a sleeper only a sound that wakes him. The sleep of who is held by a scene is the scene's.
-    fn ear(&mut self, pid: PersonId, line: &Line, dist_m: f64) -> HearLevel {
-        let Some(p) = self.st.people.get(pid).filter(|p| p.core.alive) else {
-            return HearLevel::None;
-        };
-        let Some(b) = p.body.as_ref().filter(|b| b.vit.conscious()) else {
-            return HearLevel::None;
-        };
-        let (asleep, held) = (b.asleep(), p.scene_held.is_some());
+    /// Who takes in a line said at `place`, how well and from how far. A voice goes from place to place (`hearing::ears`), and
+    /// a sleeper has it only when it wakes him. A signal for another sense reaches those of the place who are awake: they
+    /// are near each other, so only the sense decides.
+    #[allow(clippy::too_many_arguments)]
+    fn takers(
+        &mut self,
+        speaker: PersonId,
+        site: SiteId,
+        place: PlaceId,
+        signal: Signal,
+        volume: Volume,
+        absorption_db_m: f64,
+        near: Option<PersonId>,
+    ) -> Vec<(PersonId, HearLevel, f64)> {
+        use we_sim::hearing::{ears, wake_by, Sound};
+        let at = self.st.now;
         // The most his species makes of this signal.
-        let signal = line.signal;
-        let most = self.native_of(pid).map_or_else(
-            || signal.best_level(signal.sense().human_reach_m() > 0.0, &HUMAN_SIGNALS),
-            |x| x.takes_in(signal),
-        );
+        let most = |e: &Self, pid: PersonId| {
+            e.native_of(pid).map_or_else(
+                || signal.best_level(signal.sense().human_reach_m() > 0.0, &HUMAN_SIGNALS),
+                |x| x.takes_in(signal),
+            )
+        };
+        let mut out = Vec::new();
         if signal.sense() != Sense::Hearing {
-            // The people of one place are near each other, so only the sense decides.
-            return if asleep { HearLevel::None } else { most };
+            for pid in self.who_is_at(place) {
+                let level = most(self, pid);
+                if pid != speaker
+                    && level > HearLevel::None
+                    && we_sim::contacts::awake_at(&self.st, pid, at)
+                {
+                    out.push((pid, level, we_links::geom::HALL_PERSONAL_M));
+                }
+            }
+            return out;
         }
-        let Some(loss) = self.person_senses(pid).and_then(|s| s.hearing_loss_db) else {
-            return HearLevel::None;
+        let voice = Sound {
+            db_1m: sound::voice_db(volume),
+            speech: true,
+            absorption_db_m,
         };
-        let path = VoicePath {
-            dist_m,
-            losses_db: 0.0,
-            background_db: AMBIENT_DB,
-            absorption_db_m: line.absorption_db_m,
-            hearing_loss_db: loss,
-        };
-        let (db, level) = voice_at_ear(line.volume, &path);
-        let level = level.min(most);
-        if asleep && (held || !self.woken_by(pid, db - loss.max(0.0), level == HearLevel::Words)) {
-            return HearLevel::None;
-        }
-        level
-    }
-
-    /// The wake roll of a body for a sound. Who wakes is free from this minute, as in a scene
-    /// (`wake_bodies`).
-    fn woken_by(&mut self, pid: PersonId, db: f64, words: bool) -> bool {
-        let (now, ctx) = (self.st.now.minute().0, self.st.step_ctx(pid, self.st.now));
-        let Some(p) = self.st.people.get_mut(pid) else {
-            return false;
-        };
-        let Some(b) = p.body.as_mut() else {
-            return false;
-        };
-        // The event of the body is his own waking: nobody is told of it here.
-        if !b.hear_sound(
-            db,
-            words,
-            Some(AMBIENT_DB),
-            &ctx,
-            &self.or.body,
-            &mut Vec::new(),
+        let mut rows = Vec::new();
+        for ear in ears(
+            &self.st,
+            &self.or,
+            site,
+            place,
+            Some(speaker),
+            &voice,
+            near,
+            at,
         ) {
-            return false;
+            let level = ear.level.min(most(self, ear.who));
+            if level == HearLevel::None {
+                continue;
+            }
+            let words = level == HearLevel::Words;
+            if ear.asleep && !wake_by(&mut self.st, &self.or, &ear, words, at, &mut rows) {
+                continue;
+            }
+            out.push((ear.who, level, ear.dist_m));
         }
-        let old = p.plan.busy_until;
-        p.plan.busy_until = old.min(now);
-        p.ext.woke = p.ext.woke.min(now);
-        self.st.schedule_wake(pid, Some(old));
-        true
-    }
-
-    /// Words meant for a person who only waits: he is asked now, not at the end of the wait.
-    fn end_wait(&mut self, pid: PersonId) {
-        let Some(s) = self
-            .sessions
-            .values_mut()
-            .find(|s| s.person == pid && s.waiting && !s.by_npc())
-        else {
-            return;
-        };
-        s.waiting = false;
-        let now = self.st.now.minute().0;
-        let Some(p) = self
-            .st
-            .people
-            .get_mut(pid)
-            .filter(|p| p.scene_held.is_none() && p.plan.busy_until > now)
-        else {
-            return;
-        };
-        let old = std::mem::replace(&mut p.plan.busy_until, now);
-        self.st.schedule_wake(pid, Some(old));
+        self.log_sim(rows);
+        out
     }
 
     /// A wait of `minutes` begins; gives how long it lasts: a minute, when somebody spoke to him this instant

@@ -2,7 +2,9 @@
 //! a fixed priority order, and the route of a free act frame to the family that owns its class.
 mod elements;
 mod elements_typed;
+mod judge_free;
 mod residue;
+mod row_store;
 mod social;
 mod social_way;
 #[cfg(test)]
@@ -11,7 +13,6 @@ mod tests_elements;
 mod tests_typed;
 mod typed;
 
-pub use elements::{ActFire, ElementStore, HeldWater};
 pub(crate) use residue::SocialEnd;
 pub use residue::{clock_s, due_instant, fact_key, ActsExt, HeldSocial, MASS_EPS_KG};
 pub use social::{Ask, Offer};
@@ -140,8 +141,10 @@ pub struct ActsSetup {
     pub registry: FamilyRegistry,
     /// The merged catalogue of the registry.
     pub catalog: ActsCatalog,
-    /// The free classes of the catalogue in dispatch order (`free_classes`).
+    /// The free classes of the catalogue in dispatch order (`free_classes`), without the `shut` ones.
     pub classes: Vec<ClassId>,
+    /// \[NEW\] The classes that promise what nothing in the world can carry out: refused with `NoOutcome`.
+    pub shut: BTreeSet<ClassId>,
 }
 
 impl ActsSetup {
@@ -150,11 +153,14 @@ impl ActsSetup {
     pub fn standard(seed: we_core::id::WorldSeed) -> Result<ActsSetup, String> {
         let registry = FamilyRegistry::seeded(seed)?;
         let catalog = registry.catalog()?;
-        let classes = free_classes(&catalog);
+        let shut = row_store::shut_classes();
+        let mut classes = free_classes(&catalog);
+        classes.retain(|c| !shut.contains(c));
         Ok(ActsSetup {
             registry,
             catalog,
             classes,
+            shut,
         })
     }
 
@@ -287,11 +293,11 @@ impl<S: EventStore> Engine<S> {
     /// `population::native_profile`); the template human, a person without a species and a bare
     /// world (no biosphere to read) have the human card. A species the biosphere of the world does
     /// not list is a gap.
-    fn species_caps_of(&mut self, person: PersonId) -> SpeciesCaps {
+    fn species_caps_of(&self, person: PersonId, gaps: &mut Gaps) -> SpeciesCaps {
         let card = we_links::population::native_profile(&self.st, &self.or, person)
             .map(|p| p.map_or_else(we_acts::human_caps, species_caps));
         card.unwrap_or_else(|g| {
-            self.report_gaps([g]);
+            gaps.push(g);
             we_acts::human_caps()
         })
     }
@@ -302,8 +308,8 @@ impl<S: EventStore> Engine<S> {
     /// and the walking speed), the needs, the place (indoors, light, rain, wind, a fire), the skill
     /// levels of the sheet and the things the person holds.
     ///
-    /// The fires acts lit are burnt down to now first, and the matter within his reach is brought to now. One that burns with a flame at the place gives it
-    /// the prop `fire`, for a new act and for the re-check of a long one alike.
+    /// The fires and the matter near him are read as they were last brought to (`own_facts` does that first). A fire that
+    /// burns with a flame at the place gives it the prop `fire`, for a new act and for the re-check of a long one alike.
     ///
     /// A thing's facts are those of its item record (s11 3.8): its spec as the word, its kind,
     /// mass, owner and state, and its props as the union the catalogue gives for its kind, word
@@ -319,24 +325,31 @@ impl<S: EventStore> Engine<S> {
     ///
     /// `consent` stays empty: the world keeps no record of who asked for or permitted an act.
     ///
-    /// `gone`: the things the person no longer has, though their records still name him
-    /// (`own_facts`). They are not among his things, fill no hand and weigh nothing on him.
-    ///
-    /// `scene_kg`: his load by the copy of an open scene, which knows better than the records.
-    fn act_facts_without(
-        &mut self,
+    /// Without the things that were dropped or wrested from him in an open scene (`moved_copy`): the record still has them
+    /// on him, but he can no longer act on them as his own, the hands that held them are free and he does not carry them.
+    /// What lies inside such a thing went with it. `put_by`: things he puts away before he begins, as if they were gone too.
+    /// In a scene his load and the light on him are those of the scene.
+    pub(super) fn facts_now(
+        &self,
         person: PersonId,
         cat: &ActsCatalog,
-        gone: &BTreeSet<ItemId>,
-        scene_kg: Option<f64>,
+        scene: Option<&crate::scene::SceneRun>,
+        put_by: &[ItemId],
+        gaps: &mut Gaps,
     ) -> we_acts::Facts {
         let actor = ActorId::Person(person);
+        let gone: BTreeSet<ItemId> = self
+            .st
+            .items
+            .on(actor)
+            .into_iter()
+            .filter(|it| put_by.contains(&it.id) || self.moved_copy(it, scene).is_some())
+            .map(|it| it.id)
+            .collect();
+        let scene_kg = scene.map(|run| run.scene.load_kg(&self.st, actor));
         let mut act: ActFacts = we_acts::human_facts();
-        act.species = self.species_caps_of(person);
+        act.species = self.species_caps_of(person, gaps);
         let now = self.st.now;
-        self.burn_fires(now);
-        // What he can deal with is the matter it is now, not what it was when last looked at.
-        self.bring_near(person, now);
         // The things in the hands, in id order, each once per hand it takes (its grips,
         // s09 3.18 hands_used; at least one, as the scene counts them, w3 3.13).
         let mut in_hands: Vec<ItemId> = Vec::new();
@@ -368,10 +381,8 @@ impl<S: EventStore> Engine<S> {
             let p = &self.or.body;
             let caps = b.caps(&ctx, p);
             act.body.manual = 1.0 / caps.fine.max(p.cfg.manual_floor);
-            // What he can lift (s12 craft): that of an able human by his strength. A heavier thing is refused.
-            act.body.lift_kg = Some(
-                we_acts_material::craft::CraftActor::human(actor).lift_kg * caps.strength.max(0.0),
-            );
+            // What he can carry, by the law of the body under the pull of this world. A heavier thing is refused.
+            act.body.lift_kg = Some(b.hold_limits(self.or.gravity_ms2(), &ctx, p).carry_kg);
             let mover = b.mover_view(carried_kg, &ctx, p);
             act.body.speed_m_s = Some(we_body::locomotion::speed_ms(
                 &mover,
@@ -409,7 +420,7 @@ impl<S: EventStore> Engine<S> {
             };
         }
         if let Some(p) = self.st.people.get(person) {
-            let here = self.st.whereabouts.place_of(actor);
+            let here = self.here_now(person);
             act.place.id = here;
             if let (Some(g), Some(h)) = (self.graphs.get(&p.core.site), here) {
                 act.place.indoors = g.indoors(h);
@@ -443,11 +454,9 @@ impl<S: EventStore> Engine<S> {
                     act.skills.insert(*k, f64::from(*v));
                 }
             }
-            // Nobody, or a person without a body: no skills to read.
-            Ok(None) => {}
-            Err(e) => self.no_sheet(person, &e),
+            // Nobody, or a person without a body: no skills to read. What makes no sheet the attempt tells.
+            Ok(None) | Err(_) => {}
         }
-        let mut bad = Vec::new();
         for it in self.st.items.on(actor) {
             if gone.contains(&it.id) {
                 continue;
@@ -467,12 +476,9 @@ impl<S: EventStore> Engine<S> {
                     Ok(f) => {
                         act.entities.insert(TargetRef::Item(it.id), f);
                     }
-                    Err(e) => bad.push(e),
+                    Err(e) => note(gaps, "world.dispatch.thing", e),
                 }
             }
-        }
-        for e in bad {
-            self.gap("world.dispatch.thing", e);
         }
         // s11 8.4: the hand slots name what they hold; a thing whose facts could not be built
         // still fills its hand (busy). A lost hand holds nothing: the things are in the others.
@@ -500,19 +506,37 @@ impl<S: EventStore> Engine<S> {
         }
         slots.push(GraspSlot::new(SlotKind::Mouth, SlotUse::Free));
         act.body.slots = Some(slots);
+        if let Some(run) = scene {
+            act.place.lux = self.scene_lux(run, actor);
+            act.place.lux_ok = self.light_enough(person, act.place.lux);
+        }
         act
     }
 
-    /// The facts by the item records alone, with nothing `gone`, for the tests. An act is judged by
-    /// `own_facts`, which also knows what an open scene took from the person.
+    /// The facts of an act outside a scene, for the tests.
     #[cfg(test)]
     pub(crate) fn act_facts(&mut self, person: PersonId, cat: &ActsCatalog) -> we_acts::Facts {
-        self.act_facts_without(person, cat, &BTreeSet::new(), None)
+        self.own_facts(person, cat, None)
     }
 }
 
-/// The acts that are nothing but a way to another place.
-const NEEDS_A_WAY: [&str; 2] = ["motion.walk", "motion.travel"];
+/// Whether an act is nothing but going somewhere (every step of its plan is `move_self`), so that it needs a goal. A step
+/// aside and a stretch swum are moves in place.
+fn is_going(cat: &ActsCatalog, cls: &ClassId) -> bool {
+    use we_acts_social::motion::{class, MCls, PaceKind};
+    let plan = cat
+        .class(cls)
+        .map(|c| c.plan.as_slice())
+        .unwrap_or_default();
+    let motion = cls
+        .as_str()
+        .strip_prefix("motion.")
+        .and_then(MCls::from_key);
+    let led = motion.is_none_or(|m| {
+        m == MCls::Travel || matches!(class(m).pace, PaceKind::Loco | PaceKind::Sneak)
+    });
+    led && !plan.is_empty() && plan.iter().all(|s| s.prim == we_acts::Prim::MoveSelf)
+}
 
 /// The world as the day upkeep of the act families sees it (`we_acts::DailyWorld`): the day
 /// weather of a place is the mean temperature of the 24 weather hours of that standard day, and the
@@ -559,7 +583,7 @@ pub(crate) struct FreeRun {
     /// Why the act was refused: the reason of the act pipeline; for a way `BodyPosture` (his body cannot
     /// walk it), `PlaceNoRoad` (nobody knows the road), `PlaceLocked`, `ExitByLeave` (out of a scene),
     /// `LawCustody` for a way out of custody and `BodyHeld` when somebody holds him; what the other party
-    /// or the world has no answer for (`SocialWay`); `World` when the engine itself is broken. None = not
+    /// or the world has no answer for (`ActWay`); `World` when the engine itself is broken. None = not
     /// refused, or a failed roll.
     pub refusal: Option<RefuseReason>,
     /// How it came out: the degree of the roll, or that of the end when something else decided it (the game fled, the
@@ -586,10 +610,13 @@ mod long_act_tests;
 
 mod free_acts;
 use free_acts::*;
-pub(crate) use social_way::{is_fight_move, ActTerms};
+use judge_free::{note, Gaps, ReadyAct};
+pub(crate) use social_way::{is_fight_move, ActTerms, ActWay, PURSUE};
 
 mod care;
+mod world_verb;
 pub(crate) use care::care_class;
+pub(crate) use world_verb::VerbAsk;
 
 mod long_acts;
 

@@ -154,9 +154,6 @@ impl<S: EventStore> Engine<S> {
                 if !self.st.use_up(thing, Some(*kg), Sink::Eaten) {
                     return Err("there is no such thing".into());
                 }
-                if self.st.items.get(thing).is_none() {
-                    self.acts_ext.elements.water.remove(&thing);
-                }
                 Ok(None)
             }
         }
@@ -230,7 +227,6 @@ impl<S: EventStore> Engine<S> {
         // Water may boil away to the last drop.
         if !(left_kg > MASS_EPS_KG) {
             self.st.remove_item(thing);
-            self.acts_ext.elements.water.remove(&thing);
         }
         Ok(heated)
     }
@@ -267,8 +263,8 @@ impl<S: EventStore> Engine<S> {
                 slot: PersonSlot::Hand,
                 holder,
             } => {
-                let place = self.st.whereabouts.place_of(*holder);
-                let place = place.or_else(|| self.st.whereabouts.place_of(by));
+                let place = we_sim::agents::actor_at(&self.st, *holder, at);
+                let place = place.or_else(|| we_sim::agents::actor_at(&self.st, by, at));
                 place.map_or_else(|| it.at.clone(), lying_at)
             }
             other => other.clone(),
@@ -319,7 +315,6 @@ impl<S: EventStore> Engine<S> {
         }
         if rest.stuff.is_empty() {
             self.st.lift_item(thing);
-            self.acts_ext.elements.water.remove(&thing);
         } else {
             self.store_lump(thing, rest, left);
         }
@@ -371,7 +366,6 @@ impl<S: EventStore> Engine<S> {
         lump.pour(part);
         if giver.stuff.is_empty() {
             self.st.lift_item(source);
-            self.acts_ext.elements.water.remove(&source);
         } else {
             self.store_lump(source, giver, None);
         }

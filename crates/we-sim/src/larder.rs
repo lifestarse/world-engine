@@ -22,7 +22,7 @@ use we_contracts::larder::{market, Larder, Lot};
 use we_contracts::lump::{Grain, Lump, MatterBook, Rot, Shape, Sink, Stuff};
 use we_contracts::makeup;
 use we_contracts::scales::{ItemKind, ItemSize, PersonSlot, PlaceSlot};
-use we_core::id::{ActorId, ItemId, PersonId, SiteId};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::math;
 use we_core::sched::Lod;
 use we_core::time::{Instant, LocalDay, Span, STD_DAY_MINUTES};
@@ -43,7 +43,7 @@ const NOTHING: f64 = 1e-9;
 const CELLS: i64 = 32;
 /// So many households are asked for food \[unverified\].
 const ASKED: usize = 4;
-/// Batches cooked for one eater in a row, and rounds of shopping for what was thrown away.
+/// Batches cooked for one eater in a row.
 const TRIES: usize = 4;
 const ML_PER_KG: f64 = 1000.0;
 const G_PER_KG: f64 = 1000.0;
@@ -82,7 +82,7 @@ fn of(who: PersonId) -> FoodAt {
 }
 
 /// Whose larder feeds him: that of the head who keeps his purse, else his own.
-fn holder(st: &WorldState, who: PersonId) -> PersonId {
+pub(crate) fn holder(st: &WorldState, who: PersonId) -> PersonId {
     purse_head(st, who).unwrap_or(who)
 }
 
@@ -132,6 +132,15 @@ fn site_of(st: &WorldState, pool: FoodAt) -> Option<SiteId> {
     }
 }
 
+/// The air a larder has: that of the home it stands in.
+fn air_of(st: &WorldState, or: &WorldOracles, pool: FoodAt, at: Instant) -> Option<RoomAir> {
+    let home = match pool {
+        FoodAt::Of(Party::Person(p)) => st.people.get(p).and_then(|p| p.ext.home),
+        _ => None,
+    };
+    crate::sky::room_air(st, or, site_of(st, pool)?, home, at)
+}
+
 /// Whether somebody of the household is driven from outside: his food is worked out like the things in his hand.
 fn driven(st: &WorldState, pool: FoodAt) -> bool {
     let FoodAt::Of(Party::Person(p)) = pool else {
@@ -170,7 +179,7 @@ fn ready(lot: &Lot) -> bool {
 }
 
 /// Not so rotten that people throw it away.
-fn good(lot: &Lot) -> bool {
+pub(crate) fn good(lot: &Lot) -> bool {
     lot.lump.rot() < market().throw_at
 }
 
@@ -322,6 +331,24 @@ pub fn age(
     out
 }
 
+/// \[NEW\] The grams of a food in a larder or on a stall as it is at `at`: worked out exactly first, so that nobody names an
+/// amount that is gone when he takes it.
+pub fn grams_now(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    from: FoodAt,
+    spec: &SpecKey,
+    at: Instant,
+) -> u32 {
+    let _ = age(st, or, from, at, true);
+    let all: f64 = reach(st, from)
+        .into_iter()
+        .filter_map(|p| larder_at(st, p))
+        .map(|l| f64::from(l.grams(spec)))
+        .sum();
+    grams_u32(all)
+}
+
 fn age_one(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -345,22 +372,12 @@ fn age_one(
         if let Some(laws) = &or.matter {
             let air = airs
                 .entry(from)
-                .or_insert_with(|| cells(st, or, site, from, at));
+                .or_insert_with(|| cells(st, or, site, pool, from, at));
             match air {
                 None => wrong.push(("sim.larder.no_air", format!("{site:?}"))),
-                Some(air) if exactly => match laws.keep_exactly(lot, air) {
-                    Ok(fate) => settle(lot, fate, Sink::Air, &mut st.matter_out),
-                    Err(e) => wrong.push(("sim.larder.keep", format!("{}:{e}", lot.spec))),
-                },
                 Some(air) => {
-                    for (air, long) in air.iter() {
-                        match laws.keep(lot, air, *long) {
-                            Ok(fate) => settle(lot, fate, Sink::Air, &mut st.matter_out),
-                            Err(e) => {
-                                wrong.push(("sim.larder.keep", format!("{}:{e}", lot.spec)));
-                                break;
-                            }
-                        }
+                    if let Err(e) = keep_lot(laws.as_ref(), lot, air, exactly, &mut st.matter_out) {
+                        wrong.push(("sim.larder.keep", format!("{}:{e}", lot.spec)));
                     }
                 }
             }
@@ -376,11 +393,56 @@ fn age_one(
     }
 }
 
-/// The air of a site from one instant to another: a cell for each local day, taken at its middle. None = unknown.
+/// Works out what the air of a larder does to one lot, by curves or exactly. Err = where no law answers it stays as it is.
+fn keep_lot(
+    laws: &dyn MatterOracle,
+    lot: &mut Lot,
+    air: &[(RoomAir, Span)],
+    exactly: bool,
+    book: &mut MatterBook,
+) -> Result<(), String> {
+    if exactly {
+        let fate = laws.keep_exactly(lot, air)?;
+        settle(lot, fate, Sink::Air, book);
+        return Ok(());
+    }
+    for (air, long) in air {
+        let fate = laws.keep(lot, air, *long)?;
+        settle(lot, fate, Sink::Air, book);
+    }
+    Ok(())
+}
+
+/// \[NEW\] A lot of a larder as who takes it at `at` will find it: the same air and laws as `age`, on a copy; nothing is
+/// stored. None = no air or no law is known there.
+pub fn lot_at(
+    st: &WorldState,
+    or: &WorldOracles,
+    pool: FoodAt,
+    lot: &Lot,
+    at: Instant,
+) -> Option<Lot> {
+    let laws = or.matter.as_ref()?;
+    let air = cells(st, or, site_of(st, pool)?, pool, lot.lump.aged_to, at)?;
+    let mut seen = lot.clone();
+    keep_lot(
+        laws.as_ref(),
+        &mut seen,
+        &air,
+        true,
+        &mut MatterBook::default(),
+    )
+    .ok()?;
+    seen.lump.aged_to = at;
+    Some(seen)
+}
+
+/// The air of a larder from one instant to another: a cell for each local day, taken at its middle. None = unknown.
 fn cells(
     st: &WorldState,
     or: &WorldOracles,
     site: SiteId,
+    pool: FoodAt,
     from: Instant,
     to: Instant,
 ) -> Option<Vec<(RoomAir, Span)>> {
@@ -393,7 +455,7 @@ fn cells(
         .filter(|(a, b)| a < b)
         .map(|(a, b)| {
             let middle = from.saturating_add(Span::ms(a + (b - a) / 2));
-            let air = crate::sky::room_air(st, or, site, middle)?;
+            let air = air_of(st, or, pool, middle)?;
             Some((air, Span::ms(b - a)))
         })
         .collect()
@@ -631,7 +693,8 @@ pub(crate) fn cook_time(
     spec: &SpecKey,
     at: Instant,
 ) -> Option<(String, f64)> {
-    let air = crate::sky::room_air(st, or, st.people.get(who)?.core.site, at)?;
+    let room = crate::agents::where_at(st, who, at);
+    let air = crate::sky::room_air(st, or, st.people.get(who)?.core.site, room, at)?;
     recipe(or, spec, &air).map(|r| (r.way, r.seconds))
 }
 
@@ -686,26 +749,14 @@ fn heat(
     }
 }
 
-/// Cooks so much food of a larder until it is hot through, and gives the seconds of the longest lot. way names a medium
-/// and is worked out by the kernel, for people nobody drives by the table when that has the same way; None = the first that does it, by the table. Err: nothing changed for the lots that
-/// could not be cooked.
-pub fn cook_lot(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    by: Party,
-    spec: &SpecKey,
-    kg: f64,
-    way: Option<&str>,
-    at: Instant,
-) -> Result<f64, String> {
-    cook_for(st, or, by, spec, kg, way, None, at)
-}
-
 /// So near to the time of the table, s, the cook takes it off when it is done: that time is told in whole seconds.
 const ON_TIME_S: f64 = 1.0;
 
-/// \[NEW\] `cook_lot` by a cook who leaves the food over the fire for so many seconds: too short and it stays raw inside,
-/// too long and it dries and chars, by the laws of matter alone. None = until it is hot through.
+/// Cooks so much food of a larder and gives the seconds of the longest lot. way names a medium and is worked out by the
+/// kernel, for people nobody drives by the table when that has the same way; None = the first that does it, by the
+/// table. seconds is how long the cook leaves the food over the fire: too short and it stays raw inside, too long and it
+/// dries and chars, by the laws of matter alone; None = until it is hot through. Err: nothing changed for the lots that
+/// could not be cooked.
 #[allow(clippy::too_many_arguments)]
 pub fn cook_for(
     st: &mut WorldState,
@@ -719,13 +770,16 @@ pub fn cook_for(
 ) -> Result<f64, String> {
     let from = FoodAt::Of(by);
     let pools = reach(st, from);
-    let Some(home) = pools.first().and_then(|p| site_of(st, *p)) else {
+    if pools.first().and_then(|p| site_of(st, *p)).is_none() {
         return Err("no larder".to_string());
-    };
+    }
     let exactly = driven(st, from);
+    if !has_fuel(st, from, kg * makeup::kcal_per_kg(spec.as_str())) {
+        return Err("no wood for the fire".to_string());
+    }
     // What it met is in the log of gaps already.
     let _ = age(st, or, from, at, exactly);
-    let air = crate::sky::room_air(st, or, home, at).ok_or("the air is unknown")?;
+    let air = air_of(st, or, from, at).ok_or("the air is unknown")?;
     let usual = recipe(or, spec, &air);
     let of_table = |w: &str| usual.as_ref().is_some_and(|r| r.way == w);
     let long = seconds.filter(|s| {
@@ -740,6 +794,7 @@ pub fn cook_for(
     };
     let mut longest: Option<f64> = None;
     let mut wrong = None;
+    let mut cooked = 0.0;
     let mut left = kg;
     for pool in pools {
         if left <= NOTHING {
@@ -752,12 +807,16 @@ pub fn cook_for(
         for lot in &mut lots {
             left -= lot.lump.kg();
             match heat(or, lot, &air, way, long, &mut st.matter_out) {
-                Ok(s) => longest = Some(longest.map_or(s, |l: f64| l.max(s))),
+                Ok(s) => {
+                    cooked += lot.lump.kcal();
+                    longest = Some(longest.map_or(s, |l: f64| l.max(s)));
+                }
                 Err(e) => wrong = Some(e),
             }
         }
         lay(st, pool, lots);
     }
+    burn_for(st, from, cooked, at);
     longest.ok_or_else(|| wrong.unwrap_or_else(|| "nothing to cook".to_string()))
 }
 
@@ -888,6 +947,82 @@ pub(crate) fn move_food(
     Ok(())
 }
 
+/// \[NEW\] Food that a shift brought in comes on the stall, out of the woods, the water and the herds: booked.
+pub fn bring_in(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    spec: &SpecKey,
+    kg: f64,
+    at: Instant,
+) {
+    let stall = FoodAt::Market(site);
+    if kg * G_PER_KG < GRAM || larder_at(st, stall).is_none() {
+        return;
+    }
+    age_one(st, or, stall, at, false, &mut Vec::new());
+    let lot = grown(st, spec, kg, at);
+    lay(st, stall, lot.into_iter().collect());
+}
+
+/// \[NEW\] Whether there is wood to cook so many kcal of a larder with. Only who is driven from outside can lack it: in
+/// all other homes somebody goes for the little that is missing (`burn_for`).
+pub(crate) fn has_fuel(st: &WorldState, from: FoodAt, kcal: f64) -> bool {
+    let need = hearth_of(st, from)
+        .filter(|_| driven(st, from))
+        .and_then(|(site, home)| Some((home?, crate::home_goods::cook_fuel_kg(st, site, kcal)?)));
+    need.is_none_or(|(home, kg)| crate::home_goods::fuel_kg(st, home) + 0.001 >= kg)
+}
+
+/// The site and the home whose hearth cooks the food of a larder; for a stall there is no home.
+fn hearth_of(st: &WorldState, from: FoodAt) -> Option<(SiteId, Option<PlaceId>)> {
+    match from {
+        FoodAt::Market(site) => Some((site, None)),
+        FoodAt::Of(Party::Person(p)) => {
+            let p = st.people.get(p).filter(|p| !p.on_road())?;
+            Some((p.core.site, p.ext.home))
+        }
+        _ => None,
+    }
+}
+
+/// \[NEW\] The wood that cooked so many kcal of a larder or a stall is burnt: off the pile of the home, out of the store of
+/// the settlement for a cookshop. What is missing there is brushwood gathered for this meal. Where no wood is burnt
+/// (gas) nothing happens; a traveller makes a fire of what he finds.
+pub(crate) fn burn_for(st: &mut WorldState, from: FoodAt, kcal: f64, at: Instant) {
+    use crate::home_goods as home;
+    let site = match site_of(st, from) {
+        Some(s) if kcal > NOTHING => s,
+        _ => return,
+    };
+    let Some(kg) = home::cook_fuel_kg(st, site, kcal) else {
+        return;
+    };
+    let mut left = kg;
+    match hearth_of(st, from) {
+        Some((_, Some(place))) => {
+            if let Some(lump) = home::take_fuel(st, place, kg, at) {
+                left -= lump.kg();
+                home::to_ash(st, &lump);
+            }
+        }
+        Some((site, None)) if matches!(from, FoodAt::Market(_)) => {
+            if let Ok(wood) = SpecKey::new(home::FIREWOOD) {
+                // It becomes matter where it is burnt.
+                let sold = crate::wares::take_kg(st, site, &wood, kg);
+                left = kg - sold;
+                if let Some(lump) = home::grown_wood(st, sold, at) {
+                    home::to_ash(st, &lump);
+                }
+            }
+        }
+        _ => {}
+    }
+    if let Some(lump) = home::grown_wood(st, left, at).filter(|_| left > NOTHING) {
+        home::to_ash(st, &lump);
+    }
+}
+
 /// Lots of an aged larder or stall that go somewhere.
 fn taken(
     st: &mut WorldState,
@@ -945,20 +1080,28 @@ pub fn in_hand(
     if !works.contains(&true) {
         return Err(FoodNo::NoHands);
     }
+    // What he saw when he chose has lost weight since: who asked for all there was gets all that is left.
+    let all = |st: &WorldState| -> f64 {
+        pools
+            .iter()
+            .filter_map(|p| larder_at(st, *p))
+            .map(|l| f64::from(l.grams(spec)))
+            .sum()
+    };
+    let shown = all(st);
     let _ = age(st, or, from, at, true);
-    let there: f64 = pools
-        .iter()
-        .filter_map(|p| larder_at(st, *p))
-        .map(|l| f64::from(l.grams(spec)))
-        .sum();
+    let there = all(st);
+    let kg = if there < kg * G_PER_KG && kg * G_PER_KG <= shown + GRAM {
+        there / G_PER_KG
+    } else {
+        kg
+    };
     if there <= 0.0 || there + GRAM < kg * G_PER_KG {
         return Err(FoodNo::NotEnough {
             have_g: grams_u32(there),
         });
     }
-    let place = st
-        .whereabouts
-        .place_of(me)
+    let place = crate::agents::where_at(st, who, at)
         .or_else(|| st.people.get(who).and_then(|p| p.ext.home));
     if crate::gear::hands_free(st, who, works, None) == 0 && place.is_none() {
         return Err(FoodNo::NoHands);
@@ -1114,7 +1257,7 @@ pub(crate) fn burn(
 // ---------------------------------------------------------------------------------------------- need and price
 
 /// Energy a person needs for a local day of so many minutes.
-fn need_day(p: &Person, day_min: u32) -> f64 {
+pub(crate) fn need_day(p: &Person, day_min: u32) -> f64 {
     p.body.as_ref().map_or(0.0, |b| {
         (b.needs.reserves.bmr() * OFFSCREEN_PAL + b.extra_kcal_day) * f64::from(day_min)
             / STD_DAY_MINUTES as f64
@@ -1134,7 +1277,7 @@ fn needs(st: &WorldState, site: SiteId) -> BTreeMap<PersonId, f64> {
 }
 
 /// The need of one household for a local day.
-fn need_of(st: &WorldState, head: PersonId) -> f64 {
+pub(crate) fn need_of(st: &WorldState, head: PersonId) -> f64 {
     let Some(h) = st.people.get(head) else {
         return 0.0;
     };
@@ -1281,6 +1424,23 @@ fn pay(
     }
 }
 
+/// \[NEW\] For how many days the food that is offered at a site and that of all its larders feeds all who live there: in a
+/// scarce time nobody buys beyond the share of his household in that.
+pub(crate) fn days_of_food(st: &WorldState, site: SiteId, offered: f64) -> f64 {
+    let needs = needs(st, site);
+    let all: f64 = needs.values().sum();
+    let held: f64 = needs
+        .keys()
+        .filter_map(|id| st.people.get(*id))
+        .map(|p| p.econ.larder.kcal(false))
+        .sum();
+    if all > 0.0 {
+        (offered + held) / all
+    } else {
+        f64::INFINITY
+    }
+}
+
 /// The household of payer buys for shop_days, at least what lacks on the table now. When the stall and all larders of
 /// the settlement hold less than that for everybody, nobody fills his larder beyond the common share. Whether anything
 /// was bought.
@@ -1311,18 +1471,7 @@ fn shop_for(
         return false;
     }
     let h = holder(st, payer);
-    let needs = needs(st, shop);
-    let all: f64 = needs.values().sum();
-    let held: f64 = needs
-        .keys()
-        .filter_map(|id| st.people.get(*id))
-        .map(|p| p.econ.larder.kcal(false))
-        .sum();
-    let days = if all > 0.0 {
-        (offered + held) / all
-    } else {
-        f64::INFINITY
-    };
+    let days = days_of_food(st, shop, offered);
     let plenty = market().shop_days;
     let goal = need_of(st, h) * plenty.min(days);
     let mine = st.people.get(h).map_or(0.0, |p| p.econ.larder.kcal(false));
@@ -1467,13 +1616,17 @@ pub(crate) fn board(
 
 /// Cooks what is raw of a dish that comes from a place.
 fn cook_dish(st: &mut WorldState, or: &WorldOracles, from: FoodAt, dish: &mut [Lot], at: Instant) {
-    let air = site_of(st, from).and_then(|s| crate::sky::room_air(st, or, s, at));
+    let mut cooked = 0.0;
+    let air = air_of(st, or, from, at);
     if let Some(air) = air {
         for lot in dish.iter_mut().filter(|l| !ready(l)) {
             // Where nothing cooks it is eaten as it is.
-            let _ = heat(or, lot, &air, None, None, &mut st.matter_out);
+            if heat(or, lot, &air, None, None, &mut st.matter_out).is_ok() {
+                cooked += lot.lump.kcal();
+            }
         }
     }
+    burn_for(st, from, cooked, at);
 }
 
 /// Cooks whole meals of what is raw and good, enough for so many kcal. Ok(false) = nothing raw; Err = it cannot be
@@ -1489,6 +1642,7 @@ fn cook_meal(
     let raw = |l: &Lot| !ready(l) && good(l);
     let mut left = (kcal / meal).ceil() * meal;
     let (mut any, mut wrong) = (false, None);
+    let mut cooked_kcal = 0.0;
     for pool in pools {
         if left <= NOTHING {
             break;
@@ -1500,18 +1654,24 @@ fn cook_meal(
             continue;
         }
         left -= kcal_of(&lots);
-        let air = site_of(st, *pool).and_then(|s| crate::sky::room_air(st, or, s, at));
+        let air = air_of(st, or, *pool, at);
         for lot in &mut lots {
             let cooked = match &air {
                 Some(air) => heat(or, lot, air, None, None, &mut st.matter_out),
                 None => Err("the air is unknown".to_string()),
             };
             match cooked {
-                Ok(_) => any = true,
+                Ok(_) => {
+                    any = true;
+                    cooked_kcal += lot.lump.kcal();
+                }
                 Err(e) => wrong = Some(format!("{}:{e}", lot.spec)),
             }
         }
         lay(st, *pool, lots);
+    }
+    if let Some(pool) = pools.first() {
+        burn_for(st, *pool, cooked_kcal, at);
     }
     match wrong {
         Some(e) if !any => Err(e),
@@ -1602,7 +1762,7 @@ pub(crate) fn ill_of(
         if plate.is_empty() && cookshop(from, spec) {
             let kcal = makeup::kcal_per_kg(spec.as_str()) * left;
             plate = draw(&mut l, &good, &ready, kcal, By::Kcal);
-            let air = crate::sky::room_air(st, or, site_of(st, pool)?, at);
+            let air = air_of(st, or, pool, at);
             for lot in plate.iter_mut().filter(|x| !ready(x)) {
                 if let Some(air) = &air {
                     let _ = heat(or, lot, air, None, None, &mut MatterBook::default());
@@ -1773,184 +1933,4 @@ pub(crate) fn helpers(
     found.sort();
     found.truncate(ASKED);
     found.into_iter().map(|(_, _, id)| id).collect()
-}
-
-// ---------------------------------------------------------------------------------------------- a month at once
-
-/// The food of a household for a block of days nobody lives one by one: what is left of the block before is eaten first;
-/// then one round of shopping stands for all, bought on its first day and eaten evenly over shop_days, and what rots in
-/// that time is thrown away and bought again. The rest of the last round stays in the larder. Nobody falls ill: it is
-/// cooked and eaten on the same day.
-pub(crate) fn month_round(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    site: SiteId,
-    head: PersonId,
-    from: Instant,
-    to: Instant,
-    kcal: f64,
-) -> (Served, Vec<SimEvent>) {
-    let mut out = Vec::new();
-    if !(kcal >= 1.0) || to <= from {
-        return (Served::default(), out);
-    }
-    let head = holder(st, head);
-    let pool = of(head);
-    age_one(st, or, pool, from, false, &mut out);
-    throw_bad(st, pool);
-    let day = Span::minutes(i64::from(
-        st.sites
-            .get(site)
-            .map_or(or.bare.day_min, |s| s.day_min())
-            .max(1),
-    ));
-    let days = (to.since(from).as_seconds_f64() / day.as_seconds_f64()).max(1.0);
-    let middle = from.saturating_add(Span::ms(to.since(from).as_ms() / 2));
-    let air = crate::sky::room_air(st, or, site, middle);
-    if air.is_none() {
-        out.extend(st.gap("sim.larder.no_air", format!("{site:?}")));
-    }
-    if or.matter.is_none() {
-        out.extend(st.gap("sim.larder.no_matter", "food stands still"));
-    }
-    // The market of the years, or the open shocks of these days when they are dearer: a drought starves here as on days
-    // that are lived one by one.
-    let shock = |t: Instant| crate::prices::grain_price(st, or, site, t).unwrap_or(1.0);
-    let dear = 0.5 * (shock(from) + shock(to));
-    let prices = crate::prices::mean_prices(st, or, site, from, to).map(|p| SitePrices {
-        grain: p.grain.max(dear),
-        ..p
-    });
-    let fed = fed(st, or, prices.map_or(1.0, |p| p.grain), &mut out);
-    let (mut got, mut water) = (0.0, 0.0);
-    let mut eat = |st: &mut WorldState, mut lots: Vec<Lot>| -> f64 {
-        if let Some(air) = &air {
-            for lot in lots.iter_mut().filter(|l| !ready(l)) {
-                // Where nothing cooks it is eaten as it is.
-                let _ = heat(or, lot, air, None, None, &mut st.matter_out);
-            }
-        }
-        gone(&mut st.matter_out, &lots, Sink::Eaten);
-        water += lots.iter().map(|l| l.lump.water_kg()).sum::<f64>();
-        kcal_of(&lots)
-    };
-    let old = draw_all(st, &[pool], &|_| true, &ready, kcal, By::Kcal);
-    got += eat(st, old);
-    // What the price of the year leaves to buy, and the food for the days after the last round.
-    let buys = kcal * fed;
-    let slots = market().shop_days.ceil().max(1.0) as i64;
-    let ahead = kcal / days * (slots - 1) as f64 * fed;
-    for round in 0..TRIES {
-        let lacks = buys - got;
-        let (Some(prices), true) = (prices, lacks >= 1.0) else {
-            break;
-        };
-        let want = if round == 0 { lacks + ahead } else { lacks };
-        let offers = market()
-            .sells
-            .iter()
-            .map(|(spec, ware)| Offer {
-                spec: spec.clone(),
-                weight: ware.share,
-                kcal: want,
-                grams: want / makeup::kcal_per_kg(spec.as_str()) * G_PER_KG + 1.0,
-            })
-            .collect();
-        let bought = basket(offers, want, prices, cash_of(st, head));
-        if bought.is_empty() {
-            break;
-        }
-        let cost = bought
-            .iter()
-            .fold(0i64, |sum, b| sum.saturating_add(b.2 .0));
-        let fx = vec![Effect::Money {
-            from: Party::Person(head),
-            to: Party::World,
-            amount: Money(cost),
-        }];
-        // The payments of such a block are no rows of the log.
-        let mut told = Vec::new();
-        if !pay(st, or, head, fx, to, &mut told) {
-            out.extend(told);
-            break;
-        }
-        let mut store = Larder::default();
-        for (spec, grams, _) in &bought {
-            if let Some(lot) = grown(st, spec, f64::from(*grams) / G_PER_KG, from) {
-                store.put(lot);
-            }
-        }
-        // First what lies on for the next block, then a part for each day of the round.
-        let spare = (store.kcal(false) - lacks).max(0.0);
-        let any = |_: &Lot| true;
-        if round == 0 && spare >= 1.0 {
-            let mut rest = split(&mut store, spare);
-            keep_all(st, or, &mut rest, air.as_ref(), day, &mut out);
-            for lot in &mut rest {
-                lot.lump.born = to.saturating_add(Span::ms(-day.as_ms())).max(from);
-                lot.lump.aged_to = to;
-            }
-            lay(st, pool, rest);
-        }
-        let parts = if round == 0 { slots } else { 1 };
-        for k in 0..parts {
-            let share = store.kcal(false) / (parts - k) as f64;
-            let mut lots = if k + 1 == parts {
-                store.drain()
-            } else {
-                draw(&mut store, &any, &any, share, By::Kcal)
-            };
-            if k > 0 {
-                let long = Span::ms(day.as_ms().saturating_mul(k));
-                keep_all(st, or, &mut lots, air.as_ref(), long, &mut out);
-            }
-            let (fine, bad): (Vec<Lot>, Vec<Lot>) = lots.into_iter().partition(good);
-            gone(&mut st.matter_out, &bad, Sink::Ground);
-            got += eat(st, fine);
-        }
-    }
-    let served = Served {
-        kcal: grams_u32(got.round()),
-        water_ml: grams_u32((water * ML_PER_KG).round()),
-        short: got + 1.0 < kcal,
-    };
-    (served, out)
-}
-
-/// So many kcal out of a store, of each lot the same share.
-fn split(store: &mut Larder, kcal: f64) -> Vec<Lot> {
-    let share = (kcal / store.kcal(false)).min(1.0);
-    let mut out = Vec::new();
-    for lot in store.drain() {
-        let (spec, kg) = (lot.spec.clone(), lot.lump.kg() * share);
-        let mut one = Larder(vec![lot]);
-        out.extend(one.take(&spec, kg));
-        store.0.extend(one.drain());
-    }
-    out
-}
-
-/// Lots lie so long in one air, by the curves. Without laws or air they stay as they are.
-fn keep_all(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    lots: &mut Vec<Lot>,
-    air: Option<&RoomAir>,
-    long: Span,
-    out: &mut Vec<SimEvent>,
-) {
-    let (Some(laws), Some(air)) = (&or.matter, air) else {
-        return;
-    };
-    let mut wrong = Vec::new();
-    for lot in lots.iter_mut() {
-        match laws.keep(lot, air, long) {
-            Ok(fate) => settle(lot, fate, Sink::Air, &mut st.matter_out),
-            Err(e) => wrong.push(format!("{}:{e}", lot.spec)),
-        }
-    }
-    lots.retain(|l| l.lump.kg() > 0.0);
-    for e in wrong {
-        out.extend(st.gap("sim.larder.keep", e));
-    }
 }

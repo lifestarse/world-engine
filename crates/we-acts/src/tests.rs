@@ -369,7 +369,7 @@ fn an_attached_thing_can_be_detached() {
     };
     let detach = plan_of(&c, &frame("detach", &[(Role::Patient, item(1))]));
     let offered = |f: &Facts| -> Vec<String> {
-        offer(&c, f, 20, &PlainUtility, &JudgeRules::default())
+        offer(&c, f, 20, &PlainUtility)
             .into_iter()
             .map(|r| r.class.as_str().to_string())
             .collect()
@@ -685,9 +685,6 @@ fn judge_tools() {
         judge(&c, &ghost, &f).reason,
         Some(RefuseReason::ThingNotSeen)
     );
-    // ...unless Python parity is asked for.
-    let r = judge_with(&c, &ghost, &f, &JudgeRules::python_parity());
-    assert_eq!(r.bind.get(&Role::Instrument), Some(&item(2)));
     // a named thing that is no tool; no tool at all.
     let blunt = plan_of(
         &c,
@@ -990,10 +987,6 @@ fn mouth_grasp_for_handless_animals() {
     f.body.mouth_free = false;
     assert_eq!(judge(&c, &p, &f).reason, Some(RefuseReason::BodyNoHands));
     f.body.mouth_free = true;
-    assert_eq!(
-        judge_with(&c, &p, &f, &JudgeRules::python_parity()).reason,
-        Some(RefuseReason::BodyNoHands)
-    );
 }
 
 // -------------------------------------------------------------------------------------------- system

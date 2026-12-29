@@ -1,4 +1,4 @@
-//! Quenching a fire, fleeing from it, the fire ports (heat, fan, dry and others) and the link that declares them.
+//! Quenching a fire, fleeing from it, and the link of the fire acts.
 
 use super::*;
 
@@ -157,8 +157,14 @@ pub(super) fn apply_quench(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResul
 pub(super) fn quench_fire(s: &mut Scene, fid: FireId) -> ActionResult {
     match s.fire.fires.get_mut(&fid).map(|f| &mut f.body) {
         Some(FireBody::Source(src)) => src.lit = false,
-        Some(FireBody::Cell(c)) => c.state = CellState::Burnt,
+        Some(FireBody::Cell(c)) => {
+            c.state = CellFireState::Burnt;
+            c.progress.clear();
+        }
         None => return ActionResult::refused(PortFail::NoFire),
+    }
+    if fid == STACK {
+        s.fire.changes.push(FireChange::Out);
     }
     ActionResult {
         done: true,
@@ -222,267 +228,29 @@ pub(super) fn apply_flee(s: &mut Scene, a: ActorId, _i: &Intent) -> ActionResult
     }
 }
 
-// ------------------------------------------------------------------ ports
-
-/// The fire of `ids` whose edge is nearest to the actor (ties by id).
-pub(super) fn nearest_fire(
-    s: &Scene,
-    a: ActorId,
-    ids: impl Iterator<Item = FireId>,
-) -> Option<FireId> {
-    let p = s.pos(a)?;
-    ids.filter_map(|id| {
-        s.fire
-            .fires
-            .get(&id)
-            .map(|f| (p.dist(f.at) - f.radius_m, id))
-    })
-    .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)))
-    .map(|(_, id)| id)
-}
-
-pub(super) fn nearest_lit_in_reach(s: &Scene, a: ActorId) -> Option<FireId> {
-    nearest_fire(
-        s,
-        a,
-        s.fire
-            .fires
-            .iter()
-            .filter(|(_, f)| f.lit() && in_reach(s, a, f))
-            .map(|(id, _)| *id),
-    )
-}
-
-/// The nearest fire the actor is offered to quench. Burning clothes and the burning room are fires of
-/// their own, quenched as a person and as the house, so they are never picked here.
-pub(super) fn nearest_quenchable(s: &Scene, a: ActorId) -> Option<FireId> {
-    nearest_fire(
-        s,
-        a,
-        offer_quench(s, a).into_iter().filter_map(|t| {
-            if let Target::Fire(id) = t {
-                Some(id)
-            } else {
-                None
-            }
-        }),
-    )
-}
-
-/// fire.heat: query "is a lit fire in reach?" or heat an item in a pot (boil, melt, warm).
-pub(super) fn port_heat(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
-    let fire = nearest_lit_in_reach(s, a);
-    if c.primitive == Primitive::Query {
-        return match fire {
-            Some(f) => PortReply::ok()
-                .with("lit", 1.0)
-                .with("power_w", power_of(s, f)),
-            None => PortReply::ok().with("lit", 0.0),
-        };
-    }
-    if c.primitive == Primitive::Stop {
-        s.fire.heat_jobs.remove(&a);
-        return PortReply::done();
-    }
-    let Some(fid) = fire else {
-        return PortReply::fail(PortFail::NoFire);
-    };
-    if !s.fire.heat_jobs.contains_key(&a) {
-        let Some(item) = c
-            .patient
-            .item()
-            .or_else(|| s.held_items(a).first().copied())
-        else {
-            return PortReply::fail(PortFail::NoItem);
-        };
-        let Some(it) = s.items.get(&item).cloned() else {
-            return PortReply::fail(PortFail::NoItem);
-        };
-        let Some(air) = s.air_c() else {
-            s.gap(LinkId::FireActs, "fire.heat.air_c", item.0);
-            return PortReply::fail(PortFail::NoEnv);
-        };
-        let method = c.method.as_deref().unwrap_or("warm");
-        let (need, goal, melt) = match method {
-            "boil" => {
-                let m = f64::from(it.water_units).max(it.cap_l.unwrap_or(1.0).round());
-                let Some(boil) = boil_c(s) else {
-                    return PortReply::fail(PortFail::NoEnv);
-                };
-                let t0 = it.temp_c.unwrap_or(air);
-                (m * WATER_C * (boil - t0).max(0.0), boil, 0.0)
-            }
-            "melt" => {
-                let m = c.amount.unwrap_or(it.mass_kg).max(0.0);
-                let t0 = air.min(0.0);
-                (m * (ICE_C * (0.0 - t0) + L_FUSION), 0.0, m)
-            }
-            _ => {
-                let t0 = it.temp_c.unwrap_or(air);
-                // the water in the food gets no hotter than its boiling point in this air
-                let Some(boil) = boil_c(s) else {
-                    return PortReply::fail(PortFail::NoEnv);
-                };
-                let goal = REHEAT_C.min(boil);
-                (it.mass_kg * WATER_C * (goal - t0).max(0.0), goal, 0.0)
-            }
-        };
-        s.fire.heat_jobs.insert(
-            a,
-            super::super::HeatJob {
-                item,
-                need_j: need,
-                j: 0.0,
-                goal_c: goal,
-                melt_kg: melt,
-            },
-        );
-    }
-    let p = power_of(s, fid);
-    let dt = s.step_s;
-    let Some(job) = s.fire.heat_jobs.get_mut(&a) else {
-        return PortReply::fail(PortFail::NoItem);
-    };
-    // absorbed power: contact flux 50 kW/m2 over the pot area, capped by the fire's power
-    let absorbed = (super::super::FLAME_CONTACT_KW_M2 * 1000.0 * POT_AREA_M2).min(p);
-    job.j += absorbed * dt;
-    if job.j >= job.need_j {
-        let job = job.clone();
-        s.fire.heat_jobs.remove(&a);
-        if let Some(x) = s.items.get_mut(&job.item) {
-            x.temp_c = Some(job.goal_c);
-            x.water_units += job.melt_kg.round() as u32;
-        }
-        return PortReply::done().with("c", job.goal_c);
-    }
-    PortReply::ok().with("j", job.j).with("need_j", job.need_j)
-}
-
-/// \[NEW\] fire.fan (w2 7.9): fanning a campfire in reach multiplies its power by (1 + fan_k) this moment.
-/// Fanning embers or tinder in the hands also raises the next kindle's success: a failed tinder roll
-/// of a kindle by the fanner in this or the next moment gets one more roll (the fanned air)
-/// \[NEW\] (w2 7.9 "and raises kindle success": p becomes 1 - (1 - p)^2).
-pub(super) fn port_fan(s: &mut Scene, a: ActorId, _c: &PortCall) -> PortReply {
-    let target = lit_fuelable_in_reach(s, a)
-        .into_iter()
-        .next()
-        .or_else(|| dead_fires_in_reach(s, a).into_iter().next());
-    match target {
-        Some(f) => {
-            s.fire.fanned.insert(f);
-            s.fire.fanners.insert(a, s.moment);
-            PortReply::ok().with("k", s.config.fan_k)
-        }
-        None if !wood_held(s, a).is_empty() => {
-            s.fire.fanners.insert(a, s.moment);
-            PortReply::ok().with("k", s.config.fan_k)
-        }
-        None => PortReply::fail(PortFail::NoFire),
-    }
-}
-
-/// The actor fanned in this or the last moment.
-pub fn fanned_by(s: &Scene, a: ActorId) -> bool {
-    s.fire.fanners.get(&a).is_some_and(|m| m + 1 >= s.moment)
-}
-
-/// fire.dry: flux at the actor x 1000 W/m2 evaporates water held in the clothes.
-pub(super) fn port_dry(s: &mut Scene, a: ActorId, _c: &PortCall) -> PortReply {
-    let q = super::super::flux_at(s, a).0;
-    if q <= 0.0 {
-        return PortReply::fail(PortFail::NoFire);
-    }
-    let dt = s.step_s;
-    let Some(x) = s.actor_mut(a) else {
-        return PortReply::fail(PortFail::NoBody);
-    };
-    let area = x.clothing.area_m2.unwrap_or(0.9);
-    let kg =
-        (q.min(CONTINUOUS_SAFE_KW_M2 * 2.0) * 1000.0 * area * dt / L_VAP).min(x.clothing.water_kg);
-    x.clothing.water_kg -= kg;
-    let done = x.clothing.water_kg <= 1e-3;
-    PortReply {
-        ok: true,
-        finished: done,
-        ..Default::default()
-    }
-    .with("dried_kg", kg)
-}
-
-pub(super) fn via(
-    f: fn(&mut Scene, ActorId, &Intent) -> ActionResult,
-    action: ActionId,
-    s: &mut Scene,
-    a: ActorId,
-    c: &PortCall,
-) -> PortReply {
-    let target = if c.patient != Target::None {
-        c.patient.clone()
-    } else {
-        c.destination.clone()
-    };
-    let r = f(s, a, &Intent::new(action, target));
-    PortReply {
-        ok: r.done,
-        reason: r.reason,
-        finished: true,
-        ..Default::default()
-    }
-}
-
-pub(super) fn port_kindle(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
-    via(apply_kindle, ActionId::FireKindle, s, a, c)
-}
-
-pub(super) fn port_feed(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
-    via(apply_feed, ActionId::FireFeed, s, a, c)
-}
-
-pub(super) fn port_set(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
-    via(apply_set, ActionId::FireSet, s, a, c)
-}
-
-/// fire.quench: the fire, person, thing or house named as patient or destination; with neither, the
-/// nearest fire the actor can quench (none: refused, nothing in reach).
-pub(super) fn port_quench(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
-    let mut c2 = c.clone();
-    if c2.patient == Target::None && c2.destination == Target::None {
-        if let Some(f) = nearest_quenchable(s, a) {
-            c2.patient = Target::Fire(f);
-        }
-    }
-    via(apply_quench, ActionId::FireQuench, s, a, &c2)
-}
-
-pub(super) fn port_ignite(s: &mut Scene, a: ActorId, c: &PortCall) -> PortReply {
-    if c.patient
-        .item()
-        .is_some_and(|i| s.items.get(&i).is_some_and(|x| x.torch))
-    {
-        return via(apply_torch, ActionId::FireTorch, s, a, c);
-    }
-    via(apply_set, ActionId::FireSet, s, a, c)
-}
-
-pub(super) fn port_carry(s: &mut Scene, a: ActorId, _c: &PortCall) -> PortReply {
-    if s.held_items(a)
-        .iter()
-        .any(|i| s.items.get(i).is_some_and(|x| x.lit()))
-    {
-        PortReply::ok()
-    } else {
-        PortReply::fail(PortFail::NoFire)
-    }
-}
-
 impl Link for FireActsLink {
     fn id(&self) -> LinkId {
         LinkId::FireActs
     }
     fn scene_start(&self, s: &mut Scene, w: &mut LinkWorld<'_>) -> LinkResult<()> {
+        if let Some(or) = w.oracles {
+            we_sim::fires::hearth_out(w.state, or, s.place, s.start);
+        }
+        super::super::refresh(s, w.state);
         place_fires_from_world(s);
         build_room_fire(s);
+        rooms_as_they_are(s, w);
         hazard_fires(s, w);
+        Ok(())
+    }
+    /// The world learns what became of the rooms that burnt here.
+    fn scene_end(
+        &self,
+        s: &mut Scene,
+        _w: &mut LinkWorld<'_>,
+        _l: Option<&we_contracts::scene::SceneLog>,
+    ) -> LinkResult<()> {
+        tell_burnt(s, true);
         Ok(())
     }
     fn resolve(&self, s: &mut Scene, _moves: &Moves) -> LinkResult<Vec<SceneEvent>> {
@@ -531,20 +299,6 @@ impl Link for FireActsLink {
                 apply: apply_flee,
                 hidden: false,
             },
-        ]
-    }
-    fn ports(&self) -> Vec<(PortId, PortFn)> {
-        vec![
-            (PortId::FireHeat, port_heat as PortFn),
-            (PortId::FireFan, port_fan as PortFn),
-            (PortId::FireDry, port_dry as PortFn),
-            (PortId::FireKindle, port_kindle as PortFn),
-            (PortId::FireFeed, port_feed as PortFn),
-            (PortId::FireSet, port_set as PortFn),
-            (PortId::FireQuench, port_quench as PortFn),
-            (PortId::FireExtinguish, port_quench as PortFn),
-            (PortId::FireIgnite, port_ignite as PortFn),
-            (PortId::FireCarry, port_carry as PortFn),
         ]
     }
 }

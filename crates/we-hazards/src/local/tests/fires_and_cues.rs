@@ -654,7 +654,6 @@ pub(super) fn burnt_out_row_is_not_burning() {
     };
     let row = |until: i64| BurningPlace {
         fuel: Fuel::Timber,
-        area_m2: None,
         moisture_pct: 10.0,
         day: 5,
         until,

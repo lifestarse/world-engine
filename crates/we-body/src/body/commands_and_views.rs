@@ -77,8 +77,10 @@ impl Body {
         use we_contracts::scales::AidKind;
         match kind {
             AidKind::LegsUp => {
-                self.blood.legs_up = true;
-                true
+                self.lie_down_forced();
+                self.legs_till_s = self.t_s + crate::care::LEGS_UP_S;
+                self.blood.legs_up = self.posture.is_lying();
+                self.blood.legs_up
             }
             _ => {
                 let Some(id) = wound else { return false };
@@ -725,6 +727,11 @@ impl Body {
         exertion::max_force_n(caps.strength, self.profile.kg, 1.0, None)
     }
 
+    /// \[NEW\] What he pulls and holds with, as he is now, N.
+    pub fn force_n(&self, ctx: &StepCtx, p: &BodyParams) -> f64 {
+        self.force_of(&self.caps(ctx, p))
+    }
+
     /// \[NEW\] [right, left]: the hand can hold and work. An arm wound of severity 5, a tourniquet or a lost limb takes it
     /// away.
     pub fn hands_work(&self) -> [bool; 2] {
@@ -732,12 +739,17 @@ impl Body {
             .map(|a| !self.lost_parts.contains(&a) && crate::injury::arm_works(&self.wounds, a))
     }
 
-    /// \[NEW\] Takes a posture by his own will. False: unconscious or in water, nothing changed.
+    /// \[NEW\] Takes a posture by his own will. False: unconscious, in water, or an infant who would stand: nothing
+    /// changed.
     pub fn take_posture(&mut self, to: Posture) -> bool {
-        if !self.vit.conscious() || self.water.in_water {
+        let infant = to == Posture::Stand && !crate::locomotion::stands_at(self.profile.age);
+        if !self.vit.conscious() || self.water.in_water || infant {
             return false;
         }
         self.posture = to;
+        if !to.is_lying() {
+            self.legs_till_s = self.t_s;
+        }
         true
     }
 
@@ -1028,7 +1040,14 @@ impl Body {
         *e = e.max(block.clamp(0.0, 1.0));
     }
 
-    /// Fall asleep for 'minutes' (None = 8 h of the world day).
+    /// \[NEW\] Nobody sleeps on his feet: who falls asleep lies, on his back unless he lay already.
+    pub(crate) fn lie_down_to_sleep(&mut self) {
+        if !self.posture.is_lying() && !self.water.in_water {
+            self.posture = Posture::LieUp;
+        }
+    }
+
+    /// Fall asleep for 'minutes' (None = what his age needs, `sleep_need_min`).
     pub fn fall_asleep(
         &mut self,
         minutes: Option<f64>,
@@ -1039,8 +1058,9 @@ impl Body {
         if !self.vit.conscious() || self.asleep() {
             return;
         }
-        let m = minutes.unwrap_or(8.0 * ctx.day_min / 24.0);
+        let m = minutes.unwrap_or(crate::sleep::sleep_need_min(self.profile.age, ctx.day_min));
         self.needs.sleep = self.needs.sleep.apply_sleep(self.now_min(), m, quality);
+        self.lie_down_to_sleep();
         self.asleep_told = true;
         Sink {
             epoch: self.epoch,

@@ -9,11 +9,9 @@
 
 pub mod cataclysm;
 pub mod local;
-pub mod lru;
 pub mod physics;
 
 /// RNG domains owned by this crate (local hazards use the `checks` dice scope `Hazard`).
 pub const DOMAINS: &[we_core::rng::Domain] = &[cataclysm::DOMAIN];
 /// Event kinds this crate defines, with their audiences (ARCHITECTURE.md 11 item 10). It emits none of its own (we-sim reports hazards).
 pub const KIND_AUDIENCES: &[(&str, we_core::event::Audience)] = &[];
-

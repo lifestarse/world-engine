@@ -35,10 +35,8 @@ use we_sim::WorldState;
 /// derives the place of a dwelling that is not in the graph yet (`we_sim::hazards::home_place_id`).
 pub use we_sim::hazards::place_id;
 
-/// Floor area per resident of a dwelling, m2 \[unverified\]: historical one-room houses 4-8 m2 per head.
-pub const HOME_M2_PER_HEAD: f64 = 8.0;
-/// Least dwelling area, m2 \[unverified\].
-pub const HOME_MIN_M2: f64 = 12.0;
+/// Floor area per resident of a dwelling and the least of it: what heats a home reckons with the same.
+pub use we_sim::fires::{HOME_M2_PER_HEAD, HOME_MIN_M2};
 /// Workshop floor, m2 \[unverified\].
 pub const WORK_M2: f64 = 60.0;
 /// Street segment in front of the houses, m2 (30 m x 30 m) \[unverified\].
@@ -54,11 +52,7 @@ pub const FIELD_ROAD_M: f64 = 300.0;
 /// From the bank or the boat of who works on the water to the open water, m \[unverified\].
 pub const PIER_WATER_M: f64 = 5.0;
 
-/// Mean distance of two people somewhere on a square of this area, m (0.5214 of its side). The daily mode
-/// keeps no positions inside a place.
-pub(crate) fn mean_distance_m(area_m2: f64) -> f64 {
-    0.5214 * area_m2.max(0.0).sqrt()
-}
+pub(crate) use we_sim::senses::mean_distance_m;
 
 /// The graph of one site with its key index, as `site_graph` derived it at the last
 /// `Engine::refresh_places`.

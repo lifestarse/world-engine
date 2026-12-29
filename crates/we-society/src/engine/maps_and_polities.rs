@@ -44,9 +44,9 @@ impl SocietyEngine {
             let (lat, lon) = st.lat_lon(&w.surface, w.seed);
             settlements.push(Settlement {
                 settlement_id: id,
-                name: self.name(seed, lang, NameKind::Place, NameKey::site(id), || {
-                    format!("S{}-{}", st.cell, st.slot)
-                }),
+                name: self
+                    .name(seed, lang, NameKind::Place, NameKey::site(id))
+                    .unwrap_or_default(),
                 tier: tier_key(tier),
                 lat,
                 lon,
@@ -77,13 +77,14 @@ impl SocietyEngine {
             ids.sort_unstable();
             provinces.push(Province {
                 province_id: ProvinceId(p as u32),
-                name: self.name(
-                    seed,
-                    pr.lang,
-                    NameKind::Province,
-                    NameKey::province(ProvinceId(p as u32)),
-                    || format!("P{p}"),
-                ),
+                name: self
+                    .name(
+                        seed,
+                        pr.lang,
+                        NameKind::Province,
+                        NameKey::province(ProvinceId(p as u32)),
+                    )
+                    .unwrap_or_default(),
                 country_id: r.owner(total, p),
                 population: province_people[p],
                 settlement_ids: ids.iter().map(|i| r.site_id(*i as usize)).collect(),
@@ -99,9 +100,9 @@ impl SocietyEngine {
             let lang = geo.provs[st.cap as usize].lang;
             countries.push(Country {
                 country_id: id,
-                name: self.name(seed, lang, NameKind::State, NameKey::state(id), || {
-                    format!("C{sid}")
-                }),
+                name: self
+                    .name(seed, lang, NameKind::State, NameKey::state(id))
+                    .unwrap_or_default(),
                 capital_id: r.capital(sid),
                 population,
                 province_ids: st.mem.iter().map(|p| ProvinceId(*p)).collect(),
@@ -259,6 +260,7 @@ impl SocietyEngine {
             scripted_total,
             origin,
             space: space_lore(w, y),
+            climate: self.climate.clone(),
         })
     }
 
@@ -315,17 +317,6 @@ impl SocietyEngine {
     /// tech tier) and its own part A history on the shared cell grid; contact edges join provinces of
     /// different species that share or neighbour cells. The port map keeps showing the lead species'
     /// polities (other species are counted in its settlements by affinity).
-    pub fn try_coexistence(
-        &self,
-        h: &dyn PlanetHandle,
-        c: &PlanetConditions,
-        b: &Biosphere,
-        year: CosmicYear,
-        gifts: &[GiftKey],
-    ) -> Result<crate::coexist::Coexistence, SocietyError> {
-        self.coexistence_in(&self.tech, h, c, b, year, gifts)
-    }
-
     pub(super) fn coexistence_in(
         &self,
         tech: &TechConfig,
@@ -377,18 +368,7 @@ impl SocietyEngine {
         })
     }
 
-    /// political_map with its lore; errors instead of an empty map.
-    pub fn try_political_map(
-        &self,
-        h: &dyn PlanetHandle,
-        c: &PlanetConditions,
-        b: &Biosphere,
-        year: CosmicYear,
-        gifts: &[GiftKey],
-    ) -> Result<(PoliticalMap, MapLore), SocietyError> {
-        self.political_map_in(&self.tech, h, c, b, year, gifts)
-    }
-
+    /// The map of a year with its lore; errors instead of an empty map.
     pub(super) fn political_map_in(
         &self,
         tech: &TechConfig,
@@ -408,17 +388,6 @@ impl SocietyEngine {
     /// The yearly polity simulator of s04 B.3-B.4 grafted onto the part A history (s04 8.1): ownership,
     /// capitals and settlement people at 'year' come from the history the map is built from, and the
     /// returned world runs on from there with the full state model (economy, diplomacy, rulers).
-    pub fn try_polity_world(
-        &self,
-        h: &dyn PlanetHandle,
-        c: &PlanetConditions,
-        b: &Biosphere,
-        year: CosmicYear,
-        gifts: &[GiftKey],
-    ) -> Result<crate::world::PolityWorld, SocietyError> {
-        self.polity_world_in(&self.tech, h, c, b, year, gifts)
-    }
-
     pub(super) fn polity_world_in(
         &self,
         tech: &TechConfig,
@@ -440,7 +409,7 @@ impl SocietyEngine {
         self.polity_of(&w, y, self.lead(&w, y), None)
     }
 
-    /// The polity simulator grafted onto the history of 'w' at year 'y' (see try_polity_world) for the
+    /// The polity simulator grafted onto the history of 'w' at year 'y' (see polity_world_in) for the
     /// species 'lead' (index in the world's species), the one the map of that year is built on. 'people'
     /// replaces the history's settlement people (same order as the geo sites), e.g. a genesis map's
     /// anchored populations.
@@ -470,7 +439,7 @@ impl SocietyEngine {
             .alive()
             .map(|s| (s, hist.states[s as usize].cap))
             .collect();
-        let cfg = crate::polity::SimConfig::new(&geo, &w.surface, sp, w.seed, y);
+        let cfg = crate::polity::SimConfig::new(&geo, &w.surface, sp, w.seed);
         let people = people
             .filter(|p| p.len() == geo.sites.len())
             .unwrap_or_else(|| hist.settlement_people());
@@ -486,21 +455,10 @@ impl SocietyEngine {
     }
 
     /// \[NEW\] (requests we-world 3) the polity world of a genesis world: the same genesis world, history and
-    /// population anchor as try_genesis_map at 'home_year' (settlement people are the genesis map's), run
+    /// population anchor as genesis_map_in at 'home_year' (settlement people are the genesis map's), run
     /// on with the full state model (army, treasury, wars, alliances, laws). A genesis biosphere is
-    /// allowed here, unlike try_polity_world. Map country ids are history labels; find a map place's
+    /// allowed here, unlike polity_world_in. Map country ids are history labels; find a map place's
     /// state with PolityWorld::state_of(cell).
-    pub fn try_genesis_polity(
-        &self,
-        h: &dyn PlanetHandle,
-        c: &PlanetConditions,
-        b: &Biosphere,
-        spec: &GenesisSpec,
-        home_year: CosmicYear,
-    ) -> Result<crate::world::PolityWorld, SocietyError> {
-        self.genesis_polity_in(&self.tech, h, c, b, spec, home_year)
-    }
-
     pub(super) fn genesis_polity_in(
         &self,
         tech: &TechConfig,
@@ -590,19 +548,7 @@ impl SocietyEngine {
         Ok((w, sp))
     }
 
-    /// genesis_map: the same history as the home map, read at another year.
-    pub fn try_genesis_map(
-        &self,
-        h: &dyn PlanetHandle,
-        c: &PlanetConditions,
-        b: &Biosphere,
-        spec: &GenesisSpec,
-        home_year: CosmicYear,
-        year: CosmicYear,
-    ) -> Result<(PoliticalMap, MapLore), SocietyError> {
-        self.genesis_map_in(&self.tech, h, c, b, spec, home_year, year)
-    }
-
+    /// The same history as the home map, read at another year.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn genesis_map_in(
         &self,

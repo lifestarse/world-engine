@@ -557,7 +557,7 @@ pub(super) fn f10_a_newborn_is_named_and_built_from_its_parents() {
             conceived,
             due: at,
         });
-    let ev = crate::vital::births(&mut st, &or, site_a(), LocalDay(d), at);
+    let ev = crate::vital::births(&mut st, &or, site_a(), at);
     let (child, sex) = ev
         .iter()
         .find_map(|e| match e {
@@ -711,7 +711,8 @@ pub(super) fn wspec09_the_body_follows_the_weather_within_the_day() {
         }
         crate::daily::DailySystem::Bodies.run(&mut st, &or, site_a(), LocalDay(d), at);
         let s = st.sites.get(site_a()).expect("a");
-        let slices = crate::sky::shelter_slices(&or, s.lat, s.lon, len, at).expect("slices");
+        let slices =
+            crate::sky::shelter_slices(&or, s.lat, s.lon, len, at - len, at, true).expect("slices");
         let b = st
             .people
             .get(ids[0])
@@ -743,7 +744,7 @@ pub(super) fn wspec09_the_body_follows_the_weather_within_the_day() {
             from,
             to,
         }));
-        crate::sky::shelter_at(&or, 45.0, 10.0, len, at).and_then(|e| e.air_c)
+        crate::sky::shelter_at(&or, 45.0, 10.0, len, at, true).and_then(|e| e.air_c)
     };
     assert_eq!(mean(16.0), mean(40.0));
     // The body lived the hot hours: at the end of the day the room is still warmer than on the

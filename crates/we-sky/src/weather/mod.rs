@@ -14,6 +14,9 @@ pub mod storms;
 
 pub use climate::{ClimateColumns, ClimateMap};
 pub use clock::WeatherClock;
-pub use engine::{DayWeather, HourWeather, MonthWeather, PrecipKind, WeatherEngine, WeatherInput, WeatherPoint, WeatherState};
+pub use engine::{
+    DayWeather, HourWeather, MonthWeather, PrecipKind, Spell, SpellEnd, WeatherEngine,
+    WeatherInput, WeatherPoint, WeatherState,
+};
 pub use planet::{CalendarInfo, PlanetParams, WeatherCalendar};
 pub use storms::{StormId, StormKind, StormListing};

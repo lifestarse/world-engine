@@ -83,7 +83,9 @@ impl SoundEvent {
     /// The kind an observer can tell apart.
     pub fn kind(self) -> SoundKind {
         match self {
-            SoundEvent::Footsteps | SoundEvent::FootstepsQuiet | SoundEvent::Running => SoundKind::Footsteps,
+            SoundEvent::Footsteps | SoundEvent::FootstepsQuiet | SoundEvent::Running => {
+                SoundKind::Footsteps
+            }
             SoundEvent::RunningInWater | SoundEvent::Splash => SoundKind::Water,
             SoundEvent::WeaponClash => SoundKind::Struggle,
             SoundEvent::BodyFall => SoundKind::Crash,
@@ -149,7 +151,10 @@ impl BgKind {
     }
     /// A diffuse background record.
     pub fn diffuse(self) -> BgSound {
-        BgSound::Diffuse { kind: self.kind(), db: self.db() }
+        BgSound::Diffuse {
+            kind: self.kind(),
+            db: self.db(),
+        }
     }
 }
 
@@ -194,11 +199,17 @@ pub fn air_absorption_db_m(freq_hz: f64, air_c: f64, rh: f64, pressure_bar: f64)
     }
     let (p, tr) = (pressure_bar / P0_BAR, t / T0_K);
     // molar concentration of water vapour, %
-    let h = 100.0 * rh.clamp(0.0, 1.0) * math::powf(10.0, -6.8346 * math::powf(T_TRIPLE_K / t, 1.261) + 4.6151) / p;
+    let h = 100.0
+        * rh.clamp(0.0, 1.0)
+        * math::powf(10.0, -6.8346 * math::powf(T_TRIPLE_K / t, 1.261) + 4.6151)
+        / p;
     let fr_o = p * (24.0 + 4.04e4 * h * (0.02 + h) / (0.391 + h));
-    let fr_n = p * math::powf(tr, -0.5) * (9.0 + 280.0 * h * math::exp(-4.170 * (math::powf(tr, -1.0 / 3.0) - 1.0)));
+    let fr_n = p
+        * math::powf(tr, -0.5)
+        * (9.0 + 280.0 * h * math::exp(-4.170 * (math::powf(tr, -1.0 / 3.0) - 1.0)));
     let f2 = freq_hz * freq_hz;
-    let relax = 0.01275 * math::exp(-2239.1 / t) / (fr_o + f2 / fr_o) + 0.1068 * math::exp(-3352.0 / t) / (fr_n + f2 / fr_n);
+    let relax = 0.01275 * math::exp(-2239.1 / t) / (fr_o + f2 / fr_o)
+        + 0.1068 * math::exp(-3352.0 / t) / (fr_n + f2 / fr_n);
     8.686 * f2 * (1.84e-11 / p * math::sqrt(tr) + math::powf(tr, -2.5) * relax)
 }
 
@@ -212,7 +223,12 @@ pub fn level_at(db_1m: f64, d: f64, losses: f64, absorption_db_m: f64) -> f64 {
 
 /// Energy sum of levels above silence; empty -> silence.
 pub fn energy_sum(levels: &[f64]) -> f64 {
-    let s: f64 = math::sum_neumaier(levels.iter().filter(|l| **l > SILENCE && l.is_finite()).map(|l| math::powf(10.0, l / 10.0)));
+    let s: f64 = math::sum_neumaier(
+        levels
+            .iter()
+            .filter(|l| **l > SILENCE && l.is_finite())
+            .map(|l| math::powf(10.0, l / 10.0)),
+    );
     if s > 0.0 {
         10.0 * math::log10(s)
     } else {
@@ -222,15 +238,43 @@ pub fn energy_sum(levels: &[f64]) -> f64 {
 
 /// Background level at a position: the ambient floor plus every background source (point sources
 /// attenuated by distance and their path loss `loss(pos_of_source)`).
-pub fn background_db(bg: &[BgSound], at: Pos3, floor: Option<f64>, loss: &dyn Fn(Pos3) -> f64, absorption_db_m: f64) -> f64 {
+pub fn background_db(
+    bg: &[BgSound],
+    at: Pos3,
+    floor: Option<f64>,
+    loss: &dyn Fn(Pos3) -> f64,
+    absorption_db_m: f64,
+) -> f64 {
     let mut levels = vec![floor.unwrap_or(AMBIENT_DEFAULT_DB)];
     for b in bg {
         match b {
             BgSound::Diffuse { db, .. } => levels.push(*db),
-            BgSound::Point { db_1m, pos, .. } => levels.push(level_at(*db_1m, at.dist(*pos), loss(*pos), absorption_db_m)),
+            BgSound::Point { db_1m, pos, .. } => {
+                levels.push(level_at(*db_1m, at.dist(*pos), loss(*pos), absorption_db_m))
+            }
         }
     }
     energy_sum(&levels)
+}
+
+/// The way of a voice to one ear.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct VoicePath {
+    pub dist_m: f64,
+    /// Walls and water surfaces, dB.
+    pub losses_db: f64,
+    pub background_db: f64,
+    pub absorption_db_m: f64,
+    pub hearing_loss_db: f64,
+}
+
+/// The one hearing rule of speech, in a scene and outside: the level at the ear, dB, and what it is heard as.
+pub fn voice_at_ear(volume: Volume, p: &VoicePath) -> (f64, HearLevel) {
+    let sig = level_at(voice_db(volume), p.dist_m, p.losses_db, p.absorption_db_m);
+    (
+        sig,
+        hear_level(sig, p.background_db, p.hearing_loss_db, true),
+    )
 }
 
 /// The effective floor: background or the elevated hearing threshold.
@@ -282,8 +326,23 @@ pub fn medium_loss(a: Medium, b: Medium) -> f64 {
 
 /// Largest distance at which a source of `db_1m` is heard at `need` (doubling then 40 bisections).
 /// Bg 30, reference air: normal voice 60 dB -> words to 38.95 m, voice to 60.96 m; 78 dB -> words to 270.7 m.
-pub fn max_range(db_1m: f64, bg: f64, need: HearLevel, loss: f64, losses: f64, speech: bool, absorption_db_m: f64) -> f64 {
-    let reached = |d: f64| hear_level(level_at(db_1m, d, losses, absorption_db_m), bg, loss, speech) >= need;
+pub fn max_range(
+    db_1m: f64,
+    bg: f64,
+    need: HearLevel,
+    loss: f64,
+    losses: f64,
+    speech: bool,
+    absorption_db_m: f64,
+) -> f64 {
+    let reached = |d: f64| {
+        hear_level(
+            level_at(db_1m, d, losses, absorption_db_m),
+            bg,
+            loss,
+            speech,
+        ) >= need
+    };
     if !reached(1.0) {
         return 0.0;
     }
@@ -321,7 +380,20 @@ pub struct EngagedPair {
 pub fn battle_bg(pairs: &[EngagedPair]) -> Vec<BgSound> {
     pairs
         .iter()
-        .filter(|p| p.a.dist(p.b) <= p.reach_a.unwrap_or(FIST_REACH_M).max(p.reach_b.unwrap_or(FIST_REACH_M)))
-        .map(|p| BgSound::Point { kind: SoundKind::Struggle, db_1m: WEAPON_CLASH_DB, pos: Pos3::new(0.5 * (p.a.x + p.b.x), 0.5 * (p.a.y + p.b.y), 0.5 * (p.a.z + p.b.z)) })
+        .filter(|p| {
+            p.a.dist(p.b)
+                <= p.reach_a
+                    .unwrap_or(FIST_REACH_M)
+                    .max(p.reach_b.unwrap_or(FIST_REACH_M))
+        })
+        .map(|p| BgSound::Point {
+            kind: SoundKind::Struggle,
+            db_1m: WEAPON_CLASH_DB,
+            pos: Pos3::new(
+                0.5 * (p.a.x + p.b.x),
+                0.5 * (p.a.y + p.b.y),
+                0.5 * (p.a.z + p.b.z),
+            ),
+        })
         .collect()
 }

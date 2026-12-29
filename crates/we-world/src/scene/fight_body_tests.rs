@@ -30,7 +30,7 @@ fn two(kind: SceneKind) -> (Engine<MemStore>, SceneSpec, PersonId, PersonId) {
             .map(|(p, _)| p)
             .take(2)
             .collect();
-    let place = e.st.whereabouts.place_of(ActorId::Person(p[0])).unwrap();
+    let place = e.st.whereabouts.bound_for(ActorId::Person(p[0])).unwrap();
     crate::engine::put(&mut e.st, ActorId::Person(p[1]), place);
     let role = |p: PersonId, side: u64| CastRole {
         actor: ActorId::Person(p),

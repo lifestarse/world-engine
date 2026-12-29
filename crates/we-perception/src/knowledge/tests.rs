@@ -1348,7 +1348,7 @@ mod port_trait {
 
 mod bridge {
     use super::*;
-    use crate::knowledge::bridge::{learn_noticed, learn_percepts, SceneNoticed};
+    use crate::knowledge::bridge::{learn_percepts, SceneNoticed};
     use crate::senses::attention::Noticed;
     use we_contracts::perception::{Percept, PerceptSource, WhatKey};
     use we_contracts::scales::{BearingKey, PerceptFlag, PerceptLevel, SightLevel};
@@ -1423,8 +1423,18 @@ mod bridge {
                 place,
                 ..figure(5, SightLevel::Figure, BearingKey::Ahead)
             };
-            let keys =
-                learn_noticed(&mut l, a(1), &[p], &mut |_| Some("n1".to_string()), y(0.0)).unwrap();
+            let row = Noticed {
+                percept: p,
+                stale: false,
+            };
+            let keys = learn_percepts(
+                &mut l,
+                a(1),
+                &[row],
+                &mut |_| Some("n1".to_string()),
+                y(0.0),
+            )
+            .unwrap();
             assert!(keys.contains(&f("about.n1.seen")), "{keys:?}");
             l
         };
@@ -1441,7 +1451,7 @@ mod bridge {
             &mut l,
             a(1),
             &[Noticed {
-                percept: p.clone(),
+                percept: p,
                 stale: false,
             }],
             &mut |_| Some("n1".to_string()),
@@ -1449,11 +1459,6 @@ mod bridge {
         )
         .unwrap();
         assert!(keys.is_empty(), "{keys:?}");
-        assert!(
-            learn_noticed(&mut l, a(1), &[p], &mut |_| Some("n1".to_string()), y(0.0))
-                .unwrap()
-                .is_empty()
-        );
         assert!(l.belief(a(1), &f("about.n1.seen"), y(0.0)).is_none());
     }
 
@@ -1796,13 +1801,9 @@ fn minds_per_actor_are_lazy_and_seeded() {
 
 #[test]
 fn scene_end_passes_rumor_along_the_words_graph() {
-    use crate::glue::{heard_in_words, scene_end, PairInfo};
-    use std::collections::BTreeMap;
-    let lv: BTreeMap<ActorId, HearLevel> = [(a(2), HearLevel::Words), (a(3), HearLevel::Voice)]
-        .into_iter()
-        .collect();
-    let g = heard_in_words(&[(a(1), lv)]);
-    assert_eq!(g[&a(1)].iter().copied().collect::<Vec<_>>(), vec![a(2)]);
+    use crate::glue::{scene_end, PairInfo};
+    use std::collections::{BTreeMap, BTreeSet};
+    let g: BTreeMap<ActorId, BTreeSet<ActorId>> = [(a(1), BTreeSet::from([a(2)]))].into();
     let run = || {
         let mut l = led();
         for i in 0..6 {

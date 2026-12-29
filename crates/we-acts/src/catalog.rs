@@ -86,6 +86,10 @@ pub struct ClassDef {
     /// intimate contact).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact_offence: Option<OffenceKind>,
+    /// \[NEW\] Its going ('move_self') is no feat: who can walk arrives, without a roll (owner, 26 Dec 2026). What
+    /// stops him is refused with its reason (down, tired, cannot walk). Climbing and crawling are still rolled.
+    #[serde(default)]
+    pub plain: bool,
 }
 
 /// Parse a plan template: steps split on '>', each "prim", "prim()" or "prim(a, b=c)".
@@ -159,6 +163,7 @@ impl ClassDef {
             atus: Vec::new(),
             needs: Vec::new(),
             contact_offence: None,
+            plain: false,
         })
     }
     #[must_use]
@@ -200,6 +205,8 @@ pub fn parse_classes(tsv: &str, family: &FamilyId) -> Result<Vec<ClassDef>, Cata
         for flag in c.get(4).copied().unwrap_or("").split_whitespace() {
             if flag == "durative" {
                 def.durative = true;
+            } else if flag == "plain" {
+                def.plain = true;
             } else if let Some(n) = flag.strip_prefix("need:") {
                 def.needs.push(Need::parse(n)?);
             } else if let Some(a) = flag.strip_prefix("atus:") {
@@ -512,6 +519,7 @@ impl ActsCatalog {
         };
         for p in Prim::ALL {
             let mut def = ClassDef::new(p.key(), &core_id, p.key(), 1.0)?;
+            def.plain = p.key() == Prim::MoveSelf.key();
             def.atus = crate::timeuse::prim_atus(*p).to_vec();
             add(def)?;
         }

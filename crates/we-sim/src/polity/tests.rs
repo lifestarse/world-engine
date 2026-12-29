@@ -1,6 +1,7 @@
 //! Tests of country facts at a site: laws, owners, wars, musters, ranks, gear, casualties, stances, guards, tasks and gaps.
 
 use super::*;
+use we_contracts::scales::Sex;
 
 #[test]
 fn enlist_ranks_follow_we_society() {
@@ -8,8 +9,8 @@ fn enlist_ranks_follow_we_society() {
     assert_eq!(rank_of(R::Private), Rank::Private);
     assert_eq!(rank_of(R::Ten), Rank::Sergeant);
     assert_eq!(rank_of(R::Hundred), Rank::Captain);
-    let (_, lo, hi) = levy_rule(LevyWay::Levy);
-    assert!(lo >= 10.0 && hi > lo);
+    let (lo, hi) = levy_rule_of(LevyWay::Levy).age;
+    assert!(lo >= 10 && hi > lo);
 }
 
 /// The site takes the laws of its country from the facts; facts that do not know a law keep the
@@ -563,37 +564,21 @@ fn gaps(ev: &[SimEvent]) -> Vec<String> {
         .collect()
 }
 
-/// far-skip-rollup#15: however many years a skip has without facts, the log says from which year on, why,
-/// and until when; a second loss is told like the first.
+/// far-skip-rollup#15: however many years a skip has without facts, the log tells it once, with the reason.
 #[test]
-fn years_without_facts_are_one_range_with_their_reason() {
-    let (home, site) = (PolityId(1), crate::tests::site_a());
+fn years_without_facts_are_one_gap_with_their_reason() {
+    let home = PolityId(1);
     let or = history(&[(1, home, &[]), (5, home, &[]), (7, home, &[])], &[], 0.0);
     let (mut st, _) = men();
-    let seen: Vec<Vec<String>> = (1..8).map(|y| gaps(&year_step(&mut st, &or, y))).collect();
-    let lost = |y: i64| {
-        vec![format!(
-            "sim.polity.unavailable:{home:?} from {y}: nothing is recorded for the year"
-        )]
-    };
-    let found = |from: i64, to: i64| {
-        vec![format!(
-            "sim.polity.years_unavailable:{site:?}:{home:?}:{from}..{to}"
-        )]
-    };
+    let seen: Vec<String> = (1..8)
+        .flat_map(|y| gaps(&year_step(&mut st, &or, y)))
+        .collect();
     assert_eq!(
         seen,
-        [
-            vec![],
-            lost(2),
-            vec![],
-            vec![],
-            found(2, 5),
-            lost(6),
-            found(6, 7)
-        ]
+        [format!(
+            "sim.polity.unavailable:{home:?}: nothing is recorded for the year"
+        )]
     );
-    assert_eq!(st.sites.get(site).expect("a").polity_lost, None);
 }
 
 /// An oracle whose society refuses every question.
@@ -630,7 +615,7 @@ fn a_fault_of_the_society_is_named_in_the_gap() {
     let (day, at) = step_of(&st, 1);
     let want = [
         format!("sim.polity.owner_unavailable:{site:?}: {fault}"),
-        format!("sim.polity.unavailable:{:?} from 1: {fault}", PolityId(1)),
+        format!("sim.polity.unavailable:{:?}: {fault}", PolityId(1)),
     ];
     assert_eq!(gaps(&refresh(&mut st, &or, site, day, at)), want);
     assert!(
@@ -644,7 +629,7 @@ fn a_fault_of_the_society_is_named_in_the_gap() {
         ev.last().map(String::as_str),
         Some(
             format!(
-                "sim.polity.unavailable:{:?} from 1: the world has no polity oracle",
+                "sim.polity.unavailable:{:?}: the world has no polity oracle",
                 PolityId(1)
             )
             .as_str()
@@ -1778,7 +1763,7 @@ fn a_soldier_goes_to_the_camp_and_home() {
         st.whereabouts
             .relocate(ActorId::Person(pid), home, None, st.now);
     }
-    let places = |st: &WorldState| men.map(|p| st.whereabouts.place_of(ActorId::Person(p)));
+    let places = |st: &WorldState| men.map(|p| st.whereabouts.bound_for(ActorId::Person(p)));
     year_step(&mut st, &or, 1);
     assert_eq!(places(&st), [Some(PlaceId(70)); 2]);
     year_step(&mut st, &or, 2);

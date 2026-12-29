@@ -1,9 +1,8 @@
-//! Settlement card: the derived local economy and order of a settlement (s04 B.5), and the seasonal
-//! shapes of taxes and grain prices. Pure functions of the settlement's numbers and its state's condition.
+//! Settlement card: the derived local economy and order of a settlement (s04 B.5). Pure functions of the settlement's
+//! numbers and its state's condition.
 
 use crate::culture::Authority;
 use crate::geo::Reason;
-use crate::polity::POLITY_YEAR_STD_DAYS;
 use crate::rngx;
 use crate::DOM_PLACE;
 use serde::{Deserialize, Serialize};
@@ -210,103 +209,6 @@ pub fn guard_of(urban: u64, stability: f64) -> u64 {
     (urban as f64 * (0.004 + 0.004 * s)).floor() as u64
 }
 
-/// Harvest as a share of the planet's year after the LOCAL spring equinox. Reference: the harvest day 240
-/// of s04 B.5 against the equinox day 79 in a year of 365 days, (240 - 79) / 365.
-pub const HARVEST_PHASE: f64 = 0.441;
-/// Width of the tax peak after the harvest as a share of the planet's year (s04 B.5: 1.3 months of 12).
-pub const HARVEST_WIDTH: f64 = 1.3 / 12.0;
-
-/// The harvest as a share of the planet's year after the NORTHERN spring equinox; the southern spring comes
-/// half a year later.
-pub fn harvest_phase(north: bool) -> f64 {
-    if north {
-        HARVEST_PHASE
-    } else {
-        HARVEST_PHASE + 0.5
-    }
-}
-
-/// Monthly split of a yearly tax: weights 1 + 2.2 exp(-(circular distance to the harvest / width)^2) with
-/// the first harvest at 'peak_month' and one every 'season_months' (a year of the planet). Equal months
-/// without a harvest season, or when it is too short for months to show it. The last month takes the
-/// remainder so the sum is exact.
-pub fn monthly_tax(
-    year_tax: i64,
-    months: u32,
-    peak_month: Option<f64>,
-    season_months: f64,
-) -> Vec<i64> {
-    let months = months.max(1);
-    let w: Vec<f64> = (0..months)
-        .map(|m| match peak_month {
-            Some(peak) if season_months > 2.0 => {
-                let d = (f64::from(m) - peak).rem_euclid(season_months);
-                let d = d.min(season_months - d) / (HARVEST_WIDTH * season_months);
-                1.0 + 2.2 * math::exp(-d * d)
-            }
-            _ => 1.0,
-        })
-        .collect();
-    let sum: f64 = w.iter().sum();
-    let mut left = year_tax;
-    let mut out = Vec::with_capacity(w.len());
-    for x in &w[..w.len() - 1] {
-        let part = (year_tax as f64 * x / sum).floor() as i64;
-        left -= part;
-        out.push(part);
-    }
-    out.push(left);
-    out
-}
-
-/// Share of the planet's year since its northern spring equinox -> (grain price factor, food stock shift in
-/// months): x = cos(2 pi (phase - harvest)); price x (1 - 0.14 x); food + 0.6 x. No season (None): (1, 0).
-pub fn season(phase: Option<f64>, north: bool) -> (f64, f64) {
-    let Some(phase) = phase else {
-        return (1.0, 0.0);
-    };
-    let x = math::cos(2.0 * std::f64::consts::PI * (phase - harvest_phase(north)));
-    (1.0 - 0.14 * x, 0.6 * x)
-}
-
-/// Market day: (d + phase7) % 7 == 0 with a per-settlement phase.
-pub fn market_day(seed: u64, id: u32, day: u32) -> bool {
-    let phase7 = (rngx::u(seed, DOM_PLACE, ("market", id)) * 7.0) as u32;
-    (day + phase7).is_multiple_of(7)
-}
-
-/// Crime incidents of one local day, 'days_per_year' of them in a polity year: Poisson(rate =
-/// crime_per_1000_y * max(urban, 1) / 1000 / days_per_year) by Knuth's product method. The cap of 30 on the
-/// rate and of 201 on the count is per standard day: a longer day is drawn in parts of at most that length.
-pub fn crimes_on(
-    seed: u64,
-    id: u32,
-    year: i64,
-    day: u32,
-    crime_per_1000_y: f64,
-    urban: u64,
-    days_per_year: f64,
-) -> u32 {
-    // At least one day row a polity year, however long the day.
-    let days = days_per_year.max(1.0);
-    let parts = (POLITY_YEAR_STD_DAYS / days - 1e-9).ceil().max(1.0) as u32;
-    let rate =
-        (crime_per_1000_y * (urban.max(1)) as f64 / 1000.0 / days / f64::from(parts)).min(30.0);
-    let limit = math::exp(-rate);
-    let k = rngx::key(seed, DOM_PLACE, ("day", id, year, day));
-    let draw = |part: u32| {
-        let mut p = 1.0;
-        for n in 0..=200u32 {
-            p *= rngx::unit(k, u64::from(id), u64::from(part * 1000 + n));
-            if p <= limit {
-                return n;
-            }
-        }
-        201
-    };
-    (0..parts).map(draw).sum()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,64 +336,5 @@ mod tests {
                 .all(|c| !cold.crafts.contains(c))
                 && cold.crafts.contains(&"millers")
         );
-    }
-
-    #[test]
-    fn seasons() {
-        // The Earth's year from 1 January: harvests in the months 7.9 (north) and 1.9 (south).
-        for (tax, peak) in [(1000, 7.9), (999_983, 1.9), (0, 7.9)] {
-            let m = monthly_tax(tax, 12, Some(peak), 12.0);
-            assert_eq!((m.len(), m.iter().sum::<i64>()), (12, tax));
-            if tax > 100 {
-                assert_eq!(
-                    (0..12).max_by_key(|i| m[*i]).unwrap(),
-                    if peak > 6.0 { 8 } else { 2 }
-                );
-            }
-        }
-        // A planet with five-month years has a harvest every five months; without seasons all months are equal.
-        let m = monthly_tax(1_000_000, 15, Some(2.0), 5.0);
-        assert_eq!(m.iter().sum::<i64>(), 1_000_000);
-        assert!(
-            [2, 7, 12]
-                .iter()
-                .all(|p| m[*p] > 2 * m[*p - 2] && (m[*p] - m[2]).abs() <= 1),
-            "{m:?}"
-        );
-        for flat in [
-            monthly_tax(1200, 8, None, 8.0),
-            monthly_tax(1200, 8, Some(0.3), 1.0),
-        ] {
-            assert_eq!(flat, vec![150; 8]);
-        }
-        assert_eq!(monthly_tax(77, 1, None, 1.0), vec![77]);
-        // Reference: day 240 of the Earth's year lies 161 days after its equinox.
-        let day = |d: f64| Some(((d - 79.0) / 365.0).rem_euclid(1.0));
-        assert!(
-            (season(day(240.0), true).0 - 0.86).abs() < 1e-5
-                && season(day(240.0 + 182.0), true).0 > 1.13
-        );
-        // The south harvests half a year later, and a planet without seasons has none.
-        let (n, s) = (
-            season(Some(HARVEST_PHASE), true),
-            season(Some(HARVEST_PHASE + 0.5), false),
-        );
-        assert!(
-            (n.0 - s.0).abs() < 1e-9
-                && (n.1 - 0.6).abs() < 1e-9
-                && (season(Some(HARVEST_PHASE), false).1 + 0.6).abs() < 1e-9
-        );
-        assert_eq!(season(None, true), (1.0, 0.0));
-        assert_eq!((0..70).filter(|d| market_day(3, 5, *d)).count(), 10);
-        // The crimes of a year do not depend on the length of the day.
-        for days in [365u32, 800, 20, 1] {
-            let total: u32 = (0..days)
-                .map(|d| crimes_on(3, 5, 1200, d, 6.0, 12_000, f64::from(days)))
-                .sum();
-            assert!(
-                (40..110).contains(&total),
-                "about 72 crimes a year of {days} days, got {total}"
-            );
-        }
     }
 }

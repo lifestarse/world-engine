@@ -119,6 +119,26 @@ pub struct Site {
     pub ecc_k: f64,
 }
 
+/// \[NEW\] Which end of the climate a spell is taken from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SpellEnd {
+    Hot,
+    Cold,
+}
+
+/// \[NEW\] The air of a rare spell of days at a point (`WeatherEngine::spell`).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Spell {
+    /// Mean of the spell, C.
+    pub mean_c: f64,
+    /// Half of the range between day and night, K.
+    pub swing_k: f64,
+    /// Relative humidity at the mean of the day, 0..=1.
+    pub rh: f64,
+    pub wind_m_s: f64,
+    pub pressure_hpa: f64,
+}
+
 /// Precipitation type. [NEW] (p4 8)
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

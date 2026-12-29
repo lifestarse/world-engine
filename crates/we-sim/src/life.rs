@@ -11,9 +11,9 @@ use crate::vital::{FERTILE_FROM_Y, FERTILE_TO_Y};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use we_body::profile::{population_params, PopulationParams, FOOD_MAX};
-use we_contracts::genesis::TechTier;
+use we_contracts::genesis::{can_use_fire, TechTier};
 use we_contracts::keys::{SpeciesId, HUMAN_SPECIES};
-use we_contracts::scales::Sex;
+use we_contracts::scales::{Habitat, Sex};
 use we_contracts::world::SpeciesProfile;
 use we_core::gap::Gap;
 use we_core::id::{PersonId, SiteId, WorldSeed};
@@ -45,6 +45,8 @@ pub struct PersonKind {
     pub heat_shift_c: f64,
     /// Every body of the species bears (Hermaphrodite, Unisex, Swarm, Colony).
     pub one_sex: bool,
+    /// \[NEW\] The people make fire: their homes can have a hearth.
+    pub fire: bool,
 }
 
 impl PersonKind {
@@ -54,6 +56,7 @@ impl PersonKind {
             mass_k: 1.0,
             heat_shift_c: 0.0,
             one_sex: false,
+            fire: true,
         }
     }
 
@@ -66,6 +69,16 @@ impl PersonKind {
             mass_k: p.mass_kg / TEMPLATE.0,
             heat_shift_c: (p.t_max_c - TEMPLATE.1).max(0.0),
             one_sex: profile_sexes(p).len() == 1,
+            fire: p.fire && p.habitat != Habitat::Water,
+        }
+    }
+
+    /// \[NEW\] The same people in an air with this much oxygen: where no flame lives nobody makes fire.
+    #[must_use]
+    pub fn in_air(self, o2_bar: f64) -> PersonKind {
+        PersonKind {
+            fire: can_use_fire(self.fire, Habitat::Land, o2_bar),
+            ..self
         }
     }
 

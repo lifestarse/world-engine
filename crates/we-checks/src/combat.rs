@@ -119,6 +119,9 @@ fn bandage_factor(d: Degree) -> f64 {
     }
 }
 
+/// \[NEW\] Core temperature taken as death by heat at once, C (survival above about 43 C is rare). [unverified]
+pub const HEAT_DEATH_C: f64 = 43.0;
+
 /// What a bandage multiplies the bleeding of a wound of `severity` by: `bandage_factor` of the surgery
 /// check degree, for severity 5 not below `BANDAGE_FLOOR_SEV5` (s06 3.13 aid). The one rule for every
 /// bandage, on a body and on a sheet.

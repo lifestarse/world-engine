@@ -54,7 +54,7 @@ pub(super) fn a_year_with_the_wrong_tech_is_followed_by_the_next_year() {
         initial: TechTier::Bronze,
         changes: vec![(second, TechTier::Neolithic)],
     };
-    let society = SocietyEngine::new(cfg.tech.clone(), world_names());
+    let society = SocietyEngine::new(world_names());
     let want = SocietyFault::TechMismatch {
         want: spec.tech,
         have: TechTier::Neolithic,
@@ -217,13 +217,7 @@ pub(super) fn a_species_of_a_later_life_epoch_is_not_refused_at_the_first_year()
         species: Some(id),
         ..neolithic()
     };
-    match first_home(
-        model,
-        &life,
-        SocietyEngine::new(cfg.tech.clone(), world_names()),
-        &spec,
-        &cfg,
-    ) {
+    match first_home(model, &life, SocietyEngine::new(world_names()), &spec, &cfg) {
         Ok(d) => assert_eq!((d.attempts, d.species), (2, Some(id))),
         // The species is there in the second year, but it may have no home.
         Err(GenesisError::NoSuitablePlace { tries, .. }) => assert_eq!(tries, 2),
@@ -262,7 +256,7 @@ pub(super) fn a_sex_the_lead_of_a_later_life_epoch_has_is_not_refused_at_the_fir
         first_home_with(
             model,
             &life,
-            SocietyEngine::new(cfg.tech.clone(), world_names()),
+            SocietyEngine::new(world_names()),
             spec,
             cfg,
             natives,
@@ -457,7 +451,7 @@ pub(super) fn world_of(
     first_home_with(
         model,
         &life,
-        SocietyEngine::new(cfg.tech.clone(), world_names()),
+        SocietyEngine::new(world_names()),
         spec,
         cfg,
         only,
@@ -1234,13 +1228,27 @@ pub(super) fn an_elder_of_the_house_lives_in_it() {
     assert!(elders > 0);
 }
 
+/// The facts of one country by year.
+struct Lived(BTreeMap<i64, PolityFacts>);
+impl we_sim::PolityOracle for Lived {
+    fn facts(&self, _polity: PolityId, year: i64) -> Result<PolityFacts, PolityUnavailable> {
+        self.0
+            .get(&year)
+            .cloned()
+            .ok_or(PolityUnavailable::NotRecorded)
+    }
+    fn site_guard(&self, _site: SiteId, _year: i64) -> Result<u64, PolityUnavailable> {
+        Err(PolityUnavailable::NotRecorded)
+    }
+}
+
 /// persons T6: the bodies of a household are those of the food its people grew up with, whenever somebody first sees it.
 #[test]
 pub(super) fn a_resident_has_one_body_whenever_he_is_seen() {
     use we_contracts::world_acts::LevyWay;
     let (mut st, mut or, _) = unseen(0);
     let (start, country) = (st.now, PolityId(1));
-    let mut lived = we_sim::society::PolityTimeline::new();
+    let mut lived = BTreeMap::new();
     for (year, food) in [(start.year(), 4.0), (start.year() + 1, 0.0)] {
         let none = BTreeSet::new;
         lived.insert(
@@ -1259,7 +1267,7 @@ pub(super) fn a_resident_has_one_body_whenever_he_is_seen() {
             },
         );
     }
-    or.polity = Some(Arc::new(lived));
+    or.polity = Some(Arc::new(Lived(lived)));
     st.sites.get_mut(BARE_SITE).unwrap().polity = Some(country);
     let later = start.saturating_add(we_core::time::Span::minutes(
         we_core::time::MINUTES_PER_YEAR + 60,

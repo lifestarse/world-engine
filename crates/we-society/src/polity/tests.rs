@@ -1,4 +1,4 @@
-//! Tests of the polity simulator: invariants, determinism, decisions, wars, secession, capitals, dynasties, prices and generated names.
+//! Tests of the polity simulator: invariants, determinism, decisions, wars, secession, capitals, dynasties and prices.
 
 use super::states_and_rulers::feed_year;
 use super::*;
@@ -6,18 +6,7 @@ use crate::geo::tests::geo;
 
 pub(crate) fn sim(tier: TechTier) -> PolitySim {
     let (s, g) = geo(tier);
-    let cfg = SimConfig::new(&g, &s, &Species::human(), 5, 1000);
-    PolitySim::genesis(Arc::new(g), cfg, 1000)
-}
-
-/// The medieval simulator on the test planet with other conditions.
-pub(crate) fn sim_on(change: impl FnOnce(&mut we_contracts::world::PlanetConditions)) -> PolitySim {
-    let h = crate::engine::tests::handle();
-    let mut c = crate::engine::tests::conditions(&h);
-    change(&mut c);
-    let s = Surface::from_handle(&h, &c).unwrap();
-    let g = PolityGeo::build(&s, 5, &Species::human(), TechTier::Medieval);
-    let cfg = SimConfig::new(&g, &s, &Species::human(), 5, 1000);
+    let cfg = SimConfig::new(&g, &s, &Species::human(), 5);
     PolitySim::genesis(Arc::new(g), cfg, 1000)
 }
 
@@ -34,7 +23,6 @@ fn fire_follows_the_oxygen_of_the_planet() {
             },
             &Species::cave(),
             5,
-            0,
         )
         .fire
     };
@@ -272,7 +260,7 @@ fn py_new_capital_grows_gradually() {
 #[test]
 fn from_owners_splits_exclaves_and_keeps_people() {
     let (sf, g) = geo(TechTier::Medieval);
-    let cfg = SimConfig::new(&g, &sf, &Species::human(), 5, 500);
+    let cfg = SimConfig::new(&g, &sf, &Species::human(), 5);
     let n = g.provs.len();
     // two labels in a checker pattern: almost every label is disconnected.
     let owners: Vec<Option<u32>> = (0..n).map(|p| Some((p % 2) as u32)).collect();
@@ -523,16 +511,6 @@ fn trade_prices_react_to_famine_and_war_and_treasuries_are_capped() {
     let w = crate::world::PolityWorld::new(s.clone());
     let site = s.state(s.alive()[0]).unwrap().capital;
     assert!(w.settlement(site).unwrap().card.prices.grain > 0.0);
-    let sc = w.state_card(s.alive()[0]).unwrap();
-    assert!(!sc.currency_name.is_empty());
-}
-
-#[test]
-fn make_name_is_stable() {
-    let a = make_name(7, 1, "state", 3);
-    assert_eq!(a, make_name(7, 1, "state", 3));
-    assert!(a.chars().next().unwrap().is_uppercase());
-    assert!(a.len() >= 3);
 }
 
 // ---- What persons and catastrophes bring to a country (`PolityYearInput`).

@@ -591,60 +591,21 @@ pub(super) fn creature_reactions_follow_the_rule_order() {
         i.eats_humans = true;
     });
     assert_eq!(
-        creatures::react(&s, deer, man, None),
+        creatures::react(&s, deer, man),
         Some(Reaction::Flee),
         "inside the flight distance"
     );
-    assert_eq!(
-        creatures::react(&s, far_deer, man, None),
-        Some(Reaction::Stay)
-    );
-    assert_eq!(
-        creatures::react(&s, far_deer, man, Some("throw")),
-        Some(Reaction::Flee),
-        "touched"
-    );
-    assert_eq!(creatures::react(&s, dog, man, None), Some(Reaction::Stay));
-    assert_eq!(
-        creatures::react(&s, dog, man, Some("ingest")),
-        Some(Reaction::Eat),
-        "a tame one eats what it is given"
-    );
-    assert_eq!(
-        creatures::react(&s, wolf, man, None),
-        Some(Reaction::Attack)
-    );
-    assert_eq!(
-        creatures::react(&s, wolf, man, Some("place")),
-        Some(Reaction::Eat),
-        "a hungry one takes the food"
-    );
-    assert_eq!(
-        creatures::react(&s, fed_wolf, man, None),
-        Some(Reaction::Stay)
-    );
-    assert_eq!(creatures::react(&s, man, man, None), None);
-    // the port moves a fleeing creature by speed x step and marks it
-    let call = PortCall {
-        patient: Target::Actor(deer),
-        primitive: Primitive::Prim("grasp".into()),
-        ..Default::default()
-    };
-    let r = reg().call_port(&mut s, man, PortId::CreatureReact, &call);
-    assert!(r.ok);
-    assert_eq!(r.data["reaction"], Reaction::Flee.code());
-    let d = s.dist(deer, man).unwrap();
-    assert!(
-        d > 3.0 && s.pos(deer).unwrap().x <= s.side_m,
-        "moved away and clamped: {d}"
-    );
-    assert!(s.actors[&deer].beast.as_ref().unwrap().fled);
+    assert_eq!(creatures::react(&s, far_deer, man), Some(Reaction::Stay));
+    assert_eq!(creatures::react(&s, dog, man), Some(Reaction::Stay));
+    assert_eq!(creatures::react(&s, wolf, man), Some(Reaction::Attack));
+    assert_eq!(creatures::react(&s, fed_wolf, man), Some(Reaction::Stay));
+    assert_eq!(creatures::react(&s, man, man), None);
     assert_eq!(
         creatures::creatures_near(&s, man).first().map(|x| x.0),
         Some(dog)
     );
     assert!(creatures::set_creature(&mut s, wolf, |i| i.full_min = i64::MAX));
-    assert_eq!(creatures::react(&s, wolf, man, None), Some(Reaction::Stay));
+    assert_eq!(creatures::react(&s, wolf, man), Some(Reaction::Stay));
     assert!(!creatures::set_creature(&mut s, man, |_| {}));
     // the hungry wolf is reported once to the host
     creatures::set_creature(&mut s, wolf, |i| i.full_min = 0);

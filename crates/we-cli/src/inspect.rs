@@ -467,11 +467,7 @@ fn person_view<S: EventStore>(e: &Engine<S>, id: PersonId) -> Result<Value, Insp
         .life_stage(id)
         .ok_or_else(|| not_found("person", person_text(id)))?;
     let age = p.core.lived_years(e.now());
-    let place = g
-        .state()
-        .whereabouts
-        .place_of(ActorId::Person(id))
-        .map(|pl| pl.to_string());
+    let place = g.where_now(id).map(|pl| pl.to_string());
     let remains = p.ext.remains.and_then(|item| {
         let it = g.state().items.get(item)?;
         Some(matter_row(e, it, it.lump.as_ref()?))

@@ -60,15 +60,13 @@ pub fn env() -> EnvPoint {
     }
 }
 
-/// The physics and the sunlight (W/m2) of the fixtures: those of a world without a planet.
-pub fn place() -> (PlacePhysics, f64) {
-    let bare = BarePlace::default();
-    (bare.physics, bare.sun_w_m2)
+/// The physics of the fixtures: those of a world without a planet.
+pub fn place() -> PlacePhysics {
+    BarePlace::default().physics
 }
 
 /// An outdoor 20 m scene with moments of 6 s and the standard env.
 pub fn scene(key: &str) -> Scene {
-    let (air, sun) = place();
     let mut s = Scene::new(
         SEED,
         key,
@@ -77,8 +75,7 @@ pub fn scene(key: &str) -> Scene {
         start(),
         6.0,
         20.0,
-        &air,
-        sun,
+        &place(),
     );
     s.env = Some(env());
     s.outside = Some(env());
@@ -87,7 +84,6 @@ pub fn scene(key: &str) -> Scene {
 
 /// The same indoors (a 6 m room).
 pub fn room(key: &str) -> Scene {
-    let (air, sun) = place();
     let mut s = Scene::new(
         SEED,
         key,
@@ -96,8 +92,7 @@ pub fn room(key: &str) -> Scene {
         start(),
         6.0,
         6.0,
-        &air,
-        sun,
+        &place(),
     );
     let mut e = env();
     e.indoors = true;
@@ -113,7 +108,15 @@ pub fn room(key: &str) -> Scene {
 
 pub fn add(s: &mut Scene, n: u64, x: f64, y: f64) -> ActorId {
     let id = pid(n);
-    s.actors.insert(id, SceneActor::person(id, Xy::new(x, y)));
+    let mut a = SceneActor::person(id, Xy::new(x, y));
+    a.clothing = we_contracts::body::Clothing {
+        clo: 1.0,
+        hold_kg: 1.5,
+        dry_kg: 1.5,
+        worn: true,
+        ..Default::default()
+    };
+    s.actors.insert(id, a);
     id
 }
 

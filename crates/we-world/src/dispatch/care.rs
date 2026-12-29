@@ -2,9 +2,7 @@
 //! use, after the hands they need are free.
 
 use super::*;
-use we_contracts::effect::Effect;
-use we_contracts::items::ItemAt;
-use we_contracts::scales::{AidKind, PersonSlot, PlaceSlot, Role};
+use we_contracts::scales::Role;
 use we_sim::action::{BANDAGE, PRESS, TEND};
 
 /// The classes of these rows stand in no catalogue: only a row of the menu carries one.
@@ -61,7 +59,7 @@ impl<S: EventStore> Engine<S> {
             TOURNIQUET => TOURNIQUET,
             PRESS => PRESS,
             // To care for somebody is to do what his state asks for, as anybody beside him does.
-            TEND => self.care_he_needs(person, patient),
+            TEND => we_sim::care::help_verb(&self.st, person, patient, now),
             _ => return None,
         };
         let hands = match verb {
@@ -80,64 +78,29 @@ impl<S: EventStore> Engine<S> {
                 }),
             _ => 1,
         };
-        self.empty_hands(person, hands, now);
+        self.empty_hands(person, hands);
         let target = who.map(|p| TargetRef::Actor(ActorId::Person(p)));
-        let run = self.run_verb(person, verb, target, None);
+        let run = self.run_world_verb(person, &VerbAsk::of(verb, target));
         let minutes = run.minutes;
         if let (true, Some(p), Some(s)) = (run.done, who, self.sessions.get_mut(&c)) {
             // He sees what becomes of him meanwhile (`watch_the_cared_for`).
             s.tending = Some((p, now.minute().0.saturating_add(minutes)));
         }
-        self.emit(WorldEvent::Acted {
-            person,
-            verb: verb.to_string(),
-            done: run.done,
-            minutes: u32::try_from(minutes).unwrap_or(u32::MAX),
-        });
         Some(FreeRun {
             done: run.done,
             going: false,
             minutes,
             seconds: minutes as f64 * 60.0,
             verb: verb.to_string(),
-            feel: match (run.done, run.refusal) {
-                (true, _) => Feel::Done,
-                // It was tried and did not come off.
-                (false, None | Some(RefuseReason::ContestLost)) => Feel::Partial,
-                (false, Some(_)) => Feel::Refused,
-            },
+            feel: run.feel(),
             refusal: run.refusal,
             degree: run.degree,
             by_leave: false,
         })
     }
 
-    /// What somebody beside `patient` does for him: cloth on the wound that bleeds, else the hands on it; who does not
-    /// bleed is laid well and watched.
-    fn care_he_needs(&self, person: PersonId, patient: PersonId) -> &'static str {
-        let Some(b) = self.st.people.get(patient).and_then(|p| p.body.as_ref()) else {
-            return TEND;
-        };
-        if !b.wounds.iter().any(we_body::bleeding::bleeding_active) {
-            return TEND;
-        }
-        // A dressed wound that still bleeds is only pressed.
-        let bare = b.aid_target(AidKind::Bandage).is_some_and(|id| {
-            b.wounds
-                .iter()
-                .any(|w| w.id == id && we_body::bleeding::bleeding_active(w))
-        });
-        if bare && we_sim::ports::has_bandage_in_reach(&self.st, ActorId::Person(person)) {
-            BANDAGE
-        } else {
-            PRESS
-        }
-    }
-
-    /// Frees so many of his hands: a thing goes back where it is carried, and what is carried in the hands alone (a
-    /// staff) is laid down where he stands. The cloth for the wound stays in the hand.
-    fn empty_hands(&mut self, person: PersonId, want: u8, at: Instant) {
-        let me = ActorId::Person(person);
+    /// Frees so many of his hands (`we_sim::gear::out_of_hands`). The cloth for the wound stays in the hand.
+    fn empty_hands(&mut self, person: PersonId, want: u8) {
         let works = self
             .st
             .people
@@ -149,40 +112,10 @@ impl<S: EventStore> Engine<S> {
             we_sim::ports::BANDAGE_SPECS.contains(&spec)
                 || we_sim::ports::TOURNIQUET_SPECS.contains(&spec)
         };
-        let held: Vec<(ItemId, Option<PersonSlot>)> = self
-            .st
-            .items
-            .on(me)
-            .into_iter()
-            .filter(|i| {
-                i.at.in_hand_of(me) && !self.st.attached.contains(&i.id) && !serves(i.spec.as_str())
-            })
-            .map(|i| {
-                let spec = i.spec.as_str();
-                let slot = we_sim::gear::stow_slot(spec, i.kind)
-                    .filter(|s| *s != PersonSlot::Bag || !we_sim::gear::too_big_for_bag(spec));
-                (i.id, slot)
-            })
-            .collect();
-        for (item, slot) in held {
-            if we_sim::gear::hands_free(&self.st, person, works, None) >= want {
-                return;
-            }
-            if let Some(slot) = slot {
-                let to = ItemAt::Person { holder: me, slot };
-                if self.apply_one(Effect::ItemMoved { item, to }, at) {
-                    continue;
-                }
-            }
-            let Some(holder) = self.st.whereabouts.place_of(me) else {
-                return;
-            };
-            let to = ItemAt::Place {
-                slot: PlaceSlot::Place,
-                holder,
-                pos: None,
-            };
-            self.apply_one(Effect::ItemMoved { item, to }, at);
-        }
+        let short = want.saturating_sub(we_sim::gear::hands_free(&self.st, person, works, None));
+        let here = we_sim::agents::where_at(&self.st, person, self.st.now);
+        let idle =
+            we_sim::gear::out_of_hands(&self.st, person, short, here, |i| serves(i.spec.as_str()));
+        self.stow(idle);
     }
 }

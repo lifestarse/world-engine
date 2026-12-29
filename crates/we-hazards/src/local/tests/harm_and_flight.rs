@@ -1059,7 +1059,6 @@ pub(super) fn wrecked_room_displaces_and_wrecked_yard_does_not() {
             id,
             BurningPlace {
                 fuel: Fuel::Timber,
-                area_m2: None,
                 moisture_pct: 10.0,
                 day: 5,
                 until: 6 * 1440,

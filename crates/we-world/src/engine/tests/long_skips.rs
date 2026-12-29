@@ -532,6 +532,21 @@ pub(super) fn a_long_skip_over_the_catch_up_horizon_still_folds() {
     assert!((19..=61).contains(&folded[0]), "{folded:?}");
 }
 
+/// Days are lived one by one only as long as there are not too many of them: on a planet with a short day a skip is far
+/// after 800 local days, and a day of half a standard one or longer changes nothing.
+#[test]
+pub(super) fn a_skip_of_many_short_days_is_far() {
+    let mut e = bare(74, 4);
+    let site = e.info.home_site;
+    assert_eq!(e.or.cfg.max_catchup_days, 400);
+    for (day_min, most_days) in [(1440, 400), (720, 400), (360, 200), (60, 33)] {
+        e.st.sites.get_mut(site).expect("home site").local_day =
+            we_sim::time::SiteDay::unit(day_min, 0.0);
+        assert!(!e.is_far(Span::std_days(most_days)), "{day_min}");
+        assert!(e.is_far(Span::std_days(most_days + 1)), "{day_min}");
+    }
+}
+
 /// DECISIONS 60: nobody is stepped during a skip, so at its end everybody stands where the hour has him: a worker of
 /// the day shift who was in the field when it began is at home at three in the night and at work at noon of a
 /// workday, and the attendance of that shift is not judged. A soldier and a prisoner stay where they are.
@@ -580,7 +595,7 @@ pub(super) fn after_a_skip_people_stand_where_the_hour_has_them() {
                 .as_ref()
                 .filter(|j| on_shift(j, &cal, lt.day, lt.minute, lt.day_minutes));
             let work = job.and_then(|j| j.place).filter(|w| *w != home);
-            let stands = e.st.whereabouts.place_of(ActorId::Person(pid));
+            let stands = e.st.whereabouts.bound_for(ActorId::Person(pid));
             if let Some(work) = work.filter(|_| !e.cannot_walk(ActorId::Person(pid), end)) {
                 assert_eq!(
                     stands,
@@ -631,7 +646,7 @@ pub(super) fn after_a_skip_people_stand_where_the_hour_has_them() {
         e.seat_by_schedule(from);
         for pid in [soldier, prisoner] {
             assert_eq!(
-                e.st.whereabouts.place_of(ActorId::Person(pid)),
+                e.st.whereabouts.bound_for(ActorId::Person(pid)),
                 Some(field),
                 "{pid:?} stays"
             );
@@ -713,7 +728,7 @@ pub(super) fn a_link_gap_names_its_link() {
     let spec = SceneSpec {
         key: SceneKey::new("t.gaps").expect("key"),
         kind: SceneKind::Daily,
-        place: e.st.whereabouts.place_of(head).expect("placed"),
+        place: e.st.whereabouts.bound_for(head).expect("placed"),
         start: e.st.now,
         step: Span::seconds(6),
         cast: vec![CastRole {

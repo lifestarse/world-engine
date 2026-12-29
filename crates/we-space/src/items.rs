@@ -48,6 +48,9 @@ pub const CAPACITY_L: &[(&str, f64)] = &[
     ("bucket", 10.0),
     ("kettle", 1.5),
     ("crock", 2.0),
+    ("clay_pot", 3.0),
+    ("jar", 20.0),
+    ("tub", 40.0),
 ];
 
 pub fn mass_of(spec: &str) -> Option<(f64, ItemSize)> {

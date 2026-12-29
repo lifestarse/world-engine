@@ -120,6 +120,19 @@ pub enum SimEvent {
     },
     /// A dwelling became uninhabitable.
     Displaced { who: PersonId, cause: String },
+    /// \[NEW\] The people of a site were told of a hazard (`wide::tell`): one row for each piece of news. Who saw it, who
+    /// heard of it and who does not know it is in their minds, under this fact.
+    HazardTold {
+        site: SiteId,
+        fact: we_contracts::keys::FactId,
+    },
+    /// \[NEW\] Somebody got out of a burning building alive.
+    OutOfFire {
+        who: PersonId,
+        from: PlaceId,
+        to: PlaceId,
+        at: Instant,
+    },
     /// A hazard hit a home (w1 3.28).
     HomeDamaged {
         site: SiteId,
@@ -146,6 +159,12 @@ pub enum SimEvent {
         place: String,
         goods: Vec<String>,
         cause: String,
+    },
+    /// \[NEW\] A shift brought forth so many pieces of a ware; of food it says 1.
+    Made {
+        who: PersonId,
+        spec: String,
+        count: u32,
     },
     /// \[NEW\] A flood wetted `n` things that were dry. `place` is "{PlaceId:?}".
     ThingsWet { site: SiteId, place: String, n: u32 },
@@ -176,12 +195,6 @@ pub enum SimEvent {
     Offence { case: u32, actor: PersonId },
     /// Missing data, reported once.
     Gap { code: String },
-    /// A predator killed a creature in a wild patch (s10 4.4).
-    PatchKill {
-        hunter: u32,
-        victim: u32,
-        minute: i64,
-    },
     /// A daily background summary of a person simulated off screen.
     Background {
         who: PersonId,
@@ -223,10 +236,31 @@ pub enum SimEvent {
         begin: Instant,
         at: Instant,
     },
-    /// Observations of the focus in a wild patch stepped by the world clock (s10 4.7).
-    PatchObserved { site: SiteId, count: u32 },
-    /// A wild patch stopped being stepped (its focus body died or the step failed).
-    PatchStopped { site: SiteId, reason: String },
+    /// \[NEW\] Hands of `by` on a wound of `whom` at `at` (`care`): pressed, dressed, a tourniquet loosened.
+    Care {
+        by: PersonId,
+        whom: PersonId,
+        kind: we_contracts::scales::AidKind,
+        wound: we_contracts::keys::WoundId,
+        degree: we_core::scale::Degree,
+        at: Instant,
+    },
+    /// \[NEW\] `who`, who is driven from outside, was called at `at`: `by` needs him. `place`: where, None = beside him.
+    Called {
+        who: PersonId,
+        by: PersonId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<PlaceId>,
+        what: crate::care::Call,
+        at: Instant,
+    },
+    /// \[NEW\] Her pains began (`vital`); the child comes at `due`.
+    Labour {
+        who: PersonId,
+        site: SiteId,
+        due: Instant,
+        at: Instant,
+    },
     /// \[NEW\] A child was born in a simulated household (`vital::births`).
     PersonBorn {
         who: PersonId,
@@ -235,6 +269,7 @@ pub enum SimEvent {
         site: SiteId,
         sex: we_contracts::scales::Sex,
         name: Option<String>,
+        at: Instant,
     },
     /// \[NEW\] A child was conceived (`vital`); it is due at `due`.
     Conceived {
@@ -311,11 +346,14 @@ impl SimEvent {
             SimEvent::Drafted { .. } => "sim.drafted",
             SimEvent::Enlisted { .. } => "sim.enlisted",
             SimEvent::Displaced { .. } => "sim.displaced",
+            SimEvent::HazardTold { .. } => "sim.hazard_told",
+            SimEvent::OutOfFire { .. } => "sim.out_of_fire",
             SimEvent::HomeDamaged { .. } => "sim.home_damaged",
             SimEvent::ItemsLost { .. } => "sim.items_lost",
             SimEvent::ThingsLost { .. } => "sim.things_lost",
             SimEvent::ThingsBurnt { .. } => "sim.things_burnt",
             SimEvent::ThingsWet { .. } => "sim.things_wet",
+            SimEvent::Made { .. } => "sim.made",
             SimEvent::Forgot { .. } => "sim.forgot",
             SimEvent::LodChanged { .. } => "sim.lod_changed",
             SimEvent::Rollup { .. } => "sim.rollup",
@@ -324,14 +362,14 @@ impl SimEvent {
             SimEvent::Applied { .. } => "sim.applied",
             SimEvent::Offence { .. } => "sim.offence",
             SimEvent::Gap { .. } => "sim.gap",
-            SimEvent::PatchKill { .. } => "sim.patch_kill",
             SimEvent::Background { .. } => "sim.background",
             SimEvent::Hazard { .. } => "sim.hazard",
             SimEvent::CreatureDied { .. } => "sim.creature_died",
             SimEvent::Remains { .. } => "sim.remains",
             SimEvent::Buried { .. } => "sim.buried",
-            SimEvent::PatchObserved { .. } => "sim.patch_observed",
-            SimEvent::PatchStopped { .. } => "sim.patch_stopped",
+            SimEvent::Care { .. } => "sim.care",
+            SimEvent::Called { .. } => "sim.called",
+            SimEvent::Labour { .. } => "sim.labour",
             SimEvent::PersonBorn { .. } => "sim.person_born",
             SimEvent::Conceived { .. } => "sim.conceived",
             SimEvent::Wed { .. } => "sim.wed",
@@ -368,9 +406,14 @@ impl SimEvent {
             | SimEvent::Drafted { who, .. }
             | SimEvent::Enlisted { who, .. }
             | SimEvent::Displaced { who, .. }
+            | SimEvent::OutOfFire { who, .. }
             | SimEvent::ItemsLost { who, .. }
+            | SimEvent::Made { who, .. }
             | SimEvent::LodChanged { who, .. }
             | SimEvent::PersonBorn { who, .. }
+            | SimEvent::Care { by: who, .. }
+            | SimEvent::Called { who, .. }
+            | SimEvent::Labour { who, .. }
             | SimEvent::CaptivityEnded { who, .. }
             | SimEvent::Conceived { who, .. }
             | SimEvent::Wed { a: who, .. }
@@ -389,7 +432,7 @@ impl SimEvent {
     /// The place an event happened at, for the envelope.
     pub fn place(&self) -> Option<PlaceId> {
         match self {
-            SimEvent::Arrived { place, .. } => Some(*place),
+            SimEvent::Arrived { place, .. } | SimEvent::OutOfFire { to: place, .. } => Some(*place),
             _ => None,
         }
     }
@@ -402,6 +445,7 @@ impl SimEvent {
             | SimEvent::RulerChanged { site, .. }
             | SimEvent::Mustered { site, .. }
             | SimEvent::HomeDamaged { site, .. }
+            | SimEvent::HazardTold { site, .. }
             | SimEvent::ThingsLost { site, .. }
             | SimEvent::ThingsBurnt { site, .. }
             | SimEvent::ThingsWet { site, .. }
@@ -415,9 +459,8 @@ impl SimEvent {
             | SimEvent::RolledUp { site, .. }
             | SimEvent::Hazard { site, .. }
             | SimEvent::PersonBorn { site, .. }
-            | SimEvent::Weather { site, .. }
-            | SimEvent::PatchObserved { site, .. }
-            | SimEvent::PatchStopped { site, .. } => Some(*site),
+            | SimEvent::Labour { site, .. }
+            | SimEvent::Weather { site, .. } => Some(*site),
             _ => None,
         }
     }

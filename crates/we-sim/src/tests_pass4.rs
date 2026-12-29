@@ -1,5 +1,5 @@
 //! Pass-4 tests: the marks store behind door/grab/hidden/lie/signal/text/forced/process effects,
-//! burn and frost wounds, the muster roster, the local port handlers, the statistical rollup and
+//! burn and frost wounds, the local port handlers, the statistical rollup and
 //! the cataclysm food shock.
 use crate::action::{self, NoExecutor};
 use crate::daily::advance_minutes;
@@ -9,12 +9,11 @@ use crate::ports::{LocalExecutor, WithLocal};
 use crate::state::{PersonInit, Relation, SiteState, WorldState};
 use we_contracts::actions::{ActionRequest, TargetRef};
 use we_contracts::effect::{Effect, FactRef, ProcessOp, Signature, TextOp, ThingSpec, WoundSpec};
-use we_contracts::keys::{ClassId, DoorId, FactId, GoodId, PolityId, SpecKey, VerbKey};
+use we_contracts::keys::{ClassId, DoorId, FactId, SpecKey, VerbKey};
 use we_contracts::scales::{
     DoorState, ForcedCause, GestureKind, ItemKind, ItemState, Posture, TieScale, WoundKind,
 };
 use we_contracts::simple::SimpleValue;
-use we_contracts::world_acts::LevyWay;
 use we_core::id::{ActorId, CellId, PersonId, PlaceId, ProcessId, SiteId, WorldSeed};
 use we_core::sched::Lod;
 use we_core::time::{Instant, Span};
@@ -448,154 +447,6 @@ fn a_bandage_slows_the_body_by_the_degree_rolled() {
             "{degree:?}: {before} -> {after}"
         );
     }
-}
-
-#[test]
-fn muster_roster_comes_from_the_generator_and_materialises_once() {
-    let or = WorldOracles::bare();
-    let (mut st, _) = small_world(14, &or, 0);
-    let cards = crate::guests::muster_cards(&st, site(), LevyWay::Levy, 25).expect("roster");
-    assert_eq!(cards.len(), 25);
-    let again = crate::guests::muster_cards(&st, site(), LevyWay::Levy, 25).expect("roster");
-    assert_eq!(cards, again, "same seed, same roster");
-    let rule = crate::polity::levy_rule_of(LevyWay::Levy);
-    assert!(cards
-        .iter()
-        .all(|c| c.age >= rule.age.0 && c.age <= rule.age.1));
-    assert!(
-        cards.iter().any(|c| c.rank.as_str() == "ten"),
-        "every ten has a leader"
-    );
-    let (p1, _) = crate::guests::materialize_recruit(&mut st, &or, site(), LevyWay::Levy, 25, 3)
-        .expect("recruit");
-    let (p2, _) = crate::guests::materialize_recruit(&mut st, &or, site(), LevyWay::Levy, 25, 3)
-        .expect("recruit");
-    assert_eq!(p1, p2);
-    let p = st.people.get(p1).expect("person");
-    assert_eq!(p.core.sex, Some(cards[3].sex));
-    assert!(p.card.as_ref().is_some_and(|c| c.key == cards[3].key()));
-    assert!(
-        crate::guests::materialize_recruit(&mut st, &or, site(), LevyWay::Levy, 25, 99).is_err()
-    );
-}
-
-/// A recruit of the roster gets the things of his record once, made outside the world while the store of his country is
-/// empty. In a war of his country he serves in it, and the unit he comes to gives him no second kit.
-#[test]
-fn a_recruit_holds_the_kit_of_his_country() {
-    let or = WorldOracles::bare();
-    let (mut st, _) = small_world(14, &or, 0);
-    let (home, enemy) = (PolityId(1), PolityId(2));
-    let today = st
-        .sites
-        .get(site())
-        .expect("site")
-        .clock(st.epoch)
-        .local(st.now)
-        .day;
-    if let Some(s) = st.sites.get_mut(site()) {
-        s.polity = Some(home);
-        s.polity_now = Some(crate::polity::PolityNow {
-            year: 0,
-            polity: home,
-            wars: [enemy].into_iter().collect(),
-            allies: Default::default(),
-            army: 100,
-            conscription: LevyWay::Levy,
-            guard: 0,
-            since: [(enemy, today)].into_iter().collect(),
-            war_year: Some(0),
-            food_months: None,
-            state: None,
-        });
-    }
-    let cards = crate::guests::muster_cards(&st, site(), LevyWay::Levy, 25).expect("roster");
-    let kit_of = |i: usize| -> Vec<GoodId> {
-        let gear: Vec<String> = cards[i]
-            .gear
-            .iter()
-            .map(|g| g.as_str().to_string())
-            .collect();
-        crate::polity::things_of(&gear)
-            .into_iter()
-            .map(|t| GoodId::new(t).expect("good"))
-            .collect()
-    };
-    let n = (0..cards.len())
-        .find(|i| !kit_of(*i).is_empty())
-        .expect("somebody of the levy is armed");
-    let want = kit_of(n);
-    let no = cards[n].i;
-    let (pid, ev) = crate::guests::materialize_recruit(&mut st, &or, site(), LevyWay::Levy, 25, no)
-        .expect("recruit");
-    assert!(
-        ev.iter().any(
-            |e| matches!(e, SimEvent::Drafted { who, enemy: e } if *who == pid && *e == enemy)
-        ),
-        "{ev:?}"
-    );
-    let holds = |st: &WorldState| {
-        let p = st.people.get(pid).expect("person");
-        want.iter()
-            .map(|g| (g.clone(), p.econ.stock.count(g)))
-            .collect::<std::collections::BTreeMap<_, _>>()
-    };
-    let mut once: std::collections::BTreeMap<GoodId, u32> = Default::default();
-    for g in &want {
-        *once.entry(g.clone()).or_default() += 1;
-    }
-    let issued = st
-        .people
-        .get(pid)
-        .and_then(|p| p.ext.issued.clone())
-        .expect("a kit");
-    assert_eq!(
-        (issued.owner, &issued.goods),
-        (we_contracts::effect::Party::Polity(home), &once),
-        "he came with none of it"
-    );
-    assert_eq!(holds(&st), once);
-    for (g, n) in &once {
-        assert_eq!(
-            st.accounts.world_goods.get(g).copied(),
-            Some(-i64::from(*n)),
-            "{g:?} was made outside the world"
-        );
-    }
-    let row = st.society.drafted.get(&pid).copied().expect("he serves");
-    assert_eq!(
-        (row.day, row.enemy, row.country, row.site),
-        (today, enemy, home, site())
-    );
-
-    let made = st.accounts.world_goods.clone();
-    let (again, _) =
-        crate::guests::materialize_recruit(&mut st, &or, site(), LevyWay::Levy, 25, no)
-            .expect("recruit");
-    assert_eq!(again, pid);
-    assert_eq!(
-        (holds(&st), &st.accounts.world_goods),
-        (once.clone(), &made),
-        "the second time gives nothing"
-    );
-
-    let now = st.now;
-    crate::polity::enlist(&mut st, &or, site(), now);
-    let p = st.people.get(pid).expect("person");
-    assert!(
-        p.ext
-            .squad
-            .as_ref()
-            .is_some_and(|m| m.enemy == enemy && m.kit),
-        "{:?}",
-        p.ext.squad
-    );
-    assert_eq!(p.ext.issued.as_ref(), Some(&issued));
-    assert_eq!(
-        (holds(&st), &st.accounts.world_goods),
-        (once, &made),
-        "still one kit"
-    );
 }
 
 #[test]

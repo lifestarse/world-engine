@@ -3,11 +3,10 @@
 //! piece was. What burns, how fast, and what is left is decided by the laws alone.
 use super::air::{burning_room, hot_words, Cell, PRESS};
 use super::{
-    add_all, alight_of, burnt_down, from_kernel, glows, lay, next_mark, run_through, taken_from,
-    to_kernel, whole_molecules, HERE, ID,
+    above_traces, add_all, alight_of, burnt_down, from_kernel, glows, lay, next_mark, run_through,
+    taken_from, to_kernel, HERE, ID,
 };
 use crate::described::TOLERANCE;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use we_contracts::env::PlacePhysics;
@@ -17,6 +16,7 @@ use we_core::math;
 use we_core::time::Instant;
 use we_laws::thing::Thing;
 use we_laws::{Around, Book, LawsError, Lot, Quantity, Share, World};
+use we_sim::fires::Space;
 
 /// The nodes of the thing `fire` beside the outside one.
 const SPACE: &str = "space";
@@ -84,14 +84,6 @@ impl Hearth {
             view: f.view,
         }
     }
-}
-
-/// The gas in a fire.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Space {
-    pub stuff: Stuff,
-    pub kelvin: f64,
 }
 
 /// What a fire made of its pieces.
@@ -255,13 +247,13 @@ fn burn_piece(
         ]),
         links: Vec::new(),
     };
-    let (gases, wisps) = whole_molecules(&space.stuff);
+    let (gases, wisps) = above_traces(&space.stuff);
     let mut lots = BTreeMap::from([(
         SPACE.to_string(),
         Lot::at(book, to_kernel(&gases)?, space.kelvin)?,
     )]);
     let laid = node_of(fire, LAID)?;
-    let parts: Vec<(Stuff, Stuff)> = b.pieces.iter().map(|p| whole_molecules(&p.stuff)).collect();
+    let parts: Vec<(Stuff, Stuff)> = b.pieces.iter().map(|p| above_traces(&p.stuff)).collect();
     let named: Vec<Option<String>> = parts
         .iter()
         .enumerate()

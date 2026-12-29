@@ -206,6 +206,8 @@ impl<S: EventStore> Engine<S> {
             s.lived.by_habit = true;
             s.defer_until = Some(in_scene.unwrap_or(now.saturating_add(Span::hours(1))));
         }
+        // From here on his habits act for him.
+        self.leave_work(person);
         let _ = self.st.set_control(person, ControlKind::Npc);
         self.emit(WorldEvent::Deferred {
             controller: c,
@@ -252,6 +254,7 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         } else {
+            self.leave_work(person);
             // The event keeps the minutes that were asked for: it is the input, and a replay waits again.
             let minutes = self.begin_wait(c, minutes);
             self.busy(person, minutes);
@@ -284,6 +287,14 @@ impl<S: EventStore> Engine<S> {
             self.bodies_to_clock();
         }
         self.commit_input().map_err(ControlError::Commit)
+    }
+
+    /// Who is in no scene breaks off the long act he is at.
+    pub(crate) fn leave_work(&mut self, person: PersonId) {
+        let p = self.st.people.get(person);
+        if p.is_some_and(|p| p.scene_held.is_none()) {
+            self.interrupt_acts_of(ActorId::Person(person), None, self.st.now);
+        }
     }
 
     /// Marks a person busy for `minutes` from now; who is on the road is busy at least until he arrives.

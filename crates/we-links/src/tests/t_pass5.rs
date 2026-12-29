@@ -4,8 +4,8 @@
 use crate::fire::acts::new_source;
 use crate::fire::{self, FireBody, FireLabel, PlaceFire};
 use crate::fixtures::*;
-use crate::ids::{ActionId, FireId, LinkId, PortId, Target};
-use crate::registry::{Link, LinkWorld, PortCall};
+use crate::ids::{ActionId, FireId, LinkId, Target};
+use crate::registry::{Link, LinkWorld};
 use crate::scene::{Intent, MoveRec, Moves, Percepts, Scene, SceneEventKind};
 use we_contracts::keys::{ItemId, SideId, WoundId, ZoneId};
 use we_contracts::scales::{ItemKind, ItemState, PersonSlot, Surface, Volume, WoundKind};
@@ -47,7 +47,6 @@ fn flask(s: &mut Scene, n: u64, units: u32, to: ActorId) -> ItemId {
     let f = give(s, n, "flask", ItemKind::Container, 1.0, to);
     let it = s.items.get_mut(&f).unwrap();
     it.water_units = units;
-    it.cap_l = Some(f64::from(units.max(1)));
     it.temp_c = Some(15.0);
     f
 }
@@ -285,34 +284,6 @@ fn a_shout_wakes_a_sleeper_through_the_registry() {
 }
 
 #[test]
-fn a_witness_signature_reaches_an_observer() {
-    let mut s = scene("witness");
-    let a = add(&mut s, 1, 5.0, 5.0);
-    let c = add(&mut s, 2, 8.0, 5.0);
-    s.actors.get_mut(&c).unwrap().facing = Compass::new(270.0);
-    crate::process::sign(
-        &mut s,
-        a,
-        we_contracts::scales::PerceptLevel::Sight(we_contracts::scales::SightLevel::Figure),
-        "dig",
-    );
-    // no observer list yet: the signature waits
-    crate::process::witness(&mut s, &mut Percepts::new());
-    assert_eq!(s.processes.signatures.len(), 1);
-    let mut p = Percepts::new();
-    reg().perceive(&mut s, &mut p).unwrap();
-    assert!(s.processes.signatures.is_empty());
-    let seen = p
-        .get(&c)
-        .is_some_and(|l| l.iter().any(|x| x.what.iter().any(|w| w.as_str() == "dig")));
-    assert!(
-        seen,
-        "the observer sees what the actor is doing: {:?}",
-        p.get(&c)
-    );
-}
-
-#[test]
 fn an_open_palm_is_seen_all_round_and_needs_light() {
     let mut s = scene("palm");
     let a = add(&mut s, 1, 5.0, 5.0);
@@ -359,7 +330,7 @@ fn near_is_within_the_personal_distance() {
 }
 
 /// REQ-SPACE-4: a percept of the scene says how far its source is when it was seen or touched, and where;
-/// a voice alone says neither. The witness signature of an act copies what the percept under it knew.
+/// a voice alone says neither.
 #[test]
 fn percepts_know_the_distance_and_place_of_what_is_seen_and_touched() {
     use we_contracts::scales::Channel;
@@ -367,11 +338,6 @@ fn percepts_know_the_distance_and_place_of_what_is_seen_and_touched() {
     let a = add(&mut s, 1, 5.0, 5.0);
     let b = add(&mut s, 2, 5.0, 8.0);
     s.perception.spoke.insert(b, Volume::Normal);
-    s.processes.signatures.push((
-        b,
-        we_contracts::scales::PerceptLevel::Sight(we_contracts::scales::SightLevel::Figure),
-        we_contracts::perception::WhatKey::new("dig").unwrap(),
-    ));
     let mut p = Percepts::new();
     reg().perceive(&mut s, &mut p).unwrap();
     // touches reach the percepts of the moment when it is resolved
@@ -387,11 +353,7 @@ fn percepts_know_the_distance_and_place_of_what_is_seen_and_touched() {
             .collect()
     };
     let there = (Some(3.0), Some(s.place));
-    assert_eq!(
-        of(Channel::Sight),
-        vec![there; 2],
-        "seen, and seen digging: {last:?}"
-    );
+    assert_eq!(of(Channel::Sight), vec![there], "{last:?}");
     assert_eq!(of(Channel::Hearing), vec![(None, None)], "{last:?}");
     assert_eq!(of(Channel::Touch), vec![there], "{last:?}");
 }
@@ -562,48 +524,19 @@ fn a_scene_takes_all_its_physics_from_the_place() {
         6.0,
         20.0,
         &air,
-        590.0,
     );
-    assert_eq!((s.physics(), s.sun_w_m2), (Some(air), 590.0));
+    assert_eq!(s.physics(), Some(air));
     assert!((s.physics().unwrap().o2_pct().unwrap() - 30.0).abs() < 1e-9);
     s.o2_bar = None;
     assert_eq!(s.physics(), None);
     // a saved scene without these values is refused, not filled with those of the Earth
     let mut j = serde_json::to_value(&s).unwrap();
-    for key in ["gravity", "r_dry", "cp_j_kg_k", "sun_w_m2"] {
+    for key in ["gravity", "r_dry", "cp_j_kg_k"] {
         let kept = j.as_object_mut().unwrap().remove(key).expect(key);
         assert!(serde_json::from_value::<Scene>(j.clone()).is_err(), "{key}");
         j[key] = kept;
     }
     assert!(serde_json::from_value::<Scene>(j).is_ok());
-}
-
-#[test]
-fn pour_on_fire_picks_the_fire_in_reach() {
-    let mut s = scene("pour");
-    let a = add(&mut s, 1, 5.0, 5.0);
-    campfire(&mut s, 1, 19.0, 5.0, 2.0);
-    let near = FireId::Kindled(2);
-    let mut src = new_source(SourceKind::Campfire, 0.1, 0.0, true);
-    src.power_w = Some(500.0);
-    s.fire.fires.insert(
-        near,
-        PlaceFire {
-            body: FireBody::Source(src),
-            at: Xy::new(5.5, 5.0),
-            label: FireLabel::Campfire,
-            radius_m: 0.0,
-        },
-    );
-    flask(&mut s, 1, 2, a);
-    let call = PortCall {
-        method: Some("fire".into()),
-        ..Default::default()
-    };
-    let r = reg().call_port(&mut s, a, PortId::WaterPour, &call);
-    assert!(r.ok, "the fire in reach is quenched: {r:?}");
-    assert!(!s.fire.fires[&near].lit());
-    assert!(s.fire.fires[&FireId::Kindled(1)].lit());
 }
 
 #[test]
@@ -1093,21 +1026,6 @@ fn the_door_is_measured_on_the_tallest_body_present() {
     assert!(s.has_gap("perception.no_door_width"));
 }
 
-#[test]
-fn fanning_is_remembered_for_the_next_kindle() {
-    let mut s = scene("fan");
-    let a = add(&mut s, 1, 5.0, 5.0);
-    assert!(!crate::fire::acts::fanned_by(&s, a));
-    plank(&mut s, 1, 1.0, a);
-    let r = reg().call_port(&mut s, a, PortId::FireFan, &PortCall::default());
-    assert!(r.ok, "fanning the tinder in the hands");
-    assert!(crate::fire::acts::fanned_by(&s, a));
-    s.advance_clock();
-    assert!(crate::fire::acts::fanned_by(&s, a), "still the next moment");
-    s.advance_clock();
-    assert!(!crate::fire::acts::fanned_by(&s, a));
-}
-
 // ---------------------------------------------------------------- determinism
 
 #[test]
@@ -1149,8 +1067,7 @@ fn scene_clock_is_moment_times_step_without_drift() {
         start(),
         0.1,
         20.0,
-        &crate::fixtures::place().0,
-        crate::fixtures::place().1,
+        &crate::fixtures::place(),
     );
     for _ in 0..600 {
         s.advance_clock();

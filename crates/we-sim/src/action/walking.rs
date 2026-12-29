@@ -2,13 +2,13 @@
 
 use super::*;
 
-/// \[NEW\] The place an NPC goes to at `at` for what is done at home (sleep, meals, washing, rest),
+/// \[NEW\] The place a person goes to at `at` for what is done at home (sleep, meals, washing, rest),
 /// wherever it stands: its roof (`roof_of`). It is the way back of who ran out of a lost or burning
 /// home, once the fire is out or the place graph names the new dwelling. None = it is there already, has no
 /// roof that stands (it stays where it is), never had a home place, or is not free to go (in custody, or
 /// somebody holds him).
 pub(crate) fn way_home(st: &WorldState, pid: PersonId, at: Instant) -> Option<PlaceId> {
-    way_home_from(st, pid, at, st.whereabouts.place_of(ActorId::Person(pid))?)
+    way_home_from(st, pid, at, crate::agents::where_at(st, pid, at)?)
 }
 
 /// \[NEW\] `way_home` of somebody who stands at `here` (the off-screen day walks people through their day
@@ -20,9 +20,9 @@ pub(crate) fn way_home_from(
     here: PlaceId,
 ) -> Option<PlaceId> {
     let p = st.people.get(pid).filter(|p| {
-        goes_about(p)
+        may_walk(p)
             && !crate::law::in_custody(st, pid)
-            && crate::marks::held_fast(st, pid).is_none()
+            && crate::marks::held_fast(st, pid, at).is_none()
     })?;
     p.ext.home?;
     roof_of(st, pid, at).filter(|h| *h != here)
@@ -100,7 +100,7 @@ pub(crate) fn cannot_walk(
     to: we_core::id::PlaceId,
     at: Instant,
 ) -> bool {
-    let Some(here) = st.whereabouts.place_of(ActorId::Person(pid)) else {
+    let Some(here) = crate::agents::where_at(st, pid, at) else {
         return false;
     };
     // Whose legs carry him on level ground gets on in any weather and on any terrain (they only slow him),
@@ -150,24 +150,32 @@ pub(super) fn walk(
     (Span::minutes(i64::from(road)), told)
 }
 
-/// Whether the daily round may move a person: an NPC no scene and no squad holds.
-pub(super) fn goes_about(p: &crate::state::Person) -> bool {
-    p.control == ControlKind::Npc && p.scene_held.is_none() && p.ext.squad.is_none()
+/// \[NEW\] Whether a verb of the daily round may lead a person elsewhere: no scene and no squad holds him. Who drives him
+/// is not asked: whoever chose the verb does it where it is done.
+pub(crate) fn may_walk(p: &crate::state::Person) -> bool {
+    p.scene_held.is_none() && p.ext.squad.is_none()
 }
 
-/// Where an NPC's daily verb takes it when it starts at `at` (w1 3.14 commute): its workplace for
-/// `work` when it is elsewhere; home (`way_home`) for the other household verbs but drink and talk,
-/// and from the workplace for any verb but those, `flee` and "go to place", which walk their own
-/// road from where the person stands. None = it stays where it is (or it is
-/// not an NPC, has no such place, or is not placed: travellers are not moved).
+/// \[NEW\] The road a request of `req.actor` begins with when he sets out at `at`: where it leads and its minutes. None =
+/// the verb is done where he stands.
+pub fn road_first(
+    st: &WorldState,
+    or: &WorldOracles,
+    req: &ActionRequest,
+    at: Instant,
+) -> Option<(PlaceId, u32)> {
+    let pid = req.actor.person()?;
+    let here = crate::agents::where_at(st, pid, at)?;
+    let to = destination(st, or, pid, req, at).filter(|to| *to != here)?;
+    Some((to, crate::agents::road_between(st, or, pid, here, to, at)))
+}
+
+/// Where a daily verb takes its actor when it starts at `at` (w1 3.14 commute): his workplace for
+/// `work` when he is elsewhere; home (`way_home`) for the other household verbs but drink and talk. Any other verb
+/// of the catalogue is done where he stands, or walks its own road. None = he stays where he is (or has no such place,
+/// or is not placed: travellers are not moved).
 pub fn commute_target(st: &WorldState, pid: PersonId, verb: &str, at: Instant) -> Option<PlaceId> {
-    commute_from(
-        st,
-        pid,
-        verb,
-        at,
-        st.whereabouts.place_of(ActorId::Person(pid))?,
-    )
+    commute_from(st, pid, verb, at, crate::agents::where_at(st, pid, at)?)
 }
 
 /// \[NEW\] `commute_target` of somebody who stands at `here` (the off-screen day). Nobody goes to work in a ruin.
@@ -179,7 +187,7 @@ pub(crate) fn commute_from(
     here: PlaceId,
 ) -> Option<PlaceId> {
     use we_mind::person::verbs::verb;
-    let p = st.people.get(pid).filter(|p| goes_about(p))?;
+    let p = st.people.get(pid).filter(|p| may_walk(p))?;
     let work = p.econ.job.as_ref().and_then(|j| j.place);
     if verb == verb::WORK {
         return work.filter(|w| *w != here && !crate::hazards::place_ruined(st, p.core.site, *w));
@@ -188,19 +196,20 @@ pub(crate) fn commute_from(
         return None;
     }
     // He stays by the wounded.
-    if [BANDAGE, PRESS, TEND].contains(&verb) {
+    if [BANDAGE, PRESS, TEND, RELEASE_TOURNIQUET].contains(&verb) {
         return None;
     }
-    if work != Some(here) && entry(verb).is_none_or(|e| e.handler != Handler::Household) {
+    // What is no verb of the catalogue is a role of the off-screen day: it leads home from the workplace only.
+    if entry(verb).map_or(work != Some(here), |e| e.handler != Handler::Household) {
         return None;
     }
     way_home_from(st, pid, at, here)
 }
 
-/// \[NEW\] Where a request takes its actor when he sets out at `at`: to the healer for `seek_care`, also one who is driven
-/// from outside (the healer opens his door to who comes for care); an NPC to the shop for `buy`, else
-/// `commute_target`. In a settlement whose places have no shop it buys at home, as before.
-/// Who is held buys where he is held.
+/// \[NEW\] Where a request takes its actor, whoever drives him, when he sets out at `at`: to the healer for `seek_care` (the
+/// healer opens his door to who comes for care); to the shop for `buy`, else `commute_target`. Who stands in a shop or at
+/// the market buys there. In a settlement whose places have no shop he buys at home, as before. Who is held buys where he
+/// is held.
 pub fn destination(
     st: &WorldState,
     or: &WorldOracles,
@@ -214,19 +223,26 @@ pub fn destination(
         return commute_target(st, pid, v, at);
     }
     let p = st.people.get(pid)?;
-    let here = st.whereabouts.place_of(ActorId::Person(pid))?;
+    let here = crate::agents::where_at(st, pid, at)?;
     if v == SEEK_CARE {
-        // Whoever drives him, he goes on his own feet. Who is held or in custody is refused (`judging`).
-        if p.scene_held.is_some() || p.ext.squad.is_some() {
+        // Who is held or in custody is refused (`judging`).
+        if !may_walk(p) {
             return None;
         }
         let healer = req.target.as_ref()?.actor()?;
-        return st.whereabouts.place_of(healer).filter(|to| *to != here);
+        return crate::agents::actor_at(st, healer, at).filter(|to| *to != here);
     }
-    if !goes_about(p) || crate::law::in_custody(st, pid) {
+    if !may_walk(p) || crate::law::in_custody(st, pid) {
         return None;
     }
-    if crate::marks::held_fast(st, pid).is_some() {
+    if crate::marks::held_fast(st, pid, at).is_some() {
+        return None;
+    }
+    let sells = or
+        .place_graph(p.core.site)
+        .and_then(|g| g.place(here).ok())
+        .is_some_and(|x| matches!(x.kind, PlaceKind::Shop | PlaceKind::Market));
+    if sells {
         return None;
     }
     match shop_of(st, or, pid, here) {

@@ -1,0 +1,315 @@
+{
+ "store_days": 30,
+ "month_work_s": 633600,
+ "wares": {
+  "firewood": {
+   "unit_kg": 10,
+   "at_home": true,
+   "per_head": 1,
+   "life_days": 2
+  },
+  "charcoal": {
+   "unit_kg": 5,
+   "at_home": true,
+   "per_head": 1,
+   "life_days": 100,
+   "fired": true
+  },
+  "thread": {
+   "unit_kg": 0.1,
+   "per_head": 1,
+   "life_days": 60,
+   "at_home": true
+  },
+  "cloth": {
+   "unit_kg": 0.3,
+   "at_home": true,
+   "per_head": 4,
+   "life_days": 730
+  },
+  "blanket": {
+   "unit_kg": 1.5,
+   "at_home": true,
+   "per_head": 1,
+   "life_days": 1825
+  },
+  "bandage": {
+   "unit_kg": 0.1,
+   "per_head": 1,
+   "life_days": 180
+  },
+  "tourniquet": {
+   "unit_kg": 0.15,
+   "per_head": 0.05,
+   "life_days": 1825
+  },
+  "shirt": {
+   "unit_kg": 0.3,
+   "per_head": 2,
+   "life_days": 730
+  },
+  "cloak": {
+   "unit_kg": 1.5,
+   "per_head": 1,
+   "life_days": 1825
+  },
+  "hide_shoes": {
+   "unit_kg": 0.4,
+   "per_head": 1,
+   "life_days": 365
+  },
+  "sack": {
+   "unit_kg": 0.3,
+   "at_home": true,
+   "per_head": 0.5,
+   "life_days": 1095
+  },
+  "clay_pot": {
+   "unit_kg": 1.3,
+   "at_home": true,
+   "per_head": 0.5,
+   "life_days": 365,
+   "fired": true
+  },
+  "jar": {
+   "unit_kg": 6,
+   "at_home": true,
+   "per_head": 0.75,
+   "life_days": 1095,
+   "fired": true
+  },
+  "bucket": {
+   "unit_kg": 1.5,
+   "at_home": true,
+   "per_head": 0.3,
+   "life_days": 1825
+  },
+  "tub": {
+   "unit_kg": 3.2,
+   "at_home": true,
+   "per_head": 0.2,
+   "life_days": 3650
+  },
+  "plank": {
+   "unit_kg": 6,
+   "per_head": 0.5,
+   "life_days": 3650
+  },
+  "leather": {
+   "unit_kg": 4,
+   "per_head": 0.3,
+   "life_days": 365
+  },
+  "hide": {
+   "unit_kg": 3,
+   "per_head": 0.3,
+   "life_days": 365,
+   "at_home": true
+  },
+  "wool": {
+   "unit_kg": 1,
+   "per_head": 1.5,
+   "life_days": 365,
+   "at_home": true
+  },
+  "rope": {
+   "unit_kg": 2,
+   "per_head": 0.2,
+   "life_days": 1095
+  },
+  "arrows": {
+   "unit_kg": 1.44,
+   "per_head": 0.05,
+   "life_days": 180
+  },
+  "knife": {
+   "unit_kg": 0.3,
+   "per_head": 0.5,
+   "life_days": 3650,
+   "fired": true
+  },
+  "axe": {
+   "unit_kg": 1.5,
+   "per_head": 0.2,
+   "life_days": 3650,
+   "fired": true
+  },
+  "needle": {
+   "unit_kg": 0.002,
+   "per_head": 0.5,
+   "life_days": 1095,
+   "fired": true
+  },
+  "willow_bark": {
+   "unit_kg": 0.05,
+   "per_head": 1,
+   "life_days": 180
+  }
+ },
+ "works": {
+  "firewood": {
+   "kg": 45,
+   "seconds": 3600
+  },
+  "charcoal": {
+   "kg": 1,
+   "seconds": 2400,
+   "takes": {
+    "firewood": 5
+   }
+  },
+  "thread": {},
+  "cloth": {},
+  "blanket": {
+   "kg": 1.5,
+   "seconds": 60000,
+   "takes": {
+    "thread": 1.03
+   }
+  },
+  "bandage": {
+   "kg": 0.1,
+   "seconds": 300,
+   "takes": {
+    "cloth": 1.05
+   }
+  },
+  "tourniquet": {
+   "kg": 0.15,
+   "seconds": 1800,
+   "takes": {
+    "cloth": 1
+   }
+  },
+  "shirt": {},
+  "cloak": {},
+  "hide_shoes": {},
+  "sack": {},
+  "rope": {},
+  "clay_pot": {},
+  "jar": {
+   "kg": 6,
+   "seconds": 7200
+  },
+  "bucket": {
+   "kg": 1.5,
+   "seconds": 14400
+  },
+  "tub": {
+   "kg": 3.2,
+   "seconds": 21600
+  },
+  "plank": {
+   "kg": 6,
+   "seconds": 5400
+  },
+  "leather": {
+   "kg": 1,
+   "seconds": 7200,
+   "takes": {
+    "hide": 2
+   }
+  },
+  "hide": {
+   "kg": 3,
+   "seconds": 7200
+  },
+  "wool": {
+   "kg": 1.5,
+   "seconds": 1200
+  },
+  "arrows": {
+   "kg": 1.44,
+   "seconds": 28800
+  },
+  "knife": {},
+  "axe": {},
+  "needle": {},
+  "willow_bark": {
+   "kg": 0.5,
+   "seconds": 3600
+  },
+  "groceries": {
+   "kg": 1.5,
+   "seconds": 3600
+  }
+ },
+ "trades": {
+  "woodcutter": [
+   "firewood"
+  ],
+  "charcoal_burner": [
+   "charcoal"
+  ],
+  "weaver": [
+   "thread",
+   "cloth",
+   "blanket"
+  ],
+  "tailor": [
+   "bandage",
+   "sack",
+   "cloak",
+   "shirt",
+   "tourniquet"
+  ],
+  "potter": [
+   "clay_pot",
+   "jar"
+  ],
+  "cooper": [
+   "bucket",
+   "tub"
+  ],
+  "carpenter": [
+   "plank",
+   "arrows"
+  ],
+  "wheelwright": [
+   "plank"
+  ],
+  "tanner": [
+   "leather"
+  ],
+  "shoemaker": [
+   "hide_shoes"
+  ],
+  "smith": [
+   "knife",
+   "axe",
+   "needle"
+  ],
+  "hunter": [
+   "groceries",
+   "hide",
+   "arrows"
+  ],
+  "herder": [
+   "groceries",
+   "wool",
+   "hide"
+  ],
+  "fisher": [
+   "groceries",
+   "rope"
+  ],
+  "beekeeper": [
+   "groceries"
+  ],
+  "healer": [
+   "willow_bark",
+   "bandage"
+  ],
+  "midwife": [
+   "bandage"
+  ],
+  "herbalist": [
+   "willow_bark"
+  ]
+ },
+ "field": [
+  "farmer",
+  "ploughman",
+  "farm_worker"
+ ]
+}

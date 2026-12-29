@@ -76,22 +76,20 @@ impl<S: EventStore> Engine<S> {
     /// also when the world decided it for him. Runs in a replay too.
     fn note_left_work<'a>(&mut self, evs: impl Iterator<Item = &'a SimEvent>) {
         for ev in evs {
-            match ev {
-                SimEvent::Arrived { who, .. } => {
-                    self.acts_ext.router.cancel(*who);
-                }
+            let who = match ev {
+                SimEvent::Arrived { who, .. } => *who,
                 SimEvent::Action {
                     actor,
                     verb,
                     done: true,
                     ..
-                } if we_sim::action::leaves_work(verb.as_str()) => {
-                    self.acts_ext.router.cancel(*actor);
-                }
-                SimEvent::PersonDied { who, .. } => {
-                    self.acts_ext.router.cancel(ActorId::Person(*who));
-                }
-                _ => {}
+                } if we_sim::action::leaves_work(verb.as_str()) => *actor,
+                SimEvent::PersonDied { who, .. } => ActorId::Person(*who),
+                _ => continue,
+            };
+            self.acts_ext.router.cancel(who);
+            if let Some(p) = who.person() {
+                self.leave_work(p);
             }
         }
     }
@@ -340,6 +338,7 @@ impl WorldEvent {
             WorldEvent::SceneOpened { scene, .. }
             | WorldEvent::ActorSeated { scene, .. }
             | WorldEvent::ActorAdmitted { scene, .. }
+            | WorldEvent::AdmissionRefused { scene, .. }
             | WorldEvent::ActorLeft { scene, .. }
             | WorldEvent::MomentReady { scene, .. }
             | WorldEvent::MomentResolved { scene, .. }

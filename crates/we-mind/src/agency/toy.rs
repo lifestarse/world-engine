@@ -167,6 +167,7 @@ impl DailyWorld for Toy {
             day_minutes: 1440,
             to_wake: Some((w + 1440 - m) % 1440),
             to_shift_end: sh.map(|s| (s.end + 1440 - m) % 1440),
+            sleep_min: 480,
         }
     }
     fn run(&mut self, pid: PersonId, req: &ActionRequest, at: i64) -> Result<u32, String> {

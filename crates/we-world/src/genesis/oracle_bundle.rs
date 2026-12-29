@@ -910,9 +910,6 @@ pub fn oracles(
     epoch: Epoch,
 ) -> (WorldOracles, Vec<String>) {
     let mut gaps = Vec::new();
-    if d.harsh_home {
-        gaps.push("world.genesis.harsh_home".to_string());
-    }
     if let Some(f) = d.model.as_ref().and_then(|m| m.forced.as_ref()) {
         // No attempt of the charted search gave a usable planet: air and water were set by hand.
         gaps.push(format!("world.genesis.forced_planet:{f}"));

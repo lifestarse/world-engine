@@ -60,7 +60,7 @@ pub struct HeardRaw {
 }
 
 /// A scene the automatic opener decided on: kind, place, cast with sides, trigger.
-type AutoPlan = (SceneKind, PlaceId, Vec<(PersonId, Option<u64>)>, String);
+type AutoPlan = (SceneKind, PlaceId, Vec<(ActorId, Option<u64>)>, String);
 
 /// What a controller's body perceived and did in the last resolved moment.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -68,15 +68,6 @@ pub struct Inbox {
     pub heard: Vec<HeardRaw>,
     pub felt: Vec<FeltItem>,
     pub results: Vec<OutcomeView>,
-}
-
-/// One utterance kept in the current moment (w3 3.11 `say_dedupe`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SaidNow {
-    pub speaker: ActorId,
-    pub text: String,
-    /// Listeners who heard it as words.
-    pub hearers: Vec<ActorId>,
 }
 
 /// A line that reached the ear of a sleeper: his if the next perceive point wakes him by a sound, else lost.
@@ -138,15 +129,6 @@ pub struct SceneRun {
     /// Event codes seen so far (end rule `event`).
     pub codes: Vec<String>,
     pub fight_opened: bool,
-    /// Who spoke in the previous moment (ping-pong damping).
-    pub spoke_last: Vec<ActorId>,
-    /// Utterances kept in the moment `said_moment` (w3 3.11 `say_dedupe`): speaker, words and who
-    /// heard them as words. A later speaker of the same moment whose line is a near-duplicate of
-    /// a kept one is dropped when either hears the other.
-    #[serde(default)]
-    pub said_now: Vec<SaidNow>,
-    #[serde(default)]
-    pub said_moment: u32,
     /// The scene place is water (swim modes, holds in water, no doze).
     #[serde(default)]
     pub water: bool,
@@ -198,9 +180,21 @@ pub struct SceneRun {
     /// Hit and free-strike rows of the fight so far (w3 3.15 `hits` of the fight outcome).
     #[serde(default)]
     pub fight_hits: u32,
-    /// \[NEW\] Consecutive moments in which no chaser perceived any quarry (chase scenes).
+    /// \[NEW\] Where those who were on their way when the scene took them in were going.
+    #[serde(default, with = "we_contracts::validate::pairs")]
+    pub bound: BTreeMap<ActorId, PlaceId>,
+    /// \[NEW\] Who is on his way out of the scene, where to and why: he is out once his feet have brought him there.
+    #[serde(default, with = "we_contracts::validate::pairs")]
+    pub leaving: BTreeMap<ActorId, (PlaceId, LeftReason)>,
+    /// \[NEW\] Who ran out of the fight by an exit.
+    #[serde(default, with = "we_contracts::validate::pairs")]
+    pub away: BTreeMap<ActorId, Away>,
+    /// \[NEW\] The last foe got out to this place, and somebody played who could go after him is asked in this moment.
     #[serde(default)]
-    pub quarry_unseen: u32,
+    pub after: Option<PlaceId>,
+    /// \[NEW\] Who of them goes after him.
+    #[serde(default)]
+    pub follows: BTreeSet<ActorId>,
     /// (speaker, hearer) -> the last minute the hearer understood his words. Threats and insults are no talk.
     #[serde(with = "we_contracts::validate::pairs")]
     pub words: BTreeMap<(ActorId, ActorId), i64>,
@@ -217,6 +211,19 @@ pub struct SceneRun {
     /// gap to one row of the event log.
     #[serde(skip)]
     pub diag_logged: usize,
+}
+
+/// \[NEW\] One who ran out of a fight by an exit: what tells how far he is by now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Away {
+    /// The place behind the exit.
+    pub place: PlaceId,
+    /// The exit, arena metres.
+    pub exit: we_core::geo::Xy,
+    /// When he was through it.
+    pub since: Instant,
+    pub run_ms: f64,
+    pub side: we_contracts::keys::SideId,
 }
 
 /// The last ambient reading of a scene: rain heard, daylight (None = not read yet).
@@ -255,16 +262,18 @@ impl SceneRun {
     }
 }
 
-/// The body environment of a cast member: the scene's own point in the gravity and air of the scene; a
+/// The body environment of a cast member: the scene's own point in the gravity and air of the scene, behind the cover he
+/// took (`water::sheltered_env`); a
 /// scene without one takes the site's `outside`, where only the slope is known without weather. A room without a point
 /// still has a level floor, dry unless a flood stands in it (as `surround::inside_point` and the dwelling
 /// of `we_sim::sky`), and its light is unknown: the ground and the light outside are not those of the room.
 fn body_env_in(
     s: &Scene,
+    a: ActorId,
     b: &we_body::body::Body,
     outside: impl FnOnce() -> we_contracts::body::BodyEnv,
 ) -> we_contracts::body::BodyEnv {
-    if let Some(e) = s.env.as_ref() {
+    if let Some(e) = we_links::water::sheltered_env(s, a) {
         return we_contracts::body::BodyEnv {
             gravity_ms2: Some(s.gravity),
             pressure_hpa: s.air_bar.map(|p| 1000.0 * p),
@@ -296,10 +305,11 @@ fn body_env_in(
 /// (`Body::mover_view`), so it counts once.
 fn ground_in(
     s: &Scene,
+    a: ActorId,
     b: &we_body::body::Body,
     outside: impl FnOnce() -> we_contracts::body::BodyEnv,
 ) -> we_body::locomotion::MoveEnv {
-    let env = body_env_in(s, b, outside);
+    let env = body_env_in(s, a, b, outside);
     let ground = we_body::locomotion::MoveEnv::from_body_env(&env);
     if s.indoors {
         ground.on_floor()
@@ -340,19 +350,14 @@ fn port_refusal(f: &PortFail) -> RefuseReason {
     match f {
         PortFail::NoFire => R::PlaceNoFire,
         PortFail::NoItem => R::ThingNone,
-        PortFail::NoContainer => R::ThingNoTool,
-        PortFail::NoWater | PortFail::NoRain => R::PlaceNoWater,
-        PortFail::NoEcon => R::CostMoney,
-        PortFail::NoAir | PortFail::NoMedium => R::PlaceMedium,
-        PortFail::NoLight => R::PlaceDark,
+        PortFail::NoWater => R::PlaceNoWater,
+        PortFail::NoAir => R::PlaceMedium,
         PortFail::NoBody => R::BodyDown,
-        PortFail::NoCreature => R::ThingNotSeen,
-        PortFail::NoVerb => R::Unclear,
         PortFail::NoReach => R::ThingNoReach,
         PortFail::NoWords => R::SpeechNoWords,
-        PortFail::Wet | PortFail::Transfer(_) => R::ThingUnfit,
+        PortFail::Wet => R::ThingUnfit,
         PortFail::Species => R::SpeciesCannot,
-        PortFail::NoEnv | PortFail::NoPort => R::World,
+        PortFail::NoEnv => R::World,
     }
 }
 
@@ -467,9 +472,6 @@ impl<S: EventStore> Engine<S> {
     }
 }
 
-/// \[NEW\] Moments without any chaser perceiving the quarry after which a chase is lost.
-pub const CHASE_LOST_MOMENTS: u32 = 3;
-
 /// A bare world and a scene in it, for the tests of the scene modules.
 #[cfg(test)]
 pub(crate) mod fixture;
@@ -507,6 +509,9 @@ mod bodies;
 
 mod speech;
 pub(crate) use speech::*;
+
+mod beasts;
+pub(crate) use beasts::Met;
 
 mod passers;
 pub use passers::Passers;

@@ -127,16 +127,13 @@ pub fn food_price(spec: &SpecKey, grams: u32, p: SitePrices) -> MindResult<Money
     Ok(Money((price.ceil() as i64).max(1)))
 }
 
-/// Unit price of a household good at the prices of a settlement: soap 2 permille, water 1 permille. Unknown goods have
-/// no household price; food has `food_price`.
+/// Unit price of a household good at the prices of a settlement: soap 2 permille, water 1 permille, a ware the
+/// work in it (`trades::ware_price`). Unknown goods have no household price; food has `food_price`.
 pub fn unit_price(g: &GoodId, p: SitePrices) -> MindResult<Money> {
     match g.as_str() {
         goods::SOAP => share(p.ref_income, 2),
         goods::WATER => share(p.ref_income, 1),
-        _ => Err(MindError::UnknownKey {
-            scale: "Good",
-            key: g.to_string(),
-        }),
+        other => crate::person::trades::ware_price(other, 1, p),
     }
 }
 

@@ -96,7 +96,7 @@ fn arrives(e: &mut Engine<MemStore>, who: PersonId, c: ControllerId, home: SiteI
     assert!(p.is_at(to) && p.home_site() == home);
     let here =
         e.st.whereabouts
-            .place_of(ActorId::Person(who))
+            .bound_for(ActorId::Person(who))
             .expect("a place");
     assert!(
         e.graphs[&to].place(here).is_some(),

@@ -148,7 +148,7 @@ fn who_cannot_run_is_offered_no_flight_and_presses_his_wound() {
     add_cells(&mut s, Fuel::Grass, 5.0, 1.0, Some(Xy::new(0.5, 0.5)));
     assert!(danger(&s, a), "a cell burns");
     assert!(
-        crate::fire::flux_at(&s, a).0 < CONTINUOUS_SAFE_KW_M2,
+        crate::fire::flux_at(&s, a).0 < crate::fire::CONTINUOUS_SAFE_KW_M2,
         "too far for the step away from heat"
     );
     let leg = WoundSpec {
@@ -443,9 +443,10 @@ fn smoke_is_smelled_indoors_and_downwind() {
     );
 }
 
-/// Who makes no fire has no hearth, and is told that it is his kind; one man in the room is enough to light it.
+/// Who makes no fire has no candle in the dark, and is told that it is his kind; one man in the room is enough to
+/// light it.
 #[test]
-fn a_people_without_fire_has_no_hearth() {
+fn a_people_without_fire_has_no_light() {
     use we_contracts::fight::SpeciesCard;
     let flyer = |s: &mut Scene, n: u64| {
         let a = add(s, n, 2.0, 2.0);
@@ -458,9 +459,9 @@ fn a_people_without_fire_has_no_hearth() {
         });
         a
     };
-    let hearths = |men: bool, flyers: bool| {
-        let mut s = room("hearth-of-whom");
-        s.outside.as_mut().unwrap().air_c = -5.0;
+    let lights = |men: bool, flyers: bool| {
+        let mut s = room("light-of-whom");
+        s.outside.as_mut().unwrap().sun_elev_deg = Some(-20.0);
         s.tech = we_contracts::genesis::TechTier::Medieval;
         if men {
             add(&mut s, 1, 3.0, 3.0);
@@ -471,12 +472,8 @@ fn a_people_without_fire_has_no_hearth() {
         place_fires_from_world(&mut s);
         s.fire.fires.values().filter(|f| f.lit()).count()
     };
-    assert_eq!(hearths(false, true), 0);
-    assert!(hearths(true, false) > 0 && hearths(true, true) > 0);
-    assert!(
-        hearths(false, false) > 0,
-        "an empty room keeps the hearth of its people"
-    );
+    assert_eq!(lights(false, true), 0);
+    assert!(lights(true, false) > 0 && lights(true, true) > 0);
 
     let mut s = scene("flyer-kindles");
     let a = flyer(&mut s, 1);

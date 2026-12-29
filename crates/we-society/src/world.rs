@@ -1,6 +1,5 @@
 //! Query facade of the polity simulator (s04 B.5, "PolityWorld"): exact sub-year time, settlement and
-//! state cards, events by place, ledgers, monthly and daily rows, summary and level-of-detail views,
-//! figures with pinning, validation, fingerprint and save/load.
+//! state cards, events by place, ledgers, summary, figures with pinning, validation, fingerprint and save/load.
 //!
 //! "The future is never revealed": pre-drawn death dates and term ends are hidden until they have passed,
 //! and events of the running year come from stepping a clone (a peek), cut at "now".
@@ -9,14 +8,14 @@ use crate::card::{self, CardInput, SettlementCard};
 use crate::culture::Authority;
 use crate::geo::{PolityGeo, Reason};
 use crate::polity::{
-    make_name, Gov, Journal, LedgerRow, PEvent, PKind, PolitySim, PolityState, Role, Scope,
-    SimConfig, TreatyKind, Year, TRAITS,
+    Gov, Journal, LedgerRow, PEvent, PKind, PolitySim, PolityState, Role, Scope, SimConfig,
+    TreatyKind, Year, TRAITS,
 };
 use crate::rngx;
 use crate::tech::{tier_of, SizeTier};
-use crate::{DOM_PLACE, DOM_POLITY};
+use crate::DOM_POLITY;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use we_contracts::polity::{PeopleFactor, PolityYearInput, ProvinceSpot, RulerCard};
 use we_contracts::scales::Sex;
@@ -50,9 +49,7 @@ pub use we_contracts::polity::PolityPlace as PlaceRef;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SettlementView {
     pub id: u32,
-    pub name: String,
     pub cell: u32,
-    pub lat: f64,
     /// Size tier key, or "capital".
     pub tier: &'static str,
     pub population: u64,
@@ -67,7 +64,6 @@ pub struct SettlementView {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct StateCard {
     pub id: u32,
-    pub name: String,
     pub alive: bool,
     pub gov: Gov,
     pub laws: crate::polity::Laws,
@@ -82,11 +78,7 @@ pub struct StateCard {
     pub faith_kind: &'static str,
     pub factions: Vec<crate::polity::Faction>,
     pub house: u32,
-    /// \[NEW\] s04b F.5: the generated name of the state's currency (the home's CurrencyKey is currency.<state>).
-    pub currency_name: String,
-    pub house_name: String,
     pub capital: u32,
-    pub capital_name: String,
     pub founded: Year,
     pub died: Option<Year>,
     pub cause: Option<crate::polity::DeathCause>,
@@ -127,7 +119,8 @@ impl From<&StateCard> for we_contracts::polity::PolityCard {
     fn from(c: &StateCard) -> Self {
         we_contracts::polity::PolityCard {
             id: c.id,
-            name: c.name.clone(),
+            // The simulator makes no names: the reader names a state by its map country and the name service.
+            name: String::new(),
             alive: c.alive,
             population: c.population,
             urban: c.urban,
@@ -158,31 +151,6 @@ impl From<&StateCard> for we_contracts::polity::PolityCard {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-pub struct MonthRow {
-    /// From 0; the planet's months laid over the polity year.
-    pub month: u32,
-    pub people: f64,
-    pub tax: i64,
-    pub food: f64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct DayRow {
-    pub year: Year,
-    /// Local day of the polity year, from 0.
-    pub day: u32,
-    pub population: u64,
-    /// The price of the card with the season and the noise of a market day: a forecast of the society alone. It does
-    /// not know the open hazards of the site; what is paid is we-sim `prices::site_prices`.
-    pub grain_price: f64,
-    pub food: f64,
-    pub market: bool,
-    pub crimes: u32,
-    /// After "today": the last known population, a forecast.
-    pub forecast: bool,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FigureCard {
     pub id: u64,
@@ -190,8 +158,6 @@ pub struct FigureCard {
     pub role: Role,
     /// Rank among the living heirs (0 = first).
     pub rank: Option<u32>,
-    pub name: String,
-    pub family: String,
     pub house: Option<u32>,
     pub sex: Sex,
     pub birth: Year,
@@ -209,7 +175,6 @@ pub struct FigureCard {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SummaryLine {
     pub id: u32,
-    pub name: String,
     pub gov: Gov,
     pub population: u64,
     pub provinces: usize,
@@ -224,25 +189,6 @@ pub struct Summary {
     pub alive: usize,
     pub wars: usize,
     pub states: Vec<SummaryLine>,
-}
-
-/// Level of detail by political distance (s04 8.5 \[NEW\] observe).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Detail {
-    Daily,
-    Monthly,
-    Yearly,
-    Summary,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct View {
-    pub home: SettlementView,
-    pub days: Vec<DayRow>,
-    pub own: Option<(StateCard, Option<Vec<MonthRow>>)>,
-    pub neighbours: Vec<(u32, Option<LedgerRow>)>,
-    pub far: Vec<SummaryLine>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -291,13 +237,6 @@ impl PolityWorld {
         self.now.div_euclid(TICKS)
     }
 
-    /// Local day of the polity year of "now".
-    pub fn today(&self) -> u32 {
-        let day = (self.now.rem_euclid(TICKS) as f64 * self.sim.cfg.days_per_year / TICKS as f64)
-            .floor() as u32;
-        day.min(self.sim.cfg.local_days() - 1)
-    }
-
     /// advance(years >= 0), only forward.
     pub fn advance(&mut self, years: f64) -> Result<(), PolityError> {
         if !years.is_finite() || years < 0.0 {
@@ -315,25 +254,6 @@ impl PolityWorld {
 
     fn seed(&self) -> u64 {
         self.sim.cfg.seed
-    }
-
-    pub fn state_name(&self, id: u32) -> String {
-        let lang = self.sim.state(id).map_or(0, |s| s.language);
-        make_name(self.seed(), lang, "state", u64::from(id))
-    }
-
-    pub fn settlement_name(&self, i: u32) -> String {
-        let lang = self.geo().provs[self.geo().sites[i as usize].prov as usize].lang;
-        make_name(self.seed(), lang, "settlement", u64::from(i))
-    }
-
-    pub fn province_name(&self, p: u32) -> String {
-        make_name(
-            self.seed(),
-            self.geo().provs[p as usize].lang,
-            "province",
-            u64::from(p),
-        )
     }
 
     pub fn state_of(&self, cell: u32) -> Option<u32> {
@@ -475,9 +395,7 @@ impl PolityWorld {
         };
         Ok(SettlementView {
             id: i,
-            name: self.settlement_name(i),
             cell: site.cell,
-            lat: self.sim.cfg.lat[i as usize],
             tier,
             population: urban + rural,
             urban,
@@ -541,7 +459,6 @@ impl PolityWorld {
             .collect();
         Ok(StateCard {
             id,
-            name: self.state_name(id),
             alive: s.alive,
             gov: s.gov,
             laws: s.laws.clone(),
@@ -556,10 +473,7 @@ impl PolityWorld {
             faith_kind: self.faith_kind(s.faith),
             factions: s.factions.clone(),
             house: s.house,
-            house_name: make_name(self.seed(), s.language, "family", u64::from(s.house)),
-            currency_name: make_name(self.seed(), s.language, "currency", u64::from(id)),
             capital: s.capital,
-            capital_name: self.settlement_name(s.capital),
             founded: s.founded,
             died: s.died,
             cause: s.cause,
@@ -720,92 +634,6 @@ impl PolityWorld {
         rows.get((year - first) as usize).copied()
     }
 
-    /// monthly(state, year): one row per month of the planet in the polity year; taxes peak after harvest,
-    /// population interpolates linearly, food + 0.5 cos(2 pi (m - harvest) / months of a planet year). A
-    /// planet without seasons has neither the peak nor the wave.
-    pub fn monthly(&self, id: u32, year: Year) -> Option<Vec<MonthRow>> {
-        let row = self.ledger(id, year)?;
-        let s = self.sim.state(id)?;
-        let north = self.sim.cfg.lat[s.capital as usize] >= 0.0;
-        let cfg = &self.sim.cfg;
-        let (peak, cycle) = (cfg.harvest_month(year, north), cfg.season_months());
-        let tax = card::monthly_tax(
-            math::round_half_even(row.tax) as i64,
-            cfg.months,
-            peak,
-            cycle,
-        );
-        let rows = (0..cfg.months).zip(tax).map(|(month, tax)| {
-            let mf = f64::from(month);
-            let wave = peak.map_or(0.0, |p| {
-                0.5 * math::cos(2.0 * std::f64::consts::PI * (mf - p) / cycle)
-            });
-            MonthRow {
-                month,
-                people: row.p0 + (row.p1 - row.p0) * mf / f64::from(cfg.months),
-                tax,
-                food: (row.food + wave).max(0.0),
-            }
-        });
-        Some(rows.collect())
-    }
-
-    /// daily(settlement, start_day, days) of the running year, in local days of the planet: population
-    /// interpolated between this year and the next (clone step); days after today are forecast and hold
-    /// today's population.
-    pub fn daily(&self, i: u32, start_day: u32, days: u32) -> Result<Vec<DayRow>, PolityError> {
-        let v = self.settlement(i)?;
-        let year = self.year();
-        let next = self.peek().pop(i as usize) as f64;
-        let p0 = v.population as f64;
-        let today = self.today();
-        let north = v.lat >= 0.0;
-        let food = v
-            .state
-            .and_then(|s| self.sim.state(s))
-            .map_or(card::STATELESS_FOOD, |s| s.food);
-        let kd = rngx::key(self.seed(), DOM_PLACE, ("grain", i, year));
-        let cfg = &self.sim.cfg;
-        let (per_year, last) = (cfg.days_per_year, cfg.local_days());
-        let share = |d: u32| (f64::from(d) / per_year).min(1.0);
-        let pop_on = |d: u32| math::round_half_even(p0 + (next - p0) * share(d)).max(0.0) as u64;
-        Ok(
-            (start_day.min(last)..start_day.saturating_add(days).min(last))
-                .map(|d| {
-                    let forecast = d > today;
-                    let population = pop_on(if forecast { today } else { d });
-                    let (pf, df) = card::season(cfg.season_phase(year, share(d)), north);
-                    let urban = if v.population > 0 {
-                        (v.urban as f64 * population as f64 / v.population as f64) as u64
-                    } else {
-                        0
-                    };
-                    DayRow {
-                        year,
-                        day: d,
-                        population,
-                        grain_price: v.card.prices.grain
-                            * pf
-                            * (0.97 + 0.06 * rngx::unit(kd, u64::from(d), 0)),
-                        food: (food + df).max(0.0),
-                        market: v.card.market != card::Market::None
-                            && card::market_day(self.seed(), i, d),
-                        crimes: card::crimes_on(
-                            self.seed(),
-                            i,
-                            year,
-                            d,
-                            v.card.crime_per_1000_y,
-                            urban,
-                            per_year,
-                        ),
-                        forecast,
-                    }
-                })
-                .collect(),
-        )
-    }
-
     pub fn summary(&self) -> Summary {
         let n = self.geo().sites.len();
         let unowned = (0..n)
@@ -838,81 +666,11 @@ impl PolityWorld {
             .sum();
         SummaryLine {
             id,
-            name: self.state_name(id),
             gov: s.gov,
             population,
             provinces: s.provinces.len(),
             at_war: self.sim.wars_of(id) > 0,
         }
-    }
-
-    /// observe(home, place) \[NEW\] s04 8.5: Daily at home, Monthly for the own state, Yearly for its
-    /// neighbours, Summary beyond.
-    pub fn observe(&self, home: u32, place: PlaceRef) -> Detail {
-        let g = self.geo();
-        let Some(site) = g.sites.get(home as usize) else {
-            return Detail::Summary;
-        };
-        let own = self.sim.settlement_owner(home as usize);
-        let state_of = |p: PlaceRef| -> (Option<u32>, Option<u32>) {
-            match p {
-                PlaceRef::World => (None, None),
-                PlaceRef::State(s) => (Some(s), None),
-                PlaceRef::Province(q) => (self.sim.owner(q), Some(q)),
-                PlaceRef::Settlement(i) => (
-                    g.sites
-                        .get(i as usize)
-                        .and_then(|_| self.sim.settlement_owner(i as usize)),
-                    g.sites.get(i as usize).map(|x| x.prov),
-                ),
-            }
-        };
-        if place == PlaceRef::Settlement(home) {
-            return Detail::Daily;
-        }
-        let (st, prov) = state_of(place);
-        if prov == Some(site.prov) {
-            return Detail::Monthly;
-        }
-        match (own, st) {
-            (Some(o), Some(s)) if o == s => Detail::Monthly,
-            (Some(o), Some(s)) if self.sim.neighbours(o).contains(&s) => Detail::Yearly,
-            (None, _)
-                if prov
-                    .is_some_and(|q| g.padj[site.prov as usize].iter().any(|(x, _)| *x == q)) =>
-            {
-                Detail::Yearly
-            }
-            _ => Detail::Summary,
-        }
-    }
-
-    /// view(home): nested levels of detail.
-    pub fn view(&self, home: u32) -> Result<View, PolityError> {
-        let hv = self.settlement(home)?;
-        let days = self.daily(home, self.today(), 7)?;
-        let last = self.year() - 1;
-        let own = match hv.state {
-            Some(s) => Some((self.state_card(s)?, self.monthly(s, last))),
-            None => None,
-        };
-        let nb: Vec<u32> = hv.state.map(|s| self.sim.neighbours(s)).unwrap_or_default();
-        let neighbours = nb.iter().map(|s| (*s, self.ledger(*s, last))).collect();
-        let skip: BTreeSet<u32> = nb.iter().copied().chain(hv.state).collect();
-        let far = self
-            .sim
-            .alive()
-            .into_iter()
-            .filter(|s| !skip.contains(s))
-            .map(|s| self.line(s))
-            .collect();
-        Ok(View {
-            home: hv,
-            days,
-            own,
-            neighbours,
-            far,
-        })
     }
 
     // ------------------------------------------------------------ figures
@@ -941,18 +699,11 @@ impl PolityWorld {
         let k = rngx::key(self.seed(), DOM_POLITY, ("card", id));
         let a = rngx::pick(k, 0, 0, 12) as usize;
         let b = (a + 1 + rngx::pick(k, 0, 1, 11) as usize) % 12;
-        let lang = self.sim.state(state).map_or(0, |s| s.language);
-        let family = match house {
-            Some(h) => make_name(self.seed(), lang, "family", u64::from(h)),
-            None => make_name(self.seed(), lang, "family", id ^ 0xFA),
-        };
         FigureCard {
             id,
             state,
             role,
             rank,
-            name: make_name(self.seed(), lang, "person", id),
-            family,
             house,
             sex,
             birth,
@@ -1158,7 +909,6 @@ mod tests {
         let f = a.fingerprint();
         let _ = a.summary();
         let _ = a.events_for(PlaceRef::World, 0.0, 1e9).unwrap();
-        let _ = a.daily(0, 0, 30).unwrap();
         let _ = a.figures(a.states(true)[0]).unwrap();
         assert_eq!(f, a.fingerprint());
         assert_eq!(a.advance(-1.0), Err(PolityError::BadAdvance));
@@ -1166,18 +916,13 @@ mod tests {
     }
 
     #[test]
-    fn cards_ledgers_and_months_add_up() {
+    fn cards_and_ledgers_add_up() {
         let w = world();
         let id = w.states(true)[0];
         let c = w.state_card(id).unwrap();
         assert!(c.population > 0 && c.urban <= c.population);
         assert!(!c.provinces.is_empty());
-        let row = w.ledger(id, w.year() - 1).unwrap();
-        let m = w.monthly(id, w.year() - 1).unwrap();
-        assert_eq!(
-            m.iter().map(|r| r.tax).sum::<i64>(),
-            math::round_half_even(row.tax) as i64
-        );
+        assert!(w.ledger(id, w.year() - 1).is_some());
         assert!(
             w.ledger(id, w.year()).is_none(),
             "the running year is not in the ledger"
@@ -1382,165 +1127,9 @@ mod tests {
             }
         }
         assert_eq!(
-            w.pinned.get(&general.id).map(|c| c.name.clone()),
-            Some(general.name.clone())
+            w.pinned.get(&general.id).map(|c| (c.birth, c.skill)),
+            Some((general.birth, general.skill))
         );
-    }
-
-    #[test]
-    fn daily_rows_and_level_of_detail() {
-        let mut w = world();
-        w.advance(0.25).unwrap();
-        let id = w.states(true)[0];
-        let cap = w.state_card(id).unwrap().capital;
-        let n = w.sim.cfg.local_days();
-        assert!((365..=366).contains(&n), "an Earth has {n} days");
-        let rows = w.daily(cap, 0, n + 100).unwrap();
-        assert_eq!(rows.len(), n as usize);
-        let today = w.today();
-        assert_eq!(today, (0.25 * w.sim.cfg.days_per_year).floor() as u32);
-        assert!(rows.iter().all(|r| r.forecast == (r.day > today)));
-        assert!(rows.iter().any(|r| r.market));
-        assert_eq!(w.observe(cap, PlaceRef::Settlement(cap)), Detail::Daily);
-        assert_eq!(w.observe(cap, PlaceRef::State(id)), Detail::Monthly);
-        for n in w.sim.neighbours(id) {
-            assert_eq!(w.observe(cap, PlaceRef::State(n)), Detail::Yearly);
-        }
-        let v = w.view(cap).unwrap();
-        assert_eq!(v.days.len(), 7);
-        assert!(v.own.is_some());
-    }
-
-    /// The Earth's harvest falls in the ninth month of the north and in the third of the south.
-    #[test]
-    fn the_months_of_an_earth() {
-        let mut w = world();
-        let id = w.states(true)[0];
-        let cap = w.sim.state(id).unwrap().capital as usize;
-        for (lat, peak) in [(40.0, 8), (-40.0, 2)] {
-            w.sim.cfg.lat[cap] = lat;
-            // The first year of the sky: the two years differ by a quarter of a day a year.
-            w.sim.cfg.season_origin = w.year() - 1;
-            let m = w.monthly(id, w.year() - 1).unwrap();
-            assert_eq!(m.len(), 12);
-            assert_eq!(
-                m.iter().max_by_key(|r| r.tax).unwrap().month,
-                peak,
-                "latitude {lat}: {m:?}"
-            );
-        }
-    }
-
-    /// Days, months and harvests are the planet's: a day of 12 h and a year of 100 standard days give 730
-    /// days, 15 months of 4 to the year and 3 or 4 harvests in one polity year.
-    #[test]
-    fn a_fast_planet_has_its_own_days_months_and_harvests() {
-        let sim = crate::polity::tests::sim_on(|c| {
-            (c.solar_day_h, c.year_days) = (12.0, 100.0);
-            c.calendar = Some(we_contracts::world::PlanetCalendar {
-                months: 4,
-                equinox_offset_s: -20.0 * 86_400.0,
-                obliquity_deg: 25.0,
-                tidally_locked: false,
-            });
-        });
-        let mut w = PolityWorld::new(sim);
-        w.advance(3.5).unwrap();
-        assert_eq!(
-            (w.sim.cfg.local_days(), w.sim.cfg.months, w.today()),
-            (730, 15, 365)
-        );
-        let id = w.states(true)[0];
-        let m = w.monthly(id, w.year() - 1).unwrap();
-        let row = w.ledger(id, w.year() - 1).unwrap();
-        assert_eq!(
-            (m.len(), m.iter().map(|r| r.tax).sum::<i64>()),
-            (15, math::round_half_even(row.tax) as i64)
-        );
-        // Grain is cheapest at each harvest: once every 200 local days, not once in the polity year.
-        let cfg = &w.sim.cfg;
-        let price = |d: u32| {
-            card::season(
-                cfg.season_phase(w.year(), f64::from(d) / cfg.days_per_year),
-                true,
-            )
-            .0
-        };
-        let harvests: Vec<u32> = (1..729)
-            .filter(|d| price(*d) < price(d - 1) && price(*d) <= price(d + 1))
-            .collect();
-        assert!(
-            (3..=4).contains(&harvests.len())
-                && harvests
-                    .windows(2)
-                    .all(|h| (199..=201).contains(&(h[1] - h[0]))),
-            "{harvests:?}"
-        );
-        let cap = w.state_card(id).unwrap().capital;
-        assert_eq!(
-            w.daily(cap, 700, 100)
-                .unwrap()
-                .iter()
-                .map(|r| r.day)
-                .collect::<Vec<_>>(),
-            (700..730).collect::<Vec<_>>()
-        );
-        assert_eq!(w.daily(cap, u32::MAX, 7).unwrap(), vec![]);
-    }
-
-    /// Without a tilt, with a locked sun or without a sky there is no season: equal taxes, a steady price.
-    #[test]
-    fn a_planet_without_seasons_has_none() {
-        use we_contracts::world::PlanetCalendar;
-        let cal = PlanetCalendar {
-            months: 12,
-            equinox_offset_s: 0.0,
-            obliquity_deg: 23.0,
-            tidally_locked: false,
-        };
-        for (what, calendar) in [
-            (
-                "no tilt",
-                Some(PlanetCalendar {
-                    obliquity_deg: 1.0,
-                    ..cal
-                }),
-            ),
-            (
-                "upside down without a tilt",
-                Some(PlanetCalendar {
-                    obliquity_deg: 179.0,
-                    ..cal
-                }),
-            ),
-            (
-                "locked",
-                Some(PlanetCalendar {
-                    tidally_locked: true,
-                    ..cal
-                }),
-            ),
-            ("no sky", None),
-        ] {
-            let sim =
-                crate::polity::tests::sim_on(|c| (c.solar_day_h, c.calendar) = (30.0, calendar));
-            let mut w = PolityWorld::new(sim);
-            w.advance(2.0).unwrap();
-            // The day of a locked planet is the accounting day.
-            assert_eq!(
-                w.sim.cfg.local_days(),
-                if what == "locked" { 365 } else { 292 },
-                "{what}"
-            );
-            assert_eq!(w.sim.cfg.season_phase(w.year(), 0.3), None, "{what}");
-            let m = w.monthly(w.states(true)[0], w.year() - 1).unwrap();
-            assert_eq!(m.len(), 12, "{what}");
-            assert!(
-                m.iter()
-                    .all(|r| (r.tax - m[0].tax).abs() <= 12 && r.food == m[0].food),
-                "{what}: {m:?}"
-            );
-        }
     }
 
     #[test]

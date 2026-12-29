@@ -118,7 +118,7 @@ fn menu_moves_run_world_actions_and_go_changes_the_place() {
         .god()
         .state()
         .whereabouts
-        .place_of(we_core::id::ActorId::Person(who))
+        .bound_for(we_core::id::ActorId::Person(who))
         .unwrap();
     let go = obs
         .menu
@@ -132,7 +132,7 @@ fn menu_moves_run_world_actions_and_go_changes_the_place() {
         .god()
         .state()
         .whereabouts
-        .place_of(we_core::id::ActorId::Person(who))
+        .bound_for(we_core::id::ActorId::Person(who))
         .unwrap();
     assert_ne!(here0, here1);
     let evs = e.god().events_of::<WorldEvent>().unwrap();
@@ -212,7 +212,7 @@ fn speech_reaches_the_people_at_the_same_place() {
         e.god()
             .state()
             .whereabouts
-            .place_of(we_core::id::ActorId::Person(p))
+            .bound_for(we_core::id::ActorId::Person(p))
             .unwrap()
     };
     if place(&e, a) != place(&e, b) {

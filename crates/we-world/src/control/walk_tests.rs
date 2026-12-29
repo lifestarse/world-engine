@@ -52,7 +52,7 @@ fn go_out(road_known: bool, change: impl FnOnce(&mut Engine<MemStore>, PersonId)
     }
     change(&mut e, who);
     let now = e.st.now;
-    let stood = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+    let stood = e.st.whereabouts.bound_for(ActorId::Person(who)).unwrap();
     let (_, from) = e.place_of(who).unwrap();
     e.observe(c).unwrap();
     let menu = &e.sessions[&c].menu;
@@ -81,7 +81,7 @@ fn go_out(road_known: bool, change: impl FnOnce(&mut Engine<MemStore>, PersonId)
         })
         .collect();
     assert_eq!(acts.len(), 1, "{acts:?}");
-    let to = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+    let to = e.st.whereabouts.bound_for(ActorId::Person(who)).unwrap();
     let (done, minutes) = acts[0];
     assert_eq!(
         to,
@@ -331,7 +331,7 @@ fn who_cannot_walk_is_told_so_by_a_free_act() {
             crate::scene::fixture::lame_leg(&mut e, who);
         }
         e.observe(c).unwrap();
-        let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+        let here = e.st.whereabouts.bound_for(ActorId::Person(who)).unwrap();
         let site = e.st.people.get(who).unwrap().core.site;
         let to = e.graphs[&site].neighbours(here)[0].0;
         let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Place(to));
@@ -353,7 +353,7 @@ fn who_cannot_walk_is_told_so_by_a_free_act() {
             },
         )
         .unwrap();
-        assert_eq!(e.st.whereabouts.place_of(ActorId::Person(who)), Some(here));
+        assert_eq!(e.st.whereabouts.bound_for(ActorId::Person(who)), Some(here));
         let view = e.sessions[&c].inbox.results.last().unwrap();
         let told = e.st.gaps.seen().any(|(k, _)| k.as_str() == GO_ROAD_GAP);
         (view.feel, view.refusal, told)
@@ -421,7 +421,7 @@ fn a_locked_door_keeps_the_neighbour_out() {
         };
         assert_eq!((view.feel, view.refusal), want);
         let stands = if gets_in { home } else { from };
-        assert_eq!(e.st.whereabouts.place_of(me), Some(stands));
+        assert_eq!(e.st.whereabouts.bound_for(me), Some(stands));
         if !gets_in {
             let busy = e.st.people.get(who).unwrap().plan.busy_until;
             assert_eq!(busy, now + 1, "the attempt costs the minute");
@@ -441,7 +441,7 @@ fn a_walker_is_there_when_his_minutes_are_over() {
     let minutes = e.set_out(who, to, from).expect("a known road");
     let there = from.saturating_add(Span::minutes(minutes));
     assert_eq!(
-        e.st.whereabouts.place_of(me),
+        e.st.whereabouts.bound_for(me),
         Some(to),
         "where his decision ends"
     );

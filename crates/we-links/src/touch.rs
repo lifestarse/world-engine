@@ -19,8 +19,6 @@ use we_core::id::ActorId;
 
 /// An approach has arrived inside Hall's social distance, m (Hall 1966: 3.66 m; w2 3.12).
 pub const APPROACH_STOP_M: f64 = geom::HALL_SOCIAL_M;
-/// Bleeding multiplier of a pressed wound (w2 3.12 PRESS_FACTOR).
-pub const PRESS_FACTOR: f64 = 0.2;
 
 /// What a breathing check finds (w2 3.12; a private feel of the checker).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -249,7 +247,7 @@ fn offer_press(s: &Scene, a: ActorId) -> Vec<Target> {
         .collect()
 }
 
-/// Press a wound: the strongest bleeding wound bleeds at PRESS_FACTOR for this moment only (a
+/// Press a wound: the strongest bleeding wound bleeds at `we_body::bleeding::PRESS_FACTOR` for this moment only (a
 /// one-moment body action read by the bleeding step through 'press_of'), plus an Aid effect.
 fn apply_press(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
     // a named person; Myself; no name: oneself when bleeding, else the nearest person (w2 3.12)
@@ -267,7 +265,11 @@ fn apply_press(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
     let Some(w) = bleeding(s, b) else {
         return ActionResult::refused(PortFail::NoBody);
     };
-    s.touch.press.entry(b).or_default().insert(w, PRESS_FACTOR);
+    s.touch
+        .press
+        .entry(b)
+        .or_default()
+        .insert(w, we_body::bleeding::PRESS_FACTOR);
     s.effects.push(Effect::Aid {
         who: b,
         wound: w,
@@ -466,7 +468,7 @@ fn finish_hand(s: &mut Scene, i: ItemId, m: &HandMove) {
 
 /// Where he puts a thing out of the hand: back to the slot it was drawn from in this scene, unless that was a bag it does
 /// not fit in, else where its kind is carried (`we_sim::gear::stow_slot`). None = nowhere, he can only lay it down.
-pub(crate) fn stow_to(s: &Scene, i: ItemId) -> Option<PersonSlot> {
+fn stow_to(s: &Scene, i: ItemId) -> Option<PersonSlot> {
     let it = s.items.get(&i)?;
     let from = s.touch.origin.get(&i).copied();
     from.filter(|sl| *sl != PersonSlot::Bag || !we_sim::gear::too_big_for_bag(&it.spec))

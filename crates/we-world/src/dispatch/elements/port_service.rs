@@ -4,8 +4,10 @@ use super::*;
 use crate::matter::air::Cell;
 use crate::matter::fire::{burn_through, Burnt, Hearth, TENDED};
 use crate::matter::Spot;
+use we_contracts::makeup;
 use we_contracts::scales::{ItemKind, ItemSize};
 use we_core::time::Span;
+use we_sim::vessel;
 
 /// A fire runs in whole pieces of so many minutes on the absolute clock, so days lived one by one and one skip meet the
 /// same pieces. Between two marks it shows its last state.
@@ -25,7 +27,7 @@ impl WorldPorts {
             "fire.fan" => self.fan(c, v, g),
             "fire.carry" => self.carry_fire(c, v, g),
             "fire.quench" => self.quench(c, v, g),
-            "fire.warm" => self.warm(c, v, g),
+            "fire.warm" => self.warm(c, v),
             "fire.heat" => self.heat(c, v, g),
             "fire.dry" | "water.dry" => self.dry(c, v, g),
             "fire.light" => self.light(c, v, g),
@@ -121,8 +123,7 @@ pub(super) fn port_item(it: &Item) -> PortItem {
     }
 }
 
-/// The effects of a served call that no store of the world holds: heat on a body, the temperature of a
-/// dry thing, a light held up, cover taken from a hazard.
+/// The effects of a served call that no store of the world holds: the temperature of a dry thing, a light held up, cover taken from a hazard.
 pub(super) fn unkept(r: &PortReply) -> BTreeSet<String> {
     let water = r.effects.iter().any(|(_, what, _, _)| what == "water");
     r.effects
@@ -138,24 +139,24 @@ pub(super) fn unkept(r: &PortReply) -> BTreeSet<String> {
 }
 
 impl<S: EventStore> Engine<S> {
-    /// Burns the fires that acts lit up to the last mark of their clock before `at`, with all that lies on them, in the
+    /// Burns the fires of the world up to the last mark of their clock before `at`, with all that lies on them, in the
     /// air and the rain of their places. A fire whose rain is not known burns on, and its place is the gap
     /// `world.acts.weather`. What is left of a fire without fuel lies there as ash.
     pub(crate) fn burn_fires(&mut self, at: Instant) {
         let end = Instant::at_minute(at.minute().0.div_euclid(FIRE_MIN) * FIRE_MIN);
-        let places: Vec<PlaceId> = self.acts_ext.elements.fires.keys().copied().collect();
+        let places: Vec<PlaceId> = self.st.fires.keys().copied().collect();
         for place in places {
-            let Some(mut fire) = self.acts_ext.elements.fires.remove(&place) else {
+            let Some(mut fire) = self.st.fires.remove(&place) else {
                 continue;
             };
             self.forget_taken(place, &mut fire);
             if !fire.burning() || fire.fuel.aged_to >= end {
-                self.acts_ext.elements.fires.insert(place, fire);
+                self.st.fires.insert(place, fire);
                 continue;
             }
             self.burn_fire(place, &mut fire, end);
             if fire.burning() || !fire.burnt_down() {
-                self.acts_ext.elements.fires.insert(place, fire);
+                self.st.fires.insert(place, fire);
             } else {
                 self.leave_ash(place, fire.fuel);
             }
@@ -163,7 +164,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// What somebody took off a fire burns no more.
-    fn forget_taken(&self, place: PlaceId, fire: &mut ActFire) {
+    fn forget_taken(&self, place: PlaceId, fire: &mut Fire) {
         let items = &self.st.items;
         fire.laid_on.retain(|i| items.place_of(*i) == Some(place));
     }
@@ -177,13 +178,14 @@ impl<S: EventStore> Engine<S> {
         Some(Spot {
             site,
             indoors,
+            room: Some(place),
             bed: Bed::Open,
             wet: false,
         })
     }
 
     /// Burns one fire up to `end` or until it is out.
-    fn burn_fire(&mut self, place: PlaceId, fire: &mut ActFire, end: Instant) {
+    fn burn_fire(&mut self, place: PlaceId, fire: &mut Fire, end: Instant) {
         let Some(spot) = self.fire_spot(place) else {
             self.gap("world.matter.air", format!("no place: a fire at {place:?}"));
             return;
@@ -249,7 +251,7 @@ impl<S: EventStore> Engine<S> {
     /// of the pieces after the first, which is the fuel.
     fn fire_piece(
         &self,
-        fire: &ActFire,
+        fire: &Fire,
         from: Instant,
         cell: Cell,
     ) -> Result<(Vec<ItemId>, Burnt), (&'static str, String)> {
@@ -279,7 +281,7 @@ impl<S: EventStore> Engine<S> {
     /// left the lumps is what the outside gained and what the space holds more than before (`was`).
     fn keep_burnt(
         &mut self,
-        fire: &mut ActFire,
+        fire: &mut Fire,
         was: Option<Stuff>,
         items: Vec<ItemId>,
         burnt: Burnt,
@@ -313,7 +315,6 @@ impl<S: EventStore> Engine<S> {
             }
             if !(left_kg > MASS_EPS_KG) {
                 self.st.use_up(id, None, Sink::Ground);
-                self.acts_ext.elements.water.remove(&id);
                 fire.laid_on.retain(|i| *i != id);
             }
         }
@@ -372,7 +373,7 @@ impl<S: EventStore> Engine<S> {
     /// Lays a thing on the fire or the stack of its place: from now on it burns with it. False: there is no stack, the
     /// thing does not lie there, or nobody knows what it is made of (the gap `world.fire.no_matter`).
     pub(crate) fn lay_on(&mut self, place: PlaceId, item: ItemId) -> bool {
-        let Some(fire) = self.acts_ext.elements.fires.get(&place) else {
+        let Some(fire) = self.st.fires.get(&place) else {
             return false;
         };
         if fire.laid_on.contains(&item) {
@@ -396,7 +397,7 @@ impl<S: EventStore> Engine<S> {
             self.gap("world.fire.no_matter", spec);
             return false;
         }
-        if let Some(fire) = self.acts_ext.elements.fires.get_mut(&place) {
+        if let Some(fire) = self.st.fires.get_mut(&place) {
             fire.laid_on.push(item);
         }
         true
@@ -404,16 +405,9 @@ impl<S: EventStore> Engine<S> {
 
     /// The fire or the stack of a place as who stands by sees it.
     pub(crate) fn fire_seen(&self, place: PlaceId) -> Option<FireSeen> {
-        let f = self.acts_ext.elements.fires.get(&place)?;
-        let sign = if f.lit() {
-            VisibleSign::Burning
-        } else if f.smoulder() {
-            VisibleSign::Embers
-        } else {
-            VisibleSign::Unlit
-        };
+        let f = self.st.fires.get(&place)?;
         Some(FireSeen {
-            signs: vec![sign],
+            signs: vec![f.sign()],
             what: f.what.clone(),
             kg: f.fuel.kg(),
         })
@@ -423,7 +417,7 @@ impl<S: EventStore> Engine<S> {
     /// thing does, and is brought to now when somebody deals with it.
     fn bring_stacks(&mut self, places: &BTreeSet<PlaceId>, at: Instant) {
         for place in places {
-            let fires = &mut self.acts_ext.elements.fires;
+            let fires = &mut self.st.fires;
             let Some(mut fire) = fires.remove(place) else {
                 continue;
             };
@@ -444,7 +438,7 @@ impl<S: EventStore> Engine<S> {
                     continue;
                 }
             }
-            self.acts_ext.elements.fires.insert(*place, fire);
+            self.st.fires.insert(*place, fire);
         }
     }
 
@@ -452,8 +446,7 @@ impl<S: EventStore> Engine<S> {
     /// one. Nothing else is taken from that run.
     fn first_heats(&mut self) {
         let new: Vec<PlaceId> = self
-            .acts_ext
-            .elements
+            .st
             .fires
             .iter()
             .filter(|(_, f)| f.burning() && !(f.watts > 0.0))
@@ -463,7 +456,7 @@ impl<S: EventStore> Engine<S> {
             let Some(spot) = self.fire_spot(place) else {
                 continue;
             };
-            let Some(fire) = self.acts_ext.elements.fires.get(&place) else {
+            let Some(fire) = self.st.fires.get(&place) else {
                 continue;
             };
             let from = fire.fuel.aged_to;
@@ -478,7 +471,7 @@ impl<S: EventStore> Engine<S> {
             let run = self.fire_piece(fire, from, Cell { until, around });
             // A fire that no law can run is told when it burns (`burn_fire`).
             if let Ok((_, burnt)) = run {
-                if let Some(f) = self.acts_ext.elements.fires.get_mut(&place) {
+                if let Some(f) = self.st.fires.get_mut(&place) {
                     f.watts = burnt.watts.max(0.0);
                 }
             }
@@ -487,7 +480,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Takes back what was laid in a fire from a thing that cannot give it.
     fn unlay(&mut self, place: PlaceId, laid: &Stuff) {
-        let fires = &mut self.acts_ext.elements.fires;
+        let fires = &mut self.st.fires;
         let taken = fires
             .get_mut(&place)
             .is_some_and(|f| take_rows(&mut f.fuel, laid));
@@ -497,7 +490,7 @@ impl<S: EventStore> Engine<S> {
                     f.restack();
                 }
             }
-            self.acts_ext.elements.settle();
+            fires::settle(&mut self.st.fires);
         } else {
             // Some of it was carried on already. The books say that it came from what was used up.
             self.st.matter_out.came(Sink::Used, laid);
@@ -533,7 +526,7 @@ impl<S: EventStore> Engine<S> {
             stacks.extend(
                 view_key(c)
                     .1
-                    .or_else(|| self.st.whereabouts.place_of(c.actor)),
+                    .or_else(|| we_sim::agents::actor_at(&self.st, c.actor, at)),
             );
             stacks.extend(c.roles.values().filter_map(|t| match t {
                 TargetRef::Place(p) => Some(*p),
@@ -552,7 +545,8 @@ impl<S: EventStore> Engine<S> {
             }
         }
         Some(WorldPorts {
-            store: std::mem::take(&mut self.acts_ext.elements),
+            store: ElementStore::of(&self.st, views.values().flat_map(|v| v.items.keys())),
+            fires: std::mem::take(&mut self.st.fires),
             features: std::mem::take(&mut self.link.features),
             views,
             minute: at.minute().0,
@@ -578,10 +572,11 @@ impl<S: EventStore> Engine<S> {
         let view = self
             .port_view(key, &calls.iter().collect::<Vec<_>>(), at)
             .ok()?;
-        let store = self.acts_ext.elements.clone();
+        let store = ElementStore::of(&self.st, view.items.keys());
         // Heating reads no works.
         let mut trial = WorldPorts {
             store,
+            fires: self.st.fires.clone(),
             features: BTreeMap::new(),
             views: BTreeMap::from([(key, view)]),
             minute: at.minute().0,
@@ -591,6 +586,28 @@ impl<S: EventStore> Engine<S> {
             .iter()
             .filter_map(|c| trial.call(c).seconds)
             .find(|s| *s > 0.0)
+    }
+
+    /// Who begins to warm himself gets the heat of the fire from now on, for as long as the act takes. In a scene the
+    /// flames there warm him by where he stands.
+    pub(in super::super) fn sit_by_fire(&mut self, calls: &[PortCall], seconds: f64, at: Instant) {
+        for c in calls.iter().filter(|c| c.port == "fire.warm") {
+            let Some(who) = c.actor.person() else {
+                continue;
+            };
+            let there = place_role(c, &["source", "destination"]).or(view_key(c).1);
+            let Some(place) = there.or_else(|| self.here_now(who)) else {
+                continue;
+            };
+            let daily = self
+                .st
+                .people
+                .get(who)
+                .is_some_and(|p| p.scene_held.is_none());
+            if daily && !we_sim::air::warm_up(&mut self.st, &self.or, who, place, at, seconds) {
+                self.gap("world.acts.port", format!("{}:{}:{NO_FIRE}", c.cls, c.port));
+            }
+        }
     }
 
     /// Seconds of the walk an act makes to another place of the site (s12 3.5.2, the work "move": its port
@@ -639,9 +656,9 @@ impl<S: EventStore> Engine<S> {
             .ok_or("the actor is not a person of the world")?
             .core
             .site;
-        let place = done_at.or_else(|| self.st.whereabouts.place_of(a));
+        let place = done_at.or_else(|| we_sim::agents::where_at(&self.st, person, at));
         let indoors = place.is_some_and(|p| self.graphs.get(&site).is_some_and(|g| g.indoors(p)));
-        let (air_c, rh_pct) = self.act_air(person, indoors)?;
+        let (air_c, rh_pct) = self.place_air(site, place, indoors)?;
         let outside = we_sim::sky::outside_weather(&self.st, &self.or, site, at)
             .ok_or("the weather is unknown")?;
         let in_water = self.place_is_water(person, place);
@@ -714,6 +731,10 @@ impl<S: EventStore> Engine<S> {
             boil_c: we_planet::atmosphere::boiling_k(air.pressure_bar) - 273.15,
             water_c,
             water_source: near.is_some(),
+            house_burns: calls.iter().any(|c| c.port == "fire.set")
+                && place.is_some_and(|p| {
+                    we_sim::hazards::can_burn_house(&self.st, &self.or, site, p, at).is_ok()
+                }),
             items,
         })
     }
@@ -727,8 +748,11 @@ impl<S: EventStore> Engine<S> {
         replies: &[(PortCall, PortReply)],
         at: Instant,
     ) {
-        self.acts_ext.elements = ports.store;
+        self.st.fires = ports.fires;
         self.link.features = ports.features;
+        for flow in &ports.store.flows {
+            self.water_flows(flow);
+        }
         for c in &ports.changes {
             if let Err((what, why)) = self.apply_element(c, at) {
                 let code = if why == GONE {
@@ -751,6 +775,29 @@ impl<S: EventStore> Engine<S> {
             for what in unkept(r) {
                 self.gap("world.acts.element", format!("{id}: no store for {what}"));
             }
+        }
+    }
+
+    /// Does to the water of the vessels what a call did to it. What was poured on something is booked as come from the
+    /// water where it went, so it goes out to the water here.
+    fn water_flows(&mut self, flow: &Flow) {
+        let st = &mut self.st;
+        match *flow {
+            Flow::In { into, water: w } => {
+                vessel::pour_in(st, into, w.kg, w.temp_c, w.boiled);
+            }
+            Flow::Out { from, kg } => {
+                vessel::take_water(st, from, kg, Sink::Water);
+            }
+            Flow::Over { from, into, kg } => {
+                vessel::pour_over(st, from, into, kg);
+            }
+            Flow::Heated {
+                item,
+                temp_c,
+                boiled,
+                steam_kg,
+            } => vessel::heat_water(st, item, temp_c, boiled, steam_kg),
         }
     }
 
@@ -791,6 +838,14 @@ impl<S: EventStore> Engine<S> {
                 }
                 Ok(())
             }
+            ElementChange::HouseSet { place, by } => {
+                let of = |p| self.st.people.get(p).map(|x| x.core.site);
+                let site = by.person().and_then(of).ok_or(("house_set", GONE))?;
+                let burn = we_sim::hazards::RoomBurn::set(*place, at);
+                let rows = we_sim::hazards::room_burns_now(&mut self.st, &self.or, site, &burn);
+                self.log_sim_at(rows);
+                Ok(())
+            }
             ElementChange::Poured(stuff) => {
                 self.st.matter_out.came(Sink::Water, stuff);
                 Ok(())
@@ -800,6 +855,7 @@ impl<S: EventStore> Engine<S> {
                 Ok(())
             }
             ElementChange::Melted { item, kg } => self
+                .st
                 .use_up(*item, Some(*kg), we_contracts::lump::Sink::Water)
                 .then_some(())
                 .ok_or(("melted", GONE)),

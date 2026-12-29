@@ -27,7 +27,7 @@ fn world(seed: u64, persons: u32, hours: i64) -> Engine<MemStore> {
 
 /// Opens a scene of `cast` at the clock, at the place of its first member.
 fn open_now(e: &mut Engine<MemStore>, cast: &[PersonId]) {
-    let place = e.st.whereabouts.place_of(ActorId::Person(cast[0])).unwrap();
+    let place = e.st.whereabouts.bound_for(ActorId::Person(cast[0])).unwrap();
     open_at(e, place, cast);
 }
 
@@ -339,7 +339,7 @@ fn a_moment_made_ready_before_a_scripted_walk_is_replayed_before_it() {
     e.run_until_decision(Span::ZERO).unwrap();
 
     assert_eq!(e.waiting(), vec![c2]);
-    assert_eq!(e.st.whereabouts.place_of(ActorId::Person(who)), Some(to));
+    assert_eq!(e.st.whereabouts.bound_for(ActorId::Person(who)), Some(to));
     let ready = row_of(
         &e,
         |w| matches!(w, WorldEvent::MomentReady { scene, i: 0 } if *scene == id),
@@ -381,7 +381,7 @@ fn moments_made_ready_before_a_deferral_are_replayed_before_it() {
     let id = open_at(&mut e, to, &[host]);
     e.advance(Span::ZERO).unwrap();
 
-    assert_eq!(e.st.whereabouts.place_of(ActorId::Person(who)), Some(to));
+    assert_eq!(e.st.whereabouts.bound_for(ActorId::Person(who)), Some(to));
     let deferred = |c: ControllerId| {
         row_of(
             &e,

@@ -13,6 +13,23 @@ impl<S: EventStore> Engine<S> {
         if spec.start < now {
             return Err(SceneError::StartBeforeClock);
         }
+        // The world casts whom it finds at the place at this very instant, also who only walks through it.
+        let mut spec = spec;
+        if auto.is_some() {
+            let place = spec.place;
+            let there = |c: &CastRole| {
+                let p = c.actor.person();
+                p.is_none_or(|p| we_sim::agents::where_at(&self.st, p, now) == Some(place))
+            };
+            let led_by = |c: &&CastRole| c.tier == CastTier::Lead && !there(c);
+            if let Some(c) = spec.cast.iter().find(led_by) {
+                return Err(SceneError::Spec(format!(
+                    "{:?} is not at the place",
+                    c.actor
+                )));
+            }
+            spec.cast.retain(there);
+        }
         if spec.cast.is_empty() {
             return Err(SceneError::Spec("empty cast".into()));
         }
@@ -21,10 +38,10 @@ impl<S: EventStore> Engine<S> {
         }
         let mut site: Option<SiteId> = None;
         for c in &spec.cast {
-            let pid = c
-                .actor
-                .person()
-                .ok_or_else(|| SceneError::Spec("only persons can be cast".into()))?;
+            // The animals of the cast are looked up once the place is known.
+            let Some(pid) = c.actor.person() else {
+                continue;
+            };
             let p = self
                 .st
                 .people
@@ -47,7 +64,23 @@ impl<S: EventStore> Engine<S> {
                 _ => {}
             }
         }
-        let site = site.ok_or_else(|| SceneError::Spec("empty cast".into()))?;
+        let site = site.ok_or_else(|| SceneError::Spec("no person in the cast".into()))?;
+        self.read_wild_at(site, spec.place);
+        let mut beasts: Vec<Met> = Vec::new();
+        for c in &spec.cast {
+            let ActorId::Creature(b) = c.actor else {
+                continue;
+            };
+            if self
+                .scenes
+                .values()
+                .any(|r| r.scene.actors.contains_key(&c.actor))
+            {
+                return Err(SceneError::Held(c.actor));
+            }
+            let met = self.beast_here(site, spec.place, b);
+            beasts.push(met.ok_or_else(|| SceneError::Spec(format!("{b:?} is not at the place")))?);
+        }
         // In a fight the world opens itself, who has no side stands by: he is nobody's enemy until he strikes or is struck.
         let spec = if auto.is_some() && spec.cast.iter().any(|c| c.side.is_some()) {
             spec
@@ -88,6 +121,7 @@ impl<S: EventStore> Engine<S> {
         }
         for pid in &persons {
             self.catch_up(*pid, now);
+            self.dress_for_scene(*pid, now);
         }
         // A body can die on the way to this minute. That death stands (it is logged, and replay
         // steps the same bodies), so the next open is planned without him; the dead are not cast.
@@ -99,7 +133,7 @@ impl<S: EventStore> Engine<S> {
             we_sim::law::pass_custody(&mut self.st, *pid, now);
         }
         let id: SceneId = self.st.ids.alloc();
-        // The weight, the air and the sunlight of this place (`WorldOracles::place`). Where the planet is known
+        // The weight and the air of this place (`WorldOracles::place`). Where the planet is known
         // and the pressure of the hour is not, the air is unknown: the links say so when they need it.
         let bare = self.or.bare;
         let place_air = self
@@ -112,11 +146,6 @@ impl<S: EventStore> Engine<S> {
             .model
             .as_ref()
             .map_or(bare.physics, |m| m.conditions.sea_level());
-        let sun_w_m2 = self
-            .or
-            .model
-            .as_ref()
-            .map_or(bare.sun_w_m2, |m| m.sky.mean_flux_w_m2());
         let mut s = Scene::new(
             self.seed,
             spec.key.as_str(),
@@ -126,7 +155,6 @@ impl<S: EventStore> Engine<S> {
             spec.step_seconds(),
             side_m,
             &place_air.unwrap_or(sea),
-            sun_w_m2,
         );
         if place_air.is_none() {
             (s.o2_bar, s.air_bar) = (None, None);
@@ -164,9 +192,6 @@ impl<S: EventStore> Engine<S> {
         let placed = self.seat_cast(&spec, s.env.as_ref(), side_m);
         let mut species_gaps: Vec<Gap> = Vec::new();
         for c in &spec.cast {
-            let Some(pid) = c.actor.person() else {
-                continue;
-            };
             let (pos, face) = placed.get(&c.actor).copied().unwrap_or((
                 we_core::geo::Xy {
                     x: side_m / 2.0,
@@ -174,13 +199,38 @@ impl<S: EventStore> Engine<S> {
                 },
                 0.0,
             ));
-            let (mut a, gap) = self.load_actor(pid, pos, spec.start)?;
-            species_gaps.extend(gap);
+            let mut a = match c.actor.person() {
+                Some(pid) => {
+                    let (a, gap) = self.load_actor(pid, pos, spec.start)?;
+                    species_gaps.extend(gap);
+                    a
+                }
+                None => {
+                    let Some(m) = beasts.iter().find(|m| m.actor() == c.actor) else {
+                        continue;
+                    };
+                    self.load_beast(&s, site, m, pos)?
+                }
+            };
             a.facing = c.face_deg.unwrap_or(we_core::units::Compass::new(face));
             a.side = c.side;
             a.group = c.group;
             s.actors.insert(c.actor, a);
             self.load_gear(&mut s, c.actor);
+        }
+        // The animals about the place are there too, on nobody's side.
+        let room = AUTO_CAST_MAX.saturating_sub(s.actors.len());
+        let about: Vec<Met> = self
+            .beasts_at(site, spec.place)
+            .into_iter()
+            .filter(|m| !s.actors.contains_key(&m.actor()))
+            .take(room)
+            .collect();
+        for m in about {
+            let pos = self.beast_spot(&s, &m, false);
+            let a = self.load_beast(&s, site, &m, pos)?;
+            s.actors.insert(m.actor(), a);
+            beasts.push(m);
         }
         self.report_gaps(species_gaps);
         self.load_speeds(&mut s, site, now);
@@ -197,10 +247,20 @@ impl<S: EventStore> Engine<S> {
         self.log_link_gaps(&s, &mut diag_logged);
         started.map_err(|e| SceneError::Link(format!("{e:?}")))?;
         let fight_opened = spec.kind == SceneKind::Fight && we_links::fight::open_fight(&mut s);
-        let cast: Vec<ActorId> = spec.cast.iter().map(|c| c.actor).collect();
+        let mut cast: Vec<ActorId> = spec.cast.iter().map(|c| c.actor).collect();
         // Nothing refuses the scene any more: its cast is at its place. A refused open moves nobody.
-        for a in &cast {
+        let mut bound: BTreeMap<ActorId, PlaceId> = BTreeMap::new();
+        for a in cast.iter().filter(|a| a.person().is_some()) {
+            if let Some(to) = self.break_way(*a) {
+                bound.insert(*a, to);
+            }
             crate::engine::place_now(&mut self.st, *a, spec.place);
+        }
+        for m in &beasts {
+            self.bring_beast(site, spec.place, m);
+            if !cast.contains(&m.actor()) {
+                cast.push(m.actor());
+            }
         }
         // Who is already at the place and not cast is known to the scene (not a visitor).
         let world_seen: BTreeSet<ActorId> = self
@@ -225,6 +285,9 @@ impl<S: EventStore> Engine<S> {
                 p.held_since = Some(now);
             }
         }
+        // Who is at a long act goes on with it in the scene.
+        let busy = cast.iter().filter_map(|a| Some((*a, self.at_work(*a)?)));
+        let busy: BTreeMap<ActorId, String> = busy.collect();
         self.emit(WorldEvent::SceneOpened {
             scene: id,
             key: spec.key.as_str().to_string(),
@@ -261,9 +324,6 @@ impl<S: EventStore> Engine<S> {
                 idle: 0,
                 codes: Vec::new(),
                 fight_opened,
-                spoke_last: Vec::new(),
-                said_now: Vec::new(),
-                said_moment: 0,
                 water,
                 still_run: 0,
                 beat: None,
@@ -273,13 +333,17 @@ impl<S: EventStore> Engine<S> {
                 world_seen,
                 passers: Passers::default(),
                 at_door: BTreeMap::new(),
-                busy: BTreeMap::new(),
+                busy,
                 asked: BTreeMap::new(),
                 unheard: BTreeMap::new(),
                 greet: BTreeSet::new(),
                 called: BTreeSet::new(),
                 fight_hits: 0,
-                quarry_unseen: 0,
+                bound,
+                leaving: BTreeMap::new(),
+                away: BTreeMap::new(),
+                after: None,
+                follows: BTreeSet::new(),
                 words: BTreeMap::new(),
                 felt: BTreeMap::new(),
                 died_at: BTreeMap::new(),
@@ -292,11 +356,23 @@ impl<S: EventStore> Engine<S> {
 
     /// Admits a person to an open scene (w3 8.8): through the door when the place has one, else
     /// at the arena edge. The newcomer acts from the next moment. A refused admission changes
-    /// nothing: only an admission is logged, so replay could not repeat anything else.
+    /// nothing and is not logged, but for one: whose body does not live to this minute is refused, and his death
+    /// stands (`WorldEvent::AdmissionRefused`, for the replay).
     pub fn admit(&mut self, id: SceneId, who: PersonId) -> Result<(), SceneError> {
         self.refuse_if_degraded().map_err(SceneError::Commit)?;
-        self.admit_inner(id, who)?;
-        self.commit_input().map_err(SceneError::Commit)
+        let lived = self.person_lives(who);
+        let got = self.admit_inner(id, who);
+        if got.is_err() {
+            if !lived || self.person_lives(who) {
+                return got;
+            }
+            self.emit(WorldEvent::AdmissionRefused {
+                scene: id,
+                person: who,
+            });
+        }
+        self.commit_input().map_err(SceneError::Commit)?;
+        got
     }
 
     /// `admit` without the input around it, for the admissions the world decides itself.
@@ -320,6 +396,7 @@ impl<S: EventStore> Engine<S> {
         if p.core.site != run.site {
             return Err(SceneError::Spec("the person is at another site".into()));
         }
+        let place = run.spec.place;
         let door = run.scene.door_xy.is_some();
         let side = run.scene.side_m;
         let door_at = run.scene.door_xy.unwrap_or(we_core::geo::Xy {
@@ -346,10 +423,57 @@ impl<S: EventStore> Engine<S> {
                 y: side / 2.0,
             },
         ));
+        let work = self.at_work(actor);
         let Some(run) = self.scenes.get_mut(&id) else {
             return Err(SceneError::Unknown);
         };
+        run.busy.extend(work.map(|w| (actor, w)));
         run.scene.actors.insert(actor, a);
+        self.join_scene(id, actor, now);
+        we_sim::law::pass_custody(&mut self.st, who, now);
+        if let Some(p) = self.st.people.get_mut(who) {
+            p.scene_held = Some(id);
+            p.held_since = Some(now);
+        }
+        let bound = self.break_way(actor);
+        crate::engine::place_now(&mut self.st, actor, place);
+        if let (Some(to), Some(run)) = (bound, self.scenes.get_mut(&id)) {
+            run.bound.insert(actor, to);
+        }
+        self.emit(WorldEvent::ActorAdmitted {
+            scene: id,
+            actor,
+            door,
+        });
+        Ok(())
+    }
+
+    /// \[NEW\] A scene takes in who is on his way through the place: his walk ends here, and he is free of it. Where he was
+    /// going; None = he was on no way.
+    fn break_way(&mut self, a: ActorId) -> Option<PlaceId> {
+        let now = self.st.now;
+        let w = &self.st.whereabouts;
+        if !matches!(
+            w.spot_at(a, now),
+            Some(we_space::whereabouts::Spot::OnTheWay)
+        ) {
+            return None;
+        }
+        let to = w.bound_for(a)?;
+        let pid = a.person()?;
+        let old = self.st.people.get(pid).map(|p| p.plan.busy_until);
+        if let Some(p) = self.st.people.get_mut(pid) {
+            p.plan.busy_until = p.plan.busy_until.min(now.minute().0);
+        }
+        self.st.schedule_wake(pid, old);
+        Some(to)
+    }
+
+    /// What a newcomer, person or animal, brings into an open scene once its body stands there.
+    pub(super) fn join_scene(&mut self, id: SceneId, actor: ActorId, now: Instant) {
+        let Some(run) = self.scenes.get_mut(&id) else {
+            return;
+        };
         let site = run.site;
         let mut sc = std::mem::replace(
             &mut run.scene,
@@ -362,7 +486,6 @@ impl<S: EventStore> Engine<S> {
                 1.0,
                 1.0,
                 &self.or.bare.physics,
-                self.or.bare.sun_w_m2,
             ),
         );
         self.load_gear(&mut sc, actor);
@@ -378,26 +501,12 @@ impl<S: EventStore> Engine<S> {
         we_links::society::join(&mut sc, &self.st, actor);
         we_links::hazards::join(&mut sc, actor, now);
         we_links::social::start(&mut sc, &self.st);
-        let Some(run) = self.scenes.get_mut(&id) else {
-            return Err(SceneError::Unknown);
-        };
-        run.scene = sc;
-        let place = run.spec.place;
+        if let Some(run) = self.scenes.get_mut(&id) {
+            run.scene = sc;
+        }
         if let Some(slot) = self.st.scenes.get_mut(id) {
             slot.cast.push(actor);
         }
-        we_sim::law::pass_custody(&mut self.st, who, now);
-        if let Some(p) = self.st.people.get_mut(who) {
-            p.scene_held = Some(id);
-            p.held_since = Some(now);
-        }
-        crate::engine::place_now(&mut self.st, actor, place);
-        self.emit(WorldEvent::ActorAdmitted {
-            scene: id,
-            actor,
-            door,
-        });
-        Ok(())
     }
 
     /// Steps the body of a person of the cast of a scene that opens to `now`, where it otherwise stands
@@ -407,35 +516,30 @@ impl<S: EventStore> Engine<S> {
         self.log_sim(evs);
     }
 
-    /// `catch_up` for a person to be admitted. One whose body does not live to `now` is refused and
-    /// left as he was, at his last daily step, the whole state as before and nothing logged (see `admit`): the world layer
-    /// goes on with him as with anybody outside a scene.
+    /// `catch_up` for a person to be admitted. One whose body does not live to `now` is refused: he died at his own
+    /// minute, that death stands and is logged, as at the open of a scene.
     pub(super) fn catch_up_newcomer(
         &mut self,
         pid: PersonId,
         now: Instant,
     ) -> Result<(), SceneError> {
-        let cursor = self
-            .st
-            .people
-            .get(pid)
-            .map(|p| p.cursor)
-            .ok_or_else(|| SceneError::Spec(format!("unknown person {pid:?}")))?;
-        if cursor >= now && self.person_lives(pid) {
-            return Ok(());
-        }
-        // The way to this minute can cost his household money, and his death settles an estate: a refusal takes all of
-        // it back, not only him.
-        let before = self.st.clone();
-        let evs = we_sim::daily::catch_up_person(&mut self.st, &self.or, pid, now);
+        self.catch_up(pid, now);
         if self.person_lives(pid) {
-            self.log_sim(evs);
+            self.dress_for_scene(pid, now);
             return Ok(());
         }
-        self.st = before;
         Err(SceneError::Spec(format!(
             "{pid:?} does not live to this minute"
         )))
+    }
+
+    /// \[NEW\] What he comes into a scene in: the things his body wears in the air where he is. From here on he dresses by his
+    /// own hands.
+    fn dress_for_scene(&mut self, pid: PersonId, now: Instant) {
+        let site = self.st.people.get(pid).map(|p| p.core.site);
+        let here = self.here_now(pid);
+        let air = site.and_then(|s| we_sim::air::air_at(&self.st, &self.or, s, here, now));
+        we_sim::clothes::settle_worn(&mut self.st, pid, &air.unwrap_or_default());
     }
 
     pub(crate) fn person_lives(&self, pid: PersonId) -> bool {
@@ -523,12 +627,9 @@ impl<S: EventStore> Engine<S> {
             let Some(g) = self.graphs.get(&p.core.site) else {
                 continue;
             };
-            let Some(here) = self
-                .st
-                .whereabouts
-                .place_of(ActorId::Person(pid))
-                .filter(|h| g.place(*h).is_some())
-            else {
+            // Who is only on his way through a place meets nobody there by the hour.
+            let here = self.st.whereabouts.place_at(ActorId::Person(pid), now);
+            let Some(here) = here.filter(|h| g.place(*h).is_some()) else {
                 continue;
             };
             by_place.entry((p.core.site, here)).or_default().push(pid);
@@ -541,42 +642,31 @@ impl<S: EventStore> Engine<S> {
                 .and_then(|g| g.place(*place))
                 .is_some_and(|p| p.medium == PlaceMedium::Water);
             if water {
-                let cast: Vec<(PersonId, Option<u64>)> =
-                    who.iter().take(AUTO_CAST_MAX).map(|p| (*p, None)).collect();
+                let cast = who
+                    .iter()
+                    .take(AUTO_CAST_MAX)
+                    .map(|p| (ActorId::Person(*p), None))
+                    .collect();
                 plans.push((SceneKind::Water, *place, cast, "body.in_water".into()));
                 continue;
             }
-            if who.len() < 2 || who.len() > AUTO_PLACE_MAX {
-                continue;
-            }
-            // A death risk with someone at hand (w3 8.10): the one at risk leads, the others are
-            // seconds (\[NEW\]: a daily scene, the helpers act through the link menus).
-            // Where people see to each other by themselves (\[NEW\] `agency.body_needs`) the hands stay on the wound in the
-            // daily life; a scene would only take them off it.
-            let care = self.or.mind.agency.body_needs;
-            let at_risk = who.iter().copied().filter(|_| !care).find(|pid| {
-                self.st
-                    .people
-                    .get(*pid)
-                    .and_then(|p| p.body.as_ref())
-                    .is_some_and(|b| {
-                        let rows: Vec<(u8, bool, f64)> = b
-                            .wounds
-                            .iter()
-                            .map(|w| (w.severity, we_body::bleeding::bleeding_active(w), w.age_s))
-                            .collect();
-                        moment::death_risk(b.vit.alive, b.vit.loc_cause.is_some(), &rows)
-                    })
-            });
-            if let Some(r) = at_risk {
-                let mut cast: Vec<(PersonId, Option<u64>)> = vec![(r, None)];
+            // \[NEW\] A hungry beast that takes people goes for one of them.
+            let hunter = self
+                .beasts_at(*site, *place)
+                .into_iter()
+                .find(|m| m.attacks());
+            if let Some((m, prey)) = hunter.and_then(|m| self.prey_of(&m, who).map(|p| (m, p))) {
+                let mut cast = vec![(m.actor(), Some(1)), (ActorId::Person(prey), Some(2))];
                 cast.extend(
                     who.iter()
-                        .filter(|p| **p != r)
-                        .take(AUTO_CAST_MAX - 1)
-                        .map(|p| (*p, None)),
+                        .filter(|p| **p != prey)
+                        .take(AUTO_CAST_MAX - 2)
+                        .map(|p| (ActorId::Person(*p), None)),
                 );
-                plans.push((SceneKind::Daily, *place, cast, "body.death_risk".into()));
+                plans.push((SceneKind::Fight, *place, cast, "beast.hungry".into()));
+                continue;
+            }
+            if who.len() < 2 || who.len() > AUTO_PLACE_MAX {
                 continue;
             }
             let mut pair: Option<(PersonId, PersonId)> = None;
@@ -603,7 +693,7 @@ impl<S: EventStore> Engine<S> {
             }
             let Some((a, b)) = pair else { continue };
             // Sides: 1 = with a, 2 = with b, others unaligned.
-            let mut cast: Vec<(PersonId, Option<u64>)> = vec![(a, Some(1)), (b, Some(2))];
+            let mut cast = vec![(ActorId::Person(a), Some(1)), (ActorId::Person(b), Some(2))];
             for p in who
                 .iter()
                 .filter(|p| **p != a && **p != b)
@@ -618,13 +708,13 @@ impl<S: EventStore> Engine<S> {
                 } else {
                     None
                 };
-                cast.push((*p, side));
+                cast.push((ActorId::Person(*p), side));
             }
             let trigger = if grudge { "tie.grudge" } else { "stance.enemy" };
             plans.push((SceneKind::Fight, *place, cast, trigger.into()));
         }
         for (kind, place, cast, trigger) in plans {
-            let first = cast.first().map(|c| c.0 .0).unwrap_or(0);
+            let first = cast.iter().find_map(|c| c.0.person()).map_or(0, |p| p.0);
             let Ok(key) = SceneKey::new(format!(
                 "auto.{}.m{}.p{}",
                 kind_code(&kind),
@@ -634,18 +724,71 @@ impl<S: EventStore> Engine<S> {
                 continue;
             };
             let spec = self.auto_spec(kind, key, place, now, &cast);
-            let begins = trigger == "tie.grudge";
+            let begins = matches!(trigger.as_str(), "tie.grudge" | "beast.hungry");
             match self.open_scene_inner(spec, Some(trigger)) {
-                // The first of the pair is the one whose grudge broke out (`contacts::quarrel`).
+                // The first of the pair is the beast, or the one whose grudge broke out (`contacts::quarrel`).
                 Ok(id) => {
                     if let (true, [a, b, ..]) = (begins, cast.as_slice()) {
-                        let (a, b) = (ActorId::Person(a.0), ActorId::Person(b.0));
-                        self.note_opening(id, a, b);
+                        self.note_opening(id, a.0, b.0);
                     }
                 }
                 Err(e) => self.gap("world.scene.auto", e.to_string()),
             }
         }
+    }
+
+    /// \[NEW\] Where the people of a scene the world opens stand in it: the first two as far apart as they saw each other
+    /// (`SiteGraph::apart_m`: the mean distance of two people anywhere in the place), each of the others anywhere in it.
+    /// None = where he stands is known (the seating reads it), or the area of the place is not.
+    pub(crate) fn stand_in(
+        &self,
+        place: PlaceId,
+        key: &SceneKey,
+        who: &[ActorId],
+    ) -> Vec<Option<we_core::geo::Xy>> {
+        use we_core::geo::Xy;
+        let none = vec![None; who.len()];
+        let Some(g) = self.graphs.values().find(|g| g.place(place).is_some()) else {
+            return none;
+        };
+        let side = g.place(place).and_then(|p| stage::arena_side(p.area_m2));
+        let (Some(side), Some(apart)) = (side, g.apart_m(place)) else {
+            return none;
+        };
+        let known = |a: ActorId| {
+            let w = &self.st.whereabouts;
+            w.place_at(a, self.st.now) == Some(place)
+                && w.where_is(a)
+                    .is_some_and(|w| w.place == place && w.pos.is_some())
+        };
+        let pair = who.len() >= 2 && !who[..2].iter().any(|a| known(*a));
+        let off = apart.min(side) / 2.0;
+        let rng = we_core::rng::Stream::root(self.seed).sub(("scene_stand", key.as_str()));
+        let mut out: Vec<Option<Xy>> = Vec::new();
+        for (i, a) in who.iter().enumerate() {
+            let at = if known(*a) || who.len() < 2 {
+                None
+            } else if pair && i < 2 {
+                Some(Xy {
+                    x: side / 2.0 + if i == 0 { -off } else { off },
+                    y: side / 2.0,
+                })
+            } else {
+                // Nobody stands on another's feet: the first free point of a few draws.
+                let draw = |k: u64| Xy {
+                    x: side * rng.unit(("x", *a, k)),
+                    y: side * rng.unit(("y", *a, k)),
+                };
+                let free = |p: &Xy| {
+                    out.iter()
+                        .flatten()
+                        .all(|q: &Xy| q.dist(*p) >= stage::SEAT_MIN_M)
+                };
+                Some((0..8).map(draw).find(free).unwrap_or_else(|| draw(0)))
+            };
+            out.push(at);
+        }
+        out
     }
 
     /// The spec of a scene the world opens itself: the first of the cast lead it (both opponents of a fight).
@@ -655,23 +798,11 @@ impl<S: EventStore> Engine<S> {
         key: SceneKey,
         place: PlaceId,
         now: Instant,
-        cast: &[(PersonId, Option<u64>)],
+        cast: &[(ActorId, Option<u64>)],
     ) -> SceneSpec {
         let leads = if kind == SceneKind::Fight { 2 } else { 1 };
-        // The two opponents stand as far apart as they saw each other to stand before (`SiteGraph::apart_m`), not in
-        // opposite corners.
-        let stand = |i: usize| -> Option<we_core::geo::Xy> {
-            if kind != SceneKind::Fight || i >= leads || cast.len() < leads {
-                return None;
-            }
-            let g = self.graphs.values().find(|g| g.place(place).is_some())?;
-            let side = stage::arena_side(g.place(place)?.area_m2)?;
-            let off = g.apart_m(place)?.min(side) / 2.0;
-            Some(we_core::geo::Xy {
-                x: side / 2.0 + if i == 0 { -off } else { off },
-                y: side / 2.0,
-            })
-        };
+        let who: Vec<ActorId> = cast.iter().map(|c| c.0).collect();
+        let stand = self.stand_in(place, &key, &who);
         SceneSpec {
             key,
             kind,
@@ -681,8 +812,8 @@ impl<S: EventStore> Engine<S> {
             cast: cast
                 .iter()
                 .enumerate()
-                .map(|(i, (p, side))| CastRole {
-                    actor: ActorId::Person(*p),
+                .map(|(i, (a, side))| CastRole {
+                    actor: *a,
                     tier: if i < leads {
                         CastTier::Lead
                     } else {
@@ -690,7 +821,7 @@ impl<S: EventStore> Engine<S> {
                     },
                     side: side.map(we_contracts::keys::SideId),
                     group: None,
-                    at_m: stand(i),
+                    at_m: stand.get(i).copied().flatten(),
                     face_deg: None,
                 })
                 .collect(),
@@ -711,27 +842,22 @@ impl<S: EventStore> Engine<S> {
     ) -> Result<(), SceneError> {
         let now = self.st.now;
         let place = self
-            .st
-            .whereabouts
-            .place_of(ActorId::Person(person))
+            .here_now(person)
             .ok_or_else(|| SceneError::Spec("nowhere".into()))?;
-        let foe = victim
-            .person()
-            .ok_or_else(|| SceneError::Spec("only persons can be cast".into()))?;
-        let mut cast: Vec<(PersonId, Option<u64>)> = vec![(person, Some(1)), (foe, Some(2))];
+        let mut cast = vec![(ActorId::Person(person), Some(1)), (victim, Some(2))];
         cast.extend(
             self.st
                 .people
                 .iter()
                 .filter(|(pid, p)| {
                     *pid != person
-                        && *pid != foe
+                        && ActorId::Person(*pid) != victim
                         && p.core.alive
                         && p.body.is_some()
                         && p.scene_held.is_none()
-                        && self.st.whereabouts.place_of(ActorId::Person(*pid)) == Some(place)
+                        && self.st.whereabouts.place_at(ActorId::Person(*pid), now) == Some(place)
                 })
-                .map(|(pid, _)| (pid, None))
+                .map(|(pid, _)| (ActorId::Person(pid), None))
                 .take(AUTO_CAST_MAX - 2),
         );
         let scene_key = SceneKey::new(format!("act.fight.m{}.p{}", now.minute().0, person.0))
@@ -739,19 +865,6 @@ impl<S: EventStore> Engine<S> {
         let spec = self.auto_spec(SceneKind::Fight, scene_key, place, now, &cast);
         let id = self.open_scene_inner(spec, Some("act.violence".into()))?;
         self.note_opening(id, ActorId::Person(person), victim);
-        // Whom he cannot reach yet he goes up to first: a blow at the air would lose him the moment.
-        let me = ActorId::Person(person);
-        let offered = self
-            .scenes
-            .get(&id)
-            .map(|r| fight_options(&r.scene, me))
-            .unwrap_or_default();
-        let can = |k: &str| offered.iter().any(|(o, t)| o == k && *t == Some(victim));
-        let key = if !can(key) && can("approach") {
-            "approach"
-        } else {
-            key
-        };
         if let Some(s) = self.sessions.get_mut(&c) {
             s.pending = Some(crate::control::Pending {
                 kind: MenuKind::Fight {
@@ -766,7 +879,7 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// `by` opened the fight of the scene against `on`: the law judges from it who began.
-    fn note_opening(&mut self, id: SceneId, by: ActorId, on: ActorId) {
+    pub(crate) fn note_opening(&mut self, id: SceneId, by: ActorId, on: ActorId) {
         if let Some(run) = self.scenes.get_mut(&id) {
             we_links::society::note_begun(&mut run.scene, by, on);
         }
@@ -808,7 +921,7 @@ impl<S: EventStore> Engine<S> {
                 let Some(b) = self.st.people.get(pid).and_then(|p| p.body.as_ref()) else {
                     return Some((*a, [None; 3], None, unlisted));
                 };
-                let ground = ground_in(scene, b, || (*outside).clone());
+                let ground = ground_in(scene, *a, b, || (*outside).clone());
                 let mut mover = b.mover_view(load_kg, &self.st.step_ctx(pid, at), pb);
                 mover.lying = x.lying();
                 let speeds = [
@@ -838,6 +951,48 @@ impl<S: EventStore> Engine<S> {
                 x.mover = mover;
                 x.unlisted_kg = unlisted;
             }
+        }
+        self.load_exits(s, at);
+    }
+
+    /// \[NEW\] How long each person of a scene needs to get the shut door of the room open: its bolt from inside, then the
+    /// leaf, by his hands (`we_space::doors::door_seconds`). Whom the door does not let out has no time (None).
+    fn load_exits(&self, s: &mut Scene, at: Instant) {
+        use we_contracts::scales::DoorState;
+        use we_space::doors::{door_seconds, DoorVerb};
+        s.space.exit_s.clear();
+        let door = we_sim::marks::door_of(s.place);
+        let state = self.st.marks.door_now(door);
+        if !s.indoors || state == DoorState::Open {
+            return;
+        }
+        let may = |a: ActorId, verb: &str| {
+            we_sim::ports::door_result(&self.st, &self.or, a, door, verb, at).is_ok()
+        };
+        let rows: Vec<(ActorId, Option<f64>)> = s
+            .actors
+            .keys()
+            .filter_map(|a| {
+                let pid = a.person()?;
+                let b = self.st.people.get(pid)?.body.as_ref()?;
+                let fine = b.caps(&self.st.step_ctx(pid, at), &self.or.body).fine;
+                let takes = |v: DoorVerb| door_seconds(v, Some(fine), false).value();
+                let open = takes(DoorVerb::Open);
+                let cost = if state == DoorState::Locked {
+                    takes(DoorVerb::Unlock)
+                        .zip(open)
+                        .map(|(x, y)| x + y)
+                        .filter(|_| may(*a, "unlock"))
+                } else {
+                    open.filter(|_| may(*a, "open"))
+                };
+                Some((*a, cost))
+            })
+            .collect();
+        for (a, cost) in rows {
+            s.space
+                .exit_s
+                .insert((a, we_links::formations::DOOR_EXIT), cost);
         }
     }
 

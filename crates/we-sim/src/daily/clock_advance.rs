@@ -1,12 +1,10 @@
-//! Advances the world clock: slices, folds of long skips, statistical years, hours off screen, and the opening and steps of wild patches.
+//! Advances the world clock: slices, folds of long skips, statistical years and hours off screen.
 
 use super::*;
 use std::collections::BTreeMap;
-use we_core::units::Money;
-use we_mind::person::money::{meal_price, MONTH_DAYS};
 
 /// \[NEW\] (goldens:G6, ARCHITECTURE.md 7.2) The Statistical tier of a site: the time from its cursor to
-/// `at`, the last local midnight of a timeline year (`year_ends`) or the last one before somebody arrives
+/// `at`, the last local midnight of a timeline year (`year_ends`) (of a part of the year where the days are short) or the last one before somebody arrives
 /// (`road::settle`), in one step. Its natural deaths, its births and its hazards have had their own midnights
 /// (`statistical_days`, `lived_day`); here run the cataclysms of the span (`hazards::cataclysm_span`), the
 /// overdue promises and the news of the dead, the people of the year (`grow_population`) and its country with its
@@ -32,8 +30,7 @@ pub(super) fn statistical_year(
     let days = u32::try_from(day.0 - first.0 + 1).unwrap_or(u32::MAX);
     let mut out = settle_off_screen(st, or, site, at);
     out.extend(crate::hazards::cataclysm_span(st, or, site, from, at));
-    // Nobody works here, so the days without work are not counted.
-    out.extend(settle_unwell(st, or, site, at, &mut BTreeMap::new()));
+    out.extend(settle_unwell(st, or, site, at));
     out.extend(settle_country(st, or, site, (first, day), at));
     out.extend(crate::burial::settle(st, or, at));
     rest_bodies(st, site, at, |_| true);
@@ -87,79 +84,6 @@ pub(super) fn lapse_dues(econ: &mut we_mind::Econ, last: LocalDay) {
     if let Some(h) = econ.home.as_mut() {
         h.paid_to = next(h.paid_to);
     }
-}
-
-/// The `rest` days of a fold beyond `ROLLUP_EXACT_DAYS`, from the site's cursor to `at`, the start of the last
-/// of them; `first` is the first. They are settled in windows that end with the timeline years (`year_ends`), the last
-/// one at `at`. In a window every midnight has the natural deaths, the hazards and cases due, the days of the hurt and
-/// ill (`lived_day`) and the vital day (`vital::vital_day`); at the end of each month of it the incomes, the living costs
-/// and the rents are settled (`sampled_economy`), at its own end the cataclysms, the people and the country as in the
-/// Statistical tier. Returns the rows and the net cash moved to the residents.
-pub(super) fn sampled_days(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    site: SiteId,
-    first: LocalDay,
-    rest: u32,
-    at: Instant,
-) -> (Vec<(Instant, SimEvent)>, i64) {
-    let Some(s) = st.sites.get(site) else {
-        return (Vec::new(), 0);
-    };
-    let (clock, mut from, mut first) = (s.clock(st.epoch), s.daily_done, first);
-    let last = LocalDay(first.0 + i64::from(rest) - 1);
-    let mut windows: Vec<(LocalDay, Instant)> = year_ends(clock, from, at).collect();
-    if windows.last().is_none_or(|(_, t)| *t < at) {
-        windows.push((last, at));
-    }
-    let (mut out, mut net_cash) = (Vec::new(), 0i64);
-    for (day, end) in windows {
-        let mut unfit: BTreeMap<PersonId, u32> = BTreeMap::new();
-        let (mut block, mut opened) = (0u32, first);
-        for (d, t) in clock.days_between(from, end) {
-            out.extend(age_folded(st, or, site, t));
-            out.extend(settle_off_screen(st, or, site, t));
-            out.extend(lived_day(st, or, site, d, t, &mut unfit));
-            out.extend(
-                crate::vital::vital_day(st, or, site, LocalDay(d.0 - 1), t)
-                    .into_iter()
-                    .map(|e| (t, e)),
-            );
-            block += 1;
-            if i64::from(block) < we_mind::person::money::MONTH_DAYS && t < end {
-                continue;
-            }
-            // A month is settled when it is over: only then the shocks of its prices are open.
-            // Who is well and still unfit at its end, for a lost limb say, was so all the time.
-            for pid in st.residents(site) {
-                if crate::work::unfit(st, or, pid) {
-                    unfit.insert(pid, block);
-                }
-            }
-            let cash0 = resident_cash(st, site);
-            out.extend(
-                sampled_economy(st, or, site, opened, block, t, &unfit)
-                    .into_iter()
-                    .map(|e| (t, e)),
-            );
-            net_cash = net_cash.saturating_add(resident_cash(st, site).saturating_sub(cash0));
-            unfit.clear();
-            (block, opened) = (0, LocalDay(d.0 + 1));
-        }
-        out.extend(crate::hazards::cataclysm_span(st, or, site, from, end));
-        // Whom a cataclysm hurt lives his days since, and who has meals missing goes without them now.
-        out.extend(settle_unwell(st, or, site, end, &mut unfit));
-        out.extend(settle_country(st, or, site, (first, day), end));
-        out.extend(crate::burial::settle(st, or, end));
-        rest_bodies(st, site, end, |_| true);
-        settle_hours(st, site, end);
-        if let Some(s) = st.sites.get_mut(site) {
-            s.daily_done = end;
-        }
-        (first, from) = (LocalDay(day.0 + 1), end);
-    }
-    out.sort_by_key(|(t, _)| *t);
-    (out, net_cash)
 }
 
 /// The end of a rolled-up stretch of a site, whose people are those of `at` (`grow_population`): its cursor and
@@ -228,8 +152,8 @@ fn settle_roads(
 /// \[NEW\] (ARCHITECTURE.md 7.2 long skips) Folds the listed sites, each up to its last local midnight by the
 /// given instant. A Statistical site settles the timeline years that ended by then, the hazards and the cases, and
 /// the days its hurt and ill live (`statistical_step`).
-/// Any other site lives the first `ROLLUP_EXACT_DAYS` days one by one (`folded_day`) and the rest in
-/// longer steps (`sampled_days`).
+/// Any other site lives its days one by one (`folded_day`); who skips more of them than that bears makes it
+/// Statistical first (`Engine::long_skip`).
 /// Days and years run in time order over all sites, and the world clock goes along with them. The people of
 /// the Statistical sites among them age, are born and die with that clock (`statistical_days`), and travellers live
 /// their road and arrive at their own instants (`road::settle`). The rows come in ascending time order.
@@ -275,8 +199,7 @@ pub(super) fn fold_sites(
         let days = u32::try_from(last - first + 1).unwrap_or(u32::MAX);
         let k = folds.len();
         due.extend(
-            (first..first + i64::from(days.min(ROLLUP_EXACT_DAYS)))
-                .map(|d| (clock.day_start(LocalDay(d)), site, LocalDay(d), Some(k))),
+            (first..=last).map(|d| (clock.day_start(LocalDay(d)), site, LocalDay(d), Some(k))),
         );
         folds.push(Fold {
             site,
@@ -343,16 +266,7 @@ pub(super) fn fold_sites(
         }
         st.now = st.now.max(t);
     }
-    for mut f in folds {
-        let rest = f.days.saturating_sub(ROLLUP_EXACT_DAYS);
-        if rest > 0 {
-            out.extend(settle_roads(st, or, &mut living, f.at));
-            let first = LocalDay(f.first.0 + i64::from(ROLLUP_EXACT_DAYS));
-            let (ev, net) = sampled_days(st, or, f.site, first, rest, f.at);
-            out.extend(ev);
-            f.net_cash = f.net_cash.saturating_add(net);
-            st.now = st.now.max(f.at);
-        }
+    for f in folds {
         out.extend(close_rollup(
             st,
             f.site,
@@ -435,6 +349,8 @@ pub(crate) fn end_clock(st: &mut WorldState, pid: PersonId, at: Instant) {
 /// `pass_off_screen` up to `to`, the end of a slice, for everybody whose site the NPC loop does not run
 /// (Background, Statistical), and for the small children of the others, whom their household tends (`life::tended`). It runs before the deaths of the slice are settled. Every death falls on the
 /// end of a slice, however the advance is split, so the clock of the dead stops there too (w1 6.1).
+/// \[NEW\] Nobody of the first acts, so at every midnight each of them is where his schedule has him
+/// (`agents::by_schedule`): nobody stands for days where he was last seen.
 pub(super) fn pass_unwatched(st: &mut WorldState, or: &WorldOracles, to: Instant) {
     let ids: Vec<PersonId> = st
         .people
@@ -450,6 +366,21 @@ pub(super) fn pass_unwatched(st: &mut WorldState, or: &WorldOracles, to: Instant
         .collect();
     for pid in ids {
         pass_off_screen(st, pid, to);
+        let settles = st.people.get(pid).is_some_and(|p| {
+            st.sites
+                .get(p.core.site)
+                .is_some_and(|s| s.lod < Lod::Active && s.clock(st.epoch).local(to).minute == 0)
+        });
+        if !settles {
+            continue;
+        }
+        let who = ActorId::Person(pid);
+        let here = crate::agents::where_at(st, pid, to);
+        let due = crate::agents::by_schedule(st, or, pid, to);
+        if let (Some(_), Some(place)) = (here, due.filter(|d| Some(*d) != here)) {
+            st.whereabouts.relocate(who, place, None, to);
+            st.end_contacts(who, to);
+        }
     }
 }
 
@@ -477,9 +408,14 @@ pub(super) fn stamp(ev: &SimEvent, from: Instant, to: Instant, carry: Instant) -
         SimEvent::Action { start, .. } => *start,
         SimEvent::PersonDied { at, .. } => *at,
         SimEvent::Arrived { at, .. }
+        | SimEvent::OutOfFire { at, .. }
         | SimEvent::JourneyEnded { at, .. }
         | SimEvent::Body { at, .. }
         | SimEvent::Remains { at, .. }
+        | SimEvent::Care { at, .. }
+        | SimEvent::Called { at, .. }
+        | SimEvent::Labour { at, .. }
+        | SimEvent::PersonBorn { at, .. }
         | SimEvent::Buried { at, .. } => *at,
         _ => carry,
     };
@@ -604,7 +540,7 @@ pub fn advance_timed(
     let mut living = Living::of(st);
     while st.now < until {
         // Fixed boundaries: local-day starts, the minutes hazards strike, natural-death instants (so nobody acts
-        // after dying, however the interval is split), the ends of fires and candles, arrivals, and burials.
+        // after dying, however the interval is split), the ends of fires and candles, arrivals, burials, labours and births.
         let now = st.now;
         let death = st
             .people
@@ -615,12 +551,14 @@ pub fn advance_timed(
         let out_at = crate::lights::next_out(st, now, until);
         let arrival = road::next_arrival(st, now);
         let burial = crate::burial::next_due(st, now);
+        let birth = crate::vital::next_birth_step(st, or, now);
         let t = [
             next_boundary(st, now, until),
             death,
             out_at,
             arrival,
             burial,
+            birth,
         ]
         .into_iter()
         .flatten()
@@ -633,6 +571,7 @@ pub fn advance_timed(
         }
         out.extend(crate::lights::burn_lights(st, t));
         pass_unwatched(st, or, t);
+        out.extend(births_due(st, or, t));
         // Before the deaths of `t` are settled, as in the folds: the dead leave the body of their last day. It stops at
         // every birth, so that a fold can put the child's days into its order; here every midnight is a slice anyway.
         while statistical_days(st, or, &mut living, t, &mut out).is_some() {}
@@ -643,12 +582,28 @@ pub fn advance_timed(
         out.extend(settle_roads(st, or, &mut living, t));
         out.extend(settle_deaths(st, or, t).into_iter().map(|e| (t, e)));
         out.extend(crate::burial::settle(st, or, t));
-        out.extend(drive_patches(st, or, t).into_iter().map(|e| (t, e)));
         st.now = t;
     }
     // The year of a Statistical site and the bodies bring rows of instants before the slice it is settled in.
     out.sort_by_key(|(t, _)| *t);
     Ok(out)
+}
+
+/// \[NEW\] The labours and births due by `t` at every simulated site, in id order.
+fn births_due(st: &mut WorldState, or: &WorldOracles, t: Instant) -> Vec<(Instant, SimEvent)> {
+    let mut due: BTreeMap<SiteId, Vec<PersonId>> = BTreeMap::new();
+    for (pid, p) in st.people.iter() {
+        if p.core.alive && p.ext.maternity.is_some() {
+            due.entry(p.core.site).or_default().push(pid);
+        }
+    }
+    let mut out = Vec::new();
+    for (site, ids) in due {
+        if !is_statistical(st, site) {
+            out.extend(crate::vital::births_until(st, or, site, t, &ids));
+        }
+    }
+    out
 }
 
 /// \[NEW\] The hazards due by `t` at every simulated site, in id order.
@@ -685,221 +640,6 @@ pub fn hazards_to_cursor(
     }
 }
 
-impl crate::patch::PatchSky for SiteSky<'_> {
-    fn sun_elev_deg(&self, world_minute: i64) -> Option<f64> {
-        let s = self.st.sites.get(self.site)?;
-        crate::sky::sun_elevation(
-            self.st,
-            self.or,
-            s.lat,
-            s.lon,
-            Instant::from_minute(we_core::time::Minute(world_minute)),
-        )
-    }
-    fn horizon_deg(&self) -> Option<f64> {
-        crate::sky::horizon_deg(self.or)
-    }
-    fn lux(&self, world_minute: i64) -> Option<f64> {
-        crate::sky::lux_at(
-            self.st,
-            self.or,
-            self.site,
-            Instant::from_minute(we_core::time::Minute(world_minute)),
-        )
-    }
-}
-
-/// [NEW] Steps every open wild patch to the world instant `t` in chunks of at most a day
-/// (s10 4.8 driven by the world clock). A patch whose focus body is dead is kept for the scene
-/// layer to read but no longer stepped.
-pub fn drive_patches(st: &mut WorldState, or: &WorldOracles, t: Instant) -> Vec<SimEvent> {
-    let mut out = Vec::new();
-    let ids: Vec<SiteId> = st
-        .sites
-        .iter()
-        .filter(|(_, s)| s.patch.is_some())
-        .map(|(id, _)| id)
-        .collect();
-    for id in ids {
-        let Some(mut run) = st.sites.get_mut(id).and_then(|s| s.patch.take()) else {
-            continue;
-        };
-        if run.body_alive() {
-            let target = t.minute().0 - run.origin;
-            let mut seen = 0u32;
-            let mut stop: Option<String> = None;
-            let mut rows: Vec<crate::patch::Observation> = Vec::new();
-            let mut fell: Vec<crate::patch::PatchDead> = Vec::new();
-            {
-                let sky = SiteSky { st, or, site: id };
-                while run.minute < target {
-                    let m = (target - run.minute).min(1440) as u32;
-                    match run.step(m, &sky) {
-                        Ok(obs) => {
-                            seen += obs.len() as u32;
-                            rows.extend(obs);
-                            out.extend(run.dead.iter().filter_map(|d| {
-                                Some(SimEvent::PatchKill {
-                                    hunter: d.hunter?,
-                                    victim: d.victim,
-                                    minute: d.minute,
-                                })
-                            }));
-                            fell.append(&mut run.dead);
-                        }
-                        Err(e) => {
-                            stop = Some(e.to_string());
-                            break;
-                        }
-                    }
-                    if !run.body_alive() {
-                        stop = Some("focus_dead".to_string());
-                        break;
-                    }
-                }
-            }
-            let day_edge = st.sites.get(id).is_some_and(|s| {
-                let c = s.clock(st.epoch);
-                c.day_start(c.local(t).day) == t
-            });
-            if let Some(s) = st.sites.get_mut(id) {
-                s.patch_pending = s.patch_pending.saturating_add(seen);
-                if (day_edge || stop.is_some()) && s.patch_pending > 0 {
-                    out.push(SimEvent::PatchObserved {
-                        site: id,
-                        count: core::mem::take(&mut s.patch_pending),
-                    });
-                }
-            }
-            // Knowledge ingestion (w1 3.3 `knowledge.ingest(rows)`): the focus person remembers what
-            // the patch showed, at the minute it was noted.
-            if let Some(focus) = run.body.person {
-                for o in &rows {
-                    out.extend(ingest_observation(st, focus, o));
-                }
-            }
-            // Patch deaths reach the world (w1 3.3 `scene_deaths`, `die(fatal.cause)`): known contacts
-            // the patch killed, and the focus person on a fatal outcome.
-            let mut deaths: Vec<(PersonId, String)> = run
-                .fallen()
-                .into_iter()
-                .filter(|p| st.people.get(*p).is_some_and(|x| x.core.alive))
-                .map(|p| {
-                    let aged = fell
-                        .iter()
-                        .any(|d| d.person == Some(p) && d.hunter.is_none());
-                    let cause = if aged {
-                        crate::life::cause_of_span(st, or, p)
-                    } else {
-                        "predator".to_string()
-                    };
-                    (p, cause)
-                })
-                .collect();
-            if let (Some(f), Some(focus)) = (run.fatal, run.body.person) {
-                let cause = match f.cause {
-                    crate::patch::FatalCause::Predator => "predator",
-                };
-                deaths.push((focus, cause.to_string()));
-            }
-            if !deaths.is_empty() {
-                let mut evs = apply_deaths(st, or, &deaths, t);
-                // They died in the open country, not at the place where they are registered.
-                for (who, _) in &deaths {
-                    crate::remains::into_open(st, *who, id, &mut evs);
-                }
-                out.extend(evs);
-            }
-            out.extend(lay_fallen(st, id, run.origin, fell, &deaths));
-            if let Some(reason) = stop {
-                out.push(SimEvent::PatchStopped { site: id, reason });
-            }
-        }
-        if let Some(s) = st.sites.get_mut(id) {
-            s.patch = Some(run);
-        }
-    }
-    out
-}
-
-/// \[NEW\] The matter of those who died in a patch at `site` that opened at the world minute `origin`. An animal lies there
-/// from its minute on. A person of the world is laid down by his death (`deaths`: those of this step); of him goes what
-/// his hunter swallowed.
-fn lay_fallen(
-    st: &mut WorldState,
-    site: SiteId,
-    origin: i64,
-    fell: Vec<crate::patch::PatchDead>,
-    deaths: &[(PersonId, String)],
-) -> Vec<SimEvent> {
-    use crate::remains::{eaten_of, lay_animal, BeastDead, Spot};
-    let mut out = Vec::new();
-    for d in fell {
-        if let Some(who) = d.person.filter(|p| st.people.contains(*p)) {
-            if deaths.iter().any(|(p, _)| *p == who) {
-                eaten_of(st, who, d.eaten_kg);
-            }
-            continue;
-        }
-        // The mass of a stranger may be unknown: then nothing is made up.
-        if !(d.kg.is_finite() && d.kg > 0.0) {
-            out.extend(st.gap("sim.remains.no_mass", format!("{site:?}:{}", d.species)));
-            continue;
-        }
-        let at = Instant::at_minute(origin.saturating_add(d.minute));
-        let item = lay_animal(
-            st,
-            BeastDead {
-                species: d.species.clone(),
-                kg: d.kg,
-                fat_kg: None,
-                eaten_kg: d.eaten_kg,
-                kelvin: None,
-                owner: None,
-                died: at,
-            },
-            Spot::Site(site),
-        );
-        out.push(SimEvent::Remains {
-            who: None,
-            species: Some(d.species),
-            item,
-            at,
-        });
-    }
-    out
-}
-
-/// One patch observation into the knowledge ledger of the focus person (seen, importance from the
-/// row). A key that is not a fact id or a refused learn is a gap, never an error.
-pub(super) fn ingest_observation(
-    st: &mut WorldState,
-    who: PersonId,
-    o: &crate::patch::Observation,
-) -> Vec<SimEvent> {
-    let Ok(fact) = we_contracts::keys::FactId::new(o.key.as_str()) else {
-        return st
-            .gap("sim.patch.fact_key", o.key.clone())
-            .into_iter()
-            .collect();
-    };
-    let mut l = we_perception::knowledge::Learn::new(
-        fact,
-        we_perception::knowledge::Value::Str(o.value.clone()),
-        Instant::at_minute(o.minute),
-    );
-    if o.importance.is_finite() {
-        l.imp = o.importance.clamp(0.0, 1.0);
-    }
-    match st.knowledge.learn(we_core::id::ActorId::Person(who), l) {
-        Ok(_) => Vec::new(),
-        Err(e) => st
-            .gap("sim.patch.ingest", format!("{who:?}:{e}"))
-            .into_iter()
-            .collect(),
-    }
-}
-
 /// `advance` by whole minutes (w1 3.3 input rule: non-negative).
 pub fn advance_minutes(
     st: &mut WorldState,
@@ -927,62 +667,36 @@ pub fn advance_years(
     advance_minutes(st, or, exec, crate::life::years_to_minutes(years))
 }
 
-/// Opens a wild patch at a site from the planet (s10 4.2, 6.2 `open`) \[NEW\]: the ground is
-/// `planet.refine(lat, lon, street, 41)` converted by `PatchGround::from_refined`, the clock is
-/// that of the site, and the ecology inputs come from the planet land means and the refined samples
-/// unless the request carries its own. Without a planet model this is a gap and nothing opens.
-pub fn open_patch(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    site: SiteId,
-    mut req: crate::patch::PatchRequest,
-) -> SimResult<Vec<SimEvent>> {
-    use crate::patch::{planet_land_means, PatchGround, PatchRun};
-    let mut out = Vec::new();
-    let s = st.site(site)?;
-    let (lat, lon, clock) = (s.lat, s.lon, s.clock(st.epoch));
-    let Some(model) = or.model.as_ref() else {
-        out.extend(st.gap("sim.patch.no_planet", format!("{site:?}")));
-        return Ok(out);
-    };
-    let planet = &model.planet;
-    let r = planet
-        .refine(
-            lat,
-            lon,
-            we_planet::records::RefineLevel::Street,
-            crate::patch::GRID as u32,
-        )
-        .map_err(|e| bad("ground.refine", e.to_string()))?;
-    let ground = PatchGround::from_refined(&r, Some(clock))?;
-    if req.eco.is_none() {
-        let light = we_planet::surface::star_light_factor(planet.card().star.spectral_class);
-        req.eco = planet_land_means(planet).map(|(p, t)| PatchGround::eco_of(&r, p, t, light));
-    }
-    // The weight of the animals hangs on it; the caller does not have to know it.
-    req.gravity_ms2 = or.gravity_ms2();
-    let run = PatchRun::open(&req, ground, None)?;
-    if let Some(s) = st.sites.get_mut(site) {
-        s.patch = Some(run);
-    }
-    Ok(out)
-}
-
 /// \[NEW\] The local midnights in `(after, until]` at which a Statistical site settles a timeline year: the
 /// last one of each year, ascending. They do not depend on how a skip is split. A year without a local
-/// midnight (a day longer than a year) is settled with the next one.
+/// midnight (a day longer than a year) is settled with the next one. A year of more than `MOST_LIVED_DAYS` local days
+/// is settled in equal parts, each at its last midnight: what is left of the last one after a skip is lived day by day
+/// (`settle_missed`), and thousands of days of an hour would take minutes.
 pub(super) fn year_ends(
     clock: DayClock,
     after: Instant,
     until: Instant,
 ) -> impl Iterator<Item = (LocalDay, Instant)> {
-    (after.year()..until.year().saturating_add(1)).filter_map(move |year| {
-        let end = Instant::at_minute(year.saturating_add(1).saturating_mul(MINUTES_PER_YEAR))
-            .saturating_add(Span::ms(-1));
-        let day = clock.local(end).day;
-        let at = clock.day_start(day);
-        (at.year() == year && at > after && at <= until).then_some((day, at))
-    })
+    let most = Span::ms(clock.solar_day.as_ms().saturating_mul(MOST_LIVED_DAYS));
+    let parts = Span::minutes(MINUTES_PER_YEAR)
+        .as_ms()
+        .saturating_add(most.as_ms().saturating_sub(1))
+        .div_euclid(most.as_ms().max(1))
+        .max(1);
+    // Where part `k` of a year begins.
+    let begin = move |year: i64, k: i64| {
+        let minute = year.saturating_mul(MINUTES_PER_YEAR);
+        Instant::at_minute(minute.saturating_add(MINUTES_PER_YEAR * k / parts))
+    };
+    (after.year()..until.year().saturating_add(1))
+        .flat_map(move |year| (0..parts).map(move |k| (year, k)))
+        .filter_map(move |(year, k)| {
+            let day = clock
+                .local(begin(year, k + 1).saturating_add(Span::ms(-1)))
+                .day;
+            let at = clock.day_start(day);
+            (at >= begin(year, k) && at > after && at <= until).then_some((day, at))
+        })
 }
 
 /// Earliest local midnight of any site in `(after, until]`, and the next minute at which a drawn hazard strikes a
@@ -1016,187 +730,6 @@ pub(super) fn resident_cash(st: &WorldState, site: SiteId) -> i64 {
         .fold(0i64, i64::saturating_add)
 }
 
-/// The economy of `rest` folded days of `site` from `first` \[NEW\] (the part of a fold beyond
-/// `ROLLUP_EXACT_DAYS`), moved at `to`, the start of the last of them. It is settled month by month on the households
-/// themselves: the days without work withheld (`work::withhold`, with the days each body was `unfit_days`), the
-/// incomes, the food, the rents. A household takes what its bodies need out of its larder and the stall
-/// (`larder::month_round`); the country feeds its prisoners and soldiers, who are charged the mean price of the time
-/// (`prices::mean_prices`). Meals nobody could pay are owed to the body (`OffHours::short`), which goes without them
-/// at the end of the stretch (`settle_unwell`). Moves are applied person by person, so one member never
-/// overdraws the purse another has already spent; the food goes household by household.
-pub(crate) fn sampled_economy(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    site: SiteId,
-    first: LocalDay,
-    rest: u32,
-    to: Instant,
-    unfit_days: &BTreeMap<PersonId, u32>,
-) -> Vec<SimEvent> {
-    let Some(s) = st.sites.get(site) else {
-        return Vec::new();
-    };
-    let (clock, day_min, country) = (s.clock(st.epoch), i64::from(s.day_min()), s.polity);
-    // The days lived in the stretch end at the midnights `first` to the last: the first of them is `first - 1`.
-    let begin = LocalDay(first.0 - 1);
-    let start = clock.day_start(begin);
-    let mut out: Vec<SimEvent> = crate::prices::market_gap(st, or, site, start)
-        .into_iter()
-        .collect();
-    let meal = crate::prices::mean_prices(st, or, site, start, to).and_then(|x| meal_price(x).ok());
-    let Some(meal) = meal else {
-        out.extend(st.gap("sim.rollup.economy", format!("{site:?}:price")));
-        return out;
-    };
-    let mut unfit = unfit_days.clone();
-    let mut done = 0u32;
-    while done < rest {
-        let n = (rest - done).min(MONTH_DAYS as u32);
-        let from = LocalDay(begin.0 + i64::from(done));
-        // The payday of the last midnight of the block.
-        let last = LocalDay(from.0 + i64::from(n));
-        let mut now = BTreeMap::new();
-        for (pid, left) in unfit.iter_mut() {
-            let k = (*left).min(n);
-            *left -= k;
-            now.insert(*pid, k);
-        }
-        crate::work::withhold(st, or, site, from, n, Some(&now));
-        // The payments of a folded day are no rows of the log (`folded_day`), so these are none either.
-        out.extend(settle_periodic(st, or, site, to, |econ, pid, _| {
-            we_mind::effects::econ_day(econ, pid, last, FoodAt::Market(site)).0
-        }));
-        // What each household owes its members of the block: the energy, and each of them with his meals.
-        let mut tables: BTreeMap<PersonId, (f64, Vec<(PersonId, u32)>)> = BTreeMap::new();
-        for pid in st.residents(site) {
-            let Some(p) = st.people.get(pid).filter(|p| p.scene_held.is_none()) else {
-                continue;
-            };
-            let boarded = crate::work::days_boarded(st, pid, from, n).min(n);
-            let each = meals_due(p, day_min);
-            // His body goes through the stretch as it is, so he eats what it spends at rest.
-            let kcal_day = p.body.as_ref().map_or(
-                f64::from(each) * we_contracts::larder::market().meal_kcal,
-                |b| {
-                    b.needs
-                        .reserves
-                        .spend_kcal(day_min as f64, 1.0, b.extra_kcal_day)
-                },
-            );
-            if n > boarded {
-                let head = crate::household::purse_head(st, pid).unwrap_or(pid);
-                let table = tables.entry(head).or_default();
-                table.0 += kcal_day * f64::from(n - boarded);
-                table.1.push((pid, each * (n - boarded)));
-            }
-            if boarded == 0 {
-                continue;
-            }
-            // The stall holds the food of a few days, so the board of months comes out of the fields.
-            off_the_fields(st, or, kcal_day * f64::from(boarded), to, &mut out);
-            // A site without a country has nobody to charge.
-            if let Some(c) = country {
-                let cost = Money(meal.0.saturating_mul(i64::from(each * boarded)));
-                let fx = [we_contracts::effect::Effect::Money {
-                    from: Party::Polity(c),
-                    to: Party::World,
-                    amount: cost,
-                }];
-                match apply_effects(st, or, &fx, None, to) {
-                    Ok(ev) => out.extend(ev),
-                    Err(e) => out.extend(st.gap("sim.daily.board", format!("{pid:?}:{e}"))),
-                }
-            }
-        }
-        let (t0, t1) = (clock.day_start(from), clock.day_start(last));
-        for (head, (kcal, eaters)) in tables {
-            if !(kcal > 0.0) {
-                continue;
-            }
-            let (got, ev) = crate::larder::month_round(st, or, site, head, t0, t1, kcal);
-            out.extend(ev);
-            if !got.short {
-                continue;
-            }
-            // What lacks, all at the table lack alike.
-            let lack = (1.0 - f64::from(got.kcal) / kcal).clamp(0.0, 1.0);
-            for (pid, meals) in eaters {
-                if let Some(p) = st.people.get_mut(pid) {
-                    p.ext.off.short += (f64::from(meals) * lack).round() as u32;
-                }
-            }
-        }
-        out.extend(settle_periodic(st, or, site, to, |econ, pid, cash| {
-            rents_due(econ, pid, cash, last)
-        }));
-        done += n;
-    }
-    out
-}
-
-/// \[NEW\] (DECISIONS 60) One batch of payments per resident of `site`, in id order: `due` gets the economy of
-/// the person and the cash of its purse, moves the dates of what it settles and returns the transfers.
-/// A refused batch puts the dates back, so everything in it stays owed, as on any other day (`economy`).
-/// Whom a scene holds is left alone.
-pub(super) fn settle_periodic(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    site: SiteId,
-    at: Instant,
-    due: impl Fn(&mut we_mind::Econ, PersonId, i64) -> Vec<we_contracts::effect::Effect>,
-) -> Vec<SimEvent> {
-    let mut out = Vec::new();
-    for pid in st.residents(site) {
-        let Some(purse) = crate::household::pooled_econ(st, pid) else {
-            continue;
-        };
-        let Some(p) = st.people.get_mut(pid).filter(|p| p.scene_held.is_none()) else {
-            continue;
-        };
-        let econ0 = p.econ.clone();
-        let fx = due(&mut p.econ, pid, purse.wallet.cash.0);
-        if fx.is_empty() {
-            continue;
-        }
-        let fx = crate::household::pay_from_purse(st, pid, fx);
-        match apply_effects(st, or, &fx, None, at) {
-            Ok(ev) => out.extend(ev),
-            Err(e) => {
-                if let Some(p) = st.people.get_mut(pid) {
-                    p.econ = econ0;
-                }
-                out.extend(st.gap("sim.rollup.economy", format!("{site:?}:{pid:?}:{e}")));
-            }
-        }
-    }
-    out
-}
-
-/// \[NEW\] The rents of `pid` due up to the local day `last`, month by month, as far as `cash` pays for whole
-/// ones. The date moves with each rent paid; what is not paid stays owed, as on a background day.
-pub(super) fn rents_due(
-    econ: &mut we_mind::Econ,
-    pid: PersonId,
-    mut cash: i64,
-    last: LocalDay,
-) -> Vec<we_contracts::effect::Effect> {
-    use we_mind::person::money::{rent_owed, MONTH_DAYS};
-    let mut fx = Vec::new();
-    let Some(h) = econ.home.as_mut() else {
-        return fx;
-    };
-    while rent_owed(h, last).0 > 0 && cash >= h.rent.0 {
-        cash -= h.rent.0;
-        h.paid_to = LocalDay(h.paid_to.0 + MONTH_DAYS);
-        fx.push(we_contracts::effect::Effect::Money {
-            from: Party::Person(pid),
-            to: h.landlord,
-            amount: h.rent,
-        });
-    }
-    fx
-}
-
 /// \[NEW\] The rows of a stretch that ends at `at`: a death keeps its own instant, and what follows from it (its estate,
 /// the news, the mourning) has that of the death; what happened in a body, remains and burials have their own.
 pub(super) fn own_instants(rows: Vec<SimEvent>, at: Instant) -> Vec<(Instant, SimEvent)> {
@@ -1208,7 +741,12 @@ pub(super) fn own_instants(rows: Vec<SimEvent>, at: Instant) -> Vec<(Instant, Si
         }
         let own = match &e {
             SimEvent::Body { at, .. }
+            | SimEvent::OutOfFire { at, .. }
             | SimEvent::Remains { at, .. }
+            | SimEvent::Care { at, .. }
+            | SimEvent::Called { at, .. }
+            | SimEvent::Labour { at, .. }
+            | SimEvent::PersonBorn { at, .. }
             | SimEvent::Buried { at, .. } => *at,
             _ => t,
         };
@@ -1301,8 +839,7 @@ pub(super) fn statistical_step(
     day: LocalDay,
     at: Instant,
 ) -> Vec<(Instant, SimEvent)> {
-    // Nobody works here, so the days without work are not counted.
-    let mut out = lived_day(st, or, site, day, at, &mut BTreeMap::new());
+    let mut out = lived_day(st, or, site, day, at);
     let ends_year = st.sites.get(site).is_some_and(|s| {
         year_ends(s.clock(st.epoch), at.saturating_add(Span::ms(-1)), at)
             .next()

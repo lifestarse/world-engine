@@ -108,6 +108,8 @@ impl WorldPorts {
         let into = named(c, v, &["destination"])?;
         let mut kg = out * share(g);
         let mut effects = Vec::new();
+        // What goes out of the vessel and into no other.
+        let mut spilled = kg / share(g);
         if let Some((id, it)) = into {
             let at = TargetRef::Item(id);
             if vessel_kg(it).is_some() {
@@ -115,7 +117,8 @@ impl WorldPorts {
                 if id == from || !(kg > 0.0) {
                     return Err(NO_CONTAINER);
                 }
-                self.store.add_water(id, HeldWater { kg, ..w });
+                self.store.pour_over(from, id, kg);
+                spilled = kg / share(g) - kg;
                 effects.push(eff(&at, "water", "kg", format!("+{kg:.3}")));
             } else if kg > 0.0 {
                 self.on_item(id, |it| it.wet_by(kg));
@@ -135,7 +138,7 @@ impl WorldPorts {
             self.changes.push(ElementChange::WetBody { who: *who, kg });
             effects.push(eff(&TargetRef::Actor(*who), "body", "wet", "true"));
         } else if let Some(place) = place_role(c, &["destination"]) {
-            if let Some(f) = self.store.fires.get_mut(&place).filter(|_| kg > 0.0) {
+            if let Some(f) = self.fires.get_mut(&place).filter(|_| kg > 0.0) {
                 if f.burning() && kg >= quench_kg(f, w.temp_c, v.boil_c) {
                     f.put_out();
                 }
@@ -145,7 +148,7 @@ impl WorldPorts {
             }
         }
         let taken = kg / share(g);
-        self.store.take_water(from, taken);
+        self.store.take_water(from, spilled);
         effects.push(eff(
             &TargetRef::Item(from),
             "water",
@@ -215,7 +218,7 @@ impl WorldPorts {
             });
         };
         let wet_kg = it.wet_kg.ok_or(NO_ENV)?;
-        // The area of a loose thing by its mass, as in the scene port water.dry.
+        // The area of a loose thing by its mass.
         let area = (it.kg * 2.0).max(0.05);
         let rained_on = !v.indoors && v.rain_mm_h > 0.0;
         let by_air = if by_fire || rained_on {
@@ -243,8 +246,7 @@ impl WorldPorts {
 
     /// Adds the share an act of `who` did to a work of `kind` at a place; returns the share done now. It goes
     /// on with an unfinished one, his own before that of another; else his finished one stays as it is; else
-    /// he begins a new one. Whoever worked on it last is its maker: a scene lets only the maker of an ice hole
-    /// draw from it (`we_links::water::open_water`).
+    /// he begins a new one. Whoever worked on it last is its maker.
     pub(super) fn work_on(&mut self, place: PlaceId, kind: &str, who: ActorId, add: f64) -> f64 {
         let all = self.features.entry(place).or_default();
         let open = |f: &Feature| f.kind == kind && f.frac < 1.0;
@@ -275,7 +277,6 @@ impl WorldPorts {
         if share(g) <= 0.0 {
             return Ok(spoiled());
         }
-        // The kinds of the scenes (we-links `water`).
         let kind = match (c.port.as_str(), c.cls.as_str()) {
             ("water.dam", _) => "dam",
             ("water.drain", _) => "drained",

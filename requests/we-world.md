@@ -146,6 +146,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
 - OPEN: act-made fires and scenes do not meet. A scene's `FireScene` does not show the fires of `ActsExt.elements`, and the hearths a scene derives are not in that store, so indoors an act that lacks a fire is not staged.
 - OPEN: works of acts and scenes share `LinkWorldData.features`, but a scene begins a job anew instead of going on with an unfinished feature (we-links water.rs `timed`), gives nobody the cover of a shelter that stands there, and an act cannot draw from a finished ice hole (`water_near`). Finished features, an ice hole too, are never dropped.
 - OPEN: a scene knows how much water is in a wet thing (`SceneItem.soak_kg` from `Item.soak`), but what `water.dry` of a scene dries stays in the scene's copy: no effect brings it to the record, so after the scene the thing is as wet as before.
+  (The scene port `water.dry`: deleted 2026-12-29, never reached by a running world.)
 - OPEN: the heat of a fire does not reach the body of who warms himself at it (`el.warm_self`); it is the gap `world.acts.element`.
 - MENDED IN CODE (28 Dec 2026, fix/r11-links, DECISIONS 91; not built yet; the effort is charged to the body once, `ActsStore::met_over`): the energy an act costs does not reach the body, for any family. `ActEvent::EnergySpent` and `ActsStore::met_now` have no reader, and the body tick of a scene uses `met_min` only for the time it lags behind. What a staged act says it spent is the gap `world.acts.residue` (`body:need:kcal:spent`, `body:need:ml:spent`) and no meal or drink (tests `a_spent_need_is_a_gap_and_no_meal`, `plowing_is_no_meal`). When the charge is added for all families, the rows of the land acts must not be charged a second time.
 - OPEN: the water in a vessel (`ActsExt.elements`) is no food of the food family. A drink from it, or a boiling that needs it, is not staged and is the gap `world.acts.typed` (test `the_water_in_a_vessel_is_a_gap_of_the_food_acts`).
@@ -301,10 +302,10 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   unfinished hand moves are not loaded. His sleep debt and blood alcohol, like those of the cast, are read once and
   not refreshed during the scene.
 - OPEN, needs a decision: `Scene.diag` (every we-links `s.gap`, e.g. `hazards.no_site`, `hazards.no_weather`,
-  `water.pour_no_quench`, `body.no_needs`) is never forwarded to `Engine::gap`, so these faults appear neither in
+  `body.no_needs`) is never forwarded to `Engine::gap`, so these faults appear neither in
   `st.gaps` nor in the event log. The list also holds ordinary notes (`beast.wants_fight`, `hold.no_flee`,
-  `society.order_unheard`, `approach.walk`, `process.stop_refused`), so first decide which codes are faults. Forward
-  without emptying the list: `creatures.rs` reads it back through `has_gap_for`.
+  `society.order_unheard`, `approach.walk`), so first decide which codes are faults. Forward
+  without emptying the list: tests read it back through `has_gap_for`.
 - OPEN: work a trades act leaves to another class (chained step, delegated shift) is named in
   the gap `world.acts.residue` ("class:ref:step"), and an engine error in the gap `world.acts.unresolved`; no runner executes those steps yet.
 - RESOLVED: the builder half of item 4 (listed as open in the round 3 status). `we_links::population::actor_of` is the
@@ -376,7 +377,7 @@ Upstream changes we-world needs or works around. Nothing outside `crates/we-worl
   instead of the [unverified] constant `DF_WINDOW`.
 - DONE: a long act that stops unfinished, by the re-check of `advance_acts` or by `interrupt_acts_of`, drops its attended work from
   the residue router (`Engine::settle_long_act`; test `a_staged_long_act_stopped_by_the_re_check_leaves_no_residue`).
-- DONE: one outdoor light. The scene environment, the observation, the acts, `GodView::sky_at` and the wild patches all read the full
+- DONE: one outdoor light. The scene environment, the observation, the acts and `GodView::sky_at` all read the full
   sky model of `we_sky::light` (w1 3.27: sun, moons and stars under cloud and fog; `Engine::outdoor_lux`, `we_sim::sky::lux_at`). The
   sun-only formula of we-sim and `SkySample.lux_sky` are gone; `WeatherSample` carries `fog`.
 - DONE: the held residue of a long act that lands between two moments reaches the open scenes (`Engine::with_open_gear`; test

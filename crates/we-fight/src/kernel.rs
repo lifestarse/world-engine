@@ -106,8 +106,7 @@ pub const SWEAT_LATENT_KJ_L: f64 = 2430.0;
 pub const HEATSTROKE_C: f64 = 40.0;
 /// \[NEW\] Core temperature of heat collapse, C. // [unverified]
 pub const HEAT_FAINT_C: f64 = 41.0;
-/// \[NEW\] Core temperature taken as death by heat, C (survival above about 43 C is rare). // [unverified]
-pub const HEAT_DEATH_C: f64 = 43.0;
+pub use we_checks::combat::HEAT_DEATH_C;
 
 /// \[NEW\] One heat-balance reading, W/m2 of body surface (positive storage warms the core).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -916,27 +915,10 @@ impl FightPorts for KernelPorts {
                     w.bleed_ml_min = 0.0;
                 }
             }
-            AidKind::Press | AidKind::LegsUp => w.bleed_ml_min *= cb::PRESS_FACTOR,
-            AidKind::Clean => {
-                w.dirty_water = false;
-            }
-            AidKind::Debride => {
-                let (s, k) = src(rng);
-                let cctx = CheckCtx::default()
-                    .with_tool(Tool::new(IMPROVISED_QUALITY, &[SkillId::SURGERY]));
-                let Ok(r) = self.judge.check(&h, SkillId::SURGERY, &s, &k, &cctx) else {
-                    return Known::Gap(Gap::new("fight.aid.check"));
-                };
-                degree = Some(r.degree());
-                if r.degree().is_success() {
-                    w.treated = Treatment::Surgical;
-                }
-            }
-            AidKind::ReleaseTourniquet => {
-                let limb = w.part;
-                for w in sheet.wounds.iter_mut().filter(|w| w.part == limb) {
-                    w.tourniquet_s = None;
-                }
+            AidKind::Press => w.bleed_ml_min *= cb::PRESS_FACTOR,
+            // the raised legs are done above; the others are work of the body for quiet hours, no move of a fight
+            AidKind::LegsUp | AidKind::Clean | AidKind::Debride | AidKind::ReleaseTourniquet => {
+                return refused("aid.not_in_a_fight")
             }
         }
         // Only the bandage is a check.

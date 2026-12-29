@@ -193,7 +193,7 @@ fn a_format_3_save_is_refused_by_its_format() {
     e.run_until_decision(Span::hours(2)).unwrap();
     e.close().unwrap();
     let by = ActorId::Person(e.info().head.unwrap());
-    let place = e.god().state().whereabouts.place_of(by).unwrap();
+    let place = e.god().state().whereabouts.bound_for(by).unwrap();
     let mut traces = we_acts::TraceStore::default();
     traces.add(
         place,
@@ -261,7 +261,7 @@ fn a_format_11_save_is_refused_by_its_format() {
     e.run_until_decision(Span::hours(2)).unwrap();
     e.close().unwrap();
     let me = ActorId::Person(e.info().head.unwrap());
-    let place = e.god().state().whereabouts.place_of(me).unwrap();
+    let place = e.god().state().whereabouts.bound_for(me).unwrap();
     let (plain, now) = (e.fingerprint().unwrap(), e.now());
     let base = e.into_store();
     // Nobody worked the land or lit a fire, so this save has no field that format 11 did not have:
@@ -421,7 +421,7 @@ fn spec_at(e: &Engine<MemStore>, start: we_core::time::Instant) -> SceneSpec {
         .god()
         .state()
         .whereabouts
-        .place_of(ActorId::Person(who))
+        .bound_for(ActorId::Person(who))
         .unwrap();
     SceneSpec {
         key: SceneKey::new("t.request").unwrap(),
@@ -672,14 +672,14 @@ fn a_save_in_which_the_visitor_upkeep_admitted_someone_reopens_identical() {
     // Where the exit leads: a dry run of the same world.
     let (mut dry, c, go) = at_the_first_exit(seed);
     let who = dry.info().head.unwrap();
-    let from = dry.god().state().whereabouts.place_of(ActorId::Person(who));
+    let from = dry.god().state().whereabouts.bound_for(ActorId::Person(who));
     dry.submit(c, Intent::pick(go)).unwrap();
     dry.run_until_decision(Span::minutes(1)).unwrap();
     let dest = dry
         .god()
         .state()
         .whereabouts
-        .place_of(ActorId::Person(who))
+        .bound_for(ActorId::Person(who))
         .unwrap();
     assert_ne!(Some(dest), from, "the exit moved nobody");
     // A scene at that place with somebody else, then the head walks in: the visitor upkeep
@@ -868,13 +868,13 @@ fn a_logged_run_that_the_replay_cannot_finish_fails_the_open() {
 }
 
 /// The bare configuration with another daily rule (no genesis-defining key).
-fn hungry_cfg() -> EngineConfig {
+fn clean_water_cfg() -> EngineConfig {
     let mut cfg = EngineConfig::bare();
     assert!(
-        cfg.sim.offscreen_fed,
-        "the bare configuration feeds people off screen"
+        cfg.sim.foul_days_per_year > 0.0,
+        "the water of the bare configuration is foul on some days"
     );
-    cfg.sim.offscreen_fed = false;
+    cfg.sim.foul_days_per_year = 0.0;
     cfg
 }
 
@@ -892,7 +892,7 @@ fn assert_reopens_under_its_own_config(e: Engine<MemStore>, want: &EngineConfig)
 fn a_changed_config_is_stored_when_the_save_is_opened_with_it() {
     let mut e = bare(85, 4);
     e.close().unwrap();
-    let cfg = hungry_cfg();
+    let cfg = clean_water_cfg();
     let mut e = Engine::open(e.into_store(), Some(cfg.clone())).unwrap();
     e.advance(Span::hours(72)).unwrap();
     assert_reopens_under_its_own_config(e, &cfg);
@@ -903,7 +903,7 @@ fn a_rollback_to_a_save_point_of_another_config_stores_the_config_of_the_engine(
     let mut e = bare(86, 4);
     let sp = e.save_point().unwrap();
     e.close().unwrap();
-    let cfg = hungry_cfg();
+    let cfg = clean_water_cfg();
     let mut e = Engine::open(e.into_store(), Some(cfg.clone())).unwrap();
     e.rollback(sp).unwrap();
     e.advance(Span::hours(72)).unwrap();

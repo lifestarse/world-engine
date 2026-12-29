@@ -33,19 +33,20 @@ impl WorldTiming<'_> {
         let site = self.st.people.get(who)?.core.site;
         let row = self.st.whereabouts.where_is(ActorId::Person(who))?;
         if row.transit.is_none() {
-            let place = self.or.place_graph(site)?.place(row.place).ok()?;
+            let here = we_sim::agents::where_at(self.st, who, self.at)?;
+            let place = self.or.place_graph(site)?.place(here).ok()?;
             if place.medium == PlaceMedium::Water {
                 return None;
             }
             if place.is_indoors() {
-                let water = we_sim::flood::at(self.st, site, row.place, self.at);
+                let water = we_sim::flood::at(self.st, site, here, self.at);
                 return Some(we_sim::flood::wet_ground(
                     MoveEnv::default().on_floor(),
                     water,
                 ));
             }
             return Some(MoveEnv::from_body_env(&we_sim::sky::outside_body_env_at(
-                self.st, self.or, site, row.place, self.at,
+                self.st, self.or, site, here, self.at,
             )));
         }
         Some(MoveEnv::from_body_env(&we_sim::sky::outside_body_env(

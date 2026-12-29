@@ -864,7 +864,7 @@ fn chunk(
     }
     if after >= CRIT_MAX_C {
         st.hot_s += dt;
-        if st.hot_s >= CRIT_MAX_S {
+        if st.hot_s >= CRIT_MAX_S || after >= we_checks::combat::HEAT_DEATH_C {
             out.signals.push((ThermalSignal::DeathHeat, at));
         }
     } else {

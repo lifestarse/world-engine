@@ -522,7 +522,8 @@ fn a_lasting_cataclysm_frightens_at_its_onset_only() {
     for d in 1..=8 {
         let day = LocalDay(d0.0 + d);
         let at = end_of(&st, day);
-        let ev = cataclysm_day(&mut st, &or, site_a(), day, at);
+        let lived = was_lived(&st, site_a(), at);
+        let ev = cataclysm_day(&mut st, &or, site_a(), day, at, lived);
         let onset = ev
             .iter()
             .any(|e| matches!(e, SimEvent::Hazard { kind, .. } if kind == "cataclysm"));
@@ -603,7 +604,8 @@ fn a_strike_frightens_on_its_own_day() {
     let ev = local_day(&mut st, &or, site_a(), next, at);
     assert_eq!(scared(&ev), 0, "{ev:?}");
     // the shaking lasts for days in the schedule, but nobody rolls for it a second time
-    let ev = cataclysm_day(&mut st, &or, site_a(), next, at);
+    let lived = was_lived(&st, site_a(), at);
+    let ev = cataclysm_day(&mut st, &or, site_a(), next, at, lived);
     assert!(
         !ev.iter().any(|e| matches!(e, SimEvent::PersonDied { .. })),
         "{ev:?}"
@@ -805,7 +807,7 @@ fn rebuild_graph(st: &mut WorldState, or: &mut WorldOracles) {
         });
         assert!(
             st.whereabouts
-                .place_of(ActorId::Person(pid))
+                .bound_for(ActorId::Person(pid))
                 .is_some_and(|h| h == street || homes.contains_key(&h)),
             "{pid:?} stands in no place of the graph"
         );

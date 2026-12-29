@@ -38,7 +38,7 @@ pub(super) fn a_free_act_to_another_place_records_the_undecided_mud_and_snow() {
                 fog: false,
             })));
             let me = ActorId::Person(who);
-            let here = e.st.whereabouts.place_of(me);
+            let here = e.st.whereabouts.bound_for(me);
             assert_eq!(told(&e), (false, false), "{what}: the set-up");
             // A sleeper has the legs for the way, but his attempt is refused.
             let body = e.st.people.get_mut(who).unwrap().body.as_mut().unwrap();
@@ -48,13 +48,13 @@ pub(super) fn a_free_act_to_another_place_records_the_undecided_mud_and_snow() {
                 matches!(e.go_road(who, to, e.st.now), RoadTime::Minutes(_)),
                 "{what}"
             );
-            let r = e.dispatch_free(c, who, &act, None);
+            let r = e.act_through(c, who, &act);
             assert_eq!(
                 (r.done, r.refusal),
                 (false, Some(RefuseReason::BodyDown)),
                 "{what}"
             );
-            assert_eq!(e.st.whereabouts.place_of(me), here, "{what}");
+            assert_eq!(e.st.whereabouts.bound_for(me), here, "{what}");
             assert_eq!(told(&e), (false, false), "{what}: nobody went");
             e.st.people
                 .get_mut(who)
@@ -67,8 +67,8 @@ pub(super) fn a_free_act_to_another_place_records_the_undecided_mud_and_snow() {
             // The roll of an attempt may fail; the dice of each one differ.
             let mut tries = 0;
             loop {
-                e.dispatch_free(c, who, &act, None);
-                if e.st.whereabouts.place_of(me) == Some(to) {
+                e.act_through(c, who, &act);
+                if e.st.whereabouts.bound_for(me) == Some(to) {
                     break;
                 }
                 assert_eq!(told(&e), (false, false), "{what}: a failed try");
@@ -95,36 +95,36 @@ pub(super) fn a_walk_goes_to_the_place_it_names_in_any_role() {
         let what = format!("{class} {role:?}");
         let (mut e, c, who, to, act) = way_out(class, 0);
         let me = ActorId::Person(who);
-        let here = e.st.whereabouts.place_of(me);
+        let here = e.st.whereabouts.bound_for(me);
         let act = frame(class, &[(role, act.roles[&Role::Destination])]);
         let mut tries = 0;
         loop {
-            let r = e.dispatch_free(c, who, &act, None);
-            if e.st.whereabouts.place_of(me) == Some(to) {
+            let r = e.act_through(c, who, &act);
+            if e.st.whereabouts.bound_for(me) == Some(to) {
                 assert!(r.done, "{what}: {r:?}");
                 break;
             }
-            assert_eq!(e.st.whereabouts.place_of(me), here, "{what}");
+            assert_eq!(e.st.whereabouts.bound_for(me), here, "{what}");
             assert!(!r.done, "{what}: done, but he did not move: {r:?}");
             tries += 1;
             assert!(tries < 20, "{what}: log {:?}", e.st.acts.log.last());
         }
     }
-    for class in NEEDS_A_WAY {
+    for class in ["motion.walk", "motion.travel", "motion.run"] {
         let (mut e, c, who, _, _) = way_out(class, 0);
         let want = refused(class, Some(RefuseReason::ThingNone));
-        assert_eq!(e.dispatch_free(c, who, &frame(class, &[]), None), want);
+        assert_eq!(e.act_through(c, who, &frame(class, &[])), want);
         // The place he sets out from is no place to go to.
-        let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+        let here = e.st.whereabouts.bound_for(ActorId::Person(who)).unwrap();
         let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Place(here));
         let from = EntityRef::Place(we_contracts::control::Handle(h));
         assert_eq!(
-            e.dispatch_free(c, who, &frame(class, &[(Role::Source, from)]), None),
+            e.act_through(c, who, &frame(class, &[(Role::Source, from)])),
             want
         );
         for role in [Role::Destination, Role::Place] {
             let unknown = EntityRef::Place(we_contracts::control::Handle(9999));
-            let r = e.dispatch_free(c, who, &frame(class, &[(role, unknown)]), None);
+            let r = e.act_through(c, who, &frame(class, &[(role, unknown)]));
             assert_eq!(
                 (r.done, r.refusal),
                 (false, Some(RefuseReason::ThingNotSeen)),
@@ -142,7 +142,7 @@ pub(super) fn a_living_person_can_be_touched_and_a_dead_one_is_not_alive() {
     let (mut e, c, who, _, _, _) = bread_and_knife(74);
     empty_hands(&mut e, who);
     let other = e.st.people.keys().find(|p| *p != who).unwrap();
-    let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+    let here = e.st.whereabouts.bound_for(ActorId::Person(who)).unwrap();
     assert!(crate::engine::put(&mut e.st, ActorId::Person(other), here));
     let h = e
         .sessions
@@ -168,7 +168,7 @@ pub(super) fn a_living_person_can_be_touched_and_a_dead_one_is_not_alive() {
     }
     for act in &acts {
         let class = act.class.as_str();
-        let r = e.dispatch_free(c, who, act, None);
+        let r = e.act_through(c, who, act);
         // He may be let come near and still be sent away: that is the other's answer, not a dead thing.
         if class.starts_with("talk_society.") && r.refusal == Some(RefuseReason::OtherRefused) {
             continue;
@@ -177,7 +177,7 @@ pub(super) fn a_living_person_can_be_touched_and_a_dead_one_is_not_alive() {
         assert_ne!(r.feel, Feel::Refused, "{class}: {r:?}");
     }
     e.st.people.get_mut(other).unwrap().core.alive = false;
-    let r = e.dispatch_free(c, who, &touch("body_contact"), None);
+    let r = e.act_through(c, who, &touch("body_contact"));
     assert_eq!(r.refusal, Some(RefuseReason::ThingUnfit), "{r:?}");
 }
 
@@ -202,7 +202,7 @@ pub(super) fn who_cannot_walk_gets_nowhere_by_a_free_act() {
     for class in ["climb", "crawl"] {
         let (mut e, c, who, to, act) = way_out(class, 5);
         let me = ActorId::Person(who);
-        let here = e.st.whereabouts.place_of(me).unwrap();
+        let here = e.st.whereabouts.bound_for(me).unwrap();
         assert_eq!(
             e.go_road(who, to, e.st.now),
             RoadTime::CannotWalk,
@@ -210,8 +210,8 @@ pub(super) fn who_cannot_walk_gets_nowhere_by_a_free_act() {
         );
         for _ in 0..10 {
             let want = refused(class, Some(RefuseReason::BodyPosture));
-            assert_eq!(e.dispatch_free(c, who, &act, None), want);
-            assert_eq!(e.st.whereabouts.place_of(me), Some(here), "{class}");
+            assert_eq!(e.act_through(c, who, &act), want);
+            assert_eq!(e.st.whereabouts.bound_for(me), Some(here), "{class}");
         }
     }
 }
@@ -222,12 +222,12 @@ pub(super) fn a_free_act_on_a_road_nobody_knows_is_refused_and_told() {
     let (mut e, c, who, _, act) = way_out("climb", 0);
     e.or.roads = None;
     let me = ActorId::Person(who);
-    let here = e.st.whereabouts.place_of(me).unwrap();
+    let here = e.st.whereabouts.bound_for(me).unwrap();
     assert_eq!(
-        e.dispatch_free(c, who, &act, None),
+        e.act_through(c, who, &act),
         refused("climb", Some(RefuseReason::PlaceNoRoad))
     );
-    assert_eq!(e.st.whereabouts.place_of(me), Some(here));
+    assert_eq!(e.st.whereabouts.bound_for(me), Some(here));
     assert!(
         e.st.gaps.seen().any(|(k, _)| k.as_str() == GO_ROAD_GAP),
         "{:?}",
@@ -281,7 +281,7 @@ pub(super) fn a_carried_thing_keeps_its_owner_and_eating_it_is_theft() {
     };
     let quals = |item| {
         let plan = we_acts::decompose(&cat, &eat(item)).unwrap();
-        we_acts::quals(&cat, &plan, &facts, &Default::default())
+        we_acts::quals(&cat, &plan, &facts)
     };
     let stole = quals(theirs);
     assert!(
@@ -302,11 +302,11 @@ pub(super) fn a_person_holding_bread_and_a_knife_cuts_the_bread_and_eats_it() {
         "cut",
         &[(Role::Patient, bread.clone()), (Role::Instrument, knife)],
     );
-    let r = e.dispatch_free(c, who, &cut, None);
+    let r = e.act_through(c, who, &cut);
     assert_eq!((r.verb.as_str(), r.refusal), ("cut", None));
     assert!(r.done, "cut bread with knife: gaps {:?}", e.st.gaps);
     let eat = frame("food.eat", &[(Role::Patient, bread)]);
-    let r = e.dispatch_free(c, who, &eat, None);
+    let r = e.act_through(c, who, &eat);
     assert!(r.done, "eat the bread: gaps {:?}", e.st.gaps);
 }
 
@@ -353,16 +353,15 @@ pub(super) fn the_grip_of_the_species_gates_the_acts_of_its_people() {
             facts.body.free_hands, 0,
             "both hands are full, or there are none"
         );
-        e.dispatch_free(
+        e.act_through(
             c,
             who,
             &frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]),
-            None,
         );
         let want = (!fine).then_some(RefuseReason::SpeciesCannot);
         assert_eq!(refused(&e), want, "species {id} cuts: gaps {:?}", e.st.gaps);
         if hands == 0 {
-            e.dispatch_free(c, who, &frame("food.eat", &[(Role::Patient, bread)]), None);
+            e.act_through(c, who, &frame("food.eat", &[(Role::Patient, bread)]));
             assert_eq!(refused(&e), None, "species {id} eats: gaps {:?}", e.st.gaps);
         }
         // With nothing held the free hands are the hands of the species, not the human two.
@@ -401,7 +400,7 @@ pub(super) fn a_free_act_keeps_him_on_screen_until_it_ends() {
     let (mut e, c, who, _, bread, knife) = bread_and_knife(70);
     let now = e.st.now;
     let cut = frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
-    let r = e.dispatch_free(c, who, &cut, None);
+    let r = e.act_through(c, who, &cut);
     assert!(r.done, "cut bread with knife: gaps {:?}", e.st.gaps);
     let seconds = e.st.acts.log.last().expect("the act is logged").seconds;
     assert!(seconds > 0.0);
@@ -451,7 +450,7 @@ pub(super) fn a_free_act_after_a_night_of_sleep_is_not_refused_as_asleep() {
         "the night crossed midnight"
     );
 
-    e.dispatch_free(c, who, &frame("play_art_faith.relax_muse", &[]), None);
+    e.act_through(c, who, &frame("play_art_faith.relax_muse", &[]));
     let row = e.st.acts.log.last().expect("the act is logged");
     assert_eq!(row.class.as_str(), "play_art_faith.relax_muse");
     assert!(row.refusal.is_none(), "{row:?}");
@@ -468,7 +467,7 @@ pub(super) fn a_free_act_leaves_each_trace_once() {
     use we_contracts::scales::Role;
     let (mut e, c, who, item, bread, knife) = bread_and_knife(70);
     let me = ActorId::Person(who);
-    let place = e.st.whereabouts.place_of(me).unwrap();
+    let place = e.st.whereabouts.bound_for(me).unwrap();
     let now = e.st.now;
     let key = we_contracts::keys::TraceKey::from(TraceKind::Shavings);
     let laid = |e: &Engine<we_core::record::MemStore>| -> Vec<we_acts::TraceRec> {
@@ -482,7 +481,7 @@ pub(super) fn a_free_act_leaves_each_trace_once() {
     assert!(laid(&e).is_empty(), "no shavings before the act");
     let cut = frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
     assert!(
-        e.dispatch_free(c, who, &cut, None).done,
+        e.act_through(c, who, &cut).done,
         "cut: gaps {:?}",
         e.st.gaps
     );
@@ -510,7 +509,7 @@ pub(super) fn an_act_leaves_its_open_state_and_the_new_owner() {
     let id = TargetRef::Item(item);
     let cut = frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
     assert!(
-        e.dispatch_free(c, who, &cut, None).done,
+        e.act_through(c, who, &cut).done,
         "cut: gaps {:?}",
         e.st.gaps
     );
@@ -530,7 +529,7 @@ pub(super) fn an_act_leaves_its_open_state_and_the_new_owner() {
         from: None,
         to: we_contracts::scales::ItemState::Wet,
     };
-    e.apply_act_contract(&[wet], false, now, "t.contract");
+    e.apply_act_contract(&[wet], now, "t.contract");
     let seen = e.act_facts(who, &cat).entities[&id].state.clone();
     assert_eq!(seen.as_ref().map(|k| k.as_str()), Some("wet"));
     let other = e.st.people.keys().find(|p| *p != who).unwrap();
@@ -554,7 +553,7 @@ pub(super) fn an_act_leaves_its_open_state_and_the_new_owner() {
         Some(ActorId::Person(who))
     );
     assert!(
-        e.dispatch_free(c, who, &give, None).done,
+        e.act_through(c, who, &give).done,
         "give: gaps {:?}",
         e.st.gaps
     );
@@ -592,7 +591,7 @@ pub(super) fn a_thing_named_by_a_role_off_the_body_has_the_props_of_its_item() {
     use we_contracts::scales::{ItemKind, PlaceSlot, Role};
     let (mut e, c, who, _, _, knife) = bread_and_knife(71);
     let me = ActorId::Person(who);
-    let here = e.st.whereabouts.place_of(me).unwrap();
+    let here = e.st.whereabouts.bound_for(me).unwrap();
     let floor = ItemAt::Place {
         slot: PlaceSlot::Place,
         holder: here,
@@ -610,7 +609,7 @@ pub(super) fn a_thing_named_by_a_role_off_the_body_has_the_props_of_its_item() {
             (Role::Instrument, knife),
         ],
     );
-    let r = e.dispatch_free(c, who, &cut, None);
+    let r = e.act_through(c, who, &cut);
     assert!(r.done, "cut the bread on the ground: gaps {:?}", e.st.gaps);
     // The next act on the loaf, and the re-check of a long act that names it, find it cut.
     let id = TargetRef::Item(loaf);
@@ -632,7 +631,7 @@ pub(super) fn a_thing_named_by_a_role_off_the_body_has_the_props_of_its_item() {
         )],
     );
     assert!(
-        e.dispatch_free(c, who, &cool, None).done,
+        e.act_through(c, who, &cool).done,
         "cool: gaps {:?}",
         e.st.gaps
     );

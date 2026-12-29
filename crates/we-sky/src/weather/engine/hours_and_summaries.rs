@@ -465,6 +465,50 @@ impl WeatherEngine {
         ))
     }
 
+    /// \[NEW\] The hottest (coldest) spell of `days` weather days that a point has once in `years` years: the normal of
+    /// the season at its end, and beside it as much of the anomaly as that many spells of the season reach once.
+    /// Storms and rain are left out: they cool the hot end.
+    pub fn spell(&self, p: WeatherPoint, end: SpellEnd, days: f64, years: f64) -> SkyResult<Spell> {
+        /// Points of the year at which the normal is asked.
+        const STEPS: u32 = 48;
+        let s = self.site(p)?;
+        let sign = match end {
+            SpellEnd::Hot => 1.0,
+            SpellEnd::Cold => -1.0,
+        };
+        let long = within(days, 1.0, 1.0e6, "days")? * f64::from(self.cal.day_h);
+        let years = within(years, 0.0, 1.0e6, "years")?;
+        let normal = (0..STEPS)
+            .map(|k| {
+                let t = self.cal.year_h * f64::from(k) / f64::from(STEPS);
+                self.norm_mean(&s, t, t + long)
+            })
+            .fold(f64::NEG_INFINITY, |a, t| a.max(sign * t));
+        // A day of many earthly days is a season of its own.
+        let slow = match self.cal.solar_h {
+            Some(sh) if !self.cal.fast_day => s.a_slow * sinc(PI * long / sh).abs(),
+            _ => 0.0,
+        };
+        let var = 0.92 * 0.92 * self.f_temp.variance_of_mean(long)
+            + 0.40 * 0.40 * self.f_precip.variance_of_mean(long)
+            + 1.25 * 1.25 * self.f_block.variance_of_mean(long);
+        // A quarter of the year is its season.
+        let spells = (0.25 * self.cal.year_h * years / long).max(2.0);
+        let off = (math::norm_inv(1.0 - 1.0 / spells) * math::sqrt(var)).min(ANOMALY_BOUND);
+        let mean_k = (sign * (normal + slow + s.sigma_t * off)).max(s.t_floor_k);
+        Ok(Spell {
+            mean_c: fin(mean_k, "spell")? - 273.15,
+            swing_k: if self.cal.fast_day && !self.cal.locked {
+                s.a_d
+            } else {
+                0.0
+            },
+            rh: s.rh,
+            wind_m_s: math::hypot(s.u, s.v),
+            pressure_hpa: s.p_s_hpa,
+        })
+    }
+
     /// n x n grid of day() around a centre; nodes equal day() exactly.
     pub fn region_day(
         &self,

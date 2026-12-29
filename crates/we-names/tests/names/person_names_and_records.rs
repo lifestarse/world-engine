@@ -326,14 +326,18 @@ pub(super) fn namesakes_yield_to_variants_and_siblings_are_unique() {
         );
     }
     let sibs: Vec<PersonNameRequest> = fired.iter().map(|i| mk(*i, 0)).collect();
-    let recs = s.person_names_unique(&tree, &sibs).unwrap();
-    let set: BTreeSet<String> = recs.iter().map(|r| given(r).to_lowercase()).collect();
-    assert_eq!(set.len(), sibs.len());
+    let mut taken: BTreeSet<String> = BTreeSet::new();
+    let mut recs = Vec::new();
+    for q in &sibs {
+        let (_, r) = s.person_name_apart(&tree, q, &taken).unwrap();
+        assert_eq!(r, s.person_name_apart(&tree, q, &taken).unwrap().1);
+        assert!(taken.insert(given(&r).to_lowercase()));
+        recs.push(r);
+    }
     assert!(recs.iter().any(|r| given(r) == grandpa.display));
     for (r, q) in recs.iter().zip(&sibs) {
         assert_eq!(r.key, q.key);
     }
-    assert_eq!(recs, s.person_names_unique(&tree, &sibs).unwrap());
 }
 
 impl Inflector for TestInflector {

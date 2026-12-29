@@ -3,12 +3,14 @@
 //! crossed day (7.6), between fixed boundaries (7.3). `advance` is the scene-less clock advance
 //! used by tests and by we-world between scenes.
 use crate::action::ActExecutor;
+use crate::clothes::{dress_from, Wardrobe};
 use crate::effects::apply_effects;
 use crate::error::{bad, SimResult};
 use crate::events::SimEvent;
 use crate::life::{apply_deaths, apply_deaths_at, settle_deaths, settle_deaths_at, PersonKind};
 use crate::oracles::WorldOracles;
 use crate::state::{ControlKind, Person, WorldState};
+use std::collections::{BTreeMap, BTreeSet};
 use we_body::body::{Body, BodyAction, StepCtx};
 use we_checks::{DiceScope, DiceSource};
 use we_contracts::body::BodyEnv;
@@ -52,8 +54,8 @@ enum DayMode {
     OffScreen,
     /// Part of a fold: `OffScreen`, and only the systems of `DailySystem::in_fold` run.
     Folded,
-    /// Only the courses already open in the bodies go on (the steps of a Statistical site, the sampled part of a
-    /// fold): nobody falls ill anew. Only `bodies` ever gets it.
+    /// Only the courses already open in the bodies go on (the steps of a Statistical site): nobody falls ill anew.
+    /// Only `bodies` ever gets it.
     Course,
 }
 
@@ -142,51 +144,67 @@ pub fn wound_body(body: &mut Body, w: &WoundSpec) -> bool {
     true
 }
 
-/// Contacts per person and illness for the daily exposure (w1 3.15 d): for every living resident
-/// with a place, also who is in a scene, the illnesses of the *other* living residents in that place, counted by
-/// carrier.
+/// \[NEW\] So long under one roof with an ill man in a day is one whole contact of the daily exposure, as a share of the
+/// day \[unverified\]: the night of who shares a room.
+const CONTACT_DAY_SHARE: f64 = 1.0 / 3.0;
+
+/// Contacts per person and illness for the daily exposure (w1 3.15 d) over `from` to `to`: for every living resident,
+/// also who is in a scene, the ill residents who were where he was, each by the time they were there together
+/// (`CONTACT_DAY_SHARE`), as their trails tell it.
 pub fn illness_contacts(
     st: &WorldState,
     site: SiteId,
-) -> std::collections::BTreeMap<PersonId, Vec<(we_body::types::IllnessId, u32)>> {
-    use std::collections::BTreeMap;
-    let mut at: BTreeMap<we_core::id::PlaceId, Vec<(PersonId, Vec<we_body::types::IllnessId>)>> =
-        BTreeMap::new();
-    for pid in st.residents(site) {
-        let Some(p) = st.people.get(pid) else {
-            continue;
-        };
-        if !p.core.alive || !p.is_at(site) {
-            continue;
-        }
-        let Some(place) = st.whereabouts.place_of(we_core::id::ActorId::Person(pid)) else {
-            continue;
-        };
-        let ills: Vec<we_body::types::IllnessId> = p
-            .body
-            .as_ref()
-            .map(|b| b.illnesses.iter().map(|i| i.id).collect())
-            .unwrap_or_default();
-        at.entry(place).or_default().push((pid, ills));
+    from: Instant,
+    to: Instant,
+) -> BTreeMap<PersonId, Vec<(we_body::types::IllnessId, f64)>> {
+    let mut out = BTreeMap::new();
+    let here: Vec<PersonId> = st.residents(site);
+    let ills = |pid: PersonId| -> BTreeSet<we_body::types::IllnessId> {
+        let b = st.people.get(pid).and_then(|p| p.body.as_ref());
+        b.into_iter()
+            .flat_map(|b| b.illnesses.iter().map(|i| i.id))
+            .collect()
+    };
+    let carriers: Vec<(PersonId, BTreeSet<we_body::types::IllnessId>)> = here
+        .iter()
+        .map(|p| (*p, ills(*p)))
+        .filter(|(_, i)| !i.is_empty())
+        .collect();
+    let whole = to.since(from).as_seconds_f64() * CONTACT_DAY_SHARE;
+    if carriers.is_empty() || whole <= 0.0 {
+        return out;
     }
-    let mut out: BTreeMap<PersonId, Vec<(we_body::types::IllnessId, u32)>> = BTreeMap::new();
-    for rows in at.values() {
-        for (me, _) in rows {
-            let mut n: BTreeMap<we_body::types::IllnessId, u32> = BTreeMap::new();
-            for (other, ills) in rows {
-                if other == me {
-                    continue;
-                }
-                let mut ills = ills.clone();
-                ills.sort();
-                ills.dedup();
-                for i in ills {
-                    *n.entry(i).or_default() += 1;
+    let stays = |pid: PersonId| -> Vec<(we_core::id::PlaceId, Instant, Instant)> {
+        let who = ActorId::Person(pid);
+        let mut cuts = vec![from];
+        cuts.extend(st.whereabouts.moves_between(who, from, to));
+        cuts.push(to);
+        cuts.windows(2)
+            .filter_map(|w| match st.whereabouts.spot_at(who, w[0]) {
+                Some(we_space::whereabouts::Spot::At(place)) => Some((place, w[0], w[1])),
+                _ => None,
+            })
+            .collect()
+    };
+    let theirs: Vec<_> = carriers.iter().map(|(p, i)| (*p, i, stays(*p))).collect();
+    for me in here {
+        let mine = stays(me);
+        let mut n: BTreeMap<we_body::types::IllnessId, f64> = BTreeMap::new();
+        for (_, ills, stays) in theirs.iter().filter(|(p, _, _)| *p != me) {
+            let together: f64 = mine
+                .iter()
+                .flat_map(|a| stays.iter().map(move |b| (a, b)))
+                .filter(|(a, b)| a.0 == b.0)
+                .map(|(a, b)| a.2.min(b.2).since(a.1.max(b.1)).as_seconds_f64().max(0.0))
+                .sum();
+            if together > 0.0 {
+                for i in ills.iter() {
+                    *n.entry(*i).or_default() += (together / whole).min(1.0);
                 }
             }
-            if !n.is_empty() {
-                out.insert(*me, n.into_iter().collect());
-            }
+        }
+        if !n.is_empty() {
+            out.insert(me, n.into_iter().collect());
         }
     }
     out
@@ -356,14 +374,16 @@ struct Lap<'a> {
 /// can evaporate. Dressed as `step_sheltered` dresses him. A fever is left out: it moves the balance by its own degrees.
 fn strain(
     b: &Body,
+    has: &Wardrobe,
     env: &BodyEnv,
     met: Option<f64>,
+    asleep: bool,
     params: &we_body::params::BodyParams,
 ) -> (f64, f64) {
     use we_body::thermal::{step_thermal, ThermalIn, ThermalState, CHUNK_S};
     let shift_c = b.profile.pop.heat_shift_c;
     let mut clothes = b.clothing.clone();
-    dress(&mut clothes, env, met, shift_c);
+    dress_from(&mut clothes, has, env, met, shift_c, asleep);
     let mut state = ThermalState {
         core_c: STRAIN_CORE_C,
         ..ThermalState::default()
@@ -388,46 +408,41 @@ fn strain(
     ((state.core_c - STRAIN_CORE_C).max(0.0), out.sweat_ml)
 }
 
-/// He dresses for the air around him and his effort (`sky::dress_clo`).
-fn dress(
-    clothes: &mut we_contracts::body::Clothing,
-    env: &BodyEnv,
-    met: Option<f64>,
-    heat_shift_c: f64,
-) {
-    if let Some(air) = env.air_c {
-        clothes.clo = crate::sky::dress_clo(
-            air - heat_shift_c,
-            met.unwrap_or(1.0),
-            env.wind_m_s.unwrap_or(0.0),
-            crate::sky::p_rel_of(env),
-        );
-        clothes.worn = clothes.clo > 0.0;
-    }
-}
+/// \[NEW\] Shivering makes up for so much missing clothing for hours, clo \[unverified\].
+const SHIVER_CLO: f64 = 0.5;
 
 /// \[NEW\] Nobody sits out a deadly hour at work. For each lap: he goes to the cooler of the two places; where the sweat
 /// his effort needs is more than can evaporate, he rests there, and the effort taken from it is laid on the coolest
-/// waking laps that can bear it, none over `CATCH_UP_MET`. Returns the share of the effort that fits nowhere.
+/// waking laps that can bear it, none over `CATCH_UP_MET`. Nobody freezes at it either: where all he `has` on is too thin
+/// for the cold he goes to the other place, if it is warmer there. Returns the share of the effort that fits nowhere.
 fn plan_laps(
     b: &Body,
+    has: &Wardrobe,
     laps: &mut [Lap<'_>],
     met: Option<f64>,
     params: &we_body::params::BodyParams,
 ) -> f64 {
     let settle = |lap: &mut Lap<'_>, met: Option<f64>, may_go: bool| {
-        let here = strain(b, lap.env, met, params);
-        // Who does not sweat stays where he is.
-        if !may_go || here == (0.0, 0.0) {
+        let feels = |env: &BodyEnv| strain(b, has, env, met, lap.asleep, params);
+        let shift_c = b.profile.pop.heat_shift_c;
+        let lacks = |env: &BodyEnv| crate::clothes::lacks(has, env, met, shift_c, lap.asleep);
+        let here = feels(lap.env);
+        let Some(o) = lap.other.filter(|_| may_go) else {
+            return here;
+        };
+        let cold = lacks(lap.env);
+        let goes = if cold > SHIVER_CLO {
+            lacks(o) < cold
+        } else {
+            // Who does not sweat stays where he is.
+            here != (0.0, 0.0) && lacks(o) <= SHIVER_CLO && feels(o) < here
+        };
+        if !goes {
             return here;
         }
-        match lap.other.map(|o| (o, strain(b, o, met, params))) {
-            Some((o, there)) if there < here => {
-                lap.env = o;
-                there
-            }
-            _ => here,
-        }
+        let there = feels(o);
+        lap.env = o;
+        there
     };
     let minutes = |lap: &Lap<'_>| lap.to.since(lap.from).as_seconds_f64() / 60.0;
     let above = (met.unwrap_or(1.0) - 1.0).max(0.0);
@@ -468,7 +483,7 @@ fn plan_laps(
         if most <= least {
             break;
         }
-        let bears = |m: f64| strain(b, lap.env, Some(m), params).0 <= 0.0;
+        let bears = |m: f64| strain(b, has, lap.env, Some(m), lap.asleep, params).0 <= 0.0;
         let m = if bears(most) {
             most
         } else {
@@ -491,7 +506,7 @@ fn plan_laps(
 
 /// \[NEW\] Steps a body from `from` to `to` in and around its dwelling (w1 7.3: weather in slices of at most
 /// an hour): through the slices of the day (`sky::shelter_slices`), in the cooler of the room and the shade and at the
-/// effort the heat allows (`plan_laps`), dressed for the air of each
+/// effort the heat allows (`plan_laps`), dressed out of what he `has` for the air of each
 /// slice as he feels it (`PopulationParams::heat_shift_c` of his species); a span before the first slice (a cursor left behind) is lived in the day's mean room
 /// `day_env`, and so is the whole span when the day has no slices.
 /// What is in the gut at `from` is the span's intake (the day's meals and drinks, which the body
@@ -504,6 +519,7 @@ fn plan_laps(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn step_sheltered<'e>(
     b: &mut Body,
+    has: &Wardrobe,
     slices: &'e [crate::sky::RoomSlice],
     day_env: &'e BodyEnv,
     from: Instant,
@@ -551,7 +567,7 @@ pub(crate) fn step_sheltered<'e>(
     }
     // A span past the last slice is lived in the day's mean room.
     lay(reached, to, None);
-    let undone = plan_laps(b, &mut laps, met, params);
+    let undone = plan_laps(b, has, &mut laps, met, params);
 
     let r = &mut b.needs.reserves;
     let (gut_kcal0, gut_ml0) = (r.gut_kcal.max(0.0), r.gut_ml.max(0.0));
@@ -579,11 +595,13 @@ pub(crate) fn step_sheltered<'e>(
                 b.drink(missing - own, false, false, params);
             }
         }
-        dress(
+        dress_from(
             &mut b.clothing,
+            has,
             lap.env,
             lap.met,
             b.profile.pop.heat_shift_c,
+            lap.asleep,
         );
         let act = BodyAction {
             met: lap.met,
@@ -602,7 +620,7 @@ pub(crate) fn step_sheltered<'e>(
 pub const LIVABLE_AGES_Y: [f64; 2] = [30.0, 2.0];
 
 /// \[NEW\] How long people of a kind can live at a point: reference bodies (an adult and a small child),
-/// housed, dressed, fed and watered exactly as the daily body tick does it, live through up to `days`
+/// housed, dressed, fed and watered as the daily body tick does it, with wood and clothes enough, live through up to `days`
 /// local days of length `day` of the point's weather from `from`. Some(days) = both live through all of them, less =
 /// the full days lived before the first died. None when the weather is unknown or a body
 /// cannot be made. Genesis uses it so that the first home is not a place where the body model
@@ -660,17 +678,18 @@ pub fn lived_days(
             .ok()?,
         );
     }
+    let has = Wardrobe::whole();
     for lived in 0..days {
         let at = from.saturating_add(day * (i64::from(lived) + 1));
-        let env = crate::sky::shelter_at(or, lat, lon, day, at)?;
-        let slices = crate::sky::shelter_slices(or, lat, lon, day, at)?;
         let start = at.saturating_add(-day);
+        let env = crate::sky::shelter_at(or, lat, lon, day, at, kind.fire)?;
+        let slices = crate::sky::shelter_slices(or, lat, lon, day, start, at, kind.fire)?;
         for b in &mut people {
             let mut sink = Vec::new();
             ration(b, &or.cfg, &or.body, day_min, None, None, day_min);
             b.fall_asleep(None, None, &ctx, &mut sink);
             step_sheltered(
-                b, &slices, &env, start, at, None, true, &ctx, &or.body, &mut sink,
+                b, &has, &slices, &env, start, at, None, true, &ctx, &or.body, &mut sink,
             );
             if !b.vit.alive {
                 return Some(lived);
@@ -780,13 +799,11 @@ fn unwell_days<'a>(
         })
 }
 
-/// \[NEW\] The hurt, the ill and the starved of a site live the day that ends at the local midnight `at` in their
+/// \[NEW\] The hurt, the ill and the starved of a Statistical site live the day that ends at the local midnight `at` in their
 /// bodies, like on a folded day (`bodies`); nothing happens when nobody has a day to live there. The natural deaths
 /// up to `at` go first, so nobody dies of a wound after the end of the life span. The cursor of the site stays.
-/// No household keeps a table on such a day, so
-/// each of them sits down to the meals of the day, less those the stretch could not pay (`OffHours::short`). On a
-/// Statistical site the food comes out of the fields of the country; a sampled stretch takes it out of the larders by the
-/// month (`larder::month_round`), so there it is only eaten here.
+/// No household keeps a table on such a day, so each of them sits down to the meals of the day, less those a dear month
+/// lacks (`OffHours::short`), and the food comes out of the fields of the country.
 fn unwell_day(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -807,13 +824,10 @@ fn unwell_day(
     let mut out = settle_off_screen(st, or, site, at);
     let day_min = st.sites.get(site).map_or(0, |s| i64::from(s.day_min()));
     // What a dear month lacks is missing on all its days alike (`go_short`).
-    let days_left = is_statistical(st, site)
-        .then(|| st.sites.get(site))
-        .flatten()
-        .map_or(1, |s| {
-            let day = s.clock(st.epoch).local(at).day.0;
-            SPAN_HAZARD_DAYS - (day - 1).rem_euclid(SPAN_HAZARD_DAYS)
-        }) as u32;
+    let days_left = st.sites.get(site).map_or(1, |s| {
+        let day = s.clock(st.epoch).local(at).day.0;
+        SPAN_HAZARD_DAYS - (day - 1).rem_euclid(SPAN_HAZARD_DAYS)
+    }) as u32;
     let mut ev = Vec::new();
     let mut wants: Vec<(PersonId, f64)> = Vec::new();
     for (pid, p) in st.people.iter_mut() {
@@ -828,11 +842,7 @@ fn unwell_day(
         }
     }
     let total: f64 = wants.iter().map(|(_, kcal)| kcal).sum();
-    let (kcal, water_ml) = if is_statistical(st, site) {
-        off_the_fields(st, or, total, at, &mut ev)
-    } else {
-        cooked_food(total)
-    };
+    let (kcal, water_ml) = off_the_fields(st, total, at);
     if total > 0.0 {
         for (pid, want) in wants {
             if let Some(p) = st.people.get_mut(pid) {
@@ -912,15 +922,13 @@ fn next_work(
 
 /// \[NEW\] The day of a site settled in longer steps, at the midnight `at` that starts `day`: what `day_work` finds,
 /// then the bodies of the hurt, the ill and the starved, then the burials that are due. A hazard strikes at its own minute, up to 30 days
-/// before, so who is hurt by it lives all his days since then here, one by one. `unfit` counts the days
-/// each was unfit for work (`settle_unwell`) or buried somebody.
+/// before, so who is hurt by it lives all his days since then here, one by one.
 fn lived_day(
     st: &mut WorldState,
     or: &WorldOracles,
     site: SiteId,
     day: LocalDay,
     at: Instant,
-    unfit: &mut std::collections::BTreeMap<PersonId, u32>,
 ) -> Vec<(Instant, SimEvent)> {
     let mut out = Vec::new();
     if let Some(w) = day_work(st, site, day, at) {
@@ -942,24 +950,11 @@ fn lived_day(
             out.extend(ev.into_iter().map(|e| (at, e)));
         }
     }
-    out.extend(settle_unwell(st, or, site, at, unfit));
+    out.extend(settle_unwell(st, or, site, at));
     if is_statistical(st, site) && day.0.rem_euclid(SPAN_HAZARD_DAYS) == 0 {
         out.extend(go_short(st, or, site, at).into_iter().map(|e| (at, e)));
     }
-    let rites = crate::burial::settle(st, or, at);
-    for (_, e) in &rites {
-        if let SimEvent::Buried {
-            hands, begin, at, ..
-        } = e
-        {
-            for hand in hands {
-                let clock = st.clock_of(*hand);
-                let days = clock.local(*at).day.0 - clock.local(*begin).day.0 + 1;
-                *unfit.entry(*hand).or_insert(0) += u32::try_from(days).unwrap_or(0);
-            }
-        }
-    }
-    out.extend(rites);
+    out.extend(crate::burial::settle(st, or, at));
     out
 }
 
@@ -994,11 +989,10 @@ const SLEEP_ROUNDING_MIN: f64 = 1e-3;
 /// \[NEW\] Days between two rehearsals of the facts of one's own daily life.
 pub const OWN_LIFE_REHEARSE_DAYS: i64 = 30;
 
-/// Folded days that run day by day (`folded_day`) \[NEW\]: ten years. Within this span a rollup moves the
-/// same money as the full pipeline and has its talks, weather and hazards, so none of them depends on
-/// where an advance is split. In folds longer than this the living costs are settled by the month
-/// (`sampled_economy`), and only the talks and the weather rows are missing.
-pub const ROLLUP_EXACT_DAYS: u32 = 3660;
+/// \[NEW\] Most local days a site lives one by one after a far skip: a Statistical site settles a year of more days than
+/// this in parts (`year_ends`).
+const MOST_LIVED_DAYS: i64 = 800;
+
 /// Yearly population growth of a settlement \[NEW\] \[unverified\]: 0.1 % (pre-modern long-run
 /// growth was about 0.04-0.1 % a year). It holds within a year, and over years nobody has counted.
 pub const POP_GROWTH_PER_YEAR: f64 = 0.001;
@@ -1014,14 +1008,6 @@ struct Fold {
     /// Population before the fold.
     population: u64,
     net_cash: i64,
-}
-
-/// The world's sky as seen from a site, for a wild patch (s10 4.7): sun and outdoor light from
-/// the planet model and the weather oracle; None where either is missing.
-pub struct SiteSky<'a> {
-    pub st: &'a WorldState,
-    pub or: &'a WorldOracles,
-    pub site: SiteId,
 }
 
 #[cfg(test)]
@@ -1277,6 +1263,9 @@ pub use pipeline::*;
 
 mod clock_advance;
 pub use clock_advance::*;
+
+/// Where people can settle.
+pub mod livable;
 
 /// Journeys between settlements.
 pub mod road;

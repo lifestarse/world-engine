@@ -2,7 +2,7 @@
 
 1. RESOLVED (merge 105d71a; spec-body-env:SPEC5-02) - we-links read `burning` as row presence, so a fire already out was still listed
    until `daily` dropped its row at the end of the day. we-hazards now has `burning_at(ledger, place, at)`, and
-   `place_fires(ledger, at)` lists only fires still burning at `at`. The `hazard.at` port, the world query
+   `place_fires(ledger, at)` lists only fires still burning at `at`. The `hazard.at` port (deleted 2026-12-29, never reached by a running world), the world query
    `place_fires(&World, site, at)` and the scene fire layer (`fire::acts::hazard_fires`) use them, and
    we-sim `action::shelter_of` (read by `flee_target` and by `way_home`, the way back) uses `burning_at` too, so nobody
    runs or walks into a burning home. `at` is a ledger minute, never the world minute: both crates take it from

@@ -199,38 +199,56 @@ pub(super) fn wronged(label: &str, fr: &ElFrame, f: &ElFacts) -> Option<ActorId>
     who.filter(|o| *o != f.actor)
 }
 
-/// The offences the core judge tags by itself for the steps of the class ('we_acts::judge::quals', s11 3.5):
-/// another's thing taken is stolen, another's thing ignited is arson.
-pub(super) fn core_offences(c: &ElClass, fr: &ElFrame, f: &ElFacts) -> Vec<(OffenceKind, ActorId)> {
+/// The offences of the steps of the class: another's thing taken is stolen, another's thing ignited is arson. A tool only
+/// taken in the hand for the work is not taken from its owner.
+pub(super) fn step_offences(c: &ElClass, fr: &ElFrame, f: &ElFacts) -> Vec<SocialQual> {
     c.plan
         .iter()
         .filter_map(|s| {
             let kind = match s.p.as_str() {
+                "grasp" if s.roles.get("patient").is_some_and(|r| r == "instrument") => return None,
                 "grasp" | "carry" | "harvest" | "cut" | "break" => OffenceKind::Stole,
                 "ignite" => OffenceKind::Arson,
                 _ => return None,
             };
             let id = fr.roles.get(s.roles.get("patient")?).filter(|id| matches!(id, EntityId::Item(_)))?;
-            f.owner_of(id).filter(|o| *o != f.actor).map(|o| (kind, o))
+            let owner = f.owner_of(id).filter(|o| *o != f.actor)?;
+            let key = if kind == OffenceKind::Arson { "arson" } else { "stole" };
+            Some((kind, SocialQual::new(QualKind::Law, key, f.actor).victim(Some(EntityId::Actor(owner))).thing(Some(id.clone()))))
         })
+        .fold(Vec::new(), |mut rows: Vec<(OffenceKind, SocialQual)>, (kind, q)| {
+            if !rows.iter().any(|(k, r)| *k == kind && r.victim == q.victim) {
+                rows.push((kind, q));
+            }
+            rows
+        })
+        .into_iter()
+        .map(|(_, q)| q)
         .collect()
 }
 
-/// The society labels of an act as rows. A label is an offence only against somebody ('wronged'), and once
-/// per kind and victim, those the core has tagged included; else the row is a label without an offence.
+/// What becomes of the vessel he carries: it stands where the act sets it down, else it stays in his hands.
+fn carried(c: &ElClass, fr: &ElFrame, me: ActorId) -> Option<MatEffect> {
+    let does = |p: &str| c.plan.iter().any(|s| s.p == p && s.roles.get("patient").is_some_and(|r| r == "instrument"));
+    let thing = fr.roles.get("instrument").filter(|id| does("carry") && matches!(id, EntityId::Item(_)))?;
+    let set_down = fr.roles.get("destination").filter(|_| does("place"));
+    Some(MatEffect::Put { thing: thing.clone(), to: set_down.cloned().unwrap_or(EntityId::Actor(me)) })
+}
+
+/// The offences of an act as rows: those of its steps, then its society labels. A label is an offence only against somebody
+/// ('wronged'), and once per kind and victim; else the row is a label without an offence.
 pub(super) fn society_rows(labels: &[String], c: &ElClass, fr: &ElFrame, f: &ElFacts) -> Vec<SocialQual> {
-    let mut tagged = core_offences(c, fr, f);
-    labels
-        .iter()
-        .map(|s| {
-            let victim = wronged(s, fr, f);
-            let mut q = SocialQual::new(QualKind::Law, s, f.actor).victim(victim.map(EntityId::Actor)).thing(fr.roles.get("patient").cloned());
-            let offence = q.offence.zip(victim).filter(|o| !tagged.contains(o));
-            tagged.extend(offence);
-            q.offence = offence.map(|(kind, _)| kind);
-            q
-        })
-        .collect()
+    let mut rows = step_offences(c, fr, f);
+    for s in labels {
+        let victim = wronged(s, fr, f).map(EntityId::Actor);
+        let mut q = SocialQual::new(QualKind::Law, s, f.actor).victim(victim).thing(fr.roles.get("patient").cloned());
+        let told = |r: &SocialQual| r.offence == q.offence && r.victim == q.victim;
+        if q.victim.is_none() || rows.iter().any(told) {
+            q.offence = None;
+        }
+        rows.push(q);
+    }
+    rows
 }
 
 /// outcome(frame, ruling, degree, facts): traces, signature, tags and the port calls. The open roles
@@ -254,6 +272,9 @@ pub fn outcome(fr: &ElFrame, r: &ElRuling, degree: Option<Degree>, f: &ElFacts) 
         effects.push(MatEffect::Wound { who: EntityId::Actor(f.actor), kind: i.clone(), part: if i.contains("hand") { "hand".into() } else { "body".into() }, sev: 1, cause: c.key.clone() });
     }
     effects.extend(society_rows(&r.society, c, fr, f).into_iter().map(MatEffect::Qual));
+    if matches!(grade, ElGrade::Full | ElGrade::Partial) {
+        effects.extend(carried(c, fr, f.actor));
+    }
     let mut port_calls = Vec::new();
     if let Some(port) = &r.port {
         for st in plan_bound(fr, f, Some(port)) {

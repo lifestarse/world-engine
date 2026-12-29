@@ -124,7 +124,7 @@ fn scenes_on_a_planet_have_an_environment() {
         .god()
         .state()
         .whereabouts
-        .place_of(ActorId::Person(p[0]))
+        .bound_for(ActorId::Person(p[0]))
         .unwrap();
     let id = e
         .open_scene(spec(
@@ -207,7 +207,7 @@ fn fought(seed: u64) -> Fought {
         .god()
         .state()
         .whereabouts
-        .place_of(ActorId::Person(p[0]))
+        .bound_for(ActorId::Person(p[0]))
         .unwrap();
     let at = |x: f64| Some(we_core::geo::Xy::new(x, 2.4));
     let mut cast = vec![role(p[0], Some(1)), role(p[1], Some(2))];
@@ -274,7 +274,11 @@ fn fought(seed: u64) -> Fought {
         match back
             .or_else(|| find("strike", true))
             .or_else(|| find("approach", true))
-        {
+            // The other ran, and he is asked whether he goes after him.
+            .or_else(|| {
+                let run = e.god().scene(id)?;
+                run.after.and_then(|_| find("leave", true))
+            }) {
             Some(i) => e.submit(c, Intent::pick(i)).unwrap(),
             None => e.submit(c, Intent::wait()).unwrap(),
         };
@@ -286,7 +290,7 @@ fn fought(seed: u64) -> Fought {
     let chase = e.god().scene(open[0]).unwrap();
     assert_eq!(
         (chase.spec.kind, chase.auto.as_deref()),
-        (SceneKind::Chase, Some("fight.fled"))
+        (SceneKind::Fight, Some("fight.fled"))
     );
     let cast: std::collections::BTreeSet<ActorId> =
         chase.spec.cast.iter().map(|r| r.actor).collect();
@@ -339,7 +343,7 @@ fn controlled(seed: u64) -> String {
         .god()
         .state()
         .whereabouts
-        .place_of(ActorId::Person(p[0]))
+        .bound_for(ActorId::Person(p[0]))
         .unwrap();
     e.open_scene(spec(
         &e,

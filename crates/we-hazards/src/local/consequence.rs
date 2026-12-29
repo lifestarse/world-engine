@@ -79,7 +79,6 @@ pub struct PlaceDamage {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BurningPlace {
     pub fuel: Fuel,
-    pub area_m2: Option<f64>,
     pub moisture_pct: f64,
     pub day: WorldDay,
     /// \[NEW\] End of the fire (the end of the event that set it), on the ledger's minute
@@ -1184,11 +1183,12 @@ fn effects_of(
                     cause: ev.data.cause(),
                     home: Some(home),
                 });
-            // The flight from the home is told once per person and home, as for `Displaced`: the row
-            // keeps the last home they fled from, so whoever was rehomed since can be driven out again.
+            // The flight from the home is told once per person, home and day: another day is another fire.
             // A flight from elsewhere is told for every fire.
-            let known = displaced
-                .is_some_and(|d| ledger.fled.get(&who.id).is_some_and(|x| x.home == d.home));
+            let known = displaced.is_some_and(|d| {
+                let last = ledger.fled.get(&who.id);
+                last.is_some_and(|x| (x.home, x.day) == (d.home, d.day))
+            });
             if !known {
                 if let Some(d) = displaced {
                     ledger.fled.insert(who.id, d);
@@ -1368,7 +1368,6 @@ fn mark_places(
             };
             let b = BurningPlace {
                 fuel,
-                area_m2: None,
                 moisture_pct,
                 day: ev.day,
                 until: ev.end(),
@@ -1753,6 +1752,18 @@ fn prune(
         out.push(WorldEffect::PriceShockEnded { good });
     }
     close_sequences(ledger, now, out);
+}
+
+/// \[NEW\] Puts an event that somebody made into the ledger, to strike when its caller says so. Who is `spared` meets it
+/// elsewhere and is not hurt again. False = the ledger has it already.
+pub fn enter(ledger: &mut HazardLedger, ev: HazardEvent, spared: &BTreeSet<PersonId>) -> bool {
+    if ledger.events.iter().any(|x| x.id == ev.id) {
+        return false;
+    }
+    let met = ledger.applied.entry(ev.id.clone()).or_default();
+    met.extend(spared.iter().copied());
+    ledger.events.push(ev);
+    true
 }
 
 /// \[NEW\] The earliest event that has not struck yet and starts at `until` or before, by (start, id).

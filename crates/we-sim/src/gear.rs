@@ -84,6 +84,9 @@ pub const CATALOG: &[GearSpec] = &[
     g("axe", Slot::Belt, 1.5, Size::Medium, 1, true, false),
     g("mace", Slot::Belt, 1.8, Size::Medium, 1, true, false),
     g("bow", Slot::Back, 0.9, Size::Large, 2, true, false),
+    // \[NEW\] A sheaf: 24 arrows of 60 g.
+    g("arrows", Slot::Back, 1.44, Size::Medium, 0, false, false),
+    g("willow_bark", Slot::Bag, 0.05, Size::Small, 0, false, false),
     g("crossbow", Slot::Back, 3.5, Size::Large, 2, true, false),
     g("pistol", Slot::Belt, 1.0, Size::Small, 1, true, false),
     g(
@@ -109,6 +112,19 @@ pub const CATALOG: &[GearSpec] = &[
     g("mail", Slot::Worn, 9.0, Size::Large, 0, false, true),
     g("plate_2mm", Slot::Worn, 18.0, Size::Large, 0, false, true),
     g("helmet", Slot::Worn, 2.0, Size::Medium, 0, false, true),
+    // \[NEW\] Clothes; what they give is in `clothes` \[unverified\].
+    g("shirt", Slot::Worn, 0.3, Size::Medium, 0, false, false),
+    g("hose", Slot::Worn, 0.4, Size::Medium, 0, false, false),
+    g("tunic", Slot::Worn, 0.8, Size::Medium, 0, false, false),
+    g("hide_shoes", Slot::Worn, 0.4, Size::Medium, 0, false, false),
+    g("boots", Slot::Worn, 1.2, Size::Medium, 0, false, false),
+    g("scarf", Slot::Worn, 0.2, Size::Small, 0, false, false),
+    g("cloak", Slot::Worn, 1.5, Size::Large, 0, false, false),
+    g("raincoat", Slot::Worn, 0.5, Size::Medium, 0, false, false),
+    g("coat", Slot::Worn, 2.0, Size::Large, 0, false, false),
+    g("fur_coat", Slot::Worn, 3.0, Size::Large, 0, false, false),
+    g("gloves", Slot::Worn, 0.1, Size::Small, 0, false, false),
+    g("mittens", Slot::Worn, 0.15, Size::Small, 0, false, false),
     // \[NEW\] The tools of the trades \[unverified\].
     g("sickle", Slot::Belt, 0.4, Size::Small, 1, false, false),
     g("staff", Slot::Hand, 1.2, Size::Large, 2, false, false),
@@ -292,15 +308,13 @@ pub const MASS_KG: &[(&str, f64)] = &[
     ("document", 0.02),
     ("book", 0.6),
     ("key", 0.02),
-    // \[NEW\] Belongings. Clothes carry no warmth here.
+    // \[NEW\] Belongings.
     ("notebook", 0.2),
     ("thermometer", 0.03),
     ("apron", 0.3),
-    ("gloves", 0.1),
     ("pen", 0.02),
     ("ledger", 1.0),
     ("laptop", 2.0),
-    ("boots", 1.2),
     ("stylus", 0.02),
     ("herb_pouch", 0.2),
     ("prayer_beads", 0.05),
@@ -310,7 +324,6 @@ pub const MASS_KG: &[(&str, f64)] = &[
     ("comb", 0.03),
     ("mirror", 0.2),
     ("ring", 0.005),
-    ("scarf", 0.2),
     ("cup", 0.2),
     ("blanket", 1.5),
     ("needle_case", 0.03),
@@ -320,10 +333,7 @@ pub const MASS_KG: &[(&str, f64)] = &[
     ("flute", 0.1),
     ("dice", 0.01),
     ("transit_pass", 0.01),
-    ("coat", 2.0),
     ("fan", 0.05),
-    ("raincoat", 0.5),
-    ("cloak", 1.5),
 ];
 
 /// Counter name -> catalogue key (w1 3.20 alias table).
@@ -360,11 +370,8 @@ pub fn mass_kg(name: &str) -> Option<f64> {
         .or_else(|| MASS_KG.iter().find(|(n, _)| *n == k).map(|(_, m)| *m))
 }
 
-/// The goods of every person against the catalogue (w1 3.20 `sync`), and the offers of a trade that nobody can take any
-/// more go.
+/// The goods of every person against the catalogue (w1 3.20 `sync`).
 pub fn sync(st: &mut WorldState) -> Vec<SimEvent> {
-    let now = st.now;
-    st.trade_offers.retain(|o| o.until >= now);
     let ids: Vec<PersonId> = st.people.keys().collect();
     let mut out = Vec::new();
     for pid in ids {
@@ -402,6 +409,8 @@ pub fn item_kind(s: &GearSpec) -> ItemKind {
         K::Weapon
     } else if s.armour {
         K::Armor
+    } else if s.slot == Slot::Worn {
+        K::Clothing
     } else if s.key.starts_with("shield") || s.key == "buckler" {
         K::Shield
     } else {
@@ -764,6 +773,45 @@ pub fn hands_free(st: &WorldState, pid: PersonId, works: [bool; 2], without: Opt
     hands.saturating_sub(busy)
 }
 
+/// \[NEW\] What he puts out of his hands to have `short` more of them free, and where to: a thing goes back where it is
+/// carried, and what is carried in the hands alone (a staff) or does not go into a bag is laid down at `place`, where he
+/// stands. `keep`: what stays in the hand.
+pub fn out_of_hands(
+    st: &WorldState,
+    pid: PersonId,
+    short: u8,
+    place: Option<PlaceId>,
+    keep: impl Fn(&Item) -> bool,
+) -> Vec<(ItemId, ItemAt)> {
+    let me = ActorId::Person(pid);
+    let mut left = short;
+    let mut out = Vec::new();
+    for it in st.items.on(me) {
+        if left == 0 {
+            break;
+        }
+        if !it.at.in_hand_of(me) || st.attached.contains(&it.id) || keep(it) {
+            continue;
+        }
+        let spec = it.spec.as_str();
+        let slot = stow_slot(spec, it.kind);
+        let to = match slot.filter(|s| *s != PersonSlot::Bag || !too_big_for_bag(spec)) {
+            Some(slot) => ItemAt::Person { holder: me, slot },
+            None => match place {
+                Some(holder) => ItemAt::Place {
+                    slot: PlaceSlot::Place,
+                    holder,
+                    pos: None,
+                },
+                None => continue,
+            },
+        };
+        left = left.saturating_sub(it.grips.max(1));
+        out.push((it.id, to));
+    }
+    out
+}
+
 /// The armour a person wears, as the layers a blow meets \[NEW\]: what is on his body and whole.
 pub fn worn_armour(st: &WorldState, pid: PersonId) -> Vec<ArmorLayer> {
     let layers = Catalog::standard().armor;
@@ -858,8 +906,8 @@ pub fn let_go_of_lost(
     if falls.is_empty() {
         return out;
     }
-    let Some(place) = st.whereabouts.place_at(me, at) else {
-        // On the way: the world keeps no place for what falls on a road.
+    let Some(place) = crate::agents::where_at(st, pid, at) else {
+        // On a journey: the world keeps no place for what falls on a road.
         out.extend(st.gap("sim.gear.no_place_to_fall", format!("{pid:?}")));
         return out;
     };
@@ -1215,28 +1263,5 @@ mod tests {
         assert_eq!(st.items.on(who).len(), 1);
         assert_eq!(stock(&st, me).values().sum::<u32>(), 1, "the count follows");
         assert!(let_go_of_lost(&mut st, &or, me, [false, true], now).is_empty());
-    }
-
-    #[test]
-    fn an_old_offer_goes() {
-        let or = oracles(false);
-        let (mut st, ids) = world(61, &or);
-        let now = st.now;
-        for until in [now, now.saturating_add(we_core::time::Span::minutes(-1))] {
-            st.trade_offers.push(crate::state::TradeOffer {
-                from: ids[0],
-                to: ids[1],
-                seller: ids[0],
-                good: "axe".to_string(),
-                count: 1,
-                price: Money(5),
-                until,
-            });
-        }
-        sync(&mut st);
-        assert_eq!(
-            st.trade_offers.iter().map(|o| o.until).collect::<Vec<_>>(),
-            [now]
-        );
     }
 }

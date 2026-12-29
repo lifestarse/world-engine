@@ -120,29 +120,6 @@ fn moves_and_owners(fx: &[Effect]) -> (Vec<ActorId>, Vec<Option<ActorId>>) {
     (to.collect(), owners.collect())
 }
 
-/// s13 6.3.3: the buyer has the thing and owns it, whoever sells it and however the frame names him; a
-/// sale goes the other way. A purchase from nobody moves nothing.
-#[test]
-fn a_bought_thing_comes_to_the_buyer() {
-    let things = SocialFamily::things().unwrap();
-    for role in [Role::Recipient, Role::Source] {
-        let fx = contract_of(&things, "buy", p(2), role);
-        assert_eq!(
-            moves_and_owners(&fx),
-            (vec![p(1)], vec![Some(p(1))]),
-            "{role:?}: {fx:?}"
-        );
-    }
-    let fx = contract_of(&things, "buy", p(2), Role::Destination);
-    assert_eq!(moves_and_owners(&fx), (vec![], vec![]), "{fx:?}");
-    let fx = contract_of(&things, "sell", p(1), Role::Recipient);
-    assert_eq!(
-        moves_and_owners(&fx),
-        (vec![p(2)], vec![Some(p(2))]),
-        "{fx:?}"
-    );
-}
-
 /// DECISIONS 64: a door act by the class table takes the class seconds times 'manual', a key in a lock too;
 /// talk does not wait for the hands.
 #[test]
@@ -170,91 +147,6 @@ fn poor_hands_slow_a_key_in_a_lock_as_they_slow_a_door() {
             "{cls}"
         );
     }
-}
-
-/// s13 6.3.1 'source_here', 'seller_has': a purchase that names no person as the seller, or a thing that
-/// is not the named seller's, is refused with the reason, and moves nothing.
-#[test]
-fn a_purchase_needs_a_seller_whose_thing_it_is() {
-    let things = SocialFamily::things().unwrap();
-    let cat = we_acts::ActsCatalog::standard();
-    let (me, seller, third) = (Ent::Actor(p(1)), Ent::Actor(p(2)), Ent::Actor(p(3)));
-    let shop = Ent::Place(PlaceId(5));
-    let cases: Vec<(Option<ActorId>, Vec<(Role, Ent)>, Option<Role>)> = vec![
-        (Some(p(2)), vec![(Role::Recipient, seller.clone())], None),
-        (Some(p(2)), vec![(Role::Source, seller.clone())], None),
-        // Bought from its owner for somebody else.
-        (
-            Some(p(3)),
-            vec![(Role::Recipient, seller.clone()), (Role::Source, third)],
-            None,
-        ),
-        // Nobody sells it: no role, a shop, the buyer himself.
-        (Some(p(2)), vec![], Some(Role::Recipient)),
-        (
-            Some(p(2)),
-            vec![(Role::Source, shop.clone())],
-            Some(Role::Recipient),
-        ),
-        (
-            Some(p(2)),
-            vec![(Role::Recipient, shop)],
-            Some(Role::Recipient),
-        ),
-        (
-            Some(p(1)),
-            vec![(Role::Recipient, me)],
-            Some(Role::Recipient),
-        ),
-        // Not the seller's: a third person's, nobody's, the buyer's own.
-        (
-            Some(p(3)),
-            vec![(Role::Recipient, seller.clone())],
-            Some(Role::Patient),
-        ),
-        (
-            None,
-            vec![(Role::Recipient, seller.clone())],
-            Some(Role::Patient),
-        ),
-        (
-            Some(p(1)),
-            vec![(Role::Recipient, seller)],
-            Some(Role::Patient),
-        ),
-    ];
-    for (owner, others, lacks) in cases {
-        let (plan, facts) = act_on_item(&things, "buy", owner, &others);
-        let core = we_acts::judge(&cat, &plan, &facts);
-        assert!(core.ok, "the core does not know the seller: {core:?}");
-        let r = things.judge_extra(&plan, &facts, &core).unwrap();
-        let want = lacks.map(|role| (RefuseReason::ThingNone, Some(role)));
-        assert_eq!(
-            (!r.ok).then_some((r.reason.unwrap_or(RefuseReason::Unclear), r.role)),
-            want,
-            "{owner:?} {others:?}"
-        );
-        let got = moves_and_owners(&contract_of_plan(&things, &plan, &facts));
-        let bought = if lacks.is_none() {
-            (vec![p(1)], vec![Some(p(1))])
-        } else {
-            (vec![], vec![])
-        };
-        assert_eq!(got, bought, "{owner:?} {others:?}");
-    }
-    // Only a purchase asks for a seller: the actor sells his own thing.
-    let (plan, facts) = act_on_item(
-        &things,
-        "sell",
-        Some(p(1)),
-        &[(Role::Recipient, Ent::Actor(p(2)))],
-    );
-    assert!(
-        things
-            .judge_extra(&plan, &facts, &we_acts::judge(&cat, &plan, &facts))
-            .unwrap()
-            .ok
-    );
 }
 
 /// s11 3.3, PY-BUG-4 and PY-BUG-10: a name that resolved to nothing is refused as not seen, though no
@@ -292,51 +184,11 @@ fn an_unresolved_name_is_not_seen() {
     assert_eq!(judged(&paf, "contest", vec![]), (true, None, None));
 }
 
-/// s13 6.3.5 'sell': the owner of a thing somebody else sells is robbed; society never forbids it.
-#[test]
-fn selling_a_thing_of_somebody_else_is_a_theft_from_the_owner() {
-    let things = SocialFamily::things().unwrap();
-    let cat = we_acts::ActsCatalog::standard();
-    let buyer = [(Role::Recipient, Ent::Actor(p(2)))];
-    let quals = |cls: &str, owner: Option<ActorId>, agreed: bool| {
-        let (plan, mut facts) = act_on_item(&things, cls, owner, &buyer);
-        if agreed {
-            facts.consent.extend(owner);
-        }
-        let r = things
-            .judge_extra(&plan, &facts, &we_acts::judge(&cat, &plan, &facts))
-            .unwrap();
-        assert!(r.ok, "{cls} {owner:?}: {r:?}");
-        r.quals
-    };
-    assert_eq!(
-        quals("sell", Some(p(3)), false),
-        vec![we_acts::Offence {
-            kind: OffenceKind::Stole,
-            victim: p(3),
-            item: Some(ItemId(5))
-        }]
-    );
-    // His own thing, nobody's, the buyer's, and one its owner agreed to sell.
-    for (owner, agreed) in [
-        (Some(p(1)), false),
-        (None, false),
-        (Some(p(2)), false),
-        (Some(p(3)), true),
-    ] {
-        assert_eq!(quals("sell", owner, agreed), vec![], "{owner:?} {agreed}");
-    }
-    // The buyer of the seller's thing steals nothing.
-    assert_eq!(quals("buy", Some(p(2)), false), vec![]);
-}
-
 /// Owner, 26 Dec 2026: who can walk arrives, at any dice; legs that do not carry him are the named cause that
 /// stops him. Running is still rolled, and its fall hurts a leg.
 #[test]
 fn plain_going_is_not_rolled() {
-    use we_acts::{
-        ActWound, ActsStore, AttemptCtx, Families, FixedRoller, JudgeRules, Rolled, WoundSite,
-    };
+    use we_acts::{ActWound, ActsStore, AttemptCtx, Families, FixedRoller, Rolled, WoundSite};
     use we_contracts::scales::Feel;
     let motion = SocialFamily::motion().unwrap();
     let mut families = Families::new();
@@ -348,7 +200,6 @@ fn plain_going_is_not_rolled() {
     let ctx = AttemptCtx {
         cat: &cat,
         families: &families,
-        rules: JudgeRules::default(),
         now: we_core::time::Instant::at_minute(100),
         step_s: None,
         roller: &roller,
@@ -551,7 +402,7 @@ fn staged_knife(cls: crate::things::XCls) -> Staged {
 }
 
 /// The typed engine alone judges a staged act of things: it asks for the hand of a thief, and a purchase is
-/// no theft, whatever the core tagged. Without a staging the core judges.
+/// no theft: the core is told that what comes of it is not its to say. Without a staging the core judges.
 #[test]
 fn a_staged_act_of_things_is_judged_by_its_engine_alone() {
     use crate::things::XCls;
@@ -571,7 +422,11 @@ fn a_staged_act_of_things_is_judged_by_its_engine_alone() {
             Some(p(2)),
             &[(Role::Recipient, Ent::Actor(p(2)))],
         );
-        assert!(!things.judges_alone(&plan, &facts), "{}", cls.key());
+        let judged = |things: &SocialFamily| {
+            let alone = things.judges_alone(&plan, &facts);
+            (alone, things.owns_outcome(&plan, p(1)))
+        };
+        assert_eq!(judged(&things), (false, false), "{}", cls.key());
         assert_eq!(
             things.judge_extra(&plan, &facts, &tagged).unwrap().quals,
             tagged.quals,
@@ -579,15 +434,16 @@ fn a_staged_act_of_things_is_judged_by_its_engine_alone() {
             cls.key()
         );
         things.stage(staged_knife(cls)).unwrap();
-        assert!(things.judges_alone(&plan, &facts), "{}", cls.key());
-        let r = things.judge_extra(&plan, &facts, &tagged).unwrap();
+        assert_eq!(judged(&things), (true, true), "{}", cls.key());
+        let r = things
+            .judge_extra(&plan, &facts, &ActRuling::allow())
+            .unwrap();
         assert!(r.ok, "{}: {r:?}", cls.key());
         assert_eq!((r.skill, r.quals), (skill, vec![]), "{}", cls.key());
     }
 }
 
-/// The result of a staged act of things is the typed outcome, whole: the core steps leave only the time, the
-/// used skill and the signals, and no row of the typed outcome goes twice.
+/// The result of a staged act of things is the typed outcome, whole: no row of it goes with the effects of the pipeline too.
 #[test]
 fn a_staged_purchase_leaves_its_rows_to_the_typed_outcome() {
     let things = SocialFamily::things().unwrap();
@@ -600,24 +456,10 @@ fn a_staged_purchase_leaves_its_rows_to_the_typed_outcome() {
         Some(p(2)),
         &[(Role::Recipient, Ent::Actor(p(2)))],
     );
-    let used = ActEffect::SkillUsed {
-        who: p(1),
-        skill: SkillId::PERSUASION,
-    };
     let thing = Ent::Item(ItemId(5));
-    let mut out = vec![
-        used.clone(),
-        ActEffect::MoveEntity {
-            entity: thing.clone(),
-            to: MoveTo::WithActor(p(2)),
-        },
-        ActEffect::Hold {
-            who: p(1),
-            entity: thing.clone(),
-        },
-    ];
+    let mut out = Vec::new();
     things.outcome_extra(&plan, Degree::Success, &facts, p(1), 7, &mut out);
-    assert_eq!(out, vec![used]);
+    assert_eq!(out, vec![]);
     let o = things.take_outcome(p(1), &c).unwrap().outcome.unwrap();
     assert!(
         o.effects.contains(&SocEffect::Owner {
@@ -636,9 +478,9 @@ fn a_staged_purchase_leaves_its_rows_to_the_typed_outcome() {
     );
 }
 
-/// Of the core steps of a staged talk the debts and the passing of things go; the rest stays.
+/// What comes of a staged talk is its engine's; words the engine leaves to the class table are the core's.
 #[test]
-fn a_staged_talk_moves_nothing_by_the_core_steps() {
+fn a_staged_talk_is_its_engines_unless_it_is_left_to_the_table() {
     use crate::talk::{TActor, TCls, TFacts, TFrame, TRecipient};
     let talk = SocialFamily::talk().unwrap();
     let mut x = TFacts::new(TActor::person(p(1)));
@@ -649,40 +491,18 @@ fn a_staged_talk_moves_nothing_by_the_core_steps() {
         roll: RollCtx::new(TALK, "insult", p(1), None, 1000, 7),
     };
     assert!(!s.alone());
-    talk.stage(s).unwrap();
-    let (plan, facts) = act_on_item(&talk, "insult", Some(p(1)), &[]);
-    let thing = Ent::Item(ItemId(5));
-    let hold = ActEffect::Hold {
-        who: p(1),
-        entity: thing.clone(),
+    let say = Staged::Talk {
+        f: TFrame::new(TCls::Say, p(1), Some(p(2))),
+        x: TFacts::new(TActor::person(p(1))),
+        roll: RollCtx::new(TALK, "say", p(1), None, 1000, 7),
     };
-    let mut out = vec![
-        hold.clone(),
-        ActEffect::Obligation {
-            from: p(1),
-            to: None,
-            topic: None,
-        },
-        ActEffect::MoveEntity {
-            entity: thing.clone(),
-            to: MoveTo::WithActor(p(2)),
-        },
-        ActEffect::OwnerChange {
-            entity: thing,
-            to: Ent::Actor(p(2)),
-        },
-    ];
-    talk.outcome_extra(&plan, Degree::Success, &facts, p(1), 7, &mut out);
-    assert!(out.contains(&hold), "{out:?}");
-    assert!(
-        !out.iter().any(|e| matches!(
-            e,
-            ActEffect::Obligation { .. }
-                | ActEffect::MoveEntity { .. }
-                | ActEffect::OwnerChange { .. }
-        )),
-        "{out:?}"
-    );
+    talk.stage(s).unwrap();
+    talk.stage(say).unwrap();
+    for (cls, owned) in [("insult", true), ("say", false)] {
+        let (plan, _) = act_on_item(&talk, cls, Some(p(1)), &[]);
+        assert_eq!(talk.owns_outcome(&plan, p(1)), owned, "{cls}");
+        assert!(!talk.owns_outcome(&plan, p(2)), "{cls}");
+    }
 }
 
 /// A lesson is an act of speech, not of looking.
@@ -752,7 +572,7 @@ fn a_staged_game_hands_the_stake_over_in_the_pipeline() {
 }
 
 #[test]
-fn lower_act_hands_over_only_into_the_hand() {
+fn lower_act_hands_over_into_the_hand_and_lays_down() {
     let row = |to: Ent, slot: Option<&str>| {
         lower_act(&SocEffect::Item {
             item: Ent::Item(ItemId(5)),
@@ -768,7 +588,15 @@ fn lower_act_hands_over_only_into_the_hand() {
     assert_eq!(row(Ent::Actor(p(2)), Some("hand")), handed);
     assert_eq!(row(Ent::Actor(p(2)), None), handed);
     assert_eq!(row(Ent::Actor(p(2)), Some("bag")), None);
-    assert_eq!(row(Ent::Place(PlaceId(5)), None), None);
+    let there = Ent::Place(PlaceId(5));
+    assert_eq!(row(there.clone(), Some("transport")), None);
+    assert_eq!(
+        row(there.clone(), None),
+        Some(ActEffect::MoveEntity {
+            entity: Ent::Item(ItemId(5)),
+            to: MoveTo::At(there),
+        })
+    );
 }
 
 #[test]

@@ -527,12 +527,12 @@ impl Body {
             self.pharma_step(table, now_min, at, ctx, p, &judge, &dice, &key, out);
         }
         // needs ledger
-        let purge_ml = self.poison_step(start_min, now_min, out);
+        let purge_ml = self.poison_step(start_min, now_min, out)
+            + self.illness_purge_ml(start_min, now_min, p);
         let losses = StepLosses {
             met,
             sweat_ml,
             vomit: std::mem::take(&mut self.vomit_pending),
-            diarrhea: std::mem::take(&mut self.diarrhea_pending),
             diuresis_ml: self.intox.take_diuresis_ml(),
             insensible_ml: insensible,
             extra_kcal_day: self.extra_kcal_day,
@@ -726,6 +726,20 @@ impl Body {
         }
     }
 
+    /// \[NEW\] Water a human adult would lose by the bowel between two world minutes in the illnesses he has, ml: the
+    /// episodes of a day run evenly over its sick hours, whatever the step.
+    fn illness_purge_ml(&self, start_min: f64, now_min: f64, p: &BodyParams) -> f64 {
+        self.illnesses
+            .iter()
+            .filter_map(|i| {
+                let spec = p.illnesses.get(&i.id)?;
+                let from = i.since + f64::from(spec.incubation_days) * ILL_DAY_MIN;
+                let sick = (now_min.min(i.over_at(spec)) - start_min.max(from)).max(0.0);
+                Some(p.cfg.diarrhea_ml * f64::from(spec.diarrhea_per_day) * sick / ILL_DAY_MIN)
+            })
+            .sum()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn illness_step(
         &mut self,
@@ -749,7 +763,6 @@ impl Body {
                 let at = (day_min - ep) * 60.0;
                 let st = i.stage(spec, day_min);
                 if st == Stage::Sick {
-                    self.diarrhea_pending += spec.diarrhea_per_day;
                     if i.severe {
                         let pd = daily_p_roll(crate::illness::daily_death_p(spec, i.days));
                         if pd > 0
@@ -822,6 +835,7 @@ impl Body {
             }
             .push(BodyEventKind::Woke, Some(Cause::Rested), at);
         } else if !self.asleep_told && asleep {
+            self.lie_down_to_sleep();
             self.asleep_told = true;
             Sink {
                 epoch: self.epoch,
@@ -851,10 +865,12 @@ impl Body {
                         act.ambient_db,
                         p,
                     );
-                    self.needs.sleep =
-                        self.needs
-                            .sleep
-                            .apply_sleep(now_min, 8.0 * ctx.day_min / 24.0, Some(q));
+                    self.needs.sleep = self.needs.sleep.apply_sleep(
+                        now_min,
+                        crate::sleep::sleep_need_min(self.profile.age, ctx.day_min),
+                        Some(q),
+                    );
+                    self.lie_down_to_sleep();
                     self.asleep_told = true;
                     Sink {
                         epoch: self.epoch,

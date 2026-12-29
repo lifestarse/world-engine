@@ -80,7 +80,7 @@ fn home(st: &WorldState, pid: PersonId) -> PlaceId {
 }
 
 fn here(st: &WorldState, pid: PersonId) -> Option<PlaceId> {
-    st.whereabouts.place_of(ActorId::Person(pid))
+    st.whereabouts.bound_for(ActorId::Person(pid))
 }
 
 /// Review pass 1: a home the hazard ledger has in ruins or on fire is no place to flee to.
@@ -133,7 +133,6 @@ fn nobody_flees_into_a_ruined_or_burning_home() {
         h,
         hz::BurningPlace {
             fuel: we_hazards::physics::sky::Fuel::Timber,
-            area_m2: None,
             moisture_pct: 10.0,
             day: day.0,
             until,
@@ -202,14 +201,14 @@ fn a_child_born_at_the_midnight_of_the_fire_makes_the_burnt_house_no_shelter() {
             due: now,
         });
     // a day on which both parents survive the fire
-    let (mut st, day) = (from..from + 1000)
+    let mut st = (from..from + 1000)
         .find_map(|d| {
             let mut st = base.clone();
             crate::wide::house_fires(&mut st, &or, site_a(), LocalDay(d), now, 1.0);
             [father, mother]
                 .iter()
                 .all(|p| st.people.get(*p).is_some_and(|p| p.core.alive))
-                .then_some((st, LocalDay(d)))
+                .then_some(st)
         })
         .expect("a fire both survive");
     assert_eq!(
@@ -217,7 +216,7 @@ fn a_child_born_at_the_midnight_of_the_fire_makes_the_burnt_house_no_shelter() {
         (burnt, None),
         "every house of the site burnt"
     );
-    let ev = crate::vital::births(&mut st, &or, site_a(), day, now);
+    let ev = crate::vital::births(&mut st, &or, site_a(), now);
     let child = ev
         .iter()
         .find_map(|e| match e {
@@ -313,7 +312,7 @@ fn nobody_without_a_home_place_runs_into_the_street() {
     assert_eq!(flee_target(&st, &or, me, now), None);
 }
 
-/// Review pass 1: what is done at home brings an NPC home from wherever it stands, and the road is
+/// Review pass 1: what is done at home brings a person home from wherever he stands, and the road is
 /// paid; not into a burning home, and no other verb moves it.
 #[test]
 fn household_verbs_lead_home_from_the_street() {
@@ -367,7 +366,6 @@ fn household_verbs_lead_home_from_the_street() {
             h,
             hz::BurningPlace {
                 fuel: we_hazards::physics::sky::Fuel::Timber,
-                area_m2: None,
                 moisture_pct: 10.0,
                 day: day.0,
                 until,
@@ -422,8 +420,8 @@ fn household_verbs_lead_home_from_the_street() {
             commute_target(&st, me, "sleep", out),
             road(&st, Role::Sleep, out)
         ),
-        (None, 0),
-        "a controlled person goes where the controller says"
+        (Some(h), WALK),
+        "who chose to sleep goes home to it, whoever drives him"
     );
 }
 

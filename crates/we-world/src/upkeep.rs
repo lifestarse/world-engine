@@ -43,7 +43,7 @@ pub struct EnvCache {
 }
 
 /// Default standing height when a body has none, m (\[NEW\] \[unverified\]).
-pub const DEFAULT_HEIGHT_M: f64 = 1.7;
+pub use we_sim::senses::DEFAULT_HEIGHT_M;
 /// Sight of an observer whose own acuity is unknown (no body, or the senses refuse the view) for
 /// the seating range (\[NEW\] \[unverified\]: normal acuity).
 pub const SEAT_SIGHT: f64 = 1.0;
@@ -79,8 +79,16 @@ struct OutdoorSky {
     hour: we_environ::weather::WeatherHour,
 }
 
-/// A pursuit to open after a fight scene closed in flight (w3 8.10).
-pub(crate) type Pursuit = (SiteId, PlaceId, Vec<(PersonId, Option<u64>)>);
+/// \[NEW\] The flight and those who run after it, as the fight goes on behind the exit (w3 8.10).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Pursuit {
+    pub site: SiteId,
+    pub place: PlaceId,
+    /// Each with his side and how far he is beyond the exit, m (less than 0 = not yet at it).
+    pub at: Vec<(PersonId, SideId, f64)>,
+    /// Who goes for whom.
+    pub after: Vec<(PersonId, PersonId)>,
+}
 
 impl<S: EventStore> Engine<S> {
     /// Builds the outside and inside points of a scene place for `at` (w3 3.6.1), once per world
@@ -133,6 +141,7 @@ impl<S: EventStore> Engine<S> {
             );
             let out = surround::outside_point(&hour, lux, ground, None);
             s.env = Some(surround::inside_point(&out, s.light, None));
+            self.room_of(s, site, at);
             s.outside = Some(out);
             self.flood_scene(s, site, at, height, None, c);
             return;
@@ -163,8 +172,19 @@ impl<S: EventStore> Engine<S> {
             None
         };
         s.env = Some(surround::inside_point(&out, s.light, w));
+        self.room_of(s, site, at);
         s.outside = Some(out);
         self.flood_scene(s, site, at, height, Some((&sky.wx, (lat, lon))), c);
+    }
+
+    /// The air of the room of a scene. A place that burns has here the air without its fire: the fire of the scene heats it.
+    fn room_of(&self, s: &mut Scene, site: SiteId, at: Instant) {
+        let burns = we_sim::hazards::burning_room(&self.st, &self.or, site, s.place, at).is_some();
+        let place = Some(s.place).filter(|_| !burns);
+        let air = we_sim::air::air_at(&self.st, &self.or, site, place, at);
+        if let Some((e, air)) = s.env.as_mut().zip(air) {
+            surround::in_room(e, &air);
+        }
     }
 
     /// The flood standing at the place of the scene (the world's hazard ledger), over its environment.
@@ -428,9 +448,9 @@ impl<S: EventStore> Engine<S> {
         let stood = |a: ActorId| -> Option<Xy> {
             let w = self.st.whereabouts.where_is(a)?;
             let inside = |v: f64| (0.0..=side_m).contains(&v);
-            w.pos.filter(|p| {
-                w.transit.is_none() && w.place == spec.place && inside(p.x) && inside(p.y)
-            })
+            let there = self.st.whereabouts.place_at(a, self.st.now) == Some(spec.place);
+            w.pos
+                .filter(|p| there && w.place == spec.place && inside(p.x) && inside(p.y))
         };
         let seats: Vec<Seat> = spec
             .cast

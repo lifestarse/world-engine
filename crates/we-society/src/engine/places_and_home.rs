@@ -188,26 +188,6 @@ impl SocietyEngine {
 
     // ------------------------------------------------------------------ genesis home (F.4, F.5)
 
-    /// The home of a woman of 30 years without a test of the places (the port takes both from its caller).
-    pub fn try_genesis_home(
-        &self,
-        h: &dyn PlanetHandle,
-        c: &PlanetConditions,
-        b: &Biosphere,
-        spec: &GenesisSpec,
-        year: CosmicYear,
-    ) -> Result<(PoliticalMap, HomeSetup, MapLore), SocietyError> {
-        let head = |_: &SpeciesProfile| {
-            Ok::<HeadFacts, String>(HeadFacts {
-                age_years: 30.0,
-                sex: we_contracts::scales::Sex::Female,
-                work_age_y: 12.0,
-                partner_age_y: 17.0,
-            })
-        };
-        self.genesis_home_in(&self.tech, h, c, b, spec, year, &head, None)
-    }
-
     /// \[NEW\] The choice of the species of the home: the wanted one, else the lead species of the maps. Persons live on
     /// land: when nobody named a species and the lead one has no home there, the next species of the lead order with
     /// the asked tier and a home is taken, and `MapLore.species` names it: name it in the spec of every later query.
@@ -255,13 +235,10 @@ impl SocietyEngine {
 
     /// The home of the genesis species of 'spec', for the head the caller makes of that species ('head').
     ///
-    /// \[NEW\] The society knows a cell by its annual mean only; the caller knows the weather, the body and the water
-    /// ('test'). The first settlement in draw order that is lived in for `test.days` days is the home. If none of the
-    /// `HOME_TRIES_TESTED` tried ones is, the one lived in longest is (ties: draw order), and `MapLore.home_days` says how
-    /// long. A relative who lives away from home lives in a settlement that passes too: the place drawn for him,
-    /// else the next one of the neighbour list that does; when none does, he goes where people live longest if that
-    /// is longer than at a home that failed as well, else the household is drawn without neighbour settlements.
-    /// Only the drawn places are tested, because the caller's test may be costly. The harbour of the map is a sea
+    /// \[NEW\] The map leaves out the cells whose worst spells kill the species (`geo::ClimateTest`); the caller asks
+    /// the same bodies once more about the real year and the very spot, and knows the water ('test'). The first settlement
+    /// in draw order that passes for `test.days` days is the home; `MapLore.home_days` has its days. A relative lives in
+    /// a town of the map: the bodies live there too. The harbour of the map is a sea
     /// cell beside this one: the trades of the water open only where 'test.water' finds water.
     #[allow(clippy::too_many_arguments)]
     fn genesis_home_of(
@@ -352,32 +329,23 @@ impl SocietyEngine {
                 .then_some(at)
             })
         };
-        let tries = if test.is_some() {
-            HOME_TRIES_TESTED
-        } else {
-            HOME_TRIES
-        };
-        let mut best: Option<(u32, &Settlement, ScenePoint)> = None;
-        for (_, s) in order.iter().take(tries) {
+        // The map has left out the deadly cells, so the first place passes but for a rare year or spot.
+        let mut found: Option<(Option<u32>, &Settlement, ScenePoint)> = None;
+        for (_, s) in order.iter().take(HOME_TRIES) {
             let days = match test {
                 Some(t) => match (t.lived)(profile, s.lat, s.lon) {
-                    Some(d) => d,
-                    None => continue,
+                    Some(d) if d >= t.days => Some(d),
+                    _ => continue,
                 },
-                None => 0,
+                None => None,
             };
-            if best.as_ref().is_some_and(|b| days <= b.0) {
-                continue;
-            }
-            let Some(at) = spot(s) else { continue };
-            best = Some((days, *s, at));
-            if test.is_none_or(|t| days >= t.days) {
+            if let Some(at) = spot(s) {
+                found = Some((days, *s, at));
                 break;
             }
         }
-        let (home_days, home, point) = best.ok_or(SocietyError::NoHome)?;
-        let harsh = test.is_some_and(|t| home_days < t.days);
-        lore.home_days = test.map(|_| home_days);
+        let (home_days, home, point) = found.ok_or(SocietyError::NoHome)?;
+        lore.home_days = home_days;
         // Neighbour settlements for relatives.
         let r_km = h.card().radius_m / 1000.0;
         let mut near: Vec<&Settlement> = Vec::new();
@@ -429,53 +397,19 @@ impl SocietyEngine {
         };
         let reasons = open(home)?;
         let ground = crate::geo::ground_at(h, home.lat, home.lon, &reasons);
-        let draw = |near: usize| {
-            crate::household::Household::draw(&crate::household::HomeInput {
-                seed,
-                tier: map.tech,
-                in_town,
-                capital: home.tier.as_str() == "capital",
-                rank: tier_of(home.urban).rank(),
-                reasons: &reasons,
-                near,
-                country: home.country_id.map_or(0, |c| c.0),
-                t_mean_c: point.t_mean_c,
-                head: facts,
-                ground: &ground,
-            })
-        };
-        let mut details = draw(near.len())?;
-        if let Some(t) = test {
-            let mut seen: Vec<Option<u32>> = vec![None; near.len()];
-            // Unknown = nobody is sent there.
-            let mut lived = |k: usize| {
-                *seen[k].get_or_insert_with(|| {
-                    (t.lived)(profile, near[k].lat, near[k].lon).unwrap_or(0)
-                })
-            };
-            let mut refused = false;
-            for p in &mut details.people {
-                let Some(k) = p.away else { continue };
-                p.away = (0..near.len())
-                    .map(|d| (k + d) % near.len())
-                    .find(|j| lived(*j) >= t.days);
-                if p.away.is_none() && harsh {
-                    let mut top = (home_days, None);
-                    for j in 0..near.len() {
-                        if lived(j) > top.0 {
-                            top = (lived(j), Some(j));
-                        }
-                    }
-                    p.away = top.1;
-                }
-                refused |= p.away.is_none();
-            }
-            if refused {
-                // No neighbour settlement will do: the same draws with nobody away, so that the
-                // housing knows of a parent who lives at home.
-                details = draw(0)?;
-            }
-        }
+        let details = crate::household::Household::draw(&crate::household::HomeInput {
+            seed,
+            tier: map.tech,
+            in_town,
+            capital: home.tier.as_str() == "capital",
+            rank: tier_of(home.urban).rank(),
+            reasons: &reasons,
+            near: near.len(),
+            country: home.country_id.map_or(0, |c| c.0),
+            t_mean_c: point.t_mean_c,
+            head: facts,
+            ground: &ground,
+        })?;
         let name_seed = name_seed(c, b).0;
         let tier = map.tech.index() as u8;
         let people: Vec<KnownPerson> = details
@@ -523,7 +457,9 @@ impl SocietyEngine {
                 };
                 Ok(KnownPerson {
                     person_id: id,
-                    name: self.person_name(name_seed, lang, id, sex),
+                    name: self
+                        .person_name(name_seed, lang, id, sex)
+                        .unwrap_or_default(),
                     relation: RelationKey::new(p.relation)
                         .unwrap_or_else(|_| unreachable!("static relation key")),
                     settlement_id: at.settlement_id,
@@ -534,13 +470,14 @@ impl SocietyEngine {
                 })
             })
             .collect::<Result<Vec<_>, SocietyError>>()?;
-        let street = self.name(
-            name_seed,
-            lang,
-            NameKind::Street,
-            NameKey::raw(&format!("street:{}:{}", home.cell.0, details.street)),
-            || format!("Street {}", details.street),
-        );
+        let street = self
+            .name(
+                name_seed,
+                lang,
+                NameKind::Street,
+                NameKey::raw(&format!("street:{}:{}", home.cell.0, details.street)),
+            )
+            .unwrap_or_else(|| "a street without a name".to_string());
         let address = match details.flat {
             Some(f) => format!("{street} {}-{f}", details.house),
             None => format!("{street} {}", details.house),

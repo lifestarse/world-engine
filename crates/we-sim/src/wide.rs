@@ -299,6 +299,7 @@ pub fn tell(
             out.extend(st.gap("sim.wide.rumor", format!("{pid:?}:{kind}:{e}")));
         }
     }
+    out.push(SimEvent::HazardTold { site, fact });
     out
 }
 
@@ -573,47 +574,6 @@ pub(crate) fn closed_on(st: &WorldState, site: SiteId, place: PlaceId, day: Loca
             .repair
             .values()
             .any(|r| r.opened == Some(day) && r.places.contains(&place))
-}
-
-/// \[NEW\] How many of the `days` from `first` on the place stays closed, by the work of `repair` ahead. The caller asks
-/// before those days are repaired. The forecast leaves out what owners cannot pay, which could only free builders
-/// for this building.
-pub(crate) fn closed_days(
-    st: &WorldState,
-    site: SiteId,
-    place: PlaceId,
-    first: LocalDay,
-    days: u32,
-) -> u32 {
-    if days == 0 || !closed_on(st, site, place, first) {
-        return 0;
-    }
-    if days == 1 {
-        return 1;
-    }
-    let Some(s) = st.sites.get(site) else {
-        return 0;
-    };
-    let (mut jobs, labour) = (s.wide.repair.clone(), labour_of(st, site));
-    let from = s.wide.repaired_to.map_or(first.0, |d| d.0 + 1);
-    let Some(b) = jobs
-        .iter()
-        .find(|(_, r)| r.places.contains(&place))
-        .map(|(b, _)| *b)
-    else {
-        return days;
-    };
-    for d in from..first.0 + i64::from(days) {
-        work_day(&mut jobs, LocalDay(d), labour, &BTreeMap::new());
-        if jobs
-            .get(&b)
-            .is_none_or(|r| level_of(r.left) < hz::DISPLACE_LEVEL)
-        {
-            // closed on the day `d` itself
-            return (d - first.0 + 1).clamp(0, i64::from(days)) as u32;
-        }
-    }
-    days
 }
 
 #[cfg(test)]
@@ -1166,7 +1126,7 @@ mod tests {
             address: Some(burnt),
             reach: Reach::Place(HOUSE),
         };
-        assert_eq!(tell(&mut st, &or, site_a(), &news, at, true), vec![]);
+        assert!(rumor_gaps(&tell(&mut st, &or, site_a(), &news, at, true)).is_empty());
         let fact = FactId::new("hazard.house_fire.c1n0.d3.".to_string() + &burnt.to_string())
             .expect("fact");
         let sources: Vec<MemorySource> = ids
@@ -1296,37 +1256,23 @@ mod tests {
         );
     }
 
-    /// The forecast of the days a workplace stays closed is what its repair then does, however it is split.
+    /// A ruined workplace stays closed up to the day its repair opens it, that day included.
     #[test]
-    fn a_closed_workplace_opens_on_the_day_that_was_foretold() {
+    fn a_closed_workplace_opens_when_it_is_repaired() {
         let or = oracles(false);
         let (mut st, _) = world(5, &or);
         wreck(&mut st, PlaceId(701), &house(1), 10, 4);
         let at = st.now;
-        assert_eq!(
-            closed_days(&st, site_a(), PlaceId(701), LocalDay(11), 60),
-            45
-        );
-        assert_eq!(
-            closed_days(&st, site_a(), PlaceId(701), LocalDay(11), 20),
-            20
-        );
-        assert_eq!(
-            closed_days(&st, site_a(), PlaceId(702), LocalDay(11), 60),
-            0
-        );
-        let mut closed = 0;
         for day in 11..=70 {
             // a day is asked for before its own work
             assert_eq!(
-                closed_days(&st, site_a(), PlaceId(701), LocalDay(day), 71 - day as u32),
-                (56 - day).max(0) as u32,
+                closed_on(&st, site_a(), PlaceId(701), LocalDay(day)),
+                day < 56,
                 "day {day}"
             );
-            closed += closed_days(&st, site_a(), PlaceId(701), LocalDay(day), 1);
+            assert!(!closed_on(&st, site_a(), PlaceId(702), LocalDay(day)));
             repair(&mut st, &or, site_a(), LocalDay(day), at);
         }
-        assert_eq!(closed, 45);
     }
 
     /// Light damage of a home is paid by its owner as far as his purse reaches; a tenant pays nothing.

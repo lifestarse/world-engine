@@ -25,7 +25,7 @@ fn bare_genesis_creates_the_household_and_a_first_snapshot() {
         let here = g
             .state()
             .whereabouts
-            .place_of(we_core::id::ActorId::Person(pid))
+            .bound_for(we_core::id::ActorId::Person(pid))
             .expect("placed");
         assert!(graph.place(here).is_some());
         assert_eq!(p.ext.home, graph.home_of.get(&pid).copied());
@@ -52,7 +52,7 @@ fn we_sim_reads_the_place_graph_of_the_engine() {
         for (pid, p) in g.state().people.iter() {
             assert_eq!(p.core.site, home);
             let who = we_core::id::ActorId::Person(pid);
-            let here = g.state().whereabouts.place_of(who).expect("placed");
+            let here = g.state().whereabouts.bound_for(who).expect("placed");
             assert!(seen.place(here).is_ok(), "{pid:?} stands in a place we-sim knows");
         }
         seen.places.len()

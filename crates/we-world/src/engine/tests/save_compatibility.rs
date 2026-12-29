@@ -202,7 +202,7 @@ pub(super) fn a_snapshot_of_the_old_act_state_is_refused_by_its_format() {
         .map(|(id, _)| ActorId::Person(id))
         .take(2)
         .collect();
-    let place = e.st.whereabouts.place_of(cast[0]).expect("a placed person");
+    let place = e.st.whereabouts.bound_for(cast[0]).expect("a placed person");
     for a in &cast {
         assert!(put(&mut e.st, *a, place));
     }

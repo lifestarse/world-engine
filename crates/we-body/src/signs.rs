@@ -10,7 +10,7 @@ use crate::thermal::{cold_level, hand_function};
 use crate::types::{AirwayState, FearState, HeadPos, PainBand};
 use serde::{Deserialize, Serialize};
 use we_contracts::body::{tier_from, BodyView, OwnSign, VisibleSign};
-use we_contracts::scales::{Posture, SwimMode, Treatment, WoundKind, WoundTier};
+use we_contracts::scales::{Posture, SwimMode, WoundKind, WoundTier};
 use we_core::scale::BodyPart;
 
 /// Bleeding sign threshold, ml/min.
@@ -136,13 +136,7 @@ pub fn visible_signs(b: &Body) -> Vec<VisibleSign> {
             s.push(VisibleSign::InWater);
         }
     } else {
-        // \[NEW\] Nobody sleeps on his feet: who sleeps and was last told of as standing lies.
-        let posture = if b.asleep() && b.posture == Posture::Stand {
-            Posture::LieUp
-        } else {
-            b.posture
-        };
-        s.push(VisibleSign::Posture(posture.arena(false)));
+        s.push(VisibleSign::Posture(b.posture.arena(false)));
         if out {
             s.push(VisibleSign::Still);
         } else if b.asleep() {
@@ -400,9 +394,12 @@ pub fn urges(b: &Body, ctx: &StepCtx, p: &BodyParams) -> Urges {
 pub enum WoundNeed {
     #[default]
     None,
-    /// An undressed wound of severity 2 up, or an infected one nobody has cleaned.
+    /// A tourniquet nobody needs any more (`Body::idle_tourniquet`): it is to be loosened before the limb dies.
+    Tourniquet,
+    /// A wound of severity 2 up a dressing still does something for (`Body::wants_dressing`), or an infected one nobody
+    /// has cleaned.
     Open,
-    /// An undressed wound that bleeds.
+    /// A wound a dressing still does something for bleeds so that it shows.
     Bleeding,
 }
 
@@ -411,17 +408,13 @@ pub fn wound_need(b: &Body) -> WoundNeed {
     if !b.vit.alive {
         return WoundNeed::None;
     }
-    let bare = |w: &&crate::types::Wound| w.healed < 1.0 && w.treated == Treatment::None;
-    if b.wounds
-        .iter()
-        .filter(bare)
-        .any(|w| rate_now(w) >= BLEED_SIGN_ML_MIN)
-    {
+    let open = || b.wounds.iter().filter(|w| Body::wants_dressing(w));
+    if open().any(|w| rate_now(w) >= BLEED_SIGN_ML_MIN) {
         WoundNeed::Bleeding
-    } else if b.wounds.iter().filter(bare).any(|w| w.severity >= 2)
-        || b.wounds.iter().any(|w| w.infected && !w.cleaned)
-    {
+    } else if open().any(|w| w.severity >= 2 || w.infected) {
         WoundNeed::Open
+    } else if b.idle_tourniquet().is_some() {
+        WoundNeed::Tourniquet
     } else {
         WoundNeed::None
     }
@@ -450,6 +443,7 @@ mod tests {
     use crate::types::{Sex, Wound};
     use we_checks::ids::WoundId;
     use we_contracts::body::{visible_at, ViewRange};
+    use we_contracts::scales::Treatment;
     use we_core::id::{ActorId, PersonId, WorldSeed};
     use we_core::time::Instant;
 

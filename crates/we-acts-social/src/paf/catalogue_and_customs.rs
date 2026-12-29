@@ -125,6 +125,7 @@ pub(super) fn build_catalogue() -> (Vec<PafClass>, Vec<DataError>) {
             delegate: r.delegate,
             process_always: r.process_always,
             passive: r.passive,
+            own_result: r.own_result,
         });
     }
     (out, errs)

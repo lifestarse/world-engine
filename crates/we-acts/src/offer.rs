@@ -1,7 +1,7 @@
 //! Offer (s11 3.13, 8.8): the ranked affordance menu of feasible (class, target) pairs.
 
 use crate::catalog::ActsCatalog;
-use crate::judge::{judge_with, JudgeRules};
+use crate::judge::judge;
 use crate::plan::{decompose, Facts};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -112,13 +112,13 @@ struct Cand {
 
 /// The menu with the default limit, rules and utility.
 pub fn offer_default(cat: &ActsCatalog, facts: &Facts) -> Vec<OfferRow> {
-    offer(cat, facts, OFFER_LIMIT, &PlainUtility, &JudgeRules::default())
+    offer(cat, facts, OFFER_LIMIT, &PlainUtility)
 }
 
 /// The ranked menu: for every perceived entity the classes its labels, kind and state offer, weighted
 /// by closeness and needs, kept when the judge allows the whole plan (PY-BUG-12 fixed), sorted by
 /// (weight descending, class, label, id), one row per (class, label), at most 'limit' rows.
-pub fn offer(cat: &ActsCatalog, facts: &Facts, limit: usize, utility: &dyn OfferUtility, rules: &JudgeRules) -> Vec<OfferRow> {
+pub fn offer(cat: &ActsCatalog, facts: &Facts, limit: usize, utility: &dyn OfferUtility) -> Vec<OfferRow> {
     let mut cands: Vec<Cand> = Vec::new();
     for (id, e) in &facts.entities {
         let base = if e.held {
@@ -173,7 +173,7 @@ pub fn offer(cat: &ActsCatalog, facts: &Facts, limit: usize, utility: &dyn Offer
             continue;
         }
         let row = OfferRow { class: c.class.clone(), target: c.id, label: c.label.clone(), kind: c.kind, weight: c.weight };
-        let ok = decompose(cat, &row.frame()).is_ok_and(|plan| judge_with(cat, &plan, facts, rules).ok);
+        let ok = decompose(cat, &row.frame()).is_ok_and(|plan| judge(cat, &plan, facts).ok);
         if ok {
             seen.insert((c.class, c.label));
             out.push(row);
@@ -204,7 +204,7 @@ mod tests {
         let id = EntityId::Item(ItemId(1));
         e.item_kind = Some(kind);
         let f = crate::plan::human_facts().with_entity(id, e);
-        offer(&cat, &f, 20, &PlainUtility, &JudgeRules::default()).into_iter().map(|r| r.class.to_string()).collect()
+        offer(&cat, &f, 20, &PlainUtility).into_iter().map(|r| r.class.to_string()).collect()
     }
 
     /// An open state in front of the record's own state does not hide the acts of the latter.

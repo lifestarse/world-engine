@@ -1,0 +1,283 @@
+//! \[NEW\] The fields of a settlement: where people farm, a crop stands as the season of the place has brought it, the seed of
+//! the next one lies in the homes of the farmers, and the hours of their shifts are spent on it.
+use crate::engine::Engine;
+use crate::places::work_key;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use we_acts::FamilyId;
+use we_acts_material::land::{self, data::Crop, Plot};
+use we_contracts::actions::TargetRef;
+use we_contracts::items::ItemAt;
+use we_contracts::keys::SpecKey;
+use we_contracts::scales::{ItemKind, ItemSize, PlaceSlot};
+use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
+use we_core::record::EventStore;
+use we_core::time::{Instant, Span, STD_DAY_MINUTES};
+
+/// The air of a season is read every so many days of 24 h, and so many times: what needs longer to ripen is no crop.
+const STEP_DAYS: i64 = 5;
+const STEPS: usize = 120;
+/// Ground one hand with a sickle brings in before the grain falls out, m2 \[unverified\].
+const HAND_M2: f64 = 5000.0;
+/// A sack of seed one can carry, kg \[unverified\].
+const SACK_KG: f64 = 15.0;
+/// Below this the ground is not worked, C (land_classes.json, plow).
+const FROZEN_C: f64 = -1.0;
+
+/// Steps until a crop sown at step `from` is ripe; None = frost or the end of what is known comes first.
+fn ripens(air: &[f64], from: usize, crop: &Crop) -> Option<usize> {
+    if air.get(from).is_none_or(|t| *t < crop.base_c) {
+        return None;
+    }
+    let mut gdd = 0.0;
+    for (n, t) in air[from..].iter().take(STEPS).enumerate() {
+        if *t < crop.frost_c {
+            return None;
+        }
+        gdd += (t - crop.base_c).max(0.0) * STEP_DAYS as f64;
+        if gdd >= crop.gdd {
+            return Some(n + 1);
+        }
+    }
+    None
+}
+
+/// Crops the stall sells, with what a square metre gives over its seed, best first.
+fn crops() -> Vec<(&'static str, &'static Crop)> {
+    let sold = |c: &Crop| {
+        let food = c.food.as_deref();
+        food.is_some_and(|f| {
+            let sells = &we_contracts::larder::market().sells;
+            sells.keys().any(|k| k.as_str() == f)
+        })
+    };
+    let mut rows: Vec<(&str, &Crop)> = land::data()
+        .crops
+        .crops
+        .iter()
+        .filter(|(_, c)| sold(c))
+        .map(|(id, c)| (id.as_str(), c))
+        .collect();
+    let net = |c: &Crop| c.yield_kg_m2 - c.seed_kg_m2;
+    rows.sort_by(|a, b| net(b.1).total_cmp(&net(a.1)).then(a.0.cmp(b.0)));
+    rows
+}
+
+impl<S: EventStore> Engine<S> {
+    /// The mean air of a settlement every `STEP_DAYS` from an instant on, C.
+    fn airs(&self, site: SiteId, from: Instant, steps: usize) -> Option<Vec<f64>> {
+        let s = self.st.sites.get(site)?;
+        let wx = self.or.weather.as_ref()?;
+        let quarter = Span::ms(s.local_day.len.as_ms() / 4);
+        (0..steps as i64)
+            .map(|k| {
+                let day = from.saturating_add(Span::std_days(k * STEP_DAYS));
+                let mut sum = 0.0;
+                for q in 0..4i64 {
+                    let at = day.saturating_add(Span::ms(q * quarter.as_ms()));
+                    sum += wx.at(s.lat, s.lon, at)?.air_c;
+                }
+                Some(sum / 4.0)
+            })
+            .collect()
+    }
+
+    /// The hands of a site by the trade that works a field, with the place of that field.
+    fn field_hands(&self, site: SiteId) -> BTreeMap<String, (PlaceId, Vec<PersonId>)> {
+        let mut out: BTreeMap<String, (PlaceId, Vec<PersonId>)> = BTreeMap::new();
+        let Some(g) = self.graphs.get(&site) else {
+            return out;
+        };
+        for (pid, p) in self.st.people.iter() {
+            let Some(job) = p
+                .econ
+                .job
+                .as_ref()
+                .filter(|_| p.core.alive && p.is_at(site))
+            else {
+                continue;
+            };
+            let trade = &job.occupation;
+            if !we_mind::person::trades::in_fields(trade) {
+                continue;
+            }
+            if let Some(place) = g.keys.get(&work_key(trade)) {
+                let row = out.entry(trade.clone());
+                row.or_insert((*place, Vec::new())).1.push(pid);
+            }
+        }
+        out
+    }
+
+    /// Changes the plots of the land store; None = this world has none.
+    fn with_plots<R>(&mut self, f: impl FnOnce(&mut BTreeMap<TargetRef, Plot>) -> R) -> Option<R> {
+        let acts = Arc::clone(&self.acts);
+        let id = FamilyId::new(we_acts_material::common::LAND).ok()?;
+        let fam = acts.registry.material_of(&id)?;
+        acts.load_states(&self.st.acts);
+        let out = fam.with_land(|x| f(&mut x.plots));
+        self.st.acts.keep_family(fam);
+        self.settle_adapters(&acts, "fields");
+        Some(out)
+    }
+
+    /// The fields of a settlement that comes into focus for the first time: sown when the season allowed it, grown to
+    /// today by the air since. Where nothing ripens there is none.
+    pub(crate) fn lay_out_fields(&mut self, site: SiteId) {
+        let hands = self.field_hands(site);
+        if hands.is_empty() {
+            return;
+        }
+        let places: Vec<PlaceId> = hands.values().map(|h| h.0).collect();
+        let laid = self.with_plots(|p| {
+            let there = |at: &PlaceId| p.contains_key(&TargetRef::Place(*at));
+            places.iter().any(there)
+        });
+        if laid != Some(false) {
+            return;
+        }
+        let now = self.st.now;
+        let back = Span::std_days(-(STEPS as i64) * STEP_DAYS);
+        let Some(air) = self.airs(site, now.saturating_add(back), 2 * STEPS) else {
+            return;
+        };
+        let can = |c: &Crop| (0..=STEPS).any(|k| ripens(&air, k, c).is_some());
+        let Some((id, crop)) = crops().into_iter().find(|(_, c)| can(c)) else {
+            return;
+        };
+        // One crop after the other, each sown as soon as it can ripen; which one stands today?
+        let (mut k, mut stands) = (0, None);
+        while k < STEPS {
+            match ripens(&air, k, crop) {
+                Some(n) if k + n > STEPS => {
+                    stands = Some(k);
+                    break;
+                }
+                Some(n) => k += n,
+                None => k += 1,
+            }
+        }
+        let today = now.minute().0.div_euclid(STD_DAY_MINUTES);
+        for (place, who) in hands.into_values() {
+            let mut plot = Plot {
+                area_m2: HAND_M2 * who.len() as f64,
+                owners: who.iter().map(|p| ActorId::Person(*p)).collect(),
+                ..Plot::default()
+            };
+            if let Some(k) = stands {
+                plot.crop = Some(id.to_string());
+                (plot.tilled, plot.sown, plot.density) = (1.0, 1.0, 1.0);
+                plot.sown_day = Some(today - (STEPS - k) as i64 * STEP_DAYS);
+                let warm = air[k..STEPS].iter().map(|t| (t - crop.base_c).max(0.0));
+                plot.gdd = warm.sum::<f64>() * STEP_DAYS as f64;
+            }
+            // Half of what it holds.
+            plot.moisture = 0.5;
+            self.with_plots(|p| p.insert(TargetRef::Place(place), plot));
+            for pid in who {
+                self.seed_at_home(pid, id, crop.seed_kg_m2 * HAND_M2);
+            }
+        }
+    }
+
+    /// Lays seed out of the stores of the country at the home of a farmer.
+    fn seed_at_home(&mut self, who: PersonId, crop: &str, kg: f64) {
+        let home = self.st.people.get(who).and_then(|p| p.ext.home);
+        let (Some(home), Ok(spec)) = (home, SpecKey::new(crop)) else {
+            return;
+        };
+        let sacks = (kg / SACK_KG).ceil().max(1.0);
+        for _ in 0..sacks as u32 {
+            self.st.items.create(
+                &mut self.st.ids,
+                ItemKind::Misc,
+                spec.clone(),
+                kg / sacks,
+                ItemSize::Large,
+                ItemAt::Place {
+                    slot: PlaceSlot::Place,
+                    holder: home,
+                    pos: None,
+                },
+                Some(ActorId::Person(who)),
+            );
+        }
+    }
+
+    /// The hours of the shifts since the last call go into the fields; what is reaped comes on the stall.
+    pub(crate) fn work_fields(&mut self, at: Instant, day: i64) {
+        let sites: Vec<SiteId> = self.graphs.keys().copied().collect();
+        for site in sites {
+            for (trade, (place, who)) in self.field_hands(site) {
+                let seconds = we_sim::wares::field_seconds(&mut self.st, site, &trade);
+                if !(seconds > 0.0) {
+                    continue;
+                }
+                let key = TargetRef::Place(place);
+                let bare = self.with_plots(|p| {
+                    let plot = p.get_mut(&key)?;
+                    // It belongs to those who work it.
+                    plot.owners = who.iter().map(|p| ActorId::Person(*p)).collect();
+                    Some(plot.crop.is_none() || plot.ripe)
+                });
+                let Some(Some(bare)) = bare else {
+                    continue;
+                };
+                // He knows the season by the year before.
+                let sow = bare.then(|| self.crop_for(site, at)).flatten();
+                let grain = self.with_plots(|p| {
+                    let plot = p.get_mut(&key)?;
+                    let food = plot.crop.as_ref().and_then(|c| {
+                        let row = land::data().crops.crops.get(c)?;
+                        row.food.clone()
+                    });
+                    Some((food?, land::work_plot(plot, seconds, sow, day)))
+                });
+                let Some(Some((food, kg))) = grain else {
+                    continue;
+                };
+                if let Ok(spec) = SpecKey::new(&food) {
+                    we_sim::larder::bring_in(&mut self.st, &self.or, site, &spec, kg, at);
+                }
+            }
+        }
+    }
+
+    /// The crop that ripens when it is sown now.
+    fn crop_for(&self, site: SiteId, at: Instant) -> Option<&'static str> {
+        let year = self.or.model.as_ref().map(|m| m.sky.year_s());
+        let year = Span::from_seconds_f64(year.unwrap_or(self.or.bare.year_s)).ok()?;
+        let air = self.airs(site, at.saturating_add(Span::ms(-year.as_ms())), STEPS)?;
+        if air.first().is_none_or(|t| *t < FROZEN_C) {
+            return None;
+        }
+        let mut rows = crops().into_iter();
+        rows.find(|(_, c)| ripens(&air, 0, c).is_some())
+            .map(|(id, _)| id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crop_ripens_in_a_warm_season_and_not_before_a_frost() {
+        let (_, crop) = crops()[0];
+        let warm = vec![25.0; 2 * STEPS];
+        assert!(ripens(&warm, 0, crop).is_some());
+        let mut short = warm.clone();
+        short[3] = -40.0;
+        assert_eq!(ripens(&short, 0, crop), None);
+        assert_eq!(ripens(&vec![-10.0; STEPS], 0, crop), None);
+        // The hands of a plot sow it, and reap it when it is ripe; the seed is kept back.
+        let mut plot = Plot::default();
+        let id = crops()[0].0;
+        assert_eq!(land::work_plot(&mut plot, 1e7, Some(id), 0), 0.0);
+        assert!(plot.crop.is_some());
+        plot.ripe = true;
+        let kg = land::work_plot(&mut plot, 1e7, None, 90);
+        let net = (crop.yield_kg_m2 - crop.seed_kg_m2) * plot.area_m2;
+        assert!((kg - net).abs() < 1e-6 && plot.crop.is_none());
+    }
+}

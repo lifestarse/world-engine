@@ -268,10 +268,7 @@ impl<S: EventStore> Engine<S> {
     /// with the acuity and hearing he was born with and the senses of his own species; None without a
     /// body or when the senses refuse the view. The daily mode sees and hears by them too.
     pub(crate) fn person_senses(&self, pid: PersonId) -> Option<we_contracts::perception::Senses> {
-        let p = self.st.people.get(pid)?;
-        let now = self.st.now;
-        let ctx = self.st.step_ctx(pid, now);
-        population::person_senses(p, self.native_of(pid), now, &ctx, &self.or.body, false).ok()
+        we_sim::senses::person_senses(&self.st, &self.or, pid, self.st.now, false)
     }
 
     /// The profile of a person's native species; None = the human card. A species the biosphere does not

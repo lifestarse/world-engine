@@ -26,13 +26,13 @@ pub(super) fn a_room_without_a_point_keeps_its_own_floor_and_light() {
         lux: Some(0.001),
         ..Default::default()
     };
-    let room = body_env_in(&run.scene, b, || hill.clone());
+    let room = body_env_in(&run.scene, me, b, || hill.clone());
     assert_eq!(
         (room.air_c, room.slope_deg, room.surface, room.lux),
         (Some(4.0), Some(0.0), Some(Surface::Dry), None)
     );
     run.scene.light = Light::Outdoor;
-    assert_eq!(body_env_in(&run.scene, b, || hill.clone()), hill);
+    assert_eq!(body_env_in(&run.scene, me, b, || hill.clone()), hill);
 }
 
 #[test]

@@ -60,7 +60,7 @@ pub(crate) fn open_with_step(
     step_s: i64,
 ) -> SceneId {
     let first = ActorId::Person(cast[0].0);
-    let place = e.st.whereabouts.place_of(first).unwrap();
+    let place = e.st.whereabouts.bound_for(first).unwrap();
     for (p, _) in cast {
         assert!(crate::engine::put(&mut e.st, ActorId::Person(*p), place));
     }

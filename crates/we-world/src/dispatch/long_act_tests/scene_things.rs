@@ -166,7 +166,7 @@ pub(super) fn a_thing_an_outsider_carried_off_is_out_of_reach_of_the_scene() {
         item: knife,
         to: floor,
     }];
-    e.with_open_gear(|e| e.apply_act_contract(&laid, false, now, "t.contract"));
+    e.with_open_gear(|e| e.apply_act_contract(&laid, now, "t.contract"));
     assert_eq!(
         e.scenes[&id].scene.items[&knife].holder, None,
         "on the floor of the scene"
@@ -174,7 +174,7 @@ pub(super) fn a_thing_an_outsider_carried_off_is_out_of_reach_of_the_scene() {
     out_of_cast(&mut e, p, id);
     let grasp = on_thing(&mut e, c[1], "grasp", knife);
     assert!(
-        e.dispatch_free(c[1], p[1], &grasp, None).done,
+        e.act_through(c[1], p[1], &grasp).done,
         "gaps {:?}",
         e.st.gaps
     );
@@ -203,7 +203,7 @@ pub(super) fn a_thing_laid_down_elsewhere_does_not_come_back_with_its_bearer() {
     assert!(crate::engine::put(&mut e.st, b, away));
     let release = on_thing(&mut e, c[1], "release", knife);
     assert!(
-        e.dispatch_free(c[1], p[1], &release, None).done,
+        e.act_through(c[1], p[1], &release).done,
         "gaps {:?}",
         e.st.gaps
     );
@@ -403,7 +403,7 @@ pub(super) fn one_who_lost_a_thing_in_a_scene_cannot_lay_it_down() {
             "the daily mode" => {
                 out_of_cast(&mut e, p, id);
                 assert!(crate::engine::put(&mut e.st, b, away));
-                assert!(!e.dispatch_free(c[1], p[1], &release, None).done, "{case}");
+                assert!(!e.act_through(c[1], p[1], &release).done, "{case}");
             }
             _ => {
                 second_scene(&mut e, p, id, away);
@@ -567,128 +567,4 @@ pub(super) fn a_long_act_broken_off_by_the_end_of_its_scene_reaches_the_other_sc
 /// How many distinct gaps of a code the world state has seen.
 pub(super) fn gaps(e: &Engine<MemStore>, code: &str) -> usize {
     e.st.gaps.seen().filter(|(c, _)| c.as_str() == code).count()
-}
-
-#[test]
-pub(super) fn a_made_record_without_its_item_is_a_gap_and_leaves_the_store() {
-    let (mut e, _, p, _) = scene(63);
-    let by = ActorId::Person(p[0]);
-    let place = e.st.whereabouts.place_of(by).unwrap();
-    let kind = SpecKey::new("food.bread").unwrap();
-    let rec = |n: u64| we_acts::system::MadeRec {
-        by,
-        key: we_acts::outcome::MadeKey { n, k: 0 },
-        kind: kind.clone(),
-        at: Some(place),
-    };
-    // Made with its item in the same contract: no gap.
-    e.st.acts.made.push(rec(1));
-    let item = Effect::ItemMade {
-        spec: ThingSpec {
-            spec: kind.clone(),
-            kind: ItemKind::Food,
-            mass_kg: 0.5,
-            from: vec![],
-            state: Default::default(),
-        },
-        by,
-        at: place,
-    };
-    let now = e.st.now;
-    let breads = |e: &Engine<MemStore>| e.st.items.iter().filter(|it| it.spec == kind).count();
-    e.apply_act_contract(std::slice::from_ref(&item), false, now, "t.contract");
-    assert_eq!(gaps(&e, "t.contract"), 0);
-    assert_eq!(gaps(&e, "world.acts.made_lost"), 0);
-    assert!(e.st.acts.made.is_empty());
-    assert_eq!(breads(&e), 1, "the contract made the bread");
-    // Staged on a material family: the residue makes the thing and the contract does not make
-    // it again. No thing is lost, also when the contract has no ItemMade (reaped sheaves are
-    // made of no thing with a mass).
-    for contract in [&[item][..], &[]] {
-        e.st.acts.made.push(rec(3));
-        e.apply_act_contract(contract, true, now, "t.contract");
-        assert_eq!(breads(&e), 1, "no second bread from the contract");
-        assert_eq!(gaps(&e, "world.acts.made_lost"), 0);
-        assert!(e.st.acts.made.is_empty());
-    }
-    // Made with no item (no mass known): a recorded gap, and the record does not pile up.
-    e.st.acts.made.push(rec(2));
-    e.apply_act_contract(&[], false, now, "t.contract");
-    assert_eq!(gaps(&e, "world.acts.made_lost"), 1);
-    assert!(e.st.acts.made.is_empty());
-}
-
-/// Two long acts end in one moment: the acts store has the made records of both before the first
-/// is settled. The one whose residue makes its thing hides no loss of the other, whichever is first.
-#[test]
-pub(super) fn long_acts_that_end_together_settle_their_own_made_records() {
-    use we_contracts::scales::FrameSource;
-    for staged_first in [true, false] {
-        let (mut e, _, p, _) = scene(63);
-        let now = e.st.now;
-        let mut reports = Vec::new();
-        for (k, who) in p.into_iter().enumerate() {
-            let by = ActorId::Person(who);
-            let n = 900 + k as u64;
-            let staged = (k == 0) == staged_first;
-            let frame = ActFrame {
-                cls: ClassId::new("sweep").unwrap(),
-                lemma: None,
-                roles: BTreeMap::new(),
-                unbound: vec![],
-                source: FrameSource::Free,
-            };
-            let plan = we_acts::Plan {
-                frame,
-                steps: vec![],
-            };
-            let pid = e.st.acts.start_process(
-                &mut e.st.ids,
-                by,
-                plan,
-                90.0,
-                None,
-                Vec::new(),
-                FamilyId::core(),
-                we_contracts::simple::SimpleValue::NULL,
-                now,
-            );
-            let run = e.st.acts.processes.get_mut(&pid).unwrap();
-            (run.n, run.state) = (n, ProcState::Done);
-            if staged {
-                e.acts_ext.staged_procs.insert(pid);
-            }
-            e.st.acts.made.push(we_acts::system::MadeRec {
-                by,
-                key: we_acts::outcome::MadeKey { n, k: 0 },
-                kind: SpecKey::new(if staged { "sheaves" } else { "mixture" }).unwrap(),
-                at: None,
-            });
-            reports.push(ProcessReport {
-                id: pid,
-                actor: by,
-                state: ProcState::Done,
-                refused: None,
-                feel: we_contracts::scales::Feel::Done,
-                effects: Vec::new(),
-                contract: Vec::new(),
-                events: Vec::new(),
-                noticed: Vec::new(),
-            });
-        }
-        for rep in &reports {
-            e.settle_long_act(rep, None, now, "t.contract");
-        }
-        let lost: Vec<&str> =
-            e.st.gaps
-                .seen()
-                .filter(|(c, _)| c.as_str() == "world.acts.made_lost")
-                .filter_map(|(_, s)| s)
-                .collect();
-        assert!(
-            matches!(lost[..], [one] if one.contains("made mixture")),
-            "staged first {staged_first}: {lost:?}"
-        );
-        assert!(e.st.acts.made.is_empty());
-    }
 }

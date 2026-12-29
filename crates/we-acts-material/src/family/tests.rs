@@ -57,20 +57,17 @@ fn lower_all_routes_made_and_perceived() {
     let l = lower_all(&effs, 7, me);
     assert!(matches!(l.act[0], ActEffect::Time { .. }));
     assert!(
-        matches!(&l.act[1], ActEffect::Made { key, at: Some(PlaceId(4)), from, by, .. } if key.n == 7 && key.k == 0 && from.len() == 1 && *by == me)
+        matches!(&l.act[1], ActEffect::Learn { about: we_acts::outcome::KnowRef::Topic(t), .. } if t == "smell:burnt")
     );
-    assert!(matches!(&l.act[2], ActEffect::Made { key, at: None, .. } if key.k == 1));
-    assert!(
-        matches!(&l.act[3], ActEffect::Learn { about: we_acts::outcome::KnowRef::Topic(t), .. } if t == "smell:burnt")
-    );
-    // made things stay in rest for their mass/food state; the need is not lowerable
+    // A made thing goes one way, with its mass and food state; the need is not lowerable.
+    assert_eq!(l.rest[0], MatEffect::Made(m));
     assert_eq!(l.rest.len(), 4);
     assert!(
         matches!(&l.rest[2], MatEffect::Perceived { tag, thing: Some(_), .. } if tag == "spoiled"),
         "{:?}",
         l.rest
     );
-    assert_eq!(l.act.len(), 4);
+    assert_eq!(l.act.len(), 2);
     assert_eq!(lower_all(&effs, 7, me), l);
 }
 
@@ -440,7 +437,7 @@ fn two_steps(
     role: Role,
     tilled: f64,
 ) -> (Vec<(we_acts::AttemptReport, crate::land::LandStore)>, u32) {
-    use we_acts::{ActsStore, AttemptCtx, JudgeRules};
+    use we_acts::{ActsStore, AttemptCtx};
     use we_contracts::actions::TargetRef;
     use we_contracts::acts::{ActFrame, EntityFacts, RoleFill};
     use we_contracts::scales::{EntityKind, FrameSource};
@@ -473,7 +470,6 @@ fn two_steps(
     let ctx = AttemptCtx {
         cat: &cat,
         families: &reg,
-        rules: JudgeRules::default(),
         now: we_core::time::Instant::at_minute(10),
         step_s: None,
         roller: &roller,
@@ -596,7 +592,7 @@ fn the_first_land_act_dates_the_store() {
 
 #[test]
 fn generic_cut_through_the_pipeline_names_the_actor() {
-    use we_acts::{ActsStore, AttemptCtx, FixedRoller, JudgeRules, Rolled};
+    use we_acts::{ActsStore, AttemptCtx, FixedRoller, Rolled};
     use we_contracts::actions::TargetRef;
     use we_contracts::acts::{EntityFacts, RoleFill};
     use we_contracts::scales::{EntityKind, Role};
@@ -610,7 +606,6 @@ fn generic_cut_through_the_pipeline_names_the_actor() {
     let ctx = AttemptCtx {
         cat: &cat,
         families: &reg,
-        rules: JudgeRules::default(),
         now: we_core::time::Instant::at_minute(10),
         step_s: None,
         roller: &roller,
@@ -698,7 +693,6 @@ fn generic_cut_through_the_pipeline_names_the_actor() {
     let ctx = AttemptCtx {
         cat: &cat,
         families: &reg,
-        rules: JudgeRules::default(),
         now: we_core::time::Instant::at_minute(20),
         step_s: None,
         roller: &slip,
@@ -947,14 +941,9 @@ fn sitting_lying_and_standing_are_postures_and_turning_is_none() {
     assert_eq!(low("set:turned"), None);
 }
 
-/// Runs a class of body care or trades staged with the facts of person 7, on top of a core outcome.
-fn staged_effects(
-    fam: &MaterialFamily,
-    cls: &str,
-    typed: Typed,
-    degree: Degree,
-    mut out: Vec<ActEffect>,
-) -> Vec<ActEffect> {
+/// Runs a class of body care or trades staged with the facts of person 7.
+fn staged_effects(fam: &MaterialFamily, cls: &str, typed: Typed, degree: Degree) -> Vec<ActEffect> {
+    let mut out = Vec::new();
     let cls = ClassId::new(cls).unwrap();
     fam.stage(&cls, typed).unwrap();
     let plan = Plan {
@@ -979,8 +968,7 @@ fn staged_effects(
     out
 }
 
-/// One mishap is one wound: the row of the table makes it, and it is left out when the core outcome has
-/// already hurt the same body.
+/// One mishap is one wound: the row of the table makes it.
 #[test]
 fn a_fumbled_climb_hurts_once() {
     let fam = MaterialFamily::trades().unwrap();
@@ -996,88 +984,97 @@ fn a_fumbled_climb_hurts_once() {
             .filter(|e| matches!(e, ActEffect::Wound { who, .. } if *who == person(7)))
             .count()
     };
-    let bare = staged_effects(&fam, "tr.climb_work", climb(), Degree::Fumble, Vec::new());
+    let bare = staged_effects(&fam, "tr.climb_work", climb(), Degree::Fumble);
     assert_eq!(wounds(&bare), 1, "{bare:?}");
-    let core = ActEffect::Wound {
-        who: person(7),
-        by: person(7),
-        n: 3,
-        kind: ActWound::Bruise,
-        site: WoundSite::Leg,
-        severity: Severity::Minor,
-    };
-    let both = staged_effects(
-        &fam,
-        "tr.climb_work",
-        climb(),
-        Degree::Fumble,
-        vec![core.clone()],
-    );
-    assert_eq!(wounds(&both), 1, "{both:?}");
-    assert_eq!(both[0], core);
-    assert_eq!(
-        wounds(&staged_effects(
-            &fam,
-            "tr.climb_work",
-            climb(),
-            Degree::Great,
-            Vec::new()
-        )),
-        0
-    );
+    let up = staged_effects(&fam, "tr.climb_work", climb(), Degree::Great);
+    assert_eq!(wounds(&up), 0, "{up:?}");
 }
 
-/// Cutting up another's thing is one deed: the engine's own offence stands for the rows of the core, and the
-/// owner of a borrowed tool keeps his.
+/// One deed against one victim is one offence of a kind, and who took a man's thing did not damage it as well. What is used up
+/// of another's is a theft, also when the engine did not say so.
 #[test]
-fn one_craft_deed_is_one_offence_for_each_victim() {
-    let row = |kind: OffenceKind, victim: u64, item: Option<u64>| Offence {
-        kind,
-        victim: person(victim),
-        item: item.map(we_core::id::ItemId),
+fn one_deed_is_one_offence_for_each_victim() {
+    let thing = |n: u64| EntityId::Item(we_core::id::ItemId(n));
+    let q = |key: &str, victim: u64, n: u64| {
+        MatEffect::Qual(
+            SocialQual::new(QualKind::Law, key, person(7))
+                .victim(Some(EntityId::Actor(person(victim))))
+                .thing(Some(thing(n))),
+        )
     };
-    let q = |key: &str, victim: u64, thing: u64| {
-        SocialQual::new(QualKind::Law, key, person(7))
-            .victim(Some(EntityId::Actor(person(victim))))
-            .thing(Some(EntityId::Item(we_core::id::ItemId(thing))))
+    let gone = |n: u64| MatEffect::Consumed {
+        thing: thing(n),
+        kg: None,
+        count: None,
     };
-    let one = |quals: &[SocialQual]| craft_offences(quals).into_values().collect::<Vec<_>>();
+    let mut facts = we_acts::human_facts();
+    for (n, owner) in [(5, Some(person(2))), (6, Some(person(7))), (8, None)] {
+        let mut e = we_acts::entity(we_contracts::scales::EntityKind::Thing, &[]);
+        (e.owner, e.mine) = (owner, owner == Some(person(7)));
+        facts.entities.insert(thing(n), e);
+    }
+    let told = |rows: Vec<MatEffect>, facts: &Facts| {
+        let mut rows = rows;
+        one_deed(&mut rows, facts, person(7));
+        let mut out = Vec::new();
+        each_row(&rows, &mut |e| {
+            if let MatEffect::Qual(q) = e {
+                out.push((q.offence.unwrap(), q.victim.clone(), q.thing.clone()));
+            }
+        });
+        out
+    };
+    let of = |kind, victim: u64, n: u64| {
+        let victim = Some(EntityId::Actor(person(victim)));
+        (kind, victim, Some(thing(n)))
+    };
+    use OffenceKind::{Damaged, Stole};
     assert_eq!(
-        one(&[q("use", 2, 5), q("use", 2, 6)]),
-        [row(OffenceKind::Damaged, 2, None)]
+        told(vec![q("use", 2, 5), q("use", 2, 6)], &facts),
+        [of(Damaged, 2, 5)]
     );
     assert_eq!(
-        one(&[q("use", 2, 5), q("stole", 2, 6), q("stole", 2, 7)]),
-        [row(OffenceKind::Stole, 2, Some(6))]
+        told(
+            vec![q("use", 2, 5), q("stole", 2, 6), q("stole", 2, 7)],
+            &facts
+        ),
+        [of(Stole, 2, 6)]
     );
+    // A row that lands later is a row of the same deed.
+    let later = MatEffect::Process {
+        left_s: 60.0,
+        attend: false,
+        then: vec![q("stole", 2, 6)],
+    };
     assert_eq!(
-        one(&[q("use", 3, 5), q("stole", 2, 6)]),
-        [
-            row(OffenceKind::Stole, 2, Some(6)),
-            row(OffenceKind::Damaged, 3, None)
-        ]
+        told(vec![q("use", 3, 5), q("use", 2, 5), later], &facts),
+        [of(Damaged, 3, 5), of(Stole, 2, 6)]
     );
-    assert!(one(&[]).is_empty());
+    // Used up: another's, his own, nobody's; the engine has told it already; the owner agreed.
+    let all = || vec![gone(5), gone(6), gone(8)];
+    assert_eq!(told(all(), &facts), [of(Stole, 2, 5)]);
+    let mut said = all();
+    said.push(q("stole", 2, 5));
+    assert_eq!(told(said, &facts), [of(Stole, 2, 5)]);
+    facts.consent.insert(person(2));
+    assert!(told(all(), &facts).is_empty());
+}
 
+/// Who has an act on the stage of its engine leaves nothing of it to the core.
+#[test]
+fn the_engine_owns_what_comes_of_a_staged_act() {
     use crate::craft::{CraftActor, CraftFacts, CraftFrame, CraftThing};
     let thing = |n: u64| EntityId::Item(we_core::id::ItemId(n));
     let mut facts = CraftFacts::new(CraftActor::human(person(7)));
-    let mut coat = CraftThing::of(thing(2), "stick", 1.0);
-    coat.owner = Some(person(2));
-    facts.things = vec![CraftThing::of(thing(1), "knife", 0.15).held(), coat];
+    let mut stick = CraftThing::of(thing(2), "stick", 1.0);
+    stick.owner = Some(person(2));
+    facts.things = vec![CraftThing::of(thing(1), "knife", 0.15).held(), stick];
     let frame = CraftFrame::class("cut").on(thing(2));
-    let named = craft_offences(&crate::craft::judge(&frame, &facts).unwrap().quals);
-    assert_eq!(
-        named.keys().copied().collect::<Vec<_>>(),
-        [person(2)],
-        "the engine names the owner"
-    );
     let fam = MaterialFamily::craft().unwrap();
     let cls = ClassId::new("craft.cut").unwrap();
-    fam.stage(&cls, Typed::Craft { frame, facts }).unwrap();
     let plan = Plan {
         frame: we_contracts::acts::ActFrame {
-            cls,
+            cls: cls.clone(),
             lemma: None,
             roles: BTreeMap::new(),
             unbound: vec![],
@@ -1085,16 +1082,17 @@ fn one_craft_deed_is_one_offence_for_each_victim() {
         },
         steps: vec![],
     };
-    let lent = row(OffenceKind::Stole, 9, Some(1));
-    let mut core = ActRuling::allow();
-    core.quals = vec![
-        lent,
-        row(OffenceKind::Stole, 2, Some(2)),
-        row(OffenceKind::Damaged, 2, None),
-    ];
-    let r = fam
-        .judge_extra(&plan, &we_acts::human_facts(), &core)
-        .unwrap();
-    assert!(r.ok);
-    assert_eq!(r.quals, [lent, named[&person(2)]]);
+    assert!(!fam.owns_outcome(&plan, person(7)));
+    fam.stage(&cls, Typed::Craft { frame, facts }).unwrap();
+    assert!(fam.owns_outcome(&plan, person(7)));
+    assert!(!fam.owns_outcome(&plan, person(8)));
+    let bare = we_acts::human_facts();
+    let r = fam.judge_extra(&plan, &bare, &ActRuling::allow()).unwrap();
+    assert!(r.ok && r.quals.is_empty(), "{r:?}");
+    fam.outcome_extra(&plan, Degree::Success, &bare, person(7), 3, &mut Vec::new());
+    let rows = fam.drain_residue().remove(0).effects;
+    let offences = rows.iter().filter(|e| {
+        matches!(e, MatEffect::Qual(q) if q.offence.is_some() && q.victim == Some(EntityId::Actor(person(2))))
+    });
+    assert_eq!(offences.count(), 1, "{rows:?}");
 }

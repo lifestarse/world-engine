@@ -23,9 +23,10 @@ use crate::common::*;
 use crate::typed::{judge_typed, outcome_typed, Typed, TypedVerdict};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
+use we_acts::outcome::MoveTo;
 use we_acts::{
-    ActEffect, ActFamily, ActRuling, ActWound, ClassDef, Facts, FamilyId, Offence, Plan, Prim,
-    Severity, SnowPack, StepBind, StepTemplate, WoundSite,
+    ActEffect, ActFamily, ActRuling, ActWound, ClassDef, Facts, FamilyId, Plan, Prim, Severity,
+    SnowPack, StepBind, StepTemplate, WoundSite,
 };
 use we_contracts::actions::EntityId;
 use we_contracts::effect::{OffenceKind, TraceKind};
@@ -275,37 +276,77 @@ fn harm_of(key: &str, delta: &str) -> Option<(ActWound, WoundSite)> {
     }
 }
 
-/// The offences the craft engine tags on a staged act, one for each victim it names: a theft when it takes
-/// his thing, else the damage. The core tags every hold and change of the same thing on its own.
-fn craft_offences(quals: &[SocialQual]) -> BTreeMap<ActorId, Offence> {
-    let mut by_victim: BTreeMap<ActorId, Offence> = BTreeMap::new();
-    for q in quals {
-        let (
-            Some(kind @ (OffenceKind::Stole | OffenceKind::Damaged)),
-            Some(EntityId::Actor(victim)),
-        ) = (q.offence, &q.victim)
+/// Every row of an outcome, those that land later too.
+fn each_row(effects: &[MatEffect], f: &mut dyn FnMut(&MatEffect)) {
+    for e in effects {
+        f(e);
+        if let MatEffect::Process { then, .. } = e {
+            each_row(then, f);
+        }
+    }
+}
+
+/// \[NEW\] The offences of an act, each told once: by its kind and its victim. Who took a thing did not damage it as well.
+/// What the act uses up of another's is a theft also where the engine has no word for it.
+fn one_deed(effects: &mut Vec<MatEffect>, facts: &Facts, me: ActorId) {
+    let (mut stolen, mut wronged, mut used) = (Vec::new(), Vec::new(), Vec::new());
+    each_row(effects, &mut |e| match e {
+        MatEffect::Qual(q) => {
+            if q.offence == Some(OffenceKind::Stole) {
+                stolen.extend(q.victim.clone());
+            }
+            if q.offence.is_some_and(we_acts::of_things) {
+                wronged.extend(q.victim.clone());
+            }
+        }
+        MatEffect::Consumed { thing, .. } => used.push(thing.clone()),
+        MatEffect::Num { entity, key, .. } if key == "mass_kg" => used.push(entity.clone()),
+        _ => {}
+    });
+    for thing in used {
+        let owner = facts.entity(&thing).filter(|e| !e.mine);
+        let Some(owner) = owner
+            .and_then(|e| e.owner)
+            .filter(|o| *o != me && !facts.consent.contains(o))
         else {
             continue;
         };
-        let stole = kind == OffenceKind::Stole;
-        let item = match &q.thing {
-            Some(EntityId::Item(i)) if stole => Some(*i),
-            _ => None,
-        };
-        let one = by_victim.entry(*victim).or_insert(Offence {
-            kind,
-            victim: *victim,
-            item,
-        });
-        if stole && one.kind != OffenceKind::Stole {
-            *one = Offence {
-                kind,
-                victim: *victim,
-                item,
-            };
+        let victim = EntityId::Actor(owner);
+        if !wronged.contains(&victim) {
+            wronged.push(victim.clone());
+            effects.push(MatEffect::Qual(
+                SocialQual::new(QualKind::Property, "consume", me)
+                    .victim(Some(victim))
+                    .thing(Some(thing)),
+            ));
         }
     }
-    by_victim
+    told_once(effects, &mut Vec::new(), &stolen);
+}
+
+fn told_once(
+    effects: &mut Vec<MatEffect>,
+    told: &mut Vec<(OffenceKind, EntityId)>,
+    stolen: &[EntityId],
+) {
+    effects.retain_mut(|e| match e {
+        MatEffect::Process { then, .. } => {
+            told_once(then, told, stolen);
+            true
+        }
+        MatEffect::Qual(q) => {
+            let (Some(kind), Some(victim)) = (q.offence, q.victim.clone()) else {
+                return true;
+            };
+            let row = (kind, victim);
+            if (kind == OffenceKind::Damaged && stolen.contains(&row.1)) || told.contains(&row) {
+                return false;
+            }
+            told.push(row);
+            true
+        }
+        _ => true,
+    });
 }
 
 /// Trace kind of a family trace key.
@@ -395,6 +436,7 @@ impl MaterialFamily {
                 atus,
                 needs: Vec::new(),
                 contact_offence: None,
+                plain: false,
             });
             metas.insert(class_id, m);
         }
@@ -523,15 +565,10 @@ impl MaterialFamily {
         *lock(&self.land) == crate::land::LandStore::default()
     }
 
-    /// A copy of the land store (LAND_ANIMALS owns it; empty for the other families).
+    /// A copy of the land store, for the tests.
+    #[cfg(test)]
     pub fn land_store(&self) -> crate::land::LandStore {
         lock(&self.land).clone()
-    }
-
-    /// Replace the land store (a loaded save). A stored state that did not decode is given up for it.
-    pub fn set_land_store(&self, store: crate::land::LandStore) {
-        *lock(&self.undecoded) = None;
-        *lock(&self.land) = store;
     }
 
     /// Run 'f' on the land store (claims, hides, searches, offers, beast choice).
@@ -611,17 +648,16 @@ impl MaterialFamily {
     }
 
     /// Resolve a staged act, act number 'n': family outcome, lowered effects to 'out' (time is already
-    /// charged by the pipeline), the rest kept as a residue. For LAND_ANIMALS and ELEMENTS the state, thing and
-    /// move effects of the core outcome (for LAND_ANIMALS also what it drops) give way to those of the land
-    /// engine and of the element ports (DECISIONS 43). An act the family engine cannot resolve has no effects
-    /// and is kept as a 'StageError'. One mishap is one wound: whom the core outcome has hurt the family does not
-    /// hurt again. The staging is consumed. The first act that writes to a land store no day has
+    /// charged by the pipeline), the rest kept as a residue. All that comes of the act and whom it wrongs is said here
+    /// ('owns_outcome'). An act the family engine cannot resolve has no effects
+    /// and is kept as a 'StageError'. The staging is consumed. The first act that writes to a land store no day has
     /// ticked yet dates it: the tick of the act's own day was at its midnight, so the days due start with the
     /// next one.
     fn staged_outcome(
         &self,
         plan: &Plan,
         degree: Degree,
+        facts: &Facts,
         s: Staged,
         n: u64,
         out: &mut Vec<ActEffect>,
@@ -643,7 +679,7 @@ impl MaterialFamily {
             done
         };
         lock(&self.stage).remove(&(plan.frame.cls.clone(), me));
-        let effects = match resolved {
+        let mut effects = match resolved {
             Ok(v) => v,
             Err(why) => {
                 lock(&self.errors).push(StageError {
@@ -655,54 +691,8 @@ impl MaterialFamily {
                 return;
             }
         };
-        match self.id.as_str() {
-            // What the primitives alone would do to the things is not what field work does to them: a
-            // guided spade is not led, thrown seed is sown and not dropped, cut corn is made below. The release
-            // of a plan comes after the whole job, which takes many acts: the tool and the seed stay in hand.
-            LAND => out.retain(|e| {
-                !matches!(
-                    e,
-                    ActEffect::StateChange { .. }
-                        | ActEffect::Made { .. }
-                        | ActEffect::MoveEntity { .. }
-                        | ActEffect::OwnerChange { .. }
-                        | ActEffect::Obligation { .. }
-                        | ActEffect::Drop { .. }
-                )
-            }),
-            // The ports own fire, water and works: lit wood is a fire of its place and no burning log, and
-            // laid fuel is used up. What the hands take and let go stays, and so does where a carried
-            // vessel ends up, which its port leaves to the bearer. The plan of 'el.dry' ends in 'wear', and the
-            // core takes a thing in the hand for that: a worn shirt dries on the body.
-            ELEMENTS => {
-                let (carried, dried) = (
-                    plan.frame.cls.as_str() == "el.carry_water",
-                    plan.frame.cls.as_str() == "el.dry",
-                );
-                out.retain(|e| match e {
-                    ActEffect::StateChange { .. } | ActEffect::Made { .. } => false,
-                    ActEffect::MoveEntity { .. } => carried,
-                    ActEffect::Hold { .. } => !dried,
-                    _ => true,
-                });
-            }
-            _ => {}
-        }
-        // A step of the plan that names no posture says nothing: the engine tells which one he takes.
-        out.retain(|e| !matches!(e, ActEffect::Posture { to: None, .. }));
-        let mut l = lower_all(&effects, n, me);
-        let hurt: Vec<ActorId> = out
-            .iter()
-            .filter_map(|e| {
-                if let ActEffect::Wound { who, .. } = e {
-                    Some(*who)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        l.act
-            .retain(|e| !matches!(e, ActEffect::Wound { who, .. } if hurt.contains(who)));
+        one_deed(&mut effects, facts, me);
+        let l = lower_all(&effects, n, me);
         out.extend(
             l.act
                 .into_iter()
@@ -1072,18 +1062,6 @@ impl ActFamily for MaterialFamily {
                             r.difficulty = Difficulty::Average;
                         }
                     }
-                    // One deed against one victim is one offence. A victim the engine does not name (the
-                    // owner of a borrowed tool) keeps the rows of the core.
-                    if let Typed::Craft { frame, facts } = &s.typed {
-                        if let Ok(c) = crate::craft::judge(frame, facts) {
-                            let named = craft_offences(&c.quals);
-                            r.quals.retain(|q| {
-                                !(matches!(q.kind, OffenceKind::Stole | OffenceKind::Damaged)
-                                    && named.contains_key(&q.victim))
-                            });
-                            r.quals.extend(named.into_values());
-                        }
-                    }
                     r
                 }
             });
@@ -1113,6 +1091,9 @@ impl ActFamily for MaterialFamily {
     /// lost hands are checked by the core ('judge_family_plan') for the classes that use hands ('uses_hands').
     fn judges_alone(&self, plan: &Plan, facts: &Facts) -> bool {
         matches!(self.id.as_str(), LAND | ELEMENTS) && self.find_staged(plan, facts).is_some()
+    }
+    fn owns_outcome(&self, plan: &Plan, actor: ActorId) -> bool {
+        self.staged(&plan.frame.cls, actor).is_some()
     }
     /// The hands count of the class in its table (s12 3.5.1: `el.dry` and `el.extinguish` have 0). Their plans
     /// still list steps of the hands, which 'plan_bound' keeps only when they apply.
@@ -1276,7 +1257,7 @@ impl ActFamily for MaterialFamily {
             return;
         };
         if let Some(s) = self.staged(&plan.frame.cls, actor) {
-            self.staged_outcome(plan, degree, s, n, out);
+            self.staged_outcome(plan, degree, facts, s, n, out);
             return;
         }
         if degree.value() >= 1 {
@@ -1307,7 +1288,7 @@ impl ActFamily for MaterialFamily {
 }
 
 /// [NEW] Lower a family effect to the act pipeline's effect where one exists (time, wounds, traces,
-/// states, the wound of a mishap row and the posture "sit", "lie" or "stand"); the rest (made things, operations on matter, needs, symbolic deltas, port calls, how the act ended) are routed by
+/// states, a thing put somewhere, the wound of a mishap row and the posture "sit", "lie" or "stand"); the rest (made things, operations on matter, needs, symbolic deltas, port calls, how the act ended) are routed by
 /// the world to their owners directly.
 pub fn lower(e: &MatEffect, n: u64, by: we_core::id::ActorId) -> Option<ActEffect> {
     use we_contracts::actions::TargetRef;
@@ -1359,6 +1340,10 @@ pub fn lower(e: &MatEffect, n: u64, by: we_core::id::ActorId) -> Option<ActEffec
                 life: life_of_hours(*fade_h),
             })
         }
+        MatEffect::Put { thing, to } => Some(ActEffect::MoveEntity {
+            entity: thing.clone(),
+            to: MoveTo::At(to.clone()),
+        }),
         MatEffect::State { entity, key, value } if key == "state" => {
             let to = we_contracts::keys::StateKey::new(value.as_str()).ok()?;
             Some(ActEffect::StateChange {
@@ -1412,38 +1397,34 @@ pub struct Lowered {
 }
 
 /// [NEW] Lower a whole family outcome. 'n' is the act sequence number (MadeKey.n, wound n), 'by'
-/// the actor (maker of made things without an owner). Beyond 'lower', this lowers:
-/// - Made -> ActEffect::Made (key {n, k} with k the made-thing index in this outcome, spec key,
-///   inputs, place when 'at' is a place); the mass, count, notes and tags of the made thing
-///   are not carried by ActEffect::Made, so the MatEffect::Made is kept in 'rest' as well so that
-///   the world can attach them to the item it creates under the same MadeKey;
+/// the actor. Beyond 'lower', this lowers:
+/// - the sleep a class gives -> ActEffect::Need, for as long as the act takes;
 /// - Perceived without a thing -> ActEffect::Learn { about: Topic("<sense>:<tag>") }; what was perceived of a
 ///   thing is kept in 'rest', so that the world keeps it with the thing;
 /// - Process { then } is kept in 'rest' (its effects land later; the world lowers them then).
+/// A made thing goes to 'rest' alone, with its mass, count, notes and tags.
 ///
 /// Everything 'lower' handles goes only to 'act'; any other variant goes only to 'rest'.
 pub fn lower_all(effects: &[MatEffect], n: u64, by: we_core::id::ActorId) -> Lowered {
-    use we_contracts::actions::TargetRef;
     let mut out = Lowered::default();
-    let mut k: u32 = 0;
+    let seconds = effects.iter().find_map(|e| match e {
+        MatEffect::Time { who, seconds } if *who == by => Some(*seconds),
+        _ => None,
+    });
     for e in effects {
         match e {
-            MatEffect::Made(m) => {
-                if let Ok(kind) = we_contracts::keys::SpecKey::new(m.spec.as_str()) {
-                    let at = match &m.at {
-                        Some(TargetRef::Place(p)) => Some(*p),
-                        _ => None,
-                    };
-                    out.act.push(ActEffect::Made {
-                        key: we_acts::MadeKey { n, k },
-                        kind,
-                        from: m.from.clone(),
-                        by: m.owner.unwrap_or(by),
-                        at,
-                    });
-                    k += 1;
-                }
-                out.rest.push(e.clone());
+            MatEffect::Symbolic {
+                who: Some(EntityId::Actor(who)),
+                what,
+                key,
+                ..
+            } if what == "need" && key == we_acts::BodyNeed::Sleep.key() => {
+                out.act.push(ActEffect::Need {
+                    who: *who,
+                    need: we_acts::BodyNeed::Sleep,
+                    seconds: seconds.unwrap_or(0.0),
+                    source: None,
+                });
             }
             MatEffect::Perceived {
                 who,

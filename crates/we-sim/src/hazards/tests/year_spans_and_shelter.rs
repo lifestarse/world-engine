@@ -53,7 +53,8 @@ pub(super) fn a_node_of_a_year_is_reported_once_and_its_price_ends() {
     // back in detail: a day in which the crop failure goes on does not report it either
     let next = minute(late + 1440);
     let day = today(&st);
-    let ev = cataclysm_day(&mut st, &or, site_a(), day, next);
+    let lived = was_lived(&st, site_a(), next);
+    let ev = cataclysm_day(&mut st, &or, site_a(), day, next, lived);
     assert!(
         !ev.iter()
             .any(|e| matches!(e, SimEvent::Hazard { kind, .. } if kind == "cataclysm")),
@@ -131,7 +132,7 @@ pub(super) fn live_on(
     or: &WorldOracles,
     to: Instant,
 ) -> Vec<(Instant, SimEvent)> {
-    crate::daily::settle_unwell(st, or, site_a(), to, &mut BTreeMap::new())
+    crate::daily::settle_unwell(st, or, site_a(), to)
 }
 
 /// goldens:G6: a window over a year boundary is the two windows cut there: same rows in ascending
@@ -674,7 +675,7 @@ pub(super) fn a_new_home_in_a_rebuilt_graph_is_no_movement() {
             "{pid:?}"
         );
         assert_eq!(
-            st.whereabouts.place_of(ActorId::Person(*pid)),
+            st.whereabouts.bound_for(ActorId::Person(*pid)),
             Some(HOUSE),
             "{pid:?}"
         );

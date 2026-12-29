@@ -56,7 +56,6 @@ fn the_scene_reads_the_ledger_on_the_local_clock_of_the_site() {
                 s.place,
                 hz::BurningPlace {
                     fuel: we_hazards::physics::sky::Fuel::Timber,
-                    area_m2: None,
                     moisture_pct: 10.0,
                     day,
                     until,
@@ -68,11 +67,10 @@ fn the_scene_reads_the_ledger_on_the_local_clock_of_the_site() {
             assert_eq!(window(&s), (now, now + 1), "lon {lon}, day {day_min}");
             let w = LinkWorld::new(&mut st, &mut link);
             let world = place_fires(&w, site, window(&s).0).contains_key(&s.place);
-            let port = port_at(&mut s, pid(1), &PortCall::default());
-            assert_eq!(
-                port.data["quake"], 1.0,
-                "the quake of this minute is in effect"
-            );
+            let ledger = |s: &Scene| s.hazards.ledger.clone().unwrap();
+            let here = hz::burning_at(&ledger(&s), s.place, window(&s).0);
+            let now_on = hz::events_between(&ledger(&s), window(&s).0, window(&s).1).len();
+            assert_eq!(now_on, 1, "the quake of this minute is in effect");
             let quakes = harm_step(&mut s)
                 .iter()
                 .filter(|e| matches!(e.kind, SceneEventKind::Hazard { .. }))
@@ -80,17 +78,17 @@ fn the_scene_reads_the_ledger_on_the_local_clock_of_the_site() {
             assert_eq!(quakes, 1, "the quake of this minute is announced");
             // the window moves with the scene clock
             s.minute += 61;
-            let later = port_at(&mut s, pid(1), &PortCall::default()).data["burning"];
-            (port.data["burning"], world, later)
+            let later = hz::burning_at(&ledger(&s), s.place, window(&s).0);
+            (here, world, later)
         };
         assert_eq!(
             run(now + 60),
-            (1.0, true, 0.0),
+            (true, true, false),
             "lon {lon}, day {day_min}: burns for another hour"
         );
         assert_eq!(
             run(now - 180),
-            (0.0, false, 0.0),
+            (false, false, false),
             "lon {lon}, day {day_min}: out for three hours"
         );
     }
@@ -1131,7 +1129,12 @@ fn a_running_event_does_not_frighten_again_when_another_starts() {
         add(&mut s, 1, 5.0, 5.0);
         begin(&mut s, &mut st, &mut link);
         let w = window(&s);
-        assert_eq!(events_between(&s, w.0, w.1).len(), 2, "both are in effect");
+        let ledger = s.hazards.ledger.as_ref().unwrap();
+        assert_eq!(
+            hz::events_between(ledger, w.0, w.1).len(),
+            2,
+            "both are in effect"
+        );
         harm_step(&mut s);
         assert!(
             s.hazards.applied.contains_key("tsunami.d0.0"),
@@ -1225,12 +1228,10 @@ fn thunder_is_heard_in_its_hour() {
     }
 }
 
-/// Review pass 1 (spec-mind-perc:F4): a scene that opens in a house a hazard set on fire: its
-/// burns are recorded, each degree once with its own minute, and end in the stored fear, that of
-/// the worst one. A burn in a place whose hazard fire is already out comes from another fire and
-/// is not a hazard's.
+/// Review pass 1 (spec-mind-perc:F4): the burns of a scene are noted, each degree once with its own minute, and end in
+/// the stored fear, that of the worst one, whatever fire they come from.
 #[test]
-fn a_burn_in_a_hazard_fire_leaves_stored_fear() {
+fn a_burn_leaves_stored_fear() {
     let or = we_sim::WorldOracles::bare();
     let morale = &or.mind.morale;
     let run = |until: i64, state: FearState| {
@@ -1244,7 +1245,6 @@ fn a_burn_in_a_hazard_fire_leaves_stored_fear() {
         let a = add(&mut s, who.0, 3.0, 3.0);
         let row = hz::BurningPlace {
             fuel: we_hazards::physics::sky::Fuel::Timber,
-            area_m2: None,
             moisture_pct: 10.0,
             day: 0,
             until,
@@ -1300,8 +1300,8 @@ fn a_burn_in_a_hazard_fire_leaves_stored_fear() {
     // the scene ends 10 min after the third degree
     let calm = |x: f64| we_mind::mind::morale::calm(x, 10, morale);
     assert_eq!(run(60, FearState::Steady), (rows.clone(), calm(burn(3))));
-    assert_eq!(run(60, FearState::Panic), (rows, calm(90.0)));
-    assert_eq!(run(-60, FearState::Panic), (vec![], 0.0));
+    assert_eq!(run(60, FearState::Panic), (rows.clone(), calm(90.0)));
+    assert_eq!(run(-60, FearState::Panic), (rows, calm(90.0)));
 }
 
 /// One missing input is one gap, whether scene start or the strike notes it.
@@ -1815,7 +1815,10 @@ fn the_water_of_a_scene_is_that_of_its_place() {
         (s.site, s.place) = (Some(SITE), place);
         let a = add(&mut s, who.0, 3.0, 3.0);
         begin(&mut s, &mut st, &mut link);
-        s.hazards.settle = Some(SceneSettle { settle_km: 1.0 });
+        s.hazards.settle = Some(SceneSettle {
+            settle_km: 1.0,
+            params: hz::HazardParams::default(),
+        });
         let evs = harm_step(&mut s);
         let shaken = evs.iter().any(|e| {
             matches!(
@@ -1888,8 +1891,9 @@ fn the_fire_in_the_scene() {
                 .filter_map(|a| a.person())
                 .collect::<BTreeSet<_>>()
         );
-        let port = port_at(&mut s, who[0], &PortCall::default());
-        assert_eq!((port.data["burning"], port.data["damage"]), (1.0, 4.0));
+        let ledger = s.hazards.ledger.as_ref().unwrap();
+        assert!(hz::burning_at(ledger, s.place, window(&s).0));
+        assert_eq!(hz::damage_of(ledger, s.place).map(|d| d.level), Some(4));
         let wounds = |s: &Scene| who.map(|a| s.actors[&a].sheet.wounds.len());
         let before = (wounds(&s), s.effects.len());
         s.advance_clock();

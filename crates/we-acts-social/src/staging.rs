@@ -154,6 +154,24 @@ impl Staged {
         }
     }
 
+    /// \[NEW\] The typed engine makes the outcome. False = it leaves the act to another (`delegate`), and the class table
+    /// does it.
+    pub fn makes_outcome(&self) -> bool {
+        match self {
+            Staged::Violence { f, x, .. } => crate::violence::judge(f, x).delegate.is_none(),
+            Staged::Motion { f, .. } => crate::motion::class(f.cls).delegate.is_empty(),
+            Staged::Knowledge { f, x, .. } => crate::knowledge::judge(f, x).delegate.is_none(),
+            Staged::Things { f, x, .. } => crate::things::judge(f, x).delegate.is_none(),
+            // The words of a promise are said by the steps of its plan; the deed owed is the family's row.
+            Staged::Talk { f, .. } => {
+                f.cls == crate::talk::TCls::Promise || crate::talk::class(f.cls).delegate.is_none()
+            }
+            Staged::Paf { f, .. } => {
+                crate::paf::class(&f.cls).is_some_and(|c| c.delegate.is_none())
+            }
+        }
+    }
+
     /// \[NEW\] The check the typed judge asks for (things: the hand of a thief).
     pub fn check(&self) -> Option<(SkillId, Difficulty)> {
         let Staged::Things { f, x, .. } = self else {
@@ -478,8 +496,7 @@ mod tests {
     use crate::family::SocialFamily;
     use crate::tests::Hands;
     use we_acts::{
-        entity, ActEffect, ActsStore, AttemptCtx, AttemptReport, Families, FixedRoller, JudgeRules,
-        Rolled,
+        entity, ActEffect, ActsStore, AttemptCtx, AttemptReport, Families, FixedRoller, Rolled,
     };
     use we_contracts::acts::{ActFrame, RoleFill};
     use we_contracts::keys::DoorId;
@@ -554,7 +571,6 @@ mod tests {
         let ctx = AttemptCtx {
             cat: &cat,
             families: &families,
-            rules: JudgeRules::default(),
             now: Instant::at_minute(100),
             step_s: None,
             roller: &roller,

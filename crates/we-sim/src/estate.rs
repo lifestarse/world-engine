@@ -328,7 +328,7 @@ fn settle_estate(
     with_goods: bool,
     at: Instant,
 ) -> Vec<SimEvent> {
-    let planned = estate_batch(st, dead, heir, with_goods);
+    let planned = estate_batch(st, dead, heir, with_goods, at);
     let (store, fx) = match planned {
         Ok(x) => x,
         Err(e) => {
@@ -374,6 +374,7 @@ fn estate_batch(
     dead: PersonId,
     heir: Party,
     with_goods: bool,
+    at: Instant,
 ) -> MindResult<(ObligationStore, Vec<Effect>)> {
     let mut store = st.obligations.clone();
     let mut fx: Vec<Effect> = Vec::new();
@@ -462,7 +463,7 @@ fn estate_batch(
         });
     }
     if with_goods {
-        fx.extend(rest_of_goods(st, dead, heir, &stock, &taken));
+        fx.extend(rest_of_goods(st, dead, heir, &stock, &taken, at));
     }
     fx.extend(owned_fx(st, dead, heir, &taken));
     Ok((store, fx))
@@ -543,6 +544,7 @@ fn rest_of_goods(
     heir: Party,
     stock: &Stock,
     taken: &BTreeSet<ItemId>,
+    at: Instant,
 ) -> Vec<Effect> {
     let me = ActorId::Person(dead);
     let to = match person_of(heir) {
@@ -550,9 +552,7 @@ fn rest_of_goods(
             slot: PersonSlot::Bag,
             holder,
         }),
-        None => st
-            .whereabouts
-            .place_of(me)
+        None => crate::agents::where_at(st, dead, at)
             .or_else(|| {
                 crate::remains::remains_of(st, dead).and_then(|item| st.items.place_of(item))
             })
@@ -646,7 +646,7 @@ pub fn hand_over(
         };
     }
     let none = BTreeSet::new();
-    let mut fx = rest_of_goods(st, dead, heir, &stock, &none);
+    let mut fx = rest_of_goods(st, dead, heir, &stock, &none, at);
     fx.extend(owned_fx(st, dead, heir, &none));
     out.extend(commit(st, or, dead, &fx, at).0);
     if let Some(d) = st.open_deaths.get_mut(&dead) {
@@ -657,29 +657,24 @@ pub fn hand_over(
     out
 }
 
-/// Who is at the place where he dies, awake and able to see him, knows it at once. Where nobody knows the light, it is
+/// Who is at the place where he dies, awake, and takes him in (`senses::notice`), knows it at once. Where nobody knows the light, it is
 /// taken to be enough.
 fn witness(st: &mut WorldState, or: &WorldOracles, dead: PersonId, at: Instant) -> Vec<SimEvent> {
     let me = ActorId::Person(dead);
     let (Some(place), Some(site)) = (
-        st.whereabouts.place_of(me),
+        crate::agents::where_at(st, dead, at),
         st.people.get(dead).map(|p| p.core.site),
     ) else {
         return Vec::new();
     };
-    if crate::sky::lux_in(st, or, site, Some(place), at)
-        .is_some_and(|l| we_perception::senses::light::acuity(l, 1.0, 1.0).is_none())
-    {
-        return Vec::new();
-    }
-    let here: Vec<PersonId> = st
-        .whereabouts
-        .who_at(place)
+    let lux = crate::sky::light_in(st, or, site, Some(place), at);
+    let here: Vec<PersonId> = crate::agents::people_at(st, place, at)
         .into_iter()
-        .filter(|a| *a != me && !st.hidden_from(me, *a))
-        .filter_map(|a| a.person())
+        .filter(|p| *p != dead && !st.hidden_from(me, ActorId::Person(*p)))
         .filter(|p| {
-            st.people.get(*p).is_some_and(|x| x.core.alive) && crate::contacts::awake_at(st, *p, at)
+            crate::senses::view_of(st, or, *p, place, at).is_some_and(|v| {
+                lux.is_none() || crate::senses::notice(st, or, &v, lux, dead, true).any()
+            })
         })
         .collect();
     let mut out = Vec::new();

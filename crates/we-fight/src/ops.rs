@@ -77,7 +77,16 @@ pub struct Ev {
 impl Ev {
     pub fn new(code: Code, moment: u32) -> Ev {
         Ev {
-            event: FightEvent { code: code.code_key(), actor: None, target: None, forced: false, part: None, sound: None, moment, data: SimpleValue::NULL },
+            event: FightEvent {
+                code: code.code_key(),
+                actor: None,
+                target: None,
+                forced: false,
+                part: None,
+                sound: None,
+                moment,
+                data: SimpleValue::NULL,
+            },
             ops: Vec::new(),
         }
     }
@@ -145,12 +154,19 @@ fn status_set(st: &mut FightState, a: ActorId, s: FightStatus, on: bool) {
 }
 
 /// A hold that is no longer in 'st.grabbed' ends: with no other body hold left on its target, the target
-/// loses the Grabbed status (requests/we-fight.md 1) and the sheet condition with it.
+/// loses the Grabbed and Captive status (requests/we-fight.md 1) and the sheet condition with them.
 fn hold_ended(st: &mut FightState, g: &Grab, p: &dyn FightPorts) {
-    if g.what != GrabWhat::Body || st.grabbed.values().any(|o| o.target == g.target && o.what == GrabWhat::Body) {
+    if g.what != GrabWhat::Body
+        || st
+            .grabbed
+            .values()
+            .any(|o| o.target == g.target && o.what == GrabWhat::Body)
+    {
         return;
     }
     status_set(st, g.target, FightStatus::Grabbed, false);
+    // whom nobody holds is nobody's captive
+    status_set(st, g.target, FightStatus::Captive, false);
     if let Some(s) = st.bodies.get_mut(&g.target) {
         p.remove_condition(s, &ck(cond::GRABBED));
     }
@@ -218,7 +234,11 @@ pub fn apply_op(st: &mut FightState, o: &Op, p: &dyn FightPorts) {
             take_item_from_everyone(st, *i);
             match holder {
                 Some(h) => {
-                    let g = st.gear.entry(*h).or_insert_with(|| Gear { hands: vec![None, None], worn: vec![], carried: vec![] });
+                    let g = st.gear.entry(*h).or_insert_with(|| Gear {
+                        hands: vec![None, None],
+                        worn: vec![],
+                        carried: vec![],
+                    });
                     if let Some(slot) = g.hands.iter_mut().find(|s| s.is_none()) {
                         *slot = Some(*i);
                     } else {
@@ -287,13 +307,24 @@ mod tests {
 
     /// Persons 1, 2 and 3 within reach of each other: 1 on one side, 2 and 3 on the other.
     fn three() -> FightState {
-        fight_state(&[(p(1), Xy::new(0.0, 0.0), SideId(1)), (p(2), Xy::new(0.5, 0.0), SideId(2)), (p(3), Xy::new(0.0, 0.5), SideId(2))])
+        fight_state(&[
+            (p(1), Xy::new(0.0, 0.0), SideId(1)),
+            (p(2), Xy::new(0.5, 0.0), SideId(2)),
+            (p(3), Xy::new(0.0, 0.5), SideId(2)),
+        ])
     }
 
     /// The ops of a body grab, as the grapple makes them.
     fn grab(holder: u64, target: u64) -> [Op; 3] {
         [
-            Op::Grab(p(holder), Grab { target: p(target), what: GrabWhat::Body, item: None }),
+            Op::Grab(
+                p(holder),
+                Grab {
+                    target: p(target),
+                    what: GrabWhat::Body,
+                    item: None,
+                },
+            ),
             Op::Cond(p(target), ck(cond::GRABBED), true, None),
             Op::Status(p(target), FightStatus::Grabbed, true),
         ]
@@ -301,7 +332,10 @@ mod tests {
 
     /// Whether the target is marked as held: (status, sheet condition).
     fn marks(st: &FightState, n: u64) -> (bool, bool) {
-        (st.has_status(p(n), FightStatus::Grabbed), st.bodies[&p(n)].conditions.contains_key(&ck(cond::GRABBED)))
+        (
+            st.has_status(p(n), FightStatus::Grabbed),
+            st.bodies[&p(n)].conditions.contains_key(&ck(cond::GRABBED)),
+        )
     }
 
     #[test]
@@ -324,7 +358,10 @@ mod tests {
         apply(&mut st, &grab(1, 2), &ports);
         apply(&mut st, &grab(1, 3), &ports);
         assert_eq!(st.grabbed[&p(1)].target, p(3));
-        assert_eq!((marks(&st, 2), marks(&st, 3)), ((false, false), (true, true)));
+        assert_eq!(
+            (marks(&st, 2), marks(&st, 3)),
+            ((false, false), (true, true))
+        );
         assert!(!held(&st, p(2)) && held(&st, p(3)));
         // grabbing the same body again frees nobody, whatever ops follow
         apply(&mut st, &grab(1, 3)[..1], &ports);
@@ -339,7 +376,10 @@ mod tests {
         apply(&mut st, &grab(1, 3), &ports);
         apply(&mut st, &[Op::Release(p(1), p(2))], &ports);
         assert_eq!(st.grabbed.get(&p(1)).map(|g| g.target), Some(p(3)));
-        assert_eq!((marks(&st, 2), marks(&st, 3)), ((false, false), (true, true)));
+        assert_eq!(
+            (marks(&st, 2), marks(&st, 3)),
+            ((false, false), (true, true))
+        );
     }
 
     #[test]
@@ -349,42 +389,91 @@ mod tests {
         let ports = StubPorts::default();
         let mut st = three();
         apply(&mut st, &grab(1, 2), &ports);
-        let mv = Move { actor: p(1), key: MoveKind::Grab.move_key(), target: Some(TargetRef::Actor(p(3))), target_kind: TargetKind::Enemy };
+        let mv = Move {
+            actor: p(1),
+            key: MoveKind::Grab.move_key(),
+            target: Some(TargetRef::Actor(p(3))),
+            target_kind: TargetKind::Enemy,
+        };
         let moves: BTreeMap<ActorId, Move> = [(p(1), mv)].into_iter().collect();
         let (mut grab_first, mut escape_first) = (0, 0);
         for seed in 0..64 {
             let ctx = FightCtx::new(Stream::root(WorldSeed(seed)), 3.0);
             let r = resolve_moment(&st, &moves, &ctx, &ports).expect("resolves");
             let at = |c: Code| r.events.iter().position(|e| e.code.as_str() == c.key());
-            let (Some(g), Some(f)) = (at(Code::Grabbed), at(Code::Released)) else { panic!("seed {seed}: {:?}", r.events) };
+            let (Some(g), Some(f)) = (at(Code::Grabbed), at(Code::Released)) else {
+                panic!("seed {seed}: {:?}", r.events)
+            };
             if g < f {
                 grab_first += 1;
             } else {
                 escape_first += 1;
             }
-            assert_eq!(r.state.grabbed.get(&p(1)).map(|g| g.target), Some(p(3)), "seed {seed}");
-            assert_eq!((marks(&r.state, 2), marks(&r.state, 3)), ((false, false), (true, true)), "seed {seed}");
-            assert!(r.effects.contains(&Effect::Grab { who: p(1), target: p(3), on: true }), "seed {seed}");
+            assert_eq!(
+                r.state.grabbed.get(&p(1)).map(|g| g.target),
+                Some(p(3)),
+                "seed {seed}"
+            );
+            assert_eq!(
+                (marks(&r.state, 2), marks(&r.state, 3)),
+                ((false, false), (true, true)),
+                "seed {seed}"
+            );
+            assert!(
+                r.effects.contains(&Effect::Grab {
+                    who: p(1),
+                    target: p(3),
+                    on: true
+                }),
+                "seed {seed}"
+            );
             // the world hears once that 2 is free, and never that 3 is
-            let freed: Vec<ActorId> = r.effects.iter().filter_map(|e| if let Effect::Grab { target, on: false, .. } = e { Some(*target) } else { None }).collect();
+            let freed: Vec<ActorId> = r
+                .effects
+                .iter()
+                .filter_map(|e| {
+                    if let Effect::Grab {
+                        target, on: false, ..
+                    } = e
+                    {
+                        Some(*target)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
             assert_eq!(freed, vec![p(2)], "seed {seed}: {:?}", r.effects);
         }
-        assert!(grab_first > 0 && escape_first > 0, "both orders: {grab_first} and {escape_first}");
+        assert!(
+            grab_first > 0 && escape_first > 0,
+            "both orders: {grab_first} and {escape_first}"
+        );
     }
 
     #[test]
     fn numb_hands_free_the_captive() {
         let mut ports = StubPorts::default();
-        ports.env_events.insert(p(1), vec![BodyEnvEventKind::HandsNumb]);
+        ports
+            .env_events
+            .insert(p(1), vec![BodyEnvEventKind::HandsNumb]);
         // the captive has no strength to break free by itself
         ports.grip_kg.insert(p(2), 0.0);
         let mut st = three();
         apply(&mut st, &grab(1, 2), &ports);
-        let keep = Move { actor: p(1), key: MoveKind::Keep.move_key(), target: Some(TargetRef::Actor(p(2))), target_kind: TargetKind::Enemy };
+        let keep = Move {
+            actor: p(1),
+            key: MoveKind::Keep.move_key(),
+            target: Some(TargetRef::Actor(p(2))),
+            target_kind: TargetKind::Enemy,
+        };
         let ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
-        let r = resolve_moment(&st, &[(p(1), keep)].into_iter().collect(), &ctx, &ports).expect("resolves");
+        let r = resolve_moment(&st, &[(p(1), keep)].into_iter().collect(), &ctx, &ports)
+            .expect("resolves");
         let codes: Vec<&str> = r.events.iter().map(|e| e.code.as_str()).collect();
-        assert!(codes.contains(&Code::HandsNumb.key()) && !codes.contains(&Code::Released.key()), "numb hands let go, not an escape: {codes:?}");
+        assert!(
+            codes.contains(&Code::HandsNumb.key()) && !codes.contains(&Code::Released.key()),
+            "numb hands let go, not an escape: {codes:?}"
+        );
         assert!(r.state.grabbed.is_empty());
         assert_eq!(marks(&r.state, 2), (false, false));
         assert!(!held(&r.state, p(2)));

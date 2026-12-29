@@ -27,6 +27,8 @@ pub enum GateReason {
     Species,
     Held,
     NoFormation,
+    /// \[NEW\] The legs do not carry him.
+    Legs,
     UnknownMove,
 }
 
@@ -42,6 +44,7 @@ impl GateReason {
             GateReason::Species => "species",
             GateReason::Held => "held",
             GateReason::NoFormation => "no_formation",
+            GateReason::Legs => "legs",
             GateReason::UnknownMove => "unknown_move",
         }
     }
@@ -107,6 +110,9 @@ pub fn gate(cx: &Cx, st: &FightState, a: ActorId, k: MoveKind) -> Result<(), Gat
     }
     if (e.needs.footing || e.needs.upright) && lying {
         return Err(GateReason::Prone);
+    }
+    if k == MoveKind::Stand && legs_fail(st, a) {
+        return Err(GateReason::Legs);
     }
     if e.needs.water && in_water(cx, st, a).is_none() {
         return Err(GateReason::NotInWater);

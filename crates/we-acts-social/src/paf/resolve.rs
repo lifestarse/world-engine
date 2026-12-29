@@ -190,6 +190,25 @@ impl PResult {
     }
 }
 
+/// What a step of the plan does with a thing or with the body of who does it: a thing laid down where the act names, put on or
+/// carried off, the posture the act is done in. A body brought to its rest is the rite's.
+fn step_row(step: &PStep, f: &PafFrame, x: &PafFacts) -> Option<SocEffect> {
+    let role = |i: usize| step.roles.get(i).and_then(|r| f.role(*r, x));
+    let thing = || role(0).filter(|e| matches!(e, Ent::Item(_)));
+    let me = Ent::Actor(f.actor);
+    let put = |item: Ent, to: Ent, slot: Option<&str>| SocEffect::Item { item, from: None, to, slot: slot.map(Into::into) };
+    match step.prim {
+        Prim::Place | Prim::Throw => {
+            let to = role(1).filter(|e| matches!(e, Ent::Item(_) | Ent::Place(_)))?;
+            Some(put(thing()?, to, None))
+        }
+        Prim::Wear => Some(put(thing()?, me, Some("worn"))),
+        Prim::Carry if step.roles.len() == 1 => Some(put(thing()?, me, Some("hand"))),
+        Prim::Posture => Some(SocEffect::Posture { who: f.actor, to: we_contracts::scales::Posture::from_key(f.manner.as_deref()?)? }),
+        _ => None,
+    }
+}
+
 /// Resolve an act: judge, roll through the physics port, graded fx.
 pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> PResult {
     let Some(c) = class(&f.cls) else { return PResult::refused(PReason::Unknown, 0.0) };
@@ -304,6 +323,9 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
         }
     }
     let done = !matches!(grade, Grade::Fail | Grade::Lose);
+    if done {
+        eff.extend(plan_of(c, f, x).iter().filter_map(|step| step_row(step, f, x)));
+    }
     // Uses consumed when done or spoilt.
     if done || grade == Grade::Spoil {
         for (role, n) in &c.uses {
@@ -329,7 +351,22 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
             traces.push(Trace { place: x.place_id, kind: t, on: None, by: f.actor, fade_min, strength: 0.5, meaning: None });
         }
     }
-    let quals = society_of(c, f, x, state);
+    let mut quals = society_of(c, f, x, state);
+    // What he used up or took away of another's is a theft, whatever the class is called. A stake that is won, or goes back to
+    // him it was taken from, is none.
+    for e in eff.iter().filter(|_| grade != Grade::Win) {
+        let (thing, to) = match e {
+            SocEffect::Fx { who, what, .. } if what == "used" => (who, None),
+            SocEffect::Item { item, to, .. } => (item, Some(to)),
+            _ => continue,
+        };
+        let Some(owner) = x.owners.get(thing).filter(|o| **o != f.actor) else { continue };
+        let victim = Some(Ent::Actor(*owner));
+        let told = |q: &PQual| q.event.as_ref().is_some_and(|l| l.kind == Offence::Stole && l.victim == victim);
+        if to != victim.as_ref() && !quals.iter().any(told) {
+            quals.push(PQual { key: "foreign_thing".into(), event: Some(LawEvent::new(Offence::Stole, f.actor, victim)) });
+        }
+    }
     PResult {
         done: Some(done),
         reason: None,

@@ -64,13 +64,29 @@ pub enum Stage {
 pub fn stage_of(need: &str) -> Stage {
     match need {
         "able" | "hands" | "ability" | "breath" | "load_ok" => Stage::Body,
-        "fuel" | "flame_source" | "fire_carrier" | "patient_held_or_near" | "fireproof_container" | "water_in_container" | "lit_light_held" | "container" | "bail_or_dig" | "ice_tool" | "snow_or_ice_at_hand" => Stage::Things,
+        "fuel"
+        | "flame_source"
+        | "fire_carrier"
+        | "patient_held_or_near"
+        | "fireproof_container"
+        | "water_in_container"
+        | "lit_light_held"
+        | "container"
+        | "bail_or_dig"
+        | "ice_tool"
+        | "snow_or_ice_at_hand" => Stage::Things,
         _ => Stage::Place,
     }
 }
 
 /// Refusals learned only by trying (the attempt's time is spent).
-pub const ATTEMPT: &[&str] = &["not_diggable", "no_air", "nothing_to_break", "too_heavy", "no_breath"];
+pub const ATTEMPT: &[&str] = &[
+    "not_diggable",
+    "no_air",
+    "nothing_to_break",
+    "too_heavy",
+    "no_breath",
+];
 
 /// A perceived item.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,11 +112,29 @@ impl ElItem {
     pub fn of(id: EntityId, spec: &str, kind: Option<&str>, kg: f64) -> ElItem {
         let w = &data().world;
         let mut tags: BTreeSet<String> = w.tags.get(spec).into_iter().flatten().cloned().collect();
-        tags.extend(kind.and_then(|k| w.kind_tags.get(k)).into_iter().flatten().cloned());
+        tags.extend(
+            kind.and_then(|k| w.kind_tags.get(k))
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
         if spec.contains("torch") {
             tags.insert("torch".into());
         }
-        ElItem { id, spec: spec.into(), kind: kind.map(String::from), tags, kg, lit: false, wet: false, fill_water_kg: None, worn: false, in_hand: false, cap_kg: None, owner: None }
+        ElItem {
+            id,
+            spec: spec.into(),
+            kind: kind.map(String::from),
+            tags,
+            kg,
+            lit: false,
+            wet: false,
+            fill_water_kg: None,
+            worn: false,
+            in_hand: false,
+            cap_kg: None,
+            owner: None,
+        }
     }
     pub fn has(&self, t: &str) -> bool {
         self.tags.contains(t) || (t == "wet" && self.wet)
@@ -118,7 +152,8 @@ impl ElItem {
     }
     /// kg of water one dip of the vessel takes.
     fn dip_kg(&self) -> f64 {
-        self.cap_kg.unwrap_or(if self.kg > 0.0 { self.kg } else { 1.0 })
+        self.cap_kg
+            .unwrap_or(if self.kg > 0.0 { self.kg } else { 1.0 })
     }
 }
 
@@ -162,7 +197,22 @@ pub struct ElEnv {
 
 impl Default for ElEnv {
     fn default() -> ElEnv {
-        ElEnv { indoors: false, air_c: 15.0, wind_ms: 0.0, rain_mm: 0.0, snow_mm: 0.0, lux: None, surface: None, footing: None, snow_we_mm: 0.0, cover: Vec::new(), water: ElWater { wade: "dry".into(), ..ElWater::default() } }
+        ElEnv {
+            indoors: false,
+            air_c: 15.0,
+            wind_ms: 0.0,
+            rain_mm: 0.0,
+            snow_mm: 0.0,
+            lux: None,
+            surface: None,
+            footing: None,
+            snow_we_mm: 0.0,
+            cover: Vec::new(),
+            water: ElWater {
+                wade: "dry".into(),
+                ..ElWater::default()
+            },
+        }
     }
 }
 
@@ -178,7 +228,14 @@ pub struct Abilities {
 }
 
 impl Abilities {
-    pub const HUMAN: Abilities = Abilities { hands: 2, fire: true, dig: true, breath: true, paws: false, hooves: false };
+    pub const HUMAN: Abilities = Abilities {
+        hands: 2,
+        fire: true,
+        dig: true,
+        breath: true,
+        paws: false,
+        hooves: false,
+    };
 }
 
 /// Everything the family reads.
@@ -206,6 +263,8 @@ pub struct ElFacts {
     pub fuel_wet: bool,
     /// An unlit stack that can burn lies at the place: a kindle lights it without new fuel (DECISIONS 45).
     pub laid_fuel: bool,
+    /// The house of the place can be set on fire: it stands, is dry enough and does not burn yet.
+    pub house_burns: bool,
     pub winded: bool,
     pub step_s: f64,
     pub at: Option<EntityId>,
@@ -246,6 +305,7 @@ impl ElFacts {
             hand_factor: 1.0,
             fuel_wet: false,
             laid_fuel: false,
+            house_burns: false,
             winded: false,
             step_s: 60.0,
             at: None,
@@ -263,7 +323,18 @@ impl ElFacts {
         if indoors {
             return BTreeSet::new();
         }
-        w.place_materials.get(kind).into_iter().flatten().chain(surface.and_then(|s| w.surface_materials.get(s)).into_iter().flatten()).cloned().collect()
+        w.place_materials
+            .get(kind)
+            .into_iter()
+            .flatten()
+            .chain(
+                surface
+                    .and_then(|s| w.surface_materials.get(s))
+                    .into_iter()
+                    .flatten(),
+            )
+            .cloned()
+            .collect()
     }
     fn all(&self) -> impl Iterator<Item = &ElItem> {
         self.held.iter().chain(self.near.iter())
@@ -279,7 +350,9 @@ impl ElFacts {
     }
     /// Whether the act takes the actor to another place than the one it starts at.
     fn goes_elsewhere(&self, fr: &ElFrame) -> bool {
-        fr.roles.get("destination").is_some_and(|to| matches!(to, EntityId::Place(_)) && self.at.as_ref() != Some(to))
+        fr.roles
+            .get("destination")
+            .is_some_and(|to| matches!(to, EntityId::Place(_)) && self.at.as_ref() != Some(to))
     }
     /// Whose the place is where the actor ends up: the destination when it is another place, else the place of the act.
     fn entered_owner(&self, fr: &ElFrame) -> Option<ActorId> {
@@ -294,7 +367,11 @@ impl ElFacts {
         if self.goes_elsewhere(fr) {
             self.dest_cover == Some(true)
         } else {
-            gives_cover(self.env.indoors, !self.env.cover.is_empty(), &self.materials)
+            gives_cover(
+                self.env.indoors,
+                !self.env.cover.is_empty(),
+                &self.materials,
+            )
         }
     }
     fn held_tag(&self, t: &str) -> bool {
@@ -304,10 +381,16 @@ impl ElFacts {
         self.all().any(|i| i.has(t))
     }
     fn lit_within(&self, m: f64) -> bool {
-        self.fires.iter().any(|f| f.lit && f.dist_m.is_some_and(|d| d <= m))
+        self.fires
+            .iter()
+            .any(|f| f.lit && f.dist_m.is_some_and(|d| d <= m))
     }
     fn deep(&self) -> bool {
-        data().world.thresholds.deep_wades.contains(&self.env.water.wade)
+        data()
+            .world
+            .thresholds
+            .deep_wades
+            .contains(&self.env.water.wade)
     }
     fn can_move_to_fire(&self) -> bool {
         !self.pinned && !self.deep()
@@ -438,7 +521,12 @@ mod trace_tests {
     use super::*;
     use we_core::id::{ActorId, PersonId};
 
-    const GRADES: [ElGrade; 4] = [ElGrade::Full, ElGrade::Partial, ElGrade::Spoil, ElGrade::Injury];
+    const GRADES: [ElGrade; 4] = [
+        ElGrade::Full,
+        ElGrade::Partial,
+        ElGrade::Spoil,
+        ElGrade::Injury,
+    ];
 
     #[test]
     fn every_trace_of_every_grade_has_a_row_with_a_sense() {
@@ -446,8 +534,14 @@ mod trace_tests {
         let f = ElFacts::human(ActorId::Person(PersonId(1)));
         for (id, c) in &d.classes {
             for g in GRADES {
-                let left = traces_left(&d.world.traces, c, g, &f).unwrap_or_else(|e| panic!("{id} {}: {e}", g.key()));
-                assert_eq!(left.len(), c.traces.get(g.key()).map_or(0, Vec::len), "{id} {}", g.key());
+                let left = traces_left(&d.world.traces, c, g, &f)
+                    .unwrap_or_else(|e| panic!("{id} {}: {e}", g.key()));
+                assert_eq!(
+                    left.len(),
+                    c.traces.get(g.key()).map_or(0, Vec::len),
+                    "{id} {}",
+                    g.key()
+                );
             }
         }
     }
@@ -457,9 +551,17 @@ mod trace_tests {
         let d = data();
         let f = ElFacts::human(ActorId::Person(PersonId(1)));
         // burnt_smell is left by no full grade, so the family build never reads its row
-        let has = |c: &ElClass, g: ElGrade| c.traces.get(g.key()).is_some_and(|ts| ts.iter().any(|t| t == "burnt_smell"));
+        let has = |c: &ElClass, g: ElGrade| {
+            c.traces
+                .get(g.key())
+                .is_some_and(|ts| ts.iter().any(|t| t == "burnt_smell"))
+        };
         assert!(!d.classes.values().any(|c| has(c, ElGrade::Full)));
-        let (c, g) = d.classes.values().find_map(|c| GRADES.into_iter().find(|g| has(c, *g)).map(|g| (c, g))).expect("a class that leaves burnt_smell");
+        let (c, g) = d
+            .classes
+            .values()
+            .find_map(|c| GRADES.into_iter().find(|g| has(c, *g)).map(|g| (c, g)))
+            .expect("a class that leaves burnt_smell");
         let good = traces_left(&d.world.traces, c, g, &f).unwrap();
         assert!(good.iter().any(|e| matches!(e, MatEffect::Trace { kind, sense: Sense::Smell, .. } if kind == "burnt_smell")), "{good:?}");
 

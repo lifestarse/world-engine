@@ -20,7 +20,7 @@ use we_contracts::scales::{
 use we_contracts::simple::SimpleValue;
 use we_contracts::world_acts::{HookResult, NO_ENGINE};
 use we_core::id::{ActorId, PersonId};
-use we_core::time::Span;
+use we_core::time::{Instant, Span};
 use we_core::units::Money;
 
 /// Ethanol of one drink when the request names none \[NEW\] \[unverified\]: 14 g (a US standard drink).
@@ -100,10 +100,8 @@ pub fn holds_key(st: &WorldState, or: &WorldOracles, me: ActorId, d: DoorId) -> 
 }
 
 /// \[NEW\] Can `me` work the lock of `d`: with a key, or from inside, where a bolt needs none.
-pub fn has_key(st: &WorldState, or: &WorldOracles, me: ActorId, d: DoorId) -> bool {
-    st.whereabouts
-        .place_of(me)
-        .is_some_and(|h| crate::marks::door_of(h) == d)
+pub fn has_key(st: &WorldState, or: &WorldOracles, me: ActorId, d: DoorId, at: Instant) -> bool {
+    crate::agents::actor_at(st, me, at).is_some_and(|h| crate::marks::door_of(h) == d)
         || holds_key(st, or, me, d)
 }
 
@@ -116,13 +114,14 @@ pub fn door_result(
     me: ActorId,
     d: DoorId,
     verb: &str,
+    at: Instant,
 ) -> Result<DoorState, &'static str> {
     let now = st.marks.door_now(d);
     let to = match verb {
         "open" if now == DoorState::Locked => return Err("door.locked"),
         "open" | "break" => DoorState::Open,
         "close" => DoorState::Closed,
-        "lock" | "unlock" if !has_key(st, or, me, d) => return Err("door.no_key"),
+        "lock" | "unlock" if !has_key(st, or, me, d, at) => return Err("door.no_key"),
         "lock" if now == DoorState::Open => return Err("door.open"),
         "lock" => DoorState::Locked,
         "unlock" if now != DoorState::Locked => return Err("door.not_locked"),
@@ -171,6 +170,77 @@ fn can_take(
     }
 }
 
+/// \[NEW\] The verbs of `item_act` that would do something with this thing now, by the law of that port: what a menu may offer
+/// of it.
+pub fn thing_verbs(
+    st: &WorldState,
+    or: &WorldOracles,
+    me: ActorId,
+    item: we_core::id::ItemId,
+    at: we_core::time::Instant,
+) -> Vec<&'static str> {
+    let Some(it) = st.items.get(item) else {
+        return Vec::new();
+    };
+    let root = st.items.root(&it.at);
+    let held = matches!(root, Some(ItemAt::Person { holder, .. }) if *holder == me);
+    let here = crate::agents::actor_at(st, me, at);
+    let lies_here =
+        matches!(root, Some(ItemAt::Place { holder, .. }) if here.is_none_or(|h| h == *holder));
+    let grips = || can_take(st, or, me, item, at).is_ok();
+    let inside = matches!(it.at, ItemAt::In { .. });
+    if lies_here || held && inside {
+        let dry = it.spec.as_str() != crate::vessel::WATER;
+        return if dry && grips() {
+            vec!["take"]
+        } else {
+            Vec::new()
+        };
+    }
+    let ItemAt::Person { slot, holder } = &it.at else {
+        return Vec::new();
+    };
+    if *holder != me {
+        return Vec::new();
+    }
+    let own = crate::gear::spec(it.spec.as_str()).map(|s| crate::gear::item_slot(s).0);
+    let mut out = Vec::new();
+    match slot {
+        PersonSlot::Worn if grips() => out.push("take_off"),
+        PersonSlot::Worn => {}
+        PersonSlot::Hand => {
+            if own == Some(PersonSlot::Worn) {
+                out.push("put_on");
+            }
+            let bag = matches!(
+                own,
+                None | Some(PersonSlot::Worn | PersonSlot::Hand | PersonSlot::Bag)
+            );
+            if !(bag && matches!(it.size, ItemSize::Large | ItemSize::Huge)) {
+                out.push("stow");
+            }
+        }
+        _ if grips() => out.push("draw"),
+        _ => {}
+    }
+    if here.is_some() && *slot != PersonSlot::Worn {
+        out.push("put");
+    }
+    out
+}
+
+/// \[NEW\] Whether `local_port` does anything for a port: a verb of any other could outside a scene only be refused, so no
+/// menu shows it. A test holds the two together.
+pub fn carries_out(port: &str, fixed: &str) -> bool {
+    match port {
+        "arena.posture" => matches!(fixed, "kneel" | "sit" | "stand" | "lie"),
+        "door_act" => matches!(fixed, "open" | "close" | "lock" | "unlock" | "break"),
+        "signal" | "aid" | "intox.drink" | "text.read" | "text.write" | "fight.resolve"
+        | "obligations.add" | "obligations.pay" | "item_act" => true,
+        _ => false,
+    }
+}
+
 /// The built-in handler of a port, or None when the port belongs to an upper crate.
 pub fn local_port(
     st: &mut WorldState,
@@ -214,7 +284,7 @@ pub fn local_port(
             if call.fixed == "break" && rolled_fail(call) {
                 return Some(fail("door.holds"));
             }
-            let to = match door_result(st, or, me, d, call.fixed) {
+            let to = match door_result(st, or, me, d, call.fixed, call.start) {
                 Ok(to) => to,
                 Err(code) => return Some(fail(code)),
             };
@@ -237,7 +307,7 @@ pub fn local_port(
             if !alive(st, who) {
                 return Some(fail("aid.no_patient"));
             }
-            if !same_place_or_self(st, me, who) {
+            if !same_place_or_self(st, me, who, call.start) {
                 return Some(fail("aid.no_reach"));
             }
             // He lays the legs of the unconscious up and stays with him: no wound is needed for that.
@@ -264,7 +334,7 @@ pub fn local_port(
             }
             let wound = named
                 .map(we_contracts::keys::WoundId)
-                .or_else(|| b.aid_target(kind));
+                .or_else(|| b.aid_target(kind, None));
             let Some(w) = wound else {
                 return Some(fail("aid.no_wound"));
             };
@@ -279,7 +349,7 @@ pub fn local_port(
             }];
             match kind {
                 AidKind::Bandage => {
-                    let Some(bid) = bandage_item_in_reach(st, me, who) else {
+                    let Some(bid) = bandage_item_in_reach(st, me, who, call.start) else {
                         return Some(fail("thing.none"));
                     };
                     fx.push(Effect::ConsumeItem {
@@ -288,7 +358,7 @@ pub fn local_port(
                     });
                 }
                 AidKind::Tourniquet => {
-                    let Some(tid) = tourniquet_item_in_reach(st, me) else {
+                    let Some(tid) = tourniquet_item_in_reach(st, me, call.start) else {
                         return Some(fail("thing.none"));
                     };
                     fx.push(Effect::ConsumeItem {
@@ -308,7 +378,7 @@ pub fn local_port(
             r
         }
         "intox.drink" => {
-            let Some(did) = alcoholic_drink_item(st, or, me) else {
+            let Some(did) = alcoholic_drink_item(st, or, me, call.start) else {
                 return Some(fail("thing.none"));
             };
             let Some(it) = st.items.get(did) else {
@@ -527,6 +597,21 @@ pub fn local_port(
             });
             ok(fx)
         }
+        // He goes through the place he stands at. Who finds nothing has looked all the same.
+        "item_act" if call.fixed == "search" => {
+            let Some(here) = crate::agents::actor_at(st, me, call.start) else {
+                return Some(fail("place.unknown"));
+            };
+            let site = pid.and_then(|p| st.people.get(p)).map(|p| p.core.site);
+            let lux = site
+                .and_then(|s| crate::sky::light_in(st, or, s, Some(here), call.start))
+                .unwrap_or(0.0);
+            let found = crate::search::search_place(st, or, me, here, lux, call.start);
+            if found.items.is_empty() {
+                return Some(fail("search.nothing"));
+            }
+            ok(Vec::new())
+        }
         "item_act" => {
             let Some(item) = thing_of(call.req) else {
                 return Some(fail("item.no_such"));
@@ -537,7 +622,7 @@ pub fn local_port(
             // Where it is in the end: what lies in a bag he carries is on him.
             let root = st.items.root(&it.at).cloned();
             let held = matches!(&root, Some(ItemAt::Person { holder, .. }) if *holder == me);
-            let here = st.whereabouts.place_of(me);
+            let here = crate::agents::actor_at(st, me, call.start);
             let on_me = |slot| ItemAt::Person { slot, holder: me };
             let to = match call.fixed {
                 "take" | "pick_up" => {
@@ -549,9 +634,12 @@ pub fn local_port(
                     if !reached {
                         return Some(fail("item.not_here"));
                     }
+                    // Water is carried in a vessel.
+                    if it.spec.as_str() == crate::vessel::WATER {
+                        return Some(fail("item.cannot_hold"));
+                    }
                     on_me(PersonSlot::Hand)
                 }
-                "search" => return Some(ok(Vec::new())),
                 _ if !held => return Some(fail("item.not_held")),
                 "put" | "throw" | "hide" => match here {
                     Some(h) => ItemAt::Place {
@@ -628,9 +716,9 @@ pub const TOURNIQUET_SPECS: &[&str] = &["tourniquet"];
 /// Portion of an alcoholic drink item drunk at once, kg (the food engine's default drink mass). [unverified: food rule]
 pub const ALCOHOL_PORTION_KG: f64 = 0.25;
 
-fn item_near(st: &WorldState, a: ActorId) -> Vec<we_core::id::ItemId> {
+fn item_near(st: &WorldState, a: ActorId, at: Instant) -> Vec<we_core::id::ItemId> {
     let mut ids: Vec<we_core::id::ItemId> = st.items.on(a).iter().map(|it| it.id).collect();
-    if let Some(p) = st.whereabouts.place_of(a) {
+    if let Some(p) = crate::agents::actor_at(st, a, at) {
         for it in st.items.at_place(p) {
             if !ids.contains(&it.id) {
                 ids.push(it.id);
@@ -641,23 +729,29 @@ fn item_near(st: &WorldState, a: ActorId) -> Vec<we_core::id::ItemId> {
     ids
 }
 
-fn same_place_or_self(st: &WorldState, me: ActorId, who: ActorId) -> bool {
+fn same_place_or_self(st: &WorldState, me: ActorId, who: ActorId, at: Instant) -> bool {
     if me == who {
         return true;
     }
-    match (st.whereabouts.place_of(me), st.whereabouts.place_of(who)) {
+    let here = |a: ActorId| crate::agents::actor_at(st, a, at);
+    match (here(me), here(who)) {
         (Some(a), Some(b)) => a == b,
         _ => false,
     }
 }
 
-/// A bandage item (spec in `BANDAGE_SPECS`, not broken) of the helper or lying at his place.
+/// A bandage item (spec in `BANDAGE_SPECS`, not broken) of the helper or lying at his place, else one of the patient.
 pub fn bandage_item_in_reach(
     st: &WorldState,
     helper: ActorId,
-    _patient: ActorId,
+    patient: ActorId,
+    at: Instant,
 ) -> Option<we_core::id::ItemId> {
-    item_near(st, helper).into_iter().find(|id| {
+    let mut near = item_near(st, helper, at);
+    if patient != helper {
+        near.extend(st.items.on(patient).iter().map(|it| it.id));
+    }
+    near.into_iter().find(|id| {
         st.items.get(*id).is_some_and(|it| {
             it.state != we_contracts::scales::ItemState::Broken
                 && BANDAGE_SPECS.contains(&it.spec.as_str())
@@ -665,13 +759,22 @@ pub fn bandage_item_in_reach(
     })
 }
 
-/// Whether `me` has a bandage in reach (menu filter of the bandage verb).
-pub fn has_bandage_in_reach(st: &WorldState, me: ActorId) -> bool {
-    bandage_item_in_reach(st, me, me).is_some()
+/// \[NEW\] Is there cloth for a dressing `helper` puts on `patient`?
+pub fn bandage_for(st: &WorldState, helper: ActorId, patient: ActorId, at: Instant) -> bool {
+    bandage_item_in_reach(st, helper, patient, at).is_some()
 }
 
-fn tourniquet_item_in_reach(st: &WorldState, me: ActorId) -> Option<we_core::id::ItemId> {
-    item_near(st, me).into_iter().find(|id| {
+/// Whether `me` has a bandage in reach (menu filter of the bandage verb).
+pub fn has_bandage_in_reach(st: &WorldState, me: ActorId, at: Instant) -> bool {
+    bandage_item_in_reach(st, me, me, at).is_some()
+}
+
+fn tourniquet_item_in_reach(
+    st: &WorldState,
+    me: ActorId,
+    at: Instant,
+) -> Option<we_core::id::ItemId> {
+    item_near(st, me, at).into_iter().find(|id| {
         st.items.get(*id).is_some_and(|it| {
             it.state != we_contracts::scales::ItemState::Broken
                 && TOURNIQUET_SPECS.contains(&it.spec.as_str())
@@ -692,8 +795,9 @@ pub fn alcoholic_drink_item(
     st: &WorldState,
     or: &WorldOracles,
     me: ActorId,
+    at: Instant,
 ) -> Option<we_core::id::ItemId> {
-    item_near(st, me).into_iter().find(|id| {
+    item_near(st, me, at).into_iter().find(|id| {
         let Some(it) = st.items.get(*id) else {
             return false;
         };
@@ -710,8 +814,8 @@ pub fn alcoholic_drink_item(
 }
 
 /// Whether `me` has an alcoholic item in reach (menu filter of `drink_alcohol`).
-pub fn has_alcoholic_drink(st: &WorldState, or: &WorldOracles, me: ActorId) -> bool {
-    alcoholic_drink_item(st, or, me).is_some()
+pub fn has_alcoholic_drink(st: &WorldState, or: &WorldOracles, me: ActorId, at: Instant) -> bool {
+    alcoholic_drink_item(st, or, me, at).is_some()
 }
 
 /// Executes the ports `local_port` knows; everything else has no engine.
@@ -760,6 +864,46 @@ mod tests {
     use we_core::id::{CellId, SiteId, WorldSeed};
     use we_core::scale::Degree;
     use we_core::time::Instant;
+
+    /// What the menus take for doable is what is done: no verb of the catalogue comes back without an engine.
+    #[test]
+    fn a_port_is_carried_out_or_not_shown() {
+        let or = WorldOracles::bare();
+        let now = Instant::at_minute(10_000);
+        let site = SiteId {
+            cell: CellId(7),
+            nth: 0,
+        };
+        let mut st = WorldState::new(WorldSeed(8), now);
+        st.add_site(SiteState::new(site, 45.0, 10.0, now, 1440));
+        let [me, you] = ["a", "b"].map(|name| {
+            let mut init = PersonInit::new(name, site);
+            init.age = Some(30.0);
+            ActorId::Person(st.add_person(&or, init).expect("person").0)
+        });
+        for entry in action::CATALOG {
+            let action::Handler::Port(port, fixed) = entry.handler else {
+                continue;
+            };
+            let mut req = ActionRequest::new(me, VerbKey::new(entry.verb).expect("verb"));
+            req.target = Some(match port {
+                "door_act" => TargetRef::Door(we_core::id::DoorId(1)),
+                _ => TargetRef::Actor(you),
+            });
+            let call = PortCall {
+                req: &req,
+                entry,
+                port,
+                fixed,
+                degree: None,
+                start: now,
+            };
+            let done = local_port(&mut st.clone(), &or, &call);
+            let engine =
+                done.is_some_and(|r| r.reason.as_ref().is_none_or(|c| c.as_str() != NO_ENGINE));
+            assert_eq!(carries_out(port, fixed), engine, "{}", entry.verb);
+        }
+    }
 
     /// s09 3.18 'give': the thing goes into the other's hand; it becomes his only when it was the giver's.
     #[test]
@@ -1119,12 +1263,15 @@ mod tests {
             crate::marks::door_of(place),
         );
         assert_eq!(
-            door_result(&st, &or, inside, d, "open"),
+            door_result(&st, &or, inside, d, "open", now),
             Err("door.already")
         );
-        assert_eq!(door_result(&st, &or, inside, d, "lock"), Err("door.open"));
         assert_eq!(
-            door_result(&st, &or, outside, d, "lock"),
+            door_result(&st, &or, inside, d, "lock", now),
+            Err("door.open")
+        );
+        assert_eq!(
+            door_result(&st, &or, outside, d, "lock", now),
             Err("door.no_key")
         );
         let door = Some(TargetRef::Door(d));
@@ -1149,19 +1296,19 @@ mod tests {
         }
         assert_eq!(st.marks.door_now(d), DoorState::Locked);
         assert_eq!(
-            door_result(&st, &or, outside, d, "open"),
+            door_result(&st, &or, outside, d, "open", now),
             Err("door.locked")
         );
         assert_eq!(
-            door_result(&st, &or, outside, d, "unlock"),
+            door_result(&st, &or, outside, d, "unlock", now),
             Err("door.no_key")
         );
         assert_eq!(
-            door_result(&st, &or, inside, d, "unlock"),
+            door_result(&st, &or, inside, d, "unlock", now),
             Ok(DoorState::Closed)
         );
         assert_eq!(
-            door_result(&st, &or, outside, d, "break"),
+            door_result(&st, &or, outside, d, "break", now),
             Ok(DoorState::Open)
         );
     }

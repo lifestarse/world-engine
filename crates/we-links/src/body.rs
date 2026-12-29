@@ -15,10 +15,6 @@ use we_contracts::scales::{FearState, Feel, HearLevel, PerceptFlag, PerceptLevel
 use we_core::id::ActorId;
 use we_core::rng::KeyPart;
 
-/// Widmark distribution factor, men (Widmark 1932; Watson 1981 mean 0.68).
-pub const WIDMARK_R_MALE: f64 = 0.68;
-/// Widmark distribution factor, women (0.55).
-pub const WIDMARK_R_FEMALE: f64 = 0.55;
 /// Absorbed share of ethanol when drunk with food (fed) vs fasting (Jones 1984) // [unverified] 0.8
 pub const FED_SHARE: f64 = 0.8;
 
@@ -134,14 +130,6 @@ pub fn wake_check(
     u < chance
 }
 
-/// Widmark BAC, g/L: A / (r x m), A grams absorbed, m body kg (blood ~ body water x 0.8 // folded into r).
-pub fn widmark_g_l(ethanol_g: f64, mass_kg: f64, r: f64) -> f64 {
-    if mass_kg <= 0.0 || r <= 0.0 {
-        return 0.0;
-    }
-    ethanol_g.max(0.0) / (r * mass_kg)
-}
-
 /// Wake: an asleep actor with a waking percept (vibration, words, a woke flag) wakes up.
 pub fn wake(s: &mut Scene, p: &Percepts) -> Vec<SceneEvent> {
     let mut out = Vec::new();
@@ -227,7 +215,12 @@ pub const WATER_CODES: [&str; 2] = ["swept", "into_water"];
 
 /// The fear check of a threat, and the note of it for the mind (`HazardScene.frights`): how strong the
 /// threat was counts whether or not the save held, as for a hazard.
-fn threaten(s: &mut Scene, who: ActorId, t: &Threat, key: impl KeyPart) -> Option<SceneEvent> {
+pub(crate) fn threaten(
+    s: &mut Scene,
+    who: ActorId,
+    t: &Threat,
+    key: impl KeyPart,
+) -> Option<SceneEvent> {
     let felt = s
         .actor(who)
         .filter(|a| a.alive && !a.unconscious)
@@ -896,13 +889,6 @@ mod tests {
             })
             .count();
         assert!(afraid > 3, "a grave new wound frightens most: {afraid}/30");
-    }
-
-    #[test]
-    fn widmark() {
-        // 14 g ethanol (one standard drink), 70 kg man: 14 / (0.68 x 70) = 0.294 g/L
-        assert!((widmark_g_l(14.0, 70.0, WIDMARK_R_MALE) - 0.2941).abs() < 1e-3);
-        assert_eq!(widmark_g_l(14.0, 0.0, 0.68), 0.0);
     }
 
     /// What frightened a man goes to the mind: the strength of the threat, once per minute, whether or not

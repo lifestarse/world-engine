@@ -1,8 +1,8 @@
 use crate::attend;
 use crate::creatures::{self, Reaction};
 use crate::fixtures::*;
-use crate::ids::{ActionId, LinkId, PortId, Target};
-use crate::registry::{LinkWorld, PortCall, Primitive};
+use crate::ids::{ActionId, LinkId, Target};
+use crate::registry::LinkWorld;
 use crate::scene::{BeastInfo, Intent, MoveRec, Moves, Percepts, Scene, SceneEventKind};
 use crate::social::{self, SideGuess};
 use crate::touch::{self, BreathSign};
@@ -183,12 +183,11 @@ fn press_lowers_bleeding_for_one_moment() {
     let p = touch::press_of(&s, a);
     assert_eq!(
         p,
-        [(WoundId(8), touch::PRESS_FACTOR)]
+        [(WoundId(8), we_body::bleeding::PRESS_FACTOR)]
             .into_iter()
             .collect::<BTreeMap<_, _>>(),
         "the strongest bleeding wound"
     );
-    assert_eq!(touch::PRESS_FACTOR, 0.2);
     // one-moment action: cleared at the start of the next moment
     reg().before_inputs(&mut s).unwrap();
     assert!(touch::press_of(&s, a).is_empty());
@@ -394,9 +393,9 @@ fn hearing_falls_with_distance_and_maskers() {
 #[test]
 fn a_percept_has_the_true_distance_when_seen_and_none_when_only_heard() {
     // REQ-SPACE-4: the metres of the arena, not the 0.1 m floor of the optics; a voice in the dark
-    // tells neither metres nor place; a witnessed signature knows what the percept under it knew
-    use we_contracts::perception::{Percept, PerceptSource, WhatKey};
-    use we_contracts::scales::{Channel, PerceptLevel, SightLevel};
+    // tells neither metres nor place
+    use we_contracts::perception::{Percept, PerceptSource};
+    use we_contracts::scales::Channel;
     let mut s = scene("percept_distance");
     let a = add(&mut s, 1, 5.0, 5.0);
     let b = add(&mut s, 2, 5.0, 5.05);
@@ -411,7 +410,7 @@ fn a_percept_has_the_true_distance_when_seen_and_none_when_only_heard() {
             .cloned()
             .collect()
     };
-    let mut p = crate::perception::pass(&mut s);
+    let p = crate::perception::pass(&mut s);
     let close = s.dist(a, b);
     assert!(close.is_some_and(|d| d < 0.1), "{close:?}");
     let seen: Vec<_> = of(&p, b, Channel::Sight)
@@ -425,27 +424,6 @@ fn a_percept_has_the_true_distance_when_seen_and_none_when_only_heard() {
         .map(|x| (x.what.len(), x.dist_m, x.place))
         .collect();
     assert_eq!(far, vec![(0, Some(4.0), here), (1, Some(4.0), here)]);
-    // signatures on both channels of the same actor
-    s.processes.signatures.push((
-        b,
-        PerceptLevel::Sight(SightLevel::Figure),
-        WhatKey::new("dig").unwrap(),
-    ));
-    s.processes.signatures.push((
-        b,
-        PerceptLevel::Hearing(HearLevel::Noise),
-        WhatKey::new("dig_noise").unwrap(),
-    ));
-    crate::process::witness(&mut s, &mut p);
-    let signed = |ch: Channel| -> Vec<_> {
-        of(&p, b, ch)
-            .iter()
-            .filter(|x| !x.what.is_empty())
-            .map(|x| (x.dist_m, x.place))
-            .collect()
-    };
-    assert_eq!(signed(Channel::Sight), vec![(close, here)]);
-    assert_eq!(signed(Channel::Hearing), vec![(None, None)]);
     // in full darkness the same speaker is only heard
     s.env.as_mut().unwrap().lux = 0.0;
     let dark = crate::perception::pass(&mut s);
@@ -859,7 +837,7 @@ fn the_persuader_gives_the_verdict_of_a_direct_persuasion_check() {
 /// a metre, less the distance and the air, against the background and the loss of the ear.
 #[test]
 fn a_voice_is_heard_by_its_level_at_the_ear() {
-    use attend::{voice_at_ear, VoicePath};
+    use we_perception::senses::sound::{voice_at_ear, VoicePath};
     let path = |dist_m: f64, hearing_loss_db: f64| VoicePath {
         dist_m,
         losses_db: 0.0,

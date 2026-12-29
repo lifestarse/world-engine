@@ -3,7 +3,7 @@
 
 use we_contracts::ports::PlanetHandle;
 use we_contracts::validate::Record;
-use we_contracts::world::{PlanetCalendar, PlanetConditions};
+use we_contracts::world::PlanetConditions;
 use we_core::canon::Hash128;
 use we_core::id::CellId;
 use we_core::math;
@@ -52,11 +52,6 @@ pub struct Surface {
     /// Air pressure and oxygen of each cell at the height of its ground, bar.
     pub cell_pressure_bar: Vec<f64>,
     pub cell_o2_bar: Vec<f64>,
-    /// Solar day of the planet, h, and its year in standard days.
-    pub solar_day_h: f64,
-    pub year_days: f64,
-    /// None = no sky.
-    pub calendar: Option<PlanetCalendar>,
     /// Water is liquid or frozen.
     pub wet: bool,
     pub life: bool,
@@ -116,7 +111,12 @@ impl Surface {
         }
         // The planet's own values, never replaced: without them neither the air of a cell nor the days of a
         // year are known.
-        for (what, x) in [("gravity_g", c.gravity_g), ("solar_day_h", c.solar_day_h), ("year_days", c.year_days), ("air_gas_constant", c.air_gas_constant)] {
+        for (what, x) in [
+            ("gravity_g", c.gravity_g),
+            ("solar_day_h", c.solar_day_h),
+            ("year_days", c.year_days),
+            ("air_gas_constant", c.air_gas_constant),
+        ] {
             if !(x.is_finite() && x > 0.0) {
                 return Err(format!("{what} of the planet is {x}"));
             }
@@ -140,7 +140,11 @@ impl Surface {
             t_mean_c: Vec::with_capacity(n),
             precip_mm: Vec::with_capacity(n),
             flow_km3y: cols.flow_km3y,
-            next: cols.next.iter().map(|x| x.map_or(-1, |c| c.0 as i32)).collect(),
+            next: cols
+                .next
+                .iter()
+                .map(|x| x.map_or(-1, |c| c.0 as i32))
+                .collect(),
             boundary: cols.boundary.iter().map(|b| b.index() as u8).collect(),
             volcano: cols.volcano,
             fertile: cols.fertile_soil,
@@ -157,9 +161,6 @@ impl Surface {
             pressure_bar: c.pressure_bar,
             cell_pressure_bar: Vec::with_capacity(n),
             cell_o2_bar: Vec::with_capacity(n),
-            solar_day_h: c.solar_day_h,
-            year_days: c.year_days,
-            calendar: c.calendar,
             wet: c.sea_fraction > 0.0 || c.ice_fraction > 0.0,
             life: c.has_life,
             land_plants: c.land_plants,
@@ -167,7 +168,9 @@ impl Surface {
         let sea_air = c.sea_level();
         let lapse_k_m = c.lapse_k_per_km / 1000.0;
         for i in 0..n {
-            let x = h.cell(CellId(i as u32)).ok_or_else(|| format!("cell {i} of {n} is missing"))?;
+            let x = h
+                .cell(CellId(i as u32))
+                .ok_or_else(|| format!("cell {i} of {n} is missing"))?;
             s.xyz.push(x.center.to_xyz());
             s.lat.push(x.center.lat_deg);
             s.lon.push(x.center.lon_deg);
@@ -180,7 +183,15 @@ impl Surface {
             // planet's lapse rate, isothermal above 0.72 of it.
             let height = x.elev_m.max(0.0);
             let t_sea = (x.t_mean_c + ZERO_CELSIUS_K + lapse_k_m * height).max(30.0);
-            let p = we_core::air::pressure_at_height(sea_air.pressure_bar, height, sea_air.gravity_ms2, t_sea, lapse_k_m, Some(0.72 * t_sea), sea_air.r_dry);
+            let p = we_core::air::pressure_at_height(
+                sea_air.pressure_bar,
+                height,
+                sea_air.gravity_ms2,
+                t_sea,
+                lapse_k_m,
+                Some(0.72 * t_sea),
+                sea_air.r_dry,
+            );
             s.cell_pressure_bar.push(p);
             s.cell_o2_bar.push(sea_air.at_pressure(p).o2_bar);
         }
@@ -209,7 +220,13 @@ impl Surface {
         let dot = |i: usize| self.xyz[i][0] * p[0] + self.xyz[i][1] * p[1] + self.xyz[i][2] * p[2];
         let mut cur = start.min(self.n.saturating_sub(1));
         loop {
-            let best = self.nbr[cur].iter().map(|j| *j as usize).fold(cur, |b, j| if dot(j) > dot(b) { j } else { b });
+            let best = self.nbr[cur].iter().map(|j| *j as usize).fold(cur, |b, j| {
+                if dot(j) > dot(b) {
+                    j
+                } else {
+                    b
+                }
+            });
             if best == cur {
                 return cur;
             }
@@ -221,8 +238,18 @@ impl Surface {
         let any_land = self.sea.iter().any(|s| !*s);
         let cells: Vec<usize> = (0..self.n).filter(|i| !any_land || !self.sea[*i]).collect();
         let w = math::sum_neumaier(cells.iter().map(|i| self.frac[*i]));
-        let mean = |f: &dyn Fn(usize) -> f64| if w > 0.0 { math::sum_neumaier(cells.iter().map(|i| f(*i) * self.frac[*i])) / w } else { 0.0 };
-        crate::civ::Stores { metal: (2.0 * mean(&|i| self.ore(i))).clamp(0.0, 1.0), fuel: (3.0 * mean(&|i| self.coal[i])).clamp(0.0, 1.0), fertile: mean(&|i| self.fertile[i]).clamp(0.0, 1.0) }
+        let mean = |f: &dyn Fn(usize) -> f64| {
+            if w > 0.0 {
+                math::sum_neumaier(cells.iter().map(|i| f(*i) * self.frac[*i])) / w
+            } else {
+                0.0
+            }
+        };
+        crate::civ::Stores {
+            metal: (2.0 * mean(&|i| self.ore(i))).clamp(0.0, 1.0),
+            fuel: (3.0 * mean(&|i| self.coal[i])).clamp(0.0, 1.0),
+            fertile: mean(&|i| self.fertile[i]).clamp(0.0, 1.0),
+        }
     }
 }
 
@@ -234,7 +261,11 @@ pub fn arc(a: [f64; 3], b: [f64; 3]) -> f64 {
 /// Unit vector of (lat, lon) in degrees.
 pub fn xyz_of(lat: f64, lon: f64) -> [f64; 3] {
     let (la, lo) = (math::to_rad(lat), math::to_rad(lon));
-    [math::cos(la) * math::cos(lo), math::cos(la) * math::sin(lo), math::sin(la)]
+    [
+        math::cos(la) * math::cos(lo),
+        math::cos(la) * math::sin(lo),
+        math::sin(la),
+    ]
 }
 
 #[cfg(test)]
@@ -246,7 +277,10 @@ pub(crate) mod tests {
     /// A small Earth preset shared by the tests of this crate.
     pub(crate) fn earth() -> Arc<Planet> {
         static P: OnceLock<Arc<Planet>> = OnceLock::new();
-        P.get_or_init(|| Arc::new(we_planet::generate(11, 3, &we_planet::PlanetOverrides::earth_at(4)).unwrap())).clone()
+        P.get_or_init(|| {
+            Arc::new(we_planet::generate(11, 3, &we_planet::PlanetOverrides::earth_at(4)).unwrap())
+        })
+        .clone()
     }
 
     /// The society's surface of that Earth, read through the port as the engine reads it.
@@ -275,24 +309,65 @@ pub(crate) mod tests {
     fn the_air_of_a_cell_follows_its_height_and_the_planet() {
         let h = crate::engine::tests::handle();
         let c = crate::engine::tests::conditions(&h);
-        let light = Surface::from_handle(&h, &PlanetConditions { gravity_g: 0.4, ..c.clone() }).unwrap();
-        let heavy = Surface::from_handle(&h, &PlanetConditions { gravity_g: 2.0, ..c.clone() }).unwrap();
+        let light = Surface::from_handle(
+            &h,
+            &PlanetConditions {
+                gravity_g: 0.4,
+                ..c.clone()
+            },
+        )
+        .unwrap();
+        let heavy = Surface::from_handle(
+            &h,
+            &PlanetConditions {
+                gravity_g: 2.0,
+                ..c.clone()
+            },
+        )
+        .unwrap();
         let mut high = 0;
         for i in 0..light.n {
             if light.elev_m[i] <= 0.0 {
                 assert!((light.cell_pressure_bar[i] - c.pressure_bar).abs() < 1e-12);
             } else if light.elev_m[i] > 100.0 {
                 high += 1;
-                assert!(heavy.cell_pressure_bar[i] < light.cell_pressure_bar[i] && light.cell_pressure_bar[i] < c.pressure_bar, "cell {i}");
+                assert!(
+                    heavy.cell_pressure_bar[i] < light.cell_pressure_bar[i]
+                        && light.cell_pressure_bar[i] < c.pressure_bar,
+                    "cell {i}"
+                );
             }
             let share = light.cell_o2_bar[i] / light.cell_pressure_bar[i];
-            assert!((share - c.o2_bar / c.pressure_bar).abs() < 1e-9, "the oxygen keeps its share");
+            assert!(
+                (share - c.o2_bar / c.pressure_bar).abs() < 1e-9,
+                "the oxygen keeps its share"
+            );
         }
         assert!(high > 100);
         // An airless planet has no air anywhere; a planet without a day is refused, not given one.
-        let bare = Surface::from_handle(&h, &PlanetConditions { pressure_bar: 0.0, o2_bar: 0.0, ..c.clone() }).unwrap();
-        assert!(bare.cell_pressure_bar.iter().chain(&bare.cell_o2_bar).all(|x| *x == 0.0));
-        assert!(Surface::from_handle(&h, &PlanetConditions { solar_day_h: 0.0, ..c }).unwrap_err().contains("solar_day_h"));
+        let bare = Surface::from_handle(
+            &h,
+            &PlanetConditions {
+                pressure_bar: 0.0,
+                o2_bar: 0.0,
+                ..c.clone()
+            },
+        )
+        .unwrap();
+        assert!(bare
+            .cell_pressure_bar
+            .iter()
+            .chain(&bare.cell_o2_bar)
+            .all(|x| *x == 0.0));
+        assert!(Surface::from_handle(
+            &h,
+            &PlanetConditions {
+                solar_day_h: 0.0,
+                ..c
+            }
+        )
+        .unwrap_err()
+        .contains("solar_day_h"));
     }
 
     /// requests we-society 3 / spec-society:SOC-6: the surface behind the port carries the planet's
@@ -314,18 +389,57 @@ pub(crate) mod tests {
         assert_eq!(s.frac, p.grid().frac);
         assert_eq!(s.flow_km3y, c.flow_km3y.as_slice().to_vec());
         assert_eq!(s.next, c.next.as_slice().to_vec());
-        assert_eq!(s.boundary, c.boundary.as_slice().iter().map(|b| *b as u8).collect::<Vec<_>>());
-        assert_eq!(s.river, c.river.as_slice().iter().map(|x| *x >= 0).collect::<Vec<_>>());
-        assert_eq!(s.lake, c.lake.as_slice().iter().map(|x| *x >= 0).collect::<Vec<_>>());
+        assert_eq!(
+            s.boundary,
+            c.boundary
+                .as_slice()
+                .iter()
+                .map(|b| *b as u8)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            s.river,
+            c.river
+                .as_slice()
+                .iter()
+                .map(|x| *x >= 0)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            s.lake,
+            c.lake
+                .as_slice()
+                .iter()
+                .map(|x| *x >= 0)
+                .collect::<Vec<_>>()
+        );
         assert!(s.river.iter().any(|x| *x), "an Earth has rivers");
         // C.3.1 step 1 by hand over the planet columns.
         let land: Vec<usize> = (0..s.n).filter(|i| !c.sea.as_slice()[*i]).collect();
         let w: f64 = land.iter().map(|i| p.grid().frac[*i]).sum();
-        let mean = |f: &dyn Fn(usize) -> f64| land.iter().map(|i| f(*i) * p.grid().frac[*i]).sum::<f64>() / w;
-        let ore = |i: usize| res(Resource::Iron)[i].max(res(Resource::Copper)[i]).max(res(Resource::Tin)[i]);
+        let mean = |f: &dyn Fn(usize) -> f64| {
+            land.iter().map(|i| f(*i) * p.grid().frac[*i]).sum::<f64>() / w
+        };
+        let ore = |i: usize| {
+            res(Resource::Iron)[i]
+                .max(res(Resource::Copper)[i])
+                .max(res(Resource::Tin)[i])
+        };
         let st = s.stores();
-        assert!((st.metal - (2.0 * mean(&ore)).clamp(0.0, 1.0)).abs() < 1e-9, "metal {}", st.metal);
-        assert!((st.fuel - (3.0 * mean(&|i| res(Resource::Coal)[i])).clamp(0.0, 1.0)).abs() < 1e-9, "fuel {}", st.fuel);
-        assert!((st.fertile - mean(&|i| res(Resource::FertileSoil)[i]).clamp(0.0, 1.0)).abs() < 1e-9, "fertile {}", st.fertile);
+        assert!(
+            (st.metal - (2.0 * mean(&ore)).clamp(0.0, 1.0)).abs() < 1e-9,
+            "metal {}",
+            st.metal
+        );
+        assert!(
+            (st.fuel - (3.0 * mean(&|i| res(Resource::Coal)[i])).clamp(0.0, 1.0)).abs() < 1e-9,
+            "fuel {}",
+            st.fuel
+        );
+        assert!(
+            (st.fertile - mean(&|i| res(Resource::FertileSoil)[i]).clamp(0.0, 1.0)).abs() < 1e-9,
+            "fertile {}",
+            st.fertile
+        );
     }
 }

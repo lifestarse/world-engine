@@ -1,8 +1,8 @@
 //! Builds the full observation of a session and records the gap when a person decides in an unknown light.
 
 use super::*;
-use crate::dispatch::{care_class, is_fight_move, Ask};
-use we_contracts::control::{Frame, StoreOf};
+use crate::dispatch::{care_class, is_fight_move, Ask, PURSUE};
+use we_contracts::control::{Frame, NewsKind, StoreOf};
 use we_contracts::keys::ClassId;
 
 /// The menu's word for the act of calling out, and its class.
@@ -20,27 +20,10 @@ fn of_use_in_a_fight(sc: &we_links::Scene, t: &Target) -> bool {
     })
 }
 
-/// The ports `LocalExecutor` carries out: daily life runs its verbs by it, and a verb of any other port could only be refused.
-const DAILY_PORTS: [&str; 11] = [
-    "arena.posture",
-    "signal",
-    "door_act",
-    "aid",
-    "intox.drink",
-    "text.read",
-    "text.write",
-    "fight.resolve",
-    "obligations.add",
-    "obligations.pay",
-    "item_act",
-];
-
 /// Whether a verb of the catalogue does anything outside a scene when it names no target.
 fn done_in_daily(verb: &str) -> bool {
     we_sim::action::entry(verb).is_none_or(|e| match e.handler {
-        // Nobody has a facing outside a scene.
-        we_sim::action::Handler::Port("arena.posture", fixed) => fixed != "turn",
-        we_sim::action::Handler::Port(port, _) => DAILY_PORTS.contains(&port),
+        we_sim::action::Handler::Port(port, fixed) => we_sim::ports::carries_out(port, fixed),
         _ => true,
     })
 }
@@ -136,6 +119,69 @@ impl<S: EventStore> Engine<S> {
         })
     }
 
+    /// \[NEW\] The row to go for an animal.
+    fn attack_draft(&self, beast: EntityRef) -> Option<Draft> {
+        let class = ClassId::new("violence.attack").ok()?;
+        self.acts.catalog.class(&class)?;
+        Some(Draft {
+            verb: "attack".into(),
+            class: MoveClass::Action,
+            target: Some(beast),
+            target_kind: TargetKind::Person,
+            cost: CostClass::Moments,
+            urgent: false,
+            kind: MenuKind::Free {
+                frame: Frame {
+                    class,
+                    roles: BTreeMap::from([(we_contracts::scales::Role::Patient, beast)]),
+                    amount: None,
+                    topic: None,
+                    due_days: None,
+                },
+            },
+        })
+    }
+
+    /// \[NEW\] The animals about a place of the daily mode that he notices (`beasts_at`), each with the row to go for it.
+    fn beasts_seen(
+        &self,
+        s: &mut Session,
+        site: SiteId,
+        here: PlaceId,
+        view: &we_sim::senses::View<'_>,
+        lux: Option<f64>,
+    ) -> Vec<(SeenEntity, Option<Draft>)> {
+        let mut out = Vec::new();
+        for m in self.beasts_at(site, here) {
+            let how = we_sim::senses::notice_body(&self.st, &self.or, view, lux, &m.seen_as());
+            if !how.any() {
+                continue;
+            }
+            let who = EntityRef::Stranger(Handle(s.handle(HKey::Actor(m.actor()))));
+            let seen = SeenEntity {
+                who,
+                kind: EntityKind::Beast,
+                level: how.seen,
+                bearing: None,
+                distance: Some(stage::dist_band(view.dist_m)),
+                signs: Vec::new(),
+                name: None,
+                thing: None,
+                // By the eye he knows what it is.
+                what: SpecKey::new(&m.name)
+                    .ok()
+                    .filter(|_| how.seen >= SightLevel::Figure),
+                side_sign: None,
+                gesture: None,
+            };
+            out.push((seen, self.attack_draft(who)));
+            if out.len() >= SEEN_MAX {
+                break;
+            }
+        }
+        out
+    }
+
     /// Whether a wound of his bleeds.
     fn bleeds(&self, pid: PersonId) -> bool {
         let body = self.st.people.get(pid).and_then(|p| p.body.as_ref());
@@ -195,11 +241,11 @@ impl<S: EventStore> Engine<S> {
                 urgent: true,
                 kind: MenuKind::World {
                     verb: verb.to_string(),
-                    target: Some(ActorId::Person(h)),
+                    target: Some(TargetRef::Actor(ActorId::Person(h))),
                 },
             })
         };
-        if we_sim::ports::has_bandage_in_reach(&self.st, me) {
+        if we_sim::ports::has_bandage_in_reach(&self.st, me, self.st.now) {
             out.extend(self.care_draft(pid, "bandage", None));
         }
         if bleeds {
@@ -207,7 +253,7 @@ impl<S: EventStore> Engine<S> {
                 x.state != we_contracts::scales::ItemState::Broken
                     && we_sim::ports::TOURNIQUET_SPECS.contains(&x.spec.as_str())
             };
-            let place = self.st.whereabouts.place_of(me);
+            let place = self.here_now(pid);
             if self.st.items.on(me).iter().any(|x| ties(x))
                 || place.is_some_and(|p| self.st.items.at_place(p).iter().any(|x| ties(x)))
             {
@@ -216,7 +262,7 @@ impl<S: EventStore> Engine<S> {
             out.extend(self.care_draft(pid, we_sim::action::PRESS, None));
         }
         // The same healer a person without a controller goes to.
-        if let Some(h) = we_sim::agents::healer_for(&self.st, pid, self.st.now) {
+        if let Ok(h) = we_sim::care::healer_for(&self.st, pid, self.st.now).map(|h| h.who) {
             let who = self.person_ref(s, pid, h).0;
             out.extend(healer(h, who));
         }
@@ -251,8 +297,9 @@ impl<S: EventStore> Engine<S> {
             p.and_then(|p| p.body.as_ref())
                 .map(|b| b.thermal.core_c + 273.15)
         } else {
-            p.and_then(|p| we_sim::sky::room_air(&self.st, &self.or, p.core.site, self.st.now))
-                .map(|air| air.kelvin)
+            let here = self.here_now(me);
+            p.and_then(|p| we_sim::air::air_at(&self.st, &self.or, p.core.site, here, self.st.now))
+                .and_then(|air| Some(air.air_c? + 273.15))
         };
         let mut signs = lump.signs(warm_k);
         let dry_by_nature = signs.contains(&DriedOut)
@@ -443,13 +490,34 @@ impl<S: EventStore> Engine<S> {
         visible_at(&signs, ViewRange::of_sight(level))
     }
 
+    /// \[NEW\] Who it is that he notices so. A figure or a hand on him tells; whom he only hears or makes out as a shape he
+    /// knows when they live under one roof, by the step and the breath. Anybody else is a stranger under a handle that
+    /// does not betray him.
+    pub(crate) fn noticed_ref(
+        &self,
+        s: &mut Session,
+        me: PersonId,
+        other: PersonId,
+        how: we_sim::senses::Noticed,
+    ) -> (EntityRef, Option<String>) {
+        let home = |p: PersonId| self.st.people.get(p).and_then(|x| x.ext.home);
+        let told = how.seen >= SightLevel::Figure
+            || how.touched
+            || (home(me).is_some() && home(me) == home(other));
+        if told {
+            return self.person_ref(s, me, other);
+        }
+        let unseen = HKey::Unseen(ActorId::Person(other));
+        (EntityRef::Stranger(Handle(s.handle(unseen))), None)
+    }
+
     /// The things that lie open at a place of the daily mode and are seen or found by their echo, the largest first.
     fn things_seen(
         &self,
         s: &mut Session,
         me: PersonId,
         here: PlaceId,
-        view: &DailyView,
+        view: &we_sim::senses::View<'_>,
         lux: Option<f64>,
         shown: &[ItemId],
     ) -> Vec<SeenEntity> {
@@ -460,6 +528,9 @@ impl<S: EventStore> Engine<S> {
         let lux = lux.unwrap_or(0.0);
         let by_echo = view.finds(d);
         let mut lies: Vec<_> = self.st.items.at_place(here);
+        // What he found in the boxes here he knows of.
+        let found = we_sim::search::known_inside(&self.st, ActorId::Person(me), here);
+        lies.extend(found.into_iter().filter_map(|i| self.st.items.get(i)));
         lies.retain(|it| !it.hidden && !shown.contains(&it.id));
         lies.sort_by(|a, b| b.mass_kg.total_cmp(&a.mass_kg).then(a.id.cmp(&b.id)));
         let mut out = Vec::new();
@@ -656,7 +727,11 @@ impl<S: EventStore> Engine<S> {
                                 signs,
                                 name,
                                 thing: None,
-                                what: None,
+                                what: a
+                                    .creature()
+                                    .and_then(|b| self.st.creatures.get(b))
+                                    .filter(|_| level >= SightLevel::Figure)
+                                    .and_then(|b| SpecKey::new(&b.name).ok()),
                                 side_sign: None,
                                 gesture: gestures.get(&a).copied(),
                             });
@@ -812,6 +887,9 @@ impl<S: EventStore> Engine<S> {
                         Target::Myself | Target::Actor(_) => {
                             (Some(EntityRef::Me), TargetKind::None)
                         }
+                        Target::House => (None, TargetKind::House),
+                        Target::Grass => (None, TargetKind::Grass),
+                        Target::Fire(_) => (None, TargetKind::Fire),
                         _ => (None, TargetKind::None),
                     };
                     // The menu of a fight keeps what is of use in it: arms into the hand, a hand on a wound, words.
@@ -843,10 +921,18 @@ impl<S: EventStore> Engine<S> {
                 if fight || self.bleeds(pid) {
                     drafts.extend(self.help_draft());
                 }
+                if !fight {
+                    drafts.extend(self.dress_drafts(s, pid, run));
+                }
                 if let Some((g, _)) = self.place_of(pid) {
-                    for to in self.ways_out(pid, g, run.spec.place) {
+                    let mut ways = self.ways_out(pid, g, run.spec.place);
+                    // The way his foe got out by is the pursuit, and stands first.
+                    ways.sort_by_key(|to| run.after != Some(*to));
+                    for to in ways {
+                        let after = run.after == Some(to);
+                        let verb = if after { PURSUE } else { "leave" };
                         drafts.push(Draft {
-                            verb: "leave".into(),
+                            verb: verb.into(),
                             class: MoveClass::Leave,
                             target: Some(EntityRef::Place(Handle(s.handle(HKey::Place(to))))),
                             target_kind: TargetKind::Place,
@@ -868,22 +954,24 @@ impl<S: EventStore> Engine<S> {
             }
             None => {
                 let site = p.core.site;
-                let lux = self.lux_at(site, Some(here));
-                let apart = self.graphs.get(&site).and_then(|g| g.apart_m(here));
+                let (st, or, now) = (&self.st, &self.or, self.st.now);
+                let view = we_sim::senses::view_of(st, or, pid, here, now);
+                let lux = view.as_ref().and_then(|v| v.light(st, or));
+                let apart = view.as_ref().map(|v| v.dist_m);
                 // The living first, then the dead, by id. A dead one is seen by the remains that lie here; only
                 // who died in a scene that still runs has his body on him.
-                let mut there: Vec<(bool, PersonId, SightLevel, Option<ItemId>)> = Vec::new();
+                let mut there: Vec<(bool, PersonId, we_sim::senses::Noticed, Option<ItemId>)> =
+                    Vec::new();
                 // Whose blood he smells, seen or not.
                 let mut blood: std::collections::BTreeSet<PersonId> = Default::default();
-                let view = self.daily_view(pid, here);
                 if let Some(view) = &view {
                     for o in self.who_is_at(here).into_iter().filter(|o| *o != pid) {
                         let Some(x) = self.st.people.get(o) else {
                             continue;
                         };
-                        let how = self.daily_notice(view, o, !x.core.alive);
+                        let how = we_sim::senses::notice(st, or, view, lux, o, !x.core.alive);
                         if how.any() && !self.st.hidden_from(ActorId::Person(o), me) {
-                            there.push((!x.core.alive, o, how.seen, None));
+                            there.push((!x.core.alive, o, how, None));
                             let bleeds = x.body.as_ref().is_some_and(|b| b.bleeds());
                             if how.smelt == SmellLevel::Clear && bleeds {
                                 blood.insert(o);
@@ -895,13 +983,13 @@ impl<S: EventStore> Engine<S> {
                         if self.st.items.get(item).is_none_or(|it| it.hidden) {
                             continue;
                         }
-                        let how = self.daily_notice(view, o, true);
+                        let how = we_sim::senses::notice(st, or, view, lux, o, true);
                         if how.any() {
-                            there.push((true, o, how.seen, Some(item)));
+                            there.push((true, o, how, Some(item)));
                         }
                     }
                 }
-                there.sort();
+                there.sort_by_key(|x| (x.0, x.1, x.3));
                 there.truncate(SEEN_MAX);
                 // A gesture is seen while its minute lasts: a daily decision takes at least one.
                 let fresh = self.st.now.saturating_add(Span::minutes(-1));
@@ -909,8 +997,9 @@ impl<S: EventStore> Engine<S> {
                 // Those of them who are seen or smelt bleeding, or seen lying still.
                 let mut in_need: Vec<PersonId> = Vec::new();
                 let mut bodies: Vec<ItemId> = Vec::new();
-                for (dead, o, level, laid) in there {
-                    let (who, name) = self.person_ref(s, pid, o);
+                for (dead, o, how, laid) in there {
+                    let level = how.seen;
+                    let (who, name) = self.noticed_ref(s, pid, o, how);
                     // A name needs a face, as in a scene.
                     let name = name.filter(|_| level >= SightLevel::Face);
                     if !dead {
@@ -962,6 +1051,10 @@ impl<S: EventStore> Engine<S> {
                     });
                 }
                 if let Some(view) = &view {
+                    for (beast, row) in self.beasts_seen(s, site, here, view, lux) {
+                        seen.push(beast);
+                        drafts.extend(row);
+                    }
                     seen.extend(self.things_seen(s, pid, here, view, lux, &bodies));
                     let burning = self.burning_places(s, here, site, &view.senses);
                     // A room on fire hides the fire that somebody lit in it.
@@ -1003,12 +1096,19 @@ impl<S: EventStore> Engine<S> {
                     }
                     // Moving between places is offered per exit below, with its target. The care of his wounds has rows
                     // of its own, and alcohol needs its real thing at hand.
+                    // To wait has its own row.
                     if !verdict.ok
+                        || verb == "wait"
                         || !done_in_daily(verb)
                         || matches!(verb, "bandage" | "tourniquet" | we_sim::action::PRESS)
                         || move_class(false, None, Some(verb)) == MoveClass::Leave
                         || (verb == "drink_alcohol"
-                            && !we_sim::ports::has_alcoholic_drink(&self.st, &self.or, me_a))
+                            && !we_sim::ports::has_alcoholic_drink(
+                                &self.st,
+                                &self.or,
+                                me_a,
+                                self.st.now,
+                            ))
                     {
                         continue;
                     }
@@ -1041,6 +1141,7 @@ impl<S: EventStore> Engine<S> {
                     })
                     .collect();
                 shown.sort_by_key(|(o, _)| !fought.contains(&ActorId::Person(*o)));
+                let near = shown.clone();
                 for (o, who) in shown {
                     let other = ActorId::Person(o);
                     let mut talks = false;
@@ -1057,7 +1158,7 @@ impl<S: EventStore> Engine<S> {
                         let care = matches!(verb, "bandage" | "press" | "tend");
                         if care && !in_need.contains(&o)
                             || verb == "bandage"
-                                && !we_sim::ports::has_bandage_in_reach(&self.st, me)
+                                && !we_sim::ports::has_bandage_in_reach(&self.st, me, self.st.now)
                         {
                             continue;
                         }
@@ -1072,38 +1173,37 @@ impl<S: EventStore> Engine<S> {
                             ));
                             continue;
                         }
-                        let Ok(key) = VerbKey::new(verb) else {
-                            continue;
-                        };
-                        let mut req = ActionRequest::new(me, key);
-                        req.target = Some(TargetRef::Actor(other));
-                        req.versus = matches!(verb, "hide" | "wrestle").then_some(other);
-                        let verdict = we_sim::action::judge(&self.st, &self.or, &req);
-                        if !verdict.ok {
-                            continue;
+                        let to = (who, TargetRef::Actor(other));
+                        if let Some(d) = self.verb_draft(pid, verb, to, TargetKind::Person) {
+                            talks |= verb == "talk";
+                            drafts.push(d);
                         }
-                        talks |= verb == "talk";
-                        let minutes = verdict.cost.as_ref().map_or(0.0, |c| f64::from(c.minutes));
-                        drafts.push(Draft {
-                            verb: verb.to_string(),
-                            class: move_class(false, None, Some(verb)),
-                            target: Some(who),
-                            target_kind: TargetKind::Person,
-                            cost: stage::cost_class(minutes),
-                            urgent: false,
-                            kind: MenuKind::World {
-                                verb: verb.to_string(),
-                                target: Some(other),
-                            },
-                        });
                     }
                 }
+                let things: Vec<ItemId> = seen
+                    .iter()
+                    .filter_map(|e| match e.who {
+                        EntityRef::Thing(h) => match s.resolve(h.0) {
+                            Some(HKey::Item(i)) => Some(i),
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .collect();
+                drafts.extend(self.item_drafts(s, pid, &mine.held, &things));
+                // The place has its name before a row can name its house.
+                s.handle(HKey::Place(here));
+                drafts.extend(self.act_drafts(s, pid, &near, &mine.held, &things));
                 if let Some((g, _)) = self.place_of(pid) {
                     // Neither a prisoner nor who is held fast walks out.
                     let free = !we_sim::law::in_custody(&self.st, pid)
-                        && we_sim::marks::held_fast(&self.st, pid).is_none();
+                        && we_sim::marks::held_fast(&self.st, pid, self.st.now).is_none();
                     if free {
                         for to in self.ways_out(pid, g, here) {
+                            // The door he cannot open is no way out.
+                            if self.or.barred(&self.st, pid, here, to) {
+                                continue;
+                            }
                             drafts.push(Draft {
                                 verb: "go".into(),
                                 class: MoveClass::Leave,
@@ -1134,6 +1234,7 @@ impl<S: EventStore> Engine<S> {
                     });
                 }
                 drafts.extend(wares);
+                drafts.extend(self.shop_drafts(pid));
                 (TickMode::Daily, mine, SceneKind::Daily, false)
             }
         };
@@ -1169,10 +1270,45 @@ impl<S: EventStore> Engine<S> {
             ago_min: None,
             channel: None,
         };
-        for k in self.sky_sounds(pid, p.core.site, run.is_none()) {
-            // The start of the rain is in the inbox already.
-            if !heard.iter().any(|h| h.sound == Some(k)) {
-                heard.push(noise(HearLevel::Noise, k, None));
+        // The start of the rain is in the inbox already.
+        let told = |heard: &[HeardItem], k: SoundKind| heard.iter().any(|h| h.sound == Some(k));
+        if self.rain_heard(pid, p.core.site) && !told(&heard, SoundKind::Rain) {
+            heard.push(noise(HearLevel::Noise, SoundKind::Rain, None));
+        }
+        // What a hazard gives to his senses, in a scene and out of it: one row of a kind.
+        let mut tremors: Vec<FeltItem> = Vec::new();
+        for q in self.hazard_percepts(pid, here) {
+            let handle = match q.src {
+                PerceptSource::Transient(n) => HKey::Cue(n),
+                _ => continue,
+            };
+            match cue_row(&q) {
+                Some(CueRow::Heard(k)) if !told(&heard, k) => {
+                    heard.push(noise(HearLevel::Noise, k, Some(q.bearing)));
+                }
+                Some(CueRow::Felt(kind)) if !tremors.iter().any(|f| f.kind == kind) => {
+                    tremors.push(FeltItem {
+                        kind,
+                        from: None,
+                        part: None,
+                        strength: None,
+                        bearing: Some(q.bearing),
+                    });
+                }
+                Some(CueRow::Seen(class)) => seen.push(SeenEntity {
+                    who: EntityRef::Thing(Handle(s.handle(handle))),
+                    kind: EntityKind::Thing,
+                    level: SightLevel::Figure,
+                    bearing: Some(q.bearing),
+                    distance: None,
+                    signs: Vec::new(),
+                    name: None,
+                    thing: Some(class),
+                    what: None,
+                    side_sign: None,
+                    gesture: None,
+                }),
+                _ => {}
             }
         }
         // The state of a hold as both feel it: whose hands are on him, and whom he has hold of himself.
@@ -1218,6 +1354,7 @@ impl<S: EventStore> Engine<S> {
         // Felt: what the inbox holds; the fires of the moment, read from its percepts, so that they are not
         // repeated once the fire is out; in the daily mode the hands on him.
         let mut felt = s.inbox.felt.clone();
+        felt.extend(tremors);
         if let Some(run) = run {
             let mut crackle: Option<(HearLevel, BearingKey)> = None;
             let mut smoke: Option<(SmellLevel, BearingKey)> = None;
@@ -1263,6 +1400,8 @@ impl<S: EventStore> Engine<S> {
             };
             for h in self.st.marks.held_by(me) {
                 let who = self.actor_ref(s, pid, h).0;
+                // The grip itself is in the inbox already, when it began just now.
+                felt.retain(|f| f.kind != FeltKind::Grab || f.from != Some(who));
                 felt.push(touch(FeltKind::Grab, Some(who)));
             }
             let pushed = self.st.marks.forced.get(&me).is_some_and(|(cause, at)| {
@@ -1289,6 +1428,21 @@ impl<S: EventStore> Engine<S> {
                     felt.push(touch(FeltKind::Smoke, None));
                 }
             }
+        }
+        // Who stands or swims in water feels it.
+        let water = self
+            .graphs
+            .get(&p.core.site)
+            .and_then(|g| g.place(here))
+            .is_some_and(|x| x.medium == we_contracts::scales::PlaceMedium::Water);
+        if water {
+            felt.push(FeltItem {
+                kind: FeltKind::Wet,
+                from: None,
+                part: None,
+                strength: None,
+                bearing: None,
+            });
         }
         let nose = self.waking_senses(pid);
         if let Some(strength) = nose.and_then(|n| self.rot_smell(pid, here, p.core.site, &n)) {
@@ -1381,6 +1535,7 @@ impl<S: EventStore> Engine<S> {
                     (PendingKind::Offer, about, text)
                 }
                 Ask::Talk { .. } => (PendingKind::Proposal, None, None),
+                Ask::Job(post) => (PendingKind::Offer, None, Some(post.job.occupation.clone())),
             };
             pending.push(PendingItem {
                 kind,
@@ -1391,6 +1546,23 @@ impl<S: EventStore> Engine<S> {
             });
         }
         let clock = self.st.clock_of(pid);
+        // Whom the news name he knows by name here too.
+        for row in &s.news {
+            let (NewsKind::Came {
+                who: EntityRef::Known(h),
+            }
+            | NewsKind::Left {
+                who: EntityRef::Known(h),
+            }) = &row.what
+            else {
+                continue;
+            };
+            if let Some(HKey::Actor(ActorId::Person(o))) = s.resolve(h.0) {
+                if let Some(n) = self.st.people.get(o).and_then(|p| p.core.name.clone()) {
+                    names.insert(*h, n);
+                }
+            }
+        }
         let news = s
             .news
             .iter()

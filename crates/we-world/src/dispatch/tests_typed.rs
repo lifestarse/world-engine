@@ -95,7 +95,7 @@ fn eat_takes_one_portion_through_the_food_engine() {
         .store_kcal = -1000.0;
     let kcal0 = gut(&e);
     let n0 = e.st.acts.log.len();
-    let r = e.dispatch_free_in(c, who, &frame("food.eat"), None, None);
+    let r = e.act_through(c, who, &frame("food.eat"));
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
     let entry = &e.st.acts.log[n0];
     assert!(entry.ok, "{entry:?}");
@@ -184,7 +184,7 @@ fn a_broken_knife_does_not_cut_on_the_generic_path() {
         &[(Role::Patient, bread), (Role::Instrument, knife)],
     );
 
-    let r = e.dispatch_free_in(c, who, &cut, None, None);
+    let r = e.act_through(c, who, &cut);
     assert!(!r.done, "{r:?}");
     let log = e.st.acts.log.last().unwrap();
     assert_eq!(
@@ -202,7 +202,7 @@ fn a_broken_knife_does_not_cut_on_the_generic_path() {
     // Mended, it is let through to the roll (which may still fail).
     e.st.items.get_mut(knife).unwrap().state = ItemState::Whole;
     let n0 = e.st.acts.log.len();
-    e.dispatch_free_in(c, who, &cut, None, None);
+    e.act_through(c, who, &cut);
     assert_eq!(e.st.acts.log.len(), n0 + 1);
     let log = e.st.acts.log.last().unwrap();
     assert!(log.ok && log.refusal.is_none(), "{log:?}");
@@ -280,7 +280,7 @@ fn a_mishap_on_a_living_patient_wounds_the_patients_body() {
         let fumble = we_acts::outcome(&ctx, &plan, Some(Degree::Fumble), 1.0);
         let contract = we_acts::lower(&fumble.effects, &facts);
         let now = e.st.now;
-        e.apply_act_contract(&contract, false, now, "t.contract");
+        e.apply_act_contract(&contract, now, "t.contract");
 
         assert!(
             gaps(&e, "t.contract").is_empty(),
@@ -303,7 +303,7 @@ fn sniff_spoiled_food_is_learned() {
     let c = e.attach(who, ControlMode::External).unwrap();
     let bread = give(&mut e, who, ItemKind::Food, "bread", 0.8, PersonSlot::Hand);
     e.st.items.get_mut(bread).unwrap().state = ItemState::Broken;
-    let r = e.dispatch_free_in(c, who, &frame("food.sniff"), None, None);
+    let r = e.act_through(c, who, &frame("food.sniff"));
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
     let fact = fact_key(&format!(
         "acts.smell.{}",
@@ -346,7 +346,7 @@ fn chilled_food_lands_when_its_process_is_due() {
         .id;
     assert!(crate::engine::put(&mut e.st, ActorId::Person(who), out));
     let bread = give(&mut e, who, ItemKind::Food, "bread", 0.8, PersonSlot::Hand);
-    let r = e.dispatch_free_in(c, who, &frame("food.chill"), None, None);
+    let r = e.act_through(c, who, &frame("food.chill"));
     assert!(
         r.done,
         "{r:?} log {:?} gaps {:?}",
@@ -394,7 +394,7 @@ fn an_act_without_its_facts_is_reported() {
     let site = e.st.people.get(who).unwrap().core.site;
     let home = e.graphs[&site].home_of[&who];
     assert!(crate::engine::put(&mut e.st, ActorId::Person(who), home));
-    let r = e.dispatch_free_in(c, who, &frame("el.warm_self"), None, None);
+    let r = e.act_through(c, who, &frame("el.warm_self"));
     assert_eq!(r.verb, "el.warm_self");
     assert_eq!(
         gaps(&e, "world.acts.typed"),
@@ -412,7 +412,7 @@ fn an_unstaged_land_class_is_reported_and_a_social_one_has_its_way() {
         let mut e = bare(74, 3);
         let who = e.info().head.unwrap();
         let c = e.attach(who, ControlMode::External).unwrap();
-        let r = e.dispatch_free_in(c, who, &frame(class), None, None);
+        let r = e.act_through(c, who, &frame(class));
         (r, gaps(&e, "world.acts.typed"))
     };
     let (_, seen) = run("land.fell");
@@ -480,7 +480,7 @@ fn cut_stick_with_knife_runs_the_craft_engine() {
     let mut tries = 0;
     loop {
         let before = e.st.items.get(stick).map(|it| it.mass_kg);
-        let r = e.dispatch_free_in(c, who, &f, None, None);
+        let r = e.act_through(c, who, &f);
         assert!(gaps(&e, "world.acts.typed").is_empty(), "{:?}", e.st.gaps);
         if r.done {
             break;
@@ -582,7 +582,7 @@ fn body_care_act_runs_the_body_care_engine() {
     let mut e = bare(76, 3);
     let who = e.info().head.unwrap();
     let c = e.attach(who, ControlMode::External).unwrap();
-    let r = e.dispatch_free_in(c, who, &frame("body_care.sit_down"), None, None);
+    let r = e.act_through(c, who, &frame("body_care.sit_down"));
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
     assert!(gaps(&e, "world.acts.typed").is_empty(), "{:?}", e.st.gaps);
     // The time of the act is the body-care engine's price, not the class table's.
@@ -705,7 +705,7 @@ fn play_art_faith_act_runs_the_typed_engine_and_its_outcome_is_taken() {
     let mut e = bare(78, 3);
     let who = e.info().head.unwrap();
     let c = e.attach(who, ControlMode::External).unwrap();
-    let r = e.dispatch_free_in(c, who, &frame("play_art_faith.relax_muse"), None, None);
+    let r = e.act_through(c, who, &frame("play_art_faith.relax_muse"));
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
     assert!(gaps(&e, "world.acts.typed").is_empty(), "{:?}", e.st.gaps);
     assert!(gaps(&e, "world.acts.social").is_empty(), "{:?}", e.st.gaps);
@@ -795,6 +795,7 @@ fn an_untimed_staged_act_leaves_its_gap() {
         events: vec![],
         noticed: vec![],
         process: None,
+        owned: false,
     };
     e.settle_social(&fam, me, None, (None, None), &cls, &refused, now);
     let told = gaps(&e, "world.acts.social");
@@ -835,7 +836,7 @@ fn a_part_of_a_loaf_is_eaten() {
             }),
             ..frame("food.eat")
         };
-        let r = e.dispatch_free_in(c, who, &part, None, None);
+        let r = e.act_through(c, who, &part);
         assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
         let kg =
             e.st.items
@@ -867,7 +868,7 @@ fn an_amount_that_says_nothing_is_refused() {
         }),
         ..frame("body_care.wash_self")
     };
-    let r = e.dispatch_free_in(c, who, &wash, None, None);
+    let r = e.act_through(c, who, &wash);
     assert_eq!(
         (r.done, r.refusal),
         (false, Some(RefuseReason::Unclear)),

@@ -191,7 +191,7 @@ fn a_storm_of_a_far_skip_spares_who_is_on_the_street_when_it_is_caught_up() {
             .cloned()
             .unwrap_or_default();
     assert!(!met.is_empty(), "the storm came");
-    let out = |who: &PersonId| e.st.whereabouts.place_of(ActorId::Person(*who)) == Some(street);
+    let out = |who: &PersonId| e.st.whereabouts.bound_for(ActorId::Person(*who)) == Some(street);
     assert!(!met.iter().any(out), "the skip leaves nobody on the street");
     for who in met {
         let p = e.st.people.get(who).expect("met the storm");
@@ -616,7 +616,7 @@ fn a_wildfire_leaves_nothing_to_reap() {
         topic: None,
         due_days: None,
     };
-    e.dispatch_free_in(c, who, &reap, None, None);
+    e.act_through(c, who, &reap);
     assert!(
         !e.st.items.iter().any(|it| it.spec.as_str() == "sheaves"),
         "nothing is reaped"
@@ -1196,7 +1196,7 @@ fn a_rebuild_gives_a_new_home_without_a_movement() {
             "twice {twice}: the old home is gone"
         );
         let trail = &e.st.whereabouts;
-        assert_eq!(trail.place_of(who), Some(new), "twice {twice}");
+        assert_eq!(trail.bound_for(who), Some(new), "twice {twice}");
         let then = before.saturating_add(Span::minutes(100));
         assert_eq!(
             trail.spot_at(who, then),

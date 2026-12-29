@@ -2,9 +2,6 @@
 
 use super::*;
 
-/// Minutes the dressing of a wound by a healer takes \[NEW\] \[unverified\]: the shortest slot of the day.
-pub const CARE_MIN: i64 = 30;
-
 /// `contest_after` (w1 3.7.4) through the p6 contest rules of we-checks: hide = stealth vs the
 /// versus side's attention (detected -> lost, and the actor is not hidden from it any more), lie =
 /// deception vs insight with plausibility and evidence (seen through -> lost, and the listener knows
@@ -208,18 +205,6 @@ pub fn run_after_road(
         gaps.extend(lived);
         return (Outcome::refused(0, verdict), gaps);
     };
-    // Hands on a wound work from now on, not for the time the body has not lived yet.
-    let pressed = (entry.verb == PRESS)
-        .then(|| match req.target {
-            Some(TargetRef::Actor(a)) => a.person(),
-            _ => Some(pid),
-        })
-        .flatten();
-    if let Some(who) = pressed {
-        for p in std::collections::BTreeSet::from([pid, who]) {
-            lived.extend(crate::daily::catch_up_person(st, or, p, j.start));
-        }
-    }
     let (out, mut events) = carry_out(
         st,
         or,
@@ -234,18 +219,6 @@ pub fn run_after_road(
             species_gap,
         },
     );
-    if let Some(who) = pressed.filter(|_| out.done) {
-        let hands = st
-            .people
-            .get(pid)
-            .and_then(|p| p.body.as_ref())
-            .filter(|b| b.vit.conscious())
-            .map_or([false; 2], |b| b.hands_work());
-        let seconds = f64::from(or.mind.agency.press_minutes) * 60.0;
-        if let Some(b) = st.people.get_mut(who).and_then(|p| p.body.as_mut()) {
-            b.hold_pressure(hands, who == pid, seconds);
-        }
-    }
     // The action stays the first event.
     events.extend(lived);
     (out, events)
@@ -329,7 +302,7 @@ pub(super) fn carry_out(
         }
         m
     });
-    // Daily commute (w1 3.14): an NPC walks to its workplace for a shift of work, to the shop, to its healer,
+    // Daily commute (w1 3.14): he walks to his workplace for a shift of work, to the shop, to his healer,
     // and home for the household verbs done there (`destination`). The queue runs the request at `pm + road`
     // (`agents::role_road_minutes`, the agency's `DailyWorld::road_minutes`), so `start` is the
     // arrival, and he left where he was `road` earlier. Arriving at the workplace is the attendance record.
@@ -341,10 +314,10 @@ pub(super) fn carry_out(
         let known = st
             .people
             .get(pid)
-            .filter(|p| goes_about(p))
+            .filter(|p| may_walk(p))
             .map(|p| p.core.site)
             .filter(|s| or.place_graph(*s).is_some());
-        if let (Some(site), Some(here)) = (known, st.whereabouts.place_of(req.actor)) {
+        if let (Some(site), Some(here)) = (known, crate::agents::where_at(st, pid, start)) {
             if shop_of(st, or, pid, here).is_none() {
                 road_events.extend(st.gap("sim.buy.no_shop", format!("{site:?}")));
             }
@@ -368,9 +341,7 @@ pub(super) fn carry_out(
                 },
             },
         ];
-        let unknown = st
-            .whereabouts
-            .place_of(req.actor)
+        let unknown = crate::agents::where_at(st, pid, start)
             .is_some_and(|here| road_unknown(st, or, pid, here, to));
         match apply_effects(st, or, &mv, None, start) {
             Ok(ev) => {
@@ -451,15 +422,16 @@ pub(super) fn carry_out(
         },
         Handler::GoPlace => match &req.target {
             Some(TargetRef::Place(place)) => {
-                let here = st.whereabouts.where_is(ActorId::Person(pid));
-                if here.is_some_and(|w| w.transit.is_some()) {
+                let row = st.whereabouts.where_is(ActorId::Person(pid));
+                let journey = row.is_some_and(|w| w.transit.is_some());
+                let here = crate::agents::where_at(st, pid, start);
+                if journey {
                     // The router moves nobody who is on the way (`effects::precheck`).
                     Done::fail("travelling")
-                } else if here.is_some_and(|w| w.place == *place) {
+                } else if here == Some(*place) {
                     Done::fail("already_here")
                 } else {
-                    let from = here.map(|w| w.place);
-                    go_there(st, or, pid, req, from, *place, start, &mut road_events)
+                    go_there(st, or, pid, req, here, *place, start, &mut road_events)
                 }
             }
             _ => Done::fail("no_such_place"),
@@ -484,7 +456,7 @@ pub(super) fn carry_out(
         },
         Handler::Flee => match (
             flee_target(st, or, pid, start),
-            st.whereabouts.place_of(ActorId::Person(pid)),
+            crate::agents::where_at(st, pid, start),
         ) {
             (Some(home), Some(here)) => {
                 let (road, told) = walk(st, or, pid, here, home, start);
@@ -503,56 +475,21 @@ pub(super) fn carry_out(
             _ => Done::fail("flee.nowhere"),
         },
         Handler::Exchange(deal) => exchange(st, or, pid, target_person, req, deal, start),
+        // The healer does what he does for anybody whose wound he dresses: his hand, his cloth, his time.
         Handler::SeekCare => {
-            let place = st.whereabouts.place_of(req.actor);
-            match target_person.filter(|h| {
-                place.is_some()
-                    && st.whereabouts.place_of(ActorId::Person(*h)) == place
-                    && crate::contacts::conscious(st, *h)
-            }) {
-                None => Done::fail("care.no_healer"),
-                Some(h) => {
-                    // The healer is the actor of the aid, and it is his hand that rolls.
-                    let aid = ActionRequest {
-                        target: Some(TargetRef::Actor(req.actor)),
-                        ..ActionRequest::new(ActorId::Person(h), verbs::vkey(BANDAGE))
-                    };
-                    let spec = CheckSpec {
-                        difficulty: Difficulty::Average,
-                        ..CheckSpec::new(SkillId::SURGERY)
-                    };
-                    let rolled = sheet_of(st, or, h, start)
-                        .and_then(|s| s.map(|s| plain_check(st, or, n, &s, &spec)).transpose());
-                    match (rolled, super::entry(BANDAGE)) {
-                        (Ok(degree), Some(bandage)) => {
-                            let r = exec.execute(
-                                st,
-                                or,
-                                &PortCall {
-                                    req: &aid,
-                                    entry: bandage,
-                                    port: "aid",
-                                    fixed: "bandage",
-                                    degree,
-                                    start,
-                                },
-                            );
-                            Done {
-                                ok: r.ok,
-                                effects: r.effects,
-                                time: Span::minutes(CARE_MIN),
-                                reason: r.reason,
-                                error: None,
-                                things: r.things,
-                                money: r.money,
-                                keep: false,
-                                post: Vec::new(),
-                            }
-                        }
-                        (Err(e), _) => Done::error("check.error", &e),
-                        (_, None) => Done::fail("verb.unknown"),
-                    }
-                }
+            let h = target_person.ok_or(crate::care::NoCare::NoHealer.code());
+            match h.and_then(|h| crate::care::seek(st, or, pid, h, start, &mut road_events)) {
+                Ok(time) => Done::ok(Vec::new(), time),
+                Err(code) => Done::fail(code),
+            }
+        }
+        Handler::Port(..) if entry.verb == PRESS => {
+            let on = target_person.unwrap_or(pid);
+            let time = Span::minutes(i64::from(or.mind.agency.press_minutes));
+            let s = time.as_seconds_f64();
+            match crate::care::press(st, or, pid, on, None, start, s, &mut road_events) {
+                Ok(_) => Done::ok(Vec::new(), time),
+                Err(code) => Done::fail(code),
             }
         }
         Handler::Port(p, fixed) => {
@@ -656,7 +593,12 @@ pub(super) fn carry_out(
     if ok {
         events.extend(apply_posts(st, or, pid, &posts, end));
         // What he does shows who hid, and lets go whom he held.
-        st.marks.acted(req.actor, req.verb.as_str());
+        st.acted(
+            req.actor,
+            req.verb.as_str(),
+            start,
+            done.time.as_seconds_f64(),
+        );
     }
     // Effort of the action (integration v2, life:WB-01): the MET minutes it reported, as kcal of
     // the actor's body (we-body `effort_kcal`).
@@ -749,6 +691,19 @@ pub(super) fn carry_out(
     )
 }
 
+/// \[NEW\] How long a cook leaves the food over the fire, as a share of the time that gets it hot through: his hand decides
+/// that, and the laws of matter what comes of it. \[unverified\]
+fn over_the_fire(degree: Option<Degree>) -> f64 {
+    match degree {
+        // Too early off the fire: raw inside.
+        Some(Degree::Failure) => 0.6,
+        // Forgotten: dry, and then charred.
+        Some(Degree::BadFailure) => 1.6,
+        Some(Degree::Fumble | Degree::Impossible) => 2.5,
+        _ => 1.0,
+    }
+}
+
 pub(super) fn household(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -838,6 +793,10 @@ pub(super) fn household(
         return Done::fail(RefusalCode::CostThings.code());
     }
     let mut post = Vec::new();
+    if req.verb.as_str() == verbs::verb::BUY {
+        let with_him = VerbArgs::from_simple(&req.args).is_ok_and(|a| a.with_him);
+        bought(&mut fx, &mut post, pid, with_him);
+    }
     for e in &mut fx {
         // Cooking: the way that gets it hot through here, and its time.
         if let Effect::Cook {
@@ -847,7 +806,7 @@ pub(super) fn household(
             match crate::larder::cook_time(st, or, pid, spec, start) {
                 Some((best, s)) => {
                     *way = best;
-                    *seconds = s.ceil() as u32;
+                    *seconds = (s * over_the_fire(degree)).ceil() as u32;
                 }
                 None => return Done::fail("cook.no_heat"),
             }
@@ -908,13 +867,43 @@ pub(super) fn household(
         post.push(Post::Sleep(start.minute().0));
     }
     if req.verb.as_str() == verbs::verb::WORK && out.started {
-        post.push(Post::Worked(day));
+        post.push(Post::Worked(day, f64::from(out.minutes) * 60.0));
     }
     let mut d = Done::ok(fx, Span::minutes(i64::from(out.minutes)));
     d.post = post;
     d.things = out.uses.iter().map(|(g, _)| g.clone()).collect();
     d.money = out.money;
     d
+}
+
+/// \[NEW\] What a purchase is besides its money: a ware leaves the store of the settlement; what is of the home is laid
+/// there. `with_him`: the buyer has it with him, so food goes from the stall into his hand and never lies in a larder.
+fn bought(fx: &mut Vec<Effect>, post: &mut Vec<Post>, pid: PersonId, with_him: bool) {
+    fx.retain(|e| match e {
+        Effect::Food {
+            from: from @ FoodAt::Market(_),
+            spec,
+            grams,
+            ..
+        } if with_him => {
+            post.push(Post::InHand(*from, spec.clone(), *grams));
+            false
+        }
+        Effect::Thing {
+            from: Party::World,
+            to: Party::Person(p),
+            good,
+            count,
+        } if *p == pid => match trades::ware(good.as_str()) {
+            Some(row) => {
+                let n = u32::try_from(*count).unwrap_or(0);
+                post.push(Post::Bought(good.clone(), n, with_him));
+                !row.at_home
+            }
+            None => true,
+        },
+        _ => true,
+    });
 }
 
 /// Applies the post-batch state changes of an action at `at` and reports them.
@@ -938,7 +927,31 @@ pub(super) fn apply_posts(
                     );
                 }
             }
-            Post::Worked(day) => {
+            Post::InHand(from, spec, grams) => {
+                let kg = f64::from(*grams) / 1000.0;
+                if crate::larder::in_hand(st, or, pid, *from, spec, kg, false, at).is_err() {
+                    // Who has no hand for it has it brought home.
+                    let home = Effect::Food {
+                        from: *from,
+                        to: FoodAt::Of(Party::Person(pid)),
+                        spec: spec.clone(),
+                        grams: *grams,
+                    };
+                    if let Err(e) = crate::larder::move_food(st, or, &home, at) {
+                        out.extend(st.gap("sim.action.bought", format!("{pid:?}:{e:?}")));
+                    }
+                }
+            }
+            Post::Bought(good, n, with_him) => {
+                if let Some(site) = st.people.get(pid).map(|p| p.core.site) {
+                    crate::wares::take(st, site, good.as_str(), *n);
+                }
+                if trades::ware(good.as_str()).is_some_and(|w| w.at_home) {
+                    crate::home_goods::bring_home(st, pid, good.as_str(), *n, *with_him, at);
+                }
+            }
+            Post::Worked(day, seconds) => {
+                out.extend(crate::wares::shift_done(st, or, pid, *seconds, at));
                 let Some(person) = st
                     .people
                     .get_mut(pid)
@@ -1009,9 +1022,6 @@ pub(super) fn same_town(st: &WorldState, a: PersonId, b: PersonId) -> bool {
     }
 }
 
-/// Minutes an offer to somebody a controller drives stands open \[NEW\] \[unverified\].
-pub const OFFER_MIN: i64 = 60;
-
 /// A trade as it is asked for: who sells what for how much.
 struct Trade<'a> {
     seller: PersonId,
@@ -1038,8 +1048,8 @@ pub(super) fn exchange(
     }
     // Both must stand in the same place when places are known (w1 3.29).
     let (pa, pb) = (
-        st.whereabouts.place_of(ActorId::Person(me)),
-        st.whereabouts.place_of(ActorId::Person(other)),
+        crate::agents::where_at(st, me, start),
+        crate::agents::where_at(st, other, start),
     );
     if pa.is_some() && pb.is_some() && pa != pb {
         return Done::fail("not_here");
@@ -1188,9 +1198,9 @@ fn goods(
 }
 
 /// \[NEW\] Does `other` agree to the trade `me` asks for? Err = he does not, as the action then fails. Whom a
-/// controller drives agrees by the mirrored act: what `me` asks stands as an offer for `OFFER_MIN` minutes. An
-/// NPC knows the price of the day: he takes a fair one, refuses a bad one and may be talked round in between. The
-/// dice are keyed by the offer and the day, so asking again gets the same answer.
+/// controller drives nobody binds by this verb: he is asked by the free acts of exchange, whose offer he is shown and
+/// answers himself. An NPC knows the price of the day: he takes a fair one, refuses a bad one and may be talked round in
+/// between. The dice are keyed by the offer and the day, so asking again gets the same answer.
 fn agrees(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -1209,33 +1219,7 @@ fn agrees(
         return no("no_such");
     };
     if matches!(control, ControlKind::External(_)) {
-        let mirrored = |o: &TradeOffer| {
-            o.from == other
-                && o.to == me
-                && o.seller == trade.seller
-                && o.good == trade.good
-                && o.count == trade.count
-                && o.price == trade.price
-                && o.until >= start
-        };
-        if let Some(i) = st.trade_offers.iter().position(mirrored) {
-            st.trade_offers.remove(i);
-            return Ok(());
-        }
-        // Lapsed offers go, and the older one of the same good to him is taken back.
-        let now = st.now;
-        st.trade_offers
-            .retain(|o| o.until >= now && !(o.from == me && o.to == other && o.good == trade.good));
-        st.trade_offers.push(TradeOffer {
-            from: me,
-            to: other,
-            seller: trade.seller,
-            good: trade.good.to_string(),
-            count: trade.count,
-            price: trade.price,
-            until: start.saturating_add(Span::minutes(OFFER_MIN)),
-        });
-        return no("trade.offered");
+        return no("trade.refused");
     }
     let Ok(good) = GoodId::new(trade.good) else {
         return no("args.what");
@@ -1260,9 +1244,7 @@ fn agrees(
     let (seller, buyer) = if i_sell { (&mine, &his) } else { (&his, &mine) };
     let day = st.clock_of(other).local(start).day;
     // The price of the day is that of the place they trade at; people who stand nowhere trade at the market.
-    let place = st
-        .whereabouts
-        .place_of(ActorId::Person(other))
+    let place = crate::agents::where_at(st, other, start)
         .unwrap_or_else(|| crate::hazards::place_id(st.seed, site, "market"));
     let prices = std::collections::BTreeMap::from([(good.clone(), unit.0 as f64)]);
     let dice = market_dice(st.seed, place, &good, day.0);

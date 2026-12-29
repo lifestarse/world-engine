@@ -61,7 +61,7 @@ impl<S: EventStore> Engine<S> {
         let Some(b) = self.st.people.get(pid).and_then(|x| x.body.as_ref()) else {
             return 0.0;
         };
-        let ground = ground_in(&run.scene, b, outside);
+        let ground = ground_in(&run.scene, a, b, outside);
         let reaction_ms = self.reaction_of(a, at);
         let Some(t) = we_links::timing::PersonTiming::new_loaded(
             &self.st,
@@ -154,7 +154,7 @@ impl<S: EventStore> Engine<S> {
             let Some(b) = self.st.people.get(pid).and_then(|p| p.body.as_ref()) else {
                 continue;
             };
-            let env = body_env_in(&run.scene, b, || outside.clone());
+            let env = body_env_in(&run.scene, *a, b, || outside.clone());
             let Some(p) = self.st.people.get_mut(pid).filter(|p| p.core.alive) else {
                 continue;
             };
@@ -342,7 +342,7 @@ impl<S: EventStore> Engine<S> {
             let Some(b) = self.st.people.get(pid).and_then(|p| p.body.as_ref()) else {
                 continue;
             };
-            let env = body_env_in(&run.scene, b, || outside.clone());
+            let env = body_env_in(&run.scene, *a, b, || outside.clone());
             let verb = verb_of.get(a).map(|v| we_links::scene::link_verb(v));
             // A long act without a verb the body knows still costs its effort.
             let own = self.st.acts.met_over(*a, at, t_end);
@@ -370,6 +370,17 @@ impl<S: EventStore> Engine<S> {
             catch_up_body(p, at, &env, &ctx0, &params, &mut evs);
             let dt = t_end.since(p.cursor.max(at)).as_seconds_f64();
             let Some(b) = p.body.as_mut() else { continue };
+            // What a splash, a fire and the sun of the scene did to his clothes, and what he put on or took off there.
+            if let Some(x) = run.scene.actors.get(a) {
+                let c = &mut b.clothing;
+                let water = c.water_kg + x.clothing.water_kg - x.cloth_water_kg;
+                c.water_kg = water.clamp(0.0, c.hold_kg.max(c.water_kg));
+            }
+            let has = run.scene.items.iter();
+            let worn = has
+                .filter(|(_, i)| i.holder == Some(*a) && i.slot == Some(PersonSlot::Worn))
+                .filter_map(|(id, _)| self.st.items.get(*id));
+            we_sim::clothes::wear(&mut b.clothing, worn);
             if dt > 0.0 {
                 let mut act = we_body::body::BodyAction {
                     met: verb.and_then(moment::met_of_verb).or(own),
@@ -392,12 +403,26 @@ impl<S: EventStore> Engine<S> {
                     // copy does, which follows it from here on.
                     act.posture = Some(Posture::Sit);
                 }
-                // An ongoing fight aid presses the patient's wound for this moment's body step only
-                // (Body::step clears press at its end). The bandage degree and item use come at completion.
+                // Who strikes, holds or dresses in this moment does not hold his own wounds as well.
+                let at_work = fight_moves
+                    .get(a)
+                    .and_then(|m| we_fight::MoveKind::from_key(m.key.as_str()))
+                    .is_some_and(|k| k.goes_for() || k.entry().needs.hands > 0)
+                    || we_links::fight::hands_busy(&run.scene, *a);
+                if at_work {
+                    b.hands_at_work(b.t_s + dt);
+                }
+                // Who is at a wound in the fight holds it with one hand meanwhile, his own too. The bandage degree and
+                // the item use come at completion.
                 if let Some(f) = run.scene.fight.as_ref() {
-                    for wk in f.aid_work.values().filter(|wk| wk.patient == *a) {
-                        if let Some(wid) = b.aid_target(wk.kind) {
+                    for (by, wk) in f.aid_work.iter().filter(|(_, wk)| wk.patient == *a) {
+                        let Some(wid) = b.aid_target(wk.kind, None) else {
+                            continue;
+                        };
+                        if by == a {
                             b.press.insert(wid, we_body::bleeding::PRESS_FACTOR);
+                        } else {
+                            b.hold_pressure(*by, [true, false], Some(wid), dt);
                         }
                     }
                 }
@@ -410,6 +435,14 @@ impl<S: EventStore> Engine<S> {
             // The scene copy follows the body (w3 3.15: the body owns blood and consciousness).
             let posture = !fighting.contains(a) || water;
             fell.push((*a, self.copy_body(run, *a, posture, &ctx, t_end)));
+            // Hands gone numb, or with no strength left, hold nobody in the fight either.
+            use we_body::types::BodyEventKind as Kind;
+            if evs
+                .iter()
+                .any(|e| matches!(e.kind, Kind::HandsNumb | Kind::ReleasedGrip))
+            {
+                we_links::fight::let_go(&mut run.scene, *a);
+            }
             cues.extend(evs.iter().map(|e| body_cue_row(*a, e)));
         }
         // A wound outside the schema is a gap of the world (w1 3.15 c), as in the daily tick, which
@@ -453,7 +486,7 @@ impl<S: EventStore> Engine<S> {
             let ctx = self.st.step_ctx(pid, at);
             let body = self.st.people.get(pid).and_then(|p| p.body.as_ref());
             if let Some(b) = body.filter(|b| water && b.water.in_water) {
-                let env = body_env_in(&run.scene, b, || outside.clone());
+                let env = body_env_in(&run.scene, a, b, || outside.clone());
                 let mut evs = Vec::new();
                 let mut from = None;
                 if let Some(p) = self.st.people.get_mut(pid) {
@@ -632,21 +665,17 @@ pub(super) fn follow_body(
         x.pain = we_body::pain::pain01(b.pain);
     }
     if posture {
-        // \[NEW\] Nobody sleeps on his feet.
-        x.posture = if x.asleep && b.posture == we_contracts::scales::Posture::Stand {
-            we_contracts::scales::Posture::LieUp
-        } else {
-            b.posture
-        };
+        x.posture = b.posture;
     }
     if b.intox.bac_g_l.is_finite() {
         x.bac_g_l = b.intox.bac_g_l.max(0.0);
     }
     x.needs = Some(population::needs_snap(b, ctx, params));
     population::put_breath(x, b, params);
+    population::put_clothes(x, b);
     population::put_senses(
         x,
-        &population::person_senses(p, native, at, ctx, params, true)?,
+        &population::senses_of_body(p, native, at, ctx, params, true)?,
     );
     population::embody(&mut x.sheet, b, ctx, params).map_err(|e| e.to_string())
 }

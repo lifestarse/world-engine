@@ -31,7 +31,7 @@ fn a_visitor_waits_at_a_closed_door_and_goes() {
     assert!((1..=3).contains(&wait));
     e.arrivals(id);
     assert_eq!(e.scenes[&id].at_door.get(&ActorId::Person(p[2])), Some(&0));
-    let outside = e.st.whereabouts.place_of(ActorId::Person(p[2])).unwrap();
+    let outside = e.st.whereabouts.bound_for(ActorId::Person(p[2])).unwrap();
     let g = &e.graphs[&e.scenes[&id].site];
     assert!(
         outside != place && g.neighbours(place).iter().any(|(to, _)| *to == outside),
@@ -48,7 +48,7 @@ fn a_visitor_waits_at_a_closed_door_and_goes() {
         "he can come again"
     );
     assert_eq!(
-        e.st.whereabouts.place_of(ActorId::Person(p[2])),
+        e.st.whereabouts.bound_for(ActorId::Person(p[2])),
         Some(outside),
         "gone, he is still outside"
     );
@@ -115,7 +115,7 @@ fn a_visitor_called_through_the_door_comes_in_and_greets() {
 fn world_sides_fill_only_when_two_sides_exist() {
     let mut e = bare(63, 3, |_| {});
     let p = people(&e);
-    let place = e.st.whereabouts.place_of(ActorId::Person(p[0])).unwrap();
+    let place = e.st.whereabouts.bound_for(ActorId::Person(p[0])).unwrap();
     let now = e.st.now;
     let mk = |sides: [Option<u64>; 2]| SceneSpec {
         key: SceneKey::new("t.sides").unwrap(),

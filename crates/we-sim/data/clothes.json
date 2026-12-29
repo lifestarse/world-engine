@@ -1,0 +1,18 @@
+{
+ "outfit": ["shirt", "hose", "tunic", "hide_shoes", "cloak", "mittens", "fur_coat"],
+ "rows": {
+  "shirt": {"clo": 0.25, "soaks": 0.8},
+  "hose": {"clo": 0.3, "soaks": 0.8},
+  "tunic": {"clo": 0.45, "soaks": 0.9},
+  "hide_shoes": {"clo": 0.1, "soaks": 0.3},
+  "boots": {"clo": 0.1, "soaks": 0.3},
+  "scarf": {"clo": 0.1, "soaks": 0.9},
+  "cloak": {"clo": 0.6, "soaks": 0.9},
+  "raincoat": {"clo": 0.3, "soaks": 0},
+  "coat": {"clo": 0.7, "soaks": 0.7},
+  "fur_coat": {"clo": 2.0, "soaks": 0.5},
+  "gloves": {"clo": 0.05, "hand_clo": 0.8, "soaks": 0.8},
+  "mittens": {"clo": 0.05, "hand_clo": 1.5, "soaks": 0.8},
+  "blanket": {"clo": 1.5, "soaks": 0.9, "bed": true}
+ }
+}

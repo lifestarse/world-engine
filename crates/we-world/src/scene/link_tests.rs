@@ -30,7 +30,7 @@ fn spec(e: &Engine<MemStore>, kind: SceneKind, cast: &[(PersonId, Option<u64>)])
         place: e
             .st
             .whereabouts
-            .place_of(ActorId::Person(cast[0].0))
+            .bound_for(ActorId::Person(cast[0].0))
             .unwrap(),
         start: e.st.now,
         step: SceneSpec::default_step(kind),
@@ -183,7 +183,6 @@ fn a_group_address_is_heard_and_seen_in_the_world() {
         run.scene.perception.spoke.get(&speaker),
         Some(&Volume::Loud)
     );
-    assert_eq!(run.spoke_last, [speaker]);
 }
 
 /// The speech budget of the body holds for an address too: without breath no word is said, so
@@ -203,7 +202,7 @@ fn who_has_no_breath_addresses_nobody() {
     assert!(run.scene.society.fear.is_empty() && run.scene.society.refusals.is_empty());
     let heard = &e.sessions[&listener].inbox.heard;
     assert!(heard.iter().all(|h| h.from != Some(speaker)));
-    assert!(run.spoke_last.is_empty());
+    assert!(run.scene.perception.spoke.is_empty());
 }
 
 /// w3 3.11: the volume is `<= budget.max_volume`, for the line of an address, for own words in
@@ -237,7 +236,6 @@ fn nobody_speaks_louder_than_his_body_lets_him() {
                 b.wounds.push(w);
             });
         let run = &e.scenes[&id];
-        assert_eq!(run.spoke_last, [speaker], "{case}");
         let spoke = &run.scene.perception.spoke;
         assert_eq!(spoke.get(&speaker), Some(&Volume::Whisper), "{case}");
         let intents = &run.log[0].intents;
@@ -303,7 +301,7 @@ fn who_cannot_speak_keeps_his_own_words_to_himself() {
         run.codes
     );
     assert!(!asked(&run.scene));
-    assert!(run.spoke_last.is_empty() && run.scene.perception.spoke.is_empty());
+    assert!(run.scene.perception.spoke.is_empty());
     assert_eq!(heard_from(&e, listener, speaker), None);
     let evs = world_events(&mut e);
     assert!(!evs
@@ -376,7 +374,11 @@ fn a_house_set_on_fire_is_reported_once() {
     // A room with a lit candle at hand.
     sc.place_kind = Some(we_contracts::scales::PlaceKind::Room);
     sc.fire.fire_ok = true;
+    sc.indoors = true;
     acts::build_room_fire(sc);
+    // He stands at the wall.
+    let mid = sc.side_m / 2.0;
+    sc.set_pos(who, we_core::geo::Xy::new(0.5, mid));
     let kind = we_environ::fire::sources::SourceKind::Candle;
     let mut at = sc.pos(who).unwrap();
     at.x += 0.6;
@@ -500,7 +502,7 @@ fn a_scene_has_the_check_rules_of_its_world() {
     }
 }
 
-/// A scene stands in the gravity, the air and the sunlight of its world.
+/// A scene stands in the gravity and the air of its world.
 #[test]
 fn a_scene_has_the_physics_of_its_place() {
     let mut g: GenesisSpec = serde_json::from_str("{}").unwrap();
@@ -508,14 +510,13 @@ fn a_scene_has_the_physics_of_its_place() {
     let mut cfg = EngineConfig::bare();
     cfg.bare_place.physics.gravity_ms2 = 3.71;
     cfg.bare_place.physics = cfg.bare_place.physics.at_pressure(0.6);
-    cfg.bare_place.sun_w_m2 = 590.0;
     let place = cfg.bare_place;
     let mut e = Engine::genesis(WorldSeed(61), &g, cfg, MemStore::new()).unwrap();
     let who = e.candidates(&BodyFilter::default())[0].person;
     let sp = spec(&e, SceneKind::Daily, &[(who, None)]);
     let id = e.open_scene(sp).unwrap();
     let s = &e.scenes[&id].scene;
-    assert_eq!((s.physics(), s.sun_w_m2), (Some(place.physics), 590.0));
+    assert_eq!(s.physics(), Some(place.physics));
 }
 
 /// Takes every tie of blood, house and acquaintance from the people of `e`.

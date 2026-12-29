@@ -123,6 +123,55 @@ pub fn grow_plot(p: &mut Plot, w: &DayWeather) {
     p.watered = false;
 }
 
+/// \[NEW\] The seconds the hands of a plot worked on it, spent on what it needs: reaping and threshing with sickle and
+/// flail, else weeding, else hoeing and sowing `sow` (None = nothing would ripen now, or the ground is frozen). Gives the
+/// grain brought in, kg; the seed of the next crop is kept back from it, so sowing takes nothing out of a store.
+pub fn work_plot(p: &mut Plot, seconds: f64, sow: Option<&str>, day: i64) -> f64 {
+    /// Fewer weeds than this nobody goes out for \[unverified\].
+    const WEEDS_MIN: f64 = 0.2;
+    let d = data();
+    let s_per_unit = |class: &str, tag: &str| {
+        let row = d.classes.get(class);
+        let tool = row.and_then(|c| c.tools.iter().find(|t| t.tag == tag));
+        3600.0 / tool.map_or(0.0, |t| t.rate)
+    };
+    let area = p.area_m2.max(1.0);
+    let (mut left, mut grain) = (seconds.max(0.0), 0.0);
+    let standing = p.crop.as_ref().and_then(|c| d.crops.crops.get(c));
+    if let Some(crop) = standing.filter(|_| p.ripe) {
+        let per_m2 = p.yield_kg_m2();
+        let s_m2 = s_per_unit("reap", "sickle") + per_m2 * s_per_unit("thresh", "flail");
+        let m2 = (left / s_m2).min((p.sown * area - p.cut).max(0.0));
+        p.cut += m2;
+        left -= m2 * s_m2;
+        grain = m2 * (per_m2 - crop.seed_kg_m2).max(0.0);
+        if p.cut >= p.sown * area - 1e-9 {
+            p.clear_crop();
+            p.tilled *= 0.3;
+        }
+    }
+    if p.crop.is_some() {
+        if !p.ripe && p.weeds > WEEDS_MIN {
+            let m2 = (left / s_per_unit("weed", "weed_tool")).min(p.weeds * area);
+            p.weeds = (p.weeds - m2 / area).max(0.0);
+        }
+        return grain;
+    }
+    let Some((id, _)) = sow.and_then(|c| d.crops.crops.get_key_value(c)) else {
+        return grain;
+    };
+    let s_m2 = s_per_unit("plow", "hoe");
+    let m2 = (left / s_m2).min((1.0 - p.tilled).max(0.0) * area);
+    p.tilled = (p.tilled + m2 / area).min(1.0);
+    p.weeds = (p.weeds - m2 / area).max(0.0);
+    left -= m2 * s_m2;
+    if p.tilled >= 1.0 - 1e-6 && left >= area * s_per_unit("sow", "hands") {
+        p.crop = Some(id.clone());
+        (p.sown, p.density, p.sown_day) = (1.0, 1.0, Some(day));
+    }
+    grain
+}
+
 /// trap_day: one day of a trap. Returns the species caught, if any. What is caught dies at a minute of that
 /// day; a day that began before the trap was set (`Trap::day`) catches nothing.
 pub fn trap_day(

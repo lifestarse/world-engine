@@ -252,7 +252,7 @@ pub fn keep(cx: &Cx, st: &FightState, a: ActorId, t: &TargetRef) -> Vec<Ev> {
     }
 }
 
-/// Drop holds whose ends are farther apart than arm reach + body radius (a gap leaves the hold untouched).
+/// Drop holds whose ends are farther apart than the hold spans (`strike::pulled_apart`; a gap leaves the hold untouched).
 pub fn release_far(cx: &Cx, st: &FightState) -> Vec<Ev> {
     let mut out = Vec::new();
     for (h, g) in &st.grabbed {
@@ -331,6 +331,22 @@ mod tests {
         assert!(at(&r, Code::Released).is_some(), "{:?}", r.events);
         assert!(r.state.grabbed.is_empty());
         assert_eq!(marks(&r.state), (false, false));
+    }
+
+    #[test]
+    fn who_is_held_and_keeps_quiet_is_a_captive_until_he_struggles() {
+        let ports = ports();
+        let st = held_by_first(&ports);
+        let mut ctx = FightCtx::new(Stream::root(WorldSeed(7)), 3.0);
+        ctx.still.insert(p(2));
+        let r = resolve_moment(&st, &BTreeMap::new(), &ctx, &ports).expect("resolves");
+        assert!(at(&r, Code::Released).is_none(), "{:?}", r.events);
+        assert!(r.quiet && r.state.has_status(p(2), FightStatus::Captive));
+        // he struggles: free of the hold he is nobody's captive
+        ctx.still.clear();
+        let r = resolve_moment(&r.state, &BTreeMap::new(), &ctx, &ports).expect("resolves");
+        assert!(at(&r, Code::Released).is_some(), "{:?}", r.events);
+        assert!(!r.quiet && !r.state.has_status(p(2), FightStatus::Captive));
     }
 
     #[test]

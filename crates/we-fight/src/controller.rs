@@ -109,15 +109,19 @@ impl FightController for DefaultController {
                 .filter(|g| g.what == GrabWhat::Body)
                 .map(|g| g.target)
         };
-        // held fast by a stronger one with nobody to help: he gives in
+        // held fast by more strength than his own with nobody to help: he gives in
         let force = |a: ActorId| {
             st.bodies
                 .get(&a)
                 .and_then(|s| cx.p.effective_force_n(s).value())
         };
-        let holder = foes.iter().copied().find(|h| body_hold(*h) == Some(who));
-        if let Some(h) = holder.filter(|_| friends.is_empty() && !is_beast(st, who)) {
-            if matches!((force(h), force(who)), (Some(his), Some(mine)) if his > mine) {
+        let grip: f64 = foes
+            .iter()
+            .filter(|h| body_hold(**h) == Some(who))
+            .filter_map(|h| force(*h))
+            .sum();
+        if friends.is_empty() && !is_beast(st, who) {
+            if force(who).is_some_and(|mine| grip > mine) {
                 if let Some(o) = pick(&opts, MoveKind::Surrender) {
                     return mv(o);
                 }
@@ -133,9 +137,12 @@ impl FightController for DefaultController {
         let legs = !legs_fail(st, who);
         // flee on panic or shock
         let shock = matches!(vital(cx, st, who), Some(VitalStatus::Shock));
-        let cornered = crate::movement::cornered(cx, st, who);
-        if (fear_state(st, who).is_some() || shock || (weak && threatened)) && !cornered {
-            let exit = nearest(cx, st, who, opts.iter().filter(|o| o.key == MoveKind::Flee && matches!(&o.target, Some(TargetRef::Zone(z)) if st.arena.places.get(z).is_some_and(|p| p.kind == FightPlaceKind::Exit))));
+        let away = crate::movement::can_get_away(cx, st, who);
+        if (fear_state(st, who).is_some() || shock || (weak && threatened)) && away {
+            let way = crate::movement::nearest_exit(cx, st, who).map(TargetRef::Zone);
+            let exit = opts
+                .iter()
+                .find(|o| o.key == MoveKind::Flee && way.is_some() && o.target == way);
             if let Some(o) = exit.or_else(|| {
                 opts.iter()
                     .find(|o| o.key == MoveKind::Flee && o.kind == TargetKind::None)
@@ -147,8 +154,15 @@ impl FightController for DefaultController {
             if let Some(o) = pick(&opts, MoveKind::Stand) {
                 return mv(o);
             }
-        } else if threatened && friends.is_empty() && !is_beast(st, who) {
-            // he can neither run nor stand to it
+        }
+        // he can neither run from people nor stand to them: he gives himself up
+        if threatened
+            && !away
+            && (weak || !legs)
+            && friends.is_empty()
+            && !is_beast(st, who)
+            && foes.iter().all(|e| !is_beast(st, *e))
+        {
             if let Some(o) = pick(&opts, MoveKind::Surrender) {
                 return mv(o);
             }
@@ -171,13 +185,25 @@ impl FightController for DefaultController {
                 });
             }
         }
-        // one who runs is left alone, but for the attacker who is after him
-        let after = |e: ActorId| !runs(st, e) || bonds.wrongs.contains(&(who, e));
+        // one who runs is left alone, but for the attacker who is after him, and he too lets go of one he cannot catch:
+        // out of his reach and no slower than he
+        let run_ms = |a: ActorId| {
+            st.bodies.get(&a).and_then(|s| {
+                cx.p.move_speed_m_s(s, we_contracts::scales::MoveMode::Run)
+                    .value()
+            })
+        };
+        let gains = |e: ActorId| {
+            can_get_at(cx, st, who, e)
+                || !matches!((run_ms(who), run_ms(e)), (Some(mine), Some(his)) if mine <= his)
+        };
+        let after = |e: ActorId| !runs(st, e) || (bonds.wrongs.contains(&(who, e)) && gains(e));
         let quarrel = |o: &&MoveOption| {
             aim(o).is_some_and(|e| foes.contains(&e) && (after(e) || body_hold(e) == Some(who)))
         };
         let blow = |o: &&MoveOption| quarrel(o) && aim(o).is_some_and(|e| !spares(cx, st, who, e));
-        // he holds one he will not strike: he goes on holding, and strikes nobody
+        // He holds one he will not strike: he goes on holding as long as that one struggles, and strikes nobody. Who gives
+        // in or keeps quiet is a captive and no foe any more (`resolve_moment`): then the hold has reached its aim.
         if body_hold(who).is_some_and(|t| foes.contains(&t) && spares(cx, st, who, t)) {
             return pick(&opts, MoveKind::Hold).and_then(mv);
         }
@@ -223,7 +249,9 @@ impl FightController for DefaultController {
             }) {
                 return mv(o);
             }
-            if let Some(o) = opts.iter().filter(downed).find(|o| o.key == MoveKind::Drag) {
+            // out of whose reach, when no foe is left?
+            let away = |o: &&MoveOption| o.key == MoveKind::Drag && !foes.is_empty();
+            if let Some(o) = opts.iter().filter(downed).find(away) {
                 return mv(o);
             }
         }

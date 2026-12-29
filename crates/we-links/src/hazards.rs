@@ -1,7 +1,7 @@
 //! Hazards in the scene (w2 3.6, link_hazards): the hazard events of the scene's settlement become
 //! signs (perceive: the sign table of s10 3.10a through 'we_hazards::local::scene_cues'), harm and
 //! fear (resolve: 'we_hazards::local::scene_resolve', the same keyed draws as the daily step, so a
-//! person harmed in a scene is never harmed again by the day), and the hazard.at port.
+//! person harmed in a scene is never harmed again by the day).
 //!
 //! Fixes of w2 7: the "harmed in scene" record lives only in the ledger's 'applied' map (7.3, no
 //! global cache); the places hit are sampled without replacement upstream (7.11); \[NEW\] precursor
@@ -9,8 +9,8 @@
 
 use crate::error::LinkResult;
 use crate::fear::{self, Threat};
-use crate::ids::{LinkId, PortId};
-use crate::registry::{Link, LinkWorld, PortCall, PortFn, PortReply};
+use crate::ids::LinkId;
+use crate::registry::{Link, LinkWorld};
 use crate::scene::{DeathCause, Moves, Percepts, Scene, SceneEvent, SceneEventKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,15 +24,14 @@ use we_core::id::{ActorId, PersonId};
 use we_core::time::{DayClock, Instant, LocalDay, Span};
 use we_hazards::local::{
     self as hz, CueBearing, CueKind, DayHours, HarmOutcome, HazardCue, HazardEvent, HazardHour,
-    HazardKind, HazardLedger, MonthClimate, OutsideWeather, PlaceInfo, PlaceView, SettlementCtx,
-    WeatherSource, WorldDay,
+    HazardKind, HazardLedger, MonthClimate, OutsideWeather, PlaceInfo, PlaceView, WeatherSource,
+    WorldDay,
 };
 use we_mind::events::MindEvent;
+use we_sim::hazards::SiteRules;
 use we_sim::oracles::{hours_between, WeatherOracle};
 use we_sim::{WorldOracles, WorldState};
 
-/// Outdoor place kinds (w2 3.6); a place with outdoor light counts too.
-pub const OUTDOOR_KINDS: [&str; 6] = ["street", "yard", "market", "field", "pier", "water"];
 /// First transient percept source id of hazard cues (one id per cue kind).
 pub const CUE_SRC_BASE: u32 = 1000;
 
@@ -65,10 +64,6 @@ pub struct HazardScene {
     /// they name (`we_sim::hazards::break_off`) once it has released them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub raised: Vec<MindEvent>,
-    /// \[NEW\] (spec-mind-perc:F4) Worst burn degree already counted in 'frights' per person burnt in
-    /// a scene that opened in a hazard fire.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub burnt: BTreeMap<PersonId, u8>,
     /// The settlement's own hazard facts (we-sim `SiteState.hazard_site`, else derived from the
     /// planet model like the daily step), copied at scene start. None = unknown (the planet model
     /// failed, gap 'hazards.site', or there is none): harm is skipped with the gap
@@ -106,7 +101,7 @@ pub struct HazardFright {
     /// Fear intensity 0..100 on the scale of the daily pass: 100 x expected lethality of the event,
     /// or the s06 3.18 threat level of the wound it dealt if that is graver. 0 for a person with
     /// only a wound that does not bleed; a panic still counts at the end. A burn
-    /// in a hazard fire has the intensity of its own fear check (`Threat::Fire`).
+    /// has the intensity of its own fear check (`Threat::Fire`).
     pub fear: f64,
     /// The person was in panic when the threat struck. Counts for someone who is no longer in the
     /// scene when the fear is stored; for who is still here their present state does.
@@ -115,11 +110,13 @@ pub struct HazardFright {
 
 /// The settlement figures the daily hazard step uses (we-sim `hazards::local_day`), so the scene
 /// resolves the same event with the same context.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SceneSettle {
     /// Radius of the simulated settlement disc, km (`we_sim::hazards::sim_footprint_km` of the
     /// residents): the lightning roof-strike area.
     pub settle_km: f64,
+    /// The tunables of the config, those of the daily step.
+    pub params: hz::HazardParams,
 }
 
 /// One local day of hourly hazard weather of the scene's settlement (weather oracle rows).
@@ -170,7 +167,7 @@ pub fn scene_weather(
 }
 
 /// The instant the current moment begins.
-fn moment_at(s: &Scene) -> Instant {
+pub(crate) fn moment_at(s: &Scene) -> Instant {
     s.start
         .saturating_add(Span::minutes(s.minute - s.start.minute().0))
 }
@@ -249,15 +246,6 @@ fn outside_weather(s: &Scene) -> OutsideWeather {
     }
 }
 
-/// Events of the scene's ledger overlapping the ledger minutes [m0, m1) (w2 4 hazards::events_between).
-pub fn events_between(s: &Scene, m0: i64, m1: i64) -> Vec<HazardEvent> {
-    s.hazards
-        .ledger
-        .as_ref()
-        .map(|l| hz::events_between(l, m0, m1).into_iter().cloned().collect())
-        .unwrap_or_default()
-}
-
 fn level_of(c: &HazardCue) -> PerceptLevel {
     match c.channel {
         Channel::Vibration => PerceptLevel::Vibration(VibrationLevel::Felt),
@@ -303,14 +291,15 @@ pub fn cue_code(k: CueKind) -> &'static str {
     }
 }
 
-/// The cues of the current moment (w2 3.6 perceive) plus the \[NEW\] precursors of the lead window.
-/// A quake vibration is a threat while it shakes; standing damage is shown at moment 0 only.
-pub fn cues(s: &Scene) -> Vec<HazardCue> {
-    let Some(l) = s.hazards.ledger.as_ref() else {
-        return vec![];
-    };
-    let w = window(s);
-    let mut out = hz::scene_cues(l, w, &place_view(s), &outside_weather(s));
+/// \[NEW\] The cues of the hazards of a place over the ledger minutes [m0, m1), for a scene and for the daily mode. A
+/// quake vibration is a threat while it shakes.
+pub fn place_cues(
+    ledger: &HazardLedger,
+    window: (i64, i64),
+    place: &PlaceView,
+    outside: &OutsideWeather,
+) -> Vec<HazardCue> {
+    let mut out = hz::scene_cues(ledger, window, place, outside);
     for c in out.iter_mut() {
         if matches!(
             c.cue,
@@ -323,6 +312,56 @@ pub fn cues(s: &Scene) -> Vec<HazardCue> {
             c.threat = true;
         }
     }
+    out
+}
+
+/// \[NEW\] The percepts of cues to one person: the one way a hazard comes to somebody's senses, in a scene and out of
+/// it. A sleeper gets only vibration and threat cues, flagged 'woke'. Who does not see or hear has none of those
+/// channels.
+pub fn cue_percepts(cues: &[HazardCue], asleep: bool, sees: bool, hears: bool) -> Vec<Percept> {
+    let reaches = |c: &&HazardCue| {
+        let by_sense = match c.channel {
+            Channel::Sight => sees,
+            Channel::Hearing => hears,
+            _ => true,
+        };
+        by_sense && (!asleep || c.threat || c.channel == Channel::Vibration)
+    };
+    let percept = |c: &HazardCue| {
+        let mut what = vec![WhatKey::new(cue_code(c.cue)).ok()?];
+        if let Some(d) = c.damage {
+            what.extend(WhatKey::new(format!("damage_level_{}", d.level)).ok());
+        }
+        let mut flags = Vec::new();
+        if c.threat {
+            flags.push(PerceptFlag::Threat);
+        }
+        if asleep {
+            flags.push(PerceptFlag::Woke);
+        }
+        Some(Percept {
+            src: PerceptSource::Transient(CUE_SRC_BASE + c.cue as u32),
+            level: level_of(c),
+            bearing: bearing_of(c.bearing),
+            what,
+            traits: vec![],
+            flags,
+            strength: 1.0,
+            dist_m: None,
+            place: None,
+        })
+    };
+    cues.iter().filter(reaches).filter_map(percept).collect()
+}
+
+/// The cues of the current moment (w2 3.6 perceive) plus the \[NEW\] precursors of the lead window.
+/// Standing damage is shown at moment 0 only.
+pub fn cues(s: &Scene) -> Vec<HazardCue> {
+    let Some(l) = s.hazards.ledger.as_ref() else {
+        return vec![];
+    };
+    let w = window(s);
+    let mut out = place_cues(l, w, &place_view(s), &outside_weather(s));
     if s.moment != 0 {
         out.retain(|c| !matches!(c.cue, CueKind::Damage | CueKind::VolcanoSigns));
     }
@@ -358,8 +397,8 @@ pub fn cues(s: &Scene) -> Vec<HazardCue> {
     out
 }
 
-/// Perceive: every living, conscious actor on the arena gets the cues of the moment. A sleeper gets
-/// only vibration and threat cues, flagged 'woke'. Percepts are added; attention selects later.
+/// Perceive: every living, conscious actor on the arena gets the cues of the moment (`cue_percepts`). Percepts are
+/// added; attention selects later.
 pub fn signs(s: &Scene, p: &mut Percepts) {
     let list = cues(s);
     if list.is_empty() {
@@ -370,37 +409,14 @@ pub fn signs(s: &Scene, p: &mut Percepts) {
         .values()
         .filter(|a| a.alive && !a.unconscious && a.pos.is_some())
     {
-        for c in &list {
-            if a.asleep && !(c.threat || c.channel == Channel::Vibration) {
-                continue;
-            }
-            let Ok(w) = WhatKey::new(cue_code(c.cue)) else {
-                continue;
-            };
-            let mut flags = Vec::new();
-            if c.threat {
-                flags.push(PerceptFlag::Threat);
-            }
-            if a.asleep {
-                flags.push(PerceptFlag::Woke);
-            }
-            let mut what = vec![w];
-            if let Some(d) = c.damage {
-                if let Ok(lv) = WhatKey::new(format!("damage_level_{}", d.level)) {
-                    what.push(lv);
-                }
-            }
-            p.entry(a.id).or_default().push(Percept {
-                src: PerceptSource::Transient(CUE_SRC_BASE + c.cue as u32),
-                level: level_of(c),
-                bearing: bearing_of(c.bearing),
-                what,
-                traits: vec![],
-                flags,
-                strength: 1.0,
-                dist_m: None,
-                place: None,
-            });
+        let rows = cue_percepts(
+            &list,
+            a.asleep,
+            a.sight > 0.0,
+            a.hearing_loss_db.is_finite(),
+        );
+        if !rows.is_empty() {
+            p.entry(a.id).or_default().extend(rows);
         }
     }
 }
@@ -464,48 +480,6 @@ pub(crate) fn fight_panic(s: &Scene, who: ActorId) -> bool {
         .is_some_and(|f| f.has_status(who, we_contracts::scales::FightStatus::Panic))
 }
 
-/// \[NEW\] (spec-mind-perc:F4) Records the people burnt in a scene that opened in a hazard fire (the
-/// ledger has the place burning at scene start, so `fire::acts::hazard_fires` lit it). The fire link
-/// deals the burn and rolls its fear check from the second degree on; the same burns count here,
-/// each degree once.
-fn fire_frights(s: &mut Scene) {
-    let start = s
-        .hazards
-        .clock
-        .map_or(s.start.minute().0, |c| c.ledger_minute(s.start));
-    let lit = s.fire.fire_ok
-        && s.hazards
-            .ledger
-            .as_ref()
-            .is_some_and(|l| hz::burning_at(l, s.place, start));
-    if !lit {
-        return;
-    }
-    let minute = s.minute;
-    let mut worse: Vec<(u8, HazardFright)> = Vec::new();
-    for (a, degree) in s.fire.degree.iter().filter(|(_, d)| **d >= 2) {
-        let (Some(person), Some(x)) = (a.person(), s.actor(*a)) else {
-            continue;
-        };
-        if s.hazards.burnt.get(&person).is_none_or(|d| d < degree) {
-            let fear = fear::intensity(&Threat::Fire { degree: *degree }, x.height_m());
-            worse.push((
-                *degree,
-                HazardFright {
-                    person,
-                    minute,
-                    fear,
-                    panic: x.fear == FearState::Panic,
-                },
-            ));
-        }
-    }
-    for (degree, f) in worse {
-        s.hazards.burnt.insert(f.person, degree);
-        s.hazards.frights.push(f);
-    }
-}
-
 /// Resolve (w2 3.6): every near event since the scene has the person that is not settled for him strikes him:
 /// those starting in the window, and those the world drew after their moment was played. One not yet fired is
 /// announced once (a fire in a house across the town is no public line of this scene);
@@ -517,7 +491,6 @@ fn fire_frights(s: &mut Scene) {
 /// out (`Fled`) is not recorded in 'applied': the scene plays the threat and the running, while
 /// losing a home to the fire is settled by the daily step, at the person's home.
 pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
-    fire_frights(s);
     let mut out = Vec::new();
     let Some(mut ledger) = s.hazards.ledger.take() else {
         return out;
@@ -635,16 +608,18 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
             format!("{:?}", s.place),
         );
     }
-    let (Some(settle), Some(clock), Some((class, roof))) =
-        (s.hazards.settle, s.hazards.clock, s.hazards.building)
-    else {
+    let (Some(settle), Some(clock), Some((class, roof))) = (
+        s.hazards.settle.clone(),
+        s.hazards.clock,
+        s.hazards.building,
+    ) else {
         s.hazards.ledger = Some(ledger);
         return out;
     };
     let day_min = i64::from(clock.day_minutes());
-    let tables = hz::tables_for(&site, day_min as f64);
-    let dice = we_sim::hazards::site_dice(s.seed, site_id);
-    let params = hz::HazardParams::default();
+    let settle_km = settle.settle_km;
+    let params = settle.params;
+    let rules = SiteRules::of(s.seed, site_id, &site, day_min, settle_km, s.tech, params);
     // The settlement graph of the daily step with the scene place as it is now: a slide or a strike
     // that lands on another place does nothing here. The scene place stays in the building the graph has
     // it in, since a roof strike picks buildings. A place the graph does not know is one more place.
@@ -695,19 +670,7 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
         month: MonthClimate::default(),
     };
     let weather = s.hazards.weather.clone().unwrap_or(none);
-    let ctx = SettlementCtx {
-        site: &site,
-        tables: &tables,
-        weather: &weather,
-        day_min,
-        settle_km: settle.settle_km,
-        tech: s.tech,
-        places: &places,
-        people: &[],
-        hearths: &[],
-        dice: &dice,
-        params: &params,
-    };
+    let ctx = rules.ctx(&site, &weather, &places, &[], &[]);
     let kept = std::mem::take(&mut ledger.events);
     let mut fx = Vec::new();
     let mut threats: BTreeMap<(&str, PersonId), f64> = BTreeMap::new();
@@ -750,8 +713,8 @@ pub fn harm_step(s: &mut Scene) -> Vec<SceneEvent> {
                         e,
                         hz::WaterSpot::of(Some(&here), a.person),
                         &site,
-                        settle.settle_km,
-                        &dice,
+                        settle_km,
+                        ctx.dice,
                     );
                     // the water does not come here
                     if depth_m <= 0.0 {
@@ -911,8 +874,14 @@ fn load_settlement(
     or: Option<&WorldOracles>,
     x: &we_sim::SiteState,
 ) {
-    s.hazards.settle = Some(SceneSettle {
+    // A config that is refused is told by the daily step; nothing strikes here by other rules than there.
+    let params = match or {
+        Some(o) => hz::HazardParams::from_config(&o.cfg.hazards).ok(),
+        None => Some(hz::HazardParams::default()),
+    };
+    s.hazards.settle = params.map(|params| SceneSettle {
         settle_km: we_sim::hazards::sim_footprint_km(st.residents(x.id).len()),
+        params,
     });
     let Some(f) = s.hazards.site.clone() else {
         return;
@@ -1097,41 +1066,6 @@ fn wound_fear(s: &mut Scene, who: ActorId, w: &we_contracts::effect::WoundSpec) 
     we_mind::mind::morale::round3(fear::intensity(&Threat::Strike { lethality }, height_m))
 }
 
-/// hazard.at (w2 3.6): kinds in effect now (1.0 each), 'burning', 'damage' (level) and 'outdoor'.
-fn port_at(s: &mut Scene, _a: ActorId, _c: &PortCall) -> PortReply {
-    let w = window(s);
-    let mut r = PortReply::done().with("outdoor", if outdoor(s) { 1.0 } else { 0.0 });
-    let mut n = 0.0;
-    for e in events_between(s, w.0, w.1) {
-        n += 1.0;
-        r = r.with(e.data.code(), 1.0);
-    }
-    if let Some(l) = s.hazards.ledger.as_ref() {
-        // A row whose fire is out before the window is not burning (spec-body-env:SPEC5-02).
-        r = r.with(
-            "burning",
-            if hz::burning_at(l, s.place, w.0) {
-                1.0
-            } else {
-                0.0
-            },
-        );
-        r = r.with(
-            "damage",
-            hz::damage_of(l, s.place).map_or(0.0, |d| f64::from(d.level)),
-        );
-    }
-    r.with("active", n)
-}
-
-/// World queries of w2 4 over the world state.
-pub fn damage_of(
-    w: &LinkWorld<'_>,
-    site: we_core::id::SiteId,
-    place: we_core::id::PlaceId,
-) -> Option<hz::PlaceDamage> {
-    hz::damage_of(&w.state.sites.get(site)?.hazards, place)
-}
 /// Places of a settlement on fire at ledger minute `at` (`SiteState::ledger_minute` of the instant
 /// asked about; a burnt-out row is not listed).
 pub fn place_fires(
@@ -1209,9 +1143,6 @@ impl Link for HazardsLink {
         store_fear(s, w, None);
         fold_applied(s, w, None);
         Ok(())
-    }
-    fn ports(&self) -> Vec<(PortId, PortFn)> {
-        vec![(PortId::HazardAt, port_at as PortFn)]
     }
 }
 

@@ -1,15 +1,15 @@
-//! Typed identifiers of the link layer: links, actions (verbs), ports, fires, targets (w2 2.1, 2.5, 8).
+//! Typed identifiers of the link layer: links, actions (verbs), refusals, fires, targets (w2 2.1, 2.5, 8).
 
 use serde::{Deserialize, Serialize};
 use we_contracts::keys::{ItemId, PlaceId, ZoneId};
 use we_core::id::ActorId;
 
 /// One link (subsystem glued into the scene). Declaration order IS the run order (w2 3.1: the
-/// Python lexicographic module order, with the family links folded into `Acts`).
+/// Python lexicographic module order).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LinkId {
-    /// Witness signatures and the generic process runner (link_acts minus the 3.14 dispatcher).
+    /// No link of its own: names the registry in the error of an action that no link declares.
     Acts,
     Approach,
     Beast,
@@ -26,13 +26,11 @@ pub enum LinkId {
     Society,
     Space,
     Touch,
-    WaterActs,
     WorldData,
 }
 
 /// Explicit order of all links (w2 3.1, bug 7.5: no order by file name).
-pub const LINK_ORDER: [LinkId; 18] = [
-    LinkId::Acts,
+pub const LINK_ORDER: [LinkId; 16] = [
     LinkId::Approach,
     LinkId::Beast,
     LinkId::Body,
@@ -48,12 +46,11 @@ pub const LINK_ORDER: [LinkId; 18] = [
     LinkId::Society,
     LinkId::Space,
     LinkId::Touch,
-    LinkId::WaterActs,
     LinkId::WorldData,
 ];
 
 /// The load-bearing order dependencies of w2 3.1, asserted at registry build.
-pub const ORDER_CONSTRAINTS: [(LinkId, LinkId, &str); 9] = [
+pub const ORDER_CONSTRAINTS: [(LinkId, LinkId, &str); 8] = [
     (
         LinkId::Fire,
         LinkId::FireActs,
@@ -68,11 +65,6 @@ pub const ORDER_CONSTRAINTS: [(LinkId, LinkId, &str); 9] = [
         LinkId::Perception,
         LinkId::Space,
         "perception.resolve sets bg_sources before space reads them",
-    ),
-    (
-        LinkId::Acts,
-        LinkId::Body,
-        "perceive chain: witness signatures before wake",
     ),
     (
         LinkId::Body,
@@ -131,110 +123,27 @@ pub enum ActionId {
     CaptiveBind,
     CaptiveGuard,
     CaptiveRelease,
-    Chase,
     Drink,
     TakeSubstance,
 }
 
-/// Ports (executors used by the action pipeline, w2 2.5).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PortId {
-    FireIgnite,
-    FireKindle,
-    FireFeed,
-    FireExtinguish,
-    FireQuench,
-    FireSet,
-    FireCarry,
-    FireHeat,
-    FireFan,
-    FireDry,
-    FireWarm,
-    FireLight,
-    WaterDraw,
-    WaterCarry,
-    WaterPour,
-    WaterDam,
-    WaterDig,
-    WaterDrain,
-    WaterBreakIce,
-    WaterWallow,
-    WaterDry,
-    HazardAt,
-    HazardShelter,
-    CreatureReact,
-    FightMove,
-    ItemsAct,
-    ItemsProps,
-    ExchangeTransfer,
-    LawQualify,
-    ActsRoll,
-    ActsTraces,
-}
-
-impl PortId {
-    /// Every declared port (the Python PORTS tuple).
-    pub const ALL: [PortId; 31] = [
-        PortId::FireIgnite,
-        PortId::FireKindle,
-        PortId::FireFeed,
-        PortId::FireExtinguish,
-        PortId::FireQuench,
-        PortId::FireSet,
-        PortId::FireCarry,
-        PortId::FireHeat,
-        PortId::FireFan,
-        PortId::FireDry,
-        PortId::FireWarm,
-        PortId::FireLight,
-        PortId::WaterDraw,
-        PortId::WaterCarry,
-        PortId::WaterPour,
-        PortId::WaterDam,
-        PortId::WaterDig,
-        PortId::WaterDrain,
-        PortId::WaterBreakIce,
-        PortId::WaterWallow,
-        PortId::WaterDry,
-        PortId::HazardAt,
-        PortId::HazardShelter,
-        PortId::CreatureReact,
-        PortId::FightMove,
-        PortId::ItemsAct,
-        PortId::ItemsProps,
-        PortId::ExchangeTransfer,
-        PortId::LawQualify,
-        PortId::ActsRoll,
-        PortId::ActsTraces,
-    ];
-}
-
-/// Why a port refused.
+/// Why an action of a link was refused.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PortFail {
     NoFire,
     NoItem,
-    NoContainer,
     NoWater,
-    NoRain,
-    NoEcon,
+    /// No oxygen, or not enough of it, for a flame.
     NoAir,
-    NoLight,
     NoBody,
-    NoMedium,
     NoEnv,
-    NoCreature,
-    NoVerb,
-    NoPort,
     NoReach,
     /// No words could pass: the speaker cannot speak, or no listener could take the words in.
     NoWords,
     /// The body of his species cannot do this at all.
     Species,
     Wet,
-    Transfer(String),
 }
 
 /// A fire of a scene (w2 5 'FireId'): world place fires, kindled, cloth, things, hand-held, the room

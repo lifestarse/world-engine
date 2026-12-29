@@ -65,6 +65,7 @@ pub fn owner_of(e: &MatEffect) -> Owner {
         | MatEffect::Mood { who, .. } => owner_of_entity(Some(who)),
         MatEffect::Symbolic { who, .. } => owner_of_entity(who.as_ref()),
         MatEffect::Consumed { .. }
+        | MatEffect::Put { .. }
         | MatEffect::Made(_)
         | MatEffect::Matter { .. }
         | MatEffect::Fallen { .. } => Owner::Things,
@@ -126,6 +127,10 @@ impl ResidueSink for Collect {
         self.replies.push((seq, reply.clone()));
     }
 }
+
+/// \[NEW\] What waits for the end of the act itself and not for the clock: a second no world reaches
+/// (`ResidueRouter::release`).
+pub const UNTIL_DONE_S: f64 = 1.0e15;
 
 /// One queued deferred effect group.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -281,6 +286,17 @@ impl ResidueRouter {
         let before = self.queue.len();
         self.queue.retain(|d| !(d.attend && d.actor == actor));
         before - self.queue.len()
+    }
+
+    /// \[NEW\] The act `seq` of the actor is over at 'now_s': what it held back for its end (`UNTIL_DONE_S`) lands then,
+    /// also when he leaves before.
+    pub fn release(&mut self, actor: ActorId, seq: u64, now_s: f64) {
+        for d in &mut self.queue {
+            if d.actor == actor && d.seq == seq && d.due_s >= UNTIL_DONE_S {
+                (d.due_s, d.attend) = (now_s, false);
+            }
+        }
+        self.queue.sort_by(order);
     }
 
     pub fn pending(&self) -> usize {

@@ -116,9 +116,6 @@ pub struct PerceptionConfig {
     pub near_m: f64,
     /// \[NEW\] (bug B11) A featureless sighting reuses an unnamed featureless label seen within this many ticks.
     pub label_reuse_ticks: u64,
-    /// \[NEW\] (s08 8.8) Skip sources outside every channel's reach before the per-channel work
-    /// (`senses::core::candidates`). Never changes results; false runs the full pass.
-    pub prefilter: bool,
 }
 
 impl Default for PerceptionConfig {
@@ -131,7 +128,6 @@ impl Default for PerceptionConfig {
             carry_moments: 2,
             near_m: 1.22,
             label_reuse_ticks: 3,
-            prefilter: true,
         }
     }
 }

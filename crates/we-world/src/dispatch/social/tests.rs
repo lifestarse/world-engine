@@ -1,10 +1,10 @@
 //! Tests of how social acts are staged with partners and audience, and how their moods, facts, flags and traces are applied.
 
 use super::*;
-use we_acts_social::common::Outcome;
 use crate::config::EngineConfig;
 use crate::control::ControlMode;
 use std::sync::Arc;
+use we_acts_social::common::Outcome;
 use we_acts_social::common::{TieAxis, Trace};
 use we_acts_social::paf::PReason;
 use we_contracts::control::Frame;
@@ -208,7 +208,7 @@ fn food_used_up_by_a_social_act_leaves_no_food_state() {
         from: vec![bread],
         state: ItemState::Whole,
     };
-    let (at, now) = (e.st.whereabouts.place_of(by).unwrap(), e.st.now);
+    let (at, now) = (e.st.whereabouts.bound_for(by).unwrap(), e.st.now);
     e.apply_soc_effects(
         &cls("play_art_faith.offering"),
         &[Effect::ItemMade { spec, by, at }],
@@ -359,7 +359,7 @@ fn a_play_art_faith_act_relieves_stress() {
     let now = e.st.now.minute().0;
     e.st.people.get_mut(who).unwrap().mind.stress = StressAnchor { m: now, v: 200 };
     let k = "play_art_faith.relax_muse";
-    let r = e.dispatch_free_in(
+    let r = e.act_through(
         c,
         who,
         &Frame {
@@ -368,10 +368,7 @@ fn a_play_art_faith_act_relieves_stress() {
             amount: None,
             topic: None,
             due_days: None,
-        },
-        None,
-        None,
-    );
+        });
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
     assert_eq!(
         e.st.people.get(who).unwrap().mind.stress.v,
@@ -477,6 +474,7 @@ fn a_staged_actor_carries_his_open_state() {
         .unwrap();
     let c = cls("play_art_faith.relax_muse");
     let mut facts = e.act_facts(who, &acts.catalog);
+    let mut gaps = Gaps::new();
     let staged = e.stage_social(
         &acts.registry,
         idx,
@@ -486,6 +484,7 @@ fn a_staged_actor_carries_his_open_state() {
         None,
         &ActTerms::default(),
         true,
+        &mut gaps,
     );
     assert!(matches!(staged, Staged::Social { .. }), "{:?}", e.st.gaps);
     let myself = &facts.entities[&me];
@@ -556,9 +555,15 @@ fn a_going_act_moves_no_mood_yet() {
         e.acts_ext
             .held_social
             .insert(id, held(PAF, &c, a, None, o.clone()));
-        e.settle_long_act(&ended(we_acts::ProcState::Going), None, now, "t.contract");
+        e.settle_long_act(
+            &ended(we_acts::ProcState::Going),
+            None,
+            now,
+            now,
+            "t.contract",
+        );
         assert_eq!(e.st.people.get(a).unwrap().mind, mind0, "still at it");
-        e.settle_long_act(&ended(state), None, now, "t.contract");
+        e.settle_long_act(&ended(state), None, now, now, "t.contract");
         assert!(e.acts_ext.held_social.is_empty(), "{state:?}");
         assert_eq!(
             memories(&e, a, c.as_str()).len(),
@@ -578,7 +583,7 @@ fn a_going_act_moves_no_mood_yet() {
 /// Three people of the world at one place, in id order.
 fn three_together(e: &mut Engine<MemStore>) -> [PersonId; 3] {
     let v: Vec<PersonId> = e.st.people.keys().take(3).collect();
-    let here = e.st.whereabouts.place_of(ActorId::Person(v[0])).unwrap();
+    let here = e.st.whereabouts.bound_for(ActorId::Person(v[0])).unwrap();
     for p in [v[1], v[2]] {
         assert!(crate::engine::put(&mut e.st, ActorId::Person(p), here));
     }
@@ -726,6 +731,7 @@ fn a_vanished_opponent_is_not_replaced_by_who_is_around() {
         .iter()
         .position(|f| f.id().as_str() == PAF)
         .unwrap();
+    let mut gaps = Gaps::new();
     let staged = e.stage_social(
         &acts.registry,
         idx,
@@ -735,14 +741,14 @@ fn a_vanished_opponent_is_not_replaced_by_who_is_around() {
         None,
         &ActTerms::default(),
         true,
+        &mut gaps,
     );
     assert!(matches!(staged, Staged::No));
-    let why: Vec<&str> =
-        e.st.gaps
-            .seen()
-            .filter(|(c, _)| c.as_str() == "world.acts.typed")
-            .filter_map(|(_, s)| s)
-            .collect();
+    let why: Vec<&str> = gaps
+        .iter()
+        .filter(|g| g.code.as_str() == "world.acts.typed")
+        .filter_map(|g| g.subject.as_deref())
+        .collect();
     assert!(why.len() == 1 && why[0].contains("recipient"), "{why:?}");
     // The class-table path still knows who acts.
     assert_eq!(facts.myself(), Some(ActorId::Person(who)));
@@ -770,7 +776,7 @@ fn a_vanished_opponent_is_not_replaced_by_who_is_around() {
                 put_to_sleep(&mut e, p);
             }
         }
-        let r = e.dispatch_free_in(c, who, &frame, None, None);
+        let r = e.act_through(c, who, &frame);
         let last = e.st.acts.log.last().unwrap();
         let refused = last.refusal.as_ref().map(|r| (r.reason, r.role));
         let want = Some((
@@ -965,7 +971,7 @@ fn a_dispatched_act_is_remembered_with_the_other_party() {
         let mut e = bare(91);
         let who = e.info().head.unwrap();
         let other = e.st.people.keys().find(|p| *p != who).unwrap();
-        let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+        let here = e.st.whereabouts.bound_for(ActorId::Person(who)).unwrap();
         assert!(crate::engine::put(&mut e.st, ActorId::Person(other), here));
         let c = e.attach(who, ControlMode::External).unwrap();
         set_stress(&mut e, who, 200);
@@ -983,7 +989,7 @@ fn a_dispatched_act_is_remembered_with_the_other_party() {
             topic: None,
             due_days: None,
         };
-        let r = e.dispatch_free_in(c, who, &frame, None, None);
+        let r = e.act_through(c, who, &frame);
         let with: Vec<_> = memories(&e, who, k).into_iter().map(|m| m.who).collect();
         assert_eq!(with, [Some(other)], "{role:?} {r:?} gaps {:?}", e.st.gaps);
     }
@@ -998,7 +1004,7 @@ fn a_dispatched_long_act_moves_no_mood_at_its_start() {
     let mut e = bare(91);
     let who = e.info().head.unwrap();
     let other = e.st.people.keys().find(|p| *p != who).unwrap();
-    let place = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+    let place = e.st.whereabouts.bound_for(ActorId::Person(who)).unwrap();
     assert!(crate::engine::put(&mut e.st, ActorId::Person(other), place));
     let c = e.attach(who, ControlMode::External).unwrap();
     let role = |p: PersonId| CastRole {

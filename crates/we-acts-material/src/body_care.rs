@@ -102,6 +102,13 @@ pub struct BcClass {
     pub cues: Vec<String>,
     #[serde(default)]
     pub process: Option<Tail>,
+    /// \[NEW\] The act is its own result (a stretch, a look at the child): it promises no change of the world, of a body or
+    /// of another person, so it is done though no store keeps anything of it.
+    #[serde(default)]
+    pub own_result: bool,
+    /// \[NEW\] The verb of the world that does this act.
+    #[serde(default)]
+    pub verb: Option<String>,
     #[serde(default)]
     pub process_always: bool,
 }

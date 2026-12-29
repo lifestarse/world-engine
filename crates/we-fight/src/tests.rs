@@ -299,8 +299,8 @@ fn escape_rule_matrix() {
         Some(TargetRef::Zone(exit)),
         TargetKind::Place,
     );
-    // chased -> never fled
-    let c = ctx().with_percepts(&blind);
+    // gone after by one who has him in view -> not fled
+    let c2 = ctx().with_percepts(&seen);
     let r = run(
         &st,
         vec![
@@ -308,15 +308,15 @@ fn escape_rule_matrix() {
             mv(p(2), MoveKind::Strike, at(p(1)), TargetKind::Enemy),
         ],
         &ports,
-        &c,
+        &c2,
     );
     assert!(!r.state.has_status(p(1), FightStatus::Fled));
     // unchased and unseen -> fled in the first moment, but not Out (exit far)
+    let c = ctx().with_percepts(&blind);
     let r = run(&st, vec![flee.clone()], &ports, &c);
     assert!(r.state.has_status(p(1), FightStatus::Fled));
     assert!(!r.state.has_status(p(1), FightStatus::Out));
     // unchased but seen -> not fled
-    let c2 = ctx().with_percepts(&seen);
     let r = run(&st, vec![flee.clone()], &ports, &c2);
     assert!(!r.state.has_status(p(1), FightStatus::Fled));
     // exit within reach -> fled and out

@@ -160,11 +160,10 @@ pub fn forced_for(
         }
     }
     if let Some(until) = fear {
-        // Whom panic finds with no way out has only what he chooses himself.
-        // Nor does he run who has given himself up.
+        // Whom running would not save keeps what he chooses himself. Nor does he run who has given himself up.
         if able(cx, st, a)
             && !st.has_status(a, FightStatus::Surrendered)
-            && !crate::movement::cornered(cx, st, a)
+            && crate::movement::can_get_away(cx, st, a)
         {
             return Known::Value(Some(fm(
                 a,

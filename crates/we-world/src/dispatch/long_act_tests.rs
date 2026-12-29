@@ -32,7 +32,7 @@ fn scene_of(
             .filter(|(_, x)| x.core.alive && x.body.is_some())
             .map(|(p, _)| p)
             .collect();
-    let place = e.st.whereabouts.place_of(ActorId::Person(p[0])).unwrap();
+    let place = e.st.whereabouts.bound_for(ActorId::Person(p[0])).unwrap();
     crate::engine::put(&mut e.st, ActorId::Person(p[1]), place);
     let role = |p: PersonId| CastRole {
         actor: ActorId::Person(p),
@@ -190,7 +190,7 @@ fn a_free_act_does_not_carry_an_actor_out_of_his_scene() {
     for step_s in [20, 1] {
         let (mut e, c, p, id) = scene_of(63, step_s);
         let me = ActorId::Person(p[1]);
-        let here = e.st.whereabouts.place_of(me).unwrap();
+        let here = e.st.whereabouts.bound_for(me).unwrap();
         let site = e.st.people.get(p[1]).unwrap().core.site;
         let to = e.graphs[&site].neighbours(here)[0].0;
         let h = e.sessions.get_mut(&c[1]).unwrap().handle(HKey::Place(to));
@@ -215,7 +215,11 @@ fn a_free_act_does_not_carry_an_actor_out_of_his_scene() {
                 Some(we_contracts::scales::RefuseReason::ExitByLeave),
                 "step {step_s} s: his body is sound"
             );
-            assert_eq!(e.st.whereabouts.place_of(me), Some(here), "step {step_s} s");
+            assert_eq!(
+                e.st.whereabouts.bound_for(me),
+                Some(here),
+                "step {step_s} s"
+            );
             assert_eq!(going(&e, p[1]), 0, "step {step_s} s");
         }
     }
@@ -321,7 +325,9 @@ fn leaving_by_schedule_breaks_off_the_long_act() {
     let (mut e, c, p, id) = scene(63);
     start(&mut e, c, p);
     shift_due(&mut e, p, id);
-    go_on(&mut e, c);
+    // Who is played goes when he chooses to: the shift calls whom nobody plays.
+    e.detach(c[1]).unwrap();
+    e.submit(c[0], Intent::wait()).unwrap();
     assert_eq!(going(&e, p[1]), 0, "no long act runs on behind a leaver");
     assert_eq!(
         ends(&e, p[1]),
@@ -333,10 +339,10 @@ fn leaving_by_schedule_breaks_off_the_long_act() {
     assert!(e.st.acts.processes.is_empty());
 }
 
-/// Who leaves the scene takes his captivity as it stands with him at once: one taken in the
-/// scene is a captive of the world, one set free in it is none, also after the scene's end.
+/// Captivity goes with the person as it stands in the scene: one taken in it stays, whatever calls him, and is a captive
+/// of the world after its end; one set free in it leaves, and is none.
 #[test]
-fn a_leaver_takes_his_captivity_as_it_stands_with_him() {
+fn a_captive_of_the_scene_stays_and_one_set_free_leaves_free() {
     use we_sim::law::{self, Captor};
     for taken in [true, false] {
         let (mut e, c, p, id) = scene(63);
@@ -355,18 +361,13 @@ fn a_leaver_takes_his_captivity_as_it_stands_with_him() {
                 .insert(me, law::release(held, "captor", now).unwrap());
         }
         shift_due(&mut e, p, id);
-        for x in c {
-            e.submit(x, Intent::wait()).unwrap();
+        e.detach(c[1]).unwrap();
+        e.submit(c[0], Intent::wait()).unwrap();
+        let left = (!taken).then(|| format!("left:{:?}", LeftReason::Schedule));
+        assert_eq!(ends(&e, p[1]), Vec::from_iter(left), "taken {taken}");
+        if !taken {
+            assert!(!law::in_custody(&e.st, p[1]), "as he leaves");
         }
-        assert_eq!(
-            ends(&e, p[1]),
-            vec![format!("left:{:?}", LeftReason::Schedule)]
-        );
-        assert_eq!(
-            law::in_custody(&e.st, p[1]),
-            taken,
-            "taken {taken}: as he leaves"
-        );
         e.close_scene(id, "test", None).unwrap();
         assert_eq!(
             law::in_custody(&e.st, p[1]),
@@ -454,7 +455,7 @@ fn a_long_heating_goes_on_while_the_fire_of_the_place_burns() {
     use we_contracts::scales::{ItemSize, PersonSlot};
     let (mut e, c, p, _) = scene(63);
     let me = ActorId::Person(p[1]);
-    let place = e.st.whereabouts.place_of(me).unwrap();
+    let place = e.st.whereabouts.bound_for(me).unwrap();
     let at = ItemAt::Person {
         slot: PersonSlot::Bag,
         holder: me,
@@ -469,20 +470,7 @@ fn a_long_heating_goes_on_while_the_fire_of_the_place_burns() {
         Some(me),
     );
     let handle = e.sessions.get_mut(&c[1]).unwrap().handle(HKey::Item(meat));
-    let source = we_links::fire::acts::new_source(
-        we_environ::fire::sources::SourceKind::Campfire,
-        5.0,
-        15.0,
-        true,
-    );
-    e.acts_ext.elements.fires.insert(
-        place,
-        ActFire {
-            source,
-            smoulder: false,
-            by: me,
-        },
-    );
+    crate::dispatch::tests_typed::put_fire(&mut e, p[1], place, true);
     let cook = Frame {
         class: ClassId::new("cook").unwrap(),
         roles: [(
@@ -521,7 +509,7 @@ fn a_long_heating_goes_on_while_the_fire_of_the_place_burns() {
             .len(),
         2
     );
-    e.acts_ext.elements = ElementStore::default();
+    e.st.fires.clear();
     go_on(&mut e, c);
     assert_eq!(going(&e, p[1]), 0);
     assert_eq!(ends(&e, p[1]), vec!["stopped".to_string()]);
@@ -641,15 +629,11 @@ fn what_a_land_act_took_from_the_plot_is_made_however_it_ends() {
             assert_eq!(e.interrupt_acts_of(me, None, now), 1);
         }
         // He turns to something else at once.
-        e.dispatch_free(
-            c,
-            who,
-            &of(
-                "sweep",
-                [(Role::Patient, EntityRef::Me)].into_iter().collect(),
-            ),
-            None,
+        let sweep = of(
+            "sweep",
+            [(Role::Patient, EntityRef::Me)].into_iter().collect(),
         );
+        e.dispatch_free(c, who, &sweep, None);
         assert_eq!(
             e.acts_ext.router.pending(),
             1,
@@ -668,39 +652,10 @@ fn what_a_land_act_took_from_the_plot_is_made_however_it_ends() {
     }
 }
 
-/// A long act staged on a material family is known as such while it goes, so its end does
-/// not make the residue's things again, and it is forgotten when it ends.
-#[test]
-fn a_staged_long_act_is_known_until_it_ends() {
-    let (mut e, _, p, _) = scene(64);
-    let pid = ProcessId(7);
-    let rep = |state| ProcessReport {
-        id: pid,
-        actor: ActorId::Person(p[0]),
-        state,
-        refused: None,
-        feel: we_contracts::scales::Feel::Going,
-        effects: Vec::new(),
-        contract: Vec::new(),
-        events: Vec::new(),
-        noticed: Vec::new(),
-    };
-    assert!(!e.staged_end(&rep(ProcState::Done)), "not staged");
-    e.acts_ext.staged_procs.insert(pid);
-    assert!(e.staged_end(&rep(ProcState::Going)));
-    assert!(e.acts_ext.staged_procs.contains(&pid), "still going");
-    assert!(e.staged_end(&rep(ProcState::Stopped)));
-    assert!(
-        e.acts_ext.staged_procs.is_empty(),
-        "the ended act is forgotten"
-    );
-    assert!(e.acts_ext.is_empty());
-}
-
 /// Gives the going long act of `p` a trace among its deferred effects and returns its id.
 fn defer_trace(e: &mut Engine<MemStore>, p: PersonId, key: &TraceKey) -> ProcessId {
     let me = ActorId::Person(p);
-    let place = e.st.whereabouts.place_of(me).unwrap();
+    let place = e.st.whereabouts.bound_for(me).unwrap();
     let pid = e.going_acts(me)[0];
     e.st.acts
         .processes

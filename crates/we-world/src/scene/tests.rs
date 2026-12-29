@@ -40,7 +40,7 @@ impl Stage {
                 .take(2)
                 .collect();
         let a = [ActorId::Person(p[0]), ActorId::Person(p[1])];
-        let place = e.st.whereabouts.place_of(a[0]).unwrap();
+        let place = e.st.whereabouts.bound_for(a[0]).unwrap();
         crate::engine::put(&mut e.st, a[1], place);
         // Free hands: whatever genesis put in them goes to the bag.
         for holder in a {
@@ -271,6 +271,42 @@ fn a_cloak_put_on_in_a_scene_is_worn_there() {
     }
 }
 
+/// In a scene nobody dresses by himself: the menu has a row for the cloak, first to put it on and then to take it off,
+/// and what is chosen there is done.
+#[test]
+fn a_scene_offers_to_put_a_garment_on_and_to_take_it_off() {
+    let mut s = Stage::new(120);
+    let (me, cloak, c) = (s.a[0], s.cloak, s.c[0]);
+    // Room for a row of everything he has on him.
+    s.e.cfg.scene.can_max = 60;
+    for (verb, other, slot) in [
+        ("put_on", "take_off", PersonSlot::Worn),
+        ("take_off", "put_on", PersonSlot::Hand),
+    ] {
+        let menu = s.e.observe(c).unwrap().menu;
+        let target = Some(EntityRef::Thing(s.handle(HKey::Item(cloak))));
+        let row = |v: &str| {
+            let of_cloak = menu.iter().filter(|m| m.target == target);
+            let ids: Vec<_> = of_cloak
+                .filter(|m| m.verb.as_str() == v)
+                .map(|m| m.id)
+                .collect();
+            ids
+        };
+        assert_eq!((row(verb).len(), row(other).len()), (1, 0), "{menu:?}");
+        let id = row(verb)[0];
+        let rows = &s.e.sessions.get(&c).unwrap().menu;
+        let kind = rows.iter().find(|m| m.id == id).unwrap().kind.clone();
+        s.moment(kind);
+        assert_eq!(
+            s.e.st.items.get(cloak).unwrap().at,
+            ItemAt::Person { slot, holder: me },
+            "{verb}: gaps {:?}",
+            s.e.st.gaps
+        );
+    }
+}
+
 /// A long `wear` puts the thing on the one who dressed, whoever has it when the act ends
 /// (DECISIONS.md 28).
 #[test]
@@ -299,7 +335,7 @@ fn a_cloak_taken_while_dressing_is_not_worn_by_the_taker() {
             item: cloak,
             to: to.clone(),
         }];
-        s.e.with_open_gear(|e| e.apply_act_contract(&moved, false, now, "t.contract"));
+        s.e.with_open_gear(|e| e.apply_act_contract(&moved, now, "t.contract"));
         assert_eq!(s.e.st.items.get(cloak).unwrap().at, to);
         for _ in 0..30 {
             if s.going() {
@@ -362,7 +398,7 @@ fn a_cloak_carried_out_while_dressing_stays_with_the_taker() {
             item: cloak,
             to: theirs.clone(),
         }];
-        s.e.with_open_gear(|e| e.apply_act_contract(&moved, false, now, "t.contract"));
+        s.e.with_open_gear(|e| e.apply_act_contract(&moved, now, "t.contract"));
         assert_eq!(s.e.st.items.get(cloak).unwrap().at, theirs);
         let away = {
             let (g, here) = s.e.place_of(me.person().unwrap()).unwrap();
@@ -389,7 +425,7 @@ fn a_cloak_carried_out_while_dressing_stays_with_the_taker() {
         decide(&mut s, 1, MenuKind::Go { to: away });
         s.e.settle().unwrap();
         assert!(!s.scene().actors.contains_key(&other), "he left");
-        assert_eq!(s.e.st.whereabouts.place_of(other), Some(away));
+        assert_eq!(s.e.st.whereabouts.bound_for(other), Some(away));
         assert!(s.going(), "still dressing when the other leaves");
         // Outside the scene he has a decision of his own to make: he waits, and the scene goes on.
         s.e.wait_inner(s.c[1], Span::hours(1));
@@ -562,7 +598,7 @@ fn a_thing_dropped_in_a_scene_and_picked_up_from_outside_leaves_the_scene() {
         unreachable!()
     };
     assert!(
-        s.e.dispatch_free(s.c[0], p, &frame, None).done,
+        s.e.act_through(s.c[0], p, &frame).done,
         "gaps {:?}",
         s.e.st.gaps
     );
@@ -597,7 +633,7 @@ fn a_torch_burns_down_by_its_record_in_a_scene_and_out_of_it() {
             item,
             to: bag.clone(),
         });
-        s.e.with_open_gear(|e| e.apply_act_contract(&away, false, now, "t.contract"));
+        s.e.with_open_gear(|e| e.apply_act_contract(&away, now, "t.contract"));
         let make = |s: &mut Stage, spec: &str, kg: f64| {
             s.e.with_open_gear(|e| {
                 let key = SpecKey::new(spec).unwrap();
@@ -664,7 +700,7 @@ fn a_torch_burns_down_by_its_record_in_a_scene_and_out_of_it() {
                     "the torch does not burn: {:?}",
                     s.e.st.acts.log.last()
                 );
-                s.e.dispatch_free(s.c[0], p, &frame, None);
+                s.e.act_through(s.c[0], p, &frame);
                 if state(&s) == ItemState::Lit {
                     break;
                 }
@@ -736,7 +772,7 @@ fn the_scene_takes_over_only_what_the_records_changed() {
         },
     ];
     s.e.with_gear(&mut run, |e, _| {
-        e.apply_act_contract(&fx, false, now, "t.contract")
+        e.apply_act_contract(&fx, now, "t.contract")
     });
     let x = &run.scene.items[&cloak];
     assert_eq!(
@@ -755,7 +791,7 @@ fn the_scene_takes_over_only_what_the_records_changed() {
         },
     }];
     s.e.with_gear(&mut run, |e, _| {
-        e.apply_act_contract(&take, false, now, "t.contract");
+        e.apply_act_contract(&take, now, "t.contract");
         e.st.remove_item(loaf);
     });
     let x = &run.scene.items[&cloak];
@@ -820,7 +856,7 @@ fn the_water_in_a_thing_follows_its_record_into_the_scene() {
             from: None,
             to,
         }];
-        s.e.with_open_gear(|e| e.apply_act_contract(&fx, false, now, "t.contract"));
+        s.e.with_open_gear(|e| e.apply_act_contract(&fx, now, "t.contract"));
         assert_eq!(water(&s, cloak), (wet, None));
     }
 }
@@ -842,7 +878,7 @@ fn a_thing_used_up_in_the_scene_does_not_come_back_with_its_record() {
         },
     }];
     s.e.with_gear(&mut run, |e, _| {
-        e.apply_act_contract(&take, false, now, "t.contract")
+        e.apply_act_contract(&take, now, "t.contract")
     });
     assert_eq!(
         s.e.st.items.get(loaf).unwrap().at.holder_actor(),

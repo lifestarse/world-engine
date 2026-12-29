@@ -111,6 +111,14 @@ fn ears_of(s: &Scene) -> Vec<ActorId> {
 }
 
 impl<S: EventStore> Engine<S> {
+    /// \[NEW\] The age by which he speaks, human years.
+    pub(crate) fn speech_age(&self, who: PersonId) -> f64 {
+        let p = self.st.people.get(who);
+        p.map_or(f64::INFINITY, |p| {
+            we_sim::life::human_age(&self.or, &p.core, self.st.now)
+        })
+    }
+
     /// The ambient beat of a scene (w3 3.17, 8.8): at most one, from the keys of the spec that
     /// fit the setting; everyone present who has hearing takes it in as a sound.
     pub(super) fn maybe_beat(
@@ -171,12 +179,9 @@ impl<S: EventStore> Engine<S> {
             g.neighbours(run.spec.place)
                 .into_iter()
                 .map(|(to, _)| {
-                    self.st
-                        .whereabouts
-                        .who_at(to)
+                    we_sim::agents::people_at(&self.st, to, at)
                         .into_iter()
-                        .filter(|w| !run.scene.actors.contains_key(w))
-                        .filter_map(|w| w.person())
+                        .filter(|p| !run.scene.actors.contains_key(&ActorId::Person(*p)))
                         .filter(|p| {
                             self.st.people.get(*p).is_some_and(|x| {
                                 x.core.alive
@@ -247,7 +252,7 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Speech of a moment (w3 3.11): budget, truncation, dedupe, audibility. Returns the volume he
+    /// Speech of a moment (w3 3.11): budget, truncation, audibility. Returns the volume he
     /// spoke at, which is `volume` or the loudest his body manages; None when he had no breath for a
     /// word. `what`: what the words ask or claim. `insulted`: the free class talk.insult of this moment
     /// has judged the insult already.
@@ -291,30 +296,6 @@ impl<S: EventStore> Engine<S> {
         let at = run.next_time();
         let heard = we_links::attend::hears(&run.scene, speaker, volume, &[]);
         let sleepers = we_links::attend::sleepers_hear(&run.scene, speaker, volume);
-        let word_set: Vec<ActorId> = heard
-            .iter()
-            .filter(|(w, l)| **w != speaker && **l == HearLevel::Words)
-            .map(|(w, _)| *w)
-            .collect();
-        // Simultaneous near-duplicates (w3 3.11 `say_dedupe`): all lines of a moment sound at
-        // once; the first kept (reaction order) stays, a later near-duplicate between speakers who
-        // hear each other loses its words (the move is kept).
-        if run.said_moment != run.scene.moment {
-            run.said_moment = run.scene.moment;
-            run.said_now.clear();
-        }
-        if run.said_now.iter().any(|k| {
-            k.speaker != speaker
-                && (word_set.contains(&k.speaker) || k.hearers.contains(&speaker))
-                && stage::near_duplicate(&kept, &k.text)
-        }) {
-            self.emit(WorldEvent::MoveFailed {
-                scene: id,
-                actor: speaker,
-                cause: "say_repeat:simultaneous".into(),
-            });
-            return Some(volume);
-        }
         // One take per listener: his row, his memory and whom the words are for all follow from it.
         let taken: Vec<(ActorId, HearLevel, Taken)> = heard
             .iter()
@@ -402,11 +383,10 @@ impl<S: EventStore> Engine<S> {
                 self.tell_claim(by, t, f, at);
             }
         }
-        run.said_now.push(SaidNow {
-            speaker,
-            text: kept,
-            hearers: word_set,
-        });
+        // Who is near and in no scene hears the voice like any other of the settlement.
+        if let Some(by) = speaker.person() {
+            self.overheard(by, run.site, run.scene.place, &kept, volume, act, to);
+        }
         self.emit(WorldEvent::Utterance {
             scene: id,
             speaker,
@@ -681,7 +661,9 @@ impl<S: EventStore> Engine<S> {
         ask: Option<AskedAct>,
         deeds: &mut Vec<SceneEvent>,
     ) -> Result<LinkMove, we_links::LinkError> {
-        let words = link_words(action);
+        let age_y = a.person().map_or(f64::INFINITY, |p| self.speech_age(p));
+        let words = link_words(action)
+            .map(|(act, line, volume)| (act, stage::line_of_age(act, line, age_y), volume));
         let mut intent = we_links::scene::Intent::new(action, target.clone());
         intent.ask = ask;
         if let Some((_, line, volume)) = words {
@@ -771,24 +753,16 @@ impl<S: EventStore> Engine<S> {
 }
 
 /// \[NEW\] The link actions that are speech (w2 3.9): the act, the line voiced when the actor gives
-/// no words of his own (like [`stage::act_line`], it only fills the text slot) and the volume.
+/// no words of his own (like [`stage::act_line`], it only fills the text slot; the words of an adult) and the volume.
 /// None = the action is no speech.
 pub(crate) fn link_words(action: ActionId) -> Option<(SpeechAct, &'static str, Volume)> {
     Some(match action {
-        ActionId::Order => (
-            SpeechAct::Order,
-            stage::act_line(SpeechAct::Order),
-            Volume::Normal,
-        ),
+        ActionId::Order => (SpeechAct::Order, "Do it now.", Volume::Normal),
         ActionId::Hearten => (SpeechAct::Statement, "Take heart!", Volume::Loud),
         ActionId::Hold => (SpeechAct::Order, "Hold fast!", Volume::Loud),
         ActionId::Charge => (SpeechAct::Order, "Charge!", Volume::Loud),
         ActionId::Incite => (SpeechAct::Request, "Rise with me!", Volume::Loud),
-        ActionId::Intimidate => (
-            SpeechAct::Threat,
-            stage::act_line(SpeechAct::Threat),
-            Volume::Loud,
-        ),
+        ActionId::Intimidate => (SpeechAct::Threat, "Stay back!", Volume::Loud),
         _ => return None,
     })
 }

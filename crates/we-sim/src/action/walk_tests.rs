@@ -75,7 +75,7 @@ fn lamed(st: &WorldState, me: PersonId) -> [WorldState; 2] {
 }
 
 fn place_of(st: &WorldState, who: PersonId) -> Option<PlaceId> {
-    st.whereabouts.place_of(ActorId::Person(who))
+    st.whereabouts.bound_for(ActorId::Person(who))
 }
 
 fn with_roads() -> WorldOracles {
@@ -653,6 +653,11 @@ fn the_hurt_man_is_dressed_by_his_healer() {
         .expect("a neighbour");
     st.whereabouts
         .relocate(ActorId::Person(healer), MARKET, None, now);
+    st.people
+        .get_mut(healer)
+        .expect("a neighbour")
+        .core
+        .occupation = Some("healer".to_string());
     let wound = Wound::new(WoundId(1), BodyPart::LeftArm, WoundKind::Cut, 2, 5.0, now);
     st.people
         .get_mut(me)
@@ -683,6 +688,28 @@ fn the_hurt_man_is_dressed_by_his_healer() {
         out.verdict.reason.as_ref().map(|c| c.as_str()),
         Some("care.no_healer")
     );
+    // A healer without cloth, when the hurt man has none either, is no healer to go to.
+    let mut bare = st.clone();
+    for who in [me, healer] {
+        let cloth: Vec<_> = bare
+            .items
+            .on(ActorId::Person(who))
+            .iter()
+            .filter(|it| crate::ports::BANDAGE_SPECS.contains(&it.spec.as_str()))
+            .map(|it| it.id)
+            .collect();
+        for id in cloth {
+            bare.items.remove(id);
+        }
+    }
+    let (out, _) = run(
+        &mut bare,
+        &or,
+        &mut crate::ports::LocalExecutor,
+        &ask,
+        Some(now),
+    );
+    assert!(!out.done && out.cost.minutes == 0, "{out:?}");
     let (out, _) = run(
         &mut st,
         &or,
@@ -692,8 +719,15 @@ fn the_hurt_man_is_dressed_by_his_healer() {
     );
     assert!(out.done, "{out:?}");
     assert_eq!(place_of(&st, me), Some(MARKET), "he is at the healer's");
-    assert!(out.effects.iter().any(|e| matches!(e, Effect::Aid { who, wound, .. } if *who == ActorId::Person(me) && wound.0 == 1)), "{:?}", out.effects);
-    assert_eq!(i64::from(out.cost.minutes), CARE_MIN);
+    let treated = st
+        .people
+        .get(me)
+        .and_then(|p| p.body.as_ref())
+        .expect("body")
+        .wounds[0]
+        .treated;
+    assert_eq!(treated, we_contracts::scales::Treatment::Dressing);
+    assert!(out.cost.minutes >= 1, "{out:?}");
 }
 
 /// Whom he wronged does not talk to him; whom he did not does.

@@ -317,8 +317,7 @@ pub(super) fn long_acts_run_as_processes() {
             bearing: BearingKey::Ahead,
         }],
     };
-    let rules = JudgeRules::default();
-    let reps = store.advance_processes(&c, &rules, &world, a.now + Span::seconds(60), 60.0);
+    let reps = store.advance_processes(&c, &world, a.now + Span::seconds(60), 60.0);
     assert_eq!(
         (reps.len(), reps[0].state, reps[0].feel),
         (1, ProcState::Going, Feel::Going)
@@ -353,7 +352,7 @@ pub(super) fn long_acts_run_as_processes() {
     );
     assert!(quick.process.is_none() && quick.observation.done);
     // four more minutes finish it and commit the deferred effects.
-    let reps = store.advance_processes(&c, &rules, &world, a.now + Span::seconds(300), 240.0);
+    let reps = store.advance_processes(&c, &world, a.now + Span::seconds(300), 240.0);
     assert_eq!((reps[0].state, reps[0].feel), (ProcState::Done, Feel::Done));
     assert!(reps[0]
         .effects
@@ -373,7 +372,7 @@ pub(super) fn long_acts_run_as_processes() {
         }
     );
     assert!(store
-        .advance_processes(&c, &rules, &world, a.now + Span::seconds(360), 60.0)
+        .advance_processes(&c, &world, a.now + Span::seconds(360), 60.0)
         .is_empty());
     assert_eq!(store.procs_of(None, Some(person(1)), false).len(), 1);
     assert_eq!(store.sweep_processes(), 1);
@@ -394,7 +393,7 @@ pub(super) fn long_acts_run_as_processes() {
     );
     let pid2 = rep.process.unwrap();
     assert_ne!(pid, pid2);
-    store.advance_processes(&c, &rules, &world, a.now + Span::seconds(60), 60.0);
+    store.advance_processes(&c, &world, a.now + Span::seconds(60), 60.0);
     let mut cold = world.facts.clone();
     cold.entities.remove(&item(8));
     let world2 = World {
@@ -402,7 +401,7 @@ pub(super) fn long_acts_run_as_processes() {
         tempo: 1.0,
         obs: vec![],
     };
-    let reps = store.advance_processes(&c, &rules, &world2, a.now + Span::seconds(120), 60.0);
+    let reps = store.advance_processes(&c, &world2, a.now + Span::seconds(120), 60.0);
     assert_eq!(
         (reps[0].state, reps[0].feel),
         (ProcState::Stopped, Feel::Stopped)
@@ -432,7 +431,7 @@ pub(super) fn long_acts_run_as_processes() {
         tempo: 0.5,
         obs: vec![],
     };
-    store.advance_processes(&c, &rules, &slow, a.now + Span::seconds(60), 60.0);
+    store.advance_processes(&c, &slow, a.now + Span::seconds(60), 60.0);
     assert_eq!(store.processes[&rep.process.unwrap()].done_s, 30.0);
 }
 
@@ -496,15 +495,13 @@ pub(super) fn an_offence_that_first_arises_at_the_end_of_a_long_act_is_tagged_th
         );
         let pid = rep.process.expect("longer than the step");
         assert_eq!(tagged(&rep.contract), vec![theft.clone(); at_start]);
-        let rules = JudgeRules::default();
-        let reps = store.advance_processes(&c, &rules, &start, a.now + Span::seconds(5), 5.0);
+        let reps = store.advance_processes(&c, &start, a.now + Span::seconds(5), 5.0);
         assert_eq!(
             (reps[0].state, tagged(&reps[0].contract)),
             (ProcState::Going, vec![])
         );
         let reps = store.advance_processes(
             &c,
-            &rules,
             &with(last.0, last.1),
             a.now + Span::seconds(65),
             60.0,
@@ -615,7 +612,6 @@ pub(super) fn a_deed_told_as_damage_is_not_told_again_as_theft() {
     };
     let reps = store.advance_processes_with(
         &c,
-        &JudgeRules::default(),
         Some(&fams),
         &world,
         a.now + Span::seconds(60),
@@ -668,7 +664,6 @@ pub(super) fn advance_processes_of_moves_only_the_named_actors() {
     let only: std::collections::BTreeSet<ActorId> = [person(1)].into_iter().collect();
     let reps = store.advance_processes_of(
         &c,
-        &JudgeRules::default(),
         None,
         &world,
         &only,
@@ -998,7 +993,6 @@ pub(super) fn a_wound_by_the_family_hook_is_felt_as_hurt() {
         };
         let reps = store.advance_processes(
             &c,
-            &JudgeRules::default(),
             &world,
             a.now + Span::seconds(60),
             60.0,

@@ -226,6 +226,18 @@ impl WhereaboutsRegistry {
             .collect()
     }
 
+    /// \[NEW\] Who came to `place` or left it in (from, to], by the trails: in the order of time, then of actors.
+    pub fn moves_at(&self, place: PlaceId, from: Instant, to: Instant) -> Vec<&MoveEvent> {
+        let mut out: Vec<&MoveEvent> = self
+            .trail
+            .values()
+            .flatten()
+            .filter(|e| e.place == place && e.t > from && e.t <= to)
+            .collect();
+        out.sort_by_key(|e| (e.t, e.person));
+        out
+    }
+
     /// \[NEW\] The home `old` of a person is registered as `new` from now on (a rebuilt place graph, DECISIONS 65). He
     /// did not move: his row and his whole trail name `new` where they named `old`, and nothing is noted. A position
     /// inside the old home means nothing in the new one and is dropped.
@@ -371,21 +383,13 @@ impl WhereaboutsRegistry {
         out
     }
 
-    /// Persons at a place and not in transit, sorted (I4).
-    pub fn who_at(&self, place: PlaceId) -> Vec<ActorId> {
-        self.people
-            .values()
-            .filter(|w| w.place == place && w.transit.is_none())
-            .map(|w| w.person)
-            .collect()
-    }
-
     pub fn where_is(&self, p: ActorId) -> Option<&Whereabout> {
         self.people.get(&p)
     }
 
-    /// Current place (None in transit or unknown).
-    pub fn place_of(&self, p: ActorId) -> Option<PlaceId> {
+    /// The place his row names: where he stands, or where the walk he has decided on ends (`walk`). Where he IS at an
+    /// instant is `place_at`, and for the people of the world `we_sim::agents::where_at`. None in transit or unknown.
+    pub fn bound_for(&self, p: ActorId) -> Option<PlaceId> {
         self.people
             .get(&p)
             .filter(|w| w.transit.is_none())
@@ -533,13 +537,13 @@ mod tests {
             "double start"
         );
         assert!(
-            r.who_at(x).is_empty() && r.who_at(y).is_empty(),
+            [x, y].map(|p| r.present_at(p, Instant::at_minute(10))) == [vec![], vec![]],
             "in transit, in no place"
         );
         assert!(r.settle(Instant::at_minute(10)).is_empty());
         let ev = r.settle(Instant::at_minute(11));
         assert_eq!(ev.len(), 1);
-        assert_eq!(r.who_at(y), vec![a]);
+        assert_eq!(r.present_at(y, Instant::at_minute(11)), vec![a]);
         let kinds: Vec<MoveEventKind> = r.events().iter().map(|e| e.kind).collect();
         assert_eq!(
             kinds,
@@ -631,7 +635,7 @@ mod tests {
         for (t, want) in day {
             assert_eq!(r.spot_at(a, m(t)), Some(want), "minute {t}");
         }
-        assert_eq!(r.place_of(a), Some(field), "the row names the end at once");
+        assert_eq!(r.bound_for(a), Some(field), "the row names the end at once");
         assert_eq!(
             (
                 r.place_at(a, m(99)),
@@ -663,7 +667,7 @@ mod tests {
         r.relocate(a, PlaceId(1), None, Instant::at_minute(10));
         r.relocate(a, PlaceId(2), None, Instant::at_minute(50));
         r.relocate(a, PlaceId(3), None, Instant::at_minute(30));
-        assert_eq!(r.place_of(a), Some(PlaceId(3)));
+        assert_eq!(r.bound_for(a), Some(PlaceId(3)));
         assert_eq!(
             r.spot_at(a, Instant::at_minute(60)),
             Some(Spot::At(PlaceId(3)))
@@ -710,14 +714,14 @@ mod tests {
             assert_eq!(r.spot_at(a, m(t)), Some(want), "minute {t}");
         }
         assert_eq!(r.moves_between(a, m(0), m(1000)), moves);
-        assert_eq!(r.place_of(a), Some(new));
+        assert_eq!(r.bound_for(a), Some(new));
         assert_eq!(
             r.where_is(a).and_then(|w| w.pos),
             None,
             "a position in the old home"
         );
         assert_eq!(
-            (r.place_of(b), r.spot_at(b, m(50))),
+            (r.bound_for(b), r.spot_at(b, m(50))),
             (Some(home), Some(Spot::At(home)))
         );
 
@@ -727,14 +731,14 @@ mod tests {
             .unwrap();
         r.rehome(c, home, new);
         r.settle(m(500));
-        assert_eq!(r.place_of(c), Some(new));
+        assert_eq!(r.bound_for(c), Some(new));
 
         // Without a trail there is only the row.
         let mut r = WhereaboutsRegistry::new();
         r.place(a, home, None, None).unwrap();
         r.rehome(a, home, new);
         assert_eq!(
-            (r.place_of(a), r.spot_at(a, m(5))),
+            (r.bound_for(a), r.spot_at(a, m(5))),
             (Some(new), Some(Spot::At(new)))
         );
         assert!(r.events().is_empty());

@@ -147,7 +147,6 @@ pub(super) fn mid_process_recheck_runs_family_judge_and_energy_is_wall_time() {
     let f = kitchen();
     let mut store = ActsStore::new();
     let mut ids = IdAlloc::default();
-    let rules = JudgeRules::default();
     // tempo 0.5: the work takes twice the wall time, and energy is charged for the wall time.
     let rep = store.attempt(&a, &mut ids, person(1), &f, &frame("vigil", &[]));
     let pid = rep.process.expect("durative");
@@ -160,7 +159,7 @@ pub(super) fn mid_process_recheck_runs_family_judge_and_energy_is_wall_time() {
     let mut wall = 0.0;
     let mut energy = None;
     for _ in 0..1000 {
-        let reps = store.advance_processes_with(&c, &rules, Some(&fams), &slow, a.now, 60.0);
+        let reps = store.advance_processes_with(&c, Some(&fams), &slow, a.now, 60.0);
         if reps.is_empty() {
             break;
         }
@@ -193,15 +192,15 @@ pub(super) fn mid_process_recheck_runs_family_judge_and_energy_is_wall_time() {
         tempo: 1.0,
         obs: vec![],
     };
-    store.advance_processes_with(&c, &rules, Some(&fams), &world, a.now, 60.0);
+    store.advance_processes_with(&c, Some(&fams), &world, a.now, 60.0);
     gate.1.store(true, std::sync::atomic::Ordering::SeqCst);
-    let reps = store.advance_processes(&c, &rules, &world, a.now, 60.0);
+    let reps = store.advance_processes(&c, &world, a.now, 60.0);
     assert_eq!(
         reps[0].state,
         ProcState::Going,
         "without families only the core judge runs"
     );
-    let reps = store.advance_processes_with(&c, &rules, Some(&fams), &world, a.now, 60.0);
+    let reps = store.advance_processes_with(&c, Some(&fams), &world, a.now, 60.0);
     assert_eq!((reps[0].id, reps[0].state), (pid2, ProcState::Stopped));
     assert_eq!(
         reps[0].refused.as_ref().unwrap().reason,
@@ -293,7 +292,6 @@ pub(super) fn a_family_that_judges_alone_keeps_the_core_gate() {
     store.processes.get_mut(&pid).unwrap().need_s = 600.0;
     let mut store: ActsStore =
         serde_json::from_str(&serde_json::to_string(&store).unwrap()).unwrap();
-    let rules = JudgeRules::default();
     let world = World {
         facts: f.clone(),
         tempo: 1.0,
@@ -301,7 +299,6 @@ pub(super) fn a_family_that_judges_alone_keeps_the_core_gate() {
     };
     let reps = store.advance_processes_with(
         &c,
-        &rules,
         Some(&fams_later),
         &world,
         Instant::at_minute(101),
@@ -317,7 +314,6 @@ pub(super) fn a_family_that_judges_alone_keeps_the_core_gate() {
     };
     let reps = store.advance_processes_with(
         &c,
-        &rules,
         Some(&fams_later),
         &world,
         Instant::at_minute(102),
@@ -574,7 +570,6 @@ pub(super) fn close_day_bounds_the_log_and_keeps_going_processes() {
     };
     let reps = store.advance_processes(
         &c,
-        &JudgeRules::default(),
         &world,
         a.now + Span::seconds(300),
         300.0,

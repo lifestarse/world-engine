@@ -36,7 +36,7 @@ fn spec_for(
         .god()
         .state()
         .whereabouts
-        .place_of(ActorId::Person(first))
+        .bound_for(ActorId::Person(first))
         .unwrap();
     SceneSpec {
         key: SceneKey::new(key).unwrap(),
@@ -205,7 +205,7 @@ fn a_controller_inside_a_scene_decides_every_moment() {
         .god()
         .state()
         .whereabouts
-        .place_of(ActorId::Person(p[0]))
+        .bound_for(ActorId::Person(p[0]))
         .unwrap();
     let leave = obs
         .menu
@@ -218,7 +218,7 @@ fn a_controller_inside_a_scene_decides_every_moment() {
         e.god()
             .state()
             .whereabouts
-            .place_of(ActorId::Person(p[0]))
+            .bound_for(ActorId::Person(p[0]))
             .unwrap(),
         here
     );

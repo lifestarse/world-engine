@@ -8,7 +8,9 @@ use crate::{stream, DOM_CULTURE, DOM_SITE};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::fmt::Debug;
 use we_contracts::genesis::TechTier;
+use we_contracts::keys::SpeciesId;
 use we_contracts::ports::PlanetHandle;
 use we_contracts::scales::Habitat;
 use we_core::math;
@@ -247,16 +249,53 @@ pub fn dijkstra(
     (dist, label, parent)
 }
 
+/// \[NEW\] The climate as the bodies of a species feel it. The society knows neither weather nor bodies: its caller does.
+pub trait ClimateTest: Send + Sync + Debug {
+    /// Do people of the species live through the worst spells of the weather at a point? None = not known.
+    fn lives(&self, species: SpeciesId, lat: f64, lon: f64) -> Option<bool>;
+}
+
+/// \[NEW\] Warmth of a deep dwelling over the yearly mean of the ground, K.
+const DEEP_WARMTH_K: f64 = 12.0;
+
+/// \[NEW\] Can the species live in the cell? The one answer for the map: the air, the warmth its kind bears over the
+/// year, and the worst weather its bodies meet there (`climate`; None = no weather is known). Whether the cell is
+/// of its medium is asked by the caller.
+pub(crate) fn habitable(
+    s: &Surface,
+    sp: &Species,
+    climate: Option<&dyn ClimateTest>,
+    i: usize,
+) -> bool {
+    let year_c = match sp.habitat {
+        Habitat::Underground => s.t_mean_c[i] + DEEP_WARMTH_K,
+        Habitat::Water | Habitat::Land => s.t_mean_c[i],
+    };
+    sp.breathes(s.cell_o2_bar[i], s.cell_pressure_bar[i])
+        && sp.t_min_c <= year_c
+        && year_c <= sp.t_max_c
+        // The spells are those of the air: who lives in the water does not meet them.
+        && (sp.habitat == Habitat::Water
+            || climate
+                .and_then(|c| c.lives(sp.id, s.lat[i], s.lon[i]))
+                .unwrap_or(true))
+}
+
 /// Capacity and habitability of one cell (B.2 step 2).
-fn capacity(s: &Surface, sp: &Species, t: &Tech, i: usize) -> (f64, bool) {
+fn capacity(
+    s: &Surface,
+    sp: &Species,
+    t: &Tech,
+    climate: Option<&dyn ClimateTest>,
+    i: usize,
+) -> (f64, bool) {
     let y = t.yield_ * sp.density * diet_factor(&sp.diet);
     let area = s.cell_area_km2(i);
-    let ok_air = sp.breathes(s.cell_o2_bar[i], s.cell_pressure_bar[i]);
     let tm = s.t_mean_c[i];
     match sp.habitat {
         Habitat::Water => {
             let terr = s.sea[i] || s.lake[i];
-            if !(terr && ok_air && s.wet && sp.t_min_c <= tm && tm <= sp.t_max_c) {
+            if !(terr && s.wet && habitable(s, sp, climate, i)) {
                 return (0.0, terr);
             }
             let depth = if s.sea[i] { -s.elev_m[i] } else { 50.0 };
@@ -277,8 +316,7 @@ fn capacity(s: &Surface, sp: &Species, t: &Tech, i: usize) -> (f64, bool) {
         }
         Habitat::Underground => {
             let terr = !s.sea[i];
-            let tu = tm + 12.0;
-            if !(terr && ok_air && sp.t_min_c <= tu && tu <= sp.t_max_c) {
+            if !(terr && habitable(s, sp, climate, i)) {
                 return (0.0, terr);
             }
             let base = 0.18 + 0.5 * s.volcano[i] + 0.25 * s.ore(i) + 0.3 * s.fresh[i];
@@ -289,13 +327,8 @@ fn capacity(s: &Surface, sp: &Species, t: &Tech, i: usize) -> (f64, bool) {
         }
         Habitat::Land => {
             let terr = !s.sea[i] && !s.lake[i];
-            if !(terr
-                && ok_air
-                && !s.ice[i]
-                && sp.t_min_c <= tm
-                && tm <= sp.t_max_c
-                && s.land_plants)
-            {
+            // Asked last: it costs the most.
+            if !(terr && !s.ice[i] && s.land_plants && habitable(s, sp, climate, i)) {
                 return (0.0, terr);
             }
             let f = 0.05 + 0.95 * s.fertile[i];
@@ -342,7 +375,13 @@ fn travel_factor(s: &Surface, sp: &Species, t: &Tech, i: usize) -> f64 {
 }
 
 impl PolityGeo {
-    pub fn build(s: &Surface, seed: u64, sp: &Species, tier: TechTier) -> PolityGeo {
+    pub fn build(
+        s: &Surface,
+        seed: u64,
+        sp: &Species,
+        tier: TechTier,
+        climate: Option<&dyn ClimateTest>,
+    ) -> PolityGeo {
         let t = tech(tier);
         let n = s.n;
         let h = |name: &'static str, a: u64, b: u64| stream(seed, DOM_SITE).unit((name, a, b));
@@ -350,7 +389,7 @@ impl PolityGeo {
         let mut k = vec![0.0; n];
         let mut terr = vec![false; n];
         for i in 0..n {
-            (k[i], terr[i]) = capacity(s, sp, t, i);
+            (k[i], terr[i]) = capacity(s, sp, t, climate, i);
         }
         // 3. travel and hard weights per (cell, neighbour slot)
         let tf: Vec<f64> = (0..n).map(|i| travel_factor(s, sp, t, i)).collect();
@@ -878,7 +917,7 @@ pub(crate) mod tests {
 
     pub(crate) fn geo(tier: TechTier) -> (Surface, PolityGeo) {
         let s = crate::surface::tests::earth_surface();
-        let g = PolityGeo::build(&s, 5, &Species::human(), tier);
+        let g = PolityGeo::build(&s, 5, &Species::human(), tier, None);
         (s, g)
     }
 
@@ -887,7 +926,7 @@ pub(crate) mod tests {
         let (s, g) = geo(TechTier::Medieval);
         assert_eq!(
             g,
-            PolityGeo::build(&s, 5, &Species::human(), TechTier::Medieval)
+            PolityGeo::build(&s, 5, &Species::human(), TechTier::Medieval, None)
         );
         assert!(g.sites.len() > 50 && g.sites.len() <= MAX_SETTLEMENTS);
         assert!(g
@@ -950,7 +989,7 @@ pub(crate) mod tests {
                 },
             )
             .unwrap();
-            let g = PolityGeo::build(&s, 5, &Species::human(), TechTier::Medieval);
+            let g = PolityGeo::build(&s, 5, &Species::human(), TechTier::Medieval, None);
             (s, g)
         };
         let ((hs, heavy), (_, light)) = (build(2.0), build(0.05));
@@ -1078,7 +1117,7 @@ pub(crate) mod tests {
     #[test]
     fn other_habitats() {
         let s = crate::surface::tests::earth_surface();
-        let w = PolityGeo::build(&s, 5, &Species::aquatic(), TechTier::Bronze);
+        let w = PolityGeo::build(&s, 5, &Species::aquatic(), TechTier::Bronze, None);
         assert!(
             w.has_sites()
                 && w.sites
@@ -1086,7 +1125,7 @@ pub(crate) mod tests {
                     .all(|x| s.sea[x.cell as usize] || s.lake[x.cell as usize])
         );
         assert!(w.roads.iter().all(|r| r.kind == RoadKind::Current));
-        let c = PolityGeo::build(&s, 5, &Species::cave(), TechTier::Bronze);
+        let c = PolityGeo::build(&s, 5, &Species::cave(), TechTier::Bronze, None);
         assert!(c.sites.iter().all(|x| !s.sea[x.cell as usize]));
     }
 }

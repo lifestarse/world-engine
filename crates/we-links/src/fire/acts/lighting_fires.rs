@@ -60,10 +60,43 @@ pub(super) fn offer_kindle(s: &Scene, a: ActorId) -> Vec<Target> {
         .into_iter()
         .map(Target::Fire)
         .collect();
-    if !wood_held(s, a).is_empty() {
+    // A place has one fire: who has wood where one stands feeds that.
+    if !wood_held(s, a).is_empty() && !s.fire.fires.contains_key(&STACK) {
         out.push(Target::None);
     }
     out
+}
+
+/// Where somebody lays what he sets on fire: at arm's length before him, not under his own feet.
+pub(super) fn before_him(s: &Scene, a: ActorId) -> Xy {
+    let Some(p) = s.pos(a) else {
+        return Xy::default();
+    };
+    let deg = s.actor(a).map_or(0.0, |x| math::to_rad(x.facing.deg()));
+    let r = geom::FIST_REACH_M;
+    let at = Xy::new(p.x + r * math::sin(deg), p.y + r * math::cos(deg));
+    let at = geom::clamp_arena(at, s.side_m);
+    if at.dist(p) >= r / 2.0 {
+        return at;
+    }
+    // He faces a wall.
+    geom::toward(p, Xy::new(s.side_m / 2.0, s.side_m / 2.0), r)
+}
+
+/// The nearest point of the walls of the room; None = he does not reach it, or there are none.
+pub(super) fn wall_in_reach(s: &Scene, a: ActorId) -> Option<Xy> {
+    let p = s.pos(a).filter(|_| s.indoors)?;
+    let m = s.side_m;
+    let walls = [
+        Xy::new(0.0, p.y),
+        Xy::new(m, p.y),
+        Xy::new(p.x, 0.0),
+        Xy::new(p.x, m),
+    ];
+    let near = walls
+        .into_iter()
+        .min_by(|x, y| p.dist(*x).total_cmp(&p.dist(*y)))?;
+    (p.dist(near) <= reach_m(s, a)).then_some(near)
 }
 
 /// Kindle (w2 3.4): relight a dead hearth or start a new fire from held wood. Wet checks come before
@@ -90,6 +123,9 @@ pub(super) fn apply_kindle(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResul
             _ => 0.0,
         };
         (vec![], m)
+    } else if s.fire.fires.contains_key(&STACK) {
+        // The place has its fire, and he does not reach it.
+        return ActionResult::refused(PortFail::NoReach);
     } else {
         let wood = wood_held(s, a);
         if wood.is_empty() {
@@ -129,18 +165,9 @@ pub(super) fn apply_kindle(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResul
         .and_then(|x| x.sheet.skills.get(&SkillId::CRAFT).copied())
         .map_or(KINDLE_SKILL_DEFAULT, u32::from);
     let key = ("fire_acts:kindle", a, s.seconds as i64);
-    let Ok(mut outcome) = fkindle::kindle(method, tinder, air, skill, s.rng, key) else {
+    let Ok(outcome) = fkindle::kindle(method, tinder, air, skill, s.rng, key) else {
         return ActionResult::refused(PortFail::NoEnv);
     };
-    if !outcome.lit
-        && outcome.skill_ok
-        && (fanned_by(s, a) || relight.is_some_and(|f| s.fire.fanned.contains(&f)))
-    {
-        // the fanned tinder: one more tinder roll on its own key
-        if let Ok(again) = fkindle::kindle(method, tinder, air, skill, s.rng, (key, "fan")) {
-            outcome.lit = again.tinder.lit;
-        }
-    }
     if !outcome.lit {
         return ActionResult {
             done: false,
@@ -156,6 +183,9 @@ pub(super) fn apply_kindle(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResul
         {
             src.lit = true;
         }
+        if fid == STACK {
+            s.fire.changes.push(FireChange::Lit { by: a });
+        }
         fid
     } else {
         let kg: f64 = wood
@@ -163,9 +193,8 @@ pub(super) fn apply_kindle(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResul
             .filter_map(|w| s.items.get(w))
             .map(|x| x.mass_kg)
             .sum();
-        let n = s.fire.next_n();
-        let fid = FireId::Kindled(n);
-        let at = s.pos(a).unwrap_or_default();
+        let fid = STACK;
+        let at = before_him(s, a);
         s.fire.fires.insert(
             fid,
             PlaceFire {
@@ -176,8 +205,10 @@ pub(super) fn apply_kindle(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResul
             },
         );
         for w in wood {
+            s.fire.changes.push(FireChange::Fuel { item: w, by: a, at });
             s.consume(w);
         }
+        s.fire.changes.push(FireChange::Lit { by: a });
         fid
     };
     ActionResult {
@@ -224,9 +255,14 @@ pub(super) fn apply_feed(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult 
     };
     if let Some(PlaceFire {
         body: FireBody::Source(src),
+        at,
         ..
     }) = s.fire.fires.get_mut(&fid)
     {
+        if fid == STACK {
+            let (item, at) = (w, *at);
+            s.fire.changes.push(FireChange::Fuel { item, by: a, at });
+        }
         src.moisture_pct =
             wood_moisture_pct(&[(src.moisture_pct / 100.0, src.fuel_kg), (share, it.mass_kg)]);
         src.fuel_kg += it.mass_kg;
@@ -280,7 +316,9 @@ pub(super) fn offer_set(s: &Scene, a: ActorId) -> Vec<Target> {
     if s.fire
         .room
         .as_ref()
-        .is_some_and(|r| matches!(r.here_phase(), RoomPhase::Unlit | RoomPhase::Out))
+        .and_then(|r| r.building.rooms.get(&r.here))
+        .is_some_and(|r| !r.phase.burning() && r.has_fuel())
+        && wall_in_reach(s, a).is_some()
     {
         out.push(Target::House);
     }
@@ -368,7 +406,7 @@ pub(super) fn apply_set(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
     }
     match &i.target {
         Target::House => {
-            let at = s.pos(a);
+            let at = wall_in_reach(s, a);
             if ignite_room(s, at) {
                 if let Some(rf) = s.fire.room.as_mut() {
                     rf.lit_told = true;
@@ -457,7 +495,7 @@ pub(super) fn apply_set(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
             }
             let n = s.fire.next_n();
             let fid = FireId::Thing(n);
-            let at = s.pos(a).unwrap_or_default();
+            let at = before_him(s, a);
             s.fire.fires.insert(
                 fid,
                 PlaceFire {

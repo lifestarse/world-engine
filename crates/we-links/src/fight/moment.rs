@@ -71,8 +71,16 @@ pub fn scene_ctx<'a>(s: &Scene, see: we_fight::ctx::Percepts<'a>) -> FightCtx<'a
     ctx.percepts = (!s.perception.last.is_empty()).then_some(see);
     // Under the open sky the arena ends nowhere.
     ctx.walls_m = s.indoors.then_some(s.side_m);
-    ctx.door = s.door_xy.filter(|_| s.indoors && s.door_open);
+    if let Some(f) = s.fight.as_ref().filter(|_| s.indoors) {
+        for e in crate::formations::exits_of(s).iter().filter(|e| !e.open) {
+            for a in f.sides.keys() {
+                let cost = crate::space::exit_cost(s, *a, e);
+                ctx.exit_s.insert((*a, ZoneId(e.id.0)), cost);
+            }
+        }
+    }
     ctx.bonds = bonds_of(s);
+    ctx.quiet = s.morale.quiet;
     ctx
 }
 
@@ -197,7 +205,7 @@ pub fn to_draw(s: &Scene, a: ActorId, chosen: &str) -> Option<ItemId> {
             ready
                 .iter()
                 .filter_map(|i| {
-                    let w = cx.p.weapon(&strike_key(i)?).value()?;
+                    let w = cx.p.weapon(&ready_key(s, i)?).value()?;
                     Some((w, i.weapon.is_some(), i.id))
                 })
                 .max_by(|(x, made, i), (y, made_y, j)| {
@@ -264,7 +272,10 @@ pub(super) fn resolve_in(
     ports: &ScenePorts,
 ) -> Result<(MomentResult, BTreeSet<ActorId>), FightError> {
     let see = |a: ActorId, b: ActorId| notices(s, a, b);
-    let ctx = scene_ctx(s, &see);
+    let mut ctx = scene_ctx(s, &see);
+    // a person without a move of the fight stands still
+    let idle = |a: &&ActorId| a.person().is_some() && !moves.contains_key(*a);
+    ctx.still = state.bodies.keys().filter(idle).copied().collect();
     let r = we_fight::resolve::resolve_moment(state, moves, &ctx, ports)?;
     let cx = we_fight::ctx::Cx {
         p: ports,
@@ -400,6 +411,31 @@ pub(super) fn dull_edges(
     }
 }
 
+/// \[NEW\] An arrow that was shot is gone from the sheaf of who shot it, hit or miss: one of a moment.
+fn spend_arrows(s: &mut Scene, events: &[FightEvent]) {
+    let mut shot: BTreeMap<ActorId, f64> = BTreeMap::new();
+    for e in events {
+        let data = e.data.get();
+        if data.get("weapon").and_then(|w| w.as_str()) == Some(ARROW) {
+            if let (Some(a), Some(kg)) = (e.actor, data.get("mass_kg").and_then(|m| m.as_f64())) {
+                shot.insert(a, kg);
+            }
+        }
+    }
+    for (a, kg) in shot {
+        let sheaf = |x: &&mut SceneItem| x.spec == SHEAF && x.holder == Some(a);
+        let Some(it) = s.items.values_mut().find(sheaf) else {
+            continue;
+        };
+        it.mass_kg -= kg;
+        // Less than one arrow is none.
+        if it.mass_kg < 0.5 * kg {
+            let id = it.id;
+            s.consume(id);
+        }
+    }
+}
+
 /// Runs one fight moment in place: the new state replaces the scene's, positions are mirrored back,
 /// events become scene events and raw facts for the body link, gaps become rows of `Scene.diag`,
 /// effects leave the scene.
@@ -439,10 +475,12 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
         let subject = g.subject.unwrap_or_else(|| s.key.clone());
         s.gap(LinkId::Fight, g.code.as_str(), subject);
     }
-    for (a, left) in ports.eased.take() {
+    // the fear of the scene goes down with that of the fight
+    for (a, n) in ports.nerve_after.take() {
         if let Some(x) = s.actors.get_mut(&a) {
-            x.fear = left;
+            x.fear = x.fear.min(n.fear);
         }
+        s.morale.nerve.insert(a, n);
     }
     let (r, dead) = match resolved {
         Ok(x) => x,
@@ -453,6 +491,7 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     };
     note_fight_gaps(s, &r.events);
     dull_edges(s, &state, &r.events, &ports.kernel.catalog);
+    spend_arrows(s, &r.events);
     let mut out = Vec::new();
     for (a, f) in &r.state.arena.facing {
         if let Some(x) = s.actors.get_mut(a) {
@@ -534,14 +573,42 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
             }
         }
     }
-    // between walls positions out of the arena are clamped back onto it; a fighter the fight let flee is off it
+    // who got through an exit in this moment is off the arena, and the door he opened stands open
+    let outs: Vec<(ActorId, Xy)> = r
+        .state
+        .arena
+        .pos
+        .iter()
+        .filter(|(a, _)| {
+            // a dead or drowned one has the status Out too, and lies where he is
+            r.state.has_status(**a, FightStatus::Out)
+                && !r.state.has_status(**a, FightStatus::Dead)
+                && !r.state.has_status(**a, FightStatus::Drowned)
+        })
+        .map(|(a, p)| (*a, *p))
+        .collect();
+    let exits = crate::formations::exits_of(s);
+    for (a, p) in &outs {
+        let far = |e: &we_contracts::arena::Exit| p.dist(Xy::new(e.x, e.y));
+        let by = exits
+            .iter()
+            .min_by(|x, y| far(x).total_cmp(&far(y)).then(x.id.cmp(&y.id)));
+        if let Some(e) = by {
+            s.space.exited_to.insert(*a, (e.id, e.to_place));
+            if e.id == crate::formations::DOOR_EXIT {
+                s.door_open = true;
+            }
+        }
+        crate::space::go_out(s, *a);
+    }
+    // between walls positions out of the arena are clamped back onto it
     let side = s.side_m;
     for (a, p) in &r.state.arena.pos {
-        let fled = r.state.has_status(*a, FightStatus::Fled);
+        if outs.iter().any(|(o, _)| o == a) {
+            continue;
+        }
         if let Some(x) = s.actors.get_mut(a) {
-            x.pos = if fled {
-                None
-            } else if s.indoors {
+            x.pos = if s.indoors {
                 Some(geom::clamp_arena(*p, side))
             } else {
                 Some(*p)
@@ -607,6 +674,9 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     }
     let mut st = r.state;
     st.bodies.extend(gone);
+    for (a, _) in &outs {
+        st.arena.pos.remove(a);
+    }
     // the dead stop counting for their side now, not from the next moment on
     for a in &dead {
         mark_dead(&mut st, *a);
@@ -625,6 +695,7 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
         .filter(|a| !told.contains(a) && !ports.fell.contains(a));
     s.morale.fell_late = r.fell_late.into_iter().chain(untold).collect();
     s.morale.down = down;
+    s.morale.quiet = r.quiet;
     out
 }
 
@@ -652,27 +723,38 @@ pub fn refresh_bodies(s: &mut Scene) {
     }
 }
 
-/// \[NEW\] Grapples end when the two are no longer within reach of each other (fist reach plus
-/// both body radii) or one of them has left the arena. They end by the fight's own rule
+/// \[NEW\] Grapples end when the two are farther apart than a hold spans (`we_fight::strike::pulled_apart`, the measure of
+/// the resolver) or one of them has left the arena. They end by the fight's own rule
 /// (`Op::Release`): the last body hold on a captive takes his Grabbed status and condition with it, in
 /// the fight and on the scene sheet, and the world hears that the hold is over.
 pub fn release_out_of_reach(s: &mut Scene) {
-    let Some(f) = s.fight.as_ref() else { return };
-    let at = |a: ActorId| {
-        s.actors
-            .get(&a)
-            .and_then(|x| x.pos.map(|p| (p, x.r_body())))
-    };
-    let in_reach = |h: ActorId, t: ActorId| match (at(h), at(t)) {
-        (Some((p, rp)), Some((q, rq))) => p.dist(q) <= geom::FIST_REACH_M + rp + rq + 1e-9,
-        _ => false,
-    };
-    let ended: Vec<(ActorId, Grab)> = f
-        .grabbed
-        .iter()
-        .filter(|(h, g)| !in_reach(**h, g.target))
-        .map(|(h, g)| (*h, g.clone()))
-        .collect();
+    if s.fight.as_ref().is_none_or(|f| f.grabbed.is_empty()) {
+        return;
+    }
+    let on = |a: ActorId| s.actors.get(&a).is_some_and(|x| x.pos.is_some());
+    let ended: Vec<(ActorId, Grab)> = with_cx(s, |cx, st| {
+        let apart = |h: ActorId, t: ActorId| {
+            !on(h) || !on(t) || we_fight::strike::pulled_apart(cx, st, h, t).is_some()
+        };
+        st.grabbed
+            .iter()
+            .filter(|(h, g)| apart(**h, g.target))
+            .map(|(h, g)| (*h, g.clone()))
+            .collect()
+    })
+    .unwrap_or_default();
+    end_holds(s, ended);
+}
+
+/// \[NEW\] His hands let go of whom he holds: they are numb, or his strength is spent.
+pub fn let_go(s: &mut Scene, holder: ActorId) {
+    let hold = s.fight.as_ref().and_then(|f| f.grabbed.get(&holder));
+    let ended = hold.map(|g| (holder, g.clone())).into_iter().collect();
+    end_holds(s, ended);
+}
+
+/// These holds end by the rule of the fight (`Op::Release`), on the scene sheets too.
+fn end_holds(s: &mut Scene, ended: Vec<(ActorId, Grab)>) {
     if ended.is_empty() {
         return;
     }
@@ -716,7 +798,9 @@ impl Link for FightLink {
             note_no_env(s);
         }
         refresh_bodies(s);
+        let exits = super::exit_places(s);
         if let Some(f) = s.fight.as_mut() {
+            f.arena.places.extend(exits);
             if let Some(l) = lux {
                 f.env.lux = l;
             }
@@ -737,6 +821,7 @@ impl Link for FightLink {
                         if f.arena.pos.insert(a, p).is_none() {
                             if let Some(st) = f.status.get_mut(&a) {
                                 st.remove(&FightStatus::Fled);
+                                st.remove(&FightStatus::Out);
                             }
                         }
                     }

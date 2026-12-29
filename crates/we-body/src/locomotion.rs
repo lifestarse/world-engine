@@ -299,6 +299,14 @@ pub fn walk_base(age: f64) -> f64 {
     interp(&WALK_MS, age)
 }
 
+/// \[NEW\] \[unverified\] Age from which somebody stands and walks by himself, human years.
+pub const STAND_AGE_Y: f64 = 1.0;
+
+/// \[NEW\] Is he of an age to stand on his feet: a younger one lies or is carried.
+pub fn stands_at(human_age_y: f64) -> bool {
+    human_age_y >= STAND_AGE_Y
+}
+
 /// Sprint speed of a mover (lying: crawl), without the effort: `speed_ms` applies `effort_speed`.
 pub fn sprint_ms(v: &MoverView) -> f64 {
     let s = v.speed_cap * we_checks::body_ref::REF_SPRINT_M_S * v.pace;

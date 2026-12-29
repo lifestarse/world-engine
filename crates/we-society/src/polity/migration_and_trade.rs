@@ -1,4 +1,4 @@
-//! Settlement people and migration between provinces, trade and prices of grain and goods, and the generator of language-neutral names.
+//! Settlement people and migration between provinces, trade and prices of grain and goods.
 
 use super::*;
 
@@ -392,46 +392,4 @@ impl PolitySim {
 
 pub(super) fn kx(x: usize, g: &PolityGeo) -> f64 {
     g.provs[x].k.max(1e-9)
-}
-
-/// The language-neutral name generator of s04 B.1 (make_name): per language seed 9 of 22 onsets, 4 of 10
-/// vowels, 5 of 13 codas; 2, 2 or 3 syllables; codas after every syllable but the first, after the first
-/// with p 0.3; capitalised. Used only by `PolityWorld` for the names in its cards. They differ from the names
-/// of the political map (`NameService`) and are not covered by `NameService::generator_hash`, so they must not
-/// be stored or shown (ARCHITECTURE.md 10.2; OPEN in requests/we-society.md).
-pub fn make_name(seed: u64, lang: u32, part: &str, id: u64) -> String {
-    const ONSETS: [&str; 22] = [
-        "b", "d", "g", "k", "l", "m", "n", "r", "s", "t", "v", "z", "h", "sh", "kh", "th", "br",
-        "dr", "kr", "tr", "ly", "ny",
-    ];
-    const VOWELS: [&str; 10] = ["a", "e", "i", "o", "u", "ai", "ei", "ia", "ou", "ae"];
-    const CODAS: [&str; 13] = [
-        "", "", "", "n", "r", "l", "s", "m", "th", "k", "sk", "nd", "rt",
-    ];
-    let kl = rngx::key(seed, DOM_POLITY, ("lang", lang));
-    let choose = |n: usize, m: usize, c: u64| -> Vec<usize> {
-        let mut idx: Vec<usize> = (0..n).collect();
-        for i in 0..m {
-            let j = i + pick(kl, c, i as u64, (n - i) as u64) as usize;
-            idx.swap(i, j);
-        }
-        idx.truncate(m);
-        idx
-    };
-    let (on, vo, co) = (choose(22, 9, 1), choose(10, 4, 2), choose(13, 5, 3));
-    let k = rngx::key(seed, DOM_POLITY, ("name", lang, part, id));
-    let syl = [2, 2, 3][pick(k, 0, 0, 3) as usize];
-    let mut s = String::new();
-    for i in 0..syl {
-        s.push_str(ONSETS[on[pick(k, 1, i, 9) as usize]]);
-        s.push_str(VOWELS[vo[pick(k, 2, i, 4) as usize]]);
-        if i > 0 || unit(k, 3, i) < 0.3 {
-            s.push_str(CODAS[co[pick(k, 4, i, 5) as usize]]);
-        }
-    }
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().chain(c).collect(),
-        None => s,
-    }
 }

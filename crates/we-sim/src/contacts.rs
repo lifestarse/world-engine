@@ -80,7 +80,7 @@ pub(crate) fn conscious(st: &WorldState, pid: PersonId) -> bool {
 }
 
 /// Awake and conscious at `at`. Nobody without a body is.
-pub(crate) fn awake_at(st: &WorldState, pid: PersonId, at: Instant) -> bool {
+pub fn awake_at(st: &WorldState, pid: PersonId, at: Instant) -> bool {
     conscious(st, pid) && st.people.get(pid).is_some_and(|p| !abed(p, at))
 }
 
@@ -101,10 +101,34 @@ pub(crate) fn together(st: &WorldState, a: PersonId, b: PersonId, at: Instant) -
 /// Can `a` talk to `b` at `at`? The one test, for the choice of a partner and for the act.
 pub(crate) fn can_talk(
     st: &WorldState,
+    or: &WorldOracles,
     a: PersonId,
     b: PersonId,
     at: Instant,
 ) -> Result<(), RefusalCode> {
+    in_reach(st, a, b, at)?;
+    let view = view_at_his_place(st, or, a, at);
+    let away = view.is_some_and(|v| !crate::senses::perceives(st, or, &v, b));
+    if away {
+        Err(RefusalCode::TargetAway)
+    } else {
+        Ok(())
+    }
+}
+
+/// What `pid` takes in the people round him with; None = he has no place, or his senses are not known.
+fn view_at_his_place<'a>(
+    st: &WorldState,
+    or: &'a WorldOracles,
+    pid: PersonId,
+    at: Instant,
+) -> Option<crate::senses::View<'a>> {
+    let here = crate::agents::where_at(st, pid, at)?;
+    crate::senses::view_of(st, or, pid, here, at)
+}
+
+/// `can_talk` but for the senses: that one is there, does not hide and is awake.
+fn in_reach(st: &WorldState, a: PersonId, b: PersonId, at: Instant) -> Result<(), RefusalCode> {
     let (Some(x), Some(y)) = (st.people.get(a), st.people.get(b)) else {
         return Err(RefusalCode::TargetUnknown);
     };
@@ -131,15 +155,27 @@ pub(crate) fn can_talk(
 /// Those of `actors` whom `pid` can talk to at its minute `pm`.
 pub(crate) fn partners(
     st: &WorldState,
+    or: &WorldOracles,
     actors: &[PersonId],
     pid: PersonId,
     pm: i64,
 ) -> Vec<PersonId> {
     let at = Instant::at_minute(pm);
-    actors
+    let there: Vec<PersonId> = actors
         .iter()
         .copied()
-        .filter(|o| *o != pid && can_talk(st, pid, *o, at).is_ok())
+        .filter(|o| *o != pid && in_reach(st, pid, *o, at).is_ok())
+        .collect();
+    if there.is_empty() {
+        return there;
+    }
+    // His senses are worked out once for all of them.
+    let Some(v) = view_at_his_place(st, or, pid, at) else {
+        return there;
+    };
+    there
+        .into_iter()
+        .filter(|o| crate::senses::perceives(st, or, &v, *o))
         .collect()
 }
 
@@ -192,7 +228,7 @@ fn planned_talks(
             let noon = |t: i64| crate::agents::agent_view(st, or, &[], *pid, t + len / 2);
             let eve = noon(from);
             // The night before is spent under the own roof, else where he stands.
-            let here = st.whereabouts.place_of(ActorId::Person(*pid)).map(|now| {
+            let here = crate::agents::where_at(st, *pid, at).map(|now| {
                 crate::action::roof_of(st, *pid, Instant::at_minute(from)).unwrap_or(now)
             });
             let woke = from - i64::from(waking_day(eve.day_minutes));
@@ -265,7 +301,10 @@ fn planned_talks(
         // The key of each of these roles is its verb.
         let args = if role == Role::Sleep {
             VerbArgs {
-                minutes: Some(sleep_len(view.day_minutes)),
+                minutes: Some(sleep_len(
+                    view.day_minutes,
+                    crate::life::human_age(or, &p.core, Instant::at_minute(t)),
+                )),
                 ..VerbArgs::default()
             }
         } else {
@@ -1046,7 +1085,7 @@ mod tests {
         let (mut st, a, b) = two_neighbours(&or);
         let (now, here) = (st.now, PlaceId(31));
         assert_eq!(
-            can_talk(&st, a, b, now),
+            can_talk(&st, &or, a, b, now),
             Ok(()),
             "a site without places is one place"
         );
@@ -1056,8 +1095,8 @@ mod tests {
         }
         assert_eq!(
             (
-                can_talk(&st, a, b, now),
-                partners(&st, &[a, b], a, now.minute().0)
+                can_talk(&st, &or, a, b, now),
+                partners(&st, &or, &[a, b], a, now.minute().0)
             ),
             (Ok(()), vec![b])
         );
@@ -1066,13 +1105,13 @@ mod tests {
 
         st.whereabouts
             .relocate(ActorId::Person(b), PlaceId(32), None, now);
-        assert_eq!(can_talk(&st, a, b, now), away);
+        assert_eq!(can_talk(&st, &or, a, b, now), away);
 
         let mut st = start.clone();
         st.marks.set_hidden(ActorId::Person(b), None, true);
         st.marks.hidden_since.insert(ActorId::Person(b), now);
         assert_eq!(
-            (can_talk(&st, a, b, now), can_talk(&st, b, a, now)),
+            (can_talk(&st, &or, a, b, now), can_talk(&st, &or, b, a, now)),
             (away, Ok(()))
         );
 
@@ -1086,9 +1125,9 @@ mod tests {
         let later = |m: i64| now.saturating_add(Span::minutes(m));
         assert_eq!(
             (
-                can_talk(&st, a, b, now),
-                can_talk(&st, a, b, later(30)),
-                can_talk(&st, a, b, later(60))
+                can_talk(&st, &or, a, b, now),
+                can_talk(&st, &or, a, b, later(30)),
+                can_talk(&st, &or, a, b, later(60))
             ),
             (
                 Err(RefusalCode::TargetAsleep),
@@ -1105,12 +1144,15 @@ mod tests {
             .vit
             .loc_cause = Some(we_body::types::LocCause::Alcohol);
         assert_eq!(
-            (can_talk(&st, a, b, now), conscious(&st, b)),
+            (can_talk(&st, &or, a, b, now), conscious(&st, b)),
             (Err(RefusalCode::TargetAsleep), false)
         );
 
         st.people.get_mut(b).expect("b").core.alive = false;
-        assert_eq!(can_talk(&st, a, b, now), Err(RefusalCode::TargetUnknown));
+        assert_eq!(
+            can_talk(&st, &or, a, b, now),
+            Err(RefusalCode::TargetUnknown)
+        );
     }
 
     /// The pairs that spoke in a scene had one talk each; the need of both is met, and the mood felt once.

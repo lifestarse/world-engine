@@ -446,25 +446,10 @@ fn end_rules() {
 }
 
 #[test]
-fn near_duplicates_follow_the_repeat_rules() {
-    assert!(near_duplicate("I do not know.", "i do not KNOW"));
-    // Head of two words, three words each.
-    assert!(near_duplicate(
-        "Hold the line brothers",
-        "Hold the gate now"
-    ));
-    // One word edit.
-    assert!(near_duplicate(
-        "keep the line, brothers",
-        "keep line, brothers"
-    ));
-    assert!(!near_duplicate("Where is the well", "Who owns the mill"));
-    assert!(!near_duplicate("", "anything"));
-    // Symmetric.
-    for (x, y) in [("Good day.", "Good day to you"), ("Stay back!", "Back!")] {
-        assert_eq!(near_duplicate(x, y), near_duplicate(y, x));
-    }
-    assert_eq!(act_line(SpeechAct::Greeting), "Good day.");
+fn an_act_without_words_has_its_line() {
+    assert_eq!(act_line(SpeechAct::Greeting, 30.0), "Good day.");
+    assert_eq!(act_line(SpeechAct::Greeting, 3.0), "Hello!");
+    assert_eq!(act_line(SpeechAct::Request, 0.5), "Waah!");
 }
 
 #[test]

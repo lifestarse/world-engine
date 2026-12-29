@@ -2,6 +2,7 @@
 //! gesture and words.
 
 use super::*;
+use crate::dispatch::VerbAsk;
 use we_contracts::actions::{Outcome, Verdict};
 use we_contracts::control::{EntityRef, FactValue, Handle, SpeechContent, SpeechTo};
 use we_contracts::effect::{Effect, Location};
@@ -18,10 +19,13 @@ impl<S: EventStore> Engine<S> {
         issues: &[IntentIssue],
     ) {
         self.note_unknown_light(c);
+        let Some(person) = self.sessions.get(&c).map(|s| s.person) else {
+            return;
+        };
+        let age_y = self.speech_age(person);
         let Some(s) = self.sessions.get_mut(&c) else {
             return;
         };
-        let person = s.person;
         s.tick += 1;
         let kind = match &intent.choice {
             Choice::Move(id) => s
@@ -43,7 +47,7 @@ impl<S: EventStore> Engine<S> {
                 .text
                 .clone()
                 .filter(|t| !t.0.trim().is_empty())
-                .unwrap_or_else(|| SpeechText(crate::stage::act_line(sp.act).to_string()));
+                .unwrap_or_else(|| SpeechText(crate::stage::act_line(sp.act, age_y).to_string()));
             (t, sp.volume, sp.act)
         });
         let actor_of = |r: EntityRef| match r {
@@ -107,10 +111,11 @@ impl<S: EventStore> Engine<S> {
         let calls = matches!(&kind, MenuKind::Free { frame } if frame.class.as_str() == crate::observe::CALL_CLASS);
         let say = say.or_else(|| {
             let act = we_contracts::scales::SpeechAct::Request;
-            let line = SpeechText(crate::stage::act_line(act).to_string());
+            let line = SpeechText(crate::stage::act_line(act, age_y).to_string());
             calls.then_some((line, Volume::Shout, act))
         });
         // The words are said where he stands now, before the act takes him anywhere.
+        let talked = say.is_some();
         if let Some((text, volume, act)) = say {
             let to = to
                 .map(Addressee::Person)
@@ -119,6 +124,22 @@ impl<S: EventStore> Engine<S> {
         }
         if let Some((g, to)) = rest.gesture {
             self.gesture_daily(c, person, g, to);
+        }
+        // A long act goes on when he says so, begins it anew or only speaks; anything else breaks it off.
+        let me = ActorId::Person(person);
+        let at_work = self.st.acts.procs_of(None, Some(me), true);
+        if let Some(cls) = at_work.first().map(|p| p.plan.frame.cls.clone()) {
+            let on = match &kind {
+                MenuKind::Continue => true,
+                MenuKind::Wait => talked,
+                MenuKind::Free { frame } => frame.class == cls,
+                _ => false,
+            };
+            if let Some(left) = self.act_left_min(person).filter(|_| on) {
+                self.busy(person, left);
+                return;
+            }
+            self.interrupt_acts_of(me, None, self.st.now);
         }
         let now = self.st.now;
         // A free frame that wears `MenuKind::Free` is not a wait. A walk, a meal or work is not broken off by
@@ -174,13 +195,18 @@ impl<S: EventStore> Engine<S> {
                     issues.push(IntentIssue::MannerUnused);
                 }
                 minutes = r.minutes.max(1);
-                result = VerbKey::new(&r.verb).ok().map(|verb| OutcomeView {
-                    verb,
-                    feel: r.feel,
-                    degree: r.degree,
-                    refusal: r.refusal,
-                    issues,
-                });
+                // One that goes on is told when it is over (`daily_acts`).
+                let told = !r.going || !issues.is_empty();
+                result = VerbKey::new(&r.verb)
+                    .ok()
+                    .filter(|_| told)
+                    .map(|verb| OutcomeView {
+                        verb,
+                        feel: r.feel,
+                        degree: r.degree,
+                        refusal: r.refusal,
+                        issues,
+                    });
             }
         } else {
             match kind {
@@ -199,11 +225,12 @@ impl<S: EventStore> Engine<S> {
                 }
                 MenuKind::World { verb, target } => {
                     (minutes, result) =
-                        self.daily_verb(person, &verb, target.map(TargetRef::Actor), now, issues);
+                        self.daily_verb(person, &VerbAsk::of(&verb, target), issues);
                 }
                 MenuKind::Door { verb, place } => {
                     let door = TargetRef::Door(we_sim::marks::door_of(place));
-                    (minutes, result) = self.daily_verb(person, &verb, Some(door), now, issues);
+                    (minutes, result) =
+                        self.daily_verb(person, &VerbAsk::of(&verb, Some(door)), issues);
                 }
                 // A prisoner does not walk out, nor does who is held fast.
                 MenuKind::Go { .. } | MenuKind::Leave { .. }
@@ -218,7 +245,7 @@ impl<S: EventStore> Engine<S> {
                     result = stays(Some(RefuseReason::LawCustody));
                 }
                 MenuKind::Go { .. } | MenuKind::Leave { .. }
-                    if we_sim::marks::held_fast(&self.st, person).is_some() =>
+                    if we_sim::marks::held_fast(&self.st, person, self.st.now).is_some() =>
                 {
                     self.emit(WorldEvent::Acted {
                         person,
@@ -291,58 +318,18 @@ impl<S: EventStore> Engine<S> {
     fn daily_verb(
         &mut self,
         person: PersonId,
-        verb: &str,
-        target: Option<TargetRef>,
-        now: Instant,
+        ask: &VerbAsk<'_>,
         issues: &[IntentIssue],
     ) -> (i64, Option<OutcomeView>) {
-        let Ok(v) = VerbKey::new(verb) else {
-            return (1, None);
-        };
-        let mut req = ActionRequest::new(ActorId::Person(person), v.clone());
-        if we_sim::action::entry(verb).is_some_and(|e| e.contest.is_some()) {
-            req.versus = match &target {
-                Some(TargetRef::Actor(a)) => Some(*a),
-                _ => None,
-            };
-        }
-        req.target = target;
-        let mut exec = we_sim::ports::LocalExecutor;
-        let (out, ev, road) =
-            we_sim::agents::set_out_and_act(&mut self.st, &self.or, &mut exec, &req, now);
-        self.log_sim(ev);
-        let minutes = out.cost.minutes.saturating_add(road);
-        self.emit(WorldEvent::Acted {
-            person,
-            verb: verb.to_string(),
-            done: out.done,
-            minutes,
-        });
-        // A lost contest was tried: he learns that it went against him.
-        let lost = !out.done
-            && out
-                .check
-                .as_ref()
-                .and_then(|m| m.get("won"))
-                .and_then(|won| won.get().as_bool())
-                == Some(false);
-        let refusal = self
-            .why(&out.verdict)
-            .or(lost.then_some(RefuseReason::ContestLost));
-        let view = OutcomeView {
-            verb: v,
-            feel: if out.done {
-                Feel::Done
-            } else if lost {
-                Feel::Partial
-            } else {
-                Feel::Refused
-            },
-            degree: out.degree,
-            refusal,
+        let run = self.run_world_verb(person, ask);
+        let view = VerbKey::new(ask.verb).ok().map(|verb| OutcomeView {
+            verb,
+            feel: run.feel(),
+            degree: run.degree,
+            refusal: run.refusal,
             issues: issues.to_vec(),
-        };
-        (i64::from(minutes).max(1), Some(view))
+        });
+        (run.minutes, view)
     }
 
     /// Sets out for another settlement, from the menu or by a free act.
@@ -369,33 +356,21 @@ impl<S: EventStore> Engine<S> {
         g: GestureKind,
         to: Option<ActorId>,
     ) {
-        let Ok(verb) = VerbKey::new("gesture") else {
-            return;
+        let ask = VerbAsk {
+            args: Some(serde_json::json!({ "gesture": g.key() })),
+            ..VerbAsk::of("gesture", to.map(TargetRef::Actor))
         };
-        let mut req = ActionRequest::new(ActorId::Person(person), verb.clone());
-        req.target = to.map(TargetRef::Actor);
-        match SimpleValue::new(serde_json::json!({ "gesture": g.key() })) {
-            Ok(a) => req.args = a,
-            Err(e) => {
-                self.gap("world.control.gesture", e.to_string());
-                return;
-            }
-        }
-        let now = self.st.now;
-        let mut exec = we_sim::ports::LocalExecutor;
-        let (out, ev) = we_sim::action::run(&mut self.st, &self.or, &mut exec, &req, Some(now));
-        self.log_sim(ev);
-        if !out.done {
-            let refusal = self.why(&out.verdict);
-            if let Some(s) = self.sessions.get_mut(&c) {
-                s.inbox.results.push(OutcomeView {
-                    verb,
-                    feel: Feel::Refused,
-                    degree: None,
-                    refusal,
-                    issues: Vec::new(),
-                });
-            }
+        let run = self.run_world_verb(person, &ask);
+        if let (false, Ok(verb), Some(s)) =
+            (run.done, VerbKey::new("gesture"), self.sessions.get_mut(&c))
+        {
+            s.inbox.results.push(OutcomeView {
+                verb,
+                feel: run.feel(),
+                degree: None,
+                refusal: run.refusal,
+                issues: Vec::new(),
+            });
         }
     }
 
@@ -435,7 +410,7 @@ impl<S: EventStore> Engine<S> {
                         HKey::Place(p) => Target::Place(p),
                         // Nobody is sent to another settlement by a word, and food in a store is no thing yet that
                         // somebody could be asked to take.
-                        HKey::Site(_) | HKey::Lot { .. } => return None,
+                        HKey::Site(_) | HKey::Lot { .. } | HKey::Cue(_) => return None,
                     },
                 };
                 if matches!(verb.as_str(), "leave" | "go") {

@@ -98,7 +98,7 @@ pub(super) fn f4_a_person_caught_in_a_quake_flees_home() {
             if !p.core.alive {
                 continue;
             }
-            let here = st.whereabouts.place_of(ActorId::Person(me));
+            let here = st.whereabouts.bound_for(ActorId::Person(me));
             let ledger = &st.sites.get(site_a()).expect("site").hazards;
             let home = p.ext.home.expect("home");
             let standing = p.ext.displaced.is_none()
@@ -272,7 +272,7 @@ pub(super) fn f4_a_panic_comes_before_every_need() {
                 );
                 if runs {
                     assert_eq!(
-                        st.whereabouts.place_of(ActorId::Person(*me)),
+                        st.whereabouts.bound_for(ActorId::Person(*me)),
                         Some(home(i)),
                         "fear {fear} seed {seed} {me:?}"
                     );
@@ -388,7 +388,7 @@ pub(super) fn f4_a_panic_in_a_lost_home_runs_into_the_street() {
             let open: Vec<PersonId> = residents
                 .iter()
                 .copied()
-                .filter(|p| st.whereabouts.place_of(ActorId::Person(*p)) == Some(street))
+                .filter(|p| st.whereabouts.bound_for(ActorId::Person(*p)) == Some(street))
                 .collect();
             crate::daily::advance(&mut st, &or, &mut NoExecutor, at).expect("advance");
             if fire {
@@ -440,7 +440,7 @@ pub(super) fn f4_a_panic_in_a_lost_home_runs_into_the_street() {
                     "fire={fire} seed {seed} {me:?} runs at the minute of the fear: {night:?}"
                 );
                 assert_eq!(
-                    st.whereabouts.place_of(ActorId::Person(*me)),
+                    st.whereabouts.bound_for(ActorId::Person(*me)),
                     Some(street),
                     "fire={fire} seed {seed} {me:?}"
                 );

@@ -11,7 +11,7 @@ use crate::alloc::{largest_remainder, split_species, to_weights, SCALE};
 use crate::civ::chronicle::{Chronicle, CivEventKind, SpaceTarget, BIO_EPOCH};
 use crate::civ::space::{SpaceBranch, TargetProvider};
 use crate::civ::{civ_people, Civ, CivMode, CivWorld};
-use crate::geo::{PolityGeo, Reason};
+use crate::geo::{habitable, ClimateTest, PolityGeo, Reason};
 use crate::hist::{Fill, Hist, HistInput, ShockKind, Year, WINDOW};
 use crate::rngx;
 use crate::surface::{arc, xyz_of, Surface};
@@ -166,6 +166,8 @@ struct Reading {
     origin: HistoryOrigin,
     /// What the space branch holds in that year.
     space: SpaceLore,
+    /// The climate test the grid was built with.
+    climate: Option<Arc<dyn ClimateTest>>,
 }
 
 /// The whole-number people of one reading: the one source of the map's records and of GenesisCounts.
@@ -247,18 +249,13 @@ impl Reading {
             .collect();
         // Species.
         let aff = |sp: &Species, cell: usize| -> u128 {
-            let tm = s.t_mean_c[cell];
             let medium = match sp.habitat {
                 Habitat::Water => {
                     s.sea[cell] || s.lake[cell] || s.nbr[cell].iter().any(|j| s.sea[*j as usize])
                 }
                 _ => !s.sea[cell],
             };
-            if sp.breathes(s.cell_o2_bar[cell], s.cell_pressure_bar[cell])
-                && medium
-                && sp.t_min_c <= tm
-                && tm <= sp.t_max_c
-            {
+            if medium && habitable(s, sp, self.climate.as_deref(), cell) {
                 SCALE
             } else {
                 0
@@ -447,8 +444,6 @@ fn space_at(ch: &Chronicle, start: f64, y: f64) -> SpaceLore {
 
 /// The society engine. Construct once per world.
 pub struct SocietyEngine {
-    /// The tech of the inherent 'try_*' queries. The 'Society' port reads 'SocietyWorld.tech' instead.
-    tech: TechConfig,
     /// The names generator of the world: every name on a map and in a genesis home comes from it.
     names: Arc<NameService>,
     surfaces: Mutex<BTreeMap<String, Arc<Surface>>>,
@@ -462,6 +457,8 @@ pub struct SocietyEngine {
     targets: Option<Arc<dyn TargetProvider>>,
     /// The targets of each world, fetched once (C.3.4).
     skies: Mutex<BTreeMap<String, Arc<Vec<SpaceTarget>>>>,
+    /// \[NEW\] Where the bodies of a species live through the weather; None = no weather is known.
+    climate: Option<Arc<dyn ClimateTest>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -525,17 +522,15 @@ fn gc_km(a: (f64, f64), b: (f64, f64), radius_km: f64) -> f64 {
     radius_km * arc(xyz_of(a.0, a.1), xyz_of(b.0, b.1))
 }
 
-/// Settlements tried as the genesis home (F.4), and with a caller's test \[NEW\].
+/// Settlements tried as the genesis home (F.4).
 pub const HOME_TRIES: usize = 40;
-pub const HOME_TRIES_TESTED: usize = 160;
 
 impl SocietyEngine {
     /// `names` is the one generator of the world, shared with `WorldOracles.names`: the snapshot stamps
     /// its hash (s05 8.10), and the stored site and kin names come from this engine. There is no default,
     /// so a caller cannot end up with a second, unstamped generator.
-    pub fn new(tech: TechConfig, names: Arc<NameService>) -> SocietyEngine {
+    pub fn new(names: Arc<NameService>) -> SocietyEngine {
         SocietyEngine {
-            tech,
             names,
             surfaces: Mutex::default(),
             civs: Mutex::default(),
@@ -544,6 +539,7 @@ impl SocietyEngine {
             home_people: Mutex::default(),
             targets: None,
             skies: Mutex::default(),
+            climate: None,
         }
     }
 
@@ -553,7 +549,7 @@ impl SocietyEngine {
     }
 
     /// Set the space-branch target provider (none by default). With 'ChronicleConfig.space' on, every
-    /// query that builds the world (the port's and the 'try_*' ones) fails with 'NoTargetProvider'
+    /// query that builds the world fails with 'NoTargetProvider'
     /// without a provider and with 'Targets' when the provider cannot list its targets.
     /// Clears the caches so nothing simulated with old targets is reused.
     ///
@@ -563,6 +559,15 @@ impl SocietyEngine {
         self.targets = Some(provider);
         lock(&self.skies).clear();
         lock(&self.civs).clear();
+        lock(&self.hists).clear();
+        lock(&self.home_people).clear();
+        self
+    }
+
+    /// \[NEW\] Set the climate test of the map (none by default). It clears what was built without it.
+    pub fn with_climate(mut self, test: Arc<dyn ClimateTest>) -> SocietyEngine {
+        self.climate = Some(test);
+        lock(&self.geos).clear();
         lock(&self.hists).clear();
         lock(&self.home_people).clear();
         self
@@ -655,7 +660,13 @@ impl SocietyEngine {
         if let Some(g) = lock(&self.geos).get(&k) {
             return (k, g.clone());
         }
-        let g = Arc::new(PolityGeo::build(&w.surface, w.seed, sp, tier));
+        let g = Arc::new(PolityGeo::build(
+            &w.surface,
+            w.seed,
+            sp,
+            tier,
+            self.climate.as_deref(),
+        ));
         lock(&self.geos).insert(k.clone(), g.clone());
         (k, g)
     }
@@ -880,43 +891,34 @@ impl SocietyEngine {
         h
     }
 
-    /// A sexed person name (s05: `NameRequest::person` with the known person's sex).
+    /// A sexed person name (s05: `NameRequest::person` with the known person's sex); None as in `name`.
     fn person_name(
         &self,
         seed: u64,
         lang: u32,
         id: PersonId,
         sex: we_contracts::scales::Sex,
-    ) -> String {
-        let req = NameRequest::person(
+    ) -> Option<String> {
+        self.made(&NameRequest::person(
             LanguageId::base(WorldSeed(seed), lang),
             NameKey::person(id),
             crate::names_sex(sex),
-        );
-        match self.names.make(&req) {
-            Ok(r) => r.display().to_string(),
-            Err(_) => self.name(seed, lang, NameKind::Person, NameKey::person(id), || {
-                format!("N{}", id.0)
-            }),
-        }
+        ))
     }
 
-    fn name(
-        &self,
-        seed: u64,
-        lang: u32,
-        kind: NameKind,
-        key: NameKey,
-        fallback: impl FnOnce() -> String,
-    ) -> String {
-        match self.names.make(&NameRequest::new(
+    /// A name of the shared generator; None = it makes none. A nameless row of a map or a home has an empty name, and
+    /// who takes it into the world reports the gap.
+    fn name(&self, seed: u64, lang: u32, kind: NameKind, key: NameKey) -> Option<String> {
+        self.made(&NameRequest::new(
             LanguageId::base(WorldSeed(seed), lang),
             kind,
             key,
-        )) {
-            Ok(r) => r.display().to_string(),
-            Err(_) => fallback(),
-        }
+        ))
+    }
+
+    fn made(&self, req: &NameRequest) -> Option<String> {
+        let rec = self.names.make(req).ok()?;
+        Some(rec.display().to_string())
     }
 }
 

@@ -137,12 +137,13 @@ fn stretch(
     };
     ev.extend(sit_down(st, or, pid, shop, today, t, DayMode::OffScreen));
     let d = road_air(st, or, pid, &j, t, midnight, &mut ev);
+    let has = crate::clothes::wardrobe(st, pid);
     let mut death = None;
     let mut gaps: Vec<(&'static str, String)> = Vec::new();
     let mut hands = None;
     if let Some(p) = st.people.get_mut(pid) {
         let before = p.body.as_ref().map(|b| b.hands_work());
-        let lived = live_until(p, BodyRules::of(or), &d, pid, t, true, true);
+        let lived = live_until(p, BodyRules::of(or), &d, &has, pid, t, true, true);
         ev.extend(lived.events);
         gaps.extend(
             p.body
@@ -247,8 +248,8 @@ fn point_between(a: GeoPoint, b: GeoPoint, f: f64) -> GeoPoint {
 }
 
 /// The air of a stretch of the road that ends at `t`. On foot he walks in the open in the third of the day after the
-/// night's sleep, as far as the heat lets him (`step_sheltered`), and is sheltered as at home the rest of it; who is carried is sheltered all the time. Clothes and
-/// the camp of the night follow from the laws once they are here.
+/// night's sleep, as far as the heat lets him (`step_sheltered`), and is sheltered by a fire as at home the rest of it; who is carried is sheltered all the time. He wears
+/// what he has with him.
 fn road_air(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -294,7 +295,10 @@ fn road_air(
         .sites
         .get(j.from)
         .map_or(Span::minutes(day_min.round() as i64), |s| s.local_day.len);
-    let mut slices = match crate::sky::shelter_slices(or, lat, lon, len, t) {
+    // Along a road there is wood, where a flame lives at all.
+    let fire = crate::fires::makes_fire(st, or, j.from);
+    let since = t.saturating_add(-len);
+    let mut slices = match crate::sky::shelter_slices(or, lat, lon, len, since, t, fire) {
         Some(s) => s,
         None => {
             out.extend(st.gap("sim.daily.no_weather", "road"));
@@ -320,7 +324,7 @@ fn road_air(
             }
         }
     }
-    let env = crate::sky::shelter_at(or, lat, lon, len, t)
+    let env = crate::sky::shelter_at(or, lat, lon, len, t, fire)
         .unwrap_or_else(|| crate::sky::place_env(or.place_at(lat, lon, t)));
     Dwelling {
         env,
@@ -330,7 +334,7 @@ fn road_air(
             local_min: 0.0,
         },
         active: false,
-        since: t.saturating_add(-len),
+        since,
         midnight,
         day: st.clock_of(pid).local(midnight).day,
         foul: None,

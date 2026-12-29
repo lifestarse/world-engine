@@ -1,0 +1,18 @@
+[
+ {"said": "violence.threaten", "as": "talk_society.threaten"},
+ {"said": "bind", "as": "talk_society.promise"},
+ {"said": "cook", "as": "food.cook"},
+ {"said": "heat", "about": "food", "as": "food.cook"},
+ {"said": "dig", "about": "water", "as": "el.dig_ditch"},
+ {"said": "land.dig", "about": "water", "as": "el.dig_ditch"},
+ {"said": "dig", "as": "el.dig_pit"},
+ {"said": "land.dig", "as": "el.dig_pit"},
+ {"said": "body_care.dress", "as": "dress"},
+ {"said": "body_care.undress", "as": "undress"},
+ {"said": "body_care.put_on_shoes", "as": "dress"},
+ {"said": "body_care.take_off_shoes", "as": "undress"},
+ {"said": "body_care.feed_other", "as": "food.feed"},
+ {"said": "body_care.give_drink", "as": "food.give_drink"},
+ {"said": "play_art_faith.play_with_child", "as": "body_care.play_with"},
+ {"said": "play_art_faith.draw", "as": "knowledge.draw_picture"}
+]

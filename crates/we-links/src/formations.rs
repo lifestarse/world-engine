@@ -74,7 +74,7 @@ pub fn arena_of(s: &Scene) -> Arena {
 /// Id of the scene door as an arena exit.
 pub const DOOR_EXIT: we_contracts::keys::ExitId = we_contracts::keys::ExitId(1);
 
-/// Exits of the scene arena (w2 3.7 chase): the scene door (open or shut as the scene says, to the
+/// Exits of the scene arena: the scene door (open or shut as the scene says, to the
 /// place behind it when known), then the host's extra exits (an extra exit that reuses the door id
 /// is dropped so the ids stay unique).
 pub fn exits_of(s: &Scene) -> Vec<we_contracts::arena::Exit> {

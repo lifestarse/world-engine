@@ -5,10 +5,8 @@ use super::*;
 use crate::control::HKey;
 use we_acts_material::elements::ElFire;
 use we_contracts::control::{EntityRef, Handle};
-use we_contracts::keys::SceneKey;
-use we_contracts::scales::{CastTier, ItemKind, Role, SceneKind};
-use we_contracts::scene::{CastRole, SceneSpec};
-use we_core::id::{PersonId, SceneId};
+use we_contracts::scales::{ItemKind, Role};
+use we_core::id::PersonId;
 use we_core::record::MemStore;
 use we_core::time::Span;
 
@@ -34,6 +32,8 @@ fn thing(spec: &str, kg: f64) -> PortItem {
     PortItem {
         spec: spec.into(),
         kg,
+        lump: None,
+        wet: false,
         cap_kg: None,
         lit: false,
         wet_kg: Some(0.0),
@@ -57,6 +57,7 @@ fn view() -> PortView {
             WOOD,
             PortItem {
                 fuel: true,
+                lump: Lump::of_spec("firewood", 6.0, Some(288.15), Instant::at_minute(100)),
                 ..thing("firewood", 6.0)
             },
         ),
@@ -82,6 +83,7 @@ fn view() -> PortView {
         boil_c: 100.0,
         water_c: Some(8.0),
         water_source: true,
+        house_burns: false,
         items: items.into_iter().collect(),
     }
 }
@@ -89,6 +91,7 @@ fn view() -> PortView {
 fn ports() -> WorldPorts {
     WorldPorts {
         store: ElementStore::default(),
+        fires: Fires::new(),
         features: BTreeMap::new(),
         views: [(at_home(), view())].into_iter().collect(),
         minute: 100,
@@ -137,12 +140,25 @@ fn kindle(kg: f64) -> PortCall {
     }
 }
 
+/// A fire that has burnt long enough to give so much heat.
 fn lit(kg: f64) -> WorldPorts {
     let mut p = ports();
     let r = p.call(&kindle(kg));
     assert!(r.ok, "{r:?}");
+    p.fires.get_mut(&HOME).unwrap().watts = WATTS;
     p.changes.clear();
     p
+}
+
+const WATTS: f64 = 20_000.0;
+
+/// The fuel of the fire of a place, kg.
+fn fuel(p: &WorldPorts, place: PlaceId) -> f64 {
+    p.fires[&place].fuel.kg()
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
 }
 
 fn give_water(p: &mut WorldPorts, id: ItemId, kg: f64) {
@@ -156,10 +172,6 @@ fn give_water(p: &mut WorldPorts, id: ItemId, kg: f64) {
     );
 }
 
-fn dry_sky(_: PlaceId, _: i64) -> Option<f64> {
-    None
-}
-
 fn reason(r: &PortReply) -> Option<&str> {
     assert!(!r.ok, "{r:?}");
     r.reason.as_deref()
@@ -170,23 +182,16 @@ fn kindle_uses_the_fuel_and_lights_a_fire() {
     let mut p = ports();
     let r = p.call(&kindle(2.0));
     assert!(r.ok, "{r:?}");
-    let f = &p.store.fires[&HOME];
-    assert!(f.source.lit && !f.smoulder && f.by == me());
-    assert_eq!(
-        (f.source.kind, f.source.fuel_kg),
-        (SourceKind::Campfire, 2.0)
+    let f = &p.fires[&HOME];
+    assert!(f.lit() && !f.smoulder() && f.by == me());
+    assert!(near(fuel(&p, HOME), 2.0));
+    assert!(
+        matches!(&p.changes[..], [ElementChange::FuelUsed { item, place, .. }] if *item == WOOD && *place == HOME),
+        "{:?}",
+        p.changes
     );
-    assert_eq!(p.store.burnt_to, Some(100));
-    assert_eq!(
-        p.changes,
-        [ElementChange::FuelUsed {
-            item: WOOD,
-            kg: 2.0
-        }]
-    );
-    assert_eq!(
-        p.views[&at_home()].items[&WOOD].kg,
-        4.0,
+    assert!(
+        near(p.views[&at_home()].items[&WOOD].kg, 4.0),
         "the next call sees what is left"
     );
 
@@ -199,7 +204,7 @@ fn kindle_uses_the_fuel_and_lights_a_fire() {
         ],
     );
     assert!(p.call(&feed).ok);
-    assert_eq!(p.store.fires[&HOME].source.fuel_kg, 6.0);
+    assert!(near(fuel(&p, HOME), 6.0));
     assert!(!p.views[&at_home()].items.contains_key(&WOOD));
     assert_eq!(reason(&p.call(&feed)), Some(NO_ITEM));
 }
@@ -223,11 +228,8 @@ fn the_calls_of_one_actor_from_two_places_have_a_view_each() {
         ..kindle(6.0)
     };
     assert!(p.call(&there).ok);
-    assert_eq!(p.store.fires[&HOME].source.fuel_kg, 2.0);
-    assert_eq!(
-        p.store.fires[&yard].source.fuel_kg, 4.0,
-        "what the first left"
-    );
+    assert!(near(fuel(&p, HOME), 2.0));
+    assert!(near(fuel(&p, yard), 4.0), "what the first left");
     assert_eq!(reason(&p.call(&kindle(1.0))), Some(NO_ITEM));
     let nowhere = PortCall {
         place: Some(TargetRef::Place(PlaceId(9))),
@@ -246,7 +248,7 @@ fn the_grade_decides_what_a_kindle_leaves() {
         })
         .ok
     );
-    assert!(p.store.fires[&HOME].smoulder && !p.store.fires[&HOME].source.lit);
+    assert!(p.fires[&HOME].smoulder());
     // fanned embers flame up
     assert!(
         p.call(&call(
@@ -256,7 +258,7 @@ fn the_grade_decides_what_a_kindle_leaves() {
         ))
         .ok
     );
-    assert!(p.store.fires[&HOME].source.lit && !p.store.fires[&HOME].smoulder);
+    assert!(p.fires[&HOME].lit());
 
     // a spoiled kindle leaves a cold stack, and the next one lights it without more wood
     let mut p = ports();
@@ -265,15 +267,9 @@ fn the_grade_decides_what_a_kindle_leaves() {
         ..kindle(2.0)
     });
     assert_eq!((r.ok, r.state.as_deref()), (true, Some("spoiled")));
-    assert!(!p.store.fires[&HOME].burning() && p.store.burnt_to.is_none());
+    assert!(!p.fires[&HOME].burning());
     assert!(p.call(&call("fire.kindle", "el.kindle", &[])).ok);
-    assert_eq!(
-        (
-            p.store.fires[&HOME].source.lit,
-            p.store.fires[&HOME].source.fuel_kg
-        ),
-        (true, 2.0)
-    );
+    assert!(p.fires[&HOME].lit() && near(fuel(&p, HOME), 2.0));
     assert_eq!(p.changes.len(), 1);
 
     // the degree stands in for a missing grade, and the degree of a refusal is no outcome
@@ -286,7 +282,7 @@ fn the_grade_decides_what_a_kindle_leaves() {
         })
         .ok
     );
-    assert!(p.store.fires[&HOME].smoulder);
+    assert!(p.fires[&HOME].smoulder());
     assert_eq!(
         reason(&p.call(&PortCall {
             grade: None,
@@ -300,14 +296,6 @@ fn the_grade_decides_what_a_kindle_leaves() {
 #[test]
 fn fuel_that_cannot_burn_is_no_fuel() {
     let mut p = ports();
-    p.views
-        .get_mut(&at_home())
-        .unwrap()
-        .items
-        .get_mut(&WOOD)
-        .unwrap()
-        .wet_kg = Some(48.0); // 800 % of the dry mass
-    assert_eq!(reason(&p.call(&kindle(2.0))), Some(NO_FUEL));
     assert_eq!(
         reason(&p.call(&call(
             "fire.set",
@@ -324,7 +312,7 @@ fn fuel_that_cannot_burn_is_no_fuel() {
         ))),
         Some(NO_FUEL)
     );
-    assert!(p.store.is_empty() && p.changes.is_empty());
+    assert!(p.store.water.is_empty() && p.changes.is_empty());
 }
 
 #[test]
@@ -367,7 +355,7 @@ fn a_torch_is_lit_and_put_out_as_a_thing() {
             }
         ]
     );
-    assert!(p.store.is_empty());
+    assert!(p.store.water.is_empty());
     assert_eq!(
         reason(&p.call(&call(
             "fire.light",
@@ -378,45 +366,23 @@ fn a_torch_is_lit_and_put_out_as_a_thing() {
     );
 }
 
+/// Who sets the place on fire sets its house on fire, once it can burn.
 #[test]
-fn burning_in_one_pass_equals_many_small_passes() {
-    let start = lit(5.0).store;
-    let mut one = start.clone();
-    one.burn_to(130, &mut dry_sky);
-    let mut many = start.clone();
-    for m in 101..=130 {
-        many.burn_to(m, &mut dry_sky);
-        many.burn_to(m, &mut dry_sky); // the same minute again burns nothing
-    }
-    assert_eq!(one, many);
-    let left = one.fires[&HOME].source.fuel_kg;
-    assert!(left > 0.0 && left < 5.0, "{left}");
-
-    // to the end, past the minute the fuel ran out
-    one.burn_to(1000, &mut dry_sky);
-    for m in (131..=1000).step_by(7) {
-        many.burn_to(m, &mut dry_sky);
-    }
-    assert_eq!(one, many);
-    assert!(one.is_empty(), "a burnt-out fire is dropped: {one:?}");
-}
-
-#[test]
-fn rain_puts_a_fire_out_and_leaves_the_stack() {
-    let mut s = lit(5.0).store;
-    s.burn_to(110, &mut |_, _| Some(RAIN_OUT_MM_H / 2.0));
-    assert!(s.fires[&HOME].source.lit, "a light rain does not");
-    s.burn_to(120, &mut |p, m| {
-        (p == HOME && m == 115).then_some(RAIN_OUT_MM_H)
-    });
-    let f = &s.fires[&HOME];
-    assert!(!f.burning() && f.source.fuel_kg > 0.0);
-    assert_eq!(s.burnt_to, None);
-    let cold = s.clone();
-    s.burn_to(500, &mut |_, _| {
-        panic!("no fire burns, so nobody asks for the rain")
-    });
-    assert_eq!(s, cold);
+fn a_house_is_set_on_fire_by_the_place() {
+    let set = call(
+        "fire.set",
+        "el.set_fire",
+        &[("patient", TargetRef::Place(HOME))],
+    );
+    let mut p = ports();
+    p.views.get_mut(&at_home()).unwrap().house_burns = true;
+    assert!(p.call(&set).ok);
+    let want = ElementChange::HouseSet {
+        place: HOME,
+        by: me(),
+    };
+    assert_eq!(p.changes, [want]);
+    assert!(p.fires.is_empty(), "no stack is made up");
 }
 
 #[test]
@@ -430,14 +396,14 @@ fn quenching_takes_enough_water() {
     assert_eq!(reason(&p.call(&quench)), Some(NO_WATER), "none at hand");
     give_water(&mut p, POT, 0.1);
     assert_eq!(reason(&p.call(&quench)), Some(NO_WATER), "too little");
-    assert!(p.store.fires[&HOME].source.lit);
+    assert!(p.fires[&HOME].lit());
     assert_eq!(p.store.water[&POT].kg, 0.1);
 
     give_water(&mut p, POT, 1.5);
-    let need = quench_kg(&p.store.fires[&HOME], 15.0, 100.0).unwrap();
+    let need = quench_kg(&p.fires[&HOME], 15.0, 100.0);
     assert!(need > 0.1 && need < 1.5, "{need}");
     assert!(p.call(&quench).ok);
-    assert!(!p.store.fires[&HOME].burning() && p.store.burnt_to.is_none());
+    assert!(!p.fires[&HOME].burning());
     assert!((p.store.water[&POT].kg - (1.5 - need)).abs() < 1e-12);
     assert_eq!(reason(&p.call(&quench)), Some(NO_FIRE), "it is out");
 }
@@ -462,9 +428,9 @@ fn a_cover_smothers_and_a_partial_quench_leaves_embers() {
         })
         .ok
     );
-    assert!(p.store.fires[&HOME].smoulder && p.store.burnt_to == Some(100));
+    assert!(p.fires[&HOME].smoulder());
     assert!(p.call(&quench).ok);
-    assert!(!p.store.fires[&HOME].burning());
+    assert!(!p.fires[&HOME].burning());
 }
 
 /// The call names the flask as the thing in the hand. Its water is too little, and the blanket beside it
@@ -497,7 +463,7 @@ fn a_blanket_at_hand_helps_out_when_the_water_is_too_little() {
                 vec![NO_WATER.to_string()]
             }
         );
-        assert_eq!(p.store.fires[&HOME].burning(), !out);
+        assert_eq!(p.fires[&HOME].burning(), !out);
         assert_eq!(p.store.water[&FLASK].kg, 0.1, "not spent in vain");
     }
 }
@@ -605,7 +571,8 @@ fn a_thing_soaks_up_no_more_than_it_holds() {
 /// Lands changes of the ports on the things of the world.
 fn land(e: &mut Engine<MemStore>, changes: Vec<ElementChange>) {
     let ports = WorldPorts {
-        store: std::mem::take(&mut e.acts_ext.elements),
+        store: Default::default(),
+        fires: std::mem::take(&mut e.st.fires),
         features: std::mem::take(&mut e.link.features),
         views: BTreeMap::new(),
         minute: 0,
@@ -687,13 +654,9 @@ fn snow_does_not_put_a_fire_out() {
         e.or.weather = Some(std::sync::Arc::new(crate::genesis::ConstWeather(w)));
         put_fire(&mut e, who, street, true);
         let now = e.st.now;
-        e.burn_elements(now);
-        e.burn_elements(now.saturating_add(we_core::time::Span::minutes(5)));
-        assert_eq!(
-            e.acts_ext.elements.fires[&street].burning(),
-            rain == 0.0,
-            "{air_c} C"
-        );
+        e.burn_fires(now);
+        e.burn_fires(now.saturating_add(we_core::time::Span::minutes(5)));
+        assert_eq!(e.st.fires[&street].burning(), rain == 0.0, "{air_c} C");
         let v = e
             .port_view((ActorId::Person(who), Some(street)), &[], now)
             .unwrap();
@@ -711,14 +674,14 @@ fn a_fire_whose_people_died_burns_the_same_after_a_reopen() {
             put_fire(&mut e, who, place, true);
             e.detach(c).unwrap();
             let now = e.st.now;
-            e.burn_elements(now);
+            e.burn_fires(now);
             let all: Vec<(PersonId, String)> =
                 e.st.people.keys().map(|p| (p, "t".to_string())).collect();
             we_sim::life::apply_deaths(&mut e.st, &e.or, &all, now);
             e
         };
         let (mut kept, mut other) = (left(), left());
-        assert!(kept.acts_ext.elements.burnt_to.is_some());
+        assert!(!kept.st.fires.is_empty());
         other.close().unwrap();
         let mut reopened = Engine::open(other.into_store(), None).unwrap();
         assert!(
@@ -733,11 +696,7 @@ fn a_fire_whose_people_died_burns_the_same_after_a_reopen() {
                 "{key}: {:?}",
                 e.st.gaps
             );
-            assert!(
-                e.acts_ext.elements.is_empty(),
-                "{key}: {:?}",
-                e.acts_ext.elements
-            );
+            assert!(e.st.fires.is_empty(), "{key}: {:?}", e.st.fires);
         }
         assert_eq!(
             reopened.fingerprint().unwrap(),
@@ -763,9 +722,9 @@ fn water_poured_on_a_fire_puts_it_out_when_it_is_enough() {
         )
     };
     assert!(p.call(&pour(0.1)).ok);
-    assert!(p.store.fires[&HOME].source.lit);
+    assert!(p.fires[&HOME].lit());
     assert!(p.call(&pour(0.9)).ok);
-    assert!(!p.store.fires[&HOME].burning());
+    assert!(!p.fires[&HOME].burning());
     assert!(p.store.water.is_empty());
 }
 
@@ -809,7 +768,7 @@ fn boiling_keeps_the_water_and_takes_the_time_of_the_energy() {
 
     // the seconds of a call have passed when it lands: a fire that will not last as long again takes
     // none of them back
-    let left_s = p.store.fires[&HOME].lasts_s().unwrap();
+    let left_s = p.fires[&HOME].outlook_s();
     give_water(&mut p, POT, 1.5);
     assert_eq!(
         p.call(&PortCall {
@@ -820,12 +779,12 @@ fn boiling_keeps_the_water_and_takes_the_time_of_the_energy() {
         Some(left_s + 60.0)
     );
     // without them the heating is no longer than the fire
-    p.store.fires.get_mut(&HOME).unwrap().source.burn_kg_h = Some(5.0 * 36.0);
-    let left_s = p.store.fires[&HOME].lasts_s().unwrap();
+    p.fires.get_mut(&HOME).unwrap().watts = 1e6;
+    let left_s = p.fires[&HOME].outlook_s();
     give_water(&mut p, POT, 1.5);
     assert!(left_s < secs, "{left_s} s");
     assert_eq!(p.call(&boil).seconds, Some(left_s));
-    p.store.fires.get_mut(&HOME).unwrap().source.burn_kg_h = None;
+    p.fires.get_mut(&HOME).unwrap().watts = WATTS;
 
     // water of a flask goes into the pot, and an empty pot is filled at the source
     p.store.water.clear();
@@ -1095,7 +1054,7 @@ fn a_worn_cloak_and_a_broken_spade_put_no_fire_out() {
             Some(NO_WATER),
             "{seen:?}"
         );
-        assert!(p.store.fires[&HOME].source.lit, "{seen:?}");
+        assert!(p.fires[&HOME].lit(), "{seen:?}");
     }
     let mut p = lit(5.0);
     p.views
@@ -1110,28 +1069,17 @@ fn a_worn_cloak_and_a_broken_spade_put_no_fire_out() {
         ),
         [""; 0]
     );
-    assert!(!p.store.fires[&HOME].burning());
+    assert!(!p.fires[&HOME].burning());
 }
 
-/// A wet thing whose water nobody knows is neither dry wood nor soon dry: nothing is made up.
+/// A wet thing whose water nobody knows is not soon dry: nothing is made up.
 #[test]
-fn a_wet_thing_with_unknown_water_neither_burns_nor_dries() {
+fn a_wet_thing_with_unknown_water_does_not_dry() {
     let mut p = lit(5.0);
     for v in p.views.values_mut() {
-        for i in [WOOD, SHIRT] {
-            v.items.get_mut(&i).unwrap().wet_kg = None;
-        }
+        v.items.get_mut(&SHIRT).unwrap().wet_kg = None;
     }
     let before = p.store.clone();
-    assert_eq!(reason(&p.call(&kindle(1.0))), Some(NO_ENV));
-    assert_eq!(
-        reason(&p.call(&call(
-            "fire.feed",
-            "el.feed",
-            &[("patient", TargetRef::Item(WOOD))]
-        ))),
-        Some(NO_ENV)
-    );
     for port in ["fire.dry", "water.dry"] {
         for roles in [vec![], vec![("patient", TargetRef::Item(SHIRT))]] {
             assert_eq!(
@@ -1240,7 +1188,8 @@ fn carrying_to_the_field_takes_the_walk() {
             0.8,
             PersonSlot::Hand,
         );
-        e.acts_ext.elements.water.insert(
+        crate::dispatch::elements::set_water(
+            &mut e,
             pot,
             HeldWater {
                 kg: 1.0,
@@ -1260,7 +1209,7 @@ fn carrying_to_the_field_takes_the_walk() {
         carry
             .roles
             .insert(Role::Destination, EntityRef::Place(Handle(h)));
-        e.dispatch_free_in(c, who, &carry, None, None);
+        e.act_through(c, who, &carry);
         assert!(
             gaps(&e, "world.acts.typed").is_empty(),
             "{class}: {:?}",
@@ -1307,10 +1256,9 @@ fn coals_carried_to_another_place_smoulder_there() {
         ],
     );
     assert!(p.call(&carry).ok);
-    assert!(p.store.fires[&to].smoulder);
-    let sum = p.store.fires[&to].source.fuel_kg + p.store.fires[&HOME].source.fuel_kg;
-    assert!((sum - 5.0).abs() < 1e-12, "{sum}");
-    assert_eq!(p.store.burnt_to, Some(100));
+    assert!(p.fires[&to].burning());
+    let sum = fuel(&p, to) + fuel(&p, HOME);
+    assert!(near(sum, 5.0), "{sum}");
 }
 
 fn feature(kind: &str, by: ActorId, frac: f64, minute: i64) -> Feature {
@@ -1414,39 +1362,6 @@ fn an_unfinished_work_is_gone_on_with() {
     );
 }
 
-/// Opens a scene of `who` and one other at `place` with steps of 20 s.
-fn open_scene(e: &mut Engine<MemStore>, who: PersonId, place: PlaceId, key: &str) -> SceneId {
-    let other =
-        e.st.people
-            .iter()
-            .find(|(p, x)| *p != who && x.core.alive && x.body.is_some())
-            .unwrap()
-            .0;
-    for p in [who, other] {
-        assert!(crate::engine::put(&mut e.st, ActorId::Person(p), place));
-    }
-    let role = |p: PersonId| CastRole {
-        actor: ActorId::Person(p),
-        tier: CastTier::Lead,
-        side: None,
-        group: None,
-        at_m: None,
-        face_deg: None,
-    };
-    let spec = SceneSpec {
-        key: SceneKey::new(key).unwrap(),
-        kind: SceneKind::Daily,
-        place,
-        start: e.st.now,
-        step: Span::seconds(20),
-        cast: vec![role(who), role(other)],
-        ends: vec![],
-        max_moments: 20,
-        beats: vec![],
-    };
-    e.open_scene(spec).unwrap()
-}
-
 /// The key step of a work of `who` at `place`, served and taken into the world.
 fn work_at(
     e: &mut Engine<MemStore>,
@@ -1471,24 +1386,23 @@ fn work_at(
     state
 }
 
-/// Scenes and acts work on the same features: a shelter begun in a scene is finished by an act, and the
-/// next scene has it, with the ice hole its maker can draw from.
+/// Acts work on the features of the place: a shelter begun by one act is finished by the next, and an ice hole
+/// stands beside it.
 #[test]
-fn a_work_begun_in_a_scene_is_finished_by_an_act_and_seen_by_the_next_scene() {
+fn a_work_begun_by_an_act_is_finished_by_the_next() {
     let (mut e, _, who, field) = with_nothing_at(136, "field");
     let me = ActorId::Person(who);
-    let first = open_scene(&mut e, who, field, "t.work_first");
-    let scene = &mut e.scenes.get_mut(&first).unwrap().scene;
-    assert!(!we_links::water::open_water(scene, me));
-    let job = we_links::PortCall {
-        method: Some("build".into()),
-        seconds: Some(40.0),
-        ..Default::default()
+    let half = |e: &mut Engine<MemStore>| {
+        work_at(
+            e,
+            who,
+            field,
+            "hazard.shelter",
+            "el.build_shelter",
+            ElGrade::Partial,
+        )
     };
-    let r =
-        we_links::registry::standard().call_port(scene, me, we_links::PortId::HazardShelter, &job);
-    assert!(r.ok && !r.finished, "one step of two: {r:?}");
-    e.close_scene(first, "test", None).unwrap();
+    assert_eq!(half(&mut e).as_deref(), Some("partial"));
     let works = |e: &Engine<MemStore>| -> Vec<(String, ActorId, f64)> {
         e.link.features[&field]
             .iter()
@@ -1497,18 +1411,7 @@ fn a_work_begun_in_a_scene_is_finished_by_an_act_and_seen_by_the_next_scene() {
     };
     assert_eq!(works(&e), [(SHELTER.to_string(), me, 0.5)]);
 
-    assert_eq!(
-        work_at(
-            &mut e,
-            who,
-            field,
-            "hazard.shelter",
-            "el.build_shelter",
-            ElGrade::Partial
-        )
-        .as_deref(),
-        Some("finished")
-    );
+    assert_eq!(half(&mut e).as_deref(), Some("finished"));
     assert_eq!(
         work_at(
             &mut e,
@@ -1528,11 +1431,6 @@ fn a_work_begun_in_a_scene_is_finished_by_an_act_and_seen_by_the_next_scene() {
             ("ice_hole".to_string(), me, 1.0)
         ]
     );
-
-    let next = open_scene(&mut e, who, field, "t.work_next");
-    let scene = &e.scenes[&next].scene;
-    assert_eq!(scene.water.features, e.link.features[&field]);
-    assert!(we_links::water::open_water(scene, me), "his own ice hole");
 }
 
 /// The blanket a shelter is built of is part of it: it leaves the hands of the builder with the first work
@@ -1726,7 +1624,7 @@ fn a_soaked_shirt_dries_by_the_fire_act_by_act() {
     let dry = frame_on(&mut e, c, "el.dry", &[(Role::Patient, shirt)]);
     let mut soak = 0.3;
     for acts in 1..=40 {
-        e.dispatch_free_in(c, who, &dry, None, None);
+        e.act_through(c, who, &dry);
         for code in ["world.acts.typed", "world.acts.port", "world.acts.element"] {
             assert!(gaps(&e, code).is_empty(), "{:?}", e.st.gaps);
         }
@@ -1821,27 +1719,8 @@ fn what_is_not_there_fails_with_its_reason() {
         })),
         Some(NO_ENV)
     );
-    assert!(p.store.is_empty() && p.features.is_empty() && p.changes.is_empty());
+    assert!(p.store.water.is_empty() && p.features.is_empty() && p.changes.is_empty());
 
     assert!(p.serves("fire.kindle") && p.serves("water.drain") && p.serves("hazard.shelter"));
     assert!(!p.serves("fire.nothing") && !p.serves("body.wash"));
-}
-
-#[test]
-fn the_store_round_trips_and_an_empty_one_has_no_maps() {
-    assert_eq!(
-        serde_json::to_string(&ElementStore::default()).unwrap(),
-        "{}"
-    );
-    let mut p = lit(5.0);
-    give_water(&mut p, POT, 0.7);
-    give_water(&mut p, MUG, 0.2);
-    p.store.burn_to(117, &mut dry_sky);
-    let s = p.store;
-    let j = serde_json::to_string(&s).unwrap();
-    assert_eq!(serde_json::from_str::<ElementStore>(&j).unwrap(), s);
-
-    let mut s = s;
-    s.retain_items(|i| i == POT);
-    assert_eq!(s.water.keys().copied().collect::<Vec<_>>(), [POT]);
 }

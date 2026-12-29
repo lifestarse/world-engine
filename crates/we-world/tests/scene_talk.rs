@@ -41,7 +41,7 @@ fn open_talk(e: &mut Engine<MemStore>, cast: &[PersonId], max: u32) -> SceneId {
         .god()
         .state()
         .whereabouts
-        .place_of(ActorId::Person(cast[0]))
+        .bound_for(ActorId::Person(cast[0]))
         .unwrap();
     let spec = SceneSpec {
         key: SceneKey::new("t.talk4").unwrap(),

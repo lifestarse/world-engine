@@ -165,7 +165,8 @@ pub struct EngineConfig {
     /// Background for the skip (ARCHITECTURE.md 7.2).
     pub skip_threshold_days: i64,
     /// Over more than this many standard years every site is Statistical for the skip, and already over more than
-    /// `sim.max_catchup_days` when that is above 0 and shorter.
+    /// `sim.max_catchup_days` when that is above 0 and shorter. A local day counts as half a standard one at least,
+    /// so at most twice as many local days are lived one by one.
     pub far_threshold_years: i64,
     /// A snapshot is written every this many committed rows (ARCHITECTURE.md 10.2).
     pub snapshot_every_rows: u64,
@@ -260,7 +261,11 @@ impl EngineConfig {
             serde_json::to_value(self).unwrap_or(serde_json::Value::Null),
             serde_json::to_value(other).unwrap_or(serde_json::Value::Null),
         );
-        Self::WORLD_KEYS.iter().copied().filter(|k| a.get(*k) != b.get(*k)).collect()
+        Self::WORLD_KEYS
+            .iter()
+            .copied()
+            .filter(|k| a.get(*k) != b.get(*k))
+            .collect()
     }
 
     /// A fast configuration without a planet (see `GenesisMode::Bare`) and mild constant weather.
@@ -304,7 +309,11 @@ impl EngineConfig {
         if self.scene.idle_moments == 0 {
             e.push("scene.idle_moments: >= 1".to_string());
         }
-        if self.sim.mud_rain_mm.is_some_and(|x| !(x.is_finite() && x > 0.0)) {
+        if self
+            .sim
+            .mud_rain_mm
+            .is_some_and(|x| !(x.is_finite() && x > 0.0))
+        {
             e.push("sim.mud_rain_mm: a finite number > 0".to_string());
         }
         if self.bare_lux.is_some_and(|x| !(x.is_finite() && x >= 0.0)) {
@@ -329,7 +338,10 @@ impl EngineConfig {
             if !(w.snow_mm_h.is_finite() && w.snow_mm_h >= 0.0) {
                 e.push("bare_weather.snow_mm_h: a finite number >= 0".to_string());
             } else if w.precip_mm_h >= 0.0 && w.snow_mm_h > w.precip_mm_h {
-                e.push("bare_weather.snow_mm_h: at most precip_mm_h, which includes the snow".to_string());
+                e.push(
+                    "bare_weather.snow_mm_h: at most precip_mm_h, which includes the snow"
+                        .to_string(),
+                );
             }
         }
         for x in self.bare_place.errors() {
@@ -341,7 +353,12 @@ impl EngineConfig {
         if let Err(x) = we_hazards::local::HazardParams::from_config(&self.sim.hazards) {
             e.push(format!("sim.hazards: {x}"));
         }
-        e.extend(self.world_laws.refusals().into_iter().map(|x| format!("world_laws.{x}")));
+        e.extend(
+            self.world_laws
+                .refusals()
+                .into_iter()
+                .map(|x| format!("world_laws.{x}")),
+        );
         e
     }
 
@@ -428,7 +445,12 @@ mod tests {
         let elasticity = "sim.hazards.grain_demand_elasticity";
         assert_eq!(
             c.pending(),
-            vec!["sim.fine_permille", "sim.death_penalty", "sim.mud_rain_mm", elasticity]
+            vec![
+                "sim.fine_permille",
+                "sim.death_penalty",
+                "sim.mud_rain_mm",
+                elasticity
+            ]
         );
         c.bare_weather = None;
         c.bare_lux = None;
@@ -452,7 +474,11 @@ mod tests {
         assert!(c.errors().is_empty(), "{:?}", c.errors());
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             c.sim.mud_rain_mm = Some(bad);
-            assert_eq!(c.errors(), vec!["sim.mud_rain_mm: a finite number > 0"], "{bad}");
+            assert_eq!(
+                c.errors(),
+                vec!["sim.mud_rain_mm: a finite number > 0"],
+                "{bad}"
+            );
         }
         c.sim.mud_rain_mm = None;
         for bad in [-1.0, f64::NAN, f64::INFINITY] {
@@ -467,7 +493,10 @@ mod tests {
         // so close to zero that the price of a drought would overflow
         c.sim.hazards.grain_demand_elasticity = Some(-0.001);
         let errs = c.errors();
-        assert!(errs.len() == 1 && errs[0].starts_with("sim.hazards:"), "{errs:?}");
+        assert!(
+            errs.len() == 1 && errs[0].starts_with("sim.hazards:"),
+            "{errs:?}"
+        );
         c.cosmos_subdiv = 1;
         c.human_share = 1.5;
         c.skip_threshold_days = 0;
@@ -487,11 +516,23 @@ mod tests {
         };
         let not_finite = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
         for bad in not_finite {
-            assert_eq!(errors(&|w| w.air_c = bad), vec!["bare_weather.air_c: a finite number"], "{bad}");
+            assert_eq!(
+                errors(&|w| w.air_c = bad),
+                vec!["bare_weather.air_c: a finite number"],
+                "{bad}"
+            );
         }
         for bad in not_finite.into_iter().chain([-0.1, 1.1]) {
-            assert_eq!(errors(&|w| w.rh = bad), vec!["bare_weather.rh: 0..=1"], "{bad}");
-            assert_eq!(errors(&|w| w.cloud = bad), vec!["bare_weather.cloud: 0..=1"], "{bad}");
+            assert_eq!(
+                errors(&|w| w.rh = bad),
+                vec!["bare_weather.rh: 0..=1"],
+                "{bad}"
+            );
+            assert_eq!(
+                errors(&|w| w.cloud = bad),
+                vec!["bare_weather.cloud: 0..=1"],
+                "{bad}"
+            );
         }
         for bad in not_finite.into_iter().chain([-2.0]) {
             assert_eq!(
@@ -548,7 +589,10 @@ mod tests {
     #[test]
     fn the_bare_place_is_one_record_of_the_configuration() {
         let c = EngineConfig::bare();
-        assert!(serde_json::to_value(&c).unwrap().get("bare_place").is_none());
+        assert!(serde_json::to_value(&c)
+            .unwrap()
+            .get("bare_place")
+            .is_none());
         let mut low = c.clone();
         low.bare_place.physics.gravity_ms2 = 3.71;
         low.bare_place.day_min = 1480;
@@ -560,21 +604,34 @@ mod tests {
         low.bare_place.physics.gravity_ms2 = 0.0;
         low.bare_place.lat = 95.0;
         let e = low.errors();
-        assert!(e.len() == 2 && e.iter().all(|x| x.starts_with("bare_place: ")), "{e:?}");
+        assert!(
+            e.len() == 2 && e.iter().all(|x| x.starts_with("bare_place: ")),
+            "{e:?}"
+        );
     }
 
     /// The ordinary laws leave no byte, and any other set is refused with the reason, not ignored.
     #[test]
     fn only_the_ordinary_laws_are_accepted_and_they_leave_no_byte() {
         for c in [EngineConfig::default(), EngineConfig::bare()] {
-            assert!(serde_json::to_value(&c).unwrap().get("world_laws").is_none());
+            assert!(serde_json::to_value(&c)
+                .unwrap()
+                .get("world_laws")
+                .is_none());
         }
         let ordinary = EngineConfig::bare();
-        let c: EngineConfig = serde_json::from_str(r#"{"world_laws":{"numbers":{"point_load":1.2}}}"#).unwrap();
-        assert_eq!(c.errors(), vec!["world_laws.numbers.point_load: not read by this build yet"]);
+        let c: EngineConfig =
+            serde_json::from_str(r#"{"world_laws":{"numbers":{"point_load":1.2}}}"#).unwrap();
+        assert_eq!(
+            c.errors(),
+            vec!["world_laws.numbers.point_load: not read by this build yet"]
+        );
         let text = serde_json::to_string(&c).unwrap();
         assert_eq!(serde_json::from_str::<EngineConfig>(&text).unwrap(), c);
-        let other = EngineConfig { world_laws: c.world_laws, ..ordinary.clone() };
+        let other = EngineConfig {
+            world_laws: c.world_laws,
+            ..ordinary.clone()
+        };
         assert_eq!(ordinary.world_key_changes(&other), vec!["world_laws"]);
     }
 }

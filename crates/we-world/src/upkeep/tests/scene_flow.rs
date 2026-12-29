@@ -74,21 +74,46 @@ pub(super) fn a_flight_opens_a_pursuit() {
         SceneKind::Fight,
         &[(p[0], Some(1)), (p[1], Some(2))],
     );
-    let a = ActorId::Person(p[0]);
-    {
-        let run = e.scenes.get_mut(&id).unwrap();
-        let f = run.scene.fight.as_mut().unwrap();
-        f.status.entry(a).or_default().insert(FightStatus::Fled);
-    }
-    let plan = e.pursuit_of(&e.scenes[&id]).unwrap();
-    assert_eq!(plan.2, vec![(p[0], Some(1)), (p[1], Some(2))]);
+    let (a, b) = (ActorId::Person(p[0]), ActorId::Person(p[1]));
     // The hunt goes on where he fled to: next door, not in the room he left.
     let (site, room) = (e.scenes[&id].site, e.scenes[&id].spec.place);
     let away = e.graphs[&site]
         .way_off(room)
         .expect("a way out of the room");
-    assert_eq!(e.escaped(&e.scenes[&id]), BTreeMap::from([(a, away)]));
-    assert_eq!((plan.0, plan.1), (site, away));
+    // He got out two seconds ago through the exit his foe stands at, slowly.
+    let at = e.scenes[&id].next_time();
+    {
+        let run = e.scenes.get_mut(&id).unwrap();
+        let f = run.scene.fight.as_mut().unwrap();
+        f.status.entry(a).or_default().insert(FightStatus::Fled);
+        let side = f.sides[&a];
+        let exit = run.scene.actors[&b].pos.unwrap();
+        run.scene.actors.remove(&a);
+        run.away.insert(
+            a,
+            crate::scene::Away {
+                place: away,
+                exit,
+                since: at - Span::seconds(2),
+                run_ms: 1.0,
+                side,
+            },
+        );
+    }
+    assert!(crate::engine::put(&mut e.st, a, away));
+    assert_eq!(
+        e.pursuit_of(&e.scenes[&id], at),
+        None,
+        "who began nothing lets him go"
+    );
+    we_links::society::note_begun(&mut e.scenes.get_mut(&id).unwrap().scene, b, a);
+    let plan = e.pursuit_of(&e.scenes[&id], at).unwrap();
+    assert_eq!((plan.site, plan.place), (site, away));
+    assert_eq!(
+        plan.at,
+        vec![(p[0], SideId(1), 2.0), (p[1], SideId(2), 0.0)]
+    );
+    assert_eq!(plan.after, vec![(p[1], p[0])]);
     e.close_scene(id, "fled", Some(we_contracts::scales::FightEndReason::Fled))
         .expect("the scene closes");
     let open = e.open_scenes();
@@ -96,8 +121,10 @@ pub(super) fn a_flight_opens_a_pursuit() {
     let run = &e.scenes[&open[0]];
     assert_eq!(
         (run.spec.kind.clone(), run.spec.place),
-        (SceneKind::Chase, away)
+        (SceneKind::Fight, away)
     );
+    let apart = run.scene.dist(a, b).unwrap();
+    assert!((apart - 2.0).abs() < 0.2, "{apart} m between them");
     assert_eq!(run.auto.as_deref(), Some("fight.fled"));
 }
 
@@ -110,7 +137,7 @@ pub(super) fn the_day_plan_opens_the_scene_of_the_hour() {
     let dm = e.st.clock_of(p[0]).local(e.st.now).day_minutes;
     let total: u32 = plan.iter().map(|s| s.minutes).sum();
     assert_eq!(total, dm);
-    let place = e.st.whereabouts.place_of(ActorId::Person(p[0])).unwrap();
+    let place = e.st.whereabouts.bound_for(ActorId::Person(p[0])).unwrap();
     for q in &p[1..4] {
         crate::engine::put(&mut e.st, ActorId::Person(*q), place);
     }
@@ -226,12 +253,11 @@ pub(super) fn the_light_outside_is_the_light_of_the_scene_environment_all_day() 
             6.0,
             10.0,
             &e.or.bare.physics,
-            e.or.bare.sun_w_m2,
         );
         e.refresh_env(&mut sc, site, false, &mut EnvCache::default(), at);
         let scene = sc.outside.as_ref().unwrap().lux;
         assert_eq!(e.lux_of(site, at), Some(scene), "hour {h}");
-        // The wild patches (`we_sim::daily::SiteSky`) read it from the oracles of we-sim.
+        // Outside the scenes it is read from the oracles of we-sim.
         assert_eq!(
             we_sim::sky::lux_at(&e.st, &e.or, site, at),
             Some(scene),

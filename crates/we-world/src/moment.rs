@@ -3,7 +3,6 @@
 //! the doze posture, the MET of a verb and the ambient beat. No state, no randomness.
 use std::collections::{BTreeMap, BTreeSet};
 use we_body::exertion::Activity;
-use we_body::sleep::DozePosture;
 use we_contracts::perception::{Percept, PerceptSource};
 use we_contracts::scales::{
     Feel, HearLevel, PerceptLevel, Posture, RefuseReason, SightLevel, SwimMode, VibrationLevel,
@@ -403,6 +402,7 @@ pub fn tidings(me: ActorId, e: &FightRow, sees: bool) -> Option<(&'static str, F
         "push_held" if at_me => ("defence.stood_firm", Feel::Done),
         "miss" if at_me && sees => ("foe.missed", Feel::Done),
         "fell" if mine => ("body.fell", Feel::Stopped),
+        "fell" if sees => ("foe.fell", Feel::Done),
         _ => return None,
     })
 }
@@ -749,22 +749,6 @@ pub fn cue_seen(cue: BodyCue, own: bool, sees: bool, hears: bool) -> CueSeen {
     CueSeen::Not
 }
 
-/// Verbs in motion for involuntary sleep (w3 3.12.3 MOVING_VERBS).
-pub const MOVING_VERBS: [&str; 5] = ["go", "run", "leave", "flee", "swim"];
-
-/// Posture class of the doze roll (w3 3.12.4): in motion for a moving verb, else by the body
-/// posture; kneeling counts as sitting.
-pub fn doze_posture(verb: Option<&str>, posture: Posture) -> DozePosture {
-    if verb.is_some_and(|v| MOVING_VERBS.contains(&v)) {
-        return DozePosture::Moving;
-    }
-    match posture {
-        Posture::LieDown | Posture::LieUp => DozePosture::Lying,
-        Posture::Sit | Posture::Kneel => DozePosture::Sitting,
-        Posture::Stand | Posture::Swim => DozePosture::Standing,
-    }
-}
-
 /// Posture a verb sets on land (w3 3.12.3).
 pub fn posture_of_verb(v: &str) -> Option<Posture> {
     Some(match v {
@@ -874,23 +858,6 @@ pub fn perception_groups(
         groups.entry(key).or_default().push(*viewer);
     }
     groups.into_iter().collect()
-}
-
-/// Severity from which a fresh bleeding wound is a death risk (0..=5 combat scale; 3 = a wound
-/// that bleeds into shock without care) \[NEW\] \[unverified\].
-pub const RISK_SEVERITY: u8 = 3;
-/// A wound younger than this is fresh, s (\[NEW\]: the first hour, the "golden hour" of trauma care).
-pub const RISK_FRESH_S: f64 = 3600.0;
-
-/// A body at risk of death that someone at the place could change (w3 8.10 death-risk trigger,
-/// \[NEW\]): unconscious, or a fresh wound of at least RISK_SEVERITY that still bleeds.
-/// Rows of wounds are (severity, bleeding, age_s).
-pub fn death_risk(alive: bool, unconscious: bool, wounds: &[(u8, bool, f64)]) -> bool {
-    alive
-        && (unconscious
-            || wounds.iter().any(|(sev, bleeding, age)| {
-                *sev >= RISK_SEVERITY && *bleeding && *age < RISK_FRESH_S
-            }))
 }
 
 #[cfg(test)]
@@ -1191,27 +1158,7 @@ mod tests {
     }
 
     #[test]
-    fn death_risk_needs_a_fresh_bleeding_wound_or_unconsciousness() {
-        assert!(!death_risk(true, false, &[]));
-        assert!(death_risk(true, true, &[]));
-        assert!(!death_risk(false, true, &[]));
-        assert!(death_risk(true, false, &[(3, true, 10.0)]));
-        assert!(!death_risk(true, false, &[(3, false, 10.0)]));
-        assert!(!death_risk(true, false, &[(2, true, 10.0)]));
-        assert!(!death_risk(true, false, &[(5, true, 4000.0)]));
-    }
-
-    #[test]
-    fn doze_posture_met_and_beats() {
-        assert_eq!(
-            doze_posture(Some("run"), Posture::Stand),
-            DozePosture::Moving
-        );
-        assert_eq!(doze_posture(None, Posture::Kneel), DozePosture::Sitting);
-        assert_eq!(
-            doze_posture(Some("wait"), Posture::LieUp),
-            DozePosture::Lying
-        );
+    fn met_and_beats() {
         assert_eq!(met_of_verb("walk"), Some(3.5));
         assert_eq!(met_of_verb("juggle"), None);
         assert!(!beat_due(false, 1, 1, 30));

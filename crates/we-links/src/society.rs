@@ -89,7 +89,6 @@ fn spared(s: &mut Scene, captive: ActorId, captor: ActorId) {
 /// Society store of the scene.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct SocietyScene {
-    pub cases: Vec<LawCase>,
     /// Who is a captive in this scene: the world's record, read by `join` and handed back by `leave` and the
     /// scene end. One set free here stays in it as Free.
     #[serde(with = "we_contracts::validate::pairs")]
@@ -140,14 +139,6 @@ pub struct SocietyScene {
         with = "we_contracts::validate::pairs"
     )]
     pub begun: BTreeMap<(ActorId, ActorId), Begun>,
-    /// (Holder, captive) -> how many deeds were recorded when the holder first choked the captive: the
-    /// place of that attack in the order of the deeds. A choke itself is no law code (w2 3.9).
-    #[serde(
-        default,
-        skip_serializing_if = "BTreeMap::is_empty",
-        with = "we_contracts::validate::pairs"
-    )]
-    pub choked_since: BTreeMap<(ActorId, ActorId), usize>,
     /// Captive -> the last choke he suffered, as the killing it is if he dies of it. The choke death of a
     /// world body has no `died` row, so it is judged from here at scene end (`note_body_deaths`).
     #[serde(
@@ -346,8 +337,7 @@ pub fn law_of_code(code: &str) -> Option<&'static str> {
     })
 }
 
-/// The offence of a blow (w2 3.9 `LAW_OF_CODE`), and of an armed one that was meant to land (`SocietyScene.attempts`):
-/// the law has no lighter row for raising a hand against somebody.
+/// The offence of a blow (w2 3.9 `LAW_OF_CODE`).
 const STRUCK: &str = "struck";
 
 /// The offence of a death (w2 3.9 `LAW_OF_CODE`).
@@ -517,7 +507,7 @@ pub fn note_fight_deeds(s: &mut Scene, events: &[we_contracts::fight::FightEvent
         if a == t || s.held_items(a).is_empty() || s.society.attempts.iter().any(told) {
             continue;
         }
-        let d = deed_now(s, STRUCK, a, t);
+        let d = deed_now(s, law::ATTACKED, a, t);
         if !d.self_defence {
             s.society.attempts.push(d);
         }
@@ -529,8 +519,6 @@ pub fn note_fight_deeds(s: &mut Scene, events: &[we_contracts::fight::FightEvent
         .filter(|e| e.code.as_str() == we_fight::Code::Choked.key())
     {
         if let (Some(h), Some(c)) = (e.actor, e.target.as_ref().and_then(|t| t.actor())) {
-            let n = s.society.deeds.len();
-            s.society.choked_since.entry((h, c)).or_insert(n);
             // the first holder of the moment answers for it, as for a `died` row (`choker_of`)
             if h != c
                 && s.society
@@ -664,6 +652,7 @@ fn gravity(offence: &str) -> u8 {
     match offence {
         KILLED => 3,
         "wounded" => 2,
+        law::ATTACKED => 0,
         _ => 1,
     }
 }
@@ -672,7 +661,7 @@ fn gravity(offence: &str) -> u8 {
 /// several), with the witnesses and the wounds of all of them. The blow, the wound and the death are rows of one
 /// attack and are judged once; what he did in self-defence and what he did after the other had given up are two.
 /// `SocietyScene.deeds` keeps every row: `body_killing` reads them. An armed attack that never landed
-/// (`SocietyScene.attempts`) is a case as a blow is; beside a blow it only adds its witnesses.
+/// (`SocietyScene.attempts`) is the lightest case, under its own word; beside a blow it only adds its witnesses.
 pub fn deed_cases(s: &Scene) -> Vec<LawCase> {
     let mut out: Vec<LawCase> = Vec::new();
     for d in s.society.deeds.iter().chain(&s.society.attempts) {
@@ -714,8 +703,12 @@ pub fn deed_cases(s: &Scene) -> Vec<LawCase> {
 }
 
 /// The world offence kind of a scene law case: the society key (the contract scale has every
-/// society offence row, wounding included).
+/// society offence row, wounding included). An attack that never landed is of the kind of a blow, and marked so
+/// (`RawCase.missed`).
 pub fn offence_kind(offence: &str) -> Option<OffenceKind> {
+    if offence == law::ATTACKED {
+        return Some(OffenceKind::Struck);
+    }
     offence.parse::<OffenceKind>().ok()
 }
 
@@ -757,6 +750,7 @@ pub fn record_case(s: &Scene, st: &mut we_sim::WorldState, c: &LawCase) -> Optio
         at_war_with_victim: at_war,
         taken: c.taken.clone(),
         wounds: c.wounds.clone(),
+        missed: c.offence == law::ATTACKED,
         ..law::RawCase::new(at, kind, actor, victim, site)
     };
     law::record_offence(st, raw)
@@ -1111,14 +1105,12 @@ impl Link for SocietyLink {
         if !s.society.start_sides.is_empty() && s.fight.is_some() {
             w.data.engagements.push(tally(s));
         }
-        // law (w2 3.9): fight deeds and the cases of the item ports go to the world law directly
+        // law (w2 3.9): fight deeds go to the world law directly
         // (with the scene's witnesses), then become cases at once (we-sim take_new is idempotent)
         note_body_deaths(s, w.state);
         crate::knowledge::learn_deeds(&mut w.state.knowledge, s, &s.society.deeds, None)?;
-        let mut cases = deed_cases(s);
-        cases.extend(std::mem::take(&mut s.society.cases));
         let mut recorded = false;
-        for c in cases {
+        for c in deed_cases(s) {
             recorded |= record_case(s, w.state, &c).is_some();
         }
         if recorded {

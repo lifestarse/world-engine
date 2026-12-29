@@ -319,9 +319,7 @@ fn a_fault_of_the_society_is_named_by_the_polity_gap() {
             want.push(format!("sim.polity.place_unavailable:{home:?}: {fault}"));
         }
         want.push(format!("sim.polity.society_unavailable:{home:?}: {fault}"));
-        want.push(format!(
-            "sim.polity.unavailable:{country:?} from {year}: {fault}"
-        ));
+        want.push(format!("sim.polity.unavailable:{country:?}: {fault}"));
         assert_eq!(codes, want);
     }
 }
@@ -343,7 +341,7 @@ fn facts_of_later_years_are_those_of_the_full_map() {
         ..around(&d)
     };
     let polity = polity_of(&d, &cfg, d.counts.clone(), calm());
-    let mapping = Arc::new(SocietyEngine::new(cfg.tech.clone(), d.names.clone()));
+    let mapping = Arc::new(SocietyEngine::new(d.names.clone()));
     let reference = MapPolity::new(
         mapping.clone(),
         model.clone(),
@@ -710,7 +708,6 @@ fn the_clock_starts_at_the_ceiling_minute_of_the_year() {
         prov_lang: Vec::new(),
         counts: None,
         world_spec: GenesisSpec::default(),
-        harsh_home: false,
         species: None,
         head_sex: None,
         head_age: None,

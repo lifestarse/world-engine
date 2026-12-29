@@ -1249,7 +1249,7 @@ fn a_hunted_animal_is_one_less_until_others_come() {
             .any(|e| matches!(e, MatEffect::Creature { .. })),
         "no creature of the world died: {r:?}"
     );
-    assert!(store.herd.is_empty());
+    assert!(store.rec(&deer.id).dead, "nobody meets it again");
     let c = store.carcass.values().next().unwrap();
     assert_eq!(
         (store.carcass.len(), c.sp.as_str(), c.kg),

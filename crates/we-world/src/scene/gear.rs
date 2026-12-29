@@ -3,6 +3,7 @@
 use super::*;
 use we_contracts::effect::{Effect, FoodAt, Party};
 use we_contracts::scales::PlaceSlot;
+use we_links::fire::FireChange;
 
 /// Effects that stand or fall together: a thing with its new owner, a payment with its goods. The order
 /// stays; whatever else a moment left is applied one by one.
@@ -143,6 +144,86 @@ impl<S: EventStore> Engine<S> {
                 }
             }
         });
+    }
+
+    /// \[NEW\] What a scene did to the fires of the world. The wood it laid is fuel of the fire of the place now, which the
+    /// scene only looks at (`we_links::fire::refresh`), and a room that burns there burns for everybody: its harm to who
+    /// is in the house, its things, its repair and its news are of the world.
+    pub(super) fn settle_scene_fires(&mut self, s: &mut Scene, at: Instant) {
+        let changes = std::mem::take(&mut s.fire.changes);
+        let burnt = std::mem::take(&mut s.fire.burnt);
+        if !changes.is_empty() {
+            let place = s.place;
+            let laid = self.with_open_gear(|e| {
+                let mut laid: BTreeSet<ItemId> = BTreeSet::new();
+                for c in changes {
+                    match c {
+                        FireChange::Fuel { item, by, at: pos } => {
+                            if e.lay_from_scene(place, item, by, pos, at) {
+                                laid.insert(item);
+                            }
+                        }
+                        FireChange::Lit { by } => {
+                            if let Some(f) = we_sim::fires::fire_at_mut(&mut e.st, place) {
+                                if !f.burning() {
+                                    f.fuel.aged_to = f.fuel.aged_to.max(at);
+                                }
+                                f.kindle(1.0);
+                                f.by = by;
+                            }
+                        }
+                        FireChange::Out => {
+                            if let Some(f) = we_sim::fires::fire_at_mut(&mut e.st, place) {
+                                f.put_out();
+                            }
+                        }
+                    }
+                }
+                laid
+            });
+            // It is fuel now and no broken thing.
+            s.consumed.retain(|i| !laid.contains(i));
+        }
+        let Some(site) = s.site else { return };
+        for b in burnt {
+            let rows = we_sim::hazards::room_burns_now(&mut self.st, &self.or, site, &b);
+            self.log_sim_at(rows);
+        }
+    }
+
+    /// A thing goes into the fire of a place as fuel, whole; without a fire there it is the first of a new one at `pos`.
+    fn lay_from_scene(
+        &mut self,
+        place: PlaceId,
+        item: ItemId,
+        by: ActorId,
+        pos: we_core::geo::Xy,
+        at: Instant,
+    ) -> bool {
+        use we_sim::fires::{fire_at_mut, stacked, stick_m, Fire};
+        self.bring_item(item, at);
+        if !self.st.items.get(item).is_some_and(|i| i.lump.is_some()) {
+            self.gap("world.fire.no_matter", item.to_string());
+            return false;
+        }
+        let Some(gone) = self.st.lift_item(item) else {
+            return false;
+        };
+        let Some(mut fuel) = gone.lump else {
+            return false;
+        };
+        let (stick, inner_k) = (stick_m(gone.spec.as_str(), &fuel), fuel.shape.inner_k);
+        stacked(&mut fuel, stick, inner_k);
+        match fire_at_mut(&mut self.st, place) {
+            Some(f) => f.add(fuel, Some(gone.spec)),
+            None => {
+                fuel.aged_to = fuel.aged_to.max(at);
+                let mut f = Fire::of(fuel, Some(gone.spec), by);
+                f.pos = Some(pos);
+                self.st.fires.insert(place, f);
+            }
+        }
+        true
     }
 
     /// Brings the world records of the things of a scene in step with where the scene has them: of all

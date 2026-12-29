@@ -9,13 +9,20 @@ use we_contracts::scales::{Treatment, WoundKind};
 use we_core::scale::BodyPart;
 use we_core::time::Instant;
 
-pub use we_contracts::scales::{Breath, FearState, HeadPos, PainBand, Posture, Sex, SwimMode, WoundTier};
+pub use we_contracts::scales::{
+    Breath, FearState, HeadPos, PainBand, Posture, Sex, SwimMode, WoundTier,
+};
 
 /// An illness is identified like a disease of the checks kernel (immunity lives in the reference body).
 pub type IllnessId = DiseaseId;
 
 /// The four limbs (s06 2).
-pub const LIMBS: [BodyPart; 4] = [BodyPart::LeftArm, BodyPart::RightArm, BodyPart::LeftLeg, BodyPart::RightLeg];
+pub const LIMBS: [BodyPart; 4] = [
+    BodyPart::LeftArm,
+    BodyPart::RightArm,
+    BodyPart::LeftLeg,
+    BodyPart::RightLeg,
+];
 
 /// +1 male, -1 female, 0 unknown.
 pub fn sex_k(sex: Option<Sex>) -> f64 {
@@ -36,7 +43,9 @@ pub fn by_sex(sex: Option<Sex>, f: f64, m: f64, u: f64) -> f64 {
 }
 
 /// Acute airway state (water, asphyxia).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AirwayState {
     #[default]
@@ -143,29 +152,57 @@ pub enum BodyEventKind {
     Aspirate,
     OutOfWater,
     ReleasedGrip,
-    ReleasedHold { other: we_core::id::ActorId },
-    Shock { class: u8 },
-    LimbThreat { part: BodyPart },
-    LimbLost { part: BodyPart },
-    Healed { id: WoundId },
-    Infected { id: WoundId },
+    ReleasedHold {
+        other: we_core::id::ActorId,
+    },
+    Shock {
+        class: u8,
+    },
+    LimbThreat {
+        part: BodyPart,
+    },
+    LimbLost {
+        part: BodyPart,
+    },
+    Healed {
+        id: WoundId,
+    },
+    Infected {
+        id: WoundId,
+    },
     /// \[NEW\] 8.5 the infection cleared.
-    InfectionCleared { id: WoundId },
-    Fever { id: WoundId, add_c_x10: u8 },
-    Sepsis { id: WoundId, add_c_x10: u8 },
-    FellIll { id: IllnessId },
-    Recovered { id: IllnessId },
+    InfectionCleared {
+        id: WoundId,
+    },
+    Fever {
+        id: WoundId,
+        add_c_x10: u8,
+    },
+    Sepsis {
+        id: WoundId,
+        add_c_x10: u8,
+    },
+    FellIll {
+        id: IllnessId,
+    },
+    Recovered {
+        id: IllnessId,
+    },
     Vomit,
     Seizure,
     FellAsleep,
     BurnShock,
-    Dehydration { pct: u8 },
+    Dehydration {
+        pct: u8,
+    },
     FatLow,
     Hit,
     Miss,
     Prone,
     /// \[NEW\] 8.4 frostbite from wind chill on an exposed part.
-    Frostbite { part: BodyPart },
+    Frostbite {
+        part: BodyPart,
+    },
 }
 
 /// A body event, always with cause and absolute time.
@@ -246,8 +283,12 @@ impl From<&BodyEvent> for we_contracts::body::BodyEvent {
             level: None,
         };
         match e.kind {
-            BodyEventKind::LimbThreat { part } | BodyEventKind::LimbLost { part } | BodyEventKind::Frostbite { part } => out.part = Some(part),
-            BodyEventKind::Healed { id } | BodyEventKind::Infected { id } | BodyEventKind::InfectionCleared { id } => out.wound = Some(id),
+            BodyEventKind::LimbThreat { part }
+            | BodyEventKind::LimbLost { part }
+            | BodyEventKind::Frostbite { part } => out.part = Some(part),
+            BodyEventKind::Healed { id }
+            | BodyEventKind::Infected { id }
+            | BodyEventKind::InfectionCleared { id } => out.wound = Some(id),
             BodyEventKind::Fever { id, add_c_x10 } | BodyEventKind::Sepsis { id, add_c_x10 } => {
                 out.wound = Some(id);
                 out.level = Some(add_c_x10);
@@ -317,6 +358,10 @@ pub struct Wound {
     /// \[NEW\] 8.5 cleaned (dressed) after the infection began: doubles the daily clearing chance.
     #[serde(default)]
     pub cleaned: bool,
+    /// \[NEW\] Share of the bleeding the dressing on it lets through (`bandage_bleed_factor` of who laid it); None:
+    /// none, or one of unknown quality.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dressed: Option<f64>,
     /// LimbThreat / LimbLost already told.
     #[serde(default)]
     pub limb_told: u8,
@@ -324,7 +369,14 @@ pub struct Wound {
 
 impl Wound {
     /// A fresh wound (untreated, no tourniquet, not infected, healed 0).
-    pub fn new(id: WoundId, part: BodyPart, kind: WoundKind, severity: u8, bleed_ml_min: f64, since: Instant) -> Wound {
+    pub fn new(
+        id: WoundId,
+        part: BodyPart,
+        kind: WoundKind,
+        severity: u8,
+        bleed_ml_min: f64,
+        since: Instant,
+    ) -> Wound {
         Wound {
             id,
             part,
@@ -341,6 +393,7 @@ impl Wound {
             healed: 0.0,
             dirty_water: false,
             cleaned: false,
+            dressed: None,
             limb_told: 0,
         }
     }
@@ -349,7 +402,12 @@ impl Wound {
     /// struct makes a wrong shape unrepresentable, but a stored row can still carry such values.
     pub fn fits_schema(&self) -> bool {
         let nonneg = |x: f64| x.is_finite() && x >= 0.0;
-        self.severity <= 5 && nonneg(self.bleed_ml_min) && nonneg(self.age_s) && self.tourniquet_s.is_none_or(nonneg) && self.healed.is_finite() && (0.0..=1.0).contains(&self.healed)
+        self.severity <= 5
+            && nonneg(self.bleed_ml_min)
+            && nonneg(self.age_s)
+            && self.tourniquet_s.is_none_or(nonneg)
+            && self.healed.is_finite()
+            && (0.0..=1.0).contains(&self.healed)
     }
     /// The physics kind of the checks kernel (burn, frost and crush count as blunt).
     pub fn damage_kind(&self) -> DamageKind {
@@ -362,13 +420,23 @@ impl Wound {
             part: self.part,
             kind: self.damage_kind(),
             severity: self.severity.min(5),
-            bleed_ml_min: if self.tourniquet_s.is_some() { 0.0 } else { self.bleed_ml_min },
+            bleed_ml_min: if self.tourniquet_s.is_some() {
+                0.0
+            } else {
+                self.bleed_ml_min
+            },
             age_s: self.age_s,
         })
     }
     /// The contract wound record.
     pub fn to_contract(&self) -> we_contracts::body::Wound {
-        let mut w = we_contracts::body::Wound::new(self.id, Some(self.part), self.kind, self.severity, self.since);
+        let mut w = we_contracts::body::Wound::new(
+            self.id,
+            Some(self.part),
+            self.kind,
+            self.severity,
+            self.since,
+        );
         w.bleed_ml_min = self.bleed_ml_min;
         w.age_s = self.age_s;
         w.treated = self.treated;
@@ -384,11 +452,27 @@ impl Wound {
         use we_contracts::simple::SimpleValue;
         let mut w = self.to_contract();
         if let Some(d) = self.infected_day {
-            w.extra.insert("infected_day".into(), SimpleValue::int(i64::from(d)));
+            w.extra
+                .insert("infected_day".into(), SimpleValue::int(i64::from(d)));
         }
-        w.extra.insert("sepsis".into(), SimpleValue::new(serde_json::Value::Bool(self.sepsis)).unwrap_or(SimpleValue::NULL));
-        w.extra.insert("cleaned".into(), SimpleValue::new(serde_json::Value::Bool(self.cleaned)).unwrap_or(SimpleValue::NULL));
-        w.extra.insert("limb_told".into(), SimpleValue::int(i64::from(self.limb_told)));
+        w.extra.insert(
+            "sepsis".into(),
+            SimpleValue::new(serde_json::Value::Bool(self.sepsis)).unwrap_or(SimpleValue::NULL),
+        );
+        w.extra.insert(
+            "cleaned".into(),
+            SimpleValue::new(serde_json::Value::Bool(self.cleaned)).unwrap_or(SimpleValue::NULL),
+        );
+        w.extra.insert(
+            "limb_told".into(),
+            SimpleValue::int(i64::from(self.limb_told)),
+        );
+        if let Some(v) = self
+            .dressed
+            .and_then(|f| SimpleValue::new(serde_json::json!(f)).ok())
+        {
+            w.extra.insert("dressed".into(), v);
+        }
         w
     }
     /// From a checks-kernel wound received at 'now'.
@@ -419,7 +503,9 @@ pub fn damage_kind(k: WoundKind) -> DamageKind {
     match k {
         WoundKind::Cut => DamageKind::Cut,
         WoundKind::Pierce => DamageKind::Pierce,
-        WoundKind::Blunt | WoundKind::Crush | WoundKind::Burn | WoundKind::Frost => DamageKind::Blunt,
+        WoundKind::Blunt | WoundKind::Crush | WoundKind::Burn | WoundKind::Frost => {
+            DamageKind::Blunt
+        }
     }
 }
 
@@ -485,7 +571,8 @@ pub struct Mod {
 
 /// Product of all mods (s06 3.26: mult(cap) = product over mods).
 pub fn mods_product(mods: &[Mod]) -> Capacities {
-    mods.iter().fold(caps_one(), |acc, m| caps_mul(&acc, &m.mult))
+    mods.iter()
+        .fold(caps_one(), |acc, m| caps_mul(&acc, &m.mult))
 }
 
 /// Life and consciousness of a body: the single place that emits Faint, Woke and Death (fixes 7.5).
@@ -509,7 +596,14 @@ pub struct Vitals {
 
 impl Default for Vitals {
     fn default() -> Self {
-        Vitals { alive: true, death_cause: None, death_reported: false, loc_cause: None, unconscious_s: 0.0, breathing_s: 0.0 }
+        Vitals {
+            alive: true,
+            death_cause: None,
+            death_reported: false,
+            loc_cause: None,
+            unconscious_s: 0.0,
+            breathing_s: 0.0,
+        }
     }
 }
 
@@ -572,7 +666,13 @@ impl Vitals {
     }
     /// The cause of a faint is over: the body wakes, unless its blood loss keeps it down (`blood_down`). Then the
     /// faint goes on without an event as a blood-loss faint, which ends when the blood is back. True when it woke.
-    pub fn end_faint(&mut self, blood_down: bool, cause: Cause, sink: &mut Sink<'_>, at_s: f64) -> bool {
+    pub fn end_faint(
+        &mut self,
+        blood_down: bool,
+        cause: Cause,
+        sink: &mut Sink<'_>,
+        at_s: f64,
+    ) -> bool {
         if !self.alive || self.loc_cause.is_none() {
             return false;
         }
@@ -608,7 +708,12 @@ impl Sink<'_> {
     }
     pub fn push(&mut self, kind: BodyEventKind, cause: Option<Cause>, at_s: f64) {
         let at = self.instant(at_s);
-        self.out.push(BodyEvent { kind, cause, at, at_s });
+        self.out.push(BodyEvent {
+            kind,
+            cause,
+            at,
+            at_s,
+        });
     }
 }
 
@@ -638,7 +743,14 @@ mod tests {
 
     #[test]
     fn wound_conversions() {
-        let w = Wound::new(WoundId(3), BodyPart::LeftLeg, WoundKind::Burn, 2, 0.0, Instant::at_minute(5));
+        let w = Wound::new(
+            WoundId(3),
+            BodyPart::LeftLeg,
+            WoundKind::Burn,
+            2,
+            0.0,
+            Instant::at_minute(5),
+        );
         let c = w.to_check().unwrap();
         assert_eq!(c.kind, DamageKind::Blunt);
         assert_eq!(w.to_contract().part, Some(BodyPart::LeftLeg));
@@ -648,16 +760,29 @@ mod tests {
             x.infected_day = day;
             x.sepsis = day.is_some();
             x.limb_told = 1;
-            let via_serde: we_contracts::body::Wound = serde_json::from_value(serde_json::to_value(&x).unwrap()).unwrap();
+            let via_serde: we_contracts::body::Wound =
+                serde_json::from_value(serde_json::to_value(&x).unwrap()).unwrap();
             assert_eq!(we_contracts::body::Wound::from(&x), via_serde);
         }
-        let z = Wound::new(WoundId(4), BodyPart::Head, WoundKind::Cut, 0, 0.0, Instant::ZERO);
+        let z = Wound::new(
+            WoundId(4),
+            BodyPart::Head,
+            WoundKind::Cut,
+            0,
+            0.0,
+            Instant::ZERO,
+        );
         assert!(z.to_check().is_none());
         assert!(w.on_limb());
     }
 
     /// The payload a contract event must carry: part, wound, other, level.
-    type Payload = (Option<BodyPart>, Option<WoundId>, Option<we_core::id::ActorId>, Option<u8>);
+    type Payload = (
+        Option<BodyPart>,
+        Option<WoundId>,
+        Option<we_core::id::ActorId>,
+        Option<u8>,
+    );
 
     /// One event kind of every we-body kind, with the contract payload it must turn into.
     fn every_kind() -> Vec<(BodyEventKind, Payload)> {
@@ -680,27 +805,57 @@ mod tests {
             (BodyEventKind::Aspirate, none),
             (BodyEventKind::OutOfWater, none),
             (BodyEventKind::ReleasedGrip, none),
-            (BodyEventKind::ReleasedHold { other }, (None, None, Some(other), None)),
-            (BodyEventKind::Shock { class: 3 }, (None, None, None, Some(3))),
-            (BodyEventKind::LimbThreat { part: BodyPart::LeftArm }, (Some(BodyPart::LeftArm), None, None, None)),
-            (BodyEventKind::LimbLost { part: BodyPart::RightLeg }, (Some(BodyPart::RightLeg), None, None, None)),
+            (
+                BodyEventKind::ReleasedHold { other },
+                (None, None, Some(other), None),
+            ),
+            (
+                BodyEventKind::Shock { class: 3 },
+                (None, None, None, Some(3)),
+            ),
+            (
+                BodyEventKind::LimbThreat {
+                    part: BodyPart::LeftArm,
+                },
+                (Some(BodyPart::LeftArm), None, None, None),
+            ),
+            (
+                BodyEventKind::LimbLost {
+                    part: BodyPart::RightLeg,
+                },
+                (Some(BodyPart::RightLeg), None, None, None),
+            ),
             (BodyEventKind::Healed { id }, wound),
             (BodyEventKind::Infected { id }, wound),
             (BodyEventKind::InfectionCleared { id }, wound),
-            (BodyEventKind::Fever { id, add_c_x10: 12 }, (None, Some(id), None, Some(12))),
-            (BodyEventKind::Sepsis { id, add_c_x10: 25 }, (None, Some(id), None, Some(25))),
+            (
+                BodyEventKind::Fever { id, add_c_x10: 12 },
+                (None, Some(id), None, Some(12)),
+            ),
+            (
+                BodyEventKind::Sepsis { id, add_c_x10: 25 },
+                (None, Some(id), None, Some(25)),
+            ),
             (BodyEventKind::FellIll { id: ill }, none),
             (BodyEventKind::Recovered { id: ill }, none),
             (BodyEventKind::Vomit, none),
             (BodyEventKind::Seizure, none),
             (BodyEventKind::FellAsleep, none),
             (BodyEventKind::BurnShock, none),
-            (BodyEventKind::Dehydration { pct: 8 }, (None, None, None, Some(8))),
+            (
+                BodyEventKind::Dehydration { pct: 8 },
+                (None, None, None, Some(8)),
+            ),
             (BodyEventKind::FatLow, none),
             (BodyEventKind::Hit, none),
             (BodyEventKind::Miss, none),
             (BodyEventKind::Prone, none),
-            (BodyEventKind::Frostbite { part: BodyPart::Head }, (Some(BodyPart::Head), None, None, None)),
+            (
+                BodyEventKind::Frostbite {
+                    part: BodyPart::Head,
+                },
+                (Some(BodyPart::Head), None, None, None),
+            ),
         ]
     }
 
@@ -710,12 +865,21 @@ mod tests {
         let rows = every_kind();
         assert_eq!(rows.len(), 34);
         for (kind, payload) in rows {
-            let e = BodyEvent { kind, cause: Some(Cause::Wound), at: Instant::at_minute(5), at_s: 300.0 };
+            let e = BodyEvent {
+                kind,
+                cause: Some(Cause::Wound),
+                at: Instant::at_minute(5),
+                at_s: 300.0,
+            };
             let c = we_contracts::body::BodyEvent::from(&e);
             // the contract key is the serde tag of the we-body kind
             let tagged = serde_json::to_value(kind).unwrap();
             assert_eq!(tagged["kind"].as_str(), Some(c.kind.key()), "{kind:?}");
-            assert_eq!(c.at, we_contracts::body::BodyEventAt::Instant(Instant::at_minute(5)), "{kind:?}");
+            assert_eq!(
+                c.at,
+                we_contracts::body::BodyEventAt::Instant(Instant::at_minute(5)),
+                "{kind:?}"
+            );
             assert_eq!((c.part, c.wound, c.other, c.level), payload, "{kind:?}");
             assert!(c.check().is_ok(), "{kind:?}: {:?}", c.check());
         }
@@ -728,18 +892,39 @@ mod tests {
         let mapped: BTreeSet<Scale> = every_kind().iter().map(|(k, _)| Scale::from(k)).collect();
         assert_eq!(mapped.len(), 34, "two we-body kinds share a contract kind");
         // names of the contract scale that no we-body event produces
-        let contract_only = BTreeSet::from([Scale::Unconscious, Scale::IllDeath, Scale::PoisonDeath, Scale::Panic, Scale::Shaken, Scale::Hangover]);
+        let contract_only = BTreeSet::from([
+            Scale::Unconscious,
+            Scale::IllDeath,
+            Scale::PoisonDeath,
+            Scale::Panic,
+            Scale::Shaken,
+            Scale::Hangover,
+        ]);
         assert!(mapped.is_disjoint(&contract_only));
         let all: BTreeSet<Scale> = Scale::ALL.iter().copied().collect();
         assert_eq!(all.len(), 40);
-        assert_eq!(mapped.union(&contract_only).copied().collect::<BTreeSet<Scale>>(), all);
+        assert_eq!(
+            mapped
+                .union(&contract_only)
+                .copied()
+                .collect::<BTreeSet<Scale>>(),
+            all
+        );
     }
 
     #[test]
     fn mods() {
         let mut m = caps_one();
         m.speech = 0.5;
-        let ms = vec![Mod { name: ModName::AfterDrowning, until_s: None, mult: m, cough: true }; 2];
+        let ms = vec![
+            Mod {
+                name: ModName::AfterDrowning,
+                until_s: None,
+                mult: m,
+                cough: true
+            };
+            2
+        ];
         assert!((mods_product(&ms).speech - 0.25).abs() < 1e-12);
         assert_eq!(sex_k(Some(Sex::Female)), -1.0);
     }

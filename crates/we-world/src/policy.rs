@@ -5,13 +5,12 @@
 //! any special path. It has no randomness: equal observations give equal decisions; ties go to the
 //! better-ranked row.
 use crate::config::UrgeWeights;
-use crate::stage::{act_line, speech_urge, UrgeIn};
+use crate::stage::{speech_urge, UrgeIn};
 use serde::{Deserialize, Serialize};
 use we_contracts::body::VisibleSign;
 use we_contracts::control::{
     Controller, Decision, EntityRef, Intent, MenuItem, Observation, SeenEntity, Speech, TickMode,
 };
-use we_contracts::perception::SpeechText;
 use we_contracts::scales::{
     Band4, Breath, CostClass, DistBand, EntityKind, FearState, MoveClass, NeedKey, PainBand,
     PlaceKind, SpeechAct, TargetKind, Volume, WarmthView,
@@ -267,8 +266,8 @@ impl Controller for NpcPolicy {
             _ => Intent::wait(),
         };
         if speak {
-            // The act and the volume are the policy's; the words are the act's fixed line
-            // (stage::act_line), since the engine has no language model.
+            // The act and the volume are the policy's; the engine gives the words of the act in the mouth of his age
+            // (stage::act_line), since it has no language model.
             let act = if obs.menu.iter().any(|m| m.target_kind == TargetKind::Enemy) {
                 SpeechAct::Threat
             } else {
@@ -276,7 +275,7 @@ impl Controller for NpcPolicy {
             };
             intent.speech = Some(Speech {
                 act,
-                text: Some(SpeechText(act_line(act).to_string())),
+                text: None,
                 volume: obs
                     .me
                     .max_volume

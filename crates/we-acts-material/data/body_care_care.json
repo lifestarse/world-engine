@@ -582,6 +582,7 @@
   ]
  },
  "rock_child": {
+  "own_result": true,
   "atus": "030101",
   "group": "child",
   "patient": "other",
@@ -875,6 +876,7 @@
   "sign": {}
  },
  "teach_child": {
+  "own_result": true,
   "atus": "030201",
   "group": "child",
   "patient": "other",
@@ -959,6 +961,7 @@
   "sign": {}
  },
  "watch_over": {
+  "own_result": true,
   "atus": "030109",
   "group": "child",
   "patient": "other",
@@ -1543,6 +1546,7 @@
   ]
  },
  "touch_other": {
+  "own_result": true,
   "atus": "030302",
   "group": "adult",
   "patient": "other",
@@ -1967,6 +1971,7 @@
   ]
  },
  "hold_hand": {
+  "own_result": true,
   "atus": "010401",
   "group": "intimacy",
   "patient": "other",

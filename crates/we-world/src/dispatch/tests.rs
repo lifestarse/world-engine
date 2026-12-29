@@ -213,7 +213,7 @@ fn a_free_act_is_felt_by_its_degree() {
     let (mut e, c, who, look) = poor_eye(72);
     let mut seen = BTreeSet::new();
     for _ in 0..200 {
-        let r = e.dispatch_free(c, who, &look, None);
+        let r = e.act_through(c, who, &look);
         assert_eq!(r.refusal, None, "gaps {:?}", e.st.gaps);
         let degree =
             e.st.acts
@@ -539,7 +539,7 @@ fn a_free_act_without_a_sheet_is_a_gap() {
     assert_eq!(gaps(&e), 0);
     use we_contracts::scales::Role;
     let cut = frame("cut", &[(Role::Patient, bread), (Role::Instrument, knife)]);
-    e.dispatch_free(c, who, &cut, None);
+    e.act_through(c, who, &cut);
     assert_eq!(gaps(&e), 1);
 }
 
@@ -646,7 +646,7 @@ fn way_out(
                 now,
             ));
     }
-    let here = e.st.whereabouts.place_of(ActorId::Person(who)).unwrap();
+    let here = e.st.whereabouts.bound_for(ActorId::Person(who)).unwrap();
     let to = e.graphs[&site].neighbours(here)[0].0;
     let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Place(to));
     let to_exit = EntityRef::Place(we_contracts::control::Handle(h));
@@ -660,7 +660,7 @@ fn a_free_act_to_another_place_takes_the_minutes_of_the_way() {
     for class in ["climb", "crawl"] {
         let (mut e, c, who, to, act) = way_out(class, 0);
         let me = ActorId::Person(who);
-        let here = e.st.whereabouts.place_of(me).unwrap();
+        let here = e.st.whereabouts.bound_for(me).unwrap();
         let now = e.st.now;
         // The roll of an attempt may fail; the dice of each one differ.
         let mut tries = 0;
@@ -669,11 +669,11 @@ fn a_free_act_to_another_place_takes_the_minutes_of_the_way() {
                 panic!("{class}: he can walk a known road");
             };
             let way = (road.ceil() as i64).max(1);
-            let minutes = e.dispatch_free(c, who, &act, None).minutes;
-            if e.st.whereabouts.place_of(me) == Some(to) {
+            let minutes = e.act_through(c, who, &act).minutes;
+            if e.st.whereabouts.bound_for(me) == Some(to) {
                 break (way, minutes);
             }
-            assert_eq!(e.st.whereabouts.place_of(me), Some(here));
+            assert_eq!(e.st.whereabouts.bound_for(me), Some(here));
             assert!(minutes < way, "{class}: a failed act does not take the way");
             tries += 1;
             assert!(tries < 20, "{class}: log {:?}", e.st.acts.log.last());

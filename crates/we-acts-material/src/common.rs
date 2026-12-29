@@ -594,6 +594,11 @@ pub enum MatEffect {
         key: String,
         value: String,
     },
+    /// \[NEW\] A thing is laid down at a place, in another thing or in the hands of somebody.
+    Put {
+        thing: EntityId,
+        to: EntityId,
+    },
     /// Numeric patch of an entity (mass_kg of a thing without a lump, tame progress...).
     Num {
         entity: EntityId,

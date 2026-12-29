@@ -15,6 +15,8 @@ use we_core::time::Instant;
 
 /// Slowest tempo a process advances at (at most 20 times slower).
 pub const TEMPO_FLOOR: f64 = 0.05;
+/// \[NEW\] What the sum of many ticks may miss, s.
+const SUM_EPS_S: f64 = 1e-6;
 /// State key of a half-finished thing.
 pub const HALF_STATE: &str = "half";
 /// State keys that say how a thing is joined to a person or to another thing, not what condition it is
@@ -72,25 +74,71 @@ pub struct Process {
     /// re-check while it runs asks the core judge no more than the start did (DECISIONS 43).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub alone: bool,
+    /// \[NEW\] The family had the act on its stage when it started ('ActFamily::owns_outcome'): what comes of it, and whom it
+    /// wrongs, is the family's to say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owned: bool,
 }
 
 impl Process {
     /// Start a process (state Going, nothing done).
     #[allow(clippy::too_many_arguments)]
-    pub fn start(id: ProcessId, actor: ActorId, plan: Plan, need_s: f64, place: Option<PlaceId>, effects: Vec<ActEffect>, family: FamilyId, data: SimpleValue, now: Instant) -> Process {
-        let need_s = if need_s.is_finite() { need_s.max(0.0) } else { 0.0 };
-        Process { id, actor, plan, need_s, done_s: 0.0, place, effects, state: ProcState::Going, family, data, started_at: now, wall_s: 0.0, degree: None, feel: Feel::Done, n: 0, met: None, quals: Vec::new(), alone: false }
+    pub fn start(
+        id: ProcessId,
+        actor: ActorId,
+        plan: Plan,
+        need_s: f64,
+        place: Option<PlaceId>,
+        effects: Vec<ActEffect>,
+        family: FamilyId,
+        data: SimpleValue,
+        now: Instant,
+    ) -> Process {
+        let need_s = if need_s.is_finite() {
+            need_s.max(0.0)
+        } else {
+            0.0
+        };
+        Process {
+            id,
+            actor,
+            plan,
+            need_s,
+            done_s: 0.0,
+            place,
+            effects,
+            state: ProcState::Going,
+            family,
+            data,
+            started_at: now,
+            wall_s: 0.0,
+            degree: None,
+            feel: Feel::Done,
+            n: 0,
+            met: None,
+            quals: Vec::new(),
+            alone: false,
+            owned: false,
+        }
     }
     /// Advance by 'seconds' at a tempo (floored at 0.05). Returns true when the process has just finished.
     pub fn advance(&mut self, seconds: f64, tempo: f64) -> bool {
         if self.state != ProcState::Going {
             return false;
         }
-        let s = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
-        let t = if tempo.is_finite() { tempo.max(TEMPO_FLOOR) } else { 1.0 };
+        let s = if seconds.is_finite() {
+            seconds.max(0.0)
+        } else {
+            0.0
+        };
+        let t = if tempo.is_finite() {
+            tempo.max(TEMPO_FLOOR)
+        } else {
+            1.0
+        };
         let left = (self.need_s - self.done_s).max(0.0);
         self.done_s += s * t;
-        if self.done_s >= self.need_s {
+        if self.done_s + SUM_EPS_S >= self.need_s {
             // Only the part of the tick that was needed is spent on it.
             self.wall_s += (left / t).min(s);
             self.state = ProcState::Done;
@@ -113,7 +161,12 @@ impl Process {
             return Vec::new();
         }
         self.state = ProcState::Stopped;
-        let used: Vec<ActEffect> = self.effects.iter().filter(|e| matches!(e, ActEffect::SkillUsed { .. })).cloned().collect();
+        let used: Vec<ActEffect> = self
+            .effects
+            .iter()
+            .filter(|e| matches!(e, ActEffect::SkillUsed { .. }))
+            .cloned()
+            .collect();
         if !(self.done_s > 0.0) {
             return used;
         }
@@ -121,16 +174,32 @@ impl Process {
             return self
                 .effects
                 .iter()
-                .filter(|e| matches!(e, ActEffect::StateChange { .. } | ActEffect::Wound { .. } | ActEffect::Trace { .. } | ActEffect::SkillUsed { .. }))
+                .filter(|e| {
+                    matches!(
+                        e,
+                        ActEffect::StateChange { .. }
+                            | ActEffect::Wound { .. }
+                            | ActEffect::Trace { .. }
+                            | ActEffect::SkillUsed { .. }
+                    )
+                })
                 .cloned()
                 .collect();
         }
-        let Ok(half) = StateKey::new(HALF_STATE) else { return used };
+        let Ok(half) = StateKey::new(HALF_STATE) else {
+            return used;
+        };
         let mut out: Vec<ActEffect> = self
             .effects
             .iter()
             .filter_map(|e| match e {
-                ActEffect::StateChange { entity, from, to } if !is_join(entity, to) => Some(ActEffect::StateChange { entity: entity.clone(), from: from.clone(), to: half.clone() }),
+                ActEffect::StateChange { entity, from, to } if !is_join(entity, to) => {
+                    Some(ActEffect::StateChange {
+                        entity: entity.clone(),
+                        from: from.clone(),
+                        to: half.clone(),
+                    })
+                }
                 _ => None,
             })
             .collect();
@@ -184,16 +253,54 @@ mod tests {
     fn a_join_that_is_broken_off_leaves_nothing_half_done() {
         // DECISIONS.md 28: a join is made or not made; "half" would take the place of the thing's condition.
         let key = |s: &str| StateKey::new(s).unwrap();
-        let change = |n: u64, to: &str| ActEffect::StateChange { entity: EntityId::Item(ItemId(n)), from: Some(key("cut")), to: key(to) };
+        let change = |n: u64, to: &str| ActEffect::StateChange {
+            entity: EntityId::Item(ItemId(n)),
+            from: Some(key("cut")),
+            to: key(to),
+        };
         let me = ActorId::Person(PersonId(1));
-        let used = ActEffect::SkillUsed { who: me, skill: SkillId::CRAFT };
+        let used = ActEffect::SkillUsed {
+            who: me,
+            skill: SkillId::CRAFT,
+        };
         for join in ["worn", "off", "attached", "detached"] {
-            let frame = ActFrame { cls: ClassId::new("dress").unwrap(), lemma: None, roles: BTreeMap::new(), unbound: vec![], source: FrameSource::Free };
-            let effects = vec![ActEffect::Hold { who: me, entity: EntityId::Item(ItemId(1)) }, change(1, join), change(2, "cooked"), used.clone()];
-            let mut p = Process::start(ProcessId(1), me, Plan { frame, steps: vec![] }, 30.0, None, effects, FamilyId::core(), SimpleValue::NULL, Instant::ZERO);
+            let frame = ActFrame {
+                cls: ClassId::new("dress").unwrap(),
+                lemma: None,
+                roles: BTreeMap::new(),
+                unbound: vec![],
+                source: FrameSource::Free,
+            };
+            let effects = vec![
+                ActEffect::Hold {
+                    who: me,
+                    entity: EntityId::Item(ItemId(1)),
+                },
+                change(1, join),
+                change(2, "cooked"),
+                used.clone(),
+            ];
+            let mut p = Process::start(
+                ProcessId(1),
+                me,
+                Plan {
+                    frame,
+                    steps: vec![],
+                },
+                30.0,
+                None,
+                effects,
+                FamilyId::core(),
+                SimpleValue::NULL,
+                Instant::ZERO,
+            );
             assert!(!p.advance(5.0, 1.0));
             // The condition of the other thing is half-changed as before.
-            assert_eq!(p.interrupt(), vec![change(2, HALF_STATE), used.clone()], "{join}");
+            assert_eq!(
+                p.interrupt(),
+                vec![change(2, HALF_STATE), used.clone()],
+                "{join}"
+            );
         }
     }
 }

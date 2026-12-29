@@ -18,8 +18,6 @@ pub struct MoodConfig {
     pub pad_scale: i64,
     /// STRESS_PER_PAIN = 2.
     pub stress_per_pain: i64,
-    /// LOW_PLEASURE = -300 (B5).
-    pub low_pleasure: i16,
     /// EVENTS_MAX = 32.
     pub events_max: usize,
     /// WEIGHT_STEP = 40.
@@ -35,7 +33,6 @@ impl Default for MoodConfig {
             stress_half_min: 1440.0,
             pad_scale: 50,
             stress_per_pain: 2,
-            low_pleasure: -300,
             events_max: 32,
             weight_step: 40,
             recency: 0.995,

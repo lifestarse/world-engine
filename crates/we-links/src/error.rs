@@ -16,7 +16,6 @@ pub enum Point {
     SceneEnd,
     Offer,
     Apply,
-    Port,
 }
 
 /// A link failure: never swallowed, the scene fails loudly (w2 3.1).
@@ -30,21 +29,31 @@ pub struct LinkError {
 
 impl LinkError {
     pub fn new(link: LinkId, point: Point, cause: impl Into<String>) -> LinkError {
-        LinkError { link, point, cause: cause.into() }
+        LinkError {
+            link,
+            point,
+            cause: cause.into(),
+        }
     }
 }
 
-/// Errors when building a registry: order constraints, duplicate verbs or ports.
+/// Errors when building a registry: order constraints, duplicate verbs.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum BuildError {
     #[error("link {0:?} registered twice")]
     DuplicateLink(LinkId),
     #[error("action {action:?} declared by {a:?} and {b:?}")]
-    DuplicateAction { action: crate::ids::ActionId, a: LinkId, b: LinkId },
-    #[error("port {port:?} declared by {a:?} and {b:?}")]
-    DuplicatePort { port: crate::ids::PortId, a: LinkId, b: LinkId },
+    DuplicateAction {
+        action: crate::ids::ActionId,
+        a: LinkId,
+        b: LinkId,
+    },
     #[error("order constraint broken: {before:?} must run before {after:?} ({why})")]
-    Order { before: LinkId, after: LinkId, why: &'static str },
+    Order {
+        before: LinkId,
+        after: LinkId,
+        why: &'static str,
+    },
 }
 
 /// Result of one link body: the cause text is wrapped into a 'LinkError' by the registry.

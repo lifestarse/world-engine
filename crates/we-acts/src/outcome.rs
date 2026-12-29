@@ -455,14 +455,8 @@ fn step_effects(
                     }
                 }
             }
-            EffectSpec::PlaceActor => {
-                if let Some(to) = step.entity(Role::Destination) {
-                    out.push(ActEffect::MoveSelf {
-                        who,
-                        to: to.clone(),
-                        from: step.entity(Role::Source).cloned(),
-                    });
-                }
+            EffectSpec::PlaceActor | EffectSpec::Signal(_) => {
+                out.extend(go_or_show(who, spec, step))
             }
             EffectSpec::Posture => {
                 // [NEW] the manner text may name the posture ("sit", "lie_down", "stand"...).
@@ -476,16 +470,6 @@ fn step_effects(
                 need: *n,
                 seconds: secs * stretch,
                 source: step.entity(Role::Patient).cloned(),
-            }),
-            EffectSpec::Signal(kind) => out.push(ActEffect::Signal {
-                from: who,
-                kind: *kind,
-                to: step
-                    .entity(Role::Recipient)
-                    .or_else(|| step.entity(Role::Patient))
-                    .cloned(),
-                topic: step.text(Role::Topic).map(str::to_string),
-                manner: step.manner(),
             }),
             EffectSpec::Known(r) => {
                 let about = match step.roles.get(r) {
@@ -567,6 +551,62 @@ fn step_effects(
     }
     if let Some(kind) = def.trace {
         out.push(trace(ctx, kind));
+    }
+}
+
+/// The way of a step to its destination, or what its actor shows or says by it.
+fn go_or_show(who: ActorId, spec: &EffectSpec, step: &Step) -> Option<ActEffect> {
+    match spec {
+        EffectSpec::PlaceActor => Some(ActEffect::MoveSelf {
+            who,
+            to: step.entity(Role::Destination)?.clone(),
+            from: step.entity(Role::Source).cloned(),
+        }),
+        EffectSpec::Signal(kind) => Some(ActEffect::Signal {
+            from: who,
+            kind: *kind,
+            to: step
+                .entity(Role::Recipient)
+                .or_else(|| step.entity(Role::Patient))
+                .cloned(),
+            topic: step.text(Role::Topic).map(str::to_string),
+            manner: step.manner(),
+        }),
+        _ => None,
+    }
+}
+
+/// \[NEW\] The core's part of an act whose outcome its family makes ('ActFamily::owns_outcome'): he goes where the
+/// plan leads and is seen or heard to do it. What becomes of things and bodies is the family's alone to say.
+/// The feel is `Hurt` only by a wound of his own, and that the family brings.
+pub fn outcome_around(
+    ctx: &OutcomeCtx<'_>,
+    plan: &Plan,
+    degree: Option<Degree>,
+    seconds: f64,
+) -> ActResult {
+    let degree = degree.unwrap_or(Degree::Critical);
+    let done = degree.value() >= 1;
+    let mut effects = Vec::new();
+    if done {
+        for step in &plan.steps {
+            let specs = &ctx.cat.prim(step.prim).effects;
+            effects.extend(
+                specs
+                    .iter()
+                    .filter_map(|spec| go_or_show(ctx.actor, spec, step)),
+            );
+        }
+    }
+    ActResult {
+        done,
+        feel: match feel_of(degree) {
+            Feel::Hurt => Feel::Spoiled,
+            feel => feel,
+        },
+        degree,
+        effects,
+        seconds,
     }
 }
 

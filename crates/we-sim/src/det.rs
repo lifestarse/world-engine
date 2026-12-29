@@ -10,10 +10,6 @@ pub const D_LIFE: Domain = Domain("sim.life");
 pub const D_ORIGIN: Domain = Domain("sim.origin");
 /// Addresses (w1 3.18).
 pub const D_HOME: Domain = Domain("sim.home");
-/// Guests (w1 3.16).
-pub const D_GUEST: Domain = Domain("sim.guest");
-/// Wild patch (s10 4.2, 4.3).
-pub const D_PATCH: Domain = Domain("sim.patch");
 /// Wide hazards (w1 3.28).
 pub const D_WIDE: Domain = Domain("sim.wide");
 /// War casualties and law draws (w1 8.10).
@@ -32,8 +28,6 @@ pub const DOMAINS: &[Domain] = &[
     D_LIFE,
     D_ORIGIN,
     D_HOME,
-    D_GUEST,
-    D_PATCH,
     D_WIDE,
     D_LAW,
     D_LANG,

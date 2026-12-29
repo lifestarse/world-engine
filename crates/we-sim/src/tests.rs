@@ -11,7 +11,6 @@ use we_contracts::keys::{ControllerId, VerbKey};
 use we_contracts::scales::{Light, PlaceKind, PlaceMedium};
 use we_contracts::simple::SimpleValue;
 use we_contracts::space::Place;
-use we_contracts::world_acts::GuestSource;
 use we_core::id::{ActorId, CellId, PersonId, PlaceId, SiteId, WorldSeed};
 use we_core::sched::Lod;
 use we_core::time::{Instant, Span};
@@ -207,40 +206,6 @@ fn add_person_is_idempotent_by_natural_key() {
     assert_eq!(again, ids[0]);
     assert!(ev.is_empty());
     assert_eq!(st.people.len(), n);
-    let (g1, _) = crate::guests::materialize(
-        &mut st,
-        &or,
-        GuestSource::Resident,
-        "house7#3",
-        Some(site_b()),
-        None,
-    )
-    .expect("guest");
-    let fp = st.fingerprint().expect("fp");
-    let (g2, _) = crate::guests::materialize(
-        &mut st,
-        &or,
-        GuestSource::Resident,
-        "house7#3",
-        Some(site_b()),
-        None,
-    )
-    .expect("guest");
-    assert_eq!(g1, g2);
-    assert_eq!(st.fingerprint().expect("fp"), fp);
-    assert!(crate::guests::materialize(
-        &mut st,
-        &or,
-        GuestSource::Contact,
-        "a0",
-        Some(site_a()),
-        None
-    )
-    .is_err());
-    assert!(
-        crate::guests::materialize(&mut st, &or, GuestSource::Contact, "nobody", None, None)
-            .is_err()
-    );
 }
 
 #[test]
@@ -858,6 +823,7 @@ fn creature_bodies_are_ticked_daily() {
             alive: true,
             body: Some(body),
             cursor: None,
+            name: String::new(),
         },
     );
     advance_minutes(&mut st, &or, &mut NoExecutor, 1440 * 3).expect("advance");

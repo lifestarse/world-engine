@@ -9,7 +9,7 @@
 //! somebody he cannot stand.
 
 use crate::agency::schedule::{
-    rested_min, schedule_day, schedule_window, waking_day, Role, RoleScores, SCORE_REST, SLEEP_MIN,
+    rested_min, schedule_day, schedule_window, waking_day, Role, RoleScores, SCORE_REST,
 };
 use crate::config::MindConfig;
 use crate::det::{det_u64, D_CHOOSE};
@@ -31,13 +31,6 @@ pub const LIMIT_EAT: u32 = 360;
 pub const LIMIT_DRINK: u32 = 240;
 /// FED_MIN = 120: a meal window is skipped this soon after food.
 pub const FED_MIN: u32 = 120;
-/// [NEW] The night window is skipped below this sleep pressure (minutes awake that build it): its own
-/// length, so who wakes rested inside the window is up for the rest of it, whenever he went to bed. Of a
-/// 1440 min day; `rested_min` for any.
-pub const RESTED_MIN: u32 = SLEEP_MIN as u32;
-/// [NEW] The need for sleep sends nobody to bed outside the night window below this sleep pressure: the
-/// normal waking day of the body (s06 3.2, 16 h). Of a 1440 min day; `waking_day` for any.
-pub const WAKING_DAY: u32 = we_body::needs::NORM_WAKE as u32;
 /// BASE_REST = 100.
 pub const BASE_REST: i32 = 100;
 /// SAD = -300 (below: rest and talk + 300).
@@ -125,8 +118,12 @@ impl BodyNeeds {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HelpNeed {
+    /// A tourniquet nobody needs any more.
+    Tourniquet,
     /// An open wound.
     Open,
+    /// She is in labour.
+    Labour,
     /// Unconscious.
     Down,
     /// Bleeding.
@@ -233,22 +230,6 @@ impl AgentView {
             called: None,
             fetch: None,
         }
-    }
-
-    /// Fill the sleep and food needs from a body needs read-out (we-body s06 3.2). [NEW] bridge: the body
-    /// keeps reserves, not "minutes since food", so the hunger and thirst permille are mapped to the
-    /// equivalent minutes (1000 permille = the need limit, urgency 1000).
-    pub fn with_body(mut self, nv: &we_body::needs::NeedsView) -> AgentView {
-        self.awake_min = if nv.asleep {
-            Some(0)
-        } else {
-            Some(nv.awake_min.max(0.0) as u32)
-        };
-        let eq =
-            |pm: f64, limit: u32| Some((pm.clamp(0.0, 2000.0) / 1000.0 * f64::from(limit)) as u32);
-        self.food_min = eq(nv.hunger_pm, LIMIT_EAT);
-        self.drink_min = eq(nv.thirst_pm, LIMIT_DRINK);
-        self
     }
 }
 
@@ -375,7 +356,7 @@ pub fn scores(view: &AgentView, local_minute: u32, cfg: &MindConfig) -> RoleScor
         }
         match view.body.wound {
             WoundNeed::None => {}
-            WoundNeed::Open => raise(&mut out, Role::Care, SCORE_CARE),
+            WoundNeed::Tourniquet | WoundNeed::Open => raise(&mut out, Role::Care, SCORE_CARE),
             WoundNeed::Bleeding => raise(&mut out, Role::Care, SCORE_CARE_BLEEDING),
         }
         if view.body.bleeds {
@@ -386,8 +367,8 @@ pub fn scores(view: &AgentView, local_minute: u32, cfg: &MindConfig) -> RoleScor
         }
         if let Some((_, need)) = help_target(view) {
             let score = match need {
-                HelpNeed::Open => SCORE_HELP,
-                HelpNeed::Down => SCORE_HELP_DOWN,
+                HelpNeed::Tourniquet | HelpNeed::Open => SCORE_HELP,
+                HelpNeed::Down | HelpNeed::Labour => SCORE_HELP_DOWN,
                 HelpNeed::Bleeding => SCORE_HELP_BLEEDING,
             };
             raise(&mut out, Role::Help, score);
@@ -746,29 +727,6 @@ mod tests {
     }
 
     #[test]
-    fn body_bridge() {
-        let nv = we_body::needs::NeedsView {
-            asleep: false,
-            awake_min: 600.0,
-            sleepy_pm: 0.0,
-            hunger_pm: 500.0,
-            thirst_pm: 1000.0,
-            food_kcal: 0.0,
-            water_ml: 0.0,
-            dehydration_pct: 0.0,
-            sleep_level: 0,
-            food_level: 0,
-            water_level: 0,
-            exhausted: 0,
-            felt_water_level: 0,
-        };
-        let v = AgentView::new(PersonId(1), WorldSeed(1), 0, 1440).with_body(&nv);
-        assert_eq!(v.awake_min, Some(600));
-        assert_eq!(v.food_min, Some(180));
-        assert_eq!(urgency(v.drink_min, LIMIT_DRINK), 1000);
-    }
-
-    #[test]
     fn improved_terms() {
         let c = MindConfig::default();
         let v = AgentView { fear: 80.0, ..dv() };
@@ -942,8 +900,8 @@ mod tests {
         };
         for (awake, pressure) in [
             (10, Some(0)),
-            (400, Some(RESTED_MIN - 1)),
-            (RESTED_MIN - 1, None),
+            (400, Some(rested_min(1440) - 1)),
+            (rested_min(1440) - 1, None),
         ] {
             assert_eq!(
                 at_four(awake, pressure, &c),
@@ -952,7 +910,7 @@ mod tests {
             );
         }
         // an hour of sleep after a long day, broken off ten minutes ago
-        for (awake, pressure) in [(10, Some(632)), (RESTED_MIN, None)] {
+        for (awake, pressure) in [(10, Some(632)), (rested_min(1440), None)] {
             assert_eq!(
                 at_four(awake, pressure, &c),
                 Rl::Sleep,
@@ -983,8 +941,8 @@ mod tests {
             .get(&Rl::Sleep)
             .copied()
         };
-        assert_eq!(evening(WAKING_DAY - 1, &c), None);
-        assert_eq!(evening(WAKING_DAY, &c), Some(640));
+        assert_eq!(evening(waking_day(1440) - 1, &c), None);
+        assert_eq!(evening(waking_day(1440), &c), Some(640));
         assert_eq!(evening(LIMIT_SLEEP, &c), Some(1000));
         assert_eq!(
             evening(900, &p()),

@@ -8,9 +8,10 @@ use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::effect::{Effect, ObligationOp, Party};
-use we_core::id::{ActorId, PersonId, SiteId};
+use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::time::{DayClock, Instant, LocalDay, Span};
-use we_mind::person::work::{attendance, JobState, Shift, WorkEvent};
+use we_core::units::Money;
+use we_mind::person::work::{attendance, Job, JobState, Shift, WorkEvent};
 
 /// The instant the shift of local day `day` begins, or the day itself for who has no shift.
 fn shift_begins(clock: DayClock, day: LocalDay, shift: Option<Shift>) -> Instant {
@@ -69,6 +70,131 @@ pub fn unfit(st: &WorldState, or: &WorldOracles, pid: PersonId) -> bool {
     !b.vit.conscious() || (away && legs < WORK_LIMB_MIN) || arms < WORK_LIMB_MIN || grave
 }
 
+/// \[NEW\] A post somebody can take: the work, what it brings, and who works there already.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Post {
+    pub job: Job,
+    pub income: Money,
+    pub beside: PersonId,
+}
+
+/// \[NEW\] How many of the people of a settlement work in each trade.
+pub(crate) fn trades_of(st: &WorldState, ids: &[PersonId]) -> BTreeMap<String, u32> {
+    let mut out = BTreeMap::new();
+    for job in ids
+        .iter()
+        .filter_map(|x| st.people.get(*x)?.econ.job.as_ref())
+        .filter(|j| j.employed())
+    {
+        *out.entry(job.occupation.clone()).or_insert(0) += 1;
+    }
+    out
+}
+
+/// \[NEW\] Who of `ids` works in a trade at a place that stands, the first by id; one who works at home only when nobody
+/// has a workplace.
+pub(crate) fn mate_of(st: &WorldState, ids: &[PersonId], trade: &str) -> Option<PersonId> {
+    let works = |id: &PersonId| -> Option<Option<PlaceId>> {
+        let p = st.people.get(*id)?;
+        let j = p
+            .econ
+            .job
+            .as_ref()
+            .filter(|j| j.employed() && j.occupation == trade)?;
+        let ruined = j
+            .place
+            .is_some_and(|w| crate::hazards::place_ruined(st, p.core.site, w));
+        (!ruined).then_some(j.place)
+    };
+    let placed = ids.iter().find(|i| matches!(works(i), Some(Some(_))));
+    placed
+        .or_else(|| ids.iter().find(|i| works(i).is_some()))
+        .copied()
+}
+
+/// \[NEW\] The economy a person of this trade starts with, drawn as at his creation, at the workplace and for the hirer of
+/// `mate`. None = he lives nowhere; Err = the draw was refused.
+pub(crate) fn econ_of_trade(
+    st: &WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    occupation: Option<&str>,
+    mate: Option<PersonId>,
+    at: Instant,
+) -> Option<Result<we_mind::Econ, we_mind::MindError>> {
+    let s = st.sites.get(st.people.get(pid)?.core.site)?;
+    let lt = s.clock(st.epoch).local(at);
+    let there = mate.and_then(|m| st.people.get(m)?.econ.job.as_ref());
+    let start = we_mind::person::work::StartEcon {
+        seed: st.seed,
+        pid,
+        day: lt.day,
+        day_minutes: lt.day_minutes,
+        median: s.ref_income,
+        occupation,
+        workplace: there.and_then(|j| j.place),
+        hirer: there.map_or(Party::World, |j| j.hirer),
+        landlord: Party::World,
+        home: None,
+        money: s.tech >= we_contracts::genesis::TechTier::Bronze,
+        given: None,
+    };
+    Some(we_mind::person::work::start_econ(&start, &or.mind.work))
+}
+
+/// \[NEW\] The post a person without work finds in his settlement at `at`: in his own trade when somebody works in it there,
+/// else in one drawn by how many work in each (`pick_occupation`). None = he has work, is too young for it, or nobody
+/// works there. The world counts no free posts: wherever people work, one more finds a place \[unverified\].
+pub fn open_post(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> Option<Post> {
+    let p = st.people.get(pid).filter(|p| p.core.alive)?;
+    if p.econ.job.as_ref().is_some_and(Job::employed) {
+        return None;
+    }
+    let tech = st.sites.get(p.core.site)?.tech;
+    let kind = crate::life::kind_or_human(or, p.core.species);
+    if p.core.age_years(at) < kind.years(crate::life::work_age_y(tech)) {
+        return None;
+    }
+    let ids: Vec<PersonId> = st
+        .residents(p.core.site)
+        .into_iter()
+        .filter(|o| *o != pid)
+        .collect();
+    let own = p.core.occupation.as_deref();
+    let (trade, beside) = own
+        .and_then(|t| Some((t.to_string(), mate_of(st, &ids, t)?)))
+        .or_else(|| {
+            let demand = trades_of(st, &ids);
+            let t = we_mind::person::work::pick_occupation(st.seed, pid, &demand)?;
+            Some((t.to_string(), mate_of(st, &ids, t)?))
+        })?;
+    let econ = econ_of_trade(st, or, pid, Some(&trade), Some(beside), at)?.ok()?;
+    Some(Post {
+        job: econ.job?,
+        income: econ.income,
+        beside,
+    })
+}
+
+/// \[NEW\] He takes the post: from now on it is his work. False = he has work meanwhile, or is no more.
+pub fn take_post(st: &mut WorldState, pid: PersonId, post: &Post, at: Instant) -> bool {
+    let day = st.clock_of(pid).local(at).day;
+    let Some(p) = st
+        .people
+        .get_mut(pid)
+        .filter(|p| p.core.alive && !p.econ.job.as_ref().is_some_and(Job::employed))
+    else {
+        return false;
+    };
+    let mut job = post.job.clone();
+    // Paid from the day he begins.
+    job.paid_to = job.paid_to.max(day);
+    p.core.occupation = Some(job.occupation.clone());
+    p.econ.job = Some(job);
+    p.econ.income = post.income;
+    true
+}
+
 /// What kept `pid` from the shift that began at `begins`, apart from his body.
 fn kept(st: &WorldState, pid: PersonId, day: LocalDay, begins: Instant) -> Option<NoWork> {
     let ends = st.society.release_day(pid);
@@ -89,18 +215,9 @@ fn kept(st: &WorldState, pid: PersonId, day: LocalDay, begins: Instant) -> Optio
         .map(|_| NoWork::Service)
 }
 
-/// \[NEW\] No work, no wage: the days among the `days` local days from `first` on which a resident of `site` was kept from
-/// his shift (`NoWork`) do not count into his pay period. For one day (`unfit_days` None) the reason is noted in
-/// `ext.no_work`, which the background day and the attendance read. For a stretch, `unfit_days` says how many days
-/// each was unfit.
-pub(crate) fn withhold(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    site: SiteId,
-    first: LocalDay,
-    days: u32,
-    unfit_days: Option<&BTreeMap<PersonId, u32>>,
-) {
+/// \[NEW\] No work, no wage: the local day `day` does not count into the pay period of a resident of `site` who was kept
+/// from his shift (`NoWork`). The reason is noted in `ext.no_work`, which the background day and the attendance read.
+pub(crate) fn withhold(st: &mut WorldState, or: &WorldOracles, site: SiteId, day: LocalDay) {
     let Some(clock) = st.sites.get(site).map(|s| s.clock(st.epoch)) else {
         return;
     };
@@ -111,54 +228,31 @@ pub(crate) fn withhold(
         let Some(job) = p.econ.job.as_ref() else {
             continue;
         };
-        let shift = job.shift;
-        let came = |d: LocalDay| p.ext.arrived_work.is_some_and(|(a, _)| a == d);
-        // The walls of his workplace are gone or being mended: asked before those days are repaired.
-        let closed = i64::from(
-            job.place
-                .map_or(0, |w| crate::wide::closed_days(st, site, w, first, days)),
-        );
+        // The walls of his workplace are gone or being mended: asked before that day is repaired.
+        let closed = job
+            .place
+            .is_some_and(|w| crate::wide::closed_on(st, site, w, day));
         // Written before this day was settled: a burial he took on, a heat that let nobody work.
         let noted = p
             .ext
             .no_work
-            .filter(|(_, w)| unfit_days.is_none() && matches!(w, NoWork::Burial | NoWork::Heat));
-        let mut lost = 0i64;
-        let mut why = None;
-        for k in 0..i64::from(days) {
-            let d = LocalDay(first.0 + k);
-            why = kept(st, pid, d, shift_begins(clock, d, shift))
-                .or((k < closed).then_some(NoWork::Closed))
-                .or(noted.filter(|(on, _)| *on == d).map(|(_, w)| w));
-            // Who came to work before he was hurt has worked that day.
-            if why.is_none() && unfit_days.is_none() && !came(d) && unfit(st, or, pid) {
-                why = Some(NoWork::Unfit);
-            }
-            lost += i64::from(why.is_some());
-        }
-        if let Some(map) = unfit_days {
-            lost = (lost + i64::from(map.get(&pid).copied().unwrap_or(0))).min(i64::from(days));
-        }
+            .filter(|(on, w)| *on == day && matches!(w, NoWork::Burial | NoWork::Heat))
+            .map(|(_, w)| w);
+        // Who came to work before he was hurt has worked that day.
+        let came = p.ext.arrived_work.is_some_and(|(d, _)| d == day);
+        let why = kept(st, pid, day, shift_begins(clock, day, job.shift))
+            .or(closed.then_some(NoWork::Closed))
+            .or(noted)
+            .or_else(|| (!came && unfit(st, or, pid)).then_some(NoWork::Unfit));
         if let Some(p) = st.people.get_mut(pid) {
             if let Some(job) = p.econ.job.as_mut() {
-                job.paid_to.0 += lost;
+                job.paid_to.0 += i64::from(why.is_some());
             }
-            if unfit_days.is_none() {
-                // A burial of a later day stays noted.
-                let later = p.ext.no_work.filter(|(on, _)| *on > first);
-                p.ext.no_work = why.map(|w| (first, w)).or(later);
-            }
+            // A burial of a later day stays noted.
+            let later = p.ext.no_work.filter(|(on, _)| *on > day);
+            p.ext.no_work = why.map(|w| (day, w)).or(later);
         }
     }
-}
-
-/// Of the `days` local days from `first`, on how many the country or a captor feeds a resident (custody, service).
-pub(crate) fn days_boarded(st: &WorldState, pid: PersonId, first: LocalDay, days: u32) -> u32 {
-    let clock = st.clock_of(pid);
-    (0..i64::from(days))
-        .map(|k| LocalDay(first.0 + k))
-        .filter(|d| kept(st, pid, *d, clock.day_start(*d)).is_some())
-        .count() as u32
 }
 
 /// \[NEW\] Who stood at his workplace when his shift of `day` began and has no arrival of that day came in time: he had not
@@ -759,49 +853,6 @@ mod tests {
             let free = wages(false);
             assert_eq!(free.len(), 1, "{lod:?}: {free:?}");
             assert_eq!(wages(true), [(free[0].0 + 3, WAGE.0)], "{lod:?}");
-        }
-    }
-
-    /// DECISIONS 66: in the days of a fold nobody frees a prisoner, but his wage runs again from the end of his
-    /// sentence. Without a sentence yet he is held all the time.
-    #[test]
-    fn the_sampled_days_of_a_fold_pay_no_wage_for_the_sentence() {
-        let or = oracles(true);
-        // The release day after today, and the day up to which the 70 days pay him.
-        for (custody, ends, paid_to) in [(false, None, 50), (true, Some(21), 70), (true, None, 59)]
-        {
-            let (mut st, me, offend) = offender(&or, ControlKind::Npc);
-            let clock = st.clock_of(me);
-            let today = clock.local(st.now).day.0;
-            let job = st
-                .people
-                .get_mut(me)
-                .and_then(|p| p.econ.job.as_mut())
-                .expect("job");
-            (job.hirer, job.period_days, job.paid_to) = (Party::World, 30, LocalDay(today - 10));
-            // One minute after the shift of today began, so today is no day in custody.
-            let at =
-                shift_begins(clock, LocalDay(today), job.shift).saturating_add(Span::minutes(1));
-            run(&mut st, &or, at);
-            if custody {
-                offend(&mut st, true);
-                st.society.cases[0].release_day = ends.map(|d| LocalDay(today + d));
-            }
-            crate::daily::sampled_economy(
-                &mut st,
-                &or,
-                site_a(),
-                LocalDay(today + 1),
-                70,
-                clock.day_start(LocalDay(today + 70)),
-                &Default::default(),
-            );
-            let job = st
-                .people
-                .get(me)
-                .and_then(|p| p.econ.job.as_ref())
-                .expect("job");
-            assert_eq!(job.paid_to.0 - today, paid_to, "{ends:?}");
         }
     }
 }

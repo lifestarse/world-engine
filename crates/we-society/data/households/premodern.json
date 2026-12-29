@@ -212,6 +212,7 @@
    "wage": 0.8,
    "min_rank": 0,
    "item": "bow",
+   "with": "arrows",
    "scope": "anywhere",
    "first_tier": 0,
    "last_tier": 4,

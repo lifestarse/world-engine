@@ -29,7 +29,7 @@ fn world_of(seed: u64, persons: u32) -> (Engine<MemStore>, Vec<PersonId>) {
             .filter(|(_, x)| x.core.alive && x.body.is_some())
             .map(|(p, _)| p)
             .collect();
-    let place = e.st.whereabouts.place_of(ActorId::Person(p[0])).unwrap();
+    let place = e.st.whereabouts.bound_for(ActorId::Person(p[0])).unwrap();
     for x in &p {
         crate::engine::put(&mut e.st, ActorId::Person(*x), place);
     }
@@ -37,7 +37,7 @@ fn world_of(seed: u64, persons: u32) -> (Engine<MemStore>, Vec<PersonId>) {
 }
 
 fn open(e: &mut Engine<MemStore>, cast: &[PersonId]) -> Result<SceneId, SceneError> {
-    let place = e.st.whereabouts.place_of(ActorId::Person(cast[0])).unwrap();
+    let place = e.st.whereabouts.bound_for(ActorId::Person(cast[0])).unwrap();
     e.open_scene(SceneSpec {
         key: SceneKey::new("t.load").unwrap(),
         kind: SceneKind::Daily,
@@ -289,7 +289,7 @@ fn one_taken_in_a_scene_does_not_go_home_after_it() {
     e.advance(day.saturating_add(Span::hours(1)) - e.st.now)
         .unwrap();
     assert!(in_custody(&e.st, taken));
-    assert_eq!(e.st.whereabouts.place_of(me), Some(home));
+    assert_eq!(e.st.whereabouts.bound_for(me), Some(home));
     assert_eq!(
         acted(&e, taken),
         Vec::<i64>::new(),
@@ -312,7 +312,7 @@ fn one_taken_in_a_scene_does_not_go_home_after_it() {
         "free, he acts again: {acts:?}"
     );
 
-    let place = e.st.whereabouts.place_of(me).unwrap();
+    let place = e.st.whereabouts.bound_for(me).unwrap();
     assert!(crate::engine::put(&mut e.st, ActorId::Person(p[1]), place));
     let id = open(&mut e, &[taken, p[1]]).unwrap();
     let s = &e.scenes[&id].scene;
@@ -644,47 +644,30 @@ fn one_who_dies_on_the_way_to_the_open_is_not_cast() {
     open(&mut again, &p[..2]).unwrap();
 }
 
-/// The automatic opener finds a wounded man at risk by his body of the last daily step. One who
-/// has bled to death since then leads no scene, and is not found again an hour later.
 #[test]
-fn no_scene_opens_for_one_who_has_bled_to_death() {
+fn one_who_dies_on_the_way_in_is_not_admitted_and_his_death_stands() {
     use we_core::id::EventSeq;
     let (mut e, p) = world();
+    let id = open(&mut e, &p[..2]).unwrap();
     dying(&mut e, p[2]);
-    let site = e.st.people.get(p[2]).unwrap().core.site;
-    e.st.sites.get_mut(site).unwrap().lod = Lod::Active;
-    for _ in 0..2 {
-        e.auto_scenes();
-        assert!(e.scenes.is_empty());
-        assert!(e.st.people.get(p[2]).unwrap().scene_held.is_none());
-        e.commit(false, false).unwrap();
-        let deaths = e.god().deaths(EventSeq(1), EventSeq(u64::MAX)).unwrap();
-        assert_eq!(deaths, vec![p[2]], "he dies once");
-    }
-    let refused =
-        e.st.gaps
-            .seen()
-            .filter(|(c, _)| c.as_str() == "world.scene.auto")
-            .count();
-    assert_eq!(refused, 1);
-}
-
-#[test]
-fn one_who_dies_on_the_way_in_is_not_admitted_and_nothing_changes() {
-    // Without weather the step of his body also meets a gap, which must not stay either.
-    for weather in [true, false] {
-        let (mut e, p) = world();
-        let id = open(&mut e, &p[..2]).unwrap();
-        dying(&mut e, p[2]);
-        if !weather {
-            e.or.weather = None;
-        }
-        let (print, rows) = (e.fingerprint().unwrap(), e.events);
-        let got = e.admit(id, p[2]);
-        assert!(matches!(got, Err(SceneError::Spec(_))), "{got:?}");
-        assert_eq!(e.fingerprint().unwrap(), print, "weather {weather}");
-        assert_eq!(e.events, rows, "weather {weather}: nothing is logged");
-    }
+    // The dying body is in the snapshot; the request is replayed from the log.
+    e.close().unwrap();
+    let got = e.admit(id, p[2]);
+    assert!(matches!(got, Err(SceneError::Spec(_))), "{got:?}");
+    let him = e.st.people.get(p[2]).unwrap();
+    assert!(!him.core.alive && him.scene_held.is_none());
+    assert!(!e.scenes[&id]
+        .scene
+        .actors
+        .contains_key(&ActorId::Person(p[2])));
+    // Asked again, he does not die again.
+    assert!(e.admit(id, p[2]).is_err());
+    let deaths = e.god().deaths(EventSeq(1), EventSeq(u64::MAX)).unwrap();
+    assert_eq!(deaths, vec![p[2]]);
+    let print = e.fingerprint().unwrap();
+    let mut again = Engine::open(e.into_store(), None).unwrap();
+    assert!(!again.st.people.get(p[2]).unwrap().core.alive);
+    assert_eq!(again.fingerprint().unwrap(), print);
 }
 
 #[test]

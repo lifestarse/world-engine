@@ -2,126 +2,56 @@
 
 use super::*;
 
-/// A chained trades act, dispatched on a client, leaves the steps the trades engine did not run as
-/// named gaps: through the staging, the attempt, `settle_act` and the residue router. A botched act
-/// owes no step.
+/// A trades act that promises what nobody carries out is refused before it takes any time, and a shift is the work of the
+/// world, wherever it is asked for.
 #[test]
-pub(super) fn a_dispatched_trades_chain_names_its_unrun_steps_in_the_gap() {
-    use we_contracts::control::Handle;
-    use we_contracts::scales::Role;
+pub(super) fn a_promise_nobody_keeps_is_refused_and_a_shift_is_work() {
     let mut e = bare(85, 3);
     let who = e.info().head.unwrap();
-    let client =
-        e.st.people
-            .keys()
-            .find(|p| *p != who)
-            .expect("a second person");
     let c = e.attach(who, ControlMode::External).unwrap();
-    let h = Handle(
-        e.sessions
-            .get_mut(&c)
-            .unwrap()
-            .handle(HKey::Actor(ActorId::Person(client))),
+    let r = e.act_through(c, who, &frame("tr.shave_client"));
+    assert!(!r.done && r.seconds == 0.0, "{r:?}");
+    assert_eq!(
+        r.refusal,
+        Some(we_contracts::scales::RefuseReason::NoOutcome)
     );
-    let mut f = frame("tr.shave_client");
-    f.roles.insert(Role::Patient, EntityRef::Stranger(h));
-    f.roles.insert(Role::Recipient, EntityRef::Stranger(h));
-    // The craft roll may fail; the dice of each attempt differ.
-    let mut tries = 0;
-    loop {
-        let r = e.dispatch_free_in(c, who, &f, None, None);
-        assert!(
-            e.st.acts.log.last().is_some_and(|row| row.ok),
-            "refused: {:?}",
-            e.st.acts.log.last()
-        );
-        for code in ["world.acts.typed", "world.acts.stage"] {
-            assert!(gaps(&e, code).is_empty(), "{:?}", e.st.gaps);
-        }
-        if r.done {
-            break;
-        }
-        assert!(
-            gaps(&e, "world.acts.residue")
-                .iter()
-                .all(|g| !g.contains(":ref:")),
-            "a botched shave owes no step: {:?}",
-            e.st.gaps
-        );
-        tries += 1;
-        assert!(
-            tries < 40,
-            "no shave succeeded: log {:?}",
-            e.st.acts.log.last()
-        );
-    }
-    let seen = gaps(&e, "world.acts.residue");
-    for want in [
-        "tr.shave_client:ref:body_care:shave_other",
-        "tr.shave_client:ref:tr.take_payment",
-    ] {
-        assert!(seen.iter().any(|g| g == want), "{want}: {seen:?}");
-    }
+    let r = e.act_through(c, who, &frame("tr.shift"));
+    assert_ne!(
+        r.refusal,
+        Some(we_contracts::scales::RefuseReason::NoOutcome)
+    );
+    assert!(gaps(&e, "world.acts.residue")
+        .iter()
+        .all(|g| !g.contains("delegate")));
 }
 
-/// A shift, which the trades engine delegates whole, is a named gap of the dispatched act.
+/// A row no store of the world keeps is a gap that names it. (An engine error is `world.acts.unresolved`.)
 #[test]
-pub(super) fn a_dispatched_shift_is_named_as_delegated_in_the_gap() {
-    let mut e = bare(86, 3);
-    let who = e.info().head.unwrap();
-    let c = e.attach(who, ControlMode::External).unwrap();
-    let r = e.dispatch_free_in(c, who, &frame("tr.shift"), None, None);
-    assert!(
-        r.done,
-        "{r:?} log {:?} gaps {:?}",
-        e.st.acts.log.last(),
-        e.st.gaps
-    );
-    let seen = gaps(&e, "world.acts.residue");
-    assert!(
-        seen.iter().any(|g| g == "tr.shift:delegate:tr.shift"),
-        "{seen:?}"
-    );
-}
-
-/// Every kind of row a family engine leaves undone is a gap that names the class and the missing
-/// step. The rows are built by hand, one of each kind. (An engine error is `world.acts.unresolved`.)
-#[test]
-pub(super) fn unrun_steps_of_an_act_are_named_in_the_gap() {
+pub(super) fn a_row_without_a_store_is_named_in_the_gap() {
     use we_acts_material::common::MatEffect;
-    use we_acts_material::typed::{DELEGATED, REF_STEP};
     let mut e = bare(84, 3);
     let who = ActorId::Person(e.info().head.unwrap());
-    let rows = [
-        (REF_STEP, "body_care:shave_other", "tr.shave_client"),
-        (DELEGATED, "tr.shift", "tr.shift"),
-        ("set", "clean", "+1"),
-    ]
-    .into_iter()
-    .map(|(what, key, delta)| residue::Row {
-        owner: we_acts_material::Owner::Body,
-        seq: 1,
-        class: we_contracts::keys::ClassId::new("tr.shave_client").unwrap(),
-        actor: who,
-        held: false,
-        effect: MatEffect::Symbolic {
-            who: None,
-            role: "actor".into(),
-            what: what.into(),
-            key: key.into(),
-            delta: delta.into(),
-        },
-    })
-    .collect();
+    let rows = [("set", "clean", "+1")]
+        .into_iter()
+        .map(|(what, key, delta)| residue::Row {
+            owner: we_acts_material::Owner::Body,
+            seq: 1,
+            class: we_contracts::keys::ClassId::new("tr.shave_client").unwrap(),
+            actor: who,
+            held: false,
+            effect: MatEffect::Symbolic {
+                who: None,
+                role: "actor".into(),
+                what: what.into(),
+                key: key.into(),
+                delta: delta.into(),
+            },
+        })
+        .collect();
     e.apply_residue(rows, e.st.now);
     let seen = gaps(&e, "world.acts.residue");
-    for want in [
-        "tr.shave_client:ref:body_care:shave_other",
-        "tr.shift:delegate:tr.shift",
-        "body:symbolic:set:clean",
-    ] {
-        assert!(seen.iter().any(|g| g == want), "{want}: {seen:?}");
-    }
+    let want = "body:symbolic:set:clean";
+    assert!(seen.iter().any(|g| g == want), "{want}: {seen:?}");
 }
 
 /// A trades act is staged with the world's body flags and the people at the place, and its
@@ -158,7 +88,7 @@ pub(super) fn trades_act_runs_the_trades_engine() {
     };
     assert_eq!(x.flags.get("awake"), Some(&true));
     assert!(x.people.is_some(), "the people at the place are known");
-    let r = e.dispatch_free_in(
+    let r = e.act_through(
         c,
         who,
         &Frame {
@@ -168,8 +98,6 @@ pub(super) fn trades_act_runs_the_trades_engine() {
             topic: None,
             due_days: None,
         },
-        None,
-        None,
     );
     assert!(
         gaps(&e, "world.acts.typed").is_empty(),
@@ -260,16 +188,17 @@ pub(in super::super) fn put_fire(
     place: PlaceId,
     lit: bool,
 ) {
-    use we_environ::fire::sources::SourceKind;
-    let source = we_links::fire::acts::new_source(SourceKind::Campfire, 5.0, 15.0, lit);
-    e.acts_ext.elements.fires.insert(
-        place,
-        ActFire {
-            source,
-            smoulder: !lit,
-            by: ActorId::Person(who),
-        },
-    );
+    use we_sim::fires::{stacked, stick_m, Fire};
+    let wood = we_contracts::lump::Lump::of_spec("firewood", 5.0, Some(288.15), e.st.now);
+    let mut wood = wood.unwrap();
+    let (stick, inner_k) = (stick_m("firewood", &wood), wood.shape.inner_k);
+    stacked(&mut wood, stick, inner_k);
+    let what = we_contracts::keys::SpecKey::new("firewood").ok();
+    let mut fire = Fire::of(wood, what, ActorId::Person(who));
+    fire.kindle(if lit { 1.0 } else { 0.5 });
+    // What it gives once it burns well.
+    fire.watts = if lit { 20_000.0 } else { 0.0 };
+    e.st.fires.insert(place, fire);
 }
 
 /// REQ-ACTS-MAT-ELEM: kindling with firewood and a flint in the hands runs on the facts of the world and
@@ -297,18 +226,13 @@ pub(super) fn kindling_with_firewood_and_flint_lights_a_fire() {
             2.0,
             PersonSlot::Hand,
         );
-        let r = e.dispatch_free_in(c, who, &frame("el.kindle"), None, None);
+        let r = e.act_through(c, who, &frame("el.kindle"));
         for code in ["world.acts.typed", "world.acts.stage", "world.acts.port"] {
             assert!(gaps(&e, code).is_empty(), "{r:?} {:?}", e.st.gaps);
         }
         let log = e.st.acts.log.last().unwrap();
         assert!(log.refusal.is_none(), "{log:?}");
-        if e.acts_ext
-            .elements
-            .fires
-            .get(&street)
-            .is_some_and(|f| f.source.lit)
-        {
+        if e.st.fires.get(&street).is_some_and(|f| f.lit()) {
             assert!(r.done, "{r:?}");
             break wood;
         }
@@ -329,7 +253,7 @@ pub(super) fn kindling_with_firewood_and_flint_lights_a_fire() {
             e.st.gaps
         );
     };
-    let fire = &e.acts_ext.elements.fires[&street];
+    let fire = &e.st.fires[&street];
     assert!(fire.burning() && fire.by == me, "{fire:?}");
     assert!(e.st.items.get(wood).is_none(), "the wood is on the fire");
 }
@@ -351,12 +275,12 @@ pub(super) fn kindling_without_a_flame_source_is_refused() {
         elements_refusal(&mut e, who, "el.kindle").as_deref(),
         Some("no_flame")
     );
-    let r = e.dispatch_free_in(c, who, &frame("el.kindle"), None, None);
+    let r = e.act_through(c, who, &frame("el.kindle"));
     assert!(!r.done, "{r:?}");
     let log = e.st.acts.log.last().unwrap();
     assert!(!log.ok && log.refusal.is_some(), "{log:?}");
     assert!(gaps(&e, "world.acts.typed").is_empty(), "{:?}", e.st.gaps);
-    assert!(e.acts_ext.elements.is_empty());
+    assert!(e.st.fires.is_empty());
     assert_eq!(e.st.items.get(wood).map(|it| it.mass_kg), Some(2.0));
 
     // At home a scene may derive a hearth to take the flame from: there nobody knows.
@@ -393,7 +317,7 @@ pub(super) fn an_elements_act_names_the_fact_the_world_lacks() {
             "{why}"
         );
     }
-    e.dispatch_free_in(c, who, &frame("el.dig_ditch"), None, None);
+    e.act_through(c, who, &frame("el.dig_ditch"));
     assert_eq!(
         gaps(&e, "world.acts.typed"),
         ["elements.dig_ditch: frozen ground is not modelled"]
@@ -501,7 +425,7 @@ pub(super) fn a_place_fire_is_seen_by_feed() {
         Some(&TargetRef::Place(home))
     );
     assert_eq!(bound.roles.get("material"), Some(&TargetRef::Item(wood)));
-    let r = e.dispatch_free_in(c, who, &frame("el.feed"), None, None);
+    let r = e.act_through(c, who, &frame("el.feed"));
     assert!(
         r.done,
         "{r:?} log {:?} gaps {:?}",
@@ -509,7 +433,7 @@ pub(super) fn a_place_fire_is_seen_by_feed() {
         e.st.gaps
     );
     assert!(gaps(&e, "world.acts.typed").is_empty(), "{:?}", e.st.gaps);
-    let kg = e.acts_ext.elements.fires[&home].source.fuel_kg;
+    let kg = e.st.fires[&home].fuel.kg();
     assert!(
         (kg - 6.0).abs() < 1e-9,
         "{kg} kg on the fire, gaps {:?}",
@@ -602,7 +526,7 @@ pub(super) fn a_place_fire_gives_heat_to_food_and_craft_acts() {
     // The heating step has a roll; the dice of each attempt differ.
     let thaw = frame_on(&mut e, c, "food.thaw", &[(Role::Patient, meat)]);
     let mut tries = 0;
-    while !e.dispatch_free_in(c, who, &thaw, None, None).done {
+    while !e.act_through(c, who, &thaw).done {
         tries += 1;
         assert!(
             tries < 40,
@@ -666,7 +590,8 @@ pub(super) fn the_elements_facts_have_the_things_as_they_are() {
         0.1,
         PersonSlot::Hand,
     );
-    e.acts_ext.elements.water.insert(
+    crate::dispatch::elements::set_water(
+        &mut e,
         pot,
         HeldWater {
             kg: 1.2,

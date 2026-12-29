@@ -725,7 +725,7 @@ pub(super) fn f4_a_frightened_npc_flees_home() {
     let now = st.now;
     let (_, ev) = crate::agents::run_npcs(&mut st, &or, &mut NoExecutor, now, 8);
     assert!(ev.iter().any(|e| matches!(e, SimEvent::Action { actor, verb, done: true, .. } if *actor == ActorId::Person(me) && verb.as_str() == "flee")), "{ev:?}");
-    assert_eq!(st.whereabouts.place_of(ActorId::Person(me)), Some(home));
+    assert_eq!(st.whereabouts.bound_for(ActorId::Person(me)), Some(home));
 }
 
 /// life:WB-01: an action reports the effort it cost.

@@ -71,7 +71,7 @@ fn he_is_nowhere_until_he_arrives() {
     let nowhere = |st: &WorldState| {
         assert!(st.people.get(me).expect("me").on_road());
         assert!(!st.residents(site_a()).contains(&me) && !st.residents(site_b()).contains(&me));
-        assert!(st.whereabouts.place_of(ActorId::Person(me)).is_none());
+        assert!(st.whereabouts.bound_for(ActorId::Person(me)).is_none());
     };
     nowhere(&st);
     let ev = to(&mut st, &or, arrive.saturating_add(Span::minutes(-1)));

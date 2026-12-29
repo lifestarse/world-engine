@@ -58,7 +58,7 @@ pub struct NeedsSnap {
     pub sleep_debt_h: f64,
 }
 
-/// What the creature reaction port and the fight need about a beast (w2 3.11).
+/// What the reaction of a creature and the fight need about a beast (w2 3.11).
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct BeastInfo {
     pub species: Option<SpeciesId>,
@@ -137,6 +137,10 @@ pub struct SceneActor {
     /// One entry per hand of the species, right first: true = its arm bears nothing. Empty for a beast.
     pub lost_hands: Vec<bool>,
     pub clothing: Clothing,
+    /// \[NEW\] The water in the clothes when they were copied from the body, kg: what the scene changed since then goes back
+    /// to the body (the body tick of the host).
+    #[serde(default)]
+    pub cloth_water_kg: f64,
     /// Extra radiant heat into the body for its thermal step, W (fire link).
     pub extra_heat_w: f64,
     /// Heat pain 0..1 (API RP 521 pain-time ratio, w2 7.10).
@@ -178,10 +182,10 @@ pub struct SceneActor {
     /// What his eyes make of the light (age of the lens, night eyes).
     pub lux_factor: f64,
     /// Hearing loss, dB (0 = normal hearing; infinite = deaf, saved as null): raises the hearing floor
-    /// (w2 3.7 chase `hears`, 3.8 speech).
+    /// (w2 3.8 speech).
     #[serde(with = "loss_db")]
     pub hearing_loss_db: f64,
-    /// Swimming speed in still water, m/s (None = unknown: deep water stops the actor in a chase). A host
+    /// Swimming speed in still water, m/s (None = unknown: deep water stops the actor). A host
     /// that knows the body sets it from the body (we-body `locomotion::swim_speed`).
     #[serde(default)]
     pub swim_ms: Option<f64>,
@@ -214,7 +218,7 @@ pub struct SceneActor {
 }
 
 impl SceneActor {
-    /// A standing adult on the arena at 'pos' with an empty two-hand sheet. Age, mass, height and the
+    /// A standing adult on the arena at 'pos' with an empty two-hand sheet and nothing on. Age, mass, height and the
     /// speeds are those of a healthy adult on level dry ground: a caller that knows the body sets its own.
     pub fn person(id: ActorId, pos: Xy) -> SceneActor {
         SceneActor {
@@ -248,13 +252,8 @@ impl SceneActor {
             run_ms: Some(4.0),
             hands: vec![None, None],
             lost_hands: vec![false, false],
-            clothing: Clothing {
-                clo: 1.0,
-                hold_kg: 1.5,
-                dry_kg: 1.5,
-                worn: true,
-                ..Clothing::default()
-            },
+            clothing: Clothing::default(),
+            cloth_water_kg: 0.0,
             extra_heat_w: 0.0,
             heat_pain: 0.0,
             needs: None,
@@ -379,8 +378,6 @@ pub struct SceneItem {
     pub burn_min: Option<f64>,
     pub lumen: Option<f64>,
     pub length_m: Option<f64>,
-    /// Capacity, L (containers).
-    pub cap_l: Option<f64>,
     /// Water units (1 unit = 1 kg) held.
     pub water_units: u32,
     /// Hands needed to hold.
@@ -423,7 +420,6 @@ impl SceneItem {
             burn_min: None,
             lumen: None,
             length_m: None,
-            cap_l: None,
             water_units: 0,
             grips: 1,
             weapon: None,
@@ -575,7 +571,6 @@ pub enum SceneEventKind {
         seconds: f64,
     },
     KnockedDown,
-    Caught,
     GotAway,
     BackExposed,
     /// A member left his rank (w2 3.7).
@@ -611,9 +606,6 @@ pub enum SceneEventKind {
     },
     LawCase {
         offence: String,
-    },
-    ProcessDone {
-        kind: String,
     },
     /// A fight row (s10 event): its code, and the fight's own data on it: forced (a forced-phase row),
     /// the weapon used, the body part struck, and the cause the fight gave (of a death, a faint, a sinking).
@@ -830,8 +822,6 @@ pub struct Scene {
     pub r_dry: f64,
     /// Heat capacity of the planet's air at constant pressure, J/(kg K).
     pub cp_j_kg_k: f64,
-    /// Sunlight above the air at the planet's mean distance from its star, W/m2.
-    pub sun_w_m2: f64,
     /// Local standard minute of the day (for meals and hearths).
     pub local_min: Option<f64>,
     /// Technology tier of the place (hearths and lights).
@@ -852,7 +842,6 @@ pub struct Scene {
     pub items: BTreeMap<ItemId, SceneItem>,
     pub fight: Option<FightState>,
     pub fire: crate::fire::FireScene,
-    pub water: crate::water::WaterScene,
     pub space: crate::space::SpaceState,
     pub perception: crate::perception::PerceptionState,
     pub society: crate::society::SocietyScene,
@@ -863,7 +852,6 @@ pub struct Scene {
     pub knowledge: crate::knowledge::KnowledgeScene,
     pub touch: crate::touch::TouchState,
     pub body: crate::body::BodyScene,
-    pub processes: crate::process::ProcessRunner,
     /// Battle background noise sources (perception link).
     pub bg_sources: Vec<we_contracts::perception::BgSound>,
     pub fight_facts: Vec<RawFightFact>,
@@ -885,7 +873,7 @@ pub struct Scene {
 
 impl Scene {
     /// A scene of a kind at a place with a square arena, in the air and gravity of that place
-    /// (`WorldOracles::place`) and under the sunlight of its planet (W/m2 above the air).
+    /// (`WorldOracles::place`).
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         seed: WorldSeed,
@@ -896,7 +884,6 @@ impl Scene {
         step_s: f64,
         side_m: f64,
         physics: &PlacePhysics,
-        sun_w_m2: f64,
     ) -> Scene {
         Scene {
             key: key.to_string(),
@@ -923,7 +910,6 @@ impl Scene {
             gravity: physics.gravity_ms2,
             r_dry: physics.r_dry,
             cp_j_kg_k: physics.cp_j_kg_k,
-            sun_w_m2,
             local_min: None,
             tech: we_contracts::genesis::TechTier::DEFAULT,
             site: None,
@@ -936,7 +922,6 @@ impl Scene {
             items: BTreeMap::new(),
             fight: None,
             fire: Default::default(),
-            water: Default::default(),
             space: Default::default(),
             perception: Default::default(),
             society: Default::default(),
@@ -945,7 +930,6 @@ impl Scene {
             knowledge: Default::default(),
             touch: Default::default(),
             body: Default::default(),
-            processes: Default::default(),
             bg_sources: vec![],
             fight_facts: vec![],
             attacks: Default::default(),

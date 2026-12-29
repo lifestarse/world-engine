@@ -24,7 +24,7 @@ pub(super) fn bed_in_reach(area_m2: f64) -> bool {
 }
 
 /// The ground a stack covers, by the bulk of a campfire.
-pub(super) fn bed_m2(f: &ActFire) -> f64 {
+pub(super) fn bed_m2(f: &Fire) -> f64 {
     source_area_m2(&PlaceFire {
         body: FireBody::Source(new_source(
             SourceKind::Campfire,
@@ -40,7 +40,7 @@ pub(super) fn bed_m2(f: &ActFire) -> f64 {
 
 /// Water that puts a fire out, kg: none for a small flame; else what drowns the bed or, if that is less,
 /// what cools as much as the fire gives while it is held down (the rule of the scenes for a large source).
-pub(super) fn quench_kg(f: &ActFire, water_c: f64, boil_c: f64) -> f64 {
+pub(super) fn quench_kg(f: &Fire, water_c: f64, boil_c: f64) -> f64 {
     let watts = f.power_w();
     if watts <= LinkConfig::default().small_flame_w {
         return 0.0;
@@ -97,16 +97,15 @@ impl WorldPorts {
         self.changes.push(ElementChange::Lit { item: id, on });
     }
 
-    pub(super) fn burning_at(&self, place: PlaceId) -> Result<&ActFire, &'static str> {
-        self.store
-            .fires
+    pub(super) fn burning_at(&self, place: PlaceId) -> Result<&Fire, &'static str> {
+        self.fires
             .get(&place)
             .filter(|f| f.burning())
             .ok_or(NO_FIRE)
     }
 
     pub(super) fn fire_reply(&self, place: PlaceId) -> PortReply {
-        let f = self.store.fires.get(&place);
+        let f = self.fires.get(&place);
         let state = match f {
             Some(f) if f.lit() => "lit",
             Some(f) if f.smoulder() => "smoulder",
@@ -155,7 +154,18 @@ impl WorldPorts {
             Some(_) => return Err(NO_FUEL),
         }
         let place = place_of(c, v, &["destination", "patient"])?;
-        let laid = self.store.fires.get(&place).cloned();
+        // Who sets the place on fire means its house; the stack laid there is lit by a kindle.
+        let of_place = matches!(c.roles.get("patient"), Some(TargetRef::Place(_)));
+        if set && of_place && v.house_burns && v.place == Some(place) {
+            if share(g) <= 0.0 {
+                return Ok(spoiled());
+            }
+            self.changes
+                .push(ElementChange::HouseSet { place, by: c.actor });
+            let at = TargetRef::Place(place);
+            return Ok(done("lit", vec![eff(&at, "fire", "state", "lit")]));
+        }
+        let laid = self.fires.get(&place).cloned();
         let load = match what {
             Some((id, it)) => Some(load_of(c, id, it, 1.0)?),
             None if set || laid.is_some() => None,
@@ -170,7 +180,7 @@ impl WorldPorts {
                 }
                 fire
             }
-            (None, Some(l)) => ActFire::of(l.fuel.clone(), l.what.clone(), c.actor),
+            (None, Some(l)) => Fire::of(l.fuel.clone(), l.what.clone(), c.actor),
             (None, None) => return Err(NO_FUEL),
         };
         if !(fire.fuel.dry_kg() > 0.0) {
@@ -195,9 +205,15 @@ impl WorldPorts {
         })
     }
 
+    /// Puts the fire of a place.
+    fn put_fire(&mut self, place: PlaceId, fire: Fire) {
+        self.fires.insert(place, fire);
+        fires::settle(&mut self.fires);
+    }
+
     /// Puts a fire with the fuel that was added to it.
-    pub(super) fn lay(&mut self, place: PlaceId, fire: ActFire, load: Option<Load>) {
-        self.store.put_fire(place, fire);
+    pub(super) fn lay(&mut self, place: PlaceId, fire: Fire, load: Option<Load>) {
+        self.put_fire(place, fire);
         if let Some(l) = load {
             let left = l.left.as_ref().map(|x| x.shape);
             self.on_item(l.item, |it| {
@@ -216,7 +232,7 @@ impl WorldPorts {
 
     pub(super) fn feed(&mut self, c: &PortCall, v: &PortView, g: ElGrade) -> Done {
         let place = place_of(c, v, &["destination"])?;
-        let mut fire = self.store.fires.get(&place).cloned().ok_or(NO_FIRE)?;
+        let mut fire = self.fires.get(&place).cloned().ok_or(NO_FIRE)?;
         let (id, it) = named(c, v, &["patient"])?
             .or_else(|| heaviest_fuel(v))
             .ok_or(NO_FUEL)?;
@@ -235,7 +251,7 @@ impl WorldPorts {
         self.burning_at(place)?;
         match g {
             ElGrade::Full => {
-                if let Some(f) = self.store.fires.get_mut(&place) {
+                if let Some(f) = self.fires.get_mut(&place) {
                     f.kindle(share(g));
                 }
             }
@@ -267,7 +283,7 @@ impl WorldPorts {
             return Ok(self.fire_reply(from));
         }
         // The coals are a part of the fuel as it is, hot and alight as it is; what falls on the way burns out there.
-        let source = self.store.fires.get_mut(&from).ok_or(NO_FIRE)?;
+        let source = self.fires.get_mut(&from).ok_or(NO_FIRE)?;
         let Shape {
             thick_m, inner_k, ..
         } = source.fuel.shape;
@@ -281,7 +297,7 @@ impl WorldPorts {
         if !coals.stuff.is_empty() {
             stacked(&mut coals, thick_m, inner_k);
             let now = Instant::at_minute(self.minute);
-            let mut fire = match self.store.fires.get(&to).cloned() {
+            let mut fire = match self.fires.get(&to).cloned() {
                 Some(mut fire) => {
                     if !fire.burning() {
                         fire.fuel.aged_to = fire.fuel.aged_to.max(now);
@@ -289,14 +305,14 @@ impl WorldPorts {
                     fire.add(coals, None);
                     fire
                 }
-                None => ActFire::of(coals, None, c.actor),
+                None => Fire::of(coals, None, c.actor),
             };
             // Coals set no more on fire than half a try with a flame does.
             fire.kindle(share(ElGrade::Partial));
             fire.by = c.actor;
-            self.store.put_fire(to, fire);
+            self.put_fire(to, fire);
         }
-        self.store.settle();
+        fires::settle(&mut self.fires);
         Ok(if share(g) > 0.0 {
             self.fire_reply(to)
         } else {
@@ -371,32 +387,25 @@ impl WorldPorts {
         if drowned {
             self.spend_water(v, need);
         }
-        if let Some(f) = self.store.fires.get_mut(&place) {
+        if let Some(f) = self.fires.get_mut(&place) {
             if g == ElGrade::Full {
                 f.put_out();
             } else {
-                f.die_down();
+                f.die_down(share(ElGrade::Partial));
             }
             if drowned && need > 0.0 {
                 let came = f.pour(need, water_c + ZERO_CELSIUS_K);
                 self.changes.push(ElementChange::Poured(came));
             }
         }
-        self.store.settle();
+        fires::settle(&mut self.fires);
         Ok(self.fire_reply(place))
     }
 
-    pub(super) fn warm(&self, c: &PortCall, v: &PortView, g: ElGrade) -> Done {
-        let watts = self.flame(c, v, &["source", "destination"])?.watts;
-        Ok(done(
-            "warm",
-            vec![eff(
-                &TargetRef::Actor(c.actor),
-                "heat",
-                "source_w",
-                format!("{:.0}", watts * share(g)),
-            )],
-        ))
+    /// fire.warm: he had the heat while he sat there (`Engine::sit_by_fire`).
+    pub(super) fn warm(&self, c: &PortCall, v: &PortView) -> Done {
+        self.flame(c, v, &["source", "destination"])?;
+        Ok(done("warm", Vec::new()))
     }
 
     /// The flame a role names, else the fire of the place. The burn time of a torch is not in the view, so
@@ -464,8 +473,7 @@ impl WorldPorts {
                 if !(kg > 0.0) {
                     return Err(NO_CONTAINER);
                 }
-                self.store.take_water(from, kg);
-                self.store.add_water(id, HeldWater { kg, ..w });
+                self.store.pour_over(from, id, kg);
             }
             None if self.store.water_kg(id) <= 0.0 => {
                 // Not the seconds of the call: they are the heating of this water, and `Engine::heating_time`
@@ -476,7 +484,7 @@ impl WorldPorts {
         }
         if share(g) <= 0.0 {
             // The pot tipped over.
-            self.store.water.remove(&id);
+            self.store.take_water(id, f64::INFINITY);
             return Ok(spoiled());
         }
         self.heat_water(c, id, v.boil_c, v.boil_c, g, flame)
@@ -498,6 +506,7 @@ impl WorldPorts {
         let to_boil = (j_per_c * (boil_c - w.temp_c)).max(0.0);
         let secs = Self::heating_s(c, need, flame);
         let e = flame.watts * secs * share(g);
+        let had_kg = w.kg;
         let state = if e >= to_boil * (1.0 - ROUNDING) {
             w.temp_c = w.temp_c.max(boil_c);
             w.boiled = true;
@@ -512,6 +521,13 @@ impl WorldPorts {
             }
         };
         let (temp, boiled, gone) = (w.temp_c, w.boiled, w.kg <= WATER_EPS_KG);
+        let steam_kg = had_kg - w.kg.max(0.0);
+        self.store.flows.push(Flow::Heated {
+            item: id,
+            temp_c: temp,
+            boiled,
+            steam_kg,
+        });
         if gone {
             self.store.water.remove(&id);
         }

@@ -115,7 +115,7 @@ world-engine/
     we-mind/              wave 3   mind, person economy and ties, agency
     we-space/             wave 3   places, routes, whereabouts, arenas, crowds, items
     we-hazards/           wave 3   cataclysm schedule + local daily hazards and consequences
-    we-sim/               wave 4   world state, persons, world-level actions, daily life, wild patch
+    we-sim/               wave 4   world state, persons, world-level actions, daily life
     we-acts-material/     wave 4   action families A (food, body care, craft, trades, elements, land and animals)
     we-acts-social/       wave 4   action families B (violence, motion, knowledge, exchange, talk, play/art/faith)
     we-links/             wave 5   scene context and cross-subsystem scene systems
@@ -148,10 +148,10 @@ only that part. LoC is the readers' estimate of the Rust size.
 | 15 | `we-mind` | 3 | Traits, skills, mood, stress, memory of events, morale; wallet, work, household, obligations, exchange, ties, languages, literacy; schedule windows and utility choice | s07 | core, contracts, checks, body, perception | 6 500 |
 | 16 | `we-space` | 3 | Place graph, doors, routing, trips, whereabouts, public places, transport, residents, arena geometry, formations, pursuit, crowds, zones, place view, item registry | s09 (2.1-2.6, 3.0, 3.1, 3.4-3.15, 3.18) | core, contracts, checks, body, environ | 8 000 |
 | 17 | `we-hazards` | 3 | `cataclysm`: lazy tiered schedule of rare disasters, causal chains, point hazard, signs, glacial baseline. `local`: daily settlement hazards, consequence engine, cues. Shared `physics` module | p5, s10 (2.1-2.6, 3, 6.1) | core, contracts, checks, planet, sky, environ | 6 300 |
-| 18 | `we-sim` | 4 | `WorldState` and the `Person` aggregate, world-level action pipeline, NPC queue, daily upkeep pipeline, guests, origin, homes, gear, polity and law bridges, work, languages, sky and weather glue, wide hazards, the wild patch simulation, the remains of the dead, people and animals (`remains`, DECISIONS.md 112), state snapshot and fingerprint | w1 (all but 3.3 master loop, 3.32 save points, 3.33, 3.34), s10 (2.7, 4.2-4.8, 6.2) | core, contracts, checks, names, planet, sky, cosmos, body, perception, environ, acts, society, mind, space, hazards | 11 500 |
+| 18 | `we-sim` | 4 | `WorldState` and the `Person` aggregate, world-level action pipeline, NPC queue, daily upkeep pipeline, origin, homes, gear, polity and law bridges, work, languages, sky and weather glue, wide hazards, the life of the open country around a site (`wild`), the remains of the dead, people and animals (`remains`, DECISIONS.md 112), state snapshot and fingerprint | w1 (all but 3.3 master loop, 3.32 save points, 3.33, 3.34), s10 (2.7, 4.2-4.8, 6.2) | core, contracts, checks, names, planet, sky, cosmos, body, perception, environ, acts, society, mind, space, hazards | 11 500 |
 | 19 | `we-acts-material` | 4 | Families food, body care, craft, trades, elements, land and animals; land store and its daily tick | s12 | core, contracts, checks, sky, cosmos, body, environ, acts, space | 11 000 |
 | 20 | `we-acts-social` | 4 | Families violence, motion, knowledge, things and exchange, talk and society, play/art/faith | s13 | core, contracts, checks, names, body, perception, fight, acts, society, mind, space | 9 500 |
-| 21 | `we-links` | 5 | `Scene` context and the ordered scene systems: fire, water and earth ports, hazards in scenes, space, perception, society, body, fight ports and morale, touch and hands, creatures, rumor, generic process runner | w2 | contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim | 9 500 |
+| 21 | `we-links` | 5 | `Scene` context and the ordered scene systems: fire, hazards in scenes, space, perception, society, body, fight ports and morale, touch and hands, creatures, rumor (the process runner and the fire, water, earth and item ports of a scene: deleted 2026-12-29, never reached by a running world) | w2 | contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim | 9 500 |
 | 22 | `we-world` | 6 | `Engine` facade: genesis, master clock loop and LOD scheduler, scene assembly and moment loop, observation and menu, intent validation, family dispatcher, controller sessions, NPC policy, save points and rollback, the host that runs every lump of matter by the described book (`matter`, with `matter/air` for what lies around it and `matter/acts` for what acts do to it, DECISIONS.md 111, 114) | w3, w1 (3.2, 3.3, 3.32, 4.1), w2 (3.14) | contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim, acts-material, acts-social, links, laws | 9 500 |
 | 23 | `we-cli` | 7 | `we` binary: `new`, `run`, `inspect`, `observe`, `serve` (JSON-lines), `verify`, `rollback`, `config`, `laws` | section 10 of this document | core, contracts, laws, world | 1 500 |
 | 24 | `we-laws` | 1 | Laws, kinds and things as data; the code is a general kernel: formula language with units, library of formulas, books and described things with every refusal, and a world of placed things that is stepped in whole grains and in which signals travel (3.2) | DECISIONS.md 72 to 75 | core | 26 300 |
@@ -1539,8 +1539,10 @@ Rules:
   * A Background site runs the daily pipeline off screen, with talks in place of the acts. Days older than the
     catch-up horizon (`sim.max_catchup_days`, default 400, on a fixed grid counted from the epoch) are folded: a
     folded day ages the bodies, runs them (only those of the hurt and the ill), talks and ties decay, hazards, economy and weather, and
-    logs its weather and hazard rows. Beyond `ROLLUP_EXACT_DAYS` (3660) days of one fold wages, incomes and
-    rents are paid by whole periods, the living costs are sampled and only cataclysms run.
+    logs its weather and hazard rows. No fold is longer than that: a skip over `sim.max_catchup_days` standard days, or
+    over twice as many local days, is far (`Engine::is_far`), and a year of more than 800 local days is settled in parts
+    (`daily::year_ends`), so what a far skip leaves to live is at most one such part. The sampled economy of longer folds
+    was deleted 2026-12-29: folded days and this choice of the tier took its place.
   * At the end of a far skip the sites in focus first settle the local hazards up to their last yearly step (at most
     366 local days) and the days since it as missed days; then a new generation of residents fills the home
     settlement around the survivors (`genesis::RosterEpoch`, saved in the snapshot, 10.2).
@@ -1985,8 +1987,7 @@ myworld/
   matter: `Econ.larder`, `SiteState.market`, `houses`, `struck` and `named0`, `WorldState.burials`, `Lump.alight` and `Lump.past`, fires that hold a lump, and no
   counters of food. `SNAPSHOT_FORMAT` covers everything the snapshot
   embeds, the we-sim `WorldState` and all its tables included: a change in a lower crate bumps it too, and it is the only number
-  a load checks for them. (A `PatchRun` stored in a site also carries `PATCH_FORMAT`, but no load compares
-  it, so a change there bumps both.) The data stamp is the hash of every embedded data file (10.1), so it
+  a load checks for them. The data stamp is the hash of every embedded data file (10.1), so it
   refuses an old save after any table change; the names generator hash also covers the version and the settings of
   the names generator. Version 1 offers no migration, only a clear refusal: `LoadError::VersionMismatch` naming
   both sides for the manifest or for another snapshot format, `LoadError::NamesGenerator` naming both hashes for
@@ -2203,7 +2204,7 @@ a 20-fighter moment are planned but not written, so no check covers them.
 | 9 | s01: "middle crates never depend on each other, everything through injected ports" | Relaxed to the layering rules of section 4: direct dependencies downward, contract values sideways, traits upward |
 | 10 | Sky light specified in p6 (3.17) but needs ephemeris and clouds | Lives in `we-sky`; takes cloud and fog as plain numbers |
 | 11 | s09 is 14 000 lines | Split into `we-environ` (point environment, fire, materials, buildings, terrain patch) and `we-space` (graph, movement, arena, items) |
-| 12 | Two things called "scene": s10 wild patch (410 m, minute steps, fauna) and w3 stage (moments, cast) | The wild patch is the Active-tier simulation of open country in `we-sim` (`patch` module); "scene" means the w3 moment loop. A fight or a controller request inside a patch opens a scene on the same geometry |
+| 12 | Two things called "scene": s10 wild patch (410 m, minute steps, fauna) and w3 stage (moments, cast) | "Scene" means the w3 moment loop. The wild patch (`patch` module of `we-sim`) was deleted 2026-12-29, never reached by a running world; the animals of the open country come into scenes from `we_sim::wild` |
 | 13 | World and scene referencing each other (w1 steps scenes, w3 scenes mutate the world, w2 links see both) | State in `we-sim`, scene context and systems in `we-links`, loop and facade in `we-world`; daily verbs reach scenes through the `ActExecutor` trait |
 | 14 | Three "move" records (`ActionRequest`, `Move`, `Intent`) | Controllers produce `Intent`; `we-world` compiles it to `ActionRequest` (world verbs), `Frame` (families) or `Move` (fight) |
 | 15 | s04 covers only parts A, B, K | See open question 1. Until the missing parts are specified, `we-society` implements law, muster, sides, status and home generation from s01 3.14 and w1 3.18, 3.22-3.24, and runs the history in the "Emergent" mode of s04 8.2 (no dependency on the unspecified chronicle) |

@@ -8,7 +8,6 @@ use we_body::thermal::p_sat_kpa;
 use we_contracts::env::PlacePhysics;
 use we_contracts::lump::Bed;
 use we_contracts::makeup::{self, Medium};
-use we_core::id::SiteId;
 use we_core::math;
 use we_core::record::EventStore;
 use we_core::time::{Instant, Span};
@@ -30,9 +29,6 @@ const COARSE_SAMPLED: i64 = 2;
 const MOST_SAMPLED: i64 = 12;
 /// Days of a year that tell the mean of the ground.
 const YEAR_SAMPLED: i64 = 6;
-/// The frost in the ground comes from so many days before, looked at in so many parts.
-const FROST_DAYS: i64 = 90;
-const FROST_PARTS: i64 = 6;
 const DAY_SAMPLES: i64 = 4;
 /// Mass of the air, ground or water that is told, kg. Only ratios matter; the germs in the air are told for this much.
 const AROUND_KG: f64 = 1e6;
@@ -397,7 +393,7 @@ impl<S: EventStore> Engine<S> {
         let place = self.or.place(&self.st, s.lat, s.lon, at)?;
         let (air_c, rh, wind) = if spot.indoors {
             // The air of the larder too, so a loaf in a hand and one on the shelf lie in the same.
-            let r = room_air(&self.st, &self.or, spot.site, at)?;
+            let r = room_air(&self.st, &self.or, spot.site, spot.room, at)?;
             let rh = r.vapour_kpa / full_kpa(r.kelvin);
             (r.kelvin - ZERO_CELSIUS_K, rh, r.wind)
         } else {
@@ -505,27 +501,6 @@ impl<S: EventStore> Engine<S> {
             }
         };
         Some(ground_around(kelvin, &place))
-    }
-
-    /// How deep the open ground of a site is frozen, m, by the frost of the days before. None = the weather is unknown.
-    pub(crate) fn frost_m(&self, site: SiteId, at: Instant) -> Option<f64> {
-        let open = Spot {
-            site,
-            indoors: false,
-            bed: Bed::Open,
-            wet: false,
-        };
-        let days = FROST_DAYS / FROST_PARTS;
-        let mut cold = 0.0_f64;
-        for part in (0..FROST_PARTS).rev() {
-            let to = at - Span::std_days(days * part);
-            let air = self
-                .spot_climate(&open, to - Span::std_days(days), to, 1)?
-                .air;
-            // A thaw takes back what the frost did, and no more.
-            cold = (cold + (WATER_FREEZES_K - air.kelvin) * days as f64).max(0.0);
-        }
-        Some(we_environ::ground::frost_depth_m(cold))
     }
 
     /// Length of the piece that begins so long after the lump was last worked out.

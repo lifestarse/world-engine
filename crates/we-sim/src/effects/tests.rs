@@ -1286,7 +1286,7 @@ fn a_walk_takes_its_time_and_ends_the_contacts() {
         start,
     )
     .expect("holds");
-    assert_eq!(crate::marks::held_fast(&st, b), Some(one));
+    assert_eq!(crate::marks::held_fast(&st, b, st.now), Some(one));
     assert_eq!(st.marks.hidden_since.get(&one), Some(&start));
     assert!(st.hidden_from(one, other));
     apply_effects(
@@ -1311,7 +1311,7 @@ fn a_walk_takes_its_time_and_ends_the_contacts() {
     );
     assert_eq!(
         (
-            crate::marks::held_fast(&st, b),
+            crate::marks::held_fast(&st, b, st.now),
             st.marks.hidden_since.contains_key(&one)
         ),
         (None, false)

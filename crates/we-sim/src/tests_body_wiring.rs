@@ -275,6 +275,7 @@ fn req_sim_29_an_unfit_wound_of_a_creature_is_one_gap() {
             alive: true,
             body: Some(b),
             cursor: None,
+            name: String::new(),
         },
     );
     let ev = advance_minutes(&mut st, &or, &mut NoExecutor, DAY * 4).expect("advance");

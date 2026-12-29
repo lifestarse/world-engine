@@ -352,7 +352,7 @@ pub(crate) mod fixture {
             .map(|c| c.person)
             .collect();
         let cast = [ActorId::Person(people[0]), ActorId::Person(people[1])];
-        let place = e.god().state().whereabouts.place_of(cast[0]).unwrap();
+        let place = e.god().state().whereabouts.bound_for(cast[0]).unwrap();
         let scene = e
             .open_scene(SceneSpec {
                 key: SceneKey::new("t.reject").unwrap(),

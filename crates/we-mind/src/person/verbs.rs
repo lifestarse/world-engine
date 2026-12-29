@@ -107,6 +107,9 @@ pub struct VerbArgs {
     pub grams: Option<u32>,
     #[serde(rename = "where", skip_serializing_if = "Option::is_none")]
     pub where_: Option<EatWhere>,
+    /// \[NEW\] He takes what he buys along instead of having it at home.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub with_him: bool,
 }
 
 impl VerbArgs {
@@ -394,7 +397,8 @@ pub fn plan_verb(
             p.mood = (10, 0);
         }
         verb::COOK => {
-            // How it comes out is a matter of the fire and the food (`Effect::Cook`): no dice are thrown for it.
+            // How it comes out is a matter of the fire and the food (`Effect::Cook`); the hand of the cook tells how long
+            // he leaves it there.
             p.minutes = COOK_MIN;
             p.met10 = 20;
         }

@@ -55,6 +55,9 @@ pub struct MomentResult {
     /// morale call of this moment saw it, and the next one gets only its own events, so a morale rule that goes
     /// by events must take these into the next moment.
     pub fell_late: BTreeSet<ActorId>,
+    /// \[NEW\] Nobody made a move against anybody in this moment, and nobody held struggled (`MoveKind::goes_for`,
+    /// `outcome::at_rest`).
+    pub quiet: bool,
 }
 
 struct Run<'a> {
@@ -363,6 +366,11 @@ pub fn resolve_moment(
         r.op(Op::Status(a, FightStatus::Holding, false));
     }
 
+    // What he went to do counts, not whether it came to a blow.
+    let mut quiet = !moves.iter().any(|(a, mv)| {
+        MoveKind::of(&mv.key).is_some_and(MoveKind::goes_for) && able(&cx, &r.w, *a)
+    });
+
     // ---- 1. forced
     let mut chosen: BTreeMap<ActorId, (MoveKind, Move)> = BTreeMap::new();
     for (a, mv) in moves {
@@ -402,6 +410,30 @@ pub fn resolve_moment(
             }
             Known::Value(Some(f)) => {
                 let Some(v) = verb_of(&f) else { continue };
+                if let (ForcedVerb::Escape, Some(h)) =
+                    (v, f.target.as_ref().and_then(TargetRef::actor))
+                {
+                    // \[NEW\] Who is held and keeps quiet does not struggle: he is the captive of his holder, as long as
+                    // he keeps quiet and is held. A beast never gives in.
+                    let still = !is_beast(&r.w, a)
+                        && able(&cx, &r.w, h)
+                        && (ctx.still.contains(&a)
+                            || chosen.get(&a).is_some_and(|(k, _)| k.keeps_quiet()));
+                    let captive = r.w.has_status(a, FightStatus::Captive);
+                    if still {
+                        if r.w.forced.contains_key(&a) {
+                            r.op(Op::Forced(a, None));
+                        }
+                        if !captive && side(&r.w, a) != side(&r.w, h) {
+                            r.add(vec![captive_ev(m, a, h)], true);
+                        }
+                        continue;
+                    }
+                    quiet = false;
+                    if captive {
+                        r.op(Op::Status(a, FightStatus::Captive, false));
+                    }
+                }
                 // Who cowers or gives himself up in his panic does not run as well.
                 if v == ForcedVerb::Flee && chosen.get(&a).is_some_and(|(k, _)| !v.replaces(*k)) {
                     continue;
@@ -495,39 +527,6 @@ pub fn resolve_moment(
         }
         if k != MoveKind::Freeze && r.w.has_status(a, FightStatus::Frozen) {
             r.op(Op::Status(a, FightStatus::Frozen, false));
-        }
-    }
-
-    // \[NEW\] Who is driven to flee and lies gets on his feet first, at the price in time of any rising, and runs with
-    // what the moment leaves him; whose legs do not carry him crawls.
-    let lying: Vec<ActorId> = forced
-        .iter()
-        .filter(|(a, f)| {
-            f.0 == ForcedVerb::Flee
-                && prone(&r.w, **a)
-                && able(&cx, &r.w, **a)
-                && !legs_fail(&r.w, **a)
-        })
-        .map(|(a, _)| *a)
-        .collect();
-    for a in order(&cx, &r.w, lying, "rise_to_flee") {
-        let Known::Value(mut t) = budget(&cx, &r.w, &mut b, a).map(|t| t.clone()) else {
-            continue;
-        };
-        let Some(mut s) = r.w.bodies.get(&a).cloned() else {
-            continue;
-        };
-        match p.stand_up(&mut s, &mut t, ctx.step_s) {
-            Known::Value(()) if !has_cond(&s, cond::PRONE) => {
-                b.insert(a, t.clone());
-                let e = Ev::new(Code::StoodUp, m)
-                    .actor(a)
-                    .op(Op::Cond(a, ck(cond::PRONE), false, None))
-                    .op(Op::Turn(a, t));
-                r.add(vec![e], true);
-            }
-            Known::Value(()) => {}
-            Known::Gap(g) => r.add(vec![gap_ev(&cx, &g, Some(a))], false),
         }
     }
 
@@ -627,12 +626,7 @@ pub fn resolve_moment(
     r.add(hits, true);
     for (holder, t) in grabbed_now {
         if r.w.has_status(t, FightStatus::Surrendered) {
-            let e = Ev::new(Code::Captive, m).actor(t).on(holder).op(Op::Status(
-                t,
-                FightStatus::Captive,
-                true,
-            ));
-            r.add(vec![e], true);
+            r.add(vec![captive_ev(m, t, holder)], true);
         }
     }
 
@@ -780,9 +774,9 @@ pub fn resolve_moment(
     for (helper, work) in aid_starts {
         r.w.aid_work.insert(helper, work);
     }
-    // Progress ongoing aids once per moment: wound pressed meanwhile, helpers' hands occupied by aid_work,
-    // completion applies the check and the item use (aid()). Broken reach or unable helper interrupts it.
-    let mut pressed_now: BTreeMap<ActorId, we_contracts::keys::WoundId> = BTreeMap::new();
+    // Progress ongoing aids once per moment: helpers' hands occupied by aid_work, completion applies the check and the
+    // item use (aid()). Broken reach or unable helper interrupts it. What the helper presses meanwhile bleeds less in the
+    // world body of the patient, which owns his blood.
     let ongoing: Vec<(ActorId, AidWork)> =
         r.w.aid_work.iter().map(|(a, w)| (*a, w.clone())).collect();
     for (helper, wk) in ongoing {
@@ -799,11 +793,6 @@ pub fn resolve_moment(
                 false,
             );
             continue;
-        }
-        if let Some(sp) = r.w.bodies.get(&wk.patient) {
-            if let Some(wid) = crate::rescue::aid_target(sp, wk.kind) {
-                pressed_now.insert(wk.patient, wid);
-            }
         }
         let left = wk.left_s - ctx.step_s;
         if left > 1e-9 {
@@ -910,23 +899,12 @@ pub fn resolve_moment(
             posture: posture_of(&cx, &r.w, a),
             airway,
         };
-        let mut s_in = s.clone();
-        if let Some(wid) = pressed_now.get(&a) {
-            for w in s_in.wounds.iter_mut().filter(|w| w.id == *wid) {
-                w.bleed_ml_min *= we_checks::combat::PRESS_FACTOR;
-            }
-        }
-        match p.env_advance(&s_in, &place, ctx.step_s, cx.key(("env", m, a)), met) {
+        match p.env_advance(s, &place, ctx.step_s, cx.key(("env", m, a)), met) {
             Known::Gap(g) => {
                 let e = port_gap(&cx, &r.w, a, &g);
                 r.add(vec![e], false);
             }
-            Known::Value(mut res) => {
-                for w in &mut res.sheet.wounds {
-                    if let Some(orig) = s.wounds.iter().find(|ow| ow.id == w.id) {
-                        w.bleed_ml_min = orig.bleed_ml_min;
-                    }
-                }
+            Known::Value(res) => {
                 r.op(Op::Sheet(a, res.sheet));
                 for x in res.events {
                     match x.kind {
@@ -1300,7 +1278,16 @@ pub fn resolve_moment(
         ops: r.ops,
         effects: r.effects,
         fell_late,
+        quiet,
     })
+}
+
+/// He is in the hands of his holder and gives in.
+fn captive_ev(m: u32, who: ActorId, holder: ActorId) -> Ev {
+    Ev::new(Code::Captive, m)
+        .actor(who)
+        .on(holder)
+        .op(Op::Status(who, FightStatus::Captive, true))
 }
 
 #[cfg(test)]

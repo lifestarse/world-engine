@@ -50,6 +50,34 @@ const KEEPS_HOLD: [&str; 13] = [
     "sign",
     "violence.wrestle",
 ];
+/// \[NEW\] Verbs that leave both hands on a wound.
+pub(crate) const HANDS_FREE: [&str; 25] = [
+    we_mind::agency::planner::PRESS,
+    we_mind::agency::planner::SEEK_CARE,
+    we_mind::agency::planner::GO_TO_PLACE,
+    "flee",
+    "wait",
+    "rest",
+    "sleep",
+    "talk",
+    "lie",
+    "nod",
+    "stand",
+    "sit",
+    "kneel",
+    "lie_down",
+    "turn",
+    "approach",
+    "step_away",
+    "sidestep",
+    "run",
+    "check",
+    "listen",
+    "look_out",
+    "ask_origin",
+    "meet",
+    "travel",
+];
 const KEEPS_HIDING: [&str; 5] = ["hide", "wait", "rest", "sleep", "violence.hide"];
 
 /// One lie told.
@@ -110,6 +138,12 @@ pub struct Marks {
     /// (holder, held).
     #[serde(default)]
     pub grabs: BTreeSet<(ActorId, ActorId)>,
+    /// \[NEW\] When the grip of a holder gives out: to hold on he has to take hold anew. No row = no known end.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub grip_till: BTreeMap<ActorId, Instant>,
+    /// \[NEW\] Whose wound the hands of a helper lie on (`care::press`). How long they stay is in the body of that one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pressing: BTreeMap<ActorId, PersonId>,
     /// (hidden actor, from whom; None = from everyone).
     #[serde(default)]
     pub hidden: BTreeSet<(ActorId, Option<ActorId>)>,
@@ -129,6 +163,10 @@ pub struct Marks {
     pub forced: BTreeMap<ActorId, (ForcedCause, Instant)>,
     #[serde(default)]
     pub processes: BTreeMap<ProcessId, ExtProcess>,
+    /// \[NEW\] What each searcher has found at the place he searched last (`search::search_place`); it counts while he is
+    /// there.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub looked: BTreeMap<ActorId, (PlaceId, Vec<ItemId>)>,
 }
 
 impl Marks {
@@ -187,6 +225,12 @@ impl Marks {
         } else {
             self.grabs.remove(&(holder, target));
         }
+        self.forget_grips();
+    }
+    /// \[NEW\] Who holds nobody has no grip to give out.
+    fn forget_grips(&mut self) {
+        let holds: BTreeSet<ActorId> = self.grabs.iter().map(|(h, _)| *h).collect();
+        self.grip_till.retain(|h, _| holds.contains(h));
     }
     /// Hiding from everyone replaces per-observer rows, and whoever had found him has to find him anew;
     /// showing to everyone clears all rows. Of one hidden from everyone, one observer is told apart by a
@@ -226,8 +270,10 @@ impl Marks {
     }
     /// \[NEW\] He went elsewhere, or the scene let him go: nobody holds him, he holds nobody, and hiding was
     /// hiding at that place.
-    pub fn end_contacts(&mut self, who: ActorId) {
+    /// Hands on wounds: `WorldState::end_contacts`, which every caller outside this file asks.
+    pub(crate) fn end_contacts(&mut self, who: ActorId) {
         self.grabs.retain(|(h, t)| *h != who && *t != who);
+        self.forget_grips();
         self.hidden.retain(|(w, o)| *w != who && *o != Some(who));
         self.found.retain(|(w, o)| *w != who && *o != who);
         // Who hid from him alone hides from nobody now.
@@ -235,9 +281,11 @@ impl Marks {
         self.hidden_since.retain(|w, _| left.contains(w));
     }
     /// \[NEW\] He did `verb`: hands that work let go, and who does something is seen.
-    pub fn acted(&mut self, who: ActorId, verb: &str) {
+    /// The whole of it is `WorldState::acted`.
+    pub(crate) fn acted(&mut self, who: ActorId, verb: &str) {
         if !KEEPS_HOLD.contains(&verb) {
             self.grabs.retain(|(h, _)| *h != who);
+            self.forget_grips();
         }
         if !KEEPS_HIDING.contains(&verb) {
             self.set_hidden(who, None, false);
@@ -331,22 +379,48 @@ impl Marks {
 }
 
 /// \[NEW\] Who holds `who` so that he cannot walk off: a holder at his place, alive, conscious and awake. Nobody is
-/// stuck: a holder who sleeps, faints, dies, goes or does anything else lets go.
-pub fn held_fast(st: &crate::WorldState, who: PersonId) -> Option<ActorId> {
+/// stuck: a holder who sleeps, faints, dies, goes or does anything else lets go, and so does one whose grip gave out
+/// (`grip_s`). It is asked at `at`: the turns of a day run ahead of the world clock.
+pub fn held_fast(st: &crate::WorldState, who: PersonId, at: Instant) -> Option<ActorId> {
     let me = ActorId::Person(who);
-    let here = st.whereabouts.place_of(me)?;
+    let here = crate::agents::where_at(st, who, at)?;
     st.marks.held_by(me).into_iter().find(|h| {
-        st.whereabouts.place_of(*h) == Some(here)
+        crate::agents::actor_at(st, *h, at) == Some(here)
+            && st.marks.grip_till.get(h).is_none_or(|t| *t > at)
             && match h {
                 ActorId::Person(p) => st.people.get(*p).is_some_and(|p| {
                     p.core.alive
                         && p.body
                             .as_ref()
-                            .is_none_or(|b| b.vit.conscious() && !crate::contacts::abed(p, st.now))
+                            .is_none_or(|b| b.vit.conscious() && !crate::contacts::abed(p, at))
                 }),
                 ActorId::Creature(c) => st.creatures.get(*c).is_some_and(|c| c.alive),
             }
     })
+}
+
+/// \[NEW\] \[unverified\] The share of his force somebody pulls with who does not want to be held.
+const PULLS: f64 = 0.5;
+
+/// \[NEW\] How long `holder` can hold `held`, s: his grip against what the other pulls with (`exertion::hold_time_s`).
+/// Who cannot pull, being senseless, is held as long as one likes, and so is anybody whose force nobody knows (None).
+pub(crate) fn grip_s(
+    st: &crate::WorldState,
+    or: &crate::oracles::WorldOracles,
+    holder: ActorId,
+    held: ActorId,
+    at: Instant,
+) -> Option<f64> {
+    let force = |a: ActorId| {
+        let pid = a.person()?;
+        let b = st.people.get(pid)?.body.as_ref()?;
+        let n = b.force_n(&st.step_ctx(pid, at), &or.body);
+        Some(if b.vit.conscious() { n } else { 0.0 })
+    };
+    let (mine, his) = (force(holder)?, force(held)?);
+    let s = we_body::exertion::hold_time_s(PULLS * his / mine.max(1.0));
+    // A grip that is broken at once was still a grip for a moment.
+    s.is_finite().then_some(s.max(1.0))
 }
 
 #[cfg(test)]
@@ -455,22 +529,22 @@ mod contact_tests {
                 .whereabouts
                 .relocate(ActorId::Person(id), HERE, None, start.now);
         }
-        assert_eq!(held_fast(&start, me), None);
+        assert_eq!(held_fast(&start, me, start.now), None);
         start.marks.set_grab(holder, ActorId::Person(me), true);
-        assert_eq!(held_fast(&start, me), Some(holder));
+        assert_eq!(held_fast(&start, me, start.now), Some(holder));
         assert_eq!(
-            held_fast(&start, he),
+            held_fast(&start, he, start.now),
             None,
             "the holder goes where he likes"
         );
 
         let mut st = start.clone();
         st.whereabouts.relocate(holder, THERE, None, st.now);
-        assert_eq!(held_fast(&st, me), None, "he went away");
+        assert_eq!(held_fast(&st, me, st.now), None, "he went away");
 
         let mut st = start.clone();
         st.people.get_mut(he).expect("he").core.alive = false;
-        assert_eq!(held_fast(&st, me), None, "dead hands hold nobody");
+        assert_eq!(held_fast(&st, me, st.now), None, "dead hands hold nobody");
 
         let mut st = start.clone();
         st.people
@@ -479,7 +553,7 @@ mod contact_tests {
             .expect("a body")
             .vit
             .loc_cause = Some(we_body::types::LocCause::Alcohol);
-        assert_eq!(held_fast(&st, me), None, "he fainted");
+        assert_eq!(held_fast(&st, me, st.now), None, "he fainted");
 
         let mut st = start.clone();
         let ctx = st.step_ctx(he, st.now);
@@ -488,7 +562,7 @@ mod contact_tests {
             .and_then(|p| p.body.as_mut())
             .expect("a body")
             .fall_asleep(Some(480.0), None, &ctx, &mut Vec::new());
-        assert_eq!(held_fast(&st, me), None, "he sleeps");
+        assert_eq!(held_fast(&st, me, st.now), None, "he sleeps");
     }
 }
 

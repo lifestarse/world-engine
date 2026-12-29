@@ -1,13 +1,12 @@
 //! The link registry (w2 2.1, 3.1, 4): lifecycle points in a fixed order, error wrapping, scene-start
-//! rollback, "run all, raise first" at scene end, unique verbs and ports built once.
+//! rollback, "run all, raise first" at scene end, unique verbs built once.
 
 use crate::error::{BuildError, LinkError, LinkResult, Point};
-use crate::ids::{ActionId, LinkId, PortFail, PortId, Target};
+use crate::ids::{ActionId, LinkId, Target};
 use crate::pipeline::{self, Phase};
 use crate::scene::{ActionResult, Intent, Moves, OfferRow, Percepts, Scene, SceneEvent};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use we_contracts::effect::Effect;
 use we_contracts::keys::{ItemId, PlaceId, WoundId};
 use we_contracts::scene::SceneLog;
 use we_core::id::ActorId;
@@ -16,85 +15,6 @@ use we_sim::WorldState;
 /// Days a daily catch-up covers at most (w2 3.6 CATCHUP_DAYS).
 pub const CATCHUP_DAYS: i64 = 366;
 
-/// Primitive of a port call (w2 2.5).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum Primitive {
-    /// Start (or one-shot do).
-    #[default]
-    Plan,
-    KeepDoing,
-    Stop,
-    Query,
-    /// A domain primitive name (core 65-primitive table key).
-    Prim(String),
-}
-
-/// A call into a port (executor of the action pipeline).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
-pub struct PortCall {
-    pub family: String,
-    pub class: Option<String>,
-    pub primitive: Primitive,
-    pub patient: Target,
-    pub recipient: Target,
-    pub source: Target,
-    pub destination: Target,
-    pub instrument: Target,
-    pub amount: Option<f64>,
-    pub method: Option<String>,
-    pub topic: Option<String>,
-    /// Family cost (duration), s.
-    pub seconds: Option<f64>,
-    pub step_s: f64,
-    pub left_s: Option<f64>,
-    pub degree: Option<i8>,
-    pub society: Vec<String>,
-    pub events: Vec<String>,
-    pub witnesses: Option<Vec<ActorId>>,
-}
-
-/// A port's reply.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
-pub struct PortReply {
-    pub ok: bool,
-    pub reason: Option<PortFail>,
-    pub effects: Vec<Effect>,
-    pub finished: bool,
-    /// Numbers of a query reply (kind codes as keys).
-    pub data: BTreeMap<String, f64>,
-}
-
-impl PortReply {
-    pub fn ok() -> PortReply {
-        PortReply {
-            ok: true,
-            ..Default::default()
-        }
-    }
-    pub fn done() -> PortReply {
-        PortReply {
-            ok: true,
-            finished: true,
-            ..Default::default()
-        }
-    }
-    pub fn fail(why: PortFail) -> PortReply {
-        PortReply {
-            ok: false,
-            reason: Some(why),
-            finished: true,
-            ..Default::default()
-        }
-    }
-    pub fn with(mut self, k: &str, v: f64) -> PortReply {
-        self.data.insert(k.to_string(), v);
-        self
-    }
-}
-
-/// A port executor.
-pub type PortFn = fn(&mut Scene, ActorId, &PortCall) -> PortReply;
 /// Offer rows of an action for an actor (targets).
 pub type OfferFn = fn(&Scene, ActorId) -> Vec<Target>;
 /// Apply an action.
@@ -109,13 +29,6 @@ pub struct ActionDecl {
     pub apply: ApplyFn,
     /// Reachable from a free intent only.
     pub hidden: bool,
-}
-
-/// A long-running heat job on an item (w2 2.6 acts_heat).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HeatRec {
-    pub c: f64,
-    pub minute: i64,
 }
 
 /// A feature left at a place by earthworks (w2 3.5).
@@ -169,7 +82,6 @@ pub struct Engagement {
 pub struct LinkWorldData {
     pub installed: bool,
     pub last_daily: Option<i64>,
-    pub acts_heat: BTreeMap<ItemId, HeatRec>,
     pub features: BTreeMap<PlaceId, Vec<Feature>>,
     pub hand_moves: BTreeMap<ItemId, HandMove>,
     pub engagements: Vec<Engagement>,
@@ -249,20 +161,16 @@ pub trait Link: Send + Sync {
     fn actions(&self) -> Vec<ActionDecl> {
         vec![]
     }
-    fn ports(&self) -> Vec<(PortId, PortFn)> {
-        vec![]
-    }
 }
 
-/// The registry: links by id (order fixed by LinkId), actions and ports built once.
+/// The registry: links by id (order fixed by LinkId), actions built once.
 pub struct LinkRegistry {
     links: BTreeMap<LinkId, Box<dyn Link>>,
     actions: BTreeMap<ActionId, (LinkId, ActionDecl)>,
-    ports: BTreeMap<PortId, (LinkId, PortFn)>,
 }
 
 impl LinkRegistry {
-    /// Builds a registry: validates the schedule, unique links, actions and ports.
+    /// Builds a registry: validates the schedule, unique links and actions.
     pub fn build(links: Vec<Box<dyn Link>>) -> Result<LinkRegistry, BuildError> {
         pipeline::check()?;
         let mut map: BTreeMap<LinkId, Box<dyn Link>> = BTreeMap::new();
@@ -274,7 +182,6 @@ impl LinkRegistry {
             map.insert(id, l);
         }
         let mut actions = BTreeMap::new();
-        let mut ports = BTreeMap::new();
         for (id, l) in &map {
             for a in l.actions() {
                 if let Some((other, _)) = actions.get(&a.id) {
@@ -286,28 +193,16 @@ impl LinkRegistry {
                 }
                 actions.insert(a.id, (*id, a));
             }
-            for (p, f) in l.ports() {
-                if let Some((other, _)) = ports.get(&p) {
-                    return Err(BuildError::DuplicatePort {
-                        port: p,
-                        a: *other,
-                        b: *id,
-                    });
-                }
-                ports.insert(p, (*id, f));
-            }
         }
         Ok(LinkRegistry {
             links: map,
             actions,
-            ports,
         })
     }
 
     /// The standard registry with every link of this crate.
     pub fn standard() -> LinkRegistry {
         let links: Vec<Box<dyn Link>> = vec![
-            Box::new(crate::process::ActsLink),
             Box::new(crate::touch::ApproachLink),
             Box::new(crate::fight::BeastLink),
             Box::new(crate::body::BodyLink),
@@ -323,7 +218,6 @@ impl LinkRegistry {
             Box::new(crate::society::SocietyLink),
             Box::new(crate::space::SpaceLink),
             Box::new(crate::touch::TouchLink),
-            Box::new(crate::water::WaterLink),
             Box::new(crate::knowledge::WorldDataLink),
         ];
         match LinkRegistry::build(links) {
@@ -500,35 +394,13 @@ impl LinkRegistry {
         Ok((d.apply)(s, a, i))
     }
 
-    pub fn port(&self, id: PortId) -> Option<PortFn> {
-        self.ports.get(&id).map(|(_, f)| *f)
-    }
-
-    /// Calls a port; a missing executor is a NoPort refusal.
-    pub fn call_port(&self, s: &mut Scene, a: ActorId, id: PortId, call: &PortCall) -> PortReply {
-        match self.port(id) {
-            Some(f) => f(s, a, call),
-            None => PortReply::fail(PortFail::NoPort),
-        }
-    }
-
-    /// Declared ports without an executor, in declaration order (fight.move is served by the fight
-    /// resolver). A family can only request a `PortId`, so the "requested but not declared" part of
-    /// w2 3.1 is empty by type.
-    pub fn missing_ports(&self) -> Vec<PortId> {
-        PortId::ALL
-            .into_iter()
-            .filter(|p| *p != PortId::FightMove && !self.ports.contains_key(p))
-            .collect()
-    }
-
     /// Every action id the registry knows (hidden included).
     pub fn action_ids(&self) -> Vec<ActionId> {
         self.actions.keys().copied().collect()
     }
 }
 
-/// The shared standard registry (built once; used by the process runner to reach ports).
+/// The shared standard registry (built once).
 pub fn standard() -> &'static LinkRegistry {
     static REG: std::sync::OnceLock<LinkRegistry> = std::sync::OnceLock::new();
     REG.get_or_init(LinkRegistry::standard)
