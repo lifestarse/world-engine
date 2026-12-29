@@ -30,11 +30,18 @@ fn pick(opts: &[MoveOption], k: MoveKind) -> Option<&MoveOption> {
     opts.iter().find(|o| o.key == k)
 }
 
-fn nearest<'o>(cx: &Cx, st: &FightState, who: ActorId, opts: impl Iterator<Item = &'o MoveOption>) -> Option<&'o MoveOption> {
+fn nearest<'o>(
+    cx: &Cx,
+    st: &FightState,
+    who: ActorId,
+    opts: impl Iterator<Item = &'o MoveOption>,
+) -> Option<&'o MoveOption> {
     let mut best: Option<(f64, &MoveOption)> = None;
     for o in opts {
         let Some(t) = &o.target else { continue };
-        let Some(d) = dist_to(cx, st, who, t).value() else { continue };
+        let Some(d) = dist_to(cx, st, who, t).value() else {
+            continue;
+        };
         if best.is_none_or(|(bd, bo)| d < bd || (d == bd && o.target < bo.target)) {
             best = Some((d, o));
         }
@@ -44,7 +51,9 @@ fn nearest<'o>(cx: &Cx, st: &FightState, who: ActorId, opts: impl Iterator<Item 
 
 /// The aid has a wound of this fighter to treat (`rescue::aid_target`).
 fn treatable(st: &FightState, a: ActorId, kind: AidKind) -> bool {
-    st.bodies.get(&a).is_some_and(|s| aid_target(s, kind).is_some())
+    st.bodies
+        .get(&a)
+        .is_some_and(|s| aid_target(s, kind).is_some())
 }
 
 impl FightController for DefaultController {
@@ -54,20 +63,33 @@ impl FightController for DefaultController {
         }
         let opts = options(cx, st, who);
         let mv = |o: &MoveOption| Some(o.to_move(who));
-        let foes: Vec<ActorId> = enemies(st, who).into_iter().filter(|e| able(cx, st, *e) && !out_of_it(st, *e)).collect();
-        let friends: Vec<ActorId> = allies(st, who).into_iter().filter(|a| able(cx, st, *a) && !out_of_it(st, *a)).collect();
+        let foes: Vec<ActorId> = enemies(st, who)
+            .into_iter()
+            .filter(|e| able(cx, st, *e) && !out_of_it(st, *e))
+            .collect();
+        let friends: Vec<ActorId> = allies(st, who)
+            .into_iter()
+            .filter(|a| able(cx, st, *a) && !out_of_it(st, *a))
+            .collect();
         let hurt = st.bodies.get(&who).is_some_and(|s| !s.wounds.is_empty());
         // surrender when alone, wounded and outnumbered
-        if friends.is_empty() && hurt && foes.len() >= cx.ctx.params.surrender_enemies && !is_beast(st, who) {
+        if friends.is_empty()
+            && hurt
+            && foes.len() >= cx.ctx.params.surrender_enemies
+            && !is_beast(st, who)
+        {
             if let Some(o) = pick(&opts, MoveKind::Surrender) {
                 return mv(o);
             }
         }
         // flee on panic or shock
         let shock = matches!(vital(cx, st, who), Some(VitalStatus::Shock));
-        if fear_state(st, who).is_some() || shock {
+        if (fear_state(st, who).is_some() || shock) && !crate::movement::cornered(cx, st, who) {
             let exit = nearest(cx, st, who, opts.iter().filter(|o| o.key == MoveKind::Flee && matches!(&o.target, Some(TargetRef::Zone(z)) if st.arena.places.get(z).is_some_and(|p| p.kind == FightPlaceKind::Exit))));
-            if let Some(o) = exit.or_else(|| opts.iter().find(|o| o.key == MoveKind::Flee && o.kind == TargetKind::None)) {
+            if let Some(o) = exit.or_else(|| {
+                opts.iter()
+                    .find(|o| o.key == MoveKind::Flee && o.kind == TargetKind::None)
+            }) {
                 return mv(o);
             }
         }
@@ -84,17 +106,39 @@ impl FightController for DefaultController {
         // beasts hunt
         if is_beast(st, who) {
             if let Some(prey) = choose_prey(cx, st, who) {
-                return Some(Move { actor: who, key: MoveKind::Strike.move_key(), target: Some(TargetRef::Actor(prey)), target_kind: TargetKind::Enemy });
+                return Some(Move {
+                    actor: who,
+                    key: MoveKind::Strike.move_key(),
+                    target: Some(TargetRef::Actor(prey)),
+                    target_kind: TargetKind::Enemy,
+                });
             }
         }
-        let in_reach = nearest(cx, st, who, opts.iter().filter(|o| o.key == MoveKind::Strike));
+        let in_reach = nearest(
+            cx,
+            st,
+            who,
+            opts.iter().filter(|o| o.key == MoveKind::Strike),
+        );
         // aid downed allies when no enemy is in reach
         if in_reach.is_none() {
             let downed = |o: &&MoveOption| o.kind == TargetKind::AllyDown;
-            if let Some(o) = opts.iter().filter(downed).find(|o| o.key == MoveKind::Tourniquet && o.target.as_ref().and_then(TargetRef::actor).is_some_and(|a| treatable(st, a, AidKind::Tourniquet))) {
+            if let Some(o) = opts.iter().filter(downed).find(|o| {
+                o.key == MoveKind::Tourniquet
+                    && o.target
+                        .as_ref()
+                        .and_then(TargetRef::actor)
+                        .is_some_and(|a| treatable(st, a, AidKind::Tourniquet))
+            }) {
                 return mv(o);
             }
-            if let Some(o) = opts.iter().filter(downed).find(|o| o.key == MoveKind::Bandage && o.target.as_ref().and_then(TargetRef::actor).is_some_and(|a| treatable(st, a, AidKind::Bandage))) {
+            if let Some(o) = opts.iter().filter(downed).find(|o| {
+                o.key == MoveKind::Bandage
+                    && o.target
+                        .as_ref()
+                        .and_then(TargetRef::actor)
+                        .is_some_and(|a| treatable(st, a, AidKind::Bandage))
+            }) {
                 return mv(o);
             }
             if let Some(o) = opts.iter().filter(downed).find(|o| o.key == MoveKind::Drag) {
@@ -106,7 +150,12 @@ impl FightController for DefaultController {
         }
         // a beast closes in only on prey it wants (above, s10 5.11); it approaches no other enemy
         if !is_beast(st, who) {
-            if let Some(o) = nearest(cx, st, who, opts.iter().filter(|o| o.key == MoveKind::Approach)) {
+            if let Some(o) = nearest(
+                cx,
+                st,
+                who,
+                opts.iter().filter(|o| o.key == MoveKind::Approach),
+            ) {
                 return mv(o);
             }
         }
@@ -115,7 +164,11 @@ impl FightController for DefaultController {
 }
 
 /// Moves of every fighter: the override controller where given, else the default rules.
-pub fn choose_moves(cx: &Cx, st: &FightState, overrides: &BTreeMap<ActorId, &dyn FightController>) -> BTreeMap<ActorId, Move> {
+pub fn choose_moves(
+    cx: &Cx,
+    st: &FightState,
+    overrides: &BTreeMap<ActorId, &dyn FightController>,
+) -> BTreeMap<ActorId, Move> {
     let mut out = BTreeMap::new();
     for a in st.bodies.keys() {
         let c: &dyn FightController = overrides.get(a).copied().unwrap_or(&DefaultController);

@@ -259,6 +259,8 @@ pub struct KernelPorts {
     /// \[NEW\] Light by the eyes of a fighter's own species, with the light he carries himself, lx; absent = the light of
     /// the place.
     pub own_lux: BTreeMap<ActorId, f64>,
+    /// \[NEW\] Fighters who lie still and know of nothing (asleep, senseless).
+    pub still: BTreeSet<ActorId>,
 }
 
 impl KernelPorts {
@@ -272,6 +274,7 @@ impl KernelPorts {
             blood_elsewhere: BTreeSet::new(),
             heat_elsewhere: BTreeSet::new(),
             own_lux: BTreeMap::new(),
+            still: BTreeSet::new(),
             attacks: std::cell::RefCell::new(AttackLedger::new()),
         }
     }
@@ -317,6 +320,20 @@ impl KernelPorts {
             lux: Some(self.own_lux.get(&who).copied().unwrap_or(e.lux)),
             footing,
             situation: 0.0,
+        }
+    }
+    /// \[NEW\] The light a blow at a body that does not move is aimed in: the eye need not follow it, only make it out,
+    /// so the size it has before him makes up for the dark as in `we_checks::senses::attention_modifier`.
+    fn aim_env(&self, e: CEnv, def: &ActorSheet, vision: f64, distance_m: f64) -> CEnv {
+        let Some(lux) = e.lux.filter(|l| *l > 0.0 && vision > 0.0) else {
+            return e;
+        };
+        let angle = we_checks::senses::visual_angle_arcmin(def.height_m, distance_m.max(0.1));
+        use we_core::math;
+        let gain = (10.0 * math::log2(angle * vision / 5.0)).clamp(0.0, 20.0);
+        CEnv {
+            lux: Some(lux * math::powf(10.0, gain / 15.0)),
+            ..e
         }
     }
 }
@@ -735,12 +752,21 @@ impl FightPorts for KernelPorts {
             Some(Defense::Dodge) => cb::Defense::Dodge,
             None => cb::Defense::None,
         };
+        let mut light = self.env_of(attacker.actor, env);
+        let still = self.still.contains(&defender.actor);
+        if still {
+            let vision = we_checks::actor::capacities(&att).vision;
+            light = self.aim_env(light, defender, vision, spec.distance_m);
+        }
         let opts = AttackOpts {
             aim: None,
-            env: Some(self.env_of(attacker.actor, env)),
+            env: Some(light),
             distance_m: Some(spec.distance_m.max(0.0)),
             defense,
-            advantage: spec.advantage,
+            // Who cannot act is struck at with an advantage; a sleeper's sheet does not say that he cannot.
+            advantage: spec
+                .advantage
+                .saturating_add(u32::from(still && we_checks::actor::can_act(&def))),
             disadvantage: spec.disadvantage,
             armor: armor.clone(),
             anticipated: spec.anticipated,

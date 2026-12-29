@@ -7,7 +7,7 @@ use we_contracts::keys::ClassId;
 
 /// The menu's word for the act of calling out, and its class.
 const CALL_FOR_HELP: &str = "call_for_help";
-const CALL_CLASS: &str = "talk.call";
+pub(crate) const CALL_CLASS: &str = "talk_society.call";
 
 /// A thing worth drawing in a fight: one to strike, ward off or dress a wound with.
 fn of_use_in_a_fight(sc: &we_links::Scene, t: &Target) -> bool {
@@ -586,16 +586,18 @@ impl<S: EventStore> Engine<S> {
                     let all = we_links::fight::options_of(sc, me);
                     let hurt =
                         actor.is_some_and(|a| a.wounds().iter().any(|x| x.bleed_ml_min > 0.0));
-                    let mut seen_keys: Vec<String> = Vec::new();
+                    let mut seen_keys: Vec<(String, Option<ActorId>)> = Vec::new();
                     for (key, foe) in opts {
                         // His own wound comes before that of another.
                         let own = hurt && matches!(key.as_str(), "bandage" | "tourniquet");
                         let foe = foe.filter(|_| !own);
-                        // One row per key: the nearest target (a menu of at most 8 rows).
-                        if seen_keys.contains(&key) {
+                        // Whom he goes for is his choice: a row for each. Of all other moves only the nearest target.
+                        let each = matches!(key.as_str(), "strike" | "approach" | "grab" | "shove");
+                        let row = (key.clone(), foe.filter(|_| each));
+                        if seen_keys.contains(&row) {
                             continue;
                         }
-                        seen_keys.push(key.clone());
+                        seen_keys.push(row);
                         let my_side = actor.and_then(|a| a.side);
                         let care = matches!(key.as_str(), "bandage" | "tourniquet");
                         let mut thing: Option<ItemId> = None;

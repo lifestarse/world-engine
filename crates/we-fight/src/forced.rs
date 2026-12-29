@@ -160,7 +160,8 @@ pub fn forced_for(
         }
     }
     if let Some(until) = fear {
-        if able(cx, st, a) {
+        // Whom panic finds with no way out has only what he chooses himself.
+        if able(cx, st, a) && !crate::movement::cornered(cx, st, a) {
             return Known::Value(Some(fm(
                 a,
                 ForcedVerb::Flee,

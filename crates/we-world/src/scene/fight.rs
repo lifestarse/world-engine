@@ -345,19 +345,36 @@ impl<S: EventStore> Engine<S> {
             (1..).map(SideId).find(|x| !used.contains(x))
         };
         let side = |s: &Scene, who: ActorId| s.actors.get(&who).and_then(|x| x.side);
+        // Whose enemies one becomes by it: the side that already fights with `foe` stands against the same man.
+        let with_foes_of = |s: &Scene, foe: ActorId| {
+            let his = side(s, foe)?;
+            s.society
+                .begun
+                .keys()
+                .filter_map(|(x, y)| match foe {
+                    f if f == *x => side(s, *y),
+                    f if f == *y => side(s, *x),
+                    _ => None,
+                })
+                .find(|other| *other != his)
+        };
         if side(&run.scene, a).is_none() {
-            let given = if side(&run.scene, victim) == Some(SideId(1)) {
-                free(&run.scene)
-            } else {
-                Some(SideId(1))
-            };
+            let given = with_foes_of(&run.scene, victim).or_else(|| {
+                if side(&run.scene, victim) == Some(SideId(1)) {
+                    free(&run.scene)
+                } else {
+                    Some(SideId(1))
+                }
+            });
             if let Some(x) = run.scene.actors.get_mut(&a) {
                 x.side = given;
             }
         }
         let theirs = side(&run.scene, victim);
         if theirs.is_none() || theirs == side(&run.scene, a) {
-            let given = free(&run.scene);
+            let given = with_foes_of(&run.scene, a)
+                .filter(|_| theirs.is_none())
+                .or_else(|| free(&run.scene));
             if let Some(x) = run.scene.actors.get_mut(&victim) {
                 x.side = given;
             }

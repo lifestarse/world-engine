@@ -225,6 +225,10 @@ pub fn landing(cx: &Cx, st: &FightState, who: ActorId, at: Xy) -> Vec<Ev> {
             Known::Gap(g) => return vec![e, gap_ev(cx, &g, Some(who))],
         }
     }
+    // Who lies already has no feet to lose.
+    if prone(st, who) {
+        return out;
+    }
     // ground under the feet: keep them
     match cx.p.check(
         s,

@@ -634,9 +634,20 @@ fn cry(
             let alarm = p.mind.alarm;
             let same = there == here;
             let knows = alarm.who == Some(who) && (same || alarm.place == Some(here));
+            // Who already sees to another that bleeds, or is on his way to him, stays with that one.
+            let engaged = alarm.who.is_some_and(|w| {
+                w != who
+                    && st
+                        .people
+                        .get(w)
+                        .and_then(|p| p.body.as_ref())
+                        .is_some_and(|b| b.bleeds())
+                    && (alarm.place.is_some() || place_at(st, w, at) == Some(there))
+            });
             let perceives =
                 || (same && !hiding(o)) || (aloud && cry_carries(st, or, who, here, there, at));
-            (!knows && heeds(st, or, o, who, at.minute().0) && perceives()).then_some((o, same))
+            (!knows && !engaged && heeds(st, or, o, who, at.minute().0) && perceives())
+                .then_some((o, same))
         })
         .collect();
     for (o, same) in &come {

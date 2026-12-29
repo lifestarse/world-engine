@@ -48,7 +48,12 @@ impl<S: EventStore> Engine<S> {
             }
         }
         let site = site.ok_or_else(|| SceneError::Spec("empty cast".into()))?;
-        let spec = self.with_world_sides(spec);
+        // In a fight the world opens itself, who has no side stands by: he is nobody's enemy until he strikes or is struck.
+        let spec = if auto.is_some() && spec.cast.iter().any(|c| c.side.is_some()) {
+            spec
+        } else {
+            self.with_world_sides(spec)
+        };
         let (place_kind, light, medium, indoors, area, tags) = {
             let g = self
                 .graphs
@@ -546,7 +551,10 @@ impl<S: EventStore> Engine<S> {
             }
             // A death risk with someone at hand (w3 8.10): the one at risk leads, the others are
             // seconds (\[NEW\]: a daily scene, the helpers act through the link menus).
-            let at_risk = who.iter().copied().find(|pid| {
+            // Where people see to each other by themselves (\[NEW\] `agency.body_needs`) the hands stay on the wound in the
+            // daily life; a scene would only take them off it.
+            let care = self.or.mind.agency.body_needs;
+            let at_risk = who.iter().copied().filter(|_| !care).find(|pid| {
                 self.st
                     .people
                     .get(*pid)

@@ -69,6 +69,8 @@ pub(super) fn touching(s: &Scene, observer: ActorId, p: Xy, other: ActorId, q: X
 pub fn scene_ctx<'a>(s: &Scene, see: we_fight::ctx::Percepts<'a>) -> FightCtx<'a> {
     let mut ctx = FightCtx::new(s.key_stream("fight"), s.step_s);
     ctx.percepts = (!s.perception.last.is_empty()).then_some(see);
+    // Under the open sky the arena ends nowhere.
+    ctx.walls_m = s.indoors.then_some(s.side_m);
     ctx
 }
 
@@ -463,15 +465,17 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
             }
         }
     }
-    // positions out of the arena are clamped back onto it; a fighter the fight let flee is off it
+    // between walls positions out of the arena are clamped back onto it; a fighter the fight let flee is off it
     let side = s.side_m;
     for (a, p) in &r.state.arena.pos {
         let fled = r.state.has_status(*a, FightStatus::Fled);
         if let Some(x) = s.actors.get_mut(a) {
             x.pos = if fled {
                 None
-            } else {
+            } else if s.indoors {
                 Some(geom::clamp_arena(*p, side))
+            } else {
+                Some(*p)
             };
         }
     }
@@ -479,6 +483,19 @@ pub fn run_moment(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
     for (a, sheet) in &r.state.bodies {
         if let Some(x) = s.actors.get_mut(a) {
             x.sheet = sheet.clone();
+            // everybody sees who lies on the ground
+            let down = we_fight::predicates::has_cond(sheet, cond::PRONE);
+            if down && !x.lying() && x.posture != Posture::Swim {
+                x.posture = Posture::LieDown;
+            } else if x.lying()
+                && !down
+                && state
+                    .bodies
+                    .get(a)
+                    .is_some_and(|was| we_fight::predicates::has_cond(was, cond::PRONE))
+            {
+                x.posture = Posture::Stand;
+            }
             if dead.contains(a) {
                 x.alive = false;
             }

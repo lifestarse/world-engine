@@ -392,7 +392,7 @@ impl<S: EventStore> Engine<S> {
                                     run.busy.insert(a, r.verb.clone());
                                 }
                                 // A call without words of his own is a cry for help.
-                                if r.done && say.is_none() && r.verb == "talk.call" {
+                                if r.done && say.is_none() && r.verb == crate::observe::CALL_CLASS {
                                     let act = SpeechAct::Request;
                                     let line = SpeechText(stage::act_line(act).to_string());
                                     say = Some((line, Volume::Shout, act));

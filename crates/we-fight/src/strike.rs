@@ -399,6 +399,22 @@ pub fn strike(
 /// its reach, by (reaction, dice), each spending one reaction. An enemy whose reach or turn budget is unknown is
 /// a gap event and does not strike; one with no distance to the leaver is not on the arena.
 pub fn free_strikes(cx: &Cx, st: &FightState, leaver: ActorId, b: &mut Budgets) -> Vec<Ev> {
+    free_strikes_on_way(cx, st, leaver, None, b)
+}
+
+/// \[NEW\] `free_strikes` at one who goes to `to`: only by those whose reach he leaves with it. Who stays within it has not
+/// turned away from them. None = he is gone.
+pub fn free_strikes_on_way(
+    cx: &Cx,
+    st: &FightState,
+    leaver: ActorId,
+    to: Option<we_core::geo::Xy>,
+    b: &mut Budgets,
+) -> Vec<Ev> {
+    let gone = |e: ActorId, r: f64| match (to, pos(st, e)) {
+        (Some(to), Some(q)) => to.dist(q) > r + 1e-9,
+        _ => true,
+    };
     let mut out = Vec::new();
     let mut who = Vec::new();
     for e in enemies(st, leaver) {
@@ -409,7 +425,7 @@ pub fn free_strikes(cx: &Cx, st: &FightState, leaver: ActorId, b: &mut Budgets) 
             continue;
         };
         match melee_reach(cx, st, e) {
-            Known::Value(r) if d <= r + 1e-9 => who.push(e),
+            Known::Value(r) if d <= r + 1e-9 && gone(e, r) => who.push(e),
             Known::Value(_) => {}
             Known::Gap(g) => out.push(gap_ev(cx, &g, Some(e))),
         }

@@ -54,6 +54,9 @@ pub struct FightCtx<'a> {
     /// Moment length, s (C5: never assumed; usually 'ports.step_seconds(SceneKind::Fight)').
     pub step_s: f64,
     pub percepts: Option<Percepts<'a>>,
+    /// \[NEW\] Side of the square a fight between walls has, m, its corner at 0,0; None = open ground, where nothing
+    /// stops who goes.
+    pub walls_m: Option<f64>,
     pub params: FightParams,
 }
 
@@ -63,6 +66,7 @@ impl<'a> FightCtx<'a> {
             rng,
             step_s,
             percepts: None,
+            walls_m: None,
             params: FightParams::default(),
         }
     }

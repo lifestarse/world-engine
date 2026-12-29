@@ -224,6 +224,10 @@ impl<S: EventStore> Engine<S> {
                 next = t;
             }
         }
+        // Who is busy while he bleeds is looked at every minute, like who lies unconscious.
+        if !self.bleeding_while_busy().is_empty() {
+            next = next.min(Instant::at_minute(now.minute().0 + 1));
+        }
         for s in self.sessions.values() {
             if let Some(t) = s.defer_until {
                 if t > now && t < next {

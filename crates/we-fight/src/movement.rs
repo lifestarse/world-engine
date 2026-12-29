@@ -7,8 +7,8 @@ use crate::defense::gap_ev;
 use crate::ops::{apply, Ev, Op};
 use crate::options::in_water;
 use crate::predicates::*;
-use crate::strike::{able_notices, free_strikes};
-use crate::turns::{move_budget, spend_move, Budgets};
+use crate::strike::{able_notices, free_strikes_on_way, strike};
+use crate::turns::{budget, move_budget, spend_move, Budgets};
 use serde_json::json;
 use std::collections::BTreeMap;
 use we_contracts::actions::TargetRef;
@@ -76,9 +76,72 @@ fn after_escape_rule(
     }
 }
 
-/// Run free strikes against a leaver and return (events, state after them, leaver still able).
-fn leave(cx: &Cx, st: &FightState, who: ActorId, b: &mut Budgets) -> (Vec<Ev>, FightState, bool) {
-    let mut evs = free_strikes(cx, st, who, b);
+/// Directions a man between walls looks for a way out in. // [NEW] numerical, not a rate
+const WAYS: u32 = 16;
+
+/// \[NEW\] Where one who runs or walks `l` metres from `from` comes to: straight away on open ground; between walls
+/// along the way that takes him farthest from that enemy and past no other body. None = cornered: no way brings him
+/// even the width of a body farther off.
+pub fn way_from(cx: &Cx, st: &FightState, who: ActorId, from: ActorId, l: f64) -> Option<Xy> {
+    let (p0, pe) = (pos(st, who)?, pos(st, from)?);
+    let (ux, uy) = unit(pe, p0);
+    let straight = Xy::new(p0.x + ux * l, p0.y + uy * l);
+    let Some(side) = cx.ctx.walls_m else {
+        return (l > 0.0).then_some(straight);
+    };
+    let inside = |p: Xy| Xy::new(p.x.max(0.0).min(side), p.y.max(0.0).min(side));
+    let r = st.arena.body_r_m.unwrap_or(0.0);
+    let bodies: Vec<Xy> = st
+        .bodies
+        .keys()
+        .filter(|a| **a != who)
+        .filter_map(|a| pos(st, *a))
+        .collect();
+    let free = |to: Xy| {
+        bodies
+            .iter()
+            .all(|q| seg_dist(*q, p0, to) >= (2.0 * r).min(p0.dist(*q)) - 1e-9)
+    };
+    let around = (0..WAYS).map(|i| {
+        let t = 2.0 * std::f64::consts::PI * f64::from(i) / f64::from(WAYS);
+        Xy::new(
+            p0.x + l * we_core::math::cos(t),
+            p0.y + l * we_core::math::sin(t),
+        )
+    });
+    let mut best: Option<(f64, Xy)> = None;
+    for to in std::iter::once(straight).chain(around).map(inside) {
+        let d = to.dist(pe);
+        if d > p0.dist(pe) + r.max(1e-9) && free(to) && best.is_none_or(|(b, _)| d > b + 1e-9) {
+            best = Some((d, to));
+        }
+    }
+    best.map(|(_, to)| to)
+}
+
+/// \[NEW\] Nowhere to flee to: walls or bodies are in every way. On open ground, or with an exit, nobody is cornered.
+pub fn cornered(cx: &Cx, st: &FightState, who: ActorId) -> bool {
+    if cx.ctx.walls_m.is_none() || nearest_exit(cx, st, who).is_some() {
+        return false;
+    }
+    let Some(e) = crate::defense::nearest_enemy(cx, st, who, "flee_from") else {
+        return false;
+    };
+    match move_budget(cx, st, &mut Budgets::new(), who, MoveMode::Run) {
+        Known::Value(l) => way_from(cx, st, who, e, l).is_none(),
+        Known::Gap(_) => false,
+    }
+}
+
+/// Run free strikes against a leaver on his way to `to` and return (events, state after them, leaver still able).
+fn leave(
+    cx: &Cx,
+    st: &FightState,
+    who: ActorId,
+    to: Option<Xy>,
+    b: &mut Budgets,
+) -> (Vec<Ev>, FightState, bool) {
+    let mut evs = free_strikes_on_way(cx, st, who, to, b);
     let mut cur = st.clone();
     for e in &evs {
         apply(&mut cur, &e.ops, cx.p);
@@ -133,7 +196,8 @@ pub fn withdraw(
     chasers: &[ActorId],
     key: &str,
 ) -> Vec<Ev> {
-    let (mut out, cur, ok) = leave(cx, st, who, b);
+    let goal = st.arena.places.get(&place).map(|pl| pl.pos);
+    let (mut out, cur, ok) = leave(cx, st, who, goal, b);
     if !ok {
         return out;
     }
@@ -213,47 +277,60 @@ pub fn flee(
     if let Some(z) = place.or_else(|| nearest_exit(cx, st, who)) {
         return withdraw(cx, st, who, z, MoveMode::Run, b, chasers, "flee");
     }
-    let (mut out, cur, ok) = leave(cx, st, who, b);
-    if !ok {
-        return out;
-    }
-    let Some(e) = crate::defense::nearest_enemy(cx, &cur, who, "flee_from") else {
-        after_escape_rule(cx, &cur, who, chasers, "flee", &mut out);
+    let Some(e) = crate::defense::nearest_enemy(cx, st, who, "flee_from") else {
+        let mut out = Vec::new();
+        after_escape_rule(cx, st, who, chasers, "flee", &mut out);
         return out;
     };
-    away(cx, &cur, who, e, MoveMode::Run, b, chasers, "flee", out)
+    away(cx, st, who, e, MoveMode::Run, b, chasers, "flee")
 }
 
 #[allow(clippy::too_many_arguments)]
 fn away(
     cx: &Cx,
-    cur: &FightState,
+    st: &FightState,
     who: ActorId,
     from: ActorId,
     mode: MoveMode,
     b: &mut Budgets,
     chasers: &[ActorId],
     key: &str,
-    mut out: Vec<Ev>,
 ) -> Vec<Ev> {
-    let (Some(p0), Some(pe)) = (pos(cur, who), pos(cur, from)) else {
-        out.push(gap_ev(
+    if pos(st, who).is_none() || pos(st, from).is_none() {
+        return vec![gap_ev(
             cx,
             &Gap::new("fight.position").about(who),
             Some(who),
-        ));
-        return out;
+        )];
+    }
+    let l = match move_budget(cx, st, b, who, mode) {
+        Known::Value(l) => l,
+        Known::Gap(g) => return vec![gap_ev(cx, &g, Some(who))],
     };
-    let l = match move_budget(cx, cur, b, who, mode) {
+    // Who cannot get away does not turn his back either.
+    let Some(to) = way_from(cx, st, who, from, l) else {
+        return vec![Ev::new(Code::NoOption, cx.m)
+            .actor(who)
+            .data(json!({"key": "leave", "why": "cornered"}))];
+    };
+    let (mut out, cur, ok) = leave(cx, st, who, Some(to), b);
+    if !ok {
+        return out;
+    }
+    // A wound on the way makes the legs slower.
+    let l = match move_budget(cx, &cur, b, who, mode) {
         Known::Value(l) => l,
         Known::Gap(g) => {
             out.push(gap_ev(cx, &g, Some(who)));
             return out;
         }
     };
-    let (ux, uy) = unit(pe, p0);
-    let to = Xy::new(p0.x + ux * l, p0.y + uy * l);
-    spend_move(cx, cur, b, who, l);
+    let Some(p0) = pos(&cur, who) else {
+        return out;
+    };
+    let to = toward(p0, to, l);
+    let l = p0.dist(to);
+    spend_move(cx, &cur, b, who, l);
     let snd = if mode == MoveMode::Walk {
         Sound::Steps
     } else {
@@ -283,24 +360,11 @@ pub fn retreat(
     b: &mut Budgets,
     chasers: &[ActorId],
 ) -> Vec<Ev> {
-    let (out, cur, ok) = leave(cx, st, who, b);
-    if !ok {
-        return out;
-    }
-    away(
-        cx,
-        &cur,
-        who,
-        enemy,
-        MoveMode::Walk,
-        b,
-        chasers,
-        "retreat",
-        out,
-    )
+    away(cx, st, who, enemy, MoveMode::Walk, b, chasers, "retreat")
 }
 
-/// Approach an enemy: stop at 2 body radii (else arm reach).
+/// Approach an enemy: stop where the weapon in hand reaches him, but not nearer than 2 body radii. An enemy on his guard
+/// who reaches farther strikes at who comes in.
 pub fn approach(
     cx: &Cx,
     st: &FightState,
@@ -310,7 +374,7 @@ pub fn approach(
 ) -> Vec<Ev> {
     let m = cx.m;
     let stop = match st.arena.body_r_m {
-        Some(r) => 2.0 * r,
+        Some(r) => (2.0 * r).max(melee_reach(cx, st, who).value().unwrap_or(0.0)),
         None => match arm_reach(cx, st, who) {
             Known::Value(r) => r,
             Known::Gap(g) => return vec![gap_ev(cx, &g, Some(who))],
@@ -321,10 +385,16 @@ pub fn approach(
         Known::Gap(g) => return vec![gap_ev(cx, &g, Some(who))],
     };
     if d <= stop + 1e-12 {
-        return vec![Ev::new(Code::NoOption, m)
+        // The other came to him in the same moment: they stand face to face, as he wanted.
+        let face = pos(st, who)
+            .zip(pos(st, enemy))
+            .and_then(|(a, b)| a.bearing_to(b))
+            .unwrap_or_else(|| facing(st, who));
+        return vec![Ev::new(Code::Approach, m)
             .actor(who)
             .on(enemy)
-            .data(json!({"key": "approach", "why": "adjacent"}))];
+            .data(json!({"moved_m": 0.0, "left_m": 0.0}))
+            .op(Op::Facing(who, face))];
     }
     let l = match move_budget(cx, st, b, who, MoveMode::Run) {
         Known::Value(l) => l,
@@ -341,13 +411,50 @@ pub fn approach(
     let to = toward(p0, pe, walk);
     spend_move(cx, st, b, who, walk);
     let face = to.bearing_to(pe).unwrap_or_else(|| facing(st, who));
-    vec![Ev::new(Code::Approach, m)
+    let mut out = vec![Ev::new(Code::Approach, m)
         .actor(who)
         .on(enemy)
         .sound(Some(Sound::Running))
         .data(json!({"moved_m": walk, "left_m": d - stop - walk}))
         .op(Op::Pos(who, to))
-        .op(Op::Facing(who, face))]
+        .op(Op::Facing(who, face))];
+    let mut cur = st.clone();
+    for e in &out {
+        apply(&mut cur, &e.ops, cx.p);
+    }
+    let on_guard: Vec<ActorId> = enemies(st, who)
+        .into_iter()
+        .filter(|e| {
+            st.has_status(*e, FightStatus::Holding) && able(cx, st, *e) && !out_of_it(st, *e)
+        })
+        .filter(|e| {
+            let Some(r) = melee_reach(cx, st, *e).value() else {
+                return false;
+            };
+            let far = |s: &FightState| dist(cx, s, *e, who).value();
+            r > stop + 1e-9
+                && far(st).is_some_and(|d| d > r + 1e-9)
+                && far(&cur).is_some_and(|d| d <= r + 1e-9)
+                && able_notices(cx, st, *e, who, false, None).value() == Some(true)
+        })
+        .collect();
+    for e in order(cx, st, on_guard, "on_guard") {
+        if !able(cx, &cur, who) {
+            break;
+        }
+        let ready = match budget(cx, st, b, e) {
+            Known::Value(t) => cx.p.spend(t, TurnSpend::Reaction, 1.0),
+            Known::Gap(_) => false,
+        };
+        if ready {
+            let evs = strike(cx, &cur, e, who, b, false);
+            for x in &evs {
+                apply(&mut cur, &x.ops, cx.p);
+            }
+            out.extend(evs);
+        }
+    }
+    out
 }
 
 /// Distance from a point to a segment.

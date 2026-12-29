@@ -431,6 +431,28 @@ pub fn pass(s: &mut Scene) -> Percepts {
         }
         out.insert(me.id, list);
     }
+    // The clash of a fight reaches a sleeper like any other sound.
+    for me in actors
+        .iter()
+        .filter(|a| a.alive && a.asleep && !a.unconscious)
+    {
+        let Some(p) = me.pos else { continue };
+        let Some(db) = battle_db_at(&s.perception.bg_sources, p, absorption_db_m(s)) else {
+            continue;
+        };
+        let clash = Percept {
+            src: PerceptSource::Transient(0),
+            level: PerceptLevel::Hearing(sound::hear_level(db, AMBIENT_DB, 0.0, false)),
+            bearing: we_contracts::scales::BearingKey::Near,
+            what: vec![],
+            traits: vec![],
+            flags: vec![],
+            strength: 1.0,
+            dist_m: None,
+            place: None,
+        };
+        at_sleepers.push((me.id, clash, db, AMBIENT_DB, false));
+    }
     for (me, mut pc, level_db, bg, words) in at_sleepers {
         if !level_db.is_finite() || !crate::body::wake_check(s, me, level_db, Some(bg), words) {
             continue;

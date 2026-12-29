@@ -681,6 +681,60 @@ impl<S: EventStore> Engine<S> {
         moved
     }
 
+    /// \[NEW\] The controlled people who are busy outside a scene while blood runs out of them, or who lie senseless in
+    /// the middle of it: their bodies are not left to the next daily step.
+    pub(crate) fn bleeding_while_busy(&self) -> Vec<PersonId> {
+        let now = self.st.now.minute().0;
+        self.sessions
+            .values()
+            .filter(|s| !s.by_npc() && !s.died)
+            .filter(|s| {
+                self.st.people.get(s.person).is_some_and(|p| {
+                    p.core.alive
+                        && p.scene_held.is_none()
+                        && !p.on_road()
+                        && p.plan.busy_until > now
+                        && p.body
+                            .as_ref()
+                            .is_some_and(|b| b.bleeds() || !b.vit.conscious())
+                })
+            })
+            .map(|s| s.person)
+            .collect()
+    }
+
+    /// \[NEW\] Lives the minutes of `bleeding_while_busy` to the clock. Who feels himself sink into a deeper shock, or falls
+    /// senseless, does not go on with what he does: he is asked again, or when he comes to. True when anybody was.
+    fn watch_the_bleeding(&mut self) -> bool {
+        let now = self.st.now;
+        let mut broken = false;
+        for pid in self.bleeding_while_busy() {
+            let feels = |e: &Self| {
+                e.st.people
+                    .get(pid)
+                    .and_then(|p| p.body.as_ref())
+                    .map(|b| (b.blood.shock_told, b.vit.conscious(), b.asleep()))
+            };
+            let before = feels(self);
+            self.catch_up(pid, now);
+            let (Some((was, _, _)), Some((is, conscious, asleep))) = (before, feels(self)) else {
+                continue;
+            };
+            if conscious && (asleep || is <= was) {
+                continue;
+            }
+            if let Some(p) = self.st.people.get_mut(pid).filter(|p| p.core.alive) {
+                let old = std::mem::replace(&mut p.plan.busy_until, now.minute().0);
+                self.st.schedule_wake(pid, Some(old));
+                broken = true;
+            }
+            for s in self.sessions.values_mut().filter(|s| s.person == pid) {
+                s.waiting = false;
+            }
+        }
+        broken
+    }
+
     /// Brings one body outside scenes to the clock; true when anything of him changed.
     fn body_to_clock(&mut self, pid: PersonId) -> bool {
         let now = self.st.now;
@@ -804,6 +858,7 @@ impl<S: EventStore> Engine<S> {
         for _ in 0..SETTLE_PASSES {
             let mut progress = self.run_scenes()?;
             progress |= self.restore_deferred();
+            progress |= self.watch_the_bleeding();
             progress |= self.bodies_to_clock();
             if !progress {
                 break;

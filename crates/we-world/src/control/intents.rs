@@ -104,8 +104,7 @@ impl<S: EventStore> Engine<S> {
             }
         }
         // A call without words of his own is a cry for help, as in a scene.
-        let calls =
-            matches!(&kind, MenuKind::Free { frame } if frame.class.as_str() == "talk.call");
+        let calls = matches!(&kind, MenuKind::Free { frame } if frame.class.as_str() == crate::observe::CALL_CLASS);
         let say = say.or_else(|| {
             let act = we_contracts::scales::SpeechAct::Request;
             let line = SpeechText(crate::stage::act_line(act).to_string());

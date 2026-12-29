@@ -413,6 +413,23 @@ fn seat(st: &mut FightState, a: &crate::scene::SceneActor, minute: i64) -> Optio
     Some(())
 }
 
+/// \[NEW\] Who lies or sleeps as he comes into a fight is down in it. A sleeper lies, whatever posture his body was last
+/// told of.
+fn lay_down(a: &mut crate::scene::SceneActor) {
+    if a.asleep && a.posture == Posture::Stand {
+        a.posture = Posture::LieUp;
+    }
+    if a.lying() {
+        a.sheet.conditions.insert(
+            we_fight::ops::ck(cond::PRONE),
+            SheetCondition {
+                level: 1,
+                until_s: None,
+            },
+        );
+    }
+}
+
 /// \[NEW\] Puts an actor of the scene into the fight that is going on; those already fighting keep their state.
 /// False: no fight, or he has no place or no side.
 pub fn join_fight(s: &mut Scene, who: ActorId) -> bool {
@@ -420,6 +437,9 @@ pub fn join_fight(s: &mut Scene, who: ActorId) -> bool {
         return false;
     };
     let minute = s.minute;
+    if let Some(a) = s.actors.get_mut(&who) {
+        lay_down(a);
+    }
     let seated = s
         .actors
         .get(&who)
@@ -477,6 +497,9 @@ pub fn open_fight(s: &mut Scene) -> bool {
         time_s: s.seconds,
     };
     note_no_env(s);
+    for a in s.actors.values_mut().filter(|a| a.side.is_some()) {
+        lay_down(a);
+    }
     for a in s.actors.values().filter(|a| a.alive && a.pos.is_some()) {
         seat(&mut st, a, s.minute);
     }

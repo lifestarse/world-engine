@@ -267,6 +267,12 @@ impl ScenePorts {
             .filter_map(|a| a.pos.map(|p| (a.id, crate::fire::flame_lux_at(s, p))))
             .filter(|(_, l)| *l > 0.0)
             .collect();
+        kernel.still = s
+            .actors
+            .values()
+            .filter(|a| a.asleep || a.unconscious)
+            .map(|a| a.id)
+            .collect();
         // the dark hinders each by his own eyes
         if let Some(lux) = s.lux() {
             for a in s.actors.values() {

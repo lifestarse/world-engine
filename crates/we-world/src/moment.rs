@@ -299,6 +299,7 @@ pub fn driven_out(cause: &str) -> Told {
         "shock" => ("collapsed", Some(RefuseReason::BodyDown), Some("lie")),
         "unconscious" => ("senseless", Some(RefuseReason::BodyDown), Some("lie")),
         "fell" => ("fell", Some(RefuseReason::BodyDown), None),
+        "cornered" => ("no_way_out", Some(RefuseReason::PlaceNoRoad), None),
         "not_able" => ("body_gave_out", Some(RefuseReason::BodyDown), None),
         _ => ("prevented", None, None),
     };
@@ -788,20 +789,29 @@ pub fn swim_of_verb(v: &str) -> Option<SwimMode> {
 /// MET of a verb or fight key (w3 3.12.3 exertion.met_of, Ainsworth Compendium via the we-body
 /// Activity table). Unknown verb -> None: the body assumes rest, never a guess.
 pub fn met_of_verb(v: &str) -> Option<f64> {
+    // Who only stands on his guard does no more than the fight itself counts for it.
+    if matches!(v, "hold" | "cover" | "signal" | "surrender") {
+        return Some(we_fight::ctx::FightParams::default().met_guard);
+    }
     let a = match v {
         "sit" | "be_silent" => Activity::Sit,
-        "freeze" | "look_around" | "order" | "hearten" | "intimidate" | "incite" | "talk.call" => {
-            Activity::Stand
-        }
+        "freeze"
+        | "look_around"
+        | "order"
+        | "hearten"
+        | "intimidate"
+        | "incite"
+        | crate::observe::CALL_CLASS => Activity::Stand,
         "lie" | "sleep" => Activity::Lie,
         "stand" | "rise" | "stand_up" | "wait" | "look" | "listen" | "speak" | "say" => {
             Activity::Stand
         }
         "go" | "walk" | "leave" | "approach" | "withdraw" | "step" => Activity::Walk,
         "run" | "flee" | "chase" => Activity::Dash,
-        "strike" | "grab" | "push" | "wrest" | "keep" | "hold" | "breach" | "shove" | "press"
-        | "escape" => Activity::Fight,
-        "cover" | "parry" | "dodge" | "retreat" | "surrender" | "signal" => Activity::FightSlow,
+        "strike" | "grab" | "push" | "wrest" | "keep" | "breach" | "shove" | "press" | "escape" => {
+            Activity::Fight
+        }
+        "parry" | "dodge" | "retreat" => Activity::FightSlow,
         "drag" | "tow_to_shore" => Activity::Drag,
         "swim" | "dive" => Activity::SwimLeisure,
         "tread" | "hold_on_water" | "float" => Activity::Tread,
