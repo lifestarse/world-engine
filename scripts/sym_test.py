@@ -5,7 +5,7 @@ import json, os, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 T = tempfile.mkdtemp(prefix="symtest")
-ENV = dict(os.environ, WE_SYM_BOOKS=T + "/books", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+ENV = dict(os.environ, WE_SYM_BRANCHES="main,other", WE_SYM_BOOKS=T + "/books", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
 A, B, bad = T + "/a", T + "/b", 0
 AREA = """/// Area of a triangle by its three sides, by the formula of Heron.
 pub fn triangle_area(a: f64, b: f64, c: f64) -> f64 {
@@ -95,6 +95,12 @@ try:
     case("what another branch just wrote is seen", write(B, "crates/one/src/pay.rs", OTHER.replace("wages", "crew_cost")), "just written")
 
     case("a contract is frozen", write(A, "crates/we-contracts/src/lib.rs", "pub struct New;\n"), "frozen")
+    sym(A, "claim", "contracts", "the test wants a new struct")
+    case("said first, a contract may change", write(A, "crates/we-contracts/src/lib.rs", "pub fn we_contracts() {}\n"), "")
+    sym(A, "release", "contracts")
+    sh(B, "git", "switch", "-qc", "third")
+    case("a third branch is refused", write(B, "crates/one/src/x.rs", "pub fn x1() {}\n"), "There is one branch")
+    sh(B, "git", "switch", "-q", "other")
     case("a shared name wants a booking", write(A, "crates/we-core/src/n.rs", "pub fn norm() {}\n"), "book it first")
     r = sym(A, "claim", "triangle_area2", "area of a triangle by its three sides")
     case("booking what exists is refused", r.stdout, "perhaps it exists")

@@ -2,6 +2,7 @@
 
   search WORDS...            functions and types by meaning (English words, as in the code); also what other live branches just wrote
   claim NAME "INTENT" [--as WHO] [--anyway]   book a new shared function or type before writing it
+  claim contracts "WHY"      open crates/we-contracts for a change
   claims | release NAME      the bookings and who holds which crate | give one back (NAME may be a crate)
   dupes [--new] [--baseline] copies in the tree; --new: only those not listed in scripts/copies.txt, exit 1 if any;
                              --baseline: list the present ones there as a debt
@@ -23,6 +24,8 @@ LIVE = 24 * 3600   # a worktree touched since then is live: its new code counts 
 LEASE = 2 * 3600   # a crate stays with its writer this long after the last write
 CLAIM = 4 * 3600
 KNOWN = 0.45       # a booking whose words are this near to an existing name is asked twice
+# The only branches written on (owner, 2026-12-30): the common one, until main has taken it in, and main.
+ONLY = os.environ.get("WE_SYM_BRANCHES", "main,feat/r16-universe").split(",")
 SHARED = ("we-core", "we-contracts")  # a new public item here is booked first
 VERSION = 2        # raise when parse() changes
 PERM = 64
@@ -381,10 +384,14 @@ def new_shared(ix, changes):
     return out
 
 
-def frozen(wt, path):
-    b = branch(wt)
-    if path.startswith("crates/we-contracts/") and not b.startswith("contract/"):
-        return ["%s: contracts are frozen on %s. A contract changes in its own small contract/* branch, merged first (CLAUDE.md, Layers)" % (path, b)]
+def frozen(ix, path):
+    b = branch(ix.wt)
+    if b not in ONLY:
+        return ["%s: nothing is written on %s. There is one branch: %s (CLAUDE.md, Layers)" % (path, b, ", ".join(ONLY))]
+    if path.startswith("crates/we-contracts/") and not ix.db.execute(
+            "select 1 from claim where name='contracts' and wt=? and at>?", (ix.wt, time.time() - CLAIM)).fetchone():
+        return ["%s: contracts are frozen. Must one change, say so first: scripts/sym claim contracts \"what and why\"; change it with all its callers, "
+                "in a commit of its own, before what needs it (CLAUDE.md, Layers)" % path]
     return []
 
 
@@ -416,7 +423,7 @@ def hook():
     if not rel.startswith(("crates/", "laws/")):
         return 0
     ix = Index(wt)
-    bad = frozen(wt, rel) or lease(ix, rel)
+    bad = frozen(ix, rel) or lease(ix, rel)
     if not bad and rel.endswith(".rs"):
         old = open(path, "rb").read() if os.path.exists(path) else None
         if d["tool_name"] == "Write":
@@ -444,10 +451,12 @@ def commit_check(wt):
     if os.path.exists((git(wt, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD") or b"/none").decode().strip()):
         return 0  # what is merged went through the gate on its own branch
     names = [p for p in (git(wt, "diff", "--cached", "--name-only", "-z", "--diff-filter=AMR", "--", "crates") or b"").decode().split("\0") if p]
-    bad = [x for p in names for x in frozen(wt, p)]
+    if not names:
+        return 0
+    ix = Index(wt)
+    bad = [x for p in names for x in frozen(ix, p)]
     changes = [(p, git(wt, "show", "HEAD:" + p), git(wt, "show", ":" + p)) for p in names if p.endswith(".rs")]
     if changes:
-        ix = Index(wt)
         ix.sync()
         bad += new_copies(ix, changes)
     for b in bad:
@@ -562,7 +571,7 @@ def main(a):
         return 0
     if cmd == "claim":
         who = a.pop(a.index("--as") + 1) if "--as" in a else branch(wt)
-        anyway = "--anyway" in a
+        anyway = "--anyway" in a or "contracts" in a[:1]
         a = [x for x in a if x not in ("--as", "--anyway")]
         if len(a) == 2:
             ix.sync()

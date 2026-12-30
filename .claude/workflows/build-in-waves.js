@@ -28,7 +28,7 @@ const plan = await agent(`${RULES}
 You are the planner; write no code. Task: ${args.task}
 Read what is there. Give: shared = every function, type or constant that two parts would otherwise both write (only what does not exist yet); parts = as few as the work allows, each with the crates it alone writes; contracts = what would have to change in crates/we-contracts.`, { schema: PLAN, label: 'planner' })
 if (!plan) throw new Error('no plan')
-if (plan.contracts.length) return { stopped: 'contracts first: a small contract/* branch of their own, merged before this starts', plan }
+if (plan.contracts.length) return { stopped: 'contracts first: a commit of their own (scripts/sym claim contracts), before this starts', plan }
 
 // Waves by plain code: a part waits for what it needs, and no two of one wave write the same crate.
 const waves = [], finished = new Set()
