@@ -986,13 +986,26 @@ pub fn bring_in(
     lay(st, stall, lot.into_iter().collect());
 }
 
-/// \[NEW\] Whether there is wood to cook so many kcal of a larder with. Only who is driven from outside can lack it: in
-/// all other homes somebody goes for the little that is missing (`burn_for`).
+/// \[NEW\] Whether there is wood to cook so many kcal of a larder with: on the pile or in the store, and where somebody
+/// goes for the little that is missing (`burn_for`), in the woods around. Who is driven from outside goes himself.
 pub(crate) fn has_fuel(st: &WorldState, from: FoodAt, kcal: f64) -> bool {
-    let need = hearth_of(st, from)
-        .filter(|_| driven(st, from))
-        .and_then(|(site, home)| Some((home?, crate::home_goods::cook_fuel_kg(st, site, kcal)?)));
-    need.is_none_or(|(home, kg)| crate::home_goods::fuel_kg(st, home) + 0.001 >= kg)
+    use crate::home_goods as home;
+    let need = site_of(st, from).and_then(|s| Some((s, home::cook_fuel_kg(st, s, kcal)?)));
+    let Some((site, kg)) = need else {
+        return true;
+    };
+    let place = hearth_of(st, from).and_then(|(_, home)| home);
+    let pile = place.map_or(0.0, |p| home::fuel_kg(st, p));
+    let around = if place.is_some() && driven(st, from) {
+        0.0
+    } else {
+        crate::woods::left_kg(st, site).unwrap_or(f64::INFINITY)
+    };
+    let sold = match from {
+        FoodAt::Market(_) => crate::wares::in_store_kg(st, site, home::FIREWOOD),
+        _ => 0.0,
+    };
+    pile + sold + around + 0.001 >= kg
 }
 
 /// The site and the home whose hearth cooks the food of a larder; for a stall there is no home.
@@ -1008,8 +1021,8 @@ fn hearth_of(st: &WorldState, from: FoodAt) -> Option<(SiteId, Option<PlaceId>)>
 }
 
 /// \[NEW\] The wood that cooked so many kcal of a larder or a stall is burnt: off the pile of the home, out of the store of
-/// the settlement for a cookshop. What is missing there is brushwood gathered for this meal. Where no wood is burnt
-/// (gas) nothing happens; a traveller makes a fire of what he finds.
+/// the settlement for a cookshop. What is missing there is brushwood gathered for this meal in the woods around, as far as
+/// there is any. Where no wood is burnt (gas) nothing happens; a traveller makes a fire of what he finds.
 pub(crate) fn burn_for(st: &mut WorldState, from: FoodAt, kcal: f64, at: Instant) {
     use crate::home_goods as home;
     let site = match site_of(st, from) {
@@ -1039,8 +1052,10 @@ pub(crate) fn burn_for(st: &mut WorldState, from: FoodAt, kcal: f64, at: Instant
         }
         _ => {}
     }
-    if let Some(lump) = home::grown_wood(st, left, at).filter(|_| left > NOTHING) {
-        home::to_ash(st, &lump);
+    if left > NOTHING {
+        if let Some(lump) = home::gather(st, site, left, at) {
+            home::to_ash(st, &lump);
+        }
     }
 }
 
@@ -1645,7 +1660,7 @@ pub(crate) fn board(
 /// Cooks what is raw of a dish that comes from a place.
 fn cook_dish(st: &mut WorldState, or: &WorldOracles, from: FoodAt, dish: &mut [Lot], at: Instant) {
     let mut cooked = 0.0;
-    let air = air_of(st, or, from, at);
+    let air = air_of(st, or, from, at).filter(|_| has_fuel(st, from, kcal_of(dish)));
     if let Some(air) = air {
         for lot in dish.iter_mut().filter(|l| !ready(l)) {
             // Where nothing cooks it is eaten as it is.
@@ -1669,6 +1684,9 @@ fn cook_meal(
     let meal = market().meal_kcal;
     let raw = |l: &Lot| !ready(l) && good(l);
     let mut left = (kcal / meal).ceil() * meal;
+    if pools.first().is_some_and(|p| !has_fuel(st, *p, left)) {
+        return Err("no wood for the fire".to_string());
+    }
     let (mut any, mut wrong) = (false, None);
     let mut cooked_kcal = 0.0;
     for pool in pools {

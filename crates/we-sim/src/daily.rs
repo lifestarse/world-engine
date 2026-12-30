@@ -381,7 +381,7 @@ fn strain(
     params: &we_body::params::BodyParams,
 ) -> (f64, f64) {
     use we_body::thermal::{step_thermal, ThermalIn, ThermalState, CHUNK_S};
-    let shift_c = b.profile.pop.heat_shift_c;
+    let shift_c = b.profile.pop.shift_at(env.air_c);
     let mut clothes = b.clothing.clone();
     dress_from(&mut clothes, has, env, met, shift_c, asleep);
     let mut state = ThermalState {
@@ -424,8 +424,10 @@ fn plan_laps(
 ) -> f64 {
     let settle = |lap: &mut Lap<'_>, met: Option<f64>, may_go: bool| {
         let feels = |env: &BodyEnv| strain(b, has, env, met, lap.asleep, params);
-        let shift_c = b.profile.pop.heat_shift_c;
-        let lacks = |env: &BodyEnv| crate::clothes::lacks(has, env, met, shift_c, lap.asleep);
+        let lacks = |env: &BodyEnv| {
+            let shift_c = b.profile.pop.shift_at(env.air_c);
+            crate::clothes::lacks(has, env, met, shift_c, lap.asleep)
+        };
         let here = feels(lap.env);
         let Some(o) = lap.other.filter(|_| may_go) else {
             return here;
@@ -507,7 +509,7 @@ fn plan_laps(
 /// \[NEW\] Steps a body from `from` to `to` in and around its dwelling (w1 7.3: weather in slices of at most
 /// an hour): through the slices of the day (`sky::shelter_slices`), in the cooler of the room and the shade and at the
 /// effort the heat allows (`plan_laps`), dressed out of what he `has` for the air of each
-/// slice as he feels it (`PopulationParams::heat_shift_c` of his species); a span before the first slice (a cursor left behind) is lived in the day's mean room
+/// slice as he feels it (`PopulationParams::shift_at` of his species); a span before the first slice (a cursor left behind) is lived in the day's mean room
 /// `day_env`, and so is the whole span when the day has no slices.
 /// What is in the gut at `from` is the span's intake (the day's meals and drinks, which the body
 /// takes to arrive evenly over a step): it is released to the gut slice by slice in proportion to
@@ -600,7 +602,7 @@ pub(crate) fn step_sheltered<'e>(
             has,
             lap.env,
             lap.met,
-            b.profile.pop.heat_shift_c,
+            b.profile.pop.shift_at(lap.env.air_c),
             lap.asleep,
         );
         let act = BodyAction {
@@ -641,11 +643,7 @@ pub fn lived_days(
         local_min: 0.0,
     };
     let seed = we_core::id::WorldSeed(0);
-    let pop = we_body::profile::PopulationParams {
-        mass_k: kind.mass_k,
-        heat_shift_c: kind.heat_shift_c,
-        ..Default::default()
-    };
+    let pop = kind.body_of_kind();
     let mut people = Vec::new();
     for (i, age) in LIVABLE_AGES_Y.into_iter().enumerate() {
         let pid = PersonId(i as u64);
@@ -682,8 +680,8 @@ pub fn lived_days(
     for lived in 0..days {
         let at = from.saturating_add(day * (i64::from(lived) + 1));
         let start = at.saturating_add(-day);
-        let env = crate::sky::shelter_at(or, lat, lon, day, at, kind.fire)?;
-        let slices = crate::sky::shelter_slices(or, lat, lon, day, start, at, kind.fire)?;
+        let env = crate::sky::shelter_at(or, lat, lon, day, at, kind.warmth())?;
+        let slices = crate::sky::shelter_slices(or, lat, lon, day, start, at, kind.warmth())?;
         for b in &mut people {
             let mut sink = Vec::new();
             ration(b, &or.cfg, &or.body, day_min, None, None, day_min);

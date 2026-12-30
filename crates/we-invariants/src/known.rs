@@ -45,7 +45,7 @@ pub const KNOWN: &[Known] = &[
     },
     Known {
         flow: "wood: world > hearth",
-        reason: "a home burns its own pile; only the brushwood that is missing for a fire comes out of Sink::Grown, and no forest has less for it",
+        reason: "a home burns its own pile; the brushwood that is missing for a fire comes out of the woods of the site (we_sim::woods), which this flow does not see",
     },
 ];
 

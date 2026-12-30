@@ -9,6 +9,9 @@ use we_contracts::animals::animals;
 use we_core::id::{SiteId, WorldSeed};
 use we_core::math;
 
+/// Standard days of a standard year.
+pub(crate) const YEAR_DAYS: f64 =
+    (we_core::time::STD_YEAR_MIN / we_core::time::STD_DAY_MINUTES) as f64;
 /// Samples along each side of the square of country looked at (street level, s10 4.2).
 const SAMPLES: u32 = 41;
 /// People from which on a settlement is a town: no eaters of others live around it (s10 4.2).
@@ -140,6 +143,33 @@ pub struct WildSite {
     /// \[NEW\] Mean yearly temperature that sizes these animals, C.
     #[serde(default)]
     pub t_c: f64,
+    /// \[NEW\] The land the people of the site live on, km2: that of its cell of the planet, as far as the country around
+    /// is no water. 0 = not known.
+    #[serde(default)]
+    pub land_km2: f64,
+}
+
+impl WildSite {
+    /// \[NEW\] What grows on that land in a standard day, kg of dry matter. None = not known.
+    pub fn grows_kg_day(&self) -> Option<f64> {
+        let g_m2_year = self.eco?.rich_land * NPP_EARTH;
+        let kg = g_m2_year * 1.0e3 * self.land_km2 / YEAR_DAYS;
+        (kg.is_finite() && self.land_km2 > 0.0).then_some(kg.max(0.0))
+    }
+}
+
+/// \[NEW\] Reads the life of the country around a site into its row, once. It follows from the planet alone, so when it is
+/// read changes nothing. False: there is no planet model.
+pub fn read(st: &mut WorldState, or: &WorldOracles, site: SiteId) -> SimResult<bool> {
+    if st.site(site)?.wild.is_some() {
+        return Ok(true);
+    }
+    let wild = wild_site(st, or, site)?;
+    let known = wild.is_some();
+    if let Some(s) = st.sites.get_mut(site) {
+        s.wild = wild;
+    }
+    Ok(known)
 }
 
 /// Biome of the country of a planet biome (same code order, s03 records).
@@ -244,6 +274,12 @@ pub fn wild_site(st: &WorldState, or: &WorldOracles, site: SiteId) -> SimResult<
             SAMPLES,
         )
         .map_err(|e| bad("ground.refine", e.to_string()))?;
+    let all = r.samples.iter().flatten().count().max(1);
+    let dry = r.samples.iter().flatten().filter(|x| x.s.land).count();
+    // The cells of a planet are about as large as each other.
+    let cells = planet.n_cells().max(1);
+    let area = |i: usize| planet.cell(i as u32).map_or(0.0, |c| c.area_km2);
+    let cell_km2 = (0..cells).map(area).sum::<f64>() / cells as f64;
     let mut counts: BTreeMap<PatchBiome, usize> = BTreeMap::new();
     for x in r.samples.iter().flatten().filter(|x| x.s.land) {
         *counts.entry(biome_of(x.s.biome)).or_default() += 1;
@@ -276,6 +312,7 @@ pub fn wild_site(st: &WorldState, or: &WorldOracles, site: SiteId) -> SimResult<
         biome,
         kg,
         t_c,
+        land_km2: cell_km2 * dry as f64 / all as f64,
     }))
 }
 

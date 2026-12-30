@@ -6,7 +6,6 @@ use crate::effects::apply_effects;
 use crate::events::SimEvent;
 use crate::household::{pay_from_purse, pooled_econ, purse_head};
 use crate::oracles::WorldOracles;
-use crate::sky::HEARTH_C;
 use crate::state::{ControlKind, WorldState};
 use crate::{hazards, wares};
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,6 +30,8 @@ pub const FIREWOOD: &str = "firewood";
 const MINERAL: &str = "bone_mineral";
 /// A pile lasts so many local days of the season: longer than the month nobody lives day by day \[unverified\].
 const PILE_DAYS: f64 = 40.0;
+/// Wood for the meals of so many local days nobody burns for warmth \[unverified\].
+const COOK_KEPT_DAYS: f64 = 2.0;
 /// A grown person gathers wood so long in 24 h, s; twice as long when the pile is half gone \[unverified\].
 const GATHER_S: f64 = 7200.0;
 /// Fallen wood one brings home in an hour, kg: that of the act of gathering brushwood (land_forage.json).
@@ -160,7 +161,13 @@ pub(crate) fn to_ash(st: &mut WorldState, lump: &Lump) {
     st.matter_out.out(Sink::Air, &air);
 }
 
-/// Wood out of the woods around, booked.
+/// Wood out of the woods around a site: as much as stands there, at most so much.
+pub(crate) fn gather(st: &mut WorldState, site: SiteId, kg: f64, at: Instant) -> Option<Lump> {
+    let got = crate::woods::fell(st, site, kg);
+    grown_wood(st, got, at).filter(|_| got > 0.0)
+}
+
+/// Wood that was felled already (`woods::fell`) becomes matter, booked.
 pub(crate) fn grown_wood(st: &mut WorldState, kg: f64, at: Instant) -> Option<Lump> {
     let lump = Lump::of_spec(FIREWOOD, kg, None, at)?;
     st.matter_out.came(Sink::Grown, &lump.stuff);
@@ -204,6 +211,19 @@ pub(crate) fn cook_fuel_kg(st: &WorldState, site: SiteId, kcal: f64) -> Option<f
 /// Meals of a person in 24 h.
 const MEALS: f64 = 3.0;
 
+/// Firewood that cooks the meals of so many people for a local day of a site, kg. None = no wood is burnt here.
+fn cook_day_kg(st: &WorldState, site: SiteId, people: usize) -> Option<f64> {
+    let s = st.sites.get(site)?;
+    let cook = COOK_J_PERSON_DAY * (s.local_day.len.as_seconds_f64() / NEEDS_DAY_S) * people as f64;
+    firewood_for_heat_kg(cook, cook_eff(hearth_kind(s.tech)?)).ok()
+}
+
+/// What a home of so many people burns for warmth of its pile at most, kg: the wood of the next meals stays.
+pub(crate) fn spare_fuel_kg(st: &WorldState, site: SiteId, home: PlaceId, people: usize) -> f64 {
+    let kept = cook_day_kg(st, site, people).unwrap_or(0.0) * COOK_KEPT_DAYS;
+    (fuel_kg(st, home) - kept).max(0.0)
+}
+
 /// Firewood a home needs for a local day at the air of its season, kg: for warmth and for cooking. The season is told
 /// by the day itself and by how cold it gets here: who has a mild autumn still lays in for the winter. None = no hearth.
 fn need_day_kg(
@@ -215,10 +235,8 @@ fn need_day_kg(
     at: Instant,
 ) -> Option<f64> {
     let s = st.sites.get(site)?;
-    let hearth = hearth_kind(s.tech)?;
     let day_s = s.local_day.len.as_seconds_f64();
-    let cook = COOK_J_PERSON_DAY * (day_s / NEEDS_DAY_S) * people as f64;
-    let cook = firewood_for_heat_kg(cook, cook_eff(hearth)).ok()?;
+    let cook = cook_day_kg(st, site, people)?;
     let today = crate::sky::day_air(or, s.lat, s.lon, s.day_min(), at);
     let cold = s.hazard_site.as_ref().map(|h| h.t_cold_c);
     let air = match (today, cold) {
@@ -228,7 +246,7 @@ fn need_day_kg(
     let warm = air
         .zip(crate::air::home_heat(st, or, site, home))
         .and_then(|(air, h)| {
-            let heat = heat_need_j(h.loss_w_k, HEARTH_C, air, day_s).ok()?;
+            let heat = heat_need_j(h.loss_w_k, h.keep_c, air, day_s).ok()?;
             firewood_for_heat_kg(heat, h.share).ok()
         })
         .unwrap_or(0.0);
@@ -412,6 +430,13 @@ pub(crate) fn bring_home(
     true
 }
 
+/// `woods::grow`; what it does not know is told in the log.
+pub(crate) fn grow_woods(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant) {
+    if let Err(e) = crate::woods::grow(st, or, site, at) {
+        let _ = st.gap("sim.woods", format!("{site:?}: {e}"));
+    }
+}
+
 /// The homes of new households (`PlanExt::furnish`) get what a household has, and the pile of their season: the
 /// matter comes out of the stores of the country. Once for a household; what lies there already is not laid twice.
 pub fn furnish_new(st: &mut WorldState, or: &WorldOracles, at: Instant) {
@@ -423,6 +448,7 @@ pub fn furnish_new(st: &mut WorldState, or: &WorldOracles, at: Instant) {
         .collect();
     let sites: BTreeSet<SiteId> = new.iter().map(|n| n.1).collect();
     for site in sites {
+        grow_woods(st, or, site, at);
         let homes = homes(st, site);
         let (have, wood) = lying(st, &homes);
         heap_up(st, &wood, at);
@@ -452,7 +478,7 @@ pub fn furnish_new(st: &mut WorldState, or: &WorldOracles, at: Instant) {
                 let need = need_day_kg(st, or, site, *home, people.len(), at).unwrap_or(0.0);
                 let lack = need * PILE_DAYS - fuel_kg(st, *home);
                 if let Some(lump) = Some(lack).filter(|k| *k > 0.0) {
-                    if let Some(lump) = grown_wood(st, lump, at) {
+                    if let Some(lump) = gather(st, site, lump, at) {
                         give_fuel(st, *home, owner, lump, at);
                     }
                 }
@@ -574,7 +600,7 @@ fn lay_in_wood(
     let owner = Some(ActorId::Person(head));
     let kg = (hours * GATHER_KG_H).min(goal - have);
     if let Some(lump) = Some(kg).filter(|k| *k > 0.0) {
-        if let Some(lump) = grown_wood(st, lump, at) {
+        if let Some(lump) = gather(st, site, lump, at) {
             give_fuel(st, home, owner, lump, at);
         }
     }

@@ -296,9 +296,13 @@ fn road_air(
         .get(j.from)
         .map_or(Span::minutes(day_min.round() as i64), |s| s.local_day.len);
     // Along a road there is wood, where a flame lives at all.
-    let fire = crate::fires::makes_fire(st, or, j.from);
+    let who = st.people.get(pid).and_then(|p| p.core.species);
+    let warm = crate::sky::RoomWarmth {
+        fire: crate::fires::makes_fire(st, or, j.from),
+        ..crate::life::kind_or_human(or, who).warmth()
+    };
     let since = t.saturating_add(-len);
-    let mut slices = match crate::sky::shelter_slices(or, lat, lon, len, since, t, fire) {
+    let mut slices = match crate::sky::shelter_slices(or, lat, lon, len, since, t, warm) {
         Some(s) => s,
         None => {
             out.extend(st.gap("sim.daily.no_weather", "road"));
@@ -324,7 +328,7 @@ fn road_air(
             }
         }
     }
-    let env = crate::sky::shelter_at(or, lat, lon, len, t, fire)
+    let env = crate::sky::shelter_at(or, lat, lon, len, t, warm)
         .unwrap_or_else(|| crate::sky::place_env(or.place_at(lat, lon, t)));
     Dwelling {
         env,

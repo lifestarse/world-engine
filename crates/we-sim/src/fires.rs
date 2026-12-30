@@ -5,8 +5,9 @@
 //! that carry it on in time stay in we-world (`matter::fire`, `Engine::burn_fires`); lighting, feeding, fanning and
 //! quenching only change that matter. The hearth of a home is no row here until somebody comes to it (`hearth_out`): the
 //! wood it takes for warmth is reckoned day by day (`keep_hearths`).
+use crate::life::PersonKind;
 use crate::oracles::WorldOracles;
-use crate::sky::{RoomSlice, HEARTH_C};
+use crate::sky::{RoomSlice, RoomWarmth};
 use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -286,14 +287,29 @@ pub fn makes_fire(st: &WorldState, or: &WorldOracles, site: SiteId) -> bool {
     let Some(s) = st.sites.get(site) else {
         return false;
     };
+    or.place_at(s.lat, s.lon, st.now)
+        .is_none_or(|p| flame_lives(p.o2_bar))
+        && most_kind(s, or).fire
+}
+
+/// The kind of the commonest species of a site.
+fn most_kind(s: &crate::state::SiteState, or: &WorldOracles) -> PersonKind {
     let most = s.species.iter().max_by_key(|c| c.people);
     let who: Option<SpeciesId> = match most {
         Some(c) => Some(c.species_id),
         None => or.species,
     };
-    or.place_at(s.lat, s.lon, st.now)
-        .is_none_or(|p| flame_lives(p.o2_bar))
-        && crate::life::kind_or_human(or, who).fire
+    crate::life::kind_or_human(or, who)
+}
+
+/// How the people of a site keep a room that is nobody's home: as most of them want it.
+pub fn site_warmth(st: &WorldState, or: &WorldOracles, site: SiteId) -> RoomWarmth {
+    let human = PersonKind::human();
+    let kind = st.sites.get(site).map_or(human, |s| most_kind(s, or));
+    RoomWarmth {
+        fire: makes_fire(st, or, site),
+        ..kind.warmth()
+    }
 }
 
 /// The hearth of a home over the last day: the share of the warmth people want in it that its wood gave.
@@ -313,6 +329,16 @@ pub struct HomeHeat {
     pub loss_w_k: f64,
     /// Share of the heat of the fire that stays in the room.
     pub share: f64,
+    /// What its people keep it at, C (`Dwellers::keep_c`).
+    pub keep_c: f64,
+}
+
+/// Who lives in a home.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Dwellers {
+    pub heads: usize,
+    /// The air they keep it at, C: as warm as the one of them wants it who needs it warmest.
+    pub keep_c: f64,
 }
 
 /// The heat of a home by its place (`heat_of`).
@@ -323,11 +349,42 @@ pub fn home_heat(
     home: PlaceId,
 ) -> Option<HomeHeat> {
     let lives = |p: &&crate::state::Person| p.core.alive && p.ext.home == Some(home);
-    heat_of(st, or, site, st.people.values().filter(lives).count())
+    let who = dwellers(or, st.people.values().filter(lives));
+    heat_of(
+        st,
+        or,
+        site,
+        who.unwrap_or(Dwellers {
+            heads: 0,
+            keep_c: site_warmth(st, or, site).keep_c,
+        }),
+    )
 }
 
-/// The heat of a home of so many heads. None: the ground of the site is not known, or the people heat without wood.
-fn heat_of(st: &WorldState, or: &WorldOracles, site: SiteId, heads: usize) -> Option<HomeHeat> {
+/// The heads and the wanted warmth of people who share a home. None: there is nobody.
+fn dwellers<'a>(
+    or: &WorldOracles,
+    people: impl Iterator<Item = &'a crate::state::Person>,
+) -> Option<Dwellers> {
+    people.fold(None, |sum: Option<Dwellers>, p| {
+        let own = crate::life::kind_or_human(or, p.core.species)
+            .warmth()
+            .keep_c;
+        Some(sum.map_or(
+            Dwellers {
+                heads: 1,
+                keep_c: own,
+            },
+            |d| Dwellers {
+                heads: d.heads + 1,
+                keep_c: d.keep_c.max(own),
+            },
+        ))
+    })
+}
+
+/// The heat of a home of such people. None: the ground of the site is not known, or the people heat without wood.
+fn heat_of(st: &WorldState, or: &WorldOracles, site: SiteId, who: Dwellers) -> Option<HomeHeat> {
     let s = st.sites.get(site)?;
     let hearth = we_environ::stock::hearth_kind(s.tech)?;
     let h = s.hazard_site.as_ref()?;
@@ -338,7 +395,7 @@ fn heat_of(st: &WorldState, or: &WorldOracles, site: SiteId, heads: usize) -> Op
         biome: Some(h.biome),
         slope_deg: Some(h.slope_deg),
     };
-    let heads = heads.max(1);
+    let heads = who.heads.max(1);
     let people = u32::try_from(s.population).unwrap_or(u32::MAX);
     let b = build_dwelling(
         if s.town() {
@@ -355,24 +412,28 @@ fn heat_of(st: &WorldState, or: &WorldOracles, site: SiteId, heads: usize) -> Op
     let floor = (HOME_M2_PER_HEAD * heads as f64).max(HOME_MIN_M2);
     let air = or.place_at(s.lat, s.lon, st.now)?;
     let lag_s = crate::sky::DWELLING_TAU_H * 3600.0;
-    let house = hearth_house(&b, &climate, floor, Some(hearth), &air, HEARTH_C, lag_s);
+    let house = hearth_house(&b, &climate, floor, Some(hearth), &air, who.keep_c, lag_s);
     let house = house.ok().flatten()?;
     Some(HomeHeat {
         hearth,
         loss_w_k: house.loss_w_k,
         share: house.share,
+        keep_c: who.keep_c,
     })
 }
 
 /// The living people of a site by the home they have there.
-pub fn homes_at(st: &WorldState, site: SiteId) -> BTreeMap<PlaceId, usize> {
-    let mut homes = BTreeMap::new();
+pub fn homes_at(st: &WorldState, or: &WorldOracles, site: SiteId) -> BTreeMap<PlaceId, Dwellers> {
+    let mut homes: BTreeMap<PlaceId, Vec<&crate::state::Person>> = BTreeMap::new();
     for p in st.people.values() {
         if let Some(h) = p.ext.home.filter(|_| p.core.alive && p.is_at(site)) {
-            *homes.entry(h).or_insert(0) += 1;
+            homes.entry(h).or_default().push(p);
         }
     }
     homes
+        .into_iter()
+        .filter_map(|(h, people)| Some((h, dwellers(or, people.into_iter())?)))
+        .collect()
 }
 
 /// Whether the homes of a site are warmed out of their own piles of wood. Not where nobody keeps a pile: on a site lived
@@ -399,8 +460,8 @@ pub fn hearth_share(st: &WorldState, home: PlaceId, at: Instant) -> f64 {
 }
 
 /// Burns the wood of the homes of a site over `rows`, the slices of their room without a fire (`RoomSlice::raw`): each
-/// home takes from its own pile what keeps it at `HEARTH_C`, and when the pile is empty it goes cold. The gas goes into
-/// the air and the ash on the ground.
+/// home takes from its own pile what keeps it as warm as its people want it (`Dwellers::keep_c`), but for the wood of
+/// their next meals, and when the pile is empty it goes cold. The gas goes into the air and the ash on the ground.
 pub fn keep_hearths(st: &mut WorldState, or: &WorldOracles, site: SiteId, rows: &[RoomSlice]) {
     let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
         return;
@@ -409,11 +470,11 @@ pub fn keep_hearths(st: &mut WorldState, or: &WorldOracles, site: SiteId, rows: 
         return;
     }
     let (start, end) = (first.from, last.to);
-    let mut heats: BTreeMap<usize, Option<HomeHeat>> = BTreeMap::new();
-    for (home, heads) in homes_at(st, site) {
+    let mut heats: BTreeMap<(usize, u64), Option<HomeHeat>> = BTreeMap::new();
+    for (home, who) in homes_at(st, or, site) {
         let heat = *heats
-            .entry(heads)
-            .or_insert_with(|| heat_of(st, or, site, heads));
+            .entry((who.heads, who.keep_c.to_bits()))
+            .or_insert_with(|| heat_of(st, or, site, who));
         let Some(heat) = heat else { continue };
         let done = st.hearths.get(&home).map_or(start, |h| h.till.max(start));
         if done >= end {
@@ -426,15 +487,16 @@ pub fn keep_hearths(st: &mut WorldState, or: &WorldOracles, site: SiteId, rows: 
             .map(|r| {
                 let from = r.from.max(done);
                 let secs = r.to.since(from).as_seconds_f64();
-                let kg = heat_need_j(heat.loss_w_k, HEARTH_C, r.raw.air_c, secs)
+                let kg = heat_need_j(heat.loss_w_k, heat.keep_c, r.raw.air_c, secs)
                     .and_then(|j| firewood_for_heat_kg(j, heat.share));
                 (from, kg.unwrap_or(0.0))
             })
             .collect();
         let want: f64 = needs.iter().map(|(_, kg)| kg).sum();
         let mut left = 0.0;
+        let spare = crate::home_goods::spare_fuel_kg(st, site, home, who.heads);
         if want > 0.0 {
-            if let Some(wood) = crate::home_goods::take_fuel(st, home, want, end) {
+            if let Some(wood) = crate::home_goods::take_fuel(st, home, want.min(spare), end) {
                 left = wood.kg();
                 crate::home_goods::to_ash(st, &wood);
             }
@@ -473,13 +535,16 @@ pub fn hearth_out(st: &mut WorldState, or: &WorldOracles, home: PlaceId, at: Ins
     let Some((by, site)) = keeper.map(|(id, p)| (ActorId::Person(id), p.core.site)) else {
         return false;
     };
-    let cold = crate::air::raw_at(st, or, site, at).is_some_and(|r| r.air_c < HEARTH_C);
-    if !cold || !by_wood(st, site) || !makes_fire(st, or, site) {
+    if !by_wood(st, site) || !makes_fire(st, or, site) {
         return false;
     }
     let Some(heat) = home_heat(st, or, site, home) else {
         return false;
     };
+    let raw = crate::air::raw_at(st, or, site, at);
+    if raw.is_none_or(|r| r.air_c >= heat.keep_c) {
+        return false;
+    }
     let Some(mut wood) = crate::home_goods::take_fuel(st, home, HEARTH_LOAD_KG, at) else {
         return false;
     };
@@ -492,8 +557,8 @@ pub fn hearth_out(st: &mut WorldState, or: &WorldOracles, home: PlaceId, at: Ins
     let mut fire = Fire::of(wood, SpecKey::new(spec).ok(), by);
     fire.hearth = Some(heat.hearth);
     // What such a room asks of its fire; the laws say it better from the next piece of its time on.
-    fire.watts = crate::air::raw_at(st, or, site, at).map_or(0.0, |r| {
-        heat.loss_w_k * (HEARTH_C - r.air_c).max(0.0) / heat.share
+    fire.watts = raw.map_or(0.0, |r| {
+        heat.loss_w_k * (heat.keep_c - r.air_c).max(0.0) / heat.share
     });
     st.fires.insert(home, fire);
     true

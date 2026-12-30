@@ -2,6 +2,7 @@
 //! stock in grams, a source (a shift, or the country around, no more a day than its people use up) and an end (it is
 //! sold, or it goes into another ware). It becomes matter, booked, when it comes into a home or a hand.
 use crate::events::SimEvent;
+use crate::home_goods::FIREWOOD;
 use crate::oracles::WorldOracles;
 use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
@@ -53,6 +54,11 @@ fn held_g(st: &WorldState, site: SiteId, spec: &SpecKey) -> u64 {
         .get(site)
         .and_then(|s| s.wares.stock.get(spec).copied())
         .unwrap_or(0)
+}
+
+/// What the store holds of a ware, kg.
+pub(crate) fn in_store_kg(st: &WorldState, site: SiteId, spec: &str) -> f64 {
+    SpecKey::new(spec).map_or(0.0, |k| held_g(st, site, &k) as f64 / G_PER_KG)
 }
 
 /// Pieces of a ware the shop has.
@@ -156,6 +162,12 @@ pub fn shift_done(
         for (input, per_kg) in &w.takes {
             kg = kg.min(held_g(st, site, input) as f64 / G_PER_KG / per_kg);
         }
+        if w.makes.as_str() == FIREWOOD {
+            // Nobody fells what the store has no room for.
+            let room = trades::ware(FIREWOOD).map_or(0.0, |r| level_g(r, people) * SURPLUS);
+            let room = (room - held_g(st, site, &w.makes) as f64) / G_PER_KG;
+            kg = crate::woods::fell(st, site, kg.min(room));
+        }
         if !(kg * G_PER_KG >= 1.0) {
             continue;
         }
@@ -185,7 +197,7 @@ pub fn shift_done(
 }
 
 /// The store on the day `ended`: the country brings what is missing up to the level, a day no more than the people use up
-/// in it; a new store is full. What lies far beyond the level is carried off. Once a day, whatever way the days go by:
+/// in it; a new store is full. Wood comes out of the woods around (`woods`). What lies far beyond the level is carried off. Once a day, whatever way the days go by:
 /// the days since the last call count, those of a Statistical stretch too.
 pub(crate) fn fill(
     st: &mut WorldState,
@@ -203,6 +215,7 @@ pub(crate) fn fill(
         None => trades::store_days(),
     };
     let new = s.wares.filled.is_none();
+    crate::home_goods::grow_woods(st, or, site, at);
     let people = st.residents(site).len();
     let fire = fire_burns(st, or, site, at);
     for (spec, row) in trades::wares() {
@@ -211,8 +224,11 @@ pub(crate) fn fill(
             take_kg(st, site, spec, (held - level * SURPLUS) / G_PER_KG);
         } else if held < level && (fire || !row.fired) {
             let used = row.use_kg_day() * people as f64 * days * G_PER_KG;
-            let more = if new { level } else { used.min(level - held) };
-            put_kg(st, site, spec, more / G_PER_KG);
+            let mut more = if new { level } else { used.min(level - held) } / G_PER_KG;
+            if spec.as_str() == FIREWOOD {
+                more = crate::woods::fell(st, site, more);
+            }
+            put_kg(st, site, spec, more);
         }
     }
     if let Some(s) = st.sites.get_mut(site) {

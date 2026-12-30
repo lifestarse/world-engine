@@ -6,11 +6,12 @@ use crate::det::{person_id, stream, D_LIFE};
 use crate::events::SimEvent;
 use crate::oracles::WorldOracles;
 use crate::origin::GEN_MOTHER_Y;
+use crate::sky::{RoomWarmth, HEARTH_C};
 use crate::state::{PersonCore, Relation, SiteState, WorldState};
 use crate::vital::{FERTILE_FROM_Y, FERTILE_TO_Y};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
-use we_body::profile::{population_params, PopulationParams, FOOD_MAX};
+use we_body::profile::{population_params, HeatEnds, PopulationParams, FOOD_MAX};
 use we_contracts::genesis::{can_use_fire, TechTier};
 use we_contracts::keys::{SpeciesId, HUMAN_SPECIES};
 use we_contracts::scales::{Habitat, Sex};
@@ -28,10 +29,10 @@ pub const MAX_HUMAN_AGE_Y: f64 = 120.0;
 /// The oldest kin a new household has, human years: older than that is no longer alive (we-world `HH_MAX_AGE`).
 const KIN_MAX_Y: f64 = 85.0;
 
-/// Mass and warm limit of the template, the unit of `mass_k` and `heat_shift_c`.
-static TEMPLATE: LazyLock<(f64, f64)> = LazyLock::new(|| {
+/// Mass, warm limit and cold limit of the template, the unit of `mass_k`, `heat_shift_c` and `heat_ends`.
+static TEMPLATE: LazyLock<(f64, f64, f64)> = LazyLock::new(|| {
     let h = human_profile();
-    (h.mass_kg, h.t_max_c)
+    (h.mass_kg, h.t_max_c, h.t_min_c)
 });
 
 /// \[NEW\] How the species of a person differs from the human tables of this crate.
@@ -40,9 +41,11 @@ pub struct PersonKind {
     pub timing: Timing,
     /// Typical adult mass over the template's (70 kg).
     pub mass_k: f64,
-    /// Degrees by which the species' warm limit lies above the template's, >= 0. Never negative: the dwelling of
-    /// the daily model is heated for a human, and a species of the cold would be cooked in it.
+    /// Degrees by which the species' warm limit lies above the template's, >= 0. Never negative: what warmth does to a
+    /// species of the cold is not modelled, it bears it as a human does \[unverified\].
     pub heat_shift_c: f64,
+    /// \[NEW\] The two ends of what the species lives in (`PopulationParams::shift_at`); None = the template.
+    pub heat_ends: Option<HeatEnds>,
     /// Every body of the species bears (Hermaphrodite, Unisex, Swarm, Colony).
     pub one_sex: bool,
     /// \[NEW\] The people make fire: their homes can have a hearth.
@@ -55,6 +58,7 @@ impl PersonKind {
             timing: Timing::of(&HUMAN),
             mass_k: 1.0,
             heat_shift_c: 0.0,
+            heat_ends: None,
             one_sex: false,
             fire: true,
         }
@@ -68,8 +72,32 @@ impl PersonKind {
             timing: timing_of(p),
             mass_k: p.mass_kg / TEMPLATE.0,
             heat_shift_c: (p.t_max_c - TEMPLATE.1).max(0.0),
+            heat_ends: Some(HeatEnds {
+                cold_c: p.t_min_c,
+                cold_shift_c: p.t_min_c - TEMPLATE.2,
+                warm_c: p.t_max_c,
+            }),
             one_sex: profile_sexes(p).len() == 1,
             fire: p.fire && p.habitat != Habitat::Water,
+        }
+    }
+
+    /// \[NEW\] What a body of the species has of it, all else as a human has it.
+    pub fn body_of_kind(&self) -> PopulationParams {
+        PopulationParams {
+            mass_k: self.mass_k,
+            heat_shift_c: self.heat_shift_c,
+            heat_ends: self.heat_ends,
+            ..PopulationParams::default()
+        }
+    }
+
+    /// \[NEW\] How the species keeps a room: with a fire or without, and at the air that is to it what `HEARTH_C` is to a
+    /// human.
+    pub fn warmth(&self) -> RoomWarmth {
+        RoomWarmth {
+            fire: self.fire,
+            keep_c: self.body_of_kind().real_c(HEARTH_C),
         }
     }
 
@@ -242,6 +270,7 @@ pub fn population_of(
     PopulationParams {
         mass_k: kind.mass_k,
         heat_shift_c: kind.heat_shift_c,
+        heat_ends: kind.heat_ends,
         // The profile of a species tells the least oxygen it lives in, not that of its home: only that of the
         // template is known.
         o2_home_hpa: if kind.timing.template {

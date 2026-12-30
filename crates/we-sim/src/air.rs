@@ -6,9 +6,9 @@
 use crate::fires;
 pub use crate::fires::{home_heat, HomeHeat};
 use crate::oracles::WorldOracles;
-use crate::sky::{RawAir, RoomSlice, HEARTH_C, SLICE_MIN};
+use crate::sky::{RawAir, RoomSlice, RoomWarmth, SLICE_MIN};
 use crate::state::WorldState;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use we_contracts::body::BodyEnv;
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::time::{Instant, Span};
@@ -25,11 +25,12 @@ pub struct SiteAir {
     site: SiteId,
     /// `env`: a room with the full warmth of a hearth, where people make fire; `raw`: the same without; `other`: the open.
     pub rows: Vec<RoomSlice>,
-    /// The people make fire.
-    fire: bool,
+    /// Whether the people make fire, and what they keep a room at that is nobody's home.
+    warm: RoomWarmth,
     /// Their homes are warmed out of their own piles of wood.
     wood: bool,
-    homes: BTreeSet<PlaceId>,
+    /// What the people of each home keep it at, C.
+    homes: BTreeMap<PlaceId, f64>,
 }
 
 /// The air of a site from `from`, the start of a local day, to `to`. None: the site or its weather is not known.
@@ -41,18 +42,17 @@ pub fn site_air(
     to: Instant,
 ) -> Option<SiteAir> {
     let s = st.sites.get(site)?;
-    let fire = fires::makes_fire(st, or, site);
-    let rows = crate::sky::shelter_slices(or, s.lat, s.lon, s.local_day.len, from, to, fire)?;
-    let wood = fire && fires::by_wood(st, site);
-    let homes = if wood {
-        fires::homes_at(st, site).into_keys().collect()
-    } else {
-        BTreeSet::new()
-    };
+    let warm = fires::site_warmth(st, or, site);
+    let rows = crate::sky::shelter_slices(or, s.lat, s.lon, s.local_day.len, from, to, warm)?;
+    let wood = warm.fire && fires::by_wood(st, site);
+    let homes = fires::homes_at(st, or, site)
+        .into_iter()
+        .map(|(home, who)| (home, who.keep_c))
+        .collect();
     Some(SiteAir {
         site,
         rows,
-        fire,
+        warm,
         wood,
         homes,
     })
@@ -101,19 +101,27 @@ pub fn in_open(or: &WorldOracles, site: SiteId, place: PlaceId) -> bool {
 impl SiteAir {
     /// The home a room belongs to: itself or the nearest of its parents where somebody lives.
     fn home_of(&self, or: &WorldOracles, place: PlaceId) -> Option<PlaceId> {
-        if self.homes.contains(&place) {
+        if self.homes.contains_key(&place) {
             return Some(place);
         }
         let g = or.place_graph(self.site)?;
         let mut cur = g.place(place).ok()?.parent?;
         // A checked graph has no cycle of parents; a dwelling is never this deep.
         for _ in 0..8 {
-            if self.homes.contains(&cur) {
+            if self.homes.contains_key(&cur) {
                 return Some(cur);
             }
             cur = g.place(cur).ok()?.parent?;
         }
         None
+    }
+
+    /// What the people of a room keep it at, C.
+    fn keep_c(&self, or: &WorldOracles, place: Option<PlaceId>) -> f64 {
+        place
+            .and_then(|p| self.homes.get(&self.home_of(or, p)?))
+            .copied()
+            .unwrap_or(self.warm.keep_c)
     }
 
     /// The share of the wanted warmth there is in a room. A room that is no home has no pile of its own yet: who works
@@ -125,7 +133,7 @@ impl SiteAir {
         place: Option<PlaceId>,
         at: Instant,
     ) -> f64 {
-        if !self.fire {
+        if !self.warm.fire {
             return 0.0;
         }
         if !self.wood {
@@ -139,7 +147,7 @@ impl SiteAir {
 
     /// What a fire that burns at the place now adds to a room that lacks warmth.
     fn by_fire(&self, st: &WorldState, or: &WorldOracles, place: PlaceId, raw: &RawAir) -> f64 {
-        let gap = HEARTH_C - raw.air_c;
+        let gap = self.keep_c(or, Some(place)) - raw.air_c;
         let watts = fires::fire_at(st, place).map_or(0.0, |f| f.power_w());
         if !(watts > 0.0 && gap > 0.0) {
             return 0.0;
@@ -179,7 +187,7 @@ impl SiteAir {
         if let Some(p) = place.filter(|_| share < 1.0) {
             share = share.max(self.by_fire(st, or, p, &row.raw));
         }
-        Some(row.raw.room(share))
+        Some(row.raw.room(share, self.keep_c(or, place)))
     }
 
     /// The day of a person from his cursor to `to`, piece by piece: at each place he was at the air of that place, in a
@@ -197,7 +205,7 @@ impl SiteAir {
         let p = st.people.get(pid)?;
         let (who, from) = (ActorId::Person(pid), p.cursor);
         let home = p.ext.home;
-        let best = if self.fire { 1.0 } else { 0.0 };
+        let best = if self.warm.fire { 1.0 } else { 0.0 };
         let mut fires: Vec<(PlaceId, Instant, Instant)> = Vec::new();
         let mut cuts: Vec<Instant> = Vec::new();
         if moved {
@@ -214,6 +222,7 @@ impl SiteAir {
             && fires.is_empty()
             && p.ext.by_fire.is_empty()
             && first == home
+            && self.keep_c(or, home) == self.warm.keep_c
             && self.rows.iter().all(warm)
         {
             return None;
@@ -335,7 +344,8 @@ pub fn warm_up(
     };
     let near = 1000.0 * radiant::radiant_flux_kw_m2(watts, BY_FIRE_M);
     let heat = p.body.as_ref().map_or(0.0, |b| {
-        cosy_w_m2(&env, b.clothing.clo, b.profile.pop.heat_shift_c).min(on_skin(near))
+        let shift_c = b.profile.pop.shift_at(env.air_c);
+        cosy_w_m2(&env, b.clothing.clo, shift_c).min(on_skin(near))
     });
     let long = Span::from_seconds_f64(seconds.min(lasts_s)).unwrap_or(Span::ZERO);
     if long <= Span::ZERO {

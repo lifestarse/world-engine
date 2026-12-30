@@ -519,17 +519,37 @@ pub(crate) fn outside_body_env_on(
 /// Air temperature a hearth keeps in a dwelling through the cold season, C \[NEW\] \[unverified\]
 /// (pre-industrial heated rooms: roughly 10-16 C).
 pub const HEARTH_C: f64 = 14.0;
+/// \[NEW\] How people keep a room.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct RoomWarmth {
+    /// A hearth with wood enough burns there.
+    pub fire: bool,
+    /// What it keeps the room at, C: `HEARTH_C` for a human (`life::PersonKind::warmth`).
+    pub keep_c: f64,
+}
+
+impl RoomWarmth {
+    /// The share of the wanted warmth such a fire gives.
+    fn share(self) -> f64 {
+        if self.fire {
+            1.0
+        } else {
+            0.0
+        }
+    }
+}
+
 /// Air movement in a shut room, m/s, and the most a dwelling opened to the wind lets through
 /// \[NEW\] \[unverified\].
 pub const INDOOR_WIND_M_S: f64 = 0.1;
 pub const VENT_WIND_M_S: f64 = 2.0;
-/// Above this air temperature a dwelling is opened to the wind, C \[NEW\] \[unverified\].
+/// Above this air temperature a human opens his dwelling to the wind, C \[NEW\] \[unverified\].
 pub const VENT_FROM_C: f64 = 24.0;
 /// Heaviest clothing (with bedding) a person wears, clo \[NEW\] \[unverified\].
 pub const CLO_MAX: f64 = 4.0;
 
 /// \[NEW\] The air of a dwelling over the local day of length `day` that ends at `at`: the mean outside air of four
-/// samples a quarter of a day apart, with `fire` never colder than a hearth keeps the room; still air in the
+/// samples a quarter of a day apart, with a fire (`warm`) never colder than a hearth keeps the room; still air in the
 /// cold, the outside wind (up to `VENT_WIND_M_S`) through the open house in the heat; the mean
 /// vapour pressure of the samples (a room holds the water of the air that fills it) as relative
 /// humidity at the room's temperature. The gravity and the air pressure are those of the place at `at`.
@@ -539,7 +559,7 @@ pub fn shelter_at(
     lon: f64,
     day: Span,
     at: Instant,
-    fire: bool,
+    warm: RoomWarmth,
 ) -> Option<BodyEnv> {
     let (air, wind, vap) = day_means(or.weather.as_ref()?.as_ref(), lat, lon, day, at)?;
     let raw = RawAir {
@@ -548,7 +568,7 @@ pub fn shelter_at(
         wind_m_s: wind,
         place: or.place_at(lat, lon, at),
     };
-    Some(raw.room(if fire { 1.0 } else { 0.0 }))
+    Some(raw.room(warm.share(), warm.keep_c))
 }
 
 /// \[NEW\] The air at a place under a roof at `at`, for the things that lie there: that of `air::air_at`, still. None as
@@ -631,13 +651,14 @@ pub struct RawAir {
 }
 
 impl RawAir {
-    /// The room when its hearth gives the share `fire` (0..=1) of the heat that would keep it at `HEARTH_C`. Its floor
+    /// The room when its hearth gives the share `fire` (0..=1) of the heat that would keep it at `keep_c`. Who wants it
+    /// warmer than a human opens it later to the wind, and nobody opens it to the warmth of his own fire. Its floor
     /// is level and dry whatever the ground and the weather outside; the light inside over a slice of
     /// the day is not known here, so `lux` stays None.
-    pub fn room(&self, fire: f64) -> BodyEnv {
-        let air = self.air_c + fire.clamp(0.0, 1.0) * (HEARTH_C - self.air_c).max(0.0);
+    pub fn room(&self, fire: f64, keep_c: f64) -> BodyEnv {
+        let air = self.air_c + fire.clamp(0.0, 1.0) * (keep_c - self.air_c).max(0.0);
         let rh = (self.vapour_kpa / we_body::thermal::p_sat_kpa(air).max(1e-9)).clamp(0.0, 1.0);
-        let draught = if air > VENT_FROM_C {
+        let draught = if self.air_c > VENT_FROM_C + (keep_c - HEARTH_C) {
             self.wind_m_s.clamp(INDOOR_WIND_M_S, VENT_WIND_M_S)
         } else {
             INDOOR_WIND_M_S
@@ -684,7 +705,7 @@ pub struct RoomSlice {
 /// the room's water vapour (it starts at the day's mean vapour pressure: the walls and the stored
 /// goods buffer moisture as the mass buffers heat; the noon vapour of a hot humid day put into a
 /// cooler room would saturate it); the draught of an opened house and the relative humidity at the room's air are those
-/// of `RawAir::room`, per slice. `fire`: a hearth with wood enough burns there. It needs no world, so genesis asks it of
+/// of `RawAir::room`, per slice. It needs no world, so genesis asks it of
 /// places where nobody lives yet; who lives in the world has his air from `air`.
 /// Each slice has the shade out of doors beside the room. A slice without a sample keeps the room's air with the mean wind and vapour. The air pressure is
 /// that of the middle of each slice. None when there is no weather at all.
@@ -695,7 +716,7 @@ pub fn shelter_slices(
     day: Span,
     from: Instant,
     at: Instant,
-    fire: bool,
+    warm: RoomWarmth,
 ) -> Option<Vec<RoomSlice>> {
     let wx = or.weather.as_ref()?.as_ref();
     let (mean, mean_wind, mean_vap) = day_means(wx, lat, lon, day, from)?;
@@ -727,7 +748,7 @@ pub fn shelter_slices(
         out.push(RoomSlice {
             from: t,
             to: next,
-            env: raw.room(if fire { 1.0 } else { 0.0 }),
+            env: raw.room(warm.share(), warm.keep_c),
             other: outside.map(|w| body_env(&w, raw.place, None, None, None)),
             raw,
             walks: false,
@@ -756,7 +777,7 @@ pub(crate) fn mean_slice(
     Some(RoomSlice {
         from: at.saturating_add(-day),
         to: at,
-        env: raw.room(1.0),
+        env: raw.room(1.0, HEARTH_C),
         raw,
         other: None,
         walks: false,

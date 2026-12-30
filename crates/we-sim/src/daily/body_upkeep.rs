@@ -242,8 +242,8 @@ pub(super) fn dwelling(
     // [NEW] (w1 7.3) The day is lived in slices of at most an hour, each in the dwelling's air of
     // its own outside sample (`sky::shelter_slices`, the room lagging the outside air).
     // What each person has of it is `SiteAir::day_of`.
-    let fire = crate::fires::makes_fire(st, or, site);
-    let env = match crate::sky::shelter_at(or, lat, lon, len, at, fire) {
+    let warm = crate::fires::site_warmth(st, or, site);
+    let env = match crate::sky::shelter_at(or, lat, lon, len, at, warm) {
         Some(e) => e,
         None => {
             out.extend(st.gap("sim.daily.no_weather", format!("{site:?}")));

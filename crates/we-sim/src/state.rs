@@ -522,6 +522,9 @@ pub struct SiteState {
     /// \[NEW\] The life of the open country around, read once from the planet (`wild::wild_site`); None = not read.
     #[serde(default)]
     pub wild: Option<crate::wild::WildSite>,
+    /// \[NEW\] The wood of the country around (`woods::grow`); None = not read, or not known.
+    #[serde(default)]
+    pub woods: Option<crate::woods::Woods>,
     /// \[NEW\] The stall of the settlement: the food the followed households may buy (`larder::fill`).
     #[serde(default)]
     pub market: Market,
@@ -631,6 +634,7 @@ impl SiteState {
             name_lang: None,
             hazard_seen: Default::default(),
             wild: None,
+            woods: None,
             market: Market::default(),
             wares: Default::default(),
             houses: BTreeMap::new(),
@@ -1411,7 +1415,7 @@ impl WorldState {
                 }
             }
         }
-        for spec in crate::clothes::outfit(&site, kind.heat_shift_c, &econ.stock) {
+        for spec in crate::clothes::outfit(&site, &kind.body_of_kind(), &econ.stock) {
             match GoodId::new(spec) {
                 Ok(good) => *econ.stock.0.entry(good).or_insert(0) += 1,
                 Err(_) => events.extend(self.gap("sim.gear.bad_key", spec)),

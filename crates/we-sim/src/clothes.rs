@@ -9,6 +9,7 @@ use crate::state::{SiteState, WorldState};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
+use we_body::profile::PopulationParams;
 use we_contracts::body::{BodyEnv, Clothing};
 use we_contracts::items::{Item, ItemAt};
 use we_contracts::scales::{ItemState, PersonSlot};
@@ -240,7 +241,7 @@ pub fn settle_worn(st: &mut WorldState, who: PersonId, env: &BodyEnv) {
     let Some(b) = p.body.as_mut().filter(|b| b.vit.alive) else {
         return;
     };
-    let shift_c = b.profile.pop.heat_shift_c;
+    let shift_c = b.profile.pop.shift_at(env.air_c);
     let (worn, _) = choose(&w, env, None, shift_c);
     let asleep = b.asleep();
     dress_from(&mut b.clothing, &w, env, None, shift_c, asleep);
@@ -271,9 +272,10 @@ pub fn settle_worn(st: &mut WorldState, who: PersonId, env: &BodyEnv) {
 
 /// The clothes a person of this site has who comes into the world, less what he has already: from the skin out as many as
 /// its coldest nights ask for, and never less than the first two. Where the climate is not known: all of them.
-pub fn outfit(site: &SiteState, heat_shift_c: f64, has: &Stock) -> Vec<&'static str> {
+pub fn outfit(site: &SiteState, body: &PopulationParams, has: &Stock) -> Vec<&'static str> {
     let want = site.hazard_site.as_ref().map_or(CLO_MAX, |h| {
-        dress_clo(h.t_cold_c - COLD_NIGHT_C - heat_shift_c, 1.0, 0.0, 1.0)
+        let night = h.t_cold_c - COLD_NIGHT_C;
+        dress_clo(night - body.shift_at(Some(night)), 1.0, 0.0, 1.0)
     });
     let owns = |spec: &str| {
         has.0

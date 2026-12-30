@@ -84,6 +84,12 @@ impl Body {
                 1.0
             }
         };
+        // What he lies in for the most part tells how the species feels it.
+        let around_c = if water_share >= 0.5 {
+            env.water_c
+        } else {
+            env.air_c
+        };
         let inp = ThermalIn {
             in_water: water_share >= 1.0,
             water_share,
@@ -106,7 +112,7 @@ impl Body {
             )
             .endurance,
             p_rel,
-            shift_c: self.profile.pop.heat_shift_c,
+            shift_c: self.profile.pop.shift_at(around_c),
         };
         let th = step_thermal(
             &mut self.thermal,
@@ -160,7 +166,7 @@ impl Body {
                 hand_exposure: self.thermal.hand_exposure,
                 w_frac: self.effort.frac(),
                 water_c: env.water_c,
-                shift_c: self.profile.pop.heat_shift_c,
+                shift_c: self.profile.pop.shift_at(env.water_c),
                 g_ms2: g,
                 blood_down: self.blood.keeps_down(self.blood_volume_l()),
             };

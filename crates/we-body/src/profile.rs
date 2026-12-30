@@ -108,8 +108,12 @@ pub struct PopulationParams {
     /// \[NEW\] Mass of an adult of the species over a human's; 1 = human. The same build at another size: lengths go with
     /// its cube root.
     pub mass_k: f64,
-    /// \[NEW\] How much warmer than a human the species lives, C; 0 = human. The heat model reads air and water less this.
+    /// \[NEW\] How much warmer than a human the species lives, C; 0 = human. The heat model reads air and water less this
+    /// at the warm end of what the species lives in, and less `shift_at` elsewhere.
     pub heat_shift_c: f64,
+    /// \[NEW\] The two ends of what the species lives in; None = the shift is the same in every air.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heat_ends: Option<HeatEnds>,
     /// \[NEW\] Partial pressure of oxygen in the air the species is made for, hPa; None = not known, thin air then does
     /// nothing to it.
     #[serde(default)]
@@ -118,6 +122,48 @@ pub struct PopulationParams {
 
 /// \[NEW\] Partial pressure of oxygen a human body is made for, hPa.
 pub const O2_HOME_HPA: f64 = 212.0;
+
+/// \[NEW\] The yearly means a species lives in, against those of a human. A species of a wide range is no human moved up by
+/// its warm limit: at its cold limit it bears what a human bears at his own.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeatEnds {
+    /// The coldest yearly mean it lives in, C, and how far that lies above a human's.
+    pub cold_c: f64,
+    pub cold_shift_c: f64,
+    /// The warmest, C; it lies `PopulationParams::heat_shift_c` above a human's.
+    pub warm_c: f64,
+}
+
+impl PopulationParams {
+    /// How much warmer than a human's an air (or water) of so many degrees must be to feel the same to the species, C:
+    /// between the two ends of its range by the share of the way, beyond them as at the end. None = as at the warm end.
+    pub fn shift_at(&self, medium_c: Option<f64>) -> f64 {
+        let warm = self.heat_shift_c;
+        match (self.heat_ends, medium_c) {
+            (Some(e), Some(t)) if e.warm_c > e.cold_c => {
+                let share = clamp((t - e.cold_c) / (e.warm_c - e.cold_c), 0.0, 1.0);
+                e.cold_shift_c + (warm - e.cold_shift_c) * share
+            }
+            _ => warm,
+        }
+    }
+
+    /// The air that feels to the species as `human_c` feels to a human, C: the inverse of `shift_at`.
+    pub fn real_c(&self, human_c: f64) -> f64 {
+        let warm = self.heat_shift_c;
+        let Some(e) = self.heat_ends.filter(|e| e.warm_c > e.cold_c) else {
+            return human_c + warm;
+        };
+        let (low, high) = (e.cold_c - e.cold_shift_c, e.warm_c - warm);
+        if human_c <= low || high <= low {
+            human_c + e.cold_shift_c
+        } else if human_c >= high {
+            human_c + warm
+        } else {
+            e.cold_c + (e.warm_c - e.cold_c) * (human_c - low) / (high - low)
+        }
+    }
+}
 
 impl Default for PopulationParams {
     fn default() -> Self {
@@ -130,6 +176,7 @@ impl Default for PopulationParams {
             bmi_sd_frac: BMI_SD_FRAC,
             mass_k: 1.0,
             heat_shift_c: 0.0,
+            heat_ends: None,
             o2_home_hpa: Some(O2_HOME_HPA),
         }
     }
@@ -165,6 +212,7 @@ pub fn population_params(
         bmi_sd_frac: BMI_SD_FRAC,
         mass_k: 1.0,
         heat_shift_c: 0.0,
+        heat_ends: None,
         o2_home_hpa: Some(O2_HOME_HPA),
     }
 }

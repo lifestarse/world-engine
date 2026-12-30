@@ -536,7 +536,7 @@ impl Body {
             self.water.in_water,
             self.water
                 .water_c
-                .map(|w| w - self.profile.pop.heat_shift_c),
+                .map(|w| w - self.profile.pop.shift_at(Some(w))),
             self.water.immersed_s,
         );
         let inp = crate::speech::SpeechInput {

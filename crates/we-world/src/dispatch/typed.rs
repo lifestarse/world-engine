@@ -403,16 +403,12 @@ impl<S: EventStore> Engine<S> {
     /// Reads the life of the open country around a site, once. It follows from the planet alone,
     /// so when it is read changes nothing.
     pub(crate) fn read_wild(&mut self, site: SiteId) {
-        if self.st.sites.get(site).is_none_or(|s| s.wild.is_some()) {
+        if !self.st.sites.contains(site) {
             return;
         }
-        match we_sim::wild::wild_site(&self.st, &self.or, site) {
-            Ok(Some(w)) => {
-                if let Some(s) = self.st.sites.get_mut(site) {
-                    s.wild = Some(w);
-                }
-            }
-            Ok(None) => self.gap(
+        match we_sim::wild::read(&mut self.st, &self.or, site) {
+            Ok(true) => {}
+            Ok(false) => self.gap(
                 "world.acts.wild",
                 "no planet model: the wild life of the country is unknown",
             ),
@@ -477,7 +473,7 @@ impl<S: EventStore> Engine<S> {
             return false;
         }
         let site = self.st.people.get(person).map(|p| p.core.site);
-        let home = |s: SiteId| we_sim::fires::homes_at(&self.st, s).contains_key(&here);
+        let home = |s: SiteId| we_sim::fires::homes_at(&self.st, &self.or, s).contains_key(&here);
         !site.is_some_and(|s| we_sim::fires::by_wood(&self.st, s) && home(s))
     }
 
