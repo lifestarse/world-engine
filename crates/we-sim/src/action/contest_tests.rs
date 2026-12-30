@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::tests::{oracles, req, with_args, world};
-use we_contracts::effect::KnowSource;
+use we_contracts::effect::{FoodAt, KnowSource};
 use we_contracts::keys::FactId;
 use we_contracts::scales::MemorySource;
 
@@ -716,7 +716,6 @@ fn a_refused_batch_names_its_reason_and_reports_the_text() {
 /// Too little money or too few things is an ordinary refusal with its own reason, not a gap.
 #[test]
 fn a_shortage_is_a_refusal_and_not_a_gap() {
-    use we_mind::person::money::{goods, Stock};
     let or = oracles(false);
     let (mut st, ids) = world(23, &or);
     let (me, other) = (ids[2], ids[1]);
@@ -727,14 +726,16 @@ fn a_shortage_is_a_refusal_and_not_a_gap() {
     {
         let p = st.people.get_mut(me).expect("me");
         p.econ.wallet.cash = Money(37);
-        p.econ.stock = Stock::default();
+        p.econ.stock = Default::default();
+        p.econ.larder = Default::default();
     }
     let gaps = st.gaps.len();
     let cases = [
         ("money", 500, "cost.money"),
         ("money", 501, "cost.money"),
         ("money", 502, "cost.money"),
-        (goods::GROCERIES, 3, "cost.things"),
+        ("groceries", 3, "cost.things"),
+        ("soap", 3, "cost.things"),
     ];
     for (what, amount, reason) in cases {
         let mut r = with_args(
@@ -823,9 +824,13 @@ fn malformed_args_of_an_exchange_move_nothing() {
         st.whereabouts.remove(ActorId::Person(pid));
         let econ = &mut st.people.get_mut(pid).expect("person").econ;
         econ.wallet.cash = Money(1000);
-        econ.stock = we_mind::person::money::Stock::start();
+        crate::larder::stock(
+            &mut st,
+            FoodAt::Of(Party::Person(pid)),
+            &[("groceries", 6.0)],
+        );
     }
-    let groceries = we_mind::person::money::goods::GROCERIES;
+    let groceries = "groceries";
     let deal = |verb: &str, args: serde_json::Value| {
         let mut r = with_args(req(me, verb), args);
         r.target = Some(TargetRef::Actor(ActorId::Person(other)));
@@ -1235,7 +1240,7 @@ fn who_is_held_goes_nowhere() {
     assert!(out.done, "{:?}", out.verdict);
 }
 
-/// Two people who stand nowhere in particular, each with 1000 coins and 20 groceries.
+/// Two people who stand nowhere in particular, each with 1000 coins and 20 pieces of groceries.
 fn traders(seed: u64, or: &WorldOracles) -> (WorldState, PersonId, PersonId) {
     let (mut st, ids) = world(seed, or);
     let (me, other) = (ids[2], ids[1]);
@@ -1243,9 +1248,10 @@ fn traders(seed: u64, or: &WorldOracles) -> (WorldState, PersonId, PersonId) {
         st.whereabouts.remove(ActorId::Person(pid));
         let econ = &mut st.people.get_mut(pid).expect("person").econ;
         econ.wallet.cash = Money(1000);
-        econ.stock.0.insert(
-            GoodId::new(we_mind::person::money::goods::GROCERIES).expect("good"),
-            20,
+        crate::larder::stock(
+            &mut st,
+            FoodAt::Of(Party::Person(pid)),
+            &[("groceries", 30.0)],
         );
     }
     (st, me, other)
@@ -1281,11 +1287,13 @@ fn a_neighbour_trades_at_the_price_of_the_day() {
     use we_mind::person::exchange::{market_dice, price_at};
     let or = oracles(false);
     let (st, me, other) = traders(65, &or);
-    let (what, now) = (we_mind::person::money::goods::GROCERIES, st.now);
+    let (what, now) = ("groceries", st.now);
+    let (spec, piece) = crate::larder::food_piece(what).expect("food");
     let good = GoodId::new(what).expect("good");
     let site = st.people.get(me).expect("me").core.site;
-    let unit = we_mind::person::money::unit_price(
-        &good,
+    let unit = we_mind::person::money::food_price(
+        &spec,
+        piece,
         crate::prices::site_prices(&st, &or, site, now).expect("prices"),
     )
     .expect("a price");
@@ -1318,8 +1326,11 @@ fn a_neighbour_trades_at_the_price_of_the_day() {
         "{he_sells:?} {he_buys:?}"
     );
     let of = |st: &WorldState, who: PersonId| {
-        let e = &st.people.get(who).expect("person").econ;
-        (e.wallet.cash.0, e.stock.0.get(&good).copied().unwrap_or(0))
+        // What he buys lies in the larder of his household.
+        let food = FoodAt::Of(Party::Person(who));
+        let grams = crate::larder::grams_now(&mut st.clone(), &or, food, &spec, now);
+        let cash = st.people.get(who).expect("person").econ.wallet.cash.0;
+        (cash, grams / piece)
     };
     let args = |price: i64| serde_json::json!({"what": what, "amount": 5, "price": price});
     for (verb, price, no) in [
@@ -1377,67 +1388,41 @@ fn a_controlled_person_is_not_bound_by_the_verb_of_a_trade() {
     }
 }
 
-/// Nobody opens a new portion while the plate still holds a meal.
+/// Who eats takes from the larder no more than goes into him, and all he takes goes into him.
 #[test]
-fn the_rest_of_a_portion_stays_on_the_plate() {
+fn a_meal_is_what_goes_into_the_eater() {
     let or = oracles(false);
     let (mut st, ids) = world(67, &or);
     let me = ids[2];
-    let now = st.now;
+    crate::larder::stock(&mut st, FoodAt::Of(Party::Person(me)), &[("portion", 1.2)]);
     let r = req(me, verbs::verb::EAT);
-    st.people.get_mut(me).expect("me").econ.stock.0.insert(
-        GoodId::new(we_mind::person::money::goods::PORTION).expect("good"),
-        3,
-    );
-    let plan = facts_of(&st, &or, &r, entry(verbs::verb::EAT), Some(now))
-        .plan
-        .expect("a plan");
-    let k = plan
-        .needs
-        .iter()
-        .find_map(|n| match n {
-            verbs::NeedGain::Kcal(k) => Some(*k),
-            _ => None,
-        })
-        .expect("a meal feeds");
-    let room = crate::effects::meal_room_kcal(&st, &or, me, now)
-        .expect("a body")
-        .floor() as i32;
-    let eaten = k.min(room);
-    let portions = |st: &WorldState| {
-        st.people
-            .get(me)
-            .expect("me")
-            .econ
-            .stock
-            .0
-            .values()
-            .sum::<u32>()
+    let gut = |st: &WorldState| {
+        let p = st.people.get(me).expect("me");
+        p.body.as_ref().expect("body").needs.reserves.gut_kcal
     };
-    for (plate, used, left) in [(10_000, 0, 10_000 - eaten), (0, 1, k - eaten)] {
+    for full in [false, true] {
         let mut st = st.clone();
-        st.people.get_mut(me).expect("me").ext.plate_kcal = plate;
-        let before = portions(&st);
+        if full {
+            let room = crate::effects::meal_room_kcal(&st, &or, me, st.now).expect("a body");
+            let p = st.people.get_mut(me).expect("me");
+            p.body.as_mut().expect("body").needs.reserves.gut_kcal += room;
+        }
+        let (before, was) = (crate::larder::kcal_in(&st, me), gut(&st));
+        let now = st.now;
+        let room = crate::effects::meal_room_kcal(&st, &or, me, now).expect("a body");
         let (out, _) = run(&mut st, &or, &mut NoExecutor, &r, Some(now));
-        if eaten <= 0 {
+        let taken = before - crate::larder::kcal_in(&st, me);
+        if room < 1.0 {
             assert_eq!(
                 out.verdict.reason.as_ref().map(|c| c.as_str()),
                 Some("sated")
             );
-            assert_eq!(
-                (portions(&st), st.people.get(me).expect("me").ext.plate_kcal),
-                (before, plate)
-            );
+            assert_eq!(taken, 0.0);
             continue;
         }
         assert!(out.done, "{:?}", out.verdict);
-        assert_eq!(
-            (
-                before - portions(&st),
-                st.people.get(me).expect("me").ext.plate_kcal
-            ),
-            (used, left)
-        );
+        assert!(taken > 0.0 && taken <= room + 5.0, "{taken} of {room}");
+        assert!(gut(&st) > was, "it went into him");
     }
 }
 

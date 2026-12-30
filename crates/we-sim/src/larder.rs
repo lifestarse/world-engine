@@ -218,6 +218,27 @@ fn fresh(spec: &SpecKey, kg: f64, at: Instant) -> Option<Lot> {
     })
 }
 
+/// A larder or a stall for a test: just this food, kg of each kind, out of the fields and booked.
+#[cfg(test)]
+pub(crate) fn stock(st: &mut WorldState, pool: FoodAt, food: &[(&str, f64)]) {
+    let at = st.now;
+    let old = larder_mut(st, pool).map(Larder::drain).unwrap_or_default();
+    gone(&mut st.matter_out, &old, Sink::Ground);
+    for (key, kg) in food {
+        let lot = SpecKey::new(*key).ok().and_then(|s| grown(st, &s, *kg, at));
+        assert!(lot.is_some(), "{key} is no food");
+        lay(st, pool, lot.into_iter().collect());
+    }
+}
+
+/// The energy in the own larder of a person, kcal.
+#[cfg(test)]
+pub(crate) fn kcal_in(st: &WorldState, who: PersonId) -> f64 {
+    st.people
+        .get(who)
+        .map_or(0.0, |p| p.econ.larder.kcal(false))
+}
+
 /// New food out of the fields and stores of the country, booked.
 fn grown(st: &mut WorldState, spec: &SpecKey, kg: f64, at: Instant) -> Option<Lot> {
     let lot = fresh(spec, kg, at)?;
@@ -1262,6 +1283,13 @@ pub(crate) fn need_day(p: &Person, day_min: u32) -> f64 {
         (b.needs.reserves.bmr() * OFFSCREEN_PAL + b.extra_kcal_day) * f64::from(day_min)
             / STD_DAY_MINUTES as f64
     })
+}
+
+/// \[NEW\] What a person eats at a meal, kcal: that of the table (`MarketData::meal_kcal`), by the size of his species.
+/// Whose body could not be built (its gap is on record) eats that of the table.
+pub(crate) fn meal_of(p: &Person) -> f64 {
+    let x = p.body.as_ref().map_or(1.0, |b| b.needs.reserves.meal_x());
+    market().meal_kcal * x
 }
 
 /// The need of each household of a site for a local day, by who keeps its larder.

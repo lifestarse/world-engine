@@ -526,7 +526,7 @@ fn host(st: &WorldState, p: &Person, pid: PersonId, m: i64) -> Host {
 }
 
 /// \[NEW\] The energy one of `meals` meals of the hours from his body cursor to `to` should bring a person, at most that of
-/// a meal of the table (`MarketData::meal_kcal`). `rested`: his body jumps over these hours as it is (`rest_one`), so he
+/// a meal of his (`larder::meal_of`). `rested`: his body jumps over these hours as it is (`rest_one`), so he
 /// eats what it spends, no more and no less.
 pub(super) fn meal_kcal(
     p: &Person,
@@ -535,7 +535,7 @@ pub(super) fn meal_kcal(
     meals: u32,
     rested: bool,
 ) -> f64 {
-    let most = market().meal_kcal;
+    let most = crate::larder::meal_of(p);
     // Whose body could not be built (its gap is on record) eats whole meals.
     let Some(b) = p.body.as_ref() else {
         return most;

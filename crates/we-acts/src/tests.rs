@@ -626,6 +626,11 @@ fn judge_species_and_body_gates() {
     f.body.tired = 4;
     assert_eq!(judge(&c, &brk, &f).reason, Some(RefuseReason::BodyTired));
     assert!(judge(&c, &plan_of(&c, &frame("say", &[])), &f).ok);
+    let bread = frame("ingest", &[(Role::Patient, item(1))]);
+    for way_out in [frame("sleep", &[]), frame("rest", &[]), bread] {
+        let r = judge(&c, &plan_of(&c, &way_out), &f);
+        assert!(r.ok, "nobody gets over being spent without it: {r:?}");
+    }
     let mut f = kitchen();
     f.body.free_hands = 0;
     assert_eq!(judge(&c, &brk, &f).reason, Some(RefuseReason::BodyNoHands));

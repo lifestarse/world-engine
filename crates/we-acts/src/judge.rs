@@ -12,6 +12,19 @@ use we_contracts::keys::{ActorId, ItemId, PropKey};
 use we_contracts::scales::{CoarsePosture, EntityKind, Manner, RefuseReason, Role};
 use we_core::scale::{Difficulty, SkillId};
 
+/// \[NEW\] What a body does however spent it is: it takes what is before it, eats and drinks, lies down, rests and sleeps.
+/// Without these nobody would ever get over being spent.
+const SPENT_OK: &[Prim] = &[
+    Prim::Posture,
+    Prim::Grasp,
+    Prim::Release,
+    Prim::Ingest,
+    Prim::Expel,
+    Prim::BreatheHold,
+    Prim::Rest,
+    Prim::Sleep,
+];
+
 /// An offence tagged on an act (never a refusal).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Offence {
@@ -431,6 +444,7 @@ impl NeedCtx<'_> {
             return Err(no(RefuseReason::BodyDown, None));
         }
         if b.tired >= 4
+            && !SPENT_OK.contains(&step.prim)
             && matches!(
                 self.cat.prim(step.prim).group,
                 PrimGroup::Body | PrimGroup::Matter

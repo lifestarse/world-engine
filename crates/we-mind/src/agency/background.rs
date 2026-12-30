@@ -259,9 +259,10 @@ pub fn background_day_in(
 mod tests {
     use super::*;
     use crate::mind::mood::temper;
-    use crate::person::money::{Accounts, Stock, Wallet};
+    use crate::person::fixtures::SHOP;
+    use crate::person::money::Accounts;
     use crate::person::work::{start_econ, StartEcon};
-    use crate::person::{apply_batch, total_cash, total_goods};
+    use crate::person::{apply_batch, total_cash};
     use std::collections::BTreeMap;
     use we_core::id::PlaceId;
 
@@ -271,7 +272,6 @@ mod tests {
         let seed = WorldSeed(11);
         let cal = WeekCalendar::of_seed(seed);
         let dice = DiceSource::new(seed, we_checks::DiceScope::Daily);
-        let shop = Party::Place(PlaceId(50));
         let hirer = Party::Place(PlaceId(60));
         let mut people: BTreeMap<PersonId, Econ> = BTreeMap::new();
         let mut minds: BTreeMap<PersonId, MindState> = BTreeMap::new();
@@ -295,13 +295,7 @@ mod tests {
         }
         let mut acc = Accounts::default();
         acc.cash.insert(hirer, Money(1_000_000));
-        acc.goods.insert(shop, {
-            let mut s = crate::person::money::Stock::default();
-            s.apply(&good(goods::GROCERIES), 1000).unwrap();
-            s
-        });
         let cash0 = total_cash(&people, &acc);
-        let gro0 = total_goods(&people, &acc, &good(goods::GROCERIES));
         let run = |people: &mut BTreeMap<PersonId, Econ>,
                    minds: &mut BTreeMap<PersonId, MindState>,
                    acc: &mut Accounts| {
@@ -309,8 +303,6 @@ mod tests {
             for d in 0..30 {
                 for i in 1..=5u64 {
                     let pid = PersonId(i);
-                    let table = provision(&people[&pid], pid, Money(39), shop, MEALS_PER_DAY);
-                    apply_batch(&table.effects, people, acc).unwrap();
                     let ctx = BackgroundCtx {
                         seed,
                         pid,
@@ -323,8 +315,9 @@ mod tests {
                         dice: &dice,
                         works: true,
                         pays_rent: true,
-                        eaten: table.eaten,
-                        missed: table.missed,
+                        shop: SHOP,
+                        eaten: MEALS_PER_DAY,
+                        missed: 0,
                         cfg: &cfg,
                     };
                     let mut e = people[&pid].clone();
@@ -345,10 +338,6 @@ mod tests {
         };
         let a = run(&mut people, &mut minds, &mut acc);
         assert_eq!(total_cash(&people, &acc), cash0);
-        assert_eq!(
-            total_goods(&people, &acc, &good(goods::GROCERIES)) - gro0,
-            0
-        );
         assert!(a.iter().all(|s| s.meals == 3));
         assert!(a.iter().any(|s| s.wage.0 > 0));
         assert!(a.iter().filter(|s| s.worked).count() > 50);
@@ -379,11 +368,6 @@ mod tests {
         }
         let mut acc2 = Accounts::default();
         acc2.cash.insert(hirer, Money(1_000_000));
-        acc2.goods.insert(shop, {
-            let mut s = crate::person::money::Stock::default();
-            s.apply(&good(goods::GROCERIES), 1000).unwrap();
-            s
-        });
         let b = run(&mut p2, &mut m2, &mut acc2);
         assert_eq!(a, b);
         assert_eq!(minds, m2);
@@ -398,15 +382,6 @@ mod tests {
         let pid = PersonId(1);
         let mut e = Econ::default();
         let mut m = MindState::fresh(seed, pid, 0);
-        let table = provision(&e, pid, Money(39), Party::World, 3);
-        assert_eq!(
-            table,
-            Table {
-                eaten: 0,
-                missed: 3,
-                effects: vec![]
-            }
-        );
         let ctx = BackgroundCtx {
             seed,
             pid,
@@ -419,8 +394,9 @@ mod tests {
             dice: &dice,
             works: true,
             pays_rent: true,
-            eaten: table.eaten,
-            missed: table.missed,
+            shop: SHOP,
+            eaten: 0,
+            missed: 3,
             cfg: &cfg,
         };
         let s = background_day(&mut e, &mut m, &ctx);
@@ -429,9 +405,9 @@ mod tests {
         assert!(m.stress_at(4 * 1440, &cfg.mood) > 0);
     }
 
-    /// Where there is no money a farmer lives on the food his work brings in.
+    /// Where there is no money a farmer gets food for every day of his work.
     #[test]
-    fn a_farmer_without_money_eats_what_he_grows() {
+    fn a_farmer_without_money_is_paid_in_food() {
         let cfg = MindConfig::default();
         let seed = WorldSeed(4);
         let cal = WeekCalendar::of_seed(seed);
@@ -452,18 +428,13 @@ mod tests {
             given: None,
         };
         let mut e = start_econ(&s, &cfg.work).unwrap();
-        e.stock = Stock::default();
-        // The food of the first day.
-        let first = pay_due(e.job.as_ref().unwrap(), LocalDay(1));
+        // The first day is paid already.
         advance_pay(e.job.as_mut().unwrap(), LocalDay(1));
+        let (spec, grams) = e.job.as_ref().unwrap().food.clone().unwrap();
         let mut people: BTreeMap<PersonId, Econ> = [(pid, e)].into_iter().collect();
         let mut acc = Accounts::default();
-        let gro0 = total_goods(&people, &acc, &good(goods::GROCERIES));
-        apply_batch(&first, &mut people, &mut acc).unwrap();
         let mut mind = MindState::fresh(seed, pid, 0);
         for d in 1..31 {
-            let table = provision(&people[&pid], pid, Money(39), Party::World, 3);
-            apply_batch(&table.effects, &mut people, &mut acc).unwrap();
             let ctx = BackgroundCtx {
                 seed,
                 pid,
@@ -476,8 +447,9 @@ mod tests {
                 dice: &dice,
                 works: true,
                 pays_rent: true,
-                eaten: table.eaten,
-                missed: table.missed,
+                shop: SHOP,
+                eaten: 3,
+                missed: 0,
                 cfg: &cfg,
             };
             let sum = background_day(people.get_mut(&pid).unwrap(), &mut mind, &ctx);
@@ -486,9 +458,18 @@ mod tests {
                 (3, 0, Money::ZERO),
                 "day {d}"
             );
+            assert_eq!(
+                sum.effects,
+                [Effect::Food {
+                    from: SHOP,
+                    to: FoodAt::Of(Party::Person(pid)),
+                    spec: spec.clone(),
+                    grams,
+                }],
+                "day {d}"
+            );
             apply_batch(&sum.effects, &mut people, &mut acc).unwrap();
         }
-        assert_eq!(total_goods(&people, &acc, &good(goods::GROCERIES)), gro0);
         assert_eq!(people[&pid].wallet.cash, Money::ZERO);
     }
 
@@ -532,6 +513,7 @@ mod tests {
                 dice: &dice,
                 works,
                 pays_rent: true,
+                shop: SHOP,
                 eaten: 3,
                 missed: 0,
                 cfg: &cfg,
@@ -546,41 +528,6 @@ mod tests {
         assert_eq!(run(false), (false, true, false));
         let (worked, _, used) = run(true);
         assert!(worked && used);
-    }
-
-    #[test]
-    fn a_dearth_empties_the_table_of_the_poor() {
-        let pid = PersonId(1);
-        let me = Party::Person(pid);
-        let with = |cash: i64| Econ {
-            wallet: Wallet { cash: Money(cash) },
-            ..Econ::default()
-        };
-        let at = |cash: i64, price: i64| provision(&with(cash), pid, Money(price), Party::World, 3);
-        let paid = |t: &Table| {
-            t.effects.iter().find_map(|e| {
-                if let Effect::Money { from, amount, .. } = e {
-                    (*from == me).then_some(amount.0)
-                } else {
-                    None
-                }
-            })
-        };
-        let normal = at(179, 39);
-        assert_eq!(
-            (normal.eaten, normal.missed, paid(&normal)),
-            (3, 0, Some(78))
-        );
-        assert_eq!(
-            at(179, 180),
-            Table {
-                eaten: 0,
-                missed: 3,
-                effects: vec![]
-            }
-        );
-        let last = at(180, 180);
-        assert_eq!((last.eaten, last.missed, paid(&last)), (3, 0, Some(180)));
     }
 
     #[test]
@@ -624,6 +571,7 @@ mod tests {
                 dice: &dice,
                 works: true,
                 pays_rent: true,
+                shop: SHOP,
                 eaten: 0,
                 missed: 3,
                 cfg,

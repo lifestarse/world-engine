@@ -98,7 +98,11 @@ fn a_look_before_a_decision_leaves_nothing_in_the_world() {
             let live = (all_gaps(&e), e.fingerprint().unwrap());
             let again = Engine::open(e.into_store(), None).unwrap();
             assert_eq!(all_gaps(&again), live.0, "decision {i}, look {look}");
-            assert_eq!(again.fingerprint().unwrap(), live.1, "decision {i}, look {look}");
+            assert_eq!(
+                again.fingerprint().unwrap(),
+                live.1,
+                "decision {i}, look {look}"
+            );
             live
         };
         assert_eq!(world(true), world(false), "decision {i}");
@@ -141,9 +145,13 @@ fn the_street_menu_leads_home_to_work_and_back() {
     let exits: Vec<PlaceId> = g.neighbours(street).into_iter().map(|(to, _)| to).collect();
     // The last exit of the graph, which its order would offer last.
     let from = *exits.last().unwrap();
-    assert!(from != home && Some(from) != work && exits.len() > WAYS_KEPT, "the set-up");
+    assert!(
+        from != home && Some(from) != work && exits.len() > WAYS_KEPT,
+        "the set-up"
+    );
     let (me, now) = (ActorId::Person(who), e.st.now);
-    e.st.whereabouts.relocate(me, from, None, now.saturating_add(Span::minutes(-10)));
+    e.st.whereabouts
+        .relocate(me, from, None, now.saturating_add(Span::minutes(-10)));
     e.st.whereabouts.relocate(me, street, None, now);
 
     let obs = e.observe(c).unwrap();
@@ -155,11 +163,34 @@ fn the_street_menu_leads_home_to_work_and_back() {
             _ => None,
         })
         .collect();
-    let want: Vec<PlaceId> = [Some(home), work, Some(from)].into_iter().flatten().collect();
+    let want: Vec<PlaceId> = [Some(home), work, Some(from)]
+        .into_iter()
+        .flatten()
+        .collect();
     assert!(go.starts_with(&want), "{go:?}, want {want:?}");
     assert!(go.len() >= WAYS_KEPT, "{:?}", obs.menu);
     assert!(obs.menu.len() <= e.cfg.scene.can_max, "{:?}", obs.menu);
     assert_eq!(obs.menu.last().map(|m| m.verb.as_str()), Some("wait"));
+}
+
+/// Whoever is sleepy finds sleep in the menu of his home, whatever else could be done there, and work by day.
+#[test]
+fn a_full_menu_keeps_sleep_for_the_sleepy() {
+    let mut e = bare(43, 12, |_| {});
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    let b = e.st.people.get_mut(who).and_then(|p| p.body.as_mut());
+    let n = &mut b.unwrap().needs;
+    (n.sleep.asleep, n.sleep.since) = (false, n.sleep.since - 2.0 * 1440.0);
+    (n.reserves.store_kcal, n.reserves.gut_kcal) = (-500.0, 0.0);
+    let obs = e.observe(c).unwrap();
+    assert!(
+        obs.me.needs[&NeedKey::Sleep] >= Band4::Strong,
+        "{:?}",
+        obs.me.needs
+    );
+    let verbs: Vec<&str> = obs.menu.iter().map(|m| m.verb.as_str()).collect();
+    assert!(verbs.contains(&"sleep"), "{verbs:?}");
 }
 
 /// REQ-SIM-29: a wound outside the wound schema does not bleed, so its bearer is not told
@@ -171,9 +202,7 @@ fn a_wound_outside_the_schema_is_not_shown_as_bleeding() {
     let who = e.info().head.unwrap();
     let c = e.attach(who, ControlMode::External).unwrap();
     let now = e.st.now;
-    let cut = |id: u64, part: BodyPart| {
-        Wound::new(WoundId(id), part, WoundKind::Cut, 3, 50.0, now)
-    };
+    let cut = |id: u64, part: BodyPart| Wound::new(WoundId(id), part, WoundKind::Cut, 3, 50.0, now);
     let valid = cut(1, BodyPart::LeftLeg);
     let mut severity = cut(2, BodyPart::RightLeg);
     severity.severity = 9;
@@ -187,8 +216,7 @@ fn a_wound_outside_the_schema_is_not_shown_as_bleeding() {
         let body = e.st.people.get_mut(who).and_then(|p| p.body.as_mut());
         body.unwrap().wounds = wounds;
         let me = e.observe(c).unwrap().me;
-        let shown: Vec<(BodyPart, bool)> =
-            me.wounds.iter().map(|w| (w.part, w.bleeding)).collect();
+        let shown: Vec<(BodyPart, bool)> = me.wounds.iter().map(|w| (w.part, w.bleeding)).collect();
         assert_eq!(shown, want);
         let told = me.signs.contains(&OwnSign::Bleeding);
         assert_eq!(told, !want.is_empty(), "{:?}", me.signs);

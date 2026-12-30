@@ -4,8 +4,9 @@ use we_contracts::config::BarePlace;
 use we_contracts::genesis::TechTier;
 use we_core::time::Span;
 use we_invariants::{below_zero, none, within};
+use we_sim::air::air_at;
 use we_sim::life::PersonKind;
-use we_sim::sky::{outside_body_env, sheltered_env};
+use we_sim::sky::outside_body_env;
 use we_sim::vital::conception_chance;
 use we_sim::SimEvent;
 use we_world::EngineConfig;
@@ -74,7 +75,7 @@ fn a_town_on_other_ground_keeps_its_numbers() {
                         // What the sky tells the bodies is of this ground too.
                         for env in [
                             Some(outside_body_env(st, or, e.info().home_site, e.now())),
-                            sheltered_env(st, or, e.info().home_site, e.now()),
+                            air_at(st, or, e.info().home_site, None, e.now()),
                         ] {
                             let env = env.unwrap();
                             assert_eq!(env.gravity_ms2, Some(place.physics.gravity_ms2), "{name}");

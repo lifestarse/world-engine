@@ -63,10 +63,10 @@ fn life(seed: u64) -> Lives {
 fn free_food(st: &WorldState, rows: &[(Instant, SimEvent)]) -> Vec<String> {
     let fed_by_work = |p| {
         let job = st.people.get(p).and_then(|p| p.econ.job.as_ref());
-        job.is_some_and(|j| j.food > 0)
+        job.is_some_and(|j| j.food.is_some())
     };
-    // Coins, groceries and portions that came from outside at an instant.
-    let mut deals: BTreeMap<_, (i64, i64, i64)> = BTreeMap::new();
+    // Coins and grams of food that came from outside at an instant.
+    let mut deals: BTreeMap<_, (i64, i64)> = BTreeMap::new();
     let mut paid_in_kind = BTreeSet::new();
     for (at, row) in rows {
         let SimEvent::Mind(MindEvent::Transfer(Transfer {
@@ -86,22 +86,18 @@ fn free_food(st: &WorldState, rows: &[(Instant, SimEvent)]) -> Vec<String> {
         let deal = deals.entry(at).or_default();
         match what {
             What::Cash => deal.0 += sign * amount,
-            What::Good(g) if g.as_str() == "groceries" => {
-                deal.1 += sign * amount;
+            What::Food { grams, .. } => {
+                deal.1 += sign * amount * i64::from(*grams);
                 if sign > 0 && fed_by_work(*who) {
                     paid_in_kind.insert(at);
                 }
             }
-            What::Good(g) if g.as_str() == "portion" => deal.2 += sign * amount,
             What::Good(_) => {}
         }
     }
     deals
         .into_iter()
-        .filter(|(at, (coins, groceries, portions))| {
-            // One unit of groceries is three portions.
-            *coins >= 0 && 3 * groceries + portions > 0 && !paid_in_kind.contains(at)
-        })
+        .filter(|(at, (coins, grams))| *coins >= 0 && *grams > 0 && !paid_in_kind.contains(at))
         .map(|(at, d)| format!("at {at:?} there is food for nothing: {d:?}"))
         .collect()
 }

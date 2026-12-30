@@ -630,6 +630,7 @@ pub fn pension(kind: IncomeKind, first: LocalDay, amount: Money, payer: Party) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::person::fixtures::SHOP;
 
     fn job(p: u64, rank: u8, hirer: Party) -> Job {
         Job {
@@ -644,7 +645,7 @@ mod tests {
             workdays: WeekMask::STANDARD,
             duties: vec![],
             wage: Money(9000),
-            food: 0,
+            food: None,
             period_days: 30,
             paid_to: LocalDay(0),
             rank,
@@ -686,8 +687,8 @@ mod tests {
     #[test]
     fn pay_spec() {
         let mut j = job(1, 0, Party::Place(PlaceId(1)));
-        assert!(pay_due(&j, LocalDay(29)).is_empty());
-        let fx = pay_due(&j, LocalDay(61));
+        assert!(pay_due(&j, LocalDay(29), SHOP).is_empty());
+        let fx = pay_due(&j, LocalDay(61), SHOP);
         assert_eq!(
             fx,
             vec![Effect::Money {
@@ -835,7 +836,10 @@ mod tests {
             };
             let e = start_econ(&s, &WorkConfig::default()).unwrap();
             let j = e.job.as_ref().unwrap();
-            assert_eq!((e.income, j.wage, j.food), (Money(1780), Money(1780), 0));
+            assert_eq!(
+                (e.income, j.wage, j.food.clone()),
+                (Money(1780), Money(1780), None)
+            );
             let h = e.home.as_ref().unwrap();
             assert_eq!(
                 (h.rent, h.housing, h.landlord),
@@ -878,17 +882,19 @@ mod tests {
             );
             let j = e.job.as_ref().unwrap();
             assert_eq!(j.wage, Money::ZERO);
-            let food = |count: i32| {
-                vec![Effect::Thing {
-                    from: Party::World,
-                    to: Party::Person(PersonId(p)),
-                    good: good(goods::GROCERIES),
-                    count,
+            let (spec, a_day) = j.food.clone().unwrap();
+            assert_eq!(Some(&spec), main_ware());
+            let food = |days: u32| {
+                vec![Effect::Food {
+                    from: SHOP,
+                    to: FoodAt::Of(Party::Person(PersonId(p))),
+                    spec: spec.clone(),
+                    grams: days * a_day,
                 }]
             };
-            assert!(pay_due(j, LocalDay(10)).is_empty());
-            assert_eq!(pay_due(j, LocalDay(11)), food(3));
-            assert_eq!(pay_due(j, LocalDay(14)), food(12));
+            assert!(pay_due(j, LocalDay(10), SHOP).is_empty());
+            assert_eq!(pay_due(j, LocalDay(11), SHOP), food(1));
+            assert_eq!(pay_due(j, LocalDay(14), SHOP), food(4));
         }
     }
 
@@ -946,7 +952,7 @@ mod tests {
             }
             let j = e.job.unwrap();
             let first_pay = (1..=31)
-                .find(|d| !pay_due(&j, LocalDay(*d)).is_empty())
+                .find(|d| !pay_due(&j, LocalDay(*d), SHOP).is_empty())
                 .unwrap();
             assert!((1..=30).contains(&first_pay));
         }

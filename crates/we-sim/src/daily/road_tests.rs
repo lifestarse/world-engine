@@ -8,7 +8,7 @@ use std::sync::Arc;
 use we_contracts::keys::PolityId;
 use we_contracts::scales::TravelMode;
 use we_core::units::Money;
-use we_mind::person::money::{good, goods, Home, Housing};
+use we_mind::person::money::{Home, Housing};
 
 /// Minutes of 78.626 km at 1.25 m/s for a third of the day: 78626 / (1.25 * 60 / 3) = 3145.05.
 const WAY_MIN: i64 = 3146;
@@ -538,10 +538,12 @@ fn he_eats_his_own_bread_first() {
     let p = st.people.get_mut(me).expect("me");
     p.econ.stock = Default::default();
     p.econ.dues = Vec::new();
-    p.econ.stock.0.insert(good(goods::PORTION), 50);
+    let larder = we_contracts::effect::FoodAt::Of(Party::Person(me));
+    crate::larder::stock(&mut st, larder, &[("portion", 20.0)]);
+    let before = crate::larder::kcal_in(&st, me);
     let arrive = leave(&mut st, me, WAY_MIN, Some(1.25));
     road::settle(&mut st, &or, arrive);
     let p = st.people.get(me).expect("me");
     assert_eq!(p.econ.wallet.cash, Money(1_000_000));
-    assert!(p.econ.stock.count(&good(goods::PORTION)) < 50);
+    assert!(crate::larder::kcal_in(&st, me) < before);
 }

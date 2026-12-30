@@ -9,7 +9,8 @@ use crate::agency::schedule::{wake, Role};
 use crate::config::MindConfig;
 use crate::mind::mood::temper;
 use crate::mind::MindState;
-use crate::person::money::{good, goods, rent_owed, Accounts, SitePrices, Stock};
+use crate::person::fixtures::{move_food, SITE};
+use crate::person::money::{rent_owed, Accounts, SitePrices};
 use crate::person::verbs::{finish_verb, outcome_effects, precheck, NeedGain, OpenCtx, VerbArgs};
 use crate::person::work::{start_econ, StartEcon, WeekCalendar};
 use crate::person::{apply_batch, total_cash, Econ};
@@ -17,6 +18,7 @@ use std::collections::BTreeMap;
 use we_contracts::actions::ActionRequest;
 use we_contracts::effect::{Effect, Party};
 use we_contracts::keys::VerbKey;
+use we_contracts::larder::market;
 use we_core::id::{PersonId, PlaceId, WorldSeed};
 use we_core::time::LocalDay;
 use we_core::units::Money;
@@ -87,9 +89,6 @@ impl Toy {
         }
         let mut acc = Accounts::default();
         acc.cash.insert(Party::Place(PlaceId(9)), Money(10_000_000));
-        let mut st = Stock::default();
-        st.apply(&good(goods::GROCERIES), 10_000).expect("stock");
-        acc.goods.insert(Party::Place(PlaceId(7)), st);
         Toy {
             seed,
             cal: WeekCalendar::of_seed(seed),
@@ -168,6 +167,8 @@ impl DailyWorld for Toy {
             to_wake: Some((w + 1440 - m) % 1440),
             to_shift_end: sh.map(|s| (s.end + 1440 - m) % 1440),
             sleep_min: 480,
+            stall: None,
+            meal_kcal: market().meal_kcal,
         }
     }
     fn run(&mut self, pid: PersonId, req: &ActionRequest, at: i64) -> Result<u32, String> {
@@ -175,11 +176,14 @@ impl DailyWorld for Toy {
         let day = Toy::day(at);
         let cal = self.cal;
         let ctx = OpenCtx {
+            who: pid,
+            site: Some(SITE),
             minute: at.rem_euclid(1440) as u32,
             day_minutes: 1440,
             day,
             cal: &cal,
             prices: SitePrices::normal(Money(9000)),
+            meal_kcal: market().meal_kcal,
         };
         let plan = {
             let p = &self.people[&pid];
@@ -212,6 +216,7 @@ impl DailyWorld for Toy {
         let mcfg = self.cfg.mood.clone();
         let p = self.people.get_mut(&pid).expect("person");
         p.econ = econs.remove(&pid).expect("econ");
+        move_food(&mut p.econ.larder, &fx);
         let end = at + i64::from(o.minutes);
         for n in &o.needs {
             match n {

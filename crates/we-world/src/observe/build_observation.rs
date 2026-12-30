@@ -1459,7 +1459,7 @@ impl<S: EventStore> Engine<S> {
         } else {
             1
         };
-        let menu = self.finish_menu(s, kind, fight, ways, foe, drafts);
+        let menu = self.finish_menu(s, kind, fight, ways, foe, &me_view.needs, drafts);
         // Near and far (w3 3.4, s09 3.15 place_view split): within a few steps is near, the rest
         // far; in the daily mode everybody seen shares the room. One entry per entity.
         let mut place = place;

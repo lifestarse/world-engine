@@ -379,6 +379,11 @@ impl Reserves {
                 * bmr_kcal_day(self.kg / k, self.cm / math::cbrt(k), self.age, self.sex)
         }
     }
+    /// \[NEW\] How many times that of a human the gut takes and a meal holds: as the food and the water a body needs, by
+    /// Kleiber's law (`bmr`, `norm_of`). A gut of one size for all starves the large species.
+    pub fn meal_x(&self) -> f64 {
+        math::powf(self.mass_k, 0.75)
+    }
     pub fn kcal_per_min(&self) -> f64 {
         self.bmr() / EARTH_DAY_MIN
     }
@@ -420,7 +425,8 @@ impl Reserves {
     /// most `DRINK_BOUT_MAX_ML` (requests/we-sim.md 9: a thirsty person drinks more than a glass).
     pub fn drink_to_satiety_ml(&self, min_ml: f64) -> f64 {
         let felt = (self.water_def_ml - self.gut_ml).max(0.0);
-        felt.min(DRINK_BOUT_MAX_ML).max(min_ml.max(0.0))
+        felt.min(DRINK_BOUT_MAX_ML * self.meal_x())
+            .max(min_ml.max(0.0))
     }
     /// \[NEW\] How far hunger has eaten into the lean tissue, 0..=5: fifths of the loss that kills a body without fat, so 5
     /// comes with death, as with water. Who has only lived on his fat is hungry (`NeedsView::food_level`), not worn out.
@@ -671,12 +677,12 @@ impl Reserves {
         // gut absorption of what has arrived, linear in time up to the gut rates
         let k_abs = kcal_in
             .min(self.gut_kcal)
-            .min(p.gut_absorb_kcal_min * minutes)
+            .min(p.gut_absorb_kcal_min * self.meal_x() * minutes)
             .max(0.0);
         self.gut_kcal -= k_abs;
         let ml_abs = ml_in
             .min(self.gut_ml)
-            .min(p.gut_absorb_ml_min * minutes)
+            .min(p.gut_absorb_ml_min * self.meal_x() * minutes)
             .max(0.0);
         self.gut_ml -= ml_abs;
         let need = self.spend_kcal(minutes, loss.met, loss.extra_kcal_day);
@@ -784,7 +790,8 @@ pub struct NeedsView {
     pub awake_min: f64,
     /// S - C, permille.
     pub sleepy_pm: f64,
-    /// 0..1000+ (1000 = store empty).
+    /// 0..1000+ (1000 = store and gut empty): a meal stills hunger when it is eaten and not when it is absorbed, as a
+    /// drink stills thirst (`Reserves::felt_dehydration_pct`).
     pub hunger_pm: f64,
     pub thirst_pm: f64,
     pub food_kcal: f64,
@@ -859,7 +866,7 @@ impl Needs {
             asleep,
             awake_min,
             sleepy_pm: (s * 1000.0).round() - circadian_pm(local_min, day_min),
-            hunger_pm: (1000.0 * (1.0 - r.store_kcal / cap_food)).round(),
+            hunger_pm: (1000.0 * (1.0 - (r.store_kcal + r.gut_kcal) / cap_food)).round(),
             thirst_pm: (1000.0 * (1.0 - water_left / water_cap)).round(),
             food_kcal: r.store_kcal,
             water_ml: water_left,
@@ -1185,6 +1192,41 @@ mod tests {
                 reserves: r.clone(),
             };
             assert_eq!(n.view(0.0, 0.0, 1440.0, &p).food_level as usize, i);
+        }
+    }
+
+    #[test]
+    fn a_meal_stills_hunger_before_it_is_absorbed() {
+        let p = BodyParams::default();
+        let mut n = Needs::start(res(), 0.0, 8.0 * 60.0, 1440.0, &p);
+        n.reserves.store_kcal = 0.0;
+        let hungry = n.view(0.0, 480.0, 1440.0, &p).hunger_pm;
+        n.reserves.eat(n.reserves.food_cap(1440.0, &p), 0.0);
+        let full = n.view(0.0, 480.0, 1440.0, &p).hunger_pm;
+        assert_eq!((hungry, full), (1000.0, 0.0));
+    }
+
+    /// \[NEW\] People of every size stand the same day alike: the gut takes in what the body needs.
+    #[test]
+    fn a_large_body_lives_on_its_food() {
+        let p = BodyParams::default();
+        for mass_k in [0.083, 1.0, 2.76] {
+            let cm = 175.0 * math::cbrt(mass_k);
+            let mut r = Reserves::of_kind(70.0 * mass_k, cm, 30.0, Some(Sex::Male), 0.2, mass_k);
+            let (kcal, ml) = (r.bmr() * 1.6, r.water_norm_ml_day * 1.6);
+            let one = |met: f64| StepLosses {
+                met,
+                ..StepLosses::default()
+            };
+            // Three meals and drinks, eight hours apart.
+            let store = r.store_kcal;
+            for _ in 0..3 {
+                r.eat(kcal / 3.0, ml / 3.0);
+                r.step(480.0, &one(1.0), 1440.0, &p);
+            }
+            assert_eq!(r.gut_kcal, 0.0, "{mass_k}: all of it was taken in");
+            assert!(r.store_kcal >= store - 1.0, "{mass_k}: {}", r.store_kcal);
+            assert!(r.drink_to_satiety_ml(0.0) <= 1000.0 * r.meal_x());
         }
     }
 

@@ -70,6 +70,8 @@ pub struct PlanInputs {
     pub sleep_min: u32,
     /// \[NEW\] The stall he would buy at. None = not known: he goes and sees.
     pub stall: Option<Stall>,
+    /// \[NEW\] What he eats at a meal, kcal.
+    pub meal_kcal: f64,
 }
 
 /// What the queue needs from the world.
@@ -189,6 +191,7 @@ fn pick(
         help: hurt.map(|(_, need)| need),
         sleep_min: inp.sleep_min,
         stall: inp.stall.as_ref(),
+        meal_kcal: inp.meal_kcal,
     };
     let walk = vkey(GO_TO_PLACE);
     let by_him = hurt.is_some_and(|(_, need)| need == HelpNeed::Bleeding);

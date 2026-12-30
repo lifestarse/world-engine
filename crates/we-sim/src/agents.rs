@@ -611,7 +611,7 @@ fn ask_for_food(
         return None;
     }
     let econ = crate::household::pooled_econ(st, pid)?;
-    let meal = market().meal_kcal;
+    let meal = crate::larder::meal_of(p);
     if in_store(&econ.larder, false, false) + in_store(&econ.larder, true, false) >= meal {
         return None;
     }
@@ -884,8 +884,11 @@ impl DailyWorld for Daily<'_> {
             .get(pid)
             .and_then(|p| crate::prices::site_prices(self.st, self.or, p.core.site, at))
             .unwrap_or(SitePrices::normal(Money::ZERO));
+        let meal_kcal =
+            (self.st.people.get(pid)).map_or(market().meal_kcal, crate::larder::meal_of);
         PlanInputs {
             prices,
+            meal_kcal,
             cal: crate::time::week_calendar(self.st.seed),
             day: lt.day,
             minute: lt.minute,
@@ -899,8 +902,7 @@ impl DailyWorld for Daily<'_> {
             stall: self
                 .econ(pid)
                 .filter(|e| {
-                    in_store(&e.larder, false, false) + in_store(&e.larder, true, false)
-                        < market().meal_kcal
+                    in_store(&e.larder, false, false) + in_store(&e.larder, true, false) < meal_kcal
                 })
                 .and_then(|_| stall_for(self.st, pid)),
         }

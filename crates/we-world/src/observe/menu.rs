@@ -74,6 +74,25 @@ fn is_grave(d: &Draft) -> bool {
         )
 }
 
+/// \[NEW\] How far in front a row of the daily life stands: first what answers a strong need, then sleep and work, then what
+/// answers a mild one, then all else. The cap of the menu cuts from behind, so whoever is sleepy or hungry finds the way
+/// out of it in the menu.
+fn daily_weight(verb: &str, needs: &BTreeMap<NeedKey, Band4>) -> u8 {
+    let need = match verb {
+        "eat" | "cook" | "buy" => Some(NeedKey::Hunger),
+        "drink" => Some(NeedKey::Thirst),
+        "sleep" => Some(NeedKey::Sleep),
+        "rest" => Some(NeedKey::Fatigue),
+        _ => None,
+    };
+    match need.and_then(|n| needs.get(&n)) {
+        Some(Band4::Strong | Band4::Severe) => 0,
+        _ if matches!(verb, "sleep" | "work" | "buy") => 1,
+        Some(Band4::Mild) => 2,
+        _ => 5,
+    }
+}
+
 /// The order inside a class: free of a hold, the blow, arms, wounds, then all else.
 fn weight(d: &Draft) -> u8 {
     match d.verb.as_str() {
@@ -568,7 +587,8 @@ impl<S: EventStore> Engine<S> {
         let (class, fits): (&str, fn(&str, bool) -> bool) = match verb {
             "eat" => {
                 let room = we_sim::effects::meal_room_kcal(&self.st, &self.or, pid, self.st.now);
-                if room.is_some_and(|kcal| !(kcal > 0.0)) {
+                // Below this the act itself says that he is sated.
+                if room.is_some_and(|kcal| !(kcal >= 1.0)) {
                     return Vec::new();
                 }
                 ("food.eat", eaten_now)
@@ -620,13 +640,25 @@ impl<S: EventStore> Engine<S> {
         fight: bool,
         ways: usize,
         foe: Option<ActorId>,
+        needs: &BTreeMap<NeedKey, Band4>,
         mut drafts: Vec<Draft>,
     ) -> Vec<MenuItem> {
+        if kind == SceneKind::Daily {
+            for d in drafts.iter_mut() {
+                if d.target.is_none() && matches!(d.verb.as_str(), "sleep" | "work") {
+                    d.class = MoveClass::Daily;
+                }
+            }
+        }
         let place = |d: &Draft| {
             let aside = foe.is_some()
                 && d.verb == "strike"
                 && matches!(d.kind, MenuKind::Fight { target: Some(t), .. } if Some(t) != foe);
-            let last = if aside { u8::MAX } else { weight(d) };
+            let last = match d.class {
+                _ if aside => u8::MAX,
+                MoveClass::Daily if kind == SceneKind::Daily => daily_weight(&d.verb, needs),
+                _ => weight(d),
+            };
             (move_rank(kind, d.class), last)
         };
         if fight {

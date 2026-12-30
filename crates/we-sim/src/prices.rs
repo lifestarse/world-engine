@@ -65,13 +65,15 @@ mod tests {
     use crate::tests::{oracles, req, site_a, with_args, world};
     use std::collections::BTreeMap;
     use std::sync::Arc;
+    use we_contracts::effect::{FoodAt, Party};
     use we_contracts::keys::PolityId;
+    use we_contracts::keys::SpecKey;
     use we_core::id::PersonId;
     use we_core::sched::Lod;
     use we_core::time::{LocalDay, MINUTES_PER_YEAR};
     use we_core::units::Money;
     use we_hazards::local as hz;
-    use we_mind::person::money::{good, goods, unit_price, Stock};
+    use we_mind::person::money::{food_price, meal_price, Stock};
 
     /// The price of grain by year; a year without a row is not recorded.
     struct Market(BTreeMap<i64, f64>);
@@ -131,6 +133,7 @@ mod tests {
     fn purse(st: &mut WorldState, who: PersonId, cash: i64) {
         let econ = &mut st.people.get_mut(who).expect("person").econ;
         (econ.job, econ.home, econ.stock) = (None, None, Stock::default());
+        econ.larder = Default::default();
         econ.dues.clear();
         econ.wallet.cash = Money(cash);
     }
@@ -139,8 +142,9 @@ mod tests {
         st.people.get(who).expect("person").econ.wallet.cash.0
     }
 
+    /// Three meals.
     fn groceries(p: SitePrices) -> i64 {
-        unit_price(&good(goods::GROCERIES), p).expect("price").0
+        3 * meal_price(p).expect("price").0
     }
 
     /// The day that ends at the midnight of `day` is lived off screen from its start: the meals he had.
@@ -190,9 +194,17 @@ mod tests {
     #[test]
     fn a_drought_is_paid_on_screen() {
         let or = oracles(false);
-        for (coins, bought) in [(360, true), (359, false)] {
-            let (mut st, me) = alone(&or, coins);
+        let spec = SpecKey::new("groceries").expect("spec");
+        for bought in [true, false] {
+            let (mut st, me) = alone(&or, 0);
+            let normal = site_prices(&st, &or, site_a(), st.now).expect("prices");
             drought(&mut st, 10.0794);
+            let prices = site_prices(&st, &or, site_a(), st.now).expect("prices");
+            let cost = food_price(&spec, 3000, prices).expect("price").0;
+            assert!(cost > 4 * food_price(&spec, 3000, normal).expect("price").0);
+            let coins = if bought { cost } else { cost - 1 };
+            purse(&mut st, me, coins);
+            crate::larder::stock(&mut st, FoodAt::Market(site_a()), &[("groceries", 30.0)]);
             let clock = st.clock_of(me);
             let shop_open = clock
                 .day_start(LocalDay(clock.local(st.now).day.0 + 1))
@@ -204,20 +216,14 @@ mod tests {
             );
             let v = action::judge(&st, &or, &buy);
             if bought {
-                assert_eq!(v.cost.as_ref().map(|c| c.money), Some(Money(360)), "{v:?}");
+                assert_eq!(v.cost.as_ref().map(|c| c.money), Some(Money(cost)), "{v:?}");
             }
             let (out, _) = action::run(&mut st, &or, &mut NoExecutor, &buy, None);
             assert_eq!(out.done, bought, "{:?}", out.verdict);
-            let stock = st
-                .people
-                .get(me)
-                .expect("me")
-                .econ
-                .stock
-                .count(&good(goods::GROCERIES));
+            let grams = st.people.get(me).expect("me").econ.larder.grams(&spec);
             assert_eq!(
-                (cash(&st, me), stock),
-                if bought { (0, 2) } else { (359, 0) }
+                (cash(&st, me), grams),
+                if bought { (0, 3000) } else { (coins, 0) }
             );
             if !bought {
                 assert_eq!(out.code().map(|c| c.as_str()), Some("cost.money"));
@@ -228,10 +234,12 @@ mod tests {
     #[test]
     fn a_drought_is_paid_off_screen_and_the_poor_go_hungry() {
         let or = oracles(false);
-        for (shock, coins, meals, left) in [
-            (None, 179, 3, 101),
-            (Some(10.0794), 179, 0, 179),
-            (Some(10.0794), 360, 3, 0),
+        let mut spent = Vec::new();
+        for (shock, coins, fed) in [
+            (None, 100, true),
+            (Some(10.0794), 100, false),
+            (None, 10_000, true),
+            (Some(10.0794), 10_000, true),
         ] {
             let (mut st, me) = alone(&or, coins);
             st.sites.get_mut(site_a()).expect("site").lod = Lod::Background;
@@ -240,29 +248,34 @@ mod tests {
             }
             let day = LocalDay(st.clock_of(me).local(st.now).day.0 + 2);
             let (had, _) = live(&mut st, &or, me, day);
-            assert_eq!(
-                (had, cash(&st, me)),
-                (vec![meals], left),
-                "{shock:?} {coins}"
-            );
+            assert_eq!(had.len(), 1);
+            assert_eq!(had[0] >= 3, fed, "{shock:?} {coins}: {had:?}");
+            spent.push(coins - cash(&st, me));
         }
+        assert!(spent[3] > 2 * spent[2], "the drought is paid: {spent:?}");
     }
 
     /// A day is paid at the prices of the year it began in.
     #[test]
     fn the_day_across_new_year_costs_what_it_did_when_it_began() {
-        let or = with_market(&[(0, 1.0), (1, 10.0794)]);
-        let (mut st, me) = alone(&or, 360);
-        st.sites.get_mut(site_a()).expect("site").lod = Lod::Background;
-        let new_year = st
-            .clock_of(me)
-            .local(Instant::at_minute(MINUTES_PER_YEAR))
-            .day;
-        live(&mut st, &or, me, LocalDay(new_year.0 + 1));
-        assert_eq!(cash(&st, me), 282);
-        purse(&mut st, me, 360);
-        live(&mut st, &or, me, LocalDay(new_year.0 + 2));
-        assert_eq!(cash(&st, me), 0);
+        let spent = |next_year: f64| {
+            let or = with_market(&[(0, 1.0), (1, next_year)]);
+            let (mut st, me) = alone(&or, 10_000);
+            st.sites.get_mut(site_a()).expect("site").lod = Lod::Background;
+            let new_year = st
+                .clock_of(me)
+                .local(Instant::at_minute(MINUTES_PER_YEAR))
+                .day;
+            [1, 2].map(|d| {
+                purse(&mut st, me, 10_000);
+                live(&mut st, &or, me, LocalDay(new_year.0 + d));
+                10_000 - cash(&st, me)
+            })
+        };
+        let (same, dear) = (spent(1.0), spent(10.0794));
+        assert!(same[0] > 0 && same[1] > 0, "{same:?}");
+        assert_eq!(dear[0], same[0], "the day that began in the old year");
+        assert!(dear[1] > 2 * same[1], "{dear:?} {same:?}");
     }
 
     #[test]

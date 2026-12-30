@@ -1,20 +1,18 @@
 //! we-mind and the accounts: what one pays another has, and a purchase takes the price.
 use std::collections::BTreeMap;
 use we_checks::dice::{DiceScope, DiceSource};
-use we_contracts::effect::{net_flows, net_goods, Effect, Party};
-use we_core::id::{PersonId, PlaceId, WorldSeed};
+use we_contracts::effect::{Effect, FoodAt, Party};
+use we_core::id::{CellId, PersonId, PlaceId, SiteId, WorldSeed};
 use we_core::time::LocalDay;
 use we_core::units::Money;
 use we_invariants::{none, Dice, Flow, Ledger};
-use we_mind::agency::background::{background_day, provision, BackgroundCtx};
+use we_mind::agency::background::{background_day, BackgroundCtx};
 use we_mind::config::MindConfig;
 use we_mind::effects::econ_day;
 use we_mind::mind::mood::temper;
 use we_mind::mind::skills::SkillSheet;
 use we_mind::mind::MindState;
-use we_mind::person::money::{
-    good, goods, Accounts, Due, IncomeKind, Stock, PORTIONS_PER_GROCERIES,
-};
+use we_mind::person::money::{good, goods, Accounts, Due, IncomeKind, Stock};
 use we_mind::person::work::{start_econ, StartEcon, WeekCalendar};
 use we_mind::person::{apply_batch, Econ};
 
@@ -22,11 +20,17 @@ type Table = BTreeMap<PersonId, Econ>;
 
 const ME: PersonId = PersonId(1);
 
-fn econ(cash: i64, groceries: u32) -> Econ {
+/// The market that food for work comes from.
+const SHOP: FoodAt = FoodAt::Market(SiteId {
+    cell: CellId(7),
+    nth: 0,
+});
+
+fn econ(cash: i64, bandages: u32) -> Econ {
     let mut e: Econ =
         serde_json::from_value(serde_json::json!({"wallet": {"cash": cash}})).unwrap();
     e.stock = Stock(BTreeMap::from([
-        (good(goods::GROCERIES), groceries),
+        (good(goods::BANDAGE), bandages),
         (good(goods::SOAP), 2),
     ]));
     e
@@ -106,7 +110,7 @@ fn every_batch_moves_what_it_says_or_nothing() {
                         amount: Money(1 + d.below(250) as i64),
                     }
                 } else {
-                    let g = good([goods::GROCERIES, goods::SOAP][d.below(2) as usize]);
+                    let g = good([goods::BANDAGE, goods::SOAP][d.below(2) as usize]);
                     Effect::Thing {
                         from,
                         to,
@@ -138,62 +142,6 @@ fn every_batch_moves_what_it_says_or_nothing() {
     assert!(done > 50 && refused > 50, "{done} done, {refused} refused");
 }
 
-/// Meals come out of the pantry or out of the purse: bought food is paid, cooked food is used up.
-#[test]
-fn food_is_bought_for_its_price() {
-    let price = Money(7);
-    for cash in [0, 6, 7, 50, 10_000] {
-        for groceries in [0, 1, 5] {
-            for meals in [1, 3, 21] {
-                let e = econ(cash, groceries);
-                let table = provision(&e, ME, price, Party::World, meals);
-                let at = format!("{cash} coins, {groceries} groceries, {meals} meals");
-                assert_eq!(table.eaten + table.missed, meals, "{at}");
-                let mut t = Table::from([(ME, e)]);
-                let mut acc = Accounts::default();
-                let before = ledger(&t, &acc);
-                apply_batch(&table.effects, &mut t, &mut acc)
-                    .unwrap_or_else(|x| panic!("{at}: {x:?}"));
-                let after = ledger(&t, &acc);
-                none(&at, &before.unbalanced(&after, 0));
-                none(&at, &after.overdrawn(|h| h == "World"));
-                let paid = net_flows(&table.effects)
-                    .get(&Party::World)
-                    .map_or(0, |m| m.0);
-                let gross = |to_me: bool, g: &str| -> i64 {
-                    table
-                        .effects
-                        .iter()
-                        .filter_map(|x| match x {
-                            Effect::Thing {
-                                to, good, count, ..
-                            } if good.as_str() == g && (*to == Party::Person(ME)) == to_me => {
-                                Some(i64::from(*count))
-                            }
-                            _ => None,
-                        })
-                        .sum()
-                };
-                let (bought, cooked) = (
-                    gross(true, goods::GROCERIES),
-                    gross(false, goods::GROCERIES),
-                );
-                assert_eq!(paid, bought * price.0, "{at}: {:?}", table.effects);
-                let net = net_goods(&table.effects);
-                let portions = net
-                    .get(&(Party::Person(ME), good(goods::PORTION)))
-                    .copied()
-                    .unwrap_or(0);
-                assert_eq!(
-                    portions,
-                    cooked * i64::from(PORTIONS_PER_GROCERIES) - i64::from(table.eaten),
-                    "{at}"
-                );
-            }
-        }
-    }
-}
-
 /// A pension has a payer, every month of it once.
 #[test]
 fn income_comes_from_its_payer() {
@@ -209,7 +157,7 @@ fn income_comes_from_its_payer() {
     let before = ledger(&t, &acc);
     let mut all = Vec::new();
     for day in 0..100 {
-        let (fx, _) = econ_day(&mut e, ME, LocalDay(day));
+        let (fx, _) = econ_day(&mut e, ME, LocalDay(day), SHOP);
         apply_batch(&fx, &mut t, &mut acc).unwrap();
         all.extend(fx);
     }
@@ -272,12 +220,13 @@ fn a_wage_is_paid_once() {
             dice: &dice,
             works: true,
             pays_rent: true,
+            shop: SHOP,
             eaten: 3,
             missed: 0,
             cfg: &cfg,
         };
         a += paid(&background_day(&mut lived, &mut mind, &ctx).effects);
-        b += paid(&econ_day(&mut skipped, ME, LocalDay(day + 1)).0);
+        b += paid(&econ_day(&mut skipped, ME, LocalDay(day + 1), SHOP).0);
     }
     assert_eq!((a, b), (3 * wage.0, 3 * wage.0), "three months of {wage:?}");
 }

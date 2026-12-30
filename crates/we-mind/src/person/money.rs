@@ -381,6 +381,13 @@ impl Accounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::person::fixtures::spec;
+
+    fn two_soaps() -> Stock {
+        let mut s = Stock::default();
+        s.apply(&good(goods::SOAP), 2).unwrap();
+        s
+    }
 
     #[test]
     fn prices() {
@@ -391,10 +398,13 @@ mod tests {
         assert_eq!(share(Money(1000), 330).unwrap(), Money(330));
         assert_eq!(share(Money(1000), 0).unwrap(), Money(0));
         assert!(share(Money(-1), 10).is_err());
-        assert_eq!(
-            unit_price(&good(goods::GROCERIES), normal(9000)).unwrap(),
-            Money(39)
-        );
+        // Three meals, and what the weight is rounded up by.
+        let three = grams_for(&spec("groceries"), 3.0 * market().meal_kcal).unwrap();
+        let price = food_price(&spec("groceries"), three, normal(9000)).unwrap();
+        assert!((39..=40).contains(&price.0), "{price:?}");
+        assert!(food_price(&spec("groceries"), 0, normal(9000)).is_err());
+        assert!(food_price(&spec("portion"), three, normal(9000)).is_err());
+        assert!(unit_price(&good("groceries"), normal(9000)).is_err());
         assert!(unit_price(&good("gold"), normal(9000)).is_err());
         assert_eq!(round_down_10(Money(2979)), Money(2970));
         assert_eq!(round_down_10(Money(3)), Money(10));
@@ -414,14 +424,10 @@ mod tests {
             (10.0794, 60),
         ] {
             assert_eq!(meal_price(at(grain)).unwrap(), Money(meal), "grain {grain}");
-            assert_eq!(
-                unit_price(&good(goods::PORTION), at(grain)).unwrap(),
-                Money(meal)
-            );
-            assert_eq!(
-                unit_price(&good(goods::GROCERIES), at(grain)).unwrap(),
-                Money(3 * meal)
-            );
+            let ware = spec("groceries");
+            let one = grams_for(&ware, market().meal_kcal).unwrap();
+            let price = food_price(&ware, one, at(grain)).unwrap().0;
+            assert!((meal..=meal + 1).contains(&price), "grain {grain}: {price}");
             assert_eq!(
                 unit_price(&good(goods::SOAP), at(grain)).unwrap(),
                 Money(18),
@@ -430,7 +436,7 @@ mod tests {
         }
         for grain in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert!(
-                unit_price(&good(goods::GROCERIES), at(grain)).is_err(),
+                food_price(&spec("groceries"), 100, at(grain)).is_err(),
                 "grain {grain}"
             );
         }
@@ -439,16 +445,10 @@ mod tests {
     #[test]
     fn what_enters_the_economy_is_booked_against_the_world() {
         let mut a = Accounts::default();
-        a.issue(Money(500), &Stock::start());
+        a.issue(Money(500), &two_soaps());
         a.issue(Money(100), &Stock::default());
         assert_eq!(a.world_cash, -600);
-        assert_eq!(
-            (
-                a.world_goods[&good(goods::GROCERIES)],
-                a.world_goods[&good(goods::PORTION)]
-            ),
-            (-2, -2)
-        );
+        assert_eq!(a.world_goods[&good(goods::SOAP)], -2);
         assert!(a.cash.is_empty() && a.goods.is_empty());
     }
 
@@ -481,11 +481,11 @@ mod tests {
         let mut a = Accounts::default();
         for (i, p) in parties().into_iter().enumerate() {
             a.cash.insert(p, Money(7 - 5 * i as i64));
-            let mut s = Stock::start();
+            let mut s = two_soaps();
             s.apply(&good("grain"), i as i64).unwrap();
             a.goods.insert(p, s);
         }
-        a.issue(Money(500), &Stock::start());
+        a.issue(Money(500), &two_soaps());
         let bytes = canon::to_canon_bytes(&a).unwrap();
         let back: Accounts = canon::from_json_bytes(&bytes).unwrap();
         assert_eq!(back, a);
@@ -573,8 +573,5 @@ mod tests {
         assert!(one.apply(&good("egg"), -2).is_err());
         one.apply(&good("egg"), -1).unwrap();
         assert!(one.0.is_empty());
-        let st = Stock::start();
-        assert_eq!(st.count(&good(goods::GROCERIES)), 2);
-        assert_eq!(st.count(&good(goods::PORTION)), 2);
     }
 }

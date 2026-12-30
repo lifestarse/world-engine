@@ -74,7 +74,7 @@ fn a_body_holds_the_water_it_drinks() {
             sweat_ml: d.real(0.0, 15.0),
             ..StepLosses::default()
         };
-        let out = r.norm_water_ml(10.0) + loss.sweat_ml;
+        let out = r.ml_per_min() * 10.0 + loss.sweat_ml;
         let (def, gut) = (r.water_def_ml, r.gut_ml);
         r.step(10.0, &loss, 1440.0, &p);
         let into = gut - r.gut_ml;

@@ -1,6 +1,8 @@
 //! The household economy and the social life of a person (s07 2.3, 2.5, 3.5-3.7, 3.9, 3.11-3.15).
 
 pub mod exchange;
+#[cfg(test)]
+pub(crate) mod fixtures;
 pub mod household;
 pub mod languages;
 pub mod literacy;

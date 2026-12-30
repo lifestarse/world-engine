@@ -757,6 +757,8 @@ pub(super) fn s14_refused_background_day_is_rolled_back() {
             landlord: Party::Person(PersonId(987_654_321)),
         });
     }
+    let larder = we_contracts::effect::FoodAt::Of(Party::Person(me));
+    crate::larder::stock(&mut st, larder, &[("portion", 20.0)]);
     let before = st.people.get(me).expect("me").econ.clone();
     let at = st
         .sites
@@ -772,9 +774,11 @@ pub(super) fn s14_refused_background_day_is_rolled_back() {
     );
     // His meals are paid by themselves: he ate them from his larder (food-land-stocks-13, -14).
     let mut after = st.people.get(me).expect("me").econ.clone();
-    let portion = we_mind::person::money::good(we_mind::person::money::goods::PORTION);
-    assert_eq!(after.stock.count(&portion), 0, "his meals stay eaten");
-    after.stock = before.stock.clone();
+    assert!(
+        after.larder.kcal(false) < before.larder.kcal(false),
+        "his meals stay eaten"
+    );
+    after.larder = before.larder.clone();
     assert_eq!(after, before, "rent not marked paid, no money moved");
 }
 

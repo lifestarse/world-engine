@@ -209,7 +209,7 @@ pub(super) fn meals_due(p: &Person, day_min: i64) -> u32 {
             .reserves
             .spend_kcal(day_min as f64, 1.0, b.extra_kcal_day)
     });
-    MEALS_PER_DAY.max((need / we_contracts::larder::market().meal_kcal).ceil() as u32)
+    MEALS_PER_DAY.max((need / crate::larder::meal_of(p)).ceil() as u32)
 }
 
 impl Dwelling {

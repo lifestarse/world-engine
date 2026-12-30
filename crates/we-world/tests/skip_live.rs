@@ -11,7 +11,6 @@ use we_core::id::{EventSeq, PersonId, WorldSeed};
 use we_core::record::MemStore;
 use we_core::time::{Instant, LocalDay, Span};
 use we_mind::events::{MindEvent, TieChanged};
-use we_mind::person::money::{good, goods};
 use we_mind::person::ties::{TieAxis, TieBases};
 use we_mind::person::verbs::verb;
 use we_sim::SimEvent;
@@ -21,18 +20,17 @@ const SEED: u64 = 42;
 const PERSONS: u32 = 9;
 const DAYS: i64 = 40;
 
-/// Own cash and own food (groceries and portions) of every jobless purse member, by person (a
+/// Own cash and own food (kcal) of every jobless purse member, by person (a
 /// working member is paid, so its cash is no measure of what the household eats).
 fn dependents(e: &Engine<MemStore>) -> Vec<(PersonId, i64, i64)> {
     let st = e.god().state();
-    let (gro, por) = (good(goods::GROCERIES), good(goods::PORTION));
     st.people
         .iter()
         .filter(|(id, p)| {
             p.core.alive && p.econ.job.is_none() && we_sim::household::purse_head(st, *id).is_some()
         })
         .map(|(id, p)| {
-            let food = i64::from(p.econ.stock.count(&gro)) + i64::from(p.econ.stock.count(&por));
+            let food = p.econ.larder.kcal(false).round() as i64;
             (id, p.econ.wallet.cash.0, food)
         })
         .collect()

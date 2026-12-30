@@ -217,13 +217,14 @@ fn from_larder(
     larder: &Larder,
     fits: impl Fn(&Lot) -> bool,
     kcal: f64,
+    meal_kcal: f64,
 ) -> Option<(SpecKey, u32, f64)> {
     [false, true].into_iter().find_map(|bad| {
         let ok = |l: &Lot| fits(l) && rotten(l) == bad;
         let kinds = kinds(larder, ok);
         let (spec, there) = kinds
             .iter()
-            .filter(|(_, k)| k.0 >= market().meal_kcal)
+            .filter(|(_, k)| k.0 >= meal_kcal)
             .min_by_key(|(spec, k)| (k.2, **spec))
             .or_else(|| {
                 kinds
@@ -251,17 +252,16 @@ fn from_larder(
     })
 }
 
-/// \[NEW\] What one eater buys in one trip: his meals until the next.
-pub fn shop_grams(spec: &SpecKey) -> Option<u32> {
-    let data = market();
+/// \[NEW\] What one eater buys in one trip: his meals until the next, of `meal_kcal` each.
+pub fn shop_grams(spec: &SpecKey, meal_kcal: f64) -> Option<u32> {
     grams_for(
         spec,
-        data.shop_days * f64::from(MEALS_PER_DAY) * data.meal_kcal,
+        market().shop_days * f64::from(MEALS_PER_DAY) * meal_kcal,
     )
 }
 
 /// Grams of a purchase: as said, else so many pieces, else one trip's worth.
-fn bought_grams(args: &VerbArgs, spec: &SpecKey) -> MindResult<u32> {
+fn bought_grams(args: &VerbArgs, spec: &SpecKey, meal_kcal: f64) -> MindResult<u32> {
     let piece = makeup::of(spec.as_str())
         .and_then(|m| m.unit_kg)
         .ok_or_else(|| bad("args.good", "no piece of it is known"))?
@@ -269,11 +269,15 @@ fn bought_grams(args: &VerbArgs, spec: &SpecKey) -> MindResult<u32> {
     let grams = match (args.grams, args.count) {
         (Some(g), None) => g,
         (None, Some(n)) if (1..=BUY_MAX).contains(&n) => (piece * f64::from(n)).round() as u32,
-        (None, None) => shop_grams(spec).ok_or_else(|| bad("args.good", "feeds nobody"))?,
+        (None, None) => {
+            shop_grams(spec, meal_kcal).ok_or_else(|| bad("args.good", "feeds nobody"))?
+        }
         (Some(_), Some(_)) => return Err(bad("args.grams", "beside a count")),
         (None, Some(_)) => return Err(bad("args.count", "1..=20")),
     };
-    if grams == 0 || f64::from(grams) > piece * f64::from(BUY_MAX) {
+    // Who eats more carries more.
+    let most = piece * f64::from(BUY_MAX) * (meal_kcal / market().meal_kcal).max(1.0);
+    if grams == 0 || f64::from(grams) > most {
         return Err(bad("args.grams", "out of range"));
     }
     Ok(grams)
@@ -302,14 +306,16 @@ fn food_of(
         verb::EAT if args.where_.unwrap_or_default() == EatWhere::Home => (
             mine,
             FoodAt::Out(Sink::Eaten),
-            from_larder(&econ.larder, ready, data.meal_kcal).ok_or(ResourceLaw::CostThings)?,
+            from_larder(&econ.larder, ready, ctx.meal_kcal, ctx.meal_kcal)
+                .ok_or(ResourceLaw::CostThings)?,
         ),
         verb::EAT => {
-            let grams = grams_for(&data.cookshop, EAT_OUT_KCAL).ok_or(ResourceLaw::CostThings)?;
+            let kcal = eat_out_kcal(ctx.meal_kcal);
+            let grams = grams_for(&data.cookshop, kcal).ok_or(ResourceLaw::CostThings)?;
             (
                 stall()?,
                 FoodAt::Out(Sink::Eaten),
-                (data.cookshop.clone(), grams, EAT_OUT_KCAL),
+                (data.cookshop.clone(), grams, kcal),
             )
         }
         // The meals of a day at one fire.
@@ -319,7 +325,8 @@ fn food_of(
             from_larder(
                 &econ.larder,
                 |l| !ready(l),
-                f64::from(MEALS_PER_DAY) * data.meal_kcal,
+                f64::from(MEALS_PER_DAY) * ctx.meal_kcal,
+                ctx.meal_kcal,
             )
             .ok_or(ResourceLaw::CostThings)?,
         ),
@@ -327,7 +334,8 @@ fn food_of(
             let Some(spec) = args.good.as_ref().and_then(as_food) else {
                 return Ok(None);
             };
-            let grams = bought_grams(args, &spec).map_err(|_| ResourceLaw::ArgsValue)?;
+            let grams =
+                bought_grams(args, &spec, ctx.meal_kcal).map_err(|_| ResourceLaw::ArgsValue)?;
             let kcal = fresh(&spec, grams);
             (stall()?, mine, (spec, grams, kcal))
         }
@@ -342,14 +350,37 @@ fn food_of(
     }))
 }
 
-/// Plan a household verb (s07 3.6 table). `prices` are those of the settlement. Which food it moves hangs on who does it
-/// and where: `precheck` adds that.
+/// \[NEW\] Energy of a meal at a cookshop for who eats `meal_kcal` at home.
+pub fn eat_out_kcal(meal_kcal: f64) -> f64 {
+    EAT_OUT_KCAL * meal_kcal / market().meal_kcal
+}
+
+/// \[NEW\] Price of a meal at a cookshop for who eats `meal_kcal` at home: a larger plate costs more.
+pub fn eat_out_price(prices: SitePrices, meal_kcal: f64) -> MindResult<Money> {
+    let one = (OUTSIDE_TIMES * meal_price(prices)?.0) as f64;
+    Ok(Money((one * meal_kcal / market().meal_kcal).ceil() as i64))
+}
+
+/// Plan a household verb for who eats the meals of the table (`MarketData::meal_kcal`); see `plan_for`.
 pub fn plan_verb(
     verb: &VerbKey,
     args: &VerbArgs,
     econ: &Econ,
     prices: SitePrices,
     day: LocalDay,
+) -> MindResult<VerbPlan> {
+    plan_for(verb, args, econ, prices, day, market().meal_kcal)
+}
+
+/// Plan a household verb (s07 3.6 table) for who eats `meal_kcal` at a meal. `prices` are those of the settlement. Which food it moves hangs on who does it
+/// and where: `precheck` adds that.
+fn plan_for(
+    verb: &VerbKey,
+    args: &VerbArgs,
+    econ: &Econ,
+    prices: SitePrices,
+    day: LocalDay,
+    meal_kcal: f64,
 ) -> MindResult<VerbPlan> {
     let mut p = VerbPlan {
         verb: verb.clone(),
@@ -370,16 +401,16 @@ pub fn plan_verb(
             EatWhere::Home => {
                 p.minutes = 30;
                 p.met10 = 15;
-                p.needs = vec![NeedGain::Kcal(market().meal_kcal.round() as i32)];
+                p.needs = vec![NeedGain::Kcal(meal_kcal.round() as i32)];
                 p.mood = (10, 0);
             }
             EatWhere::Out => {
                 p.minutes = 45;
                 p.met10 = 15;
-                p.needs = vec![NeedGain::Kcal(EAT_OUT_KCAL as i32)];
+                p.needs = vec![NeedGain::Kcal(eat_out_kcal(meal_kcal).round() as i32)];
                 p.mood = (15, 0);
                 p.open = Some(OpenKind::Cafe);
-                p.money = Money(OUTSIDE_TIMES * meal_price(prices)?.0);
+                p.money = eat_out_price(prices, meal_kcal)?;
             }
         },
         verb::DRINK => {
@@ -408,7 +439,7 @@ pub fn plan_verb(
                 .clone()
                 .ok_or_else(|| bad("args.good", "missing"))?;
             if let Some(spec) = as_food(&good) {
-                p.money = food_price(&spec, bought_grams(args, &spec)?, prices)?;
+                p.money = food_price(&spec, bought_grams(args, &spec, meal_kcal)?, prices)?;
             } else {
                 if args.grams.is_some() {
                     return Err(bad("args.grams", "sold by the piece"));
@@ -606,6 +637,8 @@ pub struct OpenCtx<'a> {
     pub day: LocalDay,
     pub cal: &'a WeekCalendar,
     pub prices: SitePrices,
+    /// \[NEW\] What he eats at a meal, kcal.
+    pub meal_kcal: f64,
 }
 
 /// Resource laws in Python order (owned by the judge, needed by the menu): econ, exhaustion, args,
@@ -621,8 +654,8 @@ pub fn precheck(
     if too_tired(verb.as_str(), exhausted) {
         return Err(ResourceLaw::BodyExhausted);
     }
-    let mut plan =
-        plan_verb(verb, args, econ, ctx.prices, ctx.day).map_err(|_| ResourceLaw::ArgsValue)?;
+    let mut plan = plan_for(verb, args, econ, ctx.prices, ctx.day, ctx.meal_kcal)
+        .map_err(|_| ResourceLaw::ArgsValue)?;
     if let Some(k) = plan.open {
         if !is_open(
             k,
@@ -759,6 +792,7 @@ pub fn outcome_effects(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::person::fixtures::{larder, spec, SITE};
     use crate::person::money::{good, Home, Housing, Stock, Wallet};
     use crate::person::work::{Job, JobState, Shift, WeekMask};
     use we_core::id::PlaceId;
@@ -766,7 +800,8 @@ mod tests {
     fn econ() -> Econ {
         Econ {
             wallet: Wallet { cash: Money(1000) },
-            stock: Stock::start(),
+            stock: Stock::default(),
+            larder: larder(&[("portion", 1400.0), ("groceries", 2100.0)]),
             home: Some(Home {
                 place: None,
                 housing: Housing::Rented,
@@ -815,8 +850,11 @@ mod tests {
             LocalDay(0),
         )
         .unwrap();
-        assert_eq!(buy.money, Money(6 * meal));
-        assert_eq!(buy.gives, vec![(good("groceries"), 2)]);
+        assert_eq!(
+            buy.money,
+            food_price(&spec("groceries"), 3000, inc).unwrap()
+        );
+        assert!(buy.gives.is_empty(), "food is no counted good");
         let out = plan_verb(
             &vkey("eat"),
             &VerbArgs {
@@ -910,43 +948,103 @@ mod tests {
         assert!(plan_verb(&vkey("fly"), &VerbArgs::default(), &e, inc, LocalDay(0)).is_err());
     }
 
+    fn at_noon(cal: &WeekCalendar, prices: SitePrices, meal_kcal: f64) -> OpenCtx<'_> {
+        OpenCtx {
+            who: PersonId(1),
+            site: Some(SITE),
+            minute: 600,
+            day_minutes: 1440,
+            day: LocalDay(0),
+            cal,
+            prices,
+            meal_kcal,
+        }
+    }
+
     #[test]
     fn finish_spec() {
         let e = econ();
-        let cook = plan_verb(
-            &vkey("cook"),
-            &VerbArgs::default(),
-            &e,
-            SitePrices::normal(Money(9000)),
-            LocalDay(0),
-        )
-        .unwrap();
-        let st = Stock::start();
+        let cal = WeekCalendar { offset: 0 };
+        let ctx = at_noon(&cal, SitePrices::normal(Money(9000)), market().meal_kcal);
+        let cook = precheck(&vkey("cook"), &VerbArgs::default(), Some(&e), 0, &ctx).unwrap();
+        let st = Stock::default();
         let o1 = finish_verb(&cook, Some(1), &st).unwrap();
-        assert_eq!(o1.uses, vec![(good("groceries"), 1)]);
-        assert_eq!(o1.gives, vec![(good("portion"), 3)]);
-        assert_eq!(
-            finish_verb(&cook, Some(-2), &st).unwrap().gives,
-            vec![(good("portion"), 1)]
-        );
-        let o3 = finish_verb(&cook, Some(-3), &st).unwrap();
-        assert_eq!(o3.uses, vec![(good("groceries"), 2)]);
-        assert!(o3.gives.is_empty());
-        assert_eq!(o3.minutes, 90);
-        let mut one = Stock::default();
-        one.apply(&good("groceries"), 1).unwrap();
-        assert_eq!(
-            finish_verb(&cook, Some(-3), &one).unwrap().uses,
-            vec![(good("groceries"), 1)]
-        );
+        assert!(o1.food.is_some() && o1.food == cook.food);
+        assert_eq!(finish_verb(&cook, Some(-3), &st).unwrap().minutes, 30);
         let o4 = finish_verb(&cook, Some(-4), &st).unwrap();
-        assert_eq!(o4.minutes, 60);
-        assert!(!o4.started && o4.uses.is_empty() && o4.gives.is_empty());
+        assert_eq!(o4.minutes, COOK_MIN);
+        assert!(!o4.started && o4.food.is_none() && o4.needs.is_empty());
         let fx = outcome_effects(PersonId(1), &cook, &o1, Party::World, Party::World);
+        assert!(fx.iter().any(|f| matches!(f, Effect::Cook { .. })));
+        assert!(we_contracts::effect::effects_errors(&fx).is_empty());
+        // Counted goods and a skill.
+        let make = VerbPlan {
+            skill: Some((SkillId::CRAFT, Difficulty::Average)),
+            uses: vec![(good("bandage"), 1)],
+            gives: vec![(good("soap"), 3)],
+            food: None,
+            ..cook
+        };
+        let mut two = Stock::default();
+        two.apply(&good("bandage"), 2).unwrap();
+        let o = finish_verb(&make, Some(1), &two).unwrap();
+        assert_eq!((&o.uses, &o.gives), (&make.uses, &make.gives));
+        let fx = outcome_effects(PersonId(1), &make, &o, Party::World, Party::World);
         assert!(fx
             .iter()
             .any(|f| matches!(f, Effect::Skill { mark: true, .. })));
-        assert!(we_contracts::effect::effects_errors(&fx).is_empty());
+        assert_eq!(
+            finish_verb(&make, Some(-2), &two).unwrap().gives,
+            vec![(good("soap"), 1)]
+        );
+        let o3 = finish_verb(&make, Some(-3), &two).unwrap();
+        assert_eq!(o3.uses, vec![(good("bandage"), 2)]);
+        assert!(o3.gives.is_empty());
+        let mut one = Stock::default();
+        one.apply(&good("bandage"), 1).unwrap();
+        assert_eq!(finish_verb(&make, Some(-3), &one).unwrap().uses, make.uses);
+        let o4 = finish_verb(&make, Some(-4), &two).unwrap();
+        assert!(!o4.started && o4.uses.is_empty() && o4.gives.is_empty());
+    }
+
+    /// Every number of a meal goes with the eater: what he eats at home and out, buys and pays.
+    #[test]
+    fn a_meal_is_of_the_size_of_the_eater() {
+        let cal = WeekCalendar { offset: 0 };
+        let e = Econ {
+            larder: larder(&[("portion", 9000.0)]),
+            ..econ()
+        };
+        let table = market().meal_kcal;
+        let prices = SitePrices::normal(Money(9000));
+        let plan = |verb: &str, args: &VerbArgs, x: f64| {
+            precheck(
+                &vkey(verb),
+                args,
+                Some(&e),
+                0,
+                &at_noon(&cal, prices, x * table),
+            )
+            .unwrap()
+        };
+        let out = VerbArgs {
+            where_: Some(EatWhere::Out),
+            ..VerbArgs::default()
+        };
+        let trip = VerbArgs {
+            good: Some(good("groceries")),
+            ..VerbArgs::default()
+        };
+        let kcal = |p: &VerbPlan| p.food.as_ref().unwrap().kcal;
+        for x in [0.15, 1.0, 2.2] {
+            let home = plan("eat", &VerbArgs::default(), x);
+            assert!((kcal(&home) - x * table).abs() < 5.0, "{x}: {home:?}");
+            let outside = plan("eat", &out, x);
+            assert!((kcal(&outside) - x * EAT_OUT_KCAL).abs() < 1e-6);
+            assert_eq!(outside.money, Money((39.0 * x).ceil() as i64), "{x}");
+            let bag = kcal(&plan("buy", &trip, x));
+            assert!((bag / (6.0 * x * table) - 1.0).abs() < 0.01, "{x}: {bag}");
+        }
     }
 
     #[test]
@@ -966,7 +1064,7 @@ mod tests {
             workdays: WeekMask::STANDARD,
             duties: vec![],
             wage: Money(9000),
-            food: 0,
+            food: None,
             period_days: 30,
             paid_to: LocalDay(0),
             rank: 0,
@@ -1001,10 +1099,7 @@ mod tests {
         ));
         let ctx = OpenCtx {
             minute: 60,
-            day_minutes: 1440,
-            day: LocalDay(0),
-            cal: &cal,
-            prices: SitePrices::normal(Money(9000)),
+            ..at_noon(&cal, SitePrices::normal(Money(9000)), market().meal_kcal)
         };
         let e = econ();
         assert_eq!(
@@ -1030,7 +1125,7 @@ mod tests {
             Err(ResourceLaw::PlaceClosed)
         );
         let mut poor = e.clone();
-        poor.stock = Stock::default();
+        poor.larder = larder(&[]);
         assert_eq!(
             precheck(&vkey("eat"), &VerbArgs::default(), Some(&poor), 0, &ctx),
             Err(ResourceLaw::CostThings)
@@ -1059,9 +1154,9 @@ mod tests {
             ref_income: Money(9000),
             grain: 10.0794,
         };
-        let two = VerbArgs {
+        // Two days of meals.
+        let trip = VerbArgs {
             good: Some(good("groceries")),
-            count: Some(2),
             ..VerbArgs::default()
         };
         let out = VerbArgs {
@@ -1074,10 +1169,10 @@ mod tests {
         };
         assert_eq!(
             (
-                cost("buy", &two, SitePrices::normal(Money(9000))),
-                cost("buy", &two, dear)
+                cost("buy", &trip, SitePrices::normal(Money(9000))).0 / 2,
+                cost("buy", &trip, dear).0 / 10
             ),
-            (Money(78), Money(360))
+            (39, 36)
         );
         assert_eq!(
             (
@@ -1086,21 +1181,16 @@ mod tests {
             ),
             (Money(39), Money(180))
         );
-        let ctx = OpenCtx {
-            minute: 600,
-            day_minutes: 1440,
-            day: LocalDay(0),
-            cal: &cal,
-            prices: dear,
-        };
+        let ctx = at_noon(&cal, dear, market().meal_kcal);
+        let price = cost("buy", &trip, dear).0;
         let with = |cash: i64| Econ {
             wallet: Wallet { cash: Money(cash) },
             ..econ()
         };
         assert_eq!(
-            precheck(&vkey("buy"), &two, Some(&with(359)), 0, &ctx),
+            precheck(&vkey("buy"), &trip, Some(&with(price - 1)), 0, &ctx),
             Err(ResourceLaw::CostMoney)
         );
-        assert!(precheck(&vkey("buy"), &two, Some(&with(360)), 0, &ctx).is_ok());
+        assert!(precheck(&vkey("buy"), &trip, Some(&with(price)), 0, &ctx).is_ok());
     }
 }

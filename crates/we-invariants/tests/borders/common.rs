@@ -217,6 +217,7 @@ pub fn outside_flows(rows: &[(Instant, SimEvent)]) -> BTreeSet<String> {
                 let what = match what {
                     What::Cash => "cash".to_string(),
                     What::Good(g) => format!("good {}", g.as_str()),
+                    What::Food { spec, .. } => format!("food {spec}"),
                 };
                 Some(format!("{what}: {} > {}", kind(*from), kind(*to)))
             }

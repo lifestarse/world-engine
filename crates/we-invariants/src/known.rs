@@ -20,20 +20,12 @@ pub const KNOWN: &[Known] = &[
         reason: "shops, landlords and dues outside the simulated people; the coins go back to where the wages come from",
     },
     Known {
-        flow: "good groceries: world > person",
-        reason: "bought in a shop whose stock is not simulated, or paid in kind; the harvest of a site is a number of the site",
+        flow: "food *: world > person",
+        reason: "bought off the stall of the settlement or paid in kind; the stall is no person, its food came out of Sink::Grown and is in the book of matter",
     },
     Known {
-        flow: "good groceries: person > world",
-        reason: "used up in the kitchen: a unit of groceries is cooked into three portions",
-    },
-    Known {
-        flow: "good portion: world > person",
-        reason: "comes out of the kitchen, three for each unit of groceries that went in",
-    },
-    Known {
-        flow: "good portion: person > world",
-        reason: "eaten: its energy is in the body from then on, and the counter ends there",
+        flow: "food *: person > world",
+        reason: "eaten, thrown away or brought to the stall; the book of matter has every grain of it",
     },
     Known {
         flow: "good pouch: person > world",
@@ -53,7 +45,7 @@ pub const KNOWN: &[Known] = &[
     },
     Known {
         flow: "wood: world > hearth",
-        reason: "the daily firewood of a household is a number from its heat need, no forest and no pile gives it; no row tells of it, so only this line does",
+        reason: "a home burns its own pile; only the brushwood that is missing for a fire comes out of Sink::Grown, and no forest has less for it",
     },
 ];
 

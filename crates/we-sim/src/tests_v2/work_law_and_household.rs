@@ -764,8 +764,8 @@ pub(super) fn wspec09_the_body_follows_the_weather_within_the_day() {
 }
 
 /// life:WB-12 (a): the purse split counts what the member receives earlier in the same batch as
-/// its own. A background day buys groceries (paid from the head), then cooks them: the cooked
-/// groceries leave the member, who holds them, not the head, who never had them.
+/// its own. Who buys soap (paid from the head) and uses it up uses his own, not that of the head, who
+/// never had it.
 #[test]
 pub(super) fn wb12_the_purse_split_counts_goods_received_in_the_batch() {
     let or = oracles(false);
@@ -784,7 +784,7 @@ pub(super) fn wb12_the_purse_split_counts_goods_received_in_the_batch() {
         }
     }
     assert_eq!(crate::household::purse_head(&st, child), Some(head));
-    let gro = we_mind::person::money::good(we_mind::person::money::goods::GROCERIES);
+    let gro = we_mind::person::money::good(we_mind::person::money::goods::SOAP);
     let me = Party::Person(child);
     let fx = vec![
         Effect::Money {
@@ -840,7 +840,6 @@ pub(super) fn wb12_the_purse_split_counts_goods_received_in_the_batch() {
 #[test]
 pub(super) fn wb12_a_jobless_dependent_lives_a_background_economy_off_screen() {
     use we_core::sched::Lod;
-    use we_mind::person::money::{good, goods};
     let or = oracles(true);
     let (mut st, ids) = world(42, &or);
     let (head, child) = (ids[0], ids[4]);
@@ -863,16 +862,16 @@ pub(super) fn wb12_a_jobless_dependent_lives_a_background_economy_off_screen() {
     }
     st.sites.get_mut(site_a()).expect("site").lod = Lod::Background;
     assert_eq!(crate::household::purse_head(&st, child), Some(head));
-    let food = |st: &WorldState, pid: PersonId| {
-        let s = &st.people.get(pid).expect("p").econ.stock;
-        s.count(&good(goods::GROCERIES)) + s.count(&good(goods::PORTION))
-    };
+    // Eight portions of its own.
+    let larder = we_contracts::effect::FoodAt::Of(Party::Person(child));
+    crate::larder::stock(&mut st, larder, &[("portion", 3.2)]);
+    let food = crate::larder::kcal_in;
     let (child_food0, head_cash0) = (
         food(&st, child),
         st.people.get(head).expect("h").econ.wallet.cash.0,
     );
     assert!(
-        child_food0 > 0,
+        child_food0 > 0.0,
         "a dependent starts with a larder of its own"
     );
     let ev =
@@ -899,7 +898,7 @@ pub(super) fn wb12_a_jobless_dependent_lives_a_background_economy_off_screen() {
     );
     // Its own larder (8 meals) cannot feed it for 10 days: the rest came from the purse.
     assert!(
-        food(&st, child) <= child_food0,
+        food(&st, child) < child_food0,
         "the dependent's larder is eaten, never refilled for free"
     );
     assert!(

@@ -32,6 +32,8 @@ fn an_offscreen_day_without_a_skill_sheet_is_a_gap() {
     let (mut st, bad, good) = bad_years(&or);
     let clock = st.sites.get(site_b()).expect("site").clock(st.epoch);
     let day = LocalDay(clock.local(st.now).day.0 + 1);
+    let larder = we_contracts::effect::FoodAt::Of(Party::Person(bad));
+    crate::larder::stock(&mut st, larder, &[("portion", 20.0)]);
     let before = st.people.get(bad).expect("bad").econ.clone();
     let ev = DailySystem::Economy.run(&mut st, &or, site_b(), day, clock.day_start(day));
     assert_eq!(
@@ -46,15 +48,13 @@ fn an_offscreen_day_without_a_skill_sheet_is_a_gap() {
     assert!(lived(good) && !lived(bad), "{ev:?}");
     // His meals are paid by themselves: he ate them from his larder (food-land-stocks-13). The refused day moved nothing
     // else.
-    use we_mind::person::money::goods;
     let p = st.people.get(bad).expect("bad");
     let mut want = before;
-    want.stock
-        .apply(
-            &we_mind::person::money::good(goods::PORTION),
-            -i64::from(p.ext.off.had),
-        )
-        .expect("he had what he ate");
     assert!(p.ext.off.had > 0, "he had his meals");
+    assert!(
+        p.econ.larder.kcal(false) < want.larder.kcal(false),
+        "out of his larder"
+    );
+    want.larder = p.econ.larder.clone();
     assert_eq!(p.econ, want, "the refused day moved nothing but the meals");
 }

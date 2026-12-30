@@ -9,10 +9,10 @@ use we_contracts::keys::{SpecKey, VerbKey};
 use we_contracts::scales::{ItemKind, ItemSize, PersonSlot, Sex};
 use we_contracts::simple::SimpleValue;
 use we_core::id::{ActorId, PersonId};
-use we_core::time::{LocalDay, Span};
+use we_core::time::Span;
 use we_core::units::Money;
 use we_invariants::none;
-use we_mind::person::money::{good, goods, PORTION_KCAL};
+use we_mind::person::money::good;
 use we_sim::ports::LocalExecutor;
 use we_sim::state::Maternity;
 use we_sim::{action, apply_effects, Relation, SimEvent, WorldOracles, WorldState};
@@ -241,8 +241,9 @@ fn a_birth_adds_one_person_and_one_row() {
     });
     let mut rows: Vec<_> = Vec::new();
     // The second day is after the birth: one pregnancy, one child.
-    for day in 7..9 {
-        let ev = we_sim::vital::births(&mut st, &or, SITE, LocalDay(day), due);
+    for day in 1..=2 {
+        let until = due.saturating_add(Span::std_days(day));
+        let ev = we_sim::daily::advance(&mut st, &or, &mut LocalExecutor, until).unwrap();
         rows.extend(ev.into_iter().map(|e| (due, e)));
     }
     let r = roll(&rows);
@@ -328,32 +329,36 @@ fn a_product_is_not_more_than_its_material() {
     none("things made of nothing", &bad);
 }
 
-/// What a meal gives to the body was in the portions it took from the pantry.
+/// What a meal gives to the body was in the larder, and what left the larder is in the book of matter.
 #[test]
-fn a_meal_gives_what_was_in_the_pantry() {
+fn a_meal_gives_what_was_in_the_larder() {
     let or = WorldOracles::bare();
     let (mut st, ids) = hamlet(&or, &["a"]);
     let me = ids[0];
-    give(&mut st, &or, me, goods::PORTION, 3);
-    let body = st.people.get_mut(me).unwrap().body.as_mut().unwrap();
+    let now = st.now;
+    we_sim::larder::start(&mut st, &or, me, now);
+    let p = st.people.get_mut(me).unwrap();
+    p.econ.wallet.cash = Money(0);
     // Hungry, so that there is room for all of it.
-    body.needs.reserves.store_kcal = -1500.0;
+    p.body.as_mut().unwrap().needs.reserves.store_kcal = -1500.0;
     let has = |st: &WorldState| {
         let p = st.people.get(me).unwrap();
-        let portions = p.econ.stock.count(&good(goods::PORTION));
-        (portions, energy(&p.body.as_ref().unwrap().needs.reserves))
+        (
+            p.econ.larder.kcal(false),
+            energy(&p.body.as_ref().unwrap().needs.reserves),
+            p.econ.larder.kg() + st.matter_out.kg(),
+        )
     };
     let was = has(&st);
+    assert!(was.0 > 0.0, "a household begins with food");
     let req = ActionRequest::new(ActorId::Person(me), VerbKey::new("eat").unwrap());
     let (out, _) = action::run(&mut st, &or, &mut LocalExecutor, &req, None);
     assert!(out.done, "{:?}", out.verdict);
     let is = has(&st);
-    let (used, got) = (f64::from(was.0 - is.0), is.1 - was.1);
+    let (used, got) = (was.0 - is.0, is.1 - was.1);
     assert!(got > 0.0, "he ate and has nothing of it");
-    assert!(
-        got <= used * f64::from(PORTION_KCAL) + 1e-6,
-        "{got} kcal of {used} portions"
-    );
+    assert!(got <= used + 1.0, "{got} kcal of {used} kcal of food");
+    assert!((is.2 - was.2).abs() < 1e-6, "{} kg became {}", was.2, is.2);
 }
 
 /// Who has neither food nor coins lives on his own flesh, also on days nobody watches.
@@ -367,6 +372,7 @@ fn an_empty_pantry_feeds_nobody() {
     p.econ.dues.clear();
     p.econ.wallet.cash = Money(0);
     p.econ.stock.0.clear();
+    p.econ.larder.drain();
     let days = 4;
     let until = st.now.saturating_add(Span::std_days(days));
     let fat = |st: &WorldState| {

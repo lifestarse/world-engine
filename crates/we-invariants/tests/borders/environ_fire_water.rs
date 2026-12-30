@@ -6,10 +6,10 @@ use we_contracts::scales::LinkKind;
 use we_core::canon::to_canon_string;
 use we_environ::fire::compartment::{BuildingFire, RoomPhase, RoomUse};
 use we_environ::fire::fuel::Fuel;
-use we_environ::fire::hearths::hearth_power_w;
 use we_environ::fire::sources::{flame_height_m, FireSource, SourceKind, Stack};
 use we_environ::fire::wild::{CellFireState, FireCell, FireEnv, WildFire};
 use we_environ::fire::{FireCellId, RoomId};
+use we_environ::hearth_house::{firewood_for_heat_kg, room_share};
 use we_environ::snow::SnowState;
 use we_environ::water_temp::WaterTempState;
 use we_environ::weather::WeatherHour;
@@ -174,9 +174,14 @@ fn a_burning_house_gives_what_was_in_it() {
 
 #[test]
 fn a_hearth_gives_no_more_than_its_wood() {
-    for (kg, h) in [(1.0, 1.0), (12.0, 8.0), (40.0, 24.0)] {
-        let j = hearth_power_w(kg, h).unwrap() * h * 3600.0;
-        assert!(j > 0.0 && j <= kg * WOOD_J_KG, "{j} J of {kg} kg");
+    for kind in [HearthKind::Hearth, HearthKind::Stove, HearthKind::Range] {
+        for heat_j in [1e6, 5e7, 9e8] {
+            let kg = firewood_for_heat_kg(heat_j, room_share(kind)).unwrap();
+            assert!(
+                kg > 0.0 && heat_j <= kg * WOOD_J_KG,
+                "{kind:?}: {heat_j} J of {kg} kg"
+            );
+        }
     }
 }
 

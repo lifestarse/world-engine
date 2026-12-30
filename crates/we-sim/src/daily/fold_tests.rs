@@ -1083,6 +1083,7 @@ fn alone(st: &mut WorldState, pid: PersonId, cash: i64) {
     (p.core.dies, p.core.head, p.core.relation) = (Instant::MAX, None, None);
     p.econ.wallet.cash = we_core::units::Money(cash);
     p.econ.stock = Default::default();
+    p.econ.larder = Default::default();
     (p.econ.job, p.econ.dues, p.econ.home) = (None, Vec::new(), None);
 }
 
@@ -1659,14 +1660,12 @@ fn kg(st: &WorldState, pid: PersonId) -> f64 {
         .kg
 }
 
+/// The price of three meals.
 fn groceries(st: &WorldState, or: &WorldOracles) -> i64 {
-    use we_mind::person::money::{good, goods, unit_price};
-    unit_price(
-        &good(goods::GROCERIES),
-        crate::prices::site_prices(st, or, site_a(), st.now).expect("prices"),
-    )
-    .expect("a price")
-    .0
+    let prices = crate::prices::site_prices(st, or, site_a(), st.now).expect("prices");
+    3 * we_mind::person::money::meal_price(prices)
+        .expect("a price")
+        .0
 }
 
 /// Who has nothing goes hungry off screen, day by day as in a fold, and who can pay does not.
@@ -1719,7 +1718,7 @@ fn hunger_off_screen_reaches_the_body() {
     );
 }
 
-/// A grown body eats three portions a day of 24 hours, and as many more as a longer day asks.
+/// A grown body eats three meals of its size a day of 24 hours, and as many more as a longer day asks.
 #[test]
 fn a_long_day_has_more_meals() {
     let or = oracles(true);
@@ -1731,13 +1730,13 @@ fn a_long_day_has_more_meals() {
             .needs
             .reserves
             .spend_kcal(day_min as f64, 1.0, b.extra_kcal_day);
-        let n = meals_due(p, day_min);
+        let (n, meal) = (meals_due(p, day_min), crate::larder::meal_of(p));
         assert!(
-            n >= 3 && f64::from(n) * 700.0 >= need,
+            n >= 3 && f64::from(n) * meal >= need,
             "{day_min}: {n} meals for {need} kcal"
         );
         assert!(
-            n == 3 || f64::from(n - 1) * 700.0 < need,
+            n == 3 || f64::from(n - 1) * meal < need,
             "{day_min}: {n} meals for {need} kcal"
         );
     }
@@ -1746,27 +1745,13 @@ fn a_long_day_has_more_meals() {
 /// A day cut at eight in the evening has no second supper, and no hunger.
 #[test]
 fn a_day_cut_at_eight_in_the_evening_has_no_second_supper() {
-    use we_mind::person::money::{good, goods};
     let mut or = oracles(true);
     no_first_cases(&mut or);
     let (mut st, ids) = world(44, &or);
     let me = ids[2];
     alone(&mut st, me, 500);
-    let portions = |st: &WorldState| {
-        st.people
-            .get(me)
-            .expect("p")
-            .econ
-            .stock
-            .count(&good(goods::PORTION))
-    };
-    st.people
-        .get_mut(me)
-        .expect("p")
-        .econ
-        .stock
-        .0
-        .insert(good(goods::PORTION), 6);
+    let larder = we_contracts::effect::FoodAt::Of(Party::Person(me));
+    crate::larder::stock(&mut st, larder, &[("portion", 4.0)]);
     let clock = st.sites.get(site_a()).expect("a").clock(st.epoch);
     let day = LocalDay(clock.local(st.now).day.0 + 1);
     let midnight = clock.day_start(day);
@@ -1786,13 +1771,8 @@ fn a_day_cut_at_eight_in_the_evening_has_no_second_supper() {
         p.ext.last_meal = eve.minute().0 - 60;
         p.ext.off.settle(midnight.minute().0);
     }
-    st.people
-        .get_mut(me)
-        .expect("p")
-        .econ
-        .stock
-        .0
-        .insert(good(goods::PORTION), 6);
+    crate::larder::stock(&mut st, larder, &[("portion", 4.0)]);
+    let food = crate::larder::kcal_in(&st, me);
     let cash = st.people.get(me).expect("p").econ.wallet.cash;
     st.set_control(me, ControlKind::Npc).expect("control");
     st.set_site_lod(site_a(), Lod::Background).expect("lod");
@@ -1807,10 +1787,10 @@ fn a_day_cut_at_eight_in_the_evening_has_no_second_supper() {
     assert!(ev.iter().any(|(_, e)| matches!(e, SimEvent::Background { who, worked: false, meals: 0, .. } if *who == me)), "{ev:?}");
     assert_eq!(
         (
-            portions(&st),
+            crate::larder::kcal_in(&st, me),
             st.people.get(me).expect("p").econ.wallet.cash
         ),
-        (6, cash),
+        (food, cash),
         "nothing was eaten after supper"
     );
     advance_timed(
@@ -1820,14 +1800,18 @@ fn a_day_cut_at_eight_in_the_evening_has_no_second_supper() {
         next.saturating_add(Span::minutes(1441)),
     )
     .expect("a day");
-    assert_eq!(portions(&st), 3, "the next day has its three meals");
+    let eaten = food - crate::larder::kcal_in(&st, me);
+    let meal = crate::larder::meal_of(st.people.get(me).expect("p"));
+    assert!(
+        eaten > 2.0 * meal && eaten < 4.0 * meal,
+        "the next day has its three meals of {meal} kcal: {eaten}"
+    );
 }
 
 /// A prisoner works nothing and eats the bread of the law; the captive of a man eats from that man's purse.
 #[test]
 fn a_prisoner_works_nothing_and_eats_the_bread_of_the_law() {
     use crate::law::{law_custody, Captive, Captor};
-    use we_mind::person::money::{good, goods};
     for by_law in [true, false] {
         let mut or = oracles(true);
         no_first_cases(&mut or);
@@ -1840,11 +1824,13 @@ fn a_prisoner_works_nothing_and_eats_the_bread_of_the_law() {
             let p = st.people.get_mut(me).expect("p");
             p.econ.wallet.cash = we_core::units::Money(500);
             p.econ.stock = Default::default();
-            p.econ.stock.0.insert(good(goods::PORTION), 2);
             (p.econ.dues, p.econ.home) = (Vec::new(), None);
             let job = p.econ.job.as_mut().expect("job");
             job.period_days = 1000;
         }
+        let larder = we_contracts::effect::FoodAt::Of(Party::Person(me));
+        crate::larder::stock(&mut st, larder, &[("portion", 0.8)]);
+        let food = crate::larder::kcal_in(&st, me);
         let paid_to = |st: &WorldState| {
             st.people
                 .get(me)
@@ -1881,8 +1867,8 @@ fn a_prisoner_works_nothing_and_eats_the_bread_of_the_law() {
         );
         let p = st.people.get(me).expect("p");
         assert_eq!(
-            p.econ.stock.count(&good(goods::PORTION)),
-            2,
+            crate::larder::kcal_in(&st, me),
+            food,
             "by law {by_law}: his own larder is untouched"
         );
         assert_eq!(p.econ.wallet.cash.0, 500, "by law {by_law}: and his purse");
