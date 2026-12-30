@@ -1,5 +1,6 @@
 //! The interpreter: one loop over the bytecode, for plain numbers and for lines with an error band.
 use super::code::{CmpOp, Code, Fn1, Op};
+use super::known::Asked;
 use crate::formula::{FormulaId, Library, Limit};
 use we_core::math;
 
@@ -42,6 +43,14 @@ pub trait Arith: Copy + std::fmt::Debug {
     /// range (1e-9 of the limit and 1e-12 of min(1, width)) is the range, a hair above it is let through,
     /// else the value outside is the error. A line that is partly outside gives `Err(None)` (unsure).
     fn within(self, l: &Limit) -> Result<Self, Option<f64>>;
+    /// The question to a formula whose answer may be known already ([`super::known`]). None: it is worked out each time, as for all lines.
+    fn asked(_: &Library, _: FormulaId, _: &[Self]) -> Option<Asked> {
+        None
+    }
+    fn known(_: &Asked) -> Option<Self> {
+        None
+    }
+    fn keep(self, _: Asked) {}
 }
 
 /// The value if it is finite, else the name of the operation that has none.
@@ -141,6 +150,15 @@ impl Arith for f64 {
             return Err(Some(self));
         }
         Ok(if self < l.lo { l.lo } else { self })
+    }
+    fn asked(lib: &Library, id: FormulaId, inputs: &[f64]) -> Option<Asked> {
+        Asked::of(lib, id, inputs)
+    }
+    fn known(asked: &Asked) -> Option<f64> {
+        asked.known()
+    }
+    fn keep(self, asked: Asked) {
+        asked.keep(self);
     }
 }
 
@@ -245,7 +263,14 @@ fn call<V: Arith>(
         })?;
     }
     // A formula knows its inputs and nothing of the world.
+    let asked = stack.get(first..).and_then(|v| V::asked(lib, id, v));
+    if let Some(value) = asked.as_ref().and_then(V::known) {
+        return Ok((value, first));
+    }
     let value = steps(lib, &formula.code, &NoEnv, first, stack)?;
+    if let Some(asked) = asked {
+        value.keep(asked);
+    }
     Ok((value, first))
 }
 
@@ -257,16 +282,20 @@ fn steps<V: Arith, E: Env<V>>(
     first: usize,
     stack: &mut Vec<V>,
 ) -> Result<V, Stop> {
+    let (ops, notes) = code.running();
+    // The notes lie between the inputs and what is being worked out. A bit for each one that is taken.
+    let (noted, mut taken) = (stack.len(), 0u64);
+    stack.resize(noted + notes, V::of(0.0));
     let floor = stack.len();
     let mut at = 0;
-    while let Some(op) = code.ops().get(at) {
+    while let Some(op) = ops.get(at) {
         at += 1;
         let v = match *op {
             Op::Const(x) => V::of(x),
             Op::Arg(n) => {
                 let place = first + usize::from(n);
                 match stack.get(place) {
-                    Some(v) if place < floor => *v,
+                    Some(v) if place < noted => *v,
                     _ => return Err(Stop::Math("an input that is not there")),
                 }
             }
@@ -309,6 +338,24 @@ fn steps<V: Arith, E: Env<V>>(
             Op::Skip(n) => {
                 at += usize::from(n);
                 continue;
+            }
+            Op::Known(n, over) => {
+                if (taken >> n) & 1 == 0 {
+                    continue;
+                }
+                at += usize::from(over);
+                match stack.get(noted + usize::from(n)) {
+                    Some(v) => *v,
+                    None => return Err(Stop::Math("a note that is not there")),
+                }
+            }
+            Op::Note(n) => {
+                let value = pop(stack, floor)?;
+                if let Some(note) = stack.get_mut(noted + usize::from(n)) {
+                    *note = value;
+                    taken |= 1 << n;
+                }
+                value
             }
             Op::Call(id) => {
                 let (value, first) = call(lib, id, floor, stack)?;

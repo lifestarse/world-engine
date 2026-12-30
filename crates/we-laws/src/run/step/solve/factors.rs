@@ -59,6 +59,16 @@ impl Factors {
     /// For a step of no length every pivot is 1. One below 0 means that something grows faster than the step can follow, and what moves
     /// would be divided by a negative number: it would go the wrong way. What rests at 0 does not grow, so it holds nothing up.
     pub(super) fn solve(&self, b: &mut [f64]) -> Option<()> {
+        self.divided(b, |pivot, x| (!(pivot < 0.0) || x == 0.0).then_some(pivot))
+    }
+
+    /// The same for a try that only has to come nearer: what grows faster than the step can follow is sent the way it goes, and not the wrong one.
+    pub(super) fn toward(&self, b: &mut [f64]) -> Option<()> {
+        self.divided(b, |pivot, _| Some(pivot.abs()))
+    }
+
+    /// `by`: what to divide by, from the pivot and what is divided. None: there is no answer.
+    fn divided(&self, b: &mut [f64], by: impl Fn(f64, f64) -> Option<f64>) -> Option<()> {
         for (c, low) in self.low.iter().enumerate() {
             let x = b[c];
             for (r, m) in low {
@@ -67,11 +77,7 @@ impl Factors {
         }
         for (c, up) in self.up.iter().enumerate().rev() {
             let x = up.iter().fold(b[c], |x, (i, v)| x - v * b[*i]);
-            let pivot = self.pivots[c];
-            if pivot < 0.0 && x != 0.0 {
-                return None;
-            }
-            b[c] = x / pivot;
+            b[c] = x / by(self.pivots[c], x)?;
         }
         Some(())
     }

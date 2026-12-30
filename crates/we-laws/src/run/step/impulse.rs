@@ -899,8 +899,11 @@ impl<'a> Motion<'a> {
             .iter()
             .filter(|m| m.v0.to_bits() != m.v1.to_bits());
         let mut out: Vec<(SlotId, f64)> = changed.map(|m| (m.mover.speed, m.v1)).collect();
-        let (Manner::Running { length_s } | Manner::Rough { length_s }) = manner else {
-            return Ok(out);
+        let length_s = match manner {
+            Manner::Event => return Ok(out),
+            Manner::Running { length_s }
+            | Manner::Kept { length_s }
+            | Manner::Rough { length_s } => length_s,
         };
         for f in deeds.iter().flat_map(|d| &d.law.flows) {
             if let What::Way { place, speed } = f.what {

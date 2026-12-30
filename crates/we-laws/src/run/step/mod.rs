@@ -467,12 +467,23 @@ fn attempt(
     }
     let laws: Vec<usize> = acting.iter().map(|(l, _)| *l).collect();
     let length_s = seconds(length);
-    let manner = Manner::Running { length_s };
+    let manner = match trial.balanced {
+        true => Manner::Kept { length_s },
+        false => Manner::Running { length_s },
+    };
     let mut posted = match post::post(ctx, island, &laws, &trial.amounts, span.start, manner) {
         // What comes in a shorter step may still fit the ledger.
         Err(LawsError::Ledger { .. }) if !span.last => return Ok(Tried::Shorter(length / 2)),
         posted => posted?,
     };
+    if posted.swept {
+        // What is swept up goes without the time to pay for it: the last film of water would take the heat of its drying at once.
+        let manner = Manner::Kept { length_s };
+        let kept = post::post(ctx, island, &laws, &trial.amounts, span.start, manner)?;
+        if chills(ctx, isl, &kept.values, &posted.values) {
+            posted = kept;
+        }
+    }
     if posted.ran_dry && !span.last {
         return Ok(Tried::Shorter(length / 4));
     }
@@ -511,6 +522,14 @@ fn attempt(
         gaps,
         error: trial.error,
     }))
+}
+
+/// Is a node that holds something in both cases warmer or colder in the other one by more than is allowed?
+fn chills(ctx: &Ctx<'_>, isl: &Island, one: &[f64], other: &[f64]) -> bool {
+    isl.warmth.iter().any(|w| {
+        let both = temperature(ctx, one, w).zip(temperature(ctx, other, w));
+        both.is_some_and(|(a, b)| !((a - b).abs() <= solve::allowed_heat(a, ctx.tol)))
+    })
 }
 
 /// The heat of the nodes that hold something and are not above 0 K.

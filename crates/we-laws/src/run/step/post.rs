@@ -40,6 +40,8 @@ pub struct Posted {
     /// Laws that were not done, though nothing was short: an inertia that would not stay above 0, and in an event a push that would make
     /// motion out of heat. For an event: then nothing of it is done.
     pub gaps: Vec<GapNote>,
+    /// Crumbs went with the last gulp.
+    pub swept: bool,
 }
 
 /// How amounts are done.
@@ -49,6 +51,8 @@ pub enum Manner {
     Event,
     /// Over a step.
     Running { length_s: f64 },
+    /// Over a step after which even the last crumbs of a store stay where they are.
+    Kept { length_s: f64 },
     /// Over a step that cannot be made shorter, with the amounts of [`super::solve::Span::rough`]: no node comes to 0 K.
     Rough { length_s: f64 },
 }
@@ -78,7 +82,7 @@ pub(super) struct Deed<'a> {
 /// * **An event owes no heat.** The caller sees by the temperature whether too much heat went, and a node that holds nothing with a heat
 ///   capacity has none. So an event that takes heat out of a node and leaves less there than at 0 K is not done (`owing`).
 /// * **Crumbs.** In a running row, if only takers are at a store and less than 1e-3 of its scale would be left, the row that takes gets it all, as
-///   far as its other givers have enough. Not for energy.
+///   far as its other givers have enough. Not for energy, and not where the crumbs are to be [`Manner::Kept`].
 /// * **Grains.** A pair: one rounded number, minus and plus; if it takes all there is, then to the last grain. A turn whose numbers are all whole: one rounded turnover times each number. Any other
 ///   turn: each kind rounded, and the mass that is over or lacking (in grains of 2^-100 kg) goes to the largest part counted in kg. So the kg
 ///   of all kinds never change by a grain. A turn without a part counted in kg has nowhere to put such a rest: its numbers are made whole by a
@@ -126,7 +130,9 @@ pub fn post(
             amounts,
             pulls: match manner {
                 Manner::Rough { .. } => rough_pulls(ctx, isl, law, amounts),
-                Manner::Event | Manner::Running { .. } => pulls(ctx, isl, law, amounts, instant),
+                Manner::Event | Manner::Running { .. } | Manner::Kept { .. } => {
+                    pulls(ctx, isl, law, amounts, instant)
+                }
             },
             share: 1.0,
         });
@@ -134,7 +140,7 @@ pub fn post(
 
     let watch_heat = match manner {
         Manner::Event | Manner::Rough { .. } => true,
-        Manner::Running { length_s } => length_s <= SHORTEST_S,
+        Manner::Running { length_s } | Manner::Kept { length_s } => length_s <= SHORTEST_S,
     };
     if matches!(manner, Manner::Rough { .. }) {
         for_what_stays(ctx, isl, start, &mut deeds);
@@ -154,8 +160,10 @@ pub fn post(
     }
     let mut short = BTreeSet::new();
     let shrunk = shrink(ctx, isl, start, &mut deeds, watch_heat, &mut short);
-    if let (Some(need), false) = (&shrunk.settled, instant) {
-        crumbs(ctx, start, need, &mut deeds);
+    let sweeps = matches!(manner, Manner::Running { .. } | Manner::Rough { .. });
+    let mut swept = false;
+    if let (Some(need), true) = (&shrunk.settled, sweeps) {
+        swept = crumbs(ctx, start, need, &mut deeds);
     }
     let mut early = shrunk.early;
     let mut gaps = Vec::new();
@@ -243,6 +251,7 @@ pub fn post(
         short: by_name(ctx, short),
         ran_dry: early,
         gaps,
+        swept,
     })
 }
 
@@ -322,6 +331,7 @@ fn undone(
         short: by_name(ctx, short),
         ran_dry,
         gaps,
+        swept: false,
     }
 }
 

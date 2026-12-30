@@ -1161,3 +1161,86 @@ impl<S: EventStore> Engine<S> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::air::{air_around, full_kpa};
+    use super::*;
+    use we_contracts::env::PlacePhysics;
+
+    const DAY: i64 = 86_400_000;
+
+    /// The shipped laws of matter, and the thing `lump`.
+    fn shipped() -> (Arc<Book>, Thing) {
+        let mut files = we_laws::Sources::default();
+        for (name, text) in [
+            ("library.json", include_str!("../../../laws/library.json")),
+            ("book.json", include_str!("../../../laws/book.json")),
+            ("matter.json", include_str!("../../../laws/matter.json")),
+        ] {
+            files.add(name, text).unwrap();
+        }
+        let checked = we_laws::check(&files, false);
+        assert!(checked.ok(), "{:?}", checked.first_fault());
+        let lump = checked.things[LUMP].clone();
+        (Arc::new(checked.book.unwrap()), lump)
+    }
+
+    fn air(kelvin: f64, damp: f64) -> Around {
+        let place = PlacePhysics {
+            gravity_ms2: 9.80665,
+            pressure_bar: 1.01325,
+            o2_bar: 0.2122,
+            r_dry: 287.05,
+            cp_j_kg_k: 1005.0,
+        };
+        air_around(kelvin, damp * full_kpa(kelvin), 0.1, &place, true)
+    }
+
+    /// While a block of ice freezes or melts, a film of water of 1e-7 kg on it is in balance. The solver once went through that by steps of 60 ms.
+    #[test]
+    fn an_open_tub_goes_through_a_year_of_frost_and_thaw_in_few_steps() {
+        let (book, thing) = shipped();
+        let mut tub = Lump::of_spec("water", 40.0, Some(285.15), Instant::at_minute(0)).unwrap();
+        tub.shape = Shape {
+            bare: 1.0,
+            inner_k: 10.0,
+            size_m: 0.342,
+            skin_m2: 0.7018,
+            thick_m: 0.342,
+            ..tub.shape
+        };
+        tub.stuff = Stuff::from([("water".to_string(), Grain::from_kg(40.0).unwrap())]);
+        let year = [
+            (15, 268.0),
+            (15, 274.0),
+            (15, 270.0),
+            (15, 277.0),
+            (30, 284.0),
+            (30, 290.0),
+            (60, 268.0),
+            (60, 290.0),
+            (62, 262.0),
+            (63, 286.0),
+        ];
+        let mut laid = Laid::new(&book, &thing, &tub, &air(year[0].1, 0.8), false).unwrap();
+        let mut end = 0;
+        for (days, kelvin) in year {
+            laid.world.tell_around(HERE, &air(kelvin, 0.8)).unwrap();
+            end += days * DAY;
+            laid.world.run_to(end).unwrap();
+        }
+        assert_eq!(laid.world.gaps().count(), 0);
+        assert!(laid.world.books().unwrap().is_zero());
+        assert!(laid.world.work().0 < 3_000, "{:?}", laid.world.work());
+        let (left, gained) = laid.take_out(&book, &tub).unwrap();
+        // With a tolerance 25 times smaller 17.626 kg of water are left.
+        assert!(
+            (left.of("water") - 17.626).abs() < 0.1,
+            "{}",
+            left.of("water")
+        );
+        let grains = |s: &Stuff| s.values().map(|x| x.0).sum::<i128>();
+        assert_eq!(grains(&left.stuff) + grains(&gained), grains(&tub.stuff));
+    }
+}

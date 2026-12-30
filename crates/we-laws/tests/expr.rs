@@ -901,3 +901,16 @@ proptest! {
         }
     }
 }
+
+/// What a formula gave is kept for the same inputs, but not for another library with a formula at the same place.
+#[test]
+fn an_answer_is_kept_for_its_own_library_only() {
+    let input = || json!({"x": {"unit": "1"}});
+    let mut one = Names::with(library(vec![row("t.f", "x*x*x+2*x+1", input(), "1")]));
+    let mut two = Names::with(library(vec![row("t.f", "x*x*x+2*x+5", input(), "1")]));
+    for _ in 0..2 {
+        assert_eq!(result(&mut one, "t.f(x=a)"), Ok(13.0));
+        assert_eq!(result(&mut two, "t.f(x=a)"), Ok(17.0));
+        assert_eq!(result(&mut one, "t.f(x=b)"), Ok(34.0));
+    }
+}

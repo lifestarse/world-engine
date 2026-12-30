@@ -12,6 +12,7 @@ use crate::book::{Book, Law, Timing};
 use crate::error::{LawsError, Result};
 use crate::expr::code::{Code, Op};
 use crate::expr::{compile, run, Expr, NoEnv};
+use crate::formula::Library;
 use std::collections::BTreeSet;
 
 /// Why a law sleeps where nothing can change. What is constant, such as a `par`, has no part that can change.
@@ -129,6 +130,7 @@ pub fn law(
 ) -> Result<Built> {
     let id = site.reaction.as_ref();
     let reaction = id.and_then(|r| book.reactions.get(r));
+    let lib = &book.library;
     let plan = {
         let mut scope = PlaceScope::new(book, places, stores, law, reaction, site, gauges)
             .map_err(|e| e.at(&law.id))?;
@@ -139,7 +141,7 @@ pub fn law(
             Err(answer) => return answer.map_err(|e| e.at(&law.id)),
         }
     };
-    finish(places, stores, gauges, law, site, plan).map_err(|e| e.at(&law.id))
+    finish(lib, places, stores, gauges, law, site, plan).map_err(|e| e.at(&law.id))
 }
 
 /// A law that was worked out, before its accounts are opened.
@@ -269,6 +271,7 @@ fn whole_ms(key: &str, seconds: f64) -> Result<Ms> {
 }
 
 fn finish(
+    lib: &Library,
     places: &Places,
     stores: &mut Stores,
     gauges: &Gauges,
@@ -393,7 +396,7 @@ fn finish(
         nodes,
         gauges: Vec::new(),
     };
-    bound.list_gauges();
+    bound.list_gauges(lib);
     Ok(Built::Awake {
         bound: Box::new(bound),
         ways,

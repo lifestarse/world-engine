@@ -72,6 +72,47 @@ impl Env<f64> for Point<'_> {
     }
 }
 
+/// What the gauges read at one instant, so that the laws that read the same one do not each add it up. It must not outlive the values of its
+/// instant.
+pub(super) struct Seen {
+    /// The number of the gauge plus 1, and what it read; 0: nothing yet. A gauge has one place, by its number, and may lose it to another.
+    rows: [Cell<(u32, f64)>; Seen::PLACES],
+}
+
+impl Seen {
+    const PLACES: usize = 64;
+
+    pub(super) fn nothing() -> Seen {
+        Seen {
+            rows: [const { Cell::new((0, 0.0)) }; Seen::PLACES],
+        }
+    }
+
+    fn slot(&self, at: &Point<'_>, n: u32) -> Result<f64, Stop> {
+        let place = self.rows.get(n as usize % Seen::PLACES);
+        if let Some((_, x)) = place.map(Cell::get).filter(|(m, _)| *m == n + 1) {
+            return Ok(x);
+        }
+        let x = at.slot(n)?;
+        if let Some(place) = place {
+            place.set((n + 1, x));
+        }
+        Ok(x)
+    }
+}
+
+/// The same point, and each gauge is read once.
+struct Once<'a> {
+    at: &'a Point<'a>,
+    seen: &'a Seen,
+}
+
+impl Env<f64> for Once<'_> {
+    fn slot(&self, n: u32) -> Result<f64, Stop> {
+        self.seen.slot(self.at, n)
+    }
+}
+
 /// The same point, and it notes which way each `if` of a rate goes.
 struct Noting<'a> {
     at: &'a Point<'a>,
@@ -401,11 +442,23 @@ pub fn rates(
     start: &Flags,
     stack: &mut Vec<f64>,
 ) -> Result<Vec<f64>, Rest> {
+    rates_seen(at, &Seen::nothing(), law, start, stack)
+}
+
+/// [`rates`] for one law of several at the same instant, which share what they have `seen` there.
+pub(super) fn rates_seen(
+    at: &Point<'_>,
+    seen: &Seen,
+    law: &Bound,
+    start: &Flags,
+    stack: &mut Vec<f64>,
+) -> Result<Vec<f64>, Rest> {
+    let once = Once { at, seen };
     let part = if law.leaves.iter().any(|l| l.ramp) {
         let mut parts = Vec::with_capacity(law.leaves.len());
         for (i, leaf) in law.leaves.iter().enumerate() {
             parts.push(match leaf.ramp {
-                true => ramp(at, leaf, stack),
+                true => ramp(&once, leaf, stack),
                 false if start.leaves.get(i).copied().unwrap_or(false) => 1.0,
                 false => 0.0,
             });
@@ -418,7 +471,7 @@ pub fn rates(
         return Ok(vec![0.0; law.flows.len()]);
     }
     let lib = &at.ctx.book.library;
-    let env = OnSide::new(at, start.sides.as_deref());
+    let env = OnSide::new(&once, start.sides.as_deref());
     let mut out = Vec::with_capacity(law.flows.len());
     for f in &law.flows {
         let r = run(lib, &f.rate, &env, &[], stack);
@@ -436,7 +489,7 @@ pub fn rates(
     if law.pulse == Pulse::Running {
         // What it sends belongs to it: energy must not go off with nobody told. An event looks at it by itself.
         for code in law.sends.iter().flat_map(|s| &s.with) {
-            run(lib, code, at, &[], stack).map_err(|stop| rest(at.ctx, &law.key, stop))?;
+            run(lib, code, &once, &[], stack).map_err(|stop| rest(at.ctx, &law.key, stop))?;
         }
     }
     for code in &law.lifts {
@@ -457,10 +510,10 @@ pub fn rates(
         return Err(refusal(law, "motion", MOTION_OUT_OF_HEAT));
     }
     if at.ctx.book.settings.law_of_heat {
-        second_law(at, law, &out, stack)?;
+        second_law(&once, law, &out, stack)?;
     }
     if law.pulse == Pulse::Running {
-        let z = fading(at, law, &out, stack)?.min(part);
+        let z = fading(&once, law, &out, stack)?.min(part);
         if z != 1.0 {
             out.iter_mut().for_each(|r| *r *= z);
         }
@@ -474,10 +527,11 @@ pub fn rates(
 /// jump: 0 at 0, and 1 at the first grain. A slope taken across it says nothing, and a step built on that slope does nothing and shows no
 /// error. So the ramp is never narrower than [`least_width`]. A threshold beside 0 that is a number of its own ([`Leaf::threshold`]) bounds this:
 /// with [`MOST_RAMP`] of it to spare the row is whole, however large the scales of the stores are.
-fn ramp(at: &Point<'_>, leaf: &Leaf, stack: &mut Vec<f64>) -> f64 {
+fn ramp(once: &Once<'_>, leaf: &Leaf, stack: &mut Vec<f64>) -> f64 {
+    let at = once.at;
     let lib = &at.ctx.book.library;
-    let margin = run(lib, &leaf.margin, at, &[], stack);
-    let size = run(lib, &leaf.size, at, &[], stack);
+    let margin = run(lib, &leaf.margin, once, &[], stack);
+    let size = run(lib, &leaf.size, once, &[], stack);
     let (Ok(margin), Ok(size)) = (margin, size) else {
         return 0.0;
     };
@@ -485,7 +539,7 @@ fn ramp(at: &Point<'_>, leaf: &Leaf, stack: &mut Vec<f64>) -> f64 {
     if above > 0.0 {
         let mut least = least_width(at, leaf, margin, stack);
         if let Some(code) = &leaf.threshold {
-            match run(lib, code, at, &[], stack) {
+            match run(lib, code, once, &[], stack) {
                 Ok(c) if c != 0.0 => least = least.min(MOST_RAMP * c.abs()),
                 Ok(_) => {}
                 Err(_) => return 0.0,
@@ -622,11 +676,12 @@ fn makes_motion_of_heat(at: &Point<'_>, law: &Bound, amounts: &[f64]) -> bool {
 }
 
 fn second_law(
-    at: &Point<'_>,
+    once: &Once<'_>,
     law: &Bound,
     amounts: &[f64],
     stack: &mut Vec<f64>,
 ) -> Result<(), Rest> {
+    let at = once.at;
     let (mut sum, mut size, mut unknown) = (0.0, 0.0, false);
     for h in law.heat.iter().filter(|h| !h.free) {
         let r = amounts.get(h.flow).copied().unwrap_or(0.0);
@@ -635,7 +690,7 @@ fn second_law(
         }
         for (code, gain) in [(&h.from, -r), (&h.to, r)] {
             let Some(code) = code else { continue };
-            let t = match run(&at.ctx.book.library, code, at, &[], stack) {
+            let t = match run(&at.ctx.book.library, code, once, &[], stack) {
                 Ok(t) => t,
                 Err(Stop::Math(what)) if what == EMPTY => 0.0,
                 Err(stop) => return Err(rest(at.ctx, &law.key, stop)),
@@ -724,7 +779,13 @@ fn drawn(at: &Point<'_>, law: &Bound, amounts: &[f64]) -> Vec<f64> {
 }
 
 /// How much of a running row is left near an empty store and near 0 K.
-fn fading(at: &Point<'_>, law: &Bound, amounts: &[f64], stack: &mut Vec<f64>) -> Result<f64, Rest> {
+fn fading(
+    once: &Once<'_>,
+    law: &Bound,
+    amounts: &[f64],
+    stack: &mut Vec<f64>,
+) -> Result<f64, Rest> {
+    let at = once.at;
     let drawn = drawn(at, law, amounts);
     let mut z: f64 = 1.0;
     for (f, r) in law.flows.iter().zip(&drawn) {
@@ -746,7 +807,7 @@ fn fading(at: &Point<'_>, law: &Bound, amounts: &[f64], stack: &mut Vec<f64>) ->
         let Some(code) = giver.as_ref().filter(|_| r != 0.0) else {
             continue;
         };
-        let t = run(&at.ctx.book.library, code, at, &[], stack)
+        let t = run(&at.ctx.book.library, code, once, &[], stack)
             .map_err(|stop| rest(at.ctx, &law.key, stop))?;
         if t < COLD {
             z = z.min((t - 1e-3).max(0.0));

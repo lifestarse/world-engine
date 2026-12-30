@@ -209,13 +209,14 @@ pub(super) fn shrink(
     }
 }
 
-/// Crumbs go with the last gulp.
+/// Crumbs go with the last gulp. Tells whether there were any.
 pub(super) fn crumbs(
     ctx: &Ctx<'_>,
     start: &[f64],
     need: &BTreeMap<SlotId, Need>,
     deeds: &mut [Deed<'_>],
-) {
+) -> bool {
+    let mut swept = false;
     // What is there, as a multiple of what is taken.
     let times = |s: SlotId| {
         let (row, n) = (ctx.stores.row(s)?, need.get(&s)?);
@@ -244,7 +245,9 @@ pub(super) fn crumbs(
                 .fold(f64::INFINITY, |least, (_, q, _, _)| least.min(q));
             if most.is_finite() {
                 d.share *= most.max(1.0);
+                swept |= most > 1.0;
             }
         }
     }
+    swept
 }

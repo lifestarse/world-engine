@@ -4,6 +4,7 @@
 //! |---|---|
 //! | this one | what a step is, and which way of working it out is taken |
 //! | [`method`] | the method itself: rates, slopes, two stages, error |
+//! | [`inside`] | the same two stages where a store is nearly empty: they never look below its end |
 //! | [`clock`] | what a rate that reads a clock does between both ends of a step |
 //! | [`past_aim`] | the last step to be tried: what is thrown past its aim. **Goes as a whole** with part 3 of the plan (pieces inside a ms); put nothing new here |
 //! | [`amounts`] | what amounts of flows bring to the stores |
@@ -12,6 +13,7 @@
 mod amounts;
 mod clock;
 mod factors;
+mod inside;
 mod method;
 mod past_aim;
 #[cfg(test)]
@@ -42,6 +44,8 @@ pub struct Trial {
     pub damped: BTreeSet<usize>,
     /// It is worked out as a `rough` step.
     pub rough: bool,
+    /// It ends where what goes from a nearly empty store and what comes into it balance ([`inside`]), so the little that is left there stays.
+    pub balanced: bool,
     pub gaps: Vec<GapNote>,
 }
 
@@ -62,6 +66,11 @@ pub struct Span<'a> {
 pub fn allowed(row: &StoreRow, x: f64, tol: f64) -> f64 {
     let share = if row.sort == Sort::State { 1e-3 } else { 3e-3 };
     tol * (row.scale + share * x.abs())
+}
+
+/// What the error of a temperature is measured by, K.
+pub fn allowed_heat(t: f64, tol: f64) -> f64 {
+    tol * (0.3 + 3e-3 * t.abs())
 }
 
 /// Works out a step with the laws `acting` (numbers in the binding, with their conditions at the start; running rows whose condition
@@ -108,6 +117,11 @@ pub fn allowed(row: &StoreRow, x: f64, tol: f64) -> f64 {
 /// past an aim beyond which the rate is cut off is made less ([`stopped`]). That is told too, but not if only the
 /// end of a payer or another store cuts the rate off: that is an ordinary end, and the amount is right.
 ///
+/// Where a store is nearly empty, such as the film of water on a block of ice, what it holds goes over many times within a step, and the slopes at the start
+/// say nothing of where it ends. If the two stages throw such an island to and fro, look below the end of a store or have no answer, the same two stages are
+/// solved for the rates at their own ends ([`inside`]), held to the same bounds. Only a `last` step for which that is not enough goes on with
+/// one stage, in pieces if need be. What is left there is in balance, so it is no crumb and no row has passed its aim.
+///
 /// A `rough` step has one stage and no estimate of its error: 1 stands there. It is less exact, but no rate is read at a place that lies far
 /// off, and heat that goes with stuff belongs to the amount of that stuff (`with_stuff`).
 pub fn solve(
@@ -136,11 +150,12 @@ pub fn solve(
     } else if span.last && !span.rough && calm(&found) {
         let other = found
             .as_ref()
+            .filter(|(two, _)| !two.balanced)
             .and_then(|(two, _)| instead(ctx, island, acting, span, two, calls));
         found = other.or(found);
     }
     let (mut trial, mut too_fast) = found?;
-    if span.last && trial.error >= 1.0 {
+    if span.last && trial.error >= 1.0 && !trial.balanced {
         if let Some(less) = turned_back(ctx, island, acting, span, &trial, calls) {
             trial = less;
             too_fast = true;

@@ -8,6 +8,7 @@ use super::ways::Ways;
 use crate::book::{Grain, Law};
 use crate::error::{LawsError, Result};
 use crate::expr::code::{Code, Op};
+use crate::formula::Library;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One comparison of a condition.
@@ -283,10 +284,11 @@ impl Bound {
         leaves.chain(flows).chain(heat).chain(rest).flatten()
     }
 
-    /// Fills [`Bound::gauges`] from its codes.
-    pub(super) fn list_gauges(&mut self) {
+    /// Makes its codes ready to run and fills [`Bound::gauges`] from them.
+    pub(super) fn list_gauges(&mut self, lib: &Library) {
         let (mut list, mut known) = (Vec::new(), BTreeSet::new());
         for code in self.codes() {
+            code.quicken(lib);
             for op in code.ops() {
                 if let Op::Slot(n) = op {
                     if known.insert(*n) {

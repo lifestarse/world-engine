@@ -1,6 +1,7 @@
 //! Bytecode: a stack machine whose jumps are relative, so that code can be put inside other code.
+use super::shared::shared;
 use crate::error::{LawsError, Result};
-use crate::formula::FormulaId;
+use crate::formula::{FormulaId, Library};
 
 /// Most operations of one formula or expression (design.md, section 6).
 pub const MAX_OPS: usize = 1000;
@@ -101,12 +102,18 @@ pub enum Op {
     Skip(u16),
     /// Takes the inputs of the formula, in its own order, and leaves its value.
     Call(FormulaId),
+    /// If note number .0 is taken in this run, leaves its value and jumps over the next .1 operations. Only [`super::shared`] makes these two.
+    Known(u16, u16),
+    /// Takes note number .0 of the value on top, and leaves it there.
+    Note(u16),
 }
 
 /// Checked bytecode: no jump leaves it, the stack never runs empty, and one value is left at the end.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Code {
     ops: Box<[Op]>,
+    /// What runs instead of `ops`, and how many notes it takes ([`Code::quicken`]).
+    quick: Option<(Box<[Op]>, usize)>,
 }
 
 impl Code {
@@ -120,7 +127,19 @@ impl Code {
         }
         Ok(Code {
             ops: ops.into_boxed_slice(),
+            quick: None,
         })
+    }
+    /// From now on works out once what stands in it more than once. Its values stay the same to the bit.
+    pub fn quicken(&mut self, lib: &Library) {
+        self.quick = shared(lib, &self.ops).map(|(ops, notes)| (ops.into_boxed_slice(), notes));
+    }
+    /// What the interpreter runs, and how many notes it takes.
+    pub(super) fn running(&self) -> (&[Op], usize) {
+        match &self.quick {
+            Some((ops, notes)) => (ops, *notes),
+            None => (&self.ops, 0),
+        }
     }
     pub fn ops(&self) -> &[Op] {
         &self.ops

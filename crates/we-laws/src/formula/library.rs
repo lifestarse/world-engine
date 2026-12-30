@@ -9,12 +9,16 @@ use crate::text::g;
 use crate::unit::{Dim, Units};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// \[NEW\] Most formulas that may stand inside each other (a calls b calls c is three): the interpreter goes one
 /// level down the stack for each.
 pub const MAX_NESTED: usize = 64;
 /// Most ids named for an unknown one.
 const SUGGESTIONS: usize = 5;
+
+/// The next [`Library::mark`].
+static MARKS: AtomicU32 = AtomicU32::new(1);
 
 /// The place of a formula in its [`Library`]. Never saved: a save names formulas by id.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -78,6 +82,8 @@ pub struct Library {
     groups: Vec<Group>,
     /// Names and new values of the constants the world replaced, by formula id.
     replaced: BTreeMap<String, Vec<(String, f64)>>,
+    /// Another number for every library that is built in this run of the program, 0 for one without formulas. A copy gives the same answers.
+    mark: u32,
 }
 
 /// The names inside one formula, while it is compiled. Ids of called formulas are places in the sorted list of
@@ -420,7 +426,10 @@ impl Library {
             places.push(b.as_ref().map(|_| FormulaId(next)));
             next += u32::from(b.is_some());
         }
-        let mut lib = Library::default();
+        let mut lib = Library {
+            mark: MARKS.fetch_add(1, Ordering::Relaxed),
+            ..Library::default()
+        };
         for (row, b) in rows.into_iter().zip(built) {
             let Some(b) = b else { continue };
             let code = match renumbered(&b.code, &places) {
@@ -583,6 +592,11 @@ impl Library {
     /// The formula at a place; None only for a place of another library.
     pub fn at(&self, id: FormulaId) -> Option<&Formula> {
         self.formulas.get(usize::try_from(id.0).ok()?)
+    }
+
+    /// Tells this library from every other one, but not from a copy of it.
+    pub(crate) fn mark(&self) -> u32 {
+        self.mark
     }
 
     /// A [`Stop`] in words: a [`crate::Gap`] for a range, `cannot be computed: <operation>` else.

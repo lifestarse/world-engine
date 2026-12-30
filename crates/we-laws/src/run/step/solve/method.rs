@@ -1,27 +1,39 @@
 //! The method: rates and slopes at the start, two stages (one in a rough step), and the error.
 use super::super::super::bind::{Bound, Island, What};
+use super::super::super::gauge::Warmth;
 use super::super::super::store::{SlotId, Sort, StoreRow};
 use super::super::super::world::GapNote;
 use super::super::super::{Ms, T0};
 use super::super::eval::{
-    capacity, is_energy, rates, reach, seat, seconds, temperature, Flags, Point, Rest,
+    capacity, is_energy, rates_seen, reach, seat, seconds, temperature, Flags, Point, Rest, Seen,
 };
 use super::super::stretch::Course;
 use super::super::Ctx;
 use super::clock::{between, reads_clock, sides_after};
 use super::factors::Factors;
-use super::{allowed, Span, Trial};
+use super::inside::inside;
+use super::{allowed, allowed_heat, Span, Trial};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The constant of the method: with it a stiff part dies out in one step.
-const GAMMA: f64 = 1.0 - std::f64::consts::FRAC_1_SQRT_2;
+pub(super) const GAMMA: f64 = 1.0 - std::f64::consts::FRAC_1_SQRT_2;
 /// Below this pivot something grows by more than 40 % in one step. Growth that is slower than that is followed to 0.2 %.
 const FAST_PIVOT: f64 = 0.9;
 /// A smaller error does not hold the next step back.
 const SMALL_ERROR: f64 = 1e-2;
+/// A step that changes less than this many times its error goes nowhere: the stores are thrown to and fro around a balance.
+const THROWN: f64 = 4.0;
 /// With one stage, a store whose pivot is above this is damped by at least a third in the step. Only what is damped can have an aim that is
 /// passed, and a throw of a single store past its aim needs a pivot of about 2.8.
 const STIFF_PIVOT: f64 = 1.5;
+
+/// A node that holds less than this share of its first heat capacity is as good as gone, and its temperature counts for less and less. The share is
+/// small because the laws go on in what is left: with 1e-2 the last film of a tub that dried up went through 430 K and 1 K, and its germs died.
+const GONE: f64 = 1e-7;
+/// The step of a difference quotient beside what a film holds.
+const FILM: f64 = 1e-6;
+/// The most that the step of a difference quotient warms a node, K.
+const WARMER: f64 = 0.05;
 
 /// Where the difference quotient of a store that holds `x` looks, if the store changes by `rate` per second at the start.
 ///
@@ -58,6 +70,263 @@ pub(super) fn without_ramps(law: &Bound) -> Bound {
     law
 }
 
+/// The laws that act on an island as equations: one column for each store that moves, one row for each flow.
+pub(super) struct System<'a> {
+    pub(super) ctx: &'a Ctx<'a>,
+    pub(super) island: usize,
+    pub(super) isl: &'a Island,
+    pub(super) laws: Vec<(&'a Bound, &'a Flags)>,
+    /// By place in the island.
+    columns: Vec<Option<usize>>,
+    /// By law: its first flow.
+    pub(super) from: Vec<usize>,
+    /// By flow: the columns that it reaches, with what comes there for one unit.
+    pub(super) targets: Vec<Vec<(usize, f64)>>,
+    heats: BTreeSet<SlotId>,
+    /// The column of a heat, that of a kind in its node, and the heat of formation of the kind.
+    formed: Vec<(usize, usize, f64)>,
+}
+
+impl<'a> System<'a> {
+    pub(super) fn of(
+        ctx: &'a Ctx<'a>,
+        island: usize,
+        acting: &[(usize, &'a Flags)],
+    ) -> Option<System<'a>> {
+        let isl = ctx.binding.islands.get(island)?;
+        let laws: Vec<(&Bound, &Flags)> = acting
+            .iter()
+            .map(|(l, f)| Some((ctx.binding.law(*l)?, *f)))
+            .collect::<Option<_>>()?;
+        let mut columns = vec![None; isl.slots.len()];
+        for (c, place) in isl.moving.iter().enumerate() {
+            *columns.get_mut(*place)? = Some(c);
+        }
+        let mut out = System {
+            ctx,
+            island,
+            isl,
+            laws,
+            columns,
+            from: Vec::new(),
+            targets: Vec::new(),
+            heats: isl.warmth.iter().map(|w| w.heat).collect(),
+            formed: Vec::new(),
+        };
+        for (law, _) in &out.laws {
+            out.from.push(out.targets.len());
+            for f in &law.flows {
+                let mut to = Vec::new();
+                reach(&f.what, |s, x| to.extend(out.column(s).map(|c| (c, x))));
+                out.targets.push(to);
+            }
+        }
+        // Heat counted without what its stuff holds by itself: else what leaves with a heat of formation below 0 looks like heat that grows.
+        for w in &isl.warmth {
+            let Some(hot) = out.column(w.heat) else {
+                continue;
+            };
+            for (s, h, _) in w.kinds.iter().filter(|(_, h, _)| *h != 0.0) {
+                out.formed.extend(out.column(*s).map(|c| (hot, c, *h)));
+            }
+        }
+        Some(out)
+    }
+
+    /// The column of a store that moves.
+    pub(super) fn column(&self, s: SlotId) -> Option<usize> {
+        let seat = seat(self.ctx, s).filter(|seat| seat.island == self.island)?;
+        self.columns.get(seat.place).copied().flatten()
+    }
+
+    /// The flows of a law in a row of all flows.
+    pub(super) fn own(&self, k: usize) -> std::ops::Range<usize> {
+        self.from[k]..self.from[k] + self.laws[k].0.flows.len()
+    }
+
+    /// What these flows bring to each column.
+    pub(super) fn fold(&self, flows: &[f64]) -> Vec<f64> {
+        let mut sum = vec![0.0; self.isl.moving.len()];
+        for (to, r) in self.targets.iter().zip(flows) {
+            for (c, x) in to {
+                sum[*c] += x * r;
+            }
+        }
+        sum
+    }
+
+    /// The slopes of all flows at `values`, by flow and column, from the rates there. `whole`: the laws whose ramps are held, each whole and with
+    /// its rates there. A law that is not `awake` has none. `near_ends`: also what is far below the scale of its store has the slope at its place.
+    pub(super) fn slopes(
+        &self,
+        values: &[f64],
+        at_ms: Ms,
+        now: &[f64],
+        awake: &[bool],
+        whole: &[Option<(Bound, Vec<f64>)>],
+        near_ends: bool,
+        calls: &mut u64,
+    ) -> Option<Vec<BTreeMap<usize, f64>>> {
+        let mut stack = Vec::new();
+        let mut work = |values: &[f64], seen: &Seen, law: &Bound, flags: &Flags| {
+            *calls += 1;
+            let ctx = self.ctx;
+            rates_seen(&Point { ctx, values, at_ms }, seen, law, flags, &mut stack)
+        };
+        let mut readers = vec![Vec::new(); self.isl.moving.len()];
+        for (k, (law, _)) in self.laws.iter().enumerate().filter(|(k, _)| awake[*k]) {
+            for c in law.reads.iter().filter_map(|s| self.column(*s)) {
+                readers[c].push(k);
+            }
+        }
+        let goes = self.fold(now);
+        let mut slopes: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); now.len()];
+        let mut near = values.to_vec();
+        for (c, place) in self.isl.moving.iter().enumerate() {
+            if readers[c].is_empty() {
+                continue;
+            }
+            let slot = *self.isl.slots.get(*place)?;
+            let row = self.ctx.stores.row(slot)?;
+            let x = *near.get(*place)?;
+            let mut beside = beside(row, x, goes[c]);
+            // A film has to be looked at by steps that are small beside the film itself.
+            if near_ends && x > 0.0 && beside - x > FILM * x {
+                beside = x + FILM * x;
+            }
+            // And a node by steps that hardly warm it, however little it still holds of what its heat was measured by.
+            let hot = self.isl.warmth.iter().find(|w| w.heat == slot);
+            if let Some(w) = hot {
+                let most = WARMER * capacity(self.ctx, values, w);
+                if most > 0.0 && (beside - x).abs() > most {
+                    beside = x + most.copysign(beside - x);
+                }
+            }
+            let apart = beside - x;
+            near[*place] = beside;
+            let seen = Seen::nothing();
+            for k in &readers[c] {
+                let (law, flags) = self.laws[*k];
+                let Ok(v) = work(&near, &seen, law, flags) else {
+                    continue;
+                };
+                let own = &now[self.from[*k]..];
+                let mut by: Vec<f64> = v.iter().zip(own).map(|(r, r0)| (r - r0) / apart).collect();
+                if let Some((law, whole0)) = whole.get(*k).and_then(Option::as_ref) {
+                    let Ok(v) = work(&near, &seen, law, flags) else {
+                        continue;
+                    };
+                    // A rate is a part of the whole one. Its slope is that part of the slope of the whole, and the slope of the part times the whole;
+                    // the second is left out here. Where the whole is 0 there is no second.
+                    for (i, slope) in by.iter_mut().enumerate() {
+                        if whole0[i] != 0.0 {
+                            *slope = (v[i] - whole0[i]) / apart * (own[i] / whole0[i]);
+                        }
+                    }
+                }
+                for (i, slope) in (self.from[*k]..).zip(by) {
+                    if slope != 0.0 {
+                        slopes[i].insert(c, slope);
+                    }
+                }
+            }
+            near[*place] = x;
+        }
+        Some(slopes)
+    }
+
+    /// The equations of a stage that lasts `part` seconds, taken apart.
+    pub(super) fn factors(&self, part: f64, slopes: &[BTreeMap<usize, f64>]) -> Option<Factors> {
+        let n = self.isl.moving.len();
+        let mut rows: Vec<BTreeMap<usize, f64>> =
+            (0..n).map(|c| BTreeMap::from([(c, 1.0)])).collect();
+        for (to, slope) in self.targets.iter().zip(slopes) {
+            for (r, x) in to {
+                for (c, d) in slope {
+                    *rows[*r].entry(*c).or_insert(0.0) -= part * x * d;
+                }
+            }
+        }
+        for row in rows.iter_mut() {
+            for (hot, c, h) in &self.formed {
+                if let Some(v) = row.get(hot).copied() {
+                    *row.entry(*c).or_insert(0.0) += h * v;
+                }
+            }
+        }
+        for (hot, c, h) in &self.formed {
+            let from: Vec<(usize, f64)> = rows[*c].iter().map(|(x, v)| (*x, *v)).collect();
+            for (x, v) in from {
+                *rows[*hot].entry(x).or_insert(0.0) -= h * v;
+            }
+        }
+        Factors::of(rows)
+    }
+
+    /// Solves the equations of [`System::factors`].
+    pub(super) fn solved(&self, factors: &Factors, b: &mut [f64]) -> Option<()> {
+        self.unformed(b, |b| factors.solve(b))
+    }
+
+    /// The same by [`Factors::toward`].
+    pub(super) fn toward(&self, factors: &Factors, b: &mut [f64]) -> Option<()> {
+        self.unformed(b, |b| factors.toward(b))
+    }
+
+    /// Does this with heat counted without what its stuff holds by itself.
+    fn unformed(&self, b: &mut [f64], f: impl FnOnce(&mut [f64]) -> Option<()>) -> Option<()> {
+        for (hot, c, h) in &self.formed {
+            b[*hot] -= h * b[*c];
+        }
+        f(b)?;
+        for (hot, c, h) in &self.formed {
+            b[*hot] += h * b[*c];
+        }
+        Some(())
+    }
+
+    /// The largest share that these amounts, by column, are of what is allowed. `then`: what the stores hold afterwards.
+    pub(super) fn measure(&self, start: &[f64], then: &[f64], off: &[f64]) -> Option<f64> {
+        let (ctx, isl) = (self.ctx, self.isl);
+        let mut error: f64 = 0.0;
+        for (place, e) in isl.moving.iter().zip(off) {
+            let slot = *isl.slots.get(*place)?;
+            if !self.heats.contains(&slot) {
+                let most = allowed(ctx.stores.row(slot)?, start[*place], ctx.tol);
+                error = error.max(e.abs() / most);
+            }
+        }
+        for w in &isl.warmth {
+            // A node that was empty is measured by what it holds afterwards.
+            let filled = capacity(ctx, start, w) > 0.0;
+            let values = if filled { start } else { then };
+            error = error.max(self.warmer(w, values, off, GONE * w.capacity0));
+        }
+        Some(error)
+    }
+
+    /// The largest share that the change of a temperature by these amounts is of what is allowed, however little a node holds of `values`.
+    pub(super) fn measure_heat(&self, values: &[f64], off: &[f64]) -> f64 {
+        let nodes = self.isl.warmth.iter();
+        nodes.fold(0.0, |most, w| most.max(self.warmer(w, values, off, 0.0)))
+    }
+
+    /// The change of the temperature of one node as a share of what is allowed. `spare`: heat capacity that is counted to what it holds. 0 if it is
+    /// empty.
+    fn warmer(&self, w: &Warmth, values: &[f64], off: &[f64], spare: f64) -> f64 {
+        let ctx = self.ctx;
+        let Some(t) = temperature(ctx, values, w) else {
+            return 0.0;
+        };
+        let of = |s: SlotId| self.column(s).map_or(0.0, |c| off[c]);
+        let kinds = w.kinds.iter();
+        let formed = kinds.fold(0.0, |sum, (s, h, c)| sum + of(*s) * (h + c * (t - T0)));
+        let holds = capacity(ctx, values, w) + spare;
+        let most = allowed_heat(t, ctx.tol);
+        (of(w.heat) - formed).abs() / holds / most
+    }
+}
+
 /// The step of [`solve`], and whether its amounts are off by something that does not die out: by growth, or because ramps are held.
 pub(super) fn work_out(
     ctx: &Ctx<'_>,
@@ -67,37 +336,30 @@ pub(super) fn work_out(
     ramps: Ramps,
     calls: &mut u64,
 ) -> Option<(Trial, bool)> {
-    let isl = ctx.binding.islands.get(island)?;
+    let system = System::of(ctx, island, acting)?;
+    let System {
+        isl,
+        laws,
+        from,
+        targets,
+        ..
+    } = &system;
     let n = isl.moving.len();
     let dt = seconds(span.length_ms);
     let end_ms = span.start_ms.saturating_add(span.length_ms);
-    let laws: Vec<(&Bound, &Flags)> = acting
-        .iter()
-        .map(|(l, f)| Some((ctx.binding.law(*l)?, *f)))
-        .collect::<Option<_>>()?;
-
-    // The column of each store that moves.
-    let mut columns = vec![None; isl.slots.len()];
-    for (c, place) in isl.moving.iter().enumerate() {
-        *columns.get_mut(*place)? = Some(c);
-    }
-    let column = |s: SlotId| {
-        let seat = seat(ctx, s).filter(|seat| seat.island == island)?;
-        columns.get(seat.place).copied().flatten()
-    };
     let mut stack = Vec::new();
-    let mut work = |values: &[f64], at_ms: Ms, law: &Bound, flags: &Flags| {
+    let mut work = |calls: &mut u64, at: &Point<'_>, seen: &Seen, law: &Bound, flags: &Flags| {
         *calls += 1;
-        rates(&Point { ctx, values, at_ms }, law, flags, &mut stack)
+        rates_seen(at, seen, law, flags, &mut stack)
     };
+    let point = |values, at_ms| Point { ctx, values, at_ms };
+    let begins = (&point(span.start, span.start_ms), &Seen::nothing());
 
     // The rates at the start, all flows in one row.
     let mut gaps = Vec::new();
-    let (mut from, mut awake, mut rate0) = (Vec::new(), Vec::new(), Vec::new());
-    let mut targets: Vec<Vec<(usize, f64)>> = Vec::new();
-    for (law, flags) in &laws {
-        from.push(rate0.len());
-        let now = work(span.start, span.start_ms, law, flags);
+    let (mut awake, mut rate0) = (Vec::new(), Vec::new());
+    for (law, flags) in laws {
+        let now = work(calls, begins.0, begins.1, law, flags);
         awake.push(now.is_ok());
         match now {
             Ok(v) => rate0.extend(v),
@@ -108,11 +370,6 @@ pub(super) fn work_out(
                 }
             }
         }
-        for f in &law.flows {
-            let mut to = Vec::new();
-            reach(&f.what, |s, x| to.extend(column(s).map(|c| (c, x))));
-            targets.push(to);
-        }
     }
 
     // The laws whose ramps are held, each whole and with its rates at the start.
@@ -120,75 +377,30 @@ pub(super) fn work_out(
     for ((law, flags), awake) in laws.iter().zip(&awake) {
         whole.push(if ramps == Ramps::Held && *awake && has_ramp(law) {
             let law = without_ramps(law);
-            let now = work(span.start, span.start_ms, &law, flags).ok()?;
+            let now = work(calls, begins.0, begins.1, &law, flags).ok()?;
             Some((law, now))
         } else {
             None
         });
     }
 
-    // Their slopes.
-    let mut readers = vec![Vec::new(); n];
-    for (k, (law, _)) in laws.iter().enumerate().filter(|(k, _)| awake[*k]) {
-        for c in law.reads.iter().filter_map(|s| column(*s)) {
-            readers[c].push(k);
-        }
-    }
-    let fold = |flows: &[f64]| {
-        let mut sum = vec![0.0; n];
-        for (to, r) in targets.iter().zip(flows) {
-            for (c, x) in to {
-                sum[*c] += x * r;
-            }
-        }
-        sum
-    };
-    let goes = fold(&rate0);
-    let mut slopes: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); rate0.len()];
-    let mut near = span.start.to_vec();
-    for (c, place) in isl.moving.iter().enumerate() {
-        if readers[c].is_empty() {
-            continue;
-        }
-        let row = ctx.stores.row(*isl.slots.get(*place)?)?;
-        let x = *near.get(*place)?;
-        let beside = beside(row, x, goes[c]);
-        let apart = beside - x;
-        near[*place] = beside;
-        for k in &readers[c] {
-            let (law, flags) = laws[*k];
-            let Ok(v) = work(&near, span.start_ms, law, flags) else {
-                continue;
-            };
-            let now = &rate0[from[*k]..];
-            let mut by: Vec<f64> = v.iter().zip(now).map(|(r, r0)| (r - r0) / apart).collect();
-            if let Some((law, whole0)) = &whole[*k] {
-                let Ok(v) = work(&near, span.start_ms, law, flags) else {
-                    continue;
-                };
-                // A rate is a part of the whole one. Its slope is that part of the slope of the whole, and the slope of the part times the whole;
-                // the second is left out here. Where the whole is 0 there is no second.
-                for (i, slope) in by.iter_mut().enumerate() {
-                    if whole0[i] != 0.0 {
-                        *slope = (v[i] - whole0[i]) / apart * (now[i] / whole0[i]);
-                    }
-                }
-            }
-            for (i, slope) in (from[*k]..).zip(by) {
-                if slope != 0.0 {
-                    slopes[i].insert(c, slope);
-                }
-            }
-        }
-        near[*place] = x;
-    }
+    let slopes = system.slopes(
+        span.start,
+        span.start_ms,
+        &rate0,
+        &awake,
+        &whole,
+        false,
+        calls,
+    )?;
     // By time: the change over the whole step.
     let mut drift = vec![0.0; rate0.len()];
+    let late = (&point(span.start, end_ms), &Seen::nothing());
     for (k, (law, flags)) in laws.iter().enumerate() {
         if !(awake[k] && law.reads_time) {
             continue;
         }
-        if let Ok(v) = work(span.start, end_ms, law, flags) {
+        if let Ok(v) = work(calls, late.0, late.1, law, flags) {
             for (i, r) in (from[k]..).zip(v) {
                 drift[i] = r - rate0[i];
             }
@@ -196,45 +408,19 @@ pub(super) fn work_out(
     }
 
     let part = if span.rough { 1.0 } else { GAMMA };
-    let mut rows: Vec<BTreeMap<usize, f64>> = (0..n).map(|c| BTreeMap::from([(c, 1.0)])).collect();
-    for (to, slope) in targets.iter().zip(&slopes) {
-        for (r, x) in to {
-            for (c, d) in slope {
-                *rows[*r].entry(*c).or_insert(0.0) -= part * dt * x * d;
-            }
-        }
-    }
-    // Heat counted without what its stuff holds by itself: else what leaves with a heat of formation below 0 looks like heat that grows.
-    let mut formed: Vec<(usize, usize, f64)> = Vec::new();
-    for w in &isl.warmth {
-        let Some(hot) = column(w.heat) else { continue };
-        for (s, h, _) in w.kinds.iter().filter(|(_, h, _)| *h != 0.0) {
-            formed.extend(column(*s).map(|c| (hot, c, *h)));
-        }
-    }
-    for row in rows.iter_mut() {
-        for (hot, c, h) in &formed {
-            if let Some(v) = row.get(hot).copied() {
-                *row.entry(*c).or_insert(0.0) += h * v;
-            }
-        }
-    }
-    for (hot, c, h) in &formed {
-        let from: Vec<(usize, f64)> = rows[*c].iter().map(|(x, v)| (*x, *v)).collect();
-        for (x, v) in from {
-            *rows[*hot].entry(x).or_insert(0.0) -= h * v;
-        }
-    }
-    let factors = Factors::of(rows)?;
-    let solved = |b: &mut Vec<f64>| -> Option<()> {
-        for (hot, c, h) in &formed {
-            b[*hot] -= h * b[*c];
-        }
-        factors.solve(b)?;
-        for (hot, c, h) in &formed {
-            b[*hot] += h * b[*c];
-        }
-        Some(())
+    // The stages of [`inside`], from what the first stage says per second. Only where a store is nearly empty, or `nearly` gets so in the step.
+    let solves = !span.rough && ramps == Ramps::Followed;
+    let film = holds_a_film(ctx, isl, span.start);
+    let real = |k1: &[f64], nearly: bool, calls: &mut u64| {
+        let found = (solves && (film || nearly)).then(|| inside(&system, span, &awake, k1, calls));
+        let found = found.flatten()?;
+        let gaps = gaps.clone();
+        Some((Trial { gaps, ..found }, false))
+    };
+    // By the slopes of the start something grows faster than the step can follow. Where the step ends it may not.
+    let still = vec![0.0; n];
+    let Some(factors) = system.factors(part * dt, &slopes) else {
+        return real(&still, false, calls);
     };
     // What a flow becomes when the stores move by `k` per second.
     let along = |i: usize, k: &[f64]| {
@@ -248,8 +434,10 @@ pub(super) fn work_out(
         .zip(&drift)
         .map(|(r, d)| r + part * d)
         .collect();
-    let mut k1 = fold(&flow1);
-    solved(&mut k1)?;
+    let mut k1 = system.fold(&flow1);
+    if system.solved(&factors, &mut k1).is_none() {
+        return real(&still, false, calls);
+    }
     let mut moving = factors.pivots.iter().zip(&k1);
     let grows = moving.any(|(pivot, k)| *pivot < FAST_PIVOT && *k != 0.0);
     let lasts = grows || ramps == Ramps::Held;
@@ -265,15 +453,15 @@ pub(super) fn work_out(
         first[*place] = dt * k;
     }
     if span.rough {
-        for ((law, _), from) in laws.iter().zip(&from) {
-            let own = *from..*from + law.flows.len();
+        for (k, (law, _)) in laws.iter().enumerate() {
+            let own = system.own(k);
             with_stuff(ctx, isl, law, &rate0[own.clone()], &mut flow1[own]);
         }
-        let amounts = by_law(&laws, flow1.iter().map(|f| dt * f));
+        let amounts = by_law(laws, flow1.iter().map(|f| dt * f));
         let mut all = first.iter().chain(amounts.iter().flatten());
         let sound = all.all(|x| x.is_finite());
-        let stiff = stiff(&factors.pivots, &targets, &slopes);
-        let damped = damped(dt, n, &targets, &slopes);
+        let stiff = stiff(&factors.pivots, targets, &slopes);
+        let damped = damped(dt, n, targets, &slopes);
         let trial = Trial {
             amounts,
             error: 1.0,
@@ -281,16 +469,22 @@ pub(super) fn work_out(
             stiff: stiff.iter().map(|c| isl.moving[*c]).collect(),
             damped: damped.iter().map(|c| isl.moving[*c]).collect(),
             rough: true,
+            balanced: false,
             gaps,
         };
         return sound.then_some((trial, lasts));
     }
 
+    // The slopes of the start are of no use in two cases, and a shorter step does not help. The second stage has looked far down in a store, or below its
+    // end: what it found there may say nothing of the way. Or the error is larger than all that happens: the stores are thrown to and fro
+    // around a balance that they never reach.
+    let nearly = empties(ctx, isl, span.start, &then);
     let mut rate1 = Vec::with_capacity(rate0.len());
     let mut undone = vec![0.0; n];
+    let ends = (&point(&then, end_ms), &Seen::nothing());
     for (k, (law, flags)) in laws.iter().enumerate() {
-        let flows = from[k]..from[k] + law.flows.len();
-        match work(&then, end_ms, law, flags) {
+        let flows = system.own(k);
+        match work(calls, ends.0, ends.1, law, flags) {
             Ok(v) if awake[k] => rate1.extend(v),
             Ok(v) => {
                 for (to, r) in targets[flows.clone()].iter().zip(v) {
@@ -300,7 +494,9 @@ pub(super) fn work_out(
                 }
                 rate1.extend(flows.map(|_| 0.0));
             }
-            Err(_) if awake[k] && !span.last => return None,
+            Err(_) if awake[k] && !span.last => {
+                return nearly.then(|| real(&k1, nearly, calls)).flatten();
+            }
             Err(_) => rate1.extend_from_slice(&rate0[flows]),
         }
     }
@@ -310,8 +506,8 @@ pub(super) fn work_out(
         .zip(&drift)
         .map(|((r, f), d)| r - 2.0 * f - GAMMA * d)
         .collect();
-    let mut k2 = fold(&flow2);
-    solved(&mut k2)?;
+    let mut k2 = system.fold(&flow2);
+    system.solved(&factors, &mut k2)?;
     for (i, f) in flow2.iter_mut().enumerate() {
         *f += along(i, &k2);
     }
@@ -322,34 +518,16 @@ pub(super) fn work_out(
         .zip(&undone)
         .map(|((a, b), u)| 0.5 * dt * (a + b) + u)
         .collect();
-    let heats: BTreeSet<SlotId> = isl.warmth.iter().map(|w| w.heat).collect();
-    // The largest share that these amounts, by column, are of what is allowed.
-    let measure = |off: &[f64]| -> Option<f64> {
-        let of = |s: SlotId| column(s).map_or(0.0, |c| off[c]);
-        let mut error: f64 = 0.0;
-        for (place, e) in isl.moving.iter().zip(off) {
-            let slot = *isl.slots.get(*place)?;
-            if !heats.contains(&slot) {
-                let most = allowed(ctx.stores.row(slot)?, span.start[*place], ctx.tol);
-                error = error.max(e.abs() / most);
-            }
-        }
-        for w in &isl.warmth {
-            // A node that was empty is measured by what it holds afterwards.
-            let filled = capacity(ctx, span.start, w) > 0.0;
-            let values = if filled { span.start } else { then.as_slice() };
-            let Some(t) = temperature(ctx, values, w) else {
-                continue;
-            };
-            let kinds = w.kinds.iter();
-            let formed = kinds.fold(0.0, |sum, (s, h, c)| sum + of(*s) * (h + c * (t - T0)));
-            let holds = capacity(ctx, values, w) + 1e-2 * w.capacity0;
-            let most = ctx.tol * (0.3 + 3e-3 * t.abs());
-            error = error.max((of(w.heat) - formed).abs() / holds / most);
-        }
-        Some(error)
-    };
+    let measure = |off: &[f64]| system.measure(span.start, &then, off);
     let mut error = measure(&off)?;
+    let does = |(a, b): (&f64, &f64)| dt * (1.5 * a + 0.5 * b);
+    let change: Vec<f64> = k1.iter().zip(&k2).map(does).collect();
+    let throws = error > SMALL_ERROR && measure(&change)? < THROWN * error;
+    if throws || ((nearly || span.last) && !(error <= 1.0)) {
+        if let Some(found) = real(&k1, nearly, calls) {
+            return Some(found);
+        }
+    }
 
     // What rates that read a clock do between both ends.
     let timed: Vec<usize> = (0..laws.len())
@@ -385,7 +563,7 @@ pub(super) fn work_out(
                 for (c, x) in to {
                     unit[*c] += x;
                 }
-                solved(&mut unit)?;
+                system.solved(&factors, &mut unit)?;
                 let weight = measure(&unit)?;
                 if weight == 0.0 {
                     continue;
@@ -413,7 +591,7 @@ pub(super) fn work_out(
         error = error.max(missed);
     }
     let both = flow1.iter().zip(&flow2);
-    let amounts = by_law(&laws, both.map(|(a, b)| dt * (1.5 * a + 0.5 * b)));
+    let amounts = by_law(laws, both.map(|(a, b)| dt * (1.5 * a + 0.5 * b)));
     let sound = |v: &Vec<f64>| v.iter().all(|x| x.is_finite());
     let all_sound = error.is_finite() && sound(&off) && sound(&first) && amounts.iter().all(sound);
     let trial = Trial {
@@ -423,13 +601,39 @@ pub(super) fn work_out(
         stiff: BTreeSet::new(),
         damped: BTreeSet::new(),
         rough: false,
+        balanced: false,
         gaps,
     };
     all_sound.then_some((trial, lasts && error > 1.0))
 }
 
+/// Does a store with a lower limit hold something, but less than its scale?
+fn holds_a_film(ctx: &Ctx<'_>, isl: &Island, start: &[f64]) -> bool {
+    isl.moving.iter().any(|place| {
+        let row = isl.slots.get(*place).and_then(|s| ctx.stores.row(*s));
+        let (Some(row), Some(x)) = (row, start.get(*place)) else {
+            return false;
+        };
+        row.lo.is_some_and(|lo| *x > lo && x - lo < row.scale)
+    })
+}
+
+/// Does a store with a lower limit lose more than half of what lies above it on the way from `start` to `then`?
+fn empties(ctx: &Ctx<'_>, isl: &Island, start: &[f64], then: &[f64]) -> bool {
+    isl.moving.iter().any(|place| {
+        let lo = isl.slots.get(*place).and_then(|s| ctx.stores.row(*s)?.lo);
+        let (Some(lo), Some(x), Some(y)) = (lo, start.get(*place), then.get(*place)) else {
+            return false;
+        };
+        *x > lo && y - lo < 0.5 * (x - lo)
+    })
+}
+
 /// The amounts of all flows in one row, cut into those of each law.
-fn by_law(laws: &[(&Bound, &Flags)], mut all: impl Iterator<Item = f64>) -> Vec<Vec<f64>> {
+pub(super) fn by_law(
+    laws: &[(&Bound, &Flags)],
+    mut all: impl Iterator<Item = f64>,
+) -> Vec<Vec<f64>> {
     let own = laws.iter().map(|(law, _)| law.flows.len());
     own.map(|n| all.by_ref().take(n).collect()).collect()
 }

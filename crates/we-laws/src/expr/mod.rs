@@ -10,10 +10,12 @@
 pub mod ast;
 pub mod code;
 pub mod compile;
+pub mod known;
 pub mod lex;
 pub mod line;
 pub mod parse;
 pub mod run;
+mod shared;
 
 pub use ast::{Expr, Node};
 pub use code::Code;
