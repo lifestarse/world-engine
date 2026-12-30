@@ -115,6 +115,7 @@ impl Body {
             .endurance,
             p_rel,
             shift_c: self.profile.pop.shift_at(around_c),
+            shell: self.shell(),
         };
         let th = step_thermal(
             &mut self.thermal,
@@ -569,18 +570,14 @@ impl Body {
         if !self.wounds.iter().any(crate::bleeding::bleeding_active) {
             let v = self.blood_volume_l();
             let r = &self.needs.reserves;
-            let (lacks_l, fed) = (r.water_def_ml / 1000.0, r.store_kcal >= 0.0);
+            let (lacks_l, fed) = (r.water_def_ml / 1000.0, r.heals());
             let short = self.blood.rbc_lost_l;
             self.blood.restore(minutes, ctx.day_min, v, lacks_l, fed);
             let made_l = (short - self.blood.rbc_lost_l).max(0.0);
             self.needs.reserves.mend_kg += crate::needs::Reserves::blood_lean_kg(made_l);
         }
         // healing
-        let nutrition = if self.needs.reserves.store_kcal >= 0.0 {
-            1.0
-        } else {
-            0.5
-        };
+        let nutrition = self.needs.reserves.heals();
         {
             let ep = epoch_min(self.epoch);
             let hc = HealCtx {

@@ -521,8 +521,10 @@ pub const HEARTH_C: f64 = 14.0;
 /// \[NEW\] How people keep a room.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct RoomWarmth {
-    /// A hearth with wood enough burns there.
+    /// A hearth burns there.
     pub fire: bool,
+    /// \[NEW\] The part of the wanted warmth its wood does for.
+    pub wood: f64,
     /// What it keeps the room at, C: `HEARTH_C` for a human (`life::PersonKind::warmth`).
     pub keep_c: f64,
 }
@@ -531,7 +533,7 @@ impl RoomWarmth {
     /// The share of the wanted warmth such a fire gives.
     fn share(self) -> f64 {
         if self.fire {
-            1.0
+            self.wood
         } else {
             0.0
         }
@@ -786,14 +788,20 @@ pub(crate) fn mean_slice(
 /// \[NEW\] Clothing (and bedding) a person puts on for the air around them and the effort of the
 /// day: the least insulation at which the body's own heat balance (we-body `thermal`, we-checks
 /// `cold`: tissue + clothing + air layer in series) holds a 37 C core without shivering,
-/// `clo = ((37 - air) / (58.2 max(met, 1.3)) - R_tissue - 1 / h(wind, p_rel)) / 0.155`, within
-/// `0..=CLO_MAX`. It is never more than the body can wear without sweating in that model.
+/// `clo = ((37 - air) / (basal max(met, 1.3)) - R_tissue - 1 / h(wind, p_rel)) / 0.155` less its fur, within
+/// `0..=CLO_MAX`; heat, tissue and fur are those of this body (`Shell`). It is never more than the body can wear without sweating in that model.
 /// This is the body model's thermoneutral clothing, deliberately not ISO 7730 comfort clothing
 /// (DECISIONS.md 21: in ISO 7730 clothing the s06 body sweats 1.3-5.9 l a day at rest).
 /// `p_rel` is the air pressure of the place over the reference pressure of that heat balance (`p_rel_of`): a
 /// thin air carries less heat away.
-pub fn dress_clo(air_c: f64, met: f64, wind_m_s: f64, p_rel: f64) -> f64 {
-    use we_checks::cold::{BASAL_W_M2, CLO_R, SUSTAINED_FACTOR, TISSUE_R};
+pub fn dress_clo(
+    shell: &we_checks::cold::Shell,
+    air_c: f64,
+    met: f64,
+    wind_m_s: f64,
+    p_rel: f64,
+) -> f64 {
+    use we_checks::cold::{CLO_R, SUSTAINED_FACTOR};
     if !air_c.is_finite() {
         return 0.0;
     }
@@ -807,9 +815,9 @@ pub fn dress_clo(air_c: f64, met: f64, wind_m_s: f64, p_rel: f64) -> f64 {
     } else {
         0.0
     };
-    let heat = BASAL_W_M2 * met.max(SUSTAINED_FACTOR);
-    (((37.0 - air_c) / heat - TISSUE_R - 1.0 / we_body::thermal::air_h(wind, p_rel)) / CLO_R)
-        .clamp(0.0, CLO_MAX)
+    let heat = (shell.basal_w_m2 * met.max(SUSTAINED_FACTOR)).max(1e-9);
+    let air_r = 1.0 / we_body::thermal::air_h(wind, p_rel);
+    (((37.0 - air_c) / heat - shell.tissue_r - air_r) / CLO_R - shell.coat_clo).clamp(0.0, CLO_MAX)
 }
 
 /// \[NEW\] Air pressure of an environment over the reference pressure of the heat formulas of the body (one

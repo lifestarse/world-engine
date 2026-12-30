@@ -8,9 +8,8 @@ use serde::{Deserialize, Serialize};
 use we_checks::body_ref::{bsa_m2, Body};
 pub use we_checks::cold::CLO_R;
 use we_checks::cold::{
-    cold_state, convection_w_m2k, wind_chill_c, ColdExposure, BASAL_W_M2, BODY_HEAT_J_KG_K,
-    MAX_METABOLIC_FACTOR, SHIVER_MIN_C, SHIVER_RESERVE_J_M2, SUSTAINED_FACTOR, TISSUE_R,
-    WATER_CLO_FACTOR, WATER_H,
+    cold_state, convection_w_m2k, wind_chill_c, ColdExposure, Shell, BODY_HEAT_J_KG_K,
+    SHIVER_MIN_C, SUSTAINED_FACTOR, TISSUE_R, WATER_CLO_FACTOR, WATER_H,
 };
 use we_contracts::body::Clothing;
 use we_contracts::scales::Posture;
@@ -21,6 +20,8 @@ use we_core::scale::BodyPart;
 pub const LATENT_J_KG: f64 = 2.426e6;
 /// Maximum sweat rate, L/h (ACSM 2007).
 pub const SWEAT_MAX_L_H: f64 = 2.0;
+/// \[NEW\] The skin of the grown human that gives it, m2: the glands sit in the skin, so a small body gives less.
+const SWEAT_MAX_SKIN_M2: f64 = 1.85;
 /// Lewis relation at the reference pressure (`we_checks::cold::P_REF_HPA`), K/kPa (ASHRAE).
 pub const LEWIS_K_KPA: f64 = 16.5;
 /// Pressure below which `lewis` grows no more, share of the reference: 6.11 hPa, the vapour pressure at the triple
@@ -116,25 +117,26 @@ pub fn insensible_ml(m: f64, p_a: f64, a: f64, s: f64) -> f64 {
 pub fn clothed_eff(rh: f64, clo: f64) -> f64 {
     (1.0 - rh).max(EVAP_RH_FLOOR) / (1.0 + clo)
 }
-/// sweat_rate_l_h(heat_w, rh, clo) = min(2.0, heat/(L eff) 3600).
-pub fn sweat_rate_l_h(heat_w: f64, rh: f64, clo: f64) -> f64 {
+/// sweat_rate_l_h(heat_w, rh, clo, most) = min(most, heat/(L eff) 3600).
+pub fn sweat_rate_l_h(heat_w: f64, rh: f64, clo: f64, most_l_h: f64) -> f64 {
     let eff = if clo > 0.0 { clothed_eff(rh, clo) } else { 1.0 };
-    (heat_w.max(0.0) / (LATENT_J_KG * eff) * 3600.0).min(SWEAT_MAX_L_H)
+    (heat_w.max(0.0) / (LATENT_J_KG * eff) * 3600.0).min(most_l_h)
 }
-/// sweat_w(e_req, rh, clo, e_rest) -> (E watts, rate l/h, eff).
-pub fn sweat_w(e_req: f64, rh: f64, clo: f64, e_rest: f64) -> (f64, f64, f64) {
-    let rate = sweat_rate_l_h(e_req, rh, clo);
+/// sweat_w(e_req, rh, clo, e_rest, skin_m2) -> (E watts, rate l/h, eff).
+pub fn sweat_w(e_req: f64, rh: f64, clo: f64, e_rest: f64, skin_m2: f64) -> (f64, f64, f64) {
+    let most = SWEAT_MAX_L_H * skin_m2 / SWEAT_MAX_SKIN_M2;
+    let rate = sweat_rate_l_h(e_req, rh, clo, most);
     let made_w = rate / 3600.0 * LATENT_J_KG;
     if clo > 0.0 {
         let eff = clothed_eff(rh, clo);
-        let e = if rate < SWEAT_MAX_L_H {
+        let e = if rate < most {
             e_req
         } else {
             e_req.min(made_w * eff)
         };
         (e.min(e_rest.max(0.0)).max(0.0), rate, eff)
     } else {
-        let e = e_rest.min(if rate < SWEAT_MAX_L_H { e_req } else { made_w });
+        let e = e_rest.min(if rate < most { e_req } else { made_w });
         let eff = if made_w > 0.0 {
             (e / made_w).min(1.0)
         } else {
@@ -323,9 +325,9 @@ pub(crate) const SHIVER_GONE: f64 = 0.01;
 pub(crate) const SHIVER_SEEN: f64 = 0.2;
 
 /// \[NEW\] Heat the shell of the body gives per m2 and degree its skin cools, J/(m2 K): the shell is as thick as its
-/// resistance `TISSUE_R` asks for, and cools on the mean half as far as the skin.
-fn shell_heat_j_m2k() -> f64 {
-    TISSUE_KG_M3 * BODY_HEAT_J_KG_K * (TISSUE_R * TISSUE_K_W_MK) / 2.0
+/// resistance asks for, and cools on the mean half as far as the skin.
+fn shell_heat_j_m2k(tissue_r: f64) -> f64 {
+    TISSUE_KG_M3 * BODY_HEAT_J_KG_K * (tissue_r * TISSUE_K_W_MK) / 2.0
 }
 
 /// cold_level: 3 core < 35; 2 shiver > 0.2; 1 shiver > 0.01 or hands > 0.3; else 0.
@@ -394,10 +396,14 @@ pub fn exposed_parts(c: &Clothing) -> Vec<BodyPart> {
     v
 }
 
-/// \[NEW\] 8.4 tissue resistance: 0.09 cold .. tissue_r_hot when the core is 0.5 C or more above set.
-pub fn tissue_r(core: f64, t_set: f64, p: &BodyParams) -> f64 {
-    crate::util::ramp(core - t_set, 0.0, 0.5, TISSUE_R, p.tissue_r_hot)
+/// \[NEW\] 8.4 tissue resistance: `shut` (`Shell::tissue_r`) cold .. tissue_r_hot when the core is 0.5 C or more above
+/// set: the blood goes round the fat.
+pub fn tissue_r(core: f64, t_set: f64, shut: f64, p: &BodyParams) -> f64 {
+    crate::util::ramp(core - t_set, 0.0, 0.5, shut, p.tissue_r_hot.min(shut))
 }
+
+/// \[NEW\] The share of its fur a body cannot open in the warmth \[A\]: hair laid flat, bare legs, ears and nose.
+pub const COAT_OPEN: f64 = 0.25;
 
 /// Thermal state carried by the body.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -454,7 +460,7 @@ pub struct ThermalIn {
     /// MET of the step (>= 1).
     pub met: f64,
     /// \[NEW\] Heat the body makes at rest and by this effort, W/m2 of its skin, as its energy ledger pays it
-    /// (`Body::heat_w_m2`); None = that of a human by the MET.
+    /// (`Body::heat_w_m2`); None = that of its `shell` by the MET.
     pub own_w_m2: Option<f64>,
     /// Internal heat supply, W.
     pub extra_heat_w: f64,
@@ -469,6 +475,8 @@ pub struct ThermalIn {
     /// \[NEW\] How much warmer than a human the species lives, C (`PopulationParams::heat_shift_c`; 0 = human). Dry heat
     /// goes as for a human in air or water colder by this; vapour, drying and frost go by the real temperatures.
     pub shift_c: f64,
+    /// \[NEW\] What the body has against the cold of its own.
+    pub shell: Shell,
 }
 
 /// Something the thermal step reports.
@@ -600,20 +608,23 @@ fn chunk(
     let h = (1.0 - ws) * h_air + ws * WATER_H;
     let clo = cl.clo;
     let wclo = (1.0 - ws) + ws * WATER_CLO_FACTOR;
-    let r_sober = TISSUE_R + CLO_R * clo * wclo + 1.0 / h;
+    let shell = &inp.shell;
+    // In the warmth it opens its fur and sends the blood where there is none.
+    let (coat, open) = (shell.coat_clo, COAT_OPEN * shell.coat_clo);
+    let r_sober = shell.tissue_r + CLO_R * (clo + coat) * wclo + 1.0 / h;
     let heat_loss = inp.heat_loss.max(1.0);
     let r = r_sober / heat_loss;
     let met = inp.met.max(1.0);
     let env_t = medium + (ext - q_dry_w / a) / h + inp.extra_heat_w / a * r;
-    let steady = SUSTAINED_FACTOR * BASAL_W_M2;
-    let own = inp.own_w_m2.unwrap_or(BASAL_W_M2 * met);
+    let steady = shell.steady_w_m2();
+    let own = inp.own_w_m2.unwrap_or(shell.basal_w_m2 * met);
     // What it can keep up in the cold at this effort.
-    let kept_up = (BASAL_W_M2 * met.max(SUSTAINED_FACTOR)).max(own);
+    let kept_up = (shell.basal_w_m2 * met.max(SUSTAINED_FACTOR)).max(own);
     let amb = env_t + (kept_up - steady) * r;
     let endur = clamp01(inp.endurance);
-    let shiver_cap = (MAX_METABOLIC_FACTOR - SUSTAINED_FACTOR) * BASAL_W_M2 * endur;
+    let shiver_cap = shell.shiver_w_m2() * endur;
     let spend_per_s = if endur > 0.0 {
-        shiver_cap / (SHIVER_RESERVE_J_M2 * endur)
+        shiver_cap / (shell.shiver_j_m2 * endur).max(1e-9)
     } else {
         0.0
     };
@@ -637,13 +648,13 @@ fn chunk(
             let p_a = rh * p_sat_kpa(air_real) * 1000.0 - dp;
             let (er, ed) = insensible_w_m2(m_w, p_a);
             let fcl = clothing_area(cl, a) / a;
-            let emax = if clo > 0.0 {
+            let emax = if clo + open > 0.0 {
                 e_max_clothed_w(
                     a,
                     air_real,
                     rh,
                     wind,
-                    clo,
+                    clo + open,
                     fcl,
                     p.clothing_i_m,
                     p_rel,
@@ -661,7 +672,9 @@ fn chunk(
         }
         None => (0.0, 0.0, 0.0, None),
     };
-    let r_warm = (tissue_r(st.core_c, t_set, p) + CLO_R * clo * wclo + 1.0 / h) / heat_loss;
+    let r_warm =
+        (tissue_r(st.core_c, t_set, shell.tissue_r, p) + CLO_R * (clo + open) * wclo + 1.0 / h)
+            / heat_loss;
     let t_eq = env_t + (m_w - e_res - e_diff) * r_warm;
     let tau = body.mass_kg * BODY_HEAT_J_KG_K * r / a;
     let tau_warm = body.mass_kg * BODY_HEAT_J_KG_K * r_warm / a;
@@ -681,7 +694,7 @@ fn chunk(
                 break; // hold
             }
             let (e, rate, eff) = if ws < 1.0 && e_req > 0.0 {
-                sweat_w(e_req, rh.unwrap_or(0.5), clo, e_rest)
+                sweat_w(e_req, rh.unwrap_or(0.5), clo + open, e_rest, a)
             } else {
                 (0.0, 0.0, 1.0)
             };
@@ -738,6 +751,7 @@ fn chunk(
                 reserve: clamp01(st.reserve),
                 heat_loss,
                 pressure_rel: p_rel,
+                shell: *shell,
             };
             if let Ok(cs) = cold_state(body, &e, false) {
                 let sh = if shiver_cap > 0.0 && st.reserve > 0.0 && core > SHIVER_MIN_C {
@@ -747,7 +761,7 @@ fn chunk(
                 };
                 shiver_seen = shiver_seen.max(sh);
                 let shivered = (clamp01(st.reserve) - cs.reserve).max(0.0);
-                made += kept_up * left + shivered * SHIVER_RESERVE_J_M2 * endur;
+                made += kept_up * left + shivered * shell.shiver_j_m2 * endur;
                 st.core_c = cs.core_c;
                 st.reserve = cs.reserve;
             }
@@ -807,8 +821,8 @@ fn chunk(
         st.reserve = (st.reserve + dt / (we_checks::cold::RESERVE_REFILL_H * 3600.0)).min(1.0);
     }
     // [NEW] What shivers is a shell that has cooled, not the balance of the moment.
-    let r_shell = 1.0 / (1.0 / TISSUE_R + 1.0 / (r - TISSUE_R / heat_loss).max(1e-9));
-    let gain = 1.0 - we_core::math::exp(-dt / (shell_heat_j_m2k() * r_shell));
+    let r_shell = 1.0 / (1.0 / shell.tissue_r + 1.0 / (r - shell.tissue_r / heat_loss).max(1e-9));
+    let gain = 1.0 - we_core::math::exp(-dt / (shell_heat_j_m2k(shell.tissue_r) * r_shell));
     st.shiver += (shiver_seen - st.shiver) * gain;
     if shiver_seen <= 0.0 && st.shiver < SHIVER_GONE {
         st.shiver = 0.0;
@@ -983,6 +997,7 @@ mod tests {
             endurance: 1.0,
             p_rel: 1.0,
             shift_c: 0.0,
+            shell: Shell::default(),
         }
     }
     fn land(t: f64, rh: f64) -> ThermalIn {

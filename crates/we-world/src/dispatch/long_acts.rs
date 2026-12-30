@@ -712,6 +712,7 @@ impl<S: EventStore> Engine<S> {
         let acts = Arc::clone(&self.acts);
         self.forget_cuts(&acts);
         self.work_fields(at, day);
+        self.tend_herds();
         self.far_ground(day);
         match acts.registry.families() {
             Ok(fams) => {
@@ -745,6 +746,7 @@ impl<S: EventStore> Engine<S> {
             }
             Err(e) => self.gap("world.acts.families", e),
         }
+        self.herd_news(at);
         self.tell_ground(at);
         self.st.acts.decay_traces(at);
         let d = self.st.acts.close_day(&acts.catalog, closes);

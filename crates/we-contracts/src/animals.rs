@@ -94,7 +94,7 @@ pub type Kinds = BTreeMap<String, AnimalCard>;
 /// \[A\] The lightest animal that is worth a hunt, a trap or a look, kg: a vole. What is smaller is food of others.
 const GAME_KG: f64 = 0.01;
 /// Milk of a day of a mother of 1 kg, kg, and its power of the mass (Hanwell and Peaker 1977) \[unverified\]. She pays for
-/// it with what she eats; an animal that is milked has no feed of its own yet \[OPEN\].
+/// it with what she eats.
 const MILK_KG_DAY: f64 = 0.084;
 const MILK_EXP: f64 = 0.77;
 /// \[A\] The coat from which hair grows long enough to be shorn, the fleece of a year on a m2 of skin, kg (a sheep of 50 kg
@@ -253,7 +253,9 @@ pub struct Web {
     /// Half of the young settle farther from home than `stray_km` times the mass in kg to the power `stray_exp`.
     pub stray_km: f64,
     pub stray_exp: f64,
-    /// \[A\] The parts of what grows that each food but flesh is, in the water and at each place of the land.
+    /// The parts of what grows that each food but flesh is, in the water and at each place of the land: read off the plants
+    /// ([`crate::plants::lies`]), here off those of the Earth.
+    #[serde(skip)]
     pub lies: [[f64; PLACES]; FOODS - 1],
 }
 
@@ -298,13 +300,12 @@ pub struct WildStock {
 #[serde(deny_unknown_fields)]
 pub struct AnimalTable {
     pub web: Web,
-    /// Part of what grows in a country of this biome that is no wood and stands low enough to be eaten; others: all.
-    pub reach: BTreeMap<String, f64>,
     pub given: Kinds,
 }
 
 fn read(text: &str) -> Result<AnimalTable, String> {
-    let table: AnimalTable = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut table: AnimalTable = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    table.web.lies = crate::plants::lies(crate::plants::given().values().map(|c| (c, c.takes)));
     let positive = |of: &str, field: &str, v: f64| {
         (v.is_finite() && v > 0.0)
             .then_some(())
@@ -344,9 +345,6 @@ fn read(text: &str) -> Result<AnimalTable, String> {
         if !(all <= 1.0 + 1.0e-9) {
             return Err(format!("web.lies: {all} of what grows in the {at}"));
         }
-    }
-    for (biome, v) in &table.reach {
-        part("reach", biome, *v)?;
     }
     for (name, c) in &table.given {
         for (field, v) in [

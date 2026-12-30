@@ -121,8 +121,7 @@
    "leaf_cn": 41, "leaf_cp": 225, "root_cn": 50, "root_cp": 500, "wood_cn": 300, "wood_cp": 4000,
    "leaf_days": 100000, "root_days": 100000, "wood_days": 100000,
    "back": 0, "fall_c": -60, "cold_c": 3, "warm_c": 18,
-   "fix": 0.05, "drought_a_day": 0, "seed_c_y": 0,
-   "harvest": 0.45
+   "fix": 0.05, "drought_a_day": 0, "seed_c_y": 0
   },
   "pulse": {
    "sla": 0.025, "full": 5, "high_c": 0,
@@ -130,8 +129,7 @@
    "leaf_cn": 18, "leaf_cp": 200, "root_cn": 25, "root_cp": 400, "wood_cn": 300, "wood_cp": 4000,
    "leaf_days": 100000, "root_days": 100000, "wood_days": 100000,
    "back": 0, "fall_c": -60, "cold_c": 3, "warm_c": 18,
-   "fix": 0.3, "drought_a_day": 0, "seed_c_y": 0,
-   "harvest": 0.45
+   "fix": 0.3, "drought_a_day": 0, "seed_c_y": 0
   },
   "root": {
    "sla": 0.02, "full": 5, "high_c": 0,
@@ -139,8 +137,7 @@
    "leaf_cn": 28, "leaf_cp": 200, "root_cn": 45, "root_cp": 500, "wood_cn": 300, "wood_cp": 4000,
    "leaf_days": 100000, "root_days": 100000, "wood_days": 100000,
    "back": 0, "fall_c": -60, "cold_c": 3, "warm_c": 18,
-   "fix": 0.01, "drought_a_day": 0, "seed_c_y": 0,
-   "harvest": 0.7
+   "fix": 0.01, "drought_a_day": 0, "seed_c_y": 0
   }
  }
 }

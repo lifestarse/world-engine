@@ -16,9 +16,10 @@ use crate::person::money::{
 use crate::person::Econ;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use we_body::needs::plate_kcal;
 use we_contracts::effect::{Effect, FoodAt, Party};
 use we_contracts::keys::SpecKey;
-use we_contracts::larder::{market, Larder};
+use we_contracts::larder::Larder;
 use we_core::id::{PersonId, PlaceId, WorldSeed};
 use we_core::time::{LocalDay, STD_DAY_MINUTES};
 use we_core::units::Money;
@@ -522,7 +523,7 @@ pub fn start_econ_in(
                 None
             } else {
                 main_ware().and_then(|spec| {
-                    let grams = grams_for(spec, MEALS_PER_WORKDAY * market().meal_kcal)?;
+                    let grams = grams_for(spec, MEALS_PER_WORKDAY * plate_kcal())?;
                     Some((spec.clone(), grams))
                 })
             },

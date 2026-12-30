@@ -21,16 +21,54 @@ pub struct Woods {
     /// Taken since the ground was last told.
     #[serde(default)]
     pub felled_kg: f64,
+    /// Of `kg` so much is standing trunks, which alone make timber, and of `felled_kg` so much was cut out of them.
+    #[serde(default)]
+    pub stand_kg: f64,
+    #[serde(default)]
+    pub trunks_kg: f64,
+    /// Dry stalks that can be cut there for roofs and walls, and those cut since the ground was last told, kg of straw.
+    #[serde(default)]
+    pub straw_kg: f64,
+    #[serde(default)]
+    pub mown_kg: f64,
+}
+
+impl Woods {
+    /// A country in which nothing grows.
+    pub fn none(at: Instant) -> Woods {
+        Woods {
+            kg: 0.0,
+            full_kg: 0.0,
+            grows_kg_day: 0.0,
+            at,
+            felled_kg: 0.0,
+            stand_kg: 0.0,
+            trunks_kg: 0.0,
+            straw_kg: 0.0,
+            mown_kg: 0.0,
+        }
+    }
+}
+
+/// What was taken out of a country since its ground was last told, kg: wood that lay or stood, trunks, stalks.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Taken {
+    pub wood_kg: f64,
+    pub trunks_kg: f64,
+    pub straw_kg: f64,
 }
 
 /// The ground tells what stands around a site; what was taken since it was last asked (`take_felled`) is not in it yet.
 pub fn stands(st: &mut WorldState, site: SiteId, now: Woods) {
     if let Some(s) = st.sites.get_mut(site) {
-        let felled_kg = s.woods.map_or(0.0, |w| w.felled_kg);
-        let kg = (now.kg - felled_kg).max(0.0);
+        let was = s.woods.unwrap_or(Woods::none(now.at));
         s.woods = Some(Woods {
-            kg,
-            felled_kg,
+            kg: (now.kg - was.felled_kg).max(0.0),
+            stand_kg: (now.stand_kg - was.trunks_kg).max(0.0),
+            straw_kg: (now.straw_kg - was.mown_kg).max(0.0),
+            felled_kg: was.felled_kg,
+            trunks_kg: was.trunks_kg,
+            mown_kg: was.mown_kg,
             ..now
         });
     }
@@ -47,9 +85,16 @@ pub(crate) fn grow(st: &mut WorldState, site: SiteId, at: Instant) {
 }
 
 /// What was taken since the last call: the ground has to give it.
-pub fn take_felled(st: &mut WorldState, site: SiteId) -> f64 {
+pub fn take_felled(st: &mut WorldState, site: SiteId) -> Taken {
     let woods = st.sites.get_mut(site).and_then(|s| s.woods.as_mut());
-    woods.map_or(0.0, |w| std::mem::take(&mut w.felled_kg))
+    woods.map_or(Taken::default(), |w| {
+        let trunks_kg = std::mem::take(&mut w.trunks_kg);
+        Taken {
+            wood_kg: (std::mem::take(&mut w.felled_kg) - trunks_kg).max(0.0),
+            trunks_kg,
+            straw_kg: std::mem::take(&mut w.mown_kg),
+        }
+    })
 }
 
 /// The wood the followed people of a site can still take, kg. None = nobody knows the country.
@@ -66,6 +111,36 @@ pub(crate) fn fell(st: &mut WorldState, site: SiteId, kg: f64) -> f64 {
     let got = kg.min(w.kg.max(0.0));
     w.kg -= got;
     w.felled_kg += got;
+    got
+}
+
+/// The standing timber of a country and its stalks, kg. None = nobody knows the country.
+pub(crate) fn trunks_kg(st: &WorldState, site: SiteId) -> Option<f64> {
+    let w = st.sites.get(site)?.woods?;
+    Some(w.stand_kg.min(w.kg).max(0.0))
+}
+pub(crate) fn straw_kg(st: &WorldState, site: SiteId) -> Option<f64> {
+    Some(st.sites.get(site)?.woods?.straw_kg.max(0.0))
+}
+
+/// Trees are felled for timber: as `fell`, but only of what stands.
+pub(crate) fn fell_trunks(st: &mut WorldState, site: SiteId, kg: f64) -> f64 {
+    let most = trunks_kg(st, site).unwrap_or(f64::INFINITY);
+    let got = fell(st, site, kg.min(most));
+    if let Some(w) = st.sites.get_mut(site).and_then(|s| s.woods.as_mut()) {
+        w.stand_kg -= got;
+        w.trunks_kg += got;
+    }
+    got
+}
+
+/// Stalks are cut: up to so many kg of straw, and gives what there was.
+pub(crate) fn mow(st: &mut WorldState, site: SiteId, kg: f64) -> f64 {
+    let got = kg.max(0.0).min(straw_kg(st, site).unwrap_or(f64::INFINITY));
+    if let Some(w) = st.sites.get_mut(site).and_then(|s| s.woods.as_mut()) {
+        w.straw_kg -= got;
+        w.mown_kg += got;
+    }
     got
 }
 
@@ -88,14 +163,16 @@ mod tests {
             kg: 10.0,
             full_kg: 12.0,
             grows_kg_day: 1.0,
-            at: now,
-            felled_kg: 0.0,
+            stand_kg: 4.0,
+            ..Woods::none(now)
         };
         stands(&mut st, site, woods);
-        assert_eq!(fell(&mut st, site, 7.0), 7.0);
+        assert_eq!(fell_trunks(&mut st, site, 7.0), 4.0);
+        assert_eq!(fell(&mut st, site, 3.0), 3.0);
         assert_eq!(fell(&mut st, site, 7.0), 3.0);
         assert_eq!(fell(&mut st, site, 7.0), 0.0);
-        assert_eq!(take_felled(&mut st, site), 10.0);
+        let taken = take_felled(&mut st, site);
+        assert_eq!((taken.wood_kg, taken.trunks_kg), (6.0, 4.0));
         grow(&mut st, site, now.saturating_add(Span::std_days(5)));
         assert_eq!(left_kg(&st, site), Some(5.0));
         grow(&mut st, site, now.saturating_add(Span::std_days(500)));

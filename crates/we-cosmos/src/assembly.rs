@@ -15,6 +15,7 @@ use we_astro::orbits::{self, consts as oc, StarSystem};
 use we_astro::stars::{cosmology::t_now, HostStar};
 use we_contracts::animals::Kinds;
 use we_contracts::genesis::GenesisSpec;
+use we_contracts::plants::Flora;
 use we_contracts::world::{Biosphere, PlanetConditions, PlanetRef};
 use we_core::canon::{Fingerprint, Hash128};
 use we_core::event::{Audience, EventPayload};
@@ -83,6 +84,8 @@ pub struct PlanetModel {
     pub biosphere: Option<Biosphere>,
     /// \[NEW\] The animals of the planet by name, set with the biosphere; empty where nothing moves.
     pub animals: Kinds,
+    /// \[NEW\] Its plants by name, set with them.
+    pub plants: Flora,
     pub fingerprints: ModelFingerprints,
 }
 
@@ -216,6 +219,7 @@ pub fn assemble(cosmos: &PlanetCosmosService, r: &PlanetRef) -> CosmosResult<Pla
         window,
         biosphere: None,
         animals: Kinds::new(),
+        plants: Flora::new(),
         fingerprints,
     })
 }
@@ -598,7 +602,8 @@ fn boundary_kind(b: Boundary) -> Option<CataclysmBoundaryKind> {
 
 impl PlanetModel {
     /// Resolve the genesis biosphere (the planet's vents travel in `conditions`) and the animals beside it: those of the
-    /// tree of the planet's own life. Where the Earth preset gives the human, it gives the beasts of the Earth too.
+    /// tree of the planet's own life. Where the Earth preset gives the human, it gives the beasts and the
+    /// plants of the Earth too.
     pub fn with_life(
         &mut self,
         life: &LifeService,
@@ -606,10 +611,12 @@ impl PlanetModel {
         year: f64,
     ) -> CosmosResult<()> {
         let bio = life.genesis_biosphere(&self.conditions, spec, year)?;
-        self.animals = if bio.has_human() {
-            we_contracts::animals::table().given.clone()
+        (self.animals, self.plants) = if bio.has_human() {
+            let beasts = we_contracts::animals::table().given.clone();
+            (beasts, we_contracts::plants::given().clone())
         } else {
-            life.animals(&self.conditions, year)
+            let of = &self.conditions;
+            (life.animals(of, year), life.plants(of, year))
         };
         self.biosphere = Some(bio);
         Ok(())

@@ -218,6 +218,9 @@ pub struct SpeciesProfile {
     pub p_max_bar: f64,
     /// Typical adult body mass, kg (s03 3.30).
     pub mass_kg: f64,
+    /// \[NEW\] What its own fur or feathers keep off, clo; 0 = a bare skin.
+    #[serde(default)]
+    pub coat_clo: f64,
     /// The species' own sex system (s03 3.30).
     pub sex_system: SexSystem,
     /// Manipulator grade (grip, dexterity) 0..1 (s03 3.30; s04b C.3.1 step 2).
@@ -289,6 +292,7 @@ impl Record for SpeciesProfile {
             "empty pressure window",
         );
         e.positive("species.mass_kg", self.mass_kg);
+        e.nonneg("species.coat_clo", self.coat_clo);
         e.share("species.manipulator", self.manipulator);
         e.rule(
             self.tech_cap > TECH_CAP_MAX,

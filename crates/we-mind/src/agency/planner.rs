@@ -103,6 +103,7 @@ fn food_to_buy(
     prices: SitePrices,
     stall: Option<&Stall>,
     meal: f64,
+    day_min: f64,
 ) -> Option<VerbArgs> {
     let data = market();
     // Every ware for the same energy, so its price tells which is cheap.
@@ -110,7 +111,7 @@ fn food_to_buy(
         .sells
         .iter()
         .filter_map(|(spec, ware)| {
-            let full = shop_grams(spec, meal)?;
+            let full = shop_grams(spec, meal, day_min)?;
             Some((
                 spec,
                 ware.share,
@@ -173,7 +174,8 @@ fn meals(ctx: &PlanCtx<'_>, shop: bool, cafe: bool) -> Vec<Step> {
         out.push(cook());
     }
     if shop {
-        let args = food_to_buy(e.wallet.cash.0, ctx.prices, ctx.stall, meal);
+        let day_min = f64::from(ctx.day_minutes);
+        let args = food_to_buy(e.wallet.cash.0, ctx.prices, ctx.stall, meal, day_min);
         out.extend(args.map(|args| step(verb::BUY, args, 2)));
     }
     let remnants = |out: &mut Vec<Step>| {
@@ -326,6 +328,7 @@ mod tests {
     use super::*;
     use crate::person::fixtures::{larder, spec};
     use crate::person::money::{Home, Housing, Wallet};
+    use we_body::needs::plate_kcal;
     use we_contracts::effect::Party;
     use we_core::units::Money;
 
@@ -345,7 +348,7 @@ mod tests {
             help: None,
             sleep_min: 480,
             stall: None,
-            meal_kcal: market().meal_kcal,
+            meal_kcal: plate_kcal(),
         }
     }
 
@@ -414,7 +417,7 @@ mod tests {
             (s[0].args.good.as_ref().map(GoodId::as_str), s[0].args.grams),
             (
                 Some("groceries"),
-                shop_grams(&spec("groceries"), market().meal_kcal)
+                shop_grams(&spec("groceries"), plate_kcal(), 1440.0)
             )
         );
         // Who cannot pay for that buys the cheaper ware, as much of it as he can pay for.

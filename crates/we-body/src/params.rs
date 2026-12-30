@@ -48,8 +48,6 @@ pub struct BodyParams {
     pub tissue_r_hot: f64,
     /// \[NEW\] 7.18 floor of the short-term food store, hours of BMR.
     pub food_store_floor_h: f64,
-    /// \[NEW\] 8.2 gut absorption rate, kcal/min. // [unverified]
-    pub gut_absorb_kcal_min: f64,
     /// \[NEW\] 8.2 gut water absorption rate, ml/min. // [unverified]
     pub gut_absorb_ml_min: f64,
     /// \[NEW\] 7.6 hands go numb in air only at or below this air temperature unless wind chill applies, C.
@@ -78,7 +76,6 @@ impl Default for BodyParams {
             heat_exhaustion_mults: (0.8, 0.95),
             tissue_r_hot: 0.03,
             food_store_floor_h: 6.0,
-            gut_absorb_kcal_min: 4.0,
             gut_absorb_ml_min: 20.0,
             hand_air_max_c: 5.0,
             shock_wake_s: 20.0,
@@ -206,7 +203,6 @@ impl BodyParams {
             ("infection_cleaned_mult", self.infection_cleaned_mult),
             ("tissue_r_hot", self.tissue_r_hot),
             ("food_store_floor_h", self.food_store_floor_h),
-            ("gut_absorb_kcal_min", self.gut_absorb_kcal_min),
             ("gut_absorb_ml_min", self.gut_absorb_ml_min),
             ("shock_wake_s", self.shock_wake_s),
             ("pregnancy_kcal_day", self.pregnancy_kcal_day),

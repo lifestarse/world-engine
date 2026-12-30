@@ -884,8 +884,8 @@ impl DailyWorld for Daily<'_> {
             .get(pid)
             .and_then(|p| crate::prices::site_prices(self.st, self.or, p.core.site, at))
             .unwrap_or(SitePrices::normal(Money::ZERO));
-        let meal_kcal =
-            (self.st.people.get(pid)).map_or(market().meal_kcal, crate::larder::meal_of);
+        let meal_kcal = (self.st.people.get(pid))
+            .map_or_else(we_body::needs::plate_kcal, crate::larder::meal_of);
         PlanInputs {
             prices,
             meal_kcal,

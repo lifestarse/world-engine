@@ -611,9 +611,10 @@ fn a_named_broken_spade_does_not_plow() {
 fn land_acts_have_the_hands_that_hold_their_things() {
     use we_acts_material::land::{self, LandStore};
     let (mut e, who, _, plot) = on_field(84);
+    crate::dispatch::tests::wheat_country(&mut e, who);
     let rope = in_hand(&mut e, who, ItemKind::Rope, "rope", 1.0);
     let spade = in_hand(&mut e, who, ItemKind::Tool, "spade", 2.0);
-    let seed = in_hand(&mut e, who, ItemKind::Misc, "wheat", 1.0);
+    let seed = in_hand(&mut e, who, ItemKind::Misc, "grain", 1.0);
     for id in [rope, spade, seed] {
         e.st.items.get_mut(id).unwrap().grips = 1;
     }
@@ -744,6 +745,8 @@ fn falling_snow_and_rain_make_the_ground_of_land_acts() {
         1,
         land::Lot {
             crop: "wheat".into(),
+            good: "grain".into(),
+            straw: 1.3,
             grain_kg: 5.0,
             place: plot.clone(),
             owner: None,
@@ -845,7 +848,8 @@ fn reaped(seed: u64) -> (Engine<MemStore>, PersonId, ControllerId, ItemId) {
     let sickle = in_hand(&mut e, who, ItemKind::Tool, "sickle", 0.5);
     let mut store = LandStore::default();
     let p = store.plot(&plot);
-    *p = we_acts_material::land::Plot::standing("wheat", 1.0);
+    let wheat = we_acts_material::land::data::Crop::given("wheat").unwrap();
+    *p = we_acts_material::land::Plot::standing("wheat", &wheat, 1.0);
     let ripe = we_contracts::simple::SimpleValue::of(&store).unwrap();
     let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
     let reap = told(&mut e, c, "land.reap", &[]);
@@ -941,7 +945,7 @@ fn a_struck_field_loses_the_sheaves_that_lie_on_it() {
 fn threshing_uses_up_the_sheaves() {
     let (mut e, who, c, _) = reaped(88);
     let thresh = told(&mut e, c, "land.thresh", &[]);
-    let all = |e: &Engine<MemStore>| (kg_of(e, SHEAVES), kg_of(e, "wheat"), kg_of(e, "straw"));
+    let all = |e: &Engine<MemStore>| (kg_of(e, SHEAVES), kg_of(e, "grain"), kg_of(e, "straw"));
     let grain = |e: &Engine<MemStore>| {
         stored_land(e)
             .lots
@@ -951,7 +955,7 @@ fn threshing_uses_up_the_sheaves() {
     };
     let (before, lot) = (all(&e), grain(&e));
     let mut tries = 0;
-    while kg_of(&e, "wheat") <= before.1 {
+    while kg_of(&e, "grain") <= before.1 {
         tries += 1;
         assert!(
             tries < 60,
@@ -1026,11 +1030,11 @@ fn threshing_needs_the_sheaves_themselves() {
     to_bag(&mut e, who, bread);
     let why = land_facts(&mut e, who, &act("land.thresh", &[(Role::Patient, bread)])).unwrap_err();
     assert!(why.contains("no sheaves"), "{why}");
-    let (land, wheat, kg) = (stored_land(&e), kg_of(&e, "wheat"), kg_of(&e, SHEAVES));
+    let (land, wheat, kg) = (stored_land(&e), kg_of(&e, "grain"), kg_of(&e, SHEAVES));
     let named = told(&mut e, c, "land.thresh", &[(Role::Patient, bread)]);
     e.act_through(c, who, &named);
     assert_eq!(
-        (stored_land(&e).lots, kg_of(&e, "wheat"), kg_of(&e, SHEAVES)),
+        (stored_land(&e).lots, kg_of(&e, "grain"), kg_of(&e, SHEAVES)),
         (land.lots.clone(), wheat, kg)
     );
 
@@ -1042,7 +1046,7 @@ fn threshing_needs_the_sheaves_themselves() {
         e.act_through(c, who, &thresh);
     }
     assert_eq!(
-        (stored_land(&e).lots, kg_of(&e, "wheat")),
+        (stored_land(&e).lots, kg_of(&e, "grain")),
         (land.lots, wheat)
     );
 }

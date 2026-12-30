@@ -8,14 +8,17 @@
 //! a thing of the world like any other: the acts only say that it fell (`MatEffect::Fallen`) or was cut.
 
 pub mod data;
+pub mod earth;
 pub mod ground;
+pub mod herd;
 pub mod ops;
 #[cfg(test)]
 mod tests;
 pub mod tick;
 
 pub use data::{data, LaClass, ToolAlt};
-pub use ground::{Ground, GroundDay, Matter, Standing};
+pub use ground::{End, Ground, GroundDay, Matter, Standing};
+pub use herd::{HerdBody, HerdBook, HerdNews};
 pub use ops::{run_step, StepEnv, StepResult};
 pub use tick::{
     beast_step, carry_dung, daily, far_days, offer, sheaves_lost, work_plot, DayWeather, LaOption,
@@ -239,7 +242,7 @@ impl LaItem {
             }
             _ => {}
         }
-        if self.crop.is_some() || d.crops.crops.contains_key(&self.spec) {
+        if self.crop.is_some() {
             t.insert("seed".into());
             t.insert("feed".into());
         }
@@ -272,15 +275,6 @@ impl LaItem {
             return None;
         }
         data().tools.tools.get(&self.spec).and_then(|t| t.cap_l)
-    }
-    pub fn crop_id(&self) -> Option<String> {
-        self.crop.clone().or_else(|| {
-            data()
-                .crops
-                .crops
-                .contains_key(&self.spec)
-                .then(|| self.spec.clone())
-        })
     }
 }
 
@@ -316,6 +310,9 @@ pub struct LaPlace {
     pub water: bool,
     pub water_near: bool,
     pub biome: Option<String>,
+    /// \[NEW\] What can be gathered here now (`data::forage_at`), and how high its trees stand, m.
+    pub forage: BTreeMap<String, data::Forage>,
+    pub tree_m: f64,
     pub t_c: f64,
     pub rain_mm: f64,
     pub snow_mm: f64,
@@ -343,6 +340,8 @@ impl LaPlace {
             water: false,
             water_near: false,
             biome: Some("grassland".into()),
+            forage: BTreeMap::new(),
+            tree_m: 21.0,
             t_c: 15.0,
             rain_mm: 0.0,
             snow_mm: 0.0,
@@ -367,6 +366,8 @@ pub struct LaFacts {
     pub persons: Vec<(EntityId, f64)>,
     pub place: LaPlace,
     pub consent: BTreeSet<ActorId>,
+    /// \[NEW\] The plants of the place that are sown (`data::crops_of`), by name.
+    pub crops: BTreeMap<String, data::Crop>,
     pub now_min: i64,
     pub day: i64,
     /// \[NEW\] Seconds a hunter searched and met nothing; 0 = he did not search.
@@ -383,6 +384,7 @@ impl LaFacts {
             persons: Vec::new(),
             place,
             consent: BTreeSet::new(),
+            crops: BTreeMap::new(),
             now_min: 0,
             day: 0,
             searched_s: 0.0,
@@ -405,6 +407,9 @@ pub struct Plot {
     pub area_m2: f64,
     pub tilled: f64,
     pub crop: Option<String>,
+    /// \[NEW\] What that crop is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<data::Crop>,
     pub sown: f64,
     pub density: f64,
     pub gdd: f64,
@@ -428,23 +433,27 @@ pub struct Plot {
     /// \[NEW\] Seed kept back for the next sowing, kg by crop.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub seed_kg: BTreeMap<String, f64>,
+    /// \[NEW\] How often a day a foot falls on each spot of it.
+    #[serde(default)]
+    pub trodden: f64,
 }
 
 impl Plot {
     /// \[NEW\] A plot on which a crop stands since its count begins: sown whole, with this share of the warmth that
     /// ripens it, and as much on it as people look for at that age.
-    pub fn standing(id: &str, grown: f64) -> Plot {
+    pub fn standing(id: &str, crop: &data::Crop, grown: f64) -> Plot {
+        let grown = grown.clamp(0.0, 1.0);
         let mut p = Plot {
             tilled: 1.0,
+            crop: Some(id.to_string()),
+            row: Some(crop.clone()),
+            sown: 1.0,
+            density: 1.0,
+            gdd: grown * crop.gdd,
+            ripe: grown >= 1.0,
             ..Plot::default()
         };
-        if let Some(crop) = data().crops.crops.get(id) {
-            let grown = grown.clamp(0.0, 1.0);
-            p.crop = Some(id.to_string());
-            (p.sown, p.density) = (1.0, 1.0);
-            (p.gdd, p.ripe) = (grown * crop.gdd, grown >= 1.0);
-            p.ground.lay_crop(crop, grown * crop.yield_kg_m2);
-        }
+        p.ground.lay_crop(crop, grown * crop.yield_kg_m2);
         p
     }
     /// \[NEW\] Open country that nobody ever worked: bare earth on which the weather of the days of a year of the place
@@ -467,6 +476,20 @@ impl Plot {
         let c = self.ground.burnable_c();
         Matter::in_spec("firewood", 1.0).map_or(0.0, |m| c / m.c)
     }
+    /// \[NEW\] Timber that stands on a square metre of it, by the kg of firewood.
+    pub fn trunks_kg_m2(&self) -> f64 {
+        let c = self.ground.trees.wood.c;
+        Matter::in_spec("firewood", 1.0).map_or(0.0, |m| c / m.c)
+    }
+    /// \[NEW\] Straw that can be cut on a square metre of it, kg: the grass, and the loose part of what lies dry.
+    pub fn straw_kg_m2(&self) -> f64 {
+        let Some(one) = Matter::in_spec("straw", 1.0) else {
+            return 0.0;
+        };
+        let kg = |m: Matter| (m.c / one.c).min(m.n / one.n).min(m.p / one.p).max(0.0);
+        let loose = self.ground.litter.times(data().ground.carry.burns_share);
+        kg(self.ground.grass.leaf) + kg(loose)
+    }
     /// \[NEW\] What people could carry off every day without end, kg/m2: the wood of a year of the place on ground from
     /// which all that lies was taken.
     pub fn wood_grows_kg_m2(&self, year: &[DayWeather]) -> f64 {
@@ -478,9 +501,9 @@ impl Plot {
         }
         (p.wood_kg_m2() - was).max(0.0) / year.len().max(1) as f64
     }
-    /// \[NEW\] Trees of the size of the biome that stand on so many square metres of it.
-    pub fn trees_on(&self, m2: f64, biome: Option<&str>) -> u32 {
-        let one = Matter::in_spec("log", a_tree(biome).1).map_or(0.0, |m| m.c);
+    /// \[NEW\] Trees so high that stand on so many square metres of it.
+    pub fn trees_on(&self, m2: f64, tree_m: f64) -> u32 {
+        let one = Matter::in_spec("log", a_tree(tree_m).1).map_or(0.0, |m| m.c);
         if one > 0.0 {
             (self.ground.trees.wood.c * m2 / one) as u32
         } else {
@@ -497,8 +520,8 @@ impl Plot {
             c / wood
         }
     }
-    pub(super) fn crop_row(&self) -> Option<&'static data::Crop> {
-        data().crops.crops.get(self.crop.as_ref()?)
+    pub(super) fn crop_row(&self) -> Option<data::Crop> {
+        self.row.clone().filter(|_| self.crop.is_some())
     }
     /// How full of water its soil is, 0..=1.
     pub fn moisture(&self) -> f64 {
@@ -516,7 +539,7 @@ impl Plot {
     pub fn yield_kg_m2(&self) -> f64 {
         let left = self.uncut_m2();
         match self.crop_row() {
-            Some(crop) if left > 0.0 => self.ground.fruit_kg(crop) * self.area_m2.max(1.0) / left,
+            Some(crop) if left > 0.0 => self.ground.fruit_kg(&crop) * self.area_m2.max(1.0) / left,
             _ => 0.0,
         }
     }
@@ -527,7 +550,7 @@ impl Plot {
         let Some(crop) = self.crop_row().filter(|_| left > 0.0) else {
             return 0.0;
         };
-        let kg = self.ground.reap(crop, m2 / left, straw) * self.area_m2.max(1.0);
+        let kg = self.ground.reap(&crop, m2 / left, straw) * self.area_m2.max(1.0);
         self.cut += m2;
         if self.uncut_m2() <= 1e-9 {
             self.clear_crop();
@@ -559,7 +582,7 @@ impl Plot {
     /// Nothing stands on it any more; what is left of the crop rots there.
     pub(super) fn clear_crop(&mut self) {
         self.ground.crop_dies(1.0);
-        self.crop = None;
+        (self.crop, self.row) = (None, None);
         self.sown = 0.0;
         self.ripe = false;
         self.gdd = 0.0;
@@ -575,6 +598,7 @@ impl Default for Plot {
             area_m2: PLOT_M2,
             tilled: 0.0,
             crop: None,
+            row: None,
             sown: 0.0,
             density: 0.0,
             gdd: 0.0,
@@ -587,6 +611,7 @@ impl Default for Plot {
             snow: SnowPack::default(),
             ground: Ground::field(),
             seed_kg: BTreeMap::new(),
+            trodden: 0.0,
         }
     }
 }
@@ -617,6 +642,9 @@ pub struct HerdRec {
     pub aware: bool,
     pub full_min: Option<i64>,
     pub stalked_by: Option<ActorId>,
+    /// \[NEW\] The body of one that people keep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<HerdBody>,
 }
 
 /// What a trap caught: it lies there from the minute of its death.
@@ -641,6 +669,9 @@ pub struct Trap {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lot {
     pub crop: String,
+    /// \[NEW\] The thing that is threshed out of the sheaves, and the straw on a kg of it.
+    pub good: String,
+    pub straw: f64,
     pub grain_kg: f64,
     pub place: EntityId,
     pub owner: Option<ActorId>,
@@ -665,19 +696,31 @@ pub struct LaStrike {
     pub share: f64,
 }
 
-/// \[NEW\] A grown tree of a biome: its thickness, m, and its wood, kg.
-pub fn a_tree(biome: Option<&str>) -> (f64, f64) {
+/// \[NEW\] A grown tree so high: its thickness, m, and its wood, kg.
+pub fn a_tree(tree_m: f64) -> (f64, f64) {
     let t = &data().forage.trees;
-    let dm = biome.and_then(|b| t.biomes.get(b)).copied().unwrap_or(0.3);
-    let h = (t.height_m_per_d * dm).min(35.0);
+    let h = tree_m.max(0.0);
+    let dm = h / t.height_m_per_d;
     let r = dm / 2.0;
     (dm, t.wood_kg_m3 * std::f64::consts::PI * r * r * h * 0.5)
 }
 
-/// \[NEW\] Firewood that was carried off the ground of a place through the days `from`..=`to`, as much each day; what the
-/// store has not ticked yet.
+/// \[NEW\] What was taken: wood as it lies there, standing trees, stalks.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaCut {
+    #[default]
+    Wood,
+    Trunks,
+    Straw,
+}
+
+/// \[NEW\] Firewood, timber or straw that was carried off the ground of a place through the days `from`..=`to`, as much
+/// each day; what the store has not ticked yet.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaFelled {
+    #[serde(default)]
+    pub what: LaCut,
     pub place: EntityId,
     pub from: i64,
     pub to: i64,
@@ -763,6 +806,14 @@ pub struct LandStore {
     /// \[NEW\] Places that are a part of a wider ground, with the place that holds it: a clearing in the woods.
     #[serde(with = "crate::common::pairs", default)]
     pub part_of: BTreeMap<EntityId, EntityId>,
+    /// \[NEW\] Earth and stone that people built up (`earth`).
+    #[serde(default, skip_serializing_if = "earth::Built::is_none")]
+    pub built: earth::Built,
+    /// \[NEW\] Where the matter of the herds came from and went, and what the world has not heard of them (`herd`).
+    #[serde(default)]
+    pub herd_book: HerdBook,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub herd_news: Vec<HerdNews>,
     /// Places whose daily tick ran last on this day.
     pub last_day: Option<i64>,
     pub n: u64,
@@ -804,8 +855,16 @@ impl LandStore {
                 self.felled.push(row);
                 continue;
             };
-            if let Some(want) = Matter::in_spec("firewood", row.kg * now) {
-                self.draw(&row.place, want, |g, m| g.take_wood(m, false));
+            let kg = row.kg * now;
+            match (row.what, Matter::in_spec("firewood", kg)) {
+                (LaCut::Straw, _) => {
+                    self.mow(&row.place, kg);
+                }
+                (what, Some(want)) => {
+                    let trunks = what == LaCut::Trunks;
+                    self.draw(&row.place, want, |g, m| g.take_wood(m, trunks));
+                }
+                (_, None) => {}
             }
             if row.to > day {
                 row.kg *= 1.0 - now;
@@ -818,6 +877,9 @@ impl LandStore {
                 self.laid.push(row);
                 continue;
             };
+            // Earth and stone make ground of their own.
+            let of = |kind: &str| row.kg.get(kind).copied().unwrap_or(0.0) * now;
+            self.crumble(&row.place, of("soil"), of("rock"));
             let p = self.plot(&row.place);
             let area = p.area_m2.max(1.0);
             let kg = row.kg.iter().map(|(k, x)| (k.as_str(), x * now / area));
@@ -957,16 +1019,6 @@ impl LandStore {
         } else if let Some(l) = self.lots.get_mut(&lot) {
             l.grain_kg *= 1.0 - share.max(0.0);
         }
-    }
-}
-
-/// \[NEW\] The key of the food table for a thing of the land: a crop, else a kind of forage. None when it is
-/// neither or is no food.
-pub fn food_key(spec: &str) -> Option<&'static str> {
-    let d = data();
-    match d.crops.crops.get(spec) {
-        Some(c) => c.food.as_deref(),
-        None => d.forage.kinds.get(spec).and_then(|k| k.food.as_deref()),
     }
 }
 

@@ -1085,7 +1085,7 @@ fn the_absent_keep_what_they_carry() {
         .expect("a family that gets out");
     assert_eq!(
         left_of(&st, out),
-        [we_mind::agency::background::MEALS_PER_DAY, 0, 0]
+        [we_body::needs::plates_in(1440.0) as u32, 0, 0]
     );
     assert_eq!(left_of(&st, inside), [0, 0, 0]);
 }

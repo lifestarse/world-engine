@@ -131,6 +131,7 @@ fn live(env: &BodyEnv, clo: f64, days: u32) -> Lived {
             .pressure_hpa
             .map_or(1.0, |p| p / we_checks::cold::P_REF_HPA),
         shift_c: 0.0,
+        shell: we_checks::cold::Shell::default(),
     };
     let mut sweat_ml = 0.0;
     for _ in 0..days {
@@ -208,7 +209,13 @@ fn dress_clo_keeps_a_resting_body_neutral_where_iso7730_clothing_makes_it_sweat(
         (21.0, 0.5),
     ] {
         let env = room_env(air, rh);
-        let ours = dress_clo(air, 1.0, INDOOR_WIND_M_S, 1.0);
+        let ours = dress_clo(
+            &we_checks::cold::Shell::default(),
+            air,
+            1.0,
+            INDOOR_WIND_M_S,
+            1.0,
+        );
         let a = live(&env, ours, 3);
         assert!(
             a.alive && (a.core_c - 37.0).abs() < 1e-6 && a.sweat_l_day == 0.0,
@@ -258,7 +265,13 @@ fn the_literal_outside_sample_kills_in_winter_and_the_sheltered_day_does_not() {
     assert!(!m40.alive, "outside at -40 C in {CLO_MAX} clo: {m40:?}");
     let room = live(
         &room_env(HEARTH_C, 0.2),
-        dress_clo(HEARTH_C, 1.0, INDOOR_WIND_M_S, 1.0),
+        dress_clo(
+            &we_checks::cold::Shell::default(),
+            HEARTH_C,
+            1.0,
+            INDOOR_WIND_M_S,
+            1.0,
+        ),
         3,
     );
     assert!(

@@ -1,16 +1,17 @@
 //! Land and animals tables (s12 3.6.1): classes (30+), crops, beasts, forage, tools, traces.
 //!
-//! Cited sources in data: agronomy handbooks (seeding rates 100-200 kg/ha, growing-degree sums),
-//! medieval European yields (grain 0.6-1.2 t/ha); milk (cow 600 kg -> 15-20 L/day, goat 50 kg -> 2-3 L);
-//! wool (sheep 60 kg -> 3-5 kg); forage rates (berries 0.5-1.5 kg/h, mushrooms 1-3, brushwood
+//! Crops and forage are read off the plants of the place ([we_contracts::plants]). Cited sources in data: milk (cow 600 kg -> 15-20 L/day, goat 50 kg -> 2-3 L);
+//! wool (sheep 60 kg -> 3-5 kg); forage rates (mushrooms 1-3 kg/h, brushwood
 //! 10-20); hand tool masses; MET from the Compendium of Physical Activities (Ainsworth et al.);
 //! 1 MET = 1 kcal/kg/h.
 
+use super::ground::Matter;
 use crate::common::Sense;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use we_contracts::animals::{AnimalCard, Medium};
+use we_contracts::plants::{Gift, PlantCard, PlantStand};
 
 pub const CLASSES_JSON: &str = include_str!("../../data/land_classes.json");
 pub const CROPS_JSON: &str = include_str!("../../data/land_crops.json");
@@ -192,22 +193,117 @@ pub struct LaClass {
     pub harm: Option<Harm>,
 }
 
+/// \[NEW\] A plant as those know it who sow and reap it: read off its card ([`Crop::of`]), whoever's planet it grows on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Crop {
+    /// grain | pulse (it binds nitrogen) | root: the row of `land_ground.json` it grows by.
     pub kind: String,
+    /// sow | plant.
     pub how: String,
     pub seed_kg_m2: f64,
     pub base_c: f64,
     pub gdd: f64,
     /// What people look for from a field of it: they choose by it. What it gives comes out of the ground.
     pub yield_kg_m2: f64,
+    /// Straw on a kg of its fruit; of a root its leaves.
     pub straw: f64,
     pub frost_c: f64,
-    /// Key of the food table for what is harvested; None: it is no food (flax).
-    #[serde(default)]
-    pub food: Option<String>,
+    /// The thing that is harvested, a key of the table of make-ups.
+    pub good: String,
     /// Height of the full-grown plant, m.
     pub height_m: f64,
+}
+
+/// \[A\] What a full stand of a field crop weighs dry above the ground, kg/m2.
+const STAND_KG_M2: f64 = 0.2;
+/// \[A\] How far those who sow the best of each harvest bring a plant to put into its fruit what it put into its leaves:
+/// this part of the way from what the wild one does to a half, and to seven tenths in a root. It grows no more for it.
+const TENDED: f64 = 0.6;
+/// \[A\] One seed of so many comes up; a piece of a store that is planted is this part of a plant.
+const COMES_UP: f64 = 0.15;
+const PIECE: f64 = 0.1;
+/// \[A\] Longer than this nobody waits for the seed of a plant he sowed, years; what lives longer than this and has a store
+/// is planted from its pieces.
+const SOWN_LIFE_Y: f64 = 6.0;
+/// \[A\] Fine seed is sown thicker than it needs, kg/m2.
+const SOWN_LEAST_KG_M2: f64 = 0.001;
+const PLANTED_LIFE_Y: f64 = 2.0;
+
+impl Crop {
+    /// What a field of such a plant is; None = a plant that nobody sows.
+    pub fn of(card: &PlantCard) -> Option<Crop> {
+        if card.is_tree() {
+            return None;
+        }
+        // Nobody waits for the fruit of a bush, but its root is a food like another.
+        let seed = card
+            .fruit()
+            .filter(|_| card.is_herb() && card.life_y < SOWN_LIFE_Y);
+        let food = [seed, card.store()].into_iter().flatten();
+        let most = food.max_by(|a, b| a.part.total_cmp(&b.part));
+        let gift: Gift = most.or_else(|| card.thread())?;
+        // Of what a sower gets hold of when he pulls or cuts it.
+        let all = if gift.dug { 1.0 } else { 1.0 - card.root };
+        let wild = (gift.part / all).clamp(0.01, 1.0);
+        let best = if gift.dug { 0.7 } else { 0.5 };
+        let share = wild + TENDED * (best - wild).max(0.0);
+        let c = |spec: &str| Matter::in_spec(spec, 1.0).map_or(0.0, |m| m.c);
+        // Dry matter is as rich in carbon in all of them: grain has 14 % of water.
+        let fresh = |dry: f64| {
+            let of = if c(gift.good) > 0.0 {
+                gift.good
+            } else {
+                "grain"
+            };
+            dry / 0.86 * c("grain") / c(of)
+        };
+        let planted = gift.dug && card.life_y > PLANTED_LIFE_Y;
+        let plants_m2 = STAND_KG_M2 / card.kg;
+        let seed_kg_m2 = if planted {
+            fresh(plants_m2 * PIECE * card.kg)
+        } else {
+            (plants_m2 * card.seed_g / 1000.0 / COMES_UP).max(SOWN_LEAST_KG_M2)
+        };
+        Some(Crop {
+            kind: match () {
+                _ if gift.dug => "root",
+                _ if card.binds >= 0.5 => "pulse",
+                _ => "grain",
+            }
+            .into(),
+            how: if planted { "plant" } else { "sow" }.into(),
+            seed_kg_m2,
+            base_c: card.grows_c,
+            gdd: card.gdd,
+            yield_kg_m2: fresh(STAND_KG_M2 * share),
+            straw: (1.0 - share) / share,
+            frost_c: card.frost_c,
+            good: gift.good.into(),
+            height_m: card.height_m,
+        })
+    }
+    /// \[NEW\] A crop of the Earth preset.
+    pub fn given(name: &str) -> Option<Crop> {
+        Crop::of(we_contracts::plants::given().get(name)?)
+    }
+    /// \[NEW\] Carbon that a square metre of it gives over its seed, g.
+    pub fn net_c(&self) -> f64 {
+        self.fruit(self.yield_kg_m2 - self.seed_kg_m2).c
+    }
+    /// \[NEW\] Whether what it gives is eaten.
+    pub fn is_food(&self) -> bool {
+        crate::food::data().foods.contains_key(&self.good)
+    }
+}
+
+/// \[NEW\] The plants of a place that are worth a field and give more than their seed, by name.
+pub fn crops_of(flora: &BTreeMap<String, PlantStand>) -> BTreeMap<String, Crop> {
+    let rows = flora
+        .iter()
+        .filter_map(|(n, s)| Some((n, Crop::of(&s.card)?)));
+    rows.filter(|(_, c)| c.yield_kg_m2 > c.seed_kg_m2)
+        .map(|(n, c)| (n.clone(), c))
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -233,7 +329,6 @@ pub struct FloodRules {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CropsFile {
-    pub crops: BTreeMap<String, Crop>,
     pub water: WaterRules,
     pub soil: Soil,
     pub flood: FloodRules,
@@ -274,28 +369,107 @@ pub struct BeastsFile {
     pub trap: TrapRules,
 }
 
+/// \[NEW\] What the ground of a place bears for a hand to gather, whatever plants it is of.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrownOn {
+    /// Fallen wood under trees.
+    Trees,
+    /// Green grass.
+    Grass,
+    /// Wet litter under trees.
+    Litter,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ForageKind {
-    pub biomes: Vec<String>,
+    pub on: GrownOn,
     pub t_min: f64,
     pub t_max: f64,
-    #[serde(default)]
-    pub wet: bool,
-    #[serde(default)]
-    pub dig: bool,
     pub kg_h: f64,
-    pub kind: String,
     pub risk: f64,
-    #[serde(default)]
-    pub tool_tag: Option<String>,
-    /// Key of the food table for what is gathered; None: it is no food (brushwood).
-    #[serde(default)]
-    pub food: Option<String>,
+}
+
+/// \[NEW\] A kind of thing that can be gathered on a place now.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Forage {
+    pub kg_h: f64,
+    /// Chance that it is one of those that look like it and are poison.
+    pub risk: f64,
+}
+
+/// \[A\] What a hand picks in an hour where it stands thick, kg; the thickness, g of dry matter grown in a year on a m2, at
+/// which it picks half of that; out of the ground it goes half as fast. Seeds of this mass, g, take half of the time to get
+/// hold of.
+const PICKS_KG_H: f64 = 1.5;
+const THICK_G_M2: f64 = 3.0;
+const DIGS: f64 = 0.5;
+const FINE_G: f64 = 0.002;
+/// \[A\] Less than this in an hour nobody gathers, kg.
+const LEAST_KG_H: f64 = 0.05;
+
+/// \[NEW\] What can be gathered on a place, by the thing it is: fruit, seeds, leaves and roots of the plants that grow there
+/// (`flora`), as far as the air lets them, and what lies and stands on the ground.
+pub fn forage_at(
+    flora: &BTreeMap<String, PlantStand>,
+    t_c: f64,
+    trees: bool,
+    grass: bool,
+    wet: bool,
+) -> BTreeMap<String, Forage> {
+    let mut stands: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
+    for s in flora.values() {
+        let c = &s.card;
+        let fine = c.seed_g / (c.seed_g + FINE_G);
+        // Flesh is picked whole, however fine the seed in it.
+        let seeds = if c.flesh >= 0.4 { 1.0 } else { fine };
+        for (gift, ease) in [(c.fruit(), seeds), (c.greens(), 1.0), (c.store(), DIGS)] {
+            let Some(gift) = gift else { continue };
+            // A root lies there until the ground freezes; the rest is green with the plant.
+            if t_c < if gift.dug { 0.0 } else { c.grows_c } {
+                continue;
+            }
+            let g = s.g_m2 * gift.part * ease;
+            let row = stands.entry(gift.good).or_default();
+            (row.0, row.1) = (row.0 + g, row.1 + g * c.risk());
+        }
+    }
+    let mut out: BTreeMap<String, Forage> = (stands.into_iter())
+        .map(|(good, (g, risk))| {
+            let kg_h = PICKS_KG_H * g / (g + THICK_G_M2);
+            let risk = if g > 0.0 { risk / g } else { 0.0 };
+            (good.to_string(), Forage { kg_h, risk })
+        })
+        .filter(|(_, f)| f.kg_h >= LEAST_KG_H)
+        .collect();
+    for (name, k) in &data().forage.kinds {
+        let there = match k.on {
+            GrownOn::Trees => trees,
+            GrownOn::Grass => grass,
+            GrownOn::Litter => trees && wet,
+        };
+        if there && (k.t_min..=k.t_max).contains(&t_c) {
+            let (kg_h, risk) = (k.kg_h, k.risk);
+            out.insert(name.clone(), Forage { kg_h, risk });
+        }
+    }
+    out
+}
+
+/// \[NEW\] How high the trees of a place stand, m: the mean of its woody plants by what grows of each. 0 = none.
+pub fn tree_m(flora: &BTreeMap<String, PlantStand>) -> f64 {
+    let trees = || flora.values().filter(|s| s.card.is_tree());
+    let all: f64 = trees().map(|s| s.g_m2).sum();
+    let high: f64 = trees().map(|s| s.g_m2 * s.card.height_m).sum();
+    if all > 0.0 {
+        high / all
+    } else {
+        0.0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Trees {
-    pub biomes: BTreeMap<String, f64>,
     pub wood_kg_m3: f64,
     pub height_m_per_d: f64,
     pub branch_share: f64,
@@ -304,7 +478,6 @@ pub struct Trees {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Grass {
-    pub biomes: Vec<String>,
     pub t_min: f64,
     /// \[NEW\] Hay that a beast bites off in an hour for a kg of itself, kg: a fortieth of it dry in eight hours \[A\].
     pub eaten_kg_kg_h: f64,
@@ -549,27 +722,9 @@ impl LaData {
                 e.push(format!("trap {k}: width {} m, {:?} kg", t.width_m, t.kg));
             }
         }
-        let foods = &crate::food::data().foods;
-        let harvest = self
-            .crops
-            .crops
-            .iter()
-            .map(|(k, c)| (k, &c.food))
-            .chain(self.forage.kinds.iter().map(|(k, x)| (k, &x.food)));
-        for (k, food) in harvest {
-            if food.as_ref().is_some_and(|x| !foods.contains_key(x)) {
-                e.push(format!("{k}: unknown food {food:?}"));
-            }
-            if food
-                .as_ref()
-                .is_some_and(|x| we_contracts::makeup::of(x).is_none())
-            {
-                e.push(format!("{k}: food {food:?} has no make-up"));
-            }
-        }
-        for (k, c) in &self.crops.crops {
-            if c.height_m <= 0.0 {
-                e.push(format!("{k}: height {} m", c.height_m));
+        for k in self.forage.kinds.keys() {
+            if we_contracts::makeup::of(k).is_none() {
+                e.push(format!("{k}: no make-up"));
             }
         }
         e.extend(self.ground.faults());

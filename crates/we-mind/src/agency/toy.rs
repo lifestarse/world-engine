@@ -15,10 +15,10 @@ use crate::person::verbs::{finish_verb, outcome_effects, precheck, NeedGain, Ope
 use crate::person::work::{start_econ, StartEcon, WeekCalendar};
 use crate::person::{apply_batch, total_cash, Econ};
 use std::collections::BTreeMap;
+use we_body::needs::plate_kcal;
 use we_contracts::actions::ActionRequest;
 use we_contracts::effect::{Effect, Party};
 use we_contracts::keys::VerbKey;
-use we_contracts::larder::market;
 use we_core::id::{PersonId, PlaceId, WorldSeed};
 use we_core::time::LocalDay;
 use we_core::units::Money;
@@ -168,7 +168,7 @@ impl DailyWorld for Toy {
             to_shift_end: sh.map(|s| (s.end + 1440 - m) % 1440),
             sleep_min: 480,
             stall: None,
-            meal_kcal: market().meal_kcal,
+            meal_kcal: plate_kcal(),
         }
     }
     fn run(&mut self, pid: PersonId, req: &ActionRequest, at: i64) -> Result<u32, String> {
@@ -183,7 +183,7 @@ impl DailyWorld for Toy {
             day,
             cal: &cal,
             prices: SitePrices::normal(Money(9000)),
-            meal_kcal: market().meal_kcal,
+            meal_kcal: plate_kcal(),
         };
         let plan = {
             let p = &self.people[&pid];

@@ -5,7 +5,9 @@ use super::world_facts::open_site;
 use super::*;
 use we_acts::SnowPack;
 use we_acts_material::family::MAX_CATCHUP_DAYS;
-use we_acts_material::land::{self, DayWeather, LaFelled, LaLaid, LandStore, Matter, Plot};
+use we_acts_material::land::{
+    self, DayWeather, HerdNews, LaCut, LaFelled, LaLaid, LandStore, Matter, Plot,
+};
 use we_contracts::env::GroundHarm;
 use we_contracts::lump::Sink;
 use we_core::time::STD_DAY_MINUTES;
@@ -20,6 +22,8 @@ const YEAR_MOST: f64 = 4000.0;
 const EARTH_KG_M3: f64 = 1300.0;
 /// Depth to which a ditch or a pit goes, m \[A\]: earth and depth give the ground it takes.
 const DIG_M: f64 = 0.5;
+/// The ground a person or a beast treads on in a day between the houses, m2 \[A\]: some 1.5 km of steps 0.3 m wide.
+const TREADS_M2: f64 = 450.0;
 /// Water that a drain lets out of a place, mm \[A\]: what stands in the pores that a ditch empties.
 const DRAIN_MM: f64 = 50.0;
 
@@ -143,8 +147,9 @@ impl<S: EventStore> Engine<S> {
                 kg,
                 full_kg: kg,
                 grows_kg_day: plot.wood_grows_kg_m2(&year.days) * m2,
-                at: self.st.now,
-                felled_kg: 0.0,
+                stand_kg: plot.trunks_kg_m2() * m2,
+                straw_kg: plot.straw_kg_m2() * m2,
+                ..Woods::none(self.st.now)
             };
             woods::stands(&mut self.st, site, stands);
             let seed = self.st.seed;
@@ -195,9 +200,15 @@ impl<S: EventStore> Engine<S> {
         let mut felled = Vec::new();
         for site in self.st.sites.keys().collect::<Vec<_>>() {
             let wild = self.st.wild_place(site);
-            let kg = woods::take_felled(&mut self.st, site);
-            if kg > 0.0 {
-                felled.push((TargetRef::Place(wild), kg));
+            let taken = woods::take_felled(&mut self.st, site);
+            for (what, kg) in [
+                (LaCut::Wood, taken.wood_kg),
+                (LaCut::Trunks, taken.trunks_kg),
+                (LaCut::Straw, taken.straw_kg),
+            ] {
+                if kg > 0.0 {
+                    felled.push((TargetRef::Place(wild), what, kg));
+                }
             }
             let s = self.st.sites.get_mut(site);
             let share = s.map_or(0.0, |s| s.hazards.take_burnt());
@@ -210,6 +221,7 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         }
+        self.dig_for_houses();
         if rows.is_empty() && felled.is_empty() {
             return;
         }
@@ -223,8 +235,9 @@ impl<S: EventStore> Engine<S> {
                 x.lay(row);
             }
             let from = x.last_day.map_or(day, |d| (d + 1).min(day));
-            for (place, kg) in felled {
+            for (place, what, kg) in felled {
                 x.felled.push(LaFelled {
+                    what,
                     place,
                     from,
                     to: day,
@@ -232,6 +245,112 @@ impl<S: EventStore> Engine<S> {
                 });
             }
         });
+    }
+
+    /// The earth and the stone of the houses come out of the ground around the settlement: the earth of the open country,
+    /// the stones that lie in the yard and the rock below.
+    fn dig_for_houses(&mut self) {
+        let mut short = Vec::new();
+        for (site, dug) in self.st.take_dug() {
+            let wild = TargetRef::Place(self.st.wild_place(site));
+            let yard = TargetRef::Place(self.st.yard(site));
+            let got = self.with_land(|x| {
+                let yard = x.ground_of(&yard).clone();
+                x.quarry(&yard, dug.rock_kg);
+                x.dig_out(&wild, dug.earth_kg)
+            });
+            let lack = dug.earth_kg - got.unwrap_or(0.0);
+            if lack > 1e-6 * dug.earth_kg.max(1.0) {
+                short.push(format!("{site:?}: {lack:.0} kg of earth from nowhere"));
+            }
+        }
+        for about in short {
+            self.gap("world.ground.no_earth", about);
+        }
+    }
+
+    /// Before the herds live their day: each beast stands where the world has it, who follows a man is with him, and all
+    /// who walk there tread the yards.
+    pub(super) fn tend_herds(&mut self) {
+        let now = self.st.now;
+        let beasts = self.with_land(|x| {
+            let kept = x.herd.iter().filter(|(_, r)| r.body.is_some() && !r.dead);
+            kept.map(|(id, r)| (id.clone(), r.follow.clone()))
+                .collect::<Vec<_>>()
+        });
+        let mut stand: Vec<(TargetRef, PlaceId, SiteId, f64)> = Vec::new();
+        let mut feet: BTreeMap<PlaceId, f64> = BTreeMap::new();
+        for (id, follow) in beasts.unwrap_or_default() {
+            let TargetRef::Actor(me) = id else { continue };
+            if let Some(TargetRef::Actor(leader)) = follow {
+                if let Some(p) = we_sim::agents::actor_at(&self.st, leader, now) {
+                    crate::engine::place_now(&mut self.st, me, p);
+                }
+            }
+            let at = self.st.whereabouts.place_at(me, now);
+            let Some((site, ground, false)) = at.and_then(|p| self.ground_at(p)) else {
+                continue;
+            };
+            *feet.entry(ground).or_default() += 1.0;
+            stand.push((id, ground, site, self.area_of(site, ground)));
+        }
+        for site in self.st.sites.keys().collect::<Vec<_>>() {
+            let yard = self.st.yard(site);
+            *feet.entry(yard).or_default() += self.st.residents(site).len() as f64;
+        }
+        let ranges: Vec<TargetRef> = (stand.iter())
+            .map(|(_, _, site, _)| TargetRef::Place(self.st.wild_place(*site)))
+            .collect();
+        self.with_land(|x| {
+            for ((id, ground, _, m2), range) in stand.into_iter().zip(ranges) {
+                let at = x.ground_of(&TargetRef::Place(ground)).clone();
+                x.plots.entry(at.clone()).or_insert_with(|| Plot {
+                    area_m2: m2,
+                    ..Plot::default()
+                });
+                let range = Some(range).filter(|r| *r != at && x.plots.contains_key(r));
+                if let Some(b) = x.herd.get_mut(&id).and_then(|r| r.body.as_mut()) {
+                    (b.stands, b.range) = (at, range);
+                }
+            }
+            for (place, heads) in feet {
+                if let Some(p) = x.plots.get_mut(&TargetRef::Place(place)) {
+                    p.trodden = heads * TREADS_M2 / p.area_m2.max(1.0);
+                }
+            }
+        });
+    }
+
+    /// After their day the world hears who was born in the herds and who died.
+    pub(super) fn herd_news(&mut self, at: Instant) {
+        let news = self.with_land(|x| std::mem::take(&mut x.herd_news));
+        for row in news.unwrap_or_default() {
+            match row {
+                HerdNews::Born { id, sp, place } => {
+                    let (TargetRef::Actor(ActorId::Creature(id)), TargetRef::Place(place)) =
+                        (id, place)
+                    else {
+                        continue;
+                    };
+                    if let Some((site, _, _)) = self.ground_at(place) {
+                        self.new_beast(site, place, id, &sp);
+                    }
+                }
+                HerdNews::Died {
+                    id,
+                    sp: _,
+                    kg,
+                    fat_kg,
+                    owner,
+                    day: _,
+                    cause,
+                } => {
+                    if let TargetRef::Actor(ActorId::Creature(id)) = id {
+                        self.herd_died(id, kg, fat_kg, owner, cause, at);
+                    }
+                }
+            }
+        }
     }
 
     /// The days of a long gap that the day upkeep will not go through one by one: each ground lives them by the weather
@@ -291,22 +410,26 @@ impl<S: EventStore> Engine<S> {
         let rows = self.with_land(|x| {
             let row = |(site, wild)| {
                 let p = x.plots.get(&wild)?;
-                Some((site, p.wood_kg_m2() * p.area_m2, p.fuel_kg_m2()))
+                let now = Woods {
+                    kg: p.wood_kg_m2() * p.area_m2,
+                    stand_kg: p.trunks_kg_m2() * p.area_m2,
+                    straw_kg: p.straw_kg_m2() * p.area_m2,
+                    ..Woods::none(at)
+                };
+                Some((site, now, p.fuel_kg_m2()))
             };
             known.into_iter().filter_map(row).collect::<Vec<_>>()
         });
-        for (site, kg, fuel) in rows.unwrap_or_default() {
+        for (site, stands, fuel) in rows.unwrap_or_default() {
             let Some(s) = self.st.sites.get_mut(site) else {
                 continue;
             };
             s.hazards.tell_fuel(fuel);
             if let Some(was) = s.woods {
-                let full_kg = was.full_kg.max(kg);
                 let now = Woods {
-                    kg,
-                    full_kg,
-                    at,
-                    ..was
+                    full_kg: was.full_kg.max(stands.kg),
+                    grows_kg_day: was.grows_kg_day,
+                    ..stands
                 };
                 woods::stands(&mut self.st, site, now);
             }
@@ -315,12 +438,7 @@ impl<S: EventStore> Engine<S> {
 
     /// The trees of a place, those felled there included (they keep their numbers), and whether grass is green on it. A
     /// place whose ground nobody has looked at has none.
-    pub(super) fn growth_at(
-        &self,
-        place: PlaceId,
-        m2: Option<f64>,
-        biome: Option<&str>,
-    ) -> (u32, bool) {
+    pub(super) fn growth_at(&self, place: PlaceId, m2: Option<f64>, tree_m: f64) -> (u32, bool) {
         let land = FamilyId::new(we_acts_material::common::LAND).ok();
         let fam = land.and_then(|id| self.acts.registry.material_of(&id));
         let row = fam.and_then(|fam| {
@@ -328,7 +446,7 @@ impl<S: EventStore> Engine<S> {
                 let at = TargetRef::Place(place);
                 let felled = x.trees.get(&at).map_or(0, |t| t.felled);
                 let p = x.plots.get(x.ground_of(&at))?;
-                let stand = p.trees_on(m2.unwrap_or(p.area_m2).min(p.area_m2), biome);
+                let stand = p.trees_on(m2.unwrap_or(p.area_m2).min(p.area_m2), tree_m);
                 let trees = stand.saturating_add(if stand > 0 { felled } else { 0 });
                 Some((trees, p.ground.grass.leaf.c > 0.0))
             })

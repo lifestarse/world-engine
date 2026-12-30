@@ -825,10 +825,10 @@ impl<S: EventStore> Engine<S> {
             .collect();
         self.use_graphs(graphs);
         self.drop_empty_houses();
-        // Before anybody lives in it: a new home has its things and the wood of its season.
+        // The country first: the houses, their things and the wood of their season come out of it.
+        self.lay_out_ground(&come);
         let now = self.st.now;
         we_sim::home_goods::furnish_new(&mut self.st, &self.or, now);
-        self.lay_out_ground(&come);
         for site in &come {
             self.lay_out_fields(*site);
         }

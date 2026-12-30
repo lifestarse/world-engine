@@ -169,7 +169,9 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// the same ground, the world keeps what fell on it until the store takes it (`WorldState.laid`), and the woods and the
 /// fuel of the wildfires are what stands there (`SiteState.woods`, `HazardState.load_kg_m2`).
 /// 24 -> 25 (DECISIONS.md 138): a country holds its kinds of animals as cards (`WildSite.fauna`) in place of masses and numbers by name.
-pub const SNAPSHOT_FORMAT: u32 = 25;
+/// 25 -> 26 (DECISIONS.md 142 to 144): a country holds its plants as cards (`WildSite.flora`), a plot knows what is sown on it by its row
+/// (`Plot.row`), homes are matter (`WorldState.fabrics`, `dug`), a tame animal has a body (`HerdRec.body`), and a body its coat.
+pub const SNAPSHOT_FORMAT: u32 = 26;
 
 /// \[NEW\] (DECISIONS 66) The longest span of one `advance` or `run_until_decision`, in standard years. A long skip
 /// keeps the rows of every site and every year in memory until its commit, so its length is bounded; a
@@ -434,6 +436,7 @@ const EMBEDDED_DATA: &[Embedded] = embedded_tables![
     "we-contracts/data/animals.json",
     "we-contracts/data/makeup.json",
     "we-contracts/data/market.json",
+    "we-contracts/data/plants.json",
     "we-contracts/data/substances.json",
     "we-environ/data/materials.json",
     "we-environ/data/service_life.json",

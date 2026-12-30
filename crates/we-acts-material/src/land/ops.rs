@@ -164,10 +164,10 @@ fn plot_ops(cx: &mut Ctx, store: &mut LandStore, place: &EntityId) -> bool {
         }
         "sow" => {
             let Some(item) = seed_item else { return true };
-            let Some(cid) = item.crop_id() else {
+            let Some(cid) = item.crop.clone() else {
                 return true;
             };
-            let Some(crop) = d.crops.crops.get(&cid) else {
+            let Some(crop) = cx.f.crops.get(&cid) else {
                 return true;
             };
             if plot.crop.as_ref().is_some_and(|c| *c != cid) {
@@ -195,7 +195,7 @@ fn plot_ops(cx: &mut Ctx, store: &mut LandStore, place: &EntityId) -> bool {
                 dens
             };
             plot.sown = (plot.sown + new_share).min(1.0);
-            plot.crop = Some(cid);
+            (plot.crop, plot.row) = (Some(cid), Some(crop.clone()));
             if first {
                 plot.gdd = 0.0;
                 plot.ripe = false;
@@ -227,7 +227,7 @@ fn plot_ops(cx: &mut Ctx, store: &mut LandStore, place: &EntityId) -> bool {
             let Some(cid) = plot.crop.clone() else {
                 return true;
             };
-            let Some(crop) = d.crops.crops.get(&cid) else {
+            let Some(crop) = plot.crop_row() else {
                 return true;
             };
             let left = plot.uncut_m2();
@@ -242,13 +242,15 @@ fn plot_ops(cx: &mut Ctx, store: &mut LandStore, place: &EntityId) -> bool {
             let finished = plot.crop.is_none();
             let owner = cx.r.owner;
             if crop.kind == "root" {
-                cx.made(&cid, grain, &[], vec![format!("crop:{cid}")]);
+                cx.made(&crop.good, grain, &[], vec![format!("crop:{cid}")]);
             } else if grain > 0.0 {
                 let id = store.next_id();
                 store.lots.insert(
                     id,
                     Lot {
                         crop: cid.clone(),
+                        good: crop.good.clone(),
+                        straw: crop.straw,
                         grain_kg: grain,
                         place: place.clone(),
                         owner: owner.or(Some(cx.me())),
@@ -474,7 +476,7 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             let Some(sheaves) = sheaves_at_hand(f) else {
                 return true;
             };
-            let straw = d.crops.crops.get(&lot.crop).map_or(1.0, |c| c.straw);
+            let straw = lot.straw;
             let kg = cx.units.min(lot.grain_kg).min(sheaves.kg / (1.0 + straw));
             let used = kg * (1.0 + straw);
             let out = if cx.grade == Grade::Spoil {
@@ -483,7 +485,7 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
                 kg
             };
             cx.made_from(
-                &lot.crop,
+                &lot.good,
                 out,
                 &[],
                 vec![format!("crop:{}", lot.crop)],
@@ -507,7 +509,7 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
         }
         ("fell", LaRef::Tree(p, i)) => {
             let t = &d.forage.trees;
-            let (dm, kg) = a_tree(f.place.biome.as_deref());
+            let (dm, kg) = a_tree(f.place.tree_m);
             let need = std::f64::consts::PI * (dm * 50.0) * (dm * 50.0);
             let stand = store.trees.entry(p.clone()).or_default();
             let cut = stand.cuts.entry(*i).or_insert(0.0);
@@ -531,7 +533,7 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             true
         }
         ("gather", LaRef::Forage(p, kind)) => {
-            let Some(k) = d.forage.kinds.get(kind) else {
+            let Some(k) = f.place.forage.get(kind) else {
                 return true;
             };
             let cap = k.kg_h * 10.0 * f.place.richness;
@@ -546,8 +548,7 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
                 kg = kg.max((cx.units * 0.5 + 0.1).min(cap));
             }
             // It grew on this ground: no more of it than the plants there have.
-            let spec = k.food.as_deref().unwrap_or(kind);
-            let want = Matter::in_spec(spec, kg).unwrap_or(Matter::NONE);
+            let want = Matter::in_spec(kind, kg).unwrap_or(Matter::NONE);
             kg *= store.draw(p, want, |g, m| match kind.as_str() {
                 "brushwood" => g.take_wood(m, false),
                 "hay" => g.pick(m, false),
@@ -784,6 +785,8 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
                 let bitten = kg * d.forage.grass.eaten_kg_kg_h * hours;
                 let want = Matter::in_spec("hay", bitten).unwrap_or(Matter::NONE);
                 let got = store.draw(&f.place.id, want, |g, m| g.pick(m, false));
+                // The body of a tame one lives on it (`herd`).
+                store.feed_in(m, want.times(got));
                 store.herd.entry(m.clone()).or_default().full_min =
                     Some(now + (hours * got * 120.0) as i64);
             }
@@ -799,10 +802,11 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             let Some(cr) = f.creature(id) else {
                 return true;
             };
-            let rec = store.herd.entry(id.clone()).or_default();
-            let hrs = rec.last_milk_min.map_or(12.0, |m| (now - m) as f64 / 60.0);
-            // The yield is that of 24 h of the animal's body, whatever the day of the planet.
-            let mut kg = cr.card.milk_kg_day(cr.kg) * (hrs / 24.0).min(1.0);
+            // What is in the udder, out of what she ate (`herd`).
+            let mut kg = store
+                .rec(id)
+                .body
+                .map_or(0.0, |b| b.udder_kg.min(cr.card.milk_kg_day(cr.kg)));
             if let Some(cap) = r
                 .tool
                 .as_ref()
@@ -817,6 +821,8 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
                 Grade::Fail => 0.2,
                 _ => 0.0,
             };
+            let kg = store.milk_out(id, kg);
+            let rec = store.herd.entry(id.clone()).or_default();
             rec.last_milk_min = Some(now);
             if kg > 0.05 {
                 let mut m = MadeThing::new("milk", kg);
@@ -839,12 +845,17 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             let Some(cr) = f.creature(id) else {
                 return true;
             };
-            let got = cr.card.wool_kg(cr.kg)
-                * if matches!(cx.grade, Grade::Poor | Grade::Spoil) {
-                    0.6
-                } else {
-                    1.0
-                };
+            let share = if matches!(cx.grade, Grade::Poor | Grade::Spoil) {
+                0.6
+            } else {
+                1.0
+            };
+            // The fleece a tame one grew; that of another is as old as the year.
+            let got = if store.rec(id).body.is_some() {
+                store.wool_out(id, share)
+            } else {
+                cr.card.wool_kg(cr.kg) * share
+            };
             let rec = store.herd.entry(id.clone()).or_default();
             if cx.grade == Grade::Spoil {
                 rec.hurt = true;
@@ -861,6 +872,7 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             match cx.grade {
                 Grade::Good | Grade::Poor => {
                     let owner = store.rec(id).owner.or(cr.owner).or(Some(cx.me()));
+                    store.herd_out(id);
                     store.herd.remove(id);
                     store.herd.insert(
                         id.clone(),
@@ -1011,6 +1023,8 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             if let Some(m) = feed {
                 let mid = m.id.clone();
                 cx.consume(&mid, portion);
+                let fodder = Matter::in_spec(&m.spec, portion).unwrap_or(Matter::NONE);
+                store.feed_in(id, fodder);
             }
             true
         }
@@ -1077,6 +1091,8 @@ mod tests {
             LOT,
             Lot {
                 crop: "wheat".into(),
+                good: "grain".into(),
+                straw: 1.3,
                 grain_kg: 100.0,
                 place: field.clone(),
                 owner: Some(me),
@@ -1162,7 +1178,7 @@ mod tests {
             let things = made(&r);
             assert_eq!(
                 things.iter().map(|m| m.spec.as_str()).collect::<Vec<_>>(),
-                ["wheat", "straw"]
+                ["grain", "straw"]
             );
             assert!(things.iter().all(|m| m.from == [id.clone()]), "{things:?}");
             let [(thing, used)] = consumed(&r)[..] else {

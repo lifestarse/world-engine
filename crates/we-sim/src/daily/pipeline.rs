@@ -524,8 +524,8 @@ fn host(st: &WorldState, p: &Person, pid: PersonId, m: i64) -> Host {
     }
 }
 
-/// \[NEW\] The energy one of `meals` meals of the hours from his body cursor to `to` should bring a person, at most that of
-/// a meal of his (`larder::meal_of`). `rested`: his body jumps over these hours as it is (`rest_one`), so he
+/// \[NEW\] The energy one of `meals` meals of the hours from his body cursor to `to` should bring a person, at most a full
+/// stomach (`Reserves::full_kcal`). `rested`: his body jumps over these hours as it is (`rest_one`), so he
 /// eats what it spends, no more and no less.
 pub(super) fn meal_kcal(
     p: &Person,
@@ -534,10 +534,9 @@ pub(super) fn meal_kcal(
     meals: u32,
     rested: bool,
 ) -> f64 {
-    let most = crate::larder::meal_of(p);
     // Whose body could not be built (its gap is on record) eats whole meals.
     let Some(b) = p.body.as_ref() else {
-        return most;
+        return crate::larder::meal_of(p);
     };
     let minutes = (to.since(p.cursor).as_seconds_f64() / 60.0).max(0.0);
     let want = if rested {
@@ -547,7 +546,7 @@ pub(super) fn meal_kcal(
         let met = mean_met(p.ext.met_min, p.ext.met_cover_min, minutes);
         want_kcal(b, cfg, minutes, met)
     };
-    (want / f64::from(meals.max(1))).min(most)
+    (want / f64::from(meals.max(1))).min(b.needs.reserves.full_kcal())
 }
 
 /// \[NEW\] So many kcal eaten out of the fields and stores of the country, by whom no household feeds

@@ -1,8 +1,8 @@
 //! Tests of free acts outside scenes: felt degree, facts of body, hands and held things, snowfall and the way.
 
 use super::*;
-use we_sim::oracles::RoadTime;
 use we_cosmos::life::species::HUMAN_ID;
+use we_sim::oracles::RoadTime;
 
 /// Four native peoples by their body plan: what they signal with, what they sense, and what their bodies
 /// can do.
@@ -690,6 +690,22 @@ fn a_free_act_to_another_place_takes_the_minutes_of_the_way() {
 }
 
 mod free_acts;
+
+/// The country round the site of a person, where nothing but wheat grows.
+pub(crate) fn wheat_country(e: &mut Engine<we_core::record::MemStore>, who: PersonId) {
+    let site = e.st.people.get(who).unwrap().core.site;
+    let card = we_contracts::plants::given()["wheat"];
+    let stand = we_contracts::plants::PlantStand { g_m2: 500.0, card };
+    e.st.sites.get_mut(site).unwrap().wild = Some(we_sim::wild::WildSite {
+        eco: None,
+        biome: None,
+        country: we_body::animals::Country::on_earth(10.0),
+        fauna: BTreeMap::new(),
+        flora: [("wheat".to_string(), stand)].into_iter().collect(),
+        land_km2: 0.0,
+    });
+}
+
 use free_acts::*;
 
 mod thing_state_and_reach;

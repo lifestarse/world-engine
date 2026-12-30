@@ -75,6 +75,8 @@ enum BeastEnd {
     /// It died of `cause`, by the hand of `owner`, at a point of the arena.
     Dead {
         kg: f64,
+        /// None = as fat as a mean one.
+        fat_kg: Option<f64>,
         owner: Option<ActorId>,
         pos: Option<Xy>,
         cause: String,
@@ -90,6 +92,19 @@ impl<S: EventStore> Engine<S> {
 
     /// An animal of the wild by its number. None = its species does not live there, or its body cannot be built.
     fn beast_of(&self, site: SiteId, name: &str, id: CreatureId) -> Option<Met> {
+        // One that people keep has the body it was fed to, and goes for nobody.
+        if let Some(b) = self.kept(id) {
+            return Some(Met {
+                id,
+                name: b.sp.clone(),
+                card: b.card,
+                kg: b.kg(),
+                height_m: we_links::creatures::height_m(b.kg()),
+                age_y: b.age_d / 365.25,
+                hungry: false,
+                man_eater: false,
+            });
+        }
         let card = self
             .st
             .sites
@@ -197,6 +212,7 @@ impl<S: EventStore> Engine<S> {
         let hour = self.st.now.minute().0.div_euclid(60);
         let share = side_m / 1000.0 / SEARCH_KM_H;
         let mut v = self.beasts_of_hour(site, place, hour, 0.0, share);
+        v.extend(self.kept_at(site, place));
         v.sort_by(|a, b| {
             (b.attacks().cmp(&a.attacks()))
                 .then(b.kg.total_cmp(&a.kg))
@@ -205,10 +221,31 @@ impl<S: EventStore> Engine<S> {
         v
     }
 
+    /// \[NEW\] The animals of people that are at a place, by number.
+    pub(crate) fn kept_at(&self, site: SiteId, place: PlaceId) -> Vec<Met> {
+        let here = |id: &CreatureId| {
+            let at = self
+                .st
+                .whereabouts
+                .place_at(ActorId::Creature(*id), self.st.now);
+            at == Some(place) && self.kept(*id).is_some()
+        };
+        let rows = self
+            .st
+            .creatures
+            .iter()
+            .filter(|(_, c)| c.site == site && c.alive);
+        rows.filter(|(id, _)| here(id))
+            .filter_map(|(id, c)| self.beast_of(site, &c.name, id))
+            .collect()
+    }
+
     /// \[NEW\] The animals who searches `hours` around a place from now on comes upon, the heaviest first: those in sight
     /// where he begins, and those on his way.
     pub(crate) fn beasts_met(&self, site: SiteId, place: PlaceId, hours: f64) -> Vec<Met> {
+        // Nobody hunts what people keep.
         let mut v = self.beasts_at(site, place);
+        v.retain(|m| self.kept(m.id).is_none());
         if !(hours > 0.0) {
             return v;
         }
@@ -242,21 +279,110 @@ impl<S: EventStore> Engine<S> {
 
     /// Brings an animal into the world: its row and its place. A second time changes nothing.
     pub(super) fn bring_beast(&mut self, site: SiteId, place: PlaceId, m: &Met) {
-        if !self.st.creatures.contains(m.id) {
+        self.new_beast(site, place, m.id, &m.name);
+    }
+
+    /// The row and the place of an animal of a kind.
+    pub(crate) fn new_beast(&mut self, site: SiteId, place: PlaceId, id: CreatureId, name: &str) {
+        if !self.st.creatures.contains(id) {
             self.st.creatures.insert(
-                m.id,
+                id,
                 we_sim::state::Creature {
-                    id: m.id,
-                    species: Some(we_links::creatures::fauna_species_id(self.seed, &m.name)),
+                    id,
+                    species: Some(we_links::creatures::fauna_species_id(self.seed, name)),
                     site,
                     alive: true,
                     body: None,
                     cursor: None,
-                    name: m.name.clone(),
+                    name: name.to_string(),
                 },
             );
         }
-        crate::engine::place_now(&mut self.st, m.actor(), place);
+        crate::engine::place_now(&mut self.st, ActorId::Creature(id), place);
+    }
+
+    /// \[NEW\] The body of an animal that people keep, as the land store has it.
+    pub(crate) fn kept(&self, id: CreatureId) -> Option<land::HerdBody> {
+        let me = TargetRef::Actor(ActorId::Creature(id));
+        self.land_store(|x| x.herd.get(&me).filter(|r| !r.dead)?.body.clone())?
+    }
+
+    /// Whether it is in harness.
+    pub(crate) fn harnessed(&self, id: CreatureId) -> bool {
+        let me = TargetRef::Actor(ActorId::Creature(id));
+        self.land_store(|x| x.rec(&me).harnessed).unwrap_or(false)
+    }
+
+    /// \[NEW\] An animal that grew tamer by an act stays with people from now on: it has a row, a place and a body that must
+    /// eat, and there is one less in the wild.
+    pub(crate) fn takes_to(&mut self, id: CreatureId, site: SiteId, place: PlaceId) {
+        let me = TargetRef::Actor(ActorId::Creature(id));
+        let tamer = self.land_store(|x| {
+            let r = x.rec(&me);
+            r.tame > 0.0 && r.body.is_none() && !r.dead && !r.fled
+        });
+        if tamer != Some(true) {
+            return;
+        }
+        // He came upon it in this hour or in one of the last.
+        let hour = self.st.now.minute().0.div_euclid(60);
+        let row = self.st.creatures.get(id).map(|c| c.name.clone());
+        let met = match row {
+            Some(name) => self.beast_of(site, &name, id),
+            None => (0..3).find_map(|back| {
+                let v = self.beasts_of_hour(site, place, hour - back, 0.0, 1.0);
+                v.into_iter().find(|m| m.id == id)
+            }),
+        };
+        let Some(m) = met else {
+            self.gap("world.herd.unknown", format!("{id:?} is not met any more"));
+            return;
+        };
+        self.new_beast(site, place, id, &m.name);
+        let ground = TargetRef::Place(place);
+        let mut body = land::HerdBody::of(&m.name, m.card, m.kg, m.age_y, ground.clone());
+        let key = Stream::root(self.seed).domain(HUNT).sub(id.0);
+        body.female = key.unit("female") < 0.5;
+        self.with_land(|x| {
+            x.herd_in(&me, body);
+            x.take_game(&ground, &m.name, 1.0);
+        });
+    }
+
+    /// \[NEW\] A beast of the herds died of hunger or of age: its carcass lies where it stood.
+    pub(crate) fn herd_died(
+        &mut self,
+        id: CreatureId,
+        kg: f64,
+        fat_kg: f64,
+        owner: Option<ActorId>,
+        cause: String,
+        at: Instant,
+    ) {
+        let end = BeastEnd::Dead {
+            kg,
+            fat_kg: Some(fat_kg),
+            owner,
+            pos: None,
+            cause,
+        };
+        self.end_beast(id, end, at);
+    }
+
+    /// \[NEW\] What an act of the land family says of an animal that has a row: it ran away, or it was killed and its
+    /// carcass is laid down by the act. The rest its record in the land store holds.
+    pub(crate) fn beast_told(&mut self, id: CreatureId, key: &str, at: Instant) {
+        match key {
+            "fled" => self.end_beast(id, BeastEnd::Fled, at),
+            "dead" => {
+                let me = ActorId::Creature(id);
+                if self.st.creatures.remove(id).is_some() {
+                    self.st.whereabouts.remove(me);
+                    self.st.end_contacts(me, at);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The body of an animal for a scene.
@@ -411,6 +537,7 @@ impl<S: EventStore> Engine<S> {
                 let cause = causes.get(a).cloned();
                 BeastEnd::Dead {
                     kg: x.sheet.mass_kg,
+                    fat_kg: None,
                     owner: slayer(*a),
                     pos: x.pos,
                     cause: cause.unwrap_or_else(|| DEATH_CAUSE_UNKNOWN.to_string()),
@@ -432,6 +559,26 @@ impl<S: EventStore> Engine<S> {
         use we_sim::remains::{lay_animal, BeastDead, Spot};
         use we_sim::SimEvent;
         let me = ActorId::Creature(id);
+        // The body of one that people keep goes with it; one that lives stays where it is.
+        if matches!(end, BeastEnd::Stays) && self.kept(id).is_some() {
+            return;
+        }
+        let kept = self
+            .land_store(|x| {
+                let lost = match end {
+                    BeastEnd::Stays => None,
+                    _ => x.herd_out(&TargetRef::Actor(me)),
+                };
+                let starved = matches!(
+                    end,
+                    BeastEnd::Dead {
+                        fat_kg: Some(_),
+                        ..
+                    }
+                );
+                starved || lost.is_some() || x.rec(&TargetRef::Actor(me)).tamed
+            })
+            .unwrap_or(false);
         let Some(row) = self.st.creatures.remove(id) else {
             return;
         };
@@ -446,13 +593,15 @@ impl<S: EventStore> Engine<S> {
             }
             BeastEnd::Dead {
                 kg,
+                fat_kg,
                 owner,
                 pos,
                 cause,
             } => {
                 self.land_store(|x| {
                     x.herd.entry(TargetRef::Actor(me)).or_default().dead = true;
-                    if let Some(p) = place {
+                    // A tame one was missing in the country already.
+                    if let Some(p) = place.filter(|_| !kept) {
                         x.take_game(&TargetRef::Place(p), &row.name, 1.0);
                     }
                 });
@@ -461,7 +610,7 @@ impl<S: EventStore> Engine<S> {
                     BeastDead {
                         species: row.name.clone(),
                         kg,
-                        fat_kg: None,
+                        fat_kg,
                         kelvin: None,
                         owner,
                         died: at,
@@ -492,7 +641,7 @@ impl<S: EventStore> Engine<S> {
     fn forget_beasts(&mut self) {
         self.land_store(|x| {
             x.herd.retain(|k, r| {
-                r.tamed
+                ((r.tamed || r.body.is_some()) && !r.dead)
                     || !matches!(k, TargetRef::Actor(ActorId::Creature(c)) if c.0 & WILD_BIT != 0)
             })
         });

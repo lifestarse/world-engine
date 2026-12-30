@@ -1097,17 +1097,14 @@ impl Plants {
 impl Crop {
     /// Share of the fruit in what stands above the ground (for a root crop: tuber and leaves).
     fn harvest_share(&self) -> f64 {
-        if self.straw > 0.0 {
-            1.0 / (1.0 + self.straw)
-        } else {
-            data().ground.plants.of(self).harvest
-        }
+        1.0 / (1.0 + self.straw)
     }
-    /// What is in so many kg of its fruit, g: the make-up of the food it becomes, else of grain.
+    /// What is in so many kg of its fruit, g: the make-up of the thing it is, else of grain.
     pub fn fruit(&self, kg: f64) -> Matter {
         let of = |spec: &str| Matter::in_spec(spec, kg);
-        let food = self.food.as_deref().and_then(of);
-        food.or_else(|| of("grain")).unwrap_or(Matter::NONE)
+        of(&self.good)
+            .or_else(|| of("grain"))
+            .unwrap_or(Matter::NONE)
     }
     /// What is in the straw or the leaves that grew with so many kg of fruit, g.
     pub fn straw_with(&self, kg: f64) -> Matter {
@@ -1343,9 +1340,6 @@ pub struct PlantKind {
     pub young_c: f64,
     /// Seed blown in, g C/m2 a year.
     pub seed_c_y: f64,
-    /// A crop: share of the fruit where the table of crops names no straw.
-    #[serde(default)]
-    pub harvest: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

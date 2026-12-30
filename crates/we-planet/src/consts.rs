@@ -17,8 +17,9 @@
 /// form around double stars; plates by pull against friction; plants speed the weathering; the growth of the cells sums up to
 /// that of the history of life. 10: carbon, radioactive heat and still lids out of one count; giants scatter each other;
 /// galaxies merge; bodies and minds out of the tree of life. 11: the tree pays for speed, guts and the use of a brain, and the
-/// animals come out of it.
-pub const MODEL_VERSION: u32 = 11;
+/// animals come out of it. 12: the plants come out of it too and the animals eat them; bodies, homes and the laws of matter are
+/// worked out anew (DECISIONS.md 142 to 145).
+pub const MODEL_VERSION: u32 = 12;
 /// Gravitational constant, m3 kg-1 s-2 (model value, s03 2.1).
 pub const G: f64 = 6.674e-11;
 /// Stefan-Boltzmann constant, W m-2 K-4.

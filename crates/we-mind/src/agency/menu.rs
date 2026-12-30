@@ -47,7 +47,11 @@ pub fn action_menu(
                     .filter_map(|spec| {
                         Some(VerbArgs {
                             good: Some(GoodId::new(spec.as_str()).ok()?),
-                            grams: Some(shop_grams(spec, ctx.meal_kcal)?),
+                            grams: Some(shop_grams(
+                                spec,
+                                ctx.meal_kcal,
+                                f64::from(ctx.day_minutes),
+                            )?),
                             ..VerbArgs::default()
                         })
                     })
@@ -90,6 +94,7 @@ mod tests {
     use crate::person::fixtures::{larder, SITE};
     use crate::person::money::{SitePrices, Wallet};
     use crate::person::work::WeekCalendar;
+    use we_body::needs::plate_kcal;
     use we_core::id::PersonId;
     use we_core::time::LocalDay;
     use we_core::units::Money;
@@ -110,7 +115,7 @@ mod tests {
             day: LocalDay(0),
             cal: &cal,
             prices: SitePrices::normal(Money(9000)),
-            meal_kcal: market().meal_kcal,
+            meal_kcal: plate_kcal(),
         };
         let m = action_menu(&default_verbs(true), Some(&e), 0, &ctx);
         assert_eq!(m, action_menu(&default_verbs(true), Some(&e), 0, &ctx));

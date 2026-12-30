@@ -379,7 +379,8 @@ fn first_home_with(
         )));
         let year_days = model.calendar.days_per_year.ceil();
         let days = if year_days.is_finite() {
-            year_days.clamp(1.0, f64::from(cfg.sim.max_catchup_days.max(1))) as u32
+            // The whole year: its worst season may be the last.
+            year_days.clamp(1.0, YEAR_DAYS_MOST) as u32
         } else {
             cfg.sim.max_catchup_days.max(1)
         };
@@ -395,9 +396,16 @@ fn first_home_with(
                 .iter()
                 .map(|p| (p.species_id, (kind_of(p), p.maturity_y)))
                 .collect(),
+            Box::new({
+                let planet = Arc::clone(&model.planet);
+                move |lat, lon| land_of(&planet, lat, lon)
+            }),
         )));
         let lived = |p: &SpeciesProfile, lat: f64, lon: f64| {
-            we_sim::daily::lived_days(&probe, &kind_of(p), lat, lon, day.len, start, days)
+            let kind = kind_of(p);
+            let land = land_of(&model.planet, lat, lon);
+            let wood = we_sim::daily::livable::wood_share(&kind, &sea, &land);
+            we_sim::daily::lived_days(&probe, &kind, lat, lon, day.len, start, days, wood)
         };
         let water =
             |lat: f64, lon: f64| crate::surround::hydro_of(&model.planet, lat, lon).is_some();
@@ -644,6 +652,26 @@ struct YearAnswers {
     moved: BTreeMap<SiteId, Result<f64, PolityUnavailable>>,
     societies: BTreeMap<SiteId, Result<SiteSociety, PolityUnavailable>>,
     site_years: BTreeMap<SiteId, Result<we_sim::oracles::SiteYear, PolityUnavailable>>,
+}
+
+/// \[NEW\] The most local days the bodies of the home test live through.
+const YEAR_DAYS_MOST: f64 = 4000.0;
+
+/// \[NEW\] What the ground of a point says of the wood people can burn there.
+fn land_of(planet: &we_planet::Planet, lat: f64, lon: f64) -> we_sim::daily::livable::Land {
+    let here = planet.sample(lat, lon);
+    let t_month_c = (planet.cell(here.owner)).map_or([here.t_mean_c; 12], |c| c.t_month_c);
+    we_sim::daily::livable::Land {
+        npp_g_m2_y: here.npp_g_m2_y,
+        climate: we_environ::dwelling::DwellingClimate {
+            t_mean_c: Some(here.t_mean_c),
+            t_cold_c: Some(t_month_c.iter().copied().fold(f64::INFINITY, f64::min)),
+            precip_mm: Some(here.precip_mm),
+            biome: Some(here.biome),
+            slope_deg: None,
+        },
+        t_month_c,
+    }
 }
 
 /// \[NEW\] Years `MapPolity` keeps its answers for: a fold asks for the year that ends and the one that begins.

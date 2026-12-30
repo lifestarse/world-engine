@@ -880,6 +880,12 @@ pub struct WorldState {
     /// \[NEW\] What fell on the ground of the places and the land store does not have yet (`soil`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub laid: crate::soil::LaidBook,
+    /// \[NEW\] The homes as matter, by place (`fabric`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fabrics: BTreeMap<PlaceId, crate::fabric::Fabric>,
+    /// \[NEW\] Earth and stone dug around the settlements that the land store does not know of yet (`fabric`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dug: BTreeMap<SiteId, crate::fabric::Dug>,
 }
 
 /// \[NEW\] How a new person comes to what he has.
@@ -1005,6 +1011,8 @@ impl WorldState {
             hearths: BTreeMap::new(),
             ground_struck: Vec::new(),
             laid: BTreeMap::new(),
+            fabrics: BTreeMap::new(),
+            dug: BTreeMap::new(),
         }
     }
 

@@ -10,18 +10,44 @@ impl EnvironBuilt {
         let mut gaps = Vec::new();
         // a kind this crate does not build needs no facts: it is told as unsupported below
         let known = matches!(kind, "walls" | "roof" | "hearth");
-        let climate = if matches!(kind, "walls" | "roof") { climate_of(facts, &mut gaps) } else { Some(DwellingClimate::from_contract(&facts.climate, facts.slope_deg)) };
-        let year_ratio = if known { year_ratio_of(facts, &mut gaps) } else { Some(1.0) };
-        let (Some(climate), Some(year_ratio)) = (climate, year_ratio) else { return BuiltResult::none(Vec::new(), false, gaps) };
-        let tallest = facts.bodies.iter().map(|b| b.m).fold(anthro::ADULT_HEIGHT_M, f64::max);
+        let climate = if matches!(kind, "walls" | "roof") {
+            climate_of(facts, &mut gaps)
+        } else {
+            Some(DwellingClimate::from_contract(
+                &facts.climate,
+                facts.slope_deg,
+            ))
+        };
+        let year_ratio = if known {
+            year_ratio_of(facts, &mut gaps)
+        } else {
+            Some(1.0)
+        };
+        let (Some(climate), Some(year_ratio)) = (climate, year_ratio) else {
+            return BuiltResult::none(Vec::new(), false, gaps);
+        };
+        let tallest = facts
+            .bodies
+            .iter()
+            .map(|b| b.m)
+            .fold(anthro::ADULT_HEIGHT_M, f64::max);
         let n = facts.bodies.len().max(1) as u32;
         let b = build_dwelling(HousingClass::House, tier, &climate, n, None, tallest);
-        let total: f64 = [AreaKey::Room, AreaKey::Kitchen, AreaKey::Hall].iter().filter_map(|k| b.area(*k)).sum::<f64>()
-            + b.area(AreaKey::Room).unwrap_or(0.0) * f64::from(b.living_rooms.saturating_sub(1));
-        let side = math::sqrt(total.max(ROOM_MIN_M2));
+        let (total, side) = house_size(&b);
         let ages: Vec<f64> = facts.bodies.iter().map(|x| x.age_y).collect();
-        let workers: Vec<Worker> = facts.bodies.iter().filter(|x| x.age_y >= ADULT_AGE_Y).map(|x| Worker { age_y: x.age_y, kg: x.kg }).collect();
-        let slope = facts.slope_deg.filter(|s| (0.0..=90.0).contains(s)).unwrap_or(0.0);
+        let workers: Vec<Worker> = facts
+            .bodies
+            .iter()
+            .filter(|x| x.age_y >= ADULT_AGE_Y)
+            .map(|x| Worker {
+                age_y: x.age_y,
+                kg: x.kg,
+            })
+            .collect();
+        let slope = facts
+            .slope_deg
+            .filter(|s| (0.0..=90.0).contains(s))
+            .unwrap_or(0.0);
         let mut p = SimpleMap::new();
         let mut put = |k: &str, v: SimpleValue| {
             p.insert(k.to_string(), v);
@@ -39,24 +65,45 @@ impl EnvironBuilt {
                 put("volume_m3", num(vol));
                 put("combustible", SimpleValue::flag(b.walls.combustible));
                 let life = match wm {
-                    WallMat::Log => part_life_y("log", Exposure::Above).or_else(|| part_life_y("wood", Exposure::Above)),
+                    WallMat::Log => part_life_y("log", Exposure::Above)
+                        .or_else(|| part_life_y("wood", Exposure::Above)),
                     WallMat::Wattle => Some((WATTLE_LIFE_Y, None)),
                     WallMat::Adobe | WallMat::Turf => Some((EARTH_LIFE_Y, None)),
                     _ => Some((MASONRY_LIFE_Y, None)),
                 };
-                let iron = has_metal(facts) && facts.tools.iter().any(|t| STONE_TOOLS.contains(&t.capability.as_str()));
-                let wh = wall_work_h(wm, vol, b.walls.thickness_m, side, iron, slope, &workers, &mut est);
+                let iron = has_metal(facts)
+                    && facts
+                        .tools
+                        .iter()
+                        .any(|t| STONE_TOOLS.contains(&t.capability.as_str()));
+                let wh = wall_work_h(
+                    wm,
+                    vol,
+                    b.walls.thickness_m,
+                    side,
+                    iron,
+                    slope,
+                    &workers,
+                    &mut est,
+                );
                 (format!("walls.{}", wm.key()), wh, life)
             }
             "roof" => {
                 let pitch = math::to_rad(b.roof.pitch_deg);
                 let area = total / math::cos(pitch).max(0.1);
-                let rk = serde_json::to_value(b.roof.material).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+                let rk = serde_json::to_value(b.roof.material)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default();
                 put("material", SimpleValue::text(rk.clone()));
                 put("pitch_deg", num(b.roof.pitch_deg));
                 put("area_m2", num(area));
                 put("combustible", SimpleValue::flag(b.roof.combustible));
-                let life = if b.roof.combustible { Some((ORGANIC_ROOF_LIFE_Y, Some(2.0 * ORGANIC_ROOF_LIFE_Y))) } else { Some((MASONRY_LIFE_Y, None)) };
+                let life = if b.roof.combustible {
+                    Some((ORGANIC_ROOF_LIFE_Y, Some(2.0 * ORGANIC_ROOF_LIFE_Y)))
+                } else {
+                    Some((MASONRY_LIFE_Y, None))
+                };
                 est.push(format!("work.roof.{rk}"));
                 let h = roof_hours_m2(b.roof.material) * area;
                 (format!("roof.{rk}"), (h, h), life)
@@ -70,10 +117,17 @@ impl EnvironBuilt {
                 };
                 let name = crate::fire::hearths::hearth_key(hk);
                 put("kind", SimpleValue::text(name));
-                put("open_flame", SimpleValue::flag(crate::fire::hearths::open_flame(hk)));
+                put(
+                    "open_flame",
+                    SimpleValue::flag(crate::fire::hearths::open_flame(hk)),
+                );
                 est.push(format!("work.hearth.{name}"));
                 let h = hearth_hours(hk);
-                (format!("hearth.{name}"), (h, h), Some((HEARTH_LIFE_Y, None)))
+                (
+                    format!("hearth.{name}"),
+                    (h, h),
+                    Some((HEARTH_LIFE_Y, None)),
+                )
             }
             _ => {
                 let mut d = Vec::new();
@@ -84,21 +138,48 @@ impl EnvironBuilt {
         put("work_h_lo", num(work_h.0));
         put("work_h_hi", num(work_h.1));
         let (life_y, life_src) = match life {
-            Some((lo, hi)) => (OpenRange { lo: lo * year_ratio, hi: hi.map(|h| h * year_ratio) }, LifeSource::Source),
+            Some((lo, hi)) => (
+                OpenRange {
+                    lo: lo * year_ratio,
+                    hi: hi.map(|h| h * year_ratio),
+                },
+                LifeSource::Source,
+            ),
             None => {
                 let r = resident_horizon_y(&ages) * year_ratio;
                 (OpenRange::closed(r, r), LifeSource::Resident)
             }
         };
-        let hours = OpenRange { lo: life_y.hi.map_or(0.0, |h| if h > 0.0 { work_h.0 / h } else { 0.0 }), hi: if life_y.lo > 0.0 { Some(work_h.1 / life_y.lo) } else { None } };
-        let Ok(kk) = PropKey::new(kind) else { return BuiltResult::none(Vec::new(), false, Vec::new()) };
+        let hours = OpenRange {
+            lo: life_y
+                .hi
+                .map_or(0.0, |h| if h > 0.0 { work_h.0 / h } else { 0.0 }),
+            hi: if life_y.lo > 0.0 {
+                Some(work_h.1 / life_y.lo)
+            } else {
+                None
+            },
+        };
+        let Ok(kk) = PropKey::new(kind) else {
+            return BuiltResult::none(Vec::new(), false, Vec::new());
+        };
         est.sort();
         est.dedup();
         BuiltResult {
-            spec: Some(PartSpec::Other { kind: kk, params: p }),
+            spec: Some(PartSpec::Other {
+                kind: kk,
+                params: p,
+            }),
             hours,
             dropped: Vec::new(),
-            choice: BuiltChoice { key: PropKey::new(&key).ok(), life_y, life_src, tie: false, estimated: est.iter().filter_map(|e| PropKey::new(e).ok()).collect(), front: Vec::new() },
+            choice: BuiltChoice {
+                key: PropKey::new(&key).ok(),
+                life_y,
+                life_src,
+                tie: false,
+                estimated: est.iter().filter_map(|e| PropKey::new(e).ok()).collect(),
+                front: Vec::new(),
+            },
         }
     }
 }
@@ -109,7 +190,16 @@ impl EnvironBuilt {
 /// faces; without them the \[NEW\] rate. Log: one tree felled per log of the wall's thickness (Putz et al.,
 /// extrapolated), hauled, plus \[NEW\] notching. Others: the \[NEW\] wall_hours_m3 rate.
 #[allow(clippy::too_many_arguments)]
-pub fn wall_work_h(w: WallMat, vol: f64, thick_m: f64, side_m: f64, iron: bool, slope_deg: f64, workers: &[Worker], est: &mut Vec<String>) -> (f64, f64) {
+pub fn wall_work_h(
+    w: WallMat,
+    vol: f64,
+    thick_m: f64,
+    side_m: f64,
+    iron: bool,
+    slope_deg: f64,
+    workers: &[Worker],
+    est: &mut Vec<String>,
+) -> (f64, f64) {
     let add = |a: (f64, f64), b: Option<(f64, f64)>| b.map_or(a, |b| (a.0 + b.0, a.1 + b.1));
     let flat = |r: f64| (r * vol, r * vol);
     match w {
@@ -122,8 +212,15 @@ pub fn wall_work_h(w: WallMat, vol: f64, thick_m: f64, side_m: f64, iron: bool, 
             h
         }
         WallMat::Stone if iron => {
-            let faces = if thick_m > 0.0 { 2.0 * vol / thick_m } else { 0.0 };
-            add(add((0.0, 0.0), bh::quarry(Stone::Limestone, vol)), bh::dress_stone(Stone::Limestone, faces))
+            let faces = if thick_m > 0.0 {
+                2.0 * vol / thick_m
+            } else {
+                0.0
+            };
+            add(
+                add((0.0, 0.0), bh::quarry(Stone::Limestone, vol)),
+                bh::dress_stone(Stone::Limestone, faces),
+            )
         }
         WallMat::Log if thick_m > 0.0 && side_m > 0.0 => {
             let one_m3 = math::PI * thick_m * thick_m / 4.0 * side_m;
@@ -203,7 +300,10 @@ impl Built for EnvironBuilt {
         dropped.sort();
         dropped.dedup();
         let front = pareto(&vs);
-        let mut keys: Vec<PropKey> = front.iter().filter_map(|v| PropKey::new(&v.key).ok()).collect();
+        let mut keys: Vec<PropKey> = front
+            .iter()
+            .filter_map(|v| PropKey::new(&v.key).ok())
+            .collect();
         keys.sort();
         match front.len() {
             0 => BuiltResult::none(Vec::new(), false, dropped),
@@ -211,11 +311,24 @@ impl Built for EnvironBuilt {
             _ => {
                 let by_labour = facts.econ.as_ref().and_then(|e| e.free_h).is_some();
                 let best = front.iter().min_by(|a, b| {
-                    let lab = if by_labour { a.hours.lo.total_cmp(&b.hours.lo) } else { std::cmp::Ordering::Equal };
-                    lab.then(wood_hi(a).total_cmp(&wood_hi(b))).then(a.key.cmp(&b.key))
+                    let lab = if by_labour {
+                        a.hours.lo.total_cmp(&b.hours.lo)
+                    } else {
+                        std::cmp::Ordering::Equal
+                    };
+                    lab.then(wood_hi(a).total_cmp(&wood_hi(b)))
+                        .then(a.key.cmp(&b.key))
                 });
                 // the contract keeps 'tie' for an undecided choice (no spec): a broken tie is a decision, logged
-                drop(&mut dropped, "built.choice", if by_labour { "tie_broken_by_labour" } else { "tie_broken_by_wood" });
+                drop(
+                    &mut dropped,
+                    "built.choice",
+                    if by_labour {
+                        "tie_broken_by_labour"
+                    } else {
+                        "tie_broken_by_wood"
+                    },
+                );
                 dropped.sort();
                 match best {
                     Some(b) => result_of(b, keys, false, dropped),

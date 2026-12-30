@@ -479,8 +479,8 @@ impl WeatherEngine {
     }
 
     /// \[NEW\] The hottest (coldest) spell of `days` weather days that a point has once in `years` years: the normal of
-    /// the season at its end, and beside it as much of the anomaly as that many spells of the season reach once.
-    /// Storms and rain are left out: they cool the hot end.
+    /// the season at its end, and beside it as much of the anomaly and of the warm (cold) side of the storms as that many
+    /// spells of the season reach once. Rain is left out: it cools the hot end.
     pub fn spell(&self, p: WeatherPoint, end: SpellEnd, days: f64, years: f64) -> SkyResult<Spell> {
         /// Points of the year at which the normal is asked.
         const STEPS: u32 = 48;
@@ -491,12 +491,15 @@ impl WeatherEngine {
         };
         let long = within(days, 1.0, 1.0e6, "days")? * f64::from(self.cal.day_h);
         let years = within(years, 0.0, 1.0e6, "years")?;
-        let normal = (0..STEPS)
+        let (normal, peak_h) = (0..STEPS)
             .map(|k| {
                 let t = self.cal.year_h * f64::from(k) / f64::from(STEPS);
-                self.norm_mean(&s, t, t + long)
+                (sign * self.norm_mean(&s, t, t + long), t)
             })
-            .fold(f64::NEG_INFINITY, |a, t| a.max(sign * t));
+            .fold(
+                (f64::NEG_INFINITY, 0.0),
+                |a, x| if x.0 > a.0 { x } else { a },
+            );
         // A day of many earthly days is a season of its own.
         let slow = match self.cal.solar_h {
             Some(sh) if !self.cal.fast_day => s.a_slow * sinc(PI * long / sh).abs(),
@@ -507,8 +510,11 @@ impl WeatherEngine {
             + 1.25 * 1.25 * self.f_block.variance_of_mean(long);
         // A quarter of the year is its season.
         let spells = (0.25 * self.cal.year_h * years / long).max(2.0);
-        let off = (math::norm_inv(1.0 - 1.0 / spells) * math::sqrt(var)).min(ANOMALY_BOUND);
-        let mean_k = (sign * (normal + slow + s.sigma_t * off)).max(s.t_floor_k);
+        let once = math::norm_inv(1.0 - 1.0 / spells);
+        let off = s.sigma_t * (once * math::sqrt(var)).min(ANOMALY_BOUND);
+        // The two have nothing to do with each other, so their squares add.
+        let off = math::hypot(off, once * self.storm_sd_k(&s, peak_h, long));
+        let mean_k = (sign * (normal + slow + off)).max(s.t_floor_k);
         Ok(Spell {
             mean_c: fin(mean_k, "spell")? - 273.15,
             swing_k: if self.cal.fast_day && !self.cal.locked {
@@ -520,6 +526,36 @@ impl WeatherEngine {
             wind_m_s: math::hypot(s.u, s.v),
             pressure_hpa: s.p_s_hpa,
         })
+    }
+
+    /// \[NEW\] How far the warmth and the cold that storms bring move the mean of `long` hours at a site, the standard
+    /// deviation in the quarter of the first year around `peak_h`, K.
+    fn storm_sd_k(&self, s: &Site, peak_h: f64, long: f64) -> f64 {
+        /// Spans asked, and the most samples in each.
+        const SPANS: u32 = 32;
+        const EACH: f64 = 4.0;
+        let season = 0.25 * self.cal.year_h;
+        let each = (long / self.cal.sample_h).floor().clamp(1.0, EACH) as u32;
+        let means: Vec<f64> = (0..SPANS)
+            .map(|i| {
+                let from = peak_h + season * (f64::from(i) / f64::from(SPANS) - 0.5);
+                let sum: f64 = (0..each)
+                    .map(|j| {
+                        let t = from + long * (f64::from(j) + 0.5) / f64::from(each);
+                        let act = self.active_sample((t / self.cal.sample_h).floor() as i64);
+                        let pairs: Vec<_> = (act.iter())
+                            .map(|(a, born, k)| (a.clone(), &born[*k]))
+                            .collect();
+                        storms::effect(&pairs, s.x, s.east, s.north).d_t
+                    })
+                    .sum();
+                sum / f64::from(each)
+            })
+            .collect();
+        let mean = means.iter().sum::<f64>() / f64::from(SPANS);
+        math::sqrt(
+            means.iter().map(|m| (m - mean) * (m - mean)).sum::<f64>() / f64::from(SPANS - 1),
+        )
     }
 
     /// n x n grid of day() around a centre; nodes equal day() exactly.

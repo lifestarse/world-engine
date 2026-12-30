@@ -58,7 +58,7 @@ use we_contracts::control::{EntityRef, FeltItem, Handle, OutcomeView};
 use we_contracts::effect::{Effect, FactRef, KnowSource, Taken, ThingSpec};
 use we_contracts::items::{Item, ItemAt};
 use we_contracts::keys::{ClassId, FactId, SpecKey, StateKey, VerbKey};
-use we_contracts::lump::{Lump, Rot, Sink};
+use we_contracts::lump::{Rot, Sink};
 use we_contracts::makeup;
 use we_contracts::scales::{
     Band4, FeltKind, ItemKind, ItemSize, ItemState, MemorySource, NeedKey, PlaceSlot, RefuseReason,
@@ -671,6 +671,15 @@ impl<S: EventStore> Engine<S> {
         })
     }
 
+    /// Who tamed an animal a little has it at the place where he is.
+    fn stays_with(&mut self, id: we_core::id::CreatureId, by: ActorId, at: Instant) {
+        let place = we_sim::agents::actor_at(&self.st, by, at);
+        let who = by.person().and_then(|p| self.st.people.get(p));
+        if let (Some(place), Some(site)) = (place, who.map(|p| p.core.site)) {
+            self.takes_to(id, site, place);
+        }
+    }
+
     /// Animals that died by an act lie down as matter at the place the family names, else where the actor stands,
     /// else in the open country of his settlement.
     fn lay_fallen(&mut self, row: &Row) {
@@ -918,15 +927,13 @@ impl<S: EventStore> Engine<S> {
             );
             return;
         };
-        let eaten_as = we_acts_material::land::food_key(spec.as_str());
         let foods = &we_acts_material::food::data().foods;
-        let kind = if eaten_as.is_some() || foods.contains_key(spec.as_str()) {
+        let kind = if foods.contains_key(spec.as_str()) {
             ItemKind::Food
         } else {
             we_sim::gear::spec(spec.as_str()).map_or(ItemKind::Misc, we_sim::gear::item_kind)
         };
         let own = makeup::of(spec.as_str()).is_some();
-        let made_as = eaten_as.filter(|k| !own && makeup::of(k).is_some());
         for key in m.notes.keys() {
             self.gap(
                 "world.acts.residue",
@@ -936,7 +943,7 @@ impl<S: EventStore> Engine<S> {
         let mut marks: BTreeSet<String> = BTreeSet::new();
         for tag in &m.tags {
             match tag.strip_prefix("mark:") {
-                Some(mark) if own || made_as.is_some() => {
+                Some(mark) if own => {
                     marks.insert(mark.to_string());
                 }
                 _ => self.gap(
@@ -992,7 +999,7 @@ impl<S: EventStore> Engine<S> {
                 .filter(|i| !before.contains(i))
                 .collect();
             if let [id] = new.as_slice() {
-                self.give_matter(*id, made_as, &marks, at);
+                self.mark_made(*id, &marks);
             }
             if let (None, [id]) = (known, new.as_slice()) {
                 // No reference size for the spec: sized by the mass class of a hand thing.
@@ -1003,25 +1010,11 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// The matter of a thing just made that its birth could not give, when it was made of nothing named or of things
-    /// without a matter of their own (`made_as`: the row of the make-up table it is made of), and the marks of its
-    /// making.
-    fn give_matter(
-        &mut self,
-        id: ItemId,
-        made_as: Option<&str>,
-        marks: &BTreeSet<String>,
-        at: Instant,
-    ) {
+    /// The marks of its making on a thing just made.
+    fn mark_made(&mut self, id: ItemId, marks: &BTreeSet<String>) {
         let Some(it) = self.st.items.get_mut(id) else {
             return;
         };
-        if let Some(key) = made_as.filter(|_| it.lump.is_none()) {
-            if let Some(lump) = Lump::of_spec(key, it.mass_kg, None, at) {
-                self.st.matter_out.came(Sink::Made, &lump.stuff);
-                it.set_lump(lump);
-            }
-        }
         if marks.is_empty() {
             return;
         }
@@ -1793,6 +1786,22 @@ impl<S: EventStore> Engine<S> {
                     ),
                 },
                 MatEffect::Fallen { .. } => self.lay_fallen(row),
+                // Its record in the land store has it already; the row and the place in the world follow.
+                MatEffect::Creature {
+                    id: TargetRef::Actor(ActorId::Creature(id)),
+                    key,
+                    ..
+                } => self.beast_told(*id, key, at),
+                MatEffect::Creature { .. } => self.gap("world.acts.residue", unrouted(&row.effect)),
+                MatEffect::Num {
+                    entity: TargetRef::Actor(ActorId::Creature(id)),
+                    key,
+                    ..
+                } => {
+                    if key == "tame" {
+                        self.stays_with(*id, row.actor, at);
+                    }
+                }
                 // Lowered with the act; one that lands later goes the same way.
                 MatEffect::Put { thing, to } => {
                     let moved = [ActEffect::MoveEntity {
@@ -1863,7 +1872,6 @@ impl<S: EventStore> Engine<S> {
                 | MatEffect::Wound { .. }
                 | MatEffect::State { .. }
                 | MatEffect::Trace { .. }
-                | MatEffect::Creature { .. }
                 | MatEffect::Event { .. }
                 | MatEffect::Perceived { .. }
                 | MatEffect::Port(_)

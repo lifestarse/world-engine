@@ -116,6 +116,8 @@ fn ankle_depth_is_land_with_wet_feet_and_posture_works() {
             heat_loss: 1.0,
             endurance: 0.0,
             p_rel: 1.0,
+            shift_c: 0.0,
+            shell: we_checks::cold::Shell::default(),
         };
         step_thermal(&mut st, &mut cl, &phys, 600.0, &inp, &p);
         st.core_c

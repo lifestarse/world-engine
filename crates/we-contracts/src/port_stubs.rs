@@ -331,6 +331,7 @@ fn human() -> SpeciesProfile {
         p_min_bar: 0.5,
         p_max_bar: 3.0,
         mass_kg: 65.0,
+        coat_clo: 0.0,
         sex_system: SexSystem::Two,
         manipulator: 0.9,
         tech_cap: 16,

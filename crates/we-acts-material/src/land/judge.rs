@@ -81,11 +81,7 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
     }
     let mut owner = None;
     let crop_kind: Option<String> = match &patient {
-        LaRef::Plot(p) => store
-            .plots
-            .get(p)
-            .and_then(|x| x.crop.clone())
-            .and_then(|k| d.crops.crops.get(&k).map(|c| c.kind.clone())),
+        LaRef::Plot(p) => store.plots.get(p).and_then(|x| Some(x.crop_row()?.kind)),
         _ => None,
     };
     // tool
@@ -108,8 +104,8 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
                 i.tags().contains(&m.tag)
                     && (m.tag != "seed"
                         || m.how.as_ref().is_none_or(|how| {
-                            i.crop_id()
-                                .and_then(|cr| d.crops.crops.get(&cr))
+                            (i.crop.as_ref())
+                                .and_then(|cr| f.crops.get(cr))
                                 .is_some_and(|cr| &cr.how == how)
                         }))
             });
@@ -140,9 +136,7 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
         Some("trees") if pl.trees == 0 => return Err(refuse("no_trees")),
         Some("grass") => {
             let g = &d.forage.grass;
-            if (!pl.biome.as_ref().is_some_and(|b| g.biomes.contains(b)) && !pl.grass)
-                || pl.t_c < g.t_min
-            {
+            if !pl.grass || pl.t_c < g.t_min {
                 return Err(refuse("no_grass"));
             }
         }
@@ -212,7 +206,7 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
                 let seed_crop = material
                     .as_ref()
                     .and_then(|m| f.item(m))
-                    .and_then(LaItem::crop_id);
+                    .and_then(|i| i.crop.clone());
                 if plot.sown >= 0.999 {
                     return Err(refuse("already_sown"));
                 }
@@ -256,7 +250,9 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
             if n.tamable == Some(true) && kind.tame_sessions().is_none() {
                 return Err(refuse("not_tamable"));
             }
-            if n.lactating == Some(true) && (!cr.lactating || kind.milk_kg_day(cr.kg) <= 0.0) {
+            // A tame one gives what is in her udder, and pulls while she has the flesh for it.
+            let milk = rec.body.as_ref().map_or(cr.lactating, |b| b.udder_kg > 0.0);
+            if n.lactating == Some(true) && (!milk || kind.milk_kg_day(cr.kg) <= 0.0) {
                 return Err(refuse("not_lactating"));
             }
             if n.wool == Some(true) {
@@ -273,6 +269,9 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
             }
             if n.draft == Some(true) && !kind.draft() {
                 return Err(refuse("not_draft"));
+            }
+            if c.op == "harness" && rec.body.as_ref().is_some_and(HerdBody::weak) {
+                return Err(refuse("too_weak"));
             }
             if n.harnessed == Some(false) && rec.harnessed {
                 return Err(refuse("already_harnessed"));

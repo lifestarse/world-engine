@@ -111,8 +111,16 @@ pub fn decay(store: &mut LandStore, now_h: f64) {
     store.traces.retain(|_, v| !v.is_empty());
 }
 
+/// Share of the grass and the sprouts on a spot that one foot on it kills \[A\]: half of a sward is gone after some thirty
+/// passes (Cole 1995).
+const FOOT_KILLS: f64 = 0.02;
+
 /// grow_plot for one day: the ground and all that grows on it, then the age of the crop.
 pub fn grow_plot(p: &mut Plot, w: &DayWeather) {
+    if p.trodden > 0.0 {
+        p.ground
+            .pull(1.0 - we_core::math::exp(-FOOT_KILLS * p.trodden));
+    }
     p.snow = w.snow;
     let crop = p.crop_row().filter(|_| p.sown > 0.0);
     let day = GroundDay {
@@ -128,7 +136,8 @@ pub fn grow_plot(p: &mut Plot, w: &DayWeather) {
         tilled: p.tilled,
     };
     let ripe = p.ripe;
-    p.ground.day(&day, crop.map(|crop| Standing { crop, ripe }));
+    p.ground
+        .day(&day, crop.as_ref().map(|crop| Standing { crop, ripe }));
     let Some(crop) = crop else {
         p.tilled = (p.tilled - data().crops.soil.revert_per_day).max(0.0);
         return;
@@ -145,7 +154,12 @@ pub fn grow_plot(p: &mut Plot, w: &DayWeather) {
 /// flail, else weeding, else hoeing and sowing `sow` (None = nothing would ripen now, or the ground is frozen). Gives the
 /// grain brought in, kg, and the seconds that were left over. The seed of the next crop is kept back from it, and only what was kept (`Plot::seed_kg`) is
 /// sown. Straw and chaff stay on the field.
-pub fn work_plot(p: &mut Plot, seconds: f64, sow: Option<&str>, day: i64) -> (f64, f64) {
+pub fn work_plot(
+    p: &mut Plot,
+    seconds: f64,
+    sow: Option<(&str, &data::Crop)>,
+    day: i64,
+) -> (f64, f64) {
     /// Fewer weeds than this nobody goes out for \[unverified\].
     const WEEDS_MIN: f64 = 0.2;
     let d = data();
@@ -176,7 +190,7 @@ pub fn work_plot(p: &mut Plot, seconds: f64, sow: Option<&str>, day: i64) -> (f6
         }
         return (grain, left);
     }
-    let Some((id, crop)) = sow.and_then(|c| d.crops.crops.get_key_value(c)) else {
+    let Some((id, crop)) = sow else {
         return (grain, left);
     };
     let has = p.seed_kg.get(id).copied().unwrap_or(0.0);
@@ -194,10 +208,10 @@ pub fn work_plot(p: &mut Plot, seconds: f64, sow: Option<&str>, day: i64) -> (f6
         let kg = has.min(crop.seed_kg_m2 * area);
         p.seed_kg.remove(id);
         if has > kg {
-            p.seed_kg.insert(id.clone(), has - kg);
+            p.seed_kg.insert(id.to_string(), has - kg);
         }
         p.ground.sow(crop, kg / area, 1.0);
-        p.crop = Some(id.clone());
+        (p.crop, p.row) = (Some(id.to_string()), Some(crop.clone()));
         (p.sown, p.sown_day) = (1.0, Some(day));
         p.density = kg / (crop.seed_kg_m2 * area);
     }
@@ -252,6 +266,7 @@ pub fn far_days<'a>(
                 }
             }
         }
+        super::herd::herd_day(store, day);
         settle_strikes(store, day);
         store.last_day = Some(day);
     }
@@ -355,6 +370,7 @@ pub fn daily(
             grow_plot(plot, w);
         }
     }
+    super::herd::herd_day(store, day);
     let ids: Vec<u64> = store.traps.keys().copied().collect();
     for id in ids {
         let place = store.traps[&id].place.clone();
@@ -426,7 +442,7 @@ fn strike_plot(p: &mut Plot, harm: &GroundHarm, share: f64) {
     match harm {
         GroundHarm::Burnt => {
             // A ripe root lies in the ground under the fire; everything else is gone.
-            let roots = p.ripe && crop.is_some_and(|c| c.kind == "root");
+            let roots = p.ripe && crop.as_ref().is_some_and(|c| c.kind == "root");
             p.ground.burn(roots, share);
             if !roots && share >= 1.0 {
                 p.clear_crop();
@@ -586,10 +602,10 @@ mod tests {
     }
 
     fn sown() -> Plot {
-        let crop = data().crops.crops.keys().next().unwrap().clone();
         Plot {
             tilled: 1.0,
-            crop: Some(crop),
+            crop: Some("wheat".into()),
+            row: data::Crop::given("wheat"),
             sown: 1.0,
             ..Plot::default()
         }
@@ -719,8 +735,9 @@ mod tests {
             last_day: Some(5),
             ..LandStore::default()
         };
-        let grown = gdd / data().crops.crops[crop].gdd;
-        s.plots.insert(at(3), Plot::standing(crop, grown));
+        let row = data::Crop::given(crop).unwrap();
+        s.plots
+            .insert(at(3), Plot::standing(crop, &row, gdd / row.gdd));
         s
     }
 
@@ -766,6 +783,7 @@ mod tests {
         for _ in 0..2 {
             let p = s.plots.get_mut(&at(3)).unwrap();
             (p.crop, p.sown, p.gdd, p.ripe) = (Some("wheat".into()), 1.0, 1250.0, true);
+            p.row = data::Crop::given("wheat");
             s.strike(strike(5, GroundHarm::Burnt));
             let p = &s.plots[&at(3)];
             assert_eq!(
@@ -838,6 +856,8 @@ mod tests {
                 1,
                 Lot {
                     crop: "wheat".into(),
+                    good: "grain".into(),
+                    straw: 1.3,
                     grain_kg: 10.0,
                     place: at(3),
                     owner: None,

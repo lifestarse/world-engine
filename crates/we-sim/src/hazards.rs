@@ -1744,7 +1744,7 @@ fn things_hit(
 ) -> Vec<SimEvent> {
     use hz::HazardCause as C;
     let to = match d.cause {
-        C::HouseFire | C::Lightning | C::Wildfire => None,
+        _ if burns(d.cause) => None,
         C::Flood | C::Tsunami => Some(ItemState::Wet),
         _ if d.level >= 4 => Some(ItemState::Broken),
         _ => return Vec::new(),
@@ -1897,6 +1897,62 @@ fn open_repair(
     if d.level >= hz::DISPLACE_LEVEL {
         r.opened = None;
     }
+    let left = r.left;
+    crate::fabric::broken(st, building, left, burns(d.cause));
+}
+
+/// Whether what this hazard breaks goes up in flames.
+fn burns(cause: hz::HazardCause) -> bool {
+    use hz::HazardCause as C;
+    matches!(cause, C::HouseFire | C::Lightning | C::Wildfire)
+}
+
+/// \[NEW\] A home that nobody mended falls: all that is left of it lies in the yard, and who lived there has lost it. The
+/// wind does it that a sound house stands \[A\].
+pub(crate) fn rotten_falls(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    home: PlaceId,
+    day: LocalDay,
+    at: Instant,
+) -> Vec<SimEvent> {
+    let ours: Vec<PersonId> = (st.people.iter())
+        .filter(|(_, p)| p.core.alive && p.is_at(site) && home_on(st.seed, p, at) == Some(home))
+        .map(|(id, _)| id)
+        .collect();
+    if ours.is_empty() {
+        crate::fabric::fall_in(st, home);
+        return Vec::new();
+    }
+    let cause = hz::HazardCause::Storm;
+    let damage = hz::PlaceDamage {
+        level: 4,
+        cause,
+        day: day.0,
+    };
+    let Some(s) = st.sites.get_mut(site) else {
+        return Vec::new();
+    };
+    s.hazards.damage.insert(home, damage);
+    let event = format!("rotten.d{}.{home}", day.0);
+    let lost = hz::Displaced {
+        day: day.0,
+        cause,
+        home: Some(home),
+    };
+    let mut fx = vec![WorldEffect::PlaceDamaged {
+        event: event.clone(),
+        place: home,
+        damage,
+    }];
+    fx.extend(ours.into_iter().map(|id| WorldEffect::Displaced {
+        event: event.clone(),
+        person: id,
+        displaced: lost,
+        inside: false,
+    }));
+    apply_world_effects(st, or, site, day, at, &fx)
 }
 
 /// The address of the people whose home is `building` just before `at`.

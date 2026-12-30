@@ -1,0 +1,115 @@
+//! \[NEW\] What a house is made of, in kg, and how fast it goes: the timber, straw, earth and stone in its walls and its
+//! roof, by the sizes of the dwelling physics and the life of each part.
+
+use super::*;
+use crate::dwelling::Build;
+use std::collections::BTreeMap;
+
+/// The matters a house takes out of the ground around it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HousePart {
+    Wood,
+    Straw,
+    Earth,
+    Rock,
+}
+
+/// So much of a matter in a house, and the share of it that rots, washes off or crumbles in a year of the Earth.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HousePartKg {
+    pub kg: f64,
+    pub rots_y: f64,
+}
+
+/// Rafters and laths under a square metre of a light roof and of one that carries earth, tiles or stones, kg \[A\].
+const RAFTERS_KG_M2: f64 = 25.0;
+const RAFTERS_HEAVY_KG_M2: f64 = 45.0;
+/// Trodden or daubed earth and stone laid in a wall, kg/m3 \[A\]; adobe and brick have their rows in the table.
+const DAUB_RHO: f64 = 1500.0;
+const SOD_RHO: f64 = 1300.0;
+const STONE_WALL_RHO: f64 = 2300.0;
+/// Straw in a m3 of daub and of adobe, kg \[A\].
+const DAUB_STRAW: f64 = 20.0;
+/// Part of a wattle wall that is wood \[A\].
+const WATTLE_WOOD: f64 = 0.2;
+
+/// Floor of a dwelling and the side of a square house as large, m2 and m.
+pub(super) fn house_size(b: &Build) -> (f64, f64) {
+    let one = |k: AreaKey| b.area(k).unwrap_or(0.0);
+    let more = one(AreaKey::Room) * f64::from(b.living_rooms.saturating_sub(1));
+    let floor = one(AreaKey::Room) + one(AreaKey::Kitchen) + one(AreaKey::Hall) + more;
+    (floor, math::sqrt(floor.max(ROOM_MIN_M2)))
+}
+
+/// The matter of a whole house. Bricks and tiles are earth, concrete and metal are rock; what it took to burn or smelt
+/// them is left out \[OPEN\].
+pub fn house_matter(b: &Build) -> BTreeMap<HousePart, HousePartKg> {
+    use HousePart::{Earth, Rock, Straw, Wood};
+    let (floor, side) = house_size(b);
+    let wall_m3 = 4.0 * side * b.ceiling_m * b.walls.thickness_m;
+    let roof_m2 = floor / math::cos(math::to_rad(b.roof.pitch_deg)).max(0.1);
+    let rho = |row: &str, or: f64| materials::mid(materials::table(), row, "rho").unwrap_or(or);
+    let timber_y = part_life_y("wood", Exposure::Sheltered).map_or(ORGANIC_ROOF_LIFE_Y, |l| l.0);
+    // The eaves keep the rain off a log wall \[A\]; in the open it would last a few years.
+    let log_y = timber_y;
+    let walls: Vec<(HousePart, f64, f64)> = match b.walls.material {
+        WallMat::Log => vec![(Wood, rho("log", LOG_WALL_RHO), log_y)],
+        WallMat::Wattle => vec![
+            (Wood, WATTLE_WOOD * LOG_WALL_RHO, WATTLE_LIFE_Y),
+            (Earth, (1.0 - WATTLE_WOOD) * DAUB_RHO, WATTLE_LIFE_Y),
+            (Straw, DAUB_STRAW, WATTLE_LIFE_Y),
+        ],
+        WallMat::Adobe => vec![
+            (Earth, rho("adobe", DAUB_RHO), EARTH_LIFE_Y),
+            (Straw, DAUB_STRAW, EARTH_LIFE_Y),
+        ],
+        WallMat::Turf => vec![(Earth, SOD_RHO, EARTH_LIFE_Y)],
+        WallMat::Brick => vec![(Earth, rho("brick", DAUB_RHO), MASONRY_LIFE_Y)],
+        WallMat::Stone | WallMat::Concrete => vec![(Rock, STONE_WALL_RHO, MASONRY_LIFE_Y)],
+    };
+    // Kg on a square metre of roof \[A\].
+    let (light, heavy) = (
+        (Wood, RAFTERS_KG_M2, timber_y),
+        (Wood, RAFTERS_HEAVY_KG_M2, timber_y),
+    );
+    let roof: Vec<(HousePart, f64, f64)> = match b.roof.material {
+        RoofMat::Thatch => vec![light, (Straw, 35.0, ORGANIC_ROOF_LIFE_Y)],
+        RoofMat::Bark | RoofMat::Shingles => vec![light, (Wood, 18.0, ORGANIC_ROOF_LIFE_Y)],
+        RoofMat::Tiles => vec![heavy, (Earth, 60.0, MASONRY_LIFE_Y)],
+        RoofMat::Turf | RoofMat::Earth => vec![heavy, (Earth, 200.0, EARTH_LIFE_Y)],
+        RoofMat::Metal => vec![light, (Rock, 8.0, MASONRY_LIFE_Y)],
+        RoofMat::Concrete => vec![(Rock, 450.0, MASONRY_LIFE_Y)],
+    };
+    let mut out: BTreeMap<HousePart, HousePartKg> = BTreeMap::new();
+    let all = (walls.into_iter().map(|(p, kg, y)| (p, kg * wall_m3, y)))
+        .chain(roof.into_iter().map(|(p, kg, y)| (p, kg * roof_m2, y)));
+    for (part, kg, life_y) in all {
+        let row = out.entry(part).or_default();
+        // Of a sum goes as much as of its members.
+        row.rots_y = (row.rots_y * row.kg + kg / life_y) / (row.kg + kg);
+        row.kg += kg;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_house_is_tons_of_what_lies_around() {
+        let cold = DwellingClimate {
+            t_mean_c: Some(5.0),
+            t_cold_c: Some(-12.0),
+            precip_mm: Some(700.0),
+            biome: Some(we_planet::Biome::TemperateForest),
+            slope_deg: None,
+        };
+        let b = build_dwelling(HousingClass::House, TechTier::Medieval, &cold, 5, None, 1.7);
+        let m = house_matter(&b);
+        let wood = m[&HousePart::Wood];
+        assert!((2_000.0..40_000.0).contains(&wood.kg), "{wood:?}");
+        assert!((0.005..0.1).contains(&wood.rots_y), "{wood:?}");
+    }
+}

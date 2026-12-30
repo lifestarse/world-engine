@@ -25,9 +25,6 @@ use we_core::scale::SkillId;
 use we_core::time::{LocalDay, STD_DAY_MINUTES};
 use we_core::units::Money;
 
-/// The least number of meals a local day.
-pub const MEALS_PER_DAY: u32 = 3;
-
 /// \[NEW\] Local minutes, counted from the start of a local day of `day_min` minutes, at which `n` meals fall.
 pub fn meal_minutes(n: u32, day_min: i64) -> Vec<i64> {
     let (first, noon, last) = (
@@ -316,7 +313,7 @@ mod tests {
                         works: true,
                         pays_rent: true,
                         shop: SHOP,
-                        eaten: MEALS_PER_DAY,
+                        eaten: 3,
                         missed: 0,
                         cfg: &cfg,
                     };

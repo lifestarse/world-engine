@@ -126,6 +126,7 @@ fn species() -> SpeciesProfile {
         p_min_bar: 0.8,
         p_max_bar: 40.0,
         mass_kg: 212.5,
+        coat_clo: 0.0,
         sex_system: SexSystem::Three,
         manipulator: 0.35,
         tech_cap: 5,

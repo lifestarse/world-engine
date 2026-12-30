@@ -377,10 +377,8 @@ pub(super) fn open_ctx<'a>(
         day: lt.day,
         cal,
         prices,
-        meal_kcal: st.people.get(pid).map_or(
-            we_contracts::larder::market().meal_kcal,
-            crate::larder::meal_of,
-        ),
+        meal_kcal: (st.people.get(pid))
+            .map_or_else(we_body::needs::plate_kcal, crate::larder::meal_of),
     }
 }
 

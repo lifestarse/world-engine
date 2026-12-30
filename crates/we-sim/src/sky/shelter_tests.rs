@@ -28,7 +28,13 @@ impl WeatherOracle for Unknown {
 fn clothing_follows_the_air_and_the_effort() {
     let mut last = f64::INFINITY;
     for t in [-40.0, -10.0, 0.0, 10.0, 14.0, 21.0, 28.0, 33.0, 40.0] {
-        let clo = dress_clo(t, 1.0, INDOOR_WIND_M_S, 1.0);
+        let clo = dress_clo(
+            &we_checks::cold::Shell::default(),
+            t,
+            1.0,
+            INDOOR_WIND_M_S,
+            1.0,
+        );
         assert!((0.0..=CLO_MAX).contains(&clo), "{t}: {clo}");
         assert!(
             clo <= last,
@@ -36,35 +42,62 @@ fn clothing_follows_the_air_and_the_effort() {
         );
         last = clo;
     }
-    assert_eq!(dress_clo(40.0, 1.0, 0.1, 1.0), 0.0);
-    assert_eq!(dress_clo(-60.0, 1.0, 0.1, 1.0), CLO_MAX);
+    assert_eq!(
+        dress_clo(&we_checks::cold::Shell::default(), 40.0, 1.0, 0.1, 1.0),
+        0.0
+    );
+    assert_eq!(
+        dress_clo(&we_checks::cold::Shell::default(), -60.0, 1.0, 0.1, 1.0),
+        CLO_MAX
+    );
     // DECISIONS.md 21: clothing is the body model's own thermoneutral clothing (s06 3.9 cold
     // kernel), not ISO 7730 comfort clothing (about 1.4 clo at 21 C and 2.6-3.0 clo at 14 C at
     // rest, which makes the s06 body sweat 1.3-5.9 l a day: `sheltered_day_tests`). In that
     // balance a resting body needs nothing at 21 C still air, and
     // ((37 - 14) / (58.2 * 1.3) - 0.09 - 1 / (3.1 + 4.7)) / 0.155 = 0.5535 clo by the hearth.
-    assert_eq!(dress_clo(21.0, 1.0, INDOOR_WIND_M_S, 1.0), 0.0);
-    let room = dress_clo(HEARTH_C, 1.0, INDOOR_WIND_M_S, 1.0);
+    assert_eq!(
+        dress_clo(
+            &we_checks::cold::Shell::default(),
+            21.0,
+            1.0,
+            INDOOR_WIND_M_S,
+            1.0
+        ),
+        0.0
+    );
+    let room = dress_clo(
+        &we_checks::cold::Shell::default(),
+        HEARTH_C,
+        1.0,
+        INDOOR_WIND_M_S,
+        1.0,
+    );
     assert!(
         (room - 0.553_462).abs() < 1e-5,
         "by the hearth at rest: {room}"
     );
     assert!(
-        dress_clo(5.0, 4.0, 0.1, 1.0) < dress_clo(5.0, 1.0, 0.1, 1.0),
+        dress_clo(&we_checks::cold::Shell::default(), 5.0, 4.0, 0.1, 1.0)
+            < dress_clo(&we_checks::cold::Shell::default(), 5.0, 1.0, 0.1, 1.0),
         "hard work needs less clothing"
     );
     assert!(
-        dress_clo(5.0, 1.0, 8.0, 1.0) > dress_clo(5.0, 1.0, 0.1, 1.0),
+        dress_clo(&we_checks::cold::Shell::default(), 5.0, 1.0, 8.0, 1.0)
+            > dress_clo(&we_checks::cold::Shell::default(), 5.0, 1.0, 0.1, 1.0),
         "wind needs more clothing"
     );
-    assert_eq!(dress_clo(f64::NAN, 1.0, 0.0, 1.0), 0.0);
+    assert_eq!(
+        dress_clo(&we_checks::cold::Shell::default(), f64::NAN, 1.0, 0.0, 1.0),
+        0.0
+    );
 }
 
 /// The air of the place: a thin one carries less heat off, so the same frost needs less clothing.
 #[test]
 fn clothing_follows_the_pressure_of_the_place() {
     for wind in [INDOOR_WIND_M_S, 5.0] {
-        let [thin, sea, dense] = [0.3, 1.0, 3.0].map(|p_rel| dress_clo(5.0, 1.0, wind, p_rel));
+        let [thin, sea, dense] = [0.3, 1.0, 3.0]
+            .map(|p_rel| dress_clo(&we_checks::cold::Shell::default(), 5.0, 1.0, wind, p_rel));
         // In still air the floor of the convection law holds, which does not follow the pressure.
         let still = wind == INDOOR_WIND_M_S;
         assert!(

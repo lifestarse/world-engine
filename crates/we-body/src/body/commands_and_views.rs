@@ -733,6 +733,12 @@ impl Body {
         w / bsa_m2(&self.phys).max(1e-9)
     }
 
+    /// \[NEW\] What this body has against the cold (`Reserves::shell`).
+    pub fn shell(&self) -> we_checks::cold::Shell {
+        let coat = self.profile.pop.coat_clo;
+        self.needs.reserves.shell(bsa_m2(&self.phys), coat)
+    }
+
     /// \[NEW\] Energy a calm step of `minutes` world minutes with `act` spends, kcal: the reserves'
     /// `spend_kcal` at the MET the body takes for the step (`act.met`, 1 asleep or unconscious, the
     /// swim MET in deep water) plus the life subsystem's extra demand. A ration of this much plus

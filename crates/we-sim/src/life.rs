@@ -29,11 +29,13 @@ pub const MAX_HUMAN_AGE_Y: f64 = 120.0;
 /// The oldest kin a new household has, human years: older than that is no longer alive (we-world `HH_MAX_AGE`).
 const KIN_MAX_Y: f64 = 85.0;
 
-/// Mass, warm limit and cold limit of the template, the unit of `mass_k`, `heat_shift_c` and `heat_ends`.
-static TEMPLATE: LazyLock<(f64, f64, f64)> = LazyLock::new(|| {
+/// Mass and warm limit of the template, the unit of `mass_k` and `heat_shift_c`.
+static TEMPLATE: LazyLock<(f64, f64)> = LazyLock::new(|| {
     let h = human_profile();
-    (h.mass_kg, h.t_max_c, h.t_min_c)
+    (h.mass_kg, h.t_max_c)
 });
+/// \[NEW\] Air in which a bare human at rest begins to feel cold, C.
+const BARE_COLD_C: f64 = 28.0;
 
 /// \[NEW\] How the species of a person differs from the human tables of this crate.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -46,6 +48,8 @@ pub struct PersonKind {
     pub heat_shift_c: f64,
     /// \[NEW\] The two ends of what the species lives in (`PopulationParams::shift_at`); None = the template.
     pub heat_ends: Option<HeatEnds>,
+    /// \[NEW\] What the fur of the species keeps off, clo.
+    pub coat_clo: f64,
     /// Every body of the species bears (Hermaphrodite, Unisex, Swarm, Colony).
     pub one_sex: bool,
     /// \[NEW\] The people make fire: their homes can have a hearth.
@@ -59,6 +63,7 @@ impl PersonKind {
             mass_k: 1.0,
             heat_shift_c: 0.0,
             heat_ends: None,
+            coat_clo: 0.0,
             one_sex: false,
             fire: true,
         }
@@ -73,10 +78,11 @@ impl PersonKind {
             mass_k: p.mass_kg / TEMPLATE.0,
             heat_shift_c: (p.t_max_c - TEMPLATE.1).max(0.0),
             heat_ends: Some(HeatEnds {
-                cold_c: p.t_min_c,
-                cold_shift_c: p.t_min_c - TEMPLATE.2,
+                cold_c: BARE_COLD_C,
+                cold_shift_c: 0.0,
                 warm_c: p.t_max_c,
             }),
+            coat_clo: p.coat_clo,
             one_sex: profile_sexes(p).len() == 1,
             fire: p.fire && p.habitat != Habitat::Water,
         }
@@ -88,6 +94,7 @@ impl PersonKind {
             mass_k: self.mass_k,
             heat_shift_c: self.heat_shift_c,
             heat_ends: self.heat_ends,
+            coat_clo: self.coat_clo,
             ..PopulationParams::default()
         }
     }
@@ -97,6 +104,7 @@ impl PersonKind {
     pub fn warmth(&self) -> RoomWarmth {
         RoomWarmth {
             fire: self.fire,
+            wood: 1.0,
             keep_c: self.body_of_kind().real_c(HEARTH_C),
         }
     }
@@ -271,6 +279,7 @@ pub fn population_of(
         mass_k: kind.mass_k,
         heat_shift_c: kind.heat_shift_c,
         heat_ends: kind.heat_ends,
+        coat_clo: kind.coat_clo,
         // The profile of a species tells the least oxygen it lives in, not that of its home: only that of the
         // template is known.
         o2_home_hpa: if kind.timing.template {

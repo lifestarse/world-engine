@@ -12,6 +12,18 @@ fn place() -> EntityId {
 fn item(n: u64, spec: &str, kg: f64) -> LaItem {
     LaItem::new(TargetRef::Item(ItemId(n)), spec, kg)
 }
+/// A field crop of the Earth.
+fn crop(name: &str) -> data::Crop {
+    data::Crop::given(name).unwrap()
+}
+/// Seed of it at hand, in a country where it grows.
+fn seed(f: &mut LaFacts, n: u64, name: &str, kg: f64) {
+    let row = crop(name);
+    let mut it = item(n, &row.good, kg);
+    it.crop = Some(name.into());
+    f.crops.insert(name.into(), row);
+    f.held.push(it);
+}
 /// A beast the Earth is given.
 fn card(sp: &str) -> AnimalCard {
     table().given[sp]
@@ -42,6 +54,18 @@ fn cow(n: u64) -> LaCreature {
         lactating: true,
         owner: None,
         game: false,
+    }
+}
+/// The record of a tame cow with a full udder.
+fn milch() -> HerdRec {
+    let c = cow(5);
+    let mut body = HerdBody::of(&c.sp, c.card, c.kg, 4.0, place());
+    body.udder_kg = c.card.milk_kg_day(c.kg);
+    HerdRec {
+        tamed: true,
+        tame: 1.0,
+        body: Some(body),
+        ..HerdRec::default()
     }
 }
 fn facts() -> LaFacts {
@@ -104,7 +128,7 @@ fn plow_sow_grow_reap_thresh() {
     assert!(t1 > 0.0 && t1 < 0.1);
     store.plot(&place()).tilled = 0.7;
     let mut f2 = facts();
-    f2.held.push(item(2, "wheat", 50.0));
+    seed(&mut f2, 2, "wheat", 50.0);
     let r = step(
         &LaFrame::new("sow"),
         &f2,
@@ -162,7 +186,7 @@ fn plow_sow_grow_reap_thresh() {
     assert!(r
         .effects
         .iter()
-        .any(|e| matches!(e, MatEffect::Made(m) if m.spec == "wheat")));
+        .any(|e| matches!(e, MatEffect::Made(m) if m.spec == "grain")));
 }
 
 #[test]
@@ -212,9 +236,8 @@ fn milking_tame_cow_and_owner_offence() {
     store.herd.insert(
         c.id.clone(),
         HerdRec {
-            tamed: true,
             owner: Some(ActorId::Person(PersonId(9))),
-            ..HerdRec::default()
+            ..milch()
         },
     );
     let r = judge(&fr, &f, &store).unwrap();
@@ -232,11 +255,12 @@ fn milking_tame_cow_and_owner_offence() {
             }
         })
         .unwrap();
-    // Of half a day.
+    // All that was in the udder, and then there is none.
     assert!(
-        (milk - 0.5 * card("ungulate").milk_kg_day(400.0)).abs() < 1e-9,
+        (milk - card("ungulate").milk_kg_day(400.0)).abs() < 1e-9,
         "{milk}"
     );
+    assert_eq!(judge(&fr, &f, &store).unwrap_err().code, "not_lactating");
 }
 
 #[test]
@@ -511,7 +535,7 @@ fn no_patient_costs_nothing_and_other_refusals_cost_time() {
 fn sow_needs_tilled_ground_and_seed() {
     let mut store = LandStore::default();
     let mut f = facts();
-    f.held.push(item(2, "rye", 10.0));
+    seed(&mut f, 2, "rye", 10.0);
     store.plot(&place());
     assert_eq!(
         judge(&LaFrame::new("sow"), &f, &store).unwrap_err().code,
@@ -530,7 +554,7 @@ fn sow_needs_tilled_ground_and_seed() {
 fn species_without_hands_cannot_reap_and_beasts_cannot_plow() {
     let mut store = LandStore::default();
     let p = store.plot(&place());
-    p.crop = Some("rye".into());
+    (p.crop, p.row) = (Some("rye".into()), Some(crop("rye")));
     p.sown = 1.0;
     p.ripe = true;
     let mut f = facts();
@@ -595,7 +619,7 @@ fn hour_classes_rate_uses_skill_body_and_quality() {
 fn reap_check_spec_has_the_craft_tool_form() {
     let mut store = LandStore::default();
     let p = store.plot(&place());
-    p.crop = Some("rye".into());
+    (p.crop, p.row) = (Some("rye".into()), Some(crop("rye")));
     p.sown = 1.0;
     p.ripe = true;
     let mut f = facts();
@@ -678,7 +702,7 @@ fn reap_rye_yields_sheaves_with_grain_then_thresh() {
     let p = store.plot(&place());
     *p = Plot {
         area_m2: 100.0,
-        ..Plot::standing("rye", 1.0)
+        ..Plot::standing("rye", &crop("rye"), 1.0)
     };
     let mut f = facts();
     f.held.push(item(1, "sickle", 0.4));
@@ -722,7 +746,7 @@ fn reap_rye_yields_sheaves_with_grain_then_thresh() {
     assert!(
         r.effects
             .iter()
-            .any(|e| matches!(e, MatEffect::Made(m) if m.spec == "rye")),
+            .any(|e| matches!(e, MatEffect::Made(m) if m.spec == "grain")),
         "{r:?}"
     );
 }
@@ -732,14 +756,7 @@ fn job_rate_uses_tool_quality() {
     // s12 3.6.2: (1 + q/100) applies to job units too; pail q +5 beats jug q -5.
     let store = {
         let mut s = LandStore::default();
-        s.herd.insert(
-            cow(5).id.clone(),
-            HerdRec {
-                tamed: true,
-                tame: 1.0,
-                ..HerdRec::default()
-            },
-        );
+        s.herd.insert(cow(5).id.clone(), milch());
         s
     };
     let c = &data().classes["milk"];
@@ -768,14 +785,7 @@ fn milk_job_completes_over_two_steps() {
     f.held.push(item(1, "bucket", 1.0));
     let c = cow(5);
     f.creatures.push(c.clone());
-    store.herd.insert(
-        c.id.clone(),
-        HerdRec {
-            tamed: true,
-            tame: 1.0,
-            ..HerdRec::default()
-        },
-    );
+    store.herd.insert(c.id.clone(), milch());
     let fr = LaFrame::new("milk").on(LaRef::Creature(c.id.clone()));
     let a = step(&fr, &f, &mut store, 60.0, Degree::Success);
     assert!(!a.done);
@@ -845,7 +855,7 @@ fn felling_drops_logs() {
     let mut store = LandStore::default();
     let mut f = facts();
     f.place.trees = 3;
-    f.place.biome = Some("taiga".into());
+    f.place.tree_m = 17.0;
     f.held.push(item(1, "axe", 1.5));
     f.actor.skills.insert("athletics".into(), 60.0);
     let r = step(
@@ -874,6 +884,7 @@ fn crop_ripens_by_heat_and_not_when_cold() {
         area_m2: 100.0,
         tilled: 1.0,
         crop: Some("turnip".into()),
+        row: Some(crop("turnip")),
         sown: 1.0,
         density: 1.0,
         ..Plot::default()
@@ -1064,7 +1075,7 @@ fn ripe_wheat() -> LandStore {
         place(),
         Plot {
             area_m2: 100.0,
-            ..Plot::standing("wheat", 1.0)
+            ..Plot::standing("wheat", &crop("wheat"), 1.0)
         },
     );
     store
@@ -1166,17 +1177,20 @@ fn ground_first_worked_under_snow_keeps_that_snow() {
 
 #[test]
 fn threshed_wheat_is_grain_to_eat_and_flax_is_not() {
-    for (crop, food) in [
+    for (name, food) in [
         ("wheat", Some("grain")),
         ("peas", Some("peas")),
         ("flax", None),
     ] {
-        assert_eq!(food_key(crop), food);
+        let row = crop(name);
+        assert_eq!(row.is_food().then_some(row.good.as_str()), food);
         let mut store = LandStore::default();
         store.lots.insert(
             1,
             Lot {
-                crop: crop.into(),
+                crop: name.into(),
+                good: row.good.clone(),
+                straw: 1.3,
                 grain_kg: 100.0,
                 place: place(),
                 owner: Some(me()),
@@ -1193,27 +1207,22 @@ fn threshed_wheat_is_grain_to_eat_and_flax_is_not() {
             Degree::Great,
         );
         let things = made(&r);
-        assert_eq!(things[0].spec, crop);
+        assert_eq!(things[0].spec, row.good);
         assert_eq!(things[0].food.as_ref().map(|s| s.food.as_str()), food);
         assert!(things[1].food.is_none(), "straw is no food");
     }
-    assert_eq!(
-        (
-            food_key("mushrooms"),
-            food_key("brushwood"),
-            food_key("anvil")
-        ),
-        (Some("mushrooms"), None, None)
-    );
 }
 
 #[test]
 fn gathered_mushrooms_are_poisonous_in_themselves() {
     let k = &data().forage.kinds["mushrooms"];
     let mut f = facts();
-    f.place.biome = k.biomes.first().cloned();
     f.place.t_c = (k.t_min + k.t_max) / 2.0;
-    f.place.wet_days = 1;
+    // Wet litter under trees, whatever they are.
+    f.place.forage = data::forage_at(&BTreeMap::new(), f.place.t_c, true, true, true);
+    assert!(data::forage_at(&BTreeMap::new(), f.place.t_c, false, true, true)
+        .keys()
+        .all(|k| k == "hay"));
     let fr = LaFrame::new("gather").on(LaRef::Forage(place(), "mushrooms".into()));
     for (risk, poisonous) in [(0.0, true), (0.99, false)] {
         let dice = FixedDice::new().with_unit("gather:risk", risk);
@@ -1573,14 +1582,7 @@ fn the_whole_tool_is_used_and_not_the_broken_one() {
     // A broken bucket holds nothing: the milk goes into the jug, as much as the jug holds (3 l).
     let mut store = LandStore::default();
     let c = cow(5);
-    store.herd.insert(
-        c.id.clone(),
-        HerdRec {
-            tamed: true,
-            tame: 1.0,
-            ..HerdRec::default()
-        },
-    );
+    store.herd.insert(c.id.clone(), milch());
     let mut f = facts();
     f.creatures.push(c.clone());
     f.held.push(broken(1, "bucket", 1.2));
@@ -1648,7 +1650,7 @@ fn an_item_saved_without_the_broken_flag_is_whole() {
 #[test]
 fn the_ground_neither_makes_nor_loses_anything() {
     let mut g = Ground::bare(1000.0);
-    let wheat = &data().crops.crops["wheat"];
+    let wheat = &crop("wheat");
     for n in 0..10 * 365_i64 {
         let warm = 10.0 - 12.0 * we_core::math::cos(n as f64 * std::f64::consts::TAU / 365.0);
         let day = GroundDay {
@@ -1708,8 +1710,8 @@ fn the_ground_neither_makes_nor_loses_anything() {
 /// A field that is reaped each year gives less in time; what it gave is what it lost.
 #[test]
 fn a_harvest_takes_out_of_the_ground_what_is_in_it() {
-    let wheat = &data().crops.crops["wheat"];
-    let mut p = Plot::standing("wheat", 1.0);
+    let wheat = &crop("wheat");
+    let mut p = Plot::standing("wheat", &crop("wheat"), 1.0);
     let before = p.ground.stock().matter;
     let kg = p.cut_m2(p.area_m2, true) / p.area_m2;
     assert!((kg - wheat.yield_kg_m2).abs() < 1e-9, "{kg}");
@@ -1717,10 +1719,64 @@ fn a_harvest_takes_out_of_the_ground_what_is_in_it() {
     let mut taken = wheat.fruit(kg);
     taken.add(wheat.straw_with(kg));
     assert!((before.n - after.n - taken.n).abs() < 1e-9);
-    // 900 kg of wheat a hectare hold some 17 kg of nitrogen and 3 kg of phosphorus.
+    // 1000 kg of wheat a hectare hold some 20 kg of nitrogen and 3 kg of phosphorus.
     let fruit = wheat.fruit(kg);
     assert!(
-        (1.4..2.0).contains(&fruit.n) && (0.2..0.4).contains(&fruit.p),
+        (1.7..2.4).contains(&fruit.n) && (0.25..0.5).contains(&fruit.p),
         "{fruit:?}"
     );
+}
+
+/// \[NEW\] What tame animals are made of came off the ground, and goes back to it or into the air.
+#[test]
+fn a_herd_lives_on_the_ground_it_stands_on() {
+    let day = |t_c: f64| DayWeather {
+        t_c,
+        rain_mm: 2.5,
+        snow: SnowPack::default(),
+        sun_mj_m2: 15.0,
+        sky_mj_m2: -4.0,
+        density: BTreeMap::new(),
+    };
+    let run = |area_m2: f64, days: i64| {
+        let mut store = LandStore::default();
+        let year = vec![day(14.0); 365];
+        store.plots.insert(place(), Plot::wild(area_m2, &year, 30));
+        for (n, female) in [(5, true), (6, false)] {
+            let c = cow(n);
+            let mut b = HerdBody::of(&c.sp, c.card, c.card.kg, 3.0, place());
+            b.female = female;
+            store.herd.insert(c.id.clone(), milch());
+            store.herd_in(&c.id, b);
+        }
+        store.last_day = Some(0);
+        let w = day(14.0);
+        tick::far_days(&mut store, days, &|_, _| Some(&w));
+        let gap = store.herd_gap();
+        assert!(gap.c.abs() + gap.n.abs() + gap.p.abs() < 1e-3, "{gap:?}");
+        store
+    };
+    // Room enough: they have young. On a scrap of ground they starve.
+    let wide = run(50_000.0, 1200);
+    assert!(wide.herd.values().filter(|r| !r.dead).count() > 2);
+    let narrow = run(20.0, 1200);
+    assert!(narrow.herd.values().all(|r| r.dead));
+}
+
+/// What a plant gives a field and a hand is read off its card.
+#[test]
+fn crops_and_forage_follow_from_the_plants_of_the_place() {
+    use we_contracts::plants::{given, stands, wetness};
+    let here = stands(given(), 9.0, wetness(800.0, 9.0), 1200.0, false);
+    let crops = data::crops_of(&here);
+    assert!(crops.contains_key("wheat") && !crops.contains_key("oak"));
+    let w = &crops["wheat"];
+    assert!((0.08..0.13).contains(&w.yield_kg_m2) && (0.01..0.03).contains(&w.seed_kg_m2));
+    assert_eq!((w.good.as_str(), w.how.as_str()), ("grain", "sow"));
+    assert_eq!(crops["potato"].how, "plant");
+    let summer = data::forage_at(&here, 15.0, true, true, false);
+    assert!(["berries", "nuts", "herbs", "brushwood"].iter().all(|k| summer.contains_key(*k)));
+    let winter = data::forage_at(&here, -10.0, true, false, false);
+    assert_eq!(winter.keys().collect::<Vec<_>>(), ["brushwood"]);
+    assert!((15.0..35.0).contains(&data::tree_m(&here)));
 }

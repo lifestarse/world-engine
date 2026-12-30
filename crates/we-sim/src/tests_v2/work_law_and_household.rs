@@ -754,7 +754,15 @@ pub(super) fn wspec09_the_body_follows_the_weather_within_the_day() {
     assert!(end > 16.5, "the house still holds the heat: {end}");
     let (cc, ch) = (calm.clothing.clo, hot.clothing.clo);
     assert!(
-        (cc - crate::sky::dress_clo(16.0, 1.0, crate::sky::INDOOR_WIND_M_S, 1.0)).abs() < 1e-9,
+        (cc - crate::sky::dress_clo(
+            &we_checks::cold::Shell::default(),
+            16.0,
+            1.0,
+            crate::sky::INDOOR_WIND_M_S,
+            1.0
+        ))
+        .abs()
+            < 1e-9,
         "calm {cc}"
     );
     assert!(

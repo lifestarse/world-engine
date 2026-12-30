@@ -7,14 +7,17 @@
 //! What a kind is called (plan, cover, limbs, diet) is read off its traits in [super::species]; the animals of a planet
 //! are the other kinds of the same tree ([Tree::kinds]).
 
+use super::flora::{Greens, Mouths};
 use super::perception::medium_factor;
 use super::species::{epoch_of, lot_at, star_light, BIO_EPOCH_YEARS};
 use super::tables::{Medium, Sense, SexSystem};
 use std::sync::Arc;
 use we_body::animals::{blood_pace, cold_pace, fits_gape, Country, Medium as Way};
 use we_body::needs::kleiber_kcal_day;
+use we_body::thermal::COAT_OPEN;
 use we_contracts::animals::{table, Web, PLACES, WATER};
 pub use we_contracts::animals::{DEAD, DRIFT, FLESH, FOODS, GREEN, HAS, RICH};
+use we_contracts::plants::lies;
 use we_contracts::world::PlanetConditions;
 use we_core::id::WorldSeed;
 use we_core::math;
@@ -99,6 +102,11 @@ const LOSS_EXP: f64 = 0.574;
 /// A bare skin loses 3.5 times that, the thickest fur 0.4 (a naked man feels cold below 28 C, a fox of the ice below -40).
 const BARE_LOSS: f64 = 3.5;
 const FUR_KEEPS: f64 = 0.114;
+/// \[A\] What a bare skin and the still air on it keep off, clo.
+const BARE_CLO: f64 = 1.4;
+/// \[A\] How much warmer than the year its warm season is, K, and its part of the year.
+const WARM_SEASON_K: f64 = 10.0;
+const WARM_SEASON: f64 = 0.25;
 /// \[A\] Water cools that much more.
 const WATER_COOLS: f64 = 2.5;
 /// \[A\] What clothes made by hands keep, as fur: with it the range of the bare human is that of the template.
@@ -399,6 +407,16 @@ impl Traits {
             * (1.0 - 0.5 * self.digs * self.dry)
     }
 
+    /// \[NEW\] What its fur keeps off beyond a bare skin, clo.
+    pub fn coat_clo(&self) -> f64 {
+        BARE_CLO * (math::powf(FUR_KEEPS, -self.coat) - 1.0)
+    }
+
+    /// Heat it can get rid of in air of `t_c` without giving water for it, kcal a day, with its fur opened as a body opens it.
+    fn sheds(&self, t_c: f64) -> f64 {
+        self.loss(0.0) / (1.0 + COAT_OPEN * self.coat_clo() / BARE_CLO) * (BLOOD_C - t_c).max(0.0)
+    }
+
     /// What it burns at rest against warm blood.
     fn pace(&self, web: &Web, t_c: f64) -> f64 {
         blood_pace(web, self.warm, t_c)
@@ -474,7 +492,8 @@ fn value(g: &Ground, web: &Web, rows: &[FoodRow; FOODS], t: &Traits) -> Option<W
     // Costs, as parts of what a plain body of this mass burns in the open.
     let chill =
         (t.warm * (t.loss(t.coat) * (BLOOD_C - t_c).max(0.0) - 0.5 * field) / field).max(0.0);
-    let swelter = 0.02 * t.warm * (t_c - 30.0).max(0.0) * (1.0 + t.coat);
+    // In the warm season it lies still for the heat it cannot get rid of, or seeks water to give for it.
+    let swelter = WARM_SEASON * t.warm * (1.0 - t.sheds(t_c + WARM_SEASON_K) / field).max(0.0);
     let through_gills = 1.5 * t.warm * (1.0 - t.lungs) * wet;
     let brain = BRAIN_PAID * BRAIN_KCAL_DAY * t.brain_kg() / field;
     let sensing: f64 =
@@ -784,8 +803,17 @@ pub struct Tree {
     /// The next epoch to grow.
     next: i64,
     kinds: Vec<Kind>,
+    /// The plants they live on, and the web over those.
+    greens: Greens,
+    web: Web,
     /// The kinds that thought, by epoch, the best fed first; an epoch without them is left out.
     minds: Vec<(i64, Vec<Arc<Kind>>)>,
+}
+
+/// The chance that a kind lasts an epoch in which it became so many times more: one that dwindles is nearer to its end, one
+/// that spreads farther from it.
+pub(super) fn kind_lasts(grew: f64) -> f64 {
+    math::exp(-BIO_EPOCH_YEARS / KIND_LASTS_YEARS / grew.clamp(0.2, 5.0))
 }
 
 /// Decades of mass over which [like_size] spreads a kind.
@@ -803,6 +831,8 @@ impl Tree {
             next: ground.movers,
             ground,
             kinds: Vec::new(),
+            greens: Greens::default(),
+            web: table().web.clone(),
             minds: Vec::new(),
         }
     }
@@ -816,11 +846,10 @@ impl Tree {
 
     /// Grow it up to the end of an epoch.
     pub fn grow(&mut self, epoch: i64) {
-        let web = &table().web;
-        let rows = foods(web);
+        let rows = foods(&self.web);
         let traits = Traits::first();
         // Where the first body cannot live, none ever moves.
-        let Some(worth) = value(&self.ground, web, &rows, &traits) else {
+        let Some(worth) = value(&self.ground, &self.web, &rows, &traits) else {
             return;
         };
         while self.next <= epoch {
@@ -836,7 +865,7 @@ impl Tree {
                     worth: worth.clone(),
                 });
             }
-            self.step(web, &rows);
+            self.step();
         }
     }
 
@@ -849,6 +878,16 @@ impl Tree {
         &self.kinds
     }
 
+    /// \[NEW\] The green kinds alive at that time.
+    pub fn greens(&self) -> &Greens {
+        &self.greens
+    }
+
+    /// \[NEW\] The web of the animals over the plants of this planet.
+    pub fn web(&self) -> &Web {
+        &self.web
+    }
+
     /// The last epoch it was grown to.
     pub fn last(&self) -> i64 {
         self.next - 1
@@ -857,7 +896,7 @@ impl Tree {
     /// Of all that is digested of each food on the land (or in the water) of the planet the part that each kind gets, in the
     /// order of [`Tree::kinds`]. Together they get no more than there is.
     pub fn takes(&self) -> Vec<[f64; FOODS]> {
-        let web = &table().web;
+        let web = &self.web;
         let green = self.ground.green.is_some_and(|g| self.last() >= g);
         let laid = Table::laid(&self.ground, web, &foods(web), green, &self.kinds);
         let mut there = [[0.0; FOODS]; 2];
@@ -909,8 +948,31 @@ impl Tree {
         self.minds.first().map(|m| m.0).filter(|e| *e <= epoch)
     }
 
-    /// One epoch: the kinds share the food, some die, and those left part into daughters where there is room.
-    fn step(&mut self, web: &Web, rows: &[FoodRow; FOODS]) {
+    /// What the kinds take of the leaves and the seeds that the land bears.
+    fn mouths(&self) -> Mouths {
+        let laid = |f: usize| {
+            let lies = self.web.lies[f][WATER + 1..].iter().sum::<f64>();
+            let kcal = self.web.plant_kcal_kg * DRY_G_PER_KG_C / 1000.0;
+            self.ground.on_land_kg * kcal * lies * self.web.digests(f)
+        };
+        let part = |f: usize| {
+            let on_land = self.kinds.iter().filter(|k| k.traits.on_land());
+            let eat: f64 = on_land.map(|k| k.kcal_yr * k.traits.food[f]).sum();
+            if eat > 0.0 {
+                eat / (eat + laid(f))
+            } else {
+                0.0
+            }
+        };
+        Mouths {
+            leaves: part(GREEN),
+            seeds: part(RICH),
+        }
+    }
+
+    /// One epoch: the plants share the light, the kinds share what grew, some die, and those left part into daughters where
+    /// there is room.
+    fn step(&mut self) {
         let epoch = self.next;
         self.next += 1;
         let mut r = Stream::root(self.ground.seed)
@@ -918,6 +980,12 @@ impl Tree {
             .sub((self.ground.lot, epoch))
             .seq();
         let green = self.ground.green.is_some_and(|g| epoch >= g);
+        let dying = r.chance(1.0 / DYING_EPOCHS);
+        let eaten = self.mouths();
+        self.greens.step(&self.ground, epoch, green, eaten, dying);
+        let plants = self.greens.cards(&self.ground);
+        self.web.lies = lies(plants.iter().map(|c| (c, c.takes)));
+        let (web, rows) = (&self.web, &foods(&self.web));
         let table = Table::laid(&self.ground, web, rows, green, &self.kinds);
         // Two million years are thousands of lives: a kind comes near to what the table feeds.
         for k in &mut self.kinds {
@@ -928,14 +996,11 @@ impl Tree {
 
         let n = self.kinds.len() as f64;
         let middle = self.kinds.iter().map(|k| k.traits.ln_kg).sum::<f64>() / n;
-        let dying = r.chance(1.0 / DYING_EPOCHS);
         self.kinds.retain(|k| {
             let (by_chance, by_dying) = (r.unit(), r.unit());
-            // A kind that dwindles is nearer to its end, one that spreads farther from it.
-            let risk = BIO_EPOCH_YEARS / KIND_LASTS_YEARS / k.grew.clamp(0.2, 5.0);
             let decades = (k.traits.ln_kg - middle) / std::f64::consts::LN_10;
             k.bodies() >= LEAST_BODIES
-                && by_chance < math::exp(-risk)
+                && by_chance < kind_lasts(k.grew)
                 && !(dying && by_dying < (DYING_ENDS + 0.1 * decades).clamp(0.3, 0.97))
         });
 

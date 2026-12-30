@@ -382,7 +382,6 @@ fn dwellers<'a>(
 /// The heat of a home of such people. None: the ground of the site is not known, or the people heat without wood.
 fn heat_of(st: &WorldState, or: &WorldOracles, site: SiteId, who: Dwellers) -> Option<HomeHeat> {
     let s = st.sites.get(site)?;
-    let hearth = we_environ::stock::hearth_kind(s.tech)?;
     let h = s.hazard_site.as_ref()?;
     let climate = DwellingClimate {
         t_mean_c: Some(h.t_mean_c),
@@ -391,30 +390,46 @@ fn heat_of(st: &WorldState, or: &WorldOracles, site: SiteId, who: Dwellers) -> O
         biome: Some(h.biome),
         slope_deg: Some(h.slope_deg),
     };
-    let heads = who.heads.max(1);
     let people = u32::try_from(s.population).unwrap_or(u32::MAX);
-    let b = build_dwelling(
-        if s.town() {
-            HousingClass::Flat
-        } else {
-            HousingClass::House
-        },
+    let air = or.place_at(s.lat, s.lon, st.now)?;
+    heat_of_house(
+        s.town(),
         s.tech,
         &climate,
-        heads as u32,
+        who.heads,
         Some(people),
-        TALLEST_M,
-    );
+        &air,
+        who.keep_c,
+    )
+}
+
+/// \[NEW\] The heat of a home of so many heads as they build it in this climate and air, kept at `keep_c`.
+pub(crate) fn heat_of_house(
+    town: bool,
+    tech: we_contracts::genesis::TechTier,
+    climate: &DwellingClimate,
+    heads: usize,
+    people: Option<u32>,
+    air: &we_contracts::env::PlacePhysics,
+    keep_c: f64,
+) -> Option<HomeHeat> {
+    let hearth = we_environ::stock::hearth_kind(tech)?;
+    let heads = heads.max(1);
+    let class = if town {
+        HousingClass::Flat
+    } else {
+        HousingClass::House
+    };
+    let b = build_dwelling(class, tech, climate, heads as u32, people, TALLEST_M);
     let floor = (HOME_M2_PER_HEAD * heads as f64).max(HOME_MIN_M2);
-    let air = or.place_at(s.lat, s.lon, st.now)?;
     let lag_s = crate::sky::DWELLING_TAU_H * 3600.0;
-    let house = hearth_house(&b, &climate, floor, Some(hearth), &air, who.keep_c, lag_s);
+    let house = hearth_house(&b, climate, floor, Some(hearth), air, keep_c, lag_s);
     let house = house.ok().flatten()?;
     Some(HomeHeat {
         hearth,
         loss_w_k: house.loss_w_k,
         share: house.share,
-        keep_c: who.keep_c,
+        keep_c,
     })
 }
 

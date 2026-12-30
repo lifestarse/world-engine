@@ -237,7 +237,7 @@ const WARM_BLOOD_K: f64 = 310.15;
 pub struct Pasture {
     /// What grows in a year, g of dry matter per m2.
     pub grows_g_m2: f64,
-    /// Part of it that can be eaten where it stands (`AnimalTable::reach`).
+    /// Part of it that can be eaten where it stands (the part of its leaves and fruit that hangs low).
     pub reach: f64,
     pub km2: f64,
 }

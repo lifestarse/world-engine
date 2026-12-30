@@ -101,6 +101,8 @@ pub struct Species {
     pub grip: f64,
     pub mass_kg: f64,
     pub cover: Cover,
+    /// \[NEW\] What that cover keeps off, clo.
+    pub coat_clo: f64,
     /// Reach in metres.
     pub senses: BTreeMap<Sense, f64>,
     pub night_eyes: bool,
@@ -153,6 +155,7 @@ pub fn human() -> Species {
         grip: 1.0,
         mass_kg: 70.0,
         cover: Cover::Skin,
+        coat_clo: 0.0,
         senses: BTreeMap::from([
             (Sense::Sight, 12.0),
             (Sense::Hearing, 8.0),
@@ -257,6 +260,7 @@ impl Species {
             p_min_bar: p_min,
             p_max_bar: p_max,
             mass_kg: self.mass_kg,
+            coat_clo: self.coat_clo,
             sex_system: self.sex_system,
             manipulator: self.grip,
             tech_cap: self.tech_cap,
@@ -654,6 +658,7 @@ pub fn make_species(kind: &Kind, c: &PlanetConditions) -> Species {
         grip,
         mass_kg: mass,
         cover: cover_of(t, habitat),
+        coat_clo: round_to(t.coat_clo(), 2),
         senses,
         night_eyes,
         comm,
@@ -773,6 +778,7 @@ pub(crate) mod tests {
             p_min_bar: 0.3,
             p_max_bar: 3.0,
             mass_kg: 70.0,
+            coat_clo: 0.0,
             sex_system: SexSystem::Two,
             manipulator: 1.0,
             tech_cap: 16,

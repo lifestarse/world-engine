@@ -8,6 +8,7 @@ pub(super) fn the_seed_that_is_left_stays_in_the_hand() {
     use we_contracts::items::ItemAt;
     use we_contracts::scales::{ItemKind, PersonSlot};
     let (mut e, c, who, field) = on_field(83);
+    wheat_country(&mut e, who);
     let me = ActorId::Person(who);
     let plot = TargetRef::Place(field);
     let hand = ItemAt::Person {
@@ -23,7 +24,7 @@ pub(super) fn the_seed_that_is_left_stays_in_the_hand() {
     let seed = put(
         &mut e,
         ItemKind::Misc,
-        "wheat",
+        "grain",
         50.0,
         hand.clone(),
         Some(me),

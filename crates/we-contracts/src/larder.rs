@@ -258,8 +258,6 @@ pub struct Ware {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MarketData {
-    /// Energy of one meal.
-    pub meal_kcal: f64,
     /// For so many days a household buys.
     pub shop_days: f64,
     /// For so many days the stall holds food.
@@ -294,7 +292,6 @@ impl MarketData {
     }
 
     fn check(&self) -> Result<(), String> {
-        ask(above_zero(self.meal_kcal), "meal_kcal")?;
         ask(above_zero(self.shop_days), "shop_days")?;
         ask(above_zero(self.stall_days), "stall_days")?;
         for (spec, ware) in &self.sells {

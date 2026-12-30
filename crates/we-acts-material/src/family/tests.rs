@@ -419,6 +419,12 @@ fn field_act(class: &str, held: Option<crate::land::LaItem>, day: i64) -> Typed 
     use crate::land::{LaActor, LaFacts, LaFrame, LaPlace};
     let mut facts = LaFacts::new(LaActor::human(person(7)), LaPlace::field(FIELD));
     facts.held.extend(held);
+    // Grain is the seed of wheat here.
+    let wheat = crate::land::data::Crop::given("wheat").unwrap();
+    for i in facts.held.iter_mut().filter(|i| i.spec == wheat.good) {
+        i.crop = Some("wheat".into());
+    }
+    facts.crops.insert("wheat".into(), wheat);
     facts.day = day;
     Typed::Land {
         frame: LaFrame::new(class),
@@ -507,7 +513,7 @@ fn two_steps(
 fn a_land_step_leaves_the_tool_and_the_seed_in_the_hand() {
     for (class, spec, kg, role, tilled) in [
         ("plow", "spade", 2.0, Role::Instrument, 0.0),
-        ("sow", "wheat", 50.0, Role::Material, 1.0),
+        ("sow", "grain", 50.0, Role::Material, 1.0),
     ] {
         for (rep, _) in two_steps(class, spec, kg, role, tilled).0 {
             assert!(

@@ -410,6 +410,7 @@ fn a_long_skip_ticks_the_land_store_like_the_same_days_in_steps() {
     let sown = Plot {
         tilled: 1.0,
         crop: Some("wheat".into()),
+        row: we_acts_material::land::data::Crop::given("wheat"),
         sown: 1.0,
         ..Plot::default()
     };
@@ -498,6 +499,7 @@ fn struck_fields_are_the_same_in_a_skip_and_in_steps() {
     let sown = Plot {
         tilled: 1.0,
         crop: Some("wheat".into()),
+        row: we_acts_material::land::data::Crop::given("wheat"),
         sown: 1.0,
         ..Plot::default()
     };
@@ -569,6 +571,7 @@ fn a_wildfire_leaves_nothing_to_reap() {
     let ripe = Plot {
         tilled: 1.0,
         crop: Some("wheat".into()),
+        row: we_acts_material::land::data::Crop::given("wheat"),
         sown: 1.0,
         density: 1.0,
         ripe: true,
@@ -637,6 +640,8 @@ fn water_and_fire_take_the_sheaves_that_lie_on_the_field() {
         let mut store = LandStore::default();
         let lot = Lot {
             crop: "wheat".into(),
+            good: "grain".into(),
+            straw: 1.3,
             grain_kg: 10.0,
             place: we_contracts::actions::TargetRef::Place(field),
             owner: None,

@@ -16,6 +16,7 @@ use crate::util::{clamp, clamp01};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use we_checks::actor::Capacities;
+use we_checks::cold::{Shell, BASAL_W_M2, SHIVER_RESERVE_J_M2, TISSUE_R};
 use we_core::math;
 
 /// 24 h in minutes, the unit of the measured physiological rates (s06 3.0): a reference of the human body, not the
@@ -324,6 +325,41 @@ fn one() -> f64 {
     1.0
 }
 
+/// \[NEW\] Most of its rest a hungry body saves, and the days of rest it has to owe until it saves two thirds of that \[A\]:
+/// who fasts burns a seventh less after ten days (Benedict 1915), who starves for months a fifth less than his tissues
+/// ask for (Keys 1950). He pays for it with warmth (`heat_kcal_min`), with the healing of his wounds and with endurance
+/// (`hunger_mods`); what is not needed to live, growth, has stopped with the empty store.
+pub const THRIFT_MOST: f64 = 0.2;
+const THRIFT_DAYS: f64 = 7.0;
+/// \[NEW\] Most a gut takes in, in units of the rest of its body: over weeks nobody absorbs more (Thurber et al. 2019), and
+/// a stomach passes on some 2 to 3 kcal a minute.
+pub const GUT_MOST: f64 = 2.5;
+/// \[NEW\] What the stomach holds when it is full, ml for a kg of lean tissue to the power 3/4 \[A\]: a litre in a man, a
+/// quarter of one in a child of two years, a tenth in a newborn. It is made for the body it feeds, not for its fat.
+const STOMACH_ML: f64 = 47.5;
+/// \[NEW\] The share of it food fills when he is sated \[A\]; the rest is drink, air and room. Who is hungry goes on eating.
+const SATED: f64 = 0.4;
+/// \[NEW\] Grams in a ml of cooked food \[A\]: that of water.
+const FOOD_G_ML: f64 = 1.0;
+
+/// \[NEW\] What a grown human eats at a meal until he is sated, kcal: the plate the market and the pot count by.
+pub fn plate_kcal() -> f64 {
+    static P: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *P.get_or_init(|| Reserves::new(70.0, 175.0, 30.0, None, 0.17).sated_kcal())
+}
+/// \[NEW\] Meals of a grown human in so many minutes, as his rest at the work of a common day fills him.
+pub fn plates_in(minutes: f64) -> f64 {
+    let r = Reserves::new(70.0, 175.0, 30.0, None, 0.17);
+    f64::from(r.meals_for(r.bmr() * COMMON_PAL * minutes / EARTH_DAY_MIN))
+}
+/// \[NEW\] What a common day burns over its rest \[A\].
+const COMMON_PAL: f64 = 1.25;
+
+/// \[NEW\] The share of the fat that lies under the skin \[A\], its density, kg/m3, and its conductivity, W/(m K).
+const SKIN_FAT: f64 = 0.8;
+const FAT_KG_M3: f64 = 900.0;
+const FAT_K_W_MK: f64 = 0.21;
+
 /// Fat a starved body keeps, share of its lean tissue.
 const LEAST_FAT: f64 = 2e-5;
 /// Longest piece of the water/energy ledger, min (conservation feedback). // [NEW]
@@ -421,8 +457,74 @@ impl Reserves {
                 * bmr_kcal_day(self.kg / k, self.cm / math::cbrt(k), self.age, self.sex)
         }
     }
-    /// \[NEW\] How many times that of a human the gut takes and a meal holds: as the food and the water a body needs, by
-    /// Kleiber's law (`bmr`, `norm_of`). A gut of one size for all starves the large species.
+    /// \[NEW\] The part of its rest the body saves in this hunger, 0 to `THRIFT_MOST`, by the days of rest it owes.
+    pub fn thrift(&self) -> f64 {
+        let owed_days = self.owed_min() / EARTH_DAY_MIN;
+        THRIFT_MOST * (1.0 - math::exp(-owed_days / THRIFT_DAYS))
+    }
+    /// \[NEW\] What it burns at rest now, kcal a minute: its rest less what it saves.
+    fn rest_kcal_min(&self) -> f64 {
+        self.kcal_per_min() * (1.0 - self.thrift())
+    }
+    /// \[NEW\] What this body has against the cold for each m2 of its `area_m2` of skin, by the measure of a grown human: the
+    /// heat of its rest as hunger leaves it, its flesh and the fat under its skin, the food of its muscles, its fur.
+    pub fn shell(&self, area_m2: f64, coat_clo: f64) -> Shell {
+        static MAN: std::sync::OnceLock<[f64; 3]> = std::sync::OnceLock::new();
+        let man = MAN.get_or_init(|| Reserves::new(70.0, 175.0, 30.0, None, 0.17).per_m2(1.85));
+        let own = self.per_m2(area_m2);
+        let flesh = own[1] / man[1];
+        Shell {
+            basal_w_m2: BASAL_W_M2 * own[0] / man[0],
+            tissue_r: (TISSUE_R - man[2]) * flesh + own[2],
+            shiver_j_m2: SHIVER_RESERVE_J_M2 * flesh,
+            coat_clo,
+        }
+    }
+    /// \[NEW\] `shell` of a grown body of a population.
+    pub fn grown_shell(pop: &crate::profile::PopulationParams) -> Shell {
+        let k = pop.mass_k;
+        let cm = 175.0 * math::cbrt(k);
+        let r = Reserves::of_kind(70.0 * k, cm, 30.0, None, 0.17, k);
+        r.shell(1.85 * math::powf(k, 2.0 / 3.0), pop.coat_clo)
+    }
+    /// Heat of rest, W, lean tissue, kg, and resistance of the fat under the skin, m2 K/W, all for a m2 of skin.
+    fn per_m2(&self, area_m2: f64) -> [f64; 3] {
+        let a = area_m2.max(1e-9);
+        [
+            self.rest_kcal_min() * crate::book::KCAL_J / 60.0 / a,
+            self.lean_kg / a,
+            SKIN_FAT * self.fat_kg / (FAT_KG_M3 * a) / FAT_K_W_MK,
+        ]
+    }
+    /// \[NEW\] What is left for healing, 1 down to 0 where the body saves all it can (`healing::heal_days`).
+    pub fn heals(&self) -> f64 {
+        1.0 - self.thrift() / THRIFT_MOST
+    }
+    /// \[NEW\] What a full stomach of the common cooked food holds, kcal.
+    pub fn full_kcal(&self) -> f64 {
+        let kg = STOMACH_ML * math::powf(self.lean0_kg.max(0.0), 0.75) * FOOD_G_ML / 1000.0;
+        kg * we_contracts::makeup::kcal_per_kg(we_contracts::larder::market().cookshop.as_str())
+    }
+    /// \[NEW\] What he eats of it until he is sated when nothing is owed, kcal.
+    pub fn sated_kcal(&self) -> f64 {
+        SATED * self.full_kcal()
+    }
+    /// \[NEW\] What he eats at a meal now, kcal: until he is sated, and the more of a full stomach the nearer the food he
+    /// owes comes to a day of rest.
+    pub fn meal_kcal(&self) -> f64 {
+        let hunger = clamp01(self.owed_kcal() / self.bmr().max(1e-9));
+        self.full_kcal() * (SATED + (1.0 - SATED) * hunger)
+    }
+    /// \[NEW\] Meals that bring so many kcal, each until he is sated; at least one.
+    pub fn meals_for(&self, kcal: f64) -> u32 {
+        (kcal / self.sated_kcal().max(1e-9)).ceil().max(1.0) as u32
+    }
+    /// \[NEW\] The most the gut takes in over so many minutes, kcal.
+    pub fn gut_kcal_in(&self, minutes: f64) -> f64 {
+        GUT_MOST * self.kcal_per_min() * minutes
+    }
+    /// \[NEW\] How many times that of a human the gut takes of water: as the water a body needs, by
+    /// Kleiber's law (`norm_of`). A gut of one size for all starves the large species.
     pub fn meal_x(&self) -> f64 {
         math::powf(self.mass_k, 0.75)
     }
@@ -507,7 +609,7 @@ impl Reserves {
     /// species costs more per kg, so that a MET stays the same multiple of its rest.
     pub fn spend_kcal(&self, minutes: f64, met: f64, extra_kcal_day: f64) -> f64 {
         let minutes = minutes.max(0.0);
-        self.bmr() / EARTH_DAY_MIN * minutes
+        self.rest_kcal_min() * minutes
             + self.effort_kcal(minutes, met)
             + extra_kcal_day / EARTH_DAY_MIN * minutes
     }
@@ -518,7 +620,7 @@ impl Reserves {
     /// \[NEW\] The heat of rest and effort, kcal a minute: what the ledger spends less the work that leaves the body. The
     /// heat balance has it from here.
     pub fn heat_kcal_min(&self, met: f64) -> f64 {
-        self.kcal_per_min() + self.effort_kcal(1.0, met) * (1.0 - WORK_SHARE)
+        self.rest_kcal_min() + self.effort_kcal(1.0, met) * (1.0 - WORK_SHARE)
     }
     /// BMR minutes owed.
     pub fn owed_min(&self) -> f64 {
@@ -761,7 +863,7 @@ impl Reserves {
         // gut absorption of what has arrived, linear in time up to the gut rates
         let k_abs = kcal_in
             .min(self.gut_kcal)
-            .min(p.gut_absorb_kcal_min * self.meal_x() * minutes)
+            .min(self.gut_kcal_in(minutes))
             .max(0.0);
         // The dry matter goes with its energy.
         let dry_abs = if self.gut_kcal > k_abs {
@@ -849,7 +951,8 @@ impl Reserves {
         let f = |(start, per): (f64, f64)| (1.0 - per * (pct - start).max(0.0)).max(d.floor);
         let g = |k: f64| (1.0 - k * loss).max(s.floor);
         let mut m = caps_one();
-        m.endurance = f(d.endurance) * g(s.endurance);
+        // What the body saves it lacks at work.
+        m.endurance = f(d.endurance) * g(s.endurance) * (1.0 - self.thrift());
         m.cognition = f(d.cognition) * g(s.cognition);
         m.strength = f(d.strength) * g(s.strength);
         m.speed = f(d.speed) * g(s.speed);

@@ -43,6 +43,7 @@ pub mod effects;
 pub mod error;
 pub mod estate;
 pub mod events;
+pub mod fabric;
 pub mod fires;
 pub mod flood;
 pub mod gear;

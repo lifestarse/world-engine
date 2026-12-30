@@ -3,6 +3,7 @@
 //! In the open it is the weather of the hour. Under a roof it is the room that follows the outside with a lag of a day
 //! (`sky::shelter_slices`), warmed by what the hearth of that home gives out of its pile of wood
 //! (`fires::hearth_share`). A place on fire has the air of its fire.
+use crate::clothes::Skin;
 use crate::fires;
 pub use crate::fires::{home_heat, HomeHeat};
 use crate::oracles::WorldOracles;
@@ -305,16 +306,16 @@ fn burning_spans(
 
 /// The heat of a fire that a body takes, W/m2 of its skin: as much as closes its own balance in this air at rest in
 /// what it wears, for who is warm moves back; never more than skin bears on the side that is turned to it.
-pub fn cosy_w_m2(env: &BodyEnv, clo: f64, heat_shift_c: f64) -> f64 {
-    use we_checks::cold::{BASAL_W_M2, CLO_R, SUSTAINED_FACTOR, TISSUE_R};
+pub fn cosy_w_m2(env: &BodyEnv, clo: f64, skin: &Skin) -> f64 {
+    use we_checks::cold::CLO_R;
     let Some(air) = env.air_c.filter(|t| t.is_finite()) else {
         return 0.0;
     };
     let h = we_body::thermal::air_h(env.wind_m_s.unwrap_or(0.0), crate::sky::p_rel_of(env));
-    let r = TISSUE_R + CLO_R * clo.max(0.0) + 1.0 / h;
-    let lost = (37.0 - (air - heat_shift_c)) / r;
+    let r = skin.shell.tissue_r + CLO_R * (clo.max(0.0) + skin.shell.coat_clo) + 1.0 / h;
+    let lost = (37.0 - (air - skin.shift_c)) / r;
     // Heat that falls on the outside of the clothes goes in against the air layer alone.
-    ((lost - SUSTAINED_FACTOR * BASAL_W_M2).max(0.0) * r * h).min(on_skin(SAFE_W_M2))
+    ((lost - skin.shell.steady_w_m2()).max(0.0) * r * h).min(on_skin(SAFE_W_M2))
 }
 
 /// The heat that the whole skin takes on the mean from a flame that shines on one side of it, W/m2.
@@ -344,8 +345,7 @@ pub fn warm_up(
     };
     let near = 1000.0 * radiant::radiant_flux_kw_m2(watts, BY_FIRE_M);
     let heat = p.body.as_ref().map_or(0.0, |b| {
-        let shift_c = b.profile.pop.shift_at(env.air_c);
-        cosy_w_m2(&env, b.clothing.clo, shift_c).min(on_skin(near))
+        cosy_w_m2(&env, b.clothing.clo, &Skin::of(b, &env)).min(on_skin(near))
     });
     let long = Span::from_seconds_f64(seconds.min(lasts_s)).unwrap_or(Span::ZERO);
     if long <= Span::ZERO {

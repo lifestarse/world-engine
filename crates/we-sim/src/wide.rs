@@ -507,8 +507,19 @@ fn repair_day(
         *purse -= work * income / per_income;
         cap.insert(*b, work);
     }
+    // Nobody builds with nothing: the work goes as far as the matter for it.
+    for (b, r) in &jobs {
+        let most = cap.get(b).copied().unwrap_or(CREW_DAY);
+        cap.insert(
+            *b,
+            crate::fabric::can_build(st, *b, r.left, most.min(r.left)),
+        );
+    }
     let done = work_day(&mut jobs, day, labour, &cap);
     for (b, w) in done {
+        if let Some(r) = jobs.get(&b) {
+            crate::fabric::build_in(st, b, r.left, at);
+        }
         if let Some(p) = payers.get(&b) {
             let amount = w * income / per_income;
             if amount > 0 {

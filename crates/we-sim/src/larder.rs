@@ -628,7 +628,7 @@ fn dish(lot: &mut Lot) {
     if !(kcal > 0.0 && lot.pieces > 0.0) {
         return;
     }
-    let helping = market().meal_kcal * kg / kcal;
+    let helping = we_body::needs::plate_kcal() * kg / kcal;
     if kg / lot.pieces > helping {
         if let Some(shape) = piece(&lot.spec, helping) {
             lot.pieces = kg / helping;
@@ -1335,11 +1335,10 @@ fn table_need(st: &WorldState, id: PersonId, p: &Person, day_min: u32) -> f64 {
     (need_day(p, day_min) - milk).max(0.0)
 }
 
-/// \[NEW\] What a person eats at a meal, kcal: that of the table (`MarketData::meal_kcal`), by the size of his species.
-/// Whose body could not be built (its gap is on record) eats that of the table.
+/// \[NEW\] What a person eats at a meal now, kcal: by his stomach and his hunger (`Reserves::meal_kcal`). Whose body could
+/// not be built (its gap is on record) eats the plate of a grown human.
 pub(crate) fn meal_of(p: &Person) -> f64 {
-    let x = p.body.as_ref().map_or(1.0, |b| b.needs.reserves.meal_x());
-    market().meal_kcal * x
+    (p.body.as_ref()).map_or_else(we_body::needs::plate_kcal, |b| b.needs.reserves.meal_kcal())
 }
 
 /// The need of each household of a site for a local day, by who keeps its larder.
@@ -1715,7 +1714,7 @@ fn cook_meal(
     kcal: f64,
     at: Instant,
 ) -> Result<bool, String> {
-    let meal = market().meal_kcal;
+    let meal = we_body::needs::plate_kcal();
     let raw = |l: &Lot| !ready(l) && good(l);
     let mut left = (kcal / meal).ceil() * meal;
     if pools.first().is_some_and(|p| !has_fuel(st, *p, left)) {

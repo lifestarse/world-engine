@@ -114,6 +114,9 @@ pub struct PopulationParams {
     /// \[NEW\] The two ends of what the species lives in; None = the shift is the same in every air.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heat_ends: Option<HeatEnds>,
+    /// \[NEW\] What the fur of the species keeps off, clo; 0 = a bare skin.
+    #[serde(default)]
+    pub coat_clo: f64,
     /// \[NEW\] Partial pressure of oxygen in the air the species is made for, hPa; None = not known, thin air then does
     /// nothing to it.
     #[serde(default)]
@@ -123,11 +126,11 @@ pub struct PopulationParams {
 /// \[NEW\] Partial pressure of oxygen a human body is made for, hPa.
 pub const O2_HOME_HPA: f64 = 212.0;
 
-/// \[NEW\] The yearly means a species lives in, against those of a human. A species of a wide range is no human moved up by
-/// its warm limit: at its cold limit it bears what a human bears at his own.
+/// \[NEW\] Between which airs the warmth of its home counts for a species. In the cold a body has nothing but its own
+/// heat, flesh, fat and fur (`Reserves::shell`), so at the cold end the shift is none.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HeatEnds {
-    /// The coldest yearly mean it lives in, C, and how far that lies above a human's.
+    /// The air from which on a bare body loses more than it makes at rest, C, and the shift there.
     pub cold_c: f64,
     pub cold_shift_c: f64,
     /// The warmest, C; it lies `PopulationParams::heat_shift_c` above a human's.
@@ -177,6 +180,7 @@ impl Default for PopulationParams {
             mass_k: 1.0,
             heat_shift_c: 0.0,
             heat_ends: None,
+            coat_clo: 0.0,
             o2_home_hpa: Some(O2_HOME_HPA),
         }
     }
@@ -213,6 +217,7 @@ pub fn population_params(
         mass_k: 1.0,
         heat_shift_c: 0.0,
         heat_ends: None,
+        coat_clo: 0.0,
         o2_home_hpa: Some(O2_HOME_HPA),
     }
 }
@@ -344,7 +349,10 @@ fn build_of(
     let h_sex = base.height_m * pop.height_k * (1.0 + pop.sex_half_frac * adult_k * sex_k(sex));
     let cm = h_sex * 100.0 * (1.0 + pop.height_sd_frac * z_cm);
     let bmi_ref = base.mass_kg / (base.height_m * base.height_m) * pop.bmi_k + pop.bmi_shift;
-    let bmi = (bmi_ref * (1.0 + pop.bmi_sd_frac * z_bmi)).max(11.0);
+    // Small children differ half as much in build as the grown (WHO growth standards 2006: the spread of the BMI is 8 to 9 % of
+    // its median to five years, 16 % in the grown).
+    let spread = pop.bmi_sd_frac * (0.5 + 0.5 * clamp((age - 5.0) / 13.0, 0.0, 1.0));
+    let bmi = (bmi_ref * (1.0 + spread * z_bmi)).max(11.0);
     // the build of a human at the size of the species
     let kg = bmi * (cm / 100.0) * (cm / 100.0) * pop.mass_k;
     (cm * math::cbrt(pop.mass_k), kg)

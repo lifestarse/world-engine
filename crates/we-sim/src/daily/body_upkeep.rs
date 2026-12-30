@@ -199,23 +199,18 @@ pub(super) fn age_folded(
         .collect()
 }
 
-/// What a gut takes in at most, in units of rest: over weeks nobody burns or absorbs more (Thurber et al. 2019).
-const GUT_MOST: f64 = 2.5;
-
-/// \[NEW\] Meals a person sits down to in a local day of `day_min` minutes: three, or as many as his body spends at rest,
-/// with what a pregnant or nursing woman needs besides, and what it lacks from the work and the hunger of the days before, as
-/// far as the gut takes it.
+/// \[NEW\] Meals a person sits down to in a local day of `day_min` minutes: as many as bring, each until he is sated, what
+/// his body spends at rest, with what a pregnant or nursing woman needs besides, and what it lacks from the work and the
+/// hunger of the days before, as far as the gut takes it.
 pub(super) fn meals_due(p: &Person, day_min: i64) -> u32 {
-    use we_mind::agency::background::MEALS_PER_DAY;
-    // A person whose body could not be built (its gap is on record) eats the least number.
-    let need = p.body.as_ref().map_or(0.0, |b| {
-        let r = &b.needs.reserves;
-        let minutes = day_min as f64;
-        let day = r.spend_kcal(minutes, 1.0, b.besides_kcal_day(minutes));
-        let lacks = (-r.store_kcal - r.gut_kcal).max(0.0);
-        (day + lacks).min(day.max(GUT_MOST * r.kcal_per_min() * minutes))
-    });
-    MEALS_PER_DAY.max((need / crate::larder::meal_of(p)).ceil() as u32)
+    let minutes = day_min as f64;
+    // A person whose body could not be built (its gap is on record) eats as a grown human.
+    let Some(b) = p.body.as_ref() else {
+        return we_body::needs::plates_in(minutes) as u32;
+    };
+    let r = &b.needs.reserves;
+    let day = r.spend_kcal(minutes, 1.0, b.besides_kcal_day(minutes));
+    r.meals_for((day + r.owed_kcal()).min(day.max(r.gut_kcal_in(minutes))))
 }
 
 impl Dwelling {

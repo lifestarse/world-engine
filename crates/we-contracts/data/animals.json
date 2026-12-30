@@ -1,5 +1,4 @@
-{"web": {"plant_kcal_kg":4300,"active":3,"warm_grows":0.02,"cold_grows":0.2,"digests_plants":0.5,"digests_dead":0.2,"digests_flesh":0.8,"cold_need":0.2,"cold_ev":0.65,"cold_least_c":5,"least_kind":500,"flesh_kcal_kg":1670,"stray_km":1.45,"stray_exp":0.54,"lies":[[0.07,0.2,0,0.15],[0.03,0.01,0.02,0.02],[0.4,0.3,0.25,0.05],[0.5,0,0,0]]},
- "reach": {"taiga":0.2,"temperate_forest":0.2,"temperate_rainforest":0.2,"tropical_seasonal_forest":0.2,"tropical_rainforest":0.2},
+{"web": {"plant_kcal_kg":4300,"active":3,"warm_grows":0.02,"cold_grows":0.2,"digests_plants":0.5,"digests_dead":0.2,"digests_flesh":0.8,"cold_need":0.2,"cold_ev":0.65,"cold_least_c":5,"least_kind":500,"flesh_kcal_kg":1670,"stray_km":1.45,"stray_exp":0.54},
  "given": {
   "rodent": {"kg":0.2,"warm":1,"life_y":2,"speed_m_s":0.417,"medium":"land","t_c":[-25,42],"food":[0,1,0,0,0],"takes":[0,0.075,0,0,0],"coat":0.8,"shell":0,"bone":1,"litter":6,"inside":1,"herd":2,"quotient":0.4,"legs":2,"hands":0,"digs":0.6,"above":0.1,"grip":0.3},
   "bird": {"kg":0.3,"warm":1,"life_y":4,"speed_m_s":2,"medium":"air","t_c":[-30,45],"food":[0,0.6,0,0,0.4],"takes":[0,0.0187,0,0,0.025],"coat":1,"shell":0,"bone":1,"litter":4,"inside":0,"herd":8,"quotient":0.8,"legs":1,"hands":0,"digs":0,"above":0.8,"grip":0.3},

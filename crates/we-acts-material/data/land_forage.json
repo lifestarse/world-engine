@@ -1,127 +1,28 @@
 {
  "kinds": {
-  "berries": {
-   "biomes": [
-    "taiga",
-    "temperate_forest",
-    "temperate_rainforest",
-    "shrubland",
-    "tundra",
-    "wetland"
-   ],
-   "t_min": 12,
-   "t_max": 32,
-   "kg_h": 0.9,
-   "kind": "food",
-   "risk": 0.05,
-   "food": "berries"
-  },
   "mushrooms": {
-   "biomes": [
-    "taiga",
-    "temperate_forest",
-    "temperate_rainforest",
-    "tropical_seasonal_forest",
-    "tropical_rainforest"
-   ],
+   "on": "litter",
    "t_min": 8,
    "t_max": 26,
-   "wet": true,
    "kg_h": 1.5,
-   "kind": "food",
-   "risk": 0.15,
-   "food": "mushrooms"
-  },
-  "nuts": {
-   "biomes": [
-    "temperate_forest",
-    "taiga",
-    "tropical_seasonal_forest"
-   ],
-   "t_min": 4,
-   "t_max": 22,
-   "kg_h": 1,
-   "kind": "food",
-   "risk": 0,
-   "food": "nuts"
-  },
-  "herbs": {
-   "biomes": [
-    "grassland",
-    "savanna",
-    "shrubland",
-    "temperate_forest",
-    "wetland",
-    "alpine",
-    "tundra"
-   ],
-   "t_min": 6,
-   "t_max": 35,
-   "kg_h": 0.6,
-   "kind": "food",
-   "risk": 0.08,
-   "food": "herbs"
-  },
-  "roots": {
-   "biomes": [
-    "grassland",
-    "temperate_forest",
-    "wetland",
-    "savanna"
-   ],
-   "t_min": 2,
-   "t_max": 35,
-   "dig": true,
-   "kg_h": 0.5,
-   "kind": "food",
-   "risk": 0.05,
-   "food": "vegetables"
+   "risk": 0.15
   },
   "brushwood": {
-   "biomes": [
-    "taiga",
-    "temperate_forest",
-    "temperate_rainforest",
-    "shrubland",
-    "tropical_seasonal_forest",
-    "tropical_rainforest",
-    "savanna"
-   ],
+   "on": "trees",
    "t_min": -40,
    "t_max": 50,
    "kg_h": 14,
-   "kind": "misc",
    "risk": 0
   },
   "hay": {
-   "biomes": [
-    "grassland",
-    "savanna",
-    "wetland",
-    "alpine",
-    "tundra",
-    "shrubland"
-   ],
+   "on": "grass",
    "t_min": 10,
    "t_max": 35,
    "kg_h": 25,
-   "kind": "misc",
-   "risk": 0,
-   "tool_tag": "mow",
-   "food": "hay"
+   "risk": 0
   }
  },
  "trees": {
-  "biomes": {
-   "taiga": 0.28,
-   "temperate_forest": 0.35,
-   "temperate_rainforest": 0.6,
-   "tropical_seasonal_forest": 0.4,
-   "tropical_rainforest": 0.5,
-   "shrubland": 0.12,
-   "savanna": 0.25,
-   "wetland": 0.2
-  },
   "wood_kg_m3": 750,
   "height_m_per_d": 60,
   "branch_share": 0.2,
@@ -132,16 +33,6 @@
   }
  },
  "grass": {
-  "biomes": [
-   "grassland",
-   "savanna",
-   "wetland",
-   "alpine",
-   "tundra",
-   "shrubland",
-   "temperate_forest",
-   "taiga"
-  ],
   "t_min": 3,
   "eaten_kg_kg_h": 0.0037
  }

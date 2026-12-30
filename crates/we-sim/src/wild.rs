@@ -6,7 +6,8 @@ use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_body::animals::{Country, Pasture};
-use we_contracts::animals::{table, AnimalCard, WildStock};
+use we_contracts::animals::{table, AnimalCard, Web, WildStock, GREEN, PLACES, RICH, WATER};
+use we_contracts::plants::{lies, stands, wetness, PlantStand};
 use we_core::id::SiteId;
 
 /// Standard days of a standard year.
@@ -84,6 +85,9 @@ pub struct WildSite {
     /// \[NEW\] The kinds that live there by name, each with its card and as many on a km2 of its land or of its water as the
     /// country feeds (`we_body::animals::per_km2`). A kind that is not named does not live there.
     pub fauna: BTreeMap<String, WildStock>,
+    /// \[NEW\] The plants that grow there by name, those of the land and of the water, each with its card and what grows of it:
+    /// together they are `eco`.
+    pub flora: BTreeMap<String, PlantStand>,
     /// \[NEW\] The land the people of the site live on, km2: that of its cell of the planet, as far as the country around
     /// is no water. 0 = not known.
     pub land_km2: f64,
@@ -219,33 +223,46 @@ pub fn wild_site(st: &WorldState, or: &WorldOracles, site: SiteId) -> SimResult<
         biome,
         country,
         fauna: BTreeMap::new(),
+        flora: BTreeMap::new(),
         land_km2,
     };
     // Where nothing moves nobody lives on what grows.
     if model.animals.is_empty() {
         return Ok(Some(out));
     }
-    let table = table();
     let mean = |of: &[&we_planet::refine::Sample],
                 f: &dyn Fn(&we_planet::refine::Sample) -> f64| {
         of.iter().map(|s| f(s)).sum::<f64>() / of.len().max(1) as f64
     };
     let grows = mean(&dry, &|s| s.npp_g_m2_y);
-    // Trees grow wood, and their leaves hang high.
-    let eaten = mean(&dry, &|s| {
-        let reach = table.reach.get(biome_of(s.biome).key());
-        s.npp_g_m2_y * reach.copied().unwrap_or(1.0)
-    });
-    let land = Pasture {
-        grows_g_m2: grows,
-        reach: if grows > 0.0 { eaten / grows } else { 0.0 },
-        km2: land_km2,
-    };
     // The waters of a dry country live on what falls into them and grows at their banks: as much as the land bears \[A\].
     let (water_grows, water_km2) = if wet.is_empty() {
         (grows, land_km2 * INLAND_WATER)
     } else {
         (mean(&wet, &|s| s.npp_g_m2_y), cell_km2 - land_km2)
+    };
+    let damp = wetness(mean(&dry, &|s| s.precip_mm), t_c);
+    out.flora = stands(&model.plants, t_c, damp, grows, false);
+    (out.flora).extend(stands(&model.plants, t_c, damp, water_grows, true));
+    // The animals find what these plants are.
+    let web = Web {
+        lies: lies(out.flora.values().map(|s| (&s.card, s.g_m2))),
+        ..table().web.clone()
+    };
+    // Trees grow wood, and their leaves hang high.
+    let leaves = |places: std::ops::Range<usize>| -> f64 {
+        let of = |f: usize| web.lies[f][places.clone()].iter().sum::<f64>();
+        of(GREEN) + of(RICH)
+    };
+    let all_leaves = leaves(WATER + 1..PLACES);
+    let land = Pasture {
+        grows_g_m2: grows,
+        reach: if all_leaves > 0.0 {
+            leaves(WATER + 1..PLACES - 1) / all_leaves
+        } else {
+            0.0
+        },
+        km2: land_km2,
     };
     let water = Pasture {
         grows_g_m2: water_grows,
@@ -258,9 +275,9 @@ pub fn wild_site(st: &WorldState, or: &WorldOracles, site: SiteId) -> SimResult<
     let mut kinds = model.animals.clone();
     kinds.retain(|_, c| salt || !c.sea);
     for (food, wet) in [(&land, false), (&water, true)] {
-        let live = we_body::animals::per_km2(&table.web, &kinds, &country, food, wet);
+        let live = we_body::animals::per_km2(&web, &kinds, &country, food, wet);
         out.fauna.extend(live.into_iter().filter_map(|(name, n)| {
-            let stock = we_body::animals::wild_stock(&table.web, kinds.get(&name)?, t_c, n);
+            let stock = we_body::animals::wild_stock(&web, kinds.get(&name)?, t_c, n);
             Some((name, stock))
         }));
     }
@@ -324,6 +341,7 @@ mod tests {
                 .iter()
                 .map(|(n, x)| (n.to_string(), stock(n, *x)))
                 .collect(),
+            flora: BTreeMap::new(),
             land_km2: 1000.0,
         };
         let land = game(&wild, 0, false);

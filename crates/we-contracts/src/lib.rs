@@ -28,6 +28,7 @@ pub mod lump;
 pub mod makeup;
 pub mod matter;
 pub mod perception;
+pub mod plants;
 pub mod polity;
 pub mod ports;
 pub mod scales;

@@ -2,6 +2,7 @@
 //! bodies, and the `Life` port.
 
 use super::biology::{self, Timing};
+use super::flora::plants_of;
 use super::species::*;
 use super::tables::*;
 use super::tree::{Ground, Tree};
@@ -14,6 +15,7 @@ use we_contracts::error::{PortError, PortResult};
 use we_contracts::fight::SpeciesCard;
 use we_contracts::genesis::{can_use_fire, GenesisSpec, PlanetPreset};
 use we_contracts::keys::SpeciesId;
+use we_contracts::plants::Flora;
 use we_contracts::ports::Life;
 use we_contracts::scales::Sex;
 use we_contracts::validate::Record;
@@ -181,20 +183,29 @@ impl LifeService {
     /// \[NEW\] The animals of a planet at a year, by name: the kinds of the tree of its life that do not think. Empty where
     /// nothing moves.
     pub fn animals(&self, c: &PlanetConditions, year: f64) -> Kinds {
+        self.at_year(c, year, animals_of).unwrap_or_default()
+    }
+
+    /// \[NEW\] The plants of a planet at a year, by name: the green kinds of the same tree.
+    pub fn plants(&self, c: &PlanetConditions, year: f64) -> Flora {
+        self.at_year(c, year, |t| plants_of(t.greens(), t.ground()))
+            .unwrap_or_default()
+    }
+
+    /// Asks the tree of a planet as it stands at the year. None = no life, or nothing ever moved there.
+    fn at_year<T>(&self, c: &PlanetConditions, year: f64, ask: impl Fn(&Tree) -> T) -> Option<T> {
         let lives = c.has_life && year.is_finite() && c.life_until.is_none_or(|u| year <= u.0);
-        let Some(print) = c.try_fingerprint().ok().filter(|_| lives) else {
-            return Kinds::new();
-        };
+        let print = c.try_fingerprint().ok().filter(|_| lives)?;
         let epoch = epoch_of(year);
         // A tree that was asked for a later epoch has other kinds by now.
         self.in_tree(c, print, epoch, |t| {
             if t.last() == epoch {
-                animals_of(t)
+                Some(ask(t))
             } else {
-                Ground::of(c).map_or_else(Kinds::new, |g| animals_of(&Tree::grown(g, epoch)))
+                Ground::of(c).map(|g| ask(&Tree::grown(g, epoch)))
             }
         })
-        .unwrap_or_default()
+        .flatten()
     }
 
     fn window_open(c: &PlanetConditions, year: f64) -> bool {

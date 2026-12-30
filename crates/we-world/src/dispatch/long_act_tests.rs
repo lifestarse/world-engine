@@ -515,6 +515,10 @@ fn a_long_heating_goes_on_while_the_fire_of_the_place_burns() {
     assert_eq!(ends(&e, p[1]), vec!["stopped".to_string()]);
 }
 
+fn wheat() -> we_acts_material::land::data::Crop {
+    we_acts_material::land::data::Crop::given("wheat").unwrap()
+}
+
 /// The grain lying in the lots of the land store, kg.
 fn lots_kg(e: &Engine<MemStore>) -> f64 {
     let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
@@ -577,7 +581,7 @@ fn what_a_land_act_took_from_the_plot_is_made_however_it_ends() {
         );
         let mut store = LandStore::default();
         let plot = store.plot(&TargetRef::Place(field));
-        *plot = we_acts_material::land::Plot::standing("wheat", 1.0);
+        *plot = we_acts_material::land::Plot::standing("wheat", &wheat(), 1.0);
         let ripe = SimpleValue::of(&store).unwrap();
         let run = e.scenes.remove(&id).unwrap();
         // Reaping lasts one step and is done at once. Only a bare success, half as long again, runs
@@ -641,7 +645,7 @@ fn what_a_land_act_took_from_the_plot_is_made_however_it_ends() {
         e.st.now = due_instant(e.acts_ext.router.next_due().unwrap());
         e.residue_due();
         assert_eq!(e.acts_ext.router.pending(), 0);
-        let want = lots_kg(&e) * (1.0 + land::data().crops.crops["wheat"].straw);
+        let want = lots_kg(&e) * (1.0 + wheat().straw);
         let made = sheaves_kg(&e) - before;
         assert!(
             (made - want).abs() < 1e-9,

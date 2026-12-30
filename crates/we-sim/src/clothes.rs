@@ -9,12 +9,31 @@ use crate::state::{SiteState, WorldState};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
+use we_body::body::Body;
 use we_body::profile::PopulationParams;
+use we_checks::cold::Shell;
 use we_contracts::body::{BodyEnv, Clothing};
 use we_contracts::items::{Item, ItemAt};
 use we_contracts::scales::{ItemState, PersonSlot};
 use we_core::id::{ActorId, ItemId, PersonId, PlaceId};
 use we_mind::person::money::Stock;
+
+/// \[NEW\] What decides beside the air how much a body has to put on: what it has against the cold of its own, and how
+/// much warmer than a human's its air must be to feel the same.
+#[derive(Copy, Clone, Debug)]
+pub struct Skin {
+    pub shell: Shell,
+    pub shift_c: f64,
+}
+
+impl Skin {
+    pub fn of(b: &Body, env: &BodyEnv) -> Skin {
+        Skin {
+            shell: b.shell(),
+            shift_c: b.profile.pop.shift_at(env.air_c),
+        }
+    }
+}
 
 /// What a piece of clothing gives.
 #[derive(Copy, Clone, Debug, PartialEq, Deserialize)]
@@ -175,10 +194,11 @@ pub fn wear<'a>(c: &mut Clothing, worn: impl Iterator<Item = &'a Item>) {
 
 /// How many of the pieces he puts on for this air, and the warmth he wants of them, clo: the thinnest first, until they
 /// are warm enough (`sky::dress_clo`); mittens only for the cold.
-fn choose(w: &Wardrobe, env: &BodyEnv, met: Option<f64>, heat_shift_c: f64) -> (Vec<Piece>, f64) {
+fn choose(w: &Wardrobe, env: &BodyEnv, met: Option<f64>, skin: &Skin) -> (Vec<Piece>, f64) {
     let want = env.air_c.map_or(HANDS_FROM_CLO, |air| {
         dress_clo(
-            air - heat_shift_c,
+            &skin.shell,
+            air - skin.shift_c,
             met.unwrap_or(1.0),
             env.wind_m_s.unwrap_or(0.0),
             p_rel_of(env),
@@ -207,10 +227,10 @@ pub fn dress_from(
     w: &Wardrobe,
     env: &BodyEnv,
     met: Option<f64>,
-    heat_shift_c: f64,
+    skin: &Skin,
     asleep: bool,
 ) {
-    let (worn, want) = choose(w, env, met, heat_shift_c);
+    let (worn, want) = choose(w, env, met, skin);
     let clo: f64 = worn.iter().map(|p| p.1.clo).sum();
     put_on(c, &worn, if clo > want { want / clo } else { 1.0 });
     if asleep && c.clo < want {
@@ -219,14 +239,8 @@ pub fn dress_from(
 }
 
 /// The warmth he lacks in this air with all he has, clo.
-pub fn lacks(
-    w: &Wardrobe,
-    env: &BodyEnv,
-    met: Option<f64>,
-    heat_shift_c: f64,
-    asleep: bool,
-) -> f64 {
-    let (worn, want) = choose(w, env, met, heat_shift_c);
+pub fn lacks(w: &Wardrobe, env: &BodyEnv, met: Option<f64>, skin: &Skin, asleep: bool) -> f64 {
+    let (worn, want) = choose(w, env, met, skin);
     let bedding = if asleep { w.bedding } else { 0.0 };
     (want - worn.iter().map(|p| p.1.clo).sum::<f64>() - bedding).max(0.0)
 }
@@ -241,10 +255,10 @@ pub fn settle_worn(st: &mut WorldState, who: PersonId, env: &BodyEnv) {
     let Some(b) = p.body.as_mut().filter(|b| b.vit.alive) else {
         return;
     };
-    let shift_c = b.profile.pop.shift_at(env.air_c);
-    let (worn, _) = choose(&w, env, None, shift_c);
+    let skin = Skin::of(b, env);
+    let (worn, _) = choose(&w, env, None, &skin);
     let asleep = b.asleep();
-    dress_from(&mut b.clothing, &w, env, None, shift_c, asleep);
+    dress_from(&mut b.clothing, &w, env, None, &skin, asleep);
     let on: BTreeSet<ItemId> = worn.iter().map(|p| p.0).collect();
     for (id, ..) in &w.pieces {
         let to = if on.contains(id) {
@@ -275,7 +289,8 @@ pub fn settle_worn(st: &mut WorldState, who: PersonId, env: &BodyEnv) {
 pub fn outfit(site: &SiteState, body: &PopulationParams, has: &Stock) -> Vec<&'static str> {
     let want = site.hazard_site.as_ref().map_or(CLO_MAX, |h| {
         let night = h.t_cold_c - COLD_NIGHT_C;
-        dress_clo(night - body.shift_at(Some(night)), 1.0, 0.0, 1.0)
+        let grown = we_body::needs::Reserves::grown_shell(body);
+        dress_clo(&grown, night - body.shift_at(Some(night)), 1.0, 0.0, 1.0)
     });
     let owns = |spec: &str| {
         has.0

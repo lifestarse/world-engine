@@ -52,7 +52,7 @@ pub fn rate_per_h(c: &LaClass, r: &LaRuling, f: &LaFacts) -> f64 {
             }
             Some("forage") => match &r.patient {
                 LaRef::Forage(_, k) => {
-                    d.forage.kinds.get(k).map_or(0.0, |x| x.kg_h) * f.place.richness
+                    f.place.forage.get(k).map_or(0.0, |x| x.kg_h) * f.place.richness
                 }
                 _ => 0.0,
             },

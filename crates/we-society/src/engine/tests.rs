@@ -81,6 +81,7 @@ fn profile(id: u64, human: bool, habitat: Habitat) -> SpeciesProfile {
         p_min_bar: 0.3,
         p_max_bar: 3.0,
         mass_kg: 70.0,
+        coat_clo: 0.0,
         sex_system: we_contracts::scales::SexSystem::Two,
         manipulator: if human { 0.9 } else { 0.5 },
         tech_cap: if human { 16 } else { 9 },

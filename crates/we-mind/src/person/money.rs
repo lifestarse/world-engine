@@ -9,6 +9,7 @@
 use crate::error::{bad, MindError, MindResult};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use we_body::needs::plate_kcal;
 use we_contracts::effect::{Effect, Party};
 use we_contracts::keys::{GoodId, SpecKey};
 use we_contracts::larder::market;
@@ -122,7 +123,7 @@ pub fn food_price(spec: &SpecKey, grams: u32, p: SitePrices) -> MindResult<Money
     if grams == 0 {
         return Err(MindError::NonPositive);
     }
-    let meals = makeup::kcal_per_kg(spec.as_str()) * f64::from(grams) / 1000.0 / data.meal_kcal;
+    let meals = makeup::kcal_per_kg(spec.as_str()) * f64::from(grams) / 1000.0 / plate_kcal();
     let price = meal_price(p)?.0 as f64 * meals * ware.price_x;
     Ok(Money((price.ceil() as i64).max(1)))
 }
@@ -399,7 +400,7 @@ mod tests {
         assert_eq!(share(Money(1000), 0).unwrap(), Money(0));
         assert!(share(Money(-1), 10).is_err());
         // Three meals, and what the weight is rounded up by.
-        let three = grams_for(&spec("groceries"), 3.0 * market().meal_kcal).unwrap();
+        let three = grams_for(&spec("groceries"), 3.0 * plate_kcal()).unwrap();
         let price = food_price(&spec("groceries"), three, normal(9000)).unwrap();
         assert!((39..=40).contains(&price.0), "{price:?}");
         assert!(food_price(&spec("groceries"), 0, normal(9000)).is_err());
@@ -425,7 +426,7 @@ mod tests {
         ] {
             assert_eq!(meal_price(at(grain)).unwrap(), Money(meal), "grain {grain}");
             let ware = spec("groceries");
-            let one = grams_for(&ware, market().meal_kcal).unwrap();
+            let one = grams_for(&ware, plate_kcal()).unwrap();
             let price = food_price(&ware, one, at(grain)).unwrap().0;
             assert!((meal..=meal + 1).contains(&price), "grain {grain}: {price}");
             assert_eq!(

@@ -96,7 +96,17 @@ const ZERO_C_K: f64 = 273.15;
 
 /// The land classes the world stages (`land_typed`): field work on the plot of the actor's place,
 /// threshing its lots, and what the wild country around gives there (`WILD_CLASSES`).
-pub const LAND_STAGED: [&str; 13] = [
+pub const LAND_STAGED: [&str; 23] = [
+    "tame",
+    "feed_beast",
+    "treat_beast",
+    "milk",
+    "shear",
+    "slaughter",
+    "harness",
+    "unharness",
+    "lead",
+    "herd",
     "plow",
     "sow",
     "plant",
@@ -208,14 +218,7 @@ fn hands_on(facts: &Facts, id: &TargetRef) -> u8 {
 /// weighs what they weigh, first among those of the place. Sheaves that lost mass (or wait for a
 /// threshing to end) are the nearest lot of the place, when all its lots are of one crop.
 pub(super) fn lot_of(sheaves: &Item, lots: &[(u64, land::Lot)], here: PlaceId) -> Option<u64> {
-    let off = |l: &land::Lot| {
-        let straw = land::data()
-            .crops
-            .crops
-            .get(&l.crop)
-            .map_or(1.0, |c| c.straw);
-        (l.grain_kg * (1.0 + straw) - sheaves.mass_kg).abs()
-    };
+    let off = |l: &land::Lot| (l.grain_kg * (1.0 + l.straw) - sheaves.mass_kg).abs();
     let is_here = |l: &land::Lot| l.place == TargetRef::Place(here);
     let same = lots
         .iter()
@@ -236,6 +239,16 @@ fn role_entity(af: &ActFrame, r: Role) -> Option<TargetRef> {
     match af.roles.get(&r) {
         Some(RoleFill::Entity(e)) => Some(e.clone()),
         _ => None,
+    }
+}
+
+/// \[NEW\] An animal that people keep as the land family reads it: it stands at hand, and its body says what it gives.
+fn kept_met(m: &crate::scene::Met, body: &land::HerdBody) -> land::LaCreature {
+    land::LaCreature {
+        dist_m: 2.0,
+        lactating: body.udder_kg > 0.0,
+        game: false,
+        ..game_met(m)
     }
 }
 
@@ -425,17 +438,13 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// A world item as a food: its key in the food table and its matter as it was last brought to
-    /// (`Engine::bring_near` does that before the facts of an act are built). What the land gives is the food of its
-    /// crop or forage row. None when the spec is no food of the table or the thing has no matter of its own.
+    /// (`Engine::bring_near` does that before the facts of an act are built). None when the spec is no food of the table or
+    /// the thing has no matter of its own.
     pub(crate) fn food_of(&self, it: &Item) -> Option<Foodstuff> {
         let spec = it.spec.as_str();
-        let key = if food::data().foods.contains_key(spec) {
-            spec
-        } else {
-            land::food_key(spec)?
-        };
+        food::data().foods.get(spec)?;
         Some(Foodstuff {
-            food: key.to_string(),
+            food: spec.to_string(),
             lump: it.lump.clone()?,
         })
     }
@@ -1385,9 +1394,9 @@ impl<S: EventStore> Engine<S> {
     /// sheaves at hand (`threshed`). The wild animals and the fish are those of the country around the site
     /// (`game_at`) with the weights this planet gives them; a hunter who names nothing meets them by chance
     /// (`beasts_met`), another goes for the one he names. A butcher has the carcasses lying at the place at hand, or the dead thing he names.
-    /// The trees and the grass are those that stand on the ground of the place (`Engine::growth_at`). Tame
-    /// creatures and herds are not in the world: those classes, the beast classes, a soil the world does not know (a yard, a forest) and a draft tool
-    /// (a plough needs a draft animal) take the generic path with a gap. So does a plot class on a
+    /// The trees and the grass are those that stand on the ground of the place (`Engine::growth_at`). The animals that people
+    /// keep are those standing there (`Engine::kept_at`), and a plough is drawn by one of them in harness. The beast
+    /// classes and a soil the world does not know (a yard, a forest) take the generic path with a gap. So does a plot class on a
     /// patient that is not the ground he stands on, and threshing of a thing that is no sheaves: nothing
     /// is ever put in the place of what he named.
     pub(crate) fn land_typed(
@@ -1404,9 +1413,7 @@ impl<S: EventStore> Engine<S> {
             return Err(format!("land_animals.{cls}: not a class of the land table"));
         };
         if !LAND_STAGED.contains(&cls) {
-            return Err(format!(
-                "land_animals.{cls}: tame creatures and herds of a place are not modelled"
-            ));
+            return Err(format!("land_animals.{cls}: not staged by the world"));
         }
         let me = ActorId::Person(person);
         let b = &facts.body;
@@ -1515,7 +1522,19 @@ impl<S: EventStore> Engine<S> {
         let biome = (pl.biome.as_ref())
             .map(|k| k.as_str().to_string())
             .or_else(wild_biome);
-        let (trees, grass) = self.growth_at(here, pl.area_m2, biome.as_deref());
+        // What grows in the country grows on its open land; on worked ground there is what was sown.
+        let no_flora = BTreeMap::new();
+        let flora = (self.st.sites.get(site))
+            .and_then(|s| s.wild.as_ref())
+            .map_or(&no_flora, |w| &w.flora);
+        let tree_m = land::data::tree_m(flora);
+        let (trees, grass) = self.growth_at(here, pl.area_m2, tree_m);
+        let wet_days = if wild_class {
+            self.wet_days(here, day)
+        } else {
+            0
+        };
+        let wet = rain_mm > 0.0 || wet_days > 0;
         let place = LaPlace {
             id: TargetRef::Place(here),
             owner: c
@@ -1532,23 +1551,26 @@ impl<S: EventStore> Engine<S> {
             water: self.place_is_water(person, Some(here)),
             water_near: pl.kind == PlaceKind::Pier,
             biome,
+            forage: if open_land {
+                land::data::forage_at(flora, t_c, trees > 0, grass, wet)
+            } else {
+                BTreeMap::new()
+            },
+            tree_m,
             t_c,
             rain_mm,
             snow_mm,
             surface: surface.map(str::to_string),
             lux,
             richness: 1.0,
-            wet_days: if wild_class {
-                self.wet_days(here, day)
-            } else {
-                0
-            },
+            wet_days,
             game,
             snow_we_mm: if indoors { 0.0 } else { out.ground.snow_we_mm },
         };
         let mut f = LaFacts::new(a, place);
         f.now_min = self.st.now.minute().0;
         f.day = day;
+        f.crops = self.crops_at(site);
         let threshes = c.patient.iter().any(|k| k == "item:sheaves");
         let threshed = if threshes {
             self.threshed(person, here, role_entity(af, Role::Patient))
@@ -1584,6 +1606,10 @@ impl<S: EventStore> Engine<S> {
         {
             let mut li = LaItem::new(TargetRef::Item(it.id), it.spec.as_str(), it.mass_kg);
             li.kind = Some(it.kind.key().to_string());
+            // Seed of the best plant of the country that gives such a thing.
+            let gives = f.crops.iter().filter(|(_, c)| c.good == li.spec);
+            let best = gives.max_by(|a, b| a.1.net_c().total_cmp(&b.1.net_c()));
+            li.crop = best.map(|(id, _)| id.clone());
             li.in_hand = held;
             li.owner = it.owner;
             li.broken = it.state == ItemState::Broken;
@@ -1594,17 +1620,43 @@ impl<S: EventStore> Engine<S> {
                 f.near.push(li);
             }
         }
-        if let Some(alt) = c.tools.iter().find(|t| {
-            t.with_.as_deref() == Some("draft")
-                && f.held.iter().any(|i| i.tool_tags().contains(&t.tag))
-        }) {
-            return Err(format!(
-                "land_animals.{cls}: a {} needs a draft animal; animals are not modelled",
-                alt.tag
-            ));
+        let of_beasts = c.patient.iter().any(|k| k == "creature" || k == "herd");
+        let pulls = c.tools.iter().any(|t| t.with_.as_deref() == Some("draft"));
+        if (of_beasts && cls != "hunt") || pulls {
+            for m in self.beasts_at(site, here) {
+                match self.kept(m.id) {
+                    // Only one in harness that has the flesh for it draws a plough.
+                    Some(b) if of_beasts || (!b.weak() && self.harnessed(m.id)) => {
+                        f.creatures.push(kept_met(&m, &b))
+                    }
+                    None if matches!(cls, "tame" | "feed_beast") => f.creatures.push(game_met(&m)),
+                    _ => {}
+                }
+            }
         }
         let mut frame = LaFrame::new(cls);
-        frame.patient = threshed.map(|(_, lot)| LaRef::Lot(lot));
+        if of_beasts && cls != "hunt" {
+            match role_entity(af, Role::Patient) {
+                Some(TargetRef::Actor(ActorId::Creature(id))) => {
+                    let one = TargetRef::Actor(ActorId::Creature(id));
+                    frame.patient = Some(if cls == "herd" {
+                        LaRef::Herd(vec![one])
+                    } else {
+                        LaRef::Creature(one)
+                    });
+                }
+                Some(TargetRef::Place(p)) if p == here => {}
+                None => {}
+                Some(_) => {
+                    return Err(format!(
+                        "land_animals.{cls}: the patient named is no animal at the place"
+                    ))
+                }
+            }
+        }
+        if let Some((_, lot)) = threshed {
+            frame.patient = Some(LaRef::Lot(lot));
+        }
         if c.patient.iter().any(|k| k == "plot") {
             let plot = TargetRef::Place(here);
             if role_entity(af, Role::Patient).is_some_and(|p| p != plot) {

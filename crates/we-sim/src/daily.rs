@@ -3,7 +3,7 @@
 //! crossed day (7.6), between fixed boundaries (7.3). `advance` is the scene-less clock advance
 //! used by tests and by we-world between scenes.
 use crate::action::ActExecutor;
-use crate::clothes::{dress_from, Wardrobe};
+use crate::clothes::{dress_from, Skin, Wardrobe};
 use crate::effects::apply_effects;
 use crate::error::{bad, SimResult};
 use crate::events::SimEvent;
@@ -372,9 +372,9 @@ fn strain(
     params: &we_body::params::BodyParams,
 ) -> (f64, f64) {
     use we_body::thermal::{step_thermal, ThermalIn, ThermalState, CHUNK_S};
-    let shift_c = b.profile.pop.shift_at(env.air_c);
+    let skin = Skin::of(b, env);
     let mut clothes = b.clothing.clone();
-    dress_from(&mut clothes, has, env, met, shift_c, asleep);
+    dress_from(&mut clothes, has, env, met, &skin, asleep);
     let mut state = ThermalState {
         core_c: STRAIN_CORE_C,
         ..ThermalState::default()
@@ -394,7 +394,8 @@ fn strain(
         heat_loss: 1.0,
         endurance: 1.0,
         p_rel: crate::sky::p_rel_of(env),
-        shift_c,
+        shift_c: skin.shift_c,
+        shell: skin.shell,
     };
     let out = step_thermal(&mut state, &mut clothes, &b.phys, CHUNK_S, &inp, params);
     ((state.core_c - STRAIN_CORE_C).max(0.0), out.sweat_ml)
@@ -416,10 +417,8 @@ fn plan_laps(
 ) -> f64 {
     let settle = |lap: &mut Lap<'_>, met: Option<f64>, may_go: bool| {
         let feels = |env: &BodyEnv| strain(b, has, env, met, lap.asleep, params);
-        let lacks = |env: &BodyEnv| {
-            let shift_c = b.profile.pop.shift_at(env.air_c);
-            crate::clothes::lacks(has, env, met, shift_c, lap.asleep)
-        };
+        let lacks =
+            |env: &BodyEnv| crate::clothes::lacks(has, env, met, &Skin::of(b, env), lap.asleep);
         let here = feels(lap.env);
         let Some(o) = lap.other.filter(|_| may_go) else {
             return here;
@@ -594,14 +593,8 @@ pub(crate) fn step_sheltered<'e>(
                 b.drink(missing - own, false, false, params);
             }
         }
-        dress_from(
-            &mut b.clothing,
-            has,
-            lap.env,
-            lap.met,
-            b.profile.pop.shift_at(lap.env.air_c),
-            lap.asleep,
-        );
+        let skin = Skin::of(b, lap.env);
+        dress_from(&mut b.clothing, has, lap.env, lap.met, &skin, lap.asleep);
         let act = BodyAction {
             met: lap.met,
             ..BodyAction::default()
@@ -620,7 +613,8 @@ pub(crate) fn step_sheltered<'e>(
 pub const LIVABLE_AGES_Y: [f64; 2] = [30.0, 2.0];
 
 /// \[NEW\] How long people of a kind can live at a point: reference bodies (an adult and a small child),
-/// housed, dressed, fed and watered as the daily body tick does it, with wood and clothes enough, live through up to `days`
+/// housed, dressed, fed and watered as the daily body tick does it, with clothes enough and wood for the part `wood` of the
+/// warmth they want (`livable::wood_share`), live through up to `days`
 /// local days of length `day` of the point's weather from `from`. Some(days) = both live through all of them, less =
 /// the full days lived before the first died. None when the weather is unknown or a body
 /// cannot be made. Genesis uses it so that the first home is not a place where the body model
@@ -633,6 +627,7 @@ pub fn lived_days(
     day: Span,
     from: Instant,
     days: u32,
+    wood: f64,
 ) -> Option<u32> {
     or.weather.as_ref()?;
     let day_min = day.as_seconds_f64() / 60.0;
@@ -675,11 +670,15 @@ pub fn lived_days(
         );
     }
     let has = Wardrobe::whole();
+    let warm = crate::sky::RoomWarmth {
+        wood,
+        ..kind.warmth()
+    };
     for lived in 0..days {
         let at = from.saturating_add(day * (i64::from(lived) + 1));
         let start = at.saturating_add(-day);
-        let env = crate::sky::shelter_at(or, lat, lon, day, at, kind.warmth())?;
-        let slices = crate::sky::shelter_slices(or, lat, lon, day, start, at, kind.warmth())?;
+        let env = crate::sky::shelter_at(or, lat, lon, day, at, warm)?;
+        let slices = crate::sky::shelter_slices(or, lat, lon, day, start, at, warm)?;
         for b in &mut people {
             let mut sink = Vec::new();
             ration(b, &or.cfg, &or.body, day_min, None, None, day_min);
@@ -687,7 +686,8 @@ pub fn lived_days(
             step_sheltered(
                 b, &has, &slices, &env, start, at, None, true, &ctx, &or.body, &mut sink,
             );
-            if !b.vit.alive {
+            // Who faints, or has a wound of the frost, dies of it when nobody nurses him.
+            if !b.vit.alive || b.vit.loc_cause.is_some() || !b.wounds.is_empty() {
                 return Some(lived);
             }
         }
@@ -1236,7 +1236,8 @@ mod livable_tests {
                 10.0,
                 day(),
                 from,
-                60
+                60,
+                1.0
             ),
             Some(60)
         );
@@ -1249,7 +1250,8 @@ mod livable_tests {
                 10.0,
                 day(),
                 from,
-                60
+                60,
+                1.0
             ),
             Some(60)
         );
@@ -1262,7 +1264,8 @@ mod livable_tests {
                 10.0,
                 day(),
                 from,
-                30
+                30,
+                1.0
             ),
             Some(30)
         );
@@ -1274,7 +1277,8 @@ mod livable_tests {
             10.0,
             day(),
             from,
-            30
+            30,
+            1.0
         )
         .is_some_and(|n| n < 30));
         // Unknown weather is unknown, not livable by default.
@@ -1286,7 +1290,8 @@ mod livable_tests {
                 0.0,
                 day(),
                 from,
-                5
+                5,
+                1.0
             ),
             None
         );
@@ -1309,13 +1314,29 @@ mod livable_tests {
         );
         let people = PersonKind::human();
         assert_eq!(
-            lived_days(&world(29.68, 0.92), &people, 20.0, 10.0, day(), from, 30),
+            lived_days(
+                &world(29.68, 0.92),
+                &people,
+                20.0,
+                10.0,
+                day(),
+                from,
+                30,
+                1.0
+            ),
             Some(30)
         );
-        assert!(
-            lived_days(&world(38.0, 0.92), &people, 20.0, 10.0, day(), from, 30)
-                .is_some_and(|n| n < 30)
-        );
+        assert!(lived_days(
+            &world(38.0, 0.92),
+            &people,
+            20.0,
+            10.0,
+            day(),
+            from,
+            30,
+            1.0
+        )
+        .is_some_and(|n| n < 30));
     }
 }
 

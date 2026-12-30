@@ -203,12 +203,11 @@ fn at_home(home: PlaceId) -> ItemAt {
 /// a day. None = no wood is burnt here (gas).
 pub(crate) fn cook_fuel_kg(st: &WorldState, site: SiteId, kcal: f64) -> Option<f64> {
     let hearth = hearth_kind(st.sites.get(site)?.tech)?;
-    let days = kcal / we_contracts::larder::market().meal_kcal / MEALS;
+    let days = kcal
+        / we_body::needs::plate_kcal()
+        / we_body::needs::plates_in(we_body::needs::EARTH_DAY_MIN);
     firewood_for_heat_kg(COOK_J_PERSON_DAY * days.max(0.0), cook_eff(hearth)).ok()
 }
-
-/// Meals of a person in 24 h.
-const MEALS: f64 = 3.0;
 
 /// Firewood that cooks the meals of so many people for a local day of a site, kg. None = no wood is burnt here.
 fn cook_day_kg(st: &WorldState, site: SiteId, people: usize) -> Option<f64> {
@@ -454,8 +453,12 @@ pub fn furnish_new(st: &mut WorldState, or: &WorldOracles, at: Instant) {
                 continue;
             };
             let owner = Some(ActorId::Person(*head));
-            let stock = build_of(st, site, people)
-                .and_then(|b| household_stock(&b, people.len() as u32, Some(*head)).ok());
+            let build = build_of(st, site, people);
+            if let Some(b) = &build {
+                stands_there(st, site, *home, b, at);
+            }
+            let stock =
+                build.and_then(|b| household_stock(&b, people.len() as u32, Some(*head)).ok());
             for row in stock.into_iter().flatten() {
                 let had = have.get(&(*home, row.spec.clone())).copied().unwrap_or(0);
                 for _ in had..row.count {
@@ -508,19 +511,23 @@ pub(crate) fn keep_up(
     heap_up(st, &wood, at);
     let fire = wares::fire_burns(st, or, site, at);
     let look = days >= MEND_DAYS || ended.0.rem_euclid(MEND_DAYS) == 0;
+    for home in crate::fabric::homes_of(st, site) {
+        if look || homes.contains_key(&home) {
+            crate::fabric::rot(st, home, at);
+        }
+    }
     for (home, people) in &homes {
+        // Who moved here lives in a house that stood here before.
+        if !st.fabrics.contains_key(home) {
+            if let Some(b) = build_of(st, site, people) {
+                stands_there(st, site, *home, &b, at);
+            }
+        }
+        let hours = hand_hours(st, or, site, people, days as f64, at, watched);
+        // The roof over them comes first, but no more than half of their time.
+        let mended = crate::fabric::mend(st, *home, 0.5 * hours, at);
         if fire {
-            lay_in_wood(
-                st,
-                or,
-                site,
-                *home,
-                people,
-                days as f64,
-                at,
-                watched,
-                &mut out,
-            );
+            lay_in_wood(st, or, site, *home, people, (hours, mended), at, &mut out);
         }
         let own = watched && people.iter().any(|p| driven(st, *p));
         if look && !own {
@@ -530,7 +537,41 @@ pub(crate) fn keep_up(
     if let Some(s) = st.sites.get_mut(site) {
         s.wares.kept = Some(ended);
     }
+    for home in crate::fabric::falling(st, site) {
+        out.extend(hazards::rotten_falls(st, or, site, home, ended, at));
+    }
     out
+}
+
+/// A home comes into sight with its matter (`fabric::raise`); what its country had too little of is a gap.
+fn stands_there(st: &mut WorldState, site: SiteId, home: PlaceId, b: &Build, at: Instant) {
+    for (part, kg) in crate::fabric::raise(st, site, home, b, at) {
+        let about = format!("{home:?}: {kg:.0} kg of {part:?} too little for the house");
+        let _ = st.gap("sim.home.land", about);
+    }
+}
+
+/// The hours the hands of a home have in so many days to bring in what it burns and to mend it.
+fn hand_hours(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    people: &[PersonId],
+    days: f64,
+    at: Instant,
+    watched: bool,
+) -> f64 {
+    let hands = people
+        .iter()
+        .filter(|p| !(watched && driven(st, **p)))
+        .filter_map(|p| st.people.get(*p))
+        .filter(|p| crate::life::human_age(or, &p.core, at) >= GATHER_AGE_Y)
+        .count();
+    let day_s = st
+        .sites
+        .get(site)
+        .map_or(NEEDS_DAY_S, |s| s.local_day.len.as_seconds_f64());
+    hands as f64 * GATHER_S * (day_s / NEEDS_DAY_S) * days / 3600.0
 }
 
 /// A settlement that came back from the Statistical tier: its store and its homes are seen to up to the last day that has
@@ -562,9 +603,8 @@ fn lay_in_wood(
     site: SiteId,
     home: PlaceId,
     people: &[PersonId],
-    days: f64,
+    (hours, spent): (f64, f64),
     at: Instant,
-    watched: bool,
     out: &mut Vec<SimEvent>,
 ) {
     let (Some(need), Some(head)) = (
@@ -577,18 +617,8 @@ fn lay_in_wood(
     if have >= goal {
         return;
     }
-    let hands = people
-        .iter()
-        .filter(|p| !(watched && driven(st, **p)))
-        .filter_map(|p| st.people.get(*p))
-        .filter(|p| crate::life::human_age(or, &p.core, at) >= GATHER_AGE_Y)
-        .count();
-    let day_s = st
-        .sites
-        .get(site)
-        .map_or(NEEDS_DAY_S, |s| s.local_day.len.as_seconds_f64());
     let long = if have < 0.5 * goal { 2.0 } else { 1.0 };
-    let hours = hands as f64 * GATHER_S * long * (day_s / NEEDS_DAY_S) * days / 3600.0;
+    let hours = (hours * long - spent).max(0.0);
     let owner = Some(ActorId::Person(head));
     let kg = (hours * GATHER_KG_H).min(goal - have);
     if let Some(lump) = Some(kg).filter(|k| *k > 0.0) {

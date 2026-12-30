@@ -45,6 +45,37 @@ pub fn convection_w_m2k(wind_m_s: f64, pressure_rel: f64) -> f64 {
     (8.3 * math::powf(wind_m_s, 0.6) * math::powf(pressure_rel, 0.6)).max(3.1)
 }
 
+/// \[NEW\] What a body has against the cold of its own, for a m^2 of its skin. The default is that of a grown human.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Shell {
+    /// Heat of rest on the scale of `BASAL_W_M2`.
+    pub basal_w_m2: f64,
+    /// Resistance of its flesh and fat with the skin shut, m^2 K/W.
+    pub tissue_r: f64,
+    /// Heat it can shiver before it is worn out, J/m^2.
+    pub shiver_j_m2: f64,
+    /// Its fur, clo.
+    pub coat_clo: f64,
+}
+
+impl Default for Shell {
+    fn default() -> Shell {
+        Shell { basal_w_m2: BASAL_W_M2, tissue_r: TISSUE_R, shiver_j_m2: SHIVER_RESERVE_J_M2, coat_clo: 0.0 }
+    }
+}
+
+impl Shell {
+    /// Heat of rest and of what can be kept up beside it, W/m^2.
+    pub fn steady_w_m2(&self) -> f64 {
+        SUSTAINED_FACTOR * self.basal_w_m2
+    }
+    /// The most that shivering adds to it, W/m^2.
+    pub fn shiver_w_m2(&self) -> f64 {
+        (MAX_METABOLIC_FACTOR - SUSTAINED_FACTOR) * self.basal_w_m2
+    }
+}
+
 /// One cold exposure.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,6 +104,9 @@ pub struct ColdExposure {
     /// Air pressure of the place over `P_REF_HPA`; 1 = the reference. Counts in air only.
     #[serde(default = "one")]
     pub pressure_rel: f64,
+    /// \[NEW\] The body's own means against the cold.
+    #[serde(default)]
+    pub shell: Shell,
 }
 
 fn default_core() -> f64 {
@@ -97,6 +131,7 @@ impl ColdExposure {
             reserve: 1.0,
             heat_loss: 1.0,
             pressure_rel: 1.0,
+            shell: Shell::default(),
         }
     }
     /// The same exposure in air of another pressure (share of `P_REF_HPA`).
@@ -130,6 +165,10 @@ impl ColdExposure {
         if let Some(e) = self.endurance {
             finite(e, "endurance")?;
         }
+        non_negative(self.shell.basal_w_m2, "shell.basal_w_m2")?;
+        non_negative(self.shell.tissue_r, "shell.tissue_r")?;
+        non_negative(self.shell.shiver_j_m2, "shell.shiver_j_m2")?;
+        non_negative(self.shell.coat_clo, "shell.coat_clo")?;
         Ok(())
     }
 }
@@ -157,13 +196,13 @@ pub fn cold_state(body: &Body, e: &ColdExposure, rewarming: bool) -> Result<Cold
         return Err(InvalidInput::new("body surface area", InvalidReason::Other("must be > 0")).into());
     }
     let h = if e.in_water { WATER_H } else { convection_w_m2k(e.wind_m_s, e.pressure_rel) + 4.7 };
-    let clo = e.clo * if e.in_water { WATER_CLO_FACTOR } else if e.wet { WET_CLO_FACTOR } else { 1.0 };
-    let r = (TISSUE_R + CLO_R * clo + 1.0 / h) / e.heat_loss;
+    let clo = (e.clo + e.shell.coat_clo) * if e.in_water { WATER_CLO_FACTOR } else if e.wet { WET_CLO_FACTOR } else { 1.0 };
+    let r = (e.shell.tissue_r + CLO_R * clo + 1.0 / h) / e.heat_loss;
     let tau = body.mass_kg * BODY_HEAT_J_KG_K * r / area;
     let endur = math::clamp(e.endurance.unwrap_or(body.endurance), 0.0, 1.0);
-    let steady = SUSTAINED_FACTOR * BASAL_W_M2;
-    let shiver = (MAX_METABOLIC_FACTOR - SUSTAINED_FACTOR) * BASAL_W_M2 * endur;
-    let full = SHIVER_RESERVE_J_M2 * endur;
+    let steady = e.shell.steady_w_m2();
+    let shiver = e.shell.shiver_w_m2() * endur;
+    let full = e.shell.shiver_j_m2 * endur;
     let mut energy = e.reserve * full;
     let mut t = e.hours * 3600.0;
     let mut core = e.start_c;
