@@ -25,6 +25,7 @@ members = [
     "crates/we-links",
     "crates/we-world",
     "crates/we-cli",
+    "crates/we-invariants",
 ]
 
 [workspace.package]

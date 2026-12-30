@@ -851,6 +851,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "we-invariants"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "we-body",
+ "we-checks",
+ "we-contracts",
+ "we-core",
+ "we-environ",
+ "we-laws",
+ "we-mind",
+ "we-planet",
+ "we-sim",
+ "we-sky",
+ "we-society",
+ "we-space",
+ "we-world",
+]
+
+[[package]]
 name = "we-laws"
 version = "0.1.0"
 dependencies = [

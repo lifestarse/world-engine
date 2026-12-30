@@ -31,12 +31,13 @@ Workspace members of the world engine. Design, rules and the foundation API are 
 | 5 | `we-links` | Scene context and ordered cross-subsystem scene systems | w2-world-links | core, contracts, checks, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim |
 | 6 | `we-world` | Engine facade: scheduler and LOD, scene loop, controller API, persistence | w3-world-stage-scene, w1-world-core-life, w2-world-links | core, contracts, checks, names, sky, planet, cosmos, body, perception, environ, fight, acts, society, mind, space, hazards, sim, acts-material, acts-social, links |
 | 7 | `we-cli` | Binary `we`: CLI and headless JSON-lines server | ARCHITECTURE.md 10 | core, contracts, laws, world |
+| 0 | `we-invariants` | Tests only: invariants at the borders between the layers (closed stocks, no mass or energy from nothing, planets without NaN or hangs, one seed = one hash, a town after a century), and the one list of known sources and sinks. Its tests use every layer; nothing depends on it | - | - |
 
 ## Waves
 
 | Wave | Crates |
 |---|---|
-| 0 | `we-core` |
+| 0 | `we-core`, `we-invariants` (tests only) |
 | 1 | `we-contracts`, `we-astro`, `we-sky`, `we-checks`, `we-names`, `we-planet`, `we-laws` |
 | 2 | `we-cosmos`, `we-body`, `we-perception`, `we-environ`, `we-fight`, `we-acts` |
 | 3 | `we-society`, `we-mind`, `we-space`, `we-hazards` |

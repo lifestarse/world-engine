@@ -395,5 +395,13 @@
   ],
   "wave": 7,
   "brief": "Binary we (clap): new, run, inspect, observe, serve, verify, rollback, config as in ARCHITECTURE.md 10.3, and the headless JSON-lines protocol of 10.4 (envelope only; wire types are the serde forms of we-contracts/we-world). JSON output only, no prose, no async, no sockets. End-to-end tests. No spec file: the contract is ARCHITECTURE.md section 10."
+ },
+ {
+  "name": "we-invariants",
+  "path": "crates/we-invariants",
+  "specs": [],
+  "depends_on": [],
+  "wave": 0,
+  "brief": "Tests only: invariants at the borders between the layers, one file for each border (closed stocks, no mass or energy from nothing, planets without NaN or hangs, one seed = one hash, a town after a century), a ledger that names what does not balance, and the one list of known sources and sinks. The crates of the engine are dev-dependencies, nothing depends on it, so it stands in wave 0."
  }
 ]
