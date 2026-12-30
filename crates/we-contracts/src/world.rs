@@ -62,6 +62,10 @@ pub struct PlanetConditions {
     pub year_days: f64,
     pub has_life: bool,
     pub land_plants: bool,
+    /// Carbon that life binds, kg a year: the food of all that lives there.
+    pub growth_kg_yr: f64,
+    /// The part of it that grows on land; the rest grows in the water.
+    pub land_growth_kg_yr: f64,
     pub biosphere_from: Option<CosmicYear>,
     pub minds_from: Option<CosmicYear>,
     pub life_until: Option<CosmicYear>,
@@ -143,6 +147,18 @@ impl Record for PlanetConditions {
         e.share("ice_fraction", self.ice_fraction);
         e.positive("solar_day_h", self.solar_day_h);
         e.positive("year_days", self.year_days);
+        e.nonneg("growth_kg_yr", self.growth_kg_yr);
+        e.nonneg("land_growth_kg_yr", self.land_growth_kg_yr);
+        e.rule(
+            self.land_growth_kg_yr > self.growth_kg_yr,
+            "land_growth_kg_yr",
+            "more on land than in all",
+        );
+        e.rule(
+            !self.has_life && self.growth_kg_yr > 0.0,
+            "growth_kg_yr",
+            "no life but growth",
+        );
         e.rule(
             !self.has_life && self.biosphere_from.is_some(),
             "biosphere_from",

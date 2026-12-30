@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock, PoisonError};
+use we_astro::orbits::gen::DEFAULT_HOST_AGE_YR;
 use we_astro::orbits::PlanetKind;
 use we_astro::stars::{growth, MatterHistory};
 use we_contracts::world::PlanetRef;
@@ -492,7 +493,8 @@ pub fn check_ref(r: &PlanetRef) -> CosmosResult<[u64; 5]> {
 }
 
 /// The designated first world of a seed (s02 3.9 first_path): a keyed pick of a star among all stars, so a galaxy of many
-/// stars is hit more often than a small one, and of one of the star's planets with ground.
+/// stars is hit more often than a small one, and of one of the star's planets with ground. Only galaxies that had the
+/// stuff for worlds are asked.
 pub fn first_path(seed: WorldSeed) -> [u64; 5] {
     static KEPT: Mutex<BTreeMap<u64, [u64; 5]>> = Mutex::new(BTreeMap::new());
     let lock = || KEPT.lock().unwrap_or_else(PoisonError::into_inner);
@@ -502,6 +504,16 @@ pub fn first_path(seed: WorldSeed) -> [u64; 5] {
     let path = drawn_first_path(seed);
     lock().insert(seed.0, path);
     path
+}
+
+/// \[A\] Least iron of the gas, dex against the Sun, where a first world is looked for. In poorer gas hardly one star in
+/// thousands has a planet with rock and water enough: such galaxies are there, but nobody begins in them.
+const FIRST_FEH: f64 = -0.5;
+
+/// Whether the stars of a galaxy that are as old as the Sun had something to make worlds of.
+fn has_stuff(seed: WorldSeed, at: [u64; 3]) -> bool {
+    let born = we_astro::stars::cosmology::t_now() - DEFAULT_HOST_AGE_YR;
+    galaxy(seed, at).is_ok_and(|g| g.history.feh_at(born).is_ok_and(|x| x >= FIRST_FEH))
 }
 
 fn drawn_first_path(seed: WorldSeed) -> [u64; 5] {
@@ -515,7 +527,7 @@ fn drawn_first_path(seed: WorldSeed) -> [u64; 5] {
         ];
         let star = k.u64(("z", n)) % STARS;
         let system = [at[0], at[1], at[2], star];
-        if star >= fanout(seed, &at) {
+        if star >= fanout(seed, &at) || !has_stuff(seed, at) {
             continue;
         }
         let Ok(found) = crate::chain::system_of(seed, &system) else {

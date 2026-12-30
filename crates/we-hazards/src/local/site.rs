@@ -3,11 +3,11 @@
 use crate::physics::geo::distance_km;
 use crate::physics::quake::BoundaryKind;
 use crate::physics::sky::Fuel;
-use crate::physics::{EARTH_CP_J_KG_K, EARTH_R_DRY, G0};
+use crate::physics::{EARTH_CP_J_KG_K, EARTH_O2_BAR, EARTH_PRESSURE_BAR, EARTH_R_DRY, G0};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_core::math::{atan, hypot, to_deg};
-use we_planet::{Biome, Boundary, ChannelLaw, Planet, PlanetError, RefineLevel};
+use we_planet::{Biome, Boundary, ChannelLaw, Gas, Planet, PlanetError, RefineLevel};
 
 /// Beyond this even Mw 9.6 is not felt at MMI V, km.
 pub const FAR_KM: f64 = 2000.0;
@@ -165,6 +165,8 @@ pub struct Site {
     /// Gas constant and heat capacity of the planet's air, J/(kg K).
     pub r_dry: f64,
     pub cp_j_kg_k: f64,
+    /// Share of oxygen in that air by volume: without enough of it lightning lights nothing.
+    pub o2_share: f64,
 }
 
 impl Site {
@@ -208,6 +210,7 @@ impl Site {
             channel: ChannelLaw::earth(),
             r_dry: EARTH_R_DRY,
             cp_j_kg_k: EARTH_CP_J_KG_K,
+            o2_share: EARTH_O2_BAR / EARTH_PRESSURE_BAR,
         }
     }
 }
@@ -512,6 +515,11 @@ pub fn site_of(planet: &Planet, lat: f64, lon: f64) -> Result<Site, PlanetError>
         channel: law,
         r_dry: planet.atmosphere.gas_constant(),
         cp_j_kg_k: planet.atmosphere.heat_capacity(),
+        o2_share: planet
+            .atmosphere
+            .partial(Gas::O2)
+            .min(planet.atmosphere.pressure_bar)
+            / planet.atmosphere.pressure_bar.max(1.0e-12),
     })
 }
 

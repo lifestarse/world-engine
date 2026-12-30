@@ -40,6 +40,8 @@ pub(crate) fn conditions(h: &SurfaceHandle) -> PlanetConditions {
         year_days: card.year_days,
         has_life: true,
         land_plants: true,
+        growth_kg_yr: 1.05e14,
+        land_growth_kg_yr: 5.6e13,
         biosphere_from: Some(CosmicYear(1.0e9)),
         minds_from: Some(CosmicYear(4.0e9)),
         life_until: None,

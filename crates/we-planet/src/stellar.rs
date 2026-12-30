@@ -58,8 +58,10 @@ pub fn make_star(rng: &mut SeqRng, ov: &PlanetOverrides) -> Star {
         ),
     };
     let matter = ov.star_matter.unwrap_or_else(|| StarMatter::of_feh(feh));
+    let companion = ov.companion_mass.unwrap_or(0.0);
     Star {
         mass_sun: mass,
+        companion_mass_sun: companion,
         luminosity_sun: lum,
         radius_sun: radius,
         teff_k: teff,
@@ -70,7 +72,8 @@ pub fn make_star(rng: &mut SeqRng, ov: &PlanetOverrides) -> Star {
         hz_inner_au: sqrt(lum / 1.107), // runaway-greenhouse flux limit [ATTR: Kopparapu et al. 2013]
         hz_outer_au: sqrt(lum / 0.356), // maximum-greenhouse flux limit [ATTR: Kopparapu et al. 2013]
         frost_line_au: 2.7 * sqrt(lum), // [ATTR: Hayashi 1981 snow line scaled by luminosity]
-        disk_rock_earth: matter.solids().disk_rock_earth(mass),
+        // The disk lies round both stars.
+        disk_rock_earth: matter.solids().disk_rock_earth(mass + companion),
         matter,
     }
 }
@@ -102,7 +105,7 @@ pub fn make_body(
     let rich = star.disk_rock_earth
         / StarMatter::of_feh(0.0)
             .solids()
-            .disk_rock_earth(star.mass_sun);
+            .disk_rock_earth(star.pull_sun());
     let most = clamp(GATHERED * star.disk_rock_earth, 0.01, 8.0);
     let m_s = clamp(
         math::exp(gauss(rng, 0.0, 0.75)) * sqrt(rich),
@@ -125,7 +128,7 @@ pub fn make_body(
     let r_m = radius_e * R_E;
     let g = G * m_kg / (r_m * r_m);
     let density = m_kg / (4.0 / 3.0 * math::PI * powf(r_m, 3.0));
-    let year_days = 365.25 * sqrt(powf(a, 3.0) / star.mass_sun);
+    let year_days = 365.25 * sqrt(powf(a, 3.0) / star.pull_sun());
     let rot_s = clamp(math::exp(gauss(rng, math::ln(20.0), 0.6)), 6.0, 120.0);
     let mut rot = ov.rotation_h.unwrap_or(rot_s);
     let branch = u(rng);
@@ -140,7 +143,7 @@ pub fn make_body(
     let omega = 2.0 * math::PI / (rot * 3600.0);
     let a_m = a * AU;
     let i_moment = 0.33 * m_kg * r_m * r_m;
-    let m_star = star.mass_sun * M_SUN;
+    let m_star = star.pull_sun() * M_SUN;
     let t_lock_s = omega * powf(a_m, 6.0) * i_moment * 100.0
         / (3.0 * G * m_star * m_star * 0.3 * powf(r_m, 5.0));
     let lock_time_gyr = t_lock_s / YEAR_S / 1e9;
@@ -287,7 +290,42 @@ pub fn decay_factor(age_gyr: f64) -> f64 {
         .sum()
 }
 
-/// Interior (stream "interior"; draws: gauss, U (rad), U (chance)).
+/// Heat the rock of a lid carries, W/(m K), and the heat of the mantle under it, K.
+const LID_CARRIES: f64 = 3.3;
+const MANTLE_K: f64 = 1600.0;
+/// Rock swells by so much for each kelvin.
+const SWELLS: f64 = 3.0e-5;
+/// \[A\] Crust molten out of the mantle floats: a lid no thicker than this does not sink, m.
+const FLOATS_M: f64 = 1.0e4;
+/// \[A\] Part of the weight of the sinking lid that is left to break the next one; the rest goes into bending and into
+/// dragging the mantle along (the Earth: 20-50 MPa out of about 2 GPa).
+const LEFT_TO_BREAK: f64 = 0.04;
+/// Friction of dry rock (Byerlee 1978) and of rock soaked by a sea, as moving plates need it (Moresi & Solomatov 1998).
+const FRICTION: (f64, f64) = (0.6, 0.03);
+/// \[A\] Water, as a share of the planet, with which half of the way from dry to soaked is gone.
+const HALF_SOAKED: f64 = 1.0e-5;
+/// \[A\] What nobody can tell from outside, the friction in the faults of this very planet: spread of its logarithm.
+const FAULTS: f64 = 0.5;
+
+/// \[NEW\] Do the plates of a planet move: the pull of a cold lid that sinks into the mantle against the friction that
+/// holds the next one, 1 = just enough. Gravity stands on both sides and falls out. A hot planet has a thin lid that
+/// breaks easily, a small one little depth to sink into; water makes the faults slip, and where the sea has boiled away
+/// they are dry.
+pub fn plate_pull(body: &Body, core_radius_fraction: f64, heat_flow_w_m2: f64) -> f64 {
+    // The sea boils off at the light of [`crate::atmosphere`]; the edge is as wide as clouds and tides leave it open.
+    let boiled = 1.0 / (1.0 + math::exp((1.107 - body.flux_earth) / 0.02));
+    let ground_k = 288.0 * powf(body.flux_earth, 0.25) + 400.0 * boiled;
+    let drop_k = (MANTLE_K - ground_k).max(0.0);
+    let lid_m = LID_CARRIES * drop_k / heat_flow_w_m2.max(1.0e-6);
+    let water = body.water_fraction * (1.0 - boiled);
+    let soaked = water / (water + HALF_SOAKED);
+    let friction = FRICTION.0 * powf(FRICTION.1 / FRICTION.0, soaked);
+    let deep_m = body.radius_km * 1000.0 * (1.0 - core_radius_fraction);
+    let sinks = (1.0 - FLOATS_M / lid_m.max(1.0)).max(0.0);
+    SWELLS * drop_k * deep_m * sinks * LEFT_TO_BREAK / (friction * lid_m.max(1.0))
+}
+
+/// Interior (stream "interior"; draws: gauss, U (rad), U (friction in the faults, the only luck of the plates)).
 pub fn make_interior(rng: &mut SeqRng, star: &Star, body: &Body, ov: &PlanetOverrides) -> Interior {
     let feh = star.feh;
     let cmf = body.cmf;
@@ -302,12 +340,10 @@ pub fn make_interior(rng: &mut SeqRng, star: &Star, body: &Body, ov: &PlanetOver
     let power_rad = (1.0 - cmf) * m_kg * 5e-12 * rad_factor * decay;
     let power = power_rad * 2.3; // + secular cooling
     let q = power / (body.area_km2 * 1e6); // W/m2 (Earth: 0.0893; reference 0.087)
-    let mobile = (0.3..=6.0).contains(&body.mass_earth)
-        && q >= 0.035
-        && body.water_fraction >= 1e-5
-        && body.flux_earth < 1.15;
-    let chance = u(rng) < 0.85;
-    let tect = ov.tectonics.unwrap_or(mobile && chance);
+                                           // A draw between 0 and 1 as a bell curve: 0.5513 ln(u / (1 - u)) has a spread of one.
+    let luck = clamp(u(rng), 1.0e-9, 1.0 - 1.0e-9);
+    let held = math::exp(FAULTS * 0.5513 * math::ln(luck / (1.0 - luck)));
+    let tect = ov.tectonics.unwrap_or(plate_pull(body, core_r, q) > held);
     let crust = Composition::normalize(&[
         (Oxide::SiO2, if tect { 0.60 } else { 0.49 }),
         (Oxide::Al2O3, 0.16),

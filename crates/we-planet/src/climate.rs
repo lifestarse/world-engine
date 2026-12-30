@@ -137,6 +137,11 @@ pub fn pet_mm_y(t_mean_c: f64) -> f64 {
     58.93 * clamp(t_mean_c, 0.0, 30.0)
 }
 
+/// Rain of a planet on the mean, mm a year, from its mean heat, K, and the share of sea.
+pub fn mean_rain_mm(t_k: f64, sea_share: f64) -> f64 {
+    clamp(1000.0 * math::exp(0.03 * (t_k - 288.0)), 30.0, 3000.0) * (0.15 + 0.85 * sea_share)
+}
+
 /// Climate of every cell.
 pub fn make_climate(
     g: &Grid,
@@ -364,8 +369,7 @@ pub fn make_climate(
         }
         let mean: f64 = (0..n).map(|i| precip[i] * g.frac[i]).sum();
         let sf: f64 = (0..n).filter(|&i| sea[i]).map(|i| g.frac[i]).sum();
-        let target =
-            clamp(1000.0 * math::exp(0.03 * (ts - 288.0)), 30.0, 3000.0) * (0.15 + 0.85 * sf); // mm/yr
+        let target = mean_rain_mm(ts, sf);
         if mean > 0.0 {
             let scale = target / mean;
             for x in &mut precip {

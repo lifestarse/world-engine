@@ -8,9 +8,11 @@
 //! Chance is in one thing only: how lucky the tries are (a mean of one for each step). Numbers marked \[A\] are rounded so
 //! that a planet like the Earth goes through its steps at about the times known from its rocks; they are \[unverified\].
 
+use crate::climate::mean_rain_mm;
 use crate::consts::{G_E, M_E};
 use crate::records::WaterState;
 use crate::rng::u;
+use crate::surface::npp_miami;
 use serde::{Deserialize, Serialize};
 use we_core::math::{self, clamp, sqrt};
 use we_core::rng::SeqRng;
@@ -47,6 +49,17 @@ const BY_LIGHT: f64 = 0.01;
 const BY_WATER: f64 = 0.3;
 const BY_MERGED: f64 = 0.45;
 const BY_LAND: f64 = 0.55;
+/// Land of the Earth against all its ground.
+const EARTH_LAND: f64 = 0.29;
+/// \[A\] From the equator to the poles a planet cools by so much, K.
+const TO_THE_POLES_K: f64 = 45.0;
+/// \[A\] Light that ice on the sea lets through to life, against open water.
+pub(crate) const UNDER_ICE: f64 = 0.1;
+/// Growth of the land of the Earth by [`npp_miami`] in the belts of [`belts`], g/m2/yr.
+const EARTH_BELTS_G: f64 = 1010.2;
+/// The same for the open part of its sea.
+const EARTH_OPEN: f64 = 0.91;
+
 /// \[A\] Cells that are born, on the mean, until one finds the way.
 const TRIES_MATS: f64 = 5.0e33;
 const TRIES_LIGHT: f64 = 2.0e34;
@@ -146,6 +159,8 @@ pub struct Scene {
     pub light: f64,
     /// Land against all ground.
     pub land: f64,
+    /// What a cover of bodies binds on a piece of land against the Earth, by warmth, rain, light and phosphorus.
+    pub green: f64,
     /// Area of the planet against that of the Earth.
     pub area: f64,
     pub tectonics: bool,
@@ -170,6 +185,8 @@ pub struct Dawn {
     pub body_mm: f64,
     /// Carbon that life binds, kg a year: all that any eater can live on.
     pub growth_kg_yr: f64,
+    /// The part of it bound by the cover of the land; the rest grows in the water.
+    pub land_growth_kg_yr: f64,
     pub o2_bar: f64,
     pub ch4_bar: f64,
 }
@@ -195,15 +212,23 @@ impl Dawn {
             (Step::Movers, 3.95),
             (Step::LandCover, 4.1),
         ];
+        let steps: Vec<(Step, f64)> = known.into_iter().filter(|s| s.1 <= age_gyr).collect();
+        let covered = steps.iter().any(|s| s.0 == Step::LandCover);
+        let land = if covered {
+            EARTH_GROWTH_KG * BY_LAND
+        } else {
+            0.0
+        };
         Dawn {
-            steps: known.into_iter().filter(|s| s.1 <= age_gyr).collect(),
+            steps,
             lost: Vec::new(),
             place: (age_gyr >= 0.6).then_some(Place::Vents),
             sea: Some(Waters::Open),
             way: (age_gyr >= 3.0).then_some(Way::Staying),
             times: if age_gyr >= 3.0 { 25 } else { 0 },
             body_mm: SOAKS_MM * sqrt(o2_bar / EARTH_O2_BAR),
-            growth_kg_yr: EARTH_GROWTH_KG,
+            growth_kg_yr: EARTH_GROWTH_KG * BY_MERGED + land,
+            land_growth_kg_yr: land,
             o2_bar,
             ch4_bar: 1.7e-6,
         }
@@ -232,6 +257,41 @@ pub fn usable_light(teff_k: f64) -> f64 {
         band / (math::powi(math::PI, 4) / 15.0 * math::powi(t / 14_387.77, 4))
     };
     part(teff_k.max(500.0)) / part(5772.0)
+}
+
+/// Of a thing that is needed: twice of it does less than twice as much. The Earth = 1.
+fn half_sated(x: f64) -> f64 {
+    2.0 * x / (1.0 + x)
+}
+
+/// What a cover of bodies on land has to live on besides warmth and rain, the Earth = 1: light, and phosphorus, which only
+/// fresh rock gives. Rock is made fresh as fast as the heat of the planet drives it up, and hardly where no plates move.
+pub fn fed_and_lit(heat: f64, tectonics: bool, light: f64) -> f64 {
+    half_sated(heat * if tectonics { 1.0 } else { 0.3 }) * half_sated(light.max(0.0))
+}
+
+/// Mean heat of five belts of the same area from the equator to a pole, C.
+fn belts(t_k: f64) -> [f64; 5] {
+    std::array::from_fn(|i| {
+        let x = 0.1 + 0.2 * i as f64;
+        t_k - 273.15 + TO_THE_POLES_K * (1.0 / 3.0 - x * x)
+    })
+}
+
+/// What warmth and rain let grow on a piece of land, the Earth = 1.
+pub fn warm_and_wet(t_k: f64, land: f64) -> f64 {
+    let rain = mean_rain_mm(t_k, 1.0 - land);
+    let sum: f64 = belts(t_k).iter().map(|t| npp_miami(*t, rain)).sum();
+    sum / 5.0 / EARTH_BELTS_G
+}
+
+/// Light that the ice of the sea leaves to life, the Earth = 1.
+fn open_sea(t_k: f64) -> f64 {
+    let open: f64 = belts(t_k)
+        .iter()
+        .map(|t| clamp((t + 12.0) / 10.0, UNDER_ICE, 1.0))
+        .sum();
+    open / 5.0 / EARTH_OPEN
 }
 
 /// Speed of the first chemistry at a heat, against that at 288 K; hot water breaks what it links.
@@ -299,13 +359,18 @@ fn oxygen(growth: f64, s: &Scene) -> f64 {
     if spare <= 0.0 {
         return 0.0;
     }
-    let root = spare / (TAKEN_BY_LAND * (s.land / 0.29).max(0.15));
+    let root = spare / (TAKEN_BY_LAND * (s.land / EARTH_LAND).max(0.15));
     (EARTH_O2_BAR * root * root).min(FIRE_O2_BAR)
 }
 
-/// Tell the history of life from the birth of the planet to `age_gyr`. `scene` gives the planet at an age, Gyr;
-/// `splits` = false forbids light with water (an override).
-pub fn tell(rng: &mut SeqRng, age_gyr: f64, splits: bool, scene: &dyn Fn(f64) -> Scene) -> Dawn {
+/// Tell the history of life from the birth of the planet to `age_gyr`. `scene` gives the planet at an age, Gyr, with or
+/// without a cover on its land, which changes its climate; `splits` = false forbids light with water (an override).
+pub fn tell(
+    rng: &mut SeqRng,
+    age_gyr: f64,
+    splits: bool,
+    scene: &dyn Fn(f64, bool) -> Scene,
+) -> Dawn {
     // Luck of each step, all drawn first, so that no step changes the luck of another.
     let mut luck = || -math::ln(1.0 - u(rng));
     let begin = luck();
@@ -331,16 +396,20 @@ pub fn tell(rng: &mut SeqRng, age_gyr: f64, splits: bool, scene: &dyn Fn(f64) ->
     let mut hazard = [0.0; 4];
     // Cells born since each step was opened, in the order of `need`.
     let mut born = [0.0f64; 7];
-    let mut now_scene = usize::MAX;
-    let mut s = scene(age_gyr);
-    let mut growth = 0.0;
+    let mut now_scene = (usize::MAX, false);
+    let mut s = scene(age_gyr, false);
+    let (mut growth, mut on_land) = (0.0, 0.0);
     for k in 0..steps {
         let t = FIRST_SAFE_GYR + (k as f64 + 1.0) * dt;
         // The last scene is the snapshot itself.
         let i = (k * scenes / steps).min(scenes - 1);
-        if i != now_scene {
-            now_scene = i;
-            s = scene(FIRST_SAFE_GYR + span * (i as f64 + 1.0) / scenes as f64);
+        let covered = d.at(Step::LandCover).is_some();
+        if (i, covered) != now_scene {
+            now_scene = (i, covered);
+            s = scene(
+                FIRST_SAFE_GYR + span * (i as f64 + 1.0) / scenes as f64,
+                covered,
+            );
         }
         d.sea = s.sea;
         let by_rock = BY_ROCK
@@ -359,7 +428,9 @@ pub fn tell(rng: &mut SeqRng, age_gyr: f64, splits: bool, scene: &dyn Fn(f64) ->
                 let here = match place {
                     // The water of a vent is warm whatever the sea above it.
                     Place::Vents if sea != Waters::InRock => by_rock / BY_ROCK,
-                    Place::Shores if open => (s.land / 0.29).min(1.5) * s.light.min(2.0) * warm,
+                    Place::Shores if open => {
+                        (s.land / EARTH_LAND).min(1.5) * s.light.min(2.0) * warm
+                    }
                     Place::Ice if open && s.t_k < 283.0 => s.light.min(1.0),
                     Place::Rock => s.heat.min(1.0),
                     _ => 0.0,
@@ -409,7 +480,7 @@ pub fn tell(rng: &mut SeqRng, age_gyr: f64, splits: bool, scene: &dyn Fn(f64) ->
             if !d.alive() {
                 hazard = [0.0; 4];
                 d.place = None;
-                (d.times, d.way, d.o2_bar, growth) = (0, None, 0.0, 0.0);
+                (d.times, d.way, d.o2_bar, growth, on_land) = (0, None, 0.0, 0.0, 0.0);
                 continue;
             }
         }
@@ -417,8 +488,9 @@ pub fn tell(rng: &mut SeqRng, age_gyr: f64, splits: bool, scene: &dyn Fn(f64) ->
         // What life grows on.
         let held: Vec<Step> = d.steps.iter().map(|x| x.0).collect();
         let has = |x: Step| held.contains(&x);
-        let food = clamp(sqrt(s.land / 0.29), 0.05, 1.5) * if s.tectonics { 1.0 } else { 0.3 };
-        growth = by_rock;
+        let food =
+            clamp(sqrt(s.land / EARTH_LAND), 0.05, 1.5) * if s.tectonics { 1.0 } else { 0.3 };
+        (growth, on_land) = (by_rock, 0.0);
         if has(Step::Light) {
             growth = growth.max(BY_LIGHT * s.heat.min(3.0) * s.light.min(1.0));
         }
@@ -427,13 +499,18 @@ pub fn tell(rng: &mut SeqRng, age_gyr: f64, splits: bool, scene: &dyn Fn(f64) ->
                 BY_MERGED
             } else {
                 BY_WATER
-            };
+            } * food
+                * open_sea(s.t_k);
             let land = if has(Step::LandCover) {
-                BY_LAND * (s.land / 0.29).min(2.0) * if s.tectonics { 1.0 } else { 0.3 }
+                BY_LAND * (s.land / EARTH_LAND).min(2.0) * s.green
             } else {
                 0.0
             };
-            growth = growth.max((sea * food + land).min(3.0 * s.light));
+            let all = sea + land;
+            let lit = all.min(3.0 * s.light);
+            if lit > growth {
+                (growth, on_land) = (lit, lit * land / all);
+            }
         }
         d.o2_bar = if has(Step::WaterSplit) {
             oxygen(growth, &s)
@@ -498,6 +575,7 @@ pub fn tell(rng: &mut SeqRng, age_gyr: f64, splits: bool, scene: &dyn Fn(f64) ->
         }
     }
     d.growth_kg_yr = EARTH_GROWTH_KG * growth * s.area;
+    d.land_growth_kg_yr = EARTH_GROWTH_KG * on_land * s.area;
     if d.alive() && s.sea == Some(Waters::Open) {
         // Methane lasts long only in air without oxygen.
         d.ch4_bar = if d.o2_bar < 1.0e-5 {

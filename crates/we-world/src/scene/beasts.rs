@@ -22,14 +22,14 @@ const SEARCH_MAX_H: f64 = 240.0;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Met {
     pub id: CreatureId,
-    /// Name of its row in the ecology.
+    /// Name of its row in the table of animals.
     pub name: String,
     pub kg: f64,
     pub height_m: f64,
     pub age_y: f64,
     /// Distance at which its species flees, m.
     pub flee_m: f64,
-    /// Warmer than what is round it: every animal that does not live in the water \[unverified\].
+    /// Warmer than what is round it.
     pub warm: bool,
     /// It eats animals and is empty.
     pub hungry: bool,
@@ -91,21 +91,13 @@ impl<S: EventStore> Engine<S> {
 
     /// An animal of the wild by its number. None = its species does not live there, or its body cannot be built.
     fn beast_of(&self, site: SiteId, name: &str, id: CreatureId) -> Option<Met> {
-        let t_c = self.st.sites.get(site)?.wild.as_ref()?.t_c;
-        let rows = we_body::animals::ecology();
-        let row = rows.iter().find(|r| r.name == name)?;
+        let at = self.st.sites.get(site)?.wild.as_ref()?.country;
+        let rows = we_contracts::animals::animals();
+        let row = rows.get(name)?;
         let key = Stream::root(self.seed).domain(HUNT).sub(id.0);
         // Of all ages alike \[unverified\].
         let age_y = key.unit("age") * row.lifespan_y;
-        let (sp, body) = we_links::creatures::body_of(
-            self.seed,
-            &rows,
-            self.or.gravity_ms2(),
-            t_c,
-            name,
-            id.0,
-            age_y,
-        )?;
+        let (sp, body) = we_links::creatures::body_of(self.seed, rows, &at, name, id.0, age_y)?;
         Some(Met {
             id,
             name: name.to_string(),
@@ -113,7 +105,7 @@ impl<S: EventStore> Engine<S> {
             height_m: we_links::creatures::height_m(body.kg),
             age_y,
             flee_m: land::data().beasts.species.get(name)?.flee_m,
-            warm: sp.medium != we_body::animals::Medium::Water,
+            warm: row.warm,
             // It is as long empty as full \[NEW\] \[unverified\].
             hungry: sp.predator && key.unit("hungry") < 0.5,
             man_eater: we_links::creatures::man_eater(sp.predator, body.kg),
@@ -159,11 +151,14 @@ impl<S: EventStore> Engine<S> {
             let Some(row) = land::data().beasts.species.get(&name) else {
                 continue;
             };
-            let now = self
-                .land_store(|x| x.density_now(&TargetRef::Place(place), &name, base))
-                .unwrap_or(base);
-            // Less than one animal lives around here.
-            if !(now * land::GAME_AREA_KM2 >= 1.0) {
+            let here = TargetRef::Place(place);
+            let (now, some) = self
+                .land_store(|x| {
+                    let now = x.density_now(&here, &name, base);
+                    (now, x.some_left(&here, &name, base))
+                })
+                .unwrap_or((base, base > 0.0));
+            if !some {
                 continue;
             }
             let key = Stream::root(self.seed)
@@ -270,17 +265,17 @@ impl<S: EventStore> Engine<S> {
         m: &Met,
         pos: Xy,
     ) -> Result<SceneActor, SceneError> {
-        let t_c = self
+        let at = self
             .st
             .sites
             .get(site)
             .and_then(|x| x.wild.as_ref())
-            .map(|w| w.t_c);
-        t_c.and_then(|t_c| {
+            .map(|w| w.country);
+        at.and_then(|at| {
             we_links::creatures::individual(
                 s,
-                &we_body::animals::ecology(),
-                t_c,
+                we_contracts::animals::animals(),
+                &at,
                 &m.name,
                 m.actor(),
                 m.id.0,

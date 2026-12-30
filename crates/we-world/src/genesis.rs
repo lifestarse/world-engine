@@ -388,7 +388,7 @@ fn first_home_with(
             cfg.sim.max_catchup_days.max(1)
         };
         let sea = model.conditions.sea_level();
-        let kind_of = |p: &SpeciesProfile| PersonKind::of(p).in_air(sea.o2_bar);
+        let kind_of = |p: &SpeciesProfile| PersonKind::of(p).in_air(sea.o2_bar, sea.pressure_bar);
         // It holds the weather, not the model: the next candidate year changes the model.
         society = society.with_climate(Arc::new(we_sim::daily::livable::Livable::new(
             model.weather.clone(),

@@ -32,6 +32,10 @@ pub struct PlanetOverrides {
     /// Msun, 0.08..=8.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub star_mass: Option<f64>,
+    /// [NEW] Mass of a second star that the planet circles together with the first, Msun, 0.0..=8.0: it pulls, while
+    /// the lifetime stays that of the first. Its light is a part of `star_luminosity`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion_mass: Option<f64>,
     /// Gyr, 0.01..=14.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub age_gyr: Option<f64>,
@@ -108,6 +112,7 @@ pub struct PlanetOverrides {
 /// Inclusive ranges of the numeric overrides.
 pub const RANGES: &[(&str, f64, f64)] = &[
     ("star_mass", 0.08, 8.0),
+    ("companion_mass", 0.0, 8.0),
     ("age_gyr", 0.01, 14.0),
     ("feh", -2.0, 1.0),
     ("a_au", 0.01, 100.0),
@@ -133,6 +138,7 @@ pub const KEYS: &[&str] = &[
     "subdiv",
     "redraw",
     "star_mass",
+    "companion_mass",
     "age_gyr",
     "feh",
     "star_matter",
@@ -240,6 +246,7 @@ impl PlanetOverrides {
             });
         }
         check("star_mass", self.star_mass)?;
+        check("companion_mass", self.companion_mass)?;
         check("age_gyr", self.age_gyr)?;
         check("feh", self.feh)?;
         if self.star_matter.is_some_and(|m| !m.is_sane()) {
@@ -358,6 +365,7 @@ impl PlanetOverrides {
             ov.redraw = Some(u32::try_from(n).unwrap_or(u32::MAX));
         }
         ov.star_mass = num("star_mass")?;
+        ov.companion_mass = num("companion_mass")?;
         ov.age_gyr = num("age_gyr")?;
         ov.feh = num("feh")?;
         if let Some(m) = obj.get("star_matter") {

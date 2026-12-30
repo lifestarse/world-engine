@@ -59,7 +59,9 @@ pub use records::*;
 pub use refine::{Gradient, RefinedPatch, RefinedSample, Sample};
 pub use relief::{apply_sea_level, erode, make_relief, Relief, SeaLevel};
 pub use rng::DOMAINS;
-pub use stellar::{draw_perihelion, ground_radius, make_body, make_interior, make_star};
+pub use stellar::{
+    draw_perihelion, ground_radius, make_body, make_interior, make_star, plate_pull,
+};
 pub use surface::{classify_biome, make_resources, Landmass, Sea};
 pub use tables::{BiomeTable, ResourceTable};
 pub use validate::Violation;

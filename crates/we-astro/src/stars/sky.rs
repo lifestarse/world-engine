@@ -3,17 +3,18 @@
 //! carries no model-internal values (perception hygiene: no kinds, stages, eras or raw ids).
 
 use super::config::{Observer, VerticalModel};
+use super::consts::{H_BURNING_LIMIT, M_MAX};
 use super::cosmology::{cmb_peak_wavelength_m, cmb_temperature, h_lambda_per_yr};
+use super::double::pairing;
 use super::eras::Era;
 use super::events::{EventKind, EventQuery};
 use super::galaxy::Galaxy;
 use super::population::{
-    absolute_v, exponential_disk_volume, scale_height, slab_volume, surface_fraction, visibility_radius, Imf,
-    COLLISION_STAR_MV,
+    absolute_v, exponential_disk_volume, scale_height, slab_volume, surface_fraction,
+    visibility_radius, Imf, COLLISION_STAR_MV,
 };
 use super::radiation::PlanetShield;
 use super::stellar::{star_state_with, SpectralClass, Stage, StarParams, StarState};
-use super::consts::{H_BURNING_LIMIT, M_MAX};
 use crate::domains;
 use crate::error::{in_range, number, positive, AstroError, AstroResult};
 use crate::util::{pow10, round_sig};
@@ -220,23 +221,17 @@ pub struct SkyView {
 
 impl Default for SkyView {
     fn default() -> SkyView {
-        SkyView { instrument: Instrument::NakedEye, cloud_cover: 0.0, sun_altitude_deg: -30.0, light_pollution_mag: 0.0 }
+        SkyView {
+            instrument: Instrument::NakedEye,
+            cloud_cover: 0.0,
+            sun_altitude_deg: -30.0,
+            light_pollution_mag: 0.0,
+        }
     }
 }
 
 fn round_to(x: f64, d: u32) -> f64 {
     math::round_to(x, d)
-}
-
-/// Raghavan et al. 2010 / Winters et al. 2019 companion fractions by primary mass. \[unverified\]
-fn binary_fraction(m: f64) -> f64 {
-    if m < 0.5 {
-        0.27
-    } else if m < 1.5 {
-        0.5
-    } else {
-        0.7
-    }
 }
 
 impl Galaxy {
@@ -254,7 +249,13 @@ impl Galaxy {
 
     /// Individual stars and remnants within `radius_pc` (<= 100) of the observer, nearest first.
     /// Each object has a fixed birth, mass and position in its neighbourhood epoch.
-    pub fn local_stars(&self, root: Stream, t_yr: f64, radius_pc: f64, obs: &Observer) -> AstroResult<Vec<LocalStar>> {
+    pub fn local_stars(
+        &self,
+        root: Stream,
+        t_yr: f64,
+        radius_pc: f64,
+        obs: &Observer,
+    ) -> AstroResult<Vec<LocalStar>> {
         let t = positive("t_yr", t_yr)?;
         let radius = in_range("radius_pc", radius_pc, f64::MIN_POSITIVE, MAX_LOCAL_PC)?;
         obs.xyz()?;
@@ -296,7 +297,8 @@ impl Galaxy {
                 let r0 = s as f64 * SHELL_PC;
                 let r1 = r0 + SHELL_PC;
                 let volume = 4.0 / 3.0 * math::PI * (r1 * r1 * r1 - r0 * r0 * r0);
-                let count = (density * volume + count_dom.sub((epoch, s)).unit_at(0)).floor() as i64;
+                let count =
+                    (density * volume + count_dom.sub((epoch, s)).unit_at(0)).floor() as i64;
                 for k in 0..count {
                     let st = star_dom.sub((epoch, s, k));
                     let u = |i: u64| st.unit_at(i);
@@ -320,17 +322,20 @@ impl Galaxy {
                     }
                     let state = star_state_with(mass, t - birth, &self.star_params(birth))?;
                     let apparent = apparent_of(&state, r);
-                    let companion = if cfg.binary_companions && u(7) < binary_fraction(mass) {
-                        let q = 0.1 + 0.9 * u(8);
-                        // log10 P(days) ~ N(5.03, 2.28) (Raghavan et al. 2010).
-                        let log_p = 5.03 + 2.28 * math::norm_inv(u(9).clamp(1e-9, 1.0 - 1e-9));
-                        let p_yr = pow10(log_p) / 365.25;
-                        let m2 = q * mass;
-                        let sep = math::cbrt((mass + m2) * p_yr * p_yr);
-                        let cstate = star_state_with(m2, t - birth, &self.star_params(birth))?;
-                        Some(Companion { mass_initial_msun: m2, separation_au: sep, apparent_mag: apparent_of(&cstate, r), state: cstate })
-                    } else {
-                        None
+                    let pair =
+                        pairing(mass, [u(7), u(8), u(9), u(11)]).filter(|_| cfg.binary_companions);
+                    let companion = match pair {
+                        Some(p) => {
+                            let state =
+                                star_state_with(p.mass_msun, t - birth, &self.star_params(birth))?;
+                            Some(Companion {
+                                mass_initial_msun: p.mass_msun,
+                                separation_au: p.separation_au,
+                                apparent_mag: apparent_of(&state, r),
+                                state,
+                            })
+                        }
+                        None => None,
                     };
                     let id = match epoch {
                         None => format!("{s}:{k}"),
@@ -349,14 +354,22 @@ impl Galaxy {
                 }
             }
         }
-        out.sort_by(|a, b| a.distance_pc.total_cmp(&b.distance_pc).then_with(|| a.id.cmp(&b.id)));
+        out.sort_by(|a, b| {
+            a.distance_pc
+                .total_cmp(&b.distance_pc)
+                .then_with(|| a.id.cmp(&b.id))
+        });
         Ok(out)
     }
 
     fn galaxies_by_telescope(&self, t: f64) -> f64 {
         if t <= self.t_now {
             let now = self.pop.formed_before(self.t_now);
-            return if now > 0.0 { GALAXIES_NOW * (self.pop.formed_before(t) / now).min(1.0) } else { 0.0 };
+            return if now > 0.0 {
+                GALAXIES_NOW * (self.pop.formed_before(t) / now).min(1.0)
+            } else {
+                0.0
+            };
         }
         let x = 3.0 * h_lambda_per_yr() * (t - self.t_now);
         if x > 40.0 {
@@ -370,7 +383,13 @@ impl Galaxy {
         }
     }
 
-    fn transients_now(&self, root: Stream, t: f64, obs: &Observer, planet: &PlanetShield) -> AstroResult<Vec<VisibleTransient>> {
+    fn transients_now(
+        &self,
+        root: Stream,
+        t: f64,
+        obs: &Observer,
+        planet: &PlanetShield,
+    ) -> AstroResult<Vec<VisibleTransient>> {
         let start = (t - 3.0).max(0.0);
         if start >= t {
             return Ok(Vec::new());
@@ -437,7 +456,8 @@ impl Galaxy {
             VerticalModel::Slab => slab_volume(d, h) / (2.0 * h),
             VerticalModel::Exponential => exponential_disk_volume(d, h),
         };
-        let (mut eye, mut tel, mut v_light, mut blue, mut red, mut seen_t) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let (mut eye, mut tel, mut v_light, mut blue, mut red, mut seen_t) =
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         let mut by_class: BTreeMap<SpectralClass, f64> = BTreeMap::new();
         for (i, e) in self.pop.entries.iter().enumerate() {
             if t <= e.age_lo {
@@ -468,19 +488,40 @@ impl Galaxy {
             tel += lit * sf * volume(r, 300.0);
             v_light += lit * pow10(-0.4 * COLLISION_STAR_MV);
         }
-        let relative = if self.pop.present_v > 0.0 { v_light / self.pop.present_v } else { 0.0 };
-        let band_sb = if relative > 0.0 { Some(BAND_SB_NOW - 2.5 * math::log10(relative)) } else { None };
+        let relative = if self.pop.present_v > 0.0 {
+            v_light / self.pop.present_v
+        } else {
+            0.0
+        };
+        let band_sb = if relative > 0.0 {
+            Some(BAND_SB_NOW - 2.5 * math::log10(relative))
+        } else {
+            None
+        };
         let band = band_sb.is_some_and(|b| b <= BAND_EYE_LIMIT);
         let mean_teff = if eye >= 1.0 { Some(seen_t / eye) } else { None };
-        let neighbours = if t < cfg.neighbour_merger_yr && relative >= NEIGHBOUR_MIN_LIGHT { cfg.neighbours_naked_eye } else { 0.0 };
+        let neighbours = if t < cfg.neighbour_merger_yr && relative >= NEIGHBOUR_MIN_LIGHT {
+            cfg.neighbours_naked_eye
+        } else {
+            0.0
+        };
         let galaxies = self.galaxies_by_telescope(t);
         let wavelength = cmb_peak_wavelength_m(t)?;
         let cmb_ok = wavelength.is_some_and(|w| w < 300.0);
-        let near = if nearby > 0.0 { self.local_stars(root, t, nearby.min(MAX_LOCAL_PC), obs)? } else { Vec::new() };
-        let mut bright: Vec<&LocalStar> =
-            near.iter().filter(|s| s.apparent_mag.is_some_and(|m| m <= TELESCOPE_LIMIT)).collect();
+        let near = if nearby > 0.0 {
+            self.local_stars(root, t, nearby.min(MAX_LOCAL_PC), obs)?
+        } else {
+            Vec::new()
+        };
+        let mut bright: Vec<&LocalStar> = near
+            .iter()
+            .filter(|s| s.apparent_mag.is_some_and(|m| m <= TELESCOPE_LIMIT))
+            .collect();
         bright.sort_by(|a, b| {
-            a.apparent_mag.unwrap_or(99.0).total_cmp(&b.apparent_mag.unwrap_or(99.0)).then_with(|| a.id.cmp(&b.id))
+            a.apparent_mag
+                .unwrap_or(99.0)
+                .total_cmp(&b.apparent_mag.unwrap_or(99.0))
+                .then_with(|| a.id.cmp(&b.id))
         });
         bright.truncate(5);
         let transients = self.transients_now(root, t, obs, planet)?;
@@ -491,7 +532,10 @@ impl Galaxy {
             limit_mag: limit,
             naked_eye_stars: math::round_half_even(eye).max(0.0) as u64,
             telescope_stars: tel,
-            naked_eye_by_class: by_class.into_iter().map(|(k, v)| (k, round_to(v, 3))).collect(),
+            naked_eye_by_class: by_class
+                .into_iter()
+                .map(|(k, v)| (k, round_to(v, 3)))
+                .collect(),
             blue_fraction: if eye > 0.0 { blue / eye } else { 0.0 },
             red_fraction: if eye > 0.0 { red / eye } else { 0.0 },
             mean_star_teff_k: mean_teff,
@@ -565,11 +609,19 @@ impl Galaxy {
             red_fraction: round_to(r.red_fraction, 2),
             mean_star_color: r.mean_star_color,
             galaxy_band_visible: r.galaxy_band_visible,
-            galaxy_band_mag_arcsec2: if r.galaxy_band_visible { r.galaxy_band_mag_arcsec2.map(|b| round_to(b, 1)) } else { None },
+            galaxy_band_mag_arcsec2: if r.galaxy_band_visible {
+                r.galaxy_band_mag_arcsec2.map(|b| round_to(b, 1))
+            } else {
+                None
+            },
             neighbour_galaxies_naked_eye: r.neighbour_galaxies_naked_eye,
             galaxies_by_telescope: round_sig(r.galaxies_by_telescope, 1),
             cmb_detectable: r.cmb_detectable,
-            cmb_temperature_k: if r.cmb_detectable { Some(round_sig(r.cmb_temperature_k, 2)) } else { None },
+            cmb_temperature_k: if r.cmb_detectable {
+                Some(round_sig(r.cmb_temperature_k, 2))
+            } else {
+                None
+            },
             brightest_nearby: r
                 .brightest_nearby
                 .iter()
@@ -600,7 +652,14 @@ impl Galaxy {
     /// \[NEW\] (p1 8.11) what an agent perceives given its instrument and the viewing conditions.
     /// Daylight, twilight and light pollution lower the limiting magnitude; clouds hide a share of
     /// the sky (counts scale with 1 - cover; an overcast sky shows nothing).
-    pub fn perceive_sky(&self, root: Stream, t_yr: f64, obs: &Observer, planet: &PlanetShield, view: &SkyView) -> AstroResult<NightSkyPerception> {
+    pub fn perceive_sky(
+        &self,
+        root: Stream,
+        t_yr: f64,
+        obs: &Observer,
+        planet: &PlanetShield,
+        view: &SkyView,
+    ) -> AstroResult<NightSkyPerception> {
         let cover = in_range("cloud_cover", view.cloud_cover, 0.0, 1.0)?;
         let sun = in_range("sun_altitude_deg", view.sun_altitude_deg, -90.0, 90.0)?;
         let pollution = in_range("light_pollution_mag", view.light_pollution_mag, 0.0, 30.0)?;
@@ -609,8 +668,18 @@ impl Galaxy {
             Instrument::Telescope { limit_mag } => number("limit_mag", limit_mag)?,
         };
         // Twilight: linear loss of 10 mag from astronomical twilight (-18) to sunrise; day: -4.
-        let twilight = if sun >= 0.0 { f64::INFINITY } else if sun > -18.0 { (sun + 18.0) / 18.0 * 10.0 } else { 0.0 };
-        let limit = if twilight.is_infinite() { -4.0 } else { (base - pollution - twilight).max(-4.0) };
+        let twilight = if sun >= 0.0 {
+            f64::INFINITY
+        } else if sun > -18.0 {
+            (sun + 18.0) / 18.0 * 10.0
+        } else {
+            0.0
+        };
+        let limit = if twilight.is_infinite() {
+            -4.0
+        } else {
+            (base - pollution - twilight).max(-4.0)
+        };
         let mut r = self.sky_report(root, t_yr, obs, planet, limit, 15.0)?;
         let clear = if cover >= 0.95 { 0.0 } else { 1.0 - cover };
         r.naked_eye_stars = math::round_half_even(r.naked_eye_stars as f64 * clear) as u64;
@@ -618,8 +687,16 @@ impl Galaxy {
         for v in r.naked_eye_by_class.values_mut() {
             *v *= clear;
         }
-        let band_background = BAND_EYE_LIMIT - pollution - if twilight.is_infinite() { 30.0 } else { twilight };
-        r.galaxy_band_visible = clear > 0.0 && r.galaxy_band_mag_arcsec2.is_some_and(|b| b <= band_background);
+        let band_background = BAND_EYE_LIMIT
+            - pollution
+            - if twilight.is_infinite() {
+                30.0
+            } else {
+                twilight
+            };
+        r.galaxy_band_visible = clear > 0.0
+            && r.galaxy_band_mag_arcsec2
+                .is_some_and(|b| b <= band_background);
         r.signs.galaxy_band_visible = r.galaxy_band_visible;
         r.signs.stars_visible = r.naked_eye_stars >= 1;
         if clear == 0.0 {
@@ -681,15 +758,25 @@ mod tests {
         let gal = g(StarsConfig::python_parity());
         let mut total = 0.0;
         for s in 0..10 {
-            let stars = gal.local_stars(root(s), t_now(), 10.0, &Observer::default()).unwrap();
+            let stars = gal
+                .local_stars(root(s), t_now(), 10.0, &Observer::default())
+                .unwrap();
             assert!(stars.len() > 10, "{}", stars.len());
-            let alive = stars.iter().filter(|x| x.state.luminosity_lsun > 0.0 && x.state.kind == super::super::stellar::ObjectKind::Star).count();
+            let alive = stars
+                .iter()
+                .filter(|x| {
+                    x.state.luminosity_lsun > 0.0
+                        && x.state.kind == super::super::stellar::ObjectKind::Star
+                })
+                .count();
             assert!(alive > 0);
             total += stars.len() as f64 / (4.0 / 3.0 * math::PI * 1000.0);
         }
         let mean = total / 10.0;
         assert!(mean > 0.08 && mean < 0.13, "{mean}");
-        let s20 = gal.local_stars(root(0), t_now(), 20.0, &Observer::default()).unwrap();
+        let s20 = gal
+            .local_stars(root(0), t_now(), 20.0, &Observer::default())
+            .unwrap();
         let d20 = s20.len() as f64 / (4.0 / 3.0 * math::PI * 8000.0);
         assert!(d20 > 0.03 && d20 < 0.3, "{d20}");
     }
@@ -697,24 +784,39 @@ mod tests {
     #[test]
     fn local_stars_keep_identity() {
         let gal = g(StarsConfig::python_parity());
-        let now = gal.local_stars(root(1), t_now(), 10.0, &Observer::default()).unwrap();
-        let later = gal.local_stars(root(1), t_now() + 1e9, 10.0, &Observer::default()).unwrap();
+        let now = gal
+            .local_stars(root(1), t_now(), 10.0, &Observer::default())
+            .unwrap();
+        let later = gal
+            .local_stars(root(1), t_now() + 1e9, 10.0, &Observer::default())
+            .unwrap();
         assert!(later.len() >= now.len());
         for s in &now {
-            let l = later.iter().find(|x| x.id == s.id).expect("same id persists");
+            let l = later
+                .iter()
+                .find(|x| x.id == s.id)
+                .expect("same id persists");
             assert_eq!(l.birth_yr, s.birth_yr);
             assert_eq!(l.state.mass_initial_msun, s.state.mass_initial_msun);
         }
         // Default config: turnover epochs and binaries; stable within an epoch, deterministic.
         let d = g(StarsConfig::default());
-        let a = d.local_stars(root(1), t_now(), 12.0, &Observer::default()).unwrap();
-        let b = d.local_stars(root(1), t_now(), 12.0, &Observer::default()).unwrap();
+        let a = d
+            .local_stars(root(1), t_now(), 12.0, &Observer::default())
+            .unwrap();
+        let b = d
+            .local_stars(root(1), t_now(), 12.0, &Observer::default())
+            .unwrap();
         assert_eq!(a, b);
         assert!(a.iter().any(|s| s.companion.is_some()));
         let density = a.len() as f64 / (4.0 / 3.0 * math::PI * math::powi(12.0, 3));
         assert!(density > 0.05 && density < 0.2, "{density}");
-        assert!(d.local_stars(root(1), t_now(), 0.0, &Observer::default()).is_err());
-        assert!(d.local_stars(root(1), t_now(), 101.0, &Observer::default()).is_err());
+        assert!(d
+            .local_stars(root(1), t_now(), 0.0, &Observer::default())
+            .is_err());
+        assert!(d
+            .local_stars(root(1), t_now(), 101.0, &Observer::default())
+            .is_err());
     }
 
     #[test]
@@ -723,11 +825,20 @@ mod tests {
         let p = d.pop.cfg.neighbourhood_epoch_yr.unwrap();
         let boundary = (t_now() / p).ceil() * p;
         let ids = |t: f64| -> std::collections::BTreeSet<String> {
-            d.local_stars(root(3), t, 10.0, &Observer::default()).unwrap().into_iter().map(|s| s.id).collect()
+            d.local_stars(root(3), t, 10.0, &Observer::default())
+                .unwrap()
+                .into_iter()
+                .map(|s| s.id)
+                .collect()
         };
         let (a, b) = (ids(boundary - 1.0), ids(boundary + 1.0));
         let common = a.intersection(&b).count();
-        assert!(common as f64 >= 0.99 * a.len().max(b.len()) as f64, "{} {} {common}", a.len(), b.len());
+        assert!(
+            common as f64 >= 0.99 * a.len().max(b.len()) as f64,
+            "{} {} {common}",
+            a.len(),
+            b.len()
+        );
         // Over a whole epoch about half the neighbourhood is replaced, gradually.
         let c = ids(boundary + 0.1 * p);
         let kept = a.intersection(&c).count() as f64 / a.len() as f64;
@@ -741,8 +852,14 @@ mod tests {
         let gal = g(StarsConfig::default());
         let obs = Observer::default();
         let p = PlanetShield::earth();
-        let now = gal.night_sky(root(0), t_now(), &obs, &p, 6.0, 15.0).unwrap();
-        assert!(now.naked_eye_stars > 1500 && now.naked_eye_stars < 9000, "{}", now.naked_eye_stars);
+        let now = gal
+            .night_sky(root(0), t_now(), &obs, &p, 6.0, 15.0)
+            .unwrap();
+        assert!(
+            now.naked_eye_stars > 1500 && now.naked_eye_stars < 9000,
+            "{}",
+            now.naked_eye_stars
+        );
         assert!(now.galaxy_band_visible);
         assert_eq!(now.galaxy_band_mag_arcsec2, Some(21.0));
         assert_eq!(now.neighbour_galaxies_naked_eye, 3.0);
@@ -750,7 +867,10 @@ mod tests {
         assert!(now.cmb_detectable);
         let n2e11 = gal.night_sky(root(0), 2e11, &obs, &p, 6.0, 0.0).unwrap();
         let n3e12 = gal.night_sky(root(0), 3e12, &obs, &p, 6.0, 0.0).unwrap();
-        assert!(now.naked_eye_stars > n2e11.naked_eye_stars && n2e11.naked_eye_stars > n3e12.naked_eye_stars);
+        assert!(
+            now.naked_eye_stars > n2e11.naked_eye_stars
+                && n2e11.naked_eye_stars > n3e12.naked_eye_stars
+        );
         assert_eq!(n2e11.galaxies_by_telescope, 0.0);
         assert_eq!(n2e11.neighbour_galaxies_naked_eye, 0.0);
         let n16 = gal.night_sky(root(0), 1e16, &obs, &p, 6.0, 0.0).unwrap();
@@ -767,9 +887,22 @@ mod tests {
     #[test]
     fn python_parity_slab_sky() {
         let gal = g(StarsConfig::python_parity());
-        let n = gal.night_sky(root(0), t_now(), &Observer::default(), &PlanetShield::earth(), 6.0, 0.0).unwrap();
+        let n = gal
+            .night_sky(
+                root(0),
+                t_now(),
+                &Observer::default(),
+                &PlanetShield::earth(),
+                6.0,
+                0.0,
+            )
+            .unwrap();
         // Python reference (seed 0): 4036 naked-eye stars.
-        assert!((n.naked_eye_stars as f64 / 4036.0 - 1.0).abs() < 0.03, "{}", n.naked_eye_stars);
+        assert!(
+            (n.naked_eye_stars as f64 / 4036.0 - 1.0).abs() < 0.03,
+            "{}",
+            n.naked_eye_stars
+        );
     }
 
     #[test]
@@ -777,16 +910,55 @@ mod tests {
         let gal = g(StarsConfig::default());
         let obs = Observer::default();
         let p = PlanetShield::earth();
-        let clear = gal.perceive_sky(root(3), t_now(), &obs, &p, &SkyView::default()).unwrap();
-        let cloudy = gal.perceive_sky(root(3), t_now(), &obs, &p, &SkyView { cloud_cover: 1.0, ..SkyView::default() }).unwrap();
-        let day = gal.perceive_sky(root(3), t_now(), &obs, &p, &SkyView { sun_altitude_deg: 30.0, ..SkyView::default() }).unwrap();
-        let city = gal.perceive_sky(root(3), t_now(), &obs, &p, &SkyView { light_pollution_mag: 3.0, ..SkyView::default() }).unwrap();
+        let clear = gal
+            .perceive_sky(root(3), t_now(), &obs, &p, &SkyView::default())
+            .unwrap();
+        let cloudy = gal
+            .perceive_sky(
+                root(3),
+                t_now(),
+                &obs,
+                &p,
+                &SkyView {
+                    cloud_cover: 1.0,
+                    ..SkyView::default()
+                },
+            )
+            .unwrap();
+        let day = gal
+            .perceive_sky(
+                root(3),
+                t_now(),
+                &obs,
+                &p,
+                &SkyView {
+                    sun_altitude_deg: 30.0,
+                    ..SkyView::default()
+                },
+            )
+            .unwrap();
+        let city = gal
+            .perceive_sky(
+                root(3),
+                t_now(),
+                &obs,
+                &p,
+                &SkyView {
+                    light_pollution_mag: 3.0,
+                    ..SkyView::default()
+                },
+            )
+            .unwrap();
         assert!(clear.naked_eye_stars > city.naked_eye_stars && city.naked_eye_stars > 0);
         assert_eq!(cloudy.naked_eye_stars, 0);
         assert!(!cloudy.galaxy_band_visible);
         assert!(day.naked_eye_stars < 5);
         let text = serde_json::to_string(&clear).unwrap();
-        assert!(!text.contains("supernova") && !text.contains("main_sequence") && !text.contains("stellar"));
+        assert!(
+            !text.contains("supernova")
+                && !text.contains("main_sequence")
+                && !text.contains("stellar")
+        );
         for s in &clear.brightest_nearby {
             assert_eq!(s.id.len(), 12);
         }

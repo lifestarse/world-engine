@@ -3,7 +3,7 @@
 
 use crate::atmosphere::make_atmosphere;
 use crate::channel::ChannelLaw;
-use crate::climate::make_climate;
+use crate::climate::{daily_insolation, effective_obliquity_deg, make_climate, month_phase};
 use crate::consts::MODEL_VERSION;
 use crate::error::PlanetError;
 use crate::grid::{grid, Grid};
@@ -497,16 +497,28 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
         .collect();
     let (mut seas, sea_id, mut conts, land_id) = seas_and_land(&g, &sea, &h, &ice, area);
     // [NEW] productivity and soil
-    let light = star_light_factor(star.spectral_class);
-    let npp: Vec<f64> = (0..n)
-        .map(|i| {
-            if !plants || sea[i] || ice[i] || hyd.lake[i] >= 0 {
-                0.0
+    let tilt = effective_obliquity_deg(body.obliquity_deg).to_radians();
+    let growing: Vec<GrowthCell> = (0..n)
+        .map(|i| GrowthCell {
+            water: sea[i] || hyd.lake[i] >= 0,
+            ice: ice[i],
+            depth_m: if sea[i] { -h[i] } else { hyd.surface[i] - h[i] },
+            lat_deg: g.lat[i],
+            light: if body.tidally_locked {
+                4.0 * g.xyz[i][0].max(0.0)
             } else {
-                npp_miami(clim.tm[i] - 273.15, clim.precip[i]) * light
-            }
+                let phi = g.lat[i].to_radians();
+                (0..12)
+                    .map(|m| daily_insolation(phi, tilt * month_phase(m)))
+                    .sum::<f64>()
+                    / 12.0
+            },
+            t_c: clim.tm[i] - 273.15,
+            precip_mm: clim.precip[i],
+            area_km2: g.frac[i] * area,
         })
         .collect();
+    let npp = growth_map(&atm.dawn, &growing);
     let sio2 = interior.crust.get(Oxide::SiO2);
     let soils: Vec<Soil> = (0..n)
         .map(|i| {

@@ -14,7 +14,7 @@ use super::secular::{
 use super::units::{Au, AuVec, BodyId, BodyKind, BodyRef, Kg, Km, Yr};
 use crate::domains;
 use crate::error::{number, positive, AstroError, AstroResult};
-use crate::stars::HostStar;
+use crate::stars::{HostStar, Partner};
 use crate::util::{v3, wrap_2pi, Complex};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -59,6 +59,9 @@ pub struct Star {
     /// \[NEW\] Cosmic time of the system epoch t = 0, yr.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epoch_cosmic_yr: Option<f64>,
+    /// \[NEW\] The second star. When the planets circle both, `mass_msun` and `luminosity_lsun` are those of the pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partner: Option<Partner>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -359,6 +362,7 @@ pub fn solar_system() -> StarSystem {
             age_yr: Some(4.57e9),
             host: None,
             epoch_cosmic_yr: None,
+            partner: None,
         },
         planets,
         moons,

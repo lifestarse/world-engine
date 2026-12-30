@@ -12,8 +12,8 @@ pub struct DayWeather {
     pub rain_mm: f64,
     /// The snow lying at the end of the day.
     pub snow: SnowPack,
-    /// Species class -> animals per km2.
-    pub density: BTreeMap<String, f64>,
+    /// Species class -> how thick it stands before what was taken, and how it fills a gap.
+    pub density: BTreeMap<String, WildStock>,
 }
 
 /// Life of a trace kind under the place's weather (hours) and the sense that finds it.
@@ -191,7 +191,7 @@ pub fn trap_day(
         if !s.trap.contains(&t.kind) {
             continue;
         }
-        let dens = w.density.get(sp).copied().unwrap_or(0.0);
+        let dens = w.density.get(sp).map_or(0.0, |s| s.per_km2);
         let refd = tr.ref_density.get(sp).copied().unwrap_or(1.0).max(1e-9);
         let p = (tr.per_day.get(&t.kind).copied().unwrap_or(0.0)
             * t.quality
@@ -218,7 +218,7 @@ pub fn trap_day(
 }
 
 /// daily(store, day, weather, seed): once per world day, places in sorted order. 'weather' is
-/// asked once for every place the day reads (each plot, the place of each trap) before anything
+/// asked once for every place the day reads (each plot, the place of each trap, each hunted place) before anything
 /// changes. A place whose weather is unknown (None) does not hold up the others: its plot and its
 /// traps stay as they were and that day is lost for them. The caller, who answers 'weather', knows
 /// which places these are. Only when there are plots and no place at all has known weather does the
@@ -242,6 +242,7 @@ pub fn daily(
         .plots
         .keys()
         .chain(store.traps.values().map(|t| &t.place))
+        .chain(store.taken.keys().map(|(p, _)| p))
         .collect();
     let wx: BTreeMap<EntityId, DayWeather> = places
         .into_iter()
@@ -281,13 +282,15 @@ pub fn daily(
                     .collect()
             })
             .unwrap_or_default();
-        // What is left around the place now; less than one animal is none.
+        // What is left around the place now.
         let density = w
             .density
             .iter()
-            .filter_map(|(sp, base)| {
-                let left = store.density_now(&place, sp, *base);
-                (left * GAME_AREA_KM2 >= 1.0).then(|| (sp.clone(), left))
+            .filter_map(|(sp, of)| {
+                let per_km2 = store.density_now(&place, sp, of.per_km2);
+                store
+                    .some_left(&place, sp, of.per_km2)
+                    .then(|| (sp.clone(), WildStock { per_km2, ..*of }))
             })
             .collect();
         let now = DayWeather {
@@ -304,10 +307,11 @@ pub fn daily(
     }
     decay(store, now_h);
     store.forage.retain(|_, (d, _)| *d >= day);
-    store.taken.retain(|_, n| {
-        *n *= 1.0 - GAME_RETURN_PER_DAY;
-        *n >= 0.01
-    });
+    for (p, w) in &wx {
+        for (sp, of) in &w.density {
+            store.grow_back(p, sp, of);
+        }
+    }
     settle_strikes(store, day);
     Ok(())
 }
@@ -517,7 +521,14 @@ mod tests {
             t_c: 30.0,
             rain_mm: 10.0,
             snow: SnowPack::default(),
-            density: BTreeMap::from([("rodent".to_string(), 900.0)]),
+            density: BTreeMap::from([(
+                "rodent".to_string(),
+                WildStock {
+                    per_km2: 900.0,
+                    young_a_day: 0.0,
+                    stray_km: 1.0,
+                },
+            )]),
         };
         daily(
             store,

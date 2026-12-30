@@ -337,7 +337,10 @@ impl Composition {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Star {
+    /// Sets the lifetime.
     pub mass_sun: f64,
+    /// [NEW] Mass of a second star circled together with this one, Msun; 0 = none.
+    pub companion_mass_sun: f64,
     pub luminosity_sun: f64,
     pub radius_sun: f64,
     pub teff_k: f64,
@@ -352,6 +355,13 @@ pub struct Star {
     pub matter: crate::matter::StarMatter,
     /// [NEW] Rock of its disk, Earth masses: no planet weighs more than its part of it.
     pub disk_rock_earth: f64,
+}
+
+impl Star {
+    /// Mass the planet circles, Msun.
+    pub fn pull_sun(&self) -> f64 {
+        self.mass_sun + self.companion_mass_sun
+    }
 }
 
 /// One moon.

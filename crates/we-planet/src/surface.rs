@@ -1,6 +1,7 @@
 //! Ice, wetlands, resources, biomes, seas and landmasses (s03 3.16-3.19), plus the [NEW]
 //! productivity (8.6) and soil (8.7) columns.
 
+use crate::dawn::{Dawn, Step, Waters, UNDER_ICE};
 use crate::grid::Grid;
 use crate::hydrology::{components, Hydrology};
 use crate::noise::Noise;
@@ -45,7 +46,11 @@ pub fn ice_and_wetlands(
                 continue;
             }
             let r = hyd.rec[i];
-            let drop = if r >= 0 { hyd.surface[i] - hyd.surface[r as usize] } else { 0.0 };
+            let drop = if r >= 0 {
+                hyd.surface[i] - hyd.surface[r as usize]
+            } else {
+                0.0
+            };
             let slope_ok = drop < 45.0 && hyd.h[i] < 300.0;
             let moist = precip[i] >= 0.9 * pet[i] && precip[i] > 500.0;
             if slope_ok && moist && tm[i] > 271.0 && hyd.flow[i] > 12.0 {
@@ -81,7 +86,11 @@ pub fn make_resources(g: &Grid, noise: &Noise, inp: &ResourceInputs<'_>) -> [Vec
     let tect = inp.interior.plate_tectonics;
     let atm = inp.atmosphere;
     let k = crate::tables::resources();
-    let rad = clamp(inp.interior.radiogenic_tw / k.radiogenic_ref_tw, k.radiogenic_min, k.radiogenic_max);
+    let rad = clamp(
+        inp.interior.radiogenic_tw / k.radiogenic_ref_tw,
+        k.radiogenic_min,
+        k.radiogenic_max,
+    );
     let o2 = atm.partial(Gas::O2);
     let age = inp.star_age_gyr;
     let condensed = atm.water_state.is_condensed();
@@ -114,60 +123,149 @@ pub fn make_resources(g: &Grid, noise: &Noise, inp: &ResourceInputs<'_>) -> [Vec
         let volcano = rel.volcano[i];
         let flow = inp.hyd.flow[i];
         let craton = cont && d >= k.craton_min_dist;
-        let arc = if matches!(b, Boundary::Subduction | Boundary::IslandArc) { s * math::exp(-(d / k.arc_decay_steps) * (d / k.arc_decay_steps)) } else { 0.0 };
-        let orogen = if b == Boundary::Collision { s * math::exp(-(d / k.orogen_decay_steps) * (d / k.orogen_decay_steps)) } else { 0.0 };
-        let foreland = cont && matches!(b, Boundary::Collision | Boundary::Subduction) && (k.foreland_min_dist..=k.foreland_max_dist).contains(&d);
+        let arc = if matches!(b, Boundary::Subduction | Boundary::IslandArc) {
+            s * math::exp(-(d / k.arc_decay_steps) * (d / k.arc_decay_steps))
+        } else {
+            0.0
+        };
+        let orogen = if b == Boundary::Collision {
+            s * math::exp(-(d / k.orogen_decay_steps) * (d / k.orogen_decay_steps))
+        } else {
+            0.0
+        };
+        let foreland = cont
+            && matches!(b, Boundary::Collision | Boundary::Subduction)
+            && (k.foreland_min_dist..=k.foreland_max_dist).contains(&d);
         let rift = cont && b == Boundary::Rift && d <= k.rift_max_dist;
         let low = h > k.lowland_min_m && h < k.lowland_max_m;
         let shelf = sea && h > k.shelf_min_m && cont;
         let arid = pet > k.arid_pet_ratio * precip && pet > 0.0;
         // iron: banded iron formations on cratons
         res[0][i] = if craton {
-            clamp((k.iron_craton_base + if atm.photosynthesis && age > k.iron_bif_min_age_gyr { k.iron_bif_bonus } else { 0.0 }) * pa, 0.0, 1.0)
+            clamp(
+                (k.iron_craton_base
+                    + if atm.photosynthesis && age > k.iron_bif_min_age_gyr {
+                        k.iron_bif_bonus
+                    } else {
+                        0.0
+                    })
+                    * pa,
+                0.0,
+                1.0,
+            )
         } else if volcano > 0.0 {
             k.iron_volcanic * volcano * pa
         } else {
             0.0
         };
-        res[1][i] = clamp((k.copper_arc * arc + k.copper_volcanic * volcano) * pb, 0.0, 1.0);
-        res[2][i] = if cont { clamp(k.orogen_metal * orogen * pc, 0.0, 1.0) } else { 0.0 };
-        res[3][i] = if atm.land_plants && age > k.coal_min_age_gyr && cont && low && (foreland || inp.wetland[i] || (rift && precip > k.coal_rift_min_precip_mm)) {
-            clamp((k.coal_base + k.coal_precip_gain * (precip / k.coal_precip_ref_mm).min(1.0)) * pa, 0.0, 1.0)
+        res[1][i] = clamp(
+            (k.copper_arc * arc + k.copper_volcanic * volcano) * pb,
+            0.0,
+            1.0,
+        );
+        res[2][i] = if cont {
+            clamp(k.orogen_metal * orogen * pc, 0.0, 1.0)
+        } else {
+            0.0
+        };
+        res[3][i] = if atm.land_plants
+            && age > k.coal_min_age_gyr
+            && cont
+            && low
+            && (foreland || inp.wetland[i] || (rift && precip > k.coal_rift_min_precip_mm))
+        {
+            clamp(
+                (k.coal_base + k.coal_precip_gain * (precip / k.coal_precip_ref_mm).min(1.0)) * pa,
+                0.0,
+                1.0,
+            )
         } else {
             0.0
         };
         res[4][i] = if atm.life && age > k.oil_min_age_gyr && (shelf || foreland || rift) {
-            clamp(if shelf { k.oil_shelf } else { k.oil_basin } * pb * if atm.photosynthesis { 1.0 } else { k.oil_without_photosynthesis }, 0.0, 1.0)
+            clamp(
+                if shelf { k.oil_shelf } else { k.oil_basin }
+                    * pb
+                    * if atm.photosynthesis {
+                        1.0
+                    } else {
+                        k.oil_without_photosynthesis
+                    },
+                0.0,
+                1.0,
+            )
         } else {
             0.0
         };
         res[5][i] = if condensed && (salty[i] || (arid && (foreland || rift)) || (shelf && arid)) {
-            clamp(if salty[i] { k.salt_terminal } else { k.salt_arid } * (k.salt_base + k.salt_noise * pc), 0.0, 1.0)
+            clamp(
+                if salty[i] {
+                    k.salt_terminal
+                } else {
+                    k.salt_arid
+                } * (k.salt_base + k.salt_noise * pc),
+                0.0,
+                1.0,
+            )
         } else {
             0.0
         };
         res[6][i] = if cont && (craton || orogen > k.radioactive_min_orogen) {
-            clamp((k.radioactive_base + if o2 > k.radioactive_min_o2_bar { k.radioactive_oxygen_bonus } else { 0.0 }) * rad * pc * pa * k.radioactive_gain, 0.0, 1.0)
+            clamp(
+                (k.radioactive_base
+                    + if o2 > k.radioactive_min_o2_bar {
+                        k.radioactive_oxygen_bonus
+                    } else {
+                        0.0
+                    })
+                    * rad
+                    * pc
+                    * pa
+                    * k.radioactive_gain,
+                0.0,
+                1.0,
+            )
         } else {
             0.0
         };
         let t_c = inp.tm[i] - 273.15;
         let is_lake = inp.hyd.lake[i] >= 0;
         res[7][i] = if !sea && !is_lake && atm.land_plants && !inp.ice[i] && t_c > k.soil_min_t_c {
-            let climate_ok = clamp(precip / k.soil_precip_ref_mm, 0.0, 1.0) * clamp((t_c - k.soil_min_t_c) / k.soil_t_span_c, 0.0, 1.0);
+            let climate_ok = clamp(precip / k.soil_precip_ref_mm, 0.0, 1.0)
+                * clamp((t_c - k.soil_min_t_c) / k.soil_t_span_c, 0.0, 1.0);
             let alluvial = clamp(flow / k.soil_alluvial_ref_km3y, 0.0, k.soil_alluvial_max);
             let volcanic = k.soil_volcanic * volcano;
-            let flat = if h < k.soil_flat_below_m { 1.0 } else { clamp(1.0 - (h - k.soil_flat_below_m) / k.soil_flat_span_m, 0.0, 1.0) };
-            clamp((k.soil_climate * climate_ok + alluvial + volcanic) * flat, 0.0, 1.0)
+            let flat = if h < k.soil_flat_below_m {
+                1.0
+            } else {
+                clamp(
+                    1.0 - (h - k.soil_flat_below_m) / k.soil_flat_span_m,
+                    0.0,
+                    1.0,
+                )
+            };
+            clamp(
+                (k.soil_climate * climate_ok + alluvial + volcanic) * flat,
+                0.0,
+                1.0,
+            )
         } else {
             0.0
         };
         res[8][i] = if sea {
             0.0
         } else {
-            let mut fresh = clamp(inp.runoff[i] / k.fresh_runoff_ref_mm, 0.0, k.fresh_runoff_max) + clamp(flow / k.fresh_flow_ref_km3y, 0.0, k.fresh_flow_max);
+            let mut fresh = clamp(
+                inp.runoff[i] / k.fresh_runoff_ref_mm,
+                0.0,
+                k.fresh_runoff_max,
+            ) + clamp(flow / k.fresh_flow_ref_km3y, 0.0, k.fresh_flow_max);
             if is_lake {
-                fresh = if inp.hyd.lakes[inp.hyd.lake[i] as usize].endorheic { 0.0 } else { 1.0 };
+                fresh = if inp.hyd.lakes[inp.hyd.lake[i] as usize].endorheic {
+                    0.0
+                } else {
+                    1.0
+                };
             }
             if inp.tm[i] < k.fresh_cold_below_k {
                 fresh *= k.fresh_cold_factor;
@@ -181,7 +279,16 @@ pub fn make_resources(g: &Grid, noise: &Noise, inp: &ResourceInputs<'_>) -> [Vec
 /// Biome classification (s03 3.18), first match wins. A Whittaker-style scheme with the model's
 /// own thresholds, read from the embedded table `data/biomes.json` (s03 8.4).
 #[allow(clippy::too_many_arguments)]
-pub fn classify_biome(t_c: f64, p: f64, plants: bool, ice: bool, sea: bool, is_lake: bool, wetland: bool, elev: f64) -> Biome {
+pub fn classify_biome(
+    t_c: f64,
+    p: f64,
+    plants: bool,
+    ice: bool,
+    sea: bool,
+    is_lake: bool,
+    wetland: bool,
+    elev: f64,
+) -> Biome {
     let b = crate::tables::biomes();
     if sea {
         return if ice { Biome::SeaIce } else { Biome::Ocean };
@@ -208,7 +315,11 @@ pub fn classify_biome(t_c: f64, p: f64, plants: bool, ice: bool, sea: bool, is_l
         return Biome::Desert;
     }
     if t_c < b.boreal_t_max_c {
-        return if p >= b.taiga_p_min_mm { Biome::Taiga } else { Biome::Tundra };
+        return if p >= b.taiga_p_min_mm {
+            Biome::Taiga
+        } else {
+            Biome::Tundra
+        };
     }
     if t_c < b.temperate_t_max_c {
         return if p < b.temperate_grassland_p_max_mm {
@@ -256,7 +367,13 @@ pub struct Landmass {
 }
 
 /// Seas and landmasses with their id columns (-1 = not applicable).
-pub fn seas_and_land(g: &Grid, sea: &[bool], h: &[f64], ice: &[bool], area_km2: f64) -> (Vec<Sea>, Vec<i32>, Vec<Landmass>, Vec<i32>) {
+pub fn seas_and_land(
+    g: &Grid,
+    sea: &[bool],
+    h: &[f64],
+    ice: &[bool],
+    area_km2: f64,
+) -> (Vec<Sea>, Vec<i32>, Vec<Landmass>, Vec<i32>) {
     let n = g.n;
     let mut sea_id = vec![-1i32; n];
     let mut seas = Vec::new();
@@ -272,9 +389,19 @@ pub fn seas_and_land(g: &Grid, sea: &[bool], h: &[f64], ice: &[bool], area_km2: 
         for &c in &cells {
             sea_id[c as usize] = sid as i32;
         }
-        let max_depth = -cells.iter().map(|&c| h[c as usize]).fold(f64::INFINITY, f64::min);
+        let max_depth = -cells
+            .iter()
+            .map(|&c| h[c as usize])
+            .fold(f64::INFINITY, f64::min);
         let frozen = cells.iter().filter(|&&c| ice[c as usize]).count() as f64 / cells.len() as f64;
-        seas.push(Sea { id: sid as u32, kind, cells, area_km2: a, max_depth_m: max_depth, frozen_share: frozen });
+        seas.push(Sea {
+            id: sid as u32,
+            kind,
+            cells,
+            area_km2: a,
+            max_depth_m: max_depth,
+            frozen_share: frozen,
+        });
     }
     let land: Vec<bool> = sea.iter().map(|s| !s).collect();
     let mut land_id = vec![-1i32; n];
@@ -284,30 +411,114 @@ pub fn seas_and_land(g: &Grid, sea: &[bool], h: &[f64], ice: &[bool], area_km2: 
         for &c in &cells {
             land_id[c as usize] = cid as i32;
         }
-        let max_elev = cells.iter().map(|&c| h[c as usize]).fold(f64::NEG_INFINITY, f64::max);
-        let kind = if a >= 3.0e6 { LandKind::Continent } else { LandKind::Island };
-        lands.push(Landmass { id: cid as u32, kind, cells, area_km2: a, max_elev_m: max_elev });
+        let max_elev = cells
+            .iter()
+            .map(|&c| h[c as usize])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let kind = if a >= 3.0e6 {
+            LandKind::Continent
+        } else {
+            LandKind::Island
+        };
+        lands.push(Landmass {
+            id: cid as u32,
+            kind,
+            cells,
+            area_km2: a,
+            max_elev_m: max_elev,
+        });
     }
     (seas, sea_id, lands, land_id)
 }
 
-/// [NEW] [unverified] Photosynthetic efficiency of the host star's light relative to the Sun.
-pub fn star_light_factor(class: SpectralClass) -> f64 {
-    match class {
-        SpectralClass::M => 0.6,
-        SpectralClass::K => 0.85,
-        SpectralClass::G | SpectralClass::F => 1.0,
-        SpectralClass::A => 0.9,
-    }
-}
-
 /// [NEW] (s03 8.6) Net primary productivity, g dry matter m-2 yr-1, Miami model (Lieth 1975):
-/// `min(3000/(1 + exp(1.315 - 0.119 T)), 3000 (1 - exp(-0.000664 P)))`, zero without land plants,
-/// on ice, sea and lakes, scaled by the stellar light factor.
+/// `min(3000/(1 + exp(1.315 - 0.119 T)), 3000 (1 - exp(-0.000664 P)))`.
 pub fn npp_miami(t_c: f64, precip_mm: f64) -> f64 {
     let by_t = 3000.0 / (1.0 + math::exp(1.315 - 0.119 * t_c));
     let by_p = 3000.0 * (1.0 - math::exp(-0.000664 * precip_mm.max(0.0)));
     by_t.min(by_p).max(0.0)
+}
+
+/// Dry matter in a kilogram of carbon that life binds, g.
+const DRY_G_PER_KG_C: f64 = 1000.0 / 0.45;
+/// \[A\] Land bears at most so much more than the warmth and rain of the place alone let expect.
+const MOST_OF_MIAMI: f64 = 2.5;
+/// \[A\] Shallow water, stirred to its floor and fed by rivers, against the open sea (Longhurst 1995), and its depth, m.
+const SHALLOWS: (f64, f64) = (3.0, 200.0);
+/// \[A\] Along the equator the winds draw deep water up: so much more, up to this latitude.
+const DRAWN_UP: (f64, f64) = (2.0, 5.0);
+
+/// A cell for [`growth_map`].
+#[derive(Copy, Clone, Debug)]
+pub struct GrowthCell {
+    /// Lies under water: sea or lake.
+    pub water: bool,
+    pub ice: bool,
+    pub depth_m: f64,
+    pub lat_deg: f64,
+    /// Light of the star over the year against the mean of the planet.
+    pub light: f64,
+    pub t_c: f64,
+    pub precip_mm: f64,
+    pub area_km2: f64,
+}
+
+/// \[NEW\] What grows in every cell, g of dry matter m-2 yr-1. The history of life says how much the planet binds on its
+/// land and in its water ([`Dawn`]); the place only says where: on land warmth and rain, in water light and what stirs the
+/// food up from the deep. A warm sea lies in layers and starves.
+pub fn growth_map(dawn: &Dawn, cells: &[GrowthCell]) -> Vec<f64> {
+    let by_light = dawn.at(Step::Light).is_some();
+    let weigh = |c: &GrowthCell| {
+        if c.water {
+            if !by_light {
+                return 1.0; // on the chemistry of rock and water
+            }
+            let layers = clamp(1.5 - 0.8 * (c.t_c - 10.0) / 15.0, 0.7, 1.5);
+            let shallow = if c.depth_m < SHALLOWS.1 {
+                SHALLOWS.0
+            } else {
+                1.0
+            };
+            let drawn = if c.lat_deg.abs() < DRAWN_UP.1 {
+                DRAWN_UP.0
+            } else {
+                1.0
+            };
+            let under = if c.ice { UNDER_ICE } else { 1.0 };
+            c.light * layers * shallow.max(drawn) * under
+        } else if c.ice || c.light <= 0.0 {
+            0.0
+        } else {
+            npp_miami(c.t_c, c.precip_mm)
+        }
+    };
+    let weights: Vec<f64> = cells.iter().map(weigh).collect();
+    let sum = |water: bool| -> f64 {
+        let of = cells.iter().zip(&weights).filter(|(c, _)| c.water == water);
+        of.map(|(c, w)| w * c.area_km2 * 1.0e6).sum()
+    };
+    let share = |kg: f64, sum: f64| {
+        if sum > 0.0 {
+            kg * DRY_G_PER_KG_C / sum
+        } else {
+            0.0
+        }
+    };
+    // Life in the pores of the rock feeds nobody above.
+    let in_water = if dawn.sea == Some(Waters::InRock) {
+        0.0
+    } else {
+        dawn.growth_kg_yr - dawn.land_growth_kg_yr
+    };
+    let (land, water) = (
+        share(dawn.land_growth_kg_yr, sum(false)).min(MOST_OF_MIAMI),
+        share(in_water, sum(true)),
+    );
+    cells
+        .iter()
+        .zip(&weights)
+        .map(|(c, w)| w * if c.water { water } else { land })
+        .collect()
 }
 
 /// Mean neighbour slope of a cell, m/m.
@@ -326,38 +537,107 @@ pub fn cell_slope(g: &Grid, h: &[f64], radius_km: f64, i: usize) -> f64 {
 /// [NEW] [unverified] (s03 8.7) Soil of a land cell from biome, slope, flow (alluvium), volcano (ash
 /// soils) and crust silica. Sea cells get marine mud (clay) or shelf sand.
 #[allow(clippy::too_many_arguments)]
-pub fn soil_of(biome: Biome, sea: bool, h: f64, slope: f64, flow: f64, volcano: f64, precip: f64, t_c: f64, crust_sio2: f64, continental: bool) -> Soil {
+pub fn soil_of(
+    biome: Biome,
+    sea: bool,
+    h: f64,
+    slope: f64,
+    flow: f64,
+    volcano: f64,
+    precip: f64,
+    t_c: f64,
+    crust_sio2: f64,
+    continental: bool,
+) -> Soil {
     use SoilTexture::*;
     if sea {
-        return if continental && h > -400.0 { Soil { texture: Sand, depth_m: 20.0 } } else { Soil { texture: Clay, depth_m: 100.0 } };
+        return if continental && h > -400.0 {
+            Soil {
+                texture: Sand,
+                depth_m: 20.0,
+            }
+        } else {
+            Soil {
+                texture: Clay,
+                depth_m: 100.0,
+            }
+        };
     }
     match biome {
-        Biome::IceSheet | Biome::SeaIce => return Soil { texture: Ice, depth_m: 0.0 },
-        Biome::Lake => return Soil { texture: Clay, depth_m: 5.0 },
-        Biome::Wetland => return Soil { texture: Peat, depth_m: 2.5 },
+        Biome::IceSheet | Biome::SeaIce => {
+            return Soil {
+                texture: Ice,
+                depth_m: 0.0,
+            }
+        }
+        Biome::Lake => {
+            return Soil {
+                texture: Clay,
+                depth_m: 5.0,
+            }
+        }
+        Biome::Wetland => {
+            return Soil {
+                texture: Peat,
+                depth_m: 2.5,
+            }
+        }
         _ => {}
     }
     if slope > 0.01 || h > 3500.0 || biome == Biome::Alpine {
-        return Soil { texture: Rock, depth_m: 0.2 };
+        return Soil {
+            texture: Rock,
+            depth_m: 0.2,
+        };
     }
     if flow > 50.0 {
-        return Soil { texture: Loam, depth_m: 4.0 + (flow / 500.0).min(6.0) }; // alluvium
+        return Soil {
+            texture: Loam,
+            depth_m: 4.0 + (flow / 500.0).min(6.0),
+        }; // alluvium
     }
     if volcano > 0.3 {
-        return Soil { texture: Loam, depth_m: 2.0 }; // andosols on ash
+        return Soil {
+            texture: Loam,
+            depth_m: 2.0,
+        }; // andosols on ash
     }
     match biome {
-        Biome::Desert => Soil { texture: if crust_sio2 >= 0.55 { Sand } else { Rock }, depth_m: 0.5 },
-        Biome::Barren => Soil { texture: if precip < 250.0 { Sand } else { Rock }, depth_m: 0.3 },
-        Biome::Tundra => Soil { texture: if precip > 300.0 { Peat } else { Loam }, depth_m: 0.6 },
-        Biome::Taiga => Soil { texture: Sand, depth_m: 1.0 }, // podzols
-        Biome::TropicalRainforest | Biome::TropicalSeasonalForest => Soil { texture: Clay, depth_m: 5.0 }, // laterites
-        Biome::Grassland | Biome::Savanna => Soil { texture: Loam, depth_m: 1.5 + clamp(t_c / 30.0, 0.0, 1.0) },
+        Biome::Desert => Soil {
+            texture: if crust_sio2 >= 0.55 { Sand } else { Rock },
+            depth_m: 0.5,
+        },
+        Biome::Barren => Soil {
+            texture: if precip < 250.0 { Sand } else { Rock },
+            depth_m: 0.3,
+        },
+        Biome::Tundra => Soil {
+            texture: if precip > 300.0 { Peat } else { Loam },
+            depth_m: 0.6,
+        },
+        Biome::Taiga => Soil {
+            texture: Sand,
+            depth_m: 1.0,
+        }, // podzols
+        Biome::TropicalRainforest | Biome::TropicalSeasonalForest => Soil {
+            texture: Clay,
+            depth_m: 5.0,
+        }, // laterites
+        Biome::Grassland | Biome::Savanna => Soil {
+            texture: Loam,
+            depth_m: 1.5 + clamp(t_c / 30.0, 0.0, 1.0),
+        },
         _ => {
             if precip > 1500.0 {
-                Soil { texture: Clay, depth_m: 2.0 }
+                Soil {
+                    texture: Clay,
+                    depth_m: 2.0,
+                }
             } else {
-                Soil { texture: Loam, depth_m: 1.2 }
+                Soil {
+                    texture: Loam,
+                    depth_m: 1.2,
+                }
             }
         }
     }

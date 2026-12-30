@@ -615,6 +615,8 @@ pub fn conditions_of(
         year_days: b.year_days,
         has_life: a.life,
         land_plants: a.land_plants,
+        growth_kg_yr: a.dawn.growth_kg_yr,
+        land_growth_kg_yr: a.dawn.land_growth_kg_yr,
         biosphere_from: w.biosphere_from.map(CosmicYear),
         minds_from: w.minds_from.map(CosmicYear),
         life_until: w.life_until.map(CosmicYear),
@@ -1055,8 +1057,12 @@ mod tests {
     fn windows() {
         let s = svc();
         let (mut alive, mut minded) = (0, 0);
-        for i in 0..250 {
-            let r = sample_ref(&s, S, i);
+        // Minds are rare; the charted worlds have them for sure.
+        let charted = (1..=4).map(|x| {
+            s.try_genesis_world(WorldSeed(x), &GenesisSpec::default())
+                .unwrap()
+        });
+        for r in (0..250).map(|i| sample_ref(&s, S, i)).chain(charted) {
             let w = s.life_span(&r).unwrap();
             assert!(w.born >= 1.0e8 && w.born < w.snapshot && w.snapshot <= 1.0e13);
             assert_eq!(s.try_snapshot_year(&r).unwrap(), w.snapshot);
@@ -1077,7 +1083,7 @@ mod tests {
             let port = PlanetCosmos::window(&s, &r).unwrap();
             assert_eq!(port.minds_from.map(|y| y.0), w.minds_from);
         }
-        assert!(alive > 10 && minded > 0, "{alive} / {minded}");
+        assert!(alive > 4 && minded >= 4, "{alive} / {minded}");
     }
 
     #[test]

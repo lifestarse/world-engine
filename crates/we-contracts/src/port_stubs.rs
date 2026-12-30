@@ -231,6 +231,8 @@ impl PlanetCosmos for ToyCosmos {
             year_days: card.year_days,
             has_life: life,
             land_plants: life,
+            growth_kg_yr: if life { 1.05e14 } else { 0.0 },
+            land_growth_kg_yr: if life { 5.6e13 } else { 0.0 },
             biosphere_from: life.then_some(CosmicYear(1.0e9)),
             minds_from: life.then_some(CosmicYear(4.0e9)),
             life_until: life.then_some(CosmicYear(5.5e9)),

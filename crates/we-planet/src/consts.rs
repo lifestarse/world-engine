@@ -13,8 +13,10 @@
 /// the planet's own air (wet: 2/3 of it), the perihelion is a property of the orbit (its own stream
 /// or an override) and `gravity_g` counts in the standard gravity `we_core::units::G0`. 6: core, mantle and sea out of the
 /// matter of the star. 7: every planet is a body of the system that formed from the disk of its star. 8: life, oxygen and
-/// methane out of one history ([`crate::dawn`]); the cold side of the climate goes down to 30 K.
-pub const MODEL_VERSION: u32 = 8;
+/// methane out of one history ([`crate::dawn`]); the cold side of the climate goes down to 30 K. 9: planets drift, are thrown out and
+/// form around double stars; plates by pull against friction; plants speed the weathering; the growth of the cells sums up to
+/// that of the history of life.
+pub const MODEL_VERSION: u32 = 9;
 /// Gravitational constant, m3 kg-1 s-2 (model value, s03 2.1).
 pub const G: f64 = 6.674e-11;
 /// Stefan-Boltzmann constant, W m-2 K-4.

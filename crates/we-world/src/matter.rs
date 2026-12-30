@@ -749,8 +749,9 @@ impl<S: EventStore> Engine<S> {
                 return false;
             };
             let f = makeup::fire();
-            // Without oxygen no room burns, and it lies there as in any other.
-            let burns = Some(place).filter(|p| p.o2_bar > 0.0);
+            // Where no flame lives no room burns, and it lies there as in any other.
+            let burns =
+                Some(place).filter(|p| we_core::air::open_fire_lives(p.o2_bar, p.pressure_bar));
             if let Some(around) = burns.and_then(|p| air::burning_room(&p, f.room_k, f.room_o2)) {
                 stretch.cells.push(Cell { until: end, around });
                 stretch.sink = Sink::Air;

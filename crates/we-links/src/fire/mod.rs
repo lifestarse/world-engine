@@ -988,10 +988,10 @@ impl Link for FireLink {
     }
     fn scene_start(&self, s: &mut Scene, _w: &mut LinkWorld<'_>) -> LinkResult<()> {
         s.fire = FireScene::default();
-        s.fire.fire_ok = match s.o2_bar {
-            Some(o2) => we_sim::fires::flame_lives(o2),
-            None => {
-                s.gap(LinkId::Fire, "fire.o2", "unknown O2: open flame allowed");
+        s.fire.fire_ok = match (s.o2_bar, s.air_bar) {
+            (Some(o2), Some(whole)) => we_core::air::open_fire_lives(o2, whole),
+            _ => {
+                s.gap(LinkId::Fire, "fire.o2", "unknown air: open flame allowed");
                 true
             }
         };

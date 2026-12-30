@@ -7,6 +7,7 @@ pub mod beginning;
 pub mod config;
 pub mod consts;
 pub mod cosmology;
+pub mod double;
 pub mod eras;
 pub mod events;
 pub mod galaxy;
@@ -24,6 +25,7 @@ pub use config::{FlashModel, Observer, StarsConfig, VerticalModel};
 pub use cosmology::{
     cmb_peak_wavelength_m, cmb_temperature, ln_scale_factor, redshift, t_now, time_of_ln_scale,
 };
+pub use double::{pairing, Pairing, Partner};
 pub use eras::{era_at, timeline, Era, EraSpan};
 pub use events::{
     danger_radius_pc, Beam, EventBatch, EventId, EventKind, EventQuery, KindMeta, SevereBatch,

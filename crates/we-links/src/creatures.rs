@@ -111,12 +111,11 @@ pub fn species_card(
 }
 
 /// \[NEW\] The body of one animal of the fauna and its species: the one answer for a scene, a hunt and a carcass.
-/// `t_mean_c` is the yearly mean of the place. None when the species is not in the fauna or the body cannot be built.
+/// `at` is the country it lives in. None when the species is not in the fauna or the body cannot be built.
 pub fn body_of(
     seed: we_core::id::WorldSeed,
-    rows: &[we_body::animals::EcologyRow],
-    gravity_ms2: f64,
-    t_mean_c: f64,
+    rows: &we_body::animals::Kinds,
+    at: &we_body::animals::Country,
     species: &str,
     num: u64,
     age_y: f64,
@@ -125,25 +124,24 @@ pub fn body_of(
     we_body::animals::AnimalBody,
 )> {
     use we_body::animals::{animal_individual, fauna, HUMAN_ANCHOR_KG};
-    let g = (gravity_ms2 / we_core::units::G0).max(0.1);
-    let sp = fauna(seed, rows, g, t_mean_c).remove(species)?;
+    let sp = fauna(seed, rows, at).remove(species)?;
     let body = animal_individual(&sp, seed, num, age_y.max(0.0), HUMAN_ANCHOR_KG).ok()?;
     Some((sp, body))
 }
 
 /// A creature of the scene from the world's fauna (w2 3.11 link_creatures: `anatomy.individual(
 /// fauna_of(seed, ANIMALS, g, t_mean)[sp], seed, id, age, human_mass)`): the species table is the
-/// we-body fauna of the ecology rows at the planet's gravity and the yearly mean of the place (`body_of`); the
+/// we-body fauna of the table of animals in the country `at` (`body_of`); the
 /// individual gets its sex, mass by age (von Bertalanffy) and scatter, its natural weapons and
 /// hide; the scene actor carries a size-scaled check sheet (height by the cube root of the mass
-/// ratio) and the beast record (carnivore = predator, prey = the fauna species of its ecology row's
+/// ratio) and the beast record (carnivore = predator, prey = the fauna species of its row's
 /// diet, man-eater by mass, species card, speed = sprint). `flee_m`: the distance at which its species flees;
 /// who is not `hungry` stays fed as long as the scene lasts. None when the species is not in the fauna or the
 /// individual cannot be built.
 pub fn individual(
     s: &Scene,
-    rows: &[we_body::animals::EcologyRow],
-    t_mean_c: f64,
+    rows: &we_body::animals::Kinds,
+    at: &we_body::animals::Country,
     species: &str,
     cid: ActorId,
     num: u64,
@@ -152,7 +150,7 @@ pub fn individual(
     hungry: bool,
     pos: we_core::geo::Xy,
 ) -> Option<crate::scene::SceneActor> {
-    let (sp, body) = body_of(s.seed, rows, s.gravity, t_mean_c, species, num, age_y)?;
+    let (sp, body) = body_of(s.seed, rows, at, species, num, age_y)?;
     let mut a = crate::scene::SceneActor::person(cid, pos);
     a.sheet.age_years = age_y.max(0.0);
     a.sheet.mass_kg = body.kg;
@@ -181,16 +179,13 @@ pub fn individual(
     } else {
         vec![]
     };
-    let diet = rows
-        .iter()
-        .filter(|r| r.name == species)
-        .flat_map(|r| &r.diet);
+    let diet = rows.get(species).into_iter().flat_map(|r| r.eats.keys());
     a.beast = Some(BeastInfo {
         species: Some(fauna_species_id(s.seed, species)),
         card: Some(species_card(&sp, &body)),
         carnivore: sp.predator,
         prey: diet
-            .filter(|d| rows.iter().any(|r| r.name == **d))
+            .filter(|d| rows.contains_key(*d))
             .map(|d| fauna_species_id(s.seed, d))
             .collect(),
         eats_humans: man_eater(sp.predator, body.kg),
@@ -298,46 +293,47 @@ mod tests {
     use super::*;
     use crate::fixtures::scene;
     use std::collections::BTreeSet;
-    use we_body::animals::{EcologyRow, Medium};
+    use we_body::animals::{Country, Medium};
+    use we_contracts::animals::{AnimalRow, PLANTS};
     use we_core::geo::Xy;
     use we_core::id::CreatureId;
 
     fn row(
         name: &str,
-        density_km2: f64,
+        kg: f64,
         speed_m_s: f64,
         medium: Medium,
         diet: &[&str],
-    ) -> EcologyRow {
-        EcologyRow {
-            name: name.into(),
-            density_km2,
+    ) -> (String, AnimalRow) {
+        let row = AnimalRow {
+            kg,
+            warm: medium != Medium::Water,
             lifespan_y: 10.0,
-            speed_m_s,
+            speed_m_min: speed_m_s * 60.0,
             medium,
-            diet: diet.iter().map(|d| d.to_string()).collect(),
-        }
+            t_c: (-50.0, 50.0),
+            rain_mm: 0.0,
+            stomach: 0.1,
+            eats: diet.iter().map(|d| (d.to_string(), 0.1)).collect(),
+        };
+        (name.into(), row)
     }
 
     fn beast(s: &Scene, species: &str) -> BeastInfo {
         let rows = [
-            row("deer", 5.0, 15.0, Medium::Land, &["grass"]),
-            // a plant and a species that is not in the table are no prey
-            row(
-                "wolf",
-                0.02,
-                16.0,
-                Medium::Land,
-                &["deer", "berries", "unicorn"],
-            ),
-            row("trout", 200.0, 2.0, Medium::Water, &["algae"]),
-            row("tortoise", 50.0, 0.5, Medium::Land, &["grass"]),
-        ];
+            row("deer", 50.0, 15.0, Medium::Land, &[PLANTS]),
+            // a species that is not in the table is no prey
+            row("wolf", 30.0, 16.0, Medium::Land, &["deer", "unicorn"]),
+            row("trout", 0.3, 2.0, Medium::Water, &[PLANTS]),
+            row("tortoise", 2.0, 0.5, Medium::Land, &[PLANTS]),
+        ]
+        .into_iter()
+        .collect();
         let id = ActorId::Creature(CreatureId(1));
         individual(
             s,
             &rows,
-            10.0,
+            &Country::on_earth(10.0),
             species,
             id,
             1,

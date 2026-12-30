@@ -658,20 +658,20 @@ impl PlanetModel {
             &mut out,
             "star mass (orbits, planet)",
             self.system.star.mass_msun,
-            star.mass_sun,
+            star.pull_sun(),
             1e-6,
         );
         near(
             &mut out,
-            "star luminosity (orbits, planet)",
+            "star luminosity (orbits, host)",
             self.system.star.luminosity_lsun,
-            star.luminosity_sun,
+            self.star.central_lsun(),
             1e-6,
         );
         near(
             &mut out,
             "star luminosity (host, planet)",
-            self.star.state.luminosity_lsun,
+            self.star.light_at(body.a_au),
             star.luminosity_sun,
             1e-6,
         );
@@ -680,7 +680,7 @@ impl PlanetModel {
                 &mut out,
                 "star mass (sky, planet)",
                 spec.star.mass_sun.unwrap_or(f64::NAN),
-                star.mass_sun,
+                star.pull_sun(),
                 1e-9,
             );
             near(

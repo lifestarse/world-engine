@@ -1127,7 +1127,7 @@ pub fn can_burn_house(
         return Err("too_wet");
     }
     let air = or.place(st, s.lat, s.lon, at);
-    if air.is_some_and(|p| !crate::fires::flame_lives(p.o2_bar)) {
+    if air.is_some_and(|p| !we_core::air::open_fire_lives(p.o2_bar, p.pressure_bar)) {
         return Err("no_flame_in_this_air");
     }
     Ok(())

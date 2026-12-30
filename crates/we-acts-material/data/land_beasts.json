@@ -128,7 +128,7 @@
    "fish_spear": 0.3,
    "hands": 0.05
   },
-  "ref_density": 400,
+  "ref_density": 6800,
   "cold_c": 6
  },
  "trap": {
@@ -139,12 +139,12 @@
    "net": 0.1
   },
   "ref_density": {
-   "rodent": 300,
-   "bird": 150,
-   "ungulate": 6,
-   "predator": 0.6,
-   "fish": 400,
-   "predatory_fish": 3
+   "rodent": 140,
+   "bird": 70,
+   "ungulate": 4.2,
+   "predator": 0.05,
+   "fish": 6800,
+   "predatory_fish": 105
   },
   "tracks_mult": 2
  }

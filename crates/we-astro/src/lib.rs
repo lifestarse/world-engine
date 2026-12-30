@@ -10,7 +10,11 @@
 //! of (world stream, key, time); every random draw goes through `we_core::rng` keyed streams.
 #![forbid(unsafe_code)]
 // `!(x > 0.0)` is deliberate: it also rejects NaN. Index loops mirror the published formulas.
-#![allow(clippy::neg_cmp_op_on_partial_ord, clippy::needless_range_loop, clippy::too_many_arguments)]
+#![allow(
+    clippy::neg_cmp_op_on_partial_ord,
+    clippy::needless_range_loop,
+    clippy::too_many_arguments
+)]
 
 pub mod error;
 pub mod events;
@@ -31,6 +35,7 @@ pub mod domains {
     pub const STARS_SKY_ID: Domain = Domain("astro.stars.sky_id");
     pub const STARS_FLARE: Domain = Domain("astro.stars.flare");
     pub const STARS_HOST: Domain = Domain("astro.stars.host");
+    pub const STARS_PARTNER: Domain = Domain("astro.stars.partner");
     pub const ORBITS_SYSTEM: Domain = Domain("astro.orbits.system");
     pub const ORBITS_PLANET: Domain = Domain("astro.orbits.planet");
     pub const ORBITS_MOONS: Domain = Domain("astro.orbits.moons");
@@ -53,6 +58,7 @@ pub const DOMAINS: &[we_core::rng::Domain] = &[
     domains::STARS_SKY_ID,
     domains::STARS_FLARE,
     domains::STARS_HOST,
+    domains::STARS_PARTNER,
     domains::ORBITS_SYSTEM,
     domains::ORBITS_PLANET,
     domains::ORBITS_MOONS,
@@ -65,14 +71,16 @@ pub const DOMAINS: &[we_core::rng::Domain] = &[
     domains::ORBITS_BODY_ID,
 ];
 
-
 pub use events::KIND_AUDIENCES;
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn domains_unique() {
-        assert_eq!(we_core::rng::assert_unique_domains(&[super::DOMAINS, we_core::DOMAINS]), Ok(()));
+        assert_eq!(
+            we_core::rng::assert_unique_domains(&[super::DOMAINS, we_core::DOMAINS]),
+            Ok(())
+        );
         assert!(super::DOMAINS.iter().all(|d| d.0.starts_with("astro.")));
     }
 }

@@ -23,7 +23,14 @@ macro_rules! close {
     };
     ($a:expr, $b:expr, $tol:expr) => {{
         let (a, b): (f64, f64) = ($a, $b);
-        assert!(rel(a, b) <= $tol, "{} = {} expected {} (rel {})", stringify!($a), a, b, rel(a, b));
+        assert!(
+            rel(a, b) <= $tol,
+            "{} = {} expected {} (rel {})",
+            stringify!($a),
+            a,
+            b,
+            rel(a, b)
+        );
     }};
 }
 
@@ -93,7 +100,7 @@ fn earth_preset_reference_vector() {
     close!(s.hz_inner_au, 0.950443247520335);
     close!(s.hz_outer_au, 1.6760038078849773);
     close!(s.frost_line_au, 2.7);
-    close!(s.disk_mass_sun, 0.01);
+    assert_eq!((s.companion_mass_sun, s.pull_sun()), (0.0, 1.0));
     let b = &f.body;
     close!(b.radius_earth, 1.00186520125);
     close!(b.radius_km, 6382.883197163751);
@@ -139,15 +146,15 @@ fn earth_preset_reference_vector() {
     close!(a.partial(Gas::N2), 0.7523023875256777);
     close!(a.partial(Gas::O2), 0.2095);
     close!(a.partial(Gas::Ar), 0.009109288823996817);
-    close!(a.partial(Gas::CO2), 0.0003103788178809234, 1e-7);
-    close!(a.partial(Gas::H2O), 0.016753803557432473, 1e-7);
+    close!(a.partial(Gas::CO2), 0.00031047820340208244, 1e-7);
+    close!(a.partial(Gas::H2O), 0.01675781129296023, 1e-7);
     close!(a.partial(Gas::CH4), 1.7e-6);
-    close!(a.pressure_bar, 0.9879775587249879, 1e-8);
+    close!(a.pressure_bar, 0.9879816658460371, 1e-8);
     close!(a.albedo, 0.3);
-    close!(a.optical_depth, 0.8393481011704269, 1e-7);
+    close!(a.optical_depth, 0.839470487977502, 1e-7);
     close!(a.t_equilibrium_k, 254.84185886704432);
-    close!(a.t_surface_k, 287.92879085056484, 1e-8);
-    close!(a.t_boil_k, 372.432243440397, 1e-8);
+    close!(a.t_surface_k, 287.9328454937786, 1e-8);
+    close!(a.t_boil_k, 372.4323613439384, 1e-8);
     assert_eq!(a.water_state, WaterState::Liquid);
     close!(a.surface_water_km3, 1332106885.8230824);
     assert!(a.life && a.photosynthesis && a.land_plants);
@@ -239,7 +246,11 @@ fn earth_preset_properties() {
     assert!((a.t_equilibrium_k - 255.0).abs() <= 6.0);
     assert!((a.fractions[&Gas::O2] - 0.21).abs() <= 0.02);
     assert!((a.fractions[&Gas::N2] - 0.77).abs() <= 0.03);
-    assert!((0.55..=0.82).contains(&c.surface.sea_fraction), "{}", c.surface.sea_fraction);
+    assert!(
+        (0.55..=0.82).contains(&c.surface.sea_fraction),
+        "{}",
+        c.surface.sea_fraction
+    );
     assert!(c.surface.n_rivers > 5);
     assert!(c.surface.t_min_c < -10.0);
     assert!(c.surface.t_max_c > 20.0);
@@ -249,7 +260,15 @@ fn earth_preset_properties() {
 
 #[test]
 fn other_worlds_validate() {
-    let v = generate(3, 0, &PlanetOverrides { subdiv: Some(4), ..venus() }).unwrap();
+    let v = generate(
+        3,
+        0,
+        &PlanetOverrides {
+            subdiv: Some(4),
+            ..venus()
+        },
+    )
+    .unwrap();
     let a = &v.atmosphere;
     assert!((550.0..=850.0).contains(&a.t_surface_k));
     assert!((20.0..=200.0).contains(&a.pressure_bar));
@@ -259,7 +278,15 @@ fn other_worlds_validate() {
     assert_eq!(v.validate(), vec![]);
     assert_eq!(v.card().world_type, WorldType::Hothouse);
 
-    let m = generate(4, 0, &PlanetOverrides { subdiv: Some(4), ..mars() }).unwrap();
+    let m = generate(
+        4,
+        0,
+        &PlanetOverrides {
+            subdiv: Some(4),
+            ..mars()
+        },
+    )
+    .unwrap();
     assert!(m.atmosphere.pressure_bar < 0.2);
     assert!(m.atmosphere.t_surface_k < 250.0);
     assert!(m.body.gravity_g < 0.5);
@@ -267,8 +294,28 @@ fn other_worlds_validate() {
 
     // the Earth's moon cannot orbit inside the 0.5 AU Hill sphere: with the 7.7 fix that is an error,
     // so the moon is removed for this case
-    assert!(matches!(describe(5, 0, &PlanetOverrides { a_au: Some(0.5), ..earth() }), Err(PlanetError::ImpossibleMoon { .. })));
-    let close_in = generate(5, 0, &PlanetOverrides { a_au: Some(0.5), subdiv: Some(4), moons: Some(vec![]), ..earth() }).unwrap();
+    assert!(matches!(
+        describe(
+            5,
+            0,
+            &PlanetOverrides {
+                a_au: Some(0.5),
+                ..earth()
+            }
+        ),
+        Err(PlanetError::ImpossibleMoon { .. })
+    ));
+    let close_in = generate(
+        5,
+        0,
+        &PlanetOverrides {
+            a_au: Some(0.5),
+            subdiv: Some(4),
+            moons: Some(vec![]),
+            ..earth()
+        },
+    )
+    .unwrap();
     assert!(!close_in.columns.sea.as_slice().contains(&true));
     assert_eq!(close_in.atmosphere.partial(Gas::O2), 0.0);
     assert_eq!(close_in.validate(), vec![]);
@@ -300,7 +347,10 @@ fn determinism_and_seed_sensitivity() {
 #[test]
 fn unknown_and_bad_overrides_are_errors() {
     let bad = serde_json::json!({"mass": 1.0, "zzz": 2, "aaa": 1});
-    assert_eq!(PlanetOverrides::from_json(&bad), Err(PlanetError::UnknownKey(vec!["aaa".into(), "zzz".into()])));
+    assert_eq!(
+        PlanetOverrides::from_json(&bad),
+        Err(PlanetError::UnknownKey(vec!["aaa".into(), "zzz".into()]))
+    );
     for v in [
         serde_json::json!({"n_plates": 200}),
         serde_json::json!({"n_plates": 0}),
@@ -321,9 +371,15 @@ fn unknown_and_bad_overrides_are_errors() {
         assert!(PlanetOverrides::from_json(&v).is_err(), "{v}");
     }
     for x in [f64::NAN, f64::INFINITY] {
-        let ov = PlanetOverrides { mass: Some(x), ..Default::default() };
+        let ov = PlanetOverrides {
+            mass: Some(x),
+            ..Default::default()
+        };
         assert!(generate(1, 0, &ov).is_err());
-        let ov = PlanetOverrides { a_au: Some(x), ..Default::default() };
+        let ov = PlanetOverrides {
+            a_au: Some(x),
+            ..Default::default()
+        };
         assert!(describe(1, 0, &ov).is_err());
     }
     let ok = PlanetOverrides::from_json(&serde_json::to_value(earth()).unwrap()).unwrap();
@@ -335,18 +391,59 @@ fn unknown_and_bad_overrides_are_errors() {
 #[test]
 fn explicit_moon_errors() {
     let close_pair = PlanetOverrides {
-        moons: Some(vec![MoonSpec { mass_ratio: 0.01, dist_r: 30.0 }, MoonSpec { mass_ratio: 0.01, dist_r: 30.2 }]),
+        moons: Some(vec![
+            MoonSpec {
+                mass_ratio: 0.01,
+                dist_r: 30.0,
+            },
+            MoonSpec {
+                mass_ratio: 0.01,
+                dist_r: 30.2,
+            },
+        ]),
         ..earth()
     };
-    assert_eq!(describe(1, 0, &close_pair).unwrap_err(), PlanetError::UnstableMoons);
+    assert_eq!(
+        describe(1, 0, &close_pair).unwrap_err(),
+        PlanetError::UnstableMoons
+    );
     // [NEW] 7.7: an explicit moon inside the Roche limit is an error, not silently dropped
-    let inside = PlanetOverrides { moons: Some(vec![MoonSpec { mass_ratio: 0.01, dist_r: 1.5 }]), ..earth() };
-    assert!(matches!(describe(1, 0, &inside), Err(PlanetError::ImpossibleMoon { .. })));
-    let outside = PlanetOverrides { moons: Some(vec![MoonSpec { mass_ratio: 0.01, dist_r: 9000.0 }]), ..earth() };
-    assert!(matches!(describe(1, 0, &outside), Err(PlanetError::ImpossibleMoon { .. })));
+    let inside = PlanetOverrides {
+        moons: Some(vec![MoonSpec {
+            mass_ratio: 0.01,
+            dist_r: 1.5,
+        }]),
+        ..earth()
+    };
+    assert!(matches!(
+        describe(1, 0, &inside),
+        Err(PlanetError::ImpossibleMoon { .. })
+    ));
+    let outside = PlanetOverrides {
+        moons: Some(vec![MoonSpec {
+            mass_ratio: 0.01,
+            dist_r: 9000.0,
+        }]),
+        ..earth()
+    };
+    assert!(matches!(
+        describe(1, 0, &outside),
+        Err(PlanetError::ImpossibleMoon { .. })
+    ));
     // different explicit moons -> different fingerprint
     let a = generate(1, 0, &PlanetOverrides::earth_at(2)).unwrap();
-    let b = generate(1, 0, &PlanetOverrides { moons: Some(vec![MoonSpec { mass_ratio: 0.0123, dist_r: 50.0 }]), ..PlanetOverrides::earth_at(2) }).unwrap();
+    let b = generate(
+        1,
+        0,
+        &PlanetOverrides {
+            moons: Some(vec![MoonSpec {
+                mass_ratio: 0.0123,
+                dist_r: 50.0,
+            }]),
+            ..PlanetOverrides::earth_at(2)
+        },
+    )
+    .unwrap();
     assert_ne!(a.fingerprint(), b.fingerprint());
 }
 
@@ -368,10 +465,16 @@ fn recipe_and_full_round_trip() {
     // a wrong fingerprint in a recipe is detected
     let mut bad = r.clone();
     bad.overrides.n2_factor = Some(1.1);
-    assert_eq!(Planet::from_recipe(&bad).unwrap_err(), PlanetError::FingerprintMismatch);
+    assert_eq!(
+        Planet::from_recipe(&bad).unwrap_err(),
+        PlanetError::FingerprintMismatch
+    );
     let mut old = r;
     old.version = 2;
-    assert!(matches!(Planet::from_recipe(&old), Err(PlanetError::VersionMismatch { .. })));
+    assert!(matches!(
+        Planet::from_recipe(&old),
+        Err(PlanetError::VersionMismatch { .. })
+    ));
 }
 
 #[test]
@@ -389,7 +492,10 @@ fn tampering_is_detected() {
         let mut v = base.clone();
         e(&mut v);
         let bytes = serde_json::to_vec(&v).unwrap();
-        assert_eq!(Planet::from_full_bytes(&bytes).unwrap_err(), PlanetError::FingerprintMismatch);
+        assert_eq!(
+            Planet::from_full_bytes(&bytes).unwrap_err(),
+            PlanetError::FingerprintMismatch
+        );
     }
     // the untouched document loads through plain serde_json too
     assert!(Planet::from_full_bytes(&serde_json::to_vec(&base).unwrap()).is_ok());
@@ -409,7 +515,9 @@ fn queries_return_copies_and_views_are_consistent() {
     assert_eq!(v.resources, p.resources_at(17).unwrap());
     assert_eq!(v.neighbors.as_slice(), p.neighbors(17));
     assert!(p.cell(u32::MAX).is_err());
-    let area: f64 = (0..p.n_cells() as u32).map(|i| p.cell(i).unwrap().area_km2).sum();
+    let area: f64 = (0..p.n_cells() as u32)
+        .map(|i| p.cell(i).unwrap().area_km2)
+        .sum();
     assert!((area / p.body.area_km2 - 1.0).abs() < 1e-9);
 }
 
@@ -440,7 +548,10 @@ fn partitions_rivers_and_resources() {
                     _ => break,
                 }
             }
-            assert!(!matches!(p.rivers()[cur as usize].end, RiverEnd::Confluence { .. }), "confluence chain cycles");
+            assert!(
+                !matches!(p.rivers()[cur as usize].end, RiverEnd::Confluence { .. }),
+                "confluence chain cycles"
+            );
             for w in r.course.windows(2) {
                 assert!(c.surface_m[CellId(w[1])] <= c.surface_m[CellId(w[0])]);
             }
@@ -455,12 +566,34 @@ fn partitions_rivers_and_resources() {
         }
     }
     let p = earth_planet();
-    let max = |r: Resource| p.columns.res[r.index()].as_slice().iter().cloned().fold(0.0, f64::max);
+    let max = |r: Resource| {
+        p.columns.res[r.index()]
+            .as_slice()
+            .iter()
+            .cloned()
+            .fold(0.0, f64::max)
+    };
     assert!(max(Resource::Coal) > 0.0);
     assert!(max(Resource::Copper) > 0.0);
-    let dead = generate(1, 0, &PlanetOverrides { photosynthesis: Some(false), o2_bar: Some(0.0), subdiv: Some(4), ..earth() }).unwrap();
+    let dead = generate(
+        1,
+        0,
+        &PlanetOverrides {
+            photosynthesis: Some(false),
+            o2_bar: Some(0.0),
+            subdiv: Some(4),
+            ..earth()
+        },
+    )
+    .unwrap();
     assert_eq!(dead.atmosphere.partial(Gas::O2), 0.0);
-    let maxd = |r: Resource| dead.columns.res[r.index()].as_slice().iter().cloned().fold(0.0, f64::max);
+    let maxd = |r: Resource| {
+        dead.columns.res[r.index()]
+            .as_slice()
+            .iter()
+            .cloned()
+            .fold(0.0, f64::max)
+    };
     assert_eq!(maxd(Resource::Coal), 0.0);
     assert_eq!(maxd(Resource::FertileSoil), 0.0);
     assert_eq!(dead.validate(), vec![]);
@@ -469,7 +602,15 @@ fn partitions_rivers_and_resources() {
 #[test]
 fn diversity_random_planets_validate() {
     for k in 0..6u64 {
-        let p = generate(100, k, &PlanetOverrides { subdiv: Some(4), ..Default::default() }).unwrap();
+        let p = generate(
+            100,
+            k,
+            &PlanetOverrides {
+                subdiv: Some(4),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(p.validate(), vec![], "planet {k}");
     }
 }

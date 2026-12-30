@@ -16,6 +16,7 @@ use we_contracts::keys::{SpecKey, SpeciesId};
 use we_contracts::lump::{Bed, Lump, Shape, Stuff};
 use we_contracts::makeup;
 use we_contracts::scales::HearthKind;
+use we_core::air::open_fire_lives;
 use we_core::geo::Xy;
 use we_core::id::{ActorId, ItemId, PlaceId, SiteId};
 use we_core::time::{Instant, Span};
@@ -276,11 +277,6 @@ pub fn settle(fires: &mut Fires) {
     fires.retain(|_, f| !f.fuel.stuff.is_empty());
 }
 
-/// Whether a flame lives in air with so much oxygen: the one rule of all fires.
-pub fn flame_lives(o2_bar: f64) -> bool {
-    o2_bar >= we_society::tech::FIRE_MIN_O2_BAR
-}
-
 /// Whether the people of a site make fire: most of them are of a species that does, and a flame lives in their air. An
 /// unknown air hinders nobody.
 pub fn makes_fire(st: &WorldState, or: &WorldOracles, site: SiteId) -> bool {
@@ -288,7 +284,7 @@ pub fn makes_fire(st: &WorldState, or: &WorldOracles, site: SiteId) -> bool {
         return false;
     };
     or.place_at(s.lat, s.lon, st.now)
-        .is_none_or(|p| flame_lives(p.o2_bar))
+        .is_none_or(|p| open_fire_lives(p.o2_bar, p.pressure_bar))
         && most_kind(s, or).fire
 }
 

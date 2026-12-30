@@ -9,7 +9,7 @@ use we_contracts::world::PlanetRef;
 use we_core::id::{PlanetId, WorldSeed};
 use we_cosmos::address;
 use we_cosmos::life::{
-    epoch_of, minds,
+    epoch_of, mind_kind,
     tables::{OCEAN_WORLD, WET},
 };
 use we_cosmos::service::PlanetCosmosService;
@@ -29,8 +29,8 @@ pub const TARGET_RADIUS_LY: f64 = 16.0;
 /// * 'born' / 'dies' = the years its biosphere starts and ends;
 /// * 'ocean' = Some(true) on a water world (fits water-dwellers only), Some(false) with too little
 ///   sea for any aquatic body plan (fits land-dwellers only), None where both find room;
-/// * minds = the species count of the planet's life epoch is not zero inside its mind window
-///   (surface-free; a full biosphere can still come out empty on such a planet).
+/// * minds = the first place for a sapient species is held in the life epoch of the year, by the one rule of
+///   we-cosmos (surface-free; a full biosphere can still come out empty on such a planet).
 pub struct CosmosTargets {
     cosmos: Arc<PlanetCosmosService>,
     radius_ly: f64,
@@ -140,9 +140,9 @@ impl TargetProvider for CosmosTargets {
             path: t.path,
             planet_id: PlanetId(t.key),
         };
-        t.minds_from.is_some_and(|m| abs_year >= m)
-            && abs_year <= t.dies
-            && minds(&r, epoch_of(abs_year)) > 0
+        abs_year <= t.dies
+            && t.minds_from
+                .is_some_and(|m| abs_year >= m && mind_kind(&r, m, epoch_of(abs_year), 0).is_some())
     }
 }
 
@@ -282,7 +282,7 @@ mod tests {
                 {
                     assert_eq!(
                         p.minds(&w, x, y),
-                        minds(&r, epoch_of(y)) > 0,
+                        mind_kind(&r, m, epoch_of(y), 0).is_some(),
                         "{x:?} in the year {y}"
                     );
                 }
@@ -349,12 +349,12 @@ mod tests {
 
     #[test]
     fn minds_are_answered_for_the_life_epoch_of_the_year_asked() {
-        // The planets around the home star, each with the same mind window of eight life epochs: how
-        // many of them really have a window depends on the seed, and the answer must not hang on that.
+        // The planets around the home star, each with the same mind window of a hundred life epochs, long enough for
+        // a great dying: how many of them really have a window depends on the seed, and the answer must not hang on that.
         let (cosmos, w) = world();
         let p = CosmosTargets::new(cosmos.clone());
         let [a, b, c, d, _] = address::path_from_i64(w.path).unwrap();
-        let (from, dies) = (4.0e9, 4.0e9 + 8.0 * BIO_EPOCH_YEARS);
+        let (from, dies) = (4.0e9, 4.0e9 + 100.0 * BIO_EPOCH_YEARS);
         // Planets with minds in some of the epochs and none in others.
         let mut changing = 0;
         for s in address::stars_within(SEED, [a, b, c, d], TARGET_RADIUS_LY).unwrap() {
@@ -374,10 +374,14 @@ mod tests {
                     minds_from: Some(from),
                 };
                 let mut seen = BTreeSet::new();
-                for k in 0..8 {
+                for k in 0..100 {
                     let y = from + (k as f64 + 0.5) * BIO_EPOCH_YEARS;
                     let got = p.minds(&w, &x, y);
-                    assert_eq!(got, minds(&r, epoch_of(y)) > 0, "{x:?} in the year {y}");
+                    assert_eq!(
+                        got,
+                        mind_kind(&r, from, epoch_of(y), 0).is_some(),
+                        "{x:?} in the year {y}"
+                    );
                     seen.insert(got);
                 }
                 changing += usize::from(seen.len() == 2);

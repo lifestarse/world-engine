@@ -1,5 +1,6 @@
 use super::*;
 use we_contracts::actions::TargetRef;
+use we_contracts::animals::WildStock;
 use we_core::id::{CreatureId, ItemId, PersonId, PlaceId, WorldSeed};
 
 fn me() -> ActorId {
@@ -279,7 +280,7 @@ fn trap_daily_is_deterministic_and_carcass_fresh() {
             },
         );
         let mut dens = BTreeMap::new();
-        dens.insert("rodent".to_string(), 900.0);
+        dens.insert("rodent".to_string(), stock(900.0, 0.0, 1.0));
         for day in 1..30 {
             daily(
                 &mut store,
@@ -1267,32 +1268,39 @@ fn a_hunted_animal_is_one_less_until_others_come() {
         judge(&LaFrame::new("hunt"), &f, &store).unwrap_err().code,
         "no_game"
     );
-    // The days bring them back, a hundredth of the missing ones each day.
-    let mut days = LandStore {
-        last_day: Some(0),
-        ..store.clone()
-    };
-    for day in 1..=3 {
+    // The young of those still there fill the gap, and where they stray far, the young from around do.
+    let missing_after = |taken: f64, stray_km: f64, days: i64| {
+        let mut st = LandStore {
+            last_day: Some(0),
+            ..LandStore::default()
+        };
+        st.take_game(&place(), "ungulate", taken);
         let calm = DayWeather {
             t_c: 10.0,
             rain_mm: 0.0,
             snow: SnowPack::default(),
-            density: BTreeMap::new(),
+            density: BTreeMap::from([("ungulate".to_string(), stock(3.6, 0.001, stray_km))]),
         };
-        daily(
-            &mut days,
-            day,
-            &|_, _| Some(calm.clone()),
-            we_core::rng::Stream::root(WorldSeed(1)),
-            day as f64 * 24.0,
-        )
-        .unwrap();
-    }
-    assert!(
-        (days.taken[&key] - 11.0 * 0.99_f64.powi(3)).abs() < 1e-9,
-        "{}",
-        days.taken[&key]
-    );
+        for day in 1..=days {
+            daily(
+                &mut st,
+                day,
+                &|_, _| Some(calm.clone()),
+                we_core::rng::Stream::root(WorldSeed(1)),
+                day as f64 * 24.0,
+            )
+            .unwrap();
+        }
+        st.taken.get(&key).copied().unwrap_or(0.0)
+    };
+    let full = 3.6 * GAME_AREA_KM2;
+    // Half of them are there: a thousandth of these is born, and half of the young find food.
+    assert!((missing_after(full / 2.0, 1e-3, 1) - (full / 2.0 - 0.00025 * full)).abs() < 1e-9);
+    // Nobody is there and nobody comes: nobody is born.
+    assert_eq!(missing_after(full, 1e-3, 400), full);
+    // The young from around settle there, and in the end there are as many as before and no more.
+    assert!(missing_after(full, 10.0, 400) < 0.9 * full);
+    assert_eq!(missing_after(full, 10.0, 10_000), 0.0);
     let back: LandStore = serde_json::from_str(&serde_json::to_string(&store).unwrap()).unwrap();
     assert_eq!(back, store);
 }
@@ -1349,6 +1357,15 @@ fn a_trap_is_set_only_where_what_it_catches_lives() {
     assert_eq!(ok(&f), Err("no_game".to_string()));
 }
 
+/// A kind so thick, with so many young a day for each, half of which stray farther than so many km.
+fn stock(per_km2: f64, young_a_day: f64, stray_km: f64) -> WildStock {
+    WildStock {
+        per_km2,
+        young_a_day,
+        stray_km,
+    }
+}
+
 /// The only predator of a place goes into one of two traps and not into the other.
 #[test]
 fn two_traps_do_not_catch_the_same_last_animal() {
@@ -1371,7 +1388,10 @@ fn two_traps_do_not_catch_the_same_last_animal() {
         t_c: 10.0,
         rain_mm: 0.0,
         snow: SnowPack::default(),
-        density: BTreeMap::from([("predator".to_string(), 1.1 / GAME_AREA_KM2)]),
+        density: BTreeMap::from([(
+            "predator".to_string(),
+            stock(1.1 / GAME_AREA_KM2, 0.001, 9.0),
+        )]),
     };
     let run = |store: &mut LandStore, day: i64| {
         daily(
@@ -1390,8 +1410,9 @@ fn two_traps_do_not_catch_the_same_last_animal() {
     });
     let first = first.expect("a jaw trap catches something in years");
     assert_eq!(held(&store), 1);
-    assert!((store.taken[&(place(), "predator".to_string())] - 0.99).abs() < 1e-12);
-    // It takes 0.99^n < 0.1, some 230 days, until there is a whole one again.
+    let taken = store.taken[&(place(), "predator".to_string())];
+    assert!(taken < 1.0 && taken > 0.99, "{taken}");
+    // At a thousandth of a young one a day it takes years until there is a whole one again.
     for day in first + 1..first + 200 {
         run(&mut store, day);
     }

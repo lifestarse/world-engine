@@ -170,6 +170,8 @@ fn conditions() -> PlanetConditions {
         year_days: 301.25,
         has_life: true,
         land_plants: false,
+        growth_kg_yr: 5.0e13,
+        land_growth_kg_yr: 0.0,
         biosphere_from: Some(CosmicYear(1.0e9)),
         minds_from: Some(CosmicYear(4.0e9)),
         life_until: None,

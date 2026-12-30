@@ -10,7 +10,13 @@ impl StarSystem {
         let mut n = (p.n_deg_yr + p.n_calibration_deg_yr) * DEG;
         if p.rates_per_yr.is_none() {
             let m = self.secular_at(t_yr);
-            n += m.names.iter().position(|x| *x == p.name).and_then(|i| m.dn_rad_yr.get(i)).copied().unwrap_or(0.0);
+            n += m
+                .names
+                .iter()
+                .position(|x| *x == p.name)
+                .and_then(|i| m.dn_rad_yr.get(i))
+                .copied()
+                .unwrap_or(0.0);
         }
         Ok(n)
     }
@@ -22,7 +28,10 @@ impl StarSystem {
     /// (inverse of scale *= 1 + (2/3) slope / n, p2 3.18), so that rate is added to the planet's
     /// mean longitude. A scale that is not finite and > 0 is an error, as in `NBodyOpts::a_scale`.
     /// Pure: returns a new system.
-    pub fn with_mean_motion_calibration(&self, scales: &BTreeMap<String, f64>) -> AstroResult<StarSystem> {
+    pub fn with_mean_motion_calibration(
+        &self,
+        scales: &BTreeMap<String, f64>,
+    ) -> AstroResult<StarSystem> {
         let mut new = self.clone();
         for (name, &scale) in scales {
             let n = self.mean_motion_rad_yr(name, 0.0)?;
@@ -47,7 +56,11 @@ impl StarSystem {
     }
 
     /// Moon position (and velocity) relative to its planet, AU and AU/yr (p2 3.9).
-    pub fn moon_relative_state(&self, m: &Moon, t_yr: f64) -> AstroResult<super::super::kepler::StateVec> {
+    pub fn moon_relative_state(
+        &self,
+        m: &Moon,
+        t_yr: f64,
+    ) -> AstroResult<super::super::kepler::StateVec> {
         let n = self.moon_rate_rad(m)?;
         let dt = t_yr - m.born_yr.unwrap_or(0.0);
         let a_au = (m.a_km + m.a_dot_km_per_yr * dt).max(1e-3) / AU_KM;
@@ -55,7 +68,15 @@ impl StarSystem {
         let varpi = (m.varpi_deg + m.varpi_rate_deg_yr * dt) * DEG;
         let node = (m.node_deg + m.node_rate_deg_yr * dt) * DEG;
         let mu = n * n * a_au * a_au * a_au;
-        Ok(state_raw(a_au, m.e, m.i_deg * DEG, node, varpi - node, l - varpi, mu))
+        Ok(state_raw(
+            a_au,
+            m.e,
+            m.i_deg * DEG,
+            node,
+            varpi - node,
+            l - varpi,
+            mu,
+        ))
     }
 
     pub fn moon_relative(&self, m: &Moon, t_yr: f64) -> AstroResult<[f64; 3]> {
@@ -65,12 +86,27 @@ impl StarSystem {
         let l = m.l_deg * DEG + n * dt;
         let varpi = (m.varpi_deg + m.varpi_rate_deg_yr * dt) * DEG;
         let node = (m.node_deg + m.node_rate_deg_yr * dt) * DEG;
-        Ok(position_raw(a_au, m.e, m.i_deg * DEG, node, varpi - node, l - varpi, 1e-13))
+        Ok(position_raw(
+            a_au,
+            m.e,
+            m.i_deg * DEG,
+            node,
+            varpi - node,
+            l - varpi,
+            1e-13,
+        ))
     }
 
-    pub(super) fn moon_alive_checked<'a>(&'a self, name: &str, t: f64) -> AstroResult<Option<&'a Moon>> {
+    pub(super) fn moon_alive_checked<'a>(
+        &'a self,
+        name: &str,
+        t: f64,
+    ) -> AstroResult<Option<&'a Moon>> {
         match self.moon(name) {
-            Some(m) if m.born_yr.is_some_and(|b| t < b) => Err(AstroError::NotYetBorn { name: name.to_string(), t }),
+            Some(m) if m.born_yr.is_some_and(|b| t < b) => Err(AstroError::NotYetBorn {
+                name: name.to_string(),
+                t,
+            }),
             other => Ok(other),
         }
     }
@@ -86,7 +122,11 @@ impl StarSystem {
         let el = self.planet_elements(name, t, detail)?;
         let mut x = position_raw(el.a, el.e, el.inc, el.node, el.argp, el.mean_anomaly, 1e-13);
         if p.barycenter {
-            for m in self.moons.iter().filter(|m| m.parent == p.name && !m.born_yr.is_some_and(|b| t < b)) {
+            for m in self
+                .moons
+                .iter()
+                .filter(|m| m.parent == p.name && !m.born_yr.is_some_and(|b| t < b))
+            {
                 let f = m.mass_kg / (p.mass_kg + m.mass_kg);
                 x = v3::sub(x, v3::scale(self.moon_relative(m, t)?, f));
             }
@@ -99,7 +139,10 @@ impl StarSystem {
     pub fn velocity(&self, name: &str, t_yr: f64) -> AstroResult<[f64; 3]> {
         let t = check_time(t_yr)?;
         if let Some(m) = self.moon_alive_checked(name, t)? {
-            return Ok(v3::add(self.velocity(&m.parent, t)?, self.moon_relative_state(m, t)?.v));
+            return Ok(v3::add(
+                self.velocity(&m.parent, t)?,
+                self.moon_relative_state(m, t)?.v,
+            ));
         }
         let p = self.planet(name)?;
         let el = self.planet_elements(name, t, Detail::Fine)?;
@@ -107,7 +150,11 @@ impl StarSystem {
         let mu = n * n * el.a * el.a * el.a;
         let mut v = state_raw(el.a, el.e, el.inc, el.node, el.argp, el.mean_anomaly, mu).v;
         if p.barycenter {
-            for m in self.moons.iter().filter(|m| m.parent == p.name && !m.born_yr.is_some_and(|b| t < b)) {
+            for m in self
+                .moons
+                .iter()
+                .filter(|m| m.parent == p.name && !m.born_yr.is_some_and(|b| t < b))
+            {
                 let f = m.mass_kg / (p.mass_kg + m.mass_kg);
                 v = v3::sub(v, v3::scale(self.moon_relative_state(m, t)?.v, f));
             }
@@ -127,19 +174,50 @@ impl StarSystem {
             if !self.alive(&p.name, t_yr) {
                 continue;
             }
-            let detail = if p.name == parent { Detail::Fine } else { Detail::Coarse };
-            bodies.insert(p.name.clone(), SnapshotBody { xyz_au: self.position(&p.name, t_yr, detail)?, detail });
+            let detail = if p.name == parent {
+                Detail::Fine
+            } else {
+                Detail::Coarse
+            };
+            bodies.insert(
+                p.name.clone(),
+                SnapshotBody {
+                    xyz_au: self.position(&p.name, t_yr, detail)?,
+                    detail,
+                },
+            );
         }
-        for m in self.moons.iter().filter(|m| m.parent == parent && self.alive(&m.name, t_yr)) {
-            bodies.insert(m.name.clone(), SnapshotBody { xyz_au: self.position(&m.name, t_yr, Detail::Fine)?, detail: Detail::Fine });
+        for m in self
+            .moons
+            .iter()
+            .filter(|m| m.parent == parent && self.alive(&m.name, t_yr))
+        {
+            bodies.insert(
+                m.name.clone(),
+                SnapshotBody {
+                    xyz_au: self.position(&m.name, t_yr, Detail::Fine)?,
+                    detail: Detail::Fine,
+                },
+            );
         }
-        Ok(Snapshot { t_yr, focus, bodies })
+        Ok(Snapshot {
+            t_yr,
+            focus,
+            bodies,
+        })
     }
 
     /// Spacing of planets i and i+1 in mutual Hill radii.
     pub fn hill_spacing(&self, i: usize) -> f64 {
         let (p1, p2) = (&self.planets[i], &self.planets[i + 1]);
-        (p2.a_au - p1.a_au) / mutual_hill(p1.a_au, p1.mass_msun, p2.a_au, p2.mass_msun, self.star.mass_msun)
+        (p2.a_au - p1.a_au)
+            / mutual_hill(
+                p1.a_au,
+                p1.mass_msun,
+                p2.a_au,
+                p2.mass_msun,
+                self.star.mass_msun,
+            )
     }
 
     pub fn secular_e_bounds(&self) -> Vec<f64> {
@@ -154,8 +232,15 @@ impl StarSystem {
         }
         let ps = &self.planets;
         (0..ps.len().saturating_sub(1)).all(|i| {
-            let hill = mutual_hill(ps[i].a_au, ps[i].mass_msun, ps[i + 1].a_au, ps[i + 1].mass_msun, self.star.mass_msun);
-            ps[i].a_au * (1.0 + b[i]) + SECULAR_HILL_MARGIN * hill < ps[i + 1].a_au * (1.0 - b[i + 1])
+            let hill = mutual_hill(
+                ps[i].a_au,
+                ps[i].mass_msun,
+                ps[i + 1].a_au,
+                ps[i + 1].mass_msun,
+                self.star.mass_msun,
+            );
+            ps[i].a_au * (1.0 + b[i]) + SECULAR_HILL_MARGIN * hill
+                < ps[i + 1].a_au * (1.0 - b[i + 1])
         })
     }
 
@@ -166,54 +251,103 @@ impl StarSystem {
         let mut t_at = 0.0;
         let mut model = &self.secular;
         for seg in self.segments.iter().filter(|s| s.epoch_yr <= t_yr) {
-            let idx = model.names.iter().position(|n| n == name).ok_or(AstroError::BadParam("spin planet destroyed"))?;
+            let idx = model
+                .names
+                .iter()
+                .position(|n| n == name)
+                .ok_or(AstroError::BadParam("spin planet destroyed"))?;
             eps_at = secular::obliquity_from(model, idx, &self.spin, eps_at, t_at, seg.epoch_yr);
             t_at = seg.epoch_yr;
             model = seg;
         }
-        let idx = model.names.iter().position(|n| n == name).ok_or(AstroError::BadParam("spin planet destroyed"))?;
-        Ok(secular::obliquity_from(model, idx, &self.spin, eps_at, t_at, t_yr))
+        let idx = model
+            .names
+            .iter()
+            .position(|n| n == name)
+            .ok_or(AstroError::BadParam("spin planet destroyed"))?;
+        Ok(secular::obliquity_from(
+            model, idx, &self.spin, eps_at, t_at, t_yr,
+        ))
     }
 
     /// Orbital forcing of the ice-age cycles for the spin planet (p2 3.10).
-    pub fn climate_forcing(&self, t_yr: f64, latitude_deg: f64, solar_constant: Option<f64>) -> AstroResult<ClimateForcing> {
+    pub fn climate_forcing(
+        &self,
+        t_yr: f64,
+        latitude_deg: f64,
+        solar_constant: Option<f64>,
+    ) -> AstroResult<ClimateForcing> {
         let t = check_time(t_yr)?;
         let lat = crate::error::in_range("latitude_deg", latitude_deg, -90.0, 90.0)?;
         let p = self.planet(&self.spin.planet)?;
         let s = match solar_constant {
             Some(s) => crate::error::positive("solar_constant", s)?,
-            None => super::super::consts::SOLAR_CONSTANT_W_M2 * self.luminosity_at(t) / (p.a_au * p.a_au),
+            None => {
+                super::super::consts::SOLAR_CONSTANT_W_M2 * self.luminosity_at(t)
+                    / (p.a_au * p.a_au)
+            }
         };
         let model = self.secular_at(t);
-        let idx = model.names.iter().position(|n| *n == p.name).ok_or(AstroError::BadParam("spin planet destroyed"))?;
+        let idx = model
+            .names
+            .iter()
+            .position(|n| *n == p.name)
+            .ok_or(AstroError::BadParam("spin planet destroyed"))?;
         let (z, _) = model.state(idx, t);
         let eps = self.obliquity_rad(t)?;
         let reliable = secular::obliquity_resonances(model, idx, &self.spin).is_empty();
-        Ok(secular::forcing_from(z, eps, &self.spin, t, lat, s, reliable))
+        Ok(secular::forcing_from(
+            z, eps, &self.spin, t, lat, s, reliable,
+        ))
     }
 
-    pub fn forcing_series(&self, t0: f64, t1: f64, step: f64, latitude_deg: f64) -> AstroResult<Vec<ClimateForcing>> {
+    pub fn forcing_series(
+        &self,
+        t0: f64,
+        t1: f64,
+        step: f64,
+        latitude_deg: f64,
+    ) -> AstroResult<Vec<ClimateForcing>> {
         if !(step > 0.0 && step.is_finite()) {
             return Err(AstroError::BadParam("step must be positive"));
         }
         let span = number("t1", t1)? - number("t0", t0)?;
         let count = (f64::floor(span / step + 1e-9) as i64 + 1).max(0) as usize;
-        (0..count).map(|i| self.climate_forcing(t0 + i as f64 * step, latitude_deg, None)).collect()
+        (0..count)
+            .map(|i| self.climate_forcing(t0 + i as f64 * step, latitude_deg, None))
+            .collect()
     }
 
     pub fn cycle_periods(&self, top: usize) -> AstroResult<CyclePeriods> {
-        Ok(secular::cycle_periods(&self.secular, self.planet_index(&self.spin.planet)?, &self.spin, top))
+        Ok(secular::cycle_periods(
+            &self.secular,
+            self.planet_index(&self.spin.planet)?,
+            &self.spin,
+            top,
+        ))
     }
 
     pub fn obliquity_resonances(&self) -> AstroResult<Vec<ObliquityResonance>> {
-        Ok(secular::obliquity_resonances(&self.secular, self.planet_index(&self.spin.planet)?, &self.spin))
+        Ok(secular::obliquity_resonances(
+            &self.secular,
+            self.planet_index(&self.spin.planet)?,
+            &self.spin,
+        ))
     }
 
     /// Luminosity of the star at t (years from the system epoch), Lsun: from the evolving host star
     /// of `stars` when the system has one, else the stored epoch value.
     pub fn luminosity_at(&self, t_yr: f64) -> f64 {
         match (&self.star.host, self.star.epoch_cosmic_yr) {
-            (Some(h), Some(e0)) => h.state_at(e0 + t_yr).map(|s| s.luminosity_lsun).unwrap_or(self.star.luminosity_lsun),
+            (Some(h), Some(e0)) => {
+                let at = |h: &HostStar| h.state_at(e0 + t_yr).map(|s| s.luminosity_lsun);
+                let second = (self.star.partner.as_ref())
+                    .filter(|p| p.near)
+                    .map_or(Ok(0.0), |p| at(&p.host));
+                at(h)
+                    .and_then(|l| Ok(l + second?))
+                    .unwrap_or(self.star.luminosity_lsun)
+            }
             _ => self.star.luminosity_lsun,
         }
     }
@@ -230,7 +364,9 @@ impl StarSystem {
 
     /// Period of a moon around its planet, yr.
     pub fn moon_period_yr(&self, name: &str) -> AstroResult<f64> {
-        let m = self.moon(name).ok_or_else(|| AstroError::UnknownBody(name.to_string()))?;
+        let m = self
+            .moon(name)
+            .ok_or_else(|| AstroError::UnknownBody(name.to_string()))?;
         Ok(TWO_PI / self.moon_rate_rad(m)?)
     }
 }

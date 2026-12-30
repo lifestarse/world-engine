@@ -74,10 +74,42 @@ impl Fuel {
     pub const ALL: [Fuel; 4] = [Fuel::Grass, Fuel::Brush, Fuel::Litter, Fuel::Timber];
     pub fn model(self) -> FuelModel {
         match self {
-            Fuel::Grass => FuelModel { model: 1, ros_ch_h: 78.0, load_t_ac: 0.74, depth_ft: 1.0, sigma_ft: 3500.0, mx_pct: 12.0, waf: 0.36 },
-            Fuel::Brush => FuelModel { model: 5, ros_ch_h: 18.0, load_t_ac: 3.5, depth_ft: 2.0, sigma_ft: 2000.0, mx_pct: 20.0, waf: 0.42 },
-            Fuel::Litter => FuelModel { model: 8, ros_ch_h: 1.6, load_t_ac: 5.0, depth_ft: 0.2, sigma_ft: 2000.0, mx_pct: 30.0, waf: 0.28 },
-            Fuel::Timber => FuelModel { model: 10, ros_ch_h: 7.9, load_t_ac: 12.0, depth_ft: 1.0, sigma_ft: 2000.0, mx_pct: 25.0, waf: 0.36 },
+            Fuel::Grass => FuelModel {
+                model: 1,
+                ros_ch_h: 78.0,
+                load_t_ac: 0.74,
+                depth_ft: 1.0,
+                sigma_ft: 3500.0,
+                mx_pct: 12.0,
+                waf: 0.36,
+            },
+            Fuel::Brush => FuelModel {
+                model: 5,
+                ros_ch_h: 18.0,
+                load_t_ac: 3.5,
+                depth_ft: 2.0,
+                sigma_ft: 2000.0,
+                mx_pct: 20.0,
+                waf: 0.42,
+            },
+            Fuel::Litter => FuelModel {
+                model: 8,
+                ros_ch_h: 1.6,
+                load_t_ac: 5.0,
+                depth_ft: 0.2,
+                sigma_ft: 2000.0,
+                mx_pct: 30.0,
+                waf: 0.28,
+            },
+            Fuel::Timber => FuelModel {
+                model: 10,
+                ros_ch_h: 7.9,
+                load_t_ac: 12.0,
+                depth_ft: 1.0,
+                sigma_ft: 2000.0,
+                mx_pct: 25.0,
+                waf: 0.36,
+            },
         }
     }
     /// Reference spread rate, m/s.
@@ -125,9 +157,15 @@ pub fn eta_m(fuel: Fuel, moisture_pct: f64) -> f64 {
 /// Rate of spread, m/s: ROS_ref (1 + phi_w(wind10 WAF max(0, along))) / (1 + phi_w(2.2352)) eta_M(M)/eta_M(8).
 /// 'along' = cos(bearing - wind_to); sheltered cells use WAF 0.15.
 pub fn ros_m_s(fuel: Fuel, moisture_pct: f64, wind10_m_s: f64, along: f64, sheltered: bool) -> f64 {
-    let waf = if sheltered { SHELTERED_WAF } else { fuel.model().waf };
+    let waf = if sheltered {
+        SHELTERED_WAF
+    } else {
+        fuel.model().waf
+    };
     let wind = wind10_m_s.max(0.0) * waf * along.max(0.0);
-    fuel.ros_ref_m_s() * (1.0 + phi_w(fuel, wind)) / (1.0 + phi_w(fuel, REF_WIND_M_S)) * eta_m(fuel, moisture_pct) / eta_m(fuel, REF_MOISTURE)
+    fuel.ros_ref_m_s() * (1.0 + phi_w(fuel, wind)) / (1.0 + phi_w(fuel, REF_WIND_M_S))
+        * eta_m(fuel, moisture_pct)
+        / eta_m(fuel, REF_MOISTURE)
 }
 
 /// What starts a fire.
@@ -153,7 +191,9 @@ pub fn ignition_probability(air_c: f64, moisture_pct: f64, tool: IgnitionTool, f
         return 1.0;
     }
     let (t, m) = (air_c, moisture_pct.max(0.0));
-    let qig = 144.5 - 0.266 * t - 0.00058 * t * t - 0.01 * t * m + 18.54 * (1.0 - math::exp(-0.151 * m)) + 6.4 * m;
+    let qig = 144.5 - 0.266 * t - 0.00058 * t * t - 0.01 * t * m
+        + 18.54 * (1.0 - math::exp(-0.151 * m))
+        + 6.4 * m;
     let chi = (344.0 - qig) / 10.0;
     if chi <= 0.0 {
         return 0.0;
@@ -166,7 +206,9 @@ pub fn ignition_probability(air_c: f64, moisture_pct: f64, tool: IgnitionTool, f
 pub fn wood_ncv_mj_kg(mc_pct: f64) -> f64 {
     let m = mc_pct.max(0.0) / 100.0;
     let w = m / (1.0 + m);
-    GCV_WOOD_MJ_KG * (1.0 - w) - WATER_LATENT_MJ_KG * w - WATER_LATENT_MJ_KG * H_TO_WATER_PER_PCT * WOOD_H_PCT * (1.0 - w)
+    GCV_WOOD_MJ_KG * (1.0 - w)
+        - WATER_LATENT_MJ_KG * w
+        - WATER_LATENT_MJ_KG * H_TO_WATER_PER_PCT * WOOD_H_PCT * (1.0 - w)
 }
 
 /// Net heat per kg of DRY wood carrying its water, J/kg: NCV (1+M), floored at 0 (no self-sustaining burn above
@@ -199,62 +241,69 @@ pub fn emc_pct(air_c: f64, rh_pct: f64) -> f64 {
 }
 
 /// Fine fuel moisture at a point, %: 35 when raining or snowing outdoors, else EMC; None without humidity.
-pub fn fine_moisture_pct(air_c: f64, rh_01: Option<f64>, precipitating: bool, indoors: bool) -> Option<f64> {
+pub fn fine_moisture_pct(
+    air_c: f64,
+    rh_01: Option<f64>,
+    precipitating: bool,
+    indoors: bool,
+) -> Option<f64> {
     if !indoors && precipitating {
         return Some(RAIN_FINE_MOISTURE);
     }
     rh_01.map(|h| emc_pct(air_c, h * 100.0))
 }
 
-/// O2 share of an atmosphere, %.
-pub fn o2_pct(o2_bar: f64, pressure_bar: f64) -> Option<f64> {
-    if pressure_bar > 0.0 && o2_bar >= 0.0 {
-        Some(100.0 * o2_bar / pressure_bar)
-    } else {
-        None
-    }
-}
-
-/// Burn model of a material: thick (wood), thin (paper, cloth) or not combustible.
+/// Burn model of a material: thick (wood), thin (paper, cloth) or not combustible. `o2_share` is the oxygen its flame needs at
+/// one atmosphere, by volume.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum BurnModel {
-    Thick { t_ig_c: f64, krc_kw2_s: f64, heat_j_kg: f64, loi_pct: Option<f64> },
-    Thin { t_ig_c: f64, areal_kg_m2: f64, c_j_kg_k: f64, heat_j_kg: f64, loi_pct: Option<f64> },
+    Thick {
+        t_ig_c: f64,
+        krc_kw2_s: f64,
+        heat_j_kg: f64,
+        o2_share: f64,
+    },
+    Thin {
+        t_ig_c: f64,
+        areal_kg_m2: f64,
+        c_j_kg_k: f64,
+        heat_j_kg: f64,
+        o2_share: f64,
+    },
     Inert,
 }
 
 /// Burn model of a material key from the table (wood thick; paper, cotton, wool thin; iron, stone inert).
 pub fn burn_model(m: &dyn Materials, mat: &str) -> Option<BurnModel> {
-    let loi = materials::low(m, mat, "loi").map(|x| x * 100.0);
+    let o2_share = materials::low(m, mat, "loi").unwrap_or(we_core::air::OPEN_FIRE_SHARE);
     match mat {
         "wood" => Some(BurnModel::Thick {
             t_ig_c: materials::mid(m, "wood", "t_ig_c")?,
             krc_kw2_s: materials::mid(m, "wood", "krc")? / 1e6,
             heat_j_kg: wood_ncv_mj_kg(0.0) * 1e6,
-            loi_pct: loi,
+            o2_share,
         }),
         "paper" | "cotton" | "wool" => Some(BurnModel::Thin {
             t_ig_c: materials::mid(m, mat, "t_ig_c")?,
             areal_kg_m2: materials::mid(m, mat, "areal_kg_m2")?,
             c_j_kg_k: materials::mid(m, mat, "c_p")?,
             heat_j_kg: materials::mid(m, mat, "heat")?,
-            loi_pct: loi,
+            o2_share,
         }),
         "iron" | "stone" | "steel" | "ceramic" | "brick" => Some(BurnModel::Inert),
         _ => None,
     }
 }
 
-/// Whether a material keeps burning in an atmosphere: combustible and O2 >= LOI (Horrocks & Price 2001).
-pub fn sustains(model: &BurnModel, o2_pct: Option<f64>) -> bool {
-    let loi = match model {
+/// Whether a material keeps burning in an air of this partial pressure of oxygen and this whole pressure, bar: the one rule of
+/// flames ([`we_core::air::flame_lives`]) at the oxygen index of the material (Horrocks & Price 2001). An unknown air hinders
+/// nothing.
+pub fn sustains(model: &BurnModel, air_bar: Option<(f64, f64)>) -> bool {
+    let share = match model {
         BurnModel::Inert => return false,
-        BurnModel::Thick { loi_pct, .. } | BurnModel::Thin { loi_pct, .. } => *loi_pct,
+        BurnModel::Thick { o2_share, .. } | BurnModel::Thin { o2_share, .. } => *o2_share,
     };
-    match (loi, o2_pct) {
-        (Some(l), Some(o)) => o >= l,
-        _ => true,
-    }
+    air_bar.is_none_or(|(o2, whole)| we_core::air::flame_lives(share, o2, whole))
 }
 
 /// Heat to boil off one kg of water held in an item at t0, J/kg (ice warmed and melted below 0 deg C). The water
@@ -290,11 +339,19 @@ pub fn wood_cx_j_kg_k(t_c: f64, x_pct: f64) -> f64 {
 /// Time to ignite an item under a flame, s (Quintiere 2006 ch. 7): thin t = (rho delta c dT + rho delta w q_w)/q'';
 /// thick t = pi/4 k rho c (dT/q'')^2 (1 + E_add/(c0 dT)). None if the material does not burn; 0 if the air is
 /// already above the ignition temperature. Water in the item boils off at 't_boil_c' first.
-pub fn ignite_time_s(model: &BurnModel, air_c: f64, water_per_kg: f64, flux_kw_m2: f64, t_boil_c: f64) -> Option<f64> {
+pub fn ignite_time_s(
+    model: &BurnModel,
+    air_c: f64,
+    water_per_kg: f64,
+    flux_kw_m2: f64,
+    t_boil_c: f64,
+) -> Option<f64> {
     let w = water_per_kg.max(0.0);
     match *model {
         BurnModel::Inert => None,
-        BurnModel::Thick { t_ig_c, krc_kw2_s, .. } => {
+        BurnModel::Thick {
+            t_ig_c, krc_kw2_s, ..
+        } => {
             let dt = t_ig_c - air_c;
             if dt <= 0.0 {
                 return Some(0.0);
@@ -307,25 +364,44 @@ pub fn ignite_time_s(model: &BurnModel, air_c: f64, water_per_kg: f64, flux_kw_m
                 let mut e_add = ((1.0 + w) * cx - wood_c0_j_kg_k(t1)) * dt1 + w * WATER_LV_J_KG;
                 if air_c < 0.0 {
                     let free = (w - WOOD_FSP_PCT / 100.0).max(0.0);
-                    e_add += free * (water_heat_j_kg(air_c, t_boil_c) - (WATER_C_J_KG_K * (t_boil_c - air_c).max(0.0) + WATER_LV_J_KG));
+                    e_add += free
+                        * (water_heat_j_kg(air_c, t_boil_c)
+                            - (WATER_C_J_KG_K * (t_boil_c - air_c).max(0.0) + WATER_LV_J_KG));
                 }
                 t *= 1.0 + e_add / (c0 * dt);
             }
             Some(t)
         }
-        BurnModel::Thin { t_ig_c, areal_kg_m2, c_j_kg_k, .. } => {
+        BurnModel::Thin {
+            t_ig_c,
+            areal_kg_m2,
+            c_j_kg_k,
+            ..
+        } => {
             let dt = t_ig_c - air_c;
             if dt <= 0.0 {
                 return Some(0.0);
             }
-            Some((areal_kg_m2 * c_j_kg_k * dt + areal_kg_m2 * w * water_heat_j_kg(air_c, t_boil_c)) / (flux_kw_m2 * 1000.0))
+            Some(
+                (areal_kg_m2 * c_j_kg_k * dt + areal_kg_m2 * w * water_heat_j_kg(air_c, t_boil_c))
+                    / (flux_kw_m2 * 1000.0),
+            )
         }
     }
 }
 
 /// Whether an item catches and keeps burning when a flame is held to it for hold_s.
-pub fn catches(model: &BurnModel, hold_s: f64, o2_pct: Option<f64>, air_c: f64, water_per_kg: f64, t_boil_c: f64) -> bool {
-    ignite_time_s(model, air_c, water_per_kg, FLAME_CONTACT_KW_M2, t_boil_c).is_some_and(|t| hold_s >= t) && sustains(model, o2_pct)
+pub fn catches(
+    model: &BurnModel,
+    hold_s: f64,
+    air_bar: Option<(f64, f64)>,
+    air_c: f64,
+    water_per_kg: f64,
+    t_boil_c: f64,
+) -> bool {
+    ignite_time_s(model, air_c, water_per_kg, FLAME_CONTACT_KW_M2, t_boil_c)
+        .is_some_and(|t| hold_s >= t)
+        && sustains(model, air_bar)
 }
 
 /// Time for a flame to run up a garment, s: 0.288 stature / (0.127/3.5) (16 CFR 1610 class 1).
@@ -369,17 +445,31 @@ mod tests {
         assert!((ros_m_s(Fuel::Grass, 8.0, wind10, 1.0, false) - 0.4359).abs() < 1e-4);
         assert_eq!(eta_m(Fuel::Grass, 12.0), 0.0);
         assert_eq!(ros_m_s(Fuel::Grass, 12.0, 5.0, 1.0, false), 0.0);
-        assert!(ros_m_s(Fuel::Grass, 8.0, 5.0, 1.0, false) > ros_m_s(Fuel::Grass, 8.0, 5.0, -1.0, false));
-        assert!(ros_m_s(Fuel::Grass, 8.0, 5.0, 1.0, true) < ros_m_s(Fuel::Grass, 8.0, 5.0, 1.0, false));
-        assert!(ros_m_s(Fuel::Grass, 4.0, 0.0, 1.0, false) > ros_m_s(Fuel::Grass, 10.0, 0.0, 1.0, false));
+        assert!(
+            ros_m_s(Fuel::Grass, 8.0, 5.0, 1.0, false)
+                > ros_m_s(Fuel::Grass, 8.0, 5.0, -1.0, false)
+        );
+        assert!(
+            ros_m_s(Fuel::Grass, 8.0, 5.0, 1.0, true) < ros_m_s(Fuel::Grass, 8.0, 5.0, 1.0, false)
+        );
+        assert!(
+            ros_m_s(Fuel::Grass, 4.0, 0.0, 1.0, false)
+                > ros_m_s(Fuel::Grass, 10.0, 0.0, 1.0, false)
+        );
     }
 
     #[test]
     fn ignition() {
         let p = ignition_probability(20.0, 8.0, IgnitionTool::Spark, Fuel::Grass);
         assert!(p > 0.0 && p < 1.0, "{p}");
-        assert_eq!(ignition_probability(20.0, 8.0, IgnitionTool::Flame, Fuel::Grass), 1.0);
-        assert_eq!(ignition_probability(20.0, 12.0, IgnitionTool::Flame, Fuel::Grass), 0.0);
+        assert_eq!(
+            ignition_probability(20.0, 8.0, IgnitionTool::Flame, Fuel::Grass),
+            1.0
+        );
+        assert_eq!(
+            ignition_probability(20.0, 12.0, IgnitionTool::Flame, Fuel::Grass),
+            0.0
+        );
         assert!(ignition_probability(30.0, 3.0, IgnitionTool::Spark, Fuel::Grass) > p);
     }
 
@@ -402,16 +492,26 @@ mod tests {
         let wet = ignite_time_s(&wood, 20.0, 0.3, FLAME_CONTACT_KW_M2, 100.0).unwrap();
         assert!(dry > 0.0 && wet > dry, "{dry} {wet}");
         // under a thin air water boils at 60 C: wet wood catches sooner, dry wood does not care
-        let at = |w: f64, boil: f64| ignite_time_s(&wood, 20.0, w, FLAME_CONTACT_KW_M2, boil).unwrap();
+        let at =
+            |w: f64, boil: f64| ignite_time_s(&wood, 20.0, w, FLAME_CONTACT_KW_M2, boil).unwrap();
         assert!(at(0.3, 60.0) < wet && at(0.0, 60.0) == dry);
-        assert!((water_heat_j_kg(20.0, 100.0) - water_heat_j_kg(20.0, 60.0) - 40.0 * WATER_C_J_KG_K).abs() < 1e-6);
+        assert!(
+            (water_heat_j_kg(20.0, 100.0) - water_heat_j_kg(20.0, 60.0) - 40.0 * WATER_C_J_KG_K)
+                .abs()
+                < 1e-6
+        );
         let paper = burn_model(t, "paper").expect("paper row");
         assert!(ignite_time_s(&paper, 20.0, 0.0, FLAME_CONTACT_KW_M2, 100.0).unwrap() < dry);
-        assert!(burn_model(t, "iron").map(|m| ignite_time_s(&m, 20.0, 0.0, 50.0, 100.0)).unwrap().is_none());
+        assert!(burn_model(t, "iron")
+            .map(|m| ignite_time_s(&m, 20.0, 0.0, 50.0, 100.0))
+            .unwrap()
+            .is_none());
         let wool = burn_model(t, "wool").expect("wool row");
-        assert!(!sustains(&wool, Some(21.0)) || sustains(&wool, Some(30.0)));
-        assert!(!sustains(&wool, Some(5.0)));
+        assert!(!sustains(&wool, Some((0.21, 1.0))) && sustains(&wool, Some((0.30, 1.0))));
+        // Paper burns as an open fire does: not in the air of the Earth thinned by three times the gas.
+        assert!(sustains(&paper, Some((0.21, 1.0))) && !sustains(&paper, Some((0.21, 4.0))));
+        assert!(!sustains(&wool, Some((0.05, 1.0))) && sustains(&wool, None));
         assert!((garment_burn_s(1.71) - 0.288 * 1.71 / (0.127 / 3.5)).abs() < 1e-12);
-        assert!(catches(&paper, 60.0, Some(21.0), 20.0, 0.0, 100.0));
+        assert!(catches(&paper, 60.0, Some((0.21, 1.0)), 20.0, 0.0, 100.0));
     }
 }

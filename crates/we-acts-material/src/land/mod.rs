@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_acts::SnowPack;
 use we_contracts::actions::EntityId;
+use we_contracts::animals::WildStock;
 use we_contracts::env::GroundHarm;
 use we_core::id::ActorId;
 use we_core::scale::{Degree, Difficulty};
@@ -32,8 +33,6 @@ pub const TRY_S: f64 = 20.0;
 pub const PLOT_M2: f64 = 2500.0;
 /// Ground around a place that its game lives on: radius 1 km, km2 [unverified].
 pub const GAME_AREA_KM2: f64 = std::f64::consts::PI;
-/// Share of the taken animals that others replace per day [unverified].
-pub const GAME_RETURN_PER_DAY: f64 = 0.01;
 /// Spec of the remains of an animal.
 pub const CARCASS: &str = "carcass";
 /// Spec of the remains of a person.
@@ -587,7 +586,7 @@ pub struct LandStore {
     #[serde(default)]
     #[serde(with = "crate::common::pairs")]
     pub seen: BTreeMap<(ActorId, EntityId), i64>,
-    /// \[NEW\] Animals taken around a place, by species, that others have not replaced yet.
+    /// \[NEW\] Animals taken around a place, by species, that no young have replaced yet (`LandStore::grow_back`).
     #[serde(with = "crate::common::pairs", default)]
     pub taken: BTreeMap<(EntityId, String), f64>,
     /// \[NEW\] Strikes of days the store has not ticked yet, in the order they came.
@@ -596,6 +595,15 @@ pub struct LandStore {
     /// Places whose daily tick ran last on this day.
     pub last_day: Option<i64>,
     pub n: u64,
+}
+
+/// \[NEW\] Ground on which a taken animal is missing, km2: that around the place, or as much as one of a thin kind needs.
+fn game_ground_km2(per_km2: f64) -> f64 {
+    if per_km2 > 0.0 {
+        GAME_AREA_KM2.max(1.0 / per_km2)
+    } else {
+        GAME_AREA_KM2
+    }
 }
 
 impl LandStore {
@@ -646,7 +654,35 @@ impl LandStore {
             .get(&(place.clone(), sp.to_string()))
             .copied()
             .unwrap_or(0.0);
-        (base - taken / GAME_AREA_KM2).max(0.0)
+        (base - taken / game_ground_km2(base)).max(0.0)
+    }
+    /// \[NEW\] A day of a hunted kind. Those still there have young, and the young of the untouched country around come
+    /// in as far as they stray. A full country has as many young, and they die for want of food; where some were taken
+    /// they find it. So nobody comes from nothing, and never are there more than the food keeps.
+    fn grow_back(&mut self, place: &EntityId, sp: &str, of: &WildStock) {
+        let ground = game_ground_km2(of.per_km2);
+        let full = of.per_km2 * ground;
+        let key = (place.clone(), sp.to_string());
+        let Some(taken) = self.taken.get_mut(&key).filter(|_| full > 0.0) else {
+            return;
+        };
+        let here = (1.0 - *taken / full).max(0.0);
+        // Part of the young that settle farther from home than the ground is wide.
+        let across_km = (ground / std::f64::consts::PI).sqrt();
+        let strays = we_core::math::exp(-std::f64::consts::LN_2 * across_km / of.stray_km);
+        *taken -= of.young_a_day * full * (1.0 - here) * (here + strays);
+        if *taken < 0.01 {
+            self.taken.remove(&key);
+        }
+    }
+    /// \[NEW\] Whether one can still be met around a place. Of a kind that is at home there: while a whole one is left. Of a
+    /// kind that needs a wider country and only passes: while half of what passes is left \[unverified\].
+    pub fn some_left(&self, place: &EntityId, sp: &str, base: f64) -> bool {
+        let (now, at_home) = (
+            self.density_now(place, sp, base) * GAME_AREA_KM2,
+            base * GAME_AREA_KM2,
+        );
+        now > 0.0 && now >= if at_home >= 1.0 { 1.0 } else { 0.5 * at_home }
     }
     /// \[NEW\] So many animals of a species were caught or killed at a place.
     pub fn take_game(&mut self, place: &EntityId, sp: &str, n: f64) {

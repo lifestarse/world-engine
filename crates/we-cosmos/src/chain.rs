@@ -12,14 +12,14 @@
 
 use crate::address::{self, SYSTEM_DEPTH};
 use crate::error::{CosmosError, CosmosResult};
-use crate::habitat::{FIRST_MINDS_BEFORE_GYR, GYR, MINDS_DELAY_GYR};
+use crate::habitat::{minds_least_gyr, FIRST_MINDS_BEFORE_GYR, GYR};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use we_astro::orbits::{self, consts as oc, DiskStuff, GenOptions, PlanetKind, StarSystem};
 use we_astro::stars::{
     consts::H_BURNING_LIMIT, cosmology::t_now, star_state_with, Element, HostStar, Imf,
-    MatterHistory, StarParams, StarState,
+    MatterHistory, Partner, StarParams, StarState,
 };
 use we_astro::AstroError;
 use we_contracts::genesis::PlanetPreset;
@@ -56,8 +56,8 @@ pub const MAX_CHART_ATTEMPTS: u32 = 4096;
 /// Ages of the host star a charted world can be asked for, Gyr (`PlanetPreset::Random`). A request
 /// outside is refused, never folded into the range; `GenesisSpec::errors` checks the same bounds.
 pub use we_contracts::genesis::HOST_AGE_RANGE_GYR;
-/// Land share (at subdivision 2) a charted world must have.
-pub const CHART_LAND_RANGE: (f64, f64) = (0.12, 0.85);
+/// Land share (at subdivision 2) a charted world must have. A finer map shows up to a third less of it, and people need 0.08.
+pub const CHART_LAND_RANGE: (f64, f64) = (0.2, 0.85);
 
 /// The host star of a star system at the system's snapshot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,6 +74,28 @@ pub struct SystemStar {
     /// Cosmic year the physical cards of the system's planets correspond to.
     pub snapshot_yr: f64,
     pub state: StarState,
+    /// [NEW] The second star of a pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partner: Option<Partner>,
+}
+
+impl SystemStar {
+    /// Mass the planets circle, Msun: that of both stars when they circle both.
+    pub fn pull_msun(&self) -> f64 {
+        self.state.mass_msun + self.partner.as_ref().map_or(0.0, Partner::pulls)
+    }
+
+    /// Light in the middle of the orbits, Lsun.
+    pub fn central_lsun(&self) -> f64 {
+        let near = self.partner.as_ref().filter(|p| p.near);
+        self.state.luminosity_lsun + near.map_or(0.0, |p| p.luminosity_lsun)
+    }
+
+    /// The light a planet at `a_au` gets, as that of one star in the middle, Lsun: a far second star adds its own.
+    pub fn light_at(&self, a_au: f64) -> f64 {
+        let far = self.partner.as_ref().filter(|p| !p.near);
+        self.central_lsun() + far.map_or(0.0, |p| p.adds(a_au, p.luminosity_lsun))
+    }
 }
 
 /// The host star of a system (pure in seed and path). [NEW] Its birth is drawn among all births of its galaxy and its
@@ -94,7 +116,8 @@ pub fn system_star(seed: WorldSeed, system: &[u64; 4]) -> CosmosResult<SystemSta
             let star = host_at(mass, born_yr, age_gyr, feh, Some(matter))?;
             // A light star is still shrinking for long before it burns.
             if star.state.shining_by_fusion {
-                return Ok(star);
+                let partner = Partner::draw(s, &star.host, star.snapshot_yr)?;
+                return Ok(SystemStar { partner, ..star });
             }
         }
     }
@@ -144,6 +167,7 @@ fn formed_around(stream: Stream, star: &SystemStar) -> CosmosResult<Option<StarS
     match orbits::generate_system(
         stream,
         &star.host,
+        star.partner.as_ref(),
         star.snapshot_yr,
         &stuff,
         &GenOptions::default(),
@@ -205,6 +229,7 @@ fn host_at(
         matter,
         snapshot_yr: born_yr + age_gyr * GYR,
         state,
+        partner: None,
     })
 }
 
@@ -220,11 +245,14 @@ pub fn star_overrides(star: &SystemStar) -> PlanetOverrides {
     let shining = st.shining_by_fusion;
     PlanetOverrides {
         star_mass: Some(clamp(st.mass_msun, 0.08, 8.0)),
+        companion_mass: (star.partner.as_ref())
+            .filter(|p| p.near)
+            .map(|p| clamp(p.pulls(), 0.0, 8.0)),
         age_gyr: Some(clamp(star.age_gyr, 0.01, 14.0)),
         feh: Some(clamp(star.feh, -2.0, 1.0)),
         star_matter: star.matter,
         star_luminosity: if shining {
-            in_range(st.luminosity_lsun, 1e-6, 1e7)
+            in_range(star.central_lsun(), 1e-6, 1e7)
         } else {
             None
         },
@@ -276,7 +304,7 @@ pub fn spec_from_body(far: &FarCard) -> SystemSpec {
     let (s, b) = (&far.star, &far.body);
     SystemSpec {
         star: StarSpec {
-            mass_sun: Some(s.mass_sun),
+            mass_sun: Some(s.pull_sun()),
             luminosity_sun: Some(s.luminosity_sun),
             radius_sun: Some(s.radius_sun),
         },
@@ -549,7 +577,11 @@ pub struct Resolved {
 
 /// What a body of a system gives the planet model: its star, orbit, mass and all it got at its birth. The planet model
 /// takes no more than a thousand times the air of the Earth; of a body of ice the rest stays frozen in it.
-fn body_overrides(star: PlanetOverrides, p: &orbits::Planet) -> CosmosResult<PlanetOverrides> {
+fn body_overrides(
+    of: &SystemStar,
+    star: PlanetOverrides,
+    p: &orbits::Planet,
+) -> CosmosResult<PlanetOverrides> {
     if p.kind == PlanetKind::Giant {
         return Err(CosmosError::NoGround);
     }
@@ -557,6 +589,8 @@ fn body_overrides(star: PlanetOverrides, p: &orbits::Planet) -> CosmosResult<Pla
         a_au: Some(clamp(p.a_au, 0.01, 100.0)),
         eccentricity: Some(clamp(p.e, 0.0, 0.95)),
         mass: Some(clamp(p.mass_kg / oc::MEARTH_KG, 0.01, 20.0)),
+        star_luminosity: (star.star_luminosity)
+            .map(|l| l + of.light_at(p.a_au) - of.central_lsun()),
         ..star
     };
     if let Some(b) = p.birth {
@@ -589,7 +623,7 @@ pub fn base_overrides(
     path: &[u64; 5],
 ) -> CosmosResult<(SystemStar, PlanetOverrides)> {
     let (star, sys) = body_at(seed, path)?;
-    let base = body_overrides(star_overrides(&star), sys.planet(&sys.home)?)?;
+    let base = body_overrides(&star, star_overrides(&star), sys.planet(&sys.home)?)?;
     Ok((star, base))
 }
 
@@ -612,7 +646,11 @@ fn resolve_home(
     mut sys: StarSystem,
 ) -> CosmosResult<Resolved> {
     let home = sys.planet(&sys.home)?.clone();
-    let base = body_overrides(star_part.unwrap_or_else(|| star_overrides(&star)), &home)?;
+    let base = body_overrides(
+        &star,
+        star_part.unwrap_or_else(|| star_overrides(&star)),
+        &home,
+    )?;
     let spec = |far: &FarCard| {
         if home.birth.is_some() {
             spec_from_orbits(&sys, far)
@@ -746,7 +784,7 @@ pub fn far_suits_template(far: &FarCard) -> bool {
 fn unsuited(far: &FarCard) -> Option<&'static str> {
     let (a, b) = (&far.atmosphere, &far.body);
     let t_c = a.t_surface_k - 273.15;
-    let old_enough = |m: f64| far.star.age_gyr >= m + MINDS_DELAY_GYR.0 + FIRST_MINDS_BEFORE_GYR;
+    let old_enough = |m: f64| far.star.age_gyr >= m + minds_least_gyr(far) + FIRST_MINDS_BEFORE_GYR;
     let rules = [
         (CHART_GRAVITY.contains(&b.gravity_g), "gravity"),
         (
@@ -805,12 +843,13 @@ fn chart_attempt(
         matter: Some(matter),
         snapshot_yr: now,
         state,
+        partner: Partner::draw(st, &host, now)?,
         host,
     };
     let mut sys = formed_around(st, &star)?
         .ok_or_else(|| CosmosError::Astro(orbits::gen::NO_PLANET.into()))?;
     // The planet with ground and with light and mass nearest to those of the Earth.
-    let light = star.state.luminosity_lsun;
+    let light = star.central_lsun();
     let odd = |p: &orbits::Planet| {
         math::ln(light / (p.a_au * p.a_au)).abs() + math::ln(p.mass_kg / oc::MEARTH_KG).abs()
     };
@@ -868,6 +907,10 @@ fn chart_candidate(
     }
     if !(CHART_DAY_H.0..=CHART_DAY_H.1).contains(&day) {
         return Err(Rejected::Unsuited("length of the day"));
+    }
+    let air = &r.far.atmosphere;
+    if !we_core::air::open_fire_lives(air.partial(Gas::O2), air.pressure_bar) {
+        return Err(Rejected::Unsuited("no fire in its air"));
     }
     let coarse = PlanetOverrides {
         subdiv: Some(crate::service::COARSE_SUBDIV),
@@ -1019,28 +1062,10 @@ pub fn resolve_sibling(
             have: slots.len(),
         });
     };
-    let g = &genesis.base;
-    let star_part = PlanetOverrides {
-        star_mass: g.star_mass,
-        age_gyr: g.age_gyr,
-        feh: g.feh,
-        star_matter: g.star_matter,
-        star_luminosity: g.star_luminosity,
-        star_radius: g.star_radius,
-        star_teff: g.star_teff,
-        ..PlanetOverrides::default()
-    };
     let mut sys = sys.clone();
     let name = sys.planets[i].name.clone();
     sys.settle_on(&name)?;
-    resolve_home(
-        seed,
-        pid,
-        Origin::Sibling,
-        genesis.star.clone(),
-        Some(star_part),
-        sys,
-    )
+    resolve_home(seed, pid, Origin::Sibling, genesis.star.clone(), None, sys)
 }
 
 #[cfg(test)]
@@ -1079,7 +1104,8 @@ mod tests {
             for p in 0..address::fanout(seed, &sys).min(3) {
                 let r = resolve_generic(seed, &[sys[0], sys[1], sys[2], sys[3], p]).unwrap();
                 assert_eq!(r.far.star.mass_sun, star.state.mass_msun);
-                assert_eq!(r.far.star.luminosity_sun, star.state.luminosity_lsun);
+                assert_eq!(r.far.star.pull_sun(), star.pull_msun());
+                assert_eq!(r.far.star.luminosity_sun, star.light_at(r.far.body.a_au));
                 assert_eq!(r.far.star.age_gyr, star.age_gyr);
                 let Some(sky) = &r.sky else { continue };
                 with_sky += 1;
@@ -1301,7 +1327,7 @@ mod tests {
             let sys = r.orbits.as_ref().unwrap();
             let home = sys.planet(&sys.home).unwrap();
             assert!((r.far.body.a_au - home.a_au).abs() < 1e-12);
-            assert!((r.far.star.luminosity_sun - sys.star.luminosity_lsun).abs() < 1e-12);
+            assert!((r.far.star.luminosity_sun - r.star.light_at(home.a_au)).abs() < 1e-12);
             assert!((r.far.star.age_gyr - 4.6).abs() < 1e-6);
             let sky = r.sky.as_ref().unwrap();
             let home_moons = sys.moons.iter().filter(|m| m.parent == sys.home).count();

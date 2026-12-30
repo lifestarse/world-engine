@@ -30,7 +30,7 @@ use we_contracts::scales::{ItemState, PersonSlot, Role, Surface};
 use we_contracts::space::Place;
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::record::EventStore;
-use we_sim::fires::{fire_at, flame_lives, too_wet};
+use we_sim::fires::{fire_at, too_wet};
 
 /// What a broken thing still is: stuff to burn, eat, heat or dry. It is no tool, no vessel and no cover.
 const BROKEN_KEEPS: [&str; 8] = [
@@ -487,7 +487,7 @@ impl<S: EventStore> Engine<S> {
             .get(site)
             .and_then(|s| self.or.place(&self.st, s.lat, s.lon, self.st.now))
             .ok_or_else(|| err("the air pressure is unknown"))?;
-        f.o2_ok = flame_lives(air.o2_bar);
+        f.o2_ok = we_core::air::open_fire_lives(air.o2_bar, air.pressure_bar);
         let owner_at = |place: PlaceId| self.ground_owner(person, site, place, false);
         f.place_owner = owner_at(here);
         f.dest_owner = match frame.roles.get("destination") {

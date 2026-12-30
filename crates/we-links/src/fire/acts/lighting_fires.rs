@@ -272,14 +272,14 @@ pub(super) fn apply_feed(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult 
     ActionResult::done(Feel::Done).on(Target::Fire(fid))
 }
 
-/// Oxygen in the air of the place, % by volume; None while the oxygen or the pressure is unknown.
-pub(super) fn o2_pct(s: &Scene) -> Option<f64> {
-    ffuel::o2_pct(s.o2_bar?, s.air_bar?)
+/// Oxygen and the whole air of the place, bar; None while one of them is unknown.
+pub(super) fn air_bar(s: &Scene) -> Option<(f64, f64)> {
+    Some((s.o2_bar?, s.air_bar?))
 }
 
 pub(super) fn burnable(s: &Scene, mat: &Option<String>) -> Option<ffuel::BurnModel> {
     let m = ffuel::burn_model(we_environ::materials::table(), mat.as_deref()?)?;
-    ffuel::sustains(&m, o2_pct(s)).then_some(m)
+    ffuel::sustains(&m, air_bar(s)).then_some(m)
 }
 
 pub(super) fn worn_burnable(s: &Scene, a: ActorId) -> Vec<ItemId> {
@@ -350,7 +350,7 @@ pub(super) fn catch_clothes(s: &mut Scene, v: ActorId) -> Option<SceneEvent> {
         let Some(share) = it.water_share() else {
             continue;
         };
-        if ffuel::catches(&model, hold, o2_pct(s), air, share, boil) {
+        if ffuel::catches(&model, hold, air_bar(s), air, share, boil) {
             caught.push((i, it.mass_kg, model));
         }
     }
@@ -476,7 +476,7 @@ pub(super) fn apply_set(s: &mut Scene, a: ActorId, i: &Intent) -> ActionResult {
             let Some(boil) = boil_c(s) else {
                 return ActionResult::refused(PortFail::NoEnv);
             };
-            if !ffuel::catches(&model, s.step_s, o2_pct(s), air, share, boil) {
+            if !ffuel::catches(&model, s.step_s, air_bar(s), air, share, boil) {
                 return ActionResult {
                     done: false,
                     feel: Some(Feel::Partial),

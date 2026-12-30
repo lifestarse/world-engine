@@ -131,6 +131,7 @@ pub enum RefineLevel { Region=1 /*20.0*/, District=2 /*2.5*/, City=3 /*0.3*/, St
 pub struct PlanetOverrides {
     pub subdiv: Option<u8>,               // 2..=7, default 5; cells n = 10*4^subdiv + 2
     pub star_mass: Option<f64>,           // Msun, 0.08..=8.0
+    pub companion_mass: Option<f64>,      // Msun, 0.0..=8.0: a second star circled together with the first
     pub age_gyr: Option<f64>,             // 0.01..=14.0
     pub feh: Option<f64>,                 // [Fe/H] dex, -2.0..=1.0
     pub a_au: Option<f64>,                // 0.01..=100.0
@@ -166,7 +167,7 @@ each moon has exactly the two fields, finite, `0 < mass_ratio <= 0.1`, `1.0 < di
 
 ~~~rust
 pub struct Star {
-    pub mass_sun: f64, pub luminosity_sun: f64, pub radius_sun: f64, pub teff_k: f64,
+    pub mass_sun: f64, pub companion_mass_sun: f64, pub luminosity_sun: f64, pub radius_sun: f64, pub teff_k: f64,
     pub spectral_class: SpectralClass, pub age_gyr: f64, pub main_sequence_gyr: f64, pub feh: f64,
     pub hz_inner_au: f64, pub hz_outer_au: f64, pub frost_line_au: f64, pub disk_mass_sun: f64,
 }
@@ -513,7 +514,7 @@ radius_e = (1.07 - 0.21*cmf) * mass^(1/3.7) * (1.0 + 0.5*water)    // [ATTR: Zen
 m_kg = mass*M_E ; r_m = radius_e*R_E
 g        = G*m_kg/r_m^2 ;  gravity_g = g/G_E
 density  = m_kg / (4/3*pi*r_m^3)
-year_days = 365.25*sqrt(a^3/star.mass_sun)
+year_days = 365.25*sqrt(a^3/(star.mass_sun + star.companion_mass_sun))   // tides, lock and Hill radius: the same sum
 rot      = ov.rotation_h or clamp(exp(gauss(ln 20.0, 0.6)), 6.0, 120.0)         // hours
 obl_s    = |gauss(23.0, 12.0)| with probability 0.7, else U()*85.0
 obl      = ov.obliquity or min(85.0, obl_s)

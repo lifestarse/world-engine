@@ -3,13 +3,13 @@
 
 use super::collision::{giant_radius_km, rocky_radius_km};
 use super::consts::{DEG, MEARTH_KG, MSUN_KG, MU_SUN, RSUN_KM};
-use super::formation::{form, DiskStuff};
+use super::formation::{form, DiskStuff, ALONE};
 use super::kepler::period_years;
 use super::secular::{precession_constant, spin_ellipticity, SecularModel, Spin};
 use super::system::*;
 use crate::domains;
 use crate::error::{AstroError, AstroResult};
-use crate::stars::{ms_luminosity, HostStar, StarParams};
+use crate::stars::{ms_luminosity, HostStar, Partner, StarParams};
 use serde::{Deserialize, Serialize};
 use we_core::id::WorldSeed;
 use we_core::math;
@@ -46,24 +46,26 @@ pub fn default_host(seed: WorldSeed) -> AstroResult<HostStar> {
     )
 }
 
-/// System of a world seed with its default host star seen today.
+/// System of a world seed with its default host star seen today, a single one: for the checks of the orbit models.
 pub fn generate_world_system(seed: WorldSeed) -> AstroResult<StarSystem> {
     let host = default_host(seed)?;
     generate_system(
         Stream::root(seed),
         &host,
+        None,
         crate::stars::cosmology::t_now(),
         &DiskStuff::SUN,
         &GenOptions::default(),
     )
 }
 
-/// The system that forms from the disk of a star ([`form`]). Orbits that would cross in time under secular theory have
+/// The system that forms from the disk of a star ([`form`]), as far as a second star leaves room for one. Orbits that would cross in time under secular theory have
 /// crossed: the same disk is told again with orbits further apart. After `max_attempts` the last one is returned with
 /// `stable_secular = Some(false)` (p2 7.3).
 pub fn generate_system(
     stream: Stream,
     host: &HostStar,
+    partner: Option<&Partner>,
     epoch_cosmic_yr: f64,
     stuff: &DiskStuff,
     opts: &GenOptions,
@@ -74,14 +76,16 @@ pub fn generate_system(
             "host star does not shine by fusion at the epoch",
         ));
     }
+    let near = partner.filter(|p| p.near);
     let star = Star {
-        mass_msun: state.mass_msun,
+        mass_msun: state.mass_msun + near.map_or(0.0, Partner::pulls),
         radius_km: state.radius_rsun * RSUN_KM,
-        luminosity_lsun: state.luminosity_lsun,
+        luminosity_lsun: state.luminosity_lsun + near.map_or(0.0, |p| p.luminosity_lsun),
         teff_k: Some(state.teff_k),
         age_yr: Some(state.age_yr),
         host: Some(host.clone()),
         epoch_cosmic_yr: Some(epoch_cosmic_yr),
+        partner: partner.cloned(),
     };
     let attempts = opts.max_attempts.max(1);
     let mut last = None;
@@ -156,15 +160,21 @@ fn draw_system(
     let mut r = stream.domain(domains::ORBITS_SYSTEM).seq();
     let star_mass = star.mass_msun;
     let age = star.age_yr.unwrap_or(DEFAULT_HOST_AGE_YR);
-    let young = host
-        .state_at(host.birth_yr + YOUNG_YR)?
-        .luminosity_lsun
-        .max(ms_luminosity(host.mass_initial_msun)?);
+    let bright = |h: &HostStar| -> AstroResult<f64> {
+        let l = h.state_at(h.birth_yr + YOUNG_YR)?.luminosity_lsun;
+        Ok(l.max(ms_luminosity(h.mass_initial_msun)?))
+    };
+    let partner = star.partner.as_ref();
+    let mut young = bright(host)?;
+    if let Some(p) = partner.filter(|p| p.near) {
+        young += bright(&p.host)?;
+    }
     let formed = form(
-        host.mass_initial_msun,
+        host.mass_initial_msun + partner.map_or(0.0, Partner::pulls),
         young,
         age,
         stuff,
+        partner.map_or(ALONE, |p| p.room(host.mass_initial_msun)),
         1.0 + 0.15 * f64::from(attempt),
         &mut r,
     )?;
@@ -221,9 +231,10 @@ fn draw_system(
     let home_idx =
         mildest(&planets, star.luminosity_lsun).ok_or(AstroError::BadParam(NO_PLANET))?;
     let hz = math::sqrt(star.luminosity_lsun);
+    // A giant that sank to its star holds no belt.
     let giant_a = planets
         .iter()
-        .find(|p| p.kind == PlanetKind::Giant)
+        .find(|p| p.kind == PlanetKind::Giant && p.a_au > 1.5 * hz)
         .map_or(5.0 * hz, |p| p.a_au);
     let belt_outer = giant_a * 0.63;
     let mut belt_inner = planets

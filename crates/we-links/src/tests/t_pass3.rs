@@ -275,7 +275,7 @@ fn fauna_species_get_stable_ids_that_are_never_human() {
     let wolf = crate::creatures::individual(
         &s,
         &super::t_pass2::fauna_rows(),
-        10.0,
+        &super::t_pass2::fauna_country(),
         "wolf",
         cid,
         3,

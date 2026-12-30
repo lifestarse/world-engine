@@ -1,13 +1,13 @@
-//! The life of the open country around a site (s10 4.2), read from the planet: its commonest biome, how rich it is in
-//! animals against the Earth, what a grown one weighs there and how many live on a km2.
+//! The life of the open country around a site (s10 4.2), read from the planet: its commonest biome, what grows there, and
+//! the animals which that keeps: what a grown one weighs and how many live on a km2.
 use crate::error::{bad, SimResult};
 use crate::oracles::WorldOracles;
 use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use we_contracts::animals::animals;
-use we_core::id::{SiteId, WorldSeed};
-use we_core::math;
+use we_body::animals::{Country, Pasture};
+use we_contracts::animals::{table, Medium, WildStock};
+use we_core::id::SiteId;
 
 /// Standard days of a standard year.
 pub(crate) const YEAR_DAYS: f64 =
@@ -63,72 +63,13 @@ impl PatchBiome {
             PatchBiome::Barren => "barren",
         }
     }
-    /// Whether plants grow there (`Eco`): everywhere but on an ice sheet, on sea ice and on barren ground.
-    pub const fn vegetated(self) -> bool {
-        !matches!(
-            self,
-            PatchBiome::IceSheet | PatchBiome::SeaIce | PatchBiome::Barren
-        )
-    }
 }
 
-/// Miami model of net primary production, g dry matter / m2 / yr (Lieth 1975): precipitation in mm/yr, temperature in C.
-pub fn npp_miami(p_mm: f64, t_c: f64) -> f64 {
-    let by_p = 3000.0 * (1.0 - math::exp(-0.000664 * p_mm.max(0.0)));
-    let by_t = 3000.0 / (1.0 + math::exp(1.315 - 0.119 * t_c));
-    by_p.min(by_t)
-}
-
-/// Earth reference NPP: 56.4 Pg C/yr (Field et al. 1998) over 1.33e8 km2 ice-free land, dry = C/0.45.
-pub const NPP_EARTH: f64 = 942.3;
-
-/// Aquatic metabolic rate relative to 15 C (Allen, Gillooly & Brown 2005, E = 0.32 eV).
-pub fn water_rel(t_c: f64) -> f64 {
-    math::exp(0.32 / 8.617e-5 * (1.0 / 288.15 - 1.0 / (t_c.max(0.0) + 273.15)))
-}
-
-/// How rich the country is in animals, on land and in its waters (s10 4.2).
+/// What grows in the country, g of dry matter per m2 and year (`Sample::npp_g_m2_y` of the planet).
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Eco {
-    pub rich_land: f64,
-    pub rich_water: f64,
-}
-
-impl Eco {
-    /// Planet-relative densities times the local share: `land_rel * NPP(local)/NPP(planet) * vegetated`.
-    /// `light` is the use plants make of the light of the star against that of the Sun
-    /// (`we_planet::surface::star_light_factor`): the Miami model was measured under the Sun.
-    pub fn of(
-        planet_p_mm: f64,
-        planet_t_c: f64,
-        local_p_mm: f64,
-        local_t_c: f64,
-        vegetated_share: f64,
-        light: f64,
-    ) -> Eco {
-        let np = npp_miami(planet_p_mm, planet_t_c);
-        let land_rel = light * np / NPP_EARTH;
-        let local = if np > 0.0 {
-            npp_miami(local_p_mm, local_t_c) / np
-        } else {
-            0.0
-        };
-        let (wp, wl) = (water_rel(planet_t_c), water_rel(local_t_c));
-        Eco {
-            rich_land: land_rel * local * vegetated_share.clamp(0.0, 1.0),
-            rich_water: wp * (wl / wp),
-        }
-    }
-}
-
-/// Mean mass of a grown animal of each kind, kg, by the one law of mass (`we_body::animals::fauna`) in a country of this
-/// yearly mean temperature. A hunter without known prey has no mass there and is left out.
-pub fn animal_kg(seed: WorldSeed, gravity_ms2: f64, t_mean_c: f64) -> BTreeMap<String, f64> {
-    let g = gravity_ms2 / we_core::units::G0;
-    we_body::animals::fauna(seed, &we_body::animals::ecology(), g, t_mean_c)
-        .into_iter()
-        .map(|(name, s)| (name, s.kg))
-        .collect()
+    pub land_g_m2_y: f64,
+    pub water_g_m2_y: f64,
 }
 
 /// \[NEW\] The life of the open country around a site.
@@ -138,21 +79,22 @@ pub struct WildSite {
     pub eco: Option<Eco>,
     /// The commonest biome of the land; None without land.
     pub biome: Option<PatchBiome>,
-    /// Mean mass of a grown animal by name (`animal_kg`); empty where no life is known.
+    /// \[NEW\] What the animals live in: gravity, warmth, rain and air.
+    pub country: Country,
+    /// Mean mass of a grown animal by name (`we_body::animals::fauna`); empty where no life is known.
     pub kg: BTreeMap<String, f64>,
-    /// \[NEW\] Mean yearly temperature that sizes these animals, C.
-    #[serde(default)]
-    pub t_c: f64,
+    /// \[NEW\] How many of each kind the country feeds on a km2 of its land or of its water, by name
+    /// (`we_body::animals::per_km2`). A kind that is not named does not live there.
+    pub per_km2: BTreeMap<String, f64>,
     /// \[NEW\] The land the people of the site live on, km2: that of its cell of the planet, as far as the country around
     /// is no water. 0 = not known.
-    #[serde(default)]
     pub land_km2: f64,
 }
 
 impl WildSite {
     /// \[NEW\] What grows on that land in a standard day, kg of dry matter. None = not known.
     pub fn grows_kg_day(&self) -> Option<f64> {
-        let g_m2_year = self.eco?.rich_land * NPP_EARTH;
+        let g_m2_year = self.eco?.land_g_m2_y;
         let kg = g_m2_year * 1.0e3 * self.land_km2 / YEAR_DAYS;
         (kg.is_finite() && self.land_km2 > 0.0).then_some(kg.max(0.0))
     }
@@ -196,37 +138,8 @@ pub fn biome_of(b: we_planet::records::Biome) -> PatchBiome {
     }
 }
 
-/// Land-area means of the whole planet (mean annual precipitation mm, mean temperature C) for `Eco`.
-pub fn planet_land_means(planet: &we_planet::Planet) -> Option<(f64, f64)> {
-    let (mut a, mut p, mut t) = (0.0, 0.0, 0.0);
-    for i in 0..planet.n_cells() {
-        let Ok(c) = planet.cell(i as u32) else {
-            continue;
-        };
-        if c.land && c.area_km2 > 0.0 && c.precip_mm.is_finite() && c.t_mean_c.is_finite() {
-            a += c.area_km2;
-            p += c.area_km2 * c.precip_mm;
-            t += c.area_km2 * c.t_mean_c;
-        }
-    }
-    (a > 0.0).then(|| (p / a, t / a))
-}
-
-/// Ecology inputs of a refined piece of country (s10 4.3): planet land means against the local precipitation and
-/// temperature of its samples, with the vegetated share of them, under a star of the light factor `light` (`Eco::of`).
-fn eco_of(
-    r: &we_planet::refine::RefinedPatch,
-    planet_p_mm: f64,
-    planet_t_c: f64,
-    light: f64,
-) -> Eco {
-    let all: Vec<&we_planet::refine::Sample> = r.samples.iter().flatten().map(|s| &s.s).collect();
-    let n = all.len().max(1) as f64;
-    let p = all.iter().map(|s| s.precip_mm).sum::<f64>() / n;
-    let t = all.iter().map(|s| s.t_mean_c).sum::<f64>() / n;
-    let green = all.iter().filter(|s| biome_of(s.biome).vegetated()).count();
-    Eco::of(planet_p_mm, planet_t_c, p, t, green as f64 / n, light)
-}
+/// \[NEW\] Rivers, ponds and marshes of a dry country against its land \[A\]: 2-3 % on the Earth (Downing et al. 2006).
+const INLAND_WATER: f64 = 0.02;
 
 /// How many of the animals of a country stay around a settlement of so many people (s10 4.2) \[unverified\].
 fn tameness(people: u64) -> f64 {
@@ -241,22 +154,32 @@ fn tameness(people: u64) -> f64 {
 /// \[NEW\] The animals of the open country (or of its waters) around a settlement of `people`, per km2 by name.
 /// Empty where no life is known. What flies is over the land.
 pub fn fauna_density(wild: &WildSite, people: u64, water: bool) -> BTreeMap<String, f64> {
-    let Some(eco) = wild.eco else {
-        return BTreeMap::new();
-    };
-    let rich = if water { eco.rich_water } else { eco.rich_land };
-    animals()
+    let kinds = &table().kinds;
+    wild.per_km2
         .iter()
-        .filter(|(_, r)| (r.medium == "water") == water)
-        .map(|(name, r)| {
-            let n = if people >= TOWN && !r.eats.is_empty() {
+        .filter_map(|(name, n)| {
+            let r = kinds.get(name)?;
+            if (r.medium == Medium::Water) != water {
+                return None;
+            }
+            let n = if people >= TOWN && r.hunts() {
                 0.0
             } else {
-                r.density_km2 * rich * tameness(people)
+                n * tameness(people)
             };
-            (name.clone(), n)
+            Some((name.clone(), n))
         })
         .collect()
+}
+
+/// \[NEW\] A kind that stands `per_km2` thick in this country, and how it fills a gap there. None = it does not live there.
+pub fn stock(wild: &WildSite, name: &str, per_km2: f64) -> Option<WildStock> {
+    let table = table();
+    let (row, kg) = (table.kinds.get(name)?, *wild.kg.get(name)?);
+    let t_c = wild.country.t_c;
+    Some(we_body::animals::wild_stock(
+        &table.web, row, kg, t_c, per_km2,
+    ))
 }
 
 /// \[NEW\] The life of the open country at a site, read from the planet. None = no planet model.
@@ -274,46 +197,92 @@ pub fn wild_site(st: &WorldState, or: &WorldOracles, site: SiteId) -> SimResult<
             SAMPLES,
         )
         .map_err(|e| bad("ground.refine", e.to_string()))?;
-    let all = r.samples.iter().flatten().count().max(1);
-    let dry = r.samples.iter().flatten().filter(|x| x.s.land).count();
     // The cells of a planet are about as large as each other.
     let cells = planet.n_cells().max(1);
     let area = |i: usize| planet.cell(i as u32).map_or(0.0, |c| c.area_km2);
     let cell_km2 = (0..cells).map(area).sum::<f64>() / cells as f64;
+    let (dry, wet): (Vec<_>, Vec<_>) = r
+        .samples
+        .iter()
+        .flatten()
+        .map(|x| &x.s)
+        .partition(|s| s.land && s.water.is_none());
+    let all = (dry.len() + wet.len()).max(1) as f64;
     let mut counts: BTreeMap<PatchBiome, usize> = BTreeMap::new();
-    for x in r.samples.iter().flatten().filter(|x| x.s.land) {
-        *counts.entry(biome_of(x.s.biome)).or_default() += 1;
+    for s in &dry {
+        *counts.entry(biome_of(s.biome)).or_default() += 1;
     }
     let most = counts.values().max().copied();
     let biome = counts
         .iter()
         .find(|(_, n)| Some(**n) == most)
         .map(|(b, _)| *b);
-    // No known life, no animals.
-    let eco = if s.population == 0 && model.biosphere.is_none() {
-        None
-    } else {
-        let light = we_planet::surface::star_light_factor(planet.card().star.spectral_class);
-        planet_land_means(planet).map(|(p, t)| eco_of(&r, p, t, light))
+    let of_all = |f: &dyn Fn(&we_planet::refine::Sample) -> f64| {
+        dry.iter().chain(&wet).map(|s| f(s)).sum::<f64>() / all
     };
-    let (n, t) = r
-        .samples
-        .iter()
-        .flatten()
-        .fold((0usize, 0.0), |(n, t), x| (n + 1, t + x.s.t_mean_c));
-    let t_c = t / n.max(1) as f64;
-    let kg = if eco.is_some() {
-        animal_kg(st.seed, or.gravity_ms2(), t_c)
-    } else {
-        BTreeMap::new()
-    };
-    Ok(Some(WildSite {
-        eco,
-        biome,
-        kg,
+    let air = &planet.card().atmosphere;
+    let t_c = of_all(&|s| s.t_mean_c);
+    let country = Country {
+        gravity_g: or.gravity_ms2() / we_core::units::G0,
         t_c,
-        land_km2: cell_km2 * dry as f64 / all as f64,
-    }))
+        rain_mm: of_all(&|s| s.precip_mm),
+        air_kg_m3: air.pressure_bar * 1.0e5 / (air.gas_constant() * (t_c + 273.15).max(1.0)),
+    };
+    let land_km2 = cell_km2 * dry.len() as f64 / all;
+    let mut out = WildSite {
+        eco: None,
+        biome,
+        country,
+        kg: BTreeMap::new(),
+        per_km2: BTreeMap::new(),
+        land_km2,
+    };
+    // No known life, no animals.
+    if s.population == 0 && model.biosphere.is_none() {
+        return Ok(Some(out));
+    }
+    let table = table();
+    let mean = |of: &[&we_planet::refine::Sample],
+                f: &dyn Fn(&we_planet::refine::Sample) -> f64| {
+        of.iter().map(|s| f(s)).sum::<f64>() / of.len().max(1) as f64
+    };
+    let grows = mean(&dry, &|s| s.npp_g_m2_y);
+    // Trees grow wood, and their leaves hang high.
+    let eaten = mean(&dry, &|s| {
+        let reach = table.reach.get(biome_of(s.biome).key());
+        s.npp_g_m2_y * reach.copied().unwrap_or(1.0)
+    });
+    let land = Pasture {
+        grows_g_m2: grows,
+        reach: if grows > 0.0 { eaten / grows } else { 0.0 },
+        km2: land_km2,
+    };
+    // The waters of a dry country live on what falls into them and grows at their banks: as much as the land bears \[A\].
+    let (water_grows, water_km2) = if wet.is_empty() {
+        (grows, land_km2 * INLAND_WATER)
+    } else {
+        (mean(&wet, &|s| s.npp_g_m2_y), cell_km2 - land_km2)
+    };
+    let water = Pasture {
+        grows_g_m2: water_grows,
+        reach: 1.0,
+        km2: water_km2,
+    };
+    let mut fauna = we_body::animals::fauna(st.seed, &table.kinds, &country);
+    let salt = wet
+        .iter()
+        .any(|s| s.water == Some(we_planet::records::WaterBody::Sea));
+    fauna.retain(|name, _| salt || !table.kinds.get(name).is_some_and(|r| r.sea));
+    for (food, wet) in [(&land, false), (&water, true)] {
+        let live = we_body::animals::per_km2(table, &fauna, &country, food, wet);
+        out.per_km2.extend(live);
+    }
+    out.kg = fauna.into_iter().map(|(name, s)| (name, s.kg)).collect();
+    out.eco = Some(Eco {
+        land_g_m2_y: grows,
+        water_g_m2_y: water_grows,
+    });
+    Ok(Some(out))
 }
 
 #[cfg(test)]
@@ -349,81 +318,25 @@ mod tests {
     }
 
     #[test]
-    fn the_country_has_the_animals_of_its_richness_and_a_town_no_hunters() {
+    fn a_settlement_drives_animals_away_and_a_town_its_hunters() {
+        let per_km2 = [("rodent", 300.0), ("predator", 0.3), ("fish", 800.0)];
         let wild = WildSite {
             eco: Some(Eco {
-                rich_land: 0.5,
-                rich_water: 2.0,
+                land_g_m2_y: 500.0,
+                water_g_m2_y: 300.0,
             }),
             biome: Some(PatchBiome::Grassland),
+            country: Country::on_earth(10.0),
             kg: BTreeMap::new(),
-            t_c: 10.0,
+            per_km2: per_km2.iter().map(|(n, x)| (n.to_string(), *x)).collect(),
+            land_km2: 1000.0,
         };
         let land = fauna_density(&wild, 0, false);
-        assert_eq!(
-            (land["rodent"], land["ungulate"], land["predator"]),
-            (150.0, 3.0, 0.3)
-        );
+        assert_eq!((land["rodent"], land["predator"]), (300.0, 0.3));
         assert!(!land.contains_key("fish"));
         let water = fauna_density(&wild, 0, true);
-        assert_eq!((water.len(), water["fish"]), (2, 800.0));
+        assert_eq!((water.len(), water["fish"]), (1, 800.0));
         let town = fauna_density(&wild, 5000, false);
-        assert_eq!((town["rodent"], town["predator"]), (37.5, 0.0));
-        assert!(
-            fauna_density(&WildSite { eco: None, ..wild }, 0, false).is_empty(),
-            "no life is known"
-        );
-    }
-
-    /// Under the dimmer red light of another star the same climate feeds fewer animals on land.
-    #[test]
-    fn the_life_of_the_land_goes_by_the_light_of_the_star() {
-        let under = |light: f64| Eco::of(900.0, 14.0, 1000.0, 15.0, 1.0, light);
-        let sun = under(1.0);
-        let red = under(we_planet::surface::star_light_factor(
-            we_planet::SpectralClass::M,
-        ));
-        assert!(
-            (red.rich_land / sun.rich_land - 0.6).abs() < 1e-12,
-            "{red:?} {sun:?}"
-        );
-        assert_eq!(red.rich_water, sun.rich_water);
-    }
-
-    #[test]
-    fn the_laws_of_growth_have_their_reference_values() {
-        assert!((npp_miami(1000.0, 15.0) - 1457.0).abs() < 5.0);
-        assert!((water_rel(15.0) - 1.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn deserts_count_as_vegetated_for_the_eco_share() {
-        assert!(PatchBiome::Desert.vegetated());
-        assert!(
-            !PatchBiome::IceSheet.vegetated()
-                && !PatchBiome::SeaIce.vegetated()
-                && !PatchBiome::Barren.vegetated()
-        );
-    }
-
-    #[test]
-    fn a_piece_of_a_planet_has_a_finite_richness() {
-        let planet =
-            we_planet::generate(1, 0, &we_planet::PlanetOverrides::earth_at(3)).expect("planet");
-        let land = (0..planet.n_cells() as u32)
-            .filter_map(|i| planet.cell(i).ok())
-            .find(|c| c.land && !c.ice)
-            .expect("a land cell");
-        let r = planet
-            .refine(
-                land.lat,
-                land.lon,
-                we_planet::records::RefineLevel::Street,
-                SAMPLES,
-            )
-            .expect("refine");
-        let (p, t) = planet_land_means(&planet).expect("means");
-        let eco = eco_of(&r, p, t, 1.0);
-        assert!(eco.rich_land.is_finite() && eco.rich_land >= 0.0);
+        assert_eq!((town["rodent"], town["predator"]), (75.0, 0.0));
     }
 }

@@ -6,12 +6,20 @@
 //! [`collision_outcome`], the same rule as for a hit today: they strip rock, make moons and set the spin. Leftovers from
 //! beyond the snow line that the giants throw inwards bring water, carbon and nitrogen.
 //!
+//! While there is gas all of them drift: the gas takes their turning and they sink towards the star, as far as the gas
+//! reaches. One that catches up with another goes on with it in step. Without gas, orbits that come too near to each other
+//! end by a hit or by a throw: who is thrown out leaves the star for good, and who threw it pays with its own orbit.
+//!
 //! What a planet has is taken from the disk; [`form`] refuses a system whose sum does not hold. Numbers marked \[A\] are
 //! rounded, agree with each other and with the Solar System, and are \[unverified\].
 
-use super::collision::{collision_outcome, rocky_radius_km, CollisionInput, Regime};
-use super::consts::{AU_KM, G_SI, MEARTH_KG, MSUN_KG, YEAR_S};
+use super::collision::{
+    collision_outcome, giant_radius_km, rocky_radius_km, CollisionInput, Regime,
+};
+use super::consts::{AU_KM, AU_M, G_SI, MEARTH_KG, MSUN_KG, YEAR_S};
 use crate::error::{AstroError, AstroResult};
+use crate::stars::consts::L_SUN;
+use crate::stars::host::XUV_SATURATED_RATIO;
 use crate::util::v3;
 use serde::{Deserialize, Serialize};
 use we_core::math;
@@ -100,6 +108,35 @@ const TIDE: f64 = 0.0125;
 /// Moment of inertia of a rocky planet over M R^2.
 const INERTIA: f64 = 0.33;
 const HOLDS: f64 = 1.0e-9;
+/// \[A\] The gas of the disk ends here, held off by the magnet of the star, AU for a star like the Sun, and spread in dex.
+const GAS_EDGE_AU: (f64, f64) = (0.06, 0.12);
+/// \[A\] Height of the disk against its distance at 1 AU and one solar luminosity.
+const THICK: f64 = 0.033;
+/// \[A\] Friction inside the gas (alpha), and spread in dex.
+const FRICTION: (f64, f64) = (2.0e-3, 0.5);
+/// \[A\] Pull of the gas on a body in it, against (q / h)^2 of its own weight: bare theory gives 2 to 3 (Tanaka et al.
+/// 2002), the gas that turns around near the body gives most of it back.
+const PULL: f64 = 0.3;
+/// Depth of the gap a heavy body opens in the gas (Kanagawa et al. 2018).
+const GAP: f64 = 0.04;
+/// Bodies in the gas may come so near to each other, Hill radii, before they push each other apart.
+const PUSH: f64 = 5.0;
+/// Of two bodies that sink one counts as much heavier from so many times the mass on.
+const MUCH: f64 = 10.0;
+/// \[A\] The embryos near the star are grown after so many years.
+const EMBRYO_YR: f64 = 3.0e5;
+/// \[A\] Of the embryos a heavy core drifts through such a part is left behind it (Raymond et al. 2006).
+const LEFT_BEHIND: f64 = 0.4;
+/// \[A\] A core from beyond the snow line and its neighbour cross each other in time when nearer than so many Hill radii.
+const CROSSES: f64 = 8.0;
+/// \[A\] Eccentricity left to who throws another out, for equal masses, and the most that lasts.
+const THREW: (f64, f64) = (0.25, 0.25);
+/// \[A\] The star shines hard for so many years, and such a part of that light lifts gas off a planet.
+const HARD_YR: f64 = 1.0e8;
+const LIFTS: f64 = 0.1;
+
+/// The room around a star without a second one, AU.
+pub const ALONE: (f64, f64) = (0.0, f64::INFINITY);
 
 /// What a planet got at its birth; shares are of its whole mass.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -138,8 +175,10 @@ pub struct Account {
     pub disk: f64,
     pub planets: f64,
     pub moons: f64,
-    /// Belts, comets and what was thrown out.
+    /// Belts and comets.
     pub left: f64,
+    /// Left the star for good.
+    pub thrown: f64,
     /// Fell into the star or was blown away.
     pub gone: f64,
 }
@@ -148,8 +187,144 @@ pub struct Account {
 pub struct Formed {
     pub planets: Vec<Made>,
     pub account: Account,
+    /// Bodies that left the star for good, each with its mass in Earth masses, moons included.
+    pub thrown: Vec<f64>,
     pub gas_yr: f64,
     pub snow_au: f64,
+}
+
+/// A core from beyond the snow line, Earth masses.
+#[derive(Clone, Debug)]
+struct Core {
+    a: f64,
+    e: f64,
+    metal: f64,
+    stone: f64,
+    ice: f64,
+    air: f64,
+    hits: u32,
+    /// Years after which it had its core, and its air.
+    done: (f64, f64),
+}
+
+impl Core {
+    fn solid(&self) -> f64 {
+        self.metal + self.stone + self.ice
+    }
+    fn mass(&self) -> f64 {
+        self.solid() + self.air
+    }
+    fn radius_m(&self) -> f64 {
+        let m = self.mass() * MEARTH_KG;
+        1000.0
+            * if self.air > self.solid() {
+                giant_radius_km(m)
+            } else {
+                // A thin wrap of light gas stands high. [A]
+                rocky_radius_km(m) * (1.0 + 3.0 * math::sqrt(self.air / self.mass()))
+            }
+    }
+    /// It pays for throwing the mass `m` that circled at `a` out of the pull of the star.
+    fn throws(&mut self, m: f64, a: f64) {
+        self.a /= 1.0 + m * self.a / (self.mass() * a);
+    }
+    /// The chance that who comes near at the distance `a` is thrown out and does not fall on it: speed of escape from it
+    /// over speed of the orbit.
+    fn throw_chance(&self, a: f64, star: f64) -> f64 {
+        let v = math::sqrt(2.0 * G_SI * self.mass() * MEARTH_KG / self.radius_m());
+        let t = math::powi(v / orbit_ms(a, star), 2);
+        t / (1.0 + t)
+    }
+    fn swallow(&mut self, metal: f64, stone: f64, ice: f64, air: f64, a: f64) {
+        let more = metal + stone + ice + air;
+        let s = (self.mass() * math::sqrt(self.a) + more * math::sqrt(a)) / (self.mass() + more);
+        self.a = s * s;
+        self.metal += metal;
+        self.stone += stone;
+        self.ice += ice;
+        self.air += air;
+        self.hits += 1;
+    }
+}
+
+/// The gas of a disk, as long as it lasts. It lies as a^-1.
+struct Air {
+    /// Earth masses at the start.
+    mass: f64,
+    from: f64,
+    outer: f64,
+    life: f64,
+    star: f64,
+    warm: f64,
+    friction: f64,
+}
+
+impl Air {
+    fn left(&self, t: f64) -> f64 {
+        self.mass * math::powf((1.0 - t / self.life).max(0.0), 1.5)
+    }
+    /// Part of its distance a body of the mass `m` sinks in a year.
+    fn sinks(&self, a: f64, m: f64, t: f64) -> f64 {
+        let star = self.star * SUN_EARTHS;
+        let q = m / star;
+        let h = THICK * math::sqrt(math::sqrt(a * self.warm));
+        // Density of the gas times a^2.
+        let there = self.left(t) * a / (math::TAU * (self.outer - self.from));
+        let turns = math::TAU * math::sqrt(self.star / (a * a * a));
+        let gap = 1.0 + GAP * q * q / (math::powi(h, 5) * self.friction);
+        // The gas can take no more turning than it has mass for.
+        let bears = 1.0 + m / (2.0 * math::TAU * there).max(1e-300);
+        2.0 * PULL * q * (there / star) / (h * h) * turns / gap / bears
+    }
+    /// Where a body that starts at `a` after `t` years ends when the gas is gone.
+    fn carries(&self, mut a: f64, mut t: f64, mass: &dyn Fn(f64) -> f64, edge: f64) -> f64 {
+        let step = self.life / 40.0;
+        while t < self.life && a > edge {
+            let v = self.sinks(a, mass(t), t);
+            let dt = step.min(0.1 / v.max(1e-300)).min(self.life - t).max(1.0);
+            a *= math::exp(-v * dt);
+            t += dt;
+        }
+        a.max(edge)
+    }
+}
+
+/// Distance against the next one inside at which two bodies of the mass `m` together go on in step: the nearest orbit whose
+/// period is to the other as p + 1 to p and that leaves them room.
+fn in_step(m: f64, star: f64) -> f64 {
+    let k = 1.0 + PUSH * math::cbrt(m / (3.0 * star * SUN_EARTHS));
+    let p = (1.0 / (math::powf(k, 1.5) - 1.0)).floor();
+    if p >= 1.0 {
+        k.max(math::powf((p + 1.0) / p, 2.0 / 3.0))
+    } else {
+        k
+    }
+}
+
+/// Bodies (distance, mass), inner ones first, that sank in the gas: a heavy one pushes lighter ones before it, and at the
+/// edge of the gas they queue. Who is pushed over the edge by one much heavier falls into the star, and is told as true.
+fn queue(at: &mut [(f64, f64)], star: f64, edge: f64) -> Vec<bool> {
+    let mut falls = vec![false; at.len()];
+    let mut pusher = 0.0;
+    for i in (1..at.len()).rev() {
+        let (x, y) = (at[i - 1], at[i]);
+        let to = y.0 / in_step(x.1 + y.1, star);
+        let push = y.1.max(pusher);
+        if to < x.0 && push > x.1 {
+            at[i - 1].0 = to;
+            falls[i - 1] = to < edge && push > MUCH * x.1;
+            pusher = push;
+        } else {
+            pusher = 0.0;
+        }
+    }
+    let mut last: Option<(f64, f64)> = None;
+    for (p, _) in at.iter_mut().zip(&falls).filter(|(_, f)| !**f) {
+        let from = last.map_or(edge, |q| q.0 * in_step(q.1 + p.1, star));
+        p.0 = p.0.max(from);
+        last = Some(*p);
+    }
+    falls
 }
 
 /// A body that still hits others, Earth masses.
@@ -314,29 +489,56 @@ fn after_tides(body: &Body, a_au: f64, star: f64, age: f64) -> (f64, Option<f64>
     (hours(turn_now), (d < far).then_some(d / 1000.0))
 }
 
-/// The planets of a star. `light` is its luminosity when it was young, Lsun; `age_yr` the age today; `calm` >= 1 asks for
-/// orbits further apart, for a system that later turned out to cross them.
+/// The planets of a star. `light` is its luminosity when it was young, Lsun; `age_yr` the age today; `room` where orbits
+/// last, AU, from and to, for a second star may leave no more; `calm` >= 1 asks for orbits further apart, for a system
+/// that later turned out to cross them.
 pub fn form(
     star: f64,
     light: f64,
     age_yr: f64,
     stuff: &DiskStuff,
+    room: (f64, f64),
     calm: f64,
     r: &mut SeqRng,
 ) -> AstroResult<Formed> {
     let warm = math::sqrt(light);
-    let disk = (dex(r, (DISK.0, DISK.1)) * star).min(DISK.2 * star) * SUN_EARTHS;
+    let whole = (dex(r, (DISK.0, DISK.1)) * star).min(DISK.2 * star) * SUN_EARTHS;
     let size = dex(r, SIZE_AU) * math::sqrt(star);
-    let gas_yr = dex(r, GAS_YR) / math::sqrt(star);
+    let whole_yr = dex(r, GAS_YR) / math::sqrt(star);
     let snow = SNOW_AU * warm;
-    let inner = (dex(r, INNER_AU) * warm).min(0.5 * snow);
-    let outer = size.max(2.0 * snow);
+    let wide = size.max(2.0 * snow);
+    // A second star takes what lies beyond the room; a small disk runs dry sooner. [A]
+    let outer = wide.min(room.1);
+    let from = room.0.min(outer);
+    let disk = whole * (outer - from) / wide;
+    let gas_yr = whole_yr * math::sqrt(outer / wide);
+    let edge = dex(r, GAS_EDGE_AU) * math::cbrt(star);
+    let edge = edge.max(from);
+    let inner = (dex(r, INNER_AU) * warm).min(0.5 * snow).max(from);
+    if !(inner < 0.9 * outer) {
+        // No room for a disk that gathers.
+        let all = disk * (1.0 + stuff.rock + stuff.ice);
+        return Ok(Formed {
+            planets: Vec::new(),
+            account: Account {
+                disk: all,
+                gone: all,
+                ..Account::default()
+            },
+            thrown: Vec::new(),
+            gas_yr,
+            snow_au: snow,
+        });
+    }
+    // The snow line as far as the disk has one.
+    let frost = snow.clamp(inner, outer);
+    let friction = dex(r, FRICTION);
     // Solids lie as a^-1.5: gas as a^-1, and dust drifts inwards in it.
     let root = |a: f64| math::sqrt(a);
     let rock_all = disk * stuff.rock;
     let rock_per = rock_all / (root(outer) - root(inner));
-    let rock_in = |from: f64, till: f64| rock_per * (root(till) - root(from)).max(0.0);
-    let ice_all = disk * stuff.ice * (1.0 - snow / outer);
+    let rock_in = |a: f64, till: f64| rock_per * (root(till) - root(a)).max(0.0);
+    let ice_all = disk * stuff.ice * (outer - frost.max(from)) / (outer - from);
     let mut account = Account {
         disk: disk + rock_all + disk * stuff.ice,
         ..Account::default()
@@ -344,28 +546,36 @@ pub fn form(
     // Vapour nearer than the snow line.
     account.gone += disk * stuff.ice - ice_all;
     let mut gas = disk;
+    let air = Air {
+        mass: disk,
+        from,
+        outer,
+        life: gas_yr,
+        star,
+        warm,
+        friction,
+    };
 
     // Beyond the snow line.
-    let mut pebble_rock = (1.0 - GATHERED) * rock_in(snow, outer);
+    let mut pebble_rock = (1.0 - GATHERED) * rock_in(frost, outer);
     let mut stopped = false;
     let mut pebble_ice = (1.0 - GATHERED) * ice_all;
-    let mut far_rock = GATHERED * rock_in(snow, outer);
+    let mut far_rock = GATHERED * rock_in(frost, outer);
     let mut far_ice = GATHERED * ice_all;
-    let mut planets: Vec<Made> = Vec::new();
-    let mut first_giant = None;
-    let mut a = snow * r.range_f64(1.2, 1.9);
+    let mut cores: Vec<Core> = Vec::new();
+    let mut a = frost * r.range_f64(1.2, 1.9);
     while a < 0.9 * outer {
         let done = CORE_YR
             * math::powf(a / snow, 1.5)
-            * math::sqrt(DISK.0 * star * SUN_EARTHS / disk)
+            * math::sqrt(DISK.0 * star * SUN_EARTHS / whole)
             * math::sqrt(DiskStuff::SUN.rock / stuff.rock.max(1e-9));
         if done > gas_yr {
             break;
         }
         // The core eats a third of the bodies around it, then pebbles until it stops them.
         let near = 1.0 / 3.0;
-        let share = ((root((1.3 * a).min(outer)) - root((0.77 * a).max(snow)))
-            / (root(outer) - root(snow)))
+        let share = ((root((1.3 * a).min(outer)) - root((0.77 * a).max(frost)))
+            / (root(outer) - root(frost)))
         .clamp(0.0, 1.0);
         let (mut rock, mut ice) = (near * share * far_rock, near * share * far_ice);
         far_rock -= rock;
@@ -381,87 +591,85 @@ pub fn form(
         let core = rock + ice;
         let draws = DRAW_YR * math::powf(core.max(1e-6), -DRAW_POWER);
         let left = gas_yr - done;
-        let air = if draws < left {
+        let drawn = if draws < left {
             GAS_TAKEN * gas * math::powf(1.0 - (done + draws) / gas_yr, 1.5)
         } else {
             0.5 * core * left / draws
         };
-        let air = air.min(0.5 * gas);
-        gas -= air;
-        let mass = core + air;
-        if mass >= LEAST {
-            let giant = air / mass > GAS_PLANET;
-            if first_giant.is_none() && air > core {
-                first_giant = Some(a);
-            }
-            let hours = dex(r, if giant { (11.0, 0.1) } else { (20.0, 0.2) });
-            let own = GIANT_MOONS * mass;
-            let mut moons = Vec::new();
-            if giant && own < 0.1 * pebble_ice {
-                pebble_ice -= own;
-                let radius = super::collision::giant_radius_km(mass * MEARTH_KG);
-                let n = r.range_i64(2, 5);
-                let parts: Vec<f64> = (0..n).map(|_| r.range_f64(0.1, 1.0)).collect();
-                let sum: f64 = parts.iter().sum();
-                let mut d = radius * r.range_f64(5.0, 8.0);
-                for p in parts {
-                    moons.push((own * p / sum, d));
-                    d *= r.range_f64(1.6, 2.4);
-                }
-            }
-            account.moons += moons.iter().map(|m| m.0).sum::<f64>();
-            planets.push(Made {
-                a_au: a,
+        let drawn = drawn.min(0.5 * gas);
+        gas -= drawn;
+        if core + drawn >= LEAST {
+            cores.push(Core {
+                a,
                 e: (0.03 * r.normal()).abs().min(0.12),
-                i_deg: (1.0 * r.normal()).abs().min(4.0),
-                mass_earth: mass,
-                giant,
-                birth: Birth {
-                    core: rock * stuff.core / mass,
-                    water: ice / mass,
-                    gas: air / mass,
-                    nitrogen: ice / mass / EARTH_WATER
-                        * against_sun(stuff, stuff.nitrogen, DiskStuff::SUN.nitrogen),
-                    carbon: ice / mass / EARTH_WATER
-                        * against_sun(stuff, stuff.carbon, DiskStuff::SUN.carbon),
-                    rotation_h: hours,
-                    obliquity_deg: (25.0 * r.normal()).abs().min(180.0),
-                    hits: 0,
-                },
-                moons,
+                metal: rock * stuff.core,
+                stone: rock * (1.0 - stuff.core),
+                ice,
+                air: drawn,
+                hits: 0,
+                done: (done, done + draws.min(left)),
             });
         } else {
             far_rock += rock;
             far_ice += ice;
+            gas += drawn;
         }
         a *= r.range_f64(1.55, 2.3);
     }
 
+    // They sink as long as there is gas; each then has a way behind it.
+    let mut places: Vec<(f64, f64)> = (cores.iter())
+        .map(|c| {
+            let grown = |t: f64| if t < c.done.1 { c.solid() } else { c.mass() };
+            (air.carries(c.a, c.done.0, &grown, edge), c.mass())
+        })
+        .collect();
+    let falls = queue(&mut places, star, edge);
+    let mut ways: Vec<(f64, f64)> = Vec::new();
+    let mut kept = Vec::new();
+    for ((mut c, p), falls) in cores.into_iter().zip(places).zip(falls) {
+        if falls {
+            account.gone += c.mass();
+            continue;
+        }
+        ways.push((p.0, c.a));
+        c.a = p.0;
+        kept.push(c);
+    }
+    let mut cores = kept;
+
     // Pebbles that come over the snow line lose their ice there and feed the embryos.
     let comes = pebble_rock * if stopped { PAST_CORE } else { 1.0 };
     account.left += pebble_rock - comes;
-    let dry = comes + (1.0 - GATHERED) * rock_in(inner, snow);
+    let dry = comes + (1.0 - GATHERED) * rock_in(inner, frost);
 
     // Nearer than the snow line: embryos, each with the rock of its ring.
     let mut bodies: Vec<Body> = Vec::new();
-    let edge = first_giant.map_or(f64::INFINITY, |g| CLEARED.0 * g);
+    let mut thrown: Vec<f64> = Vec::new();
     let mut at = inner;
-    while at < snow {
+    while at < frost {
         let per_area = GATHERED * rock_per / (2.0 * math::TAU * math::powf(at, 1.5));
         let whole = 2.0 * math::TAU * 0.5 * EMBRYO_HILLS * at * at * per_area
             / math::cbrt(3.0 * star * SUN_EARTHS);
         let grown = math::powf(whole, 1.5);
         let next = (at
             + (EMBRYO_HILLS * hill(at, grown, star)).max(0.002 * at) * r.range_f64(0.8, 1.2))
-        .min(snow);
+        .min(frost);
         let mid = 0.5 * (at + next);
         let ring = GATHERED * rock_in(at, next);
-        let stays = if mid > edge {
+        // A gas giant throws out what is near its orbit.
+        let giant = (cores.iter_mut())
+            .find(|c| c.air > c.solid() && (CLEARED.0 * c.a..c.a / CLEARED.0).contains(&mid));
+        let stays = if let Some(g) = giant {
+            g.throws(CLEARED.1 * ring, mid);
             ring * (1.0 - CLEARED.1)
         } else {
             ring
         };
-        account.left += ring - stays;
+        account.thrown += ring - stays;
+        if ring - stays >= LEAST {
+            thrown.push(ring - stays);
+        }
         let mut body = Body {
             a: mid,
             e: 0.0,
@@ -496,45 +704,105 @@ pub fn form(
         b.stone += (1.0 - stuff.core) * more;
     }
     account.gone += dry - fed;
+    // The embryos sink too, light ones slowly.
+    let mut places: Vec<(f64, f64)> = (bodies.iter())
+        .map(|b| {
+            let m = b.mass();
+            (air.carries(b.a, EMBRYO_YR, &|_| m, edge), m)
+        })
+        .collect();
+    let falls = queue(&mut places, star, edge);
+    for (b, p) in bodies.iter_mut().zip(&places) {
+        b.a = p.0;
+    }
+    let mut falls = falls.into_iter();
+    bodies.retain(|b| {
+        let falls = falls.next().unwrap_or(false);
+        account.gone += if falls { b.mass() } else { 0.0 };
+        !falls
+    });
+    // Heavy cores that sank through them: some stay behind, the others are hit or thrown.
+    for (c, way) in cores.iter_mut().zip(&ways) {
+        let mut rest = Vec::with_capacity(bodies.len());
+        for mut b in bodies {
+            let met = (way.0..way.1).contains(&b.a) && c.mass() > MUCH * b.mass();
+            if !met {
+                rest.push(b);
+            } else if r.unit() < LEFT_BEHIND {
+                b.e = b.e.max(0.1);
+                rest.push(b);
+            } else {
+                ends(c, b, star, r, &mut account, &mut thrown);
+            }
+        }
+        bodies = rest;
+    }
+    cores.sort_by(|x, y| x.a.total_cmp(&y.a));
     let apart = (APART.0 + APART.1 * r.normal().clamp(-2.0, 2.0)) * calm;
-    let wall = planets
-        .first()
-        .map(|p| (p.a_au * (1.0 - p.e), p.mass_earth));
+    let crosses = CROSSES * calm;
     loop {
         let shake = SHAKEN * bodies.iter().map(Body::escape_ms).fold(0.0, f64::max);
-        let e = |b: &Body| b.e.max(shake / orbit_ms(b.a, star)).min(0.4);
+        // Distance, eccentricity, mass, is it a core, and its number there: all in order.
+        let mut all: Vec<(f64, f64, f64, bool, usize)> = (bodies.iter().enumerate())
+            .map(|(i, b)| {
+                let e = b.e.max(shake / orbit_ms(b.a, star)).min(0.4);
+                (b.a, e, b.mass(), false, i)
+            })
+            .collect();
+        all.extend(
+            cores
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (c.a, c.e, c.mass(), true, i)),
+        );
+        all.sort_by(|x, y| x.0.total_cmp(&y.0));
         let mut worst: Option<(usize, f64)> = None;
-        for i in 1..bodies.len() {
-            let (x, y) = (&bodies[i - 1], &bodies[i]);
-            let gap = (y.a * (1.0 - e(y)) - x.a * (1.0 + e(x)))
-                / hill(0.5 * (x.a + y.a), x.mass() + y.mass(), star);
-            if gap < apart && worst.is_none_or(|w| gap < w.1) {
-                worst = Some((i, gap));
+        for i in 1..all.len() {
+            let (x, y) = (all[i - 1], all[i]);
+            let gap =
+                (y.0 * (1.0 - y.1) - x.0 * (1.0 + x.1)) / hill(0.5 * (x.0 + y.0), x.2 + y.2, star);
+            let need = if x.3 || y.3 { crosses } else { apart };
+            if gap < need && worst.is_none_or(|w| gap / need < w.1) {
+                worst = Some((i, gap / need));
             }
         }
-        if let Some((i, _)) = worst {
-            let y = bodies.remove(i);
-            let (one, metal, stone) = meet(&bodies[i - 1], &y, star, r)?;
-            account.gone += metal + stone;
-            bodies[i - 1] = one;
-            bodies.sort_by(|x, y| x.a.total_cmp(&y.a));
-            continue;
-        }
-        // The last one must also keep away from the first body beyond the snow line, or is thrown out by it.
-        if let (Some((near, heavy)), Some(b)) = (wall, bodies.last()) {
-            if (near - b.a * (1.0 + b.e)) / hill(0.5 * (near + b.a), heavy + b.mass(), star)
-                < apart.min(8.0)
-            {
-                account.left += b.mass() + b.moon;
-                bodies.pop();
-                continue;
+        let Some((i, _)) = worst else {
+            break;
+        };
+        let (x, y) = (all[i - 1], all[i]);
+        match (x.3, y.3) {
+            (false, false) => {
+                let (x, y) = (x.4.min(y.4), x.4.max(y.4));
+                let other = bodies.remove(y);
+                let (one, metal, stone) = meet(&bodies[x], &other, star, r)?;
+                account.gone += metal + stone;
+                bodies[x] = one;
+            }
+            (true, true) => {
+                let (heavy, light) = if x.2 >= y.2 { (x.4, y.4) } else { (y.4, x.4) };
+                let small = cores.remove(light);
+                let big = &mut cores[if light < heavy { heavy - 1 } else { heavy }];
+                let share = small.mass() / big.mass();
+                if r.unit() < big.throw_chance(small.a, star) {
+                    big.throws(small.mass(), small.a);
+                    big.e = (THREW.0 * math::sqrt(share) * r.range_f64(0.5, 1.5)).min(THREW.1);
+                    account.thrown += small.mass();
+                    thrown.push(small.mass());
+                } else {
+                    big.swallow(small.metal, small.stone, small.ice, small.air, small.a);
+                }
+            }
+            _ => {
+                let (b, c) = if x.3 { (y.4, x.4) } else { (x.4, y.4) };
+                let b = bodies.remove(b);
+                ends(&mut cores[c], b, star, r, &mut account, &mut thrown);
             }
         }
-        break;
     }
 
     // What the giants throw inwards.
-    let thrown = far_ice * if first_giant.is_some() { 1.0 } else { 0.5 };
+    let giants = cores.iter().any(|c| c.air > c.solid() && c.a > 0.5 * snow);
+    let falls = far_ice * if giants { 1.0 } else { 0.5 };
     let mut rest_ice = far_ice;
     let mut inside: Vec<Made> = Vec::new();
     for mut b in bodies {
@@ -552,7 +820,7 @@ pub fn form(
         let escape = 2.0 * G_SI * rock * MEARTH_KG / radius;
         let target =
             math::powi(radius / 6.371e6, 2) * (1.0 + escape / 4.0e8) / (1.0 + 1.251e8 / 4.0e8);
-        let caught = (dex(r, CAUGHT) * target / b.a * thrown).min(0.1 * rest_ice);
+        let caught = (dex(r, CAUGHT) * target / b.a * falls).min(0.1 * rest_ice);
         rest_ice -= caught;
         let bound = BOUND_WATER * rock * (stuff.ice / stuff.rock)
             / (DiskStuff::SUN.ice / DiskStuff::SUN.rock);
@@ -590,11 +858,60 @@ pub fn form(
             moons,
         });
     }
-    inside.append(&mut planets);
+    for mut c in cores {
+        // The light of the young star lifts a thin air off, as far as it has the strength for its weight.
+        let (m, rad) = (c.mass() * MEARTH_KG, c.radius_m());
+        let d = c.a * AU_M;
+        let caught =
+            light * L_SUN * XUV_SATURATED_RATIO * HARD_YR * YEAR_S * rad * rad / (4.0 * d * d);
+        let off = (LIFTS * caught * rad / (G_SI * m) / MEARTH_KG).min(c.air);
+        c.air -= off;
+        account.gone += off;
+        let mass = c.mass();
+        let giant = c.air / mass > GAS_PLANET;
+        let hours = dex(r, if giant { (11.0, 0.1) } else { (20.0, 0.2) });
+        let own = GIANT_MOONS * mass;
+        let mut moons = Vec::new();
+        // A giant near its star cannot hold them.
+        if giant && c.a > 0.5 * snow && own < 0.1 * pebble_ice {
+            pebble_ice -= own;
+            let radius = giant_radius_km(mass * MEARTH_KG);
+            let n = r.range_i64(2, 5);
+            let parts: Vec<f64> = (0..n).map(|_| r.range_f64(0.1, 1.0)).collect();
+            let sum: f64 = parts.iter().sum();
+            let mut d = radius * r.range_f64(5.0, 8.0);
+            for p in parts {
+                moons.push((own * p / sum, d));
+                d *= r.range_f64(1.6, 2.4);
+            }
+        }
+        account.moons += moons.iter().map(|m| m.0).sum::<f64>();
+        inside.push(Made {
+            a_au: c.a,
+            e: c.e,
+            i_deg: (1.0 * r.normal()).abs().min(4.0),
+            mass_earth: mass,
+            giant,
+            birth: Birth {
+                core: c.metal / mass,
+                water: c.ice / mass,
+                gas: c.air / mass,
+                nitrogen: c.ice / mass / EARTH_WATER
+                    * against_sun(stuff, stuff.nitrogen, DiskStuff::SUN.nitrogen),
+                carbon: c.ice / mass / EARTH_WATER
+                    * against_sun(stuff, stuff.carbon, DiskStuff::SUN.carbon),
+                rotation_h: hours,
+                obliquity_deg: (25.0 * r.normal()).abs().min(180.0),
+                hits: c.hits,
+            },
+            moons,
+        });
+    }
+    inside.sort_by(|x, y| x.a_au.total_cmp(&y.a_au));
     account.planets = inside.iter().map(|p| p.mass_earth).sum();
     account.left += far_rock + rest_ice;
     account.gone += pebble_ice + gas;
-    let told = account.planets + account.moons + account.left + account.gone;
+    let told = account.planets + account.moons + account.left + account.thrown + account.gone;
     // Also refuses a sum that is no number.
     let holds = (told / account.disk - 1.0).abs() <= HOLDS;
     if !holds {
@@ -605,9 +922,29 @@ pub fn form(
     Ok(Formed {
         planets: inside,
         account,
+        thrown,
         gas_yr,
         snow_au: snow,
     })
+}
+
+/// An embryo that came near a core falls on it or is thrown out for good.
+fn ends(
+    c: &mut Core,
+    b: Body,
+    star: f64,
+    r: &mut SeqRng,
+    account: &mut Account,
+    thrown: &mut Vec<f64>,
+) {
+    let all = b.mass() + b.moon;
+    if r.unit() < c.throw_chance(b.a, star) {
+        c.throws(all, b.a);
+        account.thrown += all;
+        thrown.push(all);
+    } else {
+        c.swallow(b.metal, b.stone + b.moon, 0.0, 0.0, b.a);
+    }
 }
 
 /// How much of an element the ice of this disk brings, against the disk of the Sun.
@@ -625,8 +962,35 @@ mod tests {
     fn a_disk_like_that_of_the_sun_gives_planets_and_loses_nothing() {
         for seed in 0..200u64 {
             let mut r = Stream::root(WorldSeed(seed)).seq();
-            let f = form(1.0, 0.9, 4.6e9, &DiskStuff::SUN, 1.0, &mut r).unwrap();
+            let f = form(1.0, 0.9, 4.6e9, &DiskStuff::SUN, ALONE, 1.0, &mut r).unwrap();
             assert!(f.planets.windows(2).all(|w| w[0].a_au < w[1].a_au));
         }
+    }
+
+    #[test]
+    fn a_second_star_bounds_the_planets_and_what_is_thrown_out_is_counted() {
+        let mut thrown = 0.0;
+        for seed in 0..100u64 {
+            let mut r = Stream::root(WorldSeed(seed)).seq();
+            let room = (0.0, 2.0);
+            let f = form(1.0, 0.9, 4.6e9, &DiskStuff::SUN, room, 1.0, &mut r).unwrap();
+            assert!(f.planets.iter().all(|p| p.a_au < room.1));
+            let mut r = Stream::root(WorldSeed(seed)).seq();
+            let f = form(1.0, 0.9, 4.6e9, &DiskStuff::SUN, ALONE, 1.0, &mut r).unwrap();
+            assert!(f.thrown.iter().sum::<f64>() <= f.account.thrown * (1.0 + 1e-9));
+            thrown += f.account.thrown;
+        }
+        assert!(thrown > 0.0);
+    }
+
+    #[test]
+    fn bodies_in_the_gas_queue_at_its_edge_in_step() {
+        let mut at = [(0.01, 5.0), (0.02, 5.0), (0.9, 5.0)];
+        assert!(queue(&mut at, 1.0, 0.06).iter().all(|f| !f));
+        assert_eq!(at[0].0, 0.06);
+        assert!(at[1].0 / at[0].0 >= in_step(10.0, 1.0) && at[2].0 == 0.9);
+        let mut at = [(0.06, 1.0), (0.06, 300.0)];
+        assert_eq!(queue(&mut at, 1.0, 0.06), [true, false]);
+        assert_eq!(at[1].0, 0.06);
     }
 }

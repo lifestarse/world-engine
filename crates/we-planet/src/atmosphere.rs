@@ -133,6 +133,10 @@ pub struct Solution {
     pub state: WaterState,
 }
 
+/// Rock without a cover weathers at such a part of the speed it has under the plants of the Earth, whose roots hold water
+/// and sour the ground (Berner & Kothavala 2001: a quarter).
+const BARE: f64 = 0.25;
+
 /// Inputs of the climate solve that do not change between solves.
 #[derive(Copy, Clone, Debug)]
 pub struct Inventory {
@@ -142,17 +146,59 @@ pub struct Inventory {
     pub p_ocean: f64,
     pub v_out: f64,
     pub tectonics: bool,
+    /// Land against all ground.
+    pub land: f64,
+    /// The cover of the land by what it lives on ([`dawn::fed_and_lit`]); 0 = bare.
+    pub cover: f64,
 }
 
 impl Inventory {
-    /// Carbonate-silicate thermostat [ATTR: Walker, Hays & Kasting 1981; beta 0.3, 13.7 K e-fold].
+    /// \[NEW\] Speed at which the rock of the land weathers for the life on it, the Earth of today = 1. The cover works
+    /// as much as it grows, so in the cold it hardly works at all and cannot freeze the planet by itself.
+    fn weathers(&self, t: f64) -> f64 {
+        if self.cover <= 0.0 {
+            return BARE;
+        }
+        BARE + (1.0 - BARE) * (self.cover * dawn::warm_and_wet(t, self.land)).min(1.5)
+    }
+
+    /// Carbonate-silicate thermostat [ATTR: Walker, Hays & Kasting 1981; beta 0.3, 13.7 K e-fold]: volcanoes give, the
+    /// weathering of the land takes. Without plates no fresh rock comes up, and plants have nothing to speed.
     pub fn wet_co2(&self, t: f64) -> f64 {
         if self.tectonics {
-            let reg = 2.8e-4 * powf(self.v_out, 1.0 / 0.3) * math::exp(-(t - 288.0) / (0.3 * 13.7));
+            let left = self.v_out / self.weathers(t);
+            let reg = 2.8e-4 * powf(left, 1.0 / 0.3) * math::exp(-(t - 288.0) / (0.3 * 13.7));
             self.co2_inv.min(reg).min(co2_cap(t))
         } else {
             (0.02 * self.co2_inv).min(co2_cap(t))
         }
+    }
+
+    /// \[NEW\] The climate under a cover, and the cover that holds. One that would freeze the sea it lives by dies back
+    /// until the sea stays open; bare ground is the least of it.
+    pub fn solve_covered(mut self, p_bg: f64, ch4: f64, fine: Fine) -> (Solution, Inventory) {
+        let full = self.solve(p_bg, ch4, fine);
+        if full.state == WaterState::Liquid || self.cover <= 0.0 {
+            return (full, self);
+        }
+        let most = self.cover;
+        self.cover = 0.0;
+        let mut kept = (self.solve(p_bg, ch4, fine), self);
+        if kept.0.state != WaterState::Liquid {
+            return kept;
+        }
+        let (mut lo, mut hi) = (0.0, most);
+        for _ in 0..8 {
+            self.cover = 0.5 * (lo + hi);
+            let sol = self.solve(p_bg, ch4, fine);
+            if sol.state == WaterState::Liquid {
+                lo = self.cover;
+                kept = (sol, self);
+            } else {
+                hi = self.cover;
+            }
+        }
+        kept
     }
 
     /// Solve the surface climate for a background pressure and methane.
@@ -268,27 +314,40 @@ pub fn make_atmosphere(
     // The star brightens as in `we_astro::stars::stage_light`; the ground cools as its elements decay.
     let light = |t: f64| 1.0 / (1.0 + 0.4 * (1.0 - t / star.main_sequence_gyr / 0.457));
     let heat = |t: f64| inner.heat_flow_w_m2 * decay_factor(t) / decay_factor(age);
-    // The planet at an age, Gyr; the snapshot is one of them.
-    let then = |t: f64| Inventory {
-        s: body.flux_earth * light(t) / light(age),
-        age: t,
-        co2_inv: 60.0 * fc * g_rel * g_rel * retained(t), // bar if fully outgassed
-        p_ocean: water * retained(t),                     // bar of water column
-        v_out: clamp(heat(t) / 0.087, 0.2, 5.0),
-        tectonics: inner.plate_tectonics,
+    let useful = dawn::usable_light(star.teff_k);
+    // The planet at an age, Gyr, with a cover on its land or without; the snapshot is one of them.
+    let then = |t: f64, covered: bool| {
+        let s = body.flux_earth * light(t) / light(age);
+        let p_ocean = water * retained(t); // bar of water column
+        let depth_m = p_ocean * 1.0e5 / (1000.0 * body.gravity_ms2);
+        let v_out = clamp(heat(t) / 0.087, 0.2, 5.0);
+        Inventory {
+            s,
+            age: t,
+            co2_inv: 60.0 * fc * g_rel * g_rel * retained(t), // bar if fully outgassed
+            p_ocean,
+            v_out,
+            tectonics: inner.plate_tectonics,
+            land: dawn::land_from_depth(depth_m, body.gravity_ms2),
+            cover: if covered {
+                dawn::fed_and_lit(v_out, inner.plate_tectonics, s * useful)
+            } else {
+                0.0
+            },
+        }
     };
     let (p_n2, p_ar, retain) = (nitrogen(age), argon(age), retained(age));
-    let inv = then(age);
+    let inv = then(age, false);
     let bg = p_n2 + p_ar;
     let first = inv.solve(bg, 0.0, EXACT);
-    let useful = dawn::usable_light(star.teff_k);
-    let scene = |t: f64| {
-        let inv = then(t);
+    let scene = |t: f64, covered: bool| {
         // The last of them is the snapshot itself.
-        let sol = if t >= age - 1.0e-9 {
-            first
+        let last = t >= age - 1.0e-9;
+        let (sol, inv) = if last && !covered {
+            (first, inv)
         } else {
-            inv.solve(nitrogen(t) + argon(t), 0.0, ROUGH)
+            let fine = if last { EXACT } else { ROUGH };
+            then(t, covered).solve_covered(nitrogen(t) + argon(t), 0.0, fine)
         };
         let icy = body.water_fraction > 0.05;
         let (sea, floor) = dawn::where_liquid(
@@ -299,14 +358,14 @@ pub fn make_atmosphere(
             heat(t),
             icy,
         );
-        let depth_m = inv.p_ocean * 1.0e5 / (1000.0 * body.gravity_ms2);
         Scene {
             sea,
             t_k: sol.t,
             heat: heat(t) / 0.087,
             floor,
             light: inv.s * useful,
-            land: dawn::land_from_depth(depth_m, body.gravity_ms2),
+            land: inv.land,
+            green: inv.cover * dawn::warm_and_wet(sol.t, inv.land),
             area: body.area_km2 / 5.101e8,
             tectonics: inner.plate_tectonics,
             carbon_bar: inv.co2_inv,
@@ -317,8 +376,11 @@ pub fn make_atmosphere(
     } else {
         dawn::tell(luck, age, ov.photosynthesis != Some(false), &scene)
     };
+    let covered = dawn.at(Step::LandCover).is_some();
     let mut fin = if dawn.o2_bar > 0.0 || dawn.ch4_bar > 0.0 {
-        inv.solve(bg + dawn.o2_bar, dawn.ch4_bar, EXACT)
+        then(age, covered)
+            .solve_covered(bg + dawn.o2_bar, dawn.ch4_bar, EXACT)
+            .0
     } else {
         first
     };

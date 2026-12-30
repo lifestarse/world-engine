@@ -15,9 +15,9 @@ use we_core::rng::{Domain, Stream};
 
 /// Life identity of a planet.
 pub const LIFE_WORLD_DOMAIN: Domain = Domain("cosmos.life.world");
-/// Do minds arise on a world and in an epoch.
+/// When kinds are replaced and when the great dyings fall.
 pub const LIFE_MIND_DOMAIN: Domain = Domain("cosmos.life.mind");
-/// How many sapient species an epoch has.
+/// How many sapient species a world feeds at once.
 pub const LIFE_COUNT_DOMAIN: Domain = Domain("cosmos.life.count");
 /// Which body plan a slot gets.
 pub const LIFE_PLAN_DOMAIN: Domain = Domain("cosmos.life.plan");
@@ -33,12 +33,19 @@ pub const SPECIES_ID_DOMAIN: Domain = Domain("cosmos.life.species_id");
 pub const YOUNG_BODY_DOMAIN: Domain = Domain("cosmos.life.young_body");
 
 /// Length of a biological epoch, world years: the set of sapient species of a planet is constant
-/// inside one epoch (s03 3.26: 20 000 * 100).
+/// inside one epoch. It is the time in which one kind parts into two (Hedges et al. 2015: about 2 million years).
 pub const BIO_EPOCH_YEARS: f64 = 2.0e6;
-/// Share of living planets where sapience ever arises.
-pub const MIND_WORLDS: f64 = 0.62;
-/// Share of epochs of such a planet that have sapient species.
-pub const MIND_EPOCH: f64 = 0.68;
+/// \[A\] Mean time a kind lasts, years: between beasts (1 to 2.5 million) and animals of all sorts (5 to 10 million).
+const KIND_LASTS_YEARS: f64 = 4.0e6;
+/// Epochs between two great dyings on the mean: 100 million years, as the five of the Earth in 500 million.
+const DYING_EPOCHS: i64 = 50;
+/// \[A\] Epochs until the places emptied by a great dying are filled again: 10 million years.
+const REFILL_EPOCHS: i64 = 5;
+/// \[A\] Sapient species that the growth of the Earth feeds at once, on the mean, and the most there ever are.
+const MINDS_AT_ONCE: f64 = 2.0;
+pub const MINDS_MOST: u32 = 3;
+/// Kinds grow with their food and land by this power (Rosenzweig 1995: 0.15 to 0.35).
+const KINDS_POWER: f64 = 0.25;
 
 /// Id of the template (human) species. Generated ids never collide with it.
 pub const HUMAN_ID: SpeciesId = we_contracts::keys::HUMAN_SPECIES;
@@ -56,19 +63,64 @@ pub fn world_of(r: &PlanetRef) -> u64 {
     Stream::root(r.seed).domain(LIFE_WORLD_DOMAIN).u64(r.path)
 }
 
-/// Number of sapient species of a planet in an epoch (no planet needed): P(1) = 0.66,
-/// P(2) = 0.24, P(3) = 0.10 on the 0.62 * 0.68 of world-epochs that have minds at all.
-pub fn minds(r: &PlanetRef, epoch: i64) -> u32 {
-    let world = world_of(r);
-    let m = Stream::root(r.seed).domain(LIFE_MIND_DOMAIN).sub(world);
-    if m.unit("world") >= MIND_WORLDS || m.unit(("epoch", epoch)) >= MIND_EPOCH {
+/// The draws for the kinds of a world in time.
+fn turns_of(r: &PlanetRef) -> Stream {
+    Stream::root(r.seed)
+        .domain(LIFE_MIND_DOMAIN)
+        .sub(world_of(r))
+}
+
+/// \[NEW\] The epoch of the last great dying of a world, this epoch or before.
+fn last_dying(m: Stream, epoch: i64) -> i64 {
+    let of = |age: i64| age * DYING_EPOCHS + m.below(("dying", age), DYING_EPOCHS as u64) as i64;
+    let age = epoch.div_euclid(DYING_EPOCHS);
+    Some(of(age))
+        .filter(|d| *d <= epoch)
+        .unwrap_or_else(|| of(age - 1))
+}
+
+/// \[NEW\] The epoch from which the kinds of a world have sprung from each other: its last great dying, or when the places it
+/// emptied were filled again. No kind is older.
+pub fn line_epoch(r: &PlanetRef, epoch: i64) -> i64 {
+    let dying = last_dying(turns_of(r), epoch);
+    Some(dying + REFILL_EPOCHS)
+        .filter(|full| *full <= epoch)
+        .unwrap_or(dying)
+}
+
+/// \[NEW\] The epoch in which the sapient species arose that holds the place `slot` of a world in an epoch. With the slot it
+/// names the species for as long as it lasts. It asks for the address alone, so it does not know whether the world has minds:
+/// that is [`mind_kind`].
+pub fn kind_epoch(r: &PlanetRef, epoch: i64, slot: u32) -> i64 {
+    let (turns, oldest) = (turns_of(r), line_epoch(r, epoch));
+    (oldest..=epoch)
+        .rev()
+        .find(|e| turns.chance(("new", slot, *e), BIO_EPOCH_YEARS / KIND_LASTS_YEARS))
+        .unwrap_or(oldest)
+}
+
+/// \[NEW\] The one rule for who thinks on a world and when. Minds begin in the year the history of its life gives
+/// (`crate::habitat`), `minds_from`; from then on every place for them is held by one kind after another, but for the time after
+/// a great dying, until it is filled again. Some = the epoch that names the kind ([`kind_epoch`]).
+pub fn mind_kind(r: &PlanetRef, minds_from: f64, epoch: i64, slot: u32) -> Option<i64> {
+    let first = epoch_of(minds_from);
+    let dying = last_dying(turns_of(r), epoch);
+    let emptied = dying > first && epoch < dying + REFILL_EPOCHS;
+    (epoch >= first && !emptied).then(|| kind_epoch(r, epoch, slot))
+}
+
+/// \[NEW\] For how many sapient species there is room at once: more where more grows. How evenly they share it is the chance
+/// of the world. 0 = nothing grows.
+pub fn mind_places(c: &PlanetConditions) -> u32 {
+    let food = c.growth_kg_yr / we_planet::dawn::EARTH_GROWTH_KG;
+    if !(food > 0.0) {
         return 0;
     }
-    let roll = Stream::root(r.seed)
+    let lot = Stream::root(c.planet.seed)
         .domain(LIFE_COUNT_DOMAIN)
-        .sub(world)
-        .unit(epoch);
-    1 + u32::from(roll < 0.34) + u32::from(roll < 0.1)
+        .unit(world_of(&c.planet));
+    let n = MINDS_AT_ONCE * math::powf(food, KINDS_POWER) * (0.5 + lot);
+    (n as u32).clamp(1, MINDS_MOST)
 }
 
 /// Planet conditions re-expressed for species biology (Python card_of).
@@ -157,10 +209,18 @@ pub fn profile_habitat(h: Habitat) -> ProfileHabitat {
     }
 }
 
+/// Freezing point of sea water, C.
+const SEA_FREEZES_C: f64 = -1.9;
+
 /// Does the plan fit the card (gravity, temperature, water, air, light).
 pub fn plan_fits(row: &PlanRow, card: &BioCard) -> bool {
+    // Under its ice a sea is no colder than its freezing point, however cold the air.
+    let t_c = match row.is_aquatic() {
+        true => card.temperature_c.max(SEA_FREEZES_C),
+        false => card.temperature_c,
+    };
     if !(row.gravity.0..=row.gravity.1).contains(&card.gravity)
-        || !(row.temp_c.0..=row.temp_c.1).contains(&card.temperature_c)
+        || !(row.temp_c.0..=row.temp_c.1).contains(&t_c)
     {
         return false;
     }
@@ -656,6 +716,8 @@ pub(crate) mod tests {
             year_days: 365.25,
             has_life: true,
             land_plants: true,
+            growth_kg_yr: we_planet::dawn::EARTH_GROWTH_KG,
+            land_growth_kg_yr: 0.55 * we_planet::dawn::EARTH_GROWTH_KG,
             biosphere_from: Some(CosmicYear(1.0e9)),
             minds_from: Some(CosmicYear(4.0e9)),
             life_until: Some(CosmicYear(9.0e9)),
@@ -678,19 +740,53 @@ pub(crate) mod tests {
         assert_eq!(epoch_of(1_999_999.0), 0);
         assert_eq!(epoch_of(2.0e6), 1);
         assert_eq!(epoch_of(-1.0), -1);
-        let mut counts = [0u32; 4];
-        for i in 0..4000 {
-            let c = earthlike(3, i);
-            let n = minds(&c.planet, i % 7);
-            assert_eq!(n, minds(&c.planet, i % 7));
-            counts[n as usize] += 1;
+        // Room for one or two at the growth of the Earth, for three only where more grows, for none without growth.
+        let places = |i: i64, food: f64| {
+            let mut c = earthlike(3, i);
+            c.growth_kg_yr *= food;
+            mind_places(&c)
+        };
+        assert!((0..400).all(|i| (1..=2).contains(&places(i, 1.0)) && places(i, 0.0) == 0));
+        assert!((0..400).all(|i| places(i, 1.0e-3) == 1));
+        assert!((0..400).any(|i| places(i, 3.0) == MINDS_MOST));
+    }
+
+    #[test]
+    fn kinds_follow_each_other_and_great_dyings_empty_their_places() {
+        let from = 4.0e9;
+        let first = epoch_of(from);
+        let (mut with, mut stays, mut all) = (0, 0, 0);
+        for i in 0..40 {
+            let r = earthlike(3, i).planet;
+            assert_eq!(
+                mind_kind(&r, from, first - 1, 0),
+                None,
+                "before the first minds"
+            );
+            assert!(
+                mind_kind(&r, from, first, 0).is_some(),
+                "the first minds are there"
+            );
+            for e in first..first + 500 {
+                all += 1;
+                let Some(k) = mind_kind(&r, from, e, 0) else {
+                    // The places of a world are emptied together.
+                    assert_eq!(mind_kind(&r, from, e, 1), None);
+                    continue;
+                };
+                with += 1;
+                assert!(k <= e && k == kind_epoch(&r, e, 0));
+                stays += i32::from(mind_kind(&r, from, e + 1, 0) == Some(k));
+            }
         }
-        let with = 4000 - counts[0];
-        // 0.62 * 0.68 = 0.42 of world-epochs have minds.
-        assert!((1450..1900).contains(&with), "{counts:?}");
+        // Ten million years of a hundred are empty; of the kinds of an epoch about half live into the next.
         assert!(
-            counts[1] > counts[2] && counts[2] > counts[3] && counts[3] > 0,
-            "{counts:?}"
+            (0.86..0.94).contains(&(f64::from(with) / f64::from(all))),
+            "{with} of {all}"
+        );
+        assert!(
+            (0.43..0.55).contains(&(f64::from(stays) / f64::from(with))),
+            "{stays} of {with}"
         );
     }
 

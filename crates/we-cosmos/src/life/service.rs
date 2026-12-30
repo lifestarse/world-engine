@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, MutexGuard};
 use we_contracts::error::{PortError, PortResult};
 use we_contracts::fight::SpeciesCard;
-use we_contracts::genesis::GenesisSpec;
+use we_contracts::genesis::{can_use_fire, GenesisSpec, TechTier};
 use we_contracts::keys::SpeciesId;
 use we_contracts::ports::Life;
 use we_contracts::scales::Sex;
@@ -195,24 +195,27 @@ impl LifeService {
         self.placement.id()
     }
 
+    /// The first of these places whose kind is the template. It keeps the place as long as any kind does.
     fn template_slot(&self, r: &PlanetRef, epoch: i64, count: u32) -> Option<u32> {
         if self.config.human_share <= 0.0 {
             return None;
         }
         (0..count).find(|s| {
+            let kind = kind_epoch(r, epoch, *s);
             self.placement
-                .places(r.seed, r, epoch, *s, self.config.human_share)
+                .places(r.seed, r, kind, *s, self.config.human_share)
         })
     }
 
     /// False guarantees that no biosphere of the planet in that year's epoch holds the template
-    /// (a cheap pre-filter before generating the planet). The ref is trusted; the port checks it.
+    /// (a cheap pre-filter before generating the planet: it asks for the most kinds a planet can feed, and not whether
+    /// it has minds at all, which only the history of its life tells). The ref is trusted; the port checks it.
     pub fn may_have_humans(&self, r: &PlanetRef, year: f64) -> bool {
         if !year.is_finite() {
             return false;
         }
         let epoch = epoch_of(year);
-        self.template_slot(r, epoch, minds(r, epoch)).is_some()
+        self.template_slot(r, epoch, MINDS_MOST).is_some()
     }
 
     /// Build the species of an epoch (memoized on the conditions and the epoch). The planet's
@@ -239,10 +242,12 @@ impl LifeService {
         force_one: bool,
     ) -> Option<BiosphereBuild> {
         let r = &c.planet;
-        let count = if force_one {
-            minds(r, epoch).max(1)
-        } else {
-            minds(r, epoch)
+        let live = c
+            .minds_from
+            .is_some_and(|from| mind_kind(r, from.0, epoch, 0).is_some());
+        let count = match live {
+            true => mind_places(c),
+            false => u32::from(force_one),
         };
         if count == 0 {
             return None;
@@ -254,55 +259,58 @@ impl LifeService {
         } else {
             None
         };
+        // Who thinks on land lives off what grows on land, who thinks in the water off the rest.
+        let food = |aquatic: bool| {
+            if aquatic {
+                c.growth_kg_yr - c.land_growth_kg_yr
+            } else {
+                c.land_growth_kg_yr
+            }
+        };
         let fits: Vec<&PlanRow> = PLANS
             .iter()
-            .filter(|p| plan_can_live(p, &card, c))
+            .filter(|p| food(p.is_aquatic()) > 0.0 && plan_can_live(p, &card, c))
             .collect();
-        let ocean = card.water >= OCEAN;
-        let mut used: Vec<BodyPlan> = Vec::new();
+        let on_land = fits.iter().any(|p| !p.is_aquatic());
+        // Each place has its own body plans for good, so a new kind in one place does not change its neighbours.
+        let by_lot = Stream::root(r.seed).domain(LIFE_PLAN_DOMAIN).sub(world);
         let mut species: Vec<Arc<Species>> = Vec::new();
         let mut weights: Vec<f64> = Vec::new();
         for slot in 0..count {
             if Some(slot) == slot_h {
                 species.push(Arc::new(human()));
-                weights.push(c.land_fraction);
-                used.push(BodyPlan::Upright);
+                weights.push(food(false));
                 continue;
             }
-            // The first species of a land world is not aquatic; prefer distinct body plans.
-            let base: Vec<&PlanRow> = if species.is_empty() && !ocean {
-                fits.iter().copied().filter(|p| !p.is_aquatic()).collect()
-            } else {
-                fits.clone()
-            };
-            let fresh: Vec<&PlanRow> = base
+            let kind = kind_epoch(r, epoch, slot);
+            // The first species is not aquatic where the land feeds one; the others are of other plans.
+            let mut pool: Vec<&PlanRow> = fits
                 .iter()
                 .copied()
-                .filter(|p| !used.contains(&p.plan))
+                .filter(|p| slot > 0 || !on_land || !p.is_aquatic())
                 .collect();
-            let pool = if fresh.is_empty() { base } else { fresh };
-            let pick = Stream::root(r.seed)
-                .domain(LIFE_PLAN_DOMAIN)
-                .sub((world, epoch, slot));
+            pool.sort_by_key(|p| (by_lot.u64(p.plan as u64), p.plan));
+            let own: Vec<&PlanRow> = pool
+                .iter()
+                .copied()
+                .filter(|p| {
+                    by_lot.below(("place", p.plan as u64), u64::from(count)) == u64::from(slot)
+                })
+                .collect();
+            let pool = if own.is_empty() { pool } else { own };
+            // Kinds spring from each other and keep the plan; after a great dying others take the place.
+            let pick = by_lot.sub((line_epoch(r, epoch), slot));
             let Some(row) = pool
                 .into_iter()
                 .min_by_key(|p| (pick.u64(p.plan as u64), p.plan))
             else {
                 continue;
             };
-            used.push(row.plan);
-            let sp = make_species(r.seed, world, epoch, slot, row, &card, c.hydrothermal_vents);
-            weights.push(
-                sp.abundance
-                    * if row.is_aquatic() {
-                        c.sea_fraction
-                    } else {
-                        c.land_fraction
-                    },
-            );
+            let sp = make_species(r.seed, world, kind, slot, row, &card, c.hydrothermal_vents);
+            weights.push(sp.abundance * food(row.is_aquatic()));
             species.push(Arc::new(sp));
         }
-        // A species with no room at all (zero land or sea) is not part of the biosphere.
+        // A species without food is not part of the biosphere.
         let keep: Vec<usize> = (0..species.len()).filter(|i| weights[*i] > 0.0).collect();
         let species: Vec<Arc<Species>> = keep.iter().map(|i| species[*i].clone()).collect();
         let weights: Vec<f64> = keep.iter().map(|i| weights[*i]).collect();
@@ -364,12 +372,13 @@ impl LifeService {
 
     /// [NEW] The biosphere a genesis starts from (DECISIONS.md: no canon, "species None = the lead
     /// sapient species of the biosphere"). The natives are the natural biosphere of the year or,
-    /// when it has none, the species a planet with minds in its time would grow if this epoch had them.
+    /// when a great dying has emptied the places for it, the species that would hold the first of them.
     /// * The template is requested (by id or by the Earth preset): the natural biosphere when it
     ///   holds the template, else the template alone, whatever the planet.
     /// * Another species is requested: the natives, which must hold it (`MissingSpecies`).
     /// * No request: the natural biosphere, else the founder biosphere, else the natives; a planet
-    ///   that has none of them is `FounderUnfit`.
+    ///   that has none of them is `FounderUnfit`. A time of metal is asked of natives of whom one can
+    ///   have fire; where none can, founders come.
     ///
     /// A non-finite year and invalid conditions are errors.
     pub fn genesis_biosphere(
@@ -401,6 +410,9 @@ impl LifeService {
                 genesis: true,
             })
         };
+        let air = c.sea_level();
+        let fires =
+            |p: &SpeciesProfile| can_use_fire(p.fire, p.habitat, air.o2_bar, air.pressure_bar);
         match (wanted, natural) {
             (Some(HUMAN_ID), natural) => Ok(natural
                 .filter(|b| b.species(HUMAN_ID).is_some())
@@ -409,7 +421,13 @@ impl LifeService {
                 .or_else(grown)
                 .filter(|b| b.species(id).is_some())
                 .ok_or(CosmosError::MissingSpecies(id)),
-            (None, Some(b)) => Ok(b),
+            (None, Some(b))
+                if spec.tech == TechTier::Neolithic || b.species.iter().any(|p| fires(p)) =>
+            {
+                Ok(b)
+            }
+            // The world is asked for at a time of metal, and no native can have come to it.
+            (None, Some(b)) => Ok(self.founder_biosphere(c, year).unwrap_or(b)),
             (None, None) => self
                 .founder_biosphere(c, year)
                 .or_else(|unfit| grown().ok_or(unfit)),
@@ -1052,7 +1070,7 @@ mod tests {
                     humans += u32::from(h);
                     assert!(!h || may, "a template implies may_have_humans");
                 } else {
-                    assert!(!may || minds(&c.planet, epoch_of(year)) > 0);
+                    assert_eq!(mind_kind(&c.planet, 4.0e9, epoch_of(year), 0), None);
                 }
             }
         }
@@ -1162,6 +1180,8 @@ mod tests {
         PlanetConditions {
             has_life: false,
             land_plants: false,
+            growth_kg_yr: 0.0,
+            land_growth_kg_yr: 0.0,
             biosphere_from: None,
             minds_from: None,
             life_until: None,
@@ -1191,7 +1211,7 @@ mod tests {
                     "{port:?}"
                 );
             }
-            // A native is found whether or not the epoch has minds of its own, also on a planet
+            // A native is found also in an epoch after a great dying, which has none of its own, and on a planet
             // that suits the template.
             let there = s.biosphere(&c, Y);
             *(if there.is_some() {

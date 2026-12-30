@@ -350,7 +350,7 @@ impl SimConfig {
             lifespan_y: sp.lifespan_y.max(2.0),
             maturity_y: sp.maturity_y.clamp(0.5, sp.lifespan_y.max(2.0) - 0.5),
             comm: comm_factor(sp.communication),
-            fire: sp.fire_possible(s.o2_bar),
+            fire: sp.fire_possible(s.o2_bar, s.pressure_bar),
             radius_km: s.radius_km,
             pos: geo.sites.iter().map(|x| s.xyz[x.cell as usize]).collect(),
             res: geo

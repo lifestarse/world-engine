@@ -569,26 +569,37 @@ fn solo_sides_form_nothing_and_fillers_walk_around_obstacles() {
     );
 }
 
-pub(super) fn fauna_rows() -> Vec<we_body::animals::EcologyRow> {
-    use we_body::animals::{EcologyRow, Medium};
-    vec![
-        EcologyRow {
-            name: "deer".into(),
-            density_km2: 5.0,
-            lifespan_y: 15.0,
-            speed_m_s: 15.0,
-            medium: Medium::Land,
-            diet: vec!["grass".into()],
-        },
-        EcologyRow {
-            name: "wolf".into(),
-            density_km2: 0.02,
-            lifespan_y: 10.0,
-            speed_m_s: 16.0,
-            medium: Medium::Land,
-            diet: vec!["deer".into()],
-        },
-    ]
+/// A kind of animal for the tests, which lives in any country.
+pub(super) fn fauna_row(
+    kg: f64,
+    speed_m_min: f64,
+    medium: we_body::animals::Medium,
+    eats: &str,
+) -> we_contracts::animals::AnimalRow {
+    we_contracts::animals::AnimalRow {
+        kg,
+        warm: medium != we_body::animals::Medium::Water,
+        lifespan_y: 10.0,
+        speed_m_min,
+        medium,
+        t_c: (-50.0, 50.0),
+        rain_mm: 0.0,
+        stomach: 0.1,
+        eats: std::collections::BTreeMap::from([(eats.to_string(), 0.1)]),
+    }
+}
+
+pub(super) fn fauna_rows() -> we_body::animals::Kinds {
+    use we_body::animals::Medium::Land;
+    we_body::animals::Kinds::from([
+        ("deer".into(), fauna_row(50.0, 900.0, Land, "plants")),
+        ("wolf".into(), fauna_row(30.0, 960.0, Land, "deer")),
+    ])
+}
+
+/// The country the animals of the tests live in.
+pub(super) fn fauna_country() -> we_body::animals::Country {
+    we_body::animals::Country::on_earth(10.0)
 }
 
 #[test]
@@ -598,7 +609,7 @@ fn creatures_are_built_from_the_fauna_and_fight_with_their_own_weapons() {
     let wolf = crate::creatures::individual(
         &s,
         &fauna_rows(),
-        10.0,
+        &fauna_country(),
         "wolf",
         cid,
         7,
@@ -617,7 +628,7 @@ fn creatures_are_built_from_the_fauna_and_fight_with_their_own_weapons() {
         crate::creatures::individual(
             &s,
             &fauna_rows(),
-            10.0,
+            &fauna_country(),
             "unicorn",
             cid,
             7,
@@ -633,7 +644,7 @@ fn creatures_are_built_from_the_fauna_and_fight_with_their_own_weapons() {
         crate::creatures::individual(
             &s,
             &fauna_rows(),
-            10.0,
+            &fauna_country(),
             "wolf",
             cid,
             7,
@@ -931,7 +942,7 @@ fn fight_info_carries_the_beast_drive() {
     let mut wolf = crate::creatures::individual(
         &s,
         &fauna_rows(),
-        10.0,
+        &fauna_country(),
         "wolf",
         cid,
         7,
@@ -980,34 +991,23 @@ fn fight_info_carries_the_beast_drive() {
 /// the fight: it hunts the species it eats, and its moves are gated by what its body can do.
 #[test]
 fn a_beast_brings_its_prey_and_species_card_into_the_fight() {
-    use we_body::animals::{EcologyRow, Medium};
+    use we_body::animals::Medium;
     use we_contracts::fight::{DietItem, SpeciesCard};
     use we_fight::options::{gate, GateReason};
     use we_fight::MoveKind;
     let mut rows = fauna_rows();
-    rows.push(EcologyRow {
-        name: "trout".into(),
-        density_km2: 200.0,
-        lifespan_y: 7.0,
-        speed_m_s: 2.0,
-        medium: Medium::Water,
-        diet: vec!["algae".into()],
-    });
-    rows.push(EcologyRow {
-        name: "crow".into(),
-        density_km2: 20.0,
-        lifespan_y: 10.0,
-        speed_m_s: 12.0,
-        medium: Medium::Air,
-        diet: vec!["seeds".into()],
-    });
+    rows.insert(
+        "trout".into(),
+        fauna_row(0.3, 120.0, Medium::Water, "plants"),
+    );
+    rows.insert("crow".into(), fauna_row(0.5, 720.0, Medium::Air, "plants"));
     let mut s = scene("wolf_prey");
     let mut put = |n: u64, species: &str, age: f64, x: f64, side: u64| {
         let id = ActorId::Creature(we_core::id::CreatureId(n));
         let mut a = crate::creatures::individual(
             &s,
             &rows,
-            10.0,
+            &fauna_country(),
             species,
             id,
             n,

@@ -868,7 +868,7 @@ fn ground_items_catch(s: &mut Scene) -> Vec<SceneEvent> {
         if ffuel::catches(
             &model,
             s.step_s,
-            o2_pct(s),
+            air_bar(s),
             air,
             it.water_share().unwrap_or(1.0),
             boil,

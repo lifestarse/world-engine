@@ -101,11 +101,11 @@ impl PersonKind {
         }
     }
 
-    /// \[NEW\] The same people in an air with this much oxygen: where no flame lives nobody makes fire.
+    /// \[NEW\] The same people in an air of this oxygen and whole pressure, bar: where no flame lives nobody makes fire.
     #[must_use]
-    pub fn in_air(self, o2_bar: f64) -> PersonKind {
+    pub fn in_air(self, o2_bar: f64, pressure_bar: f64) -> PersonKind {
         PersonKind {
-            fire: can_use_fire(self.fire, Habitat::Land, o2_bar),
+            fire: can_use_fire(self.fire, Habitat::Land, o2_bar, pressure_bar),
             ..self
         }
     }

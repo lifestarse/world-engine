@@ -142,8 +142,9 @@ pub struct DayWeatherView {
     pub rain_mm: f64,
     /// The snow that lies at the end of the day.
     pub snow: SnowPack,
-    /// Wild animals per km2 by species class (empty when the world has no fauna model).
-    pub density: BTreeMap<String, f64>,
+    /// Wild animals by species class: how thick they stand and how they fill a gap (empty when the world has no fauna
+    /// model).
+    pub density: BTreeMap<String, we_contracts::animals::WildStock>,
 }
 
 /// \[NEW\] What the world supplies to a family's day upkeep.

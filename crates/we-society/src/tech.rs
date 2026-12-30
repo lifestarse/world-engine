@@ -27,19 +27,82 @@ pub struct Tech {
     pub tax_cap: f64,
 }
 
-const fn t(name: &'static str, yield_: f64, urban: f64, max_city: u64, kmd: f64, sea: f64, reach_km: f64, army: f64, output: f64, tax_cap: f64) -> Tech {
-    Tech { name, yield_, urban, max_city, kmd, sea, reach_km, army, output, tax_cap }
+const fn t(
+    name: &'static str,
+    yield_: f64,
+    urban: f64,
+    max_city: u64,
+    kmd: f64,
+    sea: f64,
+    reach_km: f64,
+    army: f64,
+    output: f64,
+    tax_cap: f64,
+) -> Tech {
+    Tech {
+        name,
+        yield_,
+        urban,
+        max_city,
+        kmd,
+        sea,
+        reach_km,
+        army,
+        output,
+        tax_cap,
+    }
 }
 
 /// s04 B.1 table, index = TechTier index.
 pub const TECHS: [Tech; 7] = [
-    t("neolithic", 1.5, 0.02, 4_000, 20.0, 0.08, 180.0, 0.030, 90.0, 0.05),
-    t("bronze", 6.0, 0.05, 50_000, 25.0, 0.25, 500.0, 0.020, 120.0, 0.08),
-    t("iron", 14.0, 0.09, 250_000, 30.0, 0.45, 900.0, 0.018, 150.0, 0.10),
-    t("medieval", 25.0, 0.12, 400_000, 32.0, 0.60, 1200.0, 0.014, 180.0, 0.12),
-    t("early_modern", 40.0, 0.20, 900_000, 42.0, 0.85, 2500.0, 0.014, 260.0, 0.16),
-    t("industrial", 120.0, 0.50, 6_000_000, 300.0, 1.00, 6000.0, 0.010, 900.0, 0.22),
-    t("modern", 300.0, 0.75, 30_000_000, 900.0, 1.00, 12000.0, 0.005, 6000.0, 0.38),
+    t(
+        "neolithic",
+        1.5,
+        0.02,
+        4_000,
+        20.0,
+        0.08,
+        180.0,
+        0.030,
+        90.0,
+        0.05,
+    ),
+    t(
+        "bronze", 6.0, 0.05, 50_000, 25.0, 0.25, 500.0, 0.020, 120.0, 0.08,
+    ),
+    t(
+        "iron", 14.0, 0.09, 250_000, 30.0, 0.45, 900.0, 0.018, 150.0, 0.10,
+    ),
+    t(
+        "medieval", 25.0, 0.12, 400_000, 32.0, 0.60, 1200.0, 0.014, 180.0, 0.12,
+    ),
+    t(
+        "early_modern",
+        40.0,
+        0.20,
+        900_000,
+        42.0,
+        0.85,
+        2500.0,
+        0.014,
+        260.0,
+        0.16,
+    ),
+    t(
+        "industrial",
+        120.0,
+        0.50,
+        6_000_000,
+        300.0,
+        1.00,
+        6000.0,
+        0.010,
+        900.0,
+        0.22,
+    ),
+    t(
+        "modern", 300.0, 0.75, 30_000_000, 900.0, 1.00, 12000.0, 0.005, 6000.0, 0.38,
+    ),
 ];
 
 /// The TECHS row of a tier.
@@ -65,8 +128,6 @@ pub fn tier_from_rung(rung: u8) -> TechTier {
     }
 }
 
-/// Below this O2 partial pressure open fire and smelting are impossible (s04 B.1).
-pub const FIRE_MIN_O2_BAR: f64 = 0.10;
 /// Cap on settlements per map (s04 B.1).
 pub const MAX_SETTLEMENTS: usize = 2400;
 /// People per unit Ks at unit fill (s04 A.1 civ_base / s04b CIV_BASE_YIELD).
@@ -132,32 +193,108 @@ impl Species {
             p_max_bar: p.p_max_bar,
         }
     }
-    fn preset(id: u64, habitat: Habitat, diet: &str, fire: bool, density: f64, c: Communication, life: f64, mat: f64, o2: f64, t: (f64, f64), p: (f64, f64)) -> Species {
-        Species { id: SpeciesId(id), habitat, diet: diet.to_string(), fire, density, communication: c, lifespan_y: life, maturity_y: mat, o2_min_bar: o2, t_min_c: t.0, t_max_c: t.1, p_min_bar: p.0, p_max_bar: p.1 }
+    fn preset(
+        id: u64,
+        habitat: Habitat,
+        diet: &str,
+        fire: bool,
+        density: f64,
+        c: Communication,
+        life: f64,
+        mat: f64,
+        o2: f64,
+        t: (f64, f64),
+        p: (f64, f64),
+    ) -> Species {
+        Species {
+            id: SpeciesId(id),
+            habitat,
+            diet: diet.to_string(),
+            fire,
+            density,
+            communication: c,
+            lifespan_y: life,
+            maturity_y: mat,
+            o2_min_bar: o2,
+            t_min_c: t.0,
+            t_max_c: t.1,
+            p_min_bar: p.0,
+            p_max_bar: p.1,
+        }
     }
     /// Preset "human" (s04 B.1).
     pub fn human() -> Species {
-        Species::preset(1, Habitat::Land, "omnivore", true, 1.0, Communication::Speech, 70.0, 16.0, 0.10, (-12.0, 38.0), (0.3, 3.0))
+        Species::preset(
+            1,
+            Habitat::Land,
+            "omnivore",
+            true,
+            1.0,
+            Communication::Speech,
+            70.0,
+            16.0,
+            0.10,
+            (-12.0, 38.0),
+            (0.3, 3.0),
+        )
     }
     /// Preset "aquatic".
     pub fn aquatic() -> Species {
-        Species::preset(2, Habitat::Water, "filter", false, 0.7, Communication::Song, 90.0, 18.0, 0.0, (-2.0, 34.0), (0.0, 1000.0))
+        Species::preset(
+            2,
+            Habitat::Water,
+            "filter",
+            false,
+            0.7,
+            Communication::Song,
+            90.0,
+            18.0,
+            0.0,
+            (-2.0, 34.0),
+            (0.0, 1000.0),
+        )
     }
     /// Preset "cave".
     pub fn cave() -> Species {
-        Species::preset(3, Habitat::Underground, "fungivore", true, 0.5, Communication::Sign, 120.0, 25.0, 0.0, (-60.0, 70.0), (0.05, 10.0))
+        Species::preset(
+            3,
+            Habitat::Underground,
+            "fungivore",
+            true,
+            0.5,
+            Communication::Sign,
+            120.0,
+            25.0,
+            0.0,
+            (-60.0, 70.0),
+            (0.05, 10.0),
+        )
     }
     /// Preset "longlived".
     pub fn longlived() -> Species {
-        Species::preset(4, Habitat::Land, "herbivore", true, 0.35, Communication::Chemical, 300.0, 45.0, 0.05, (-5.0, 42.0), (0.3, 3.0))
+        Species::preset(
+            4,
+            Habitat::Land,
+            "herbivore",
+            true,
+            0.35,
+            Communication::Chemical,
+            300.0,
+            45.0,
+            0.05,
+            (-5.0, 42.0),
+            (0.3, 3.0),
+        )
     }
     /// The species can live in air of this oxygen and total pressure, bar.
     pub fn breathes(&self, o2_bar: f64, pressure_bar: f64) -> bool {
-        o2_bar >= self.o2_min_bar && self.p_min_bar <= pressure_bar && pressure_bar <= self.p_max_bar
+        o2_bar >= self.o2_min_bar
+            && self.p_min_bar <= pressure_bar
+            && pressure_bar <= self.p_max_bar
     }
-    /// fire_possible(species, planet) = species.fire && habitat != water && pO2 >= 0.10.
-    pub fn fire_possible(&self, o2_bar: f64) -> bool {
-        self.fire && self.habitat != Habitat::Water && o2_bar >= FIRE_MIN_O2_BAR
+    /// Whether the species makes fire in this air: the rule of the contract.
+    pub fn fire_possible(&self, o2_bar: f64, pressure_bar: f64) -> bool {
+        we_contracts::genesis::can_use_fire(self.fire, self.habitat, o2_bar, pressure_bar)
     }
     /// Stable text of the parameters (cache keys).
     pub fn cache_key(&self) -> String {
@@ -211,7 +348,16 @@ mod tests {
 
     #[test]
     fn tech_ladder() {
-        let want = [(0, TechTier::Neolithic), (2, TechTier::Bronze), (3, TechTier::Iron), (5, TechTier::Medieval), (6, TechTier::EarlyModern), (9, TechTier::Industrial), (10, TechTier::Modern), (16, TechTier::Modern)];
+        let want = [
+            (0, TechTier::Neolithic),
+            (2, TechTier::Bronze),
+            (3, TechTier::Iron),
+            (5, TechTier::Medieval),
+            (6, TechTier::EarlyModern),
+            (9, TechTier::Industrial),
+            (10, TechTier::Modern),
+            (16, TechTier::Modern),
+        ];
         for (r, t) in want {
             assert_eq!(tier_from_rung(r), t, "rung {r}");
         }
@@ -227,9 +373,9 @@ mod tests {
         assert_eq!(tier_of(499), SizeTier::Hamlet);
         assert_eq!(tier_of(500), SizeTier::Village);
         assert_eq!(tier_of(250_000), SizeTier::Metropolis);
-        assert!(Species::human().fire_possible(0.21));
-        assert!(!Species::human().fire_possible(0.05));
-        assert!(!Species::aquatic().fire_possible(0.21));
+        assert!(Species::human().fire_possible(0.21, 1.0));
+        assert!(!Species::human().fire_possible(0.05, 1.0));
+        assert!(!Species::aquatic().fire_possible(0.21, 1.0));
         assert_eq!(diet_factor("carnivore"), 0.15);
     }
 }

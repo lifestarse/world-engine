@@ -26,7 +26,10 @@ fn fire_follows_the_oxygen_of_the_planet() {
         )
         .fire
     };
-    assert!(fire(0.21) && fire(0.10) && !fire(0.09) && !fire(0.0));
+    // Sixteen parts of a hundred, by the pressure of the air there.
+    let whole = s.pressure_bar;
+    let need = we_core::air::flame_share(we_core::air::OPEN_FIRE_SHARE, whole) * whole;
+    assert!(fire(1.05 * need) && !fire(0.95 * need) && !fire(0.0));
 }
 
 #[test]

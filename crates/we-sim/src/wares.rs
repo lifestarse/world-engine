@@ -9,11 +9,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::keys::SpecKey;
 use we_contracts::makeup;
+use we_core::air::open_fire_lives;
 use we_core::id::{PersonId, SiteId};
 use we_core::sched::Lod;
 use we_core::time::{Instant, LocalDay};
 use we_mind::person::trades::{self, Ware};
-use we_society::tech::FIRE_MIN_O2_BAR;
 
 const G_PER_KG: f64 = 1000.0;
 /// The shop has at least so many pieces of a ware when its people bring it \[unverified\].
@@ -46,7 +46,7 @@ pub(crate) fn fire_burns(st: &WorldState, or: &WorldOracles, site: SiteId, at: I
     st.sites
         .get(site)
         .and_then(|s| or.place(st, s.lat, s.lon, at))
-        .is_some_and(|p| p.o2_bar >= FIRE_MIN_O2_BAR)
+        .is_some_and(|p| open_fire_lives(p.o2_bar, p.pressure_bar))
 }
 
 fn held_g(st: &WorldState, site: SiteId, spec: &SpecKey) -> u64 {

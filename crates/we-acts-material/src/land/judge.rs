@@ -53,12 +53,11 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
     // Who hunts nothing named and meets nothing has no game: none was found in the time he searched, or none
     // lives here. The time of a vain search is spent.
     let nothing_lives = |sp: &str| {
-        store.density_now(
+        !store.some_left(
             &f.place.id,
             sp,
             f.place.game.get(sp).copied().unwrap_or(0.0),
-        ) * GAME_AREA_KM2
-            < 1.0
+        )
     };
     if c.op == "hunt"
         && fr.patient.is_none()
@@ -175,7 +174,7 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
             "too_cold"
         }));
     }
-    if c.op == "fish" && store.density_now(&pl.id, "fish", pl.fish_density) * GAME_AREA_KM2 < 1.0 {
+    if c.op == "fish" && !store.some_left(&pl.id, "fish", pl.fish_density) {
         return Err(refuse("no_fish"));
     }
     if c.op == "trap_set" {

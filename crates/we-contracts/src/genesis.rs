@@ -31,9 +31,17 @@ impl Default for TechTier {
     }
 }
 
-/// Can a species use fire on a planet (s04b C.5 rule 1): 'fire && habitat != water && pO2 >= 0.10 bar'.
-pub fn can_use_fire(species_fire: bool, habitat: crate::scales::Habitat, o2_bar: f64) -> bool {
-    species_fire && habitat != crate::scales::Habitat::Water && o2_bar >= 0.10
+/// Can a species use fire on a planet (s04b C.5 rule 1): it makes fire, does not live in water, and an open fire burns in
+/// its air ([`we_core::air::open_fire_lives`]).
+pub fn can_use_fire(
+    species_fire: bool,
+    habitat: crate::scales::Habitat,
+    o2_bar: f64,
+    pressure_bar: f64,
+) -> bool {
+    species_fire
+        && habitat != crate::scales::Habitat::Water
+        && we_core::air::open_fire_lives(o2_bar, pressure_bar)
 }
 
 key_type!(
@@ -278,8 +286,14 @@ mod tests {
             Some(TechTier::Medieval)
         );
         assert_eq!(TechTier::Modern.capped_by_fire(false), TechTier::Neolithic);
-        assert!(!can_use_fire(true, crate::scales::Habitat::Water, 0.21));
-        assert!(can_use_fire(true, crate::scales::Habitat::Land, 0.21));
+        assert!(!can_use_fire(
+            true,
+            crate::scales::Habitat::Water,
+            0.21,
+            1.0
+        ));
+        assert!(can_use_fire(true, crate::scales::Habitat::Land, 0.21, 1.0));
+        assert!(!can_use_fire(true, crate::scales::Habitat::Land, 0.21, 3.0));
     }
 
     #[test]

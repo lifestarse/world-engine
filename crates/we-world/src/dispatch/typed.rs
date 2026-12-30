@@ -418,6 +418,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Animals per km2 by species at a place of this kind, before what was taken there: those of the land in a
     /// field and a forest, those of the water in it and at a pier, none elsewhere or while nobody has read them.
+    /// Only kinds that are hunted, trapped or met: worms and flies are food of others and no game.
     pub(crate) fn game_at(&self, site: SiteId, kind: PlaceKind) -> BTreeMap<String, f64> {
         let water = match kind {
             PlaceKind::Field | PlaceKind::Forest => false,
@@ -429,7 +430,11 @@ impl<S: EventStore> Engine<S> {
         };
         s.wild
             .as_ref()
-            .map(|w| we_sim::wild::fauna_density(w, s.population, water))
+            .map(|w| {
+                let mut v = we_sim::wild::fauna_density(w, s.population, water);
+                v.retain(|name, _| land::data().beasts.species.contains_key(name));
+                v
+            })
             .unwrap_or_default()
     }
 

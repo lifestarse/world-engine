@@ -241,7 +241,9 @@ pub fn step_day(
         }
         // 5. danger
         let covered = state.swe_mm > 0.0;
-        let ros = if covered {
+        let bar = row.pressure_hpa / 1000.0;
+        let flames = we_core::air::open_fire_lives(site.o2_share * bar, bar);
+        let ros = if covered || !flames {
             0.0
         } else {
             fire_danger(site.fuel, site.fuel.map_or(0.0, |f| state.fuel_m(f)), wind)
@@ -253,7 +255,7 @@ pub fn step_day(
             thunder_span = Some((thunder_span.map_or(h, |(first, _)| first), h));
             let flash = flashes_per_km2(f64::from(thunder_h), params.flash_exponent)
                 - flashes_per_km2(f64::from(thunder_h - 1), params.flash_exponent);
-            if let (Some(fuel), false) = (site.fuel, covered) {
+            if let (Some(fuel), false) = (site.fuel, covered || !flames) {
                 let rho = flash * lightning_fire_p(fuel, state.fuel_m(fuel), temp);
                 if rho > 0.0 {
                     let mut r2 = settle_km * settle_km;
@@ -292,7 +294,7 @@ pub fn step_day(
             }
             let a = PI * settle_km * settle_km;
             let dry_roof = state.fuel_m(Fuel::Timber) < Fuel::Timber.mx_pct();
-            let p_roof = flash * a * LCC_SHARE * if dry_roof { 1.0 } else { 0.0 };
+            let p_roof = flash * a * LCC_SHARE * if dry_roof && flames { 1.0 } else { 0.0 };
             if u01(dice, (day, "roof", h as u32)) < 1.0 - exp(-p_roof) {
                 out.push(
                     format!("h{h}"),
@@ -316,7 +318,7 @@ pub fn step_day(
             } else {
                 own_wet || slow_m >= slow.mx_pct()
             };
-            if covered || dead {
+            if covered || dead || !flames {
                 f.out = true;
                 continue;
             }

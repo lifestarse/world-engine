@@ -6,20 +6,24 @@ use we_core::id::WorldSeed;
 use we_core::math;
 use we_core::rng::{Domain, Stream};
 use we_core::time::TIMELINE_END_YEARS;
+use we_planet::dawn::EARTH_GROWTH_KG;
 use we_planet::{FarCard, Gas, Step};
 
-/// Delay from moving bodies to minds.
+/// Luck of the tries that lead from moving bodies to minds.
 pub const MINDS_START_DOMAIN: Domain = Domain("cosmos.habitat.minds_start");
 
 pub const GYR: f64 = 1.0e9;
 /// Liquid-water limit in flux_earth units (the same as the planet atmosphere model).
 pub const RUNAWAY_FLUX: f64 = 1.107;
-/// Minds no earlier than this, Gyr: the youngest star told with minds.
-pub const MINDS_MIN_AGE_GYR: f64 = 1.5;
-/// \[A\] Delay from the first bodies that move by themselves to minds: 0.5 + 2.5 u Gyr (the Earth: 0.6).
-pub const MINDS_DELAY_GYR: (f64, f64) = (0.5, 3.0);
-/// Least O2 for minds (the land-plants threshold), bar.
-pub const MINDS_MIN_O2_BAR: f64 = 0.03;
+/// \[A\] From the first bodies that move by themselves to minds with the food and the air of the Earth, Gyr: there it took
+/// 0.6. A brain is dear, so it is found by trying, and it takes so many born kinds of moving bodies.
+const MINDS_GYR: f64 = 0.6;
+/// \[A\] Steps on that way, each a try of its own with a mean of one: a head, limbs, warm blood or its like, free hands.
+const MIND_STEPS: u32 = 4;
+/// \[A\] The luckiest way a charted world is looked for with, against the mean: one world in fifty has it.
+const LUCKIEST: f64 = 0.25;
+/// Oxygen of the Earth, bar: bodies that run and think burn as much as they can breathe, up to this.
+const FULL_BREATH_BAR: f64 = 0.21;
 /// Minds of a charted world appear this long before its snapshot, Gyr (300 000 years).
 pub const FIRST_MINDS_BEFORE_GYR: f64 = 3.0e-4;
 
@@ -88,6 +92,18 @@ pub struct HabitatOptions {
     pub exact_until: bool,
 }
 
+/// \[NEW\] How fast moving bodies try new ways against those of the Earth. Food pays for them: as much more life grows, so
+/// many more bodies are born; and in thin oxygen fewer of them can feed a brain.
+fn minds_pace(far: &FarCard) -> f64 {
+    let a = &far.atmosphere;
+    a.dawn.growth_kg_yr / EARTH_GROWTH_KG * (a.partial(Gas::O2) / FULL_BREATH_BAR).clamp(0.0, 1.0)
+}
+
+/// \[NEW\] The shortest time from the first moving bodies to minds on a planet, Gyr; without food or oxygen it is endless.
+pub fn minds_least_gyr(far: &FarCard) -> f64 {
+    MINDS_GYR * LUCKIEST / minds_pace(far)
+}
+
 /// The life window of a planet with the default (Python) options.
 pub fn life_span(
     seed: WorldSeed,
@@ -100,8 +116,9 @@ pub fn life_span(
 }
 
 /// The life window of a planet. `born` is the birth year of its system. Life begins when the history of the planet
-/// ([`we_planet::Dawn`]) says so; minds need bodies that move by themselves, and time after them. `charted` marks a genesis
-/// world: its minds are 300 000 years old at the snapshot, if its bodies are old enough for minds at all.
+/// ([`we_planet::Dawn`]) says so; minds need bodies that move by themselves, the
+/// food for them, and time after them; chance is only how lucky the tries were. `charted` marks a genesis world: it was looked for because its minds are 300 000 years old at the
+/// snapshot, if its bodies are old enough for minds at all.
 pub fn life_span_with(
     seed: WorldSeed,
     path: &[u64; 5],
@@ -128,18 +145,19 @@ pub fn life_span_with(
         habitable_until_gyr(far)
     };
     let until = TIMELINE_END_YEARS.min(born + hab * GYR);
-    let (lo, hi) = MINDS_DELAY_GYR;
     let minds = dawn.at(Step::Movers).and_then(|movers| {
         if charted {
             let minds = age - FIRST_MINDS_BEFORE_GYR;
-            (minds >= movers + lo).then_some(minds)
+            (minds >= movers + minds_least_gyr(far)).then_some(minds)
         } else {
-            let u = Stream::root(seed).domain(MINDS_START_DOMAIN).unit(path);
-            Some(MINDS_MIN_AGE_GYR.max(movers + lo + (hi - lo) * u))
+            let u = Stream::root(seed).domain(MINDS_START_DOMAIN).sub(path);
+            let tries: f64 = (0..MIND_STEPS).map(|i| -math::ln(u.unit_open(i))).sum();
+            let luck = tries / f64::from(MIND_STEPS);
+            Some(movers + MINDS_GYR * luck / minds_pace(far))
         }
     });
-    let minds = minds
-        .filter(|m| far.atmosphere.partial(Gas::O2) >= MINDS_MIN_O2_BAR && born + m * GYR < until);
+    // Minds that would come after the end of the water never come.
+    let minds = minds.filter(|m| born + m * GYR < until);
     LifeSpan {
         born,
         snapshot,
