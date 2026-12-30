@@ -206,7 +206,7 @@ pub(super) fn a_planet_path_outside_the_tree_is_a_spec_error() {
         Err(e) => panic!("not a spec error: {e}"),
         Ok(d) => panic!("a world on {:?}", d.model.map(|m| m.refs.clone())),
     }
-    // So are a negative index and a species the planet does not have.
+    // So are a negative index, a species the planet does not have and a planet where nobody thinks.
     assert!(matches!(
         cosmos_error(CosmosError::NegativeComponent {
             index: 0,
@@ -218,13 +218,13 @@ pub(super) fn a_planet_path_outside_the_tree_is_a_spec_error() {
         cosmos_error(CosmosError::MissingSpecies(SpeciesId(5))),
         GenesisError::Spec(_)
     ));
+    assert!(matches!(
+        cosmos_error(CosmosError::NoMinds),
+        GenesisError::Spec(_)
+    ));
     // A failure of the model itself is not blamed on the spec.
     assert!(matches!(
         cosmos_error(CosmosError::NoSky("no orbit".into())),
-        GenesisError::Cosmos(_)
-    ));
-    assert!(matches!(
-        cosmos_error(CosmosError::FounderUnfit),
         GenesisError::Cosmos(_)
     ));
 }
@@ -262,13 +262,7 @@ pub(super) fn planet_of(
         ..CosmosConfig::default()
     })
     .unwrap();
-    let life = LifeService::new(
-        LifeConfig {
-            human_share: cfg.human_share,
-        },
-        None,
-    )
-    .unwrap();
+    let life = LifeService::new();
     let planet = cosmos.try_genesis_world(seed, spec)?;
     let mut model = assemble(&cosmos, &planet)?;
     let year = model.window.snapshot;
@@ -434,7 +428,7 @@ pub(super) fn known_people_bring_their_occupation_into_the_world() {
         WorldSeed(1),
         GenesisSpec {
             age_years: Some(40.0),
-            species: Some(HUMAN_ID),
+            planet_preset: we_contracts::genesis::PlanetPreset::Earth,
             ..GenesisSpec::default()
         },
         small_cfg(),
@@ -475,7 +469,7 @@ pub(super) fn settlements_pay_on_the_scale_of_their_country() {
     let (seed, cfg) = (WorldSeed(1), small_cfg());
     let grown = GenesisSpec {
         age_years: Some(40.0),
-        species: Some(HUMAN_ID),
+        planet_preset: we_contracts::genesis::PlanetPreset::Earth,
         ..GenesisSpec::default()
     };
     let mut d = derive(seed, &grown, &cfg).unwrap();
@@ -553,7 +547,7 @@ pub(super) fn the_head_lives_by_his_home() {
     let (seed, cfg) = (WorldSeed(1), small_cfg());
     let spec = GenesisSpec {
         age_years: Some(40.0),
-        species: Some(HUMAN_ID),
+        planet_preset: we_contracts::genesis::PlanetPreset::Earth,
         ..GenesisSpec::default()
     };
     let mut d = derive(seed, &spec, &cfg).unwrap();
@@ -648,7 +642,7 @@ pub(super) fn a_child_of_five_lives_with_a_parent() {
     let (seed, cfg) = (WorldSeed(1), small_cfg());
     let spec = GenesisSpec {
         age_years: Some(5.0),
-        species: Some(HUMAN_ID),
+        planet_preset: we_contracts::genesis::PlanetPreset::Earth,
         ..GenesisSpec::default()
     };
     let d = derive(seed, &spec, &cfg).unwrap();
@@ -705,7 +699,7 @@ pub(super) fn a_male_head_has_a_wife() {
     let spec = GenesisSpec {
         sex: Some(Sex::Male),
         age_years: Some(35.0),
-        species: Some(HUMAN_ID),
+        planet_preset: we_contracts::genesis::PlanetPreset::Earth,
         ..GenesisSpec::default()
     };
     let found = (1..=40).map(WorldSeed).find_map(|seed| {
@@ -747,7 +741,7 @@ pub(super) fn a_neolithic_home_has_no_coin() {
     let spec = GenesisSpec {
         persons: 40,
         age_years: Some(40.0),
-        species: Some(HUMAN_ID),
+        planet_preset: we_contracts::genesis::PlanetPreset::Earth,
         ..neolithic()
     };
     let d = derive(seed, &spec, &cfg).unwrap();
@@ -818,7 +812,8 @@ pub(super) fn a_named_year_is_the_year_of_the_world() {
     };
     let spec = GenesisSpec {
         tech: TechTier::Medieval,
-        species: Some(HUMAN_ID),
+        // A people with fire, so the schedule alone decides the tier.
+        species: any.species,
         ..in_year(year)
     };
     let why = refused(&spec, &bronze);
@@ -940,7 +935,7 @@ pub(super) fn every_town_in_play_has_residents() {
     let (seed, cfg) = (WorldSeed(1), small_cfg());
     let grown = GenesisSpec {
         age_years: Some(40.0),
-        species: Some(HUMAN_ID),
+        planet_preset: we_contracts::genesis::PlanetPreset::Earth,
         ..GenesisSpec::default()
     };
     let spec = GenesisSpec {

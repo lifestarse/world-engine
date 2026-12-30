@@ -56,6 +56,7 @@ pub(crate) fn conditions(h: &SurfaceHandle) -> PlanetConditions {
             obliquity_deg: 23.44,
             tidally_locked: false,
         }),
+        draw: 0,
     }
 }
 

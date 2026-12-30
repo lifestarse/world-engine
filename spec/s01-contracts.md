@@ -227,6 +227,7 @@ pub struct PlanetConditions {            // summary of the ONE real planet model
     pub minds_from: Option<CosmicYear>,
     pub life_until: Option<CosmicYear>,
     pub fingerprint: String,
+    pub draw: u32,                       // [NEW] (DECISIONS.md 129) which try of a search for a world this planet is; 0 = nobody searched
 }
 
 pub struct TrackRef { pub s0: i64, pub t0: f64, pub f: [f64; 3] }   // trajectory, same s0,t0,f as world snapshot
@@ -264,7 +265,6 @@ pub struct Biosphere {
 }
 pub struct BodyFacts { pub species_id: String, pub is_human: bool, pub solo_mind: bool, pub imprint: f64, pub age_years: f64 }
 pub struct BodyDraft { pub species_id: String, pub age_years: f64, pub span_years: f64, pub sex: Sex, pub stage: String, pub phase: i32 }
-pub struct LifeConfig { pub human_share: f64 }   // REQUIRED, no default; 0 <= human_share <= 1
 
 pub struct SpeciesCount { pub species_id: String, pub people: u64 }
 pub struct Settlement {
@@ -1510,10 +1510,10 @@ pub trait PlanetCosmos {                          // [NEW] PortResult returns (D
     fn snapshot_year(&self, r: &PlanetRef) -> PortResult<CosmicYear>;
     fn window(&self, r: &PlanetRef) -> PortResult<LifeWindow { minds_from, life_until }>;   // without surface generation
 }
-pub trait Life {                                  // constructed as Life::new(LifeConfig, placement: Option<PlacementFn>)
-    // [NEW] PortResult returns (DECISIONS.md 41); every answer depends only on the config and the arguments, never on earlier calls
-    fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> PortResult<bool>;     // Ok(false) GUARANTEES no is_human species
+pub trait Life {                                  // has no settings (DECISIONS.md 129)
+    // [NEW] PortResult returns (DECISIONS.md 41); every answer depends only on the arguments, never on earlier calls
     fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> PortResult<Option<Biosphere>>;   // Ok(None) = no minds
+    // [NEW] (DECISIONS.md 129) the natives of the year or an error; the template human only under the Earth preset
     fn genesis_biosphere(&self, c: &PlanetConditions, spec: &GenesisSpec, year: CosmicYear) -> PortResult<Biosphere>;
     fn body_facts(&self, p: &SpeciesProfile, seed: u64, age_years: f64) -> PortResult<BodyFacts>;
     fn young_body(&self, p: &SpeciesProfile, rng: Stream) -> PortResult<BodyDraft>;     // deterministic by the stream key
@@ -1521,7 +1521,6 @@ pub trait Life {                                  // constructed as Life::new(Li
     fn genesis_body(&self, p: &SpeciesProfile, spec: &GenesisSpec, rng: Stream) -> PortResult<BodyDraft>;
     fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> PortResult<f64>;       // uses p.mass_kg; does not affect memory
 }
-// PlacementFn(seed, ref, epoch, slot, share) -> bool; default uniform.
 // [NEW] (DECISIONS.md 52) Society is fallible: an input with no answer is an error, never an empty map or a degenerate home.
 pub struct SocietyWorld<'a> {                     // the world a query is about
     pub planet: &'a dyn PlanetHandle, pub conditions: &'a PlanetConditions, pub biosphere: &'a Biosphere,
@@ -1662,7 +1661,6 @@ ActionRequest + "place"; CheckIssue + "extra").
 
 6.2 **Validation** (port as table-driven tests):
 * PlanetRef path of length 2 -> error. TubeQuery (t1=2, t2=1, r=1) and (1, 2, r=0) -> error.
-* LifeConfig has no default; human_share 1.5 -> error.
 * ActionRequest type errors: actor=1; verb=None; target=2; using=["x"] (list); using=(1,); args=(1,2) (tuple);
   args={1:2} (non-str key); args=object; key=None; versus=3. Value errors: actor=""; verb=""; args=NaN.
 * Cost(3) == Cost(3, 0, ()) == Cost(3,0,(),0); Cost(1.5) type; Cost(True) type; Cost(-1) value; things=["a"] type;
@@ -1686,7 +1684,7 @@ ActionRequest + "place"; CheckIssue + "extra").
 * Society maps pass `population_errors == []`; genesis home passes `home_setup_errors == []`; each mutation listed in
   3.5 is detected.
 * Genesis memory rows cover all six topics; dropping the first row (which carries a unique topic) must fail.
-* `may_host == false` => no life; `may_have_humans == false` => no is_human species.
+* `may_host == false` => no life.
 * Same PlanetRef => same planet fingerprint (cache is transparent).
 
 6.4 **Engine-wide invariants** worth asserting in Rust:

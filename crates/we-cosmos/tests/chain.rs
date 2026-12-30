@@ -3,7 +3,7 @@
 
 use we_contracts::genesis::{GenesisSpec, PlanetPreset};
 use we_contracts::ports::PlanetCosmos;
-use we_contracts::world::{LifeConfig, RefineLevel};
+use we_contracts::world::RefineLevel;
 use we_core::id::WorldSeed;
 use we_cosmos::assembly::{assemble, cell_region_id};
 use we_cosmos::{
@@ -44,7 +44,7 @@ fn model_with_life(
 #[test]
 fn default_genesis_models_build_for_seeds_0_to_29() {
     let cosmos = svc();
-    let life = LifeService::new(LifeConfig { human_share: 0.01 }, None).unwrap();
+    let life = LifeService::new();
     let g = GenesisSpec::default();
     for seed in 0..30u64 {
         let seed = WorldSeed(seed);
@@ -55,6 +55,12 @@ fn default_genesis_models_build_for_seeds_0_to_29() {
         assert!(m.conditions.has_life, "seed {seed:?}");
         let bio = m.biosphere.as_ref().expect("a genesis biosphere");
         assert!(!bio.species.is_empty() && bio.genesis);
+        // Nobody is put there: they came of the life of the planet, and one of them can keep a fire.
+        assert!(!bio.has_human(), "seed {seed:?}");
+        assert!(
+            (bio.species.iter()).any(|p| we_cosmos::life::keeps_fire(&m.conditions, p)),
+            "seed {seed:?}"
+        );
         assert!(m.calendar.weather_day_h > 0);
         assert!(m.window.born < m.window.snapshot);
         // The audit record verifies against a rebuilt model.
@@ -182,7 +188,7 @@ fn drift_is_detected() {
 #[test]
 fn ports_work_end_to_end() {
     let cosmos = svc();
-    let life = LifeService::new(LifeConfig { human_share: 0.01 }, None).unwrap();
+    let life = LifeService::new();
     let g = spec(PlanetPreset::Earth);
     let seed = WorldSeed(42);
     let r = PlanetCosmos::genesis_world(&cosmos, seed, &g).unwrap();
@@ -206,22 +212,10 @@ fn ports_work_end_to_end() {
     let year = cosmos.snapshot_year(&r).unwrap().0;
     assert!(w.minds_from.unwrap().0 < year && year < w.life_until.unwrap().0);
     let bio = life.genesis_biosphere(&c, &g, year).unwrap();
-    assert!(
-        bio.species.iter().any(|s| s.is_human),
-        "Earth's genesis biosphere has the template species: {c:?} {bio:?} {}",
-        we_cosmos::life::human_can_live(&c)
-    );
-    // The cheap filter: false guarantees the natural biosphere of the epoch has no template.
-    let natural = life.biosphere(&c, year);
-    if natural.as_ref().is_some_and(|b| b.has_human()) {
-        assert!(life.may_have_humans(&r, year));
-    }
-    if !life.may_have_humans(&r, year) {
-        assert!(!natural.is_some_and(|b| b.has_human()));
-    }
-    // The genesis biosphere holds the template although no natural slot may place it: the Earth
-    // preset founds it explicitly.
-    assert!(bio.has_human());
+    // The history of the Earth is given: its people are the template human, and nobody else.
+    assert_eq!(bio.species, vec![we_cosmos::life::human_profile()]);
+    // No life model finds humans by itself.
+    assert!(!life.biosphere(&c, year).is_some_and(|b| b.has_human()));
     assert_eq!(cosmos.cache_info().limit, 4);
 }
 
@@ -252,7 +246,7 @@ fn default_genesis_models_build_at_subdivision_5() {
         ..CosmosConfig::default()
     })
     .unwrap();
-    let life = LifeService::new(LifeConfig { human_share: 0.01 }, None).expect("life service");
+    let life = LifeService::new();
     let g = GenesisSpec::default();
     for seed in 0..30u64 {
         let seed = WorldSeed(seed);

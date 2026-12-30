@@ -10,9 +10,9 @@ pub(super) fn a_year_with_the_wrong_tech_is_followed_by_the_next_year() {
         first_tries: 2,
         ..small_cfg()
     };
-    // The template can use fire, so the schedule alone decides the tier.
+    // The human can use fire, so the schedule alone decides the tier.
     let spec = GenesisSpec {
-        species: Some(HUMAN_ID),
+        planet_preset: we_contracts::genesis::PlanetPreset::Earth,
         ..GenesisSpec::default()
     };
     let (life, model) = planet_of(WorldSeed(1), &spec, &cfg).unwrap();
@@ -39,7 +39,7 @@ pub(super) fn a_year_with_the_wrong_tech_is_followed_by_the_next_year() {
 #[test]
 pub(super) fn the_head_gets_a_sex_its_species_has() {
     use we_contracts::scales::SexSystem;
-    let life = LifeService::new(LifeConfig { human_share: 0.0 }, None).unwrap();
+    let life = LifeService::new();
     let human = we_cosmos::life::species::human_profile();
     let ask = |sex| GenesisSpec {
         sex,
@@ -172,11 +172,7 @@ pub(super) fn a_species_of_a_later_life_epoch_is_not_refused_at_the_first_year()
         let (life, model) = planet_of(seed, &neolithic(), &cfg).ok()?;
         let first = first_year(model.window.snapshot, cfg.block_years, cfg.first_block_year);
         let later = life.biosphere(&model.conditions, first + cfg.block_years as f64)?;
-        let id = later
-            .species
-            .iter()
-            .map(|s| s.species_id)
-            .find(|id| *id != HUMAN_ID)?;
+        let id = later.species.first()?.species_id;
         Some((life, model, id))
     });
     let Some((life, model, id)) = found else {
@@ -269,94 +265,47 @@ pub(super) fn a_sex_the_lead_of_a_later_life_epoch_has_is_not_refused_at_the_fir
     }
 }
 
+/// The Earth is the one world with the template human: the only people there, whatever the life of the seed would be.
 #[test]
-pub(super) fn genesis_persons_of_the_earth_preset_are_human_also_under_a_native_lead() {
-    use we_contracts::genesis::PlanetPreset;
-    use we_cosmos::life::species::{epoch_of, minds};
-    let cfg = EngineConfig {
-        human_share: 1.0,
-        ..small_cfg()
-    };
+pub(super) fn genesis_persons_of_the_earth_preset_are_human() {
+    let (seed, cfg) = (WorldSeed(1), small_cfg());
     let spec = GenesisSpec {
-        planet_preset: PlanetPreset::Earth,
+        planet_preset: we_contracts::genesis::PlanetPreset::Earth,
         persons: 8,
         ..GenesisSpec::default()
     };
-    let cosmos = PlanetCosmosService::new(CosmosConfig {
-        subdiv: cfg.cosmos_subdiv,
-        ..CosmosConfig::default()
-    })
-    .unwrap();
-    let found = (1..=400).map(WorldSeed).find_map(|seed| {
-        // Cheap filter: only an epoch with two minds has a native beside the human.
-        let r = cosmos.try_genesis_world(seed, &spec).ok()?;
-        let year = first_year(
-            cosmos.try_snapshot_year(&r).ok()?,
-            cfg.block_years,
-            cfg.first_block_year,
-        );
-        if minds(&r, epoch_of(year)) < 2 {
-            return None;
-        }
-        let d = derive(seed, &spec, &cfg).ok()?;
-        let bio = d.model.as_ref()?.biosphere.clone()?;
-        let human = bio.shares[bio.species.iter().position(|s| s.species_id == HUMAN_ID)?];
-        bio.shares.iter().any(|s| *s > human).then_some((seed, d))
-    });
-    let Some((seed, d)) = found else {
-        panic!("no Earth with a home and a native that outweighs the human")
-    };
+    let d = derive(seed, &spec, &cfg).unwrap();
     assert_eq!(d.species, Some(HUMAN_ID));
-    // The map and the home are at the tier the spec asks for, not at that of the native lead.
-    assert_eq!(d.map.as_ref().unwrap().tech, spec.tech);
     assert_eq!(d.home.as_ref().unwrap().point.tech, spec.tech);
-    let home = d.home.as_ref().unwrap().city_id;
-    let city = d
-        .map
-        .as_ref()
-        .unwrap()
-        .settlements
+    let map = d.map.as_ref().unwrap();
+    assert_eq!(map.tech, spec.tech);
+    assert!(map
+        .by_species
         .iter()
-        .find(|s| s.settlement_id == home)
-        .unwrap();
-    assert!(
-        city.species
-            .iter()
-            .any(|c| c.species_id == HUMAN_ID && c.people > 0),
-        "{:?}",
-        city.species
-    );
-    let (or, gaps) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
-    assert!(
-        !gaps
-            .iter()
-            .any(|g| g.starts_with("world.genesis.species_body")),
-        "{gaps:?}"
-    );
+        .all(|c| c.species_id == HUMAN_ID || c.people == 0));
+    let (or, _) = oracles(seed, &spec, &cfg, &d, Epoch::new(d.start()));
     let (st, _, _) = populate(seed, &spec, &cfg, &d, &or).unwrap();
-    let mut household = 0;
+    assert!(st.people.len() > 0);
     for (_, p) in st.people.iter() {
-        // The residents of a settlement are of the species counted there; the household of the head and its kin are human.
-        let natural = &p.core.natural;
-        if natural.starts_with("genesis.hh.") || natural.starts_with("genesis.at.") {
-            let settlements = &d.map.as_ref().unwrap().settlements;
-            let town = settlements
-                .iter()
-                .find(|s| s.settlement_id == p.core.site)
-                .unwrap();
-            assert!(
-                town.species
-                    .iter()
-                    .any(|c| Some(c.species_id) == p.core.species && c.people > 0),
-                "{}",
-                p.core.natural
-            );
-        } else {
-            household += 1;
-            assert_eq!(p.core.species, Some(HUMAN_ID), "{}", p.core.natural);
-        }
+        assert_eq!(p.core.species, Some(HUMAN_ID), "{}", p.core.natural);
     }
-    assert!(household > 0);
+}
+
+/// Every other world has its own people: the human asked for there is a wrong spec, and nobody comes from elsewhere.
+#[test]
+pub(super) fn a_human_is_not_put_on_a_world_that_is_not_the_earth() {
+    let (seed, cfg) = (WorldSeed(1), small_cfg());
+    let d = derive(seed, &GenesisSpec::default(), &cfg).unwrap();
+    assert!(d.species.is_some_and(|id| id != HUMAN_ID));
+    let asked = GenesisSpec {
+        species: Some(HUMAN_ID),
+        ..GenesisSpec::default()
+    };
+    match derive(seed, &asked, &cfg) {
+        Err(GenesisError::Spec(e)) => assert!(e.contains(&HUMAN_ID.to_string()), "{e}"),
+        Err(e) => panic!("not a spec error: {e}"),
+        Ok(d) => panic!("a world of {:?}", d.species),
+    }
 }
 
 #[test]
@@ -364,7 +313,7 @@ pub(super) fn the_genesis_species_is_the_one_the_home_was_placed_for() {
     let (_, model) = planet_of(
         WorldSeed(1),
         &GenesisSpec {
-            species: Some(HUMAN_ID),
+            planet_preset: we_contracts::genesis::PlanetPreset::Earth,
             ..GenesisSpec::default()
         },
         &small_cfg(),
@@ -516,7 +465,7 @@ pub(super) fn a_world_of_a_small_species() {
 pub(super) fn an_age_beyond_the_species_is_refused() {
     let aged = |age: f64| GenesisSpec {
         age_years: Some(age),
-        species: Some(HUMAN_ID),
+        planet_preset: we_contracts::genesis::PlanetPreset::Earth,
         ..GenesisSpec::default()
     };
     for cfg in [EngineConfig::bare(), small_cfg()] {
@@ -574,11 +523,6 @@ pub(super) fn genesis_persons_are_of_the_lead_species_when_the_spec_names_none()
         },
     );
     let d = derive(seed, &spec, &cfg).unwrap();
-    assert_ne!(
-        d.species,
-        Some(HUMAN_ID),
-        "seed 35 no longer has a native lead: pin another seed"
-    );
     let bio = d.model.as_ref().unwrap().biosphere.clone().unwrap();
     let id = d.species.unwrap();
     let share = bio.shares[bio.species.iter().position(|s| s.species_id == id).unwrap()];

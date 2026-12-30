@@ -32,10 +32,9 @@ pub enum CosmosError {
     /// The life service was given a bad setting or a bad age.
     #[error("life: {0}")]
     Life(&'static str),
-    /// The founder biosphere cannot live on this planet. A genesis that asks for no species gives this
-    /// when no native can live there either.
-    #[error("the template species cannot live on this planet")]
-    FounderUnfit,
+    /// A genesis asks for no species by name, and the planet has no minds of its own in that year.
+    #[error("nobody thinks on this planet in that year")]
+    NoMinds,
     /// A genesis asks for a species that the planet does not have.
     #[error("species {0} is not in the biosphere of this planet")]
     MissingSpecies(SpeciesId),
@@ -93,7 +92,7 @@ impl From<CosmosError> for PortError {
             }
             CosmosError::BadArg(rule) => PortError::BadArg(rule.to_string()),
             CosmosError::BadRecord(broken) => PortError::BadArg(broken.to_string()),
-            CosmosError::FounderUnfit => PortError::Unavailable {
+            CosmosError::NoMinds => PortError::Unavailable {
                 what: "biosphere",
                 reason: e.to_string(),
             },
@@ -187,9 +186,9 @@ mod tests {
                 "bad argument: species sp_000000000000000c is not in the biosphere of this planet",
             ),
             (
-                CosmosError::FounderUnfit,
-                life("the template species cannot live on this planet"),
-                "biosphere unavailable: the template species cannot live on this planet",
+                CosmosError::NoMinds,
+                life("nobody thinks on this planet in that year"),
+                "biosphere unavailable: nobody thinks on this planet in that year",
             ),
             (
                 CosmosError::NoSky("no orbit".to_string()),

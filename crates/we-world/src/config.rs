@@ -151,8 +151,6 @@ pub struct EngineConfig {
     pub genesis: GenesisMode,
     /// Icosphere subdivision of the generated planet (2..=7; 5 = 10 242 cells).
     pub cosmos_subdiv: u8,
-    /// Share of human-like minds of the life service (s03 life half).
-    pub human_share: f64,
     /// Source of the tech tier (ARCHITECTURE.md C2).
     pub tech: TechConfig,
     /// World-layer tunables of we-sim.
@@ -208,7 +206,6 @@ impl Default for EngineConfig {
         EngineConfig {
             genesis: GenesisMode::Full,
             cosmos_subdiv: 5,
-            human_share: 0.01,
             tech: TechConfig::default(),
             sim: SimConfig::default(),
             python_parity: false,
@@ -242,7 +239,6 @@ impl EngineConfig {
     pub const WORLD_KEYS: &'static [&'static str] = &[
         "genesis",
         "cosmos_subdiv",
-        "human_share",
         "tech",
         "bare_weather",
         "bare_lux",
@@ -293,9 +289,6 @@ impl EngineConfig {
         let mut e = Vec::new();
         if !(2..=7).contains(&self.cosmos_subdiv) {
             e.push("cosmos_subdiv: 2..=7".to_string());
-        }
-        if !(self.human_share >= 0.0 && self.human_share <= 1.0) {
-            e.push("human_share: 0..=1".to_string());
         }
         if self.skip_threshold_days <= 0 || self.far_threshold_years <= 0 {
             e.push("skip thresholds: > 0".to_string());
@@ -498,13 +491,12 @@ mod tests {
             "{errs:?}"
         );
         c.cosmos_subdiv = 1;
-        c.human_share = 1.5;
         c.skip_threshold_days = 0;
         c.first_tries = 0;
         c.scene.can_max = 2;
         c.scene.idle_moments = 0;
         c.sim.hazards.grain_demand_elasticity = Some(0.3);
-        assert_eq!(c.errors().len(), 7, "{:?}", c.errors());
+        assert_eq!(c.errors().len(), 6, "{:?}", c.errors());
     }
 
     #[test]

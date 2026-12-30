@@ -21,8 +21,6 @@ pub const LIFE_MIND_DOMAIN: Domain = Domain("cosmos.life.mind");
 pub const LIFE_COUNT_DOMAIN: Domain = Domain("cosmos.life.count");
 /// Which body plan a slot gets.
 pub const LIFE_PLAN_DOMAIN: Domain = Domain("cosmos.life.plan");
-/// Placement of the template species.
-pub const HUMAN_PLACE_DOMAIN: Domain = Domain("cosmos.life.human_place");
 /// Draws of one generated species.
 pub const KIND_DOMAIN: Domain = Domain("cosmos.life.kind");
 /// Name syllables of a species.
@@ -61,6 +59,17 @@ pub fn epoch_of(year: f64) -> i64 {
 /// The planet's life identity (64 bit).
 pub fn world_of(r: &PlanetRef) -> u64 {
     Stream::root(r.seed).domain(LIFE_WORLD_DOMAIN).u64(r.path)
+}
+
+/// \[NEW\] The life identity of the planet that a search took at this address: another try is another life.
+pub fn lot_of(c: &PlanetConditions) -> u64 {
+    match c.draw {
+        0 => world_of(&c.planet),
+        n => Stream::root(c.planet.seed)
+            .domain(LIFE_WORLD_DOMAIN)
+            .sub(c.planet.path)
+            .u64(n),
+    }
 }
 
 /// The draws for the kinds of a world in time.
@@ -118,7 +127,7 @@ pub fn mind_places(c: &PlanetConditions) -> u32 {
     }
     let lot = Stream::root(c.planet.seed)
         .domain(LIFE_COUNT_DOMAIN)
-        .unit(world_of(&c.planet));
+        .unit(lot_of(c));
     let n = MINDS_AT_ONCE * math::powf(food, KINDS_POWER) * (0.5 + lot);
     (n as u32).clamp(1, MINDS_MOST)
 }
@@ -173,22 +182,6 @@ pub fn biocard(c: &PlanetConditions) -> BioCard {
         day_hours: c.solar_day_h,
         year_days: c.year_days,
     }
-}
-
-/// Can the template human live under these conditions (s03 3.30).
-pub fn human_can_live(c: &PlanetConditions) -> bool {
-    let t_c = c.t_surface_k - 273.15;
-    c.has_life
-        && c.land_plants
-        && (0.7..=1.4).contains(&c.gravity_g)
-        && (-5.0..=35.0).contains(&t_c)
-        && c.o2_bar >= 0.10
-        && (0.3..=3.0).contains(&c.pressure_bar)
-        && c.land_fraction >= 0.08
-        && matches!(
-            c.star_class.chars().next().map(|x| x.to_ascii_uppercase()),
-            Some('F' | 'G' | 'K' | 'M')
-        )
 }
 
 /// Breathing limits by profile habitat: (o2_min, p_min, p_max), bar.
@@ -731,6 +724,7 @@ pub(crate) mod tests {
                 obliquity_deg: 23.44,
                 tidally_locked: false,
             }),
+            draw: 0,
         }
     }
 
@@ -813,31 +807,6 @@ pub(crate) mod tests {
         assert_eq!(star_light("m"), StarLight::RedDwarf);
         assert_eq!(star_light("A"), StarLight::BlueStar);
         assert_eq!(star_light(""), StarLight::BlueStar);
-    }
-
-    #[test]
-    fn human_fitness() {
-        let c = earthlike(1, 1);
-        assert!(human_can_live(&c));
-        type Spoil = Box<dyn Fn(&mut PlanetConditions)>;
-        let unfit: Vec<Spoil> = vec![
-            Box::new(|c| c.gravity_g = 1.6),
-            Box::new(|c| c.t_surface_k = 330.0),
-            Box::new(|c| c.o2_bar = 0.02),
-            Box::new(|c| c.pressure_bar = 5.0),
-            Box::new(|c| {
-                c.sea_fraction = 0.95;
-                c.land_fraction = 0.05;
-            }),
-            Box::new(|c| c.land_plants = false),
-            Box::new(|c| c.star_class = "A".into()),
-            Box::new(|c| c.has_life = false),
-        ];
-        for f in unfit {
-            let mut x = c.clone();
-            f(&mut x);
-            assert!(!human_can_live(&x));
-        }
     }
 
     #[test]

@@ -60,7 +60,6 @@ pub const DOMAINS: &[Domain] = &[
     life::species::LIFE_MIND_DOMAIN,
     life::species::LIFE_COUNT_DOMAIN,
     life::species::LIFE_PLAN_DOMAIN,
-    life::species::HUMAN_PLACE_DOMAIN,
     life::species::KIND_DOMAIN,
     life::species::KIND_NAME_DOMAIN,
     life::species::SPECIES_ID_DOMAIN,

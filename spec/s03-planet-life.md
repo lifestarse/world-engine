@@ -41,7 +41,7 @@ Conventions used below:
 2. generation of a species from one of 13 body plans and the planet's conditions (mass, lifespan, maturation,
    senses, communication channels, reproduction mode, sex system, diet, social form, fire/technology ceiling, speed,
    population growth pace, abundance);
-3. placement of a built-in template species ("human") with a configurable universe-wide share;
+3. the built-in template species ("human"), which lives only on the Earth preset (DECISIONS.md 129);
 4. population shares of the co-existing species;
 5. individual bodies: age, lifespan, sex, life stage / phase, developmental index, strength, speed, carrying capacity,
    capability gates (fire, writing, flight, swimming, digging, running, machines), sense-based detection, recognition
@@ -334,6 +334,7 @@ pub struct PlanetConditions {
     pub has_life: bool, pub land_plants: bool,
     pub biosphere_from: Option<f64>, pub minds_from: Option<f64>, pub life_until: Option<f64>,  // world years
     pub fingerprint: Fingerprint,
+    pub draw: u32,                       // [NEW] which try of a search for a world this planet is (DECISIONS.md 129)
 }
 
 pub enum Habitat { Land, Air, Water, Burrow }              // Python: "суша", "воздух", "вода", "нора"
@@ -397,7 +398,7 @@ pub struct SpeciesProfile {
 
 pub struct Biosphere { pub r#ref: PlanetRef, pub epoch: i64, pub year: f64,
                        pub species: Vec<SpeciesProfile>, pub shares: Vec<f64> /* > 0, sum exactly 1 */,
-                       pub founder: bool /* Python first_life */ }
+                       pub genesis: bool /* Python first_life */ }
 
 /// A drawn body: the contract record of s01. [NEW] (DECISIONS.md 41) It has the contract's two sexes and five life stages,
 /// not the species' own names: sex = Female for an even sex_index, Male for an odd one (3.33). The index is not kept.
@@ -407,7 +408,6 @@ pub struct BodyDraft { pub species_id: SpeciesId, pub age_years: f64, pub span_y
                        pub stage: LifeStage /* Infant | Child | Youth | Adult | Elder */, pub phase: i32 /* 0..=2, Phase index */ }
 pub struct BodyFacts { pub species_id: SpeciesId, pub is_template_human: bool, pub solo_mind: bool,
                        pub development: f64 /* Python "imprint", 0..1 */, pub age_years: f64 }
-pub struct LifeConfig { pub human_share: f64 /* 0..=1, no default on purpose */ }
 ~~~
 
 ---------------------------------------------------------------------------------------------------------------
@@ -1454,8 +1454,6 @@ Hearing 8, Smell 2, comm [Speech, Gesture], life 70, teen 12, adult 18, old 55, 
 Omnivore, Communes, fire, cap 16, speed 2.0, scene_group 8, growth 1.0, war 1.0, plague 1.0, abundance 1.0, no limits.
 Profile: Land, Omnivore, Speech, density 1.0, lifespan 70, maturity 18, `o2_min 0.10 bar`, `t -12..38 C`,
 `p 0.3..3.0 bar`; [NEW] mass 70 kg, sex system Two, manipulator 1.0, tech cap 16 (DECISIONS.md 41).
-`human_can_live(c)` = `has_life && land_plants && 0.7 <= gravity_g <= 1.4 && -5 <= t_surface_c <= 35 &&
-o2_bar >= 0.10 && 0.3 <= pressure_bar <= 3.0 && land_fraction >= 0.08 && star_class in {F, G, K, M}`.
 
 ### 3.31 Species -> SpeciesProfile (Python `profile_of`)
 
@@ -1481,11 +1479,8 @@ biosphere(conditions c, year):
     epoch = epoch(year) ; count = minds(c.ref, epoch) ; None if 0
     build (memoized LRU 4096 on (conditions, epoch)):
         card   = biocard(c)
-        slot_h = human_can_live(c) ? first slot s in 0..count with placement(seed, ref, epoch, s, human_share) : None
-                 (no slot at all when human_share <= 0)
         fits   = plans (table order) with plan_can_live ; land = fits minus aquatic ; ocean = card.water >= OCEAN
         used = {} ; for slot in 0..count:
-            if slot == slot_h: push human profile, weight = c.land_fraction ; used += Upright ; continue
             pool = (nothing pushed yet && !ocean) ? land : fits      // the first species of a land world is not aquatic
             pool = pool minus used, or pool itself if that is empty  // prefer distinct body plans
             if pool empty: continue
@@ -1494,14 +1489,19 @@ biosphere(conditions c, year):
             push profile(sp) ; weight = sp.abundance*(aquatic ? c.sea_fraction : c.land_fraction)
         None if nothing pushed or sum(weights) <= 0
         shares = weights/sum ; shares[last] = 1 - sum(others)        // exact unit sum
-    Biosphere{ref, epoch, year, species, shares, founder: false}
+    Biosphere{ref, epoch, year, species, shares, genesis: false}
 ~~~
-Placement (replaceable strategy, its id is stored in saves):
-`uniform(seed, ref, epoch, slot, share) = unit(seed, "human-place", path[0..5], epoch, slot) < share` (id "uniform/v1").
-`scaled(base, suitable)`, `0 < suitable <= 1`: calls `base` with `min(1, share/suitable)` — compensates for the share of
-worlds that can host the template at all.
-`may_have_humans(ref, year)` = year finite && `minds > 0` && some slot passes placement. False guarantees that
-`biosphere` contains no template species (cheap pre-filter before generating the planet).
+[NEW] (DECISIONS.md 129) Every species here came of the life of the planet: the template human is never among them, by no chance
+and on no planet. `world` is `lot_of(c)`: the life identity of the address, and for a later try of a search (`c.draw > 0`)
+another one, so each try is a planet with a life of its own.
+```
+genesis_biosphere(c, spec, year) = the biosphere of the year with genesis = true
+    Earth preset, no other species named -> ((template human), (1.0)): the given history of the Earth
+    a species named  -> the natives must hold it, else MissingSpecies (the template on any other planet too)
+    none named       -> the natives, else NoMinds; none are made up for the time after a great dying
+keeps_fire(c, p) = can_use_fire(p.fire, p.habitat, c.o2_bar, c.pressure_bar)
+```
+The search for a `Random` first world takes only a planet whose natives of the snapshot year hold one with `keeps_fire`.
 [NEW] (DECISIONS.md 41) Conditions that are invalid or hold a non-finite number are refused by the port and never memoized.
 
 ### 3.33 Individual bodies
@@ -1668,18 +1668,15 @@ Building blocks that must stay individually callable (used in tests and by tools
 pub const BIO_EPOCH_YEARS: f64 = 2.0e6;
 pub fn epoch_of(year: f64) -> i64;
 
-pub trait Placement: Send + Sync {                // replaceable; id() is stored in saves
-    fn id(&self) -> &str;
-    fn places(&self, seed: u64, r: &PlanetRef, epoch: i64, slot: u32, share: f64) -> bool;
-}
-pub struct Uniform;  pub struct Scaled<P: Placement> { pub base: P, pub suitable: f64 }
+pub fn minds_of(c: &PlanetConditions, epoch: i64) -> Option<BiosphereBuild>;   // the one place where species are drawn
+pub fn keeps_fire(c: &PlanetConditions, p: &SpeciesProfile) -> bool;
+pub fn lot_of(c: &PlanetConditions) -> u64;                                     // life identity of the planet
 
-pub struct LifeService { /* config, placement, LRU cache (4096) */ }
+pub struct LifeService { /* LRU cache (4096) */ }
 impl LifeService {
-    pub fn new(config: LifeConfig, placement: Option<Box<dyn Placement>>) -> CosmosResult<LifeService>;
-    pub fn may_have_humans(&self, r: &PlanetRef, year: f64) -> bool;
+    pub fn new() -> LifeService;
     pub fn biosphere(&self, c: &PlanetConditions, year: f64) -> Option<Biosphere>;
-    pub fn founder_biosphere(&self, c: &PlanetConditions, year: f64) -> CosmosResult<Biosphere>; // template only, shares (1.0)
+    pub fn genesis_biosphere(&self, c: &PlanetConditions, spec: &GenesisSpec, year: f64) -> CosmosResult<Biosphere>; // 3.32
     pub fn species(&self, c: &PlanetConditions, year: f64, id: SpeciesId) -> Option<Arc<Species>>;   // [NEW] full record, see 8.3
     pub fn body_facts(&self, p: &SpeciesProfile, age_years: f64) -> CosmosResult<BodyFacts>;
     pub fn young_body(&self, p: &SpeciesProfile, rng: Stream) -> CosmosResult<BodyDraft>;   // [NEW] the stream key replaces (seed, key)
@@ -1688,7 +1685,6 @@ impl LifeService {
     // an invalid SpeciesProfile is an error in body_facts, young_body, genesis_body_of and brain_power
     pub fn brain_power(&self, p: &SpeciesProfile, age_years: f64) -> CosmosResult<f64>;
 }
-pub fn human_can_live(c: &PlanetConditions) -> bool;
 pub fn biocard(c: &PlanetConditions) -> BioCard;
 
 // species biology (pure functions on &Species) — the body-side API for actions, perception and fights
@@ -1710,7 +1706,7 @@ pub fn animal_fits(a: Animal, card: &BioCard) -> bool;
 
 Neither half emits events in Python: both are pure derivations from the seed, so nothing needs to be logged for
 replay. **[NEW]** For audit the cosmos/assembly layer may append one ledger record per first materialization:
-`PlanetMaterialized{ref, model_version, fingerprint}` and `BiosphereResolved{ref, epoch, species_ids, placement_id}`; on
+`PlanetMaterialized{ref, model_version, fingerprint}` and `BiosphereResolved{ref, epoch, species_ids}`; on
 replay a differing fingerprint is a hard error (model drift detection).
 
 ---------------------------------------------------------------------------------------------------------------
@@ -1850,27 +1846,19 @@ Exponents sum to 1; `W = WIDTH_K*sqrt(Q)` and `W*D*V = Q` for Q in {0.01, 1, 100
 
 ### 6.5 Life tests (`test_service.py`)
 
-- `LifeService` requires a config (no default share).
 - Determinism and serde round trip of `Biosphere` (60 worlds).
 - Shares: same length as species, all > 0, sum = 1 to 12 decimals (300 worlds, more than 50 with minds).
 - Conditions decide species: with `sea 0.05 / land 0.95` no species has Water habitat; with `sea 0.95 / land 0.05` all
-  species are Water (400 worlds, share 0).
+  species are Water (400 worlds).
 - No biosphere when `has_life = false`, `minds_from = None`, `year < minds_from` or `year > life_until`.
-- Template share 0 -> never present; share 1 -> exactly one template species in every biosphere of a suitable world;
-  share 0.01 over 12 000 world-epochs -> measured share of template among all species within 0.6x..1.4x of 0.01.
-- `may_have_humans == false` implies no template species in `biosphere` (1500 cases); the converse direction: a
-  biosphere with the template implies `may_have_humans`.
-- Placement is replaceable (never / always); `Scaled(base, 0.5)` passes 0.02 for share 0.01, `Scaled(base, 0.001)`
-  passes 1.0 for share 0.5; `suitable` of 0.0 or 1.5 is rejected; `Uniform` is pure.
-- Unfit worlds never host the template: gravity 1.6; T 330 K; O2 0.02 bar; pressure 5 bar; sea 0.95; no land plants;
-  star class A.
+- No biosphere holds the template human. Two tries at one address (`draw` 0 and 1) have species with other ids.
+- Genesis: natives or `NoMinds`; a named species the natives lack, the template included, is `MissingSpecies`.
 - Bodies: `young_body` is deterministic per key, phase Immature, sex f or m for the template, `span > age`;
   for other species `age < maturity_y`. Development is monotone over ages 0, 3, 8, 12, 15, 18, 40 with 0.0 at 0 and
   1.0 from adulthood. Ages -1, NaN, inf and non-numbers are rejected. `brain_power(human, 2) < brain_power(human, 30) = 1.0`.
 - A profile that merely claims to be the template (changed id, lifespan 71, or flag flipped on another species) is not
   treated as the template.
-- The Earth preset (seeds 1..8, subdiv 2) satisfies `human_can_live`; a founder biosphere there is exactly
-  ((template), (1.0)); gravity 1.9 -> founder biosphere refused.
+- Genesis under the Earth preset is exactly ((template), (1.0)).
 
 ### 6.6 Additional invariants worth asserting in Rust
 
@@ -1921,7 +1909,7 @@ life tests were therefore read, not run.
    the planet and use the same value in both places.
 9. Life: `vents` is always false, so every aquatic species has `tech_cap = 0` and the VentsOnly limit is dead; `card_of`
    never produces ToxicLowlands air, Binary or WhiteDwarf stars, so those branches are dead; `species.human_fits`
-   duplicates `profiles.human_can_live` and is unused; `SHORE`, `EPOCH_CYCLES` users, `WATER_ANIMALS` are unused here.
+   duplicates the Python `profiles.human_can_live` and is unused; `SHORE`, `EPOCH_CYCLES` users, `WATER_ANIMALS` are unused here.
 10. **Two disconnected species models.** `_make` builds a rich record (senses, mass, grip, hands, sexes, stages,
     limits, speed) but `LifeService` returns only the 16-field `SpeciesProfile`; the world code that needs bodies
     (`species.can`, `can_hold`) is in practice fed the hard-coded human dict. Non-template bodies get sex "" and a single
@@ -1958,9 +1946,7 @@ life tests were therefore read, not run.
    (`sex_index`) and get `brain_power` from the species' own mass. The drawn `BodyDraft` holds the two-valued contract
    `Sex` (parity of `sex_index`) and the contract `LifeStage`, so a third sex reads `Female` and a pupa `Youth`; the
    species' own stage name comes from `biology::stage(sp, age)` (3.33; DECISIONS.md 41).
-   The template human is just a `Species` value loaded from data. **[NEW]** generalise
-   `human_share` to a list `templates: Vec<(Species, share, Box<dyn Placement>)>` so that an engine user can seed any
-   number of hand-authored species; the built-in list contains only "human".
+   The template human is just a `Species` value; it is the given people of the Earth preset (DECISIONS.md 129).
 4. **Data tables as embedded files.** `data/life/body_plans.ron` (3.29), `data/life/fauna.ron` (3.36),
    `data/planet/biomes.ron` (thresholds of 3.18) and `data/planet/resources.ron` (coefficients of 3.17), embedded with
    `include_str!` and validated at start-up (ranges, every signal has a receiving sense, etc.). They are small; do not
@@ -2009,10 +1995,10 @@ life tests were therefore read, not run.
   descriptions): prose; replaced by enums.
 - `species._name` syllable table: naming belongs to the names subsystem (only `name_seed` is exported).
 - `LifeService.first_biosphere` / `first_body` tied to `FirstLifeSpec` (a fixed named heroine, female, 25, "modern"
-  Earth): book canon. The mechanics survive as `founder_biosphere` and `genesis_body_of`.
+  Earth): book canon. The mechanics survive as `genesis_biosphere` and `genesis_body_of`.
 - `laws.judge_body` over `BodyFacts.imprint` (which bodies a wandering mind may take): book canon. The developmental
   index itself is kept as `development`.
-- `laws.HUMANS["share_of_sapient_species"] = 0.01`: a setting of the assembly layer, not of this subsystem
-  (`LifeConfig.human_share` has no default).
+- `laws.HUMANS["share_of_sapient_species"] = 0.01`: humans strewn by chance over other planets had no ancestors there
+  (DECISIONS.md 129).
 - `sim/compat/planet.py`, `sim/compat/species.py`: import shims for old module names.
 - The `--measure` CLI modes of the test files: ad-hoc statistics printers (useful as a future benchmark binary only).

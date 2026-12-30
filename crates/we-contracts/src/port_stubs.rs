@@ -247,6 +247,7 @@ impl PlanetCosmos for ToyCosmos {
                 obliquity_deg: 23.44,
                 tidally_locked: false,
             }),
+            draw: 0,
         })
     }
     fn planet(&self, r: &PlanetRef) -> PortResult<Arc<dyn PlanetHandle>> {
@@ -384,13 +385,6 @@ fn check_age(age_years: f64) -> PortResult<f64> {
 }
 
 impl Life for ToyLife {
-    fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> PortResult<bool> {
-        check_year(year)?;
-        Ok(ToyCosmos::new()
-            .window(r)?
-            .minds_from
-            .is_some_and(|m| m.0 <= year.0))
-    }
     fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> PortResult<Option<Biosphere>> {
         check_year(year)?;
         let Some(minds) = c.minds_from else {
@@ -1131,7 +1125,6 @@ fn planet_and_cosmos_contracts() {
             let pc = cos.conditions(&pr).unwrap();
             assert!(!pc.has_life && pc.minds_from.is_none());
             assert!(ToyLife.biosphere(&pc, CosmicYear(4.6e9)).unwrap().is_none());
-            assert!(!ToyLife.may_have_humans(&pr, CosmicYear(4.6e9)).unwrap());
             assert_eq!(cos.window(&pr).unwrap(), LifeWindow::default());
         }
     }
@@ -1169,7 +1162,6 @@ fn life_contracts() {
     let (_, r, c, b) = world();
     assert!(b.check().is_ok());
     assert!(b.has_human());
-    assert!(ToyLife.may_have_humans(&r, b.year).unwrap());
     let p = &b.species[0];
     assert!(p.check().is_ok(), "{:?}", p.errors());
     let st = Stream::root(WorldSeed(7)).sub("young");
@@ -1207,10 +1199,6 @@ fn life_contracts() {
     };
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let year = CosmicYear(bad);
-        assert!(
-            matches!(ToyLife.may_have_humans(&r, year), Err(PortError::BadArg(_))),
-            "{bad}"
-        );
         assert!(
             matches!(ToyLife.biosphere(&c, year), Err(PortError::BadArg(_))),
             "{bad}"

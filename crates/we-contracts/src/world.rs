@@ -80,6 +80,9 @@ pub struct PlanetConditions {
     /// it is refused, not read as a world without a sky.
     #[serde(deserialize_with = "Option::deserialize")]
     pub calendar: Option<PlanetCalendar>,
+    /// Which try of a search for a world this planet is (0 = the first, and every planet nobody searched for). Another
+    /// try at the same address is another planet, with a life of its own.
+    pub draw: u32,
 }
 
 /// The year of a planet as its sky gives it.
@@ -411,21 +414,6 @@ impl Record for BodyDraft {
             "draft.age_years",
             "older than the life span",
         );
-        e.finish()
-    }
-}
-
-/// Config of the life model. REQUIRED, no default.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LifeConfig {
-    pub human_share: f64,
-}
-
-impl Record for LifeConfig {
-    fn errors(&self) -> Vec<ContractError> {
-        let mut e = Errs::new();
-        e.share("life.human_share", self.human_share);
         e.finish()
     }
 }

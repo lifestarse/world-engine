@@ -83,8 +83,6 @@ pub trait PlanetCosmos {
 
 /// Life on a planet.
 pub trait Life {
-    /// `Ok(false)` GUARANTEES no human species (an error says nothing about them).
-    fn may_have_humans(&self, r: &PlanetRef, year: CosmicYear) -> PortResult<bool>;
     /// `Ok(None)` = no minds; a failure is an error, never `None`.
     fn biosphere(&self, c: &PlanetConditions, year: CosmicYear) -> PortResult<Option<Biosphere>>;
     fn genesis_biosphere(

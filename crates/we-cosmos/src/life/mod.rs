@@ -14,11 +14,9 @@ pub use biology::{
     stage, strength, HoldRequest, OwnBody, Timing, Unable,
 };
 pub use perception::{can_signal, detect, recognizes, shared_channel, SenseMap, SenseSet};
-pub use service::{
-    species_card, Always, BiosphereBuild, LifeService, Never, Placement, Scaled, Uniform,
-};
+pub use service::{keeps_fire, minds_of, species_card, BiosphereBuild, LifeService};
 pub use species::{
-    biocard, epoch_of, human, human_can_live, human_profile, is_template, kind_epoch, make_species,
+    biocard, epoch_of, human, human_profile, is_template, kind_epoch, lot_of, make_species,
     mind_kind, mind_places, plan_can_live, plan_fits, world_of, BioCard, Species, BIO_EPOCH_YEARS,
     HUMAN, HUMAN_ID, MINDS_MOST,
 };

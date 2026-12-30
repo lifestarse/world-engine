@@ -973,7 +973,6 @@ mod tests {
     use super::*;
     use crate::service::CosmosConfig;
     use we_contracts::genesis::PlanetPreset;
-    use we_contracts::world::LifeConfig;
 
     fn svc() -> PlanetCosmosService {
         PlanetCosmosService::new(CosmosConfig {
@@ -1012,7 +1011,7 @@ mod tests {
     #[test]
     fn with_life_hands_on_a_refusal_and_sets_no_biosphere() {
         let (cosmos, spec) = (svc(), GenesisSpec::default());
-        let life = LifeService::new(LifeConfig { human_share: 0.01 }, None).unwrap();
+        let life = LifeService::new();
         let mut m = first_model(&cosmos, &spec);
         let year = m.window.snapshot;
         assert!(matches!(

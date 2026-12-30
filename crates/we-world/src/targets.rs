@@ -175,11 +175,7 @@ mod tests {
         let spec = GenesisSpec::default();
         let r = cosmos.try_genesis_world(SEED, &spec).unwrap();
         let c = cosmos.try_conditions(&r).unwrap();
-        let life = we_cosmos::life::LifeService::new(
-            we_contracts::world::LifeConfig { human_share: 0.01 },
-            None,
-        )
-        .unwrap();
+        let life = we_cosmos::life::LifeService::new();
         let b = life
             .genesis_biosphere(&c, &spec, cosmos.try_snapshot_year(&r).unwrap())
             .unwrap();

@@ -35,13 +35,6 @@ fn known_person_occupation_is_optional_and_round_trips() {
 }
 
 #[test]
-fn life_config_required() {
-    assert!(parse::<LifeConfig>("{}").is_err());
-    assert!(parse::<LifeConfig>(r#"{"human_share":1.5}"#).is_err());
-    assert!(parse::<LifeConfig>(r#"{"human_share":0.5}"#).is_ok());
-}
-
-#[test]
 fn memory_rows() {
     let x = FactId::new("x.y").unwrap();
     assert!(FactId::new("Плохо").is_err());
@@ -185,6 +178,7 @@ fn conditions() -> PlanetConditions {
             obliquity_deg: 31.0,
             tidally_locked: false,
         }),
+        draw: 0,
     }
 }
 

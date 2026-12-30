@@ -12,7 +12,11 @@
 
 use crate::address::{self, SYSTEM_DEPTH};
 use crate::error::{CosmosError, CosmosResult};
-use crate::habitat::{minds_least_gyr, FIRST_MINDS_BEFORE_GYR, GYR};
+use crate::habitat::{
+    life_span_with, minds_least_gyr, HabitatOptions, FIRST_MINDS_BEFORE_GYR, GYR,
+};
+use crate::life::{epoch_of, keeps_fire, minds_of};
+use crate::service::{conditions_of, CosmosConfig, SurfaceHandle, COARSE_SUBDIV};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -23,7 +27,8 @@ use we_astro::stars::{
 };
 use we_astro::AstroError;
 use we_contracts::genesis::PlanetPreset;
-use we_core::id::WorldSeed;
+use we_contracts::world::PlanetRef;
+use we_core::id::{PlanetId, WorldSeed};
 use we_core::math::{self, clamp};
 use we_core::rng::{Domain, Stream};
 use we_planet::{
@@ -502,7 +507,7 @@ impl Origin {
 /// Why one attempt of the charted search was turned down.
 #[derive(Clone, Debug, PartialEq)]
 enum Rejected {
-    /// The far card does not suit the template species ([`far_suits_template`]).
+    /// The far card does not tell of a mild planet ([`far_is_mild`]).
     Unsuited(&'static str),
     /// The land share is outside [`CHART_LAND_RANGE`].
     BadLand,
@@ -513,7 +518,7 @@ enum Rejected {
 /// [NEW] What the charted search met before it gave up.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChartFailure {
-    /// Attempts whose planet does not suit the template species, by the first thing amiss.
+    /// Attempts whose planet is not mild or has no natives with fire, by the first thing amiss.
     pub unsuited: BTreeMap<&'static str, u32>,
     /// Attempts whose planet suits, with a land share outside [`CHART_LAND_RANGE`].
     pub bad_land: u32,
@@ -775,12 +780,12 @@ fn spec_from_orbits(sys: &StarSystem, far: &FarCard) -> SystemSpec {
     spec
 }
 
-/// Does a far card suit the template species (everything of `human_can_live` but the land share).
-pub fn far_suits_template(far: &FarCard) -> bool {
+/// Is a planet mild by its far card: open water, air to breathe, green land and bodies old enough for minds.
+pub fn far_is_mild(far: &FarCard) -> bool {
     unsuited(far).is_none()
 }
 
-/// [NEW] The first thing the template species cannot live with on a planet, the seldom changing ones first.
+/// [NEW] The first thing for which a planet is not mild, the seldom changing ones first.
 fn unsuited(far: &FarCard) -> Option<&'static str> {
     let (a, b) = (&far.atmosphere, &far.body);
     let t_c = a.t_surface_k - 273.15;
@@ -891,15 +896,16 @@ fn chart_attempt(
     }
 }
 
-/// An attempt whose planet suits the template species by its far card and has a workable land
-/// share on a coarse grid, or why it is turned down.
+/// An attempt whose planet is mild by its far card, has a workable land share and has natives of its
+/// own who can keep a fire, or why it is turned down. The world is looked for by its people; nobody is put on it.
 fn chart_candidate(
     seed: WorldSeed,
-    pid: u64,
+    path: &[u64; 5],
     history: &MatterHistory,
     host_age_gyr: f64,
     attempt: u32,
 ) -> Result<Resolved, Rejected> {
+    let pid = address::planet_id(seed, path).0;
     let r = chart_attempt(seed, pid, history, host_age_gyr, attempt).map_err(Rejected::Failed)?;
     let day = r.far.body.rotation_h;
     if let Some(why) = unsuited(&r.far) {
@@ -912,31 +918,51 @@ fn chart_candidate(
     if !we_core::air::open_fire_lives(air.partial(Gas::O2), air.pressure_bar) {
         return Err(Rejected::Unsuited("no fire in its air"));
     }
-    let coarse = PlanetOverrides {
-        subdiv: Some(crate::service::COARSE_SUBDIV),
-        ..r.overrides.clone()
+    let at = PlanetRef {
+        seed,
+        path: address::path_to_i64(*path),
+        planet_id: PlanetId(pid),
     };
-    let p = generate(seed.0, pid, &coarse).map_err(|e| Rejected::Failed(e.into()))?;
-    let land = p.card().surface.land_fraction;
-    if land >= CHART_LAND_RANGE.0 && land <= CHART_LAND_RANGE.1 {
-        Ok(r)
-    } else {
-        Err(Rejected::BadLand)
+    let born = r.star.born_yr;
+    let span = life_span_with(seed, path, &r.far, born, true, HabitatOptions::default());
+    // The coarse grid turns most of them down cheaply; its share of land can be off by a seventh of the globe, so the
+    // last word has the grid worlds are lived on.
+    for subdiv in [COARSE_SUBDIV, CosmosConfig::default().subdiv] {
+        let ov = PlanetOverrides {
+            subdiv: Some(subdiv),
+            ..r.overrides.clone()
+        };
+        let p = generate(seed.0, pid, &ov).map_err(|e| Rejected::Failed(e.into()))?;
+        let c = conditions_of(
+            &at,
+            attempt,
+            &SurfaceHandle::new(p),
+            &span,
+            r.sky.as_deref(),
+        );
+        if !(CHART_LAND_RANGE.0..=CHART_LAND_RANGE.1).contains(&c.land_fraction) {
+            return Err(Rejected::BadLand);
+        }
+        let natives = minds_of(&c, epoch_of(span.snapshot));
+        if !natives.is_some_and(|b| b.profiles.iter().any(|s| keeps_fire(&c, s))) {
+            return Err(Rejected::Unsuited("no natives with fire"));
+        }
     }
+    Ok(r)
 }
 
 /// The first accepted candidate of `attempts`, else an error with the account of the search: air and water are
 /// never given to a planet that has none.
 fn chart_search(
     seed: WorldSeed,
-    pid: u64,
+    path: &[u64; 5],
     history: &MatterHistory,
     host_age_gyr: f64,
     attempts: u32,
 ) -> CosmosResult<Resolved> {
     let mut failure = ChartFailure::default();
     for attempt in 0..attempts {
-        match chart_candidate(seed, pid, history, host_age_gyr, attempt) {
+        match chart_candidate(seed, path, history, host_age_gyr, attempt) {
             Ok(r) => return Ok(r),
             Err(why) => failure.count(why),
         }
@@ -954,17 +980,16 @@ pub fn checked_host_age(host_age_gyr: f64) -> CosmosResult<f64> {
 }
 
 /// Resolve a generated habitable world (PlanetPreset::Random) around a host star of the asked age:
-/// the first attempt that suits the template species. An age outside [`HOST_AGE_RANGE_GYR`] is an
+/// the first attempt with natives of its own who keep a fire. An age outside [`HOST_AGE_RANGE_GYR`] is an
 /// error.
 pub fn resolve_charted(
     seed: WorldSeed,
     path: &[u64; 5],
     host_age_gyr: f64,
 ) -> CosmosResult<Resolved> {
-    let pid = address::planet_id(seed, path).0;
     let age = checked_host_age(host_age_gyr)?;
     let history = address::galaxy(seed, [path[0], path[1], path[2]])?.history;
-    chart_search(seed, pid, history, age, MAX_CHART_ATTEMPTS)
+    chart_search(seed, path, history, age, MAX_CHART_ATTEMPTS)
 }
 
 /// Resolve the genesis world itself under a preset (None = an ordinary planet).
@@ -1302,7 +1327,7 @@ mod tests {
             ),
             (1.0, 4.57, 1.0)
         );
-        assert!(far_suits_template(&r.far));
+        assert!(far_is_mild(&r.far));
         assert_eq!(r.far.body.moons.len(), 1);
         assert!((r.far.body.moons[0].mass_ratio - 0.0123).abs() < 1e-12);
         assert!(
@@ -1319,11 +1344,7 @@ mod tests {
             let path = address::first_path(seed);
             let r = resolve_charted(seed, &path, 4.6).unwrap();
             assert_eq!(r, resolve_charted(seed, &path, 4.6).unwrap());
-            assert!(
-                far_suits_template(&r.far),
-                "seed {seed:?} attempt {}",
-                r.attempt
-            );
+            assert!(far_is_mild(&r.far), "seed {seed:?} attempt {}", r.attempt);
             let sys = r.orbits.as_ref().unwrap();
             let home = sys.planet(&sys.home).unwrap();
             assert!((r.far.body.a_au - home.a_au).abs() < 1e-12);

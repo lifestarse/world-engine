@@ -24,7 +24,7 @@ use we_contracts::ports::Society;
 use we_contracts::scales::Sex;
 use we_contracts::validate::Record;
 use we_contracts::world::{
-    Biosphere, BodyDraft, CosmicYear, HeadFacts, HomeSetup, LifeConfig, PoliticalMap, SpeciesCount,
+    Biosphere, BodyDraft, CosmicYear, HeadFacts, HomeSetup, PoliticalMap, SpeciesCount,
     SpeciesProfile,
 };
 use we_core::id::{ActorId, PersonId, SiteId, WorldSeed};
@@ -126,8 +126,9 @@ pub fn first_year(snapshot: f64, block: i64, into: i64) -> f64 {
 }
 
 /// A cosmos error of genesis. The only address a genesis takes is the planet path of the spec, and
-/// the only species it asks for is the requested one, so an address outside the tree and a species
-/// the planet does not have are a wrong spec; everything else is a failure of the model.
+/// the only species it asks for is the requested one, so an address outside the tree, a species
+/// the planet does not have and a planet where nobody thinks are a wrong spec; everything else is a failure of the
+/// model.
 fn cosmos_error(e: CosmosError) -> GenesisError {
     match e {
         CosmosError::PathTooLong(_)
@@ -136,10 +137,10 @@ fn cosmos_error(e: CosmosError) -> GenesisError {
         | CosmosError::WrongDepth { .. }
         | CosmosError::NoPlanet { .. }
         | CosmosError::NoGround
-        | CosmosError::MissingSpecies(_) => GenesisError::Spec(e.to_string()),
+        | CosmosError::MissingSpecies(_)
+        | CosmosError::NoMinds => GenesisError::Spec(e.to_string()),
         CosmosError::ForgedRef
         | CosmosError::Life(_)
-        | CosmosError::FounderUnfit
         | CosmosError::NoSky(_)
         | CosmosError::Drift { .. }
         | CosmosError::BadArg(_)
@@ -287,13 +288,7 @@ fn derive_with(
     })
     .map(Arc::new)
     .map_err(|e| GenesisError::Cosmos(e.to_string()))?;
-    let life = LifeService::new(
-        LifeConfig {
-            human_share: cfg.human_share,
-        },
-        None,
-    )
-    .map_err(|e| GenesisError::Cosmos(e.to_string()))?;
+    let life = LifeService::new();
     // Without life: the year search asks for the biosphere of each candidate year.
     let planet = cosmos.try_genesis_world(seed, spec).map_err(cosmos_error)?;
     let model = assemble(&cosmos, &planet).map_err(cosmos_error)?;
@@ -318,7 +313,8 @@ fn first_home(
 /// the biosphere of the planet in a candidate year. A year the society cannot use is followed by
 /// the next one; an error no other year can mend ends the search. The species of a planet
 /// change with its life epoch, so a requested species that one year lacks may live there in the
-/// next, and so may a lead species with the requested sex, age or tier when the spec names no species. A spec
+/// next, and so may a lead species with the requested sex, age or tier when the spec names no species, and so may
+/// anybody at all after a great dying: nobody is put there who did not come of the planet's own life. A spec
 /// that every candidate year refuses for one of these is a wrong spec. `GenesisSpec.tech_year` is the only year
 /// tried when it is given.
 fn first_home_with(
@@ -335,7 +331,7 @@ fn first_home_with(
     let tries = years.len() as u32;
     let seed = model.refs.seed;
     let mut last = String::from("no attempt");
-    // Candidate years without the requested species, or whose lead species cannot have the requested sex, age or tier.
+    // Candidate years without the requested species or without minds, or whose lead species cannot have the requested sex, age or tier.
     let mut absent = 0;
     // The last biosphere refused for its lead species.
     let mut unfit: Option<Biosphere> = None;
@@ -345,7 +341,7 @@ fn first_home_with(
         })?;
         match populate_year(own, year) {
             Ok(()) => {}
-            Err(e @ CosmosError::MissingSpecies(_)) => {
+            Err(e @ (CosmosError::MissingSpecies(_) | CosmosError::NoMinds)) => {
                 absent += 1;
                 last = e.to_string();
                 continue;

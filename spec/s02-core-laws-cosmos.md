@@ -186,7 +186,6 @@ pub struct WorldLaws {
     pub memory: MemoryLaws,
     pub remote_control: RemoteControlLaws,
     pub body_ordinary_human_only: bool,        // true
-    pub human_share_of_sapient_species: f64,   // 0.01
     pub search: SearchLaws,
     pub first_life: FirstLifeLaws,
 }
@@ -246,7 +245,8 @@ pub struct PlanetConditions {   // summary of the real physical planet; sole sou
     pub hydrothermal_vents: bool,   // [NEW] (plate tectonics or volcanism >= High) and a sea; see 3.9, s03 8.10, DECISIONS.md 41
     pub solar_day_h: f64,    // = rotation_h when tidally locked (card solar_day_h is None)
     pub year_days: f64, pub has_life: bool, pub land_plants: bool,
-    pub biosphere_from: Option<f64>, pub minds_from: Option<f64>, pub life_until: Option<f64>, pub fingerprint: String }
+    pub biosphere_from: Option<f64>, pub minds_from: Option<f64>, pub life_until: Option<f64>, pub fingerprint: String,
+    pub draw: u32 }   // [NEW] which try of a search for a world this planet is; 0 = nobody searched (DECISIONS.md 129)
 ```
 
 Constants (sim/cosmos/constants.py):
@@ -546,8 +546,7 @@ judge_body is the live judge (world/anchoring.judge(facts) = judge_body(facts.is
 judge_anchor is the older form, still exported and tested.
 
 Consumer constants in sim/world/anchoring.py (owned by the wanderer/anchoring subsystem, listed here for context):
-HUMAN_SHARE = 0.01; HUMAN_SUITABLE = 0.273 (measured: share of sapient places on human-habitable planets, 24 seeds, 3600
-planets, sim.tools.measure_humans); BODY_TRIES = 8; SPOT_TRIES = 16; first body span =
+(HUMAN_SHARE and HUMAN_SUITABLE of Python are dropped: humans are never strewn over planets, DECISIONS.md 129) BODY_TRIES = 8; SPOT_TRIES = 16; first body span =
 max(45 + 45*unit(seed,"first-span"), age + 1 + 20*unit(seed,"first-rest")).
 
 ### 3.5 Address tree (sim/cosmos/address.py)
@@ -753,8 +752,8 @@ Service methods:
 - cache_info() = {planets: n, limit}.
 
 Consumer pipeline (world/anchoring BodyFinder.candidates) — order of checks from cheap to expensive, for reference:
-for each tube star (radius = laws.search.radius_ly): for each planet ref of the system: skip visited paths; skip if
-!life.may_have_humans(ref, star.at); skip if !may_host; w = window; skip unless w.minds_from <= star.at <= w.life_until;
+for each tube star (radius = laws.search.radius_ly): for each planet ref of the system: skip visited paths;
+skip if !may_host; w = window; skip unless w.minds_from <= star.at <= w.life_until;
 yield (star, ref). find() walks (after, until] in HOP_YEARS windows until a body is found or the timeline ends.
 World logging of the pass (engine._record_path): if a time step spans more than PASS_LOG_GATES = 64 hops, write one
 "pass collapsed" row {start, end, hops, radius_ly}; else one row per tube star {at, system, gap} (year = int(at)).

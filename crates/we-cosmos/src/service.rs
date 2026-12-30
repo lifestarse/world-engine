@@ -548,8 +548,8 @@ impl PlanetCosmosService {
         }
         let handle = self.try_planet(r)?;
         let w = self.life_span(r)?;
-        let sky = self.resolve(r)?.sky.clone();
-        let c = conditions_of(r, &handle, &w, sky.as_deref());
+        let res = self.resolve(r)?;
+        let c = conditions_of(r, res.attempt, &handle, &w, res.sky.as_deref());
         lock(&self.conditions).insert(r.clone(), c.clone());
         Ok(c)
     }
@@ -591,6 +591,7 @@ impl PlanetCosmosService {
 /// Build the conditions from the generated planet, its life window and its sky (None = no calendar).
 pub fn conditions_of(
     r: &PlanetRef,
+    draw: u32,
     handle: &SurfaceHandle,
     w: &LifeSpan,
     sky: Option<&PlanetSystem>,
@@ -625,6 +626,7 @@ pub fn conditions_of(
         air_cp_j_kg_k: a.heat_capacity(),
         lapse_k_per_km: handle.planet.lapse_k_per_km,
         calendar: sky.map(planet_calendar),
+        draw,
     }
 }
 
@@ -928,7 +930,7 @@ mod tests {
                 "{name}: the sea of the row"
             );
             assert_eq!(
-                conditions_of(&r, &h, &w, None).hydrothermal_vents,
+                conditions_of(&r, 0, &h, &w, None).hydrothermal_vents,
                 vents,
                 "{name}"
             );
@@ -1115,11 +1117,14 @@ mod tests {
                     && w.snapshot < w.life_until.unwrap()
             );
         }
-        // Earth at subdivision 2 suits the template.
+        // Earth at subdivision 2 is a world like ours.
         for seed in 1..=4u64 {
             let r = s.try_genesis_world(WorldSeed(seed), &spec).unwrap();
             let c = s.try_conditions(&r).unwrap();
-            assert!(crate::life::human_can_live(&c), "{c:?}");
+            assert!(
+                c.has_life && c.land_plants && c.minds_from.is_some(),
+                "{c:?}"
+            );
             assert_eq!(c.world_type, "terran");
         }
     }
