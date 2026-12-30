@@ -130,7 +130,7 @@ pub fn env_of(c: &EnvCtx<'_>) -> EnvResult<EnvPoint> {
         fog: w.fog,
         humidity: w.rh,
         feels_like_c: if out { w.feels_like_c } else { None },
-        sun_elev_deg: Some(w.sun_elev_deg),
+        sun_elev_deg: Some(w.day_elev_deg()),
         smoke,
     })
 }

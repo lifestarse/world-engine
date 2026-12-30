@@ -138,7 +138,7 @@ pub fn perceive(h: &HourWeather) -> WeatherPercept {
         cloud_oktas: math::round_half_even(h.cloud.clamp(0.0, 1.0) * 8.0) as u8,
         visibility_m: h.visibility_m.max(0.0).min(f64::from(u32::MAX)) as u32,
         thunder: h.thunder,
-        sky_lit: h.sun_elevation_deg > -6.0,
+        sky_lit: crate::light::day_elevation_deg(h.sun_elevation_deg, h.second_sun) > -6.0,
     }
 }
 

@@ -5,6 +5,7 @@
 pub mod animals;
 pub mod arousal;
 pub mod bleeding;
+pub mod book;
 pub mod body;
 pub mod caps;
 pub mod care;

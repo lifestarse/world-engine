@@ -164,7 +164,9 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// 22 -> 23: one store for one question. The fires of the acts, the scenes and the hearths are `WorldState.fires` (no longer
 /// `ActsExt.elements.fires`), the warmth of the homes comes out of their piles of wood (`WorldState.piles`, `hearths`), and
 /// what a body wears are the things on him. With it go the new fields of the other causes that were cured together.
-pub const SNAPSHOT_FORMAT: u32 = 23;
+/// 23 -> 24: a worked plot has ground with stocks of its own (`LandStore`), a body keeps a book of what goes in and out of it, and
+/// the conditions of a planet tell since when bodies move there and the land is green.
+pub const SNAPSHOT_FORMAT: u32 = 24;
 
 /// \[NEW\] (DECISIONS 66) The longest span of one `advance` or `run_until_decision`, in standard years. A long skip
 /// keeps the rows of every site and every year in memory until its commit, so its length is bounded; a

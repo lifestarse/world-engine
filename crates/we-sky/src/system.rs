@@ -3,8 +3,10 @@
 //! `build_system` turns a small star/planet/moons description plus a keyed RNG stream into an immutable
 //! `PlanetSystem`. Everything downstream (sky, tides, calendar, weather adapter) is a pure function of it.
 
+use crate::astro;
 use crate::consts::*;
 use crate::error::{fin, invalid, within, SkyError, SkyResult};
+use crate::sky::BodyVec;
 use serde::{Deserialize, Serialize};
 use we_core::math::{self, PI, TAU};
 use we_core::rng::{Domain, F64Bits, Stream};
@@ -101,19 +103,59 @@ pub struct MoonSpec {
     pub albedo: Option<f64>,
 }
 
+/// \[NEW\] The second star of a pair, solar units, and its orbit. `StarSpec` then holds the mass the planet circles (that of both when
+/// they are `near`) and the light it gets from both together, as from one star in the middle of its orbit.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CompanionSpec {
+    /// [0.005, 20].
+    pub mass_sun: f64,
+    /// Its own light, [0, 1e6].
+    pub luminosity_sun: f64,
+    /// [0.005, 30].
+    pub radius_sun: f64,
+    pub separation_au: f64,
+    /// [0, 0.9].
+    pub eccentricity: f64,
+    /// The planet circles both stars; otherwise only the first, and this one stands outside.
+    pub near: bool,
+    /// Tilt of the pair's orbit to that of the planet, degrees; seeded, [0, 180].
+    pub tilt_deg: Option<f64>,
+}
+
 /// Star, planet and moons.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct SystemSpec {
     pub star: StarSpec,
+    /// [NEW] The second star of a pair.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub companion: Option<CompanionSpec>,
     pub planet: PlanetSpec,
     pub moons: Vec<MoonSpec>,
+}
+
+impl SystemSpec {
+    /// \[NEW\] The orbit of the planet stays clear of both stars of the pair (always so with one star).
+    pub fn clear_of_companion(&self) -> bool {
+        let Some(c) = &self.companion else { return true };
+        let (Some(pull), Some(a)) = (self.star.mass_sun, self.planet.a_au) else { return false };
+        let e = self.planet.eccentricity.unwrap_or(0.0);
+        if c.near {
+            // The lighter star swings out farther.
+            let arm = (c.mass_sun / pull).max(1.0 - c.mass_sun / pull);
+            c.mass_sun < pull && c.separation_au * (1.0 + c.eccentricity) * arm < a * (1.0 - e)
+        } else {
+            a * (1.0 + e) < c.separation_au * (1.0 - c.eccentricity)
+        }
+    }
 }
 
 /// The Sun/Earth/Moon reference system of p3 6: the one named Earth preset of the sky.
 pub fn earth_spec() -> SystemSpec {
     SystemSpec {
         star: StarSpec { mass_sun: Some(1.0), luminosity_sun: Some(1.0), radius_sun: Some(1.0) },
+        companion: None,
         planet: PlanetSpec {
             mass_earth: Some(1.0),
             radius_earth: Some(1.0),
@@ -147,6 +189,46 @@ pub struct Star {
     pub mass_kg: f64,
     pub luminosity_w: f64,
     pub radius_m: f64,
+}
+
+/// \[NEW\] The second star of a pair and the orbit of the two about each other, seen as the way from the first star to the second.
+/// The luminosities are those of this sky: over the years both together give the planet just the light of `Star::luminosity_w`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Companion {
+    pub near: bool,
+    pub mass_kg: f64,
+    pub radius_m: f64,
+    pub luminosity_w: f64,
+    /// Light of the first star.
+    pub first_luminosity_w: f64,
+    /// Share of the light of the years that is the second star's.
+    pub light_share: f64,
+    /// Share of the separation at which the first star stands from the middle of the planet's orbit; the second has the rest.
+    pub first_arm: f64,
+    pub a_m: f64,
+    pub e: f64,
+    pub n: f64,
+    pub period_s: f64,
+    pub m0: f64,
+    pub argp: f64,
+    pub node: f64,
+    pub tilt_rad: f64,
+}
+
+impl Companion {
+    /// The way from the first star to the second at a mean anomaly, planet-orbit plane, m.
+    pub fn apart(&self, mean_anomaly: f64) -> [f64; 3] {
+        let (nu, ra) = astro::kepler(mean_anomaly, self.e);
+        astro::on_orbit(self.a_m * ra, nu + self.argp, self.node, self.tilt_rad)
+    }
+
+    /// The two stars, seen from the planet, when the middle of its orbit is at `middle`.
+    pub fn stars(&self, middle: [f64; 3], mean_anomaly: f64) -> [[f64; 3]; 2] {
+        let d = self.apart(mean_anomaly);
+        let first = astro::sub(middle, astro::scale(d, self.first_arm));
+        [first, [first[0] + d[0], first[1] + d[1], first[2] + d[2]]]
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -183,6 +265,16 @@ pub struct Orbit {
     pub varpi: f64,
     /// Mean anomaly at t = 0 (= -varpi: mean longitude 0 at t = 0).
     pub m0: f64,
+}
+
+impl Orbit {
+    /// What the planet circles, seen from it at a mean anomaly, planet-orbit plane (p3 3.5).
+    pub fn star_at(&self, mean_anomaly: f64) -> BodyVec {
+        let (nu, ra) = astro::kepler(mean_anomaly, self.e);
+        let lam = nu + self.varpi;
+        let r = self.a_m * ra;
+        BodyVec { x: r * math::cos(lam), y: r * math::sin(lam), z: 0.0, r, lon: lam }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -299,7 +391,12 @@ pub struct PlanetSystem {
     pub version: u32,
     pub seed: Stream,
     pub spec: SystemSpec,
+    /// What the planet circles: with a companion its light is that of both stars, its mass that of all it circles, its radius
+    /// that of the first.
     pub star: Star,
+    /// [NEW] The second star of a pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion: Option<Companion>,
     pub planet: Planet,
     pub orbit: Orbit,
     pub spin: Spin,
@@ -733,6 +830,76 @@ fn required(x: Option<f64>, lo: f64, hi: f64, field: &'static str) -> SkyResult<
     within(x.ok_or_else(|| invalid(field, "required"))?, lo, hi, field)
 }
 
+/// \[A\] Typical tilt of a pair to the planets that gathered in the same disk, degrees (planets around both stars lie within a few
+/// degrees of them; Li, Holman & Tao 2016), and the separation from which the two know nothing of each other's disk, AU (Hale 1994).
+const PAIR_TILT_DEG: f64 = 1.5;
+const PAIR_LEVEL_AU: f64 = 40.0;
+/// Points of an orbit in the mean of its light.
+const LIGHT_POINTS: usize = 64;
+
+/// The second star of the pair in the sky of a planet. The light the planet was given is split between the two so that its mean over
+/// the years stays: a star that comes nearer and goes farther gives more than one that stays in the middle.
+fn build_companion(spec: &SystemSpec, star: &Star, orbit: &Orbit, rng: Stream) -> SkyResult<Option<Companion>> {
+    let Some(c) = &spec.companion else { return Ok(None) };
+    let mass_kg = within(c.mass_sun, 0.005, 20.0, "companion.mass_sun")? * M_SUN;
+    let own_w = within(c.luminosity_sun, 0.0, 1e6, "companion.luminosity_sun")? * L_SUN;
+    let radius_m = within(c.radius_sun, 0.005, 30.0, "companion.radius_sun")? * R_SUN;
+    let a_m = within(c.separation_au, 1e-3, 1e6, "companion.separation_au")? * AU;
+    let e = within(c.eccentricity, 0.0, 0.9, "companion.eccentricity")?;
+    if !spec.clear_of_companion() {
+        return Err(invalid("companion.separation_au", "the planet crosses the way of a star"));
+    }
+    let tilt = rng.unit("companion_tilt");
+    let tilt_deg = match c.tilt_deg {
+        Some(d) => within(d, 0.0, 180.0, "companion.tilt_deg")?,
+        None if c.near || c.separation_au < PAIR_LEVEL_AU => PAIR_TILT_DEG * math::sqrt(-2.0 * math::ln(1.0 - tilt)),
+        None => math::to_deg(math::acos(1.0 - 2.0 * tilt)),
+    };
+    let both_kg = if c.near { star.mass_kg } else { star.mass_kg + mass_kg };
+    let n = math::sqrt(G * both_kg / (a_m * a_m * a_m));
+    let mut out = Companion {
+        near: c.near,
+        mass_kg,
+        radius_m,
+        luminosity_w: own_w,
+        first_luminosity_w: 0.0,
+        light_share: 0.0,
+        first_arm: if c.near { mass_kg / both_kg } else { 0.0 },
+        a_m,
+        e,
+        n,
+        period_s: TAU / n,
+        m0: TAU * rng.unit("companion_M"),
+        argp: TAU * rng.unit("companion_argp"),
+        node: TAU * rng.unit("companion_node"),
+        tilt_rad: math::to_rad(tilt_deg),
+    };
+    // Means of 1/r^2 over both orbits: for the middle, the first star, the second.
+    let turn = |i: usize| TAU * (i as f64 + 0.5) / LIGHT_POINTS as f64;
+    let near = |v: [f64; 3]| 1.0 / astro::dot(v, v);
+    let (mut middle, mut stars) = (0.0, [0.0; 2]);
+    for i in 0..LIGHT_POINTS {
+        let at = orbit.star_at(turn(i)).xyz();
+        middle += near(at);
+        for j in 0..LIGHT_POINTS {
+            let two = out.stars(at, turn(j));
+            stars[0] += near(two[0]) / LIGHT_POINTS as f64;
+            stars[1] += near(two[1]) / LIGHT_POINTS as f64;
+        }
+    }
+    let given = star.luminosity_w * middle;
+    // Around both, the light given is the plain sum of the two; around one, that sum already knows how far the second stands.
+    let first_w = if c.near { star.luminosity_w - own_w } else { (given - own_w * stars[1]) / middle };
+    if !(first_w > 0.0) {
+        return Err(invalid("companion.luminosity_sun", "more light than both stars give"));
+    }
+    let k = given / (first_w * stars[0] + own_w * stars[1]);
+    out.first_luminosity_w = k * first_w;
+    out.luminosity_w = k * own_w;
+    out.light_share = out.luminosity_w * stars[1] / given;
+    Ok(Some(out))
+}
+
 /// Build the system (p3 3.3; order matters). `seed` is the system stream; seeded defaults draw from
 /// `seed.domain(SYSTEM_DOMAIN)` keyed by content (q, a), so moon input order never matters.
 pub fn build_system(spec: &SystemSpec, seed: Stream) -> SkyResult<PlanetSystem> {
@@ -917,11 +1084,15 @@ pub fn build_system(spec: &SystemSpec, seed: Stream) -> SkyResult<PlanetSystem> 
     flags.sort();
     flags.dedup();
     let gravity = G * m / (r * r);
+    let star = Star { mass_kg: star_kg, luminosity_w: lum_sun * L_SUN, radius_m: r_star };
+    let orbit = Orbit { a_m: a, e, n, period_s: year, varpi, m0: -varpi };
+    let companion = build_companion(spec, &star, &orbit, rng)?;
     Ok(PlanetSystem {
         version: SYSTEM_VERSION,
         seed,
         spec: spec.clone(),
-        star: Star { mass_kg: star_kg, luminosity_w: lum_sun * L_SUN, radius_m: r_star },
+        star,
+        companion,
         planet: Planet {
             mass_kg: m,
             radius_m: r,
@@ -938,7 +1109,7 @@ pub fn build_system(spec: &SystemSpec, seed: Stream) -> SkyResult<PlanetSystem> 
             laplace_radius_m: r_l,
             ocean_depth_m: ocean,
         },
-        orbit: Orbit { a_m: a, e, n, period_s: year, varpi, m0: -varpi },
+        orbit,
         spin: Spin {
             omega,
             theta0,

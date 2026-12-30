@@ -252,9 +252,6 @@ pub fn take_met(ext: &mut crate::state::PlanExt, span_min: f64) -> Option<f64> {
 /// (FAO/WHO/UNU 2004: 1.40-1.69 is a sedentary or light lifestyle).
 pub const OFFSCREEN_PAL: f64 = 1.4;
 
-/// Millilitres in a kg of water (a unit).
-pub(crate) const ML_PER_KG: f64 = 1000.0;
-
 /// Standard days in a span of world minutes; 0 for a span that is no number.
 fn std_days(minutes: f64) -> f64 {
     let minutes = if minutes.is_finite() {
@@ -283,8 +280,9 @@ pub(crate) fn want_kcal(
     minutes: f64,
     met: Option<f64>,
 ) -> f64 {
-    let extra = b.extra_kcal_day;
     let r = &b.needs.reserves;
+    // What the cold took of him lately it will take again.
+    let extra = b.besides_kcal_day(minutes) + r.cold_kcal_day;
     let days = std_days(minutes);
     // The per-kg adult figure starves infants and children (their need per kg is 2-3 times
     // higher), so the cap is never below a light activity level of the body's own BMR.
@@ -336,16 +334,9 @@ pub(crate) fn ration(
     foul: Option<i64>,
     day_min: f64,
 ) -> Option<we_body::types::IllnessId> {
-    let kcal = want_kcal(b, cfg, minutes, met);
-    let cooked = we_contracts::larder::market().cookshop.as_str();
-    let per_kg = we_contracts::makeup::kcal_per_kg(cooked);
-    let eaten_ml = if per_kg > 0.0 {
-        kcal / per_kg * we_contracts::makeup::water_share(cooked) * ML_PER_KG
-    } else {
-        0.0
-    };
-    b.eat(kcal, eaten_ml);
-    drink_ration(b, cfg, params, minutes, eaten_ml, foul, day_min)
+    let meal = we_body::book::Meal::cooked(want_kcal(b, cfg, minutes, met));
+    b.eat_meal(meal);
+    drink_ration(b, cfg, params, minutes, meal.water_ml, foul, day_min)
 }
 
 /// \[NEW\] \[unverified\] The heaviest effort work put off to a cooler hour is done at, MET.
@@ -397,6 +388,7 @@ fn strain(
         rh: env.rh,
         heat_w_m2: env.heat_w_m2.unwrap_or(0.0),
         met: met.unwrap_or(1.0),
+        own_w_m2: Some(b.heat_w_m2(met.unwrap_or(1.0))),
         extra_heat_w: 0.0,
         t_set: 37.0,
         heat_loss: 1.0,
@@ -573,10 +565,13 @@ pub(crate) fn step_sheltered<'e>(
 
     let r = &mut b.needs.reserves;
     let (gut_kcal0, gut_ml0) = (r.gut_kcal.max(0.0), r.gut_ml.max(0.0));
+    let gut_dry0 = r.gut_dry_kg.max(0.0);
     r.gut_kcal -= gut_kcal0;
     r.gut_ml -= gut_ml0;
+    r.gut_dry_kg -= gut_dry0;
     // Intake not yet released to the gut.
     let mut held = (gut_kcal0, gut_ml0);
+    let mut held_dry = gut_dry0;
     for lap in &laps {
         if !b.vit.alive {
             break;
@@ -586,7 +581,9 @@ pub(crate) fn step_sheltered<'e>(
         let r = &mut b.needs.reserves;
         r.gut_kcal += held.0 - k;
         r.gut_ml += held.1 - ml;
+        r.gut_dry_kg += held_dry - gut_dry0 * left;
         held = (k, ml);
+        held_dry = gut_dry0 * left;
         if water && b.vit.conscious() && !b.asleep() {
             // First of the water that is his for the day, then more.
             let missing = b.needs.reserves.drink_to_satiety_ml(0.0);
@@ -615,6 +612,7 @@ pub(crate) fn step_sheltered<'e>(
     // Whatever was not released (a death on the way) stays in the gut.
     b.needs.reserves.gut_kcal += held.0;
     b.needs.reserves.gut_ml += held.1;
+    b.needs.reserves.gut_dry_kg += held_dry;
     undone
 }
 
@@ -732,7 +730,8 @@ pub(crate) fn rest_one(p: &mut Person, at: Instant) {
 fn unbooked_kcal(p: &Person, at: Instant) -> f64 {
     let minutes = at.since(p.cursor).as_seconds_f64() / 60.0;
     let spent = p.body.as_ref().map_or(0.0, |b| {
-        b.needs.reserves.spend_kcal(minutes, 1.0, b.extra_kcal_day)
+        let besides = b.besides_kcal_day(minutes);
+        b.needs.reserves.spend_kcal(minutes, 1.0, besides)
     });
     (spent - f64::from(p.ext.off.kcal)).max(0.0)
 }
@@ -742,13 +741,68 @@ fn unbooked_kcal(p: &Person, at: Instant) -> f64 {
 pub(crate) fn rest_person(st: &mut WorldState, who: PersonId, at: Instant) {
     let Some(p) = st.people.get(who) else { return };
     if is_statistical(st, p.core.site) && !p.on_road() {
-        let kcal = unbooked_kcal(p, at);
-        crate::larder::off_fields(st, kcal, at);
+        let (kcal, minutes) = (
+            unbooked_kcal(p, at),
+            at.since(p.cursor).as_seconds_f64().max(0.0) / 60.0,
+        );
+        // A child at the breast lived on milk as far as it went, and its mother ate for that.
+        let (milk, ate) = crate::vital::suckled(st, who, kcal, minutes);
+        crate::larder::off_fields(st, kcal - milk + ate, at);
     }
     if let Some(p) = st.people.get_mut(who) {
         rest_one(p, at);
-        (p.ext.off.kcal, p.ext.off.water_ml) = (0, 0);
+        // `pass_rested` has booked it with what the body spent.
+        take_food(p);
     }
+}
+
+/// \[NEW\] What a body took and gave since it was last asked, in the ledger of the world: its breath and sweat go into the
+/// air, what it passes and bleeds onto the ground, the oxygen comes out of the air and its drink out of the water. The
+/// other end is `Sink::Body`: together with `Sink::Eaten` it holds what the living are made of.
+pub(crate) fn give_back(st: &mut WorldState, b: &we_body::book::Book) {
+    use we_contracts::lump::{Grain, Sink, Stuff};
+    let stuff = |rows: &[(&str, f64)]| -> Stuff {
+        (rows.iter())
+            .filter_map(|(kind, kg)| Some((kind.to_string(), Grain::from_kg(*kg)?)))
+            .filter(|(_, g)| *g > Grain::ZERO)
+            .collect()
+    };
+    let air = stuff(&[
+        ("water", b.vapour_kg + b.sweat_kg),
+        ("carbon_dioxide", b.co2_kg),
+    ]);
+    let ground = stuff(&[
+        ("water", b.urine_kg + b.stool_kg + b.sick_kg + b.lost_kg),
+        ("gut_remains", b.urine_dry_kg + b.stool_dry_kg + b.sick_dry_kg),
+        ("protein", b.lost_dry_kg),
+    ]);
+    let (breath, drink) = (stuff(&[("oxygen", b.o2_kg)]), stuff(&[("water", b.drunk_kg)]));
+    let book = &mut st.matter_out;
+    for (sink, out, back) in [
+        (Sink::Air, &air, &breath),
+        (Sink::Ground, &ground, &Stuff::new()),
+        (Sink::Water, &Stuff::new(), &drink),
+    ] {
+        book.out(sink, out);
+        book.came(Sink::Body, out);
+        book.came(sink, back);
+        book.out(Sink::Body, back);
+    }
+}
+
+/// \[NEW\] `give_back` of everybody at a site.
+pub(crate) fn give_back_all(st: &mut WorldState, site: SiteId) {
+    let books: Vec<we_body::book::Book> = st
+        .people
+        .iter_mut()
+        .filter(|(_, p)| p.core.alive && p.is_at(site) && p.scene_held.is_none())
+        .filter_map(|(_, p)| Some(p.body.as_mut()?.needs.reserves.take_book()))
+        .collect();
+    let mut all = we_body::book::Book::default();
+    for b in &books {
+        all.add(b);
+    }
+    give_back(st, &all);
 }
 
 /// The body clocks of the residents of a site who are `skipped` jump to `at` (`rest_person`). What they ate that day
@@ -765,8 +819,12 @@ pub(crate) fn rest_bodies(
         .filter(|(_, p)| p.core.alive && p.is_at(site) && p.scene_held.is_none() && skipped(p))
         .map(|(id, _)| id)
         .collect();
+    let any = !rest.is_empty();
     for who in rest {
         rest_person(st, who, at);
+    }
+    if any {
+        give_back_all(st, site);
     }
 }
 
@@ -839,15 +897,21 @@ fn unwell_day(
             ));
         }
     }
+    let milk: Vec<we_body::book::Meal> = wants
+        .iter_mut()
+        .map(|(pid, want)| {
+            let milk = crate::vital::suckle(st, *pid, *want);
+            *want -= milk.kcal;
+            milk
+        })
+        .collect();
     let total: f64 = wants.iter().map(|(_, kcal)| kcal).sum();
-    let (kcal, water_ml) = off_the_fields(st, total, at);
-    if total > 0.0 {
-        for (pid, want) in wants {
-            if let Some(p) = st.people.get_mut(pid) {
-                let share = want / total;
-                p.ext.off.kcal = (kcal * share).round() as u32;
-                p.ext.off.water_ml = (water_ml * share).round() as u32;
-            }
+    let table = off_the_fields(st, total, at);
+    for ((pid, want), milk) in wants.into_iter().zip(milk) {
+        if let Some(p) = st.people.get_mut(pid) {
+            let share = if total > 0.0 { want / total } else { 0.0 };
+            take_food(p);
+            add_food(p, milk.plus(table.part(share)));
         }
     }
     bodies(st, or, site, at, DayMode::Course, &mut ev);

@@ -297,6 +297,8 @@ fn staged_land_act_writes_the_owned_store_and_daily_catches_up() {
             t_c: 15.0,
             rain_mm: 1.0,
             snow,
+            sun_mj_m2: 15.0,
+            sky_mj_m2: -4.0,
             density: BTreeMap::new(),
         })
     };
@@ -316,6 +318,8 @@ fn staged_land_act_writes_the_owned_store_and_daily_catches_up() {
             t_c: 15.0,
             rain_mm: 0.0,
             snow,
+            sun_mj_m2: 15.0,
+            sky_mj_m2: -4.0,
             density: BTreeMap::new(),
         })
     };
@@ -376,6 +380,8 @@ fn daily_to_stops_at_a_day_with_unknown_weather() {
             t_c: 15.0,
             rain_mm: 1.0,
             snow,
+            sun_mj_m2: 15.0,
+            sky_mj_m2: -4.0,
             density: BTreeMap::new(),
         })
     };
@@ -391,6 +397,8 @@ fn daily_to_stops_at_a_day_with_unknown_weather() {
             t_c: 15.0,
             rain_mm: 1.0,
             snow,
+            sun_mj_m2: 15.0,
+            sky_mj_m2: -4.0,
             density: BTreeMap::new(),
         })
     };
@@ -410,6 +418,8 @@ impl we_acts::DailyWorld for Wet {
             t_c: 15.0,
             rain_mm: 4.0,
             snow,
+            sun_mj_m2: 15.0,
+            sky_mj_m2: -4.0,
             density: BTreeMap::new(),
         })
     }
@@ -456,7 +466,7 @@ fn land_state_lives_in_the_acts_store_and_ticks_daily() {
         serde_json::from_value(store.family_state[&fam.id()].get().clone()).unwrap();
     assert_eq!(back.last_day, Some(3));
     assert!(
-        back.plots[&place].moisture > 0.0,
+        back.plots[&place].moisture() > 0.0,
         "{:?}",
         back.plots[&place]
     );

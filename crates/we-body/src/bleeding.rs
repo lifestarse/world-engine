@@ -73,8 +73,6 @@ pub struct Blood {
     pub lost_l: f64,
     pub rbc_lost_l: f64,
     pub legs_up: bool,
-    /// Water drunk since the loss began, ml (plasma restoration speed).
-    pub drank_ml: f64,
     /// Last told shock class.
     pub shock_told: u8,
 }
@@ -171,22 +169,24 @@ impl Blood {
         self.shock_told = sc;
     }
 
-    /// restore_blood(minutes): plasma hours = 48 - 24 min(1, drank/lost); lost *= exp(-min/(h 60/3));
+    /// restore_blood(minutes): plasma hours = 48 - 24 (1 - lacks/lost); lost *= exp(-min/(h 60/3));
     /// RBC *= exp(-min/(56 day_min/3)).
-    pub fn restore(&mut self, minutes: f64, day_min: f64, v: f64) {
+    /// The plasma comes out of the water of the body, so `lacks_l` of it missing slow it like a dry throat; the cells are
+    /// built out of food (`Reserves::rebuild`), at half the pace in who is not `fed`.
+    pub fn restore(&mut self, minutes: f64, day_min: f64, v: f64, lacks_l: f64, fed: bool) {
         if minutes <= 0.0 {
             return;
         }
         if self.lost_l > 0.0 {
-            let hours = PLASMA_H_DRY - (PLASMA_H_DRY - PLASMA_H_WET) * (self.drank_ml / (self.lost_l * 1000.0)).min(1.0);
+            let hours = PLASMA_H_DRY - (PLASMA_H_DRY - PLASMA_H_WET) * (1.0 - lacks_l / self.lost_l).clamp(0.0, 1.0);
             self.lost_l *= math::exp(-minutes / (hours * 60.0 / 3.0));
             if self.lost_l < 1e-9 {
                 self.lost_l = 0.0;
-                self.drank_ml = 0.0;
             }
         }
         if self.rbc_lost_l > 0.0 {
-            self.rbc_lost_l *= math::exp(-minutes / (RBC_DAYS * day_min / 3.0));
+            let pace = if fed { 1.0 } else { 0.5 };
+            self.rbc_lost_l *= math::exp(-minutes * pace / (RBC_DAYS * day_min / 3.0));
         }
         self.shock_told = self.shock_told.min(shock_class_of(self.lost_l, v));
     }
@@ -305,10 +305,10 @@ mod tests {
         assert!((anemia_factor(5.0, 0.4, 1.0) - 4.0 / 4.6).abs() < 1e-12);
         assert_eq!(anemia_factor(5.0, 5.0, 1.0), 0.0);
         let mut b = Blood { lost_l: 1.0, ..Blood::default() };
-        b.restore(48.0 * 60.0, 1440.0, 5.0);
+        b.restore(48.0 * 60.0, 1440.0, 5.0, 1.0, true);
         assert!((b.lost_l - 0.0497870684).abs() < 1e-9);
         let mut r = Blood { rbc_lost_l: 1.0, ..Blood::default() };
-        r.restore(56.0 * 1440.0, 1440.0, 5.0);
+        r.restore(56.0 * 1440.0, 1440.0, 5.0, 0.0, true);
         assert!((r.rbc_lost_l - math::exp(-3.0)).abs() < 1e-9);
     }
 

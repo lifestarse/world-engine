@@ -543,7 +543,7 @@ impl<S: EventStore> Engine<S> {
                     .get(item)
                     .and_then(|it| typed::lot_of(it, &lots, s.place));
                 if let Some(lot) = lot {
-                    fam.with_land(|x| x.lose_from_lot(lot, share));
+                    fam.with_land(|x| x.lose_from_lot(lot, share, &s.harm));
                 }
                 // What the hazard took lies in the ground there.
                 let kg = self.st.items.get(item).map(|it| it.mass_kg * share);

@@ -323,6 +323,13 @@ fn anthropometry(
     Ok(build_of(&base, age, sex, pop, z_cm, z_bmi))
 }
 
+/// \[NEW\] The mean child of a population at its birth: its mass, kg, and the share of fat in it.
+pub fn newborn(pop: &PopulationParams) -> Result<(f64, f64), CheckError> {
+    let (cm, kg) = anthropometry(0.0, None, pop, 0.0, 0.0)?;
+    let bmi = kg / (cm / 100.0 * cm / 100.0) / math::cbrt(pop.mass_k);
+    Ok((kg, deurenberg_fat(bmi, 0.0, None)))
+}
+
 /// Stature (cm) and mass (kg) of an age along fixed z-scores, from the reference body `base` of that age (shared by
 /// make_profile and grow).
 fn build_of(

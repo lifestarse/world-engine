@@ -739,7 +739,7 @@ fn falling_snow_and_rain_make_the_ground_of_land_acts() {
         (p.surface, p.rain_mm, p.snow_mm)
     };
     let mut store = LandStore::default();
-    store.plot(&plot).weeds = 0.5;
+    store.plot(&plot).ground.grass.leaf.c = 30.0;
     store.lots.insert(
         1,
         land::Lot {
@@ -845,8 +845,7 @@ fn reaped(seed: u64) -> (Engine<MemStore>, PersonId, ControllerId, ItemId) {
     let sickle = in_hand(&mut e, who, ItemKind::Tool, "sickle", 0.5);
     let mut store = LandStore::default();
     let p = store.plot(&plot);
-    (p.crop, p.tilled, p.sown, p.density, p.ripe) =
-        (Some("wheat".to_string()), 1.0, 1.0, 1.0, true);
+    *p = we_acts_material::land::Plot::standing("wheat", 1.0);
     let ripe = we_contracts::simple::SimpleValue::of(&store).unwrap();
     let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
     let reap = told(&mut e, c, "land.reap", &[]);

@@ -189,6 +189,15 @@ pub fn airmass(h_deg: f64) -> f64 {
     1.0 / (math::sin(math::to_rad(h_deg)) + 0.50572 * math::powf(h_deg + 6.07995, -1.6364))
 }
 
+/// Place on an orbit tilted by `incl` to a plane, `r` from its middle: `u` is the angle from the ascending node, `node` that of the
+/// node (radians).
+pub fn on_orbit(r: f64, u: f64, node: f64, incl: f64) -> [f64; 3] {
+    let (so, co) = (math::sin(node), math::cos(node));
+    let (su, cu) = (math::sin(u), math::cos(u));
+    let (si, ci) = (math::sin(incl), math::cos(incl));
+    [r * (co * cu - so * su * ci), r * (so * cu + co * su * ci), r * su * si]
+}
+
 /// Unit vector of (lat, lon) in degrees: (cos phi cos lambda, cos phi sin lambda, sin phi).
 pub fn unit(lat_deg: f64, lon_deg: f64) -> [f64; 3] {
     let p = math::to_rad(lat_deg);

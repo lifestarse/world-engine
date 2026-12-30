@@ -8,6 +8,7 @@ pub mod engine;
 pub mod extras;
 pub mod fixtures;
 pub mod noise;
+pub mod pair;
 pub mod physics;
 pub mod planet;
 pub mod storms;

@@ -166,6 +166,8 @@ fn conditions() -> PlanetConditions {
         growth_kg_yr: 5.0e13,
         land_growth_kg_yr: 0.0,
         biosphere_from: Some(CosmicYear(1.0e9)),
+        movers_from: Some(CosmicYear(3.4e9)),
+        green_land_from: None,
         minds_from: Some(CosmicYear(4.0e9)),
         life_until: None,
         fingerprint: Hash128([7; 16]),

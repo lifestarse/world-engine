@@ -48,12 +48,9 @@ pub fn sky_ir_w_m2(w: &WeatherHour) -> f64 {
     eps.min(1.0) * SIGMA_SB * math::powi(t, 4)
 }
 
-/// Sun on the ground under cloud and fog, W/m2 (Kasten & Czeplak 1980 via we-sky).
+/// Light of all suns on the ground under cloud and fog, W/m2 (Kasten & Czeplak 1980 via we-sky).
 pub fn sun_ground_w_m2(w: &WeatherHour, flux_ratio: f64) -> EnvResult<f64> {
-    if w.sun_elev_deg <= 0.0 {
-        return Ok(0.0);
-    }
-    Ok(we_sky::light::shortwave_w_m2(w.sun_elev_deg, w.cloud, w.fog, flux_ratio)?)
+    w.of_suns(flux_ratio, |elev, flux| Ok(we_sky::light::shortwave_w_m2(elev, w.cloud, w.fog, flux)?))
 }
 
 /// Melt potential of one weather hour, mm w.e. (>= 0): radiation + (convection + condensation + 0.5) h/24 +

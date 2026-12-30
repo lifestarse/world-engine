@@ -1153,7 +1153,8 @@ fn a_birth_reaches_the_body_the_minds_and_the_ledger() {
         .expect("a birth");
     let p = st.people.get(mother).expect("mother");
     let b = p.body.as_ref().expect("body");
-    assert_eq!(b.extra_kcal_day, 500.0);
+    let milk = b.needs.reserves.brood.milk_kcal_day;
+    assert!(milk > 0.0 && b.extra_kcal_day == 0.0);
     assert!((b.blood.lost_l - lost - BIRTH_BLOOD_SHARE * b.blood_volume_l()).abs() < 1e-12);
     let cuts: Vec<_> = b
         .wounds
@@ -1194,17 +1195,20 @@ fn a_birth_reaches_the_body_the_minds_and_the_ledger() {
             .get(mother)
             .and_then(|p| p.body.as_ref())
             .expect("body")
-            .extra_kcal_day,
-        500.0
+            .needs
+            .reserves
+            .brood
+            .milk_kcal_day,
+        milk
     );
     end_nursing(&mut st, until, &[mother]);
     let p = st.people.get(mother).expect("mother");
     assert_eq!(
         (
             p.ext.maternity.clone(),
-            p.body.as_ref().expect("body").extra_kcal_day
+            p.body.as_ref().expect("body").needs.reserves.brood.clone()
         ),
-        (None, 0.0)
+        (None, we_body::book::Brood::default())
     );
     assert!(fertile(p, &kind, until));
 }
@@ -1739,7 +1743,8 @@ fn a_settlement_does_not_wait_nine_months() {
         p.ext.maternity,
         Some(Maternity::Nursing { child: baby, until })
     );
-    assert_eq!(p.body.as_ref().expect("body").extra_kcal_day, 500.0);
+    let b = p.body.as_ref().expect("body");
+    assert!(b.needs.reserves.brood.milk_kcal_day > 0.0);
 }
 
 /// Children of a parent nobody ever saw share his line; an heir belongs to the house of the head before him.

@@ -7,7 +7,7 @@
 use crate::astro;
 use crate::consts::{DEFAULT_MOON_ALBEDO, SOLAR_CONSTANT_W_M2};
 use crate::error::{fin, invalid, within, SkyResult};
-use crate::sky::{self, LightState};
+use crate::sky::{self, LightState, Sun};
 use crate::system::PlanetSystem;
 use serde::{Deserialize, Serialize};
 use we_core::math;
@@ -105,6 +105,30 @@ pub fn shortwave_w_m2(sun_elev_deg: f64, cloud: f64, fog: bool, flux_ratio: f64)
     Ok(clear.max(0.0) * k * cf)
 }
 
+/// \[NEW\] Whether a sun of this flux at the planet, W/m^2, is bright enough to make day when it stands overhead.
+pub fn makes_day(flux_w_m2: f64) -> bool {
+    flux_w_m2 / SOLAR_CONSTANT_W_M2 * SUN_TABLE[SUN_TABLE.len() - 1].1 >= DAY_LUX
+}
+
+/// \[NEW\] The second sun of a pair as a light source.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SunLight {
+    pub elev_deg: f64,
+    /// Its flux at the planet over the solar constant.
+    pub flux_ratio: f64,
+    /// Share of its disk hidden by moons and by the first star; an hour of weather does not ask for it.
+    pub obscured: f64,
+}
+
+/// \[NEW\] Elevation of the sun that makes the day, degrees: the higher of the two when the second is bright enough.
+pub fn day_elevation_deg(first_deg: f64, second: Option<SunLight>) -> f64 {
+    match second.filter(|s| makes_day(s.flux_ratio * SOLAR_CONSTANT_W_M2)) {
+        Some(s) => first_deg.max(s.elev_deg),
+        None => first_deg,
+    }
+}
+
 /// One moon as a light source.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MoonLight {
@@ -125,24 +149,65 @@ pub struct SkyView {
     pub sun_light: Option<LightState>,
     /// Star flux at the planet / 1361 W/m^2 (Kopp & Lean 2011).
     pub flux_ratio: f64,
-    /// Share of the star's disk hidden by moons. [NEW]
+    /// Share of the star's disk hidden by moons and by the other star. [NEW]
     pub sun_obscured: f64,
     pub moons: Vec<MoonLight>,
+    /// [NEW] The second sun of a pair; the numbers above are then those of the first, `sun_light` that of both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_sun: Option<SunLight>,
+    /// [NEW] The same moons in the light of the second sun.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moons_by_second: Vec<MoonLight>,
 }
 
-/// Star flux at the planet at sky time `t` over `SOLAR_CONSTANT_W_M2`.
+/// Star flux at the planet at sky time `t` over `SOLAR_CONSTANT_W_M2`: that of the first star of a pair.
 pub fn flux_ratio_at(sys: &PlanetSystem, t: f64) -> f64 {
-    let r = sky::sun_vector(sys, t).r;
-    sys.star.luminosity_w / (4.0 * math::PI * r * r) / SOLAR_CONSTANT_W_M2
+    sky::suns(sys, t).0.flux_w_m2() / SOLAR_CONSTANT_W_M2
 }
 
 /// The sky from the ephemeris (p6 3.17 sky_at).
 pub fn sky_view(sys: &PlanetSystem, lat_deg: f64, lon_deg: f64, t: f64) -> SkyResult<SkyView> {
-    let sun = sky::sun_at(sys, lat_deg, lon_deg, t)?;
-    let flux_ratio = flux_ratio_at(sys, t);
-    let ecl = sky::eclipse_at(sys, lat_deg, lon_deg, t)?;
+    let (sun, second) = sky::suns_at(sys, lat_deg, lon_deg, t)?;
+    let (one, two) = sky::suns(sys, t);
+    let up = sky::moons_at(sys, lat_deg, lon_deg, t)?;
+    let (moons, sun_obscured) = lit_moons(sys, &up, &one, two.as_ref(), (lat_deg, lon_deg), t)?;
+    let mut view = SkyView {
+        sun_elev_deg: sun.altitude_deg,
+        sun_light: Some(sun.light),
+        flux_ratio: one.flux_w_m2() / SOLAR_CONSTANT_W_M2,
+        sun_obscured,
+        moons,
+        second_sun: None,
+        moons_by_second: Vec::new(),
+    };
+    if let (Some(s), Some(two)) = (second, two) {
+        let (moons, obscured) = lit_moons(sys, &up, &two, Some(&one), (lat_deg, lon_deg), t)?;
+        view.moons_by_second = moons;
+        view.second_sun = Some(SunLight {
+            elev_deg: s.altitude_deg,
+            flux_ratio: two.flux_w_m2() / SOLAR_CONSTANT_W_M2,
+            obscured,
+        });
+        if makes_day(two.flux_w_m2()) {
+            view.sun_light = Some(sun.light.min(s.light));
+        }
+    }
+    Ok(view)
+}
+
+/// The moons of a sky in the light of one sun, and the share of its disk that is hidden.
+fn lit_moons(
+    sys: &PlanetSystem,
+    up: &[sky::MoonInSky],
+    sun: &Sun,
+    other: Option<&Sun>,
+    (lat_deg, lon_deg): (f64, f64),
+    t: f64,
+) -> SkyResult<(Vec<MoonLight>, f64)> {
+    let ecl = sky::eclipse_of(sys, sun, other, lat_deg, lon_deg, t)?;
+    let flux_ratio = sun.flux_w_m2() / SOLAR_CONSTANT_W_M2;
     let mut moons = Vec::new();
-    for m in sky::moons_at(sys, lat_deg, lon_deg, t)? {
+    for m in up {
         let src = sys.moon(m.phase.moon_index)?;
         let radius_km = src.radius_m / 1000.0;
         let size = math::powi(radius_km / m.phase.distance_km, 2)
@@ -152,22 +217,17 @@ pub fn sky_view(sys: &PlanetSystem, lat_deg: f64, lon_deg: f64, t: f64) -> SkyRe
             .iter()
             .find(|(i, _)| *i == src.index)
             .map_or(1.0, |(_, f)| *f);
+        let (illumination, elongation) = sky::moon_lit(sun, &sky::moon_vector(sys, src, t));
         moons.push(MoonLight {
             index: src.index,
-            illumination: m.phase.illumination,
-            phase_angle_deg: 180.0 - m.phase.elongation_deg,
+            illumination,
+            phase_angle_deg: 180.0 - math::to_deg(elongation),
             elev_deg: m.altitude_deg,
             scale: size * flux_ratio * src.albedo / DEFAULT_MOON_ALBEDO,
             shadow,
         });
     }
-    Ok(SkyView {
-        sun_elev_deg: sun.altitude_deg,
-        sun_light: Some(sun.light),
-        flux_ratio,
-        sun_obscured: ecl.sun_obscured,
-        moons,
-    })
+    Ok((moons, ecl.sun_obscured))
 }
 
 /// The sky without an ephemeris: sun elevation only (e.g. from weather), no moons (p6 sky_of_weather).
@@ -180,15 +240,22 @@ pub fn sky_of_sun_elevation(sun_elev_deg: f64, flux_ratio: f64) -> SkyResult<Sky
         flux_ratio,
         sun_obscured: 0.0,
         moons: Vec::new(),
+        second_sun: None,
+        moons_by_second: Vec::new(),
     })
 }
 
-/// Outdoor illuminance, lux: (sun + moons + starlight) times the cloud factor.
+/// Outdoor illuminance, lux: (suns + moons + starlight) times the cloud factor.
 pub fn lux_outdoor(view: &SkyView, cloud: f64, fog: bool) -> SkyResult<f64> {
-    let sun = sun_lux_clear(view.sun_elev_deg, view.flux_ratio)?
-        * (1.0 - view.sun_obscured.clamp(0.0, 1.0));
+    let of_sun = |elev_deg: f64, flux_ratio: f64, obscured: f64| -> SkyResult<f64> {
+        Ok(sun_lux_clear(elev_deg, flux_ratio)? * (1.0 - obscured.clamp(0.0, 1.0)))
+    };
+    let mut sun = of_sun(view.sun_elev_deg, view.flux_ratio, view.sun_obscured)?;
+    if let Some(s) = view.second_sun {
+        sun += of_sun(s.elev_deg, s.flux_ratio, s.obscured)?;
+    }
     let mut moon = 0.0;
-    for m in &view.moons {
+    for m in view.moons.iter().chain(&view.moons_by_second) {
         moon += moon_lux(m.elev_deg, m.phase_angle_deg, m.scale)? * m.shadow;
     }
     Ok((sun + moon + STARLIGHT_LUX) * cloud_factor(cloud, fog)?)

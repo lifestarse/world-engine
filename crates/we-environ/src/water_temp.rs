@@ -72,11 +72,9 @@ pub fn water_albedo(sun_elev_deg: f64) -> f64 {
 
 /// Net shortwave absorbed by water, W/m2.
 pub fn net_shortwave_w_m2(w: &WeatherHour, flux_ratio: f64) -> EnvResult<f64> {
-    if w.sun_elev_deg <= 0.0 {
-        return Ok(0.0);
-    }
-    Ok((1.0 - water_albedo(w.sun_elev_deg))
-        * we_sky::light::shortwave_w_m2(w.sun_elev_deg, w.cloud, w.fog, flux_ratio)?)
+    w.of_suns(flux_ratio, |elev, flux| {
+        Ok((1.0 - water_albedo(elev)) * we_sky::light::shortwave_w_m2(elev, w.cloud, w.fog, flux)?)
+    })
 }
 
 /// Temperature state of one water body (or one cell of it).

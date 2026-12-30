@@ -6,6 +6,7 @@
 
 use crate::astro::{pymod, sinc, unit};
 use crate::error::{fin, within, SkyError, SkyResult};
+use crate::light::SunLight;
 use crate::weather::climate::{wrap_lon, ClimateColumns, ClimateMap};
 use crate::weather::noise::Waves;
 use crate::weather::physics as ph;
@@ -183,6 +184,9 @@ pub struct HourWeather {
     pub feels_like_c: f64,
     pub wet_bulb_c: f64,
     pub sun_elevation_deg: f64,
+    /// [NEW] The second sun of a pair in the middle of the hour; the elevation above is that of the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_sun: Option<SunLight>,
     pub solar_phase: Option<f64>,
     /// [NEW] precipitation type and visibility (p4 8).
     pub precip_kind: PrecipKind,

@@ -37,6 +37,9 @@ pub struct HazardHour {
     pub sun_elevation_deg: f64,
     /// \[NEW\] Star flux at the planet in this hour, over the solar constant.
     pub flux_ratio: f64,
+    /// \[NEW\] The second sun of a pair of stars; the two numbers above are those of the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_sun: Option<we_sky::light::SunLight>,
 }
 
 impl HazardHour {
@@ -71,6 +74,7 @@ impl HazardHour {
             fog: h.fog,
             sun_elevation_deg: h.sun_elevation_deg,
             flux_ratio,
+            second_sun: h.second_sun,
         }
     }
     /// The environment crate's row (snow melt step). The weather engine's split of rain and snow is a
@@ -99,6 +103,7 @@ impl HazardHour {
             rain_mm,
             snow_mm,
             sun_elev_deg: fin(self.sun_elevation_deg),
+            second_sun: self.second_sun,
             rh: if self.rh_pct.is_finite() {
                 Some((self.rh_pct / 100.0).clamp(0.0, 1.0))
             } else {

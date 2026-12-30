@@ -795,6 +795,7 @@ dependencies = [
  "smallvec",
  "thiserror",
  "we-astro",
+ "we-body",
  "we-contracts",
  "we-core",
  "we-planet",

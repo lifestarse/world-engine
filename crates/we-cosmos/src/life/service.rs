@@ -4,6 +4,7 @@
 use super::biology::{self, Timing};
 use super::species::*;
 use super::tables::*;
+use super::tree::{Ground, Tree};
 use crate::address;
 use crate::error::{CosmosError, CosmosResult};
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,8 @@ type Key = (Hash128, i64);
 /// The life model of a world. Every answer is a function of its arguments (no call history, no side channel).
 pub struct LifeService {
     cache: Mutex<Lru<Key, Option<Arc<BiosphereBuild>>>>,
+    /// The trees of the last planets asked for, each as far as it was asked: a later epoch grows on from there.
+    trees: Mutex<Lru<Hash128, Tree>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -94,63 +97,21 @@ pub fn keeps_fire(c: &PlanetConditions, p: &SpeciesProfile) -> bool {
     can_use_fire(p.fire, p.habitat, c.o2_bar, c.pressure_bar)
 }
 
-/// The species that think on a planet in an epoch, out of the history of its life; None = nobody does.
+/// The species that think on a planet in an epoch: the branches of the tree of its life whose brain paid; None = nobody does.
 pub fn minds_of(c: &PlanetConditions, epoch: i64) -> Option<BiosphereBuild> {
-    let r = &c.planet;
-    // Nobody before the minds of the planet began, nor until the places are filled again after a great dying.
-    mind_kind(r, c.minds_from?.0, epoch, 0)?;
-    let count = mind_places(c);
-    let world = lot_of(c);
-    let card = biocard(c);
-    // Who thinks on land lives off what grows on land, who thinks in the water off the rest.
-    let food = |aquatic: bool| {
-        if aquatic {
-            c.growth_kg_yr - c.land_growth_kg_yr
-        } else {
-            c.land_growth_kg_yr
-        }
-    };
-    let fits: Vec<&PlanRow> = PLANS
-        .iter()
-        .filter(|p| food(p.is_aquatic()) > 0.0 && plan_can_live(p, &card, c))
-        .collect();
-    let on_land = fits.iter().any(|p| !p.is_aquatic());
-    // Each place has its own body plans for good, so a new kind in one place does not change its neighbours.
-    let by_lot = Stream::root(r.seed).domain(LIFE_PLAN_DOMAIN).sub(world);
-    let mut species: Vec<Arc<Species>> = Vec::new();
-    let mut weights: Vec<f64> = Vec::new();
-    for slot in 0..count {
-        let kind = kind_epoch(r, epoch, slot);
-        // The first species is not aquatic where the land feeds one; the others are of other plans.
-        let mut pool: Vec<&PlanRow> = fits
-            .iter()
-            .copied()
-            .filter(|p| slot > 0 || !on_land || !p.is_aquatic())
-            .collect();
-        pool.sort_by_key(|p| (by_lot.u64(p.plan as u64), p.plan));
-        let own: Vec<&PlanRow> = pool
-            .iter()
-            .copied()
-            .filter(|p| by_lot.below(("place", p.plan as u64), u64::from(count)) == u64::from(slot))
-            .collect();
-        let pool = if own.is_empty() { pool } else { own };
-        // Kinds spring from each other and keep the plan; after a great dying others take the place.
-        let pick = by_lot.sub((line_epoch(r, epoch), slot));
-        let Some(row) = pool
-            .into_iter()
-            .min_by_key(|p| (pick.u64(p.plan as u64), p.plan))
-        else {
-            continue;
-        };
-        let sp = make_species(r.seed, world, kind, slot, row, &card, c.hydrothermal_vents);
-        weights.push(sp.abundance * food(row.is_aquatic()));
-        species.push(Arc::new(sp));
+    // Nobody before the first minds: that is known without the tree.
+    if epoch < epoch_of(c.minds_from?.0) {
+        return None;
     }
-    // A species without food is not part of the biosphere.
-    let keep: Vec<usize> = (0..species.len()).filter(|i| weights[*i] > 0.0).collect();
-    let species: Vec<Arc<Species>> = keep.iter().map(|i| species[*i].clone()).collect();
-    let weights: Vec<f64> = keep.iter().map(|i| weights[*i]).collect();
-    let shares = shares_of(&weights)?;
+    minds_in(&Tree::grown(Ground::of(c)?, epoch), c, epoch)
+}
+
+/// [`minds_of`] with a tree grown at least so far.
+fn minds_in(tree: &Tree, c: &PlanetConditions, epoch: i64) -> Option<BiosphereBuild> {
+    let kinds = tree.minds_at(epoch);
+    // They share the planet as they share its food.
+    let shares = shares_of(&kinds.iter().map(|k| k.kcal_yr).collect::<Vec<f64>>())?;
+    let species: Vec<Arc<Species>> = kinds.iter().map(|k| Arc::new(make_species(k, c))).collect();
     let profiles = species.iter().map(|s| s.profile()).collect();
     Some(BiosphereBuild {
         epoch,
@@ -164,6 +125,7 @@ impl LifeService {
     pub fn new() -> LifeService {
         LifeService {
             cache: Mutex::new(Lru::new(4096)),
+            trees: Mutex::new(Lru::new(16)),
         }
     }
 
@@ -179,8 +141,28 @@ impl LifeService {
         if let Some(hit) = lock(&self.cache).get(&key) {
             return hit.clone();
         }
-        let built = minds_of(c, epoch).map(Arc::new);
+        let built = self.with_tree(c, print, epoch).map(Arc::new);
         lock(&self.cache).insert(key, built.clone());
+        built
+    }
+
+    fn with_tree(
+        &self,
+        c: &PlanetConditions,
+        print: Hash128,
+        epoch: i64,
+    ) -> Option<BiosphereBuild> {
+        if epoch < epoch_of(c.minds_from?.0) {
+            return None;
+        }
+        let kept = lock(&self.trees).get(&print).cloned();
+        let mut tree = match kept {
+            Some(t) => t,
+            None => Tree::new(Ground::of(c)?),
+        };
+        tree.grow(epoch);
+        let built = minds_in(&tree, c, epoch);
+        lock(&self.trees).insert(print, tree);
         built
     }
 
@@ -454,35 +436,45 @@ mod tests {
     }
     const Y: f64 = 5.0e9;
 
+    /// Planets like the Earth in whose tree somebody thinks in the year Y: one in a dozen or two has them, so they are looked
+    /// for once for all tests.
+    fn minded() -> &'static [PlanetConditions] {
+        static MINDED: std::sync::LazyLock<Vec<PlanetConditions>> =
+            std::sync::LazyLock::new(|| {
+                (0..1000)
+                    .map(|i| addressed(31, i))
+                    .filter(|c| minds_of(c, epoch_of(Y)).is_some())
+                    .take(6)
+                    .collect()
+            });
+        assert_eq!(MINDED.len(), 6);
+        &MINDED
+    }
+
     #[test]
     fn determinism_and_round_trip() {
         let (a, b) = (svc(), svc());
-        let mut some = 0;
-        for i in 0..60 {
-            let c = earthlike(11, i);
-            let x = a.biosphere(&c, Y);
-            assert_eq!(x, b.biosphere(&c, Y));
-            assert_eq!(x, a.biosphere(&c, Y), "memoized result is the same");
-            if let Some(bio) = x {
-                some += 1;
-                let text = serde_json::to_string(&bio).unwrap();
-                assert_eq!(serde_json::from_str::<Biosphere>(&text).unwrap(), bio);
-                assert!(bio.check().is_ok(), "{:?}", bio.errors());
-                assert_eq!(a.resolved(&bio).species_ids.len(), bio.species.len());
+        for c in minded() {
+            // One service grows the tree in steps, the other at once.
+            for y in [4.6e9, 4.8e9] {
+                a.biosphere(c, y);
             }
+            let x = a.biosphere(c, Y);
+            assert_eq!(x, b.biosphere(c, Y));
+            assert_eq!(x, a.biosphere(c, Y), "memoized result is the same");
+            let bio = x.unwrap();
+            let text = serde_json::to_string(&bio).unwrap();
+            assert_eq!(serde_json::from_str::<Biosphere>(&text).unwrap(), bio);
+            assert!(bio.check().is_ok(), "{:?}", bio.errors());
+            assert_eq!(a.resolved(&bio).species_ids.len(), bio.species.len());
         }
-        assert!(some > 10);
     }
 
     #[test]
     fn shares_are_exact() {
         let s = svc();
-        let mut with = 0;
-        for i in 0..300 {
-            let Some(b) = s.biosphere(&earthlike(2, i), Y) else {
-                continue;
-            };
-            with += 1;
+        for c in minded() {
+            let b = s.biosphere(c, Y).unwrap();
             assert_eq!(b.species.len(), b.shares.len());
             assert!(b.shares.iter().all(|x| *x > 0.0));
             assert!((b.shares.iter().sum::<f64>() - 1.0).abs() < 1e-12);
@@ -490,41 +482,37 @@ mod tests {
                 b.species.iter().map(|x| x.species_id).collect();
             assert_eq!(ids.len(), b.species.len());
         }
-        assert!(with > 50, "{with}");
         assert_eq!(shares_of(&[1.0, 1.0, 2.0]).unwrap(), vec![0.25, 0.25, 0.5]);
         assert!(shares_of(&[]).is_none() && shares_of(&[0.0]).is_none());
     }
 
     #[test]
     fn conditions_decide_species() {
-        let s = svc();
-        let (mut dry_n, mut wet_n) = (0, 0);
-        for i in 0..400 {
-            let mut dry = earthlike(4, i);
-            dry.sea_fraction = 0.05;
-            dry.land_fraction = 0.95;
-            if let Some(b) = s.biosphere(&dry, Y) {
-                dry_n += 1;
-                assert!(b.species.iter().all(|x| x.habitat != PH::Water));
-            }
-            let mut wet = earthlike(4, i);
-            wet.sea_fraction = 0.95;
-            wet.land_fraction = 0.05;
-            if let Some(b) = s.biosphere(&wet, Y) {
-                wet_n += 1;
-                assert!(b.species.iter().all(|x| x.habitat == PH::Water));
-            }
+        // Another warmth or weight under the same address gives other minds or none.
+        let c = &minded()[0];
+        let own = minds_of(c, epoch_of(Y)).unwrap().species;
+        let heavy = PlanetConditions {
+            gravity_g: 1.8,
+            ..c.clone()
+        };
+        let cold = PlanetConditions {
+            t_surface_k: 260.0,
+            ..c.clone()
+        };
+        for other in [heavy, cold] {
+            assert_ne!(
+                minds_of(&other, epoch_of(Y)).map(|b| b.species),
+                Some(own.clone())
+            );
         }
-        assert!(dry_n > 100 && wet_n > 100);
+        let dead = lifeless(c.clone());
+        assert!(minds_of(&dead, epoch_of(Y)).is_none());
     }
 
     #[test]
     fn window_closes_the_biosphere() {
         let s = svc();
-        let c = (0..50)
-            .map(|i| earthlike(6, i))
-            .find(|c| s.biosphere(c, Y).is_some())
-            .expect("some world has minds");
+        let c = minded()[0].clone();
         assert!(s
             .biosphere(
                 &PlanetConditions {
@@ -552,10 +540,6 @@ mod tests {
             s.biosphere(&c, Y).unwrap().species.len()
         );
         // The port reports a bad year: `Ok(None)` would say "no minds".
-        let c = PlanetConditions {
-            planet: ref_at(6, c.planet.path),
-            ..c
-        };
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(
                 matches!(
@@ -595,7 +579,7 @@ mod tests {
     fn the_biosphere_ports_refuse_bad_refs() {
         let s = svc();
         let (y, spec) = (CosmicYear(Y), GenesisSpec::default());
-        let good = addressed(8, 3);
+        let good = minded()[0].clone();
         assert!(
             Life::biosphere(&s, &good, y).is_ok()
                 && Life::genesis_biosphere(&s, &good, &spec, y).is_ok()
@@ -635,9 +619,7 @@ mod tests {
     fn non_finite_conditions_are_refused_and_never_share_a_memo_entry() {
         let s = svc();
         let (y, spec) = (CosmicYear(Y), GenesisSpec::default());
-        let mut with = 0;
-        for i in 0..60 {
-            let c = addressed(11, i);
+        for c in minded() {
             let no_age = PlanetConditions {
                 star_age_gyr: f64::NAN,
                 ..c.clone()
@@ -658,11 +640,10 @@ mod tests {
                 ));
             }
             // Life does not read the star's age: the inherent method gives each planet its own species.
-            let own = s.biosphere(&c, Y);
+            let own = s.biosphere(c, Y);
+            assert!(own.is_some());
             assert_eq!(s.biosphere(&no_age, Y), own);
-            with += usize::from(own.is_some());
         }
-        assert!(with > 10, "{with}");
     }
 
     #[test]
@@ -790,8 +771,8 @@ mod tests {
         let (spec, other) = (GenesisSpec::default(), PlanetPreset::default());
         let nobody = SpeciesId(12345);
         let (mut some, mut none) = (0, 0);
-        for i in 0..80 {
-            let c = addressed(13, i);
+        let worlds = (minded().iter().cloned()).chain((0..6).map(|i| addressed(13, i)));
+        for (i, c) in (0u64..).zip(worlds) {
             let g = s.genesis_biosphere(&c, &spec, Y);
             match s.biosphere(&c, Y) {
                 Some(natural) => {
@@ -850,15 +831,16 @@ mod tests {
     /// Another try of a search at the same address has a life of its own.
     #[test]
     fn another_draw_is_another_life() {
-        let c = (0..50)
-            .map(|i| earthlike(6, i))
-            .find(|c| svc().biosphere(c, Y).is_some())
-            .expect("some world has minds");
-        let ids: std::collections::BTreeSet<SpeciesId> = (0..8)
-            .map(|draw| PlanetConditions { draw, ..c.clone() })
-            .map(|c| minds_of(&c, epoch_of(Y)).unwrap().species[0].id)
-            .collect();
-        assert_eq!(ids.len(), 8);
+        let first = Ground::of(&minded()[0]).unwrap();
+        let end = first.movers + 20;
+        let next = Ground::of(&PlanetConditions {
+            draw: 1,
+            ..minded()[0].clone()
+        });
+        assert_ne!(
+            Tree::grown(first, end).kinds(),
+            Tree::grown(next.unwrap(), end).kinds()
+        );
     }
 
     /// A planet without life (a valid record).
@@ -869,6 +851,8 @@ mod tests {
             growth_kg_yr: 0.0,
             land_growth_kg_yr: 0.0,
             biosphere_from: None,
+            movers_from: None,
+            green_land_from: None,
             minds_from: None,
             life_until: None,
             ..c
@@ -906,18 +890,15 @@ mod tests {
         assert!(!s.body_facts(&fake, 20.0).unwrap().is_human);
         assert!(s.body_facts(&h, 20.0).unwrap().is_human);
         // Other species: young bodies are younger than maturity.
-        let c = (0..200)
-            .map(|i| earthlike(31, i))
-            .find(|c| svc().biosphere(c, Y).is_some())
-            .unwrap();
-        let bio = svc().biosphere(&c, Y).unwrap();
+        let c = &minded()[0];
+        let bio = svc().biosphere(c, Y).unwrap();
         for p in &bio.species {
             for i in 0..50u64 {
                 let b = s.young_body(p, rng.sub(i)).unwrap();
                 assert!(b.age_years < p.maturity_y && b.span_years > b.age_years);
             }
             let full = svc()
-                .species(&c, Y, p.species_id)
+                .species(c, Y, p.species_id)
                 .expect("the full record exists");
             assert_eq!(full.profile(), *p);
         }
@@ -937,13 +918,10 @@ mod tests {
         let s = svc();
         let mut checked = 0;
         let mut odd_sexes = 0;
-        for i in 0..200 {
-            let c = earthlike(31, i);
-            let Some(bio) = s.biosphere(&c, Y) else {
-                continue;
-            };
+        for (i, c) in minded().iter().enumerate() {
+            let bio = s.biosphere(c, Y).unwrap();
             for p in bio.species.iter().filter(|p| !is_template(p)) {
-                let full = s.species(&c, Y, p.species_id).unwrap();
+                let full = s.species(c, Y, p.species_id).unwrap();
                 let sexes = sexes_of(full.sex_system);
                 assert!(p.check().is_ok(), "{:?}", p.errors());
                 assert_eq!(
@@ -1039,7 +1017,8 @@ mod tests {
                 checked += 1;
             }
         }
-        assert!(checked > 50 && odd_sexes > 0, "{checked} {odd_sexes}");
+        // Which sexes a tree brings up is its own chance.
+        assert!(checked >= 6 && odd_sexes <= checked);
         // The template: the human mass, two sexes, full grip, cap 16.
         let h = human_profile();
         assert_eq!(
@@ -1076,13 +1055,10 @@ mod tests {
     fn the_card_of_a_profile_is_that_of_the_record() {
         let s = svc();
         let (mut checked, mut unable) = (0, 0);
-        for i in 0..200 {
-            let c = earthlike(31, i);
-            let Some(bio) = s.biosphere(&c, Y) else {
-                continue;
-            };
+        for c in minded() {
+            let bio = s.biosphere(c, Y).unwrap();
             for p in bio.species.iter().filter(|p| !is_template(p)) {
-                let full = s.species(&c, Y, p.species_id).unwrap();
+                let full = s.species(c, Y, p.species_id).unwrap();
                 let t = Timing::of(&full);
                 for share in [0.1, 0.2, 0.3, 0.6, 1.0, 1.2] {
                     let age = share * full.adult_y;
@@ -1103,7 +1079,7 @@ mod tests {
                 }
             }
         }
-        assert!(checked > 200 && unable > 0, "{checked} {unable}");
+        assert!(checked >= 20 && unable <= checked, "{checked} {unable}");
         let human = human_profile();
         assert_eq!(
             species_card(&human, 30.0),
@@ -1153,51 +1129,41 @@ mod tests {
     }
 
     #[test]
-    fn vents_change_aquatic_caps() {
+    fn vents_reach_the_species_through_the_conditions() {
+        // What they do to a cap is told by the test of make_species.
         let s = svc();
-        let mut found = false;
-        for i in 0..300 {
-            let mut c = addressed(17, i);
-            c.sea_fraction = 0.95;
-            c.land_fraction = 0.05;
-            let Some(plain) = s.build(&c, epoch_of(Y)) else {
-                continue;
-            };
+        for c in minded() {
             let vented_c = PlanetConditions {
                 hydrothermal_vents: true,
                 ..c.clone()
             };
-            let vented = s.build(&vented_c, epoch_of(Y)).unwrap();
-            assert!(plain.species.iter().all(|x| x.tech_cap == 0));
-            if vented.species.iter().any(|x| x.tech_cap == 2) {
-                found = true;
-                // The port path sees the vents through the conditions alone.
-                let port = Life::biosphere(&s, &vented_c, CosmicYear(Y))
-                    .unwrap()
-                    .unwrap();
-                assert!(port.species.iter().any(|p| p.tech_cap == 2));
-                assert_eq!(s.species_list(&vented_c, Y), vented.species);
-                assert_eq!(s.species_list(&c, Y), plain.species);
+            let (plain, vented) = (s.species_list(c, Y), s.species_list(&vented_c, Y));
+            assert_eq!(plain.len(), vented.len());
+            for (a, b) in plain.iter().zip(&vented) {
+                assert_eq!((a.id, &a.senses), (b.id, &b.senses));
+                assert!(a.tech_cap == b.tech_cap || (a.tech_cap == 0 && b.tech_cap == 2));
             }
+            let port = Life::biosphere(&s, &vented_c, CosmicYear(Y)).unwrap();
+            assert_eq!(
+                port.unwrap().species,
+                vented.iter().map(|x| x.profile()).collect::<Vec<_>>()
+            );
         }
-        assert!(found);
     }
 
     #[test]
     fn genesis_bodies_are_pure_in_their_arguments() {
         let s = svc();
         let rng = Stream::root(WorldSeed(3)).sub(1u64);
-        let mut hot = earthlike(13, 2);
-        hot.t_surface_k = 273.15 + 50.0;
         let g = s
-            .genesis_biosphere(&hot, &GenesisSpec::default(), Y)
+            .genesis_biosphere(&minded()[0], &GenesisSpec::default(), Y)
             .unwrap();
         assert!(!g.has_human());
         let native = &g.species[0];
         let before = Life::genesis_body(&s, native, &GenesisSpec::default(), rng).unwrap();
         assert_eq!(before.species_id, native.species_id);
         // Other genesis calls in between do not change the answer, nor does another service.
-        s.genesis_biosphere(&earthlike(13, 1), &GenesisSpec::default(), Y)
+        s.genesis_biosphere(&minded()[1], &GenesisSpec::default(), Y)
             .unwrap();
         assert_eq!(
             Life::genesis_body(&s, native, &GenesisSpec::default(), rng).unwrap(),

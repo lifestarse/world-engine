@@ -30,7 +30,7 @@ fn spec(moons: Vec<MoonSpec>, f: impl FnOnce(&mut PlanetSpec)) -> SystemSpec {
         ..PlanetSpec::default()
     };
     f(&mut p);
-    SystemSpec { star: StarSpec { mass_sun: Some(1.0), ..StarSpec::default() }, planet: p, moons }
+    SystemSpec { star: StarSpec { mass_sun: Some(1.0), ..StarSpec::default() }, companion: None, planet: p, moons }
 }
 
 /// Python `earth(moons, **planet)`.
@@ -63,6 +63,7 @@ fn coast(lat: f64, lon: f64) -> CoastPoint {
 fn pluto_charon() -> SystemSpec {
     SystemSpec {
         star: StarSpec { mass_sun: Some(1.0), ..StarSpec::default() },
+        companion: None,
         planet: PlanetSpec {
             mass_earth: Some(0.00218),
             radius_earth: Some(0.1868),
@@ -90,6 +91,7 @@ fn pluto_charon() -> SystemSpec {
 fn phobos() -> SystemSpec {
     SystemSpec {
         star: StarSpec { mass_sun: Some(1.0), ..StarSpec::default() },
+        companion: None,
         planet: PlanetSpec {
             mass_earth: Some(0.1074),
             radius_earth: Some(0.532),
@@ -263,6 +265,7 @@ fn near_sync_moon_is_not_synchronous() {
 fn locked_star_world_has_static_tide_and_fixed_sun() {
     let s = SystemSpec {
         star: StarSpec { mass_sun: Some(0.3), luminosity_sun: Some(0.012), radius_sun: None },
+        companion: None,
         planet: PlanetSpec {
             mass_earth: Some(1.0),
             rotation_h: Some(24.0),

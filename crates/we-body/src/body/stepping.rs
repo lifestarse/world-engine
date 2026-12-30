@@ -19,6 +19,7 @@ impl Body {
         out: &mut Vec<BodyEvent>,
         sweat_ml: &mut f64,
         insensible: &mut Option<f64>,
+        cold_j: &mut f64,
     ) {
         let at1 = at0 + h;
         // effort
@@ -99,6 +100,7 @@ impl Body {
             rh: env.rh,
             heat_w_m2: env.heat_w_m2.unwrap_or(0.0),
             met,
+            own_w_m2: Some(self.heat_w_m2(met)),
             extra_heat_w: act.extra_heat_w,
             t_set: 37.0 + fever,
             heat_loss: bm.heat_loss,
@@ -137,6 +139,7 @@ impl Body {
             self.gaps.insert(DataGap::Humidity);
         }
         *sweat_ml += th.sweat_ml;
+        *cold_j += th.cold_j;
         if let Some(i) = th.insensible_ml {
             *insensible = Some(insensible.unwrap_or(0.0) + i);
         }
@@ -187,6 +190,7 @@ impl Body {
         let v = self.blood_volume_l();
         let valid = self.valid_wounds_first();
         let ev0 = out.len();
+        let lost_l = self.blood.lost_l;
         {
             let mut sink = Sink {
                 epoch: self.epoch,
@@ -202,6 +206,7 @@ impl Body {
                 &mut sink,
             );
         }
+        self.needs.reserves.bleed(self.blood.lost_l - lost_l);
         // A limb lost to ischaemia is a lasting loss of the part, and its wounds close of it.
         let mut lost_now: Vec<BodyPart> = Vec::new();
         for e in &out[ev0..] {
@@ -447,6 +452,7 @@ impl Body {
                     !(w.part == part && w.kind == WoundKind::Frost && w.severity <= sev)
                 });
                 if !worse_open {
+                    self.needs.reserves.hurt(sev);
                     self.wounds
                         .push(Wound::new(id, part, WoundKind::Frost, sev, 0.0, since));
                 }
@@ -462,6 +468,7 @@ impl Body {
         met: f64,
         sweat_ml: f64,
         insensible: Option<f64>,
+        cold_j: f64,
         act: &BodyAction,
         ctx: &StepCtx,
         p: &BodyParams,
@@ -543,6 +550,7 @@ impl Body {
             insensible_ml: insensible,
             extra_kcal_day: self.extra_kcal_day,
             purge_ml,
+            cold_kcal: cold_j / crate::book::KCAL_J,
         };
         let (evs, death) = self.needs.reserves.step(minutes, &losses, ctx.day_min, p);
         {
@@ -560,7 +568,12 @@ impl Body {
         // blood restoration while nothing bleeds
         if !self.wounds.iter().any(crate::bleeding::bleeding_active) {
             let v = self.blood_volume_l();
-            self.blood.restore(minutes, ctx.day_min, v);
+            let r = &self.needs.reserves;
+            let (lacks_l, fed) = (r.water_def_ml / 1000.0, r.store_kcal >= 0.0);
+            let short = self.blood.rbc_lost_l;
+            self.blood.restore(minutes, ctx.day_min, v, lacks_l, fed);
+            let made_l = (short - self.blood.rbc_lost_l).max(0.0);
+            self.needs.reserves.mend_kg += crate::needs::Reserves::blood_lean_kg(made_l);
         }
         // healing
         let nutrition = if self.needs.reserves.store_kcal >= 0.0 {
@@ -584,6 +597,11 @@ impl Body {
             // w1 3.15 c: wounds outside the schema neither heal nor bleed; they stay after the valid ones
             let valid = self.valid_wounds_first();
             let unfit = self.wounds.split_off(valid);
+            let open: Vec<(WoundId, u8, f64)> = self
+                .wounds
+                .iter()
+                .map(|w| (w.id, w.severity, w.healed))
+                .collect();
             step_healing(
                 &mut self.wounds,
                 start_min,
@@ -594,6 +612,12 @@ impl Body {
                 &|m| (m - ep) * 60.0,
                 &mut sink,
             );
+            // What healed is new tissue: the ledger builds it at its next step.
+            for (id, severity, was) in open {
+                let is = (self.wounds.iter().find(|w| w.id == id)).map_or(1.0, |w| w.healed);
+                let r = &mut self.needs.reserves;
+                r.mend_kg += r.flesh_kg(severity) * (is - was).max(0.0);
+            }
             self.wounds.extend(unfit);
         }
         let ids: Vec<WoundId> = self.wounds.iter().map(|w| w.id).collect();

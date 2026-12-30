@@ -62,6 +62,7 @@ pub fn sample_hour(
         } else {
             0.0
         },
+        second_sun: None,
         rh: Some(rh),
         feels_like_c: None,
     }
@@ -120,7 +121,7 @@ pub fn outside_point(
         fog: h.fog,
         humidity: h.rh.map(|r| r.clamp(0.0, 1.0)),
         feels_like_c: h.feels_like_c,
-        sun_elev_deg: Some(h.sun_elev_deg),
+        sun_elev_deg: Some(h.day_elev_deg()),
         smoke: None,
     }
 }

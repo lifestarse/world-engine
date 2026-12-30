@@ -110,6 +110,7 @@ fn ankle_depth_is_land_with_wet_feet_and_posture_works() {
             rh: Some(0.5),
             heat_w_m2: 0.0,
             met: 1.0,
+            own_w_m2: None,
             extra_heat_w: 0.0,
             t_set: 37.0,
             heat_loss: 1.0,

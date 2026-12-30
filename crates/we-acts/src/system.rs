@@ -142,6 +142,10 @@ pub struct DayWeatherView {
     pub rain_mm: f64,
     /// The snow that lies at the end of the day.
     pub snow: SnowPack,
+    /// Sunlight on the ground through the day, MJ/m2.
+    pub sun_mj_m2: f64,
+    /// Heat the ground gets from the sky less what it gives to it, MJ/m2; below 0 as a rule.
+    pub sky_mj_m2: f64,
     /// Wild animals by species class: how thick they stand and how they fill a gap (empty when the world has no fauna
     /// model).
     pub density: BTreeMap<String, we_contracts::animals::WildStock>,

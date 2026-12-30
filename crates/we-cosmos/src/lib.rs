@@ -36,7 +36,7 @@ pub use assembly::{
 };
 pub use chain::{system_star, ChartFailure, Origin, Resolved, SystemStar};
 pub use error::{CosmosError, CosmosResult};
-pub use habitat::{life_span, life_span_with, HabitatOptions, LifeSpan};
+pub use habitat::{life_span, life_span_with, HabitatOptions, LifeSpan, Minds};
 pub use life::{LifeService, Species};
 pub use service::{CosmosConfig, PlanetCosmosService, SurfaceHandle};
 
@@ -51,16 +51,12 @@ pub const DOMAINS: &[Domain] = &[
     address::POS_DOMAIN,
     address::PLANET_ID_DOMAIN,
     address::FIRST_WORLD_DOMAIN,
-    habitat::MINDS_START_DOMAIN,
     chain::SYSTEM_STAR_DOMAIN,
     chain::SKY_DOMAIN,
     chain::CHART_DOMAIN,
     assembly::WEATHER_DOMAIN,
     life::species::LIFE_WORLD_DOMAIN,
-    life::species::LIFE_MIND_DOMAIN,
-    life::species::LIFE_COUNT_DOMAIN,
-    life::species::LIFE_PLAN_DOMAIN,
-    life::species::KIND_DOMAIN,
+    life::tree::LIFE_TREE_DOMAIN,
     life::species::KIND_NAME_DOMAIN,
     life::species::SPECIES_ID_DOMAIN,
     life::species::YOUNG_BODY_DOMAIN,

@@ -411,8 +411,14 @@ impl<S: EventStore> DayWorld<'_, S> {
             melted: snow.melted,
         };
         let (mut t, mut water) = (0.0, 0.0);
+        // Light on the ground and heat from the sky less that to it, J/m2.
+        let (mut sun, mut sky) = (0.0, 0.0);
         for (h, flux) in rows.iter() {
             t += h.temp_c;
+            sun += 3600.0 * we_environ::snow::sun_ground_w_m2(h, *flux).ok()?;
+            let kelvin = h.temp_c + we_core::units::ZERO_CELSIUS_K;
+            let out = we_core::units::SIGMA_SB * we_core::math::powi(kelvin, 4);
+            sky += 3600.0 * (we_environ::snow::sky_ir_w_m2(h) - out);
             water += h.rain_mm + pack.step_hour(h, *flux).ok()?;
         }
         let kind = e
@@ -429,6 +435,8 @@ impl<S: EventStore> DayWorld<'_, S> {
                 swe_mm: pack.swe_mm,
                 melted: pack.melted,
             },
+            sun_mj_m2: sun / 1e6,
+            sky_mj_m2: sky / 1e6,
             density: game
                 .into_iter()
                 .filter_map(|(name, n)| {

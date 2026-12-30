@@ -7,6 +7,7 @@ pub mod perception;
 pub mod service;
 pub mod species;
 pub mod tables;
+pub mod tree;
 
 pub use biology::{
     animal_development, body_draft, body_years, brain_power, can, can_hold, check_age, development,
@@ -16,8 +17,8 @@ pub use biology::{
 pub use perception::{can_signal, detect, recognizes, shared_channel, SenseMap, SenseSet};
 pub use service::{keeps_fire, minds_of, species_card, BiosphereBuild, LifeService};
 pub use species::{
-    biocard, epoch_of, human, human_profile, is_template, kind_epoch, lot_of, make_species,
-    mind_kind, mind_places, plan_can_live, plan_fits, world_of, BioCard, Species, BIO_EPOCH_YEARS,
-    HUMAN, HUMAN_ID, MINDS_MOST,
+    epoch_of, human, human_profile, is_template, lot_at, lot_of, make_species, star_light, Species,
+    BIO_EPOCH_YEARS, HUMAN, HUMAN_ID,
 };
 pub use tables::*;
+pub use tree::{Ground, Kind, Traits, Tree, MINDS_MOST};

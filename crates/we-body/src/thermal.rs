@@ -453,6 +453,9 @@ pub struct ThermalIn {
     pub heat_w_m2: f64,
     /// MET of the step (>= 1).
     pub met: f64,
+    /// \[NEW\] Heat the body makes at rest and by this effort, W/m2 of its skin, as its energy ledger pays it
+    /// (`Body::heat_w_m2`); None = that of a human by the MET.
+    pub own_w_m2: Option<f64>,
     /// Internal heat supply, W.
     pub extra_heat_w: f64,
     /// Set point, C.
@@ -490,6 +493,8 @@ pub struct ThermalOut {
     pub insensible_ml: Option<f64>,
     pub gap_air: bool,
     pub gap_rh: bool,
+    /// \[NEW\] Heat the body made against the cold beyond `ThermalIn::own_w_m2`, J: its food pays it.
+    pub cold_j: f64,
 }
 
 /// relax_to(core, target, tau, stop, left) -> (core, used).
@@ -600,8 +605,11 @@ fn chunk(
     let r = r_sober / heat_loss;
     let met = inp.met.max(1.0);
     let env_t = medium + (ext - q_dry_w / a) / h + inp.extra_heat_w / a * r;
-    let amb = env_t + (met - SUSTAINED_FACTOR).max(0.0) * BASAL_W_M2 * r;
     let steady = SUSTAINED_FACTOR * BASAL_W_M2;
+    let own = inp.own_w_m2.unwrap_or(BASAL_W_M2 * met);
+    // What it can keep up in the cold at this effort.
+    let kept_up = (BASAL_W_M2 * met.max(SUSTAINED_FACTOR)).max(own);
+    let amb = env_t + (kept_up - steady) * r;
     let endur = clamp01(inp.endurance);
     let shiver_cap = (MAX_METABOLIC_FACTOR - SUSTAINED_FACTOR) * BASAL_W_M2 * endur;
     let spend_per_s = if endur > 0.0 {
@@ -618,7 +626,9 @@ fn chunk(
         t_set - (37.0 - (HYPO_C + 1.5))
     };
     // warm equilibrium
-    let m_w = BASAL_W_M2 * met;
+    let m_w = own;
+    let asked = ((inp.t_set - env_t) / r).clamp(own, kept_up);
+    let mut made = 0.0;
     let warm_ok = ws >= 1.0 || rh.is_some();
     let (e_res, e_diff, e_rest, ins_ml) = match rh {
         Some(rh) => {
@@ -682,6 +692,7 @@ fn chunk(
             };
             let (c, used) = relax_to(core, t_star, tau_warm, t_set, left);
             st.core_c = c;
+            made += own * used;
             let made_l = rate * used / 3600.0;
             sweat_ml += made_l * 1000.0;
             let drip = made_l * (1.0 - eff);
@@ -707,6 +718,7 @@ fn chunk(
             });
             let (c, used) = relax_to(core, t_cold + shiver_cap * r, tau, t_set, span);
             st.core_c = c;
+            made += (kept_up + shiver_cap) * used;
             st.reserve = (st.reserve - spend_per_s * used).max(0.0);
             shiver_seen = 1.0;
             left -= used;
@@ -734,6 +746,8 @@ fn chunk(
                     0.0
                 };
                 shiver_seen = shiver_seen.max(sh);
+                let shivered = (clamp01(st.reserve) - cs.reserve).max(0.0);
+                made += kept_up * left + shivered * SHIVER_RESERVE_J_M2 * endur;
                 st.core_c = cs.core_c;
                 st.reserve = cs.reserve;
             }
@@ -764,6 +778,7 @@ fn chunk(
                 });
                 let (c, used) = relax_to(core, target, tau, stop2, span);
                 st.core_c = c.min(t_set);
+                made += (kept_up + shiver_cap) * used;
                 st.reserve = (st.reserve - spend_per_s * used).max(0.0);
                 shiver_seen = 1.0;
                 left -= used;
@@ -777,12 +792,16 @@ fn chunk(
             }
             let (c, used) = relax_to(core, target, tau, stop, left);
             st.core_c = c;
+            made += kept_up * used;
             left -= used;
             if used <= 0.0 {
                 break;
             }
         }
     }
+    // Where the core holds, the body makes what the air asks.
+    made += asked * left;
+    out.cold_j += (made - own * dt).max(0.0) * a;
     // [NEW] reserve refills in warmth (p6 7.14 RESERVE_REFILL_H) when not shivering.
     if shiver_seen <= 0.0 && st.core_c >= shiver_to {
         st.reserve = (st.reserve + dt / (we_checks::cold::RESERVE_REFILL_H * 3600.0)).min(1.0);
@@ -949,6 +968,7 @@ mod tests {
     }
     fn water(t: f64) -> ThermalIn {
         ThermalIn {
+            own_w_m2: None,
             in_water: true,
             water_share: 1.0,
             air_c: Some(10.0),
@@ -967,6 +987,7 @@ mod tests {
     }
     fn land(t: f64, rh: f64) -> ThermalIn {
         ThermalIn {
+            own_w_m2: None,
             in_water: false,
             water_share: 0.0,
             air_c: Some(t),

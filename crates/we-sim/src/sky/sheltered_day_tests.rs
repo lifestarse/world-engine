@@ -122,6 +122,7 @@ fn live(env: &BodyEnv, clo: f64, days: u32) -> Lived {
         rh: env.rh,
         heat_w_m2: 0.0,
         met: 1.0,
+        own_w_m2: None,
         extra_heat_w: 0.0,
         t_set: 37.0,
         heat_loss: 1.0,

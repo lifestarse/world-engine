@@ -2,9 +2,8 @@
 
 use super::*;
 use std::collections::BTreeMap;
+use we_body::book::Meal;
 use we_contracts::effect::Effect;
-use we_contracts::larder::market;
-use we_contracts::makeup;
 use we_core::units::Money;
 use we_mind::agency::background::{
     background_day, feel_day, meal_minutes, meals_missed, BackgroundCtx,
@@ -542,7 +541,8 @@ pub(super) fn meal_kcal(
     };
     let minutes = (to.since(p.cursor).as_seconds_f64() / 60.0).max(0.0);
     let want = if rested {
-        b.needs.reserves.spend_kcal(minutes, 1.0, b.extra_kcal_day)
+        let besides = b.besides_kcal_day(minutes);
+        b.needs.reserves.spend_kcal(minutes, 1.0, besides)
     } else {
         let met = mean_met(p.ext.met_min, p.ext.met_cover_min, minutes);
         want_kcal(b, cfg, minutes, met)
@@ -550,26 +550,15 @@ pub(super) fn meal_kcal(
     (want / f64::from(meals.max(1))).min(most)
 }
 
-/// \[NEW\] So many kcal of cooked food (`MarketData::cookshop`): the energy and its water, ml.
-pub(super) fn cooked_food(kcal: f64) -> (f64, f64) {
-    let spec = market().cookshop.as_str();
-    let per_kg = makeup::kcal_per_kg(spec);
-    if !(kcal > 0.0 && per_kg > 0.0) {
-        return (0.0, 0.0);
-    }
-    (kcal, kcal / per_kg * makeup::water_share(spec) * ML_PER_KG)
-}
-
 /// \[NEW\] So many kcal eaten out of the fields and stores of the country, by whom no household feeds
-/// (`larder::off_fields`): the energy and the water, ml.
-pub(super) fn off_the_fields(st: &mut WorldState, kcal: f64, at: Instant) -> (f64, f64) {
+/// (`larder::off_fields`): what they ate.
+pub(super) fn off_the_fields(st: &mut WorldState, kcal: f64, at: Instant) -> Meal {
     crate::larder::off_fields(st, kcal, at);
-    cooked_food(kcal)
+    Meal::cooked(kcal)
 }
 
 /// \[NEW\] So many kcal for `eater` from the table of `payer`; where that is bare, from those of the settlement who have
-/// more than they need (`larder::helpers`), unless he is on the road. The energy, the water, ml, and whether something
-/// is missing.
+/// more than they need (`larder::helpers`), unless he is on the road. What he got, and whether something is missing.
 fn set_table(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -578,30 +567,38 @@ fn set_table(
     shop: SiteId,
     at: Instant,
     out: &mut Vec<SimEvent>,
-) -> (f64, f64, bool) {
+) -> (Meal, bool) {
     let stall = FoodAt::Market(shop);
     let (first, ev) = crate::larder::serve(st, or, payer, eater, kcal, stall, at);
     out.extend(ev);
-    let (mut got, mut water) = (f64::from(first.kcal), f64::from(first.water_ml));
+    let mut got = served(&first);
     let mut short = first.short;
     if short && st.people.get(eater).is_some_and(|p| !p.on_road()) {
         for helper in crate::larder::helpers(st, or, shop, payer) {
-            let left = kcal - got;
+            let left = kcal - got.kcal;
             if left < 1.0 {
                 short = false;
                 break;
             }
             let (more, ev) = crate::larder::serve(st, or, helper, eater, left, stall, at);
             out.extend(ev);
-            got += f64::from(more.kcal);
-            water += f64::from(more.water_ml);
+            got = got.plus(served(&more));
             short = more.short;
             if !short {
                 break;
             }
         }
     }
-    (got, water, short)
+    (got, short)
+}
+
+/// \[NEW\] What a larder served, for a mouth.
+fn served(s: &crate::larder::Served) -> Meal {
+    Meal {
+        kcal: f64::from(s.kcal),
+        water_ml: f64::from(s.water_ml),
+        dry_kg: f64::from(s.dry_mg) / crate::larder::MG_PER_KG,
+    }
 }
 
 /// \[NEW\] The stall of the settlement is filled, then every resident sits down to the meals of the ended day whose hours
@@ -692,22 +689,25 @@ pub(super) fn sit_down(
     let gone = p.ext.off.within(from, end);
     let rested = mode == DayMode::Folded && !lives_day(p, or);
     let each = meal_kcal(p, &or.cfg, to, meals, rested);
-    let (mut kcal, mut water) = (0.0, 0.0);
+    // A child at the breast drinks first; the table gives what its mother's milk lacks.
+    let mut ate = crate::vital::suckle(st, pid, each * f64::from(meals));
+    let each = each - ate.kcal / f64::from(meals);
     let (mut had, mut missed, mut last) = (0u32, 0u32, None);
     if free {
-        (kcal, water) = off_the_fields(st, each * f64::from(meals), to);
+        ate = ate.plus(off_the_fields(st, each * f64::from(meals), to));
         if let Some(p) = st.people.get_mut(pid) {
-            add_food(p, kcal, water);
+            add_food(p, ate);
         }
         return out;
     }
     if board > 0 {
         let need = each * f64::from(board);
-        (kcal, water) = crate::larder::board(st, or, shop_site, need, to, &mut out);
+        let got = crate::larder::board(st, or, shop_site, need, to, &mut out);
+        ate = ate.plus(got);
         let served = if need < 1.0 {
             board
         } else {
-            meals_of(kcal, each, board)
+            meals_of(got.kcal, each, board)
         };
         had += served;
         missed += board - served;
@@ -736,11 +736,10 @@ pub(super) fn sit_down(
         let eaten = if need < 1.0 {
             n
         } else {
-            let (got, ml, short) = set_table(st, or, (h, pid), need, shop_site, to, &mut out);
-            kcal += got;
-            water += ml;
+            let (got, short) = set_table(st, or, (h, pid), need, shop_site, to, &mut out);
+            ate = ate.plus(got);
             if short {
-                meals_of(got, each, n)
+                meals_of(got.kcal, each, n)
             } else {
                 n
             }
@@ -752,7 +751,7 @@ pub(super) fn sit_down(
         }
     }
     if let Some(p) = st.people.get_mut(pid) {
-        add_food(p, kcal, water);
+        add_food(p, ate);
         p.ext.off.had += had;
         p.ext.off.missed += missed;
         if missed > 0 {
@@ -775,10 +774,22 @@ pub(super) fn meals_of(got: f64, each: f64, n: u32) -> u32 {
 }
 
 /// What left the larders for a person waits for the next step of his body.
-fn add_food(p: &mut Person, kcal: f64, water_ml: f64) {
+pub(super) fn add_food(p: &mut Person, m: Meal) {
     let off = &mut p.ext.off;
-    off.kcal = off.kcal.saturating_add(kcal.round() as u32);
-    off.water_ml = off.water_ml.saturating_add(water_ml.round() as u32);
+    let dry_mg = m.dry_kg * crate::larder::MG_PER_KG;
+    off.kcal = off.kcal.saturating_add(m.kcal.round() as u32);
+    off.water_ml = off.water_ml.saturating_add(m.water_ml.round() as u32);
+    off.dry_mg = off.dry_mg.saturating_add(dry_mg.round() as u32);
+}
+
+/// \[NEW\] The food that waits for the body, taken out.
+pub(super) fn take_food(p: &mut Person) -> Meal {
+    let off = &mut p.ext.off;
+    Meal {
+        kcal: f64::from(core::mem::take(&mut off.kcal)),
+        water_ml: f64::from(core::mem::take(&mut off.water_ml)),
+        dry_kg: f64::from(core::mem::take(&mut off.dry_mg)) / crate::larder::MG_PER_KG,
+    }
 }
 
 /// \[NEW\] What the country pays at a site for a meal of those it feeds.

@@ -736,6 +736,13 @@ fn fallow_under(
         .collect()
 }
 
+/// Rain and melt that came on a plot since its count began, mm.
+fn rained(p: &we_acts_material::land::Plot) -> f64 {
+    let book = &p.ground.book;
+    book.get(&we_acts_material::land::ground::End::Rain)
+        .map_or(0.0, |f| f.water_mm)
+}
+
 /// Rain that falls between two of the old four looks at the sky of a day waters the plot, and no hour of three
 /// days is read twice or left out.
 #[test]
@@ -753,11 +760,8 @@ fn rain_of_every_hour_waters_the_plot() {
         }
     };
     let day = fallow_under(shower, 1);
-    assert!(
-        (day[0].moisture - 0.90).abs() < 1e-9,
-        "10 mm in the night: {}",
-        day[0].moisture
-    );
+    let rain = rained(&day[0]);
+    assert!((rain - 10.0).abs() < 1e-9, "10 mm in the night: {rain}");
     // 0.1 mm an hour is 2.4 mm a day.
     let drizzle = |_: i64, _: i64| hz::HazardHour {
         rain_mm: 0.1,
@@ -765,12 +769,8 @@ fn rain_of_every_hour_waters_the_plot() {
         ..hz::HazardHour::calm(5.0, 90.0)
     };
     for (i, p) in fallow_under(drizzle, 3).iter().enumerate() {
-        let want = 0.5 + 0.04 * 2.4 * (i + 1) as f64;
-        assert!(
-            (p.moisture - want).abs() < 1e-9,
-            "day {i}: {} for {want}",
-            p.moisture
-        );
+        let (rain, want) = (rained(p), 2.4 * (i + 1) as f64);
+        assert!((rain - want).abs() < 1e-9, "day {i}: {rain} for {want}");
     }
 }
 
@@ -801,13 +801,9 @@ fn snow_waters_the_plot_when_it_melts() {
         }
     };
     let days = fallow_under(row, 2);
-    assert!((days[0].moisture - 0.5).abs() < 1e-9, "{:?}", days[0]);
+    assert_eq!(rained(&days[0]), 0.0, "{:?}", days[0]);
     assert!((days[0].snow.swe_mm - 5.0).abs() < 1e-9, "{:?}", days[0]);
-    assert!(
-        (days[1].moisture - (0.5 + 5.0 * 0.04 - 15.0 * 0.006)).abs() < 1e-9,
-        "{:?}",
-        days[1]
-    );
+    assert!((rained(&days[1]) - 5.0).abs() < 1e-9, "{:?}", days[1]);
     assert_eq!(days[1].snow.swe_mm, 0.0);
 }
 

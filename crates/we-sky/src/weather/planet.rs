@@ -5,6 +5,7 @@
 use crate::calendar::Calendar;
 use crate::error::{within, SkyError, SkyResult};
 use crate::system::PlanetSystem;
+use crate::weather::pair::PairSky;
 use serde::{Deserialize, Serialize};
 use we_core::math::{self, PI};
 
@@ -46,6 +47,9 @@ pub struct PlanetParams {
     pub eccentricity: f64,
     /// [NEW] longitude of periapsis from the vernal point, degrees.
     pub perihelion_deg: f64,
+    /// [NEW] The sky of a planet with two suns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair: Option<Box<PairSky>>,
 }
 
 impl PlanetParams {
@@ -69,6 +73,7 @@ impl PlanetParams {
             solar_phase0: 0.0,
             eccentricity: 0.0,
             perihelion_deg: 0.0,
+            pair: None,
         }
     }
 
@@ -161,6 +166,7 @@ impl PlanetParams {
             solar_phase0,
             eccentricity: sys.orbit.e,
             perihelion_deg: math::to_deg(sys.orbit.varpi),
+            pair: PairSky::of(sys, cal.equinox_offset_s, cal.sign),
         }
     }
 }

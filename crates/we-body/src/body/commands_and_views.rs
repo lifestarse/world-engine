@@ -444,10 +444,18 @@ impl Body {
     }
 
     /// \[NEW\] The world went on by 'minutes' and this body did not (a healthy body at rest is not stepped): its
-    /// immunities run on.
+    /// immunities run on, and it ate and drank what it spent, grew and carried by (`Reserves::pass_fed`).
     pub fn pass_rested(&mut self, minutes: f64) {
         if !(minutes > 0.0) {
             return;
+        }
+        if self.vit.alive {
+            (self.needs.reserves).pass_fed(
+                minutes,
+                self.extra_kcal_day,
+                crate::needs::EARTH_DAY_MIN,
+            );
+            self.sync_mass();
         }
         let now = self.now_min();
         for until in self.immune.values_mut().flatten() {
@@ -613,14 +621,11 @@ impl Body {
     /// \[NEW\] 8.10 age the body to `new_age` (body age in human years, the age of a human of the same
     /// maturity: the caller calls it as the person ages, e.g. at the daily tick or on a birthday). The profile regrows along its
     /// percentiles (`BodyProfile::grow`) and everything built from the age follows it:
-    /// * reserves: age and height. A child (younger than `GROWTH_END_Y` before the call) adds the
-    ///   growth of its curve mass up to `GROWTH_END_Y` as tissue. The fat part is the change of the
-    ///   fat of the reference body (`kg0` at the Deurenberg share of its height and age), the rest is
-    ///   lean, and `kg0` and `lean0_kg` follow, so a deficit or surplus of the ledger is kept and the
-    ///   result does not depend on how the years are split into calls. The share is the one
-    ///   `make_profile` gives, with its step at 16 (child to adult formula): there tissue changes from
-    ///   fat to lean or back at the same mass. From `GROWTH_END_Y` on, also inside one call, the
-    ///   height stays and the mass is the ledger's: it changes only by energy balance.
+    /// * reserves: age. A child (younger than `GROWTH_END_Y` before the call) is due the growth of its curve
+    ///   up to `GROWTH_END_Y` (`Reserves::due`): lean tissue, the stature that comes with it, and fat, the change of the
+    ///   fat of the reference body (its mass at the Deurenberg share of its height and age). Nothing grows here: the
+    ///   ledger builds it out of what the child eats beyond its need, so who starves stays small. What is not built when
+    ///   it is next asked as an adult never is. From then on the mass is the ledger's alone.
     /// * total body water `tbw0_l` (Watson) and the water norm (`water_norm_for`) of the new age.
     /// * effort: VO2max of the new age, W'0 of the mass (the W' balance keeps its share).
     /// * the physical body (`phys`) of the new profile, whose mass is the ledger's mass.
@@ -640,24 +645,24 @@ impl Body {
         })?;
         let mut r = self.needs.reserves.clone();
         if growing {
-            let fat_ref = |kg0: f64, at: &BodyProfile| {
-                kg0 * deurenberg_fat(
-                    kg0 / (at.cm / 100.0 * at.cm / 100.0) / we_core::math::cbrt(at.pop.mass_k),
-                    at.age,
-                    at.sex,
-                )
+            let fat_ref = |kg: f64, cm: f64, at: &BodyProfile| {
+                let bmi = kg / (cm / 100.0 * cm / 100.0) / we_core::math::cbrt(at.pop.mass_k);
+                kg * deurenberg_fat(bmi, at.age, at.sex)
             };
-            let dk = grown.kg - self.profile.kg;
-            let kg0 = (r.kg0 + dk).max(1e-3);
-            let d_fat = fat_ref(kg0, &grown) - fat_ref(r.kg0, &self.profile);
-            // A body with less fat than its reference sheds gives up only what it has; the mass still
-            // grows by dk. (Only then can the split of the years show in fat and lean.)
-            let fat_gain = d_fat.max(-r.fat_kg);
-            r.fat_kg += fat_gain;
-            r.lean_kg = (r.lean_kg + dk - fat_gain).max(0.0);
-            r.kg = r.fat_kg + r.lean_kg;
-            r.kg0 = kg0;
-            r.lean0_kg = (r.lean0_kg + dk - d_fat).max(1e-3);
+            // The curve goes on from what the child has built with what it is due already; what it has eaten itself
+            // fat or gone thin by is no growth.
+            let (kg, cm) = (r.kg0 + r.due.kg(), r.cm + r.due.cm);
+            let to_kg = kg * (grown.kg / self.profile.kg.max(1e-9)).max(1.0);
+            let to_cm = cm * (grown.cm / self.profile.cm.max(1e-9));
+            let more = to_kg - kg;
+            // Less fat than before is no loss: the lean tissue is built out of it.
+            let fat = (fat_ref(to_kg, to_cm, &grown) - fat_ref(kg, cm, &self.profile)).min(more);
+            r.due.fat_kg += fat;
+            r.due.lean_kg += more - fat;
+            r.due.cm = to_cm - r.cm;
+        }
+        if !growing {
+            r.due = crate::book::Due::default();
         }
         let mut np = if grown.age < new_age {
             grown.grow(new_age)?
@@ -665,7 +670,7 @@ impl Body {
             grown
         };
         r.age = np.age;
-        r.cm = np.cm;
+        np.cm = r.cm;
         r.tbw0_l = r.tbw_of();
         if !r.kleiber {
             r.water_norm_ml_day = r.norm_of();
@@ -708,6 +713,24 @@ impl Body {
             self.profile.kg = kg;
         }
         self.profile.fat_frac = (r.fat_kg / kg).clamp(0.03, 0.6);
+        // The stature has grown with the tissue.
+        if r.cm != self.profile.cm {
+            self.profile.cm = r.cm;
+            self.phys.height_m = r.cm / 100.0;
+        }
+    }
+
+    /// \[NEW\] What this body needs besides rest, effort and warmth over the next minutes, kcal per Earth day: growth, a
+    /// child in the womb, milk. The third argument of `Reserves::spend_kcal` for who lays its table.
+    pub fn besides_kcal_day(&self, minutes: f64) -> f64 {
+        let day_min = crate::needs::EARTH_DAY_MIN;
+        self.extra_kcal_day + self.needs.reserves.builds_kcal_day(minutes, day_min)
+    }
+
+    /// \[NEW\] The heat this body makes at rest and by an effort, W/m2 of its skin: what its ledger pays.
+    pub fn heat_w_m2(&self, met: f64) -> f64 {
+        let w = self.needs.reserves.heat_kcal_min(met) * crate::book::KCAL_J / 60.0;
+        w / bsa_m2(&self.phys).max(1e-9)
     }
 
     /// \[NEW\] Energy a calm step of `minutes` world minutes with `act` spends, kcal: the reserves'
@@ -975,6 +998,10 @@ impl Body {
     pub fn eat(&mut self, kcal: f64, water_ml: f64) {
         self.needs.reserves.eat(kcal, water_ml);
     }
+    /// \[NEW\] `eat` of a meal whose dry matter is known.
+    pub fn eat_meal(&mut self, m: crate::book::Meal) {
+        self.needs.reserves.eat_meal(m);
+    }
 
     /// `drink_on` in a day of 24 h (`StepCtx::default`), with dice of this very moment for dirty water.
     pub fn drink(&mut self, ml: f64, sea: bool, dirty: bool, p: &BodyParams) -> Option<IllnessId> {
@@ -993,7 +1020,6 @@ impl Body {
         p: &BodyParams,
     ) -> Option<IllnessId> {
         self.needs.reserves.drink(ml, sea);
-        self.blood.drank_ml += ml;
         foul_day.and_then(|d| self.expose_water(d, day_min, p))
     }
 
@@ -1146,6 +1172,11 @@ impl Body {
             )
         {
             self.lie_down_forced();
+        }
+        // A wound that grows worse destroys what it had not destroyed yet.
+        let known = self.wounds.iter().find(|x| x.id == w.id);
+        if known.is_none_or(|x| x.severity < w.severity) && w.healed < 1.0 {
+            self.needs.reserves.hurt(w.severity);
         }
         self.wounds.retain(|x| x.id != w.id);
         self.wounds.push(w);

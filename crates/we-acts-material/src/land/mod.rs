@@ -8,12 +8,14 @@
 //! a thing of the world like any other: the acts only say that it fell (`MatEffect::Fallen`) or was cut.
 
 pub mod data;
+pub mod ground;
 pub mod ops;
 #[cfg(test)]
 mod tests;
 pub mod tick;
 
 pub use data::{data, LaClass, ToolAlt};
+pub use ground::{Ground, GroundDay, Matter, Standing};
 pub use ops::{run_step, StepEnv, StepResult};
 pub use tick::{beast_step, daily, offer, sheaves_lost, work_plot, DayWeather, LaOption};
 
@@ -409,8 +411,7 @@ pub struct Plot {
     pub density: f64,
     pub gdd: f64,
     pub ripe: bool,
-    pub weeds: f64,
-    pub moisture: f64,
+    /// Share of the crop that frost, water or bad hands killed.
     pub loss: f64,
     pub cut: f64,
     /// \[NEW\] The people who work it, and whose households live on it. Nobody = common ground.
@@ -424,18 +425,92 @@ pub struct Plot {
     /// \[NEW\] The snow lying on it at the end of its last day.
     #[serde(default)]
     pub snow: SnowPack,
+    /// \[NEW\] Its soil, water and all that grows and rots there, of a mean square metre.
+    pub ground: Ground,
+    /// \[NEW\] Seed kept back for the next sowing, kg by crop.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seed_kg: BTreeMap<String, f64>,
 }
 
 impl Plot {
+    /// \[NEW\] A plot on which a crop stands since its count begins: sown whole, with this share of the warmth that
+    /// ripens it, and as much on it as people look for at that age.
+    pub fn standing(id: &str, grown: f64) -> Plot {
+        let mut p = Plot {
+            tilled: 1.0,
+            ..Plot::default()
+        };
+        if let Some(crop) = data().crops.crops.get(id) {
+            let grown = grown.clamp(0.0, 1.0);
+            p.crop = Some(id.to_string());
+            (p.sown, p.density) = (1.0, 1.0);
+            (p.gdd, p.ripe) = (grown * crop.gdd, grown >= 1.0);
+            p.ground.lay_crop(crop, grown * crop.yield_kg_m2);
+        }
+        p
+    }
+    pub(super) fn crop_row(&self) -> Option<&'static data::Crop> {
+        data().crops.crops.get(self.crop.as_ref()?)
+    }
+    /// How full of water its soil is, 0..=1.
+    pub fn moisture(&self) -> f64 {
+        self.ground.wet()
+    }
+    /// Share of it under weeds, 0..=1.
+    pub fn weeds(&self) -> f64 {
+        self.ground.wild_cover()
+    }
+    /// Sown ground on which the crop still stands, m2.
+    pub(super) fn uncut_m2(&self) -> f64 {
+        (self.sown * self.area_m2.max(1.0) - self.cut).max(0.0)
+    }
     /// \[NEW\] What a square metre of the standing crop gives, kg, before a bad hand spoils some.
     pub fn yield_kg_m2(&self) -> f64 {
-        let d = data();
-        let crop = self.crop.as_ref().and_then(|c| d.crops.crops.get(c));
-        let full = crop.map_or(0.0, |c| c.yield_kg_m2);
-        full * self.density * (1.0 - self.loss) * (1.0 - d.crops.weeds.loss_full * self.weeds)
+        let left = self.uncut_m2();
+        match self.crop_row() {
+            Some(crop) if left > 0.0 => self.ground.fruit_kg(crop) * self.area_m2.max(1.0) / left,
+            _ => 0.0,
+        }
     }
-    /// Nothing stands on it any more.
+    /// The crop is cut on so many square metres; its straw stays there unless `straw` is carried off. Gives the fruit, kg.
+    /// With the last of it the stubble lies bare.
+    pub(super) fn cut_m2(&mut self, m2: f64, straw: bool) -> f64 {
+        let left = self.uncut_m2();
+        let Some(crop) = self.crop_row().filter(|_| left > 0.0) else {
+            return 0.0;
+        };
+        let kg = self.ground.reap(crop, m2 / left, straw) * self.area_m2.max(1.0);
+        self.cut += m2;
+        if self.uncut_m2() <= 1e-9 {
+            self.clear_crop();
+            self.tilled *= 0.3;
+        }
+        kg
+    }
+    /// Hands or a tool clear so many square metres of what grew there by itself; it rots on the spot.
+    pub(super) fn weed_m2(&mut self, m2: f64) {
+        let under = self.weeds() * self.area_m2.max(1.0);
+        if under > 0.0 {
+            self.ground.pull(m2 / under);
+        }
+    }
+    /// The ground is broken on so many square metres; what grew there is turned under.
+    pub(super) fn till_m2(&mut self, m2: f64) {
+        let whole = (1.0 - self.tilled) * self.area_m2.max(1.0);
+        if whole > 0.0 {
+            // The wild plants stand where it is not broken yet.
+            self.ground.pull(m2 / whole);
+        }
+        self.tilled = (self.tilled + m2 / self.area_m2.max(1.0)).min(1.0);
+    }
+    /// A share of the crop dies and rots there.
+    pub(super) fn lose_crop(&mut self, share: f64) {
+        self.loss = 1.0 - (1.0 - self.loss) * (1.0 - share);
+        self.ground.crop_dies(share);
+    }
+    /// Nothing stands on it any more; what is left of the crop rots there.
     pub(super) fn clear_crop(&mut self) {
+        self.ground.crop_dies(1.0);
         self.crop = None;
         self.sown = 0.0;
         self.ripe = false;
@@ -456,14 +531,14 @@ impl Default for Plot {
             density: 0.0,
             gdd: 0.0,
             ripe: false,
-            weeds: 0.0,
-            moisture: 0.5,
             loss: 0.0,
             cut: 0.0,
             owners: BTreeSet::new(),
             watered: false,
             sown_day: None,
             snow: SnowPack::default(),
+            ground: Ground::field(),
+            seed_kg: BTreeMap::new(),
         }
     }
 }
@@ -614,6 +689,15 @@ impl LandStore {
     pub fn plot(&mut self, place: &EntityId) -> &mut Plot {
         self.plots.entry(place.clone()).or_default()
     }
+    /// \[NEW\] Matter that hands put on the ground of a place (dung, ash, straw, a dead body), g in all: it feeds the plot
+    /// there. False = there is no plot to feed.
+    pub fn lay(&mut self, place: &EntityId, m: Matter) -> bool {
+        let Some(p) = self.plots.get_mut(place) else {
+            return false;
+        };
+        p.ground.lay(m.times(1.0 / p.area_m2.max(1.0)), false);
+        true
+    }
     pub fn rec(&self, id: &EntityId) -> HerdRec {
         self.herd.get(id).cloned().unwrap_or_default()
     }
@@ -704,8 +788,18 @@ impl LandStore {
             tick::settle_strikes(self, d);
         }
     }
-    /// \[NEW\] A share of a lot is lost with its sheaves; a lot with nothing left is gone.
-    pub fn lose_from_lot(&mut self, lot: u64, share: f64) {
+    /// \[NEW\] A share of a lot is lost with its sheaves; a lot with nothing left is gone. It rots or burns where the
+    /// sheaves lay, when that is a plot.
+    pub fn lose_from_lot(&mut self, lot: u64, share: f64, harm: &GroundHarm) {
+        if let Some(l) = self.lots.get(&lot) {
+            let crop = data().crops.crops.get(&l.crop);
+            if let (Some(p), Some(crop)) = (self.plots.get_mut(&l.place), crop) {
+                let mut m = crop.fruit(l.grain_kg);
+                m.add(crop.straw_with(l.grain_kg));
+                let m = m.times(share.clamp(0.0, 1.0) / p.area_m2.max(1.0));
+                p.ground.lay(m, *harm == GroundHarm::Burnt);
+            }
+        }
         if share >= 1.0 {
             self.lots.remove(&lot);
         } else if let Some(l) = self.lots.get_mut(&lot) {

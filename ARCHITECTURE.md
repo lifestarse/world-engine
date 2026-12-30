@@ -1868,7 +1868,7 @@ Creatures use the beast chooser of s12 (guard, graze, breed, idle) and the react
 | Class | Examples | Where | How |
 |---|---|---|---|
 | Physical constants, small numeric tables | age tables, MET table, stellar lifetime table, VEI rates, skill table, primitive table (65 rows), fight move catalog | Rust `const` / `static` arrays indexed by enums | compiled in |
-| Structured small tables | body plans (13), biomes, resources, food (39), make-up of things, animals, substances, craft things (160), recipes (50), materials, crops, beasts, class tables of the action families, lexicon of 64 meanings (DECISIONS.md 17) | `crates/<crate>/data/*.json` or `*.tsv` | `include_str!` + `we_core::data`, parsed once, validated by a unit test and at first use |
+| Structured small tables | biomes, resources, food (39), make-up of things, animals, substances, craft things (160), recipes (50), materials, crops, beasts, class tables of the action families, lexicon of 64 meanings (DECISIONS.md 17) | `crates/<crate>/data/*.json` or `*.tsv` | `include_str!` + `we_core::data`, parsed once, validated by a unit test and at first use |
 | Large or licensed tables | O*NET work activities for trades (DWA 2 087 rows, IWA, GWA, rules; CC BY 4.0), the Earth real-name bank (Wikidata CC0) | `data/<pack>/` at the workspace root, outside the binaries | optional `DataPack` given with `--data-dir`; listed hashes are verified; a missing pack disables the feature and logs a gap |
 | Tunables | every "owner decision" of the specs | params structs with defaults (`WorldConfig` in contracts, `StarsConfig`, `ChecksParams`... in their crates), aggregated in `we_world::EngineConfig` | one JSON config file overrides defaults; `deny_unknown_fields`; `Validate` |
 

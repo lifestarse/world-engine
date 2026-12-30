@@ -12,11 +12,9 @@
 
 use crate::address::{self, SYSTEM_DEPTH};
 use crate::error::{CosmosError, CosmosResult};
-use crate::habitat::{
-    life_span_with, minds_least_gyr, HabitatOptions, FIRST_MINDS_BEFORE_GYR, GYR,
-};
-use crate::life::{epoch_of, keeps_fire, minds_of};
-use crate::service::{conditions_of, CosmosConfig, SurfaceHandle, COARSE_SUBDIV};
+use crate::habitat::{first_minds, ground_of, window, HabitatOptions, GYR};
+use crate::life::{epoch_of, keeps_fire, minds_of, Tree};
+use crate::service::{conditions_of, CosmosConfig, SurfaceHandle};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -35,7 +33,7 @@ use we_planet::{
     describe, generate, FarCard, Gas, PlanetError, PlanetOverrides, StarMatter, Step, WaterState,
 };
 use we_sky::consts::DEFAULT_REFRACTION_DEG;
-use we_sky::system::{LockMode, MoonSpec as SkyMoon, PlanetSpec, StarSpec};
+use we_sky::system::{CompanionSpec, LockMode, MoonSpec as SkyMoon, PlanetSpec, StarSpec};
 use we_sky::{build_system, earth_spec, PlanetSystem, SystemSpec};
 
 /// Mass, age, metallicity and birth of the host star of a system.
@@ -57,12 +55,14 @@ const CHART_MASS: (f64, f64) = (0.3, 3.0);
 const CHART_GRAVITY: std::ops::RangeInclusive<f64> = 0.7..=1.4;
 pub const CHART_DAY_H: (f64, f64) = (12.0, 48.0);
 /// Attempts of the search for a habitable charted world before it is refused.
-pub const MAX_CHART_ATTEMPTS: u32 = 4096;
+pub const MAX_CHART_ATTEMPTS: u32 = 16_384;
+/// Histories of life tried on a planet that has all a charted world needs but somebody who thinks.
+const LIVES: u32 = 16;
 /// Ages of the host star a charted world can be asked for, Gyr (`PlanetPreset::Random`). A request
 /// outside is refused, never folded into the range; `GenesisSpec::errors` checks the same bounds.
 pub use we_contracts::genesis::HOST_AGE_RANGE_GYR;
-/// Land share (at subdivision 2) a charted world must have. A finer map shows up to a third less of it, and people need 0.08.
-pub const CHART_LAND_RANGE: (f64, f64) = (0.2, 0.85);
+/// Land share a charted world must have on the grid it is lived on; people need 0.08.
+pub const CHART_LAND_RANGE: (f64, f64) = (0.1, 0.85);
 
 /// The host star of a star system at the system's snapshot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -313,6 +313,7 @@ pub fn spec_from_body(far: &FarCard) -> SystemSpec {
             luminosity_sun: Some(s.luminosity_sun),
             radius_sun: Some(s.radius_sun),
         },
+        companion: None,
         planet: PlanetSpec {
             mass_earth: Some(b.mass_earth),
             radius_earth: Some(b.radius_earth),
@@ -576,6 +577,8 @@ pub struct Resolved {
     pub orbits: Option<StarSystem>,
     /// Attempt of the charted search that was accepted.
     pub attempt: u32,
+    /// \[NEW\] Which history of life it has ([`crate::life::lot_at`]); 0 for a planet nobody searched for.
+    pub life: u32,
     /// [NEW] For a sibling: the name of the body of the genesis orbit system its slot holds.
     pub system_body: Option<String>,
 }
@@ -657,15 +660,17 @@ fn resolve_home(
         &home,
     )?;
     let spec = |far: &FarCard| {
-        if home.birth.is_some() {
+        let one = if home.birth.is_some() {
             spec_from_orbits(&sys, far)
         } else {
             spec_from_body(far)
-        }
+        };
+        with_second_sun(&star, one)
     };
+    let tame = |far: &FarCard| with_second_sun(&star, sanitized_spec(far));
     let first = match judge(seed, pid, &base, &spec) {
         Err(CosmosError::Sky(e)) | Err(CosmosError::NoSky(e)) => {
-            judge(seed, pid, &base, &sanitized_spec).or(Err(CosmosError::NoSky(e)))
+            judge(seed, pid, &base, &tame).or(Err(CosmosError::NoSky(e)))
         }
         other => other,
     };
@@ -686,6 +691,7 @@ fn resolve_home(
                 sky_error: None,
                 orbits: Some(sys),
                 attempt: 0,
+                life: 0,
                 system_body,
             })
         }
@@ -702,6 +708,7 @@ fn resolve_home(
                 sky_error: Some(e),
                 orbits: Some(sys),
                 attempt: 0,
+                life: 0,
                 system_body,
             })
         }
@@ -754,6 +761,7 @@ pub fn resolve_earth(seed: WorldSeed, path: &[u64; 5]) -> CosmosResult<Resolved>
         sky_error: None,
         orbits: Some(sys),
         attempt: 0,
+        life: 0,
         system_body: None,
     })
 }
@@ -780,7 +788,35 @@ fn spec_from_orbits(sys: &StarSystem, far: &FarCard) -> SystemSpec {
     spec
 }
 
-/// Is a planet mild by its far card: open water, air to breathe, green land and bodies old enough for minds.
+/// \[NEW\] The sky with the second star of a pair. The light of the spec is already that of both, as the planet model has it; the
+/// sky splits it. A planet whose way would cross a star keeps one sun with all the light.
+fn with_second_sun(star: &SystemStar, one: SystemSpec) -> SystemSpec {
+    let Some(p) = &star.partner else {
+        return one;
+    };
+    let Ok(state) = p.host.state_at(star.snapshot_yr) else {
+        return one;
+    };
+    let two = SystemSpec {
+        companion: Some(CompanionSpec {
+            mass_sun: p.host.mass_initial_msun,
+            luminosity_sun: p.luminosity_lsun,
+            radius_sun: state.radius_rsun,
+            separation_au: p.separation_au,
+            eccentricity: p.e,
+            near: p.near,
+            tilt_deg: None,
+        }),
+        ..one.clone()
+    };
+    if two.clear_of_companion() {
+        two
+    } else {
+        one
+    }
+}
+
+/// Is a planet mild by its far card: open water, air to breathe, green land and moving bodies.
 pub fn far_is_mild(far: &FarCard) -> bool {
     unsuited(far).is_none()
 }
@@ -789,7 +825,6 @@ pub fn far_is_mild(far: &FarCard) -> bool {
 fn unsuited(far: &FarCard) -> Option<&'static str> {
     let (a, b) = (&far.atmosphere, &far.body);
     let t_c = a.t_surface_k - 273.15;
-    let old_enough = |m: f64| far.star.age_gyr >= m + minds_least_gyr(far) + FIRST_MINDS_BEFORE_GYR;
     let rules = [
         (CHART_GRAVITY.contains(&b.gravity_g), "gravity"),
         (
@@ -803,10 +838,7 @@ fn unsuited(far: &FarCard) -> Option<&'static str> {
         (a.photosynthesis, "no life that lets out oxygen"),
         (a.partial(Gas::O2) >= 0.10, "little oxygen"),
         (a.land_plants, "bare land"),
-        (
-            a.dawn.at(Step::Movers).is_some_and(old_enough),
-            "no bodies old enough for minds",
-        ),
+        (a.dawn.at(Step::Movers).is_some(), "no moving bodies"),
     ];
     rules.into_iter().find(|r| !r.0).map(|r| r.1)
 }
@@ -918,37 +950,43 @@ fn chart_candidate(
     if !we_core::air::open_fire_lives(air.partial(Gas::O2), air.pressure_bar) {
         return Err(Rejected::Unsuited("no fire in its air"));
     }
+    // On the grid worlds are lived on: a coarser one is off by a seventh of the globe.
+    let ov = PlanetOverrides {
+        subdiv: Some(CosmosConfig::default().subdiv),
+        ..r.overrides.clone()
+    };
+    let p = generate(seed.0, pid, &ov).map_err(|e| Rejected::Failed(e.into()))?;
+    if !(CHART_LAND_RANGE.0..=CHART_LAND_RANGE.1).contains(&p.card().surface.land_fraction) {
+        return Err(Rejected::BadLand);
+    }
+    let handle = SurfaceHandle::new(p);
     let at = PlanetRef {
         seed,
         path: address::path_to_i64(*path),
         planet_id: PlanetId(pid),
     };
-    let born = r.star.born_yr;
-    let span = life_span_with(seed, path, &r.far, born, true, HabitatOptions::default());
-    // The coarse grid turns most of them down cheaply; its share of land can be off by a seventh of the globe, so the
-    // last word has the grid worlds are lived on.
-    for subdiv in [COARSE_SUBDIV, CosmosConfig::default().subdiv] {
-        let ov = PlanetOverrides {
-            subdiv: Some(subdiv),
-            ..r.overrides.clone()
+    let (born, snapshot) = (r.star.born_yr, r.star.born_yr + r.far.star.age_gyr * GYR);
+    let now = epoch_of(snapshot);
+    let mut why = "no moving bodies";
+    // A planet fit for life is dear to find and one history of its life cheap to grow: each is another world.
+    for life in attempt * LIVES..(attempt + 1) * LIVES {
+        let Some(ground) = ground_of(seed, path, life, &r.far, born) else {
+            break;
         };
-        let p = generate(seed.0, pid, &ov).map_err(|e| Rejected::Failed(e.into()))?;
-        let c = conditions_of(
-            &at,
-            attempt,
-            &SurfaceHandle::new(p),
-            &span,
-            r.sky.as_deref(),
-        );
-        if !(CHART_LAND_RANGE.0..=CHART_LAND_RANGE.1).contains(&c.land_fraction) {
-            return Err(Rejected::BadLand);
+        let tree = Tree::grown(ground, now);
+        let minds = tree.minds_at(now);
+        if !(minds.iter()).any(|k| k.traits.on_land() && k.traits.hold() >= 0.5) {
+            why = "nobody who thinks and keeps a fire";
+            continue;
         }
-        let natives = minds_of(&c, epoch_of(span.snapshot));
-        if !natives.is_some_and(|b| b.profiles.iter().any(|s| keeps_fire(&c, s))) {
-            return Err(Rejected::Unsuited("no natives with fire"));
+        let first = first_minds(&tree, snapshot);
+        let span = window(&r.far, born, first, HabitatOptions::default());
+        let c = conditions_of(&at, life, &handle, &span, r.sky.as_deref());
+        if minds_of(&c, now).is_some_and(|b| b.profiles.iter().any(|s| keeps_fire(&c, s))) {
+            return Ok(Resolved { life, ..r });
         }
     }
-    Ok(r)
+    Err(Rejected::Unsuited(why))
 }
 
 /// The first accepted candidate of `attempts`, else an error with the account of the search: air and water are

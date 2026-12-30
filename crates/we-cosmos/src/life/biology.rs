@@ -238,6 +238,16 @@ pub enum Unable {
     TooHeavy,
 }
 
+/// Can a body of the land swim: it has limbs to row with and no shell that pulls it down.
+fn floats(sp: &Species) -> bool {
+    sp.habitat == Habitat::Land
+        && sp.limbs.legs > 0
+        && !matches!(
+            sp.cover,
+            Cover::BonyPlates | Cover::ChitinCarapace | Cover::SegmentedCarapace | Cover::Chitin
+        )
+}
+
 /// The body-side precondition of a capability (s03 3.34).
 pub fn can(sp: &Species, what: Capability, age: Option<f64>) -> Result<(), Unable> {
     if is_dormant(sp, age) {
@@ -263,7 +273,7 @@ pub fn can(sp: &Species, what: Capability, age: Option<f64>) -> Result<(), Unabl
         ),
         Capability::Fly => (sp.habitat == Habitat::Air, grown),
         Capability::Swim => (
-            sp.habitat == Habitat::Water || matches!(sp.plan, BodyPlan::Upright | BodyPlan::Furred),
+            sp.habitat == Habitat::Water || floats(sp),
             sp.habitat == Habitat::Water || m >= SWIM_MATURITY,
         ),
         Capability::Dig => (sp.habitat == Habitat::Burrow || sp.grip >= 0.5, m >= 0.25),
@@ -357,7 +367,7 @@ pub fn inflow_per_hour(sp: &Species) -> f64 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnBody {
-    pub limbs: LimbLayout,
+    pub limbs: Limbs,
     pub cover: Cover,
     pub habitat: Habitat,
     /// Sorted.
@@ -378,21 +388,18 @@ pub fn own_body(sp: &Species) -> OwnBody {
 #[cfg(test)]
 mod tests {
     use super::super::species::{human, make_species, tests::earthlike};
+    use super::super::tree::tests::kind;
     use super::*;
-    use crate::life::species::biocard;
     use we_core::id::WorldSeed;
     use we_core::rng::Stream;
 
+    /// A shelled walker with many young: it has a pupa.
     fn bug() -> Species {
-        make_species(
-            WorldSeed(1),
-            9,
-            0,
-            0,
-            plan_row(BodyPlan::ManyLegged),
-            &biocard(&earthlike(1, 1)),
-            false,
-        )
+        let k = kind(20.0, |t| {
+            (t.dry, t.lungs, t.shell, t.grip) = (1.0, 1.0, 0.6, 0.8);
+            (t.pairs, t.free, t.ln_quotient) = (4, 1, 1.4);
+        });
+        make_species(&k, &earthlike(1, 1))
     }
 
     #[test]
@@ -539,15 +546,10 @@ mod tests {
             ),
             Err(Unable::Immature)
         );
-        let whale = make_species(
-            WorldSeed(1),
-            9,
-            0,
-            0,
-            plan_row(BodyPlan::Cetacean),
-            &biocard(&earthlike(1, 1)),
-            false,
-        );
+        let whale = kind(5000.0, |t| {
+            (t.lungs, t.bone, t.warm, t.pairs) = (1.0, 1.0, 1.0, 2)
+        });
+        let whale = make_species(&whale, &earthlike(1, 1));
         assert_eq!(
             can_hold(&whale, HoldRequest::new(1.0, 1.0)),
             Err(Unable::BodyUnable)

@@ -583,6 +583,8 @@ fn the_first_land_act_dates_the_store() {
             t_c: 15.0,
             rain_mm: 1.0,
             snow,
+            sun_mj_m2: 15.0,
+            sky_mj_m2: -4.0,
             density: BTreeMap::new(),
         })
     };

@@ -227,7 +227,7 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
             if n.ripe == Some(true) && !plot.ripe {
                 return Err(refuse("not_ripe"));
             }
-            if n.weeds_min.is_some_and(|m| plot.weeds < m) {
+            if n.weeds_min.is_some_and(|m| plot.weeds() < m) {
                 return Err(refuse("nothing_to_weed"));
             }
         }

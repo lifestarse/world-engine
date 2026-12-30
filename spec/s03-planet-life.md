@@ -1317,6 +1317,8 @@ STAR_LIGHT: YellowDwarf 1.0, OrangeDwarf 0.95, RedDwarf 0.7, Binary 0.8, WhiteDw
 
 ### 3.29 Body plans (data table — embed as `data/life/body_plans.ron`, 13 rows)
 
+> Superseded by DECISIONS.md 133: bodies come out of `we-cosmos/src/life/tree.rs`; a plan is only the name read off the traits.
+
 Columns: habitat; gravity range (g); temperature range (C, planet mean); grip 0..1; tech cap; base speed; adult mass
 range (kg at 1 g); life factor; senses (reach); signals; social forms; reproduction options (mode, litter); sex systems;
 diets; hands; stage names (immature, adolescent, adult, elder); flags.

@@ -7,6 +7,9 @@
 //! step: the callers record intake between body steps, so its minute within the step is unknown. One
 //! long step with a day's drinks then gives the same balance as the same drinks spread over short steps.
 
+use crate::book::{
+    tissue, Book, Brood, Due, Meal, STOOL_SHARE, STOOL_WATER, VAPOUR_SHARE, WORK_SHARE,
+};
 use crate::params::BodyParams;
 use crate::types::{by_sex, caps_one, BodyEventKind, Cause, DeathCause, Sex};
 use crate::util::{clamp, clamp01};
@@ -142,6 +145,11 @@ impl SleepAnchor {
 /// BMR, kcal/day (Mifflin-St Jeor 1990); if <= 0 Kleiber 70 kg^0.75 (NOT the max of the two). // [unverified] constants
 pub fn bmr_kcal_day(kg: f64, cm: f64, age: f64, sex: Option<Sex>) -> f64 {
     let m = 10.0 * kg + 6.25 * cm - 5.0 * age + by_sex(sex, -161.0, 5.0, -78.0);
+    let m = if age < INFANT_BELOW_Y {
+        m.min(infant_bmr_kcal_day(kg, sex))
+    } else {
+        m
+    };
     if m <= 0.0 {
         kleiber_kcal_day(kg)
     } else {
@@ -181,12 +189,17 @@ pub fn water_norm_for(kg: f64, age: f64, sex: Option<Sex>) -> f64 {
 pub fn effort_kcal(met_min: f64, kg: f64) -> f64 {
     (met_min.max(0.0) * kg / 600.0).round()
 }
-/// Fat energy density (Hall 2011). // [unverified]
-pub const FAT_KCAL_PER_KG: f64 = 7700.0;
-/// Lean tissue energy density (Hall 2008, Am J Physiol Endocrinol Metab 295:E1078).
-pub const LEAN_KCAL_PER_KG: f64 = 1800.0;
-/// Forbes 1987, 2000: dL/dF = 10.4/F.
+/// Forbes 1987, 2000: dL/dF = 10.4/F, kg, of women with so much lean tissue \[A\]; a body of another size loses the same shares
+/// (`Reserves::forbes`).
 pub const FORBES_C: f64 = 10.4;
+pub const FORBES_LEAN_KG: f64 = 45.0;
+/// BMR of the first years, kcal/day (Schofield 1985, under 3 years): 59.5 kg - 30.4 (boys), 58.3 kg - 31.1 (girls). The
+/// formula of the adults gives a newborn twice what it burns.
+const INFANT_BELOW_Y: f64 = 3.0;
+fn infant_bmr_kcal_day(kg: f64, sex: Option<Sex>) -> f64 {
+    let of = |k: f64, c: f64| k * kg - c;
+    by_sex(sex, of(58.317, 31.1), of(59.512, 30.4), of(58.9, 30.8))
+}
 /// Lethal lean loss (Cahill 2006; Leiter & Marliss 1982). // [unverified]
 pub const LETHAL_LEAN_FRAC: f64 = 0.30;
 /// Minimum urine: 600 mosm/day at 1200 mosm/kg -> 500 ml per Earth day. // [unverified]
@@ -287,12 +300,32 @@ pub struct Reserves {
     pub water_norm_ml_day: f64,
     pub dead: Option<ReserveDeath>,
     pub flags: BTreeSet<ReserveFlag>,
+    /// \[NEW\] Dry matter of the short-term store and of the gut, kg.
+    #[serde(default)]
+    pub fuel_kg: f64,
+    #[serde(default)]
+    pub gut_dry_kg: f64,
+    /// \[NEW\] Heat made against the cold beyond that of rest and effort, the mean of the last day, kcal per Earth day.
+    #[serde(default)]
+    pub cold_kcal_day: f64,
+    /// \[NEW\] Tissue the healing wounds have asked for and nothing has built yet, kg.
+    #[serde(default)]
+    pub mend_kg: f64,
+    /// \[NEW\] Growth to come, the child and the milk, and the book of all that went in and out (`crate::book`).
+    #[serde(default)]
+    pub due: Due,
+    #[serde(default)]
+    pub brood: Brood,
+    #[serde(default)]
+    pub book: Book,
 }
 
 fn one() -> f64 {
     1.0
 }
 
+/// Fat a starved body keeps, share of its lean tissue.
+const LEAST_FAT: f64 = 2e-5;
 /// Longest piece of the water/energy ledger, min (conservation feedback). // [NEW]
 pub const LEDGER_CHUNK_MIN: f64 = 10.0;
 
@@ -312,6 +345,8 @@ pub struct StepLosses {
     /// \[NEW\] Water a human adult loses over the step by the bowel, ml (an illness, a food poisoning); a smaller body
     /// loses less.
     pub purge_ml: f64,
+    /// \[NEW\] Heat the body made against the cold beyond that of rest and effort, kcal.
+    pub cold_kcal: f64,
 }
 
 impl Reserves {
@@ -348,6 +383,13 @@ impl Reserves {
             water_norm_ml_day: 0.0,
             dead: None,
             flags: BTreeSet::new(),
+            fuel_kg: 0.0,
+            gut_dry_kg: 0.0,
+            cold_kcal_day: 0.0,
+            mend_kg: 0.0,
+            due: Due::default(),
+            brood: Brood::default(),
+            book: Book::default(),
         };
         r.tbw0_l = r.tbw_of();
         r.water_norm_ml_day = r.norm_of();
@@ -465,10 +507,18 @@ impl Reserves {
     /// species costs more per kg, so that a MET stays the same multiple of its rest.
     pub fn spend_kcal(&self, minutes: f64, met: f64, extra_kcal_day: f64) -> f64 {
         let minutes = minutes.max(0.0);
-        let met = if met > 0.0 { met } else { 1.0 };
         self.bmr() / EARTH_DAY_MIN * minutes
-            + (met - 1.0).max(0.0) * self.kg * math::powf(self.mass_k, -0.25) * minutes / 60.0
+            + self.effort_kcal(minutes, met)
             + extra_kcal_day / EARTH_DAY_MIN * minutes
+    }
+    /// The part of `spend_kcal` above rest, kcal.
+    fn effort_kcal(&self, minutes: f64, met: f64) -> f64 {
+        (met - 1.0).max(0.0) * self.kg * math::powf(self.mass_k, -0.25) * minutes / 60.0
+    }
+    /// \[NEW\] The heat of rest and effort, kcal a minute: what the ledger spends less the work that leaves the body. The
+    /// heat balance has it from here.
+    pub fn heat_kcal_min(&self, met: f64) -> f64 {
+        self.kcal_per_min() + self.effort_kcal(1.0, met) * (1.0 - WORK_SHARE)
     }
     /// BMR minutes owed.
     pub fn owed_min(&self) -> f64 {
@@ -476,42 +526,62 @@ impl Reserves {
     }
     /// Eat: food energy goes to the gut (absorbed over time), food water too.
     pub fn eat(&mut self, kcal: f64, water_ml: f64) {
-        self.gut_kcal += kcal.max(0.0);
-        self.gut_ml += water_ml.max(0.0);
+        self.eat_meal(Meal {
+            water_ml,
+            ..Meal::cooked(kcal)
+        });
+    }
+    /// \[NEW\] `eat` of a meal whose dry matter is known.
+    pub fn eat_meal(&mut self, m: Meal) {
+        let (kcal, ml, dry) = (m.kcal.max(0.0), m.water_ml.max(0.0), m.dry_kg.max(0.0));
+        self.gut_kcal += kcal;
+        self.gut_ml += ml;
+        self.gut_dry_kg += dry;
+        self.book.food_kcal += kcal;
+        self.book.food_kg += dry;
+        self.book.food_water_kg += ml / 1000.0;
     }
     /// Drink fresh (to the gut) or sea water (net loss 0.4 of the volume, immediately: 1.4 ml urine per ml).
     pub fn drink(&mut self, ml: f64, sea: bool) {
         let ml = ml.max(0.0);
+        self.book.drunk_kg += ml / 1000.0;
         if sea {
+            self.book.urine_kg += SEA_URINE_PER_ML * ml / 1000.0;
             self.water_def_ml = (self.water_def_ml + (SEA_URINE_PER_ML - 1.0) * ml).max(0.0);
         } else {
             self.gut_ml += ml;
         }
     }
 
-    /// Burn 'kcal' of tissue (closed form of the Forbes partition, exact for any chunking):
-    /// dF/dE = -F/(10.4*1800 + 7700 F) => E = 18720 ln(F0/F1) + 7700 (F0 - F1); L1 = L0 - 10.4 ln(F0/F1).
-    /// Below 1e-3 kg of fat the remainder burns lean only at 1800 kcal/kg (Python floors fat at 1e-3).
+    /// \[NEW\] dL/dF * F of this body, kg.
+    fn forbes(&self) -> f64 {
+        FORBES_C * self.lean0_kg.max(1e-6) / FORBES_LEAN_KG
+    }
+
+    /// Burn 'kcal' of tissue (closed form of the Forbes partition, exact for any chunking), with c = `forbes` and the
+    /// worth of fat and lean of `book::tissue`: E = c lean ln(F0/F1) + fat (F0 - F1); L1 = L0 - c ln(F0/F1).
+    /// Below a hundred-thousandth of the lean mass as fat the remainder burns lean only.
     pub fn burn(&mut self, kcal: f64) {
         if kcal <= 0.0 {
             return;
         }
-        let f_min = 1e-3;
-        let a = FORBES_C * LEAN_KCAL_PER_KG;
+        let (c, t) = (self.forbes(), tissue());
+        let f_min = LEAST_FAT * self.lean0_kg;
+        let a = c * t.lean_kcal_kg;
         let f0 = self.fat_kg.max(0.0);
         let mut left = kcal;
         if f0 > f_min {
-            let e_to_min = a * math::ln(f0 / f_min) + FAT_KCAL_PER_KG * (f0 - f_min);
+            let e_to_min = a * math::ln(f0 / f_min) + t.fat_kcal_kg * (f0 - f_min);
             if left >= e_to_min {
-                self.lean_kg -= FORBES_C * math::ln(f0 / f_min);
+                self.lean_kg -= c * math::ln(f0 / f_min);
                 self.fat_kg = f_min;
                 left -= e_to_min;
             } else {
                 // Newton on g(F1) = a ln(f0/F1) + 7700 (f0 - F1) - left, decreasing in F1.
-                let mut f1 = (f0 - left / (FAT_KCAL_PER_KG + a / f0)).max(f_min);
+                let mut f1 = (f0 - left / (t.fat_kcal_kg + a / f0)).max(f_min);
                 for _ in 0..60 {
-                    let g = a * math::ln(f0 / f1) + FAT_KCAL_PER_KG * (f0 - f1) - left;
-                    let dg = -a / f1 - FAT_KCAL_PER_KG;
+                    let g = a * math::ln(f0 / f1) + t.fat_kcal_kg * (f0 - f1) - left;
+                    let dg = -a / f1 - t.fat_kcal_kg;
                     let next = (f1 - g / dg).clamp(f_min, f0);
                     if (next - f1).abs() <= 1e-13 * f0.max(1.0) {
                         f1 = next;
@@ -519,13 +589,13 @@ impl Reserves {
                     }
                     f1 = next;
                 }
-                self.lean_kg -= FORBES_C * math::ln(f0 / f1);
+                self.lean_kg -= c * math::ln(f0 / f1);
                 self.fat_kg = f1;
                 left = 0.0;
             }
         }
         if left > 0.0 {
-            self.lean_kg -= left / LEAN_KCAL_PER_KG;
+            self.lean_kg -= left / t.lean_kcal_kg;
         }
         self.fat_kg = self.fat_kg.max(0.0);
         self.lean_kg = self.lean_kg.max(0.0);
@@ -535,7 +605,7 @@ impl Reserves {
     /// Store 'kcal' as fat.
     pub fn store_fat(&mut self, kcal: f64) {
         if kcal > 0.0 {
-            self.fat_kg += kcal / FAT_KCAL_PER_KG;
+            self.fat_kg += kcal / tissue().fat_kcal_kg;
             self.kg = self.fat_kg + self.lean_kg;
         }
     }
@@ -552,19 +622,20 @@ impl Reserves {
             self.store_fat(kcal);
             return;
         }
-        let a = FORBES_C * LEAN_KCAL_PER_KG;
+        let (c, t) = (self.forbes(), tissue());
+        let a = c * t.lean_kcal_kg;
         // Below the floor of `burn` lean tissue was burnt alone, and is built alone up to what the curve begins at.
-        let f0 = self.fat_kg.max(1e-3);
+        let f0 = self.fat_kg.max(LEAST_FAT * self.lean0_kg);
         // The most the fat can be over f0 before the lean tissue is whole; the energy it takes to come there.
-        let full = missing / FORBES_C;
-        let spent = |x: f64| a * x + FAT_KCAL_PER_KG * f0 * (math::exp(x) - 1.0);
+        let full = missing / c;
+        let spent = |x: f64| a * x + t.fat_kcal_kg * f0 * (math::exp(x) - 1.0);
         let x = if kcal >= spent(full) {
             full
         } else {
             // Newton on spent(x) = kcal, x = ln(F1/F0): convex and increasing, so from above it comes down to the root.
             let mut x = full.min(kcal / a);
             for _ in 0..60 {
-                let next = x - (spent(x) - kcal) / (a + FAT_KCAL_PER_KG * f0 * math::exp(x));
+                let next = x - (spent(x) - kcal) / (a + t.fat_kcal_kg * f0 * math::exp(x));
                 let next = next.clamp(0.0, full);
                 let done = (next - x).abs() <= 1e-13;
                 x = next;
@@ -578,7 +649,7 @@ impl Reserves {
         self.lean_kg = if x >= full {
             self.lean0_kg
         } else {
-            self.lean_kg + FORBES_C * x
+            self.lean_kg + c * x
         };
         self.fat_kg += f0 * (math::exp(x) - 1.0);
         self.kg = self.fat_kg + self.lean_kg;
@@ -589,7 +660,7 @@ impl Reserves {
 
     /// Add energy to the short-term store: debts are repaid first, and with them the tissue they burnt; overflow above
     /// the cap rebuilds what is still missing and goes to fat.
-    fn credit(&mut self, kcal: f64, cap: f64) {
+    pub(crate) fn credit(&mut self, kcal: f64, cap: f64) {
         let owed_before = (-self.store_kcal).max(0.0);
         self.store_kcal += kcal;
         let owed_after = (-self.store_kcal).max(0.0);
@@ -601,7 +672,7 @@ impl Reserves {
         }
     }
     /// Draw energy from the short-term store; a growing debt burns tissue.
-    fn debit(&mut self, kcal: f64) {
+    pub(crate) fn debit(&mut self, kcal: f64) {
         let owed_before = (-self.store_kcal).max(0.0);
         self.store_kcal -= kcal;
         let owed_after = (-self.store_kcal).max(0.0);
@@ -621,6 +692,18 @@ impl Reserves {
         // The conservation rule depends on the deficit, so long steps are cut into LEDGER_CHUNK_MIN
         // pieces, and all the losses are spread evenly over them.
         let n = (minutes / LEDGER_CHUNK_MIN).ceil().max(1.0);
+        if self.dead.is_none() && minutes > 0.0 {
+            let c = loss.cold_kcal / minutes * EARTH_DAY_MIN;
+            self.cold_kcal_day += (c - self.cold_kcal_day) * (minutes / EARTH_DAY_MIN).min(1.0);
+        }
+        // What is thrown up is first what the gut holds.
+        let share = self.loss_share();
+        let vomit = self.throw_up(share * p.cfg.vomit_ml * f64::from(loss.vomit));
+        let loss = &StepLosses {
+            vomit: 0,
+            purge_ml: loss.purge_ml + vomit / share.max(1e-9),
+            ..loss.clone()
+        };
         if n <= 1.0 {
             let (kcal, ml) = (self.gut_kcal, self.gut_ml);
             return self.step_once(minutes, loss, day_min, p, kcal, ml);
@@ -648,7 +731,8 @@ impl Reserves {
                 diuresis_ml: loss.diuresis_ml * k,
                 insensible_ml: loss.insensible_ml.map(|x| x * k),
                 extra_kcal_day: loss.extra_kcal_day,
-                purge_ml: (loss.purge_ml + p.cfg.vomit_ml * f64::from(loss.vomit)) * k,
+                purge_ml: loss.purge_ml * k,
+                cold_kcal: loss.cold_kcal * k,
             };
             let (e, d) = self.step_once(minutes * k, &part, day_min, p, kcal, ml);
             ev.extend(e);
@@ -679,30 +763,53 @@ impl Reserves {
             .min(self.gut_kcal)
             .min(p.gut_absorb_kcal_min * self.meal_x() * minutes)
             .max(0.0);
+        // The dry matter goes with its energy.
+        let dry_abs = if self.gut_kcal > k_abs {
+            self.gut_dry_kg * k_abs / self.gut_kcal
+        } else {
+            self.gut_dry_kg
+        };
+        self.gut_dry_kg -= dry_abs;
         self.gut_kcal -= k_abs;
         let ml_abs = ml_in
             .min(self.gut_ml)
             .min(p.gut_absorb_ml_min * self.meal_x() * minutes)
             .max(0.0);
         self.gut_ml -= ml_abs;
-        let need = self.spend_kcal(minutes, loss.met, loss.extra_kcal_day);
+        let need = self.spend_kcal(minutes, loss.met, loss.extra_kcal_day) + loss.cold_kcal;
+        let work = WORK_SHARE * self.effort_kcal(minutes, loss.met);
+        let was = self.was();
         self.credit(k_abs, cap);
         self.debit(need);
-        // water
-        let mut water = self.ml_per_min() * minutes;
+        let heat = need - work + self.build(minutes, day_min);
+        let stool = dry_abs * STOOL_SHARE;
+        self.book.stool_dry_kg += stool;
+        let tissue_ml = self.close(&was, k_abs, dry_abs - stool, heat, work);
+        // water: the norm is what must be drunk; what burning makes leaves besides
+        let made = crate::book::MADE_WATER_KG_KCAL * (heat + work) * 1000.0;
+        let stool_ml = stool * STOOL_WATER * 1000.0;
+        let norm = self.ml_per_min() * minutes;
+        let vapour = loss.insensible_ml.unwrap_or(VAPOUR_SHARE * norm);
+        let mut water = (norm + made).max(vapour + stool_ml);
         let pct = self.dehydration_pct();
-        if let Some(ins) = loss.insensible_ml {
-            let low = ins + self.min_urine_ml_day() / EARTH_DAY_MIN * minutes;
+        if loss.insensible_ml.is_some() {
+            let low = vapour + stool_ml + self.min_urine_ml_day() / EARTH_DAY_MIN * minutes;
             water = water.max(low);
             if pct >= p.cfg.conserve_from_pct {
                 water -= (water - low) * (pct / 3.0).min(1.0);
             }
         }
-        let out = water
-            + loss.sweat_ml
-            + loss.diuresis_ml
-            + self.loss_share() * (p.cfg.vomit_ml * f64::from(loss.vomit) + loss.purge_ml);
-        self.water_def_ml = (self.water_def_ml + out - ml_abs).max(0.0);
+        let sick = self.loss_share() * loss.purge_ml;
+        let urine = water - vapour - stool_ml + loss.diuresis_ml;
+        let b = &mut self.book;
+        b.vapour_kg += vapour / 1000.0;
+        b.sweat_kg += loss.sweat_ml / 1000.0;
+        b.stool_kg += stool_ml / 1000.0;
+        b.sick_kg += sick / 1000.0;
+        b.urine_kg += urine / 1000.0;
+        // What the burnt tissue sets free counts against the losses, and what is built takes its water.
+        let out = water + loss.sweat_ml + loss.diuresis_ml + sick + tissue_ml;
+        self.dry_out(out - ml_abs);
         // events
         let pct = self.dehydration_pct();
         for (edge, flag) in EVENT_PCT.iter().zip([
@@ -825,6 +932,7 @@ impl Needs {
         let mut r = reserves;
         let part = day_min.min(EARTH_DAY_MIN);
         r.store_kcal = r.kcal_per_min() * part / 3.0;
+        r.fuel_kg = Meal::cooked(r.store_kcal).dry_kg * (1.0 - STOOL_SHARE);
         let cap = r.water_cap(part, p);
         r.water_def_ml = (cap - 0.25 * r.water_norm_ml_day * part / EARTH_DAY_MIN).max(0.0);
         Needs {
@@ -1075,8 +1183,8 @@ mod tests {
         // energy conservation of the partition
         let r = res();
         let e = (r.fat_kg - a.fat_kg) * 0.0
-            + FORBES_C * LEAN_KCAL_PER_KG * math::ln(r.fat_kg / a.fat_kg)
-            + FAT_KCAL_PER_KG * (r.fat_kg - a.fat_kg);
+            + r.forbes() * tissue().lean_kcal_kg * math::ln(r.fat_kg / a.fat_kg)
+            + tissue().fat_kcal_kg * (r.fat_kg - a.fat_kg);
         assert!((e - 30_000.0).abs() < 1e-6);
         assert!(a.lean_kg < r.lean_kg);
     }
@@ -1084,6 +1192,11 @@ mod tests {
     #[test]
     fn insensible_conserve() {
         let p = BodyParams::default();
+        // A full store: the water of burnt tissue is not in play.
+        let res = || Reserves {
+            store_kcal: 1000.0,
+            ..res()
+        };
         let mut r = res();
         r.water_def_ml = 0.03 * 70.0 * 1000.0; // 3 %
         let before = r.water_def_ml;

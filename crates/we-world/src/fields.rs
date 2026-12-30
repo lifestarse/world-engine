@@ -2,15 +2,16 @@
 //! the next one lies in the homes of the farmers, and the hours of their shifts are spent on it.
 use crate::engine::Engine;
 use crate::places::work_key;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use we_acts::FamilyId;
 use we_acts_material::land::{self, data::Crop, Plot};
 use we_contracts::actions::TargetRef;
 use we_contracts::items::ItemAt;
 use we_contracts::keys::SpecKey;
+use we_contracts::lump::Sink;
 use we_contracts::scales::{ItemKind, ItemSize, PlaceSlot};
-use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::record::EventStore;
 use we_core::time::{Instant, Span, STD_DAY_MINUTES};
 
@@ -159,20 +160,18 @@ impl<S: EventStore> Engine<S> {
         }
         let today = now.minute().0.div_euclid(STD_DAY_MINUTES);
         for (place, who) in hands.into_values() {
-            let mut plot = Plot {
-                area_m2: HAND_M2 * who.len() as f64,
-                owners: who.iter().map(|p| ActorId::Person(*p)).collect(),
-                ..Plot::default()
+            let mut plot = match stands {
+                Some(k) => {
+                    let warm = air[k..STEPS].iter().map(|t| (t - crop.base_c).max(0.0));
+                    let gdd = warm.sum::<f64>() * STEP_DAYS as f64;
+                    let mut p = Plot::standing(id, gdd / crop.gdd);
+                    p.sown_day = Some(today - (STEPS - k) as i64 * STEP_DAYS);
+                    p
+                }
+                None => Plot::default(),
             };
-            if let Some(k) = stands {
-                plot.crop = Some(id.to_string());
-                (plot.tilled, plot.sown, plot.density) = (1.0, 1.0, 1.0);
-                plot.sown_day = Some(today - (STEPS - k) as i64 * STEP_DAYS);
-                let warm = air[k..STEPS].iter().map(|t| (t - crop.base_c).max(0.0));
-                plot.gdd = warm.sum::<f64>() * STEP_DAYS as f64;
-            }
-            // Half of what it holds.
-            plot.moisture = 0.5;
+            plot.area_m2 = HAND_M2 * who.len() as f64;
+            plot.owners = who.iter().map(|p| ActorId::Person(*p)).collect();
             self.with_plots(|p| p.insert(TargetRef::Place(place), plot));
             for pid in who {
                 self.seed_at_home(pid, id, crop.seed_kg_m2 * HAND_M2);
@@ -204,7 +203,26 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// The hours of the shifts since the last call go into the fields; what is reaped comes on the stall.
+    /// Seed of a crop that lies at the homes of those who work a field, up to `kg`.
+    fn seed_of(&self, who: &[PersonId], crop: &str, kg: f64) -> Vec<(ItemId, f64)> {
+        let homes: BTreeSet<PlaceId> = who
+            .iter()
+            .filter_map(|p| self.st.people.get(*p)?.ext.home)
+            .collect();
+        let mut left = kg;
+        let mut out = Vec::new();
+        for it in homes.iter().flat_map(|h| self.st.items.at_place(*h)) {
+            let take = it.mass_kg.min(left);
+            if it.spec.as_str() == crop && take > 0.0 {
+                out.push((it.id, take));
+                left -= take;
+            }
+        }
+        out
+    }
+
+    /// The hours of the shifts since the last call go into the fields; what is reaped comes on the stall. The first seed
+    /// comes from the homes of the farmers, later seed was kept back from the harvest.
     pub(crate) fn work_fields(&mut self, at: Instant, day: i64) {
         let sites: Vec<SiteId> = self.graphs.keys().copied().collect();
         for site in sites {
@@ -218,13 +236,36 @@ impl<S: EventStore> Engine<S> {
                     let plot = p.get_mut(&key)?;
                     // It belongs to those who work it.
                     plot.owners = who.iter().map(|p| ActorId::Person(*p)).collect();
-                    Some(plot.crop.is_none() || plot.ripe)
+                    let bare = plot.crop.is_none() || plot.ripe;
+                    Some((bare, plot.area_m2, plot.seed_kg.clone()))
                 });
-                let Some(Some(bare)) = bare else {
+                let Some(Some((bare, area, kept))) = bare else {
                     continue;
                 };
-                // He knows the season by the year before.
-                let sow = bare.then(|| self.crop_for(site, at)).flatten();
+                // He knows the season by the year before, and sows what he has seed of.
+                let has = |c: &str| {
+                    kept.get(c).is_some_and(|kg| *kg > 0.0)
+                        || !self.seed_of(&who, c, 1.0).is_empty()
+                };
+                let sow = bare.then(|| self.crop_for(site, at, &has)).flatten();
+                if let Some((id, crop)) =
+                    sow.and_then(|c| land::data().crops.crops.get_key_value(c))
+                {
+                    let missing = crop.seed_kg_m2 * area - kept.get(id).copied().unwrap_or(0.0);
+                    let seed = self.seed_of(&who, id, missing);
+                    let kg: f64 = seed.iter().map(|(_, kg)| kg).sum();
+                    for (item, kg) in seed {
+                        let all = self.st.items.get(item).is_none_or(|it| it.mass_kg <= kg);
+                        self.st.use_up(item, (!all).then_some(kg), Sink::Ground);
+                    }
+                    if kg > 0.0 {
+                        self.with_plots(|p| {
+                            if let Some(plot) = p.get_mut(&key) {
+                                *plot.seed_kg.entry(id.clone()).or_insert(0.0) += kg;
+                            }
+                        });
+                    }
+                }
                 let grain = self.with_plots(|p| {
                     let plot = p.get_mut(&key)?;
                     let food = plot.crop.as_ref().and_then(|c| {
@@ -243,8 +284,13 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// The crop that ripens when it is sown now.
-    fn crop_for(&self, site: SiteId, at: Instant) -> Option<&'static str> {
+    /// The crop of those he `has` seed of that ripens when it is sown now.
+    fn crop_for(
+        &self,
+        site: SiteId,
+        at: Instant,
+        has: &dyn Fn(&str) -> bool,
+    ) -> Option<&'static str> {
         let year = self.or.model.as_ref().map(|m| m.sky.year_s());
         let year = Span::from_seconds_f64(year.unwrap_or(self.or.bare.year_s)).ok()?;
         let air = self.airs(site, at.saturating_add(Span::ms(-year.as_ms())), STEPS)?;
@@ -252,7 +298,7 @@ impl<S: EventStore> Engine<S> {
             return None;
         }
         let mut rows = crops().into_iter();
-        rows.find(|(_, c)| ripens(&air, 0, c).is_some())
+        rows.find(|(id, c)| has(id) && ripens(&air, 0, c).is_some())
             .map(|(id, _)| id)
     }
 }
@@ -270,14 +316,19 @@ mod tests {
         short[3] = -40.0;
         assert_eq!(ripens(&short, 0, crop), None);
         assert_eq!(ripens(&vec![-10.0; STEPS], 0, crop), None);
-        // The hands of a plot sow it, and reap it when it is ripe; the seed is kept back.
+        // The hands of a plot sow it when there is seed, and reap it when it is ripe; the seed is kept back.
         let mut plot = Plot::default();
         let id = crops()[0].0;
         assert_eq!(land::work_plot(&mut plot, 1e7, Some(id), 0), 0.0);
-        assert!(plot.crop.is_some());
-        plot.ripe = true;
+        assert!(plot.crop.is_none(), "no seed");
+        let seed = crop.seed_kg_m2 * plot.area_m2;
+        plot.seed_kg.insert(id.to_string(), seed);
+        assert_eq!(land::work_plot(&mut plot, 1e7, Some(id), 0), 0.0);
+        assert!(plot.crop.is_some() && plot.seed_kg.is_empty());
+        let mut plot = Plot::standing(id, 1.0);
         let kg = land::work_plot(&mut plot, 1e7, None, 90);
         let net = (crop.yield_kg_m2 - crop.seed_kg_m2) * plot.area_m2;
         assert!((kg - net).abs() < 1e-6 && plot.crop.is_none());
+        assert!((plot.seed_kg[id] - seed).abs() < 1e-9);
     }
 }

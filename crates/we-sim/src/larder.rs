@@ -12,6 +12,7 @@ use crate::oracles::{Fate, MatterOracle, RoomAir, WorldOracles};
 use crate::state::{ControlKind, Person, WorldState};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use we_body::book::Meal;
 use we_body::illness::FoodPoisoning;
 use we_checks::dice::RollKey;
 use we_checks::{DiceScope, DiceSource};
@@ -71,6 +72,8 @@ pub enum FoodNo {
 pub struct Served {
     pub kcal: u32,
     pub water_ml: u32,
+    /// Dry matter of the food, mg.
+    pub dry_mg: u32,
     /// He wanted more and there was no more.
     pub short: bool,
 }
@@ -185,6 +188,20 @@ pub(crate) fn good(lot: &Lot) -> bool {
 
 fn kcal_of(lots: &[Lot]) -> f64 {
     lots.iter().map(|l| l.lump.kcal()).sum()
+}
+
+/// \[NEW\] Milligrams in a kg (a unit).
+pub(crate) const MG_PER_KG: f64 = 1e6;
+
+/// \[NEW\] What lies on a plate, for a mouth.
+fn meal_on(plate: &[Lot]) -> Meal {
+    let water_kg: f64 = plate.iter().map(|l| l.lump.water_kg()).sum();
+    let kg: f64 = plate.iter().map(|l| l.lump.kg()).sum();
+    Meal {
+        kcal: kcal_of(plate),
+        water_ml: water_kg * ML_PER_KG,
+        dry_kg: (kg - water_kg).max(0.0),
+    }
 }
 
 /// \[NEW\] A counted good that is food: its spec and the grams of one piece, as people sell it. None for all other goods;
@@ -1295,9 +1312,19 @@ pub(crate) fn burn(
 /// Energy a person needs for a local day of so many minutes.
 pub(crate) fn need_day(p: &Person, day_min: u32) -> f64 {
     p.body.as_ref().map_or(0.0, |b| {
-        (b.needs.reserves.bmr() * OFFSCREEN_PAL + b.extra_kcal_day) * f64::from(day_min)
+        let besides = b.besides_kcal_day(f64::from(day_min)) + b.needs.reserves.cold_kcal_day;
+        (b.needs.reserves.bmr() * OFFSCREEN_PAL + besides) * f64::from(day_min)
             / STD_DAY_MINUTES as f64
     })
+}
+
+/// \[NEW\] The part of `need_day` that comes off a table: a child at the breast has the rest from its mother, who eats for it.
+fn table_need(st: &WorldState, id: PersonId, p: &Person, day_min: u32) -> f64 {
+    let milk = crate::vital::nurse_of(st, id)
+        .and_then(|m| st.people.get(m)?.body.as_ref())
+        .map_or(0.0, |b| b.needs.reserves.brood.milk_kcal_day);
+    let milk = milk * f64::from(day_min) / STD_DAY_MINUTES as f64;
+    (need_day(p, day_min) - milk).max(0.0)
 }
 
 /// \[NEW\] What a person eats at a meal, kcal: that of the table (`MarketData::meal_kcal`), by the size of his species.
@@ -1313,7 +1340,7 @@ fn needs(st: &WorldState, site: SiteId) -> BTreeMap<PersonId, f64> {
     let mut out: BTreeMap<PersonId, f64> = BTreeMap::new();
     for (id, p) in st.people.iter() {
         if p.core.alive && p.is_at(site) {
-            *out.entry(holder(st, id)).or_default() += need_day(p, day_min);
+            *out.entry(holder(st, id)).or_default() += table_need(st, id, p, day_min);
         }
     }
     out
@@ -1331,7 +1358,7 @@ pub(crate) fn need_of(st: &WorldState, head: PersonId) -> f64 {
             p.core.alive
                 && (*id == head || p.core.head == Some(head) && purse_head(st, *id) == Some(head))
         })
-        .map(|(_, p)| need_day(p, day_min))
+        .map(|(id, p)| table_need(st, id, p, day_min))
         .sum()
 }
 
@@ -1625,21 +1652,21 @@ pub fn serve(
         }
     }
     gone(&mut st.matter_out, &plate, Sink::Eaten);
-    let got = kcal_of(&plate);
-    let water: f64 = plate.iter().map(|l| l.lump.water_kg()).sum();
+    let ate = meal_on(&plate);
     if let Some(course) = sickens(st, eater, &plate, at) {
         fall_ill(st, eater, course);
     }
     let served = Served {
-        kcal: grams_u32(got.round()),
-        water_ml: grams_u32((water * ML_PER_KG).round()),
-        short: got + 1.0 < kcal,
+        kcal: grams_u32(ate.kcal.round()),
+        water_ml: grams_u32(ate.water_ml.round()),
+        dry_mg: grams_u32((ate.dry_kg * MG_PER_KG).round()),
+        short: ate.kcal + 1.0 < kcal,
     };
     (served, out)
 }
 
 /// The board of the country: so many kcal from the stall of a settlement, cooked like the dish of a cookshop, as far as it
-/// has them. The energy and the water, ml, that were eaten.
+/// has them. What was eaten.
 pub(crate) fn board(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -1647,14 +1674,13 @@ pub(crate) fn board(
     kcal: f64,
     at: Instant,
     out: &mut Vec<SimEvent>,
-) -> (f64, f64) {
+) -> Meal {
     let stall = FoodAt::Market(shop);
     age_one(st, or, stall, at, false, out);
     let mut plate = draw_all(st, &[stall], &good, &ready, kcal, By::Kcal);
     cook_dish(st, or, stall, &mut plate, at);
     gone(&mut st.matter_out, &plate, Sink::Eaten);
-    let water: f64 = plate.iter().map(|l| l.lump.water_kg()).sum();
-    (kcal_of(&plate), water * ML_PER_KG)
+    meal_on(&plate)
 }
 
 /// Cooks what is raw of a dish that comes from a place.

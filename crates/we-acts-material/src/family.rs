@@ -1236,6 +1236,8 @@ impl ActFamily for MaterialFamily {
                     t_c: w.t_c,
                     rain_mm: w.rain_mm,
                     snow: w.snow,
+                    sun_mj_m2: w.sun_mj_m2,
+                    sky_mj_m2: w.sky_mj_m2,
                     density: w.density,
                 })
         };

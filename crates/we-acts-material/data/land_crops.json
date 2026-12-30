@@ -108,17 +108,8 @@
    "height_m": 0.8
   }
  },
- "weeds": {
-  "per_day": 0.02,
-  "base_c": 6,
-  "loss_full": 0.5
- },
  "water": {
-  "loss_per_c_day": 0.006,
-  "base_c": 5,
-  "rain_per_mm": 0.04,
-  "l_per_m2": 20,
-  "dry": 0.25
+  "l_per_m2": 20
  },
  "soil": {
   "need_tilled": 0.6,

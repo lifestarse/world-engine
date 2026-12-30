@@ -181,7 +181,7 @@ pub struct Body {
     pub vomit_pending: u32,
     /// Daily-roll day of the last illness check (per illness, world day index).
     pub ill_day: BTreeMap<IllnessId, i64>,
-    /// \[NEW\] 8.10 extra energy demand of this body, kcal/day ([`Body::feeds_child`]).
+    /// \[NEW\] 8.10 extra heat of this body, kcal/day (a pregnancy, [`Body::conceives`]).
     #[serde(default)]
     pub extra_kcal_day: f64,
     /// Body parts permanently lost (ischaemia `LimbLost`, `TQ_LOSS_S`): their capacity factor is 0.
@@ -202,10 +202,52 @@ fn epoch_min(i: Instant) -> f64 {
 }
 
 impl Body {
-    /// \[NEW\] She feeds a child, before or after its birth: what that costs a human woman (pregnancy 300, lactation 500
-    /// kcal/day), in the measure of this body. A child of a small kind is small.
-    pub fn feeds_child(&mut self, human_kcal_day: f64) {
-        self.extra_kcal_day = human_kcal_day * self.needs.reserves.meal_x();
+    /// \[NEW\] She has conceived a child that is carried `whole_min` minutes, `gone_min` of them over. What it costs a human
+    /// woman (`BodyParams::pregnancy_kcal_day`) is taken in the measure of this body: the child and the fat she lays by
+    /// for its milk are built out of it, the rest is the heat of a body that carries.
+    pub fn conceives(&mut self, whole_min: f64, gone_min: f64, p: &BodyParams) {
+        let Ok((kg, fat)) = crate::profile::newborn(&self.profile.pop) else {
+            return;
+        };
+        let r = &mut self.needs.reserves;
+        r.conceive(kg, fat, whole_min, gone_min);
+        let built = r.womb_kcal() / (whole_min.max(1.0) / crate::needs::EARTH_DAY_MIN);
+        self.extra_kcal_day = (p.pregnancy_kcal_day * r.meal_x() - built).max(0.0);
+    }
+
+    /// \[NEW\] The birth: what she has built of the child leaves her, and from now on she makes milk
+    /// (`BodyParams::lactation_kcal_day` of a human woman, in the measure of this body). None: she carried none.
+    pub fn bears(&mut self, p: &BodyParams) -> Option<crate::book::Newborn> {
+        let child = self.needs.reserves.bear();
+        self.nurses(p);
+        child
+    }
+
+    /// \[NEW\] She makes milk while somebody drinks it. The param is what she eats for it; the fat laid by pays the rest.
+    pub fn nurses(&mut self, p: &BodyParams) {
+        use crate::book::{LAID_SHARE, MILK_SHARE};
+        self.extra_kcal_day = 0.0;
+        let r = &mut self.needs.reserves;
+        r.brood.milk_kcal_day = p.lactation_kcal_day * r.meal_x() * MILK_SHARE / (1.0 - LAID_SHARE);
+    }
+
+    /// \[NEW\] Nobody drinks her milk any more, or she carries no child: what is left of both stays in her.
+    pub fn weans(&mut self) {
+        self.extra_kcal_day = 0.0;
+        self.needs.reserves.wean();
+    }
+
+    /// \[NEW\] The body of a newborn is what its mother has built of it, and its first meal is her milk.
+    pub fn born_of(&mut self, child: crate::book::Newborn) {
+        self.needs.reserves.born_of(child);
+        self.sync_mass();
+    }
+
+    /// \[NEW\] So much blood leaves her or him at once, l.
+    pub fn bleeds_out(&mut self, l: f64) {
+        self.blood.lost_l += l;
+        self.blood.rbc_lost_l += l;
+        self.needs.reserves.bleed(l);
     }
 
     /// new_body(profile) at world instant 'now'.
@@ -686,6 +728,7 @@ impl Body {
         let mut done = 0.0;
         let mut sweat_ml = 0.0;
         let mut insensible: Option<f64> = None;
+        let mut cold_j = 0.0;
         let mut met_s = 0.0;
         while done < dt - 1e-9 {
             let mut h = if acute {
@@ -713,6 +756,7 @@ impl Body {
                 out,
                 &mut sweat_ml,
                 &mut insensible,
+                &mut cold_j,
             );
             self.check_hold(at0 + h, out);
             for id in laid {
@@ -727,7 +771,7 @@ impl Body {
         let minutes = dt / 60.0;
         let avg_met = met_s / dt;
         self.slow_step(
-            minutes, start_min, avg_met, sweat_ml, insensible, act, ctx, p, out,
+            minutes, start_min, avg_met, sweat_ml, insensible, cold_j, act, ctx, p, out,
         );
         // a hold is valid for one step (s06 3.10): it lapses for both sides at the step end
         self.hold_other = None;

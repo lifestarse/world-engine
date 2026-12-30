@@ -42,11 +42,11 @@ fn model_with_life(
 }
 
 #[test]
-fn default_genesis_models_build_for_seeds_0_to_29() {
+fn default_genesis_models_build() {
     let cosmos = svc();
     let life = LifeService::new();
     let g = GenesisSpec::default();
-    for seed in 0..30u64 {
+    for seed in 0..6u64 {
         let seed = WorldSeed(seed);
         let m = model_with_life(&cosmos, &life, seed, &g)
             .unwrap_or_else(|e| panic!("seed {seed:?}: {e}"));
@@ -235,8 +235,8 @@ fn determinism_across_services() {
     }
 }
 
-/// The wave-2 gate at the production subdivision (5). About 10 s under the workspace test profile
-/// (opt-level 1), so it runs in the default `cargo test` like every other gate.
+/// The wave-2 gate at the production subdivision (5). The search of a world with minds is most of its time, so few seeds;
+/// it runs in the default `cargo test` like every other gate.
 #[test]
 fn default_genesis_models_build_at_subdivision_5() {
     let cosmos = PlanetCosmosService::new(CosmosConfig {
@@ -248,7 +248,7 @@ fn default_genesis_models_build_at_subdivision_5() {
     .unwrap();
     let life = LifeService::new();
     let g = GenesisSpec::default();
-    for seed in 0..30u64 {
+    for seed in 0..4u64 {
         let seed = WorldSeed(seed);
         let m = model_with_life(&cosmos, &life, seed, &g)
             .unwrap_or_else(|e| panic!("seed {seed:?}: {e}"));

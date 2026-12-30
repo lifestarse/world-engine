@@ -297,13 +297,8 @@ pub(super) fn a_family_that_judges_alone_keeps_the_core_gate() {
         tempo: 1.0,
         obs: vec![],
     };
-    let reps = store.advance_processes_with(
-        &c,
-        Some(&fams_later),
-        &world,
-        Instant::at_minute(101),
-        60.0,
-    );
+    let reps =
+        store.advance_processes_with(&c, Some(&fams_later), &world, Instant::at_minute(101), 60.0);
     assert_eq!((reps[0].id, reps[0].state), (pid, ProcState::Going));
     let mut gone = f;
     gone.entities.remove(&item(2));
@@ -312,13 +307,8 @@ pub(super) fn a_family_that_judges_alone_keeps_the_core_gate() {
         tempo: 1.0,
         obs: vec![],
     };
-    let reps = store.advance_processes_with(
-        &c,
-        Some(&fams_later),
-        &world,
-        Instant::at_minute(102),
-        60.0,
-    );
+    let reps =
+        store.advance_processes_with(&c, Some(&fams_later), &world, Instant::at_minute(102), 60.0);
     assert_eq!(reps[0].state, ProcState::Stopped);
     assert_eq!(
         reps[0].refused.as_ref().unwrap().reason,
@@ -391,6 +381,8 @@ impl DailyWorld for Rainy {
             t_c: 12.0,
             rain_mm: if day % 2 == 0 { 3.0 } else { 1.0 },
             snow,
+            sun_mj_m2: 12.0,
+            sky_mj_m2: -4.0,
             density: BTreeMap::new(),
         })
     }
@@ -568,12 +560,7 @@ pub(super) fn close_day_bounds_the_log_and_keeps_going_processes() {
         tempo: 1.0,
         obs: vec![],
     };
-    let reps = store.advance_processes(
-        &c,
-        &world,
-        a.now + Span::seconds(300),
-        300.0,
-    );
+    let reps = store.advance_processes(&c, &world, a.now + Span::seconds(300), 300.0);
     assert_eq!(reps[0].state, ProcState::Done);
     assert!(!store.log[0].effects.is_empty());
     store.sweep_processes();

@@ -249,6 +249,16 @@ pub fn pandolf_w(w: f64, l: f64, v: f64, grade_pct: f64, eta: f64) -> f64 {
     1.5 * w + 2.0 * (w + l) * ratio * ratio + eta * (w + l) * (1.5 * v * v + 0.35 * v * grade_pct)
 }
 
+/// \[NEW\] MET of a walk at 'v' m/s with so many kg on him, from that of the same walk without them ('met'): in the ratio
+/// of the powers of Pandolf.
+pub fn laden_met(met: f64, body_kg: f64, load_kg: f64, v: f64) -> f64 {
+    let bare = pandolf_w(body_kg, 0.0, v, 0.0, 1.0);
+    if !(bare > 0.0 && load_kg > 0.0) {
+        return met;
+    }
+    met * pandolf_w(body_kg, load_kg, v, 0.0, 1.0) / bare
+}
+
 /// load_speed_factor(W, L, eta, v0 = 1.35).
 pub fn load_speed_factor(w: f64, l: f64, eta: f64, p: &BodyParams) -> f64 {
     let target = pandolf_w(w, 0.0, LOAD_V0, 0.0, 1.0);

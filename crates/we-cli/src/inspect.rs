@@ -303,6 +303,9 @@ fn sky<S: EventStore>(e: &Engine<S>, (lat, lon): (f64, f64)) -> Value {
         "light": s.lux.map(|l| val(&we_world::stage::light_view(l))),
         "is_day": s.lux.map(|l| l >= DAY_LUX),
     });
+    if let Some(second) = s.view.as_ref().and_then(|v| v.second_sun) {
+        out["second_sun"] = val(&second);
+    }
     if !gaps.is_empty() {
         out["gap"] = json!(gaps.join("; "));
         out["gaps"] = json!(gaps);

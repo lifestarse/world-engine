@@ -3,7 +3,15 @@
 use super::*;
 
 impl WeatherEngine {
-    pub(super) fn sun_elevation(&self, s: &Site, t: f64) -> f64 {
+    /// Elevation of the sun, and the second sun of a pair.
+    pub(super) fn suns(&self, s: &Site, t: f64) -> (f64, Option<SunLight>) {
+        match &self.input.planet.pair {
+            Some(pair) => pair.light(s.lat, s.lon, t),
+            None => (self.sun_elevation(s, t), None),
+        }
+    }
+
+    fn sun_elevation(&self, s: &Site, t: f64) -> f64 {
         let pl = &self.input.planet;
         if self.cal.locked {
             let v = unit(0.0, pl.substellar_lon_deg);
@@ -204,7 +212,7 @@ impl WeatherEngine {
                 ))
             };
             let storm = speed >= 24.5;
-            let sun = self.sun_elevation(s, t as f64 + 0.5);
+            let (sun, second_sun) = self.suns(s, t as f64 + 0.5);
             let kind = crate::weather::extras::precip_kind(pr, sf, tc, tw, thunder, shower);
             rows.push(HourWeather {
                 t_h: t,
@@ -237,6 +245,7 @@ impl WeatherEngine {
                 feels_like_c: ph::feels_like_c(tc, rh, speed),
                 wet_bulb_c: tw,
                 sun_elevation_deg: sun,
+                second_sun,
                 solar_phase: if self.cal.solar_h.is_some() {
                     Some(lst)
                 } else {

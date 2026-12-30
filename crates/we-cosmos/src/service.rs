@@ -3,9 +3,10 @@
 //! ports.
 
 use crate::address::{self, path_from_i64, path_to_i64};
-use crate::chain::{self, Resolved};
+use crate::chain::{self, Origin, Resolved};
 use crate::error::{CosmosError, CosmosResult};
-use crate::habitat::{life_span_with, HabitatOptions, LifeSpan};
+use crate::habitat::{ground_of, life_span_with, HabitatOptions, LifeSpan, Minds};
+use crate::life::{epoch_of, Tree};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -333,6 +334,9 @@ pub struct PlanetCosmosService {
     resolved: Mutex<Lru<PlanetRef, Arc<Resolved>>>,
     planets: Mutex<Lru<PlanetRef, Arc<SurfaceHandle>>>,
     conditions: Mutex<Lru<PlanetRef, PlanetConditions>>,
+    /// Life windows, and the trees behind them where somebody asked for a year.
+    spans: Mutex<Lru<PlanetRef, LifeSpan>>,
+    trees: Mutex<Lru<PlanetRef, Tree>>,
 }
 
 impl Default for PlanetCosmosService {
@@ -353,6 +357,8 @@ impl PlanetCosmosService {
             resolved: Mutex::new(Lru::new(cfg.card_cache)),
             planets: Mutex::new(Lru::new(cfg.planet_cache)),
             conditions: Mutex::new(Lru::new(cfg.card_cache)),
+            spans: Mutex::new(Lru::new(cfg.card_cache)),
+            trees: Mutex::new(Lru::new(cfg.card_cache)),
         })
     }
 
@@ -440,6 +446,8 @@ impl PlanetCosmosService {
             lock(&self.resolved).clear();
             lock(&self.planets).clear();
             lock(&self.conditions).clear();
+            lock(&self.spans).clear();
+            lock(&self.trees).clear();
         }
         Ok(r)
     }
@@ -485,15 +493,39 @@ impl PlanetCosmosService {
     /// The life window (no surface needed).
     pub fn life_span(&self, r: &PlanetRef) -> CosmosResult<LifeSpan> {
         let path = self.check_ref(r)?;
+        if let Some(hit) = lock(&self.spans).get(r) {
+            return Ok(*hit);
+        }
         let res = self.resolve(r)?;
-        Ok(life_span_with(
-            r.seed,
-            &path,
-            &res.far,
-            res.star.born_yr,
-            res.origin.is_genesis(),
-            self.cfg.habitat,
-        ))
+        let minds = match res.origin {
+            Origin::Earth => Minds::Given,
+            _ => Minds::Grown { draw: res.life },
+        };
+        let born = res.star.born_yr;
+        let span = life_span_with(r.seed, &path, &res.far, born, minds, self.cfg.habitat);
+        lock(&self.spans).insert(r.clone(), span);
+        Ok(span)
+    }
+
+    /// \[NEW\] Does somebody think on this planet in a year: a kind of the tree of its life (no surface needed).
+    pub fn minds_live(&self, r: &PlanetRef, year: f64) -> CosmosResult<bool> {
+        let span = self.life_span(r)?;
+        let open =
+            span.minds_from.is_some_and(|m| year >= m) && span.life_until.is_none_or(|u| year <= u);
+        let res = self.resolve(r)?;
+        if !open || res.origin == Origin::Earth {
+            return Ok(open);
+        }
+        let path = self.check_ref(r)?;
+        let kept = lock(&self.trees).get(r).cloned();
+        let ground = || ground_of(r.seed, &path, res.life, &res.far, res.star.born_yr);
+        let Some(mut tree) = kept.or_else(|| ground().map(Tree::new)) else {
+            return Ok(false);
+        };
+        tree.grow(epoch_of(year));
+        let lives = !tree.minds_at(epoch_of(year)).is_empty();
+        lock(&self.trees).insert(r.clone(), tree);
+        Ok(lives)
     }
 
     /// Cheap filter: false guarantees no life. A planet whose far card is not cached is first
@@ -549,7 +581,7 @@ impl PlanetCosmosService {
         let handle = self.try_planet(r)?;
         let w = self.life_span(r)?;
         let res = self.resolve(r)?;
-        let c = conditions_of(r, res.attempt, &handle, &w, res.sky.as_deref());
+        let c = conditions_of(r, res.life, &handle, &w, res.sky.as_deref());
         lock(&self.conditions).insert(r.clone(), c.clone());
         Ok(c)
     }
@@ -619,6 +651,8 @@ pub fn conditions_of(
         growth_kg_yr: a.dawn.growth_kg_yr,
         land_growth_kg_yr: a.dawn.land_growth_kg_yr,
         biosphere_from: w.biosphere_from.map(CosmicYear),
+        movers_from: w.movers_from.map(CosmicYear),
+        green_land_from: w.green_land_from.map(CosmicYear),
         minds_from: w.minds_from.map(CosmicYear),
         life_until: w.life_until.map(CosmicYear),
         fingerprint: handle.fingerprint,
@@ -894,7 +928,7 @@ mod tests {
             ),
             (
                 "strong volcanism under a sea",
-                lid(5.0),
+                lid(2.5),
                 false,
                 Volcanism::High,
                 true,
@@ -902,7 +936,7 @@ mod tests {
             ),
             (
                 "strong volcanism on a dry planet",
-                dry(lid(5.0)),
+                dry(lid(2.5)),
                 false,
                 Volcanism::High,
                 false,
@@ -910,7 +944,7 @@ mod tests {
             ),
             (
                 "a quiet interior under a sea",
-                lid(2.0),
+                lid(1.5),
                 false,
                 Volcanism::Moderate,
                 true,

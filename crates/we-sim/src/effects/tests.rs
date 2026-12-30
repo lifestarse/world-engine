@@ -152,7 +152,7 @@ fn a_meal_is_as_large_as_the_hunger_and_brings_water() {
         .expect("eats");
         let got = reserves(&st, who);
         assert!(
-            near(got.0, eaten) && near(got.1 - ml, eaten * MEAL_WATER_ML_PER_KCAL),
+            near(got.0, eaten) && near(got.1 - ml, we_body::book::Meal::cooked(eaten).water_ml),
             "{got:?}"
         );
     }

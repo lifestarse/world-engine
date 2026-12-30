@@ -88,9 +88,8 @@ pub fn shared_channel(a: &Species, b: &Species) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::life::species::{biocard, human, make_species, tests::earthlike};
-    use crate::life::tables::{plan_row, BodyPlan};
-    use we_core::id::WorldSeed;
+    use crate::life::species::{human, make_species, tests::earthlike};
+    use crate::life::tree::tests::kind;
 
     #[test]
     fn detection() {
@@ -123,11 +122,10 @@ mod tests {
         assert!(shared_channel(&h, &h));
         assert!(can_signal(&h, &h, 6.0, Medium::Air, Medium::Air, false, false), "speech in the dark");
         assert!(!can_signal(&h, &h, 20.0, Medium::Air, Medium::Air, true, true));
-        let card = biocard(&earthlike(1, 1));
-        let plant = make_species(WorldSeed(1), 4, 0, 0, plan_row(BodyPlan::Plantlike), &card, false);
-        // A plant speaks by scent and vibration; a human hears neither as a signal sense... but
-        // smells: scent -> smell works one way; speech needs hearing the plant lacks.
-        assert!(!shared_channel(&h, &plant));
-        assert!(!can_signal(&h, &plant, 1.0, Medium::Air, Medium::Air, true, true));
+        let worm = make_species(&kind(5.0, |t| (t.dry, t.lungs) = (1.0, 1.0)), &earthlike(1, 1));
+        // A body with the first senses only speaks by scent and vibration; a human smells the scent, but speech needs
+        // the hearing and gestures the sight it lacks.
+        assert!(!shared_channel(&h, &worm));
+        assert!(!can_signal(&h, &worm, 1.0, Medium::Air, Medium::Air, true, true));
     }
 }

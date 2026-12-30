@@ -221,6 +221,9 @@ pub struct OffHours {
     pub kcal: u32,
     /// The water of that food, ml.
     pub water_ml: u32,
+    /// Its dry matter, mg.
+    #[serde(default)]
+    pub dry_mg: u32,
     /// Off-screen meals of the running local day.
     pub had: u32,
     /// Off-screen meals of the running local day nobody could pay.

@@ -8,10 +8,7 @@ use std::sync::Arc;
 use we_contracts::world::PlanetRef;
 use we_core::id::{PlanetId, WorldSeed};
 use we_cosmos::address;
-use we_cosmos::life::{
-    epoch_of, mind_kind,
-    tables::{OCEAN_WORLD, WET},
-};
+use we_cosmos::life::tables::{OCEAN_WORLD, WET};
 use we_cosmos::service::PlanetCosmosService;
 use we_cosmos::CosmosError;
 use we_society::civ::chronicle::SpaceTarget;
@@ -29,8 +26,7 @@ pub const TARGET_RADIUS_LY: f64 = 16.0;
 /// * 'born' / 'dies' = the years its biosphere starts and ends;
 /// * 'ocean' = Some(true) on a water world (fits water-dwellers only), Some(false) with too little
 ///   sea for any aquatic body plan (fits land-dwellers only), None where both find room;
-/// * minds = the first place for a sapient species is held in the life epoch of the year, by the one rule of
-///   we-cosmos (surface-free; a full biosphere can still come out empty on such a planet).
+/// * minds = a kind of the tree of its life thinks in the life epoch of the year.
 pub struct CosmosTargets {
     cosmos: Arc<PlanetCosmosService>,
     radius_ly: f64,
@@ -116,8 +112,7 @@ impl CosmosTargets {
 }
 
 /// Who a sea share fits: water-dwellers only (true), land-dwellers only (false), or both (None).
-/// The limits are those of the body plans ('plan_fits' in we-cosmos): no aquatic plan lives below
-/// 'WET', no land plan on an ocean world. A living planet always has some sea, so "no sea at all"
+/// Below 'WET' there is too little water for who lives in it, on an ocean world too little land. A living planet always has some sea, so "no sea at all"
 /// would never be the answer for a target.
 fn ocean_flag(sea: f64) -> Option<bool> {
     if sea >= OCEAN_WORLD {
@@ -140,9 +135,7 @@ impl TargetProvider for CosmosTargets {
             path: t.path,
             planet_id: PlanetId(t.key),
         };
-        abs_year <= t.dies
-            && t.minds_from
-                .is_some_and(|m| abs_year >= m && mind_kind(&r, m, epoch_of(abs_year), 0).is_some())
+        self.cosmos.minds_live(&r, abs_year).unwrap_or(false)
     }
 }
 
@@ -155,8 +148,7 @@ mod tests {
     use we_contracts::genesis::{ChronicleConfig, GenesisSpec, TechConfig, TechTier};
     use we_contracts::polity::SocietyWorld;
     use we_contracts::ports::Society;
-    use we_cosmos::life::tables::PLANS;
-    use we_cosmos::life::BIO_EPOCH_YEARS;
+    use we_cosmos::life::{epoch_of, minds_of, BIO_EPOCH_YEARS};
     use we_cosmos::service::CosmosConfig;
     use we_society::Surface;
 
@@ -272,13 +264,15 @@ mod tests {
             // Minds follow the planet's own life: none before its mind window or after its life.
             if let Some(m) = x.minds_from {
                 assert!(!p.minds(&w, x, m - 1.0) && !p.minds(&w, x, x.dies + 1.0));
+                assert!(p.minds(&w, x, m), "the first minds are there");
+                let c = cosmos.try_conditions(&r).unwrap();
                 for y in (0..8)
                     .map(|k| m + k as f64 * BIO_EPOCH_YEARS)
                     .take_while(|y| *y <= x.dies)
                 {
                     assert_eq!(
                         p.minds(&w, x, y),
-                        mind_kind(&r, m, epoch_of(y), 0).is_some(),
+                        minds_of(&c, epoch_of(y)).is_some(),
                         "{x:?} in the year {y}"
                     );
                 }
@@ -344,52 +338,6 @@ mod tests {
     }
 
     #[test]
-    fn minds_are_answered_for_the_life_epoch_of_the_year_asked() {
-        // The planets around the home star, each with the same mind window of a hundred life epochs, long enough for
-        // a great dying: how many of them really have a window depends on the seed, and the answer must not hang on that.
-        let (cosmos, w) = world();
-        let p = CosmosTargets::new(cosmos.clone());
-        let [a, b, c, d, _] = address::path_from_i64(w.path).unwrap();
-        let (from, dies) = (4.0e9, 4.0e9 + 100.0 * BIO_EPOCH_YEARS);
-        // Planets with minds in some of the epochs and none in others.
-        let mut changing = 0;
-        for s in address::stars_within(SEED, [a, b, c, d], TARGET_RADIUS_LY).unwrap() {
-            for r in cosmos
-                .try_planets_of(SEED, address::path_to_i64(s.system))
-                .unwrap()
-            {
-                let x = SpaceTarget {
-                    key: r.planet_id.0,
-                    path: r.path,
-                    system: s.system[3],
-                    ly: s.gap_ly,
-                    same: false,
-                    born: from,
-                    dies,
-                    ocean: None,
-                    minds_from: Some(from),
-                };
-                let mut seen = BTreeSet::new();
-                for k in 0..100 {
-                    let y = from + (k as f64 + 0.5) * BIO_EPOCH_YEARS;
-                    let got = p.minds(&w, &x, y);
-                    assert_eq!(
-                        got,
-                        mind_kind(&r, from, epoch_of(y), 0).is_some(),
-                        "{x:?} in the year {y}"
-                    );
-                    seen.insert(got);
-                }
-                changing += usize::from(seen.len() == 2);
-            }
-        }
-        assert!(
-            changing > 0,
-            "no planet around the home star has minds in some epochs only"
-        );
-    }
-
-    #[test]
     fn a_living_sibling_of_the_home_world_is_a_target() {
         let (cosmos, w) = world();
         // A living planet of some other star and another planet of that star. The second one is the
@@ -447,20 +395,13 @@ mod tests {
     }
 
     #[test]
-    fn the_ocean_flag_is_false_with_too_little_sea_for_any_aquatic_plan() {
-        // The limit is the least water of the aquatic body plans themselves.
-        let least = PLANS
-            .iter()
-            .filter(|p| p.is_aquatic())
-            .map(|p| p.deep)
-            .fold(f64::INFINITY, f64::min);
-        assert_eq!(least, WET);
+    fn the_ocean_flag_is_false_with_too_little_sea_for_who_lives_in_water() {
         assert_eq!(
             (
                 ocean_flag(0.0),
                 ocean_flag(0.03),
-                ocean_flag(least - 1e-9),
-                ocean_flag(least)
+                ocean_flag(WET - 1e-9),
+                ocean_flag(WET)
             ),
             (Some(false), Some(false), Some(false), None)
         );

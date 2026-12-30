@@ -111,7 +111,8 @@ impl WeatherEngine {
             a_slow,
             t_floor_k: t_floor,
             t_limit_k: t_limit,
-            phase_free: t_top + PHASE_BAND_K < t_limit,
+            // Two suns can stand nearer than their mean: their heat is looked at hour by hour.
+            phase_free: pl.pair.is_none() && t_top + PHASE_BAND_K < t_limit,
             liquid: p_s >= ph::TRIPLE_HPA,
             u,
             v,
@@ -186,6 +187,13 @@ impl WeatherEngine {
         if s.ecc_k != 0.0 {
             val += s.ecc_k * sinc(w * half) * math::cos(self.mean_anomaly(mid) - s.lag_rad);
         }
+        if let Some(pair) = &self.input.planet.pair {
+            let now = s.a_k * sinc(w * half) * math::cos(th)
+                + s.b_k * sinc(2.0 * w * half) * math::cos(2.0 * th);
+            val += pair.far_warmth_k(mid, s.tm_k, now, |x| {
+                s.a_k * x + s.b_k * (2.0 * x * x - 1.0)
+            });
+        }
         val
     }
 
@@ -198,6 +206,10 @@ impl WeatherEngine {
         }
         let w = TAU / sh;
         let half = 0.5 * (t1 - t0);
+        if let Some(pair) = &self.input.planet.pair {
+            let mid = 0.5 * (t0 + t1);
+            return s.a_slow * sinc(w * half) * pair.day_course(s.lat, s.lon, mid, |_| 1.0);
+        }
         let phase = TAU * (self.cal.spin * s.lon / 360.0 + self.cal.solar_phase0 - 0.625);
         s.a_slow * sinc(w * half) * math::cos(w * 0.5 * (t0 + t1) + phase)
     }
@@ -572,12 +584,19 @@ impl WeatherEngine {
             let xi = (h as f64 + 0.5) / dh;
             let mut val = mix(a.d_t, b.d_t) + left + xi * (delta + curve * (1.0 - xi)) - mid_t;
             if self.cal.fast_day && !self.cal.locked {
-                let force = ph::diurnal_forcing(s.lat, self.declination(t)) / DIURNAL_REF;
-                val += s.a_d
-                    * Self::across(&f, 2, xi - 0.5)
-                    * force.min(1.25)
-                    * self.cal.hour_avg
-                    * math::cos(TAU * (frac - 0.625));
+                let force = |decl: f64| (ph::diurnal_forcing(s.lat, decl) / DIURNAL_REF).min(1.25);
+                let size = s.a_d * Self::across(&f, 2, xi - 0.5);
+                val += match &self.input.planet.pair {
+                    Some(pair) => {
+                        size * self.cal.hour_avg
+                            * pair.day_course(s.lat, s.lon, t, |sun| force(sun.decl_rad))
+                    }
+                    None => {
+                        size * force(self.declination(t))
+                            * self.cal.hour_avg
+                            * math::cos(TAU * (frac - 0.625))
+                    }
+                };
             } else if !self.cal.locked {
                 val += self.slow_diurnal(s, t - 0.5, t + 0.5);
             }

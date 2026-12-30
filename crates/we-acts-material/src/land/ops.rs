@@ -160,8 +160,7 @@ fn plot_ops(cx: &mut Ctx, store: &mut LandStore, place: &EntityId) -> bool {
     let area = plot.area_m2.max(1.0);
     match op.as_str() {
         "till" => {
-            plot.tilled = (plot.tilled + units / area).min(1.0);
-            plot.weeds = (plot.weeds - units / area).max(0.0);
+            plot.till_m2(units);
             plot.tilled >= 0.999
         }
         "sow" => {
@@ -206,22 +205,24 @@ fn plot_ops(cx: &mut Ctx, store: &mut LandStore, place: &EntityId) -> bool {
                 plot.sown_day = Some(cx.f.day);
             }
             let done = plot.sown >= 0.999;
+            // Badly sown seed rots.
+            plot.ground.sow(crop, new_share * crop.seed_kg_m2, dens);
             cx.consume(&item.id, m2 * crop.seed_kg_m2);
             done
         }
         "weed" => {
-            plot.weeds = (plot.weeds - units / area).max(0.0);
+            plot.weed_m2(units);
             if grade == Grade::Spoil {
-                plot.loss = (plot.loss + 0.05).min(1.0);
+                plot.lose_crop(0.05);
             }
-            plot.weeds <= 0.0
+            plot.weeds() <= 1e-3
         }
         "water" => {
             if !matches!(grade, Grade::Spoil | Grade::Harm) {
-                plot.moisture = (plot.moisture + units / area).min(1.0);
+                plot.ground.pour(units * d.crops.water.l_per_m2 / area);
                 plot.watered = true;
             }
-            plot.moisture >= 1.0
+            plot.moisture() >= 1.0 - 1e-9
         }
         "reap" => {
             let Some(cid) = plot.crop.clone() else {
@@ -230,20 +231,16 @@ fn plot_ops(cx: &mut Ctx, store: &mut LandStore, place: &EntityId) -> bool {
             let Some(crop) = d.crops.crops.get(&cid) else {
                 return true;
             };
-            let left = (plot.sown * area - plot.cut).max(0.0);
+            let left = plot.uncut_m2();
             let mut m2 = units.min(left);
-            let mut per_m2 = plot.yield_kg_m2();
             if grade == Grade::Spoil {
-                per_m2 *= 0.7;
                 m2 = m2.max(1.0_f64.min(left));
+                // The ears he breaks stay on the ground.
+                plot.ground.crop_dies(0.3 * m2 / left.max(1e-9));
             }
-            plot.cut += m2;
-            let grain = m2 * per_m2;
-            let finished = plot.cut >= plot.sown * area - 1e-9;
-            if finished {
-                plot.clear_crop();
-                plot.tilled *= 0.3;
-            }
+            // Roots are pulled without their leaves.
+            let grain = plot.cut_m2(m2, crop.kind != "root");
+            let finished = plot.crop.is_none();
             let owner = cx.r.owner;
             if crop.kind == "root" {
                 cx.made(&cid, grain, &[], vec![format!("crop:{cid}")]);

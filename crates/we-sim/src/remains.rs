@@ -87,20 +87,23 @@ pub(crate) fn lay_down(
         p.ext.journey = None;
         p.body.take()
     });
-    let Some(b) = body else {
+    let Some(mut b) = body else {
         out.extend(st.gap("sim.remains.no_body", format!("{who:?}")));
         return None;
     };
-    let r = &b.needs.reserves;
+    // The last he breathed and passed.
+    let last = b.needs.reserves.take_book();
+    crate::daily::give_back(st, &last);
+    let (kg, fat_kg, dry_kg) = b.needs.reserves.dead_matter();
     let Some(mut lump) = Lump::of_body(
-        r.kg,
-        r.fat_kg,
-        r.water_def_ml / 1000.0,
+        kg,
+        fat_kg,
+        dry_kg,
         Some(b.thermal.core_c + ZERO_C_K),
         at,
         was,
     ) else {
-        out.extend(st.gap("sim.remains.matter", format!("{who:?}:{} kg", r.kg)));
+        out.extend(st.gap("sim.remains.matter", format!("{who:?}:{kg} kg")));
         return None;
     };
     // He lies in what he wore.

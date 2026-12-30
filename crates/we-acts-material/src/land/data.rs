@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 
 pub const CLASSES_JSON: &str = include_str!("../../data/land_classes.json");
 pub const CROPS_JSON: &str = include_str!("../../data/land_crops.json");
+pub const GROUND_JSON: &str = include_str!("../../data/land_ground.json");
 pub const BEASTS_JSON: &str = include_str!("../../data/land_beasts.json");
 pub const FORAGE_JSON: &str = include_str!("../../data/land_forage.json");
 pub const TOOLS_JSON: &str = include_str!("../../data/land_tools.json");
@@ -197,6 +198,7 @@ pub struct Crop {
     pub seed_kg_m2: f64,
     pub base_c: f64,
     pub gdd: f64,
+    /// What people look for from a field of it: they choose by it. What it gives comes out of the ground.
     pub yield_kg_m2: f64,
     pub straw: f64,
     pub frost_c: f64,
@@ -208,19 +210,9 @@ pub struct Crop {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Weeds {
-    pub per_day: f64,
-    pub base_c: f64,
-    pub loss_full: f64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WaterRules {
-    pub loss_per_c_day: f64,
-    pub base_c: f64,
-    pub rain_per_mm: f64,
+    /// Water poured on a square metre, l.
     pub l_per_m2: f64,
-    pub dry: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -241,7 +233,6 @@ pub struct FloodRules {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CropsFile {
     pub crops: BTreeMap<String, Crop>,
-    pub weeds: Weeds,
     pub water: WaterRules,
     pub soil: Soil,
     pub flood: FloodRules,
@@ -387,6 +378,7 @@ struct ClassesFile {
 pub struct LaData {
     pub classes: BTreeMap<String, LaClass>,
     pub crops: CropsFile,
+    pub ground: super::ground::GroundFile,
     pub beasts: BeastsFile,
     pub forage: ForageFile,
     pub tools: ToolsFile,
@@ -452,6 +444,7 @@ impl LaData {
         let d = LaData {
             classes: c.classes,
             crops: serde_json::from_str(CROPS_JSON).map_err(|e| format!("land crops: {e}"))?,
+            ground: serde_json::from_str(GROUND_JSON).map_err(|e| format!("land ground: {e}"))?,
             beasts: serde_json::from_str(BEASTS_JSON).map_err(|e| format!("land beasts: {e}"))?,
             forage: serde_json::from_str(FORAGE_JSON).map_err(|e| format!("land forage: {e}"))?,
             tools: serde_json::from_str(TOOLS_JSON).map_err(|e| format!("land tools: {e}"))?,
@@ -585,6 +578,7 @@ impl LaData {
                 e.push(format!("{k}: height {} m", c.height_m));
             }
         }
+        e.extend(self.ground.faults());
         let flood = &self.crops.flood;
         if !(0.0..=1.0).contains(&flood.loss_per_day) {
             e.push(format!("flood: loss_per_day {}", flood.loss_per_day));

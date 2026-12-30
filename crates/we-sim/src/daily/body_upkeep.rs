@@ -207,7 +207,7 @@ pub(super) fn meals_due(p: &Person, day_min: i64) -> u32 {
     let need = p.body.as_ref().map_or(0.0, |b| {
         b.needs
             .reserves
-            .spend_kcal(day_min as f64, 1.0, b.extra_kcal_day)
+            .spend_kcal(day_min as f64, 1.0, b.besides_kcal_day(day_min as f64))
     });
     MEALS_PER_DAY.max((need / crate::larder::meal_of(p)).ceil() as u32)
 }
@@ -381,6 +381,11 @@ pub(super) fn live_until(
     let dt = at.since(cursor).as_seconds_f64();
     let mut lived = Lived::default();
     let labour = crate::care::in_labour(p);
+    let meal = if dt > 0.0 && p.body.is_some() {
+        take_food(p)
+    } else {
+        we_body::book::Meal::default()
+    };
     let Some(b) = p.body.as_mut() else {
         return lived;
     };
@@ -390,10 +395,9 @@ pub(super) fn live_until(
     let body0 = b.now();
     let met = take_met(&mut p.ext, dt / 60.0);
     let mut sink = Vec::new();
-    let kcal = f64::from(core::mem::take(&mut p.ext.off.kcal));
-    let eaten_ml = f64::from(core::mem::take(&mut p.ext.off.water_ml));
-    if kcal > 0.0 || eaten_ml > 0.0 {
-        b.eat(kcal, eaten_ml);
+    let eaten_ml = meal.water_ml;
+    if meal.kcal > 0.0 || eaten_ml > 0.0 {
+        b.eat_meal(meal);
     }
     if fed {
         if let Some(id) = drink_ration(
@@ -793,6 +797,7 @@ pub(super) fn bodies(
     out: &mut Vec<SimEvent>,
 ) {
     let folded = matches!(mode, DayMode::Folded | DayMode::Course);
+    give_back_all(st, site);
     if mode != DayMode::Course {
         crate::illness::take_ill(st, or, site, at, folded, out);
     }

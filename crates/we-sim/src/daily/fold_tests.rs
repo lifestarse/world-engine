@@ -1729,7 +1729,7 @@ fn a_long_day_has_more_meals() {
         let need = b
             .needs
             .reserves
-            .spend_kcal(day_min as f64, 1.0, b.extra_kcal_day);
+            .spend_kcal(day_min as f64, 1.0, b.besides_kcal_day(day_min as f64));
         let (n, meal) = (meals_due(p, day_min), crate::larder::meal_of(p));
         assert!(
             n >= 3 && f64::from(n) * meal >= need,

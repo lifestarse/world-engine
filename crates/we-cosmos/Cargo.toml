@@ -12,6 +12,7 @@ we-contracts = { workspace = true }
 we-astro = { workspace = true }
 we-sky = { workspace = true }
 we-planet = { workspace = true }
+we-body = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

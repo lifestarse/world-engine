@@ -120,6 +120,11 @@ fn stretch(
     if let Some(ms) = j.walk_ms {
         match we_acts::walk_met(ms) {
             Some(met) => {
+                // What he carries walks with him.
+                let load_kg = crate::gear::gear_kg(st, pid);
+                let body_kg = (st.people.get(pid).and_then(|p| p.body.as_ref()))
+                    .map_or(0.0, |b| b.needs.reserves.kg);
+                let met = we_body::locomotion::laden_met(met, body_kg, load_kg, ms);
                 let walked = (span as f64 * TRAVEL_DAY_SHARE).round() as i64;
                 if let Some(p) = st.people.get_mut(pid) {
                     p.ext.met_min += (met * 10.0 * walked as f64).round() as i64;

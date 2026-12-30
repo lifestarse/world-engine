@@ -1660,7 +1660,10 @@ pub fn draw(ledger: &mut HazardLedger, ctx: &SettlementCtx, day: WorldDay) -> Ve
             evening.snow_unseen_mm = None;
         } else {
             let temps: Vec<f64> = hours.rows.iter().map(|h| h.temp_c).collect();
-            let sun: Vec<f64> = hours.rows.iter().map(|h| h.sun_elevation_deg).collect();
+            let day = |h: &HazardHour| {
+                we_sky::light::day_elevation_deg(h.sun_elevation_deg, h.second_sun)
+            };
+            let sun: Vec<f64> = hours.rows.iter().map(day).collect();
             let p = house_fire_p_day(
                 ctx.tech,
                 &temps,

@@ -106,7 +106,8 @@ impl EngineWeather {
         }
         Ok(rows)
     }
-    /// \[NEW\] Sunlight of the weather hour `i` against the mean of the orbit, by the distance of the star at its middle.
+    /// \[NEW\] Sunlight of the weather hour `i` over the solar constant, by the distance of the star at its middle: that of the first
+    /// star of a pair, for the second stands in the hour itself (`HourWeather::second_sun`).
     pub fn flux_ratio_of_hour(&self, i: i64) -> f64 {
         we_sky::light::flux_ratio_at(
             &self.sky,

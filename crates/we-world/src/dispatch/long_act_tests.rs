@@ -577,8 +577,7 @@ fn what_a_land_act_took_from_the_plot_is_made_however_it_ends() {
         );
         let mut store = LandStore::default();
         let plot = store.plot(&TargetRef::Place(field));
-        (plot.crop, plot.tilled, plot.sown, plot.density, plot.ripe) =
-            (Some("wheat".to_string()), 1.0, 1.0, 1.0, true);
+        *plot = we_acts_material::land::Plot::standing("wheat", 1.0);
         let ripe = SimpleValue::of(&store).unwrap();
         let run = e.scenes.remove(&id).unwrap();
         // Reaping lasts one step and is done at once. Only a bare success, half as long again, runs

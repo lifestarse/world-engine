@@ -1,0 +1,151 @@
+{
+ "soil": {
+  "root_m": 1.0,
+  "kg_m3": 1300,
+  "hold_mm_m": 150,
+  "top_kg": 300,
+  "made_kg_y": 0.13,
+  "made_depth_kg": 650,
+  "rock_p_g_kg": 0.7,
+  "weather_y": 0.0005,
+  "held_a_day": 0.02,
+  "loosed_a_day": 0.0002,
+  "loosen_g_c_g_p": 100,
+  "erodes_kg_mm": 0.03,
+  "cover_k": 5
+ },
+ "water": {
+  "priestley_taylor": 1.26,
+  "gamma_pa_k": 66,
+  "latent_mj_kg": 2.45,
+  "albedo": 0.2,
+  "supply_mm_day": 12,
+  "pass_pow": 3,
+  "seep_mm_day": 15,
+  "spring_days": 60
+ },
+ "sun": {
+  "par": 0.5,
+  "g_c_mj": 0.8,
+  "k": 0.5,
+  "too_warm_c": 38,
+  "dead_warm_c": 48
+ },
+ "air": {
+  "rain_n_mg_l": 0.25,
+  "rain_p_mg_l": 0.02,
+  "fix_g_c_g_n": 8,
+  "free_n_moves": 0.2,
+  "free_p_moves": 0.002,
+  "gas_share": 0.02,
+  "gas_wet_day": 0.002,
+  "gas_wet_from": 0.8
+ },
+ "rot": {
+  "litter_y": 0.35,
+  "wood_y": 0.06,
+  "humus_y": 0.03,
+  "old_y": 0.001,
+  "to_air": 0.7,
+  "to_old": 0.015,
+  "humus_cn": 12,
+  "humus_cp": 150,
+  "dry_floor": 0.25,
+  "tilled_more": 0.5,
+  "litter_cover_c": 100
+ },
+ "fire": {
+  "c_to_air": 0.95,
+  "n_to_air": 0.9,
+  "live_wood": 0.1,
+  "dead_wood": 0.4,
+  "tree_dies": 0.95,
+  "bark_c": 5000,
+  "fuel_c": 120,
+  "wet": 0.15
+ },
+ "growth": {
+  "uptake_a_day": 0.3,
+  "root_half_c": 30,
+  "seed_root_c": 5,
+  "sprout_a_day": 0.07,
+  "sprout_to": 0.6,
+  "crown_first": 0.8,
+  "fall_days": 20,
+  "wilt_from": 0.7,
+  "wilt_days": 30,
+  "ripe_sheds_a_day": 0.01
+ },
+ "tissue": {
+  "c_dry": 0.45
+ },
+ "substances": {
+  "protein": [0.53, 0.16, 0],
+  "collagen": [0.5, 0.18, 0],
+  "fat": [0.77, 0, 0],
+  "starch": [0.44, 0, 0],
+  "dry_wood": [0.5, 0.0015, 0],
+  "char": [0.9, 0, 0],
+  "bone_mineral": [0, 0, 0.185]
+ },
+ "field": {
+  "soil_kg": 1000,
+  "mineral_p": 300,
+  "held_p": 150,
+  "free_p": 1.5,
+  "free_n": 2,
+  "litter_c": 100,
+  "litter_cn": 60,
+  "litter_cp": 500,
+  "humus_c": 1500,
+  "old_c": 2500,
+  "wet": 0.5,
+  "deep_mm": 30
+ },
+ "plants": {
+  "trees": {
+   "sla": 0.03, "full": 5, "high_c": 100, "gaps": 0.25,
+   "leaf": 0.2, "root": 0.12, "wood": 0.38, "keep": 0.3,
+   "leaf_cn": 25, "leaf_cp": 350, "root_cn": 45, "root_cp": 700, "wood_cn": 300, "wood_cp": 4000,
+   "leaf_days": 400, "root_days": 600, "wood_days": 25000,
+   "back": 0.6, "fall_c": 6, "cold_c": 4, "warm_c": 18,
+   "fix": 0.2, "drought_a_day": 0.01, "seed_c_y": 0.1,
+   "hang": 0.5, "young_c": 1000, "young_more": 10
+  },
+  "grass": {
+   "sla": 0.05, "full": 4, "high_c": 0,
+   "leaf": 0.4, "root": 0.4, "wood": 0, "keep": 0.2,
+   "leaf_cn": 25, "leaf_cp": 300, "root_cn": 50, "root_cp": 700, "wood_cn": 300, "wood_cp": 4000,
+   "leaf_days": 150, "root_days": 700, "wood_days": 25000,
+   "back": 0.5, "fall_c": 3, "cold_c": 2, "warm_c": 18,
+   "fix": 0.2, "drought_a_day": 0, "seed_c_y": 0.3
+  },
+  "grain": {
+   "sla": 0.025, "full": 5, "high_c": 0,
+   "leaf": 0.8, "root": 0.2, "wood": 0, "keep": 0,
+   "leaf_cn": 41, "leaf_cp": 225, "root_cn": 50, "root_cp": 500, "wood_cn": 300, "wood_cp": 4000,
+   "leaf_days": 100000, "root_days": 100000, "wood_days": 100000,
+   "back": 0, "fall_c": -60, "cold_c": 3, "warm_c": 18,
+   "fix": 0.05, "drought_a_day": 0, "seed_c_y": 0,
+   "harvest": 0.45, "harvest_n": 0.75, "harvest_p": 0.8
+  },
+  "pulse": {
+   "sla": 0.025, "full": 5, "high_c": 0,
+   "leaf": 0.85, "root": 0.15, "wood": 0, "keep": 0,
+   "leaf_cn": 18, "leaf_cp": 200, "root_cn": 25, "root_cp": 400, "wood_cn": 300, "wood_cp": 4000,
+   "leaf_days": 100000, "root_days": 100000, "wood_days": 100000,
+   "back": 0, "fall_c": -60, "cold_c": 3, "warm_c": 18,
+   "fix": 0.3, "drought_a_day": 0, "seed_c_y": 0,
+   "harvest": 0.45, "harvest_n": 0.75, "harvest_p": 0.8
+  },
+  "root": {
+   "sla": 0.02, "full": 5, "high_c": 0,
+   "leaf": 0.9, "root": 0.1, "wood": 0, "keep": 0,
+   "leaf_cn": 28, "leaf_cp": 200, "root_cn": 45, "root_cp": 500, "wood_cn": 300, "wood_cp": 4000,
+   "leaf_days": 100000, "root_days": 100000, "wood_days": 100000,
+   "back": 0, "fall_c": -60, "cold_c": 3, "warm_c": 18,
+   "fix": 0.01, "drought_a_day": 0, "seed_c_y": 0,
+   "harvest": 0.7, "harvest_n": 0.6, "harvest_p": 0.65
+  }
+ }
+}

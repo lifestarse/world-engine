@@ -14,6 +14,7 @@ use crate::state::{
     ControlKind, Maternity, Means, Origin, Person, PersonInit, Relation, WorldState,
 };
 use std::collections::BTreeSet;
+use we_body::book::Meal;
 use we_contracts::effect::WoundSpec;
 use we_contracts::error::ContractError;
 use we_contracts::genesis::TechTier;
@@ -40,6 +41,8 @@ pub const NURSING_DAYS: i64 = 330;
 const LABOUR_SHARE: f64 = 1.0 / 840.0;
 /// Share of her blood a mother loses at a birth \[unverified\]: up to 0.5 l is normal (WHO), of the 4.2 l of a woman.
 const BIRTH_BLOOD_SHARE: f64 = 0.12;
+/// First milk of a newborn, in days of its rest \[unverified\]: what holds it over until its first day is settled.
+const FIRST_MILK_DAYS: f64 = 1.0 / 3.0;
 /// Days between two looks for a partner.
 const SEEK_DAYS: i64 = 30;
 /// A ready single woman finds a partner at this rate per year, if there is one \[unverified\].
@@ -616,6 +619,7 @@ fn conceptions(
             continue;
         };
         let due = due_of(st, &kind, pid, at);
+        pass_to(st, or, pid, at);
         let Some(p) = st.people.get_mut(pid) else {
             continue;
         };
@@ -624,8 +628,9 @@ fn conceptions(
             conceived: at,
             due,
         });
+        let whole = days_of(&kind, GESTATION_DAYS).as_minutes_floor() as f64;
         if let Some(b) = p.body.as_mut() {
-            b.feeds_child(or.body.pregnancy_kcal_day);
+            b.conceives(whole, 0.0, &or.body);
         }
         out.push(SimEvent::Conceived {
             who: pid,
@@ -656,7 +661,6 @@ pub fn start_maternity(st: &mut WorldState, or: &WorldOracles, pid: PersonId, at
         return;
     };
     let kind = kind_or_human(or, p.core.species);
-    let kcal = &or.body;
     if !fertile(p, &kind, at) {
         return;
     }
@@ -688,7 +692,7 @@ pub fn start_maternity(st: &mut WorldState, or: &WorldOracles, pid: PersonId, at
         .map(|(child, born)| (child, born.saturating_add(days_of(&kind, NURSING_DAYS))))
         .filter(|(_, until)| *until > at);
     let state = if let Some((child, until)) = nursing {
-        Some((Maternity::Nursing { child, until }, kcal.lactation_kcal_day))
+        Some((Maternity::Nursing { child, until }, 0.0))
     } else {
         // The share of the time between two births that is a gestation.
         let f = births_per_year(tech, &kind);
@@ -698,21 +702,27 @@ pub fn start_maternity(st: &mut WorldState, or: &WorldOracles, pid: PersonId, at
             let conceived =
                 at.saturating_add(Span::minutes(-((u / f * MINUTES_PER_YEAR as f64) as i64)));
             let due = due_of(st, &kind, pid, conceived);
+            let gone = at.since(conceived).as_minutes_floor() as f64;
             (
                 Maternity::Pregnant {
                     father,
                     conceived,
                     due,
                 },
-                kcal.pregnancy_kcal_day,
+                gone,
             )
         })
     };
-    if let (Some((m, extra)), Some(p)) = (state, st.people.get_mut(pid)) {
-        p.ext.maternity = Some(m);
+    if let (Some((m, gone)), Some(p)) = (state, st.people.get_mut(pid)) {
         if let Some(b) = p.body.as_mut() {
-            b.feeds_child(extra);
+            if matches!(m, Maternity::Nursing { .. }) {
+                b.nurses(&or.body);
+            } else {
+                let whole = days_of(&kind, GESTATION_DAYS).as_minutes_floor() as f64;
+                b.conceives(whole, gone, &or.body);
+            }
         }
+        p.ext.maternity = Some(m);
     }
 }
 
@@ -741,9 +751,58 @@ fn end_nursing(st: &mut WorldState, at: Instant, ids: &[PersonId]) {
             p.ext.maternity = None;
         }
         if let Some(b) = p.body.as_mut() {
-            b.extra_kcal_day = 0.0;
+            b.weans();
         }
     }
+}
+
+/// \[NEW\] The body of who lives no day of his own at a Statistical site stands where it was last asked for: it comes to
+/// `at` before a child begins or ends in it.
+fn pass_to(st: &mut WorldState, or: &WorldOracles, who: PersonId, at: Instant) {
+    let rests = st.people.get(who).is_some_and(|p| {
+        (st.sites.get(p.core.site)).is_some_and(|s| s.lod == Lod::Statistical)
+            && p.scene_held.is_none()
+            && !crate::daily::lives_day(p, or)
+    });
+    if rests {
+        crate::daily::rest_person(st, who, at);
+    }
+}
+
+/// \[NEW\] The mother whose milk a child drinks: she nurses it, lives and is with it, and no scene has her body.
+pub(crate) fn nurse_of(st: &WorldState, child: PersonId) -> Option<PersonId> {
+    let c = st.people.get(child)?;
+    let mother = c.core.mother?;
+    let m = st.people.get(mother)?;
+    let hers = matches!(m.ext.maternity, Some(Maternity::Nursing { child: x, .. }) if x == child);
+    (hers
+        && m.core.alive
+        && m.scene_held.is_none()
+        && m.is_at(c.core.site)
+        && m.on_road() == c.on_road())
+    .then_some(mother)
+}
+
+/// \[NEW\] The milk a child gets of the so many kcal it wants: what its mother has in her breast.
+pub(crate) fn suckle(st: &mut WorldState, child: PersonId, kcal: f64) -> Meal {
+    nurse_of(st, child)
+        .and_then(|m| st.people.get_mut(m)?.body.as_mut())
+        .map_or_else(Meal::default, |b| b.needs.reserves.give_milk(kcal))
+}
+
+/// \[NEW\] `suckle` over minutes nobody looked at: the milk, kcal, and what its mother ate for it.
+pub(crate) fn suckled(
+    st: &mut WorldState,
+    child: PersonId,
+    kcal: f64,
+    minutes: f64,
+) -> (f64, f64) {
+    nurse_of(st, child)
+        .and_then(|m| st.people.get_mut(m)?.body.as_mut())
+        .map_or((0.0, 0.0), |b| {
+            let (milk, ate) = b.needs.reserves.milk_passed(kcal, minutes);
+            (milk.kcal, ate)
+        })
 }
 
 /// \[NEW\] When her labour begins, or in labour when her child comes; None = neither is before her. In a scene she bears
@@ -912,6 +971,8 @@ fn birth(
         .is_some_and(|s| s.lod != Lod::Statistical);
     if lived {
         out.extend(crate::daily::catch_up_person(st, or, mother, t));
+    } else {
+        pass_to(st, or, mother, t);
     }
     // She may have died of her wounds on the way to it.
     let Some(m) = st.people.get(mother).filter(|m| m.core.alive) else {
@@ -974,7 +1035,7 @@ fn birth(
             if let Some(p) = st.people.get_mut(mother) {
                 p.ext.maternity = None;
                 if let Some(b) = p.body.as_mut() {
-                    b.extra_kcal_day = 0.0;
+                    b.weans();
                 }
             }
             return out;
@@ -1045,16 +1106,27 @@ fn delivery(
     from: Instant,
 ) -> Vec<SimEvent> {
     let mut out = Vec::new();
+    // Her matter: the child is what she built, and she makes its first milk.
+    let hungry = (st.people.get(child).and_then(|c| c.body.as_ref()))
+        .map_or(0.0, |b| b.needs.reserves.bmr() * FIRST_MILK_DAYS);
+    let born = (st.people.get_mut(mother).and_then(|p| p.body.as_mut())).and_then(|b| {
+        let born = b.bears(&or.body)?;
+        Some((born, b.needs.reserves.first_milk(hungry)))
+    });
+    if let (Some((born, milk)), Some(b)) = (
+        born,
+        st.people.get_mut(child).and_then(|c| c.body.as_mut()),
+    ) {
+        b.born_of(born);
+        b.eat_meal(milk);
+    }
     if let Some(p) = st.people.get_mut(mother) {
         p.ext.maternity = Some(Maternity::Nursing {
             child,
             until: at.saturating_add(days_of(kind, NURSING_DAYS)),
         });
         if let Some(b) = p.body.as_mut() {
-            b.feeds_child(or.body.lactation_kcal_day);
-            let lost = BIRTH_BLOOD_SHARE * b.blood_volume_l();
-            b.blood.lost_l += lost;
-            b.blood.rbc_lost_l += lost;
+            b.bleeds_out(BIRTH_BLOOD_SHARE * b.blood_volume_l());
             let wound = WoundSpec {
                 id: None,
                 part: Some(BodyPart::Abdomen),

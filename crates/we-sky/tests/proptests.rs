@@ -187,6 +187,7 @@ fn random_moon_systems_with_a_fundy_bay_stay_bounded() {
         // Python `spec(moons=..., rotation_h=...)`: Earth-sized planet at 1 AU, obliquity 23, lock off.
         let s = SystemSpec {
             star: StarSpec { mass_sun: Some(1.0), ..StarSpec::default() },
+            companion: None,
             planet: PlanetSpec {
                 mass_earth: Some(1.0),
                 radius_earth: Some(1.0),

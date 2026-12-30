@@ -234,6 +234,8 @@ impl PlanetCosmos for ToyCosmos {
             growth_kg_yr: if life { 1.05e14 } else { 0.0 },
             land_growth_kg_yr: if life { 5.6e13 } else { 0.0 },
             biosphere_from: life.then_some(CosmicYear(1.0e9)),
+            movers_from: life.then_some(CosmicYear(3.4e9)),
+            green_land_from: life.then_some(CosmicYear(3.5e9)),
             minds_from: life.then_some(CosmicYear(4.0e9)),
             life_until: life.then_some(CosmicYear(5.5e9)),
             fingerprint: card.fingerprint,

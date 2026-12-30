@@ -234,9 +234,13 @@ pub fn need_kcal_year(web: &Web, r: &AnimalRow, kg: f64, t_c: f64) -> f64 {
     if r.warm {
         return warm;
     }
+    warm * web.cold_need * cold_pace(web, t_c)
+}
+
+/// \[NEW\] How fast cold blood burns in this warmth against the warmth of warm blood.
+pub fn cold_pace(web: &Web, t_c: f64) -> f64 {
     let t_k = t_c.max(web.cold_least_c) + 273.15;
-    warm * web.cold_need
-        * math::exp(web.cold_ev / BOLTZMANN_EV_K * (1.0 / WARM_BLOOD_K - 1.0 / t_k))
+    math::exp(web.cold_ev / BOLTZMANN_EV_K * (1.0 / WARM_BLOOD_K - 1.0 / t_k))
 }
 
 /// \[NEW\] New grown ones of a year for each that lives: the flesh a kind makes beside what it burns

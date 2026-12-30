@@ -1,6 +1,6 @@
 //! we-body and what it is fed: a body gains what it eats, less what it spends, and drinks what it holds.
 use we_body::body::{Body, BodyAction, StepCtx};
-use we_body::needs::{Reserves, StepLosses, FAT_KCAL_PER_KG, LEAN_KCAL_PER_KG};
+use we_body::needs::{Reserves, StepLosses};
 use we_body::params::BodyParams;
 use we_body::profile::{make_profile, Occupation, PopulationParams};
 use we_body::types::BodyEventKind;
@@ -14,7 +14,7 @@ use we_invariants::{below_zero, none, Dice};
 /// All energy a body holds, kcal: in the gut, in the store, in fat and in lean tissue. A store below zero is tissue
 /// that has already been burned.
 pub fn energy(r: &Reserves) -> f64 {
-    r.gut_kcal + r.store_kcal.max(0.0) + FAT_KCAL_PER_KG * r.fat_kg + LEAN_KCAL_PER_KG * r.lean_kg
+    r.kcal()
 }
 
 #[test]
@@ -74,6 +74,8 @@ fn a_body_holds_the_water_it_drinks() {
             sweat_ml: d.real(0.0, 15.0),
             ..StepLosses::default()
         };
+        // Fed: the water of burnt tissue is not in play.
+        r.store_kcal = 500.0;
         let out = r.ml_per_min() * 10.0 + loss.sweat_ml;
         let (def, gut) = (r.water_def_ml, r.gut_ml);
         r.step(10.0, &loss, 1440.0, &p);

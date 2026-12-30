@@ -643,11 +643,10 @@ fn failure_takes_time_but_no_progress_and_harm_wounds() {
 fn reap_rye_yields_sheaves_with_grain_then_thresh() {
     let mut store = LandStore::default();
     let p = store.plot(&place());
-    p.crop = Some("rye".into());
-    p.sown = 1.0;
-    p.ripe = true;
-    p.density = 1.0;
-    p.area_m2 = 100.0;
+    *p = Plot {
+        area_m2: 100.0,
+        ..Plot::standing("rye", 1.0)
+    };
     let mut f = facts();
     f.held.push(item(1, "sickle", 0.4));
     let r = step(
@@ -844,19 +843,22 @@ fn crop_ripens_by_heat_and_not_when_cold() {
         crop: Some("turnip".into()),
         sown: 1.0,
         density: 1.0,
-        moisture: 0.6,
         ..Plot::default()
     };
     let warm = DayWeather {
         t_c: 18.0,
         rain_mm: 2.0,
         snow: SnowPack::default(),
+        sun_mj_m2: 15.0,
+        sky_mj_m2: -4.0,
         density: BTreeMap::new(),
     };
     let cold = DayWeather {
         t_c: 3.0,
         rain_mm: 2.0,
         snow: SnowPack::default(),
+        sun_mj_m2: 15.0,
+        sky_mj_m2: -4.0,
         density: BTreeMap::new(),
     };
     let mut p = base.clone();
@@ -1015,18 +1017,11 @@ fn ripe_wheat() -> LandStore {
         last_day: Some(5),
         ..LandStore::default()
     };
-    let gdd = data().crops.crops["wheat"].gdd;
     store.plots.insert(
         place(),
         Plot {
             area_m2: 100.0,
-            tilled: 1.0,
-            crop: Some("wheat".into()),
-            sown: 1.0,
-            density: 1.0,
-            gdd,
-            ripe: true,
-            ..Plot::default()
+            ..Plot::standing("wheat", 1.0)
         },
     );
     store
@@ -1594,5 +1589,71 @@ fn an_item_saved_without_the_broken_flag_is_whole() {
     assert_eq!(
         serde_json::from_value::<LaItem>(v).unwrap(),
         item(1, "spade", 2.0)
+    );
+}
+
+/// Years of a patch with nobody on it, reaped, dunged and burnt: every stock is what its ends gave.
+#[test]
+fn the_ground_neither_makes_nor_loses_anything() {
+    let mut g = Ground::bare(1000.0);
+    let wheat = &data().crops.crops["wheat"];
+    for n in 0..10 * 365_i64 {
+        let warm = 10.0 - 12.0 * we_core::math::cos(n as f64 * std::f64::consts::TAU / 365.0);
+        let day = GroundDay {
+            t_c: warm,
+            rain_mm: if n % 5 == 0 { 11.0 } else { 0.0 },
+            sun_mj_m2: 6.0 + 0.6 * warm,
+            sky_mj_m2: -4.0,
+            tilled: 0.5,
+        };
+        let crop = (n > 5 * 365).then_some(Standing {
+            crop: wheat,
+            ripe: false,
+        });
+        g.day(&day, crop);
+        match n {
+            1000 => g.burn(false),
+            1100 => g.lay(
+                Matter::in_things([("protein", 0.1), ("dry_wood", 0.4), ("bone_mineral", 0.02)]),
+                false,
+            ),
+            1200 => g.pour(500.0),
+            1826 => g.sow(wheat, wheat.seed_kg_m2, 0.8),
+            2000 => assert!(g.reap(wheat, 0.5, true) > 0.0),
+            2010 => assert!(g.reap(wheat, 1.0, false) > 0.0),
+            _ => {}
+        }
+        let x = g.gap();
+        let off = [x.water_mm, x.soil_kg, x.matter.c, x.matter.n, x.matter.p];
+        assert!(off.iter().all(|v| v.abs() < 1e-6), "day {n}: {off:?}");
+        let s = g.stock();
+        let least = [
+            s.water_mm, g.water_mm, g.free_n, g.free_p, g.held_p, g.litter.n, g.humus.c,
+        ];
+        assert!(least.iter().all(|v| *v >= -1e-9), "day {n}: {least:?}");
+    }
+    assert!(
+        g.humus.c > 0.0 && g.grass.sum().c > 0.0,
+        "life came by itself"
+    );
+}
+
+/// A field that is reaped each year gives less in time; what it gave is what it lost.
+#[test]
+fn a_harvest_takes_out_of_the_ground_what_is_in_it() {
+    let wheat = &data().crops.crops["wheat"];
+    let mut p = Plot::standing("wheat", 1.0);
+    let before = p.ground.stock().matter;
+    let kg = p.cut_m2(p.area_m2, true) / p.area_m2;
+    assert!((kg - wheat.yield_kg_m2).abs() < 1e-9, "{kg}");
+    let after = p.ground.stock().matter;
+    let mut taken = wheat.fruit(kg);
+    taken.add(wheat.straw_with(kg));
+    assert!((before.n - after.n - taken.n).abs() < 1e-9);
+    // 900 kg of wheat a hectare hold some 17 kg of nitrogen and 3 kg of phosphorus.
+    let fruit = wheat.fruit(kg);
+    assert!(
+        (1.4..2.0).contains(&fruit.n) && (0.2..0.4).contains(&fruit.p),
+        "{fruit:?}"
     );
 }

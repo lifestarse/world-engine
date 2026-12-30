@@ -1,31 +1,20 @@
 //! Life window of a planet from its far card (s02 3.8; Python sim/cosmos/habitat.py): when the
 //! planet was born, when its biosphere and minds start and when life ends. No surface needed.
 
+use crate::address;
+use crate::life::{epoch_of, lot_at, star_light, Ground, Tree, BIO_EPOCH_YEARS};
+use crate::service::spectral_name;
 use serde::{Deserialize, Serialize};
 use we_core::id::WorldSeed;
 use we_core::math;
-use we_core::rng::{Domain, Stream};
 use we_core::time::TIMELINE_END_YEARS;
-use we_planet::dawn::EARTH_GROWTH_KG;
 use we_planet::{FarCard, Gas, Step};
-
-/// Luck of the tries that lead from moving bodies to minds.
-pub const MINDS_START_DOMAIN: Domain = Domain("cosmos.habitat.minds_start");
 
 pub const GYR: f64 = 1.0e9;
 /// Liquid-water limit in flux_earth units (the same as the planet atmosphere model).
 pub const RUNAWAY_FLUX: f64 = 1.107;
-/// \[A\] From the first bodies that move by themselves to minds with the food and the air of the Earth, Gyr: there it took
-/// 0.6. A brain is dear, so it is found by trying, and it takes so many born kinds of moving bodies.
-const MINDS_GYR: f64 = 0.6;
-/// \[A\] Steps on that way, each a try of its own with a mean of one: a head, limbs, warm blood or its like, free hands.
-const MIND_STEPS: u32 = 4;
-/// \[A\] The luckiest way a charted world is looked for with, against the mean: one world in fifty has it.
-const LUCKIEST: f64 = 0.25;
-/// Oxygen of the Earth, bar: bodies that run and think burn as much as they can breathe, up to this.
-const FULL_BREATH_BAR: f64 = 0.21;
-/// Minds of a charted world appear this long before its snapshot, Gyr (300 000 years).
-pub const FIRST_MINDS_BEFORE_GYR: f64 = 3.0e-4;
+/// The humans of the Earth, the one people that is given and not grown, are so old at its snapshot, Gyr (300 000 years).
+const HUMANS_GYR: f64 = 3.0e-4;
 
 /// The life window; all values are timeline years.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -35,6 +24,10 @@ pub struct LifeSpan {
     /// The year the physical card corresponds to (born + star age).
     pub snapshot: f64,
     pub biosphere_from: Option<f64>,
+    /// The first bodies that move by themselves, and the first life that covers the land.
+    pub movers_from: Option<f64>,
+    pub green_land_from: Option<f64>,
+    /// The first kind that thinks, of all up to the snapshot.
     pub minds_from: Option<f64>,
     pub life_until: Option<f64>,
 }
@@ -92,16 +85,39 @@ pub struct HabitatOptions {
     pub exact_until: bool,
 }
 
-/// \[NEW\] How fast moving bodies try new ways against those of the Earth. Food pays for them: as much more life grows, so
-/// many more bodies are born; and in thin oxygen fewer of them can feed a brain.
-fn minds_pace(far: &FarCard) -> f64 {
-    let a = &far.atmosphere;
-    a.dawn.growth_kg_yr / EARTH_GROWTH_KG * (a.partial(Gas::O2) / FULL_BREATH_BAR).clamp(0.0, 1.0)
+/// \[NEW\] Where the minds of a planet come from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Minds {
+    /// The Earth preset: its history gave the humans.
+    Given,
+    /// Out of the tree of the life of this try ([`crate::life::lot_at`]).
+    Grown { draw: u32 },
 }
 
-/// \[NEW\] The shortest time from the first moving bodies to minds on a planet, Gyr; without food or oxygen it is endless.
-pub fn minds_least_gyr(far: &FarCard) -> f64 {
-    MINDS_GYR * LUCKIEST / minds_pace(far)
+/// \[NEW\] What the planet of a far card gives to moving bodies; None = nothing ever moved there. The conditions of the same
+/// planet give the same ([`Ground::of`]).
+pub fn ground_of(
+    seed: WorldSeed,
+    path: &[u64; 5],
+    draw: u32,
+    far: &FarCard,
+    born: f64,
+) -> Option<Ground> {
+    let a = &far.atmosphere;
+    let at = |s: Step| a.dawn.at(s).map(|gyr| epoch_of(born + gyr * GYR));
+    Some(Ground {
+        seed,
+        lot: lot_at(seed, address::path_to_i64(*path), draw),
+        gravity_g: far.body.gravity_g,
+        t_c: a.t_surface_k - 273.15,
+        o2_bar: a.partial(Gas::O2).min(a.pressure_bar),
+        air_kg_m3: a.pressure_bar * 1.0e5 / (a.gas_constant() * a.t_surface_k),
+        light: star_light(spectral_name(far.star.spectral_class)).light(),
+        in_water_kg: a.dawn.growth_kg_yr - a.dawn.land_growth_kg_yr,
+        on_land_kg: a.dawn.land_growth_kg_yr,
+        movers: at(Step::Movers)?,
+        green: at(Step::LandCover),
+    })
 }
 
 /// The life window of a planet with the default (Python) options.
@@ -110,31 +126,49 @@ pub fn life_span(
     path: &[u64; 5],
     far: &FarCard,
     born: f64,
-    charted: bool,
+    minds: Minds,
 ) -> LifeSpan {
-    life_span_with(seed, path, far, born, charted, HabitatOptions::default())
+    life_span_with(seed, path, far, born, minds, HabitatOptions::default())
 }
 
 /// The life window of a planet. `born` is the birth year of its system. Life begins when the history of the planet
-/// ([`we_planet::Dawn`]) says so; minds need bodies that move by themselves, the
-/// food for them, and time after them; chance is only how lucky the tries were. `charted` marks a genesis world: it was looked for because its minds are 300 000 years old at the
-/// snapshot, if its bodies are old enough for minds at all.
+/// ([`we_planet::Dawn`]) says so; minds are there from the first epoch in which a kind of its tree thinks, and never where
+/// none does. The tree is grown up to the snapshot: what comes later nobody has seen.
 pub fn life_span_with(
     seed: WorldSeed,
     path: &[u64; 5],
     far: &FarCard,
     born: f64,
-    charted: bool,
+    minds: Minds,
     opts: HabitatOptions,
 ) -> LifeSpan {
-    let age = far.star.age_gyr;
-    let snapshot = born + age * GYR;
+    let snapshot = born + far.star.age_gyr * GYR;
+    let first = match minds {
+        Minds::Given => Some(snapshot - HUMANS_GYR * GYR),
+        Minds::Grown { draw } => ground_of(seed, path, draw, far, born)
+            .and_then(|g| first_minds(&Tree::grown(g, epoch_of(snapshot)), snapshot)),
+    };
+    window(far, born, first, opts)
+}
+
+/// The year of the first minds of a tree up to a year.
+pub fn first_minds(tree: &Tree, year: f64) -> Option<f64> {
+    let first = tree.first_minds(epoch_of(year))?;
+    Some(first as f64 * BIO_EPOCH_YEARS)
+}
+
+/// The life window of a planet whose first minds are known.
+pub fn window(far: &FarCard, born: f64, minds_from: Option<f64>, opts: HabitatOptions) -> LifeSpan {
+    let snapshot = born + far.star.age_gyr * GYR;
     let dawn = &far.atmosphere.dawn;
-    let Some(bio) = dawn.at(Step::Cells) else {
+    let at = |s: Step| dawn.at(s).map(|gyr| born + gyr * GYR);
+    let Some(bio) = at(Step::Cells) else {
         return LifeSpan {
             born,
             snapshot,
             biosphere_from: None,
+            movers_from: None,
+            green_land_from: None,
             minds_from: None,
             life_until: None,
         };
@@ -144,26 +178,14 @@ pub fn life_span_with(
     } else {
         habitable_until_gyr(far)
     };
-    let until = TIMELINE_END_YEARS.min(born + hab * GYR);
-    let minds = dawn.at(Step::Movers).and_then(|movers| {
-        if charted {
-            let minds = age - FIRST_MINDS_BEFORE_GYR;
-            (minds >= movers + minds_least_gyr(far)).then_some(minds)
-        } else {
-            let u = Stream::root(seed).domain(MINDS_START_DOMAIN).sub(path);
-            let tries: f64 = (0..MIND_STEPS).map(|i| -math::ln(u.unit_open(i))).sum();
-            let luck = tries / f64::from(MIND_STEPS);
-            Some(movers + MINDS_GYR * luck / minds_pace(far))
-        }
-    });
-    // Minds that would come after the end of the water never come.
-    let minds = minds.filter(|m| born + m * GYR < until);
     LifeSpan {
         born,
         snapshot,
-        biosphere_from: Some(born + bio * GYR),
-        minds_from: minds.map(|m| born + m * GYR),
-        life_until: Some(until),
+        biosphere_from: Some(bio),
+        movers_from: at(Step::Movers),
+        green_land_from: at(Step::LandCover),
+        minds_from,
+        life_until: Some(TIMELINE_END_YEARS.min(born + hab * GYR)),
     }
 }
 
@@ -175,7 +197,13 @@ mod tests {
     #[test]
     fn earth_window() {
         let far = describe(7, 1, &PlanetOverrides::earth()).unwrap();
-        let w = life_span(WorldSeed(7), &[1, 2, 3, 4, 0], &far, 13.8e9 - 4.57e9, true);
+        let w = life_span(
+            WorldSeed(7),
+            &[1, 2, 3, 4, 0],
+            &far,
+            13.8e9 - 4.57e9,
+            Minds::Given,
+        );
         assert!((w.born - 9.23e9).abs() < 1.0 && (w.snapshot - 13.8e9).abs() < 1.0);
         assert!((w.biosphere_from.unwrap() - 9.83e9).abs() < 1.0);
         assert!((w.minds_from.unwrap() - 13.7997e9).abs() < 1.0);
@@ -196,7 +224,7 @@ mod tests {
             },
         )
         .unwrap();
-        let w = life_span(WorldSeed(7), &[0; 5], &far, 5.0e9, false);
+        let w = life_span(WorldSeed(7), &[0; 5], &far, 5.0e9, Minds::Grown { draw: 0 });
         assert_eq!(
             (w.biosphere_from, w.minds_from, w.life_until),
             (None, None, None)

@@ -12,6 +12,10 @@ pub struct DayWeather {
     pub rain_mm: f64,
     /// The snow lying at the end of the day.
     pub snow: SnowPack,
+    /// Sunlight on the ground through the day, MJ/m2.
+    pub sun_mj_m2: f64,
+    /// Heat the ground gets from the sky less what it gives to it, MJ/m2.
+    pub sky_mj_m2: f64,
     /// Species class -> how thick it stands before what was taken, and how it fills a gap.
     pub density: BTreeMap<String, WildStock>,
 }
@@ -94,38 +98,40 @@ pub fn decay(store: &mut LandStore, now_h: f64) {
     store.traces.retain(|_, v| !v.is_empty());
 }
 
-/// grow_plot for one day.
+/// grow_plot for one day: the ground and all that grows on it, then the age of the crop.
 pub fn grow_plot(p: &mut Plot, w: &DayWeather) {
-    let d = data();
-    let wr = &d.crops.water;
     p.snow = w.snow;
-    p.moisture = (p.moisture + w.rain_mm * wr.rain_per_mm
-        - (w.t_c - wr.base_c).max(0.0) * wr.loss_per_c_day)
-        .clamp(0.0, 1.0);
-    let Some(crop) = p.crop.as_ref().and_then(|c| d.crops.crops.get(c)) else {
-        p.tilled = (p.tilled - d.crops.soil.revert_per_day).max(0.0);
+    let crop = p.crop_row().filter(|_| p.sown > 0.0);
+    let day = GroundDay {
+        t_c: w.t_c,
+        rain_mm: w.rain_mm,
+        // Under snow nothing sees the sun.
+        sun_mj_m2: if w.snow.swe_mm > 0.0 {
+            0.0
+        } else {
+            w.sun_mj_m2
+        },
+        sky_mj_m2: w.sky_mj_m2,
+        tilled: p.tilled,
+    };
+    let ripe = p.ripe;
+    p.ground.day(&day, crop.map(|crop| Standing { crop, ripe }));
+    let Some(crop) = crop else {
+        p.tilled = (p.tilled - data().crops.soil.revert_per_day).max(0.0);
         return;
     };
-    if w.t_c > d.crops.weeds.base_c {
-        p.weeds = (p.weeds + d.crops.weeds.per_day).min(1.0);
+    if w.t_c < crop.frost_c && !p.ripe {
+        p.lose_crop(0.5);
     }
-    if w.t_c < crop.frost_c && p.sown > 0.0 && !p.ripe {
-        p.loss = (p.loss + 0.5).min(1.0);
-    }
-    let dry = p.moisture < wr.dry;
-    p.gdd += (w.t_c - crop.base_c).max(0.0) * if dry { 0.4 } else { 1.0 };
-    if dry {
-        p.loss = (p.loss + 0.01).min(1.0);
-    }
-    if p.gdd >= crop.gdd && p.sown > 0.0 {
-        p.ripe = true;
-    }
+    p.gdd += (w.t_c - crop.base_c).max(0.0);
+    p.ripe |= p.gdd >= crop.gdd;
     p.watered = false;
 }
 
 /// \[NEW\] The seconds the hands of a plot worked on it, spent on what it needs: reaping and threshing with sickle and
 /// flail, else weeding, else hoeing and sowing `sow` (None = nothing would ripen now, or the ground is frozen). Gives the
-/// grain brought in, kg; the seed of the next crop is kept back from it, so sowing takes nothing out of a store.
+/// grain brought in, kg. The seed of the next crop is kept back from it, and only what was kept (`Plot::seed_kg`) is
+/// sown. Straw and chaff stay on the field.
 pub fn work_plot(p: &mut Plot, seconds: f64, sow: Option<&str>, day: i64) -> f64 {
     /// Fewer weeds than this nobody goes out for \[unverified\].
     const WEEDS_MIN: f64 = 0.2;
@@ -137,37 +143,45 @@ pub fn work_plot(p: &mut Plot, seconds: f64, sow: Option<&str>, day: i64) -> f64
     };
     let area = p.area_m2.max(1.0);
     let (mut left, mut grain) = (seconds.max(0.0), 0.0);
-    let standing = p.crop.as_ref().and_then(|c| d.crops.crops.get(c));
-    if let Some(crop) = standing.filter(|_| p.ripe) {
-        let per_m2 = p.yield_kg_m2();
-        let s_m2 = s_per_unit("reap", "sickle") + per_m2 * s_per_unit("thresh", "flail");
-        let m2 = (left / s_m2).min((p.sown * area - p.cut).max(0.0));
-        p.cut += m2;
+    if let (Some(crop), Some(id)) = (p.crop_row().filter(|_| p.ripe), p.crop.clone()) {
+        let s_m2 = s_per_unit("reap", "sickle") + p.yield_kg_m2() * s_per_unit("thresh", "flail");
+        let m2 = (left / s_m2).min(p.uncut_m2());
         left -= m2 * s_m2;
-        grain = m2 * (per_m2 - crop.seed_kg_m2).max(0.0);
-        if p.cut >= p.sown * area - 1e-9 {
-            p.clear_crop();
-            p.tilled *= 0.3;
-        }
+        grain = p.cut_m2(m2, false);
+        let kept = p.seed_kg.entry(id).or_insert(0.0);
+        let back = (crop.seed_kg_m2 * area - *kept).clamp(0.0, grain);
+        *kept += back;
+        grain -= back;
     }
     if p.crop.is_some() {
-        if !p.ripe && p.weeds > WEEDS_MIN {
-            let m2 = (left / s_per_unit("weed", "weed_tool")).min(p.weeds * area);
-            p.weeds = (p.weeds - m2 / area).max(0.0);
+        let weeds = p.weeds();
+        if !p.ripe && weeds > WEEDS_MIN {
+            p.weed_m2((left / s_per_unit("weed", "weed_tool")).min(weeds * area));
         }
         return grain;
     }
-    let Some((id, _)) = sow.and_then(|c| d.crops.crops.get_key_value(c)) else {
+    let Some((id, crop)) = sow.and_then(|c| d.crops.crops.get_key_value(c)) else {
         return grain;
     };
+    let has = p.seed_kg.get(id).copied().unwrap_or(0.0);
+    if has <= 0.0 {
+        return grain;
+    }
     let s_m2 = s_per_unit("plow", "hoe");
     let m2 = (left / s_m2).min((1.0 - p.tilled).max(0.0) * area);
-    p.tilled = (p.tilled + m2 / area).min(1.0);
-    p.weeds = (p.weeds - m2 / area).max(0.0);
+    p.till_m2(m2);
     left -= m2 * s_m2;
     if p.tilled >= 1.0 - 1e-6 && left >= area * s_per_unit("sow", "hands") {
+        // Too little seed is sown thin.
+        let kg = has.min(crop.seed_kg_m2 * area);
+        p.seed_kg.remove(id);
+        if has > kg {
+            p.seed_kg.insert(id.clone(), has - kg);
+        }
+        p.ground.sow(crop, kg / area, 1.0);
         p.crop = Some(id.clone());
-        (p.sown, p.density, p.sown_day) = (1.0, 1.0, Some(day));
+        (p.sown, p.sown_day) = (1.0, Some(day));
+        p.density = kg / (crop.seed_kg_m2 * area);
     }
     grain
 }
@@ -335,18 +349,23 @@ pub(super) fn settle_strikes(store: &mut LandStore, upto: i64) {
 }
 
 fn strike_plot(p: &mut Plot, harm: &GroundHarm) {
-    let d = data();
-    let crop = p.crop.as_ref().and_then(|c| d.crops.crops.get(c));
+    let crop = p.crop_row();
     match harm {
-        // A ripe root lies in the ground under the fire; everything else is gone.
-        GroundHarm::Burnt if p.ripe && crop.is_some_and(|c| c.kind == "root") => {}
-        GroundHarm::Burnt => p.clear_crop(),
+        GroundHarm::Burnt => {
+            // A ripe root lies in the ground under the fire; everything else is gone.
+            let roots = p.ripe && crop.is_some_and(|c| c.kind == "root");
+            p.ground.burn(roots);
+            if !roots {
+                p.clear_crop();
+            }
+        }
         GroundHarm::Buried => {
             p.clear_crop();
+            p.ground.pull(1.0);
             p.tilled = 0.0;
         }
         GroundHarm::Flooded { depth_m } => {
-            p.moisture = 1.0;
+            p.ground.drown();
             let Some(c) = crop else { return };
             // The plant stands as high as it has grown.
             let height = c.height_m * (p.gdd / c.gdd.max(1e-9)).clamp(0.0, 1.0);
@@ -355,7 +374,7 @@ fn strike_plot(p: &mut Plot, harm: &GroundHarm) {
             } else {
                 1.0
             };
-            p.loss = 1.0 - (1.0 - p.loss) * (1.0 - under * d.crops.flood.loss_per_day);
+            p.lose_crop(under * data().crops.flood.loss_per_day);
             if p.loss >= 1.0 - 1e-9 {
                 p.clear_crop();
             }
@@ -521,6 +540,8 @@ mod tests {
             t_c: 30.0,
             rain_mm: 10.0,
             snow: SnowPack::default(),
+            sun_mj_m2: 15.0,
+            sky_mj_m2: -4.0,
             density: BTreeMap::from([(
                 "rodent".to_string(),
                 WildStock {
@@ -629,19 +650,8 @@ mod tests {
             last_day: Some(5),
             ..LandStore::default()
         };
-        let ripe = gdd >= data().crops.crops[crop].gdd;
-        s.plots.insert(
-            at(3),
-            Plot {
-                tilled: 1.0,
-                crop: Some(crop.into()),
-                sown: 1.0,
-                density: 1.0,
-                gdd,
-                ripe,
-                ..Plot::default()
-            },
-        );
+        let grown = gdd / data().crops.crops[crop].gdd;
+        s.plots.insert(at(3), Plot::standing(crop, grown));
         s
     }
 
@@ -663,7 +673,7 @@ mod tests {
         let mut s = field("wheat", 1250.0);
         s.strike(deep(2.0));
         assert!((loss(&s) - 0.30).abs() < 1e-9, "{}", loss(&s));
-        assert_eq!(s.plots[&at(3)].moisture, 1.0);
+        assert_eq!(s.plots[&at(3)].moisture(), 1.0);
         s.strike(deep(2.0));
         assert!((loss(&s) - 0.51).abs() < 1e-9, "{}", loss(&s));
         // Half of a full-grown plant stands in the water; a half-grown one is wholly under it.
@@ -696,7 +706,9 @@ mod tests {
         let mut roots = field("turnip", 650.0);
         let before = roots.clone();
         roots.strike(strike(5, GroundHarm::Burnt));
-        assert_eq!(roots, before, "a ripe root lies in the ground");
+        let (p, was) = (&roots.plots[&at(3)], &before.plots[&at(3)]);
+        assert_eq!(p.crop, was.crop, "a ripe root lies in the ground");
+        assert_eq!(p.yield_kg_m2(), was.yield_kg_m2());
         roots.strike(strike(5, GroundHarm::Buried));
         assert_eq!(
             (
@@ -761,7 +773,7 @@ mod tests {
                     owner: None,
                 },
             );
-            s.lose_from_lot(1, sheaves_lost(&harm));
+            s.lose_from_lot(1, sheaves_lost(&harm), &harm);
             assert_eq!(
                 s.lots.get(&1).map(|l| l.grain_kg),
                 (want < 1.0).then_some(10.0 * (1.0 - want))

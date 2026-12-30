@@ -875,9 +875,6 @@ fn starts_a_course(e: &Effect) -> Option<PersonId> {
     }
 }
 
-/// \[NEW\] Water a meal brings with its energy, ml per kcal: the portion row, 0.4 kg, 700 kcal, 60 % water.
-pub const MEAL_WATER_ML_PER_KCAL: f64 = 240.0 / 700.0;
-
 /// \[NEW\] What a mouth takes in at one moment. The caller has limited it by the mass that was used up.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct Intake {
@@ -941,7 +938,8 @@ pub fn meal_room_kcal(
     let minutes = at.since(p.cursor).as_seconds_f64().max(0.0) / 60.0;
     let met = crate::daily::mean_met(p.ext.met_min, p.ext.met_cover_min, minutes).unwrap_or(1.0);
     let r = &b.needs.reserves;
-    let spent = r.spend_kcal(minutes, met, b.extra_kcal_day);
+    let extra = b.besides_kcal_day(minutes) + r.cold_kcal_day;
+    let spent = r.spend_kcal(minutes, met, extra);
     Some(
         (r.food_cap(st.step_ctx(who, at).day_min, &or.body) - (r.store_kcal - spent) - r.gut_kcal)
             .max(0.0),
@@ -1167,7 +1165,7 @@ pub fn apply_effects(
                         });
                         if kcal > 0.0 {
                             if let Some(b) = p.body.as_mut() {
-                                b.eat(kcal, kcal * MEAL_WATER_ML_PER_KCAL);
+                                b.eat_meal(we_body::book::Meal::cooked(kcal));
                             }
                             p.ext.last_meal = now;
                         }

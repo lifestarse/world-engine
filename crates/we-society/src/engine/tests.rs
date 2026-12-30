@@ -43,6 +43,8 @@ pub(crate) fn conditions(h: &SurfaceHandle) -> PlanetConditions {
         growth_kg_yr: 1.05e14,
         land_growth_kg_yr: 5.6e13,
         biosphere_from: Some(CosmicYear(1.0e9)),
+        movers_from: Some(CosmicYear(3.4e9)),
+        green_land_from: Some(CosmicYear(3.5e9)),
         minds_from: Some(CosmicYear(4.0e9)),
         life_until: None,
         fingerprint: PlanetHandle::fingerprint(h),

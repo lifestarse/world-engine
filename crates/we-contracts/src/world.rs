@@ -67,6 +67,10 @@ pub struct PlanetConditions {
     /// The part of it that grows on land; the rest grows in the water.
     pub land_growth_kg_yr: f64,
     pub biosphere_from: Option<CosmicYear>,
+    /// The first bodies that move by themselves: from them the kinds of the planet branch.
+    pub movers_from: Option<CosmicYear>,
+    /// Life covers the land from here on.
+    pub green_land_from: Option<CosmicYear>,
     pub minds_from: Option<CosmicYear>,
     pub life_until: Option<CosmicYear>,
     pub fingerprint: Hash128,
@@ -171,6 +175,11 @@ impl Record for PlanetConditions {
             self.minds_from.is_some() && self.biosphere_from.is_none(),
             "minds_from",
             "minds without a biosphere",
+        );
+        e.rule(
+            self.movers_from.is_some() && self.biosphere_from.is_none(),
+            "movers_from",
+            "moving bodies without a biosphere",
         );
         if let (Some(b), Some(m)) = (self.biosphere_from, self.minds_from) {
             e.rule(m.0 < b.0, "minds_from", "minds before the biosphere");

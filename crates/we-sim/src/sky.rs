@@ -16,7 +16,8 @@ use we_environ::weather::MOIST_H;
 use we_hazards::local::step_snow;
 use we_sky::weather::extras::SNOW_KIND_SHARE;
 
-/// Sun elevation in degrees at a point and instant; None without a planet model (never a default sky).
+/// Elevation of the sun that makes the day, degrees, at a point and instant (under two suns the higher); None without a planet model
+/// (never a default sky).
 pub fn sun_elevation(
     st: &WorldState,
     or: &WorldOracles,
@@ -25,9 +26,7 @@ pub fn sun_elevation(
     at: Instant,
 ) -> Option<f64> {
     let m = or.model.as_ref()?;
-    we_sky::sky::sun_at(&m.sky, lat, lon, st.epoch.seconds(at))
-        .ok()
-        .map(|s| s.altitude_deg)
+    we_sky::sky::day_altitude_deg(&m.sky, lat, lon, st.epoch.seconds(at)).ok()
 }
 
 /// Outdoor lux at a site (`lux_under` in the weather of `at`).
