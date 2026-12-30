@@ -10,7 +10,7 @@
 - Use your own CARGO_TARGET_DIR (under ~/.cache/we-target/, which may be a link to /mnt/D/we-target/). /home is small: do not create new large target dirs elsewhere.
 
 ## Layers (owner, 2026-12-28)
-- **One branch (owner, 2026-12-30).** Create no branches and no worktrees with branches of their own, also not for agents. All work goes on `feat/r16-universe`; when `main` has taken it in, on `main` alone. The write gate refuses every other branch.
+- **One branch (owner, 2026-12-30).** Create no branches and no worktrees with branches of their own, also not for agents. All work goes on `main`, in the main checkout. The write gate refuses every other branch.
 - **Contracts are frozen.** Shared types and signatures (`crates/we-contracts`) change only when it was said first (`scripts/sym claim contracts "what and why"`), in a commit of their own BEFORE the implementation. That commit compiles: it only adds, or it also carries the mechanical change of the callers.
 - **One writer per layer.** Two agents at the same time only on crates that do not overlap.
 - **One function, one place.** Look before you write: `scripts/sym search <English words>`. A new public name in we-core or we-contracts is booked first: `scripts/sym claim NAME "what it does"`. The write gate (a hook on Edit and Write, and a pre-commit hook laid by `scripts/sym --install`) refuses a copy of what exists, a frozen contract and a crate another branch is writing; it says where the original is. Do what it says; write code with Edit and Write, not by a shell. Two alike on purpose: `scripts/sym allow A B "why"`. Known copies that wait for joining: `scripts/copies.txt`. A change of the gate itself: `scripts/sym_test.py`.

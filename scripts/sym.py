@@ -24,8 +24,8 @@ LIVE = 24 * 3600   # a worktree touched since then is live: its new code counts 
 LEASE = 2 * 3600   # a crate stays with its writer this long after the last write
 CLAIM = 4 * 3600
 KNOWN = 0.45       # a booking whose words are this near to an existing name is asked twice
-# The only branches written on (owner, 2026-12-30): the common one, until main has taken it in, and main.
-ONLY = os.environ.get("WE_SYM_BRANCHES", "main,feat/r16-universe").split(",")
+# The only branch written on (owner, 2026-12-30).
+ONLY = os.environ.get("WE_SYM_BRANCHES", "main").split(",")
 SHARED = ("we-core", "we-contracts")  # a new public item here is booked first
 VERSION = 2        # raise when parse() changes
 PERM = 64
