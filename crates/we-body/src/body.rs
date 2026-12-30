@@ -181,7 +181,7 @@ pub struct Body {
     pub vomit_pending: u32,
     /// Daily-roll day of the last illness check (per illness, world day index).
     pub ill_day: BTreeMap<IllnessId, i64>,
-    /// \[NEW\] 8.10 extra energy demand (pregnancy 300, lactation 500 kcal/day; set by the life subsystem).
+    /// \[NEW\] 8.10 extra energy demand of this body, kcal/day ([`Body::feeds_child`]).
     #[serde(default)]
     pub extra_kcal_day: f64,
     /// Body parts permanently lost (ischaemia `LimbLost`, `TQ_LOSS_S`): their capacity factor is 0.
@@ -202,6 +202,12 @@ fn epoch_min(i: Instant) -> f64 {
 }
 
 impl Body {
+    /// \[NEW\] She feeds a child, before or after its birth: what that costs a human woman (pregnancy 300, lactation 500
+    /// kcal/day), in the measure of this body. A child of a small kind is small.
+    pub fn feeds_child(&mut self, human_kcal_day: f64) {
+        self.extra_kcal_day = human_kcal_day * self.needs.reserves.meal_x();
+    }
+
     /// new_body(profile) at world instant 'now'.
     pub fn new(
         id: ActorId,

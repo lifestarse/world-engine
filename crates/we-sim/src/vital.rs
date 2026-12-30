@@ -625,7 +625,7 @@ fn conceptions(
             due,
         });
         if let Some(b) = p.body.as_mut() {
-            b.extra_kcal_day = or.body.pregnancy_kcal_day;
+            b.feeds_child(or.body.pregnancy_kcal_day);
         }
         out.push(SimEvent::Conceived {
             who: pid,
@@ -711,7 +711,7 @@ pub fn start_maternity(st: &mut WorldState, or: &WorldOracles, pid: PersonId, at
     if let (Some((m, extra)), Some(p)) = (state, st.people.get_mut(pid)) {
         p.ext.maternity = Some(m);
         if let Some(b) = p.body.as_mut() {
-            b.extra_kcal_day = extra;
+            b.feeds_child(extra);
         }
     }
 }
@@ -1051,7 +1051,7 @@ fn delivery(
             until: at.saturating_add(days_of(kind, NURSING_DAYS)),
         });
         if let Some(b) = p.body.as_mut() {
-            b.extra_kcal_day = or.body.lactation_kcal_day;
+            b.feeds_child(or.body.lactation_kcal_day);
             let lost = BIRTH_BLOOD_SHARE * b.blood_volume_l();
             b.blood.lost_l += lost;
             b.blood.rbc_lost_l += lost;
