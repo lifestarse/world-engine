@@ -185,8 +185,6 @@ pub struct ToolsFile {
     pub breastfeed: Breastfeed,
     pub place_water: Vec<String>,
     pub place_cold: Vec<String>,
-    pub beast_milk: BTreeMap<String, String>,
-    pub beast_diet: BTreeMap<String, String>,
     pub diet: BTreeMap<String, Vec<String>>,
 }
 
@@ -462,11 +460,6 @@ impl FoodData {
                 if !FOOD_PROPS.contains(&p.as_str()) {
                     e.push(format!("diet {k}: unknown prop {p}"));
                 }
-            }
-        }
-        for (k, d) in &self.tools.beast_diet {
-            if !self.tools.diet.contains_key(d) {
-                e.push(format!("beast diet {k}: unknown diet {d}"));
             }
         }
         e

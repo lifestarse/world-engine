@@ -215,7 +215,7 @@ pub(crate) fn fill(
         None => trades::store_days(),
     };
     let new = s.wares.filled.is_none();
-    crate::home_goods::grow_woods(st, or, site, at);
+    crate::woods::grow(st, site, at);
     let people = st.residents(site).len();
     let fire = fire_burns(st, or, site, at);
     for (spec, row) in trades::wares() {

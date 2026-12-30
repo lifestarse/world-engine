@@ -513,8 +513,9 @@ fn create_on(st: &mut WorldState, pid: PersonId, key: &str) -> Option<ItemId> {
 
 /// Takes an item out whose counter is the lower number already: like `WorldState::remove_item`, without the recount.
 fn drop_record(st: &mut WorldState, id: ItemId) {
+    let place = st.place_of_item(id);
     let gone = st.take_record(id);
-    st.book_gone(gone.as_ref(), Sink::Used);
+    st.book_gone(gone.as_ref(), Sink::Used, place);
 }
 
 /// Catalogue keys of a thing and of everything inside it, at any depth.

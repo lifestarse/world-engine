@@ -3,8 +3,6 @@
 use crate::engine::Engine;
 use crate::places::work_key;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-use we_acts::FamilyId;
 use we_acts_material::land::{self, data::Crop, Plot};
 use we_contracts::actions::TargetRef;
 use we_contracts::items::ItemAt;
@@ -112,14 +110,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Changes the plots of the land store; None = this world has none.
     fn with_plots<R>(&mut self, f: impl FnOnce(&mut BTreeMap<TargetRef, Plot>) -> R) -> Option<R> {
-        let acts = Arc::clone(&self.acts);
-        let id = FamilyId::new(we_acts_material::common::LAND).ok()?;
-        let fam = acts.registry.material_of(&id)?;
-        acts.load_states(&self.st.acts);
-        let out = fam.with_land(|x| f(&mut x.plots));
-        self.st.acts.keep_family(fam);
-        self.settle_adapters(&acts, "fields");
-        Some(out)
+        self.with_land(|x| f(&mut x.plots))
     }
 
     /// The fields of a settlement that comes into focus for the first time: sown when the season allowed it, grown to
@@ -256,7 +247,8 @@ impl<S: EventStore> Engine<S> {
                     let kg: f64 = seed.iter().map(|(_, kg)| kg).sum();
                     for (item, kg) in seed {
                         let all = self.st.items.get(item).is_none_or(|it| it.mass_kg <= kg);
-                        self.st.use_up(item, (!all).then_some(kg), Sink::Ground);
+                        // The land store has it from now on, as the grain came out of it.
+                        self.st.use_up(item, (!all).then_some(kg), Sink::Grown);
                     }
                     if kg > 0.0 {
                         self.with_plots(|p| {
@@ -266,13 +258,17 @@ impl<S: EventStore> Engine<S> {
                         });
                     }
                 }
-                let grain = self.with_plots(|p| {
-                    let plot = p.get_mut(&key)?;
+                let yard = TargetRef::Place(self.st.yard(site));
+                let grain = self.with_land(|x| {
+                    let plot = x.plots.get_mut(&key)?;
                     let food = plot.crop.as_ref().and_then(|c| {
                         let row = land::data().crops.crops.get(c)?;
                         row.food.clone()
                     });
-                    Some((food?, land::work_plot(plot, seconds, sow, day)))
+                    let (kg, left) = land::work_plot(plot, seconds, sow, day);
+                    // The hours the crop did not ask for bring it the dung of the yards.
+                    land::carry_dung(x, &yard, &key, left, crate::places::FIELD_ROAD_M);
+                    Some((food?, kg))
                 });
                 let Some(Some((food, kg))) = grain else {
                     continue;
@@ -319,14 +315,14 @@ mod tests {
         // The hands of a plot sow it when there is seed, and reap it when it is ripe; the seed is kept back.
         let mut plot = Plot::default();
         let id = crops()[0].0;
-        assert_eq!(land::work_plot(&mut plot, 1e7, Some(id), 0), 0.0);
+        assert_eq!(land::work_plot(&mut plot, 1e7, Some(id), 0), (0.0, 1e7));
         assert!(plot.crop.is_none(), "no seed");
         let seed = crop.seed_kg_m2 * plot.area_m2;
         plot.seed_kg.insert(id.to_string(), seed);
-        assert_eq!(land::work_plot(&mut plot, 1e7, Some(id), 0), 0.0);
+        assert_eq!(land::work_plot(&mut plot, 1e7, Some(id), 0).0, 0.0);
         assert!(plot.crop.is_some() && plot.seed_kg.is_empty());
         let mut plot = Plot::standing(id, 1.0);
-        let kg = land::work_plot(&mut plot, 1e7, None, 90);
+        let (kg, _) = land::work_plot(&mut plot, 1e7, None, 90);
         let net = (crop.yield_kg_m2 - crop.seed_kg_m2) * plot.area_m2;
         assert!((kg - net).abs() < 1e-6 && plot.crop.is_none());
         assert!((plot.seed_kg[id] - seed).abs() < 1e-9);

@@ -132,9 +132,9 @@ pub fn length_breadth(wind_ms: f64, fuel: Fuel) -> f64 {
     let u = wind_ms.max(0.0) * fuel.model().waf * 2.23694;
     (0.936 * exp(0.2566 * u) + 0.461 * exp(-0.1548 * u) - 0.397).max(1.0)
 }
-/// Mass burn rate of a fire front, kg/s: ros front load.
-pub fn fire_burn_kg_s(ros: f64, front_m: f64, fuel: Fuel) -> f64 {
-    ros.max(0.0) * front_m.max(0.0) * fuel.load_kg_m2()
+/// Mass burn rate of a fire front, kg/s: ros front load (kg/m2 of dry fuel on the ground).
+pub fn fire_burn_kg_s(ros: f64, front_m: f64, load: f64) -> f64 {
+    ros.max(0.0) * front_m.max(0.0) * load.max(0.0)
 }
 /// Air density the wind damage curves were measured in, kg/m3 (Earth, sea level, 15 C). Reference only:
 /// [`equal_pressure_gust`] brings the wind of another air to it.

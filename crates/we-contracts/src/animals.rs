@@ -1,26 +1,35 @@
-//! The animals of the open country as data: one table for everybody who asks who lives where, what a grown one weighs on
-//! the Earth, how long it lives, how fast it goes and what it eats. There are no densities here: how many live on a km2
-//! follows from what grows there, by the law in `we_body::animals::per_km2`; and what one weighs elsewhere follows from
-//! the gravity, the air and the warmth, by `we_body::animals::fauna`.
+//! The animals of the open country: one card for a kind of animal, whoever gave it. On a planet with a life of its own the
+//! cards are read off the traits of its tree of life (`we_cosmos::life`); the Earth preset has given beasts (`given`), as it
+//! has given humans. Nothing here goes by a name: what a kind gives, how it is caught and whether it can be tamed follows
+//! from the numbers of its card, and how many live on a km2 follows from what grows there (`we_body::animals::per_km2`).
 //!
 //! Sources of `web`: heat of dry plants Peters 1983; three times the resting use for a life in the open Nagy
 //! 2005; what goes into growth Humphreys 1979; cold blood against warm at one temperature, and its 0.65 eV, Gillooly et
 //! al. 2001; heat of flesh Peters 1983; how far the young go, that of mammals that eat plants, Sutherland et al. 2000
-//! \[unverified\]. The parts of the food each kind finds are chosen so that a country of the Earth has about its measured
-//! numbers; they, the speeds and the stomachs are estimates \[A\] \[unverified\].
+//! \[unverified\]. The parts of the food each given kind finds are chosen so that a country of the Earth has about its
+//! measured numbers; they and the speeds are estimates \[A\] \[unverified\].
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
+use we_core::math;
 
 pub const ANIMALS_JSON: &str = include_str!("../data/animals.json");
 
-/// The word of a diet for thinking beings, which have no row here.
-pub const SAPIENT: &str = "sapient";
-/// The word of a diet for what grows: leaves, seeds, algae.
-pub const PLANTS: &str = "plants";
-/// The word of a diet for what grew and nobody ate alive.
-pub const DEAD: &str = "dead";
+/// Leaves and grass; fruit, seeds and roots; the dead; what drifts in the water; flesh. The last is what the other kinds are.
+pub const FOODS: usize = 5;
+pub const GREEN: usize = 0;
+pub const RICH: usize = 1;
+pub const DEAD: usize = 2;
+pub const DRIFT: usize = 3;
+pub const FLESH: usize = 4;
+
+/// Where a body feeds: in the water, on the ground, under it, and above it, in the air and on what grows high.
+pub const PLACES: usize = 4;
+pub const WATER: usize = 0;
+
+/// From here on a trait of 0 to 1 is there: a shell, bones, wings that carry, hands that hold.
+pub const HAS: f64 = 0.4;
 
 /// Where a kind lives.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -32,35 +41,188 @@ pub enum Medium {
     Water,
 }
 
-/// One kind of animal.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// \[NEW\] One kind of animal as the world knows it. Traits without a unit go from 0 (none) to 1.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AnimalRow {
-    /// Mean mass of a grown one on the Earth at 15 C.
+pub struct AnimalCard {
+    /// Mean mass of a grown one.
     pub kg: f64,
-    /// It keeps its body warm.
-    pub warm: bool,
-    pub lifespan_y: f64,
-    pub speed_m_min: f64,
+    /// Warm blood.
+    pub warm: f64,
+    pub life_y: f64,
+    /// Its walk, m/s.
+    pub speed_m_s: f64,
     pub medium: Medium,
     /// Mean yearly temperatures it can live in, C.
     pub t_c: (f64, f64),
-    /// Least rain of a year it can live with, mm.
-    pub rain_mm: f64,
-    /// What the stomach holds, kg per kg of the animal \[unverified\].
-    pub stomach: f64,
+    /// Parts of its food; they make 1.
+    pub food: [f64; FOODS],
+    /// Of all that is digested of each food on the land (or in the water) the part that this kind gets.
+    pub takes: [f64; FOODS],
+    /// What its body burns against a plain one of its mass and blood: limbs, shell, senses and brain are paid here.
+    #[serde(default = "plain")]
+    pub costs: f64,
+    pub coat: f64,
+    pub shell: f64,
+    pub bone: f64,
+    /// Young at once, and how far they grow inside the mother.
+    pub litter: f64,
+    pub inside: f64,
+    /// How many live together.
+    pub herd: f64,
+    /// Brain against that of a beast of this mass.
+    pub quotient: f64,
+    /// Pairs of limbs it goes on, and pairs that are free to grip.
+    pub legs: u8,
+    pub hands: u8,
+    pub digs: f64,
+    /// Part of its life above the ground: in the air and on what grows high.
+    pub above: f64,
+    pub grip: f64,
     /// It lives in the salt water of a sea and in no other.
     #[serde(default)]
     pub sea: bool,
-    /// What it eats: `PLANTS`, `DEAD`, other rows or `SAPIENT`, each with the part of all that food of a country which this
-    /// kind finds. Nobody lives on thinking beings: their part is 0.
-    pub eats: BTreeMap<String, f64>,
 }
 
-impl AnimalRow {
-    /// It lives on animals alone.
+fn plain() -> f64 {
+    1.0
+}
+
+/// The kinds of a planet or of a country by name.
+pub type Kinds = BTreeMap<String, AnimalCard>;
+
+/// \[A\] The lightest animal that is worth a hunt, a trap or a look, kg: a vole. What is smaller is food of others.
+const GAME_KG: f64 = 0.01;
+/// Milk of a day of a mother of 1 kg, kg, and its power of the mass (Hanwell and Peaker 1977) \[unverified\]. She pays for
+/// it with what she eats; an animal that is milked has no feed of its own yet \[OPEN\].
+const MILK_KG_DAY: f64 = 0.084;
+const MILK_EXP: f64 = 0.77;
+/// \[A\] The coat from which hair grows long enough to be shorn, the fleece of a year on a m2 of skin, kg (a sheep of 50 kg
+/// has some 3 kg on 1.4 m2), and the standard days it takes to grow.
+const FLEECE_COAT: f64 = 0.7;
+const FLEECE_KG_M2: f64 = 2.2;
+pub const FLEECE_DAYS: f64 = 365.0;
+/// \[A\] The lightest animal that pulls a load a man could not, and the lightest that can be led by a rope, kg.
+const DRAFT_KG: f64 = 40.0;
+const LEAD_KG: f64 = 5.0;
+/// \[A\] Times one must come to an animal of a common brain that lives in a herd until it knows him. Who learns faster needs
+/// fewer; who lives alone has no place for a leader, who hunts fears less and bites.
+const TAME_TIMES: f64 = 10.0;
+const ALONE_HARDER: f64 = 2.5;
+const HUNTER_HARDER: f64 = 1.5;
+/// \[A\] With less brain than this nothing is learnt about a man.
+const LEARNS: f64 = 0.1;
+/// \[A\] Distance at which a beast of 1 kg flees from a man, m, and its power of the mass: the greater ones see farther and
+/// are worth more to him (Blumstein 2006 has such a slope for birds) \[unverified\]. In water nobody sees far.
+const FLEE_M: f64 = 20.0;
+const FLEE_WATER_M: f64 = 4.0;
+const FLEE_EXP: f64 = 0.3;
+/// Way of a day of a beast of 1 kg that eats plants and of one that hunts, km, and its power of the mass (Garland 1983)
+/// \[unverified\].
+const DAY_KM: f64 = 0.875;
+const HUNTER_DAY_KM: f64 = 3.87;
+const DAY_KM_EXP: f64 = 0.22;
+
+impl AnimalCard {
+    /// It lives on flesh in the first place.
     pub fn hunts(&self) -> bool {
-        !self.eats.contains_key(PLANTS) && !self.eats.contains_key(DEAD)
+        self.food[FLESH] >= 0.5
+    }
+    pub fn in_water(&self) -> bool {
+        self.medium == Medium::Water
+    }
+    /// Whether somebody hunts, traps or notices it.
+    pub fn is_game(&self) -> bool {
+        self.kg >= GAME_KG
+    }
+    /// The class of the food table it eats from.
+    pub fn diet(&self) -> &'static str {
+        if self.food[FLESH] + self.food[DEAD] >= 0.5 {
+            "carnivore"
+        } else if self.food[DRIFT] >= 0.5 {
+            "filter"
+        } else {
+            "herbivore"
+        }
+    }
+    /// Milk of a day of a mother of so many kg: who bears living young and keeps them warm feeds them out of herself.
+    pub fn milk_kg_day(&self, kg: f64) -> f64 {
+        if self.inside >= 0.5 && self.warm >= 0.5 && kg > 0.0 {
+            MILK_KG_DAY * math::powf(kg, MILK_EXP)
+        } else {
+            0.0
+        }
+    }
+    /// The fleece of one of so many kg: hair on its skin, on the land. What flies has feathers.
+    pub fn wool_kg(&self, kg: f64) -> f64 {
+        if self.coat >= FLEECE_COAT && self.warm >= 0.5 && self.medium == Medium::Land && kg > 0.0 {
+            let skin = crate::makeup::data().bodies.skin_m2_kg23;
+            FLEECE_KG_M2 * skin * math::powf(kg, 2.0 / 3.0)
+        } else {
+            0.0
+        }
+    }
+    /// How often one must come to it until it is tame. None = it never is: it learns nothing or lives in the water.
+    pub fn tame_sessions(&self) -> Option<f64> {
+        if self.in_water() || self.quotient < LEARNS || !self.is_game() {
+            return None;
+        }
+        let alone = if self.herd < 2.0 { ALONE_HARDER } else { 1.0 };
+        let hunter = if self.hunts() { HUNTER_HARDER } else { 1.0 };
+        Some((TAME_TIMES / math::sqrt(self.quotient) * alone * hunter).max(1.0))
+    }
+    /// It goes on a rope.
+    pub fn leads(&self) -> bool {
+        self.medium == Medium::Land && self.kg >= LEAD_KG && self.tame_sessions().is_some()
+    }
+    /// It can pull: great enough, on legs, and it follows others.
+    pub fn draft(&self) -> bool {
+        self.leads() && self.kg >= DRAFT_KG && self.legs > 0 && self.herd >= 2.0 && !self.hunts()
+    }
+    pub fn flee_m(&self) -> f64 {
+        let m = if self.in_water() {
+            FLEE_WATER_M
+        } else {
+            FLEE_M
+        };
+        m * math::powf(self.kg, FLEE_EXP)
+    }
+    /// \[A\] How hard it is to come near: who hunts himself is the most awake.
+    pub fn stalk(&self) -> &'static str {
+        match (self.hunts(), self.flee_m() >= FLEE_M) {
+            (true, _) if !self.in_water() => "very_hard",
+            (false, false) => "average",
+            _ => "hard",
+        }
+    }
+    /// It defends itself with its teeth, else with what it stands on.
+    pub fn bites(&self) -> bool {
+        self.hunts()
+    }
+    /// The way it goes in a day, km.
+    pub fn day_km(&self) -> f64 {
+        let km = if self.hunts() { HUNTER_DAY_KM } else { DAY_KM };
+        km * math::powf(self.kg, DAY_KM_EXP)
+    }
+    /// \[A\] What it does beside eating.
+    pub fn behaves(&self) -> Vec<&'static str> {
+        if self.in_water() {
+            return Vec::new();
+        }
+        let (small, one_of_many) = (self.kg < 5.0, self.herd >= 2.0);
+        [
+            ("graze", self.food[GREEN] >= 0.5),
+            ("dig", self.digs >= 0.2 || (self.hunts() && self.legs > 0)),
+            ("groom", self.coat >= HAS),
+            ("nest", small && self.warm >= 0.5),
+            ("mark", self.medium == Medium::Land),
+            ("display", one_of_many),
+            ("guard", one_of_many && self.litter < 10.0),
+        ]
+        .into_iter()
+        .filter(|(_, does)| *does)
+        .map(|(k, _)| k)
+        .collect()
     }
 }
 
@@ -91,6 +253,33 @@ pub struct Web {
     /// Half of the young settle farther from home than `stray_km` times the mass in kg to the power `stray_exp`.
     pub stray_km: f64,
     pub stray_exp: f64,
+    /// \[A\] The parts of what grows that each food but flesh is, in the water and at each place of the land.
+    pub lies: [[f64; PLACES]; FOODS - 1],
+}
+
+impl Web {
+    /// Part of a food that is digested.
+    pub fn digests(&self, food: usize) -> f64 {
+        match food {
+            GREEN | DRIFT => self.digests_plants,
+            DEAD => self.digests_dead,
+            _ => self.digests_flesh,
+        }
+    }
+    /// The part of what grows on the land (or in the water) that a food is; flesh is none of it.
+    pub fn part(&self, food: usize, water: bool) -> f64 {
+        self.lies.get(food).map_or(0.0, |l| {
+            if water {
+                l[WATER]
+            } else {
+                l[WATER + 1..].iter().sum()
+            }
+        })
+    }
+    /// Part of the digested food that becomes new flesh in blood so warm.
+    pub fn grows(&self, warm: f64) -> f64 {
+        warm * self.warm_grows + (1.0 - warm) * self.cold_grows
+    }
 }
 
 /// How thick a wild kind stands on a km2 of its country, and how it fills a gap there.
@@ -101,33 +290,17 @@ pub struct WildStock {
     pub young_a_day: f64,
     /// Half of them settle farther from home than this.
     pub stray_km: f64,
+    pub card: AnimalCard,
 }
 
-/// The whole table.
+/// The food web, and the beasts the Earth preset is given.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnimalTable {
     pub web: Web,
     /// Part of what grows in a country of this biome that is no wood and stands low enough to be eaten; others: all.
     pub reach: BTreeMap<String, f64>,
-    pub kinds: BTreeMap<String, AnimalRow>,
-}
-
-/// Walks down the prey of a kind; true when it comes back to one it is on.
-fn eats_itself<'a>(
-    kinds: &'a BTreeMap<String, AnimalRow>,
-    name: &'a str,
-    on: &mut Vec<&'a str>,
-) -> bool {
-    if on.contains(&name) {
-        return true;
-    }
-    on.push(name);
-    let round = kinds
-        .get(name)
-        .is_some_and(|r| r.eats.keys().any(|f| eats_itself(kinds, f, on)));
-    on.pop();
-    round
+    pub given: Kinds,
 }
 
 fn read(text: &str) -> Result<AnimalTable, String> {
@@ -165,35 +338,42 @@ fn read(text: &str) -> Result<AnimalTable, String> {
     ] {
         part("web", field, v)?;
     }
+    // Nothing is eaten that did not grow.
+    for (at, water) in [("land", false), ("water", true)] {
+        let all: f64 = (0..FLESH).map(|f| w.part(f, water)).sum();
+        if !(all <= 1.0 + 1.0e-9) {
+            return Err(format!("web.lies: {all} of what grows in the {at}"));
+        }
+    }
     for (biome, v) in &table.reach {
         part("reach", biome, *v)?;
     }
-    let mut taken: BTreeMap<(&str, bool), f64> = BTreeMap::new();
-    for (name, r) in &table.kinds {
-        positive(name, "kg", r.kg)?;
-        positive(name, "lifespan_y", r.lifespan_y)?;
-        positive(name, "speed_m_min", r.speed_m_min)?;
-        positive(name, "stomach", r.stomach)?;
-        part(name, "stomach", r.stomach)?;
-        if !(r.t_c.0 < r.t_c.1) {
+    for (name, c) in &table.given {
+        for (field, v) in [
+            ("kg", c.kg),
+            ("life_y", c.life_y),
+            ("speed_m_s", c.speed_m_s),
+            ("costs", c.costs),
+            ("herd", c.herd),
+            ("quotient", c.quotient),
+        ] {
+            positive(name, field, v)?;
+        }
+        if !(c.t_c.0 < c.t_c.1) {
             return Err(format!("{name}.t_c: from the colder to the warmer"));
         }
-        let water = r.medium == Medium::Water;
-        for (food, v) in &r.eats {
-            part(name, food, *v)?;
-            let known = [SAPIENT, PLANTS, DEAD].contains(&food.as_str());
-            if !known && !table.kinds.contains_key(food) {
-                return Err(format!("{name}.eats: no row \"{food}\""));
-            }
-            // Land and water have plants of their own.
-            *taken.entry((food, water)).or_default() += v;
-        }
-        if eats_itself(&table.kinds, name, &mut Vec::new()) {
-            return Err(format!("{name}.eats: it eats its own eaters"));
+        if !((c.food.iter().sum::<f64>() - 1.0).abs() < 1.0e-6) {
+            return Err(format!("{name}.food: the parts make 1"));
         }
     }
-    if let Some(((food, _), v)) = taken.iter().find(|(_, v)| **v > 1.0) {
-        return Err(format!("{food}: {v} of it is eaten"));
+    for water in [false, true] {
+        for food in 0..FOODS {
+            let here = table.given.values().filter(|c| c.in_water() == water);
+            let taken: f64 = here.map(|c| c.takes[food]).sum();
+            if !(0.0..=1.0).contains(&taken) {
+                return Err(format!("given: {taken} of food {food} is eaten"));
+            }
+        }
     }
     Ok(table)
 }
@@ -209,7 +389,22 @@ pub fn table() -> &'static AnimalTable {
     }
 }
 
-/// The kinds of the embedded table by name.
-pub fn animals() -> &'static BTreeMap<String, AnimalRow> {
-    &table().kinds
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a beast gives follows from its body.
+    #[test]
+    fn a_card_says_what_a_beast_gives() {
+        let k = &table().given;
+        let (deer, mouse, wolf, fish) = (k["ungulate"], k["rodent"], k["predator"], k["fish"]);
+        assert!((deer.milk_kg_day(50.0) - 1.7).abs() < 0.1);
+        assert!((deer.wool_kg(50.0) - 3.2).abs() < 0.2);
+        assert!(deer.draft() && deer.leads() && !wolf.draft() && !mouse.leads());
+        assert!(wolf.tame_sessions() > deer.tame_sessions() && fish.tame_sessions().is_none());
+        assert_eq!((fish.milk_kg_day(1.0), fish.wool_kg(1.0)), (0.0, 0.0));
+        assert_eq!((wolf.stalk(), mouse.stalk()), ("very_hard", "average"));
+        assert_eq!((wolf.diet(), deer.diet()), ("carnivore", "herbivore"));
+        assert!(!k["ant"].is_game() && mouse.is_game());
+    }
 }

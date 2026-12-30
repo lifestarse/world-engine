@@ -525,7 +525,7 @@ pub struct SiteState {
     /// \[NEW\] The life of the open country around, read once from the planet (`wild::wild_site`); None = not read.
     #[serde(default)]
     pub wild: Option<crate::wild::WildSite>,
-    /// \[NEW\] The wood of the country around (`woods::grow`); None = not read, or not known.
+    /// \[NEW\] The wood of the country around (`woods`); None = nobody knows it.
     #[serde(default)]
     pub woods: Option<crate::woods::Woods>,
     /// \[NEW\] The stall of the settlement: the food the followed households may buy (`larder::fill`).
@@ -704,6 +704,13 @@ pub struct GroundStrike {
     pub place: PlaceId,
     pub at: Instant,
     pub harm: GroundHarm,
+    /// The part of the place it struck.
+    #[serde(default = "whole")]
+    pub share: f64,
+}
+
+fn whole() -> f64 {
+    1.0
 }
 
 /// Action counter and idempotency keys (w1 3.7.1).
@@ -870,6 +877,9 @@ pub struct WorldState {
     /// every move of the clock.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ground_struck: Vec<GroundStrike>,
+    /// \[NEW\] What fell on the ground of the places and the land store does not have yet (`soil`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub laid: crate::soil::LaidBook,
 }
 
 /// \[NEW\] How a new person comes to what he has.
@@ -994,38 +1004,41 @@ impl WorldState {
             fires: BTreeMap::new(),
             hearths: BTreeMap::new(),
             ground_struck: Vec::new(),
+            laid: BTreeMap::new(),
         }
     }
 
     /// \[NEW\] The one way to use up `kg` of a thing, None = all of it: its stuff is booked under `to`, and the thing goes when
     /// nothing worth keeping is left. False when there is no such thing.
     pub fn use_up(&mut self, item: ItemId, kg: Option<f64>, to: Sink) -> bool {
+        let place = self.place_of_item(item);
         if let Some(kg) = kg.filter(|kg| !crate::effects::used_up(self.items.get(item), *kg)) {
             if let Some(it) = self.items.get_mut(item) {
                 let stuff = crate::effects::take_off(it, kg.max(0.0));
-                self.matter_out.out(to, &stuff);
+                self.gone(to, place, &stuff);
             }
             return true;
         }
         let gone = self.lift_item(item);
-        self.book_gone(gone.as_ref(), to);
+        self.book_gone(gone.as_ref(), to, place);
         gone.is_some()
     }
 
     /// Takes an item out as `lift_item` does; the matter that is still in it is booked as used.
     pub fn remove_item(&mut self, id: ItemId) -> Option<Item> {
+        let place = self.place_of_item(id);
         let gone = self.lift_item(id);
-        self.book_gone(gone.as_ref(), Sink::Used);
+        self.book_gone(gone.as_ref(), Sink::Used, place);
         gone
     }
 
     /// \[NEW\] Books the matter of a thing that has left the registry. The fuel of a fire it lay in, which nobody has
     /// worked out yet, stays on the ground.
-    pub(crate) fn book_gone(&mut self, gone: Option<&Item>, to: Sink) {
+    pub(crate) fn book_gone(&mut self, gone: Option<&Item>, to: Sink, place: Option<PlaceId>) {
         if let Some(lump) = gone.and_then(|it| it.lump.as_ref()) {
-            self.matter_out.out(to, &lump.stuff);
+            self.gone(to, place, &lump.stuff);
             for fuel in lump.fuel_in_stays() {
-                self.matter_out.out(Sink::Ground, &fuel.stuff);
+                self.to_ground(place, &fuel.stuff);
             }
         }
     }
@@ -1053,9 +1066,10 @@ impl WorldState {
             .partition(|i| i.spec.as_str() == crate::vessel::WATER);
         let ids = |v: Vec<&Item>| -> Vec<ItemId> { v.into_iter().map(|i| i.id).collect() };
         let (water, inside) = (ids(water), ids(inside));
+        let place = self.place_of_item(id);
         for w in water {
             let gone = self.items.remove(w);
-            self.book_gone(gone.as_ref(), Sink::Ground);
+            self.book_gone(gone.as_ref(), Sink::Ground, place);
         }
         if let Some(at) = self.items.get(id).map(|i| i.at.clone()) {
             for held in inside {

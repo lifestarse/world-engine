@@ -828,6 +828,7 @@ impl<S: EventStore> Engine<S> {
         // Before anybody lives in it: a new home has its things and the wood of its season.
         let now = self.st.now;
         we_sim::home_goods::furnish_new(&mut self.st, &self.or, now);
+        self.lay_out_ground(&come);
         for site in &come {
             self.lay_out_fields(*site);
         }

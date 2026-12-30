@@ -159,7 +159,7 @@ fn driven(st: &WorldState, pool: FoodAt) -> bool {
 /// Lays lots into a larder; without one they lie on the ground.
 fn lay(st: &mut WorldState, pool: FoodAt, lots: Vec<Lot>) {
     if larder_mut(st, pool).is_none() {
-        gone(&mut st.matter_out, &lots, Sink::Ground);
+        gone(st, pool, &lots, Sink::Ground);
         return;
     }
     if let Some(l) = larder_mut(st, pool) {
@@ -169,9 +169,15 @@ fn lay(st: &mut WorldState, pool: FoodAt, lots: Vec<Lot>) {
     }
 }
 
-fn gone(book: &mut MatterBook, lots: &[Lot], to: Sink) {
+/// Lots of a larder or a stall leave the world of food by a sink, where the larder stands.
+fn gone(st: &mut WorldState, pool: FoodAt, lots: &[Lot], to: Sink) {
+    let home = match pool {
+        FoodAt::Of(Party::Person(p)) => st.people.get(p).and_then(|p| p.ext.home),
+        _ => None,
+    };
+    let place = home.or_else(|| site_of(st, pool).map(|s| st.yard(s)));
     for lot in lots {
-        book.out(to, &lot.lump.stuff);
+        st.gone(to, place, &lot.lump.stuff);
     }
 }
 
@@ -240,7 +246,7 @@ fn fresh(spec: &SpecKey, kg: f64, at: Instant) -> Option<Lot> {
 pub(crate) fn stock(st: &mut WorldState, pool: FoodAt, food: &[(&str, f64)]) {
     let at = st.now;
     let old = larder_mut(st, pool).map(Larder::drain).unwrap_or_default();
-    gone(&mut st.matter_out, &old, Sink::Ground);
+    gone(st, pool, &old, Sink::Ground);
     for (key, kg) in food {
         let lot = SpecKey::new(*key).ok().and_then(|s| grown(st, &s, *kg, at));
         assert!(lot.is_some(), "{key} is no food");
@@ -979,7 +985,7 @@ pub(crate) fn move_food(
             age_one(st, or, pool, at, exactly, &mut Vec::new());
             lay(st, pool, lots);
         }
-        (None, FoodAt::Out(sink)) => gone(&mut st.matter_out, &lots, *sink),
+        (None, FoodAt::Out(sink)) => gone(st, *from, &lots, *sink),
         (None, _) => return Err(FoodNo::NotThere),
     }
     Ok(())
@@ -1050,11 +1056,13 @@ pub(crate) fn burn_for(st: &mut WorldState, from: FoodAt, kcal: f64, at: Instant
         return;
     };
     let mut left = kg;
-    match hearth_of(st, from) {
+    let hearth = hearth_of(st, from);
+    let ashes = hearth.and_then(|(_, home)| home).or(Some(st.yard(site)));
+    match hearth {
         Some((_, Some(place))) => {
             if let Some(lump) = home::take_fuel(st, place, kg, at) {
                 left -= lump.kg();
-                home::to_ash(st, &lump);
+                home::to_ash(st, Some(place), &lump.stuff);
             }
         }
         Some((site, None)) if matches!(from, FoodAt::Market(_)) => {
@@ -1063,7 +1071,7 @@ pub(crate) fn burn_for(st: &mut WorldState, from: FoodAt, kcal: f64, at: Instant
                 let sold = crate::wares::take_kg(st, site, &wood, kg);
                 left = kg - sold;
                 if let Some(lump) = home::grown_wood(st, sold, at) {
-                    home::to_ash(st, &lump);
+                    home::to_ash(st, ashes, &lump.stuff);
                 }
             }
         }
@@ -1071,7 +1079,7 @@ pub(crate) fn burn_for(st: &mut WorldState, from: FoodAt, kcal: f64, at: Instant
     }
     if left > NOTHING {
         if let Some(lump) = home::gather(st, site, left, at) {
-            home::to_ash(st, &lump);
+            home::to_ash(st, ashes, &lump.stuff);
         }
     }
 }
@@ -1261,7 +1269,7 @@ pub(crate) fn throw_out(st: &mut WorldState, whose: PersonId, to: Sink) {
     let lots = larder_mut(st, of(whose))
         .map(Larder::drain)
         .unwrap_or_default();
-    gone(&mut st.matter_out, &lots, to);
+    gone(st, of(whose), &lots, to);
 }
 
 /// The larder of a person lay in a burning room for so long, from at on. What is no gas is left.
@@ -1394,12 +1402,12 @@ pub(crate) fn fed_at(
 }
 
 /// \[NEW\] So many kcal out of the fields and stores of the country into the mouths of those no household feeds, booked.
-pub(crate) fn off_fields(st: &mut WorldState, kcal: f64, at: Instant) {
+pub(crate) fn off_fields(st: &mut WorldState, site: SiteId, kcal: f64, at: Instant) {
     let spec = &market().cookshop;
     let per_kg = makeup::kcal_per_kg(spec.as_str());
     if kcal > 0.0 && per_kg > 0.0 {
         if let Some(lot) = grown(st, spec, kcal / per_kg, at) {
-            gone(&mut st.matter_out, &[lot], Sink::Eaten);
+            gone(st, FoodAt::Market(site), &[lot], Sink::Eaten);
         }
     }
 }
@@ -1651,7 +1659,7 @@ pub fn serve(
             }
         }
     }
-    gone(&mut st.matter_out, &plate, Sink::Eaten);
+    gone(st, of(eater), &plate, Sink::Eaten);
     let ate = meal_on(&plate);
     if let Some(course) = sickens(st, eater, &plate, at) {
         fall_ill(st, eater, course);
@@ -1679,7 +1687,7 @@ pub(crate) fn board(
     age_one(st, or, stall, at, false, out);
     let mut plate = draw_all(st, &[stall], &good, &ready, kcal, By::Kcal);
     cook_dish(st, or, stall, &mut plate, at);
-    gone(&mut st.matter_out, &plate, Sink::Eaten);
+    gone(st, stall, &plate, Sink::Eaten);
     meal_on(&plate)
 }
 
@@ -1755,7 +1763,7 @@ fn throw_bad(st: &mut WorldState, pool: FoodAt) {
     let bad = larder_mut(st, pool)
         .map(|l| draw(l, &|x| !good(x), &|_| true, f64::INFINITY, By::Kg))
         .unwrap_or_default();
-    gone(&mut st.matter_out, &bad, Sink::Ground);
+    gone(st, pool, &bad, Sink::Ground);
 }
 
 /// Whether what is on the plate makes him ill, and how: one roll per eater and day.

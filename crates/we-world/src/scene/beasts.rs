@@ -4,6 +4,7 @@
 use super::*;
 use we_acts_material::land;
 use we_contracts::actions::TargetRef;
+use we_contracts::animals::AnimalCard;
 use we_contracts::scales::PlaceKind;
 use we_core::geo::Xy;
 use we_core::id::CreatureId;
@@ -22,15 +23,12 @@ const SEARCH_MAX_H: f64 = 240.0;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Met {
     pub id: CreatureId,
-    /// Name of its row in the table of animals.
+    /// Its kind, by name and card.
     pub name: String,
+    pub card: AnimalCard,
     pub kg: f64,
     pub height_m: f64,
     pub age_y: f64,
-    /// Distance at which its species flees, m.
-    pub flee_m: f64,
-    /// Warmer than what is round it.
-    pub warm: bool,
     /// It eats animals and is empty.
     pub hungry: bool,
     /// Big enough to go for people when it is hungry.
@@ -61,7 +59,8 @@ impl Met {
         we_sim::senses::SeenBody {
             height_m: self.height_m,
             moves: true,
-            warm: self.warm,
+            // Warmer than what is round it.
+            warm: self.card.warm >= 0.5,
             steps_db: Some(steps + 10.0 * we_core::math::log10(share.max(1e-6))),
         }
     }
@@ -91,21 +90,26 @@ impl<S: EventStore> Engine<S> {
 
     /// An animal of the wild by its number. None = its species does not live there, or its body cannot be built.
     fn beast_of(&self, site: SiteId, name: &str, id: CreatureId) -> Option<Met> {
-        let at = self.st.sites.get(site)?.wild.as_ref()?.country;
-        let rows = we_contracts::animals::animals();
-        let row = rows.get(name)?;
+        let card = self
+            .st
+            .sites
+            .get(site)?
+            .wild
+            .as_ref()?
+            .fauna
+            .get(name)?
+            .card;
         let key = Stream::root(self.seed).domain(HUNT).sub(id.0);
         // Of all ages alike \[unverified\].
-        let age_y = key.unit("age") * row.lifespan_y;
-        let (sp, body) = we_links::creatures::body_of(self.seed, rows, &at, name, id.0, age_y)?;
+        let age_y = key.unit("age") * card.life_y;
+        let (sp, body) = we_links::creatures::body_of(self.seed, name, &card, id.0, age_y)?;
         Some(Met {
             id,
             name: name.to_string(),
+            card,
             kg: body.kg,
             height_m: we_links::creatures::height_m(body.kg),
             age_y,
-            flee_m: land::data().beasts.species.get(name)?.flee_m,
-            warm: row.warm,
             // It is as long empty as full \[NEW\] \[unverified\].
             hungry: sp.predator && key.unit("hungry") < 0.5,
             man_eater: we_links::creatures::man_eater(sp.predator, body.kg),
@@ -147,10 +151,8 @@ impl<S: EventStore> Engine<S> {
         let Some(kind) = kind.filter(|_| to > from) else {
             return out;
         };
-        for (name, base) in self.game_at(site, kind) {
-            let Some(row) = land::data().beasts.species.get(&name) else {
-                continue;
-            };
+        for (name, stock) in self.game_at(site, kind) {
+            let base = stock.per_km2;
             let here = TargetRef::Place(place);
             let (now, some) = self
                 .land_store(|x| {
@@ -165,7 +167,7 @@ impl<S: EventStore> Engine<S> {
                 .domain(HUNT)
                 .sub((site, place, hour))
                 .sub(name.as_str());
-            let strip_km2 = 2.0 * row.flee_m / 1000.0 * SEARCH_KM_H;
+            let strip_km2 = 2.0 * stock.card.flee_m() / 1000.0 * SEARCH_KM_H;
             for k in 0..dist::poisson_from_unit(key.unit("n"), base * strip_km2) {
                 let one = key.sub(k);
                 if !(from..to).contains(&one.unit("where")) || one.unit("left") * base >= now {
@@ -265,22 +267,16 @@ impl<S: EventStore> Engine<S> {
         m: &Met,
         pos: Xy,
     ) -> Result<SceneActor, SceneError> {
-        let at = self
-            .st
-            .sites
-            .get(site)
-            .and_then(|x| x.wild.as_ref())
-            .map(|w| w.country);
-        at.and_then(|at| {
+        let wild = self.st.sites.get(site).and_then(|x| x.wild.as_ref());
+        wild.and_then(|w| {
             we_links::creatures::individual(
                 s,
-                we_contracts::animals::animals(),
-                &at,
+                &w.fauna,
                 &m.name,
                 m.actor(),
                 m.id.0,
                 m.age_y,
-                m.flee_m,
+                m.card.flee_m(),
                 m.hungry,
                 pos,
             )

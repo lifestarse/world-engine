@@ -16,7 +16,7 @@ use we_checks::{DiceScope, DiceSource};
 use we_contracts::body::BodyEnv;
 use we_contracts::effect::{FoodAt, Party, WoundSpec};
 use we_contracts::scales::WoundKind;
-use we_core::id::{ActorId, PersonId, SiteId};
+use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::sched::Lod;
 use we_core::time::{DayClock, Instant, LocalDay, Span, MINUTES_PER_YEAR};
 
@@ -740,14 +740,15 @@ fn unbooked_kcal(p: &Person, at: Instant) -> f64 {
 /// keeps a table (a Statistical site) that food comes out of the fields of the country, and here it is booked.
 pub(crate) fn rest_person(st: &mut WorldState, who: PersonId, at: Instant) {
     let Some(p) = st.people.get(who) else { return };
-    if is_statistical(st, p.core.site) && !p.on_road() {
+    let site = p.core.site;
+    if is_statistical(st, site) && !p.on_road() {
         let (kcal, minutes) = (
             unbooked_kcal(p, at),
             at.since(p.cursor).as_seconds_f64().max(0.0) / 60.0,
         );
         // A child at the breast lived on milk as far as it went, and its mother ate for that.
         let (milk, ate) = crate::vital::suckled(st, who, kcal, minutes);
-        crate::larder::off_fields(st, kcal - milk + ate, at);
+        crate::larder::off_fields(st, site, kcal - milk + ate, at);
     }
     if let Some(p) = st.people.get_mut(who) {
         rest_one(p, at);
@@ -759,7 +760,13 @@ pub(crate) fn rest_person(st: &mut WorldState, who: PersonId, at: Instant) {
 /// \[NEW\] What a body took and gave since it was last asked, in the ledger of the world: its breath and sweat go into the
 /// air, what it passes and bleeds onto the ground, the oxygen comes out of the air and its drink out of the water. The
 /// other end is `Sink::Body`: together with `Sink::Eaten` it holds what the living are made of.
-pub(crate) fn give_back(st: &mut WorldState, b: &we_body::book::Book) {
+/// What falls to the ground fell at `place` from `since` on.
+pub(crate) fn give_back(
+    st: &mut WorldState,
+    b: &we_body::book::Book,
+    place: Option<PlaceId>,
+    since: Instant,
+) {
     use we_contracts::lump::{Grain, Sink, Stuff};
     let stuff = |rows: &[(&str, f64)]| -> Stuff {
         (rows.iter())
@@ -773,14 +780,21 @@ pub(crate) fn give_back(st: &mut WorldState, b: &we_body::book::Book) {
     ]);
     let ground = stuff(&[
         ("water", b.urine_kg + b.stool_kg + b.sick_kg + b.lost_kg),
-        ("gut_remains", b.urine_dry_kg + b.stool_dry_kg + b.sick_dry_kg),
+        (
+            "gut_remains",
+            b.urine_dry_kg + b.stool_dry_kg + b.sick_dry_kg,
+        ),
         ("protein", b.lost_dry_kg),
     ]);
-    let (breath, drink) = (stuff(&[("oxygen", b.o2_kg)]), stuff(&[("water", b.drunk_kg)]));
+    let (breath, drink) = (
+        stuff(&[("oxygen", b.o2_kg)]),
+        stuff(&[("water", b.drunk_kg)]),
+    );
+    st.to_ground_since(place, &ground, since);
     let book = &mut st.matter_out;
+    book.came(Sink::Body, &ground);
     for (sink, out, back) in [
         (Sink::Air, &air, &breath),
-        (Sink::Ground, &ground, &Stuff::new()),
         (Sink::Water, &Stuff::new(), &drink),
     ] {
         book.out(sink, out);
@@ -790,8 +804,8 @@ pub(crate) fn give_back(st: &mut WorldState, b: &we_body::book::Book) {
     }
 }
 
-/// \[NEW\] `give_back` of everybody at a site.
-pub(crate) fn give_back_all(st: &mut WorldState, site: SiteId) {
+/// \[NEW\] `give_back` of everybody at a site since the instant it was done last: it lies in the yards.
+pub(crate) fn give_back_all(st: &mut WorldState, site: SiteId, since: Instant) {
     let books: Vec<we_body::book::Book> = st
         .people
         .iter_mut()
@@ -802,7 +816,8 @@ pub(crate) fn give_back_all(st: &mut WorldState, site: SiteId) {
     for b in &books {
         all.add(b);
     }
-    give_back(st, &all);
+    let yard = st.yard(site);
+    give_back(st, &all, Some(yard), since);
 }
 
 /// The body clocks of the residents of a site who are `skipped` jump to `at` (`rest_person`). What they ate that day
@@ -819,12 +834,14 @@ pub(crate) fn rest_bodies(
         .filter(|(_, p)| p.core.alive && p.is_at(site) && p.scene_held.is_none() && skipped(p))
         .map(|(id, _)| id)
         .collect();
-    let any = !rest.is_empty();
+    let since = (rest.iter())
+        .filter_map(|id| Some(st.people.get(*id)?.cursor))
+        .min();
     for who in rest {
         rest_person(st, who, at);
     }
-    if any {
-        give_back_all(st, site);
+    if let Some(since) = since {
+        give_back_all(st, site, since.min(at));
     }
 }
 
@@ -906,7 +923,7 @@ fn unwell_day(
         })
         .collect();
     let total: f64 = wants.iter().map(|(_, kcal)| kcal).sum();
-    let table = off_the_fields(st, total, at);
+    let table = off_the_fields(st, site, total, at);
     for ((pid, want), milk) in wants.into_iter().zip(milk) {
         if let Some(p) = st.people.get_mut(pid) {
             let share = if total > 0.0 { want / total } else { 0.0 };

@@ -292,7 +292,10 @@ impl WorldPorts {
         source.restack();
         let mut coals = fallen.take(share(g), &BTreeMap::new());
         if !fallen.stuff.is_empty() {
-            self.changes.push(ElementChange::Dropped(fallen.stuff));
+            self.changes.push(ElementChange::Dropped {
+                place: from,
+                stuff: fallen.stuff,
+            });
         }
         if !coals.stuff.is_empty() {
             stacked(&mut coals, thick_m, inner_k);

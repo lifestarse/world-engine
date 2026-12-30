@@ -3,12 +3,11 @@
 //! `WorldState::strays` where nobody knows the place, and what becomes of them is a matter of the laws alone.
 use crate::events::SimEvent;
 use crate::state::{Stray, WorldState};
-use we_contracts::animals::animals;
 use we_contracts::items::ItemAt;
-use we_contracts::keys::{SpecKey, SpeciesId};
+use we_contracts::keys::SpecKey;
 use we_contracts::lump::{Bed, Blaze, Lump, Sink, Stay, Was};
 use we_contracts::scales::{ItemKind, ItemSize, PlaceSlot};
-use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId, WorldSeed};
+use we_core::id::{ActorId, ItemId, PersonId, PlaceId, SiteId};
 use we_core::time::Instant;
 
 /// Spec of the remains of a person.
@@ -93,7 +92,7 @@ pub(crate) fn lay_down(
     };
     // The last he breathed and passed.
     let last = b.needs.reserves.take_book();
-    crate::daily::give_back(st, &last);
+    crate::daily::give_back(st, &last, place, at);
     let (kg, fat_kg, dry_kg) = b.needs.reserves.dead_matter();
     let Some(mut lump) = Lump::of_body(
         kg,
@@ -215,11 +214,12 @@ pub struct KnownPlace {
 }
 
 /// The places every settlement has, by key: whether under a roof, whether in water.
-const FIXED: [(&str, bool, bool); 5] = [
+const FIXED: [(&str, bool, bool); 6] = [
     ("street", false, false),
     ("market", false, false),
     ("field", false, false),
     ("water", false, true),
+    (crate::soil::WILD, false, false),
     (crate::law::GUARD_KEY, true, false),
 ];
 
@@ -375,7 +375,8 @@ fn note_fire(st: &mut WorldState, item: ItemId, stay: Stay) {
     l.stayed(stay);
     let taken = l.fuel_in_stays().count() > before;
     if let Some(fuel) = fuel.filter(|_| !taken) {
-        st.matter_out.out(Sink::Ground, &fuel);
+        let place = st.place_of_item(item);
+        st.to_ground(place, &fuel);
     }
 }
 
@@ -495,16 +496,4 @@ pub fn remains_of(st: &WorldState, who: PersonId) -> Option<ItemId> {
         .ext
         .remains
         .filter(|id| st.items.get(*id).is_some())
-}
-
-/// The name of a species in the table of animals, else its id as text.
-pub(crate) fn species_name(seed: WorldSeed, id: Option<SpeciesId>) -> String {
-    let Some(id) = id else {
-        return "unknown".to_string();
-    };
-    animals()
-        .keys()
-        .find(|name| SpeciesId::of_fauna(seed, name.as_str()) == id)
-        .cloned()
-        .unwrap_or_else(|| id.to_string())
 }

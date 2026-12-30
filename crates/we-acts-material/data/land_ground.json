@@ -76,17 +76,12 @@
   "wilt_days": 30,
   "ripe_sheds_a_day": 0.01
  },
- "tissue": {
-  "c_dry": 0.45
- },
- "substances": {
-  "protein": [0.53, 0.16, 0],
-  "collagen": [0.5, 0.18, 0],
-  "fat": [0.77, 0, 0],
-  "starch": [0.44, 0, 0],
-  "dry_wood": [0.5, 0.0015, 0],
-  "char": [0.9, 0, 0],
-  "bone_mineral": [0, 0, 0.185]
+ "carry": {
+  "load_kg": 40,
+  "c_share": 0.11,
+  "burns_share": 0.5,
+  "load_s": 120,
+  "m_s": 1.25
  },
  "field": {
   "soil_kg": 1000,
@@ -127,7 +122,7 @@
    "leaf_days": 100000, "root_days": 100000, "wood_days": 100000,
    "back": 0, "fall_c": -60, "cold_c": 3, "warm_c": 18,
    "fix": 0.05, "drought_a_day": 0, "seed_c_y": 0,
-   "harvest": 0.45, "harvest_n": 0.75, "harvest_p": 0.8
+   "harvest": 0.45
   },
   "pulse": {
    "sla": 0.025, "full": 5, "high_c": 0,
@@ -136,7 +131,7 @@
    "leaf_days": 100000, "root_days": 100000, "wood_days": 100000,
    "back": 0, "fall_c": -60, "cold_c": 3, "warm_c": 18,
    "fix": 0.3, "drought_a_day": 0, "seed_c_y": 0,
-   "harvest": 0.45, "harvest_n": 0.75, "harvest_p": 0.8
+   "harvest": 0.45
   },
   "root": {
    "sla": 0.02, "full": 5, "high_c": 0,
@@ -145,7 +140,7 @@
    "leaf_days": 100000, "root_days": 100000, "wood_days": 100000,
    "back": 0, "fall_c": -60, "cold_c": 3, "warm_c": 18,
    "fix": 0.01, "drought_a_day": 0, "seed_c_y": 0,
-   "harvest": 0.7, "harvest_n": 0.6, "harvest_p": 0.65
+   "harvest": 0.7
   }
  }
 }

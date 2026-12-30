@@ -247,6 +247,12 @@ pub struct HazardState {
     pub today: DaySummary,
     /// [NEW] (s10 9.5) Water still held by the linear-reservoir routing, mm.
     pub route_store: f64,
+    /// \[NEW\] Dry litter and grass on the ground of the open country, kg/m2, as the ground itself was last found; 0 = too
+    /// little for a front. None = nobody looked: that of the fuel model of the biome.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub load_kg_m2: Option<f64>,
+    /// \[NEW\] Share of the open country that burnt since the ground was last told (`HazardLedger::take_burnt`).
+    pub burnt: f64,
 }
 
 impl Default for HazardState {
@@ -268,6 +274,8 @@ impl Default for HazardState {
             fire_n: 0,
             today: DaySummary::default(),
             route_store: 0.0,
+            load_kg_m2: None,
+            burnt: 0.0,
         }
     }
 }
@@ -280,6 +288,10 @@ pub fn new_state() -> HazardState {
 impl HazardState {
     pub fn fuel_m(&self, f: Fuel) -> f64 {
         self.fuel.get(&f).copied().unwrap_or(M_INIT)
+    }
+    /// \[NEW\] Dry fuel on the ground, kg/m2.
+    pub fn load(&self, f: Fuel) -> f64 {
+        self.load_kg_m2.unwrap_or(f.load_kg_m2())
     }
 }
 

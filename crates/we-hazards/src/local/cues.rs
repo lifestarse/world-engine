@@ -235,7 +235,9 @@ pub fn scene_cues(
         let down = f.dist_km * 1000.0 * cos(rel);
         if down > 0.0 {
             let cross = f.dist_km * 1000.0 * sin(rel);
-            let q = fire_burn_kg_s(f.ros_m_s, f.front_m, f.fuel) * 1000.0 * SMOKE_YIELD;
+            let q = fire_burn_kg_s(f.ros_m_s, f.front_m, ledger.state.load(f.fuel))
+                * 1000.0
+                * SMOKE_YIELD;
             if plume_g_m3(q, down, cross, outside.wind_ms) >= SMELL_G_M3 {
                 out.push(cue(
                     CueKind::SmokeSmell,

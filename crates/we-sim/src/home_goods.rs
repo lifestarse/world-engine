@@ -27,7 +27,7 @@ use we_mind::person::trades;
 
 pub const FIREWOOD: &str = "firewood";
 /// What burns to ash in wood; the rest goes into the air.
-const MINERAL: &str = "bone_mineral";
+const ASH: [&str; 2] = ["bone_mineral", "salt"];
 /// A pile lasts so many local days of the season: longer than the month nobody lives day by day \[unverified\].
 const PILE_DAYS: f64 = 40.0;
 /// Wood for the meals of so many local days nobody burns for warmth \[unverified\].
@@ -94,9 +94,9 @@ pub fn take_fuel(st: &mut WorldState, home: PlaceId, kg: f64, at: Instant) -> Op
 
 /// Two lots of wood are poured together at one instant. What the air did to a pile since it was last looked at is left out,
 /// and the fuel of a fire it lay in stays on the ground.
-fn brought_to(st: &mut WorldState, lump: &mut Lump, at: Instant) {
+fn brought_to(st: &mut WorldState, home: PlaceId, lump: &mut Lump, at: Instant) {
     for fuel in lump.fuel_in_stays() {
-        st.matter_out.out(Sink::Ground, &fuel.stuff);
+        st.to_ground(Some(home), &fuel.stuff);
     }
     lump.past.clear();
     lump.aged_to = at;
@@ -118,8 +118,8 @@ pub fn give_fuel(
         let there = st.items.get(id).and_then(|it| it.lump.clone());
         if let Some(mut lump) = there {
             let to = at.max(lump.aged_to).max(left.aged_to);
-            brought_to(st, &mut lump, to);
-            brought_to(st, &mut left, to);
+            brought_to(st, home, &mut lump, to);
+            brought_to(st, home, &mut left, to);
             lump.pour(left);
             stacked(&mut lump);
             if let Some(it) = st.items.get_mut(id) {
@@ -130,7 +130,7 @@ pub fn give_fuel(
         }
     }
     let Ok(spec) = SpecKey::new(FIREWOOD) else {
-        st.matter_out.out(Sink::Ground, &left.stuff);
+        st.to_ground(Some(home), &left.stuff);
         return;
     };
     let id = st.items.create(
@@ -150,14 +150,13 @@ pub fn give_fuel(
     st.piles.insert(home, id);
 }
 
-/// Books wood that burnt: the ash falls to the ground, the rest goes into the air.
-pub(crate) fn to_ash(st: &mut WorldState, lump: &Lump) {
-    let (ash, air): (Stuff, Stuff) = lump
-        .stuff
+/// Books what burnt at a place: the ash falls to the ground, the rest goes into the air.
+pub fn to_ash(st: &mut WorldState, place: Option<PlaceId>, stuff: &Stuff) {
+    let (ash, air): (Stuff, Stuff) = stuff
         .iter()
         .map(|(k, g)| (k.clone(), *g))
-        .partition(|(k, _)| k == MINERAL);
-    st.matter_out.out(Sink::Ground, &ash);
+        .partition(|(k, _)| ASH.contains(&k.as_str()));
+    st.to_ground(place, &ash);
     st.matter_out.out(Sink::Air, &air);
 }
 
@@ -430,13 +429,6 @@ pub(crate) fn bring_home(
     true
 }
 
-/// `woods::grow`; what it does not know is told in the log.
-pub(crate) fn grow_woods(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant) {
-    if let Err(e) = crate::woods::grow(st, or, site, at) {
-        let _ = st.gap("sim.woods", format!("{site:?}: {e}"));
-    }
-}
-
 /// The homes of new households (`PlanExt::furnish`) get what a household has, and the pile of their season: the
 /// matter comes out of the stores of the country. Once for a household; what lies there already is not laid twice.
 pub fn furnish_new(st: &mut WorldState, or: &WorldOracles, at: Instant) {
@@ -448,10 +440,10 @@ pub fn furnish_new(st: &mut WorldState, or: &WorldOracles, at: Instant) {
         .collect();
     let sites: BTreeSet<SiteId> = new.iter().map(|n| n.1).collect();
     for site in sites {
-        grow_woods(st, or, site, at);
         let homes = homes(st, site);
         let (have, wood) = lying(st, &homes);
         heap_up(st, &wood, at);
+        crate::woods::grow(st, site, at);
         let fire = wares::fire_burns(st, or, site, at);
         let mut seen = BTreeSet::new();
         for (head, _, home) in new.iter().filter(|n| n.1 == site) {
@@ -796,7 +788,7 @@ mod tests {
         let all = |st: &WorldState| fuel_kg(st, home) + st.matter_out.kg();
         assert!((fuel_kg(&st, home) - 100.0).abs() < 1e-9 && all(&st).abs() < 1e-9);
         let part = take_fuel(&mut st, home, 30.0, now).unwrap();
-        to_ash(&mut st, &part);
+        to_ash(&mut st, Some(home), &part.stuff);
         assert!((fuel_kg(&st, home) - 70.0).abs() < 1e-6 && all(&st).abs() < 1e-9);
         // At most what there is.
         let part = take_fuel(&mut st, home, 80.0, now).unwrap();

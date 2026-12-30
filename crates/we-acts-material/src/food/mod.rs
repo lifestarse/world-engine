@@ -230,13 +230,7 @@ pub fn diet_ok(fs: &Foodstuff, diet: Option<&str>) -> bool {
     let keys = fs.keys();
     match diet {
         None => keys.iter().any(|k| k == "edible" || k == "drinkable"),
-        // s12 3.1.1 beast-diet bridge: world species diets (graze, seeds, prey) map to the
-        // diet classes (herbivore, carnivore) before the lookup.
-        Some(d) => match data()
-            .tools
-            .diet
-            .get(data().tools.beast_diet.get(d).map_or(d, String::as_str))
-        {
+        Some(d) => match data().tools.diet.get(d) {
             None => false,
             Some(set) => keys.iter().any(|k| set.contains(k)),
         },

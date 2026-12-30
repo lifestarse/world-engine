@@ -114,7 +114,7 @@ pub struct FoodBeing {
     pub tame: bool,
     #[serde(default)]
     pub tied: bool,
-    /// Milk-table key ("cow") or world species class ("ungulate").
+    /// Milk-table key ("cow").
     #[serde(default)]
     pub species: Option<String>,
     /// Diet of a beast (herbivore, carnivore, omnivore); None for persons.
@@ -626,13 +626,10 @@ pub fn bind(cls: &str, frame: &FoodFrame, facts: &FoodFacts) -> FoodFrame {
     f
 }
 
-/// Milk-table key of a being (direct species or the world-class bridge).
+/// Milk-table key of a being.
 pub fn milk_species(b: &FoodBeing) -> Option<String> {
     let sp = b.species.as_ref()?;
-    if data().tools.milk.contains_key(sp) {
-        return Some(sp.clone());
-    }
-    data().tools.beast_milk.get(sp).cloned()
+    data().tools.milk.contains_key(sp).then(|| sp.clone())
 }
 
 fn not_prop(prop: &str) -> String {

@@ -1,0 +1,392 @@
+//! \[NEW\] The ground of the places of a settlement: one store (`LandStore`) for all that grows and dies there. What the world
+//! laid down (`we_sim::soil`) and the wood it took (`we_sim::woods`) go into it with their days, the wildfires burn it, and
+//! the world is told what stands on it now.
+use super::world_facts::open_site;
+use super::*;
+use we_acts::SnowPack;
+use we_acts_material::family::MAX_CATCHUP_DAYS;
+use we_acts_material::land::{self, DayWeather, LaFelled, LaLaid, LandStore, Matter, Plot};
+use we_contracts::env::GroundHarm;
+use we_contracts::lump::Sink;
+use we_core::time::STD_DAY_MINUTES;
+use we_sim::state::GroundStrike;
+use we_sim::woods::{self, Woods};
+
+/// Life had so long to cover the open country before anybody looked at it, days: after 300 years its stocks stand \[A\].
+const WILD_DAYS: usize = 300 * 365;
+/// A longer year than this is read as this many of its days.
+const YEAR_MOST: f64 = 4000.0;
+/// Loose earth, kg/m3 \[A\].
+const EARTH_KG_M3: f64 = 1300.0;
+/// Depth to which a ditch or a pit goes, m \[A\]: earth and depth give the ground it takes.
+const DIG_M: f64 = 0.5;
+/// Water that a drain lets out of a place, mm \[A\]: what stands in the pores that a ditch empties.
+const DRAIN_MM: f64 = 50.0;
+
+/// A year of the weather of a site, day by day.
+struct Year {
+    from_s: f64,
+    long_s: f64,
+    days: Vec<DayWeather>,
+}
+
+const DAY_S: f64 = 86_400.0;
+
+impl Year {
+    /// The day of that season.
+    fn at(&self, day: i64) -> Option<&DayWeather> {
+        let part = (day as f64 * DAY_S - self.from_s).rem_euclid(self.long_s) / self.long_s;
+        let n = self.days.len();
+        self.days.get(((part * n as f64) as usize).min(n - 1))
+    }
+}
+
+/// The matter of the world as the ground takes it.
+fn kg_of(stuff: &we_contracts::lump::Stuff) -> BTreeMap<String, f64> {
+    stuff.iter().map(|(k, g)| (k.clone(), g.kg())).collect()
+}
+
+impl<S: EventStore> Engine<S> {
+    /// Changes the land store; None = this world has none.
+    pub(crate) fn with_land<R>(&mut self, f: impl FnOnce(&mut LandStore) -> R) -> Option<R> {
+        let acts = Arc::clone(&self.acts);
+        let id = FamilyId::new(we_acts_material::common::LAND).ok()?;
+        let fam = acts.registry.material_of(&id)?;
+        acts.load_states(&self.st.acts);
+        let out = fam.with_land(f);
+        self.st.acts.keep_family(fam);
+        self.settle_adapters(&acts, "ground");
+        Some(out)
+    }
+
+    /// The open ground a thing at a place falls on: under a roof it is carried out into the yard. The flag tells water,
+    /// which carries it off. None = no settlement has such a place.
+    fn ground_at(&self, place: PlaceId) -> Option<(SiteId, PlaceId, bool)> {
+        let known = we_sim::remains::place_kind(&self.st, place)?;
+        let at = if known.indoors {
+            self.st.yard(known.site)
+        } else {
+            place
+        };
+        Some((known.site, at, known.wet))
+    }
+
+    fn area_of(&self, site: SiteId, place: PlaceId) -> f64 {
+        let row = self.graphs.get(&site).and_then(|g| g.place(place));
+        row.and_then(|p| p.area_m2)
+            .unwrap_or(crate::places::STREET_M2)
+    }
+
+    /// The weather of a year of a site that ended on `day`; None = nobody knows it.
+    fn year_of(&self, site: SiteId, day: i64) -> Option<Year> {
+        let year = self.or.model.as_ref().map(|m| m.sky.year_s());
+        let long_s = year.unwrap_or(self.or.bare.year_s).max(DAY_S);
+        let n = (long_s / DAY_S).round().clamp(1.0, YEAR_MOST) as i64;
+        let world = DayWorld {
+            eng: self,
+            sites: Default::default(),
+            hours: Default::default(),
+            misses: Default::default(),
+        };
+        let place = TargetRef::Place(self.st.wild_place(site));
+        let mut snow = SnowPack::default();
+        let days: Option<Vec<DayWeather>> = (day - n..day)
+            .map(|d| {
+                let w = world.day_weather(&place, d, snow)?;
+                snow = w.snow;
+                Some(w.into())
+            })
+            .collect();
+        Some(Year {
+            from_s: (day - n) as f64 * DAY_S,
+            long_s,
+            days: days?,
+        })
+    }
+
+    /// The open country of these settlements, as life has made it before anybody looked: once for each. It is the share
+    /// of the land of the settlement that falls to the followed people, and their workplaces in the woods are parts of it.
+    pub(crate) fn lay_out_ground(&mut self, sites: &[SiteId]) {
+        // No planet, no country around.
+        if self.or.model.is_none() || sites.is_empty() {
+            return;
+        }
+        let rows: Vec<(SiteId, TargetRef)> = sites
+            .iter()
+            .map(|s| (*s, TargetRef::Place(self.st.wild_place(*s))))
+            .collect();
+        let new = self.with_land(|x| {
+            let new = rows.into_iter().filter(|(_, w)| !x.plots.contains_key(w));
+            new.collect::<Vec<_>>()
+        });
+        let today = self.st.now.minute().0.div_euclid(STD_DAY_MINUTES);
+        for (site, wild) in new.unwrap_or_default() {
+            self.read_wild(site);
+            let heads = self.st.residents(site).len().max(1) as f64;
+            let Some(m2) = self.st.sites.get(site).and_then(|s| {
+                let km2 = s.wild.as_ref()?.land_km2 / s.population.max(1) as f64;
+                (km2 > 0.0).then_some(km2 * 1.0e6 * heads)
+            }) else {
+                continue;
+            };
+            let Some(year) = self.year_of(site, today) else {
+                self.gap(
+                    "world.ground.weather",
+                    format!("{site:?}: no year of weather"),
+                );
+                continue;
+            };
+            let years = (WILD_DAYS / year.days.len()).max(1) as u32;
+            let plot = Plot::wild(m2, &year.days, years);
+            let kg = plot.wood_kg_m2() * m2;
+            let stands = Woods {
+                kg,
+                full_kg: kg,
+                grows_kg_day: plot.wood_grows_kg_m2(&year.days) * m2,
+                at: self.st.now,
+                felled_kg: 0.0,
+            };
+            woods::stands(&mut self.st, site, stands);
+            let seed = self.st.seed;
+            let parts: Vec<TargetRef> = crate::places::wood_keys()
+                .map(|k| TargetRef::Place(crate::places::place_id(seed, site, &k)))
+                .collect();
+            self.with_land(|x| {
+                for part in parts {
+                    x.part_of.insert(part, wild.clone());
+                }
+                x.plots.insert(wild, plot);
+            });
+        }
+    }
+
+    /// What fell on the ground of the places since the last call goes to the land store, with the wood that was taken and
+    /// what the wildfires burnt; it acts there on its days.
+    pub(super) fn fall_to_ground(&mut self, at: Instant, day: i64) {
+        let mut rows = Vec::new();
+        let mut sites = BTreeSet::new();
+        for (place, days) in self.st.take_laid() {
+            let Some((site, ground, wet)) = self.ground_at(place) else {
+                self.gap("world.ground.no_place", format!("{place:?}"));
+                continue;
+            };
+            sites.insert(site);
+            if wet {
+                for row in days.into_values() {
+                    self.st.matter_out.came(Sink::Ground, &row.stuff);
+                    self.st.matter_out.out(Sink::Water, &row.stuff);
+                }
+                continue;
+            }
+            let m2 = self.area_of(site, ground);
+            let ground = TargetRef::Place(ground);
+            rows.extend(days.into_iter().map(|(to, row)| {
+                let laid = LaLaid {
+                    place: ground.clone(),
+                    from: row.from,
+                    to,
+                    kg: kg_of(&row.stuff),
+                };
+                (m2, laid)
+            }));
+        }
+        let sites: Vec<SiteId> = sites.into_iter().collect();
+        self.lay_out_ground(&sites);
+        let mut felled = Vec::new();
+        for site in self.st.sites.keys().collect::<Vec<_>>() {
+            let wild = self.st.wild_place(site);
+            let kg = woods::take_felled(&mut self.st, site);
+            if kg > 0.0 {
+                felled.push((TargetRef::Place(wild), kg));
+            }
+            let s = self.st.sites.get_mut(site);
+            let share = s.map_or(0.0, |s| s.hazards.take_burnt());
+            if share > 0.0 {
+                self.st.ground_struck.push(GroundStrike {
+                    place: wild,
+                    at,
+                    harm: GroundHarm::Burnt,
+                    share,
+                });
+            }
+        }
+        if rows.is_empty() && felled.is_empty() {
+            return;
+        }
+        self.with_land(|x| {
+            for (m2, row) in rows {
+                let place = x.ground_of(&row.place).clone();
+                x.plots.entry(place).or_insert_with(|| Plot {
+                    area_m2: m2,
+                    ..Plot::default()
+                });
+                x.lay(row);
+            }
+            let from = x.last_day.map_or(day, |d| (d + 1).min(day));
+            for (place, kg) in felled {
+                x.felled.push(LaFelled {
+                    place,
+                    from,
+                    to: day,
+                    kg,
+                });
+            }
+        });
+    }
+
+    /// The days of a long gap that the day upkeep will not go through one by one: each ground lives them by the weather
+    /// of a year of its site.
+    pub(super) fn far_ground(&mut self, day: i64) {
+        let to = day - MAX_CATCHUP_DAYS;
+        let late = self.with_land(|x| {
+            let late = x.last_day.is_some_and(|d| d < to);
+            let places = x.plots.keys().filter(|_| late).cloned();
+            places.collect::<Vec<TargetRef>>()
+        });
+        let mut site_of = BTreeMap::new();
+        for place in late.unwrap_or_default() {
+            let TargetRef::Place(p) = place else { continue };
+            if let Some(site) = open_site(&self.st, p) {
+                site_of.insert(place, site);
+            }
+        }
+        if site_of.is_empty() {
+            return;
+        }
+        let sites: BTreeSet<SiteId> = site_of.values().copied().collect();
+        let years: BTreeMap<SiteId, Year> = sites
+            .into_iter()
+            .filter_map(|s| Some((s, self.year_of(s, day)?)))
+            .collect();
+        let grows = self.with_land(|x| {
+            land::far_days(x, to, &|p, d| years.get(site_of.get(p)?)?.at(d));
+            let grows = |(p, s): (&TargetRef, &SiteId)| {
+                let plot = x.plots.get(p)?;
+                let kg = plot.wood_grows_kg_m2(&years.get(s)?.days) * plot.area_m2;
+                Some((p.clone(), *s, kg))
+            };
+            site_of.iter().filter_map(grows).collect::<Vec<_>>()
+        });
+        for (place, site, kg) in grows.unwrap_or_default() {
+            if place == TargetRef::Place(self.st.wild_place(site)) {
+                if let Some(w) = self.st.sites.get_mut(site).and_then(|s| s.woods.as_mut()) {
+                    w.grows_kg_day = kg;
+                }
+            }
+        }
+    }
+
+    /// The world hears what stands on the open country now: the wood people can take, and what a wildfire finds.
+    pub(super) fn tell_ground(&mut self, at: Instant) {
+        let known: Vec<(SiteId, TargetRef)> = self
+            .st
+            .sites
+            .iter()
+            .filter(|(_, s)| s.woods.is_some())
+            .map(|(id, _)| (id, TargetRef::Place(self.st.wild_place(id))))
+            .collect();
+        if known.is_empty() {
+            return;
+        }
+        let rows = self.with_land(|x| {
+            let row = |(site, wild)| {
+                let p = x.plots.get(&wild)?;
+                Some((site, p.wood_kg_m2() * p.area_m2, p.fuel_kg_m2()))
+            };
+            known.into_iter().filter_map(row).collect::<Vec<_>>()
+        });
+        for (site, kg, fuel) in rows.unwrap_or_default() {
+            let Some(s) = self.st.sites.get_mut(site) else {
+                continue;
+            };
+            s.hazards.tell_fuel(fuel);
+            if let Some(was) = s.woods {
+                let full_kg = was.full_kg.max(kg);
+                let now = Woods {
+                    kg,
+                    full_kg,
+                    at,
+                    ..was
+                };
+                woods::stands(&mut self.st, site, now);
+            }
+        }
+    }
+
+    /// The trees of a place, those felled there included (they keep their numbers), and whether grass is green on it. A
+    /// place whose ground nobody has looked at has none.
+    pub(super) fn growth_at(
+        &self,
+        place: PlaceId,
+        m2: Option<f64>,
+        biome: Option<&str>,
+    ) -> (u32, bool) {
+        let land = FamilyId::new(we_acts_material::common::LAND).ok();
+        let fam = land.and_then(|id| self.acts.registry.material_of(&id));
+        let row = fam.and_then(|fam| {
+            fam.with_land(|x| {
+                let at = TargetRef::Place(place);
+                let felled = x.trees.get(&at).map_or(0, |t| t.felled);
+                let p = x.plots.get(x.ground_of(&at))?;
+                let stand = p.trees_on(m2.unwrap_or(p.area_m2).min(p.area_m2), biome);
+                let trees = stand.saturating_add(if stand > 0 { felled } else { 0 });
+                Some((trees, p.ground.grass.leaf.c > 0.0))
+            })
+        });
+        row.unwrap_or_default()
+    }
+
+    /// Earthworks move real earth, m3. Out of a ditch or a pit it is thrown up beside it: the ground is turned and what grew
+    /// there rots in it. A dam takes the earth out of the ground of the yard and heaps it where it stands. A drain lets the
+    /// water out.
+    pub(super) fn earth_moved(&mut self, place: PlaceId, kind: &str, m3: f64) {
+        let Some((site, at, wet)) = self.ground_at(place) else {
+            self.gap("world.ground.no_place", format!("{place:?}"));
+            return;
+        };
+        let (yard, m2) = (self.st.yard(site), self.area_of(site, at));
+        let yard_m2 = self.area_of(site, yard);
+        self.with_land(|x| {
+            let mut plot = |p: PlaceId, m2: f64| {
+                let p = TargetRef::Place(p);
+                let p = x.ground_of(&p).clone();
+                let new = || Plot {
+                    area_m2: m2,
+                    ..Plot::default()
+                };
+                x.plots.entry(p.clone()).or_insert_with(new);
+                p
+            };
+            match kind {
+                "dam" => {
+                    let from = plot(if wet || at != yard { yard } else { at }, yard_m2);
+                    let to = plot(at, m2);
+                    if from == to {
+                        return;
+                    }
+                    let (mut kg, mut m) = (0.0, Matter::NONE);
+                    if let Some(p) = x.plots.get_mut(&from) {
+                        let (dug, with) = p.ground.dig(m3 * EARTH_KG_M3 / p.area_m2.max(1.0));
+                        (kg, m) = (dug * p.area_m2, with.times(p.area_m2));
+                    }
+                    if let Some(p) = x.plots.get_mut(&to) {
+                        let a = p.area_m2.max(1.0);
+                        p.ground.heap(kg / a, m.times(1.0 / a));
+                    }
+                }
+                "drained" => {
+                    let p = plot(at, m2);
+                    if let Some(p) = x.plots.get_mut(&p) {
+                        p.ground.drain(DRAIN_MM);
+                    }
+                }
+                _ => {
+                    let p = plot(at, m2);
+                    if let Some(p) = x.plots.get_mut(&p) {
+                        p.ground.pull((m3 / DIG_M / p.area_m2.max(1.0)).min(1.0));
+                    }
+                }
+            }
+        });
+    }
+}

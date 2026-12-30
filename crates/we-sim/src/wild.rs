@@ -6,7 +6,7 @@ use crate::state::WorldState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_body::animals::{Country, Pasture};
-use we_contracts::animals::{table, Medium, WildStock};
+use we_contracts::animals::{table, AnimalCard, WildStock};
 use we_core::id::SiteId;
 
 /// Standard days of a standard year.
@@ -79,13 +79,11 @@ pub struct WildSite {
     pub eco: Option<Eco>,
     /// The commonest biome of the land; None without land.
     pub biome: Option<PatchBiome>,
-    /// \[NEW\] What the animals live in: gravity, warmth, rain and air.
+    /// \[NEW\] What the animals live in: gravity, warmth and air.
     pub country: Country,
-    /// Mean mass of a grown animal by name (`we_body::animals::fauna`); empty where no life is known.
-    pub kg: BTreeMap<String, f64>,
-    /// \[NEW\] How many of each kind the country feeds on a km2 of its land or of its water, by name
-    /// (`we_body::animals::per_km2`). A kind that is not named does not live there.
-    pub per_km2: BTreeMap<String, f64>,
+    /// \[NEW\] The kinds that live there by name, each with its card and as many on a km2 of its land or of its water as the
+    /// country feeds (`we_body::animals::per_km2`). A kind that is not named does not live there.
+    pub fauna: BTreeMap<String, WildStock>,
     /// \[NEW\] The land the people of the site live on, km2: that of its cell of the planet, as far as the country around
     /// is no water. 0 = not known.
     pub land_km2: f64,
@@ -151,35 +149,23 @@ fn tameness(people: u64) -> f64 {
     }
 }
 
-/// \[NEW\] The animals of the open country (or of its waters) around a settlement of `people`, per km2 by name.
-/// Empty where no life is known. What flies is over the land.
-pub fn fauna_density(wild: &WildSite, people: u64, water: bool) -> BTreeMap<String, f64> {
-    let kinds = &table().kinds;
-    wild.per_km2
+/// \[NEW\] The animals of the open country (or of its waters) around a settlement of `people` that somebody hunts, traps or
+/// meets, by name: worms and flies are food of others and no game. Empty where no life is known. What flies is over the land.
+pub fn game(wild: &WildSite, people: u64, water: bool) -> BTreeMap<String, WildStock> {
+    let here = |c: &AnimalCard| c.is_game() && c.in_water() == water;
+    wild.fauna
         .iter()
-        .filter_map(|(name, n)| {
-            let r = kinds.get(name)?;
-            if (r.medium == Medium::Water) != water {
-                return None;
-            }
-            let n = if people >= TOWN && r.hunts() {
+        .filter(|(_, s)| here(&s.card))
+        .map(|(name, s)| {
+            let part = if people >= TOWN && s.card.hunts() {
                 0.0
             } else {
-                n * tameness(people)
+                tameness(people)
             };
-            Some((name.clone(), n))
+            let per_km2 = s.per_km2 * part;
+            (name.clone(), WildStock { per_km2, ..*s })
         })
         .collect()
-}
-
-/// \[NEW\] A kind that stands `per_km2` thick in this country, and how it fills a gap there. None = it does not live there.
-pub fn stock(wild: &WildSite, name: &str, per_km2: f64) -> Option<WildStock> {
-    let table = table();
-    let (row, kg) = (table.kinds.get(name)?, *wild.kg.get(name)?);
-    let t_c = wild.country.t_c;
-    Some(we_body::animals::wild_stock(
-        &table.web, row, kg, t_c, per_km2,
-    ))
 }
 
 /// \[NEW\] The life of the open country at a site, read from the planet. None = no planet model.
@@ -225,7 +211,6 @@ pub fn wild_site(st: &WorldState, or: &WorldOracles, site: SiteId) -> SimResult<
     let country = Country {
         gravity_g: or.gravity_ms2() / we_core::units::G0,
         t_c,
-        rain_mm: of_all(&|s| s.precip_mm),
         air_kg_m3: air.pressure_bar * 1.0e5 / (air.gas_constant() * (t_c + 273.15).max(1.0)),
     };
     let land_km2 = cell_km2 * dry.len() as f64 / all;
@@ -233,12 +218,11 @@ pub fn wild_site(st: &WorldState, or: &WorldOracles, site: SiteId) -> SimResult<
         eco: None,
         biome,
         country,
-        kg: BTreeMap::new(),
-        per_km2: BTreeMap::new(),
+        fauna: BTreeMap::new(),
         land_km2,
     };
-    // No known life, no animals.
-    if s.population == 0 && model.biosphere.is_none() {
+    // Where nothing moves nobody lives on what grows.
+    if model.animals.is_empty() {
         return Ok(Some(out));
     }
     let table = table();
@@ -268,16 +252,18 @@ pub fn wild_site(st: &WorldState, or: &WorldOracles, site: SiteId) -> SimResult<
         reach: 1.0,
         km2: water_km2,
     };
-    let mut fauna = we_body::animals::fauna(st.seed, &table.kinds, &country);
     let salt = wet
         .iter()
         .any(|s| s.water == Some(we_planet::records::WaterBody::Sea));
-    fauna.retain(|name, _| salt || !table.kinds.get(name).is_some_and(|r| r.sea));
+    let mut kinds = model.animals.clone();
+    kinds.retain(|_, c| salt || !c.sea);
     for (food, wet) in [(&land, false), (&water, true)] {
-        let live = we_body::animals::per_km2(table, &fauna, &country, food, wet);
-        out.per_km2.extend(live);
+        let live = we_body::animals::per_km2(&table.web, &kinds, &country, food, wet);
+        out.fauna.extend(live.into_iter().filter_map(|(name, n)| {
+            let stock = we_body::animals::wild_stock(&table.web, kinds.get(&name)?, t_c, n);
+            Some((name, stock))
+        }));
     }
-    out.kg = fauna.into_iter().map(|(name, s)| (name, s.kg)).collect();
     out.eco = Some(Eco {
         land_g_m2_y: grows,
         water_g_m2_y: water_grows,
@@ -319,7 +305,14 @@ mod tests {
 
     #[test]
     fn a_settlement_drives_animals_away_and_a_town_its_hunters() {
-        let per_km2 = [("rodent", 300.0), ("predator", 0.3), ("fish", 800.0)];
+        let t = table();
+        let per_km2 = [
+            ("rodent", 300.0),
+            ("predator", 0.3),
+            ("fish", 800.0),
+            ("ant", 1.0e8),
+        ];
+        let stock = |n: &str, x: f64| we_body::animals::wild_stock(&t.web, &t.given[n], 10.0, x);
         let wild = WildSite {
             eco: Some(Eco {
                 land_g_m2_y: 500.0,
@@ -327,16 +320,24 @@ mod tests {
             }),
             biome: Some(PatchBiome::Grassland),
             country: Country::on_earth(10.0),
-            kg: BTreeMap::new(),
-            per_km2: per_km2.iter().map(|(n, x)| (n.to_string(), *x)).collect(),
+            fauna: per_km2
+                .iter()
+                .map(|(n, x)| (n.to_string(), stock(n, *x)))
+                .collect(),
             land_km2: 1000.0,
         };
-        let land = fauna_density(&wild, 0, false);
-        assert_eq!((land["rodent"], land["predator"]), (300.0, 0.3));
-        assert!(!land.contains_key("fish"));
-        let water = fauna_density(&wild, 0, true);
-        assert_eq!((water.len(), water["fish"]), (1, 800.0));
-        let town = fauna_density(&wild, 5000, false);
-        assert_eq!((town["rodent"], town["predator"]), (75.0, 0.0));
+        let land = game(&wild, 0, false);
+        assert_eq!(land.len(), 2, "no fish and no ants");
+        assert_eq!(
+            (land["rodent"].per_km2, land["predator"].per_km2),
+            (300.0, 0.3)
+        );
+        let water = game(&wild, 0, true);
+        assert_eq!((water.len(), water["fish"].per_km2), (1, 800.0));
+        let town = game(&wild, 5000, false);
+        assert_eq!(
+            (town["rodent"].per_km2, town["predator"].per_km2),
+            (75.0, 0.0)
+        );
     }
 }

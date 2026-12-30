@@ -85,10 +85,9 @@ impl Ctx<'_> {
     fn animal_kg(&self, species: &str) -> f64 {
         self.f
             .place
-            .game_kg
+            .game
             .get(species)
-            .copied()
-            .unwrap_or(f64::NAN)
+            .map_or(f64::NAN, |s| s.card.kg)
     }
     fn consume(&mut self, id: &EntityId, kg: f64) {
         self.e.push(MatEffect::Consumed {
@@ -508,13 +507,7 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
         }
         ("fell", LaRef::Tree(p, i)) => {
             let t = &d.forage.trees;
-            let dm = f
-                .place
-                .biome
-                .as_ref()
-                .and_then(|b| t.biomes.get(b))
-                .copied()
-                .unwrap_or(0.3);
+            let (dm, kg) = a_tree(f.place.biome.as_deref());
             let need = std::f64::consts::PI * (dm * 50.0) * (dm * 50.0);
             let stand = store.trees.entry(p.clone()).or_default();
             let cut = stand.cuts.entry(*i).or_insert(0.0);
@@ -524,8 +517,9 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             }
             stand.cuts.remove(i);
             stand.felled += 1;
-            let h = (t.height_m_per_d * dm).min(35.0);
-            let kg = t.wood_kg_m3 * std::f64::consts::PI * (dm / 2.0) * (dm / 2.0) * h * 0.5;
+            // Its wood stood on this ground.
+            let want = Matter::in_spec("log", kg).unwrap_or(Matter::NONE);
+            let kg = kg * store.draw(p, want, |g, m| g.take_wood(m, true));
             cx.made(
                 "log",
                 kg * (1.0 - t.branch_share),
@@ -551,6 +545,14 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             if cx.grade == Grade::Spoil {
                 kg = kg.max((cx.units * 0.5 + 0.1).min(cap));
             }
+            // It grew on this ground: no more of it than the plants there have.
+            let spec = k.food.as_deref().unwrap_or(kind);
+            let want = Matter::in_spec(spec, kg).unwrap_or(Matter::NONE);
+            kg *= store.draw(p, want, |g, m| match kind.as_str() {
+                "brushwood" => g.take_wood(m, false),
+                "hay" => g.pick(m, false),
+                _ => g.pick(m, true),
+            });
             store.forage.insert(key, (f.day, taken + kg));
             let poisonous = k.risk > 0.0
                 && (cx.grade == Grade::Spoil
@@ -600,8 +602,7 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
                 }
                 Grade::Harm => {
                     rec.fled = true;
-                    let sp = f.creature(id).and_then(|c| d.beasts.species.get(&c.sp));
-                    if sp.is_some_and(|s| s.bite) {
+                    if f.creature(id).is_some_and(|c| c.card.bites()) {
                         cx.wound("bite", "arm", 2);
                     } else {
                         cx.wound("gore", "leg", 2);
@@ -736,7 +737,10 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
                 .and_then(|t| t.alt.gear.clone())
                 .unwrap_or_else(|| "hands".into());
             let hours = seconds / 3600.0;
-            let dens = store.density_now(&f.place.id, "fish", f.place.fish_density);
+            let Some((fish, stock)) = store.fish_here(&f.place) else {
+                return false;
+            };
+            let dens = stock.per_km2;
             let mut exp =
                 fr.per_h.get(&gear).copied().unwrap_or(0.05) * hours * (dens / fr.ref_density);
             if f.place.t_c < fr.cold_c {
@@ -760,9 +764,8 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             // No more than swim here.
             let n = (whole + extra).min((dens * GAME_AREA_KM2).floor());
             if n > 0.0 {
-                let kg = cx.animal_kg("fish");
-                cx.fallen("fish", kg, n as u32, Some(cx.me()), now, None);
-                store.take_game(&f.place.id, "fish", n);
+                cx.fallen(&fish, stock.card.kg, n as u32, Some(cx.me()), now, None);
+                store.take_game(&f.place.id, &fish, n);
             }
             false
         }
@@ -776,8 +779,13 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             };
             let hours = seconds / 3600.0;
             for m in &members {
+                // What it bites off grew here; where little grows it stays hungry.
+                let kg = f.creature(m).map_or(f.actor.kg, |c| c.kg);
+                let bitten = kg * d.forage.grass.eaten_kg_kg_h * hours;
+                let want = Matter::in_spec("hay", bitten).unwrap_or(Matter::NONE);
+                let got = store.draw(&f.place.id, want, |g, m| g.pick(m, false));
                 store.herd.entry(m.clone()).or_default().full_min =
-                    Some(now + (hours * 120.0) as i64);
+                    Some(now + (hours * got * 120.0) as i64);
             }
             if cx.grade == Grade::Spoil {
                 if let Some(last) = members.last() {
@@ -791,11 +799,10 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             let Some(cr) = f.creature(id) else {
                 return true;
             };
-            let sp = d.beasts.species.get(&cr.sp);
             let rec = store.herd.entry(id.clone()).or_default();
             let hrs = rec.last_milk_min.map_or(12.0, |m| (now - m) as f64 / 60.0);
             // The yield is that of 24 h of the animal's body, whatever the day of the planet.
-            let mut kg = sp.map_or(0.0, |s| s.milk_kg_per_kg_day) * cr.kg * (hrs / 24.0).min(1.0);
+            let mut kg = cr.card.milk_kg_day(cr.kg) * (hrs / 24.0).min(1.0);
             if let Some(cap) = r
                 .tool
                 .as_ref()
@@ -832,13 +839,7 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             let Some(cr) = f.creature(id) else {
                 return true;
             };
-            let wool = d
-                .beasts
-                .species
-                .get(&cr.sp)
-                .map_or(0.0, |s| s.wool_kg_per_kg)
-                * cr.kg;
-            let got = wool
+            let got = cr.card.wool_kg(cr.kg)
                 * if matches!(cx.grade, Grade::Poor | Grade::Spoil) {
                     0.6
                 } else {
@@ -931,13 +932,8 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             let Some(cr) = f.creature(id) else {
                 return true;
             };
-            let sessions = f64::from(
-                d.beasts
-                    .species
-                    .get(&cr.sp)
-                    .map_or(10, |s| s.tame_sessions)
-                    .max(1),
-            );
+            // Who never grows tame gains nothing by it.
+            let sessions = cr.card.tame_sessions().unwrap_or(f64::INFINITY);
             let mut step = match cx.grade {
                 Grade::Good => 1.0,
                 Grade::Poor => 0.5,
@@ -1006,13 +1002,7 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             let portion = feed
                 .map_or(0.0, |m| m.kg)
                 .min(0.02 * if cr.kg > 0.0 { cr.kg } else { 50.0 });
-            let sessions = f64::from(
-                d.beasts
-                    .species
-                    .get(&cr.sp)
-                    .map_or(10, |s| s.tame_sessions)
-                    .max(1),
-            );
+            let sessions = cr.card.tame_sessions().unwrap_or(f64::INFINITY);
             let rec = store.herd.entry(id.clone()).or_default();
             rec.full_min = Some(now + 720);
             if !rec.tamed {

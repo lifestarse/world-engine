@@ -69,6 +69,7 @@ pub mod search;
 pub mod senses;
 pub mod sky;
 pub mod society;
+pub mod soil;
 pub mod species;
 pub mod state;
 pub mod time;

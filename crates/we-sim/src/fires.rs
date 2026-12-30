@@ -494,7 +494,7 @@ pub fn keep_hearths(st: &mut WorldState, or: &WorldOracles, site: SiteId, rows: 
         if want > 0.0 {
             if let Some(wood) = crate::home_goods::take_fuel(st, home, want.min(spare), end) {
                 left = wood.kg();
-                crate::home_goods::to_ash(st, &wood);
+                crate::home_goods::to_ash(st, Some(home), &wood.stuff);
             }
         }
         // What is missing by rounding alone is there.

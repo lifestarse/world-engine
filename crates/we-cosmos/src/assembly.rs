@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use we_astro::orbits::{self, consts as oc, StarSystem};
 use we_astro::stars::{cosmology::t_now, HostStar};
+use we_contracts::animals::Kinds;
 use we_contracts::genesis::GenesisSpec;
 use we_contracts::world::{Biosphere, PlanetConditions, PlanetRef};
 use we_core::canon::{Fingerprint, Hash128};
@@ -80,6 +81,8 @@ pub struct PlanetModel {
     pub window: LifeSpan,
     /// Set by [`PlanetModel::with_life`].
     pub biosphere: Option<Biosphere>,
+    /// \[NEW\] The animals of the planet by name, set with the biosphere; empty where nothing moves.
+    pub animals: Kinds,
     pub fingerprints: ModelFingerprints,
 }
 
@@ -212,6 +215,7 @@ pub fn assemble(cosmos: &PlanetCosmosService, r: &PlanetRef) -> CosmosResult<Pla
         conditions,
         window,
         biosphere: None,
+        animals: Kinds::new(),
         fingerprints,
     })
 }
@@ -593,14 +597,21 @@ fn boundary_kind(b: Boundary) -> Option<CataclysmBoundaryKind> {
 }
 
 impl PlanetModel {
-    /// Resolve the genesis biosphere (the planet's vents travel in `conditions`).
+    /// Resolve the genesis biosphere (the planet's vents travel in `conditions`) and the animals beside it: those of the
+    /// tree of the planet's own life. Where the Earth preset gives the human, it gives the beasts of the Earth too.
     pub fn with_life(
         &mut self,
         life: &LifeService,
         spec: &GenesisSpec,
         year: f64,
     ) -> CosmosResult<()> {
-        self.biosphere = Some(life.genesis_biosphere(&self.conditions, spec, year)?);
+        let bio = life.genesis_biosphere(&self.conditions, spec, year)?;
+        self.animals = if bio.has_human() {
+            we_contracts::animals::table().given.clone()
+        } else {
+            life.animals(&self.conditions, year)
+        };
+        self.biosphere = Some(bio);
         Ok(())
     }
 

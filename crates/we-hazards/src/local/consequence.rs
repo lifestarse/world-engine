@@ -486,6 +486,20 @@ impl HazardLedger {
     pub fn new() -> HazardLedger {
         HazardLedger::default()
     }
+    /// \[NEW\] What the ground of the open country carries of dry fuel now, kg/m2: the fires of the days to come live on it.
+    pub fn tell_fuel(&mut self, kg_m2: f64) {
+        for s in std::iter::once(&mut self.state).chain(self.ahead.as_mut()) {
+            s.load_kg_m2 = Some(kg_m2);
+        }
+    }
+    /// \[NEW\] Share of the open country that burnt since this was last asked, up to the end of the last day that is over.
+    pub fn take_burnt(&mut self) -> f64 {
+        let burnt = std::mem::take(&mut self.state.burnt);
+        if let Some(s) = self.ahead.as_mut() {
+            s.burnt = (s.burnt - burnt).max(0.0);
+        }
+        burnt
+    }
     /// \[NEW\] Last day whose events are drawn.
     pub fn drawn(&self) -> Option<WorldDay> {
         self.evening().day

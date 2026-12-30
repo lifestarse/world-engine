@@ -708,6 +708,7 @@ pub(crate) fn take_off(it: &mut Item, kg: f64) -> Stuff {
 /// lay in goes to the ground.
 fn join_lumps(
     st: &mut WorldState,
+    place: Option<PlaceId>,
     lumps: Vec<Lump>,
     about: &str,
     out: &mut Vec<SimEvent>,
@@ -718,7 +719,7 @@ fn join_lumps(
     for mut l in lumps {
         late |= l.aged_to != to || !l.past.is_empty();
         for fuel in l.fuel_in_stays() {
-            st.matter_out.out(Sink::Ground, &fuel.stuff);
+            st.to_ground(place, &fuel.stuff);
         }
         l.past.clear();
         l.aged_to = to;
@@ -768,6 +769,7 @@ fn make_item(
         return false;
     };
     let was = parts.first().and_then(|id| lies(st, *id, at));
+    let fell_at = parts.first().and_then(|id| st.place_of_item(*id));
     let (mut lumps, mut bare_kg) = (Vec::new(), 0.0);
     for id in parts {
         let Some(it) = st.lift_item(id) else {
@@ -782,7 +784,7 @@ fn make_item(
     let mut matter = if lumps.len() == 1 && share >= 1.0 && !(bare_kg > 0.0) {
         lumps.pop()
     } else {
-        join_lumps(st, lumps, name, out)
+        join_lumps(st, fell_at, lumps, name, out)
     };
     if let Some(l) = matter.as_mut().filter(|_| share < 1.0) {
         let part = l.take(share, &BTreeMap::new());

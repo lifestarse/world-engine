@@ -645,8 +645,9 @@ fn lay_away(
         Way::Cairn => Bed::Stones,
         Way::Cremate | Way::Water | Way::Expose => Bed::Open,
     };
+    // The wood of a pyre stood in the woods around: with less of it he burns less.
     let fuel = (plan.way == Way::Cremate)
-        .then(|| pyre(plan.wood_kg, at))
+        .then(|| pyre(crate::woods::fell(st, row.site, plan.wood_kg), at))
         .flatten();
     if plan.way == Way::Cremate && fuel.is_none() {
         out.extend(
@@ -656,6 +657,9 @@ fn lay_away(
         return None;
     }
     let wood = fuel.as_ref().map(|f| f.stuff.clone());
+    if let Some(wood) = &wood {
+        st.matter_out.came(Sink::Grown, wood);
+    }
     let out_at = at.saturating_add(hours(makeup::fire().pyre_h));
     let fire = fuel.map(|fuel| {
         (
@@ -666,14 +670,16 @@ fn lay_away(
         )
     });
     if !crate::remains::shift(st, item, plan.to, bed, fire, at) {
+        if let Some(wood) = &wood {
+            st.to_ground(Some(plan.to), wood);
+        }
         out.extend(
             st.gap("sim.burial.no_place", format!("{dead:?}"))
                 .map(|e| (at, e)),
         );
         return None;
     }
-    if let Some(wood) = wood {
-        st.matter_out.came(Sink::Ground, &wood);
+    if wood.is_some() {
         return Some(Burial {
             next: out_at,
             plan: Some(plan),

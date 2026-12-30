@@ -94,7 +94,7 @@ pub fn pick_tool(c: &LaClass, f: &LaFacts, crop_kind: Option<&str>, named: Optio
             held.iter().find(|i| i.tool_tags().contains(&alt.tag)).map(|i| (Some(i.id.clone()), Some(&i.id) == named))
         };
         let Some((item, is_named)) = pick else { continue };
-        if alt.with_.as_deref() == Some("draft") && !f.creatures.iter().any(|cr| data().beasts.species.get(&cr.sp).is_some_and(|s| s.draft) && cr.alive && cr.dist_m <= 10.0) {
+        if alt.with_.as_deref() == Some("draft") && !f.creatures.iter().any(|cr| cr.card.draft() && cr.alive && cr.dist_m <= 10.0) {
             needs_draft = true;
             continue;
         }

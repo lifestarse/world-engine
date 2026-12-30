@@ -552,8 +552,8 @@ pub(super) fn meal_kcal(
 
 /// \[NEW\] So many kcal eaten out of the fields and stores of the country, by whom no household feeds
 /// (`larder::off_fields`): what they ate.
-pub(super) fn off_the_fields(st: &mut WorldState, kcal: f64, at: Instant) -> Meal {
-    crate::larder::off_fields(st, kcal, at);
+pub(super) fn off_the_fields(st: &mut WorldState, site: SiteId, kcal: f64, at: Instant) -> Meal {
+    crate::larder::off_fields(st, site, kcal, at);
     Meal::cooked(kcal)
 }
 
@@ -694,7 +694,7 @@ pub(super) fn sit_down(
     let each = each - ate.kcal / f64::from(meals);
     let (mut had, mut missed, mut last) = (0u32, 0u32, None);
     if free {
-        ate = ate.plus(off_the_fields(st, each * f64::from(meals), to));
+        ate = ate.plus(off_the_fields(st, site, each * f64::from(meals), to));
         if let Some(p) = st.people.get_mut(pid) {
             add_food(p, ate);
         }

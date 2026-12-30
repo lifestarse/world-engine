@@ -17,14 +17,16 @@ pub mod tick;
 pub use data::{data, LaClass, ToolAlt};
 pub use ground::{Ground, GroundDay, Matter, Standing};
 pub use ops::{run_step, StepEnv, StepResult};
-pub use tick::{beast_step, daily, offer, sheaves_lost, work_plot, DayWeather, LaOption};
+pub use tick::{
+    beast_step, carry_dung, daily, far_days, offer, sheaves_lost, work_plot, DayWeather, LaOption,
+};
 
 use crate::common::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_acts::SnowPack;
 use we_contracts::actions::EntityId;
-use we_contracts::animals::WildStock;
+use we_contracts::animals::{AnimalCard, WildStock};
 use we_contracts::env::GroundHarm;
 use we_core::id::ActorId;
 use we_core::scale::{Degree, Difficulty};
@@ -161,11 +163,10 @@ impl LaActor {
             sp: None,
         }
     }
-    /// A beast actor of a species class (diet, behaviours, dig ability from the beasts table).
-    pub fn beast(id: ActorId, sp: &str, kg: f64) -> LaActor {
-        let s = data().beasts.species.get(sp);
-        let diet = s.map(|s| s.diet.clone());
-        let behave = s.map(|s| s.behave.clone()).unwrap_or_default();
+    /// A beast actor of a kind (diet, behaviours, dig ability from its card).
+    pub fn beast(id: ActorId, sp: &str, card: &AnimalCard, kg: f64) -> LaActor {
+        let diet = Some(card.diet().to_string());
+        let behave: Vec<String> = card.behaves().into_iter().map(String::from).collect();
         let mut can = BTreeSet::new();
         if behave.iter().any(|b| b == "dig") {
             can.insert("dig".to_string());
@@ -288,6 +289,8 @@ impl LaItem {
 pub struct LaCreature {
     pub id: EntityId,
     pub sp: String,
+    /// \[NEW\] Its kind.
+    pub card: AnimalCard,
     pub kg: f64,
     pub alive: bool,
     pub dist_m: f64,
@@ -320,17 +323,14 @@ pub struct LaPlace {
     pub lux: f64,
     pub richness: f64,
     pub wet_days: u32,
-    /// Fish per km2.
-    pub fish_density: f64,
-    /// \[NEW\] Animals per km2 by species, before what was taken here. A species that is not listed does not
-    /// live here.
-    pub game: BTreeMap<String, f64>,
-    /// Mass of one animal by species, kg. A species that is not listed has no known mass.
-    pub game_kg: BTreeMap<String, f64>,
+    /// \[NEW\] The animals worth a hunt or a trap by kind, as thick as they stand before what was taken here. A kind that is
+    /// not listed does not live here.
+    pub game: BTreeMap<String, WildStock>,
     /// \[NEW\] Snow lying here now, mm of water.
     pub snow_we_mm: f64,
 }
 
+#[cfg(test)]
 impl LaPlace {
     pub fn field(id: EntityId) -> LaPlace {
         LaPlace {
@@ -350,9 +350,7 @@ impl LaPlace {
             lux: 10_000.0,
             richness: 1.0,
             wet_days: 0,
-            fish_density: 400.0,
-            game: data().beasts.trap.ref_density.clone(),
-            game_kg: BTreeMap::new(),
+            game: tests::earth_game(),
             snow_we_mm: 0.0,
         }
     }
@@ -448,6 +446,56 @@ impl Plot {
             p.ground.lay_crop(crop, grown * crop.yield_kg_m2);
         }
         p
+    }
+    /// \[NEW\] Open country that nobody ever worked: bare earth on which the weather of the days of a year of the place
+    /// has gone by so many times.
+    pub fn wild(area_m2: f64, year: &[DayWeather], years: u32) -> Plot {
+        let mut p = Plot {
+            area_m2,
+            ground: Ground::bare(data().ground.field.soil_kg),
+            ..Plot::default()
+        };
+        for _ in 0..years {
+            for w in year {
+                tick::grow_plot(&mut p, w);
+            }
+        }
+        p
+    }
+    /// \[NEW\] What people can burn of a square metre of it, by the kg of firewood on a pile: wood, dry stalks, dung.
+    pub fn wood_kg_m2(&self) -> f64 {
+        let c = self.ground.burnable_c();
+        Matter::in_spec("firewood", 1.0).map_or(0.0, |m| c / m.c)
+    }
+    /// \[NEW\] What people could carry off every day without end, kg/m2: the wood of a year of the place on ground from
+    /// which all that lies was taken.
+    pub fn wood_grows_kg_m2(&self, year: &[DayWeather]) -> f64 {
+        let mut p = self.clone();
+        p.ground.strip();
+        let was = p.wood_kg_m2();
+        for w in year {
+            tick::grow_plot(&mut p, w);
+        }
+        (p.wood_kg_m2() - was).max(0.0) / year.len().max(1) as f64
+    }
+    /// \[NEW\] Trees of the size of the biome that stand on so many square metres of it.
+    pub fn trees_on(&self, m2: f64, biome: Option<&str>) -> u32 {
+        let one = Matter::in_spec("log", a_tree(biome).1).map_or(0.0, |m| m.c);
+        if one > 0.0 {
+            (self.ground.trees.wood.c * m2 / one) as u32
+        } else {
+            0
+        }
+    }
+    /// \[NEW\] Dry fuel that a fire finds on it, kg/m2; 0 = too little for a front.
+    pub fn fuel_kg_m2(&self) -> f64 {
+        let c = self.ground.fuel_c();
+        let wood = Matter::in_things([("dry_wood", 1.0)]).c;
+        if c < data().ground.fire.fuel_c || wood <= 0.0 {
+            0.0
+        } else {
+            c / wood
+        }
     }
     pub(super) fn crop_row(&self) -> Option<&'static data::Crop> {
         data().crops.crops.get(self.crop.as_ref()?)
@@ -613,6 +661,45 @@ pub struct LaStrike {
     pub day: i64,
     pub place: EntityId,
     pub harm: GroundHarm,
+    /// The part of the ground it struck.
+    pub share: f64,
+}
+
+/// \[NEW\] A grown tree of a biome: its thickness, m, and its wood, kg.
+pub fn a_tree(biome: Option<&str>) -> (f64, f64) {
+    let t = &data().forage.trees;
+    let dm = biome.and_then(|b| t.biomes.get(b)).copied().unwrap_or(0.3);
+    let h = (t.height_m_per_d * dm).min(35.0);
+    let r = dm / 2.0;
+    (dm, t.wood_kg_m3 * std::f64::consts::PI * r * r * h * 0.5)
+}
+
+/// \[NEW\] Firewood that was carried off the ground of a place through the days `from`..=`to`, as much each day; what the
+/// store has not ticked yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LaFelled {
+    pub place: EntityId,
+    pub from: i64,
+    pub to: i64,
+    pub kg: f64,
+}
+
+/// The part of the days `from`..=`to` that is over at the end of `day`; None = none of it.
+fn part_due(from: i64, to: i64, day: i64) -> Option<f64> {
+    // As much on each day that is left, so that the days add up to the whole whatever way they go by.
+    let left = (to - from).max(0) as f64 + 1.0;
+    (from <= day).then(|| ((day - from) as f64 + 1.0).min(left) / left)
+}
+
+/// \[NEW\] Matter laid on the ground of a place through the days `from`..=`to`, as much each day; what the store has not
+/// ticked yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LaLaid {
+    pub place: EntityId,
+    pub from: i64,
+    pub to: i64,
+    /// Substances of the book of laws, kg in all.
+    pub kg: BTreeMap<String, f64>,
 }
 
 /// A multi-step continuation.
@@ -667,6 +754,15 @@ pub struct LandStore {
     /// \[NEW\] Strikes of days the store has not ticked yet, in the order they came.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub strikes: Vec<LaStrike>,
+    /// \[NEW\] Matter that waits for the days it is laid down on ('LandStore::lay').
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub laid: Vec<LaLaid>,
+    /// \[NEW\] Wood that waits for the days it was taken on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub felled: Vec<LaFelled>,
+    /// \[NEW\] Places that are a part of a wider ground, with the place that holds it: a clearing in the woods.
+    #[serde(with = "crate::common::pairs", default)]
+    pub part_of: BTreeMap<EntityId, EntityId>,
     /// Places whose daily tick ran last on this day.
     pub last_day: Option<i64>,
     pub n: u64,
@@ -689,14 +785,63 @@ impl LandStore {
     pub fn plot(&mut self, place: &EntityId) -> &mut Plot {
         self.plots.entry(place.clone()).or_default()
     }
-    /// \[NEW\] Matter that hands put on the ground of a place (dung, ash, straw, a dead body), g in all: it feeds the plot
-    /// there. False = there is no plot to feed.
-    pub fn lay(&mut self, place: &EntityId, m: Matter) -> bool {
-        let Some(p) = self.plots.get_mut(place) else {
-            return false;
+    /// \[NEW\] The place that holds the ground of a place: itself, or the wider ground it is a part of.
+    pub fn ground_of<'a>(&'a self, place: &'a EntityId) -> &'a EntityId {
+        self.part_of.get(place).unwrap_or(place)
+    }
+    /// \[NEW\] Matter comes to lie on the ground of a place (dung, ash, waste, what the dead become). It goes into it with
+    /// the days it fell on, in the next ticks: ground that nobody looked at before is there from now on.
+    pub fn lay(&mut self, row: LaLaid) {
+        let place = self.ground_of(&row.place).clone();
+        self.plot(&place);
+        self.laid.push(LaLaid { place, ..row });
+    }
+    /// The part of the laid matter that falls on the days up to 'day' goes into the ground, and the wood that was taken
+    /// on them comes out of it.
+    pub(super) fn lay_due(&mut self, day: i64) {
+        for mut row in std::mem::take(&mut self.felled) {
+            let Some(now) = part_due(row.from, row.to, day) else {
+                self.felled.push(row);
+                continue;
+            };
+            if let Some(want) = Matter::in_spec("firewood", row.kg * now) {
+                self.draw(&row.place, want, |g, m| g.take_wood(m, false));
+            }
+            if row.to > day {
+                row.kg *= 1.0 - now;
+                row.from = day + 1;
+                self.felled.push(row);
+            }
+        }
+        for mut row in std::mem::take(&mut self.laid) {
+            let Some(now) = part_due(row.from, row.to, day) else {
+                self.laid.push(row);
+                continue;
+            };
+            let p = self.plot(&row.place);
+            let area = p.area_m2.max(1.0);
+            let kg = row.kg.iter().map(|(k, x)| (k.as_str(), x * now / area));
+            p.ground.lay(kg);
+            if row.to > day {
+                row.kg.values_mut().for_each(|x| *x *= 1.0 - now);
+                row.from = day + 1;
+                self.laid.push(row);
+            }
+        }
+    }
+    /// \[NEW\] Somebody takes a thing out of the ground of a place in which there is `want`, g in all, by the way `how` of
+    /// taking it. Gives the share of it that was there; where nobody knows the ground, all of it.
+    pub fn draw(
+        &mut self,
+        place: &EntityId,
+        want: Matter,
+        how: impl FnOnce(&mut Ground, Matter) -> f64,
+    ) -> f64 {
+        let place = self.ground_of(place).clone();
+        let Some(p) = self.plots.get_mut(&place) else {
+            return 1.0;
         };
-        p.ground.lay(m.times(1.0 / p.area_m2.max(1.0)), false);
-        true
+        how(&mut p.ground, want.times(1.0 / p.area_m2.max(1.0)))
     }
     pub fn rec(&self, id: &EntityId) -> HerdRec {
         self.herd.get(id).cloned().unwrap_or_default()
@@ -768,6 +913,22 @@ impl LandStore {
         );
         now > 0.0 && now >= if at_home >= 1.0 { 1.0 } else { 0.5 * at_home }
     }
+    /// \[NEW\] What bites here: the commonest kind of the water that is of a size to catch, with those that are left of it.
+    pub fn fish_here(&self, pl: &LaPlace) -> Option<(String, WildStock)> {
+        let kg = data().beasts.fish.kg;
+        pl.game
+            .iter()
+            .filter(|(sp, s)| {
+                s.card.in_water()
+                    && (kg.0..=kg.1).contains(&s.card.kg)
+                    && self.some_left(&pl.id, sp, s.per_km2)
+            })
+            .map(|(sp, s)| {
+                let per_km2 = self.density_now(&pl.id, sp, s.per_km2);
+                (sp.clone(), WildStock { per_km2, ..*s })
+            })
+            .max_by(|a, b| a.1.per_km2.total_cmp(&b.1.per_km2))
+    }
     /// \[NEW\] So many animals of a species were caught or killed at a place.
     pub fn take_game(&mut self, place: &EntityId, sp: &str, n: f64) {
         if n > 0.0 {
@@ -780,7 +941,8 @@ impl LandStore {
     /// \[NEW\] Ground struck by a hazard. It acts once the store has ticked its day: now, or in the catch-up
     /// ('tick::settle_strikes'). A place without a plot has nothing to lose.
     pub fn strike(&mut self, s: LaStrike) {
-        if !self.plots.contains_key(&s.place) {
+        // A part of a wider ground is struck with its share of the whole.
+        if !self.plots.contains_key(&s.place) || self.part_of.contains_key(&s.place) {
             return;
         }
         self.strikes.push(s);
@@ -788,18 +950,8 @@ impl LandStore {
             tick::settle_strikes(self, d);
         }
     }
-    /// \[NEW\] A share of a lot is lost with its sheaves; a lot with nothing left is gone. It rots or burns where the
-    /// sheaves lay, when that is a plot.
-    pub fn lose_from_lot(&mut self, lot: u64, share: f64, harm: &GroundHarm) {
-        if let Some(l) = self.lots.get(&lot) {
-            let crop = data().crops.crops.get(&l.crop);
-            if let (Some(p), Some(crop)) = (self.plots.get_mut(&l.place), crop) {
-                let mut m = crop.fruit(l.grain_kg);
-                m.add(crop.straw_with(l.grain_kg));
-                let m = m.times(share.clamp(0.0, 1.0) / p.area_m2.max(1.0));
-                p.ground.lay(m, *harm == GroundHarm::Burnt);
-            }
-        }
+    /// \[NEW\] A share of a lot is lost with its sheaves; a lot with nothing left is gone.
+    pub fn lose_from_lot(&mut self, lot: u64, share: f64) {
         if share >= 1.0 {
             self.lots.remove(&lot);
         } else if let Some(l) = self.lots.get_mut(&lot) {

@@ -415,10 +415,10 @@ fn an_unstaged_land_class_is_reported_and_a_social_one_has_its_way() {
         let r = e.act_through(c, who, &frame(class));
         (r, gaps(&e, "world.acts.typed"))
     };
-    let (_, seen) = run("land.fell");
+    let (_, seen) = run("land.milk");
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert!(
-        seen[0].starts_with("land_animals.fell: ") && seen[0].contains("trees, grass"),
+        seen[0].starts_with("land_animals.milk: ") && seen[0].contains("tame creatures"),
         "{seen:?}"
     );
     for (class, why) in [

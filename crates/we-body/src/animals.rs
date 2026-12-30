@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use we_checks::body_ref::Body;
 use we_checks::combat::{ArmorLayer, Catalog, Weapon};
 use we_checks::CheckError;
-pub use we_contracts::animals::Medium;
-use we_contracts::animals::{AnimalRow, AnimalTable, Web, WildStock, DEAD, PLANTS};
+use we_contracts::animals::{AnimalCard, Web, WildStock, DEAD, FLESH, FOODS, GREEN, HAS, RICH};
+pub use we_contracts::animals::{Kinds, Medium};
 use we_core::id::WorldSeed;
 use we_core::math;
 use we_core::scale::BodyPart;
@@ -20,8 +20,6 @@ pub const LEGS_KG: f64 = 80_000.0;
 /// bustard. The power flight asks grows as M^(7/6) g^(3/2) air^(-1/2), what muscles give as M^(2/3) (Pennycuick 1975).
 pub const WINGS_KG: f64 = 16.0;
 const SHORE_AIR_KG_M3: f64 = 1.225;
-/// World scatter of species mass, log10 sd. // [unverified]
-pub const MASS_SCATTER: f64 = 0.3;
 /// Land herbivores from this mass have hooves.
 pub const HOOF_MIN_KG: f64 = 2.0;
 /// Individual mass cv (3 x 0.041).
@@ -36,27 +34,21 @@ pub const ANIMAL_BLOOD_ML_KG: f64 = 70.0;
 /// \[NEW\] 8.9 W'0 per kg (human 20 kJ / 70 kg). // [unverified]
 pub const ANIMAL_W0_J_KG: f64 = 285.0;
 
-/// The table of the kinds by name.
-pub type Kinds = BTreeMap<String, AnimalRow>;
-
 /// \[NEW\] The country an animal lives in.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Country {
     pub gravity_g: f64,
     /// Yearly mean temperature, C.
     pub t_c: f64,
-    /// Rain of a year, mm.
-    pub rain_mm: f64,
     pub air_kg_m3: f64,
 }
 
 impl Country {
-    /// A country of the Earth with a yearly mean of `t_c` and rain enough.
+    /// A country of the Earth with a yearly mean of `t_c`.
     pub fn on_earth(t_c: f64) -> Country {
         Country {
             gravity_g: 1.0,
             t_c,
-            rain_mm: 1000.0,
             air_kg_m3: SHORE_AIR_KG_M3,
         }
     }
@@ -69,16 +61,11 @@ impl Country {
             Medium::Water => f64::INFINITY,
         }
     }
-    /// Whether a kind can live here at all: its warmth, its rain, and air to fly in.
-    pub fn suits(&self, r: &AnimalRow) -> bool {
-        (r.t_c.0..=r.t_c.1).contains(&self.t_c)
-            && (r.medium == Medium::Water || self.rain_mm >= r.rain_mm)
-            && self.heaviest_kg(r.medium) >= LEAST_OF_ITS_SIZE * r.kg
+    /// Whether a kind can live here at all: its warmth, legs that bear it and air to fly in.
+    pub fn suits(&self, c: &AnimalCard) -> bool {
+        (c.t_c.0..=c.t_c.1).contains(&self.t_c) && self.heaviest_kg(c.medium) >= c.kg
     }
 }
-
-/// \[NEW\] A kind that would have to be smaller than this part of its size on the Earth is no longer that kind \[A\].
-const LEAST_OF_ITS_SIZE: f64 = 0.1;
 
 /// Body parts of a natural weapon.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -145,96 +132,76 @@ fn fauna_key(name: &str) -> String {
     format!("fauna:{name}")
 }
 
-/// Climate factor of size (Bergmann on land, temperature-size rule in water), clamped 0.7..1.3.
-pub fn climate_factor(medium: Medium, t_mean_c: f64) -> f64 {
-    let f = match medium {
-        Medium::Water => math::exp(-0.03 * (t_mean_c - 15.0)),
-        _ => 1.0 - 0.005 * (t_mean_c - 15.0),
-    };
-    f.clamp(0.7, 1.3)
-}
-
-/// The species of `fauna` keyed by `SpeciesId::of_fauna(seed, name)` (the same id the scene layer gives a beast of that
-/// name).
-pub fn fauna_by_id(
-    seed: WorldSeed,
-    rows: &Kinds,
-    at: &Country,
-) -> BTreeMap<we_contracts::keys::SpeciesId, AnimalSpecies> {
-    fauna(seed, rows, at)
-        .into_iter()
-        .map(|(n, s)| (we_contracts::keys::SpeciesId::of_fauna(seed, &n), s))
-        .collect()
-}
-
-/// The kinds that can live in a country, by name, each with the size it has there: that of its row, the scatter of the
-/// world, the warmth and the gravity, and never more than legs or wings carry there.
-pub fn fauna(seed: WorldSeed, rows: &Kinds, at: &Country) -> BTreeMap<String, AnimalSpecies> {
-    let mut out = BTreeMap::new();
-    for (name, r) in rows.iter().filter(|(_, r)| at.suits(r)) {
-        let key = fauna_key(name);
-        let scatter = math::powf(10.0, MASS_SCATTER * normal(seed, key.as_str(), "mass"));
-        let env = climate_factor(r.medium, at.t_c) / at.gravity_g.max(0.6);
-        let kg = (r.kg * scatter * env).min(at.heaviest_kg(r.medium));
-        let pred = r.hunts();
-        let mut build = Vec::new();
-        let mut hide = false;
-        match (r.medium, pred) {
-            (Medium::Water, true) => build.push(NaturalWeapon::Teeth),
-            (Medium::Water, false) => build.push(NaturalWeapon::Tail),
-            (Medium::Air, p) => {
-                build.push(NaturalWeapon::Beak);
-                if p {
-                    build.push(NaturalWeapon::Claws);
-                }
-            }
-            (Medium::Land, true) => {
-                build.extend([NaturalWeapon::Teeth, NaturalWeapon::Claws]);
-                hide = true;
-            }
-            (Medium::Land, false) => {
-                hide = true;
-                if kg >= HOOF_MIN_KG {
-                    build.push(NaturalWeapon::Hoof);
-                    if unit(seed, key.as_str(), "horns") < 0.5 {
-                        build.push(NaturalWeapon::Horns);
-                    }
-                } else {
-                    build.push(NaturalWeapon::Incisors);
-                }
+/// \[NEW\] The body of a kind, read off its card. Whether it has horns and how far the sexes differ in size no trait tells: that
+/// is drawn once for a kind of the world \[A\].
+pub fn species_of(seed: WorldSeed, name: &str, c: &AnimalCard) -> AnimalSpecies {
+    let key = fauna_key(name);
+    let predator = c.hunts();
+    let mut build = Vec::new();
+    match (c.medium, predator) {
+        (Medium::Water, true) => build.push(NaturalWeapon::Teeth),
+        (Medium::Water, false) => build.push(NaturalWeapon::Tail),
+        (Medium::Air, p) => {
+            build.push(NaturalWeapon::Beak);
+            if p {
+                build.push(NaturalWeapon::Claws);
             }
         }
-        let (lo, hi) = match r.medium {
-            Medium::Land => (1.0, 1.5),
-            Medium::Air => (0.9, 1.3),
-            Medium::Water => (0.8, 1.0),
-        };
-        let dimorphism = lo + (hi - lo) * unit(seed, key.as_str(), "dimorph");
-        out.insert(
-            name.clone(),
-            AnimalSpecies {
-                name: name.clone(),
-                kg,
-                medium: r.medium,
-                predator: pred,
-                build,
-                hide,
-                dimorphism,
-                lifespan_y: r.lifespan_y,
-                speed_m_s: r.speed_m_min / 60.0,
-            },
-        );
+        (Medium::Land, true) => {
+            build.push(NaturalWeapon::Teeth);
+            if c.legs + c.hands > 0 {
+                build.push(NaturalWeapon::Claws);
+            }
+        }
+        (Medium::Land, false) if c.kg >= HOOF_MIN_KG && c.legs > 0 => {
+            build.push(NaturalWeapon::Hoof);
+            if unit(seed, key.as_str(), "horns") < 0.5 {
+                build.push(NaturalWeapon::Horns);
+            }
+        }
+        (Medium::Land, false) => build.push(NaturalWeapon::Incisors),
     }
-    out
+    let (lo, hi) = match c.medium {
+        Medium::Land => (1.0, 1.5),
+        Medium::Air => (0.9, 1.3),
+        Medium::Water => (0.8, 1.0),
+    };
+    AnimalSpecies {
+        name: name.to_string(),
+        kg: c.kg,
+        medium: c.medium,
+        predator,
+        build,
+        // A skin over bones or a shell; a soft body has none that stops anything.
+        hide: c.medium == Medium::Land && c.bone.max(c.shell) >= HAS,
+        dimorphism: lo + (hi - lo) * unit(seed, key.as_str(), "dimorph"),
+        lifespan_y: c.life_y,
+        speed_m_s: c.speed_m_s,
+    }
 }
 
-/// \[NEW\] What a grown one of this mass burns in a year of life in the open, kcal. Cold blood goes by the warmth round it.
-pub fn need_kcal_year(web: &Web, r: &AnimalRow, kg: f64, t_c: f64) -> f64 {
-    let warm = crate::needs::kleiber_kcal_day(kg) * web.active * YEAR_DAYS;
-    if r.warm {
-        return warm;
+/// \[NEW\] \[A\] How well a beast is made to eat one with the natural logarithm of the mass ratio `over`: best at twenty times
+/// its mass.
+pub fn fits_gape(over: f64) -> f64 {
+    if over < -1.0 {
+        return 0.0;
     }
-    warm * web.cold_need * cold_pace(web, t_c)
+    let d = (over - 3.0) / 2.0;
+    1.0 / (1.0 + d * d)
+}
+
+/// \[NEW\] What a grown one of this kind burns in a year of life in the open, kcal. Cold blood goes by the warmth round it.
+pub fn need_kcal_year(web: &Web, c: &AnimalCard, t_c: f64) -> f64 {
+    crate::needs::kleiber_kcal_day(c.kg)
+        * web.active
+        * YEAR_DAYS
+        * c.costs
+        * blood_pace(web, c.warm, t_c)
+}
+
+/// \[NEW\] What blood so warm burns at rest against warm blood.
+pub fn blood_pace(web: &Web, warm: f64, t_c: f64) -> f64 {
+    warm + (1.0 - warm) * web.cold_need * cold_pace(web, t_c)
 }
 
 /// \[NEW\] How fast cold blood burns in this warmth against the warmth of warm blood.
@@ -245,21 +212,18 @@ pub fn cold_pace(web: &Web, t_c: f64) -> f64 {
 
 /// \[NEW\] New grown ones of a year for each that lives: the flesh a kind makes beside what it burns
 /// (`need_kcal_year`), in bodies of its own mass. In a full country as many die.
-pub fn young_a_year(web: &Web, r: &AnimalRow, kg: f64, t_c: f64) -> f64 {
-    let grows = if r.warm {
-        web.warm_grows
-    } else {
-        web.cold_grows
-    };
-    need_kcal_year(web, r, kg, t_c) * grows / (1.0 - grows) / (web.flesh_kcal_kg * kg)
+pub fn young_a_year(web: &Web, c: &AnimalCard, t_c: f64) -> f64 {
+    let grows = web.grows(c.warm);
+    need_kcal_year(web, c, t_c) * grows / (1.0 - grows) / (web.flesh_kcal_kg * c.kg)
 }
 
 /// \[NEW\] A kind that stands `per_km2` thick in a country of this warmth.
-pub fn wild_stock(web: &Web, r: &AnimalRow, kg: f64, t_c: f64, per_km2: f64) -> WildStock {
+pub fn wild_stock(web: &Web, c: &AnimalCard, t_c: f64, per_km2: f64) -> WildStock {
     WildStock {
         per_km2,
-        young_a_day: young_a_year(web, r, kg, t_c) / YEAR_DAYS,
-        stray_km: web.stray_km * math::powf(kg, web.stray_exp),
+        young_a_day: young_a_year(web, c, t_c) / YEAR_DAYS,
+        stray_km: web.stray_km * math::powf(c.kg, web.stray_exp),
+        card: *c,
     }
 }
 /// Days of a year of the Earth, for which growth is counted.
@@ -278,104 +242,84 @@ pub struct Pasture {
     pub km2: f64,
 }
 
-/// What one kind has of its food, kcal per km2 and year.
-struct Fed<'a> {
-    table: &'a AnimalTable,
-    fauna: &'a BTreeMap<String, AnimalSpecies>,
-    t_c: f64,
-    km2: f64,
-    dead: f64,
-    /// By name: what it digests of the plants.
-    plants: BTreeMap<&'a str, f64>,
-    /// By name: how many live on a km2 and the new flesh of a year.
-    out: BTreeMap<&'a str, (f64, f64)>,
-}
+/// \[A\] Where others of the planet cannot live, their food lies for those who can: one of them gets at most so many times his
+/// common part of it, as much as a full table feeds against one that is eaten down (`FULL_TABLE` of the tree of life).
+const MOST_LEFT: f64 = 2.5;
 
-impl<'a> Fed<'a> {
-    /// The new flesh of a kind; its prey is worked out first (nobody eats his own eaters: the table is checked).
-    fn flesh(&mut self, name: &'a str) -> f64 {
-        if let Some((_, flesh)) = self.out.get(name) {
-            return *flesh;
-        }
-        let (Some(grazed), Some(r), Some(sp)) = (
-            self.plants.get(name).copied(),
-            self.table.kinds.get(name),
-            self.fauna.get(name),
-        ) else {
-            return 0.0;
-        };
-        let web = &self.table.web;
-        let mut digested = grazed;
-        for (food, part) in &r.eats {
-            digested += part
-                * match food.as_str() {
-                    PLANTS => 0.0,
-                    DEAD => self.dead * web.digests_dead,
-                    prey => self.flesh(prey) * web.digests_flesh,
-                };
-        }
-        let grows = if r.warm {
-            web.warm_grows
-        } else {
-            web.cold_grows
-        };
-        let n = digested * (1.0 - grows) / need_kcal_year(web, r, sp.kg, self.t_c);
-        let lives = n * self.km2 >= web.least_kind;
-        let got = if lives {
-            let young = n * young_a_year(web, r, sp.kg, self.t_c);
-            (n, young * sp.kg * web.flesh_kcal_kg)
-        } else {
-            (0.0, 0.0)
-        };
-        self.out.insert(name, got);
-        got.1
-    }
-}
-
-/// \[NEW\] How many of each kind of `fauna` live on a km2 of the land (or of the water) of a country: as many as its food
-/// keeps. The food is what grows there. Each kind finds its part of what it eats, digests a part of that, burns the most
-/// and makes new flesh of the rest; that flesh feeds the hunters. What nobody digested alive is dead matter for others.
-/// A kind that finds too little to have `Web::least_kind` in its country does not live there, and feeds nobody.
+/// \[NEW\] How many of each of `kinds` live on a km2 of the land (or of the water) of a country: as many as its food keeps.
+/// The food is what grows there, in the parts of `Web::lies`. Each kind gets its part of what is digested of each
+/// (`AnimalCard::takes`), burns the most and makes new flesh of the rest. That flesh feeds the hunters, and what of it no hunter
+/// gets falls to the eaters of the dead, as do leaves and fruit that hang too high for all. So nothing is eaten that did not
+/// grow there. A kind that has less than `Web::least_kind` in its country does not live there, and feeds nobody.
 pub fn per_km2(
-    table: &AnimalTable,
-    fauna: &BTreeMap<String, AnimalSpecies>,
+    web: &Web,
+    kinds: &Kinds,
     at: &Country,
     food: &Pasture,
     water: bool,
 ) -> BTreeMap<String, f64> {
-    let web = &table.web;
     let grown = food.grows_g_m2.max(0.0) * 1000.0 * web.plant_kcal_kg;
-    let here = |r: &AnimalRow| (r.medium == Medium::Water) == water;
-    let plants: BTreeMap<&str, f64> = table
-        .kinds
+    let all: Vec<(&String, &AnimalCard)> = kinds
         .iter()
-        .filter(|(name, r)| here(r) && fauna.contains_key(*name))
-        .map(|(name, r)| {
-            let part = r.eats.get(PLANTS).copied().unwrap_or(0.0);
-            (
-                name.as_str(),
-                grown * food.reach * part * web.digests_plants,
-            )
-        })
+        .filter(|(_, c)| c.in_water() == water)
         .collect();
-    let names: Vec<&str> = plants.keys().copied().collect();
-    let mut fed = Fed {
-        table,
-        fauna,
-        t_c: at.t_c,
-        km2: food.km2,
-        dead: grown - plants.values().sum::<f64>(),
-        plants,
-        out: BTreeMap::new(),
+    let taken = |of: &[(&String, &AnimalCard)], f: usize| -> f64 {
+        of.iter().map(|(_, c)| c.takes[f]).sum()
     };
-    for name in names {
-        fed.flesh(name);
+    let mut here: Vec<(&String, &AnimalCard)> =
+        all.iter().filter(|(_, c)| at.suits(c)).copied().collect();
+    loop {
+        let mut room = [0.0; FOODS];
+        for (f, x) in room.iter_mut().enumerate() {
+            let now = taken(&here, f);
+            if now > 0.0 {
+                *x = (taken(&all, f) / now).min(MOST_LEFT);
+            }
+        }
+        // What stands within the reach of a kind: the high part for as much of its life as it is up there.
+        let reach = |c: &AnimalCard, f: usize| {
+            if f == GREEN || f == RICH {
+                food.reach + (1.0 - food.reach) * c.above
+            } else {
+                1.0
+            }
+        };
+        let part = |c: &AnimalCard, f: usize| c.takes[f] * room[f];
+        let mut dead = grown * web.part(DEAD, water);
+        for f in [GREEN, RICH] {
+            let high: f64 = here.iter().map(|(_, c)| part(c, f) * c.above).sum();
+            dead += grown * web.part(f, water) * (1.0 - food.reach) * (1.0 - high).max(0.0);
+        }
+        dead *= web.digests(DEAD);
+        // New flesh of a year as food, `flesh`, is made of what is eaten, and that partly of flesh: one equation for all.
+        let hunted: f64 = here.iter().map(|(_, c)| part(c, FLESH)).sum();
+        let of_flesh = |c: &AnimalCard| part(c, FLESH) + part(c, DEAD) * (1.0 - hunted).max(0.0);
+        let of_growth = |c: &AnimalCard| {
+            let plants: f64 = (0..FLESH)
+                .filter(|f| *f != DEAD)
+                .map(|f| part(c, f) * reach(c, f) * grown * web.part(f, water) * web.digests(f))
+                .sum();
+            plants + part(c, DEAD) * dead
+        };
+        let made = |of: &dyn Fn(&AnimalCard) -> f64| -> f64 {
+            let new: f64 = here.iter().map(|(_, c)| web.grows(c.warm) * of(c)).sum();
+            new * web.digests(FLESH)
+        };
+        let flesh = made(&of_growth) / (1.0 - made(&of_flesh));
+        let lives = |c: &AnimalCard| {
+            (of_growth(c) + of_flesh(c) * flesh) * (1.0 - web.grows(c.warm))
+                / need_kcal_year(web, c, at.t_c)
+        };
+        let out: BTreeMap<String, f64> = here
+            .iter()
+            .map(|(name, c)| (name.to_string(), lives(c)))
+            .filter(|(_, n)| *n > 0.0 && n * food.km2 >= web.least_kind)
+            .collect();
+        if out.len() == here.len() {
+            return out;
+        }
+        here.retain(|(name, _)| out.contains_key(*name));
     }
-    fed.out
-        .into_iter()
-        .filter(|(_, (n, _))| *n > 0.0)
-        .map(|(name, (n, _))| (name.to_string(), n))
-        .collect()
 }
 
 /// von Bertalanffy growth share of adult mass at age t.
@@ -511,52 +455,18 @@ impl AnimalBody {
 mod tests {
     use super::*;
 
-    fn row(kg: f64, speed_m_min: f64, medium: Medium, eats: &[(&str, f64)]) -> AnimalRow {
-        AnimalRow {
-            kg,
-            warm: medium != Medium::Water,
-            lifespan_y: 10.0,
-            speed_m_min,
-            medium,
-            t_c: (-50.0, 50.0),
-            rain_mm: 0.0,
-            stomach: 0.1,
-            sea: false,
-            eats: eats.iter().map(|(n, p)| (n.to_string(), *p)).collect(),
-        }
-    }
-
-    fn rows() -> Kinds {
-        BTreeMap::from([
-            (
-                "deer".into(),
-                row(50.0, 900.0, Medium::Land, &[(PLANTS, 0.01)]),
-            ),
-            (
-                "wolf".into(),
-                row(30.0, 960.0, Medium::Land, &[("deer", 0.3)]),
-            ),
-            (
-                "trout".into(),
-                row(0.3, 120.0, Medium::Water, &[(PLANTS, 0.01)]),
-            ),
-        ])
+    fn given() -> &'static Kinds {
+        &we_contracts::animals::table().given
     }
 
     #[test]
-    fn mass_laws() {
-        let (earth, of) = (Country::on_earth(15.0), WorldSeed(1));
-        let f = fauna(of, &rows(), &earth);
-        assert!(f["wolf"].predator && !f["deer"].predator);
-        assert!(f["deer"].build.contains(&NaturalWeapon::Hoof));
-        assert_eq!(f["trout"].build, vec![NaturalWeapon::Tail]);
-        assert_eq!(fauna(of, &rows(), &earth), f);
-        assert!(f["deer"].kg > 10.0, "{}", f["deer"].kg);
-        let by_id = fauna_by_id(of, &rows(), &earth);
-        let wolf = we_contracts::keys::SpeciesId::of_fauna(of, "wolf");
-        assert_eq!(by_id.len(), f.len());
-        assert_eq!(by_id[&wolf], f["wolf"]);
-        assert!(by_id.keys().all(|s| s.0 > 1), "0 and 1 are never fauna ids");
+    fn a_body_follows_from_the_card() {
+        let of = |name: &str| species_of(WorldSeed(1), name, &given()[name]);
+        assert!(of("predator").predator && !of("ungulate").predator);
+        assert!(of("ungulate").build.contains(&NaturalWeapon::Hoof));
+        assert_eq!(of("fish").build, vec![NaturalWeapon::Tail]);
+        assert_eq!(of("ungulate"), of("ungulate"));
+        assert!(of("ungulate").hide && !of("worm").hide && !of("fish").hide);
     }
 
     #[test]
@@ -572,43 +482,57 @@ mod tests {
         };
         assert!((heavy.heaviest_kg(Medium::Land) - LEGS_KG / 8.0).abs() < 1e-6);
         assert!((heavy.heaviest_kg(Medium::Air) - WINGS_KG / 8.0).abs() < 1e-9);
-        let bird = row(0.3, 120.0, Medium::Air, &[(PLANTS, 0.01)]);
+        let bird = given()["bird"];
         assert!(heavy.suits(&bird) && !thin.suits(&bird));
     }
 
     /// Numbers follow the food, hunters follow the prey, and where nothing grows nobody lives.
     #[test]
     fn a_country_keeps_as_many_as_it_feeds() {
-        let table = AnimalTable {
-            kinds: rows(),
-            ..we_contracts::animals::table().clone()
-        };
-        let at = Country::on_earth(10.0);
-        let f = fauna(WorldSeed(1), &table.kinds, &at);
+        let web = &we_contracts::animals::table().web;
+        let at = Country::on_earth(15.0);
         let live = |grows_g_m2: f64, km2: f64| {
             let food = Pasture {
                 grows_g_m2,
                 reach: 1.0,
                 km2,
             };
-            per_km2(&table, &f, &at, &food, false)
+            per_km2(web, given(), &at, &food, false)
         };
         let (poor, rich) = (live(300.0, 1.0e6), live(600.0, 1.0e6));
-        assert!((rich["deer"] / poor["deer"] - 2.0).abs() < 1e-9);
-        assert!((rich["wolf"] / poor["wolf"] - 2.0).abs() < 1e-9);
-        assert!(rich["wolf"] < 0.1 * rich["deer"]);
-        assert!(!rich.contains_key("trout"));
+        assert!((rich["ungulate"] / poor["ungulate"] - 2.0).abs() < 1e-9);
+        assert!((rich["predator"] / poor["predator"] - 2.0).abs() < 1e-9);
+        assert!(rich["predator"] < 0.1 * rich["ungulate"]);
+        assert!(!rich.contains_key("fish"));
         assert!(live(0.0, 1.0e6).is_empty());
         let small = live(300.0, 1.0e3);
-        assert!(small.contains_key("deer") && !small.contains_key("wolf"));
+        assert!(small.contains_key("ungulate") && !small.contains_key("predator"));
+    }
+
+    /// All that is digested on the land is no more than what of its growth can be.
+    #[test]
+    fn nothing_is_eaten_that_did_not_grow() {
+        let web = &we_contracts::animals::table().web;
+        for (t_c, reach) in [(15.0, 1.0), (15.0, 0.2), (-20.0, 1.0)] {
+            let (at, km2) = (Country::on_earth(t_c), 1.0e6);
+            let food = Pasture {
+                grows_g_m2: 500.0,
+                reach,
+                km2,
+            };
+            let burnt: f64 = per_km2(web, given(), &at, &food, false)
+                .iter()
+                .map(|(name, n)| n * need_kcal_year(web, &given()[name], t_c))
+                .sum();
+            assert!(burnt > 0.0 && burnt < 500.0 * 1000.0 * web.plant_kcal_kg * web.digests_plants);
+        }
     }
 
     #[test]
     fn individuals() {
-        let f = fauna(WorldSeed(2), &rows(), &Country::on_earth(15.0));
-        let w = &f["wolf"];
-        let young = animal_individual(w, WorldSeed(2), 1, 0.1, 70.0).unwrap();
-        let adult = animal_individual(w, WorldSeed(2), 1, 8.0, 70.0).unwrap();
+        let w = species_of(WorldSeed(2), "predator", &given()["predator"]);
+        let young = animal_individual(&w, WorldSeed(2), 1, 0.1, 70.0).unwrap();
+        let adult = animal_individual(&w, WorldSeed(2), 1, 8.0, 70.0).unwrap();
         assert!(young.kg < adult.kg);
         assert!(growth_frac(30.0, 10.0, 50.0) > 0.99);
         assert_eq!(adult.weapons.len(), 2);

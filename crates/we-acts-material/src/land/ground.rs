@@ -14,6 +14,53 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_core::math;
 
+/// The book of laws: what each substance is made of stands there and nowhere else.
+const BOOK_JSON: &str = include_str!("../../../../laws/book.json");
+
+/// A substance as the ground asks for it.
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct Kind {
+    /// Shares of carbon, nitrogen and phosphorus.
+    of: Matter,
+    gas: bool,
+}
+
+/// The substances of the book of laws.
+///
+/// # Panics
+/// On a book that is no JSON or has no kinds.
+#[allow(clippy::panic)]
+fn kinds() -> &'static BTreeMap<String, Kind> {
+    #[derive(Deserialize)]
+    struct Row {
+        #[serde(default)]
+        of: BTreeMap<String, f64>,
+        #[serde(default)]
+        gas: Option<serde_json::Value>,
+    }
+    #[derive(Deserialize)]
+    struct Book {
+        kinds: BTreeMap<String, Row>,
+    }
+    static KINDS: std::sync::OnceLock<BTreeMap<String, Kind>> = std::sync::OnceLock::new();
+    KINDS.get_or_init(|| {
+        let book: Book = match serde_json::from_str(BOOK_JSON) {
+            Ok(b) => b,
+            Err(e) => panic!("laws/book.json: {e}"),
+        };
+        let share = |r: &Row, el: &str| r.of.get(el).copied().unwrap_or(0.0);
+        let kind = |r: Row| Kind {
+            of: Matter {
+                c: share(&r, "C"),
+                n: share(&r, "N"),
+                p: share(&r, "P"),
+            },
+            gas: r.gas.is_some(),
+        };
+        book.kinds.into_iter().map(|(k, r)| (k, kind(r))).collect()
+    })
+}
+
 /// Days of the year by which the rates of the table are given.
 const YEAR_DAYS: f64 = 365.25;
 
@@ -39,21 +86,13 @@ impl Matter {
             p: c / cp,
         }
     }
-    /// The carbon, nitrogen and phosphorus in kg of substances of the book of laws, g. A substance without a row
-    /// (water, salt) has none of them.
+    /// The carbon, nitrogen and phosphorus in kg of substances of the book of laws, g. One that is not in the book has
+    /// none of them.
     pub fn in_things<'a>(kg: impl IntoIterator<Item = (&'a str, f64)>) -> Matter {
-        let rows = &data().ground.substances;
         let mut out = Matter::NONE;
         for (kind, kg) in kg {
-            if let Some([c, n, p]) = rows.get(kind) {
-                out.add(
-                    Matter {
-                        c: *c,
-                        n: *n,
-                        p: *p,
-                    }
-                    .times(1000.0 * kg),
-                );
+            if let Some(k) = kinds().get(kind) {
+                out.add(k.of.times(1000.0 * kg));
             }
         }
         out
@@ -69,6 +108,21 @@ impl Matter {
         self.c += m.c;
         self.n += m.n;
         self.p += m.p;
+    }
+    /// The matter in so many kg of a thing by its make-up. None = the table has no such thing.
+    pub fn in_spec(spec: &str, kg: f64) -> Option<Matter> {
+        let row = we_contracts::makeup::of(spec)?;
+        Some(Matter::in_things(
+            row.of.iter().map(|(k, share)| (k.as_str(), share * kg)),
+        ))
+    }
+    /// How much of `want` is in here, 0..=1, by what is scarcest.
+    fn share_of(&self, want: &Matter) -> f64 {
+        let has = |has: f64, want: f64| if want > 0.0 { has.max(0.0) / want } else { 1.0 };
+        has(self.c, want.c)
+            .min(has(self.n, want.n))
+            .min(has(self.p, want.p))
+            .min(1.0)
     }
     /// Takes a share out.
     pub fn take(&mut self, share: f64) -> Matter {
@@ -373,7 +427,7 @@ impl Ground {
         if runs > 0.0 {
             let bare = 1.0 - self.cover(d);
             let kg = d.soil.erodes_kg_mm * runs * math::exp(-d.soil.cover_k * (1.0 - bare));
-            self.wash_off(kg, d);
+            self.earth_out(kg, d, End::Stream);
         }
     }
     /// Share of the ground that leaves and litter shield.
@@ -382,9 +436,9 @@ impl Ground {
         let open = (1.0 - self.wild_cover()) * math::exp(-d.sun.k * crop);
         1.0 - open * math::exp(-self.litter.c / d.rot.litter_cover_c)
     }
-    /// So much earth goes with the stream, and what is in it.
-    fn wash_off(&mut self, kg: f64, d: &GroundFile) {
-        let kg = kg.min(self.soil_kg);
+    /// So much earth of the top goes by an end, and what is in it.
+    fn earth_out(&mut self, kg: f64, d: &GroundFile, by: End) -> (f64, Matter) {
+        let kg = kg.clamp(0.0, self.soil_kg);
         let top = kg / self.soil_kg.min(d.soil.top_kg).max(1e-9);
         let all = kg / self.soil_kg.max(1e-9);
         let mut gone = self.humus.take(top);
@@ -393,8 +447,9 @@ impl Ground {
         self.held_p *= 1.0 - all;
         self.mineral_p *= 1.0 - all;
         self.soil_kg -= kg;
-        note(&mut self.book, End::Stream, gone.times(-1.0));
-        self.book.entry(End::Stream).or_default().soil_kg -= kg;
+        note(&mut self.book, by, gone.times(-1.0));
+        self.book.entry(by).or_default().soil_kg -= kg;
+        (kg, gone)
     }
 
     /// The plants drink and grow by the scarcest of light, warmth, water, nitrogen and phosphorus. Gives the share of
@@ -633,22 +688,23 @@ impl Ground {
         self.held_p += bound - loosed;
     }
 
-    /// A fire goes over it. A crop whose fruit lies in the earth is spared when `roots_live`.
-    pub fn burn(&mut self, roots_live: bool) {
+    /// A fire goes over this share of it. A crop whose fruit lies in the earth is spared when `roots_live`.
+    pub fn burn(&mut self, roots_live: bool, share: f64) {
         let f = &data().ground.fire;
-        let mut fuel = std::mem::take(&mut self.litter);
-        fuel.add(self.grass.leaf.take(1.0));
-        fuel.add(self.trees.leaf.take(1.0));
+        let share = share.clamp(0.0, 1.0);
+        let mut fuel = self.litter.take(share);
+        fuel.add(self.grass.leaf.take(share));
+        fuel.add(self.trees.leaf.take(share));
         if !roots_live {
-            fuel.add(self.crop.leaf.take(1.0));
-            fuel.add(self.crop.spare.take(1.0));
-            self.litter.add(self.crop.root.take(1.0));
+            fuel.add(self.crop.leaf.take(share));
+            fuel.add(self.crop.spare.take(share));
+            self.litter.add(self.crop.root.take(share));
         }
-        fuel.add(self.trees.wood.take(f.live_wood));
-        fuel.add(self.dead_wood.take(f.dead_wood));
+        fuel.add(self.trees.wood.take(f.live_wood * share));
+        fuel.add(self.dead_wood.take(f.dead_wood * share));
         let (soft, wood) = self
             .trees
-            .die(f.tree_dies * f.bark_c / (f.bark_c + self.trees.wood.c));
+            .die(share * f.tree_dies * f.bark_c / (f.bark_c + self.trees.wood.c));
         self.litter.add(soft);
         self.dead_wood.add(wood);
         self.burn_up(fuel);
@@ -684,14 +740,157 @@ impl Ground {
         self.litter.add(soft);
         self.dead_wood.add(wood);
     }
-    /// Hands bring matter: dung, ash, straw, a dead body. What is burnt gives its ash only.
-    pub fn lay(&mut self, m: Matter, burnt: bool) {
-        note(&mut self.book, End::Brought, m);
-        if burnt {
-            self.burn_up(m);
-        } else {
-            self.litter.add(m);
+    /// Substances of the book of laws are laid on it, kg/m2: dung, ash, waste, what the dead become. Soft matter lies as
+    /// litter and wood as wood, coal lasts, minerals lie free, water soaks in, and a gas with carbon in it is gone.
+    pub fn lay<'a>(&mut self, kg: impl IntoIterator<Item = (&'a str, f64)>) {
+        for (kind, kg) in kg {
+            if kind == "water" {
+                self.pour(kg);
+                continue;
+            }
+            let Some(k) = kinds().get(kind).filter(|k| !(k.gas && k.of.c > 0.0)) else {
+                continue;
+            };
+            let m = k.of.times(1000.0 * kg);
+            note(&mut self.book, End::Brought, m);
+            match kind {
+                "dry_wood" => self.dead_wood.add(m),
+                "char" => self.old_humus.add(m),
+                _ if m.c > 0.0 => self.litter.add(m),
+                _ => {
+                    self.free_n += m.n;
+                    self.free_p += m.p;
+                }
+            }
         }
+    }
+    /// Somebody carries off a thing in which there is `want`, g/m2, made of these stocks. Gives the share of it that was
+    /// there. What of them the thing does not hold stays as litter.
+    fn carried(
+        litter: &mut Matter,
+        book: &mut BTreeMap<End, Flow>,
+        from: &mut [&mut Matter],
+        want: Matter,
+    ) -> f64 {
+        let mut all = Matter::NONE;
+        for m in from.iter() {
+            all.add(**m);
+        }
+        let share = all.share_of(&want);
+        let got = want.times(share);
+        let part = |got: f64, all: f64| if all > 0.0 { got / all } else { 0.0 };
+        let cut = part(got.c, all.c)
+            .max(part(got.n, all.n))
+            .max(part(got.p, all.p))
+            .min(1.0);
+        for m in from {
+            litter.add(m.take(cut));
+        }
+        litter.add(got.times(-1.0));
+        note(book, End::Taken, got.times(-1.0));
+        share
+    }
+    /// Wood is taken in which there is `want`, g/m2: what lies there first, unless a standing tree is `felled`; the
+    /// crowns and roots of the trees that fall for it stay. Where wood is short, dry stalks and dung do for it, unless a
+    /// tree is asked for. Gives the share of it that was there.
+    pub fn take_wood(&mut self, want: Matter, felled: bool) -> f64 {
+        let got = self.take_trunks(want, felled);
+        let left = want.times(1.0 - got);
+        if felled || got >= 1.0 || left.c <= 0.0 {
+            return got;
+        }
+        let loose = self.litter.times(data().ground.carry.burns_share);
+        let part = |has: f64, want: f64| if want > 0.0 { has / want } else { 1.0 };
+        let share = (part(loose.c, left.c).min(part(loose.n, left.n)))
+            .min(part(loose.p, left.p))
+            .clamp(0.0, 1.0);
+        let took = left.times(-share);
+        self.litter.add(took);
+        note(&mut self.book, End::Taken, took);
+        got + (1.0 - got) * share
+    }
+    /// Carbon that people can carry off to burn, g/m2: wood, and what lies loose and dry.
+    pub fn burnable_c(&self) -> f64 {
+        let loose = self.litter.c * data().ground.carry.burns_share;
+        self.trees.wood.c + self.dead_wood.c + loose
+    }
+    /// All of it that lies there is gone.
+    pub(super) fn strip(&mut self) {
+        self.dead_wood = Matter::NONE;
+        self.litter = self.litter.times(1.0 - data().ground.carry.burns_share);
+    }
+    fn take_trunks(&mut self, want: Matter, felled: bool) -> f64 {
+        let mut got = 0.0;
+        if !felled {
+            let from = &mut [&mut self.dead_wood];
+            got = Ground::carried(&mut self.litter, &mut self.book, from, want);
+        }
+        let left = want.times(1.0 - got);
+        if got >= 1.0 || self.trees.wood.c <= 0.0 {
+            return got;
+        }
+        let was = self.trees.wood.c;
+        let from = &mut [&mut self.trees.wood];
+        let more = Ground::carried(&mut self.litter, &mut self.book, from, left);
+        let fell = 1.0 - self.trees.wood.c / was;
+        for m in [
+            &mut self.trees.leaf,
+            &mut self.trees.root,
+            &mut self.trees.spare,
+        ] {
+            self.litter.add(m.take(fell));
+        }
+        got + (1.0 - got) * more
+    }
+    /// Fruit, shoots or grass are gathered or eaten in which there is `want`, g/m2, out of what the wild plants keep and
+    /// their green, with `trees` or of the grass alone. Gives the share of it that was there.
+    pub fn pick(&mut self, want: Matter, trees: bool) -> f64 {
+        let (g, t) = (&mut self.grass, &mut self.trees);
+        let (litter, book) = (&mut self.litter, &mut self.book);
+        if trees {
+            let from = &mut [&mut g.spare, &mut g.leaf, &mut t.spare, &mut t.leaf];
+            Ground::carried(litter, book, from, want)
+        } else {
+            Ground::carried(litter, book, &mut [&mut g.leaf], want)
+        }
+    }
+    /// A share of what lies loose on it is scraped together and carried off: litter and dung with the free minerals.
+    pub fn scrape(&mut self, share: f64) -> Matter {
+        let mut m = self.litter.take(share);
+        let mut free = Matter {
+            c: 0.0,
+            n: self.free_n,
+            p: self.free_p,
+        };
+        let took = free.take(share);
+        (self.free_n, self.free_p) = (free.n, free.p);
+        m.add(took);
+        note(&mut self.book, End::Taken, m.times(-1.0));
+        m
+    }
+    /// What was scraped together elsewhere is spread here, g/m2.
+    pub fn spread(&mut self, m: Matter) {
+        note(&mut self.book, End::Brought, m);
+        self.litter.add(m);
+    }
+    /// So much earth is dug out of its top, kg/m2, with all that is in it. Gives the earth and its matter.
+    pub fn dig(&mut self, kg: f64) -> (f64, Matter) {
+        self.earth_out(kg, &data().ground, End::Taken)
+    }
+    /// Earth from elsewhere is heaped on it, kg/m2; its humus comes as humus, its phosphorus bound.
+    pub fn heap(&mut self, kg: f64, m: Matter) {
+        note(&mut self.book, End::Brought, m);
+        self.book.entry(End::Brought).or_default().soil_kg += kg;
+        self.soil_kg += kg;
+        let p = (m.c / data().ground.rot.humus_cp).min(m.p);
+        self.humus.add(Matter { p, ..m });
+        self.held_p += m.p - p;
+    }
+    /// Standing water is let out, mm.
+    pub fn drain(&mut self, mm: f64) {
+        let out = mm.clamp(0.0, self.water_mm);
+        self.water_mm -= out;
+        note_water(&mut self.book, End::Stream, -out);
     }
     /// Water is poured on it, mm; what the soil cannot keep runs off.
     pub fn pour(&mut self, mm: f64) {
@@ -726,20 +925,17 @@ impl Ground {
     }
     /// Fruit that the crop would give now, kg/m2.
     pub fn fruit_kg(&self, crop: &Crop) -> f64 {
-        self.crop.leaf.c * crop.harvest_share() / crop.carbon_g_kg()
+        let (one, top) = (crop.fruit(1.0), self.crop.leaf);
+        let kg = top.c * crop.harvest_share() / one.c;
+        // It holds no more than the plant found.
+        kg * top.share_of(&one.times(kg))
     }
     /// This share of the crop is cut. Its fruit goes with the reaper, its straw too when `straw`, else it stays there
     /// like the roots. Gives the fruit, kg/m2.
     pub fn reap(&mut self, crop: &Crop, share: f64, straw: bool) -> f64 {
         let kg = self.fruit_kg(crop) * share.clamp(0.0, 1.0);
         let mut top = self.crop.leaf.take(share);
-        let mut fruit = crop.fruit(kg);
-        // It holds no more than the plant found.
-        fruit = Matter {
-            c: fruit.c.min(top.c),
-            n: fruit.n.min(top.n),
-            p: fruit.p.min(top.p),
-        };
+        let fruit = crop.fruit(kg);
         top.add(fruit.times(-1.0));
         note(&mut self.book, End::Taken, fruit.times(-1.0));
         if straw {
@@ -907,29 +1103,22 @@ impl Crop {
             data().ground.plants.of(self).harvest
         }
     }
-    /// Carbon in a kg of its fruit as it is weighed, g.
-    fn carbon_g_kg(&self) -> f64 {
-        let water = we_contracts::makeup::water_share(self.food.as_deref().unwrap_or("grain"));
-        1000.0 * data().ground.tissue.c_dry * (1.0 - water)
-    }
-    /// What is in so many kg of its fruit, g.
+    /// What is in so many kg of its fruit, g: the make-up of the food it becomes, else of grain.
     pub fn fruit(&self, kg: f64) -> Matter {
-        let k = data().ground.plants.of(self);
-        let c = kg * self.carbon_g_kg();
-        let all = Matter::of(c / self.harvest_share(), k.leaf_cn, k.leaf_cp);
-        Matter {
-            c,
-            n: all.n * k.harvest_n,
-            p: all.p * k.harvest_p,
-        }
+        let of = |spec: &str| Matter::in_spec(spec, kg);
+        let food = self.food.as_deref().and_then(of);
+        food.or_else(|| of("grain")).unwrap_or(Matter::NONE)
     }
     /// What is in the straw or the leaves that grew with so many kg of fruit, g.
     pub fn straw_with(&self, kg: f64) -> Matter {
         let k = data().ground.plants.of(self);
         let fruit = self.fruit(kg);
-        let mut all = Matter::of(fruit.c / self.harvest_share(), k.leaf_cn, k.leaf_cp);
-        all.add(fruit.times(-1.0));
-        all
+        let all = Matter::of(fruit.c / self.harvest_share(), k.leaf_cn, k.leaf_cp);
+        Matter {
+            c: all.c - fruit.c,
+            n: (all.n - fruit.n).max(0.0),
+            p: (all.p - fruit.p).max(0.0),
+        }
     }
 }
 
@@ -1073,11 +1262,18 @@ pub struct GrowthRow {
     pub ripe_sheds_a_day: f64,
 }
 
+/// Dung and litter carried on a back \[A\].
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TissueRow {
-    /// Carbon in dry matter.
-    pub c_dry: f64,
+pub struct CarryRow {
+    /// A load as it is weighed, kg, and the share of carbon in it (fresh dung).
+    pub load_kg: f64,
+    pub c_share: f64,
+    /// Share of the litter that lies loose and dry enough to be gathered and burnt.
+    pub burns_share: f64,
+    /// To fill and empty it, s, and the pace of the way, m/s.
+    pub load_s: f64,
+    pub m_s: f64,
 }
 
 /// What lies in a field when a world first asks for it \[A\]: between the first field on a steppe and one that was reaped
@@ -1147,13 +1343,9 @@ pub struct PlantKind {
     pub young_c: f64,
     /// Seed blown in, g C/m2 a year.
     pub seed_c_y: f64,
-    /// A crop: share of the fruit where the table of crops names no straw; shares of its nitrogen and phosphorus in it.
+    /// A crop: share of the fruit where the table of crops names no straw.
     #[serde(default)]
     pub harvest: f64,
-    #[serde(default)]
-    pub harvest_n: f64,
-    #[serde(default)]
-    pub harvest_p: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -1188,9 +1380,7 @@ pub struct GroundFile {
     pub rot: RotRow,
     pub fire: FireRow,
     pub growth: GrowthRow,
-    pub tissue: TissueRow,
-    /// Shares of carbon, nitrogen and phosphorus in the substances of the book of laws.
-    pub substances: BTreeMap<String, [f64; 3]>,
+    pub carry: CarryRow,
     pub field: FieldRow,
     pub plants: PlantRows,
 }
@@ -1222,10 +1412,12 @@ impl GroundFile {
                 e.push(format!("ground: {name}: warm_c not above cold_c"));
             }
         }
-        for (kind, row) in &self.substances {
-            if row.iter().any(|x| !(*x >= 0.0)) || row.iter().sum::<f64>() > 1.0 {
-                e.push(format!("ground: {kind}: {row:?}"));
-            }
+        let c = &self.carry;
+        if [c.load_kg, c.c_share, c.load_s, c.m_s]
+            .iter()
+            .any(|x| !(*x > 0.0))
+        {
+            e.push(format!("ground: carry: {c:?}"));
         }
         for (what, x) in [
             ("to_air", self.rot.to_air),

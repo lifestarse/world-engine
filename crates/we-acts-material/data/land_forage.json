@@ -142,6 +142,7 @@
    "temperate_forest",
    "taiga"
   ],
-  "t_min": 3
+  "t_min": 3,
+  "eaten_kg_kg_h": 0.0037
  }
 }

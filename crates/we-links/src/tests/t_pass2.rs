@@ -569,37 +569,12 @@ fn solo_sides_form_nothing_and_fillers_walk_around_obstacles() {
     );
 }
 
-/// A kind of animal for the tests, which lives in any country.
-pub(super) fn fauna_row(
-    kg: f64,
-    speed_m_min: f64,
-    medium: we_body::animals::Medium,
-    eats: &str,
-) -> we_contracts::animals::AnimalRow {
-    we_contracts::animals::AnimalRow {
-        kg,
-        warm: medium != we_body::animals::Medium::Water,
-        lifespan_y: 10.0,
-        speed_m_min,
-        medium,
-        t_c: (-50.0, 50.0),
-        rain_mm: 0.0,
-        stomach: 0.1,
-        eats: std::collections::BTreeMap::from([(eats.to_string(), 0.1)]),
-    }
-}
-
-pub(super) fn fauna_rows() -> we_body::animals::Kinds {
+pub(super) fn fauna_rows() -> BTreeMap<String, we_contracts::animals::WildStock> {
     use we_body::animals::Medium::Land;
-    we_body::animals::Kinds::from([
-        ("deer".into(), fauna_row(50.0, 900.0, Land, "plants")),
-        ("wolf".into(), fauna_row(30.0, 960.0, Land, "deer")),
+    BTreeMap::from([
+        ("deer".into(), fauna_row(50.0, 15.0, Land, false)),
+        ("wolf".into(), fauna_row(30.0, 16.0, Land, true)),
     ])
-}
-
-/// The country the animals of the tests live in.
-pub(super) fn fauna_country() -> we_body::animals::Country {
-    we_body::animals::Country::on_earth(10.0)
 }
 
 #[test]
@@ -609,7 +584,6 @@ fn creatures_are_built_from_the_fauna_and_fight_with_their_own_weapons() {
     let wolf = crate::creatures::individual(
         &s,
         &fauna_rows(),
-        &fauna_country(),
         "wolf",
         cid,
         7,
@@ -628,7 +602,6 @@ fn creatures_are_built_from_the_fauna_and_fight_with_their_own_weapons() {
         crate::creatures::individual(
             &s,
             &fauna_rows(),
-            &fauna_country(),
             "unicorn",
             cid,
             7,
@@ -644,7 +617,6 @@ fn creatures_are_built_from_the_fauna_and_fight_with_their_own_weapons() {
         crate::creatures::individual(
             &s,
             &fauna_rows(),
-            &fauna_country(),
             "wolf",
             cid,
             7,
@@ -942,7 +914,6 @@ fn fight_info_carries_the_beast_drive() {
     let mut wolf = crate::creatures::individual(
         &s,
         &fauna_rows(),
-        &fauna_country(),
         "wolf",
         cid,
         7,
@@ -987,7 +958,7 @@ fn fight_info_carries_the_beast_drive() {
     );
 }
 
-/// REQ-FIGHT-2: a beast of the fauna brings the prey of its ecology row and its species card (s10 2.8) into
+/// REQ-FIGHT-2: a beast of the fauna brings the prey that fits its gape and its species card (s10 2.8) into
 /// the fight: it hunts the species it eats, and its moves are gated by what its body can do.
 #[test]
 fn a_beast_brings_its_prey_and_species_card_into_the_fight() {
@@ -996,18 +967,14 @@ fn a_beast_brings_its_prey_and_species_card_into_the_fight() {
     use we_fight::options::{gate, GateReason};
     use we_fight::MoveKind;
     let mut rows = fauna_rows();
-    rows.insert(
-        "trout".into(),
-        fauna_row(0.3, 120.0, Medium::Water, "plants"),
-    );
-    rows.insert("crow".into(), fauna_row(0.5, 720.0, Medium::Air, "plants"));
+    rows.insert("trout".into(), fauna_row(0.3, 2.0, Medium::Water, false));
+    rows.insert("crow".into(), fauna_row(0.5, 12.0, Medium::Air, false));
     let mut s = scene("wolf_prey");
     let mut put = |n: u64, species: &str, age: f64, x: f64, side: u64| {
         let id = ActorId::Creature(we_core::id::CreatureId(n));
         let mut a = crate::creatures::individual(
             &s,
             &rows,
-            &fauna_country(),
             species,
             id,
             n,
@@ -1030,15 +997,11 @@ fn a_beast_brings_its_prey_and_species_card_into_the_fight() {
     let man = add_side(&mut s, 6, 10.5, 10.0, 4);
     assert!(crate::fight::open_fight(&mut s));
     let info = &s.fight.as_ref().unwrap().info;
-    let deer_id = crate::creatures::fauna_species_id(SEED, "deer");
-    assert_eq!(
-        info[&wolf].eats.iter().cloned().collect::<Vec<_>>(),
-        vec![DietItem::Species(deer_id)]
-    );
-    assert!(
-        info[&deer].eats.is_empty(),
-        "grass is no species of the fauna"
-    );
+    let of = |name: &str| DietItem::Species(crate::creatures::fauna_species_id(SEED, name));
+    let eats = &info[&wolf].eats;
+    assert!(eats.contains(&of("deer")) && eats.contains(&of("crow")));
+    assert!(!eats.contains(&of("trout")), "it hunts on the land");
+    assert!(info[&deer].eats.is_empty(), "grass is nobody");
     let card = |run: bool, swim: bool| Some(SpeciesCard { run, swim });
     assert_eq!(info[&wolf].species_card, card(true, true));
     assert_eq!(info[&deer].species_card, card(true, true));

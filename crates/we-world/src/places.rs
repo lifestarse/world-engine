@@ -160,6 +160,14 @@ fn left_at(p: &we_sim::state::Person, site: SiteId) -> Option<&we_sim::state::Le
         .filter(|l| p.core.alive && l.site == site)
 }
 
+/// The keys of the workplaces in the woods around a settlement.
+pub fn wood_keys() -> impl Iterator<Item = String> {
+    let works = OCCUPATIONS.iter().map(|r| r.id);
+    works
+        .filter(|id| work_kind(id) == PlaceKind::Forest)
+        .map(work_key)
+}
+
 /// The keys of every open-air place `site_graph` can give a site; its other places (dwellings and
 /// buildings people work in) are under a roof.
 pub fn open_keys() -> impl Iterator<Item = String> {
@@ -167,7 +175,7 @@ pub fn open_keys() -> impl Iterator<Item = String> {
         .iter()
         .filter(|r| we_space::graph::light_of(work_kind(r.id)) == Light::Outdoor)
         .map(|r| work_key(r.id));
-    ["street", "market", "water", "field"]
+    ["street", "market", "water", "field", we_sim::soil::WILD]
         .into_iter()
         .map(String::from)
         .chain(works)

@@ -20,6 +20,19 @@ pub struct DayWeather {
     pub density: BTreeMap<String, WildStock>,
 }
 
+impl From<we_acts::DayWeatherView> for DayWeather {
+    fn from(w: we_acts::DayWeatherView) -> DayWeather {
+        DayWeather {
+            t_c: w.t_c,
+            rain_mm: w.rain_mm,
+            snow: w.snow,
+            sun_mj_m2: w.sun_mj_m2,
+            sky_mj_m2: w.sky_mj_m2,
+            density: w.density,
+        }
+    }
+}
+
 /// Life of a trace kind under the place's weather (hours) and the sense that finds it.
 ///
 /// # Panics
@@ -130,9 +143,9 @@ pub fn grow_plot(p: &mut Plot, w: &DayWeather) {
 
 /// \[NEW\] The seconds the hands of a plot worked on it, spent on what it needs: reaping and threshing with sickle and
 /// flail, else weeding, else hoeing and sowing `sow` (None = nothing would ripen now, or the ground is frozen). Gives the
-/// grain brought in, kg. The seed of the next crop is kept back from it, and only what was kept (`Plot::seed_kg`) is
+/// grain brought in, kg, and the seconds that were left over. The seed of the next crop is kept back from it, and only what was kept (`Plot::seed_kg`) is
 /// sown. Straw and chaff stay on the field.
-pub fn work_plot(p: &mut Plot, seconds: f64, sow: Option<&str>, day: i64) -> f64 {
+pub fn work_plot(p: &mut Plot, seconds: f64, sow: Option<&str>, day: i64) -> (f64, f64) {
     /// Fewer weeds than this nobody goes out for \[unverified\].
     const WEEDS_MIN: f64 = 0.2;
     let d = data();
@@ -156,22 +169,27 @@ pub fn work_plot(p: &mut Plot, seconds: f64, sow: Option<&str>, day: i64) -> f64
     if p.crop.is_some() {
         let weeds = p.weeds();
         if !p.ripe && weeds > WEEDS_MIN {
-            p.weed_m2((left / s_per_unit("weed", "weed_tool")).min(weeds * area));
+            let s_m2 = s_per_unit("weed", "weed_tool");
+            let m2 = (left / s_m2).min(weeds * area);
+            p.weed_m2(m2);
+            left -= m2 * s_m2;
         }
-        return grain;
+        return (grain, left);
     }
     let Some((id, crop)) = sow.and_then(|c| d.crops.crops.get_key_value(c)) else {
-        return grain;
+        return (grain, left);
     };
     let has = p.seed_kg.get(id).copied().unwrap_or(0.0);
     if has <= 0.0 {
-        return grain;
+        return (grain, left);
     }
     let s_m2 = s_per_unit("plow", "hoe");
     let m2 = (left / s_m2).min((1.0 - p.tilled).max(0.0) * area);
     p.till_m2(m2);
     left -= m2 * s_m2;
-    if p.tilled >= 1.0 - 1e-6 && left >= area * s_per_unit("sow", "hands") {
+    let sowing = area * s_per_unit("sow", "hands");
+    if p.tilled >= 1.0 - 1e-6 && left >= sowing {
+        left -= sowing;
         // Too little seed is sown thin.
         let kg = has.min(crop.seed_kg_m2 * area);
         p.seed_kg.remove(id);
@@ -183,7 +201,60 @@ pub fn work_plot(p: &mut Plot, seconds: f64, sow: Option<&str>, day: i64) -> f64
         (p.sown, p.sown_day) = (1.0, Some(day));
         p.density = kg / (crop.seed_kg_m2 * area);
     }
-    grain
+    (grain, left)
+}
+
+/// \[NEW\] In so many seconds hands carry what lies in the yard, dung and ash and waste, to a field so far off, load by
+/// load, as long as there is any. The seconds pay for it, and the yard has it no more. Gives the seconds left over.
+pub fn carry_dung(
+    store: &mut LandStore,
+    yard: &EntityId,
+    field: &EntityId,
+    seconds: f64,
+    road_m: f64,
+) -> f64 {
+    let c = &data().ground.carry;
+    let a_load = c.load_s + 2.0 * road_m.max(0.0) / c.m_s;
+    let load_c = 1000.0 * c.load_kg * c.c_share;
+    if yard == field || !store.plots.contains_key(field) {
+        return seconds;
+    }
+    let Some(from) = store.plots.get_mut(yard) else {
+        return seconds;
+    };
+    let lies = from.ground.litter.c * from.area_m2;
+    let loads = (seconds.max(0.0) / a_load).min(lies / load_c);
+    if loads < 1.0 {
+        return seconds;
+    }
+    let m = from.ground.scrape(loads * load_c / lies);
+    let area = from.area_m2;
+    if let Some(to) = store.plots.get_mut(field) {
+        to.ground.spread(m.times(area / to.area_m2.max(1.0)));
+    }
+    seconds - loads * a_load
+}
+
+/// \[NEW\] The days after the last one up to 'to' go over the grounds alone, faster than 'daily' and by the same law of a
+/// day: 'weather' gives the day of a place. For a gap whose own weather nobody reads day by day.
+pub fn far_days<'a>(
+    store: &mut LandStore,
+    to: i64,
+    weather: &dyn Fn(&EntityId, i64) -> Option<&'a DayWeather>,
+) {
+    let Some(last) = store.last_day else { return };
+    for day in last + 1..=to {
+        store.lay_due(day);
+        for (place, plot) in &mut store.plots {
+            if plot.sown_day.is_none_or(|s| day > s) {
+                if let Some(w) = weather(place, day) {
+                    grow_plot(plot, w);
+                }
+            }
+        }
+        settle_strikes(store, day);
+        store.last_day = Some(day);
+    }
 }
 
 /// trap_day: one day of a trap. Returns the species caught, if any. What is caught dies at a minute of that
@@ -200,22 +271,23 @@ pub fn trap_day(
         return None;
     }
     let tr = &data().beasts.trap;
+    let kind = tr.kinds.get(&t.kind)?;
     let mut best: Option<(f64, String)> = None;
-    for (sp, s) in &data().beasts.species {
-        if !s.trap.contains(&t.kind) {
-            continue;
-        }
-        let dens = w.density.get(sp).map_or(0.0, |s| s.per_km2);
-        let refd = tr.ref_density.get(sp).copied().unwrap_or(1.0).max(1e-9);
-        let p = (tr.per_day.get(&t.kind).copied().unwrap_or(0.0)
-            * t.quality
-            * (dens / refd).min(3.0)
+    for (sp, s) in w.density.iter().filter(|(_, s)| kind.holds(&s.card)) {
+        // So many cross the strip of the trap in a day: each goes his way over the land. Who lives high up seldom comes down.
+        let down = if t.kind == "net" {
+            1.0
+        } else {
+            1.0 - s.card.above
+        };
+        let cross = s.per_km2 * s.card.day_km() * kind.width_m / 1000.0 * down;
+        let sees = t.quality
             * if tracks.contains(sp) {
                 tr.tracks_mult
             } else {
                 1.0
-            })
-        .min(0.9);
+            };
+        let p = (1.0 - we_core::math::exp(-cross * sees)).min(0.9);
         if day_stream.unit(format!("trap:{id}:{sp}")) < p
             && best.as_ref().is_none_or(|(bp, _)| p > *bp)
         {
@@ -272,6 +344,7 @@ pub fn daily(
         return Err(p.clone());
     }
     store.last_day = Some(day);
+    store.lay_due(day);
     let s = root.domain(DAY_DOMAIN).sub(day);
     for (p, w) in &wx {
         if let Some(plot) = store
@@ -343,19 +416,19 @@ pub(super) fn settle_strikes(store: &mut LandStore, upto: i64) {
             .get_mut(&s.place)
             .filter(|p| p.sown_day.is_none_or(|d| d <= s.day))
         {
-            strike_plot(p, &s.harm);
+            strike_plot(p, &s.harm, s.share);
         }
     }
 }
 
-fn strike_plot(p: &mut Plot, harm: &GroundHarm) {
+fn strike_plot(p: &mut Plot, harm: &GroundHarm, share: f64) {
     let crop = p.crop_row();
     match harm {
         GroundHarm::Burnt => {
             // A ripe root lies in the ground under the fire; everything else is gone.
             let roots = p.ripe && crop.is_some_and(|c| c.kind == "root");
-            p.ground.burn(roots);
-            if !roots {
+            p.ground.burn(roots, share);
+            if !roots && share >= 1.0 {
                 p.clear_crop();
             }
         }
@@ -416,7 +489,7 @@ pub fn beast_step(f: &LaFacts, store: &LandStore, dice: &dyn Dice) -> Option<LaF
             return Some(fr);
         }
     }
-    if a.hungry && a.diet.as_deref() == Some("graze") {
+    if a.hungry && a.diet.as_deref() == Some("herbivore") {
         if let Some(fr) = try_class("graze") {
             return Some(fr);
         }
@@ -544,11 +617,7 @@ mod tests {
             sky_mj_m2: -4.0,
             density: BTreeMap::from([(
                 "rodent".to_string(),
-                WildStock {
-                    per_km2: 900.0,
-                    young_a_day: 0.0,
-                    stray_km: 1.0,
-                },
+                super::super::tests::stock("rodent", 900.0, 0.0, 1.0),
             )]),
         };
         daily(
@@ -660,6 +729,7 @@ mod tests {
             day,
             place: at(3),
             harm,
+            share: 1.0,
         }
     }
 
@@ -773,7 +843,7 @@ mod tests {
                     owner: None,
                 },
             );
-            s.lose_from_lot(1, sheaves_lost(&harm), &harm);
+            s.lose_from_lot(1, sheaves_lost(&harm));
             assert_eq!(
                 s.lots.get(&1).map(|l| l.grain_kg),
                 (want < 1.0).then_some(10.0 * (1.0 - want))

@@ -317,3 +317,25 @@ pub fn begin(
     reg.scene_start(s, &mut w).unwrap();
     reg
 }
+
+/// A kind of animal for the tests, that eats grass or hunts.
+pub(crate) fn fauna_row(
+    kg: f64,
+    speed_m_s: f64,
+    medium: we_body::animals::Medium,
+    hunts: bool,
+) -> we_contracts::animals::WildStock {
+    let given = &we_contracts::animals::table().given;
+    we_contracts::animals::WildStock {
+        per_km2: 1.0,
+        young_a_day: 0.0,
+        stray_km: 1.0,
+        card: we_contracts::animals::AnimalCard {
+            kg,
+            speed_m_s,
+            medium,
+            life_y: 10.0,
+            ..given[if hunts { "predator" } else { "ungulate" }]
+        },
+    }
+}

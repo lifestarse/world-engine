@@ -181,28 +181,6 @@ fn beast_eats_but_cannot_cut_and_herbivore_refuses_meat() {
 }
 
 #[test]
-fn world_beast_diets_are_bridged() {
-    // s12 3.1.1: graze/seeds -> herbivore, prey -> carnivore.
-    let mut f = with_food(base(), 1, "meat", Where::Near, 0.5);
-    f.actor = FoodActor::beast(ActorId::Creature(CreatureId(9)), "graze");
-    assert_eq!(
-        judge(&FoodFrame::new("eat").with(Role::Patient, item(1)), &f)
-            .unwrap_err()
-            .code,
-        "wrong_diet"
-    );
-    f.actor.diet = Some("seeds".into());
-    assert_eq!(
-        judge(&FoodFrame::new("eat").with(Role::Patient, item(1)), &f)
-            .unwrap_err()
-            .code,
-        "wrong_diet"
-    );
-    f.actor.diet = Some("prey".into());
-    assert!(judge(&FoodFrame::new("eat").with(Role::Patient, item(1)), &f).is_ok());
-}
-
-#[test]
 fn out_of_reach_refused() {
     let f = with_food(base(), 1, "bread", Where::Far, 0.8);
     assert_eq!(
@@ -764,8 +742,8 @@ fn a_people_eats_by_its_diet() {
         assert!(tools.diet.get(d).is_some_and(|set| !set.is_empty()), "{d}");
         assert_eq!(eats(Some(d), "portion"), Ok(()), "{d}");
     }
-    for d in tools.beast_diet.values() {
-        assert!(tools.diet.contains_key(d), "{d}");
+    for (name, c) in &we_contracts::animals::table().given {
+        assert!(tools.diet.contains_key(c.diet()), "{name}");
     }
 }
 

@@ -918,6 +918,7 @@ fn a_struck_field_loses_the_sheaves_that_lie_on_it() {
             place: field,
             at,
             harm,
+            share: 1.0,
         });
         e.ground_struck();
         assert!(

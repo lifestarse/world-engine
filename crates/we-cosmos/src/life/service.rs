@@ -9,6 +9,7 @@ use crate::address;
 use crate::error::{CosmosError, CosmosResult};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, MutexGuard};
+use we_contracts::animals::Kinds;
 use we_contracts::error::{PortError, PortResult};
 use we_contracts::fight::SpeciesCard;
 use we_contracts::genesis::{can_use_fire, GenesisSpec, PlanetPreset};
@@ -155,15 +156,45 @@ impl LifeService {
         if epoch < epoch_of(c.minds_from?.0) {
             return None;
         }
+        self.in_tree(c, print, epoch, |t| minds_in(t, c, epoch))?
+    }
+
+    /// Asks the tree of a planet, grown at least to the epoch. None = nothing ever moved there.
+    fn in_tree<T>(
+        &self,
+        c: &PlanetConditions,
+        print: Hash128,
+        epoch: i64,
+        ask: impl FnOnce(&Tree) -> T,
+    ) -> Option<T> {
         let kept = lock(&self.trees).get(&print).cloned();
         let mut tree = match kept {
             Some(t) => t,
             None => Tree::new(Ground::of(c)?),
         };
         tree.grow(epoch);
-        let built = minds_in(&tree, c, epoch);
+        let got = ask(&tree);
         lock(&self.trees).insert(print, tree);
-        built
+        Some(got)
+    }
+
+    /// \[NEW\] The animals of a planet at a year, by name: the kinds of the tree of its life that do not think. Empty where
+    /// nothing moves.
+    pub fn animals(&self, c: &PlanetConditions, year: f64) -> Kinds {
+        let lives = c.has_life && year.is_finite() && c.life_until.is_none_or(|u| year <= u.0);
+        let Some(print) = c.try_fingerprint().ok().filter(|_| lives) else {
+            return Kinds::new();
+        };
+        let epoch = epoch_of(year);
+        // A tree that was asked for a later epoch has other kinds by now.
+        self.in_tree(c, print, epoch, |t| {
+            if t.last() == epoch {
+                animals_of(t)
+            } else {
+                Ground::of(c).map_or_else(Kinds::new, |g| animals_of(&Tree::grown(g, epoch)))
+            }
+        })
+        .unwrap_or_default()
     }
 
     fn window_open(c: &PlanetConditions, year: f64) -> bool {

@@ -1,6 +1,6 @@
 use super::*;
 use we_contracts::actions::TargetRef;
-use we_contracts::animals::WildStock;
+use we_contracts::animals::{table, AnimalCard, WildStock};
 use we_core::id::{CreatureId, ItemId, PersonId, PlaceId, WorldSeed};
 
 fn me() -> ActorId {
@@ -12,10 +12,28 @@ fn place() -> EntityId {
 fn item(n: u64, spec: &str, kg: f64) -> LaItem {
     LaItem::new(TargetRef::Item(ItemId(n)), spec, kg)
 }
+/// A beast the Earth is given.
+fn card(sp: &str) -> AnimalCard {
+    table().given[sp]
+}
+/// The animals of a grassland of the Earth.
+pub(super) fn earth_game() -> BTreeMap<String, WildStock> {
+    [
+        ("rodent", 140.0),
+        ("bird", 70.0),
+        ("ungulate", 4.2),
+        ("predator", 0.05),
+        ("fish", 400.0),
+    ]
+    .into_iter()
+    .map(|(sp, n)| (sp.to_string(), stock(sp, n, 0.0, 1.0)))
+    .collect()
+}
 fn cow(n: u64) -> LaCreature {
     LaCreature {
         id: TargetRef::Actor(ActorId::Creature(CreatureId(n))),
         sp: "ungulate".into(),
+        card: card("ungulate"),
         kg: 400.0,
         alive: true,
         dist_m: 2.0,
@@ -48,7 +66,8 @@ fn tables_validate() {
     let d = data();
     assert_eq!(d.classes.len(), 31);
     assert!(d.validate().is_empty(), "{:?}", d.validate());
-    assert!(d.beasts.species.contains_key("bird"));
+    let snare = &d.beasts.trap.kinds["snare"];
+    assert!(snare.holds(&card("bird")) && !snare.holds(&card("ungulate")));
 }
 
 #[test]
@@ -169,7 +188,12 @@ fn refusals_and_costs() {
         "frozen_ground"
     );
     let mut f4 = facts();
-    f4.actor = LaActor::beast(ActorId::Creature(CreatureId(3)), "ungulate", 400.0);
+    f4.actor = LaActor::beast(
+        ActorId::Creature(CreatureId(3)),
+        "ungulate",
+        &card("ungulate"),
+        400.0,
+    );
     assert_eq!(
         judge(&LaFrame::new("plow"), &f4, &store).unwrap_err().code,
         "species_cannot"
@@ -208,7 +232,11 @@ fn milking_tame_cow_and_owner_offence() {
             }
         })
         .unwrap();
-    assert!((milk - 6.0).abs() < 1e-9, "{milk}");
+    // Of half a day.
+    assert!(
+        (milk - 0.5 * card("ungulate").milk_kg_day(400.0)).abs() < 1e-9,
+        "{milk}"
+    );
 }
 
 #[test]
@@ -280,7 +308,7 @@ fn trap_daily_is_deterministic_and_carcass_fresh() {
             },
         );
         let mut dens = BTreeMap::new();
-        dens.insert("rodent".to_string(), stock(900.0, 0.0, 1.0));
+        dens.insert("rodent".to_string(), stock("rodent", 900.0, 0.0, 1.0));
         for day in 1..30 {
             daily(
                 &mut store,
@@ -354,7 +382,12 @@ fn tame_over_sessions_and_beast_chooser() {
     }
     assert!(store.herd[&c.id].tamed);
     let mut bf = LaFacts::new(
-        LaActor::beast(ActorId::Creature(CreatureId(8)), "ungulate", 400.0),
+        LaActor::beast(
+            ActorId::Creature(CreatureId(8)),
+            "ungulate",
+            &card("ungulate"),
+            400.0,
+        ),
         LaPlace::field(place()),
     );
     bf.actor.hungry = true;
@@ -897,7 +930,12 @@ fn offer_only_possible_acts() {
 #[test]
 fn beast_guards_against_a_near_person_and_cannot_do_human_work() {
     let mut bf = LaFacts::new(
-        LaActor::beast(ActorId::Creature(CreatureId(8)), "ungulate", 400.0),
+        LaActor::beast(
+            ActorId::Creature(CreatureId(8)),
+            "ungulate",
+            &card("ungulate"),
+            400.0,
+        ),
         LaPlace::field(place()),
     );
     bf.persons.push((TargetRef::Actor(me()), 5.0));
@@ -920,7 +958,12 @@ fn beast_guards_against_a_near_person_and_cannot_do_human_work() {
     );
     // graze leaves a grazed trace
     let mut g = LaFacts::new(
-        LaActor::beast(ActorId::Creature(CreatureId(8)), "ungulate", 400.0),
+        LaActor::beast(
+            ActorId::Creature(CreatureId(8)),
+            "ungulate",
+            &card("ungulate"),
+            400.0,
+        ),
         LaPlace::field(place()),
     );
     g.actor.hungry = true;
@@ -1042,6 +1085,7 @@ fn a_flooded_field_gives_the_grain_that_is_left() {
                 day: 5,
                 place: place(),
                 harm: GroundHarm::Flooded { depth_m: 2.0 },
+                share: 1.0,
             });
         }
         let mut grain = 0.0;
@@ -1079,6 +1123,7 @@ fn grain_burnt_on_the_field_is_not_reaped() {
         day: 5,
         place: place(),
         harm: GroundHarm::Burnt,
+        share: 1.0,
     });
     assert_eq!(
         judge(&LaFrame::new("reap"), &reaper(), &store)
@@ -1222,7 +1267,7 @@ fn a_hunted_animal_is_one_less_until_others_come() {
     let mut store = LandStore::default();
     let mut f = facts();
     f.held.push(item(1, "bow", 1.0));
-    f.place.game = BTreeMap::from([("ungulate".to_string(), 3.6)]);
+    f.place.game = BTreeMap::from([("ungulate".to_string(), stock("ungulate", 3.6, 0.0, 1.0))]);
     let deer = LaCreature {
         game: true,
         lactating: false,
@@ -1274,7 +1319,10 @@ fn a_hunted_animal_is_one_less_until_others_come() {
             t_c: 10.0,
             rain_mm: 0.0,
             snow: SnowPack::default(),
-            density: BTreeMap::from([("ungulate".to_string(), stock(3.6, 0.001, stray_km))]),
+            density: BTreeMap::from([(
+                "ungulate".to_string(),
+                stock("ungulate", 3.6, 0.001, stray_km),
+            )]),
         };
         for day in 1..=days {
             daily(
@@ -1307,7 +1355,10 @@ fn the_last_fish_is_caught_once() {
     f.place.water = true;
     f.held.push(item(1, "fishing_rod", 0.6));
     // One and a half fish on the ground around the place: one whole fish.
-    f.place.fish_density = 1.5 / GAME_AREA_KM2;
+    f.place.game = BTreeMap::from([(
+        "fish".to_string(),
+        stock("fish", 1.5 / GAME_AREA_KM2, 0.0, 1.0),
+    )]);
     let dice = FixedDice::new().with_unit("fish:frac", 0.0);
     let mut roll = |_: &CheckSpec, _: &str| Degree::Great;
     let r = run_step(
@@ -1323,7 +1374,7 @@ fn the_last_fish_is_caught_once() {
     let things = made(&r);
     assert_eq!(
         (things.len(), things[0].kg, things[0].notes["count"]),
-        (1, 0.4, 1.0)
+        (1, 0.3, 1.0)
     );
     assert_eq!(
         things[0].food.as_ref().map(|s| s.food.as_str()),
@@ -1353,11 +1404,12 @@ fn a_trap_is_set_only_where_what_it_catches_lives() {
 }
 
 /// A kind so thick, with so many young a day for each, half of which stray farther than so many km.
-fn stock(per_km2: f64, young_a_day: f64, stray_km: f64) -> WildStock {
+pub(super) fn stock(sp: &str, per_km2: f64, young_a_day: f64, stray_km: f64) -> WildStock {
     WildStock {
         per_km2,
         young_a_day,
         stray_km,
+        card: card(sp),
     }
 }
 
@@ -1385,7 +1437,7 @@ fn two_traps_do_not_catch_the_same_last_animal() {
         snow: SnowPack::default(),
         density: BTreeMap::from([(
             "predator".to_string(),
-            stock(1.1 / GAME_AREA_KM2, 0.001, 9.0),
+            stock("predator", 1.1 / GAME_AREA_KM2, 0.001, 9.0),
         )]),
     };
     let run = |store: &mut LandStore, day: i64| {
@@ -1612,11 +1664,26 @@ fn the_ground_neither_makes_nor_loses_anything() {
         });
         g.day(&day, crop);
         match n {
-            1000 => g.burn(false),
-            1100 => g.lay(
-                Matter::in_things([("protein", 0.1), ("dry_wood", 0.4), ("bone_mineral", 0.02)]),
-                false,
-            ),
+            1000 => g.burn(false, 1.0),
+            1100 => g.lay([
+                ("protein", 0.1),
+                ("dry_wood", 0.4),
+                ("bone_mineral", 0.02),
+                ("char", 0.01),
+                ("ammonia", 0.001),
+                ("carbon_dioxide", 0.5),
+                ("water", 2.0),
+            ]),
+            1150 => {
+                let hay = Matter::in_spec("hay", 0.01).unwrap();
+                assert!(g.pick(hay, false) > 0.0);
+                let m = g.scrape(0.5);
+                g.spread(m);
+                let (kg, m) = g.dig(50.0);
+                g.heap(kg, m);
+                g.burn(false, 0.3);
+                g.drain(5.0);
+            }
             1200 => g.pour(500.0),
             1826 => g.sow(wheat, wheat.seed_kg_m2, 0.8),
             2000 => assert!(g.reap(wheat, 0.5, true) > 0.0),

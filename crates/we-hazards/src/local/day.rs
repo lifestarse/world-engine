@@ -255,7 +255,8 @@ pub fn step_day(
             thunder_span = Some((thunder_span.map_or(h, |(first, _)| first), h));
             let flash = flashes_per_km2(f64::from(thunder_h), params.flash_exponent)
                 - flashes_per_km2(f64::from(thunder_h - 1), params.flash_exponent);
-            if let (Some(fuel), false) = (site.fuel, covered || !flames) {
+            let feeds = |f: &Fuel| state.load(*f) > 0.0;
+            if let (Some(fuel), false) = (site.fuel.filter(feeds), covered || !flames) {
                 let rho = flash * lightning_fire_p(fuel, state.fuel_m(fuel), temp);
                 if rho > 0.0 {
                     let mut r2 = settle_km * settle_km;
@@ -310,7 +311,9 @@ pub fn step_day(
         // 7. spread
         let wind_from = finite(row.wind_dir_deg);
         let covered = state.swe_mm > 0.0;
+        let country_ha = PI * horizon * horizon * 100.0;
         for f in state.fires.iter_mut().filter(|f| !f.out) {
+            let load = state.load_kg_m2.unwrap_or(f.fuel.load_kg_m2());
             let own_wet = state.fuel.get(&f.fuel).copied().unwrap_or(M_INIT) >= f.fuel.mx_pct();
             let slow_m = state.fuel.get(&slow).copied().unwrap_or(M_INIT);
             let dead = if params.legacy_extinction {
@@ -318,7 +321,7 @@ pub fn step_day(
             } else {
                 own_wet || slow_m >= slow.mx_pct()
             };
-            if covered || dead || !flames {
+            if covered || dead || !flames || load <= 0.0 {
                 f.out = true;
                 continue;
             }
@@ -329,12 +332,15 @@ pub fn step_day(
             f.ros_m_s = head;
             f.head_m += head * 3600.0;
             let lb = length_breadth(wind, f.fuel);
+            let was = f.area_ha;
             f.area_ha = PI / 4.0 * f.head_m * f.head_m / lb / 1e4;
+            // The ground of the country burns with it.
+            state.burnt = (state.burnt + (f.area_ha - was).max(0.0) / country_ha).min(1.0);
             f.front_m = f.head_m / lb;
             if !f.at {
                 f.dist_km = (f.dist_km - toward * 3.6).max(0.0);
                 let top = smoke_rise_m(
-                    fire_burn_kg_s(head, f.front_m, f.fuel),
+                    fire_burn_kg_s(head, f.front_m, load),
                     m,
                     wind,
                     site.g_m_s2,

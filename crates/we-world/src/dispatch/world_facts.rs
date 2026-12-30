@@ -426,8 +426,7 @@ impl<S: EventStore> DayWorld<'_, S> {
             .get(&site)
             .and_then(|g| g.place(*p))
             .map(|pl| pl.kind);
-        let wild = e.st.sites.get(site).and_then(|s| s.wild.as_ref());
-        let game = kind.map(|k| e.game_at(site, k)).unwrap_or_default();
+        let density = kind.map(|k| e.game_at(site, k)).unwrap_or_default();
         Some(we_acts::DayWeatherView {
             t_c: t / rows.len() as f64,
             rain_mm: water,
@@ -437,13 +436,7 @@ impl<S: EventStore> DayWorld<'_, S> {
             },
             sun_mj_m2: sun / 1e6,
             sky_mj_m2: sky / 1e6,
-            density: game
-                .into_iter()
-                .filter_map(|(name, n)| {
-                    let stock = we_sim::wild::stock(wild?, &name, n)?;
-                    Some((name, stock))
-                })
-                .collect(),
+            density,
         })
     }
 

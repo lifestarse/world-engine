@@ -387,14 +387,6 @@
   "icehouse",
   "basement"
  ],
- "beast_milk": {
-  "ungulate": "goat"
- },
- "beast_diet": {
-  "graze": "herbivore",
-  "seeds": "herbivore",
-  "prey": "carnivore"
- },
  "diet": {
   "omnivore": [
    "herbivore_food",

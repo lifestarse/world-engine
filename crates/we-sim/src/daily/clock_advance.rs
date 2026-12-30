@@ -775,7 +775,7 @@ pub(super) fn settle_off_screen(
         // Who dies of age ate up to his death.
         let dying = st.people.get(pid).filter(|p| fields && p.core.dies <= at);
         if let Some(kcal) = dying.map(|p| unbooked_kcal(p, t)) {
-            crate::larder::off_fields(st, kcal, t);
+            crate::larder::off_fields(st, site, kcal, t);
         }
     }
     own_instants(settle_deaths_at(st, or, site, at), at)

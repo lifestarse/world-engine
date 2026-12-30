@@ -2169,6 +2169,7 @@ pub(crate) fn apply_world_effects_as(
                         place: *place,
                         at,
                         harm: *harm,
+                        share: 1.0,
                     });
                 }
             }

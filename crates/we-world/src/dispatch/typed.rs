@@ -32,6 +32,7 @@ use we_acts_material::land;
 use we_acts_material::typed::Typed;
 use we_contracts::actions::TargetRef;
 use we_contracts::acts::{ActFrame, EntityFacts, RoleFill, SpeciesCaps};
+use we_contracts::animals::WildStock;
 use we_contracts::control::Quantity;
 use we_contracts::items::Item;
 use we_contracts::keys::{ClassId, SpecKey};
@@ -95,7 +96,7 @@ const ZERO_C_K: f64 = 273.15;
 
 /// The land classes the world stages (`land_typed`): field work on the plot of the actor's place,
 /// threshing its lots, and what the wild country around gives there (`WILD_CLASSES`).
-pub const LAND_STAGED: [&str; 12] = [
+pub const LAND_STAGED: [&str; 13] = [
     "plow",
     "sow",
     "plant",
@@ -108,16 +109,18 @@ pub const LAND_STAGED: [&str; 12] = [
     "check_trap",
     "fish",
     "butcher",
+    "fell",
 ];
 
 /// The staged land classes that live on the wild plants and animals of the place, its traps and what fell there.
-const WILD_CLASSES: [&str; 6] = [
+const WILD_CLASSES: [&str; 7] = [
     "gather",
     "hunt",
     "set_trap",
     "check_trap",
     "fish",
     "butcher",
+    "fell",
 ];
 
 /// The namespace of the class ids of the land family ("land.plow"); it is not the family id.
@@ -241,9 +244,10 @@ fn game_met(m: &crate::scene::Met) -> land::LaCreature {
     land::LaCreature {
         id: TargetRef::Actor(m.actor()),
         sp: m.name.clone(),
+        card: m.card,
         kg: m.kg,
         alive: true,
-        dist_m: m.flee_m,
+        dist_m: m.card.flee_m(),
         breeding: false,
         trapped: false,
         lactating: false,
@@ -378,19 +382,6 @@ impl<S: EventStore> Engine<S> {
         if matches!(typed, Typed::Elements { .. } | Typed::Land { .. }) {
             self.act_ground_gaps(person, facts, gaps);
         }
-        if let Typed::Land { frame, facts, .. } = &typed {
-            if WILD_CLASSES.contains(&frame.class.as_str()) {
-                for sp in facts.place.game.keys() {
-                    if !facts.place.game_kg.contains_key(sp) {
-                        note(
-                            gaps,
-                            "world.acts.wild",
-                            format!("{sp}: the weight is unknown"),
-                        );
-                    }
-                }
-            }
-        }
         let fam = &reg.material[idx];
         if let Err(e) = fam.stage(&af.cls, typed) {
             note(gaps, "world.acts.stage", e);
@@ -416,10 +407,9 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Animals per km2 by species at a place of this kind, before what was taken there: those of the land in a
-    /// field and a forest, those of the water in it and at a pier, none elsewhere or while nobody has read them.
-    /// Only kinds that are hunted, trapped or met: worms and flies are food of others and no game.
-    pub(crate) fn game_at(&self, site: SiteId, kind: PlaceKind) -> BTreeMap<String, f64> {
+    /// The animals by kind at a place of this kind, as thick as they stand before what was taken there: those of the land in
+    /// a field and a forest, those of the water in it and at a pier, none elsewhere or while nobody has read them.
+    pub(crate) fn game_at(&self, site: SiteId, kind: PlaceKind) -> BTreeMap<String, WildStock> {
         let water = match kind {
             PlaceKind::Field | PlaceKind::Forest => false,
             PlaceKind::Water | PlaceKind::Pier => true,
@@ -430,11 +420,7 @@ impl<S: EventStore> Engine<S> {
         };
         s.wild
             .as_ref()
-            .map(|w| {
-                let mut v = we_sim::wild::fauna_density(w, s.population, water);
-                v.retain(|name, _| land::data().beasts.species.contains_key(name));
-                v
-            })
+            .map(|w| we_sim::wild::game(w, s.population, water))
             .unwrap_or_default()
     }
 
@@ -1398,7 +1384,8 @@ impl<S: EventStore> Engine<S> {
     /// soil) and the light. Ground under a flood deeper than the ankle is water. Threshing takes the
     /// sheaves at hand (`threshed`). The wild animals and the fish are those of the country around the site
     /// (`game_at`) with the weights this planet gives them; a hunter who names nothing meets them by chance
-    /// (`beasts_met`), another goes for the one he names. A butcher has the carcasses lying at the place at hand, or the dead thing he names. Trees, grass, tame
+    /// (`beasts_met`), another goes for the one he names. A butcher has the carcasses lying at the place at hand, or the dead thing he names.
+    /// The trees and the grass are those that stand on the ground of the place (`Engine::growth_at`). Tame
     /// creatures and herds are not in the world: those classes, the beast classes, a soil the world does not know (a yard, a forest) and a draft tool
     /// (a plough needs a draft animal) take the generic path with a gap. So does a plot class on a
     /// patient that is not the ground he stands on, and threshing of a thing that is no sheaves: nothing
@@ -1417,7 +1404,9 @@ impl<S: EventStore> Engine<S> {
             return Err(format!("land_animals.{cls}: not a class of the land table"));
         };
         if !LAND_STAGED.contains(&cls) {
-            return Err(format!("land_animals.{cls}: trees, grass, tame creatures and herds of a place are not modelled"));
+            return Err(format!(
+                "land_animals.{cls}: tame creatures and herds of a place are not modelled"
+            ));
         }
         let me = ActorId::Person(person);
         let b = &facts.body;
@@ -1523,6 +1512,10 @@ impl<S: EventStore> Engine<S> {
                 .filter(|_| open_land)
                 .map(|b| b.key().to_string())
         };
+        let biome = (pl.biome.as_ref())
+            .map(|k| k.as_str().to_string())
+            .or_else(wild_biome);
+        let (trees, grass) = self.growth_at(here, pl.area_m2, biome.as_deref());
         let place = LaPlace {
             id: TargetRef::Place(here),
             owner: c
@@ -1534,15 +1527,11 @@ impl<S: EventStore> Engine<S> {
                 .flatten(),
             medium: medium.key().to_string(),
             soil: soil.unwrap_or(false),
-            trees: 0,
-            grass: false,
+            trees,
+            grass,
             water: self.place_is_water(person, Some(here)),
             water_near: pl.kind == PlaceKind::Pier,
-            biome: pl
-                .biome
-                .as_ref()
-                .map(|k| k.as_str().to_string())
-                .or_else(wild_biome),
+            biome,
             t_c,
             rain_mm,
             snow_mm,
@@ -1554,15 +1543,7 @@ impl<S: EventStore> Engine<S> {
             } else {
                 0
             },
-            fish_density: game.get("fish").copied().unwrap_or(0.0),
             game,
-            game_kg: self
-                .st
-                .sites
-                .get(site)
-                .and_then(|s| s.wild.as_ref())
-                .map(|w| w.kg.clone())
-                .unwrap_or_default(),
             snow_we_mm: if indoors { 0.0 } else { out.ground.snow_we_mm },
         };
         let mut f = LaFacts::new(a, place);

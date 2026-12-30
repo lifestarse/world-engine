@@ -1342,7 +1342,7 @@ fn local_physics_matches_python_reference() {
     );
     close(
         &mut bad,
-        sky::fire_burn_kg_s(0.5, 100.0, Fuel::Grass),
+        sky::fire_burn_kg_s(0.5, 100.0, Fuel::Grass.load_kg_m2()),
         8.2954,
         "fire_burn_kg_s['grass',0.5,100]",
     );
@@ -1390,7 +1390,7 @@ fn local_physics_matches_python_reference() {
     );
     close(
         &mut bad,
-        sky::fire_burn_kg_s(0.5, 100.0, Fuel::Brush),
+        sky::fire_burn_kg_s(0.5, 100.0, Fuel::Brush.load_kg_m2()),
         39.23500000000001,
         "fire_burn_kg_s['brush',0.5,100]",
     );
@@ -1438,7 +1438,7 @@ fn local_physics_matches_python_reference() {
     );
     close(
         &mut bad,
-        sky::fire_burn_kg_s(0.5, 100.0, Fuel::Litter),
+        sky::fire_burn_kg_s(0.5, 100.0, Fuel::Litter.load_kg_m2()),
         56.05,
         "fire_burn_kg_s['litter',0.5,100]",
     );
@@ -1486,7 +1486,7 @@ fn local_physics_matches_python_reference() {
     );
     close(
         &mut bad,
-        sky::fire_burn_kg_s(0.5, 100.0, Fuel::Timber),
+        sky::fire_burn_kg_s(0.5, 100.0, Fuel::Timber.load_kg_m2()),
         134.52,
         "fire_burn_kg_s['timber',0.5,100]",
     );

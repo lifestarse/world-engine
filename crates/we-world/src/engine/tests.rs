@@ -671,6 +671,7 @@ fn water_and_fire_take_the_sheaves_that_lie_on_the_field() {
             place: field,
             at: now,
             harm,
+            share: 1.0,
         });
         e.ground_struck();
         assert!(e.st.ground_struck.is_empty(), "told once");

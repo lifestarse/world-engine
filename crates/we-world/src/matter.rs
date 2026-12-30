@@ -897,11 +897,15 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// Books what left a lump and tells what is unknown. None = nothing changed.
-    fn take_over(&mut self, run: Become) -> Option<Lump> {
+    /// What went into the ground lies where the lump was; in the open country when that is no place.
+    fn take_over(&mut self, run: Become, spot: Option<Spot>) -> Option<Lump> {
         for (code, about) in run.gaps {
             self.gap(code, about);
         }
-        self.st.matter_out.out_all(&run.rows);
+        let place = spot.map(|s| s.room.unwrap_or_else(|| self.st.wild_place(s.site)));
+        for (to, stuff) in &run.rows {
+            self.st.gone(*to, place, stuff);
+        }
         run.next
     }
 
@@ -914,7 +918,7 @@ impl<S: EventStore> Engine<S> {
         about: &str,
     ) -> Option<Lump> {
         let run = self.become_by(lump, spot, at, about);
-        self.take_over(run)
+        self.take_over(run, spot)
     }
 
     /// The lump of a thing as it lies in its place: what lies open there is in no ground and under no stones any more.
@@ -1059,7 +1063,7 @@ impl<S: EventStore> Engine<S> {
         };
         let about = it.spec.as_str().to_string();
         let run = self.become_of(id, &lump, spot, at, &about);
-        let Some(next) = self.take_over(run) else {
+        let Some(next) = self.take_over(run, spot) else {
             return;
         };
         let left_kg = next.kg();
@@ -1149,9 +1153,10 @@ impl<S: EventStore> Engine<S> {
             .partition(|s| s.site != site || s.lump.kg() > MASS_EPS_KG);
         self.st.strays = strays;
         for s in gone {
-            self.st.matter_out.out(Sink::Ground, &s.lump.stuff);
+            let place = Some(self.st.wild_place(site));
+            self.st.to_ground(place, &s.lump.stuff);
             for fuel in s.lump.fuel_in_stays() {
-                self.st.matter_out.out(Sink::Ground, &fuel.stuff);
+                self.st.to_ground(place, &fuel.stuff);
             }
         }
     }

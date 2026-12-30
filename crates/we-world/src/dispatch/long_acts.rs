@@ -519,7 +519,7 @@ impl<S: EventStore> Engine<S> {
         };
         acts.load_states(&self.st.acts);
         for s in strikes {
-            let share = land::sheaves_lost(&s.harm);
+            let share = s.share * land::sheaves_lost(&s.harm);
             let lying: Vec<ItemId> = self
                 .st
                 .items
@@ -543,12 +543,16 @@ impl<S: EventStore> Engine<S> {
                     .get(item)
                     .and_then(|it| typed::lot_of(it, &lots, s.place));
                 if let Some(lot) = lot {
-                    fam.with_land(|x| x.lose_from_lot(lot, share, &s.harm));
+                    fam.with_land(|x| x.lose_from_lot(lot, share));
                 }
                 // What the hazard took lies in the ground there.
                 let kg = self.st.items.get(item).map(|it| it.mass_kg * share);
-                self.st
-                    .use_up(item, kg.filter(|_| share < 1.0), Sink::Ground);
+                let kg = kg.filter(|_| share < 1.0);
+                if s.harm == we_contracts::env::GroundHarm::Burnt {
+                    self.st.burn_up(item, kg);
+                } else {
+                    self.st.use_up(item, kg, Sink::Ground);
+                }
             }
             let day = s.at.minute().0.div_euclid(we_core::time::STD_DAY_MINUTES);
             fam.with_land(|x| {
@@ -556,6 +560,7 @@ impl<S: EventStore> Engine<S> {
                     day,
                     place: TargetRef::Place(s.place),
                     harm: s.harm,
+                    share: s.share,
                 })
             });
         }
@@ -699,13 +704,15 @@ impl<S: EventStore> Engine<S> {
     /// goes too: the sync of a person's gear with the item registry removes items without an act. Offers nobody can
     /// answer any more are gone. No matter is aged here: a thing is brought to now before somebody deals with it.
     pub(crate) fn acts_day(&mut self, at: Instant, day: i64, closes: i64) {
-        // A strike of a path that did not go through the clock.
+        // What fell on the ground, then what struck it: also a strike of a path that did not go through the clock.
+        self.fall_to_ground(at, day);
         self.ground_struck();
         self.burn_fires(at);
         self.prune_offers(at);
         let acts = Arc::clone(&self.acts);
         self.forget_cuts(&acts);
         self.work_fields(at, day);
+        self.far_ground(day);
         match acts.registry.families() {
             Ok(fams) => {
                 // The store is taken out for the upkeep so that the weather adapter can read
@@ -738,6 +745,7 @@ impl<S: EventStore> Engine<S> {
             }
             Err(e) => self.gap("world.acts.families", e),
         }
+        self.tell_ground(at);
         self.st.acts.decay_traces(at);
         let d = self.st.acts.close_day(&acts.catalog, closes);
         if !d.rows.is_empty() {

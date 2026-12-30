@@ -284,7 +284,18 @@ impl WorldPorts {
             (_, "el.dig_pit") => "pit",
             _ => "ditch",
         };
+        let done_of = |w: &Self| -> f64 {
+            let all = w.features.get(&place).into_iter().flatten();
+            all.filter(|f| f.kind == kind).map(|f| f.frac).sum()
+        };
+        let was = done_of(self);
         let now = self.work_on(place, kind, c.actor, share(g));
+        let row = data().classes.get(&c.cls);
+        let work = row.and_then(|r| data().world.work.get(&r.work));
+        if let Some(work) = work.filter(|_| kind != "ice_hole") {
+            let m3 = (done_of(self) - was) * work.earth_m3(c.amount);
+            self.changes.push(ElementChange::Earth { place, kind, m3 });
+        }
         let state = if now >= 1.0 { "finished" } else { "partial" };
         Ok(PortReply {
             seconds: c.seconds,

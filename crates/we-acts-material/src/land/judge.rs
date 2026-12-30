@@ -1,6 +1,7 @@
 //! Decides whether a land or animal act is possible, with its refusals, the state of the creature and the skill check.
 
 use super::*;
+use we_contracts::animals::FLEECE_DAYS;
 
 /// judge(frame, facts, store) (s12 3.6.2): the first failure wins.
 pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, FamRefusal> {
@@ -56,7 +57,7 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
         !store.some_left(
             &f.place.id,
             sp,
-            f.place.game.get(sp).copied().unwrap_or(0.0),
+            f.place.game.get(sp).map_or(0.0, |s| s.per_km2),
         )
     };
     if c.op == "hunt"
@@ -174,7 +175,7 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
             "too_cold"
         }));
     }
-    if c.op == "fish" && !store.some_left(&pl.id, "fish", pl.fish_density) {
+    if c.op == "fish" && store.fish_here(pl).is_none() {
         return Err(refuse("no_fish"));
     }
     if c.op == "trap_set" {
@@ -182,11 +183,9 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
             .as_ref()
             .and_then(|t| t.alt.trap.as_deref())
             .unwrap_or("snare");
-        if !d
-            .beasts
-            .species
-            .iter()
-            .any(|(sp, s)| s.trap.iter().any(|k| k == kind) && !nothing_lives(sp))
+        let trap = d.beasts.trap.kinds.get(kind);
+        if !(pl.game.iter())
+            .any(|(sp, s)| trap.is_some_and(|t| t.holds(&s.card)) && !nothing_lives(sp))
         {
             return Err(refuse("no_game"));
         }
@@ -239,7 +238,7 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
         }
         LaRef::Creature(id) => {
             let (cr, rec) = creature_state(f, store, id).ok_or_else(|| refuse("no_patient"))?;
-            let sp = d.beasts.species.get(&cr.sp);
+            let kind = &cr.card;
             owner = rec.owner;
             let alive = cr.alive && !rec.dead;
             if n.alive == Some(true) && !alive {
@@ -254,30 +253,25 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
             if n.wild == Some(true) && rec.tamed {
                 return Err(refuse("not_wild"));
             }
-            if n.tamable == Some(true) && sp.is_none_or(|s| s.tame_sessions == 0) {
+            if n.tamable == Some(true) && kind.tame_sessions().is_none() {
                 return Err(refuse("not_tamable"));
             }
-            if n.lactating == Some(true)
-                && (!cr.lactating || sp.is_none_or(|s| s.milk_kg_per_kg_day <= 0.0))
-            {
+            if n.lactating == Some(true) && (!cr.lactating || kind.milk_kg_day(cr.kg) <= 0.0) {
                 return Err(refuse("not_lactating"));
             }
             if n.wool == Some(true) {
-                // How long the fleece grows is the biology of the species, in standard days; a species without
-                // that value gives no second fleece.
-                let regrow = sp.and_then(|s| s.wool_regrow_days);
-                if sp.is_none_or(|s| s.wool_kg_per_kg <= 0.0)
-                    || rec
-                        .wool_day
-                        .is_some_and(|w| regrow.is_none_or(|r| ((f.day - w) as f64) < r))
-                {
+                // How long the fleece grows is biology, in standard days.
+                let shorn = rec
+                    .wool_day
+                    .is_some_and(|w| ((f.day - w) as f64) < FLEECE_DAYS);
+                if kind.wool_kg(cr.kg) <= 0.0 || shorn {
                     return Err(refuse("no_wool"));
                 }
             }
             if n.restrained == Some(true) && !(rec.restrained || rec.tamed || cr.trapped) {
                 return Err(refuse("not_restrained"));
             }
-            if n.draft == Some(true) && sp.is_none_or(|s| !s.draft) {
+            if n.draft == Some(true) && !kind.draft() {
                 return Err(refuse("not_draft"));
             }
             if n.harnessed == Some(false) && rec.harnessed {
@@ -289,7 +283,7 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
             if n.hurt == Some(true) && !rec.hurt {
                 return Err(refuse("not_hurt"));
             }
-            if n.leadable == Some(true) && sp.is_none_or(|s| !s.lead) {
+            if n.leadable == Some(true) && !kind.leads() {
                 return Err(refuse("not_leadable"));
             }
             if n.breeding == Some(true) && !cr.breeding {
@@ -301,9 +295,10 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
                     return Err(refuse("no_patient"));
                 }
                 if let Some(t) = &tool {
-                    if t.alt.range_m.is_some_and(|r| {
-                        cr.dist_m > r.max(d.beasts.species.get(&cr.sp).map_or(0.0, |s| s.flee_m))
-                    }) {
+                    if t.alt
+                        .range_m
+                        .is_some_and(|r| cr.dist_m > r.max(kind.flee_m()))
+                    {
                         return Err(refuse("out_of_reach"));
                     }
                 }
@@ -421,8 +416,8 @@ pub fn check_spec(
         None
     };
     if c.op == "hunt" {
-        if let Some(s) = creature.and_then(|cr| data().beasts.species.get(&cr.sp)) {
-            diff = difficulty_of(&s.stalk).unwrap_or(diff);
+        if let Some(cr) = creature {
+            diff = difficulty_of(cr.card.stalk()).unwrap_or(diff);
         }
     }
     let mut m = 0i32;

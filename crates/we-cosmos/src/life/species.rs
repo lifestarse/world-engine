@@ -4,12 +4,12 @@
 use super::biology;
 use super::perception::medium_factor;
 use super::tables::*;
-use super::tree::{Kind, Traits, DEAD, DRIFT, FLESH, FOODS, GREEN, HAS, RICH};
+use super::tree::{Kind, Traits, Tree, DEAD, DRIFT, FLESH, FOODS, GREEN, HAS, RICH};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use we_body::needs::kleiber_kcal_day;
-use we_contracts::animals::table;
+use we_contracts::animals::{table, AnimalCard, Kinds, Medium as Way};
 use we_contracts::keys::{PropKey, SpeciesId};
 use we_contracts::scales::{Communication, Habitat as ProfileHabitat};
 use we_contracts::world::{PlanetConditions, SpeciesProfile, FINE_GRIP, TECH_CAP_MAX};
@@ -450,6 +450,103 @@ fn stages_of(t: &Traits, habitat: Habitat) -> [StageName; 4] {
 /// The highest tech rung hands that hold but do no fine work reach.
 const COARSE_HANDS_CAP: u8 = MACHINE_TECH + 1;
 
+/// Where a body lives.
+fn habitat_of(t: &Traits) -> Habitat {
+    if !t.on_land() {
+        Habitat::Water
+    } else if t.flies() {
+        Habitat::Air
+    } else if t.digs >= 0.5 {
+        Habitat::Burrow
+    } else {
+        Habitat::Land
+    }
+}
+
+/// Years a body lasts: beasts live 10.5 M^0.22 (Lindstedt and Calder 1981), those with great brains longer: man has 6.6 and
+/// 70 years. Who burns slower lasts longer.
+fn life_of(t: &Traits) -> f64 {
+    10.5 * math::powf(t.kg(), 0.22) * math::sqrt(t.quotient()) * (1.0 + 0.5 * (1.0 - t.warm))
+}
+
+/// The pace of a body, m/s. A walk is a pendulum: it goes with the root of the length of the leg and of the weight (Froude), a
+/// swimmer's and a flyer's with the mass alike.
+fn speed_of(t: &Traits, gravity_g: f64) -> f64 {
+    let size = math::powf(t.kg() / 70.0, 1.0 / 6.0);
+    let speed = match habitat_of(t) {
+        Habitat::Water => 3.0 * size,
+        Habitat::Air => 8.0 * size,
+        _ if t.legs() == 0 => 0.3 * size,
+        _ => HUMAN_SPEED * size * math::sqrt(gravity_g),
+    };
+    speed * (1.0 - 0.3 * t.shell)
+}
+
+/// \[NEW\] The animals of a planet: every kind of its tree that lives in the last grown epoch and does not think, as a card.
+/// Its name is that of its birth with a word for its way of life, so that who sees one can tell what it is.
+pub fn animals_of(tree: &Tree) -> Kinds {
+    let g = tree.ground();
+    let mut out = Kinds::new();
+    for (k, takes) in tree.kinds().iter().zip(tree.takes()) {
+        let t = &k.traits;
+        if t.thinks() {
+            continue;
+        }
+        let habitat = habitat_of(t);
+        let medium = match habitat {
+            Habitat::Water => Way::Water,
+            Habitat::Air => Way::Air,
+            _ => Way::Land,
+        };
+        let card = AnimalCard {
+            kg: t.kg(),
+            warm: t.warm,
+            life_y: life_of(t),
+            speed_m_s: speed_of(t, g.gravity_g),
+            medium,
+            t_c: t.warmth_c(g.t_c),
+            food: t.food,
+            takes,
+            costs: k.costs(),
+            coat: t.coat,
+            shell: t.shell,
+            bone: t.bone,
+            litter: t.litter(),
+            inside: t.inside,
+            herd: t.herd(),
+            quotient: t.quotient(),
+            legs: t.legs(),
+            hands: t.free,
+            digs: t.digs,
+            above: t.above(g.gravity_g),
+            grip: t.grip,
+            sea: false,
+        };
+        let word = match habitat {
+            _ if card.hunts() => "hunter",
+            Habitat::Water => "swimmer",
+            Habitat::Air => "flyer",
+            Habitat::Burrow => "burrower",
+            _ if t.food[GREEN] >= 0.5 => "grazer",
+            _ if t.legs() == 0 => "crawler",
+            _ => "runner",
+        };
+        let (_, own) = species_name(g.seed, g.lot, k.born, k.number);
+        let name = format!("{}_{word}", own.to_lowercase());
+        // Two kinds may be called alike.
+        let free = (2..)
+            .map(|n| format!("{name}_{n}"))
+            .find(|n| !out.contains_key(n));
+        let name = if out.contains_key(&name) {
+            free.unwrap_or(name)
+        } else {
+            name
+        };
+        out.insert(name, card);
+    }
+    out
+}
+
 /// The species a kind of the tree is ([`super::tree`]): every field is read off its traits and its planet, no draw is left.
 /// The vents of the planet are a source of heat for an aquatic species with good grip (s03 8.10). They raise its `tech_cap`
 /// from 0 to 2, but are not fire: `fire` stays false, and in the society a species without fire stays Neolithic whatever its
@@ -459,15 +556,7 @@ pub fn make_species(kind: &Kind, c: &PlanetConditions) -> Species {
     let r1 = |x: f64| round_to(x, 1);
     let (seed, world) = (c.planet.seed, lot_of(c));
     let t_c = c.t_surface_k - 273.15;
-    let habitat = if !t.on_land() {
-        Habitat::Water
-    } else if t.flies() {
-        Habitat::Air
-    } else if t.digs >= 0.5 {
-        Habitat::Burrow
-    } else {
-        Habitat::Land
-    };
+    let habitat = habitat_of(t);
     let wet = habitat == Habitat::Water;
     let thin_air = c.pressure_bar < THIN_AIR_BAR;
     let grip = round_to(t.hold(), 2);
@@ -491,14 +580,8 @@ pub fn make_species(kind: &Kind, c: &PlanetConditions) -> Species {
     } else {
         r1(mass)
     };
-    // Beasts live 10.5 M^0.22 years (Lindstedt and Calder 1981), those with great brains longer: man has 6.6 and 70 years. Who
-    // burns slower lasts longer.
     let q = t.quotient();
-    let life = clamp(
-        r1(10.5 * math::powf(mass, 0.22) * math::sqrt(q) * (1.0 + 0.5 * (1.0 - t.warm))),
-        6.0,
-        1200.0,
-    );
+    let life = clamp(r1(life_of(t)), 6.0, 1200.0);
     // A brain takes its time to grow: a beast is grown at a tenth or an eighth of its life, man at a quarter.
     let adult = round_to(life * (0.10 + 0.024 * q).min(0.34), 2);
     let teen = round_to(adult * TEEN, 3);
@@ -537,16 +620,7 @@ pub fn make_species(kind: &Kind, c: &PlanetConditions) -> Species {
         limits.push(Limit::TightTunnels);
     }
 
-    // A walk is a pendulum: its pace goes with the root of the length of the leg and of the weight (Froude), a swimmer's and a
-    // flyer's with the mass alike.
-    let size = math::powf(mass / 70.0, 1.0 / 6.0);
-    let speed = match habitat {
-        Habitat::Water => 3.0 * size,
-        Habitat::Air => 8.0 * size,
-        _ if t.legs() == 0 => 0.3 * size,
-        _ => HUMAN_SPEED * size * math::sqrt(c.gravity_g),
-    } * (1.0 - 0.3 * t.shell);
-    let speed = round_to(speed, 3).max(0.01);
+    let speed = round_to(speed_of(t, c.gravity_g), 3).max(0.01);
     if speed < 0.1 {
         limits.push(Limit::NearlyImmobile);
     }

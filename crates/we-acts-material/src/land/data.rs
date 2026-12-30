@@ -10,6 +10,7 @@ use crate::common::Sense;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
+use we_contracts::animals::{AnimalCard, Medium};
 
 pub const CLASSES_JSON: &str = include_str!("../../data/land_classes.json");
 pub const CROPS_JSON: &str = include_str!("../../data/land_crops.json");
@@ -239,42 +240,36 @@ pub struct CropsFile {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Species {
-    pub diet: String,
-    pub draft: bool,
-    pub milk_kg_per_kg_day: f64,
-    pub wool_kg_per_kg: f64,
-    #[serde(default)]
-    pub wool_regrow_days: Option<f64>,
-    pub tame_sessions: u32,
-    pub flee_m: f64,
-    #[serde(default)]
-    pub kick: bool,
-    #[serde(default)]
-    pub bite: bool,
-    pub trap: Vec<String>,
-    pub stalk: String,
-    pub behave: Vec<String>,
-    pub lead: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FishRules {
     pub per_h: BTreeMap<String, f64>,
     pub ref_density: f64,
+    /// \[A\] The lightest and the heaviest that the gear holds, kg.
+    pub kg: (f64, f64),
     pub cold_c: f64,
+}
+
+/// \[NEW\] \[A\] What a trap of a kind takes: who crosses the strip of its width, is of such a mass and goes there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrapKind {
+    pub width_m: f64,
+    pub kg: (f64, f64),
+    pub medium: Vec<Medium>,
+}
+
+impl TrapKind {
+    pub fn holds(&self, c: &AnimalCard) -> bool {
+        self.medium.contains(&c.medium) && (self.kg.0..=self.kg.1).contains(&c.kg)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrapRules {
-    pub per_day: BTreeMap<String, f64>,
-    pub ref_density: BTreeMap<String, f64>,
+    pub kinds: BTreeMap<String, TrapKind>,
     pub tracks_mult: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BeastsFile {
-    pub species: BTreeMap<String, Species>,
     pub fish: FishRules,
     pub trap: TrapRules,
 }
@@ -311,6 +306,8 @@ pub struct Trees {
 pub struct Grass {
     pub biomes: Vec<String>,
     pub t_min: f64,
+    /// \[NEW\] Hay that a beast bites off in an hour for a kg of itself, kg: a fortieth of it dry in eight hours \[A\].
+    pub eaten_kg_kg_h: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -547,12 +544,9 @@ impl LaData {
                 .chain(["blood"])
                 .filter_map(|t| self.trace_row(t).err()),
         );
-        for (k, s) in &self.beasts.species {
-            if crate::common::difficulty_of(&s.stalk).is_none() {
-                e.push(format!("{k}: unknown stalk {}", s.stalk));
-            }
-            if !s.trap.is_empty() && !self.beasts.trap.ref_density.contains_key(k) {
-                e.push(format!("{k}: is trapped but has no reference density"));
+        for (k, t) in &self.beasts.trap.kinds {
+            if !(t.width_m > 0.0 && t.kg.0 < t.kg.1) {
+                e.push(format!("trap {k}: width {} m, {:?} kg", t.width_m, t.kg));
             }
         }
         let foods = &crate::food::data().foods;
@@ -585,11 +579,6 @@ impl LaData {
         }
         if flood.stook_m <= 0.0 {
             e.push(format!("flood: stook_m {}", flood.stook_m));
-        }
-        for k in self.beasts.trap.ref_density.keys() {
-            if !self.beasts.species.contains_key(k) {
-                e.push(format!("trap density for unknown species {k}"));
-            }
         }
         e
     }

@@ -76,7 +76,7 @@ pub struct BeastInfo {
     pub tame: bool,
     pub restrained: bool,
     pub trapped: bool,
-    /// Flight distance, m (beasts.json flee_m).
+    /// Flight distance, m (`AnimalCard::flee_m`).
     pub flee_m: f64,
     /// Speed, m/min.
     pub speed_m_min: f64,

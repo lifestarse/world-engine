@@ -324,7 +324,7 @@ impl<S: EventStore> Engine<S> {
     fn leave_ash(&mut self, place: PlaceId, mut left: Lump) {
         let spec = SpecKey::new(ASH).ok();
         let Some(spec) = spec.filter(|_| left.kg() > MASS_EPS_KG) else {
-            self.st.matter_out.out(Sink::Ground, &left.stuff);
+            self.st.to_ground(Some(place), &left.stuff);
             return;
         };
         left.alight = 0.0;
@@ -434,7 +434,7 @@ impl<S: EventStore> Engine<S> {
                     }
                 }
                 if !(fire.fuel.kg() > MASS_EPS_KG) {
-                    self.st.matter_out.out(Sink::Ground, &fire.fuel.stuff);
+                    self.st.to_ground(Some(*place), &fire.fuel.stuff);
                     continue;
                 }
             }
@@ -850,8 +850,12 @@ impl<S: EventStore> Engine<S> {
                 self.st.matter_out.came(Sink::Water, stuff);
                 Ok(())
             }
-            ElementChange::Dropped(stuff) => {
-                self.st.matter_out.out(Sink::Ground, stuff);
+            ElementChange::Dropped { place, stuff } => {
+                self.st.to_ground(Some(*place), stuff);
+                Ok(())
+            }
+            ElementChange::Earth { place, kind, m3 } => {
+                self.earth_moved(*place, kind, *m3);
                 Ok(())
             }
             ElementChange::Melted { item, kg } => self

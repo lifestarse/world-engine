@@ -5,6 +5,8 @@ use crate::error::LinkResult;
 use crate::ids::LinkId;
 use crate::registry::Link;
 use crate::scene::{BeastInfo, Moves, Scene, SceneEvent, SceneEventKind};
+use std::collections::BTreeMap;
+use we_contracts::animals::{AnimalCard, WildStock};
 use we_contracts::fight::SpeciesCard;
 use we_core::id::ActorId;
 
@@ -110,38 +112,53 @@ pub fn species_card(
     }
 }
 
-/// \[NEW\] The body of one animal of the fauna and its species: the one answer for a scene, a hunt and a carcass.
-/// `at` is the country it lives in. None when the species is not in the fauna or the body cannot be built.
+/// \[NEW\] The body of one animal of a kind and its species: the one answer for a scene, a hunt and a carcass.
+/// None when the body cannot be built.
 pub fn body_of(
     seed: we_core::id::WorldSeed,
-    rows: &we_body::animals::Kinds,
-    at: &we_body::animals::Country,
     species: &str,
+    card: &AnimalCard,
     num: u64,
     age_y: f64,
 ) -> Option<(
     we_body::animals::AnimalSpecies,
     we_body::animals::AnimalBody,
 )> {
-    use we_body::animals::{animal_individual, fauna, HUMAN_ANCHOR_KG};
-    let sp = fauna(seed, rows, at).remove(species)?;
+    use we_body::animals::{animal_individual, species_of, HUMAN_ANCHOR_KG};
+    let sp = species_of(seed, species, card);
     let body = animal_individual(&sp, seed, num, age_y.max(0.0), HUMAN_ANCHOR_KG).ok()?;
     Some((sp, body))
 }
 
-/// A creature of the scene from the world's fauna (w2 3.11 link_creatures: `anatomy.individual(
-/// fauna_of(seed, ANIMALS, g, t_mean)[sp], seed, id, age, human_mass)`): the species table is the
-/// we-body fauna of the table of animals in the country `at` (`body_of`); the
+/// \[A\] How well one must fit the gape of a hunter to be his prey: with it, from a thousandth of his mass up to nearly three
+/// times it, as a wolf takes a deer.
+const PREY_FITS: f64 = 0.2;
+
+/// \[NEW\] The kinds of a country that a hunter of this kind eats: those of the same land or water that fit its gape.
+fn prey_of<'a>(
+    card: &'a AnimalCard,
+    fauna: &'a BTreeMap<String, WildStock>,
+) -> impl Iterator<Item = &'a str> {
+    let fits = |c: &AnimalCard| {
+        c.in_water() == card.in_water()
+            && we_body::animals::fits_gape(we_core::math::ln(card.kg / c.kg)) >= PREY_FITS
+    };
+    fauna
+        .iter()
+        .filter(move |(_, s)| card.hunts() && fits(&s.card))
+        .map(|(name, _)| name.as_str())
+}
+
+/// A creature of the scene from the `fauna` of its country (w2 3.11 link_creatures); the
 /// individual gets its sex, mass by age (von Bertalanffy) and scatter, its natural weapons and
 /// hide; the scene actor carries a size-scaled check sheet (height by the cube root of the mass
-/// ratio) and the beast record (carnivore = predator, prey = the fauna species of its row's
-/// diet, man-eater by mass, species card, speed = sprint). `flee_m`: the distance at which its species flees;
+/// ratio) and the beast record (carnivore = predator, prey = the kinds that
+/// fit its gape, man-eater by mass, species card, speed = sprint). `flee_m`: the distance at which its species flees;
 /// who is not `hungry` stays fed as long as the scene lasts. None when the species is not in the fauna or the
 /// individual cannot be built.
 pub fn individual(
     s: &Scene,
-    rows: &we_body::animals::Kinds,
-    at: &we_body::animals::Country,
+    fauna: &BTreeMap<String, WildStock>,
     species: &str,
     cid: ActorId,
     num: u64,
@@ -150,7 +167,8 @@ pub fn individual(
     hungry: bool,
     pos: we_core::geo::Xy,
 ) -> Option<crate::scene::SceneActor> {
-    let (sp, body) = body_of(s.seed, rows, at, species, num, age_y)?;
+    let card = &fauna.get(species)?.card;
+    let (sp, body) = body_of(s.seed, species, card, num, age_y)?;
     let mut a = crate::scene::SceneActor::person(cid, pos);
     a.sheet.age_years = age_y.max(0.0);
     a.sheet.mass_kg = body.kg;
@@ -179,13 +197,11 @@ pub fn individual(
     } else {
         vec![]
     };
-    let diet = rows.get(species).into_iter().flat_map(|r| r.eats.keys());
     a.beast = Some(BeastInfo {
         species: Some(fauna_species_id(s.seed, species)),
         card: Some(species_card(&sp, &body)),
         carnivore: sp.predator,
-        prey: diet
-            .filter(|d| rows.contains_key(*d))
+        prey: prey_of(card, fauna)
             .map(|d| fauna_species_id(s.seed, d))
             .collect(),
         eats_humans: man_eater(sp.predator, body.kg),
@@ -291,49 +307,26 @@ impl Link for CreaturesLink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::scene;
+    use crate::fixtures::{fauna_row, scene};
     use std::collections::BTreeSet;
-    use we_body::animals::{Country, Medium};
-    use we_contracts::animals::{AnimalRow, PLANTS};
+    use we_body::animals::Medium;
     use we_core::geo::Xy;
     use we_core::id::CreatureId;
 
-    fn row(
-        name: &str,
-        kg: f64,
-        speed_m_s: f64,
-        medium: Medium,
-        diet: &[&str],
-    ) -> (String, AnimalRow) {
-        let row = AnimalRow {
-            kg,
-            warm: medium != Medium::Water,
-            lifespan_y: 10.0,
-            speed_m_min: speed_m_s * 60.0,
-            medium,
-            t_c: (-50.0, 50.0),
-            rain_mm: 0.0,
-            stomach: 0.1,
-            eats: diet.iter().map(|d| (d.to_string(), 0.1)).collect(),
-        };
-        (name.into(), row)
-    }
-
     fn beast(s: &Scene, species: &str) -> BeastInfo {
-        let rows = [
-            row("deer", 50.0, 15.0, Medium::Land, &[PLANTS]),
-            // a species that is not in the table is no prey
-            row("wolf", 30.0, 16.0, Medium::Land, &["deer", "unicorn"]),
-            row("trout", 0.3, 2.0, Medium::Water, &[PLANTS]),
-            row("tortoise", 2.0, 0.5, Medium::Land, &[PLANTS]),
+        let fauna = [
+            ("deer", fauna_row(50.0, 15.0, Medium::Land, false)),
+            ("wolf", fauna_row(30.0, 16.0, Medium::Land, true)),
+            ("trout", fauna_row(0.3, 2.0, Medium::Water, false)),
+            ("elephant", fauna_row(4000.0, 0.5, Medium::Land, false)),
         ]
         .into_iter()
+        .map(|(name, x)| (name.to_string(), x))
         .collect();
         let id = ActorId::Creature(CreatureId(1));
         individual(
             s,
-            &rows,
-            &Country::on_earth(10.0),
+            &fauna,
             species,
             id,
             1,
@@ -347,16 +340,15 @@ mod tests {
         .expect("a beast")
     }
 
-    /// REQ-FIGHT-2: the prey of a beast is the fauna species of its ecology row's diet, and its card says
-    /// what its body can do.
+    /// REQ-FIGHT-2: the prey of a beast is what fits its gape where it lives, and its card says what its body can do.
     #[test]
-    fn prey_and_species_card_come_from_the_ecology_rows() {
+    fn prey_and_species_card_come_from_the_animal_card() {
         let s = scene("prey_and_card");
-        let (wolf, deer, trout, tortoise) = (
+        let (wolf, deer, trout, elephant) = (
             beast(&s, "wolf"),
             beast(&s, "deer"),
             beast(&s, "trout"),
-            beast(&s, "tortoise"),
+            beast(&s, "elephant"),
         );
         assert_eq!(
             wolf.prey,
@@ -364,7 +356,7 @@ mod tests {
         );
         assert!(
             deer.prey.is_empty() && trout.prey.is_empty(),
-            "plants are no prey"
+            "they hunt nobody"
         );
         assert_eq!(
             wolf.card,
@@ -382,7 +374,7 @@ mod tests {
             "a water species does not run, however fast it is"
         );
         assert_eq!(
-            tortoise.card.map(|c| c.run),
+            elephant.card.map(|c| c.run),
             Some(false),
             "a sprint under 1 m/s is no run"
         );

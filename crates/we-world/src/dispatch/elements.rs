@@ -365,8 +365,14 @@ pub enum ElementChange {
     HouseSet { place: PlaceId, by: ActorId },
     /// Water out of vessels went into the fuel of a fire.
     Poured(Stuff),
-    /// Coals that fell on the way.
-    Dropped(Stuff),
+    /// Coals that fell on the way, at the place they were taken from.
+    Dropped { place: PlaceId, stuff: Stuff },
+    /// Earth that a work of this kind moved.
+    Earth {
+        place: PlaceId,
+        kind: &'static str,
+        m3: f64,
+    },
     /// Snow or ice that became water in a vessel.
     Melted { item: ItemId, kg: f64 },
     /// A torch, candle or lamp was lit or put out.

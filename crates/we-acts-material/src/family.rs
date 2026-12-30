@@ -1230,16 +1230,7 @@ impl ActFamily for MaterialFamily {
             return;
         }
         let weather = |p: &we_contracts::actions::TargetRef, d: i64, snow: SnowPack| {
-            ctx.world
-                .weather(p, d, snow)
-                .map(|w| crate::land::DayWeather {
-                    t_c: w.t_c,
-                    rain_mm: w.rain_mm,
-                    snow: w.snow,
-                    sun_mj_m2: w.sun_mj_m2,
-                    sky_mj_m2: w.sky_mj_m2,
-                    density: w.density,
-                })
+            ctx.world.weather(p, d, snow).map(Into::into)
         };
         let now_h = ctx.now.minute().0 as f64 / 60.0;
         // 'DailyCtx::day' counts standard world days (a unit of time), not the sunrises of a place.

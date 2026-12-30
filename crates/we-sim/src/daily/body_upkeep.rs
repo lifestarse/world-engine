@@ -199,15 +199,21 @@ pub(super) fn age_folded(
         .collect()
 }
 
+/// What a gut takes in at most, in units of rest: over weeks nobody burns or absorbs more (Thurber et al. 2019).
+const GUT_MOST: f64 = 2.5;
+
 /// \[NEW\] Meals a person sits down to in a local day of `day_min` minutes: three, or as many as his body spends at rest,
-/// with what a pregnant or nursing woman needs besides.
+/// with what a pregnant or nursing woman needs besides, and what it lacks from the work and the hunger of the days before, as
+/// far as the gut takes it.
 pub(super) fn meals_due(p: &Person, day_min: i64) -> u32 {
     use we_mind::agency::background::MEALS_PER_DAY;
     // A person whose body could not be built (its gap is on record) eats the least number.
     let need = p.body.as_ref().map_or(0.0, |b| {
-        b.needs
-            .reserves
-            .spend_kcal(day_min as f64, 1.0, b.besides_kcal_day(day_min as f64))
+        let r = &b.needs.reserves;
+        let minutes = day_min as f64;
+        let day = r.spend_kcal(minutes, 1.0, b.besides_kcal_day(minutes));
+        let lacks = (-r.store_kcal - r.gut_kcal).max(0.0);
+        (day + lacks).min(day.max(GUT_MOST * r.kcal_per_min() * minutes))
     });
     MEALS_PER_DAY.max((need / crate::larder::meal_of(p)).ceil() as u32)
 }
@@ -797,7 +803,7 @@ pub(super) fn bodies(
     out: &mut Vec<SimEvent>,
 ) {
     let folded = matches!(mode, DayMode::Folded | DayMode::Course);
-    give_back_all(st, site);
+    give_back_all(st, site, at);
     if mode != DayMode::Course {
         crate::illness::take_ill(st, or, site, at, folded, out);
     }
@@ -1069,6 +1075,7 @@ pub(super) fn creatures(
     let env = crate::sky::outside_weather(st, or, site, at)
         .map(|w| crate::sky::body_env(&w, place, None, None, None))
         .unwrap_or_else(|| crate::sky::place_env(place));
+    let mut passed = Vec::new();
     for id in ids {
         let Some(c) = st.creatures.get_mut(id) else {
             continue;
@@ -1086,6 +1093,7 @@ pub(super) fn creatures(
         let mut sink = Vec::new();
         let body0 = b.now();
         b.step(dt, &env, &BodyAction::default(), ctx, &or.body, &mut sink);
+        passed.push((id, cursor, b.needs.reserves.take_book()));
         out.extend(body_rows(
             ActorId::Creature(id),
             &sink,
@@ -1107,7 +1115,13 @@ pub(super) fn creatures(
                 .find(|e| e.kind == we_body::types::BodyEventKind::Death)
                 .map_or(at, |e| world_at(e.at, body0, cursor, at));
             c.alive = false;
-            let (species, body) = (c.species, c.body.take());
+            // Who is not from the wild has only the id of his species.
+            let species = match (c.name.is_empty(), c.species) {
+                (false, _) => c.name.clone(),
+                (true, Some(id)) => id.to_string(),
+                (true, None) => "unknown".to_string(),
+            };
+            let body = c.body.take();
             out.push(SimEvent::CreatureDied { id, cause });
             if let Some(b) = body {
                 out.push(lay_creature(st, site, id, species, &b, died));
@@ -1117,6 +1131,12 @@ pub(super) fn creatures(
             out.extend(st.gap(WOUND_ROW_GAP, about));
         }
     }
+    // Their dung lies where they are.
+    for (id, since, book) in passed {
+        let here = st.whereabouts.place_at(ActorId::Creature(id), at);
+        let place = here.unwrap_or_else(|| st.wild_place(site));
+        give_back(st, &book, Some(place), since);
+    }
 }
 
 /// \[NEW\] The dead body of a creature lies at the place it was in, else somewhere around the settlement.
@@ -1124,16 +1144,15 @@ fn lay_creature(
     st: &mut WorldState,
     site: SiteId,
     id: we_core::id::CreatureId,
-    species: Option<we_contracts::keys::SpeciesId>,
+    species: String,
     b: &Body,
     died: Instant,
 ) -> SimEvent {
-    use crate::remains::{lay_animal, species_name, BeastDead, Spot, ZERO_C_K};
+    use crate::remains::{lay_animal, BeastDead, Spot, ZERO_C_K};
     use we_contracts::items::ItemAt;
     let me = ActorId::Creature(id);
     let place = st.whereabouts.place_at(me, died);
     st.whereabouts.remove(me);
-    let species = species_name(st.seed, species);
     let r = &b.needs.reserves;
     let item = lay_animal(
         st,
