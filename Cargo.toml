@@ -84,5 +84,15 @@ disallowed_types = "warn"
 debug = "line-tables-only"
 
 [profile.test]
+opt-level = 0
+debug = "line-tables-only"
+
+# Keep external dependencies fast while workspace crates rebuild quickly.
+[profile.test.package."*"]
+opt-level = 2
+
+# Use `--profile sim-test` for heavy simulation test suites (e.g. residents).
+[profile.sim-test]
+inherits = "test"
 opt-level = 1
 debug = "line-tables-only"
