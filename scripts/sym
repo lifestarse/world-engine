@@ -1,0 +1,9 @@
+#!/bin/bash
+# sym: search, book and guard the functions of the engine; see scripts/sym.py. Makes its own venv and fetches its model once.
+here=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd); home=~/.cache/we-sym
+if [ ! -x $home/venv/bin/python ] || [ ! -e $home/model/model.safetensors ]; then
+  echo "sym: first run, setting up $home" >&2
+  mkdir -p $home && python3 -m venv $home/venv && $home/venv/bin/pip install -q 'tree-sitter==0.27.0' 'tree-sitter-rust==0.24.2' 'model2vec==0.13.0' >&2 &&
+    $home/venv/bin/python -c "from huggingface_hub import snapshot_download as d; d('minishlab/potion-code-16M-v2', local_dir='$home/model', allow_patterns=['*.json', '*.safetensors'])" >&2 || exit 2
+fi
+exec $home/venv/bin/python "$here/sym.py" "$@"
