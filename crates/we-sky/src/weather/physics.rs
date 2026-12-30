@@ -90,6 +90,11 @@ pub fn latent_j_kg(tc: f64) -> f64 {
     }
 }
 
+/// \[NEW\] Relative humidity left, against what it was, when air of `from_c` is warmed to `to_c` and gets no water; 1 = it was cooled.
+pub fn same_vapour(from_c: f64, to_c: f64) -> f64 {
+    (es_hpa(from_c.min(to_c)) / es_hpa(to_c).max(1e-9)).min(1.0)
+}
+
 /// The air of a planet with water vapour in it.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct MoistAir {
@@ -105,6 +110,16 @@ impl MoistAir {
     /// Vapour per dry air, kg/kg. The vapour must be below the pressure; callers keep it at half of it or less.
     pub fn mixing(&self, e_hpa: f64, p_hpa: f64) -> f64 {
         self.eps() * e_hpa / (p_hpa - e_hpa)
+    }
+
+    /// \[NEW\] The most vapour air of `tc` can hold and still lie on the ground, hPa: with the energy of air that is full at
+    /// `full_c`. Air with more rises, rains out and cooler air comes down.
+    pub fn most_vapour(&self, tc: f64, full_c: f64, p_hpa: f64) -> f64 {
+        if tc <= full_c {
+            return es_hpa(tc);
+        }
+        let dries = self.cp_j_kg_k * p_hpa / (self.eps() * latent_j_kg(full_c));
+        (es_hpa(full_c) - dries * (tc - full_c)).max(0.0)
     }
 
     /// Water evaporates into the air at constant energy until the relative humidity is rh (0..=1) or the vapour is half the

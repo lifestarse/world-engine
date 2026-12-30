@@ -25,7 +25,8 @@ use we_core::store::Lru;
 
 /// State format version of the weather engine (p4 3.15; Python was 2). 4: the planet block carries its
 /// lapse rate and has no defaults. 5: the planet block carries the heat capacity of its air.
-pub const STATE_VERSION: u32 = 5;
+/// 6: air warmer than its season holds no more vapour for it, and none more than the warmest sea gives.
+pub const STATE_VERSION: u32 = 6;
 /// Unit: precipitation is given in mm per Julian year of 8766 h, on every planet.
 pub const JULIAN_YEAR_H: f64 = 8766.0;
 /// Relative humidity that rain brings the air to while it cools it (share of saturation) [unverified].
@@ -363,6 +364,8 @@ pub struct WeatherEngine {
     seed: Stream,
     input: WeatherInput,
     cmap: ClimateMap,
+    /// [`ClimateMap::warmest_sea_c`].
+    sea_c: Option<f64>,
     cal: WeatherCalendar,
     f_temp: Waves,
     f_precip: Waves,
@@ -436,6 +439,7 @@ impl WeatherEngine {
         Ok(WeatherEngine {
             seed,
             input,
+            sea_c: cmap.warmest_sea_c(),
             cmap,
             cal,
             f_temp,

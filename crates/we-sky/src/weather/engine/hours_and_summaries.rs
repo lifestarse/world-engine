@@ -165,8 +165,12 @@ impl WeatherEngine {
             let p_h = p_air[h];
             let (tc, e) = wetted[h];
             let es = ph::es_hpa(tc);
-            // Air compressed toward the floor of its temperature can hold less than it took up.
-            let e = e.min(es);
+            // Air compressed toward the floor of its temperature can hold less than it took up; and no air near the ground
+            // has more heat and vapour together than that over the warmest sea, else it rises.
+            let most = self
+                .sea_c
+                .map_or(es, |sea| air.most_vapour(tc, sea + shift_k, p_h));
+            let e = e.min(es).min(most);
             let rh = 100.0 * (e / es.max(1e-9)).clamp(0.0, 1.0);
             let tw = ph::wet_bulb_c(tc, rh);
             let sf = if pr > 0.0 {
@@ -512,7 +516,7 @@ impl WeatherEngine {
             } else {
                 0.0
             },
-            rh: s.rh,
+            rh: s.rh * ph::same_vapour(sign * normal - 273.15, mean_k - 273.15),
             wind_m_s: math::hypot(s.u, s.v),
             pressure_hpa: s.p_s_hpa,
         })

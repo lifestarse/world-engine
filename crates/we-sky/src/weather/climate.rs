@@ -120,7 +120,11 @@ impl ClimateMap {
                 check_col(b, n, 20.0, 1500.0, "td out of range")?;
             }
             (None, None) => {}
-            _ => return Err(SkyError::Climate("tj and td must both be present or absent")),
+            _ => {
+                return Err(SkyError::Climate(
+                    "tj and td must both be present or absent",
+                ))
+            }
         }
         match (&c.wind_u, &c.wind_v) {
             (Some(a), Some(b)) => {
@@ -128,7 +132,11 @@ impl ClimateMap {
                 check_col(b, n, -200.0, 200.0, "wind_v out of range")?;
             }
             (None, None) => {}
-            _ => return Err(SkyError::Climate("wind_u and wind_v must both be present or absent")),
+            _ => {
+                return Err(SkyError::Climate(
+                    "wind_u and wind_v must both be present or absent",
+                ))
+            }
         }
         let sea = c.sea.clone().unwrap_or_else(|| vec![false; n]);
         if sea.len() != n {
@@ -164,6 +172,16 @@ impl ClimateMap {
             xyz,
             bins,
         })
+    }
+
+    /// \[NEW\] The warmest sea of the planet in its warmest season, C; None = it has no sea. The air above it sets how much heat
+    /// and vapour together the air near the ground can hold anywhere.
+    pub fn warmest_sea_c(&self) -> Option<f64> {
+        let at = |v: &Option<Vec<f64>>, i: usize| v.as_ref().map_or(f64::NEG_INFINITY, |v| v[i]);
+        (0..self.n)
+            .filter(|&i| self.sea[i])
+            .map(|i| self.tm[i].max(at(&self.tj, i)).max(at(&self.td, i)) - 273.15)
+            .reduce(f64::max)
     }
 
     pub fn has_wind(&self) -> bool {
@@ -213,7 +231,10 @@ impl ClimateMap {
             }
             r += 1;
         }
-        let mut best: Vec<(f64, usize)> = cand.iter().map(|&i| (crate::astro::dot(x, self.xyz[i]), i)).collect();
+        let mut best: Vec<(f64, usize)> = cand
+            .iter()
+            .map(|&i| (crate::astro::dot(x, self.xyz[i]), i))
+            .collect();
         best.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         let kth = best[k.min(best.len()) - 1].0;
         let radius = math::acos(kth.clamp(-1.0, 1.0)) * 180.0 / PI + 1e-6;
@@ -239,7 +260,11 @@ impl ClimateMap {
                 }
             }
         }
-        best.extend(extra.iter().map(|&i| (crate::astro::dot(x, self.xyz[i]), i)));
+        best.extend(
+            extra
+                .iter()
+                .map(|&i| (crate::astro::dot(x, self.xyz[i]), i)),
+        );
         best.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         best.truncate(k);
         best
@@ -248,7 +273,9 @@ impl ClimateMap {
     /// Brute-force k nearest (reference for tests).
     pub fn nearest_brute(&self, lat: f64, lon: f64, k: usize) -> Vec<(f64, usize)> {
         let x = unit(lat, lon);
-        let mut best: Vec<(f64, usize)> = (0..self.n).map(|i| (crate::astro::dot(x, self.xyz[i]), i)).collect();
+        let mut best: Vec<(f64, usize)> = (0..self.n)
+            .map(|i| (crate::astro::dot(x, self.xyz[i]), i))
+            .collect();
         best.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         best.truncate(k.min(self.n));
         best
@@ -261,7 +288,10 @@ impl ClimateMap {
         let weights: Vec<(f64, usize)> = if first.0 > 1.0 - 1e-12 {
             vec![(1.0, first.1)]
         } else {
-            let raw: Vec<(f64, usize)> = near.iter().map(|&(c, i)| (1.0 / (2.0 * (1.0 - c)).max(1e-12), i)).collect();
+            let raw: Vec<(f64, usize)> = near
+                .iter()
+                .map(|&(c, i)| (1.0 / (2.0 * (1.0 - c)).max(1e-12), i))
+                .collect();
             let s: f64 = raw.iter().map(|w| w.0).sum();
             raw.into_iter().map(|(w, i)| (w / s, i)).collect()
         };
@@ -319,7 +349,11 @@ mod tests {
                 for k in [1, 4, 12] {
                     let a = m.nearest(lat, lon, k);
                     let b = m.nearest_brute(lat, lon, k);
-                    assert_eq!(a.iter().map(|x| x.1).collect::<Vec<_>>(), b.iter().map(|x| x.1).collect::<Vec<_>>(), "n {n} k {k} at {lat},{lon}");
+                    assert_eq!(
+                        a.iter().map(|x| x.1).collect::<Vec<_>>(),
+                        b.iter().map(|x| x.1).collect::<Vec<_>>(),
+                        "n {n} k {k} at {lat},{lon}"
+                    );
                 }
             }
         }
@@ -331,7 +365,13 @@ mod tests {
         assert_eq!(wrap_lon(-0.0).to_bits(), 0.0f64.to_bits());
         assert_eq!(wrap_lon(190.0), -170.0);
         assert_eq!(wrap_lon(-540.0), -180.0);
-        let mut c = ClimateColumns { lat: vec![0.0], lon: vec![0.0], tm: vec![15.0], precip: vec![1.0], ..Default::default() };
+        let mut c = ClimateColumns {
+            lat: vec![0.0],
+            lon: vec![0.0],
+            tm: vec![15.0],
+            precip: vec![1.0],
+            ..Default::default()
+        };
         assert!(ClimateMap::new(&c).is_err(), "tm in Celsius is rejected");
         c.tm = vec![288.0];
         assert!(ClimateMap::new(&c).is_ok());

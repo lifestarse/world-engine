@@ -423,9 +423,11 @@ impl WeatherEngine {
             let cooled: Vec<f64> = (0..n)
                 .map(|i| {
                     let tc = tbar[i] - 273.15;
-                    let e = (s.rh * ph::es_hpa(tc)).min(0.5 * s.p_s_hpa);
-                    let (_, rh_day) = self.day_moisture(s, d0 + i as i64, precip[i]);
-                    tc - air.moisten(tc, e, s.p_s_hpa, rh_day, 1.0).0
+                    let has = self.vapour_left(s, d0 + i as i64, tbar[i]);
+                    let e = (s.rh * has * ph::es_hpa(tc)).min(0.5 * s.p_s_hpa);
+                    tc - air
+                        .moisten(tc, e, s.p_s_hpa, RAIN_RH, Self::wet_part(precip[i]))
+                        .0
                 })
                 .collect();
             let back = mean(&cooled);
@@ -455,21 +457,36 @@ impl WeatherEngine {
         mc.smooth[(day - mc.d0) as usize]
     }
 
-    /// (mean storm cloud, relative humidity) of a day with p_day mm of rain (p4 3.10).
-    pub(super) fn day_moisture(&self, s: &Site, day: i64, p_day: f64) -> (f64, f64) {
+    /// \[NEW\] What is left of the relative humidity of the climate on a day of the mean `t_k`, 0..=1. Air that is warmer than
+    /// its season has found no more water for it: the vapour stays and only the saturation rises.
+    pub(super) fn vapour_left(&self, s: &Site, day: i64, t_k: f64) -> f64 {
+        let dh = f64::from(self.cal.day_h);
+        let a = day as f64 * dh;
+        ph::same_vapour(self.norm_mean(s, a, a + dh) - 273.15, t_k - 273.15)
+    }
+
+    /// How much of a day with so many mm of rain is wet, 0..=1.
+    fn wet_part(p_day: f64) -> f64 {
+        if p_day > 0.0 {
+            p_day / (p_day + 3.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// (mean storm cloud, relative humidity) of a day with p_day mm of rain (p4 3.10). `has` is the part of the humidity of
+    /// the climate its air came with ([`Self::vapour_left`]); rain gives it the rest.
+    pub(super) fn day_moisture(&self, s: &Site, day: i64, p_day: f64, has: f64) -> (f64, f64) {
         let ns = i64::from(self.cal.samples_per_day);
         let mean_cl = (0..ns)
             .map(|j| self.sample(s, day * ns + j).cloud)
             .sum::<f64>()
             / ns as f64;
-        let wet = if p_day > 0.0 {
-            p_day / (p_day + 3.0)
-        } else {
-            0.0
-        };
+        let wet = Self::wet_part(p_day);
+        let rained = s.rh + 0.12 * wet + 0.25 * mean_cl - 0.04;
         (
             mean_cl,
-            (s.rh + 0.12 * wet + 0.25 * mean_cl - 0.04).clamp(0.03, 0.97),
+            (rained - s.rh * (1.0 - has) * (1.0 - wet)).clamp(0.03, 0.97),
         )
     }
 
@@ -480,7 +497,8 @@ impl WeatherEngine {
         }
         let mc = self.month_core(s, self.cal.month_of_day(day));
         let i = (day - mc.d0) as usize;
-        let (mean_cl, rh_day) = self.day_moisture(s, day, mc.precip[i]);
+        let (mean_cl, rh_day) =
+            self.day_moisture(s, day, mc.precip[i], self.vapour_left(s, day, mc.tbar[i]));
         let cloud0 = (0.12 + 0.75 * s.rh * s.rh + 0.10 * mc.conv[i].min(2.0)).clamp(0.02, 0.95);
         let es = ph::es_hpa(mc.tbar[i] - 273.15);
         let e_day = if self.cmap.wet {
