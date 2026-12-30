@@ -29,7 +29,7 @@ pub const MAX_GENERATION_ATTEMPTS: u32 = 64;
 pub const MOON_MIN_HILL_SPACING: f64 = 8.0;
 /// Outer limit of stable satellites, fraction of the planet's Hill radius.
 pub const MOON_MAX_HILL_FRACTION: f64 = 0.4;
-/// Above this e the linear theory is no longer a usable estimate.
+/// Above this e, added to its own by the others, the linear theory is no longer a usable estimate.
 pub const SECULAR_E_LIMIT: f64 = 0.3;
 /// Margin between orbits at the secular maximum of e, mutual Hill radii.
 pub const SECULAR_HILL_MARGIN: f64 = 2.0;

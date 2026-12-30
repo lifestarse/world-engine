@@ -227,10 +227,11 @@ impl StarSystem {
     /// No overlap of neighbouring orbits at the secular maximum of e (with a Hill margin).
     pub fn secular_stable(&self) -> bool {
         let b = self.secular_e_bounds();
-        if b.iter().any(|&x| x > SECULAR_E_LIMIT) {
+        let ps = &self.planets;
+        // A long orbit of its own, as a throw leaves it, is no danger; what the others add must stay small.
+        if (b.iter().zip(ps)).any(|(x, p)| x - p.e > SECULAR_E_LIMIT) {
             return false;
         }
-        let ps = &self.planets;
         (0..ps.len().saturating_sub(1)).all(|i| {
             let hill = mutual_hill(
                 ps[i].a_au,

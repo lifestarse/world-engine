@@ -126,6 +126,37 @@ pub fn lump_mass(m0: f64, t: f64) -> f64 {
     m0 * math::powf(1.0 + z, alpha) * math::exp(-f * z)
 }
 
+/// \[NEW\] Mass, Msun, that whole lumps weighing from `lo` to `hi` bring between two times to a lump that weighs `m` then.
+/// What is lighter than half of it falls in; two halves are the lump itself. The same unevenness that says how many lumps
+/// there are says how often they meet (Lacey & Cole 1993), with the correction of Parkinson et al. (2008) for lumps that
+/// were counted as they fell together in reckoned universes.
+pub fn brought_by(m: f64, lo: f64, hi: f64, from: f64, till: f64) -> f64 {
+    let hi = hi.min(0.5 * m);
+    if !(hi > lo) {
+        return 0.0;
+    }
+    let bar = |t: f64| FALLS / growth(math::exp(ln_scale_unchecked(t)));
+    let (then, step) = (bar(0.5 * (from + till)), bar(from) - bar(till));
+    let whole = uneven_at(m).0;
+    const PARTS: usize = 4;
+    let width = math::ln(hi / lo) / PARTS as f64;
+    let sum: f64 = (0..PARTS)
+        .map(|i| {
+            let (s, slope) = uneven_at(lo * math::exp((i as f64 + 0.5) * width));
+            let told = 0.57 * math::powf(s / whole, 0.38) * math::powf(then / whole, -0.01);
+            told * 2.0 * s * s * slope.abs() / math::powf(s * s - whole * whole, 1.5)
+        })
+        .sum();
+    m * step * sum * width / math::sqrt(2.0 * math::PI)
+}
+
+/// \[NEW\] Time until a galaxy whose lump weighs the part `part` of the one it fell into has lost its turn to the drag of
+/// all it passes and sinks into the middle, yr (Boylan-Kolchin et al. 2008, an orbit of middle roundness).
+pub fn sinks_in_yr(part: f64, t: f64) -> f64 {
+    let once_round = 0.1 / hubble_per_yr(math::exp(ln_scale_unchecked(t)));
+    0.56 * math::powf(part, -1.3) / math::ln(1.0 + 1.0 / part) * once_round
+}
+
 /// When the lump that weighs `m0` today is first heavy enough for stars, yr.
 pub fn first_stars(m0: f64) -> f64 {
     let (mut lo, mut hi) = (time_of_ln_scale(-math::ln(200.0)), t_now());

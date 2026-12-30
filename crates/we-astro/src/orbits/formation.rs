@@ -8,7 +8,8 @@
 //!
 //! While there is gas all of them drift: the gas takes their turning and they sink towards the star, as far as the gas
 //! reaches. One that catches up with another goes on with it in step. Without gas, orbits that come too near to each other
-//! end by a hit or by a throw: who is thrown out leaves the star for good, and who threw it pays with its own orbit.
+//! end by a hit, by a throw or by a dive: who is thrown out leaves the star for good and takes turning along, so who threw
+//! it is left on a long orbit; who dives past the star before that is caught by its tide and circles it near, or falls.
 //!
 //! What a planet has is taken from the disk; [`form`] refuses a system whose sum does not hold. Numbers marked \[A\] are
 //! rounded, agree with each other and with the Solar System, and are \[unverified\].
@@ -66,17 +67,25 @@ const GATHERED: f64 = 0.5;
 /// Embryos end their growth so many Hill radii apart (Kokubo & Ida 1998).
 const EMBRYO_HILLS: f64 = 10.0;
 /// \[A\] A core beyond the snow line catches such a part of the pebbles that pass, up to the mass that stops them at 5 AU,
-/// Earth masses; the first is done after so many years, later ones with the power 1.5 of the distance.
+/// Earth masses. The first is done after so many years with the solids of the disk of the Sun. The more pebbles pass, the
+/// sooner; further out only slowly later, by the square root of the distance, for the headwind that lets pebbles pass a
+/// core by grows with the warmth against the speed of the orbit (Lambrechts & Johansen 2014).
 const CATCH: f64 = 0.27;
 const PEBBLES_STOP: f64 = 20.0;
-const CORE_YR: f64 = 1.7e6;
+const CORE_YR: f64 = 3.0e6;
+/// \[A\] Distance of a core over that of the one before it: the four of the Sun began about 1.25 to 1.6 apart, before they
+/// drove each other outwards (Tsiganis et al. 2005).
+const CORES_APART: (f64, f64) = (1.25, 1.6);
 /// \[A\] Of the dry pebbles that drift through, embryos nearer than the snow line catch such a part together; past a core
 /// that stops the pebbles only so much of them still comes.
 const CATCH_NEAR: f64 = 0.3;
 const PAST_CORE: f64 = 0.1;
-/// \[A\] A core of one Earth mass draws its own mass in gas in so many years, a heavier one faster (Ikoma et al. 2000).
+/// \[A\] A core of one Earth mass at 5 AU draws its own mass in gas in so many years, a heavier one faster (Ikoma et al.
+/// 2000). It must lose heat for that, so in warmer gas it needs more mass: the mass that draws in a given time goes with
+/// the distance to such a power (Piso & Youdin 2014: 8.5 Earth masses at 5 AU, 3.5 at 100 AU).
 const DRAW_YR: f64 = 1.0e8;
 const DRAW_POWER: f64 = 2.5;
+const DRAW_WARM: f64 = -0.30;
 /// \[A\] Part of the gas still there that a planet takes once it draws ever faster.
 const GAS_TAKEN: f64 = 0.12;
 /// \[A\] Inside such a part of the orbit of the first gas giant most planetesimals are thrown out.
@@ -112,8 +121,9 @@ const HOLDS: f64 = 1.0e-9;
 const GAS_EDGE_AU: (f64, f64) = (0.06, 0.12);
 /// \[A\] Height of the disk against its distance at 1 AU and one solar luminosity.
 const THICK: f64 = 0.033;
-/// \[A\] Friction inside the gas (alpha), and spread in dex.
-const FRICTION: (f64, f64) = (2.0e-3, 0.5);
+/// \[A\] Friction inside the gas (alpha), and spread in dex: disks seen from the edge of their dust are quiet, some 1e-4
+/// (Pinte et al. 2016), and what falls on young stars asks for some 1e-3.
+const FRICTION: (f64, f64) = (7.0e-4, 0.5);
 /// \[A\] Pull of the gas on a body in it, against (q / h)^2 of its own weight: bare theory gives 2 to 3 (Tanaka et al.
 /// 2002), the gas that turns around near the body gives most of it back.
 const PULL: f64 = 0.3;
@@ -129,8 +139,17 @@ const EMBRYO_YR: f64 = 3.0e5;
 const LEFT_BEHIND: f64 = 0.4;
 /// \[A\] A core from beyond the snow line and its neighbour cross each other in time when nearer than so many Hill radii.
 const CROSSES: f64 = 8.0;
-/// \[A\] Eccentricity left to who throws another out, for equal masses, and the most that lasts.
-const THREW: (f64, f64) = (0.25, 0.25);
+/// A light body near a heavy one on a long orbit gets at most so much of its eccentricity, times the smaller distance over
+/// the greater: twice the forced one of the theory of small eccentricities.
+const DRAWS_OUT: f64 = 2.5;
+/// \[A\] Who is thrown out leaves from such a distance, against the orbit left to who threw it.
+const LEAVES: (f64, f64) = (0.3, 2.0);
+/// \[A\] So often its orbit is drawn anew before a giant is thrown out.
+const REDRAWN: f64 = 3.0;
+/// A giant is torn apart nearer to the star than so many of its radii times the cube root of the masses (Guillochon et al.
+/// 2011). \[A\] The tide the star raises in it swings so many times before its strength is spent (Jupiter: 1e5 to 1e6).
+const TORN: f64 = 2.7;
+const SWINGS: f64 = 1.0e6;
 /// \[A\] The star shines hard for so many years, and such a part of that light lifts gas off a planet.
 const HARD_YR: f64 = 1.0e8;
 const LIFTS: f64 = 0.1;
@@ -203,8 +222,6 @@ struct Core {
     ice: f64,
     air: f64,
     hits: u32,
-    /// Years after which it had its core, and its air.
-    done: (f64, f64),
 }
 
 impl Core {
@@ -227,6 +244,31 @@ impl Core {
     /// It pays for throwing the mass `m` that circled at `a` out of the pull of the star.
     fn throws(&mut self, m: f64, a: f64) {
         self.a /= 1.0 + m * self.a / (self.mass() * a);
+    }
+    /// The orbit left to it once a body of the share `share` of its own mass has gone for good from `from` times its new
+    /// distance: two that began on round orbits have more turning than the end can hold, so the lost one takes as much as
+    /// it can. The most of sqrt(1 - e^2) + share sqrt(2 from (1 + e)) lies at e / sqrt(1 - e) = share sqrt(from / 2).
+    fn is_left(&mut self, share: f64, from: f64) {
+        let y = share * share * from / 2.0;
+        let e = 0.5 * (math::sqrt(y * (y + 4.0)) - y);
+        self.e = math::hypot(self.e, e).min(0.9);
+    }
+    /// Up to this distance, AU, the tide the star raises in it makes its orbit round within `age` years (Goldreich & Soter
+    /// 1966: 4/63 of the swings, by the mass over that of the star and the fifth power of distance over radius).
+    fn rounded_to(&self, star: f64, age: f64) -> f64 {
+        let (m, sun) = (self.mass() * MEARTH_KG, star * MSUN_KG);
+        let reach = age * YEAR_S * 63.0 / (4.0 * SWINGS) * math::sqrt(G_SI * sun) * sun / m
+            * math::powi(self.radius_m(), 5);
+        math::powf(reach, 2.0 / 13.0) / AU_M
+    }
+    /// The tide takes the strength of its orbit and not its turning, if it comes near enough: is it round now?
+    fn rounds(&mut self, star: f64, age: f64) -> bool {
+        let keeps = self.a * (1.0 - self.e * self.e);
+        if keeps > self.rounded_to(star, age) {
+            return false;
+        }
+        (self.a, self.e) = (keeps, 0.0);
+        true
     }
     /// The chance that who comes near at the distance `a` is thrown out and does not fall on it: speed of escape from it
     /// over speed of the orbit.
@@ -276,16 +318,48 @@ impl Air {
         let bears = 1.0 + m / (2.0 * math::TAU * there).max(1e-300);
         2.0 * PULL * q * (there / star) / (h * h) * turns / gap / bears
     }
-    /// Where a body that starts at `a` after `t` years ends when the gas is gone.
-    fn carries(&self, mut a: f64, mut t: f64, mass: &dyn Fn(f64) -> f64, edge: f64) -> f64 {
+    /// A body with the solids `solid` starts at `a` after `t` years: where it ends when the gas is gone, and the gas it has.
+    /// It sinks and draws gas at once. Where it is warm it draws slowly; once it holds its own mass in gas all goes fast, and
+    /// it takes what `all` gives in that year.
+    fn carries(
+        &self,
+        mut a: f64,
+        mut t: f64,
+        solid: f64,
+        edge: f64,
+        all: &dyn Fn(f64) -> f64,
+    ) -> (f64, f64) {
         let step = self.life / 40.0;
-        while t < self.life && a > edge {
-            let v = self.sinks(a, mass(t), t);
+        let draws = |a: f64| {
+            let asks = math::powf(a / (5.0 * self.warm), DRAW_WARM);
+            DRAW_YR * math::powf(solid.max(1e-6) / asks, -DRAW_POWER)
+        };
+        a = a.max(edge);
+        let (mut drawn, mut wraps) = (0.0, 0.0);
+        while t < self.life {
+            let v = if a > edge {
+                self.sinks(a, solid + drawn, t)
+            } else {
+                0.0
+            };
             let dt = step.min(0.1 / v.max(1e-300)).min(self.life - t).max(1.0);
-            a *= math::exp(-v * dt);
+            a = (a * math::exp(-v * dt)).max(edge);
             t += dt;
+            if wraps < 1.0 {
+                wraps += dt / draws(a);
+                if wraps >= 1.0 {
+                    drawn = all(t);
+                }
+            }
         }
-        a.max(edge)
+        (
+            a,
+            if wraps < 1.0 {
+                0.5 * solid * wraps
+            } else {
+                drawn
+            },
+        )
     }
 }
 
@@ -461,6 +535,13 @@ fn after_tides(body: &Body, a_au: f64, star: f64, age: f64) -> (f64, Option<f64>
     let inertia = INERTIA * m * r * r;
     let turn = v3::norm(body.turn).max(inertia * math::TAU / (400.0 * 3600.0));
     let hours = |w: f64| math::TAU / w / 3600.0;
+    // The star brakes it too, down to one turn in its year.
+    let far_m = a_au * AU_M;
+    let sun_kg = star * MSUN_KG;
+    let year = inertia * math::sqrt(G_SI * sun_kg / math::powi(far_m, 3));
+    let pull = sun_kg / math::powi(far_m, 3);
+    let braked = 1.5 * TIDE * G_SI * pull * pull * math::powi(r, 5) * age * YEAR_S;
+    let turn = (turn - braked).max(year.min(turn));
     let moon = body.moon * MEARTH_KG;
     if moon <= 0.0 {
         return (hours(turn / inertia), None);
@@ -563,12 +644,12 @@ pub fn form(
     let mut far_rock = GATHERED * rock_in(frost, outer);
     let mut far_ice = GATHERED * ice_all;
     let mut cores: Vec<Core> = Vec::new();
+    let mut sank: Vec<f64> = Vec::new();
     let mut a = frost * r.range_f64(1.2, 1.9);
     while a < 0.9 * outer {
-        let done = CORE_YR
-            * math::powf(a / snow, 1.5)
-            * math::sqrt(DISK.0 * star * SUN_EARTHS / whole)
-            * math::sqrt(DiskStuff::SUN.rock / stuff.rock.max(1e-9));
+        let done =
+            CORE_YR * math::sqrt(a / snow) * (DISK.0 * star * SUN_EARTHS * DiskStuff::SUN.rock)
+                / (whole * stuff.rock).max(1e-9);
         if done > gas_yr {
             break;
         }
@@ -589,13 +670,8 @@ pub fn form(
         pebble_rock -= take * pebble_rock;
         pebble_ice -= take * pebble_ice;
         let core = rock + ice;
-        let draws = DRAW_YR * math::powf(core.max(1e-6), -DRAW_POWER);
-        let left = gas_yr - done;
-        let drawn = if draws < left {
-            GAS_TAKEN * gas * math::powf(1.0 - (done + draws) / gas_yr, 1.5)
-        } else {
-            0.5 * core * left / draws
-        };
+        let all = |t: f64| GAS_TAKEN * gas * math::powf((1.0 - t / gas_yr).max(0.0), 1.5);
+        let (sunk, drawn) = air.carries(a, done, core, edge, &all);
         let drawn = drawn.min(0.5 * gas);
         gas -= drawn;
         if core + drawn >= LEAST {
@@ -607,22 +683,19 @@ pub fn form(
                 ice,
                 air: drawn,
                 hits: 0,
-                done: (done, done + draws.min(left)),
             });
+            sank.push(sunk);
         } else {
             far_rock += rock;
             far_ice += ice;
             gas += drawn;
         }
-        a *= r.range_f64(1.55, 2.3);
+        a *= r.range_f64(CORES_APART.0, CORES_APART.1);
     }
 
-    // They sink as long as there is gas; each then has a way behind it.
-    let mut places: Vec<(f64, f64)> = (cores.iter())
-        .map(|c| {
-            let grown = |t: f64| if t < c.done.1 { c.solid() } else { c.mass() };
-            (air.carries(c.a, c.done.0, &grown, edge), c.mass())
-        })
+    // They sank as long as there was gas; each then has a way behind it.
+    let mut places: Vec<(f64, f64)> = (cores.iter().zip(sank))
+        .map(|(c, a)| (a, c.mass()))
         .collect();
     let falls = queue(&mut places, star, edge);
     let mut ways: Vec<(f64, f64)> = Vec::new();
@@ -708,7 +781,7 @@ pub fn form(
     let mut places: Vec<(f64, f64)> = (bodies.iter())
         .map(|b| {
             let m = b.mass();
-            (air.carries(b.a, EMBRYO_YR, &|_| m, edge), m)
+            (air.carries(b.a, EMBRYO_YR, m, edge, &|_| 0.0).0, m)
         })
         .collect();
     let falls = queue(&mut places, star, edge);
@@ -756,11 +829,18 @@ pub fn form(
                 .map(|(i, c)| (c.a, c.e, c.mass(), true, i)),
         );
         all.sort_by(|x, y| x.0.total_cmp(&y.0));
+        // A heavy one on a long orbit draws out those of the others in time.
+        let drawn = |x: &(f64, f64, f64, bool, usize)| {
+            (all.iter().filter(|y| y.3 && y.0 != x.0))
+                .map(|y| DRAWS_OUT * x.0.min(y.0) / x.0.max(y.0) * y.1 * y.2 / (x.2 + y.2))
+                .fold(0.0, f64::max)
+        };
+        let swings: Vec<f64> = all.iter().map(|x| x.1 + drawn(x)).collect();
         let mut worst: Option<(usize, f64)> = None;
         for i in 1..all.len() {
             let (x, y) = (all[i - 1], all[i]);
-            let gap =
-                (y.0 * (1.0 - y.1) - x.0 * (1.0 + x.1)) / hill(0.5 * (x.0 + y.0), x.2 + y.2, star);
+            let gap = (y.0 * (1.0 - swings[i]) - x.0 * (1.0 + swings[i - 1]))
+                / hill(0.5 * (x.0 + y.0), x.2 + y.2, star);
             let need = if x.3 || y.3 { crosses } else { apart };
             if gap < need && worst.is_none_or(|w| gap / need < w.1) {
                 worst = Some((i, gap / need));
@@ -780,16 +860,47 @@ pub fn form(
             }
             (true, true) => {
                 let (heavy, light) = if x.2 >= y.2 { (x.4, y.4) } else { (y.4, x.4) };
-                let small = cores.remove(light);
+                let mut small = cores.remove(light);
                 let big = &mut cores[if light < heavy { heavy - 1 } else { heavy }];
                 let share = small.mass() / big.mass();
-                if r.unit() < big.throw_chance(small.a, star) {
+                let meets = small
+                    .throw_chance(small.a, star)
+                    .max(big.throw_chance(small.a, star));
+                if r.unit() >= meets {
+                    big.swallow(small.metal, small.stone, small.ice, small.air, small.a);
+                    continue;
+                }
+                // Before it is gone its orbit is drawn anew some times, any turning as likely as another: the nearest it
+                // came to the star.
+                let near = 0.5 * small.a * (1.0 - math::powf(r.unit(), 1.0 / REDRAWN));
+                let torn =
+                    TORN * small.radius_m() / AU_M * math::cbrt(star * SUN_EARTHS / small.mass());
+                let leaves = r.range_f64(LEAVES.0, LEAVES.1);
+                let came = small.a;
+                small.e = 1.0 - near / came;
+                // Too far for the tide, or a pair of stars in the middle that throws it out itself.
+                if near < room.0 || (near >= torn && !small.rounds(star, age_yr)) {
                     big.throws(small.mass(), small.a);
-                    big.e = (THREW.0 * math::sqrt(share) * r.range_f64(0.5, 1.5)).min(THREW.1);
+                    big.is_left(share, leaves);
+                    big.rounds(star, age_yr);
                     account.thrown += small.mass();
                     thrown.push(small.mass());
+                    continue;
+                }
+                // It went in and out through all that circles there.
+                let mut rest = Vec::with_capacity(bodies.len());
+                for b in bodies {
+                    if b.a < came && b.a > near {
+                        ends(&mut small, b, star, r, &mut account, &mut thrown);
+                    } else {
+                        rest.push(b);
+                    }
+                }
+                bodies = rest;
+                if near < torn {
+                    account.gone += small.mass();
                 } else {
-                    big.swallow(small.metal, small.stone, small.ice, small.air, small.a);
+                    cores.push(small);
                 }
             }
             _ => {
@@ -981,6 +1092,27 @@ mod tests {
             thrown += f.account.thrown;
         }
         assert!(thrown > 0.0);
+    }
+
+    #[test]
+    fn who_throws_a_giant_out_is_left_on_a_long_orbit_and_the_tide_rounds_only_near_ones() {
+        let giant = |a: f64, air: f64| Core {
+            a,
+            e: 0.0,
+            metal: 5.0,
+            stone: 10.0,
+            ice: 5.0,
+            air,
+            hits: 0,
+        };
+        let (mut same, mut small) = (giant(5.0, 300.0), giant(5.0, 300.0));
+        same.is_left(1.0, 1.0);
+        small.is_left(0.1, 1.0);
+        assert!((0.4..0.6).contains(&same.e) && small.e < 0.1);
+        assert!(!same.rounds(1.0, 4.6e9));
+        let mut dives = giant(5.0, 300.0);
+        dives.e = 0.995;
+        assert!(dives.rounds(1.0, 4.6e9) && dives.e == 0.0 && (0.04..0.06).contains(&dives.a));
     }
 
     #[test]
