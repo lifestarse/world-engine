@@ -15,8 +15,9 @@
 /// matter of the star. 7: every planet is a body of the system that formed from the disk of its star. 8: life, oxygen and
 /// methane out of one history ([`crate::dawn`]); the cold side of the climate goes down to 30 K. 9: planets drift, are thrown out and
 /// form around double stars; plates by pull against friction; plants speed the weathering; the growth of the cells sums up to
-/// that of the history of life.
-pub const MODEL_VERSION: u32 = 9;
+/// that of the history of life. 10: carbon, radioactive heat and still lids out of one count; giants scatter each other;
+/// galaxies merge; bodies and minds out of the tree of life.
+pub const MODEL_VERSION: u32 = 10;
 /// Gravitational constant, m3 kg-1 s-2 (model value, s03 2.1).
 pub const G: f64 = 6.674e-11;
 /// Stefan-Boltzmann constant, W m-2 K-4.

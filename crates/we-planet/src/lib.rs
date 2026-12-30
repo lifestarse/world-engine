@@ -19,6 +19,7 @@
 #![allow(clippy::too_many_arguments)]
 
 pub mod atmosphere;
+pub mod carbon;
 pub mod channel;
 pub mod climate;
 pub mod consts;
@@ -40,6 +41,7 @@ pub mod tables;
 pub mod validate;
 
 pub use atmosphere::{boiling_k, es_bar, make_atmosphere};
+pub use carbon::Carbon;
 pub use channel::{bankfull_ratio, ChannelGeometry, ChannelLaw, KM3Y_TO_M3S};
 pub use climate::{make_climate, pet_mm_y, Climate};
 pub use consts::MODEL_VERSION;

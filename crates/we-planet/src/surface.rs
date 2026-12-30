@@ -440,7 +440,7 @@ pub fn npp_miami(t_c: f64, precip_mm: f64) -> f64 {
 }
 
 /// Dry matter in a kilogram of carbon that life binds, g.
-const DRY_G_PER_KG_C: f64 = 1000.0 / 0.45;
+pub const DRY_G_PER_KG_C: f64 = 1000.0 / 0.45;
 /// \[A\] Land bears at most so much more than the warmth and rain of the place alone let expect.
 const MOST_OF_MIAMI: f64 = 2.5;
 /// \[A\] Shallow water, stirred to its floor and fed by rivers, against the open sea (Longhurst 1995), and its depth, m.
@@ -497,22 +497,27 @@ pub fn growth_map(dawn: &Dawn, cells: &[GrowthCell]) -> Vec<f64> {
         let of = cells.iter().zip(&weights).filter(|(c, _)| c.water == water);
         of.map(|(c, w)| w * c.area_km2 * 1.0e6).sum()
     };
-    let share = |kg: f64, sum: f64| {
-        if sum > 0.0 {
-            kg * DRY_G_PER_KG_C / sum
-        } else {
-            0.0
-        }
-    };
     // Life in the pores of the rock feeds nobody above.
     let in_water = if dawn.sea == Some(Waters::InRock) {
         0.0
     } else {
         dawn.growth_kg_yr - dawn.land_growth_kg_yr
     };
+    let (grounds, waters) = (sum(false), sum(true));
+    let (on_land, in_water) = (
+        dawn.land_growth_kg_yr * DRY_G_PER_KG_C,
+        in_water * DRY_G_PER_KG_C,
+    );
+    // What the land there is cannot bear is washed into the water and grows there; where no water is, all grows on land.
+    let borne = if waters > 0.0 {
+        on_land.min(MOST_OF_MIAMI * grounds)
+    } else {
+        on_land + in_water
+    };
+    let share = |g: f64, sum: f64| if sum > 0.0 { g / sum } else { 0.0 };
     let (land, water) = (
-        share(dawn.land_growth_kg_yr, sum(false)).min(MOST_OF_MIAMI),
-        share(in_water, sum(true)),
+        share(borne, grounds),
+        share(on_land + in_water - borne, waters),
     );
     cells
         .iter()

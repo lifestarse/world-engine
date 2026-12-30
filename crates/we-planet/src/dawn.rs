@@ -50,13 +50,17 @@ const BY_WATER: f64 = 0.3;
 const BY_MERGED: f64 = 0.45;
 const BY_LAND: f64 = 0.55;
 /// Land of the Earth against all its ground.
-const EARTH_LAND: f64 = 0.29;
+pub const EARTH_LAND: f64 = 0.29;
 /// \[A\] From the equator to the poles a planet cools by so much, K.
-const TO_THE_POLES_K: f64 = 45.0;
+pub(crate) const TO_THE_POLES_K: f64 = 45.0;
 /// \[A\] Light that ice on the sea lets through to life, against open water.
 pub(crate) const UNDER_ICE: f64 = 0.1;
 /// Growth of the land of the Earth by [`npp_miami`] in the belts of [`belts`], g/m2/yr.
 const EARTH_BELTS_G: f64 = 1010.2;
+/// How much of the wear of the land of the Earth falls to each of the belts, had all of them no ice; with its ice they
+/// make 1. And the part of the Earth free of ice.
+const WARM_BELTS: [f64; 5] = [0.4050, 0.3114, 0.1841, 0.0837, 0.0293];
+const EARTH_THAWED: f64 = 0.9080;
 /// The same for the open part of its sea.
 const EARTH_OPEN: f64 = 0.91;
 
@@ -285,12 +289,34 @@ pub fn warm_and_wet(t_k: f64, land: f64) -> f64 {
     sum / 5.0 / EARTH_BELTS_G
 }
 
+/// Part of ground or sea of such a heat over the year, C, that is free of ice: where it is under -12 C no summer thaws it.
+fn thawed(t_c: f64) -> f64 {
+    clamp((t_c + 12.0) / 10.0, 0.0, 1.0)
+}
+
+/// \[NEW\] How fast rock gives way on land and under the sea, for heat and ice, the Earth of today = 1 (13.7 K e-fold,
+/// Walker, Hays & Kasting 1981). Frozen land has no water that runs, and a sea under ice takes nothing from the air. The
+/// deep of an open sea is water, so it never gets colder than that freezes.
+pub fn rock_wears(t_k: f64) -> (f64, f64) {
+    const FOLD_K: f64 = 13.7;
+    /// The deep sea is colder than the mean of the ground, K; that of the Earth, K; and the least, K.
+    const DEEP: (f64, f64, f64) = (13.0, 275.0, 271.0);
+    let (mut land, mut open) = (0.0, 0.0);
+    for (t_c, much) in belts(t_k).into_iter().zip(WARM_BELTS) {
+        let free = thawed(t_c);
+        land += free * much;
+        open += free / 5.0;
+    }
+    let deep = (t_k - DEEP.0).max(DEEP.2) - DEEP.1;
+    (
+        land * math::exp((t_k - 288.0) / FOLD_K),
+        open / EARTH_THAWED * math::exp(deep / FOLD_K),
+    )
+}
+
 /// Light that the ice of the sea leaves to life, the Earth = 1.
 fn open_sea(t_k: f64) -> f64 {
-    let open: f64 = belts(t_k)
-        .iter()
-        .map(|t| clamp((t + 12.0) / 10.0, UNDER_ICE, 1.0))
-        .sum();
+    let open: f64 = belts(t_k).iter().map(|t| thawed(*t).max(UNDER_ICE)).sum();
     open / 5.0 / EARTH_OPEN
 }
 
@@ -299,15 +325,6 @@ fn links(t_k: f64) -> f64 {
     let t = t_k.min(330.0);
     let up = math::exp(-LINK_J / 8.314 * (1.0 / t - 1.0 / 288.0));
     up * clamp((395.0 - t_k) / 65.0, 0.0, 1.0)
-}
-
-/// Part of the planet above the sea, from the depth its water would have on even ground. \[A\] The Earth: 2.7 km, 0.29.
-pub fn land_from_depth(depth_m: f64, gravity_ms2: f64) -> f64 {
-    clamp(
-        1.0 - 0.71 * sqrt(depth_m * gravity_ms2 / G_E / 2700.0),
-        0.0,
-        1.0,
-    )
 }
 
 /// Where the water is liquid, and whether it touches rock. `water_bar` is its weight on the ground, `heat_w` the heat out

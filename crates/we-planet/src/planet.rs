@@ -412,6 +412,11 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
         &body,
         &interior,
         &star,
+        if atm.water_state == WaterState::Liquid {
+            atm.surface_water_km3 / area * 1000.0
+        } else {
+            0.0
+        },
         ov,
     );
     let sl = apply_sea_level(&g, &rel.h, area, atm.surface_water_km3);
@@ -593,7 +598,7 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
         wind_v: rcol(&clim.wind_v, 3),
         biome: col(biome),
         res: std::array::from_fn(|k| rcol(&res[k], 3)),
-        npp_g_m2_y: rcol(&npp, 1),
+        npp_g_m2_y: rcol(&npp, 9),
         soil_texture: col(soils.iter().map(|s| s.texture).collect()),
         soil_depth_m: col(soils.iter().map(|s| round_to(s.depth_m, 1)).collect()),
         endorheic: col(hyd.endorheic_basin.clone()),

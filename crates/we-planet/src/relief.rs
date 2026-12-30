@@ -77,18 +77,33 @@ fn draw_plates(rng: &mut SeqRng, n: usize, k: usize) -> PlateDraws {
     let target_u = u(rng);
     let mut poles = Vec::with_capacity(k);
     for _ in 0..k {
-        let (x, y, z) = (gauss(rng, 0.0, 1.0), gauss(rng, 0.0, 1.0), gauss(rng, 0.0, 1.0));
+        let (x, y, z) = (
+            gauss(rng, 0.0, 1.0),
+            gauss(rng, 0.0, 1.0),
+            gauss(rng, 0.0, 1.0),
+        );
         let r = sqrt(x * x + y * y + z * z);
         let r = if r > 0.0 { r } else { 1.0 };
         let w = 1.0 + 9.0 * u(rng);
         poles.push([x / r * w, y / r * w, z / r * w]);
     }
-    PlateDraws { seeds, weight, bias, target_u, poles }
+    PlateDraws {
+        seeds,
+        weight,
+        bias,
+        target_u,
+        poles,
+    }
 }
 
 /// [NEW] The Euler poles of a planet's plates, replayed from its "relief" stream: the same values
 /// `make_relief` drew for `n_cells` cells and `n_plates` plates. Empty for `n_plates == 0`.
-pub(crate) fn plate_poles(seed: u64, planet_id: u64, n_cells: usize, n_plates: u32) -> Vec<[f64; 3]> {
+pub(crate) fn plate_poles(
+    seed: u64,
+    planet_id: u64,
+    n_cells: usize,
+    n_plates: u32,
+) -> Vec<[f64; 3]> {
     if n_plates == 0 {
         return Vec::new();
     }
@@ -112,15 +127,104 @@ fn grow_plates(g: &Grid, noise: &Noise, seeds: &[usize], weight: &[f64]) -> Vec<
         for &j in &g.nbr[i as usize] {
             if plate[j as usize] == u32::MAX {
                 let v = g.xyz[j as usize];
-                let step = weight[c as usize] * (1.0 + 0.8 * noise.at(v[0] * 3.1, v[1] * 3.1, v[2] * 3.1).abs());
+                let step = weight[c as usize]
+                    * (1.0 + 0.8 * noise.at(v[0] * 3.1, v[1] * 3.1, v[2] * 3.1).abs());
                 heap.push(Reverse((Key(cost + step), c, j)));
             }
         }
     }
-    plate.iter().map(|&p| if p == u32::MAX { 0 } else { p }).collect()
+    plate
+        .iter()
+        .map(|&p| if p == u32::MAX { 0 } else { p })
+        .collect()
 }
 
-/// Plates and relief (streams "relief" and "relief-noise").
+/// \[NEW\] What the continents of a planet with moving plates are.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Continents {
+    /// Part of the planet they cover.
+    pub share: f64,
+    /// How high they stand over the floor of the sea, m.
+    pub rise_m: f64,
+    /// How deep the sea lies over them, m; 0 = they stand out of it.
+    pub drowned_m: f64,
+}
+
+/// Part of the Earth under continents, and the thickness of their crust, m.
+pub const EARTH_CONTINENTS: f64 = 0.40;
+const CRUST_M: f64 = 38_000.0;
+/// Rise of such a crust over a floor without water, m: with the sea of the Earth on the floor it is 4700.
+const DRY_RISE_M: f64 = 3350.0;
+/// What a metre more of crust (2830 kg/m3) lifts it on rock of 3300, and a metre of water pushes the floor down.
+const CRUST_LIFTS: f64 = 0.142;
+const WATER_SINKS: f64 = 0.31;
+/// How high worn continents stand over the sea, m.
+const FREEBOARD_M: f64 = 350.0;
+/// \[A\] The thinnest crust that wear leaves, and the thickest that carries itself at 1 g before it flows apart below, m.
+const THIN_M: f64 = 25_000.0;
+const THICK_M: f64 = 70_000.0;
+
+/// \[NEW\] Continents at rest with their sea (constant freeboard, Wise 1974): what stands out of the water is worn down and
+/// laid at the edges, what lies under it is not worn and thickens where plates press it. The rock stays the same, so thicker
+/// ones cover less. `share` is what they cover with the crust of the Earth, or for good if `fixed`; `sea_m` the depth of the
+/// liquid water on even ground. Without a sea nothing wears them.
+pub fn continents(share: f64, fixed: bool, sea_m: f64, gravity_g: f64) -> Continents {
+    if sea_m <= 0.0 {
+        return Continents {
+            share,
+            rise_m: DRY_RISE_M + WATER_SINKS * 4350.0,
+            drowned_m: 0.0,
+        };
+    }
+    let covers = |t: f64| {
+        if fixed {
+            share
+        } else {
+            (share * CRUST_M / t).min(0.6)
+        }
+    };
+    let dry = |t: f64| DRY_RISE_M + CRUST_LIFTS * (t - CRUST_M);
+    // Depth of the sea at which this crust stands just so high over it.
+    let fits = |t: f64| ((dry(t) - FREEBOARD_M) / (1.0 - WATER_SINKS)).max(0.0);
+    let (mut lo, mut hi) = (THIN_M, (THICK_M / gravity_g).max(THIN_M));
+    for _ in 0..50 {
+        let t = 0.5 * (lo + hi);
+        if (1.0 - covers(t)) * fits(t) < sea_m {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    let t = 0.5 * (lo + hi);
+    let share = covers(t);
+    let over = sea_m - (1.0 - share) * fits(t);
+    // What the basins do not hold spreads over all.
+    let drowned_m = if over > 1.0 {
+        (over - FREEBOARD_M).max(0.0)
+    } else {
+        0.0
+    };
+    let depth = (sea_m / (1.0 - share).max(0.05)).min(fits(t) + over.max(0.0));
+    Continents {
+        share,
+        rise_m: dry(t) + WATER_SINKS * depth,
+        drowned_m,
+    }
+}
+
+/// \[NEW\] Part of a planet above its sea by the same law, for its history, where no map is drawn. The Earth: 0.29. Where the
+/// sea is shallow the floor itself comes out; `plates` = its plates move and make continents.
+pub fn land_above(sea_m: f64, gravity_g: f64, plates: bool) -> f64 {
+    let floor = clamp(1.0 - 0.71 * sqrt(sea_m * gravity_g / 2700.0), 0.0, 1.0);
+    if !plates || sea_m <= 0.0 {
+        return floor;
+    }
+    let c = continents(EARTH_CONTINENTS, false, sea_m, gravity_g);
+    // Shelves lie under water; mountains stand out of a sea that covers the rest.
+    floor.max(0.29 / EARTH_CONTINENTS * c.share * math::exp(-c.drowned_m * gravity_g / 800.0))
+}
+
+/// Plates and relief (streams "relief" and "relief-noise"). `sea_m` is the depth its liquid water has on even ground.
 pub fn make_relief(
     g: &Grid,
     rng: &mut SeqRng,
@@ -128,6 +232,7 @@ pub fn make_relief(
     body: &Body,
     inner: &Interior,
     star: &Star,
+    sea_m: f64,
     ov: &PlanetOverrides,
 ) -> Relief {
     let n = g.n;
@@ -145,16 +250,35 @@ pub fn make_relief(
     let mut kind = vec![Boundary::None; n];
     let mut strength = vec![0.0; n];
     let mut dist = vec![99u8; n];
-    let field: Vec<f64> = g.xyz.iter().map(|v| noise.fbm(v[0] + 3.1, v[1] - 1.7, v[2] + 0.4, 6, 1.6, 0.5)).collect();
-    let rough: Vec<f64> = g.xyz.iter().map(|v| noise.fbm(v[0] - 5.3, v[1] + 2.2, v[2] + 8.1, 6, 3.4, 0.5)).collect();
+    let field: Vec<f64> = g
+        .xyz
+        .iter()
+        .map(|v| noise.fbm(v[0] + 3.1, v[1] - 1.7, v[2] + 0.4, 6, 1.6, 0.5))
+        .collect();
+    let rough: Vec<f64> = g
+        .xyz
+        .iter()
+        .map(|v| noise.fbm(v[0] - 5.3, v[1] + 2.2, v[2] + 8.1, 6, 3.4, 0.5))
+        .collect();
     let mut poles = Vec::new();
     if tect {
         let d = draw_plates(rng, n, k);
         plate = grow_plates(g, noise, &d.seeds, &d.weight);
         let bias = d.bias;
         let score: Vec<f64> = (0..n).map(|i| field[i] + bias[plate[i] as usize]).collect();
-        let target_s = clamp(0.40 * 1.0f64.min(star.age_gyr / 3.0) * (0.6 + 0.8 * d.target_u), 0.08, 0.6);
-        let target = ov.continental_fraction.unwrap_or(target_s);
+        let target_s = clamp(
+            EARTH_CONTINENTS * 1.0f64.min(star.age_gyr / 3.0) * (0.6 + 0.8 * d.target_u),
+            0.08,
+            0.6,
+        );
+        let given = ov.continental_fraction;
+        let land = continents(
+            given.unwrap_or(target_s),
+            given.is_some(),
+            sea_m,
+            body.gravity_g,
+        );
+        let target = land.share;
         let mut order: Vec<usize> = (0..n).collect();
         order.sort_by(|&a, &b| score[b].total_cmp(&score[a]).then(a.cmp(&b)));
         let mut acc = 0.0;
@@ -166,7 +290,9 @@ pub fn make_relief(
             acc += g.frac[i];
         }
         poles = d.poles;
-        let vel: Vec<[f64; 3]> = (0..n).map(|i| crate::grid::cross(poles[plate[i] as usize], g.xyz[i])).collect();
+        let vel: Vec<[f64; 3]> = (0..n)
+            .map(|i| crate::grid::cross(poles[plate[i] as usize], g.xyz[i]))
+            .collect();
         let mut best = vec![0.0f64; n];
         for i in 0..n {
             let xi = g.xyz[i];
@@ -178,7 +304,11 @@ pub fn make_relief(
                 let xj = g.xyz[j];
                 let d = [xj[0] - xi[0], xj[1] - xi[1], xj[2] - xi[2]];
                 let r = sqrt(dot(d, d));
-                let rel = [vel[i][0] - vel[j][0], vel[i][1] - vel[j][1], vel[i][2] - vel[j][2]];
+                let rel = [
+                    vel[i][0] - vel[j][0],
+                    vel[i][1] - vel[j][1],
+                    vel[i][2] - vel[j][2],
+                ];
                 let c = dot(rel, d) / r; // positive = converging
                 let sp = sqrt(dot(rel, rel));
                 let speed = if sp > 0.0 { sp } else { 1.0 };
@@ -227,7 +357,12 @@ pub fn make_relief(
             }
         }
         for i in 0..n {
-            let mut base = if cont[i] { 500.0 } else { -4200.0 };
+            // The whole is scaled by the gravity below; how high a crust floats does not go by it.
+            let mut base = if cont[i] {
+                -4200.0 + land.rise_m / gs
+            } else {
+                -4200.0
+            };
             let d = f64::from(dist[i]);
             let s = strength[i];
             let sq = |x: f64| x * x;
@@ -254,7 +389,8 @@ pub fn make_relief(
             h = (0..n)
                 .map(|i| {
                     let nb = &g.nbr[i];
-                    0.5 * h[i] + 0.5 * nb.iter().map(|&j| h[j as usize]).sum::<f64>() / nb.len() as f64
+                    0.5 * h[i]
+                        + 0.5 * nb.iter().map(|&j| h[j as usize]).sum::<f64>() / nb.len() as f64
                 })
                 .collect();
         }
@@ -267,7 +403,11 @@ pub fn make_relief(
         }
     } else {
         // stagnant lid: hemispheric dichotomy plus impact basins
-        let axis = unit(gauss(rng, 0.0, 1.0), gauss(rng, 0.0, 1.0), gauss(rng, 0.0, 1.0));
+        let axis = unit(
+            gauss(rng, 0.0, 1.0),
+            gauss(rng, 0.0, 1.0),
+            gauss(rng, 0.0, 1.0),
+        );
         for i in 0..n {
             let dich = dot(g.xyz[i], axis);
             h[i] = 1800.0 * math::tanh(2.5 * dich) + 2600.0 * field[i] + 900.0 * rough[i];
@@ -311,7 +451,17 @@ pub fn make_relief(
     for x in &mut h {
         *x *= gs;
     }
-    Relief { h, plate, continental: cont, kind, strength, dist, volcano, n_plates: if tect { k as u32 } else { 0 }, poles }
+    Relief {
+        h,
+        plate,
+        continental: cont,
+        kind,
+        strength,
+        dist,
+        volcano,
+        n_plates: if tect { k as u32 } else { 0 },
+        poles,
+    }
 }
 
 /// Output of `apply_sea_level`.
@@ -331,9 +481,15 @@ pub fn apply_sea_level(g: &Grid, h: &[f64], area_km2: f64, volume_km3: f64) -> S
     let n = g.n;
     if volume_km3 <= 0.0 {
         let mean: f64 = (0..n).map(|i| h[i] * g.frac[i]).sum();
-        return SeaLevel { h: h.iter().map(|x| x - mean).collect(), sea: vec![false; n], level: None };
+        return SeaLevel {
+            h: h.iter().map(|x| x - mean).collect(),
+            sea: vec![false; n],
+            level: None,
+        };
     }
-    let start = (0..n).min_by(|&a, &b| h[a].total_cmp(&h[b]).then(a.cmp(&b))).unwrap_or(0);
+    let start = (0..n)
+        .min_by(|&a, &b| h[a].total_cmp(&h[b]).then(a.cmp(&b)))
+        .unwrap_or(0);
     let mut heap: MinHeap = BinaryHeap::new();
     heap.push(Reverse((Key(h[start]), start as u32)));
     let mut seen = vec![false; n];
@@ -397,7 +553,11 @@ pub fn apply_sea_level(g: &Grid, h: &[f64], area_km2: f64, volume_km3: f64) -> S
         }
         // else: an unconnected basin below sea level keeps its true elevation (7.3 fix)
     }
-    SeaLevel { h: out, sea, level: Some(level) }
+    SeaLevel {
+        h: out,
+        sea,
+        level: Some(level),
+    }
 }
 
 /// Relief cap: elevations above `MAX_RELIEF_M / gravity_g` are compressed to `cap + 0.12*(x - cap)`.
@@ -427,7 +587,9 @@ pub fn flood(g: &Grid, h: &[f64], sea: &[bool]) -> (Vec<f64>, Vec<u32>) {
         }
     }
     if heap.is_empty() && n > 0 {
-        let i = (0..n).min_by(|&a, &b| h[a].total_cmp(&h[b]).then(a.cmp(&b))).unwrap_or(0);
+        let i = (0..n)
+            .min_by(|&a, &b| h[a].total_cmp(&h[b]).then(a.cmp(&b)))
+            .unwrap_or(0);
         seen[i] = true;
         filled[i] = h[i];
         heap.push(Reverse((Key(h[i]), i as u32)));
@@ -507,7 +669,15 @@ pub fn erode(g: &Grid, h: &[f64], sea: &[bool], wet: bool) -> Vec<f64> {
                 }
             }
         }
-        h = (0..n).map(|i| if sea[i] || filled[i] > h[i] + 0.02 { h[i] } else { new[i] }).collect();
+        h = (0..n)
+            .map(|i| {
+                if sea[i] || filled[i] > h[i] + 0.02 {
+                    h[i]
+                } else {
+                    new[i]
+                }
+            })
+            .collect();
     }
     h
 }

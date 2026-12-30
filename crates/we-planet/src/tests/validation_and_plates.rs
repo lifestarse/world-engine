@@ -524,6 +524,11 @@ pub(super) fn plate_euler_is_the_relief_models_pole() {
             &body,
             &inner,
             &star,
+            if p.atmosphere.water_state == WaterState::Liquid {
+                p.atmosphere.surface_water_km3 / p.body.area_km2 * 1000.0
+            } else {
+                0.0
+            },
             &ov,
         );
         assert_eq!(rel.plate, p.columns.plate.as_slice());

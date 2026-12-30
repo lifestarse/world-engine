@@ -20,6 +20,8 @@ pub enum Violation {
     CellAreas,
     /// 4. total pressure differs from the sum of partials.
     Pressure,
+    /// [NEW] the stocks of the carbon do not sum up to what the planet got.
+    CarbonNotClosed,
     /// 5. O2 without photosynthesis.
     OxygenWithoutPhotosynthesis,
     /// 6. a sea without condensed water.
@@ -133,6 +135,11 @@ impl Planet {
         let psum: f64 = atm.partial_bar.values().sum();
         if (psum - atm.pressure_bar).abs() > 1e-6 * atm.pressure_bar.max(1e-9) {
             bad.push(Violation::Pressure);
+        }
+        let carbon = &atm.carbon;
+        let off = (carbon.sum() - carbon.total).abs();
+        if off.is_nan() || off > 1e-9 * carbon.total {
+            bad.push(Violation::CarbonNotClosed);
         }
         // 5
         if atm.partial(Gas::O2) > 0.0 && !atm.photosynthesis {

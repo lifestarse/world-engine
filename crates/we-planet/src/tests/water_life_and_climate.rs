@@ -608,6 +608,74 @@ pub(super) fn a_cover_of_the_land_cools_the_planet() {
     assert!(bare.partial(Gas::CO2) > 2.0 * green.partial(Gas::CO2));
 }
 
+/// Under a still lid lava alone weathers and its pile burns the lime again: a planet as rich in carbon as the Earth boils,
+/// a poorer one keeps its sea, and in both the count is closed.
+#[test]
+pub(super) fn a_still_lid_bears_less_carbon() {
+    let at = |co2: f64, plates: bool| {
+        let ov = PlanetOverrides {
+            tectonics: Some(plates),
+            co2_factor: Some(co2),
+            ..earth()
+        };
+        let a = describe(1, 0, &ov).unwrap().atmosphere;
+        assert!((a.carbon.sum() / a.carbon.total - 1.0).abs() < 1e-9);
+        a
+    };
+    assert_eq!(at(1.0, true).water_state, WaterState::Liquid);
+    assert_eq!(at(1.0, false).water_state, WaterState::Steam);
+    let poor = at(0.3, false);
+    assert_eq!(poor.water_state, WaterState::Liquid);
+    assert!((280.0..=305.0).contains(&poor.t_surface_k));
+}
+
+/// Ice makes cold and cold makes ice: a planet with a sea is open or frozen over, and none rests half white.
+#[test]
+pub(super) fn no_planet_rests_half_white() {
+    let mut iced = 0;
+    for k in 0..200u64 {
+        let a = describe(91, k, &PlanetOverrides::default())
+            .unwrap()
+            .atmosphere;
+        if a.water_state.is_condensed() {
+            assert!(!(248.0..269.0).contains(&a.t_surface_k), "{k}");
+            iced += u32::from(a.water_state == WaterState::Frozen);
+        }
+    }
+    assert!(iced > 0);
+}
+
+/// What the land there is cannot bear grows in the water, so the cells sum up to the history on any world.
+#[test]
+pub(super) fn growth_finds_a_cell_where_land_is_little() {
+    let cell = |water: bool, area_km2: f64| surface::GrowthCell {
+        water,
+        ice: false,
+        depth_m: 3000.0,
+        lat_deg: 20.0,
+        light: 1.0,
+        t_c: 15.0,
+        precip_mm: 900.0,
+        area_km2,
+    };
+    let dawn = crate::Dawn {
+        sea: Some(crate::Waters::Open),
+        growth_kg_yr: 1.0e14,
+        land_growth_kg_yr: 5.0e13,
+        ..Default::default()
+    };
+    for (land, sea) in [(0.0, 5.0e8), (1.0e5, 5.0e8), (1.5e8, 3.5e8), (5.0e8, 0.0)] {
+        let mut cells = vec![cell(true, sea), cell(false, land)];
+        cells.retain(|c| c.area_km2 > 0.0);
+        let grown = surface::growth_map(&dawn, &cells);
+        let kg = grown
+            .iter()
+            .zip(&cells)
+            .map(|(g, c)| g * c.area_km2 * 450.0);
+        assert!((kg.sum::<f64>() / 1.0e14 - 1.0).abs() < 1e-9);
+    }
+}
+
 #[test]
 pub(super) fn productivity_soil_and_gradient() {
     let p = earth_planet();

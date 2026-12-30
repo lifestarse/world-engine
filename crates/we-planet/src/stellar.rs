@@ -282,12 +282,39 @@ pub fn ground_radius(mass: f64, cmf: f64, water: f64) -> f64 {
     (1.07 - 0.21 * cmf) * powf(mass, 1.0 / 3.7) * (1.0 + 0.5 * water)
 }
 
-/// Radiogenic decay factor relative to 4.5 Gyr: 238U, 235U, 232Th, 40K (fraction, lambda per Gyr).
-pub fn decay_factor(age_gyr: f64) -> f64 {
-    [(0.39, 0.155), (0.02, 0.985), (0.40, 0.0495), (0.19, 0.555)]
-        .iter()
-        .map(|&(f, lam): &(f64, f64)| f * math::exp(lam * (4.5 - age_gyr)))
-        .sum()
+/// The four elements that warm the rock, 238U, 235U, 232Th, 40K: part of the heat of the Earth at 4.5 Gyr, and decay, 1/Gyr.
+const WARMING: [(f64, f64); 4] = [(0.39, 0.155), (0.02, 0.985), (0.40, 0.0495), (0.19, 0.555)];
+/// Age of the universe, and that of the Sun, Gyr.
+const UNIVERSE_GYR: f64 = 13.8;
+const SUN_GYR: f64 = 4.57;
+
+/// \[NEW\] The radioactive elements in the rock of a planet when it was born, against those of the Earth when it was born.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Glow([f64; 4]);
+
+impl Glow {
+    /// Out of the matter of the star and the time of its birth, or `given` times those of the Earth. The great stars that
+    /// make magnesium make them too, so the rock has them as it has magnesium. Those of short life last only from the
+    /// latest stars: gas that was enriched for longer holds less of them for each part of what does not decay. The
+    /// snapshot is taken to be the present day.
+    pub fn of(star: &Star, given: Option<f64>) -> Glow {
+        if let Some(x) = given {
+            return Glow([x; 4]);
+        }
+        let of_rock = |m: &StarMatter| m.mg / m.solids().mantle().max(1.0e-30);
+        let rock = of_rock(&star.matter) / of_rock(&StarMatter::of_feh(0.0));
+        let made_for = (UNIVERSE_GYR - star.age_gyr).max(0.1);
+        Glow(WARMING.map(|(_, lam)| {
+            let left = |t: f64| (1.0 - math::exp(-lam * t)) / (lam * t);
+            rock * left(made_for) / left(UNIVERSE_GYR - SUN_GYR)
+        }))
+    }
+    /// Heat of a piece of rock at an age, Gyr, against that of the Earth at 4.5 Gyr.
+    pub fn at(&self, age_gyr: f64) -> f64 {
+        let each = WARMING.iter().zip(self.0);
+        each.map(|(&(f, lam), x)| x * f * math::exp(lam * (4.5 - age_gyr)))
+            .sum()
+    }
 }
 
 /// Heat the rock of a lid carries, W/(m K), and the heat of the mantle under it, K.
@@ -307,16 +334,54 @@ const HALF_SOAKED: f64 = 1.0e-5;
 /// \[A\] What nobody can tell from outside, the friction in the faults of this very planet: spread of its logarithm.
 const FAULTS: f64 = 0.5;
 
+/// Pressure under which the mantle does not melt however it rises, Pa.
+const MELT_STOPS_PA: f64 = 2.7e9;
+/// Weight of the rock of the lid, kg/m3.
+const LID_KG_M3: f64 = 3300.0;
+/// \[A\] Below 23 GPa a mantle has none of the mineral that sets iron free and leaves oxygen for the carbon (Wade & Wood
+/// 2005); over so many GPa more the whole of it is ready; the least that leaves a mantle without (Grott et al. 2011).
+const READY_GPA: (f64, f64) = (23.0, 60.0);
+const LEAST_CARRIED: f64 = 0.05;
+
+/// The cold lid over the mantle: the heat it holds back, K, its thickness, m, and how far the sea has boiled away.
+fn lid(body: &Body, heat_flow_w_m2: f64) -> (f64, f64, f64) {
+    // The sea boils off at the light of [`crate::atmosphere`]; the edge is as wide as clouds and tides leave it open.
+    let boils = crate::atmosphere::BOILS_AT;
+    let boiled = 1.0 / (1.0 + math::exp((boils - body.flux_earth) / 0.02));
+    let ground_k = 288.0 * powf(body.flux_earth, 0.25) + 400.0 * boiled;
+    let drop_k = (MANTLE_K - ground_k).max(0.0);
+    (
+        drop_k,
+        LID_CARRIES * drop_k / heat_flow_w_m2.max(1.0e-6),
+        boiled,
+    )
+}
+
+/// \[NEW\] Fresh crust made for each area against the Earth: as the heat drives it, and under a still lid only what still
+/// melts below the weight of the lid.
+pub fn crust_made(body: &Body, heat_flow_w_m2: f64, plates: bool) -> f64 {
+    let passes = if plates {
+        1.0
+    } else {
+        let weight = LID_KG_M3 * body.gravity_ms2 * lid(body, heat_flow_w_m2).1;
+        (1.0 - weight / MELT_STOPS_PA).max(0.0)
+    };
+    heat_flow_w_m2 / 0.087 * passes
+}
+
+/// \[NEW\] How readily the melt of a mantle carries its carbon out, the Earth = 1: carbon needs the oxygen of the rock.
+pub fn carries_carbon(body: &Body, core_radius_fraction: f64) -> f64 {
+    let deep_m = body.radius_km * 1000.0 * (1.0 - core_radius_fraction);
+    let gpa = body.density_kg_m3 * body.gravity_ms2 * deep_m / 1.0e9;
+    clamp((gpa - READY_GPA.0) / READY_GPA.1, LEAST_CARRIED, 1.0)
+}
+
 /// \[NEW\] Do the plates of a planet move: the pull of a cold lid that sinks into the mantle against the friction that
 /// holds the next one, 1 = just enough. Gravity stands on both sides and falls out. A hot planet has a thin lid that
 /// breaks easily, a small one little depth to sink into; water makes the faults slip, and where the sea has boiled away
 /// they are dry.
 pub fn plate_pull(body: &Body, core_radius_fraction: f64, heat_flow_w_m2: f64) -> f64 {
-    // The sea boils off at the light of [`crate::atmosphere`]; the edge is as wide as clouds and tides leave it open.
-    let boiled = 1.0 / (1.0 + math::exp((1.107 - body.flux_earth) / 0.02));
-    let ground_k = 288.0 * powf(body.flux_earth, 0.25) + 400.0 * boiled;
-    let drop_k = (MANTLE_K - ground_k).max(0.0);
-    let lid_m = LID_CARRIES * drop_k / heat_flow_w_m2.max(1.0e-6);
+    let (drop_k, lid_m, boiled) = lid(body, heat_flow_w_m2);
     let water = body.water_fraction * (1.0 - boiled);
     let soaked = water / (water + HALF_SOAKED);
     let friction = FRICTION.0 * powf(FRICTION.1 / FRICTION.0, soaked);
@@ -325,19 +390,17 @@ pub fn plate_pull(body: &Body, core_radius_fraction: f64, heat_flow_w_m2: f64) -
     SWELLS * drop_k * deep_m * sinks * LEFT_TO_BREAK / (friction * lid_m.max(1.0))
 }
 
-/// Interior (stream "interior"; draws: gauss, U (rad), U (friction in the faults, the only luck of the plates)).
+/// Interior (stream "interior"; draws: gauss, U (of no use since the heat of the rock follows from the star), U (friction in the faults, the only luck of the plates)).
 pub fn make_interior(rng: &mut SeqRng, star: &Star, body: &Body, ov: &PlanetOverrides) -> Interior {
-    let feh = star.feh;
     let cmf = body.cmf;
     let m_kg = body.mass_earth * M_E;
     let core_r = 0.96 * sqrt(cmf);
     let magnesia = 1.0 + gauss(rng, 0.0, 0.08);
     let mantle = star.matter.solids().mantle_oxides(magnesia.max(0.5));
-    let rad_s = powf(10.0, 0.3 * feh) * (0.7 + 0.7 * u(rng));
-    let rad_factor = ov.rad_factor.unwrap_or(rad_s);
-    let decay = decay_factor(star.age_gyr);
+    let _ = u(rng);
+    let glow = Glow::of(star, ov.rad_factor).at(star.age_gyr);
     // 5e-12 W/kg present-day mantle heating
-    let power_rad = (1.0 - cmf) * m_kg * 5e-12 * rad_factor * decay;
+    let power_rad = (1.0 - cmf) * m_kg * 5e-12 * glow;
     let power = power_rad * 2.3; // + secular cooling
     let q = power / (body.area_km2 * 1e6); // W/m2 (Earth: 0.0893; reference 0.087)
                                            // A draw between 0 and 1 as a bell curve: 0.5513 ln(u / (1 - u)) has a spread of one.
@@ -364,7 +427,7 @@ pub fn make_interior(rng: &mut SeqRng, star: &Star, body: &Body, ov: &PlanetOver
     } else {
         0.0
     };
-    let volc = q / 0.087 * if tect { 1.0 } else { 0.4 };
+    let volc = crust_made(body, q, tect);
     let volcanism = if volc > 2.5 {
         Volcanism::Extreme
     } else if volc > 1.4 {

@@ -452,6 +452,8 @@ pub struct Atmosphere {
     pub land_plants: bool,
     /// [NEW] How life came to that.
     pub dawn: crate::dawn::Dawn,
+    /// [NEW] Where its carbon is.
+    pub carbon: crate::carbon::Carbon,
     /// 0..1.
     pub atmosphere_retention: f64,
 }
