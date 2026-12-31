@@ -2837,13 +2837,13 @@ mod tests {
             days_left: None,
         };
         assert_eq!(custody_of(&st, me, LocalDay(today + 2)), Some(held.clone()));
-        // Nobody decided the share of a fine: he sits it out.
+        // Nobody decided the share of a fine: he sits it out, and is told so.
         midnight(&mut st, &or, today + 3);
         let term = u32::try_from(custody_days(or.cfg.prison_days.max(1), 1440)).expect("days");
         assert_eq!(
             custody_of(&st, me, LocalDay(today + 3)),
             Some(CustodyView {
-                sentence: Some(SentenceKind::Fine),
+                sentence: Some(SentenceKind::Prison),
                 days_left: Some(term),
                 ..held
             })

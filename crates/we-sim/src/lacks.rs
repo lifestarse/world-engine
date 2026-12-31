@@ -180,6 +180,17 @@ pub fn waking(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant) ->
     )
 }
 
+/// \[NEW\] Local minutes of work before him at the local minute `minute`: he lays it down at the end of his hours (`shift`,
+/// standard minutes) and for the meals in between (`Waking::work_hours`). One rule for the queue and for the days nobody
+/// runs.
+pub(crate) fn work_left(day: &Waking, shift: (u16, u16), minute: u32, day_minutes: u32) -> u32 {
+    let now = i32::from(we_mind::person::work::to_std(minute, day_minutes));
+    let to = |t: i32| (t - now).rem_euclid(DAY);
+    let meals = day.meals_at().map(to).filter(|m| *m > 0);
+    let std = meals.fold(to(i32::from(shift.1)), i32::min);
+    (std as u32 * day_minutes).div_ceil(DAY as u32)
+}
+
 /// Whether a meal of a person is near: so long before and after it the fire under the pot burns.
 pub fn meal_time(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant) -> bool {
     let std = i32::from(st.clock_of(pid).local(at).to_std());

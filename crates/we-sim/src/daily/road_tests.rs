@@ -130,19 +130,13 @@ fn the_road_costs_food_money_and_effort() {
         let p = st.people.get(me).expect("me");
         assert!(p.core.alive && !p.on_road());
         let spent = 1_000_000 - p.econ.wallet.cash.0;
-        assert_eq!(
-            tills(&st) - before,
-            spent,
-            "the money went to the shops"
-        );
+        assert_eq!(tills(&st) - before, spent, "the money went to the shops");
         let r = &p.body.as_ref().expect("body").needs.reserves;
         (spent, r.store_kcal + 7700.0 * r.kg)
     };
     let (walked, ridden) = (run(Some(1.25)), run(None));
-    assert!(
-        walked.0 > 0 && walked.0 == ridden.0,
-        "{walked:?} {ridden:?}"
-    );
+    // Meals follow what a body has spent: who walks has to buy more, and it does not make up for all of the road.
+    assert!(ridden.0 > 0 && walked.0 > ridden.0, "{walked:?} {ridden:?}");
     assert!(
         walked.1 < ridden.1,
         "who rides comes with more left: {walked:?} {ridden:?}"
@@ -173,12 +167,16 @@ fn a_penniless_traveller_starves() {
         (
             p.core.alive,
             p.is_at(site_b()),
-            p.body.as_ref().expect("body").needs.reserves.kg,
+            // The body of the dead is matter that lies by the road.
+            p.body.as_ref().map(|b| b.needs.reserves.kg),
             died.map(|t| t < arrive),
         )
     };
     let (poor, fed) = (run(20, 0), run(20, 1_000_000));
-    assert!(poor.0 && fed.0 && poor.2 < fed.2, "{poor:?} {fed:?}");
+    assert!(
+        poor.0 && fed.0 && poor.2.is_some() && poor.2 < fed.2,
+        "{poor:?} {fed:?}"
+    );
     let (alive, there, _, before) = run(400, 0);
     assert!(
         !alive && !there && before == Some(true),

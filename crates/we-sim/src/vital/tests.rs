@@ -24,6 +24,8 @@ fn carry(st: &mut WorldState, mother: PersonId, father: PersonId, due: Instant) 
     });
     // The clock of a test leaps to the birth; the months before it she lived and ate like everybody.
     m.cursor = m.cursor.max(due.saturating_add(Span::minutes(-1440)));
+    // Nor does she die of age on a day the test leaps over.
+    m.core.dies = m.core.dies.max(due.saturating_add(Span::minutes(1440)));
 }
 
 /// Runs a birth day of the couple of site a, the mother at place 1, and returns the state, the
@@ -493,7 +495,9 @@ fn a_sibling_who_cannot_be_named_does_not_unname_the_others() {
             let alone = name_record(&st, &or, site_a(), sister, Sex::Female).ok()?;
             st.people.get_mut(brother).expect("brother").core.father = Some(father);
             let error = name_record(&st, &or, site_a(), brother, Sex::Male).err()?;
-            Some((or, alone, error))
+            // Where a son is called like his father alone, the forbidden text is a given name too.
+            matches!(&error, we_names::NameError::Exhausted { kind, .. } if kind == "patronymic")
+                .then_some((or, alone, error))
         })
         .expect("a language in which only the son's patronymic fails");
     assert!(
@@ -1011,13 +1015,15 @@ fn a_child_born_after_the_loss_of_the_home_does_not_move_its_family() {
         let father = add("fire.father", Relation::Head, Sex::Male, None);
         let mother = add("fire.mother", Relation::Wife, Sex::Female, Some(father));
         crate::homes::assign(&mut st);
-        // a day on which the mother bears a child whose id is below both parents' ids
-        let first = |d: i64| {
-            crate::det::person_id(st.seed, &format!("born.{}.{d}", mother.0)) < father.min(mother)
+        // a minute at which the mother bears a child whose id is below both parents' ids
+        let first = |m: i64| {
+            crate::det::person_id(st.seed, &format!("born.{}.{m}", mother.0)) < father.min(mother)
         };
-        let Some(day) = (0..64i64).find(|d| first(*d)).map(LocalDay) else {
+        let now = st.now.minute().0;
+        let Some(due) = (now..now + 64).find(|m| first(*m)).map(Instant::at_minute) else {
             continue;
         };
+        let day = LocalDay(0);
         tried += 1;
         let address = |st: &WorldState, p: PersonId| {
             st.people
@@ -1045,9 +1051,8 @@ fn a_child_born_after_the_loss_of_the_home_does_not_move_its_family() {
             new,
             "seed {seed}: the parents stay together"
         );
-        let at = st.now;
-        carry(&mut st, mother, father, at);
-        let ev = births(&mut st, &or, site, at);
+        carry(&mut st, mother, father, due);
+        let ev = births(&mut st, &or, site, due);
         let child = ev
             .iter()
             .find_map(|e| match e {
@@ -1219,7 +1224,17 @@ fn a_birth_reaches_the_body_the_minds_and_the_ledger() {
     );
     // The child is her purse's guest: no money, no goods and no lease of its own.
     let c = st.people.get(child).expect("child");
-    assert!(c.econ.wallet.cash.0 == 0 && c.econ.stock.0.is_empty() && c.econ.home.is_none());
+    assert!(c.econ.wallet.cash.0 == 0 && c.econ.home.is_none() && c.econ.job.is_none());
+    // Nothing but the clothes it is wrapped in, one of each (DECISIONS 166).
+    assert!(
+        c.econ
+            .stock
+            .0
+            .iter()
+            .all(|(g, n)| *n == 1 && crate::clothes::garment(g.as_str()).is_some()),
+        "{:?}",
+        c.econ.stock
+    );
     assert_eq!(
         (c.core.mother, c.core.father, c.core.in_town),
         (Some(mother), Some(father), core(&st, mother).in_town)

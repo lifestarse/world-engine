@@ -436,8 +436,9 @@ fn a_traveller_cannot_go_to_a_place_and_that_is_no_gap() {
             .map(|t| t.to),
         Some(to)
     );
-    // Arrived: the same request works again.
+    // Arrived: the same request works again, from the minute he is there.
     st.whereabouts.settle(arrive);
+    st.now = arrive;
     let (here, _) = run(&mut st, &or, &mut NoExecutor, &go(to), None);
     assert_eq!(
         here.verdict.reason.as_ref().map(|c| c.as_str()),

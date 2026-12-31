@@ -327,8 +327,9 @@ pub(super) fn wspec04_law_steps_come_from_the_society_chain() {
     crate::law::record_offence(&mut st, r).expect("an offence");
     crate::law::take_new(&mut st);
     let case = st.society.cases[1].clone();
-    let area_m2 =
-        we_environ::consts::settlement_area_km2(st.sites.get(site_a()).expect("a").population as f64) * 1.0e6;
+    let area_m2 = we_environ::consts::settlement_area_km2(
+        st.sites.get(site_a()).expect("a").population as f64,
+    ) * 1.0e6;
     let walk_min = 0.5 / (f64::from(guard) / area_m2).sqrt() / 1.4 / 60.0;
     let secs = |m: f64| Span::seconds((we_core::math::round_to(m, 1) * 60.0).round() as i64);
     let after = |k: LawStepKind| {
@@ -368,6 +369,12 @@ pub(super) fn wspec04_law_steps_come_from_the_society_chain() {
             "teller {t:?} learned the report"
         );
     }
+    // The report goes to the guard and the guard comes back: not a minute before that is he held.
+    let comes = case.raw.at + after(LawStepKind::Guard).expect("a way");
+    crate::law::step(&mut st, &or, site_a(), day, comes + Span::minutes(-1));
+    assert!(!st.society.cases[1].held, "the guard is on his way");
+    let at = comes;
+    crate::law::step(&mut st, &or, site_a(), day, at);
     let slug = we_perception::knowledge::PersonRef::actor(ActorId::Person(a)).slug();
     let custody = we_contracts::keys::FactId::new(format!("about.{slug}.custody")).expect("fact");
     assert_eq!(
@@ -687,7 +694,8 @@ pub(super) fn wspec09_the_body_follows_the_weather_within_the_day() {
         crate::daily::DailySystem::Bodies.run(&mut st, &or, site_a(), LocalDay(d), at);
         let s = st.sites.get(site_a()).expect("a");
         let slices =
-            crate::sky::shelter_slices(&or, s.lat, s.lon, len, at - len, at, crate::sky::HEARTH).expect("slices");
+            crate::sky::shelter_slices(&or, s.lat, s.lon, len, at - len, at, crate::sky::HEARTH)
+                .expect("slices");
         let b = st
             .people
             .get(ids[0])
@@ -870,8 +878,9 @@ pub(super) fn wb12_a_jobless_dependent_lives_a_background_economy_off_screen() {
         days.len() >= 9,
         "the dependent lives a background day each day: {days:?}"
     );
+    // It makes up what it was owed at the start by more meals, and then eats as often as its body asks for.
     assert!(
-        days.iter().all(|m| *m == 3),
+        days.iter().all(|m| *m >= 3) && days.iter().skip(4).all(|m| *m == 3),
         "fed from its larder, then the purse: {days:?}"
     );
     assert!(

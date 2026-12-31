@@ -301,8 +301,14 @@ pub fn native_profile<'a>(
 }
 
 /// \[NEW\] Whether the kind of a person eats its food as it grows: without hands nobody ever put a pot on a fire.
-pub fn eats_raw(st: &WorldState, or: &WorldOracles, pid: PersonId) -> bool {
+pub fn never_cooked(st: &WorldState, or: &WorldOracles, pid: PersonId) -> bool {
     matches!(native_profile(st, or, pid), Ok(Some(p)) if hands_of(p) == 0)
+}
+
+/// \[NEW\] Whether a person eats his food as it is: his kind never cooked, or there is nothing to cook with. The table of a
+/// household does the same (`larder::serve`): nobody starves beside a full larder for want of a fire.
+pub fn eats_raw(st: &WorldState, or: &WorldOracles, pid: PersonId) -> bool {
+    never_cooked(st, or, pid) || !crate::larder::can_cook(st, or, pid)
 }
 
 /// Request args as a record: null = nothing named; None = not an object, an unknown key or a value

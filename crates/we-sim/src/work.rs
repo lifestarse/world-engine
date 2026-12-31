@@ -635,6 +635,8 @@ mod tests {
             );
             let clock = st.clock_of(me);
             let day = LocalDay(clock.local(st.now).day.0 + 1);
+            // The hours of a day are set at its midnight, by what is lacking (DECISIONS 152).
+            run(&mut st, &or, clock.day_start(day));
             let shift = st
                 .people
                 .get(me)
@@ -747,8 +749,8 @@ mod tests {
     fn a_prisoner_draws_no_wage_for_the_days_in_custody() {
         let mut or = oracles(true);
         or.cfg.prison_days = 3;
-        // The seconds of work of twelve days that were paid or are owed.
-        let worked = |custody: bool| -> f64 {
+        // The seconds of work that each of ten days added to what he is owed. A day the till pays on adds none.
+        let worked = |custody: bool| -> Vec<f64> {
             let external = ControlKind::External(we_contracts::keys::ControllerId(1));
             let (mut st, me, offend) = offender(&or, external);
             st.set_site_lod(site_a(), Lod::Background).expect("lod");
@@ -769,14 +771,26 @@ mod tests {
             if custody {
                 offend(&mut st, true);
             }
-            run(&mut st, &or, clock.day_start(LocalDay(today + 12)));
+            let mut owed = 0.0;
+            let days = (1..=10).map(|d| {
+                run(&mut st, &or, clock.day_start(LocalDay(today + d)));
+                let job = st.people.get(me).and_then(|p| p.econ.job.as_ref());
+                let now = job.expect("job").owed_s;
+                (now - std::mem::replace(&mut owed, now)).max(0.0)
+            });
+            let days = days.collect();
             assert!(!in_custody(&st, me));
-            let job = |st: &WorldState| st.people.get(me)?.econ.job.clone();
-            job(&st).expect("job").owed_s
+            days
         };
         let (free, held) = (worked(false), worked(true));
-        let day = free / 12.0;
-        assert!(day > 0.0, "{free}");
-        assert!(((free - held) / day - 3.0).abs() < 0.5, "{free}, {held}");
+        assert!(free.iter().all(|s| *s > 0.0), "{free:?}");
+        // The day he was taken on is worked, the three after it are not, and then he works again.
+        let idle: Vec<usize> = (0..10).filter(|d| held[*d] == 0.0).collect();
+        assert_eq!(idle, [1, 2, 3], "{held:?}");
+        let (free, held) = (free.iter().sum::<f64>(), held.iter().sum::<f64>());
+        assert!(
+            ((free - held) / (free / 10.0) - 3.0).abs() < 0.5,
+            "{free}, {held}"
+        );
     }
 }

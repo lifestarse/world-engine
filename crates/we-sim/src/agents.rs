@@ -902,7 +902,14 @@ impl DailyWorld for Daily<'_> {
             minute: lt.minute,
             day_minutes: lt.day_minutes,
             to_wake: None,
-            to_shift_end: None,
+            // From the minute he is there: the road comes first.
+            to_shift_end: self.econ(pid).and_then(|e| e.job.as_ref()?.shift).map(|s| {
+                let there = Instant::at_minute(pm + i64::from(self.lead(pid, pm)));
+                let minute = self.st.clock_of(pid).local(there).minute;
+                let waking = crate::lacks::waking(self.st, self.or, pid, at);
+                let hours = s.to_std(lt.day_minutes);
+                crate::lacks::work_left(&waking, hours, minute, lt.day_minutes)
+            }),
             sleep_min: self.st.people.get(pid).map_or(0, |p| {
                 sleep_len(lt.day_minutes, crate::life::human_age(self.or, &p.core, at))
             }),
@@ -1949,9 +1956,12 @@ mod sleep_tests {
                     })
                     .sum();
                 let hours = slept as f64 / 60.0 / DAYS as f64;
+                // Eight hours are the night of a grown body: a child sleeps longer, the old less.
+                let age = st.people.get(me).expect("me").core.age_years(st.now);
+                let need = we_body::sleep::sleep_need_min(age, 1440.0) / 60.0;
                 assert!(
-                    (6.5..=9.5).contains(&hours),
-                    "seed {seed} {me:?}: {hours} h a day"
+                    (need - 1.5..=need + 1.5).contains(&hours),
+                    "seed {seed} {me:?}, {age} years: {hours} h a day of {need}"
                 );
             }
         }
@@ -2006,9 +2016,12 @@ mod sleep_tests {
                 (720.0..=880.0).contains(&a_day),
                 "{me:?}: {a_day} min a local day"
             );
+            // The last sleep of the day ends when his body wakes in the dark of his place, the other a cycle before.
+            let wake = i64::from(crate::lacks::waking(&st, &or, *me, day(0)).wake) * DAY / 1440;
+            let windows = [wake - 450, wake + 750];
             let near = |m: i64, to: i64| ((m - to + DAY / 2).rem_euclid(DAY) - DAY / 2).abs() <= 60;
             assert!(
-                sleeps.iter().all(|(m, _, before)| [250, 1450]
+                sleeps.iter().all(|(m, _, before)| windows
                     .into_iter()
                     .any(|w| near(*m, w) || near(*before, w))),
                 "{me:?}: {sleeps:?}"
@@ -2158,6 +2171,15 @@ mod wspec06_tests {
         (st, or, me)
     }
 
+    /// Minutes until the next meal of a person: work goes from meal to meal.
+    fn to_meal(st: &WorldState, or: &WorldOracles, me: PersonId) -> i64 {
+        let lt = st.clock_of(me).local(st.now);
+        assert_eq!(lt.day_minutes, 1440);
+        let waking = crate::lacks::waking(st, or, me, st.now);
+        let left = |m: i32| (i64::from(m) - i64::from(lt.minute)).rem_euclid(1440);
+        waking.meals_at().map(left).min().expect("a meal")
+    }
+
     /// What one turn did; all minutes count from the decision.
     #[derive(Debug, PartialEq)]
     struct Turn {
@@ -2234,9 +2256,10 @@ mod wspec06_tests {
     fn wspec06_the_queue_runs_work_at_pm_plus_road() {
         for (road, paid) in [(ROAD, PAID), (0.0, 0)] {
             let (mut st, or, me) = worker(road, 0, HOME);
+            let meal = to_meal(&st, &or, me);
             assert_eq!(
                 take_turn(&mut st, &or, me),
-                turn("work", paid, paid + 240, paid + 240, WORK),
+                turn("work", paid, meal, meal, WORK),
                 "road {road}"
             );
         }
@@ -2249,9 +2272,10 @@ mod wspec06_tests {
     fn wspec06_who_leaves_in_time_starts_with_the_shift() {
         let (mut st, or, me) = worker(ROAD, PAID as u32, HOME);
         let today = st.clock_of(me).local(st.now).day;
+        let meal = to_meal(&st, &or, me);
         assert_eq!(
             take_turn(&mut st, &or, me),
-            turn("work", PAID, PAID + 240, PAID + 240, WORK)
+            turn("work", PAID, meal, meal, WORK)
         );
         let p = st.people.get(me).expect("me");
         let begins = p
@@ -2274,7 +2298,18 @@ mod wspec06_tests {
     fn wspec06_only_a_role_done_elsewhere_waits_for_the_road() {
         // at work already
         let (mut st, or, me) = worker(ROAD, 0, WORK);
-        assert_eq!(take_turn(&mut st, &or, me), turn("work", 0, 240, 240, WORK));
+        let meal = to_meal(&st, &or, me);
+        assert!(meal < 480, "it lies in his hours");
+        assert_eq!(
+            take_turn(&mut st, &or, me),
+            turn("work", 0, meal, meal, WORK)
+        );
+        // His hours end before the meal, and so does his work.
+        let (mut st, or, me) = worker(ROAD, 0, WORK);
+        let lt = st.clock_of(me).local(st.now);
+        let job = st.people.get_mut(me).expect("me").econ.job.as_mut();
+        job.expect("job").shift = Shift::new(lt.minute - 400, lt.minute + 50, lt.day_minutes);
+        assert_eq!(take_turn(&mut st, &or, me), turn("work", 0, 50, 50, WORK));
         // thirst is met on the spot (a slot is at least 30 minutes)
         for stands in [HOME, WORK] {
             let (mut st, or, me) = worker(ROAD, 0, stands);
@@ -2288,7 +2323,7 @@ mod wspec06_tests {
             tire(&mut st, me);
             // What a day asks of a cook of his age, to the whole minute the planner counts in.
             let age = st.people.get(me).expect("me").core.age_years(st.now);
-            let night = we_body::sleep::sleep_need_min(age, 1440.0).floor() as i64;
+            let night = we_body::sleep::sleep_need_min(age, 1440.0).round() as i64;
             assert_eq!(
                 take_turn(&mut st, &or, me),
                 turn("sleep", paid, paid + night, paid + night, HOME)
@@ -2303,6 +2338,10 @@ mod wspec06_tests {
         for (road, paid) in [(ROAD, 18), (0.0, 0)] {
             let (mut st, or, me) = worker(road, 0, HOME);
             let pm = st.now.minute().0;
+            // His hours are over soon after he comes: he does the least there is, whatever the road was.
+            let lt = st.clock_of(me).local(st.now);
+            let job = st.people.get_mut(me).expect("me").econ.job.as_mut();
+            job.expect("job").shift = Shift::new(lt.minute - 400, lt.minute + 20, lt.day_minutes);
             let ids = actors(&st, None);
             let mut plans = BTreeMap::from([(me, st.people.get(me).expect("me").plan.clone())]);
             let mut exec = NoExecutor;
@@ -2317,13 +2356,13 @@ mod wspec06_tests {
                     role: Some(Role::Work),
                     target: None,
                     pm,
-                    minutes: paid + 240
+                    minutes: paid + 30
                 }],
                 "road {road}"
             );
             assert_eq!(
                 plans[&me].busy_until,
-                pm + i64::from(paid) + 240,
+                pm + i64::from(paid) + 30,
                 "road {road}"
             );
         }

@@ -1017,6 +1017,12 @@ pub fn bring_in(
     lay(st, stall, lot.into_iter().collect());
 }
 
+/// \[NEW\] Whether somebody can cook himself a meal: somebody knows how matter takes heat, and there is wood.
+pub(crate) fn can_cook(st: &WorldState, or: &WorldOracles, who: PersonId) -> bool {
+    let meal = st.people.get(who).map_or(0.0, meal_of);
+    or.matter.is_some() && has_fuel(st, of(who), meal)
+}
+
 /// \[NEW\] Whether there is wood to cook so many kcal of a larder with: on the pile or in the store, and where somebody
 /// goes for the little that is missing (`burn_for`), in the woods around. Who is driven from outside goes himself.
 pub(crate) fn has_fuel(st: &WorldState, from: FoodAt, kcal: f64) -> bool {
@@ -1742,7 +1748,7 @@ pub(crate) fn serve(
         let pools = reach(st, me);
         out.extend(age(st, or, me, at, false));
         // A kind that never cooked eats what grows as it grows.
-        let raw = crate::action::eats_raw(st, or, eater);
+        let raw = crate::action::never_cooked(st, or, eater);
         let fine = |l: &Lot| (raw || served_cold(l)) && good(l);
         let mut cooks = !raw;
         for bought in [false, true] {

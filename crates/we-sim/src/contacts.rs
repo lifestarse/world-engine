@@ -307,6 +307,12 @@ fn planned_talks(
                 )),
                 ..VerbArgs::default()
             }
+        } else if let (Role::Work, Some(hours)) = (role, view.shift_std) {
+            let left = crate::lacks::work_left(&view.waking, hours, minute, view.day_minutes);
+            VerbArgs {
+                minutes: Some(left.clamp(30, 720)),
+                ..VerbArgs::default()
+            }
         } else {
             VerbArgs::default()
         };
