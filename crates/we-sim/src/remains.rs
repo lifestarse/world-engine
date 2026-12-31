@@ -123,11 +123,14 @@ pub(crate) fn lay_down(
             None,
         ),
         None => {
-            st.strays.push(Stray {
-                site,
-                road_to,
-                lump,
-            });
+            lie_astray(
+                st,
+                Stray {
+                    site,
+                    road_to,
+                    lump,
+                },
+            );
             None
         }
     };
@@ -166,11 +169,14 @@ pub fn lay_animal(st: &mut WorldState, b: BeastDead, spot: Spot) -> Option<ItemI
     match spot {
         Spot::At(at) => put(st, lump, (ItemKind::Food, CARCASS, size), at, b.owner),
         Spot::Site(site) => {
-            st.strays.push(Stray {
-                site,
-                road_to: None,
-                lump,
-            });
+            lie_astray(
+                st,
+                Stray {
+                    site,
+                    road_to: None,
+                    lump,
+                },
+            );
             None
         }
     }
@@ -206,6 +212,20 @@ fn size_of(l: &Lump) -> ItemSize {
     let s = &l.shape;
     let long = l.kg() / 1000.0 / (s.size_m * s.thick_m);
     ItemSize::of_largest_m(long.max(s.size_m)).unwrap_or(ItemSize::Huge)
+}
+
+/// Remains at no known place, in the order of the deaths (then of the settlements and the dead): a fold comes to the deaths
+/// of two settlements in the order of their midnights, the slices of an advance in that of the deaths.
+fn lie_astray(st: &mut WorldState, s: Stray) {
+    let key = |s: &Stray| {
+        (
+            s.lump.born,
+            s.site,
+            s.lump.was.as_ref().and_then(|w| w.person),
+        )
+    };
+    let at = st.strays.partition_point(|x| key(x) <= key(&s));
+    st.strays.insert(at, s);
 }
 
 fn stray_of(st: &WorldState, who: PersonId) -> Option<usize> {

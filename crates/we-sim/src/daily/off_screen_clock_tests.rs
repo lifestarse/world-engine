@@ -208,9 +208,10 @@ fn a_child_born_in_a_skip_acts_from_the_present_on() {
         );
         let p = quiet.people.get(child).expect("child");
         assert!(p.core.alive && p.core.born < back, "seed {seed}");
+        // A small child has no turns of its own: its clock goes with the world's (`pass_unwatched`).
         assert_eq!(
             p.plan.busy_until,
-            back.minute().0,
+            quiet.now.minute().0,
             "seed {seed}: the clock of the child"
         );
         assert_eq!(
@@ -222,7 +223,7 @@ fn a_child_born_in_a_skip_acts_from_the_present_on() {
             quiet
                 .agenda
                 .iter()
-                .any(|w| (w.0, w.1, w.2) == (back, crate::state::PHASE_WAKE, child.0)),
+                .any(|w| (w.0, w.1, w.2) == (quiet.now, crate::state::PHASE_WAKE, child.0)),
             "seed {seed}: it wakes at the clock"
         );
 

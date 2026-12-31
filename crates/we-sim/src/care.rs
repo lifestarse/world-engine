@@ -306,9 +306,7 @@ pub fn rouse(
     let Some(b) = p.body.as_mut().filter(|b| b.vit.conscious()) else {
         return false;
     };
-    // Never before the clock of the world: a missed day is settled later, and its hours are over.
-    let now = at.max(clock).minute().0;
-    if !b.asleep() && p.ext.woke <= now {
+    if !b.asleep() && p.ext.woke <= at.max(clock).max(p.ext.acts_from).minute().0 {
         return true;
     }
     // The event of the body is his own waking: nobody is told of it here.
@@ -318,10 +316,7 @@ pub fn rouse(
         &or.body,
         &mut Vec::new(),
     );
-    let old = p.plan.busy_until;
-    p.plan.busy_until = old.min(now);
-    p.ext.woke = p.ext.woke.min(now);
-    st.schedule_wake(who, Some(old));
+    st.free_from(who, at);
     true
 }
 

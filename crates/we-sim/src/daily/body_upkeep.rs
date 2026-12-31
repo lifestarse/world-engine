@@ -178,9 +178,9 @@ pub(super) fn statistical_days(
     None
 }
 
-/// Ages the living persons of a site in a fold to `at`, or to the death that comes first \[NEW\]
-/// (life:WB-07). It runs before the deaths up to `at` are settled: whoever dies inside the fold leaves a body
-/// of the age of the death, not of the age before the fold.
+/// Ages the living persons of a Statistical site to `at`, or to the death that comes first \[NEW\]
+/// (life:WB-07). It runs before the deaths up to `at` are settled: whoever dies by then leaves a body
+/// of the age of the death.
 pub(super) fn age_folded(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -194,6 +194,14 @@ pub(super) fn age_folded(
         .into_iter()
         .filter_map(|about| st.gap(BODY_AGE_GAP, about).map(|e| (at, e)))
         .collect()
+}
+
+/// \[NEW\] Who dies of age at `at` leaves a body of that age, wherever the death is settled. A body that refuses its age is
+/// told of at the midnights.
+pub(crate) fn age_to_the_end(st: &mut WorldState, or: &WorldOracles, who: PersonId, at: Instant) {
+    if let Some(p) = st.people.get_mut(who) {
+        let _ = age_body(p, or, at);
+    }
 }
 
 /// \[NEW\] Meals a person sits down to in a local day of `day_min` minutes: as many as bring, each until he is sated, what
@@ -804,7 +812,7 @@ fn side_by_side<T: Send>(
 }
 
 /// \[NEW\] The wood the homes of a site burn on a day nobody lives in his body, by the mean air of the day.
-fn warm_folded(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant) {
+fn warm_unlived(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant) {
     let Some(s) = st.sites.get(site) else { return };
     let (lat, lon, len) = (s.lat, s.lon, s.local_day.len);
     if let Some(row) = crate::sky::mean_slice(or, lat, lon, len, at) {
@@ -813,10 +821,10 @@ fn warm_folded(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant
 }
 
 /// The bodies of a site up to `at`. First people fall ill, by contact and by the season (`illness::take_ill`), on a
-/// folded day as on any other. On a folded day only the hurt, the ill and the hungry live the day in their bodies:
-/// a hazard of the fold wounds people, and without the days between them the wounds of years would all be
-/// fresh at its end, as an illness from before it would still be at the same day of its course. The healthy
-/// skip the day (`rest_bodies`), and the creatures wait. In a `Course` nobody falls ill anew.
+/// folded day as on any other. In a `Course`, the day of a Statistical site, nobody falls ill anew and only the hurt, the ill
+/// and the hungry live the day in their bodies: without the days between them the wounds of years would all be fresh at the
+/// end, as an illness from before it would still be at the same day of its course. The healthy skip that day
+/// (`rest_bodies`), and the creatures wait.
 pub(super) fn bodies(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -825,10 +833,10 @@ pub(super) fn bodies(
     mode: DayMode,
     out: &mut Vec<SimEvent>,
 ) {
-    let folded = matches!(mode, DayMode::Folded | DayMode::Course);
+    let course = mode == DayMode::Course;
     give_back_all(st, site, at);
-    if mode != DayMode::Course {
-        crate::illness::take_ill(st, or, site, at, folded, out);
+    if !course {
+        crate::illness::take_ill(st, or, site, at, out);
     }
     // Before the bodies live on: her day after the birth is one of its wound. Where the clock went through the day they
     // are lived already.
@@ -838,14 +846,14 @@ pub(super) fn bodies(
         out.extend(rows.into_iter().map(|(_, e)| e));
     }
     let lives = |p: &Person| lives_day(p, or) || p.ext.off.missed > 0;
-    if folded {
+    if course {
         rest_bodies(st, site, at, |p| !lives(p));
         if !st
             .people
             .living()
             .any(|(_, p)| p.core.alive && p.is_at(site) && lives(p))
         {
-            warm_folded(st, or, site, at);
+            warm_unlived(st, or, site, at);
             return;
         }
     }
@@ -879,7 +887,7 @@ pub(super) fn bodies(
     let residents: BTreeSet<PersonId> = (here.iter().copied())
         .filter(|pid| {
             let p = st.people.get(*pid);
-            p.is_some_and(|p| p.scene_held.is_none() && !(folded && !lives(p)))
+            p.is_some_and(|p| p.scene_held.is_none() && !(course && !lives(p)))
         })
         .collect();
     let lie: BTreeMap<PersonId, Dwelling> = residents
@@ -951,7 +959,7 @@ pub(super) fn bodies(
     for (pid, before) in hands {
         out.extend(crate::gear::let_go_of_lost(st, or, pid, before, at));
     }
-    if !folded {
+    if !course {
         // Before the deaths: what follows a death in the rows has its instant.
         creatures(st, or, site, at, &d.ctx, out);
     }
@@ -965,10 +973,11 @@ pub(super) fn bodies(
     }
     out.extend(apply_deaths_at(st, or, &deaths).into_iter().map(|(_, e)| e));
     healers_treat_day(st, or, site, at, out);
-    if folded {
+    if course {
         return;
     }
-    out.extend(settle_deaths(st, or, at));
+    // Of this site alone: in a fold the others are not at `at` yet, and their dead would keep the clock of the day before.
+    out.extend(settle_deaths_at(st, or, site, at));
 }
 
 /// Most patients one healer treats in one local day [unverified] (bounded work of a shift).

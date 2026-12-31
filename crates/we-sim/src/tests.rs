@@ -189,8 +189,9 @@ fn catalogue_and_pipeline_are_well_formed() {
             .expect("in pipeline")
     };
     assert!(pos(DailySystem::Bodies) < pos(DailySystem::Hazards));
-    // The meals of the day are bought before the body of the day is settled.
-    assert!(pos(DailySystem::Economy) < pos(DailySystem::Bodies));
+    // The meals of the day are on the table before its bodies live it, and the dead neither work nor shop after it.
+    assert!(pos(DailySystem::Table) < pos(DailySystem::Bodies));
+    assert!(pos(DailySystem::Bodies) < pos(DailySystem::Economy));
     assert!(pos(DailySystem::PolityRefresh) < pos(DailySystem::Enlistment));
     assert!(pos(DailySystem::Attendance) < pos(DailySystem::Law));
     for c in [
@@ -494,7 +495,7 @@ fn diff(a: &serde_json::Value, b: &serde_json::Value, path: String, out: &mut Ve
     }
 }
 
-fn state_diff(a: &WorldState, b: &WorldState) -> Vec<String> {
+pub(crate) fn state_diff(a: &WorldState, b: &WorldState) -> Vec<String> {
     let j = |s: &WorldState| {
         serde_json::from_slice::<serde_json::Value>(&s.snapshot().expect("snapshot")).expect("json")
     };

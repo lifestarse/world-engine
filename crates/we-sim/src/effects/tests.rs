@@ -778,7 +778,7 @@ fn a_foul_well() {
                 (site.tech, site.sick.beasts) = (tech, beasts);
                 let at = site.clock(st.epoch).local(st.now).day;
                 let at = st.site(s).expect("site").clock(st.epoch).day_start(at);
-                crate::illness::take_ill(&mut st, &or, s, at, false, &mut Vec::new());
+                crate::illness::take_ill(&mut st, &or, s, at, &mut Vec::new());
             }
             let at = st.now;
             for who in ids {

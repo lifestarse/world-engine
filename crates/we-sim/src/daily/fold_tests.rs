@@ -451,7 +451,7 @@ fn folded_days_are_simulated_days(len: Span) {
     assert_eq!(short.ties, long.ties);
 }
 
-/// Who is hurt lives the folded days in the body and heals; the healthy skip them.
+/// Everybody lives the folded days in the body: the hurt heals.
 #[test]
 fn a_wound_heals_in_a_fold() {
     let mut or = oracles(true);
@@ -500,7 +500,10 @@ fn a_wound_heals_in_a_fold() {
         clock(&st, hurt).since(hurt0) >= Span::std_days(1),
         "the hurt body lived the days"
     );
-    assert_eq!(clock(&st, well), well0, "the healthy body did not");
+    assert!(
+        clock(&st, well).since(well0) >= Span::std_days(1),
+        "and so did the healthy one: a folded day is a day"
+    );
     assert_eq!(
         st.people.get(well).expect("p").cursor,
         st.sites.get(site_a()).expect("a").daily_done
@@ -728,9 +731,12 @@ fn a_split_far_skip_has_the_same_wounds_and_illnesses() {
                 _ => None,
             })
         };
-        assert_eq!([0, 3, 5, 7].map(cause), [Some("lifespan"); 4], "{case}");
+        // Those of the table of lives (`life::cause_at`); a wound is none of them.
+        let natural = |c: Option<&str>| matches!(c, Some("illness" | "old_age"));
+        let of = [0, 3, 5, 7].map(cause);
+        assert!(of.iter().all(|c| natural(*c)), "{case}: {of:?}");
         assert!(
-            cause(1).is_some_and(|c| c != "lifespan"),
+            cause(1).is_some() && !natural(cause(1)),
             "{case}: {:?}",
             cause(1)
         );
@@ -1193,11 +1199,12 @@ fn a_sentence_ends_inside_a_fold() {
             );
             (case.held, case.held_day) = (true, Some(today));
             (case.sentence, case.release_day) =
-                (Some(Sentence::Prison), Some(LocalDay(today.0 + 31)));
+                (Some(Sentence::Prison), Some(LocalDay(today.0 + 11)));
             st.society.cases.push(case);
             st.society.captives.insert(me, law_custody(me, now));
         }
-        go(&mut st, &or, &[60 * 1440]);
+        // What a hirer owes stops at the work of a month (`wares::shift_done`): fewer days than that.
+        go(&mut st, &or, &[20 * 1440]);
         (
             crate::law::in_custody(&st, me),
             st.society.captives.get(&me).and_then(|c| c.until),
@@ -1213,13 +1220,13 @@ fn a_sentence_ends_inside_a_fold() {
         );
         let start = world(44, &oracles(true)).0;
         let clock = start.sites.get(site_a()).expect("a").clock(start.epoch);
-        let release = clock.day_start(LocalDay(clock.local(start.now).day.0 + 31));
+        let release = clock.day_start(LocalDay(clock.local(start.now).day.0 + 11));
         assert_eq!(
             until,
             Some(release),
             "{max_catchup_days}: on the day of his release"
         );
-        // Thirty-one days of sixty.
+        // Eleven days of twenty.
         let part = worked / free;
         assert!(
             (0.4..0.6).contains(&part),
@@ -1518,7 +1525,7 @@ fn the_split_of_a_skip_does_not_move_a_birth() {
                 )
             })
             .collect();
-        (rows, st.fingerprint().expect("fp"))
+        (rows, st)
     };
     let one = run(whole);
     assert!(
@@ -1528,7 +1535,8 @@ fn the_split_of_a_skip_does_not_move_a_birth() {
     for step in [200 * 1440, 7 * 1440 + 77] {
         let cut = run(step);
         assert_eq!(one.0, cut.0, "steps of {step} minutes");
-        assert_eq!(one.1, cut.1, "steps of {step} minutes");
+        let off = crate::tests::state_diff(&one.1, &cut.1);
+        assert_eq!(off, Vec::<String>::new(), "steps of {step} minutes");
     }
 }
 
@@ -1784,7 +1792,8 @@ fn a_day_cut_at_eight_in_the_evening_has_no_second_supper() {
         p.ext.last_meal = eve.minute().0 - 60;
         p.ext.off.settle(midnight.minute().0);
     }
-    crate::larder::stock(&mut st, larder, &[("portion", 4.0)]);
+    // More than he can lack.
+    crate::larder::stock(&mut st, larder, &[("portion", 8.0)]);
     let food = crate::larder::kcal_in(&st, me);
     let cash = st.people.get(me).expect("p").econ.wallet.cash;
     st.set_control(me, ControlKind::Npc).expect("control");
@@ -1814,10 +1823,15 @@ fn a_day_cut_at_eight_in_the_evening_has_no_second_supper() {
     )
     .expect("a day");
     let eaten = food - crate::larder::kcal_in(&st, me);
-    let meal = crate::larder::meal_of(st.people.get(me).expect("p"));
+    let p = st.people.get(me).expect("p");
+    let meal = crate::larder::meal_of(p);
+    // He has stood a day in the cold without a bite, so he eats more than on a common day: what he owes, and no meal
+    // beyond it.
+    let r = &p.body.as_ref().expect("body").needs.reserves;
+    let over = r.store_kcal + r.gut_kcal;
     assert!(
-        eaten > 2.0 * meal && eaten < 4.0 * meal,
-        "the next day has its three meals of {meal} kcal: {eaten}"
+        eaten > 2.0 * meal && over.abs() < 0.5 * meal,
+        "{eaten} kcal in meals of {meal}: {over} more than he needs"
     );
 }
 

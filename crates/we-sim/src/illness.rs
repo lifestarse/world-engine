@@ -210,14 +210,13 @@ pub fn name_of(id: IllnessId, p: &BodyParams) -> String {
 
 /// One local day of the germs at a site, that which ends at `at`. The nameless live it as a crowd (`contagion::day`); each
 /// followed resident meets the ill he was with, by the time they were together, the nameless ill, the strangers and the
-/// beasts, and rolls once a germ. On a folded day nobody lives in his body he drinks of the well here. It runs before the
-/// bodies live the day, so a course starts with the day.
+/// beasts, and rolls once a germ. The water of the well he drinks in his body's ration (`daily::drink_ration`). It runs
+/// before the bodies live the day, so a course starts with the day.
 pub(crate) fn take_ill(
     st: &mut WorldState,
     or: &WorldOracles,
     site: SiteId,
     at: Instant,
-    folded: bool,
     out: &mut Vec<SimEvent>,
 ) {
     let Some(s) = st.sites.get(site) else { return };
@@ -261,7 +260,6 @@ pub(crate) fn take_ill(
         let Some(p) = st.people.get_mut(pid) else {
             continue;
         };
-        let held = p.scene_held.is_some();
         let born = p.core.born;
         let Some(b) = p.body.as_mut().filter(|b| b.vit.alive) else {
             continue;
@@ -287,10 +285,6 @@ pub(crate) fn take_ill(
             if b.expose_on(id, all, day.0, f64::from(day_min), &or.body) {
                 caught.push(id);
             }
-        }
-        // Who lives the day in his body drinks this water in his ration.
-        if let Some(d) = foul.filter(|_| folded && !held && !b.course_open(&or.body)) {
-            caught.extend(b.expose_water(d, f64::from(day_min), &or.body));
         }
         out.extend(caught.into_iter().map(|id| SimEvent::FellIll {
             who: pid,
@@ -674,7 +668,6 @@ mod tests {
                 &or,
                 site_a(),
                 t.saturating_add(Span::std_days(1)),
-                false,
                 &mut out,
             );
             assert!(out.iter().any(|e| matches!(e, SimEvent::FellIll { who, illness } if *who == mate && illness == COLD)), "{carrier_held}: {out:?}");
@@ -694,18 +687,18 @@ mod tests {
         let (mut out, at) = (Vec::new(), clock.day_start(LocalDay(day.0 + 1)));
         assert_eq!(water_fouled(&st, site_b(), at), None);
         let mut clean = st.clone();
-        take_ill(&mut st, &or, site_b(), at, true, &mut out);
+        take_ill(&mut st, &or, site_b(), at, &mut out);
         for h in 0..24 {
             let t = at.saturating_add(Span::hours(h));
             assert_eq!(water_fouled(&st, site_b(), t), Some(day.0 + 1));
         }
         clean.sites.get_mut(site_b()).expect("site b").tech = TechTier::Modern;
-        take_ill(&mut clean, &or, site_b(), at, true, &mut out);
+        take_ill(&mut clean, &or, site_b(), at, &mut out);
         assert_eq!(water_fouled(&clean, site_b(), at), None, "treated water");
         // No weather, no season: a gap, not a guess.
         or.weather = None;
         let (mut out, next) = (Vec::new(), at.saturating_add(Span::std_days(1)));
-        take_ill(&mut clean, &or, site_b(), next, true, &mut out);
+        take_ill(&mut clean, &or, site_b(), next, &mut out);
         assert!(
             matches!(&out[..], [SimEvent::Gap { code }] if code.starts_with("sim.illness.no_weather")),
             "{out:?}"

@@ -155,7 +155,9 @@ fn wb07_folded_days_age_the_body() {
     let (cm0, held_age) = (body(&st, child).profile.cm, body(&st, held).profile.age);
     let to = st.now.saturating_add(Span::minutes(DAY * 100));
     assert!(!fold_timed(&mut st, &or, to).is_empty());
-    assert_body_age(&st, child, to);
+    // Bodies age at midnights, in a fold as in the days that are lived.
+    assert!(last_boundary(&st) <= to);
+    assert_body_age(&st, child, last_boundary(&st));
     assert!(body(&st, child).profile.cm > cm0);
     assert_eq!(
         body(&st, held).profile.age,
@@ -176,7 +178,7 @@ fn wb07_folded_days_age_the_body() {
 
     // The fold inside an advance. With no catch-up days the fold reaches the end of the call, so no
     // daily tick runs after it: a later tick would set the same absolute age and hide a fold that
-    // aged nobody. The end is past the last boundary, an age only the fold sets.
+    // aged nobody. The end is past the last boundary, and the hours after it are the next midnight's.
     let (mut st, ids) = quiet_world(64, &or);
     let (until, cm0) = (
         st.now.saturating_add(Span::minutes(DAY * 60 + 300)),
@@ -186,7 +188,7 @@ fn wb07_folded_days_age_the_body() {
     assert!(ev.iter().any(|e| matches!(e, SimEvent::Rollup { .. })));
     assert_eq!(st.now, until);
     assert!(last_boundary(&st) < until, "the end is inside a day");
-    assert_body_age(&st, ids[4], until);
+    assert_body_age(&st, ids[4], last_boundary(&st));
     assert!(body(&st, ids[4]).profile.cm > cm0);
 }
 

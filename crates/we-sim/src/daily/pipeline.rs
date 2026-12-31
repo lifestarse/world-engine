@@ -135,25 +135,6 @@ impl DailySystem {
         }
     }
 
-    /// The systems of a folded day \[NEW\] (`folded_day`). Knowledge, languages and gear catch up by themselves on the
-    /// first day after the fold; arrivals and attendance need somebody who acted.
-    pub(super) fn in_fold(self) -> bool {
-        matches!(
-            self,
-            DailySystem::Table
-                | DailySystem::Bodies
-                | DailySystem::Economy
-                | DailySystem::TiesDecay
-                | DailySystem::Hazards
-                | DailySystem::Obligations
-                | DailySystem::PolityRefresh
-                | DailySystem::Enlistment
-                | DailySystem::Law
-                | DailySystem::Vital
-                | DailySystem::Weather
-        )
-    }
-
     pub(super) fn run_as(
         self,
         st: &mut WorldState,
@@ -254,10 +235,6 @@ impl DailySystem {
             }
             DailySystem::Economy => {
                 economy(st, or, site, day, at, mode, &mut out);
-                // A folded day has no attendance to wait for.
-                if mode == DayMode::Folded {
-                    crate::lacks::set_day(st, or, site, day);
-                }
             }
             DailySystem::Languages => {
                 crate::learning::day(st, or, site, at);
@@ -371,26 +348,56 @@ pub(super) fn settle_days(
         } else {
             DayMode::OffScreen
         };
-        let lived = mode == DayMode::Watched;
-        // What is left of the ended day: nothing when the clock went through it, all of it on a missed one.
-        out.extend(
-            crate::hazards::draw_day(st, or, site, LocalDay(day.0 - 1), t)
-                .into_iter()
-                .map(|e| (t, e)),
-        );
-        out.extend(crate::hazards::strike_due(st, or, site, t, lived));
-        for sys in DAILY_PIPELINE {
-            let ev = sys.run_as(st, or, site, day, t, mode);
-            out.extend(sys.rows_at(ev, t));
-        }
-        if let Some(s) = st.sites.get_mut(site) {
-            s.daily_done = t;
-        }
-        // The hazards of minute 0 of the new day.
-        out.extend(crate::hazards::strike_due(st, or, site, t, lived));
-        settle_hours(st, site, t);
+        out.extend(settle_day(st, or, site, day, t, mode, None));
     }
     out.sort_by_key(|(t, _)| *t);
+    out
+}
+
+/// \[NEW\] The local day of a simulated site that ends at the midnight `at`, which starts `day`: the one way it is settled, in a
+/// slice, as a missed day and in a fold. For a fold `folded` sums the net cash the table and the economy moved to the
+/// residents, and the daily reports of the economy (background days, skill gains) and of the talks (tie changes) are no
+/// rows of the log: the state has their results.
+pub(super) fn settle_day(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    day: LocalDay,
+    at: Instant,
+    mode: DayMode,
+    mut folded: Option<&mut i64>,
+) -> Vec<(Instant, SimEvent)> {
+    let lived = mode == DayMode::Watched;
+    // What is left of the ended day: nothing when the clock went through it, all of it on a missed one.
+    let mut out: Vec<(Instant, SimEvent)> =
+        crate::hazards::draw_day(st, or, site, LocalDay(day.0 - 1), at)
+            .into_iter()
+            .map(|e| (at, e))
+            .collect();
+    // Before the bodies live the day: a wound of its morning is in it.
+    out.extend(crate::hazards::strike_due(st, or, site, at, lived));
+    if folded.is_some() {
+        out.extend(settle_off_screen(st, or, site, at));
+    }
+    for sys in DAILY_PIPELINE {
+        let cash = folded.as_ref().map(|_| resident_cash(st, site));
+        let mut ev = sys.run_as(st, or, site, day, at, mode);
+        if let (Some(net), Some(cash)) = (folded.as_deref_mut(), cash) {
+            if matches!(sys, DailySystem::Table | DailySystem::Economy) {
+                *net = net.saturating_add(resident_cash(st, site).saturating_sub(cash));
+                ev.retain(|e| !matches!(e, SimEvent::Background { .. } | SimEvent::Mind(_)));
+            } else if matches!(sys, DailySystem::TiesDecay) {
+                ev.retain(|e| !matches!(e, SimEvent::Mind(_)));
+            }
+        }
+        out.extend(sys.rows_at(ev, at));
+    }
+    if let Some(s) = st.sites.get_mut(site) {
+        s.daily_done = at;
+    }
+    // The hazards of minute 0 of the new day.
+    out.extend(crate::hazards::strike_due(st, or, site, at, lived));
+    settle_hours(st, site, at);
     out
 }
 
@@ -551,27 +558,20 @@ fn host(st: &WorldState, p: &Person, pid: PersonId, m: i64) -> Host {
 }
 
 /// \[NEW\] The energy one of `meals` meals of the hours from his body cursor to `to` should bring a person, at most a full
-/// stomach (`Reserves::full_kcal`). `rested`: his body jumps over these hours as it is (`rest_one`), so he
-/// eats what it spends, no more and no less.
+/// stomach (`Reserves::full_kcal`).
 pub(super) fn meal_kcal(
     p: &Person,
     cfg: &crate::oracles::SimConfig,
     to: Instant,
     meals: u32,
-    rested: bool,
 ) -> f64 {
     // Whose body could not be built (its gap is on record) eats whole meals.
     let Some(b) = p.body.as_ref() else {
         return crate::larder::meal_of(p);
     };
     let minutes = (to.since(p.cursor).as_seconds_f64() / 60.0).max(0.0);
-    let want = if rested {
-        let besides = b.besides_kcal_day(minutes);
-        b.needs.reserves.spend_kcal(minutes, 1.0, besides)
-    } else {
-        let met = mean_met(p.ext.met_min, p.ext.met_cover_min, minutes);
-        want_kcal(b, cfg, minutes, met)
-    };
+    let met = mean_met(p.ext.met_min, p.ext.met_cover_min, minutes);
+    let want = want_kcal(b, cfg, minutes, met);
     (want / f64::from(meals.max(1))).min(b.needs.reserves.full_kcal())
 }
 
@@ -856,8 +856,7 @@ pub(super) fn sit_down(
         return out;
     }
     let gone = p.ext.off.within(from, end);
-    let rested = mode == DayMode::Folded && !lives_day(p, or);
-    let each = meal_kcal(p, &or.cfg, to, meals, rested);
+    let each = meal_kcal(p, &or.cfg, to, meals);
     // Who owes his body much would fill his stomach every time; what sates him on a common day is a meal had.
     let sated = (p.body.as_ref()).map_or(each, |b| b.needs.reserves.sated_kcal());
     // A child at the breast drinks first; the table gives what its mother's milk lacks.

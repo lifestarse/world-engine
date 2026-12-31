@@ -87,11 +87,21 @@ fn a_child_folded_past_the_end_of_growth_does_not_depend_on_the_split() {
     fold_to(&mut one, born.saturating_add(years(24)));
     let (mut two, _, _) = start();
     fold_to(&mut two, born.saturating_add(years(20)));
+    // Bodies age at midnights: the skip that ends on the birthday leaves the day it falls in to the next one, and two days
+    // later the growth is over.
+    let day = 1.0 / (MINUTES_PER_YEAR as f64 / 1440.0);
+    let age = body(&two, child).profile.age;
+    assert!(20.0 - day < age && age <= 20.0, "{age}");
+    fold_to(
+        &mut two,
+        born.saturating_add(years(20))
+            .saturating_add(Span::std_days(3)),
+    );
     let grown = body(&two, child).clone();
-    assert_eq!(grown.profile.age, 20.0);
     fold_to(&mut two, born.saturating_add(years(24)));
     let (a, b) = (body(&one, child), body(&two, child));
-    assert_eq!((a.profile.age, b.profile.age), (24.0, 24.0));
+    assert_eq!(a.profile.age, b.profile.age);
+    assert!(24.0 - day < a.profile.age && a.profile.age <= 24.0);
     let (ra, rb, rg) = (&a.needs.reserves, &b.needs.reserves, &grown.needs.reserves);
     for (what, one, two, at_20) in [
         ("cm", a.profile.cm, b.profile.cm, grown.profile.cm),
@@ -283,6 +293,10 @@ fn the_statistical_tier_does_not_depend_on_how_an_advance_is_cut() {
         if active {
             st.set_site_lod(crate::tests::site_a(), Lod::Active)
                 .expect("lod");
+        }
+        // Nobody goes hungry at the site that is lived: the test is about age.
+        for (_, p) in st.people.iter_mut() {
+            p.econ.wallet.cash = we_core::units::Money(1_000_000_000);
         }
         let start = st.now;
         let unfit = ids[5];

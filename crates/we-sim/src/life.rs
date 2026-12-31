@@ -624,6 +624,10 @@ fn settle_due(
         .filter(|(_, p)| p.core.alive && p.core.dies <= at && here(p.core.site) && !p.on_road())
         .map(|(id, p)| (id, cause_of_span(st, or, id), p.core.dies))
         .collect();
+    for (who, _, died) in &due {
+        crate::daily::age_to_the_end(st, or, *who, *died);
+        crate::daily::eat_to_the_end(st, *who, *died);
+    }
     apply_deaths_at(st, or, &due)
         .into_iter()
         .map(|(_, e)| e)

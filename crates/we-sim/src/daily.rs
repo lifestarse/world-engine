@@ -52,10 +52,8 @@ enum DayMode {
     Watched,
     /// Nobody acted (the site is out of focus, or was when the day passed): the closed forms of the day.
     OffScreen,
-    /// Part of a fold: `OffScreen`, and only the systems of `DailySystem::in_fold` run.
-    Folded,
-    /// Only the courses already open in the bodies go on (the steps of a Statistical site): nobody falls ill anew.
-    /// Only `bodies` ever gets it.
+    /// Only the courses already open in the bodies go on (the steps of a Statistical site): nobody falls ill anew, and the
+    /// healthy skip the day. Only `bodies` ever gets it.
     Course,
 }
 
@@ -737,6 +735,17 @@ fn unbooked_kcal(p: &Person, at: Instant) -> f64 {
     (spent - f64::from(p.ext.off.kcal)).max(0.0)
 }
 
+/// \[NEW\] Who dies of age in a Statistical site ate up to his death at `at`, out of the fields of the country: it is
+/// booked wherever the death is settled, at the end of a slice as at a midnight of a fold.
+pub(crate) fn eat_to_the_end(st: &mut WorldState, who: PersonId, at: Instant) {
+    let Some(p) = st.people.get(who) else { return };
+    let site = p.core.site;
+    if is_statistical(st, site) {
+        let kcal = unbooked_kcal(p, at);
+        st.at_moment(at, |st| crate::larder::off_fields(st, site, kcal, at));
+    }
+}
+
 /// \[NEW\] `rest_one` for a person of the world. The body stays as it was because it ate what it spent: where no household
 /// keeps a table (a Statistical site) that food comes out of the fields of the country, and here it is booked.
 pub(crate) fn rest_person(st: &mut WorldState, who: PersonId, at: Instant) {
@@ -919,10 +928,7 @@ fn unwell_day(
             let due = meals_due(p, day_min);
             let miss = ((p.ext.off.short + days_left / 2) / days_left).min(due);
             p.ext.off.short -= miss;
-            wants.push((
-                pid,
-                meal_kcal(p, &or.cfg, at, due, false) * f64::from(due - miss),
-            ));
+            wants.push((pid, meal_kcal(p, &or.cfg, at, due) * f64::from(due - miss)));
         }
     }
     let milk: Vec<we_body::book::Meal> = wants

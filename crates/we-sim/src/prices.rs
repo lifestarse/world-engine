@@ -479,7 +479,13 @@ mod tests {
             drought(&mut st, 10.0794);
             let prices = site_prices(&st, &or, site_a(), st.now).expect("prices");
             let cost = food_price(&spec, 3000, prices).expect("price").0;
-            assert!(cost > 4 * food_price(&spec, 3000, normal).expect("price").0);
+            // Food is dearer by what the lack of grain makes it, less than grain itself: the other food is there as ever.
+            let (_, dearer) = food_there(&or, 10.0794).expect("a harvest");
+            let usual = food_price(&spec, 3000, normal).expect("price").0 as f64;
+            assert!(
+                dearer > 2.0 && (cost as f64 - dearer * usual).abs() <= dearer + 1.0,
+                "{cost} for {usual}, {dearer} times as dear"
+            );
             let coins = if bought { cost } else { cost - 1 };
             purse(&mut st, me, coins);
             crate::larder::stock(&mut st, FoodAt::Market(site_a()), &[("groceries", 30.0)]);
@@ -512,13 +518,18 @@ mod tests {
     #[test]
     fn a_drought_is_paid_off_screen_and_the_poor_go_hungry() {
         let or = oracles(false);
-        let mut spent = Vec::new();
+        // What he lays in costs is known from the first of them. The poor has half of it: that feeds him on the cheapest
+        // food (`larder::basket`), and in the drought not even on that. In a scarce year nobody lays in for days ahead, so
+        // it is the price of a kcal that is compared.
+        let mut dear: Vec<f64> = Vec::new();
+        let mut spent: Vec<i64> = Vec::new();
         for (shock, coins, fed) in [
-            (None, 100, true),
-            (Some(10.0794), 100, false),
-            (None, 10_000, true),
-            (Some(10.0794), 10_000, true),
+            (None, Some(10_000), true),
+            (Some(10.0794), Some(10_000), true),
+            (None, None, true),
+            (Some(10.0794), None, false),
         ] {
+            let coins = coins.unwrap_or_else(|| spent[0] / 2);
             let (mut st, me) = alone(&or, coins);
             st.sites.get_mut(site_a()).expect("site").lod = Lod::Background;
             if let Some(f) = shock {
@@ -529,8 +540,14 @@ mod tests {
             assert_eq!(had.len(), 1);
             assert_eq!(had[0] >= 3, fed, "{shock:?} {coins}: {had:?}");
             spent.push(coins - cash(&st, me));
+            let p = st.people.get(me).expect("me");
+            let bought = p.econ.larder.kcal(false) + f64::from(p.ext.off.kcal);
+            dear.push((coins - cash(&st, me)) as f64 / bought);
         }
-        assert!(spent[3] > 2 * spent[2], "the drought is paid: {spent:?}");
+        assert!(
+            dear[0] > 0.0 && dear[1] > 2.0 * dear[0],
+            "the drought is paid: {dear:?}"
+        );
     }
 
     /// A day is paid at the prices of the year it began in.

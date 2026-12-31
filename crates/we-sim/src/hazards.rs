@@ -1485,7 +1485,7 @@ pub(crate) fn frighten(
 
 /// \[NEW\] Something wakes a person and ends what he is at: he decides again at this minute.
 fn interrupt(st: &mut WorldState, or: &WorldOracles, pid: PersonId, at: Instant) {
-    let (ctx, now) = (st.step_ctx(pid, at), at.minute().0);
+    let ctx = st.step_ctx(pid, at);
     let Some(p) = st.people.get_mut(pid) else {
         return;
     };
@@ -1497,10 +1497,7 @@ fn interrupt(st: &mut WorldState, or: &WorldOracles, pid: PersonId, at: Instant)
             &mut Vec::new(),
         );
     }
-    p.ext.woke = p.ext.woke.min(now);
-    let old = p.plan.busy_until;
-    p.plan.busy_until = old.min(now);
-    st.schedule_wake(pid, Some(old));
+    st.free_from(pid, at);
     crate::air::leave_fire(st, pid, at);
 }
 

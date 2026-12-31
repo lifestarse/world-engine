@@ -167,10 +167,6 @@ pub fn wake_by(
     if !b.hear_sound(ear.db, speech, quiet, &ctx, &or.body, &mut Vec::new()) {
         return false;
     }
-    let now = at.minute().0;
-    let old = p.plan.busy_until;
-    p.plan.busy_until = old.min(now);
-    p.ext.woke = p.ext.woke.min(now);
-    st.schedule_wake(ear.who, Some(old));
+    st.free_from(ear.who, at);
     true
 }

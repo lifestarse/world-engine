@@ -1308,6 +1308,20 @@ impl WorldState {
         Ok(())
     }
 
+    /// \[NEW\] Who is woken at `at` ends what he is at and decides anew from then on. Hours that went by without a decision of
+    /// his (`PlanExt::acts_from`), and those the clock has left, are over: he does not get them back.
+    pub(crate) fn free_from(&mut self, who: PersonId, at: Instant) {
+        let clock = self.now;
+        let Some(p) = self.people.get_mut(who) else {
+            return;
+        };
+        let now = at.max(clock).max(p.ext.acts_from).minute().0;
+        let old = p.plan.busy_until;
+        p.plan.busy_until = old.min(now);
+        p.ext.woke = p.ext.woke.min(now);
+        self.schedule_wake(who, Some(old));
+    }
+
     /// (Re)schedules the NPC wake-up of a person on the agenda at its `busy_until`.
     pub fn schedule_wake(&mut self, id: PersonId, old_busy: Option<i64>) {
         if let Some(old) = old_busy {

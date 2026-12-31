@@ -435,8 +435,7 @@ pub(super) fn stamp(ev: &SimEvent, from: Instant, to: Instant, carry: Instant) -
 /// The fold ends on a fixed grid of blocks of `max_catchup_days` longest days counted from the
 /// epoch, so the fold points do not depend on the call; the folded quantities (economy, talks, weather,
 /// hazards, population, deaths, and the years of a Statistical site with the days of its hurt and ill) are
-/// computed so that they do not depend on the split either. The bodies of a Statistical site age at the same
-/// midnights as in slices, those of a simulated site also at the horizon.
+/// computed so that they do not depend on the split either. Bodies age at the same midnights as in slices.
 pub fn fold_timed(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -469,8 +468,8 @@ pub fn fold_timed(
     }
     let sites: Vec<(SiteId, Instant)> = st.sites.keys().map(|id| (id, horizon)).collect();
     let mut out = fold_sites(st, or, &sites);
-    // The last hours of the fold, from the midnights of the sites to the horizon. Bodies age before the
-    // deaths are settled: at the midnights of the Statistical sites, to the horizon elsewhere.
+    // The last hours of the fold, from the midnights of the sites to the horizon. Bodies age at the midnights alone, and
+    // who dies at his death (`life::settle_deaths`): a growth that ends by a horizon would depend on the skip.
     let mut living = Living::of(st);
     // It stops at every birth; nothing is lived between the last midnight of a fold and the horizon.
     while statistical_days(st, or, &mut living, horizon, &mut out).is_some() {}
@@ -483,7 +482,6 @@ pub fn fold_timed(
         .collect();
     for site in simulated {
         out.extend(crate::hazards::strike_due(st, or, site, horizon, false));
-        out.extend(age_folded(st, or, site, horizon));
     }
     let last: Vec<(PersonId, Instant)> = st
         .people
@@ -781,27 +779,14 @@ pub(super) fn settle_off_screen(
         .filter(|(_, p)| p.core.alive && p.is_at(site))
         .map(|(id, p)| (id, p.core.dies.min(at)))
         .collect();
-    let fields = is_statistical(st, site);
     for (pid, t) in last {
         pass_off_screen(st, pid, t);
-        // Who dies of age ate up to his death.
-        let dying = st.people.get(pid).filter(|p| fields && p.core.dies <= at);
-        if let Some(kcal) = dying.map(|p| unbooked_kcal(p, t)) {
-            crate::larder::off_fields(st, site, kcal, t);
-        }
     }
     own_instants(settle_deaths_at(st, or, site, at), at)
 }
 
-/// Days between two clearings of the memories in a fold.
-const FORGET_DAYS: i64 = 30;
-
-/// \[NEW\] (life:WB-12) One folded day of a site: the systems of `DailySystem::in_fold` in the order of the
-/// pipeline, after the hazards of the ended day, the ageing of the bodies (`age_folded`) and the natural deaths of the day.
-/// Last come the burials that are due. Returns its rows and the net cash its table and its economy moved to
-/// the residents. The daily reports of the economy (background days, skill gains) and of the talks (tie
-/// changes) are not rows of the log: the state has their results, `RolledUp` the sum. Weather, hazards
-/// and what they did to people are reported as on any other day.
+/// \[NEW\] (life:WB-12) One folded day of a site: the day as it is settled anywhere (`settle_day`), and the burials that are
+/// due. Returns its rows and the net cash its table and its economy moved to the residents.
 pub(super) fn folded_day(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -809,44 +794,10 @@ pub(super) fn folded_day(
     day: LocalDay,
     at: Instant,
 ) -> (Vec<(Instant, SimEvent)>, i64) {
-    let mut out: Vec<(Instant, SimEvent)> =
-        crate::hazards::draw_day(st, or, site, LocalDay(day.0 - 1), at)
-            .into_iter()
-            .map(|e| (at, e))
-            .collect();
-    // Before the bodies live the day: a wound of its morning is in it.
-    out.extend(crate::hazards::strike_due(st, or, site, at, false));
-    out.extend(age_folded(st, or, site, at));
-    out.extend(settle_off_screen(st, or, site, at));
     let mut net_cash = 0i64;
-    for sys in DAILY_PIPELINE.into_iter().filter(|s| s.in_fold()) {
-        let cash0 = resident_cash(st, site);
-        let mut ev = sys.run_as(st, or, site, day, at, DayMode::Folded);
-        match sys {
-            DailySystem::Table | DailySystem::Economy => {
-                net_cash = net_cash.saturating_add(resident_cash(st, site).saturating_sub(cash0));
-                ev.retain(|e| !matches!(e, SimEvent::Background { .. } | SimEvent::Mind(_)));
-            }
-            DailySystem::TiesDecay => ev.retain(|e| !matches!(e, SimEvent::Mind(_))),
-            _ => {}
-        }
-        out.extend(sys.rows_at(ev, at));
-    }
-    // The talks of a folded day are kept in the memories like those of any other, and a memory that nobody clears for decades
-    // costs more with every talk. What this forgets is gone by then in any case (`forget_tick`).
-    if day.0.rem_euclid(FORGET_DAYS) == 0 {
-        let count = st.knowledge.forget_tick(at, None).len() as u32;
-        if count > 0 {
-            out.push((at, SimEvent::Forgot { count }));
-        }
-    }
-    if let Some(s) = st.sites.get_mut(site) {
-        s.daily_done = at;
-    }
-    // The hazards of minute 0 of the new day.
-    out.extend(crate::hazards::strike_due(st, or, site, at, false));
+    let net = Some(&mut net_cash);
+    let mut out = settle_day(st, or, site, day, at, DayMode::OffScreen, net);
     out.extend(crate::burial::settle(st, or, at));
-    settle_hours(st, site, at);
     (out, net_cash)
 }
 
