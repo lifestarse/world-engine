@@ -31,6 +31,10 @@ const NEAR_D: f64 = 1.0;
 /// So many looks at the weather of a year find all its months.
 const YEAR_PARTS: i64 = 24;
 
+/// Looks at the air of the hours ahead, so many and so far apart: it is answered by steps of its warmth, and a new step asks for
+/// the whole past of a food anew. Farther than `FAR`, for who skips through the hours is soon there.
+const AIR_LOOKS: i64 = 8;
+const AIR_EVERY: Span = Span(1_800_000);
 /// Threads for the food of the driven households.
 const MEAL_HANDS: usize = 3;
 
@@ -93,6 +97,11 @@ impl Drop for Busy {
     }
 }
 
+/// The instants at which the air is looked at, from now on.
+fn looks(now: Instant) -> impl Iterator<Item = Instant> {
+    (0..=AIR_LOOKS).map(move |k| now + Span::ms(AIR_EVERY.as_ms() * k))
+}
+
 /// Runs errands on so many threads.
 pub(crate) fn run_errands(errands: Vec<Errand>, hands: usize) {
     let next = Mutex::new(errands.into_iter());
@@ -143,7 +152,8 @@ impl<S: EventStore> Engine<S> {
     pub fn go_live(&mut self) {
         let mut ahead = Ahead::default();
         let (now, cores) = (self.st.now, cores());
-        let mut errands = self.food_ahead(now);
+        let mut errands = self.recipes_ahead(now);
+        errands.extend(self.food_ahead(now));
         errands.extend(self.days_ahead(now, &mut ahead.days));
         run_errands(errands, cores);
         self.ask_countries();
@@ -164,9 +174,11 @@ impl<S: EventStore> Engine<S> {
         let Some(mut ahead) = self.ahead.take_if(|a| a.is_due(now)) else {
             return;
         };
-        let mut errands = self.food_ahead(now);
+        let mut errands = self.recipes_ahead(now);
+        errands.extend(self.food_ahead(now));
         errands.extend(self.days_ahead(now, &mut ahead.days));
         ahead.at = Some(now);
+        self.ask_countries();
         let busy = Busy(ahead.busy.clone());
         busy.0.store(true, Ordering::Release);
         self.ahead = Some(ahead);
@@ -246,7 +258,23 @@ impl<S: EventStore> Engine<S> {
         lived.map(|(id, _)| id).collect()
     }
 
-    /// All food in larders and on stalls ages up to now and up to `FAR` from now, and so does a new helping of it, raw and
+    /// How the food of each settlement is cooked in the air of the next hours.
+    fn recipes_ahead(&self, now: Instant) -> Vec<Errand> {
+        let Some(laws) = &self.or.matter else {
+            return Vec::new();
+        };
+        let looks: Vec<Instant> = looks(now).collect();
+        let one = |(spec, air)| -> Errand {
+            let laws = laws.clone();
+            Box::new(move || we_sim::larder::work_out_recipe(&laws, &spec, &air))
+        };
+        let sites = self.lived_in().into_iter();
+        let wanted =
+            sites.flat_map(|s| we_sim::larder::recipes_wanted(&self.st, &self.or, s, &looks));
+        wanted.map(one).collect()
+    }
+
+    /// All food in larders and on stalls ages up to now and up to each look ahead, and so does a new helping of it, raw and
     /// cooked, in the same air.
     fn food_ahead(&self, now: Instant) -> Vec<Errand> {
         let Some(laws) = &self.or.matter else {
@@ -263,34 +291,41 @@ impl<S: EventStore> Engine<S> {
             if larder.is_empty() || !lived.contains(&site) {
                 continue;
             }
-            for end in [now, now + FAR] {
-                let mut air = |from: Instant| {
-                    let middle = from + Span::ms(end.since(from).as_ms() / 2);
-                    *airs.entry((site, home, middle)).or_insert_with(|| {
-                        we_sim::sky::room_air(&self.st, &self.or, site, home, middle)
-                    })
-                };
-                let mut lots = Vec::new();
+            let mut air = |at: Instant| {
+                *airs
+                    .entry((site, home, at))
+                    .or_insert_with(|| we_sim::sky::room_air(&self.st, &self.or, site, home, at))
+            };
+            let mut lots = Vec::new();
+            for lot in &larder.0 {
+                let from = lot.lump.aged_to;
+                let middle = from + Span::ms(now.since(from).as_ms() / 2);
+                if let Some(air) = air(middle).filter(|_| from < now) {
+                    lots.push((lot.clone(), air, now.since(from)));
+                }
+            }
+            for end in looks(now).skip(1) {
+                let Some(air) = air(end) else { continue };
                 let mut kinds = BTreeSet::new();
                 for lot in &larder.0 {
                     let from = lot.lump.aged_to;
-                    if let Some(air) = air(from).filter(|_| from < end) {
+                    if from < end {
                         lots.push((lot.clone(), air, end.since(from)));
                     }
-                    if end > now && kinds.insert(&lot.spec) {
-                        let Some(air) = air(now) else { continue };
+                    if kinds.insert(&lot.spec) {
                         let new = [false, true].map(|c| helping(lot, c, air.kelvin, now));
-                        lots.extend(new.into_iter().flatten().map(|l| (l, air, FAR)));
+                        let long = end.since(now);
+                        lots.extend(new.into_iter().flatten().map(|l| (l, air, long)));
                     }
                 }
-                let laws = laws.clone();
-                out.push(Box::new(move || {
-                    for (lot, air, long) in &lots {
-                        // Who really asks tells what is wrong.
-                        let _ = laws.keep(lot, air, *long);
-                    }
-                }));
             }
+            let laws = laws.clone();
+            out.push(Box::new(move || {
+                for (lot, air, long) in &lots {
+                    // Who really asks tells what is wrong.
+                    let _ = laws.keep(lot, air, *long);
+                }
+            }));
         }
         out
     }
@@ -351,12 +386,29 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Brings the countries to the running year.
+    /// Brings the countries to the running year. The local day that runs may have begun in the year before, and its end asks
+    /// for that one: a run of the countries goes only forward, so it is asked first.
     fn ask_countries(&self) {
-        let site = self.lived_in().first().copied();
-        if let Some((polity, site)) = self.or.polity.as_ref().zip(site) {
-            // Who really asks tells what is wrong.
-            let _ = polity.near(site, self.st.now.year(), NEAR_D);
+        let Some(polity) = &self.or.polity else {
+            return;
+        };
+        polity.hear(&self.st.society.outside);
+        let now = self.st.now;
+        let sites = self.lived_in();
+        let day = sites.iter().filter_map(|s| self.st.sites.get(*s));
+        let day = day.map(|s| s.local_day.len).max().unwrap_or(Span::ZERO);
+        // Who really asks tells what is wrong.
+        for year in BTreeSet::from([(now - day).year(), now.year()]) {
+            for site in &sites {
+                let _ = polity.site_people(*site, year);
+                let _ = polity.site_grain(*site, year);
+                if let Ok(Some(of)) = polity.site_polity(*site, year) {
+                    let _ = polity.facts(of, year);
+                }
+            }
+        }
+        if let Some(site) = sites.first() {
+            let _ = polity.near(*site, now.year(), NEAR_D);
         }
     }
 }
@@ -373,7 +425,9 @@ mod tests {
     use we_contracts::keys::SpecKey;
     use we_contracts::lump::Lump;
     use we_contracts::makeup;
+    use we_core::id::PolityId;
     use we_core::record::MemStore;
+    use we_sim::oracles::{PolityFacts, PolityOracle, PolityUnavailable};
 
     /// Two people with food at home, one of them driven, under the shipped laws of matter.
     fn home(live: bool) -> Engine<MemStore> {
@@ -459,6 +513,90 @@ mod tests {
             }
         }
         assert!(cooked >= 3, "{cooked}");
+    }
+
+    #[test]
+    fn who_looks_ahead_knows_the_recipes_of_the_next_hours() {
+        let wanted = |live| {
+            let e = home(live);
+            let looks: Vec<Instant> = looks(e.st.now).collect();
+            let site = *e.lived_in().first().unwrap();
+            we_sim::larder::recipes_wanted(&e.st, &e.or, site, &looks).len()
+        };
+        assert!(wanted(false) > 0);
+        assert_eq!(wanted(true), 0);
+    }
+
+    /// Notes the air in which food is to age.
+    #[derive(Default)]
+    struct Airs(Mutex<Vec<RoomAir>>);
+
+    impl MatterOracle for Airs {
+        fn keep(&self, _: &Lot, air: &RoomAir, _: Span) -> Result<Fate, String> {
+            self.0.lock().unwrap().push(*air);
+            Err(String::new())
+        }
+        fn keep_exactly(&self, _: &Lot, _: &[(RoomAir, Span)]) -> Result<Fate, String> {
+            Err(String::new())
+        }
+        fn heat(&self, _: &Lot, _: &str, _: &RoomAir, _: f64) -> Result<Fate, String> {
+            Err(String::new())
+        }
+        fn seconds_to(&self, _: &Lot, _: &str, _: &RoomAir, _: f64) -> Option<f64> {
+            None
+        }
+        fn burnt(&self, _: &Lot, _: &PlacePhysics, _: Span) -> Result<Fate, String> {
+            Err(String::new())
+        }
+    }
+
+    #[test]
+    fn food_is_asked_for_in_the_air_of_each_look() {
+        let mut e = home(false);
+        let airs = Arc::new(Airs::default());
+        e.or.matter = Some(airs.clone());
+        let now = e.st.now;
+        run_errands(e.food_ahead(now), 1);
+        let asked = airs.0.lock().unwrap();
+        let (_, p) =
+            e.st.people
+                .iter()
+                .find(|(_, p)| !p.econ.larder.0.is_empty())
+                .unwrap();
+        for at in looks(now).skip(1) {
+            let air = we_sim::sky::room_air(&e.st, &e.or, p.core.site, p.ext.home, at).unwrap();
+            assert!(asked.contains(&air), "{at:?}");
+        }
+    }
+
+    /// Notes the years for which it is asked.
+    #[derive(Default)]
+    struct Years(std::cell::RefCell<Vec<i64>>);
+
+    impl PolityOracle for Years {
+        fn facts(&self, _: PolityId, _: i64) -> Result<PolityFacts, PolityUnavailable> {
+            unreachable!("no country is told")
+        }
+        fn site_guard(&self, _: SiteId, _: i64) -> Result<u64, PolityUnavailable> {
+            Ok(0)
+        }
+        fn site_people(&self, _: SiteId, year: i64) -> Result<Option<u64>, PolityUnavailable> {
+            self.0.borrow_mut().push(year);
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn at_a_new_year_the_countries_are_asked_for_the_old_one_first() {
+        let mut e = home(false);
+        let years = Arc::new(Years::default());
+        e.or.polity = Some(years.clone());
+        let old = e.st.now.year();
+        while e.st.now.year() == old {
+            e.st.now = e.st.now + Span::minutes(60);
+        }
+        e.ask_countries();
+        assert_eq!(*years.0.borrow(), [old, old + 1]);
     }
 
     #[test]

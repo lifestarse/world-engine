@@ -8,10 +8,11 @@ use crate::daily::OFFSCREEN_PAL;
 use crate::effects::apply_effects;
 use crate::events::SimEvent;
 use crate::household::{pay_from_purse, purse_head};
+use crate::many::side_by_side;
 use crate::oracles::{Fate, MatterOracle, RoomAir, WorldOracles};
 use crate::state::{ControlKind, Person, WorldState};
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, OnceLock};
 use we_body::book::Meal;
 use we_body::illness::FoodPoisoning;
 use we_checks::dice::RollKey;
@@ -419,16 +420,31 @@ fn age_one(
     let mut lots = larder_mut(st, pool).map(Larder::drain).unwrap_or_default();
     let mut airs: BTreeMap<Instant, Option<Vec<(RoomAir, Span)>>> = BTreeMap::new();
     let mut wrong: Vec<(&'static str, String)> = Vec::new();
-    for lot in lots.iter_mut().filter(|l| l.lump.aged_to < at) {
+    let old = |l: &Lot| l.lump.aged_to < at;
+    for lot in lots.iter().filter(|l| old(l) && or.matter.is_some()) {
         let from = lot.lump.aged_to;
+        airs.entry(from)
+            .or_insert_with(|| cells(st, or, site, pool, from, at));
+    }
+    // Exactly it takes long: all lots at once, and then into the book one after the other.
+    let mut fates = or.matter.as_ref().filter(|_| exactly).map(|laws| {
+        let asked = lots.iter().filter(|l| old(l));
+        let asked = asked.filter_map(|l| Some((l, airs.get(&l.lump.aged_to)?.as_ref()?)));
+        let one = |(l, air): (&Lot, &Vec<(RoomAir, Span)>)| laws.keep_exactly(l, air);
+        side_by_side(asked.collect(), 1, &one).into_iter()
+    });
+    for lot in lots.iter_mut().filter(|l| old(l)) {
         if let Some(laws) = &or.matter {
-            let air = airs
-                .entry(from)
-                .or_insert_with(|| cells(st, or, site, pool, from, at));
-            match air {
+            match airs.get(&lot.lump.aged_to).and_then(Option::as_ref) {
                 None => wrong.push(("sim.larder.no_air", format!("{site:?}"))),
                 Some(air) => {
-                    if let Err(e) = keep_lot(laws.as_ref(), lot, air, exactly, &mut st.matter_out) {
+                    let kept = match fates.as_mut().and_then(Iterator::next) {
+                        Some(fate) => {
+                            fate.map(|fate| settle(lot, fate, Sink::Air, &mut st.matter_out))
+                        }
+                        None => keep_lot(laws.as_ref(), lot, air, &mut st.matter_out),
+                    };
+                    if let Err(e) = kept {
                         wrong.push(("sim.larder.keep", format!("{}:{e}", lot.spec)));
                     }
                 }
@@ -445,19 +461,13 @@ fn age_one(
     }
 }
 
-/// Works out what the air of a larder does to one lot, by curves or exactly. Err = where no law answers it stays as it is.
+/// Works out what the air of a larder does to one lot, by curves. Err = where no law answers it stays as it is.
 fn keep_lot(
     laws: &dyn MatterOracle,
     lot: &mut Lot,
     air: &[(RoomAir, Span)],
-    exactly: bool,
     book: &mut MatterBook,
 ) -> Result<(), String> {
-    if exactly {
-        let fate = laws.keep_exactly(lot, air)?;
-        settle(lot, fate, Sink::Air, book);
-        return Ok(());
-    }
     for (air, long) in air {
         let fate = laws.keep(lot, air, *long)?;
         settle(lot, fate, Sink::Air, book);
@@ -477,14 +487,8 @@ pub fn lot_at(
     let laws = or.matter.as_ref()?;
     let air = cells(st, or, site_of(st, pool)?, pool, lot.lump.aged_to, at)?;
     let mut seen = lot.clone();
-    keep_lot(
-        laws.as_ref(),
-        &mut seen,
-        &air,
-        true,
-        &mut MatterBook::default(),
-    )
-    .ok()?;
+    let fate = laws.keep_exactly(&seen, &air).ok()?;
+    settle(&mut seen, fate, Sink::Air, &mut MatterBook::default());
     seen.lump.aged_to = at;
     Some(seen)
 }
@@ -656,18 +660,20 @@ fn way_for(laws: &dyn MatterOracle, lot: &Lot, air: &RoomAir) -> Option<(String,
 
 type AirKey = (String, [i64; 7], bool);
 
+/// Who asks while another works it out waits for him.
+type Known = Arc<OnceLock<Option<Recipe>>>;
+
 struct Recipes {
     laws: Arc<dyn MatterOracle>,
-    by_air: BTreeMap<AirKey, Option<Recipe>>,
+    by_air: BTreeMap<AirKey, Known>,
 }
 
 /// The recipes worked out so far, of one set of laws. Each is a function of its key alone, so neither order nor the cut
 /// of a skip changes a number; it is no state and is not saved.
 static RECIPES: Mutex<Option<Recipes>> = Mutex::new(None);
 
-/// How a spec is cooked in about this air. None = no way gets it hot through, or no laws.
-fn recipe(or: &WorldOracles, spec: &SpecKey, air: &RoomAir) -> Option<Recipe> {
-    let laws = or.matter.as_ref()?;
+/// The air of a recipe: a spec and the steps of the air it is cooked in.
+fn air_key(spec: &SpecKey, air: &RoomAir) -> AirKey {
     let step = |x: f64, by: f64| math::round_half_even(x / by) as i64;
     let p = air.place;
     let o2 = if p.pressure_bar > 0.0 {
@@ -675,7 +681,7 @@ fn recipe(or: &WorldOracles, spec: &SpecKey, air: &RoomAir) -> Option<Recipe> {
     } else {
         0.0
     };
-    let key: AirKey = (
+    (
         spec.to_string(),
         [
             step(air.kelvin, STEP_K),
@@ -687,43 +693,98 @@ fn recipe(or: &WorldOracles, spec: &SpecKey, air: &RoomAir) -> Option<Recipe> {
             step(p.cp_j_kg_k, 1.0),
         ],
         air.life,
-    );
-    {
-        let mut table = RECIPES.lock().unwrap_or_else(|e| e.into_inner());
-        match table.as_ref() {
-            Some(t) if Arc::ptr_eq(&t.laws, laws) => {
-                if let Some(known) = t.by_air.get(&key) {
-                    return known.clone();
-                }
-            }
-            _ => {
-                *table = Some(Recipes {
-                    laws: laws.clone(),
-                    by_air: BTreeMap::new(),
-                })
-            }
-        }
+    )
+}
+
+/// The place of a recipe in the table of these laws, filled or not yet.
+fn place_of(laws: &Arc<dyn MatterOracle>, key: &AirKey) -> Known {
+    let mut table = RECIPES.lock().unwrap_or_else(|e| e.into_inner());
+    if !(table.as_ref()).is_some_and(|t| Arc::ptr_eq(&t.laws, laws)) {
+        *table = None;
     }
+    let table = table.get_or_insert_with(|| Recipes {
+        laws: laws.clone(),
+        by_air: BTreeMap::new(),
+    });
+    table.by_air.entry(key.clone()).or_default().clone()
+}
+
+/// How a spec is cooked in about this air. None = no way gets it hot through, or no laws.
+fn recipe(or: &WorldOracles, spec: &SpecKey, air: &RoomAir) -> Option<Recipe> {
+    learn(or.matter.as_ref()?, spec, air)
+}
+
+fn learn(laws: &Arc<dyn MatterOracle>, spec: &SpecKey, air: &RoomAir) -> Option<Recipe> {
+    let key = air_key(spec, air);
+    let known = place_of(laws, &key);
+    let recipe = known.get_or_init(|| work_out(laws.as_ref(), spec, &air_at(&key, air)));
+    recipe.clone()
+}
+
+/// The air of a step of the table.
+fn air_at(key: &AirKey, air: &RoomAir) -> RoomAir {
     let [k, bar, kpa, o2, g, r, cp] = key.1.map(|n| n as f64);
-    let mut there = p;
+    let mut there = air.place;
     there.pressure_bar = bar * STEP_BAR;
     there.o2_bar = there.pressure_bar * o2 * 0.01;
     there.gravity_ms2 = g * 0.1;
     there.r_dry = r;
     there.cp_j_kg_k = cp;
-    let air = RoomAir {
+    RoomAir {
         kelvin: k * STEP_K,
         vapour_kpa: kpa * STEP_KPA,
         wind: air.wind,
         place: there,
         life: air.life,
-    };
-    let worked = work_out(laws.as_ref(), spec, &air);
-    let mut table = RECIPES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(t) = table.as_mut().filter(|t| Arc::ptr_eq(&t.laws, laws)) {
-        t.by_air.insert(key, worked.clone());
     }
-    worked
+}
+
+/// \[NEW\] The recipes nobody has worked out yet that the people of a site can ask for: each food that wants
+/// cooking and lies at home or on the stall or is sold there, in the air of each home and of the room each of them is in, at
+/// these instants.
+/// It only looks; `work_out_recipe` fills them in, on any thread and in any order.
+pub fn recipes_wanted(
+    st: &WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    at: &[Instant],
+) -> Vec<(SpecKey, RoomAir)> {
+    let (Some(laws), Some(s)) = (&or.matter, st.sites.get(site)) else {
+        return Vec::new();
+    };
+    let here = st.people.iter().filter(|(_, p)| p.is_at(site));
+    let here: Vec<_> = here.collect();
+    let larders = here.iter().map(|(_, p)| &p.econ.larder);
+    let lots = larders.chain([&s.market.larder]).flat_map(|l| l.0.iter());
+    let raw = lots.filter(|l| !served_cold(l)).map(|l| &l.spec);
+    let sold = market().sells.keys();
+    let sold = sold.filter(|k| makeup::of(k.as_str()).is_some_and(|m| !m.ready));
+    let specs: BTreeSet<&SpecKey> = raw.chain(sold).collect();
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for at in at {
+        let rooms = here
+            .iter()
+            .flat_map(|(id, p)| [p.ext.home, crate::agents::where_at(st, *id, *at)]);
+        for room in rooms.chain([None]).collect::<BTreeSet<_>>() {
+            let Some(air) = crate::sky::room_air(st, or, site, room, *at) else {
+                continue;
+            };
+            for spec in &specs {
+                let key = air_key(spec, &air);
+                if place_of(laws, &key).get().is_none() && seen.insert(key) {
+                    out.push(((*spec).clone(), air));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// \[NEW\] Works a recipe out before somebody waits for it. It is a function of the laws, the food and the step of the air,
+/// so who asks later finds what he would have worked out himself.
+pub fn work_out_recipe(laws: &Arc<dyn MatterOracle>, spec: &SpecKey, air: &RoomAir) {
+    let _ = learn(laws, spec, air);
 }
 
 fn work_out(laws: &dyn MatterOracle, spec: &SpecKey, air: &RoomAir) -> Option<Recipe> {
@@ -750,8 +811,7 @@ pub(crate) fn cook_time(
     recipe(or, spec, &air).map(|r| (r.way, r.seconds))
 }
 
-/// Cooks one lot: exactly in the way named, else by the table. `long`: so many seconds in the way named, whatever comes of
-/// it; None = until it is hot through.
+/// Cooks one lot (`heat_all`).
 fn heat(
     or: &WorldOracles,
     lot: &mut Lot,
@@ -760,26 +820,54 @@ fn heat(
     long: Option<f64>,
     book: &mut MatterBook,
 ) -> Result<f64, String> {
-    let laws = or.matter.as_ref().ok_or("no laws of matter")?;
-    // Never told: it comes out of the room, not out of the fire.
-    lot.lump.kelvin = lot.lump.kelvin.or(Some(air.kelvin));
+    let done = heat_all(or, std::slice::from_mut(lot), air, way, long, book);
+    let done = done.into_iter().next();
+    done.unwrap_or_else(|| Err("nothing to cook".to_string()))
+}
+
+/// Cooks each lot: exactly in the way named, else by the table. `long`: so many seconds in the way named, whatever comes of
+/// it; None = until it is hot through. The laws work on all lots at once, and what comes of them is written down in their order.
+fn heat_all(
+    or: &WorldOracles,
+    lots: &mut [Lot],
+    air: &RoomAir,
+    way: Option<&str>,
+    long: Option<f64>,
+    book: &mut MatterBook,
+) -> Vec<Result<f64, String>> {
+    let Some(laws) = or.matter.as_ref() else {
+        let none = |_: &mut Lot| Err("no laws of matter".to_string());
+        return lots.iter_mut().map(none).collect();
+    };
+    for lot in lots.iter_mut() {
+        // Never told: it comes out of the room, not out of the fire.
+        lot.lump.kelvin = lot.lump.kelvin.or(Some(air.kelvin));
+    }
     let Some(way) = way else {
-        let r = recipe(or, &lot.spec, air).ok_or("no way gets it hot through")?;
-        dish(lot);
-        r.cook(lot, book);
-        return Ok(r.seconds);
+        let by_table = |lot: &mut Lot| {
+            let r = recipe(or, &lot.spec, air).ok_or("no way gets it hot through")?;
+            dish(lot);
+            r.cook(lot, book);
+            Ok(r.seconds)
+        };
+        return lots.iter_mut().map(by_table).collect();
     };
     if !makeup::data().media.contains_key(way) {
-        return Err(format!("{way}: no such way"));
+        let none = |_: &mut Lot| Err(format!("{way}: no such way"));
+        return lots.iter_mut().map(none).collect();
     }
-    let before = (lot.pieces, lot.lump.shape);
-    dish(lot);
-    let worked = long
-        .or_else(|| laws.seconds_to(lot, way, air, DONE_K))
-        .filter(|s| s.is_finite() && *s >= 0.0)
-        .ok_or_else(|| format!("{way}: it does not get hot through"))
-        .and_then(|s| laws.heat(lot, way, air, s).map(|fate| (s, fate)));
-    match worked {
+    let before: Vec<_> = lots.iter().map(|l| (l.pieces, l.lump.shape)).collect();
+    lots.iter_mut().for_each(dish);
+    let over = |lot: &Lot| {
+        long.or_else(|| laws.seconds_to(lot, way, air, DONE_K))
+            .filter(|s| s.is_finite() && *s >= 0.0)
+            .ok_or_else(|| format!("{way}: it does not get hot through"))
+            .and_then(|s| laws.heat(lot, way, air, s).map(|fate| (s, fate)))
+    };
+    let worked = side_by_side(lots.iter().collect(), 1, &over);
+    let rows = lots.iter_mut().zip(before).zip(worked);
+    let write = |((lot, before), worked): ((&mut Lot, _), Result<(f64, Fate), String>)| match worked
+    {
         Ok((s, fate)) => {
             // The clock of a lot is that of its larder; the time over the fire is the cook's.
             let aged_to = lot.lump.aged_to;
@@ -798,7 +886,8 @@ fn heat(
             (lot.pieces, lot.lump.shape) = before;
             Err(e)
         }
-    }
+    };
+    rows.map(write).collect()
 }
 
 /// So near to the time of the table, s, the cook takes it off when it is done: that time is told in whole seconds.
@@ -856,9 +945,10 @@ pub fn cook_for(
         let mut lots = larder_mut(st, pool)
             .map(|l| draw(l, &raw, &|x| x.suits(true), left, By::Kg))
             .unwrap_or_default();
-        for lot in &mut lots {
-            left -= lot.lump.kg();
-            match heat(or, lot, &air, way, long, &mut st.matter_out) {
+        left = lots.iter().fold(left, |left, lot| left - lot.lump.kg());
+        let done = heat_all(or, &mut lots, &air, way, long, &mut st.matter_out);
+        for (lot, done) in lots.iter().zip(done) {
+            match done {
                 Ok(s) => {
                     cooked += lot.lump.kcal();
                     longest = Some(longest.map_or(s, |l: f64| l.max(s)));

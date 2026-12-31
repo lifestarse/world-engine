@@ -778,39 +778,6 @@ pub(crate) fn live_on(
 /// \[NEW\] So few bodies are not worth a second thread.
 const ALONE: usize = 3;
 
-/// \[NEW\] The same work for many people on all cores: each body depends on its own person alone, so the bits are those of
-/// one after the other.
-fn side_by_side<T: Send>(
-    todo: Vec<(PersonId, &mut Person)>,
-    work: &(impl Fn(PersonId, &mut Person) -> T + Sync),
-) -> BTreeMap<PersonId, T> {
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let hands = cores.min(todo.len() / ALONE);
-    if hands < 2 {
-        return todo.into_iter().map(|(id, p)| (id, work(id, p))).collect();
-    }
-    let next = std::sync::Mutex::new(todo.into_iter());
-    let turn = || {
-        let mut done = Vec::new();
-        loop {
-            let job = next.lock().unwrap_or_else(|e| e.into_inner()).next();
-            let Some((id, p)) = job else { return done };
-            done.push((id, work(id, p)));
-        }
-    };
-    std::thread::scope(|s| {
-        let others: Vec<_> = (1..hands).map(|_| s.spawn(turn)).collect();
-        let mut all: BTreeMap<PersonId, T> = turn().into_iter().collect();
-        for o in others {
-            match o.join() {
-                Ok(done) => all.extend(done),
-                Err(e) => std::panic::resume_unwind(e),
-            }
-        }
-        all
-    })
-}
-
 /// \[NEW\] The wood the homes of a site burn on a day nobody lives in his body, by the mean air of the day.
 fn warm_unlived(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant) {
     let Some(s) = st.sites.get(site) else { return };
@@ -935,7 +902,9 @@ pub(super) fn bodies(
         .iter_mut()
         .filter(|(pid, _)| residents.contains(pid))
         .collect();
-    let mut days = side_by_side(todo, &live);
+    let mut days = crate::many::side_by_side(todo, ALONE, &|(id, p)| (id, live(id, p)))
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
     for pid in here {
         let Some((before, lived, unfit)) = days.remove(&pid) else {
             continue;
