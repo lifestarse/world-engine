@@ -898,7 +898,7 @@ mod fear_view_tests {
 mod view_tests;
 
 mod menu;
-pub(crate) use menu::foulness;
+pub(crate) use menu::{foulness, sniff};
 
 mod build_observation;
 

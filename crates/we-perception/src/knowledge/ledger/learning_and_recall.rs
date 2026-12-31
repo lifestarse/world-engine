@@ -153,6 +153,7 @@ impl Ledger {
             repeats: Vec::new(),
             supersedes: l.supersedes,
             cold: false,
+            holds: Holds::default(),
         };
         let mem = self.minds.entry(a).or_default();
         let bucket = mem.records.entry(l.fact).or_default();
@@ -270,6 +271,7 @@ impl Ledger {
                 repeats: Vec::new(),
                 supersedes: None,
                 cold: false,
+                holds: Holds::default(),
             }
         };
         let mut built: Vec<Record> = Vec::new();

@@ -11,6 +11,7 @@ use crate::knowledge::refs::Provenance;
 use crate::knowledge::value::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 use we_contracts::keys::FactId;
 use we_contracts::scales::MemorySource;
 use we_core::id::{ActorId, WorldSeed};
@@ -108,6 +109,28 @@ pub struct Record {
     /// Index layer (s08 3.2.5 cold store): set by `forget_tick`, never changes an answer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cold: bool,
+    /// \[NEW\] Its thresholds, once somebody asked for them.
+    #[serde(skip)]
+    pub holds: Holds,
+}
+
+/// \[NEW\] What `Mind::holds_for` drew for a record: a function of its id, which never changes, and of the asker, who is
+/// noted with it. No part of the record: records are equal whether it was drawn or not, and it is not saved.
+#[derive(Clone, Debug, Default)]
+pub struct Holds(OnceLock<Drawn>);
+
+#[derive(Copy, Clone, Debug)]
+struct Drawn {
+    actor: ActorId,
+    forget: Stream,
+    beta: f64,
+    holds: (f64, f64),
+}
+
+impl PartialEq for Holds {
+    fn eq(&self, _: &Holds) -> bool {
+        true
+    }
 }
 
 /// A suspension of a mind (Python body death -> waking; Rust: coma, stasis, transfer).
@@ -355,6 +378,22 @@ impl<'a> Mind<'a> {
 
     /// How long a record holds without a rehearsal, in stabilities: till it is gone and till it is distorted.
     fn holds_for(&self, rec: &Record) -> (f64, f64) {
+        let known = rec.holds.0.get_or_init(|| Drawn {
+            actor: self.actor,
+            forget: self.forget,
+            beta: self.cfg.beta,
+            holds: self.draw_holds(rec),
+        });
+        let (actor, beta) = (self.actor, self.cfg.beta);
+        if known.actor == actor && known.forget == self.forget && known.beta == beta {
+            known.holds
+        } else {
+            // Drawn for the mind this one was copied from.
+            self.draw_holds(rec)
+        }
+    }
+
+    fn draw_holds(&self, rec: &Record) -> (f64, f64) {
         let key = (self.actor, rec.id.0.as_str());
         let u = 0.05 + 0.90 * self.forget.unit(key);
         let d = u + (1.0 - u) * 0.5 * self.distort.unit(key);

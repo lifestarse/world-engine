@@ -64,6 +64,29 @@ fn truth_is_sealed_and_lies_look_like_hearsay() {
     assert_eq!(l.god().false_beliefs(a(1), y(0.1)), vec![f("town.mayor")]);
 }
 
+/// The thresholds drawn for a record are kept beside it: they must be those of who asks, not of who asked first.
+#[test]
+fn the_kept_thresholds_of_a_record_are_those_of_who_asks() {
+    let mut l = led();
+    for who in [1, 2] {
+        l.learn(a(who), Learn::new(f("x"), Value::Int(1), y(0.0)))
+            .unwrap();
+    }
+    let (one, two) = (l.mind(a(1)).unwrap(), l.mind(a(2)).unwrap());
+    let rec = &one.mem.records[&f("x")][0];
+    let new = Record {
+        holds: Holds::default(),
+        ..rec.clone()
+    };
+    let first = one.fate(rec);
+    assert_eq!(one.fate(rec), first);
+    assert_ne!(two.fate(rec), first);
+    assert_eq!(two.fate(rec), two.fate(&new));
+    assert_eq!(*rec, new);
+    let told = serde_json::to_string(rec).unwrap();
+    assert!(!told.contains("holds"), "{told}");
+}
+
 #[test]
 fn source_rules() {
     let mut l = led();

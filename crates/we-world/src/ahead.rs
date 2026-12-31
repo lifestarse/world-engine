@@ -5,6 +5,8 @@
 //! world that looks ahead and one that does not are the same to the last bit; the one answers sooner. Who drives a world live
 //! (`we serve`) switches it on, a long run has nobody who waits.
 use crate::engine::Engine;
+use crate::matter::is_old;
+use crate::observe::sniff;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -35,6 +37,10 @@ const YEAR_PARTS: i64 = 24;
 /// the whole past of a food anew. Farther than `FAR`, for who skips through the hours is soon there.
 const AIR_LOOKS: i64 = 8;
 const AIR_EVERY: Span = Span(1_800_000);
+/// How far ahead the air around the food of a driven household is looked at, how often, and when anew.
+const SNIFF_FAR: Span = Span(30 * 60_000);
+const SNIFF_STEP: Span = Span(60_000);
+const SNIFF_AGAIN: Span = Span(15 * 60_000);
 /// Threads for the food of the driven households.
 const MEAL_HANDS: usize = 3;
 
@@ -51,10 +57,21 @@ pub(crate) struct Ahead {
     busy: Arc<AtomicBool>,
     /// The food that was worked out for the next acts of the driven households: whose, up to when, and how it stood.
     meals: Vec<Meal>,
+    /// The food at which the driven were to sniff at the last look.
+    sniffs: Vec<Sniff>,
 }
 
 /// A larder, the instant of an act, and the stamp and the pieces of each lot.
 type Meal = (PersonId, Instant, Vec<(Instant, f64)>);
+
+/// Whose food, the stamp and the pieces of each lot, when it was looked how the air will be, and what airs were found.
+#[derive(Clone, Debug)]
+struct Sniff {
+    whose: PersonId,
+    of: Vec<(Instant, f64)>,
+    from: Instant,
+    airs: Vec<RoomAir>,
+}
 
 /// Notes what is asked of the laws of matter and answers nothing.
 #[derive(Default)]
@@ -166,7 +183,8 @@ impl<S: EventStore> Engine<S> {
     /// drives the world live.
     pub fn look_ahead(&mut self) {
         if let Some(mut ahead) = self.ahead.take() {
-            let errands = self.meals_ahead(&mut ahead.meals);
+            let mut errands = self.sniffs_ahead(&mut ahead.sniffs);
+            errands.extend(self.meals_ahead(&mut ahead.meals));
             self.ahead = Some(ahead);
             send(errands, MEAL_HANDS, || ());
         }
@@ -249,6 +267,65 @@ impl<S: EventStore> Engine<S> {
             Box::new(move || drop(laws.keep_exactly(&lot, &cells)))
         };
         asked.into_iter().map(one).collect()
+    }
+
+    /// Who drives a person soon looks at what he has at home, and smells it: a dish still hot takes the laws long. Only food
+    /// that is looked at as it lies; what stands far back is worked out for the very instant first. The air of a store goes by
+    /// steps, so all its steps of the next while are asked for. `done`: as in `meals_ahead`.
+    fn sniffs_ahead(&self, done: &mut Vec<Sniff>) -> Vec<Errand> {
+        let Some(laws) = &self.or.matter else {
+            return Vec::new();
+        };
+        let now = self.st.now;
+        let mut sniffs = Vec::new();
+        let mut out: Vec<Errand> = Vec::new();
+        // Also who follows his habits for a while is looked at by his driver.
+        let head = |id| we_sim::household::purse_head(&self.st, id).unwrap_or(id);
+        let heads: BTreeSet<PersonId> = self.sessions.values().map(|s| head(s.person)).collect();
+        for id in heads {
+            let Some(p) = self.st.people.get(id) else {
+                continue;
+            };
+            let larder = &p.econ.larder;
+            let specs: BTreeSet<_> = larder.0.iter().map(|l| &l.spec).collect();
+            let lots = specs.into_iter().filter_map(|s| larder.first(s, false));
+            let near: Vec<&Lot> = lots.filter(|l| !is_old(&l.lump, now)).collect();
+            if near.is_empty() {
+                continue;
+            }
+            let air = |at| we_sim::sky::room_air(&self.st, &self.or, p.core.site, None, at);
+            let of = (near.iter().map(|l| (l.lump.aged_to, l.pieces))).collect::<Vec<_>>();
+            let same = done.iter().find(|s| s.whose == id && s.of == of);
+            // A new air that was not foreseen (somebody came in, a fire went out) is looked at anew.
+            let still = same.filter(|s| s.from <= now && now < s.from + SNIFF_AGAIN);
+            if let Some(s) = still.filter(|s| air(now).is_some_and(|a| s.airs.contains(&a))) {
+                sniffs.push(s.clone());
+                continue;
+            }
+            let mut airs: Vec<RoomAir> = Vec::new();
+            for k in 0..=SNIFF_FAR.as_ms() / SNIFF_STEP.as_ms() {
+                airs.extend(air(now + SNIFF_STEP * k).filter(|a| !airs.contains(a)));
+            }
+            // What was asked for already is not asked again.
+            let new = |a: &&RoomAir| !same.is_some_and(|s| s.airs.contains(a));
+            for air in airs.iter().filter(new).copied() {
+                for lot in near.iter().copied().cloned() {
+                    let laws = laws.clone();
+                    out.push(Box::new(move || {
+                        // Who really looks finds the answer with the laws.
+                        let _ = sniff(laws.as_ref(), &lot, &air);
+                    }));
+                }
+            }
+            sniffs.push(Sniff {
+                whose: id,
+                of,
+                from: now,
+                airs,
+            });
+        }
+        *done = sniffs;
+        out
     }
 
     /// The settlements that are lived in day by day.
@@ -513,6 +590,48 @@ mod tests {
             }
         }
         assert!(cooked >= 3, "{cooked}");
+    }
+
+    #[test]
+    fn what_the_driven_smells_at_home_was_sniffed_at_before_he_looks() {
+        let mut e = home(false);
+        let noted = Arc::new(Noted::default());
+        e.or.matter = Some(noted.clone());
+        let mut done = Vec::new();
+        run_errands(e.sniffs_ahead(&mut done), 1);
+        let take = || std::mem::take(&mut *noted.0.lock().unwrap());
+        let before = take();
+        assert!(!before.is_empty());
+        assert!(e.sniffs_ahead(&mut done).is_empty(), "asked twice");
+        e.observe(we_contracts::keys::ControllerId(1)).unwrap();
+        let sniffed = take();
+        let at_food = sniffed.iter().filter(|q| before.iter().any(|b| b.0 == q.0));
+        let at_food: Vec<_> = at_food.collect();
+        assert!(!at_food.is_empty());
+        for q in at_food {
+            assert!(before.contains(q), "{q:?}");
+        }
+    }
+
+    #[test]
+    fn many_lots_worked_out_at_once_are_as_one_after_another() {
+        let mut e = home(false);
+        let (id, p) = (e.st.people.iter())
+            .find(|(_, p)| !p.econ.larder.0.is_empty())
+            .unwrap();
+        let (now, at) = (e.st.now, FoodAt::Of(Party::Person(id)));
+        let hot = |k| helping(&p.econ.larder.0[0], true, 300.0 + 10.0 * f64::from(k), now);
+        let mut lots = p.econ.larder.0.clone();
+        lots.extend((0..4).filter_map(hot));
+        let to = now + Span::minutes(150);
+        let lots: Vec<&Lot> = lots.iter().collect();
+        let together = we_sim::larder::lots_at(&e.st, &e.or, at, &lots, to);
+        assert!(lots.len() > 4 && together.iter().all(Option::is_some));
+        tell_laws(&mut e);
+        let alone = lots
+            .iter()
+            .map(|l| we_sim::larder::lot_at(&e.st, &e.or, at, l, to));
+        assert_eq!(together, alone.collect::<Vec<_>>());
     }
 
     #[test]

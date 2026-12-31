@@ -3,7 +3,7 @@
 use std::sync::{Mutex, PoisonError};
 
 /// Works out all of `todo`; so few as `alone` for each hand are not worth another thread.
-pub(crate) fn side_by_side<J: Send, T: Send>(
+pub fn side_by_side<J: Send, T: Send>(
     todo: Vec<J>,
     alone: usize,
     work: &(impl Fn(J) -> T + Sync),

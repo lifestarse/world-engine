@@ -1559,3 +1559,9 @@ The owner, 2026-12-28, after live trials of entries 108 to 117: food, the dead a
     - Who pays: less heat burns less food, so `cold_j` may be negative for a body below 37.
     - Expectations changed: the golden of the kernel 33.7509 -> 33.5347 C; the healed of `healed_severe_wound_leaves_old_wound_residual` wears 1 clo and eats 3000 kcal, naked in the wind of 15 C he now dies of cold in about 30 h.
     - Worlds 5, 15, 306, 60 days: the same deaths and the same mean core of sleepers. World 5, 150 days with a winter: 8 deaths for 7. Fingerprints change, MODEL_VERSION is not raised yet.
+207. **What a driven person smells at home is worked out before he looks [NEW]** (extends 204; no bit of a world or of an answer changes).
+    - `Ahead::sniffs` asks beforehand for the food of whoever has a session, in the air of now and of its steps in the next 30 minutes. The dear one was a single dish still hot, 44-50 ms. One question for both: `observe::sniff`.
+    - The foods of a store are looked and sniffed at side by side (`lots_seen`, `lots_smelt`, `we_sim::larder::lots_at`); in world 306 there is mostly one, so this alone saved nothing there.
+    - The two thresholds of a memory are drawn once and kept beside the record (`Record::holds`): not saved, no part of its equality, used only for the mind that drew them.
+    - Longest `observe` for a client that waits 100 ms before it looks: world 306 71 -> 39 ms, world 21 42 -> 34. Without the wait up to 64 ms. The end of the day of world 21 is shorter only for the first day after loading (59 -> 51 ms).
+    - **Left:** from the third day on `observe` of world 21, among many things, takes 520-560 ms: `things_facts` goes through all things of the world anew for every act that is offered.

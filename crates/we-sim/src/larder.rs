@@ -484,13 +484,34 @@ pub fn lot_at(
     lot: &Lot,
     at: Instant,
 ) -> Option<Lot> {
-    let laws = or.matter.as_ref()?;
-    let air = cells(st, or, site_of(st, pool)?, pool, lot.lump.aged_to, at)?;
-    let mut seen = lot.clone();
-    let fate = laws.keep_exactly(&seen, &air).ok()?;
-    settle(&mut seen, fate, Sink::Air, &mut MatterBook::default());
-    seen.lump.aged_to = at;
-    Some(seen)
+    lots_at(st, or, pool, &[lot], at).pop().flatten()
+}
+
+/// \[NEW\] `lot_at` for many lots of one larder, in their order, worked out side by side.
+pub fn lots_at(
+    st: &WorldState,
+    or: &WorldOracles,
+    pool: FoodAt,
+    lots: &[&Lot],
+    at: Instant,
+) -> Vec<Option<Lot>> {
+    let (Some(laws), Some(site)) = (or.matter.as_ref(), site_of(st, pool)) else {
+        return vec![None; lots.len()];
+    };
+    let mut airs: BTreeMap<Instant, Option<Vec<(RoomAir, Span)>>> = BTreeMap::new();
+    for from in lots.iter().map(|l| l.lump.aged_to) {
+        airs.entry(from)
+            .or_insert_with(|| cells(st, or, site, pool, from, at));
+    }
+    let one = |lot: &Lot| {
+        let air = airs.get(&lot.lump.aged_to)?.as_ref()?;
+        let fate = laws.keep_exactly(lot, air).ok()?;
+        let mut seen = lot.clone();
+        settle(&mut seen, fate, Sink::Air, &mut MatterBook::default());
+        seen.lump.aged_to = at;
+        Some(seen)
+    };
+    side_by_side(lots.to_vec(), 1, &one)
 }
 
 /// The air of a larder from one instant to another: a cell for each local day, taken at its middle. None = unknown.

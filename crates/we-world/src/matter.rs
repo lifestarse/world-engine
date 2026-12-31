@@ -67,7 +67,7 @@ const MILESTONE_PART: i64 = 3;
 const MILESTONE_LEAST: Span = Span(86_400_000);
 
 /// Whether a lump stands too far back for who deals with it or looks at it.
-fn is_old(lump: &Lump, at: Instant) -> bool {
+pub(crate) fn is_old(lump: &Lump, at: Instant) -> bool {
     let changes = lump.alight > 0.0 || !lump.past.is_empty();
     at.since(lump.aged_to) > NEAR_AGE || (changes && lump.aged_to < at)
 }
@@ -983,73 +983,97 @@ impl<S: EventStore> Engine<S> {
     /// The oldest food of a spec in a larder or on a stall, as who looks at it now finds it. Nothing is stored. None = there
     /// is none.
     pub(crate) fn lot_seen(&self, at: FoodAt, spec: &SpecKey, raw: bool) -> Option<FoodLot> {
-        let (larder, site) = match at {
-            FoodAt::Of(Party::Person(p)) => {
-                let p = self.st.people.get(p)?;
-                (&p.econ.larder, p.core.site)
-            }
-            FoodAt::Market(site) => (&self.st.sites.get(site)?.market.larder, site),
-            FoodAt::Of(_) | FoodAt::Out(_) => return None,
-        };
-        let lot = larder.first(spec, raw)?.clone();
-        let now = self.st.now;
-        if !is_old(&lot.lump, now) {
-            return Some(lot);
-        }
-        let known = |s: &&SeenLot| s.at == now && s.site == site && s.of == lot;
-        if let Some(s) = self.seen().lots.iter().find(known) {
-            return Some(s.found.clone());
-        }
-        // What is unknown is told as a gap by the daily round, which stores.
-        let Some(found) = we_sim::larder::lot_at(&self.st, &self.or, at, &lot, now) else {
-            return Some(lot);
-        };
-        let mut seen = self.seen();
-        seen.only(now);
-        seen.lots.push(SeenLot {
-            of: lot,
-            site,
-            at: now,
-            found: found.clone(),
-            stench: None,
-        });
-        Some(found)
+        self.lots_seen(at, &[spec], raw).pop().flatten()
     }
 
-    /// How a lot that `lot_seen` gave smells now, by `sniff`, which is asked once for an instant.
-    pub(crate) fn lot_smelt(
+    /// \[NEW\] `lot_seen` for many foods of one store, in their order: what is old is worked out side by side.
+    pub(crate) fn lots_seen(
         &self,
-        found: &FoodLot,
-        site: SiteId,
-        sniff: impl FnOnce() -> Option<f64>,
-    ) -> Option<f64> {
+        at: FoodAt,
+        specs: &[&SpecKey],
+        raw: bool,
+    ) -> Vec<Option<FoodLot>> {
+        let store = match at {
+            FoodAt::Of(Party::Person(p)) => {
+                (self.st.people.get(p)).map(|p| (&p.econ.larder, p.core.site))
+            }
+            FoodAt::Market(site) => (self.st.sites.get(site)).map(|s| (&s.market.larder, site)),
+            FoodAt::Of(_) | FoodAt::Out(_) => None,
+        };
+        let Some((larder, site)) = store else {
+            return vec![None; specs.len()];
+        };
         let now = self.st.now;
-        let is_it = |s: &SeenLot| s.at == now && s.site == site && s.found == *found;
-        let known = self
-            .seen()
-            .lots
-            .iter()
-            .find(|s| is_it(s))
-            .and_then(|s| s.stench);
-        if let Some(stench) = known {
-            return stench;
+        let lots: Vec<Option<&FoodLot>> = specs.iter().map(|s| larder.first(s, raw)).collect();
+        let known = |lot: &FoodLot| {
+            let is_it = |s: &&SeenLot| s.at == now && s.site == site && s.of == *lot;
+            self.seen().lots.iter().find(is_it).map(|s| s.found.clone())
+        };
+        let new: Vec<&FoodLot> = (lots.iter().flatten().copied())
+            .filter(|lot| is_old(&lot.lump, now) && known(lot).is_none())
+            .collect();
+        let found = we_sim::larder::lots_at(&self.st, &self.or, at, &new, now);
+        {
+            let mut seen = self.seen();
+            seen.only(now);
+            // What is unknown is told as a gap by the daily round, which stores.
+            for (of, found) in new.into_iter().zip(found) {
+                let Some(found) = found else { continue };
+                seen.lots.push(SeenLot {
+                    of: of.clone(),
+                    site,
+                    at: now,
+                    found,
+                    stench: None,
+                });
+            }
         }
-        let stench = sniff();
-        let mut seen = self.seen();
-        seen.only(now);
-        if let Some(s) = seen.lots.iter_mut().find(|s| is_it(s)) {
-            s.stench = Some(stench);
-        } else {
-            // It was dealt with a moment ago, so nothing had to be worked out to look at it.
-            seen.lots.push(SeenLot {
-                of: found.clone(),
-                site,
-                at: now,
-                found: found.clone(),
-                stench: Some(stench),
-            });
+        let as_seen = |lot: &FoodLot| {
+            let old = is_old(&lot.lump, now);
+            old.then(|| known(lot))
+                .flatten()
+                .unwrap_or_else(|| lot.clone())
+        };
+        lots.into_iter().map(|lot| lot.map(as_seen)).collect()
+    }
+
+    /// How lots that `lots_seen` gave smell now, by `sniff`, which is asked once for an instant, for all of them side by side.
+    pub(crate) fn lots_smelt(
+        &self,
+        found: &[FoodLot],
+        site: SiteId,
+        sniff: &(impl Fn(&FoodLot) -> Option<f64> + Sync),
+    ) -> Vec<Option<f64>> {
+        let now = self.st.now;
+        let is_it = |s: &SeenLot, lot: &FoodLot| s.at == now && s.site == site && s.found == *lot;
+        let known = |lot: &FoodLot| {
+            let seen = self.seen();
+            seen.lots
+                .iter()
+                .find(|s| is_it(s, lot))
+                .and_then(|s| s.stench)
+        };
+        let new: Vec<&FoodLot> = found.iter().filter(|lot| known(lot).is_none()).collect();
+        let stenches = we_sim::many::side_by_side(new.clone(), 1, &sniff);
+        {
+            let mut seen = self.seen();
+            seen.only(now);
+            for (lot, stench) in new.into_iter().zip(stenches) {
+                if let Some(s) = seen.lots.iter_mut().find(|s| is_it(s, lot)) {
+                    s.stench = Some(stench);
+                } else {
+                    // It was dealt with a moment ago, so nothing had to be worked out to look at it.
+                    seen.lots.push(SeenLot {
+                        of: lot.clone(),
+                        site,
+                        at: now,
+                        found: lot.clone(),
+                        stench: Some(stench),
+                    });
+                }
+            }
         }
-        stench
+        found.iter().map(|lot| known(lot).flatten()).collect()
     }
 
     /// Brings one thing to `at` and stores it. What has next to nothing left is gone.

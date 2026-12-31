@@ -8,11 +8,12 @@ use we_contracts::control::{AmountUnit, Frame, Quantity, StoreOf};
 use we_contracts::effect::{FoodAt, Party};
 use we_contracts::items::ItemAt;
 use we_contracts::keys::ClassId;
-use we_contracts::larder::Larder;
+use we_contracts::larder::{Larder, Lot};
 use we_contracts::lump::Lump;
 use we_contracts::makeup;
 use we_contracts::scales::{FrameSource, PlaceKind, Role};
 use we_mind::person::verbs::{is_open, OpenKind};
+use we_sim::oracles::{MatterOracle, RoomAir};
 
 /// \[NEW\] How many of the acts his surroundings offer are asked for a menu.
 const ACTS_ASKED: usize = 8;
@@ -24,6 +25,13 @@ const OWN_ROWS: [&str; 4] = ["ingest", "food.cook", "sleep", "rest"];
 const COOKED: &str = "cooked";
 /// How long a stretch tells how much gas comes out of food in a store.
 const SNIFF_OVER: Span = Span(600_000);
+/// The gas of rot that comes out of one piece of a lot in this air, kg/s. None = nobody knows.
+pub(crate) fn sniff(laws: &dyn MatterOracle, lot: &Lot, air: &RoomAir) -> Option<f64> {
+    let fate = laws.keep_exactly(lot, &[(*air, SNIFF_OVER)]).ok()?;
+    let kg = fate.gained.get(ROT_GAS).map_or(0.0, |g| g.kg());
+    Some(kg.max(0.0) / SNIFF_OVER.as_seconds_f64() / lot.pieces.max(1.0))
+}
+
 /// The price of a store is that of so much.
 const PRICED_G: u32 = 1000;
 
@@ -170,24 +178,25 @@ impl<S: EventStore> Engine<S> {
             let Some((at, larder)) = self.store_of(pid, whose) else {
                 continue;
             };
-            let mut last: Option<&SpecKey> = None;
             // A larder is sorted by spec.
-            for spec in larder.0.iter().map(|lot| &lot.spec) {
-                if last == Some(spec) {
-                    continue;
-                }
-                last = Some(spec);
-                let grams = larder.grams(spec);
-                let Some(no) = makeup::spec_no(spec.as_str()).filter(|_| grams > 0) else {
-                    continue;
-                };
-                let lot = self.lot_seen(at, spec, false);
+            let mut specs: Vec<&SpecKey> = larder.0.iter().map(|lot| &lot.spec).collect();
+            specs.dedup();
+            let rows: Vec<(&SpecKey, u32, _)> = (specs.into_iter())
+                .filter_map(|spec| {
+                    let grams = larder.grams(spec);
+                    let no = makeup::spec_no(spec.as_str()).filter(|_| grams > 0)?;
+                    Some((spec, grams, no))
+                })
+                .collect();
+            let asked: Vec<&SpecKey> = rows.iter().map(|r| r.0).collect();
+            let lots = self.lots_seen(at, &asked, false);
+            let there: Vec<_> = lots.iter().flatten().cloned().collect();
+            let mut stenches = self.stenches_kg_s(&there, site).into_iter();
+            for ((spec, grams, no), lot) in rows.into_iter().zip(lots) {
                 let signs = lot.as_ref().map_or_else(Vec::new, |lot| {
                     signs_at_hand(self.lump_signs(pid, spec.as_str(), &lot.lump), lit)
                 });
-                let kg_s = lot.and_then(|lot| {
-                    self.lot_smelt(&lot, site, || self.lot_stench_kg_s(&lot, site))
-                });
+                let kg_s = lot.and_then(|_| stenches.next()).flatten();
                 let smell =
                     kg_s.and_then(|x| rot_band(x / plume_m3_s(AT_NOSE_M, CALM_M_S), &senses));
                 let price = match whose {
@@ -209,13 +218,11 @@ impl<S: EventStore> Engine<S> {
         out
     }
 
-    /// The gas of rot that comes out of one piece of the food in a store now, kg/s: he sniffs at one. None = nobody knows.
-    fn lot_stench_kg_s(&self, lot: &we_contracts::larder::Lot, site: SiteId) -> Option<f64> {
-        let air = we_sim::sky::room_air(&self.st, &self.or, site, None, self.st.now)?;
-        let matter = self.or.matter.as_ref()?;
-        let fate = matter.keep_exactly(lot, &[(air, SNIFF_OVER)]).ok()?;
-        let kg = fate.gained.get(ROT_GAS).map_or(0.0, |g| g.kg());
-        Some(kg.max(0.0) / SNIFF_OVER.as_seconds_f64() / lot.pieces.max(1.0))
+    /// The gas of rot that comes out of one piece of each food in a store now, kg/s: he sniffs at one. None = nobody knows.
+    fn stenches_kg_s(&self, lots: &[Lot], site: SiteId) -> Vec<Option<f64>> {
+        let air = we_sim::sky::room_air(&self.st, &self.or, site, None, self.st.now);
+        let matter = self.or.matter.as_ref();
+        self.lots_smelt(lots, site, &|lot| sniff(matter?.as_ref(), lot, &air?))
     }
 
     /// The row of a verb of the world done to somebody or something, when its judge lets it.
