@@ -126,8 +126,25 @@ pub(super) fn f4_a_person_caught_in_a_quake_flees_home() {
                     Vec::<Instant>::new(),
                     "seed {seed} {me:?} ran without panic"
                 );
-                assert_eq!(here, Some(shop), "seed {seed} {me:?}");
-                kept_calm += 1;
+                // Only a cry for help he heard (`care::cry` keeps the minute he learned of it) breaks off what he is at: he
+                // decides anew and may leave. It came after the quake and before he went.
+                let left = ev.iter().find_map(|e| match e {
+                    SimEvent::Action {
+                        actor,
+                        target: Some(_),
+                        done: true,
+                        start,
+                        ..
+                    } if *actor == ActorId::Person(me) && *start >= at => Some(start.minute().0),
+                    _ => None,
+                });
+                let heard = p.mind.alarm.since;
+                let called = left.is_some_and(|m| (pm..=m).contains(&heard));
+                assert!(
+                    called || here == Some(shop),
+                    "seed {seed} {me:?} {here:?}, heard at {heard}, left at {left:?}"
+                );
+                kept_calm += usize::from(!called);
             }
         }
     }
