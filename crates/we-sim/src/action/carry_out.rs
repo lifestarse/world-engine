@@ -159,13 +159,27 @@ pub fn run(
 }
 
 /// \[NEW\] `run` for somebody who walked `road_min` minutes to where the act is done and arrives at its start:
-/// he left where he was at `start - road_min`.
+/// he left where he was at `start - road_min`. Here every act gets its moment (`WorldState::moment`): its own start,
+/// wherever the clock of the world stands.
 pub fn run_after_road(
     st: &mut WorldState,
     or: &WorldOracles,
     exec: &mut dyn ActExecutor,
     req: &ActionRequest,
     at: Option<Instant>,
+    road_min: u32,
+) -> (Outcome, Vec<SimEvent>) {
+    let start = at.unwrap_or_else(|| start_of(st, req));
+    st.at_moment(start, |st| run_at(st, or, exec, req, start, road_min))
+}
+
+/// `run_after_road` at its moment.
+fn run_at(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    exec: &mut dyn ActExecutor,
+    req: &ActionRequest,
+    start: Instant,
     road_min: u32,
 ) -> (Outcome, Vec<SimEvent>) {
     if !req.key.is_empty() {
@@ -177,14 +191,13 @@ pub fn run_after_road(
         }
     }
     let entry = entry(req.verb.as_str());
-    let mut j = facts_of(st, or, req, entry, at);
+    let mut j = facts_of(st, or, req, entry, Some(start));
     let mut verdict = verdict_of(&j, entry);
     // Bodies are stepped once a day: before a roll those of both sides are brought to its minute, and the
     // request is judged again by them (he may have died, fainted or be too drunk by then). A request that is
     // refused at once changes nothing.
     let mut lived = Vec::new();
     if let (true, Some(pid)) = (verdict.ok && verdict.check.is_some(), req.actor.person()) {
-        let start = j.start;
         lived = crate::daily::ready_to_act(st, or, pid, start);
         if let Some(v) = person_of(req.versus)
             .filter(|v| *v != pid && st.people.get(*v).is_some_and(|p| p.scene_held.is_none()))

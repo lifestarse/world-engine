@@ -7,6 +7,7 @@ use crate::oracles::{WeatherOracle, WeatherSample, WorldOracles};
 use crate::state::{ControlKind, PersonInit, Relation, SiteState, WorldState};
 use std::sync::Arc;
 use we_contracts::actions::ActionRequest;
+use we_contracts::effect::{FoodAt, Party};
 use we_contracts::keys::{ControllerId, VerbKey};
 use we_contracts::scales::{Light, PlaceKind, PlaceMedium};
 use we_contracts::simple::SimpleValue;
@@ -545,6 +546,51 @@ fn advancing_is_step_size_independent() {
             other.fingerprint().expect("fp")
         );
     }
+}
+
+/// What an act does hangs on its own instant, not on where the clock of the world stands meanwhile: at the start of a
+/// slice of days, or at the act itself.
+#[test]
+fn an_act_leaves_the_same_wherever_the_clock_stands() {
+    let or = oracles(true);
+    let at = Instant::at_minute(10_000 + 3 * 1440 + 700);
+    let day = at.minute().0.div_euclid(1440);
+    for verb in ["eat", "drink"] {
+        let acted = |clock: Instant| {
+            let (mut st, ids) = world(33, &or);
+            let own = FoodAt::Of(Party::Person(ids[2]));
+            crate::larder::stock(&mut st, own, &[("bread", 2.0)]);
+            st.now = clock;
+            let r = req(ids[2], verb);
+            let (out, _) = action::run(&mut st, &or, &mut NoExecutor, &r, Some(at));
+            assert!(out.done, "{verb}: {:?}", out.code());
+            // The step of the clock itself is no part of the act.
+            st.now = at;
+            st
+        };
+        let (before, there) = (acted(Instant::at_minute(10_000)), acted(at));
+        assert_eq!(state_diff(&before, &there), Vec::<String>::new(), "{verb}");
+        let fell = there.laid.values().any(|days| days.contains_key(&day));
+        assert!(fell, "{verb}: what he left lies on the ground of that day");
+    }
+}
+
+/// Who hid and went away hides no longer from one whose turn comes after that, though the clock of the world still stands
+/// before both.
+#[test]
+fn who_left_his_hiding_place_is_seen_in_a_turn_ahead_of_the_clock() {
+    let or = oracles(false);
+    let (mut st, ids) = world(34, &or);
+    let (who, eye) = (ActorId::Person(ids[2]), ActorId::Person(ids[3]));
+    let t = |min: i64| Instant::at_minute(10_000 + min);
+    st.whereabouts.relocate(who, PlaceId(900), None, t(0));
+    st.marks.set_hidden(who, None, true);
+    st.marks.hidden_since.insert(who, t(5));
+    st.whereabouts.relocate(who, PlaceId(901), None, t(20));
+    let hides = |st: &mut WorldState, min| st.at_moment(t(min), |st| st.hidden_from(who, eye));
+    assert!(hides(&mut st, 10), "he is still where he hid");
+    assert!(!hides(&mut st, 30), "he went away");
+    assert_eq!(st.now, t(0));
 }
 
 #[test]

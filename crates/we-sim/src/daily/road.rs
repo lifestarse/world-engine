@@ -79,7 +79,7 @@ pub fn settle(st: &mut WorldState, or: &WorldOracles, until: Instant) -> Vec<(In
         if t > until {
             break;
         }
-        out.extend(stretch(st, or, pid, t));
+        out.extend(st.at_moment(t, |st| stretch(st, or, pid, t)));
         let Some(p) = st.people.get(pid).filter(|p| p.core.alive) else {
             continue;
         };
@@ -88,7 +88,7 @@ pub fn settle(st: &mut WorldState, or: &WorldOracles, until: Instant) -> Vec<(In
             let cause = crate::life::cause_of_span(st, or, pid);
             out.extend(apply_deaths_at(st, or, &[(pid, cause, dies)]));
         } else if p.ext.journey.as_ref().is_some_and(|j| j.arrive <= t) {
-            out.extend(arrive(st, or, pid));
+            out.extend(st.at_moment(t, |st| arrive(st, or, pid)));
         } else {
             due.extend(next_stop(st, pid).map(|t| (t, pid)));
         }

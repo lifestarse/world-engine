@@ -1001,7 +1001,11 @@ impl WorldState {
     }
 
     /// Works out what happens at `at`.
-    pub(crate) fn at_moment<T>(&mut self, at: Instant, work: impl FnOnce(&mut WorldState) -> T) -> T {
+    pub(crate) fn at_moment<T>(
+        &mut self,
+        at: Instant,
+        work: impl FnOnce(&mut WorldState) -> T,
+    ) -> T {
         let was = self.worked.replace(at);
         let done = work(self);
         self.worked = was;
@@ -1147,10 +1151,10 @@ impl WorldState {
         let Some(since) = self.marks.hidden_since.get(&who) else {
             return false;
         };
-        let next = self.now.saturating_add(Span::ms(1));
-        // He may have hidden in a turn ahead of the world clock.
+        let next = self.moment().saturating_add(Span::ms(1));
+        // He may have hidden at the end of a road, after this moment.
         self.whereabouts
-            .place_at(who, self.now.max(*since))
+            .place_at(who, self.moment().max(*since))
             .is_some()
             && self.whereabouts.moves_between(who, *since, next).is_empty()
     }

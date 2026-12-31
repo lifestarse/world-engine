@@ -220,8 +220,6 @@ struct Daily<'a> {
     told: BTreeSet<RoadGap>,
     /// Whom the turn being judged calls away from what he does, and at which personal minute.
     pulled: Vec<(PersonId, i64)>,
-    /// The instant of the turn being judged (`hold`). The world clock stands still while the turns run.
-    turn: Instant,
 }
 
 /// The outside of a site at personal minute `pm`, and its terrain slope, which never changes.
@@ -241,7 +239,6 @@ impl<'a> Daily<'a> {
         actors: Vec<PersonId>,
     ) -> Daily<'a> {
         let pooled = Self::pool(st, &actors);
-        let turn = st.now;
         let seen = |(code, about): &RoadGap| {
             st.gaps
                 .seen()
@@ -264,7 +261,6 @@ impl<'a> Daily<'a> {
             road: Cell::new(0),
             told,
             pulled: Vec::new(),
-            turn,
         }
     }
     /// `road_lead` of a person who sets out at personal minute `pm`.
@@ -865,7 +861,7 @@ impl DailyWorld for Daily<'_> {
         // bandage in reach does not think of it: he tends the wounded or seeks care.
         let agency = &self.or.mind.agency;
         if agency.body_needs {
-            if crate::ports::has_bandage_in_reach(self.st, ActorId::Person(pid), self.turn) {
+            if crate::ports::has_bandage_in_reach(self.st, ActorId::Person(pid), self.st.moment()) {
                 m.insert(we_mind::person::verbs::vkey("bandage"), Role::Care);
             }
             m.insert(we_mind::person::verbs::vkey(PRESS), Role::Care);
@@ -919,9 +915,11 @@ impl DailyWorld for Daily<'_> {
     /// A body is stepped once a day: who is hurt, ill, cold or down decides by the body he has at his own minute, so the
     /// answer does not depend on how an advance is cut. Who lies unconscious waits, and is asked again; who is still on
     /// his way decides when he has arrived. A small child decides nothing: it only cries when it bleeds.
+    /// It is the first question of every turn, so here the turn gets its instant (`WorldState::moment`): the world clock
+    /// stands still while the turns run.
     fn hold(&mut self, pid: PersonId, pm: i64) -> Option<u32> {
         let at = Instant::at_minute(pm);
-        self.turn = at;
+        self.st.worked = Some(at);
         let ctx = self.st.step_ctx(pid, at);
         let stale = self.st.people.get(pid).is_some_and(|p| {
             crate::daily::is_unwell(p, self.or)
@@ -1320,11 +1318,11 @@ pub fn run_npcs(
         plan.busy_until = first;
         plans.insert(*id, plan);
     }
-    let (turns, events) = {
+    let (turns, events) = st.at_moment(st.moment(), |st| {
         let mut w = Daily::new(st, or, exec, ids);
         let rep = we_mind::step_people(&mut w, &mut plans, clock.minute().0, limit, &or.mind);
         (rep.turns, w.events)
-    };
+    });
     for (id, plan) in plans {
         if hurt.contains(&id) {
             continue;

@@ -2181,9 +2181,7 @@ pub(crate) fn helpers(
 ) -> Vec<PersonId> {
     let mine = holder(st, hungry);
     let days = market().shop_days;
-    let now = st
-        .now
-        .max(st.people.get(hungry).map_or(st.now, |p| p.cursor));
+    let now = st.moment();
     let day_min = st.sites.get(site).map_or(or.bare.day_min, |s| s.day_min());
     let rich = |id: PersonId, need: f64| {
         let Some(p) = st.people.get(id) else {

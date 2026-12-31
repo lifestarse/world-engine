@@ -178,7 +178,7 @@ pub fn burnt_pyres(st: &WorldState) -> Vec<ItemId> {
     let lit = st.burials.iter().filter(|(_, b)| b.pyre == Pyre::Lit);
     let items = lit.filter_map(|(dead, _)| crate::remains::remains_of(st, *dead));
     items
-        .filter(|i| pyre_until(st, *i).is_some_and(|t| t <= st.now))
+        .filter(|i| pyre_until(st, *i).is_some_and(|t| t <= st.moment()))
         .collect()
 }
 

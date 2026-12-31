@@ -1586,7 +1586,7 @@ fn to_be_taken(st: &WorldState, actor: PersonId) -> Option<SiteId> {
     let stands = st.people.iter().filter(|(id, p)| {
         *id != actor
             && (*id == head || p.core.head == Some(head))
-            && p.core.age_years(st.now) >= we_society::people::GROWN_Y
+            && p.core.age_years(st.moment()) >= we_society::people::GROWN_Y
             && to_be_found(p) == Some(there)
             && !in_custody(st, *id)
     });

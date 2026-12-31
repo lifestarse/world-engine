@@ -301,7 +301,7 @@ impl<'a> Things<'a> {
                     self.locked.insert(*item, false);
                 }
                 // A copy for the checks: nobody reads how long it has burnt after this moment.
-                let now = self.st.now;
+                let now = self.st.moment();
                 self.change(*item, |it| set_state(it, *to, now));
                 self.open.insert(EntityId::Item(*item), None);
             }
@@ -569,7 +569,7 @@ pub fn settle_late(st: &WorldState, effects: &[Effect]) -> (Vec<Effect>, Vec<Eff
     let place_of = |went: &BTreeMap<ActorId, Option<PlaceId>>, a: ActorId| {
         went.get(&a)
             .copied()
-            .unwrap_or_else(|| crate::agents::actor_at(st, a, st.now))
+            .unwrap_or_else(|| crate::agents::actor_at(st, a, st.moment()))
     };
     let mut not_taken: BTreeSet<ItemId> = BTreeSet::new();
     let (mut kept, mut left_out) = (Vec::new(), Vec::new());
@@ -1004,6 +1004,17 @@ pub(crate) fn fill(st: &mut WorldState, id: ItemId, at: Instant) {
 /// `Interrupt` of one still going is refused: stopping it yields effects that need its family, its
 /// staging and the facts of its actor, which only the world that runs the act has.
 pub fn apply_effects(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    effects: &[Effect],
+    src: Option<&EffectSource>,
+    at: Instant,
+) -> SimResult<Vec<SimEvent>> {
+    st.at_moment(at, |st| apply_batch(st, or, effects, src, at))
+}
+
+/// `apply_effects` at its moment.
+fn apply_batch(
     st: &mut WorldState,
     or: &WorldOracles,
     effects: &[Effect],

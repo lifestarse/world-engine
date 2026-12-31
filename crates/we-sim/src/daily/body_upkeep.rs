@@ -672,6 +672,16 @@ pub fn live_to(
     pid: PersonId,
     at: Instant,
 ) -> (Vec<SimEvent>, Option<(String, Instant)>) {
+    st.at_moment(at, |st| live_up_to(st, or, pid, at))
+}
+
+/// `live_to` at its moment.
+fn live_up_to(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    pid: PersonId,
+    at: Instant,
+) -> (Vec<SimEvent>, Option<(String, Instant)>) {
     let mut out = Vec::new();
     // Where people act for themselves the wounded are cared for by their acts.
     let unseen = st

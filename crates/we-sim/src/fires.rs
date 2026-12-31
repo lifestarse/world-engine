@@ -283,7 +283,7 @@ pub fn makes_fire(st: &WorldState, or: &WorldOracles, site: SiteId) -> bool {
     let Some(s) = st.sites.get(site) else {
         return false;
     };
-    or.place_at(s.lat, s.lon, st.now)
+    or.place_at(s.lat, s.lon, st.moment())
         .is_none_or(|p| open_fire_lives(p.o2_bar, p.pressure_bar))
         && most_kind(s, or).fire
 }
@@ -391,7 +391,7 @@ fn heat_of(st: &WorldState, or: &WorldOracles, site: SiteId, who: Dwellers) -> O
         slope_deg: Some(h.slope_deg),
     };
     let people = u32::try_from(s.population).unwrap_or(u32::MAX);
-    let air = or.place_at(s.lat, s.lon, st.now)?;
+    let air = or.place_at(s.lat, s.lon, st.moment())?;
     heat_of_house(
         s.town(),
         s.tech,

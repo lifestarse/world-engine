@@ -384,6 +384,13 @@ pub(super) fn target_site(req: &ActionRequest) -> Option<SiteId> {
     })
 }
 
+/// The instant a request begins at when its caller names none: when its actor is free, not before the moment.
+pub(super) fn start_of(st: &WorldState, req: &ActionRequest) -> Instant {
+    let person = req.actor.person().and_then(|p| st.people.get(p));
+    let free = person.map(|p| Instant::at_minute(p.plan.busy_until));
+    free.map_or(st.moment(), |t| t.max(st.moment()))
+}
+
 pub(super) fn facts_of(
     st: &WorldState,
     or: &WorldOracles,
@@ -401,11 +408,7 @@ pub(super) fn facts_of(
     let person = pid.and_then(|p| st.people.get(p));
     f.actor_known = person.is_some();
     f.actor_alive = person.is_some_and(|p| p.core.alive);
-    let start = match (at, person) {
-        (Some(t), _) => t,
-        (None, Some(p)) => st.now.max(Instant::at_minute(p.plan.busy_until)),
-        (None, None) => st.now,
-    };
+    let start = at.unwrap_or_else(|| start_of(st, req));
     let (Some(pid), Some(person), Some(entry)) = (pid, person, entry) else {
         return Judged {
             facts: f,

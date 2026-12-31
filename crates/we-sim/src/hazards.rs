@@ -1153,6 +1153,19 @@ pub(crate) fn strike_one(
     lived: bool,
     fresh: bool,
 ) -> Vec<SimEvent> {
+    st.at_moment(at, |st| strike_now(st, or, site, ev, at, lived, fresh))
+}
+
+/// `strike_one` at its moment.
+fn strike_now(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    ev: &hz::HazardEvent,
+    at: Instant,
+    lived: bool,
+    fresh: bool,
+) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let mut fx = Vec::new();
     if ev.sequence().is_none() {

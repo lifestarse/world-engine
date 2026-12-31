@@ -764,7 +764,7 @@ pub(crate) fn relet(
             .filter(|id| {
                 st.people
                     .get(*id)
-                    .is_some_and(|p| crate::life::human_age(or, &p.core, st.now) >= work_age)
+                    .is_some_and(|p| crate::life::human_age(or, &p.core, st.moment()) >= work_age)
             })
             .min_by_key(|id| {
                 (

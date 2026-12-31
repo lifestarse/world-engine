@@ -70,7 +70,7 @@ pub fn pour_in(
     let had = water_in(st, vessel);
     let at = match had {
         Some(w) => st.items.get(w.item)?.lump.as_ref()?.aged_to,
-        None => st.now,
+        None => st.moment(),
     };
     let kelvin = (temp_c + ZERO_CELSIUS_K).max(1.0);
     let mut fresh = Lump::of_spec(WATER, kg, Some(kelvin), at)?;

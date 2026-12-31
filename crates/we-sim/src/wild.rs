@@ -659,7 +659,7 @@ pub fn wild_site(st: &WorldState, or: &WorldOracles, site: SiteId) -> SimResult<
     let land_km2 = cell_km2 * dry.len() as f64 / all;
     // Its people live on the land they are counted for; where nobody counts them, on that of the cell.
     let theirs = (or.polity.as_ref())
-        .and_then(|p| p.near(site, st.now.year(), 0.0).ok())
+        .and_then(|p| p.near(site, st.moment().year(), 0.0).ok())
         .and_then(|rows| rows.into_iter().find(|n| n.site == site))
         .map(|n| n.land_km2 * n.people.max(1) as f64);
     let mut out = WildSite {
