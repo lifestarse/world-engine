@@ -450,10 +450,7 @@ fn light_and_sun(
     let sun = we_sky::light::shortwave_w_m2(elev, w.cloud, w.fog, view.flux_ratio)
         .ok()
         .map(we_body::thermal::sun_on_body_w_m2);
-    (
-        we_sky::light::lux_outdoor(&view, w.cloud, w.fog).ok(),
-        sun,
-    )
+    (we_sky::light::lux_outdoor(&view, w.cloud, w.fog).ok(), sun)
 }
 
 /// The body environment one outside weather sample of a site makes (w1 3.15 step 2, 3.27 `outside_env`) on
@@ -819,8 +816,8 @@ pub(crate) fn mean_slice(
     })
 }
 
-/// \[NEW\] Clothing (and bedding) a person puts on for the air around them and the effort of the
-/// day: the least insulation at which the body's own heat balance (we-body `thermal`, we-checks
+/// \[NEW\] Clothing (and bedding) a person cannot do without in the air around them at the effort of the
+/// day (what he puts on when he has it is more, `clothes::choose`): the least insulation at which the body's own heat balance (we-body `thermal`, we-checks
 /// `cold`: tissue + clothing + air layer in series) holds a 37 C core without shivering,
 /// `clo = ((37 - air) / (basal max(met, 1.3)) - R_tissue - 1 / h(wind, p_rel)) / 0.155` less its fur, within
 /// `0..=CLO_MAX`; heat, tissue and fur are those of this body (`Shell`). It is never more than the body can wear without sweating in that model.
@@ -835,7 +832,7 @@ pub fn dress_clo(
     wind_m_s: f64,
     p_rel: f64,
 ) -> f64 {
-    use we_checks::cold::{CLO_R, SUSTAINED_FACTOR};
+    use we_checks::cold::SUSTAINED_FACTOR;
     if !air_c.is_finite() {
         return 0.0;
     }
@@ -844,12 +841,26 @@ pub fn dress_clo(
     } else {
         1.0
     };
+    let heat = shell.basal_w_m2 * met.max(SUSTAINED_FACTOR);
+    clo_for(shell, air_c, heat, wind_m_s, p_rel)
+}
+
+/// \[NEW\] The clothing over its fur in which a body that makes so much heat, W/m2, holds its core of 37 C in this air
+/// (`dress_clo`), clo.
+pub(crate) fn clo_for(
+    shell: &we_checks::cold::Shell,
+    air_c: f64,
+    heat_w_m2: f64,
+    wind_m_s: f64,
+    p_rel: f64,
+) -> f64 {
+    use we_checks::cold::CLO_R;
     let wind = if wind_m_s.is_finite() {
         wind_m_s.max(0.0)
     } else {
         0.0
     };
-    let heat = (shell.basal_w_m2 * met.max(SUSTAINED_FACTOR)).max(1e-9);
+    let heat = heat_w_m2.max(1e-9);
     let air_r = 1.0 / we_body::thermal::air_h(wind, p_rel);
     (((37.0 - air_c) / heat - shell.tissue_r - air_r) / CLO_R - shell.coat_clo).clamp(0.0, CLO_MAX)
 }

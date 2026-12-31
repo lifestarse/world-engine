@@ -4,7 +4,7 @@
 //!
 //! The rows are data (`data/clothes.json`): clo by ISO 9920, the water a wet piece holds as a share of its mass.
 //! // [unverified]
-use crate::sky::{dress_clo, p_rel_of, CLO_MAX};
+use crate::sky::{clo_for, dress_clo, p_rel_of, CLO_MAX};
 use crate::state::{SiteState, WorldState};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +24,10 @@ use we_mind::person::money::Stock;
 pub struct Skin {
     pub shell: Shell,
     pub shift_c: f64,
+    /// The heat it makes at rest whatever the air, W/m2.
+    pub rest_w_m2: f64,
+    /// What a MET of effort adds to it, W/m2.
+    pub effort_w_m2: f64,
 }
 
 impl Skin {
@@ -31,7 +35,14 @@ impl Skin {
         Skin {
             shell: b.shell(),
             shift_c: b.profile.pop.shift_at(env.air_c),
+            rest_w_m2: b.heat_w_m2(1.0),
+            effort_w_m2: b.heat_w_m2(2.0) - b.heat_w_m2(1.0),
         }
+    }
+
+    /// The heat it makes at this effort whatever the air, W/m2.
+    fn own_w_m2(&self, met: f64) -> f64 {
+        self.rest_w_m2 + self.effort_w_m2 * (met - 1.0).max(0.0)
     }
 }
 
@@ -194,32 +205,51 @@ pub fn wear<'a>(c: &mut Clothing, worn: impl Iterator<Item = &'a Item>) {
     }
 }
 
-/// How many of the pieces he puts on for this air, and the warmth he wants of them, clo: the thinnest first, until they
-/// are warm enough (`sky::dress_clo`); mittens only for the cold.
-fn choose(w: &Wardrobe, env: &BodyEnv, met: Option<f64>, skin: &Skin) -> (Vec<Piece>, f64) {
-    let want = env.air_c.map_or(HANDS_FROM_CLO, |air| {
-        dress_clo(
-            &skin.shell,
-            air - skin.shift_c,
-            met.unwrap_or(1.0),
-            env.wind_m_s.unwrap_or(0.0),
-            p_rel_of(env),
-        )
-    });
+/// The warmth of clothes a body asks for in an air, clo.
+#[derive(Copy, Clone, Debug)]
+struct Asks {
+    /// With this the heat it makes anyway is enough: it burns no food against the cold.
+    want: f64,
+    /// With less than this it shivers, for all the heat it can keep up.
+    need: f64,
+}
+
+fn asks(env: &BodyEnv, met: Option<f64>, skin: &Skin) -> Asks {
+    let Some(air) = env.air_c else {
+        return Asks {
+            want: HANDS_FROM_CLO,
+            need: HANDS_FROM_CLO,
+        };
+    };
+    let (air, met) = (air - skin.shift_c, met.unwrap_or(1.0));
+    let (wind, p_rel) = (env.wind_m_s.unwrap_or(0.0), p_rel_of(env));
+    let need = dress_clo(&skin.shell, air, met, wind, p_rel);
+    let own = clo_for(&skin.shell, air, skin.own_w_m2(met), wind, p_rel);
+    Asks {
+        want: own.max(need),
+        need,
+    }
+}
+
+/// How many of the pieces he puts on for this air, and the warmth he asks of them: the thinnest first, until they are warm
+/// enough for the heat he makes anyway, for who has a shirt in his bag does not eat against the cold; mittens only where he
+/// would shiver without much.
+fn choose(w: &Wardrobe, env: &BodyEnv, met: Option<f64>, skin: &Skin) -> (Vec<Piece>, Asks) {
+    let asks = asks(env, met, skin);
     let mut worn = Vec::new();
     let mut clo = 0.0;
     for p in &w.pieces {
         let takes = if p.1.hand_clo > 0.0 {
-            want >= HANDS_FROM_CLO
+            asks.need >= HANDS_FROM_CLO
         } else {
-            clo < want
+            clo < asks.want
         };
         if takes {
             clo += p.1.clo;
             worn.push(*p);
         }
     }
-    (worn, want)
+    (worn, asks)
 }
 
 /// He dresses for the air around him and his effort out of what he has: the least set that is warm enough, opened as
@@ -232,7 +262,7 @@ pub fn dress_from(
     skin: &Skin,
     asleep: bool,
 ) {
-    let (worn, want) = choose(w, env, met, skin);
+    let (worn, Asks { want, .. }) = choose(w, env, met, skin);
     let clo: f64 = worn.iter().map(|p| p.1.clo).sum();
     put_on(c, &worn, if clo > want { want / clo } else { 1.0 });
     if asleep && c.clo < want {
@@ -240,11 +270,11 @@ pub fn dress_from(
     }
 }
 
-/// The warmth he lacks in this air with all he has, clo.
+/// The warmth he lacks in this air with all he has not to shiver, clo.
 pub fn lacks(w: &Wardrobe, env: &BodyEnv, met: Option<f64>, skin: &Skin, asleep: bool) -> f64 {
-    let (worn, want) = choose(w, env, met, skin);
+    let (worn, Asks { need, .. }) = choose(w, env, met, skin);
     let bedding = if asleep { w.bedding } else { 0.0 };
-    (want - worn.iter().map(|p| p.1.clo).sum::<f64>() - bedding).max(0.0)
+    (need - worn.iter().map(|p| p.1.clo).sum::<f64>() - bedding).max(0.0)
 }
 
 /// Before others see him: the things on him are where his body has them, the pieces he wears worn and the others in his

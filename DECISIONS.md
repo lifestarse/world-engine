@@ -1575,3 +1575,11 @@ The owner, 2026-12-28, after live trials of entries 108 to 117: food, the dead a
     - Now the grave rows take their places first and the others get what is left, at least one: a way out. Grave rows are never cut, so with seven or more of them a menu is still longer than the cap.
     - Expectation changed: `a_two_person_talk_menu_has_at_least_can_min_rows` asked for a padding row in a menu whose floor is its cap; what he wears and could take off fills that menu. Floor and cap are asked as before, the padding row of a menu whose floor lies above all his rows.
     - The answers of `observe` change, no fingerprint does.
+210. **Who has clothes puts them on before he eats against the cold [NEW]** (amends 21).
+    - In world 5 a woman sat at -7 C in her room with shirt, hose, tunic, cloak and mittens in her bag, and so did 35 of 37 of the village: `dress_clo` reckoned with the heat a body can keep up, not with what it makes at rest, and the rest was burnt as food.
+    - `clothes::asks` tells two warmths: `want`, with which the heat he makes anyway is enough (he dresses for it), and `need`, below which he shivers. By `need` still go mittens, what he lacks and the clothes of who comes into the world, so nobody gets a piece more.
+    - Who pays: nobody gets heat. Less of it leaves the body, so less food is burnt. That clothes wear out is not in the world.
+    - World 5, 60 days of winter: food against the cold 280 -> 51 kcal a day a head, no new deaths. Its fingerprint changes, those of 15, 306 and 21 over 20 days do not.
+    - Expectations changed: `wspec09` reckons the clothes by the heat of his own body at rest. `wb02` (no food, no money) had left the man his larder, from which he eats raw since 201: now nobody in the village has food or coin and he goes hungry, and a second test asks that what the poor eats was given and paid for. In the quake test only a walk to where he is now counts as leaving.
+    - Four tests of `daily::fold_tests` had fallen by 206: they took the stock and with it the clothes, and the naked lived only by the heat of 206. They leave him his clothes, their bounds stand.
+    - **Left:** `air::cosy_w_m2` still reckons with the heat he can keep up. A talk broken off by a cry still gives the good of the whole talk.

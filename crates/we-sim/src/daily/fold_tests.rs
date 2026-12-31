@@ -1084,7 +1084,8 @@ fn go(st: &mut WorldState, or: &WorldOracles, steps: &[i64]) -> Vec<(Instant, Si
     ev
 }
 
-/// Only `pid` is left alive, without a household, a job, incomes, a rent or a larder.
+/// Only `pid` is left alive, without a household, a job, incomes, a rent or a larder. What stands in his stock are the
+/// clothes he wears: they stay his.
 fn alone(st: &mut WorldState, pid: PersonId, cash: i64) {
     for (id, p) in st.people.iter_mut() {
         p.core.alive = id == pid;
@@ -1092,7 +1093,6 @@ fn alone(st: &mut WorldState, pid: PersonId, cash: i64) {
     let p = st.people.get_mut(pid).expect("p");
     (p.core.dies, p.core.head, p.core.relation) = (Instant::MAX, None, None);
     p.econ.wallet.cash = we_core::units::Money(cash);
-    p.econ.stock = Default::default();
     p.econ.larder = Default::default();
     (p.econ.job, p.econ.dues, p.econ.home) = (None, Vec::new(), None);
 }
@@ -1850,7 +1850,6 @@ fn a_prisoner_works_nothing_and_eats_the_bread_of_the_law() {
         {
             let p = st.people.get_mut(me).expect("p");
             p.econ.wallet.cash = we_core::units::Money(500);
-            p.econ.stock = Default::default();
             (p.econ.dues, p.econ.home) = (Vec::new(), None);
             let job = p.econ.job.as_mut().expect("job");
             job.hirer = Party::Place(we_core::id::PlaceId(999));

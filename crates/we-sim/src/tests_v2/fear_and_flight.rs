@@ -127,15 +127,18 @@ pub(super) fn f4_a_person_caught_in_a_quake_flees_home() {
                     "seed {seed} {me:?} ran without panic"
                 );
                 // Only a cry for help he heard (`care::cry` keeps the minute he learned of it) breaks off what he is at: he
-                // decides anew and may leave. It came after the quake and before he went.
+                // decides anew and may leave. It came after the quake and before he went. A talk in the shop takes him
+                // nowhere: the hurt who cries there wakes him, runs home and cries again, and he left when he walked after her.
                 let left = ev.iter().find_map(|e| match e {
                     SimEvent::Action {
                         actor,
-                        target: Some(_),
+                        target: Some(we_contracts::actions::TargetRef::Place(to)),
                         done: true,
                         start,
                         ..
-                    } if *actor == ActorId::Person(me) && *start >= at => Some(start.minute().0),
+                    } if *actor == ActorId::Person(me) && *start >= at && Some(*to) == here => {
+                        Some(start.minute().0)
+                    }
                     _ => None,
                 });
                 let heard = p.mind.alarm.since;

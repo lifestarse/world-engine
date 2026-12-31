@@ -691,11 +691,10 @@ pub(super) fn wspec09_the_body_follows_the_weather_within_the_day() {
         for (_, p) in st.people.iter_mut() {
             p.cursor = start;
         }
-        // The flesh he dresses in the morning.
-        let flesh = (st.people.get(ids[0]))
-            .and_then(|p| p.body.as_ref())
-            .expect("body")
-            .shell();
+        // The body he dresses in the morning.
+        let morning = (st.people.get(ids[0]))
+            .and_then(|p| p.body.clone())
+            .expect("body");
         crate::daily::DailySystem::Bodies.run(&mut st, &or, site_a(), LocalDay(d), at);
         let s = st.sites.get(site_a()).expect("a");
         let slices =
@@ -706,9 +705,9 @@ pub(super) fn wspec09_the_body_follows_the_weather_within_the_day() {
             .get(ids[0])
             .and_then(|p| p.body.clone())
             .expect("body");
-        (b, slices, flesh)
+        (b, slices, morning)
     };
-    let (calm, calm_slices, flesh) = run(16.0);
+    let (calm, calm_slices, morning) = run(16.0);
     let (hot, hot_slices, _) = run(40.0);
     // Slices of at most an hour, end to end over the local day.
     assert_eq!(hot_slices.first().map(|s| s.from), Some(start));
@@ -737,13 +736,21 @@ pub(super) fn wspec09_the_body_follows_the_weather_within_the_day() {
     assert_eq!(mean(16.0), mean(40.0));
     // The body lived the hot hours: at the end of the day the room is still warmer than on the
     // calm day, and the person is dressed lighter for it (one step in the mean room dressed both
-    // alike, `dress_clo` of the same 16 C).
+    // alike, for the same 16 C).
     let end = air(hot_slices.last().expect("last"));
     assert!(end > 16.5, "the house still holds the heat: {end}");
     let (cc, ch) = (calm.clothing.clo, hot.clothing.clo);
-    // Dressed for the 16 C of the room by his own flesh, which the books of his body change within the day (`needs`).
-    let dressed = |b| crate::sky::dress_clo(b, 16.0, 1.0, crate::sky::INDOOR_WIND_M_S, 1.0);
-    let (a, z) = (dressed(&flesh), dressed(&calm.shell()));
+    // Dressed for the 16 C of the room by his own flesh and the heat it makes at rest (`clothes::asks`), which the books of
+    // his body change within the day (`needs`).
+    let dressed = |b: &we_body::body::Body| {
+        let wind = crate::sky::INDOOR_WIND_M_S;
+        crate::sky::clo_for(&b.shell(), 16.0, b.heat_w_m2(1.0), wind, 1.0)
+    };
+    let (a, z) = (dressed(&morning), dressed(&calm));
+    assert!(
+        (a - z).abs() < 0.1,
+        "one day changes him little: {a} to {z}"
+    );
     assert!((a.min(z)..=a.max(z)).contains(&cc), "calm {cc}, {a} to {z}");
     assert!(
         ch < cc - 0.01,

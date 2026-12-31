@@ -76,35 +76,10 @@ struct Lived {
 fn live(env: &BodyEnv, clo: f64, days: u32) -> Lived {
     let or = crate::oracles::WorldOracles::bare();
     let params = BodyParams::default();
-    let ctx = StepCtx {
-        day_min: 1440.0,
-        local_min: 0.0,
-    };
-    let seed = we_core::id::WorldSeed(0);
-    let pid = PersonId(1);
-    let prof = we_body::profile::make_profile(
-        seed,
-        pid,
-        30.0,
-        Some(we_contracts::scales::Sex::Male),
-        None,
-        false,
-        &we_body::profile::PopulationParams::default(),
-        &[],
-        &params,
-    )
-    .expect("profile");
-    let mut b = Body::new(
-        we_core::id::ActorId::Person(pid),
-        seed,
-        prof,
-        Instant::at_minute(0),
-        &ctx,
-        &params,
-    )
-    .expect("body");
+    let mut b = man(&params);
     b.clothing.clo = clo;
     b.clothing.worn = clo > 0.0;
+    let ctx = DAY;
     let (mut th, mut cl) = (
         ThermalState::default(),
         Clothing {
@@ -162,6 +137,39 @@ fn live(env: &BodyEnv, clo: f64, days: u32) -> Lived {
         core_c: b.thermal.core_c,
         sweat_l_day: sweat_ml / 1000.0 / f64::from(days),
     }
+}
+
+/// The day of the bodies here.
+const DAY: StepCtx = StepCtx {
+    day_min: 1440.0,
+    local_min: 0.0,
+};
+
+/// A 30-year-old man.
+fn man(params: &BodyParams) -> Body {
+    let seed = we_core::id::WorldSeed(0);
+    let pid = PersonId(1);
+    let prof = we_body::profile::make_profile(
+        seed,
+        pid,
+        30.0,
+        Some(we_contracts::scales::Sex::Male),
+        None,
+        false,
+        &we_body::profile::PopulationParams::default(),
+        &[],
+        params,
+    )
+    .expect("profile");
+    Body::new(
+        we_core::id::ActorId::Person(pid),
+        seed,
+        prof,
+        Instant::at_minute(0),
+        &DAY,
+        params,
+    )
+    .expect("body")
 }
 
 fn room_env(air_c: f64, rh: f64) -> BodyEnv {
@@ -242,6 +250,37 @@ fn dress_clo_keeps_a_resting_body_neutral_where_iso7730_clothing_makes_it_sweat(
             "ISO 7730 clothing at {air} C rh {rh}: {b:?}"
         );
     }
+}
+
+/// Who has clothes puts on so much that the heat he makes anyway is enough: he does not eat against the cold with a shirt in
+/// his bag, and does not sweat in them. Who has none pays with food.
+#[test]
+fn who_has_clothes_does_not_eat_against_the_cold() {
+    use crate::clothes::{dress_from, Skin, Wardrobe};
+    let params = BodyParams::default();
+    let day = |air_c: f64, met: f64, has: &Wardrobe| {
+        let (mut b, env) = (man(&params), room_env(air_c, 0.4));
+        let act = BodyAction {
+            met: Some(met),
+            ..BodyAction::default()
+        };
+        for _ in 0..24 {
+            let skin = Skin::of(&b, &env);
+            dress_from(&mut b.clothing, has, &env, Some(met), &skin, false);
+            b.step(3600.0, &env, &act, &DAY, &params, &mut Vec::new());
+        }
+        let r = &b.needs.reserves;
+        (r.cold_kcal_day, r.book.sweat_kg, b.thermal.core_c)
+    };
+    for (air_c, met) in [(14.0, 1.0), (5.0, 1.0), (5.0, 1.6), (-5.0, 1.6)] {
+        let (cold, sweat, core) = day(air_c, met, &Wardrobe::whole());
+        assert!(
+            cold < 1.0 && sweat < 1e-9 && (core - 37.0).abs() < 1e-6,
+            "{air_c} C at {met} MET: {cold} kcal, {sweat} kg of sweat, {core} C"
+        );
+    }
+    let (cold, ..) = day(14.0, 1.0, &Wardrobe::default());
+    assert!(cold > 100.0, "naked at 14 C: {cold} kcal");
 }
 
 /// DECISIONS.md 21 (b): w1 3.15 step 2 / 3.27 literally give the daily body tick the one

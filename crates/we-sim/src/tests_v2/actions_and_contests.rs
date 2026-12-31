@@ -1,9 +1,12 @@
 //! Tests of talk, rent, sleep, effort, contests, meals, body weight, roads to roles, the NPC view, flight home and a refused background day.
 
 use super::*;
-use we_contracts::effect::{FactRef, KnowSource};
+use std::collections::BTreeMap;
+use we_contracts::effect::{FactRef, FoodAt, KnowSource};
 use we_contracts::keys::FactId;
 use we_contracts::scales::MemorySource;
+use we_mind::events::MindEvent;
+use we_mind::person::exchange::What;
 
 /// What is said about the well.
 fn well(water: bool) -> FactRef {
@@ -543,16 +546,18 @@ pub(super) fn c6_a_lie_that_is_not_understood_records_no_contest() {
     );
 }
 
-/// life:WB-02 (a): an on-screen NPC with no food and no money is not fed for free.
+/// life:WB-02 (a): an on-screen NPC with no food and no money is not fed for free. In a village where nobody has either, he
+/// goes hungry.
 #[test]
 pub(super) fn wb02_an_onscreen_npc_without_food_or_money_goes_hungry() {
     let or = oracles(true);
     let (mut st, ids) = world(25, &or);
     let me = ids[3];
-    {
-        let p = st.people.get_mut(me).expect("me");
+    // Food lies in the larder; what stands in the stock are his clothes.
+    for pid in st.residents(site_a()) {
+        let p = st.people.get_mut(pid).expect("p");
         p.econ.wallet.cash = Money(0);
-        p.econ.stock = Default::default();
+        p.econ.larder = Default::default();
         p.econ.job = None;
     }
     let kg0 = st
@@ -578,6 +583,72 @@ pub(super) fn wb02_an_onscreen_npc_without_food_or_money_goes_hungry() {
         b.needs.reserves.kg < kg0 - 0.3,
         "{kg0:.2} -> {:.2} kg",
         b.needs.reserves.kg
+    );
+}
+
+/// life:WB-02 (a): who has no food and no money lives by those of his settlement who have more than they need, and they pay
+/// for it: all he eats came to him out of a larder or off the stall, and all he spends was given to him.
+#[test]
+pub(super) fn wb02_what_the_poor_eats_was_given_and_paid_for() {
+    let or = oracles(true);
+    let (mut st, ids) = world(25, &or);
+    let me = ids[3];
+    {
+        let p = st.people.get_mut(me).expect("me");
+        p.econ.wallet.cash = Money(0);
+        p.econ.larder = Default::default();
+        p.econ.job = None;
+    }
+    let ev =
+        crate::daily::advance_minutes(&mut st, &or, &mut NoExecutor, 1440 * 8).expect("advance");
+    let own = Party::Person(me);
+    // Grams he got and ate, by food; coin given to him and spent.
+    let mut food: BTreeMap<_, (i64, i64)> = BTreeMap::new();
+    let (mut given, mut spent, mut bought) = (0, 0, false);
+    for e in &ev {
+        match e {
+            SimEvent::Applied { effect, .. } => {
+                let Effect::Food {
+                    from,
+                    to,
+                    spec,
+                    grams,
+                } = &**effect
+                else {
+                    continue;
+                };
+                let row = food.entry(spec.clone()).or_default();
+                if *to == FoodAt::Of(own) {
+                    row.0 += i64::from(*grams);
+                    bought |= matches!(from, FoodAt::Market(_));
+                    assert!(matches!(from, FoodAt::Market(_) | FoodAt::Of(_)), "{e:?}");
+                } else if *from == FoodAt::Of(own) {
+                    row.1 += i64::from(*grams);
+                }
+            }
+            SimEvent::Mind(MindEvent::Transfer(t)) if t.what == What::Cash => {
+                if t.to == own {
+                    assert!(matches!(t.from, Party::Person(_)), "{t:?}");
+                    given += t.amount;
+                } else if t.from == own {
+                    spent += t.amount;
+                }
+            }
+            _ => {}
+        }
+    }
+    let ate: i64 = food.values().map(|g| g.1).sum();
+    assert!(ate > 0, "nobody gave him anything");
+    for (spec, (got, eaten)) in &food {
+        assert!(
+            eaten <= got,
+            "{spec:?}: ate {eaten} g of {got} g he was given"
+        );
+    }
+    assert!(!bought || spent > 0, "food off the stall for nothing");
+    assert_eq!(
+        st.people.get(me).expect("me").econ.wallet.cash.0,
+        given - spent
     );
 }
 
