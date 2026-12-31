@@ -490,6 +490,51 @@ impl<S: EventStore> Engine<S> {
         visible_at(&signs, ViewRange::of_sight(level))
     }
 
+    /// \[NEW\] The people at his place outside a scene whom he notices, by id, and whether they are dead. Who hides from him
+    /// is not among them.
+    pub(super) fn people_noticed(
+        &self,
+        view: &we_sim::senses::View<'_>,
+        lux: Option<f64>,
+    ) -> Vec<(bool, PersonId, we_sim::senses::Noticed)> {
+        let me = ActorId::Person(view.who);
+        let mut out = Vec::new();
+        for o in self.who_is_at(view.here) {
+            let Some(x) = self.st.people.get(o).filter(|_| o != view.who) else {
+                continue;
+            };
+            let dead = !x.core.alive;
+            let how = we_sim::senses::notice(&self.st, &self.or, view, lux, o, dead);
+            if how.any() && !self.st.hidden_from(ActorId::Person(o), me) {
+                out.push((dead, o, how));
+            }
+        }
+        out
+    }
+
+    /// \[NEW\] The gesture somebody makes outside a scene. It is seen while its minute lasts: a daily decision takes at
+    /// least one.
+    pub(super) fn gesture_shown(&self, who: PersonId) -> Option<GestureKind> {
+        let fresh = self.st.now.saturating_add(Span::minutes(-1));
+        let mut signals = self.st.marks.signals.iter().rev();
+        signals
+            .find(|g| g.from == ActorId::Person(who) && g.at >= fresh)
+            .map(|g| g.gesture)
+    }
+
+    /// \[NEW\] The rule of `noticed_ref`: is it told who he is?
+    pub(super) fn told_who(
+        &self,
+        me: PersonId,
+        other: PersonId,
+        how: we_sim::senses::Noticed,
+    ) -> bool {
+        let home = |p: PersonId| self.st.people.get(p).and_then(|x| x.ext.home);
+        how.seen >= SightLevel::Figure
+            || how.touched
+            || (home(me).is_some() && home(me) == home(other))
+    }
+
     /// \[NEW\] Who it is that he notices so. A figure or a hand on him tells; whom he only hears or makes out as a shape he
     /// knows when they live under one roof, by the step and the breath. Anybody else is a stranger under a handle that
     /// does not betray him.
@@ -500,11 +545,7 @@ impl<S: EventStore> Engine<S> {
         other: PersonId,
         how: we_sim::senses::Noticed,
     ) -> (EntityRef, Option<String>) {
-        let home = |p: PersonId| self.st.people.get(p).and_then(|x| x.ext.home);
-        let told = how.seen >= SightLevel::Figure
-            || how.touched
-            || (home(me).is_some() && home(me) == home(other));
-        if told {
+        if self.told_who(me, other, how) {
             return self.person_ref(s, me, other);
         }
         let unseen = HKey::Unseen(ActorId::Person(other));
@@ -965,17 +1006,11 @@ impl<S: EventStore> Engine<S> {
                 // Whose blood he smells, seen or not.
                 let mut blood: std::collections::BTreeSet<PersonId> = Default::default();
                 if let Some(view) = &view {
-                    for o in self.who_is_at(here).into_iter().filter(|o| *o != pid) {
-                        let Some(x) = self.st.people.get(o) else {
-                            continue;
-                        };
-                        let how = we_sim::senses::notice(st, or, view, lux, o, !x.core.alive);
-                        if how.any() && !self.st.hidden_from(ActorId::Person(o), me) {
-                            there.push((!x.core.alive, o, how, None));
-                            let bleeds = x.body.as_ref().is_some_and(|b| b.bleeds());
-                            if how.smelt == SmellLevel::Clear && bleeds {
-                                blood.insert(o);
-                            }
+                    for (dead, o, how) in self.people_noticed(view, lux) {
+                        there.push((dead, o, how, None));
+                        let body = self.st.people.get(o).and_then(|x| x.body.as_ref());
+                        if how.smelt == SmellLevel::Clear && body.is_some_and(|b| b.bleeds()) {
+                            blood.insert(o);
                         }
                     }
                     for (o, item) in we_sim::remains::dead_at(&self.st, here) {
@@ -991,8 +1026,6 @@ impl<S: EventStore> Engine<S> {
                 }
                 there.sort_by_key(|x| (x.0, x.1, x.3));
                 there.truncate(SEEN_MAX);
-                // A gesture is seen while its minute lasts: a daily decision takes at least one.
-                let fresh = self.st.now.saturating_add(Span::minutes(-1));
                 let mut shown: Vec<(PersonId, EntityRef)> = Vec::new();
                 // Those of them who are seen or smelt bleeding, or seen lying still.
                 let mut in_need: Vec<PersonId> = Vec::new();
@@ -1028,14 +1061,7 @@ impl<S: EventStore> Engine<S> {
                     if let (EntityRef::Known(h), Some(n)) = (&who, &name) {
                         names.insert(*h, n.clone());
                     }
-                    let gesture = self
-                        .st
-                        .marks
-                        .signals
-                        .iter()
-                        .rev()
-                        .find(|g| g.from == ActorId::Person(o) && g.at >= fresh)
-                        .map(|g| g.gesture);
+                    let gesture = self.gesture_shown(o);
                     seen.push(SeenEntity {
                         who,
                         kind: EntityKind::Person,

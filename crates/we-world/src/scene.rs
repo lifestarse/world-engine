@@ -205,6 +205,10 @@ pub struct SceneRun {
     /// so it is not saved.
     #[serde(skip)]
     pub died_at: BTreeMap<PersonId, Instant>,
+    /// \[NEW\] The moment that is lived now, for who draws it (`Engine::motion`). Nothing of the world reads it, and it is
+    /// not saved.
+    #[serde(skip)]
+    pub lived: LivedMoment,
     /// \[NEW\] Rows of `scene.diag` (the gaps of the links) already handed to the world: a scan
     /// cursor only, so that a moment does not go through the old rows again. It is not saved. A
     /// restored run goes through them once more, and `WorldState.gaps`, which is saved, keeps each
@@ -224,6 +228,15 @@ pub struct Away {
     pub since: Instant,
     pub run_ms: f64,
     pub side: we_contracts::keys::SideId,
+}
+
+/// \[NEW\] How a resolved moment began and what each one perceived at both its ends.
+#[derive(Clone, Debug, Default)]
+pub struct LivedMoment {
+    /// Where everybody stood when it was made ready.
+    pub stood: BTreeMap<ActorId, we_core::geo::Xy>,
+    pub began: BTreeMap<ActorId, Vec<Percept>>,
+    pub ended: BTreeMap<ActorId, Vec<Percept>>,
 }
 
 /// The last ambient reading of a scene: rain heard, daylight (None = not read yet).

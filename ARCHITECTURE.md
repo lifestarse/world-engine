@@ -1774,6 +1774,7 @@ impl Engine {
     pub fn detach(&mut self, c: ControllerId);
     pub fn waiting(&self) -> Vec<ControllerId>;                          // controllers whose person can act now
     pub fn observe(&mut self, c: ControllerId) -> Result<Observation, ControlError>;
+    pub fn motion(&self, c: ControllerId) -> Result<MotionView, ControlError>;            // for frames between two steps; changes nothing
     pub fn submit(&mut self, c: ControllerId, intent: Intent) -> Result<Vec<IntentIssue>, ControlError>;
     pub fn take_failures(&mut self) -> Vec<SceneFailure>;                // stopped scenes not reported yet, each handed out once
     pub fn watch(&mut self, site: SiteId, on: bool);                     // keep a site Active without embodying anyone
@@ -1812,7 +1813,12 @@ loop:
   `run_until_decision`, whether he is asked, busy or deferred: his days are lived in full.
 * **Durable inputs.** Every public input (`attach`, `detach`, `submit`, `wait`, `defer`, the autopilot, `watch`) ends with a
   commit: it is durable when it returns. `wait` and `defer` are taken only at a decision point (`not_asked`) and not from who is
-  on autopilot (`autopilot`); a refused one writes nothing.
+  on autopilot (`autopilot`); a refused one writes nothing. A `step` or `advance` of a world that is served live returns when its
+  rows are written; the disk syncs them behind the answer, and the next input waits for them (DECISIONS 200).
+* **Frames between steps.** `motion` tells where the person and those he sees by eye were at `arena.since` and are at
+  `arena.until`; the client draws the way between. It is refused where `observe` is, gives no new handles and logs
+  nothing, also at a decision point. Outside a scene there are no points: only the place, the posture and who walks. Of his
+  own walk the person knows the way and the end, of another's only the pace (DECISIONS 202).
 * **Blind and simultaneous in scenes.** All observations of a moment are built before any intent is applied;
   all intents of the moment are resolved together in reaction-time order (w3 3.12).
 * **Daily mode.** Outside scenes a decision point occurs when `busy_until <= now`; the menu is the judged
@@ -2122,6 +2128,10 @@ protocol number (`format` of `hello`) is 2.
 -> {"id":7,"op":"advance","span_ms":86400000}
 -> {"id":8,"op":"save_point"}        -> {"id":9,"op":"rollback","to":1234}
 -> {"id":10,"op":"fingerprint"}      -> {"id":11,"op":"detach","controller":1}   -> {"id":12,"op":"quit"}
+-> {"id":14,"op":"motion","controller":1}
+<- {"id":14,"ok":true,"motion":{"now":{...},"place":{"place":2},"arena":{"side_m":4.0,"door":[4.0,2.0],"since":{...},"until":{...}},
+    "me":{"who":"me","to":[2.0,2.79],"facing":180.0,"posture":"stand"},
+    "seen":[{"who":{"known":4},"from":[1.1,2.0],"to":[1.58,2.66],"facing":147.0,"posture":"stand"}]}}   (empty fields are left out)
 god-only (need --god): "inspect" (same selectors as the CLI), "events" {since, kind}, "subscribe" {kinds}, "watch" {site}
 <- {"id":13,"ok":false,"error":{"code":"not_attached","detail":"..."}}
 ~~~

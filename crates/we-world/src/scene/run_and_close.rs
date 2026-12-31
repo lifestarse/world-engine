@@ -254,6 +254,8 @@ impl<S: EventStore> Engine<S> {
                     let at = run.next_time();
                     let logged = run.scene.events.len();
                     let mut percepts = BTreeMap::new();
+                    let actors = run.scene.actors.iter();
+                    run.lived.stood = actors.filter_map(|(a, x)| Some((*a, x.pos?))).collect();
                     // The perceive point runs only after a clean before_inputs (w2 3.1).
                     let r = reg
                         .before_inputs(&mut run.scene)

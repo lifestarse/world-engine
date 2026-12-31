@@ -342,6 +342,7 @@ impl<S: EventStore> Engine<S> {
                 words: BTreeMap::new(),
                 felt: BTreeMap::new(),
                 died_at: BTreeMap::new(),
+                lived: LivedMoment::default(),
                 diag_logged,
                 amb: Ambient::default(),
             },

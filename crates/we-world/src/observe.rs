@@ -901,6 +901,8 @@ mod menu;
 pub(crate) use menu::foulness;
 
 mod build_observation;
+
+pub mod motion;
 pub(crate) use build_observation::CALL_CLASS;
 
 mod wound_view;

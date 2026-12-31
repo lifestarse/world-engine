@@ -1567,6 +1567,7 @@ impl<S: EventStore> Engine<S> {
                 }
             }
         }
+        (run.lived.began, run.lived.ended) = (seen_before, after);
         self.scenes.insert(id, run);
         if let Some(kind) = end {
             let reason = match kind {
