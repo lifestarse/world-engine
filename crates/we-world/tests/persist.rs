@@ -600,9 +600,9 @@ fn an_observation_answered_with_defer_or_wait_is_replayed() {
             e.run_until_decision(Span::hours(3)).unwrap().stopped,
             StopReason::NeedDecision
         );
-        let (fp, now) = (fingerprint_of(&e), e.now());
-        // Taken after the fingerprint: the handles the live world gives next.
+        // The look is an input and in the store when it returns, so the fingerprint is taken after it: the replay looks too.
         let next = e.observe(c).unwrap();
+        let (fp, now) = (fingerprint_of(&e), e.now());
         let mut again = Engine::open(e.into_store(), None).unwrap();
         assert_eq!(
             (fingerprint_of(&again), again.now()),
