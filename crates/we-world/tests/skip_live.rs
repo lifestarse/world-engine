@@ -7,10 +7,12 @@ mod common;
 
 use common::{bare, fingerprint_of, full_cfg, spec};
 use std::collections::{BTreeMap, BTreeSet};
+use we_contracts::effect::Party;
 use we_core::id::{EventSeq, PersonId, WorldSeed};
 use we_core::record::MemStore;
 use we_core::time::{Instant, LocalDay, Span};
 use we_mind::events::{MindEvent, TieChanged};
+use we_mind::person::exchange::What;
 use we_mind::person::ties::{TieAxis, TieBases};
 use we_mind::person::verbs::verb;
 use we_sim::SimEvent;
@@ -20,80 +22,116 @@ const SEED: u64 = 42;
 const PERSONS: u32 = 9;
 const DAYS: i64 = 40;
 
-/// Own cash and own food (kcal) of every jobless purse member, by person (a
-/// working member is paid, so its cash is no measure of what the household eats).
-fn dependents(e: &Engine<MemStore>) -> Vec<(PersonId, i64, i64)> {
+/// A house that lives on one purse: the head and everybody who shares his purse at the start.
+type House = BTreeSet<PersonId>;
+
+/// The house of every jobless purse member, by person. The purse and the larder are one, so what a member has on
+/// itself says nothing of what it lives on.
+fn dependents(e: &Engine<MemStore>) -> BTreeMap<PersonId, House> {
     let st = e.god().state();
-    st.people
-        .iter()
-        .filter(|(id, p)| {
-            p.core.alive && p.econ.job.is_none() && we_sim::household::purse_head(st, *id).is_some()
-        })
-        .map(|(id, p)| {
-            let food = p.econ.larder.kcal(false).round() as i64;
-            (id, p.econ.wallet.cash.0, food)
+    let head = |id| we_sim::household::purse_head(st, id);
+    let shares = |h| {
+        let all = st.people.iter().map(|(id, _)| id);
+        all.filter(|id| *id == h || head(*id) == Some(h)).collect()
+    };
+    let jobless = |id: &PersonId| st.people.get(*id).is_some_and(|p| p.econ.job.is_none());
+    let ids = st.people.iter().map(|(id, _)| id).filter(jobless);
+    ids.filter_map(|id| Some((id, shares(head(id)?)))).collect()
+}
+
+/// The cash and the food (kcal) a house holds together.
+fn held(e: &Engine<MemStore>, house: &House) -> (i64, i64) {
+    let econ = |id: &PersonId| &e.god().person(*id).expect("one of the house").econ;
+    let food = |id| econ(id).larder.kcal(false).round() as i64;
+    let cash = house.iter().map(|id| econ(id).wallet.cash.0).sum();
+    (cash, house.iter().map(food).sum())
+}
+
+/// The money that came into the purse of a house from others and what the house paid others, by the log.
+fn turnover(e: &Engine<MemStore>, house: &House) -> (i64, i64) {
+    let ours = |p: Party| matches!(p, Party::Person(id) if house.contains(&id));
+    let (mut got, mut paid) = (0, 0);
+    for (_, ev) in sim_rows(e) {
+        if let SimEvent::Mind(MindEvent::Transfer(t)) = ev {
+            if t.what == What::Cash && ours(t.from) != ours(t.to) {
+                *(if ours(t.to) { &mut got } else { &mut paid }) += t.amount;
+            }
+        }
+    }
+    (got, paid)
+}
+
+/// How the house of one dependent lived through a run.
+struct Lived {
+    /// The money it paid others in the run. What is left at the end says as much of its wages as of its living.
+    paid: i64,
+    /// It paid others, and its larder is not what it was.
+    moved: bool,
+}
+
+/// The houses of the dependents `of` in the world `e`, which began as `start`.
+fn houses(
+    start: &Engine<MemStore>,
+    e: &Engine<MemStore>,
+    of: &BTreeMap<PersonId, House>,
+) -> Vec<Lived> {
+    of.iter()
+        .map(|(id, house)| {
+            let (cash0, food0) = held(start, house);
+            let ((cash, food), (got, paid)) = (held(e, house), turnover(e, house));
+            println!("{id:?}: cash {cash0} + {got} - {paid} = {cash}, food {food0} -> {food}");
+            assert_eq!(cash0 + got - paid, cash, "the books of the house of {id:?}");
+            Lived {
+                paid,
+                moved: paid > 0 && food != food0,
+            }
         })
         .collect()
 }
 
-/// Share of the dependents whose own cash or own food is below what they held at the start.
-fn spent_share(start: &[(PersonId, i64, i64)], end: &[(PersonId, i64, i64)]) -> f64 {
-    let spent = start
-        .iter()
-        .filter(|(id, c0, f0)| {
-            end.iter()
-                .find(|(j, ..)| j == id)
-                .is_some_and(|(_, c, f)| c < c0 || f < f0)
-        })
-        .count();
-    spent as f64 / start.len() as f64
+/// Live against skipped: most dependents live on a purse and a larder that move, as many in both runs, and each house
+/// pays as much; both but for `tolerance` (a share).
+fn assert_houses_live_alike(live: &[Lived], skip: &[Lived], tolerance: f64) {
+    let moved = |v: &[Lived]| v.iter().filter(|h| h.moved).count() as f64 / v.len() as f64;
+    let (l, s) = (moved(live), moved(skip));
+    assert!(
+        l >= 0.5 && s >= 0.5 && (l - s).abs() <= tolerance,
+        "dependents whose house lives: {l} live, {s} skipped"
+    );
+    for (l, s) in live.iter().zip(skip) {
+        assert!(l.paid > 0, "a lived house buys nothing");
+        let apart = (l.paid - s.paid).abs() as f64 / l.paid as f64;
+        assert!(
+            apart <= tolerance,
+            "a house pays {} live, {} skipped",
+            l.paid,
+            s.paid
+        );
+    }
 }
 
 #[test]
 fn dependents_live_a_background_economy_during_a_skip_as_they_do_live() {
     // Live: day-sized steps keep the home site Active (no long skip).
-    let mut live = bare(SEED, PERSONS);
-    let start = dependents(&live);
+    let (start, mut live) = (bare(SEED, PERSONS), bare(SEED, PERSONS));
+    let of = dependents(&start);
     assert!(
-        start.len() >= 2,
-        "the reference household has dependents: {start:?}"
+        of.len() >= 2,
+        "the reference household has dependents: {of:?}"
     );
     for _ in 0..DAYS {
         live.advance(Span::std_days(1)).unwrap();
     }
     // Skip: one advance beyond the skip threshold demotes every site for the whole span.
     let mut skip = bare(SEED, PERSONS);
-    assert_eq!(dependents(&skip), start);
+    assert_eq!(dependents(&skip), of);
     skip.advance(Span::std_days(DAYS)).unwrap();
-    let (live_end, skip_end) = (dependents(&live), dependents(&skip));
-    let (live_share, skip_share) = (
-        spent_share(&start, &live_end),
-        spent_share(&start, &skip_end),
+    // A skip of the same span spends the purse too: same direction, comparable breadth.
+    assert_houses_live_alike(
+        &houses(&start, &live, &of),
+        &houses(&start, &skip, &of),
+        0.5,
     );
-    println!("start {start:?}\nlive  {live_end:?} ({live_share:.2})\nskip  {skip_end:?} ({skip_share:.2})");
-    // Live, the household eats its dependents' stock and cash.
-    assert!(live_share >= 0.5, "live dependents spend: {live_share}");
-    // A skip of the same span spends them too: same direction, comparable breadth.
-    assert!(
-        skip_share >= 0.5,
-        "skipped dependents spend as live ones do: {skip_share}"
-    );
-    assert!(
-        (live_share - skip_share).abs() <= 0.5,
-        "live {live_share} vs skip {skip_share}"
-    );
-    // The dependents' food and cash together fall in both runs.
-    let total = |v: &[(PersonId, i64, i64)]| {
-        v.iter()
-            .map(|(_, c, f)| (*c, *f))
-            .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
-    };
-    let (t0, tl, ts) = (total(&start), total(&live_end), total(&skip_end));
-    assert!(
-        ts.0 < t0.0 && ts.1 <= t0.1,
-        "skip leaves the dependents' purse frozen: {t0:?} -> {ts:?}"
-    );
-    assert!(tl.0 < t0.0, "live: {t0:?} -> {tl:?}");
 }
 
 /// The span of the comparisons below, standard days. It is not over the default `skip_threshold_days`
@@ -216,13 +254,8 @@ fn a_skipped_month_talks_and_spends_like_a_lived_one() {
     // Live and skipped: tie changes in the first days and in the month, and gained closeness.
     let (mut first, mut month, mut gained) = ([0usize; 2], [0usize; 2], [0i64; 2]);
     let (mut people, mut pairs, mut accompanied) = (0usize, 0usize, 0usize);
-    // Live and skipped: dependents who spent, and their cash and food at the end; at the start.
-    let (mut spent, mut left) = ([0.0f64; 2], [(0i64, 0i64); 2]);
-    let (mut members, mut had) = (0usize, (0i64, 0i64));
-    let total = |v: &[(PersonId, i64, i64)]| {
-        v.iter()
-            .fold((0i64, 0i64), |a, (_, c, f)| (a.0 + c, a.1 + f))
-    };
+    // Live and skipped: the house of every dependent.
+    let (mut lived, mut skipped) = (Vec::new(), Vec::new());
     for seed in SEEDS {
         let make = || skip_world(seed, PERSONS, EngineConfig::bare(), MONTH);
         let start = make();
@@ -256,13 +289,18 @@ fn a_skipped_month_talks_and_spends_like_a_lived_one() {
             month[i] += changes.len();
             gained[i] += closeness(e, &ids) - close0;
             // Nobody with company is left out: the need to talk is full after at most a day, and a talk moves both
-            // sides. Who lives alone and shares no workplace has nobody to talk to.
+            // sides. Who lives alone and shares no workplace has nobody to talk to, and a child so small that others tend it
+            // has no turns of its own.
             let talked: BTreeSet<PersonId> = changes.iter().map(|(_, who)| *who).collect();
             for pid in &ids {
                 let lives = [&live, &skip]
                     .iter()
                     .all(|e| e.god().person(*pid).is_some_and(|p| p.core.alive));
-                if !lives || !company(&start, &ids, *pid) {
+                let small = e
+                    .god()
+                    .person(*pid)
+                    .is_some_and(|p| we_sim::life::tended(e.god().oracles(), &p.core, e.now()));
+                if !lives || small || !company(&start, &ids, *pid) {
                     continue;
                 }
                 accompanied += 1;
@@ -274,27 +312,15 @@ fn a_skipped_month_talks_and_spends_like_a_lived_one() {
             }
         }
 
-        let d0 = dependents(&start);
-        if !d0.is_empty() {
-            members += d0.len();
-            let t = total(&d0);
-            had = (had.0 + t.0, had.1 + t.1);
-            for (i, e) in [&live, &skip].into_iter().enumerate() {
-                let d = dependents(e);
-                spent[i] += spent_share(&d0, &d) * d0.len() as f64;
-                let t = total(&d);
-                left[i] = (left[i].0 + t.0, left[i].1 + t.1);
-            }
-        }
+        let of = dependents(&start);
+        lived.extend(houses(&start, &live, &of));
+        skipped.extend(houses(&start, &skip, &of));
     }
     assert!(
         accompanied > 0,
         "nobody has company, the test shows nothing"
     );
     println!("{people} people, {pairs} pairs [live, skip]: tie changes {first:?} in {FIRST_DAYS} days, {month:?} in {MONTH}, closeness {gained:?}");
-    println!(
-        "{members} dependents [live, skip]: spent {spent:?}, cash and food {had:?} -> {left:?}"
-    );
 
     // One rule decides who talks when and what a talk does, on screen and off screen, so the expected
     // numbers are equal. The runs differ by the needs: off screen everybody is fed and rested in time, on
@@ -325,28 +351,11 @@ fn a_skipped_month_talks_and_spends_like_a_lived_one() {
         );
     }
 
-    // A dependent eats its own stock first (a few days of food), then its own cash, and only then from the
-    // purse of the head. A month is far longer than its stock, so most have less at the end in both runs;
-    // up to a third may differ by who holds the last purchase of the household when the month ends.
-    // The sum of all moves by its cash. Its food at the end is no measure: it counts pieces, one piece of
-    // groceries cooks into three portions, and what a member buys is its own also when the head pays, so
-    // a purchase shortly before the end leaves more pieces than the month began with.
-    assert!(members >= 2, "the reference household has dependents");
-    let [live_share, skip_share] = per(spent, members);
-    assert!(
-        live_share >= 0.5 && skip_share >= 0.5,
-        "dependents who spend: {live_share} live, {skip_share} skipped"
-    );
-    assert!(
-        (live_share - skip_share).abs() <= 1.0 / 3.0,
-        "dependents who spend: {live_share} live, {skip_share} skipped"
-    );
-    for (run, (cash, food)) in ["live", "skip"].into_iter().zip(left) {
-        assert!(
-            cash < had.0,
-            "{run}: the purse of the dependents is frozen: {had:?} -> ({cash}, {food})"
-        );
-    }
+    // The purse of a house is one, and a month is far longer than its stock of food, so every house buys in both runs. Its
+    // food at the end is no measure of how much: it swings by a purchase shortly before the end. Up to a third may differ
+    // by the meals, the ways and the wages of the month.
+    assert!(lived.len() >= 2, "the reference household has dependents");
+    assert_houses_live_alike(&lived, &skipped, 1.0 / 3.0);
 }
 
 /// life:WB-12: skipped days have the weather and the hazards of lived ones. Of the seeds 1 to 14 only 14 has all three in its
