@@ -495,6 +495,61 @@ fn seen_repeats_merge_into_rehearsals() {
     assert_eq!(off.memory(a(1)).unwrap().records[&f("x")].len(), 2);
 }
 
+/// The same said again by the same people is one memory heard again; from others or another word it is a new one.
+#[test]
+fn hearing_the_same_again_is_a_rehearsal() {
+    let mut l = led();
+    let from = |s: &str| Provenance::One(TellerRef::known(PersonRef::name(s)));
+    let mut hear = |who: &str, v: i64, t: f64| {
+        l.learn(
+            a(1),
+            Learn::new(f("x"), Value::Int(v), y(t))
+                .with_source(MemorySource::Heard)
+                .with_from(from(who)),
+        )
+        .unwrap();
+        l.memory(a(1)).unwrap().records[&f("x")].len()
+    };
+    let n: Vec<usize> = (0..50).map(|i| hear("Anna", 1, i as f64 * 0.003)).collect();
+    assert!(n.iter().all(|n| *n == 1), "{n:?}");
+    assert_eq!((hear("Bo", 1, 0.2), hear("Anna", 2, 0.2)), (2, 3));
+}
+
+/// A pass drops the rehearsals that tell nothing any more: the list stays short, the memory stays what it was.
+#[test]
+fn a_pass_thins_the_rehearsals_and_changes_no_answer() {
+    for seed in 0..40u64 {
+        let mut l = Ledger::new(WorldSeed(seed));
+        l.learn(
+            a(1),
+            Learn::new(f("x"), Value::Int(100), y(0.0)).with_imp(0.3),
+        )
+        .unwrap();
+        let mut whole = l.clone();
+        for i in 1..1000 {
+            let t = y(i as f64 * 0.003);
+            l.rehearse(a(1), &f("x"), t).unwrap();
+            whole.rehearse(a(1), &f("x"), t).unwrap();
+            if i % 7 == 0 {
+                l.forget_tick(t, None);
+            }
+        }
+        let n = l.memory(a(1)).unwrap().records[&f("x")][0].rehearsals.len();
+        assert!(n < 150, "seed {seed}: {n}");
+        for q in [3.0, 4.0, 10.0, 40.0, 200.0] {
+            let (x, z) = (
+                l.belief(a(1), &f("x"), y(q)),
+                whole.belief(a(1), &f("x"), y(q)),
+            );
+            assert_eq!(x.is_some(), z.is_some(), "seed {seed} at {q}");
+            if let (Some(x), Some(z)) = (x, z) {
+                assert_eq!(x.value, z.value);
+                assert!((x.r - z.r).abs() < 1e-9, "{} {}", x.r, z.r);
+            }
+        }
+    }
+}
+
 fn oracle_json(obs: &[(&str, serde_json::Value)]) -> serde_json::Value {
     serde_json::json!({"observations": obs.iter().map(|(k, v)| serde_json::json!({"fact": k, "value": v})).collect::<Vec<_>>()})
 }

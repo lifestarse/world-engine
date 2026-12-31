@@ -332,15 +332,22 @@ impl Ledger {
     /// s08 3.1.2. A rehearsal after the forgetting moment has no effect.
     pub fn rehearse(&mut self, a: ActorId, fact: &FactId, t: Instant) -> KResult<bool> {
         self.check_alive(a, t)?;
+        // What a pass has found gone, and was gone by now, is not brought back by speaking of it.
+        let lost: Vec<RecordId> = self.mind(a).map_or_else(Vec::new, |m| {
+            let bucket = m.mem.records.get(fact).into_iter().flatten();
+            bucket
+                .filter(|r| r.cold && !m.alive_at(r, t))
+                .map(|r| r.id.clone())
+                .collect()
+        });
         let mut touched: Vec<RecordId> = Vec::new();
         if let Some(mem) = self.minds.get_mut(&a) {
-            // What was gone at the last pass stays gone: only an earlier rehearsal could have saved it.
-            let gone = mem.mark.is_some_and(|m| m <= t);
             for rec in mem.records.get_mut(fact).into_iter().flatten() {
-                if rec.t < t && rec.rehearsals.binary_search(&t).is_err() {
+                if rec.t < t && !lost.contains(&rec.id) && rec.rehearsals.binary_search(&t).is_err()
+                {
                     let pos = rec.rehearsals.partition_point(|m| *m < t);
                     rec.rehearsals.insert(pos, t);
-                    rec.cold &= gone; // per-record thaw (bug B17)
+                    rec.cold = false; // per-record thaw (bug B17)
                     touched.push(rec.id.clone());
                 }
             }
@@ -594,21 +601,34 @@ impl Ledger {
     }
 
     /// s08 3.2.5: move dead records to the cold layer; report facts whose hot layer emptied now.
-    /// A pure index operation: every query answer is identical with or without it.
+    /// \[NEW\] The living ones lose the rehearsals that no longer tell on them (`Mind::thinned`), or a life of talk
+    /// would be read over whole at every word.
+    /// Every query answer at `t` or later is the same with or without it.
     pub fn forget_tick(&mut self, t: Instant, only: Option<ActorId>) -> Vec<(ActorId, FactId)> {
         let mut plan: Vec<(ActorId, FactId, Vec<RecordId>)> = Vec::new();
+        let mut thin: Vec<(ActorId, FactId, RecordId, Vec<Instant>)> = Vec::new();
         for (a, mem) in &self.minds {
             if only.is_some_and(|o| o != *a) || mem.mark.is_some_and(|m| t < m) {
                 continue;
             }
             let Some(m) = self.mind(*a) else { continue };
             for (f, bucket) in &mem.records {
-                let dead: Vec<RecordId> = bucket
-                    .iter()
-                    .filter(|r| !r.cold && r.t <= t && !m.alive_at(r, t))
-                    .map(|r| r.id.clone())
-                    .collect();
+                let mut dead: Vec<RecordId> = Vec::new();
+                for r in bucket.iter().filter(|r| !r.cold && r.t <= t) {
+                    if !m.alive_at(r, t) {
+                        dead.push(r.id.clone());
+                    } else if let Some(kept) = m.thinned(r, t) {
+                        thin.push((*a, f.clone(), r.id.clone(), kept));
+                    }
+                }
                 plan.push((*a, f.clone(), dead));
+            }
+        }
+        for (a, f, id, kept) in thin {
+            let bucket = self.minds.get_mut(&a).and_then(|m| m.records.get_mut(&f));
+            if let Some(r) = bucket.and_then(|b| b.iter_mut().find(|r| r.id == id)) {
+                r.repeats.retain(|x| kept.binary_search(x).is_ok());
+                r.rehearsals = kept;
             }
         }
         let mut gone = Vec::new();

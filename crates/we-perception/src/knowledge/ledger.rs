@@ -326,12 +326,7 @@ impl<'a> Mind<'a> {
                 distort_at: f64::INFINITY,
             };
         }
-        let key = (self.actor, rec.id.0.as_str());
-        let u = 0.05 + 0.90 * self.forget.unit(key);
-        let d = u + (1.0 - u) * 0.5 * self.distort.unit(key);
-        let inv = -1.0 / self.cfg.beta;
-        let k_forget = math::powf(u, inv) - 1.0;
-        let k_distort = math::powf(d, inv) - 1.0;
+        let (k_forget, k_distort) = self.holds_for(rec);
         let mut forget_at = None;
         let mut distort_at = None;
         for m in &rec.rehearsals {
@@ -356,6 +351,44 @@ impl<'a> Mind<'a> {
             forget_at: forget_at.unwrap_or(start + s * k_forget),
             distort_at: distort_at.unwrap_or(start + s * k_distort),
         }
+    }
+
+    /// How long a record holds without a rehearsal, in stabilities: till it is gone and till it is distorted.
+    fn holds_for(&self, rec: &Record) -> (f64, f64) {
+        let key = (self.actor, rec.id.0.as_str());
+        let u = 0.05 + 0.90 * self.forget.unit(key);
+        let d = u + (1.0 - u) * 0.5 * self.distort.unit(key);
+        let inv = -1.0 / self.cfg.beta;
+        (math::powf(u, inv) - 1.0, math::powf(d, inv) - 1.0)
+    }
+
+    /// \[NEW\] The rehearsals of a living record without those that no longer tell on it from `now` on. Rehearsals
+    /// in quick succession add to the stability just the time between the first and the last of them, so the ones in the
+    /// middle say nothing. None = all of them tell.
+    pub(crate) fn thinned(&self, rec: &Record, now: Instant) -> Option<Vec<Instant>> {
+        let times = &rec.rehearsals;
+        if times.len() < 3 || self.mem.immortal {
+            return None;
+        }
+        let (k_forget, k_distort) = self.holds_for(rec);
+        let (mut start, mut s) = self.fate(rec).segments[0];
+        let mut distorted = false;
+        let mut kept = Vec::new();
+        for (i, t) in times.iter().enumerate() {
+            let next = times.get(i + 1).filter(|n| **n <= now);
+            let limit = if distorted { k_forget } else { k_distort };
+            if next.is_some_and(|n| self.tl.sub_years(*n) - start < s * limit.min(2.0)) {
+                continue;
+            }
+            kept.push(*t);
+            let gap = self.tl.sub_years(*t) - start;
+            if gap > 0.0 {
+                distorted |= gap >= s * k_distort;
+                s *= 1.0 + (gap / s).min(2.0);
+                start += gap;
+            }
+        }
+        (kept.len() < times.len()).then_some(kept)
     }
 
     /// (alive, R, distorted) of a record at subjective years `sub`.
