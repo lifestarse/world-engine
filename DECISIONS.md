@@ -1551,3 +1551,11 @@ The owner, 2026-12-28, after live trials of entries 108 to 117: food, the dead a
     - `waking_day`, two thirds of the cycle for everybody, is gone: `Waking::awake_min` follows the age and the kind, and on a long day the night is as long as the body sleeps, not 3/8 of the cycle.
     - Expectations changed, no tolerance widened: a made thing weighs what is left when it is made; a letter has somebody it is for; the book of a body is closed at the end of its step; who has no home carries his food; a bare world has oxygen; a hazard is told (`HazardTold`); a refusal carries a code; the dead have no body among the people; hands colder than 0.4 dress no wound at all; a dear year is measured by the price of a kcal; a cry for help may break off what somebody is at, if he then tended another; clothes are chosen for his own flesh; sleep and its windows follow the age.
     - **Left:** a cooled body makes as much heat as a warm one, so at -10 C and in the wind it lives on at 25.6 C (we-body, `thermal.rs`): one test waits for it. MODEL_VERSION is not raised.
+206. **A cooled body makes less heat [NEW]** (closes what 205 left).
+    - The heat of rest, and the light work kept up beside it, go with the core: times `Q10^((core - 37)/10)` below 37 C. A body at 25 C burnt as at 37, came to rest at 25.6 C in the frost and lived there without end.
+    - One law, `we_checks::cold::{Q10, slowed, Cooling}`, for the kernel and for the body. `Q10 = 2.0` [A], van 't Hoff: 6.7 % a degree; in cooled patients 7-10 % are measured (Polderman 2009, Crit Care Med 37:S186).
+    - Shivering and the heat of work do not follow the core. Full shivering at 36 C keeps more than 0.97 of the heat at 37.
+    - It has no closed form any more: Runge-Kutta by 1/256 of the time constant, a bound found by halving.
+    - Who pays: less heat burns less food, so `cold_j` may be negative for a body below 37.
+    - Expectations changed: the golden of the kernel 33.7509 -> 33.5347 C; the healed of `healed_severe_wound_leaves_old_wound_residual` wears 1 clo and eats 3000 kcal, naked in the wind of 15 C he now dies of cold in about 30 h.
+    - Worlds 5, 15, 306, 60 days: the same deaths and the same mean core of sleepers. World 5, 150 days with a winter: 8 deaths for 7. Fingerprints change, MODEL_VERSION is not raised yet.

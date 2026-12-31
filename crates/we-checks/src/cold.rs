@@ -31,6 +31,14 @@ pub const WATER_CLO_FACTOR: f64 = 0.1;
 pub const WET_CLO_FACTOR: f64 = 0.3;
 /// Normal core temperature, C.
 pub const NORMAL_CORE_C: f64 = 37.0;
+/// \[NEW\] The chemistry of a cooled body goes so many times slower for ten degrees less in its core (van 't Hoff's rule:
+/// two to three for the chemistry of life). Two, the slow end of it, is 6.7 % a degree; under therapeutic cooling 7 to 10 %
+/// a degree are measured (Polderman 2009, Crit Care Med 37:S186) \[A\].
+pub const Q10: f64 = 2.0;
+/// \[NEW\] The cooling of a slowed body has no closed form: it is worked out in steps of this share of its time constant.
+const COOLING_STEP: f64 = 1.0 / 256.0;
+/// \[NEW\] Halvings of such a step in which a bound is found.
+const BOUND_HALVINGS: u32 = 50;
 /// \[NEW\] p6 7.14: hours of warm rest that refill the shivering reserve from empty. // [unverified]
 pub const RESERVE_REFILL_H: f64 = 8.0;
 
@@ -184,10 +192,93 @@ pub struct ColdState {
     pub reserve: f64,
 }
 
-/// Closed-form cooling (p6 3.15). Steps compose when core and reserve are carried over. With
+/// \[NEW\] The share of its heat of rest a body still makes at this core. Not over 1: what heat does is not this law's.
+pub fn slowed(core_c: f64) -> f64 {
+    math::powf(Q10, (core_c - NORMAL_CORE_C).min(0.0) / 10.0)
+}
+
+/// \[NEW\] What a cooled core goes by, for a m^2 of skin. The one law of it, for the kernel and for the body.
+#[derive(Copy, Clone, Debug)]
+pub struct Cooling {
+    pub air_c: f64,
+    /// Heat of rest and what is kept up beside it, at 37 C: a colder body makes less of it (`slowed`).
+    pub rest_w_m2: f64,
+    /// Heat that does not follow the core: shivering, W/m^2.
+    pub more_w_m2: f64,
+    /// Resistance from the core to the air, m^2 K/W.
+    pub r: f64,
+    /// Time constant, s.
+    pub tau_s: f64,
+}
+
+/// \[NEW\] Where `Cooling::run` came to.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Cooled {
+    pub core_c: f64,
+    /// Seconds until the bound, or all of them.
+    pub used_s: f64,
+    /// Seconds of whole heat of rest made in them.
+    pub rest_s: f64,
+}
+
+impl Cooling {
+    /// Where the core would come to if the body went on making the heat it makes at this core.
+    pub fn target_c(&self, core_c: f64) -> f64 {
+        self.air_c + (self.rest_w_m2 * slowed(core_c) + self.more_w_m2) * self.r
+    }
+
+    /// One Runge-Kutta step: the core and the seconds of whole rest.
+    fn step(&self, core: f64, dt: f64) -> (f64, f64) {
+        let f = |t: f64| (self.target_c(t) - t) / self.tau_s;
+        let k1 = f(core);
+        let b = core + k1 * dt / 2.0;
+        let k2 = f(b);
+        let c = core + k2 * dt / 2.0;
+        let k3 = f(c);
+        let d = core + k3 * dt;
+        let k4 = f(d);
+        let rest = slowed(core) + 2.0 * (slowed(b) + slowed(c)) + slowed(d);
+        (core + (k1 + 2.0 * (k2 + k3) + k4) * dt / 6.0, rest * dt / 6.0)
+    }
+
+    /// The core after so many seconds, or when it comes to `stop`.
+    pub fn run(&self, core_c: f64, stop: Option<f64>, seconds: f64) -> Cooled {
+        if !(self.tau_s > 0.0) {
+            let core_c = self.target_c(core_c);
+            return Cooled { core_c, used_s: seconds, rest_s: seconds * slowed(core_c) };
+        }
+        let n = math::ceil(seconds / (self.tau_s * COOLING_STEP)).max(1.0);
+        let dt = seconds / n;
+        let (mut core, mut rest_s) = (core_c, 0.0);
+        for i in 0..n as u64 {
+            let (next, rest) = self.step(core, dt);
+            let past = |t: f64| stop.filter(|s| (core < *s && *s <= t) || (t <= *s && *s < core));
+            if let Some(s) = past(next) {
+                let (mut lo, mut hi) = (0.0, dt);
+                for _ in 0..BOUND_HALVINGS {
+                    let mid = 0.5 * (lo + hi);
+                    if past(self.step(core, mid).0).is_some() {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                rest_s += self.step(core, hi).1;
+                return Cooled { core_c: s, used_s: i as f64 * dt + hi, rest_s };
+            }
+            core = next;
+            rest_s += rest;
+        }
+        Cooled { core_c: core, used_s: seconds, rest_s }
+    }
+}
+
+/// Cooling of a body (p6 3.15), whose heat of rest goes with its core (`Cooling`). Steps compose when core and reserve
+/// are carried over. With
 /// `rewarming` (\[NEW\], fixes p6 7.14) a core below 37 C whose heat production exceeds its loss relaxes
 /// toward min(37, equilibrium), and the reserve refills linearly over RESERVE_REFILL_H.
-/// Golden: age 30, 5 C water, 0 clo, 1 h -> core 33.7509, deficit 240.9 W, reserve .74949.
+/// Golden: age 30, 5 C water, 0 clo, 1 h -> core 33.5347, deficit 240.9 W, reserve .74949
+/// (33.7509 before the heat of rest followed the core).
 pub fn cold_state(body: &Body, e: &ColdExposure, rewarming: bool) -> Result<ColdState, CheckError> {
     e.validate()?;
     body.validate()?;
@@ -196,7 +287,14 @@ pub fn cold_state(body: &Body, e: &ColdExposure, rewarming: bool) -> Result<Cold
         return Err(InvalidInput::new("body surface area", InvalidReason::Other("must be > 0")).into());
     }
     let h = if e.in_water { WATER_H } else { convection_w_m2k(e.wind_m_s, e.pressure_rel) + 4.7 };
-    let clo = (e.clo + e.shell.coat_clo) * if e.in_water { WATER_CLO_FACTOR } else if e.wet { WET_CLO_FACTOR } else { 1.0 };
+    let clo = (e.clo + e.shell.coat_clo)
+        * if e.in_water {
+            WATER_CLO_FACTOR
+        } else if e.wet {
+            WET_CLO_FACTOR
+        } else {
+            1.0
+        };
     let r = (e.shell.tissue_r + CLO_R * clo + 1.0 / h) / e.heat_loss;
     let tau = body.mass_kg * BODY_HEAT_J_KG_K * r / area;
     let endur = math::clamp(e.endurance.unwrap_or(body.endurance), 0.0, 1.0);
@@ -206,11 +304,12 @@ pub fn cold_state(body: &Body, e: &ColdExposure, rewarming: bool) -> Result<Cold
     let mut energy = e.reserve * full;
     let mut t = e.hours * 3600.0;
     let mut core = e.start_c;
-    let deficit = (area * ((core - e.air_c) / r - steady - shiver)).max(0.0);
-    let relax = |v: f64, eq: f64, dt: f64| eq + (v - eq) * math::exp(-dt / tau);
-    if (core - e.air_c) / r > steady && t > 0.0 {
+    let rest = |core: f64| steady * slowed(core);
+    let cooling = |more_w_m2: f64| Cooling { air_c: e.air_c, rest_w_m2: steady, more_w_m2, r, tau_s: tau };
+    let deficit = (area * ((core - e.air_c) / r - rest(core) - shiver)).max(0.0);
+    if (core - e.air_c) / r > rest(core) && t > 0.0 {
         if energy > 0.0 && shiver > 0.0 && core > SHIVER_MIN_C {
-            let need = (core - e.air_c) / r - steady;
+            let need = (core - e.air_c) / r - rest(core);
             if need <= shiver {
                 // Shivering covers the loss until the reserve runs out; the core holds.
                 let hold = energy / need;
@@ -218,28 +317,29 @@ pub fn cold_state(body: &Body, e: &ColdExposure, rewarming: bool) -> Result<Cold
                 energy = if t >= hold { 0.0 } else { energy - need * t };
                 t -= used;
             } else {
-                let eq = e.air_c + (steady + shiver) * r;
                 let to_empty = energy / shiver;
-                let to_limit = if eq < SHIVER_MIN_C { tau * math::ln((core - eq) / (SHIVER_MIN_C - eq)) } else { f64::INFINITY };
-                let dt = t.min(to_empty).min(to_limit);
-                core = relax(core, eq, dt);
-                energy = if dt == to_empty { 0.0 } else { energy - shiver * dt };
-                t -= dt;
+                let c = cooling(shiver).run(core, Some(SHIVER_MIN_C), t.min(to_empty));
+                core = c.core_c;
+                energy = if c.used_s == to_empty { 0.0 } else { energy - shiver * c.used_s };
+                t -= c.used_s;
             }
         }
         if t > 0.0 {
-            core = relax(core, e.air_c + steady * r, t);
+            core = cooling(0.0).run(core, None, t).core_c;
         }
     } else if rewarming && t > 0.0 {
-        let eq = e.air_c + steady * r;
-        if core < NORMAL_CORE_C && eq > core {
-            core = relax(core, eq, t).min(NORMAL_CORE_C);
+        if core < NORMAL_CORE_C && cooling(0.0).target_c(core) > core {
+            core = cooling(0.0).run(core, Some(NORMAL_CORE_C), t).core_c;
         }
         if full > 0.0 {
             energy = (energy + full * t / (RESERVE_REFILL_H * 3600.0)).min(full);
         }
     }
-    Ok(ColdState { core_c: core, deficit_w: math::round_to(deficit, 2), reserve: if full > 0.0 { energy / full } else { 0.0 } })
+    Ok(ColdState {
+        core_c: core,
+        deficit_w: math::round_to(deficit, 2),
+        reserve: if full > 0.0 { energy / full } else { 0.0 },
+    })
 }
 
 /// North American wind chill index (valid at or below 10 C and above 4.8 km/h; else the air temperature).
@@ -266,7 +366,7 @@ mod tests {
     #[test]
     fn golden() {
         let s = cold_state(&man(), &ColdExposure::water(5.0, 0.0, 1.0), false).unwrap();
-        assert!((s.core_c - 33.7509).abs() < 5e-5, "{}", s.core_c);
+        assert!((s.core_c - 33.5347).abs() < 5e-5, "{}", s.core_c);
         assert!((s.deficit_w - 240.9).abs() < 0.05, "{}", s.deficit_w);
         assert!((s.reserve - 0.74949).abs() < 5e-6, "{}", s.reserve);
     }
@@ -312,6 +412,29 @@ mod tests {
         assert!((whole.reserve - second.reserve).abs() < 1e-6);
     }
 
+    /// A cooled body makes less heat: worn out in the frost it goes on cooling and does not come to rest at some 26 C. Who
+    /// is well and a degree too cold still shivers himself warm.
+    #[test]
+    fn a_cooled_body_makes_less_heat() {
+        assert_eq!((slowed(37.0), slowed(39.0), slowed(27.0)), (1.0, 1.0, 0.5));
+        let s = Shell::default();
+        let most = |c: f64| s.steady_w_m2() * slowed(c) + s.shiver_w_m2();
+        assert!(most(36.0) > 0.97 * most(37.0), "{}", most(36.0) / most(37.0));
+        let m = man();
+        let worn = ColdExposure { reserve: 0.0, start_c: 32.0, ..ColdExposure::air(-10.0, 4.0, 2.0, 72.0) };
+        assert!(core(&m, &worn) < 15.0, "{}", core(&m, &worn));
+        // the seconds of rest it counts are the heat it made
+        let c = Cooling { air_c: -10.0, rest_w_m2: 75.0, more_w_m2: 0.0, r: 0.4, tau_s: 50_000.0 };
+        let d = c.run(32.0, None, 7200.0);
+        let stored = (d.core_c - 32.0) * c.tau_s / c.r;
+        let half = c.run(32.0, None, 3600.0);
+        let lost = (32.0 + 4.0 * half.core_c + d.core_c + 6.0 * 10.0) / 6.0 / c.r * 7200.0;
+        assert!((75.0 * d.rest_s - lost - stored).abs() < 1e-4 * lost, "{} {lost} {stored}", d.rest_s);
+        let at = c.run(32.0, Some(30.0), 1e6);
+        assert_eq!(at.core_c, 30.0);
+        assert!((c.run(32.0, None, at.used_s).core_c - 30.0).abs() < 1e-6);
+    }
+
     #[test]
     fn rewarming_new() {
         let m = man();
@@ -332,14 +455,21 @@ mod tests {
         let m = man();
         let at = |wind: f64, p_rel: f64| core(&m, &ColdExposure::air(-20.0, wind, 0.5, 6.0).with_pressure(p_rel));
         assert_eq!(at(8.0, 1.0), core(&m, &ColdExposure::air(-20.0, 8.0, 0.5, 6.0)), "1 is the reference");
-        assert!(at(8.0, 0.3) > at(8.0, 1.0) && at(8.0, 1.0) > at(8.0, 3.0), "{} {} {}", at(8.0, 0.3), at(8.0, 1.0), at(8.0, 3.0));
+        assert!(
+            at(8.0, 0.3) > at(8.0, 1.0) && at(8.0, 1.0) > at(8.0, 3.0),
+            "{} {} {}",
+            at(8.0, 0.3),
+            at(8.0, 1.0),
+            at(8.0, 3.0)
+        );
         assert_eq!(at(0.0, 0.3), at(0.0, 3.0), "still air");
         // a wind in air of half the density cools like half the wind
         assert!((convection_w_m2k(8.0, 0.5) - convection_w_m2k(4.0, 1.0)).abs() < 1e-12);
         let w = ColdExposure::water(5.0, 0.0, 1.0);
         assert_eq!(core(&m, &w.clone().with_pressure(0.3)), core(&m, &w), "water does not follow the air");
         // an exposure written before the pressure was known reads as the reference
-        let old: ColdExposure = serde_json::from_str(r#"{"air_c":-20.0,"wind_m_s":8.0,"clo":0.5,"hours":6.0}"#).unwrap();
+        let old: ColdExposure =
+            serde_json::from_str(r#"{"air_c":-20.0,"wind_m_s":8.0,"clo":0.5,"hours":6.0}"#).unwrap();
         assert_eq!(old.pressure_rel, 1.0);
     }
 
@@ -350,7 +480,9 @@ mod tests {
         assert!(cold_state(&m, &ColdExposure::air(0.0, -1.0, 0.0, 1.0), true).is_err());
         assert!(cold_state(&m, &ColdExposure { reserve: 2.0, ..ColdExposure::air(0.0, 0.0, 0.0, 1.0) }, true).is_err());
         assert!(cold_state(&m, &ColdExposure::air(0.0, 0.0, 0.0, 1.0).with_pressure(-0.1), true).is_err());
-        assert!(cold_state(&m, &ColdExposure { heat_loss: 0.0, ..ColdExposure::air(0.0, 0.0, 0.0, 1.0) }, true).is_err());
+        assert!(
+            cold_state(&m, &ColdExposure { heat_loss: 0.0, ..ColdExposure::air(0.0, 0.0, 0.0, 1.0) }, true).is_err()
+        );
     }
 
     #[test]

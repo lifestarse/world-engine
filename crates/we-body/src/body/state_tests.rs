@@ -278,13 +278,17 @@ fn healed_severe_wound_leaves_old_wound_residual() {
     let p = BodyParams::default();
     let ctx = StepCtx::default();
     let mut b = body(7, 1);
+    // Naked at rest in the wind of 15 C he would be dead of the cold before any wound healed. A warm body heals on the
+    // food of a warm body.
+    b.clothing.clo = 1.0;
+    b.clothing.worn = true;
     let wid = cut(&mut b, 71, BodyPart::LeftArm, 5, 0.0);
     b.surgery(wid);
     let minor = cut(&mut b, 72, BodyPart::LeftLeg, 1, 0.0);
     b.surgery(minor);
     let mut out = Vec::new();
     for _ in 0..250 {
-        b.eat(2500.0, 2500.0);
+        b.eat(3000.0, 3000.0);
         b.drink(2000.0, false, false, &p);
         b.step(
             24.0 * 3600.0,

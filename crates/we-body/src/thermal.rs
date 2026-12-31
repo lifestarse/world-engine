@@ -1,6 +1,6 @@
 //! Thermal balance (s06 3.9, thermal.py + the kernel cold_state of we-checks) with \[NEW\] 8.4:
 //! frostbite from wind chill, clothing vapour permeability, heat exhaustion, vasomotor tissue
-//! resistance, radiant heat pain. Closed forms per 60 s chunk; chunks compose exactly.
+//! resistance, radiant heat pain. Chunks of 60 s, closed forms or `we_checks::cold::Cooling`; they compose.
 
 use crate::params::BodyParams;
 use crate::util::{clamp, clamp01};
@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use we_checks::body_ref::{bsa_m2, Body};
 pub use we_checks::cold::CLO_R;
 use we_checks::cold::{
-    cold_state, convection_w_m2k, wind_chill_c, ColdExposure, Shell, BODY_HEAT_J_KG_K,
-    SHIVER_MIN_C, SUSTAINED_FACTOR, TISSUE_R, WATER_CLO_FACTOR, WATER_H,
+    cold_state, convection_w_m2k, slowed, wind_chill_c, ColdExposure, Cooling, Shell,
+    BODY_HEAT_J_KG_K, NORMAL_CORE_C, SHIVER_MIN_C, SUSTAINED_FACTOR, TISSUE_R, WATER_CLO_FACTOR,
+    WATER_H,
 };
 use we_contracts::body::Clothing;
 use we_contracts::scales::Posture;
@@ -520,7 +521,8 @@ pub struct ThermalOut {
     pub insensible_ml: Option<f64>,
     pub gap_air: bool,
     pub gap_rh: bool,
-    /// \[NEW\] Heat the body made against the cold beyond `ThermalIn::own_w_m2`, J: its food pays it.
+    /// \[NEW\] Heat the body made against the cold beyond `ThermalIn::own_w_m2`, J: its food pays it. Below 0 when it is so
+    /// cold that it makes less.
     pub cold_j: f64,
 }
 
@@ -640,6 +642,7 @@ fn chunk(
     // What it can keep up in the cold at this effort.
     let kept_up = (shell.basal_w_m2 * met.max(SUSTAINED_FACTOR)).max(own);
     let amb = env_t + (kept_up - steady) * r;
+    let tau = body.mass_kg * BODY_HEAT_J_KG_K * r / a;
     let endur = clamp01(inp.endurance);
     let shiver_cap = shell.shiver_w_m2() * endur;
     let spend_per_s = if endur > 0.0 {
@@ -647,7 +650,15 @@ fn chunk(
     } else {
         0.0
     };
-    let t_cold = amb + steady * r;
+    // A cooled body makes less heat of rest (`we_checks::cold::slowed`); what work makes, `amb` holds.
+    let cooling = |more_w_m2: f64| Cooling {
+        air_c: amb,
+        rest_w_m2: steady,
+        more_w_m2,
+        r,
+        tau_s: tau,
+    };
+    let work = kept_up - steady;
     let t_set = inp.t_set;
     let chills = t_set > 37.0;
     let shiver_to = if chills {
@@ -695,7 +706,6 @@ fn chunk(
         (tissue_r(st.core_c, t_set, shell.tissue_r, p) + CLO_R * (clo + open) * wclo + 1.0 / h)
             / heat_loss;
     let t_eq = env_t + (m_w - e_res - e_diff) * r_warm;
-    let tau = body.mass_kg * BODY_HEAT_J_KG_K * r / a;
     let tau_warm = body.mass_kg * BODY_HEAT_J_KG_K * r_warm / a;
     let e_req = (a * (t_eq - t_set) / r_warm).max(0.0);
     let mut left = dt;
@@ -705,6 +715,7 @@ fn chunk(
     while left > 1e-12 && guard < 16 {
         guard += 1;
         let core = st.core_c;
+        let t_cold = cooling(0.0).target_c(core);
         if core > t_set || (core == t_set && (e_req > 0.0 || t_cold >= t_set)) {
             if !warm_ok {
                 break;
@@ -748,9 +759,10 @@ fn chunk(
             } else {
                 left
             });
-            let (c, used) = relax_to(core, t_cold + shiver_cap * r, tau, t_set, span);
-            st.core_c = c;
-            made += (kept_up + shiver_cap) * used;
+            let c = cooling(shiver_cap).run(core, Some(t_set), span);
+            let used = c.used_s;
+            st.core_c = c.core_c;
+            made += (work + shiver_cap) * used + steady * c.rest_s;
             st.reserve = (st.reserve - spend_per_s * used).max(0.0);
             shiver_seen = 1.0;
             left -= used;
@@ -780,7 +792,8 @@ fn chunk(
                 };
                 shiver_seen = shiver_seen.max(sh);
                 let shivered = (clamp01(st.reserve) - cs.reserve).max(0.0);
-                made += kept_up * left + shivered * shell.shiver_j_m2 * endur;
+                let rest = steady * (slowed(core) + slowed(cs.core_c)) / 2.0;
+                made += (work + rest) * left + shivered * shell.shiver_j_m2 * endur;
                 st.core_c = cs.core_c;
                 st.reserve = cs.reserve;
             }
@@ -790,28 +803,16 @@ fn chunk(
                 break;
             }
             let shivers = st.reserve > 0.0 && (SHIVER_MIN_C..shiver_to).contains(&core);
-            let mut stop = t_set.min(t_cold);
-            if core < SHIVER_MIN_C {
-                stop = stop.min(SHIVER_MIN_C);
-            }
             if shivers {
-                stop = stop.min(shiver_to);
-            }
-            let target = t_cold + if shivers { shiver_cap * r } else { 0.0 };
-            if shivers {
-                let stop2 = if target > core {
-                    shiver_to.min(t_set)
-                } else {
-                    stop
-                };
                 let span = left.min(if spend_per_s > 0.0 {
                     st.reserve / spend_per_s
                 } else {
                     left
                 });
-                let (c, used) = relax_to(core, target, tau, stop2, span);
-                st.core_c = c.min(t_set);
-                made += (kept_up + shiver_cap) * used;
+                let c = cooling(shiver_cap).run(core, Some(shiver_to.min(t_set)), span);
+                let used = c.used_s;
+                st.core_c = c.core_c.min(t_set);
+                made += (work + shiver_cap) * used + steady * c.rest_s;
                 st.reserve = (st.reserve - spend_per_s * used).max(0.0);
                 shiver_seen = 1.0;
                 left -= used;
@@ -820,12 +821,18 @@ fn chunk(
                 }
                 continue;
             }
-            if stop <= core {
+            if t_cold <= core {
                 break; // hold
             }
-            let (c, used) = relax_to(core, target, tau, stop, left);
-            st.core_c = c;
-            made += kept_up * used;
+            let stop = if core < SHIVER_MIN_C {
+                t_set.min(SHIVER_MIN_C)
+            } else {
+                t_set
+            };
+            let c = cooling(0.0).run(core, Some(stop), left);
+            let used = c.used_s;
+            st.core_c = c.core_c;
+            made += work * used + steady * c.rest_s;
             left -= used;
             if used <= 0.0 {
                 break;
@@ -834,7 +841,13 @@ fn chunk(
     }
     // Where the core holds, the body makes what the air asks.
     made += asked * left;
-    out.cold_j += (made - own * dt).max(0.0) * a;
+    // A cooled body makes less than its books say it spends: that food it keeps.
+    let beyond = made - own * dt;
+    out.cold_j += a * if before < NORMAL_CORE_C {
+        beyond
+    } else {
+        beyond.max(0.0)
+    };
     // [NEW] reserve refills in warmth (p6 7.14 RESERVE_REFILL_H) when not shivering.
     if shiver_seen <= 0.0 && st.core_c >= shiver_to {
         st.reserve = (st.reserve + dt / (we_checks::cold::RESERVE_REFILL_H * 3600.0)).min(1.0);
@@ -1393,7 +1406,10 @@ mod tests {
         // the same fall as snow: only what the heat through the clothes melts
         let melted = SKIN_C / (CLO_R * 1.0) * area * hour / L_FUSION_J_KG;
         assert!((wet(3.0, 3.0, hour) - melted).abs() < 1e-12);
-        assert!(melted < 3.0 / 3600.0 * hour * area, "snow wets less than rain");
+        assert!(
+            melted < 3.0 / 3600.0 * hour * area,
+            "snow wets less than rain"
+        );
         // thicker clothes let less heat out, so less of the snow melts
         let thick = {
             let mut c = Clothing {
