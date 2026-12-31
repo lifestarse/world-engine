@@ -1,17 +1,27 @@
 //! Civilisation chronicle of one mind epoch (s04b C.1, C.3): population fill, stability, inequality,
 //! trade, stores and the mask of known crafts, in steps of 20 to 2500 years, the shorter the more happens.
 //!
+//! \[NEW\] Before the machines a people lives by the laws of its settlements: its land feeds it by the very count of the map
+//! (`crate::geo::Land`), the cold and the disasters are those of its planet (`super::ages`), and wars, want and falls come out
+//! of the law of power (`super::order`). None of them is drawn.
+//!
 //! \[NEW\] Nothing is found or lost by a draw. A craft is found when those with free hours, the matter and the crafts before
 //! it have tried long enough; it lives in the circles of the land by `we_mind::mind::lore` and is gone when the roads bring
 //! it back more slowly than it dies out. What can be burnt and dug is counted in tonnes.
 //!
-//! \[NEW\] (8b-C2, bug C-4) every draw that is left (war, climate, falls, colonies) is addressed by (step, channel, sub).
+//! \[NEW\] (8b-C2, bug C-4) every draw that is left (germs, colonies, the shocks of an age of machines) is addressed by
+//! (step, channel, sub).
 
+use super::ages::Ages;
 use super::crafts::{asked_h, craft};
+use super::order::Order;
 use super::tree::{self, levels, KnowMask, Node, TagMask, Track};
+use crate::geo::{Feeds, Land, FED_TIERS};
 use crate::hist::par::FREE_LAND;
 use crate::people;
 use crate::plague::{self, Plague};
+use crate::power;
+use crate::tech::tier_from_rung;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::world::MindCard;
@@ -37,10 +47,11 @@ pub const DOOM_YEARS: f64 = 30_000.0;
 pub const LIGHT_MAX: f64 = 0.2;
 /// After this many events MINOR kinds are no longer recorded.
 pub const MAX_EVENTS_MINOR: usize = 600;
-pub const CLIMATE_WAVE_YEARS: f64 = 40_000.0;
-/// \[A\] People of a planet whose fill is one: the germs ask for a number, the chronicle knows a fill.
+/// \[A\] What the worst cold of its ice takes from the order of an age of machines.
+const COLD_STRAIN: f64 = 0.6;
+/// People of a planet whose fill is one.
 const FULL_PEOPLE: f64 = 5.0e8;
-/// \[A\] Land on which that people lives, km2, and the way one goes to the neighbours and back in a day on foot, km.
+/// \[A\] Land on which a people with machines lives, km2, and the way one goes to the neighbours and back in a day on foot, km.
 const LAND_KM2: f64 = 1.0e8;
 const CIRCLE_KM: f64 = 10.0;
 /// \[A\] Free hours of a head a year where the land has room and where it is full, and what machines give back of the work.
@@ -48,6 +59,10 @@ const FREE_H: (f64, f64) = (1500.0, 450.0);
 const MACHINES_FREE_H: f64 = 1000.0;
 /// \[A\] The part of a people that moves from one circle to another in a year.
 const MOVES: f64 = 0.01;
+/// \[A\] Part of the lands that war comes to in a year when the chronicle calls it a time of wars, and the harvest that is lost
+/// when it calls a disaster one.
+const WAR_TIMES: f64 = 0.05;
+const BLOW: f64 = 0.1;
 /// \[A\] The longest step while a people grows into its land.
 const DT_GROWS: f64 = 100.0;
 /// \[A\] What a planet rich in it has of coal, of ore metals and of heavy ones that split, t, and what a head uses of them a
@@ -339,7 +354,6 @@ pub struct CivOverview {
 }
 
 mod ch {
-    pub const CLIMATE: u32 = 3;
     pub const SHOCK: u32 = 6;
     pub const SIZE: u32 = 7;
     pub const LAUNCH: u32 = 10;
@@ -369,6 +383,9 @@ pub struct SimInput<'a> {
     /// Absolute year of the epoch start.
     pub start: f64,
     pub doom: bool,
+    /// What the land feeds, and what the planet does to it.
+    pub land: &'a Land,
+    pub ages: &'a Ages,
 }
 
 struct Sim<'a> {
@@ -404,6 +421,18 @@ pub struct Living {
     pub busy: f64,
 }
 
+/// A craft in one circle.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Turns {
+    /// Hands it takes there.
+    pub hands: f64,
+    /// Part of such circles that has it.
+    pub part: f64,
+    /// How often a year a circle that has it loses it, and one without it gets it from another.
+    pub lost_y: f64,
+    pub comes_y: f64,
+}
+
 /// Land around a settlement from which one is there and back in a day, km2.
 fn circle_km2(transport: f64) -> f64 {
     let day_km = CIRCLE_KM * (1.0 + 0.2 * transport);
@@ -435,9 +464,14 @@ impl Living {
         }
     }
     /// The part of the circles of so many people that has a craft which the land knows, and the hands it takes in one of them.
-    /// All crafts of such a circle ask for `asked_h` hours a year of a head and take `busy` hands. A master who moves brings it
-    /// to where it is gone.
     pub fn spread(&self, c: &Craft, people: f64, asked_h: f64, busy: f64) -> (f64, f64) {
+        let t = self.turns(c, people, asked_h, busy);
+        (t.part, t.hands)
+    }
+
+    /// How a circle of so many people comes to a craft which the land knows and loses it again. All crafts of such a circle
+    /// ask for `asked_h` hours a year of a head and take `busy` hands. A master who moves brings it to where it is gone.
+    pub fn turns(&self, c: &Craft, people: f64, asked_h: f64, busy: f64) -> Turns {
         let f = &self.folk;
         let hands = c.hands(people, asked_h, f);
         let c = Craft {
@@ -445,7 +479,15 @@ impl Living {
             ..*c
         };
         let roads = self.roads * c.masters(people, f);
-        (c.spread(people, busy.max(hands), f, roads), hands)
+        let lost_y = c.lost_y(people, busy.max(hands), f);
+        // It comes with whom one meets from where it is.
+        let part = (1.0 - lost_y / roads.max(1e-12)).max(0.0);
+        Turns {
+            hands,
+            part,
+            lost_y,
+            comes_y: roads * part,
+        }
     }
 
     /// Which of the `known` crafts a circle of so many people holds, each with its better ways, `finer`: first what it asks for
@@ -460,7 +502,10 @@ impl Living {
     ) -> KnowMask {
         let asked = asked_h(known);
         let better = |n: Node| craft(n).finer(finer.get(n.index()).copied().unwrap_or(0));
-        let mut wanted: Vec<Node> = Node::ALL.into_iter().filter(|n| known & n.bit() != 0).collect();
+        let mut wanted: Vec<Node> = Node::ALL
+            .into_iter()
+            .filter(|n| known & n.bit() != 0)
+            .collect();
         wanted.sort_by(|a, b| craft(*b).asked_h.total_cmp(&craft(*a).asked_h));
         let (mut mask, mut busy) = (known & tree::BASE, 0.0);
         for n in wanted.into_iter().filter(|n| tree::BASE & n.bit() == 0) {
@@ -476,7 +521,7 @@ impl Living {
 }
 
 /// What a land gives to its crafts in a step.
-struct Land {
+struct Ground {
     people: f64,
     living: Living,
     fuel: bool,
@@ -484,7 +529,7 @@ struct Land {
     rare: bool,
 }
 
-impl Land {
+impl Ground {
     /// Whether the matter and the power a node lives by are at hand.
     fn bears(&self, n: Node, mask: KnowMask) -> bool {
         let of = |m: KnowMask| m & n.bit() != 0;
@@ -531,7 +576,7 @@ impl Sim<'_> {
         }
     }
     /// Those who live by a craft find better ways of it at their work, as many as can still be handed on.
-    fn refine(&mut self, dt: f64, land: &Land, asked: f64) {
+    fn refine(&mut self, dt: f64, land: &Ground, asked: f64) {
         let l = &land.living;
         let told = tries_h(land.people, &l.folk) / l.folk.free_h * (l.folk.free_h / asked).min(1.0);
         for n in Node::ALL.into_iter().filter(|n| self.mask & n.bit() != 0) {
@@ -547,7 +592,7 @@ impl Sim<'_> {
         }
     }
     /// The crafts of a land over `dt` years up to `age`. Returns the years until the next find, were all to stay as it is.
-    fn live(&mut self, age: f64, dt: f64, land: &Land) -> f64 {
+    fn live(&mut self, age: f64, dt: f64, land: &Ground) -> f64 {
         let before = self.mask;
         let (asked, busy, circle) = (asked_h(before), self.busy, land.living.circle);
         let spread = |c: &Craft, asked: f64, busy: f64| land.living.spread(c, circle, asked, busy);
@@ -573,13 +618,19 @@ impl Sim<'_> {
         self.refine(dt, land, asked);
         // Who has free hours tries what he lacks, the more the more it is asked for.
         let asked = asked_h(self.mask);
+        // It is found for good where hands are left that can hand it on.
+        let holds = |c: &Craft| {
+            let asked = asked + c.asked_h;
+            let hands = c.hands(circle, asked, &land.living.folk);
+            spread(c, asked, busy + hands).0 > 0.0
+        };
         let open: Vec<Node> = Node::ALL
             .into_iter()
             .filter(|n| {
                 (self.mask | !self.possible) & n.bit() == 0
                     && tree::ok(*n, self.mask)
                     && land.bears(*n, self.mask | n.bit())
-                    && spread(craft(*n), asked + craft(*n).asked_h, busy).0 > 0.0
+                    && holds(craft(*n))
             })
             .collect();
         let lack: f64 = open.iter().map(|n| craft(*n).asked_h).sum();
@@ -608,6 +659,23 @@ impl Sim<'_> {
         }
         next
     }
+}
+
+/// The years from one cosmic year to another, piece by piece: how many, what part of the harvest they lose and what part of the
+/// people a disaster kills in them.
+fn spells(ages: &Ages, from: f64, to: f64) -> Vec<(f64, f64, f64)> {
+    let mut out = Vec::new();
+    let mut at = from;
+    for h in ages.hard(from, to) {
+        let (a, b) = (h.from.max(from), h.to.min(to));
+        out.push((a - at, 0.0, 0.0));
+        let part = (b - a) / (h.to - h.from);
+        out.push((b - a, h.lost, 1.0 - math::powf(1.0 - h.died, part)));
+        at = b;
+    }
+    out.push((to - at, 0.0, 0.0));
+    out.retain(|x| x.0 > 0.0);
+    out
 }
 
 /// simulate (s04b C.3.2).
@@ -705,6 +773,13 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
         p.pace,
         false,
     ));
+    let mut order = match inp.heritage.filter(|h| h.carry) {
+        Some(h) => Order::after(h.stab),
+        None => Order::free(),
+    };
+    let (mut by_hand, mut fed) = (true, people::even_fed());
+    let mut pop_was = 0.0;
+    let mut begun = inp.heritage.is_some_and(|h| h.carry);
     let (mut frame_year, mut frame_mask, mut frame_pop) = (f64::NEG_INFINITY, u128::MAX, 0.0f64);
     while year < span {
         s.step += 1;
@@ -717,7 +792,12 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
         } else {
             DT_MAX
         };
-        let grows = pop < 0.9 * carrying_was;
+        let grows = if by_hand {
+            pop > 1.05 * pop_was
+        } else {
+            pop < 0.9 * carrying_was
+        };
+        pop_was = pop;
         let dt = next_find
             .min(burnt_y)
             .min(if grows { DT_GROWS } else { DT_MAX })
@@ -740,24 +820,70 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
             f(Track::Transport),
             f(Track::Arms),
             f(Track::Governance),
-            
         );
         let eff_energy = if power { energy } else { energy.min(5.0) };
-        // 5. climate wave (independent of the civilisation, addressed by wave index)
-        let phase = year / CLIMATE_WAVE_YEARS;
-        let low = phase.floor();
-        let wave_at = |i: f64| inp.stream.unit((0u64, ch::CLIMATE, i as u64));
-        let wave = math::lerp(wave_at(low), wave_at(low + 1.0), phase - low);
-        let strain = (wave - 0.72).max(0.0) * 2.2;
-        let carrying = (0.25 + p.fertile)
-            * tree::feeds(s.mask, power)
-            * (1.0 + 0.05 * med)
-            * (1.0 - 0.5 * strain);
+        // 5. the ice of the planet and what its land feeds by the ways its people knows
+        let now = inp.start + year;
+        let cold = inp.ages.cold(now - 0.5 * dt);
+        let tier = tier_from_rung(s.rung()).index();
+        let way = if s.mask & tree::SOWS == 0 {
+            0
+        } else {
+            1 + tier.min(FED_TIERS - 1)
+        };
+        let mut land = inp.land.feeds(way, cold);
+        let strain = COLD_STRAIN * cold;
+        if !by_hand && power::holds_in(tier) {
+            order = Order::after(stab);
+        }
+        by_hand = power::holds_in(tier);
+        if !by_hand {
+            fed = people::even_fed();
+            let fills = (0.25 + p.fertile)
+                * tree::feeds(s.mask, power)
+                * (1.0 + 0.05 * med)
+                * (1.0 - 0.5 * strain);
+            land = Feeds {
+                keeps: land.keeps.max(fills * FULL_PEOPLE),
+                most: FREE_LAND,
+                near: 1.0 / LAND_KM2,
+            };
+        }
+        let carrying = land.keeps / FULL_PEOPLE;
         carrying_was = carrying;
+        // No kind comes to minds where nothing feeds it: the first of them wait for the ice to go.
+        begun |= carrying > 2.0 * FIRST;
+        if !begun {
+            continue;
+        }
         // 7. population
+        let (mut fell, was_whole, was_war) = (false, order.whole, order.wars);
         if doomed {
             pop *= 0.6;
             stab = (0.9 * stab).max(0.03);
+        } else if by_hand {
+            for (years, lost, died) in spells(inp.ages, now - dt, now) {
+                if lost >= BLOW || died >= BLOW {
+                    last_cause = 3;
+                    let part = (1000.0 * lost.max(died)).round() as u64;
+                    s.note(year, CivEventKind::Climate, 0, part);
+                }
+                let heads = pop * FULL_PEOPLE * (1.0 - died);
+                let y = order.live(heads, &land, 1.0 - lost, (tier, p.pace), years);
+                (pop, fed) = (y.people / FULL_PEOPLE, y.fed);
+            }
+            stab = order.calm().clamp(0.03, 1.0);
+            ineq = order.hold.dues.clamp(0.03, 0.95);
+            if order.wars >= WAR_TIMES && was_war < WAR_TIMES {
+                last_cause = 1;
+                s.note(year, CivEventKind::War, 0, 0);
+            }
+            let apart = power::rules().breaks_up;
+            if order.whole < apart && was_whole >= apart {
+                (fell, last_cause) = (true, 4);
+                c.falls += 1;
+                s.note(year, CivEventKind::Fall, 0, 0);
+            }
         } else {
             pop = people::after(pop, carrying, FREE_LAND, p.pace, dt);
         }
@@ -776,31 +902,34 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
         metal = p.metal.min(metal + METAL_GROWS * dt);
         // 9. society
         let trade = ((trans + comm) / 20.0 * stab).min(1.0);
-        let surplus = (food / 8.0 + 0.5 * trade).max(0.0);
-        ineq = (ineq + dt * (2.4e-5 * surplus * (1.2 - ineq) - 1.2e-5 * gov / 3.0 * ineq))
-            .clamp(0.03, 0.95);
-        let crowd = (pop / carrying - 0.92).max(0.0) * 2.0;
-        let scarce = if energy >= 6.0 && !fuel_on { 0.25 } else { 0.0 }
-            + if mat >= 4.0 && !metal_on { 0.2 } else { 0.0 };
-        let stress = ineq * (0.55 - 0.025 * gov).max(0.25)
-            + 0.35 * (1.0 - stab)
-            + scarce
-            + 0.35 * strain
-            + crowd;
-        stab = (stab + dt * (6e-4 * (1.0 - stab) * (0.5 + gov / 12.0) - 4e-4 * stress * stab))
-            .clamp(0.03, 1.0);
+        let mut stress = 0.0;
+        if !by_hand {
+            let surplus = (food / 8.0 + 0.5 * trade).max(0.0);
+            ineq = (ineq + dt * (2.4e-5 * surplus * (1.2 - ineq) - 1.2e-5 * gov / 3.0 * ineq))
+                .clamp(0.03, 0.95);
+            let crowd = (pop / carrying - 0.92).max(0.0) * 2.0;
+            let scarce = if energy >= 6.0 && !fuel_on { 0.25 } else { 0.0 }
+                + if mat >= 4.0 && !metal_on { 0.2 } else { 0.0 };
+            stress = ineq * (0.55 - 0.025 * gov).max(0.25)
+                + 0.35 * (1.0 - stab)
+                + scarce
+                + 0.35 * strain
+                + crowd;
+            stab = (stab + dt * (6e-4 * (1.0 - stab) * (0.5 + gov / 12.0) - 4e-4 * stress * stab))
+                .clamp(0.03, 1.0);
+        }
         // 10. crafts
         let full = (pop / carrying.max(1e-9)).min(1.0);
         let machines = ((eff_energy - 5.0) / 4.0).clamp(0.0, 1.0);
         let living = Living {
-            circle: pop * FULL_PEOPLE / LAND_KM2 * circle_km2(trans),
+            circle: pop * FULL_PEOPLE * land.near * circle_km2(trans),
             busy: s.busy,
             ..Living::of(p.mind, p.grown_y, full, machines, stab, (trans, comm))
         };
         next_find = s.live(
             year,
             dt,
-            &Land {
+            &Ground {
                 people: pop * FULL_PEOPLE,
                 living,
                 fuel: fuel_on,
@@ -808,13 +937,11 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
                 rare: rare_on,
             },
         );
-        // 11. shocks        // 11. shocks, one at most per step
-        let p_war = (dt * 1.6e-4 * p.war * (0.5 + 1.5 * ineq + (1.0 - stab))).min(0.35);
-        // The germs of the time, by the law of all others: only the dead no table of life holds, for the step is longer than
+        // 11. the germs of the time, by the law of all others: only the dead no table of life holds, for the step is longer than
         // any people needs to grow back.
         let crowd = plague::land(
             pop * FULL_PEOPLE,
-            people::even_fed(),
+            fed,
             p.pace,
             s.mask & Node::Antibiotics.bit() != 0,
         );
@@ -833,28 +960,31 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
             last_cause = 2;
             s.note(year, CivEventKind::Epidemic, 0, 0);
         }
-        let p_climate = (dt * 2e-5 * (1.0 + 8.0 * strain)).min(0.12);
-        let p_fall = (dt * 1.3e-4 * (stress - 0.5).max(0.0)).min(0.4);
-        let u = s.u(ch::SHOCK, 0);
-        let mut fell = false;
-        if u < p_war {
-            pop *= 1.0 - (0.06 + 0.2 * s.u(ch::SIZE, 0) + 0.012 * arms).min(0.6);
-            stab *= 0.86;
-            last_cause = 1;
-            s.note(year, CivEventKind::War, 0, 0);
-        } else if u < p_war + p_climate {
-            pop *= 0.5 + 0.4 * s.u(ch::SIZE, 0);
-            stab *= 0.82;
-            last_cause = 3;
-            s.note(year, CivEventKind::Climate, 0, 0);
-        } else if u < p_war + p_climate + p_fall {
-            pop *= 0.25 + 0.4 * s.u(ch::SIZE, 0);
-            stab = 0.25 + 0.2 * s.u(ch::SIZE, 1);
-            ineq = (ineq * 0.55).max(0.03);
-            c.falls += 1;
-            fell = true;
-            last_cause = 4;
-            s.note(year, CivEventKind::Fall, 0, 0);
+        // The shocks of an age of machines, one at most per step.
+        if !by_hand {
+            let p_war = (dt * 1.6e-4 * p.war * (0.5 + 1.5 * ineq + (1.0 - stab))).min(0.35);
+            let p_climate = (dt * 2e-5 * (1.0 + 8.0 * strain)).min(0.12);
+            let p_fall = (dt * 1.3e-4 * (stress - 0.5).max(0.0)).min(0.4);
+            let u = s.u(ch::SHOCK, 0);
+            if u < p_war {
+                pop *= 1.0 - (0.06 + 0.2 * s.u(ch::SIZE, 0) + 0.012 * arms).min(0.6);
+                stab *= 0.86;
+                last_cause = 1;
+                s.note(year, CivEventKind::War, 0, 0);
+            } else if u < p_war + p_climate {
+                pop *= 0.5 + 0.4 * s.u(ch::SIZE, 0);
+                stab *= 0.82;
+                last_cause = 3;
+                s.note(year, CivEventKind::Climate, 0, 0);
+            } else if u < p_war + p_climate + p_fall {
+                pop *= 0.25 + 0.4 * s.u(ch::SIZE, 0);
+                stab = 0.25 + 0.2 * s.u(ch::SIZE, 1);
+                ineq = (ineq * 0.55).max(0.03);
+                c.falls += 1;
+                fell = true;
+                last_cause = 4;
+                s.note(year, CivEventKind::Fall, 0, 0);
+            }
         }
         // 12. extinction
         if pop < VIABLE {
@@ -1073,7 +1203,12 @@ pub fn simulate(inp: &SimInput<'_>) -> Chronicle {
         }
         c.stores = (metal, fuel, rare);
     }
+    if c.years.is_empty() {
+        // It never went.
+        (pop, c.extinct) = (0.0, Some(0.0));
+    }
     if c.years.first().is_none_or(|y| *y > 0.0) {
+        let pop0 = if c.years.is_empty() { pop } else { pop0 };
         let t0 = c.trades.first().copied().unwrap_or(0.0);
         c.years.insert(0, 0.0);
         c.pops.insert(0, pop0);
@@ -1331,6 +1466,8 @@ mod tests {
             minds: &|_, _| natives,
             start: START,
             doom: false,
+            land: &crate::geo::fixtures::even_land(),
+            ages: &Ages::default(),
         })
     }
 

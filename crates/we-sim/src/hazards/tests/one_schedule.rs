@@ -278,78 +278,39 @@ fn a_harbour_is_reached_and_the_inland_town_is_not() {
     }
 }
 
-/// A plague of the schedule makes people sick, at an instant that hangs on the person and the node alone: u of who
-/// falls ill, at the share ln(1 - u) / ln(1 - attack) of its time, the severe among them as many as it kills.
+/// A sickness of the schedule brings its germ to a site once, however the time is cut: one carrier there and one in the
+/// country, nobody else. What comes of it is the law of contagion.
 #[test]
-fn a_plague_makes_people_sick() {
-    let start = YEAR + 100_000;
-    // the final size of an epidemic with this reproduction number is one half
-    let r0 = 2.0 * core::f64::consts::LN_2;
-    let (mut all, mut ill, mut severe) = (0, 0, 0);
-    for seed in 0..200 {
-        let (mut st, or, ids) = village(seed);
-        let spec = ForcedEventSpec::new(Kind::Pandemic, years_of(&st.epoch, minute(start)))
-            .num("mortality", 0.02)
-            .num("r0", r0)
-            .num("duration_years", 2.0)
-            .text("region", "home");
-        let cw = schedule(&st, vec![spec]);
-        let (lat, lon) = here(&st);
-        let (from, mid, to) = (minute(YEAR), minute(2 * YEAR + 777), minute(4 * YEAR));
-        let node = cw
-            .nodes_at(
-                lat,
-                lon,
-                years_of(&st.epoch, from),
-                years_of(&st.epoch, to),
-                query(),
-            )
-            .expect("nodes")
-            .into_iter()
-            .find(|n| n.channel == HazardChannel::Disease)
-            .expect("the plague");
-        assert!(
-            (node.value - 0.5).abs() < 1e-3 && (node.death - 0.02).abs() < 1e-9,
-            "{node:?}"
-        );
-        let ground = hz::Site::flat(Biome::Grassland);
-        let (whole, _) = infections(&mut st, &or, &cw, site_a(), &ground, (from, to));
-        let (mut parts, _) = infections(&mut st, &or, &cw, site_a(), &ground, (from, mid));
-        parts.extend(infections(&mut st, &or, &cw, site_a(), &ground, (mid, to)).0);
-        assert_eq!(whole, parts, "seed {seed}: a cut changes nobody");
-        assert!(whole.windows(2).all(|w| w[0].0 <= w[1].0));
-        let s = crate::det::stream(st.seed, crate::det::D_WIDE)
-            .sub("infection")
-            .sub(node.node.as_str());
-        for (t, pid, _) in &whole {
-            let share = we_core::math::ln_1p(-s.unit(*pid)) / we_core::math::ln_1p(-node.value);
-            let want = node.start + (node.end - node.start) * share;
-            assert!(
-                (years_of(&st.epoch, *t) - want).abs() < 1e-9,
-                "seed {seed}: {pid:?}"
-            );
-        }
-        all += ids.len();
-        ill += whole.len();
-        severe += whole
-            .iter()
-            .filter(|(_, _, i)| *i == Infection::Ill { severe: true })
-            .count();
+fn a_sickness_of_the_schedule_brings_one_carrier() {
+    let germ = IllnessId::named(PANDEMIC);
+    let mut carriers = 0.0;
+    for seed in 0..40 {
+        let run = |cuts: &[i64]| {
+            let (mut st, mut or, _) = village(seed);
+            let spec = plague(&st, YEAR + 100_000, "home", 0.02);
+            or.cataclysm = Some(schedule(&st, vec![spec]));
+            let rows: Vec<(Instant, SimEvent)> = cuts
+                .windows(2)
+                .flat_map(|w| cataclysm_span(&mut st, &or, site_a(), minute(w[0]), minute(w[1])))
+                .filter(|(_, e)| matches!(e, SimEvent::FellIll { .. }))
+                .collect();
+            let sick = &st.sites.get(site_a()).expect("site").sick;
+            let of = |m: &BTreeMap<IllnessId, we_body::contagion::Held>| m.get(&germ).map_or(0.0, |h| h.ill);
+            (rows, of(&sick.held), of(&sick.land))
+        };
+        let whole = run(&[YEAR, 4 * YEAR]);
+        assert_eq!(whole, run(&[YEAR, YEAR + 100_000, 2 * YEAR + 777, 4 * YEAR]));
+        let here = whole.0.len() as f64 + whole.1;
+        assert!(here <= 1.0 && whole.2 == 1.0, "seed {seed}: {whole:?}");
+        carriers += here;
     }
-    let (ill_share, severe_share) = (ill as f64 / all as f64, severe as f64 / ill as f64);
-    assert!((ill_share - 0.5).abs() < 0.08, "{ill} of {all}");
-    // 0.04 of the ill die, of the severe 0.95
-    assert!(
-        severe > 0 && (severe_share - 0.04 / 0.95).abs() < 0.04,
-        "{severe} of {ill}"
-    );
+    assert!(carriers > 0.0);
 }
 
-/// What the plague does to the people of a skipped site: the rows of the sick come before those of the dead, everybody
-/// there knows of the plague, and its dead die of an illness and not of a roll.
+/// What the plague does to the people of a skipped site: everybody there knows of it, and its dead die of an illness and not of
+/// a roll.
 #[test]
 fn who_dies_of_a_plague_was_ill_of_it() {
-    let (mut fell_ill, mut died) = (0, 0);
     for seed in 0..12 {
         let (mut st, mut or, _) = village(seed);
         or.cataclysm = Some(schedule(&st, vec![plague(&st, YEAR + 1000, "home", 0.5)]));
@@ -382,11 +343,9 @@ fn who_dies_of_a_plague_was_ill_of_it() {
             match e {
                 SimEvent::FellIll { who, .. } => {
                     sick.insert(*who);
-                    fell_ill += 1;
                 }
                 SimEvent::PersonDied { who, cause, .. } if !cause.starts_with("cataclysm:") => {
                     assert!(sick.contains(who), "seed {seed}: {e:?}");
-                    died += 1;
                 }
                 SimEvent::PersonDied { cause, .. } => {
                     assert_ne!(cause, "cataclysm:pandemic", "seed {seed}")
@@ -395,7 +354,6 @@ fn who_dies_of_a_plague_was_ill_of_it() {
             }
         }
     }
-    assert!(fell_ill > 0 && died > 0, "{fell_ill} ill, {died} dead");
 }
 
 /// A roof keeps off radiation and not hunger.

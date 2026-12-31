@@ -703,9 +703,13 @@ impl Reserves {
     pub fn flesh_kg(&self, severity: u8) -> f64 {
         FLESH[usize::from(severity.min(5))] * self.lean0_kg
     }
-    /// A wound of this severity: the flesh is dead. Healing builds it again (`mend_kg`).
-    pub fn hurt(&mut self, severity: u8) {
-        let kg = self.flesh_kg(severity).min(self.lean_kg);
+    /// A wound of this severity: the flesh is dead. Healing builds it again (`mend_kg`). `open`, severity and healed
+    /// share, are the wounds it grew out of: what is dead in them already dies no second time.
+    pub fn hurt(&mut self, severity: u8, open: impl Iterator<Item = (u8, f64)>) {
+        let dead: f64 = open
+            .map(|(was, healed)| self.flesh_kg(was) * (1.0 - healed))
+            .sum();
+        let kg = (self.flesh_kg(severity) - dead).clamp(0.0, self.lean_kg.max(0.0));
         self.lean_kg -= kg;
         self.lean0_kg -= kg;
         self.kg = self.fat_kg + self.lean_kg;

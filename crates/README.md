@@ -70,7 +70,7 @@ the repository has no CI service, so run it before a release or a merge of a lar
 |---|---|
 | `default` | `cargo test --workspace` |
 | `nbody` | `we-astro` with `--features nbody` |
-| `ignored` | every `#[ignore]` test (the `nbody` one of `we-astro` included), in release: slow sweeps and wall-clock performance targets |
+| `ignored` | every `#[ignore]` test, in release: slow sweeps and wall-clock performance targets |
 | `release-goldens` | the golden tests of `we-world` in release, against the same json as the default stage |
 
 `scripts/check.sh` runs all stages, `scripts/check.sh <stage>...` some of them. It exits non-zero when any stage

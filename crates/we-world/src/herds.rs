@@ -68,7 +68,6 @@ impl<S: EventStore> Engine<S> {
                     continue;
                 };
                 kept.left_s += given - care;
-                let took = given - kept.left_s;
                 // To begin a herd is what they do with the hours that it does not ask for yet.
                 kept.left_s = self.tame_more(site, &yard, kept.left_s, at);
                 let flesh: f64 = kept.slain.iter().map(|(_, b)| b.kg()).sum();
@@ -88,7 +87,7 @@ impl<S: EventStore> Engine<S> {
                 }
                 // Their young want hands tomorrow too, as long as somebody eats what they give.
                 let asks = (kept.asks_s * GROWS).min(feeds_all_s);
-                we_sim::lacks::beasts_ask(&mut self.st, site, &trade, asks, took / days);
+                we_sim::lacks::beasts_ask(&mut self.st, site, &trade, asks);
                 if let Ok(wool) = SpecKey::new("wool") {
                     we_sim::wares::put_kg(&mut self.st, site, &wool, kept.wool_kg);
                 }

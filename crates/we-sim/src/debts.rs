@@ -92,9 +92,11 @@ pub(crate) fn lends(
             p.core.age_years(at) < crate::life::kind_or_human(or, p.core.species).years(work)
         })
     };
+    let shop = st.people.get(debtor).map(|p| p.core.site);
     are_kin(st, helper, debtor)
         || are_kin(st, helper, eater)
-        || trusts(st, helper, debtor, at) > COST_TO_GAIN
+        || crate::customs::hope(st, helper, debtor, at) > COST_TO_GAIN
+        || shop.is_some_and(|s| crate::customs::one_table(st, s, at))
         || child()
 }
 
@@ -108,7 +110,7 @@ pub(crate) fn fed(
 ) -> Option<SimEvent> {
     let (creditor, debtor) = (holder(st, helper), holder(st, payer));
     let site = st.people.get(debtor)?.core.site;
-    if !crate::holdings::of_houses(st, site) {
+    if !crate::holdings::of_houses(st, site) || crate::customs::one_table(st, site, at) {
         return None;
     }
     let spec = main_ware()?;
@@ -117,6 +119,18 @@ pub(crate) fn fed(
         return None;
     }
     let grams = grams.min(f64::from(u32::MAX)) as u32;
+    owe(st, or, (creditor, debtor), spec, grams, at)
+}
+
+/// `debtor` owes `creditor` so many grams more of a food until the next harvest.
+pub(crate) fn owe(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    (creditor, debtor): (PersonId, PersonId),
+    spec: &SpecKey,
+    grams: u32,
+    at: Instant,
+) -> Option<SimEvent> {
     let what = Owed::Food {
         spec: spec.clone(),
         grams: 1,
@@ -144,7 +158,8 @@ pub(crate) fn fed(
                 terms: Vec::new(),
             };
             st.obligations.add(new).map(|_| {
-                deed(st, or, DeedKind::Lent, (creditor, debtor), at);
+                let role = TieRole::Beneficiary;
+                deed(st, or, DeedKind::Lent, (creditor, debtor), role, at);
             })
         }
     };
@@ -152,12 +167,13 @@ pub(crate) fn fed(
         .and_then(|e| st.gap("sim.debts.food", format!("{debtor:?}:{e}")))
 }
 
-/// What a deed of `actor` does to the ties of the one it was done to.
-fn deed(
+/// What a deed of `actor` does to the ties of one it was done to or who saw it.
+pub(crate) fn deed(
     st: &mut WorldState,
     or: &WorldOracles,
     kind: DeedKind,
     (actor, to): (PersonId, PersonId),
+    role: TieRole,
     at: Instant,
 ) -> Vec<SimEvent> {
     let site = st.people.get(to).map(|p| p.core.site);
@@ -173,17 +189,16 @@ fn deed(
         scale: 1.0,
     };
     let now = at.minute().0;
-    let role = TieRole::Beneficiary;
     let ties = &or.mind.ties;
     apply_perceived(&mut st.ties, to, &seen, role, now, &bases, day_min, ties)
         .into_iter()
         .map(|change| {
             SimEvent::Mind(MindEvent::TieChanged(TieChanged {
                 change,
-                cause: if kind == DeedKind::Lent {
-                    "lent"
-                } else {
-                    "repaid"
+                cause: match kind {
+                    DeedKind::Lent => "lent",
+                    DeedKind::Repaid => "repaid",
+                    _ => "custom",
                 }
                 .to_string(),
             }))
@@ -304,7 +319,8 @@ pub(crate) fn repay(
         match done {
             Err(e) => out.extend(st.gap("sim.debts.repay", format!("{debtor:?}:{e}"))),
             Ok(()) if paid == owed => {
-                out.extend(deed(st, or, DeedKind::Repaid, (debtor, creditor), at));
+                let role = TieRole::Beneficiary;
+                out.extend(deed(st, or, DeedKind::Repaid, (debtor, creditor), role, at));
                 out.extend(hears_word(st, creditor, debtor, true, at));
             }
             Ok(()) => {}

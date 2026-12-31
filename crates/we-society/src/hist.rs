@@ -16,12 +16,12 @@ use crate::tech::TIERS;
 use crate::{people, DOM_HIST};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use we_core::canon::{hash128_chain, Hash128};
 use we_core::math;
 
 pub type Year = i64;
-pub const VERSION: &str = "proto8-2";
+pub const VERSION: &str = "proto8-3";
 pub const WINDOW: Year = 1000;
 pub const NOEND: Year = Year::MIN;
 
@@ -152,9 +152,11 @@ pub struct HistInput {
     pub told: Option<ToldFaith>,
 }
 
-/// \[NEW\] The faiths of the provinces as they were told by `crate::tales`, and how they go on.
+/// \[NEW\] The speech and the faiths of the provinces as they were told by `crate::tales`, and how they go on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToldFaith {
+    /// The language of each province.
+    pub lang: Vec<u32>,
     /// Per province.
     pub faith: Vec<u32>,
     /// How many faiths there are: a faith that parts from another has its number and some times so many.
@@ -220,6 +222,8 @@ pub struct HProv {
     pub coh: f64,
     pub acq: i64,
     pub fa: i64,
+    /// \[NEW\] Its language; 0 where nobody knows what is spoken.
+    pub speech: u32,
     pub kin: i64,
     pub tk: usize,
     pub occ: i64,
@@ -229,6 +233,8 @@ pub struct HProv {
     pub base: f64,
     /// \[NEW\] Its armed, their barns and its robbers.
     pub hold: Hold,
+    /// \[NEW\] Months of food in the houses of its people.
+    pub food: f64,
     /// \[NEW\] Who lost it last, and when.
     pub was: i64,
     pub lost_at: Year,
@@ -238,6 +244,8 @@ struct Tables {
     mort: Vec<f64>,
     /// People against those the land keeps: by the law of power, and in an age of machines.
     f0: [f64; 2],
+    /// The armed, the barns and the robbers of a land that nobody has troubled for long.
+    hold: Hold,
 }
 
 /// What disorder `w` leaves of the land, of K_MAX.
@@ -301,17 +309,28 @@ fn tables() -> &'static Tables {
         let machines = mean(&acc);
         acc.clear();
         let (mut p, mut hold) = (0.5, Hold::settled());
+        let mut held = Vec::with_capacity(1000);
         for year in 1..=2000 {
             let won = people::fed_on(p, 1.0, FREE_LAND, hold.order());
             let y = hold.live(won, 0.0, 0.0, 0.0, 1.0);
             p *= people::growth(y.fed, 1.0) * y.spared;
             if year > 1000 {
                 acc.push(p);
+                held.push(hold);
             }
         }
+        let of = |f: fn(&Hold) -> f64| mean(&held.iter().map(f).collect::<Vec<f64>>());
         Tables {
             mort,
             f0: [mean(&acc), machines],
+            hold: Hold {
+                armed: of(|h| h.armed),
+                store: of(|h| h.store),
+                robbers: of(|h| h.robbers),
+                dues: of(|h| h.dues),
+                unpaid: of(|h| h.unpaid),
+                asks: 1.0,
+            },
         }
     })
 }
@@ -320,6 +339,11 @@ fn tables() -> &'static Tables {
 /// years, by the ways of a tier: its own armed and its own disorder hold it under them.
 pub fn f0(tier: usize) -> f64 {
     tables().f0[usize::from(!power::holds_in(tier))]
+}
+
+/// \[NEW\] How a land stands that has long had its lord and that nobody has troubled: the mean of those years.
+pub fn long_held() -> Hold {
+    tables().hold
 }
 
 const STREAMS: [&str; 6] = ["demo", "politics", "rule", "faith", "kin", "chron"];
@@ -354,7 +378,7 @@ pub struct Hist {
     #[serde(default)]
     pub snaps: VecDeque<Snap>,
     #[serde(skip)]
-    geom: Option<Geom>,
+    geom: Option<Arc<Geom>>,
 }
 
 /// One snapshot of A.3.4 step 10: everything that changes, plus the event count and the fingerprint.
@@ -444,6 +468,7 @@ pub fn params() -> BTreeMap<&'static str, f64> {
         ("ruler_b", RULER_B),
         ("convert", CONVERT),
         ("schism", SCHISM),
+        ("court_speech", COURT_SPEECH),
         ("kin_shift", KIN_SHIFT),
         ("kin_kinds", KIN_KINDS as f64),
         ("law_risk", LAW_RISK),

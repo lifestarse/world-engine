@@ -130,78 +130,6 @@ pub fn smoke_in_room(burnt_kg: f64, volume_m3: f64, air_c: f64, pressure_hpa: f6
     SmokeAt { g_m3: g * SMOKE_YIELD / volume_m3, co_ppm: Some(co_ppm(g * CO_YIELD / volume_m3, air_c, pressure_hpa)) }
 }
 
-const GL5: [(f64, f64); 5] = [
-    (-0.906_179_845_938_664, 0.236_926_885_056_189),
-    (-0.538_469_310_105_683, 0.478_628_670_499_366),
-    (0.0, 0.568_888_888_888_889),
-    (0.538_469_310_105_683, 0.478_628_670_499_366),
-    (0.906_179_845_938_664, 0.236_926_885_056_189),
-];
-
-/// Mean soot concentration along a sight line a -> b, g/m3: (1/L) integral C dl, 5-point Gauss-Legendre per
-/// sub-interval. Cuts at distances flame 2^n from each fire along the line, where the line crosses the plume
-/// axis and the k sigma_y rays (k in 0, 0.5, ..., 3, 4, 5, 6, 8); an endpoint at a fire skips that plume.
-pub fn mean_smoke_on_ray(a: (f64, f64), b: (f64, f64), plumes: &[Plume], wind_ms: f64, wind_from_deg: f64) -> f64 {
-    let l = math::hypot(b.0 - a.0, b.1 - a.1);
-    if !(l > 0.0) {
-        return plumes_at(plumes, a, wind_ms, wind_from_deg).0;
-    }
-    let pt = |s: f64| (a.0 + (b.0 - a.0) * s / l, a.1 + (b.1 - a.1) * s / l);
-    let ks = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0];
-    let mut total = 0.0;
-    for pl in plumes {
-        let at_end = |p: (f64, f64)| math::hypot(p.0 - pl.xy.0, p.1 - pl.xy.1) < 1e-9;
-        if at_end(a) || at_end(b) {
-            continue;
-        }
-        let mut cuts = vec![0.0, l];
-        // distances flame 2^n from the fire (projected onto the line)
-        let (ux, uy) = ((b.0 - a.0) / l, (b.1 - a.1) / l);
-        let s0 = (pl.xy.0 - a.0) * ux + (pl.xy.1 - a.1) * uy;
-        let mut d = pl.flame_m.max(0.5);
-        while d < 2.0 * l + 1.0 {
-            for s in [s0 - d, s0 + d] {
-                if s > 0.0 && s < l {
-                    cuts.push(s);
-                }
-            }
-            d *= 2.0;
-        }
-        // crossings of y = +-k sigma_y(x) found on a fine pre-grid and refined by bisection
-        let f = |s: f64, k: f64| {
-            let (x, y) = plume_xy(pl.xy, pt(s), wind_from_deg);
-            let sy = if x > 0.0 { briggs_sigmas(x).0 } else { 0.0 };
-            // k = 0 is the plume axis itself: the signed crosswind coordinate changes sign there
-            (if k == 0.0 { y } else { y.abs() - k * sy }, x)
-        };
-        let n = 64;
-        for &k in &ks {
-            let mut prev = f(0.0, k).0;
-            for i in 1..=n {
-                let s = l * i as f64 / n as f64;
-                let cur = f(s, k).0;
-                if prev.signum() != cur.signum() {
-                    let r = math::bisect(|z| f(z, k).0, l * (i - 1) as f64 / n as f64, s, 40);
-                    if r > 0.0 && r < l {
-                        cuts.push(r);
-                    }
-                }
-                prev = cur;
-            }
-        }
-        cuts.sort_by(f64::total_cmp);
-        cuts.dedup_by(|x, y| (*x - *y).abs() < 1e-9);
-        for w in cuts.windows(2) {
-            let (s1, s2) = (w[0], w[1]);
-            let (m, h) = ((s1 + s2) / 2.0, (s2 - s1) / 2.0);
-            for (xi, wi) in GL5 {
-                total += wi * h * pl.at(pt(m + h * xi), wind_from_deg, wind_ms).0;
-            }
-        }
-    }
-    total / l
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,20 +154,4 @@ mod tests {
         assert!((r.g_m3 - 15.0 / 50.0).abs() < 1e-12);
     }
 
-    #[test]
-    fn ray_mean_matches_dense_sum() {
-        let pl = vec![Plume::of_burn((0.0, 0.0), 0.01, 1.0)];
-        let (a, b) = ((30.0, -40.0), (30.0, 40.0));
-        // wind from the west: plume goes east, across the vertical line x = 30
-        let m = mean_smoke_on_ray(a, b, &pl, 2.0, 270.0);
-        let n = 20_000;
-        let mut s = 0.0;
-        for i in 0..n {
-            let t = (i as f64 + 0.5) / n as f64;
-            s += smoke_at(&pl, (30.0, -40.0 + 80.0 * t), 2.0, 270.0, 15.0, 1013.25).g_m3;
-        }
-        let dense = s / n as f64;
-        assert!((m - dense).abs() / dense < 1e-3, "{m} {dense}");
-        assert_eq!(mean_smoke_on_ray((0.0, 0.0), (10.0, 0.0), &pl, 2.0, 270.0), 0.0, "endpoint at the fire");
-    }
 }

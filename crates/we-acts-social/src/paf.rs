@@ -348,8 +348,24 @@ struct FormSpace {
     act_steps: BTreeMap<String, ActStepDef>,
     passages: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     sacred_kinds: BTreeMap<String, Vec<String>>,
-    /// \[NEW\] The ways of burial that bring the dead to the power that has them.
-    dead_go_to: BTreeMap<String, Vec<String>>,
+    /// \[NEW\] What each of those is served by whom a people holds for the masters of things.
+    powers: BTreeMap<String, Power>,
+}
+
+/// \[NEW\] A power is met where it is and when it shows itself, and gets what is given to it by the way that leads there.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Power {
+    /// The ways of burial that bring the dead to it.
+    dead: Vec<String>,
+    place: Vec<String>,
+    times: Vec<String>,
+    posture: String,
+    voice: String,
+    manner: Vec<String>,
+    signs: Vec<String>,
+    divination: Vec<String>,
+    sacred: Vec<String>,
 }
 
 /// \[NEW\] What the people of a place tell and meet, and whether they keep one who knows the rites.
@@ -357,7 +373,19 @@ struct FormSpace {
 pub struct Believes<'a> {
     pub creed: &'a we_contracts::polity::Creed,
     pub met: &'a BTreeMap<String, f64>,
+    /// Somebody lives by the rites, out of what lies over in the barns; so there is a house for them too.
     pub priest: bool,
+    /// Days of a year for which their land does not feed them, and the part of their hours that food leaves them.
+    pub lean_d: f64,
+    pub leisure: f64,
+    /// They pay dues to a lord; and to one they never see.
+    pub lord: bool,
+    pub far_lord: bool,
+    /// They keep beasts; there is water where they live.
+    pub beasts: bool,
+    pub water: bool,
+    /// Local days from one new moon to the next. None = no moon.
+    pub month_d: Option<f64>,
 }
 
 static FORMS: OnceLock<Option<FormSpace>> = OnceLock::new();
@@ -369,7 +397,7 @@ pub struct Named {
     pub name_seed: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prayer {
     pub posture: Vec<String>,
     pub voice: String,
@@ -377,7 +405,7 @@ pub struct Prayer {
     pub times: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfferingCustom {
     pub manner: Vec<String>,
     pub what: Vec<String>,
@@ -433,6 +461,9 @@ pub struct Customs {
     pub festivals: Vec<Festival>,
     pub sacred: Vec<Sacred>,
     pub rites: Vec<Named>,
+    /// \[NEW\] Who breaks them is held to account by those who see it (`we_sim::customs`).
+    #[serde(default)]
+    pub binding: bool,
 }
 
 struct Keyer<'a> {

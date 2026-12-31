@@ -148,6 +148,7 @@ fn stretch(
         today,
         t,
         DayMode::OffScreen,
+        None,
     ));
     let d = road_air(st, or, pid, &j, t, midnight, &mut ev);
     let has = crate::clothes::wardrobe(st, pid);

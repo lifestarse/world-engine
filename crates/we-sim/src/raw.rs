@@ -23,6 +23,7 @@ struct Raw {
     trunks: f64,
     /// Wood that is charred first and burnt in the forge or the furnace.
     charred: f64,
+    /// Clay, and rock with ore in it.
     earth: f64,
     rock: f64,
     heat_mj: f64,
@@ -142,7 +143,7 @@ pub(crate) fn fire(st: &mut WorldState, site: SiteId, mj: f64, at: Instant) -> f
     ((by_coal + wood * data().wood_mj_kg) / mj).min(1.0)
 }
 
-/// So many kg of a ware are made out of the country: gives how many it had the wood and the fuel for. What the country does not give (cloth) is not asked for here.
+/// So many kg of a ware are made out of the country: gives how many it had the wood, the clay and the fuel for. What the country does not give (cloth) is not asked for here.
 pub(crate) fn win(
     st: &mut WorldState,
     site: SiteId,
@@ -158,8 +159,9 @@ pub(crate) fn win(
     }
     let trunks = woods::trunks_kg(st, site).unwrap_or(f64::INFINITY);
     let wood = woods::left_kg(st, site).unwrap_or(f64::INFINITY);
+    let clay = woods::clay_kg(st, site).unwrap_or(f64::INFINITY);
     let all_wood = raw.wood + raw.trunks + raw.charred;
-    for (need, has) in [(raw.trunks, trunks), (all_wood, wood)] {
+    for (need, has) in [(raw.trunks, trunks), (all_wood, wood), (raw.earth, clay)] {
         if need * kg > has {
             kg = has / need;
         }
@@ -172,6 +174,7 @@ pub(crate) fn win(
     let burnt = raw.charred * kg + (in_it - kg).max(0.0);
     burn_wood(st, site, burnt, at);
     dig(st, site, raw.earth * kg, raw.rock * kg);
+    woods::dig_clay(st, site, raw.earth * kg);
     fire(st, site, raw.heat_mj * kg, at);
     kg
 }
@@ -192,6 +195,7 @@ mod tests {
         let key = |s: &str| SpecKey::new(s).unwrap();
         let bare = Woods {
             coal_kg: 1000.0,
+            clay_kg: 100.0,
             ..Woods::none(now)
         };
         crate::woods::stands(&mut st, site, bare);
@@ -205,6 +209,9 @@ mod tests {
         );
         assert!(st.sites.get(site).unwrap().woods.unwrap().coal_kg < 1000.0);
         assert!(st.dug[&site].earth_kg > 6.0);
+        // More pots than there is clay nobody makes.
+        let more = win(&mut st, site, &key("jar"), 1000.0, Inputs::Country, now);
+        assert!(more > 0.0 && more < 100.0);
         assert_eq!(
             win(&mut st, site, &key("cloth"), 1.0, Inputs::Country, now),
             1.0

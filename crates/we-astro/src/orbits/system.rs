@@ -13,7 +13,7 @@ use super::secular::{
 };
 use super::units::{Au, AuVec, BodyId, BodyKind, BodyRef, Kg, Km, Yr};
 use crate::domains;
-use crate::error::{number, positive, AstroError, AstroResult};
+use crate::error::{number, AstroError, AstroResult};
 use crate::stars::{HostStar, Partner};
 use crate::util::{v3, wrap_2pi, Complex};
 use serde::{Deserialize, Serialize};
@@ -106,17 +106,9 @@ pub struct Planet {
     /// Elements refer to the planet + moons barycentre.
     #[serde(default)]
     pub barycenter: bool,
-    /// \[NEW\] (p2 7.12) mean-motion correction measured against an N-body integration, deg/yr
-    /// (see [`StarSystem::with_mean_motion_calibration`]). Added to every mean longitude.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub n_calibration_deg_yr: f64,
     /// \[NEW\] What it got at its birth from the disk; None for the bodies of a catalogue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub birth: Option<Birth>,
-}
-
-fn is_zero(x: &f64) -> bool {
-    *x == 0.0
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -311,7 +303,6 @@ pub fn solar_system() -> StarSystem {
                     node: r[5] / 100.0,
                 }),
                 barycenter: row.name == "Earth",
-                n_calibration_deg_yr: 0.0,
                 birth: None,
             }
         })
@@ -584,13 +575,11 @@ impl StarSystem {
     }
 
     /// \[NEW\] (p2 7.12) Mean-longitude correction accumulated from the epoch to t, rad: the
-    /// N-body calibration of the planet plus, for planets without observed (JPL) rates, the
-    /// integral of the secular d(epsilon)/dt of the segment in force at each instant (so L(t)
+    /// for planets without observed (JPL) rates, the integral of the secular d(epsilon)/dt of the segment in force at each instant (so L(t)
     /// stays continuous across collisions).
     pub fn lambda_offset(&self, p: &Planet, t: f64) -> f64 {
-        let cal = p.n_calibration_deg_yr * DEG * t;
         if p.rates_per_yr.is_some() || t == 0.0 {
-            return cal;
+            return 0.0;
         }
         let rate = |tau: f64| -> f64 {
             let m = self.secular_at(tau);
@@ -615,7 +604,7 @@ impl StarSystem {
             }
         }
         total += rate(cur) * (hi - cur);
-        cal + sign * total
+        sign * total
     }
 }
 

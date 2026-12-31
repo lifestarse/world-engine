@@ -118,8 +118,14 @@ const LEAST: f64 = 0.01;
 const GAS_PLANET: f64 = 0.02;
 /// \[A\] Tide of a rocky planet: stiffness against friction, mean of the Earth over its age.
 const TIDE: f64 = 0.0125;
-/// Moment of inertia of a rocky planet over M R^2.
+/// Moment of inertia of a rocky planet over M R^2, and of one of gas.
 const INERTIA: f64 = 0.33;
+const GAS_INERTIA: f64 = 0.26;
+/// \[A\] Gas falls on a planet through a ring that turns the way of its orbit, and brings such a part of the turning of that ring
+/// at the planet along. When it turns so fast, against flying apart, its magnet hands the rest back (Batygin 2018): Jupiter
+/// 0.30, Saturn 0.39; Uranus and Neptune, with little gas, 0.17.
+const RING_BRINGS: f64 = 0.33;
+const GAS_TURNS: f64 = 0.33;
 const HOLDS: f64 = 1.0e-9;
 /// \[A\] The gas of the disk ends here, held off by the magnet of the star, AU for a star like the Sun, and spread in dex.
 const GAS_EDGE_AU: (f64, f64) = (0.06, 0.12);
@@ -225,6 +231,8 @@ struct Core {
     stone: f64,
     ice: f64,
     air: f64,
+    /// What it turns, kg m^2/s, in the frame of the disk.
+    turn: v3::V3,
     hits: u32,
 }
 
@@ -244,6 +252,10 @@ impl Core {
                 // A thin wrap of light gas stands high. [A]
                 rocky_radius_km(m) * (1.0 + 3.0 * math::sqrt(self.air / self.mass()))
             }
+    }
+    /// Its moment of inertia over M R^2.
+    fn inertia(&self) -> f64 {
+        INERTIA + (GAS_INERTIA - INERTIA) * self.air / self.mass()
     }
     /// It pays for throwing the mass `m` that circled at `a` out of the pull of the star.
     fn throws(&mut self, m: f64, a: f64) {
@@ -281,15 +293,23 @@ impl Core {
         let t = math::powi(v / orbit_ms(a, star), 2);
         t / (1.0 + t)
     }
-    fn swallow(&mut self, metal: f64, stone: f64, ice: f64, air: f64, a: f64) {
-        let more = metal + stone + ice + air;
-        let s = (self.mass() * math::sqrt(self.a) + more * math::sqrt(a)) / (self.mass() + more);
+    /// Another falls on it and stays: its way ends where it hits, so it leaves its turning too.
+    fn swallow(&mut self, x: &Core, r: &mut SeqRng) {
+        let (m1, m2) = (self.mass() * MEARTH_KG, x.mass() * MEARTH_KG);
+        let reach = self.radius_m() + x.radius_m();
+        let contact = math::sqrt(2.0 * G_SI * (m1 + m2) / reach);
+        let (b, way) = (off_middle(r), anywhere(r));
+        let turn = v3::add(self.turn, x.turn);
+        let turn = v3::add(turn, strikes((m1, m2), reach, contact, b, way));
+        let more = x.mass();
+        let s = (self.mass() * math::sqrt(self.a) + more * math::sqrt(x.a)) / (self.mass() + more);
         self.a = s * s;
-        self.metal += metal;
-        self.stone += stone;
-        self.ice += ice;
-        self.air += air;
+        self.metal += x.metal;
+        self.stone += x.stone;
+        self.ice += x.ice;
+        self.air += x.air;
         self.hits += 1;
+        self.turn = held(turn, m1 + m2, self.radius_m(), self.inertia());
     }
 }
 
@@ -452,8 +472,46 @@ fn orbit_ms(a: f64, star: f64) -> f64 {
 }
 
 /// The most a body can turn before it flies apart, kg m^2/s.
-fn most_turn(m_kg: f64, r_m: f64) -> f64 {
-    INERTIA * math::sqrt(G_SI * m_kg * r_m) * m_kg
+fn most_turn(m_kg: f64, r_m: f64, inertia: f64) -> f64 {
+    inertia * math::sqrt(G_SI * m_kg * r_m) * m_kg
+}
+
+/// What is left of a turn after a hit: the debris takes what would tear the body.
+fn held(turn: v3::V3, m_kg: f64, r_m: f64, inertia: f64) -> v3::V3 {
+    let most = TURNS * most_turn(m_kg, r_m, inertia);
+    let size = v3::norm(turn);
+    if size > most {
+        v3::scale(turn, most / size)
+    } else {
+        turn
+    }
+}
+
+/// How far from the middle a body hits, against the greatest: every spot of the target is as likely.
+fn off_middle(r: &mut SeqRng) -> f64 {
+    math::sqrt(r.unit()).min(0.999)
+}
+
+/// Turning that two bodies of these masses, kg, bring about their common middle when they touch at `contact` m/s, `b` off it.
+fn strikes(m: (f64, f64), reach_m: f64, contact: f64, b: f64, way: v3::V3) -> v3::V3 {
+    v3::scale(way, m.0 * m.1 / (m.0 + m.1) * contact * b * reach_m)
+}
+
+/// Turn of a body that many small ones made, each from another side: slow, and any way.
+fn of_small_ones(m_kg: f64, r_m: f64, r: &mut SeqRng) -> v3::V3 {
+    let way = anywhere(r);
+    let hours = r.range_f64(10.0, 40.0);
+    v3::scale(
+        way,
+        INERTIA * m_kg * r_m * r_m * math::TAU / (hours * 3600.0),
+    )
+}
+
+/// Tilt of the axis against the disk, degrees.
+fn leans(turn: v3::V3) -> f64 {
+    let size = v3::norm(turn);
+    let up = if size > 0.0 { turn[2] / size } else { 1.0 };
+    math::to_deg(math::acos(up.clamp(-1.0, 1.0)))
 }
 
 /// Two bodies meet; what is left of them is one, and the rest is returned as (metal, stone) that is gone.
@@ -472,7 +530,7 @@ fn meet(x: &Body, y: &Body, star: f64, r: &mut SeqRng) -> AstroResult<(Body, f64
     let mut out = None;
     let mut b = 0.0;
     for _ in 0..12 {
-        b = math::sqrt(r.unit()).min(0.999);
+        b = off_middle(r);
         let hit = CollisionInput::new(m1, m2, speed, b)
             .radii(Some(r1 / 1000.0), Some(r2 / 1000.0))
             .at_infinity();
@@ -504,11 +562,10 @@ fn meet(x: &Body, y: &Body, star: f64, r: &mut SeqRng) -> AstroResult<(Body, f64
     } else {
         (new_moon, old_moons)
     };
-    let mut turn = v3::add(big.turn, small.turn);
     let way = anywhere(r);
-    turn = v3::add(
-        turn,
-        v3::scale(way, m1 * m2 / whole * contact * b * (r1 + r2)),
+    let turn = v3::add(
+        v3::add(big.turn, small.turn),
+        strikes((m1, m2), r1 + r2, contact, b, way),
     );
     let mut one = Body {
         a,
@@ -520,11 +577,7 @@ fn meet(x: &Body, y: &Body, star: f64, r: &mut SeqRng) -> AstroResult<(Body, f64
         moon_way: if keeps_old { big.moon_way } else { way },
         hits: big.hits + 1,
     };
-    let most = TURNS * most_turn(one.mass() * MEARTH_KG, one.radius_m());
-    let size = v3::norm(one.turn);
-    if size > most {
-        one.turn = v3::scale(one.turn, most / size);
-    }
+    one.turn = held(one.turn, one.mass() * MEARTH_KG, one.radius_m(), INERTIA);
     let escape = one.escape_ms();
     let kick = math::sqrt(-2.0 * math::ln(r.unit_open()));
     one.e = (STIRRED * escape / orbit_ms(a, star) * kick).min(0.4);
@@ -533,27 +586,36 @@ fn meet(x: &Body, y: &Body, star: f64, r: &mut SeqRng) -> AstroResult<(Body, f64
     Ok((one, gone_metal, gone_stone))
 }
 
-/// Turn in h and distance of the moon in km after `age` years of tides between them.
-fn after_tides(body: &Body, a_au: f64, star: f64, age: f64) -> (f64, Option<f64>) {
-    let (m, r) = (body.mass() * MEARTH_KG, body.radius_m());
-    let inertia = INERTIA * m * r * r;
-    let turn = v3::norm(body.turn).max(inertia * math::TAU / (400.0 * 3600.0));
+/// Turn of a planet in h after `age` years, and the distance of its moon, km: both brake it, the star and the moon.
+struct Tides {
+    /// The planet, kg and m, its moment of inertia over M R^2, its stiffness against its friction, what it turned, and its moon, kg.
+    m: f64,
+    r: f64,
+    inertia: f64,
+    tide: f64,
+    turn: f64,
+    moon: f64,
+}
+
+fn after_tides(b: &Tides, a_au: f64, star: f64, age: f64) -> (f64, Option<f64>) {
+    let (m, r, moon) = (b.m, b.r, b.moon);
+    let inertia = b.inertia * m * r * r;
+    let turn = b.turn.max(inertia * math::TAU / (400.0 * 3600.0));
     let hours = |w: f64| math::TAU / w / 3600.0;
     // The star brakes it too, down to one turn in its year.
     let far_m = a_au * AU_M;
     let sun_kg = star * MSUN_KG;
     let year = inertia * math::sqrt(G_SI * sun_kg / math::powi(far_m, 3));
     let pull = sun_kg / math::powi(far_m, 3);
-    let braked = 1.5 * TIDE * G_SI * pull * pull * math::powi(r, 5) * age * YEAR_S;
+    let braked = 1.5 * b.tide * G_SI * pull * pull * math::powi(r, 5) * age * YEAR_S;
     let turn = (turn - braked).max(year.min(turn));
-    let moon = body.moon * MEARTH_KG;
     if moon <= 0.0 {
         return (hours(turn / inertia), None);
     }
     let swing = |d: f64| moon * math::sqrt(G_SI * m * d);
     let start = 3.8 * r;
     let all = turn + swing(start);
-    let reach = 19.5 * TIDE * math::sqrt(G_SI / m) * math::powi(r, 5) * moon * age * YEAR_S;
+    let reach = 19.5 * b.tide * math::sqrt(G_SI / m) * math::powi(r, 5) * moon * age * YEAR_S;
     let mut d = math::powf(math::powf(start, 6.5) + reach, 2.0 / 13.0);
     // It goes out only as long as the planet turns faster than it circles.
     let spare = |d: f64| (all - swing(d)) / inertia - math::sqrt(G_SI * m / (d * d * d));
@@ -570,7 +632,7 @@ fn after_tides(body: &Body, a_au: f64, star: f64, age: f64) -> (f64, Option<f64>
         d = lo;
     }
     let turn_now = ((all - swing(d)) / inertia).max(math::sqrt(G_SI * m / (d * d * d)));
-    let far = 0.4 * hill(a_au, body.mass(), star) * AU_KM * 1000.0;
+    let far = 0.4 * hill(a_au, m / MEARTH_KG, star) * AU_KM * 1000.0;
     (hours(turn_now), (d < far).then_some(d / 1000.0))
 }
 
@@ -680,15 +742,25 @@ pub fn form(
         let drawn = drawn.min(0.5 * gas);
         gas -= drawn;
         if core + drawn >= LEAST {
-            cores.push(Core {
+            let mut c = Core {
                 a,
                 e: (0.03 * r.normal()).abs().min(0.12),
                 metal: rock * stuff.core,
                 stone: rock * (1.0 - stuff.core),
                 ice,
                 air: drawn,
+                turn: [0.0; 3],
                 hits: 0,
-            });
+            };
+            // Rock and ice came from all sides, the gas the way of the orbit.
+            let (m, rad) = (c.mass() * MEARTH_KG, c.radius_m());
+            let solid = core * MEARTH_KG;
+            let small = of_small_ones(solid, 1000.0 * rocky_radius_km(solid), r);
+            let most = most_turn(m, rad, c.inertia());
+            let brings = RING_BRINGS * drawn / c.mass() / c.inertia();
+            let gas_turn = most * brings.min(GAS_TURNS);
+            c.turn = v3::add(small, [0.0, 0.0, gas_turn]);
+            cores.push(c);
             sank.push(sunk);
         } else {
             far_rock += rock;
@@ -759,10 +831,7 @@ pub fn form(
             hits: 0,
         };
         let (m, rad) = (stays * MEARTH_KG, body.radius_m());
-        body.turn = v3::scale(
-            anywhere(r),
-            INERTIA * m * rad * rad * math::TAU / (r.range_f64(10.0, 40.0) * 3600.0),
-        );
+        body.turn = of_small_ones(m, rad, r);
         bodies.push(body);
         at = next;
     }
@@ -872,7 +941,7 @@ pub fn form(
                     .throw_chance(small.a, star)
                     .max(big.throw_chance(small.a, star));
                 if r.unit() >= meets {
-                    big.swallow(small.metal, small.stone, small.ice, small.air, small.a);
+                    big.swallow(&small, r);
                     continue;
                 }
                 // Before it is gone its orbit is drawn anew some times, any turning as likely as another: the nearest it
@@ -944,14 +1013,20 @@ pub fn form(
         account.gone -= bound;
         let water = caught + bound;
         let mass = rock + water;
-        let (hours, far) = after_tides(&b, b.a, star, age_yr);
+        let spin = Tides {
+            m: rock * MEARTH_KG,
+            r: radius,
+            inertia: INERTIA,
+            tide: TIDE,
+            turn: v3::norm(b.turn),
+            moon: b.moon * MEARTH_KG,
+        };
+        let (hours, far) = after_tides(&spin, b.a, star, age_yr);
         let moons: Vec<(f64, f64)> = far.map(|d| (b.moon, d)).into_iter().collect();
         if moons.is_empty() {
             account.left += b.moon;
         }
         account.moons += moons.iter().map(|m| m.0).sum::<f64>();
-        let size = v3::norm(b.turn);
-        let up = if size > 0.0 { b.turn[2] / size } else { 1.0 };
         let e = LASTS * b.e;
         inside.push(Made {
             a_au: b.a,
@@ -968,7 +1043,7 @@ pub fn form(
                 carbon: water / mass / EARTH_WATER
                     * against_sun(stuff, stuff.carbon, DiskStuff::SUN.carbon),
                 rotation_h: hours,
-                obliquity_deg: math::to_deg(math::acos(up.clamp(-1.0, 1.0))),
+                obliquity_deg: leans(b.turn),
                 hits: b.hits,
             },
             moons,
@@ -985,7 +1060,15 @@ pub fn form(
         account.gone += off;
         let mass = c.mass();
         let giant = c.air / mass > GAS_PLANET;
-        let hours = dex(r, if giant { (11.0, 0.1) } else { (20.0, 0.2) });
+        let spin = Tides {
+            m: mass * MEARTH_KG,
+            r: c.radius_m(),
+            inertia: c.inertia(),
+            tide: if giant { 1.5 / SWINGS } else { TIDE },
+            turn: v3::norm(c.turn),
+            moon: 0.0,
+        };
+        let (hours, _) = after_tides(&spin, c.a, star, age_yr);
         let own = GIANT_MOONS * mass;
         let mut moons = Vec::new();
         // A giant near its star cannot hold them.
@@ -1017,7 +1100,7 @@ pub fn form(
                 carbon: c.ice / mass / EARTH_WATER
                     * against_sun(stuff, stuff.carbon, DiskStuff::SUN.carbon),
                 rotation_h: hours,
-                obliquity_deg: (25.0 * r.normal()).abs().min(180.0),
+                obliquity_deg: leans(c.turn),
                 hits: c.hits,
             },
             moons,
@@ -1059,7 +1142,17 @@ fn ends(
         account.thrown += all;
         thrown.push(all);
     } else {
-        c.swallow(b.metal, b.stone + b.moon, 0.0, 0.0, b.a);
+        let falls = Core {
+            a: b.a,
+            e: b.e,
+            metal: b.metal,
+            stone: b.stone + b.moon,
+            ice: 0.0,
+            air: 0.0,
+            turn: b.turn,
+            hits: b.hits,
+        };
+        c.swallow(&falls, r);
     }
 }
 
@@ -1108,6 +1201,7 @@ mod tests {
             stone: 10.0,
             ice: 5.0,
             air,
+            turn: [0.0; 3],
             hits: 0,
         };
         let (mut same, mut small) = (giant(5.0, 300.0), giant(5.0, 300.0));

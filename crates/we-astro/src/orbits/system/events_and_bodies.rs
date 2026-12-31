@@ -159,7 +159,7 @@ impl StarSystem {
     pub(super) fn check_finite(&self) -> AstroResult<()> {
         let mut xs: Vec<f64> = vec![self.star.mass_msun, self.star.radius_km, self.star.luminosity_lsun];
         for p in &self.planets {
-            xs.extend([p.mass_msun, p.mass_kg, p.radius_km, p.a_au, p.e, p.i_deg, p.l_deg, p.varpi_deg, p.node_deg, p.n_deg_yr, p.n_calibration_deg_yr]);
+            xs.extend([p.mass_msun, p.mass_kg, p.radius_km, p.a_au, p.e, p.i_deg, p.l_deg, p.varpi_deg, p.node_deg, p.n_deg_yr]);
         }
         for m in &self.moons {
             xs.extend([m.a_km, m.e, m.i_deg, m.l_deg, m.varpi_deg, m.node_deg, m.mass_kg, m.radius_km, m.varpi_rate_deg_yr, m.node_rate_deg_yr, m.a_dot_km_per_yr]);

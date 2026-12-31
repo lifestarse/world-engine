@@ -1198,7 +1198,8 @@ impl Body {
         // A wound that grows worse destroys what it had not destroyed yet.
         let known = self.wounds.iter().find(|x| x.id == w.id);
         if known.is_none_or(|x| x.severity < w.severity) && w.healed < 1.0 {
-            self.needs.reserves.hurt(w.severity);
+            let open = known.map(|x| (x.severity, x.healed));
+            self.needs.reserves.hurt(w.severity, open.into_iter());
         }
         self.wounds.retain(|x| x.id != w.id);
         self.wounds.push(w);

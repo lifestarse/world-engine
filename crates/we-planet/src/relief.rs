@@ -602,11 +602,30 @@ const HOLDS_SLOPE: f64 = 0.62;
 const RISES: [f64; 5] = [1.6, 0.25, 0.4, 0.035, 0.008];
 const CUTS: f64 = 0.35;
 
+/// \[NEW\] How fast the ground of each cell rises, mm a year. Old mountains stand as high as they do since streams wear off as much.
+pub fn rises_mm(rel: &Relief, h: &[f64]) -> Vec<f64> {
+    (0..h.len())
+        .map(|i| {
+            let d = f64::from(rel.dist[i]);
+            let border = rel.strength[i]
+                * match rel.kind[i] {
+                    Boundary::Collision | Boundary::Subduction | Boundary::IslandArc => {
+                        let far = (d - 0.5).max(0.0) / 1.6;
+                        RISES[0] * math::exp(-far * far)
+                    }
+                    Boundary::Rift | Boundary::Transform => RISES[1] * math::exp(-d),
+                    _ => 0.0,
+                };
+            border + RISES[2] * rel.volcano[i] + RISES[3] * h[i].max(0.0) / 1000.0 + RISES[4]
+        })
+        .collect()
+}
+
 /// \[NEW\] How high the land of each cell stands over its streams, m. Plates lift it, streams cut into it as fast as it rises, and
 /// between them it stands as steep as that takes, up to where rock slides down by itself. Old land is worn flat; without running
 /// water nothing cuts, and under ice little.
 pub fn hills(
-    rel: &Relief,
+    rises_mm: &[f64],
     h: &[f64],
     water: &[bool],
     ice: &[bool],
@@ -618,18 +637,7 @@ pub fn hills(
             if water[i] || !wet {
                 return 0.0;
             }
-            let d = f64::from(rel.dist[i]);
-            let border = rel.strength[i]
-                * match rel.kind[i] {
-                    Boundary::Collision | Boundary::Subduction | Boundary::IslandArc => {
-                        let far = (d - 0.5).max(0.0) / 1.6;
-                        RISES[0] * math::exp(-far * far)
-                    }
-                    Boundary::Rift | Boundary::Transform => RISES[1] * math::exp(-d),
-                    _ => 0.0,
-                };
-            let up = h[i].max(0.0);
-            let rises = border + RISES[2] * rel.volcano[i] + RISES[3] * up / 1000.0 + RISES[4];
+            let (up, rises) = (h[i].max(0.0), rises_mm[i]);
             // Where little water runs streams cut slowly, and the ground stands the steeper for the same rise.
             let cuts = CUTS * sqrt(clamp(runoff_mm[i] / 300.0, 0.15, 3.0));
             let stands = VALLEY_HALF_M * HOLDS_SLOPE * rises / (rises + cuts);

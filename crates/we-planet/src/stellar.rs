@@ -282,6 +282,8 @@ pub fn ground_radius(mass: f64, cmf: f64, water: f64) -> f64 {
     (1.07 - 0.21 * cmf) * powf(mass, 1.0 / 3.7) * (1.0 + 0.5 * water)
 }
 
+/// Heat of the rock of the Earth today, W/kg.
+pub(crate) const GLOWS_W_KG: f64 = 5e-12;
 /// The four elements that warm the rock, 238U, 235U, 232Th, 40K: part of the heat of the Earth at 4.5 Gyr, and decay, 1/Gyr.
 const WARMING: [(f64, f64); 4] = [(0.39, 0.155), (0.02, 0.985), (0.40, 0.0495), (0.19, 0.555)];
 /// Age of the universe, and that of the Sun, Gyr.
@@ -433,8 +435,7 @@ pub fn make_interior(rng: &mut SeqRng, star: &Star, body: &Body, ov: &PlanetOver
     let mantle = star.matter.solids().mantle_oxides(magnesia.max(0.5));
     let _ = u(rng);
     let glow = Glow::of(star, ov.rad_factor).at(star.age_gyr);
-    // 5e-12 W/kg present-day mantle heating
-    let power_rad = (1.0 - cmf) * m_kg * 5e-12 * glow;
+    let power_rad = (1.0 - cmf) * m_kg * GLOWS_W_KG * glow;
     let power = power_rad * 2.3; // + secular cooling
     let q = power / (body.area_km2 * 1e6); // W/m2 (Earth: 0.0893; reference 0.087)
                                            // A draw between 0 and 1 as a bell curve: 0.5513 ln(u / (1 - u)) has a spread of one.

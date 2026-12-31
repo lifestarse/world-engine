@@ -271,7 +271,8 @@ impl EnvPoint {
     /// model's own estimate): HeatSource.heat_w is total watts absorbed by a body, BodyEnv.heat_w_m2
     /// is per m2 of body surface (s01 3.7), so the summed watts are divided by it. With heat sources
     /// present but no valid area, heat_w_m2 stays None (a gap) rather than a guessed figure. Light,
-    /// ground slope and surface are carried over too (requests/we-body.md 2). The point does not know its
+    /// ground slope and surface are carried over too (requests/we-body.md 2). Under a roof nothing falls on the body
+    /// and nothing is said of it. The point does not know its
     /// gravity and air pressure: both stay None until the caller fills them from its `PlacePhysics`.
     pub fn body_env(&self, skin_area_m2: Option<f64>) -> crate::body::BodyEnv {
         let heat: f64 = we_core::math::sum_neumaier(self.heat_sources.iter().map(|h| h.heat_w));
@@ -298,6 +299,8 @@ impl EnvPoint {
             gravity_ms2: None,
             pressure_hpa: None,
             o2_hpa: None,
+            precip_mm_h: (!self.indoors).then(|| self.rain_mm.max(0.0) + self.snow_mm.max(0.0)),
+            snow_mm_h: (!self.indoors).then(|| self.snow_mm.max(0.0)),
         }
     }
 }

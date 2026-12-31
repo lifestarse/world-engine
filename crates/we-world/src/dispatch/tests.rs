@@ -690,7 +690,11 @@ mod free_acts;
 pub(crate) fn wheat_country(e: &mut Engine<we_core::record::MemStore>, who: PersonId) {
     let site = e.st.people.get(who).unwrap().core.site;
     let card = we_contracts::plants::given()["wheat"];
-    let stand = we_contracts::plants::PlantStand { g_m2: 500.0, card };
+    let stand = we_contracts::plants::PlantStand {
+        g_m2: 500.0,
+        guests: 0.0,
+        card,
+    };
     e.st.sites.get_mut(site).unwrap().wild = Some(we_sim::wild::WildSite {
         eco: None,
         biome: None,

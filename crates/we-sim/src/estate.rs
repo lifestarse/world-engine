@@ -88,6 +88,15 @@ pub(crate) fn after_death(
     out.extend(settle_estate(st, or, dead, (heir, &heirs), !goods, at));
     crate::holdings::pass(st, dead, &heirs);
     succeed(st, dead, successor, heir, at);
+    let there = st
+        .people
+        .get(dead)
+        .filter(|p| !p.on_road())
+        .map(|p| p.core.site);
+    if let Some(site) = there {
+        let all = st.residents(site);
+        crate::customs::held(st, crate::customs::DEATH, &all, at);
+    }
     st.open_deaths.insert(
         dead,
         OpenDeath {
@@ -412,6 +421,8 @@ fn inherit_work(st: &mut WorldState, heir: PersonId, job: Job, at: Instant) {
             strikes: 0,
             state: JobState::Quit,
             years: None,
+            own: None,
+            days: BTreeMap::new(),
             ..job
         });
         return;

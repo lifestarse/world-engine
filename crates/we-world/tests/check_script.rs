@@ -74,7 +74,7 @@ fn the_check_run_covers_every_suite_under_ci() {
     let want = [
         "CI=1 CARGO= test --workspace --no-fail-fast",
         "CI=1 CARGO= test -p we-astro --features nbody --no-fail-fast",
-        // The feature is named so that the #[ignore]d N-body test does not depend on the self
+        // The feature is named so that a slow N-body test would not depend on the self
         // dev-dependency of we-astro.
         "CI=1 CARGO= test --release --workspace --features we-astro/nbody --tests --no-fail-fast -- --ignored",
         "CI=1 CARGO= test --release -p we-world --no-fail-fast \

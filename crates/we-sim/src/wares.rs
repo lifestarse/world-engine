@@ -192,6 +192,16 @@ pub fn put_kg(st: &mut WorldState, site: SiteId, spec: &SpecKey, kg: f64) {
     }
 }
 
+/// His hirer owes him for so many seconds of work. His own master pays himself with what he makes of it.
+fn owe(st: &mut WorldState, who: PersonId, seconds: f64) {
+    let job = st.people.get_mut(who).and_then(|p| p.econ.job.as_mut());
+    if let Some(job) = job.filter(|j| j.hirer != Party::Person(who)) {
+        // Nobody works on credit for longer than a month: what the till sells in that time does not pay for the rest of
+        // his work, nobody has bought it, and it is nobody's debt.
+        job.owed_s = (job.owed_s + seconds).min(market().month_work_s.max(job.owed_s));
+    }
+}
+
 /// What a shift of so many seconds brings forth, and what its hirer owes for it (`Job::owed_s`): of the works of his trade the one whose ware is shortest first, as far as
 /// what it takes is in store. Work in the fields and with the beasts waits for them (`field_seconds`). Food comes on the stall.
 pub fn shift_done(
@@ -217,15 +227,10 @@ pub fn shift_done(
         return out;
     };
     let till = crate::prices::till(st, site);
-    // His own master pays himself with what he makes of it.
-    let job = st.people.get_mut(who).and_then(|p| p.econ.job.as_mut());
-    let by_till = job.as_ref().is_some_and(|j| j.hirer == till);
-    if let Some(job) = job.filter(|j| j.hirer != Party::Person(who)) {
-        // Nobody works on credit for longer than a month: what the till sells in that time does not pay for the rest of
-        // his work, nobody has bought it, and it is nobody's debt.
-        job.owed_s = (job.owed_s + seconds).min(market().month_work_s.max(job.owed_s));
-    }
+    let job = st.people.get(who).and_then(|p| p.econ.job.as_ref());
+    let by_till = job.is_some_and(|j| j.hirer == till);
     if trades::in_fields(&trade) || trades::in_herds(&trade) {
+        owe(st, who, seconds);
         if let Some(s) = st.sites.get_mut(site) {
             *s.wares.field_s.entry(trade).or_default() += seconds;
         }
@@ -240,6 +245,7 @@ pub fn shift_done(
     let hand = held.map_or(1.0, |_| hand(hours, crafts::trade_h(&trade)) * ways);
     let works = trades::works(&trade);
     if works.is_empty() {
+        owe(st, who, seconds);
         if by_till {
             crate::trade::served(st, site, seconds);
         }
@@ -278,6 +284,7 @@ pub fn shift_done(
                     spec,
                     count: 1,
                 });
+                left = 0.0;
                 break;
             }
         }
@@ -339,6 +346,8 @@ pub fn shift_done(
             });
         }
     }
+    // Where the stuff ran out nothing was made, and nobody pays for it.
+    owe(st, who, seconds - left.clamp(0.0, seconds));
     out
 }
 

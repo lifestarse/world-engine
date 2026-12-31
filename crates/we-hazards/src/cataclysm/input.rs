@@ -438,7 +438,7 @@ pub struct PowerLaw {
     pub slope: f64,
 }
 
-/// [NEW] An injected stellar event (from `we_astro::stars::severe_events_between`), as plain numbers.
+/// [NEW] An injected stellar event as plain numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StellarInput {

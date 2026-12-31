@@ -276,10 +276,27 @@ impl MindState {
         now: i64,
     ) -> MindResult<()> {
         self.lesson(s, hours, teacher, now)?;
-        let words = self.nature.card.words;
-        let got = hours * lore::gets_across(words) * self.nature.learns();
-        self.at_trade(trade, got);
+        self.shown(trade, hours);
         Ok(())
+    }
+
+    /// \[NEW\] What is left of so many hours in which he was shown something.
+    fn gets(&self, hours: f64) -> f64 {
+        hours * lore::gets_across(self.nature.card.words) * self.nature.learns()
+    }
+
+    /// \[NEW\] So many hours in which others showed him how a thing is done: a trade, or a custom of his people.
+    pub fn shown(&mut self, trade: &str, hours: f64) {
+        self.at_trade(trade, self.gets(hours));
+    }
+
+    /// \[NEW\] The same for the years before anybody looked, at so many hours a year.
+    pub fn shown_before(&mut self, trade: &str, hours_y: f64, years: f64, now: i64) {
+        let left = skills::after_years(&self.nature, self.gets(hours_y), years);
+        if left > 0.0 {
+            let stock = self.trades.entry(trade.to_string()).or_default();
+            stock.add(&self.nature, now, left);
+        }
     }
 
     fn at_trade(&mut self, trade: &str, hours: f64) {

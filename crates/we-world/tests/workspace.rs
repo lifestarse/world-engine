@@ -42,7 +42,6 @@ fn kinds() -> Vec<&'static [(&'static str, we_core::event::Audience)]> {
         we_names::KIND_AUDIENCES,
         we_planet::KIND_AUDIENCES,
         we_sky::KIND_AUDIENCES,
-        we_astro::KIND_AUDIENCES,
         we_cosmos::KIND_AUDIENCES,
         we_body::KIND_AUDIENCES,
         we_perception::KIND_AUDIENCES,

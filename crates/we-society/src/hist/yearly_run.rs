@@ -33,6 +33,7 @@ impl Hist {
                 Some(t) => i64::from(t.faith[p as usize]),
                 None => (mix(k0, p, 1) % FAITHS0) as i64,
             };
+            let speech = h.input.told.as_ref().map_or(0, |t| t.lang[p as usize]);
             h.prov.push(HProv {
                 p: 0.0,
                 s: 0.0,
@@ -45,6 +46,7 @@ impl Hist {
                 coh: COH_HOME,
                 acq: -1,
                 fa,
+                speech,
                 kin: (mix(k0, p, 2) % KIN_KINDS as u64) as i64,
                 tk: h.input.tech0.min(6),
                 occ: -1,
@@ -52,7 +54,8 @@ impl Hist {
                 war_loss: 0.0,
                 shock: 0.0,
                 base: 0.0,
-                hold: Hold::settled(),
+                hold: long_held(),
+                food: 0.0,
                 was: -1,
                 lost_at: NOEND,
             });
@@ -111,13 +114,10 @@ impl Hist {
         self
     }
 
-    pub(super) fn geom(&mut self) -> &Geom {
-        if self.geom.is_none() {
-            self.geom = Some(build_geom(&self.input));
-        }
-        self.geom
-            .as_ref()
-            .unwrap_or_else(|| unreachable!("just built"))
+    pub(super) fn geom(&mut self) -> Arc<Geom> {
+        let input = &self.input;
+        let g = self.geom.get_or_insert_with(|| Arc::new(build_geom(input)));
+        g.clone()
     }
 
     /// The land feeds by the ways of the tier its people know.
@@ -153,22 +153,19 @@ impl Hist {
 
     /// Advance one year (A.3.4).
     pub fn step(&mut self) {
-        self.geom();
-        let g = self
-            .geom
-            .take()
-            .unwrap_or_else(|| unreachable!("built above"));
+        let g = self.geom();
         self.year += 1;
         let k: Vec<u64> = STREAMS
             .iter()
             .map(|s| key(self.input.seed, DOM_HIST, ("L1", self.year, *s)))
             .collect();
         self.chron(k[CHRON]);
-        self.demo(k[DEMO], &g);
+        self.demo(k[DEMO]);
         self.kin_ruler(k[KIN]);
         self.politics(k[POL], &g);
         self.rule(k[RULE]);
         self.faith(k[FAITH]);
+        self.speech(k[FAITH]);
         self.kinship(k[KIN]);
         let mut bytes = Vec::with_capacity(self.prov.len() * 80);
         for p in &self.prov {
@@ -178,9 +175,11 @@ impl Hist {
             for x in [i64::from(p.owner), p.fa, p.kin, p.occ, i64::from(p.front)] {
                 bytes.extend_from_slice(&x.to_le_bytes());
             }
+            if self.input.told.is_some() {
+                bytes.extend_from_slice(&p.speech.to_le_bytes());
+            }
         }
         self.print = hash128_chain(self.print, &bytes);
-        self.geom = Some(g);
         if (self.year - self.input.start).rem_euclid(COPY_EVERY) == 0 {
             if self.snaps.len() >= COPIES {
                 self.snaps.pop_front();
@@ -293,6 +292,17 @@ impl Hist {
             let t = self.input.changes[self.change_at].1.min(6);
             self.change_at += 1;
             self.ci += 1;
+            if power::holds_in(t) && new.iter().all(|t| power::holds_in(*t)) {
+                // The chronicle says when the people of the land live by a craft: it has gone round among them by then.
+                new.fill(t);
+                self.event(
+                    EventKind::Tech,
+                    None,
+                    None,
+                    vec![Cause::Chronicle, Cause::Value(t as f64)],
+                );
+                continue;
+            }
             let p = pick(k, self.ci, 0, n as u64) as usize;
             let owner = self.prov[p].owner;
             self.event(
@@ -332,7 +342,7 @@ impl Hist {
         let dirty = new != old;
         for (p, t) in self.prov.iter_mut().zip(new) {
             let law = power::holds_in(p.tk);
-            p.tk = p.tk.max(t);
+            p.tk = t;
             if law && !power::holds_in(p.tk) {
                 // Treasury and disorder are counted in another way from here on.
                 (p.s, p.w) = (1.0, W_INIT / 2.0);
@@ -343,7 +353,7 @@ impl Hist {
         }
     }
 
-    pub(super) fn demo(&mut self, k: u64, g: &Geom) {
+    pub(super) fn demo(&mut self, k: u64) {
         let n = self.prov.len();
         let ns = self.states.len();
         let cp: Vec<f64> = (0..n).map(|p| self.cp(p)).collect();
@@ -359,7 +369,7 @@ impl Hist {
         };
         let (sm, wm) = (wmean(self, &|p| p.s), wmean(self, &|p| p.w));
         let mut nn = vec![0.0; n];
-        let held = self.held_year(k, g);
+        let held = self.held_year(k);
         for p in 0..n {
             let pr = &self.prov[p];
             let st = &self.states[pr.owner as usize];
@@ -416,7 +426,7 @@ impl Hist {
                 continue;
             }
             let by_food = self.state_by_food(s as u32);
-            let seat = &self.prov[self.states[s].cap as usize].hold;
+            let seat = self.prov[self.states[s].cap as usize].hold;
             let zero = if by_food {
                 seat.unpaid >= power::rules().unpaid_ends
             } else {
@@ -434,7 +444,7 @@ impl Hist {
             let hi = if by_food {
                 let robbed = Hold {
                     robbers: self.states[s].w_s,
-                    ..Hold::settled()
+                    ..seat
                 };
                 1.0 - robbed.order() >= W_COLL
             } else {
@@ -526,14 +536,8 @@ impl Hist {
                 self.states[s].since = self.year;
                 self.states[s].dares = power::dares_from(unit(k, s as u64, 3));
                 if by_food {
-                    // They had sworn to a man who is no more. Where nobody of his house can lead them they fall away, and
-                    // every grown child has followers of his own.
-                    let split = if ends || child {
-                        1.0
-                    } else {
-                        heirs as f64 / (heirs + 1) as f64
-                    };
-                    let left = 1.0 - split * (1.0 - power::rules().new_lord);
+                    // They had sworn to a man who is no more.
+                    let left = power::sworn(heirs, ends || child);
                     let cap = self.states[s].cap;
                     for p in self.states[s].mem.iter().filter(|p| **p != cap) {
                         self.prov[*p as usize].coh *= left;

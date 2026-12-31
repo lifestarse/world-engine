@@ -648,6 +648,7 @@ fn a_battle_and_a_fine_reach_the_history() {
         OutsideYear {
             wars: BTreeMap::from([(key, tally)]),
             fines_milli: BTreeMap::from([(ours, 50_000)]),
+            ..OutsideYear::default()
         },
     )]);
     told.hear(&rows);

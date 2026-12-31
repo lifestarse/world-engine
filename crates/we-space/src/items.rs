@@ -690,84 +690,6 @@ impl ItemRegistry {
     }
 }
 
-// ---------------------------------------------------------------- items_phys
-
-/// Specific heat of water, J/kgK (CRC).
-pub const C_WATER: f64 = 4186.0;
-/// Specific heat of ice, J/kgK (CRC).
-pub const C_ICE: f64 = 2100.0;
-/// Latent heat of fusion, J/kg (CRC).
-pub const L_FUSION: f64 = 334_000.0;
-/// Safe reheat temperature, C (USDA FSIS).
-pub const REHEAT_C: f64 = 74.0;
-/// Specific heat of food, J/kgK = (3.35 x 0.75 + 0.84) kJ/kgK (Siebel; ASHRAE).
-pub const C_FOOD: f64 = (3.35 * 0.75 + 0.84) * 1000.0;
-/// Stone (c, rho) and iron (c, rho).
-pub const STONE: (f64, f64) = (790.0, 2700.0);
-pub const IRON: (f64, f64) = (450.0, 7870.0);
-/// Cloth surface density used for the exposed area, kg/m2.
-pub const CLOTH_KG_M2: f64 = 0.25;
-
-/// Bottom area of a pot modelled as a cylinder with h = d: d = (4V/pi)^(1/3), A = pi d^2/4 (V in m3).
-pub fn pot_bottom_m2(volume_l: f64) -> f64 {
-    let v = volume_l.max(0.0) / 1000.0;
-    let d = math::cbrt(4.0 * v / math::PI);
-    math::PI * d * d / 4.0
-}
-
-/// Surface of a lump as a sphere of mass m and density rho, m2.
-pub fn lump_area_m2(mass_kg: f64, rho: f64) -> f64 {
-    if !(rho > 0.0) {
-        return 0.0;
-    }
-    let v = mass_kg.max(0.0) / rho;
-    let d = math::cbrt(6.0 * v / math::PI);
-    math::PI * d * d
-}
-
-/// Heat to warm a mass by dT, J = m c dT.
-pub fn heat_need_j(mass_kg: f64, c: f64, dt: f64) -> f64 {
-    mass_kg * c * dt
-}
-
-/// Heat to melt ice at T0 (< 0 C), J = m (c_ice (-T0) + L_f).
-pub fn melt_j(mass_kg: f64, t0_c: f64) -> f64 {
-    mass_kg * (C_ICE * (-t0_c).max(0.0) + L_FUSION)
-}
-
-/// Power absorbed by a vessel over a source, W = min(q A, P).
-pub fn absorbed_w(flux_w_m2: f64, area_m2: f64, power_w: f64) -> f64 {
-    (flux_w_m2 * area_m2).min(power_w)
-}
-
-/// Rain caught by a vessel, kg = mm/h / 3600 s A.
-pub fn rain_into_kg(mm_h: f64, seconds: f64, area_m2: f64) -> f64 {
-    mm_h / 3600.0 * seconds * area_m2
-}
-
-/// Sunlight absorbed by cloth, W/m2 = S 0.7^(AM^0.678) (1 - 0.75 N^3.4) 0.7, AM = 1/sin(elevation)
-/// (Meinel & Meinel 1976; Kasten & Czeplak 1980). 0 with the sun down.
-pub fn solar_on_cloth_w_m2(sun_w_m2: f64, elev_deg: f64, cloud: f64) -> f64 {
-    if !(elev_deg > 0.0) {
-        return 0.0;
-    }
-    let am = 1.0 / math::sin(math::to_rad(elev_deg));
-    sun_w_m2.max(0.0)
-        * math::powf(0.7, math::powf(am, 0.678))
-        * (1.0 - 0.75 * math::powf(cloud.clamp(0.0, 1.0), 3.4))
-        * 0.7
-}
-
-/// Exposed cloth area, m2 = kg / 0.25.
-pub fn cloth_area_m2(kg: f64) -> f64 {
-    kg.max(0.0) / CLOTH_KG_M2
-}
-
-/// Snow melted on clothing, kg = skin_c / (0.155 max(0.1, clo)) A s / L_f.
-pub fn snow_melt_on_clothing_kg(skin_c: f64, clo: f64, area_m2: f64, seconds: f64) -> f64 {
-    (skin_c / (0.155 * clo.max(0.1)) * area_m2 * seconds / L_FUSION).max(0.0)
-}
-
 // ---------------------------------------------------------------- timing and the search contest
 
 impl ItemOutcome {
@@ -1060,22 +982,9 @@ mod tests {
         );
     }
 
+    /// The tables of the things: what a thing weighs and what a vessel holds.
     #[test]
-    fn phys() {
-        assert!((C_FOOD - 3352.5).abs() < 1e-9);
-        let a = pot_bottom_m2(1.5);
-        assert!(a > 0.01 && a < 0.02, "{a}");
-        assert!((melt_j(1.0, -10.0) - (21_000.0 + 334_000.0)).abs() < 1e-9);
-        // sunlight of the Earth, the reference of the test
-        assert_eq!(solar_on_cloth_w_m2(1361.0, -5.0, 0.0), 0.0);
-        assert!(
-            (solar_on_cloth_w_m2(590.0, 90.0, 0.0) - 590.0 * 0.7 * 0.7).abs() < 1e-6,
-            "a farther sun"
-        );
-        let s = solar_on_cloth_w_m2(1361.0, 90.0, 0.0);
-        assert!((s - 1361.0 * 0.7 * 0.7).abs() < 1e-6);
-        assert!(snow_melt_on_clothing_kg(33.0, 1.0, 1.0, 3600.0) > 0.0);
-        assert!((rain_into_kg(3600.0, 1.0, 1.0) - 1.0).abs() < 1e-12);
+    fn tables() {
         assert_eq!(mass_of("coin"), Some((0.007, ItemSize::Tiny)));
         assert_eq!(capacity_l("bucket"), Some(10.0));
     }

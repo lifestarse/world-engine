@@ -4,10 +4,15 @@ use super::*;
 use crate::hist::par::FREE_LAND;
 use crate::people;
 use crate::plague::{self, Dead, Plague, OUTBREAK};
-use crate::power::{self, rules};
+use crate::power::{self, feed_year, rules, Realm, FULL_MEALS};
+pub(super) use crate::power::{BARNS, YEAR_MONTHS};
+use std::cell::RefCell;
 
 /// Stability of a state whose seat broke down, while 'internal' runs: 0.05 + 0.7 (0.28 - this) is above 1.
 const BROKEN: f64 = -1.1;
+
+/// A state at its birth: its form, laws, factions, and its tax, stability, legitimacy and months of food.
+type Newborn = (Gov, Laws, Vec<Faction>, [f64; 4]);
 
 impl PolitySim {
     // ------------------------------------------------------------ helpers
@@ -275,15 +280,27 @@ impl PolitySim {
 
     // ------------------------------------------------------------ states and rulers
 
-    /// make_state (B.4): a new state on 'provs' with capital province 'cap'.
-    pub(super) fn make_state(
-        &mut self,
-        provs: &[u32],
-        cap: u32,
-        parent: Option<u32>,
-        founder: bool,
-    ) -> u32 {
-        let id = self.st.states.len() as u32;
+    /// The form, the laws, the factions and the accounts of a new state before anybody has read them off its lands
+    /// (`count_in`, `sum_up`, `name_rule`).
+    fn unnamed(&self) -> Newborn {
+        let gov = Gov::Chiefdom;
+        let laws = Laws {
+            succession: gov.succession(),
+            conscription: Conscription::Levy,
+            code: LawCode::Custom,
+            land: LandLaw::Communal,
+        };
+        let none = |kind: &FactionKind| Faction {
+            kind: *kind,
+            power: 0.0,
+            loyalty: 0.0,
+        };
+        let factions = FactionKind::ALL.iter().map(none).collect();
+        (gov, laws, factions, [0.0; 4])
+    }
+
+    /// The same for a state of an age of machines, by draws.
+    fn drawn(&self, id: u32) -> Newborn {
         let kf = self.key(("state", id));
         let u = |c: u64| unit(kf, 0, c);
         let tk = self.cfg.tier.index() as f64;
@@ -316,7 +333,6 @@ impl PolitySim {
         } else {
             [LandLaw::Communal, LandLaw::Feudal, LandLaw::Private][pick(kf, 0, 4, 3) as usize]
         };
-        let t = self.tech();
         let mut raw: Vec<f64> = (0..6).map(|i| u(10 + i) + 0.2).collect();
         let tot: f64 = raw.iter().sum();
         raw.iter_mut().for_each(|x| *x /= tot);
@@ -329,6 +345,30 @@ impl PolitySim {
                 loyalty: math::round_to(0.35 + 0.45 * u(20 + i as u64), 3),
             })
             .collect();
+        let laws = Laws {
+            succession: gov.succession(),
+            conscription,
+            code,
+            land,
+        };
+        let numbers = [
+            math::round_to(self.tech().tax_cap * (0.45 + 0.4 * u(5)), 4),
+            0.45 + 0.3 * u(6),
+            0.5 + 0.3 * u(7),
+            4.0 + 3.0 * u(8),
+        ];
+        (gov, laws, factions, numbers)
+    }
+
+    /// make_state (B.4): a new state on 'provs' with capital province 'cap'.
+    pub(super) fn make_state(
+        &mut self,
+        provs: &[u32],
+        cap: u32,
+        parent: Option<u32>,
+        founder: bool,
+    ) -> u32 {
+        let id = self.st.states.len() as u32;
         let main = self.geo.provs[cap as usize].main;
         let house = self.st.next_house;
         self.st.next_house += 1;
@@ -336,23 +376,26 @@ impl PolitySim {
         provinces.sort_unstable();
         provinces.dedup();
         let year = self.st.year;
+        let by_food = self.by_food();
+        let food = parent.map(|o| self.st.states[o as usize].food);
+        let (gov, laws, factions, [tax, stability, legitimacy, months]) = if by_food {
+            self.unnamed()
+        } else {
+            self.drawn(id)
+        };
+        let t = self.tech();
         self.st.states.push(PState {
             id,
             capital: main,
             provinces: provinces.clone(),
             gov,
-            laws: Laws {
-                succession: gov.succession(),
-                conscription,
-                code,
-                land,
-            },
-            tax: math::round_to(t.tax_cap * (0.45 + 0.4 * u(5)), 4),
+            laws,
+            tax,
             treasury: 0.0,
             army: 0.0,
-            stability: 0.45 + 0.3 * u(6),
-            legitimacy: 0.5 + 0.3 * u(7),
-            food: 4.0 + 3.0 * u(8),
+            stability,
+            legitimacy,
+            food: months,
             language: self.geo.provs[cap as usize].lang,
             faith: self.geo.provs[cap as usize].faith,
             factions,
@@ -389,18 +432,17 @@ impl PolitySim {
             }
             self.set_owner(*p, Some(id));
         }
-        if self.by_food() {
-            // Where nobody has had armed to speak of a founder brings his; the others keep theirs.
+        if by_food {
+            // The armed and their barns are those that the lands have fed: a founder brings none.
             for p in provinces.iter().map(|p| *p as usize) {
-                if self.st.holds[p] == Hold::free() {
-                    self.st.holds[p] = Hold::settled();
-                }
                 self.st.follow[p] = self.st.follow[p].clamp(rules().new_lord, 1.0);
             }
             self.st.follow[cap as usize] = 1.0;
         }
         self.sync(id);
-        if !self.by_food() {
+        if by_food {
+            self.count_in(id, food);
+        } else {
             let s = &mut self.st.states[id as usize];
             s.army = s.p * t.army * 0.7;
             s.treasury = s.p * t.output * s.tax * 0.25;
@@ -836,7 +878,17 @@ impl PolitySim {
             .iter()
             .map(|o| &self.st.states[*o as usize].plague)
             .collect();
-        let dice = |name: &str, k: u64| unit(self.key(("germ", (id, y), name)), 0, k);
+        // The key of a germ is hashed once a year and state.
+        let keys: RefCell<BTreeMap<String, u64>> = RefCell::default();
+        let dice = |name: &str, k: u64| {
+            let known = keys.borrow().get(name).copied();
+            let key = known.unwrap_or_else(|| {
+                let key = self.key(("germ", (id, y), name));
+                keys.borrow_mut().insert(name.to_string(), key);
+                key
+            });
+            unit(key, 0, k)
+        };
         let dead = mine.live(&crowd, &near, 1.0, dice);
         self.st.states[id as usize].plague = mine;
         dead
@@ -872,17 +924,17 @@ impl PolitySim {
             let by_food = self.by_food();
             let keeps = if by_food { k } else { self.lives_on(k) };
             let usual = people::fed_on(p0, keeps, most, 1.0);
-            let (dues, spared) = if by_food {
-                self.held_year(id, usual * harvest)
+            let (dues, spared, common) = if by_food {
+                self.held_year(id, usual, harvest)
             } else {
-                (0.0, 1.0)
+                (0.0, 1.0, usual)
             };
             let left = |x: f64| (x - dues).max(0.0);
             let before = self.st.states[id as usize].food;
-            let (food, fed) = feed_year(before, left(usual * harvest), left(usual));
+            let (food, fed) = feed_year(before, left(usual * harvest), common);
             let up = people::growth(fed, pace) * spared;
             // What a cataclysm adds to the hunger of the year counts with its dead.
-            let dry = feed_year(before, left(usual * weather), left(usual)).1;
+            let dry = feed_year(before, left(usual * weather), common).1;
             let dry = people::growth(dry, pace) * spared;
             if up < dry {
                 for p in self.st.states[id as usize].provinces.clone() {
@@ -1314,24 +1366,8 @@ impl PolitySim {
     }
 }
 
-/// \[A\] What a head eats of its need where nothing is scarce, and the months the barns of a state hold.
-const FULL_MEALS: f64 = 1.5;
-pub(super) const BARNS: f64 = 9.0;
-/// Months in the food of a year.
-pub(super) const YEAR_MONTHS: f64 = 12.0;
 /// \[A\] A people that hunger makes smaller than this in a year remembers a famine.
 const FAMINE: f64 = 0.97;
-
-/// Months of food in store after a year and what a head ate of its need. Won: what the year gave a head; usual: what a
-/// common year gives. Who has enough stores the rest; a short year eats the store.
-pub(super) fn feed_year(food: f64, won: f64, usual: f64) -> (f64, f64) {
-    let eats = usual.min(FULL_MEALS);
-    if won >= eats {
-        return ((food + YEAR_MONTHS * (won - eats)).min(BARNS), eats);
-    }
-    let taken = (food / YEAR_MONTHS).min(eats - won);
-    ((food - YEAR_MONTHS * taken).max(0.0), won + taken)
-}
 
 /// Index drawn from weights with one uniform.
 pub(super) fn weighted(w: &[f64], u: f64) -> usize {

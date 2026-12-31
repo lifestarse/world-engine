@@ -1,8 +1,7 @@
 //! Kindling a fire (s09 2.8): tinder takes a spark or ember with the Schroeder probability at the tinder moisture;
 //! a held flame catches below the moisture of extinction. Rolls are d10000 keyed by (actor key, attempt).
 
-use super::fuel::{fine_moisture_pct, ignition_probability, Fuel, IgnitionTool};
-use super::sources::FireSource;
+use super::fuel::{ignition_probability, Fuel, IgnitionTool};
 use super::DOMAIN_KINDLE;
 use crate::error::{EnvResult, EnvironError};
 use serde::{Deserialize, Serialize};
@@ -25,28 +24,6 @@ pub fn kindle_roll(air_c: f64, tinder_moisture_pct: f64, tool: IgnitionTool, rng
     let p = ignition_probability(air_c, tinder_moisture_pct, tool, TINDER);
     let roll = rng.domain(DOMAIN_KINDLE).die(key, 10_000);
     KindleRoll { p, roll, lit: p > 0.0 && f64::from(roll) <= math::round_half_even(p * 10_000.0) }
-}
-
-/// Kindle a source from the weather at the point: tinder moisture from EMC (35 % in rain or snow outdoors).
-/// On success the source is lit; a campfire also needs burnable fuel.
-#[allow(clippy::too_many_arguments)]
-pub fn kindle_source(
-    src: &mut FireSource,
-    air_c: f64,
-    rh_01: Option<f64>,
-    precipitating: bool,
-    indoors: bool,
-    tool: IgnitionTool,
-    rng: Stream,
-    key: impl KeyPart,
-) -> EnvResult<KindleRoll> {
-    let m = fine_moisture_pct(air_c, rh_01, precipitating, indoors).ok_or(EnvironError::Invalid { field: "rh", why: "tinder moisture needs humidity" })?;
-    let mut r = kindle_roll(air_c, m, tool, rng, key);
-    r.lit = r.lit && src.can_burn() && src.fuel_kg > 0.0;
-    if r.lit {
-        src.lit = true;
-    }
-    Ok(r)
 }
 
 /// A way to kindle (s09 3.17 fire_kindle).
@@ -139,7 +116,7 @@ mod tests {
         assert_eq!(kindle(KindleMethod::Friction, 5.0, 25.0, 60, rng, 7u32).unwrap(), kindle(KindleMethod::Friction, 5.0, 25.0, 60, rng, 7u32).unwrap());
         assert!(kindle(KindleMethod::Flint, f64::NAN, 20.0, 50, rng, 0u32).is_err());
     }
-    use crate::fire::sources::SourceKind;
+    use super::super::fuel::fine_moisture_pct;
     use we_core::id::WorldSeed;
 
     #[test]
@@ -150,12 +127,12 @@ mod tests {
         assert_eq!(a, b, "same key, same roll");
         assert!(!kindle_roll(20.0, 40.0, IgnitionTool::Flame, rng, 0u32).lit);
         assert!(kindle_roll(20.0, 6.0, IgnitionTool::Flame, rng, 0u32).lit);
-        let mut s = FireSource::new(SourceKind::Candle, 0.05);
-        let r = kindle_source(&mut s, 15.0, Some(0.5), true, false, IgnitionTool::Flame, rng, 0u32).unwrap();
-        assert!(!r.lit && !s.lit, "rain soaks tinder to 35 %");
-        let r = kindle_source(&mut s, 15.0, Some(0.5), true, true, IgnitionTool::Flame, rng, 0u32).unwrap();
-        assert!(r.lit && s.lit);
-        assert!(kindle_source(&mut s, 15.0, None, false, false, IgnitionTool::Flame, rng, 0u32).is_err());
+        // rain soaks the tinder of an open place to 35 %, and nothing takes fire at that
+        let wet = fine_moisture_pct(15.0, Some(0.5), true, false).expect("moisture");
+        assert!(!kindle_roll(15.0, wet, IgnitionTool::Flame, rng, 0u32).lit);
+        let inside = fine_moisture_pct(15.0, Some(0.5), true, true).expect("moisture");
+        assert!(kindle_roll(15.0, inside, IgnitionTool::Flame, rng, 0u32).lit);
+        assert_eq!(fine_moisture_pct(15.0, None, false, false), None, "tinder moisture needs humidity");
         // a spark in dry heat succeeds at least sometimes over many attempts
         let lit = (0..200u32).filter(|i| kindle_roll(30.0, 4.0, IgnitionTool::Spark, rng, *i).lit).count();
         assert!(lit > 0 && lit < 200);

@@ -2,7 +2,8 @@
 //! states count by it alike. A holder takes from the houses what they have over their need, as far as the armed he can
 //! send there outweigh those who would rise; the dues feed the armed with their houses, and whom nobody feeds goes off or
 //! robs. An army is worth as much at a place as the way leaves of its season and of its bread. So a border, a war, a break-up
-//! and the name of a rule follow from food, ways and hands. The numbers are `data/power.json` \[A\].
+//! and the name of a rule follow from food, ways and hands. The numbers are `data/power.json` \[A\]. The steps that both
+//! take, the year of the barns, the aim of a war, its season and the flight under a lord, are written once in `Realm`.
 //!
 //! Food is counted in needs: what a mean head needs in a year.
 use crate::carriage::carriage;
@@ -230,6 +231,32 @@ impl Hold {
     pub fn lose(&mut self, part: f64) {
         self.armed *= 1.0 - part.clamp(0.0, 1.0);
     }
+
+    /// How little the armed of a land follow a seat with this hold when they go their own way.
+    pub fn loses_below(&self) -> f64 {
+        if self.unpaid >= rules().unpaid_ends {
+            rules().breaks_up
+        } else {
+            rules().breaks_off
+        }
+    }
+}
+
+/// \[A\] What a head eats of its need where nothing is scarce, and the months that the barns of the houses hold.
+pub const FULL_MEALS: f64 = 1.5;
+pub const BARNS: f64 = 9.0;
+/// Months in the food of a year.
+pub const YEAR_MONTHS: f64 = 12.0;
+
+/// Months of food in the houses after a year and what a head ate of its need. Won: what the year gave a head; usual: what a
+/// common year gives. Who has enough stores the rest; a short year eats the store.
+pub fn feed_year(food: f64, won: f64, usual: f64) -> (f64, f64) {
+    let eats = usual.min(FULL_MEALS);
+    if won >= eats {
+        return ((food + YEAR_MONTHS * (won - eats)).min(BARNS), eats);
+    }
+    let taken = (food / YEAR_MONTHS).min(eats - won);
+    ((food - YEAR_MONTHS * taken).max(0.0), won + taken)
 }
 
 /// The armed of one land who are called to a place.
@@ -371,6 +398,22 @@ pub fn following(ratio: f64) -> f64 {
     }
 }
 
+/// Years after a war in which nobody has the armed for another with the same foe: he has to hire them first.
+pub fn truce_y() -> i64 {
+    (1.0 / rules().hires) as i64
+}
+
+/// What a new ruler keeps of a following: where nobody of the house can lead them they fall away, and each of the other
+/// grown children has followers of his own.
+pub fn sworn(others: usize, nobody: bool) -> f64 {
+    let split = if nobody {
+        1.0
+    } else {
+        others as f64 / (others + 1) as f64
+    };
+    1.0 - split * (1.0 - rules().new_lord)
+}
+
 /// Steps from the one at the top to a village: each holder has so many others in hand.
 pub fn steps(lands: usize) -> i64 {
     let (mut n, mut k) = (1, rules().span);
@@ -414,6 +457,304 @@ pub fn dies_at(age: f64, u: f64) -> f64 {
     let t = rich_table();
     let bar = t.hazard_to(age) - math::ln(1.0 - u.clamp(0.0, 1.0 - 1e-12));
     math::bisect(|x| t.hazard_to(x) - bar, age, 120.0, 40)
+}
+
+/// What a state can go to war for.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Aim {
+    pub land: u32,
+    /// Needs that it is worth to him, and his force there against theirs.
+    pub worth: f64,
+    pub ratio: f64,
+}
+
+/// How a season of a war went for the one who came.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Season {
+    pub battle: Battle,
+    /// Months that he sat before the walls and heads that starved behind them. None = he lost the field.
+    pub siege: Option<(f64, f64)>,
+    pub taken: bool,
+}
+
+/// States and their lands: the yearly history and the states of the map keep them each in its own way, and live by the same
+/// steps.
+pub trait Realm {
+    fn lands(&self, state: u32) -> impl Iterator<Item = u32> + '_;
+    fn seat(&self, state: u32) -> u32;
+    fn hold(&self, land: u32) -> &Hold;
+    fn hold_mut(&mut self, land: u32) -> &mut Hold;
+    fn heads(&self, land: u32) -> f64;
+    fn tier(&self, land: u32) -> usize;
+    fn days(&self, from: u32, to: u32) -> f64;
+    /// How far the armed of a land follow its state.
+    fn follows(&self, land: u32) -> f64;
+    fn set_follows(&mut self, land: u32, part: f64);
+    fn same_faith(&self, state: u32, land: u32) -> bool;
+    /// The ratio of forces from which the ruler of a state dares.
+    fn dares(&self, state: u32) -> f64;
+    /// Whether a state lost a land within memory.
+    fn wants_back(&self, state: u32, land: u32) -> bool;
+    /// Months of food in the houses of a land of a state.
+    fn larder(&self, state: u32, land: u32) -> f64;
+    /// So many of the armed of a land are dead people too.
+    fn bury(&mut self, state: u32, land: u32, dead: f64);
+    /// Part of those in the chief place of a land starves; how many that is.
+    fn starve(&mut self, state: u32, land: u32, part: f64) -> f64;
+
+    /// Those of the armed of a state that follow it to a land, its own or another's.
+    fn host(&self, state: u32, to: u32) -> Host {
+        // Who has no time left to come back is not asked.
+        let in_time = 0.5 * rules().season_d;
+        let way = |p: u32| if p == to { 0.0 } else { self.days(p, to) };
+        let come = self.lands(state).map(|p| (p, way(p)));
+        Host::gather(come.filter(|(_, d)| *d < in_time).map(|(p, days)| Band {
+            armed: self.hold(p).armed * self.heads(p),
+            follows: self.follows(p),
+            tier: self.tier(p),
+            days,
+            home: p == to,
+        }))
+    }
+
+    /// What a state brings behind the walls of a land.
+    fn behind_walls(&self, state: u32, land: u32) -> f64 {
+        self.host(state, land).force * rules().walls
+    }
+
+    /// How far the armed of a land would follow those who come, whatever state it belongs to.
+    fn would_heed(&self, host: &Host, land: u32) -> f64 {
+        let r = rules();
+        let own = self.hold(land).armed * self.heads(land) * r.arms[self.tier(land)] * r.walls;
+        following(host.force / own.max(1e-9))
+    }
+
+    /// People of another faith follow less.
+    fn of_faith(&self, state: u32, land: u32) -> f64 {
+        if self.same_faith(state, land) {
+            1.0
+        } else {
+            crate::hist::par::FAITH_PEN
+        }
+    }
+
+    /// How far the armed of a land come to follow the state that holds it.
+    fn would_follow(&self, state: u32, land: u32) -> f64 {
+        if self.seat(state) == land {
+            return 1.0;
+        }
+        self.host(state, land).followed() * self.of_faith(state, land)
+    }
+
+    /// Needs in the barns that follow a state.
+    fn barns(&self, state: u32) -> f64 {
+        self.lands(state)
+            .map(|p| self.hold(p).store * self.heads(p) * self.follows(p))
+            .sum()
+    }
+
+    /// A year of the armed and the barns of a state: what it did to every land, what a common year would have left a head there
+    /// after its dues, and the needs that came to the seat. `won`: needs that a head wins in a land, and in a common year. What the obeying lands send goes to the seat, and what the seat has left to that of
+    /// the `lord` it has sworn to, less what the carriers eat.
+    fn year_of_dues(
+        &mut self,
+        state: u32,
+        lord: Option<u32>,
+        pace: f64,
+        won: impl Fn(&Self, u32) -> (f64, f64),
+    ) -> (Vec<(u32, HeldYear, f64)>, f64) {
+        let seat = self.seat(state);
+        let mut lands: Vec<u32> = (self.lands(state))
+            .filter(|p| holds_in(self.tier(*p)))
+            .collect();
+        lands.sort_unstable_by_key(|p| (*p == seat, *p));
+        let mut came = 0.0;
+        let mut out = Vec::with_capacity(lands.len());
+        for p in lands {
+            let (heads, tier) = (self.heads(p), self.tier(p));
+            let host = self.host(state, p);
+            let help = host.others() / rules().arms[tier] / heads.max(1.0);
+            let to = if p == seat {
+                self.set_follows(p, 1.0);
+                let own = (host.force * rules().walls).max(1e-9);
+                lord.map(|o| (following(self.host(o, p).force / own), self.seat(o)))
+            } else {
+                let f = self.follows(p);
+                let f = f + rules().follows * (host.followed() * self.of_faith(state, p) - f);
+                self.set_follows(p, f);
+                Some((f, seat))
+            };
+            let tribute = if p == seat {
+                came / heads.max(1.0)
+            } else {
+                0.0
+            };
+            let (wins, usual) = won(self, p);
+            let common = usual - self.hold(p).dues_of(usual, help);
+            let obeys = to.map_or(0.0, |x| x.0);
+            let y = self.hold_mut(p).live(wins, help, tribute, obeys, pace);
+            if let Some((_, to)) = to {
+                let there = y.sent * heads * (1.0 - eaten(tier, self.days(p, to)));
+                if p == seat {
+                    let theirs = self.heads(to).max(1.0);
+                    self.hold_mut(to).store += there / theirs;
+                } else {
+                    came += there;
+                }
+            }
+            out.push((p, y, common));
+        }
+        (out, came)
+    }
+
+    /// The best of some lands to go to war for, if the ruler dares and has the bread for it. `stands`: the force against him
+    /// there; `gone`: how the war has gone so far moves the ratio.
+    fn best_aim(
+        &self,
+        state: u32,
+        lands: impl Iterator<Item = u32>,
+        stands: impl Fn(&Self, u32) -> f64,
+        gone: f64,
+    ) -> Option<Aim> {
+        let seat = self.seat(state);
+        let (tier, lack) = (self.tier(seat), self.hold(seat).unpaid);
+        let mut lands = lands.peekable();
+        lands.peek()?;
+        let (dares, barns) = (self.dares(state), self.barns(state));
+        let mut best: Option<Aim> = None;
+        for land in lands {
+            let host = self.host(state, land);
+            if barns < campaign(tier, host.heads, host.days) {
+                continue;
+            }
+            let ratio = host.force / stands(self, land).max(1e-9) * math::exp(gone);
+            if ratio < dares {
+                continue;
+            }
+            // A land that would not follow him pays him nothing.
+            let heeds = self.would_heed(&host, land);
+            let pays = if heeds < rules().breaks_off {
+                0.0
+            } else {
+                heeds
+            };
+            let (hold, heads) = (self.hold(land), self.heads(land));
+            let worth = Quarrel {
+                ratio,
+                dues: hold.dues * heads * pays,
+                loot: hold.store * heads,
+                host: host.heads,
+                tier,
+                days: host.days,
+                lack,
+                grudge: self.wants_back(state, land),
+            }
+            .worth();
+            if worth > 0.0 && best.is_none_or(|x| worth > x.worth) {
+                best = Some(Aim { land, worth, ratio });
+            }
+        }
+        best
+    }
+
+    /// Part of those who followed a state to a place fall there.
+    fn fall(&mut self, state: u32, at: u32, part: f64) {
+        if !holds_in(self.tier(self.seat(state))) {
+            return;
+        }
+        let lands: Vec<u32> = self.lands(state).collect();
+        for p in lands {
+            if p != at && !(at_hand(self.tier(p), self.days(p, at)) > 0.0) {
+                continue;
+            }
+            let part = part * self.follows(p);
+            self.bury(state, p, self.hold(p).armed * self.heads(p) * part);
+            self.hold_mut(p).lose(part);
+        }
+    }
+
+    /// Part of what lies in the barns of a land goes home with the victor.
+    fn carry_off(&mut self, state: u32, land: u32, part: f64) {
+        let seat = self.seat(state);
+        let loot = self.hold(land).store * part;
+        self.hold_mut(land).store -= loot;
+        let home = loot * self.heads(land) * (1.0 - eaten(self.tier(land), self.days(land, seat)));
+        let theirs = self.heads(seat).max(1.0);
+        self.hold_mut(seat).store += home / theirs;
+    }
+
+    /// A season of a war of one state with another for a land: the host eats out of its barns, there is a battle, and who won
+    /// it sits before the walls as long as his bread lasts longer than that inside.
+    fn season(&mut self, state: u32, foe: u32, land: u32, ratio: f64, u: f64) -> Season {
+        let host = self.host(state, land);
+        let eats = campaign(self.tier(self.seat(state)), host.heads, host.days);
+        let part = eats / self.barns(state).max(1e-9);
+        let lands: Vec<u32> = self.lands(state).collect();
+        for p in lands {
+            let left = 1.0 - (part * self.follows(p)).min(1.0);
+            self.hold_mut(p).store *= left;
+        }
+        let battle = battle(ratio, u);
+        self.fall(state, land, battle.fell.0);
+        self.fall(foe, land, battle.fell.1);
+        if !battle.won {
+            return Season {
+                battle,
+                siege: None,
+                taken: false,
+            };
+        }
+        let inside = self.larder(foe, land).max(0.0);
+        let month = eats * 365.0 / rules().season_d / YEAR_MONTHS;
+        let bread = self.barns(state) / month.max(1e-9);
+        let months = inside.min(bread).min(11.0).ceil().max(1.0);
+        // Who is shut in starves by the month.
+        let part = months / YEAR_MONTHS;
+        let starved = people::births_deaths(1.0 - part).1 * part;
+        let dead = self.starve(foe, land, starved.clamp(0.0, 0.25));
+        let taken = bread >= inside;
+        if taken {
+            self.carry_off(state, land, 1.0);
+        }
+        Season {
+            battle,
+            siege: Some((months, dead)),
+            taken,
+        }
+    }
+
+    /// Under whom the ruler of a state would put himself, and from whom: a third could take his seat for certain, one neighbour
+    /// is strong enough to hold it with him, and that one he would have to follow anyway sooner than most.
+    fn shelter(
+        &self,
+        state: u32,
+        near: impl Iterator<Item = u32>,
+        friend: impl Fn(&Self, u32) -> bool,
+    ) -> Option<Shelter> {
+        let seat = self.seat(state);
+        let own = self.behind_walls(state, seat);
+        let come: Vec<(u32, f64)> = near.map(|o| (o, self.host(o, seat).force)).collect();
+        let strongest = |x: &(u32, f64), y: &(u32, f64)| x.1.total_cmp(&y.1).then(y.0.cmp(&x.0));
+        let (from, foe) = come.iter().copied().max_by(strongest)?;
+        if foe < 2.0 * own {
+            return None;
+        }
+        let holds = |x: &(u32, f64)| x.0 != from && own + x.1 >= foe && friend(self, x.0);
+        let (under, theirs) = come.iter().copied().filter(holds).max_by(strongest)?;
+        (following(theirs / own.max(1e-9)) >= rules().breaks_up).then_some(Shelter {
+            under,
+            from,
+            fear: foe / own.max(1e-9),
+        })
+    }
+}
+
+/// Who takes a state under him, and out of whose way it goes: his force against its own.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Shelter {
+    pub under: u32,
+    pub from: u32,
+    pub fear: f64,
 }
 
 #[cfg(test)]

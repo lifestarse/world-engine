@@ -1,11 +1,11 @@
 //! \[NEW\] What a settlement lacks sets the day of its people: how many seconds of work each trade is asked for, the hours
-//! its hands give it today, and who takes up a work that nobody does enough of. There is no week and no shift by the
+//! its hands give it today, and where those go whom their own trade does not need. There is no week and no shift by the
 //! clock: a body works as long as it can live by it, in the light it sees by, and no longer than something is lacking.
 //! From the industrial tier on trades are drawn by weight and work goes by the clock (`by_the_clock`).
 use crate::oracles::WorldOracles;
 use crate::state::{ControlKind, SiteState, WorldState};
 use crate::wares::{fire_burns, held_g, level_g};
-use crate::work::{econ_of_trade, mate_of, take_post, unfit, Post};
+use crate::work::{mate_of, unfit};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -20,6 +20,7 @@ use we_mind::agency::schedule::{
     in_window, sleep_cycle, sleep_len, work_share, Light, Waking, DAY, EVEN_LIGHT, LEAST_WORK,
     MEAL_MIN,
 };
+use we_mind::mind::lore::hand;
 use we_mind::person::trades::{self, Work};
 use we_mind::person::work::{clock_shift, pick_occupation, Job, Shift};
 use we_society::civ::crafts;
@@ -35,21 +36,17 @@ const MEND_DAYS: f64 = 10.0;
 /// \[A\] A maker sets out for no less than this part of a day, or when a store he fills is half empty.
 const A_START: f64 = 0.25;
 const HALF_EMPTY: f64 = 0.5;
-/// \[A\] Who comes new to a work does so much of what a practised hand does.
-const NEWCOMER: f64 = 0.5;
-/// \[A\] What somebody has done for so many days is his trade.
-const TRADE_DAYS: i64 = 60;
 /// \[A\] A ground that took all the work it got is given so much more the next day; one that did not, a little more than it
 /// took, with a look around it, s.
 const MORE: f64 = 1.5;
 const A_LITTLE: f64 = 1.1;
 const LOOK_S: f64 = 1800.0;
-/// \[A\] The part of the busiest days that is forgotten in a day: a sixth in half a year.
-const FORGOT: f64 = 0.001;
 /// \[A\] Nobody goes out for food for longer than so many times the usual hours: then he looks for other work.
 const LONG_HUNT: f64 = 4.0;
 /// \[A\] What a herd gives is known by the mean of so many days.
 const HERD_DAYS: f64 = 30.0;
+/// The trade that lives by the rites.
+const RITES: &str = "priest";
 /// Wares lie at most so deep in one another.
 const DEEP: u8 = 6;
 
@@ -61,8 +58,6 @@ pub struct Round {
     pub light: Light,
     /// Seconds a day the grounds of a trade took (`ground_took`), the fields and the beasts.
     pub ground_s: BTreeMap<String, f64>,
-    /// The seconds of its busiest days: who works a ground stays with it through the season in which it asks for little.
-    pub peak_s: BTreeMap<String, f64>,
     /// \[NEW\] Food that the beasts of the settlement gave in a day of late, kcal (`herd_fed`).
     pub herd_kcal: f64,
     /// Hands these grounds have room for; no entry = nobody knows a bound.
@@ -75,7 +70,6 @@ impl Default for Round {
         Round {
             light: EVEN_LIGHT,
             ground_s: BTreeMap::new(),
-            peak_s: BTreeMap::new(),
             herd_kcal: 0.0,
             room: BTreeMap::new(),
         }
@@ -83,7 +77,7 @@ impl Default for Round {
 }
 
 /// What is asked of a trade in a settlement on a day.
-#[derive(Copy, Clone, Debug, Default, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 struct Asked {
     /// Seconds of the day, and those of them that serve or feed: they wait for no store.
     s: f64,
@@ -93,8 +87,43 @@ struct Asked {
     level_s: f64,
     /// Those who do it.
     hands: u32,
-    /// Seconds of the busiest days of its ground.
-    peak_s: f64,
+    /// Seconds more that somebody beside the followed people pays for, here or farther on the road.
+    room_s: f64,
+    /// What its work brings against as much work in other things (`crate::trade::prices`).
+    price: f64,
+}
+
+impl Default for Asked {
+    fn default() -> Self {
+        Asked {
+            s: 0.0,
+            serves_s: 0.0,
+            lack_s: 0.0,
+            level_s: 0.0,
+            hands: 0,
+            room_s: 0.0,
+            price: 1.0,
+        }
+    }
+}
+
+impl Asked {
+    /// Nobody lights his forge for a needle: so many hands wait until a store is half empty.
+    fn waits(&self, hands: u32, day_s: f64) -> bool {
+        let each = self.s / f64::from(hands.max(1));
+        let little = each < A_START * day_s * (1.0 - 1e-9);
+        self.level_s > 0.0 && little && self.lack_s < HALF_EMPTY * self.level_s
+    }
+
+    /// Of the seconds that are paid for so many more are done, as far as they go.
+    fn sell(&mut self, seconds: f64, serves: bool) {
+        let more = seconds.clamp(0.0, self.room_s);
+        self.s += more;
+        self.room_s -= more;
+        if serves {
+            self.serves_s += more;
+        }
+    }
 }
 
 /// The part of the local day of `at` that gives light at a site, about noon. An even day without a planet.
@@ -192,6 +221,10 @@ fn mastered(
     trade: &str,
     at: Instant,
 ) -> Option<bool> {
+    // Whoever keeps the rites eats what others have over: without that there is no such work, whatever they know.
+    if trade == RITES && crate::trade::keeps_rites(st, s.id).is_some_and(|n| n < 1.0) {
+        return Some(false);
+    }
     let nodes = crafts::of_trade(trade);
     let held = s.crafts.as_ref().filter(|_| nodes != 0)?;
     let whole_h = crafts::trade_h(trade);
@@ -271,8 +304,33 @@ fn open_works(
     out.into_values().collect()
 }
 
+/// So much of a ware as the stuff for it that lies in a settlement allows, kg; what the same trade makes first counts too.
+fn stuff_kg(st: &WorldState, site: SiteId, trade: &str, work: &Work, left: u8) -> f64 {
+    if !crate::trade::known(st, site) {
+        return f64::INFINITY;
+    }
+    let metal = crate::trade::metal_in(work);
+    let mut most = if metal > 0.0 && crate::trade::smelts(st, site) == Some(false) {
+        crate::trade::metal_there(st, site) / metal
+    } else {
+        f64::INFINITY
+    };
+    for (input, per_kg) in &work.takes {
+        let first = trades::works(trade).iter().find(|w| w.makes == *input);
+        let made = first
+            .filter(|_| left > 0)
+            .map_or(0.0, |w| stuff_kg(st, site, trade, w, left - 1));
+        let there =
+            held_g(st, site, input) as f64 / G_PER_KG + crate::trade::held_kg(st, site, input);
+        most = most.min((there + made) / per_kg);
+    }
+    most
+}
+
 /// What is asked today of every trade that is open or practised in a settlement. The use of a day and a part of what the
-/// store lacks fall on those who make a ware, by their number; where nobody makes it, on each trade that could.
+/// store lacks fall on those who make a ware, by their number; where nobody makes it, on each trade that could. Beside it
+/// stands what the others would buy (`Asked::room_s`): everybody works at least as long as his living takes, as far as
+/// somebody pays for it.
 fn asked(
     st: &WorldState,
     or: &WorldOracles,
@@ -289,6 +347,9 @@ fn asked(
         out.entry(trade).or_default().hands = hands;
     }
     let people = ids.len();
+    let nameless = s.around.places.first().map_or(0.0, |p| p.people);
+    let prices = crate::trade::prices(st, s.id);
+    let food_price = prices.as_ref().map_or(1.0, |(food, _)| *food);
     let fire = fire_burns(st, or, s.id, at);
     let share = |out: &BTreeMap<String, Asked>, makes: &dyn Fn(&str) -> bool| {
         let makers = || out.iter().filter(|(t, _)| makes(t.as_str()));
@@ -305,6 +366,9 @@ fn asked(
             })
             .collect::<Vec<_>>()
     };
+    for (_, a) in out.iter_mut().filter(|(t, _)| !serves(t)) {
+        a.price = 0.0;
+    }
     for (spec, (work, use_kg)) in uses() {
         let Some(row) = trades::ware(spec.as_str()).filter(|r| fire || !r.fired) else {
             continue;
@@ -314,9 +378,23 @@ fn asked(
         let lack = (level - held_g(st, s.id, spec) as f64).max(0.0);
         let today = use_kg * people as f64 * G_PER_KG + lack / MEND_DAYS;
         let makes = |t: &str| trades::works(t).iter().any(|w| w.makes == *spec);
+        let buys = crate::trade::buys_kg(st, s.id, spec) * G_PER_KG;
+        // Nobody can tan what has no hide.
+        let stuff = |t: &str| stuff_kg(st, s.id, t, work, DEEP) * G_PER_KG;
+        let price = prices
+            .as_ref()
+            .map_or(1.0, |(_, d)| d.price_of(spec.as_str()));
+        for (trade, a) in out.iter_mut().filter(|(t, _)| makes(t)) {
+            // Of his works he does the one that pays best.
+            let more = buys.min((stuff(trade) - today).max(0.0));
+            if more > 0.0 {
+                a.price = a.price.max(price);
+                a.room_s += more * s_g;
+            }
+        }
         for (trade, part) in share(&out, &makes) {
             if let Some(a) = out.get_mut(&trade) {
-                a.s += today * s_g * part;
+                a.s += today.min(stuff(&trade)) * s_g * part;
                 a.lack_s += lack * s_g * part;
                 a.level_s += level * s_g * part;
             }
@@ -350,6 +428,11 @@ fn asked(
         if let Some(a) = out.get_mut(&trade) {
             a.s += food_s * more * part;
             a.serves_s += food_s * more * part;
+            a.price = food_price / more;
+            // Nobody buys game while the barns are full.
+            if food_price >= 1.0 {
+                a.room_s += food_s / people.max(1) as f64 * nameless;
+            }
         }
     }
     let tier = s.tech.index() as u8;
@@ -358,19 +441,20 @@ fn asked(
             if let Some(a) = out.get_mut(&j.occupation) {
                 a.s += j.asks_s * people as f64;
                 a.serves_s += j.asks_s * people as f64;
+                a.room_s += j.asks_s * nameless;
+                if j.asks_s > 0.0 {
+                    a.price = a.price.max(1.0);
+                }
             }
         }
     }
-    // The nameless buy what is made here and pay for who serves them: everybody works at least as long as his living takes.
-    if let Some(least) = crate::trade::asks_s(st, s.id, crate::trade::earners(st, ids)) {
-        for (trade, a) in out.iter_mut().filter(|(_, a)| a.hands > 0) {
-            let more = (least * f64::from(a.hands) - a.s).max(0.0);
-            a.s += more;
-            let makes = |w: &trades::Work| trades::ware(w.makes.as_str()).is_some();
-            if !trades::works(trade).iter().any(makes) {
-                a.serves_s += more;
-            }
-        }
+    let stint = stint_s(st, s, ids);
+    for (trade, a) in out.iter_mut() {
+        a.sell(stint * f64::from(a.hands) - a.s, serves(trade));
+    }
+    if let (Some(a), Some(fed)) = (out.get_mut(RITES), crate::trade::keeps_rites(st, s.id)) {
+        a.s = a.s.min(fed.floor() * grown_day_s(s));
+        a.serves_s = a.s;
     }
     // The grounds have told what they take (`ground_took`).
     for (trade, took) in &s.round.ground_s {
@@ -381,13 +465,9 @@ fn asked(
                 s: took,
                 serves_s: took,
                 hands: a.hands,
+                price: food_price,
                 ..Asked::default()
             };
-        }
-    }
-    for (trade, peak) in &s.round.peak_s {
-        if let Some(a) = out.get_mut(trade) {
-            a.peak_s = *peak;
         }
     }
     out
@@ -401,7 +481,7 @@ fn grown_day_s(s: &SiteState) -> f64 {
 /// Whether anybody knows what is asked of a trade: of those of the industrial tiers nobody does, and who has one gives it
 /// all the hours he can.
 fn told(trade: &str, a: &Asked) -> bool {
-    a.s > 0.0 || !trades::works(trade).is_empty()
+    a.s > 0.0 || trade == RITES || !trades::works(trade).is_empty()
 }
 
 /// Seconds of work a body has in it a day.
@@ -415,13 +495,69 @@ fn capacity_s(
     work_share(sleeps(st, or, pid, at)) * f64::from(s.day_min()) * 60.0
 }
 
-/// \[NEW\] The part of a day somebody new would be asked for in a trade, 0..1.
-fn unmet(a: &Asked, day_s: f64) -> f64 {
-    (a.s / day_s - f64::from(a.hands)).clamp(0.0, 1.0)
+/// Whether a trade lays no ware into a store: it serves, or feeds.
+fn serves(trade: &str) -> bool {
+    let makes = |w: &Work| trades::ware(w.makes.as_str()).is_some();
+    !trades::works(trade).iter().any(makes)
 }
 
-/// \[NEW\] The trade of a settlement that lacks a pair of hands most, by what a grown body does in a day. None = nothing is
-/// lacking.
+/// Seconds that each of those who do a work gives it: as long as his living takes, but nobody sets out for less than
+/// `A_START`.
+fn stint_s(st: &WorldState, s: &SiteState, ids: &[PersonId]) -> f64 {
+    let day_s = grown_day_s(s);
+    let least = crate::trade::asks_s(st, s.id, crate::trade::earners(st, ids));
+    least.unwrap_or(day_s).clamp(A_START * day_s, day_s)
+}
+
+/// \[NEW\] What one more pair of hands brings in a trade today against a whole `stint` of common work: as much of it as is
+/// still asked for or bought, by its price and by what he can do.
+fn brings(
+    st: &WorldState,
+    s: &SiteState,
+    pid: PersonId,
+    (trade, a): (&str, &Asked),
+    stint: f64,
+    at: Instant,
+) -> f64 {
+    let left = a.s + a.room_s - f64::from(a.hands) * stint;
+    if left < f64::from(LEAST_WORK) * 60.0 {
+        return 0.0;
+    }
+    let hours = st
+        .people
+        .get(pid)
+        .map_or(0.0, |p| p.mind.trade_hours(trade, at.minute().0));
+    let able = s
+        .crafts
+        .as_ref()
+        .map_or(1.0, |_| hand(hours, crafts::trade_h(trade)));
+    (left / stint).min(1.0) * able * a.price
+}
+
+/// \[NEW\] Where the hands of somebody bring most today, of the works that are open. None = nobody needs them.
+fn needed(
+    st: &WorldState,
+    s: &SiteState,
+    pid: PersonId,
+    open: &[&'static JobSpec],
+    all: &BTreeMap<String, Asked>,
+    stint: f64,
+    at: Instant,
+) -> Option<String> {
+    let rows = open.iter().filter_map(|j| {
+        let a = all.get(&j.occupation)?;
+        let much = brings(st, s, pid, (&j.occupation, a), stint, at);
+        // Of two that bring the same the one that waits longer.
+        (much > 0.0).then_some((much, a.s - f64::from(a.hands) * stint, &j.occupation))
+    });
+    rows.max_by(|a, b| {
+        let by = a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1));
+        by.then(b.2.cmp(a.2))
+    })
+    .map(|(_, _, t)| t.clone())
+}
+
+/// \[NEW\] The trade of a settlement in which one more pair of hands brings most. None = nothing is lacking.
 pub(crate) fn lacking_trade(
     st: &WorldState,
     or: &WorldOracles,
@@ -438,14 +574,7 @@ pub(crate) fn lacking_trade(
     }
     let open = open_works(st, s, ids, at);
     let all = asked(st, or, s, ids, &open, at);
-    let day_s = grown_day_s(s);
-    let here = open.iter().filter_map(|j| {
-        let a = all.get(&j.occupation)?;
-        Some((unmet(a, day_s), &j.occupation))
-    });
-    here.filter(|(lack, _)| *lack > 0.0)
-        .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(a.1)))
-        .map(|(_, t)| t.clone())
+    needed(st, s, pid, &open, &all, stint_s(st, s, ids), at)
 }
 
 /// What a ground of a trade took of the seconds given to it in so many days: tomorrow it is given what it takes in a day, and
@@ -468,8 +597,6 @@ pub fn ground_took(
     let looks = looks_s(st, site, trade);
     if let Some(s) = st.sites.get_mut(site) {
         s.round.ground_s.insert(trade.to_string(), next + looks);
-        let peak = s.round.peak_s.entry(trade.to_string()).or_default();
-        *peak = (*peak * (1.0 - FORGOT)).max(took);
         match room {
             Some(n) => s.round.room.insert(trade.to_string(), n),
             None => s.round.room.remove(trade),
@@ -482,13 +609,11 @@ fn looks_s(st: &WorldState, site: SiteId, trade: &str) -> f64 {
     LOOK_S * crate::holdings::hands_of(st, site, trade).len().max(1) as f64
 }
 
-/// \[NEW\] The beasts of a trade ask for so many seconds a day, whoever came to them; they took so many.
-pub fn beasts_ask(st: &mut WorldState, site: SiteId, trade: &str, asks: f64, took: f64) {
+/// \[NEW\] The beasts of a trade ask for so many seconds a day, whoever came to them.
+pub fn beasts_ask(st: &mut WorldState, site: SiteId, trade: &str, asks: f64) {
     let looks = looks_s(st, site, trade);
     if let Some(s) = st.sites.get_mut(site) {
         s.round.ground_s.insert(trade.to_string(), asks + looks);
-        let peak = s.round.peak_s.entry(trade.to_string()).or_default();
-        *peak = (*peak * (1.0 - FORGOT)).max(took);
     }
 }
 
@@ -500,12 +625,11 @@ pub fn herd_fed(st: &mut WorldState, site: SiteId, kcal: f64, days: f64) {
     }
 }
 
-/// \[NEW\] The busiest days of the years before anybody looked took all the hours of so many hands: they stay with their ground.
+/// \[NEW\] Before anybody looked the ground of a trade took all the hours of so many hands.
 pub fn worked_before(st: &mut WorldState, site: SiteId, trade: &str, hands: f64) {
     if let Some(s) = st.sites.get_mut(site) {
         let day_s = grown_day_s(s);
-        let peak = s.round.peak_s.entry(trade.to_string()).or_default();
-        *peak = peak.max(hands * day_s);
+        s.round.ground_s.insert(trade.to_string(), hands * day_s);
     }
 }
 
@@ -528,10 +652,12 @@ fn hours(
     let day_s = capacity_s(st, or, s, pid, at);
     let of = |s: f64| s / f64::from(a.hands.max(1)) / day_s;
     let (serves, mut makes) = (of(a.serves_s), of(a.s - a.serves_s));
-    if a.level_s > 0.0 && makes < A_START {
-        // Nobody lights his forge for a needle.
-        let empty = a.lack_s >= HALF_EMPTY * a.level_s;
-        makes = if empty { A_START } else { 0.0 };
+    if a.level_s > 0.0 && serves + makes < A_START {
+        makes = if a.waits(a.hands, day_s) {
+            0.0
+        } else {
+            A_START
+        };
     }
     let part = if told(&job.occupation, a) {
         serves + makes
@@ -556,83 +682,116 @@ fn hours(
     Shift::of_std(hours, s.day_min())
 }
 
-/// Who leaves his trade for another today, and which: the last who came to the trade that needs its hands least, when the
-/// other lacks more than is lost here. One a day in a settlement: the next sees the lack that is left.
-fn turns(
+/// Whether somebody can go to another work of his own will today.
+fn free(st: &WorldState, or: &WorldOracles, pid: PersonId) -> bool {
+    st.people.get(pid).is_some_and(|p| {
+        let job = p.econ.job.as_ref().filter(|j| j.employed());
+        p.control == ControlKind::Npc
+            && p.scene_held.is_none()
+            && p.ext.squad.is_none()
+            && !p.on_road()
+            && job.is_some_and(|j| !matches!(j.hirer, Party::Person(_)))
+            && !crate::law::in_custody(st, pid)
+            && !unfit(st, or, pid)
+    })
+}
+
+/// Of those who live by a trade as many as it asks for stay with it, the best hands first; the others are free for the day.
+/// Gives them with their trade, and leaves in `all` the hands that stay.
+fn spare(
     st: &WorldState,
     or: &WorldOracles,
     s: &SiteState,
     ids: &[PersonId],
-    open: &[&'static JobSpec],
-    all: &BTreeMap<String, Asked>,
-) -> Option<(PersonId, String)> {
-    if s.tech >= TechTier::Industrial {
-        return None;
-    }
-    let day_s = grown_day_s(s);
-    let (gain, to) = open
-        .iter()
-        .filter_map(|j| Some((unmet(all.get(&j.occupation)?, day_s), &j.occupation)))
-        .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(a.1)))?;
-    let loss = |a: &Asked| (a.s.max(a.peak_s) / day_s - f64::from(a.hands) + 1.0).clamp(0.0, 1.0);
-    let free = |pid: &PersonId| -> Option<(f64, LocalDay, PersonId)> {
-        let p = st.people.get(*pid)?;
-        let job = p.econ.job.as_ref().filter(|j| j.employed())?;
-        let a = all
-            .get(&job.occupation)
-            .filter(|a| told(&job.occupation, a))?;
-        (p.control == ControlKind::Npc
-            && p.scene_held.is_none()
-            && p.ext.squad.is_none()
-            && !p.on_road()
-            && !matches!(job.hirer, Party::Person(_))
-            && job.occupation != *to
-            && !crate::law::in_custody(st, *pid)
-            && !unfit(st, or, *pid))
-        .then(|| (loss(a), job.since.unwrap_or(LocalDay(i64::MIN)), *pid))
-    };
-    let (lost, _, pid) = ids
-        .iter()
-        .filter_map(free)
-        .min_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)))?;
-    (gain * NEWCOMER > lost).then(|| (pid, to.clone()))
-}
-
-/// He takes up another work. His name for himself stays what it was until he has done the new one for `TRADE_DAYS`.
-fn turn(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    pid: PersonId,
-    trade: &str,
-    ids: &[PersonId],
+    all: &mut BTreeMap<String, Asked>,
+    stint: f64,
     at: Instant,
-) {
-    let beside = mate_of(st, ids, trade);
-    let Some(Ok(econ)) = econ_of_trade(st, or, pid, Some(trade), beside, at) else {
-        return;
-    };
-    let Some(job) = econ.job else { return };
-    let day = st.clock_of(pid).local(at).day;
-    let Some(p) = st.people.get_mut(pid) else {
-        return;
-    };
-    let (old, was) = (p.econ.job.take(), p.core.occupation.clone());
-    let post = Post {
-        job: Job {
-            since: Some(day),
-            years: Some(0.0),
-            ..job
-        },
-        income: econ.income,
-        beside: beside.unwrap_or(pid),
-    };
-    let took = take_post(st, pid, &post);
-    if let Some(p) = st.people.get_mut(pid) {
-        p.core.occupation = was;
-        if !took {
-            p.econ.job = old;
+) -> Vec<(PersonId, String)> {
+    let mut of: BTreeMap<String, Vec<(f64, PersonId)>> = BTreeMap::new();
+    for pid in ids.iter().filter(|p| free(st, or, **p)) {
+        let Some(p) = st.people.get(*pid) else {
+            continue;
+        };
+        if let Some(job) = p.econ.job.as_ref() {
+            let h = p.mind.trade_hours(&job.occupation, at.minute().0);
+            of.entry(job.occupation.clone())
+                .or_default()
+                .push((h, *pid));
         }
     }
+    let mut out = Vec::new();
+    for (trade, mut who) in of {
+        let Some(a) = all.get_mut(&trade).filter(|a| told(&trade, a)) else {
+            continue;
+        };
+        who.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let others = a.hands - (who.len() as u32).min(a.hands);
+        let waits = a.waits(1, grown_day_s(s)) && a.serves_s < f64::from(LEAST_WORK) * 60.0;
+        let asks = if waits {
+            0
+        } else {
+            (a.s / stint - 1e-6).ceil().max(0.0) as u32
+        };
+        let stay = asks.saturating_sub(others).min(who.len() as u32);
+        a.hands = others + stay;
+        let rest = who.into_iter().skip(stay as usize);
+        out.extend(rest.map(|(_, pid)| (pid, trade.clone())));
+    }
+    out
+}
+
+/// \[NEW\] In the morning everybody belongs to his own trade; whom it does not need goes where his hands bring most
+/// (`needed`), and who finds nothing has nothing to do today: he is told of beside what is asked. What he did most in a year is his
+/// trade (`Job::worked_a_day`).
+fn go_where_needed(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    ids: &[PersonId],
+    at: Instant,
+) -> (BTreeMap<String, Asked>, BTreeSet<PersonId>) {
+    let clock = st.sites.get(site).is_some_and(by_the_clock);
+    for pid in ids {
+        if clock || free(st, or, *pid) {
+            let job = st.people.get_mut(*pid).and_then(|p| p.econ.job.as_mut());
+            job.into_iter().for_each(Job::come_back);
+        }
+    }
+    let mut idle: BTreeSet<PersonId> = BTreeSet::new();
+    let Some(s) = st.sites.get(site) else {
+        return (BTreeMap::new(), idle);
+    };
+    let open = open_works(st, s, ids, at);
+    let mut all = asked(st, or, s, ids, &open, at);
+    if clock {
+        return (all, idle);
+    }
+    let stint = stint_s(st, s, ids);
+    let mut go: Vec<(PersonId, String)> = Vec::new();
+    for (pid, own) in spare(st, or, s, ids, &mut all, stint, at) {
+        let to = needed(st, s, pid, &open, &all, stint, at).filter(|t| *t != own);
+        let Some(trade) = to else {
+            idle.insert(pid);
+            continue;
+        };
+        if let Some(a) = all.get_mut(&trade) {
+            a.hands += 1;
+            a.sell(f64::from(a.hands) * stint - a.s, serves(&trade));
+        }
+        go.push((pid, trade));
+    }
+    let place = |trade: &str| {
+        let mate = mate_of(st, ids, trade).and_then(|m| st.people.get(m));
+        mate.and_then(|m| m.econ.job.as_ref()?.place)
+    };
+    let places: Vec<_> = go.iter().map(|(_, t)| place(t)).collect();
+    for ((pid, trade), place) in go.iter().zip(places) {
+        let job = st.people.get_mut(*pid).and_then(|p| p.econ.job.as_mut());
+        if let Some(job) = job {
+            job.go_to(trade, place);
+        }
+    }
+    (all, idle)
 }
 
 /// The local day `day` of a settlement opens: its light, who takes up another work, and the hours of everybody.
@@ -644,15 +803,7 @@ pub(crate) fn set_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day:
         s.round.light = light;
     }
     let ids = st.residents(site);
-    let Some(s) = st.sites.get(site) else { return };
-    let open = open_works(st, s, &ids, at);
-    let mut all = asked(st, or, s, &ids, &open, at);
-    if let Some((pid, trade)) = turns(st, or, s, &ids, &open, &all) {
-        turn(st, or, pid, &trade, &ids, at);
-        if let Some(s) = st.sites.get(site) {
-            all = asked(st, or, s, &ids, &open, at);
-        }
-    }
+    let (all, idle) = go_where_needed(st, or, site, &ids, at);
     let Some(s) = st.sites.get(site) else { return };
     let mut came: BTreeMap<&str, u32> = BTreeMap::new();
     let set: Vec<(PersonId, Option<Shift>)> = ids
@@ -662,7 +813,7 @@ pub(crate) fn set_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day:
             let a = all.get(&job.occupation).copied().unwrap_or_default();
             let nth = came.entry(job.occupation.as_str()).or_default();
             let turn = (std::mem::replace(nth, *nth + 1), day.0);
-            let h = job.employed().then(|| {
+            let h = (job.employed() && !idle.contains(pid)).then(|| {
                 if by_the_clock(s) {
                     clock_shift(st.seed, *pid, day, s.day_min())
                 } else {
@@ -672,7 +823,7 @@ pub(crate) fn set_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day:
             Some((*pid, h.flatten()))
         })
         .collect();
-    let day_min = f64::from(s.day_min());
+    let (day_min, clock) = (f64::from(s.day_min()), by_the_clock(s));
     for (pid, hours) in set {
         let Some(p) = st.people.get_mut(pid) else {
             continue;
@@ -684,9 +835,12 @@ pub(crate) fn set_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day:
         if let Some(from) = job.since {
             job.years = Some((day.0 - from.0) as f64 * day_min / STD_YEAR_MIN as f64);
         }
-        if job.since.is_some_and(|d| day.0 - d.0 >= TRADE_DAYS)
-            && p.core.occupation.as_deref() != Some(job.occupation.as_str())
+        if !clock
+            && hours.is_some()
+            && job.employed()
+            && job.worked_a_day(STD_YEAR_MIN as f64 / day_min)
         {
+            (job.since, job.years) = (Some(day), Some(0.0));
             p.core.occupation = Some(job.occupation.clone());
         }
     }

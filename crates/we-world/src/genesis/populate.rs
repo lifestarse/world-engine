@@ -840,6 +840,7 @@ pub fn settle_new(
     let geared = origins_and_gear(st, new, radius_km(d, or));
     events.extend(geared);
     we_sim::learning::years_before(st, or, new, now);
+    we_sim::customs::years_before(st, or, new, now);
     for pid in new {
         let Some(site) = st.people.get(*pid).map(|p| p.core.site) else {
             continue;
@@ -976,6 +977,7 @@ pub fn populate(
     fill_larders(&mut st, or, &ids);
     events.extend(origins_and_gear(&mut st, &ids, radius_km(d, or)));
     we_sim::learning::years_before(&mut st, or, &ids, now);
+    we_sim::customs::years_before(&mut st, or, &ids, now);
     let sites: Vec<SiteId> = st.sites.keys().collect();
     for s in sites {
         we_sim::langs::refresh(&mut st, or, s, now);
@@ -1261,6 +1263,11 @@ fn home_people(
             top
         }
     };
+    // The trade of this house was given: it did nothing else in the year before.
+    for pid in [top, head_id] {
+        let job = st.people.get_mut(pid).and_then(|p| p.econ.job.as_mut());
+        job.into_iter().for_each(|j| j.always_did(365.25));
+    }
     let trade = (home.occupation.as_str(), home.in_town);
     if let Some(land) = home.land {
         we_sim::holdings::enter(st, home.city_id, trade, top, land);

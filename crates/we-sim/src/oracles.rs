@@ -20,7 +20,7 @@ use we_contracts::world_acts::LevyWay;
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::time::{Instant, Span};
 use we_hazards::local::DayHours;
-use we_society::civ::crafts::Held;
+use we_society::civ::crafts::Lore;
 
 /// Hectopascals in a bar (a unit).
 pub(crate) const HPA_PER_BAR: f64 = 1000.0;
@@ -99,8 +99,8 @@ pub struct SiteSeat {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SiteYear {
     pub tech: TechTier,
-    /// The crafts the settlement holds with its neighbours (`we_society::civ::crafts`). None = nobody can say.
-    pub crafts: Option<Held>,
+    /// What the land around the settlement knows (`we_society::civ::crafts`). None = nobody can say.
+    pub lore: Option<Lore>,
     /// None = the map of the year has no settlement here.
     pub seat: Option<SiteSeat>,
 }

@@ -8,12 +8,13 @@
 //! (world, year) and never on the order of queries.
 
 use crate::alloc::{largest_remainder, split_species, to_weights, SCALE};
+use crate::civ::ages::Ages;
 use crate::civ::chronicle::{Chronicle, CivEventKind, SpaceTarget, BIO_EPOCH};
-use crate::civ::crafts::Held;
+use crate::civ::crafts::Lore;
 use crate::civ::space::{SpaceBranch, TargetProvider};
-use crate::civ::tree::Node;
+use crate::civ::tree::{KnowMask, Node};
 use crate::civ::{civ_people, Civ, CivMode, CivWorld};
-use crate::geo::{settles, ClimateTest, FoodTest, Outside, PolityGeo, Reason};
+use crate::geo::{settles, ClimateTest, FoodTest, Land, Outside, PolityGeo, Reason};
 use crate::hist::{Hist, HistInput, ShockKind, Year, WINDOW};
 use crate::household::KinFacts;
 use crate::rngx;
@@ -471,12 +472,31 @@ pub struct SocietyEngine {
     targets: Option<Arc<dyn TargetProvider>>,
     /// The targets of each world, fetched once (C.3.4).
     skies: Mutex<BTreeMap<String, Arc<Vec<SpaceTarget>>>>,
-    /// \[NEW\] Where the bodies of a species live through the weather; None = no weather is known.
-    climate: Option<Arc<dyn ClimateTest>>,
-    /// \[NEW\] What the land feeds; None = no food is known, and nobody lives there before the machines.
-    food: Option<Arc<dyn FoodTest>>,
-    /// \[NEW\] What climate and food are made of (`with_outside`); None = not known, and no map is kept for a later run.
-    outside: Option<Hash128>,
+    around: Around,
+}
+
+/// \[NEW\] What the society does not know of itself about the planet it lives on: its caller tells it (`SocietyEngine::surround`).
+#[derive(Clone, Debug, Default)]
+pub struct Around {
+    /// Where the bodies of a species live through the weather; None = no weather is known.
+    pub climate: Option<Arc<dyn ClimateTest>>,
+    /// What the land feeds; None = no food is known, and nobody lives there before the machines.
+    pub food: Option<Arc<dyn FoodTest>>,
+    /// The cold times and the disasters of the planet.
+    pub ages: Arc<Ages>,
+    /// The print of everything the others are made of: with it the grid of a map is kept between runs (`we_core::kept`). None =
+    /// not known, and nothing is kept for a later run.
+    pub print: Option<Hash128>,
+}
+
+impl Around {
+    fn outside(&self) -> Outside<'_> {
+        Outside {
+            climate: self.climate.as_deref(),
+            food: self.food.as_deref(),
+            gathers: false,
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -557,9 +577,7 @@ impl SocietyEngine {
             home_people: Mutex::default(),
             targets: None,
             skies: Mutex::default(),
-            climate: None,
-            food: None,
-            outside: None,
+            around: Around::default(),
         }
     }
 
@@ -584,29 +602,18 @@ impl SocietyEngine {
         self
     }
 
-    /// \[NEW\] Set the climate test of the map (none by default). It clears what was built without it.
-    pub fn with_climate(mut self, test: Arc<dyn ClimateTest>) -> SocietyEngine {
-        self.climate = Some(test);
+    /// \[NEW\] Tell it of the planet around its peoples. It clears what was built without it.
+    pub fn surround(&mut self, around: Around) {
+        self.around = around;
+        lock(&self.civs).clear();
         lock(&self.geos).clear();
         lock(&self.hists).clear();
         lock(&self.home_people).clear();
-        self
     }
 
-    /// \[NEW\] The print of everything the climate test and the food are made of: with it the grid of a map is kept between
-    /// runs (`we_core::kept`). Set it after both.
-    pub fn with_outside(mut self, print: Hash128) -> SocietyEngine {
-        self.outside = Some(print);
-        self
-    }
-
-    /// \[NEW\] Set the food of the land (none by default). It clears what was built without it.
-    pub fn with_food(mut self, food: Arc<dyn FoodTest>) -> SocietyEngine {
-        self.food = Some(food);
-        lock(&self.geos).clear();
-        lock(&self.hists).clear();
-        lock(&self.home_people).clear();
-        self
+    /// Whether it was told of the planet that has this print.
+    pub fn knows(&self, print: Hash128) -> bool {
+        self.around.print == Some(print)
     }
 
     /// The surface behind a handle, built once per planet fingerprint from the port's cells and columns.
@@ -645,7 +652,10 @@ impl SocietyEngine {
         let ck = format!("{}|{:?}|{:?}", surface.fingerprint.hex(), mode, cw);
         let civ = lock(&self.civs)
             .entry(ck)
-            .or_insert_with(|| Arc::new(Civ::new(mode, cw)))
+            .or_insert_with(|| {
+                let land = self.land_of(&surface, &mode, &cw);
+                Arc::new(Civ::new(mode, cw, land, self.around.ages.clone()))
+            })
             .clone();
         Ok(World {
             surface,
@@ -659,6 +669,23 @@ impl SocietyEngine {
                 moon: c.calendar.is_some_and(|k| k.months > 1),
             },
         })
+    }
+
+    /// \[NEW\] What the land feeds of the lead species. Only a chronicle asks for it.
+    fn land_of(&self, s: &Surface, mode: &CivMode, cw: &CivWorld) -> Land {
+        let lead = cw.lead_order().first().map(|i| &cw.species[*i]);
+        let (Some(sp), CivMode::Chronicle { .. }) = (lead, mode) else {
+            return Land::default();
+        };
+        let colder_k = self.around.ages.colder_k();
+        let make = || Land::of(s, sp, self.around.outside(), colder_k);
+        match self.around.print {
+            Some(print) => {
+                let key = (print, s.fingerprint, sp.cache_key(), colder_k);
+                we_core::kept::kept("feeds", &key, make)
+            }
+            None => make(),
+        }
     }
 
     fn space_branch(&self, cw: &CivWorld) -> Result<SpaceBranch, SocietyError> {
@@ -689,9 +716,13 @@ impl SocietyEngine {
         Ok(m)
     }
 
-    fn geo(&self, w: &World, sp: &Species, tier: TechTier) -> (String, Arc<PolityGeo>) {
+    /// The grid of a species at the level and by the ways of food it has in a year.
+    fn geo(&self, w: &World, sp: &Species, year: Year) -> (String, Arc<PolityGeo>) {
+        let tier = w.civ.tech_tier(sp.id, year);
+        let gathers =
+            tier == TechTier::Neolithic && w.civ.known(sp.id, year) & crate::civ::tree::SOWS == 0;
         let k = format!(
-            "{}|{}|{}|{:?}|{}",
+            "{}|{}|{}|{:?}|{gathers}|{}",
             w.surface.fingerprint.hex(),
             w.seed,
             sp.cache_key(),
@@ -703,8 +734,8 @@ impl SocietyEngine {
         }
         let build = || {
             let out = Outside {
-                climate: self.climate.as_deref(),
-                food: self.food.as_deref(),
+                gathers,
+                ..self.around.outside()
             };
             let mut g = PolityGeo::build(&w.surface, w.seed, sp, tier, out);
             g.guests = (g.sites.iter())
@@ -718,11 +749,17 @@ impl SocietyEngine {
                 .collect();
             g
         };
-        let g = Arc::new(match self.outside {
+        let g = Arc::new(match self.around.print {
             Some(print) => {
-                let told = || self.climate.as_ref().map(|c| c.told()).unwrap_or_default();
+                let told = || {
+                    self.around
+                        .climate
+                        .as_ref()
+                        .map(|c| c.told())
+                        .unwrap_or_default()
+                };
                 let (g, verdicts) = we_core::kept::kept("land", &(print, &k), || (build(), told()));
-                if let Some(c) = &self.climate {
+                if let Some(c) = &self.around.climate {
                     c.recall(verdicts);
                 }
                 g
@@ -779,7 +816,7 @@ impl SocietyEngine {
             };
             told(&w.surface, geo, &tellers)
         };
-        let told = match self.outside {
+        let told = match self.around.print {
             Some(print) => we_core::kept::kept(
                 "tales",
                 &(print, gk, until, w.sky, words, pace, &ages),
@@ -798,11 +835,7 @@ impl SocietyEngine {
         order
             .iter()
             .copied()
-            .find(|i| {
-                self.geo(w, &w.species[*i], w.civ.tech_tier(w.species[*i].id, year))
-                    .1
-                    .has_sites()
-            })
+            .find(|i| self.geo(w, &w.species[*i], year).1.has_sites())
             .or(order.first().copied())
             .unwrap_or(0)
     }
@@ -818,7 +851,7 @@ impl SocietyEngine {
                 let s = &w.species[*i];
                 s.habitat != Habitat::Water
                     && w.civ.tech_tier(s.id, year) == tier
-                    && self.geo(w, s, tier).1.has_sites()
+                    && self.geo(w, s, year).1.has_sites()
             })
             .unwrap_or_else(|| self.lead(w, year))
     }
@@ -883,6 +916,7 @@ impl SocietyEngine {
         }
         let faiths = geo.faiths.len() as u32;
         let told = geo.told.as_ref().map(|t| crate::hist::ToldFaith {
+            lang: t.lang.clone(),
             faith: t.faith.clone(),
             faiths,
             from: t.year,

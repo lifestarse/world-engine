@@ -1685,12 +1685,12 @@ fn the_place_follows_the_map_of_the_year() {
             match year {
                 1 => Ok(Some(SiteYear {
                     tech: TechTier::Industrial,
-                    crafts: None,
+                    lore: None,
                     seat: Some(seat),
                 })),
                 2 => Ok(Some(SiteYear {
                     tech: TechTier::Industrial,
-                    crafts: None,
+                    lore: None,
                     seat: None,
                 })),
                 3 => Err(PolityUnavailable::NotRecorded),

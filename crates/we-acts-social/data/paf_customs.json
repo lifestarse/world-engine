@@ -1069,35 +1069,245 @@
    "teacher_house"
   ]
  },
- "dead_go_to": {
-  "ancestors": [
-   "inhume",
-   "cairn"
-  ],
-  "earth_mother": [
-   "inhume"
-  ],
-  "spirits_of_place": [
-   "inhume",
-   "cairn",
-   "expose"
-  ],
-  "sun": [
-   "cremate"
-  ],
-  "sky": [
-   "expose",
-   "cremate"
-  ],
-  "storm": [
-   "cremate"
-  ],
-  "sea": [
-   "water",
-   "cremate"
-  ],
-  "tide": [
-   "water"
-  ]
+ "powers": {
+  "ancestors": {
+   "dead": [
+    "inhume",
+    "cairn"
+   ],
+   "place": [
+    "hearth",
+    "grave"
+   ],
+   "times": [
+    "dusk"
+   ],
+   "posture": "sit",
+   "voice": "whisper",
+   "manner": [
+    "place",
+    "pour"
+   ],
+   "signs": [
+    "ash",
+    "hair_cut"
+   ],
+   "divination": [
+    "dreams",
+    "lots"
+   ],
+   "sacred": [
+    "old_hearth",
+    "grave_field"
+   ]
+  },
+  "earth_mother": {
+   "dead": [
+    "inhume"
+   ],
+   "place": [
+    "grove",
+    "stone"
+   ],
+   "times": [
+    "dawn"
+   ],
+   "posture": "kneel",
+   "voice": "aloud",
+   "manner": [
+    "bury",
+    "pour"
+   ],
+   "signs": [
+    "ash",
+    "torn_cloth"
+   ],
+   "divination": [
+    "bones",
+    "water"
+   ],
+   "sacred": [
+    "cave",
+    "grove"
+   ]
+  },
+  "spirits_of_place": {
+   "dead": [
+    "inhume",
+    "cairn",
+    "expose"
+   ],
+   "place": [
+    "grove",
+    "spring",
+    "stone"
+   ],
+   "times": [
+    "dusk"
+   ],
+   "posture": "kneel",
+   "voice": "whisper",
+   "manner": [
+    "place",
+    "bury"
+   ],
+   "signs": [
+    "silence",
+    "ash"
+   ],
+   "divination": [
+    "bones",
+    "birds"
+   ],
+   "sacred": [
+    "grove",
+    "spring"
+   ]
+  },
+  "sun": {
+   "dead": [
+    "cremate"
+   ],
+   "place": [
+    "high_place",
+    "open_sky"
+   ],
+   "times": [
+    "dawn",
+    "noon",
+    "dusk"
+   ],
+   "posture": "stand_arms_up",
+   "voice": "chant",
+   "manner": [
+    "burn"
+   ],
+   "signs": [
+    "white_cloth",
+    "hair_cut"
+   ],
+   "divination": [
+    "fire",
+    "birds"
+   ],
+   "sacred": [
+    "peak",
+    "sky_stone"
+   ]
+  },
+  "sky": {
+   "dead": [
+    "expose",
+    "cremate"
+   ],
+   "place": [
+    "open_sky",
+    "high_place"
+   ],
+   "times": [
+    "dawn"
+   ],
+   "posture": "stand_arms_up",
+   "voice": "aloud",
+   "manner": [
+    "burn"
+   ],
+   "signs": [
+    "white_cloth",
+    "silence"
+   ],
+   "divination": [
+    "stars",
+    "birds"
+   ],
+   "sacred": [
+    "sky_stone",
+    "peak"
+   ]
+  },
+  "storm": {
+   "dead": [
+    "cremate"
+   ],
+   "place": [
+    "high_place",
+    "stone"
+   ],
+   "times": [
+    "noon"
+   ],
+   "posture": "stand_arms_up",
+   "voice": "aloud",
+   "manner": [
+    "burn"
+   ],
+   "signs": [
+    "torn_cloth",
+    "silence"
+   ],
+   "divination": [
+    "birds",
+    "fire"
+   ],
+   "sacred": [
+    "peak"
+   ]
+  },
+  "sea": {
+   "dead": [
+    "water",
+    "cremate"
+   ],
+   "place": [
+    "shore"
+   ],
+   "times": [
+    "tide_turn",
+    "dusk"
+   ],
+   "posture": "stand",
+   "voice": "chant",
+   "manner": [
+    "water",
+    "pour"
+   ],
+   "signs": [
+    "undone_hair",
+    "white_cloth"
+   ],
+   "divination": [
+    "water",
+    "birds"
+   ],
+   "sacred": [
+    "cape",
+    "sea_rock"
+   ]
+  },
+  "tide": {
+   "dead": [
+    "water"
+   ],
+   "place": [
+    "shore"
+   ],
+   "times": [
+    "tide_turn"
+   ],
+   "posture": "stand",
+   "voice": "chant",
+   "manner": [
+    "water"
+   ],
+   "signs": [
+    "undone_hair"
+   ],
+   "divination": [
+    "water"
+   ],
+   "sacred": [
+    "sea_rock"
+   ]
+  }
  }
 }

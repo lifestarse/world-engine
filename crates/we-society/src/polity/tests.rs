@@ -1,8 +1,8 @@
 //! Tests of the polity simulator: invariants, determinism, decisions, wars, secession, capitals, dynasties and prices.
 
-use super::states_and_rulers::{feed_year, BARNS, YEAR_MONTHS};
 use super::*;
 use crate::geo::tests::geo;
+use crate::power::{feed_year, Realm, BARNS, YEAR_MONTHS};
 
 pub(crate) fn sim(tier: TechTier) -> PolitySim {
     let (s, g) = geo(tier);
@@ -255,9 +255,31 @@ fn states_are_what_they_feed() {
         let h = &mut s.st.holds[*p as usize];
         (h.store, h.asks) = (0.0, 0.0);
     }
-    s.held_year(id, 1.2);
+    s.held_year(id, 1.2, 1.0);
     s.sum_up(id);
     assert!(s.state(id).unwrap().army < 0.8 * had);
+}
+
+/// A state begins as what its land feeds: no draw has a say in it, and a founder brings nothing.
+#[test]
+fn a_new_state_is_read_off_its_land() {
+    let born = |seed: u64| {
+        let mut s = sim(TechTier::Medieval);
+        s.run_to(1010);
+        s.cfg.seed ^= seed;
+        let id = largest(&s);
+        let seat = s.seat(id);
+        let lands = &s.st.states[id as usize].provinces;
+        let part = lands.iter().copied().find(|p| *p != seat)?;
+        let (hold, food) = (s.st.holds[part as usize], s.st.states[id as usize].food);
+        let new = s.split(id, &[part]);
+        assert_eq!(s.st.holds[part as usize], hold);
+        let n = s.st.states[new as usize].clone();
+        assert_eq!(n.food, food);
+        assert!((n.army - hold.armed * n.p).abs() < 1e-6 * n.army.max(1.0));
+        Some((n.gov, n.laws, n.factions, n.tax, n.stability, n.legitimacy))
+    };
+    assert_eq!(born(0), born(12345));
 }
 
 /// test_new_capital_grows_gradually.

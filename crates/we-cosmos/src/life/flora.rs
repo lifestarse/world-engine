@@ -3,13 +3,16 @@
 //! traits of her mother, each moved a little by chance, and a kind lives when what it binds pays for its body. The light and
 //! the ground of a planet are one table: what all its plants grow is what the planet grows, and those of like size in like
 //! lands share it. The animals of the epoch eat from them, which makes poison and thorns worth their price and lets sweet
-//! flesh round a seed pay where somebody carries it off. What people call a tree, a grass or a root is read off the traits
+//! flesh round a seed pay where somebody carries it off, and a flower where light bodies come for its nectar while the wind
+//! misses the rare. Fungi in the roots drink for them and take a part of the sugar. What people call a tree, a grass or a root is read off the traits
 //! ([we_contracts::plants::PlantCard]).
 
+use super::lands::{cut_off, dice, spread, FLIES_OVER};
 use super::species::species_name;
 use super::tree::{kind_lasts, spreads, Ground};
 use serde::{Deserialize, Serialize};
-use we_contracts::plants::{Flora, PlantCard};
+use we_contracts::animals::ALL_LANDS;
+use we_contracts::plants::{comes_to_seed, Flora, PlantCard};
 use we_core::math;
 use we_core::rng::{Domain, SeqRng, Stream};
 
@@ -22,6 +25,12 @@ const BRANCHES: [usize; 2] = [12, 48];
 const MAKES: usize = 5;
 /// \[A\] What the light brings a plain plant that has the ground for itself, against what its body costs.
 const FULL_LIGHT: f64 = 2.5;
+/// \[A\] A root that feeds fungi drinks through their threads too, which are a hundred times finer: so many times as much as
+/// it does itself, and the part of it that keeps half of them.
+const THREADS: f64 = 3.0;
+const THREADS_HALF: f64 = 0.15;
+/// \[A\] What nobody drinks yet of the water and the salts of land laid bare.
+const UNDRUNK: f64 = 0.5;
 /// \[A\] How a kind that gets more than it needs grows in an epoch, as a power.
 const SETTLES: f64 = 2.0;
 /// \[A\] A kind that has less than this part of the growth is gone.
@@ -83,16 +92,21 @@ pub struct GreenTraits {
     pub bitter: f64,
     pub fibre: f64,
     pub binds: f64,
+    /// The part of its seed that is flower, and the part of its roots that is given to fungi.
+    pub nectar: f64,
+    pub fungi: f64,
     /// The yearly mean and the wetness of the land it is made for.
     pub home_c: f64,
     pub home_wet: f64,
 }
 
-/// What the moving bodies of an epoch do to the plants of the land: the part of the leaves that is eaten, and of the seeds.
+/// What the moving bodies of an epoch do to the plants of the land: the part of the leaves that is eaten, and of the seeds,
+/// and how much of the rich food goes to those who carry pollen.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub(super) struct Mouths {
     pub leaves: f64,
     pub seeds: f64,
+    pub guests: f64,
 }
 
 impl GreenTraits {
@@ -109,6 +123,8 @@ impl GreenTraits {
             bitter: 0.0,
             fibre: 0.0,
             binds: 0.0,
+            nectar: 0.0,
+            fungi: 0.0,
             home_c: t_c,
             home_wet: 0.7,
         }
@@ -146,7 +162,7 @@ impl GreenTraits {
         let mut t = self.clone();
         for _ in 0..2 {
             // In the water a body has leaves alone.
-            match r.below(if t.on_land { 16 } else { 4 }) {
+            match r.below(if t.on_land { 18 } else { 4 }) {
                 0 | 1 => {
                     let (low, high) = if t.on_land {
                         LAND_KG
@@ -170,6 +186,8 @@ impl GreenTraits {
                 12 => t.rich = part(r, t.rich),
                 13 => t.fibre = part(r, t.fibre),
                 14 => t.binds = part(r, t.binds),
+                15 => t.nectar = part(r, t.nectar),
+                16 => t.fungi = part(r, t.fungi),
                 _ => t.home_wet = (t.home_wet + 0.08 * r.normal()).clamp(0.03, WETTEST),
             }
         }
@@ -177,8 +195,8 @@ impl GreenTraits {
     }
 
     /// What the light brings such a body for what it costs, with the land to itself. `bound`: the part of the growth of the land by
-    /// kinds that bind nitrogen; the ground they leave is richer for all.
-    fn gets(&self, g: &Ground, eaten: Mouths, bound: f64) -> f64 {
+    /// kinds that bind nitrogen; the ground they leave is richer for all. `part`: that of its kind of what grows round it.
+    fn gets(&self, g: &Ground, eaten: Mouths, bound: f64, part: f64) -> f64 {
         let [leaf, root, wood, seed] = self.parts;
         let kg = self.kg();
         let unhurt = 1.0 - 0.5 * eaten.leaves * (1.0 - 0.8 * self.bitter);
@@ -196,18 +214,29 @@ impl GreenTraits {
         let holds = (stem / (0.45 * bulk).max(1.0e-9)).min(1.0);
         let sees = 1.0 + 0.45 * bulk;
         // Leaves without water and roots without light bind nothing. A store is no root that drinks.
-        let drinks = root * (1.0 - 0.6 * self.keeps);
-        let thirst = 0.06 + 0.2 * (1.0 - self.home_wet);
+        // The threads of its fungi go where no root does, and take their part of what it is given: they are old where
+        // others stand for long, and on bare land there are none yet.
+        let life = self.life_y();
+        let laid_bare = 1.0 / (1.0 + 0.3 * life * life);
+        let threads = THREADS * (1.0 - laid_bare) * self.fungi / (self.fungi + THREADS_HALF);
+        let drinks = root * (1.0 - 0.6 * self.keeps) * (1.0 - self.fungi) * (1.0 + threads);
+        let thirst = (0.12 + 0.4 * (1.0 - self.home_wet)) * (1.0 - UNDRUNK * laid_bare);
         let feeds = 2.0 / (0.4 / leaf.max(1.0e-3) + thirst / drinks.max(1.0e-3));
         // What stands for long stands on wood.
-        let life = self.life_y();
         let lasts = ((1.5 + 900.0 * wood * math::powf(bulk, 0.8) + 20.0 * self.keeps * root)
             / life)
             .min(1.0);
         // A body comes to its size in time that goes as the quarter power of it \[A\], years.
         let full = 4.0 * math::powf(kg, 0.25);
         // Who dies soon needs many young; a great seed sprouts in the shade, a small one flies far.
-        let sown = seed * (1.0 - 0.5 * self.flesh);
+        let set = comes_to_seed(
+            self.nectar,
+            self.height_m(g.gravity_g),
+            self.home_wet,
+            part,
+            eaten.guests,
+        );
+        let sown = seed * (1.0 - self.nectar) * (1.0 - 0.5 * self.flesh) * set;
         let young = 1.0 - math::exp(-1.5 * sown / (0.015 + 0.08 / (1.0 + 0.3 * life)));
         // A fine seed has far to grow, and each year of its life is short of that; where others stand for long it sprouts in
         // their shade, under trees the deepest. But of fine seeds there are more, and one of them finds a bare place; a
@@ -235,7 +264,7 @@ impl GreenTraits {
         let breaks = BREAKS_A_YEAR * (1.0 + 3.0 * dry);
         let spared = math::exp(-breaks * full);
         // On the bare land who is grown in a season has the light alone till the others come.
-        let bare = 1.0 + BARE_YEARS * breaks / (1.0 + 0.3 * life * life);
+        let bare = 1.0 + BARE_YEARS * breaks * laid_bare;
         let cost = 1.0
             + stands
             + 0.03 * math::ln_1p(life)
@@ -275,21 +304,28 @@ impl GreenTraits {
         }
     }
 
-    /// The growth of the planet within reach of a kind of this size in such a land, kg of carbon a year.
-    fn room(&self, g: &Ground) -> f64 {
+    /// The part of what the land (or the water) of the planet grows that grows in lands like its home.
+    fn home(&self, g: &Ground) -> f64 {
+        let pi = std::f64::consts::PI;
+        let at_home = |x: f64, width: f64| math::exp(-0.5 * x * x) / (width * math::sqrt(2.0 * pi));
+        let lands = at_home((self.home_c - g.t_c) / LANDS_K, LANDS_K) * pi * LIKE_K;
+        if !self.on_land {
+            return lands;
+        }
+        let wet = at_home((self.home_wet - LANDS_WET.0) / LANDS_WET.1, LANDS_WET.1);
+        lands * (wet * pi * LIKE_WET).min(1.0)
+    }
+
+    /// The growth of the planet within reach of a kind of this size in such a land, kg of carbon a year. `home`: [`Self::home`].
+    fn room(&self, g: &Ground, home: f64) -> f64 {
         let pi = std::f64::consts::PI;
         let decades = |(low, high): (f64, f64)| math::ln(high / low) / std::f64::consts::LN_10;
         let within = |(low, high): (f64, f64)| (low..=high).contains(&self.kg());
-        let d = (self.home_c - g.t_c) / LANDS_K;
-        let lands = math::exp(-0.5 * d * d) / (LANDS_K * math::sqrt(2.0 * pi)) * pi * LIKE_K;
         let sized = |r: (f64, f64)| (pi * LIKE_DECADES / decades(r)).min(1.0);
         if self.on_land {
-            let at_home =
-                |x: f64, width: f64| math::exp(-0.5 * x * x) / (width * math::sqrt(2.0 * pi));
-            let wet = at_home((self.home_wet - LANDS_WET.0) / LANDS_WET.1, LANDS_WET.1);
             // A great plant was small: its young stand among the small ones, and it lives of every size up to its own.
             let sizes = 0.4 + 1.2 * decades((LAND_KG.0, self.kg())) / decades(LAND_KG);
-            return g.on_land_kg * sized(LAND_KG) * sizes * lands * (wet * pi * LIKE_WET).min(1.0);
+            return g.on_land_kg * sized(LAND_KG) * sizes * home;
         }
         let part = if within(DRIFT_KG) {
             (1.0 - WEED_PART) * sized(DRIFT_KG)
@@ -298,11 +334,18 @@ impl GreenTraits {
         } else {
             0.0
         };
-        g.in_water_kg * part * lands
+        g.in_water_kg * part * home
     }
 
-    /// The card of such a kind that binds the part `takes` of the growth of its planet's land (or water).
-    pub fn card(&self, g: &Ground, takes: f64) -> PlantCard {
+    /// How much oftener than a beast on its feet it gets over water: a fine seed goes with the wind, soft flesh in a bird,
+    /// and a great seed falls and drowns.
+    fn gets_over(&self, eaten: Mouths) -> f64 {
+        let fine = 1.0 / (1.0 + math::exp(0.5 * self.ln_seed_g) * 30.0);
+        1.0 + (FLIES_OVER - 1.0) * fine.max(self.flesh * eaten.seeds)
+    }
+
+    /// The card of such a kind on such lands that binds the part `takes` of the growth of its planet's land (or water).
+    pub fn card(&self, g: &Ground, lands: u8, takes: f64) -> PlantCard {
         let [leaf, root, wood, _] = self.parts;
         let (kg, t) = (self.kg(), self.home_c);
         let grows_c = (4.0 + 0.25 * (t - 10.0)).clamp(-1.0, 12.0);
@@ -321,6 +364,8 @@ impl GreenTraits {
             bitter: self.bitter,
             fibre: self.fibre,
             binds: self.binds,
+            nectar: self.nectar,
+            fungi: self.fungi,
             t_c: (t - HOME_K, t + HOME_K),
             wet: (self.home_wet - HOME_WET, self.home_wet + HOME_WET),
             grows_c,
@@ -329,6 +374,7 @@ impl GreenTraits {
             gdd: 350.0 + 45.0 * t.max(0.0) + SWELL_GDD * self.swells().min(16.0),
             in_water: !self.on_land,
             takes,
+            lands,
         }
     }
 }
@@ -340,6 +386,8 @@ pub struct Green {
     pub born: i64,
     pub number: u32,
     pub traits: GreenTraits,
+    /// The lands it grows on ([`super::lands`]).
+    pub lands: u8,
     /// Carbon it binds in a year, kg.
     pub kg_yr: f64,
     grew: f64,
@@ -351,16 +399,16 @@ pub struct Greens {
     pub kinds: Vec<Green>,
 }
 
-/// The last two places that somebody asked for, by mass, warmth and wetness: the growth within reach there, and what the
-/// others ask of it.
+/// The last two places that somebody asked for, by mass, warmth and wetness: the growth within reach there, what the
+/// others ask of it, and all that grows in such lands.
 #[derive(Default)]
 struct Seats {
-    rows: [Option<([f64; 3], (f64, f64))>; 2],
+    rows: [Option<([f64; 3], [f64; 3])>; 2],
 }
 
 impl Seats {
-    fn of(&mut self, at: [f64; 3], make: impl FnOnce() -> (f64, f64)) -> (f64, f64) {
-        let known = |row: &Option<([f64; 3], (f64, f64))>| row.filter(|r| r.0 == at);
+    fn of(&mut self, at: [f64; 3], make: impl FnOnce() -> [f64; 3]) -> [f64; 3] {
+        let known = |row: &Option<([f64; 3], [f64; 3])>| row.filter(|r| r.0 == at);
         if let Some(row) = known(&self.rows[0]) {
             return row.1;
         }
@@ -385,7 +433,7 @@ impl Greens {
     pub fn cards(&self, g: &Ground) -> Vec<PlantCard> {
         let takes = self.takes();
         (self.kinds.iter().zip(takes))
-            .map(|(k, takes)| k.traits.card(g, takes))
+            .map(|(k, takes)| k.traits.card(g, k.lands, takes))
             .collect()
     }
 
@@ -402,7 +450,7 @@ impl Greens {
     }
 
     /// What a body like this gets for what it burns beside all the others, above 1 it spreads. `all`: that kind goes over to
-    /// this body whole, and its old place is free. `seats`: the places asked for last, while nobody else moves.
+    /// this body whole, and its old place is free. `own_kg_yr`: what its kind binds. `seats`: the places asked for last, while nobody else moves.
     fn fares(
         &self,
         g: &Ground,
@@ -410,14 +458,10 @@ impl Greens {
         eaten: Mouths,
         bound: f64,
         all: Option<usize>,
+        own_kg_yr: f64,
         seats: &mut Seats,
     ) -> f64 {
-        let gets = t.gets(g, eaten, bound);
-        // Too little for a body to live on.
-        if !(gets > 0.0) {
-            return 0.0;
-        }
-        let (room, asked) = seats.of([t.ln_kg, t.home_c, t.home_wet], || {
+        let [room, asked, grows] = seats.of([t.ln_kg, t.home_c, t.home_wet], || {
             let beside = |(i, k): (usize, &Green)| {
                 k.kg_yr
                     * if all == Some(i) {
@@ -426,11 +470,22 @@ impl Greens {
                         k.traits.like(t)
                     }
             };
-            let room = t.room(g);
+            let home = t.home(g);
+            let grows = home
+                * if t.on_land {
+                    g.on_land_kg
+                } else {
+                    g.in_water_kg
+                };
             let kinds = self.kinds.iter().enumerate();
-            (room, kinds.map(beside).sum::<f64>())
+            [t.room(g, home), kinds.map(beside).sum::<f64>(), grows]
         });
         if !(room > 0.0) {
+            return 0.0;
+        }
+        let gets = t.gets(g, eaten, bound, (own_kg_yr / grows).min(1.0));
+        // Too little for a body to live on.
+        if !(gets > 0.0) {
             return 0.0;
         }
         gets * room / (room + asked * gets)
@@ -442,31 +497,46 @@ impl Greens {
             .domain(LIFE_FLORA_DOMAIN)
             .sub((g.lot, epoch))
             .seq();
-        let new = |number: u32, traits: GreenTraits, kg_yr: f64| Green {
+        let mut over = dice(g, epoch, 1);
+        let new = |number: u32, traits: GreenTraits, lands: u8, kg_yr: f64| Green {
             born: epoch,
             number,
             traits,
+            lands,
             kg_yr,
             grew: 1.0,
         };
         let mut number = 0;
         if self.kinds.is_empty() {
-            self.kinds
-                .push(new(0, GreenTraits::first(g.t_c), 0.1 * g.in_water_kg));
+            self.kinds.push(new(
+                0,
+                GreenTraits::first(g.t_c),
+                ALL_LANDS,
+                0.1 * g.in_water_kg,
+            ));
             number = 1;
         }
         if green && g.on_land_kg > 0.0 && !self.kinds.iter().any(|k| k.traits.on_land) {
             // The land has grown green: the kind of the waters that binds the most is the one that came ashore.
             let most = self.kinds.iter().max_by(|a, b| a.kg_yr.total_cmp(&b.kg_yr));
             if let Some(t) = most.map(|k| k.traits.ashore()) {
-                self.kinds.push(new(number, t, 0.1 * g.on_land_kg));
+                self.kinds
+                    .push(new(number, t, ALL_LANDS, 0.1 * g.on_land_kg));
                 number += 1;
             }
         }
         let bound = self.bound();
         let fares: Vec<f64> = (self.kinds.iter())
             .map(|k| {
-                let fares = self.fares(g, &k.traits, eaten, bound, None, &mut Seats::default());
+                let fares = self.fares(
+                    g,
+                    &k.traits,
+                    eaten,
+                    bound,
+                    None,
+                    k.kg_yr,
+                    &mut Seats::default(),
+                );
                 fares.clamp(0.01, 100.0)
             })
             .collect();
@@ -477,11 +547,11 @@ impl Greens {
         // All of a kind moves on with the makes that thrive, as the moving ones do.
         for i in 0..self.kinds.len() {
             let mut seats = Seats::default();
-            let traits = &self.kinds[i].traits;
-            let mut best = self.fares(g, traits, eaten, bound, Some(i), &mut seats);
+            let (traits, own) = (&self.kinds[i].traits, self.kinds[i].kg_yr);
+            let mut best = self.fares(g, traits, eaten, bound, Some(i), own, &mut seats);
             for _ in 0..MAKES {
                 let other = self.kinds[i].traits.born_other(&mut r);
-                let f = self.fares(g, &other, eaten, bound, Some(i), &mut seats);
+                let f = self.fares(g, &other, eaten, bound, Some(i), own, &mut seats);
                 if f > 0.0 && spreads(&mut r, f, best) {
                     self.kinds[i].traits = other;
                     best = f;
@@ -501,6 +571,9 @@ impl Greens {
                 && by_chance < math::sqrt(kind_lasts(k.grew))
                 && !(dying && by_dying < 0.2)
         });
+        for k in self.kinds.iter_mut().filter(|k| k.traits.on_land) {
+            k.lands = spread(&mut over, k.lands, k.traits.gets_over(eaten));
+        }
         for (side, most) in [false, true].into_iter().zip(BRANCHES) {
             let of = |k: &Green| k.traits.on_land == side;
             let mothers = self.kinds.iter().filter(|k| of(k)).count();
@@ -512,10 +585,11 @@ impl Greens {
                 };
                 let mut t = self.kinds[m].traits.clone();
                 let mut seats = Seats::default();
-                let mut best = self.fares(g, &t, eaten, bound, None, &mut seats);
+                let half = 0.5 * self.kinds[m].kg_yr;
+                let mut best = self.fares(g, &t, eaten, bound, None, half, &mut seats);
                 for _ in 0..MAKES {
                     let other = t.born_other(&mut r);
-                    let f = self.fares(g, &other, eaten, bound, None, &mut seats);
+                    let f = self.fares(g, &other, eaten, bound, None, half, &mut seats);
                     if spreads(&mut r, f, best) {
                         (t, best) = (other, f);
                     }
@@ -523,9 +597,14 @@ impl Greens {
                 if best <= 0.0 {
                     continue;
                 }
-                let half = 0.5 * self.kinds[m].kg_yr;
                 self.kinds[m].kg_yr -= half;
-                self.kinds.push(new(number, t, half));
+                let mother = self.kinds[m].lands;
+                let lands = if side {
+                    cut_off(&mut over, mother)
+                } else {
+                    mother
+                };
+                self.kinds.push(new(number, t, lands, half));
                 number += 1;
             }
         }

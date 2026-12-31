@@ -45,10 +45,15 @@ pub const RULER_A: f64 = 0.004;
 pub const RULER_B: f64 = 0.07;
 pub const CONVERT: f64 = 0.004;
 pub const SCHISM: f64 = 0.0002;
+/// \[A\] The part of a year in which a land that follows its seat in all takes over its speech, where the orders and the
+/// courts of the seat reach every village: some ten generations.
+pub const COURT_SPEECH: f64 = 0.004;
 pub const KIN_SHIFT: f64 = 0.001;
 pub const KIN_KINDS: i64 = 6;
 pub const LAW_RISK: f64 = 0.006;
 pub const LEVEL_RISK: f64 = 0.010;
+/// Machines go over from a province to its neighbours with this chance a year. What is made by hand has spread in the
+/// chronicle already (`crate::civ`), and is not spread again.
 pub const TECH_SPREAD: f64 = 0.12;
 pub const SHOCK_LOSS: f64 = 0.10;
 pub const FAITHS0: u64 = 12;

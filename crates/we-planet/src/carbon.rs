@@ -44,11 +44,14 @@ const LAND_BINDS: f64 = 240.0;
 const BURIES: f64 = 42.0;
 const LAID_BARE: f64 = 3.8;
 const MOST_BURIED: f64 = 0.5;
-/// Sea against the air: gas dissolved at one bar (Henry, 288 K), and bound by the salts of the sea, bar for the sea of the
-/// Earth; half of the latter is left at such a pressure.
+/// Sea against the air: gas dissolved at one bar (Henry, 288 K), and carbon bound by the salts of the sea of the Earth, bar, under
+/// so much gas, bar.
 const DISSOLVES: f64 = 0.4;
-const SALTS_BIND: f64 = 0.03;
-const SALTS_HALF: f64 = 3.0e-5;
+const SALTS_BIND: f64 = 0.027;
+const SALTS_UNDER: f64 = 2.8e-4;
+/// Rivers bring lime until the sea can hold no more. More gas sours the sea, so it holds more lime, and each lime binds two
+/// parts of gas: of the lime of the sea of the Earth, 10.3 mmol/kg, a tenth stands against the 2.1 of bound carbon.
+const LIME_BOUND: f64 = 0.1;
 /// Weight of the sea of the Earth on the ground, bar.
 const EARTH_SEA_BAR: f64 = 265.0;
 /// Heat by which lime and quartz give up their carbon, over the gas constant, K (Urey 1952), set by the air of Venus:
@@ -141,10 +144,37 @@ pub struct Laid {
     pub sea: f64,
 }
 
+/// Pressure of the gas over a sea full of lime that binds `x` times the carbon of the sea of the Earth, against that over the
+/// latter: gas and lime make bound carbon, so lime times its square goes with the gas. Its acid is this over `x`.
+fn gas_over(x: f64) -> f64 {
+    x * x * (1.0 - LIME_BOUND + LIME_BOUND * x)
+}
+
+/// The `x` at which `gas` times [`gas_over`] and `salts` times `x` come to `sum`.
+fn bound_in(sum: f64, gas: f64, salts: f64) -> f64 {
+    // From above the steps go down to it and never past.
+    let mut x = sqrt(sum / (gas * (1.0 - LIME_BOUND))).min(math::cbrt(sum / (gas * LIME_BOUND)));
+    if salts * x > sum {
+        x = sum / salts;
+    }
+    for _ in 0..40 {
+        let slope = gas * x * (2.0 * (1.0 - LIME_BOUND) + 3.0 * LIME_BOUND * x) + salts;
+        let step = (gas * gas_over(x) + salts * x - sum) / slope;
+        x -= step;
+        if step <= 1.0e-12 * x {
+            break;
+        }
+    }
+    x
+}
+
 impl Laid {
     /// Carbon in air and sea at a pressure of the air, bar.
     pub fn holds(&self, p: f64) -> f64 {
-        p * (1.0 + DISSOLVES * self.sea) + SALTS_BIND * self.sea * p / (p + SALTS_HALF)
+        if p <= 0.0 {
+            return 0.0;
+        }
+        p * (1.0 + DISSOLVES * self.sea) + SALTS_BIND * self.sea * bound_in(p, SALTS_UNDER, 0.0)
     }
     /// The pressure at which air and sea hold so much: the other way round.
     pub fn pressure(&self, free: f64) -> f64 {
@@ -152,14 +182,10 @@ impl Laid {
             return 0.0;
         }
         let a = 1.0 + DISSOLVES * self.sea;
-        let b = a * SALTS_HALF + SALTS_BIND * self.sea - free;
-        let c = free * SALTS_HALF;
-        let root = sqrt(b * b + 4.0 * a * c);
-        if b > 0.0 {
-            2.0 * c / (b + root)
-        } else {
-            (root - b) / (2.0 * a)
+        if self.sea <= 0.0 {
+            return free / a;
         }
+        SALTS_UNDER * gas_over(bound_in(free, a * SALTS_UNDER, SALTS_BIND * self.sea))
     }
     /// How fast rock weathers at a heat of the ground, the Earth = 1; `speed` is that of the land for the life on it. The
     /// land wears by the rain on it, and where there is little sea it rains little. Under a still lid nothing but fresh

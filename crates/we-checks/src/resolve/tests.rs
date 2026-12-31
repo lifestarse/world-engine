@@ -262,7 +262,7 @@ fn bridge() {
 }
 
 #[test]
-fn expected_assisted_task_practice() {
+fn expected_and_assisted() {
     let j = judge();
     let a = adult(1).with_skill(SkillId::CRAFT, 50).unwrap();
     let p = j.expected_success(&a, SkillId::CRAFT, &CheckCtx::default()).unwrap();
@@ -283,26 +283,6 @@ fn expected_assisted_task_practice() {
         }
     }
     assert!(helped > plain);
-    // extended task
-    let spec = TaskSpec { successes_needed: 5, failures_allowed: 3 };
-    let st = j.run_task(&a, SkillId::CRAFT, &src(), &RollKey::new("chair"), &CheckCtx::default(), &spec, 100).unwrap();
-    assert_ne!(st.status(&spec), TaskStatus::Ongoing);
-    assert_eq!(st, j.run_task(&a, SkillId::CRAFT, &src(), &RollKey::new("chair"), &CheckCtx::default(), &spec, 100).unwrap());
-    // practice: diminishing returns, failures teach more than successes
-    let g0 = practice_gain(0, Degree::Success, 10.0).unwrap();
-    let g80 = practice_gain(80, Degree::Success, 10.0).unwrap();
-    assert!(g0 > g80 && g80 > 0.0);
-    assert!(practice_gain(50, Degree::Failure, 1.0).unwrap() > practice_gain(50, Degree::Success, 1.0).unwrap());
-    assert!(practice_gain(50, Degree::Success, -1.0).is_err());
-    let mut m = Memory::default();
-    assert_eq!(apply_practice(&mut m, SkillId::CRAFT, 1.5).unwrap(), 1);
-    assert_eq!(m.progress[&SkillId::CRAFT], 500);
-    assert_eq!(apply_practice(&mut m, SkillId::CRAFT, 0.5).unwrap(), 2);
-    assert!(!m.progress.contains_key(&SkillId::CRAFT));
-    assert_eq!(apply_practice(&mut m, SkillId::CRAFT, 500.0).unwrap(), 100);
-    assert_eq!(apply_practice(&mut m, SkillId::CRAFT, -1000.0).unwrap(), 0);
-    assert_eq!(disuse_decay(100, 30.0).unwrap(), 0.0);
-    assert!(disuse_decay(100, 455.0).unwrap() > 2.9);
 }
 
 #[test]
@@ -362,12 +342,3 @@ fn huge_advantage_counts_saturate() {
     assert_eq!(plan.net(), -2);
 }
 
-#[test]
-fn practice_huge_gain_saturates() {
-    let mut m = Memory::default();
-    m.skills.insert(SkillId::CRAFT, 50);
-    assert_eq!(apply_practice(&mut m, SkillId::CRAFT, 1e19).unwrap(), 100);
-    assert_eq!(apply_practice(&mut m, SkillId::CRAFT, -1e19).unwrap(), 0);
-    assert!(apply_practice(&mut m, SkillId::CRAFT, f64::NAN).is_err());
-    assert!(apply_practice(&mut m, SkillId::CRAFT, f64::INFINITY).is_err());
-}

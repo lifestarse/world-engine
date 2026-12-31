@@ -449,11 +449,14 @@ impl Body {
                     .wounds
                     .iter()
                     .any(|w| w.part == part && w.kind == WoundKind::Frost && w.severity > sev);
-                self.wounds.retain(|w| {
-                    !(w.part == part && w.kind == WoundKind::Frost && w.severity <= sev)
-                });
+                let lighter =
+                    |w: &Wound| w.part == part && w.kind == WoundKind::Frost && w.severity <= sev;
+                let grown: Vec<(u8, f64)> = (self.wounds.iter().filter(|w| lighter(w)))
+                    .map(|w| (w.severity, w.healed))
+                    .collect();
+                self.wounds.retain(|w| !lighter(w));
                 if !worse_open {
-                    self.needs.reserves.hurt(sev);
+                    self.needs.reserves.hurt(sev, grown.into_iter());
                     self.wounds
                         .push(Wound::new(id, part, WoundKind::Frost, sev, 0.0, since));
                 }

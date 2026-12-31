@@ -136,10 +136,9 @@ pub(super) fn live_on(
 }
 
 /// goldens:G6: a window over a year boundary is the two windows cut there: same rows in ascending
-/// order, same sick and dead, same toll of the counted people, same state.
+/// order, same first carrier of the sickness, same toll of the counted people, same state.
 #[test]
 pub(super) fn a_span_cut_at_a_year_boundary_is_the_same() {
-    let (mut fell_ill, mut died) = (0, 0);
     for seed in 80..90 {
         let run = |cuts: &[i64]| {
             let mut or = oracles(false);
@@ -172,25 +171,10 @@ pub(super) fn a_span_cut_at_a_year_boundary_is_the_same() {
             "seed {seed}: {:?}",
             whole.0
         );
-        fell_ill += whole
-            .0
-            .iter()
-            .filter(|(_, e)| matches!(e, SimEvent::FellIll { .. }))
-            .count();
-        died += whole
-            .0
-            .iter()
-            .chain(&whole.1)
-            .filter(|(_, e)| matches!(e, SimEvent::PersonDied { .. }))
-            .count();
     }
-    assert!(
-        fell_ill > 0 && died > 0,
-        "the epidemic reaches somebody and kills somebody: {fell_ill} ill, {died} dead"
-    );
 }
 
-/// goldens:G6: the sick and the dead of a window are keyed draws: the same state has the same ones, whoever else
+/// goldens:G6: the dead of a window are keyed draws: the same state has the same ones, whoever else
 /// lives there; the share is that of the nodes; each dies at an instant of his own inside the time that was lived;
 /// nobody is frightened, and who dies of age in the window does not die of the cataclysm.
 #[test]
@@ -219,7 +203,7 @@ pub(super) fn the_dead_of_a_year_are_keyed() {
         if let Some(i) = gone {
             apply_deaths(&mut st, &or, &[(here[i], "test".to_string())], from);
         }
-        let cw = schedule(&st, vec![plague(&st, YEAR - 1000, "home", 0.5)]);
+        let cw = schedule(&st, vec![famine(&st, YEAR - 1000)]);
         or.cataclysm = Some(cw.clone());
         let mut ev = cataclysm_span(&mut st, &or, site_a(), from, to);
         ev.extend(live_on(&mut st, &or, over));
@@ -252,18 +236,7 @@ pub(super) fn the_dead_of_a_year_are_keyed() {
             .expect("site");
         let site = hz::Site::flat(Biome::Grassland).query_site();
         let (t0, t1) = (years_of(&st.epoch, from), years_of(&st.epoch, to));
-        // who is reached in the year and dies of it, or of what the schedule does besides
-        let ill = cw
-            .nodes_at(lat, lon, t0, t1, site)
-            .expect("nodes")
-            .iter()
-            .find(|n| n.channel == HazardChannel::Disease)
-            .map_or(0.0, |n| {
-                let part = ((t1 - n.start) / (n.end - n.start)).min(1.0);
-                (1.0 - we_core::math::exp(part * we_core::math::ln_1p(-n.value)))
-                    * (n.death / n.value).min(1.0)
-            });
-        let other: f64 = cw
+        let hunger: f64 = cw
             .exposure(lat, lon, t0, t1, Some(site), &Shelter::default())
             .expect("exposure")
             .iter()
@@ -274,7 +247,7 @@ pub(super) fn the_dead_of_a_year_are_keyed() {
             here.iter()
                 .map(|p| st.people.get(*p).expect("p").core.alive)
                 .collect(),
-            1.0 - (1.0 - ill) * (1.0 - p_death(other)),
+            p_death(hunger),
         )
     };
     let (mut dead, mut all, mut p) = (0usize, 0usize, 0.0);
@@ -297,7 +270,7 @@ pub(super) fn the_dead_of_a_year_are_keyed() {
     }
     let share = dead as f64 / all as f64;
     assert!(
-        p > 0.1 && p < 0.9 && (share - p).abs() < 0.2,
+        p > 0.0 && p < 0.9 && (share - p).abs() < 0.2,
         "{dead} of {all} dead, p {p}"
     );
 }
@@ -323,7 +296,7 @@ pub(super) fn the_toll_of_a_year_is_the_sum_of_its_days() {
         }
         st.sites.get(site_a()).expect("site").losses.clone()
     };
-    let deadly = |st: &WorldState| plague(st, YEAR + 100_000, "home", 0.3);
+    let deadly = |st: &WorldState| famine(st, YEAR + 100_000);
     let (year, days) = (run(&deadly, YEAR), run(&deadly, 1440));
     assert!(
         !year.is_empty() && year.keys().eq(days.keys()),

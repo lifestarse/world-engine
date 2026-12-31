@@ -99,7 +99,7 @@ for stage in "$@"; do
       ;;
     ignored)
       # --tests: `--ignored` would otherwise also compile the `ignore` code blocks of the docs.
-      # nbody is named because verify_planets_full_spec is behind it (no reliance on the self dev-dependency).
+      # nbody is named so that a slow test behind it needs no self dev-dependency.
       cargo_test --release --workspace --features we-astro/nbody --tests --no-fail-fast -- --ignored
       ;;
     release-goldens)

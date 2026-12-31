@@ -490,6 +490,13 @@ fn customs_follow_the_tales_and_the_land() {
                 creed: c,
                 met: m,
                 priest,
+                lean_d: if priest { 0.0 } else { 80.0 },
+                leisure: 0.4,
+                lord: priest,
+                far_lord: false,
+                beasts: false,
+                water: true,
+                month_d: None,
             },
         )
         .unwrap()
@@ -509,11 +516,23 @@ fn customs_follow_the_tales_and_the_land() {
             && shore.festivals.iter().all(|f| f.key != "harvest")
     );
     assert_ne!(shore.officiant, "priest");
+    // They pray where the sea is, as free people stand; they fast where the land does not feed them all the year.
+    assert_eq!(
+        (
+            shore.prayer.place.as_slice(),
+            shore.prayer.posture.as_slice()
+        ),
+        (&["shore".to_string()][..], &["stand".to_string()][..])
+    );
+    assert_eq!((shore.fast_days, shore.memorial_after_days), (20, 10));
+    assert!(shore.mourning_days > 0 && shore.sacred.iter().all(|s| s.kind != "temple"));
     let fields = of(
         &creed("earth_mother", "ancestors"),
         &met(&["harvest", "death"]),
         true,
     );
+    assert!(fields.officiant == "priest" && fields.prayer.place[0] == "temple");
+    assert!(fields.fast_days == 0 && fields.prayer.posture[0] == "kneel");
     assert!(
         fields.festivals.iter().any(|f| f.key == "harvest")
             && fields.festivals.iter().all(|f| f.key != "boats_blessing")

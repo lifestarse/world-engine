@@ -7,6 +7,7 @@
 //! water would be colder than its frost. Numbers marked \[A\] are rounded and \[unverified\].
 
 use crate::grid::{cross, dot, Grid};
+use crate::records::Body;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use we_core::math::{self, clamp, powf, PI};
@@ -48,6 +49,12 @@ const RING_ROUNDS: usize = 50;
 const HEAT_ROUNDS: usize = 45;
 /// Leap of a round over its goal, so that it settles sooner.
 const LEAPS: f64 = 1.5;
+
+/// Salt of the sea of a planet, g/kg, that has so much water left: it came with the water, and stays when water is lost to the star.
+pub fn salt_of(body: &Body, left_km3: f64) -> f64 {
+    let came_km3 = body.water_fraction * body.mass_earth * crate::consts::M_E / 1.0e12;
+    (EARTH_SALT * (came_km3 / left_km3.max(1.0e-9)).max(1.0)).min(FULL_OF_SALT)
+}
 
 /// Heat at which the sea freezes, C, by its salt.
 pub fn freezes_c(salt: f64) -> f64 {

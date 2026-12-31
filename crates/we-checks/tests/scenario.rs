@@ -1,13 +1,12 @@
 //! The integration scenario of p6 3.19 "person": notice a wave, run for high ground, survive the hazard,
-//! then a cold save; with the contracts "same seed same digest", "query order does not matter",
+//! then a cold night; with the contracts "same seed same digest", "query order does not matter",
 //! "JSON round trip gives the same results", "inputs not mutated".
 #![allow(clippy::unwrap_used)]
 
 use we_checks::actor::Actor;
 use we_checks::body_ref::Body;
-use we_checks::cold::ColdExposure;
-use we_checks::resolve::Env;
-use we_checks::saves::{hazard_survival_risk, HazardRoll, SaveResult};
+use we_checks::cold::{cold_state, ColdExposure, ColdState};
+use we_checks::resolve::{roll_d100, Env, D100};
 use we_checks::*;
 use we_core::canon::{Fingerprint, Hash128};
 use we_core::id::{ActorId, PersonId, WorldSeed};
@@ -16,8 +15,8 @@ use we_core::id::{ActorId, PersonId, WorldSeed};
 struct Outcome {
     noticed: bool,
     ran: bool,
-    hazard: HazardRoll,
-    cold: SaveResult,
+    hazard: D100,
+    cold: ColdState,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -54,10 +53,11 @@ fn run(j: &Judge, src: &DiceSource, p: &Actor, w: &Weather) -> Outcome {
     let run = j.check(p, SkillId::ATHLETICS, src, &key.sub("reach_high_ground"), &CheckCtx::at(difficulty).with_env(env).with_modifier(m)).unwrap();
     let ran = run.success();
     let (elev, wave) = if p.id.person().unwrap().0.is_multiple_of(2) { (45.0, 6.0) } else { (4.0, 6.0) };
-    let hazard = hazard_survival_risk(risk(wave, elev, w.tide_m, ran), src, &key).unwrap();
+    let lives = (100.0 * (1.0 - risk(wave, elev, w.tide_m, ran))).round().clamp(1.0, 99.0) as u8;
+    let hazard = roll_d100(lives, src, &key.sub("wave"), 0, 0).unwrap();
     let wet = !ran || w.rain_mm > 0.0;
     let exposure = ColdExposure { wet, ..ColdExposure::air(w.air_c, w.wind_ms, 0.6, 12.0) };
-    let cold = j.save_cold(p, &exposure, src, &key.sub("cold")).unwrap();
+    let cold = cold_state(&p.body, &exposure, true).unwrap();
     Outcome { noticed, ran, hazard, cold }
 }
 
@@ -86,7 +86,7 @@ fn same_seed_same_digest_order_free() {
     let diff: Vec<(u64, Outcome)> = people.iter().map(|p| (p.id.person().unwrap().0, run(&j, &other, p, &w))).collect();
     assert_ne!(digest(&fwd), digest(&diff));
     // the high site survives more than the low one
-    let alive = |par: u64| fwd.iter().filter(|(id, o)| id % 2 == par && o.hazard.survived).count();
+    let alive = |par: u64| fwd.iter().filter(|(id, o)| id % 2 == par && o.hazard.success).count();
     assert!(alive(0) >= alive(1));
 }
 

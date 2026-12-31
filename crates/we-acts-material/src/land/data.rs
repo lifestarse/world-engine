@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use we_contracts::animals::{AnimalCard, Medium};
-use we_contracts::plants::{Gift, PlantCard, PlantStand};
+use we_contracts::makeup::water_share;
+use we_contracts::plants::{seeded, Gift, PlantCard, PlantStand};
 
 pub const CLASSES_JSON: &str = include_str!("../../data/land_classes.json");
 pub const CROPS_JSON: &str = include_str!("../../data/land_crops.json");
@@ -239,11 +240,13 @@ const SOWN_LIFE_Y: f64 = 6.0;
 /// \[A\] Fine seed is sown thicker than it needs, kg/m2.
 const SOWN_LEAST_KG_M2: f64 = 0.001;
 const PLANTED_LIFE_Y: f64 = 2.0;
+/// \[NEW\] \[A\] How busy the guests of the flowers are in a country of the Earth preset (`we_contracts::animals::guests`).
+const GUESTS_GIVEN: f64 = 0.05;
 
 impl Crop {
-    /// What a field of such a plant is after so many harvests of which the best was sown again, 0 = as it grows wild; None = a plant that
-    /// nobody sows.
-    pub fn of(card: &PlantCard, harvests: f64) -> Option<Crop> {
+    /// What a field of such a plant is after so many harvests of which the best was sown again, 0 = as it grows wild, in a
+    /// country with so many `guests` of flowers; None = a plant that nobody sows.
+    pub fn of(card: &PlantCard, harvests: f64, guests: f64) -> Option<Crop> {
         if card.is_tree() {
             return None;
         }
@@ -259,6 +262,12 @@ impl Crop {
         let wild = (gift.part / all).clamp(0.01, 1.0);
         let best = if gift.dug { 0.7 } else { 0.5 };
         let share = wild + (1.0 - we_core::math::exp(-harvests / BREEDS)) * (best - wild).max(0.0);
+        // On a field all are of one kind: the wind finds them, and a flower that waits for guests stays empty without them.
+        let share = if seed.is_some_and(|s| s == gift) {
+            share * card.sets(1.0, guests)
+        } else {
+            share
+        };
         let c = |spec: &str| Matter::in_spec(spec, 1.0).map_or(0.0, |m| m.c);
         // Dry matter is as rich in carbon in all of them: grain has 14 % of water.
         let fresh = |dry: f64| {
@@ -301,7 +310,11 @@ impl Crop {
     }
     /// \[NEW\] A crop of the Earth preset.
     pub fn given(name: &str) -> Option<Crop> {
-        Crop::of(we_contracts::plants::given().get(name)?, harvests_of(1))
+        Crop::of(
+            we_contracts::plants::given().get(name)?,
+            harvests_of(1),
+            GUESTS_GIVEN,
+        )
     }
     /// \[NEW\] Carbon that a square metre of it gives over its seed, g.
     pub fn net_c(&self) -> f64 {
@@ -317,7 +330,7 @@ impl Crop {
 pub fn crops_of(flora: &BTreeMap<String, PlantStand>, harvests: f64) -> BTreeMap<String, Crop> {
     let rows = flora
         .iter()
-        .filter_map(|(n, s)| Some((n, Crop::of(&s.card, harvests)?)));
+        .filter_map(|(n, s)| Some((n, Crop::of(&s.card, harvests, s.guests)?)));
     rows.filter(|(_, c)| c.yield_kg_m2 > c.seed_kg_m2)
         .map(|(n, c)| (n.clone(), c))
         .collect()
@@ -394,8 +407,8 @@ pub enum GrownOn {
     Trees,
     /// Green grass.
     Grass,
-    /// Wet litter under trees.
-    Litter,
+    /// Mushrooms of the fungi that plants feed at their roots, when the ground is wet.
+    Roots,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -403,6 +416,7 @@ pub struct ForageKind {
     pub on: GrownOn,
     pub t_min: f64,
     pub t_max: f64,
+    /// Of what grows `on` roots: where it stands thick.
     pub kg_h: f64,
     pub risk: f64,
 }
@@ -435,12 +449,17 @@ pub fn forage_at(
     wet: bool,
 ) -> BTreeMap<String, Forage> {
     let mut stands: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
+    let sets = seeded(flora);
     for s in flora.values() {
         let c = &s.card;
         let fine = c.seed_g / (c.seed_g + FINE_G);
         // Flesh is picked whole, however fine the seed in it.
         let seeds = if c.flesh >= 0.4 { 1.0 } else { fine };
-        for (gift, ease) in [(c.fruit(), seeds), (c.greens(), 1.0), (c.store(), DIGS)] {
+        for (gift, ease) in [
+            (c.fruit(), seeds * sets(s)),
+            (c.greens(), 1.0),
+            (c.store(), DIGS),
+        ] {
             let Some(gift) = gift else { continue };
             // A root lies there until the ground freezes; the rest is green with the plant.
             if t_c < if gift.dug { 0.0 } else { c.grows_c } {
@@ -459,14 +478,20 @@ pub fn forage_at(
         })
         .filter(|(_, f)| f.kg_h >= LEAST_KG_H)
         .collect();
+    let grown: f64 = flora.values().map(|s| s.g_m2 * s.card.mushrooms()).sum();
     for (name, k) in &data().forage.kinds {
-        let there = match k.on {
-            GrownOn::Trees => trees,
-            GrownOn::Grass => grass,
-            GrownOn::Litter => trees && wet,
+        let thick = match k.on {
+            GrownOn::Trees => f64::from(u8::from(trees)),
+            GrownOn::Grass => f64::from(u8::from(grass)),
+            GrownOn::Roots if wet => {
+                // Fresh, as they stand.
+                let g = grown / (1.0 - water_share(name));
+                g / (g + THICK_G_M2)
+            }
+            GrownOn::Roots => 0.0,
         };
-        if there && (k.t_min..=k.t_max).contains(&t_c) {
-            let (kg_h, risk) = (k.kg_h, k.risk);
+        let (kg_h, risk) = (k.kg_h * thick, k.risk);
+        if kg_h >= LEAST_KG_H && (k.t_min..=k.t_max).contains(&t_c) {
             out.insert(name.clone(), Forage { kg_h, risk });
         }
     }

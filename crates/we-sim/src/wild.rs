@@ -12,10 +12,11 @@ use we_body::animals::{in_beasts, left_under, live_on, Country, Pasture, BEASTS_
 use we_body::contagion::{self as law, Abroad, Crowd, Held};
 use we_body::types::IllnessId;
 use we_contracts::animals::{
-    table, AnimalCard, Web, WildStock, GREEN, INLAND_WATER, PLACES, RICH, WATER,
+    guests, lands_of, table, AnimalCard, Web, WildStock, ALL_LANDS, GREEN, INLAND_WATER, LANDS,
+    PLACES, RICH, WATER,
 };
 use we_contracts::keys::SpecKey;
-use we_contracts::plants::{lies, stands, wetness, PlantStand};
+use we_contracts::plants::{lies, seeded, stands, wetness, PlantStand};
 use we_core::id::SiteId;
 use we_core::time::Instant;
 
@@ -158,9 +159,10 @@ impl WildSite {
     /// it in a year for people on a km2, kg.
     fn fruit(&self) -> Option<(&'static str, f64, f64)> {
         let mut by: BTreeMap<&'static str, f64> = BTreeMap::new();
+        let sets = seeded(&self.flora);
         for s in self.flora.values() {
             if let Some(g) = s.card.fruit() {
-                *by.entry(g.good).or_default() += s.g_m2 * g.part;
+                *by.entry(g.good).or_default() += s.g_m2 * g.part * sets(s);
             }
         }
         let g: f64 = by.values().sum();
@@ -173,6 +175,34 @@ impl WildSite {
         let kg = g_m2_year * 1.0e3 * self.land_km2 / YEAR_DAYS;
         (kg.is_finite() && self.land_km2 > 0.0).then_some(kg.max(0.0))
     }
+}
+
+/// \[NEW\] Which of the lands that its tree of life keeps count of a landmass of a planet is (`Landmass::id`; < 0 = the sea,
+/// which washes all). The great ones are lands of their own, the largest first; an island has the life of the great land
+/// that lies nearest.
+pub fn lands_at(planet: &we_planet::Planet, land: i32) -> u8 {
+    let all = planet.continents();
+    let Some(mine) = usize::try_from(land).ok().and_then(|i| all.get(i)) else {
+        return ALL_LANDS;
+    };
+    let great =
+        |l: &&we_planet::surface::Landmass| l.kind == we_planet::records::LandKind::Continent;
+    let mut lands: Vec<_> = all.iter().filter(great).collect();
+    if lands.is_empty() {
+        lands = all.iter().collect();
+    }
+    lands.sort_by(|a, b| b.area_km2.total_cmp(&a.area_km2).then(a.id.cmp(&b.id)));
+    lands.truncate(LANDS);
+    let at = lands.iter().position(|l| l.id == mine.id).or_else(|| {
+        let xyz = &planet.grid().xyz;
+        let from = xyz[*mine.cells.first()? as usize];
+        let near = |c: &u32| (0..3).map(|k| xyz[*c as usize][k] * from[k]).sum::<f64>();
+        let nearest =
+            |l: &we_planet::surface::Landmass| l.cells.iter().map(near).fold(-1.0, f64::max);
+        let far = lands.iter().map(|l| nearest(l)).enumerate();
+        far.max_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+    });
+    at.map_or(ALL_LANDS, |i| lands_of(i, lands.len()))
 }
 
 /// \[NEW\] Reads the life of the country around a site into its row, once. It follows from the planet alone, so when it is
@@ -652,8 +682,14 @@ pub fn wild_site(st: &WorldState, or: &WorldOracles, site: SiteId) -> SimResult<
         (mean(&wet, &|s| s.npp_g_m2_y), cell_km2 - land_km2)
     };
     let damp = wetness(mean(&dry, &|s| s.precip_mm), t_c);
-    out.flora = stands(&model.plants, t_c, damp, grows, false);
-    (out.flora).extend(stands(&model.plants, t_c, damp, water_grows, true));
+    let lands = lands_at(
+        planet,
+        planet
+            .cell(planet.nearest(s.lat, s.lon))
+            .map_or(-1, |c| c.land_id),
+    );
+    out.flora = stands(&model.plants, lands, t_c, damp, grows, false);
+    (out.flora).extend(stands(&model.plants, lands, t_c, damp, water_grows, true));
     // The animals find what these plants are.
     let web = Web {
         lies: lies(out.flora.values().map(|s| (&s.card, s.g_m2))),
@@ -684,13 +720,17 @@ pub fn wild_site(st: &WorldState, or: &WorldOracles, site: SiteId) -> SimResult<
         .any(|s| s.water == Some(we_planet::records::WaterBody::Sea));
     let mut kinds = model.animals.clone();
     // Each water has its own: what is eaten there is shared by those who can live in it.
-    kinds.retain(|_, c| !if salt { c.fresh } else { c.sea });
+    kinds.retain(|_, c| c.lands & lands != 0 && !if salt { c.fresh } else { c.sea });
     for (food, wet) in [(&land, false), (&water, true)] {
         let live = we_body::animals::per_km2(&web, &kinds, &country, food, wet);
         out.fauna.extend(live.into_iter().filter_map(|(name, n)| {
             let stock = we_body::animals::wild_stock(&web, kinds.get(&name)?, t_c, n);
             Some((name, stock))
         }));
+    }
+    let guests = guests(out.fauna.values().map(|s| &s.card));
+    for s in out.flora.values_mut() {
+        s.guests = guests;
     }
     out.eco = Some(Eco {
         land_g_m2_y: grows,

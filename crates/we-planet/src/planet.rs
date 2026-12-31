@@ -12,11 +12,12 @@ use crate::hydrology::{build_rivers, make_hydrology, river_threshold, Lake, Rive
 use crate::ice::{land_ice, Colder, Year};
 use crate::matter::StarMatter;
 use crate::noise::Noise;
+use crate::ocean::{salt_of, FULL_OF_SALT};
 use crate::ores::Matter;
 use crate::overrides::PlanetOverrides;
 use crate::records::*;
 use crate::refine::RefineCaches;
-use crate::relief::{apply_sea_level, erode, hills, make_relief, relief_cap};
+use crate::relief::{apply_sea_level, erode, hills, make_relief, relief_cap, rises_mm};
 use crate::rng::{names, stream};
 use crate::stellar::{draw_perihelion, make_body, make_interior, make_star};
 use crate::surface::*;
@@ -470,7 +471,8 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
         &hyd,
     );
     let water: Vec<bool> = (0..n).map(|i| sea[i] || hyd.lake[i] >= 0).collect();
-    let hills_m = hills(&rel, &h, &water, &ice, &clim.runoff, wet);
+    let rises = rises_mm(&rel, &h);
+    let hills_m = hills(&rises, &h, &water, &ice, &clim.runoff, wet);
     let plants = atm.land_plants;
     let biome: Vec<Biome> = (0..n)
         .map(|i| {
@@ -530,6 +532,10 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
     let res_noise = Noise::new(&mut stream(seed, planet_id, names::RESOURCES));
     let t_c: Vec<f64> = clim.tm.iter().map(|t| t - 273.15).collect();
     let metals = |m: &StarMatter| m.fe / m.si.max(1.0e-12);
+    let salt = clim
+        .ocean
+        .as_ref()
+        .map_or_else(|| vec![0.0; n], |o| o.salt.clone());
     let res = make_resources(
         &g,
         &res_noise,
@@ -552,6 +558,8 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
                 ice: &ice,
                 wetland: &wetland,
                 npp: &npp,
+                rises_mm: &rises,
+                salt: (salt_of(&body, atm.surface_water_km3), &salt),
                 luck: &[],
             },
             ground: &soils,
@@ -559,10 +567,6 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
             precip_share: &clim.precip_share,
         },
     );
-    let salt = clim
-        .ocean
-        .as_ref()
-        .map_or_else(|| vec![0.0; n], |o| o.salt.clone());
     let mut lakes = hyd.lakes.clone();
     for lk in &mut lakes {
         lk.area_km2 = round_to(lk.area_km2, 1);
@@ -1046,6 +1050,31 @@ impl Planet {
             c.hills_m[cid(i)],
             c.t_mean_c[cid(i)],
         ))
+    }
+
+    /// \[NEW\] Salt of the open water in a cell or beside it, g/kg: of the sea, or of a lake, which keeps all that comes if it has
+    /// no way out.
+    pub fn open_water_salt(&self, i: u32, sea: bool) -> f64 {
+        let c = &self.data.columns;
+        if !sea {
+            let lake = c.lake.as_slice().get(i as usize).copied().unwrap_or(-1);
+            let closed = usize::try_from(lake)
+                .ok()
+                .and_then(|k| self.data.lakes.get(k));
+            return if closed.is_some_and(|l| l.salt) {
+                FULL_OF_SALT
+            } else {
+                0.0
+            };
+        }
+        let near = std::iter::once(&i).chain(self.neighbors(i));
+        let salts = near.filter_map(|&j| c.sea_salt.as_slice().get(j as usize));
+        let (sum, n) = (salts.filter(|s| **s > 0.0)).fold((0.0, 0.0), |(s, n), x| (s + x, n + 1.0));
+        if n > 0.0 {
+            sum / n
+        } else {
+            salt_of(&self.data.body, self.data.atmosphere.surface_water_km3)
+        }
     }
 
     /// \[NEW\] Part of the planet whose land would lie under ice if it were so much colder ([`crate::ice`]).

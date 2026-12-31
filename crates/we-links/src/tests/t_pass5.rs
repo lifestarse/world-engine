@@ -713,6 +713,48 @@ fn a_contested_zone_is_announced_once_and_the_objective_is_taken() {
     assert!(s.space.contested.is_empty());
 }
 
+/// \[NEW\] Who runs over ice falls (`we_body::locomotion::fall_chance`): the ground gives his feet less hold than a run
+/// asks for. On dry earth the same flight keeps him on his feet, and in both he gets away from the foe.
+#[test]
+fn who_runs_over_ice_falls() {
+    use we_contracts::scales::Surface;
+    let run = |surface: Surface| {
+        let mut n = 0;
+        for seed in 0..8u32 {
+            let mut s = scene("ice");
+            s.rng = s.rng.sub(seed);
+            if let Some(e) = s.env.as_mut() {
+                e.ground.surface = surface;
+            }
+            let a = add_side(&mut s, 1, 5.0, 5.0, 1);
+            add_side(&mut s, 2, 7.0, 5.0, 2);
+            let mut m = Moves::new();
+            m.insert(
+                a,
+                MoveRec {
+                    verb: Some("flee".into()),
+                    ..Default::default()
+                },
+            );
+            let ev = crate::space::flee_step(&mut s, &m);
+            assert_ne!(s.pos(a), Some(Xy::new(5.0, 5.0)), "he ran");
+            let down = ev
+                .iter()
+                .any(|e| matches!(e.kind, SceneEventKind::KnockedDown));
+            assert_eq!(
+                down,
+                s.actor(a)
+                    .is_some_and(|x| x.posture == we_contracts::scales::Posture::LieDown),
+                "the row and the posture say the same"
+            );
+            n += usize::from(down);
+        }
+        n
+    };
+    assert_eq!(run(Surface::Dry), 0, "dry earth holds a runner");
+    assert!(run(Surface::Ice) > 0, "ice does not");
+}
+
 #[test]
 fn a_holder_does_not_flee() {
     let mut s = scene("hold");

@@ -854,5 +854,8 @@ impl Serializer for KeySer {
 /// Paths are RFC 6901 JSON pointers (`~0` = `~`, `~1` = `/`, array indices, `-` = append for add).
 pub mod patch;
 
+mod check;
+pub use check::check;
+
 #[cfg(test)]
 mod tests;

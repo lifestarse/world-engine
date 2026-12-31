@@ -510,9 +510,6 @@ pub fn make_climate(
                 }
             })
             .collect();
-        // The salt came with the water, and stays when water is lost to the star.
-        let water_km3 = body.water_fraction * body.mass_earth * crate::consts::M_E / 1.0e12;
-        let salt = ocean::EARTH_SALT * (water_km3 / atm.surface_water_km3.max(1.0e-9)).max(1.0);
         let ferrel = 88.0f64.min(2.0 * hadley);
         let level: Vec<f64> = (0..n)
             .map(|i| first[i] - 273.15 + lapse * h[i].max(0.0) / 1000.0)
@@ -530,7 +527,7 @@ pub fn make_climate(
                 * (24.0 / body.rotation_h.max(1.0)).min(4.0),
             t_c: &level,
             dries_mm: &dries,
-            salt: salt.min(ocean::FULL_OF_SALT),
+            salt: ocean::salt_of(body, atm.surface_water_km3),
         })
     });
     if let Some(o) = &ocean {

@@ -33,6 +33,16 @@ pub const WATER: usize = 0;
 /// what the land washes into them, so as much grows on a km2 of them as on one of the land.
 pub const INLAND_WATER: f64 = 0.02;
 
+/// \[NEW\] The lands that water parts of which the life of a planet keeps count, and a kind that lives on all of them.
+pub const LANDS: usize = 8;
+pub const ALL_LANDS: u8 = u8::MAX;
+
+/// \[NEW\] The lands of that count that lie on one of the `of` great lands of a planet. One great land has all of them.
+pub fn lands_of(land: usize, of: usize) -> u8 {
+    let mine = |i: &usize| i % of.clamp(1, LANDS) == land;
+    (0..LANDS).filter(mine).fold(0, |all, i| all | 1 << i)
+}
+
 /// From here on a trait of 0 to 1 is there: a shell, bones, wings that carry, hands that hold.
 pub const HAS: f64 = 0.4;
 
@@ -90,14 +100,46 @@ pub struct AnimalCard {
     /// \[NEW\] It lives in the fresh water of the land and in no other.
     #[serde(default)]
     pub fresh: bool,
+    /// \[NEW\] What those who are chosen for young, or fight for it, carry and spend on it: horns, colours, a greater body.
+    #[serde(default)]
+    pub sign: f64,
+    /// \[NEW\] How much of a house it builds.
+    #[serde(default)]
+    pub builds: f64,
+    /// \[NEW\] The lands it lives on, a bit for each ([`lands_of`]).
+    #[serde(default = "all_lands")]
+    pub lands: u8,
 }
 
 fn plain() -> f64 {
     1.0
 }
+pub(crate) fn all_lands() -> u8 {
+    ALL_LANDS
+}
 
 /// The kinds of a planet or of a country by name.
 pub type Kinds = BTreeMap<String, AnimalCard>;
+
+/// \[NEW\] \[A\] What a flower holds bears no guest much heavier than this, kg: the great humming birds and the bats of
+/// flowers weigh some 0.02.
+const GUEST_KG: f64 = 0.02;
+
+/// \[NEW\] How much a body that looks for rich food carries pollen from flower to flower: it must be light, and up where the
+/// flowers are.
+pub fn visits(kg: f64, above: f64) -> f64 {
+    above / (1.0 + kg / GUEST_KG)
+}
+
+/// \[NEW\] The part of the rich food of a country that those of its kinds find who carry pollen by the way.
+pub fn guests<'a>(kinds: impl IntoIterator<Item = &'a AnimalCard>) -> f64 {
+    let (mut they, mut all) = (0.0, 0.0);
+    for c in kinds.into_iter().filter(|c| !c.in_water()) {
+        they += c.takes[RICH] * visits(c.kg, c.above);
+        all += c.takes[RICH];
+    }
+    they / (1.0 + all)
+}
 
 /// \[A\] The lightest animal that is worth a hunt, a trap or a look, kg: a vole. What is smaller is food of others.
 const GAME_KG: f64 = 0.01;
@@ -316,14 +358,14 @@ impl AnimalCard {
         if self.in_water() {
             return Vec::new();
         }
-        let (small, one_of_many) = (self.kg < 5.0, self.herd >= 2.0);
+        let one_of_many = self.herd >= 2.0;
         [
             ("graze", self.food[GREEN] >= 0.5),
             ("dig", self.digs >= 0.2 || (self.hunts() && self.legs > 0)),
             ("groom", self.coat >= HAS),
-            ("nest", small && self.warm >= 0.5),
+            ("nest", self.builds >= HAS),
             ("mark", self.medium == Medium::Land),
-            ("display", one_of_many),
+            ("display", self.sign >= HAS),
             ("guard", one_of_many && self.litter < 10.0),
         ]
         .into_iter()

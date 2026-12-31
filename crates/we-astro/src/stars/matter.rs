@@ -174,8 +174,7 @@ pub struct Stores {
     /// Stars and remnants of the small galaxies that fell in and still circle in the lump.
     pub circling: f64,
     pub light: f64,
-    /// Dark matter of the galaxy. It weighs and passes through all else; nothing takes from it or gives to it while
-    /// `StarsConfig::dark_coupling` is 0.
+    /// Dark matter of the galaxy. It weighs and passes through all else; nothing takes from it or gives to it.
     pub dark: f64,
 }
 

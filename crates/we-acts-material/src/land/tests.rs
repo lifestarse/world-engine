@@ -1,6 +1,6 @@
 use super::*;
 use we_contracts::actions::TargetRef;
-use we_contracts::animals::{table, AnimalCard, WildStock};
+use we_contracts::animals::{table, AnimalCard, WildStock, ALL_LANDS};
 use we_core::id::{CreatureId, ItemId, PersonId, PlaceId, WorldSeed};
 
 fn me() -> ActorId {
@@ -1218,13 +1218,19 @@ fn gathered_mushrooms_are_poisonous_in_themselves() {
     let k = &data().forage.kinds["mushrooms"];
     let mut f = facts();
     f.place.t_c = (k.t_min + k.t_max) / 2.0;
-    // Wet litter under trees, whatever they are.
-    f.place.forage = data::forage_at(&BTreeMap::new(), f.place.t_c, true, true, true);
-    assert!(
-        data::forage_at(&BTreeMap::new(), f.place.t_c, false, true, true)
-            .keys()
-            .all(|k| k == "hay")
-    );
+    // They come up at the roots of plants that feed them, when it is wet.
+    use we_contracts::plants::{given, stands};
+    let of = |names: &[&str]| {
+        let mut plants = given().clone();
+        plants.retain(|n, _| names.contains(&n.as_str()));
+        stands(&plants, ALL_LANDS, 9.0, 0.6, 1000.0, false)
+    };
+    f.place.forage = data::forage_at(&of(&["oak", "birch"]), f.place.t_c, true, true, true);
+    let none = |flora, wet| {
+        let there = data::forage_at(flora, f.place.t_c, true, true, wet);
+        !there.contains_key("mushrooms")
+    };
+    assert!(none(&of(&["oak", "birch"]), false) && none(&of(&["sedge"]), true));
     let fr = LaFrame::new("gather").on(LaRef::Forage(place(), "mushrooms".into()));
     for (risk, poisonous) in [(0.0, true), (0.99, false)] {
         let dice = FixedDice::new().with_unit("gather:risk", risk);
@@ -1779,7 +1785,7 @@ fn a_kind_is_herded_when_it_pays_for_its_keepers() {
 #[test]
 fn crops_and_forage_follow_from_the_plants_of_the_place() {
     use we_contracts::plants::{given, stands, wetness};
-    let here = stands(given(), 9.0, wetness(800.0, 9.0), 1200.0, false);
+    let here = stands(given(), ALL_LANDS, 9.0, wetness(800.0, 9.0), 1200.0, false);
     let crops = data::crops_of(&here, data::harvests_of(1));
     assert!(crops.contains_key("wheat") && !crops.contains_key("oak"));
     let w = &crops["wheat"];

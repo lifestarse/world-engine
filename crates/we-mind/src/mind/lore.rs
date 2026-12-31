@@ -52,6 +52,10 @@ const FINEST: f64 = 0.4;
 const OLD_HAND: f64 = 14.0;
 const PRACTICE: f64 = 0.2;
 const HANDS: (f64, f64) = (0.3, 1.2);
+
+/// \[NEW\] What a thing is worth at most to people who could make it themselves, against the work of a master in it: who never
+/// learned it needs so many times his hours.
+pub const SELF_MADE: f64 = 1.0 / HANDS.0;
 /// \[A\] What an hour over a finished thing shows of how it was made, over an hour of trying without one.
 const THING_SHOWS: f64 = 100.0;
 
@@ -249,7 +253,8 @@ mod tests {
 
     #[test]
     fn a_craft_lives_where_many_have_time_to_teach_it() {
-        let lost = |steps, people, words, free| craft(steps).lost_y(people, 1.0, &folk(words, free));
+        let lost =
+            |steps, people, words, free| craft(steps).lost_y(people, 1.0, &folk(words, free));
         assert!(lost(8, 60.0, 1.0, 400.0) > lost(8, 500.0, 1.0, 400.0));
         assert!(lost(14, 120.0, 1.0, 1500.0) > lost(4, 120.0, 1.0, 1500.0));
         assert!(lost(8, 60.0, 1.0, 400.0) > lost(8, 60.0, 1.0, 1500.0));

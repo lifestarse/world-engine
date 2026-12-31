@@ -8,6 +8,7 @@
 //! are the other kinds of the same tree ([Tree::kinds]).
 
 use super::flora::{Greens, Mouths};
+use super::lands::{cut_off, dice, spread, FLIES_OVER};
 use super::perception::medium_factor;
 use super::species::{epoch_of, lot_at, star_light, BIO_EPOCH_YEARS};
 use super::tables::{Medium, Sense, SexSystem};
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use we_body::animals::{blood_pace, cold_pace, fits_gape, Country, Medium as Way};
 use we_body::needs::kleiber_kcal_day;
 use we_body::thermal::COAT_OPEN;
-use we_contracts::animals::{table, Web, INLAND_WATER, PLACES, WATER};
+use we_contracts::animals::{table, visits, Web, ALL_LANDS, INLAND_WATER, PLACES, WATER};
 pub use we_contracts::animals::{DEAD, DRIFT, FLESH, FOODS, GREEN, HAS, RICH};
 use we_contracts::plants::lies;
 use we_contracts::world::PlanetConditions;
@@ -81,7 +82,7 @@ const BRAIN_KCAL_DAY: f64 = 231.0;
 const BRAIN_PAID: f64 = 2.0;
 /// \[A\] What learning adds to the search for food that is hard to get. With it a brain of quotient 0.4 to 1 pays best for a beast of
 /// 70 kg without hands (measured: 1), and one of 2.4 to 4.3 for hands in a herd with one child (measured: apes 2 to 3, man 7).
-const BRAIN_GAIN: f64 = 0.2;
+const BRAIN_GAIN: f64 = 0.18;
 /// \[A\] The quotient at which a brain makes use of half of what the senses tell and the limbs can do: the area of the body that
 /// feels goes with its mass to the power 2/3, as the brain of the quotient does.
 const HALF_USED: f64 = 0.1;
@@ -120,6 +121,19 @@ const HERD_KCAL_DAY: f64 = 1.0e7;
 /// mother and what opens one opens all (Hamilton 1980).
 const SICK: f64 = 1.0;
 const SICK_COPIES: f64 = 0.15;
+/// \[A\] What the whole sign of those who court costs a kind: three tenths of all that half of its bodies have, and what is
+/// spent on it costs the more the more of it there is. In turn the one with the whole sign has so many more young than one
+/// with none, as a logarithm, where one parent bears all and all are together. The rest of the kind gains nothing by it.
+const SIGN_COST: f64 = 0.15;
+const COURTS: f64 = 0.5;
+/// \[A\] What a house keeps of the heat its builder would lose beyond his own fire, who is out of it for half of the day, and
+/// of his young from those who hunt them;
+/// the more the fewer they are and the longer they stay. What it costs: the way back to it, and the work of a builder of 1 kg.
+/// A house has to hold his body: its mass goes with his, his strength with the power 3/4 of it. Of one house for many each
+/// builds a part.
+const HOUSE_WARMS: f64 = 0.3;
+const HOUSE_HIDES: f64 = 0.25;
+const HOUSE_COST: [f64; 2] = [0.03, 0.05];
 /// The most sapient kinds of a world that the rest of the engine is told of, the best fed first.
 pub const MINDS_MOST: usize = 3;
 
@@ -278,6 +292,10 @@ pub struct Traits {
     /// How many live together.
     pub ln_herd: f64,
     pub sexes: SexSystem,
+    /// What those who court carry and spend on it.
+    pub sign: f64,
+    /// How much of a house it builds; a mouth is enough for it.
+    pub builds: f64,
 }
 
 impl Traits {
@@ -308,6 +326,8 @@ impl Traits {
             inside: 0.0,
             ln_herd: 0.0,
             sexes: SexSystem::Two,
+            sign: 0.0,
+            builds: 0.0,
         }
     }
 
@@ -317,7 +337,7 @@ impl Traits {
         let part = |r: &mut SeqRng, x: f64| (x + 0.08 * r.normal()).clamp(0.0, 1.0);
         let mut t = self.clone();
         for _ in 0..TRAITS_MOVED {
-            match r.below(28) {
+            match r.below(31) {
                 0 => t.dry = part(r, t.dry),
                 1 => t.lungs = part(r, t.lungs),
                 2 => t.digs = part(r, t.digs),
@@ -355,6 +375,8 @@ impl Traits {
                     t.food[to] += part;
                 }
                 20 => t.salt = part(r, t.salt),
+                29 => t.sign = part(r, t.sign),
+                30 => t.builds = part(r, t.builds),
                 n => {
                     let s = &mut t.senses[(n as usize) % 8];
                     *s = (*s + 1.5 * r.normal()).max(0.0);
@@ -450,6 +472,20 @@ impl Traits {
             MAKES / 3
         } else {
             MAKES
+        }
+    }
+    /// How much more young the whole sign brings one of its bodies than none, as a logarithm. They court where the young cost
+    /// the one parent more than the other: most where they grow inside, least where they need both for long.
+    fn courts(&self, company: f64) -> f64 {
+        let uneven = 0.3 + 0.7 * self.inside;
+        let both = self.quotient() / (self.quotient() + 2.0);
+        COURTS * uneven * (1.0 - both) * (0.3 + 0.7 * company)
+    }
+    /// The sign it wears: only where some bodies bear and others court them.
+    pub fn shows(&self) -> f64 {
+        match self.sexes {
+            SexSystem::Two | SexSystem::Three | SexSystem::Four => self.sign,
+            _ => 0.0,
         }
     }
     /// What parasites and sickness leave of its food when `part` of all that is eaten is eaten by its kind, which has so much
@@ -707,7 +743,7 @@ impl<'a> Trial<'a> {
         let burns = field * pace;
         let fur = (FUR_CLO_AT_1_KG * long).min(FUR_CLO);
         let lost = t.warm * t.loss_at(size.loss, t.coat * fur, fur) * (BLOOD_C - t_c).max(0.0);
-        let chill = (lost / burns - 0.5).max(0.0);
+        let chill = (lost / burns - 0.5).max(0.0) * (1.0 - HOUSE_WARMS * t.builds * dry);
         // In the warm season it lies still for the heat it cannot get rid of, or seeks water to give for it.
         let swelter = WARM_SEASON
             * t.warm
@@ -732,6 +768,10 @@ impl<'a> Trial<'a> {
             + thinking
             + sensing
             + mating
+            + SIGN_COST * t.shows() * t.shows()
+            + t.builds
+                * (HOUSE_COST[0] + HOUSE_COST[1] * math::sqrt(math::sqrt(kg)))
+                * (1.0 - 0.7 * company)
             + 0.3 * dry * self.stands.of(kg / bears, || math::cbrt(kg / bears))
             + 0.1 * t.shell * (0.3 * wet + g1 * dry)
             + 0.03 * (t.bone + t.lungs)
@@ -821,6 +861,7 @@ impl<'a> Trial<'a> {
             * (1.0 - 0.3 * t.digs)
             * (1.0 - 0.4 * swift)
             * (1.0 - 0.35 * company)
+            * (1.0 - HOUSE_HIDES * t.builds / (1.0 + 0.25 * t.ln_litter))
             * (1.0 - 0.2 * told)
             * (1.0 - (0.05 * t.ln_litter + 0.05 * t.inside).min(0.4))
             * (1.0 - brain.hides);
@@ -1037,6 +1078,8 @@ pub struct Kind {
     /// The mother kind; None = the first body that moved.
     pub mother: Option<(i64, u32)>,
     pub traits: Traits,
+    /// The lands it lives on ([`super::lands`]).
+    pub lands: u8,
     /// Digested food of all its bodies in a year, kcal.
     pub kcal_yr: f64,
     /// How many times more it became in the last epoch.
@@ -1191,6 +1234,7 @@ impl Tree {
                     number: 0,
                     mother: None,
                     traits: traits.clone(),
+                    lands: ALL_LANDS,
                     kcal_yr: self.ground.in_water_kg,
                     grew: 1.0,
                     worth: worth.clone(),
@@ -1301,18 +1345,22 @@ impl Tree {
             let kcal = self.web.plant_kcal_kg * DRY_G_PER_KG_C / 1000.0;
             self.ground.on_land_kg * kcal * lies * self.web.digests(f)
         };
-        let part = |f: usize| {
-            let on_land = self.kinds.iter().filter(|k| k.traits.on_land());
-            let eat: f64 = on_land.map(|k| k.kcal_yr * k.traits.food[f]).sum();
+        // The part of a food that such eaters find.
+        let part = |f: usize, who: &dyn Fn(&Traits) -> f64| {
+            let on_land = || self.kinds.iter().filter(|k| k.traits.on_land());
+            let eats = |k: &Kind| k.kcal_yr * k.traits.food[f];
+            let eat: f64 = on_land().map(eats).sum();
+            let they: f64 = on_land().map(|k| eats(k) * who(&k.traits)).sum();
             if eat > 0.0 {
-                eat / (eat + laid(f))
+                they / (eat + laid(f))
             } else {
                 0.0
             }
         };
         Mouths {
-            leaves: part(GREEN),
-            seeds: part(RICH),
+            leaves: part(GREEN, &|_| 1.0),
+            seeds: part(RICH, &|_| 1.0),
+            guests: part(RICH, &|t| visits(t.kg(), t.above(self.ground.gravity_g))),
         }
     }
 
@@ -1348,10 +1396,12 @@ impl Tree {
         for k in &mut self.kinds {
             let part = (k.kcal_yr / all).min(1.0);
             let was = k.clone();
+            let courts = k.traits.courts(on.herd(&k.traits).1);
             let mut fed = |on: &mut Trial, t: &Traits, w: &Worth| {
                 let seat = seats.of(t.ln_kg, || table.seat(t.ln_kg));
                 table.fares_at(seat, t, w, was.kcal_yr, &[1.0; FOODS], Some(&was))
                     * t.hale(part, on.herd(t).1)
+                    * math::exp(courts * t.shows())
             };
             let mut fares = fed(&mut on, &k.traits, &k.worth);
             for _ in 0..k.traits.makes() {
@@ -1388,6 +1438,16 @@ impl Tree {
                         .sum::<f64>()
             })
             .collect();
+        let mut over = dice(&self.ground, epoch, 0);
+        for k in &mut self.kinds {
+            let often = if k.traits.flies() { FLIES_OVER } else { 1.0 };
+            // One sea washes all lands.
+            k.lands = if k.traits.at_sea() {
+                ALL_LANDS
+            } else {
+                spread(&mut over, k.lands, often)
+            };
+        }
         let mut number = 1;
         for _ in 0..(BRANCHES.saturating_sub(mothers)).min(2 * mothers) {
             // Who spreads into free places parts there oftener than who holds his own; how many he is does not count.
@@ -1399,9 +1459,12 @@ impl Tree {
             // Those who are cut off fit themselves to the land they are in, not to the planet.
             let here: [f64; FOODS] = std::array::from_fn(|_| math::exp(LANDS_DIFFER * r.normal()));
             let part = (0.5 * mother.kcal_yr / all).min(1.0);
+            let courts = traits.courts(on.herd(&traits).1);
             let mut fed = |on: &mut Trial, t: &Traits, w: &Worth| {
                 let seat = seats.of(t.ln_kg, || table.seat(t.ln_kg));
-                table.fares_at(seat, t, w, 0.0, &here, None) * t.hale(part, on.herd(t).1)
+                table.fares_at(seat, t, w, 0.0, &here, None)
+                    * t.hale(part, on.herd(t).1)
+                    * math::exp(courts * t.shows())
             };
             let mut fares = fed(&mut on, &traits, &worth);
             for _ in 0..mother.traits.makes() {
@@ -1425,6 +1488,7 @@ impl Tree {
                 born: epoch,
                 number,
                 mother: Some((mother.born, mother.number)),
+                lands: cut_off(&mut over, mother.lands),
                 kcal_yr: half,
                 grew: 1.0,
                 traits,
@@ -1461,6 +1525,7 @@ pub(crate) mod tests {
             born: 1,
             number: 0,
             mother: None,
+            lands: ALL_LANDS,
             traits,
             kcal_yr: 1.0e12,
             grew: 1.0,

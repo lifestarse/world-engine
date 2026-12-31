@@ -293,7 +293,7 @@ impl<S: EventStore> Engine<S> {
 
     /// Days since the ground had its last one: 1 but in a long skip (`Engine::long_skip`).
     pub(crate) fn days_since_tended(&mut self, day: i64) -> f64 {
-        let last = self.with_land(|x| x.last_day).flatten();
+        let last = self.see_land(|x| x.last_day).flatten();
         last.map_or(1.0, |d| (day - d).max(1) as f64)
     }
 

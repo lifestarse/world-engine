@@ -7,6 +7,7 @@ use crate::estate::{feel, teach};
 use crate::events::SimEvent;
 use crate::household::{same_dwelling, same_household, shares_purse};
 use crate::kin::{children_of, kin_kind, pair_bases};
+use crate::larder::holder;
 use crate::law::in_custody;
 use crate::life::{birth_rate, kin_age, kind_or_human, work_age_y, Family, KinAge, PersonKind};
 use crate::oracles::WorldOracles;
@@ -1359,6 +1360,7 @@ fn wed_from_town(
     };
     out.extend(name_person(st, or, site, new, sex));
     out.extend(crate::homes::assign_new(st, &BTreeSet::from([new])));
+    crate::customs::years_before(st, or, &BTreeSet::from([new]), at);
     let dwelling = st
         .people
         .get(new)
@@ -1556,6 +1558,14 @@ fn lives_with(p: &Person, pid: PersonId) -> Option<PersonId> {
         .filter(|h| *h != pid && kin && p.core.relation != Some(Relation::Head))
 }
 
+/// Whether somebody lives as a child in the house of another.
+fn lives_with_kin(st: &WorldState, who: PersonId) -> bool {
+    st.people.get(who).is_some_and(|p| {
+        lives_with(p, who).is_some()
+            && matches!(p.core.relation, Some(Relation::Son | Relation::Daughter))
+    })
+}
+
 /// The living people of the household `head` heads.
 fn band(st: &WorldState, head: PersonId) -> Vec<PersonId> {
     st.people
@@ -1569,9 +1579,14 @@ fn band(st: &WorldState, head: PersonId) -> Vec<PersonId> {
 /// become one.
 fn movable(st: &WorldState, a: PersonId, b: PersonId) -> Option<(PersonId, PersonId, bool)> {
     let (pa, pb) = (st.people.get(a)?, st.people.get(b)?);
+    // Two who leave the houses of their parents found one with him whose house holds more ground; of equals with the elder.
+    let ground = |p: &Person, id| lives_with(p, id).map_or(0.0, |h| crate::holdings::held(st, h));
     match (lives_with(pa, a).is_none(), lives_with(pb, b).is_none()) {
-        (false, false) if (pa.core.born, a) <= (pb.core.born, b) => Some((a, b, true)),
-        (false, false) => Some((b, a, true)),
+        (false, false) => {
+            let more = ground(pb, b).total_cmp(&ground(pa, a));
+            let a_hosts = more.then((pa.core.born, a).cmp(&(pb.core.born, b))).is_le();
+            Some(if a_hosts { (a, b, true) } else { (b, a, true) })
+        }
         (true, false) => Some((a, b, false)),
         (false, true) => Some((b, a, false)),
         (true, true) => {
@@ -1626,10 +1641,16 @@ pub fn wed(
     }
     let (host, guest, new_house) = movable(st, a, b).ok_or("house")?;
     let mut out = Vec::new();
-    // Who leaves the house of his parents takes his part of what it holds.
-    for who in [Some(guest), Some(host).filter(|_| new_house)]
-        .into_iter()
-        .flatten()
+    // Who leaves the house of his parents takes his part of what it holds, or is paid for where hands are scarce.
+    let houses = (holder(st, guest), holder(st, host));
+    let paid = lives_with_kin(st, guest)
+        && crate::customs::hands_paid(st, or, houses, guest, at, &mut out);
+    for who in [
+        Some(guest).filter(|_| !paid),
+        Some(host).filter(|_| new_house),
+    ]
+    .into_iter()
+    .flatten()
     {
         let c = st.people.get(who).map(|p| (p.core.relation, p.core.head));
         if let Some((Some(Relation::Son | Relation::Daughter), Some(parent))) = c {
@@ -1718,6 +1739,8 @@ pub fn wed(
     for pid in [host, guest] {
         out.extend(rename(st, or, pid));
     }
+    let all = st.residents(site);
+    crate::customs::held(st, crate::customs::WEDDING, &all, at);
     out.push(SimEvent::Wed {
         a,
         b,

@@ -25,6 +25,7 @@ use we_core::math;
 use we_core::time::{Instant, Span};
 use we_core::units::Money;
 use we_hazards::local::HazardParams;
+use we_mind::mind::lore::SELF_MADE;
 use we_mind::person::money::{Dear, Stock};
 use we_mind::person::trades::{self, work_in_kg, Work};
 use we_society::carriage::{carriage, Carriage};
@@ -37,6 +38,8 @@ const MEAN_HEAD: f64 = 0.78;
 const HANDS: f64 = 0.35;
 /// \[A\] The part of the food of a people with fields that comes in with the harvest; the rest comes all year.
 const REAPED: f64 = 0.8;
+/// \[A\] Beside what they eat until then people want so much of a crop left at the next harvest: it may fail.
+const SPARE: f64 = 0.25;
 /// \[A\] The part of the warmth of a year after which its crop is ripe, and the warmth above which it grows, C.
 const RIPE: f64 = 0.7;
 const GROWS_C: f64 = 5.0;
@@ -50,7 +53,8 @@ const FRESH: f64 = 3.0;
 const BARN_Y: f64 = 1.5;
 /// \[A\] What a place without a harvest, or with twice what it needs, asks for food against the work in it.
 const FOOD_PRICE: (f64, f64) = (0.5, 12.0);
-/// \[A\] The same for wares: who lacks them mends the old ones.
+/// \[A\] The same for wares: who lacks them mends the old ones. What anybody can make if he must is never dearer than
+/// `SELF_MADE`.
 const WARE_PRICE: (f64, f64) = (0.5, 6.0);
 /// \[A\] The part of what a store lacks that is made in a day beside its use.
 const MENDS: f64 = 0.1;
@@ -73,6 +77,8 @@ const TRUNKS: f64 = 0.5;
 const TREE_M: f64 = 5.0;
 /// \[A\] The coin of a head as part of a month of work.
 const PURSE_MONTHS: f64 = 0.1;
+/// \[A\] The part of what lies over in the barns that a people gives to those who keep its rites.
+const GIVES: f64 = 0.1;
 /// \[A\] A trader brings a part of the difference in a day: others know of it too.
 const LOAD: f64 = 0.2;
 /// \[A\] Nobody goes farther to deal, days of way: metal is worth such a one.
@@ -99,6 +105,9 @@ pub struct Place {
     pub field: f64,
     /// Food there until the next harvest against the need: 1 = enough.
     pub cover: f64,
+    /// \[NEW\] Heads who could eat for a year of what lies there over the need until the next harvest.
+    #[serde(default)]
+    pub over: f64,
     /// Wares and metal, kg.
     pub store: BTreeMap<SpecKey, f64>,
     /// Wood that can be felled, kg, and what grows for each head in a standard day.
@@ -167,6 +176,15 @@ pub struct Around {
     /// Prices of the day against the work in a thing.
     pub food: f64,
     pub dear: Dear,
+}
+
+impl Around {
+    /// What is on the road to a place, kg.
+    fn coming(&self, to: SiteId, spec: &SpecKey) -> f64 {
+        let loads = self.on_road.iter();
+        let loads = loads.filter(|l| l.to == to && l.ware.as_ref() == Some(spec));
+        loads.map(|l| l.much).sum()
+    }
 }
 
 /// A ware or a metal as a people sees it.
@@ -247,6 +265,20 @@ fn goods() -> &'static BTreeMap<SpecKey, Good> {
 /// What a mean head of a people eats in a standard day, kcal.
 pub fn head_kcal_day(mass_kg: f64) -> f64 {
     we_body::needs::kleiber_kcal_day(mass_kg) * LIVES * MEAN_HEAD
+}
+
+/// The same over all the kinds of a people.
+fn head_kcal(or: &WorldOracles, kinds: &[we_contracts::world::SpeciesCount]) -> f64 {
+    let all: f64 = kinds.iter().map(|c| c.people as f64).sum();
+    let eats = |id| head_kcal_day(crate::life::kind_or_human(or, id).mass_kg());
+    if all > 0.0 {
+        let each = kinds
+            .iter()
+            .map(|c| c.people as f64 * eats(Some(c.species_id)));
+        each.sum::<f64>() / all
+    } else {
+        eats(kinds.first().map(|c| c.species_id))
+    }
 }
 
 /// Grain by the kcal: seconds of work in one, and kcal in a kg.
@@ -339,6 +371,8 @@ struct Day<'a> {
     long: f64,
     kcal: f64,
     hands_s: f64,
+    /// \[NEW\] The power of a body against that of a human, for whom the tables of work are: who eats more pulls more.
+    power: f64,
     ore: Option<usize>,
     unknown: &'a BTreeSet<SpecKey>,
     /// Nobody has metal: edges are of stone.
@@ -351,10 +385,11 @@ fn level(good: &Good, people: f64) -> f64 {
     good.uses * people * trades::store_days()
 }
 
-fn ware_price(good: &Good, held: f64, people: f64) -> f64 {
+/// `most`: the price where there is none of it.
+fn ware_price(good: &Good, held: f64, people: f64, most: f64) -> f64 {
     let full = level(good, people);
     if full > 0.0 {
-        (full / held.max(1e-9)).clamp(WARE_PRICE.0, WARE_PRICE.1)
+        (full / held.max(1e-9)).clamp(WARE_PRICE.0, most)
     } else {
         1.0
     }
@@ -385,11 +420,12 @@ impl Place {
         let store = known
             .map(|(spec, g)| (spec.clone(), level(g, people)))
             .collect();
-        Place {
+        let mut place = Place {
             people,
             barn,
             field,
             cover: 1.0,
+            over: 0.0,
             store,
             wood: people * grows * YEAR_D * WOOD_Y * 0.5,
             grows,
@@ -399,7 +435,9 @@ impl Place {
             rain,
             crop,
             near,
-        }
+        };
+        place.field *= place.tills(day);
+        place
     }
 
     /// Food it cannot count on before the next harvest beside its barns, kcal, and the days until then.
@@ -423,7 +461,7 @@ impl Place {
         let sown = !day.season.reaps.is_empty();
         let year = need * day.season.year_d * self.near.fed;
         if sown {
-            self.field += year * REAPED * day.season.grows(day.now) * self.crop;
+            self.field += year * REAPED * day.season.grows(day.now) * self.crop * self.tills(day);
             let step = 1.0 / day.season.year_d;
             if day
                 .season
@@ -454,11 +492,33 @@ impl Place {
         self.barn = self.barn.clamp(0.0, need * keeps_d);
     }
 
+    /// \[NEW\] The part of their fields they till: as much as they, the followed people and the holder of the land need between
+    /// two harvests, less what will lie over in the barns at the next one. The hours that saves go into other work.
+    fn tills(&self, day: &Day) -> f64 {
+        let crops = day.season.reaps.len().max(1) as f64;
+        let year = self.people * day.kcal * day.season.year_d / crops;
+        let crop = year * self.near.fed * REAPED;
+        let eats =
+            year * (1.0 - self.near.fed * (1.0 - REAPED)) + self.named * day.season.year_d / crops;
+        let needs = eats.max(0.0) + year * self.near.dues;
+        let over = (self.barn - self.wants(day).0).max(0.0);
+        if crop > 0.0 {
+            ((needs * (1.0 + SPARE) - over) / crop).clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    }
+
     /// Wares wear out, and the hands that the fields leave make new ones out of the woods, the ores and the herds.
     fn make(&mut self, day: &Day) {
         self.wood = (self.wood + self.people * self.grows * day.long)
             .min(self.people * self.grows * YEAR_D * WOOD_Y);
-        let tilled = self.people * day.kcal * self.near.fed * grain().0;
+        let fields = if day.season.reaps.is_empty() {
+            1.0
+        } else {
+            1.0 - REAPED * (1.0 - self.tills(day))
+        };
+        let tilled = self.people * day.kcal * self.near.fed * grain().0 / day.power * fields;
         self.free_s = (self.people * day.hands_s - tilled).max(0.0);
         let mut order: Vec<(f64, &SpecKey, &Good)> = Vec::new();
         for (spec, g) in goods() {
@@ -532,12 +592,13 @@ impl Place {
         }
     }
 
-    fn price(&self, spec: &SpecKey, good: &Good) -> f64 {
-        ware_price(
-            good,
-            self.store.get(spec).copied().unwrap_or(0.0),
-            self.people,
-        )
+    /// The price of a ware there against the work in it, with what is on its way there.
+    fn price(&self, spec: &SpecKey, good: &Good, day: &Day, coming: f64) -> f64 {
+        // What the ground or the herds do not give nobody makes himself, however long he sits over it.
+        let himself = !good.herd && can_make(&self.near, spec, good, day);
+        let most = if himself { SELF_MADE } else { WARE_PRICE.1 };
+        let held = self.store.get(spec).copied().unwrap_or(0.0) + coming;
+        ware_price(good, held, self.people, most)
     }
 }
 
@@ -566,6 +627,15 @@ fn deal(
     }
     let days = (from.near.days + to.near.days).max(0.0);
     let when = at.saturating_add(Span::minutes((days * 1440.0) as i64));
+    // What is on its way there is as good as there: nobody sends it twice.
+    let mut food = 0.0;
+    let mut coming: BTreeMap<SpecKey, f64> = BTreeMap::new();
+    for l in out.iter().filter(|l| l.to == to.near.site) {
+        match &l.ware {
+            Some(spec) => *coming.entry(spec.clone()).or_default() += l.much,
+            None => food += l.much,
+        }
+    }
     let (grain_s, grain_kcal) = grain();
     let mut send =
         |from: &mut Place, to: &mut Place, ware: Option<&SpecKey>, kg: f64, cost_s: f64| {
@@ -614,17 +684,18 @@ fn deal(
     let kg_s = grain_s * grain_kcal;
     if (there - here) * kg_s > way.work_s {
         let spare = (from.barn - from.wants(day).0).max(0.0);
-        let lack = (to.wants(day).0 - to.barn).max(0.0);
+        let lack = (to.wants(day).0 - to.barn - food).max(0.0);
         let kg = LOAD * spare.min(lack) / grain_kcal;
         send(from, to, None, kg, here * kg_s + way.work_s);
     }
     for (spec, g) in goods() {
-        let (here, there) = (from.price(spec, g), to.price(spec, g));
+        let come = coming.get(spec).copied().unwrap_or(0.0);
+        let (here, there) = (from.price(spec, g, day, 0.0), to.price(spec, g, day, come));
         if (there - here) * g.worth <= way.work_s {
             continue;
         }
         let held = from.store.get(spec).copied().unwrap_or(0.0);
-        let lack = level(g, to.people) - to.store.get(spec).copied().unwrap_or(0.0);
+        let lack = level(g, to.people) - to.store.get(spec).copied().unwrap_or(0.0) - come;
         let kg = LOAD * (0.5 * held).min(lack.max(0.0));
         send(from, to, Some(spec), kg, here * g.worth + way.work_s);
     }
@@ -732,7 +803,15 @@ fn land_of(or: &WorldOracles, near: &NearSite) -> (f64, Rain) {
         precip_mm_y: c.precip_mm,
     };
     let wet = wetness(c.precip_mm, c.t_mean_c);
-    let plants = stands(&m.plants, c.t_mean_c, wet, c.npp_g_m2_y.max(0.0), false);
+    let lands = crate::wild::lands_at(&m.planet, c.land_id);
+    let plants = stands(
+        &m.plants,
+        lands,
+        c.t_mean_c,
+        wet,
+        c.npp_g_m2_y.max(0.0),
+        false,
+    );
     let trees = plants.values().filter(|p| p.card.height_m >= TREE_M);
     let g_m2: f64 = trees.map(|p| p.g_m2 * p.card.wood).sum();
     // A g on a m2 is a tonne on a km2.
@@ -820,8 +899,8 @@ pub(crate) fn live(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Ins
         // Who comes first into a new world comes before its crafts were told (`polity::refresh`).
         if st.sites.get(site).is_some_and(|s| s.crafts.is_none()) {
             let told = polity.site_year(site, at.year()).ok().flatten();
-            if let (Some(s), Some(y)) = (st.sites.get_mut(site), told) {
-                s.crafts = y.crafts;
+            if let Some(y) = told {
+                crate::polity::learn(st, site, at.year(), y.lore.as_ref());
             }
         }
         a.unknown = unknown(st, or, site, at);
@@ -837,7 +916,8 @@ pub(crate) fn live(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Ins
     }
     let Some(s) = st.sites.get(site) else { return };
     let named = st.residents(site).len() as f64;
-    let mass = crate::life::kind_or_human(or, s.species.first().map(|c| c.species_id)).mass_kg();
+    let eats = head_kcal(or, &s.species);
+    let power = eats / head_kcal_day(crate::life::PersonKind::human().mass_kg());
     let laws = HazardParams::from_config(&or.cfg.hazards).unwrap_or_default();
     let elasticity = laws.grain_elasticity;
     let mine = (s.population as f64 - named).max(0.0);
@@ -847,7 +927,8 @@ pub(crate) fn live(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Ins
         season: Season::of(&a.warm, (year_s / day_s).max(1.0)),
         now: phase(year_s, when),
         long,
-        kcal: head_kcal_day(mass) * long,
+        kcal: eats * long,
+        power,
         hands_s: HANDS * market().workday_s * long,
         ore: a.ore,
         unknown: &a.unknown,
@@ -916,6 +997,9 @@ pub(crate) fn live(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Ins
             p.make(&today);
         }
         a.sent += pay_dues(&mut places, s.tech, &today, when, &mut on_road);
+        for p in &mut places {
+            p.over = (p.barn - p.wants(&today).0).max(0.0) / (today.kcal * today.season.year_d);
+        }
         if let Some((home, others)) = places.split_first_mut() {
             for (other, way) in others.iter_mut().zip(&ways[1..]) {
                 deal(home, other, way, &today, when, &mut on_road);
@@ -924,9 +1008,13 @@ pub(crate) fn live(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Ins
         }
     }
     a.food = food_price(places[0].cover, elasticity);
-    let prices = trades::wares()
-        .keys()
-        .map(|spec| goods().get(spec).map_or(1.0, |g| places[0].price(spec, g)));
+    let today = day(at);
+    let price = |spec| {
+        goods()
+            .get(spec)
+            .map_or(1.0, |g| places[0].price(spec, g, &today, 0.0))
+    };
+    let prices = trades::wares().keys().map(price);
     a.dear = Dear::of(prices);
     a.places = places;
     a.on_road = on_road;
@@ -950,6 +1038,31 @@ pub(crate) fn prices(st: &WorldState, site: SiteId) -> Option<(f64, Dear)> {
 pub(crate) fn fed(st: &WorldState, site: SiteId) -> Option<f64> {
     let s = st.sites.get(site).filter(|_| known(st, site))?;
     s.around.places.first().map(|p| p.cover.clamp(0.0, 1.0))
+}
+
+/// \[NEW\] How many heads live by the rites of a settlement: those who are fed out of what is over in its barns, its own and what
+/// the lands that obey its lord send there. They eat of it as everybody does. None = nobody keeps books there.
+pub fn keeps_rites(st: &WorldState, site: SiteId) -> Option<f64> {
+    let s = st.sites.get(site).filter(|_| known(st, site))?;
+    s.around.places.first().map(|p| p.over * GIVES)
+}
+
+/// \[NEW\] The part of their hours that the food of their land leaves to the people of a settlement, 0..1.
+pub(crate) fn leisure(home: &NearSite) -> f64 {
+    // The power of a body goes with what it eats: everybody tills as long as a human.
+    let eats = head_kcal_day(crate::life::PersonKind::human().mass_kg());
+    let tilled = eats * home.fed * grain().0;
+    (1.0 - tilled / (HANDS * market().workday_s)).clamp(0.0, 1.0)
+}
+
+/// \[NEW\] The settlements a site reaches, itself among them: those of its books, else those of the roads.
+pub(crate) fn near(st: &WorldState, or: &WorldOracles, site: SiteId, at: Instant) -> Vec<NearSite> {
+    if known(st, site) {
+        let places = st.sites.get(site).map(|s| &s.around.places);
+        return places.into_iter().flatten().map(|p| p.near).collect();
+    }
+    let rows = or.polity.as_ref().map(|p| p.near(site, at.year(), FAR_D));
+    rows.and_then(Result::ok).unwrap_or_default()
 }
 
 fn home_mut(st: &mut WorldState, site: SiteId) -> Option<&mut Around> {
@@ -1098,8 +1211,33 @@ pub(crate) fn outfit(
     });
 }
 
-/// The nameless buy a ware the followed people made, as much as they lack of a store twice as full. Gives the kg.
+/// \[NEW\] So much of a ware the nameless buy today, kg: what they lack of a store twice as full, and what the carriers bring on
+/// from it to others along the roads (`deal`).
+pub(crate) fn buys_kg(st: &WorldState, site: SiteId, spec: &SpecKey) -> f64 {
+    let s = st.sites.get(site).filter(|_| known(st, site));
+    let (Some(s), Some(good)) = (s, goods().get(spec)) else {
+        return 0.0;
+    };
+    let held = |p: &Place| p.store.get(spec).copied().unwrap_or(0.0);
+    let Some((home, others)) = s.around.places.split_first() else {
+        return 0.0;
+    };
+    let on = others.iter().map(|p| {
+        let there = held(p) + s.around.coming(p.near.site, spec);
+        let way = carriage(s.tech, p.near.days, p.near.by_water).work_s;
+        let gains = ware_price(good, there, p.people, WARE_PRICE.1) - WARE_PRICE.0;
+        if gains * good.worth > way {
+            (level(good, p.people) - there).max(0.0)
+        } else {
+            0.0
+        }
+    });
+    (2.0 * level(good, home.people) + on.sum::<f64>() - held(home)).max(0.0)
+}
+
+/// The nameless buy a ware the followed people made, as much as `buys_kg`. Gives the kg.
 pub(crate) fn sell_ware(st: &mut WorldState, site: SiteId, spec: &SpecKey, kg: f64) -> f64 {
+    let got = kg.min(buys_kg(st, site, spec)).max(0.0);
     let Some(good) = goods().get(spec) else {
         return 0.0;
     };
@@ -1110,9 +1248,7 @@ pub(crate) fn sell_ware(st: &mut WorldState, site: SiteId, spec: &SpecKey, kg: f
     let Some(p) = a.places.first_mut() else {
         return 0.0;
     };
-    let x = p.store.entry(spec.clone()).or_default();
-    let got = kg.min(2.0 * level(good, p.people) - *x).max(0.0);
-    *x += got;
+    *p.store.entry(spec.clone()).or_default() += got;
     a.owe_s += got * good.worth * dear;
     got
 }
@@ -1278,6 +1414,7 @@ mod tests {
             long: 1.0,
             kcal: 2200.0,
             hands_s: HANDS * market().workday_s,
+            power: 1.0,
             ore: Some(1),
             unknown,
             stone: false,
@@ -1305,6 +1442,26 @@ mod tests {
                 assert!(p.cover > least && p.cover < most, "{d}: {}", p.cover);
             }
         }
+    }
+
+    /// Full barns leave the fields and give the hours to other work, and a big body tills no longer than a small one.
+    #[test]
+    fn hours_go_where_they_are_wanted() {
+        let none = BTreeSet::new();
+        let mut warm = vec![0.0; PARTS];
+        warm[8..16].fill(1.0 / 8.0);
+        let free = |barns: f64, big: f64| {
+            let mut today = day(&warm, 0.0, &none);
+            today.kcal *= big;
+            today.power = big;
+            let near = near(0, 0.0, 1.0, 0.0);
+            let mut p = Place::begin(near, 1000.0, 10.0, Rain::default(), 1.0, &today);
+            p.barn *= barns;
+            p.make(&today);
+            p.free_s
+        };
+        assert!(free(4.0, 1.0) > free(1.0, 1.0));
+        assert!((free(1.0, 3.0) / free(1.0, 1.0) - 1.0).abs() < 1e-6);
     }
 
     /// The holder gets his part of the harvest out of the barn of the village, and nothing of what it needs.

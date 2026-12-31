@@ -443,7 +443,8 @@ fn tell_unknown_run(s: &mut Scene, a: ActorId) {
 /// Who runs by the free act of flight (outside a fight; a fighter runs by the fight) gets away from the nearest foe as
 /// far as his legs carry him in the moment, to the edge of the arena at most: out of the scene only an exit lets him.
 /// Who cannot run stays where he is; an unknown run speed is a gap.
-pub fn flee_step(s: &mut Scene, moves: &Moves) {
+pub fn flee_step(s: &mut Scene, moves: &Moves) -> Vec<SceneEvent> {
+    let mut out = Vec::new();
     for (a, m) in moves {
         if m.verb.as_deref() != Some("flee") || crate::society::holds_ground(s, *a) {
             continue;
@@ -459,8 +460,47 @@ pub fn flee_step(s: &mut Scene, moves: &Moves) {
         let src = threat
             .and_then(|(o, _)| s.pos(o))
             .unwrap_or(Xy::new(s.side_m / 2.0, s.side_m / 2.0));
-        s.set_pos(*a, geom::away(p, src, v * s.step_s));
+        let run_m = v * s.step_s;
+        s.set_pos(*a, geom::away(p, src, run_m));
+        if falls_running(s, *a, run_m) {
+            if let Some(x) = s.actor_mut(*a) {
+                x.posture = Posture::LieDown;
+            }
+            out.push(SceneEvent::new(
+                SceneEventKind::KnockedDown,
+                Some(*a),
+                s.moment,
+            ));
+        }
     }
+    out
+}
+
+/// \[NEW\] Whether a run of `run_m` over the ground of the scene throws the runner down: the chance of a fall at every
+/// step of it (`we_body::locomotion::fall_chance`: the hold the ground gives against the hold a run on that slope asks
+/// for, eased by his own quickness), rolled once for the whole run (`roll_fall`). Ice, snow, mud and the water on the
+/// ground are those of the place; without a known place nobody slips.
+fn falls_running(s: &mut Scene, a: ActorId, run_m: f64) -> bool {
+    use we_body::locomotion::{fall_chance, roll_fall, step_length, Gait, MoveEnv};
+    let Some(env) = s.env.as_ref().map(|e| MoveEnv::from_body_env(&e.body_env(None))) else {
+        return false;
+    };
+    let Some(x) = s.actor(a) else { return false };
+    let step = step_length(x.height_m());
+    if !(step > 0.0) || !(run_m > 0.0) {
+        return false;
+    }
+    let p = crate::body::params();
+    // No world body behind the sheet (a beast, a hand-built actor): it is as quick as a whole grown body.
+    let agility = x.sheet.state.map_or(1.0, |st| st.agility);
+    let chance = fall_chance(&env, Gait::Run, agility, p);
+    if !(chance > 0.0) {
+        return false;
+    }
+    let steps = (run_m / step).round().clamp(1.0, f64::from(u32::MAX)) as u32;
+    let dice = we_checks::dice::DiceSource::from_root(s.rng, we_checks::dice::DiceScope::Scene);
+    let key = we_checks::dice::RollKey::new(("fall", s.seconds.floor() as i64, a));
+    roll_fall(chance, steps, &dice, &key)
 }
 
 /// \[NEW\] Seconds `a` needs to get an exit open: none when it stands open; None = it is shut to him.
@@ -736,7 +776,7 @@ impl Link for SpaceLink {
             .collect();
         let mut out = crate::formations::take_pending(s);
         out.extend(crush(s));
-        flee_step(s, moves);
+        out.extend(flee_step(s, moves));
         // Those at the door in this moment pass it as many as it lets through; any other exit is wide enough.
         let mut at_door: Vec<ActorId> = Vec::new();
         for (a, to) in goers {

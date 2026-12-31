@@ -78,6 +78,11 @@ impl IllnessSpec {
     pub fn goes_round(&self) -> bool {
         self.contagion > 0.0
     }
+    /// Whether beasts carry it, so that people have met it since long ago. One that nothing carries is the work of people: it
+    /// is nowhere before somebody lets it out, and no table of life knows its dead.
+    pub fn from_beasts(&self) -> bool {
+        self.herd_leap > 0.0 || self.wild_leap > 0.0
+    }
     /// What is left, 0..=1, of the safety of a body that had it, at `now`: whole on the day it recovered, less every day
     /// until `until` (`Body::immune`; None = for life). Minutes.
     pub fn protection(&self, until: Option<f64>, now: f64) -> f64 {
@@ -170,14 +175,13 @@ pub fn plague() -> IllnessSpec {
     }
 }
 
-/// \[NEW\] The fever of a sickness set by hand on the schedule of cataclysms: incubation 3 days, 7-14 days, a severe case kills
-/// in 95 of 100. It does not go round: the event carries the spread, contacts must not spread it a second time.
+/// \[NEW\] A fever that people made, or that is set by hand on the schedule of cataclysms: no beast carries it, so it goes
+/// round nowhere until it is let out (`IllnessSpec::from_beasts`); from there on it is a germ like the others \[A\].
 pub fn pandemic_fever() -> IllnessSpec {
     IllnessSpec {
         name: "pandemic_fever".into(),
-        virulence: 0.0,
-        contagion: 0.0,
-        immunity_days: None,
+        virulence: 0.6,
+        contagion: 0.05,
         wild_leap: 0.0,
         ..plague()
     }

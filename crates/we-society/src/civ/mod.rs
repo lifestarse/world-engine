@@ -1,13 +1,17 @@
 //! Civilisation and tech tier (s04b part C): the knowledge tree, the epoch chronicle and the single
 //! tech source of the engine (ARCHITECTURE "Critic corrections" C2): 'Civ::tech_tier'.
 
+pub mod ages;
 pub mod chronicle;
 pub mod crafts;
+mod order;
 pub mod space;
 pub mod tree;
 
+use crate::geo::Land;
 use crate::tech::{machine_yield, tier_from_rung, Species, CIV_BASE_YIELD, MACHINES_FILL};
 use crate::{stream, DOM_CIV, DOM_CIV_STEP};
+use ages::Ages;
 use chronicle::{fade, simulate, Chronicle, CivProfile, Gift, Heritage, SimInput, BIO_EPOCH};
 use space::SpaceBranch;
 use std::collections::BTreeMap;
@@ -78,7 +82,7 @@ pub struct CivWorld {
 }
 
 /// Land means of the resource columns (C.3.1 step 1).
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct Stores {
     pub metal: f64,
     pub fuel: f64,
@@ -254,14 +258,19 @@ impl CivMode {
 pub struct Civ {
     pub mode: CivMode,
     pub world: CivWorld,
+    /// What the land feeds of its lead species, and what the planet does to it; a chronicle asks for them.
+    land: Land,
+    ages: Arc<Ages>,
     cache: Mutex<BTreeMap<u32, (Arc<Chronicle>, Option<Heritage>)>>,
 }
 
 impl Civ {
-    pub fn new(mode: CivMode, world: CivWorld) -> Civ {
+    pub fn new(mode: CivMode, world: CivWorld, land: Land, ages: Arc<Ages>) -> Civ {
         Civ {
             mode,
             world,
+            land,
+            ages,
             cache: Mutex::new(BTreeMap::new()),
         }
     }
@@ -351,6 +360,8 @@ impl Civ {
                 minds: &minds,
                 start,
                 doom: *doom && last_epoch,
+                land: &self.land,
+                ages: &self.ages,
             });
             let out = ch.legacy();
             let pass = if out.carry {
@@ -549,17 +560,18 @@ impl Civ {
         tree::tier_mask(self.tech_tier(species, year), tags, ban, cap, bio)
     }
 
-    /// \[NEW\] The crafts a settlement holds with those it meets without a journey (`Living::held`): `people` says how many live
-    /// on so many km2 around it. `rank` = its place, 0..1, in the row of such circles. Where the level is given and no history
-    /// tells how its people live, they fill their land and are at peace.
-    pub fn held_by(
+    /// \[NEW\] What the land knows in a year around a settlement: `people` says how many live on so many km2 there, `heard` =
+    /// what the running world brought to the land. `rank` = the place of the settlement, 0..1, in the row of such circles by
+    /// node. Where the level is given and no history tells how its people live, they fill their land and are at peace.
+    pub fn lore(
         &self,
         species: SpeciesId,
         year: Year,
+        heard: KnowMask,
         people: impl Fn(f64) -> f64,
         rank: impl Fn(tree::Node) -> f64,
-    ) -> crafts::Held {
-        let known = self.known(species, year);
+    ) -> crafts::Lore {
+        let known = self.known(species, year) | heard;
         let told = self.epoch_of(year as f64).and_then(|(e, start)| {
             let c = self.chronicle(e)?;
             let i = c.frame(year as f64 - start);
@@ -568,7 +580,7 @@ impl Civ {
                 c.finer.get(i).cloned().unwrap_or_default(),
             ))
         });
-        let (l, finer) = told.unwrap_or_else(|| {
+        let (living, finer) = told.unwrap_or_else(|| {
             let (lv, p) = (tree::levels(known), self.world.profile());
             let level = |t: tree::Track| f64::from(lv[t as usize]);
             let ways = (level(tree::Track::Transport), level(tree::Track::Comms));
@@ -577,7 +589,15 @@ impl Civ {
                 Vec::new(),
             )
         });
-        crafts::Held::of(l.held(known, &finer, people(l.km2), rank), known, &finer)
+        let people = people(living.km2);
+        crafts::Lore {
+            left: living.held(known, &finer, people, rank),
+            year,
+            known,
+            finer,
+            living,
+            people,
+        }
     }
 
     pub fn rung(&self, species: SpeciesId, year: Year) -> u8 {
@@ -611,6 +631,12 @@ pub fn civ_people(fill: f64, sum_ks: f64, tier: TechTier) -> Option<u64> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::geo::fixtures::even_land;
+
+    /// A people on an even land of a quiet planet.
+    pub(crate) fn civ_of(mode: CivMode, world: CivWorld) -> Civ {
+        Civ::new(mode, world, even_land(), Arc::new(Ages::default()))
+    }
 
     pub(crate) fn earth(minds_from: Option<f64>) -> CivWorld {
         CivWorld {
@@ -636,7 +662,7 @@ pub(crate) mod tests {
         }
     }
     fn chron() -> Civ {
-        Civ::new(
+        civ_of(
             CivMode::Chronicle {
                 gifts: vec![],
                 doom: false,
@@ -649,7 +675,7 @@ pub(crate) mod tests {
     #[test]
     fn fixed_and_schedule() {
         let h = Species::human().id;
-        let c = Civ::new(
+        let c = civ_of(
             CivMode::from_config(&TechConfig::default()).unwrap(),
             earth(None),
         );
@@ -657,7 +683,7 @@ pub(crate) mod tests {
         assert!(c.tech_changes(h, 0, 10_000).is_empty());
         assert_eq!(c.civ_fill(5.0), None);
         assert_eq!(tier_from_rung(c.rung(h, 5)), TechTier::Medieval);
-        let s = Civ::new(
+        let s = civ_of(
             CivMode::Schedule {
                 initial: TechTier::Bronze,
                 changes: vec![
@@ -689,7 +715,7 @@ pub(crate) mod tests {
         // No fire: always Neolithic.
         let mut w = earth(None);
         w.o2_bar = 0.05;
-        let nf = Civ::new(CivMode::Fixed(TechTier::Modern), w);
+        let nf = civ_of(CivMode::Fixed(TechTier::Modern), w);
         assert_eq!(nf.tech_tier(h, 1), TechTier::Neolithic);
         assert_eq!(nf.known(h, 1) & tree::Node::Fire.bit(), 0);
     }
@@ -813,7 +839,7 @@ pub(crate) mod tests {
                 space: None,
             },
         ] {
-            let c = Civ::new(mode, empty());
+            let c = civ_of(mode, empty());
             assert_eq!(c.index(h), None);
             assert_eq!(c.body(h), (0, 0), "no made-up human ceiling");
             assert!(!c.fire_ok(h));
@@ -833,7 +859,7 @@ pub(crate) mod tests {
                 space: None,
             },
         ] {
-            let c = Civ::new(mode, earth(Some(1_000_000.0)));
+            let c = civ_of(mode, earth(Some(1_000_000.0)));
             assert_eq!((c.index(h), c.index(other)), (Some(0), None));
             assert_eq!((c.body(h), c.body(other)), ((16, 0), (0, 0)));
             assert!(c.fire_ok(h) && !c.fire_ok(other));
@@ -848,7 +874,7 @@ pub(crate) mod tests {
             );
         }
         // A species whose body is missing does not get a human one either.
-        let c = Civ::new(
+        let c = civ_of(
             CivMode::Fixed(TechTier::Modern),
             CivWorld {
                 bodies: vec![],
@@ -860,7 +886,7 @@ pub(crate) mod tests {
             (Some(0), (0, 0), 0)
         );
         // With its body, the same world does climb.
-        assert!(Civ::new(CivMode::Fixed(TechTier::Modern), earth(None)).rung(h, year) >= 10);
+        assert!(civ_of(CivMode::Fixed(TechTier::Modern), earth(None)).rung(h, year) >= 10);
     }
 
     /// s04b C.5 rule 1 over s03 8.10: vents raise the ceiling of an aquatic body from 0 to 2, but without
@@ -908,7 +934,7 @@ pub(crate) mod tests {
         for with_humans in [false, true] {
             for cap in [0u8, 2] {
                 for mode in modes() {
-                    let c = Civ::new(mode, world(cap, with_humans));
+                    let c = civ_of(mode, world(cap, with_humans));
                     assert_eq!(c.body(id).0, cap);
                     for y in (1_000_000..3_000_000).step_by(100_000) {
                         assert_eq!(
@@ -923,7 +949,7 @@ pub(crate) mod tests {
         }
         let run = |cap: u8| {
             let [_, _, chronicle] = modes();
-            Civ::new(chronicle, world(cap, false)).chronicle(0).unwrap()
+            civ_of(chronicle, world(cap, false)).chronicle(0).unwrap()
         };
         let (plain, vented) = (run(0), run(2));
         assert_eq!(
@@ -962,7 +988,7 @@ pub(crate) mod tests {
                 seed,
                 ..earth(Some(1_000_000.0))
             };
-            let base = Civ::new(
+            let base = civ_of(
                 CivMode::Chronicle {
                     gifts: vec![],
                     doom: false,
@@ -997,12 +1023,14 @@ pub(crate) mod tests {
                     minds: &|_, year| year >= from,
                     start,
                     doom: false,
+                    land: &even_land(),
+                    ages: &Ages::default(),
                 });
                 let space = Some(SpaceBranch {
                     targets: Arc::new(targets.clone()),
                     provider: Arc::new(provider),
                 });
-                let civ = Civ::new(
+                let civ = civ_of(
                     CivMode::Chronicle {
                         gifts: vec![],
                         doom: false,
@@ -1110,7 +1138,7 @@ pub(crate) mod tests {
             node: tree::Node::Farming,
             strength: 1.0,
         }];
-        let c = Civ::new(
+        let c = civ_of(
             CivMode::Chronicle {
                 gifts: g,
                 doom: false,

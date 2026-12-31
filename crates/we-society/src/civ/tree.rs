@@ -246,7 +246,11 @@ pub fn power(mask: KnowMask, fuel: bool, rare: bool) -> bool {
     (fuel && of(Node::CoalAndSteam)) || (rare && of(Node::Atom)) || of(Node::Fusion) || of(Node::Bioelectricity) || of(Node::Bioreactors)
 }
 
-/// \[A\] How many live on a land by what they know of food, in fills: who gathers needs a hundred times the ground of who sows.
+/// Whether anybody sows, herds or pens what he eats. Who does not lives by what grows of itself.
+pub const SOWS: KnowMask = Node::Farming.bit() | Node::FishPens.bit() | Node::FungusGardens.bit();
+
+/// \[A\] How many live on a land by what they know of food in an age of machines, in fills. Before it the land itself says it
+/// (`crate::geo::Land`).
 pub fn feeds(mask: KnowMask, power: bool) -> f64 {
     let of = |n: Node| mask & n.bit() != 0;
     let ways = [(Node::Farming, 0.3), (Node::FishPens, 0.1), (Node::FungusGardens, 0.15)];

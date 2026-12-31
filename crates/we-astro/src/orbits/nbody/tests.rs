@@ -1,4 +1,4 @@
-//! Tests of the integrators, input errors, moon and planet stability, mode search, secular comparison, calibration and ephemeris.
+//! Tests of the integrators, input errors, mode search, secular comparison and ephemeris.
 
 use super::*;
 use crate::orbits::system::solar_system;
@@ -16,7 +16,7 @@ fn kepler_drift_closes_an_orbit() {
 }
 
 #[test]
-fn solar_system_is_stable_and_conserves_energy() {
+fn solar_system_conserves_energy() {
     let sys = solar_system();
     let wh = integrate_nbody(&sys, &[100.0, 1000.0], &NBodyOpts::default()).unwrap();
     assert!(wh.energy_error < 1e-6, "{}", wh.energy_error);
@@ -26,9 +26,6 @@ fn solar_system_is_stable_and_conserves_energy() {
     let k = wh.names.iter().position(|n| n == "Earth").unwrap();
     let r = v3::norm(wh.frames[1].states[k].r);
     assert!(r > 0.97 && r < 1.03);
-    let rep = planet_stability(&sys, 2000.0, 20).unwrap();
-    assert_eq!(rep.crossing_frames, 0);
-    assert_eq!(moon_stability(&sys, "Earth", 30.0).unwrap(), MoonStability::Stable);
 }
 
 #[test]
@@ -127,48 +124,6 @@ fn a_step_below_the_resolution_of_time_is_an_error() {
 }
 
 #[test]
-fn moon_stability_needs_a_positive_span() {
-    // Zero and NaN spans used to report the moons as stable with nothing integrated.
-    let sys = solar_system();
-    for orbits in [0.0, -30.0, f64::NAN, f64::INFINITY] {
-        // Venus has no moons.
-        for planet in ["Earth", "Venus"] {
-            match moon_stability(&sys, planet, orbits) {
-                Err(AstroError::Invalid(e)) => assert_eq!(e.field, "orbits"),
-                other => panic!("{planet}, {orbits}: {other:?}"),
-            }
-        }
-        assert!(verify_moons(0..0, orbits).is_err(), "{orbits}");
-    }
-    assert_eq!(moon_stability(&sys, "Venus", 30.0), Ok(MoonStability::Stable));
-}
-
-#[test]
-fn planet_checks_need_a_positive_span() {
-    // A zero span used to pass: a stable report, a zero drift and a unit a-scale with nothing
-    // integrated.
-    fn rejected<T: core::fmt::Debug>(what: &str, span_yr: f64, res: AstroResult<T>) {
-        match res {
-            Err(AstroError::Invalid(e)) => assert_eq!(e.field, "span_yr", "{what}, {span_yr}"),
-            other => panic!("{what}, {span_yr}: {other:?}"),
-        }
-    }
-    let sys = solar_system();
-    for span_yr in [0.0, -100.0, f64::NAN, f64::INFINITY] {
-        let c = CalibOpts { iterations: 1, span_yr, frames: 2 };
-        rejected("planet_stability", span_yr, planet_stability(&sys, span_yr, 2));
-        rejected("verify_planets", span_yr, verify_planets(0..0, 1, span_yr, 2));
-        rejected("compare_secular", span_yr, compare_secular(&sys, span_yr, 16));
-        rejected("mean_longitude_drift", span_yr, mean_longitude_drift(&sys, &c, &BTreeMap::new()));
-        rejected("calibrate_mean_motions", span_yr, calibrate_mean_motions(&sys, &c));
-        rejected("calibrate_and_apply", span_yr, calibrate_and_apply(&sys, &c));
-    }
-    // Positive, but its square underflows to 0: the fit has no slope.
-    let tiny = CalibOpts { iterations: 1, span_yr: 1e-170, frames: 2 };
-    rejected("mean_longitude_drift", tiny.span_yr, mean_longitude_drift(&sys, &tiny, &BTreeMap::new()));
-}
-
-#[test]
 fn dormand_prince_reaches_the_end_time_or_fails() {
     let grow = |_: f64, y: &[f64]| vec![y[0]];
     let (y, _) = dormand_prince(&grow, 0.0, &[1.0], 1.0, 1e-10, 1e-3).unwrap();
@@ -222,67 +177,6 @@ fn giants_g5_g6_nbody_against_secular() {
         assert!(r.e_range_nbody.0 < r.e_range_model.1 && r.e_range_model.0 < r.e_range_nbody.1, "{r:?}");
     }
     assert!(j.e_range_nbody.0 > 0.02 && j.e_range_nbody.1 < 0.07, "{:?}", j.e_range_nbody);
-}
-
-#[test]
-fn verify_moons_over_200_seeds() {
-    let census = verify_moons(0..200, 300.0).unwrap();
-    eprintln!("two-moon systems {} unstable {:?}", census.systems.len(), census.unstable);
-    assert!(!census.systems.is_empty());
-    assert!(census.unstable.is_empty(), "{:?}", census.unstable);
-    // With the star's tide only the outermost-cap moons may leave the osculating band.
-    for (seed, _) in &census.unstable_with_star {
-        let sys = crate::orbits::gen::generate_world_system(we_core::id::WorldSeed(*seed)).unwrap();
-        let p = sys.planet(&sys.home).unwrap();
-        let hill = p.a_au * super::super::consts::AU_KM * math::cbrt(p.mass_kg / (3.0 * sys.star.mass_msun * super::super::consts::MSUN_KG));
-        let outer = sys.moons.iter().filter(|m| m.parent == sys.home).map(|m| m.a_km / hill).fold(0.0, f64::max);
-        assert!(outer > 0.35, "seed {seed}: outer moon at {outer} R_H");
-    }
-    assert!(census.unstable_with_star.len() * 4 <= census.systems.len(), "{:?}", census.unstable_with_star);
-}
-
-#[test]
-fn verify_planets_top_secular_bounds() {
-    let rows = verify_planets(0..200, 2, 3000.0, 30).unwrap();
-    eprintln!("{rows:?}");
-    assert_eq!(rows.len(), 2);
-    assert!(rows[0].secular_e_bound >= rows[1].secular_e_bound);
-    for r in &rows {
-        assert_eq!(r.report.crossing_frames, 0, "{r:?}");
-        assert!(r.report.energy_error < 1e-4, "{r:?}");
-    }
-}
-
-/// Full-scale port of `verify_stability planets` (top 4 of 200 seeds, 200 kyr, 40 frames).
-/// Tens of millions of Wisdom-Holman steps; not part of the default run, but of `scripts/check.sh`.
-#[test]
-#[ignore = "slow (over a minute); run with: cargo test --release -p we-astro --features nbody verify_planets_full_spec -- --ignored"]
-fn verify_planets_full_spec() {
-    for r in verify_planets(0..200, 4, 200_000.0, 40).unwrap() {
-        assert_eq!(r.report.crossing_frames, 0, "{r:?}");
-    }
-}
-
-#[test]
-fn calibration_is_fed_back_into_the_model() {
-    let sys = crate::orbits::gen::generate_world_system(we_core::id::WorldSeed(5)).unwrap();
-    let c = CalibOpts { iterations: 2, span_yr: 400.0, frames: 20 };
-    let before = mean_longitude_drift(&sys, &c, &BTreeMap::new()).unwrap();
-    let mut flat = sys.clone();
-    for x in flat.secular.dn_rad_yr.iter_mut() {
-        *x = 0.0;
-    }
-    let without = mean_longitude_drift(&flat, &c, &BTreeMap::new()).unwrap();
-    let cal = calibrate_and_apply(&sys, &c).unwrap();
-    let after = mean_longitude_drift(&cal, &c, &BTreeMap::new()).unwrap();
-    eprintln!("without dn {without:?}\nwith dn {before:?}\ncalibrated {after:?}");
-    // The analytic secular d(epsilon)/dt (p2 7.12) already removes part of the drift in total.
-    let sum = |m: &BTreeMap<String, f64>| m.values().map(|x| x.abs()).sum::<f64>();
-    assert!(sum(&before) < sum(&without), "{} vs {}", sum(&before), sum(&without));
-    let worst = before.values().fold(0.0_f64, |m, x| m.max(x.abs()));
-    let worst_after = after.values().fold(0.0_f64, |m, x| m.max(x.abs()));
-    assert!(worst_after < 0.3 * worst.max(1e-9), "{worst} -> {worst_after}");
-    assert_eq!(calibrate_and_apply(&sys, &c).unwrap(), cal, "deterministic");
 }
 
 #[test]

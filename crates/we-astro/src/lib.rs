@@ -1,7 +1,7 @@
 //! we-astro: the deterministic sky clockwork of the world engine (ARCHITECTURE.md 3, wave 1).
 //!
-//! * [`stars`] (spec p1): cosmology and eras, stellar evolution, galaxy census, transients and
-//!   severe events, radiation, the night sky, the host star.
+//! * [`stars`] (spec p1): the beginning, the matter of galaxies, stellar evolution, pairs of stars
+//!   and the host star.
 //! * [`orbits`] (spec p2): Kepler elements, secular theory and Milankovitch forcing, the system
 //!   generator (which takes its star from `stars`), moons and spin, small bodies, encounters,
 //!   collisions, impact rates and an optional feature-gated N-body integrator.
@@ -17,7 +17,6 @@
 )]
 
 pub mod error;
-pub mod events;
 pub mod orbits;
 pub mod stars;
 pub mod util;
@@ -27,13 +26,6 @@ pub use error::{AstroError, AstroResult};
 /// RNG domains of this crate (`"astro.<purpose>"`, ARCHITECTURE.md 5.3).
 pub mod domains {
     use we_core::rng::Domain;
-    pub const STARS_CELL: Domain = Domain("astro.stars.cell");
-    pub const STARS_EVENT: Domain = Domain("astro.stars.event");
-    pub const STARS_SCHEDULED: Domain = Domain("astro.stars.scheduled");
-    pub const STARS_LOCAL_COUNT: Domain = Domain("astro.stars.local_count");
-    pub const STARS_LOCAL_STAR: Domain = Domain("astro.stars.local_star");
-    pub const STARS_SKY_ID: Domain = Domain("astro.stars.sky_id");
-    pub const STARS_FLARE: Domain = Domain("astro.stars.flare");
     pub const STARS_HOST: Domain = Domain("astro.stars.host");
     pub const STARS_PARTNER: Domain = Domain("astro.stars.partner");
     pub const ORBITS_SYSTEM: Domain = Domain("astro.orbits.system");
@@ -50,13 +42,6 @@ pub mod domains {
 
 /// Every RNG domain of the crate (checked for global uniqueness by the workspace test).
 pub const DOMAINS: &[we_core::rng::Domain] = &[
-    domains::STARS_CELL,
-    domains::STARS_EVENT,
-    domains::STARS_SCHEDULED,
-    domains::STARS_LOCAL_COUNT,
-    domains::STARS_LOCAL_STAR,
-    domains::STARS_SKY_ID,
-    domains::STARS_FLARE,
     domains::STARS_HOST,
     domains::STARS_PARTNER,
     domains::ORBITS_SYSTEM,
@@ -70,8 +55,6 @@ pub const DOMAINS: &[we_core::rng::Domain] = &[
     domains::ORBITS_SOLAR,
     domains::ORBITS_BODY_ID,
 ];
-
-pub use events::KIND_AUDIENCES;
 
 #[cfg(test)]
 mod tests {

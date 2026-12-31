@@ -46,8 +46,9 @@ use we_sim::oracles::{
 };
 use we_sim::state::{FoodStock, PersonInit, Relation, SiteState};
 use we_sim::{SimEvent, WeatherSample, WorldOracles, WorldState};
+use we_society::civ::ages::Ages;
 use we_society::civ::space::TargetProvider;
-use we_society::engine::{polity_seed, SocietyEngine};
+use we_society::engine::{polity_seed, Around, SocietyEngine};
 use we_society::geo::Ground;
 use we_society::household::{works_with_head, CountryMoney, JobSpec};
 
@@ -328,7 +329,7 @@ fn first_home_with(
 ) -> Result<Derived, GenesisError> {
     // Shared with the oracles of the livability test, which end with each candidate year.
     let mut model = Arc::new(model);
-    let years = home_years(&mut model, &society, spec, cfg, &populate_year)?;
+    let years = home_years(&mut model, &mut society, spec, cfg, &populate_year)?;
     let tries = years.len() as u32;
     let seed = model.refs.seed;
     let mut last = String::from("no attempt");
@@ -338,6 +339,7 @@ fn first_home_with(
     let mut unfit: Option<Biosphere> = None;
     for (attempt, (year, tech)) in years.into_iter().enumerate() {
         // The level is the one asked for, or that of the history in this year.
+        let whole = spec;
         let spec = &GenesisSpec {
             tech: Some(tech),
             ..spec.clone()
@@ -396,32 +398,7 @@ fn first_home_with(
         };
         let sea = model.conditions.sea_level();
         let kind_of = |p: &SpeciesProfile| PersonKind::of(p).in_air(sea.o2_bar, sea.pressure_bar);
-        // It holds the weather, not the model: the next candidate year changes the model.
-        let food = food::PlanetFood::new(
-            Arc::clone(&model.planet),
-            model.plants.clone(),
-            model.animals.clone(),
-            &bio.species,
-        );
-        society = society.with_food(Arc::new(food)).with_climate(Arc::new(
-            we_sim::daily::livable::Livable::new(
-                model.weather.clone(),
-                sea,
-                cfg.sim.clone(),
-                day.len,
-                bio.species
-                    .iter()
-                    .map(|p| (p.species_id, (kind_of(p), p.maturity_y)))
-                    .collect(),
-                Box::new({
-                    let planet = Arc::clone(&model.planet);
-                    move |lat, lon| land_of(&planet, lat, lon)
-                }),
-            ),
-        ));
-        if let Some(print) = print {
-            society = society.with_outside(print);
-        }
+        surround(&mut society, &model, bio, whole, cfg)?;
         let lived = |p: &SpeciesProfile, lat: f64, lon: f64| {
             let live = || {
                 let kind = kind_of(p);
@@ -549,12 +526,71 @@ fn first_home_with(
     Err(GenesisError::NoSuitablePlace { tries, last })
 }
 
+/// \[NEW\] Tell the society of the food, the climate and the ages of the planet under its life of now. Years of one epoch of
+/// life have the same.
+fn surround(
+    society: &mut SocietyEngine,
+    model: &PlanetModel,
+    bio: &Biosphere,
+    spec: &GenesisSpec,
+    cfg: &EngineConfig,
+) -> Result<(), GenesisError> {
+    let life = (bio.epoch, &bio.species, &bio.shares);
+    let print = (model.refs.seed, spec, cfg, life).try_fingerprint().ok();
+    if print.is_some_and(|p| society.knows(p)) {
+        return Ok(());
+    }
+    let day = we_sim::time::SiteDay::of_planet(&model.calendar, 0.0)
+        .map_err(|e| GenesisError::Sim(e.to_string()))?;
+    let sea = model.conditions.sea_level();
+    let kind_of = |p: &SpeciesProfile| PersonKind::of(p).in_air(sea.o2_bar, sea.pressure_bar);
+    let food = Arc::new(food::PlanetFood::new(
+        Arc::clone(&model.planet),
+        model.plants.clone(),
+        model.animals.clone(),
+        &bio.species,
+    ));
+    // It holds the weather, not the model: the next candidate year changes the model.
+    let climate = we_sim::daily::livable::Livable::new(
+        model.weather.clone(),
+        sea,
+        cfg.sim.clone(),
+        day.len,
+        bio.species
+            .iter()
+            .map(|p| (p.species_id, (kind_of(p), p.maturity_y)))
+            .collect(),
+        Box::new({
+            let planet = Arc::clone(&model.planet);
+            move |lat, lon| land_of(&planet, lat, lon)
+        }),
+    );
+    // Only a history asks what the planet did to those before.
+    let ages = if cfg.tech.is_of_history() {
+        let make = || ages::ages_of(model, bio, &*food);
+        let ages = match print {
+            Some(print) => we_core::kept::try_kept("ages", &print, make),
+            None => make(),
+        };
+        ages.map_err(GenesisError::Cosmos)?
+    } else {
+        Ages::default()
+    };
+    society.surround(Around {
+        climate: Some(Arc::new(climate)),
+        food: Some(food),
+        ages: Arc::new(ages),
+        print,
+    });
+    Ok(())
+}
+
 /// \[NEW\] The years a home is looked for in, with the level to be found there. Without a level asked for
 /// (`ChronicleConfig::lived`) they are years of the history of those who live on the planet when it is known; the planet itself
 /// hardly changes over that history.
 fn home_years(
     model: &mut Arc<PlanetModel>,
-    society: &SocietyEngine,
+    society: &mut SocietyEngine,
     spec: &GenesisSpec,
     cfg: &EngineConfig,
     populate_year: &impl Fn(&mut PlanetModel, f64) -> Result<(), CosmosError>,
@@ -576,7 +612,7 @@ fn home_years(
 /// None = nobody lives there when the planet is known.
 fn lived_homes(
     model: &mut Arc<PlanetModel>,
-    society: &SocietyEngine,
+    society: &mut SocietyEngine,
     spec: &GenesisSpec,
     cfg: &EngineConfig,
     populate_year: &impl Fn(&mut PlanetModel, f64) -> Result<(), CosmosError>,
@@ -595,6 +631,8 @@ fn lived_homes(
     let Some(biosphere) = model.biosphere.as_ref() else {
         return Ok(None);
     };
+    // Their history is that of the land that feeds them and of the planet that strikes them.
+    surround(society, model, biosphere, spec, cfg)?;
     let world = SocietyWorld {
         planet: &*model.surface,
         conditions: &model.conditions,
@@ -906,6 +944,8 @@ pub struct Roster {
 
 #[cfg(test)]
 mod tests;
+
+mod ages;
 
 mod food;
 

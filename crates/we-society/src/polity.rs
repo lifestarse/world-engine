@@ -36,8 +36,9 @@ pub type Year = i64;
 /// + 1 for the input of a year from outside (`PolityYearInput`) and a grain trade that takes from the store of the
 /// seller + 1 for a `SimConfig` without the days, months and seasons that nothing read + 1 for people who are born, die and fall ill by
 /// what they eat (`crate::people`), the germs of a state and the later tiers + 1 for trade that goes as far as it is worth
-/// its way (`crate::carriage`) + 1 for states that are what they can feed and reach (`crate::power`).
-pub const POLITY_VERSION: u32 = 9;
+/// its way (`crate::carriage`) + 1 for states that are what they can feed and reach (`crate::power`) + 1 for new states read off
+/// their lands and houses that eat as in a common year.
+pub const POLITY_VERSION: u32 = 10;
 /// A new capital reaches its urban bonus over this time (B.1).
 pub const CAPITAL_RAMP_YEARS: i64 = 20;
 /// Period of settlement-level population sync (B.1).
@@ -349,10 +350,6 @@ pub struct SimConfig {
     pub pos: Vec<[f64; 3]>,
     /// Per settlement: (salt, iron, coal, copper) resource levels 0..1 of its cell.
     pub res: Vec<[f64; 4]>,
-    /// Per settlement: (tin, fertile soil, fresh water) levels 0..1 of its cell (s04 B.1 CRAFTS). Empty in
-    /// saves written before it existed (read as 0).
-    #[serde(default)]
-    pub res_more: Vec<[f64; 3]>,
     /// \[NEW\] The years after the first in which its people learn the ways of another tier, ascending.
     #[serde(default)]
     pub later: Vec<(Year, TechTier)>,
@@ -379,14 +376,6 @@ impl SimConfig {
                 .map(|x| {
                     let c = x.cell as usize;
                     [s.salt[c], s.iron[c], s.coal[c], s.copper[c]]
-                })
-                .collect(),
-            res_more: geo
-                .sites
-                .iter()
-                .map(|x| {
-                    let c = x.cell as usize;
-                    [s.tin[c], s.fertile[c], s.fresh[c]]
                 })
                 .collect(),
             later: Vec::new(),
@@ -610,6 +599,7 @@ impl PolitySim {
         }
         for (i, g) in groups.into_iter().enumerate() {
             if !g.is_empty() {
+                sim.long_held(&g);
                 let id = sim.make_state(&g, picked[i], None, true);
                 sim.st.states[id as usize].cap_since = year - CAPITAL_RAMP_YEARS;
                 sim.event(
@@ -626,16 +616,33 @@ impl PolitySim {
         sim
     }
 
-    /// Go on with the armed, the barns and the following that a history has come to, province by province.
-    pub fn go_on_from(&mut self, holds: &[Hold], follow: &[f64]) {
-        if !self.by_food() || holds.len() != self.st.holds.len() || follow.len() != holds.len() {
+    /// Go on with the armed, the barns, the following and the months of food in the houses that a history has come to,
+    /// province by province.
+    pub fn go_on_from(&mut self, holds: &[Hold], follow: &[f64], food: &[f64]) {
+        let n = self.st.holds.len();
+        if !self.by_food() || [holds.len(), follow.len(), food.len()] != [n; 3] {
             return;
         }
         self.st.holds = holds.to_vec();
         self.st.follow = follow.to_vec();
         for id in self.alive() {
             self.sync(id);
+            let lands = self.st.states[id as usize].provinces.iter();
+            let (mut all, mut months) = (0.0, 0.0);
+            for p in lands.map(|p| *p as usize) {
+                let people = self.province_people(p);
+                all += people;
+                months += people * food[p];
+            }
+            self.count_in(id, (all > 0.0).then(|| months / all));
             self.name_rule(id, false);
+        }
+    }
+
+    /// Before a history says better, the lands that states begin with have long had their lords.
+    fn long_held(&mut self, lands: &[u32]) {
+        for p in lands {
+            self.st.holds[*p as usize] = crate::hist::long_held();
         }
     }
 
@@ -666,6 +673,7 @@ impl PolitySim {
         }
         for (label, g) in groups {
             // Split labels that are not connected into one state per component (an exclave holds its own).
+            sim.long_held(&g);
             let comps = sim.components(&g);
             let want = capitals.get(&label).copied().filter(|c| g.contains(c));
             for comp in comps {

@@ -15,6 +15,7 @@ use we_contracts::lump::Sink;
 use we_core::rng::{Domain, Stream};
 use we_core::time::STD_DAY_MINUTES;
 use we_mind::person::trades;
+use we_planet::ores::lies_kg_m2;
 use we_planet::records::Resource;
 use we_sim::state::GroundStrike;
 use we_sim::woods::{self, Woods};
@@ -42,6 +43,9 @@ struct Year {
 /// \[A\] Coal that can be dug from the surface, kg on a m2 of a country as rich in it as can be: a seam of 1 m crops out on a
 /// thousandth of it.
 const COAL_KG_M2: f64 = 1.3;
+/// \[A\] Heat of dry peat against that of coal; the part of the clay of a country that is pure and lies bare.
+const PEAT_AS_COAL: f64 = 0.58;
+const CLAY_BARE: f64 = 0.01;
 /// \[A\] Each herder gives the beasts so many seconds a day.
 const HERDER_S: f64 = 8.0 * 3600.0;
 /// \[A\] Those who were caught in the first years of a herd have mostly been replaced in the wild since: one in so many is missing still.
@@ -67,12 +71,24 @@ fn kg_of(stuff: &we_contracts::lump::Stuff) -> BTreeMap<String, f64> {
 impl<S: EventStore> Engine<S> {
     /// Changes the land store; None = this world has none.
     pub(crate) fn with_land<R>(&mut self, f: impl FnOnce(&mut LandStore) -> R) -> Option<R> {
+        self.at_land(|fam| fam.with_land(f), true)
+    }
+
+    /// \[NEW\] What the land store tells to who changes nothing in it; None = this world has none.
+    pub(crate) fn see_land<R>(&mut self, f: impl FnOnce(&LandStore) -> R) -> Option<R> {
+        self.at_land(|fam| fam.see_land(f), false)
+    }
+
+    /// The land family with the store of the world in it; `keep`: what it holds afterwards is the store of the world.
+    fn at_land<R>(&mut self, f: impl FnOnce(&MaterialFamily) -> R, keep: bool) -> Option<R> {
         let acts = Arc::clone(&self.acts);
         let id = FamilyId::new(we_acts_material::common::LAND).ok()?;
         let fam = acts.registry.material_of(&id)?;
         acts.load_states(&self.st.acts);
-        let out = fam.with_land(f);
-        self.st.acts.keep_family(fam);
+        let out = f(fam);
+        if keep {
+            self.st.acts.keep_family(fam);
+        }
         self.settle_adapters(&acts, "ground");
         Some(out)
     }
@@ -97,20 +113,25 @@ impl<S: EventStore> Engine<S> {
 
     /// Before the grounds live their day each of them hears what plants live around it, and how long the year is.
     pub(super) fn tell_plants(&mut self) {
-        let new = self.with_land(|x| {
+        let seen = self.see_land(|x| {
             let rows = x.plots.iter().filter(|(_, p)| p.ground.wild.is_none());
-            rows.map(|(at, _)| at.clone()).collect::<Vec<_>>()
+            let new = rows.map(|(at, _)| at.clone()).collect::<Vec<_>>();
+            (x.year_d, new)
         });
+        let Some((known_d, new)) = seen else { return };
         let year_s = self.or.model.as_ref().map(|m| m.sky.year_s());
         let year_d = year_s.unwrap_or(self.or.bare.year_s) / DAY_S;
         let mut of = BTreeMap::new();
         let mut told = Vec::new();
-        for at in new.unwrap_or_default() {
+        for at in new {
             let TargetRef::Place(p) = at else { continue };
             if let Some(site) = open_site(&self.st, p) {
                 let wild = *of.entry(site).or_insert_with(|| self.plants_of(site));
                 told.push((at, wild));
             }
+        }
+        if told.is_empty() && known_d == year_d {
+            return;
         }
         self.with_land(|x| {
             x.year_d = year_d;
@@ -166,7 +187,7 @@ impl<S: EventStore> Engine<S> {
             .iter()
             .map(|s| (*s, TargetRef::Place(self.st.wild_place(*s))))
             .collect();
-        let new = self.with_land(|x| {
+        let new = self.see_land(|x| {
             let new = rows.into_iter().filter(|(_, w)| !x.plots.contains_key(w));
             new.collect::<Vec<_>>()
         });
@@ -200,13 +221,15 @@ impl<S: EventStore> Engine<S> {
             let fields = self.fields_of_past(site, &mut plot, &past, today);
             let m2 = plot.area_m2;
             let kg = plot.wood_kg_m2() * m2;
+            let (coal, clay) = self.dug_of(site);
             let stands = Woods {
                 kg,
                 full_kg: kg,
                 grows_kg_day: plot.wood_grows_kg_m2(&year.days) * m2,
                 stand_kg: plot.trunks_kg_m2() * m2,
                 straw_kg: plot.straw_kg_m2() * m2,
-                coal_kg: self.coal_of(site) * m2,
+                coal_kg: coal * m2,
+                clay_kg: clay * m2,
                 ..Woods::none(self.st.now)
             };
             woods::stands(&mut self.st, site, stands);
@@ -226,13 +249,22 @@ impl<S: EventStore> Engine<S> {
         }
     }
 
-    /// Coal that can be dug around a site, kg on a m2 of its country.
-    fn coal_of(&self, site: SiteId) -> f64 {
-        let (Some(m), Some(s)) = (self.or.model.as_ref(), self.st.sites.get(site)) else {
-            return 0.0;
-        };
-        let rich = m.planet.resources_at(m.planet.nearest(s.lat, s.lon));
-        rich.map_or(0.0, |r| r[Resource::Coal.index()].max(0.0) * COAL_KG_M2)
+    /// What burns, as coal, and clay that can be dug around a site, kg on a m2 of its country.
+    fn dug_of(&self, site: SiteId) -> (f64, f64) {
+        let rich = self.or.model.as_ref().and_then(|m| {
+            let s = self.st.sites.get(site)?;
+            m.planet.resources_at(m.planet.nearest(s.lat, s.lon)).ok()
+        });
+        rich.map_or((0.0, 0.0), |r| {
+            let of = |k: Resource| r[k.index()].max(0.0);
+            // Peat lies open; of the coal only what crops out is found.
+            let peat = lies_kg_m2(Resource::Peat, of(Resource::Peat));
+            let clay = lies_kg_m2(Resource::Clay, of(Resource::Clay));
+            (
+                of(Resource::Coal) * COAL_KG_M2 + peat * PEAT_AS_COAL,
+                clay * CLAY_BARE,
+            )
+        })
     }
 
     /// \[NEW\] The kind that the people of a site herd, as it lives wild around it now: the one whose herd
@@ -313,7 +345,7 @@ impl<S: EventStore> Engine<S> {
         own.plots.insert(wild.clone(), country);
         if let Some((sp, of)) = kind.filter(|_| hands > 0.0) {
             let m2 = self.area_of(site, place);
-            let there = self.with_land(|x| x.plots.get(&yard).cloned()).flatten();
+            let there = self.see_land(|x| x.plots.get(&yard).cloned()).flatten();
             let mut ground = there.unwrap_or_else(|| Plot {
                 area_m2: m2,
                 ..Plot::default()
@@ -452,7 +484,7 @@ impl<S: EventStore> Engine<S> {
     /// who walk there tread the yards.
     pub(super) fn tend_herds(&mut self) {
         let now = self.st.now;
-        let beasts = self.with_land(|x| {
+        let beasts = self.see_land(|x| {
             let kept = x.herd.iter().filter(|(_, r)| r.body.is_some() && !r.dead);
             kept.map(|(id, r)| (id.clone(), r.follow.clone()))
                 .collect::<Vec<_>>()
@@ -557,7 +589,7 @@ impl<S: EventStore> Engine<S> {
     /// of a year of its site.
     pub(super) fn far_ground(&mut self, day: i64) {
         let to = day - MAX_CATCHUP_DAYS;
-        let late = self.with_land(|x| {
+        let late = self.see_land(|x| {
             let late = x.last_day.is_some_and(|d| d < to);
             let places = x.plots.keys().filter(|_| late).cloned();
             places.collect::<Vec<TargetRef>>()
@@ -607,7 +639,7 @@ impl<S: EventStore> Engine<S> {
         if known.is_empty() {
             return;
         }
-        let rows = self.with_land(|x| {
+        let rows = self.see_land(|x| {
             let row = |(site, wild)| {
                 let p = x.plots.get(&wild)?;
                 let now = Woods {

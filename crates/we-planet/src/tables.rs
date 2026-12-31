@@ -39,24 +39,6 @@ pub struct ResourceTable {
     pub doc: String,
     pub patch_lo: f64,
     pub patch_gain: f64,
-    pub craton_min_dist: f64,
-    pub orogen_decay_steps: f64,
-    pub foreland_min_dist: f64,
-    pub foreland_max_dist: f64,
-    pub rift_max_dist: f64,
-    pub shelf_min_m: f64,
-    pub oil_min_age_gyr: f64,
-    pub oil_shelf: f64,
-    pub oil_basin: f64,
-    pub oil_without_photosynthesis: f64,
-    pub radioactive_base: f64,
-    pub radioactive_oxygen_bonus: f64,
-    pub radioactive_min_o2_bar: f64,
-    pub radioactive_gain: f64,
-    pub radioactive_min_orogen: f64,
-    pub radiogenic_ref_tw: f64,
-    pub radiogenic_min: f64,
-    pub radiogenic_max: f64,
     pub soil_min_t_c: f64,
     pub soil_precip_ref_mm: f64,
     pub soil_t_span_c: f64,
@@ -200,27 +182,6 @@ impl ResourceTable {
             &[
                 ("patch_lo", self.patch_lo),
                 ("patch_gain", self.patch_gain),
-                ("craton_min_dist", self.craton_min_dist),
-                ("orogen_decay_steps", self.orogen_decay_steps),
-                ("foreland_min_dist", self.foreland_min_dist),
-                ("foreland_max_dist", self.foreland_max_dist),
-                ("rift_max_dist", self.rift_max_dist),
-                ("shelf_min_m", self.shelf_min_m),
-                ("oil_min_age_gyr", self.oil_min_age_gyr),
-                ("oil_shelf", self.oil_shelf),
-                ("oil_basin", self.oil_basin),
-                (
-                    "oil_without_photosynthesis",
-                    self.oil_without_photosynthesis,
-                ),
-                ("radioactive_base", self.radioactive_base),
-                ("radioactive_oxygen_bonus", self.radioactive_oxygen_bonus),
-                ("radioactive_min_o2_bar", self.radioactive_min_o2_bar),
-                ("radioactive_gain", self.radioactive_gain),
-                ("radioactive_min_orogen", self.radioactive_min_orogen),
-                ("radiogenic_ref_tw", self.radiogenic_ref_tw),
-                ("radiogenic_min", self.radiogenic_min),
-                ("radiogenic_max", self.radiogenic_max),
                 ("soil_min_t_c", self.soil_min_t_c),
                 ("soil_precip_ref_mm", self.soil_precip_ref_mm),
                 ("soil_t_span_c", self.soil_t_span_c),
@@ -241,13 +202,6 @@ impl ResourceTable {
         )?;
         let shares = [
             self.patch_lo,
-            self.oil_shelf,
-            self.oil_basin,
-            self.oil_without_photosynthesis,
-            self.radioactive_base,
-            self.radioactive_oxygen_bonus,
-            self.radioactive_gain,
-            self.radioactive_min_orogen,
             self.soil_climate,
             self.soil_alluvial_max,
             self.soil_volcanic,
@@ -262,32 +216,16 @@ impl ResourceTable {
             ));
         }
         let scales = [
-            self.orogen_decay_steps,
             self.soil_precip_ref_mm,
             self.soil_t_span_c,
             self.soil_alluvial_ref_km3y,
             self.soil_flat_span_m,
             self.fresh_runoff_ref_mm,
             self.fresh_flow_ref_km3y,
-            self.radiogenic_ref_tw,
             self.fresh_cold_below_k,
         ];
         if scales.iter().any(|&x| x <= 0.0) {
             return Err(format!("resource scales must be > 0: {scales:?}"));
-        }
-        ordered(
-            "foreland window",
-            &[self.foreland_min_dist, self.foreland_max_dist],
-        )?;
-        ordered(
-            "radiogenic clamp",
-            &[self.radiogenic_min, self.radiogenic_max],
-        )?;
-        if self.shelf_min_m >= 0.0 || self.craton_min_dist < 0.0 || self.rift_max_dist < 0.0 {
-            return Err("shelf_min_m must be < 0, distances >= 0".into());
-        }
-        if !(0.0..=14.0).contains(&self.oil_min_age_gyr) {
-            return Err("oil_min_age_gyr must be in 0..=14 Gyr".into());
         }
         Ok(())
     }
@@ -322,7 +260,7 @@ mod tests {
         assert_eq!(b.alpine_elev_m, 3500.0);
         assert_eq!(b.tropical_rainforest_p_min_mm, 2200.0);
         let r = ResourceTable::parse(RESOURCES_SRC).unwrap();
-        assert_eq!(r.oil_shelf, 0.55);
+        assert_eq!(r.soil_climate, 0.65);
         assert_eq!(r.fresh_cold_below_k, 243.0);
         assert_eq!(biomes(), &b);
         assert_eq!(resources(), &r);
@@ -343,7 +281,7 @@ mod tests {
         );
         assert!(BiomeTable::parse(&inv).unwrap_err().contains("tropical"));
         // an out-of-range share
-        let big = RESOURCES_SRC.replace("\"oil_shelf\": 0.55", "\"oil_shelf\": 9.0");
+        let big = RESOURCES_SRC.replace("\"soil_climate\": 0.65", "\"soil_climate\": 9.0");
         assert!(ResourceTable::parse(&big).is_err());
     }
 }

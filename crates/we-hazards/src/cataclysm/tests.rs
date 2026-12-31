@@ -1574,14 +1574,6 @@ fn exposure_and_transitions() {
             .integrated_hazard
             < e.integrated_hazard
     );
-    let tr = w.node_transitions(99.0, 101.0, 1).unwrap();
-    assert!(tr.iter().any(
-        |t| matches!(t, NodeTransition::CataclysmNodeStarted { node_id, .. } if *node_id == n.id)
-    ));
-    let tr = w.node_transitions(129.0, 131.0, 1).unwrap();
-    assert!(tr.iter().any(
-        |t| matches!(t, NodeTransition::CataclysmNodeEnded { node_id, .. } if *node_id == n.id)
-    ));
 }
 
 /// `Exposure.start` is the local arrival of the node, whatever the window: at its source its own start,

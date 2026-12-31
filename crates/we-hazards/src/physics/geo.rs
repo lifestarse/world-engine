@@ -1,6 +1,6 @@
 //! Sphere geometry helpers (p5 3.1).
 
-use we_core::math::{self, acos, asin, atan2, clamp, cos, sin, sqrt, to_deg, to_rad, PI};
+use we_core::math::{acos, asin, atan2, clamp, cos, sin, sqrt, to_deg, to_rad, PI};
 
 /// Unit vector of a (lat, lon) in degrees: (cos la cos lo, cos la sin lo, sin la).
 pub fn to_xyz(lat: f64, lon: f64) -> [f64; 3] {
@@ -90,17 +90,6 @@ pub fn ring_overlap(r: f64, d: f64, big_r: f64) -> f64 {
         return 0.0;
     }
     acos(clamp((d * d + r * r - big_r * big_r) / (2.0 * d * r), -1.0, 1.0)) / PI
-}
-
-/// Point moved `km` along the meridian (positive north), clamped to +-89.9.
-pub fn meridian_offset(lat: f64, lon: f64, km: f64, radius_km: f64) -> (f64, f64) {
-    let dlat = to_deg(km / radius_km);
-    (clamp(lat + dlat, -89.9, 89.9), lon)
-}
-
-/// Normalise a longitude to [-180, 180).
-pub fn norm_lon(lon: f64) -> f64 {
-    math::wrap_pm180(lon)
 }
 
 #[cfg(test)]

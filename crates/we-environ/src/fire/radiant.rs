@@ -114,11 +114,6 @@ pub fn burn_degree(dose_tdu: f64) -> Option<u8> {
     }
 }
 
-/// Burnt body surface, %: sum of exposed part shares (percent) x 0.5 (one side faces the fire).
-pub fn burn_area_pct(exposed_share_pct: &[f64]) -> f64 {
-    exposed_share_pct.iter().map(|s| s.max(0.0)).sum::<f64>() * 0.5
-}
-
 /// ABA severity 1..4: 1st degree 1; 2nd: < 10 % 2, <= 20 % 3, else 4; 3rd: < 2 % 2, <= 10 % 3, else 4.
 pub fn aba_severity(degree: u8, area_pct: f64) -> u8 {
     match degree {
@@ -178,6 +173,5 @@ mod tests {
         assert_eq!(aba_severity(2, 15.0), 3);
         assert_eq!(aba_severity(3, 1.0), 2);
         assert_eq!(aba_severity(3, 12.0), 4);
-        assert_eq!(burn_area_pct(&[9.0, 18.0]), 13.5);
     }
 }

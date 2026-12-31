@@ -559,12 +559,18 @@ impl PolityOracle for MapPolity {
             let each_km2 = near.first().map_or(f64::INFINITY, |n| n.land_km2);
             let around = |km2: f64| urban + (all - urban).clamp(0.0, km2 / each_km2.max(1e-9));
             let home = CosmicYear(self.home_year);
-            let crafts =
-                self.society
-                    .place_crafts(&self.world()?, &self.spec, home, year, site, around)?;
+            // What the running world brought to the land in the years before.
+            let heard = {
+                let rows = lock(&self.heard);
+                rows.range(..year).fold(0, |m, (_, r)| m | r.crafts.0)
+            };
+            let world = self.world()?;
+            let lore = self
+                .society
+                .place_lore(&world, &self.spec, home, year, site, heard, around)?;
             Ok(SiteYear {
                 tech: c.tech,
-                crafts,
+                lore,
                 seat,
             })
         });
@@ -838,6 +844,11 @@ pub(super) fn cataclysm_world(
     gaps: &mut Vec<String>,
 ) -> Option<we_hazards::cataclysm::CataclysmWorld> {
     let mut planet = model.cataclysm_planet(0.0);
+    // The ice of the home year is that of the history before it (`ages_of`): this clock begins with that year.
+    let since = d.year - model.window.snapshot;
+    for s in &mut planet.ice_swings {
+        s.phase += we_core::math::TAU * (since / s.period_yr).fract();
+    }
     match &d.map {
         Some(map) => {
             let (by_id, off_land) = region_population(&model.planet, map);

@@ -15,10 +15,12 @@ use we_contracts::lump::Sink;
 use we_contracts::scales::{MemorySource, ServiceRank};
 use we_contracts::world_acts::LevyWay;
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
-use we_core::time::{Instant, LocalDay, Span};
+use we_core::time::{Instant, LocalDay, Minute, Span};
 use we_core::units::Money;
 use we_mind::agency::queue::WhereLabel;
 use we_perception::knowledge::{Learn, PersonRef, Provenance, TellerRef, Value};
+use we_society::civ::chronicle::canon_mask::M;
+use we_society::civ::crafts::Lore;
 
 /// Soldiers per unit (w1 test 28, muster.UNIT_SIZE).
 pub const UNIT_SIZE: usize = 10;
@@ -113,6 +115,9 @@ pub struct OutsideYear {
     pub wars: BTreeMap<String, WarTally>,
     /// Fines in thousandths of a person-year of output, scaled to the whole settlement.
     pub fines_milli: BTreeMap<PolityId, i64>,
+    /// Crafts that a settlement has and its land did not know.
+    #[serde(default)]
+    pub crafts: M,
 }
 
 impl OutsideYear {
@@ -432,9 +437,9 @@ pub fn refresh_place(
         }
         Some(Ok(Some(y))) => y,
     };
+    st.sites.get_mut(site)?.set_tech(y.tech);
+    learn(st, site, year, y.lore.as_ref());
     let s = st.sites.get_mut(site)?;
-    s.set_tech(y.tech);
-    s.crafts = y.crafts;
     match y.seat {
         Some(t) => {
             s.urban_share = if t.people == 0 {
@@ -449,6 +454,36 @@ pub fn refresh_place(
         None => s.urban_share = 0.0,
     }
     None
+}
+
+/// \[NEW\] The crafts of a settlement in a year: what its own people kept of those of the last one and what came over the roads
+/// (`Lore::after`). What it has and its land does not know the land hears from it.
+pub(crate) fn learn(st: &mut WorldState, site: SiteId, year: i64, lore: Option<&Lore>) {
+    let was = st.sites.get(site).and_then(|s| s.crafts.as_ref());
+    let held = match (lore, was) {
+        (None, _) => None,
+        (Some(l), None) => Some(l.start()),
+        (Some(l), Some(was)) => {
+            let now = Minute::from_years_ceil(year as f64).map_or(0, |m| m.0);
+            let ids = st.residents(site);
+            let can = |trade: &str| {
+                let whole_h = we_society::civ::crafts::trade_h(trade);
+                let mut minds = ids.iter().filter_map(|p| st.people.get(*p));
+                minds.any(|p| p.mind.knows_trade(trade, whole_h, now))
+            };
+            let row = stream(st.seed, D_LAW).sub("crafts").sub(site).sub(year);
+            Some(l.after(was, can, |n| row.unit(n.index() as u64)))
+        }
+    };
+    if let (Some(h), Some(l)) = (&held, lore) {
+        let new = h.crafts.0 & !l.known;
+        if new != 0 {
+            st.society.outside.entry(year).or_default().crafts.0 |= new;
+        }
+    }
+    if let Some(s) = st.sites.get_mut(site) {
+        s.crafts = held;
+    }
 }
 
 /// \[NEW\] The province of the site in `year`. It is asked for a place without a country too. A refusal keeps what was
@@ -1110,6 +1145,11 @@ pub fn muster_gear(st: &WorldState, site: SiteId, n: usize) -> Option<Vec<Vec<St
         size_tier: None,
         capital: false,
         iron_price: s.society.as_ref().map(|x| x.iron_price),
+        metal: (s.crafts.as_ref()).map(|held| {
+            held.land_metal
+                .clone()
+                .unwrap_or_else(|| "stone".to_string())
+        }),
     };
     let size = u32::try_from(n).unwrap_or(u32::MAX);
     let m = we_society::muster::muster(

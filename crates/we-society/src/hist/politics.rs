@@ -1,6 +1,7 @@
 //! Wars, unions, collapses and secessions, the drift of rule, faith and kinship, and people counts, event counts and validity checks.
 
 use super::*;
+use crate::power::Realm;
 
 impl Hist {
     pub(super) fn biggest(&self, set: impl Iterator<Item = u32>) -> Option<u32> {
@@ -17,10 +18,15 @@ impl Hist {
         let house = self.next_house;
         self.next_house += 1;
         let ev = self.event(kind, Some(p), Some(id), vec![Cause::Target(parent)]);
-        let len = TRUCE_MAX.min(
-            TRUCE_MIN
-                + ((TRUCE_MAX - TRUCE_MIN + 1) as f64 * unit(k, u64::from(id), 6)).floor() as i64,
-        );
+        let len = if self.by_food(p) {
+            power::truce_y()
+        } else {
+            TRUCE_MAX.min(
+                TRUCE_MIN
+                    + ((TRUCE_MAX - TRUCE_MIN + 1) as f64 * unit(k, u64::from(id), 6)).floor()
+                        as i64,
+            )
+        };
         let par = &self.states[parent as usize];
         let st = HState {
             alive: true,
@@ -102,12 +108,7 @@ impl Hist {
         for p in 0..n {
             let o = self.prov[p].owner as usize;
             if self.state_by_food(o as u32) {
-                let to = self.would_follow(g, p as u32);
-                let pr = &mut self.prov[p];
-                pr.coh += power::rules().follows * (to - pr.coh);
-                if self.states[o].cap == p as u32 {
-                    pr.coh = 1.0;
-                }
+                let pr = &self.prov[p];
                 pc[o] += pr.p * pr.hold.armed * pr.coh * power::rules().arms[pr.tk];
                 continue;
             }
@@ -228,9 +229,14 @@ impl Hist {
                         attempts.push((r, a, p, q, t, ev))
                     }
                     _ => {
+                        let foe = st.war_t;
                         self.event(EventKind::Peace, None, Some(a), vec![Cause::Event(ev)]);
-                        self.states[a as usize].war_t = -1;
-                        self.states[a as usize].war_ev = -1;
+                        let by_food = self.state_by_food(a);
+                        let st = &mut self.states[a as usize];
+                        (st.war_t, st.war_ev) = (-1, -1);
+                        if by_food {
+                            (st.tr_with, st.tr_until) = (foe, self.year + power::truce_y());
+                        }
                     }
                 }
             }
@@ -256,9 +262,13 @@ impl Hist {
             } else {
                 left
             };
-            let by_food = self.state_by_food(a);
-            if by_food {
-                self.feed_host(g, a, q);
+            if self.state_by_food(a) {
+                let went = self.season(a, t, q, r, unit(k, u64::from(a), 1));
+                if went.taken {
+                    self.take(a, t, q, war_ev, m);
+                    self.prov[qi].coh = self.would_follow(a, q);
+                }
+                continue;
             }
             for s in [a, t] {
                 if self.state_by_food(s) {
@@ -283,16 +293,18 @@ impl Hist {
             }
             for j in 0..u64::from(steps) {
                 let u = unit(k, u64::from(a), if j == 0 { 1 } else { 16 + j });
-                self.fight(g, a, t, q, power::battle(r, u), 1.0 / f64::from(m));
+                let battle = power::battle(r, u);
+                self.fall(a, q, battle.fell.0);
+                self.fall(t, q, battle.fell.1);
+                if battle.won && self.by_food(q) {
+                    self.carry_off(a, q, 1.0 / f64::from(m));
+                }
                 if u < win {
                     let f = self.prov[qi].front + 1;
                     if f >= m {
                         self.prov[qi].occ = -1;
                         self.prov[qi].front = 0;
                         self.take(a, t, q, war_ev, m);
-                        if self.state_by_food(a) {
-                            self.prov[qi].coh = self.would_follow(g, q);
-                        }
                         break;
                     }
                     self.prov[qi].occ = i64::from(a);
@@ -306,7 +318,7 @@ impl Hist {
             }
         }
         // (b) union
-        self.shelters(g, &army);
+        self.shelters(&army);
         let nbr_states = |h: &Hist, a: u32| -> BTreeSet<u32> {
             h.states[a as usize]
                 .mem
@@ -385,7 +397,7 @@ impl Hist {
                 st.s_s == 0.0 && st.w_s >= W_COLL && unit(k, u64::from(sid), 4) < COLL_P
             };
             let bar = if by_food {
-                power::rules().breaks_up
+                self.prov[st.cap as usize].hold.loses_below()
             } else {
                 COLL_COH
             };
@@ -644,6 +656,23 @@ impl Hist {
                 };
                 self.next_faith += 1;
                 self.event(EventKind::Schism, Some(p as u32), Some(owner), vec![]);
+            }
+        }
+    }
+
+    /// \[NEW\] Who goes to law and takes orders in the speech of the seat teaches it to his children, as far as the land follows
+    /// the seat and its servants reach the villages: a seat that writes no law reaches a quarter of them. What neighbours
+    /// hear of each other is in the tales (`crate::tales`).
+    pub(super) fn speech(&mut self, k: u64) {
+        if self.input.told.is_none() {
+            return;
+        }
+        let old: Vec<u32> = self.prov.iter().map(|p| p.speech).collect();
+        for (p, land) in self.prov.iter_mut().enumerate() {
+            let seat = &self.states[land.owner as usize];
+            let reach = (1 + seat.law.clamp(0, 3)) as f64 / 4.0;
+            if unit(k, p as u64, 2) < COURT_SPEECH * self.input.pace * land.coh * reach {
+                land.speech = old[seat.cap as usize];
             }
         }
     }

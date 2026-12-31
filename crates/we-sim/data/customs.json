@@ -1,0 +1,11 @@
+{
+ "about": "[A] What the people of a settlement hold to, each as a small craft (we-mind lore.rs): steps and the hours beside those who keep it till one step sits; lasts_h: hours that one occasion shows of it (a day, for what is done every day)",
+ "customs": {
+  "guest":   {"steps": 2, "step_h": 3, "lasts_h": 2},
+  "wedding": {"steps": 3, "step_h": 4, "lasts_h": 12},
+  "death":   {"steps": 2, "step_h": 4, "lasts_h": 8},
+  "fast":    {"steps": 1, "step_h": 4, "lasts_h": 1},
+  "prayer":  {"steps": 3, "step_h": 5, "lasts_h": 0.2},
+  "share":   {"steps": 1, "step_h": 4, "lasts_h": 0.1}
+ }
+}

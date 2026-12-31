@@ -84,15 +84,8 @@ pub fn make_resources(g: &Grid, noise: &Noise, inp: &ResourceInputs<'_>) -> [Vec
     let n = g.n;
     let mut res: [Vec<f64>; RESOURCES] = std::array::from_fn(|_| vec![0.0; n]);
     let m = &inp.matter;
-    let tect = m.interior.plate_tectonics;
     let atm = m.atmosphere;
     let k = crate::tables::resources();
-    let rad = clamp(
-        m.interior.radiogenic_tw / k.radiogenic_ref_tw,
-        k.radiogenic_min,
-        k.radiogenic_max,
-    );
-    let o2 = atm.partial(Gas::O2);
     let patch = |p: f64| clamp((p - k.patch_lo) * k.patch_gain, 0.0, 1.0);
     let luck: Vec<[f64; 3]> = g
         .xyz
@@ -105,78 +98,15 @@ pub fn make_resources(g: &Grid, noise: &Noise, inp: &ResourceInputs<'_>) -> [Vec
             ]
         })
         .collect();
-    let ores = crate::ores::lay_down(&Matter { luck: &luck, ..*m }).rich();
-    let dug = [
-        Resource::Iron,
-        Resource::Copper,
-        Resource::Tin,
-        Resource::Gold,
-        Resource::Salt,
-        Resource::Clay,
-        Resource::Coal,
-        Resource::Peat,
-    ];
-    for (r, rich) in dug.into_iter().zip(ores) {
+    for (r, rich) in crate::ores::lay_down(&Matter { luck: &luck, ..*m }).rich() {
         res[r.index()] = rich;
     }
     for i in 0..n {
-        let [pa, pb, pc] = luck[i];
-        let rel = m.relief;
-        let b = if tect { rel.kind[i] } else { Boundary::None };
-        let d = if tect { f64::from(rel.dist[i]) } else { 99.0 };
-        let s = if tect { rel.strength[i] } else { 0.0 };
-        let cont = rel.continental[i];
         let h = m.h[i];
         let sea = m.sea[i];
         let precip = m.precip[i];
-        let volcano = rel.volcano[i];
+        let volcano = m.relief.volcano[i];
         let flow = m.hyd.flow[i];
-        let craton = cont && d >= k.craton_min_dist;
-        let orogen = if b == Boundary::Collision {
-            s * math::exp(-(d / k.orogen_decay_steps) * (d / k.orogen_decay_steps))
-        } else {
-            0.0
-        };
-        let foreland = cont
-            && matches!(b, Boundary::Collision | Boundary::Subduction)
-            && (k.foreland_min_dist..=k.foreland_max_dist).contains(&d);
-        let rift = cont && b == Boundary::Rift && d <= k.rift_max_dist;
-        let shelf = sea && h > k.shelf_min_m && cont;
-        res[Resource::Oil.index()][i] =
-            if atm.life && m.age_gyr > k.oil_min_age_gyr && (shelf || foreland || rift) {
-                clamp(
-                    if shelf { k.oil_shelf } else { k.oil_basin }
-                        * pb
-                        * if atm.photosynthesis {
-                            1.0
-                        } else {
-                            k.oil_without_photosynthesis
-                        },
-                    0.0,
-                    1.0,
-                )
-            } else {
-                0.0
-            };
-        res[Resource::Uranium.index()][i] = if cont && (craton || orogen > k.radioactive_min_orogen)
-        {
-            clamp(
-                (k.radioactive_base
-                    + if o2 > k.radioactive_min_o2_bar {
-                        k.radioactive_oxygen_bonus
-                    } else {
-                        0.0
-                    })
-                    * rad
-                    * pc
-                    * pa
-                    * k.radioactive_gain,
-                0.0,
-                1.0,
-            )
-        } else {
-            0.0
-        };
         let t_c = m.t_c[i];
         let is_lake = m.hyd.lake[i] >= 0;
         res[Resource::FertileSoil.index()][i] =

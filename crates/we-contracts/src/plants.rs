@@ -6,7 +6,7 @@
 //!
 //! The numbers of the given plants and the rules marked so are estimates \[A\] \[unverified\].
 
-use crate::animals::{DEAD, DRIFT, FOODS, GREEN, PLACES, RICH, WATER};
+use crate::animals::{all_lands, DEAD, DRIFT, FOODS, GREEN, PLACES, RICH, WATER};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -46,6 +46,12 @@ pub struct PlantCard {
     /// It feeds guests in its roots that bind nitrogen of the air.
     #[serde(default)]
     pub binds: f64,
+    /// \[NEW\] The part of what goes into its seed that is flower: its show, and the nectar for those who carry its pollen.
+    #[serde(default)]
+    pub nectar: f64,
+    /// \[NEW\] The part of what goes into its roots that it hands on to the fungi that live in them and drink for it.
+    #[serde(default)]
+    pub fungi: f64,
     /// Yearly means it lives in, C, and how wet a land it wants (`wetness`).
     pub t_c: (f64, f64),
     pub wet: (f64, f64),
@@ -58,6 +64,9 @@ pub struct PlantCard {
     pub in_water: bool,
     /// Its part of all that grows on the land (or in the water) of the planet.
     pub takes: f64,
+    /// \[NEW\] The lands it grows on, a bit for each ([`crate::animals::lands_of`]).
+    #[serde(default = "all_lands")]
+    pub lands: u8,
 }
 
 /// The plants of a planet by name.
@@ -67,6 +76,9 @@ pub type Flora = BTreeMap<String, PlantCard>;
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlantStand {
     pub g_m2: f64,
+    /// \[NEW\] How busy the carriers of pollen are there ([`guests`]).
+    #[serde(default)]
+    pub guests: f64,
     pub card: PlantCard,
 }
 
@@ -95,6 +107,29 @@ const STORE_FOUND: f64 = 0.35;
 const DRIFT_KG: f64 = 1.0e-6;
 const DRIFT_EATEN: f64 = 0.54;
 const DRIFT_SPORES: f64 = 0.03;
+/// \[NEW\] \[A\] The part of the nectar that somebody finds before it dries, and of what the root fungi get that comes up as
+/// mushrooms.
+const NECTAR_FOUND: f64 = 0.6;
+const MUSHROOMS: f64 = 0.015;
+/// \[A\] A plant that is this part of what grows round it loses half of its pollen to the wind; what it does with its own; the
+/// height above which no drop of water bears it over, m; the flower that keeps half of its pollen for its guests; and how
+/// far the guests of a land come round.
+const WIND_PART: f64 = 0.03;
+const OWN_POLLEN: f64 = 0.25;
+const SWIMS_M: f64 = 0.03;
+const STICKY: f64 = 0.05;
+const ROUNDS: f64 = 25.0;
+
+/// \[NEW\] The part of the flowers of a plant that come to seed. Its pollen goes with the wind, which finds the common plant and
+/// not the rare one; or with `guests` ([`crate::animals::visits`]), who go from one flower to the next like it however far
+/// it stands, and are paid in `nectar`: what sticks to them does not fly. Where it is wet the lowest have water to swim in.
+pub fn comes_to_seed(nectar: f64, height_m: f64, wet: f64, part: f64, guests: f64) -> f64 {
+    let kept = nectar / (nectar + STICKY);
+    let wind = part / (part + WIND_PART) * (1.0 - kept);
+    let carried = kept * (1.0 - math::exp(-ROUNDS * guests));
+    let swims = wet * SWIMS_M / (SWIMS_M + height_m);
+    1.0 - (1.0 - OWN_POLLEN) * (1.0 - wind) * (1.0 - carried) * (1.0 - swims)
+}
 
 impl PlantCard {
     pub fn is_tree(&self) -> bool {
@@ -108,6 +143,22 @@ impl PlantCard {
     pub fn above(&self) -> f64 {
         let h = self.height_m;
         h * h / (h * h + 4.0)
+    }
+    /// \[NEW\] The parts of its growth that are nectar and show, and the most that ripens of it as seed and fruit.
+    pub fn blooms(&self) -> f64 {
+        self.seed * self.nectar
+    }
+    pub fn ripens(&self) -> f64 {
+        self.seed - self.blooms()
+    }
+    /// \[NEW\] The part of its growth that comes up at its roots as mushrooms.
+    pub fn mushrooms(&self) -> f64 {
+        self.root * self.fungi * MUSHROOMS
+    }
+    /// \[NEW\] The part of its flowers that come to seed where it is this `part` of what grows ([`comes_to_seed`]).
+    pub fn sets(&self, part: f64, guests: f64) -> f64 {
+        let wet = 0.5 * (self.wet.0 + self.wet.1);
+        comes_to_seed(self.nectar, self.height_m, wet, part, guests)
     }
     /// Its seed as a food: soft flesh, else a fat, a fat-free or a protein-rich kernel.
     pub fn fruit(&self) -> Option<Gift> {
@@ -123,7 +174,7 @@ impl PlantCard {
         };
         Some(Gift {
             good,
-            part: self.seed,
+            part: self.ripens(),
             dug: false,
         })
     }
@@ -174,7 +225,7 @@ impl PlantCard {
         let [ground, under, high] = [WATER + 1, WATER + 2, WATER + 3];
         let up = self.above();
         let green = self.leaf * LEAF_FOUND * (1.0 - BITTER_SAVES * self.bitter);
-        let fruit = self.seed * SEED_FOUND;
+        let fruit = self.ripens() * SEED_FOUND + self.blooms() * NECTAR_FOUND;
         let store = self.root * self.keeps * STORE_FOUND;
         (out[GREEN][ground], out[GREEN][high]) = (green * (1.0 - up), green * up);
         (out[RICH][ground], out[RICH][high]) = (fruit * (1.0 - up), fruit * up);
@@ -201,17 +252,21 @@ fn suits(x: f64, (low, high): (f64, f64)) -> f64 {
     (1.0 - (x - low - half).abs() / half.max(1.0e-9)).max(0.0)
 }
 
-/// The kinds that grow on the land (or in the water) of a place where `g_m2` grows in a year, with what grows of each: its part
+/// The kinds of the `lands` the place lies on that grow on its land (or in its water), where `g_m2` grows in a year, with what grows of each: its part
 /// of the planet, as far as the warmth and the water suit it. Together they are what grows there. Where none is at home the
 /// nearest ones hold out: something does grow there.
 pub fn stands(
     plants: &Flora,
+    lands: u8,
     t_c: f64,
     wet: f64,
     g_m2: f64,
     water: bool,
 ) -> BTreeMap<String, PlantStand> {
-    let of = || plants.iter().filter(|(_, c)| c.in_water == water);
+    let of = || {
+        let here = |c: &PlantCard| c.in_water == water && c.lands & lands != 0;
+        plants.iter().filter(move |(_, c)| here(c))
+    };
     let part =
         |c: &PlantCard| c.takes * suits(t_c, c.t_c) * if water { 1.0 } else { suits(wet, c.wet) };
     let far = |c: &PlantCard| {
@@ -233,10 +288,24 @@ pub fn stands(
         .into_iter()
         .filter(|(_, _, x)| *x > 0.0)
         .map(|(n, c, x)| {
-            let g_m2 = g_m2 * x / all;
-            (n.clone(), PlantStand { g_m2, card: *c })
+            let stand = PlantStand {
+                g_m2: g_m2 * x / all,
+                guests: 0.0,
+                card: *c,
+            };
+            (n.clone(), stand)
         })
         .collect()
+}
+
+/// \[NEW\] The part of the flowers of each plant of a place that come to seed there.
+pub fn seeded(flora: &BTreeMap<String, PlantStand>) -> impl Fn(&PlantStand) -> f64 {
+    let on_land = flora.values().filter(|s| !s.card.in_water);
+    let all = math::sum_neumaier(on_land.map(|s| s.g_m2));
+    move |s| {
+        let part = if all > 0.0 { s.g_m2 / all } else { 0.0 };
+        s.card.sets(part.min(1.0), s.guests)
+    }
 }
 
 /// The parts of what grows on the land and in the water of a planet that each food of the animals is, by place. Nothing is
@@ -281,7 +350,7 @@ fn read(text: &str) -> Result<Flora, String> {
             return Err(format!("{name}: a range goes from the lower to the higher"));
         }
         let of_1 = [
-            c.keeps, c.flesh, c.rich, c.bitter, c.fibre, c.binds, c.takes,
+            c.keeps, c.flesh, c.rich, c.bitter, c.fibre, c.binds, c.nectar, c.fungi, c.takes,
         ];
         if !of_1.iter().all(|x| (0.0..=1.0).contains(x)) {
             return Err(format!("{name}: a trait is not from 0 to 1"));
@@ -314,6 +383,18 @@ pub fn given() -> &'static Flora {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::animals::ALL_LANDS;
+
+    /// The wind serves the common plant, guests the rare one that pays them, and a field of such flowers without them stays
+    /// half empty.
+    #[test]
+    fn a_flower_pays_where_its_kind_is_rare() {
+        let sets =
+            |nectar: f64, part: f64, guests: f64| comes_to_seed(nectar, 1.0, 0.5, part, guests);
+        assert!(sets(0.0, 0.3, 0.1) > sets(0.0, 0.01, 0.1));
+        assert!(sets(0.2, 0.01, 0.1) > 1.5 * sets(0.0, 0.01, 0.1));
+        assert!(sets(0.2, 1.0, 0.0) < 0.6 && sets(0.0, 1.0, 0.0) > 0.9);
+    }
 
     /// What a plant gives follows from its body.
     #[test]
@@ -339,7 +420,7 @@ mod tests {
             (-15.0, 0.9, 40.0),
             (45.0, 0.0, 5.0),
         ] {
-            let all: f64 = stands(given(), t, wet, g, false)
+            let all: f64 = stands(given(), ALL_LANDS, t, wet, g, false)
                 .values()
                 .map(|s| s.g_m2)
                 .sum();

@@ -227,9 +227,6 @@ pub struct Memory {
     pub skills: BTreeMap<SkillId, u8>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub knowledge: BTreeMap<TopicId, u8>,
-    /// \[NEW\] p6 8.6: fractional practice progress toward the next level, in thousandths of a level.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub progress: BTreeMap<SkillId, u16>,
 }
 
 impl Memory {

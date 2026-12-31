@@ -87,9 +87,6 @@ impl BurnExposure {
     pub fn severity(&self, area_pct: f64) -> u8 {
         self.degree.map_or(0, |d| aba_severity(d, area_pct))
     }
-    pub fn incapacitated(&self) -> bool {
-        self.fed >= FED_INCAPACITATED
-    }
 }
 
 /// Exposures of many bodies, keyed in order (BTreeMap: deterministic iteration).
@@ -152,7 +149,7 @@ mod tests {
             ev.extend(b.step(&7, 0.0, 3500.0, 60.0));
         }
         assert!(ev.contains(&DoseEvent::FedSensitive) && ev.contains(&DoseEvent::Incapacitated));
-        assert!(b.get(&7).unwrap().incapacitated());
+        assert!(b.get(&7).unwrap().fed >= FED_INCAPACITATED);
         assert!(b.step(&8, f64::NAN, -1.0, 60.0).is_empty());
         assert_eq!(b.bodies.keys().copied().collect::<Vec<_>>(), vec![7, 8]);
         assert_eq!(b.get(&8).unwrap().severity(10.0), 0);

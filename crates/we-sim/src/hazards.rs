@@ -2489,7 +2489,7 @@ impl CataclysmScan {
     fn lethal(&self) -> impl Iterator<Item = &Exposure> {
         self.deadly().filter(|x| !is_strike(x.channel))
     }
-    /// The nodes the roll of the window is about: a sickness kills by its course in the body (`infections`).
+    /// The nodes the roll of the window is about: a sickness kills by its course in the body (`sicknesses`).
     fn rolled(&self) -> impl Iterator<Item = &Exposure> {
         self.lethal()
             .filter(|x| x.channel != HazardChannel::Disease)
@@ -2538,13 +2538,15 @@ pub(crate) fn is_of_cataclysm(cause: &str) -> bool {
 }
 
 /// \[NEW\] Notes what the window that ends at `to` takes of the counted people of the site: the hazard of every
-/// deadly node, strikes and sicknesses included, behind the roof of a home where a roof helps.
+/// deadly node, strikes included, behind the roof of a home where a roof helps. The dead of a sickness are counted by the law of
+/// contagion (`SiteState::struck`).
 fn note_losses(st: &mut WorldState, site: SiteId, scan: &CataclysmScan, to: Instant) {
     let t = years_of(&st.epoch, to);
     let Some(s) = st.sites.get_mut(site) else {
         return;
     };
-    for x in scan.deadly().filter(|x| x.integrated_hazard > 0.0) {
+    let kills = |x: &&Exposure| x.channel != HazardChannel::Disease && x.integrated_hazard > 0.0;
+    for x in scan.deadly().filter(kills) {
         let l = s.losses.entry(x.node.clone()).or_insert(NodeLoss {
             start: x.start.max(0.0),
             toll: 0.0,
@@ -2829,135 +2831,45 @@ fn sign_news(
     out
 }
 
-/// What a sickness of the schedule does to one person, at its instant.
-#[derive(Copy, Clone, Debug, PartialEq)]
-enum Infection {
-    /// He falls ill; `severe`: he belongs to those the node kills.
-    Ill { severe: bool },
-    /// He has no body for the illness: the node kills him.
-    Dies(NodeKind),
-}
-
-/// Days from the infection to the death of somebody without a body \[unverified\].
-const BODILESS_COURSE_DAYS: i64 = 14;
-
-/// \[NEW\] Who falls ill of the sicknesses of the schedule in `(from, to]`, in time order. The value of a Disease node is
-/// the share of the people it reaches (its attack), its death the share it kills. Whom it reaches and when depends on
-/// the node and the person alone (`u < attack`, at the moment the share reached is `u`), so a stretch cut anywhere gives
-/// each the same infection. Of those with a body so many fall ill severely that the deaths of the severe course
-/// (`IllnessSpec::death_severe`) are the deaths of the node; when it kills more than that every case is severe.
-fn infections(
+/// \[NEW\] The instants in `(from, to]` at which a sickness of the schedule reaches a site. The schedule brings the germ and no
+/// more (`illness::bring`): who catches it, who dies of it and when it is over is the law of contagion.
+fn sicknesses(
     st: &mut WorldState,
-    or: &WorldOracles,
     cw: &CataclysmWorld,
     site: SiteId,
     hsite: &hz::Site,
     (from, to): (Instant, Instant),
-) -> (Vec<(Instant, PersonId, Infection)>, Vec<SimEvent>) {
-    let (mut out, mut gaps) = (Vec::new(), Vec::new());
+) -> (Vec<Instant>, Vec<SimEvent>) {
     let Some((lat, lon)) = st.sites.get(site).map(|s| (s.lat, s.lon)) else {
-        return (out, gaps);
+        return (Vec::new(), Vec::new());
     };
     let epoch = st.epoch;
-    // Who has no body dies of an infection from before the window.
-    let back = from.saturating_add(Span::std_days(-(BODILESS_COURSE_DAYS + 1)));
-    let (t0, t1) = (years_of(&epoch, back).max(0.0), years_of(&epoch, to));
+    let (t0, t1) = (years_of(&epoch, from).max(0.0), years_of(&epoch, to));
     if t1 < t0 {
-        return (out, gaps);
+        return (Vec::new(), Vec::new());
     }
-    let nodes = match cw.nodes_at(lat, lon, t0, t1, hsite.query_site()) {
-        Ok(x) => x,
+    match cw.nodes_at(lat, lon, t0, t1, hsite.query_site()) {
+        Ok(nodes) => {
+            let sick = (nodes.iter())
+                .filter(|n| n.channel == HazardChannel::Disease && n.value > 0.0)
+                .filter_map(|n| instant_of(&epoch, n.start))
+                .filter(|t| *t > from && *t <= to);
+            (sick.collect(), Vec::new())
+        }
         Err(e) => {
-            gaps.extend(st.gap("sim.hazards.cataclysm", format!("{site:?}:{e}")));
-            return (out, gaps);
-        }
-    };
-    let within = |t: &Instant| *t > from && *t <= to;
-    for n in nodes
-        .iter()
-        .filter(|n| n.channel == HazardChannel::Disease && n.value > 0.0)
-    {
-        let Some(death_severe) = or
-            .body
-            .illnesses
-            .get(&IllnessId::named(PANDEMIC))
-            .map(|s| s.death_severe)
-            .filter(|d| *d > 0.0)
-        else {
-            gaps.extend(st.gap("sim.hazards.no_illness", PANDEMIC));
-            break;
-        };
-        let s = crate::det::stream(st.seed, crate::det::D_WIDE)
-            .sub("infection")
-            .sub(n.node.as_str());
-        let attack = n.value.clamp(0.0, 1.0 - 1e-12);
-        let deaths_per_ill = (n.death / attack).min(1.0);
-        for pid in st.residents(site) {
-            let u = s.unit(pid);
-            if u >= attack {
-                continue;
-            }
-            let share = we_core::math::ln_1p(-u) / we_core::math::ln_1p(-attack);
-            let Some(t) = instant_of(&epoch, n.start + (n.end - n.start) * share) else {
-                continue;
-            };
-            let Some(p) = st
-                .people
-                .get(pid)
-                .filter(|p| p.core.born <= t && p.core.dies > t)
-            else {
-                continue;
-            };
-            if p.body.is_some() {
-                out.extend(Some(t).filter(within).map(|t| {
-                    (
-                        t,
-                        pid,
-                        Infection::Ill {
-                            severe: s.sub("severe").unit(pid) < deaths_per_ill / death_severe,
-                        },
-                    )
-                }));
-            } else if s.sub("bodiless").unit(pid) < deaths_per_ill {
-                let end = t.saturating_add(Span::std_days(BODILESS_COURSE_DAYS));
-                out.extend(
-                    Some(end)
-                        .filter(|e| within(e) && p.core.dies > *e)
-                        .map(|e| (e, pid, Infection::Dies(n.kind))),
-                );
-            }
+            let gap = st.gap("sim.hazards.cataclysm", format!("{site:?}:{e}"));
+            (Vec::new(), gap.into_iter().collect())
         }
     }
-    out.sort_by_key(|(t, pid, _)| (*t, *pid));
-    (out, gaps)
 }
 
-/// The illness of a pandemic node in the table of the bodies.
+/// The illness of a sickness of the schedule in the table of the bodies.
 const PANDEMIC: &str = "pandemic_fever";
-
-/// One infection happens. `illness::give` brings the body to `t` first, a healthy one at rest.
-fn infect(
-    st: &mut WorldState,
-    or: &WorldOracles,
-    pid: PersonId,
-    what: Infection,
-    t: Instant,
-) -> Vec<(Instant, SimEvent)> {
-    match what {
-        Infection::Ill { severe } => {
-            crate::illness::give(st, or, pid, IllnessId::named(PANDEMIC), Some(severe), t)
-                .into_iter()
-                .map(|e| (t, e))
-                .collect()
-        }
-        Infection::Dies(kind) => apply_deaths_at(st, or, &[(pid, cataclysm_cause(kind), t)]),
-    }
-}
 
 /// Steps the cataclysm consequences of one local day at a site (p5 8.6, s10 6.1) \[NEW\]. The strikes of the schedule
 /// (shaking, wave, ash, blast) are not among them: they are events of the ledger (`draw_day`). A node new at the site is
 /// reported once, as `Hazard { kind: "cataclysm" }`, and told as news; one that acted before the first look is no news.
-/// A sickness gives its illness to those it reaches (`infections`). Each living resident dies
+/// A sickness brings its germ (`sicknesses`). Each living resident dies
 /// with one keyed roll against `1 - exp(-H)` of the integrated hazard of the other nodes over the
 /// day (H times `HOME_SHELTER` for the part of the day he was in an indoor place of the
 /// site, `shelter_over`, on the channels a roof keeps off, `is_roofed`; an unknown place gives no shelter and the gap
@@ -3022,10 +2934,11 @@ pub(crate) fn cataclysm_day(
     if let Some(s) = st.sites.get_mut(site) {
         s.cataclysm_seen = seen;
     }
-    let (ill, gaps) = infections(st, or, cw, site, &hsite, (day_start, at));
+    let (sick, gaps) = sicknesses(st, cw, site, &hsite, (day_start, at));
     out.extend(gaps);
-    for (t, pid, what) in ill {
-        out.extend(infect(st, or, pid, what, t).into_iter().map(|(_, e)| e));
+    for t in sick {
+        let germ = IllnessId::named(PANDEMIC);
+        out.extend(crate::illness::bring(st, or, site, germ, t));
     }
     note_losses(st, site, &scan, at);
     out.extend(day_toll(st, or, site, day, at, lived, &scan, len));
@@ -3101,7 +3014,7 @@ fn day_toll(
 /// so cutting it at a year boundary changes nothing. The windows of a site must follow each other without
 /// overlap, those of `cataclysm_day` included: each brings the hazard of all its time.
 ///
-/// Per year (or part of one) there is one scan of the schedule. The strikes of the window and the infections of its
+/// Per year (or part of one) there is one scan of the schedule. The strikes of the window and the germs of its
 /// sicknesses come first, each at its own instant and by the same events, dice and keys as on days settled one by
 /// one: the strikes go through the ledger of the site. Who is hurt or ill lives his days between them. A node new at
 /// the site is reported and told once, at the instant it arrives there; one that acted before the window is no news.
@@ -3137,7 +3050,7 @@ pub(crate) fn cataclysm_span(
 /// What happens in a window of `cataclysm_span` at an instant of its own.
 enum Happening {
     Strike(hz::HazardEvent),
-    Infection(PersonId, Infection),
+    Sickness,
 }
 
 /// A strike of the planet schedule in a skip: the hurt have lived their days up to it, the others rested.
@@ -3252,21 +3165,21 @@ fn cataclysm_window(
             return out;
         }
     };
-    let (ill, gaps) = infections(st, or, cw, site, &hsite, (from, to));
+    let (sick, gaps) = sicknesses(st, cw, site, &hsite, (from, to));
     out.extend(gaps.into_iter().map(|e| (to, e)));
     let mut happenings: Vec<(Instant, Happening)> = strikes
         .into_iter()
         .map(|(t, ev)| (t, Happening::Strike(ev)))
         .collect();
-    happenings.extend(
-        ill.into_iter()
-            .map(|(t, pid, what)| (t, Happening::Infection(pid, what))),
-    );
+    happenings.extend(sick.into_iter().map(|t| (t, Happening::Sickness)));
     happenings.sort_by_key(|(t, _)| *t);
     for (t, h) in happenings {
         out.extend(match h {
             Happening::Strike(ev) => strike_in_skip(st, or, site, &hsite, &ev, t),
-            Happening::Infection(pid, what) => infect(st, or, pid, what, t),
+            Happening::Sickness => {
+                let rows = crate::illness::bring(st, or, site, IllnessId::named(PANDEMIC), t);
+                rows.into_iter().map(|e| (t, e)).collect()
+            }
         });
     }
     let end = clock.ledger_minute(to);

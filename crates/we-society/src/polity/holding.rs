@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::people;
-use crate::power::{campaign, dares_from, eaten, following, rules, steps, Band, Host, Quarrel};
+use crate::power::{dares_from, feed_year, following, rules, steps, sworn, truce_y, Aim, Realm};
 use std::sync::OnceLock;
 
 /// Days of way between all provinces, as far as an army gets.
@@ -18,6 +18,81 @@ const GIFTS: f64 = 0.1;
 const REPUTE_Y: f64 = 0.05;
 /// \[A\] The armed of a land nobody holds make one of them its lord when they outweigh those who would rise.
 const LORD_FROM: f64 = 0.5;
+
+/// A land of a state is a province of the map. The tier is one for all.
+impl Realm for PolitySim {
+    fn lands(&self, state: u32) -> impl Iterator<Item = u32> + '_ {
+        self.st.states[state as usize].provinces.iter().copied()
+    }
+
+    fn seat(&self, state: u32) -> u32 {
+        self.geo.sites[self.st.states[state as usize].capital as usize].prov
+    }
+
+    fn hold(&self, land: u32) -> &Hold {
+        &self.st.holds[land as usize]
+    }
+
+    fn hold_mut(&mut self, land: u32) -> &mut Hold {
+        &mut self.st.holds[land as usize]
+    }
+
+    fn heads(&self, land: u32) -> f64 {
+        self.province_people(land as usize)
+    }
+
+    fn tier(&self, _: u32) -> usize {
+        self.tier_now().index()
+    }
+
+    fn days(&self, from: u32, to: u32) -> f64 {
+        self.ways()[to as usize][from as usize]
+    }
+
+    fn follows(&self, land: u32) -> f64 {
+        self.st.follow[land as usize]
+    }
+
+    fn set_follows(&mut self, land: u32, part: f64) {
+        self.st.follow[land as usize] = part;
+    }
+
+    fn same_faith(&self, state: u32, land: u32) -> bool {
+        self.geo.provs[land as usize].faith == self.st.states[state as usize].faith
+    }
+
+    fn dares(&self, state: u32) -> f64 {
+        let fig = self.st.states[state as usize].ruler.fig;
+        dares_from(unit(self.key(("card", fig)), 0, 7))
+    }
+
+    fn wants_back(&self, state: u32, land: u32) -> bool {
+        self.st.lost_by[land as usize].is_some_and(|(who, when)| {
+            who == state && (self.st.year - when) as f64 <= rules().grudge_y
+        })
+    }
+
+    fn larder(&self, state: u32, _: u32) -> f64 {
+        self.st.states[state as usize].food
+    }
+
+    fn bury(&mut self, state: u32, _: u32, dead: f64) {
+        let p = self.st.states[state as usize].p;
+        if p > 0.0 {
+            self.scale_people(state, (1.0 - dead / p).max(0.5));
+        }
+    }
+
+    fn starve(&mut self, state: u32, land: u32, part: f64) -> f64 {
+        let main = self.geo.provs[land as usize].main as usize;
+        let gone = self.st.t[main] * part;
+        self.st.t[main] -= gone;
+        let x = &mut self.st.states[state as usize];
+        let dead = gone * math::exp(x.a);
+        x.p = (x.p - dead).max(0.0);
+        dead
+    }
+}
 
 impl PolitySim {
     /// Whether the states live by this law now: an age of machines has its tables.
@@ -56,29 +131,9 @@ impl PolitySim {
         lost.is_some_and(|(_, when)| (self.st.year - when) as f64 <= rules().grudge_y)
     }
 
-    pub(super) fn seat(&self, id: u32) -> u32 {
-        self.geo.sites[self.st.states[id as usize].capital as usize].prov
-    }
-
-    /// Those of the armed of a state that follow it to a province.
-    pub(super) fn host(&self, id: u32, q: u32) -> Host {
-        let way = &self.ways()[q as usize];
-        let tier = self.tier_now().index();
-        Host::gather(self.st.states[id as usize].provinces.iter().map(|p| {
-            let i = *p as usize;
-            Band {
-                armed: self.st.holds[i].armed * self.province_people(i),
-                follows: self.st.follow[i],
-                tier,
-                days: way[i],
-                home: *p == q,
-            }
-        }))
-    }
-
     /// What stands in a province against somebody who comes: its state behind its walls, with its overlord and its allies.
     fn stands(&self, id: u32, q: u32, against: u32) -> f64 {
-        let own = self.host(id, q).force * rules().walls;
+        let own = self.behind_walls(id, q);
         let lord = self.st.states[id as usize].overlord;
         let friends = self.st.treaties.iter().filter_map(|t| {
             (t.kind == TreatyKind::Alliance)
@@ -92,24 +147,6 @@ impl PolitySim {
             .map(|f| self.host(f, q).force)
             .sum();
         own + help
-    }
-
-    /// People of another faith follow less.
-    pub(super) fn of_faith(&self, id: u32, p: u32) -> f64 {
-        if self.geo.provs[p as usize].faith == self.st.states[id as usize].faith {
-            1.0
-        } else {
-            crate::hist::par::FAITH_PEN
-        }
-    }
-
-    /// Needs in the barns that follow a state.
-    fn barns(&self, id: u32) -> f64 {
-        let of = |p: &u32| {
-            let i = *p as usize;
-            self.st.holds[i].store * self.province_people(i) * self.st.follow[i]
-        };
-        self.st.states[id as usize].provinces.iter().map(of).sum()
     }
 
     /// The numbers a state is known by, out of its lands: its armed, what lies at its seat, and the part of its people among
@@ -137,60 +174,33 @@ impl PolitySim {
         }
     }
 
-    /// The year of the armed and the barns of a state whose heads win so many times their need. Returns what the dues took of a
-    /// head and the part of the people the robbers left. What the obeying lands send goes to the seat, and what a vassal has
-    /// left to its overlord.
-    pub(super) fn held_year(&mut self, id: u32, won: f64) -> (f64, f64) {
-        let seat = self.seat(id);
-        let tier = self.tier_now().index();
-        let pace = people::pace(self.cfg.maturity_y);
-        let mut lands = self.st.states[id as usize].provinces.clone();
-        lands.sort_by_key(|p| (*p == seat, *p));
+    /// The year of the armed and the barns of a state whose heads win `usual` times their need in a common year, and so many
+    /// times that in this one. Returns what the dues took of a head, the part of the people the robbers left, and what a head
+    /// is left with in a common year.
+    pub(super) fn held_year(&mut self, id: u32, usual: f64, harvest: f64) -> (f64, f64, f64) {
+        let won = usual * harvest;
         let lord = self.st.states[id as usize].overlord;
         let lord = lord.filter(|o| self.st.states[*o as usize].alive);
-        let (mut all, mut dues, mut spared, mut sent, mut taken) = (0.0, 0.0, 0.0, 0.0, 0.0);
-        for p in lands {
+        let here = |s: &PolitySim, p: u32| {
+            let i = p as usize;
+            let order = s.st.holds[i].order();
+            (won * s.st.yields[i] * order, usual * order)
+        };
+        let pace = people::pace(self.cfg.maturity_y);
+        let (lands, came) = self.year_of_dues(id, lord, pace, here);
+        let (mut all, mut dues, mut spared, mut taken, mut left) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for (p, y, common) in lands {
             let i = p as usize;
             let people = self.province_people(i);
-            let heads = people.max(1.0);
-            let same = self.of_faith(id, p);
-            let host = self.host(id, p);
-            let help = host.others() / rules().arms[tier] / heads;
-            let to = if p == seat {
-                self.st.follow[i] = 1.0;
-                lord.map(|o| (self.host(o, p), self.seat(o)))
-                    .map(|(h, to)| {
-                        (
-                            following(h.force / (host.force * rules().walls).max(1e-9)),
-                            to,
-                        )
-                    })
-            } else {
-                let f = &mut self.st.follow[i];
-                *f += rules().follows * (host.followed() * same - *f);
-                Some((*f, seat))
-            };
-            let tribute = if p == seat { sent / heads } else { 0.0 };
-            let obeys = to.map_or(0.0, |x| x.0);
-            let here = won * self.st.yields[i] * self.st.holds[i].order();
-            let y = self.st.holds[i].live(here, help, tribute, obeys, pace);
-            if let Some((_, to)) = to {
-                let there = y.sent * people * (1.0 - eaten(tier, self.ways()[to as usize][i]));
-                if p == seat {
-                    let theirs = self.province_people(to as usize).max(1.0);
-                    self.st.holds[to as usize].store += there / theirs;
-                } else {
-                    sent += there;
-                }
-            }
             all += people;
             taken += self.st.holds[i].dues * people;
             // What the robbers spoiled was won by nobody.
             dues += people * (won * self.st.yields[i] - y.fed);
             spared += people * y.spared;
+            left += people * common;
         }
         if !(all > 0.0) {
-            return (0.0, 1.0);
+            return (0.0, 1.0, usual);
         }
         let output = self.tech().output;
         let s = &mut self.st.states[id as usize];
@@ -199,69 +209,60 @@ impl PolitySim {
         } else {
             0.0
         };
-        s.last_tax = sent * output;
-        (dues / all, spared / all)
+        s.last_tax = came * output;
+        (dues / all, spared / all, left / all)
+    }
+
+    /// What is said of a state when it begins, by how its lands live: what a common year leaves a head after the dues, what
+    /// the holders take of it, and what the people think of whoever comes to rule them. A part of a state has its share of
+    /// the food of the whole; other lands have what such a year leaves over.
+    pub(super) fn count_in(&mut self, id: u32, food: Option<f64>) {
+        let s = &self.st.states[id as usize];
+        let usual = people::fed_on(s.p, s.k, self.most(&s.provinces), 1.0);
+        let (mut all, mut taken, mut order) = (0.0, 0.0, 0.0);
+        for p in &s.provinces {
+            let i = *p as usize;
+            let (people, h) = (self.province_people(i), &self.st.holds[i]);
+            all += people;
+            taken += people * h.dues;
+            order += people * h.order();
+        }
+        if !(all > 0.0) {
+            return;
+        }
+        let ate = (usual * order / all - taken / all).max(0.0);
+        let thinks = self.worth_of(id, ate);
+        let s = &mut self.st.states[id as usize];
+        s.tax = clamp01(taken / all / usual.max(1e-9));
+        s.legitimacy = thinks;
+        s.food = food.unwrap_or_else(|| feed_year(0.0, ate, ate).0);
     }
 
     /// What the people think of their ruler follows what they ate, how safe they were and how long his house has ruled.
-    pub(super) fn repute(&mut self, id: u32, fed: f64) {
-        let year = self.st.year;
-        let safe = self.st.states[id as usize].provinces.iter();
+    fn worth_of(&self, id: u32, fed: f64) -> f64 {
+        let s = &self.st.states[id as usize];
+        let safe = s.provinces.iter();
         let safe: Vec<f64> = safe.map(|p| self.st.holds[*p as usize].order()).collect();
         let safe = safe.iter().sum::<f64>() / safe.len().max(1) as f64;
-        let s = &mut self.st.states[id as usize];
-        let long = ((year - s.ruler.since) as f64 / 30.0).clamp(0.0, 1.0);
+        let long = ((self.st.year - s.ruler.since) as f64 / 30.0).clamp(0.0, 1.0);
         let ate = clamp01((fed - 0.9) / (people::even_fed() - 0.9));
-        let worth = 0.5 * ate + 0.3 * safe + 0.2 * long;
+        0.5 * ate + 0.3 * safe + 0.2 * long
+    }
+
+    pub(super) fn repute(&mut self, id: u32, fed: f64) {
+        let worth = self.worth_of(id, fed);
+        let s = &mut self.st.states[id as usize];
         s.legitimacy = clamp01(s.legitimacy + REPUTE_Y * (worth - s.legitimacy));
     }
 
-    /// Lands a state could go to war for against another, with the worth of each and the ratio of forces there: the best one.
-    /// `near`: how the war has gone so far moves the ratio.
-    fn best_aim(&self, a: u32, b: u32, gone: f64) -> Option<(u32, f64, f64)> {
-        let st = &self.st.states[a as usize];
-        let tier = self.tier_now().index();
-        let lack = self.st.holds[self.seat(a) as usize].unpaid;
-        let dares = dares_from(unit(self.key(("card", st.ruler.fig)), 0, 7));
-        let barns = self.barns(a);
-        let mut best: Option<(u32, f64, f64)> = None;
-        for q in &self.st.states[b as usize].provinces {
-            let mine = |x: &(u32, f64)| self.st.own[x.0 as usize] == Some(a);
-            if !self.geo.padj[*q as usize].iter().any(mine) {
-                continue;
-            }
-            let host = self.host(a, *q);
-            let ratio = host.force / self.stands(b, *q, a).max(1e-9) * math::exp(gone);
-            if ratio < dares || barns < campaign(tier, host.heads, host.days) {
-                continue;
-            }
-            let i = *q as usize;
-            let (hold, people) = (&self.st.holds[i], self.province_people(i));
-            let own = hold.armed * people * rules().arms[tier] * rules().walls;
-            let follows = following(host.force / own.max(1e-9));
-            let lost = self.st.lost_by[i];
-            let worth = Quarrel {
-                ratio,
-                dues: if follows < rules().breaks_off {
-                    0.0
-                } else {
-                    hold.dues * people * follows
-                },
-                loot: hold.store * people,
-                host: host.heads,
-                tier,
-                days: host.days,
-                lack,
-                grudge: lost.is_some_and(|(who, when)| {
-                    who == a && (self.st.year - when) as f64 <= rules().grudge_y
-                }),
-            }
-            .worth();
-            if worth > 0.0 && best.is_none_or(|x| worth > x.1) {
-                best = Some((*q, worth, ratio));
-            }
-        }
-        best
+    /// The best land a state could go to war for against some others, and whose it is. `gone`: how the war has gone so far.
+    fn aim_at(&self, a: u32, foes: &[u32], gone: f64) -> Option<(u32, Aim)> {
+        let lands = foes.iter().flat_map(|b| self.lands(*b));
+        let mine = |x: &(u32, f64)| self.st.own[x.0 as usize] == Some(a);
+        let over = lands.filter(|q| self.geo.padj[*q as usize].iter().any(mine));
+        let owner = |s: &PolitySim, q: u32| s.st.own[q as usize].unwrap_or(a);
+        let aim = self.best_aim(a, over, |s, q| s.stands(owner(s, q), q, a), gone)?;
+        Some((owner(self, aim.land), aim))
     }
 
     /// Who goes to war, who swears an alliance out of a common fear, and who trades out of want: each for its cause.
@@ -271,7 +272,7 @@ impl PolitySim {
         // Fear: a neighbour of both could take the seat of each.
         let feared = |s: &PolitySim, of: u32| -> Vec<u32> {
             let seat = s.seat(of);
-            let own = s.host(of, seat).force * rules().walls;
+            let own = s.behind_walls(of, seat);
             let near = s.neighbours(of).into_iter();
             near.filter(|c| !s.related(of, *c) && s.host(*c, seat).force >= own)
                 .collect()
@@ -285,7 +286,7 @@ impl PolitySim {
                 {
                     continue;
                 }
-                let until = Some(y + (1.0 / rules().hires) as i64);
+                let until = Some(y + truce_y());
                 let (kind, a, b) = (TreatyKind::Alliance, id, o);
                 self.st.treaties.push(Treaty {
                     kind,
@@ -315,7 +316,7 @@ impl PolitySim {
                 && !self.at_war(id, o)
                 && !self.has_treaty(id, o, TreatyKind::Trade)
             {
-                let until = Some(y + (1.0 / rules().hires) as i64);
+                let until = Some(y + truce_y());
                 let (kind, a, b) = (TreatyKind::Trade, id.min(o), id.max(o));
                 self.st.treaties.push(Treaty {
                     kind,
@@ -339,39 +340,13 @@ impl PolitySim {
         if self.wars_of(id) > 0 {
             return;
         }
-        let mut best: Option<(u32, f64)> = None;
-        for o in nb.into_iter().filter(|o| self.can_war(id, *o)) {
-            if let Some((_, worth, _)) = self.best_aim(id, o, 0.0) {
-                if best.is_none_or(|b| worth > b.1) {
-                    best = Some((o, worth));
-                }
-            }
-        }
-        if let Some((o, _)) = best {
+        let foes: Vec<u32> = nb.into_iter().filter(|o| self.can_war(id, *o)).collect();
+        if let Some((o, _)) = self.aim_at(id, &foes, 0.0) {
             self.declare(id, o, false);
         }
     }
 
-    /// Part of those who followed a state to a place fall there. The dead are dead people too.
-    fn fall(&mut self, id: u32, q: u32, part: f64) {
-        let mut dead = 0.0;
-        for p in self.st.states[id as usize].provinces.clone() {
-            let i = p as usize;
-            if !(self.ways()[q as usize][i] < 0.5 * rules().season_d) {
-                continue;
-            }
-            let part = part * self.st.follow[i];
-            dead += self.st.holds[i].armed * self.province_people(i) * part;
-            self.st.holds[i].lose(part);
-        }
-        let p = self.st.states[id as usize].p;
-        if p > 0.0 {
-            self.scale_people(id, (1.0 - dead / p).max(0.5));
-        }
-    }
-
-    /// A season of a war: the host eats out of its barns, there is a battle, and who won it sits before the walls as long as
-    /// his bread lasts longer than that inside.
+    /// A season of a war between two states, and the peace where it is worth nothing any more.
     pub(super) fn campaign_year(&mut self, w: &War, ky: u64) {
         let (a, b) = (w.a, w.b);
         let ew = e_war(a, b);
@@ -380,7 +355,7 @@ impl PolitySim {
                 .iter()
                 .position(|x| (x.a, x.b, x.start) == (a, b, w.start))
         };
-        let Some((q, _, ratio)) = self.best_aim(a, b, w.score) else {
+        let Some((_, aim)) = self.aim_at(a, &[b], w.score) else {
             if let Some(i) = at(self) {
                 self.st.wars.remove(i);
             }
@@ -400,58 +375,30 @@ impl PolitySim {
             }
             return;
         };
-        let tier = self.tier_now().index();
-        let host = self.host(a, q);
-        let season = campaign(tier, host.heads, host.days);
-        let part = season / self.barns(a).max(1e-9);
-        for p in &self.st.states[a as usize].provinces {
-            let i = *p as usize;
-            self.st.holds[i].store *= 1.0 - (part * self.st.follow[i]).min(1.0);
-        }
-        let fight = crate::power::battle(ratio, unit(ky, ew, ch::SCORE));
-        self.fall(a, q, fight.fell.0);
-        self.fall(b, q, fight.fell.1);
+        let q = aim.land;
+        let went = self.season(a, b, q, aim.ratio, unit(ky, ew, ch::SCORE));
         if let Some(i) = at(self) {
             // The field goes to the one who won, and is half forgotten in a year.
             let s = &mut self.st.wars[i].score;
-            *s = 0.5 * *s + if fight.won { 0.1 } else { -0.1 };
+            *s = 0.5 * *s + if went.battle.won { 0.1 } else { -0.1 };
         }
-        if !fight.won {
+        let Some((months, dead)) = went.siege else {
             return;
-        }
-        let main = self.geo.provs[q as usize].main;
-        let inside = self.st.states[b as usize].food.max(0.0);
-        let bread = 12.0 * self.barns(a) / (season * 365.0 / rules().season_d).max(1e-9);
-        let months = inside.min(bread).min(11.0).ceil().max(1.0);
-        // Who is shut in starves by the month.
-        let starved = people::births_deaths(1.0 - 1.0 / 12.0 * months).1 / 12.0 * months;
-        let dead = self.st.t[main as usize] * starved.clamp(0.0, 0.25);
-        self.st.t[main as usize] -= dead;
-        let x = &mut self.st.states[b as usize];
-        x.p = (x.p - dead * math::exp(x.a)).max(0.0);
-        let causes = vec![PCause::Value(months), PCause::Value(dead)];
+        };
         self.event(
             PKind::Siege,
             Scope::Place,
             Some(a),
             Some(b),
             Some(q),
-            Some(main),
-            causes,
+            Some(self.geo.provs[q as usize].main),
+            vec![PCause::Value(months), PCause::Value(dead)],
         );
-        if bread < inside {
-            return;
-        }
-        // What lies in the barns goes home with the victor.
-        let i = q as usize;
-        let seat = self.seat(a) as usize;
-        let loot = self.st.holds[i].store * self.province_people(i);
-        self.st.holds[i].store = 0.0;
-        let home = loot * (1.0 - eaten(tier, self.ways()[seat][i]));
-        self.st.holds[seat].store += home / self.province_people(seat).max(1.0);
-        self.take(a, b, q);
-        if self.st.states[a as usize].provinces.contains(&q) {
-            self.st.follow[i] = self.host(a, q).followed() * self.of_faith(a, q);
+        if went.taken {
+            self.take(a, b, q);
+            if self.st.states[a as usize].provinces.contains(&q) {
+                self.st.follow[q as usize] = self.would_follow(a, q);
+            }
         }
     }
 
@@ -470,7 +417,7 @@ impl PolitySim {
             return;
         }
         let seat = self.seat(under);
-        let own = self.host(under, seat).force * rules().walls;
+        let own = self.behind_walls(under, seat);
         if following(self.host(lord, seat).force / own.max(1e-9)) < rules().breaks_up {
             return;
         }
@@ -496,10 +443,8 @@ impl PolitySim {
             let unpaid = self.st.holds[seat as usize].unpaid;
             let bar = if broken.contains(&id) {
                 f64::INFINITY
-            } else if unpaid >= rules().unpaid_ends {
-                rules().breaks_up
             } else {
-                rules().breaks_off
+                self.st.holds[seat as usize].loses_below()
             };
             let away = |p: &u32| *p != seat && self.st.follow[*p as usize] < bar;
             let provinces = &self.st.states[id as usize].provinces;
@@ -536,36 +481,19 @@ impl PolitySim {
         }
         for id in self.alive() {
             let seat = self.seat(id);
-            let own = self.host(id, seat).force * rules().walls;
             match self.st.states[id as usize].overlord {
                 Some(o) if self.st.states[o as usize].alive => {
+                    let own = self.behind_walls(id, seat);
                     if following(self.host(o, seat).force / own.max(1e-9)) < rules().breaks_off {
                         self.st.states[id as usize].overlord = None;
                     }
                 }
                 Some(_) => self.st.states[id as usize].overlord = None,
                 None => {
-                    // Fear: a third could take the seat for certain, and one neighbour is strong enough to hold it with him.
-                    let near = self.neighbours(id);
-                    let come: Vec<(u32, f64)> = near
-                        .into_iter()
-                        .map(|o| (o, self.host(o, seat).force))
-                        .collect();
-                    let foe = come
-                        .iter()
-                        .copied()
-                        .max_by(|x, y| x.1.total_cmp(&y.1).then(y.0.cmp(&x.0)));
-                    let Some((c, foe)) = foe.filter(|x| x.1 >= 2.0 * own) else {
-                        continue;
-                    };
-                    let friend = come
-                        .iter()
-                        .filter(|x| x.0 != c && !self.at_war(id, x.0) && own + x.1 >= foe);
-                    if let Some((b, _)) = friend
-                        .copied()
-                        .max_by(|x, y| x.1.total_cmp(&y.1).then(y.0.cmp(&x.0)))
-                    {
-                        self.swear(id, b, vec![PCause::Value(foe / own.max(1e-9))]);
+                    let near = self.neighbours(id).into_iter();
+                    let friend = |s: &PolitySim, o: u32| !s.at_war(id, o);
+                    if let Some(x) = self.shelter(id, near, friend) {
+                        self.swear(id, x.under, vec![PCause::Value(x.fear)]);
                     }
                 }
             }
@@ -577,7 +505,6 @@ impl PolitySim {
     /// would follow takes it.
     fn lordless(&mut self) {
         let pace = people::pace(self.cfg.maturity_y);
-        let tier = self.tier_now().index();
         for p in 0..self.geo.provs.len() as u32 {
             let i = p as usize;
             let people = self.province_people(i);
@@ -597,9 +524,7 @@ impl PolitySim {
                 .iter()
                 .filter_map(|(q, _)| self.st.own[*q as usize]);
             let near: BTreeSet<u32> = near.filter(|o| self.st.states[*o as usize].alive).collect();
-            let own = hold.armed * people * rules().arms[tier] * rules().walls;
-            let pull =
-                |o: u32| following(self.host(o, p).force / own.max(1e-9)) * self.of_faith(o, p);
+            let pull = |o: u32| self.would_heed(&self.host(o, p), p) * self.of_faith(o, p);
             let lord = near.into_iter().map(|o| (o, pull(o)));
             let lord = lord.max_by(|x, y| x.1.total_cmp(&y.1).then(y.0.cmp(&x.0)));
             if let Some((o, f)) = lord.filter(|x| x.1 >= rules().breaks_up) {
@@ -635,15 +560,10 @@ impl PolitySim {
         }
     }
 
-    /// The following of a new ruler. Where nobody of the house can lead them they fall away, and every other grown child has
-    /// followers of his own; those whose lands follow the seat little go off with them where the seat has no servants yet.
+    /// The following of a new ruler (`power::sworn`): those whose lands follow the seat little go off with the other grown
+    /// children where the seat has no servants yet.
     pub(super) fn sworn_anew(&mut self, id: u32, others: usize, nobody: bool) {
-        let split = if nobody {
-            1.0
-        } else {
-            others as f64 / (others + 1) as f64
-        };
-        let left = 1.0 - split * (1.0 - rules().new_lord);
+        let left = sworn(others, nobody);
         let seat = self.seat(id);
         let lands = self.st.states[id as usize].provinces.clone();
         for p in lands.iter().filter(|p| **p != seat) {

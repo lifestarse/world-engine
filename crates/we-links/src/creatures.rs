@@ -125,7 +125,7 @@ pub fn body_of(
     we_body::animals::AnimalBody,
 )> {
     use we_body::animals::{animal_individual, species_of, HUMAN_ANCHOR_KG};
-    let sp = species_of(seed, species, card);
+    let sp = species_of(species, card);
     let body = animal_individual(&sp, seed, num, age_y.max(0.0), HUMAN_ANCHOR_KG).ok()?;
     Some((sp, body))
 }

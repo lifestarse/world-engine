@@ -410,7 +410,42 @@ pub(crate) fn far_years(
     out
 }
 
-/// THE one call that gives a person an illness from outside the daily contacts (the pandemic of the cataclysms). His body
+/// \[NEW\] A germ comes to a site and its country with its first carrier: a stranger who falls ill there, one of the followed
+/// people or of the nameless, each as likely as another. All that follows is the law of contagion.
+pub(crate) fn bring(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    site: SiteId,
+    id: IllnessId,
+    at: Instant,
+) -> Vec<SimEvent> {
+    let residents = st.residents(site);
+    // Where nobody has counted the people there are the followed ones.
+    let mut people = residents.len() as f64;
+    if let Some(crowd) = crowd_of(st, or, site, at, None) {
+        land_lives(st, or, site, &crowd, at);
+        people = people.max(crowd.people);
+    }
+    let u = stream(st.seed, D_ILL)
+        .sub(site)
+        .sub("brought")
+        .sub(id)
+        .unit(at.minute().0);
+    let Some(s) = st.sites.get_mut(site) else {
+        return Vec::new();
+    };
+    s.sick.land.entry(id).or_default().ill += 1.0;
+    match residents.get((u * people) as usize) {
+        Some(pid) => give(st, or, *pid, id, None, at),
+        None if people < 1.0 => Vec::new(),
+        None => {
+            s.sick.held.entry(id).or_default().ill += 1.0;
+            Vec::new()
+        }
+    }
+}
+
+/// THE one call that gives a person an illness from outside the daily contacts (a germ brought to the place). His body
 /// is brought to `at` first, so that the course starts there. No row when he is dead, has it, or is wholly safe from it.
 pub fn give(
     st: &mut WorldState,

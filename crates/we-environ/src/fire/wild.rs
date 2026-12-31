@@ -2,19 +2,15 @@
 //! rain, sources, extinguishing, heat and light at a point, smoke plumes.
 
 use super::fuel::{ignition_probability, ros_m_s, wood_ncv_dry_j_kg, Fuel, IgnitionTool, RAIN_FINE_MOISTURE};
-use super::radiant::source_effect;
 use super::smoke::Plume;
 use super::sources::FireSource;
 use super::{FireCellId, FireEvent, FireEventKind, FireTarget, SourceId, DOMAIN_IGNITE};
-use crate::consts::{Tile, CELL_M, GRID};
 use crate::error::{nonneg, positive, EnvResult, EnvironError};
-use crate::water::pk;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use we_contracts::env::{HeatSource, PlacePhysics};
+use we_contracts::env::PlacePhysics;
 use we_core::math;
 use we_core::rng::{F64Bits, Stream};
-use we_planet::Biome;
 
 /// Burn state of a cell, monotone Unburnt -> Burning -> Burnt (s09 I9). A burning cell put out (rain above its
 /// moisture of extinction, extinguish) becomes Burnt: its fine fuel is charred and it cannot rekindle. The Python
@@ -297,29 +293,6 @@ impl WildFire {
         self.cells.iter().filter(|(_, c)| c.state == CellFireState::Burning).map(|(k, _)| *k).collect()
     }
 
-    /// Heat sources a body at xy sees: burning cells (distance to the centre, at least half the cell side) and
-    /// lit placed sources, in id order.
-    pub fn effects_at(&self, xy: (f64, f64), wind_ms: f64, bsa_m2: f64) -> EnvResult<Vec<HeatSource>> {
-        let mut out = Vec::new();
-        for c in self.cells.values() {
-            if c.state != CellFireState::Burning {
-                continue;
-            }
-            let Some(p) = c.xy else { continue };
-            let d = math::hypot(p.0 - xy.0, p.1 - xy.1).max(math::sqrt(c.area_m2) / 2.0);
-            out.push(source_effect(pk("wildfire"), WildFire::cell_power_w(c, wind_ms), d, bsa_m2)?);
-        }
-        for s in self.sources.values() {
-            if !s.lit {
-                continue;
-            }
-            let Some(p) = s.xy else { continue };
-            let d = math::hypot(p.0 - xy.0, p.1 - xy.1);
-            out.push(source_effect(pk(s.kind.key()), s.power_w()?, d, bsa_m2)?);
-        }
-        Ok(out)
-    }
-
     /// Smoke plumes of burning cells and lit sources with positions; the flames stand in the place's air.
     pub fn plumes(&self, wind_ms: f64, air: &PlacePhysics, air_c: f64) -> Vec<Plume> {
         let mut out = Vec::new();
@@ -337,47 +310,6 @@ impl WildFire {
         out
     }
 
-    /// \[NEW\] Fire cells of a 41 x 41 tile grid (s09 8): open and yard tiles burn as grass, or as timber under
-    /// forest biomes (sheltered) and litter in taiga; brush in shrubland and savanna; streets, houses and water
-    /// carry no wildland fuel. Cell id = y * 41 + x; eight-neighbour links; centres at (x + 0.5, y + 0.5) CELL_M.
-    pub fn from_grid(tiles: &[Vec<Tile>], biomes: &[Vec<Biome>], moisture_pct: f64) -> EnvResult<WildFire> {
-        let mut f = WildFire::new();
-        let n = tiles.len().min(GRID);
-        for (y, row) in tiles.iter().enumerate().take(n) {
-            for (x, t) in row.iter().enumerate().take(GRID) {
-                let biome = biomes.get(y).and_then(|r| r.get(x)).copied();
-                let (fuel, sheltered) = match t {
-                    Tile::Open | Tile::Yard => match biome {
-                        Some(Biome::Taiga) => (Some(Fuel::Litter), true),
-                        Some(Biome::TemperateForest | Biome::TemperateRainforest | Biome::TropicalSeasonalForest | Biome::TropicalRainforest) => (Some(Fuel::Timber), true),
-                        Some(Biome::Shrubland | Biome::Savanna) => (Some(Fuel::Brush), false),
-                        Some(Biome::Desert | Biome::Barren | Biome::IceSheet | Biome::SeaIce | Biome::Ocean | Biome::Lake) => (None, false),
-                        _ => (Some(Fuel::Grass), false),
-                    },
-                    _ => (None, false),
-                };
-                let mut c = FireCell::new(fuel, moisture_pct, CELL_M * CELL_M);
-                c.sheltered = sheltered;
-                c.xy = Some(((x as f64 + 0.5) * CELL_M, (y as f64 + 0.5) * CELL_M));
-                f.add_cell(FireCellId((y * GRID + x) as u32), c)?;
-            }
-        }
-        let ids: Vec<(FireCellId, usize, usize)> = f.cells.keys().map(|k| (*k, k.0 as usize % GRID, k.0 as usize / GRID)).collect();
-        for (id, x, y) in ids {
-            for (dx, dy) in [(1i64, 0i64), (0, 1), (1, 1), (-1, 1)] {
-                let (nx, ny) = (x as i64 + dx, y as i64 + dy);
-                if nx < 0 || ny < 0 || nx as usize >= GRID {
-                    continue;
-                }
-                let nid = FireCellId((ny as usize * GRID + nx as usize) as u32);
-                if f.cells.contains_key(&nid) {
-                    let bearing = we_core::units::Compass::from_vector(dx as f64, dy as f64).map_or(0.0, |c| c.deg());
-                    f.link(id, nid, bearing, CELL_M * math::hypot(dx as f64, dy as f64))?;
-                }
-            }
-        }
-        Ok(f)
-    }
 }
 
 #[cfg(test)]
@@ -458,28 +390,15 @@ mod tests {
     }
 
     #[test]
-    fn sources_and_effects() {
+    fn a_placed_source_burns_out() {
         let mut f = WildFire::new();
         let mut s = FireSource::new(super::super::sources::SourceKind::Candle, 0.0063);
         s.xy = Some((0.0, 0.0));
         let id = f.add_source(s);
         f.light_source(id).unwrap();
-        let fx = f.effects_at((1.0, 0.0), 0.0, 1.8).unwrap();
-        assert_eq!(fx.len(), 1);
-        assert!((fx[0].lux - 1.0).abs() < 1e-6);
         let ev = f.step(3600.0, &FireEnv::calm(20.0)).unwrap();
         assert!(ev.iter().any(|e| e.kind == FireEventKind::SourceOut), "candle of one hour burns out");
         let air = PlacePhysics { gravity_ms2: we_core::units::G0, pressure_bar: 1.01325, o2_bar: 0.2123, r_dry: 287.05, cp_j_kg_k: 1005.0 };
         assert!(f.plumes(0.0, &air, 20.0).is_empty());
-    }
-
-    #[test]
-    fn grid_cells() {
-        let tiles = vec![vec![Tile::Open; GRID]; GRID];
-        let biomes = vec![vec![Biome::Grassland; GRID]; GRID];
-        let f = WildFire::from_grid(&tiles, &biomes, 8.0).unwrap();
-        assert_eq!(f.cells.len(), GRID * GRID);
-        assert_eq!(f.links[&FireCellId(0)].len(), 3);
-        assert_eq!(f.links[&FireCellId(42)].len(), 8);
     }
 }

@@ -17,10 +17,12 @@ use we_core::id::{PlaceId, SiteId};
 use we_core::record::EventStore;
 use we_core::time::Instant;
 pub(crate) use we_sim::burial::WAYS;
+use we_sim::customs;
 use we_sim::oracles::{GroundNow, RiteNeed, RiteOracle};
 use we_sim::state::{SiteState, Way};
 use we_sim::{WorldOracles, WorldState};
 use we_society::civ::crafts::of_trade;
+use we_society::geo::Ground;
 
 /// The class of the play/art/faith table whose variants are the ways.
 pub(crate) const BURY: &str = "bury";
@@ -69,10 +71,40 @@ pub(crate) fn customs_at(st: &WorldState, or: &WorldOracles, site: SiteId) -> Op
     let (Some(creed), Some(met)) = (creed, met) else {
         return paf::customs_of(&faith, &x.faith_kind, seed, None, year_days);
     };
-    let priest = (s.crafts.as_ref()).is_none_or(|c| c.crafts.0 & of_trade("priest") != 0);
-    let b = Believes { creed, met, priest };
+    let knows = (s.crafts.as_ref()).is_none_or(|c| c.crafts.0 & of_trade("priest") != 0);
+    let fed = we_sim::trade::keeps_rites(st, site).is_none_or(|n| n >= 1.0);
+    let life = customs::Life::of(st, or, site, st.now)?;
+    let month_d = (or.model.as_ref()).and_then(|m| Some(m.calendar.synodic_s? / m.calendar.day_s));
+    let b = Believes {
+        creed,
+        met,
+        priest: knows && fed,
+        lean_d: life.lean_d,
+        leisure: life.leisure,
+        lord: life.lord,
+        far_lord: life.far_lord,
+        beasts: s.round.herd_kcal > 0.0,
+        water: s.ground.contains(&Ground::Water),
+        month_d,
+    };
     let mut c = paf::customs_told(&faith, seed, year_days, &b)?;
     by_the_ground(&mut c.burial, s);
+    // What the people there have forgotten is no custom of theirs.
+    let stands = |custom| customs::stands(st, site, custom, st.now);
+    if !stands(customs::DEATH) {
+        (c.mourning_days, c.memorial_after_days) = (0, 0);
+        c.mourning_signs.clear();
+    }
+    if !stands(customs::FAST) {
+        c.fast_days = 0;
+    }
+    if !stands(customs::PRAYER) {
+        c.prayer = Default::default();
+        c.offering = Default::default();
+    }
+    if !stands(customs::WEDDING) {
+        c.passages.wedding.clear();
+    }
     Some(c)
 }
 

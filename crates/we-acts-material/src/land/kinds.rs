@@ -8,6 +8,7 @@ use super::ground::Matter;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
+use we_contracts::animals::ALL_LANDS;
 use we_contracts::plants::{given, stands, PlantCard, PlantStand};
 use we_core::math;
 
@@ -258,6 +259,6 @@ impl Wild {
     /// The given plants of a mild country: for a ground whose plants nobody has told yet.
     pub fn given() -> &'static Wild {
         static MILD: OnceLock<Wild> = OnceLock::new();
-        MILD.get_or_init(|| Wild::of(&stands(given(), 10.0, 0.6, 1000.0, false)))
+        MILD.get_or_init(|| Wild::of(&stands(given(), ALL_LANDS, 10.0, 0.6, 1000.0, false)))
     }
 }

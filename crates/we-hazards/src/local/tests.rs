@@ -1060,7 +1060,6 @@ fn site_from_planet() {
     let g = p.grid();
     let (lat, lon) = (g.lat[i], g.lon[i]);
     let s = site_of(&p, lat, lon).unwrap();
-    assert_eq!(slope_at(&p, lat, lon).unwrap(), s.slope_deg);
     assert_eq!(s, site_of(&p, lat, lon).unwrap());
     // the colder solstice of the cell, as far below the point's mean as below the cell's
     let check_cold = |s: &Site| {
@@ -1103,7 +1102,7 @@ fn site_from_planet() {
         off.t_mean_c
     );
     check_cold(&off);
-    // item 21: slope_at's one refine call is identical to site_of's first (city, n=9)
+    // site_of's first refine call (city, n=9)
     let (z, sp) = super::site::city_patch(&p, lat, lon).unwrap();
     let direct = p.refine(lat, lon, we_planet::RefineLevel::City, 9).unwrap();
     assert_eq!(z.len(), direct.samples.len());

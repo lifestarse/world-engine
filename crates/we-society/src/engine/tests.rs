@@ -118,7 +118,12 @@ fn engine() -> SocietyEngine {
 
 /// An engine whose land bears the even food of the fixtures.
 fn fed(names: Arc<NameService>) -> SocietyEngine {
-    SocietyEngine::new(names).with_food(Arc::new(crate::geo::fixtures::EvenFood))
+    let mut e = SocietyEngine::new(names);
+    e.surround(Around {
+        food: Some(Arc::new(crate::geo::fixtures::EvenFood)),
+        ..Around::default()
+    });
+    e
 }
 
 /// The port's view of a test world.
@@ -1324,13 +1329,7 @@ fn history_runs_on_across_the_old_era_boundaries() {
         "one year later most countries stand: {kept} of {}",
         a.countries.len()
     );
-    let geo = e
-        .geo(
-            &w,
-            &w.species[e.lead(&w, m0 + 4000)],
-            w.civ.tech_tier(sp, m0 + 4000),
-        )
-        .1;
+    let geo = e.geo(&w, &w.species[e.lead(&w, m0 + 4000)], m0 + 4000).1;
     let mut run = Hist::new(e.hist_input(&w, &geo, sp, o.start, m0 + 4000));
     run.run_to(m0 + 3999);
     assert_eq!(run.print.hex(), la.history);

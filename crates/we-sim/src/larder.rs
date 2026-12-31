@@ -189,6 +189,12 @@ fn ready(lot: &Lot) -> bool {
     makeup::of(lot.spec.as_str()).is_some_and(|m| m.ready) || lot.lump.has(COOKED)
 }
 
+/// \[NEW\] Who has a fire eats it as it is: it is cooked, or needs no cooking and is fresh. An egg or milk that has stood
+/// goes into the pot like meat.
+fn served_cold(lot: &Lot) -> bool {
+    lot.lump.has(COOKED) || (ready(lot) && lot.lump.rot() == Rot::Fresh)
+}
+
 /// Not so rotten that people throw it away.
 pub(crate) fn good(lot: &Lot) -> bool {
     lot.lump.rot() < market().throw_at
@@ -1713,7 +1719,7 @@ pub(crate) fn serve(
         out.extend(age(st, or, me, at, false));
         // A kind that never cooked eats what grows as it grows.
         let raw = crate::action::eats_raw(st, or, eater);
-        let fine = |l: &Lot| (raw || ready(l)) && good(l);
+        let fine = |l: &Lot| (raw || served_cold(l)) && good(l);
         let mut cooks = !raw;
         for bought in [false, true] {
             if bought {
@@ -1798,7 +1804,7 @@ fn cook_dish(st: &mut WorldState, or: &WorldOracles, from: FoodAt, dish: &mut [L
     let mut cooked = 0.0;
     let air = air_of(st, or, from, at).filter(|_| has_fuel(st, from, kcal_of(dish)));
     if let Some(air) = air {
-        for lot in dish.iter_mut().filter(|l| !ready(l)) {
+        for lot in dish.iter_mut().filter(|l| !served_cold(l)) {
             // Where nothing cooks it is eaten as it is.
             if heat(or, lot, &air, None, None, &mut st.matter_out).is_ok() {
                 cooked += lot.lump.kcal();
@@ -1818,7 +1824,7 @@ fn cook_meal(
     at: Instant,
 ) -> Result<bool, String> {
     let meal = we_body::needs::plate_kcal();
-    let raw = |l: &Lot| !ready(l) && good(l);
+    let raw = |l: &Lot| !served_cold(l) && good(l);
     let mut left = (kcal / meal).ceil() * meal;
     if pools.first().is_some_and(|p| !has_fuel(st, *p, left)) {
         return Err("no wood for the fire".to_string());
@@ -1945,7 +1951,7 @@ pub(crate) fn ill_of(
             let kcal = makeup::kcal_per_kg(spec.as_str()) * left;
             plate = draw(&mut l, &good, &ready, kcal, By::Kcal);
             let air = air_of(st, or, pool, at);
-            for lot in plate.iter_mut().filter(|x| !ready(x)) {
+            for lot in plate.iter_mut().filter(|x| !served_cold(x)) {
                 if let Some(air) = &air {
                     let _ = heat(or, lot, air, None, None, &mut MatterBook::default());
                 }

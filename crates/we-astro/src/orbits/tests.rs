@@ -798,33 +798,6 @@ fn mean_longitude_is_continuous_across_secular_segments() {
 }
 
 #[test]
-fn mean_motion_calibration_feeds_the_model() {
-    let sys = generate_world_system(WorldSeed(5)).unwrap();
-    let name = sys.planets[0].name.clone();
-    let n0 = sys.mean_motion_rad_yr(&name, 0.0).unwrap();
-    let scales: std::collections::BTreeMap<String, f64> =
-        [(name.clone(), 1.0 + 2e-4)].into_iter().collect();
-    let cal = sys.with_mean_motion_calibration(&scales).unwrap();
-    let n1 = cal.mean_motion_rad_yr(&name, 0.0).unwrap();
-    assert!((n1 - n0 - 1.5 * n0 * 2e-4).abs() < 1e-9 * n0, "{n0} {n1}");
-    let p0 = sys.planet_elements(&name, 100.0, Detail::Fine).unwrap();
-    let p1 = cal.planet_elements(&name, 100.0, Detail::Fine).unwrap();
-    let dl = crate::util::wrap_pi(p1.mean_anomaly - p0.mean_anomaly);
-    assert!((dl - 1.5 * n0 * 2e-4 * 100.0).abs() < 1e-9, "{dl}");
-    assert_eq!(StarSystem::from_json(&cal.to_json().unwrap()).unwrap(), cal);
-    assert!(sys
-        .with_mean_motion_calibration(&[("Vulcan".to_string(), 1.0)].into_iter().collect())
-        .is_err());
-    // A scale must be finite and > 0, as in `NBodyOpts::a_scale`.
-    for bad in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
-        match sys.with_mean_motion_calibration(&[(name.clone(), bad)].into_iter().collect()) {
-            Err(crate::error::AstroError::Invalid(e)) => assert_eq!(e.field, "a_scale", "{bad}"),
-            other => panic!("scale {bad}: {other:?}"),
-        }
-    }
-}
-
-#[test]
 fn hazard_scan_sees_precessing_orbits() {
     // Over a long window the body orbits move; every pass found by the exhaustive per-body
     // search of a candidate is also found by the scan (no-miss with the drift margin).

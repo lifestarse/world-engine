@@ -489,6 +489,7 @@ pub fn customs_of(
         festivals,
         sacred,
         rites,
+        binding: false,
     })
 }
 
@@ -498,9 +499,34 @@ const CALLED: f64 = 0.1;
 const FEASTED: f64 = 0.06;
 /// \[NEW\] Feasts of a year that a people without machines finds the food for. \[A\]
 const FEASTS: usize = 5;
+/// \[NEW\] \[A\] Days that a people with all its hours free would mourn, where death is on its minds as much as anything else; the
+/// more it is, the longer, but not over so many times.
+const MOURNS_D: f64 = 90.0;
+const MOURNS_MOST: f64 = 2.0;
+/// \[NEW\] \[A\] The part of the days that lack food which a people fasts of its own will before they come, and the most of them.
+const FASTS: f64 = 0.25;
+const FASTS_MOST: f64 = 40.0;
+/// \[NEW\] \[A\] Days that are counted on the hands, where no moon counts them.
+const ON_HANDS: f64 = 10.0;
+/// \[NEW\] How many ways of each kind a people keeps.
+const WAYS: usize = 3;
 
-/// \[NEW\] Customs of a people whose tales are known: `customs_of` its faith, but whom they call upon, where their dead go and
-/// what they feast for is of the tales and of the land. Who cannot keep a priest has the rites done by an elder.
+/// What the powers a people turns to ask for, the first of them first, each once.
+fn asked(lead: &[&Power], of: impl Fn(&Power) -> &Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for x in lead.iter().flat_map(|p| of(p)) {
+        if out.len() < WAYS && !out.contains(x) {
+            out.push(x.clone());
+        }
+    }
+    out
+}
+
+/// \[NEW\] Customs of a people whose tales are known. Whom they call upon, where, when and how, where their dead go and what they
+/// feast for is of the tales and of the land; how long they mourn, of the hours that food leaves them; how long they fast, of
+/// the days for which it lacks; how they stand before a power, of how they stand before their lord. A priest and a temple
+/// they have if they feed them, else an elder. Of the kind of the faith (`customs_of`) is only what is done in the passages
+/// of a life.
 pub fn customs_told(
     faith: &str,
     lang_seed: u64,
@@ -532,9 +558,69 @@ pub fn customs_told(
             })
             .collect();
     }
-    if let Some(ways) = fs.dead_go_to.get(&b.creed.dead) {
-        c.burial = ways.clone();
+    if let Some(p) = fs.powers.get(&b.creed.dead) {
+        c.burial = p.dead.clone();
+        c.mourning_signs = p.signs.clone();
     }
+    let lead: Vec<&Power> = (powers.iter())
+        .filter_map(|(p, _)| fs.powers.get(p.as_str()))
+        .collect();
+    let one = |s: &str| vec![s.to_string()];
+    let own = lead.first().map_or("sit", |p| p.posture.as_str());
+    c.prayer = Prayer {
+        posture: match (b.lord, b.far_lord) {
+            (_, true) => vec!["prostrate".to_string(), "kneel".to_string()],
+            (true, false) => vec!["kneel".to_string(), own.to_string()],
+            (false, false) => one(own),
+        },
+        voice: match lead.first() {
+            _ if b.priest => "chant".to_string(),
+            Some(p) => p.voice.clone(),
+            None => "silent".to_string(),
+        },
+        place: asked(&lead, |p| &p.place),
+        times: asked(&lead, |p| &p.times),
+    };
+    if b.priest {
+        c.prayer.place.insert(0, "temple".to_string());
+    }
+    let mut what = one("food");
+    what.extend(b.beasts.then(|| "beast".to_string()));
+    c.offering = OfferingCustom {
+        manner: asked(&lead, |p| &p.manner),
+        what,
+        blood: b.beasts,
+    };
+    c.divination = asked(&lead, |p| &p.divination);
+    c.ablution = b.water && !lead.is_empty();
+    let minds_of = |u: &str| b.met.get(u).copied().unwrap_or(0.0) * b.met.len() as f64;
+    let mourns = b.leisure * minds_of("death").min(MOURNS_MOST);
+    c.mourning_days = (MOURNS_D * mourns).round() as u32;
+    // They meet again at the grave when the time is round that they can count.
+    let round = b.month_d.filter(|_| minds_of("months") > 0.0);
+    c.memorial_after_days = round.unwrap_or(ON_HANDS).round() as u32;
+    c.fast_days = (b.lean_d * FASTS).min(FASTS_MOST).round() as u32;
+    let sun_leads = powers.first().is_some_and(|(p, _)| *p == "sun");
+    c.fast_rule = if lead.is_empty() {
+        "little_food"
+    } else if b.beasts {
+        // The beasts carry when the barns are empty: who eats them now has none next year.
+        "no_meat"
+    } else if sun_leads {
+        "no_food_daylight"
+    } else {
+        "no_food_day"
+    }
+    .to_string();
+    let mut sacred = asked(&lead, |p| &p.sacred);
+    sacred.extend(b.priest.then(|| "temple".to_string()));
+    c.sacred = (sacred.into_iter())
+        .map(|s| Sacred {
+            key: format!("{faith}:{s}"),
+            name_seed: k.h(&["name", &s]),
+            kind: s,
+        })
+        .collect();
     let minds = |f: &FestDef| {
         f.of.iter()
             .filter_map(|u| b.met.get(u))
@@ -562,9 +648,8 @@ pub fn customs_told(
         key: f.key.clone(),
         name_seed: f.name_seed,
     }));
-    if !b.priest && c.officiant == "priest" {
-        c.officiant = "elder".to_string();
-    }
+    c.officiant = if b.priest { "priest" } else { "elder" }.to_string();
+    c.binding = true;
     Some(c)
 }
 

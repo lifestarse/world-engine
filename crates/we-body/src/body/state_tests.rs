@@ -190,6 +190,7 @@ fn frostbite_fresh_episode_new_id_and_keeps_worse_open() {
     b.clothing.worn = true;
     b.clothing.clo = 2.0;
     b.clothing.hand_clo = 0.0;
+    let lean0 = b.needs.reserves.lean0_kg;
     let mut out = Vec::new();
     b.step(1800.0, &cold, &BodyAction::default(), &ctx, &p, &mut out);
     let first: Vec<_> = out
@@ -198,6 +199,12 @@ fn frostbite_fresh_episode_new_id_and_keeps_worse_open() {
         .cloned()
         .collect();
     assert!(!first.is_empty(), "frostbite in severe cold wind");
+    // The bite of a part grew by grades: only the last one's flesh is dead.
+    let dead: f64 = (b.wounds.iter())
+        .map(|w| crate::book::FLESH[usize::from(w.severity)])
+        .sum();
+    let lost = 1.0 - b.needs.reserves.lean0_kg / lean0;
+    assert!((lost - dead).abs() < 0.1 * dead, "{lost} of {dead}");
     let hand_wounds: Vec<_> = b
         .wounds
         .iter()

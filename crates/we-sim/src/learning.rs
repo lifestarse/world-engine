@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use we_core::id::{PersonId, SiteId};
 use we_core::scale::SkillId;
 use we_core::time::Instant;
-use we_mind::mind::lore::{gets_across, split_lessons};
+use we_mind::mind::lore::split_lessons;
 use we_mind::mind::occupations::OccupationTable;
 use we_mind::mind::skills::{after_years, taught};
 use we_mind::person::literacy::Literacy;
@@ -221,9 +221,7 @@ pub fn years_before(st: &mut WorldState, or: &WorldOracles, new: &BTreeSet<Perso
                 let left = after_years(&nature, worth, years);
                 p.mind.hours.entry(s).or_default().add(&nature, now, left);
                 if let Some(trade) = l.trade {
-                    let got = hours_y * gets_across(nature.card.words) * nature.learns();
-                    let left = after_years(&nature, got, years);
-                    p.mind.trades.entry(trade).or_default().add(&nature, now, left);
+                    p.mind.shown_before(&trade, hours_y, years, now);
                 }
             }
         }

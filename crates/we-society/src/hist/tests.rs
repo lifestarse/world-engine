@@ -122,7 +122,7 @@ fn snapshots_restore_and_replay_identically() {
     assert_eq!(w.kinds.values().sum::<usize>(), a.events.len());
     assert_eq!(w.params_hash, params_hash());
     assert_eq!(w.params_hash.len(), 16);
-    assert_eq!(params().len(), 52);
+    assert_eq!(params().len(), 53);
     // Capitals carry the year they were set.
     assert!(a
         .states
@@ -160,9 +160,26 @@ fn tech_changes_and_shocks_arrive() {
     assert_eq!(h.kinds()[&EventKind::Tech], 1);
     assert_eq!(h.kinds()[&EventKind::ShockClimate], 1);
     assert_eq!(h.prov.iter().filter(|p| p.shock > 0.0).count(), 3);
-    h.run_to(400);
     assert!(
         h.prov.iter().all(|p| p.tk == 4),
-        "tech diffuses over the ring"
+        "the chronicle has said when all live by it"
     );
+    // Machines go from province to province.
+    let mut inp = ring(14, 3);
+    (inp.tech0, inp.changes) = (4, vec![(50, 5)]);
+    let mut h = Hist::new(inp);
+    h.run_to(50);
+    assert_eq!(h.prov.iter().filter(|p| p.tk == 5).count(), 1);
+    h.run_to(400);
+    assert!(h.prov.iter().all(|p| p.tk == 5));
+}
+
+/// What a year leaves over a common one is eaten in a short one.
+#[test]
+fn houses_have_food_and_lose_it_in_a_siege() {
+    let mut h = Hist::new(grid(5, 4, 4));
+    h.run_to(200);
+    let months: Vec<f64> = h.prov.iter().map(|p| p.food).collect();
+    assert!(months.iter().all(|m| (0.0..=power::BARNS).contains(m)));
+    assert!(months.iter().any(|m| *m > 0.0));
 }

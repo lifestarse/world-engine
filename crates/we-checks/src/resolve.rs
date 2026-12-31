@@ -1,13 +1,13 @@
 //! d100 resolution (p6 3.2, 3.3, 3.9-3.12): degrees, advantage, environment and condition modifiers,
 //! the target formula, checks, recall, opposed checks; plus \[NEW\] expected success (8.9), assisted
-//! checks (8.10), extended tasks (8.11), practice (8.6) and the sim bridge types (2.8, 3.18).
+//! checks (8.10), and the sim bridge types (2.8, 3.18).
 
 use crate::actor::{
-    self, can_act, capacities, knows, pain_modifier, vital_status, Actor, Attr, Condition, Memory, VitalStatus,
+    self, can_act, capacities, knows, pain_modifier, vital_status, Actor, Attr, Condition, VitalStatus,
     FATIGUE_MOD_FULL,
 };
 use crate::dice::{DiceSource, RollKey};
-use crate::error::{clamp_finite, finite, non_negative, CheckError};
+use crate::error::{clamp_finite, finite, CheckError};
 use crate::ids::TopicId;
 use crate::judge::Judge;
 use crate::skills::{best_of_value, skill_capacity, Posture, SkillDef};
@@ -656,165 +656,6 @@ pub struct AssistedCheck {
     pub helpers: Vec<CheckResult>,
     pub assisted: bool,
     pub result: CheckResult,
-}
-
-// ---------------------------------------------------------------------------------- extended tasks
-
-/// \[NEW\] p6 8.11: a long job as N successes before M failures.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TaskSpec {
-    pub successes_needed: u32,
-    /// The task fails when failures exceed this.
-    pub failures_allowed: u32,
-}
-
-/// \[NEW\] Progress of an extended task. Each step is keyed `(task key, step)`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct TaskState {
-    pub successes: u32,
-    pub failures: u32,
-    pub steps: u32,
-    /// Steps with degree <= BadFailure: consume materials or injure, by the family's table.
-    pub mishaps: u32,
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TaskStatus {
-    Ongoing,
-    Completed,
-    Failed,
-}
-
-impl TaskState {
-    pub fn status(&self, spec: &TaskSpec) -> TaskStatus {
-        if self.successes >= spec.successes_needed {
-            TaskStatus::Completed
-        } else if self.failures > spec.failures_allowed {
-            TaskStatus::Failed
-        } else {
-            TaskStatus::Ongoing
-        }
-    }
-    /// Fold one step's degree in: Great and Critical count two successes, Success one; failures one; a
-    /// bad failure or fumble is also a mishap; an impossible step is a failure.
-    pub fn fold(mut self, degree: Degree) -> TaskState {
-        self.steps += 1;
-        match degree {
-            Degree::Critical | Degree::Great => self.successes += 2,
-            Degree::Success => self.successes += 1,
-            Degree::Failure | Degree::Impossible => self.failures += 1,
-            Degree::BadFailure | Degree::Fumble => {
-                self.failures += 1;
-                self.mishaps += 1;
-            }
-        }
-        self
-    }
-}
-
-impl Judge {
-    /// \[NEW\] One step of an extended task (no-op when the task is already done).
-    #[allow(clippy::too_many_arguments)]
-    pub fn task_step(
-        &self,
-        actor: &Actor,
-        skill: SkillId,
-        src: &DiceSource,
-        task_key: &RollKey,
-        ctx: &CheckCtx,
-        spec: &TaskSpec,
-        state: TaskState,
-    ) -> Result<(TaskState, Option<CheckResult>), CheckError> {
-        if state.status(spec) != TaskStatus::Ongoing {
-            return Ok((state, None));
-        }
-        let c = self.check(actor, skill, src, &task_key.sub(("step", state.steps)), ctx)?;
-        Ok((state.fold(c.degree()), Some(c)))
-    }
-
-    /// \[NEW\] Run an extended task to its end or `max_steps` steps.
-    #[allow(clippy::too_many_arguments)]
-    pub fn run_task(
-        &self,
-        actor: &Actor,
-        skill: SkillId,
-        src: &DiceSource,
-        task_key: &RollKey,
-        ctx: &CheckCtx,
-        spec: &TaskSpec,
-        max_steps: u32,
-    ) -> Result<TaskState, CheckError> {
-        let mut st = TaskState::default();
-        for _ in 0..max_steps {
-            let (next, rolled) = self.task_step(actor, skill, src, task_key, ctx, spec, st)?;
-            st = next;
-            if rolled.is_none() {
-                break;
-            }
-        }
-        Ok(st)
-    }
-}
-
-// --------------------------------------------------------------------------------------- practice
-
-/// \[NEW\] p6 8.6: levels gained per hour of practice at level 0. // [unverified]
-pub const PRACTICE_RATE_PER_H: f64 = 0.5;
-/// \[NEW\] Days without use before a skill starts to fade. // [unverified]
-pub const DECAY_GRACE_DAYS: f64 = 90.0;
-/// \[NEW\] Levels lost per year of disuse at level 100 (proportional to level). // [unverified]
-pub const DECAY_PER_YEAR_AT_100: f64 = 3.0;
-
-/// \[NEW\] Learning weight of an outcome: failures teach slightly more than routine successes.
-pub fn practice_weight(degree: Degree) -> f64 {
-    match degree {
-        Degree::Critical => 0.9,
-        Degree::Great => 0.8,
-        Degree::Success => 0.7,
-        Degree::Failure => 1.0,
-        Degree::BadFailure => 0.9,
-        Degree::Fumble => 0.6,
-        Degree::Impossible => 0.0,
-    }
-}
-
-/// \[NEW\] p6 8.6: `gain = rate * hours * (1 - level/100)^2 * weight(degree)`, in levels. Deterministic.
-pub fn practice_gain(level: u8, degree: Degree, hours: f64) -> Result<f64, CheckError> {
-    let h = non_negative(hours, "hours")?;
-    let room = 1.0 - f64::from(level.min(100)) / 100.0;
-    Ok(PRACTICE_RATE_PER_H * h * room * room * practice_weight(degree))
-}
-
-/// \[NEW\] Levels lost after `days_unused` days of 24 h without use (0 inside the grace period). The rate is one of
-/// human memory, per 365 such days: a reference, not the planet's year.
-pub fn disuse_decay(level: u8, days_unused: f64) -> Result<f64, CheckError> {
-    let d = non_negative(days_unused, "days_unused")?;
-    let over = (d - DECAY_GRACE_DAYS).max(0.0);
-    Ok(DECAY_PER_YEAR_AT_100 * f64::from(level.min(100)) / 100.0 * over / 365.0)
-}
-
-/// \[NEW\] Apply a gain (or a loss, negative) in levels to a memory, carrying thousandths of a level in
-/// `Memory::progress`. Levels stay in 0..=100. Returns the new level.
-pub fn apply_practice(memory: &mut Memory, skill: SkillId, gain_levels: f64) -> Result<u8, CheckError> {
-    let g = finite(gain_levels, "gain_levels")?;
-    let level = i64::from(memory.skill(skill));
-    let frac = i64::from(memory.progress.get(&skill).copied().unwrap_or(0));
-    // Clamp the step first: no gain can move more than the whole 0..=100 range (and the cast never
-    // saturates into an overflowing sum).
-    let step = math::round_half_even(math::clamp(g * 1000.0, -100_000.0, 100_000.0)) as i64;
-    let total = (level * 1000 + frac + step).clamp(0, 100_000);
-    let new_level = (total / 1000) as u8;
-    let new_frac = if new_level >= 100 { 0 } else { (total % 1000) as u16 };
-    memory.skills.insert(skill, new_level);
-    if new_frac == 0 {
-        memory.progress.remove(&skill);
-    } else {
-        memory.progress.insert(skill, new_frac);
-    }
-    Ok(new_level)
 }
 
 // ------------------------------------------------------------------------------------ sim bridge

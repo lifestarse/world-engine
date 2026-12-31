@@ -200,22 +200,6 @@ pub const WINDOW_ROOM_SHARE: f64 = 0.02; // [unverified] daylight factor ~2 %
 pub const ENCLOSED_SHARE: f64 = 0.0;
 pub const CANOPY_SHARE: f64 = 0.1; // [unverified]
 
-/// \[NEW\] Inverse-square illuminance of a point source (distance floored at .1 m).
-pub fn point_source_lux(lux_at_1m: f64, distance_m: f64) -> f64 {
-    let d = distance_m.max(0.1);
-    lux_at_1m / (d * d)
-}
-
-/// \[NEW\] p6 8.13 unified light at a spot: outdoor light times the indoor/shade share plus every source.
-pub fn env_light(outdoor_lux: f64, indoor_share: f64, sources: &[LightSource]) -> Result<f64, CheckError> {
-    let base = non_negative(outdoor_lux, "outdoor_lux")? * math::clamp(finite(indoor_share, "indoor_share")?, 0.0, 1.0);
-    let mut total = base;
-    for s in sources {
-        total += point_source_lux(non_negative(s.lux_at_1m, "lux_at_1m")?, non_negative(s.distance_m, "distance_m")?);
-    }
-    Ok(total)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,11 +262,4 @@ mod tests {
         assert!(attention_modifier(&adult(1), &Signal::seen(-1.0, 1.0), None).is_err());
     }
 
-    #[test]
-    fn light_sources() {
-        assert_eq!(point_source_lux(100.0, 2.0), 25.0);
-        let l = env_light(10_000.0, WINDOW_ROOM_SHARE, &[LightSource { lux_at_1m: TORCH_LUX_AT_1M, distance_m: 1.0 }]).unwrap();
-        assert!((l - 300.0).abs() < 1e-9);
-        assert!(env_light(-1.0, 1.0, &[]).is_err());
-    }
 }

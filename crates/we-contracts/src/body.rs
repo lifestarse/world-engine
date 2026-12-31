@@ -300,6 +300,13 @@ pub struct BodyEnv {
     /// \[NEW\] Partial pressure of the oxygen in the air breathed, hPa. Missing = not known: no effect and no gap.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub o2_hpa: Option<f64>,
+    /// \[NEW\] What falls on the body out of doors, mm/h of water (rain and the water of the snow together). Missing =
+    /// nothing is known to fall: no wetting and no gap. Under a roof it is 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precip_mm_h: Option<f64>,
+    /// \[NEW\] The snow part of `precip_mm_h`, mm/h of water. Missing = none of it is snow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snow_mm_h: Option<f64>,
 }
 
 /// Python name of the same record.
@@ -345,6 +352,8 @@ impl Record for BodyEnv {
         e.opt_nonneg("env.wave_m", self.wave_m);
         e.opt_nonneg("env.flow_ms", self.flow_ms);
         e.opt_finite("env.heat_w_m2", self.heat_w_m2);
+        e.opt_nonneg("env.precip_mm_h", self.precip_mm_h);
+        e.opt_nonneg("env.snow_mm_h", self.snow_mm_h);
         e.opt_positive("env.water_density", self.water_density);
         e.opt_nonneg("env.lux", self.lux);
         e.opt_range("env.slope_deg", self.slope_deg, 0.0, 90.0);

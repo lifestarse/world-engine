@@ -224,7 +224,6 @@ fn draw_system(
             rates_per_yr: None,
             // p2 7.9: any planet with heavy moons orbits as a barycentre.
             barycenter: needs_barycenter(mass_kg, moon_mass),
-            n_calibration_deg_yr: 0.0,
             birth: Some(d.birth),
         });
     }

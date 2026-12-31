@@ -249,6 +249,7 @@ impl DailySystem {
             }
             DailySystem::Languages => {
                 crate::learning::day(st, or, site, at);
+                crate::customs::day(st, or, site, at);
                 crate::langs::refresh(st, or, site, at);
             }
             DailySystem::GearSync => out.extend(crate::gear::sync(st)),
@@ -568,11 +569,25 @@ pub(super) fn off_the_fields(st: &mut WorldState, site: SiteId, kcal: f64, at: I
     Meal::cooked(kcal)
 }
 
+/// \[NEW\] Somebody whose own table was bare: who keeps it, what he had and still lacks of his fair share, kcal; of so many
+/// meals at these minutes, each of so many kcal, he has had some.
+pub(super) struct Hungry {
+    payer: PersonId,
+    eater: PersonId,
+    had: f64,
+    lacks: f64,
+    whole: f64,
+    at: Vec<i64>,
+    meals: u32,
+    /// His last meal and what he missed as they stood before.
+    before: (i64, u32),
+}
+
+/// \[NEW\] Who has little asks for a bite at a time \[A\]: what is there to give goes round among all who ask.
+const BITES: u32 = 6;
+
 /// \[NEW\] So many kcal for `eater` from the table of `payer`, in a scarce time his share of what the settlement has
-/// (`larder::Shares`); where that table is bare, from those of the settlement who have more than they need
-/// (`larder::helpers`), unless he is on the road: they give what is over at home or buy him his share, and go on eating
-/// their own. Who is no kin of theirs owes it, and gets nothing where his word is not good (`debts`). What he got, and whether
-/// something is missing.
+/// (`larder::Shares`). What he got, and what he lacks of that share.
 fn set_table(
     st: &mut WorldState,
     or: &WorldOracles,
@@ -581,28 +596,135 @@ fn set_table(
     (shop, shares): (SiteId, &crate::larder::Shares),
     at: Instant,
     out: &mut Vec<SimEvent>,
-) -> (Meal, bool) {
+) -> (Meal, f64) {
     let fair = kcal.min(shares.plate(st, payer, eater));
     let stall = FoodAt::Market(shop);
     let (first, ev) = crate::larder::serve(st, or, payer, eater, fair, (stall, shares), at);
     out.extend(ev);
-    let mut got = served(&first);
-    if first.short && st.people.get(eater).is_some_and(|p| !p.on_road()) {
-        for helper in crate::larder::helpers(st, or, shop, payer) {
-            let left = fair - got.kcal;
-            if left < 1.0 {
-                break;
+    let got = served(&first);
+    let lacks = if first.short { fair - got.kcal } else { 0.0 };
+    (got, lacks)
+}
+
+/// \[NEW\] Where his own table is bare he eats from those of the settlement who have more than they need (`larder::helpers`),
+/// unless he is on the road: they give what is over at home or buy him his share, and go on eating their own. Who is no kin of
+/// theirs owes it, and gets nothing where his word is not good (`debts`).
+fn ask_around(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    ((payer, eater), doors): ((PersonId, PersonId), &mut Doors),
+    kcal: f64,
+    (shop, shares): (SiteId, &crate::larder::Shares),
+    at: Instant,
+    out: &mut Vec<SimEvent>,
+) -> Meal {
+    let mut got = Meal::default();
+    while let Some(helper) = doors.left.first().copied() {
+        let left = kcal - got.kcal;
+        if left < 1.0 {
+            break;
+        }
+        if !crate::debts::lends(st, or, helper, (payer, eater), at) {
+            // Who has fed him today and will not go on has not sent him away.
+            if doors.fed_by != Some(helper) {
+                out.extend(crate::customs::sent_away(st, or, helper, payer, at));
             }
-            if !crate::debts::lends(st, or, helper, (payer, eater), at) {
-                continue;
-            }
-            let more = crate::larder::treat(st, or, (helper, eater), left, (shop, shares), at, out);
-            got = got.plus(served(&more));
-            let lent = f64::from(more.kcal);
-            out.extend(crate::debts::fed(st, or, (helper, payer), lent, at));
+            doors.left.remove(0);
+            continue;
+        }
+        let more = crate::larder::treat(st, or, (helper, eater), left, (shop, shares), at, out);
+        got = got.plus(served(&more));
+        let lent = f64::from(more.kcal);
+        out.extend(crate::debts::fed(st, or, (helper, payer), lent, at));
+        if lent > 0.0 && doors.fed_by.replace(helper) != Some(helper) {
+            crate::customs::hosted(st, helper, payer, at);
+        }
+        // Who could not give all that was asked has no more today.
+        if lent + 1.0 < left {
+            doors.left.remove(0);
         }
     }
-    (got, got.kcal + 1.0 < kcal)
+    got
+}
+
+/// \[NEW\] Where somebody who has nothing asks today: those who have more than they need and were not asked yet, or gave and
+/// have more; and who gave last.
+#[derive(Default)]
+struct Doors {
+    left: Vec<PersonId>,
+    fed_by: Option<PersonId>,
+}
+
+impl Doors {
+    fn of(st: &WorldState, or: &WorldOracles, (payer, eater): (PersonId, PersonId), shop: SiteId) -> Doors {
+        let here = st.people.get(eater).is_some_and(|p| !p.on_road());
+        Doors {
+            left: if here { crate::larder::helpers(st, or, shop, payer) } else { Vec::new() },
+            fed_by: None,
+        }
+    }
+}
+
+/// \[NEW\] The hungry of a day ask around, all of them for a bite, then all for the next, so that nobody is full while another
+/// got nothing. Each eats what he was given.
+fn go_round(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    mut hungry: Vec<Hungry>,
+    (shop, shares): (SiteId, &crate::larder::Shares),
+    to: Instant,
+    out: &mut Vec<SimEvent>,
+) {
+    let mut ate: Vec<(Meal, Doors)> = hungry
+        .iter()
+        .map(|h| {
+            (
+                Meal::default(),
+                Doors::of(st, or, (h.payer, h.eater), shop),
+            )
+        })
+        .collect();
+    for bite in 0..BITES {
+        for (h, (ate, whom)) in hungry.iter_mut().zip(&mut ate) {
+            let asks = h.lacks / f64::from(BITES - bite);
+            if asks < 1.0 || whom.left.is_empty() {
+                continue;
+            }
+            let got = ask_around(
+                st,
+                or,
+                ((h.payer, h.eater), whom),
+                asks,
+                (shop, shares),
+                to,
+                out,
+            );
+            h.lacks -= got.kcal;
+            *ate = ate.plus(got);
+        }
+    }
+    for (h, (ate, _)) in hungry.into_iter().zip(ate) {
+        let n = h.at.len() as u32;
+        let meals = meals_of(h.had + ate.kcal, h.whole, n).max(h.meals);
+        let more = meals - h.meals;
+        let Some(p) = st.people.get_mut(h.eater) else {
+            continue;
+        };
+        add_food(p, ate);
+        p.ext.off.had += more;
+        p.ext.off.missed -= more.min(p.ext.off.missed);
+        if more == 0 {
+            continue;
+        }
+        p.ext.last_meal = if p.ext.off.missed <= h.before.1 {
+            h.before.0
+        } else {
+            let last = h.at[meals as usize - 1];
+            p.ext
+                .last_meal
+                .max(last + (p.plan.busy_until - to.minute().0).max(0))
+        };
+    }
 }
 
 /// \[NEW\] What a larder served, for a mouth.
@@ -636,24 +758,29 @@ fn table(
     out.extend(crate::home_goods::keep_up(st, or, site, ended, at, watched));
     // One share for all, worked out before the first eats.
     let shares = crate::larder::shares(st, site, crate::larder::on_stall(st, site));
+    let mut hungry = Vec::new();
     for pid in st.residents(site) {
+        let shop = (site, Some(&shares));
         out.extend(sit_down(
             st,
             or,
             pid,
-            (site, Some(&shares)),
+            shop,
             ended,
             at,
             mode,
+            Some(&mut hungry),
         ));
     }
+    go_round(st, or, hungry, (site, &shares), at, out);
     out.extend(crate::larder::tidy(st, or, site, at));
     out.extend(crate::trade::settle_up(st, or, site, at));
 }
 
 /// \[NEW\] The off-screen meals of the local day `day` of a person, from his body cursor to `to`, each at its own minute
 /// (`meal_minutes`): taken from a larder, cooked or bought by who feeds him (`host`), at the stall of `shop_site`, which is
-/// another settlement than his own only on the road; `shares` are those of its day, None when he eats by himself. The body eats at its next step what left the larder
+/// another settlement than his own only on the road; who lacks something waits in `hungry` until all have sat down (`go_round`),
+/// without it he asks around at once; `shares` are those of its day, None when he eats by himself. The body eats at its next step what left the larder
 /// (`ext.off.kcal`). The cursor
 /// is the mark of what is settled: `live_to` and `bodies` move it to `to` right after, so no meal is taken twice, and
 /// nobody eats for hours before he came into the world or while a scene stepped his body. A meal whose minute he
@@ -667,6 +794,7 @@ pub(super) fn sit_down(
     day: LocalDay,
     to: Instant,
     mode: DayMode,
+    mut hungry: Option<&mut Vec<Hungry>>,
 ) -> Vec<SimEvent> {
     let mut out = Vec::new();
     let watched = mode == DayMode::Watched;
@@ -772,13 +900,38 @@ pub(super) fn sit_down(
         let eaten = if need < 1.0 {
             n
         } else {
-            let (got, short) = set_table(st, or, (h, pid), need, (shop_site, shares), to, &mut out);
+            let who = (h, pid);
+            let (mut got, lacks) = set_table(st, or, who, need, (shop_site, shares), to, &mut out);
+            let waits = hungry.is_some() && lacks >= 1.0;
+            if lacks >= 1.0 && !waits {
+                let mut whom = Doors::of(st, or, who, shop_site);
+                let shop = (shop_site, shares);
+                let more = ask_around(st, or, (who, &mut whom), lacks, shop, to, &mut out);
+                got = got.plus(more);
+            }
             ate = ate.plus(got);
-            if short {
+            let eaten = if got.kcal + 1.0 < need {
                 meals_of(got.kcal, whole, n)
             } else {
                 n
+            };
+            let before = st
+                .people
+                .get(pid)
+                .map(|p| (p.ext.last_meal, p.ext.off.missed));
+            if let (Some(all), Some(before), true) = (hungry.as_deref_mut(), before, waits) {
+                all.push(Hungry {
+                    payer: h,
+                    eater: pid,
+                    had: got.kcal,
+                    lacks,
+                    whole,
+                    at: at.clone(),
+                    meals: eaten,
+                    before,
+                });
             }
+            eaten
         };
         had += eaten;
         missed += n - eaten;

@@ -37,6 +37,8 @@ pub struct MusterSettlement {
     pub capital: bool,
     /// Local iron price (None = no iron market).
     pub iron_price: Option<f64>,
+    /// \[NEW\] What the arms of its land are made of; None = by the tier.
+    pub metal: Option<String>,
 }
 
 /// Synthetic recruit id (seed, settlement, index).
@@ -108,9 +110,15 @@ pub struct Muster {
     pub short: u32,
 }
 
-/// cap = floor(population * TECHS\[tier\].army * 1.8).
-pub fn muster_cap(population: u64, tier: TechTier) -> u64 {
-    (population as f64 * tech(tier).army * WAR_ARMY_MULT).floor() as u64
+/// The most that a settlement can raise. The asked size is its part of the armed whom the state feeds (`muster_size`), so
+/// before machines only those who fit the rule limit it; an age of machines has the share of its table.
+pub fn muster_cap(population: u64, rule: &LevyRule, tier: TechTier) -> u64 {
+    let share = if crate::power::holds_in(tier.index()) {
+        eligible_share(rule)
+    } else {
+        tech(tier).army * WAR_ARMY_MULT
+    };
+    (population as f64 * share).floor() as u64
 }
 
 /// The levy rule of a conscription law with norm overrides.
@@ -201,24 +209,30 @@ pub fn muster(
     pack: &CulturePack,
 ) -> Muster {
     let rule = levy_rule(way, norms, pack);
-    let cap = muster_cap(s.population, tier);
+    let cap = muster_cap(s.population, &rule, tier);
     let n = u64::from(size).min(cap) as u32;
     let short = size - n;
     let armors = match s.iron_price {
-        Some(p) if p > 0.0 && tier >= TechTier::Iron => {
+        Some(p)
+            if p > 0.0
+                && s.metal
+                    .as_ref()
+                    .map_or(tier >= TechTier::Iron, |m| m == "iron") =>
+        {
             (pack.kit_budget.get(&way).copied().unwrap_or(0.0) / (p * ARMOR_IRON_KG)).floor()
                 as usize
         }
         _ => 0,
     };
     let k = rngx::key(seed, DOM_MUSTER, s.id);
-    let metal = if tier >= TechTier::Iron {
+    let of_tier = if tier >= TechTier::Iron {
         "iron"
     } else if tier >= TechTier::Bronze {
         "bronze"
     } else {
         "stone"
     };
+    let metal = s.metal.as_deref().unwrap_or(of_tier);
     let default_pool = vec!["spear".to_string()];
     let pool = pack
         .weapons
@@ -535,10 +549,14 @@ mod tests {
 
     #[test]
     fn feudal_town() {
+        let small = MusterSettlement {
+            population: 366,
+            ..town()
+        };
         let m = muster(
             Conscription::Feudal,
             None,
-            &town(),
+            &small,
             1,
             1000,
             TechTier::Medieval,
@@ -549,14 +567,20 @@ mod tests {
             muster(
                 Conscription::Feudal,
                 None,
-                &town(),
+                &small,
                 1,
                 1000,
                 TechTier::Medieval,
                 pack()
             )
         );
-        assert_eq!(muster_cap(3000, TechTier::Medieval), 75);
+        // Men of 18 to 45 are a fifth of the people; with machines the table has its share.
+        let rule = levy_rule(Conscription::Feudal, None, pack());
+        assert_eq!(muster_cap(366, &rule, TechTier::Medieval), 75);
+        assert_eq!(
+            muster_cap(3000, &rule, TechTier::Modern),
+            (3000.0 * tech(TechTier::Modern).army * WAR_ARMY_MULT).floor() as u64
+        );
         assert_eq!((m.people.len(), m.short), (75, 925));
         assert_eq!(
             m.people.iter().filter(|p| p.rank == Rank::Hundred).count(),
@@ -798,6 +822,21 @@ mod tests {
             .iter()
             .all(|p| (20..=30).contains(&p.age) && p.gear[0].starts_with("bronze:")));
         assert!(m.people.iter().any(|p| p.sex == Sex::Female));
+        // The arms are of the metal its land works, whatever the tier.
+        let copper = MusterSettlement {
+            metal: Some("copper".to_string()),
+            ..town()
+        };
+        let m = muster(
+            Conscription::Levy,
+            None,
+            &copper,
+            3,
+            40,
+            TechTier::Iron,
+            pack(),
+        );
+        assert!(m.people.iter().all(|p| p.gear[0].starts_with("copper:")));
         let rule = levy_rule(Conscription::Levy, None, pack());
         assert!(draft_eligible(&rule, Sex::Male, 16.0) && draft_eligible(&rule, Sex::Male, 50.9));
         assert!(

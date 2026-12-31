@@ -568,6 +568,9 @@ pub fn animals_of(tree: &Tree) -> Kinds {
             grip: t.grip,
             sea: t.at_sea() && !t.in_rivers(),
             fresh: t.in_rivers() && !t.at_sea(),
+            sign: t.shows(),
+            builds: t.builds,
+            lands: k.lands,
         };
         let word = match habitat {
             _ if card.hunts() => "hunter",

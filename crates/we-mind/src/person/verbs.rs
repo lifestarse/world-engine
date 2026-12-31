@@ -1073,6 +1073,8 @@ mod tests {
             strikes: 0,
             state: JobState::Employed,
             years: None,
+            own: None,
+            days: BTreeMap::new(),
             lang: None,
         };
         assert!(is_open(OpenKind::Shift, 500, 1440, Some(&job), EVEN_LIGHT));

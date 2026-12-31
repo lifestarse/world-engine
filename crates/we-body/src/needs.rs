@@ -207,6 +207,8 @@ pub const LETHAL_LEAN_FRAC: f64 = 0.30;
 pub const MIN_URINE_ML_DAY: f64 = 600.0 / 1200.0 * 1000.0;
 /// Urine per ml of sea water (chloride limit, Schmidt-Nielsen). // [unverified]
 pub const SEA_URINE_PER_ML: f64 = 1.4;
+/// Salt of the water, g/kg, from which it takes more out of a body than it brings: that of the sea, 35, over what goes with it.
+pub const KIDNEYS_BEAR_SALT: f64 = 35.0 / SEA_URINE_PER_ML;
 /// Dehydration event edges, % of mass (Cheuvront & Kenefick 2014; ACSM 2007).
 pub const EVENT_PCT: [f64; 3] = [2.0, 5.0, 10.0];
 /// Lethal water loss share of TBW (Adolph 1947, lower bound chosen).

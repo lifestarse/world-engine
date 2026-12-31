@@ -138,37 +138,6 @@ pub struct Exposure {
     pub integrated_hazard: f64,
 }
 
-/// [NEW] (p5 4) A node starting or ending inside a clock window, for the world event log.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum NodeTransition {
-    CataclysmNodeStarted {
-        event_id: EventId,
-        node_id: String,
-        kind: NodeKind,
-        channel: HazardChannel,
-        t: f64,
-        lat: f64,
-        lon: f64,
-        field: Field,
-        pop_share: f64,
-        losses: Losses,
-    },
-    CataclysmNodeEnded {
-        event_id: EventId,
-        node_id: String,
-        kind: NodeKind,
-        t: f64,
-    },
-}
-impl NodeTransition {
-    pub fn t(&self) -> f64 {
-        match self {
-            NodeTransition::CataclysmNodeStarted { t, .. }
-            | NodeTransition::CataclysmNodeEnded { t, .. } => *t,
-        }
-    }
-}
 
 /// [NEW] What `CataclysmWorld::day_at` reports for one window at one point.
 #[derive(Clone, Debug, PartialEq)]
@@ -1344,69 +1313,6 @@ impl CataclysmWorld {
         out
     }
 
-    /// [NEW] Node starts and ends in [t0, t1) at scale >= min_scale (for the world event log).
-    pub fn node_transitions(
-        &self,
-        t0: f64,
-        t1: f64,
-        min_scale: u8,
-    ) -> Result<Vec<NodeTransition>, QueryError> {
-        if !t0.is_finite() || !t1.is_finite() || t1 < t0 {
-            return Err(qe("t", "finite, t0 <= t1"));
-        }
-        let mut evs = Vec::new();
-        for ti in 0..self.tiers.len() {
-            let t = &self.tiers[ti];
-            if t.scale >= min_scale {
-                self.tier_events(ti, t0 - t.lookback, t1, &mut evs, true);
-            }
-        }
-        for e in &self.fixed {
-            if e.scale >= min_scale && e.t < t1 {
-                evs.push(e.clone());
-            }
-        }
-        let mut out = Vec::new();
-        for ev in evs.iter().filter(|e| !e.deflected) {
-            let c = self.chain_of(ev);
-            if c.t_end < t0 {
-                continue;
-            }
-            for n in &c.nodes {
-                if n.t_start >= t0 && n.t_start < t1 {
-                    out.push(NodeTransition::CataclysmNodeStarted {
-                        event_id: n.event,
-                        node_id: n.id.clone(),
-                        kind: n.kind,
-                        channel: n.channel,
-                        t: n.t_start,
-                        lat: n.lat,
-                        lon: n.lon,
-                        field: n.field.clone(),
-                        pop_share: n.pop_share,
-                        losses: n.losses,
-                    });
-                }
-                if n.t_end >= t0 && n.t_end < t1 {
-                    out.push(NodeTransition::CataclysmNodeEnded {
-                        event_id: n.event,
-                        node_id: n.id.clone(),
-                        kind: n.kind,
-                        t: n.t_end,
-                    });
-                }
-            }
-        }
-        out.sort_by(|a, b| {
-            let key = |x: &NodeTransition| match x {
-                NodeTransition::CataclysmNodeStarted { node_id, .. } => (node_id.clone(), 0u8),
-                NodeTransition::CataclysmNodeEnded { node_id, .. } => (node_id.clone(), 1u8),
-            };
-            a.t().total_cmp(&b.t()).then(key(a).cmp(&key(b)))
-        });
-        Ok(out)
-    }
-
     /// Coarse, ambiguous signs at a point (p5 3.11).
     pub fn signs(&self, lat: f64, lon: f64, t: f64) -> Result<Vec<SignReading>, QueryError> {
         CataclysmWorld::check_point(lat, lon, t)?;
@@ -1564,11 +1470,6 @@ fn deflect(root: Stream, tech: &[TechEpoch], ev: &mut Event) {
 /// Convert an engine instant to cataclysm years (Julian years since the epoch origin, C4).
 pub fn years_of(epoch: &we_core::time::Epoch, at: we_core::time::Instant) -> f64 {
     epoch.julian_years(at)
-}
-
-/// Daily death risk from an hourly rate helper: 1 - exp(-rate dt).
-pub fn risk_of(rate_per_year: f64, dt_years: f64) -> f64 {
-    1.0 - exp(-rate_per_year.max(0.0) * dt_years.max(0.0))
 }
 
 /// [NEW] (p5 8.10) Upper bound on how long after its start a drawn event of `kind` can still act

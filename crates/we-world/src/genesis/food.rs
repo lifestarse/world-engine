@@ -12,15 +12,18 @@ use std::sync::{Arc, Mutex};
 use we_acts_material::land::data::{crops_of, harvests_of, Crop};
 use we_acts_material::land::Matter;
 use we_body::animals::{left_under, per_km2, wild_stock, Country, Pasture};
-use we_contracts::animals::{Kinds, Web, WildStock, DEAD, DRIFT, GREEN, RICH, WATER};
+use we_contracts::animals::{
+    guests, Kinds, Web, WildStock, ALL_LANDS, DEAD, DRIFT, GREEN, RICH, WATER,
+};
 use we_contracts::keys::SpeciesId;
 use we_contracts::plants::{lies, stands, wetness, Flora};
 use we_contracts::world::SpeciesProfile;
 use we_core::math;
 use we_planet::records::SoilTexture;
+use we_planet::surface::npp_miami;
 use we_planet::Planet;
-use we_sim::wild::{feeds_kcal_kg, FINDS, FOOD_HOURS as HOURS};
-use we_society::geo::{Board, FoodTest, FED_TIERS};
+use we_sim::wild::{feeds_kcal_kg, lands_at, FINDS, FOOD_HOURS as HOURS};
+use we_society::geo::{Board, FoodTest, FED_TIERS, WAYS};
 use we_society::people::even_fed;
 
 const YEAR_DAYS: f64 = 365.25;
@@ -81,7 +84,18 @@ struct Way {
     thresh: &'static str,
 }
 
-const WAYS: [Way; FED_TIERS] = [
+/// Who neither sows nor herds, and the people of each tier.
+const LIVES: [Way; WAYS] = [
+    Way {
+        open: 0.0,
+        fallow: 0.0,
+        graze: 0.0,
+        dung: 0.0,
+        till: ("hands", 1.0),
+        weed: ("hands", 1.0),
+        reap: ("hands", 1.0),
+        thresh: "hands",
+    },
     Way {
         open: 0.05,
         fallow: 0.5,
@@ -211,8 +225,10 @@ pub struct PlanetFood {
     plants: Flora,
     animals: Kinds,
     eaters: BTreeMap<SpeciesId, Eater>,
-    /// By warmth in C, wetness in twentieths and whether it is water.
-    nature: Mutex<BTreeMap<(i32, i32, bool), Arc<Nature>>>,
+    /// The lands of the tree of life that each landmass is (`lands_at`).
+    lands: Vec<u8>,
+    /// By lands, warmth in C, wetness in twentieths and whether it is water.
+    nature: Mutex<BTreeMap<(u8, i32, i32, bool), Arc<Nature>>>,
 }
 
 impl std::fmt::Debug for PlanetFood {
@@ -240,6 +256,9 @@ impl PlanetFood {
         PlanetFood {
             gravity_g: card.body.gravity_g,
             air: card.atmosphere.pressure_bar * 1.0e5 / card.atmosphere.gas_constant(),
+            lands: (planet.continents().iter())
+                .map(|l| lands_at(&planet, l.id as i32))
+                .collect(),
             eaters: species.iter().map(|p| (p.species_id, eater(p))).collect(),
             planet,
             plants,
@@ -249,8 +268,9 @@ impl PlanetFood {
     }
 
     /// Counted once for a climate, at the middle of its class.
-    fn nature(&self, t_c: f64, damp: f64, water: bool) -> Arc<Nature> {
+    fn nature(&self, lands: u8, t_c: f64, damp: f64, water: bool) -> Arc<Nature> {
         let at = (
+            lands,
             math::round(t_c) as i32,
             math::round(damp * 20.0) as i32,
             water,
@@ -258,12 +278,14 @@ impl PlanetFood {
         let mut known = self.nature.lock().unwrap_or_else(|e| e.into_inner());
         known
             .entry(at)
-            .or_insert_with(|| Arc::new(self.look(f64::from(at.0), f64::from(at.1) / 20.0, water)))
+            .or_insert_with(|| {
+                Arc::new(self.look(lands, f64::from(at.1), f64::from(at.2) / 20.0, water))
+            })
             .clone()
     }
 
-    fn look(&self, t_c: f64, damp: f64, water: bool) -> Nature {
-        let flora = stands(&self.plants, t_c, damp, LIKE_G_M2, water);
+    fn look(&self, lands: u8, t_c: f64, damp: f64, water: bool) -> Nature {
+        let mut flora = stands(&self.plants, lands, t_c, damp, LIKE_G_M2, water);
         let web = Web {
             lies: lies(flora.values().map(|s| (&s.card, s.g_m2))),
             ..we_contracts::animals::table().web.clone()
@@ -291,9 +313,15 @@ impl PlanetFood {
             },
             km2: LIKE_KM2,
         };
-        let fauna = per_km2(&web, &self.animals, &country, &pasture, water);
+        let mut kinds = self.animals.clone();
+        kinds.retain(|_, c| c.lands & lands != 0);
+        let fauna = per_km2(&web, &kinds, &country, &pasture, water);
+        let guests = guests(fauna.keys().filter_map(|n| kinds.get(n)));
+        for s in flora.values_mut() {
+            s.guests = guests;
+        }
         let game: Vec<(f64, WildStock)> = (fauna.iter())
-            .filter_map(|(name, n)| Some(wild_stock(&web, self.animals.get(name)?, t_c, *n)))
+            .filter_map(|(name, n)| Some(wild_stock(&web, kinds.get(name)?, t_c, *n)))
             .map(|s| (s.per_km2 * s.card.swept_km2_h() * s.card.kg, s))
             .filter(|(kg_h, _)| *kg_h > 0.0)
             .collect();
@@ -435,14 +463,29 @@ fn worth(texture: SoilTexture, depth_m: f64) -> f64 {
 }
 
 impl FoodTest for PlanetFood {
-    fn board(&self, species: SpeciesId, cell: u32) -> [Board; FED_TIERS] {
-        let mut out = [Board::default(); FED_TIERS];
+    fn ways(&self, species: SpeciesId, cell: u32, colder_k: f64) -> [Board; WAYS] {
+        let mut out = [Board::default(); WAYS];
         let (Some(who), Ok(c)) = (self.eaters.get(&species), self.planet.cell(cell)) else {
             return out;
         };
         let water = c.sea || c.lake >= 0;
-        let grows = c.npp_g_m2_y.max(0.0);
-        let n = self.nature(c.t_mean_c, wetness(c.precip_mm, c.t_mean_c), water);
+        let t_mean_c = c.t_mean_c - colder_k;
+        let t_month_c = c.t_month_c.map(|t| t - colder_k);
+        // The land grows less in the cold, by the law of its map.
+        let less = if colder_k > 0.0 && !water {
+            npp_miami(t_mean_c, c.precip_mm) / npp_miami(c.t_mean_c, c.precip_mm).max(1e-9)
+        } else {
+            1.0
+        };
+        let grows = c.npp_g_m2_y.max(0.0) * less;
+        let of = usize::try_from(c.land_id).ok();
+        let lands = of.and_then(|i| self.lands.get(i)).copied();
+        let n = self.nature(
+            lands.unwrap_or(ALL_LANDS),
+            t_mean_c,
+            wetness(c.precip_mm, t_mean_c),
+            water,
+        );
         let web = &we_contracts::animals::table().web;
         let heads = |kcal_km2: f64| kcal_km2 / who.need / even_fed();
         let deep = DEEP_HEAT_W * YEAR_DAYS * 86_400.0 / we_body::book::KCAL_J
@@ -452,7 +495,8 @@ impl FoodTest for PlanetFood {
         let sown_soil = worth(c.soil.texture, c.soil.depth_m);
         let mut before = Board::default();
         let game = n.hunted(grows, who.need / HOURS);
-        for ((w, b), crops) in WAYS.iter().zip(&mut out).zip(&n.crops) {
+        let crops = std::iter::once(&[][..]).chain(n.crops.iter().map(Vec::as_slice));
+        for ((w, b), crops) in LIVES.iter().zip(&mut out).zip(crops) {
             let wild_part = 1.0 - w.open - w.graze;
             let found = |f: usize| grows * n.foods[f] * wild_part * FINDS * LEAN;
             let hunted = game * wild_part;
@@ -474,7 +518,7 @@ impl FoodTest for PlanetFood {
             let sows = matches!(who.diet.as_str(), "omnivore" | "herbivore");
             let sown = w.open * (1.0 - w.fallow) * sown_soil;
             let field = (sows && !water && sown > 0.0)
-                .then(|| field(w, crops, &c.t_month_c, grows, (c.precip_mm, c.runoff_mm)))
+                .then(|| field(w, crops, &t_month_c, grows, (c.precip_mm, c.runoff_mm)))
                 .flatten();
             let gathered = match who.diet.as_str() {
                 "herbivore" => found(RICH) + found(GREEN) + tended(GREEN) * LEAN,

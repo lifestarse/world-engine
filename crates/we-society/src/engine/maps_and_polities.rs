@@ -91,7 +91,11 @@ impl SocietyEngine {
                 population: province_people[p],
                 settlement_ids: ids.iter().map(|i| r.site_id(*i as usize)).collect(),
             });
-            lore.prov_lang.push(pr.lang);
+            // A place keeps the name it had, whatever its people have come to speak under their rulers.
+            lore.prov_lang.push(match &geo.told {
+                Some(_) => hist.prov[p].speech,
+                None => pr.lang,
+            });
             lore.prov_faith.push(hist.prov[p].fa);
             lore.prov_kin.push(hist.prov[p].kin);
         }
@@ -99,7 +103,7 @@ impl SocietyEngine {
         for (sid, population) in states {
             let st = &hist.states[sid as usize];
             let id = PolityId(sid);
-            let lang = geo.provs[st.cap as usize].lang;
+            let lang = lore.prov_lang[st.cap as usize];
             countries.push(Country {
                 country_id: id,
                 name: self
@@ -245,7 +249,7 @@ impl SocietyEngine {
         let lead = genesis.unwrap_or_else(|| self.lead(w, y));
         let sp = &w.species[lead];
         let tier = w.civ.tech_tier(sp.id, y);
-        let (gk, geo) = self.geo(w, sp, tier);
+        let (gk, geo) = self.geo(w, sp, y);
         if !geo.has_sites() {
             return Err(SocietyError::NoSites);
         }
@@ -347,7 +351,7 @@ impl SocietyEngine {
         for i in w.civ.world.lead_order() {
             let sp = &w.species[i];
             let tier = w.civ.tech_tier(sp.id, y);
-            let (gk, geo) = self.geo(&w, sp, tier);
+            let (gk, geo) = self.geo(&w, sp, y);
             let (states, people, history) = if geo.has_sites() {
                 let anchor = self.origin(&w, sp.id, y).start;
                 let geo = self.telling(&w, (&gk, &geo), sp, y.max(anchor));
@@ -429,25 +433,14 @@ impl SocietyEngine {
         people: Option<Vec<f64>>,
     ) -> Result<crate::world::PolityWorld, SocietyError> {
         let sp = &w.species[lead];
-        let tier = w.civ.tech_tier(sp.id, y);
-        let (gk, geo) = self.geo(w, sp, tier);
+        let (gk, geo) = self.geo(w, sp, y);
         if !geo.has_sites() {
             return Err(SocietyError::NoSites);
         }
         let anchor = self.origin(w, sp.id, y).start;
         let geo = self.telling(w, (&gk, &geo), sp, y.max(anchor));
         let hist = self.history(w, &gk, &geo, sp.id, anchor, y.max(anchor));
-        let geo = match &geo.told {
-            // The faiths its rulers have brought to the provinces since.
-            Some(_) => {
-                let mut g = PolityGeo::clone(&geo);
-                for (pr, h) in g.provs.iter_mut().zip(&hist.prov) {
-                    pr.faith = u32::try_from(h.fa).unwrap_or(pr.faith);
-                }
-                Arc::new(g)
-            }
-            None => geo,
-        };
+        let geo = geo.ruled(&hist);
         let owners: Vec<Option<u32>> = hist
             .prov
             .iter()
@@ -463,10 +456,10 @@ impl SocietyEngine {
             .filter(|p| p.len() == geo.sites.len())
             .unwrap_or_else(|| hist.settlement_people());
         let lives: f64 = people.iter().sum();
-        let machines = crate::tech::machine_yield(tier.index()).is_some();
+        let machines = crate::tech::machine_yield(geo.tier.index()).is_some();
         let cfg = crate::polity::SimConfig {
             machines_keep: if machines && lives > 0.0 {
-                lives / (geo.sum_ks * crate::hist::f0(tier.index()))
+                lives / (geo.sum_ks * crate::hist::f0(geo.tier.index()))
             } else {
                 1.0
             },
@@ -485,7 +478,8 @@ impl SocietyEngine {
         );
         let holds: Vec<_> = hist.prov.iter().map(|p| p.hold).collect();
         let follow: Vec<f64> = hist.prov.iter().map(|p| p.coh).collect();
-        sim.go_on_from(&holds, &follow);
+        let food: Vec<f64> = hist.prov.iter().map(|p| p.food).collect();
+        sim.go_on_from(&holds, &follow, &food);
         Ok(crate::world::PolityWorld::new(sim))
     }
 
@@ -561,18 +555,20 @@ impl SocietyEngine {
             .collect())
     }
 
-    /// \[NEW\] The crafts that a settlement holds in a year of its land's history (`Civ::held_by`), where `people` says how
-    /// many live on so many km2 around it. None where
-    /// machines work: what they ask for is not kept by a village.
-    pub fn place_crafts(
+    /// \[NEW\] What the land around a settlement knows in a year of its history (`Civ::lore`), where `people` says how many
+    /// live on so many km2 there and `heard` is what the running world brought to it. None where machines work: what they ask
+    /// for is not kept by a village.
+    #[allow(clippy::too_many_arguments)]
+    pub fn place_lore(
         &self,
         w: &SocietyWorld<'_>,
         spec: &GenesisSpec,
         home_year: CosmicYear,
         year: Year,
         site: SiteId,
+        heard: KnowMask,
         people: impl Fn(f64) -> f64,
-    ) -> Result<Option<Held>, SocietyFault> {
+    ) -> Result<Option<Lore>, SocietyFault> {
         let (world, sp) =
             self.genesis_world(w.tech, w.planet, w.conditions, w.biosphere, spec, home_year)?;
         let (civ, id) = (&world.civ, world.species[sp].id);
@@ -581,7 +577,7 @@ impl SocietyEngine {
         }
         let row = crate::stream(civ.world.seed, crate::DOM_CIV);
         let rank = |n: Node| row.unit((civ.world.planet, "holds", site, n.index() as u64));
-        Ok(Some(civ.held_by(id, year, people, rank)))
+        Ok(Some(civ.lore(id, year, heard, people, rank)))
     }
 
     /// The genesis world and the index of its genesis species (`GenesisSpec::wanted_species`, else the

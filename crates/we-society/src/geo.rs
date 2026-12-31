@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fmt::Debug;
+use std::sync::Arc;
 use we_contracts::genesis::TechTier;
 use we_contracts::keys::SpeciesId;
 use we_contracts::ports::PlanetHandle;
@@ -313,10 +314,80 @@ pub struct Board {
     pub most: f64,
 }
 
+/// \[NEW\] The ways to live off the land by hand: to gather and to hunt, then those of each of the first `FED_TIERS` tiers.
+pub const WAYS: usize = 1 + FED_TIERS;
+
 /// \[NEW\] The food of the land. The society knows neither plants nor beasts nor soil: its caller does.
 pub trait FoodTest: Send + Sync + Debug {
-    /// What a km2 of the cell gives the people of the species, by the ways of each of the first `FED_TIERS` tiers.
-    fn board(&self, species: SpeciesId, cell: u32) -> [Board; FED_TIERS];
+    /// What a km2 of the cell gives the people of the species by each way, were the planet `colder_k` colder than its map.
+    fn ways(&self, species: SpeciesId, cell: u32, colder_k: f64) -> [Board; WAYS];
+}
+
+/// \[NEW\] What all the land of a planet gives a people that lives by one way.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Feeds {
+    /// People it keeps in number, and what the hands of a head win of its need where land is free.
+    pub keeps: f64,
+    pub most: f64,
+    /// The part of them all that lives on a km2 around a mean head: they stand thick where the land is good.
+    pub near: f64,
+}
+
+/// \[NEW\] The land of a planet as a species lives off it by each way, in the warm time of its map and in the cold of its
+/// ice, so many K colder. It is the sum of the very boards that feed its settlements.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Land {
+    pub warm: [Feeds; WAYS],
+    pub cold: [Feeds; WAYS],
+}
+
+impl Land {
+    pub fn of(s: &Surface, sp: &Species, out: Outside, colder_k: f64) -> Land {
+        let Some(food) = out.food else {
+            return Land::default();
+        };
+        let open: Vec<usize> = (0..s.n)
+            .filter(|i| machine_land(s, sp, out.climate, *i).0 > 0.0)
+            .collect();
+        let at = |colder: f64| {
+            let mut sums = [Feeds::default(); WAYS];
+            for i in open.iter().copied() {
+                if s.t_mean_c[i] - colder < sp.t_min_c && sp.habitat != Habitat::Underground {
+                    continue;
+                }
+                let km2 = s.cell_area_km2(i);
+                let ways = food.ways(sp.id, i as u32, colder);
+                for (f, b) in sums.iter_mut().zip(ways) {
+                    f.keeps += b.keeps * km2;
+                    f.most += b.keeps * km2 * b.most;
+                    f.near += b.keeps * b.keeps * km2;
+                }
+            }
+            for f in &mut sums {
+                f.most /= f.keeps.max(1e-300);
+                f.near /= (f.keeps * f.keeps).max(1e-300);
+            }
+            sums
+        };
+        let warm = at(0.0);
+        Land {
+            warm,
+            cold: if colder_k > 0.0 { at(colder_k) } else { warm },
+        }
+    }
+
+    /// What a way gives when the cold has come so far, 0..1.
+    pub fn feeds(&self, way: usize, cold: f64) -> Feeds {
+        let (a, b) = (self.warm[way], self.cold[way]);
+        let keeps = math::lerp(a.keeps, b.keeps, cold);
+        // Hands win and neighbours stand as they do where the people are.
+        let there = cold * b.keeps / keeps.max(1e-300);
+        Feeds {
+            keeps,
+            most: math::lerp(a.most, b.most, there),
+            near: math::lerp(a.near, b.near, there),
+        }
+    }
 }
 
 /// \[NEW\] The outside world as a map of a people needs it.
@@ -326,6 +397,8 @@ pub struct Outside<'a> {
     pub climate: Option<&'a dyn ClimateTest>,
     /// None = no food is known: nobody eats before the machines.
     pub food: Option<&'a dyn FoodTest>,
+    /// The people of the first tier have not found yet how to sow or to herd: they live by what grows of itself.
+    pub gathers: bool,
 }
 
 /// \[NEW\] \[A\] What a head wins of its need with machines where land is free.
@@ -366,7 +439,11 @@ fn cell_board(s: &Surface, sp: &Species, out: Outside, i: usize) -> ([Board; TIE
         return (b, terr);
     }
     if let Some(food) = out.food {
-        b[..FED_TIERS].copy_from_slice(&food.board(sp.id, i as u32));
+        let ways = food.ways(sp.id, i as u32, 0.0);
+        b[..FED_TIERS].copy_from_slice(&ways[1..]);
+        if out.gathers {
+            b[0] = ways[0];
+        }
         let km2 = s.cell_area_km2(i);
         b[..FED_TIERS].iter_mut().for_each(|b| b.keeps *= km2);
     }
@@ -1056,6 +1133,20 @@ impl PolityGeo {
         g
     }
 
+    /// \[NEW\] The map with the speech and the faiths that the rulers of a history have brought to its provinces since. Where
+    /// nobody knows what was told nothing changes.
+    pub fn ruled(self: Arc<Self>, hist: &crate::hist::Hist) -> Arc<PolityGeo> {
+        if self.told.is_none() {
+            return self;
+        }
+        let mut g = PolityGeo::clone(&self);
+        for (pr, h) in g.provs.iter_mut().zip(&hist.prov) {
+            pr.faith = u32::try_from(h.fa).unwrap_or(pr.faith);
+            pr.lang = h.speech;
+        }
+        Arc::new(g)
+    }
+
     pub fn has_sites(&self) -> bool {
         !self.sites.is_empty()
     }
@@ -1090,14 +1181,34 @@ pub mod fixtures {
     pub struct EvenFood;
 
     impl FoodTest for EvenFood {
-        fn board(&self, _: SpeciesId, _: u32) -> [Board; FED_TIERS] {
-            EVEN_KM2.map(|keeps| Board { keeps, most: 1.6 })
+        fn ways(&self, _: SpeciesId, _: u32, _: f64) -> [Board; WAYS] {
+            std::array::from_fn(|w| Board {
+                keeps: if w == 0 { 0.05 } else { EVEN_KM2[w - 1] },
+                most: 1.6,
+            })
+        }
+    }
+
+    /// The land of the Earth, 1e8 km2 of it, were it all alike, and a sixth less in its cold times.
+    pub fn even_land() -> Land {
+        let km2 = 1.0e8;
+        let at = |part: f64| {
+            EvenFood.ways(SpeciesId(0), 0, 0.0).map(|b| Feeds {
+                keeps: b.keeps * km2 * part,
+                most: b.most,
+                near: 1.0 / km2,
+            })
+        };
+        Land {
+            warm: at(1.0),
+            cold: at(5.0 / 6.0),
         }
     }
 
     pub const EVEN: Outside = Outside {
         climate: None,
         food: Some(&EvenFood),
+        gathers: false,
     };
 }
 

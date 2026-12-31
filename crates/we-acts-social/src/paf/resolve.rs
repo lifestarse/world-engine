@@ -209,6 +209,19 @@ fn step_row(step: &PStep, f: &PafFrame, x: &PafFacts) -> Option<SocEffect> {
     }
 }
 
+/// \[A\] What a rite against custom costs with each who sees it.
+const STRANGE: [(TieAxis, i32); 2] = [(TieAxis::Respect, -3), (TieAxis::Grudge, 4)];
+
+/// Whether the people there still have a way of their own to do such a rite.
+fn has_custom(key: CustomKey, cu: &Customs) -> bool {
+    match key {
+        CustomKey::Prayer => !cu.prayer.posture.is_empty(),
+        CustomKey::Offering => !cu.offering.manner.is_empty(),
+        CustomKey::Burial => !cu.burial.is_empty(),
+        _ => false,
+    }
+}
+
 /// Resolve an act: judge, roll through the physics port, graded fx.
 pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> PResult {
     let Some(c) = class(&f.cls) else { return PResult::refused(PReason::Unknown, 0.0) };
@@ -320,6 +333,15 @@ pub fn resolve(f: &PafFrame, x: &PafFacts, phys: &dyn Physics, rc: &RollCtx) -> 
                 continue;
             }
             eff.push(SocEffect::Fx { who: w, what: row.what.key().to_string(), key: row.key.clone(), delta: delta.clone() });
+        }
+    }
+    // Who does a rite otherwise than those around him hold it has to be done is held to account by them.
+    let breaks = |cu: &Customs| cu.binding && c.custom.is_some_and(|k| has_custom(k, cu));
+    if state == Some(CustomState::Strange) && x.customs.as_ref().is_some_and(breaks) {
+        for a in &audience {
+            for (axis, delta) in STRANGE {
+                eff.push(SocEffect::Tie { who: Ent::Actor(*a), toward: f.actor, axis, delta });
+            }
         }
     }
     let done = !matches!(grade, Grade::Fail | Grade::Lose);

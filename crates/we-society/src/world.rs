@@ -378,14 +378,6 @@ impl PolityWorld {
         let st = owner.and_then(|o| self.sim.state(o));
         let capital = st.is_some_and(|s| s.capital == i);
         let (urban, rural) = self.sim.urban_rural(i as usize);
-        let r = self.sim.cfg.res[i as usize];
-        let m = self
-            .sim
-            .cfg
-            .res_more
-            .get(i as usize)
-            .copied()
-            .unwrap_or([0.0; 3]);
         let card = card::card(&CardInput {
             seed: self.seed(),
             id: i,
@@ -394,7 +386,6 @@ impl PolityWorld {
             stateless: st.is_none(),
             border_province: self.border_province(site.prov) || self.sim.was_lost(site.prov),
             tier: self.sim.cfg.tier,
-            fire: self.sim.cfg.fire,
             reasons: &site.reasons,
             roads: site.roads,
             food: st.map_or(card::STATELESS_FOOD, |s| s.food),
@@ -402,13 +393,6 @@ impl PolityWorld {
             held: self.sim.held(site.prov),
             grain_index: self.sim.grain_index(site.prov),
             iron_index: self.sim.goods_index(site.prov)[1],
-            res_salt: r[0],
-            res_iron: r[1],
-            res_coal: r[2],
-            res_copper: r[3],
-            res_tin: m[0],
-            res_fertile: m[1],
-            res_fresh: m[2],
         });
         let tier = if capital {
             "capital"

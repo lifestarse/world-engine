@@ -716,6 +716,14 @@ impl Body {
                 &mut self.clothing,
                 thermal::clothing_wet_share(depth, height_m, self.posture, p.cfg.swim_depth_frac),
             );
+            // What falls out of the sky wets the clothes of who is under it.
+            thermal::weather_soak(
+                &mut self.clothing,
+                bsa_m2(&self.phys),
+                env.precip_mm_h.unwrap_or(0.0),
+                env.snow_mm_h.unwrap_or(0.0),
+                dt,
+            );
         }
         self.water.diving = act.head_under && self.water.in_water;
         if self.water.in_water && env.water_clean != Some(true) {

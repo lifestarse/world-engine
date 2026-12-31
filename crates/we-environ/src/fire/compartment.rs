@@ -5,13 +5,11 @@
 use super::smoke::smoke_in_room;
 use super::fuel::wood_ncv_mj_kg;
 use super::{FireEvent, FireEventKind, FireTarget, RoomId};
-use crate::error::{fin, positive, EnvResult, EnvironError};
+use crate::error::{positive, EnvResult, EnvironError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use we_contracts::env::SmokeAt;
-use we_contracts::keys::PlaceId;
-use we_contracts::scales::{DoorState, LinkKind, PlaceKind};
-use we_contracts::space::PlaceGraph;
+use we_contracts::scales::{LinkKind, PlaceKind};
 
 /// Combustion factor m (EN 1991-1-2 E.3).
 pub const COMBUSTION_M: f64 = 0.8;
@@ -341,43 +339,6 @@ impl BuildingFire {
         Ok(ok)
     }
 
-    /// Throw water on a room: cooling P = m (4186 (T_boil - T_w) + 2.257e6) / s, T_boil of the place's pressure.
-    pub fn apply_water(&mut self, id: RoomId, water_kg: f64, water_c: f64, seconds: f64, t_boil_c: f64) -> EnvResult<bool> {
-        let s = positive(seconds, "seconds")?;
-        let t = fin(water_c, "water_c")?;
-        let boil = fin(t_boil_c, "t_boil_c")?;
-        let p = water_kg.max(0.0) * (WATER_C_J_KG * (boil - t).max(0.0) + WATER_LATENT_J_KG) / s;
-        self.extinguish(id, p, 0.0)
-    }
-
-    pub fn burning_rooms(&self) -> Vec<RoomId> {
-        self.rooms.iter().filter(|(_, r)| r.phase.burning()).map(|(k, _)| *k).collect()
-    }
-
-    /// \[NEW\] A building fire from a place graph (s09 8): every place with an area and a fire use becomes a room
-    /// (ceiling from the stature), links become spread links, door links take their door state.
-    pub fn from_place_graph(g: &PlaceGraph, stature_m: f64) -> EnvResult<(BuildingFire, BTreeMap<PlaceId, RoomId>)> {
-        let mut f = BuildingFire::new();
-        let mut map = BTreeMap::new();
-        let h = CEILING_PER_STATURE * positive(stature_m, "stature_m")?;
-        let mut places: Vec<_> = g.places.iter().collect();
-        places.sort_by_key(|p| p.id);
-        for p in places {
-            if let (Some(a), Some(u)) = (p.area_m2, use_of_place(p.kind)) {
-                if a > 0.0 {
-                    let rid = RoomId(map.len() as u32);
-                    f.add_room(rid, a, h, u)?;
-                    map.insert(p.id, rid);
-                }
-            }
-        }
-        for l in &g.links {
-            let (Some(a), Some(b)) = (map.get(&l.a), map.get(&l.b)) else { continue };
-            let open = l.door_id.and_then(|d| g.doors.iter().find(|x| x.id == d)).map(|d| d.state == DoorState::Open);
-            f.join(*a, *b, l.kind, if l.kind == LinkKind::Door { Some(open.unwrap_or(false)) } else { None })?;
-        }
-        Ok((f, map))
-    }
 }
 
 #[cfg(test)]
@@ -477,9 +438,9 @@ mod tests {
         let mut b = two_rooms(LinkKind::Door, Some(false));
         b.ignite(RoomId(0)).unwrap();
         b.step(30.0).unwrap();
-        // 10 kW at 30 s; 1 kg of water in 10 s absorbs ~0.26 MW
-        assert!(b.apply_water(RoomId(0), 1.0, 15.0, 10.0, 100.0).unwrap());
-        assert!(b.burning_rooms().is_empty());
+        // 10 kW at 30 s; the cooling of 1 kg of water in 10 s (we-links water_cooling_at_w) is about 0.26 MW
+        assert!(b.extinguish(RoomId(0), 0.26e6, 0.0).unwrap());
+        assert!(!b.rooms[&RoomId(0)].phase.burning());
         assert!(!b.extinguish(RoomId(0), 1e9, 0.0).unwrap(), "already out");
         assert!(b.ignite(RoomId(0)).unwrap(), "fuel left: can be relit");
         assert_eq!(use_of_place(PlaceKind::Street), None);

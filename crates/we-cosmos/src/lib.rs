@@ -79,8 +79,7 @@ mod tests {
         assert_eq!(
             we_core::event::check_kinds(&[
                 super::KIND_AUDIENCES,
-                we_core::event::KIND_AUDIENCES,
-                we_astro::KIND_AUDIENCES
+                we_core::event::KIND_AUDIENCES
             ]),
             Ok(())
         );

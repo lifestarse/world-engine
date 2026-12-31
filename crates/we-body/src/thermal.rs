@@ -137,6 +137,40 @@ pub fn wet_frac(c: &Clothing) -> f64 {
 pub fn soak(c: &mut Clothing) {
     c.water_kg = c.hold_kg;
 }
+/// Latent heat of fusion of water, J/kg (CRC).
+pub const L_FUSION_J_KG: f64 = 334_000.0;
+/// \[NEW\] \[unverified\] Share of the sunlight on the ground that clothes take in: cloth of wool, linen or hide is dark
+/// against the sun, as dyed and worn cloth is.
+pub const SUN_ABSORBED: f64 = 0.7;
+/// \[NEW\] \[unverified\] Share of the surface of a standing body that the beam of a middling sun meets (Fanger's
+/// projected area factor of a standing man). Flat ground, so nothing of the sky is counted twice.
+pub const SUN_PROJECTED: f64 = 0.25;
+
+/// \[NEW\] The heat a sun of `shortwave_w_m2` on the ground lays on each m2 of a body's surface: what its clothes take
+/// in of the share its stature turns to the beam. It is the radiant heat of a body out of doors
+/// (`BodyEnv::heat_w_m2`, as a fire gives it indoors).
+pub fn sun_on_body_w_m2(shortwave_w_m2: f64) -> f64 {
+    SUN_ABSORBED * SUN_PROJECTED * shortwave_w_m2.max(0.0)
+}
+
+/// \[NEW\] What falls out of the sky wets the clothes of a body under it over `seconds`: the rain that lands on the cloth
+/// (its area is `clothing_area`) soaks into it, and of the snow only what melts there — the heat that leaks out through
+/// the clothes, `SKIN_C / (CLO_R max(0.1, clo))` W/m2, melts `L_FUSION_J_KG` of it for every kg; the rest lies on them dry
+/// and falls off. The clothes hold no more water than `hold_kg`: the rest runs off them.
+pub fn weather_soak(c: &mut Clothing, bsa: f64, precip_mm_h: f64, snow_mm_h: f64, seconds: f64) {
+    if !c.worn || !(seconds > 0.0) || !(precip_mm_h > 0.0) {
+        return;
+    }
+    let area = clothing_area(c, bsa);
+    // kg on the cloth = mm/h / 3600 * s * m2
+    let fell = |mm_h: f64| mm_h / 3600.0 * seconds * area;
+    let snow = fell(clamp(snow_mm_h, 0.0, precip_mm_h));
+    let rain = fell(precip_mm_h) - snow;
+    let melt_w_m2 = SKIN_C / (CLO_R * c.clo.max(0.1));
+    let melted = (melt_w_m2 * area * seconds / L_FUSION_J_KG).min(snow);
+    c.water_kg = (c.water_kg + rain + melted).min(c.hold_kg);
+}
+
 /// Clothing area: given, or bsa (1 + 0.31 clo).
 pub fn clothing_area(c: &Clothing, bsa: f64) -> f64 {
     c.area_m2.unwrap_or(bsa * (1.0 + FCL_PER_CLO * c.clo))
@@ -361,17 +395,21 @@ pub fn frost_severity(minutes: f64, limit: f64, p: &BodyParams) -> u8 {
     [a, b, c].iter().filter(|&&g| r >= g).count() as u8
 }
 
-/// \[NEW\] 8.4 parts exposed to wind by clothing: head always; arms when hand_clo < 0.5; trunk when
-/// clo < 0.3; legs when clo < 0.1. // [unverified]
-pub fn exposed_parts(c: &Clothing) -> Vec<BodyPart> {
-    let mut v = vec![BodyPart::Head];
-    if c.hand_clo < 0.5 {
+/// \[NEW\] 8.4 parts exposed to wind: arms with less than 0.5 clo on the hands, the trunk with less than 0.3, the legs
+/// with less than 0.1. `fur`, clo, lies under the clothes and on every part alike; clothes leave the head bare, so
+/// only fur as thick as the hands need covers it. // [unverified]
+pub fn exposed_parts(c: &Clothing, fur: f64) -> Vec<BodyPart> {
+    let mut v = Vec::new();
+    if fur < 0.5 {
+        v.push(BodyPart::Head);
+    }
+    if c.hand_clo + fur < 0.5 {
         v.extend([BodyPart::LeftArm, BodyPart::RightArm]);
     }
-    if c.clo < 0.3 {
+    if c.clo + fur < 0.3 {
         v.extend([BodyPart::Chest, BodyPart::Abdomen]);
     }
-    if c.clo < 0.1 {
+    if c.clo + fur < 0.1 {
         v.extend([BodyPart::LeftLeg, BodyPart::RightLeg]);
     }
     v
@@ -815,7 +853,8 @@ fn chunk(
     } else {
         air_real
     } - inp.shift_c;
-    match hand_loss_s(hand_t, hand_in_water, inp.wind, cl.hand_clo, p_rel, p) {
+    let fur = inp.shell.coat_clo;
+    match hand_loss_s(hand_t, hand_in_water, inp.wind, cl.hand_clo + fur, p_rel, p) {
         Some(loss) if loss > 0.0 => {
             let was = st.hand_exposure;
             st.hand_exposure = (st.hand_exposure + dt / loss).min(1.0);
@@ -831,7 +870,7 @@ fn chunk(
         let wc = wind_chill_c(air_real, chill_wind(inp.wind, p_rel) * 3.6);
         match frost_limit_min(wc).filter(|_| wc <= p.frost_wind_chill_c) {
             Some(limit) => {
-                for part in exposed_parts(cl) {
+                for part in exposed_parts(cl, fur) {
                     let i = part as usize;
                     st.frost_min[i] += dt / 60.0;
                     let sev = frost_severity(st.frost_min[i], limit, p);
@@ -1161,6 +1200,27 @@ mod tests {
             .any(|(s, _)| matches!(s, ThermalSignal::Frostbite(BodyPart::Head, _))));
     }
 
+    /// \[NEW\] A thick fur is no bare skin: who needs no clothes in this cold has no frost on him either.
+    #[test]
+    fn fur_keeps_the_frost_off() {
+        let p = BodyParams::default();
+        let bitten = |coat_clo: f64| {
+            let mut st = ThermalState::default();
+            let inp = ThermalIn {
+                wind: 10.0,
+                shell: Shell {
+                    coat_clo,
+                    ..Shell::default()
+                },
+                ..land(-30.0, 0.5)
+            };
+            let mut bare = Clothing::default();
+            step_thermal(&mut st, &mut bare, &body(), 1800.0, &inp, &p);
+            st.frost_sev.iter().filter(|s| **s > 0).count()
+        };
+        assert_eq!((bitten(0.0), bitten(10.0)), (7, 0));
+    }
+
     #[test]
     fn misc() {
         assert_eq!(cold_level(34.0, 0.0, 0.0), 3);
@@ -1308,5 +1368,57 @@ mod tests {
             hand_loss_s(0.0, false, 10.0, 0.0, 0.2, &p).unwrap()
                 > hand_loss_s(0.0, false, 10.0, 0.0, 1.0, &p).unwrap()
         );
+    }
+
+    /// Rain soaks the clothes of who stands in it, snow only as far as the body's own heat melts it on them, and
+    /// neither wets more than they hold.
+    #[test]
+    fn the_rain_wets_the_clothes_and_the_snow_melts_on_them() {
+        let dry = Clothing {
+            clo: 1.0,
+            hold_kg: 2.0,
+            dry_kg: 4.0,
+            worn: true,
+            ..Clothing::default()
+        };
+        let hour = 3600.0;
+        let wet = |precip: f64, snow: f64, s: f64| {
+            let mut c = dry.clone();
+            weather_soak(&mut c, 1.8, precip, snow, s);
+            c.water_kg
+        };
+        // 2 mm/h of rain on 2.3 m2 of cloth for an hour
+        let area = clothing_area(&dry, 1.8);
+        assert!((wet(2.0, 0.0, hour) - 2.0 / 3600.0 * hour * area).abs() < 1e-12);
+        // the same fall as snow: only what the heat through the clothes melts
+        let melted = SKIN_C / (CLO_R * 1.0) * area * hour / L_FUSION_J_KG;
+        assert!((wet(2.0, 2.0, hour) - melted).abs() < 1e-12);
+        assert!(melted < 2.0 / 3600.0 * hour * area, "snow wets less than rain");
+        // thicker clothes let less heat out, so less of the snow melts
+        let thick = {
+            let mut c = Clothing {
+                clo: 3.0,
+                ..dry.clone()
+            };
+            weather_soak(&mut c, 1.8, 2.0, 2.0, hour);
+            c.water_kg
+        };
+        assert!(thick < melted, "{thick} against {melted}");
+        // a long rain soaks them and no more; nothing falls on nobody's clothes
+        assert_eq!(wet(20.0, 0.0, 10.0 * hour), dry.hold_kg);
+        assert_eq!(wet(0.0, 0.0, hour), 0.0);
+        let mut bare = Clothing {
+            worn: false,
+            ..dry.clone()
+        };
+        weather_soak(&mut bare, 1.8, 20.0, 0.0, hour);
+        assert_eq!(bare.water_kg, 0.0);
+    }
+
+    /// The sun warms a body through its clothes; a sun that is down gives nothing.
+    #[test]
+    fn the_sun_warms_through_the_clothes() {
+        assert!((sun_on_body_w_m2(800.0) - 0.7 * 0.25 * 800.0).abs() < 1e-12);
+        assert_eq!(sun_on_body_w_m2(0.0), 0.0);
     }
 }

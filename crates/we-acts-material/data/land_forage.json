@@ -1,7 +1,7 @@
 {
  "kinds": {
   "mushrooms": {
-   "on": "litter",
+   "on": "roots",
    "t_min": 8,
    "t_max": 26,
    "kg_h": 1.5,

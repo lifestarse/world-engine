@@ -9,7 +9,7 @@ publish.workspace = true
 [features]
 default = []
 # Native N-body integrators (Wisdom-Holman in democratic heliocentric coordinates and an adaptive
-# Dormand-Prince 5(4)), mean-motion calibration and stability validation (p2 3.18, 8).
+# Dormand-Prince 5(4)): the check of the secular theory (p2 3.18, 8).
 nbody = []
 
 [dependencies]

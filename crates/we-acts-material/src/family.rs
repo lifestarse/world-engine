@@ -22,7 +22,7 @@
 use crate::common::*;
 use crate::typed::{judge_typed, outcome_typed, Typed, TypedVerdict};
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use we_acts::outcome::MoveTo;
 use we_acts::{
     ActEffect, ActFamily, ActRuling, ActWound, ClassDef, Facts, FamilyId, Plan, Prim, Severity,
@@ -159,13 +159,13 @@ pub struct MaterialFamily {
     stage: Mutex<BTreeMap<(ClassId, ActorId), Staged>>,
     residue: Mutex<Vec<Residue>>,
     errors: Mutex<Vec<StageError>>,
-    land: Mutex<crate::land::LandStore>,
+    /// The state that was loaded shares it, so the first change copies it and leaves that state as it was.
+    land: Mutex<Arc<crate::land::LandStore>>,
     /// [NEW] A stored state that did not decode, kept as it was so that taking the state back
     /// ('ActFamily::state') does not lose it.
     undecoded: Mutex<Option<we_contracts::simple::SimpleValue>>,
-    /// [NEW] The land store that was read last, or kept, and the value it stands for: what did not change is neither
-    /// read nor written again.
-    known: Mutex<Option<(we_contracts::simple::SimpleValue, crate::land::LandStore)>>,
+    /// [NEW] The value of the land store as it is now, if it was loaded or taken since the last change.
+    known: Mutex<Option<we_contracts::simple::SimpleValue>>,
     /// [NEW] The last encode or decode failure of the family state ('take_state_fault').
     state_fault: Mutex<Option<String>>,
 }
@@ -452,7 +452,7 @@ impl MaterialFamily {
             stage: Mutex::new(BTreeMap::new()),
             residue: Mutex::new(Vec::new()),
             errors: Mutex::new(Vec::new()),
-            land: Mutex::new(crate::land::LandStore::default()),
+            land: Mutex::default(),
             undecoded: Mutex::new(None),
             known: Mutex::new(None),
             state_fault: Mutex::new(None),
@@ -567,18 +567,23 @@ impl MaterialFamily {
 
     /// [NEW] Whether the land store holds anything (plots, herds, traps, a ticked day, ...).
     pub fn land_is_empty(&self) -> bool {
-        *lock(&self.land) == crate::land::LandStore::default()
+        **lock(&self.land) == crate::land::LandStore::default()
     }
 
     /// A copy of the land store, for the tests.
     #[cfg(test)]
     pub fn land_store(&self) -> crate::land::LandStore {
-        lock(&self.land).clone()
+        (**lock(&self.land)).clone()
     }
 
     /// Run 'f' on the land store (claims, hides, searches, offers, beast choice).
     pub fn with_land<R>(&self, f: impl FnOnce(&mut crate::land::LandStore) -> R) -> R {
-        f(&mut lock(&self.land))
+        f(Arc::make_mut(&mut lock(&self.land)))
+    }
+
+    /// [NEW] Run 'f' on the land store that it only reads.
+    pub fn see_land<R>(&self, f: impl FnOnce(&crate::land::LandStore) -> R) -> R {
+        f(&lock(&self.land))
     }
 
     /// [NEW] Bring the land store up to world day 'day': every day after the store's last day is
@@ -603,6 +608,7 @@ impl MaterialFamily {
         day_h: f64,
     ) -> u32 {
         let mut st = lock(&self.land);
+        let st = Arc::make_mut(&mut st);
         let first = st
             .last_day
             .map_or(day, |d| (d + 1).max(day - MAX_CATCHUP_DAYS + 1));
@@ -611,7 +617,7 @@ impl MaterialFamily {
             let h = now_h - (day - d) as f64 * day_h;
             let w = |p: &we_contracts::actions::TargetRef, snow: SnowPack| weather(p, d, snow);
             // A day on which no place has known weather does not run, nor any day after it.
-            if crate::land::daily(&mut st, d, &w, self.root, h).is_err() {
+            if crate::land::daily(st, d, &w, self.root, h).is_err() {
                 break;
             }
             n += 1;
@@ -675,7 +681,8 @@ impl MaterialFamily {
         let dice = KeyedDice::new(self.root, me, n);
         let resolved = {
             let mut land = lock(&self.land);
-            let done = outcome_typed(&s.typed, rolled.then_some(degree), &dice, Some(&mut land));
+            let land = Arc::make_mut(&mut land);
+            let done = outcome_typed(&s.typed, rolled.then_some(degree), &dice, Some(&mut *land));
             if let Typed::Land { facts, .. } = &s.typed {
                 if land.last_day.is_none() && *land != crate::land::LandStore::default() {
                     land.last_day = Some(facts.day);
@@ -1189,16 +1196,18 @@ impl ActFamily for MaterialFamily {
             return Some(raw);
         }
         let land = lock(&self.land);
-        if *land == crate::land::LandStore::default() {
+        if **land == crate::land::LandStore::default() {
             return Some(we_contracts::simple::SimpleValue::NULL);
         }
         let mut known = lock(&self.known);
-        if let Some((v, _)) = known.as_ref().filter(|(_, was)| *was == *land) {
-            return Some(v.clone());
+        if let Some(v) = known.as_ref() {
+            if v.thing().is_ok_and(|was| Arc::ptr_eq(&was, &land)) {
+                return Some(v.clone());
+            }
         }
-        match we_contracts::simple::SimpleValue::of(&*land) {
+        match we_contracts::simple::SimpleValue::later(Arc::clone(&land)) {
             Ok(v) => {
-                *known = Some((v.clone(), land.clone()));
+                *known = Some(v.clone());
                 Some(v)
             }
             Err(e) => {
@@ -1216,22 +1225,18 @@ impl ActFamily for MaterialFamily {
             return;
         }
         *lock(&self.undecoded) = None;
+        *lock(&self.known) = None;
         if state.is_null() {
-            *lock(&self.land) = crate::land::LandStore::default();
+            *lock(&self.land) = Arc::default();
             return;
         }
-        let mut known = lock(&self.known);
-        if let Some((_, was)) = known.as_ref().filter(|(v, _)| v.same(state)) {
-            *lock(&self.land) = was.clone();
-            return;
-        }
-        match serde_json::from_value::<crate::land::LandStore>(state.get().clone()) {
+        match state.thing() {
             Ok(st) => {
-                *known = Some((state.clone(), st.clone()));
+                *lock(&self.known) = Some(state.clone());
                 *lock(&self.land) = st;
             }
             Err(e) => {
-                *lock(&self.land) = crate::land::LandStore::default();
+                *lock(&self.land) = Arc::default();
                 *lock(&self.undecoded) = Some(state.clone());
                 *lock(&self.state_fault) = Some(format!(
                     "{}: stored land store does not decode: {e}",

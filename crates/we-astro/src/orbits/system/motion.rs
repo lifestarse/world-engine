@@ -7,7 +7,7 @@ impl StarSystem {
     /// the secular and calibrated corrections).
     pub fn mean_motion_rad_yr(&self, name: &str, t_yr: f64) -> AstroResult<f64> {
         let p = self.planet(name)?;
-        let mut n = (p.n_deg_yr + p.n_calibration_deg_yr) * DEG;
+        let mut n = p.n_deg_yr * DEG;
         if p.rates_per_yr.is_none() {
             let m = self.secular_at(t_yr);
             n += m
@@ -19,28 +19,6 @@ impl StarSystem {
                 .unwrap_or(0.0);
         }
         Ok(n)
-    }
-
-    /// \[NEW\] (p2 7.12) Feed an N-body mean-motion calibration back into the analytic model.
-    ///
-    /// `scales` are the initial a-scales of [`calibrate_mean_motions`](super::nbody) (feature
-    /// "nbody"): an unscaled N-body run drifts against the model at d(lambda)/dt = (3/2) n (scale - 1)
-    /// (inverse of scale *= 1 + (2/3) slope / n, p2 3.18), so that rate is added to the planet's
-    /// mean longitude. A scale that is not finite and > 0 is an error, as in `NBodyOpts::a_scale`.
-    /// Pure: returns a new system.
-    pub fn with_mean_motion_calibration(
-        &self,
-        scales: &BTreeMap<String, f64>,
-    ) -> AstroResult<StarSystem> {
-        let mut new = self.clone();
-        for (name, &scale) in scales {
-            let n = self.mean_motion_rad_yr(name, 0.0)?;
-            let scale = positive("a_scale", scale)?;
-            let i = new.planet_index(name)?;
-            new.planets[i].n_calibration_deg_yr += 1.5 * n * (scale - 1.0) / DEG;
-        }
-        new.check_finite()?;
-        Ok(new)
     }
 
     pub(super) fn moon_rate_rad(&self, m: &Moon) -> AstroResult<f64> {

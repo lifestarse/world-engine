@@ -83,23 +83,6 @@ pub fn relation_of(groups: &[GroupSpec], giver: ActorId, receiver: ActorId) -> O
     senior.then_some(CommandRelation::Senior)
 }
 
-/// \[NEW\] (8b-E1) order relay: an order reaches sub-units through their leaders. Returns each recipient
-/// with the number of hops from the issuer (1 = hears the issuer directly: the chain of command and the
-/// issuer's own unit; 2 = through the own unit leader). The caller applies a per-hop delay and hearing loss.
-pub fn relay(o: &Order, groups: &[GroupSpec]) -> Vec<(ActorId, u8)> {
-    let all = recipients(o, groups);
-    all.iter()
-        .map(|p| {
-            let direct = groups.iter().filter(|g| g.members.contains(&o.by) && g.members.contains(p)).any(|g| {
-                let in_line = g.leader == Some(*p) || g.deputy_chain.contains(p) || g.units.iter().any(|u| u.leader == Some(*p));
-                let same_unit = g.unit_of(*p).is_some_and(|u| u.members.contains(&o.by));
-                in_line || same_unit || g.unit_of(*p).is_none()
-            });
-            (*p, if direct { 1 } else { 2 })
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,6 +111,5 @@ mod tests {
         let o = order(OrderAddress::All, Some(Instant::at_minute(100)));
         assert!(o.active(Instant::at_minute(50)) && !o.active(Instant::at_minute(101)));
         assert_ne!(o.id, issue(a(1), OrderAddress::All, ActionKey::new("hold").unwrap(), None, Instant::at_minute(5), 1).id);
-        assert_eq!(relay(&order(OrderAddress::All, None), &g), vec![(a(2), 1), (a(3), 1), (a(4), 2)]);
     }
 }

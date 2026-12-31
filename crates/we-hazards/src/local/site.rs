@@ -299,14 +299,7 @@ fn patch_z(
     Ok((z, p.spacing_km * 1000.0))
 }
 
-/// Slope at a point: the city grid only, 2 dp (s10 3.1.2).
-pub fn slope_at(planet: &Planet, lat: f64, lon: f64) -> Result<f64, PlanetError> {
-    let (z, s) = city_patch(planet, lat, lon)?;
-    Ok(we_core::math::round_to(slope_grid(&z, s).0, 2))
-}
-
-/// The single city-grid refine call shared by [`slope_at`] and [`site_of`] (s10 item 21):
-/// `refine(lat, lon, City, 9)`. Both go through here, so they make identical calls.
+/// The city-grid refine call of [`site_of`]: `refine(lat, lon, City, 9)`.
 pub(crate) fn city_patch(
     planet: &Planet,
     lat: f64,

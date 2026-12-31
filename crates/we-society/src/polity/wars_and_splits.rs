@@ -1,6 +1,7 @@
 //! Diplomacy, wars and conquest, and how states split, collapse, die, annex free land, unite or are founded by tribes.
 
 use super::*;
+use crate::power::Realm;
 
 impl PolitySim {
     pub(super) fn purge_treaties(&mut self) {
@@ -15,9 +16,8 @@ impl PolitySim {
 
     pub(super) fn truce(&mut self, a: u32, b: u32, k: u64) {
         let y = self.st.year;
-        // Nobody has the armed for another war before he has hired them.
         let len = if self.by_food() {
-            (1.0 / crate::power::rules().hires) as i64
+            crate::power::truce_y()
         } else {
             4 + pick(k, e_war(a, b), ch::TRUCE, 12) as i64
         };
@@ -739,7 +739,7 @@ impl PolitySim {
         s.treasury += tr;
         if self.by_food() {
             for p in &provs {
-                self.st.follow[*p as usize] = self.host(a, *p).followed() * self.of_faith(a, *p);
+                self.st.follow[*p as usize] = self.would_follow(a, *p);
             }
         }
         self.sync(a);

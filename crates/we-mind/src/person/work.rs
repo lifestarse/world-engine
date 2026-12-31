@@ -170,13 +170,74 @@ pub struct Job {
     /// Tenure for the skill curve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub years: Option<f64>,
+    /// \[NEW\] His own trade while he works in another today, for his own does not need him.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<OwnTrade>,
+    /// \[NEW\] The days he worked in each trade, those of long ago less (`worked_a_day`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub days: BTreeMap<String, f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<we_contracts::keys::LangId>,
+}
+
+/// \[NEW\] The trade somebody comes from who works elsewhere today, and its workplace.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OwnTrade {
+    pub trade: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<PlaceId>,
 }
 
 impl Job {
     pub fn employed(&self) -> bool {
         self.state == JobState::Employed
+    }
+
+    /// \[NEW\] The trade that is his, whatever he does today.
+    pub fn trade(&self) -> &str {
+        self.own.as_ref().map_or(&self.occupation, |o| &o.trade)
+    }
+
+    /// \[NEW\] He goes back to his own trade.
+    pub fn come_back(&mut self) {
+        if let Some(own) = self.own.take() {
+            (self.occupation, self.place) = (own.trade, own.place);
+        }
+    }
+
+    /// \[NEW\] He works today where he is needed.
+    pub fn go_to(&mut self, trade: &str, place: Option<PlaceId>) {
+        self.come_back();
+        let was = std::mem::replace(&mut self.occupation, trade.to_string());
+        let from = std::mem::replace(&mut self.place, place);
+        self.own = (was != trade).then_some(OwnTrade {
+            trade: was,
+            place: from,
+        });
+    }
+
+    /// \[NEW\] The year before he did nothing but his own trade.
+    pub fn always_did(&mut self, days_a_year: f64) {
+        let own = self.trade().to_string();
+        self.days = BTreeMap::from([(own, days_a_year)]);
+    }
+
+    /// \[NEW\] He has a day of work before him in what he does. What he did most in the last year is his trade: true = it is
+    /// another from today on. Whose days nobody has counted yet did before what he is asked for now.
+    pub fn worked_a_day(&mut self, days_a_year: f64) -> bool {
+        let of = |j: &Job, t: &str| j.days.get(t).copied().unwrap_or(0.0);
+        let year = days_a_year.max(1.0);
+        if self.days.is_empty() {
+            self.days.insert(self.occupation.clone(), year);
+        }
+        self.days.values_mut().for_each(|d| *d *= 1.0 - 1.0 / year);
+        self.days.retain(|_, d| *d >= 0.5);
+        *self.days.entry(self.occupation.clone()).or_default() += 1.0;
+        let turns = self.own.is_some() && of(self, &self.occupation) > of(self, self.trade());
+        if turns {
+            self.own = None;
+        }
+        turns
     }
 }
 
@@ -482,6 +543,8 @@ pub fn start_econ(s: &StartEcon<'_>, cfg: &WorkConfig) -> MindResult<Econ> {
             strikes: 0,
             state: JobState::Employed,
             years: None,
+            own: None,
+            days: BTreeMap::new(),
             lang: None,
         });
     let home = Home {
@@ -581,8 +644,25 @@ mod tests {
             strikes: 0,
             state: JobState::Employed,
             years: None,
+            own: None,
+            days: BTreeMap::new(),
             lang: None,
         }
+    }
+
+    /// Who works at another trade for most of a year is of that trade, and who helped out a while goes back to his own.
+    #[test]
+    fn a_trade_is_what_is_done_most() {
+        let sent = |days: u32| {
+            let mut j = job(1, 0, SHOP);
+            j.always_did(365.0);
+            j.go_to("herder", None);
+            let turned = (0..days).any(|_| j.worked_a_day(365.0));
+            j.come_back();
+            (turned, j.occupation)
+        };
+        assert_eq!(sent(60), (false, "scribe".to_string()));
+        assert_eq!(sent(364), (true, "herder".to_string()));
     }
 
     #[test]

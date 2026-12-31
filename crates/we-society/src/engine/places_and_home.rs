@@ -217,8 +217,7 @@ impl SocietyEngine {
         for i in w.civ.world.lead_order() {
             let id = w.species[i].id;
             let tier = w.civ.tech_tier(id, y);
-            if i == lead || tier != spec.tier() || !self.geo(&w, &w.species[i], tier).1.has_sites()
-            {
+            if i == lead || tier != spec.tier() || !self.geo(&w, &w.species[i], y).1.has_sites() {
                 continue;
             }
             let asked = GenesisSpec {

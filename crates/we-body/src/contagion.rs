@@ -147,7 +147,7 @@ fn season(spec: &IllnessSpec, crowd: &Crowd) -> f64 {
 /// Whether a group that cannot hold it has it again and again all the same: its strangers bring it, or nobody is safe for
 /// long. Its dead are the usual ones then.
 fn comes_back(spec: &IllnessSpec, abroad: Abroad) -> bool {
-    abroad.held || spec.immunity_days.is_some()
+    spec.from_beasts() && (abroad.held || spec.immunity_days.is_some())
 }
 
 /// Days in which one who caught it can give it on.
@@ -290,7 +290,7 @@ impl Held {
     pub fn settled(spec: &IllnessSpec, crowd: &Crowd, abroad: Abroad) -> Held {
         let own = crowd.people >= holds_from(spec, crowd);
         let r = r0(spec, &crowd.all_year());
-        if !(own || abroad.held) || r <= 1.0 {
+        if !(own || abroad.held) || r <= 1.0 || !spec.from_beasts() {
             return Held::default();
         }
         let safe = 1.0 - 1.0 / r;
@@ -341,7 +341,8 @@ pub fn day(
     toll.add(
         fresh,
         dead,
-        comes_back(spec, abroad) || crowd.people >= holds_from(spec, crowd),
+        comes_back(spec, abroad)
+            || (spec.from_beasts() && crowd.people >= holds_from(spec, crowd)),
     );
     toll
 }
@@ -362,6 +363,11 @@ pub fn span(
     }
     let crowd = &crowd.all_year();
     let (r, w, days) = (r0(spec, crowd), turnover(spec, crowd), course_days(spec));
+    if !spec.from_beasts() && !(held.ill > 0.0 || abroad.ill > 0.0) {
+        // Nobody has it and nobody can bring it.
+        held.safe *= math::exp(-w * years);
+        return toll;
+    }
     let kills = death_share(spec, crowd.strength);
     let keeps = crowd.people >= holds_from(spec, crowd);
     let steps = math::ceil(years).clamp(1.0, STEPS_MAX);
@@ -370,7 +376,14 @@ pub fn span(
     let mut ill = 0.0;
     for _ in 0..steps as usize {
         let balance = (1.0 - 1.0 / r.max(1.0)).max(0.0);
+        // Carriers among people who are far from the balance of the germ have just brought it: an outbreak begins.
+        let carriers = if held.safe < 0.5 * balance {
+            held.ill
+        } else {
+            0.0
+        };
         let stays = held.ill > 0.0
+            && carriers == 0.0
             && (keeps || {
                 let faded = held.safe * math::exp(-w * dt);
                 r * (1.0 - faded) > 1.0 && dice() < stays_on(spec, crowd, n, dt)
@@ -378,7 +391,7 @@ pub fn span(
         if stays {
             // It takes the newborn and those whose safety ran out, as they come.
             let cases = n * balance * w * dt;
-            toll.add(cases, cases * kills, true);
+            toll.add(cases, cases * kills, spec.from_beasts());
             n -= cases * kills;
             held.safe = balance;
             held.ill = cases * days / (YEAR_DAYS * dt);
@@ -399,7 +412,7 @@ pub fn span(
             } else {
                 come * n * (1.0 - 1.0 / now)
             };
-            let starts = 1.0 - math::exp(-begins);
+            let starts = 1.0 - math::exp(-begins - carriers * math::ln(now));
             let size = final_size(now);
             if dice() < starts {
                 let all = (open * size).max(balance * w * dt * starts);
@@ -519,5 +532,22 @@ mod tests {
             || 0.0,
         );
         assert_eq!((toll, held), (Toll::default(), Held::default()));
+    }
+
+    /// A germ that people made is nowhere until one of them carries it; then it runs through who never met it, and no table
+    /// of life knows its dead.
+    #[test]
+    fn a_made_germ_waits_for_its_first_carrier() {
+        let spec = crate::illness::pandemic_fever();
+        let land = town(3e6);
+        assert!(land.people > holds_from(&spec, &land));
+        let mut held = Held::settled(&spec, &land, Abroad::default());
+        assert_eq!(held, Held::default());
+        let none = span(&spec, &land, Abroad::default(), &mut held, 50.0, || 0.0);
+        assert_eq!((none, held), (Toll::default(), Held::default()));
+        held.ill = 1.0;
+        let toll = span(&spec, &land, Abroad::default(), &mut held, 1.0, || 0.1);
+        assert!(toll.cases > 0.5 * land.people, "{toll:?}");
+        assert!(toll.usual == 0.0 && toll.deaths > 0.0, "{toll:?}");
     }
 }

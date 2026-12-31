@@ -389,6 +389,7 @@ pub fn body_env(
     slope_deg: Option<f64>,
     surface: Option<Surface>,
 ) -> BodyEnv {
+    let (rain, snow) = rain_and_snow(w);
     BodyEnv {
         air_c: Some(w.air_c),
         rh: Some(w.rh.clamp(0.0, 1.0)),
@@ -397,6 +398,8 @@ pub fn body_env(
         lux,
         slope_deg,
         surface,
+        precip_mm_h: Some(rain + snow),
+        snow_mm_h: Some(snow),
         ..place_env(place)
     }
 }
@@ -424,8 +427,38 @@ pub fn outside_weather(
     or.weather.as_ref()?.at(s.lat, s.lon, at)
 }
 
+/// \[NEW\] The light at a point and the heat its sun lays on a body standing there, in one reading of the sky
+/// (`we_sky::light::sky_view`, as `lux_under` reads it): the outdoor lux under that cloud and fog, and the shortwave flux
+/// of the sun that makes the day on the ground as clothes take it in (`we_body::thermal::sun_on_body_w_m2`). Without a
+/// planet model only the decided light of a bare world is known and no sun is guessed. In the shade of a roof or a
+/// canopy the reader lowers both.
+fn light_and_sun(
+    st: &WorldState,
+    or: &WorldOracles,
+    lat: f64,
+    lon: f64,
+    at: Instant,
+    w: &WeatherSample,
+) -> (Option<f64>, Option<f64>) {
+    let Some(m) = or.model.as_ref() else {
+        return (lux_under(st, or, lat, lon, at, Some(w)), None);
+    };
+    let Ok(view) = we_sky::light::sky_view(&m.sky, lat, lon, st.epoch.seconds(at)) else {
+        return (None, None);
+    };
+    let elev = we_sky::light::day_elevation_deg(view.sun_elev_deg, view.second_sun);
+    let sun = we_sky::light::shortwave_w_m2(elev, w.cloud, w.fog, view.flux_ratio)
+        .ok()
+        .map(we_body::thermal::sun_on_body_w_m2);
+    (
+        we_sky::light::lux_outdoor(&view, w.cloud, w.fog).ok(),
+        sun,
+    )
+}
+
 /// The body environment one outside weather sample of a site makes (w1 3.15 step 2, 3.27 `outside_env`) on
-/// the known terrain slope, and the ground in it. None when the weather is unknown.
+/// the known terrain slope, and the ground in it, with the sun of the open sky on the body. None when the weather is
+/// unknown.
 fn outside_env_on(
     st: &WorldState,
     or: &WorldOracles,
@@ -436,18 +469,19 @@ fn outside_env_on(
     let s = st.sites.get(site)?;
     let wx = or.weather.as_ref()?.as_ref();
     let w = wx.at(s.lat, s.lon, at)?;
-    let lux = lux_under(st, or, s.lat, s.lon, at, Some(&w));
+    let (lux, sun) = light_and_sun(st, or, s.lat, s.lon, at, &w);
     let ground = ground_over(st, s, wx, at, &w, or.cfg.mud_rain_mm);
-    Some((
-        body_env(
+    let env = BodyEnv {
+        heat_w_m2: sun,
+        ..body_env(
             &w,
             or.place(st, s.lat, s.lon, at),
             lux,
             slope_deg,
             ground.surface,
-        ),
-        ground,
-    ))
+        )
+    };
+    Some((env, ground))
 }
 
 /// \[NEW\] Terrain slope at a site (`slope_deg`). It never changes, so a caller may keep it.

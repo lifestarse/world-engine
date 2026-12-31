@@ -34,7 +34,10 @@ pub struct SpaceBranch {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::civ::{Civ, CivMode};
+    use crate::civ::ages::Ages;
+    use crate::civ::tests::civ_of;
+    use crate::civ::CivMode;
+    use crate::geo::fixtures::even_land;
     use crate::{stream, DOM_CIV};
 
     /// A made-up neighbourhood for the tests of this crate: 1-3 bodies of the home system and 4-15
@@ -52,12 +55,20 @@ pub(crate) mod tests {
             for i in 0..(n_same + n_far) {
                 let s = st.sub(("t", i));
                 let same = i < n_same;
-                let ly = if same { 1e-5 * we_core::math::powf(50.0, s.unit("d")) } else { 4.0 + 56.0 * s.unit("d") * s.unit("d2").sqrt() };
+                let ly = if same {
+                    1e-5 * we_core::math::powf(50.0, s.unit("d"))
+                } else {
+                    4.0 + 56.0 * s.unit("d") * s.unit("d2").sqrt()
+                };
                 let o = s.unit("ocean");
                 let n = i as i64;
                 out.push(SpaceTarget {
                     key: s.u64("key") | 1,
-                    path: if same { [0, 0, 0, 0, n + 1] } else { [0, 0, 0, n, 0] },
+                    path: if same {
+                        [0, 0, 0, 0, n + 1]
+                    } else {
+                        [0, 0, 0, n, 0]
+                    },
                     system: if same { 0 } else { i },
                     ly,
                     same,
@@ -90,7 +101,16 @@ pub(crate) mod tests {
             w.seed = seed;
             let t = SyntheticTargets.targets(&w).unwrap();
             let prof = w.profile();
-            let base = Civ::new(CivMode::Chronicle { gifts: vec![], doom: false, space: None }, w.clone()).chronicle(0).unwrap();
+            let base = civ_of(
+                CivMode::Chronicle {
+                    gifts: vec![],
+                    doom: false,
+                    space: None,
+                },
+                w.clone(),
+            )
+            .chronicle(0)
+            .unwrap();
             let mut h = base.legacy();
             h.last = tree::closure(tree::reach_mask(prof.tags, prof.ban));
             h.ever = h.last;
@@ -100,7 +120,19 @@ pub(crate) mod tests {
             h.stores = (1.0, 1.0, 1.0);
             let start = 3.0e6;
             let run = |targets: &[SpaceTarget], minds: &dyn Fn(&SpaceTarget, f64) -> bool| {
-                simulate(&SimInput { stream: stream(seed, DOM_CIV).sub((w.planet, 1u32)), profile: &prof, span: 2.0e6, heritage: Some(&h), gifts: &[], targets, minds, start, doom: false })
+                simulate(&SimInput {
+                    stream: stream(seed, DOM_CIV).sub((w.planet, 1u32)),
+                    profile: &prof,
+                    span: 2.0e6,
+                    heritage: Some(&h),
+                    gifts: &[],
+                    targets,
+                    minds,
+                    start,
+                    doom: false,
+                    land: &even_land(),
+                    ages: &Ages::default(),
+                })
             };
             let asked = std::cell::RefCell::new(Vec::new());
             let ask = |x: &SpaceTarget, y: f64| {
@@ -108,22 +140,38 @@ pub(crate) mod tests {
                 SyntheticTargets.minds(&w, x, y)
             };
             let ch = run(&t, &ask);
-            assert_eq!(ch, run(&t, &|x, y| SyntheticTargets.minds(&w, x, y)), "deterministic");
+            assert_eq!(
+                ch,
+                run(&t, &|x, y| SyntheticTargets.minds(&w, x, y)),
+                "deterministic"
+            );
             for col in &ch.colonies {
-                let tg = t.iter().find(|x| x.key == col.to).expect("a colony goes to a provided target");
+                let tg = t
+                    .iter()
+                    .find(|x| x.key == col.to)
+                    .expect("a colony goes to a provided target");
                 assert_eq!(tg.system, col.system);
                 assert!(col.start <= col.limit + 1e-6 && tg.born <= start + col.start);
                 // The minds of a target are asked for the year of the arrival (C.3.4).
-                assert!(asked.borrow().contains(&(col.to, start + col.start)), "{col:?}");
+                assert!(
+                    asked.borrow().contains(&(col.to, start + col.start)),
+                    "{col:?}"
+                );
             }
             total += ch.colonies.len();
             // A sky full of natives: every arrival is an encounter.
             let full = run(&t, &|_, _| true);
-            assert!(full.colonies.iter().all(|c| c.natives) && full.encounters as usize >= full.colonies.len());
+            assert!(
+                full.colonies.iter().all(|c| c.natives)
+                    && full.encounters as usize >= full.colonies.len()
+            );
             assert_eq!(run(&t, &|_, _| false).encounters, 0);
             // Without targets the space branch never runs.
             assert!(run(&[], &|_, _| false).colonies.is_empty());
         }
-        assert!(total > 0, "a spacefaring civilisation founds colonies somewhere in eight worlds");
+        assert!(
+            total > 0,
+            "a spacefaring civilisation founds colonies somewhere in eight worlds"
+        );
     }
 }

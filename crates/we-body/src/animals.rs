@@ -132,10 +132,9 @@ fn fauna_key(name: &str) -> String {
     format!("fauna:{name}")
 }
 
-/// \[NEW\] The body of a kind, read off its card. Whether it has horns and how far the sexes differ in size no trait tells: that
-/// is drawn once for a kind of the world \[A\].
-pub fn species_of(seed: WorldSeed, name: &str, c: &AnimalCard) -> AnimalSpecies {
-    let key = fauna_key(name);
+/// \[NEW\] The body of a kind, read off its card: its horns are what those carry who fight for the others, and so is what
+/// one sex weighs more.
+pub fn species_of(name: &str, c: &AnimalCard) -> AnimalSpecies {
     let predator = c.hunts();
     let mut build = Vec::new();
     match (c.medium, predator) {
@@ -155,16 +154,17 @@ pub fn species_of(seed: WorldSeed, name: &str, c: &AnimalCard) -> AnimalSpecies 
         }
         (Medium::Land, false) if c.kg >= HOOF_MIN_KG && c.legs > 0 => {
             build.push(NaturalWeapon::Hoof);
-            if unit(seed, key.as_str(), "horns") < 0.5 {
+            if c.sign >= HAS {
                 build.push(NaturalWeapon::Horns);
             }
         }
         (Medium::Land, false) => build.push(NaturalWeapon::Incisors),
     }
-    let (lo, hi) = match c.medium {
-        Medium::Land => (1.0, 1.5),
-        Medium::Air => (0.9, 1.3),
-        Medium::Water => (0.8, 1.0),
+    // Who fights for young is the greater \[A\]; who casts many eggs has room for them.
+    let eggs = (1.0 - c.inside) * c.litter / (c.litter + EGGS_ROOM);
+    let fights = match c.medium {
+        Medium::Air => 0.4,
+        _ => 0.7,
     };
     AnimalSpecies {
         name: name.to_string(),
@@ -174,11 +174,14 @@ pub fn species_of(seed: WorldSeed, name: &str, c: &AnimalCard) -> AnimalSpecies 
         build,
         // A skin over bones or a shell; a soft body has none that stops anything.
         hide: c.medium == Medium::Land && c.bone.max(c.shell) >= HAS,
-        dimorphism: lo + (hi - lo) * unit(seed, key.as_str(), "dimorph"),
+        dimorphism: (1.0 + fights * c.sign) * (1.0 - 0.3 * eggs),
         lifespan_y: c.life_y,
         speed_m_s: c.speed_m_s,
     }
 }
+
+/// \[A\] With so many eggs at a time she who lays them is half as much greater for them as she can be.
+const EGGS_ROOM: f64 = 100.0;
 
 /// \[NEW\] \[A\] How well a beast is made to eat one with the natural logarithm of the mass ratio `over`: best at twenty times
 /// its mass.
@@ -625,9 +628,19 @@ mod tests {
 
     #[test]
     fn a_body_follows_from_the_card() {
-        let of = |name: &str| species_of(WorldSeed(1), name, &given()[name]);
+        let of = |name: &str| species_of(name, &given()[name]);
         assert!(of("predator").predator && !of("ungulate").predator);
         assert!(of("ungulate").build.contains(&NaturalWeapon::Hoof));
+        // Horns and a greater male go with what those carry who court.
+        let plain = AnimalCard {
+            sign: 0.0,
+            ..given()["ungulate"]
+        };
+        assert!(of("ungulate").build.contains(&NaturalWeapon::Horns));
+        assert!(!species_of("ungulate", &plain)
+            .build
+            .contains(&NaturalWeapon::Horns));
+        assert!(of("ungulate").dimorphism > 1.2 && of("fish").dimorphism < 1.0);
         assert_eq!(of("fish").build, vec![NaturalWeapon::Tail]);
         assert_eq!(of("ungulate"), of("ungulate"));
         assert!(of("ungulate").hide && !of("worm").hide && !of("fish").hide);
@@ -710,7 +723,7 @@ mod tests {
 
     #[test]
     fn individuals() {
-        let w = species_of(WorldSeed(2), "predator", &given()["predator"]);
+        let w = species_of("predator", &given()["predator"]);
         let young = animal_individual(&w, WorldSeed(2), 1, 0.1, 70.0).unwrap();
         let adult = animal_individual(&w, WorldSeed(2), 1, 8.0, 70.0).unwrap();
         assert!(young.kg < adult.kg);

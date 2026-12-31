@@ -40,6 +40,7 @@ use we_contracts::larder::Lot;
 use we_contracts::scales::{EntityKind, ItemKind, ItemState, PlaceKind, Role, Surface};
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::record::EventStore;
+use we_environ::water::WaterKind;
 use we_sim::oracles::RoomAir;
 
 /// \[NEW\] \[unverified\] The most one drinks at once, kg: about one full stomach.
@@ -619,6 +620,17 @@ impl<S: EventStore> Engine<S> {
         we_sim::fires::fire_at(&self.st, place?).filter(|f| f.lit())
     }
 
+    /// Salt of the open water of a site, g/kg. None without a planet, or when no water is found near the site.
+    fn open_water_salt(&self, site: SiteId) -> Option<f64> {
+        let planet = &self.or.model.as_ref()?.planet;
+        let s = self.st.sites.get(site)?;
+        let sea = match surround::hydro_of(planet, s.lat, s.lon)?.kind? {
+            WaterKind::River => return Some(0.0),
+            kind => kind == WaterKind::Sea,
+        };
+        Some(planet.open_water_salt(planet.nearest(s.lat, s.lon), sea))
+    }
+
     /// Is the place open water (the water place of a site)?
     pub(crate) fn place_is_water(&self, person: PersonId, place: Option<PlaceId>) -> bool {
         let Some(here) = place else { return false };
@@ -825,21 +837,27 @@ impl<S: EventStore> Engine<S> {
                 rain + snow <= 0.0
             });
         let water = self.place_is_water(person, here);
-        // Drinking from the place itself reads whether its water is fresh or salt; the world does not know.
         let drinkable_thing = ff.things.iter().any(|t| {
             t.at.reach()
                 && t.food
                     .as_ref()
                     .is_some_and(|s| s.keys().iter().any(|k| k == "drinkable"))
         });
-        if cls == "drink" && water && role_entity(af, Role::Patient).is_none() && !drinkable_thing {
-            return Err(format!(
-                "food.{cls}: whether the water of the place is fresh or salt is not known"
-            ));
-        }
+        // Drinking from the place itself: is its water fresh or salt?
+        let from_place =
+            cls == "drink" && water && role_entity(af, Role::Patient).is_none() && !drinkable_thing;
+        let salt_water = if from_place {
+            let salt = self.open_water_salt(site).ok_or_else(|| {
+                format!("food.{cls}: whether the water of the place is fresh or salt is not known")
+            })?;
+            salt > we_body::needs::KIDNEYS_BEAR_SALT
+        } else {
+            false
+        };
         ff.place = food::FoodPlace {
             id: here.map(TargetRef::Place),
             water,
+            salt_water,
             water_clean: we_sim::illness::water_fouled(&self.st, site, self.st.now).is_none(),
             air_c,
             rh_pct,
