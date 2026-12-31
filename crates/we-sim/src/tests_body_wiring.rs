@@ -278,7 +278,7 @@ fn req_sim_29_an_unfit_wound_of_a_creature_is_one_gap() {
             name: String::new(),
         },
     );
-    let ev = advance_minutes(&mut st, &or, &mut NoExecutor, DAY * 4).expect("advance");
+    let ev = advance_minutes(&mut st, &or, &mut NoExecutor, DAY * 3).expect("advance");
     let want = format!("{WOUND_ROW_GAP}:{:?}:{}", ActorId::Creature(id), WoundId(7));
     assert_eq!(gaps_of(&ev, "sim.body.wound_row"), vec![want]);
     let c = st

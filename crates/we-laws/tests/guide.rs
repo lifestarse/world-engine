@@ -335,6 +335,18 @@ fn the_table_of_shipped_laws_names_every_law_with_all_its_words() {
             let Why::Sleeps { lacks, .. } = place else {
                 panic!("{id}: {place:?}");
             };
+            // A law of many reactions has a place for each of its fuels; the row names one of them for all of one tag.
+            let kinds = &w.book().kinds;
+            let kind = |word: &str| word.strip_prefix("a.kg.").and_then(|k| kinds.get(k));
+            let named = |word: &'_ str| {
+                let own = kind(word).filter(|_| places.len() > 1 && !want.contains(word))?;
+                let alike = |w: &&&str| kind(w).is_some_and(|k| !k.tags.is_disjoint(&own.tags));
+                want.iter().find(alike).map(|w| w.to_string())
+            };
+            let lacks: BTreeSet<String> = lacks
+                .iter()
+                .map(|word| named(word).unwrap_or(word.clone()))
+                .collect();
             let lacks: BTreeSet<&str> = lacks.iter().map(String::as_str).collect();
             assert_eq!(lacks, want, "{id}");
         }

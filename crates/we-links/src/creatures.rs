@@ -134,8 +134,9 @@ pub fn body_of(
 /// times it, as a wolf takes a deer.
 const PREY_FITS: f64 = 0.2;
 
-/// \[NEW\] The kinds of a country that a hunter of this kind eats: those of the same land or water that fit its gape.
+/// \[NEW\] The other kinds of a country that a hunter of this kind eats: those of the same land or water that fit its gape.
 fn prey_of<'a>(
+    kind: &'a str,
     card: &'a AnimalCard,
     fauna: &'a BTreeMap<String, WildStock>,
 ) -> impl Iterator<Item = &'a str> {
@@ -145,7 +146,7 @@ fn prey_of<'a>(
     };
     fauna
         .iter()
-        .filter(move |(_, s)| card.hunts() && fits(&s.card))
+        .filter(move |(name, s)| card.hunts() && name.as_str() != kind && fits(&s.card))
         .map(|(name, _)| name.as_str())
 }
 
@@ -201,7 +202,7 @@ pub fn individual(
         species: Some(fauna_species_id(s.seed, species)),
         card: Some(species_card(&sp, &body)),
         carnivore: sp.predator,
-        prey: prey_of(card, fauna)
+        prey: prey_of(species, card, fauna)
             .map(|d| fauna_species_id(s.seed, d))
             .collect(),
         eats_humans: man_eater(sp.predator, body.kg),

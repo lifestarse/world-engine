@@ -206,13 +206,24 @@ pub(super) fn a_species_of_a_later_life_epoch_is_not_refused_at_the_first_year()
         block_years: BIO_EPOCH_YEARS as i64,
         ..small_cfg()
     };
-    let found = (1..=80).map(WorldSeed).find_map(|seed| {
-        let (life, model) = planet_of(seed, &neolithic(), &cfg).ok()?;
-        let first = first_year(model.window.snapshot, cfg.block_years, cfg.first_block_year);
-        let later = life.biosphere(&model.conditions, first + cfg.block_years as f64)?;
-        let id = later.species.first()?.species_id;
-        Some((life, model, id))
-    });
+    // Seed 35 has one, and its planet serves another test here; the others are asked should it lose it.
+    let found = std::iter::once(35)
+        .chain(1..=80)
+        .map(WorldSeed)
+        .find_map(|seed| {
+            let (life, model) = planet_of(seed, &neolithic(), &cfg).ok()?;
+            let first = first_year(model.window.snapshot, cfg.block_years, cfg.first_block_year);
+            let early = life.biosphere(&model.conditions, first);
+            let later = life.biosphere(&model.conditions, first + cfg.block_years as f64)?;
+            // A species that was there already in the first epoch lives on into the second.
+            let old = |id| early.as_ref().is_some_and(|b| b.species(id).is_some());
+            let id = later
+                .species
+                .iter()
+                .map(|s| s.species_id)
+                .find(|id| !old(*id))?;
+            Some((life, model, id))
+        });
     let Some((life, model, id)) = found else {
         panic!("no seed with natives in the second epoch")
     };
@@ -469,7 +480,7 @@ pub(super) fn a_world_of_a_small_species() {
         materialise_all(&mut st, &or, &r);
     }
     let mut grown = 0;
-    for (_, p) in st.people.iter() {
+    for (id, p) in st.people.iter() {
         let age = p.core.age_years(st.now);
         assert!(age <= 25.01, "{}: {age}", p.core.natural);
         let kg = p.body.as_ref().expect("a body").profile.kg;
@@ -484,11 +495,23 @@ pub(super) fn a_world_of_a_small_species() {
         if p.core.natural.contains(".hh.")
             && matches!(p.core.relation, Some(Relation::Son | Relation::Daughter))
         {
-            assert!(age <= 3.01, "{}: {age}", p.core.natural);
+            // A child leaves the house when he marries (`we_society::village`), not at an age: who is grown and still there has
+            // no family of his own.
+            assert!(
+                age <= 3.01
+                    || !st
+                        .people
+                        .iter()
+                        .any(|(_, x)| [x.core.mother, x.core.father].contains(&Some(id))),
+                "{}: {age}",
+                p.core.natural
+            );
             if let Some(mother) = p.core.mother.and_then(|m| st.people.get(m)) {
+                // As `children_have_the_parents_of_their_household`, in the years of the species.
+                let kind = we_sim::life::kind_or_human(&or, p.core.species);
                 let at_birth = mother.core.age_years(st.now) - age;
                 assert!(
-                    (2.79..=9.58).contains(&at_birth),
+                    (kind.years(14.0)..=kind.years(47.0)).contains(&at_birth),
                     "{}: {at_birth}",
                     p.core.natural
                 );
@@ -749,9 +772,9 @@ pub(super) fn genesis_households_draw_from_the_whole_pre_industrial_job_table() 
     }
 }
 
-/// The tier a spec without a word for it asks for.
+/// The tier of a bare world whose spec has no word for it.
 fn spec_tech() -> TechTier {
-    GenesisSpec::default().tech
+    GenesisSpec::default().tier()
 }
 
 /// Households of `want` persons at a bare site whose jobs come from `place`.
@@ -852,7 +875,8 @@ pub(super) fn the_hands_of_a_place_go_to_its_trades_by_their_weights() {
 }
 
 /// household 7: a settlement of 13 000 with 3000 townspeople: about a quarter of its households live in the town, in flats
-/// and by the trades of a town; the others live in houses and nearly all of them make food.
+/// and by the trades of a town; the others live in houses and most of them make food, as many as the food of the place takes of
+/// all the work it asks for: cloth alone takes nearly as many hands as the fields (`crafts.json`).
 #[test]
 pub(super) fn households_of_one_town_live_in_town_and_in_the_country() {
     let place = JobPlace {
@@ -897,8 +921,25 @@ pub(super) fn households_of_one_town_live_in_town_and_in_the_country() {
         of_town > 0,
         "no merchant, scribe, guard, innkeeper or baker among {town}"
     );
-    let food = f64::from(food) / f64::from(country);
-    assert!((0.80..=0.99).contains(&food), "{food}");
+    let rows = pack.job_rows(&JobSite {
+        tier: place.tier,
+        rank: place.rank,
+        in_town: false,
+        reasons: &place.reasons,
+        ground: &place.ground,
+    });
+    let asks = |food: bool| -> f64 {
+        let of = rows.iter().filter(|r| r.0.food || !food);
+        of.map(|r| r.1).sum()
+    };
+    let (food, want) = (
+        f64::from(food) / f64::from(country),
+        asks(true) / asks(false),
+    );
+    assert!(
+        food > 0.5 && (food - want).abs() < 0.12,
+        "{food}, not {want}"
+    );
 }
 
 /// household 9: what a row pays is what the table of occupations says its trade earns.

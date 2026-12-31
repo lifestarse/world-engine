@@ -6,7 +6,7 @@ use crate::types::{caps_one, Breath, Sex};
 use crate::util::{clamp, interp};
 use serde::{Deserialize, Serialize};
 use we_checks::actor::Capacities;
-use we_checks::body_ref::{make_body, BodyOverrides, G, REF_GRIP_KG, REF_MASS_KG};
+use we_checks::body_ref::{BodyAttr, G, REF_GRIP_KG, REF_MASS_KG};
 use we_contracts::body::{EffortState, GripState};
 use we_core::math;
 
@@ -29,15 +29,9 @@ pub fn vo2max_ref(sex: Option<Sex>) -> f64 {
 /// them, so that a shiver or a cry does not leave them breathless.
 pub const VO2MAX_FLOOR_MET: f64 = 6.0;
 
-/// vo2max(age, sex, fitness) = ref * make_body(age, fitness).endurance, at least `VO2MAX_FLOOR_MET`.
+/// vo2max(age, sex, fitness) = ref * the endurance of that body, at least `VO2MAX_FLOOR_MET`.
 pub fn vo2max(age: f64, sex: Option<Sex>, fitness: f64) -> f64 {
-    let e = make_body(
-        clamp(age, 0.0, 120.0),
-        clamp(fitness, -1.0, 1.0),
-        &[],
-        &BodyOverrides::new(),
-    )
-    .map_or(1.0, |b| b.endurance);
+    let e = BodyAttr::Endurance.of_body(clamp(age, 0.0, 120.0), clamp(fitness, -1.0, 1.0));
     (vo2max_ref(sex) * e).max(VO2MAX_FLOOR_MET * VO2_PER_MET)
 }
 /// vt_frac(f) = 0.58 + (0.22 f if f >= 0 else 0.08 f) (Wasserman et al. 2012; Brooks).

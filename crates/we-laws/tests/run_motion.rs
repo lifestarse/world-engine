@@ -492,7 +492,10 @@ fn a_push_without_a_payer_brings_two_to_one_speed_and_not_apart() {
         for node in ["p", "q"] {
             near(get(&end, node, "vx"), 3.925, 1e-6);
         }
-        assert_eq!(get(&end, "p", "food"), 0.0);
+        // While it is the slower one, what holds it back pays into the food, and it spends that at once. The last of it stands in balance, so it is
+        // no crumb and is not swept up.
+        let food = get(&end, "p", "food");
+        assert!((0.0..1e-9).contains(&food), "{food} J");
         no_gaps(&end);
         assert!(w.work().0 < 10_000, "{} steps at {tol}", w.work().0);
     }

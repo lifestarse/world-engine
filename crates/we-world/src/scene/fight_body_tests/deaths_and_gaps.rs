@@ -188,7 +188,8 @@ pub(super) fn spoil_fear_saves(e: &mut Engine<MemStore>, id: SceneId, who: &[Per
 pub(super) fn a_flight_refused_by_a_hold_order_is_no_gap_of_the_world() {
     let moment = |kind: MenuKind| {
         let (mut e, id, a, b) = pair(SceneKind::Fight);
-        all_wait(&mut e, &[b]);
+        // The other goes for him, else the fight is over with this moment.
+        fights(&mut e, b, "press", a);
         let ctrl = e.attach(a, ControlMode::External).unwrap();
         e.sessions.get_mut(&ctrl).unwrap().pending = Some(Pending {
             kind,
@@ -417,8 +418,7 @@ pub(super) fn a_shock_death_is_recorded_by_the_cause_of_the_body() {
         .wounds
         .clear();
     e.resolve_moment(id).unwrap();
-    let own = Some(we_body::types::DeathCause::BloodLoss);
-    assert_eq!(body(&e, c).vit.death_cause, own);
+    assert!(is_remains(&e, c));
     assert_eq!(causes(&mut e, c), vec!["blood_loss".to_string()]);
     assert_eq!(cause_gaps(&e), 0);
 }

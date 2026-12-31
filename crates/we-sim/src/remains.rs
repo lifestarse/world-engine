@@ -82,7 +82,9 @@ pub(crate) fn lay_down(
     };
     // The dead are no people of any place or road any more, also he whose body was never known.
     st.whereabouts.remove(me);
+    let died_of = crate::law::died_of(st, who);
     let body = st.people.get_mut(who).and_then(|p| {
+        p.ext.died_of = died_of;
         p.ext.journey = None;
         p.body.take()
     });

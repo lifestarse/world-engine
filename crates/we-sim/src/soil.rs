@@ -28,7 +28,7 @@ pub type LaidBook = BTreeMap<PlaceId, BTreeMap<i64, Laid>>;
 /// More rows than this of one place are drawn together two by two: over a long time nobody asks on which day a thing fell.
 const ROWS: usize = 128;
 
-fn add(to: &mut Stuff, stuff: &Stuff) {
+pub(crate) fn add(to: &mut Stuff, stuff: &Stuff) {
     for (kind, g) in stuff {
         *to.entry(kind.clone()).or_default() += *g;
     }
@@ -69,13 +69,13 @@ impl WorldState {
     pub fn place_of_item(&self, item: ItemId) -> Option<PlaceId> {
         match self.items.root(&self.items.get(item)?.at)? {
             ItemAt::Place { holder, .. } => Some(*holder),
-            ItemAt::Person { holder, .. } => crate::agents::actor_at(self, *holder, self.now),
+            ItemAt::Person { holder, .. } => crate::agents::actor_at(self, *holder, self.moment()),
             ItemAt::In { .. } => None,
         }
     }
     /// Matter that falls to the ground now.
     pub fn to_ground(&mut self, place: Option<PlaceId>, stuff: &Stuff) {
-        self.to_ground_since(place, stuff, self.now);
+        self.to_ground_since(place, stuff, self.moment());
     }
     /// Matter that fell to the ground from `since` to now, as much every day. Without a place it is only booked: it lies
     /// on no ground that anybody knows.
@@ -85,7 +85,7 @@ impl WorldState {
         }
         self.matter_out.out(Sink::Ground, stuff);
         let Some(place) = place else { return };
-        let to = day_of(self.now);
+        let to = day_of(self.moment());
         let from = day_of(since).min(to);
         let days = self.laid.entry(place).or_default();
         let row = days.entry(to).or_insert_with(|| Laid {

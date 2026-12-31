@@ -971,7 +971,7 @@ mod tests {
     use we_contracts::body::Wound;
     use we_contracts::keys::WoundId;
     use we_contracts::scales::{TieScale, WoundKind};
-    use we_core::id::{CreatureId, PersonId};
+    use we_core::id::{CreatureId, PersonId, WorldSeed};
     use we_core::scale::{BodyPart, SkillId};
     use we_society::culture::Estate;
 

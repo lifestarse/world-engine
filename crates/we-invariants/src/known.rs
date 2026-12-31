@@ -44,6 +44,30 @@ pub const KNOWN: &[Known] = &[
         reason: "over a skip: newcomers bring the tools of their trade along; only the net of a tool is seen",
     },
     Known {
+        flow: "ware *: out of the store",
+        reason: "bought at the store of the settlement, where a ware is weight and no thing yet (we_sim::wares); what is over the till sells and what lacks it buys, so nothing comes for free",
+    },
+    Known {
+        flow: "ware *: is used up",
+        reason: "burnt on the hearth, tied round a wound or worn out; the book of matter has what became of it",
+    },
+    Known {
+        flow: "thing fur_coat: appears",
+        reason: "the clothes of who comes into the world: the nameless of the settlement made them and it leaves their store (we_sim::trade::outfit); in a land with nobody around, as in the bare worlds of the tests, no such store is kept",
+    },
+    Known {
+        flow: "thing hose: appears",
+        reason: "as the fur coat: clothes of who comes into the world where nobody lives around",
+    },
+    Known {
+        flow: "thing mittens: appears",
+        reason: "as the fur coat: clothes of who comes into the world where nobody lives around",
+    },
+    Known {
+        flow: "thing tunic: appears",
+        reason: "as the fur coat: clothes of who comes into the world where nobody lives around",
+    },
+    Known {
         flow: "wood: world > hearth",
         reason: "a home burns its own pile; the brushwood that is missing for a fire comes out of the woods of the site (we_sim::woods), which this flow does not see",
     },

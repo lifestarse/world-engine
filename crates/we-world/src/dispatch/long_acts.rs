@@ -90,6 +90,18 @@ impl<S: EventStore> Engine<S> {
             .into_iter()
             .filter(|a| !self.going_acts(*a).is_empty())
             .collect();
+        // Who cooks at a fire that is out has nothing to go on with.
+        let mut cold = BTreeSet::new();
+        for a in &actors {
+            let its = self.st.acts.procs_of(None, Some(*a), true);
+            if its.iter().any(|p| !self.has_its_heat(p)) {
+                cold.insert(*a);
+            }
+        }
+        for a in &cold {
+            self.interrupt_acts_of(*a, Some(run), at);
+        }
+        let actors = &actors - &cold;
         self.advance_long_acts(&actors, Some(run), run.spec.step_seconds(), at, at)
     }
 
@@ -331,6 +343,37 @@ impl<S: EventStore> Engine<S> {
         !found.items.is_empty()
     }
 
+    /// \[NEW\] Whether what cooks something still has the heat it began with: the fire of its place, flame or embers, or a lit
+    /// thing there or on him that serves this way of cooking. An act with nothing in the heat needs none.
+    fn has_its_heat(&self, p: &we_acts::Process) -> bool {
+        use we_contracts::scales::ItemState;
+        let cls = &p.plan.frame.cls;
+        let d = we_acts_material::food::data();
+        let class = cls.as_str().strip_prefix("food.");
+        let Some(c) = class.and_then(|k| d.classes.get(k)) else {
+            return true;
+        };
+        if !self.end_waits(p.actor, cls) {
+            return true;
+        }
+        let Some(here) = p.place.or_else(|| self.here_now(p.actor.person()?)) else {
+            return true;
+        };
+        // A class that leaves the way open ("cook") takes any heat.
+        let serves = |kind: &str| {
+            let modes = d.tools.heat_modes.get(kind);
+            modes.is_some_and(|all| {
+                c.need.heat.is_empty() || all.iter().any(|m| c.need.heat.contains(m))
+            })
+        };
+        let lit = |it: &&we_contracts::items::Item| {
+            it.state == ItemState::Lit && serves(it.spec.as_str())
+        };
+        we_sim::fires::fire_at(&self.st, here).is_some_and(|f| f.burning())
+            || self.st.items.at_place(here).iter().any(lit)
+            || self.st.items.on(p.actor).iter().any(lit)
+    }
+
     /// \[NEW\] Whether somebody outside a scene can go on with the long act `p`: he lives, is awake to it, where he began
     /// it, and nobody holds him. What it needs besides the judge of the act asks at every tick.
     fn goes_on(&self, p: &we_acts::Process) -> bool {
@@ -342,6 +385,7 @@ impl<S: EventStore> Engine<S> {
         };
         x.body.as_ref().is_none_or(|b| b.vit.conscious())
             && we_sim::marks::held_fast(&self.st, who, self.st.now).is_none()
+            && self.has_its_heat(p)
             && (p.place.is_none() || self.here_now(who) == p.place)
     }
 

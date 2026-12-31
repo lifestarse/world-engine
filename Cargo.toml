@@ -149,6 +149,52 @@ debug = "line-tables-only"
 [profile.test.package."*"]
 opt-level = 2
 
+# The crates that compute are optimised in the tests too (as in quick), checks of overflow and debug_assert stay on.
+[profile.test.package.we-laws]
+opt-level = 3
+
+[profile.test.package.we-body]
+opt-level = 3
+
+[profile.test.package.we-core]
+opt-level = 3
+
+[profile.test.package.we-society]
+opt-level = 3
+
+[profile.test.package.we-checks]
+opt-level = 1
+
+[profile.test.package.we-acts-material]
+opt-level = 1
+
+[profile.test.package.we-hazards]
+opt-level = 1
+
+[profile.test.package.we-astro]
+opt-level = 2
+
+[profile.test.package.we-sky]
+opt-level = 2
+
+[profile.test.package.we-planet]
+opt-level = 2
+
+[profile.test.package.we-cosmos]
+opt-level = 2
+
+[profile.test.package.we-contracts]
+opt-level = 1
+
+[profile.test.package.we-environ]
+opt-level = 1
+
+[profile.test.package.we-space]
+opt-level = 1
+
+[profile.test.package.we-perception]
+opt-level = 1
+
 # Use `--profile sim-test` for heavy simulation test suites (e.g. residents).
 [profile.sim-test]
 inherits = "test"

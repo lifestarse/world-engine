@@ -281,27 +281,33 @@ pub fn remember(
 
 /// Top k events by (-rank, -m, index).
 pub fn recall(events: &[MemoryEvent], now: i64, k: usize, cfg: &MoodConfig) -> Vec<MemoryEvent> {
-    let mut idx: Vec<usize> = (0..events.len()).collect();
-    let ranks: Vec<f64> = events.iter().map(|e| rank(e, now, cfg)).collect();
-    idx.sort_by(|&a, &b| {
-        ranks[b]
-            .total_cmp(&ranks[a])
-            .then(events[b].m.cmp(&events[a].m))
-            .then(a.cmp(&b))
-    });
-    idx.into_iter().take(k).map(|i| events[i].clone()).collect()
+    let top = foremost(events.iter().collect(), now, k, cfg);
+    top.into_iter().cloned().collect()
+}
+
+/// `recall` without the copies.
+fn foremost<'a>(
+    events: Vec<&'a MemoryEvent>,
+    now: i64,
+    k: usize,
+    cfg: &MoodConfig,
+) -> Vec<&'a MemoryEvent> {
+    let mut ranked: Vec<(f64, &MemoryEvent)> =
+        events.into_iter().map(|e| (rank(e, now, cfg), e)).collect();
+    // The sort is stable: of equals the first stays first.
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.m.cmp(&a.1.m)));
+    ranked.into_iter().take(k).map(|(_, e)| e).collect()
 }
 
 /// \[NEW\] What the memories of `who` make him feel for `who` now, -30..=30: pleasant ones draw, unpleasant ones repel, and
 /// both fade as they grow old.
 pub fn feeling_for(events: &[MemoryEvent], who: PersonId, now: i64, cfg: &MoodConfig) -> i16 {
-    let of_him: Vec<MemoryEvent> = events
+    let of_him: Vec<&MemoryEvent> = events
         .iter()
         .filter(|e| e.who == Some(who) && e.m <= now)
-        .cloned()
         .collect();
-    let sum: f64 = recall(&of_him, now, FEELING_EVENTS, cfg)
-        .iter()
+    let sum: f64 = foremost(of_him, now, FEELING_EVENTS, cfg)
+        .into_iter()
         .map(|e| {
             f64::from(e.dp) / FEELING_STEP * math::powf(cfg.recency, (now - e.m) as f64 / 60.0)
         })

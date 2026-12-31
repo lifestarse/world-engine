@@ -936,7 +936,7 @@ mod tests {
     #[test]
     fn s12_a_house_fire_kills_only_who_is_inside_the_home() {
         let or = fire_oracles();
-        let bread = GoodId::new("groceries").expect("good");
+        let soap = GoodId::new("soap").expect("good");
         let (mut died, mut scared) = (0, 0);
         for seed in 0..1200u64 {
             let (mut st, _) = world(seed, &or);
@@ -955,7 +955,7 @@ mod tests {
                     house,
                     flat: None,
                 });
-                p.econ.stock.0.insert(bread.clone(), 2);
+                p.econ.stock.0.insert(soap.clone(), 2);
                 let at = STANDS[(seed as usize + i) % STANDS.len()];
                 stand(&mut st, *pid, at);
                 if matches!(at, At::Place(HOUSE | ROOM | NEXT)) {
@@ -1010,7 +1010,7 @@ mod tests {
                     "seed {seed}: {pid:?} keeps a burnt home"
                 );
                 assert_eq!(
-                    p.econ.stock.0.get(&bread).copied().unwrap_or(0),
+                    p.econ.stock.0.get(&soap).copied().unwrap_or(0),
                     0,
                     "seed {seed}: {pid:?} keeps burnt goods"
                 );

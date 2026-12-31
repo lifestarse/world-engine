@@ -4,6 +4,7 @@ use super::*;
 use crate::oracles::{WeatherOracle, WeatherSample};
 use crate::state::SiteState;
 use crate::tests::{oracles, site_a, world};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use we_contracts::scales::MemorySource;
 use we_core::id::{CellId, PlaceId, SceneId, WorldSeed};
@@ -15,11 +16,14 @@ use we_names::{
 /// The child of `father` that `mother` carries is due at `due`.
 fn carry(st: &mut WorldState, mother: PersonId, father: PersonId, due: Instant) {
     let conceived = due.saturating_add(Span::minutes(-GESTATION_DAYS * 1440));
-    st.people.get_mut(mother).expect("mother").ext.maternity = Some(Maternity::Pregnant {
+    let m = st.people.get_mut(mother).expect("mother");
+    m.ext.maternity = Some(Maternity::Pregnant {
         father,
         conceived,
         due,
     });
+    // The clock of a test leaps to the birth; the months before it she lived and ate like everybody.
+    m.cursor = m.cursor.max(due.saturating_add(Span::minutes(-1440)));
 }
 
 /// Runs a birth day of the couple of site a, the mother at place 1, and returns the state, the
@@ -1128,6 +1132,40 @@ fn the_chance_of_a_day_gives_the_births_of_a_life() {
     assert!((per_year(p, 1.0) - birth_rate(TechTier::Medieval)).abs() < 1e-3);
 }
 
+/// The days draw the conceptions that make the births of the table (`a_settlement_lasts` counts them over generations):
+/// couples whose women are free again as soon as they conceive, so every day is a day of waiting.
+#[test]
+fn the_draws_of_the_days_give_the_births_of_the_table() {
+    const COUPLES: usize = 60;
+    const DAYS: i64 = 8000;
+    let or = oracles(false);
+    for (tech, rate) in [(TechTier::Medieval, 0.254), (TechTier::Modern, 0.120)] {
+        let (mut st, _) = world(5, &or);
+        st.sites.get_mut(site_a()).expect("a").set_tech(tech);
+        let mut wives = Vec::new();
+        for i in 0..COUPLES {
+            let man = add(&mut st, &or, &format!("m{i}"), Sex::Male, 27.0, None);
+            let wife = Some((man, Relation::Wife));
+            wives.push(add(&mut st, &or, &format!("w{i}"), Sex::Female, 25.0, wife));
+        }
+        let at = st.now;
+        let mut n = 0;
+        for day in 0..DAYS {
+            n += conceptions(&mut st, &or, site_a(), LocalDay(day), at, &wives).len();
+            for w in &wives {
+                st.people.get_mut(*w).expect("wife").ext.maternity = None;
+            }
+        }
+        let year = MINUTES_PER_YEAR as f64 / 1440.0;
+        let waits = COUPLES as f64 * DAYS as f64 / n as f64;
+        let per = year / (waits + (GESTATION_DAYS + NURSING_DAYS) as f64);
+        assert!(
+            (per / rate - 1.0).abs() < 0.08,
+            "{tech:?}: {per} births a year of a married woman, {rate} in the table"
+        );
+    }
+}
+
 #[test]
 fn a_birth_reaches_the_body_the_minds_and_the_ledger() {
     let or = oracles(false);
@@ -1721,6 +1759,7 @@ fn a_settlement_does_not_wait_nine_months() {
                 carrying += 1;
             }
             Some(Maternity::Nursing { .. }) => panic!("no child to nurse"),
+            Some(Maternity::Labour { .. }) => panic!("nobody begins in the pains"),
             None => {}
         }
     }
@@ -1827,6 +1866,7 @@ impl WeatherOracle for Gust {
                         cloud: 0.2,
                         fog: false,
                         sun_elevation_deg: 0.0,
+                        second_sun: None,
                         flux_ratio: 1.0,
                     }
                 })

@@ -7,28 +7,83 @@
 use super::consts::{ARCSEC, C_AU_YR, DEG, G_SI, MEARTH_KG, MU_SUN, REARTH_KM, TWO_PI, YEAR_S};
 use crate::util::{wrap_2pi, Complex};
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 use we_core::math;
 
 /// Amplitude cap of one obliquity mode: near resonance the linear formula diverges.
 pub const MAX_MODE_AMPLITUDE: f64 = 12.0 * DEG;
 
-/// Laplace coefficient b_s^(j)(alpha) by the periodic trapezoid rule, N = max(256, 64/(1-alpha)).
-pub fn laplace_coefficient(s: f64, j: f64, alpha: f64) -> f64 {
-    let n = (256usize).max((64.0 / (1.0 - alpha).max(1e-3)) as usize);
+/// Least points of the trapezoid rule.
+const LEAST_POINTS: usize = 256;
+
+/// Laplace coefficients b_s^(j)(alpha) for several j, by the periodic trapezoid rule, N = max(256, 64/(1-alpha)). The j
+/// share the dear part, the power of the distance, and most orbits share the angles.
+fn laplace_coefficients<const J: usize>(s: f64, js: [f64; J], alpha: f64) -> [f64; J] {
+    static ANGLES: OnceLock<Vec<[f64; 3]>> = OnceLock::new();
+    let n = LEAST_POINTS.max((64.0 / (1.0 - alpha).max(1e-3)) as usize);
     let step = TWO_PI / n as f64;
-    let mut total = 0.0;
-    for m in 0..n {
+    // Cosines of no, one and two times the angle of a point.
+    let turn = |m: usize| {
         let psi = m as f64 * step;
-        total += math::cos(j * psi) / math::powf(1.0 - 2.0 * alpha * math::cos(psi) + alpha * alpha, s);
+        [1.0, math::cos(psi), math::cos(2.0 * psi)]
+    };
+    let kept = (n == LEAST_POINTS).then(|| ANGLES.get_or_init(|| (0..n).map(turn).collect()));
+    let mut total = [0.0; J];
+    for m in 0..n {
+        let cosines = kept.map_or_else(|| turn(m), |k| k[m]);
+        let apart = math::powf(1.0 - 2.0 * alpha * cosines[1] + alpha * alpha, s);
+        for (t, j) in total.iter_mut().zip(js) {
+            let top = if j == 0.0 || j == 1.0 || j == 2.0 {
+                cosines[j as usize]
+            } else {
+                math::cos(j * (m as f64 * step))
+            };
+            *t += top / apart;
+        }
     }
-    total * step / math::PI
+    total.map(|t| t * step / math::PI)
+}
+
+/// One Laplace coefficient b_s^(j)(alpha).
+pub fn laplace_coefficient(s: f64, j: f64, alpha: f64) -> f64 {
+    let [b] = laplace_coefficients(s, [j], alpha);
+    b
+}
+
+/// What two orbits ask of the ratio of their sizes: b_{3/2} for j = 0, 1 and 2, and b_{1/2} for j = 0.
+#[derive(Copy, Clone, Default)]
+struct Ratio {
+    b3: [f64; 3],
+    b0: f64,
+}
+
+/// The coefficients of every pair of orbits, each reckoned once: both of a pair ask for the same.
+fn ratios(planets: &[SecularInput]) -> Vec<Vec<Ratio>> {
+    let n = planets.len();
+    let mut out = vec![vec![Ratio::default(); n]; n];
+    for j in 0..n {
+        for k in j + 1..n {
+            let (x, y) = (planets[j].a_au, planets[k].a_au);
+            let alpha = x.min(y) / x.max(y);
+            let [b0] = laplace_coefficients(0.5, [0.0], alpha);
+            let one = Ratio {
+                b3: laplace_coefficients(1.5, [0.0, 1.0, 2.0], alpha),
+                b0,
+            };
+            out[j][k] = one;
+            out[k][j] = one;
+        }
+    }
+    out
 }
 
 /// Eigenvalues (ascending) and eigenvectors (columns) of a symmetric matrix, cyclic Jacobi.
 pub fn jacobi_eigen(matrix: &[Vec<f64>]) -> (Vec<f64>, Vec<Vec<f64>>) {
     let n = matrix.len();
     let mut a: Vec<Vec<f64>> = matrix.to_vec();
-    let mut v: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| if i == j { 1.0 } else { 0.0 }).collect()).collect();
+    let mut v: Vec<Vec<f64>> = (0..n)
+        .map(|i| (0..n).map(|j| if i == j { 1.0 } else { 0.0 }).collect())
+        .collect();
     for _ in 0..80 {
         let mut off = 0.0;
         for i in 0..n {
@@ -72,7 +127,9 @@ pub fn jacobi_eigen(matrix: &[Vec<f64>]) -> (Vec<f64>, Vec<Vec<f64>>) {
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&x, &y| a[x][x].total_cmp(&a[y][y]));
     let values = order.iter().map(|&i| a[i][i]).collect();
-    let vectors = (0..n).map(|r| order.iter().map(|&i| v[r][i]).collect()).collect();
+    let vectors = (0..n)
+        .map(|r| order.iter().map(|&i| v[r][i]).collect())
+        .collect();
     (values, vectors)
 }
 
@@ -136,6 +193,10 @@ pub fn laplace_b0_half_derivative(alpha: f64) -> f64 {
 /// So L(t) = L0 + (n + d epsilon/dt) t at fixed mean a, removing most of the mean-longitude drift
 /// against an N-body integration without calibration.
 pub fn mean_motion_corrections(planets: &[SecularInput], star_mass: f64) -> Vec<f64> {
+    corrections(planets, star_mass, &ratios(planets))
+}
+
+fn corrections(planets: &[SecularInput], star_mass: f64, of: &[Vec<Ratio>]) -> Vec<f64> {
     let n = planets.len();
     let mu = MU_SUN * star_mass;
     (0..n)
@@ -150,13 +211,14 @@ pub fn mean_motion_corrections(planets: &[SecularInput], star_mass: f64) -> Vec<
                 }
                 let ak = planets[k].a_au;
                 let gmk = MU_SUN * planets[k].mass_msun;
+                let Ratio { b3, b0 } = of[j][k];
+                // As in `laplace_b0_half_derivative`.
+                let slope = |alpha: f64| b3[1] - alpha * b3[0];
                 if ak > aj {
-                    let alpha = aj / ak;
-                    d_r += gmk / (ak * ak) * 0.5 * laplace_b0_half_derivative(alpha);
+                    d_r += gmk / (ak * ak) * 0.5 * slope(aj / ak);
                 } else if ak < aj {
                     let alpha = ak / aj;
-                    let b = laplace_coefficient(0.5, 0.0, alpha);
-                    d_r -= gmk / (aj * aj) * 0.5 * (b + alpha * laplace_b0_half_derivative(alpha));
+                    d_r -= gmk / (aj * aj) * 0.5 * (b0 + alpha * slope(alpha));
                 }
             }
             -2.0 / (nj * aj) * d_r
@@ -167,12 +229,20 @@ pub fn mean_motion_corrections(planets: &[SecularInput], star_mass: f64) -> Vec<
 impl SecularModel {
     /// Build the modes; `override_arcsec` = (g, s) in "/yr replaces the frequencies but keeps
     /// the Laplace-Lagrange eigenvectors.
-    pub fn build(planets: &[SecularInput], star_mass: f64, override_arcsec: Option<(&[f64], &[f64])>, epoch_yr: f64) -> SecularModel {
+    pub fn build(
+        planets: &[SecularInput],
+        star_mass: f64,
+        override_arcsec: Option<(&[f64], &[f64])>,
+        epoch_yr: f64,
+    ) -> SecularModel {
         let n = planets.len();
         let mu = MU_SUN * star_mass;
         let a: Vec<f64> = planets.iter().map(|p| p.a_au).collect();
         let m: Vec<f64> = planets.iter().map(|p| p.mass_msun).collect();
-        let mean: Vec<f64> = (0..n).map(|j| math::sqrt(mu * (1.0 + m[j] / star_mass) / (a[j] * a[j] * a[j]))).collect();
+        let mean: Vec<f64> = (0..n)
+            .map(|j| math::sqrt(mu * (1.0 + m[j] / star_mass) / (a[j] * a[j] * a[j])))
+            .collect();
+        let of = ratios(planets);
         let mut big_a = vec![vec![0.0; n]; n];
         let mut big_b = vec![vec![0.0; n]; n];
         for j in 0..n {
@@ -183,33 +253,47 @@ impl SecularModel {
                 let alpha = a[j].min(a[k]) / a[j].max(a[k]);
                 let alpha_bar = if a[k] > a[j] { alpha } else { 1.0 };
                 let pref = 0.25 * mean[j] * m[k] / (star_mass + m[j]) * alpha * alpha_bar;
-                let b1 = laplace_coefficient(1.5, 1.0, alpha);
-                let b2 = laplace_coefficient(1.5, 2.0, alpha);
+                let [_, b1, b2] = of[j][k].b3;
                 big_a[j][j] += pref * b1;
                 big_a[j][k] = -pref * b2;
                 big_b[j][j] -= pref * b1;
                 big_b[j][k] = pref * b1;
             }
             // General-relativistic perihelion precession.
-            big_a[j][j] += 3.0 * mean[j] * mu / (C_AU_YR * C_AU_YR * a[j] * (1.0 - planets[j].e * planets[j].e));
+            big_a[j][j] += 3.0 * mean[j] * mu
+                / (C_AU_YR * C_AU_YR * a[j] * (1.0 - planets[j].e * planets[j].e));
         }
-        let root: Vec<f64> = (0..n).map(|j| math::sqrt(m[j] * mean[j] * a[j] * a[j])).collect();
+        let root: Vec<f64> = (0..n)
+            .map(|j| math::sqrt(m[j] * mean[j] * a[j] * a[j]))
+            .collect();
         let symmetric = |mat: &Vec<Vec<f64>>| -> Vec<Vec<f64>> {
-            let s: Vec<Vec<f64>> = (0..n).map(|r| (0..n).map(|c| mat[r][c] * root[r] / root[c]).collect()).collect();
-            (0..n).map(|r| (0..n).map(|c| 0.5 * (s[r][c] + s[c][r])).collect()).collect()
+            let s: Vec<Vec<f64>> = (0..n)
+                .map(|r| (0..n).map(|c| mat[r][c] * root[r] / root[c]).collect())
+                .collect();
+            (0..n)
+                .map(|r| (0..n).map(|c| 0.5 * (s[r][c] + s[c][r])).collect())
+                .collect()
         };
         let (g_raw, g_vec) = jacobi_eigen(&symmetric(&big_a));
         let (s_raw, s_vec) = jacobi_eigen(&symmetric(&big_b));
         let (g, s, calibrated, kept) = match override_arcsec {
-            Some((go, so)) if go.len() == n && so.len() == n => {
-                (go.iter().map(|x| x * ARCSEC).collect(), so.iter().map(|x| x * ARCSEC).collect(), true, Some((go.to_vec(), so.to_vec())))
-            }
+            Some((go, so)) if go.len() == n && so.len() == n => (
+                go.iter().map(|x| x * ARCSEC).collect(),
+                so.iter().map(|x| x * ARCSEC).collect(),
+                true,
+                Some((go.to_vec(), so.to_vec())),
+            ),
             _ => (g_raw.clone(), s_raw.clone(), false, None),
         };
-        let z0: Vec<Complex> = planets.iter().map(|p| Complex::from_polar(p.e, p.varpi_deg * DEG)).collect();
+        let z0: Vec<Complex> = planets
+            .iter()
+            .map(|p| Complex::from_polar(p.e, p.varpi_deg * DEG))
+            .collect();
         // Literal formula: a negative inclination gives a negative magnitude (p2 3.7).
-        let zeta0: Vec<Complex> =
-            planets.iter().map(|p| Complex::from_polar(math::sin(p.i_deg * DEG / 2.0), p.node_deg * DEG)).collect();
+        let zeta0: Vec<Complex> = planets
+            .iter()
+            .map(|p| Complex::from_polar(math::sin(p.i_deg * DEG / 2.0), p.node_deg * DEG))
+            .collect();
         let amplitudes = |vec: &Vec<Vec<f64>>, start: &[Complex]| -> Vec<Vec<Complex>> {
             let coeff: Vec<Complex> = (0..n)
                 .map(|i| {
@@ -220,7 +304,13 @@ impl SecularModel {
                     c
                 })
                 .collect();
-            (0..n).map(|j| (0..n).map(|i| coeff[i].scale(vec[j][i] / root[j])).collect()).collect()
+            (0..n)
+                .map(|j| {
+                    (0..n)
+                        .map(|i| coeff[i].scale(vec[j][i] / root[j]))
+                        .collect()
+                })
+                .collect()
         };
         SecularModel {
             names: planets.iter().map(|p| p.name.clone()).collect(),
@@ -232,7 +322,7 @@ impl SecularModel {
             i_amp: amplitudes(&s_vec, &zeta0),
             calibrated,
             epoch_yr,
-            dn_rad_yr: mean_motion_corrections(planets, star_mass),
+            dn_rad_yr: corrections(planets, star_mass, &of),
             override_arcsec: kept,
         }
     }
@@ -243,7 +333,12 @@ impl SecularModel {
         if let Some(o) = &self.override_arcsec {
             return Some(o.clone());
         }
-        self.calibrated.then(|| (self.g.iter().map(|g| g / ARCSEC).collect(), self.s.iter().map(|s| s / ARCSEC).collect()))
+        self.calibrated.then(|| {
+            (
+                self.g.iter().map(|g| g / ARCSEC).collect(),
+                self.s.iter().map(|s| s / ARCSEC).collect(),
+            )
+        })
     }
 
     /// (z, zeta) of planet `index` at t.
@@ -262,7 +357,10 @@ impl SecularModel {
 
     /// Upper bound of e per planet: sum of mode amplitudes.
     pub fn e_bounds(&self) -> Vec<f64> {
-        self.e_amp.iter().map(|row| row.iter().map(|c| c.abs()).sum()).collect()
+        self.e_amp
+            .iter()
+            .map(|row| row.iter().map(|c| c.abs()).sum())
+            .collect()
     }
 }
 
@@ -294,7 +392,14 @@ pub fn spin_ellipticity(mass_kg: f64, radius_km: f64, rotation_h: f64) -> f64 {
 }
 
 /// Precession constant alpha, "/yr (psi = alpha cos obliquity). Moons as (mass kg, a km, e).
-pub fn precession_constant(star_mass: f64, a_au: f64, rotation_h: f64, ellipticity: f64, moons: &[(f64, f64, f64)], planet_mass_kg: f64) -> f64 {
+pub fn precession_constant(
+    star_mass: f64,
+    a_au: f64,
+    rotation_h: f64,
+    ellipticity: f64,
+    moons: &[(f64, f64, f64)],
+    planet_mass_kg: f64,
+) -> f64 {
     let n = math::sqrt(MU_SUN * star_mass / (a_au * a_au * a_au)) / YEAR_S;
     let omega = TWO_PI / (rotation_h * 3600.0);
     let mut torque = n * n;
@@ -321,7 +426,11 @@ fn obliquity_wave(sec: &SecularModel, index: usize, spin: &Spin, t_yr: f64) -> f
             w = if w >= 0.0 { limit } else { -limit };
         }
         let gain = 2.0 * (f / w).abs() * amp.abs();
-        let scale = if gain > 0.0 { (MAX_MODE_AMPLITUDE / gain).min(1.0) } else { 1.0 };
+        let scale = if gain > 0.0 {
+            (MAX_MODE_AMPLITUDE / gain).min(1.0)
+        } else {
+            1.0
+        };
         // The exponent keeps the unclamped psi + s.
         let term = amp * rot * Complex::cis((psi + f) * dt);
         wave -= scale * 2.0 * f / w * term.im;
@@ -335,7 +444,14 @@ pub fn obliquity_rad(sec: &SecularModel, index: usize, spin: &Spin, t_yr: f64) -
 }
 
 /// Obliquity continued from a known value `eps_at` at time `t_at`.
-pub(crate) fn obliquity_from(sec: &SecularModel, index: usize, spin: &Spin, eps_at: f64, t_at: f64, t_yr: f64) -> f64 {
+pub(crate) fn obliquity_from(
+    sec: &SecularModel,
+    index: usize,
+    spin: &Spin,
+    eps_at: f64,
+    t_at: f64,
+    t_yr: f64,
+) -> f64 {
     let mean = eps_at - obliquity_wave(sec, index, spin, t_at);
     (mean + obliquity_wave(sec, index, spin, t_yr)).clamp(0.0, math::PI / 2.0)
 }
@@ -350,7 +466,11 @@ pub struct ObliquityResonance {
     pub linear_amplitude_deg: f64,
 }
 
-pub fn obliquity_resonances(sec: &SecularModel, index: usize, spin: &Spin) -> Vec<ObliquityResonance> {
+pub fn obliquity_resonances(
+    sec: &SecularModel,
+    index: usize,
+    spin: &Spin,
+) -> Vec<ObliquityResonance> {
     let psi = spin.precession_arcsec_yr * ARCSEC;
     let mut out = Vec::new();
     for (mode, (&f, &amp)) in sec.s.iter().zip(&sec.i_amp[index]).enumerate() {
@@ -358,12 +478,20 @@ pub fn obliquity_resonances(sec: &SecularModel, index: usize, spin: &Spin) -> Ve
             continue;
         }
         let w = psi + f;
-        let gain = if w != 0.0 { 2.0 * (f / w).abs() * amp.abs() } else { f64::INFINITY };
+        let gain = if w != 0.0 {
+            2.0 * (f / w).abs() * amp.abs()
+        } else {
+            f64::INFINITY
+        };
         if w.abs() < 0.05 * psi.abs() || gain > MAX_MODE_AMPLITUDE {
             out.push(ObliquityResonance {
                 mode,
                 s_arcsec_yr: f / ARCSEC,
-                linear_amplitude_deg: if gain.is_finite() { gain / DEG } else { f64::MAX },
+                linear_amplitude_deg: if gain.is_finite() {
+                    gain / DEG
+                } else {
+                    f64::MAX
+                },
             });
         }
     }
@@ -371,7 +499,12 @@ pub fn obliquity_resonances(sec: &SecularModel, index: usize, spin: &Spin) -> Ve
 }
 
 /// Daily-mean insolation, W/m^2 (Berger 1978 form); `distance_ratio` = r / a.
-pub fn daily_insolation(lat_rad: f64, declination: f64, distance_ratio: f64, solar_constant: f64) -> f64 {
+pub fn daily_insolation(
+    lat_rad: f64,
+    declination: f64,
+    distance_ratio: f64,
+    solar_constant: f64,
+) -> f64 {
     let x = -math::tan(lat_rad) * math::tan(declination);
     let h0 = if x <= -1.0 {
         math::PI
@@ -381,7 +514,8 @@ pub fn daily_insolation(lat_rad: f64, declination: f64, distance_ratio: f64, sol
         math::acos(x)
     };
     solar_constant / math::PI / (distance_ratio * distance_ratio)
-        * (h0 * math::sin(lat_rad) * math::sin(declination) + math::cos(lat_rad) * math::cos(declination) * math::sin(h0))
+        * (h0 * math::sin(lat_rad) * math::sin(declination)
+            + math::cos(lat_rad) * math::cos(declination) * math::sin(h0))
 }
 
 /// Local summer solstice of the forcing.
@@ -410,7 +544,15 @@ pub struct ClimateForcing {
 }
 
 /// Forcing from (z, obliquity) of the spin planet.
-pub(crate) fn forcing_from(z: Complex, eps: f64, spin: &Spin, t_yr: f64, latitude_deg: f64, solar_constant: f64, reliable: bool) -> ClimateForcing {
+pub(crate) fn forcing_from(
+    z: Complex,
+    eps: f64,
+    spin: &Spin,
+    t_yr: f64,
+    latitude_deg: f64,
+    solar_constant: f64,
+    reliable: bool,
+) -> ClimateForcing {
     let e = z.abs();
     let varpi = if e > 0.0 { z.arg() } else { 0.0 };
     let psi = spin.precession_arcsec_yr * ARCSEC;
@@ -418,7 +560,12 @@ pub(crate) fn forcing_from(z: Complex, eps: f64, spin: &Spin, t_yr: f64, latitud
     let south = latitude_deg < 0.0;
     let nu = if south { 0.5 } else { 1.5 } * math::PI - moving;
     let ratio = (1.0 - e * e) / (1.0 + e * math::cos(nu));
-    let q = daily_insolation(latitude_deg * DEG, if south { -eps } else { eps }, ratio, solar_constant);
+    let q = daily_insolation(
+        latitude_deg * DEG,
+        if south { -eps } else { eps },
+        ratio,
+        solar_constant,
+    );
     ClimateForcing {
         t_yr,
         eccentricity: e,
@@ -427,7 +574,11 @@ pub(crate) fn forcing_from(z: Complex, eps: f64, spin: &Spin, t_yr: f64, latitud
         climatic_precession: e * math::sin(moving),
         summer_insolation_w_m2: q,
         latitude_deg,
-        summer_solstice: if south { Solstice::December } else { Solstice::June },
+        summer_solstice: if south {
+            Solstice::December
+        } else {
+            Solstice::June
+        },
         obliquity_reliable: reliable,
     }
 }
@@ -443,8 +594,16 @@ pub struct CyclePeriods {
 
 pub fn cycle_periods(sec: &SecularModel, index: usize, spin: &Spin, top: usize) -> CyclePeriods {
     let psi = spin.precession_arcsec_yr * ARCSEC;
-    let e_terms: Vec<(f64, f64)> = sec.e_amp[index].iter().zip(&sec.g).map(|(a, &f)| (a.abs(), f)).collect();
-    let i_terms: Vec<(f64, f64)> = sec.i_amp[index].iter().zip(&sec.s).map(|(a, &f)| (a.abs(), f)).collect();
+    let e_terms: Vec<(f64, f64)> = sec.e_amp[index]
+        .iter()
+        .zip(&sec.g)
+        .map(|(a, &f)| (a.abs(), f))
+        .collect();
+    let i_terms: Vec<(f64, f64)> = sec.i_amp[index]
+        .iter()
+        .zip(&sec.s)
+        .map(|(a, &f)| (a.abs(), f))
+        .collect();
     let mut ecc = Vec::new();
     for a in 0..e_terms.len() {
         for b in a + 1..e_terms.len() {
@@ -459,13 +618,23 @@ pub fn cycle_periods(sec: &SecularModel, index: usize, spin: &Spin, top: usize) 
         .filter(|(_, f)| *f != 0.0 && psi + f != 0.0)
         .map(|&(amp, f)| (amp * (f / (psi + f)).abs(), TWO_PI / (psi + f).abs()))
         .collect();
-    let pre: Vec<(f64, f64)> =
-        e_terms.iter().filter(|(_, f)| psi + f != 0.0).map(|&(amp, f)| (amp, TWO_PI / (psi + f).abs())).collect();
+    let pre: Vec<(f64, f64)> = e_terms
+        .iter()
+        .filter(|(_, f)| psi + f != 0.0)
+        .map(|&(amp, f)| (amp, TWO_PI / (psi + f).abs()))
+        .collect();
     let pick = |mut rows: Vec<(f64, f64)>| -> Vec<f64> {
         rows.sort_by(|x, y| y.0.total_cmp(&x.0));
-        rows.into_iter().take(top).map(|(_, p)| math::round_to(p, 1)).collect()
+        rows.into_iter()
+            .take(top)
+            .map(|(_, p)| math::round_to(p, 1))
+            .collect()
     };
-    CyclePeriods { eccentricity_yr: pick(ecc), obliquity_yr: pick(obl), precession_yr: pick(pre) }
+    CyclePeriods {
+        eccentricity_yr: pick(ecc),
+        obliquity_yr: pick(obl),
+        precession_yr: pick(pre),
+    }
 }
 
 #[cfg(test)]
@@ -503,22 +672,42 @@ mod tests {
     fn laplace_derivative_matches_finite_difference() {
         for alpha in [0.1, 0.3, 0.5, 0.72] {
             let h = 1e-5;
-            let fd = (laplace_coefficient(0.5, 0.0, alpha + h) - laplace_coefficient(0.5, 0.0, alpha - h)) / (2.0 * h);
-            assert!((laplace_b0_half_derivative(alpha) - fd).abs() < 1e-7, "alpha {alpha}");
+            let fd = (laplace_coefficient(0.5, 0.0, alpha + h)
+                - laplace_coefficient(0.5, 0.0, alpha - h))
+                / (2.0 * h);
+            assert!(
+                (laplace_b0_half_derivative(alpha) - fd).abs() < 1e-7,
+                "alpha {alpha}"
+            );
         }
     }
 
     #[test]
     fn mean_motion_corrections_signs_and_size() {
-        let p = |name: &str, m: f64, a: f64| SecularInput { name: name.into(), mass_msun: m, a_au: a, e: 0.0, i_deg: 0.0, varpi_deg: 0.0, node_deg: 0.0 };
+        let p = |name: &str, m: f64, a: f64| SecularInput {
+            name: name.into(),
+            mass_msun: m,
+            a_au: a,
+            e: 0.0,
+            i_deg: 0.0,
+            varpi_deg: 0.0,
+            node_deg: 0.0,
+        };
         // Earth (3e-6) and Jupiter (9.5e-4): the outer giant slows Earth, the inner planet speeds Jupiter.
         let dn = mean_motion_corrections(&[p("E", 3.0e-6, 1.0), p("J", 9.546e-4, 5.2)], 1.0);
         assert!(dn[0] < 0.0 && dn[1] > 0.0, "{dn:?}");
         let n_e = TWO_PI;
         // Fractional change of order m_J alpha^2 ~ 1e-5.
-        assert!((dn[0] / n_e).abs() > 1e-6 && (dn[0] / n_e).abs() < 5e-5, "{}", dn[0] / n_e);
+        assert!(
+            (dn[0] / n_e).abs() > 1e-6 && (dn[0] / n_e).abs() < 5e-5,
+            "{}",
+            dn[0] / n_e
+        );
         // A lone planet has no correction.
-        assert_eq!(mean_motion_corrections(&[p("E", 3.0e-6, 1.0)], 1.0), vec![0.0]);
+        assert_eq!(
+            mean_motion_corrections(&[p("E", 3.0e-6, 1.0)], 1.0),
+            vec![0.0]
+        );
     }
 
     #[test]

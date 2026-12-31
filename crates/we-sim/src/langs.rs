@@ -15,10 +15,18 @@ pub const READ_AGE_Y: f64 = 7.0;
 
 /// Appends a trail row when the person's site differs from the last row (w1 3.26.1 `track`).
 pub fn track(st: &mut WorldState, at: Instant) {
-    for (_, p) in st.people.iter_mut() {
-        if !p.core.alive {
+    let elsewhere =
+        |p: &crate::state::Person| p.ext.trail.last().map(|(s, _)| *s) != Some(p.core.site);
+    let ids: Vec<PersonId> = st
+        .people
+        .living()
+        .filter(|(_, p)| elsewhere(p))
+        .map(|(id, _)| id)
+        .collect();
+    for id in ids {
+        let Some(p) = st.people.get_mut(id) else {
             continue;
-        }
+        };
         match p.ext.trail.last() {
             Some((s, _)) if *s == p.core.site => {}
             Some(_) => p.ext.trail.push((p.core.site, at)),

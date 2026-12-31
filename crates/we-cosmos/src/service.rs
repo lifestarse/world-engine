@@ -342,6 +342,9 @@ pub struct PlanetCosmosService {
     /// Life windows, and the trees behind them where somebody asked for a year.
     spans: Mutex<Lru<PlanetRef, LifeSpan>>,
     trees: Mutex<Lru<PlanetRef, Tree>>,
+    /// \[NEW\] Whether a planet lives, and the sea share of its coarse grid: a scan of the neighbours asks for the same ones again.
+    hosts: Mutex<Lru<PlanetRef, bool>>,
+    seas: Mutex<Lru<PlanetRef, f64>>,
 }
 
 impl Default for PlanetCosmosService {
@@ -364,6 +367,8 @@ impl PlanetCosmosService {
             conditions: Mutex::new(Lru::new(cfg.card_cache)),
             spans: Mutex::new(Lru::new(cfg.card_cache)),
             trees: Mutex::new(Lru::new(cfg.card_cache)),
+            hosts: Mutex::new(Lru::new(cfg.card_cache)),
+            seas: Mutex::new(Lru::new(cfg.card_cache)),
         })
     }
 
@@ -453,6 +458,8 @@ impl PlanetCosmosService {
             lock(&self.conditions).clear();
             lock(&self.spans).clear();
             lock(&self.trees).clear();
+            lock(&self.hosts).clear();
+            lock(&self.seas).clear();
         }
         Ok(r)
     }
@@ -538,12 +545,21 @@ impl PlanetCosmosService {
     /// asked through the star-and-body tier of the planet model.
     pub fn try_may_host(&self, r: &PlanetRef) -> CosmosResult<bool> {
         let path = self.check_ref(r)?;
+        if let Some(hit) = lock(&self.hosts).get(r) {
+            return Ok(*hit);
+        }
+        let lives = self.may_host_at(r, &path)?;
+        lock(&self.hosts).insert(r.clone(), lives);
+        Ok(lives)
+    }
+
+    fn may_host_at(&self, r: &PlanetRef, path: &[u64; 5]) -> CosmosResult<bool> {
         let cached = lock(&self.resolved).get(r).cloned();
         if let Some(res) = cached {
             return Ok(res.far.atmosphere.life);
         }
-        if self.preset_of(r.seed, &path).is_none() {
-            let base = match chain::base_overrides(r.seed, &path) {
+        if self.preset_of(r.seed, path).is_none() {
+            let base = match chain::base_overrides(r.seed, path) {
                 Err(CosmosError::NoGround) => return Ok(false),
                 other => other?.1,
             };
@@ -597,6 +613,16 @@ impl PlanetCosmosService {
     /// share in [`PlanetCosmosService::try_conditions`] and equals it only when the service itself
     /// runs at that grid; a planet without a condensed ocean has exactly 0.
     pub fn coarse_sea_fraction(&self, r: &PlanetRef) -> CosmosResult<f64> {
+        self.check_ref(r)?;
+        if let Some(hit) = lock(&self.seas).get(r) {
+            return Ok(*hit);
+        }
+        let sea = self.coarse_sea_at(r)?;
+        lock(&self.seas).insert(r.clone(), sea);
+        Ok(sea)
+    }
+
+    fn coarse_sea_at(&self, r: &PlanetRef) -> CosmosResult<f64> {
         let res = self.resolve(r)?;
         if res.far.atmosphere.surface_water_km3 <= 0.0 {
             return Ok(0.0);
@@ -742,26 +768,73 @@ mod tests {
     }
     const S: WorldSeed = WorldSeed(7);
 
+    /// The first planet with ground of the first star with planets in galaxy `i`.
     fn sample_ref(s: &PlanetCosmosService, seed: WorldSeed, i: i64) -> PlanetRef {
-        s.try_planet_ref(seed, [i, i % 100, i % 1000, i * 17, 0])
+        let at = [i as u64, i as u64 % 100, i as u64 % 1000];
+        (0..)
+            .map(|star| [at[0], at[1], at[2], star])
+            .filter(|sys| chain::system_of(seed, sys).is_ok_and(|x| x.1.is_some()))
+            .flat_map(|sys| s.try_planets_of(seed, path_to_i64(sys)).unwrap())
+            .find(|r| s.far(r) != Err(CosmosError::NoGround))
             .unwrap()
+    }
+
+    /// A planet of rock in mild light, in a galaxy that has stuff for worlds: here life is no wonder. Few stars have one, and the
+    /// planets that stand first at their star are too hot for it.
+    fn mild_ref(s: &PlanetCosmosService, seed: WorldSeed, i: i64) -> PlanetRef {
+        let galaxies = (0..).map(|k| (i as u64 * 97 + k) % address::SUPERCLUSTERS);
+        let at = galaxies
+            .map(|a| [a, i as u64 % 100, i as u64 % 1000])
+            .find(|at| address::has_stuff(seed, *at))
+            .unwrap();
+        for star in 0.. {
+            let sys = [at[0], at[1], at[2], star];
+            let Ok(known) = chain::system_of(seed, &sys) else {
+                continue;
+            };
+            let Some(orbits) = &known.1 else { continue };
+            let mild = orbits.planets.iter().any(|p| {
+                let light = known.0.light_at(p.a_au) / (p.a_au * p.a_au);
+                (0.3..1.1).contains(&light) && (0.3..3.0).contains(&(p.mass_kg / 5.972e24))
+            });
+            if !mild {
+                continue;
+            }
+            for r in s.try_planets_of(seed, path_to_i64(sys)).unwrap() {
+                let Ok(far) = s.far(&r) else { continue };
+                if (0.3..1.1).contains(&far.body.flux_earth) {
+                    return r;
+                }
+            }
+        }
+        unreachable!()
     }
 
     #[test]
     fn refs_and_refusals() {
         let s = svc();
-        let r = s.try_planet_ref(S, [1, 2, 3, 4, 0]).unwrap();
-        assert_eq!(r, s.planet_ref(S, [1, 2, 3, 4, 0]).unwrap());
+        let r = sample_ref(&s, S, 1);
+        assert_eq!(r, s.planet_ref(S, r.path).unwrap());
         assert!(
-            s.try_planet_ref(S, [1, 2, 3, 100_000_000_000, 0]).is_err(),
-            "star index 1e11"
+            (s.try_planet_ref(S, [1, 2, 3, address::fanout(S, &[1, 2, 3]) as i64, 0])).is_err(),
+            "one more star than the galaxy has"
         );
-        assert!(s.try_planet_ref(S, [1, 2, 3, 4, 12]).is_err());
+        let slots = address::PLANETS as i64;
+        assert!(s.try_planet_ref(S, [1, 2, 3, 4, slots]).is_err());
         assert!(s.try_planet_ref(S, [-1, 2, 3, 4, 0]).is_err());
         assert!(s.try_planets_of(S, [1, 2, 3, -4]).is_err());
-        let all = s.try_planets_of(S, [1, 2, 3, 4]).unwrap();
-        assert_eq!(all.len() as u64, address::fanout(S, &[1, 2, 3, 4]));
+        let [a, b, c, star, _] = r.path;
+        let all = s.try_planets_of(S, [a, b, c, star]).unwrap();
         assert!(all.contains(&r));
+        // The star has the planets that its disk made. A number behind the last is an address, but nothing is there.
+        let formed = chain::system_of(S, &[a, b, c, star].map(|x| x as u64)).unwrap();
+        assert_eq!(all.len(), formed.1.as_ref().unwrap().planets.len());
+        let none = (s.try_planet_ref(S, [a, b, c, star, all.len() as i64])).unwrap();
+        assert!(matches!(s.far(&none), Err(CosmosError::NoPlanet { .. })));
+        assert!(matches!(
+            PlanetCosmos::conditions(&s, &none),
+            Err(PortError::BadAddress(_))
+        ));
         let forged = PlanetRef {
             planet_id: we_core::id::PlanetId(r.planet_id.0 + 1),
             ..r.clone()
@@ -800,8 +873,8 @@ mod tests {
         // hash of the path, so only the address check can refuse it.
         let outside = PlanetRef {
             seed: S,
-            path: [1, 2, 3, 4, 12],
-            planet_id: address::planet_id(S, &[1, 2, 3, 4, 12]),
+            path: [1, 2, 3, 4, slots],
+            planet_id: address::planet_id(S, &[1, 2, 3, 4, address::PLANETS]),
         };
         assert!(matches!(
             PlanetCosmos::conditions(&s, &outside),
@@ -837,8 +910,10 @@ mod tests {
     fn cheap_filter_never_loses_life() {
         let fresh = svc();
         let (mut yes, mut no) = (0, 0);
-        for i in 0..400 {
-            let r = sample_ref(&fresh, WorldSeed(5), i);
+        // Half of them stand anywhere, half in mild light, where life is to be expected.
+        for i in 0..160 {
+            let pick = if i % 2 == 0 { mild_ref } else { sample_ref };
+            let r = pick(&fresh, WorldSeed(5), i / 2);
             let cheap = svc().try_may_host(&r).unwrap(); // cold: goes through the cheap tier
             let life = fresh.far(&r).unwrap().atmosphere.life;
             assert_eq!(cheap, life, "may_host equals the far card's life flag");
@@ -1028,7 +1103,7 @@ mod tests {
         .unwrap();
         let (mut dry, mut wet) = (0, 0);
         for i in 0..40 {
-            let r = sample_ref(&s, S, i);
+            let r = if i % 2 == 0 { mild_ref(&s, S, i) } else { sample_ref(&s, S, i) };
             let sea = s.coarse_sea_fraction(&r).unwrap();
             assert!((0.0..=1.0).contains(&sea), "{i}: {sea}");
             assert_eq!(
@@ -1105,7 +1180,9 @@ mod tests {
             s.try_genesis_world(WorldSeed(x), &GenesisSpec::default())
                 .unwrap()
         });
-        for r in (0..250).map(|i| sample_ref(&s, S, i)).chain(charted) {
+        for r in (0..60)
+            .map(|i| if i % 3 == 0 { sample_ref(&s, S, i) } else { mild_ref(&s, S, i) })
+            .chain(charted) {
             let w = s.life_span(&r).unwrap();
             assert!(w.born >= 1.0e8 && w.born < w.snapshot && w.snapshot <= 1.0e13);
             assert_eq!(s.try_snapshot_year(&r).unwrap(), w.snapshot);

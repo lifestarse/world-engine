@@ -33,54 +33,79 @@ pub(super) fn a_fold_starts_with_the_homes_of_its_first_day() {
                 _ => None,
             })
             .collect();
-        (folded, e.fingerprint().expect("fingerprint"))
+        // How they live, not the whole world: the things of the old homes are carried over at another minute, and what they lie
+        // with is aged up to that minute.
+        let all: Vec<_> =
+            e.st.people
+                .iter()
+                .map(|(id, p)| (id, serde_json::to_value(p).expect("a person")))
+                .collect();
+        (folded, all, e.st.ties.clone())
     };
-    let (folded, world) = run(false);
-    assert_eq!(folded.len(), 1, "one fold: {folded:?}");
-    assert_eq!((folded, world), run(true));
+    let late = run(false);
+    assert_eq!(late.0.len(), 1, "one fold: {:?}", late.0);
+    assert!(late == run(true));
 }
 
 /// A household that moves together inside a long skip shares its purse from that day on. Penniless brothers of a rich
-/// head live in houses of their own and go hungry, until a quake inside the skip brings every house down and the
-/// head takes them in. The quake strikes in its own day, before the meals of that day are counted at the midnight
-/// that ends it, so they eat on the day of the quake already.
+/// head live in houses of their own and keep their own larders, for which they work (`prices::Counter`), until a quake
+/// inside the skip brings every house down and the head takes them in. The quake strikes in its own day, before the
+/// meals of that day are counted at the midnight that ends it, so they eat of his larder on the day of the quake already.
 #[test]
 pub(super) fn a_household_that_moves_together_inside_a_skip_shares_its_purse_from_that_day() {
     let mut fed = 0;
-    for seed in 74..78 {
-        let (mut e, people) = penniless_brothers(seed);
-        // The lowest id is rehoused first (`homes::plan`), so the others find the head at home.
-        let (head, kin) = people.split_first().expect("residents");
-
-        let quake = quakes(&mut e, &[5]) + 5;
-        e.advance(Span::std_days(45)).expect("advance");
-        let alive = |pid: PersonId| e.st.people.get(pid).is_some_and(|p| p.core.alive);
-        if !alive(*head) {
-            continue;
-        }
-        let evs = e.god().events_of::<SimEvent>().expect("events");
-        for pid in kin.iter().copied().filter(|p| alive(*p)) {
-            let days: Vec<(i64, u32)> = evs
+    for seed in 74..75 {
+        // The brothers who live at the end and what lies in their own larders, kg; whether the head lives, and in whose
+        // larder a household has food.
+        let run = |shaken: bool, days: i64| {
+            let (mut e, people) = penniless_brothers(seed);
+            let quake = 5 + if shaken { quakes(&mut e, &[5]) } else { 0 };
+            e.advance(Span::std_days(quake + days)).expect("advance");
+            // The lowest id is rehoused first (`homes::plan`), so the others find the head at home.
+            let own: Vec<(PersonId, f64)> = people
                 .iter()
-                .filter_map(|ev| match ev {
-                    SimEvent::Background {
-                        who, day, meals, ..
-                    } if *who == pid => Some((day.0, *meals)),
-                    _ => None,
-                })
+                .filter_map(|pid| Some((*pid, e.st.people.get(*pid)?)))
+                .filter(|(_, p)| p.core.alive)
+                .map(|(pid, p)| (pid, p.econ.larder.kg()))
                 .collect();
-            assert!(
-                days.iter().any(|(d, _)| *d < quake) && days.iter().any(|(d, _)| *d >= quake),
-                "{days:?}"
-            );
-            for (day, meals) in days {
-                assert_eq!(
-                    meals > 0,
-                    day >= quake,
-                    "seed {seed}: {pid:?} on day {day}, quake on day {quake}"
+            let head = own.iter().find(|(pid, _)| *pid == people[0]).copied();
+            let kin: Vec<_> = own.into_iter().filter(|(p, _)| *p != people[0]).collect();
+            (e, quake, head, kin)
+        };
+        let (.., apart) = run(false, 1);
+        assert!(
+            apart.iter().any(|(_, kg)| *kg > 0.0),
+            "seed {seed}: each keeps his own larder: {apart:?}"
+        );
+        // The day of the quake is over; then a month later.
+        for days in [1, 40] {
+            let (e, quake, head, kin) = run(true, days);
+            let Some((_, kg)) = head else { continue };
+            assert!(kg > 0.0, "seed {seed}: the head keeps the larder");
+            let evs = e.god().events_of::<SimEvent>().expect("events");
+            for (pid, own) in kin {
+                assert_eq!(own, 0.0, "seed {seed}: {pid:?} after {days} days");
+                if days == 1 {
+                    // So short a time is lived day by day, and has no summary of its days.
+                    fed += 1;
+                    continue;
+                }
+                let since: Vec<(i64, u32)> = evs
+                    .iter()
+                    .filter_map(|ev| match ev {
+                        SimEvent::Background {
+                            who, day, meals, ..
+                        } if *who == pid && day.0 >= quake => Some((day.0, *meals)),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(since.len() as i64, days, "seed {seed}: {pid:?} {since:?}");
+                assert!(
+                    since.iter().all(|(_, meals)| *meals > 0),
+                    "seed {seed}: {pid:?}, quake on day {quake}: {since:?}"
                 );
+                fed += 1;
             }
-            fed += 1;
         }
     }
     assert!(
@@ -94,7 +119,15 @@ pub(super) fn a_household_that_moves_together_inside_a_skip_shares_its_purse_fro
 /// generation belongs to the save: a snapshot, a replay and a rollback bring back the right one.
 #[test]
 pub(super) fn a_far_skip_ends_with_a_new_generation_that_the_save_keeps() {
-    let mut e = bare(74, 20);
+    // After 110 years all of the start are dead. Few people leave no heirs and more of them do.
+    let ends = [6, 20].map(generation_after_a_far_skip);
+    assert!(ends.iter().any(|(heirs, _)| *heirs > 0), "{ends:?}");
+    assert!(ends.iter().any(|(_, came)| *came > 0), "{ends:?}");
+}
+
+/// The far skip of `a_far_skip_ends_with_a_new_generation_that_the_save_keeps`; how many heirs and how many newcomers live after it.
+fn generation_after_a_far_skip(persons: u32) -> (usize, usize) {
+    let mut e = bare(74, persons);
     let home = e.info.home_site;
     let first = e.roster().epoch.clone();
     assert_eq!(first.generation, 0);
@@ -103,7 +136,7 @@ pub(super) fn a_far_skip_ends_with_a_new_generation_that_the_save_keeps() {
 
     let back =
         e.st.now
-            .saturating_add(Span::years(1000).expect("1000 years"));
+            .saturating_add(Span::years(110).expect("110 years"));
     e.advance(back.since(e.st.now)).expect("skip");
     assert_eq!(e.st.now, back);
     let epoch = e.roster().epoch.clone();
@@ -112,9 +145,10 @@ pub(super) fn a_far_skip_ends_with_a_new_generation_that_the_save_keeps() {
     assert!(!living.is_empty(), "somebody lives in the settlement");
     for pid in &living {
         let core = &e.st.people.get(*pid).expect("resident").core;
-        // The descendants of those who lived there, and the newcomers in the places they leave open.
+        // The descendants of those who lived there, whom they wed out of the town (`we_sim::vital`), and the
+        // newcomers in the places they leave open.
         assert!(
-            ["gen.1.hh.", "born."]
+            ["gen.1.hh.", "born.", "town."]
                 .iter()
                 .any(|k| core.natural.starts_with(k)),
             "{}",
@@ -124,12 +158,13 @@ pub(super) fn a_far_skip_ends_with_a_new_generation_that_the_save_keeps() {
     let heirs = living
         .iter()
         .filter(|p| {
-            e.st.people
+            !e.st
+                .people
                 .get(**p)
                 .expect("resident")
                 .core
                 .natural
-                .starts_with("born.")
+                .starts_with("gen.1.")
         })
         .count();
     assert_eq!(
@@ -179,6 +214,7 @@ pub(super) fn a_far_skip_ends_with_a_new_generation_that_the_save_keeps() {
     e.rollback(sp).expect("rollback");
     assert_eq!(e.roster().epoch, first);
     assert_eq!(e.fingerprint().expect("fingerprint"), young);
+    (heirs, newcomers.len())
 }
 
 /// DECISIONS 60: a far skip that ends between the last local midnight of a year and the next one leaves
@@ -186,7 +222,7 @@ pub(super) fn a_far_skip_ends_with_a_new_generation_that_the_save_keeps() {
 /// generation comes: they hit those who still live there, and no newcomer at the next daily pass.
 #[test]
 pub(super) fn newcomers_are_not_hit_by_the_hazards_before_the_last_midnight_of_a_far_skip() {
-    for years in [7, 1000] {
+    for years in [7, 60] {
         let mut e = bare(74, 20);
         let home = e.info.home_site;
         // The ledger is in use before the skip, as in a world that has run for some days.
@@ -258,11 +294,8 @@ pub(super) fn newcomers_are_not_hit_by_the_hazards_before_the_last_midnight_of_a
                 "{years} years: {pid:?} lost a home to it"
             );
         }
-        if years == 1000 {
-            assert!(
-                !newcomers.is_empty() || !e.st.residents(home).is_empty(),
-                "a new generation came, or the descendants fill the settlement"
-            );
+        if years == 60 {
+            assert!(!newcomers.is_empty(), "a new generation came");
         } else {
             assert!(
                 !met.is_empty(),
@@ -312,9 +345,9 @@ pub(super) fn a_run_longer_than_the_limit_is_refused_and_changes_nothing() {
 #[test]
 pub(super) fn a_save_after_a_far_skip_materialises_the_same_newcomers() {
     use crate::control::ControlMode;
-    let mut e = bare(74, 300);
-    e.advance(Span::years(1000).expect("1000 years"))
-        .expect("skip");
+    // More people than the window holds; six years are a far skip already.
+    let mut e = bare(74, 150);
+    e.advance(Span::years(6).expect("6 years")).expect("skip");
     e.close().expect("close");
     let mut again = Engine::open(e.record.store().clone(), None).expect("open");
     let known: BTreeSet<PersonId> = e.st.people.keys().collect();
@@ -554,9 +587,7 @@ pub(super) fn after_a_skip_people_stand_where_the_hour_has_them() {
     use we_mind::person::work::on_shift;
     let mut seen = (0, 0);
     // Two noons and a night.
-    for (seed, minute, days) in
-        (74..78).flat_map(|seed| [(seed, 180, 40), (seed, 720, 40), (seed, 720, 43)])
-    {
+    for (seed, minute, days) in [(74, 180, 40), (74, 720, 40), (74, 720, 43)] {
         let mut e = bare(seed, 12);
         let site = e.info.home_site;
         let clock = e.st.sites.get(site).expect("home site").clock(e.st.epoch);

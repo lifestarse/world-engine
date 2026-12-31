@@ -914,6 +914,14 @@ mod tests {
     }
 }
 
+/// The room of a human with all the wood he wants.
+#[cfg(test)]
+pub(crate) const HEARTH: RoomWarmth = RoomWarmth {
+    fire: true,
+    wood: 1.0,
+    keep_c: HEARTH_C,
+};
+
 #[cfg(test)]
 mod shelter_tests;
 

@@ -575,8 +575,8 @@ fn an_npc_commutes_to_work_and_home_again() {
         crate::state::ControlKind::External(we_contracts::keys::ControllerId(1));
     assert_eq!(
         commute_target(&st, me, "sleep", now),
-        None,
-        "a controlled person goes where the controller says"
+        Some(home),
+        "his bed is at home, whoever chose to go to bed"
     );
 }
 

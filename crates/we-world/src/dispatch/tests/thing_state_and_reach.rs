@@ -15,24 +15,62 @@ pub(super) fn the_state_of_a_person_and_of_a_place_is_read_by_the_next_act() {
     let (h_other, h_here) = (s.handle(HKey::Actor(other)), s.handle(HKey::Place(here)));
     let acts = Arc::clone(&e.acts);
     for (class, target, id, left) in [
-        ("groom", EntityRef::Stranger(Handle(h_other)), TargetRef::Actor(other), "groomed"),
-        ("cool", EntityRef::Place(Handle(h_here)), TargetRef::Place(here), "cool"),
+        (
+            "groom",
+            EntityRef::Stranger(Handle(h_other)),
+            TargetRef::Actor(other),
+            "groomed",
+        ),
+        (
+            "cool",
+            EntityRef::Place(Handle(h_here)),
+            TargetRef::Place(here),
+            "cool",
+        ),
     ] {
         let act = frame(class, &[(Role::Patient, target)]);
-        assert!(e.act_through(c, who, &act).done, "{class}: gaps {:?}", e.st.gaps);
-        assert_eq!(last_from(&e, &id), None, "{class}: nothing done to it before");
-        let roles = [(Role::Patient, RoleFill::Entity(id.clone()))].into_iter().collect();
+        assert!(
+            e.act_through(c, who, &act).done,
+            "{class}: gaps {:?}",
+            e.st.gaps
+        );
+        assert_eq!(
+            last_from(&e, &id),
+            None,
+            "{class}: nothing done to it before"
+        );
+        let roles = [(Role::Patient, RoleFill::Entity(id.clone()))]
+            .into_iter()
+            .collect();
         let facts = e.process_facts(&acts.catalog, me, &roles, None).unwrap();
-        assert_eq!(facts.entities[&id].state.as_ref().map(|k| k.as_str()), Some(left));
-        assert!(e.act_through(c, who, &act).done, "{class} again: gaps {:?}", e.st.gaps);
+        assert_eq!(
+            facts.entities[&id].state.as_ref().map(|k| k.as_str()),
+            Some(left)
+        );
+        assert!(
+            e.act_through(c, who, &act).done,
+            "{class} again: gaps {:?}",
+            e.st.gaps
+        );
         assert_eq!(last_from(&e, &id).as_deref(), Some(left));
     }
     // The state brings its props: "dry" needs a wet patient, and a person can be one.
     let id = TargetRef::Actor(other);
-    let dry = frame("dry", &[(Role::Patient, EntityRef::Stranger(Handle(h_other)))]);
-    assert!(!e.act_through(c, who, &dry).done, "a groomed person is not wet");
-    e.st.entity_states.insert(id.clone(), StateKey::new("wet").unwrap());
-    assert!(e.act_through(c, who, &dry).done, "dry: gaps {:?}", e.st.gaps);
+    let dry = frame(
+        "dry",
+        &[(Role::Patient, EntityRef::Stranger(Handle(h_other)))],
+    );
+    assert!(
+        !e.act_through(c, who, &dry).done,
+        "a groomed person is not wet"
+    );
+    e.st.entity_states
+        .insert(id.clone(), StateKey::new("wet").unwrap());
+    assert!(
+        e.act_through(c, who, &dry).done,
+        "dry: gaps {:?}",
+        e.st.gaps
+    );
     assert_eq!(e.st.entity_states.get(&id).map(|k| k.as_str()), Some("dry"));
 }
 
@@ -50,10 +88,23 @@ pub(super) fn an_open_state_keeps_the_props_of_the_records_own_state() {
     // Empty the hands (bread and knife) for the cloak and the torch.
     let held: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
     for id in held {
-        e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        e.st.items.get_mut(id).unwrap().at = ItemAt::Person {
+            slot: PersonSlot::Bag,
+            holder: me,
+        };
     }
-    let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
-    let cloak = put(&mut e, ItemKind::Clothing, "cloak", 1.5, hand.clone(), Some(me));
+    let hand = ItemAt::Person {
+        slot: PersonSlot::Hand,
+        holder: me,
+    };
+    let cloak = put(
+        &mut e,
+        ItemKind::Clothing,
+        "cloak",
+        1.5,
+        hand.clone(),
+        Some(me),
+    );
     let torch = put(&mut e, ItemKind::Light, "torch", 0.5, hand, Some(me));
     e.st.items.get_mut(cloak).unwrap().state = ItemState::Wet;
     e.st.items.get_mut(torch).unwrap().state = ItemState::Lit;
@@ -67,31 +118,63 @@ pub(super) fn an_open_state_keeps_the_props_of_the_records_own_state() {
         (f.state.map(|k| k.as_str().to_string()), props)
     };
 
-    assert!(e.act_through(c, who, &on("wear", h_cloak)).done, "wear: gaps {:?}", e.st.gaps);
+    assert!(
+        e.act_through(c, who, &on("wear", h_cloak)).done,
+        "wear: gaps {:?}",
+        e.st.gaps
+    );
     let slot = |e: &Engine<we_core::record::MemStore>, slot| {
         e.st.items.get(cloak).unwrap().at == ItemAt::Person { slot, holder: me }
     };
     assert!(slot(&e, PersonSlot::Worn), "{:?}", e.st.items.get(cloak));
     let (state, props) = seen(&mut e, cloak);
     assert_eq!(state.as_deref(), Some("wet"));
-    assert!(props.iter().any(|p| p == "worn") && props.iter().any(|p| p == "wet"), "{props:?}");
-    assert!(e.act_through(c, who, &on("dry", h_cloak)).done, "dry: gaps {:?}", e.st.gaps);
-    assert_eq!(e.st.items.get(cloak).map(|i| i.state), Some(ItemState::Whole));
+    assert!(
+        props.iter().any(|p| p == "worn") && props.iter().any(|p| p == "wet"),
+        "{props:?}"
+    );
+    assert!(
+        e.act_through(c, who, &on("dry", h_cloak)).done,
+        "dry: gaps {:?}",
+        e.st.gaps
+    );
+    assert_eq!(
+        e.st.items.get(cloak).map(|i| i.state),
+        Some(ItemState::Whole)
+    );
     let (_, props) = seen(&mut e, cloak);
-    assert!(props.iter().any(|p| p == "worn") && !props.iter().any(|p| p == "wet"), "{props:?}");
-    assert!(e.act_through(c, who, &on("undress", h_cloak)).done, "undress: gaps {:?}", e.st.gaps);
+    assert!(
+        props.iter().any(|p| p == "worn") && !props.iter().any(|p| p == "wet"),
+        "{props:?}"
+    );
+    assert!(
+        e.act_through(c, who, &on("undress", h_cloak)).done,
+        "undress: gaps {:?}",
+        e.st.gaps
+    );
     assert!(slot(&e, PersonSlot::Hand), "{:?}", e.st.items.get(cloak));
     assert!(!seen(&mut e, cloak).1.iter().any(|p| p == "worn"));
 
     // Struck: the open state is set directly, a strike rolls dice.
-    let struck = Effect::EntityState { entity: TargetRef::Item(torch), from: None, to: StateKey::new("struck").unwrap() };
+    let struck = Effect::EntityState {
+        entity: TargetRef::Item(torch),
+        from: None,
+        to: StateKey::new("struck").unwrap(),
+    };
     let now = e.st.now;
     e.apply_act_contract(&[struck], now, "t.contract");
     let (state, props) = seen(&mut e, torch);
     assert_eq!(state.as_deref(), Some("struck"));
     assert!(props.iter().any(|p| p == "burning"), "{props:?}");
-    assert!(e.act_through(c, who, &on("extinguish", h_torch)).done, "extinguish: gaps {:?}", e.st.gaps);
-    assert_eq!(e.st.items.get(torch).map(|i| i.state), Some(ItemState::Whole));
+    assert!(
+        e.act_through(c, who, &on("extinguish", h_torch)).done,
+        "extinguish: gaps {:?}",
+        e.st.gaps
+    );
+    assert_eq!(
+        e.st.items.get(torch).map(|i| i.state),
+        Some(ItemState::Whole)
+    );
 }
 
 /// Worn is where the thing is, not something said of it: what genesis or anybody put in the worn
@@ -106,27 +189,59 @@ pub(super) fn worn_is_the_slot_the_thing_is_in() {
     let me = ActorId::Person(who);
     let held: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
     for id in held {
-        e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        e.st.items.get_mut(id).unwrap().at = ItemAt::Person {
+            slot: PersonSlot::Bag,
+            holder: me,
+        };
     }
     let cat = FamilyRegistry::standard().unwrap().catalog().unwrap();
     let worn_by = |e: &mut Engine<we_core::record::MemStore>, p: PersonId, item| {
-        e.act_facts(p, &cat).entities[&TargetRef::Item(item)].props.iter().any(|k| k.as_str() == "worn")
+        e.act_facts(p, &cat).entities[&TargetRef::Item(item)]
+            .props
+            .iter()
+            .any(|k| k.as_str() == "worn")
     };
-    let on_me = ItemAt::Person { slot: PersonSlot::Worn, holder: me };
+    let on_me = ItemAt::Person {
+        slot: PersonSlot::Worn,
+        holder: me,
+    };
     let cloak = put(&mut e, ItemKind::Clothing, "cloak", 1.5, on_me, Some(me));
     assert!(worn_by(&mut e, who, cloak));
     let other = e.st.people.keys().find(|p| *p != who).unwrap();
-    let theirs = ItemAt::Person { slot: PersonSlot::Hand, holder: ActorId::Person(other) };
+    let theirs = ItemAt::Person {
+        slot: PersonSlot::Hand,
+        holder: ActorId::Person(other),
+    };
     let now = e.st.now;
-    e.apply_act_contract(&[Effect::ItemMoved { item: cloak, to: theirs }], now, "t.contract");
+    e.apply_act_contract(
+        &[Effect::ItemMoved {
+            item: cloak,
+            to: theirs,
+        }],
+        now,
+        "t.contract",
+    );
     assert!(!worn_by(&mut e, other, cloak));
 
-    let on_me = ItemAt::Person { slot: PersonSlot::Worn, holder: me };
+    let on_me = ItemAt::Person {
+        slot: PersonSlot::Worn,
+        holder: me,
+    };
     let cloak = put(&mut e, ItemKind::Clothing, "cloak", 1.5, on_me, Some(me));
     let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Item(cloak));
     let undress = frame("undress", &[(Role::Patient, EntityRef::Thing(Handle(h)))]);
-    assert!(e.act_through(c, who, &undress).done, "undress: gaps {:?}", e.st.gaps);
-    assert_eq!(e.st.items.get(cloak).unwrap().at, ItemAt::Person { slot: PersonSlot::Hand, holder: me });
+    assert!(
+        e.act_through(c, who, &undress).done,
+        "undress: gaps {:?}",
+        e.st.gaps
+    );
+    assert_eq!(
+        e.st.items.get(cloak).unwrap().at,
+        ItemAt::Person {
+            slot: PersonSlot::Hand,
+            holder: me
+        }
+    );
 }
 
 /// Wearing is having the thing on oneself: a cloak within reach, on the ground or on somebody else,
@@ -140,25 +255,76 @@ pub(super) fn dressing_in_a_cloak_in_reach_takes_it_first() {
     let me = ActorId::Person(who);
     let held: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
     for id in held {
-        e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        e.st.items.get_mut(id).unwrap().at = ItemAt::Person {
+            slot: PersonSlot::Bag,
+            holder: me,
+        };
     }
-    let other = e.st.people.keys().find(|p| *p != who).map(ActorId::Person).unwrap();
+    let other =
+        e.st.people
+            .keys()
+            .find(|p| *p != who)
+            .map(ActorId::Person)
+            .unwrap();
     let here = e.st.whereabouts.bound_for(me).unwrap();
     assert!(crate::engine::put(&mut e.st, other, here));
     for from in [
-        ItemAt::Place { slot: PlaceSlot::Place, holder: here, pos: None },
-        ItemAt::Person { slot: PersonSlot::Hand, holder: other },
-        ItemAt::Person { slot: PersonSlot::Worn, holder: other },
+        ItemAt::Place {
+            slot: PlaceSlot::Place,
+            holder: here,
+            pos: None,
+        },
+        ItemAt::Person {
+            slot: PersonSlot::Hand,
+            holder: other,
+        },
+        ItemAt::Person {
+            slot: PersonSlot::Worn,
+            holder: other,
+        },
     ] {
-        let cloak = put(&mut e, ItemKind::Clothing, "cloak", 1.5, from.clone(), Some(me));
+        let cloak = put(
+            &mut e,
+            ItemKind::Clothing,
+            "cloak",
+            1.5,
+            from.clone(),
+            Some(me),
+        );
         let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Item(cloak));
         let dress = frame("dress", &[(Role::Patient, EntityRef::Thing(Handle(h)))]);
         e.st.people.get_mut(who).unwrap().ext.onscreen = None;
         let before = e.st.now;
-        assert!(e.act_through(c, who, &dress).done, "{from:?}: gaps {:?}", e.st.gaps);
-        assert_eq!(e.st.items.get(cloak).unwrap().at, ItemAt::Person { slot: PersonSlot::Worn, holder: me }, "{from:?}");
-        assert!(e.st.people.get(who).unwrap().ext.onscreen.is_some_and(|t| t > before), "{from:?}: no time charged");
-        assert!(!e.st.gaps.seen().any(|(code, _)| code.as_str() == "world.dispatch.effects"), "{from:?}: {:?}", e.st.gaps);
+        assert!(
+            e.act_through(c, who, &dress).done,
+            "{from:?}: gaps {:?}",
+            e.st.gaps
+        );
+        assert_eq!(
+            e.st.items.get(cloak).unwrap().at,
+            ItemAt::Person {
+                slot: PersonSlot::Worn,
+                holder: me
+            },
+            "{from:?}"
+        );
+        assert!(
+            e.st.people
+                .get(who)
+                .unwrap()
+                .ext
+                .onscreen
+                .is_some_and(|t| t > before),
+            "{from:?}: no time charged"
+        );
+        assert!(
+            !e.st
+                .gaps
+                .seen()
+                .any(|(code, _)| code.as_str() == "world.dispatch.effects"),
+            "{from:?}: {:?}",
+            e.st.gaps
+        );
     }
 }
 
@@ -173,22 +339,55 @@ pub(super) fn a_thing_is_in_reach_only_at_the_actors_place() {
     let me = ActorId::Person(who);
     let carried: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
     for id in carried {
-        e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        e.st.items.get_mut(id).unwrap().at = ItemAt::Person {
+            slot: PersonSlot::Bag,
+            holder: me,
+        };
     }
-    let other = e.st.people.keys().find(|p| *p != who).map(ActorId::Person).unwrap();
+    let other =
+        e.st.people
+            .keys()
+            .find(|p| *p != who)
+            .map(ActorId::Person)
+            .unwrap();
     let here = e.st.whereabouts.bound_for(me).unwrap();
     let away = {
         let (g, at) = e.place_of(who).unwrap();
         assert_eq!(at, here);
-        let l = g.graph.links.iter().find(|l| l.a == here || l.b == here).unwrap();
-        if l.a == here { l.b } else { l.a }
+        let l = g
+            .graph
+            .links
+            .iter()
+            .find(|l| l.a == here || l.b == here)
+            .unwrap();
+        if l.a == here {
+            l.b
+        } else {
+            l.a
+        }
     };
     assert_ne!(away, here);
-    let theirs = ItemAt::Person { slot: PersonSlot::Hand, holder: other };
-    let lying = |holder| ItemAt::Place { slot: PlaceSlot::Place, holder, pos: None };
-    let cloak = put(&mut e, ItemKind::Clothing, "cloak", 1.5, theirs.clone(), Some(me));
+    let theirs = ItemAt::Person {
+        slot: PersonSlot::Hand,
+        holder: other,
+    };
+    let lying = |holder| ItemAt::Place {
+        slot: PlaceSlot::Place,
+        holder,
+        pos: None,
+    };
+    let cloak = put(
+        &mut e,
+        ItemKind::Clothing,
+        "cloak",
+        1.5,
+        theirs.clone(),
+        Some(me),
+    );
     let id = TargetRef::Item(cloak);
-    let roles = [(Role::Patient, RoleFill::Entity(id.clone()))].into_iter().collect();
+    let roles = [(Role::Patient, RoleFill::Entity(id.clone()))]
+        .into_iter()
+        .collect();
     let acts = Arc::clone(&e.acts);
     let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Item(cloak));
     let grasp = frame("grasp", &[(Role::Patient, EntityRef::Thing(Handle(h)))]);
@@ -202,10 +401,28 @@ pub(super) fn a_thing_is_in_reach_only_at_the_actors_place() {
         e.st.items.get_mut(cloak).unwrap().at = at.clone();
         let facts = e.process_facts(&acts.catalog, me, &roles, None).unwrap();
         assert_eq!(facts.entities[&id].reach, reach, "{at:?}");
-        assert_eq!(e.act_through(c, who, &grasp).done, reach, "{at:?}: gaps {:?}", e.st.gaps);
-        let taken = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
-        assert_eq!(e.st.items.get(cloak).unwrap().at, if reach { taken } else { at });
-        let refused = e.st.acts.log.last().unwrap().refusal.as_ref().map(|r| r.reason);
+        assert_eq!(
+            e.act_through(c, who, &grasp).done,
+            reach,
+            "{at:?}: gaps {:?}",
+            e.st.gaps
+        );
+        let taken = ItemAt::Person {
+            slot: PersonSlot::Hand,
+            holder: me,
+        };
+        assert_eq!(
+            e.st.items.get(cloak).unwrap().at,
+            if reach { taken } else { at }
+        );
+        let refused =
+            e.st.acts
+                .log
+                .last()
+                .unwrap()
+                .refusal
+                .as_ref()
+                .map(|r| r.reason);
         assert_eq!(refused, (!reach).then_some(RefuseReason::ThingNoReach));
     }
 }
@@ -221,23 +438,54 @@ pub(super) fn fetch_takes_the_thing_at_the_place_it_goes_to() {
     let me = ActorId::Person(who);
     let carried: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
     for id in carried {
-        e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        e.st.items.get_mut(id).unwrap().at = ItemAt::Person {
+            slot: PersonSlot::Bag,
+            holder: me,
+        };
     }
     let (away, here) = {
         let (g, at) = e.place_of(who).unwrap();
-        let l = g.graph.links.iter().find(|l| l.a == at || l.b == at).unwrap();
+        let l = g
+            .graph
+            .links
+            .iter()
+            .find(|l| l.a == at || l.b == at)
+            .unwrap();
         (if l.a == at { l.b } else { l.a }, at)
     };
     assert_ne!(away, here);
-    let there = ItemAt::Place { slot: PlaceSlot::Place, holder: away, pos: None };
+    let there = ItemAt::Place {
+        slot: PlaceSlot::Place,
+        holder: away,
+        pos: None,
+    };
     let loaf = put(&mut e, ItemKind::Food, "bread", 0.5, there.clone(), None);
     let s = e.sessions.get_mut(&c).unwrap();
-    let patient = (Role::Patient, EntityRef::Thing(Handle(s.handle(HKey::Item(loaf)))));
-    let from_here = (Role::Source, EntityRef::Place(Handle(s.handle(HKey::Place(here)))));
-    let from_there = (Role::Source, EntityRef::Place(Handle(s.handle(HKey::Place(away)))));
-    for act in [frame("grasp", &[patient.clone()]), frame("fetch", &[patient.clone(), from_here])] {
+    let patient = (
+        Role::Patient,
+        EntityRef::Thing(Handle(s.handle(HKey::Item(loaf)))),
+    );
+    let from_here = (
+        Role::Source,
+        EntityRef::Place(Handle(s.handle(HKey::Place(here)))),
+    );
+    let from_there = (
+        Role::Source,
+        EntityRef::Place(Handle(s.handle(HKey::Place(away)))),
+    );
+    for act in [
+        frame("grasp", &[patient.clone()]),
+        frame("fetch", &[patient.clone(), from_here]),
+    ] {
         assert!(!e.act_through(c, who, &act).done, "{act:?}");
-        let refused = e.st.acts.log.last().unwrap().refusal.as_ref().map(|r| r.reason);
+        let refused =
+            e.st.acts
+                .log
+                .last()
+                .unwrap()
+                .refusal
+                .as_ref()
+                .map(|r| r.reason);
         assert_eq!(refused, Some(RefuseReason::ThingNoReach), "{act:?}");
         assert_eq!(e.st.items.get(loaf).unwrap().at, there);
         assert_eq!(e.st.whereabouts.bound_for(me), Some(here));
@@ -245,8 +493,19 @@ pub(super) fn fetch_takes_the_thing_at_the_place_it_goes_to() {
     // Neither the going nor the taking is rolled.
     let r = e.act_through(c, who, &frame("fetch", &[patient, from_there]));
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
-    assert_eq!(e.st.whereabouts.bound_for(me), Some(away), "gaps {:?}", e.st.gaps);
-    assert_eq!(e.st.items.get(loaf).unwrap().at, ItemAt::Person { slot: PersonSlot::Hand, holder: me });
+    assert_eq!(
+        e.st.whereabouts.bound_for(me),
+        Some(away),
+        "gaps {:?}",
+        e.st.gaps
+    );
+    assert_eq!(
+        e.st.items.get(loaf).unwrap().at,
+        ItemAt::Person {
+            slot: PersonSlot::Hand,
+            holder: me
+        }
+    );
 }
 
 /// P2: a load he can lift is carried without a roll, a heavier one is refused with that reason and stays.
@@ -255,7 +514,12 @@ pub(super) fn a_load_beyond_his_strength_is_refused_and_a_lighter_one_carried() 
     use we_contracts::control::Handle;
     use we_contracts::items::ItemAt;
     use we_contracts::scales::{ItemKind, PlaceSlot, RefuseReason, Role};
-    for (class, share, done) in [("bring", 0.9, true), ("bring", 1.1, false), ("fetch", 0.9, true), ("fetch", 1.1, false)] {
+    for (class, share, done) in [
+        ("bring", 0.9, true),
+        ("bring", 1.1, false),
+        ("fetch", 0.9, true),
+        ("fetch", 1.1, false),
+    ] {
         let (mut e, c, who, _, _, _) = bread_and_knife(80);
         empty_hands(&mut e, who);
         let me = ActorId::Person(who);
@@ -263,37 +527,44 @@ pub(super) fn a_load_beyond_his_strength_is_refused_and_a_lighter_one_carried() 
         let kg = share * e.act_facts(who, &acts.catalog).body.lift_kg.unwrap();
         let (g, here) = e.place_of(who).unwrap();
         let away = g.neighbours(here)[0].0;
-        let (lies, role) = if class == "bring" { (here, Role::Destination) } else { (away, Role::Source) };
-        let at = ItemAt::Place { slot: PlaceSlot::Place, holder: lies, pos: None };
+        let (lies, role) = if class == "bring" {
+            (here, Role::Destination)
+        } else {
+            (away, Role::Source)
+        };
+        let at = ItemAt::Place {
+            slot: PlaceSlot::Place,
+            holder: lies,
+            pos: None,
+        };
         let sack = put(&mut e, ItemKind::Food, "bread", kg, at.clone(), None);
         let s = e.sessions.get_mut(&c).unwrap();
-        let patient = (Role::Patient, EntityRef::Thing(Handle(s.handle(HKey::Item(sack)))));
+        let patient = (
+            Role::Patient,
+            EntityRef::Thing(Handle(s.handle(HKey::Item(sack)))),
+        );
         let place = (role, EntityRef::Place(Handle(s.handle(HKey::Place(away)))));
         let r = e.act_through(c, who, &frame(class, &[patient, place]));
         let why = (!done).then_some(RefuseReason::BodyWeak);
-        assert_eq!((r.done, r.refusal), (done, why), "{class} {kg} kg: {r:?} gaps {:?}", e.st.gaps);
-        assert_eq!(e.st.items.get(sack).unwrap().at == at, !done, "{class} {kg} kg");
+        assert_eq!(
+            (r.done, r.refusal),
+            (done, why),
+            "{class} {kg} kg: {r:?} gaps {:?}",
+            e.st.gaps
+        );
+        assert_eq!(
+            e.st.items.get(sack).unwrap().at == at,
+            !done,
+            "{class} {kg} kg"
+        );
         if !done {
-            assert_eq!(e.st.whereabouts.bound_for(me), Some(here), "{class} {kg} kg");
+            assert_eq!(
+                e.st.whereabouts.bound_for(me),
+                Some(here),
+                "{class} {kg} kg"
+            );
         }
     }
-}
-
-/// An item the gear sync drops leaves the registry without an act; its food state goes at the next
-/// day boundary, and the state of food that is still there stays.
-#[test]
-pub(super) fn food_states_of_things_that_are_gone_end_with_the_day() {
-    use we_acts_material::food::new_state;
-    let (mut e, _, who, bread, _, _) = bread_and_knife(79);
-    let hand = e.st.items.get(bread).unwrap().at.clone();
-    let gone = put(&mut e, we_contracts::scales::ItemKind::Food, "meat", 0.5, hand, Some(ActorId::Person(who)));
-    for (id, food) in [(bread, "bread"), (gone, "meat")] {
-        e.acts_ext.food.insert(id, new_state(food, &[], 0.3));
-    }
-    e.st.items.remove(gone);
-    let at = e.st.now;
-    e.acts_day(at, 1, 0);
-    assert_eq!(e.acts_ext.food.keys().copied().collect::<Vec<_>>(), [bread]);
 }
 
 /// What `attach` left can be detached, also when the thing was cut since, and a loose thing cannot
@@ -306,7 +577,10 @@ pub(super) fn an_attached_rope_can_be_detached() {
     use we_contracts::scales::{ItemKind, PersonSlot, RefuseReason, Role};
     let (mut e, c, who, _, _, _) = bread_and_knife(76);
     let me = ActorId::Person(who);
-    let bag = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+    let bag = ItemAt::Person {
+        slot: PersonSlot::Bag,
+        holder: me,
+    };
     let held: Vec<_> = e.st.items.on(me).iter().map(|it| it.id).collect();
     for id in held {
         e.st.items.get_mut(id).unwrap().at = bag.clone();
@@ -316,7 +590,9 @@ pub(super) fn an_attached_rope_can_be_detached() {
         let af = ActFrame {
             cls: ClassId::new("detach").unwrap(),
             lemma: None,
-            roles: [(Role::Patient, RoleFill::Entity(TargetRef::Item(item)))].into_iter().collect(),
+            roles: [(Role::Patient, RoleFill::Entity(TargetRef::Item(item)))]
+                .into_iter()
+                .collect(),
             unbound: Vec::new(),
             source: we_contracts::scales::FrameSource::Free,
         };
@@ -328,17 +604,38 @@ pub(super) fn an_attached_rope_can_be_detached() {
         let rope = put(&mut e, ItemKind::Rope, "rope", 0.5, bag.clone(), Some(me));
         let h = e.sessions.get_mut(&c).unwrap().handle(HKey::Item(rope));
         let detach = frame("detach", &[(Role::Patient, EntityRef::Thing(Handle(h)))]);
-        assert_eq!(ruling(&mut e, rope).reason, Some(RefuseReason::ThingUnfit), "a loose rope");
+        assert_eq!(
+            ruling(&mut e, rope).reason,
+            Some(RefuseReason::ThingUnfit),
+            "a loose rope"
+        );
         assert!(!e.act_through(c, who, &detach).done, "a loose rope");
-        let to = |key: &str| Effect::EntityState { entity: TargetRef::Item(rope), from: None, to: StateKey::new(key).unwrap() };
+        let to = |key: &str| Effect::EntityState {
+            entity: TargetRef::Item(rope),
+            from: None,
+            to: StateKey::new(key).unwrap(),
+        };
         let now = e.st.now;
         e.apply_act_contract(&[to("attached"), to("cut")], now, "t.contract");
         assert!(e.st.attached.contains(&rope), "gaps {:?}", e.st.gaps);
-        assert!(ruling(&mut e, rope).ok, "an attached rope: gaps {:?}", e.st.gaps);
+        assert!(
+            ruling(&mut e, rope).ok,
+            "an attached rope: gaps {:?}",
+            e.st.gaps
+        );
         if e.act_through(c, who, &detach).done {
             assert!(!e.st.attached.contains(&rope), "gaps {:?}", e.st.gaps);
-            assert_eq!(e.st.entity_states.get(&TargetRef::Item(rope)).map(|k| k.as_str()), Some("cut"));
-            assert_eq!(ruling(&mut e, rope).reason, Some(RefuseReason::ThingUnfit), "loose again");
+            assert_eq!(
+                e.st.entity_states
+                    .get(&TargetRef::Item(rope))
+                    .map(|k| k.as_str()),
+                Some("cut")
+            );
+            assert_eq!(
+                ruling(&mut e, rope).reason,
+                Some(RefuseReason::ThingUnfit),
+                "loose again"
+            );
             return;
         }
     }
@@ -354,18 +651,31 @@ pub(super) fn mixing_held_flour_in_a_pot_makes_a_mixture_item_with_mass() {
     let (mut e, c, who, _, _, _) = bread_and_knife(72);
     let me = ActorId::Person(who);
     // Empty the hands (bread and knife) for the flour and the pot.
-    let in_hand: Vec<_> = e
-        .st
-        .items
-        .on(me)
-        .iter()
-        .filter(|it| matches!(it.at, ItemAt::Person { slot: PersonSlot::Hand, .. }))
-        .map(|it| it.id)
-        .collect();
+    let in_hand: Vec<_> =
+        e.st.items
+            .on(me)
+            .iter()
+            .filter(|it| {
+                matches!(
+                    it.at,
+                    ItemAt::Person {
+                        slot: PersonSlot::Hand,
+                        ..
+                    }
+                )
+            })
+            .map(|it| it.id)
+            .collect();
     for id in in_hand {
-        e.st.items.get_mut(id).unwrap().at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+        e.st.items.get_mut(id).unwrap().at = ItemAt::Person {
+            slot: PersonSlot::Bag,
+            holder: me,
+        };
     }
-    let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+    let hand = ItemAt::Person {
+        slot: PersonSlot::Hand,
+        holder: me,
+    };
     let flour = put(&mut e, ItemKind::Food, "flour", 0.4, hand.clone(), Some(me));
     let pot = put(&mut e, ItemKind::Misc, "pot", 1.2, hand, Some(me));
     let s = e.sessions.get_mut(&c).unwrap();
@@ -373,42 +683,65 @@ pub(super) fn mixing_held_flour_in_a_pot_makes_a_mixture_item_with_mass() {
     let mix = frame(
         "mix",
         &[
-            (Role::Material, EntityRef::Thing(we_contracts::control::Handle(hf))),
-            (Role::Destination, EntityRef::Thing(we_contracts::control::Handle(hp))),
+            (
+                Role::Material,
+                EntityRef::Thing(we_contracts::control::Handle(hf)),
+            ),
+            (
+                Role::Destination,
+                EntityRef::Thing(we_contracts::control::Handle(hp)),
+            ),
         ],
     );
     let r = e.act_through(c, who, &mix);
     assert!(r.done, "mix flour in the pot: gaps {:?}", e.st.gaps);
-    let made: Vec<f64> = e
-        .st
-        .items
-        .iter()
-        .filter(|it| it.spec.as_str() == "mixture")
-        .map(|it| it.mass_kg)
-        .collect();
+    let made: Vec<f64> =
+        e.st.items
+            .iter()
+            .filter(|it| it.spec.as_str() == "mixture")
+            .map(|it| it.mass_kg)
+            .collect();
     assert_eq!(made.len(), 1, "one mixture made: gaps {:?}", e.st.gaps);
     assert!(made[0] > 0.0, "mixture mass {made:?}");
 }
 
 /// The land store of the world (decoded from `ActsStore.family_state`), None while empty.
-pub(super) fn land_of(e: &Engine<we_core::record::MemStore>) -> Option<we_acts_material::land::LandStore> {
+pub(super) fn land_of(
+    e: &Engine<we_core::record::MemStore>,
+) -> Option<we_acts_material::land::LandStore> {
     let id = FamilyId::new(we_acts_material::common::LAND).unwrap();
-    e.st.acts.family_state.get(&id).map(|v| serde_json::from_value(v.get().clone()).unwrap())
+    e.st.acts
+        .family_state
+        .get(&id)
+        .map(|v| serde_json::from_value(v.get().clone()).unwrap())
 }
 
 /// A world whose head person stands on the field of his site with only a spade in hand, his
 /// controller, the person and the field.
-pub(super) fn on_field(seed: u64) -> (Engine<we_core::record::MemStore>, ControllerId, PersonId, PlaceId) {
+pub(super) fn on_field(
+    seed: u64,
+) -> (
+    Engine<we_core::record::MemStore>,
+    ControllerId,
+    PersonId,
+    PlaceId,
+) {
     use we_contracts::items::ItemAt;
     use we_contracts::scales::{ItemKind, PersonSlot};
     let (mut e, c, who, _, _, _) = bread_and_knife(seed);
     let me = ActorId::Person(who);
     for it in e.st.items.on(me).iter().map(|it| it.id).collect::<Vec<_>>() {
         if let Some(it) = e.st.items.get_mut(it) {
-            it.at = ItemAt::Person { slot: PersonSlot::Bag, holder: me };
+            it.at = ItemAt::Person {
+                slot: PersonSlot::Bag,
+                holder: me,
+            };
         }
     }
-    let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: me };
+    let hand = ItemAt::Person {
+        slot: PersonSlot::Hand,
+        holder: me,
+    };
     put(&mut e, ItemKind::Tool, "spade", 2.0, hand, Some(me));
     let site = e.st.people.get(who).unwrap().core.site;
     let field = e.graphs[&site].keys["field"];
@@ -434,8 +767,16 @@ pub(super) fn a_second_plow_step_goes_on_with_the_spade_in_the_hand() {
     use we_contracts::scales::PersonSlot;
     let (mut e, c, who, field) = on_field(81);
     let plot = TargetRef::Place(field);
-    let hand = ItemAt::Person { slot: PersonSlot::Hand, holder: ActorId::Person(who) };
-    let spade = e.st.items.iter().find(|it| it.spec.as_str() == "spade" && it.at == hand).unwrap().id;
+    let hand = ItemAt::Person {
+        slot: PersonSlot::Hand,
+        holder: ActorId::Person(who),
+    };
+    let spade =
+        e.st.items
+            .iter()
+            .find(|it| it.spec.as_str() == "spade" && it.at == hand)
+            .unwrap()
+            .id;
     let done = (0..20).any(|_| e.act_through(c, who, &frame("land.plow", &[])).done);
     assert!(done, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
     let first = land_of(&e).unwrap().plots[&plot].tilled;
@@ -443,7 +784,12 @@ pub(super) fn a_second_plow_step_goes_on_with_the_spade_in_the_hand() {
     assert_eq!(e.st.items.get(spade).unwrap().at, hand);
     // The work goes on with the roll it began with, so this step cannot fail.
     let degree = e.st.acts.log.last().unwrap().degree;
-    assert!(e.act_through(c, who, &frame("land.plow", &[])).done, "log {:?}, gaps {:?}", e.st.acts.log.last(), e.st.gaps);
+    assert!(
+        e.act_through(c, who, &frame("land.plow", &[])).done,
+        "log {:?}, gaps {:?}",
+        e.st.acts.log.last(),
+        e.st.gaps
+    );
     assert_eq!(e.st.acts.log.last().unwrap().degree, degree);
     assert!(land_of(&e).unwrap().plots[&plot].tilled > first);
     assert_eq!(e.st.items.get(spade).unwrap().at, hand);

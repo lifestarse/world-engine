@@ -741,6 +741,10 @@ impl World {
         touched: &BTreeSet<String>,
         how: impl FnOnce(&mut World) -> Result<()>,
     ) -> Result<()> {
+        // Where nothing is bound yet there is nobody to bring, so there is nothing to learn.
+        if self.binding.islands.is_empty() {
+            return Ok(());
+        }
         let change = self.trial(|w| {
             how(w)?;
             w.change(touched)

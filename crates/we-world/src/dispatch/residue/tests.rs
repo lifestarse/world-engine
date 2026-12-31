@@ -3,8 +3,8 @@
 use super::*;
 use crate::config::EngineConfig;
 use we_acts_material::body_care;
-use we_acts_material::common::NoDice;
-use we_acts_material::food::{FoodActor, FoodFacts, FoodFrame, FoodThing, Where};
+use we_acts_material::common::{NoDice, Piece};
+use we_acts_material::food::{self, FoodActor, FoodFacts, FoodFrame, FoodThing, Foodstuff, Where};
 use we_contracts::genesis::GenesisSpec;
 use we_contracts::items::ItemAt;
 use we_contracts::scales::{PersonSlot, Role};
@@ -14,13 +14,14 @@ use we_core::record::MemStore;
 fn bare(seed: u64) -> (Engine<MemStore>, PersonId) {
     let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
     spec.persons = 3;
-    let e = Engine::genesis(
+    let mut e = Engine::genesis(
         WorldSeed(seed),
         &spec,
         EngineConfig::bare(),
         MemStore::new(),
     )
     .unwrap();
+    crate::dispatch::tests::tell_laws(&mut e);
     let who = e.info().head.unwrap();
     (e, who)
 }
@@ -32,7 +33,7 @@ fn loaf(e: &mut Engine<MemStore>, who: PersonId) -> ItemId {
         slot: PersonSlot::Hand,
         holder: me,
     };
-    e.st.items.create(
+    let id = e.st.items.create(
         &mut e.st.ids,
         ItemKind::Food,
         SpecKey::new("bread").unwrap(),
@@ -40,7 +41,33 @@ fn loaf(e: &mut Engine<MemStore>, who: PersonId) -> ItemId {
         ItemSize::Small,
         at,
         Some(me),
-    )
+    );
+    crate::dispatch::tests::with_matter(e, id);
+    id
+}
+
+/// A food of the world as the food engine reads it.
+fn food_now(e: &Engine<MemStore>, id: ItemId) -> Foodstuff {
+    e.food_of(e.st.items.get(id).unwrap()).unwrap()
+}
+
+/// The same loaf, burnt.
+fn burnt(e: &Engine<MemStore>, id: ItemId) -> Foodstuff {
+    let mut fs = food_now(e, id);
+    fs.lump.marks.insert("burnt".into());
+    fs
+}
+
+/// A row of notes on a thing.
+fn mark(id: ItemId, add: &[&str], remove: &[&str]) -> MatEffect {
+    let words = |v: &[&str]| v.iter().map(|m| m.to_string()).collect();
+    MatEffect::Matter {
+        thing: TargetRef::Item(id),
+        op: MatterOp::Mark {
+            add: words(add),
+            remove: words(remove),
+        },
+    }
 }
 
 /// Routes the family effects of one act of `who` and applies the rows, as `settle_act` does.
@@ -99,11 +126,12 @@ fn gaps(e: &Engine<MemStore>) -> Vec<String> {
 fn the_moods_of_the_food_engine_reach_the_mind() {
     let (mut e, who) = bare(94);
     let me = ActorId::Person(who);
-    let bread = TargetRef::Item(loaf(&mut e, who));
+    let of = loaf(&mut e, who);
+    let bread = TargetRef::Item(of);
     let mut facts = FoodFacts::new(FoodActor::human(me));
     facts.things.push(FoodThing::food(
         bread.clone(),
-        food::new_state("bread", &[FoodLabel::Burnt], 0.0),
+        burnt(&e, of),
         Where::Hand,
         0.8,
     ));
@@ -205,7 +233,7 @@ fn put(e: &mut Engine<MemStore>, who: PersonId, kind: ItemKind, spec: &str, kg: 
         slot: PersonSlot::Bag,
         holder: me,
     };
-    e.st.items.create(
+    let id = e.st.items.create(
         &mut e.st.ids,
         kind,
         SpecKey::new(spec).unwrap(),
@@ -213,7 +241,9 @@ fn put(e: &mut Engine<MemStore>, who: PersonId, kind: ItemKind, spec: &str, kg: 
         ItemSize::Medium,
         at,
         Some(me),
-    )
+    );
+    crate::dispatch::tests::with_matter(e, id);
+    id
 }
 
 fn details(e: &Engine<MemStore>, code: &str) -> Vec<String> {
@@ -724,7 +754,7 @@ fn one_loaf_feeds_one_of_two_long_meals() {
         let mut facts = FoodFacts::new(FoodActor::human(ActorId::Person(p)));
         facts.things.push(FoodThing::food(
             id.clone(),
-            food::new_state("bread", &[FoodLabel::Burnt], 0.0),
+            burnt(&e, bread),
             Where::Hand,
             0.8,
         ));
@@ -735,7 +765,13 @@ fn one_loaf_feeds_one_of_two_long_meals() {
         .unwrap();
         let meal = food::outcome(&v, None, &facts, &NoDice).effects;
         assert!(
-            meal.iter().any(|x| matches!(x, MatEffect::Consumed { .. })),
+            meal.iter().any(|x| matches!(
+                x,
+                MatEffect::Matter {
+                    op: MatterOp::Swallow { .. },
+                    ..
+                }
+            )),
             "{meal:?}"
         );
         apply(&mut e, p, "food.eat", held(meal));
@@ -760,7 +796,7 @@ fn one_loaf_feeds_one_of_two_long_meals() {
     assert_eq!((mood(&e, who), memories(&e, who)), (mood2, known2));
     let late = late(&e);
     for want in [
-        format!("food.eat:consumed:{}", ent_key(&id)),
+        format!("food.eat:matter:{}", ent_key(&id)),
         "food.eat:need".into(),
         "food.eat:mood".into(),
     ] {
@@ -821,8 +857,7 @@ fn one_input_makes_one_of_two_long_products() {
     assert_eq!(late(&e), BTreeSet::from(want));
 }
 
-/// Every held row on a thing that is gone by its due time is reported, and leaves no food
-/// state of a thing that does not exist.
+/// Every held row on a thing that is gone by its due time is reported.
 #[test]
 fn a_held_row_on_a_thing_that_is_gone_is_a_gap() {
     let (mut e, who) = bare(100);
@@ -834,15 +869,8 @@ fn a_held_row_on_a_thing_that_is_gone_is_a_gap() {
         value: 0.5,
     };
     let rows = [
-        (
-            "food.chill",
-            MatEffect::FoodSet {
-                thing: id.clone(),
-                state: food::new_state("bread", &[FoodLabel::Chilled], 0.0),
-            },
-        ),
+        ("food.ferment", mark(bread, &["fermented"], &["fermenting"])),
         ("food.bake", num("mass_kg")),
-        ("food.dry", num("dry")),
         (
             "food.eat",
             MatEffect::Consumed {
@@ -855,13 +883,12 @@ fn a_held_row_on_a_thing_that_is_gone_is_a_gap() {
     for (class, row) in rows {
         apply(&mut e, who, class, held(vec![row]));
     }
-    e.remove_item(bread);
+    e.st.remove_item(bread);
     e.residue_due();
     let key = ent_key(&id);
     let want = [
-        ("food.chill", "food_set"),
+        ("food.ferment", "matter"),
         ("food.bake", "num"),
-        ("food.dry", "num"),
         ("food.eat", "consumed"),
     ];
     assert_eq!(
@@ -871,29 +898,57 @@ fn a_held_row_on_a_thing_that_is_gone_is_a_gap() {
             .collect::<BTreeSet<_>>()
     );
     assert!(gaps(&e).is_empty(), "{:?}", e.st.gaps);
-    assert!(!e.acts_ext.food.contains_key(&bread));
 }
 
-/// Food whose bad part was cut off is good again: its record is whole, and its food state is the
-/// one the act left, not the spoiled one a broken record stands for.
+/// How far a food is gone stands in its matter: neither a cut nor a note makes what is spoiled good again, and cutting loses
+/// not a grain of it.
 #[test]
-fn food_that_is_good_again_is_whole() {
+fn rot_is_in_the_matter_and_no_act_takes_it_away() {
+    use we_contracts::lump::Rot;
     let (mut e, who) = bare(101);
     let bread = loaf(&mut e, who);
-    e.st.items.get_mut(bread).unwrap().state = ItemState::Broken;
-    let good = food::new_state("bread", &[], 0.5);
+    assert_eq!(food_now(&e, bread).lump.rot(), Rot::Fresh);
+    crate::dispatch::tests::grow_germs(&mut e, bread, 1e-4);
+    let was = food_now(&e, bread).lump;
+    assert_eq!(was.rot(), Rot::Spoiled);
+    let known: BTreeSet<ItemId> = e.st.items.iter().map(|it| it.id).collect();
+    let slice = Piece {
+        spec: "bread".into(),
+        share: 0.3,
+        kinds: BTreeMap::new(),
+        marks: Vec::new(),
+        at: None,
+        owner: None,
+    };
+    let cut = MatEffect::Matter {
+        thing: TargetRef::Item(bread),
+        op: MatterOp::Cut {
+            pieces: vec![slice],
+            left: None,
+        },
+    };
     apply(
         &mut e,
         who,
         "food.cut",
-        vec![MatEffect::FoodSet {
-            thing: TargetRef::Item(bread),
-            state: good,
-        }],
+        vec![cut, mark(bread, &["sliced"], &[])],
     );
-    let it = e.st.items.get(bread).unwrap();
-    assert_eq!(it.state, ItemState::Whole);
-    assert_eq!(e.food_of(it).map(|s| s.spoil), Some(0.5));
+    assert!(gaps(&e).is_empty(), "{:?}", e.st.gaps);
+    let new: Vec<ItemId> =
+        e.st.items
+            .iter()
+            .map(|it| it.id)
+            .filter(|id| !known.contains(id))
+            .collect();
+    let [slice] = new[..] else {
+        panic!("one slice: {new:?}")
+    };
+    let (rest, slice) = (food_now(&e, bread).lump, food_now(&e, slice).lump);
+    assert!(rest.has("sliced"));
+    assert_eq!((rest.rot(), slice.rot()), (Rot::Spoiled, Rot::Spoiled));
+    for (kind, kg) in &was.stuff {
+        assert_eq!(rest.stuff[kind] + slice.stuff[kind], *kg, "{kind}");
+    }
 }
 
 /// A tool in the hand of `who`.
@@ -1083,7 +1138,7 @@ fn the_mark_of_a_long_whetting_lands_at_its_end() {
         "{:?}",
         e.st.gaps
     );
-    e.remove_item(lost);
+    e.st.remove_item(lost);
     e.residue_due();
     assert_eq!(open_state(&e, knife), Some(SHARPENED));
     assert_eq!(open_state(&e, lost), None);
@@ -1117,7 +1172,7 @@ fn meat(e: &mut Engine<MemStore>, who: PersonId) -> ItemId {
         slot: PersonSlot::Hand,
         holder: me,
     };
-    e.st.items.create(
+    let id = e.st.items.create(
         &mut e.st.ids,
         ItemKind::Food,
         SpecKey::new("meat").unwrap(),
@@ -1125,41 +1180,9 @@ fn meat(e: &mut Engine<MemStore>, who: PersonId) -> ItemId {
         ItemSize::Small,
         at,
         Some(me),
-    )
-}
-
-fn food_now(e: &Engine<MemStore>, id: ItemId) -> FoodState {
-    e.food_of(e.st.items.get(id).unwrap()).unwrap()
-}
-
-/// `who` puts the food in the cold: the rows are the food engine's own, and the chilled state
-/// waits for the passive time.
-fn chill(e: &mut Engine<MemStore>, who: PersonId, id: ItemId) {
-    let mut facts = FoodFacts::new(FoodActor::human(ActorId::Person(who)));
-    facts.place.cold = true;
-    facts.things.push(FoodThing::food(
-        TargetRef::Item(id),
-        food_now(e, id),
-        Where::Hand,
-        0.5,
-    ));
-    let v = food::judge(
-        &FoodFrame::new("chill").with(Role::Patient, TargetRef::Item(id)),
-        &facts,
-    )
-    .unwrap();
-    let before = food_now(e, id);
-    apply(
-        e,
-        who,
-        "food.chill",
-        food::outcome(&v, None, &facts, &NoDice).effects,
     );
-    assert_eq!(
-        (e.acts_ext.router.pending(), food_now(e, id)),
-        (1, before),
-        "the chilling waits"
-    );
+    crate::dispatch::tests::with_matter(e, id);
+    id
 }
 
 /// The passive time of every held row is over.
@@ -1169,147 +1192,67 @@ fn all_land(e: &mut Engine<MemStore>) {
         e.residue_due();
     }
     assert!(
-        e.acts_ext.planned_from.is_empty(),
+        e.acts_ext.planned_kg.is_empty() && e.acts_ext.planned_dry_kg.is_empty(),
         "{:?}",
-        e.acts_ext.planned_from
+        e.acts_ext
     );
     assert!(late(e).is_empty() && gaps(e).is_empty(), "{:?}", e.st.gaps);
 }
 
-/// Meat put in the cold and spoiled before it was chilled stays spoiled: chilling does not
-/// make it fresh again, it is spoiled and chilled.
+/// Meat in the cold takes no row of the act (DECISIONS.md 120, `food.chill`): nothing waits for an end that could undo what
+/// somebody does to it meanwhile.
 #[test]
-fn food_spoiled_while_it_chills_stays_spoiled() {
-    let (mut e, who) = bare(103);
-    let id = meat(&mut e, who);
-    chill(&mut e, who, id);
-    let now = e.st.now;
-    assert!(
-        e.apply_one(
-            Effect::ItemState {
-                item: id,
-                from: None,
-                to: ItemState::Broken
-            },
-            now
-        ),
-        "{:?}",
-        e.st.gaps
-    );
-    // It goes on ageing up to the end of the chilling.
-    e.st.now = due_instant(e.acts_ext.router.next_due().unwrap());
-    let mut want = food_now(&e, id);
-    assert!(food::food_level(&want) >= SpoilLevel::Spoiled, "{want:?}");
-    all_land(&mut e);
-    want.labels.insert(FoodLabel::Chilled);
-    assert_eq!(food_now(&e, id), want);
-    assert_eq!(e.st.items.get(id).unwrap().state, ItemState::Broken);
-}
-
-/// Meat put in the cold and cooked before it was chilled is cooked and chilled, not raw again.
-#[test]
-fn food_cooked_while_it_chills_stays_cooked() {
+fn chilling_plans_nothing_for_the_food() {
     let (mut e, who) = bare(104);
     let id = meat(&mut e, who);
-    chill(&mut e, who, id);
-    let now = e.st.now;
-    let cooked = Effect::EntityState {
-        entity: TargetRef::Item(id),
-        from: None,
-        to: StateKey::new("cooked").unwrap(),
-    };
-    e.apply_act_contract(&[cooked], now, "t.contract");
-    // It goes on ageing up to the end of the chilling.
-    e.st.now = due_instant(e.acts_ext.router.next_due().unwrap());
-    let mut want = food_now(&e, id);
-    assert!(
-        want.has(FoodLabel::Cooked) && !want.has(FoodLabel::Raw),
-        "{want:?}"
-    );
+    let mut facts = FoodFacts::new(FoodActor::human(ActorId::Person(who)));
+    facts.place.cold = true;
+    facts.things.push(FoodThing::food(
+        TargetRef::Item(id),
+        food_now(&e, id),
+        Where::Hand,
+        0.5,
+    ));
+    let frame = FoodFrame::new("chill").with(Role::Patient, TargetRef::Item(id));
+    let v = food::judge(&frame, &facts).unwrap();
+    let before = food_now(&e, id);
+    let rows = food::outcome(&v, None, &facts, &NoDice).effects;
+    apply(&mut e, who, "food.chill", rows);
     all_land(&mut e);
-    want.labels.insert(FoodLabel::Chilled);
-    assert_eq!(food_now(&e, id), want);
+    assert_eq!(food_now(&e, id), before);
 }
 
-/// An act that sets a food state at once and another later (fermenting, then fermented) plans the
-/// second on the first: its label goes away again, and the cut made in between stays.
+/// An act that notes something at once and something else later (fermenting, then fermented) takes the first note away again,
+/// and the cut somebody made in between stays.
 #[test]
-fn a_later_food_state_of_an_act_follows_its_first() {
+fn a_later_note_of_an_act_follows_its_first() {
     for long in [false, true] {
         let (mut e, who) = bare(105);
         let id = meat(&mut e, who);
-        let raw = food_now(&e, id);
-        // The meat grows older all the while; what the act set is the rest.
-        let set_by_act = |s: &FoodState| (s.labels.clone(), s.ferm, s.cook, s.dry);
-        let set = |state: &FoodState| MatEffect::FoodSet {
-            thing: TargetRef::Item(id),
-            state: state.clone(),
-        };
-        let mut first = raw.clone();
-        first.labels.insert(FoodLabel::Fermenting);
-        let mut last = raw.clone();
-        last.labels.insert(FoodLabel::Fermented);
-        last.ferm = 1.0;
+        let marks = |e: &Engine<MemStore>| food_now(e, id).lump.marks;
+        let words = |v: &[&str]| -> BTreeSet<String> { v.iter().map(|m| m.to_string()).collect() };
         let after = |left_s: f64, then: Vec<MatEffect>| MatEffect::Process {
             left_s,
             attend: false,
             then,
         };
-        let mut rows = vec![set(&first), after(600.0, vec![set(&last)])];
+        let last = mark(id, &["fermented"], &["fermenting"]);
+        let mut rows = vec![mark(id, &["fermenting"], &[]), after(600.0, vec![last])];
         if long {
             // The work itself took time too: both rows are held, one inside the other.
             rows = vec![after(60.0, rows)];
         }
         apply(&mut e, who, "food.ferment", rows);
         if long {
-            assert_eq!(food_now(&e, id), raw);
+            assert_eq!(marks(&e), words(&[]));
             e.st.now = due_instant(e.acts_ext.router.next_due().unwrap());
             e.residue_due();
         }
-        assert_eq!(
-            set_by_act(&food_now(&e, id)),
-            set_by_act(&first),
-            "long {long}"
-        );
-        let mut cut = first.clone();
-        cut.labels.insert(FoodLabel::Sliced);
-        assert!(e.set_food_state(id, cut));
+        assert_eq!(marks(&e), words(&["fermenting"]), "long {long}");
+        apply(&mut e, who, "food.cut", vec![mark(id, &["sliced"], &[])]);
         all_land(&mut e);
-        last.labels.insert(FoodLabel::Sliced);
-        assert_eq!(
-            set_by_act(&food_now(&e, id)),
-            set_by_act(&last),
-            "long {long}"
-        );
+        assert_eq!(marks(&e), words(&["fermented", "sliced"]), "long {long}");
     }
-}
-
-/// Two part cookings planned on the same raw food add up to cooked food; spoilage only grows, and
-/// a share an act does not change is the one of now.
-#[test]
-fn a_food_change_is_rebased_on_the_food_of_now() {
-    let raw = food::new_state("meat", &[], 0.0);
-    let half = food::cook_apply(&raw, food::CookMethod::Roast, 0.6).state;
-    let done = rebased(&half, &raw, &half);
-    assert!(
-        done.has(FoodLabel::Cooked) && !done.has(FoodLabel::Under) && !done.has(FoodLabel::Raw),
-        "{done:?}"
-    );
-    assert!((done.cook - 1.2).abs() < 1e-9);
-    assert_eq!(
-        rebased(&raw, &raw, &half),
-        half,
-        "nothing happened in between"
-    );
-
-    let mut now = raw.clone();
-    (now.spoil, now.dry, now.ferm) = (0.7, 0.4, 0.3);
-    let mut dried = raw.clone();
-    (dried.spoil, dried.dry) = (0.2, 1.0);
-    let s = rebased(&now, &raw, &dried);
-    assert!((s.spoil - 0.9).abs() < 1e-9);
-    assert_eq!((s.dry, s.ferm), (1.0, 0.3));
-    assert_eq!(rebased(&now, &dried, &raw), now, "nothing is taken back");
 }
 
 /// A staged act its family engine cannot resolve is a gap with the reason, once.
@@ -1397,6 +1340,15 @@ fn a_long_meal_in_a_scene_uses_up_the_scenes_loaf() {
         }
         let bread = loaf(&mut e, who);
         e.st.items.get_mut(bread).unwrap().mass_kg = kg;
+        crate::dispatch::tests::with_matter(&mut e, bread);
+        let dry0 =
+            e.st.items
+                .get(bread)
+                .unwrap()
+                .lump
+                .as_ref()
+                .unwrap()
+                .dry_kg();
         // Room for the whole portion, 0.8 kg x 2650 kcal = 2120 kcal: an empty store holds a day of basal need, so he
         // also owes 1000 kcal.
         e.st.people
@@ -1423,10 +1375,10 @@ fn a_long_meal_in_a_scene_uses_up_the_scenes_loaf() {
             kind: SceneKind::Daily,
             place,
             start: e.st.now,
-            step: Span::seconds(20),
+            step: Span::minutes(1),
             cast: vec![role(who), role(other)],
             ends: vec![],
-            max_moments: 20,
+            max_moments: 90,
             beats: vec![],
         };
         let scene = e.open_scene(spec).unwrap();
@@ -1471,13 +1423,37 @@ fn a_long_meal_in_a_scene_uses_up_the_scenes_loaf() {
         };
         assert_eq!(hand(&e), (Some(kg), true, 1), "still eating");
 
-        e.st.now = due_instant(e.acts_ext.router.next_due().unwrap());
-        e.residue_due();
-        assert_eq!(e.acts_ext.router.pending(), 0);
+        // The meal ends with the work of eating, moment by moment, not at a minute known before.
+        for _ in 0..80 {
+            if e.acts_ext.router.pending() == 0 {
+                break;
+            }
+            e.run_until_decision(Span::minutes(5)).unwrap();
+            e.submit(c_other, Intent::wait()).unwrap();
+            e.submit(
+                c,
+                Intent {
+                    choice: Choice::Continue,
+                    ..Intent::wait()
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(e.acts_ext.router.pending(), 0, "{:?}", e.st.acts.log.last());
         let record = e.st.items.get(bread).map(|it| it.mass_kg);
         assert_eq!(record.is_some(), left.is_some(), "gaps {:?}", e.st.gaps);
         if let (Some(is), Some(want)) = (record, left) {
-            assert!((is - want).abs() < 1e-9, "left {is}");
+            // While he ate the loaf gave off some of its water to the air; of its dry matter the eaten part is gone.
+            let dry =
+                e.st.items
+                    .get(bread)
+                    .unwrap()
+                    .lump
+                    .as_ref()
+                    .unwrap()
+                    .dry_kg();
+            assert!((dry - dry0 * want / kg).abs() < 1e-3, "dry {dry} of {dry0}");
+            assert!(is <= want + 1e-9 && is > want - 5e-3, "left {is}");
         }
         let holds = left.is_some();
         assert_eq!(
@@ -1488,10 +1464,10 @@ fn a_long_meal_in_a_scene_uses_up_the_scenes_loaf() {
     }
 }
 
-/// One state per thing: food that spoils loses the open state an act left on it ("cut"), so
-/// the act rules see it broken; food eaten whole takes its open state with it.
+/// One state per thing: a note on its matter leaves the open state of an act on it ("cut"), a thing that breaks loses that state, so
+/// the act rules see it broken, and food eaten whole takes it with it.
 #[test]
-fn spoiled_or_eaten_food_leaves_no_open_state() {
+fn broken_or_eaten_food_leaves_no_open_state() {
     let (mut e, who) = bare(95);
     let bread = loaf(&mut e, who);
     let id = TargetRef::Item(bread);
@@ -1512,28 +1488,14 @@ fn spoiled_or_eaten_food_leaves_no_open_state() {
         to: cut.clone(),
     };
     assert!(e.apply_one(cut_it.clone(), now), "{:?}", e.st.gaps);
-    // Food still good keeps it.
-    let fresh = food::new_state("bread", &[FoodLabel::Sliced], 0.0);
-    apply(
-        &mut e,
-        who,
-        "food.cut",
-        vec![MatEffect::FoodSet {
-            thing: id.clone(),
-            state: fresh,
-        }],
-    );
+    apply(&mut e, who, "food.cut", vec![mark(bread, &["sliced"], &[])]);
     assert_eq!(seen(&mut e).as_deref(), Some("cut"));
-    let rotten = food::new_state("bread", &[], super::super::typed::spoiled_from());
-    apply(
-        &mut e,
-        who,
-        "food.cut",
-        vec![MatEffect::FoodSet {
-            thing: id.clone(),
-            state: rotten,
-        }],
-    );
+    let broken = Effect::ItemState {
+        item: bread,
+        from: None,
+        to: ItemState::Broken,
+    };
+    assert!(e.apply_one(broken, now), "{:?}", e.st.gaps);
     assert_eq!(e.st.entity_states.get(&id), None);
     assert_eq!(seen(&mut e).as_deref(), Some("broken"));
 
@@ -1543,15 +1505,13 @@ fn spoiled_or_eaten_food_leaves_no_open_state() {
         &mut e,
         who,
         "food.eat",
-        vec![MatEffect::Consumed {
+        vec![MatEffect::Matter {
             thing: id.clone(),
-            kg: None,
-            count: None,
+            op: MatterOp::Swallow { kg: 0.8 },
         }],
     );
     assert!(e.st.items.get(bread).is_none());
     assert_eq!(e.st.entity_states.get(&id), None);
-    assert!(!e.acts_ext.food.contains_key(&bread));
     assert!(gaps(&e).is_empty(), "{:?}", e.st.gaps);
 }
 

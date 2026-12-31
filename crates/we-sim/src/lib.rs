@@ -71,6 +71,7 @@ pub mod lights;
 pub mod marks;
 pub mod oracles;
 pub mod origin;
+pub mod people;
 pub mod polity;
 pub mod ports;
 pub mod prices;

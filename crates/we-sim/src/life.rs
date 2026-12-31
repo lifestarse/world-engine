@@ -590,7 +590,7 @@ fn settle_due(
 ) -> Vec<SimEvent> {
     let due: Vec<(PersonId, String, Instant)> = st
         .people
-        .iter()
+        .living()
         .filter(|(_, p)| p.core.alive && p.core.dies <= at && here(p.core.site) && !p.on_road())
         .map(|(id, p)| (id, cause_of_span(st, or, id), p.core.dies))
         .collect();
@@ -614,9 +614,11 @@ pub fn apply_deaths_at(
 ) -> Vec<(Instant, SimEvent)> {
     let mut rows = rows.to_vec();
     rows.sort_by(|a, b| a.2.cmp(&b.2).then(a.0.cmp(&b.0)));
+    let was = st.worked;
     let mut out = Vec::new();
     for same in rows.chunk_by(|a, b| a.2 == b.2) {
         let at = same[0].2;
+        st.worked = Some(at);
         let mut dead: Vec<(PersonId, &String)> = Vec::new();
         for (who, cause, _) in same {
             if let Some(p) = st.people.get_mut(*who).filter(|p| p.core.alive) {
@@ -654,9 +656,11 @@ pub fn apply_deaths_at(
         for (who, _) in &dead {
             crate::remains::lay_down(st, *who, at, &mut laid);
             crate::burial::due(st, *who, at);
+            st.people.bury(*who);
         }
         out.extend(laid.into_iter().map(|e| (at, e)));
     }
+    st.worked = was;
     out
 }
 
@@ -928,10 +932,16 @@ mod tests {
         for pid in [here, there] {
             st.people.get_mut(pid).expect("p").core.dies = died;
         }
+        // What took them is drawn from the table of their ages.
+        let causes = [here, there].map(|p| (p, cause_of_span(&st, &or, p)));
+        assert!((causes.iter()).all(|(_, c)| [CHILDHOOD_ILLNESS, ILLNESS, OLD_AGE].contains(&c.as_str())));
         let row = |who: PersonId| SimEvent::PersonDied {
             who,
             at: died,
-            cause: "lifespan".to_string(),
+            cause: (causes.iter())
+                .find(|c| c.0 == who)
+                .map(|c| c.1.clone())
+                .expect("one of the two"),
         };
         let deaths = |rows: Vec<SimEvent>| {
             rows.into_iter()

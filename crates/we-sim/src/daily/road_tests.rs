@@ -113,17 +113,25 @@ fn the_road_costs_food_money_and_effort() {
         let (mut st, ids) = near(&mut or);
         let me = ids[2];
         let p = st.people.get_mut(me).expect("me");
-        p.econ.stock = Default::default();
+        (p.econ.stock, p.econ.larder) = Default::default();
         p.econ.dues = Vec::new();
+        for site in [site_a(), site_b()] {
+            let stall = we_contracts::effect::FoodAt::Market(site);
+            crate::larder::stock(&mut st, stall, &[("groceries", 30.0)]);
+        }
         let arrive = leave(&mut st, me, WAY_MIN, walk_ms);
         // The journey alone, so that the books show nobody else.
-        let before = st.accounts.balance(Party::World).0;
+        let tills = |st: &WorldState| -> i64 {
+            let of = |s| st.accounts.balance(crate::prices::till(st, s)).0;
+            [site_a(), site_b()].map(of).iter().sum()
+        };
+        let before = tills(&st);
         road::settle(&mut st, &or, arrive);
         let p = st.people.get(me).expect("me");
         assert!(p.core.alive && !p.on_road());
         let spent = 1_000_000 - p.econ.wallet.cash.0;
         assert_eq!(
-            st.accounts.balance(Party::World).0 - before,
+            tills(&st) - before,
             spent,
             "the money went to the shops"
         );
@@ -149,8 +157,12 @@ fn a_penniless_traveller_starves() {
         let (mut st, ids) = near(&mut or);
         let me = ids[2];
         let p = st.people.get_mut(me).expect("me");
-        (p.econ.wallet.cash, p.econ.stock, p.econ.dues) =
-            (Money(cash), Default::default(), Vec::new());
+        (p.econ.stock, p.econ.larder) = Default::default();
+        (p.econ.wallet.cash, p.econ.dues) = (Money(cash), Vec::new());
+        for site in [site_a(), site_b()] {
+            let stall = we_contracts::effect::FoodAt::Market(site);
+            crate::larder::stock(&mut st, stall, &[("groceries", 300.0)]);
+        }
         let arrive = leave(&mut st, me, days * 1440, Some(1.25));
         let ev = road::settle(&mut st, &or, arrive);
         let p = st.people.get(me).expect("me");

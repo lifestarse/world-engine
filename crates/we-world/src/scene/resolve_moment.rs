@@ -1468,7 +1468,10 @@ impl<S: EventStore> Engine<S> {
             .actors
             .values()
             .any(|x| x.posture == we_contracts::scales::Posture::Swim);
-        let fight_end = if fight_over {
+        let fight_end = if run.after.is_some() {
+            // It ended the moment before, when the last foe got away; who stayed was only asked whether he goes after him.
+            Some(EndKind::Fled)
+        } else if fight_over {
             Some(match fight_reason(&run.scene, run.fight_hits) {
                 Some(r) => EndKind::of_fight(r),
                 None if able.is_empty() => EndKind::BothOut,

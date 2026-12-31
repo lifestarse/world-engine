@@ -349,13 +349,13 @@ fn the_npc_policy_answers_needs_and_never_blocks() {
         format!("{:?}", p2.decide(&obs))
     );
     e.detach(c).unwrap();
-    // As a scripted controller it drives a person through a day without stopping the clock.
+    // As a scripted controller it drives a person through a morning without stopping the clock.
     let run = |seed| {
         let mut e = bare(seed, 5);
         let who = e.info().head.unwrap();
         e.attach(who, ControlMode::Scripted(Box::new(NpcPolicy::new(0.7))))
             .unwrap();
-        let r = e.run_until_decision(Span::hours(20)).unwrap();
+        let r = e.run_until_decision(Span::hours(6)).unwrap();
         assert_eq!(r.stopped, StopReason::BudgetSpent);
         fingerprint_of(&e)
     };

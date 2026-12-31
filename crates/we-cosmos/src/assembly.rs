@@ -1161,8 +1161,21 @@ mod tests {
         panic!("no such genesis world among the seeds: {passed:?}");
     }
 
+    /// A world at the default age is found within a few hundred attempts, so as many show whether a young star could have one.
     #[test]
     fn a_star_too_young_for_plants_gives_no_world() {
+        for seed in [0, 1] {
+            let path = crate::address::first_path(WorldSeed(seed));
+            let galaxy =
+                crate::address::galaxy(WorldSeed(seed), [path[0], path[1], path[2]]).unwrap();
+            let r = crate::chain::chart_search(WorldSeed(seed), &path, galaxy.history, 0.8, 600);
+            assert!(r.is_err(), "seed {seed}: {r:?}");
+        }
+    }
+
+    /// The same through the service and with the whole search: one of the slow list.
+    #[test]
+    fn a_service_refuses_a_star_too_young_for_plants() {
         let cosmos = svc();
         let young = GenesisSpec {
             planet_preset: PlanetPreset::Random { host_age_gyr: 0.8 },

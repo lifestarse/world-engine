@@ -63,8 +63,10 @@ pub(super) fn the_seed_that_is_left_stays_in_the_hand() {
 #[test]
 pub(super) fn a_long_skip_closes_the_acts_of_the_day_it_began_on() {
     use we_contracts::scales::Role;
-    const DAYS: i64 = 40;
+    const DAYS: i64 = 3;
     let (mut e, c, who, _, bread, knife) = bread_and_knife(70);
+    // Three days are a long skip already: only its first day boundary is asked here.
+    e.cfg.skip_threshold_days = DAYS - 1;
     let day = |e: &Engine<we_core::record::MemStore>| {
         e.now()
             .minute()
@@ -217,7 +219,15 @@ pub(super) fn a_day_upkeep_without_weather_leaves_the_land_store_and_records_a_g
     let day = at.minute().0.div_euclid(we_core::time::STD_DAY_MINUTES) + 1;
     let known = e.or.weather.take();
     e.acts_day(at, day, day - 1);
-    assert_eq!(land_of(&e), Some(land.clone()), "nothing ticked");
+    let still = land_of(&e).unwrap();
+    assert_eq!(still.last_day, land.last_day, "nothing ticked");
+    // What people let fall comes to lie on the ground of the yard without any weather.
+    // Which wild kinds would grow there is told of every ground at hand; it is no growth.
+    for (at, plot) in &land.plots {
+        let mut now = still.plots[at].clone();
+        now.ground.wild.clone_from(&plot.ground.wild);
+        assert_eq!(&now, plot, "nothing ticked");
+    }
     let misses = details(&e, "world.acts.daily");
     assert!(
         misses.len() == 1 && misses[0].contains(&format!("{:?}", TargetRef::Place(field))),
@@ -334,7 +344,7 @@ pub(super) fn the_plots_of_a_site_nobody_lives_at_tick_with_the_others() {
     }
 }
 
-/// The last residents of a site die during the day. The place graph of the site is gone from midnight on, and
+/// The last residents of a site die during the day. The places of the site stay as long as the remains lie there, and
 /// the field still ticks, the same in the running world and in a reopened one.
 #[test]
 pub(super) fn a_field_whose_last_residents_died_ticks_the_same_after_a_reopen() {
@@ -357,7 +367,6 @@ pub(super) fn a_field_whose_last_residents_died_ticks_the_same_after_a_reopen() 
     );
     for e in [&mut kept, &mut reopened] {
         e.advance(we_core::time::Span::std_days(1)).unwrap();
-        assert!(e.graphs.is_empty(), "nobody lives there any more");
         assert!(details(e, "world.acts.daily").is_empty(), "{:?}", e.st.gaps);
     }
     let after = land_of(&kept).unwrap();
@@ -375,6 +384,7 @@ pub(super) fn a_field_whose_last_residents_died_ticks_the_same_after_a_reopen() 
         "the plot changed over the night"
     );
     assert_eq!(land_of(&reopened), Some(after));
+    assert_eq!(reopened.graphs, kept.graphs);
     assert_eq!(reopened.fingerprint().unwrap(), kept.fingerprint().unwrap());
 }
 
@@ -471,10 +481,12 @@ pub(super) fn registry_holds_twelve_families_in_order() {
 #[test]
 pub(super) fn a_free_act_reads_the_family_state_of_the_engine_registry() {
     use crate::control::ControlMode;
+    use crate::dispatch::tests_typed;
     use we_acts_material::body_care::{BcFacts, BcFrame};
     use we_acts_material::food::{FoodActor, FoodFacts, FoodFrame};
     use we_acts_material::Typed;
     use we_contracts::control::{Choice, Intent};
+    use we_contracts::scales::{ItemKind, PersonSlot, Role};
     use we_core::id::WorldSeed;
     // One free act of the head person of a fresh world; `typed` is staged on the engine's
     // family of the class first. Whether the act was done and whether the staging is left.
@@ -489,9 +501,21 @@ pub(super) fn a_free_act_reads_the_family_state_of_the_engine_registry() {
             we_core::record::MemStore::new(),
         )
         .unwrap();
+        // Without them no act on matter is staged, and the class table judges alone.
+        crate::dispatch::tests::tell_laws(&mut e);
         let who = e.info().head.unwrap();
         let me = ActorId::Person(who);
         let c = e.attach(who, ControlMode::External).unwrap();
+        // Nothing to eat or to cook is there.
+        let food: Vec<_> =
+            e.st.items
+                .iter()
+                .filter(|i| i.kind == ItemKind::Food)
+                .map(|i| i.id)
+                .collect();
+        for id in food {
+            e.st.remove_item(id);
+        }
         let acts = Arc::clone(&e.acts);
         let key = class.split('.').next().unwrap();
         let fam = acts
@@ -504,14 +528,15 @@ pub(super) fn a_free_act_reads_the_family_state_of_the_engine_registry() {
             fam.stage(&cls, t(me)).unwrap();
             assert!(fam.staged(&cls, me).is_some());
         }
+        let roles: Vec<_> = if key == "body_care" {
+            let (kind, slot) = (ItemKind::Misc, PersonSlot::Hand);
+            let comb = tests_typed::give(&mut e, who, kind, "comb", 0.03, slot);
+            vec![(Role::Instrument, comb)]
+        } else {
+            vec![]
+        };
         let intent = Intent {
-            choice: Choice::Free(Frame {
-                class: cls.clone(),
-                roles: Default::default(),
-                amount: None,
-                topic: None,
-                due_days: None,
-            }),
+            choice: Choice::Free(tests_typed::frame_on(&mut e, c, class, &roles)),
             ..Intent::wait()
         };
         e.submit(c, intent).unwrap();
@@ -532,7 +557,10 @@ pub(super) fn a_free_act_reads_the_family_state_of_the_engine_registry() {
         // records it as a gap.
         let held = e.acts.held_state(&e.st.acts);
         assert_eq!(held_gap(&e), !held.is_empty(), "{class}: {held:?}");
-        (done[0], fam.staged(&cls, me).is_some(), held)
+        // An act of some minutes is begun now and done later: what the families judge is whether it goes on at all.
+        let ok = e.st.acts.log.last().unwrap().ok;
+        assert!(ok || !done[0], "{class}");
+        (ok, fam.staged(&cls, me).is_some(), held)
     };
     // Cooking with nothing to cook: the food engine refuses what the table path allows.
     let nothing = |me: ActorId| Typed::Food {
@@ -552,14 +580,15 @@ pub(super) fn a_free_act_reads_the_family_state_of_the_engine_registry() {
         !run("food.cook", Some(&nothing)).0,
         "the act did not read the staging"
     );
-    // Sitting down staged: done, the outcome consumed the staging and the world drained
-    // the residue of its typed outcome (settle_act), so the adapters keep nothing.
-    let sit = |me: ActorId| Typed::BodyCare {
-        frame: BcFrame::new("sit_down"),
+    // Combing his hair staged: done, the outcome consumed the staging and the world drained
+    // the residue of its typed outcome (settle_act), so the adapters keep nothing. (Sitting down is a verb of the world
+    // and asks no family.)
+    let comb = |me: ActorId| Typed::BodyCare {
+        frame: BcFrame::new("comb_hair"),
         facts: BcFacts::new(me),
     };
     assert_eq!(
-        run("body_care.sit_down", Some(&sit)),
+        run("body_care.comb_hair", Some(&comb)),
         (true, false, vec![]),
         "the staging was not consumed"
     );

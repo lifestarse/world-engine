@@ -296,6 +296,7 @@ fn gen(seed: u64) -> StarSystem {
 #[test]
 fn generator_invariants() {
     let mut needed_retry = 0;
+    let (mut small, mut drawn_out) = (0, 0);
     for seed in 0..200u64 {
         let sys = gen(seed);
         assert_eq!(sys.stable_secular, Some(true), "seed {seed}");
@@ -310,9 +311,31 @@ fn generator_invariants() {
                 sys.hill_spacing(i)
             );
         }
+        for p in sys.planets.iter().filter(|p| p.mass_kg < 95.0 * 5.972e24) {
+            small += 1;
+            drawn_out += u32::from(p.e >= 0.3);
+        }
         for t in [-5e5, 1e5, 9e5] {
             for p in &sys.planets {
-                assert!(sys.planet_elements(&p.name, t, Detail::Fine).unwrap().e < 0.3);
+                // Giants throw each other about, so who is left of them may go on a long orbit (seen: up to 0.9) and draws a
+                // small one near it out as well; most small ones keep near a circle. What neighbours do in a million years changes little of either.
+                let e = sys.planet_elements(&p.name, t, Detail::Fine).unwrap().e;
+                assert!(e < 0.95, "seed {seed} {}: {e}", p.name);
+                assert!(
+                    e < 0.3 || (e - p.e).abs() < 0.05,
+                    "seed {seed} {}: {e} from {}",
+                    p.name,
+                    p.e
+                );
+            }
+            for w in sys.planets.windows(2) {
+                let of = |k: usize| sys.planet_elements(&w[k].name, t, Detail::Fine).unwrap();
+                let (a, b) = (of(0), of(1));
+                assert!(
+                    a.a * (1.0 + a.e) < b.a * (1.0 - b.e),
+                    "seed {seed}: {} crosses",
+                    w[0].name
+                );
             }
             let eps = sys.obliquity_rad(t).unwrap();
             assert!((0.0..=math::PI / 2.0).contains(&eps));
@@ -345,6 +368,10 @@ fn generator_invariants() {
     let sys = gen(3);
     assert!(sys.luminosity_at(5e8) > sys.luminosity_at(0.0));
     assert_eq!(sys.luminosity_at(0.0), sys.star.luminosity_lsun);
+    assert!(
+        20 * drawn_out < small,
+        "{drawn_out} of {small} small planets on long orbits"
+    );
 }
 
 #[test]

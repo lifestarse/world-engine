@@ -17,13 +17,13 @@
   "view": ["1","share of the view"]},
  "paths": ["air","rays","touch","flow","push","work","hand","mouth"],
  "kinds": {
-  "dry_wood": {"of":{"C":0.4445,"H":0.0622,"O":0.4933},"h":"-5.65e6 J kg^-1","c_p":"1500 J kg^-1 K^-1","src":"h from fuel.heating_value and the heats of CO2 and water"},
+  "dry_wood": {"of":{"C":0.4445,"H":0.0622,"O":0.4933},"h":"-5.65e6 J kg^-1","c_p":"1500 J kg^-1 K^-1","tags":["binds_water","burnable"],"src":"h from fuel.heating_value and the heats of CO2 and water"},
   "water": {"of":{"H":0.1119,"O":0.8881},"h":"-15.866e6 J kg^-1","c_p":"4181 J kg^-1 K^-1"},
   "steam": {"of":{"H":0.1119,"O":0.8881},"h":"-13.423e6 J kg^-1","c_p":"2000 J kg^-1 K^-1","gas":1,"M":"0.018015 kg mol^-1"},
   "oxygen": {"of":{"O":1},"h":"0 J kg^-1","c_p":"918 J kg^-1 K^-1","gas":1,"M":"0.031998 kg mol^-1"},
   "nitrogen": {"of":{"N":1},"h":"0 J kg^-1","c_p":"1040 J kg^-1 K^-1","gas":1,"M":"0.028014 kg mol^-1"},
   "carbon_dioxide": {"of":{"C":0.2729,"O":0.7271},"h":"-8.942e6 J kg^-1","c_p":"1100 J kg^-1 K^-1","gas":1,"M":"0.04401 kg mol^-1"}},
- "checks": [{"id":"heat of burning fits the elements","on":"kind","shares":["C","H","O","N","S"],"num":{"cC":"32.76e6 J kg^-1","cH":"141.8e6 J kg^-1"},"let":{"told":"k.h+cC*k.C+cH*k.H","fits":"fuel.heating_value(C=k.C,H=k.H,S=k.S,O=k.O,N=k.N,Ash=0)"},"when":"k.C>0.05 and fits>0*fits","needs":"abs(told-fits)<0.15*fits","says":"its h gives %(told)s J/kg when burned, its elements allow about %(fits)s"}],
+ "checks": [{"id":"heat of burning fits the elements","on":"kind","shares":["C","H","O","N","S"],"num":{"cC":"32.76e6 J kg^-1","cH":"141.8e6 J kg^-1"},"let":{"told":"k.h+cC*k.C+cH*k.H","fits":"fuel.heating_value(C=k.C,H=k.H,S=k.S,O=k.O,N=k.N,Ash=0)"},"when":"k.C>0.05 and fits>0*fits and k.N<=0.056","needs":"abs(told-fits)<0.15*fits","says":"its h gives %(told)s J/kg when burned, its elements allow about %(fits)s"}],
  "reactions": [
   {"id":"wood in air","turn":{"dry_wood":-1,"oxygen":-1.185,"carbon_dioxide":1.629,"steam":0.556},"num":{"feed":0.3,"T_on":"573 K","T_flame":"1700 K"},"by":["burn","glow.spreads","glow.dies"]},
   {"id":"boiling water","turn":{"water":-1,"steam":1},"num":{"T_b":"373.15 K","p_b":"101325 Pa","M":"0.018015 kg mol^-1","film":"500 W m^-2 K^-1"},"by":["boil"]}],

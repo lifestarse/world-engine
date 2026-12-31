@@ -21,8 +21,7 @@ use we_sim::SimEvent;
 fn two(kind: SceneKind) -> (Engine<MemStore>, SceneSpec, PersonId, PersonId) {
     let mut s: GenesisSpec = serde_json::from_str("{}").unwrap();
     s.persons = 4;
-    let mut e =
-        Engine::genesis(WorldSeed(7), &s, EngineConfig::bare(), MemStore::new()).unwrap();
+    let mut e = Engine::genesis(WorldSeed(7), &s, EngineConfig::bare(), MemStore::new()).unwrap();
     let p: Vec<PersonId> =
         e.st.people
             .iter()
@@ -118,9 +117,17 @@ fn cause_gaps(e: &Engine<MemStore>) -> usize {
 /// Each of them is driven by a controller who waits this moment, so nobody strikes.
 /// Sets next pending decision without re-attaching a controller (safe to call every moment).
 fn set_next(e: &mut Engine<MemStore>, p: PersonId, kind: MenuKind) {
-    let existing = e.sessions.iter().find(|(_, s)| s.person == p).map(|(id, _)| *id);
+    let existing = e
+        .sessions
+        .iter()
+        .find(|(_, s)| s.person == p)
+        .map(|(id, _)| *id);
     let cid = existing.unwrap_or_else(|| e.attach(p, ControlMode::External).unwrap());
-    e.sessions.get_mut(&cid).unwrap().pending = Some(Pending { kind, say: None, to: None });
+    e.sessions.get_mut(&cid).unwrap().pending = Some(Pending {
+        kind,
+        say: None,
+        to: None,
+    });
 }
 
 fn set_wait_all(e: &mut Engine<MemStore>, who: &[PersonId]) {
@@ -129,8 +136,26 @@ fn set_wait_all(e: &mut Engine<MemStore>, who: &[PersonId]) {
     }
 }
 
+/// The foe goes for somebody again and again from where no blow reaches: a fight in which nobody goes for anybody is over
+/// (`we_fight::outcome::at_rest`), and its scene closes.
+fn threatens(e: &mut Engine<MemStore>, id: SceneId, foe: PersonId, whom: PersonId) {
+    let f = e.scenes.get_mut(&id).unwrap().scene.fight.as_mut().unwrap();
+    let near = f.arena.pos[&ActorId::Person(whom)].clone();
+    let x = f.arena.pos.get_mut(&ActorId::Person(foe)).unwrap();
+    *x = near;
+    x.x += 6.0;
+    set_fight(e, foe, "strike", whom);
+}
+
 fn set_fight(e: &mut Engine<MemStore>, who: PersonId, key: &str, target: PersonId) {
-    set_next(e, who, MenuKind::Fight { key: key.into(), target: Some(ActorId::Person(target)) });
+    set_next(
+        e,
+        who,
+        MenuKind::Fight {
+            key: key.into(),
+            target: Some(ActorId::Person(target)),
+        },
+    );
 }
 
 fn all_wait(e: &mut Engine<MemStore>, who: &[PersonId]) {
@@ -142,6 +167,12 @@ fn all_wait(e: &mut Engine<MemStore>, who: &[PersonId]) {
             to: None,
         });
     }
+}
+
+/// The body of the dead is matter that lies there (`we_sim::remains`), no body of a person any more.
+fn is_remains(e: &Engine<MemStore>, p: PersonId) -> bool {
+    let x = e.st.people.get(p).unwrap();
+    x.body.is_none() && x.ext.remains.is_some()
 }
 
 fn alive(e: &Engine<MemStore>, p: PersonId) -> bool {
@@ -157,19 +188,32 @@ fn on_the_brink(e: &mut Engine<MemStore>, id: SceneId, h: PersonId, c: PersonId)
     let mid = sc.side_m / 2.0;
     sc.actors.get_mut(&ha).unwrap().pos = Some(Xy { x: mid, y: mid });
     let x = sc.actors.get_mut(&ca).unwrap();
-    x.pos = Some(Xy { x: mid + 0.5, y: mid });
+    x.pos = Some(Xy {
+        x: mid + 0.5,
+        y: mid,
+    });
     x.unconscious = true;
     for k in ["grabbed", "prone", crate::faint::FAINTED] {
         x.sheet.conditions.insert(
             ConditionKey::new(k).unwrap(),
-            SheetCondition { level: 1, until_s: None },
+            SheetCondition {
+                level: 1,
+                until_s: None,
+            },
         );
     }
     x.sheet.body.breath_held_s = Some(we_fight::kernel::CHOKE_DEATH_S - 4.0);
     x.sheet.body.choke_out_s = Some(0.0);
     let f = sc.fight.as_mut().unwrap();
     f.status.entry(ca).or_default().insert(FightStatus::Fainted);
-    f.grabbed.insert(ha, Grab { target: ca, what: GrabWhat::Body, item: None });
+    f.grabbed.insert(
+        ha,
+        Grab {
+            target: ca,
+            what: GrabWhat::Body,
+            item: None,
+        },
+    );
 }
 
 #[test]
@@ -187,9 +231,7 @@ fn a_choke_death_is_recorded_with_its_cause() {
     });
     e.resolve_moment(id).unwrap();
     assert!(!alive(&e, c), "the held choke kills");
-    let v = &e.st.people.get(c).unwrap().body.as_ref().unwrap().vit;
-    assert!(!v.alive, "the world body dies with the fighter");
-    assert_eq!(v.death_cause, Some(we_body::types::DeathCause::Asphyxia));
+    assert!(is_remains(&e, c), "the world body dies with the fighter");
     assert_eq!(causes(&mut e, c), vec!["asphyxia".to_string()]);
     assert_eq!(cause_gaps(&e), 0);
 }
@@ -219,12 +261,7 @@ fn bleeding_out(
 
 /// One moment of the fight in which nobody does anything. Returns the codes of the fight's rows
 /// about `c`, from the same moment run on a copy of the scene.
-fn idle_moment(
-    e: &mut Engine<MemStore>,
-    id: SceneId,
-    h: PersonId,
-    c: PersonId,
-) -> Vec<String> {
+fn idle_moment(e: &mut Engine<MemStore>, id: SceneId, h: PersonId, c: PersonId) -> Vec<String> {
     all_wait(e, &[h]);
     let mut copy = e.scenes[&id].scene.clone();
     assert!(copy.fight_live());
@@ -288,8 +325,10 @@ impl we_links::Link for RefusesResolve {
 #[test]
 fn a_moment_that_fails_after_its_fight_keeps_the_records_of_its_blows() {
     let (mut e, id, a, b) = pair(SceneKind::Fight);
-    let links: Vec<Box<dyn we_links::Link>> =
-        vec![Box::new(we_links::fight::FightLink), Box::new(RefusesResolve)];
+    let links: Vec<Box<dyn we_links::Link>> = vec![
+        Box::new(we_links::fight::FightLink),
+        Box::new(RefusesResolve),
+    ];
     let reg = we_links::LinkRegistry::build(links).unwrap();
     e.set_links(Box::leak(Box::new(reg)));
     side_by_side(&mut e, id, a, b);
@@ -304,7 +343,10 @@ fn a_moment_that_fails_after_its_fight_keeps_the_records_of_its_blows() {
     let points: Vec<we_links::Point> = e.failures.iter().map(|f| f.point).collect();
     assert_eq!(points, vec![we_links::Point::Resolve]);
     assert_eq!(e.st.attacks, copy.attacks);
-    assert_eq!(gap_subjects(&e, "world.scene.attack_ledger"), Vec::<String>::new());
+    assert_eq!(
+        gap_subjects(&e, "world.scene.attack_ledger"),
+        Vec::<String>::new()
+    );
 }
 
 /// The records of two blows, `a` at `b` and `b` at `a`, struck from `distance_m`. The dice key is
@@ -323,7 +365,9 @@ fn exchange(a: PersonId, b: PersonId, distance_m: f64) -> we_checks::combat::Att
     for (by, on) in [(actor(a), actor(b)), (actor(b), actor(a))] {
         let key = RollKey::new(("strike", 1u32, by.id, on.id));
         let fist = catalog.weapon("fist").unwrap();
-        judge.attack_logged(&mut out, &by, &on, fist, &src, &key, &opts).unwrap();
+        judge
+            .attack_logged(&mut out, &by, &on, fist, &src, &key, &opts)
+            .unwrap();
     }
     out
 }
@@ -380,15 +424,22 @@ fn bandager_patient_foe(
     n: u32,
     bleed_ml_min: f64,
 ) -> (Engine<MemStore>, SceneId, PersonId, PersonId, PersonId) {
-    let (mut e, mut spec, h, c) = two(SceneKind::Fight);
-    let ha = ActorId::Person(h);
-    let foe =
+    let (mut e, mut spec, ..) = two(SceneKind::Fight);
+    // The helper is the one nearest to 30 years: the fright of a fight takes from what the hands can do, and those of an old
+    // person fall below what the care of a wound asks.
+    let mut all: Vec<(f64, PersonId)> =
         e.st.people
             .iter()
-            .find(|(p, x)| ![h, c].contains(p) && x.core.alive && x.body.is_some())
-            .map(|(p, _)| p)
-            .unwrap();
-    crate::engine::put(&mut e.st, ActorId::Person(foe), spec.place);
+            .filter(|(_, x)| x.core.alive && x.body.is_some())
+            .map(|(p, x)| ((x.core.age_years(e.st.now) - 30.0).abs(), p))
+            .collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (h, c, foe) = (all[0].1, all[1].1, all[2].1);
+    let ha = ActorId::Person(h);
+    for p in [h, c, foe] {
+        crate::engine::put(&mut e.st, ActorId::Person(p), spec.place);
+    }
+    (spec.cast[0].actor, spec.cast[1].actor) = (ha, ActorId::Person(c));
     spec.key = SceneKey::new(format!("t.aid{n}")).unwrap();
     // Helper and patient on one side; the third person makes it a fight.
     spec.cast[1].side = spec.cast[0].side;
@@ -400,7 +451,14 @@ fn bandager_patient_foe(
     let mut cut = leg_cut(bleed_ml_min, e.st.now);
     // Below severity 5, where the factor has a floor.
     cut.severity = 3;
-    e.st.people.get_mut(c).unwrap().body.as_mut().unwrap().wounds.push(cut);
+    e.st.people
+        .get_mut(c)
+        .unwrap()
+        .body
+        .as_mut()
+        .unwrap()
+        .wounds
+        .push(cut);
     let mut run = e.scenes.remove(&id).unwrap();
     let at = run.next_time();
     e.sync_fight_sheets(&mut run, at);
@@ -434,7 +492,14 @@ fn a_fight_bandage_slows_the_same_wound_in_the_body_and_in_the_fight() {
         let (mut e, id, h, c, foe) = bandager_patient_foe(n, BLEED);
         let ca = ActorId::Person(c);
         let ha = ActorId::Person(h);
-        let pos0 = e.scenes[&id].scene.fight.as_ref().unwrap().arena.pos.clone();
+        let pos0 = e.scenes[&id]
+            .scene
+            .fight
+            .as_ref()
+            .unwrap()
+            .arena
+            .pos
+            .clone();
         set_wait_all(&mut e, &[h, c, foe]);
         set_fight(&mut e, h, "bandage", c);
         let mut degree_opt = None;
@@ -455,6 +520,7 @@ fn a_fight_bandage_slows_the_same_wound_in_the_body_and_in_the_fight() {
                     }
                 }
             }
+            threatens(&mut e, id, foe, c);
             e.resolve_moment(id).unwrap();
             e.commit(false, false).unwrap();
             let aids: Vec<Degree> = e
@@ -464,7 +530,12 @@ fn a_fight_bandage_slows_the_same_wound_in_the_body_and_in_the_fight() {
                 .into_iter()
                 .filter_map(|ev| match ev {
                     SimEvent::Applied { effect, .. } => match *effect {
-                        Effect::Aid { who, wound: WoundId(1), kind: AidKind::Bandage, degree } if who == ca => Some(degree),
+                        Effect::Aid {
+                            who,
+                            wound: WoundId(1),
+                            kind: AidKind::Bandage,
+                            degree,
+                        } if who == ca => Some(degree),
                         _ => None,
                     },
                     _ => None,
@@ -484,21 +555,31 @@ fn a_fight_bandage_slows_the_same_wound_in_the_body_and_in_the_fight() {
         };
         let factor = we_body::bleeding::bandage_bleed_factor(3, degree);
         let bleed = |ws: &[Wound]| {
-            ws.iter().find(|w| w.id == WoundId(1)).map(|w| w.bleed_ml_min).unwrap()
+            ws.iter()
+                .find(|w| w.id == WoundId(1))
+                .map(|w| w.bleed_ml_min)
+                .unwrap()
         };
         let own: Vec<Wound> = body(&e, c).wounds.iter().map(Wound::from).collect();
         let synced = &e.scenes[&id].scene.fight.as_ref().unwrap().bodies[&ca].wounds;
         // The body step ages the wound; it does not change this rate.
         for (whose, ws) in [("body", &own), ("synced sheet", synced)] {
             let got = bleed(ws);
-            assert!((got - BLEED * factor).abs() < 1e-9, "scene {n}, {whose}, {degree:?}: {got}");
+            assert!(
+                (got - BLEED * factor).abs() < 1e-9,
+                "scene {n}, {whose}, {degree:?}: {got}"
+            );
         }
         assert_eq!(synced, &own, "scene {n}");
         if factor < 1.0 {
             seen.insert(degree.is_success());
         }
     }
-    assert_eq!(seen, BTreeSet::from([false, true]), "one failure and one success");
+    assert_eq!(
+        seen,
+        BTreeSet::from([false, true]),
+        "one failure and one success"
+    );
 }
 
 /// The gap of a fear save that cannot be made.

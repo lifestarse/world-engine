@@ -129,7 +129,7 @@ fn a_dwelling_keeps_the_frost_and_the_wind_out_and_opens_in_the_heat() {
         snow_mm_h: 0.0,
         fog: false,
     }));
-    let e = shelter_at(&frost, 50.0, 10.0, Span::minutes(1440), at, true).expect("env");
+    let e = shelter_at(&frost, 50.0, 10.0, Span::minutes(1440), at, HEARTH).expect("env");
     assert_eq!(e.air_c, Some(HEARTH_C));
     assert_eq!(e.wind_m_s, Some(INDOOR_WIND_M_S));
     assert!(
@@ -146,13 +146,13 @@ fn a_dwelling_keeps_the_frost_and_the_wind_out_and_opens_in_the_heat() {
         snow_mm_h: 0.0,
         fog: false,
     }));
-    let e = shelter_at(&heat, 20.0, 10.0, Span::minutes(1440), at, true).expect("env");
+    let e = shelter_at(&heat, 20.0, 10.0, Span::minutes(1440), at, HEARTH).expect("env");
     assert_eq!(e.air_c, Some(32.0));
     assert_eq!(e.wind_m_s, Some(VENT_WIND_M_S));
     assert!(e.rh.is_some_and(|rh| (rh - 0.5).abs() < 1e-9), "{:?}", e.rh);
     assert_eq!(e.heat_w_m2, BodyEnv::default().heat_w_m2, "no sun indoors");
     assert!(
-        shelter_at(&under(Unknown), 0.0, 0.0, Span::minutes(1440), at, true).is_none(),
+        shelter_at(&under(Unknown), 0.0, 0.0, Span::minutes(1440), at, HEARTH).is_none(),
         "unknown weather is a gap, not a guess"
     );
 }

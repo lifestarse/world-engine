@@ -5,6 +5,10 @@
 //! A file that is missing, cut or changed is no error: the result is reckoned as if nothing were kept. Nothing here can
 //! change a result (one that does not read back equal, say for a field its record leaves out, is not kept), and the saves
 //! know nothing of it. Until [`keep_in`] is called nothing is kept.
+//!
+//! The tests of the workspace make the same planets and histories hundreds of times, each test in a process of its own. Their runner
+//! (`scripts/kept_tests.sh`) names a directory in `WE_KEPT_TESTS` and what they were built of in `WE_KEPT_BUILD`; with both a test
+//! process keeps its results there. A test of the making itself calls [`reckon_all`].
 use crate::canon::{from_json_bytes, hash128, to_canon_bytes, Hash128};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -14,11 +18,26 @@ use std::sync::OnceLock;
 /// All files together take no more than this; the oldest go first.
 const MOST_BYTES: u64 = 512 << 20;
 
-static PLACE: OnceLock<(PathBuf, Hash128)> = OnceLock::new();
+static PLACE: OnceLock<Option<(PathBuf, Hash128)>> = OnceLock::new();
 
 /// Keep the results of this run in a directory. `program` tells this build from every other. The first call counts.
 pub fn keep_in(dir: PathBuf, program: Hash128) {
-    let _ = PLACE.set((dir, program));
+    let _ = PLACE.set(Some((dir, program)));
+}
+
+/// Nothing is kept in this process and nothing read: everything is reckoned. To be called before the first result.
+pub fn reckon_all() {
+    let _ = PLACE.set(None);
+}
+
+/// The place of a test process, as its runner said.
+fn of_tests() -> Option<(PathBuf, Hash128)> {
+    let said = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    let build = said("WE_KEPT_BUILD")?;
+    Some((
+        said("WE_KEPT_TESTS")?.into(),
+        hash128(build.as_encoded_bytes()),
+    ))
 }
 
 /// The result of `make`, a pure function of `key`, from an earlier run if one has it.
@@ -39,7 +58,7 @@ pub fn try_kept<T: Serialize + DeserializeOwned + PartialEq, E>(
     key: &impl Serialize,
     make: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E> {
-    let Some((dir, program)) = PLACE.get() else {
+    let Some((dir, program)) = PLACE.get_or_init(of_tests) else {
         return make();
     };
     in_place(dir, *program, what, key, make)
@@ -57,7 +76,13 @@ fn in_place<T: Serialize + DeserializeOwned + PartialEq, E>(
         return make();
     };
     let path = dir.join(format!("{what}-{}.json", hash128(&name).hex()));
-    if let Some(v) = std::fs::read(&path).ok().and_then(|b| opened(&b)) {
+    let read = || std::fs::read(&path).ok().and_then(|b| opened(&b));
+    if let Some(v) = read() {
+        return Ok(v);
+    }
+    // Whoever asks while another reckons it waits for him. A lock that cannot be had costs time and nothing else.
+    let _alone = alone(dir, &path);
+    if let Some(v) = read() {
         return Ok(v);
     }
     let made = make()?;
@@ -71,6 +96,14 @@ fn in_place<T: Serialize + DeserializeOwned + PartialEq, E>(
     // A full or a locked disk costs time and nothing else.
     let _ = put(dir, &path, &body);
     Ok(read)
+}
+
+/// The lock of one result; it is let go with the file, also when the program dies.
+fn alone(dir: &Path, path: &Path) -> Option<std::fs::File> {
+    std::fs::create_dir_all(dir).ok()?;
+    let lock = std::fs::File::create(path.with_extension("lock")).ok()?;
+    lock.lock().ok()?;
+    Some(lock)
 }
 
 /// A file is the hash of the result and the result.

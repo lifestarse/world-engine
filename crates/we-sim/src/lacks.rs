@@ -377,16 +377,22 @@ fn asked(
         let level = level_g(row, people);
         let lack = (level - held_g(st, s.id, spec) as f64).max(0.0);
         let today = use_kg * people as f64 * G_PER_KG + lack / MEND_DAYS;
-        let makes = |t: &str| trades::works(t).iter().any(|w| w.makes == *spec);
+        let makes = |t: &str| trades::makers(spec).iter().any(|m| m == t);
         let buys = crate::trade::buys_kg(st, s.id, spec) * G_PER_KG;
         // Nobody can tan what has no hide.
-        let stuff = |t: &str| stuff_kg(st, s.id, t, work, DEEP) * G_PER_KG;
+        let stuffs: BTreeMap<&str, f64> = (trades::makers(spec).iter())
+            .filter(|t| out.contains_key(*t))
+            .map(|t| (t.as_str(), stuff_kg(st, s.id, t, work, DEEP) * G_PER_KG))
+            .collect();
         let price = prices
             .as_ref()
             .map_or(1.0, |(_, d)| d.price_of(spec.as_str()));
-        for (trade, a) in out.iter_mut().filter(|(t, _)| makes(t)) {
+        for (trade, stuff) in &stuffs {
+            let Some(a) = out.get_mut(*trade) else {
+                continue;
+            };
             // Of his works he does the one that pays best.
-            let more = buys.min((stuff(trade) - today).max(0.0));
+            let more = buys.min((stuff - today).max(0.0));
             if more > 0.0 {
                 a.price = a.price.max(price);
                 a.room_s += more * s_g;
@@ -394,7 +400,8 @@ fn asked(
         }
         for (trade, part) in share(&out, &makes) {
             if let Some(a) = out.get_mut(&trade) {
-                a.s += today.min(stuff(&trade)) * s_g * part;
+                let stuff = stuffs.get(trade.as_str()).copied().unwrap_or(0.0);
+                a.s += today.min(stuff) * s_g * part;
                 a.lack_s += lack * s_g * part;
                 a.level_s += level * s_g * part;
             }

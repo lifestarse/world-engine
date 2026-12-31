@@ -20,7 +20,10 @@ pub trait Ephemeris {
 
 impl Ephemeris for StarSystem {
     fn state(&self, body: &str, t_yr: f64) -> AstroResult<StateVec> {
-        Ok(StateVec { r: self.position(body, t_yr, Detail::Fine)?, v: self.velocity(body, t_yr)? })
+        Ok(StateVec {
+            r: self.position(body, t_yr, Detail::Fine)?,
+            v: self.velocity(body, t_yr)?,
+        })
     }
 }
 
@@ -70,7 +73,14 @@ fn lambert_phase(alpha: f64) -> f64 {
 
 /// Apparent place of a target seen from (observer planet, latitude, longitude) at t. The observer has to
 /// be the planet whose spin the system knows: a horizon and a sky frame need its axis and its day.
-pub fn apparent_position(sys: &StarSystem, observer: &str, lat_deg: f64, lon_deg: f64, t_yr: f64, target: &Target) -> AstroResult<Apparent> {
+pub fn apparent_position(
+    sys: &StarSystem,
+    observer: &str,
+    lat_deg: f64,
+    lon_deg: f64,
+    t_yr: f64,
+    target: &Target,
+) -> AstroResult<Apparent> {
     let lat = crate::error::in_range("lat_deg", lat_deg, -90.0, 90.0)? * DEG;
     let obs = sys.position(observer, t_yr, Detail::Fine)?;
     if sys.spin.planet != observer {
@@ -97,7 +107,11 @@ pub fn apparent_position(sys: &StarSystem, observer: &str, lat_deg: f64, lon_deg
     let ra = math::atan2(eq[1], eq[0]);
     let dec = math::asin((eq[2] / dist).clamp(-1.0, 1.0));
     let sun_dir = v3::scale(obs, -1.0);
-    let elong = if matches!(target, Target::Star) { 0.0 } else { angle(sun_dir, d) };
+    let elong = if matches!(target, Target::Star) {
+        0.0
+    } else {
+        angle(sun_dir, d)
+    };
     let lum = sys.star.luminosity_lsun.max(1e-30);
     let (magnitude, phase) = match target {
         Target::Star => (-26.74 - 2.5 * math::log10(lum / (dist * dist)), 0.0),
@@ -105,14 +119,22 @@ pub fn apparent_position(sys: &StarSystem, observer: &str, lat_deg: f64, lon_deg
             let r = v3::norm(pos);
             let alpha = angle(v3::scale(pos, -1.0), v3::scale(d, -1.0));
             let h = 5.0 * math::log10(1329.0 / (diameter_km * math::sqrt(albedo.max(1e-6))));
-            (h + 5.0 * math::log10(r * dist) - 2.5 * math::log10(lambert_phase(alpha)) - 2.5 * math::log10(lum), alpha)
+            (
+                h + 5.0 * math::log10(r * dist)
+                    - 2.5 * math::log10(lambert_phase(alpha))
+                    - 2.5 * math::log10(lum),
+                alpha,
+            )
         }
     };
     // Local sidereal angle from the rotation period (sidereal) and longitude.
     let turns = t_yr * YEAR_S / 3600.0 / sys.spin.rotation_h;
     let lst = (wrap_360(360.0 * (turns - f64::floor(turns)) + lon_deg)) * DEG;
     let ha = lst - ra;
-    let alt = math::asin((math::sin(lat) * math::sin(dec) + math::cos(lat) * math::cos(dec) * math::cos(ha)).clamp(-1.0, 1.0));
+    let alt = math::asin(
+        (math::sin(lat) * math::sin(dec) + math::cos(lat) * math::cos(dec) * math::cos(ha))
+            .clamp(-1.0, 1.0),
+    );
     Ok(Apparent {
         ra_deg: wrap_360(ra / DEG),
         dec_deg: dec / DEG,
@@ -156,9 +178,20 @@ struct Geo {
 
 fn geometry(sys: &StarSystem, planet: &str, moon: &str, t: f64) -> AstroResult<Geo> {
     let p = sys.position(planet, t, Detail::Fine)?;
-    let m = sys.position(moon, t, Detail::Fine)?;
+    // The place of a moon is that of its planet and its own around it: the planet is not asked twice.
+    let m = match sys.moon(moon) {
+        Some(m) if m.parent == planet && !m.born_yr.is_some_and(|b| t < b) => {
+            v3::add(p, sys.moon_relative(m, t)?)
+        }
+        _ => sys.position(moon, t, Detail::Fine)?,
+    };
     let rel = v3::sub(m, p);
-    Ok(Geo { sun_dir: v3::scale(p, -1.0), moon_dir: rel, d_sun: v3::norm(p), d_moon: v3::norm(rel) })
+    Ok(Geo {
+        sun_dir: v3::scale(p, -1.0),
+        moon_dir: rel,
+        d_sun: v3::norm(p),
+        d_moon: v3::norm(rel),
+    })
 }
 
 /// Upper bound on scan samples per moon and eclipse type in [`find_eclipses`] (400 per orbit).
@@ -167,7 +200,12 @@ pub const MAX_ECLIPSE_STEPS: usize = 50_000_000;
 
 /// Solar and lunar eclipses seen from a planet in [t0, t1), planet-centred (no topocentric parallax).
 /// The whole window is scanned; a window longer than `MAX_ECLIPSE_STEPS` samples is an error.
-pub fn find_eclipses(sys: &StarSystem, planet: Option<&str>, t0: f64, t1: f64) -> AstroResult<Vec<Eclipse>> {
+pub fn find_eclipses(
+    sys: &StarSystem,
+    planet: Option<&str>,
+    t0: f64,
+    t1: f64,
+) -> AstroResult<Vec<Eclipse>> {
     let planet = planet.unwrap_or(&sys.home).to_string();
     let r_star_au = sys.star.radius_km / AU_KM;
     let mut out = Vec::new();
@@ -181,31 +219,40 @@ pub fn find_eclipses(sys: &StarSystem, planet: Option<&str>, t0: f64, t1: f64) -
         let n_f = f64::ceil(span / step);
         if n_f > MAX_ECLIPSE_STEPS as f64 {
             // Refuse rather than silently truncate the window (review fix).
-            return Err(AstroError::BadParam("eclipse window too long for this moon's period; split it into shorter windows"));
+            return Err(AstroError::BadParam(
+                "eclipse window too long for this moon's period; split it into shorter windows",
+            ));
         }
         let n = n_f as usize;
         let r_moon = moon.radius_km / AU_KM;
-        for lunar in [false, true] {
-            let sep = |t: f64| -> f64 {
-                match geometry(sys, &planet, &moon.name, t) {
-                    Ok(g) => {
-                        let s = if lunar { v3::scale(g.sun_dir, -1.0) } else { g.sun_dir };
-                        angle(s, g.moon_dir)
-                    }
-                    Err(_) => math::PI,
-                }
+        let of = |g: &Geo, lunar: bool| -> f64 {
+            let s = if lunar {
+                v3::scale(g.sun_dir, -1.0)
+            } else {
+                g.sun_dir
             };
-            // Sliding 3-sample window: no buffer of the whole scan.
-            let mut prev = sep(t0);
-            let mut cur = sep(t0 + step);
-            for i in 1..n {
-                let next = sep(t0 + (i + 1) as f64 * step);
-                let is_min = cur <= prev && cur < next && cur <= 0.2;
-                prev = cur;
-                cur = next;
+            angle(s, g.moon_dir)
+        };
+        // From the sun and from the shadow: both are told by one look at the places.
+        let seps = |t: f64| -> [f64; 2] {
+            geometry(sys, &planet, &moon.name, t)
+                .map_or([math::PI; 2], |g| [of(&g, false), of(&g, true)])
+        };
+        // Sliding 3-sample window: no buffer of the whole scan.
+        let mut prev = seps(t0);
+        let mut cur = seps(t0 + step);
+        for i in 1..n {
+            let next = seps(t0 + (i + 1) as f64 * step);
+            let least = [0, 1].map(|k| cur[k] <= prev[k] && cur[k] < next[k] && cur[k] <= 0.2);
+            prev = cur;
+            cur = next;
+            for (lunar, is_min) in [false, true].into_iter().zip(least) {
                 if !is_min {
                     continue;
                 }
+                let sep = |t: f64| {
+                    geometry(sys, &planet, &moon.name, t).map_or(math::PI, |g| of(&g, lunar))
+                };
                 let tc = t0 + i as f64 * step;
                 let (t, s) = golden(&mut |x| sep(x), tc - step, tc + step, 40);
                 if t < t0 || t >= t1 || !sys.alive(&moon.name, t) {
@@ -217,17 +264,30 @@ pub fn find_eclipses(sys: &StarSystem, planet: Option<&str>, t0: f64, t1: f64) -
                 let kind_mag = if !lunar {
                     let asun = math::asin((r_star_au / g.d_sun).min(1.0));
                     // Seen from somewhere on the planet: allow the moon's parallax.
-                    let par = math::asin((r_p / g.d_moon).min(1.0)) - math::asin((r_p / g.d_sun).min(1.0));
+                    let par = math::asin((r_p / g.d_moon).min(1.0))
+                        - math::asin((r_p / g.d_sun).min(1.0));
                     if s >= asun + am + par {
                         None
                     } else if s <= par {
                         // The shadow axis meets the planet: a central eclipse.
-                        Some((if am >= asun { EclipseKind::SolarTotal } else { EclipseKind::SolarAnnular }, am / asun))
+                        Some((
+                            if am >= asun {
+                                EclipseKind::SolarTotal
+                            } else {
+                                EclipseKind::SolarAnnular
+                            },
+                            am / asun,
+                        ))
                     } else {
-                        Some((EclipseKind::SolarPartial, ((asun + am + par - s) / (2.0 * asun)).min(1.0)))
+                        Some((
+                            EclipseKind::SolarPartial,
+                            ((asun + am + par - s) / (2.0 * asun)).min(1.0),
+                        ))
                     }
                 } else {
-                    let umbra = math::atan((r_p - (r_star_au - r_p) * g.d_moon / g.d_sun).max(0.0) / g.d_moon);
+                    let umbra = math::atan(
+                        (r_p - (r_star_au - r_p) * g.d_moon / g.d_sun).max(0.0) / g.d_moon,
+                    );
                     let pen = math::atan((r_p + (r_star_au + r_p) * g.d_moon / g.d_sun) / g.d_moon);
                     if s >= pen + am {
                         None
@@ -240,11 +300,22 @@ pub fn find_eclipses(sys: &StarSystem, planet: Option<&str>, t0: f64, t1: f64) -
                     }
                 };
                 if let Some((kind, magnitude)) = kind_mag {
-                    out.push(Eclipse { kind, moon: moon.name.clone(), t_yr: t, magnitude, separation_deg: s / DEG });
+                    out.push(Eclipse {
+                        kind,
+                        moon: moon.name.clone(),
+                        t_yr: t,
+                        magnitude,
+                        separation_deg: s / DEG,
+                    });
                 }
             }
         }
     }
-    out.sort_by(|a, b| a.t_yr.total_cmp(&b.t_yr).then_with(|| a.moon.cmp(&b.moon)).then(a.kind.cmp(&b.kind)));
+    out.sort_by(|a, b| {
+        a.t_yr
+            .total_cmp(&b.t_yr)
+            .then_with(|| a.moon.cmp(&b.moon))
+            .then(a.kind.cmp(&b.kind))
+    });
     Ok(out)
 }

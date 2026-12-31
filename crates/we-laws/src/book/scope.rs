@@ -6,7 +6,8 @@ use crate::expr::code::Op;
 use crate::expr::{compile, Named, Node, Scope, Ty};
 use crate::formula::{FormulaId, Signature};
 use crate::unit::{Dim, Units};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The names of one law, with one of its reactions. Every number that only a world knows is an `Op::Slot` with the number 0;
 /// the code made with this scope is thrown away.
@@ -37,10 +38,38 @@ pub struct LawScope<'a> {
     book: &'a Book,
     law: &'a Law,
     reaction: Option<&'a Reaction>,
-    /// Lets already worked out, in order.
+    /// Lets already worked out, in order. Empty when `kept` has them.
     lets: Vec<(String, Named)>,
+    /// What was found out before about the same law of the same book.
+    kept: Option<Arc<Meaning>>,
     /// Inside `sum`, `most` or `least`: `b` and `l` are there also in a row on `a` alone.
     met: Option<Met>,
+}
+
+/// What the names of the laws of a book mean, kept from the first time a law is bound. It hangs on the book alone and on no place, and a law is bound
+/// at every place and each time that something there changes. A copy of a book starts with nothing, for it may be changed.
+#[derive(Default)]
+pub struct Meanings(Mutex<BTreeMap<String, BTreeMap<String, Arc<Meaning>>>>);
+
+impl Clone for Meanings {
+    fn clone(&self) -> Meanings {
+        Meanings::default()
+    }
+}
+
+impl std::fmt::Debug for Meanings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Meanings")
+    }
+}
+
+/// The names of one law with one of its reactions. Only what has a meaning is kept; a fault is found anew each time.
+#[derive(Debug)]
+struct Meaning {
+    lets: Vec<(String, Named)>,
+    /// On the row, at a neighbour over a link, at one that names `a`.
+    names: [Mutex<BTreeMap<String, Named>>; 3],
+    calls: Mutex<Vec<(usize, String, Vec<Node>, Option<Named>)>>,
 }
 
 /// How the neighbour `b` of a `sum` hangs together with `a`.
@@ -103,6 +132,7 @@ impl<'a> LawScope<'a> {
             law,
             reaction,
             lets: Vec::new(),
+            kept: None,
             met: None,
         };
         for (name, e) in &law.lets {
@@ -111,6 +141,53 @@ impl<'a> LawScope<'a> {
             scope.lets.push((name.clone(), Named { ops, ty }));
         }
         Ok(scope)
+    }
+
+    /// As [`LawScope::new`], for a law that is bound: what was found out once about it is not found out again. So the book may not change any more.
+    pub(crate) fn kept(
+        book: &'a Book,
+        law: &'a Law,
+        reaction: Option<&'a Reaction>,
+    ) -> Result<LawScope<'a>> {
+        // No reaction has an empty name.
+        let by = reaction.map_or("", |r| r.id.as_str());
+        let all = || {
+            book.meanings
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        let held = all().get(&law.id).and_then(|m| m.get(by)).cloned();
+        let kept = match held {
+            Some(kept) => kept,
+            None => {
+                let made = Arc::new(Meaning {
+                    lets: LawScope::new(book, law, reaction)?.lets,
+                    names: Default::default(),
+                    calls: Mutex::default(),
+                });
+                let mut all = all();
+                let its = all.entry(law.id.clone()).or_default();
+                its.entry(by.to_string()).or_insert(made).clone()
+            }
+        };
+        Ok(LawScope {
+            book,
+            law,
+            reaction,
+            lets: Vec::new(),
+            kept: Some(kept),
+            met: None,
+        })
+    }
+
+    /// Where names are looked up now, as a place in [`Meaning::names`].
+    fn stand(&self) -> usize {
+        match self.met {
+            None => 0,
+            Some(Met::Link) => 1,
+            Some(Met::Reference) => 2,
+        }
     }
 
     /// Goes to a neighbour, or back to the row; gives where it was before.
@@ -386,12 +463,13 @@ fn used_up(book: &Book, r: &Reaction) -> Result<Option<Dim>> {
     }
 }
 
-impl Scope for LawScope<'_> {
-    fn name(&mut self, name: &str) -> Result<Named> {
+impl LawScope<'_> {
+    fn meant(&self, name: &str) -> Result<Named> {
         if let Some(q) = self.law.num.get(name) {
             return Ok(constant(q.value, q.dim.clone()));
         }
-        if let Some((_, worked_out)) = self.lets.iter().find(|(n, _)| n == name) {
+        let lets = self.kept.as_ref().map_or(&self.lets, |k| &k.lets);
+        if let Some((_, worked_out)) = lets.iter().find(|(n, _)| n == name) {
             return Ok(worked_out.clone());
         }
         let Some((letter, what)) = name.split_once('.') else {
@@ -415,12 +493,46 @@ impl Scope for LawScope<'_> {
             _ => Err(no_node(letter)),
         }
     }
-    fn call(&mut self, name: &str, plain: &[Node]) -> Result<Option<Named>> {
-        match name {
-            "sum" | "most" | "least" => self.over_neighbours(name, plain).map(Some),
-            "same" | "known" => self.compare(name, plain).map(Some),
-            _ => Ok(None),
+}
+
+impl Scope for LawScope<'_> {
+    fn name(&mut self, name: &str) -> Result<Named> {
+        let Some(names) = self.kept.as_ref().and_then(|k| k.names.get(self.stand())) else {
+            return self.meant(name);
+        };
+        let names = || names.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = names().get(name) {
+            return Ok(known.clone());
         }
+        let found = self.meant(name)?;
+        names().insert(name.to_string(), found.clone());
+        Ok(found)
+    }
+    fn call(&mut self, name: &str, plain: &[Node]) -> Result<Option<Named>> {
+        if !matches!(name, "sum" | "most" | "least" | "same" | "known") {
+            return Ok(None);
+        }
+        let (kept, stand) = (self.kept.clone(), self.stand());
+        let calls = |k: &Arc<Meaning>| {
+            let calls = k.calls.lock().unwrap_or_else(PoisonError::into_inner);
+            let known = calls
+                .iter()
+                .find(|(s, n, p, _)| *s == stand && n == name && p == plain);
+            known.map(|(.., found)| found.clone())
+        };
+        if let Some(found) = kept.as_ref().and_then(calls) {
+            return Ok(found);
+        }
+        let found = match name {
+            "same" | "known" => self.compare(name, plain),
+            _ => self.over_neighbours(name, plain),
+        };
+        let found = Some(found?);
+        if let Some(k) = &kept {
+            let mut calls = k.calls.lock().unwrap_or_else(PoisonError::into_inner);
+            calls.push((stand, name.to_string(), plain.to_vec(), found.clone()));
+        }
+        Ok(found)
     }
     fn formula(&self, id: &str) -> Option<(FormulaId, &Signature)> {
         self.book.library.find(id).map(|(i, f)| (i, &f.signature))

@@ -338,6 +338,15 @@ fn a_meal_gives_what_was_in_the_larder() {
     let now = st.now;
     we_sim::larder::start(&mut st, &or, me, now);
     let p = st.people.get_mut(me).unwrap();
+    // What a household has in store is raw, and here is no fire: a loaf lies with it, which is eaten as it is.
+    let bread = SpecKey::new("bread").unwrap();
+    let kg = 2.0;
+    p.econ.larder.put(we_contracts::larder::Lot {
+        lump: we_contracts::lump::Lump::of_spec(bread.as_str(), kg, None, now).unwrap(),
+        spec: bread,
+        pieces: 1.0,
+        along_h: None,
+    });
     p.econ.wallet.cash = Money(0);
     // Hungry, so that there is room for all of it.
     p.body.as_mut().unwrap().needs.reserves.store_kcal = -1500.0;

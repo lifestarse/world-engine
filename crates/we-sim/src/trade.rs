@@ -262,6 +262,81 @@ fn goods() -> &'static BTreeMap<SpecKey, Good> {
     })
 }
 
+/// A good with the places of what it takes and brings among all of them.
+struct Row {
+    spec: &'static SpecKey,
+    good: &'static Good,
+    takes: Vec<(usize, f64)>,
+    brings: Vec<(usize, f64)>,
+}
+
+/// [`goods`] by number, in their order: the days of the places around go over all of them for each place.
+fn rows() -> &'static [Row] {
+    static ROWS: OnceLock<Vec<Row>> = OnceLock::new();
+    ROWS.get_or_init(|| {
+        let number: BTreeMap<&SpecKey, usize> = goods().keys().zip(0..).collect();
+        let places = |stuffs: &BTreeMap<SpecKey, f64>| {
+            let known = stuffs.iter();
+            known
+                .filter_map(|(s, kg)| Some((*number.get(s)?, *kg)))
+                .collect()
+        };
+        let row = |(spec, good): (&'static SpecKey, &'static Good)| Row {
+            spec,
+            good,
+            takes: places(&good.work.takes),
+            brings: places(&good.work.brings),
+        };
+        goods().iter().map(row).collect()
+    })
+}
+
+fn number_of(spec: &SpecKey) -> Option<usize> {
+    rows().binary_search_by(|r| r.spec.cmp(spec)).ok()
+}
+
+/// The store of a place by the number of the good ([`rows`]), with what stays the same while its days are lived: how much is
+/// full, and whether it can make the thing.
+struct Shelf {
+    held: Vec<Option<f64>>,
+    full: Vec<f64>,
+    makes: Vec<bool>,
+}
+
+/// A [`Load`] by the number of its good.
+struct Cart {
+    to: SiteId,
+    /// None = food, kcal; else kg.
+    ware: Option<usize>,
+    much: f64,
+    at: Instant,
+}
+
+impl Cart {
+    /// None: a ware nobody makes any more.
+    fn of(l: &Load) -> Option<Cart> {
+        let ware = match &l.ware {
+            Some(spec) => Some(number_of(spec)?),
+            None => None,
+        };
+        Some(Cart {
+            to: l.to,
+            ware,
+            much: l.much,
+            at: l.at,
+        })
+    }
+
+    fn load(&self) -> Load {
+        Load {
+            to: self.to,
+            ware: self.ware.map(|i| rows()[i].spec.clone()),
+            much: self.much,
+            at: self.at,
+        }
+    }
+}
+
 /// What a mean head of a people eats in a standard day, kcal.
 pub fn head_kcal_day(mass_kg: f64) -> f64 {
     we_body::needs::kleiber_kcal_day(mass_kg) * LIVES * MEAN_HEAD
@@ -387,7 +462,10 @@ fn level(good: &Good, people: f64) -> f64 {
 
 /// `most`: the price where there is none of it.
 fn ware_price(good: &Good, held: f64, people: f64, most: f64) -> f64 {
-    let full = level(good, people);
+    price_of(level(good, people), held, most)
+}
+
+fn price_of(full: f64, held: f64, most: f64) -> f64 {
     if full > 0.0 {
         (full / held.max(1e-9)).clamp(WARE_PRICE.0, most)
     } else {
@@ -518,8 +596,35 @@ impl Place {
         }
     }
 
+    /// Its store as the days go over it; [`Place::put_back`] ends them.
+    fn shelf(&self, day: &Day) -> Shelf {
+        let all = rows().iter();
+        Shelf {
+            held: all
+                .clone()
+                .map(|r| self.store.get(r.spec).copied())
+                .collect(),
+            full: all.clone().map(|r| level(r.good, self.people)).collect(),
+            makes: all
+                .map(|r| can_make(&self.near, r.spec, r.good, day))
+                .collect(),
+        }
+    }
+
+    fn put_back(&mut self, shelf: &Shelf) {
+        for (r, held) in rows().iter().zip(&shelf.held) {
+            let Some(kg) = *held else { continue };
+            match self.store.get_mut(r.spec) {
+                Some(x) => *x = kg,
+                None => {
+                    self.store.insert(r.spec.clone(), kg);
+                }
+            }
+        }
+    }
+
     /// Wares wear out, and the hands that the fields leave make new ones out of the woods, the ores and the herds.
-    fn make(&mut self, day: &Day) {
+    fn make(&mut self, shelf: &mut Shelf, day: &Day) {
         self.wood = (self.wood + self.people * self.grows * day.long)
             .min(self.people * self.grows * YEAR_D * WOOD_Y);
         let fields = if day.season.reaps.is_empty() {
@@ -529,22 +634,28 @@ impl Place {
         };
         let tilled = self.people * day.kcal * self.near.fed * grain().0 / day.power * fields;
         self.free_s = (self.people * day.hands_s - tilled).max(0.0);
-        let mut order: Vec<(f64, &SpecKey, &Good)> = Vec::new();
-        for (spec, g) in goods() {
-            let held = self.store.get(spec).copied().unwrap_or(0.0);
-            let held = (held - g.wears * self.people * day.long).max(0.0);
-            if let Some(x) = self.store.get_mut(spec) {
-                *x = held;
+        let Shelf { held, full, makes } = shelf;
+        let mut order: Vec<(f64, usize)> = Vec::new();
+        for (i, r) in rows().iter().enumerate() {
+            let left = held[i].unwrap_or(0.0);
+            let left = (left - r.good.wears * self.people * day.long).max(0.0);
+            if let Some(x) = &mut held[i] {
+                *x = left;
             }
-            let full = level(g, self.people);
-            if full > 0.0 && held < full && can_make(&self.near, spec, g, day) {
-                order.push((held / full, spec, g));
+            if full[i] > 0.0 && left < full[i] && makes[i] {
+                order.push((left / full[i], i));
             }
         }
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (part, spec, g) in order {
+        for (part, i) in order {
+            let Row {
+                good: g,
+                takes,
+                brings,
+                ..
+            } = &rows()[i];
             let day_kg = g.uses * self.people * day.long;
-            let lack = (1.0 - part) * level(g, self.people);
+            let lack = (1.0 - part) * full[i];
             let mut kg = lack.min(day_kg + lack * MENDS);
             if g.metal {
                 let ore = day.ore.map_or(0.0, |i| self.near.ores[i]);
@@ -553,12 +664,10 @@ impl Place {
                 kg = kg.min(day_kg * HERD_GIVES * self.near.fed);
             }
             // An edge of stone takes no metal and no forge.
-            let brings = || g.work.brings.iter().filter(|_| !(g.forged && day.stone));
+            let brings: &[(usize, f64)] = if g.forged && day.stone { &[] } else { brings };
             let fuel = if g.forged && day.stone { 0.0 } else { g.wood };
-            for (input, per_kg) in g.work.takes.iter().chain(brings()) {
-                if goods().contains_key(input) {
-                    kg = kg.min(self.store.get(input).copied().unwrap_or(0.0) / per_kg);
-                }
+            for (input, per_kg) in takes.iter().chain(brings) {
+                kg = kg.min(held[*input].unwrap_or(0.0) / per_kg);
             }
             for (per_kg, has) in [(fuel + g.trunks, self.wood), (g.trunks, self.wood * TRUNKS)] {
                 if per_kg > 0.0 {
@@ -570,14 +679,14 @@ impl Place {
             if !(kg > 0.0) {
                 continue;
             }
-            for (input, per_kg) in g.work.takes.iter().chain(brings()) {
-                if let Some(x) = self.store.get_mut(input) {
+            for (input, per_kg) in takes.iter().chain(brings) {
+                if let Some(x) = &mut held[*input] {
                     *x = (*x - kg * per_kg).max(0.0);
                 }
             }
             self.wood -= (fuel + g.trunks) * kg;
             self.free_s -= kg * kg_s;
-            *self.store.entry(spec.clone()).or_default() += kg;
+            *held[i].get_or_insert(0.0) += kg;
         }
     }
 
@@ -600,14 +709,15 @@ impl Place {
             0.0
         }
     }
+}
 
+impl Shelf {
     /// The price of a ware there against the work in it, with what is on its way there.
-    fn price(&self, spec: &SpecKey, good: &Good, day: &Day, coming: f64) -> f64 {
+    fn price(&self, i: usize, coming: f64) -> f64 {
         // What the ground or the herds do not give nobody makes himself, however long he sits over it.
-        let himself = !good.herd && can_make(&self.near, spec, good, day);
+        let himself = !rows()[i].good.herd && self.makes[i];
         let most = if himself { SELF_MADE } else { WARE_PRICE.1 };
-        let held = self.store.get(spec).copied().unwrap_or(0.0) + coming;
-        ware_price(good, held, self.people, most)
+        price_of(self.full[i], self.held[i].unwrap_or(0.0) + coming, most)
     }
 }
 
@@ -624,12 +734,12 @@ fn digs(near: &NearSite, ore: Option<usize>) -> bool {
 /// Carriers of `from` bring to `to` what is dearer there by more than their way. The buyer pays the work in it, its price at home
 /// and the carriers; hands and fodder are those of the seller.
 fn deal(
-    from: &mut Place,
-    to: &mut Place,
+    (from, stock): (&mut Place, &mut Shelf),
+    (to, there_held): (&mut Place, &Shelf),
     way: &Carriage,
     day: &Day,
     at: Instant,
-    out: &mut Vec<Load>,
+    out: &mut Vec<Cart>,
 ) {
     if !(from.people > 0.0 && to.people > 0.0) {
         return;
@@ -638,54 +748,58 @@ fn deal(
     let when = at.saturating_add(Span::minutes((days * 1440.0) as i64));
     // What is on its way there is as good as there: nobody sends it twice.
     let mut food = 0.0;
-    let mut coming: BTreeMap<SpecKey, f64> = BTreeMap::new();
+    let mut coming = vec![0.0; rows().len()];
     for l in out.iter().filter(|l| l.to == to.near.site) {
-        match &l.ware {
-            Some(spec) => *coming.entry(spec.clone()).or_default() += l.much,
+        match l.ware {
+            Some(i) => coming[i] += l.much,
             None => food += l.much,
         }
     }
     let (grain_s, grain_kcal) = grain();
-    let mut send =
-        |from: &mut Place, to: &mut Place, ware: Option<&SpecKey>, kg: f64, cost_s: f64| {
-            // Fodder comes out of the same barn.
-            let feed = way.feed_kg * grain_kcal;
-            let mut kg = kg;
-            for (per_kg, has) in [
-                (way.hands_s, from.free_s),
-                (cost_s, to.purse_s),
-                (feed, 0.1 * from.barn),
-            ] {
-                if per_kg > 0.0 {
-                    kg = kg.min(has.max(0.0) / per_kg);
-                }
+    let mut send = |from: &mut Place,
+                    stock: &mut Shelf,
+                    to: &mut Place,
+                    ware: Option<usize>,
+                    kg: f64,
+                    cost_s: f64| {
+        // Fodder comes out of the same barn.
+        let feed = way.feed_kg * grain_kcal;
+        let mut kg = kg;
+        for (per_kg, has) in [
+            (way.hands_s, from.free_s),
+            (cost_s, to.purse_s),
+            (feed, 0.1 * from.barn),
+        ] {
+            if per_kg > 0.0 {
+                kg = kg.min(has.max(0.0) / per_kg);
             }
-            if !(kg > 0.0) {
-                return;
+        }
+        if !(kg > 0.0) {
+            return;
+        }
+        from.free_s -= kg * way.hands_s;
+        from.barn -= kg * feed;
+        to.purse_s -= kg * cost_s;
+        from.purse_s += kg * cost_s;
+        let much = match ware {
+            Some(i) => {
+                if let Some(x) = &mut stock.held[i] {
+                    *x -= kg;
+                }
+                kg
             }
-            from.free_s -= kg * way.hands_s;
-            from.barn -= kg * feed;
-            to.purse_s -= kg * cost_s;
-            from.purse_s += kg * cost_s;
-            let much = match ware {
-                Some(spec) => {
-                    if let Some(x) = from.store.get_mut(spec) {
-                        *x -= kg;
-                    }
-                    kg
-                }
-                None => {
-                    from.barn -= kg * grain_kcal;
-                    kg * grain_kcal
-                }
-            };
-            out.push(Load {
-                to: to.near.site,
-                ware: ware.cloned(),
-                much,
-                at: when,
-            });
+            None => {
+                from.barn -= kg * grain_kcal;
+                kg * grain_kcal
+            }
         };
+        out.push(Cart {
+            to: to.near.site,
+            ware,
+            much,
+            at: when,
+        });
+    };
     let (here, there) = (
         food_price(from.cover, day.elasticity),
         food_price(to.cover, day.elasticity),
@@ -695,18 +809,18 @@ fn deal(
         let spare = (from.barn - from.wants(day).0).max(0.0);
         let lack = (to.wants(day).0 - to.barn - food).max(0.0);
         let kg = LOAD * spare.min(lack) / grain_kcal;
-        send(from, to, None, kg, here * kg_s + way.work_s);
+        send(from, stock, to, None, kg, here * kg_s + way.work_s);
     }
-    for (spec, g) in goods() {
-        let come = coming.get(spec).copied().unwrap_or(0.0);
-        let (here, there) = (from.price(spec, g, day, 0.0), to.price(spec, g, day, come));
+    for (i, r) in rows().iter().enumerate() {
+        let (g, come) = (r.good, coming[i]);
+        let (here, there) = (stock.price(i, 0.0), there_held.price(i, come));
         if (there - here) * g.worth <= way.work_s {
             continue;
         }
-        let held = from.store.get(spec).copied().unwrap_or(0.0);
-        let lack = level(g, to.people) - to.store.get(spec).copied().unwrap_or(0.0) - come;
+        let held = stock.held[i].unwrap_or(0.0);
+        let lack = there_held.full[i] - there_held.held[i].unwrap_or(0.0) - come;
         let kg = LOAD * (0.5 * held).min(lack.max(0.0));
-        send(from, to, Some(spec), kg, here * g.worth + way.work_s);
+        send(from, stock, to, Some(i), kg, here * g.worth + way.work_s);
     }
 }
 
@@ -717,7 +831,7 @@ fn pay_dues(
     tier: TechTier,
     day: &Day,
     at: Instant,
-    out: &mut Vec<Load>,
+    out: &mut Vec<Cart>,
 ) -> f64 {
     let mut gone = 0.0;
     for i in 0..places.len() {
@@ -739,7 +853,7 @@ fn pay_dues(
         from.barn -= owed;
         from.free_s = (from.free_s - much / grain().1 * way.hands_s).max(0.0);
         if far.is_some() {
-            out.push(Load {
+            out.push(Cart {
                 to: seat,
                 ware: None,
                 much,
@@ -948,7 +1062,7 @@ pub(crate) fn live(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Ins
     let veil = math::powf(s.cataclysm_price.max(1.0), elasticity);
     let crop = |rain: &Rain, when: Instant| rain.crop(or, when).min(veil);
     let mut places = std::mem::take(&mut a.places);
-    let mut on_road = std::mem::take(&mut a.on_road);
+    let on_road = std::mem::take(&mut a.on_road);
     if let Some(rows) = counted {
         let today = day(at);
         let mut was: BTreeMap<SiteId, Place> = places.drain(..).map(|p| (p.near.site, p)).collect();
@@ -985,48 +1099,52 @@ pub(crate) fn live(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Ins
         .iter()
         .map(|p| carriage(s.tech, p.near.days, p.near.by_water))
         .collect();
+    let today = day(at);
+    let mut shelves: Vec<Shelf> = places.iter().map(|p| p.shelf(&today)).collect();
+    let mut carts: Vec<Cart> = on_road.iter().filter_map(Cart::of).collect();
     for k in (0..days).rev() {
         let when = at.saturating_add(Span::ms(-(k as f64 * day_s * 1000.0) as i64));
         let today = day(when);
-        on_road.retain(|l| {
+        carts.retain(|l| {
             if l.at > when {
                 return true;
             }
-            if let Some(p) = places.iter_mut().find(|p| p.near.site == l.to) {
-                match &l.ware {
-                    Some(spec) => *p.store.entry(spec.clone()).or_default() += l.much,
+            let mut there = places.iter_mut().zip(&mut shelves);
+            if let Some((p, shelf)) = there.find(|(p, _)| p.near.site == l.to) {
+                match l.ware {
+                    Some(i) => *shelf.held[i].get_or_insert(0.0) += l.much,
                     None => p.barn += l.much,
                 }
             }
             false
         });
-        for p in &mut places {
+        for (p, shelf) in places.iter_mut().zip(&mut shelves) {
             p.crop = crop(&p.rain, when);
             p.eat(&today);
-            p.make(&today);
+            p.make(shelf, &today);
         }
-        a.sent += pay_dues(&mut places, s.tech, &today, when, &mut on_road);
+        a.sent += pay_dues(&mut places, s.tech, &today, when, &mut carts);
         for p in &mut places {
             p.over = (p.barn - p.wants(&today).0).max(0.0) / (today.kcal * today.season.year_d);
         }
-        if let Some((home, others)) = places.split_first_mut() {
-            for (other, way) in others.iter_mut().zip(&ways[1..]) {
-                deal(home, other, way, &today, when, &mut on_road);
-                deal(other, home, way, &today, when, &mut on_road);
+        let parts = places.split_first_mut().zip(shelves.split_first_mut());
+        if let Some(((home, others), (mine, theirs))) = parts {
+            let others = others.iter_mut().zip(theirs);
+            for ((other, held), way) in others.zip(&ways[1..]) {
+                deal((home, mine), (other, held), way, &today, when, &mut carts);
+                deal((other, held), (home, mine), way, &today, when, &mut carts);
             }
         }
     }
+    for (p, shelf) in places.iter_mut().zip(&shelves) {
+        p.put_back(shelf);
+    }
     a.food = food_price(places[0].cover, elasticity);
-    let today = day(at);
-    let price = |spec| {
-        goods()
-            .get(spec)
-            .map_or(1.0, |g| places[0].price(spec, g, &today, 0.0))
-    };
+    let price = |spec| number_of(spec).map_or(1.0, |i| shelves[0].price(i, 0.0));
     let prices = trades::wares().keys().map(price);
     a.dear = Dear::of(prices);
     a.places = places;
-    a.on_road = on_road;
+    a.on_road = carts.iter().map(Cart::load).collect();
     // Whole days have gone by; the rest of this one is still to live.
     a.done = Some(match (a.done, anew) {
         (Some(d), false) => d.saturating_add(Span::ms((days as f64 * day_s * 1000.0) as i64)),
@@ -1283,7 +1401,7 @@ pub(crate) fn asks_s(st: &WorldState, site: SiteId, hands: usize) -> Option<f64>
     let wares: f64 = sold.map(|(_, g)| g.wears * g.worth).sum();
     let need: f64 = st
         .people
-        .iter()
+        .living()
         .filter(|(_, p)| p.core.alive && p.is_at(site))
         .map(|(_, p)| crate::larder::need_day(p, s.day_min()))
         .sum();
@@ -1466,7 +1584,7 @@ mod tests {
             let near = near(0, 0.0, 1.0, 0.0);
             let mut p = Place::begin(near, 1000.0, 10.0, Rain::default(), 1.0, &today);
             p.barn *= barns;
-            p.make(&today);
+            p.make(&mut p.shelf(&today), &today);
             p.free_s
         };
         assert!(free(4.0, 1.0) > free(1.0, 1.0));
@@ -1561,23 +1679,24 @@ mod tests {
         );
         let knife = SpecKey::new("knife").unwrap();
         bare.store.clear();
-        ore.make(&today);
-        let (had, purse) = (ore.store[&knife], bare.purse_s);
+        let mut has = ore.shelf(&today);
+        ore.make(&mut has, &today);
+        let i = number_of(&knife).unwrap();
+        let (had, purse) = (has.held[i].unwrap(), bare.purse_s);
         let mut road = Vec::new();
         let way = carriage(TechTier::Medieval, 5.0, 0.0);
+        let held = bare.shelf(&today);
         deal(
-            &mut ore,
-            &mut bare,
+            (&mut ore, &mut has),
+            (&mut bare, &held),
             &way,
             &today,
             Instant::at_minute(0),
             &mut road,
         );
-        let sent = road
-            .iter()
-            .find(|l| l.ware.as_ref() == Some(&knife))
-            .unwrap();
+        let sent = road.iter().find(|l| l.ware == Some(i)).unwrap();
         assert!(sent.much > 0.0 && sent.at > Instant::at_minute(0));
+        ore.put_back(&has);
         assert!((had - ore.store[&knife] - sent.much).abs() < 1e-9);
         assert!(bare.purse_s < purse);
         assert!((bare.purse_s + ore.purse_s - 2.0 * purse).abs() < 1e-3);

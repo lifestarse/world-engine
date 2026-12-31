@@ -1006,14 +1006,10 @@ fn a_person_whose_sheet_cannot_be_made_is_a_gap() {
     let or = oracles(false);
     let bad_world = || {
         let (mut st, ids) = world(55, &or);
-        st.people
-            .get_mut(ids[0])
-            .expect("bad")
-            .econ
-            .job
-            .as_mut()
-            .expect("a cook has a job")
-            .years = Some(-1.0);
+        // Hours of a skill nobody knows.
+        let now = st.now.minute().0;
+        let mind = &mut st.people.get_mut(ids[0]).expect("bad").mind;
+        mind.set_level(we_core::scale::SkillId(u16::MAX), 5, now);
         (st, ids[0], ids[2])
     };
     let gaps = |ev: &[SimEvent], who: PersonId| {

@@ -64,6 +64,9 @@ pub fn two_prod(a: f64, b: f64) -> (f64, f64) {
     (p, e)
 }
 
+/// Turns up to which [`angle_mod`] keeps the phase: 2^53, further out not each of them has a number of its own.
+const MAX_TURNS: f64 = 9_007_199_254_740_992.0;
+
 /// `fmod(rate * t, 2 pi)` computed from the exact product and a double-double 2 pi.
 /// p3 7.4 / 8 [NEW]: the plain product loses sub-second phase after ~1e13 s; this keeps it for
 /// |rate * t| up to 2^53 turns. The sign follows the product, like C fmod.
@@ -76,6 +79,10 @@ pub fn angle_mod(rate: f64, t: f64) -> f64 {
         return (ph + pl) % TAU;
     }
     let k = (ph / TAU).trunc();
+    if k.abs() > MAX_TURNS {
+        // The product itself is off by whole turns: what is left of the phase says nothing, but it is a phase.
+        return ph % TAU;
+    }
     let (a, ae) = two_prod(k, TAU);
     let mut r = (((ph - a) - ae) + pl) - k * TAU_LO;
     if ph > 0.0 {
@@ -264,6 +271,9 @@ mod tests {
         let b = angle_mod(-7.292_115e-5, 3.0e16);
         assert!(b <= 0.0 && b > -TAU);
         assert!((a + b).abs() < 1e-12);
+        // Past all counting it still ends, inside the same range.
+        assert!((0.0..TAU).contains(&angle_mod(2.0e-7, 1e300)));
+        assert!((0.0..TAU).contains(&-angle_mod(2.0e-7, -1e300)));
     }
 
     #[test]

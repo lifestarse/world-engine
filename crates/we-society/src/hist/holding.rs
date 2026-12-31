@@ -35,7 +35,7 @@ impl Realm for Hist {
     }
 
     fn days(&self, from: u32, to: u32) -> f64 {
-        let far = |g: &Arc<Geom>| g.dr[from as usize][to as usize] / self.input.kmd;
+        let far = |g: &Arc<Geom>| g.days[to as usize][from as usize];
         self.geom.as_ref().map_or(f64::INFINITY, far)
     }
 
@@ -122,10 +122,7 @@ impl Hist {
             let (i, pr) = (p as usize, &h.prov[p as usize]);
             people::fed_on(pr.p, pr.base, h.input.most[i][pr.tk], pr.hold.order())
         };
-        for s in 0..self.states.len() as u32 {
-            if !self.states[s as usize].alive {
-                continue;
-            }
+        for s in self.counted() {
             let won = |h: &Hist, p: u32| {
                 let usual = usual(h, p);
                 (usual * weather[p as usize], usual)
@@ -163,7 +160,7 @@ impl Hist {
         army: &[f64],
         best: &mut BTreeMap<u32, (f64, u32, u32, u32, f64, f64)>,
     ) {
-        for a in 0..self.states.len() as u32 {
+        for a in self.counted() {
             let st = &self.states[a as usize];
             if !st.alive || !self.state_by_food(a) {
                 continue;
@@ -196,7 +193,7 @@ impl Hist {
 
     /// Who fears a neighbour and has another one to turn to puts himself under him.
     pub(super) fn shelters(&mut self, army: &[f64]) {
-        for a in 0..army.len() as u32 {
+        for a in self.counted() {
             let sa = &self.states[a as usize];
             if !sa.alive || !self.state_by_food(a) {
                 continue;
@@ -248,26 +245,26 @@ impl Hist {
         let k = key(self.input.seed, DOM_HIST, ("L1", st.since, "house"));
         let kin = |who: u64| {
             let of = mix(k, u64::from(s), who);
-            power::children(1.0, move |i| unit(of, i, 0))
+            power::born_to(1.0, move |i| unit(of, i, 0))
         };
-        // The years since his birth at which each child was born, and those it lived.
+        // The years since his birth at which each child was born, and the draw of its death.
         let children: Vec<f64> = kin(0)
             .into_iter()
-            .map(|(born, lives)| (age - born, lives))
-            .filter(|(a, lives)| *a >= 0.0 && a < lives)
+            .map(|(born, dies)| (age - born, dies))
+            .filter(|(a, dies)| *a >= 0.0 && power::outlives(*a, *dies))
             .map(|x| x.0)
             .collect();
         let grown = |a: &&f64| **a >= people::GROWN_Y;
         let others = children.iter().skip(1).filter(grown).count();
         let child = children.first().map(|a| (*a, others));
-        // His own place among the children of his father is in their middle.
-        let of_father = kin(1);
-        let mid = of_father.iter().map(|x| x.0).sum::<f64>() / of_father.len().max(1) as f64;
         let sibling = || {
+            // His own place among the children of his father is in their middle.
+            let of_father = kin(1);
+            let mid = of_father.iter().map(|x| x.0).sum::<f64>() / of_father.len().max(1) as f64;
             of_father
                 .iter()
-                .map(|(born, lives)| (age + mid - born, *lives))
-                .find(|(a, lives)| *a >= KEEPS_HOUSE_Y && a < lives)
+                .map(|(born, dies)| (age + mid - born, *dies))
+                .find(|(a, dies)| *a >= KEEPS_HOUSE_Y && power::outlives(*a, *dies))
                 .map(|x| (x.0, 0))
         };
         child.or_else(sibling)
@@ -295,8 +292,13 @@ impl Hist {
 
     /// The chance that a ruler of an age dies within the year: that of anybody who lacks nothing.
     pub(super) fn dies_in(&self, age_y: i64) -> f64 {
-        let t = power::rich_table();
-        let age = age_y as f64 * self.input.pace;
-        1.0 - math::exp(t.hazard_to(age) - t.hazard_to(age + self.input.pace))
+        let kept = |g: &Arc<Geom>| g.dies.get(usize::try_from(age_y).ok()?).copied();
+        (self.geom.as_ref().and_then(kept)).unwrap_or_else(|| dies_at_pace(age_y, self.input.pace))
     }
+}
+
+pub(super) fn dies_at_pace(age_y: i64, pace: f64) -> f64 {
+    let t = power::rich_table();
+    let age = age_y as f64 * pace;
+    1.0 - math::exp(t.hazard_to(age) - t.hazard_to(age + pace))
 }

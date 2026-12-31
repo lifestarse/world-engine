@@ -18,15 +18,20 @@ fn system(a: u64, b: u64, c: u64, d: u64) -> [u64; 4] {
     ]
 }
 
+/// The address of a star that is there: its galaxy has so many.
+fn star(seed: WorldSeed, at: [u64; 4]) -> [u64; 4] {
+    [at[0], at[1], at[2], at[3] % fanout(seed, &at[..3])]
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
 
     #[test]
     fn fanout_bounds_and_validation(seed in any::<u64>(), a in any::<u64>(), b in any::<u64>(), c in any::<u64>(), d in any::<u64>(), p in any::<u64>()) {
         let seed = WorldSeed(seed);
-        let sys = system(a, b, c, d);
+        let sys = star(seed, system(a, b, c, d));
         let n = fanout(seed, &sys);
-        prop_assert!((1..=address::PLANETS).contains(&n));
+        prop_assert_eq!(n, address::PLANETS);
         prop_assert_eq!(n, fanout(seed, &sys));
         let ok = [sys[0], sys[1], sys[2], sys[3], p % n];
         prop_assert!(validate(seed, &ok).is_ok());
@@ -67,8 +72,10 @@ proptest! {
         prop_assert!((xy - yx).abs() <= 1e-9 * xy.max(1.0));
         let (yz, xz) = (distance_ly(seed, &y, &z), distance_ly(seed, &x, &z));
         prop_assert!(xz <= xy + yz + 1e-6, "{} > {} + {}", xz, xy, yz);
-        // Stars of one galaxy lie inside it.
-        prop_assert!(xy <= 2.0 * 3f64.sqrt() * address::GALAXY_HALF_LY + 1.0);
+        // Stars of one galaxy lie inside its disk: DISK_ENDS lengths outwards, ln(1e9) thicknesses up.
+        let disk = address::galaxy(seed, [x[0], x[1], x[2]]).expect("galaxy").disk_ly;
+        let half = address::DISK_ENDS.hypot(21.0 * address::DISK_THICK) * disk;
+        prop_assert!(xy <= 2.0 * half + 1.0, "{} ly in a disk of {}", xy, disk);
         prop_assert_eq!(position(seed, &x), position(seed, &x));
     }
 
@@ -89,10 +96,16 @@ proptest! {
     fn life_windows_are_ordered(seed in 0u64..1_000_000, d in any::<u64>(), p in 0u64..12) {
         let s = PlanetCosmosService::new(CosmosConfig { subdiv: 2, planet_cache: 2, card_cache: 64, ..CosmosConfig::default() }).unwrap();
         let seed = WorldSeed(seed);
-        let sys = system(d, d >> 7, d >> 13, d >> 3);
-        let n = fanout(seed, &sys);
-        let r = s.try_planet_ref(seed, path_to_i64([sys[0], sys[1], sys[2], sys[3], p % n])).unwrap();
-        let w = s.life_span(&r).unwrap();
+        let sys = star(seed, system(d, d >> 7, d >> 13, d >> 3));
+        let of = s.try_planets_of(seed, path_to_i64(sys)).unwrap();
+        // Many a star has no planets.
+        prop_assume!(!of.is_empty());
+        let r = of[p as usize % of.len()].clone();
+        let w = match s.life_span(&r) {
+            // A giant of gas has no ground to live on.
+            Err(we_cosmos::CosmosError::NoGround) => return Ok(()),
+            other => other.unwrap(),
+        };
         prop_assert!(w.born < w.snapshot);
         if let Some(b) = w.biosphere_from {
             prop_assert!(b >= w.born);

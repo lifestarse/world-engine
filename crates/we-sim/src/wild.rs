@@ -460,7 +460,12 @@ fn worth_hours(wild: &WildSite, water: bool, part: f64, hours: f64, need_kcal_h:
 /// more of them than it fed: the country is what they left of it.
 pub fn hunted_before(st: &mut WorldState, site: SiteId) {
     let mut hands: BTreeMap<String, f64> = BTreeMap::new();
-    for p in st.people.values().filter(|p| p.core.alive && p.is_at(site)) {
+    for p in st
+        .people
+        .living()
+        .map(|(_, p)| p)
+        .filter(|p| p.core.alive && p.is_at(site))
+    {
         if let Some(j) = p.econ.job.as_ref() {
             *hands.entry(j.occupation.clone()).or_default() += 1.0;
         }

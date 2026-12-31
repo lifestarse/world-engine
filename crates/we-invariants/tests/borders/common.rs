@@ -226,10 +226,18 @@ pub fn outside_flows(rows: &[(Instant, SimEvent)]) -> BTreeSet<String> {
         .collect()
 }
 
-/// Things made by a booked act, by name.
+/// Things made by a booked act, by name, and the dead, who are things from then on.
 pub fn made_things(rows: &[(Instant, SimEvent)]) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
     for (_, e) in rows {
+        if let SimEvent::Remains {
+            who: Some(_),
+            item: Some(_),
+            ..
+        } = e
+        {
+            *out.entry("body".to_string()).or_default() += 1;
+        }
         if let SimEvent::Applied { effect, .. } = e {
             if let Effect::ItemMade { spec, .. } = effect.as_ref() {
                 *out.entry(spec.spec.as_str().to_string()).or_default() += 1;
@@ -257,6 +265,10 @@ pub fn net_of_outside(was: &Ledger, is: &Ledger) -> BTreeSet<String> {
             }
         })
         .collect()
+}
+
+fn ware(name: &str) -> bool {
+    we_mind::person::trades::ware(name).is_some()
 }
 
 /// Whether a line of `changed_things` is about a thing of the catalogue: those are counted as goods, and there the
@@ -289,7 +301,8 @@ pub fn uncounted_tools(st: &WorldState) -> Vec<String> {
     out
 }
 
-/// Things that are there now and were not made by a booked act, and things that are gone.
+/// Things that are there now and were not made by a booked act, and things that are gone. A ware comes out of the store of the
+/// settlement, where it is weight and no thing yet (`we_sim::wares`), so it goes by a name of its own.
 pub fn changed_things<K: Ord>(
     was: &BTreeMap<K, String>,
     is: &BTreeMap<K, String>,
@@ -300,12 +313,18 @@ pub fn changed_things<K: Ord>(
         match made.get_mut(name) {
             Some(n) if *n > 0 => *n -= 1,
             _ => {
-                out.insert(format!("thing {name}: appears"));
+                out.insert(match ware(name) {
+                    true => format!("ware {name}: out of the store"),
+                    false => format!("thing {name}: appears"),
+                });
             }
         }
     }
     for (_, name) in was.iter().filter(|(i, _)| !is.contains_key(i)) {
-        out.insert(format!("thing {name}: is used up"));
+        out.insert(match ware(name) {
+            true => format!("ware {name}: is used up"),
+            false => format!("thing {name}: is used up"),
+        });
     }
     out
 }

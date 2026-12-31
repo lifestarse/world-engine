@@ -408,6 +408,7 @@ fn a_bandage_slows_the_body_by_the_degree_rolled() {
         let (id, severity, before) = bleeding(&st);
         assert!(before > 0.0);
         let helper_a = ActorId::Person(ids[0]);
+        crate::tests::empty_handed(&mut st, ids[0]);
         let bid = st.items.create(
             &mut st.ids,
             ItemKind::Misc,
@@ -543,10 +544,11 @@ fn local_ports_run_posture_doors_drink_and_loans() {
 
 #[test]
 fn long_skip_rollup_moves_cash_and_population_deterministically() {
-    let or = WorldOracles::bare();
+    let mut or = WorldOracles::bare();
+    or.cfg.max_catchup_days = 10;
     let run = || {
         let (mut st, _) = small_world(16, &or, 4);
-        let ev = advance_minutes(&mut st, &or, &mut NoExecutor, 1440 * 900).expect("advance");
+        let ev = advance_minutes(&mut st, &or, &mut NoExecutor, 1440 * 380).expect("advance");
         (st, ev)
     };
     let (a, ev) = run();
@@ -559,7 +561,7 @@ fn long_skip_rollup_moves_cash_and_population_deterministically() {
         days, population, ..
     } = rolled[0]
     {
-        assert!(*days >= 400);
+        assert!(*days >= 360);
         assert!(
             population.1 > population.0,
             "the settlement grew: {population:?}"

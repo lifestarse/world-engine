@@ -100,6 +100,8 @@ struct Trades {
     wares: BTreeMap<SpecKey, Ware>,
     works: BTreeMap<SpecKey, Work>,
     trades: BTreeMap<String, Vec<Work>>,
+    /// The same the other way round: who makes a thing, in the order of the trades.
+    makers: BTreeMap<SpecKey, Vec<String>>,
     field: Vec<String>,
     herd: Vec<String>,
 }
@@ -181,11 +183,21 @@ fn parse() -> Result<Trades, String> {
         let list = list.ok_or_else(|| format!("{trade}: a work without a rate"))?;
         trades.insert(trade, list);
     }
+    let mut makers: BTreeMap<SpecKey, Vec<String>> = BTreeMap::new();
+    for (trade, list) in &trades {
+        for w in list {
+            let of = makers.entry(w.makes.clone()).or_default();
+            if of.last() != Some(trade) {
+                of.push(trade.clone());
+            }
+        }
+    }
     Ok(Trades {
         store_days: f.store_days,
         wares: f.wares,
         works,
         trades,
+        makers,
         field: f.field,
         herd: f.herd,
     })
@@ -218,6 +230,11 @@ pub fn store_days() -> f64 {
 /// `in_herds`).
 pub fn works(occupation: &str) -> &'static [Work] {
     data().trades.get(occupation).map_or(&[], Vec::as_slice)
+}
+
+/// \[NEW\] The trades that make a thing (`works`), in their order.
+pub fn makers(spec: &SpecKey) -> &'static [String] {
+    data().makers.get(spec).map_or(&[], Vec::as_slice)
 }
 
 /// \[NEW\] How a ware or a stuff is made; None = nobody knows.

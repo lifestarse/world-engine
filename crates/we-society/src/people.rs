@@ -61,13 +61,21 @@ fn hungry(fed: f64) -> (f64, f64) {
     if !(fed > 0.0) {
         return (1.0, 1.0);
     }
-    let below = |x: f64| math::norm_cdf(math::ln(x / fed) / SPREAD + 0.5 * SPREAD);
-    (below(1.0), below(STARVES))
+    (below(1.0, fed), below(STARVES, fed))
+}
+
+/// The part of a people that gets less than `x` of its need, where a head gets on average `fed` of it.
+fn below(x: f64, fed: f64) -> f64 {
+    math::norm_cdf(math::ln(x / fed) / SPREAD + 0.5 * SPREAD)
 }
 
 /// The part of a people that starves where a head gets so many times its need.
 pub fn starving(fed: f64) -> f64 {
-    hungry(fed).1
+    if fed > 0.0 {
+        below(STARVES, fed)
+    } else {
+        1.0
+    }
 }
 
 /// The mortality of a people that is fed so.
@@ -83,7 +91,10 @@ pub fn life_table(fed: f64) -> Siler {
 
 /// Births a year of a woman with a partner among a people that is fed so.
 pub fn births_wed(fed: f64) -> f64 {
-    let (hungry, starved) = hungry(fed);
+    births_of(hungry(fed))
+}
+
+fn births_of((hungry, starved): (f64, f64)) -> f64 {
     FED_BIRTHS_Y * (1.0 - HUNGER_BARS * hungry) * (1.0 - starved)
 }
 
@@ -158,7 +169,7 @@ pub fn births_deaths(fed: f64) -> (f64, f64) {
     let (hungry, starved) = hungry(fed);
     let ill = 1.0 + HUNGER_KILLS * hungry;
     let deaths = (e.young + FULL.a2) * ill + STARVED_Y * starved + e.old;
-    (e.wed * births_wed(fed), deaths)
+    (e.wed * births_of((hungry, starved)), deaths)
 }
 
 /// Human years a species that is grown at `maturity_y` lives through in one.
@@ -168,8 +179,12 @@ pub fn pace(maturity_y: f64) -> f64 {
 
 /// How many times itself a people is after a year fed so, living at this pace.
 pub fn growth(fed: f64, pace: f64) -> f64 {
-    let (b, d) = births_deaths(fed);
-    math::exp((b - d) * pace)
+    grown(births_deaths(fed), pace)
+}
+
+/// The same of a people whose births and deaths of a year are known.
+pub fn grown((births, deaths): (f64, f64), pace: f64) -> f64 {
+    math::exp((births - deaths) * pace)
 }
 
 /// How a people is fed on land that keeps `keeps` of it, in a year whose harvest is so many times the usual one: twice as

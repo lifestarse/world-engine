@@ -1,6 +1,6 @@
 //! What formulas gave the last times.
 //!
-//! The laws of a thing ask the same formula for the same numbers over and over: the activity of its water stands in every law of what lives
+//! The laws of a thing ask the same formula for the same numbers over and over: how damp it is stands in every law of what lives
 //! in it, and while the solver moves one store to see a slope, most of what the laws read stays as it was. A formula hangs on its inputs
 //! alone, so what it gave for the very same bits is what it gives. This changes no digit, only the time.
 use crate::formula::{FormulaId, Library};

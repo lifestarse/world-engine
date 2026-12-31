@@ -677,7 +677,7 @@ fn a_slide_on_another_home_spares_the_scene() {
             we_sim::hazards::site_dice(SEED, SITE),
             hz::HazardParams::default(),
         );
-        let ctx = SettlementCtx {
+        let ctx = hz::SettlementCtx {
             site: &site,
             tables: &tables,
             weather: &calm,

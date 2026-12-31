@@ -666,14 +666,10 @@ pub fn make_atmosphere(
             then(t, covered).solve_covered(nitrogen(t) + argon(t), 0.0, fine)
         };
         let icy = body.water_fraction > 0.05;
-        let (sea, floor) = dawn::where_liquid(
-            sol.state,
-            sol.t,
-            inv.p_ocean,
-            body.gravity_ms2,
-            heat(t),
-            icy,
-        );
+        // Where the light boils a sea away, nothing of it is left to lie under ice, also on ground that is cold by itself.
+        let water = if inv.s < BOILS_AT { inv.p_ocean } else { 0.0 };
+        let (sea, floor) =
+            dawn::where_liquid(sol.state, sol.t, water, body.gravity_ms2, heat(t), icy);
         Scene {
             sea,
             t_k: sol.t,

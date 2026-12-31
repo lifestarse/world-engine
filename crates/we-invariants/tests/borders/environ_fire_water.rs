@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use we_contracts::config::BarePlace;
 use we_contracts::env::PlacePhysics;
-use we_contracts::scales::LinkKind;
+use we_contracts::scales::{HearthKind, LinkKind};
 use we_core::canon::to_canon_string;
 use we_environ::fire::compartment::{BuildingFire, RoomPhase, RoomUse};
 use we_environ::fire::fuel::Fuel;

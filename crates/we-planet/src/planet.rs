@@ -385,7 +385,7 @@ pub fn may_have_life(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<
         )),
         ov,
     )?;
-    if body.flux_earth >= 1.107 {
+    if body.flux_earth >= crate::atmosphere::BOILS_AT {
         return Ok(false); // liquid water is impossible in make_atmosphere
     }
     // s03 7.15: only an override that forces photosynthesis on can bypass the age gate

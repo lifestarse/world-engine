@@ -247,6 +247,7 @@ mod tests {
             p.core.born = at.saturating_add(Span::minutes(-10 * we_core::time::STD_YEAR_MIN));
             p.mind.nature.born_m = p.core.born.minute().0;
             p.econ.job = None;
+            p.mind.letters = Default::default();
         }
         {
             let p = st.people.get_mut(teacher).expect("a teacher");

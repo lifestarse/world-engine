@@ -436,7 +436,7 @@ pub(crate) fn heat_of_house(
 /// The living people of a site by the home they have there.
 pub fn homes_at(st: &WorldState, or: &WorldOracles, site: SiteId) -> BTreeMap<PlaceId, Dwellers> {
     let mut homes: BTreeMap<PlaceId, Vec<&crate::state::Person>> = BTreeMap::new();
-    for p in st.people.values() {
+    for p in st.people.living().map(|(_, p)| p) {
         if let Some(h) = p.ext.home.filter(|_| p.core.alive && p.is_at(site)) {
             homes.entry(h).or_default().push(p);
         }

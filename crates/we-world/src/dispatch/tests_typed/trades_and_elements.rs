@@ -297,15 +297,13 @@ pub(super) fn kindling_without_a_flame_source_is_refused() {
     assert!(why.contains(super::super::typed::NO_HEARTH), "{why}");
 }
 
-/// Frozen ground, ice, standing water, mud and lying snow are not in the world: an act that hangs on one is
+/// Ice, standing water, mud and lying snow are not in the world: an act that hangs on one is
 /// not staged, and the gap names the class and the fact. An act that is refused whatever they are is staged.
 #[test]
 pub(super) fn an_elements_act_names_the_fact_the_world_lacks() {
     let (mut e, c, who, field) = with_nothing_at(93, "field");
     give(&mut e, who, ItemKind::Tool, "pick", 2.0, PersonSlot::Hand);
     for (class, lacks) in [
-        ("el.dig_ditch", "frozen ground"),
-        ("el.dig_pit", "frozen ground"),
         ("el.break_ice", "ice and its thickness"),
         ("el.drain", "standing water"),
         ("el.wallow", "mud and snow"),
@@ -317,11 +315,15 @@ pub(super) fn an_elements_act_names_the_fact_the_world_lacks() {
             "{why}"
         );
     }
-    e.act_through(c, who, &frame("el.dig_ditch"));
+    e.act_through(c, who, &frame("el.drain"));
     assert_eq!(
         gaps(&e, "world.acts.typed"),
-        ["elements.dig_ditch: frozen ground is not modelled"]
+        ["elements.drain: standing water is not modelled"]
     );
+    // The frost in the ground follows from the weather, so digging has its facts.
+    for class in ["el.dig_ditch", "el.dig_pit"] {
+        elements_facts(&mut e, who, class, &[]).unwrap();
+    }
 
     // Snow to melt is unknown only when there is a fire and a pot to melt it in.
     assert_eq!(
@@ -593,7 +595,7 @@ pub(super) fn the_elements_facts_have_the_things_as_they_are() {
     crate::dispatch::elements::set_water(
         &mut e,
         pot,
-        HeldWater {
+        crate::dispatch::elements::HeldWater {
             kg: 1.2,
             temp_c: 15.0,
             boiled: false,
@@ -637,7 +639,12 @@ pub(super) fn the_elements_facts_have_the_things_as_they_are() {
         Some("no_water_in_hand")
     );
 
-    e.st.items.get_mut(wood).unwrap().state = ItemState::Wet;
+    // More water than its fibres hold: green wood.
+    let it = e.st.items.get_mut(wood).unwrap();
+    let mut green = it.lump.clone().unwrap();
+    let water = we_contracts::lump::Grain::from_kg(0.5 * green.dry_kg()).unwrap();
+    green.stuff.insert("water".into(), water);
+    it.set_lump(green);
     assert!(
         elements_facts(&mut e, who, "el.kindle", &[])
             .unwrap()

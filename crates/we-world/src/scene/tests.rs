@@ -477,6 +477,7 @@ fn a_loaf_eaten_by_a_staged_long_act_leaves_the_scene() {
     let (me, cloak, loaf) = (s.a[0], s.cloak, s.loaf);
     // A crust: a minute of eating (the food table: 1200 s per kg), within the scene's moments.
     s.e.st.items.get_mut(loaf).unwrap().mass_kg = 0.05;
+    crate::dispatch::tests::with_matter(&mut s.e, loaf);
     let eat = s.act("food.eat", loaf, None);
     s.moment(eat);
     assert!(s.going(), "gaps {:?}", s.e.st.gaps);

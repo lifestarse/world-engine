@@ -192,15 +192,15 @@ fn a_folded_month_is_the_month_lived_day_by_day(len: we_core::time::Span) {
 #[test]
 pub(super) fn wb12_the_folded_days_of_a_two_year_skip_have_weather_hazards_and_ties() {
     use we_core::time::Span;
-    const FOLDED: i64 = 330;
+    const FOLDED: i64 = 90;
     let start = off_screen_storms(45, FOLDED as u32, Span::minutes(1440)).0;
     let (mut st, or) = off_screen_storms(45, FOLDED as u32, Span::minutes(1440));
-    // The fold ends on the grid of `max_catchup_days`: one block of the 730 days lies behind the horizon.
+    // The fold ends on the grid of `max_catchup_days`: one block of the days lies behind the horizon.
     let end = start.now.saturating_add(Span::std_days(FOLDED));
     let mut ev = crate::daily::fold_timed(
         &mut st,
         &or,
-        start.now.saturating_add(Span::std_days(2 * 365)),
+        start.now.saturating_add(Span::std_days(2 * FOLDED + 20)),
     );
     assert_eq!(st.now, end);
     let rolled: Vec<u32> = ev

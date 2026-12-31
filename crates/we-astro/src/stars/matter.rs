@@ -20,6 +20,7 @@ use super::growth::{brought_by, circling_km_s, first_stars, lump_mass, sinks_in_
 use super::population::Imf;
 use super::stellar::{death_age, remnant_of, Death, Remnant, RemnantKind};
 use crate::error::{invalid, positive, AstroError, AstroResult};
+use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 use we_core::error::InvalidReason;
 use we_core::math;
@@ -161,7 +162,7 @@ fn made_by(m: f64, end: &Remnant) -> Mix {
 }
 
 /// Where the mass is, Msun. The sum is the same for ever; `light` is the mass that left as light of the stars.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stores {
     /// Ordinary matter of the lump that is in no galaxy of it: still on its way or hot around it.
     pub around: f64,
@@ -217,7 +218,7 @@ struct Before {
 }
 
 /// The matter of the galaxy over time, up to now.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MatterHistory {
     /// Shares by element of what the stars of each step were born from, wherever they were born; where none were, of the
     /// gas.
@@ -262,6 +263,17 @@ fn smaller() -> AstroResult<&'static [Vec<Before>]> {
     .map_err(Clone::clone)
 }
 
+/// The kinds of stars by what they are made of; every galaxy has the same.
+fn all_kinds() -> AstroResult<&'static [Vec<Kind>; METALS.len()]> {
+    static ALL: OnceLock<AstroResult<[Vec<Kind>; METALS.len()]>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let [a, b, c, d] = METALS.map(kinds_of);
+        Ok([a?, b?, c?, d?])
+    })
+    .as_ref()
+    .map_err(Clone::clone)
+}
+
 fn kinds_of(z: f64) -> AstroResult<Vec<Kind>> {
     let ratio = math::powf(M_MAX / H_BURNING_LIMIT, 1.0 / BINS as f64);
     let mut kinds = Vec::with_capacity(BINS);
@@ -296,7 +308,10 @@ impl MatterHistory {
         ALL[i]
             .get_or_init(|| {
                 let lump = math::powf(10.0, GALAXY_LUMPS.0 + i as f64 * GALAXY_LUMPS.1);
-                Ok(MatterHistory::among(lump, smaller()?)?.0)
+                // It takes all the galaxies that may fall in, and those that fell into them.
+                we_core::kept::try_kept("matter", &lump, || {
+                    Ok(MatterHistory::among(lump, smaller()?)?.0)
+                })
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -304,8 +319,7 @@ impl MatterHistory {
 
     /// The history of a galaxy into which the galaxies `smaller` fall, and what it was at the times others may take it.
     fn among(halo_msun: f64, smaller: &[Vec<Before>]) -> AstroResult<(MatterHistory, Vec<Before>)> {
-        let [a, b, c, d] = METALS.map(kinds_of);
-        let kinds = [a?, b?, c?, d?];
+        let kinds = all_kinds()?;
         let first_yr = first_stars(halo_msun);
         let new_gas = primordial();
         let ordinary = halo_msun * OMEGA_B / OMEGA_M;

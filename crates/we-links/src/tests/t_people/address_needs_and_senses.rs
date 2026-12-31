@@ -645,7 +645,7 @@ pub(super) fn a_head_under_water_is_heard_across_the_surface_loss() {
     use we_contracts::scales::{Medium, Posture};
     let mut s = scene("under_water");
     let a = add(&mut s, 1, 5.0, 5.0);
-    let b = add(&mut s, 2, 6.0, 5.0);
+    let b = add(&mut s, 2, 8.0, 5.0);
     waist_water(&mut s, 0.6);
     assert_eq!(
         (attend::head_medium(&s, a), attend::head_medium(&s, b)),
@@ -655,7 +655,7 @@ pub(super) fn a_head_under_water_is_heard_across_the_surface_loss() {
     assert_eq!(
         air[&b],
         HearLevel::Words,
-        "a normal voice at 1 m over waist-deep water"
+        "a normal voice at 3 m over waist-deep water"
     );
     s.actors.get_mut(&a).unwrap().posture = Posture::LieDown;
     assert_eq!(attend::head_medium(&s, a), Medium::Water);

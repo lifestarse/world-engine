@@ -51,51 +51,185 @@ pub enum BodyAttr {
 pub type AgeTable = &'static [(f64, f64)];
 
 const HEIGHT_M: AgeTable = &[
-    (0.0, 0.50), (1.0, 0.75), (2.0, 0.87), (3.0, 0.96), (5.0, 1.10), (7.0, 1.22), (10.0, 1.38), (13.0, 1.56),
-    (16.0, 1.68), (20.0, 1.71), (60.0, 1.70), (90.0, 1.66),
+    (0.0, 0.50),
+    (1.0, 0.75),
+    (2.0, 0.87),
+    (3.0, 0.96),
+    (5.0, 1.10),
+    (7.0, 1.22),
+    (10.0, 1.38),
+    (13.0, 1.56),
+    (16.0, 1.68),
+    (20.0, 1.71),
+    (60.0, 1.70),
+    (90.0, 1.66),
 ];
 const MASS_KG: AgeTable = &[
-    (0.0, 3.3), (0.5, 7.6), (1.0, 9.6), (2.0, 12.2), (3.0, 14.3), (5.0, 18.3), (7.0, 23.0), (10.0, 32.0),
-    (13.0, 46.0), (16.0, 58.0), (20.0, 65.0), (50.0, 70.0), (90.0, 62.0),
+    (0.0, 3.3),
+    (0.5, 7.6),
+    (1.0, 9.6),
+    (2.0, 12.2),
+    (3.0, 14.3),
+    (5.0, 18.3),
+    (7.0, 23.0),
+    (10.0, 32.0),
+    (13.0, 46.0),
+    (16.0, 58.0),
+    (20.0, 65.0),
+    (50.0, 70.0),
+    (90.0, 62.0),
 ];
 const GRIP_KG: AgeTable = &[
-    (0.0, 0.2), (1.0, 1.5), (3.0, 4.0), (5.0, 7.0), (7.0, 11.0), (10.0, 18.0), (13.0, 27.0), (16.0, 35.0),
-    (20.0, 41.0), (35.0, 42.0), (50.0, 38.0), (60.0, 34.0), (70.0, 29.0), (80.0, 23.0), (90.0, 18.0),
+    (0.0, 0.2),
+    (1.0, 1.5),
+    (3.0, 4.0),
+    (5.0, 7.0),
+    (7.0, 11.0),
+    (10.0, 18.0),
+    (13.0, 27.0),
+    (16.0, 35.0),
+    (20.0, 41.0),
+    (35.0, 42.0),
+    (50.0, 38.0),
+    (60.0, 34.0),
+    (70.0, 29.0),
+    (80.0, 23.0),
+    (90.0, 18.0),
 ];
 const SPRINT_M_S: AgeTable = &[
-    (0.0, 0.0), (0.7, 0.15), (1.0, 0.5), (2.0, 1.5), (3.0, 2.5), (5.0, 3.8), (7.0, 4.8), (10.0, 5.8),
-    (13.0, 6.6), (16.0, 7.2), (20.0, 7.5), (30.0, 7.3), (50.0, 6.0), (70.0, 3.8), (90.0, 1.5),
+    (0.0, 0.0),
+    (0.7, 0.15),
+    (1.0, 0.5),
+    (2.0, 1.5),
+    (3.0, 2.5),
+    (5.0, 3.8),
+    (7.0, 4.8),
+    (10.0, 5.8),
+    (13.0, 6.6),
+    (16.0, 7.2),
+    (20.0, 7.5),
+    (30.0, 7.3),
+    (50.0, 6.0),
+    (70.0, 3.8),
+    (90.0, 1.5),
 ];
 const REACTION_MS: AgeTable = &[
-    (0.0, 1500.0), (1.0, 800.0), (3.0, 620.0), (5.0, 480.0), (7.0, 400.0), (10.0, 330.0), (13.0, 280.0),
-    (16.0, 250.0), (20.0, 240.0), (30.0, 245.0), (50.0, 270.0), (70.0, 320.0), (90.0, 420.0),
+    (0.0, 1500.0),
+    (1.0, 800.0),
+    (3.0, 620.0),
+    (5.0, 480.0),
+    (7.0, 400.0),
+    (10.0, 330.0),
+    (13.0, 280.0),
+    (16.0, 250.0),
+    (20.0, 240.0),
+    (30.0, 245.0),
+    (50.0, 270.0),
+    (70.0, 320.0),
+    (90.0, 420.0),
 ];
 const FINE_MOTOR: AgeTable = &[
-    (0.0, 0.01), (0.5, 0.06), (1.0, 0.15), (2.0, 0.25), (3.0, 0.35), (5.0, 0.55), (7.0, 0.7), (10.0, 0.85),
-    (14.0, 0.97), (20.0, 1.0), (50.0, 0.97), (70.0, 0.85), (90.0, 0.6),
+    (0.0, 0.01),
+    (0.5, 0.06),
+    (1.0, 0.15),
+    (2.0, 0.25),
+    (3.0, 0.35),
+    (5.0, 0.55),
+    (7.0, 0.7),
+    (10.0, 0.85),
+    (14.0, 0.97),
+    (20.0, 1.0),
+    (50.0, 0.97),
+    (70.0, 0.85),
+    (90.0, 0.6),
 ];
 const AGILITY: AgeTable = &[
-    (0.0, 0.0), (1.0, 0.1), (2.0, 0.3), (3.0, 0.45), (5.0, 0.65), (7.0, 0.78), (10.0, 0.9), (14.0, 1.0),
-    (30.0, 1.0), (60.0, 0.85), (75.0, 0.65), (90.0, 0.4),
+    (0.0, 0.0),
+    (1.0, 0.1),
+    (2.0, 0.3),
+    (3.0, 0.45),
+    (5.0, 0.65),
+    (7.0, 0.78),
+    (10.0, 0.9),
+    (14.0, 1.0),
+    (30.0, 1.0),
+    (60.0, 0.85),
+    (75.0, 0.65),
+    (90.0, 0.4),
 ];
 const ENDURANCE: AgeTable = &[
-    (0.0, 0.05), (1.0, 0.15), (3.0, 0.3), (5.0, 0.45), (8.0, 0.65), (12.0, 0.85), (16.0, 1.0), (30.0, 1.0),
-    (50.0, 0.85), (70.0, 0.6), (90.0, 0.35),
+    (0.0, 0.05),
+    (1.0, 0.15),
+    (3.0, 0.3),
+    (5.0, 0.45),
+    (8.0, 0.65),
+    (12.0, 0.85),
+    (16.0, 1.0),
+    (30.0, 1.0),
+    (50.0, 0.85),
+    (70.0, 0.6),
+    (90.0, 0.35),
 ];
-const SPEECH: AgeTable =
-    &[(0.0, 0.0), (1.0, 0.05), (2.0, 0.3), (3.0, 0.55), (5.0, 0.85), (7.0, 0.95), (10.0, 1.0), (90.0, 0.95)];
+const SPEECH: AgeTable = &[
+    (0.0, 0.0),
+    (1.0, 0.05),
+    (2.0, 0.3),
+    (3.0, 0.55),
+    (5.0, 0.85),
+    (7.0, 0.95),
+    (10.0, 1.0),
+    (90.0, 0.95),
+];
 const COGNITION: AgeTable = &[
-    (0.0, 0.02), (1.0, 0.1), (3.0, 0.3), (5.0, 0.45), (7.0, 0.6), (10.0, 0.75), (14.0, 0.9), (20.0, 1.0),
-    (60.0, 0.95), (80.0, 0.8), (90.0, 0.7),
+    (0.0, 0.02),
+    (1.0, 0.1),
+    (3.0, 0.3),
+    (5.0, 0.45),
+    (7.0, 0.6),
+    (10.0, 0.75),
+    (14.0, 0.9),
+    (20.0, 1.0),
+    (60.0, 0.95),
+    (80.0, 0.8),
+    (90.0, 0.7),
 ];
-const VISION: AgeTable =
-    &[(0.0, 0.03), (0.5, 0.25), (1.0, 0.4), (3.0, 0.8), (6.0, 1.0), (40.0, 1.0), (60.0, 0.85), (80.0, 0.6), (90.0, 0.45)];
-const HEARING_DB: AgeTable =
-    &[(0.0, 30.0), (1.0, 15.0), (5.0, 5.0), (20.0, 0.0), (50.0, 10.0), (70.0, 30.0), (90.0, 50.0)];
+const VISION: AgeTable = &[
+    (0.0, 0.03),
+    (0.5, 0.25),
+    (1.0, 0.4),
+    (3.0, 0.8),
+    (6.0, 1.0),
+    (40.0, 1.0),
+    (60.0, 0.85),
+    (80.0, 0.6),
+    (90.0, 0.45),
+];
+const HEARING_DB: AgeTable = &[
+    (0.0, 30.0),
+    (1.0, 15.0),
+    (5.0, 5.0),
+    (20.0, 0.0),
+    (50.0, 10.0),
+    (70.0, 30.0),
+    (90.0, 50.0),
+];
 /// Blood volume per body mass, ml/kg.
-pub const BLOOD_ML_KG: AgeTable = &[(0.0, 85.0), (1.0, 80.0), (5.0, 75.0), (16.0, 70.0), (90.0, 65.0)];
+pub const BLOOD_ML_KG: AgeTable = &[
+    (0.0, 85.0),
+    (1.0, 80.0),
+    (5.0, 75.0),
+    (16.0, 70.0),
+    (90.0, 65.0),
+];
 /// Head share of the body surface, percent (rule of nines, child head adjusted).
-pub const HEAD_SHARE_PCT: AgeTable = &[(0.0, 19.0), (1.0, 17.0), (5.0, 13.0), (10.0, 11.0), (15.0, 9.0), (90.0, 9.0)];
+pub const HEAD_SHARE_PCT: AgeTable = &[
+    (0.0, 19.0),
+    (1.0, 17.0),
+    (5.0, 13.0),
+    (10.0, 11.0),
+    (15.0, 9.0),
+    (90.0, 9.0),
+];
 
 impl BodyAttr {
     pub const ALL: [BodyAttr; 12] = [
@@ -133,15 +267,30 @@ impl BodyAttr {
     pub fn at_age(self, age_years: f64) -> f64 {
         interp(self.table(), age_years)
     }
+    /// \[NEW\] The value a body of an age and a fitness has: `at_age` rounded to 4 places, what fitness scales times
+    /// (1 + 0.4 fitness) and rounded again.
+    pub fn of_body(self, age_years: f64, fitness: f64) -> f64 {
+        let v = math::round_to(self.at_age(age_years), 4);
+        if self.fitness_scaled() {
+            math::round_to(v * (1.0 + 0.4 * fitness), 4)
+        } else {
+            v
+        }
+    }
     /// Scaled by fitness (grip, sprint, endurance).
     pub fn fitness_scaled(self) -> bool {
-        matches!(self, BodyAttr::GripKg | BodyAttr::SprintMS | BodyAttr::Endurance)
+        matches!(
+            self,
+            BodyAttr::GripKg | BodyAttr::SprintMS | BodyAttr::Endurance
+        )
     }
 }
 
 /// Piecewise-linear interpolation over (x, y) nodes in ascending x, flat outside the ends.
 pub fn interp(table: &[(f64, f64)], x: f64) -> f64 {
-    let Some(&(x0, y0)) = table.first() else { return 0.0 };
+    let Some(&(x0, y0)) = table.first() else {
+        return 0.0;
+    };
     if x <= x0 {
         return y0;
     }
@@ -240,7 +389,11 @@ impl Body {
                 return Err(InvalidInput::new("body attribute", InvalidReason::Negative).into());
             }
         }
-        for (v, f) in [(self.height_m, "body.height_m"), (self.mass_kg, "body.mass_kg"), (self.reaction_ms, "body.reaction_ms")] {
+        for (v, f) in [
+            (self.height_m, "body.height_m"),
+            (self.mass_kg, "body.mass_kg"),
+            (self.reaction_ms, "body.reaction_ms"),
+        ] {
             if !(v > 0.0) {
                 return Err(InvalidInput::new(f, InvalidReason::Other("must be > 0")).into());
             }
@@ -260,7 +413,6 @@ pub fn make_body(
 ) -> Result<Body, CheckError> {
     crate::error::in_range(age_years, 0.0, MAX_AGE_Y, "age_years")?;
     crate::error::in_range(fitness, -1.0, 1.0, "fitness")?;
-    let factor = 1.0 + 0.4 * fitness;
     let mut b = Body {
         age_years,
         height_m: 0.0,
@@ -278,11 +430,7 @@ pub fn make_body(
         immunity: immunity.iter().copied().collect(),
     };
     for a in BodyAttr::ALL {
-        let mut v = math::round_to(a.at_age(age_years), 4);
-        if a.fitness_scaled() {
-            v = math::round_to(v * factor, 4);
-        }
-        b.set(a, v);
+        b.set(a, a.of_body(age_years, fitness));
     }
     for (&a, &v) in overrides {
         b.set(a, finite(v, "body override")?);
@@ -445,7 +593,10 @@ mod tests {
         // p6 6.15
         let b = Body::reference(30.0).unwrap();
         let v = blood_volume_l(&b);
-        let classes: Vec<u8> = [0.0, 0.10, 0.2, 0.35, 0.45].iter().map(|s| shock_class(s * v, &b)).collect();
+        let classes: Vec<u8> = [0.0, 0.10, 0.2, 0.35, 0.45]
+            .iter()
+            .map(|s| shock_class(s * v, &b))
+            .collect();
         assert_eq!(classes, vec![0, 1, 2, 3, 4]);
     }
 

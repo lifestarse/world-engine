@@ -42,16 +42,16 @@ struct Window {
     needs: &'static [&'static str],
 }
 
-/// Runs `e` through `windows`, records `<name>.genesis` and `<name>.<label>` fingerprints into
-/// `out`, and checks that every window grew each of its needed counts and left at least one living
+/// Runs `e` through `windows`, returns its `<name>.genesis` and `<name>.<label>` fingerprints,
+/// and checks that every window grew each of its needed counts and left at least one living
 /// resident in the home settlement. Same inputs twice give the same fingerprints (the second engine is
 /// built by `make` again).
 fn scenario(
-    out: &mut serde_json::Map<String, serde_json::Value>,
     name: &str,
     make: &dyn Fn() -> Engine<MemStore>,
     windows: &[Window],
-) {
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut out = serde_json::Map::new();
     let mut e = make();
     let fp0 = fingerprint_of(&e);
     assert_eq!(
@@ -97,6 +97,7 @@ fn scenario(
         );
         before = after;
     }
+    out
 }
 
 fn planet(seed: u64, persons: u32) -> Engine<MemStore> {
@@ -106,7 +107,8 @@ fn planet(seed: u64, persons: u32) -> Engine<MemStore> {
 
 #[test]
 fn golden_matrix() {
-    let mut out = serde_json::Map::new();
+    // Each scenario twice from nothing: the making itself is on trial.
+    we_core::kept::reckon_all();
     let d1 = || Span::std_days(1);
     let d29 = || Span::std_days(29);
     // Planet worlds: the full genesis chain, the weather of the planet, local hazards and the
@@ -149,111 +151,127 @@ fn golden_matrix() {
             },
         ]
     };
-    scenario(
-        &mut out,
-        "planet_s1_p8",
-        &|| planet(1, 8),
-        &planet_windows(
-            &[
-                "sim.action",
-                "sim.weather",
-                "sim.background",
-                "hazard:event",
-                "hazard:place_damaged",
-            ],
-            &[
-                "world.long_skip",
-                "sim.background",
-                "sim.birthday",
-                "sim.weather",
-                "hazard:cataclysm",
-            ],
-            &[
-                "world.long_skip",
-                "sim.person_died",
-                "sim.rollup",
-                "sim.rolled_up",
-                "hazard:cataclysm",
-            ],
-        ),
-    );
-    scenario(
-        &mut out,
-        "planet_s2_p8",
-        &|| planet(2, 8),
-        &planet_windows(
-            &[
-                "sim.action",
-                "sim.weather",
-                "sim.background",
-                "hazard:cataclysm",
-                "hazard:cataclysm_price",
-            ],
-            &[
-                "world.long_skip",
-                "sim.background",
-                "sim.birthday",
-                "hazard:cataclysm",
-            ],
-            &[
-                "world.long_skip",
-                "sim.person_died",
-                "sim.rollup",
-                "sim.rolled_up",
-                "sim.war_declared",
-                "hazard:cataclysm",
-            ],
-        ),
-    );
+    let s1 = || {
+        scenario(
+            "planet_s1_p8",
+            &|| planet(1, 8),
+            &planet_windows(
+                &[
+                    "sim.action",
+                    "sim.weather",
+                    "sim.background",
+                    "hazard:event",
+                    "hazard:place_damaged",
+                ],
+                &[
+                    "world.long_skip",
+                    "sim.background",
+                    "sim.birthday",
+                    "sim.weather",
+                    "hazard:cataclysm",
+                ],
+                &[
+                    "world.long_skip",
+                    "sim.person_died",
+                    "sim.rollup",
+                    "sim.rolled_up",
+                    "hazard:cataclysm",
+                ],
+            ),
+        )
+    };
+    let s2 = || {
+        scenario(
+            "planet_s2_p8",
+            &|| planet(2, 8),
+            &planet_windows(
+                &[
+                    "sim.action",
+                    "sim.weather",
+                    "sim.background",
+                    "hazard:cataclysm",
+                    "hazard:cataclysm_price",
+                ],
+                &[
+                    "world.long_skip",
+                    "sim.background",
+                    "sim.birthday",
+                    "hazard:cataclysm",
+                ],
+                &[
+                    "world.long_skip",
+                    "sim.person_died",
+                    "sim.rollup",
+                    "sim.rolled_up",
+                    "sim.war_declared",
+                    "hazard:cataclysm",
+                ],
+            ),
+        )
+    };
     // The burning place. Fires that reach a place are rare (DECISIONS 65): of the 48 seeds from 3 to 60
     // with a genesis only seed 20 has one in the first year, in its first month. (It was seed 15 until the
     // weather and the disasters took their numbers from the planet, DECISIONS 79: its lightning fire of
     // local day 56 belonged to the old weather.) No far skip here: seeds 1 and 2 pin it.
-    scenario(
-        &mut out,
-        "planet_s20_p8",
-        &|| planet(20, 8),
-        &[
-            Window {
-                label: "d1",
-                span: d1(),
-                needs: &["sim.background"],
-            },
-            Window {
-                label: "d30",
-                span: d29(),
-                needs: &["sim.background", "hazard:place_damaged", "hazard:place_burning", "sim.displaced"],
-            },
-            Window {
-                label: "y1",
-                span: Span::std_days(365 - 30),
-                needs: &["world.long_skip", "sim.background", "hazard:place_damaged"],
-            },
-        ],
-    );
+    let s20 = || {
+        scenario(
+            "planet_s20_p8",
+            &|| planet(20, 8),
+            &[
+                Window {
+                    label: "d1",
+                    span: d1(),
+                    needs: &["sim.background"],
+                },
+                Window {
+                    label: "d30",
+                    span: d29(),
+                    needs: &[
+                        "sim.background",
+                        "hazard:place_damaged",
+                        "hazard:place_burning",
+                        "sim.displaced",
+                    ],
+                },
+                Window {
+                    label: "y1",
+                    span: Span::std_days(365 - 30),
+                    needs: &["world.long_skip", "sim.background", "hazard:place_damaged"],
+                },
+            ],
+        )
+    };
     // A bare world (no planet) of a larger settlement for a year.
-    scenario(
-        &mut out,
-        "bare_s3_p40",
-        &|| bare(3, 40),
-        &[
-            Window {
-                label: "d1",
-                span: d1(),
-                needs: &["sim.action"],
-            },
-            Window {
-                label: "d30",
-                span: d29(),
-                needs: &["sim.action", "sim.attendance"],
-            },
-            Window {
-                label: "y1",
-                span: Span::std_days(365 - 30),
-                needs: &["sim.birthday"],
-            },
-        ],
-    );
+    let bare_world = || {
+        scenario(
+            "bare_s3_p40",
+            &|| bare(3, 40),
+            &[
+                Window {
+                    label: "d1",
+                    span: d1(),
+                    needs: &["sim.action"],
+                },
+                Window {
+                    label: "d30",
+                    span: d29(),
+                    needs: &["sim.action", "sim.attendance"],
+                },
+                Window {
+                    label: "y1",
+                    span: Span::std_days(365 - 30),
+                    needs: &["sim.birthday"],
+                },
+            ],
+        )
+    };
+    // They share nothing, so they live side by side.
+    let out = std::thread::scope(|t| {
+        let runs = [t.spawn(s1), t.spawn(s2), t.spawn(s20), t.spawn(bare_world)];
+        (runs.into_iter())
+            .flat_map(|r| r.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect::<serde_json::Map<_, _>>()
+    });
     check_golden(
         "golden_matrix",
         "matrix.json",

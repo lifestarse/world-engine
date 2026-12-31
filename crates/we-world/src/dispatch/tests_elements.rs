@@ -266,29 +266,28 @@ fn a_pot_of_water_goes_where_it_is_carried() {
     );
 }
 
-/// A fire in the open burns on when the weather is not known, and that is said; under a roof no rain is
-/// missing.
+/// In an air nobody knows nothing is worked out of a fire: it stands as it was, and that is said, once.
 #[test]
-fn unknown_rain_on_a_fire_is_a_gap() {
-    for (key, unknown) in [("street", 1), ("home", 0)] {
+fn unknown_air_of_a_fire_is_a_gap() {
+    for key in ["street", "home"] {
         let (mut e, _, who, place) = with_nothing_at(103, key);
         put_fire(&mut e, who, place, true);
         let now = e.st.now;
         e.burn_fires(now);
-        assert!(gaps(&e, "world.acts.weather").is_empty(), "{:?}", e.st.gaps);
+        let laid = e.st.fires[&place].clone();
+        for code in ["world.acts.weather", "world.matter.air"] {
+            assert!(gaps(&e, code).is_empty(), "{:?}", e.st.gaps);
+        }
         e.or.weather = None;
         e.burn_fires(now.saturating_add(we_core::time::Span::minutes(10)));
         assert_eq!(
-            gaps(&e, "world.acts.weather").len(),
-            unknown,
+            gaps(&e, "world.matter.air").len(),
+            1,
             "{key}: {:?}",
             e.st.gaps
         );
-        let fire = &e.st.fires[&place];
-        assert!(
-            fire.burning() && fire.fuel.dry_kg() < 5.0,
-            "{key}: {fire:?}"
-        );
+        assert!(laid.burning());
+        assert_eq!(e.st.fires[&place], laid, "{key}");
     }
 }
 
@@ -388,7 +387,6 @@ fn a_kindled_fire_burns_out_the_same_in_one_advance_and_in_many() {
     };
     let ((mut one, street), (mut many, _)) = (lit(), lit());
     let laid = one.st.fires[&street].fuel.dry_kg();
-    // A stack of any size burns for about an hour.
     one.advance(Span::minutes(30)).unwrap();
     for _ in 0..10 {
         many.advance(Span::minutes(3)).unwrap();
@@ -405,24 +403,30 @@ fn a_kindled_fire_burns_out_the_same_in_one_advance_and_in_many() {
     // Two days: the first day boundary may come while the fire still burns.
     one.advance(Span::std_days(2)).unwrap();
     assert!(one.st.fires.is_empty(), "{:?}", one.st.fires);
-    for _ in 0..8 {
-        many.advance(Span::minutes(5)).unwrap();
+    // How long it burns goes by its heat (DECISIONS 122): the embers glow for hours.
+    for _ in 0..24 {
+        many.advance(Span::minutes(120)).unwrap();
         burnt(&mut many);
     }
     assert!(many.st.fires.is_empty(), "{:?}", many.st.fires);
 }
 
-/// Of two like fires that have burnt down to a quarter, the one that is fed outlasts the other, and goes out
-/// in its turn.
+/// Of two like fires that have burnt for an hour, the one that is fed with as much again gives more heat for the next hour, has
+/// burnt more of its wood by the end of it, and has more left. It need not outlast the other: a fire grows and dies by its heat
+/// (DECISIONS 122), and a greater one is hotter and burns faster.
 #[test]
-fn a_fed_fire_lasts_longer() {
-    let burns_on = |fed: bool| {
+fn a_fed_fire_burns_greater() {
+    let hour = |fed: bool| {
         let (mut e, c, who, street) = with_nothing_at(107, "street");
         put_fire(&mut e, who, street, true);
-        let fire = e.st.fires.get_mut(&street).unwrap();
-        fire.fuel.take(0.75, &BTreeMap::new());
-        fire.restack();
-        burnt(&mut e);
+        let on = |e: &mut Engine<MemStore>, minutes: i64| {
+            e.st.now = e.st.now.saturating_add(Span::minutes(minutes));
+            let f = burnt(e).remove(&street).expect("it burns");
+            assert!(f.burning());
+            (f.watts, f.fuel.kg())
+        };
+        let (_, before) = on(&mut e, 60);
+        assert!(before < 4.0, "an hour burns a part of the 5 kg: {before}");
         if fed {
             let wood = give(
                 &mut e,
@@ -436,18 +440,18 @@ fn a_fed_fire_lasts_longer() {
             assert_served(&e);
             assert!(r.done, "{r:?} log {:?}", e.st.acts.log.last());
             assert!(e.st.items.get(wood).is_none(), "the wood is on the fire");
-            assert!((e.st.fires[&street].fuel.kg() - 6.25).abs() < 0.1);
         }
-        e.detach(c).unwrap();
-        // The quarter is gone in half an hour, the fed fire in three quarters of an hour.
-        e.advance(Span::minutes(35)).unwrap();
-        let left = burnt(&mut e).get(&street).is_some_and(|f| f.burning());
-        e.advance(Span::minutes(25)).unwrap();
-        assert!(burnt(&mut e).is_empty(), "{:?}", e.st.fires);
-        left
+        let laid = e.st.fires[&street].fuel.kg();
+        assert!((laid - before - if fed { 5.0 } else { 0.0 }).abs() < 0.1);
+        let half = on(&mut e, 30);
+        let whole = on(&mut e, 30);
+        (half.0, whole.0, laid - whole.1, whole.1)
     };
-    assert!(!burns_on(false));
-    assert!(burns_on(true));
+    let (alone, fed) = (hour(false), hour(true));
+    assert!(
+        fed.0 > alone.0 && fed.1 > alone.1 && fed.2 > alone.2 && fed.3 > alone.3,
+        "fed {fed:?}, alone {alone:?}"
+    );
 }
 
 /// Rain is drawn into a mug: what falls into its mouth in the minute of the step, and never more than the mug

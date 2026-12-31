@@ -3,7 +3,7 @@
 use super::*;
 use crate::action::NoExecutor;
 use crate::oracles::{PolityFacts, PolityUnavailable, WeatherOracle, WeatherSample};
-use crate::tests::{oracles, site_a, site_b, stormy_world, world, Stormy};
+use crate::tests::{oracles, site_a, site_b, stormy_world, world, world_from, Stormy};
 use std::sync::Arc;
 use we_contracts::keys::PolityId;
 
@@ -998,7 +998,9 @@ fn the_people_of_a_year_do_not_depend_on_the_skip() {
     let or = counted(5);
     let whole = 3 * MINUTES_PER_YEAR + 100 * 1440;
     let run = |lod: Lod, steps: &[i64]| {
-        let (mut st, _) = world(44, &or);
+        let (mut st, ids) = world(44, &or);
+        // The count is of the settlement; whoever lives there by name only costs days.
+        alone(&mut st, ids[2], 100_000_000);
         st.sites.get_mut(site_a()).expect("a").polity = Some(PolityId(1));
         for site in [site_a(), site_b()] {
             st.set_site_lod(site, lod).expect("lod");
@@ -1046,7 +1048,17 @@ fn the_people_of_a_year_do_not_depend_on_the_skip() {
 
 /// A world of the given level of detail whose people can pay their food and die of no age, with nobody falling ill.
 fn lasting(or: &WorldOracles, seed: u64, lod: Lod) -> (WorldState, Vec<PersonId>) {
-    let (mut st, ids) = world(seed, or);
+    lasting_from(or, seed, lod, Instant::at_minute(10_000))
+}
+
+/// `lasting` from another instant.
+fn lasting_from(
+    or: &WorldOracles,
+    seed: u64,
+    lod: Lod,
+    now: Instant,
+) -> (WorldState, Vec<PersonId>) {
+    let (mut st, ids) = world_from(seed, or, now);
     rich(&mut st);
     for (_, p) in st.people.iter_mut() {
         p.core.dies = Instant::MAX;
@@ -1084,7 +1096,7 @@ fn alone(st: &mut WorldState, pid: PersonId, cash: i64) {
 fn a_war_inside_a_fold_drafts_and_kills_as_day_by_day() {
     let mut history = crate::society::PolityTimeline::new();
     for year in 0..=5 {
-        let f = facts(PolityId(1), (1..=2).contains(&year).then_some(PolityId(2)));
+        let f = facts(PolityId(1), (year == 1).then_some(PolityId(2)));
         history.insert(
             year,
             PolityFacts {
@@ -1101,14 +1113,16 @@ fn a_war_inside_a_fold_drafts_and_kills_as_day_by_day() {
             let mut or = oracles(true);
             no_first_cases(&mut or);
             or.cfg.max_catchup_days = max_catchup_days;
-            or.cfg.war_loss_per_day = 0.0005;
+            or.cfg.war_loss_per_day = 0.002;
             or.polity = Some(history.clone());
-            let (mut st, ids) = lasting(&or, seed, Lod::Background);
+            // From the last weeks before the war to the first after it.
+            let before = Instant::at_minute(MINUTES_PER_YEAR - 20 * 1440);
+            let (mut st, ids) = lasting_from(&or, seed, Lod::Background, before);
             st.sites.get_mut(site_a()).expect("a").polity = Some(PolityId(1));
             for pid in [ids[0], ids[2]] {
                 st.people.get_mut(pid).expect("p").core.sex = Some(we_contracts::scales::Sex::Male);
             }
-            let ev = go(&mut st, &or, &[4 * MINUTES_PER_YEAR]);
+            let ev = go(&mut st, &or, &[MINUTES_PER_YEAR + 40 * 1440]);
             ev.into_iter()
                 .filter(|(_, e)| match e {
                     SimEvent::WarDeclared { .. }
@@ -1137,7 +1151,7 @@ fn a_war_inside_a_fold_drafts_and_kills_as_day_by_day() {
     }
     assert!(
         fell,
-        "three men in ten fall in two years of war: somebody does in twenty worlds"
+        "half of the men fall in a year of such a war: somebody does in twenty worlds"
     );
 }
 
@@ -1214,20 +1228,26 @@ fn a_sentence_ends_inside_a_fold() {
     }
 }
 
-/// A couple has the same children however the time passes, and none after the father's death.
+/// A couple has the same children however the time passes, and none after the father's death. Only the two live there: what
+/// the others do is no part of it. The seed is one whose mother bears twice in the four years, once of a conception after
+/// the day on which the father of the other case dies, so that both cases have something to catch.
 #[test]
 fn a_couple_has_the_same_children_however_time_passes() {
     use crate::state::Relation;
     use we_contracts::scales::Sex;
     let year = MINUTES_PER_YEAR;
-    let mut any = 0;
-    for seed in [44, 45] {
+    let mut born = Vec::new();
+    for seed in [2] {
         for widowed in [false, true] {
+            // The world of the seed 2 and the day 700: conceptions about the days 360 and 1105.
             let run = |lod: Lod, max_catchup_days: u32, steps: &[i64]| {
                 let mut or = oracles(true);
                 no_first_cases(&mut or);
                 or.cfg.max_catchup_days = max_catchup_days;
                 let (mut st, ids) = lasting(&or, seed, lod);
+                for (id, p) in st.people.iter_mut() {
+                    p.core.alive = ids[..2].contains(&id);
+                }
                 let start = st.now;
                 for (k, sex, relation, head, age) in [
                     (0, Sex::Male, Relation::Head, None, 25),
@@ -1237,7 +1257,7 @@ fn a_couple_has_the_same_children_however_time_passes() {
                     (core.sex, core.relation, core.head) = (Some(sex), Some(relation), head);
                     core.born = start.saturating_add(Span::minutes(-age * year));
                 }
-                let dies = start.saturating_add(Span::minutes(3 * year));
+                let dies = start.saturating_add(Span::minutes(700 * 1440));
                 if widowed {
                     st.people.get_mut(ids[0]).expect("father").core.dies = dies;
                 }
@@ -1272,7 +1292,7 @@ fn a_couple_has_the_same_children_however_time_passes() {
                 }
                 of
             };
-            let whole = 8 * year;
+            let whole = 4 * year;
             let daily = run(Lod::Background, 4000, &[whole]);
             assert_eq!(
                 run(Lod::Background, 5, &[whole]),
@@ -1288,15 +1308,18 @@ fn a_couple_has_the_same_children_however_time_passes() {
                 run(
                     Lod::Statistical,
                     400,
-                    &[1000 * 1440 + 77, whole - 1000 * 1440 - 77]
+                    &[500 * 1440 + 77, whole - 500 * 1440 - 77]
                 ),
                 daily,
                 "seed {seed}: a far skip cut in two"
             );
-            any += daily.len();
+            born.push(daily.len());
         }
     }
-    assert!(any > 0, "about one child in 1550 days of marriage");
+    assert!(
+        born[1] > 0 && born[0] > born[1],
+        "children of both, and fewer of the dead: {born:?}"
+    );
 }
 
 /// Local hazards come in a far skip too, and are never more than a month behind where somebody lives.
@@ -1309,7 +1332,7 @@ fn a_far_skip_has_local_hazards() {
     for site in [site_a(), site_b()] {
         st.set_site_lod(site, Lod::Statistical).expect("lod");
     }
-    let ev = go(&mut st, &or, &[10 * MINUTES_PER_YEAR]);
+    let ev = go(&mut st, &or, &[4 * MINUTES_PER_YEAR]);
     let years: std::collections::BTreeSet<i64> = ev
         .iter()
         .filter(|(_, e)| matches!(e, SimEvent::Hazard { .. }))

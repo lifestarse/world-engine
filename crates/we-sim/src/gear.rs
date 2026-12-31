@@ -1027,9 +1027,10 @@ mod tests {
             (mass_kg("mail").unwrap_or(0.0) + mass_kg("helmet").unwrap_or(0.0) - 11.0).abs() < 1e-9
         );
         assert_eq!(
-            (mass_kg("groceries"), mass_kg("needle"), mass_kg("cloak")),
+            (mass_kg("blanket"), mass_kg("needle"), mass_kg("cloak")),
             (Some(1.5), Some(0.002), Some(1.5))
         );
+        assert!(mass_kg("groceries").is_none(), "food has the weight of its lots");
         // One row for a key, in one of the two tables, and every weapon and armour has its row in the fight tables.
         let keys: Vec<&str> = CATALOG
             .iter()
@@ -1116,7 +1117,7 @@ mod tests {
         give(
             &mut st,
             me,
-            &[("spear", 1), ("shield", 1), ("groceries", 2)],
+            &[("spear", 1), ("shield", 1), ("blanket", 2)],
         );
         assert_eq!(hands_free(&st, me, both, None), 2, "both hang on his back");
         assert!(

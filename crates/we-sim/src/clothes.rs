@@ -128,26 +128,28 @@ pub fn wardrobes(st: &WorldState, who: &BTreeSet<PersonId>) -> BTreeMap<PersonId
     let home = |p: &PersonId| st.people.get(*p).and_then(|p| p.ext.home);
     homes.extend(who.iter().filter_map(home).map(|h| (h, 0.0)));
     for it in st.items.iter() {
-        let Some(p) = piece(it) else { continue };
+        // Whose it is comes first: most things are of others.
         match &it.at {
             ItemAt::Person { holder, .. } => {
                 let w = holder.person().and_then(|h| out.get_mut(&h));
-                match w {
-                    Some(w) if p.1.bed => w.bedding += p.1.clo,
-                    Some(w) => w.pieces.push(p),
+                match w.and_then(|w| Some((w, piece(it)?))) {
+                    Some((w, p)) if p.1.bed => w.bedding += p.1.clo,
+                    Some((w, p)) => w.pieces.push(p),
                     None => {}
                 }
             }
-            ItemAt::Place { holder, .. } if p.1.bed => {
-                if let Some(clo) = homes.get_mut(holder) {
-                    *clo += p.1.clo;
+            ItemAt::Place { holder, .. } => {
+                if let (Some(clo), Some(p)) = (homes.get_mut(holder), piece(it)) {
+                    if p.1.bed {
+                        *clo += p.1.clo;
+                    }
                 }
             }
             _ => {}
         }
     }
     let mut heads: BTreeMap<PlaceId, u32> = BTreeMap::new();
-    for p in st.people.values().filter(|p| p.core.alive) {
+    for p in st.people.living().map(|(_, p)| p).filter(|p| p.core.alive) {
         if let Some(h) = p.ext.home.filter(|h| homes.contains_key(h)) {
             *heads.entry(h).or_default() += 1;
         }

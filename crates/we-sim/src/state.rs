@@ -363,6 +363,10 @@ pub struct PlanExt {
     /// (`WorldState::strays`), or nothing is left of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remains: Option<ItemId>,
+    /// \[NEW\] What he died of by his own body, which is matter now, and the wound it was: who made the wound may be told
+    /// later (`law::died_of`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub died_of: Option<(we_body::types::DeathCause, Option<we_core::id::WoundId>)>,
 }
 
 /// One person across all tiers (ARCHITECTURE.md 8.2).
@@ -807,10 +811,15 @@ pub struct BurialPlan {
 pub struct WorldState {
     pub seed: WorldSeed,
     pub now: Instant,
+    /// \[NEW\] The instant that is worked out while the clock still stands at the start of its slice, or already past it: a
+    /// midnight, a death, a birth. None = the clock itself. What falls to the ground falls at this instant, however the
+    /// advance is cut (`moment`).
+    #[serde(skip)]
+    pub(crate) worked: Option<Instant>,
     pub epoch: Epoch,
     pub planet: Option<PlanetRef>,
     pub ids: IdAlloc,
-    pub people: Table<PersonId, Person>,
+    pub people: crate::people::People,
     pub creatures: Table<CreatureId, Creature>,
     pub sites: Table<SiteId, SiteState>,
     pub items: we_space::items::ItemRegistry,
@@ -986,15 +995,29 @@ impl PersonInit {
 }
 
 impl WorldState {
+    /// The instant at which things happen now (`worked`).
+    pub(crate) fn moment(&self) -> Instant {
+        self.worked.unwrap_or(self.now)
+    }
+
+    /// Works out what happens at `at`.
+    pub(crate) fn at_moment<T>(&mut self, at: Instant, work: impl FnOnce(&mut WorldState) -> T) -> T {
+        let was = self.worked.replace(at);
+        let done = work(self);
+        self.worked = was;
+        done
+    }
+
     /// An empty world at `now`; the epoch is the creation instant (w1 3.1).
     pub fn new(seed: WorldSeed, now: Instant) -> WorldState {
         WorldState {
             seed,
             now,
+            worked: None,
             epoch: Epoch::new(now),
             planet: None,
             ids: IdAlloc::default(),
-            people: Table::new(),
+            people: Default::default(),
             creatures: Table::new(),
             sites: Table::new(),
             items: Default::default(),
@@ -1640,7 +1663,7 @@ impl WorldState {
     /// Alive persons present at a site, in id order.
     pub fn residents(&self, site: SiteId) -> Vec<PersonId> {
         self.people
-            .iter()
+            .living()
             .filter(|(_, p)| p.core.alive && p.is_at(site))
             .map(|(id, _)| id)
             .collect()
@@ -1725,6 +1748,7 @@ mod remove_item_tests {
         let mut init = PersonInit::new("p0", site);
         init.age = Some(30.0);
         let who = st.add_person(&or, init).expect("person").0;
+        crate::tests::empty_handed(&mut st, who);
         let ropes = |st: &mut WorldState, n: u32| -> Vec<ItemId> {
             st.people
                 .get_mut(who)

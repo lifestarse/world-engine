@@ -10,6 +10,7 @@ use crate::illness::{IllnessSeason, IllnessSpec, ILL_DAY_MIN};
 use crate::types::IllnessId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 use we_checks::resolve::degree_of;
 use we_core::math;
 use we_core::rng::dist::{normal_from_unit, poisson_from_unit};
@@ -46,7 +47,11 @@ pub fn final_size(r0: f64) -> f64 {
         return 0.0;
     }
     let mut z = 1.0 - math::exp(-r0);
-    for _ in 0..200 {
+    // Near R0 = 1 the last digits go round in a ring and never come to rest: the turns left are those of the last ring.
+    let (mut mark, mut since, mut wait) = (z, 0, 8);
+    let mut left = 200;
+    while left > 0 {
+        left -= 1;
         let e = math::exp(-r0 * z);
         let f = 1.0 - e - z;
         let d = r0 * e - 1.0;
@@ -54,6 +59,12 @@ pub fn final_size(r0: f64) -> f64 {
         z -= step;
         if step.abs() < 1e-15 {
             break;
+        }
+        since += 1;
+        if z == mark {
+            left %= since;
+        } else if since == wait {
+            (mark, since, wait) = (z, 0, 2 * wait);
         }
     }
     z.clamp(0.0, 1.0)
@@ -174,13 +185,18 @@ fn turnover(spec: &IllnessSpec, crowd: &Crowd) -> f64 {
 
 /// Whom one ill person gives it to where nobody is safe: R0 = b N / (g + a + m), the meetings of a day times the days.
 pub fn r0(spec: &IllnessSpec, crowd: &Crowd) -> f64 {
+    r0_at(spec, crowd, crowding(crowd.place))
+}
+
+/// The same where people live so close together (`crowding`).
+fn r0_at(spec: &IllnessSpec, crowd: &Crowd, close: f64) -> f64 {
     let a_day = if spec.waterborne {
         if crowd.clean_water {
             return 0.0;
         }
         FOULS * crowd.people.clamp(0.0, WELL_PEOPLE)
     } else {
-        CLOSE_DAYS * crowding(crowd.place)
+        CLOSE_DAYS * close
     };
     hazard(spec, a_day, crowd.strength) * season(spec, crowd) * course_days(spec)
 }
@@ -191,22 +207,25 @@ pub fn r0(spec: &IllnessSpec, crowd: &Crowd) -> f64 {
 /// (R0 17, 14 days, births 4 %) come out at 236 thousand; the islands and towns of history say 250 to 500.
 pub fn holds_from(spec: &IllnessSpec, crowd: &Crowd) -> f64 {
     let r = r0(spec, &crowd.all_year());
-    let w = turnover(spec, crowd);
+    holds_at(r, turnover(spec, crowd), course_days(spec))
+}
+
+/// The same by its R0 over the year, the turnover and the days of a course.
+fn holds_at(r: f64, w: f64, days: f64) -> f64 {
     if !(r > 1.0 && w > 0.0) {
         return f64::INFINITY;
     }
-    let a = 1.0 + YEAR_DAYS / (w * course_days(spec));
+    let a = 1.0 + YEAR_DAYS / (w * days);
     KEEPS_SIGMA * KEEPS_SIGMA * a * a / (r - 1.0)
 }
 
 /// Chance that a germ at its balance among `people` fewer than those who hold it (`holds_from`) is there still after so
 /// many years. The time until chance takes the last sick one grows with the exponent of (mean / sd)^2 of their number; its
 /// unit is that of their swings, (days of a course / turnover / (R0 - 1))^(1/2). The factor 2 is read off the count day
-/// by day (`day`) \[A\].
-fn stays_on(spec: &IllnessSpec, crowd: &Crowd, people: f64, years: f64) -> f64 {
-    let (r, w) = (r0(spec, crowd), turnover(spec, crowd));
-    let above = KEEPS_SIGMA * KEEPS_SIGMA * people / holds_from(spec, crowd);
-    let unit = math::sqrt(course_days(spec) / YEAR_DAYS / (w * (r - 1.0).max(1e-9)));
+/// by day (`day`) \[A\]. R0 over the year, the turnover and the days of a course, as in `holds_at`.
+fn stays_on((r, w, days): (f64, f64, f64), people: f64, years: f64) -> f64 {
+    let above = KEEPS_SIGMA * KEEPS_SIGMA * people / holds_at(r, w, days);
+    let unit = math::sqrt(days / YEAR_DAYS / (w * (r - 1.0).max(1e-9)));
     math::exp(-years / (unit * math::exp_m1((2.0 * above).min(100.0))).max(1e-9))
 }
 
@@ -217,11 +236,17 @@ pub fn severe_share(virulence: f64, strength: f64) -> f64 {
         return 0.0;
     }
     let target = 100.0 * (1.0 - virulence.min(1.0)) * (0.6 + 0.4 * strength.clamp(0.0, 1.0));
-    let target = math::round_half_even(target).clamp(1.0, 99.0) as u8;
-    let bad = (1..=100u8)
-        .filter(|r| matches!(degree_of(*r, target), Degree::BadFailure | Degree::Fumble))
-        .count();
-    bad as f64 / 100.0
+    /// By target.
+    static BAD: LazyLock<[f64; 100]> = LazyLock::new(|| {
+        std::array::from_fn(|target| {
+            let bad = |r: &u8| {
+                let degree = degree_of(*r, target as u8);
+                matches!(degree, Degree::BadFailure | Degree::Fumble)
+            };
+            (1..=100u8).filter(bad).count() as f64 / 100.0
+        })
+    });
+    BAD[math::round_half_even(target).clamp(1.0, 99.0) as usize]
 }
 
 /// Share of the cases that die in bodies of this endurance.
@@ -243,18 +268,22 @@ pub fn foul_chance(spec: &IllnessSpec, crowd: &Crowd, ill: f64, abroad: Abroad) 
 /// What a healthy one of the crowd meets of the germ in a day, not by his water: from the `ill` of the crowd, from the
 /// strangers, from kept and wild beasts.
 pub fn met(spec: &IllnessSpec, crowd: &Crowd, ill: f64, abroad: Abroad) -> f64 {
+    met_at(spec, crowd, crowding(crowd.place), ill, abroad)
+}
+
+fn met_at(spec: &IllnessSpec, crowd: &Crowd, close: f64, ill: f64, abroad: Abroad) -> f64 {
     if spec.waterborne || !(crowd.people > 0.0) {
         return 0.0;
     }
     let sick = ill / crowd.people + crowd.visits / YEAR_DAYS * abroad.ill;
-    let close = CLOSE_DAYS * crowding(crowd.place) * season(spec, crowd) * sick;
+    let close = CLOSE_DAYS * close * season(spec, crowd) * sick;
     hazard(spec, close, crowd.strength)
         + (spec.herd_leap * crowd.beasts + spec.wild_leap * crowd.wild) * weakness(crowd.strength)
 }
 
 /// The same with the water, its wells taken together.
-fn met_all(spec: &IllnessSpec, crowd: &Crowd, ill: f64, abroad: Abroad) -> f64 {
-    met(spec, crowd, ill, abroad)
+fn met_all(spec: &IllnessSpec, crowd: &Crowd, close: f64, ill: f64, abroad: Abroad) -> f64 {
+    met_at(spec, crowd, close, ill, abroad)
         + hazard(spec, foul_chance(spec, crowd, ill, abroad), crowd.strength)
 }
 
@@ -341,8 +370,7 @@ pub fn day(
     toll.add(
         fresh,
         dead,
-        comes_back(spec, abroad)
-            || (spec.from_beasts() && crowd.people >= holds_from(spec, crowd)),
+        comes_back(spec, abroad) || (spec.from_beasts() && crowd.people >= holds_from(spec, crowd)),
     );
     toll
 }
@@ -355,6 +383,24 @@ pub fn span(
     abroad: Abroad,
     held: &mut Held,
     years: f64,
+    dice: impl FnMut() -> f64,
+) -> Toll {
+    span_at(
+        spec,
+        (crowd, crowding(crowd.place)),
+        abroad,
+        held,
+        years,
+        dice,
+    )
+}
+
+fn span_at(
+    spec: &IllnessSpec,
+    (crowd, close): (&Crowd, f64),
+    abroad: Abroad,
+    held: &mut Held,
+    years: f64,
     mut dice: impl FnMut() -> f64,
 ) -> Toll {
     let mut toll = Toll::default();
@@ -362,14 +408,15 @@ pub fn span(
         return toll;
     }
     let crowd = &crowd.all_year();
-    let (r, w, days) = (r0(spec, crowd), turnover(spec, crowd), course_days(spec));
+    let r = r0_at(spec, crowd, close);
+    let (w, days) = (turnover(spec, crowd), course_days(spec));
     if !spec.from_beasts() && !(held.ill > 0.0 || abroad.ill > 0.0) {
         // Nobody has it and nobody can bring it.
         held.safe *= math::exp(-w * years);
         return toll;
     }
     let kills = death_share(spec, crowd.strength);
-    let keeps = crowd.people >= holds_from(spec, crowd);
+    let keeps = crowd.people >= holds_at(r, w, days);
     let steps = math::ceil(years).clamp(1.0, STEPS_MAX);
     let dt = years / steps;
     let mut n = crowd.people;
@@ -386,7 +433,7 @@ pub fn span(
             && carriers == 0.0
             && (keeps || {
                 let faded = held.safe * math::exp(-w * dt);
-                r * (1.0 - faded) > 1.0 && dice() < stays_on(spec, crowd, n, dt)
+                r * (1.0 - faded) > 1.0 && dice() < stays_on((r, w, days), n, dt)
             });
         if stays {
             // It takes the newborn and those whose safety ran out, as they come.
@@ -402,7 +449,7 @@ pub fn span(
         let open = 1.0 - held.safe;
         let now = r * open;
         // Those who catch it from outside, a share of the people.
-        let come = met_all(spec, crowd, 0.0, abroad) * YEAR_DAYS * dt * open;
+        let come = met_all(spec, crowd, close, 0.0, abroad) * YEAR_DAYS * dt * open;
         let (taken, lives) = if now > 1.0 {
             // How often it comes in: a foul well gives it to many at once, else each comes alone, and his line may end
             // before it grows, with the chance 1 / R.
@@ -451,11 +498,12 @@ pub fn years_of_all(
 ) -> BTreeMap<IllnessId, Toll> {
     let mut out = BTreeMap::new();
     let mut crowd = *crowd;
+    let close = crowding(crowd.place);
     for (id, spec) in table.iter().filter(|(_, s)| s.goes_round()) {
         let away = abroad(*id);
         let mine = held.entry(*id).or_default();
         let mut k = 0;
-        let toll = span(spec, &crowd, away, mine, years, || {
+        let toll = span_at(spec, (&crowd, close), away, mine, years, || {
             k += 1;
             dice(&spec.name, k)
         });

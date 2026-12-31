@@ -110,7 +110,12 @@ fn fight_moment(
     change(&mut e, p);
     decide(&mut e, c[0], kind, say);
     decide(&mut e, c[1], MenuKind::Wait, None);
-    decide(&mut e, c[2], MenuKind::Wait, None);
+    // The enemy means to lay hands on them and is too far off. If nobody went for anybody the fight would be over.
+    let press = MenuKind::Fight {
+        key: "press".into(),
+        target: Some(ActorId::Person(p[0])),
+    };
+    decide(&mut e, c[2], press, None);
     e.run_scenes().unwrap();
     assert_eq!(e.scenes[&id].scene.moment, 1);
     (e, id, p.map(ActorId::Person), c)
@@ -348,7 +353,8 @@ fn a_touch_is_felt_by_the_person_next_to_him() {
         let felt = &e.sessions[&c].inbox.felt;
         felt.iter().filter(|f| f.kind == FeltKind::Touch).count()
     };
-    assert_eq!((felt(ca), felt(cb)), (0, 1));
+    // Skin on skin is felt by both.
+    assert_eq!((felt(ca), felt(cb)), (1, 1));
     let rows: Vec<ActorId> = world_events(&mut e)
         .into_iter()
         .filter_map(|w| match w {

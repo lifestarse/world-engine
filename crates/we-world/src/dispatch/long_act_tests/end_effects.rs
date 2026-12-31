@@ -71,6 +71,7 @@ pub(super) fn defer_cooking(
         },
         None,
     );
+    crate::dispatch::tests::with_matter(e, loaf);
     let id = TargetRef::Item(loaf);
     let cut = StateKey::new("cut").unwrap();
     e.st.entity_states.insert(id.clone(), cut.clone());
@@ -118,6 +119,7 @@ pub(super) fn one_thing_makes_one_late_product() {
         floor,
         None,
     );
+    crate::dispatch::tests::with_matter(&mut e, flour);
     let count = |e: &Engine<MemStore>| {
         e.st.items
             .iter()
@@ -242,60 +244,46 @@ pub(super) fn a_long_act_whose_thing_was_changed_by_another_is_applied() {
     }
 }
 
-/// The core `heat` step leaves the state `cooked` also at the end of a long act that only thaws,
-/// or whose food engine has the word (staged): there the meat stays raw. Boiled on the core path
-/// it is cooked.
+/// What a long act says of a food at its end is a word on the thing. Only heat cooks (DECISIONS.md 120), so its matter is as raw
+/// as before.
 #[test]
-pub(super) fn only_a_long_act_that_cooks_leaves_food_cooked() {
-    use we_acts_material::food::FoodLabel;
+pub(super) fn the_word_of_a_long_act_cooks_no_food() {
     use we_contracts::items::ItemAt;
     use we_contracts::scales::{ItemSize, PlaceSlot};
-    for (cls, staged, cooked) in [
-        ("food.thaw", false, false),
-        ("food.boil", true, false),
-        ("food.boil", false, true),
-    ] {
-        let (mut e, c, p, _) = scene(63);
-        start(&mut e, c, p);
-        let me = ActorId::Person(p[1]);
-        let floor = ItemAt::Place {
-            slot: PlaceSlot::Place,
-            holder: e.st.whereabouts.bound_for(me).unwrap(),
-            pos: None,
-        };
-        let meat = e.st.items.create(
-            &mut e.st.ids,
-            ItemKind::Food,
-            SpecKey::new("meat").unwrap(),
-            0.5,
-            ItemSize::Small,
-            floor,
-            None,
-        );
-        let id = TargetRef::Item(meat);
-        let pid = e.going_acts(me)[0];
-        let run = e.st.acts.processes.get_mut(&pid).unwrap();
-        run.plan.frame.cls = ClassId::new(cls).unwrap();
-        run.effects.push(we_acts::ActEffect::StateChange {
-            entity: id.clone(),
-            from: None,
-            to: StateKey::new("cooked").unwrap(),
-        });
-        run.owned = staged;
-        end_act(&mut e, c, p, pid, true);
-        assert_eq!(ends(&e, p[1]), ["done"], "{cls}, staged {staged}");
-        assert_eq!(
-            state_of(&e, id),
-            cooked.then_some("cooked"),
-            "{cls}, staged {staged}"
-        );
-        let food = e.food_of(e.st.items.get(meat).unwrap()).unwrap();
-        assert_eq!(
-            (food.has(FoodLabel::Raw), food.has(FoodLabel::Cooked)),
-            (!cooked, cooked),
-            "{cls}, staged {staged}: {food:?}"
-        );
-    }
+    let (mut e, c, p, _) = scene(63);
+    start(&mut e, c, p);
+    let me = ActorId::Person(p[1]);
+    let floor = ItemAt::Place {
+        slot: PlaceSlot::Place,
+        holder: e.st.whereabouts.bound_for(me).unwrap(),
+        pos: None,
+    };
+    let meat = e.st.items.create(
+        &mut e.st.ids,
+        ItemKind::Food,
+        SpecKey::new("meat").unwrap(),
+        0.5,
+        ItemSize::Small,
+        floor,
+        None,
+    );
+    crate::dispatch::tests::with_matter(&mut e, meat);
+    crate::dispatch::tests::with_matter(&mut e, meat);
+    let raw = e.food_of(e.st.items.get(meat).unwrap()).unwrap();
+    let id = TargetRef::Item(meat);
+    let pid = e.going_acts(me)[0];
+    let run = e.st.acts.processes.get_mut(&pid).unwrap();
+    run.effects.push(we_acts::ActEffect::StateChange {
+        entity: id.clone(),
+        from: None,
+        to: StateKey::new("cooked").unwrap(),
+    });
+    end_act(&mut e, c, p, pid, true);
+    assert_eq!(ends(&e, p[1]), ["done"]);
+    assert_eq!(state_of(&e, id), Some("cooked"));
+    let food = e.food_of(e.st.items.get(meat).unwrap()).unwrap();
+    assert_eq!(food.lump.marks, raw.lump.marks);
+    assert!(food.keys().iter().any(|k| k == "raw"), "{food:?}");
 }
 
 /// A staged long meal whose loaf is gone is stopped by the re-check of the next moment. What the
@@ -327,6 +315,7 @@ pub(super) fn a_staged_long_act_stopped_by_the_re_check_leaves_no_residue() {
         hand,
         Some(me),
     );
+    crate::dispatch::tests::with_matter(&mut e, loaf);
     // No role: the food engine takes what is in his hand.
     let eat = Intent {
         choice: Choice::Free(Frame {
@@ -527,6 +516,7 @@ pub(super) fn a_long_fetch_stops_once_the_thing_is_carried_off() {
             lying(here),
             None,
         );
+        crate::dispatch::tests::with_matter(&mut e, loaf);
         let s = e.sessions.get_mut(&c[1]).unwrap();
         let roles = [
             (

@@ -209,6 +209,10 @@ impl ResidueRouter {
                     } else {
                         0.0
                     };
+                    // What nobody attends and what nothing comes of is no work to wait for: the cold does the cooling.
+                    if then.is_empty() && !*attend {
+                        continue;
+                    }
                     self.push(Deferred {
                         due_s: now_s + left,
                         seq,

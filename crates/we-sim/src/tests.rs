@@ -53,7 +53,15 @@ pub(crate) fn oracles(weather: bool) -> WorldOracles {
 }
 
 pub(crate) fn world(seed: u64, or: &WorldOracles) -> (WorldState, Vec<PersonId>) {
-    let now = Instant::at_minute(10_000);
+    world_from(seed, or, Instant::at_minute(10_000))
+}
+
+/// `world` that begins at another instant.
+pub(crate) fn world_from(
+    seed: u64,
+    or: &WorldOracles,
+    now: Instant,
+) -> (WorldState, Vec<PersonId>) {
     let mut st = WorldState::new(WorldSeed(seed), now);
     let mut a = SiteState::new(site_a(), 45.0, 10.0, now, 1440);
     a.lod = Lod::Active;
@@ -139,6 +147,13 @@ pub(crate) fn housed(st: &mut WorldState, site: SiteId) {
     }
 }
 
+/// He has nothing on him: neither the goods he started with, which are clothes and bandages too, nor food at home.
+pub(crate) fn empty_handed(st: &mut WorldState, who: PersonId) {
+    let econ = &mut st.people.get_mut(who).expect("a person").econ;
+    (econ.stock, econ.larder) = (Default::default(), Default::default());
+    crate::gear::materialize_items(st, who);
+}
+
 /// Gives a person the practice that makes these levels now.
 pub(crate) fn skilled(
     st: &mut WorldState,
@@ -163,9 +178,9 @@ pub(crate) fn with_args(mut r: ActionRequest, json: serde_json::Value) -> Action
 #[test]
 fn catalogue_and_pipeline_are_well_formed() {
     assert_eq!(action::catalog_errors(), Vec::<String>::new());
-    assert_eq!(DAILY_PIPELINE.len(), 15);
+    assert_eq!(DAILY_PIPELINE.len(), 16);
     assert_eq!(DAILY_PIPELINE[0], DailySystem::Arrivals);
-    assert_eq!(DAILY_PIPELINE[12], DailySystem::Law);
+    assert_eq!(DAILY_PIPELINE[13], DailySystem::Law);
     let pos = |s| {
         DAILY_PIPELINE
             .iter()
@@ -584,12 +599,20 @@ fn long_skips_roll_up_and_natural_death_is_settled() {
     let mut or = oracles(false);
     or.cfg.max_catchup_days = 5;
     let (mut st, ids) = world(42, &or);
+    let (now, end) = (st.now, st.now.saturating_add(Span::saturating_years(120)));
+    // The spans of life are drawn when they come into the world. Here they end one after the other in the year of the
+    // skip: the days without anybody are the same in one year as in a hundred.
+    for (k, p) in ids.iter().enumerate() {
+        let core = &mut st.people.get_mut(*p).expect("p").core;
+        assert!(core.dies <= end, "nobody outlives 120 more years");
+        core.dies = now.saturating_add(Span::minutes(1440 * (20 + 25 * k as i64) + 77));
+    }
     let mut ex = NoExecutor;
-    let ev = crate::daily::advance_years(&mut st, &or, &mut ex, 120.0).expect("advance");
+    let ev = crate::daily::advance_years(&mut st, &or, &mut ex, 1.2).expect("advance");
     assert!(ev.iter().any(|e| matches!(e, SimEvent::Rollup { .. })));
     assert!(
         ids.iter().all(|p| !st.person(*p).expect("p").core.alive),
-        "nobody outlives 120 more years"
+        "their spans have ended"
     );
     assert!(
         ev.iter()
@@ -811,8 +834,8 @@ fn literacy_is_set_daily_from_the_site_tech_level() {
     for pid in &ids[5..] {
         assert_eq!(
             st.people.get(*pid).expect("p").literacy,
-            None,
-            "no tech_k, no literacy"
+            Some(0),
+            "where nobody knows of a school one reads what one was taught"
         );
     }
 }

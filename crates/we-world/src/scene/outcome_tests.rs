@@ -223,21 +223,25 @@ fn a_holder_who_flees_is_told_that_the_move_failed() {
             e.run_until_decision(Span::minutes(1)).unwrap().stopped,
             StopReason::NeedDecision
         );
-        let s = &e.scenes[&id].scene;
-        // The fight can frighten him into a panic, which breaks the hold.
-        if s.fight
-            .as_ref()
-            .unwrap()
-            .has_status(me, we_contracts::scales::FightStatus::Panic)
-        {
-            continue;
+        // The fight is over when nobody goes for anybody (`outcome::at_rest`): then he is where it was.
+        match e.scenes.get(&id).map(|r| &r.scene) {
+            // The fight can frighten him into a panic, which breaks the hold.
+            Some(s)
+                if s.fight
+                    .as_ref()
+                    .unwrap()
+                    .has_status(me, we_contracts::scales::FightStatus::Panic) =>
+            {
+                continue;
+            }
+            Some(s) => assert!(s.actors[&me].pos.is_some(), "seed {seed}: he stands"),
+            None => assert_eq!(e.st.whereabouts.bound_for(me), Some(place), "seed {seed}"),
         }
-        assert!(s.actors[&me].pos.is_some(), "seed {seed}: he stands");
         let results = e.observe(c).unwrap().results;
         assert!(
             results
                 .iter()
-                .any(|r| r.verb.as_str() == "flee" && r.feel == Feel::Stopped),
+                .any(|r| r.verb.as_str() == "flee.held_by_order" && r.feel == Feel::Stopped),
             "seed {seed}: {results:?}"
         );
         let evs = e.god().events_of::<WorldEvent>().unwrap();
@@ -438,7 +442,8 @@ fn a_fear_from_outside_the_scene_breaks_off_the_plan_of_who_leaves() {
     assert_eq!(busy_until(&e, leaves), m, "the old action is broken off");
     assert_eq!(busy_until(&e, stays), m + 480, "still in the scene");
     e.advance(Span::minutes(1)).unwrap();
-    assert_eq!(flights(&e, leaves), vec![m]);
+    // Who is on his way decides when he has arrived: here in the minute after.
+    assert_eq!(flights(&e, leaves), vec![m + 1]);
     assert_eq!(flights(&e, stays), Vec::<i64>::new());
 }
 
@@ -492,7 +497,8 @@ fn who_leaves_the_scene_takes_the_fear_along() {
     assert_eq!(busy_until(&e, scheduled), m, "the old action is broken off");
     e.detach(c).unwrap();
     e.advance(Span::minutes(1)).unwrap();
-    assert_eq!(flights(&e, scheduled), vec![m]);
+    // Who is on his way decides when he has arrived: here in the minute after.
+    assert_eq!(flights(&e, scheduled), vec![m + 1]);
     assert_eq!((fear_rows(&e, scheduled), fear_rows(&e, chooses)), (1, 1));
 }
 
@@ -999,7 +1005,6 @@ fn a_beaten_brother_remembers_it() {
 /// Who was struck first and strikes back wrongs nobody, here as before the law.
 #[test]
 fn who_strikes_back_is_not_blamed() {
-    use we_links::society::Deed;
     for struck_first in [true, false] {
         let mut e = bare(66, 5);
         let p = strangers(&mut e);
@@ -1007,16 +1012,7 @@ fn who_strikes_back_is_not_blamed() {
         let (a, b) = (ActorId::Person(p[0]), ActorId::Person(p[1]));
         let mut run = e.scenes.remove(&id).unwrap();
         if struck_first {
-            run.scene.society.deeds.push(Deed {
-                moment: 0,
-                minute: run.scene.minute,
-                offence: "struck".into(),
-                actor: b,
-                victim: a,
-                self_defence: false,
-                witnesses: Vec::new(),
-                wound: None,
-            });
+            we_links::society::note_begun(&mut run.scene, b, a);
         }
         let mut after = BTreeMap::new();
         e.links.perceive(&mut run.scene, &mut after).unwrap();

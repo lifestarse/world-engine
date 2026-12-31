@@ -183,7 +183,7 @@ fn flat_homes(st: &WorldState, site: SiteId, by: Instant) -> BTreeMap<PlaceId, b
     let mut seen: BTreeMap<PlaceId, Option<bool>> = BTreeMap::new();
     for (_, p) in st
         .people
-        .iter()
+        .living()
         .filter(|(_, p)| p.core.alive && p.is_at(site))
     {
         let Some(home) = home_on(st.seed, p, by) else {
@@ -416,7 +416,7 @@ pub(crate) fn site_places(
     let mut left: BTreeSet<PlaceId> = BTreeSet::new();
     for (_, p) in st
         .people
-        .iter()
+        .living()
         .filter(|(_, p)| p.core.alive && p.is_at(site))
     {
         let home = home_on(st.seed, p, by);
@@ -1925,7 +1925,7 @@ pub(crate) fn rotten_falls(
     day: LocalDay,
     at: Instant,
 ) -> Vec<SimEvent> {
-    let ours: Vec<PersonId> = (st.people.iter())
+    let ours: Vec<PersonId> = (st.people.living())
         .filter(|(_, p)| p.core.alive && p.is_at(site) && home_on(st.seed, p, at) == Some(home))
         .map(|(id, _)| id)
         .collect();
@@ -1967,7 +1967,7 @@ pub(crate) fn rotten_falls(
 fn address_at(st: &WorldState, site: SiteId, building: PlaceId, at: Instant) -> Option<Address> {
     let before = at.saturating_add(Span::ms(-1));
     st.people
-        .iter()
+        .living()
         .filter(|(_, p)| {
             p.core.alive && p.is_at(site) && home_on(st.seed, p, before) == Some(building)
         })
@@ -1985,7 +1985,7 @@ fn rehouse(
 ) -> Vec<SimEvent> {
     let before: BTreeMap<PersonId, Option<Address>> = st
         .people
-        .iter()
+        .living()
         .filter(|(_, p)| p.core.alive && p.is_at(site))
         .map(|(id, p)| (id, p.ext.address))
         .collect();
@@ -2681,7 +2681,7 @@ fn roll_cataclysm(
     let mut rolls = Vec::new();
     for (pid, p) in st
         .people
-        .iter()
+        .living()
         .filter(|(_, p)| p.core.alive && p.is_at(site))
     {
         let (indoor, unknown) = shelter_over(st, graph, &places, pid, by, window);

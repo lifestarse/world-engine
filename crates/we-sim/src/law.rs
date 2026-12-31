@@ -749,19 +749,25 @@ pub fn note_wound(
     }
 }
 
-/// \[NEW\] The wound a dead person died of, by his own body: of blood loss the one that bled most, of a wound the
+/// \[NEW\] What a dead person died of, by his own body, also when it is matter by now.
+pub fn died_of(
+    st: &WorldState,
+    dead: PersonId,
+) -> Option<(we_body::types::DeathCause, Option<WoundId>)> {
+    let p = st.people.get(dead)?;
+    match p.body.as_ref() {
+        Some(b) => Some((b.vit.death_cause?, wound_of_death(b))),
+        None => p.ext.died_of,
+    }
+}
+
+/// The wound a body died of: of blood loss the one that bled most, of a wound the
 /// gravest, of sepsis the gravest septic one; the later one of two alike. None for every other cause.
-pub fn fatal_wound(st: &WorldState, dead: PersonId) -> Option<WoundId> {
+fn wound_of_death(b: &we_body::body::Body) -> Option<WoundId> {
     use we_body::types::{DeathCause as D, Wound};
     fn grave(w: &Wound) -> (u8, Instant, WoundId) {
         (w.severity, w.since, w.id)
     }
-    let b = st
-        .people
-        .get(dead)
-        .filter(|p| !p.core.alive)?
-        .body
-        .as_ref()?;
     match b.vit.death_cause? {
         D::BloodLoss => b.wounds.iter().max_by(|x, y| {
             x.bleed_ml_min
@@ -783,7 +789,7 @@ pub fn fatal_wound(st: &WorldState, dead: PersonId) -> Option<WoundId> {
 /// and its site. A case with a sentence stays as it was judged; a killing recorded already is not recorded
 /// twice.
 pub(crate) fn requalify(st: &mut WorldState, dead: PersonId) -> Vec<SimEvent> {
-    let Some(wound) = fatal_wound(st, dead) else {
+    let Some((_, Some(wound))) = died_of(st, dead) else {
         return Vec::new();
     };
     let raws = &st.society.raw;
@@ -1517,7 +1523,7 @@ fn news(
     {
         hear.extend(
             st.people
-                .iter()
+                .living()
                 .filter(|(id, p)| p.core.alive && p.is_at(site) && head(p, *id) == h)
                 .map(|(id, _)| id),
         );
@@ -1940,7 +1946,7 @@ fn new_mourners(st: &WorldState, i: usize, site: SiteId, at: Instant) -> Vec<(Pe
     };
     let others = st
         .people
-        .iter()
+        .living()
         .filter(|(k, p)| p.core.alive && *k != c.raw.actor && *k != dead && !c.grudged.contains(k))
         .map(|(k, _)| k);
     others
@@ -2893,7 +2899,8 @@ mod tests {
         use we_contracts::scales::{ItemKind, ItemSize};
         let mut or = oracles(true);
         or.cfg.fine_permille = Some(100);
-        let food = GoodId::new("groceries").expect("good");
+        // Food goes by weight (Taken::Food); a counted good is soap.
+        let food = GoodId::new("soap").expect("good");
         let price = {
             let (st, _, _) = kit(&or, LawCode::Codified);
             let p = crate::prices::site_prices(&st, &or, site_a(), st.now).expect("prices");
@@ -2907,7 +2914,7 @@ mod tests {
             count: 2,
         };
         let cut = |left: i64| left - left / 10;
-        // (taken, coins and groceries of the thief, coins of both after, groceries of the victim after, debt)
+        // (taken, coins and soap of the thief, coins of both after, soap of the victim after, debt)
         let rows = [
             (Taken::Item(we_core::id::ItemId(0)), 1000, 0, 900, 300, 0, 0),
             (Taken::Money(Money(200)), 1000, 0, 720, 500, 0, 0),

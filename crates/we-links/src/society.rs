@@ -633,8 +633,8 @@ pub(crate) fn body_killings(s: &Scene, st: &we_sim::WorldState) -> Vec<Deed> {
         .filter(|x| !x.alive)
         .filter_map(|x| {
             let pid = x.id.person()?;
-            let cause = st.people.get(pid)?.body.as_ref()?.vit.death_cause?;
-            body_killing(&s.society, x.id, cause, law::fatal_wound(st, pid))
+            let (cause, wound) = law::died_of(st, pid)?;
+            body_killing(&s.society, x.id, cause, wound)
         })
         .collect()
 }

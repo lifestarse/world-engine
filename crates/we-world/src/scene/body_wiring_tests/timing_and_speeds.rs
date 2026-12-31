@@ -32,7 +32,11 @@ pub(super) fn a_room_without_a_point_keeps_its_own_floor_and_light() {
         (Some(4.0), Some(0.0), Some(Surface::Dry), None)
     );
     run.scene.light = Light::Outdoor;
-    assert_eq!(body_env_in(&run.scene, me, b, || hill.clone()), hill);
+    // Out of doors all of it is there; the oxygen is that of the scene.
+    let open = body_env_in(&run.scene, me, b, || hill.clone());
+    let o2_hpa = open.o2_hpa;
+    assert!(o2_hpa.is_some());
+    assert_eq!(open, we_contracts::body::BodyEnv { o2_hpa, ..hill });
 }
 
 #[test]

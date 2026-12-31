@@ -544,7 +544,7 @@ pub fn next_call(st: &WorldState, pid: PersonId, after: Instant) -> Option<Insta
     let site = st.people.get(pid)?.core.site;
     let turn = st
         .people
-        .iter()
+        .living()
         .filter(|(id, p)| *id != pid && p.core.alive && p.is_at(site) && p.scene_held.is_none())
         .map(|(_, p)| Instant::at_minute(p.plan.busy_until))
         .filter(|t| *t > after)
@@ -1218,7 +1218,7 @@ fn break_in(
 ) -> BTreeSet<PersonId> {
     let bleeding: Vec<(PersonId, bool)> = st
         .people
-        .iter()
+        .living()
         .filter(|(_, p)| p.core.alive && p.scene_held.is_none() && !p.on_road())
         .filter_map(|(id, p)| {
             let b = p.body.as_ref().filter(|_| care::needs_help(p))?;
@@ -1695,9 +1695,9 @@ mod tests {
             assert_eq!(d.road_minutes(me, &req(me, "work"), pm), 13);
             d.run(me, &req(me, "work"), pm + 13).expect("work");
             assert_eq!(
-                d.road_minutes(me, &req(me, "work"), pm),
+                d.road_minutes(me, &req(me, "work"), pm + 13),
                 0,
-                "he is at work now"
+                "he is at work then"
             );
         }
         put(&mut st, &or, me, HOME);
@@ -1793,7 +1793,9 @@ mod tests {
             // Home again on the same ground: the world remembers what it told.
             let d = Daily::new(&mut st, &or, &mut exec, vec![me]);
             assert_eq!(d.told, want);
-            assert!(d.road_minutes(me, &req(me, "sleep"), pm) > 0);
+            // Once he is at work the way home is before him.
+            let later = pm + i64::from(road);
+            assert!(d.road_minutes(me, &req(me, "sleep"), later) > 0);
             assert!(d.ground_gaps.borrow().is_empty());
         }
     }
@@ -2085,7 +2087,7 @@ mod sleep_tests {
 mod wspec06_tests {
     use super::*;
     use crate::action::NoExecutor;
-    use crate::tests::{oracles, world};
+    use crate::tests::{oracles, site_a, world};
     use std::sync::Arc;
     use we_contracts::effect::{Effect, Location};
     use we_core::id::{ActorId, PlaceId};
@@ -2113,6 +2115,10 @@ mod wspec06_tests {
         or.roads = Some(Arc::new(Road(road)));
         let (mut st, ids) = world(27, &or);
         let me = ids[0];
+        // The world begins at midnight here, when who is not tired goes to bed all the same: he works by day.
+        let s = st.sites.get_mut(site_a()).expect("site");
+        s.lon = 160.0;
+        s.local_day = crate::time::SiteDay::unit(1440, s.lon);
         let now = st.now;
         let lt = st.clock_of(me).local(now);
         for id in ids.iter().filter(|id| **id != me) {
@@ -2267,9 +2273,12 @@ mod wspec06_tests {
         for (stands, paid) in [(HOME, 0), (WORK, PAID)] {
             let (mut st, or, me) = worker(ROAD, 0, stands);
             tire(&mut st, me);
+            // What a day asks of a cook of his age, to the whole minute the planner counts in.
+            let age = st.people.get(me).expect("me").core.age_years(st.now);
+            let night = we_body::sleep::sleep_need_min(age, 1440.0).floor() as i64;
             assert_eq!(
                 take_turn(&mut st, &or, me),
-                turn("sleep", paid, paid + 480, paid + 480, HOME)
+                turn("sleep", paid, paid + night, paid + night, HOME)
             );
         }
     }

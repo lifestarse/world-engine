@@ -199,7 +199,6 @@ pub(super) fn override_range_corners_generate() {
             ..e.clone()
         },
     ];
-    let mut density_flagged = 0;
     for (k, ov) in corners.iter().enumerate() {
         let p = generate(5, k as u64, ov).unwrap_or_else(|err| panic!("corner {k}: {err}"));
         let bad = p.validate();
@@ -207,12 +206,10 @@ pub(super) fn override_range_corners_generate() {
             bad.iter().all(crate::validate::Violation::is_plausibility),
             "corner {k}: {bad:?}"
         );
-        density_flagged += usize::from(!bad.is_empty());
+        // Small worlds of ice and rock are light and real, so the window begins at 1500 kg/m3; only the great ball of iron, mass 20
+        // with cmf 0.9, is heavier than anything known.
+        assert_eq!(!bad.is_empty(), k == 1, "corner {k}: {bad:?}");
     }
-    assert!(
-        density_flagged >= 2,
-        "mass 0.01 and mass 20 / cmf 0.9 lie outside the density window"
-    );
 }
 
 /// A clone carries the channel law of its own year: `sample` on the clone equals `sample` on the
@@ -360,12 +357,11 @@ pub(super) fn obliquity_above_ninety_mirrors_below() {
 }
 
 /// Random override sets drawn over the whole accepted ranges always generate in a debug build
-/// (s03 8.12 debug check) and only ever violate plausibility rules. Some of them must violate one:
-/// otherwise the draws never leave the plausible region and the second claim checks nothing.
+/// (s03 8.12 debug check) and are reported exactly when their density leaves the window. The draws
+/// themselves seldom do: that the rule fires is shown by [`override_range_corners_generate`].
 #[test]
 pub(super) fn random_overrides_over_accepted_ranges_generate() {
     let mut r = crate::rng::stream(2024, 0, "override-fuzz");
-    let mut flagged = 0;
     for k in 0..240u64 {
         let mut ov = PlanetOverrides {
             subdiv: Some(2),
@@ -414,12 +410,12 @@ pub(super) fn random_overrides_over_accepted_ranges_generate() {
             bad.iter().all(crate::validate::Violation::is_plausibility),
             "planet {k} {ov:?}: {bad:?}"
         );
-        flagged += usize::from(!bad.is_empty());
+        assert_eq!(
+            bad.is_empty(),
+            (1500.0..=14000.0).contains(&p.body.density_kg_m3),
+            "planet {k}: {bad:?}"
+        );
     }
-    assert!(
-        flagged > 0,
-        "no random override set left the density window: the plausibility check is vacuous"
-    );
 }
 
 /// s03 8.4: biomes and resources read the embedded tables (same numbers as the s03 text).

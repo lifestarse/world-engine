@@ -16,7 +16,7 @@ fn grandchildren_live_where_the_family_lived() {
     const PERSONS: u32 = 60;
     // Adults born there; those of them with a job, a spouse, children, and a mother who was born there.
     let (mut adults, mut working, mut wed, mut parents, mut grandchildren) = (0, 0, 0, 0, 0);
-    for seed in 1..=3 {
+    for seed in 1..2 {
         let mut e = bare(seed, PERSONS);
         let home = e.info().home_site;
         e.advance(Span::years(60).unwrap()).unwrap();

@@ -1739,7 +1739,7 @@
     "r"
    ],
    "let": {
-    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))",
+    "aw": "matter.water_activity(W=a.kg.water,D=a.kg.binds_water,S=a.kg.salt,G=a.kg.muscle_fuel,L=a.kg.lactic_acid,m=a.m)",
     "Tf": "1/(1/r.T0-r.R*ln(max(aw,1e-9))/(r.L*r.M))"
    },
    "do": [
@@ -1764,7 +1764,7 @@
    },
    "let": {
     "h": "matter.film(g=w.g,beta=b.fluid_swell,dT=a.T-b.T,L=a.size,nu=b.fluid_nu,alpha=b.fluid_a,k=b.fluid_k,U=b.wind)",
-    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))",
+    "aw": "matter.water_activity(W=a.kg.water,D=a.kg.binds_water,S=a.kg.salt,G=a.kg.muscle_fuel,L=a.kg.lactic_acid,m=a.m)",
     "ice": "min(1,exp(lf*r.M/r.R*(1/tz-1/Ts)))",
     "ps": "min(0.95*b.press,min(1,aw/ice)*water.saturation_pressure(T=min(Tc,Ts)))",
     "pe": "b.press*b.kg.steam/r.M/b.gas",
@@ -1791,7 +1791,7 @@
     "b"
    ],
    "let": {
-    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))"
+    "aw": "matter.water_activity(W=a.kg.water,D=a.kg.binds_water,S=a.kg.salt,G=a.kg.muscle_fuel,L=a.kg.lactic_acid,m=a.m)"
    },
    "do": [
     {
@@ -1840,7 +1840,7 @@
     "D": "8e-10 m^2 s^-1"
    },
    "let": {
-    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))"
+    "aw": "matter.water_activity(W=a.kg.water,D=a.kg.binds_water,S=a.kg.salt,G=a.kg.muscle_fuel,L=a.kg.lactic_acid,m=a.m)"
    },
    "when": "b.wets>0",
    "do": [
@@ -1987,7 +1987,7 @@
     "n1": "1 mol"
    },
    "let": {
-    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))",
+    "aw": "matter.water_activity(W=a.kg.water,D=a.kg.binds_water,S=a.kg.salt,G=a.kg.muscle_fuel,L=a.kg.lactic_acid,m=a.m)",
     "V1": "matter.eaten(S=a.kg.protein,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
     "V2": "matter.eaten(S=a.kg.starch,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
     "V3": "matter.eaten(S=a.kg.fat,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
@@ -2016,7 +2016,7 @@
     "n1": "1 mol"
    },
    "let": {
-    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))",
+    "aw": "matter.water_activity(W=a.kg.water,D=a.kg.binds_water,S=a.kg.salt,G=a.kg.muscle_fuel,L=a.kg.lactic_acid,m=a.m)",
     "V1": "matter.eaten(S=a.kg.protein,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
     "V2": "matter.eaten(S=a.kg.starch,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
     "V3": "matter.eaten(S=a.kg.fat,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
@@ -2044,7 +2044,7 @@
     "n1": "1 mol"
    },
    "let": {
-    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))",
+    "aw": "matter.water_activity(W=a.kg.water,D=a.kg.binds_water,S=a.kg.salt,G=a.kg.muscle_fuel,L=a.kg.lactic_acid,m=a.m)",
     "V1": "matter.eaten(S=a.kg.protein,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
     "V2": "matter.eaten(S=a.kg.starch,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
     "V3": "matter.eaten(S=a.kg.fat,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
@@ -2073,7 +2073,7 @@
     "n1": "1 mol"
    },
    "let": {
-    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))",
+    "aw": "matter.water_activity(W=a.kg.water,D=a.kg.binds_water,S=a.kg.salt,G=a.kg.muscle_fuel,L=a.kg.lactic_acid,m=a.m)",
     "V1": "matter.eaten(S=a.kg.protein,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
     "V2": "matter.eaten(S=a.kg.starch,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
     "V3": "matter.eaten(S=a.kg.fat,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
@@ -2101,7 +2101,7 @@
     "n1": "1 mol"
    },
    "let": {
-    "aw": "matter.water_activity(X=a.kg.water/max(a.kg.binds_water,1e-9*a.m))",
+    "aw": "matter.water_activity(W=a.kg.water,D=a.kg.binds_water,S=a.kg.salt,G=a.kg.muscle_fuel,L=a.kg.lactic_acid,m=a.m)",
     "V1": "matter.eaten(S=a.kg.protein,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
     "V2": "matter.eaten(S=a.kg.starch,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",
     "V3": "matter.eaten(S=a.kg.fat,G=a.kg.germs,m=a.m,T=a.T,aw=aw)",

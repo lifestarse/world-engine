@@ -308,7 +308,7 @@ pub(super) fn wspec04_law_steps_come_from_the_society_chain() {
         "{:?}",
         st.society.cases[0].steps
     );
-    // Ten guards: the report walks the Clark-Evans distance in the settled area of the residents.
+    // Ten guards: the report walks the Clark-Evans distance in the settled area of all its people, named or not.
     let guard = 10u32;
     st.sites.get_mut(site_a()).expect("a").polity_now = Some(crate::polity::PolityNow {
         year: 0,
@@ -328,7 +328,7 @@ pub(super) fn wspec04_law_steps_come_from_the_society_chain() {
     crate::law::take_new(&mut st);
     let case = st.society.cases[1].clone();
     let area_m2 =
-        we_environ::consts::settlement_area_km2(st.residents(site_a()).len() as f64) * 1.0e6;
+        we_environ::consts::settlement_area_km2(st.sites.get(site_a()).expect("a").population as f64) * 1.0e6;
     let walk_min = 0.5 / (f64::from(guard) / area_m2).sqrt() / 1.4 / 60.0;
     let secs = |m: f64| Span::seconds((we_core::math::round_to(m, 1) * 60.0).round() as i64);
     let after = |k: LawStepKind| {
@@ -687,7 +687,7 @@ pub(super) fn wspec09_the_body_follows_the_weather_within_the_day() {
         crate::daily::DailySystem::Bodies.run(&mut st, &or, site_a(), LocalDay(d), at);
         let s = st.sites.get(site_a()).expect("a");
         let slices =
-            crate::sky::shelter_slices(&or, s.lat, s.lon, len, at - len, at, true).expect("slices");
+            crate::sky::shelter_slices(&or, s.lat, s.lon, len, at - len, at, crate::sky::HEARTH).expect("slices");
         let b = st
             .people
             .get(ids[0])
@@ -719,7 +719,7 @@ pub(super) fn wspec09_the_body_follows_the_weather_within_the_day() {
             from,
             to,
         }));
-        crate::sky::shelter_at(&or, 45.0, 10.0, len, at, true).and_then(|e| e.air_c)
+        crate::sky::shelter_at(&or, 45.0, 10.0, len, at, crate::sky::HEARTH).and_then(|e| e.air_c)
     };
     assert_eq!(mean(16.0), mean(40.0));
     // The body lived the hot hours: at the end of the day the room is still warmer than on the

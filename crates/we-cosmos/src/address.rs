@@ -511,7 +511,7 @@ pub fn first_path(seed: WorldSeed) -> [u64; 5] {
 const FIRST_FEH: f64 = -0.5;
 
 /// Whether the stars of a galaxy that are as old as the Sun had something to make worlds of.
-fn has_stuff(seed: WorldSeed, at: [u64; 3]) -> bool {
+pub(crate) fn has_stuff(seed: WorldSeed, at: [u64; 3]) -> bool {
     let born = we_astro::stars::cosmology::t_now() - DEFAULT_HOST_AGE_YR;
     galaxy(seed, at).is_ok_and(|g| g.history.feh_at(born).is_ok_and(|x| x >= FIRST_FEH))
 }
@@ -638,26 +638,29 @@ mod tests {
         assert_eq!(fanout(S, &[]), 10_000_000);
         assert_eq!(fanout(S, &[1]), 100);
         assert_eq!(fanout(S, &[1, 2]), 1000);
-        assert_eq!(fanout(S, &[1, 2, 3]), 100_000_000_000);
+        // A galaxy has the stars that its matter made, and any star the same numbers for its planets.
+        let stars = fanout(S, &[1, 2, 3]);
+        assert_eq!(stars, galaxy(S, [1, 2, 3]).unwrap().stars);
+        assert!((1_000_000..STARS).contains(&stars), "{stars}");
+        assert_ne!(stars, fanout(S, &[1, 2, 4]));
+        assert_ne!(stars, fanout(WorldSeed(8), &[1, 2, 3]));
+        assert_eq!(fanout(S, &[1, 2, 3, 4]), PLANETS);
         assert_eq!(fanout(S, &[0; 5]), 64);
         assert_eq!(fanout(S, &[0; 8]), 8);
         assert_eq!(fanout(S, &[0; 9]), 0);
         let mut seen = std::collections::BTreeSet::new();
         for i in 0..400u64 {
-            let p = fanout(S, &[0, 0, 0, i]);
-            assert!((1..=12).contains(&p));
-            seen.insert(p);
+            seen.insert(fanout(S, &[0, 0, 0, 0, 0, i]));
             assert!((3..=12).contains(&fanout(S, &[0, 0, 0, 0, 0, i % 64])));
             assert!((4..=20).contains(&fanout(S, &[0, 0, 0, 0, 0, 0, i % 3])));
-            assert_eq!(p, fanout(S, &[0, 0, 0, i]));
         }
-        assert_eq!(seen.len(), 12, "every planet count occurs");
+        assert_eq!(seen.len(), 10, "every number of cities occurs");
         assert_ne!(
             (0..50u64)
-                .map(|i| fanout(S, &[0, 0, 0, i]))
+                .map(|i| fanout(S, &[0, 0, 0, 0, 0, i]))
                 .collect::<Vec<_>>(),
             (0..50u64)
-                .map(|i| fanout(WorldSeed(8), &[0, 0, 0, i]))
+                .map(|i| fanout(WorldSeed(8), &[0, 0, 0, 0, 0, i]))
                 .collect::<Vec<_>>()
         );
     }
@@ -665,7 +668,9 @@ mod tests {
     #[test]
     fn validation() {
         assert!(validate(S, &[]).is_ok());
-        assert!(validate(S, &[9_999_999, 99, 999, 99_999_999_999]).is_ok());
+        let last = fanout(S, &[9_999_999, 99, 999]) - 1;
+        assert!(validate(S, &[9_999_999, 99, 999, last]).is_ok());
+        assert!(validate(S, &[9_999_999, 99, 999, last + 1]).is_err());
         assert!(matches!(
             validate(S, &[10_000_000]),
             Err(CosmosError::BadComponent { index: 0, .. })
@@ -696,27 +701,31 @@ mod tests {
     #[test]
     fn star_map_is_a_bijection() {
         for galaxy in [[0, 0, 0], [5, 6, 7]] {
-            let m = StarMap::new(S, galaxy);
+            let m = StarMap::new(S, galaxy).unwrap();
             assert_eq!(gcd(m.a, STAR_CELLS), 1);
             assert_eq!(
                 (u128::from(m.a) * u128::from(m.inv)) % u128::from(STAR_CELLS),
                 1
             );
-            for star in [0, 1, 2, 12345, STARS - 1, 77_777_777_777] {
+            for star in [0, 1, 2, 12345, m.stars - 1, m.stars / 3] {
                 let c = m.cell(star);
                 assert!(c < STAR_CELLS);
                 assert_eq!(m.star(c), Some(star));
-                for (axis, o) in m.star_offset_units(star).iter().enumerate() {
-                    assert!(o.abs() <= GALAXY_SPAN_UNITS / 2, "axis {axis}");
-                }
+                // The disk ends at so many of its lengths, and its thickest tail at ln(1e9) of its thicknesses.
+                let o = m.star_offset_units(star).map(units_to_ly);
+                assert!(o[0].hypot(o[1]) <= DISK_ENDS * m.disk_ly, "{o:?}");
+                assert!(o[2].abs() <= 21.0 * DISK_THICK * m.disk_ly, "{o:?}");
             }
             // Different stars sit in different cells; some cells are empty.
             let cells: std::collections::BTreeSet<u64> = (0..2000).map(|s| m.cell(s)).collect();
             assert_eq!(cells.len(), 2000);
-            let empty = (0..40_000u64).filter(|c| m.star(*c).is_none()).count();
+            // The galaxy has the stars its matter made; the other cells of the lattice stay empty.
+            assert!(m.stars > 0 && m.stars < STAR_CELLS, "{}", m.stars);
+            let full = (0..40_000u64).filter(|c| m.star(*c).is_some()).count() as f64;
+            let due = 40_000.0 * m.stars as f64 / STAR_CELLS as f64;
             assert!(
-                empty > 0 && empty < 200,
-                "about 0.027 % of the cells are empty: {empty}"
+                (full - due).abs() <= 4.0 * due.sqrt() + 1.0,
+                "{full} of {due}"
             );
         }
     }
@@ -732,9 +741,11 @@ mod tests {
             }
         }
         assert_eq!(p.units, sum);
-        // Supercluster 3 sits around x = 3 * 4e9 ly.
-        let sc = position(S, &[3]).to_ly();
-        assert!((sc[0] - 3.0 * SECTOR_LY).abs() <= 2.0e9 && sc[1].abs() <= 2.0e9);
+        // Superclusters lie on their lattice: number 3 is three cubes further along x than number 0.
+        assert_eq!(
+            position(S, &[3]).minus(position(S, &[0])),
+            [3 * spans()[0], 0, 0]
+        );
         // Sub-planet levels share the planet's position.
         assert_eq!(position(S, &[3, 1, 2, 5, 1, 7, 2]), p);
         let back: CosmicPos = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
@@ -791,8 +802,19 @@ mod tests {
     fn neighbours() {
         let sys = [1u64, 2, 3, 4242];
         let near = stars_within(S, sys, 60.0).unwrap();
-        // Density 1e-4 per ly^3: a 60 ly ball holds about 90 stars.
-        assert!(near.len() > 40 && near.len() < 160, "{}", near.len());
+        // As many as the disk holds there: thinner outwards and upwards by its length and its thickness.
+        let map = StarMap::new(S, [1, 2, 3]).unwrap();
+        let o = map.star_offset_units(4242).map(units_to_ly);
+        let (len, thick) = (map.disk_ly, DISK_THICK * map.disk_ly);
+        let out = (-o[0].hypot(o[1]) / len - o[2].abs() / thick).exp();
+        let density = map.stars as f64 * out / (4.0 * std::f64::consts::PI * len * len * thick);
+        let due = density * 4.0 / 3.0 * std::f64::consts::PI * 60f64.powi(3);
+        assert!(due > 100.0, "{due}");
+        assert!(
+            (near.len() as f64 / due - 1.0).abs() < 0.15,
+            "{} of {due}",
+            near.len()
+        );
         assert!(near.windows(2).all(|w| w[0].gap_ly <= w[1].gap_ly));
         assert!(near
             .iter()
@@ -817,41 +839,43 @@ mod tests {
     /// or the fixed-point maths, and such a change must be deliberate.
     #[test]
     fn frozen_vectors() {
+        // Of the tree in which superclusters stand on a lattice, galaxies are disks with the stars their matter made, and a star has
+        // the planets of its disk. The number of a planet hangs on its path alone and never changed.
         assert_eq!(
             first_path(WorldSeed(0)),
-            [4_656_103, 93, 817, 55_312_286_411, 4]
+            [6_762_375, 63, 952, 45_139_836_227, 5]
         );
         assert_eq!(
             first_path(WorldSeed(7)),
-            [879_543, 10, 692, 31_741_043_396, 0]
+            [7_640_566, 98, 764, 132_043_614_236, 3]
         );
         assert_eq!(
             first_path(WorldSeed(42)),
-            [7_369_511, 16, 527, 97_795_442_831, 2]
+            [191_226, 52, 522, 26_345_578_877, 8]
         );
-        let m = StarMap::new(S, [0, 0, 0]);
+        let m = StarMap::new(S, [0, 0, 0]).unwrap();
         assert_eq!(
             (m.a, m.b, m.inv),
-            (19_639_246_815, 57_039_113_155, 46_973_577_839)
+            (717_482_276_243, 265_849_742_355, 313_367_294_107)
         );
         assert_eq!(
             m.star_offset_units(0),
-            [43_171_198_334, -44_789_966_342, 7_029_294_228]
+            [-2_759_082_761, 44_105_135, -217_462_574]
         );
         assert_eq!(
             position(S, &[0]).units,
             [
-                -1_080_100_483_321_573,
-                120_173_920_887_629,
-                -635_815_092_298_253
+                -46_915_709_418_402_588,
+                -46_915_709_418_402_588,
+                -46_915_709_418_402_588
             ]
         );
         assert_eq!(
             position(S, &[0, 1]).units,
             [
-                -1_004_165_849_628_341,
-                113_019_026_656_035,
-                -721_525_982_672_530
+                -46_770_907_901_394_957,
+                -46_929_353_252_426_327,
+                -47_079_153_506_385_016
             ]
         );
         assert_eq!(

@@ -222,7 +222,7 @@ pub(crate) fn settle(
         let Some(row) = st.burials.remove(&dead) else {
             return out;
         };
-        if let Some(mut row) = step(st, or, dead, row, at, &mut out) {
+        if let Some(mut row) = st.at_moment(at, |st| step(st, or, dead, row, at, &mut out)) {
             // Every look moves on, so this ends.
             row.next = row.next.max(at.saturating_add(Span::minutes(1)));
             st.burials.insert(dead, row);

@@ -887,7 +887,7 @@ mod tests {
             };
             let mut req = ActionRequest::new(me, VerbKey::new(entry.verb).expect("verb"));
             req.target = Some(match port {
-                "door_act" => TargetRef::Door(we_core::id::DoorId(1)),
+                "door_act" => TargetRef::Door(we_contracts::keys::DoorId(1)),
                 _ => TargetRef::Actor(you),
             });
             let call = PortCall {
@@ -1047,6 +1047,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .add_wound(w, &mut Vec::new());
+        crate::tests::empty_handed(&mut st, me_a.person().expect("a person"));
         let bid = st.items.create(
             &mut st.ids,
             ItemKind::Misc,

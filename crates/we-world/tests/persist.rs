@@ -1031,8 +1031,8 @@ fn a_planet_record_that_does_not_decode_is_drift_naming_the_row() {
     // A malformed planet record used to be skipped like any other row ("no planet record").
     use we_core::record::RowBody;
     let mut e = Engine::genesis(
-        we_core::id::WorldSeed(76),
-        &spec(4),
+        we_core::id::WorldSeed(1),
+        &spec(3),
         full_cfg(),
         MemStore::new(),
     )

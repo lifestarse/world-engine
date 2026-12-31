@@ -242,11 +242,11 @@ fn a_bare_world_has_its_configured_place_everywhere() {
     or.weather = Some(Arc::new(Const(sample(10.0, 0.0, 0.0))));
     assert!(known(&outside_body_env(&st, &or, site, st.now)));
     assert!(known(
-        &shelter_at(&or, 45.0, 10.0, Span::minutes(1440), st.now, true).expect("env")
+        &shelter_at(&or, 45.0, 10.0, Span::minutes(1440), st.now, HEARTH).expect("env")
     ));
     let (day, now) = (Span::minutes(1440), st.now);
     let from = now.saturating_add(-day);
-    assert!(shelter_slices(&or, 45.0, 10.0, day, from, now, true)
+    assert!(shelter_slices(&or, 45.0, 10.0, day, from, now, HEARTH)
         .expect("slices")
         .iter()
         .all(|s| known(&s.env)));
@@ -1109,8 +1109,8 @@ fn a_dwelling_floor_is_level_and_dry_in_any_weather() {
         };
         let len = Span::minutes(1440);
         let from = at.saturating_add(-len);
-        let day = shelter_at(&or, 50.0, 10.0, len, at, true).expect("env");
-        let slices = shelter_slices(&or, 50.0, 10.0, len, from, at, true).expect("slices");
+        let day = shelter_at(&or, 50.0, 10.0, len, at, HEARTH).expect("env");
+        let slices = shelter_slices(&or, 50.0, 10.0, len, from, at, HEARTH).expect("slices");
         assert_eq!(slices.len(), 24);
         for e in std::iter::once(&day).chain(slices.iter().map(|s| &s.env)) {
             assert_eq!(

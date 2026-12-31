@@ -141,7 +141,10 @@ fn port<'a>(
     }
 }
 
-const Y: f64 = 4.0e9 + 12_345.0;
+/// The minds of the test planet are 345 years old, so a history is lived for 1345 years (`WINDOW` before them) and no longer.
+const Y: f64 = 4.0e9 + 345.0;
+/// Years of a chronicle: 900 000 of minds less some, so that the history begins afresh (`HORIZON_YEARS`) not long before.
+const LATE: f64 = 4.0e9 + 895_000.0;
 
 /// The head of the test homes: a woman of 30 of any species.
 fn adult(_: &SpeciesProfile) -> Result<HeadFacts, String> {
@@ -186,6 +189,8 @@ fn wet(_: f64, _: f64) -> bool {
 
 #[test]
 fn political_map_is_consistent_deterministic_and_order_independent() {
+    // Two engines are to come to the same by themselves.
+    we_core::kept::reckon_all();
     let h = handle();
     let c = conditions(&h);
     let b = biosphere(&c, false);
@@ -407,6 +412,8 @@ fn the_space_branch_needs_a_provider_and_asks_it_once() {
 
 #[test]
 fn two_species_coexist_with_their_own_histories() {
+    // Two engines are to come to the same by themselves.
+    we_core::kept::reckon_all();
     let h = handle();
     let c = conditions(&h);
     let b = biosphere(&c, true);
@@ -1038,7 +1045,7 @@ fn genesis_follows_the_configured_tech_tier() {
     // Chronicle: the chronicle's tier is the genesis tier; exactly one spec.tier() fits the year (rule 6:
     // the genesis search walks years upstream), instead of every tier being built as if Fixed.
     let chronicle = TechConfig::Chronicle(Default::default());
-    let year = CosmicYear(4.0e9 + 900_000.0);
+    let year = CosmicYear(LATE);
     let tiers = [
         TechTier::Neolithic,
         TechTier::Bronze,
@@ -1072,6 +1079,8 @@ fn genesis_follows_the_configured_tech_tier() {
 
 #[test]
 fn genesis_counts_are_those_of_the_genesis_map() {
+    // Two engines are to come to the same by themselves.
+    we_core::kept::reckon_all();
     let h = handle();
     let c = conditions(&h);
     let b = Biosphere {
@@ -1201,6 +1210,8 @@ fn genesis_counts_are_those_of_the_genesis_map() {
 
 #[test]
 fn genesis_polity_has_armies_and_wars() {
+    // Two engines are to come to the same by themselves.
+    we_core::kept::reckon_all();
     let h = handle();
     let c = conditions(&h);
     let b = Biosphere {
@@ -1364,12 +1375,14 @@ fn history_runs_on_across_the_old_era_boundaries() {
 
 #[test]
 fn chronicle_mode_scripts_the_population() {
+    // Two engines are to come to the same by themselves.
+    we_core::kept::reckon_all();
     let h = handle();
     let c = conditions(&h);
     let b = biosphere(&c, false);
     let e = engine();
     let chronicle = TechConfig::Chronicle(Default::default());
-    let year = CosmicYear(4.0e9 + 900_000.0);
+    let year = CosmicYear(LATE);
     let (m, _) = e
         .political_map(&port(&h, &c, &b, &chronicle), year, &[])
         .unwrap();
@@ -1378,7 +1391,7 @@ fn chronicle_mode_scripts_the_population() {
         .political_map(&port(&h, &c, &b, &chronicle), year, &[])
         .unwrap();
     assert_eq!(again, m);
-    assert!(m.population > 0, "minds have lived here for 900 000 years");
+    assert!(m.population > 0, "minds have lived here for 895 000 years");
     // Before the minds: nobody, and the history says why.
     assert_eq!(
         e.political_map(&port(&h, &c, &b, &chronicle), CosmicYear(3.0e9), &[])
@@ -1391,6 +1404,8 @@ fn chronicle_mode_scripts_the_population() {
 /// one leave the answers for another as they are.
 #[test]
 fn the_port_reads_the_world_tech() {
+    // Two engines are to come to the same by themselves.
+    we_core::kept::reckon_all();
     let h = handle();
     let c = conditions(&h);
     let b = biosphere(&c, false);
@@ -2382,6 +2397,8 @@ fn the_space_lore_is_that_of_the_year() {
 
 #[test]
 fn the_name_seed_is_the_seed_of_the_names_on_the_map() {
+    // So late that the people of some places speak otherwise than those who named them.
+    const Y: f64 = 4.0e9 + 12_345.0;
     let h = handle();
     let c = conditions(&h);
     let b = biosphere(&c, false);

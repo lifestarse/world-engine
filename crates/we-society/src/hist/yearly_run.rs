@@ -26,6 +26,7 @@ impl Hist {
             keep_minor: true,
             snaps: VecDeque::new(),
             geom: None,
+            living: Living::default(),
             input,
         };
         for p in 0..n as u64 {
@@ -114,6 +115,31 @@ impl Hist {
         self
     }
 
+    /// Who lives of the states: the dead of the last year are dropped and the born come in.
+    pub(super) fn count_living(&mut self) {
+        let mut l = std::mem::take(&mut self.living);
+        l.ids.extend(l.seen as u32..self.states.len() as u32);
+        l.seen = self.states.len();
+        l.ids.retain(|s| {
+            let st = &mut self.states[*s as usize];
+            if !st.alive {
+                (st.crisis, st.war_cost) = (0.0, 0.0);
+            }
+            st.alive
+        });
+        l.at.resize(l.seen, 0);
+        for (i, s) in l.ids.iter().enumerate() {
+            l.at[*s as usize] = i as u32;
+        }
+        self.living = l;
+    }
+
+    /// The states of the last count, and those born since. Some may have died since.
+    pub(super) fn counted(&self) -> Vec<u32> {
+        let born = self.living.seen as u32..self.states.len() as u32;
+        self.living.ids.iter().copied().chain(born).collect()
+    }
+
     pub(super) fn geom(&mut self) -> Arc<Geom> {
         let input = &self.input;
         let g = self.geom.get_or_insert_with(|| Arc::new(build_geom(input)));
@@ -153,8 +179,14 @@ impl Hist {
 
     /// Advance one year (A.3.4).
     pub fn step(&mut self) {
+        self.live_year(true);
+    }
+
+    /// A year; `copies`: whether a snapshot is taken in its turn.
+    fn live_year(&mut self, copies: bool) {
         let g = self.geom();
         self.year += 1;
+        self.count_living();
         let k: Vec<u64> = STREAMS
             .iter()
             .map(|s| key(self.input.seed, DOM_HIST, ("L1", self.year, *s)))
@@ -180,7 +212,7 @@ impl Hist {
             }
         }
         self.print = hash128_chain(self.print, &bytes);
-        if (self.year - self.input.start).rem_euclid(COPY_EVERY) == 0 {
+        if copies && (self.year - self.input.start).rem_euclid(COPY_EVERY) == 0 {
             if self.snaps.len() >= COPIES {
                 self.snaps.pop_front();
             }
@@ -226,6 +258,7 @@ impl Hist {
         self.shock_at = s.shock_at;
         self.truce_blocked = s.truce_blocked;
         self.print = s.print;
+        self.living = Living::default();
         true
     }
 
@@ -259,8 +292,10 @@ impl Hist {
     }
 
     pub fn run_to(&mut self, year: Year) {
+        // A snapshot that later ones would push out before the end is not taken.
+        let last = year - COPIES as Year * COPY_EVERY;
         while self.year < year {
-            self.step();
+            self.live_year(self.year + 1 > last);
         }
     }
 
@@ -355,13 +390,18 @@ impl Hist {
 
     pub(super) fn demo(&mut self, k: u64) {
         let n = self.prov.len();
-        let ns = self.states.len();
+        let living = self.counted();
+        let ns = living.len();
         let cp: Vec<f64> = (0..n).map(|p| self.cp(p)).collect();
+        // Where the owner of a province stands among the living.
+        let at: Vec<usize> = (self.prov.iter())
+            .map(|p| self.living.at[p.owner as usize] as usize)
+            .collect();
         let wmean = |h: &Hist, f: &dyn Fn(&HProv) -> f64| {
             let (mut num, mut den) = (vec![0.0; ns], vec![0.0; ns]);
             for (p, pr) in h.prov.iter().enumerate() {
-                num[pr.owner as usize] += cp[p] * f(pr);
-                den[pr.owner as usize] += cp[p];
+                num[at[p]] += cp[p] * f(pr);
+                den[at[p]] += cp[p];
             }
             (0..ns)
                 .map(|s| num[s] / if den[s] == 0.0 { 1.0 } else { den[s] })
@@ -373,7 +413,7 @@ impl Hist {
         for p in 0..n {
             let pr = &self.prov[p];
             let st = &self.states[pr.owner as usize];
-            let o = pr.owner as usize;
+            let o = at[p];
             let n0 = K_MAX * pr.p / if cp[p] <= 0.0 { 1.0 } else { cp[p] };
             if let Some((up, _)) = held[p] {
                 nn[p] = n0 * up * (1.0 - pr.war_loss) * (1.0 - pr.shock);
@@ -397,15 +437,12 @@ impl Hist {
         // Aggregates and edge events.
         let (ss, ws) = (wmean(self, &|p| p.s), wmean(self, &|p| p.w));
         let mut ps = vec![0.0; ns];
-        for pr in &self.prov {
-            ps[pr.owner as usize] += pr.p;
+        for (p, pr) in self.prov.iter().enumerate() {
+            ps[at[p]] += pr.p;
         }
-        for s in 0..ns {
-            if self.states[s].alive {
-                self.states[s].p_s = ps[s];
-                self.states[s].s_s = ss[s];
-                self.states[s].w_s = ws[s];
-            }
+        for (i, s) in living.iter().enumerate() {
+            let st = &mut self.states[*s as usize];
+            (st.p_s, st.s_s, st.w_s) = (ps[i], ss[i], ws[i]);
         }
         for p in 0..n {
             let owner = self.prov[p].owner;
@@ -421,10 +458,7 @@ impl Hist {
             }
             self.prov[p].fam = fam;
         }
-        for s in 0..ns {
-            if !self.states[s].alive {
-                continue;
-            }
+        for s in living.into_iter().map(|s| s as usize) {
             let by_food = self.state_by_food(s as u32);
             let seat = self.prov[self.states[s].cap as usize].hold;
             let zero = if by_food {
@@ -499,11 +533,8 @@ impl Hist {
 
     pub(super) fn kin_ruler(&mut self, k: u64) {
         let t = tables();
-        for s in 0..self.states.len() {
+        for s in self.counted().into_iter().map(|s| s as usize) {
             self.states[s].crisis = 0.0;
-            if !self.states[s].alive {
-                continue;
-            }
             let age = self.states[s].ruler_age + 1;
             self.states[s].ruler_age = age;
             let by_food = self.state_by_food(s as u32);

@@ -146,15 +146,17 @@ fn earth_preset_reference_vector() {
     close!(a.partial(Gas::N2), 0.7654863253375133);
     close!(a.partial(Gas::O2), 0.2095);
     close!(a.partial(Gas::Ar), 0.009268927154749187);
-    close!(a.partial(Gas::CO2), 0.00028781379990458977, 1e-7);
-    close!(a.partial(Gas::H2O), 0.01595326314289559, 1e-7);
+    // The sea binds carbon by its lime and its acid now, not by a half-full rule, so the gas over it is less by 4e-5 of itself, and
+    // vapour, pressure and heat follow.
+    close!(a.partial(Gas::CO2), 0.0002878024226261132, 1e-7);
+    close!(a.partial(Gas::H2O), 0.015952798036093483, 1e-7);
     close!(a.partial(Gas::CH4), 1.7e-6);
-    close!(a.pressure_bar, 1.0004980294350627, 1e-8);
+    close!(a.pressure_bar, 1.000497552950982, 1e-8);
     close!(a.albedo, 0.3);
-    close!(a.optical_depth, 0.8153319619538839, 1e-7);
+    close!(a.optical_depth, 0.815317253112071, 1e-7);
     close!(a.t_equilibrium_k, 254.84185886704432);
-    close!(a.t_surface_k, 287.1011895965785, 1e-8);
-    close!(a.t_boil_k, 372.78975493983137, 1e-8);
+    close!(a.t_surface_k, 287.10069821216166, 1e-8);
+    close!(a.t_boil_k, 372.78974140655885, 1e-8);
     assert_eq!(a.water_state, WaterState::Liquid);
     close!(a.surface_water_km3, 1373129007.878462);
     assert!(a.life && a.photosynthesis && a.land_plants);
@@ -329,7 +331,11 @@ fn earth_has_lakes_and_one_sea() {
     let total: usize = earth_planets().iter().map(|p| p.lakes().len()).sum();
     assert!(total > 0);
     for p in earth_planets() {
-        assert_eq!(p.seas().len(), 1, "exactly one connected sea component");
+        // A basin that the sea ran over into stands at the one level of the sea, also when that level falls below the sill
+        // between them; so there may be a second sea, but one is the ocean.
+        let all: usize = p.seas().iter().map(|s| s.cells.len()).sum();
+        let most = p.seas().iter().map(|s| s.cells.len()).max().unwrap();
+        assert!(most as f64 > 0.95 * all as f64, "{most} of {all}");
         assert_eq!(p.validate(), vec![]);
     }
 }
@@ -665,3 +671,22 @@ mod point_sampling;
 mod water_life_and_climate;
 
 mod validation_and_plates;
+
+/// The heat of the currents comes to rest on a coarse net too: where a cell is wide the air spreads little, and what it
+/// takes from the water must be weighed with the air it warms.
+#[test]
+fn a_coarse_net_has_the_climate_of_a_fine_one() {
+    for seed in [1, 7, 9, 44] {
+        let p = generate(seed, 0, &PlanetOverrides::earth_at(2)).unwrap();
+        let cells: Vec<_> = (0..).map_while(|i| p.cell(i).ok()).collect();
+        assert_eq!(cells.len(), 162);
+        for c in cells.iter().filter(|c| c.elev_m < 1000.0) {
+            assert!(
+                (-50.0..45.0).contains(&c.t_mean_c),
+                "seed {seed}, latitude {}: {} C",
+                c.lat,
+                c.t_mean_c
+            );
+        }
+    }
+}

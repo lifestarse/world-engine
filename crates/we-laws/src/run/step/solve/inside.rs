@@ -1,7 +1,7 @@
 //! Two stages that look only where something is.
 //!
 //! The method of [`super::method`] works out its second stage by the slopes at the start. A store that holds next to nothing in a balance, as the
-//! last film of water in a block of ice or the damp in dry bread, has a slope that changes manyfold with what little it holds. The
+//! last film on a block of ice or the damp in dry bread, has a slope that changes manyfold with what little it holds. The
 //! slopes then send the second stage below the end of the store, and the rates there are nothing that ever happens. Every shorter step does
 //! the same again, so such a thing went on in steps of some ms for ever.
 //!

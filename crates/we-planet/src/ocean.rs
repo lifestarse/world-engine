@@ -419,7 +419,9 @@ pub fn flow(m: &Moved<'_>) -> Ocean {
                 (deep_t, deep_s) = (deep_t / sunk, deep_s / sunk);
             }
             for i in 0..n {
-                let mut gives = 0.0;
+                // What the water gives the air, W/m2, and how much less of it for each K the air is warmer: that part is
+                // taken with the air of now, else a coarse net, where the air spreads little, swings ever wider.
+                let (mut gives, mut less) = (0.0, 0.0);
                 if m.sea[i] {
                     let (mut t, mut s) = (turn.rises[i] * deep_t, turn.rises[i] * deep_s);
                     for &(j, q) in &into[i] {
@@ -430,12 +432,14 @@ pub fn flow(m: &Moved<'_>) -> Ocean {
                     // The top is as warm as the light and the air have it and as what comes to it makes it.
                     let rest = m.t_c[i] + air[i];
                     top[i] = (TO_AIR * rest + c * t) / (TO_AIR + c * comes[i]);
+                    less = TO_AIR * c * comes[i] / (TO_AIR + c * comes[i]);
                     let ice = freezes_c(salt[i]);
                     if top[i] < ice {
+                        less = 0.0;
                         // Under ice the water stays at its frost and gives the rest through it.
                         top[i] = rest + c * (t - comes[i] * ice) / TO_AIR;
                     }
-                    gives = TO_AIR * (top[i] - rest);
+                    gives = TO_AIR * (top[i] - rest) + less * air[i];
                     let loses = m.dries_mm[i] / 1000.0 / crate::consts::YEAR_S * area[i];
                     let holds = comes[i].max(1.0);
                     salt[i] = clamp((s + m.salt * loses) / holds, 0.0, FULL_OF_SALT);
@@ -444,7 +448,8 @@ pub fn flow(m: &Moved<'_>) -> Ocean {
                 let wind: f64 = m.up[i].iter().map(|&(j, a)| a * air[j as usize]).sum();
                 let blown = if m.up[i].is_empty() { 0.0 } else { carries };
                 let k = g.nbr[i].len() as f64;
-                let to = (spreads * near + blown * wind + gives) / (spreads * k + blown + TO_SKY);
+                let to =
+                    (spreads * near + blown * wind + gives) / (spreads * k + blown + TO_SKY + less);
                 air[i] += LEAPS * (to - air[i]);
             }
         }
@@ -516,5 +521,29 @@ mod tests {
         } else {
             o.salt[i] == 0.0
         }));
+        // On wide cells it comes to rest as well: no currents warm or cool a sea by more than it differs from place to place.
+        let wide = crate::grid::grid(2);
+        let sea: Vec<bool> = (0..wide.n).map(|i| wide.lon[i].abs() > 15.0).collect();
+        let t_c: Vec<f64> = wide.lat.iter().map(|l| 29.0 - 0.45 * l.abs()).collect();
+        let (still, up) = (vec![0.0; wide.n], vec![Vec::new(); wide.n]);
+        let coarse = flow(&Moved {
+            g: &wide,
+            sea: &sea,
+            radius_m: 6.371e6,
+            turns: Some((7.292e-5, 30.0, 60.0)),
+            wind: (&still, &still),
+            up: &up,
+            pressure_bar: 1.0,
+            light: 1.0,
+            tides: 1.0,
+            t_c: &t_c,
+            dries_mm: &still,
+            salt: EARTH_SALT,
+        });
+        assert!(
+            coarse.warmer_k.iter().all(|k| k.abs() < 41.0),
+            "{:?}",
+            coarse.warmer_k
+        );
     }
 }

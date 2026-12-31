@@ -73,6 +73,7 @@ pub fn check(sources: &Sources, examples: bool) -> Checked {
         carriers,
         laws,
         hash,
+        meanings: Default::default(),
     };
     desk.verify(&book);
 

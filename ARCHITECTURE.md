@@ -176,7 +176,8 @@ are kept, with these changes:
 Full field list: `elev_m`, `surface_m`, `sea`, `ice`, `wetland`, `sea_id`, `land_id`, `lake`, `river`, `next`,
 `flow_km3y`, `plate`, `continental`, `boundary`, `boundary_dist`, `volcano`, `t_mean_c`, `t_north_summer_c`,
 `t_south_summer_c`, `t_month_c`, `precip_share`, `precip_mm`, `pet_mm`, `runoff_mm`, `wind_u`, `wind_v`, `biome`,
-`res` (nine columns indexed by `Resource`), `npp_g_m2_y`, `soil_texture`, `soil_depth_m`, `endorheic`.
+`res` (nine columns indexed by `Resource`), `npp_g_m2_y`, `soil_texture`, `soil_depth_m`, `endorheic`,
+`hills_m`, `sea_salt`.
 
 ### 3.2 The running world of `we-laws` (as built, `we_laws::run`)
 

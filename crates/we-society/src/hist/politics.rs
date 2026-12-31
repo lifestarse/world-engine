@@ -101,9 +101,11 @@ impl Hist {
 
     pub(super) fn politics(&mut self, k: u64, g: &Geom) {
         let n = self.prov.len();
+        // A house whose lands were parted this year has brought new states already.
+        self.count_living();
+        let living = self.living.ids.clone();
         let ns0 = self.states.len();
         // Cohesion target and armies.
-        let cnt: Vec<f64> = self.states.iter().map(|s| s.mem.len() as f64).collect();
         let mut pc = vec![0.0; ns0];
         for p in 0..n {
             let o = self.prov[p].owner as usize;
@@ -117,32 +119,25 @@ impl Hist {
             if self.prov[p].fa != st.faith {
                 t *= FAITH_PEN;
             }
-            t = (t - SIZE_PEN * (cnt[o] - SIZE_FREE).max(0.0)).max(0.0);
+            t = (t - SIZE_PEN * (st.mem.len() as f64 - SIZE_FREE).max(0.0)).max(0.0);
             let pr = &mut self.prov[p];
             pr.coh += COH_RATE * (t - pr.coh);
             pc[o] += pr.p * pr.coh * (1.0 - g.cum[p][(pr.front as usize).min(g.cum[p].len() - 1)]);
         }
-        let army: Vec<f64> = (0..ns0)
-            .map(|s| {
-                let st = &self.states[s];
-                if !st.alive {
-                    return 0.0;
-                }
-                if self.state_by_food(s as u32) {
-                    return pc[s];
-                }
-                let a = self.input.armies[self.prov[st.cap as usize].tk] * pc[s]
-                    / (1.0 + st.w_s / W_REF);
-                if st.s_s <= 0.0 {
-                    a * BANKRUPT_MULT
-                } else {
-                    a
-                }
-            })
-            .collect();
+        let mut army = vec![0.0; ns0];
+        for s in living.iter().map(|s| *s as usize) {
+            let st = &self.states[s];
+            if self.state_by_food(s as u32) {
+                army[s] = pc[s];
+                continue;
+            }
+            let a =
+                self.input.armies[self.prov[st.cap as usize].tk] * pc[s] / (1.0 + st.w_s / W_REF);
+            army[s] = if st.s_s <= 0.0 { a * BANKRUPT_MULT } else { a };
+        }
         // (a) conquest
-        for s in self.states.iter_mut() {
-            s.war_cost = 0.0;
+        for s in &living {
+            self.states[*s as usize].war_cost = 0.0;
         }
         for p in self.prov.iter_mut() {
             p.war_loss = 0.0;
@@ -189,7 +184,7 @@ impl Hist {
         }
         self.quarrels(g, &army, &mut best);
         let mut attempts: Vec<(f64, u32, u32, u32, u32, u32)> = Vec::new();
-        for a in 0..ns0 as u32 {
+        for a in living.iter().copied() {
             let st = &self.states[a as usize];
             if !st.alive {
                 continue;
@@ -332,7 +327,7 @@ impl Hist {
                 .collect()
         };
         let mut used: BTreeSet<u32> = BTreeSet::new();
-        for a in 0..ns0 as u32 {
+        for a in living.iter().copied() {
             let sa = &self.states[a as usize];
             if !sa.alive
                 || self.state_by_food(a)
@@ -388,7 +383,7 @@ impl Hist {
         }
         // (c) collapse
         let mut collapsed: BTreeSet<u32> = BTreeSet::new();
-        for sid in 0..ns0 as u32 {
+        for sid in living {
             let st = &self.states[sid as usize];
             let by_food = self.state_by_food(sid);
             let breaks = if by_food {
@@ -577,7 +572,7 @@ impl Hist {
     }
 
     pub(super) fn rule(&mut self, k: u64) {
-        for s in 0..self.states.len() {
+        for s in self.counted().into_iter().map(|s| s as usize) {
             if !self.states[s].alive {
                 continue;
             }
@@ -843,9 +838,11 @@ impl Hist {
         st.end_cause = Some(cause);
         st.war_t = -1;
         st.war_ev = -1;
-        for o in self.states.iter_mut().filter(|o| o.war_t == i64::from(sid)) {
-            o.war_t = -1;
-            o.war_ev = -1;
+        for o in self.counted() {
+            let o = &mut self.states[o as usize];
+            if o.war_t == i64::from(sid) {
+                (o.war_t, o.war_ev) = (-1, -1);
+            }
         }
     }
 

@@ -8,7 +8,6 @@ use we_contracts::control::{EntityRef, Handle};
 use we_contracts::scales::{ItemKind, Role};
 use we_core::id::PersonId;
 use we_core::record::MemStore;
-use we_core::time::Span;
 
 const HOME: PlaceId = PlaceId(7);
 const WOOD: ItemId = ItemId(1);
@@ -67,6 +66,7 @@ fn view() -> PortView {
         (
             SHIRT,
             PortItem {
+                wet: true,
                 wet_kg: Some(0.2),
                 soak_share: CLOTH_SOAK,
                 ..thing("shirt", 0.3)
@@ -623,16 +623,17 @@ fn the_record_keeps_the_water_a_thing_can_hold() {
         vec![wet(shirt, 8.0), wet(wood, 5.0), wet(knife, 5.0)],
     );
     assert_eq!(record(&e, shirt), (ItemState::Wet, Some(0.3)));
-    for (id, hold) in [
-        (wood, 2.0 * WOOD_FSP_PCT / 100.0),
-        (knife, 0.2 * SURFACE_SOAK),
-    ] {
-        let (state, soak) = record(&e, id);
-        assert!(
-            state == ItemState::Wet && (soak.unwrap() - hold).abs() < 1e-12,
-            "{soak:?} of {hold} kg"
-        );
-    }
+    // The water of a thing of matter is a part of it: wood takes it up to its fibre saturation, by its dry mass.
+    let lump = e.st.items.get(wood).unwrap().lump.as_ref().unwrap();
+    let dry_kg = lump.kg() - lump.water_kg();
+    let (water, hold) = (lump.water_kg(), dry_kg * WOOD_FSP_PCT / 100.0);
+    assert!((water - hold).abs() < 1e-6, "{water} of {hold} kg");
+    assert_eq!(record(&e, wood), (ItemState::Wet, None));
+    let (state, soak) = record(&e, knife);
+    assert!(
+        state == ItemState::Wet && (soak.unwrap() - 0.2 * SURFACE_SOAK).abs() < 1e-12,
+        "{soak:?}"
+    );
     assert!(gaps(&e, "world.acts.element").is_empty(), "{:?}", e.st.gaps);
 
     // Wet by an act that does not say how much: a splash leaves that unknown, a bucket does not.
@@ -664,8 +665,8 @@ fn snow_does_not_put_a_fire_out() {
     }
 }
 
-/// Everybody dies on the day a fire was lit. The place graph of the site is gone from midnight on, and the
-/// fire still burns down, the same in the running world and in a reopened one.
+/// Everybody dies on the day a fire was lit. The places of the site stay as long as the remains lie there, and the
+/// fire burns down, the same in the running world and in a reopened one.
 #[test]
 fn a_fire_whose_people_died_burns_the_same_after_a_reopen() {
     for key in ["home", "street"] {
@@ -690,7 +691,6 @@ fn a_fire_whose_people_died_burns_the_same_after_a_reopen() {
         );
         for e in [&mut kept, &mut reopened] {
             e.advance(we_core::time::Span::std_days(2)).unwrap();
-            assert!(e.graphs.is_empty(), "nobody lives there any more");
             assert!(
                 gaps(e, "world.acts.weather").is_empty(),
                 "{key}: {:?}",
@@ -698,6 +698,7 @@ fn a_fire_whose_people_died_burns_the_same_after_a_reopen() {
             );
             assert!(e.st.fires.is_empty(), "{key}: {:?}", e.st.fires);
         }
+        assert_eq!(reopened.graphs, kept.graphs, "{key}");
         assert_eq!(
             reopened.fingerprint().unwrap(),
             kept.fingerprint().unwrap(),

@@ -379,6 +379,25 @@ pub struct Hist {
     pub snaps: VecDeque<Snap>,
     #[serde(skip)]
     geom: Option<Arc<Geom>>,
+    #[serde(skip)]
+    living: Living,
+}
+
+/// \[NEW\] The living among the states: of those that ever were, most are dead for long, and nobody asks them every year.
+#[derive(Clone, Debug, Default)]
+struct Living {
+    /// In the order of their numbers, of the first `seen` states.
+    ids: Vec<u32>,
+    seen: usize,
+    /// Where each stands in `ids`; of the dead it says nothing.
+    at: Vec<u32>,
+}
+
+/// It says nothing that the states do not say.
+impl PartialEq for Living {
+    fn eq(&self, _: &Living) -> bool {
+        true
+    }
 }
 
 /// One snapshot of A.3.4 step 10: everything that changes, plus the event count and the fingerprint.
@@ -498,6 +517,10 @@ struct Geom {
     dkm: Vec<Vec<f64>>,
     /// Reach distance Dr\[c\]\[q\].
     dr: Vec<Vec<f64>>,
+    /// The same in days of way: days\[q\]\[c\], those who come to one place in a row.
+    days: Vec<Vec<f64>>,
+    /// The chance that a ruler dies within the year, by his age in years (`Hist::dies_in`).
+    dies: Vec<f64>,
     m: Vec<u32>,
     cum: Vec<Vec<f64>>,
 }
@@ -556,7 +579,17 @@ fn build_geom(inp: &HistInput) -> Geom {
         }
         cum.push(c);
     }
-    Geom { dkm: d, dr, m, cum }
+    let to = |q: usize| dr.iter().map(|row| row[q] / inp.kmd).collect();
+    Geom {
+        days: (0..n).map(to).collect(),
+        dies: (0..200)
+            .map(|age| holding::dies_at_pace(age, inp.pace))
+            .collect(),
+        dkm: d,
+        dr,
+        m,
+        cum,
+    }
 }
 
 /// Synthetic inputs for tests and benches (the Python ring14 / grid fixtures).

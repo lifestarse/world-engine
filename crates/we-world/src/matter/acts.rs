@@ -182,12 +182,14 @@ impl<S: EventStore> Engine<S> {
         let known = self.st.items.get(thing).and_then(|it| it.lump.as_ref());
         let came = known.and_then(|l| l.past.last()).map(|s| s.until);
         let start = came.map_or(at - long, |t| t.min(at).max(at - long));
-        let (it, lump) = self.matter_at(thing, start)?;
+        let (it, mut lump) = self.matter_at(thing, start)?;
         let (book, what) = self
             .matter_book()
             .ok_or("no laws of matter are described")?;
         let spot = self.spot_of(&it).ok_or("nobody knows where it is")?;
         let air = self.spot_air(&spot, start).ok_or("the air is unknown")?;
+        // What nobody brought to an instant yet is as warm as the air it comes out of, not as the heat it is laid into.
+        lump.kelvin.get_or_insert(air.kelvin);
         let around = medium(&air.place, row, air.vapour_kpa());
         if !(around.kelvin.is_finite() && around.kelvin > 0.0) {
             return Err(format!("{name}: no temperature is known here"));

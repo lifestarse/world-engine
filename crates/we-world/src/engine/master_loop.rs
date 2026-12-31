@@ -745,6 +745,12 @@ impl<S: EventStore> Engine<S> {
         self.graphs = graphs;
     }
 
+    /// After a test changed the place graphs: the roads and the light go by them too.
+    #[cfg(test)]
+    pub(crate) fn graphs_changed(&mut self) {
+        self.use_graphs(self.graphs.clone());
+    }
+
     /// Rebuilds the place graphs from the state, takes them into use and puts people without a
     /// place at their home, a soldier in the camp; who is on a journey has no place. Who has another home in the new graph is registered there and does not
     /// move (DECISIONS 65). This changes where people are, so it runs at fixed instants and inputs

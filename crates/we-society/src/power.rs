@@ -217,7 +217,7 @@ impl Hold {
         let full = self.store >= 0.99 * r.barns_y * need;
         let free = if full { 1.0 } else { 1.0 - r.lays_up };
         let room = (((got - sent) * free / r.keeps_armed - self.armed) * r.hires).max(0.0);
-        let born = (people::growth(r.house_fed, pace) - 1.0).max(0.0) * self.armed;
+        let born = (people::grown(*HOUSES, pace) - 1.0).max(0.0) * self.armed;
         let turned = (born - room).max(0.0);
         self.armed += if unfed > 0.0 { 0.0 } else { room };
         let gone = gone + turned;
@@ -433,6 +433,9 @@ pub fn steps(lands: usize) -> i64 {
     }
 }
 
+/// Births and deaths of a year for each head in the houses of the armed.
+static HOUSES: LazyLock<(f64, f64)> = LazyLock::new(|| people::births_deaths(rules().house_fed));
+
 /// The table of life of those who lack nothing.
 pub fn rich_table() -> Siler {
     static T: LazyLock<Siler> = LazyLock::new(|| people::life_table(rules().house_fed));
@@ -442,6 +445,12 @@ pub fn rich_table() -> Siler {
 /// Children of a holder: years after his birth and their own ages at death, by draws. A child is born to him from the age
 /// at which men marry on, as often as to any fed house.
 pub fn children(pace: f64, draw: impl Fn(u64) -> f64) -> Vec<(f64, f64)> {
+    let of = born_to(pace, draw).into_iter();
+    of.map(|(born, u)| (born, dies_at(0.0, u) / pace)).collect()
+}
+
+/// The same with the draw of each death in place of its age (`outlives`).
+pub fn born_to(pace: f64, draw: impl Fn(u64) -> f64) -> Vec<(f64, f64)> {
     let (from, to) = (24.0, 48.0);
     let births = people::births_wed(rules().house_fed);
     let mut out = Vec::new();
@@ -449,7 +458,7 @@ pub fn children(pace: f64, draw: impl Fn(u64) -> f64) -> Vec<(f64, f64)> {
     let mut i = 0;
     while age < to {
         if draw(i) < births {
-            out.push((age / pace, dies_at(0.0, draw(i + 1000)) / pace));
+            out.push((age / pace, draw(i + 1000)));
         }
         age += 1.0;
         i += 1;
@@ -460,8 +469,26 @@ pub fn children(pace: f64, draw: impl Fn(u64) -> f64) -> Vec<(f64, f64)> {
 /// The age at which somebody who lacks nothing and has come to an age dies, by one draw, human years.
 pub fn dies_at(age: f64, u: f64) -> f64 {
     let t = rich_table();
-    let bar = t.hazard_to(age) - math::ln(1.0 - u.clamp(0.0, 1.0 - 1e-12));
+    let bar = dying_bar(age, u);
     math::bisect(|x| t.hazard_to(x) - bar, age, 120.0, 40)
+}
+
+/// Whether one born with this draw is alive at an age: `age < dies_at(0.0, u)`, which is searched for only where it is near.
+pub fn outlives(age: f64, u: f64) -> bool {
+    /// Far over what the search leaves open.
+    const NEAR: f64 = 1e-6;
+    let bar = dying_bar(0.0, u);
+    let left = bar - rich_table().hazard_to(age);
+    if bar > 0.0 && left.abs() > NEAR && age < 120.0 - NEAR {
+        left > 0.0
+    } else {
+        age < dies_at(0.0, u)
+    }
+}
+
+/// The hazard summed up at which one who has come to an age dies, by one draw.
+fn dying_bar(age: f64, u: f64) -> f64 {
+    rich_table().hazard_to(age) - math::ln(1.0 - u.clamp(0.0, 1.0 - 1e-12))
 }
 
 /// What a state can go to war for.
@@ -827,6 +854,25 @@ mod tests {
         assert!(dies_at(40.0, 0.5) > 40.0 && dies_at(0.0, 0.9) > dies_at(0.0, 0.3));
         let c = children(1.0, |i| (i as f64 * 0.37) % 1.0);
         assert!(!c.is_empty() && c.len() < 15);
+        for i in 0..=2000 {
+            let u = f64::from(i) / 2000.0;
+            let end = dies_at(0.0, u);
+            for age in [
+                0.0,
+                0.3,
+                31.0,
+                77.7,
+                119.9,
+                121.0,
+                end - 1e-3,
+                end - 1e-9,
+                end,
+                end + 1e-9,
+                end + 1e-3,
+            ] {
+                assert_eq!(outlives(age, u), age < end, "{age} {u}");
+            }
+        }
         assert_eq!((steps(1), steps(5), steps(20)), (1, 2, 3));
     }
 }

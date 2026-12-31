@@ -246,6 +246,11 @@ fn slept_min(st: &WorldState, me: PersonId) -> f64 {
     }
 }
 
+/// What somebody of his age sleeps of a day of 24 hours, minutes: eight hours at eighteen, and less with the years.
+fn night(st: &WorldState, me: PersonId) -> f64 {
+    we_body::sleep::sleep_need_min(body(st, me).profile.age, 1440.0)
+}
+
 /// He is busy to the minute his sleep ends in.
 fn asked_when_awake(st: &WorldState, me: PersonId) {
     let p = st.people.get(me).expect("me");
@@ -281,7 +286,7 @@ fn who_waits_in_short_steps_sleeps_his_whole_night() {
                 );
                 let slept = slept_min(&st, me);
                 assert!(
-                    (slept - 480.0).abs() < 1e-3,
+                    (slept - night(&st, me)).abs() < 1e-3,
                     "day {day}, waiting {step}: {slept}"
                 );
                 assert_eq!(sleep_level(&st, &or, me), 0, "day {day}, waiting {step}");
@@ -342,7 +347,7 @@ fn a_missed_night_is_slept_when_he_lives_off_screen_again() {
     )
     .expect("me");
     waits(&mut st, &or, me, &at, (0, 481, 481));
-    assert!((slept_min(&st, me) - 480.0).abs() < 1e-3);
+    assert!((slept_min(&st, me) - night(&st, me)).abs() < 1e-3);
     st.people.get_mut(me).expect("me").ext.onscreen = Some(at(481));
     waits(&mut st, &or, me, &at, (481, 1440 + 481, 30));
     assert!(
@@ -351,7 +356,7 @@ fn a_missed_night_is_slept_when_he_lives_off_screen_again() {
     );
     waits(&mut st, &or, me, &at, (1440 + 481, 1440 + 1081, 30));
     assert!(
-        (slept_min(&st, me) - 480.0).abs() < 1e-3,
+        (slept_min(&st, me) - night(&st, me)).abs() < 1e-3,
         "{:?}",
         body(&st, me).needs.sleep
     );
@@ -393,7 +398,7 @@ fn a_fresh_person_driven_by_day_stays_up_until_midnight() {
         }
         waits(&mut st, &or, me, &at, (1440, 1440 + 720, step));
         assert!(
-            (slept_min(&st, me) - 480.0).abs() < 1e-3,
+            (slept_min(&st, me) - night(&st, me)).abs() < 1e-3,
             "waiting {step}: {:?}",
             body(&st, me).needs.sleep
         );
@@ -401,7 +406,7 @@ fn a_fresh_person_driven_by_day_stays_up_until_midnight() {
         let (mut st, me, at) = fresh(3);
         waits(&mut st, &or, me, &at, (180, 780, step));
         assert!(
-            (slept_min(&st, me) - 480.0).abs() < 1e-3,
+            (slept_min(&st, me) - night(&st, me)).abs() < 1e-3,
             "waiting {step}: {:?}",
             body(&st, me).needs.sleep
         );
@@ -442,7 +447,7 @@ fn a_bystander_taken_in_his_night_is_awake_when_he_is_asked() {
         assert_eq!(st.people.get(me).expect("me").cursor, at(180));
         (st, me, at)
     };
-    for (busy, chosen, driven) in [(480, 0, true), (0, 480, true), (0, 0, false)] {
+    for (busy, chosen, driven) in [(420, 0, true), (0, 420, true), (0, 0, false)] {
         let (st, me, _) = taken(busy, chosen, driven);
         assert!(
             body(&st, me).asleep(),
@@ -461,7 +466,7 @@ fn a_bystander_taken_in_his_night_is_awake_when_he_is_asked() {
     );
     waits(&mut st, &or, me, &at, (180, 720, 30));
     assert!(
-        (slept_min(&st, me) - 480.0).abs() < 1e-3,
+        (slept_min(&st, me) - night(&st, me)).abs() < 1e-3,
         "{:?}",
         body(&st, me).needs.sleep
     );
@@ -535,10 +540,9 @@ fn who_falls_asleep_from_exhaustion_sleeps_on_when_he_is_asked() {
         bring_to_decision(&mut st, &or, me, at(m));
     }
     let doze = body(&st, me).needs.sleep.clone();
-    assert!(
-        (doze.since - at(m).minute().0 as f64).abs() < 1e-3,
-        "asleep since this minute: {doze:?}"
-    );
+    // The dice fall at the full hours of the body, however he is brought up to the minute he is asked.
+    let since = at(m).minute().0 as f64 - doze.since;
+    assert!((0.0..60.0).contains(&since), "asleep since the last hour: {doze:?}");
     for later in [0, 60, 240] {
         bring_to_decision(&mut st, &or, me, at(m + later));
         assert!(body(&st, me).asleep(), "{later} minutes on");
@@ -548,7 +552,7 @@ fn who_falls_asleep_from_exhaustion_sleeps_on_when_he_is_asked() {
     bring_to_decision(&mut st, &or, me, at(m + 481));
     assert!(!body(&st, me).asleep());
     assert!(
-        (slept_min(&st, me) - 480.0).abs() < 1e-3,
+        (slept_min(&st, me) - night(&st, me)).abs() < 1e-3,
         "{:?}",
         body(&st, me).needs.sleep
     );

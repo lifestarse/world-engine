@@ -68,8 +68,11 @@ fn the_view_is_ranked_not_alphabetical() {
             address: None,
             reach: we_sim::wide::Reach::Slow,
         };
-        let lost = we_sim::wide::tell(&mut e.st, &e.or, site, &news, now, false);
-        assert!(lost.is_empty(), "{lost:?}");
+        let rows = we_sim::wide::tell(&mut e.st, &e.or, site, &news, now, false);
+        assert!(
+            matches!(&rows[..], [we_sim::SimEvent::HazardTold { .. }]),
+            "{rows:?}"
+        );
     }
     let facts = e.build_observation(&mut s).unwrap().knowledge.facts;
     assert_eq!(facts.len(), limit);

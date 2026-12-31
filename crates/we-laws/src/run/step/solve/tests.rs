@@ -923,7 +923,8 @@ fn what_a_reaction_eats_is_not_thrown_to_its_end_by_another() {
         ("l1", "5000 s^-1*(a.kg.k1-1 kg)", true),
         ("l2", "0.001 kg s^-1", false),
     ]);
-    assert_eq!(gaps, [TOO_FAST]);
+    // The store is solved at its own end (`inside`), so nothing is rough.
+    assert!(gaps.is_empty(), "{gaps:?}");
     near(&w, "kg.k1", 1.0, 5e-3);
 }
 

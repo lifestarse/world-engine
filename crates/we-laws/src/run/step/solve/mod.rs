@@ -117,7 +117,7 @@ pub fn allowed_heat(t: f64, tol: f64) -> f64 {
 /// past an aim beyond which the rate is cut off is made less ([`stopped`]). That is told too, but not if only the
 /// end of a payer or another store cuts the rate off: that is an ordinary end, and the amount is right.
 ///
-/// Where a store is nearly empty, such as the film of water on a block of ice, what it holds goes over many times within a step, and the slopes at the start
+/// Where a store is nearly empty, such as the wet film on a block of ice, what it holds goes over many times within a step, and the slopes at the start
 /// say nothing of where it ends. If the two stages throw such an island to and fro, look below the end of a store or have no answer, the same two stages are
 /// solved for the rates at their own ends ([`inside`]), held to the same bounds. Only a `last` step for which that is not enough goes on with
 /// one stage, in pieces if need be. What is left there is in balance, so it is no crumb and no row has passed its aim.

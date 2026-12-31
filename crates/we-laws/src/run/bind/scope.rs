@@ -271,7 +271,7 @@ impl<'a> PlaceScope<'a> {
             lacks: Vec::new(),
             wants: Vec::new(),
             seen: BTreeSet::new(),
-            table: LawScope::new(book, law, reaction)?,
+            table: LawScope::kept(book, law, reaction)?,
             neighbour: None,
             uncounted: BTreeMap::new(),
             carried: None,

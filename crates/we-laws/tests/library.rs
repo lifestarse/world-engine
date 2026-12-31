@@ -63,11 +63,11 @@ fn first_example(f: &Formula) -> BTreeMap<String, Quantity> {
 #[test]
 fn all_formulas_aliases_and_groups_are_accepted() {
     let (formulas, aliases, groups) = shipped();
-    assert_eq!((formulas.len(), aliases.len(), groups.len()), (587, 34, 19));
+    assert_eq!((formulas.len(), aliases.len(), groups.len()), (592, 34, 19));
     let t = Instant::now();
     let lib = whole(&World::new());
     println!("read and compiled in {:?}", t.elapsed());
-    assert_eq!((lib.len(), lib.is_empty()), (621, false));
+    assert_eq!((lib.len(), lib.is_empty()), (626, false));
     let kept = lib.formulas().iter().filter(|f| f.row.same_as.is_some());
     assert_eq!(kept.count(), 34);
     for (i, f) in lib.formulas().iter().enumerate() {
@@ -112,7 +112,7 @@ fn all_worked_examples_hold() {
         gaps,
         ["insolation.daily_mean: example 2 was not run: climate.sunlight_daily: lat = 1.571 is outside -1.5707..1.5707"]
     );
-    assert_eq!((n, ran), (1741, 1741 - NOT_REACHED.len()));
+    assert_eq!((n, ran), (1749, 1749 - NOT_REACHED.len()));
 
     let places: Vec<_> = lib
         .formulas()

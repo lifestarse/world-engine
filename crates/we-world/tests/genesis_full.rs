@@ -18,6 +18,8 @@ fn full(seed: u64, persons: u32) -> Engine<MemStore> {
 
 #[test]
 fn full_genesis_builds_a_home_in_a_country_and_is_deterministic() {
+    // The making itself is on trial: twice from nothing.
+    we_core::kept::reckon_all();
     let mut e = full(1, 8);
     let info = e.info().clone();
     assert!(info.attempts >= 1 && info.year > 0.0);
@@ -321,7 +323,7 @@ fn the_cataclysm_input_carries_the_map_population_and_the_tech_timeline() {
         "{gaps:?}"
     );
     // The default (Fixed Medieval) world: one epoch from the start over the horizon, at the tier's numbers.
-    assert_eq!(s.tech, TechTier::Medieval);
+    assert_eq!(s.tier(), TechTier::Medieval);
     assert_eq!(state.tech.len(), 1, "{:?}", state.tech);
     let e = &state.tech[0];
     assert_eq!(e.t0, 0.0);
@@ -335,7 +337,7 @@ fn a_modern_world_has_technogenic_cataclysms() {
     use we_contracts::genesis::TechTier;
     use we_hazards::cataclysm::Kind;
     let mut s = spec(3);
-    s.tech = TechTier::Modern;
+    s.tech = Some(TechTier::Modern);
     let e = Engine::genesis(WorldSeed(1), &s, full_cfg(), MemStore::new()).expect("modern genesis");
     let w = e
         .god()

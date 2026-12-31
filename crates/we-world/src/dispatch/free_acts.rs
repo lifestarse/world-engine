@@ -694,7 +694,7 @@ impl<S: EventStore> Engine<S> {
         let mut gaps = Gaps::new();
         // What his hands still hold from an act before goes out of them first; he is judged as if it had.
         let idle = match (scene, &plan) {
-            (None, Ok(plan)) if hands => self.idle_hands(person, cat, plan, &af, &facts),
+            (None, Ok(plan)) if hands => self.idle_hands(person, &fams, plan, &af, &terms, &facts),
             _ => Vec::new(),
         };
         self.with_hands_free(person, &idle, &mut facts, &mut gaps);
@@ -758,7 +758,11 @@ impl<S: EventStore> Engine<S> {
                 };
             }
         };
-        let stowing = self.stow(idle);
+        let was: Vec<_> = idle
+            .iter()
+            .filter_map(|(id, _)| self.st.items.get(*id).map(|it| (*id, it.at.clone())))
+            .collect();
+        let mut stowing = self.stow(idle);
         // Read before the act moves him.
         let walk = road.map(|(to, minutes)| {
             (
@@ -787,6 +791,7 @@ impl<S: EventStore> Engine<S> {
             // How much was said and nobody could read it: doing some other amount is not what he asked for. And an act
             // whose only result is that of its engine has none without it.
             self.settle_adapters(&acts, &verb);
+            self.take_back(was);
             let why = if frame.amount.is_some() {
                 RefuseReason::Unclear
             } else {
@@ -833,6 +838,11 @@ impl<S: EventStore> Engine<S> {
         let mut feel = report.observation.feel;
         let mut refusal = report.observation.refused.as_ref().map(|r| r.reason);
         let mut seconds = report.ledger.seconds;
+        // For an act that was not begun nobody puts anything out of his hands.
+        if refusal.is_some() && !done && !going && seconds <= 0.0 {
+            self.take_back(was);
+            stowing = Span::ZERO;
+        }
         // The way is charged when the act did move him: a failed one leaves him where he is.
         let mut undecided = Vec::new();
         let mut met = report.ledger.met;
@@ -988,6 +998,14 @@ impl<S: EventStore> Engine<S> {
             put += i64::from(done);
         }
         Span::seconds(STOW_S * put)
+    }
+
+    /// \[NEW\] The things put out of his hands for an act that then was not begun are where they were.
+    fn take_back(&mut self, was: Vec<(ItemId, we_contracts::items::ItemAt)>) {
+        let now = self.st.now;
+        for (item, to) in was {
+            self.apply_one(Effect::ItemMoved { item, to }, now);
+        }
     }
 
     /// An act that was not begun: it is told as such, with its reason.

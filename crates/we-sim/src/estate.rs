@@ -228,7 +228,7 @@ fn successor_of(
     let work_y = crate::life::work_age_y(st.sites.get(site)?.tech);
     let mut members: Vec<_> = st
         .people
-        .iter()
+        .living()
         .filter(|(id, p)| {
             p.core.alive
                 && p.core.head == Some(dead)
@@ -305,7 +305,7 @@ fn succeed(
             .unwrap_or(Relation::Head);
         let members: Vec<PersonId> = st
             .people
-            .iter()
+            .living()
             .filter(|(id, p)| *id != s && p.core.alive && p.core.head == Some(dead))
             .map(|(id, _)| id)
             .collect();
@@ -387,7 +387,7 @@ fn inherit_work(st: &mut WorldState, heir: PersonId, job: Job, at: Instant) {
     let head = crate::larder::holder(st, heir);
     let house = st
         .people
-        .iter()
+        .living()
         .filter(|(id, p)| p.core.alive && crate::larder::holder(st, *id) == head)
         .map(|(id, _)| id);
     let same = [heir, head].into_iter().chain(house).find(|id| {
@@ -1487,6 +1487,7 @@ mod tests {
         let (mut st, or, ids) = family(39);
         let (man, wife) = (ids[0], ids[1]);
         let knife = GoodId::new("knife").expect("good");
+        crate::tests::empty_handed(&mut st, man);
         st.people
             .get_mut(man)
             .expect("p")

@@ -71,6 +71,9 @@ fn bandage_port_needs_item_reach_and_uses_item() {
     let (mut st, or, site, now) = world();
     let helper = person(&mut st, &or, "h", site, None);
     let patient = person(&mut st, &or, "p", site, None);
+    for pid in [helper, patient] {
+        crate::tests::empty_handed(&mut st, pid);
+    }
     let me = ActorId::Person(helper);
     let pat_a = ActorId::Person(patient);
     st.whereabouts.relocate(me, PlaceId(1), None, now);
@@ -447,6 +450,7 @@ fn healer_treats_patients_daily_with_bandages_and_surgery() {
     let (mut st, or, site, now) = world();
     let doc = person(&mut st, &or, "doc", site, Some("doctor"));
     let pat = person(&mut st, &or, "pat", site, None);
+    crate::tests::empty_handed(&mut st, doc);
     // Without a job nothing calls him away.
     if let Some(p) = st.people.get_mut(doc) {
         p.econ.job = None;

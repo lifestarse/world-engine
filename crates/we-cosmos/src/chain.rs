@@ -854,12 +854,22 @@ fn unsuited(far: &FarCard) -> Option<&'static str> {
     rules.into_iter().find(|r| !r.0).map(|r| r.1)
 }
 
+/// The heaviest star, Msun, that still burns calmly at this age: heavier ones have burnt out.
+fn heaviest_host(host_age_gyr: f64) -> CosmosResult<f64> {
+    let (lo, mut heaviest) = orbits::gen::HOST_MASS_RANGE;
+    while heaviest > lo && we_astro::stars::ms_lifetime(heaviest)? * STILL_CALM < host_age_gyr * GYR
+    {
+        heaviest -= 0.005;
+    }
+    Ok(heaviest)
+}
+
 /// One attempt of the charted search.
 fn chart_attempt(
     seed: WorldSeed,
     pid: u64,
     history: &MatterHistory,
-    host_age_gyr: f64,
+    (host_age_gyr, heaviest): (f64, f64),
     attempt: u32,
 ) -> CosmosResult<Resolved> {
     let st = Stream::root(seed).domain(CHART_DOMAIN).sub(attempt);
@@ -869,12 +879,6 @@ fn chart_attempt(
         z: StarParams::default().z * math::powf(10.0, feh),
         ..StarParams::default()
     };
-    // Heavier stars have burnt out by this age.
-    let (lo, mut heaviest) = orbits::gen::HOST_MASS_RANGE;
-    while heaviest > lo && we_astro::stars::ms_lifetime(heaviest)? * STILL_CALM < host_age_gyr * GYR
-    {
-        heaviest -= 0.005;
-    }
     let host = HostStar::draw(
         st,
         orbits::gen::HOST_MASS_RANGE.0,
@@ -945,11 +949,11 @@ fn chart_candidate(
     seed: WorldSeed,
     path: &[u64; 5],
     history: &MatterHistory,
-    host_age_gyr: f64,
+    host: (f64, f64),
     attempt: u32,
 ) -> Result<Resolved, Rejected> {
     let pid = address::planet_id(seed, path).0;
-    let r = chart_attempt(seed, pid, history, host_age_gyr, attempt).map_err(Rejected::Failed)?;
+    let r = chart_attempt(seed, pid, history, host, attempt).map_err(Rejected::Failed)?;
     let day = r.far.body.rotation_h;
     if let Some(why) = unsuited(&r.far) {
         return Err(Rejected::Unsuited(why));
@@ -1004,7 +1008,7 @@ fn chart_candidate(
 
 /// The first accepted candidate of `attempts`, else an error with the account of the search: air and water are
 /// never given to a planet that has none.
-fn chart_search(
+pub(crate) fn chart_search(
     seed: WorldSeed,
     path: &[u64; 5],
     history: &MatterHistory,
@@ -1012,8 +1016,9 @@ fn chart_search(
     attempts: u32,
 ) -> CosmosResult<Resolved> {
     let mut failure = ChartFailure::default();
+    let host = (host_age_gyr, heaviest_host(host_age_gyr)?);
     for attempt in 0..attempts {
-        match chart_candidate(seed, path, history, host_age_gyr, attempt) {
+        match chart_candidate(seed, path, history, host, attempt) {
             Ok(r) => return Ok(r),
             Err(why) => failure.count(why),
         }
@@ -1053,7 +1058,7 @@ pub fn resolve_charted(
         return Ok(r);
     }
     let pid = address::planet_id(seed, path).0;
-    let r = chart_attempt(seed, pid, history, age, attempt)?;
+    let r = chart_attempt(seed, pid, history, (age, heaviest_host(age)?), attempt)?;
     Ok(Resolved { life, ..r })
 }
 
@@ -1176,6 +1181,17 @@ pub fn resolve_sibling(
     )
 }
 
+/// The first star of a galaxy, by its number, around which planets formed: many a star has none.
+#[cfg(test)]
+pub(crate) fn with_planets(seed: WorldSeed, galaxy: [u64; 3]) -> [u64; 4] {
+    let [a, b, c] = galaxy;
+    let has = |sys: &[u64; 4]| system_of(seed, sys).is_ok_and(|s| s.1.is_some());
+    (0..10_000)
+        .map(|star| [a, b, c, star])
+        .find(has)
+        .expect("a star with planets")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1187,8 +1203,18 @@ mod tests {
             let sys = [i, i % 100, i % 1000, i * 17];
             let s = system_star(seed, &sys).unwrap();
             assert_eq!(s, system_star(seed, &sys).unwrap());
-            assert!((0.35..=1.45).contains(&s.host.mass_initial_msun));
-            assert!((0.6..=10.5).contains(&s.age_gyr) && (-2.0..=0.5).contains(&s.feh));
+            // The least mass that burns hydrogen, and stuff between the first stars and the richest middles of galaxies.
+            assert!(
+                (0.07..=150.0).contains(&s.host.mass_initial_msun),
+                "{}",
+                s.host.mass_initial_msun
+            );
+            assert!(
+                s.age_gyr > 0.0 && s.age_gyr < t_now() / 1.0e9,
+                "{}",
+                s.age_gyr
+            );
+            assert!((-6.0..=1.0).contains(&s.feh), "{}", s.feh);
             assert!(s.born_yr >= 1.0e8 && s.snapshot_yr <= t_now() + 1.0);
             assert!(
                 s.state.shining_by_fusion,
@@ -1207,13 +1233,16 @@ mod tests {
         let seed = WorldSeed(3);
         let mut with_sky = 0;
         for i in 0..40u64 {
-            let sys = [i, 1, 2, i * 31];
-            let star = system_star(seed, &sys).unwrap();
-            for p in 0..address::fanout(seed, &sys).min(3) {
+            let sys = with_planets(seed, [i, 1, 2]);
+            let known = system_of(seed, &sys).unwrap();
+            let (star, planets) = (&known.0, known.1.as_ref().unwrap().planets.len() as u64);
+            for p in 0..planets.min(3) {
                 let r = resolve_generic(seed, &[sys[0], sys[1], sys[2], sys[3], p]).unwrap();
                 assert_eq!(r.far.star.mass_sun, star.state.mass_msun);
-                assert_eq!(r.far.star.pull_sun(), star.pull_msun());
-                assert_eq!(r.far.star.luminosity_sun, star.light_at(r.far.body.a_au));
+                let (pull, had) = (r.far.star.pull_sun(), star.pull_msun());
+                assert!((pull - had).abs() <= 1e-12 * had, "{pull} vs {had}");
+                let (light, had) = (r.far.star.luminosity_sun, star.light_at(r.far.body.a_au));
+                assert!((light - had).abs() <= 1e-12 * had, "{light} vs {had}");
                 assert_eq!(r.far.star.age_gyr, star.age_gyr);
                 let Some(sky) = &r.sky else { continue };
                 with_sky += 1;
@@ -1251,7 +1280,8 @@ mod tests {
         let seed = WorldSeed(11);
         let mut seen = 0;
         for i in 0..20u64 {
-            let r = resolve_generic(seed, &[i, 2, 3, i * 7, 0]).unwrap();
+            let [a, b, c, star] = with_planets(seed, [i, 2, 3]);
+            let r = resolve_generic(seed, &[a, b, c, star, 0]).unwrap();
             let (Some(sky), Some(spec)) = (&r.sky, &r.sky_spec) else {
                 continue;
             };
@@ -1271,7 +1301,8 @@ mod tests {
     fn sanitized_specs_always_build() {
         let seed = WorldSeed(11);
         for i in 0..30u64 {
-            let (_, base) = base_overrides(seed, &[i, 2, 3, 4, 0]).unwrap();
+            let [a, b, c, star] = with_planets(seed, [i, 2, 3]);
+            let (_, base) = base_overrides(seed, &[a, b, c, star, 0]).unwrap();
             let far = describe(seed.0, i, &base).unwrap();
             let mut far_bad = far.clone();
             // Spin far above breakup, eccentric orbit grazing the star, a giant mass.
@@ -1353,10 +1384,15 @@ mod tests {
                 "the spec check lets {age} through"
             );
         }
+        // Whether these ends hold a world is not asked here: a few attempts show that nothing on the way refuses the age.
+        let history = address::galaxy(seed, [path[0], path[1], path[2]])
+            .unwrap()
+            .history;
         for age in [lo, hi] {
+            assert_eq!(checked_host_age(age), Ok(age));
             assert!(
                 !matches!(
-                    resolve_charted(seed, &path, age),
+                    chart_search(seed, &path, history, age, 8),
                     Err(CosmosError::BadArg(_))
                 ),
                 "{age}"

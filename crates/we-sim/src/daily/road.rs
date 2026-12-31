@@ -10,7 +10,8 @@ use we_mind::agency::background::feel_day;
 /// there.
 pub fn next_arrival(st: &WorldState, after: Instant) -> Option<Instant> {
     st.people
-        .values()
+        .living()
+        .map(|(_, p)| p)
         .filter(|p| p.core.alive)
         .filter_map(|p| p.ext.journey.as_ref())
         .map(|j| j.arrive)
@@ -70,7 +71,7 @@ pub fn settle(st: &mut WorldState, or: &WorldOracles, until: Instant) -> Vec<(In
     let mut out = Vec::new();
     let mut due: std::collections::BTreeSet<(Instant, PersonId)> = st
         .people
-        .iter()
+        .living()
         .filter(|(_, p)| p.core.alive && p.on_road())
         .filter_map(|(id, _)| next_stop(st, id).map(|t| (t, id)))
         .collect();

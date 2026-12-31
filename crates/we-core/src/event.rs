@@ -130,7 +130,7 @@ impl Event {
         if !self.is::<E>() {
             return Ok(None);
         }
-        serde_json::from_value(self.body.clone())
+        E::deserialize(&self.body)
             .map(Some)
             .map_err(|e| CanonError::Json(format!("{}: {e}", E::KIND)))
     }

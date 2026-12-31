@@ -151,14 +151,9 @@ pub(super) fn a_living_person_can_be_touched_and_a_dead_one_is_not_alive() {
         .handle(HKey::Actor(ActorId::Person(other)));
     let touch = |class: &str| frame(class, &[(Role::Patient, EntityRef::Stranger(Handle(h)))]);
     let to = |class: &str| frame(class, &[(Role::Recipient, EntityRef::Stranger(Handle(h)))]);
-    let mut acts = [
-        "body_contact",
-        "body_care.touch_other",
-        "body_care.embrace",
-        "body_care.examine",
-    ]
-    .map(touch)
-    .to_vec();
+    let mut acts = ["body_contact", "body_care.touch_other", "body_care.embrace"]
+        .map(touch)
+        .to_vec();
     for class in [
         "talk_society.hug",
         "talk_society.kiss",
@@ -176,6 +171,9 @@ pub(super) fn a_living_person_can_be_touched_and_a_dead_one_is_not_alive() {
         assert_eq!(r.refusal, None, "{class}: {r:?}");
         assert_ne!(r.feel, Feel::Refused, "{class}: {r:?}");
     }
+    // What an examination finds out nobody keeps, so nobody begins one (`row_store`).
+    let r = e.act_through(c, who, &touch("body_care.examine"));
+    assert_eq!(r.refusal, Some(RefuseReason::NoOutcome), "{r:?}");
     e.st.people.get_mut(other).unwrap().core.alive = false;
     let r = e.act_through(c, who, &touch("body_contact"));
     assert_eq!(r.refusal, Some(RefuseReason::ThingUnfit), "{r:?}");
@@ -572,7 +570,7 @@ pub(super) fn put(
     at: we_contracts::items::ItemAt,
     owner: Option<ActorId>,
 ) -> we_core::id::ItemId {
-    e.st.items.create(
+    let id = e.st.items.create(
         &mut e.st.ids,
         kind,
         we_contracts::keys::SpecKey::new(spec).unwrap(),
@@ -580,7 +578,9 @@ pub(super) fn put(
         we_contracts::scales::ItemSize::Small,
         at,
         owner,
-    )
+    );
+    crate::dispatch::tests::with_matter(e, id);
+    id
 }
 
 #[test]

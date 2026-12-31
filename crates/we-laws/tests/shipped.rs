@@ -78,10 +78,10 @@ fn the_shipped_files_have_no_fault_and_every_example_is_right() {
             count("law"),
             count("thing")
         ),
-        (621, 19, 20, 5)
+        (626, 19, 53, 5)
     );
     let book = c.book.as_ref().unwrap();
-    assert_eq!((book.library.len(), book.laws.len()), (621, 20));
+    assert_eq!((book.library.len(), book.laws.len()), (626, 53));
     assert_eq!(book.hash, s.hash().unwrap());
     assert_eq!(c.things.len(), 5);
 }

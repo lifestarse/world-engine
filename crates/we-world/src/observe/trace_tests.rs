@@ -298,6 +298,7 @@ fn a_trace_is_seen_by_the_light_at_the_place() {
         let p = g.graph.places.iter_mut().find(|p| p.id == id).unwrap();
         p.light = light;
         p.sky_light = sky;
+        e.graphs_changed();
     };
     // A home has windows; for this test it starts as an inner room.
     place_mut(&mut e, home, Light::Indoor, None);

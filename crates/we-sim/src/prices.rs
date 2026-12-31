@@ -220,7 +220,7 @@ impl Counter {
         let (till, home) = (till(st, site), crate::larder::holder(st, payer));
         let mut owed: Vec<(PersonId, i64, f64)> = st
             .people
-            .iter()
+            .living()
             .filter(|(id, p)| p.core.alive && crate::larder::holder(st, *id) == home)
             .filter_map(|(id, p)| {
                 let job = p.econ.job.as_ref().filter(|j| j.hirer == till)?;
@@ -310,7 +310,7 @@ pub(crate) fn settle(st: &mut WorldState, worked: &[(PersonId, f64)]) {
 pub(crate) fn wages_owed(st: &WorldState, site: SiteId, hirer: Party) -> f64 {
     let jobs = st
         .people
-        .iter()
+        .living()
         .filter(|(_, p)| p.core.alive && p.is_at(site));
     let jobs = jobs.filter_map(|(_, p)| p.econ.job.as_ref());
     jobs.filter(|j| j.hirer == hirer).map(coin_owed).sum()
@@ -424,7 +424,9 @@ mod tests {
     ) -> (Vec<u32>, Vec<SimEvent>) {
         let clock = st.clock_of(who);
         st.people.get_mut(who).expect("person").cursor = clock.day_start(LocalDay(day.0 - 1));
-        let ev = DailySystem::Economy.run(st, or, site_a(), day, clock.day_start(day));
+        // The table is laid before the day is paid, as in the pipeline.
+        let mut ev = DailySystem::Table.run(st, or, site_a(), day, clock.day_start(day));
+        ev.extend(DailySystem::Economy.run(st, or, site_a(), day, clock.day_start(day)));
         let meals = ev
             .iter()
             .filter_map(|e| {

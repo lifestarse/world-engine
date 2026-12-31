@@ -560,8 +560,8 @@ fn who_faints_in_the_moment_of_leaving_stays() {
     use we_body::types::{LocCause, Wound};
     use we_contracts::scales::WoundKind;
     use we_core::scale::BodyPart;
-    // The wound takes 60 ml in the moment of 6 s.
-    for (short_l, faints) in [(0.03, true), (0.3, false)] {
+    // The wound takes 60 ml in the moment of 6 s, and 12 ml under his own hand: who has a hand free presses it.
+    for (short_l, faints) in [(0.01, true), (0.3, false)] {
         let (mut e, id, [me, other]) = driven_scene();
         // Nobody presses on his wound.
         e.sessions.get_mut(&other.1).unwrap().pending = Some(Pending {

@@ -336,6 +336,16 @@ fn a_scene_a_road_and_a_plot_lie_in_the_same_cold_air() {
     let mut run = e.scenes.remove(&id).unwrap();
     let model = planet_model();
     let planet = &model.planet;
+    let clear = we_sim::EngineWeather::from_model(&model, e.st.epoch);
+    let now = e.st.now;
+    // An hour far from any rain.
+    let calm = |lat: f64, lon: f64, at: Instant| {
+        (-6..=6).all(|k| {
+            clear
+                .hour(lat, lon, at.saturating_add(Span::hours(k)))
+                .is_some_and(|x| x.precip_mm == 0.0)
+        })
+    };
     let land = (0..planet.n_cells() as u32)
         .filter_map(|i| planet.cell(i).ok())
         .find(|c| {
@@ -345,15 +355,14 @@ fn a_scene_a_road_and_a_plot_lie_in_the_same_cold_air() {
                 && surround::hydro_of(planet, c.lat, c.lon).is_some_and(|h| {
                     we_environ::water::body_depth(&h, &planet.channel_law()).is_ok()
                 })
+                && (0..48).any(|h| calm(c.lat, c.lon, now.saturating_add(Span::hours(h))))
         })
-        .expect("land with water");
+        .expect("land with water and a dry hour in two days");
     let (lat, lon) = (land.lat, land.lon);
     let site = e.st.sites.get_mut(run.site).unwrap();
     (site.lat, site.lon) = (lat, lon);
-    let clear = we_sim::EngineWeather::from_model(&model, e.st.epoch);
     e.or.model = Some(model.clone());
     e.or.weather = Some(std::sync::Arc::new(clear.clone()));
-    let now = e.st.now;
     let warm = e.source_water_c(run.site, now);
 
     let war = war_winter(&e);
@@ -373,15 +382,10 @@ fn a_scene_a_road_and_a_plot_lie_in_the_same_cold_air() {
         let scene = run.scene.outside.as_ref().expect("an outside point").air_c;
         let road = we_sim::sky::outside_body_env(&e.st, &e.or, run.site, at).air_c;
         assert_eq!(Some(scene), road, "hour {h}");
-        // An hour far from any rain keeps the whole shift; the rain moves the hours around it.
-        let calm = (-6..=6).all(|k| {
-            clear
-                .hour(lat, lon, at.saturating_add(Span::hours(k)))
-                .is_some_and(|x| x.precip_mm == 0.0)
-        });
         let was = clear.hour(lat, lon, at).unwrap().temp_c;
         assert!(scene < was, "hour {h}: {scene} under {was}");
-        if calm {
+        // An hour far from any rain keeps the whole shift; the rain moves the hours around it.
+        if calm(lat, lon, at) {
             dry += 1;
             assert!(
                 (was - scene - 5.564).abs() < 0.1,

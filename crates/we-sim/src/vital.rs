@@ -68,7 +68,7 @@ pub fn partner_of(st: &WorldState, pid: PersonId) -> Option<PersonId> {
         (Some(r), Some(h)) if r.is_partner() && h != pid => ok(h).then_some(h),
         _ => st
             .people
-            .iter()
+            .living()
             .find(|(id, o)| {
                 *id != pid
                     && o.core.alive
@@ -93,7 +93,7 @@ pub(crate) fn spouse_of(st: &WorldState, pid: PersonId) -> Option<PersonId> {
             .map(|_| h),
         _ => st
             .people
-            .iter()
+            .living()
             .find(|(id, o)| {
                 *id != pid
                     && o.core.alive
@@ -381,7 +381,7 @@ fn taken_given(st: &WorldState, pid: PersonId) -> BTreeSet<String> {
         _ => false,
     };
     st.people
-        .iter()
+        .living()
         .filter(|(id, o)| *id != pid && o.core.alive && sibling(&o.core))
         .filter_map(|(_, o)| Some(o.core.given.as_ref()?.to_lowercase()))
         .collect()
@@ -516,7 +516,7 @@ pub(crate) fn vital_day_of(
 pub(crate) fn named_living(st: &WorldState, site: SiteId, at: Instant) -> u32 {
     let n = st
         .people
-        .iter()
+        .living()
         .filter(|(_, p)| p.core.alive && p.home_site() == site)
         .filter(|(_, p)| p.core.born <= at && at < p.core.dies)
         .count();
@@ -576,6 +576,7 @@ fn conceptions(
     let Some((tech, day_min)) = st.sites.get(site).map(|s| (s.tech, s.day_min())) else {
         return out;
     };
+    let draws = stream(st.seed, D_VITAL);
     for pid in ids.iter().copied() {
         let Some(p) = st.people.get(pid) else {
             continue;
@@ -594,12 +595,7 @@ fn conceptions(
             out.extend(st.gap("sim.vital.birth_rate", format!("{site:?}")));
             continue;
         };
-        if stream(st.seed, D_VITAL)
-            .sub(pid)
-            .sub(day.0)
-            .unit("conceive")
-            >= chance * spare
-        {
+        if draws.sub(pid).sub(day.0).unit("conceive") >= chance * spare {
             continue;
         }
         let Some(father) = partner_of(st, pid).filter(|f| can_conceive(st, &kind, pid, *f, at))
@@ -672,7 +668,7 @@ pub fn start_maternity(st: &mut WorldState, or: &WorldOracles, pid: PersonId, at
     };
     let youngest = st
         .people
-        .iter()
+        .living()
         .filter(|(_, c)| c.core.alive && hers(&c.core))
         .max_by_key(|(id, c)| (c.core.born, *id))
         .map(|(id, c)| (id, c.core.born));
@@ -842,7 +838,7 @@ pub(crate) fn births_until(
     let mut out = Vec::new();
     while let Some((t, mother)) = steps.pop_first() {
         let state = st.people.get(mother).and_then(|p| p.ext.maternity.clone());
-        let rows = match state {
+        let rows = st.at_moment(t, |st| match state {
             Some(Maternity::Pregnant { father, due, .. }) => {
                 labour(st, or, site, mother, father, due, t)
             }
@@ -850,7 +846,7 @@ pub(crate) fn births_until(
                 birth(st, or, site, mother, father, due, t, at)
             }
             _ => Vec::new(),
-        };
+        });
         out.extend(rows.into_iter().map(|e| (t, e)));
         steps.extend(next(st, mother));
     }
@@ -1409,7 +1405,7 @@ fn marriages(
     let mut wedded: BTreeSet<PersonId> = BTreeSet::new();
     for (id, p) in st
         .people
-        .iter()
+        .living()
         .filter(|(_, p)| p.core.alive && p.core.relation.is_some_and(Relation::is_partner))
     {
         if let Some(h) = p
@@ -1569,7 +1565,7 @@ fn lives_with_kin(st: &WorldState, who: PersonId) -> bool {
 /// The living people of the household `head` heads.
 fn band(st: &WorldState, head: PersonId) -> Vec<PersonId> {
     st.people
-        .iter()
+        .living()
         .filter(|(id, p)| p.core.alive && lives_with(p, *id) == Some(head))
         .map(|(id, _)| id)
         .collect()

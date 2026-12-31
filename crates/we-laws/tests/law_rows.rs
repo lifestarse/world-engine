@@ -133,6 +133,7 @@ fn book() -> &'static Book {
             carriers,
             laws: BTreeMap::new(),
             hash: Hash128([0; 16]),
+            meanings: Default::default(),
         };
         for l in rows(&v, "laws") {
             let l = read(&book, l).unwrap();
@@ -206,7 +207,7 @@ fn does_two(act: Value) -> Value {
 #[test]
 fn every_shipped_law_is_accepted() {
     let laws = &book().laws;
-    assert_eq!(laws.len(), 20);
+    assert_eq!(laws.len(), 53);
     for law in laws.values() {
         verify::law(book(), law).unwrap_or_else(|e| panic!("{e}"));
         assert!(law.notes.is_empty(), "{}: {:?}", law.id, law.notes);
@@ -388,7 +389,7 @@ fn what_joins_two_things_and_the_path_must_be_said() {
         json!({"id": "t", "on": ["a", "b"], "path": "air", "do": heat.clone()}),
         "t: acts between two things but reads nothing of what joins them",
     );
-    let which = "t: say with \"path\" which way it goes, one of air, flow, hand, mouth, push, rays, touch, work";
+    let which = "t: say with \"path\" which way it goes, one of air, flame, flow, glow, hand, layer, mouth, pores, push, rays, touch, work";
     let row = json!({"id": "t", "on": ["a", "b"], "when": "l.touch>0", "do": heat});
     refused(row.clone(), which);
     refused(with(row.clone(), json!({"path": "sea"})), which);

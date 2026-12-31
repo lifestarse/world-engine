@@ -685,7 +685,9 @@ fn kin_terms_come_from_the_households_and_silence_titles() {
     assert!(s.actors[&ActorId::Person(son)]
         .kin
         .contains_key(&ActorId::Person(head)));
-    assert_eq!(s.society.median_income, Some(3000.0));
+    // What a month of work is worth in coin (`Market::month_pay`).
+    let month = we_contracts::larder::market().month_pay().0 as f64;
+    assert_eq!(s.society.median_income, Some(month));
     let f = crate::social::address_form(&mut s, ActorId::Person(son), ActorId::Person(head));
     assert!(!f.polite && f.title.is_none(), "kin speak plainly: {f:?}");
 }

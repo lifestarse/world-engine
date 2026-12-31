@@ -512,35 +512,58 @@ fn uniform(tm: f64, tj: f64, td: f64, precip: f64, sea: bool) -> WeatherEngine {
 
 #[test]
 fn rain_brings_the_air_to_92_percent() {
-    // p4 3.12: an hour with precipitation has moist = 1: on a wet map the air takes up water until it holds
-    // 0.92 of what it can at the temperature it then has. Moister air stays.
+    // p4 3.12: the rain of the three hours before and after gives water to the air at constant energy. R mm of it take the air
+    // the part R / (R + 3) of the way to 92 % of what it can hold: a downpour nearly all of it, a drizzle little.
     let w = rain_engine();
-    let (mut rain_hours, mut raised, mut warm) = (0usize, 0usize, 0usize);
+    let (mut rain_hours, mut raised, mut warm, mut drizzle, mut dry) = (0usize, 0, 0, 0, 0);
     for (lat, lon) in RAIN_PLACES {
-        for h in w.hours(WeatherPoint::new(lat, lon), 0, 8760).unwrap() {
+        let hours = w.hours(WeatherPoint::new(lat, lon), 0, 8760).unwrap();
+        for (k, h) in hours.iter().enumerate().skip(3).take(8760 - 6) {
             if h.precip_mm <= 0.0 || h.vapor_hpa >= 0.5 * h.pressure_hpa {
                 continue;
             }
             rain_hours += 1;
+            let near: f64 = hours[k - 3..=k + 3].iter().map(|h| h.precip_mm).sum();
+            let part = near / (near + 3.0);
+            // On that way the air never gets colder than its wet bulb, and it had no less than no vapour before.
+            let full = h.vapor_hpa / (h.rh_pct / 100.0) * es_share(h.wet_bulb_c, h.temp_c);
             assert!(
-                h.rh_pct >= 92.0 - 1e-6,
-                "({lat}, {lon}) t {}: rh {}",
+                h.vapor_hpa >= 0.92 * part * full * (1.0 - 1e-6),
+                "({lat}, {lon}) t {}: rh {} after {near} mm",
                 h.t_h,
                 h.rh_pct
             );
-            if (h.rh_pct - 92.0).abs() < 1e-6 {
+            if near >= 9.0 {
+                // Three quarters of the way and more.
+                assert!(
+                    h.rh_pct > 69.0,
+                    "({lat}, {lon}) t {}: rh {} after {near} mm",
+                    h.t_h,
+                    h.rh_pct
+                );
                 raised += 1;
-                if h.temp_c >= 20.0 {
-                    warm += 1;
-                }
+                warm += usize::from(h.temp_c >= 20.0);
+            } else if near < 0.5 {
+                drizzle += 1;
+                dry += usize::from(h.rh_pct < 80.0);
             }
         }
     }
     assert!(rain_hours > 500, "{rain_hours} rain hours");
     assert!(
-        raised > rain_hours / 4 && warm > 0,
-        "{raised} of {rain_hours} rain hours raised to 92 % ({warm} at 20 C or warmer)"
+        raised > 20 && warm > 0,
+        "{raised} hours of steady rain, {warm} at 20 C or warmer"
     );
+    assert!(
+        dry > 0,
+        "none of {drizzle} hours of drizzle left the air dry"
+    );
+}
+
+/// What air can hold at `a` against what it can hold at `b`, C (Magnus over water).
+fn es_share(a: f64, b: f64) -> f64 {
+    let f = |t: f64| 17.625 * t / (t + 243.04);
+    (f(a) - f(b)).exp()
 }
 
 #[test]

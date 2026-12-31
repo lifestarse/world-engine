@@ -44,6 +44,8 @@ pub struct Book {
     pub laws: BTreeMap<String, Law>,
     /// Of all rows, formulas included; the order of rows and keys does not matter ([`crate::Sources::hash`]).
     pub hash: Hash128,
+    /// Found out as the laws are bound.
+    pub meanings: scope::Meanings,
 }
 
 /// An expression as it stands in a row: a text, or a plain number.

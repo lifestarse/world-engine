@@ -163,6 +163,18 @@ impl DailySystem {
         at: Instant,
         mode: DayMode,
     ) -> Vec<SimEvent> {
+        st.at_moment(at, |st| self.run_at(st, or, site, day, at, mode))
+    }
+
+    fn run_at(
+        self,
+        st: &mut WorldState,
+        or: &WorldOracles,
+        site: SiteId,
+        day: LocalDay,
+        at: Instant,
+        mode: DayMode,
+    ) -> Vec<SimEvent> {
         let mut out = Vec::new();
         let now = at.minute().0;
         let Some(day_min) = st.sites.get(site).map(|s| s.day_min()) else {
@@ -434,7 +446,8 @@ fn living_count(
     let struck = st.sites.get(site).map_or(0, |s| s.struck);
     let named = st
         .people
-        .values()
+        .living()
+        .map(|(_, p)| p)
         .filter(|p| p.core.alive && p.is_at(site))
         .count() as u64;
     grown(a, t, kept).saturating_sub(struck).max(named)
@@ -656,10 +669,19 @@ struct Doors {
 }
 
 impl Doors {
-    fn of(st: &WorldState, or: &WorldOracles, (payer, eater): (PersonId, PersonId), shop: SiteId) -> Doors {
+    fn of(
+        st: &WorldState,
+        or: &WorldOracles,
+        (payer, eater): (PersonId, PersonId),
+        shop: SiteId,
+    ) -> Doors {
         let here = st.people.get(eater).is_some_and(|p| !p.on_road());
         Doors {
-            left: if here { crate::larder::helpers(st, or, shop, payer) } else { Vec::new() },
+            left: if here {
+                crate::larder::helpers(st, or, shop, payer)
+            } else {
+                Vec::new()
+            },
             fed_by: None,
         }
     }
@@ -677,12 +699,7 @@ fn go_round(
 ) {
     let mut ate: Vec<(Meal, Doors)> = hungry
         .iter()
-        .map(|h| {
-            (
-                Meal::default(),
-                Doors::of(st, or, (h.payer, h.eater), shop),
-            )
-        })
+        .map(|h| (Meal::default(), Doors::of(st, or, (h.payer, h.eater), shop)))
         .collect();
     for bite in 0..BITES {
         for (h, (ate, whom)) in hungry.iter_mut().zip(&mut ate) {

@@ -204,8 +204,8 @@ impl WeatherOracle for RainBut {
 }
 
 /// goldens:G6: the owner of a settlement in a year is a country of that year, also when the country
-/// that held it at the start of the world has died by then. Seed 7: a country dies in its map history
-/// (that of seed 1 keeps the same five countries, so it has no case to test).
+/// that held it at the start of the world has died by then. Seed 2: a country dies in its map history
+/// (that of seed 1 keeps the same countries, so it has no case to test).
 #[test]
 fn a_settlement_follows_its_owner_when_its_country_dies() {
     let cfg = EngineConfig {
@@ -213,7 +213,7 @@ fn a_settlement_follows_its_owner_when_its_country_dies() {
         ..EngineConfig::default()
     };
     let spec: GenesisSpec = serde_json::from_str("{}").unwrap();
-    let d = derive(WorldSeed(7), &spec, &cfg).unwrap();
+    let d = derive(WorldSeed(2), &spec, &cfg).unwrap();
     let (map, home) = (d.map.clone().unwrap(), d.home.clone().unwrap().city_id);
     let polity = polity_of(&d, &cfg, d.counts.clone(), around(&d));
     let y0 = d.year.floor() as i64;
@@ -253,7 +253,7 @@ fn a_settlement_follows_its_owner_when_its_country_dies() {
             .find(lost)
             .map(|s| (s.settlement_id, s.country_id, year))
     });
-    let (site, old, year) = fallen.expect("a country dies within 500 years (seed 7)");
+    let (site, old, year) = fallen.expect("a country dies within 500 years (seed 2)");
     assert_ne!(polity.site_polity(site, year), Ok(old));
     assert_eq!(
         polity.facts(old.unwrap(), year),
@@ -316,8 +316,9 @@ fn a_fault_of_the_society_is_named_by_the_polity_gap() {
         let mut want = Vec::new();
         if !known {
             want.push(format!("sim.polity.owner_unavailable:{home:?}: {fault}"));
-            want.push(format!("sim.polity.place_unavailable:{home:?}: {fault}"));
         }
+        // What the place is like is asked again every year (`we_sim::polity::refresh_place`).
+        want.push(format!("sim.polity.place_unavailable:{home:?}: {fault}"));
         want.push(format!("sim.polity.society_unavailable:{home:?}: {fault}"));
         want.push(format!("sim.polity.unavailable:{country:?}: {fault}"));
         assert_eq!(codes, want);
@@ -622,10 +623,7 @@ fn a_battle_and_a_fine_reach_the_history() {
         weather: Arc::new(RainBut(None)),
         ..around(&d)
     };
-    let (plain, told) = (
-        polity_of(&d, &cfg, d.counts.clone(), calm()),
-        polity_of(&d, &cfg, d.counts.clone(), calm()),
-    );
+    let [plain, told, fined] = [(); 3].map(|()| polity_of(&d, &cfg, d.counts.clone(), calm()));
     let year = d.year.floor() as i64;
     let countries = &d.counts.as_ref().unwrap().countries;
     let armed = countries.iter().map(|c| c.country_id).find(|c| {
@@ -662,11 +660,20 @@ fn a_battle_and_a_fine_reach_the_history() {
         told.facts(ours, year + 1).unwrap(),
     );
     assert!(b.army < a.army, "{} against {}", b.army, a.army);
+    // The fine alone: fallen men gather no dues, so a battle takes from the barns what a fine brings in.
+    fined.hear(&BTreeMap::from([(
+        year,
+        OutsideYear {
+            fines_milli: BTreeMap::from([(ours, 50_000)]),
+            ..OutsideYear::default()
+        },
+    )]));
+    let f = fined.facts(ours, year + 1).unwrap();
     let treasury = |f: &PolityFacts| f.state.as_ref().unwrap().treasury;
     assert!(
-        treasury(&b) > treasury(&a),
+        treasury(&f) > treasury(&a),
         "{} against {}",
-        treasury(&b),
+        treasury(&f),
         treasury(&a)
     );
     // Heard twice, and asked in any order: the same.

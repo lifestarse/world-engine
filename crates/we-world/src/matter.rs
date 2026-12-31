@@ -1266,6 +1266,39 @@ mod tests {
         assert!((wood_kg - 1.0).abs() < 1e-3, "{wood_kg}");
     }
 
+    /// Salt and sugar keep food as drying does, by what they leave of the activity of the water; there is no law of salted meat.
+    #[test]
+    fn what_is_dissolved_in_it_keeps_food_the_better_the_more_there_is() {
+        use we_contracts::lump::Rot;
+        let (book, thing) = shipped();
+        let start = Instant::at_minute(0);
+        // So much of a food with so many kilograms of salt rubbed in and with the germs of meat, after some warm days.
+        let after = |food: &str, salt_kg: f64, days: i64| {
+            let mut lump = Lump::of_spec(food, 1.0, Some(293.15), start).unwrap();
+            let salt = Grain::from_kg(lump.of("salt") + salt_kg).unwrap();
+            lump.stuff.insert("salt".into(), salt);
+            lump.stuff
+                .insert("germs".into(), Grain::from_kg(1e-7).unwrap());
+            let time = [Cell {
+                until: start + Span(days * DAY),
+                around: air(293.15, 0.8),
+            }];
+            run_through(&book, &thing, &lump, start, &time).unwrap().0
+        };
+        let two_days = |salt_kg: f64| after("meat", salt_kg, 2).of("germs");
+        let (none, some, brine) = (two_days(0.0), two_days(0.03), two_days(0.1));
+        // 3 % of salt only slows them; brine in the meat (12 % of its water) all but stops them.
+        assert!(
+            some < 0.7 * none && some > 0.1 * none,
+            "{some:e} of {none:e}"
+        );
+        assert!(brine < 0.1 * none, "{brine:e} of {none:e}");
+        assert_eq!(after("meat", 0.0, 3).rot(), Rot::Spoiled);
+        assert_eq!(after("meat", 0.1, 3).rot(), Rot::Fresh);
+        let honey = after("honey", 0.0, 30);
+        assert!(honey.of("germs") <= 1e-7, "{:e}", honey.of("germs"));
+    }
+
     /// Food spoils by its germs: the cold holds them back, the fire kills them. The water that dries out of it takes no energy along.
     #[test]
     fn cold_keeps_meat_and_the_fire_kills_its_germs() {

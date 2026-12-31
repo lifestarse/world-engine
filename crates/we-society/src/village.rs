@@ -115,6 +115,8 @@ impl Kin {
 pub struct Quarter {
     pub people: Vec<Lived>,
     pub houses: Vec<House>,
+    /// In the order of birth: everybody who lived when the year began, and who came since. Most of `people` are long dead.
+    living: Vec<u32>,
 }
 
 impl Quarter {
@@ -123,6 +125,7 @@ impl Quarter {
         let mut q = Quarter {
             people: Vec::new(),
             houses: Vec::new(),
+            living: Vec::new(),
         };
         let mut r = draws.seq();
         // Young couples come to free land. Nobody of them is alive today.
@@ -312,10 +315,8 @@ impl Quarter {
     /// The living children of somebody, the eldest first.
     pub fn children(&self, of: u32) -> impl Iterator<Item = u32> + '_ {
         let mine = move |p: &Lived| p.alive && (p.mother == Some(of) || p.father == Some(of));
-        (0u32..)
-            .zip(&self.people)
-            .filter(move |(_, p)| mine(p))
-            .map(|(i, _)| i)
+        let mut all = self.living.iter().copied();
+        std::iter::from_fn(move || all.find(|i| mine(&self.people[*i as usize])))
     }
 
     fn newcomer(&mut self, sex: Sex, age: f64, r: &mut SeqRng) -> u32 {
@@ -334,7 +335,9 @@ impl Quarter {
             portioned: false,
             ready: (never >= NEVER_WED).then_some(from + width * ready),
         });
-        self.people.len() as u32 - 1
+        let new = self.people.len() as u32 - 1;
+        self.living.push(new);
+        new
     }
 
     fn join(&mut self, a: u32, b: u32) {
@@ -370,14 +373,15 @@ impl Quarter {
 
     /// Who lives here, in the order of birth.
     fn here(&self) -> Vec<u32> {
-        (0u32..)
-            .zip(&self.people)
-            .filter(|(_, p)| p.alive && !p.away)
-            .map(|(i, _)| i)
-            .collect()
+        let here = |i: &u32| {
+            let p = &self.people[*i as usize];
+            p.alive && !p.away
+        };
+        self.living.iter().copied().filter(here).collect()
     }
 
     fn year(&mut self, r: &mut SeqRng) {
+        self.living.retain(|i| self.people[*i as usize].alive);
         let here = self.here();
         let fed = people::fed_on(here.len() as f64, QUARTER as f64, FREE_LAND, 1.0);
         self.deaths(fed, r);
@@ -391,7 +395,7 @@ impl Quarter {
     /// Everybody grows a year older or dies of it, those who are away too.
     fn deaths(&mut self, fed: f64, r: &mut SeqRng) {
         let table = people::life_table(fed);
-        for i in 0..self.people.len() as u32 {
+        for i in self.living.clone() {
             let p = &mut self.people[i as usize];
             if !p.alive {
                 continue;

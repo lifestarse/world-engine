@@ -486,7 +486,7 @@ pub fn fold_timed(
     }
     let last: Vec<(PersonId, Instant)> = st
         .people
-        .iter()
+        .living()
         .filter(|(_, p)| p.core.alive)
         .map(|(id, p)| (id, p.core.dies.min(horizon)))
         .collect();
@@ -551,7 +551,8 @@ pub fn advance_timed(
         let now = st.now;
         let death = st
             .people
-            .values()
+            .living()
+            .map(|(_, p)| p)
             .filter(|p| p.core.alive && p.core.dies > now && p.core.dies <= until)
             .map(|p| p.core.dies)
             .min();
@@ -599,7 +600,7 @@ pub fn advance_timed(
 /// \[NEW\] The labours and births due by `t` at every simulated site, in id order.
 fn births_due(st: &mut WorldState, or: &WorldOracles, t: Instant) -> Vec<(Instant, SimEvent)> {
     let mut due: BTreeMap<SiteId, Vec<PersonId>> = BTreeMap::new();
-    for (pid, p) in st.people.iter() {
+    for (pid, p) in st.people.living() {
         if p.core.alive && p.ext.maternity.is_some() {
             due.entry(p.core.site).or_default().push(pid);
         }
@@ -772,7 +773,7 @@ pub(super) fn settle_off_screen(
 ) -> Vec<(Instant, SimEvent)> {
     let last: Vec<(PersonId, Instant)> = st
         .people
-        .iter()
+        .living()
         .filter(|(_, p)| p.core.alive && p.is_at(site))
         .map(|(id, p)| (id, p.core.dies.min(at)))
         .collect();
@@ -787,6 +788,9 @@ pub(super) fn settle_off_screen(
     }
     own_instants(settle_deaths_at(st, or, site, at), at)
 }
+
+/// Days between two clearings of the memories in a fold.
+const FORGET_DAYS: i64 = 30;
 
 /// \[NEW\] (life:WB-12) One folded day of a site: the systems of `DailySystem::in_fold` in the order of the
 /// pipeline, after the hazards of the ended day, the ageing of the bodies (`age_folded`) and the natural deaths of the day.
@@ -824,6 +828,14 @@ pub(super) fn folded_day(
         }
         out.extend(sys.rows_at(ev, at));
     }
+    // The talks of a folded day are kept in the memories like those of any other, and a memory that nobody clears for decades
+    // costs more with every talk. What this forgets is gone by then in any case (`forget_tick`).
+    if day.0.rem_euclid(FORGET_DAYS) == 0 {
+        let count = st.knowledge.forget_tick(at, None).len() as u32;
+        if count > 0 {
+            out.push((at, SimEvent::Forgot { count }));
+        }
+    }
     if let Some(s) = st.sites.get_mut(site) {
         s.daily_done = at;
     }
@@ -846,14 +858,14 @@ pub(super) fn statistical_step(
     day: LocalDay,
     at: Instant,
 ) -> Vec<(Instant, SimEvent)> {
-    let mut out = lived_day(st, or, site, day, at);
+    let mut out = st.at_moment(at, |st| lived_day(st, or, site, day, at));
     let ends_year = st.sites.get(site).is_some_and(|s| {
         year_ends(s.clock(st.epoch), at.saturating_add(Span::ms(-1)), at)
             .next()
             .is_some()
     });
     if ends_year {
-        out.extend(statistical_year(st, or, site, day, at));
+        out.extend(st.at_moment(at, |st| statistical_year(st, or, site, day, at)));
     }
     out
 }

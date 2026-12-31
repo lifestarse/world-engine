@@ -188,7 +188,6 @@ mod tests {
             "body_care.cauterize",
             "body_care.shave_other",
             "tr.shave_client",
-            "tr.mine_ore",
             "play_art_faith.carve_ornament",
             "violence.rob",
         ] {
@@ -201,6 +200,8 @@ mod tests {
             "tr.shift",
             "tr.seek_work",
             "tr.stand_guard",
+            // What it breaks out of the rock is a thing of the world.
+            "tr.mine_ore",
             "play_art_faith.dance",
             "play_art_faith.dice",
         ] {

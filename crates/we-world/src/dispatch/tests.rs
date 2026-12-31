@@ -104,6 +104,51 @@ pub(crate) fn native_planet(species: Vec<SpeciesProfile>) -> Arc<we_cosmos::Plan
     Arc::new(model)
 }
 
+/// Gives a thing that a test laid down the matter it has when it is born in the world (`we_sim::effects`): its make-up row, if
+/// its spec has one.
+pub(crate) fn with_matter(e: &mut Engine<we_core::record::MemStore>, id: we_core::id::ItemId) {
+    let at = e.st.now;
+    let it = e.st.items.get_mut(id).unwrap();
+    let born = we_contracts::lump::Lump::of_spec(it.spec.as_str(), it.mass_kg, None, at);
+    if let Some(lump) = born {
+        it.set_lump(lump);
+    }
+}
+
+/// Describes the shipped laws of matter, the files `we new` tells a world.
+pub(crate) fn tell_laws(e: &mut Engine<we_core::record::MemStore>) {
+    let files = [
+        (
+            "library.json",
+            include_str!("../../../../laws/library.json"),
+        ),
+        ("book.json", include_str!("../../../../laws/book.json")),
+        ("matter.json", include_str!("../../../../laws/matter.json")),
+    ]
+    .map(|(name, text)| crate::LawFile {
+        name: name.into(),
+        text: text.into(),
+    });
+    e.describe_matter(&files).unwrap();
+}
+
+/// So many kg of germs in a thing that has matter, in the place of as much water: it lay for long.
+pub(crate) fn grow_germs(
+    e: &mut Engine<we_core::record::MemStore>,
+    id: we_core::id::ItemId,
+    kg: f64,
+) {
+    use we_contracts::lump::Grain;
+    let it = e.st.items.get_mut(id).unwrap();
+    let mut lump = it.lump.clone().unwrap();
+    let more = Grain::from_kg(kg).unwrap();
+    let water = lump.stuff["water"];
+    lump.stuff.insert("water".into(), water - more);
+    let germs = lump.stuff.get("germs").copied().unwrap_or_default();
+    lump.stuff.insert("germs".into(), germs + more);
+    it.set_lump(lump);
+}
+
 /// A world with one person holding bread and a knife in the hands (s11 3.8: the things have
 /// the facts of their item records), the controller attached and the handles of both things.
 fn bread_and_knife(
@@ -128,6 +173,7 @@ fn bread_and_knife(
         we_core::record::MemStore::new(),
     )
     .unwrap();
+    tell_laws(&mut e);
     let who = e.info().head.unwrap();
     let me = ActorId::Person(who);
     // Free hands: whatever genesis put in them goes to the bag.
@@ -145,6 +191,7 @@ fn bread_and_knife(
         hand.clone(),
         Some(me),
     );
+    with_matter(&mut e, bread);
     let knife = e.st.items.create(
         &mut e.st.ids,
         ItemKind::Weapon,
@@ -515,16 +562,11 @@ fn water_soaked_into_worn_things_slows_the_walk() {
 #[test]
 fn a_free_act_without_a_sheet_is_a_gap() {
     let (mut e, c, who, _, bread, knife) = bread_and_knife(70);
-    let job = serde_json::from_value(serde_json::json!({
-        "person": who,
-        "occupation": "clerk",
-        "hirer": we_contracts::effect::Party::World,
-        "wage": 0,
-        "state": "employed",
-        "years": -1.0
-    }))
-    .unwrap();
-    e.st.people.get_mut(who).unwrap().econ.job = Some(job);
+    // Hours at a trade that nobody knows of.
+    let now = e.st.now.minute().0;
+    let nobody_knows = we_core::scale::SkillId(u16::MAX);
+    let mind = &mut e.st.people.get_mut(who).unwrap().mind;
+    mind.set_level(nobody_knows, 50, now);
     let gaps = |e: &Engine<we_core::record::MemStore>| {
         e.st.gaps
             .seen()
@@ -704,7 +746,7 @@ pub(crate) fn wheat_country(e: &mut Engine<we_core::record::MemStore>, who: Pers
         land_km2: 0.0,
         now: BTreeMap::new(),
         picked: 0.0,
-        harvests: land::data::harvests_of(1),
+        harvests: we_acts_material::land::data::harvests_of(1),
         lived: None,
         sick: BTreeMap::new(),
         herd_sick: BTreeMap::new(),

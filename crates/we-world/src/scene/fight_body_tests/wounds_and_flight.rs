@@ -37,8 +37,13 @@ pub(super) fn a_fight_bandage_reaches_a_wound_struck_in_the_same_moment() {
         let mut blow_info: Option<(WoundId, u8, f64)> = None;
         let mut got_aid: Option<(WoundId, we_core::scale::Degree)> = None;
         for m in 0..25 {
+            if !e.scenes.contains_key(&id) {
+                // The blow or the fright ended the fight before the wound was dressed: another scene.
+                break;
+            }
             if m > 0 {
                 set_wait_all(&mut e, &[h, c, foe]);
+                threatens(&mut e, id, foe, c);
             }
             e.resolve_moment(id).unwrap();
             e.commit(false, false).unwrap();
@@ -197,9 +202,13 @@ pub(super) fn the_last_of_a_side_who_walks_out_of_a_fight_fled_it() {
             to: None,
         });
         e.resolve_moment(id).unwrap();
+        // Who stays is asked for one moment whether he goes after him.
+        assert!(e.scenes.contains_key(&id), "he may follow");
+        set_next(&mut e, a, MenuKind::Wait);
+        e.resolve_moment(id).unwrap();
         assert!(
             !e.scenes.contains_key(&id),
-            "the fight is over in the moment he goes"
+            "the fight is over when nobody follows"
         );
         e.commit(false, false).unwrap();
         let events = e.god().events_of::<WorldEvent>().unwrap();
@@ -416,9 +425,10 @@ pub(super) fn a_tended_wound_does_not_bleed_a_fighter_to_death() {
         assert!(alive(&e, c), "{kind:?}");
         let v = &e.st.people.get(c).unwrap().body.as_ref().unwrap().vit;
         assert!(v.alive && v.death_cause.is_none(), "{kind:?}");
-        let (sc, ca) = (&e.scenes[&id].scene, ActorId::Person(c));
-        assert!(sc.actors[&ca].alive, "{kind:?}");
-        assert!(!sc.fight.as_ref().unwrap().has_status(ca, FightStatus::Dead));
+        // His foe goes for nobody any more, so the fight is over; its record has him among the wounded, not the killed.
+        assert!(!e.scenes.contains_key(&id), "{kind:?}");
+        let sides = &e.link.engagements.last().unwrap().sides;
+        assert_eq!(sides[&SideId(2)][..2], [0, 1], "{kind:?}");
         assert_eq!(causes(&mut e, c), Vec::<String>::new(), "{kind:?}");
     }
 }
@@ -435,9 +445,7 @@ pub(super) fn a_death_of_blood_loss_in_the_fight_is_the_world_bodys_own() {
         "the body tells this death, not the fight: {codes:?}"
     );
     assert!(!alive(&e, c), "he bled to death");
-    let v = &e.st.people.get(c).unwrap().body.as_ref().unwrap().vit;
-    assert!(!v.alive);
-    assert_eq!(v.death_cause, Some(we_body::types::DeathCause::BloodLoss));
+    assert!(is_remains(&e, c));
     assert_eq!(causes(&mut e, c), vec!["blood_loss".to_string()]);
     assert_eq!(
         gap_subjects(&e, "world.scene.body_death"),
@@ -466,10 +474,7 @@ pub(super) fn who_wounded_a_person_that_bleeds_to_death_in_the_fight_has_killed_
     let sc = &mut e.scenes.get_mut(&id).unwrap().scene;
     we_links::society::note_fight_deeds(sc, &[wound]);
     idle_moment(&mut e, id, h, c);
-    assert_eq!(
-        body(&e, c).vit.death_cause,
-        Some(we_body::types::DeathCause::BloodLoss)
-    );
+    assert_eq!(causes(&mut e, c), vec!["blood_loss".to_string()]);
     // The moment may have ended the scene already.
     if e.scenes.contains_key(&id) {
         e.close_scene(id, "skip", None).unwrap();

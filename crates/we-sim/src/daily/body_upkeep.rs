@@ -89,7 +89,7 @@ impl Living {
         if !at.is_empty() {
             for (pid, p) in st
                 .people
-                .iter()
+                .living()
                 .filter(|(_, p)| p.core.alive && !p.on_road())
             {
                 if let Some(here) = at.get_mut(&p.core.site) {
@@ -187,11 +187,8 @@ pub(super) fn age_folded(
     site: SiteId,
     at: Instant,
 ) -> Vec<(Instant, SimEvent)> {
-    let unaged: Vec<String> = st
-        .people
-        .iter_mut()
-        .filter(|(_, p)| p.core.alive && p.is_at(site))
-        .filter_map(|(_, p)| age_body(p, or, at).err())
+    let unaged: Vec<String> = (st.residents(site).into_iter())
+        .filter_map(|pid| age_body(st.people.get_mut(pid)?, or, at).err())
         .collect();
     unaged
         .into_iter()
@@ -814,7 +811,7 @@ pub(super) fn bodies(
         rest_bodies(st, site, at, |p| !lives(p));
         if !st
             .people
-            .iter()
+            .living()
             .any(|(_, p)| p.core.alive && p.is_at(site) && lives(p))
         {
             warm_folded(st, or, site, at);
@@ -847,7 +844,14 @@ pub(super) fn bodies(
     let mut gaps: Vec<(&'static str, String)> = Vec::new();
     let mut hands: Vec<(PersonId, [bool; 2])> = Vec::new();
     let here = st.residents(site);
-    let lie: BTreeMap<PersonId, Dwelling> = here
+    // Whose bodies live this day.
+    let residents: BTreeSet<PersonId> = (here.iter().copied())
+        .filter(|pid| {
+            let p = st.people.get(*pid);
+            p.is_some_and(|p| p.scene_held.is_none() && !(folded && !lives(p)))
+        })
+        .collect();
+    let lie: BTreeMap<PersonId, Dwelling> = residents
         .iter()
         .filter_map(|pid| {
             let slices = air.as_ref()?.day_of(st, or, *pid, at, d.active)?;
@@ -868,7 +872,7 @@ pub(super) fn bodies(
     // The food of the hours off screen is what was put on the table before
     // (`sit_down`), and nobody is fed for free there either.
     let rules = BodyRules::of(or);
-    let has = crate::clothes::wardrobes(st, &here.iter().copied().collect());
+    let has = crate::clothes::wardrobes(st, &residents);
     let naked = Wardrobe::default();
     let live = |pid: PersonId, p: &mut Person| {
         let before = p.body.as_ref().map(|b| b.hands_work());
@@ -887,13 +891,10 @@ pub(super) fn bodies(
             .and_then(|b| wound_row_gap(ActorId::Person(pid), b));
         (before, lived, unfit)
     };
-    let residents: BTreeSet<PersonId> = here.iter().copied().collect();
     let todo: Vec<(PersonId, &mut Person)> = st
         .people
         .iter_mut()
-        .filter(|(pid, p)| {
-            residents.contains(pid) && p.scene_held.is_none() && !(folded && !lives(p))
-        })
+        .filter(|(pid, _)| residents.contains(pid))
         .collect();
     let mut days = side_by_side(todo, &live);
     for pid in here {

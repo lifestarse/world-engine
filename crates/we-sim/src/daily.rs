@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use we_body::body::{Body, BodyAction, StepCtx};
 use we_contracts::body::BodyEnv;
 use we_contracts::effect::{FoodAt, Party, WoundSpec};
+use we_contracts::lump::{Grain, Sink, Stuff};
 use we_contracts::scales::WoundKind;
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::sched::Lod;
@@ -739,6 +740,16 @@ fn unbooked_kcal(p: &Person, at: Instant) -> f64 {
 /// \[NEW\] `rest_one` for a person of the world. The body stays as it was because it ate what it spent: where no household
 /// keeps a table (a Statistical site) that food comes out of the fields of the country, and here it is booked.
 pub(crate) fn rest_person(st: &mut WorldState, who: PersonId, at: Instant) {
+    let Some(site) = st.people.get(who).map(|p| p.core.site) else {
+        return;
+    };
+    let mut ate = Stuff::new();
+    rest_fed(st, who, at, &mut ate);
+    crate::larder::book_eaten(st, site, &ate);
+}
+
+/// `rest_person`; the matter of what it ate is added to `ate`, for the caller to book.
+fn rest_fed(st: &mut WorldState, who: PersonId, at: Instant, ate: &mut Stuff) {
     let Some(p) = st.people.get(who) else { return };
     let site = p.core.site;
     if is_statistical(st, site) && !p.on_road() {
@@ -747,8 +758,8 @@ pub(crate) fn rest_person(st: &mut WorldState, who: PersonId, at: Instant) {
             at.since(p.cursor).as_seconds_f64().max(0.0) / 60.0,
         );
         // A child at the breast lived on milk as far as it went, and its mother ate for that.
-        let (milk, ate) = crate::vital::suckled(st, who, kcal, minutes);
-        crate::larder::off_fields(st, site, kcal - milk + ate, at);
+        let (milk, hers) = crate::vital::suckled(st, who, kcal, minutes);
+        crate::larder::grow_food(st, site, kcal - milk + hers, at, ate);
     }
     if let Some(p) = st.people.get_mut(who) {
         rest_one(p, at);
@@ -767,7 +778,6 @@ pub(crate) fn give_back(
     place: Option<PlaceId>,
     since: Instant,
 ) {
-    use we_contracts::lump::{Grain, Sink, Stuff};
     let stuff = |rows: &[(&str, f64)]| -> Stuff {
         (rows.iter())
             .filter_map(|(kind, kg)| Some((kind.to_string(), Grain::from_kg(*kg)?)))
@@ -806,15 +816,12 @@ pub(crate) fn give_back(
 
 /// \[NEW\] `give_back` of everybody at a site since the instant it was done last: it lies in the yards.
 pub(crate) fn give_back_all(st: &mut WorldState, site: SiteId, since: Instant) {
-    let books: Vec<we_body::book::Book> = st
-        .people
-        .iter_mut()
-        .filter(|(_, p)| p.core.alive && p.is_at(site) && p.scene_held.is_none())
-        .filter_map(|(_, p)| Some(p.body.as_mut()?.needs.reserves.take_book()))
-        .collect();
     let mut all = we_body::book::Book::default();
-    for b in &books {
-        all.add(b);
+    for pid in st.residents(site) {
+        let p = st.people.get_mut(pid).filter(|p| p.scene_held.is_none());
+        if let Some(b) = p.and_then(|p| p.body.as_mut()) {
+            all.add(&b.needs.reserves.take_book());
+        }
     }
     let yard = st.yard(site);
     give_back(st, &all, Some(yard), since);
@@ -830,16 +837,19 @@ pub(crate) fn rest_bodies(
 ) {
     let rest: Vec<PersonId> = st
         .people
-        .iter()
+        .living()
         .filter(|(_, p)| p.core.alive && p.is_at(site) && p.scene_held.is_none() && skipped(p))
         .map(|(id, _)| id)
         .collect();
     let since = (rest.iter())
         .filter_map(|id| Some(st.people.get(*id)?.cursor))
         .min();
+    // What they ate is booked once for all of them.
+    let mut ate = Stuff::new();
     for who in rest {
-        rest_person(st, who, at);
+        rest_fed(st, who, at, &mut ate);
     }
+    crate::larder::book_eaten(st, site, &ate);
     if let Some(since) = since {
         give_back_all(st, site, since.min(at));
     }
@@ -858,7 +868,8 @@ fn unwell_days<'a>(
     until: impl Fn(SiteId) -> Option<Instant> + 'a,
 ) -> impl Iterator<Item = (Instant, SiteId, LocalDay)> + 'a {
     st.people
-        .values()
+        .living()
+        .map(|(_, p)| p)
         .filter(move |p| p.core.alive && !p.on_road() && p.scene_held.is_none() && lives_day(p, or))
         .filter_map(move |p| {
             let site = p.core.site;
@@ -891,7 +902,7 @@ fn unwell_day(
             && p.cursor < at
             && p.core.dies > at
     };
-    if !st.people.values().any(lives) {
+    if !st.people.living().any(|(_, p)| lives(p)) {
         return Vec::new();
     }
     let mut out = settle_off_screen(st, or, site, at);
@@ -903,8 +914,8 @@ fn unwell_day(
     }) as u32;
     let mut ev = Vec::new();
     let mut wants: Vec<(PersonId, f64)> = Vec::new();
-    for (pid, p) in st.people.iter_mut() {
-        if lives(p) {
+    for pid in st.residents(site) {
+        if let Some(p) = st.people.get_mut(pid).filter(|p| lives(p)) {
             let due = meals_due(p, day_min);
             let miss = ((p.ext.off.short + days_left / 2) / days_left).min(due);
             p.ext.off.short -= miss;
@@ -953,8 +964,9 @@ fn go_short(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Instant) -
         return out;
     }
     rest_bodies(st, site, at, |p| !lives_day(p, or));
-    for (_, p) in st.people.iter_mut() {
-        if p.core.alive && p.is_at(site) && p.scene_held.is_none() && p.body.is_some() {
+    for pid in st.residents(site) {
+        let p = st.people.get_mut(pid);
+        if let Some(p) = p.filter(|p| p.scene_held.is_none() && p.body.is_some()) {
             let meals = f64::from(meals_due(p, day_min)) * SPAN_HAZARD_DAYS as f64;
             p.ext.off.short = p.ext.off.short.max((meals * lacks).round() as u32);
         }
@@ -973,11 +985,14 @@ struct DayWork {
     law: bool,
 }
 
-/// \[NEW\] The work at the midnight `at`, which starts `day`; None = the day passes without a step.
+/// \[NEW\] Whether anybody known by name lives at a site: without him no day has work.
+fn inhabited(st: &WorldState, site: SiteId) -> bool {
+    st.people.living().any(|(_, p)| p.is_at(site))
+}
+
+/// \[NEW\] The work at the midnight `at`, which starts `day`, of a site that is `inhabited`; None = the day passes
+/// without a step.
 fn day_work(st: &WorldState, site: SiteId, day: LocalDay, at: Instant) -> Option<DayWork> {
-    if !st.people.values().any(|p| p.core.alive && p.is_at(site)) {
-        return None;
-    }
     let w = DayWork {
         hazards: day.0.rem_euclid(SPAN_HAZARD_DAYS) == 0,
         law: crate::law::is_due(st, site, day, at),
@@ -992,7 +1007,8 @@ fn next_work(
     after: Instant,
     until: Instant,
 ) -> Option<(Instant, SiteId, LocalDay)> {
-    let s = st.sites.get(site)?;
+    // Nobody comes or dies while the days are looked through.
+    let s = st.sites.get(site).filter(|_| inhabited(st, site))?;
     s.clock(st.epoch)
         .days_between(after.max(s.daily_done), until)
         .find(|(day, t)| day_work(st, site, *day, *t).is_some())
@@ -1010,7 +1026,7 @@ fn lived_day(
     at: Instant,
 ) -> Vec<(Instant, SimEvent)> {
     let mut out = Vec::new();
-    if let Some(w) = day_work(st, site, day, at) {
+    if let Some(w) = day_work(st, site, day, at).filter(|_| inhabited(st, site)) {
         // Those whose life span ended by now meet nothing any more.
         out.extend(settle_off_screen(st, or, site, at));
         let ended = LocalDay(day.0 - 1);

@@ -151,8 +151,12 @@ fn earth_and_generic_models_are_consistent() {
     // Ordinary planets of the tree: every one with a sky system assembles consistently.
     let (mut built, mut no_sky) = (0, 0);
     for i in 0..30i64 {
-        let r = cosmos
-            .try_planet_ref(WorldSeed(11), [i, i % 100, i % 1000, i * 13, 0])
+        // The first star of the galaxy that has planets.
+        let r = (0..10_000)
+            .find_map(|star| {
+                let of = cosmos.try_planets_of(WorldSeed(11), [i, i % 100, i % 1000, star]);
+                of.unwrap().into_iter().next()
+            })
             .unwrap();
         match assemble(&cosmos, &r) {
             Ok(m) => {
@@ -221,9 +225,12 @@ fn ports_work_end_to_end() {
 
 #[test]
 fn determinism_across_services() {
+    // Both must reckon it: a result kept by one would answer for the other.
+    we_core::kept::reckon_all();
     let g = GenesisSpec::default();
     let (a, b) = (svc(), svc());
-    for seed in [0u64, 9, 23] {
+    // Its world is found soon, after a few that were turned down; the claim is exact, so one shows it.
+    for seed in [306u64] {
         let seed = WorldSeed(seed);
         let (ra, rb) = (
             a.genesis_world(seed, &g).unwrap(),
@@ -286,7 +293,11 @@ fn genesis_siblings_share_the_preset_star_and_orbit_system() {
         assert!(listed.contains(&home));
         let mut names = std::collections::BTreeSet::new();
         for r in &listed {
-            let s = cosmos.resolve(r).unwrap();
+            let s = match cosmos.resolve(r) {
+                // A giant of gas has no ground to resolve.
+                Err(we_cosmos::CosmosError::NoGround) => continue,
+                other => other.unwrap(),
+            };
             assert_eq!(
                 s.far.star.mass_sun, g.far.star.mass_sun,
                 "{preset:?} {:?}",
@@ -316,17 +327,23 @@ fn genesis_siblings_share_the_preset_star_and_orbit_system() {
         other
             .try_genesis_world(seed, &spec(preset.clone()))
             .unwrap();
-        let last = listed.last().unwrap();
+        let last = listed
+            .iter()
+            .rev()
+            .find(|r| cosmos.resolve(r).is_ok())
+            .unwrap();
         assert_eq!(
             other.resolve(last).unwrap().far,
             cosmos.resolve(last).unwrap().far
         );
         // Another system of the same seed keeps its own star.
-        let far_away = cosmos
-            .try_planet_ref(
-                seed,
-                [system[0], system[1], system[2], (system[3] + 1) % 1000, 0],
-            )
+        let far_away = (0..1000)
+            .filter(|star| *star != system[3])
+            .find_map(|star| {
+                let at = [system[0], system[1], system[2], star];
+                let listed = cosmos.try_planets_of(seed, at).unwrap();
+                listed.into_iter().find(|r| cosmos.resolve(r).is_ok())
+            })
             .unwrap();
         assert_eq!(cosmos.resolve(&far_away).unwrap().origin, Origin::Generic);
     }

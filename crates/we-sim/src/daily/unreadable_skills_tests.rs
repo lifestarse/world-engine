@@ -30,6 +30,8 @@ fn an_offscreen_day_without_a_skill_sheet_is_a_gap() {
     let larder = we_contracts::effect::FoodAt::Of(Party::Person(bad));
     crate::larder::stock(&mut st, larder, &[("portion", 20.0)]);
     let before = st.people.get(bad).expect("bad").econ.clone();
+    // The table is laid before the day is paid, as in the pipeline.
+    DailySystem::Table.run(&mut st, &or, site_b(), day, clock.day_start(day));
     let ev = DailySystem::Economy.run(&mut st, &or, site_b(), day, clock.day_start(day));
     assert_eq!(
         gaps_of(&ev, &format!("sim.daily.economy:{bad:?}:")),

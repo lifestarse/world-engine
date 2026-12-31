@@ -3,10 +3,12 @@
 
 use super::*;
 use crate::action::NoExecutor;
-use crate::oracles::{GraphRoads, WeatherSample};
+use crate::oracles::{Fate, GraphRoads, RoomAir, WeatherSample};
 use crate::tests::{oracles, site_a, spot, world, Mild, Stormy};
 use std::sync::Arc;
-use we_contracts::effect::{ThingSpec, WoundSpec};
+use we_contracts::effect::{FoodAt, Party, ThingSpec, WoundSpec};
+use we_contracts::env::PlacePhysics;
+use we_contracts::larder::Lot;
 use we_contracts::scales::{ItemKind, Light, PlaceKind, WoundKind};
 use we_core::scale::BodyPart;
 use we_hazards::cataclysm::{
@@ -374,11 +376,9 @@ fn a_fear_save_without_a_sheet_is_a_gap() {
     let or = oracles(false);
     let (mut st, ids) = world(64, &or);
     let at = st.now;
-    st.people
-        .get_mut(ids[0])
-        .and_then(|p| p.econ.job.as_mut())
-        .expect("a cook has a job")
-        .years = Some(-1.0);
+    let now = at.minute().0;
+    let mind = &mut st.people.get_mut(ids[0]).expect("a cook").mind;
+    mind.set_level(we_core::scale::SkillId(u16::MAX), 5, now);
     let ev = frighten(&mut st, &or, at, "test", [(ids[0], 10.0)]);
     assert!(has_gap(&ev, "sim.hazards.fear:"), "{ev:?}");
     assert_eq!(
@@ -802,9 +802,10 @@ fn rebuild_graph(st: &mut WorldState, or: &mut WorldOracles) {
     }
     for (pid, home) in home_of {
         let registered = st.people.get(pid).and_then(|p| p.ext.home);
-        register_home(st, pid, registered, Some(home), |h| {
-            h == street || homes.contains_key(&h)
-        });
+        let known = |h| h == street || homes.contains_key(&h);
+        let p = st.people.get(pid).expect("p");
+        let (label, address) = (dwelling_key(p), p.ext.address);
+        register_home(st, pid, registered, Some(home), known, label, address);
         assert!(
             st.whereabouts
                 .bound_for(ActorId::Person(pid))
@@ -840,6 +841,40 @@ fn rebuild_graph(st: &mut WorldState, or: &mut WorldOracles) {
     }));
 }
 
+/// A room burns so long that nothing of the food in it is left; how much that is by the laws is asked in we-world. Food
+/// that only lies there stays as it is.
+struct AllGas;
+impl crate::oracles::MatterOracle for AllGas {
+    fn keep(&self, lot: &Lot, _: &RoomAir, long: Span) -> Result<Fate, String> {
+        let mut lump = lot.lump.clone();
+        lump.aged_to = lump.aged_to + long;
+        Ok(Fate {
+            lump,
+            along_h: None,
+            gained: Default::default(),
+        })
+    }
+    fn keep_exactly(&self, lot: &Lot, cells: &[(RoomAir, Span)]) -> Result<Fate, String> {
+        let long = cells.iter().fold(Span::ZERO, |sum, c| sum + c.1);
+        self.keep(lot, &cells[0].0, long)
+    }
+    fn heat(&self, _: &Lot, _: &str, _: &RoomAir, _: f64) -> Result<Fate, String> {
+        Err("nobody cooks here".to_string())
+    }
+    fn seconds_to(&self, _: &Lot, _: &str, _: &RoomAir, _: f64) -> Option<f64> {
+        None
+    }
+    fn burnt(&self, lot: &Lot, _: &PlacePhysics, _: Span) -> Result<Fate, String> {
+        let mut lump = lot.lump.clone();
+        let gained = std::mem::take(&mut lump.stuff);
+        Ok(Fate {
+            lump,
+            along_h: None,
+            gained,
+        })
+    }
+}
+
 /// A family of two in the dwelling 301 with a room and a yard, the others in no home; goods in their stock and three
 /// things: a sword and a loaf on the floor of the room and a rake in the yard.
 fn furnished(seed: u64) -> (WorldState, WorldOracles, [PersonId; 2]) {
@@ -863,6 +898,7 @@ fn furnished(seed: u64) -> (WorldState, WorldOracles, [PersonId; 2]) {
         work: None,
     };
     let (mut st, mut or, both) = couple(seed);
+    or.matter = Some(Arc::new(AllGas));
     or.roads = Some(Arc::new(GraphRoads {
         graphs: [(site_a(), graph)].into_iter().collect(),
         opts: Default::default(),
@@ -870,10 +906,15 @@ fn furnished(seed: u64) -> (WorldState, WorldOracles, [PersonId; 2]) {
     for pid in st.residents(site_a()) {
         if both.contains(&pid) {
             live_in(&mut st, &[pid], HOUSE);
+            crate::tests::empty_handed(&mut st, pid);
+            // Each has a larder of his own here, so that each has one to lose.
+            let his = FoodAt::Of(Party::Person(pid));
+            crate::larder::stock(&mut st, his, &[("portion", 4.8), ("groceries", 7.5)]);
             let stock = &mut st.people.get_mut(pid).expect("p").econ.stock.0;
-            for (good, n) in [("portion", 12), ("groceries", 5), ("soap", 4)] {
+            for (good, n) in [("soap", 4), ("knife", 1)] {
                 stock.insert(GoodId::new(good).expect("good"), n);
             }
+            crate::gear::materialize_items(&mut st, pid);
         } else {
             st.people.get_mut(pid).expect("p").ext.home = None;
             st.whereabouts.remove(ActorId::Person(pid));
@@ -911,15 +952,12 @@ fn furnished(seed: u64) -> (WorldState, WorldOracles, [PersonId; 2]) {
     (st, or, both)
 }
 
-/// What is left in the stock of a person: portions, groceries, soap.
+/// What is left of the food in the larder of a person, g of portions and of groceries, and of his soap.
 fn left_of(st: &WorldState, pid: PersonId) -> [u32; 3] {
-    let stock = &st.people.get(pid).expect("p").econ.stock.0;
-    ["portion", "groceries", "soap"].map(|g| {
-        stock
-            .get(&GoodId::new(g).expect("good"))
-            .copied()
-            .unwrap_or(0)
-    })
+    let econ = &st.people.get(pid).expect("p").econ;
+    let g = |k: &str| econ.larder.grams(&we_contracts::keys::SpecKey::new(k).expect("spec"));
+    let soap = GoodId::new("soap").expect("good");
+    [g("portion"), g("groceries"), econ.stock.count(&soap)]
 }
 
 fn things_at(st: &WorldState, place: PlaceId) -> Vec<(String, ItemState)> {
@@ -1073,21 +1111,20 @@ fn the_cause_decides_what_is_lost() {
             displaced: Some(displaced),
         }],
     );
-    assert_eq!(left_of(&st, both[0]), [12, 5, 4]);
+    assert_eq!(left_of(&st, both[0]), [4800, 7500, 4]);
 }
 
-/// Who was in the field when his home burnt has the food of one day with him; who was in the house has none.
+/// Who was in the field when his home burnt has with him what he carries as things, and no more than the other has of what
+/// lay at home.
 #[test]
 fn the_absent_keep_what_they_carry() {
     let fire = hz::HazardKind::HouseFire { place: HOUSE };
     let (st, _, [out, inside]) = (61..200)
         .find_map(|seed| afternoon(seed, "hearth", fire.clone(), true))
         .expect("a family that gets out");
-    assert_eq!(
-        left_of(&st, out),
-        [we_body::needs::plates_in(1440.0) as u32, 0, 0]
-    );
-    assert_eq!(left_of(&st, inside), [0, 0, 0]);
+    assert_eq!((left_of(&st, out), left_of(&st, inside)), ([0; 3], [0; 3]));
+    let carried = |pid: PersonId| st.items.on(ActorId::Person(pid)).len();
+    assert_eq!((carried(out), carried(inside)), (1, 1), "the knife at his belt");
 }
 
 /// Stormy hours on every day, but no month climate on odd standard days.

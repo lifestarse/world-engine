@@ -97,7 +97,7 @@ fn crowd_of(
     let s = st.sites.get(site)?;
     let people = crate::daily::people_at(st, or, site, at)?;
     let (mut named, mut thrift) = (0.0, 0.0);
-    for p in (st.people.values()).filter(|p| p.core.alive && p.is_at(site)) {
+    for p in (st.people.living().map(|(_, p)| p)).filter(|p| p.core.alive && p.is_at(site)) {
         named += 1.0;
         thrift += (p.body.as_ref()).map_or(0.0, |b| b.needs.reserves.thrift());
     }
@@ -731,7 +731,9 @@ mod tests {
         let t = start.now;
         for severe in [true, false] {
             let mut st = start.clone();
-            for id in &sick {
+            // How many die is a share of many; that nobody does shows in a few.
+            let sick = if severe { &sick[..] } else { &sick[..20] };
+            for id in sick {
                 let rows = give(&mut st, &or, *id, fever, Some(severe), t);
                 assert!(
                     matches!(&rows[..], [SimEvent::FellIll { illness, .. }] if illness == "pandemic_fever"),

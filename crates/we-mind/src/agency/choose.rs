@@ -424,17 +424,16 @@ pub fn talk_target(view: &AgentView, cfg: &MindConfig) -> Option<PersonId> {
                 .is_none_or(|v| *v >= cfg.agency.partner_floor)
         });
     }
-    ps.into_iter().min_by_key(|o| {
-        let worth = if personal {
-            -i32::from(view.partner_value.get(o).copied().unwrap_or(0))
-        } else {
-            0
-        };
-        (
-            worth,
-            det_u64(view.seed, D_CHOOSE, (view.id, view.pm, "talk", *o)),
-        )
-    })
+    if personal {
+        let worth = |o: &PersonId| view.partner_value.get(o).copied().unwrap_or(0);
+        let most = ps.iter().map(worth).max()?;
+        ps.retain(|o| worth(o) == most);
+    }
+    if ps.len() < 2 {
+        return ps.pop();
+    }
+    ps.into_iter()
+        .min_by_key(|o| det_u64(view.seed, D_CHOOSE, (view.id, view.pm, "talk", *o)))
 }
 
 /// \[NEW\] Whom he helps: the most urgent need, then who is worth most to him, then the smaller id.
@@ -499,12 +498,13 @@ pub fn choose(
 pub fn best_roles(view: &AgentView, local_minute: u32, cfg: &MindConfig) -> Vec<(Role, i32)> {
     let sc = scores(view, local_minute, cfg);
     let mut v: Vec<(Role, i32)> = sc.into_iter().collect();
-    v.sort_by_cached_key(|(r, s)| {
-        (
-            -*s,
-            det_u64(view.seed, D_CHOOSE, (view.id, view.pm, "role", r.key())),
-        )
-    });
+    v.sort_by_key(|(_, s)| -*s);
+    // Only roles of one score need the draw.
+    for ties in v.chunk_by_mut(|a, b| a.1 == b.1).filter(|t| t.len() > 1) {
+        ties.sort_by_cached_key(|(r, _)| {
+            det_u64(view.seed, D_CHOOSE, (view.id, view.pm, "role", r.key()))
+        });
+    }
     v
 }
 

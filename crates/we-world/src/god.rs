@@ -120,35 +120,50 @@ impl<'a, S: EventStore> GodView<'a, S> {
         from: EventSeq,
         to: EventSeq,
     ) -> Result<Vec<(EventSeq, Event)>, StoreError> {
-        let rows = self.engine.record.live_rows(from)?;
-        Ok(rows
-            .into_iter()
-            .filter(|r| r.seq <= to)
-            .filter_map(|r| match r.body {
-                RowBody::Event(e) => Some((r.seq, e)),
-                _ => None,
+        let mut out = Vec::new();
+        self.each_event(from, to, |seq, e| {
+            out.push((seq, e.clone()));
+            Ok(())
+        })?;
+        Ok(out)
+    }
+    /// Shows every committed event with seq in `[from, to]` on the live line, in order. Nothing is copied: the log of a long life
+    /// takes gigabytes.
+    fn each_event(
+        &self,
+        from: EventSeq,
+        to: EventSeq,
+        mut see: impl FnMut(EventSeq, &Event) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let all = EventSeq(u64::MAX);
+        self.engine
+            .record
+            .each_live_row_at(from, all, |r| match &r.body {
+                RowBody::Event(e) if r.seq <= to => see(r.seq, e),
+                _ => Ok(()),
             })
-            .collect())
     }
     /// Decoded events of one payload type on the live line.
     pub fn events_of<E: we_core::event::EventPayload>(&self) -> Result<Vec<E>, StoreError> {
-        Ok(self
-            .events(EventSeq(1), EventSeq(u64::MAX))?
-            .into_iter()
-            .filter_map(|(_, e)| e.decode::<E>().ok().flatten())
-            .collect())
+        let mut out = Vec::new();
+        self.each_event(EventSeq(1), EventSeq(u64::MAX), |_, e| {
+            out.extend(e.decode::<E>().ok().flatten());
+            Ok(())
+        })?;
+        Ok(out)
     }
     /// People who died (`sim.person_died`) in committed events with seq in `[from, to]`, in record
     /// order, controlled or not. A `sim.event` row whose body does not decode is `Corrupt`.
     pub fn deaths(&self, from: EventSeq, to: EventSeq) -> Result<Vec<PersonId>, StoreError> {
         let mut out = Vec::new();
-        for (seq, e) in self.events(from, to)? {
+        self.each_event(from, to, |seq, e| {
             match e.decode::<we_sim::SimEvent>() {
                 Ok(Some(we_sim::SimEvent::PersonDied { who, .. })) => out.push(who),
                 Ok(_) => {}
                 Err(err) => return Err(StoreError::Corrupt(format!("event {}: {err}", seq.0))),
             }
-        }
+            Ok(())
+        })?;
         Ok(out)
     }
 }

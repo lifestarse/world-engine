@@ -477,7 +477,7 @@ fn attempt(
         posted => posted?,
     };
     if posted.swept {
-        // What is swept up goes without the time to pay for it: the last film of water would take the heat of its drying at once.
+        // What is swept up goes without the time to pay for it: the last wet film would take the heat of its drying at once.
         let manner = Manner::Kept { length_s };
         let kept = post::post(ctx, island, &laws, &trial.amounts, span.start, manner)?;
         if chills(ctx, isl, &kept.values, &posted.values) {

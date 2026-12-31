@@ -58956,15 +58956,40 @@
   {
    "id": "matter.water_activity",
    "science": "food physics",
-   "title": "Water activity of moist matter",
+   "title": "Water activity of moist matter and of what is dissolved in it",
    "kind": "value",
    "status": "model",
-   "expr": "1/(1+(A/max(X,1e-6))^2)",
+   "expr": "1/(1+(A/max(W/max(D,1e-9*m),1e-6))^2)*(max(W,1e-9*m)/Mw)/(max(W,1e-9*m)/Mw+2*min(S,Bs*W)/Ms+min(G,Bg*W)/Mg+L/Ml)",
    "in": {
-    "X": {
-     "unit": "1",
+    "W": {
+     "unit": "kg",
      "min": 0,
-     "desc": "kg of liquid water per kg of dry stuff that binds it"
+     "desc": "liquid water"
+    },
+    "D": {
+     "unit": "kg",
+     "min": 0,
+     "desc": "dry stuff that binds water"
+    },
+    "S": {
+     "unit": "kg",
+     "min": 0,
+     "desc": "salt; each unit gives two particles"
+    },
+    "G": {
+     "unit": "kg",
+     "min": 0,
+     "desc": "glucose"
+    },
+    "L": {
+     "unit": "kg",
+     "min": 0,
+     "desc": "lactic acid"
+    },
+    "m": {
+     "unit": "kg",
+     "min": 0,
+     "desc": "the whole piece"
     }
    },
    "out": {
@@ -58976,21 +59001,89 @@
      "value": 0.12,
      "unit": "1",
      "note": "[unverified]"
+    },
+    "Mw": {
+     "value": 0.018015,
+     "unit": "kg mol^-1"
+    },
+    "Ms": {
+     "value": 0.05844,
+     "unit": "kg mol^-1"
+    },
+    "Mg": {
+     "value": 0.18016,
+     "unit": "kg mol^-1"
+    },
+    "Ml": {
+     "value": 0.09008,
+     "unit": "kg mol^-1"
+    },
+    "Bs": {
+     "value": 0.36,
+     "unit": "1",
+     "note": "kg of salt that a kg of water dissolves at 20 C"
+    },
+    "Bg": {
+     "value": 0.9,
+     "unit": "1",
+     "note": "the same for glucose [unverified]"
     }
    },
-   "valid": "Oswin form",
+   "valid": "Oswin form times the share of water among all particles of the solution (Raoult); every particle counts alike, so saturated brine gives 0.82, measured 0.75",
    "source": [
     {
      "title": "Oswin form, by hand",
      "year": 1946
+    },
+    {
+     "title": "Raoult's law, by hand",
+     "year": 1887
     }
    ],
    "examples": [
     {
      "in": {
-      "X": 0.12
+      "W": 0.12,
+      "D": 1,
+      "S": 0,
+      "G": 0,
+      "L": 0,
+      "m": 1.12
      },
      "out": 0.5
+    },
+    {
+     "in": {
+      "W": 0.97,
+      "D": 0,
+      "S": 0.03,
+      "G": 0,
+      "L": 0,
+      "m": 1
+     },
+     "out": 0.981288851729
+    },
+    {
+     "in": {
+      "W": 0.75,
+      "D": 0.2,
+      "S": 0.075,
+      "G": 0,
+      "L": 0.01,
+      "m": 1.035
+     },
+     "out": 0.938606359461
+    },
+    {
+     "in": {
+      "W": 0.1,
+      "D": 0,
+      "S": 0.9,
+      "G": 0,
+      "L": 0,
+      "m": 1
+     },
+     "out": 0.818363608866
     }
    ],
    "used_for": [

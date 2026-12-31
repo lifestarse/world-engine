@@ -222,6 +222,10 @@ impl Dawn {
             (Step::LandCover, 4.1),
         ];
         let steps: Vec<(Step, f64)> = known.into_iter().filter(|s| s.1 <= age_gyr).collect();
+        let has = |x: Step| steps.iter().any(|s| s.0 == x);
+        // No oxygen before life splits water, and nothing grows or gives gas before there is life.
+        let o2_bar = if has(Step::WaterSplit) { o2_bar } else { 0.0 };
+        let lives = if has(Step::Cells) { 1.0 } else { 0.0 };
         let covered = steps.iter().any(|s| s.0 == Step::LandCover);
         let land = if covered {
             EARTH_GROWTH_KG * BY_LAND
@@ -236,10 +240,10 @@ impl Dawn {
             way: (age_gyr >= 3.0).then_some(Way::Staying),
             times: if age_gyr >= 3.0 { 25 } else { 0 },
             body_mm: SOAKS_MM * sqrt(o2_bar / EARTH_O2_BAR),
-            growth_kg_yr: EARTH_GROWTH_KG * BY_MERGED + land,
+            growth_kg_yr: lives * EARTH_GROWTH_KG * BY_MERGED + land,
             land_growth_kg_yr: land,
             o2_bar,
-            ch4_bar: 1.7e-6,
+            ch4_bar: lives * 1.7e-6,
         }
     }
 

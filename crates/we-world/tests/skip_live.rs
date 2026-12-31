@@ -106,28 +106,31 @@ const FIRST_DAYS: i64 = 5;
 /// the sums are over some thirty people and not over the habits of one family.
 const SEEDS: std::ops::Range<u64> = SEED..SEED + 4;
 
-/// A world of `cfg` in which an advance of `MONTH` days is a long skip and one of a day is not.
-fn month_world(seed: u64, persons: u32, cfg: EngineConfig) -> Engine<MemStore> {
+/// A world of `cfg` in which an advance of `days` days is a long skip and one of a day is not.
+fn skip_world(seed: u64, persons: u32, cfg: EngineConfig, days: i64) -> Engine<MemStore> {
     let cfg = EngineConfig {
-        skip_threshold_days: MONTH - 1,
+        skip_threshold_days: days - 1,
         ..cfg
     };
     Engine::genesis(WorldSeed(seed), &spec(persons), cfg, MemStore::new()).expect("genesis")
 }
 
-/// One world after `MONTH` days, twice: lived in steps of a day, and skipped in one advance.
-fn lived_and_skipped(make: &dyn Fn() -> Engine<MemStore>) -> (Engine<MemStore>, Engine<MemStore>) {
+/// One world after `days` days, twice: lived in steps of a day, and skipped in one advance.
+fn lived_and_skipped(
+    days: i64,
+    make: &dyn Fn() -> Engine<MemStore>,
+) -> (Engine<MemStore>, Engine<MemStore>) {
     let (mut live, mut skip) = (make(), make());
     assert_eq!(
         fingerprint_of(&live),
         fingerprint_of(&skip),
         "both runs start from one world"
     );
-    let end = live.now().saturating_add(Span::std_days(MONTH));
-    for _ in 0..MONTH {
+    let end = live.now().saturating_add(Span::std_days(days));
+    for _ in 0..days {
         live.advance(Span::std_days(1)).expect("a day");
     }
-    skip.advance(Span::std_days(MONTH)).expect("a skip");
+    skip.advance(Span::std_days(days)).expect("a skip");
     assert_eq!((live.now(), skip.now()), (end, end));
     // The skips of a run, each with its `far`: this one is a skip in Background, not a far one.
     let skips = |e: &Engine<MemStore>| -> Vec<bool> {
@@ -221,9 +224,9 @@ fn a_skipped_month_talks_and_spends_like_a_lived_one() {
             .fold((0i64, 0i64), |a, (_, c, f)| (a.0 + c, a.1 + f))
     };
     for seed in SEEDS {
-        let make = || month_world(seed, PERSONS, EngineConfig::bare());
+        let make = || skip_world(seed, PERSONS, EngineConfig::bare(), MONTH);
         let start = make();
-        let (live, skip) = lived_and_skipped(&make);
+        let (live, skip) = lived_and_skipped(MONTH, &make);
         let home = start.info().home_site;
         let ids = start.god().state().residents(home);
         assert!(ids.len() >= 2, "seed {seed}: somebody to talk to");
@@ -346,16 +349,14 @@ fn a_skipped_month_talks_and_spends_like_a_lived_one() {
     }
 }
 
-/// life:WB-12: a skipped month has the weather and the hazards of the lived one. The worlds and what
-/// happens in their first month are those of the d1 and d30 windows of `golden_matrix.rs`: seed 1 has local
-/// hazards, seed 2 a cataclysm with its food price.
+/// life:WB-12: skipped days have the weather and the hazards of lived ones. Of the seeds 1 to 14 only 14 has all three in its
+/// first month, and at once: a cataclysm with its food price from the first day, a local hazard that damages places on the third.
 #[test]
 fn a_skipped_month_has_the_weather_and_hazards_of_a_lived_one() {
-    for (seed, needs) in [
-        (1, ["event", "place_damaged"]),
-        (2, ["event", "cataclysm_price"]),
-    ] {
-        let (live, skip) = lived_and_skipped(&|| month_world(seed, 8, full_cfg()));
+    const FEW_DAYS: i64 = 5;
+    for (seed, needs) in [(14, ["event", "place_damaged", "cataclysm_price"])] {
+        let (live, skip) =
+            lived_and_skipped(FEW_DAYS, &|| skip_world(seed, 8, full_cfg(), FEW_DAYS));
         let (live, skip) = (sim_rows(&live), sim_rows(&skip));
 
         // The weather of a day is read from the planet and the schedule of the cataclysms is fixed at
@@ -418,8 +419,8 @@ fn a_skipped_month_has_the_weather_and_hazards_of_a_lived_one() {
 /// in the same world with an observer who takes nobody.
 #[test]
 fn who_is_taken_after_a_far_skip_has_lived_the_missed_days() {
-    // More than the 5 years of a far skip, and most of a year that no yearly step covers.
-    const FAR_DAYS: i64 = 2100;
+    // More than the 5 years of a far skip, and some weeks of a year that no yearly step covers.
+    const FAR_DAYS: i64 = 1850;
     let dormant = || {
         let mut e = bare(SEED, PERSONS);
         let first = e

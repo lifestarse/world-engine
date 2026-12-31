@@ -221,6 +221,9 @@ pub(super) fn the_stake_of_a_game_goes_to_the_winner() {
             .map(ActorId::Person)
             .collect();
     let (to, third) = (others[0], others[1]);
+    // They sit together: nobody takes a stake from afar.
+    let here = e.st.whereabouts.bound_for(me).unwrap();
+    assert!(crate::engine::put(&mut e.st, to, here));
     let dice = give(&mut e, who, ItemKind::Misc, "dice", 0.02, PersonSlot::Bag);
     // Of the actor's own stake and of the third person's: a game won and a game lost each.
     for owner in [me, third] {
@@ -557,12 +560,11 @@ pub(super) fn handing_a_thing_to_its_owner_is_no_theft() {
     }
 }
 
-/// A broken rope mended by the craft engine is whole. The core steps of the act say "attached" and
-/// "made of the rope" first; its thing is made by the residue, so the rope is not used up and its
-/// new state must stand, for an act done at once and for the late contract of a long one.
+/// A broken rope mended by the craft engine is whole. The core steps of the act say "attached" first, and the
+/// new state of the rope must stand, for an act done at once and for the late contract of a long one.
 #[test]
 pub(super) fn a_mended_thing_is_whole() {
-    use we_contracts::effect::{Effect, ThingSpec};
+    use we_contracts::effect::Effect;
     use we_contracts::keys::StateKey;
     use we_contracts::scales::Role;
     let mut e = bare(84, 3);
@@ -623,15 +625,8 @@ pub(super) fn a_mended_thing_is_whole() {
     };
     whole(&e, rope);
 
+    // The contract of an act the craft engine owns makes nothing out of the rope.
     let rope = broken(&mut e);
-    let at = e.st.whereabouts.bound_for(me).unwrap();
-    let spec = ThingSpec {
-        spec: SpecKey::new("thing").unwrap(),
-        kind: ItemKind::Misc,
-        mass_kg: 0.5,
-        from: vec![rope],
-        state: ItemState::Whole,
-    };
     let contract = [
         Effect::EntityState {
             entity: TargetRef::Item(rope),
@@ -643,7 +638,6 @@ pub(super) fn a_mended_thing_is_whole() {
             from: None,
             to: ItemState::Whole,
         },
-        Effect::ItemMade { spec, by: me, at },
     ];
     let now = e.st.now;
     e.apply_late_contract(&contract, now, "t.contract");
@@ -774,10 +768,10 @@ pub(super) fn buying_soap_pays() {
     assert_eq!((cash(&e, who), soap_of(&e, who)), (2 * price - 1, 0));
     assert_eq!((cash(&e, seller), soap_of(&e, seller)), (0, 2));
 
-    set_cash(&mut e, who, 100);
+    set_cash(&mut e, who, 2 * price + 7);
     let r = e.act_through(c, who, &buy);
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
-    assert_eq!((cash(&e, who), soap_of(&e, who)), (100 - 2 * price, 2));
+    assert_eq!((cash(&e, who), soap_of(&e, who)), (7, 2));
     assert_eq!((cash(&e, seller), soap_of(&e, seller)), (2 * price, 0));
     assert!(e.st.society.raw.is_empty(), "a sale is no offence");
 }
@@ -1022,9 +1016,10 @@ pub(super) fn a_driven_seller_answers_himself() {
         let (mut e, c, who, seller) = two_here(117);
         let c2 = e.attach(seller, ControlMode::External).unwrap();
         let price = price_of(&e, who, "soap");
+        let purse = 2 * price + 7;
         set_soap(&mut e, who, 0);
         set_soap(&mut e, seller, 2);
-        set_cash(&mut e, who, 100);
+        set_cash(&mut e, who, purse);
         set_cash(&mut e, seller, 0);
         let buy = towards(
             &mut e,
@@ -1036,7 +1031,7 @@ pub(super) fn a_driven_seller_answers_himself() {
         e.act_through(c, who, &buy);
         assert_eq!(
             (cash(&e, who), soap_of(&e, seller)),
-            (100, 2),
+            (purse, 2),
             "only asked: {:?}",
             e.st.gaps
         );

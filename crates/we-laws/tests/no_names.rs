@@ -43,6 +43,9 @@ fn names(v: &Value, key: &str, id: &str) -> Vec<String> {
     found
 }
 
+/// The kind that is called as a type of the language is. In the source that word is the type, never the kind.
+const TYPE: &str = "char";
+
 fn all_names() -> BTreeSet<String> {
     let (book, library, things) = (
         shipped("book.json"),
@@ -66,6 +69,7 @@ fn all_names() -> BTreeSet<String> {
         let nodes = names(row, "nodes", "id");
         all.extend(nodes.into_iter().filter(|n| is_long(n)));
     }
+    assert!(all.remove(TYPE), "{TYPE} is no name of a row any more");
     all
 }
 

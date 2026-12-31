@@ -98,7 +98,9 @@ fn colder_air_keeps_its_humidity_and_turns_rain_to_snow() {
                         cold.rh_pct
                     );
                     dry_hours += 1;
-                } else if h.precip_mm > 0.0 && (2.0..=4.0).contains(&h.temp_c) {
+                } else if h.precip_mm > 0.0 && (1.4..=3.4).contains(&h.wet_bulb_c) {
+                    // Snow asks the wet bulb. A drizzle leaves the air dry, so a wet bulb of 1.4 C and more is asked here and not
+                    // 2 C of air, which had it when every rain brought 92 %.
                     assert!(h.snow_mm < 0.30 * h.precip_mm, "{h:?}");
                     assert!(cold.snow_mm > 0.95 * cold.precip_mm, "{cold:?}");
                     turned += 1;
@@ -109,7 +111,7 @@ fn colder_air_keeps_its_humidity_and_turns_rain_to_snow() {
     assert!(dry_hours > 100, "{dry_hours} hours of dry days");
     assert!(
         turned > 0,
-        "no rain between 2 and 4 C in a year at three places"
+        "no rain at a wet bulb of 1.4 to 3.4 C in a year at three places"
     );
 }
 

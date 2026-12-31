@@ -256,7 +256,7 @@ fn need_day_kg(
 /// The homes of a site with who lives in them, in id order.
 fn homes(st: &WorldState, site: SiteId) -> BTreeMap<PlaceId, Vec<PersonId>> {
     let mut out: BTreeMap<PlaceId, Vec<PersonId>> = BTreeMap::new();
-    for (id, p) in st.people.iter() {
+    for (id, p) in st.people.living() {
         if let Some(home) = p.ext.home.filter(|_| p.core.alive && p.is_at(site)) {
             out.entry(home).or_default().push(id);
         }
@@ -437,7 +437,7 @@ pub(crate) fn bring_home(
 pub fn furnish_new(st: &mut WorldState, or: &WorldOracles, at: Instant) {
     let new: Vec<(PersonId, SiteId, PlaceId)> = st
         .people
-        .iter()
+        .living()
         .filter(|(_, p)| p.ext.furnish && p.core.alive && !p.on_road())
         .filter_map(|(id, p)| Some((id, p.core.site, p.ext.home?)))
         .collect();
@@ -777,7 +777,7 @@ pub fn move_house(st: &mut WorldState, site: SiteId, from: PlaceId, to: PlaceId,
         || hazards::place_ruined(st, site, from)
         || st
             .people
-            .iter()
+            .living()
             .any(|(_, p)| p.core.alive && p.ext.home == Some(from))
     {
         return;

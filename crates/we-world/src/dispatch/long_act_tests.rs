@@ -4,7 +4,7 @@ use super::*;
 use crate::control::ControlMode;
 use crate::events::LeftReason;
 use we_contracts::control::{Choice, Intent};
-use we_contracts::effect::{Effect, ThingSpec, TraceKind};
+use we_contracts::effect::{Effect, TraceKind};
 use we_contracts::keys::{SceneKey, SpecKey, TraceKey};
 use we_contracts::scales::{CastTier, Channel, ItemKind, Role, SceneKind};
 use we_contracts::scene::{CastRole, SceneSpec};
@@ -26,6 +26,7 @@ fn scene_of(
         MemStore::new(),
     )
     .unwrap();
+    crate::dispatch::tests::tell_laws(&mut e);
     let p: Vec<PersonId> =
         e.st.people
             .iter()
@@ -466,10 +467,11 @@ fn a_long_heating_goes_on_while_the_fire_of_the_place_burns() {
         at,
         Some(me),
     );
+    crate::dispatch::tests::with_matter(&mut e, meat);
     let handle = e.sessions.get_mut(&c[1]).unwrap().handle(HKey::Item(meat));
     crate::dispatch::tests_typed::put_fire(&mut e, p[1], place, true);
     let cook = Frame {
-        class: ClassId::new("cook").unwrap(),
+        class: ClassId::new("food.cook").unwrap(),
         roles: [(
             Role::Patient,
             EntityRef::Thing(we_contracts::control::Handle(handle)),
@@ -538,7 +540,7 @@ fn sheaves_kg(e: &Engine<MemStore>) -> f64 {
 /// the reaped grain still becomes sheaves: the plot and the things of the world agree.
 #[test]
 fn what_a_land_act_took_from_the_plot_is_made_however_it_ends() {
-    use we_acts_material::land::{self, LandStore};
+    use we_acts_material::land::LandStore;
     use we_contracts::items::ItemAt;
     use we_contracts::scales::{ItemSize, PersonSlot};
     let land_id = FamilyId::new(we_acts_material::common::LAND).unwrap();

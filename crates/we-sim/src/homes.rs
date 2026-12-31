@@ -133,7 +133,7 @@ pub fn plan(st: &WorldState) -> Plan {
     };
     // The home a household keeps while its head is away from it: the members are placed by it.
     let mut away: BTreeMap<PersonId, HomeRec> = BTreeMap::new();
-    for (pid, p) in st.people.iter().filter(|(_, p)| p.core.alive) {
+    for (pid, p) in st.people.living().filter(|(_, p)| p.core.alive) {
         let Some(l) = p.ext.left.as_ref() else {
             continue;
         };
@@ -495,7 +495,7 @@ fn host_home(
     let p = st.people.get(pid)?;
     let fam = p.core.head.unwrap_or(pid);
     st.people
-        .iter()
+        .living()
         .filter(|(id, x)| {
             !waiting.contains(id)
                 && x.core.alive
@@ -541,7 +541,7 @@ fn lost_addresses(st: &WorldState) -> BTreeSet<(SiteId, Address)> {
 /// \[NEW\] The homes of those who are away from the settlement they belong to: not free, though nobody may be in them.
 fn left_addresses(st: &WorldState) -> impl Iterator<Item = (SiteId, Address)> + '_ {
     st.people
-        .iter()
+        .living()
         .filter(|(_, p)| p.core.alive)
         .filter_map(|(_, p)| {
             p.ext
@@ -558,7 +558,7 @@ pub fn assign(st: &mut WorldState) -> Vec<SimEvent> {
     let lost = lost_addresses(st);
     let movers: BTreeSet<PersonId> = st
         .people
-        .iter()
+        .living()
         .filter(|(_, p)| {
             p.core.alive
                 && !p.on_road()
@@ -691,7 +691,7 @@ fn one_lease(st: &mut WorldState, only: Option<&BTreeSet<PersonId>>) {
     let mut by_addr: BTreeMap<(SiteId, Address), Vec<PersonId>> = BTreeMap::new();
     for (pid, p) in st
         .people
-        .iter()
+        .living()
         .filter(|(_, p)| p.core.alive && !p.on_road())
     {
         if let Some(a) = p.ext.address {
@@ -793,7 +793,7 @@ pub(crate) fn relet(
 /// Same address = one household. Who is away from it is not among them.
 pub fn residents_of(st: &WorldState, site: SiteId, address: &Address) -> Vec<PersonId> {
     st.people
-        .iter()
+        .living()
         .filter(|(_, p)| p.core.alive && p.is_at(site) && p.ext.address.as_ref() == Some(address))
         .map(|(id, _)| id)
         .collect()

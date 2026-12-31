@@ -3,7 +3,7 @@
 #  1. layers.sh            one writer per layer, contracts apart
 #     and no new copy of a function that exists (scripts/sym dupes --new; the known ones stand in scripts/copies.txt)
 #  2. every test program of the workspace compiles (a part changed and its neighbours do not know: this tells)
-#  3. the tests at the borders (crates/we-invariants)
+#  3. the everyday run of the tests, scripts/test.sh: all but the slow list, the borders (crates/we-invariants) among them
 #  4. a person lives two days in a new world of each SEED (scripts/live_day.py), with the release program
 # Passed: the tree is written down in .git/we-gate, and only such a tree may become main: the hook that --install lays in
 # .git/hooks refuses every other move of main (merge, fast forward, commit, reset). The full test run stays check.sh.
@@ -39,8 +39,12 @@ CARGO=${CARGO:-cargo}; tree=$(git rev-parse 'HEAD^{tree}'); rc=0; said=
 tell() { said+="$1"$'\n'; echo "== $1"; }
 if scripts/layers.sh; then tell "layers: ok"; elif [ -n "$known" ]; then tell "layers: BROKEN, known: $known"; else tell "layers: BROKEN"; rc=1; fi
 if scripts/sym dupes --new; then tell "no new copies: ok"; else tell "copies: NEW ONES"; rc=1; fi
-if "$CARGO" build --workspace --tests --keep-going; then tell "all tests compile: ok"; else tell "all tests compile: NO"; rc=1; fi
-if "$CARGO" test -p we-invariants --no-fail-fast; then tell "borders: ok"; else tell "borders: FAILED"; rc=1; fi
+CARGO=$CARGO scripts/test.sh; case $? in
+  0) tell "all tests compile: ok"; tell "everyday tests: ok" ;;
+  2) tell "all tests compile: NO"; rc=1 ;;
+  *) tell "all tests compile: ok"; tell "everyday tests: FAILED"; rc=1 ;;
+esac
+tell "NOT RUN: the slow list and the other stages of scripts/check.sh; they go before a push"
 if "$CARGO" build --release -p we-cli; then
   work=$(mktemp -d); we=${CARGO_TARGET_DIR:-target}/release/we
   for seed in "$@"; do

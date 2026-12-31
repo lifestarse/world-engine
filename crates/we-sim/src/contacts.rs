@@ -893,8 +893,14 @@ mod tests {
         let n = 60;
         let (mut quiet, mut talkative) = (0, 0);
         for seed in 23..29 {
-            let (st, ids) = world(seed, &or);
+            let (mut st, ids) = world(seed, &or);
             let ids = &ids[..5];
+            // Under one roof: who lives alone talks to nobody at home.
+            for pid in ids {
+                st.people.get_mut(*pid).expect("p").ext.home = Some(PlaceId(71));
+                let now = st.now;
+                (st.whereabouts).relocate(ActorId::Person(*pid), PlaceId(71), None, now);
+            }
             let mut count = std::collections::BTreeMap::new();
             for (day, at) in days(&st, n) {
                 let talks = planned_talks(&st, &or, ids, Span::minutes(1440), day, at);

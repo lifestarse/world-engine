@@ -897,7 +897,7 @@ mod tests {
         let ev = vec![
             r("miss", Some(2), Some(1)),
             r("hit", Some(2), Some(1)),
-            r("pushed", Some(3), Some(1)),
+            r("pushed", Some(1), Some(3)),
             r("hit", Some(1), Some(2)),
             r("hit", Some(1), Some(1)),
             r("hit", None, Some(1)),
@@ -983,7 +983,7 @@ mod tests {
             r("chosen", Some(1), Some(2)),
             r("miss", Some(1), Some(2)),
             r("retreat", Some(2), None),
-            r("pushed", Some(1), Some(2)),
+            r("pushed", Some(2), Some(1)),
         ];
         assert!(free_strike(&ev, 1));
         assert_eq!(move_fail(p(1), &ev, Some(&mv("push", Some(2)))), None);
@@ -1019,9 +1019,9 @@ mod tests {
         assert_eq!(move_fail(p(1), &ev, Some(&mv("strike", None))), Some(1));
         let ev = vec![
             r("chosen", Some(1), Some(2)),
-            r("push_held", Some(2), Some(1)),
+            r("push_held", Some(1), Some(2)),
         ];
-        assert_eq!(move_fail(p(1), &ev, Some(&mv("push", Some(2)))), Some(1));
+        assert_eq!(move_fail(p(1), &ev, Some(&mv("shove", Some(2)))), Some(1));
         let ev = vec![r("no_option", Some(1), None)];
         assert_eq!(move_fail(p(1), &ev, None), Some(0));
     }

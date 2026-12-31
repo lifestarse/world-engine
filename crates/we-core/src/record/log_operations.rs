@@ -14,17 +14,28 @@ impl<S: EventStore> Record<S> {
         self.pending.last().map_or(self.index.last_at, |(at, _)| *at)
     }
 
-    pub(super) fn commit_rows(&mut self, rows: Vec<Row>, snapshot: Option<&SnapshotWrite>) -> Result<Head, StoreError> {
-        if rows.is_empty() {
+    pub(super) fn commit_rows(&mut self, built: Built, snapshot: Option<&SnapshotWrite>) -> Result<Head, StoreError> {
+        if built.rows.is_empty() {
             return Ok(self.head);
         }
-        let head = self.store.append(&rows, snapshot)?;
-        for r in &rows {
+        let head = match self.store.append(&built.rows, snapshot) {
+            Ok(head) => head,
+            Err(e) => {
+                self.take_back(built);
+                return Err(e);
+            }
+        };
+        for r in &built.rows {
             self.index.note(r);
         }
-        self.pending.clear();
         self.head = head;
         Ok(head)
+    }
+
+    /// Rows that were not written wait again as before.
+    fn take_back(&mut self, built: Built) {
+        let waited = built.rows.into_iter().skip(built.before).take(built.waited);
+        self.pending = waited.map(|r| (r.at, r.body)).collect();
     }
 
     /// Commit pending rows; optionally store a snapshot in the same atomic write (its `Snapshot` mark
@@ -35,17 +46,20 @@ impl<S: EventStore> Record<S> {
         let extra = snapshot
             .as_ref()
             .map(|s| (self.last_pending_at(), RowBody::Snapshot { hash: hash128(&s.bytes), kept: s.keep }));
-        let rows = self.build_rows(extra)?;
-        self.commit_rows(rows, snapshot.as_ref())
+        let built = self.build_rows(extra)?;
+        self.commit_rows(built, snapshot.as_ref())
     }
 
     /// Commit pending rows plus a history checkpoint of `scope` at `year`; returns the seq of its mark.
     pub fn checkpoint(&mut self, scope: Scope, year: i64, at: Instant, bytes: &[u8]) -> Result<EventSeq, StoreError> {
         self.writable()?;
-        let rows = self.build_rows(Some((at, RowBody::Checkpoint { scope, year, hash: hash128(bytes) })))?;
-        let seq = rows.last().map_or(self.head.seq, |r| r.seq);
-        self.store.put_checkpoint(seq, bytes)?;
-        self.commit_rows(rows, None)?;
+        let built = self.build_rows(Some((at, RowBody::Checkpoint { scope, year, hash: hash128(bytes) })))?;
+        let seq = built.rows.last().map_or(self.head.seq, |r| r.seq);
+        if let Err(e) = self.store.put_checkpoint(seq, bytes) {
+            self.take_back(built);
+            return Err(e);
+        }
+        self.commit_rows(built, None)?;
         Ok(seq)
     }
 
@@ -524,32 +538,30 @@ impl<S: EventStore> Record<S> {
         self.pending.clear();
     }
 
-    /// Rows that a commit would write: manifest (first commit of a stamped store), pending, extra.
-    pub(super) fn build_rows(&self, extra: Option<(Instant, RowBody)>) -> Result<Vec<Row>, StoreError> {
+    /// Rows that a commit writes: manifest (first commit of a stamped store), pending, extra. The pending ones go into them, for a
+    /// long skip has gigabytes of them; if the commit fails they go back (`take_back`). On an error here nothing moved.
+    pub(super) fn build_rows(&mut self, extra: Option<(Instant, RowBody)>) -> Result<Built, StoreError> {
         if self.pending.is_empty() && extra.is_none() {
-            return Ok(Vec::new());
+            return Ok(Built::default());
         }
-        let mut bodies: Vec<(Instant, RowBody)> = Vec::with_capacity(self.pending.len() + 2);
+        let mut manifest = None;
         let has_manifest = self.pending.iter().any(|(_, b)| matches!(b, RowBody::Manifest(_)));
         if self.head.seq.0 == 0 && !has_manifest && self.index.manifest.is_none() {
             if let Some(v) = self.store.manifest()? {
-                bodies.push((Instant::ZERO, RowBody::Manifest(v)));
+                manifest = Some((Instant::ZERO, RowBody::Manifest(v)));
             }
         }
-        bodies.extend(self.pending.iter().cloned());
-        if let Some(e) = extra {
-            bodies.push(e);
+        let mut links = Vec::with_capacity(self.pending.len() + 2);
+        let mut last = self.head;
+        for (at, body) in manifest.iter().chain(&self.pending).chain(&extra) {
+            let seq = last.seq.next();
+            last = Head { seq, hash: Row::link(last.hash, seq, *at, body)? };
+            links.push(last);
         }
-        let mut rows = Vec::with_capacity(bodies.len());
-        let mut prev = self.head.hash;
-        let mut seq = self.head.seq;
-        for (at, body) in bodies {
-            seq = seq.next();
-            let row = Row::chained(prev, seq, at, body)?;
-            prev = row.hash;
-            rows.push(row);
-        }
-        Ok(rows)
+        let (before, waited) = (usize::from(manifest.is_some()), self.pending.len());
+        let bodies = manifest.into_iter().chain(std::mem::take(&mut self.pending)).chain(extra);
+        let rows = bodies.zip(links).map(|((at, body), Head { seq, hash })| Row { seq, at, body, hash }).collect();
+        Ok(Built { rows, before, waited })
     }
 }
 

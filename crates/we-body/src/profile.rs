@@ -316,6 +316,26 @@ pub fn deurenberg_fat(bmi: f64, age: f64, sex: Option<Sex>) -> f64 {
     clamp(pct / 100.0, 0.03, 0.6)
 }
 
+/// \[NEW\] What the growth of a profile reads of the median body of an age (`Body::reference`), without the rest of it.
+struct Median {
+    height_m: f64,
+    mass_kg: f64,
+    vision: f64,
+    hearing_db: f64,
+}
+
+impl Median {
+    fn at(age: f64) -> Median {
+        let of = |a: BodyAttr| a.of_body(age, 0.0);
+        Median {
+            height_m: of(BodyAttr::HeightM),
+            mass_kg: of(BodyAttr::MassKg),
+            vision: of(BodyAttr::Vision),
+            hearing_db: of(BodyAttr::HearingDb),
+        }
+    }
+}
+
 /// Anthropometry of an age along fixed z-scores.
 fn anthropometry(
     age: f64,
@@ -324,7 +344,7 @@ fn anthropometry(
     z_cm: f64,
     z_bmi: f64,
 ) -> Result<(f64, f64), CheckError> {
-    let base = make_body(clamp(age, 0.0, MAX_AGE_Y), 0.0, &[], &BodyOverrides::new())?;
+    let base = Median::at(clamp(age, 0.0, MAX_AGE_Y));
     Ok(build_of(&base, age, sex, pop, z_cm, z_bmi))
 }
 
@@ -338,7 +358,7 @@ pub fn newborn(pop: &PopulationParams) -> Result<(f64, f64), CheckError> {
 /// Stature (cm) and mass (kg) of an age along fixed z-scores, from the reference body `base` of that age (shared by
 /// make_profile and grow).
 fn build_of(
-    base: &Body,
+    base: &Median,
     age: f64,
     sex: Option<Sex>,
     pop: &PopulationParams,
@@ -518,8 +538,11 @@ impl BodyProfile {
     /// BMI z, fitness noise). Adults (>= `GROWTH_END_Y`) keep their height; mass follows the BMI curve.
     pub fn grow(&self, new_age: f64) -> Result<BodyProfile, CheckError> {
         let new_age = clamp(new_age, 0.0, MAX_AGE_Y);
-        let base = make_body(new_age, 0.0, &[], &BodyOverrides::new())?;
-        let base_old = make_body(self.age, 0.0, &[], &BodyOverrides::new())?;
+        // An age out of the tables is refused, as `make_body` does.
+        if !(0.0..=MAX_AGE_Y).contains(&self.age) {
+            Body::reference(self.age)?;
+        }
+        let (base, base_old) = (Median::at(new_age), Median::at(self.age));
         let build = |b, age| build_of(b, age, self.sex, &self.pop, self.z_cm, self.z_bmi);
         let (cm_new, kg_new) = build(&base, new_age);
         let (cm_old, kg_old) = build(&base_old, self.age);
@@ -547,6 +570,18 @@ impl BodyProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_median_of_growth_is_that_of_the_reference_body() {
+        for i in 0..=2400 {
+            let age = f64::from(i) * 0.05;
+            let (m, b) = (Median::at(age), Body::reference(age).unwrap());
+            assert_eq!(
+                (m.height_m, m.mass_kg, m.vision, m.hearing_db),
+                (b.height_m, b.mass_kg, b.vision, b.hearing_db)
+            );
+        }
+    }
 
     fn prof(seed: u64, pid: u64, parents: &[PersonId]) -> BodyProfile {
         make_profile(

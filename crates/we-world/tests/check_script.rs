@@ -1,7 +1,7 @@
 //! scripts/check.sh, the repository's full test run (there is no CI service): what it runs, that it
 //! refuses to bless, that every #[ignore] test says how to run it, and that the json goldens of
 //! we-world (ARCHITECTURE.md 11.6) also run in release. Frozen vectors in the other crates run in the
-//! test profile only. It runs tests only: the `cargo fmt --check` and `cargo clippy` of
+//! test profile only. The everyday run and the slow list are scripts/test.sh. It runs tests only: the `cargo fmt --check` and `cargo clippy` of
 //! ARCHITECTURE.md 11 are run separately. It is run here with a fake cargo
 //! (tests/common/fake_cargo.sh) that logs its arguments.
 #![allow(clippy::unwrap_used)]
@@ -50,6 +50,11 @@ fn check_from(
             "CARGO",
             repo_root().join("crates/we-world/tests/common/fake_cargo.sh"),
         )
+        // The everyday run, scripts/test.sh, is played by the same script: it logs its arguments.
+        .env(
+            "TEST_RUN",
+            repo_root().join("crates/we-world/tests/common/fake_cargo.sh"),
+        )
         .env("FAKE_CARGO_LOG", &log)
         .envs(env.iter().copied())
         .output()
@@ -62,6 +67,10 @@ fn check_from(
     (out, calls)
 }
 
+fn said(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
 fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
@@ -70,20 +79,35 @@ fn stderr(o: &Output) -> String {
 fn the_check_run_covers_every_suite_under_ci() {
     let (out, calls) = check("all", &[], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    // The everyday run and the slow list get CARGO, for they build with it.
+    let fake = repo_root().join("crates/we-world/tests/common/fake_cargo.sh");
+    let (every_day, rest) = calls.split_at(2);
+    assert_eq!(every_day[0], format!("CI=1 CARGO={} ", fake.display()));
+    assert_eq!(
+        every_day[1],
+        format!("CI=1 CARGO={} --slow", fake.display())
+    );
     // CI=1 turns on the bless guard of the golden harness; CARGO is not passed on to cargo.
     let want = [
-        "CI=1 CARGO= test --workspace --no-fail-fast",
+        "CI=1 CARGO= test --workspace --doc --no-fail-fast",
         "CI=1 CARGO= test -p we-astro --features nbody --no-fail-fast",
         // The feature is named so that a slow N-body test would not depend on the self
         // dev-dependency of we-astro.
         "CI=1 CARGO= test --release --workspace --features we-astro/nbody --tests --no-fail-fast -- --ignored",
         "CI=1 CARGO= test --release -p we-world --no-fail-fast \
-         --test genesis_full --test stage_env --test golden_matrix --test golden_log",
+         --test all -- genesis_full:: stage_env:: golden_matrix:: golden_log::",
     ];
-    assert_eq!(calls, want);
-    // A caller's CI=0, which would switch the guard off, is overridden.
-    let (_, calls) = check("ci", &["nbody"], &[("CI", "0")]);
+    assert_eq!(rest, want);
+    assert!(!said(&out).contains("NOT RUN"), "{}", said(&out));
+    // A caller's CI=0, which would switch the guard off, is overridden; and what was not asked for is named.
+    let (out, calls) = check("ci", &["nbody"], &[("CI", "0")]);
     assert_eq!(calls, want[1..2]);
+    for stage in ["default", "slow", "docs", "ignored", "release-goldens"] {
+        assert!(
+            said(&out).contains(&format!("NOT RUN: {stage}\n")),
+            "{stage}"
+        );
+    }
 }
 
 #[test]
@@ -100,7 +124,8 @@ fn the_check_run_refuses_to_bless() {
 #[test]
 fn a_failed_stage_fails_the_check_run_and_the_rest_still_runs() {
     for (i, part) in [
-        "test --workspace",
+        "--slow",
+        "test --workspace --doc",
         "test --release --workspace",
         "golden_log",
     ]
@@ -109,7 +134,7 @@ fn a_failed_stage_fails_the_check_run_and_the_rest_still_runs() {
     {
         let (out, calls) = check(&format!("fail{i}"), &[], &[("FAKE_CARGO_FAIL", part)]);
         assert_eq!(out.status.code(), Some(1), "failing {part:?}");
-        assert_eq!(calls.len(), 4, "failing {part:?}: {calls:?}");
+        assert_eq!(calls.len(), 6, "failing {part:?}: {calls:?}");
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         assert_eq!(text.matches(": FAILED").count(), 1, "{text}");
     }
@@ -270,7 +295,10 @@ fn missing_reference_corpora_are_reported() {
 #[test]
 fn every_we_world_json_golden_also_runs_in_release() {
     let (_, calls) = check("goldens", &["release-goldens"], &[]);
-    let run: Vec<&str> = calls[0].split(" --test ").skip(1).collect();
+    let run: Vec<&str> = calls[0]
+        .split(' ')
+        .filter_map(|word| word.strip_suffix("::"))
+        .collect();
     let mut goldens = Vec::new();
     let tests = repo_root().join("crates/we-world/tests");
     // Not tests/common, which defines `check_golden` and is no test target.
@@ -310,4 +338,23 @@ fn every_ignored_test_says_why_and_how_to_run_it() {
         }
     }
     assert!(ignored >= 1, "no ignored test found: the scan is broken");
+}
+
+/// .config/nextest.toml names the slow list twice: what the everyday run leaves out must be what the slow run runs, or a test runs nowhere.
+#[test]
+fn the_slow_list_is_left_out_of_the_everyday_run_and_run_by_the_slow_one() {
+    let text = std::fs::read_to_string(repo_root().join(".config/nextest.toml")).unwrap();
+    let filters: Vec<Vec<&str>> = text
+        .split("default-filter = '''")
+        .skip(1)
+        .map(|rest| {
+            let filter = rest.split("'''").next().unwrap();
+            let lines = filter.lines().map(str::trim);
+            lines.filter(|l| l.contains("test(=")).collect()
+        })
+        .collect();
+    assert_eq!(filters.len(), 2, "one filter for each profile");
+    assert!(!filters[0].is_empty());
+    assert_eq!(filters[0], filters[1]);
+    assert!(text.contains("default-filter = '''not ("));
 }

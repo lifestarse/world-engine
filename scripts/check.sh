@@ -5,9 +5,12 @@
 # run says nothing about formatting or lints.
 #
 # Usage: scripts/check.sh [stage...]        (no stage: all of them, in this order)
-#   default          every default test of the workspace (test profile, goldens included). Two we-acts
-#                    tests pass unchecked without corpora from outside this repository; the summary
-#                    then says so
+#   default          the everyday run, scripts/test.sh (test profile, goldens included): every test but the
+#                    slow list. Two we-acts tests pass unchecked without corpora from outside this
+#                    repository; the summary then says so
+#   slow             the slow list, scripts/test.sh --slow: long by what they ask (centuries, hundreds of
+#                    planets). `default` and `slow` together are every default test of the workspace
+#   docs             the examples in the documentation, which the runner of the two above does not know
 #   nbody            we-astro with its `nbody` feature named on the command line (test builds also turn
 #                    it on through a self dev-dependency; this stage does not rely on that)
 #   ignored          every #[ignore] test, in release: the slow sweeps and the wall-clock targets; it
@@ -21,12 +24,13 @@
 #             the same arguments works, e.g. one that limits memory or parallel builds. A relative
 #             path is taken from the caller's directory; a bare name is looked up in PATH.
 #   CARGO_TARGET_DIR  as for cargo; a relative path is taken from the caller's directory.
+#   TEST_RUN  the everyday run (default: scripts/test.sh); it gets CARGO as this script does
 #   WE_BLESS  must be unset: a check run compares goldens and never writes them.
 #
-# A failed stage does not stop the later ones. Exit code: 0 all passed, 1 a stage failed, 2 refused.
+# The end of the run names every stage that was not asked for. A failed stage does not stop the later ones. Exit code: 0 all passed, 1 a stage failed, 2 refused.
 set -uo pipefail
 
-ALL=(default nbody ignored release-goldens)
+ALL=(default slow docs nbody ignored release-goldens)
 
 if [ -n "${WE_BLESS+set}" ]; then
   echo "check.sh: WE_BLESS is set ('$WE_BLESS'): a check run never blesses goldens; unset it" >&2
@@ -65,10 +69,17 @@ done
 unset CDPATH # it would send `cd scripts/..` to another directory that has a scripts/
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." || exit 2
 
+TEST_RUN=${TEST_RUN:-$PWD/scripts/test.sh}
+
 rc=0
 cargo_test() {
   echo "+ $CARGO test $*"
   "$CARGO" test "$@" || rc=1
+}
+
+test_run() {
+  echo "+ $TEST_RUN $*"
+  CARGO=$CARGO "$TEST_RUN" "$@" || rc=1
 }
 
 # The files the *_on_reference_corpora tests (crates/we-acts/src/tests/grasp_coverage_lowering.rs) read. Those tests return
@@ -90,9 +101,15 @@ for stage in "$@"; do
   start=$SECONDS
   case $stage in
     default)
-      cargo_test --workspace --no-fail-fast
+      test_run
       missing=$(missing_corpora)
       [ -z "$missing" ] || note="NOT CHECKED in full: we-acts *_on_reference_corpora, not in $PWD/$CORPORA:$missing"
+      ;;
+    slow)
+      test_run --slow
+      ;;
+    docs)
+      cargo_test --workspace --doc --no-fail-fast
       ;;
     nbody)
       cargo_test -p we-astro --features nbody --no-fail-fast
@@ -104,7 +121,7 @@ for stage in "$@"; do
       ;;
     release-goldens)
       cargo_test --release -p we-world --no-fail-fast \
-        --test genesis_full --test stage_env --test golden_matrix --test golden_log
+        --test all -- genesis_full:: stage_env:: golden_matrix:: golden_log::
       ;;
     *)
       echo "check.sh: stage '$stage' is listed in ALL but has no command" >&2
@@ -118,4 +135,7 @@ done
 
 echo "== summary"
 printf '%s\n' "${summary[@]}"
+for s in "${ALL[@]}"; do
+  case " $* " in *" $s "*) ;; *) echo "NOT RUN: $s" ;; esac
+done
 exit $failed

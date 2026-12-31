@@ -96,7 +96,9 @@ pub fn bless_log_path() -> std::path::PathBuf {
 /// A golden file of this crate and its repo-relative name (the `golden` column of the log).
 pub fn golden_file(file: &str) -> (std::path::PathBuf, String) {
     (
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(file),
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden")
+            .join(file),
         format!("crates/we-world/tests/golden/{file}"),
     )
 }
@@ -140,7 +142,10 @@ pub fn utc_now() -> String {
 pub fn log_cell(v: Option<&serde_json::Value>) -> String {
     match v {
         None => "-".to_string(),
-        Some(v) => format!("`{}`", serde_json::to_string(v).unwrap().replace('|', "\\u007c")),
+        Some(v) => format!(
+            "`{}`",
+            serde_json::to_string(v).unwrap().replace('|', "\\u007c")
+        ),
     }
 }
 
@@ -150,7 +155,10 @@ pub fn parse_cell(s: &str) -> Option<serde_json::Value> {
     if s == "-" {
         return None;
     }
-    let inner = s.strip_prefix('`').and_then(|x| x.strip_suffix('`')).unwrap_or(s);
+    let inner = s
+        .strip_prefix('`')
+        .and_then(|x| x.strip_suffix('`'))
+        .unwrap_or(s);
     Some(serde_json::from_str(inner).unwrap_or_else(|e| panic!("bad BLESS_LOG cell {s:?}: {e}")))
 }
 
@@ -194,7 +202,9 @@ pub fn bless_rows() -> Vec<BlessRow> {
 
 /// Refuses fingerprints that say nothing: empty strings and strings of zeros only.
 pub fn refuse_degenerate(name: &str, got: &serde_json::Value) {
-    let obj = got.as_object().unwrap_or_else(|| panic!("golden {name}: not a JSON object"));
+    let obj = got
+        .as_object()
+        .unwrap_or_else(|| panic!("golden {name}: not a JSON object"));
     assert!(!obj.is_empty(), "golden {name}: no keys");
     for (k, v) in obj {
         if let Some(s) = v.as_str() {
@@ -212,7 +222,10 @@ pub type KeyChange = (String, Option<serde_json::Value>, Option<serde_json::Valu
 /// Old -> new per key, changed keys only (sorted by key).
 pub fn golden_diff(old: &serde_json::Value, new: &serde_json::Value) -> Vec<KeyChange> {
     let empty = serde_json::Map::new();
-    let (o, n) = (old.as_object().unwrap_or(&empty), new.as_object().unwrap_or(&empty));
+    let (o, n) = (
+        old.as_object().unwrap_or(&empty),
+        new.as_object().unwrap_or(&empty),
+    );
     let keys: std::collections::BTreeSet<&String> = o.keys().chain(n.keys()).collect();
     keys.into_iter()
         .filter(|k| o.get(*k) != n.get(*k))
@@ -222,7 +235,13 @@ pub fn golden_diff(old: &serde_json::Value, new: &serde_json::Value) -> Vec<KeyC
 
 fn diff_text(d: &[KeyChange]) -> String {
     d.iter()
-        .map(|(k, o, n)| format!("  {k}: {} -> {}", log_cell(o.as_ref()), log_cell(n.as_ref())))
+        .map(|(k, o, n)| {
+            format!(
+                "  {k}: {} -> {}",
+                log_cell(o.as_ref()),
+                log_cell(n.as_ref())
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -239,18 +258,30 @@ pub fn bless_decision(
     test: &str,
 ) -> Result<bool, String> {
     let Some(v) = we_bless else { return Ok(false) };
-    if let Some(c) = ci.map(str::trim).filter(|c| !c.is_empty() && *c != "0" && !c.eq_ignore_ascii_case("false")) {
-        return Err(format!("WE_BLESS={v:?} under CI={c:?}: CI only compares goldens; bless locally with a reason"));
+    if let Some(c) = ci
+        .map(str::trim)
+        .filter(|c| !c.is_empty() && *c != "0" && !c.eq_ignore_ascii_case("false"))
+    {
+        return Err(format!(
+            "WE_BLESS={v:?} under CI={c:?}: CI only compares goldens; bless locally with a reason"
+        ));
     }
     if v != "1" {
-        return Err(format!("WE_BLESS={v:?}: only WE_BLESS=1 blesses; unset it to compare"));
+        return Err(format!(
+            "WE_BLESS={v:?}: only WE_BLESS=1 blesses; unset it to compare"
+        ));
     }
     let only = only.unwrap_or("").trim();
     if only.is_empty() {
-        return Err("WE_BLESS=1 needs WE_BLESS_ONLY=<test name>: one golden test per bless run".into());
+        return Err(
+            "WE_BLESS=1 needs WE_BLESS_ONLY=<test name>: one golden test per bless run".into(),
+        );
     }
     if reason.unwrap_or("").trim().is_empty() {
-        return Err("WE_BLESS=1 needs WE_BLESS_REASON=\"<what changed and why the new value is right>\"".into());
+        return Err(
+            "WE_BLESS=1 needs WE_BLESS_REASON=\"<what changed and why the new value is right>\""
+                .into(),
+        );
     }
     Ok(only == test)
 }
@@ -263,8 +294,21 @@ pub fn bless_rows_for(
     old: Option<&serde_json::Value>,
     got: &serde_json::Value,
     reason: &str,
-) -> Result<Vec<(String, Option<serde_json::Value>, Option<serde_json::Value>, String)>, String> {
-    let clean = |r: &str| r.replace(['\n', '\r'], " ").replace('|', "/").trim().to_string();
+) -> Result<
+    Vec<(
+        String,
+        Option<serde_json::Value>,
+        Option<serde_json::Value>,
+        String,
+    )>,
+    String,
+> {
+    let clean = |r: &str| {
+        r.replace(['\n', '\r'], " ")
+            .replace('|', "/")
+            .trim()
+            .to_string()
+    };
     let diff = golden_diff(old.unwrap_or(&serde_json::Value::Null), got);
     let per_key = match serde_json::from_str::<serde_json::Value>(reason.trim()) {
         Ok(serde_json::Value::Object(m)) => Some(m),
@@ -275,20 +319,29 @@ pub fn bless_rows_for(
         if r.is_empty() {
             return Err("empty bless reason".into());
         }
-        return Ok(diff.into_iter().map(|(k, o, n)| (k, o, n, r.clone())).collect());
+        return Ok(diff
+            .into_iter()
+            .map(|(k, o, n)| (k, o, n, r.clone()))
+            .collect());
     };
     let text = |k: &str| -> Result<String, String> {
         match m.get(k) {
             Some(serde_json::Value::String(r)) if !clean(r).is_empty() => Ok(clean(r)),
-            Some(_) => Err(format!("the per-key bless reason of {k} is empty or not a string")),
-            None => Err(format!("the per-key bless reason names no reason for the changed key {k}")),
+            Some(_) => Err(format!(
+                "the per-key bless reason of {k} is empty or not a string"
+            )),
+            None => Err(format!(
+                "the per-key bless reason names no reason for the changed key {k}"
+            )),
         }
     };
     let keys = got.as_object().ok_or("the golden is not a JSON object")?;
     let changed: std::collections::BTreeSet<&String> = diff.iter().map(|(k, _, _)| k).collect();
     for k in m.keys() {
         if !keys.contains_key(k) && !changed.contains(k) {
-            return Err(format!("the per-key bless reason names {k}, which the golden does not have"));
+            return Err(format!(
+                "the per-key bless reason names {k}, which the golden does not have"
+            ));
         }
     }
     let mut out = Vec::new();
@@ -321,7 +374,7 @@ pub fn check_golden(test: &str, file: &str, got: &serde_json::Value) {
     )
     .unwrap_or_else(|e| panic!("{e}"));
     let how = format!(
-        "WE_BLESS=1 WE_BLESS_ONLY={test} WE_BLESS_REASON=\"...\" cargo test -p we-world --test <file> {test}"
+        "WE_BLESS=1 WE_BLESS_ONLY={test} WE_BLESS_REASON=\"...\" cargo test -p we-world --test all {test}"
     );
     if !bless {
         let Some(want) = old else {
@@ -339,7 +392,8 @@ pub fn check_golden(test: &str, file: &str, got: &serde_json::Value) {
     // golden.
     let reason = std::env::var("WE_BLESS_REASON").unwrap_or_default();
     let d = golden_diff(old.as_ref().unwrap_or(&serde_json::Value::Null), got);
-    let logged = bless_rows_for(old.as_ref(), got, &reason).unwrap_or_else(|e| panic!("bless {golden}: {e}"));
+    let logged = bless_rows_for(old.as_ref(), got, &reason)
+        .unwrap_or_else(|e| panic!("bless {golden}: {e}"));
     if logged.is_empty() {
         println!("bless {golden}: unchanged, nothing logged");
         return;
@@ -362,7 +416,11 @@ pub fn check_golden(test: &str, file: &str, got: &serde_json::Value) {
     }
     {
         use std::io::Write as _;
-        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&log).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .unwrap();
         f.write_all(rows.as_bytes()).unwrap();
     }
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

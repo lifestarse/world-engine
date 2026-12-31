@@ -317,6 +317,8 @@ pub fn site_graph(st: &WorldState, site: SiteId, water: bool) -> SiteGraph {
         let d = we_sim::marks::door_of(id);
         doors.push(Door {
             key_holders: who.iter().map(|p| ActorId::Person(*p)).collect(),
+            // What its leaf takes of a sound when it is shut, as in a scene.
+            sound_loss_db: we_links::perception::DOOR_LOSS_DB,
             ..Door::new(d, DoorKind::Door, we_sim::marks::UNTOUCHED_DOOR)
         });
         d

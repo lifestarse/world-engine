@@ -770,6 +770,8 @@ pub(super) fn s14_refused_background_day_is_rolled_back() {
         .expect("b")
         .clock(st.epoch)
         .day_start(LocalDay(d.0 + 1));
+    // The table is laid before the day is paid, as in the pipeline.
+    crate::daily::DailySystem::Table.run(&mut st, &or, site_b(), LocalDay(d.0 + 1), at);
     let ev = crate::daily::DailySystem::Economy.run(&mut st, &or, site_b(), LocalDay(d.0 + 1), at);
     assert!(
         ev.iter()

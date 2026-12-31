@@ -150,7 +150,8 @@ fn giant_mass_loss_and_stage_table() {
     assert!(m > 0.7 && m < 0.95, "{m}");
     assert_eq!(star_state(1.0, 5e9, None, Z_SUN, Some(1e37)).unwrap().mass_msun, 1.0);
     let expect = [
-        (Stage::PreMainSequence, 2.25, 5194.8, 1.852, 1.0),
+        // Half way to its fusion the Sun has shrunk so far that the light of the main sequence is the greater one.
+        (Stage::PreMainSequence, 1.0, 5772.0, 1.0, 1.0),
         (Stage::MainSequence, 1.0391, 5794.2, 1.0116, 1.0),
         (Stage::Subgiant, 3.8115, 5050.5, 2.550, 0.99999),
         (Stage::RedGiant, 11.407, 4617.0, 5.279, 0.9725),
@@ -167,6 +168,12 @@ fn giant_mass_loss_and_stage_table() {
         assert!(close(s.radius_rsun, r, 3e-3), "{stage:?} R {}", s.radius_rsun);
         assert!(close(s.mass_msun, mass, 2e-3), "{stage:?} M {}", s.mass_msun);
     }
+    // At a million years it lives by its shrinking: 3/7 G M^2 / R of energy, spent at 4300 K, leaves 1.837 of the light of the Sun
+    // (worked by hand).
+    let young = star_state(1.0, 1.0e6, None, Z_SUN, Some(1e37)).unwrap();
+    assert!(close(young.luminosity_lsun, 1.837, 2e-3), "{}", young.luminosity_lsun);
+    assert!(close(young.teff_k, 4300.0, 1e-3), "{}", young.teff_k);
+    assert!(close(young.radius_rsun, 2.442, 3e-3), "{}", young.radius_rsun);
     let ages: Vec<f64> = sched.iter().map(|s| s.age_end).collect();
     assert!(close(ages[6], 1.138002e10, 1e-6), "{}", ages[6]);
 }

@@ -19,13 +19,15 @@ use we_mind::mind::mood::{appraise, Emotion, MemoryEvent, StressAnchor};
 fn bare(seed: u64) -> Engine<MemStore> {
     let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
     spec.persons = 3;
-    Engine::genesis(
+    let mut e = Engine::genesis(
         WorldSeed(seed),
         &spec,
         EngineConfig::bare(),
         MemStore::new(),
     )
-    .unwrap()
+    .unwrap();
+    crate::dispatch::tests::tell_laws(&mut e);
+    e
 }
 
 fn cls(s: &str) -> ClassId {
@@ -175,9 +177,9 @@ fn rows_are_lowered_by_the_family() {
     );
 }
 
-/// Food that a social act uses up takes its food state with it, as on the paths of the other acts.
+/// What a social act makes of a food is the matter of that food, to the grain, as on the paths of the other acts.
 #[test]
-fn food_used_up_by_a_social_act_leaves_no_food_state() {
+fn food_used_up_by_a_social_act_goes_over_into_what_it_makes() {
     use we_contracts::effect::ThingSpec;
     use we_contracts::items::ItemAt;
     use we_contracts::keys::SpecKey;
@@ -198,9 +200,8 @@ fn food_used_up_by_a_social_act_leaves_no_food_state() {
         hand,
         Some(by),
     );
-    e.acts_ext
-        .food
-        .insert(bread, we_acts_material::food::new_state("bread", &[], 0.3));
+    crate::dispatch::tests::with_matter(&mut e, bread);
+    let was = e.st.items.get(bread).unwrap().lump.clone().unwrap();
     let spec = ThingSpec {
         spec: SpecKey::new("mixture").unwrap(),
         kind: ItemKind::Food,
@@ -216,7 +217,9 @@ fn food_used_up_by_a_social_act_leaves_no_food_state() {
         now,
     );
     assert!(e.st.items.get(bread).is_none(), "used up: {:?}", e.st.gaps);
-    assert!(e.acts_ext.food.is_empty(), "{:?}", e.acts_ext.food);
+    let made = e.st.items.iter().find(|it| it.spec.as_str() == "mixture");
+    let made = made.unwrap().lump.as_ref().unwrap();
+    assert_eq!(made.stuff, was.stuff);
 }
 
 /// Hiding is a flag of the item record, set and cleared, and no open state of the thing; how well
@@ -368,7 +371,8 @@ fn a_play_art_faith_act_relieves_stress() {
             amount: None,
             topic: None,
             due_days: None,
-        });
+        },
+    );
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
     assert_eq!(
         e.st.people.get(who).unwrap().mind.stress.v,

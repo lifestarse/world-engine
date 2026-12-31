@@ -630,9 +630,11 @@ pub(super) fn a_new_home_in_a_rebuilt_graph_is_no_movement() {
         st.whereabouts
             .relocate(ActorId::Person(*pid), old, None, from);
         // The graph in use is the new one: it has HOUSE and neither of the others.
-        register_home(&mut st, *pid, Some(registered), Some(HOUSE), |h| {
-            graph.is_some_and(|g| g.place(h).is_ok())
-        });
+        let known = |h| graph.is_some_and(|g| g.place(h).is_ok());
+        let p = st.people.get(*pid).expect("p");
+        let (label, address) = (dwelling_key(p), p.ext.address);
+        let (was, now) = (Some(registered), Some(HOUSE));
+        register_home(&mut st, *pid, was, now, known, label, address);
         assert_eq!(st.people.get(*pid).expect("p").ext.home, Some(HOUSE));
     }
     let places = site_places(&st, graph, site_a(), from);

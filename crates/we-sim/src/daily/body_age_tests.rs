@@ -11,6 +11,29 @@ fn body(st: &WorldState, pid: PersonId) -> &Body {
         .expect("body")
 }
 
+/// Weight of what is left of a dead person, kg: his body lies there as matter.
+fn left_kg(st: &WorldState, pid: PersonId) -> f64 {
+    let p = st.people.get(pid).expect("person");
+    assert!(
+        !p.core.alive && p.body.is_none(),
+        "the dead have no body that lives"
+    );
+    let item = crate::remains::remains_of(st, pid);
+    // Who had no place to stand lies at none that anybody knows.
+    let stray = || {
+        let his = |l: &we_contracts::lump::Lump| l.was.as_ref().and_then(|w| w.person) == Some(pid);
+        st.strays.iter().map(|s| &s.lump).find(|l| his(l))
+    };
+    let lump = item
+        .and_then(|i| st.items.get(i)?.lump.as_ref())
+        .or_else(stray);
+    lump.expect("his remains")
+        .stuff
+        .values()
+        .map(|g| g.kg())
+        .sum()
+}
+
 fn age_gaps(ev: &[SimEvent]) -> Vec<String> {
     ev.iter()
         .filter_map(|e| match e {
@@ -48,24 +71,27 @@ fn alone(st: &mut WorldState, pid: PersonId) {
 fn a_child_folded_past_the_end_of_growth_does_not_depend_on_the_split() {
     let or = oracles(false);
     let years = |y: i64| Span::minutes(y * MINUTES_PER_YEAR);
-    // The 8-year-old of the shared world, sure to live through the fold.
+    // Somebody of 17, sure to live through the fold: three years of growth, and four after it.
     let start = || {
-        let (mut st, ids) = world(71, &or);
-        alone(&mut st, ids[4]);
-        let core = &mut st.people.get_mut(ids[4]).expect("child").core;
+        let (mut st, _) = world(71, &or);
+        let mut init = crate::state::PersonInit::new("child".to_string(), crate::tests::site_a());
+        init.age = Some(17.0);
+        let child = st.add_person(&or, init).expect("person").0;
+        alone(&mut st, child);
+        let core = &mut st.people.get_mut(child).expect("child").core;
         core.dies = core.born.saturating_add(years(90));
         let born = core.born;
-        (st, ids[4], born)
+        (st, child, born)
     };
     let (mut one, child, born) = start();
-    fold_to(&mut one, born.saturating_add(years(47)));
+    fold_to(&mut one, born.saturating_add(years(24)));
     let (mut two, _, _) = start();
     fold_to(&mut two, born.saturating_add(years(20)));
     let grown = body(&two, child).clone();
     assert_eq!(grown.profile.age, 20.0);
-    fold_to(&mut two, born.saturating_add(years(47)));
+    fold_to(&mut two, born.saturating_add(years(24)));
     let (a, b) = (body(&one, child), body(&two, child));
-    assert_eq!((a.profile.age, b.profile.age), (47.0, 47.0));
+    assert_eq!((a.profile.age, b.profile.age), (24.0, 24.0));
     let (ra, rb, rg) = (&a.needs.reserves, &b.needs.reserves, &grown.needs.reserves);
     for (what, one, two, at_20) in [
         ("cm", a.profile.cm, b.profile.cm, grown.profile.cm),
@@ -122,7 +148,7 @@ fn nobody_ages_past_the_death_inside_skipped_days() {
         let dies = st.now.saturating_add(Span::std_days(3));
         st.people.get_mut(who).expect("person").core.dies = dies;
         let until = st.now.saturating_add(Span::std_days(30));
-        let age0 = body(&st, who).profile.age;
+        let kg0 = body(&st, who).needs.reserves.kg;
         if path == "fold" {
             fold_to(&mut st, until);
         } else {
@@ -131,12 +157,11 @@ fn nobody_ages_past_the_death_inside_skipped_days() {
         let core = &st.people.get(who).expect("person").core;
         assert!(!core.alive, "{path}");
         assert_eq!(core.dies, dies, "{path}");
-        let age = body(&st, who).profile.age;
-        assert!(age > age0, "{path}: aged up to the death: {age0} -> {age}");
+        // A body that had gone on to the thirtieth day without a bite would be lighter by kilograms.
+        let kg = left_kg(&st, who);
         assert!(
-            (age - core.age_years(dies)).abs() < 1e-9,
-            "{path}: {age} vs {} at death",
-            core.age_years(dies)
+            (kg - kg0).abs() < 3.0,
+            "{path}: {kg0} kg alive, {kg} kg dead"
         );
     }
 }
@@ -145,39 +170,30 @@ fn nobody_ages_past_the_death_inside_skipped_days() {
 fn a_child_who_dies_inside_a_fold_leaves_the_body_of_its_death_whatever_the_split() {
     let or = oracles(false);
     let years = |y: i64| Span::minutes(y * MINUTES_PER_YEAR);
-    // The 8-year-old of the shared world dies at 70; the folds end at the given ages.
+    // The 8-year-old of the shared world dies at 19; the folds end at the given ages.
     let fold = |ends: &[i64]| {
         let (mut st, ids) = world(74, &or);
         alone(&mut st, ids[4]);
         let core = &mut st.people.get_mut(ids[4]).expect("child").core;
         let born = core.born;
-        core.dies = born.saturating_add(years(70));
-        let cm0 = body(&st, ids[4]).profile.cm;
+        core.dies = born.saturating_add(years(19));
+        let kg0 = body(&st, ids[4]).needs.reserves.kg;
         for &y in ends {
             fold_to(&mut st, born.saturating_add(years(y)));
         }
-        assert!(!st.people.get(ids[4]).expect("child").core.alive);
-        let b = body(&st, ids[4]);
-        assert!(
-            b.profile.cm > cm0,
-            "grew up before the death: {cm0} -> {}",
-            b.profile.cm
+        let core = &st.people.get(ids[4]).expect("child").core;
+        assert_eq!(
+            (core.alive, core.dies),
+            (false, born.saturating_add(years(19)))
         );
-        (b.profile.age, b.profile.cm, b.needs.reserves.kg)
+        let kg = left_kg(&st, ids[4]);
+        assert!(kg > 1.5 * kg0, "grew up before the death: {kg0} -> {kg} kg");
+        kg
     };
-    let (one, two) = (fold(&[100]), fold(&[40, 100]));
-    assert_eq!((one.0, two.0), (70.0, 70.0));
+    let (one, two) = (fold(&[21]), fold(&[14, 21]));
     assert!(
-        (one.1 - two.1).abs() < 1e-9,
-        "cm: {} in one fold, {} in two",
-        one.1,
-        two.1
-    );
-    assert!(
-        (one.2 - two.2).abs() < 1e-9,
-        "kg: {} in one fold, {} in two",
-        one.2,
-        two.2
+        (one - two).abs() < 1e-9,
+        "kg: {one} in one fold, {two} in two"
     );
 }
 
@@ -358,7 +374,7 @@ fn the_statistical_tier_ages_to_the_last_day_before_a_death_and_reports_a_refusa
         .expect("body")
         .profile
         .fitness = 2.0;
-    let age0 = body(&st, who).profile.age;
+    let kg0 = body(&st, who).needs.reserves.kg;
     let ev =
         advance_minutes(&mut st, &or, &mut crate::action::NoExecutor, 30 * 1440).expect("advance");
     assert_eq!(
@@ -366,13 +382,9 @@ fn the_statistical_tier_ages_to_the_last_day_before_a_death_and_reports_a_refusa
         vec![format!("{BODY_AGE_GAP}:{unfit:?}:fitness")]
     );
     let core = &st.people.get(who).expect("person").core;
-    assert!(!core.alive);
-    let (age, want) = (
-        body(&st, who).profile.age,
-        core.age_years(day_start_of(&st, who, dies)),
-    );
-    assert!(age > age0, "aged up to the death: {age0} -> {age}");
-    assert!((age - want).abs() < 1e-9, "{age} vs {want} on the last day");
+    assert_eq!((core.alive, core.dies), (false, dies));
+    let kg = left_kg(&st, who);
+    assert!((kg - kg0).abs() < 3.0, "{kg0} kg alive, {kg} kg dead");
 }
 
 #[test]

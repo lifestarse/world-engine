@@ -205,7 +205,7 @@ pub(super) fn a_planet_path_outside_the_tree_is_a_spec_error() {
     };
     assert!(spec.check().is_ok(), "only the cosmos knows the fan-out");
     match derive(WorldSeed(1), &spec, &small_cfg()) {
-        Err(GenesisError::Spec(e)) => assert!(e.contains("component 4 = 12"), "{e}"),
+        Err(GenesisError::Spec(e)) => assert!(e.contains("no planet 12"), "{e}"),
         Err(e) => panic!("not a spec error: {e}"),
         Ok(d) => panic!("a world on {:?}", d.model.map(|m| m.refs.clone())),
     }
@@ -371,7 +371,12 @@ pub(super) fn the_cataclysm_tech_epochs_follow_the_tech_of_the_configuration() {
         species: d.species,
         ..spec
     };
-    assert_eq!(d.world_spec, spec);
+    // The spec of the world names the level its people have come to.
+    let reached = GenesisSpec {
+        tech: Some(spec.tier()),
+        ..spec.clone()
+    };
+    assert_eq!(d.world_spec, reached);
     let from = d.year.floor() as i64;
     let step = from + TECH_HORIZON_YEARS / 4;
     let epochs_under = |tech: TechConfig| {
@@ -470,7 +475,6 @@ pub(super) fn known_people_bring_their_occupation_into_the_world() {
 /// is; the head has that income all the same, and a friend in another town the pay of that town.
 #[test]
 pub(super) fn settlements_pay_on_the_scale_of_their_country() {
-    use we_society::tech::tier_of;
     let (seed, cfg) = (WorldSeed(1), small_cfg());
     let grown = GenesisSpec {
         age_years: Some(40.0),
@@ -723,8 +727,10 @@ pub(super) fn a_male_head_has_a_wife() {
         (Some(Sex::Male), Some(Sex::Female))
     );
     let child = |p: &we_sim::state::Person| {
+        // The kin of the head keep houses of their own in the settlement, with their own children.
         matches!(p.core.relation, Some(Relation::Son | Relation::Daughter))
             && p.core.natural.starts_with(KIN_KEY)
+            && p.core.head == Some(head)
     };
     for (_, c) in st.people.iter().filter(|(_, p)| child(p)) {
         assert_eq!((c.core.mother, c.core.father), (Some(wife), Some(head)));
@@ -734,7 +740,8 @@ pub(super) fn a_male_head_has_a_wife() {
 /// household 11, genesis-choice 7: before the metal nobody has coin, rent or letters, and work is paid in food.
 #[test]
 pub(super) fn a_neolithic_home_has_no_coin() {
-    let (seed, cfg) = (WorldSeed(1), small_cfg());
+    // Seed 3: with cells of 1800 km not every such Earth has a place where people live without metal.
+    let (seed, cfg) = (WorldSeed(3), small_cfg());
     let spec = GenesisSpec {
         persons: 40,
         age_years: Some(40.0),
@@ -1224,10 +1231,11 @@ pub(super) fn genesis_asks_the_real_star_map_for_the_targets_of_the_home_world()
     let got = derive_with(seed, &spec, &cfg, |c| {
         Arc::new(Recorded(star_map(c), asked.clone()))
     });
-    // The chronicle decides the tier of the year, so the default tier may have no home; nothing
-    // else may fail.
+    // The chronicle decides the tier of the year, so the default tier may have no home, and a people whose body cannot
+    // handle fire never comes to it; nothing else may fail.
     match got {
         Ok(_) | Err(GenesisError::NoSuitablePlace { .. }) => {}
+        Err(GenesisError::Spec(e)) if e.contains("cannot handle fire") => {}
         Err(e) => panic!("{e}"),
     }
     // The home world was asked for, and the answer is the star map of a service with the same

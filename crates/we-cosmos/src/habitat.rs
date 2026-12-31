@@ -242,6 +242,8 @@ mod tests {
             &PlanetOverrides {
                 photosynthesis: Some(false),
                 a_au: Some(0.3),
+                // So near its star it could not hold a moon as far off as ours.
+                moons: Some(Vec::new()),
                 ..PlanetOverrides::earth()
             },
         )

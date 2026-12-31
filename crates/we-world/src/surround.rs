@@ -615,7 +615,11 @@ mod tests {
         for hour in 0..60 {
             let over = |hpa: f64| {
                 let (start, _) = temp_window(hour, depth, hpa);
-                water_temp_of(&vec![row.clone(); (hour - start + 1) as usize], depth, 1.0).unwrap()
+                water_temp_of(
+                    &vec![(row.clone(), 1.0); (hour - start + 1) as usize],
+                    depth,
+                )
+                .unwrap()
             };
             assert!(over(thin).valid_c().is_some(), "hour {hour}");
             assert_eq!(over(reference).valid_c(), None, "hour {hour}");

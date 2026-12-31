@@ -400,12 +400,13 @@ impl EventStore for MemStore {
         Ok(head)
     }
     fn rows(&self, from: EventSeq, to_inclusive: EventSeq) -> Result<Vec<Row>, StoreError> {
+        // The rows stand in the order of their numbers, and a log is read in many pieces.
+        let first = self.rows.partition_point(|r| r.seq < from);
+        let end = self.rows.partition_point(|r| r.seq <= to_inclusive);
         Ok(self
             .rows
-            .iter()
-            .filter(|r| r.seq >= from && r.seq <= to_inclusive)
-            .cloned()
-            .collect())
+            .get(first..end)
+            .map_or_else(Vec::new, <[Row]>::to_vec))
     }
     fn current_snapshot(&self) -> Result<Option<Vec<u8>>, StoreError> {
         Ok(self.current.clone())
@@ -564,6 +565,14 @@ pub enum VerifyProblem {
 
 /// Rows read per store call while scanning.
 const SCAN_CHUNK: u64 = SEGMENT_ROWS;
+
+/// The rows of a commit that is not written yet: so many before the pending ones, and so many pending ones.
+#[derive(Default)]
+struct Built {
+    rows: Vec<Row>,
+    before: usize,
+    waited: usize,
+}
 
 /// The record: pending rows, chain hashing, commit, snapshots, branches, verification (s02 3.2).
 #[derive(Debug)]

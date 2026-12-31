@@ -482,21 +482,27 @@ mod tests {
     /// for once for all tests.
     fn minded() -> &'static [PlanetConditions] {
         static MINDED: std::sync::LazyLock<Vec<PlanetConditions>> =
-            std::sync::LazyLock::new(|| {
-                (0..1000)
-                    .map(|i| addressed(31, i))
-                    .filter(|c| minds_of(c, epoch_of(Y)).is_some())
-                    .take(6)
-                    .collect()
-            });
+            std::sync::LazyLock::new(|| first_minded(6));
         assert_eq!(MINDED.len(), 6);
         &MINDED
     }
 
+    fn first_minded(n: usize) -> Vec<PlanetConditions> {
+        (0..1000)
+            .map(|i| addressed(31, i))
+            .filter(|c| minds_of(c, epoch_of(Y)).is_some())
+            .take(n)
+            .collect()
+    }
+
     #[test]
     fn determinism_and_round_trip() {
+        // Both services must grow their trees: a kept one would answer for both.
+        we_core::kept::reckon_all();
         let (a, b) = (svc(), svc());
-        for c in minded() {
+        let some = first_minded(2);
+        assert_eq!(some.len(), 2);
+        for c in &some {
             // One service grows the tree in steps, the other at once.
             for y in [4.6e9, 4.8e9] {
                 a.biosphere(c, y);
@@ -637,7 +643,7 @@ mod tests {
         for (r, is_forged) in [
             (forged, true),
             (negative, false),
-            (ref_at(8, [1, 2, 3, 4, 12]), false),
+            (ref_at(8, [1, 2, 3, 4, address::PLANETS as i64]), false),
         ] {
             let c = PlanetConditions {
                 planet: r.clone(),

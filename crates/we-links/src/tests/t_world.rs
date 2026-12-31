@@ -1819,7 +1819,8 @@ fn what_was_noticed_is_remembered() {
     let r = known(&st, b, &format!("about.{}.seen", slug(a))).expect("he saw him");
     assert_eq!(r.value, Value::text("detail"));
     assert!(
-        (r.conf - 0.9).abs() < 1e-9 && (r.imp - 0.1).abs() < 1e-9,
+        // Seen in detail: 0.95 (s08 8.2, `level_confidence`).
+        (r.conf - 0.95).abs() < 1e-9 && (r.imp - 0.1).abs() < 1e-9,
         "{r:?}"
     );
     assert!(st.knowledge.memory(dead).is_none() && st.knowledge.memory(beast).is_none());

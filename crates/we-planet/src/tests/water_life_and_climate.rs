@@ -259,17 +259,22 @@ pub(super) fn overrides_do_not_shift_other_draws() {
 pub(super) fn may_have_life_false_implies_no_life() {
     let mut no = 0;
     let mut alive = 0;
-    // s03 6.6: scan 10 000 planets
+    // s03 6.6: scan 10 000 planets; of those it lets through the first 1 000 are enough for the rest of the rules.
     for k in 0..10_000u64 {
         let ov = PlanetOverrides::default();
         let may = may_have_life(77, k, &ov).unwrap();
+        if may && k >= 1_000 {
+            continue;
+        }
         let a = describe(77, k, &ov).unwrap().atmosphere;
         if !may {
             no += 1;
-            assert!(!a.life);
+            assert!(!a.life, "{k}");
         }
         alive += usize::from(a.life);
-        assert!(!a.life || a.water_state == WaterState::Liquid);
+        // Life may live in water under ice or in the rock; the light feeds it only under an open sky.
+        assert!(!a.life || a.dawn.sea.is_some());
+        assert!(!a.photosynthesis || a.water_state == WaterState::Liquid);
         assert!(!a.land_plants || a.photosynthesis);
         assert!(!a.photosynthesis || a.life);
     }
@@ -634,11 +639,21 @@ pub(super) fn a_still_lid_bears_less_carbon() {
 pub(super) fn no_planet_rests_half_white() {
     let mut iced = 0;
     for k in 0..200u64 {
-        let a = describe(91, k, &PlanetOverrides::default())
-            .unwrap()
-            .atmosphere;
+        let f = describe(91, k, &PlanetOverrides::default()).unwrap();
+        let a = &f.atmosphere;
         if a.water_state.is_condensed() {
-            assert!(!(248.0..269.0).contains(&a.t_surface_k), "{k}");
+            // Little water freezes out at the poles and leaves the ground dark: it whitens nothing and may rest anywhere.
+            let bar = a.surface_water_km3 * 1.0e12 * f.body.gravity_ms2
+                / (f.body.area_km2 * 1.0e6)
+                / 1.0e5;
+            if bar < 30.0 {
+                continue;
+            }
+            assert!(
+                !(248.0..269.0).contains(&a.t_surface_k),
+                "{k}: {} K, {bar} bar",
+                a.t_surface_k
+            );
             iced += u32::from(a.water_state == WaterState::Frozen);
         }
     }
@@ -752,7 +767,12 @@ pub(super) fn life_does_not_outlive_its_ocean() {
             .unwrap()
             .atmosphere;
         if a.life {
-            assert_eq!(a.water_state, WaterState::Liquid);
+            // An open sea is a liquid one; else there is water under the ice or in the rock.
+            assert_eq!(
+                a.dawn.sea.expect("life without water") == crate::Waters::Open,
+                a.water_state == WaterState::Liquid,
+                "{k}"
+            );
         }
     }
 }

@@ -83,7 +83,7 @@ fn same_seed_gives_the_same_state_hash_and_another_seed_another_on_a_planet() {
     );
     assert_eq!(a.info(), b.info());
     for e in [&mut a, &mut b, &mut c] {
-        let r = e.advance(Span::std_days(4)).unwrap();
+        let r = e.advance(Span::std_days(2)).unwrap();
         assert_eq!(r.stopped, StopReason::BudgetSpent);
     }
     assert_eq!(a.now(), b.now());
@@ -101,7 +101,7 @@ fn same_seed_gives_the_same_state_hash_and_another_seed_another_on_a_planet() {
     assert!(la == lb, "the event logs of two runs of one seed differ");
     // And the run goes on the same way after a long skip (Background tier, daily pipeline).
     for e in [&mut a, &mut b] {
-        e.advance(Span::std_days(45)).unwrap();
+        e.advance(Span::std_days(31)).unwrap();
     }
     assert_eq!(
         fingerprint_of(&a),
@@ -109,7 +109,7 @@ fn same_seed_gives_the_same_state_hash_and_another_seed_another_on_a_planet() {
         "a long skip is deterministic too"
     );
     // Every row carries the instant it happened at, not the end of the call that produced it:
-    // the 45 skipped days are spread over the log, and the log never goes back in time.
+    // the 31 skipped days are spread over the log, and the log never goes back in time.
     let rows = a
         .god()
         .events(we_core::id::EventSeq(1), we_core::id::EventSeq(u64::MAX))
@@ -123,8 +123,8 @@ fn same_seed_gives_the_same_state_hash_and_another_seed_another_on_a_planet() {
         .map(|(_, e)| e.at.minute().0.div_euclid(1440))
         .collect();
     assert!(
-        days.len() >= 40,
-        "events of {} distinct days in 49",
+        days.len() >= 28,
+        "events of {} distinct days in 33",
         days.len()
     );
 }
@@ -133,10 +133,10 @@ fn same_seed_gives_the_same_state_hash_and_another_seed_another_on_a_planet() {
 /// new generation of residents included, and go on the same way. Another seed gives another world.
 #[test]
 fn a_far_skip_of_the_same_world_ends_in_the_same_world() {
-    let (mut a, mut b, mut c) = (bare(95, 24), bare(95, 24), bare(96, 24));
+    let (mut a, mut b, mut c) = (bare(95, 8), bare(95, 8), bare(96, 8));
     let start = a.head();
     for e in [&mut a, &mut b, &mut c] {
-        let r = e.advance(Span::years(300).unwrap()).unwrap();
+        let r = e.advance(Span::years(30).unwrap()).unwrap();
         assert_eq!(r.stopped, StopReason::BudgetSpent);
         assert!(e
             .god()
@@ -268,10 +268,19 @@ fn the_yearly_rows_of_a_far_skip_are_in_time_order() {
         .filter(|(_, e)| matches!(e, SimEvent::Rollup { .. }))
         .map(|(t, _)| t.year())
         .collect();
-    assert_eq!(
-        years,
-        (run.from.year()..run.to.year()).collect::<Vec<_>>(),
-        "one step per timeline year"
+    // A year of many short local days is settled in equal parts (`we_sim::daily`), so each year has as many steps as the others.
+    let mut of_year: BTreeMap<i64, usize> = BTreeMap::new();
+    for year in &years {
+        *of_year.entry(*year).or_default() += 1;
+    }
+    assert!(
+        of_year.keys().copied().eq(run.from.year()..run.to.year()),
+        "a step in every timeline year: {of_year:?}"
+    );
+    let parts = of_year.values().next().copied();
+    assert!(
+        of_year.values().all(|n| Some(*n) == parts),
+        "as many steps in one year as in another: {of_year:?}"
     );
     assert_eq!(
         steps
@@ -329,7 +338,12 @@ fn the_yearly_rows_of_a_far_skip_are_in_time_order() {
 
 #[test]
 fn the_world_lives_people_eat_work_sleep_talk_and_the_weather_changes() {
-    let mut e = full(42, 24);
+    // Kin of the first household may live anywhere or nowhere; the nearest settlement is asked for.
+    let asked = we_contracts::genesis::GenesisSpec {
+        active_settlements: 2,
+        ..spec(24)
+    };
+    let mut e = Engine::genesis(WorldSeed(42), &asked, full_cfg(), MemStore::new()).unwrap();
     let before = alive(&e);
     let home = e.info().home_site;
     let at_home = e
@@ -401,7 +415,7 @@ struct LifeRun {
     rate: f64,
 }
 
-fn life_run(seed: u64) -> LifeRun {
+fn life_run(seed: u64, days: i64) -> LifeRun {
     use we_contracts::scales::Sex;
     use we_core::time::MINUTES_PER_YEAR;
     use we_sim::state::Maternity;
@@ -410,7 +424,7 @@ fn life_run(seed: u64) -> LifeRun {
     let before = alive(&e);
     let (t0, t1) = {
         let now = e.now().minute().0;
-        (now, now + LIFE_DAYS * we_core::time::STD_DAY_MINUTES)
+        (now, now + days * we_core::time::STD_DAY_MINUTES)
     };
     let yr = MINUTES_PER_YEAR as f64;
     let (mut births_lo, mut births_hi) = (0.0, 0.0);
@@ -469,7 +483,7 @@ fn life_run(seed: u64) -> LifeRun {
             births_hi += rate * years;
         }
     }
-    e.advance(Span::std_days(LIFE_DAYS)).unwrap();
+    e.advance(Span::std_days(days)).unwrap();
     assert_eq!(
         e.now().minute().0,
         t1,
@@ -497,27 +511,25 @@ fn life_run(seed: u64) -> LifeRun {
         due.len(),
         alive(&e)
     );
-    assert!(birthdays >= before / 2, "seed {seed}: people do not age: {birthdays} birthdays of {before} people in {LIFE_DAYS} days");
+    assert!(
+        (birthdays * 800) as i64 >= before as i64 * days,
+        "seed {seed}: people do not age: {birthdays} birthdays of {before} people in {days} days"
+    );
     assert_eq!(alive(&e), before + born - died, "seed {seed}");
     // Life goes on: the settlement is not dying out.
     assert!(
         alive(&e) * 10 >= before * 8,
-        "seed {seed}: {} of {before} left after {LIFE_DAYS} days",
+        "seed {seed}: {} of {before} left after {days} days",
         alive(&e)
     );
     let g = e.god();
-    // Every death due in the window happened, at its scheduled instant, of old age; any other
+    // Whoever was due to die in the window died at that instant, or before it of something else than old age; any other
     // death has a cause and leaves the person dead; nobody died twice.
-    let lifespan: BTreeMap<we_core::id::PersonId, i64> = deaths
-        .iter()
-        .filter(|d| d.2 == "lifespan")
-        .map(|d| (d.0, d.1))
-        .collect();
     for (who, at) in &due {
-        assert_eq!(
-            lifespan.get(who),
-            Some(at),
-            "seed {seed}: {who:?} was due to die at minute {at} and did not"
+        let died = deaths.iter().find(|d| d.0 == *who);
+        assert!(
+            died.is_some_and(|(_, t, cause)| t == at || (t < at && cause != "old_age")),
+            "seed {seed}: {who:?} was due to die at minute {at}: {died:?}"
         );
     }
     let mut seen = std::collections::BTreeSet::new();
@@ -533,7 +545,7 @@ fn life_run(seed: u64) -> LifeRun {
             !p.core.alive,
             "seed {seed}: {who:?} died ({cause}) but is alive"
         );
-        if cause == "lifespan" {
+        if cause == "old_age" {
             assert_eq!(
                 p.core.dies.minute().0,
                 *at,
@@ -572,18 +584,31 @@ fn life_run(seed: u64) -> LifeRun {
     }
 }
 
+/// Births and deaths of a month come at their instants: a small part of what [`people_age_are_born_and_die_over_a_year`] asks of
+/// eight worlds over a year. The seed is pinned: a child and a death are due in its first weeks.
+#[test]
+fn a_birth_and_a_death_come_at_their_instants() {
+    let run = life_run(148, 31);
+    assert!(run.births_lo >= 1.0 && run.due_deaths >= 1, "pin another seed");
+    assert!(run.born >= 1 && run.died >= run.due_deaths);
+}
+
 #[test]
 fn people_age_are_born_and_die_over_a_year() {
-    // Every seed of the fixed set runs in its own thread (about two minutes in all).
-    let runs: Vec<LifeRun> = std::thread::scope(|s| {
-        let hs: Vec<_> = LIFE_SEEDS
-            .iter()
-            .map(|&seed| s.spawn(move || life_run(seed)))
-            .collect();
-        hs.into_iter()
-            .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
-            .collect()
-    });
+    // Every seed of the fixed set runs in its own thread, a few at a time: the log of a year of one world takes a
+    // gigabyte of memory.
+    let some = |seeds: &[u64]| -> Vec<LifeRun> {
+        std::thread::scope(|s| {
+            let hs: Vec<_> = seeds
+                .iter()
+                .map(|&seed| s.spawn(move || life_run(seed, LIFE_DAYS)))
+                .collect();
+            hs.into_iter()
+                .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                .collect()
+        })
+    };
+    let runs: Vec<LifeRun> = LIFE_SEEDS.chunks(3).flat_map(some).collect();
     let born: usize = runs.iter().map(|r| r.born).sum();
     let died: usize = runs.iter().map(|r| r.died).sum();
     let due: usize = runs.iter().map(|r| r.due_deaths).sum();

@@ -230,5 +230,15 @@ fn a_wage_is_paid_once() {
         a += paid(&background_day(&mut lived, &mut mind, &ctx).effects);
         b += paid(&econ_day(&mut skipped, ME, LocalDay(day + 1), (&PLENTY, SHOP)).0);
     }
-    assert_eq!((a, b), (3 * wage.0, 3 * wage.0), "three months of {wage:?}");
+    // What is less than a coin stays owed (`work::pay_due`): coins and what is still owed are the three months together.
+    let in_coin = market().month_work_s / wage.0 as f64;
+    for (coins, econ) in [(a, &lived), (b, &skipped)] {
+        let owed = econ.job.as_ref().unwrap().owed_s / in_coin;
+        assert!(owed < 1.0 + 1e-6, "{owed} coins are owed and not paid");
+        assert!(
+            (coins as f64 + owed - 3.0 * wage.0 as f64).abs() < 1e-3,
+            "{coins} coins and {owed} owed, three months of {wage:?}"
+        );
+    }
+    assert_eq!(a, b);
 }

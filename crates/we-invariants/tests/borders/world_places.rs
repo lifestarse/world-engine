@@ -83,7 +83,7 @@ fn a_town_on_other_ground_keeps_its_numbers() {
                             assert!((hpa - 1000.0 * place.physics.pressure_bar).abs() < 1e-6);
                         }
                         bad.extend(faults_of_books(st));
-                        bad.extend(below_zero(&serde_json::to_value(st).unwrap(), &AMOUNTS));
+                        bad.extend(below_zero(&we_core::canon::to_value(st).unwrap(), &AMOUNTS));
                     }
                     bad.into_iter()
                         .map(|f| format!("{name}: {f}"))
@@ -113,7 +113,7 @@ fn a_whole_planet_keeps_its_books() {
             none("a planet", &faults_of_books(st));
             none(
                 "a planet",
-                &below_zero(&serde_json::to_value(st).unwrap(), &AMOUNTS),
+                &below_zero(&we_core::canon::to_value(st).unwrap(), &AMOUNTS),
             );
             none("a planet", &lost_things(st));
         }

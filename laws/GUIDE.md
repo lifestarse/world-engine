@@ -204,7 +204,7 @@ The book ships this kind as `frozen_water`.
 `checks` of a book are tests on kinds. The two shipped ones compare `h` of what holds C, H, O, N, S with the heat its elements can give: one for up to 0.056 N, where
 `fuel.heating_value` was measured, the other for 0.056 to 0.2 N, with the same coefficients carried on. Above that nothing is tested.
 
-The shipped tag `binds_water` stands at the kinds that hold water fast, such as `protein`, `collagen`, `germs`, `starch` and `dry_wood`. The laws of matter (15) read it as `a.kg.binds_water`; a dry kind of your own that soaks up water gets it too.
+The shipped tag `binds_water` stands at the kinds that hold water fast, such as `protein`, `collagen`, `germs`, `starch` and `dry_wood`. The laws of matter (15) read it as `a.kg.binds_water`; a dry kind of your own that soaks up water gets it too. What is dissolved holds water too, each by the number of its particles: `matter.water_activity` counts salt, glucose and lactic acid, for drying, freezing and for the germs alike.
 
 The shipped tag `burnable` stands at the kinds that turn to char and burnable gases in a flame: `dry_wood`, `starch`, `fat`, `protein`, `collagen`, `muscle_fuel`, `lactic_acid`, `germs`, `gut_germs`, `germ_remains`, `gut_remains`. The laws of
 fire (15) read it as `a.kg.burnable`. A kind of your own that burns so gets the tag and a reaction driven by `heat.chars`. The host of a world reads the same list from `burnable` in `crates/we-contracts/data/makeup.json`: change both together.
@@ -1161,7 +1161,7 @@ must find its fuel at `a`. "Event" acts once, all others run.
 | `water.freezes` | water turns to `frozen_water` and back, at the point that belongs to how dry the rest is | `a.kg.water` `a.skin` | none |
 | `water.dries` | water leaves as steam into `b`, or comes back as dew; above the boiling point at `press` it boils off | `a.bare` `a.cover` `a.inner_k` `a.kg.water` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.press` `b.steam_D` `b.wind` `l.touch` `l.view` | none |
 | `water.seeps` | what lies around takes free water in through a bare surface, as earth does | `a.bare` `a.kg.water` `a.skin` `b.damp` `b.soaks` `l.touch` | `air` |
-| `starch.swells` | starch hotter than about 65 C in open water takes it in between its grains, up to 2.5 kg for a kg of starch [unverified]; `wets` above 0, and `b` must hold water | `a.bare` `a.kg.starch` `b.kg.water` `b.wets` `l.touch` | `pores` |
+| `starch.swells` | starch hotter than about 65 C in open water takes it in between its grains, up to 2.5 kg for a kg of starch [unverified]; `wets` above 0, and `b` must hold water | `a.bare` `b.kg.water` `b.wets` `l.touch` | `pores` |
 | `water.soaks.in` | open water goes into a piece that is drier than water, through a bare surface; `wets` above 0, and `b` must hold water | `a.bare` `a.skin` `a.thick` `b.kg.water` `b.wets` `l.touch` | `air` |
 | `germs.die` | germs turn to `germ_remains`: slowly by age, and above 45 C by heat, at 60 C within minutes | `a.kg.germs` | none |
 | `gut.opens` | germs of the gut come into the flesh, fastest at 37 C, not at all below -10 C or above 45 C | `a.kg.gut_germs` | none |
@@ -1179,8 +1179,16 @@ must find its fuel at `a`. "Event" acts once, all others run.
 | `heat.chars` | what is `burnable` in the skin that burns turns to `char` and burnable gases, which go to `b`; `b` pays the heat | `a.alight` `a.inner_k` `a.kg.dry_wood` or another kind that burns, `a.kg0` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.wind` `l.touch` `l.view` | `flame` |
 | `layer.dries` | the water of the layer that burns goes to `b` as steam | `a.alight` `a.inner_k` `a.kg.water` `a.kg0` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.wind` `l.touch` `l.view` | `layer` |
 | `char.glows` | above 700 K char burns with the oxygen that reaches the skin; its heat is set free at the skin and goes in or out as the ways let it, so a thick piece keeps little of it | `a.cover` `a.inner_k` `a.kg.char` `a.kg0` `a.size` `a.skin` `a.thick` `b.fluid_a` `b.fluid_k` `b.fluid_nu` `b.fluid_swell` `b.wind` `l.touch` `l.view` | `glow` |
-| `methane.flames`, `carbon_monoxide.flames`, `ethylene.flames` | the gas burns in the space, as fast as gas and air mix and as there is oxygen | `a.mixes` and the gas | none |
-| `fire.draws.oxygen`, and the same for `nitrogen`, `carbon_dioxide`, `steam`, `methane`, `carbon_monoxide`, `ethylene` | the gas goes into a fire space and out of it, by the draught of what is hot; a law for each gas, for a law is done as a whole and a gas that runs short would hold the others back | `a.hollow` `a.rise` `a.room_kg` `b.press` `l.touch`, and the gas in `a` and `b` | `flow` |
+| `methane.flames` | `methane` burns in the space, as fast as gas and air mix and as there is oxygen | `a.mixes` | none |
+| `carbon_monoxide.flames` | `carbon_monoxide` burns in the space, as fast as gas and air mix and as there is oxygen | `a.mixes` | none |
+| `ethylene.flames` | `ethylene` burns in the space, as fast as gas and air mix and as there is oxygen | `a.mixes` | none |
+| `fire.draws.oxygen` | `oxygen` goes into a fire space and out of it, by the draught of what is hot. Each gas has a law of its own, for a law is done as a whole and a gas that runs short would hold the others back | `a.hollow` `a.kg.oxygen` `a.rise` `a.room_kg` `b.press` `l.touch` | `flow` |
+| `fire.draws.nitrogen` | the same for `nitrogen` | `a.hollow` `a.kg.nitrogen` `a.rise` `a.room_kg` `b.press` `l.touch` | `flow` |
+| `fire.draws.carbon_dioxide` | the same for `carbon_dioxide` | `a.hollow` `a.kg.carbon_dioxide` `a.rise` `a.room_kg` `b.press` `l.touch` | `flow` |
+| `fire.draws.steam` | the same for `steam` | `a.hollow` `a.kg.steam` `a.rise` `a.room_kg` `b.press` `l.touch` | `flow` |
+| `fire.draws.methane` | the same for `methane` | `a.hollow` `a.kg.methane` `a.rise` `a.room_kg` `b.press` `l.touch` | `flow` |
+| `fire.draws.carbon_monoxide` | the same for `carbon_monoxide` | `a.hollow` `a.kg.carbon_monoxide` `a.rise` `a.room_kg` `b.press` `l.touch` | `flow` |
+| `fire.draws.ethylene` | the same for `ethylene` | `a.hollow` `a.kg.ethylene` `a.rise` `a.room_kg` `b.press` `l.touch` | `flow` |
 | `fire.shines` | rays of a flame to what lies around it | `a.shines_m2` `l.view` | `rays` |
 
 What the shipped carriers send and what is felt of them. `within` is in the unit of what is sent, `least` in that of what is felt; "none" means no limit. All of them are told anew after a change by `step`.

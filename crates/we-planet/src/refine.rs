@@ -462,6 +462,8 @@ impl Planet {
         let mut water: Option<WaterBody> = None;
         let mut lake_id: i32 = -1;
         let mut lake_depth: Option<f64> = None;
+        // Level of the lake that the dry ground here falls to, and how far off it is, 1 = out of its reach.
+        let mut shore: Option<(f64, f64)> = None;
         let mut z;
         if is_sea {
             let depth = (0..3)
@@ -522,6 +524,7 @@ impl Planet {
                 } else {
                     lake_id = -1;
                     z_land = level + 1.0f64.min(-lam) * (z_land - level); // shore rises smoothly
+                    shore = Some((level, 1.0f64.min(-lam)));
                 }
             }
             z = psi * z_land;
@@ -604,7 +607,11 @@ impl Planet {
                     let off = d_km - half_km;
                     let least = rises * off.min(half_way) - back * (off - half_way).max(0.0);
                     if !mixed {
-                        z = z.max(rz + 1000.0 * least);
+                        let stands = rz + 1000.0 * least;
+                        // Where the land falls to a lake, the sides of the valley fall with it.
+                        z = z.max(
+                            shore.map_or(stands, |(level, off)| level + off * (stands - level)),
+                        );
                     }
                 }
             }

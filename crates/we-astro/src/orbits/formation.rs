@@ -330,12 +330,12 @@ impl Air {
         self.mass * math::powf((1.0 - t / self.life).max(0.0), 1.5)
     }
     /// Part of its distance a body of the mass `m` sinks in a year.
-    fn sinks(&self, a: f64, m: f64, t: f64) -> f64 {
+    fn sinks(&self, a: f64, m: f64, left: f64) -> f64 {
         let star = self.star * SUN_EARTHS;
         let q = m / star;
         let h = THICK * math::sqrt(math::sqrt(a * self.warm));
         // Density of the gas times a^2.
-        let there = self.left(t) * a / (math::TAU * (self.outer - self.from));
+        let there = left * a / (math::TAU * (self.outer - self.from));
         let turns = math::TAU * math::sqrt(self.star / (a * a * a));
         let gap = 1.0 + GAP * q * q / (math::powi(h, 5) * self.friction);
         // The gas can take no more turning than it has mass for.
@@ -344,14 +344,16 @@ impl Air {
     }
     /// A body with the solids `solid` starts at `a` after `t` years: where it ends when the gas is gone, and the gas it has.
     /// It sinks and draws gas at once. Where it is warm it draws slowly; once it holds its own mass in gas all goes fast, and
-    /// it takes what `all` gives in that year.
+    /// it takes what `all` gives in that year. None: a body too light to draw any. Most bodies are looked at in the same years:
+    /// `gas` keeps by the step the year and the gas left in it.
     fn carries(
         &self,
         mut a: f64,
         mut t: f64,
         solid: f64,
         edge: f64,
-        all: &dyn Fn(f64) -> f64,
+        all: Option<&dyn Fn(f64) -> f64>,
+        gas: &mut Vec<(f64, f64)>,
     ) -> (f64, f64) {
         let step = self.life / 40.0;
         let draws = |a: f64| {
@@ -359,18 +361,39 @@ impl Air {
             DRAW_YR * math::powf(solid.max(1e-6) / asks, -DRAW_POWER)
         };
         a = a.max(edge);
+        // Most bodies wait at one place for long.
+        let mut there = None;
         let (mut drawn, mut wraps) = (0.0, 0.0);
+        let mut n = 0;
         while t < self.life {
             let v = if a > edge {
-                self.sinks(a, solid + drawn, t)
+                let left = match gas.get(n) {
+                    Some(g) if g.0 == t => g.1,
+                    _ => {
+                        let left = self.left(t);
+                        if n < gas.len() {
+                            gas[n] = (t, left);
+                        } else if n == gas.len() {
+                            gas.push((t, left));
+                        }
+                        left
+                    }
+                };
+                self.sinks(a, solid + drawn, left)
             } else {
                 0.0
             };
+            n += 1;
             let dt = step.min(0.1 / v.max(1e-300)).min(self.life - t).max(1.0);
             a = (a * math::exp(-v * dt)).max(edge);
             t += dt;
-            if wraps < 1.0 {
-                wraps += dt / draws(a);
+            if let Some(all) = all.filter(|_| wraps < 1.0) {
+                let asks = match there {
+                    Some((x, asks)) if x == a => asks,
+                    _ => draws(a),
+                };
+                there = Some((a, asks));
+                wraps += dt / asks;
                 if wraps >= 1.0 {
                     drawn = all(t);
                 }
@@ -465,6 +488,45 @@ fn anywhere(r: &mut SeqRng) -> v3::V3 {
 /// Hill radius of masses in Earth masses at `a`, AU.
 fn hill(a: f64, m: f64, star: f64) -> f64 {
     a * math::cbrt(m / (3.0 * star * SUN_EARTHS))
+}
+
+/// The Hill radii between neighbours. A hit changes a few of them, so the others are taken from the round before.
+#[derive(Default)]
+struct Hills {
+    /// Distance and mass of the inner and of the outer one, and the radius: of this round and of the one before.
+    now: Vec<((f64, f64), (f64, f64), f64)>,
+    before: Vec<((f64, f64), (f64, f64), f64)>,
+    /// Where the round before is read.
+    at: usize,
+}
+
+impl Hills {
+    fn anew(&mut self) {
+        std::mem::swap(&mut self.now, &mut self.before);
+        self.now.clear();
+        self.at = 0;
+    }
+    /// Between the neighbours `x` and `y`, asked from the star outwards.
+    fn of(&mut self, x: (f64, f64), y: (f64, f64), star: f64) -> f64 {
+        while self.before.get(self.at).is_some_and(|b| b.0 .0 < x.0) {
+            self.at += 1;
+        }
+        let h = match self.before.get(self.at) {
+            Some(b) if b.0 == x && b.1 == y => b.2,
+            _ => hill(0.5 * (x.0 + y.0), x.1 + y.1, star),
+        };
+        self.now.push((x, y, h));
+        h
+    }
+}
+
+/// The greatest speed of escape of the bodies, m/s. It grows as the mass^0.365, so only those as heavy as the heaviest
+/// but for a hair can have it.
+fn most_escape(bodies: &[Body]) -> f64 {
+    let heaviest = bodies.iter().map(Body::mass).fold(0.0, f64::max);
+    (bodies.iter().filter(|b| b.mass() >= 0.999 * heaviest))
+        .map(Body::escape_ms)
+        .fold(0.0, f64::max)
 }
 
 fn orbit_ms(a: f64, star: f64) -> f64 {
@@ -738,7 +800,7 @@ pub fn form(
         pebble_ice -= take * pebble_ice;
         let core = rock + ice;
         let all = |t: f64| GAS_TAKEN * gas * math::powf((1.0 - t / gas_yr).max(0.0), 1.5);
-        let (sunk, drawn) = air.carries(a, done, core, edge, &all);
+        let (sunk, drawn) = air.carries(a, done, core, edge, Some(&all), &mut Vec::new());
         let drawn = drawn.min(0.5 * gas);
         gas -= drawn;
         if core + drawn >= LEAST {
@@ -852,10 +914,11 @@ pub fn form(
     }
     account.gone += dry - fed;
     // The embryos sink too, light ones slowly.
+    let mut left = Vec::new();
     let mut places: Vec<(f64, f64)> = (bodies.iter())
         .map(|b| {
             let m = b.mass();
-            (air.carries(b.a, EMBRYO_YR, m, edge, &|_| 0.0).0, m)
+            (air.carries(b.a, EMBRYO_YR, m, edge, None, &mut left).0, m)
         })
         .collect();
     let falls = queue(&mut places, star, edge);
@@ -887,8 +950,9 @@ pub fn form(
     cores.sort_by(|x, y| x.a.total_cmp(&y.a));
     let apart = (APART.0 + APART.1 * r.normal().clamp(-2.0, 2.0)) * calm;
     let crosses = CROSSES * calm;
+    let mut hills = Hills::default();
     loop {
-        let shake = SHAKEN * bodies.iter().map(Body::escape_ms).fold(0.0, f64::max);
+        let shake = SHAKEN * most_escape(&bodies);
         // Distance, eccentricity, mass, is it a core, and its number there: all in order.
         let mut all: Vec<(f64, f64, f64, bool, usize)> = (bodies.iter().enumerate())
             .map(|(i, b)| {
@@ -904,17 +968,21 @@ pub fn form(
         );
         all.sort_by(|x, y| x.0.total_cmp(&y.0));
         // A heavy one on a long orbit draws out those of the others in time.
+        let heavy: Vec<(f64, f64, f64)> = (all.iter().filter(|y| y.3))
+            .map(|y| (y.0, y.1, y.2))
+            .collect();
         let drawn = |x: &(f64, f64, f64, bool, usize)| {
-            (all.iter().filter(|y| y.3 && y.0 != x.0))
+            (heavy.iter().filter(|y| y.0 != x.0))
                 .map(|y| DRAWS_OUT * x.0.min(y.0) / x.0.max(y.0) * y.1 * y.2 / (x.2 + y.2))
                 .fold(0.0, f64::max)
         };
         let swings: Vec<f64> = all.iter().map(|x| x.1 + drawn(x)).collect();
         let mut worst: Option<(usize, f64)> = None;
+        hills.anew();
         for i in 1..all.len() {
             let (x, y) = (all[i - 1], all[i]);
             let gap = (y.0 * (1.0 - swings[i]) - x.0 * (1.0 + swings[i - 1]))
-                / hill(0.5 * (x.0 + y.0), x.2 + y.2, star);
+                / hills.of((x.0, x.2), (y.0, y.2), star);
             let need = if x.3 || y.3 { crosses } else { apart };
             if gap < need && worst.is_none_or(|w| gap / need < w.1) {
                 worst = Some((i, gap / need));

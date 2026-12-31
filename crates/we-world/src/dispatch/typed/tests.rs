@@ -3,11 +3,12 @@
 use super::*;
 use crate::config::EngineConfig;
 use crate::control::{ControlMode, HKey};
-use crate::dispatch::tests::native_model;
+use crate::dispatch::tests::{grow_germs, native_model, tell_laws};
 use std::sync::Arc;
 use we_acts_material::{body_care, judge_typed, trades};
 use we_acts_social::paf;
 use we_contracts::control::{EntityRef, Frame, Handle};
+use we_contracts::effect::Effect;
 use we_contracts::genesis::GenesisSpec;
 use we_contracts::items::ItemAt;
 use we_contracts::keys::{ControllerId, SpecKey, SpeciesId, StateKey};
@@ -18,7 +19,8 @@ use we_core::record::MemStore;
 fn world(seed: u64, cfg: EngineConfig) -> (Engine<MemStore>, PersonId) {
     let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
     spec.persons = 3;
-    let e = Engine::genesis(WorldSeed(seed), &spec, cfg, MemStore::new()).unwrap();
+    let mut e = Engine::genesis(WorldSeed(seed), &spec, cfg, MemStore::new()).unwrap();
+    tell_laws(&mut e);
     let who = e.info().head.unwrap();
     (e, who)
 }
@@ -29,7 +31,7 @@ fn in_hand(e: &mut Engine<MemStore>, who: PersonId, kind: ItemKind, spec: &str, 
         slot: PersonSlot::Hand,
         holder: me,
     };
-    e.st.items.create(
+    let id = e.st.items.create(
         &mut e.st.ids,
         kind,
         SpecKey::new(spec).unwrap(),
@@ -37,7 +39,9 @@ fn in_hand(e: &mut Engine<MemStore>, who: PersonId, kind: ItemKind, spec: &str, 
         ItemSize::Small,
         at,
         Some(me),
-    )
+    );
+    crate::dispatch::tests::with_matter(e, id);
+    id
 }
 
 fn state_change(item: ItemId, key: &str) -> Effect {
@@ -48,123 +52,118 @@ fn state_change(item: ItemId, key: &str) -> Effect {
     }
 }
 
-fn food_now(e: &Engine<MemStore>, item: ItemId) -> FoodState {
+fn food_now(e: &Engine<MemStore>, item: ItemId) -> Foodstuff {
     e.food_of(e.st.items.get(item).unwrap())
         .expect("a food of the table")
 }
 
-/// Food cooked on the core path ("heat cookable" leaves the open state `cooked`) is cooked for
-/// the food engine too, with a stored food state or without one: no raw-meat risk. It stays so
-/// when the next act replaces the open state key.
+/// Only heat cooks (DECISIONS.md 120): meat that boiled until its core was done is cooked and its germs are dead, meat that was
+/// in the water for a moment is raw still, and what an act says of a thing changes none of its matter.
 #[test]
-fn food_cooked_on_the_core_path_is_not_raw_for_the_food_engine() {
-    for next in ["cut", "cool", "coated"] {
-        let (mut e, who) = world(71, EngineConfig::bare());
-        let item = in_hand(&mut e, who, ItemKind::Food, "meat", 0.5);
-        let left = |e: &mut Engine<MemStore>, key: &str| {
-            let now = e.st.now;
-            e.apply_act_contract(&[state_change(item, key)], now, "t.contract");
-            assert_eq!(
-                e.st.entity_states
-                    .get(&TargetRef::Item(item))
-                    .map(|k| k.as_str()),
-                Some(key)
-            );
+fn only_heat_that_goes_through_cooks_food() {
+    use we_acts_material::common::MatterOp;
+    let (mut e, who) = world(71, EngineConfig::bare());
+    let raw_key = |s: &Foodstuff| s.keys().iter().any(|k| k == "raw");
+    let core_c = food::data().foods["meat"].cook.as_ref().unwrap().core_c;
+    let by = ActorId::Person(who);
+    let meat = |e: &mut Engine<MemStore>| in_hand(e, who, ItemKind::Food, "meat", 0.5);
+    let boil = |e: &mut Engine<MemStore>, item: ItemId, seconds: f64| {
+        let op = MatterOp::Heat {
+            medium: "boil".into(),
+            seconds,
+            done_k: Some(core_c + ZERO_C_K),
+            into: None,
+            marks: vec!["boiled".into()],
         };
+        let now = e.st.now;
+        e.matter_op(item, &op, by, now).unwrap();
+        food_now(e, item)
+    };
 
-        let raw = food_now(&e, item);
-        assert!(
-            raw.has(FoodLabel::Raw) && food::food_risk_permille(&raw, 1.0) > 0,
-            "{raw:?}"
-        );
-        left(&mut e, next);
-        assert_eq!(food_now(&e, item), raw, "{next} does not cook it");
-
-        left(&mut e, COOKED);
-        let done = food_now(&e, item);
-        assert!(
-            done.has(FoodLabel::Cooked) && !done.has(FoodLabel::Raw) && done.cook >= 1.0,
-            "{done:?}"
-        );
-        assert_eq!(
-            (done.food.as_str(), food::food_risk_permille(&done, 1.0)),
-            ("meat", 0)
-        );
-        left(&mut e, next);
-        assert_eq!(food_now(&e, item), done, "cooked, then {next}");
-
-        // A state the food engine stored before the heating keeps the rest of what it says.
-        let mut sliced = food::new_state("meat", &[FoodLabel::Sliced, FoodLabel::Under], 0.2);
-        sliced.cook = 0.6;
-        e.acts_ext.food.insert(item, sliced);
-        left(&mut e, COOKED);
-        let done = food_now(&e, item);
-        let labels: std::collections::BTreeSet<FoodLabel> =
-            [FoodLabel::Sliced, FoodLabel::Cooked].into_iter().collect();
-        assert_eq!((done.labels, done.spoil, done.cook), (labels, 0.2, 1.0));
-    }
-}
-
-/// Cooked food that a later act or scene spoils is spoiled for the food engine too, and still
-/// cooked. The kept state must not hide what the item record says.
-#[test]
-fn cooked_food_spoiled_later_is_spoiled_for_the_food_engine() {
-    let (mut e, who) = world(74, EngineConfig::bare());
-    let item = in_hand(&mut e, who, ItemKind::Food, "meat", 0.5);
+    let said = meat(&mut e);
+    let raw = food_now(&e, said);
+    assert!(raw_key(&raw), "{raw:?}");
     let now = e.st.now;
-    e.apply_act_contract(&[state_change(item, COOKED)], now, "t.contract");
-    let cooked = food_now(&e, item);
-    assert_eq!(
-        (
-            food::food_level(&cooked),
-            food::food_risk_permille(&cooked, 1.0)
-        ),
-        (food::SpoilLevel::Fresh, 0)
+    for word in ["cooked", "cut", "coated"] {
+        e.apply_act_contract(&[state_change(said, word)], now, "t.contract");
+        assert_eq!(
+            e.st.entity_states
+                .get(&TargetRef::Item(said))
+                .map(|k| k.as_str()),
+            Some(word)
+        );
+        assert_eq!(food_now(&e, said), raw, "{word} is a word");
+    }
+
+    let dipped = meat(&mut e);
+    let under = boil(&mut e, dipped, 5.0);
+    assert!(
+        under.has("under") && !under.has("cooked") && raw_key(&under),
+        "{under:?}"
     );
 
-    let spoil = Effect::ItemState {
+    let boiled = meat(&mut e);
+    let done = boil(&mut e, boiled, 7200.0);
+    assert!(
+        done.has("cooked") && done.has("boiled") && !done.has("under") && !raw_key(&done),
+        "{done:?}"
+    );
+    assert!(done.lump.kelvin.unwrap() >= core_c + ZERO_C_K, "{done:?}");
+    assert!(
+        done.lump.germs_per_kg() < 1e-3 * raw.lump.germs_per_kg(),
+        "{done:?}"
+    );
+}
+
+/// How far a food is gone is read from the germs in it: cooked meat in which they grew is spoiled, still cooked, and makes ill.
+/// A broken thing is no spoiled one.
+#[test]
+fn cooked_food_spoils_by_its_germs_and_not_by_its_record() {
+    use we_contracts::lump::Rot;
+    let (mut e, who) = world(74, EngineConfig::bare());
+    let item = in_hand(&mut e, who, ItemKind::Food, "meat", 0.5);
+    let cook = |e: &mut Engine<MemStore>| {
+        let it = e.st.items.get_mut(item).unwrap();
+        let mut lump = it.lump.clone().unwrap();
+        lump.marks.insert("cooked".into());
+        lump.stuff.remove("germs");
+        it.set_lump(lump);
+    };
+    cook(&mut e);
+    let cooked = food_now(&e, item);
+    assert_eq!(
+        (cooked.lump.rot(), food::food_risk_permille(&cooked, 1.0)),
+        (Rot::Fresh, 0)
+    );
+
+    let now = e.st.now;
+    let broken = Effect::ItemState {
         item,
         from: None,
         to: ItemState::Broken,
     };
-    e.apply_act_contract(&[spoil], now, "t.contract");
+    e.apply_act_contract(&[broken], now, "t.contract");
+    assert_eq!(food_now(&e, item), cooked);
+
+    grow_germs(&mut e, item, 1e-4);
     let bad = food_now(&e, item);
     assert!(
-        food::food_level(&bad) >= food::SpoilLevel::Spoiled,
+        bad.lump.rot() >= Rot::Spoiled && bad.has("cooked"),
         "{bad:?}"
     );
     assert!(food::food_risk_permille(&bad, 1.0) > 0, "{bad:?}");
-    assert_eq!(
-        FoodState {
-            spoil: cooked.spoil,
-            ..bad
-        },
-        cooked,
-        "only the spoilage changed"
-    );
-
-    // Food that has gone further than the record can say keeps its own spoilage.
-    let rotten = food::new_state("meat", &[], spoiled_from() + 1.0);
-    e.acts_ext.food.insert(item, rotten.clone());
-    assert_eq!(food_now(&e, item), rotten);
 }
 
-/// Food used up on the core path takes its food state with it; the state of other food stays.
+/// What a contract makes of a food is the matter of that food, to the grain; other food stays as it is.
 #[test]
-fn food_used_up_by_a_contract_leaves_no_food_state() {
+fn food_used_up_by_a_contract_goes_over_into_what_it_makes() {
     use we_contracts::effect::ThingSpec;
     let (mut e, who) = world(75, EngineConfig::bare());
     let by = ActorId::Person(who);
     let used = in_hand(&mut e, who, ItemKind::Food, "meat", 0.5);
     let other = in_hand(&mut e, who, ItemKind::Food, "fish", 0.5);
+    let (meat, fish) = (food_now(&e, used), food_now(&e, other));
     let now = e.st.now;
-    e.apply_act_contract(
-        &[state_change(used, COOKED), state_change(other, COOKED)],
-        now,
-        "t.contract",
-    );
-    assert!(e.acts_ext.food.contains_key(&used) && e.acts_ext.food.contains_key(&other));
-
     let spec = ThingSpec {
         spec: SpecKey::new("mixture").unwrap(),
         kind: ItemKind::Food,
@@ -174,42 +173,16 @@ fn food_used_up_by_a_contract_leaves_no_food_state() {
     };
     let at = e.st.whereabouts.bound_for(by).unwrap();
     e.apply_act_contract(
-        &[
-            state_change(used, COOKED),
-            Effect::ItemMade { spec, by, at },
-        ],
+        &[state_change(used, "cut"), Effect::ItemMade { spec, by, at }],
         now,
         "t.contract",
     );
     assert!(e.st.items.get(used).is_none(), "used up: {:?}", e.st.gaps);
-    assert_eq!(e.acts_ext.food.keys().copied().collect::<Vec<_>>(), [other]);
-}
-
-/// A `heat` step is cooking only in a class that cooks, and a staged food act leaves the word to
-/// the food engine. The other effects of the contract stay.
-#[test]
-fn only_an_unstaged_cooking_act_leaves_food_cooked() {
-    let item = ItemId(1);
-    let contract = [state_change(item, "coated"), state_change(item, COOKED)];
-    for (cls, staged, cooked) in [
-        ("cook", false, true),
-        ("heat", false, true),
-        ("food.boil", false, true),
-        ("food.roast", false, true),
-        ("food.boil", true, false),
-        ("food.roast", true, false),
-        ("food.thaw", false, false),
-        ("food.thaw", true, false),
-        ("food.melt", false, false),
-    ] {
-        let got = food_contract(&ClassId::new(cls).unwrap(), staged, &contract);
-        let want = if cooked {
-            &contract[..]
-        } else {
-            &contract[..1]
-        };
-        assert_eq!(got, want, "{cls}, staged {staged}");
-    }
+    assert_eq!(e.st.entity_states.get(&TargetRef::Item(used)), None);
+    let made = e.st.items.iter().find(|it| it.spec.as_str() == "mixture");
+    let made = made.unwrap().lump.as_ref().unwrap();
+    assert_eq!(made.stuff, meat.lump.stuff);
+    assert_eq!(food_now(&e, other), fish);
 }
 
 /// A person of a small world with nothing on him, and his controller.
@@ -527,7 +500,7 @@ fn land_acts_are_judged_by_the_grip_of_the_species() {
     let acts = Arc::clone(&e.acts);
     let mut facts = e.act_facts(who, &acts.catalog);
     assert_eq!(facts.species, we_acts::human_caps());
-    for (grip, want) in [(1.0, Ok(())), (0.4, Err("species_cannot".to_string()))] {
+    for (grip, want) in [(1.0, Ok(())), (0.4, Err("weak_grip".to_string()))] {
         facts.species.grip = grip;
         let Typed::Land {
             frame, facts: seen, ..
@@ -591,7 +564,7 @@ fn a_named_broken_spade_does_not_plow() {
         e.st.gaps
     );
 
-    // In reach but not in the hand it is known as broken too.
+    // What he carries is at his hand, and it is known as broken there too.
     to_bag(&mut e, who, spade);
     let (_, facts) = land_facts(&mut e, who, &act("land.plow", &[])).unwrap();
     let broken = |items: &[land::LaItem]| {
@@ -600,8 +573,14 @@ fn a_named_broken_spade_does_not_plow() {
             .map(|i| (i.id.clone(), i.broken))
             .collect::<Vec<_>>()
     };
-    assert_eq!(broken(&facts.near), [(TargetRef::Item(spade), true)]);
-    assert_eq!(broken(&facts.held), [(TargetRef::Item(stick), false)]);
+    assert_eq!(broken(&facts.near), []);
+    assert_eq!(
+        broken(&facts.held),
+        [
+            (TargetRef::Item(spade), true),
+            (TargetRef::Item(stick), false)
+        ]
+    );
 }
 
 /// s11 8.4 for the land family: the hand that holds a thing of the act is usable, the hand that
@@ -1137,21 +1116,18 @@ fn thawed_meat_is_still_raw() {
         "staged: {:?}",
         e.st.gaps
     );
+    // The warmth of the fire lands at the end of its time.
+    while let Some(due) = e.acts_ext.router.next_due() {
+        e.st.now = crate::dispatch::residue::due_instant(due);
+        e.residue_due();
+    }
     let state = food_now(&e, meat);
     assert!(
-        state.has(FoodLabel::Raw) && !state.has(FoodLabel::Cooked),
+        state.keys().iter().any(|k| k == "raw") && !state.has("cooked"),
         "{state:?}"
     );
-    assert_eq!(
-        food::food_risk_permille(&state, 1.0),
-        food::food_risk_permille(&raw, 1.0)
-    );
-    assert_ne!(
-        e.st.entity_states
-            .get(&TargetRef::Item(meat))
-            .map(|k| k.as_str()),
-        Some(COOKED)
-    );
+    assert!(food::food_risk_permille(&state, 1.0) >= food::food_risk_permille(&raw, 1.0));
+    assert!(food::food_risk_permille(&raw, 1.0) > 0);
 }
 
 /// Acts have the light the observation and the scene have: the daylight factor of the light
@@ -1193,6 +1169,7 @@ fn acts_have_the_light_of_their_place() {
         .find(|p| p.id == open)
         .unwrap()
         .sky_light = Some(0.002);
+    e.graphs_changed();
     let (lux, ok) = seen(&mut e, home);
     assert!(
         (lux - 3_000.0 * DF_INNER).abs() < 1e-9 && !ok,

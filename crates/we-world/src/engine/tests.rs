@@ -438,7 +438,7 @@ fn a_long_skip_ticks_the_land_store_like_the_same_days_in_steps() {
         stepped.advance(Span::std_days(20)).unwrap();
     }
     for days in [40, 41] {
-        let (a, b) = (land(&skipped), land(&stepped));
+        let (a, b) = (untrodden(land(&skipped)), untrodden(land(&stepped)));
         assert_eq!(b.last_day, Some(start + days));
         assert_ne!(b.plots[&field], sown, "the field changed over the days");
         assert_eq!(a, b, "{days} days after the sowing");
@@ -446,6 +446,16 @@ fn a_long_skip_ticks_the_land_store_like_the_same_days_in_steps() {
             e.advance(Span::std_days(1)).unwrap();
         }
     }
+}
+
+/// The plots of a store that nobody carries anything to. In a skip people live by their day, in steps by their acts, and
+/// what they leave on the ground they live on goes by that.
+fn untrodden(mut store: we_acts_material::land::LandStore) -> we_acts_material::land::LandStore {
+    use we_acts_material::land::ground::End;
+    store
+        .plots
+        .retain(|_, p| !p.ground.book.contains_key(&End::Brought));
+    store
 }
 
 /// The land store of a world.
@@ -549,7 +559,7 @@ fn struck_fields_are_the_same_in_a_skip_and_in_steps() {
         stepped.advance(Span::std_days(20)).expect("advance");
     }
     for days in [40, 41] {
-        let (a, b) = (land_of(&skipped), land_of(&stepped));
+        let (a, b) = (untrodden(land_of(&skipped)), untrodden(land_of(&stepped)));
         assert_eq!(a, b, "after {days} days");
         assert_eq!(a.plots[&field].crop, None, "{days} days: the field burnt");
         let wet = &a.plots[&market];
@@ -1121,6 +1131,7 @@ fn penniless_brothers(seed: u64) -> (Engine<MemStore>, Vec<PersonId>) {
     let head = *people.first().expect("residents");
     for pid in &people {
         let p = e.st.people.get_mut(*pid).expect("resident");
+        // No money, and nothing in the larder either: the default purse has neither.
         p.econ = we_mind::Econ::default();
         p.core.relation = Some(Relation::Brother);
         p.core.head = Some(head);
@@ -1151,7 +1162,8 @@ fn penniless_brothers(seed: u64) -> (Engine<MemStore>, Vec<PersonId>) {
 /// holds too when `ext.home` names a later home than the one of the old graph (two losses).
 #[test]
 fn a_rebuild_gives_a_new_home_without_a_movement() {
-    for twice in [false, true] {
+    use we_contracts::items::ItemAt;
+    for (twice, empty) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut e = bare(74, 6);
         let (site, head) = (e.info.home_site, e.info.head.expect("head"));
         let old = e.graphs[&site].home_of[&head];
@@ -1189,20 +1201,37 @@ fn a_rebuild_gives_a_new_home_without_a_movement() {
                 }
             }
         }
+        // The house stands as long as things lie in it (`places::site_graph`).
+        let in_house = |e: &Engine<MemStore>| -> Vec<we_core::id::ItemId> {
+            let of_house =
+                |at: &ItemAt| matches!(at, ItemAt::Place { holder, .. } if *holder == old);
+            let its = e.st.items.iter().filter(|it| of_house(&it.at));
+            its.map(|it| it.id).collect()
+        };
+        assert!(!in_house(&e).is_empty(), "the set-up");
+        if empty {
+            for id in in_house(&e) {
+                e.st.remove_item(id).expect("a thing of the house");
+            }
+        }
         e.st.now = before.saturating_add(Span::minutes(300));
         e.refresh_places();
 
         let new = e.graphs[&site].home_of[&head];
-        assert!(
-            new != old && e.graphs[&site].place(old).is_none(),
-            "twice {twice}: the old home is gone"
+        assert!(new != old, "twice {twice}: another home");
+        assert_eq!(
+            e.graphs[&site].place(old).is_some(),
+            !empty,
+            "twice {twice}: an empty old home is gone"
         );
+        // Who was in a house that still stands is in it; the trail of one that is gone names the new home.
+        let here = if empty { new } else { old };
         let trail = &e.st.whereabouts;
-        assert_eq!(trail.bound_for(who), Some(new), "twice {twice}");
+        assert_eq!(trail.bound_for(who), Some(here), "twice {twice}");
         let then = before.saturating_add(Span::minutes(100));
         assert_eq!(
             trail.spot_at(who, then),
-            Some(we_space::whereabouts::Spot::At(new)),
+            Some(we_space::whereabouts::Spot::At(here)),
             "twice {twice}"
         );
         assert_eq!(

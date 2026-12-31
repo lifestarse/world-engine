@@ -905,6 +905,10 @@ impl FightPorts for KernelPorts {
                 let Ok(r) = self.judge.check(&h, SkillId::SURGERY, &s, &k, &cctx) else {
                     return Known::Gap(Gap::new("fight.aid.check"));
                 };
+                // Whose hands or head cannot do it puts nothing on the wound, as in `we_body` `apply_bandage`.
+                if r.degree() == Degree::Impossible {
+                    return refused("aid.helper_cannot_act");
+                }
                 w.bleed_ml_min *= cb::bandage_bleed_factor(w.severity, r.degree());
                 w.treated = w.treated.max(Treatment::Dressing);
                 degree = Some(r.degree());

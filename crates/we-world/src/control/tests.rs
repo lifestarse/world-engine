@@ -216,7 +216,7 @@ fn who_sleeps_from_exhaustion_is_not_asked_and_does_not_walk() {
     let p = e.st.people.get_mut(head).expect("the head");
     // He acted just now, so no off-screen night is given.
     p.ext.onscreen = Some(from);
-    // Eight 24ths of a day, as the body gives a sleep from exhaustion (s06 3.21).
+    // The body gives a sleep from exhaustion the length his age needs.
     p.body
         .as_mut()
         .expect("a body")
@@ -246,11 +246,12 @@ fn who_sleeps_from_exhaustion_is_not_asked_and_does_not_walk() {
     e.run_until_decision(Span::std_days(2)).expect("run");
     assert_eq!(e.waiting(), vec![c]);
     assert!(!body(&e, head).asleep());
-    let third = i64::from(e.st.clock_of(head).local(from).day_minutes) / 3;
+    let day_min = f64::from(e.st.clock_of(head).local(from).day_minutes);
+    let need = we_body::sleep::sleep_need_min(body(&e, head).profile.age, day_min).floor() as i64;
     let slept = e.now().minute().0 - from.minute().0;
     assert!(
-        (third..=third + 1).contains(&slept),
-        "asked after {slept} minutes, not {third}"
+        (need..=need + 1).contains(&slept),
+        "asked after {slept} minutes, not {need}"
     );
     let (fp, at) = (e.fingerprint().expect("fingerprint"), e.now());
     let again = Engine::open(e.into_store(), None).expect("the save opens");
@@ -675,12 +676,12 @@ fn a_quiet_moment_does_not_repeat_the_last_result() {
     open_alone(&mut e, head);
     e.run_until_decision(Span::ZERO).expect("run");
     let obs = e.observe(c).expect("observation");
-    let palm = obs
+    let draw = obs
         .menu
         .iter()
-        .find(|m| m.verb.as_str() == "show_palm")
-        .expect("a link action");
-    e.submit(c, Intent::pick(palm.id)).expect("submit");
+        .find(|m| m.verb.as_str() == "draw")
+        .expect("something of his to take in the hand");
+    e.submit(c, Intent::pick(draw.id)).expect("submit");
     e.run_until_decision(Span::minutes(1)).expect("run");
     assert_eq!(e.waiting(), vec![c]);
     assert_eq!(
@@ -809,31 +810,23 @@ fn people_of_a_native_species_have_the_life_stages_of_their_own_timing() {
         ..EngineConfig::default()
     };
     // The seed is pinned: a search builds a world per seed and took most of an hour.
-    let seed = WorldSeed(44);
-    let d = crate::genesis::derive(seed, &spec, &cfg).unwrap();
-    let id = d.species.unwrap();
-    let timing = timing_of(
-        d.model
-            .as_ref()
-            .unwrap()
-            .biosphere
-            .as_ref()
-            .unwrap()
-            .species(id)
-            .unwrap(),
-    );
+    let seed = WorldSeed(74);
+    let e = Engine::genesis(seed, &spec, cfg, MemStore::new()).unwrap();
+    let head = e.st.people.get(e.info().head.unwrap()).unwrap();
+    let id = head.core.species.unwrap();
+    let model = e.or.model.clone().unwrap();
+    let bio = model.biosphere.as_ref().unwrap();
+    let timing = timing_of(bio.species(id).unwrap());
     let at_40 = LIFE_STAGES[timing.stage_index(40.0).min(3)];
     assert_ne!(
         at_40, "adult",
         "the lead species of {seed:?} is adult at 40: pin a seed where it is not"
     );
-    let e = Engine::genesis(seed, &spec, cfg, MemStore::new()).unwrap();
     let kind = we_sim::life::kind_or_human(&e.or, Some(id));
     assert_eq!(life_stage(&kind, 40.0), at_40);
     let people = e.candidates(&BodyFilter::default());
     assert!(!people.is_empty());
     let mut moved = 0;
-    let bio = d.model.as_ref().unwrap().biosphere.as_ref().unwrap();
     for x in &people {
         // A household of the roster is of one of the species counted in its settlement, that of genesis of the lead one.
         let natural = &e.st.people.get(x.person).unwrap().core.natural;
@@ -921,12 +914,12 @@ fn awake(e: &mut Engine<MemStore>, who: PersonId) {
     b.needs.sleep = we_body::needs::SleepAnchor::awake(now, 0.1);
 }
 
-/// Puts `here` at `place`, awake, and everybody else to the market.
+/// Puts `here` at `place`, awake, and everybody else to the field, where no talk of the houses is heard.
 fn only_at(e: &mut Engine<MemStore>, place: PlaceId, here: &[PersonId]) {
     let all: Vec<PersonId> = e.st.people.iter().map(|(p, _)| p).collect();
-    let market = home_graph(e, here[0]).keys["market"];
+    let field = home_graph(e, here[0]).keys["field"];
     for p in all {
-        let to = if here.contains(&p) { place } else { market };
+        let to = if here.contains(&p) { place } else { field };
         assert!(crate::engine::put(&mut e.st, ActorId::Person(p), to));
     }
     for p in here {
@@ -978,16 +971,18 @@ fn only_a_standing_autopilot_opens_the_long_skip() {
     ];
     for (how, before, skips) in cases {
         let (mut e, head) = world();
+        // Two days are a long skip already: only the gate is asked here.
+        e.cfg.skip_threshold_days = 1;
         // Nobody dies of age in these days.
         e.st.people.get_mut(head).expect("the head").core.dies = Instant::MAX;
         e.save_point().expect("a save point");
         let c = e.attach(head, ControlMode::External).expect("attach");
         let from = e.now();
         before(&mut e, c);
-        let r = e.advance(Span::std_days(40)).expect("advance");
+        let r = e.advance(Span::std_days(2)).expect("advance");
         assert_eq!(long_skips(&e), skips, "{how}");
         if e.st.people.get(head).expect("the head").core.alive {
-            assert_eq!(e.now().since(from).as_minutes_floor(), 40 * 1440, "{how}");
+            assert_eq!(e.now().since(from).as_minutes_floor(), 2 * 1440, "{how}");
             assert_eq!(r.deferred > 0, skips == 0, "{how}");
         }
         same_from_the_record(e, how);
@@ -1630,7 +1625,18 @@ fn who_is_asked_answers_and_the_wait_is_short() {
 fn a_whisper_stays_private() {
     use we_contracts::scales::SpeechAct;
     let (mut e, head) = world();
-    let (wife, neighbour) = (others(&e, head)[0], others(&e, head)[1]);
+    // She has the best ears: who hears worse does not make out a whisper in the open.
+    let mut rest = others(&e, head);
+    let at = e.st.now;
+    rest.sort_by(|a, b| {
+        let loss = |p: PersonId| {
+            we_sim::senses::person_senses(&e.st, &e.or, p, at, true)
+                .and_then(|s| s.hearing_loss_db)
+                .expect("ears")
+        };
+        loss(*a).total_cmp(&loss(*b))
+    });
+    let (wife, neighbour) = (rest[0], rest[1]);
     let street = home_graph(&e, head).street;
     only_at(&mut e, street, &[head, wife, neighbour]);
     let n = e.attach(neighbour, ControlMode::External).expect("attach");
@@ -2215,16 +2221,24 @@ fn words_to_nobody_wait_for_the_end_of_his_wait() {
     assert_eq!((row.ago_min, row.to_me), (ago, false));
 }
 
-/// A shout goes through the wall of a house into the street, a talk does not, whether he bleeds or not.
+/// A shout is understood in the street through the shut door of a house, a talk is not, whether he bleeds or not.
 #[test]
 fn a_shout_is_heard_in_the_street() {
-    use we_contracts::scales::SpeechAct;
+    use we_contracts::scales::{HearLevel, SpeechAct};
     let (mut e, head) = world();
     let other = others(&e, head)[0];
     let g = home_graph(&e, head);
     let (home, street) = (g.home_of[&head], g.street);
+    let door = g
+        .graph
+        .links
+        .iter()
+        .filter(|l| l.other(street) == Some(home));
+    let door = door.filter_map(|l| l.door_id).next().expect("a door");
     only_at(&mut e, home, &[head]);
     crate::engine::put(&mut e.st, ActorId::Person(other), street);
+    e.st.marks
+        .set_door(door, we_contracts::scales::DoorState::Closed);
     let c = e.attach(other, ControlMode::External).expect("attach");
     let text = SpeechText("come out".into());
     let mut heard = |volume| {
@@ -2235,7 +2249,8 @@ fn a_shout_is_heard_in_the_street() {
             .heard
             .clear();
         e.say_daily(head, &text, volume, SpeechAct::Statement, None, None);
-        !e.sessions[&c].inbox.heard.is_empty()
+        let heard = &e.sessions[&c].inbox.heard;
+        heard.iter().any(|h| h.item.level == HearLevel::Words)
     };
     assert!(!heard(Volume::Normal));
     assert!(heard(Volume::Shout));
@@ -2283,11 +2298,17 @@ fn a_burning_house_lights_the_street() {
             .find(|p| !g.indoors(*p));
         (house, open.expect("a house at an open place"))
     };
-    for l in &mut e.graphs.get_mut(&site).expect("the graph").graph.links {
+    let g = &mut e.graphs.get_mut(&site).expect("the graph").graph;
+    for l in &mut g.links {
         if l.other(before) == Some(house) {
             l.length_m = Some(20.0);
         }
     }
+    // A house of 100 m2.
+    for p in g.places.iter_mut().filter(|p| p.id == house) {
+        p.area_m2 = Some(100.0);
+    }
+    e.graphs_changed();
     assert!(crate::engine::put(&mut e.st, ActorId::Person(head), before));
     awake(&mut e, head);
     let light = |e: &Engine<MemStore>| {

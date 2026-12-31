@@ -140,7 +140,7 @@ fn the_shipped_files_are_accepted() {
     let count = |sort: &str| rows.iter().filter(|r| r["sort"] == sort).count();
     assert_eq!(
         (count("formula"), count("group"), count("thing")),
-        (621, 19, 5)
+        (626, 19, 5)
     );
 }
 

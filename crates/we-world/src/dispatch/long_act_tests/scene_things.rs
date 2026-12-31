@@ -513,10 +513,10 @@ pub(super) fn one_who_lost_a_thing_in_a_scene_does_not_bring_it_along() {
     }
 }
 
-/// A long act broken off by the end of its scene can still change a thing another open scene has a
-/// copy of: the mishap of a failed one stands (s11 3.10), and that scene sees it.
+/// A long act goes on after its scene. Broken off then, it can still change a thing another open scene has a copy of: the
+/// mishap of a failed one stands (s11 3.10), and that scene sees it.
 #[test]
-pub(super) fn a_long_act_broken_off_by_the_end_of_its_scene_reaches_the_other_scenes() {
+pub(super) fn a_long_act_broken_off_after_its_scene_reaches_the_other_scenes() {
     use we_contracts::scales::{FrameSource, ItemState};
     let (mut e, _, p, id, knife, away) = knife_scene(1);
     let b = ActorId::Person(p[1]);
@@ -554,6 +554,9 @@ pub(super) fn a_long_act_broken_off_by_the_end_of_its_scene_reaches_the_other_sc
     run.degree = Some(we_core::scale::Degree::Fumble);
     assert_eq!(e.scenes[&id].scene.items[&knife].state, ItemState::Whole);
     e.close_scene(other, "t.end", None).unwrap();
+    assert_eq!(going(&e, p[1]), 1);
+    let at = e.st.now;
+    e.with_open_gear(|e| assert_eq!(e.interrupt_acts_of(b, None, at), 1));
     assert_eq!(going(&e, p[1]), 0);
     assert_eq!(
         e.st.items.get(knife).unwrap().state,

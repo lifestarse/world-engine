@@ -47,6 +47,9 @@ impl<S: EventStore> Engine<S> {
         let cat = &self.acts.catalog;
         let actor = ActorId::Person(person);
         let here = self.act_place(actor, scene);
+        if self.acts.shut.contains(&af.cls) {
+            return Err(RefuseReason::NoOutcome);
+        }
         if is_going(cat, &af.cls) && af.unbound.is_empty() {
             // A walk that names neither a place to go to nor somebody or something to walk up to leads nowhere. A name
             // nobody could resolve keeps its own refusal.
@@ -63,9 +66,6 @@ impl<S: EventStore> Engine<S> {
                 }
                 _ => {}
             }
-        }
-        if self.acts.shut.contains(&af.cls) {
-            return Err(RefuseReason::NoOutcome);
         }
         // Who asks for work where nobody has any to give is told so.
         if row_store::asks_for_work(&af.cls)
@@ -139,15 +139,37 @@ impl<S: EventStore> Engine<S> {
     }
 
     /// What the hands still hold from an act before and this one does not name, as many things as it needs hands for: the
-    /// flint after the fire, the half-eaten bread. They go out of the hand first (`we_sim::gear::out_of_hands`).
+    /// flint after the fire, the half-eaten bread. They go out of the hand first (`we_sim::gear::out_of_hands`). What the
+    /// engine of the act takes out of his hands by itself is not idle: the spade he goes on digging with.
     pub(super) fn idle_hands(
         &self,
         person: PersonId,
-        cat: &ActsCatalog,
+        fams: &Families<'_>,
         plan: &we_acts::Plan,
         af: &ActFrame,
-        facts: &we_acts::Facts,
+        terms: &ActTerms,
+        facts: &ActFacts,
     ) -> Vec<(ItemId, ItemAt)> {
+        let idle = self.not_named(person, plan, af, facts);
+        if idle.is_empty() {
+            return idle;
+        }
+        let mut bound = af.clone();
+        match self.judge_as(person, fams, None, &mut bound, terms, facts.clone()) {
+            Ok(_) => Vec::new(),
+            Err(_) => self.not_named(person, plan, &bound, facts),
+        }
+    }
+
+    /// The things in his hands that the roles do not name, as many as the act needs hands for.
+    fn not_named(
+        &self,
+        person: PersonId,
+        plan: &we_acts::Plan,
+        af: &ActFrame,
+        facts: &ActFacts,
+    ) -> Vec<(ItemId, ItemAt)> {
+        let cat = &self.acts.catalog;
         let named: BTreeSet<ItemId> = af
             .roles
             .values()
@@ -239,8 +261,7 @@ impl<S: EventStore> Engine<S> {
         look: &Look<'_>,
         af: &ActFrame,
     ) -> Result<f64, RefuseReason> {
-        let acts = &*self.acts;
-        let (cat, me) = (&acts.catalog, ActorId::Person(person));
+        let (cat, me) = (&self.acts.catalog, ActorId::Person(person));
         let mut gaps = Gaps::new();
         let mut facts = look.facts.clone();
         let mut af = af.clone();
@@ -250,11 +271,27 @@ impl<S: EventStore> Engine<S> {
         if let Some(plan) = plan.filter(|_| look.scene.is_none()) {
             self.reach_along(cat, me, &plan, &mut facts);
             if takes_hands(cat, &plan) {
-                let idle = self.idle_hands(person, cat, &plan, &af, &facts);
+                let idle = self.idle_hands(person, &look.fams, &plan, &af, &terms, &facts);
                 self.with_hands_free(person, &idle, &mut facts, &mut gaps);
             }
         }
-        let ready = self.judge_ready(person, &af, &terms, &facts, look.scene, &mut gaps)?;
+        self.judge_as(person, &look.fams, look.scene, &mut af, &terms, facts)
+    }
+
+    /// The seconds of an act with the facts as they are, or why it would be refused. What the engine of its family takes
+    /// for it stands in the roles afterwards.
+    fn judge_as(
+        &self,
+        person: PersonId,
+        fams: &Families<'_>,
+        scene: Option<&crate::scene::SceneRun>,
+        af: &mut ActFrame,
+        terms: &ActTerms,
+        mut facts: ActFacts,
+    ) -> Result<f64, RefuseReason> {
+        let acts = &*self.acts;
+        let (cat, me) = (&acts.catalog, ActorId::Person(person));
+        let ready = self.judge_ready(person, af, terms, &facts, scene, &mut Gaps::new())?;
         let stage = match &ready.way {
             ActWay::Verb { verb, target, ware } => {
                 let ask = VerbAsk {
@@ -276,17 +313,17 @@ impl<S: EventStore> Engine<S> {
                 person,
                 family: family.as_ref(),
                 amount: None,
-                step_s: look.scene.map(|r| r.spec.step_seconds()),
-                terms: &terms,
+                step_s: scene.map(|r| r.spec.step_seconds()),
+                terms,
                 stage,
             },
-            &mut af,
+            af,
             &mut facts,
         );
         let out = if stage && staged == residue::Staged::No {
             Err(RefuseReason::NoOutcome)
         } else {
-            we_acts::ActsStore::foresee(cat, &look.fams, &facts, &af)
+            we_acts::ActsStore::foresee(cat, fams, &facts, af)
         };
         for m in &acts.registry.material {
             m.unstage(&af.cls, me);

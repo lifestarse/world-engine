@@ -1353,7 +1353,7 @@ pub(crate) fn meal_of(p: &Person) -> f64 {
 pub(crate) fn needs(st: &WorldState, site: SiteId) -> BTreeMap<PersonId, f64> {
     let day_min = st.sites.get(site).map_or(0, |s| s.day_min());
     let mut out: BTreeMap<PersonId, f64> = BTreeMap::new();
-    for (id, p) in st.people.iter() {
+    for (id, p) in st.people.living() {
         if p.core.alive && p.is_at(site) {
             *out.entry(holder(st, id)).or_default() += table_need(st, id, p, day_min);
         }
@@ -1368,7 +1368,7 @@ pub(crate) fn need_of(st: &WorldState, head: PersonId) -> f64 {
     };
     let day_min = st.sites.get(h.core.site).map_or(0, |s| s.day_min());
     st.people
-        .iter()
+        .living()
         .filter(|(id, p)| {
             p.core.alive
                 && (*id == head || p.core.head == Some(head) && purse_head(st, *id) == Some(head))
@@ -1420,14 +1420,38 @@ pub(crate) fn fed_at(
 
 /// \[NEW\] So many kcal out of the fields and stores of the country into the mouths of those no household feeds, booked.
 pub(crate) fn off_fields(st: &mut WorldState, site: SiteId, kcal: f64, at: Instant) {
+    let mut food = Stuff::new();
+    grow_food(st, site, kcal, at, &mut food);
+    book_eaten(st, site, &food);
+}
+
+/// \[NEW\] The matter of so many kcal that the barns of a settlement do not have, out of the fields, added to `food`. The
+/// caller books it (`book_eaten`).
+pub(crate) fn grow_food(
+    st: &mut WorldState,
+    site: SiteId,
+    kcal: f64,
+    at: Instant,
+    food: &mut Stuff,
+) {
     let spec = &market().cookshop;
     let per_kg = makeup::kcal_per_kg(spec.as_str());
     let kcal = crate::trade::take_food(st, site, kcal);
     if kcal > 0.0 && per_kg > 0.0 {
-        if let Some(lot) = grown(st, spec, kcal / per_kg, at) {
-            gone(st, FoodAt::Market(site), &[lot], Sink::Eaten);
+        if let Some(lot) = fresh(spec, kcal / per_kg, at) {
+            crate::soil::add(food, &lot.lump.stuff);
         }
     }
+}
+
+/// \[NEW\] Food that came out of the fields and was eaten in a settlement at once.
+pub(crate) fn book_eaten(st: &mut WorldState, site: SiteId, food: &Stuff) {
+    if food.is_empty() {
+        return;
+    }
+    st.matter_out.came(Sink::Grown, food);
+    let yard = st.yard(site);
+    st.gone(Sink::Eaten, Some(yard), food);
 }
 
 /// What is offered of a ware.

@@ -2,7 +2,6 @@
 use super::*;
 use crate::config::EngineConfig;
 use crate::control::ControlMode;
-use we_acts_material::food::FoodLabel;
 use we_contracts::control::Frame;
 use we_contracts::genesis::GenesisSpec;
 use we_contracts::items::ItemAt;
@@ -14,13 +13,15 @@ use we_core::record::MemStore;
 pub(super) fn bare(seed: u64, persons: u32) -> Engine<MemStore> {
     let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
     spec.persons = persons;
-    Engine::genesis(
+    let mut e = Engine::genesis(
         WorldSeed(seed),
         &spec,
         EngineConfig::bare(),
         MemStore::new(),
     )
-    .unwrap()
+    .unwrap();
+    crate::dispatch::tests::tell_laws(&mut e);
+    e
 }
 
 pub(super) fn give(
@@ -32,7 +33,7 @@ pub(super) fn give(
     slot: PersonSlot,
 ) -> ItemId {
     let me = ActorId::Person(who);
-    e.st.items.create(
+    let id = e.st.items.create(
         &mut e.st.ids,
         kind,
         SpecKey::new(spec).unwrap(),
@@ -40,7 +41,9 @@ pub(super) fn give(
         ItemSize::Small,
         ItemAt::Person { slot, holder: me },
         Some(me),
-    )
+    );
+    crate::dispatch::tests::with_matter(e, id);
+    id
 }
 
 pub(super) fn frame(class: &str) -> Frame {
@@ -302,7 +305,8 @@ fn sniff_spoiled_food_is_learned() {
     let who = e.info().head.unwrap();
     let c = e.attach(who, ControlMode::External).unwrap();
     let bread = give(&mut e, who, ItemKind::Food, "bread", 0.8, PersonSlot::Hand);
-    e.st.items.get_mut(bread).unwrap().state = ItemState::Broken;
+    crate::dispatch::tests::grow_germs(&mut e, bread, 1e-4);
+    let kg = e.st.items.get(bread).unwrap().mass_kg;
     let r = e.act_through(c, who, &frame("food.sniff"));
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
     let fact = fact_key(&format!(
@@ -317,13 +321,13 @@ fn sniff_spoiled_food_is_learned() {
         e.st.knowledge.beliefs(ActorId::Person(who), e.st.now),
         e.st.gaps
     );
-    assert!(e.st.items.get(bread).is_some_and(|it| it.mass_kg == 0.8));
+    assert!(e.st.items.get(bread).is_some_and(|it| it.mass_kg == kg));
 }
 
-/// Chilling food is a passive process: the family's later effect (the chilled food state) waits
-/// in the world's residue queue, which the snapshot keeps, and lands when its time has come.
+/// Cold needs no effect of its own: bread that is put out of doors on a cold day has the cold of the place a few hours later.
+/// Nothing waits in the queue for it.
 #[test]
-fn chilled_food_lands_when_its_process_is_due() {
+fn food_put_in_the_cold_gets_as_cold_as_its_place() {
     let mut cfg = EngineConfig::bare();
     // A day colder than the food table's chill line (`food_spoil.json` chill.cold_c, 4 C).
     if let Some(w) = cfg.bare_weather.as_mut() {
@@ -332,6 +336,7 @@ fn chilled_food_lands_when_its_process_is_due() {
     let mut spec: GenesisSpec = serde_json::from_str("{}").unwrap();
     spec.persons = 3;
     let mut e = Engine::genesis(WorldSeed(73), &spec, cfg, MemStore::new()).unwrap();
+    crate::dispatch::tests::tell_laws(&mut e);
     let who = e.info().head.unwrap();
     let c = e.attach(who, ControlMode::External).unwrap();
     // Out of doors: a dwelling never gets colder than its hearth keeps it.
@@ -346,6 +351,10 @@ fn chilled_food_lands_when_its_process_is_due() {
         .id;
     assert!(crate::engine::put(&mut e.st, ActorId::Person(who), out));
     let bread = give(&mut e, who, ItemKind::Food, "bread", 0.8, PersonSlot::Hand);
+    let it = e.st.items.get_mut(bread).unwrap();
+    let mut warm = it.lump.clone().unwrap();
+    warm.kelvin = Some(293.15);
+    it.set_lump(warm);
     let r = e.act_through(c, who, &frame("food.chill"));
     assert!(
         r.done,
@@ -353,17 +362,73 @@ fn chilled_food_lands_when_its_process_is_due() {
         e.st.acts.log.last(),
         e.st.gaps
     );
-    let due = e
-        .acts_ext
-        .router
-        .next_due()
-        .expect("the chilling waits in the queue");
+    assert_eq!(e.acts_ext.router.pending(), 0, "{:?}", e.acts_ext.router);
+    e.st.items.get_mut(bread).unwrap().at = ItemAt::Place {
+        slot: we_contracts::scales::PlaceSlot::Place,
+        holder: out,
+        pos: None,
+    };
+    let at = e.st.now + we_core::time::Span::minutes(600);
+    e.st.now = at;
+    e.bring_item(bread, at);
+    let kelvin = e.st.items.get(bread).unwrap().lump.as_ref().unwrap().kelvin;
+    assert!(
+        kelvin.is_some_and(|k| (270.0..276.0).contains(&k)),
+        "{kelvin:?} gaps {:?}",
+        e.st.gaps
+    );
+}
+
+/// Dough set to ferment is a passive process: its later effect (the word that it has fermented) waits in the world's residue
+/// queue, which the snapshot keeps, and lands when its time has come.
+#[test]
+fn fermented_food_lands_when_its_process_is_due() {
+    let mut e = bare(73, 3);
+    let who = e.info().head.unwrap();
+    let c = e.attach(who, ControlMode::External).unwrap();
+    let carried: Vec<ItemId> =
+        e.st.items
+            .on(ActorId::Person(who))
+            .iter()
+            .map(|it| it.id)
+            .collect();
+    for id in carried {
+        e.st.remove_item(id).unwrap();
+    }
+    give(
+        &mut e,
+        who,
+        ItemKind::Container,
+        "bowl",
+        0.4,
+        PersonSlot::Bag,
+    );
+    let now = e.st.now.minute().0;
+    let mind = &mut e.st.people.get_mut(who).unwrap().mind;
+    mind.set_level(we_core::scale::SkillId::CRAFT, 90, now);
+    // The roll may fail, and a failure leaves no fermented dough: each try is on a new one.
+    let mut tries = 0;
+    let (dough, due) = loop {
+        let dough = give(&mut e, who, ItemKind::Food, "dough", 0.5, PersonSlot::Hand);
+        let r = e.act_through(c, who, &frame("food.ferment"));
+        if let Some(due) = e.acts_ext.router.next_due().filter(|_| r.done) {
+            break (dough, due);
+        }
+        e.st.remove_item(dough).unwrap();
+        tries += 1;
+        assert!(
+            tries < 20,
+            "{r:?} log {:?} gaps {:?}",
+            e.st.acts.log.last(),
+            e.st.gaps
+        );
+    };
     assert!(due > clock_s(e.st.now));
-    assert!(!e
-        .acts_ext
-        .food
-        .get(&bread)
-        .is_some_and(|s| s.labels.contains(&FoodLabel::Chilled)));
+    let has = |e: &Engine<MemStore>, mark: &str| {
+        let it = e.st.items.get(dough).unwrap();
+        it.lump.as_ref().unwrap().has(mark)
+    };
+    assert!(has(&e, "fermenting") && !has(&e, "fermented"));
     // The pending process survives a snapshot.
     let ext = e.acts_ext.clone();
     let bytes = e.snapshot_bytes().unwrap();
@@ -376,12 +441,7 @@ fn chilled_food_lands_when_its_process_is_due() {
     e.advance(we_core::time::Span((wait_s * 1000.0) as i64))
         .unwrap();
     assert_eq!(e.acts_ext.router.pending(), 0, "the process has landed");
-    let state = e
-        .acts_ext
-        .food
-        .get(&bread)
-        .expect("the world keeps the food state");
-    assert!(state.labels.contains(&FoodLabel::Chilled), "{state:?}");
+    assert!(has(&e, "fermented") && !has(&e, "fermenting"));
 }
 
 /// An act that hangs on a fact the world lacks takes the generic path, and says which: at home nobody
@@ -415,13 +475,11 @@ fn an_unstaged_land_class_is_reported_and_a_social_one_has_its_way() {
         let r = e.act_through(c, who, &frame(class));
         (r, gaps(&e, "world.acts.typed"))
     };
-    let (_, seen) = run("land.milk");
-    assert_eq!(seen.len(), 1, "{seen:?}");
-    assert!(
-        seen[0].starts_with("land_animals.milk: ") && seen[0].contains("tame creatures"),
-        "{seen:?}"
-    );
+    let (_, seen) = run("land.water");
+    assert_eq!(seen, ["land_animals.water: not staged by the world"]);
     for (class, why) in [
+        // Beasts are in the world, so milking has its facts; here is none to milk.
+        ("land.milk", None),
         ("violence.ambush", Some(RefuseReason::NoOutcome)),
         ("talk_society.accept", Some(RefuseReason::ThingNone)),
         ("motion.approach", None),
@@ -582,7 +640,10 @@ fn body_care_act_runs_the_body_care_engine() {
     let mut e = bare(76, 3);
     let who = e.info().head.unwrap();
     let c = e.attach(who, ControlMode::External).unwrap();
-    let r = e.act_through(c, who, &frame("body_care.sit_down"));
+    let comb = give(&mut e, who, ItemKind::Misc, "comb", 0.03, PersonSlot::Hand);
+    let with = [(we_contracts::scales::Role::Instrument, comb)];
+    let f = frame_on(&mut e, c, "body_care.comb_hair", &with);
+    let r = e.act_through(c, who, &f);
     assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
     assert!(gaps(&e, "world.acts.typed").is_empty(), "{:?}", e.st.gaps);
     // The time of the act is the body-care engine's price, not the class table's.
@@ -590,13 +651,16 @@ fn body_care_act_runs_the_body_care_engine() {
     let typed = {
         let facts = e.act_facts(who, &acts.catalog);
         let af = ActFrame {
-            cls: ClassId::new("body_care.sit_down").unwrap(),
+            cls: ClassId::new("body_care.comb_hair").unwrap(),
             lemma: None,
-            roles: Default::default(),
+            roles: with
+                .map(|(r, i)| (r, RoleFill::Entity(TargetRef::Item(i))))
+                .into_iter()
+                .collect(),
             unbound: Vec::new(),
             source: we_contracts::scales::FrameSource::Free,
         };
-        e.body_care_typed(who, "sit_down", &af, &facts, None)
+        e.body_care_typed(who, "comb_hair", &af, &facts, None)
             .unwrap()
     };
     let priced = we_acts_material::judge_typed(&typed, None)
@@ -616,7 +680,7 @@ fn body_care_act_runs_the_body_care_engine() {
         .unwrap();
     assert!(fam
         .staged(
-            &ClassId::new("body_care.sit_down").unwrap(),
+            &ClassId::new("body_care.comb_hair").unwrap(),
             ActorId::Person(who)
         )
         .is_none());
@@ -702,11 +766,16 @@ fn body_care_reads_the_body_flags_of_the_world() {
 /// taken back by the world, and its symbolic mood rows reach the mind as one memory of the act.
 #[test]
 fn play_art_faith_act_runs_the_typed_engine_and_its_outcome_is_taken() {
-    let mut e = bare(78, 3);
-    let who = e.info().head.unwrap();
-    let c = e.attach(who, ControlMode::External).unwrap();
-    let r = e.act_through(c, who, &frame("play_art_faith.relax_muse"));
-    assert!(r.done, "{r:?} gaps {:?}", e.st.gaps);
+    // It has a roll, so the first of a few worlds in which it is won.
+    let won = (78..90).find_map(|seed| {
+        let mut e = bare(seed, 3);
+        let who = e.info().head.unwrap();
+        let c = e.attach(who, ControlMode::External).unwrap();
+        let r = e.act_through(c, who, &frame("play_art_faith.relax_muse"));
+        assert_eq!(r.refusal, None, "{r:?} gaps {:?}", e.st.gaps);
+        r.done.then_some((e, who))
+    });
+    let (e, who) = won.expect("one of twelve wins the roll");
     assert!(gaps(&e, "world.acts.typed").is_empty(), "{:?}", e.st.gaps);
     assert!(gaps(&e, "world.acts.social").is_empty(), "{:?}", e.st.gaps);
     let mind = &e.st.people.get(who).unwrap().mind;
@@ -886,31 +955,28 @@ fn the_effort_of_an_act_fills_its_minutes() {
     assert_eq!(effort_of(6.0, Span::minutes(60)), 3600);
 }
 
-/// One groceries good is one thing in every table: 1.5 kg that feed and weigh, cooked, as three portions.
+/// A piece of food is one thing in every table: the make-up row, the gear and the item table weigh it alike.
 #[test]
-fn groceries_weigh_and_feed_as_three_portions() {
-    use we_mind::person::money::{PORTIONS_PER_GROCERIES, PORTION_KCAL};
-    let foods = &we_acts_material::food::data().foods;
-    for (spec, kg) in [("groceries", 1.5), ("portion", 0.4)] {
-        assert_eq!(foods[spec].unit_kg, kg, "{spec}: food table");
-        assert_eq!(we_sim::gear::mass_kg(spec), Some(kg), "{spec}: gear table");
-        assert_eq!(
-            we_space::items::mass_of(spec).map(|(m, _)| m),
-            Some(kg),
-            "{spec}: item table"
-        );
+fn a_piece_of_food_weighs_the_same_in_every_table() {
+    let mut told = 0;
+    for spec in we_acts_material::food::data().foods.keys() {
+        // A carcass has the matter of the beast it was, and no row of its own.
+        let Some(row) = we_contracts::makeup::of(spec) else {
+            assert_eq!(spec, "carcass", "no make-up");
+            continue;
+        };
+        let kg = row.unit_kg;
+        for (table, has) in [
+            ("gear", we_sim::gear::mass_kg(spec)),
+            ("items", we_space::items::mass_of(spec).map(|(m, _)| m)),
+        ] {
+            if has.is_some() {
+                told += 1;
+                assert_eq!(has, kg, "{spec}: {table}");
+            }
+        }
     }
-    let (raw, portion, n) = (
-        &foods["groceries"],
-        &foods["portion"],
-        f64::from(PORTIONS_PER_GROCERIES),
-    );
-    let kcal = |f: &we_acts_material::food::data::FoodDef| f.unit_kg * 10.0 * f.kcal_100g;
-    let dry = |f: &we_acts_material::food::data::FoodDef| f.unit_kg * (1.0 - f.water_pct / 100.0);
-    assert!((kcal(portion) - f64::from(PORTION_KCAL)).abs() < 1e-9);
-    assert!((kcal(raw) - n * kcal(portion)).abs() < 1e-9);
-    assert!((raw.unit_kg * raw.yield_["cook"] - n * portion.unit_kg).abs() < 1e-9);
-    assert!((dry(raw) - n * dry(portion)).abs() < 1e-9);
+    assert!(told > 0);
 }
 
 mod social_outcomes;

@@ -148,7 +148,7 @@ mod tests {
     use we_contracts::genesis::{ChronicleConfig, GenesisSpec, TechConfig, TechTier};
     use we_contracts::polity::SocietyWorld;
     use we_contracts::ports::Society;
-    use we_cosmos::life::{epoch_of, minds_of, BIO_EPOCH_YEARS};
+    use we_cosmos::life::{epoch_of, LifeService, BIO_EPOCH_YEARS};
     use we_cosmos::service::CosmosConfig;
     use we_society::Surface;
 
@@ -266,13 +266,15 @@ mod tests {
                 assert!(!p.minds(&w, x, m - 1.0) && !p.minds(&w, x, x.dies + 1.0));
                 assert!(p.minds(&w, x, m), "the first minds are there");
                 let c = cosmos.try_conditions(&r).unwrap();
+                // A service of its own grows one tree from epoch to epoch.
+                let life = LifeService::new();
                 for y in (0..8)
                     .map(|k| m + k as f64 * BIO_EPOCH_YEARS)
                     .take_while(|y| *y <= x.dies)
                 {
                     assert_eq!(
                         p.minds(&w, x, y),
-                        minds_of(&c, epoch_of(y)).is_some(),
+                        life.build(&c, epoch_of(y)).is_some(),
                         "{x:?} in the year {y}"
                     );
                 }

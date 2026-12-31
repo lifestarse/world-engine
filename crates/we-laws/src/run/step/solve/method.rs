@@ -1,6 +1,7 @@
 //! The method: rates and slopes at the start, two stages (one in a rough step), and the error.
 use super::super::super::bind::{Bound, Island, What};
 use super::super::super::gauge::Warmth;
+use super::super::super::motion::Mover;
 use super::super::super::store::{SlotId, Sort, StoreRow};
 use super::super::super::world::GapNote;
 use super::super::super::{Ms, T0};
@@ -28,12 +29,16 @@ const THROWN: f64 = 4.0;
 const STIFF_PIVOT: f64 = 1.5;
 
 /// A node that holds less than this share of its first heat capacity is as good as gone, and its temperature counts for less and less. The share is
-/// small because the laws go on in what is left: with 1e-2 the last film of a tub that dried up went through 430 K and 1 K, and its germs died.
+/// small because the laws go on in what is left: with 1e-2 the last film of a tub that dried up went through 430 K and 1 K, and what lived in it died.
 const GONE: f64 = 1e-7;
+/// The same share for a node that still holds most of what it did ([`drained`]).
+const ORDINARY: f64 = 1e-2;
 /// The step of a difference quotient beside what a film holds.
 const FILM: f64 = 1e-6;
-/// The most that the step of a difference quotient warms a node, K.
+/// The most that the step of a difference quotient warms a node, K, or as a share of its temperature if that is more: beside 1e34 K a step of so
+/// many K is lost in the last digit.
 const WARMER: f64 = 0.05;
+const WARMER_SHARE: f64 = 1e-7;
 
 /// Where the difference quotient of a store that holds `x` looks, if the store changes by `rate` per second at the start.
 ///
@@ -195,9 +200,11 @@ impl<'a> System<'a> {
                 beside = x + FILM * x;
             }
             // And a node by steps that hardly warm it, however little it still holds of what its heat was measured by.
+            // One that holds what it did is looked at as far off as any store: that slope lies nearer to the way it goes.
             let hot = self.isl.warmth.iter().find(|w| w.heat == slot);
-            if let Some(w) = hot {
-                let most = WARMER * capacity(self.ctx, values, w);
+            if let Some(w) = hot.filter(|w| drained(self.ctx, values, w)) {
+                let t = temperature(self.ctx, values, w).map_or(0.0, f64::abs);
+                let most = WARMER.max(WARMER_SHARE * t) * capacity(self.ctx, values, w);
                 if most > 0.0 && (beside - x).abs() > most {
                     beside = x + most.copysign(beside - x);
                 }
@@ -300,7 +307,12 @@ impl<'a> System<'a> {
             // A node that was empty is measured by what it holds afterwards.
             let filled = capacity(ctx, start, w) > 0.0;
             let values = if filled { start } else { then };
-            error = error.max(self.warmer(w, values, off, GONE * w.capacity0));
+            let share = if drained(ctx, values, w) {
+                GONE
+            } else {
+                ORDINARY
+            };
+            error = error.max(self.warmer(w, values, off, share * w.capacity0));
         }
         Some(error)
     }
@@ -412,7 +424,8 @@ pub(super) fn work_out(
     let solves = !span.rough && ramps == Ramps::Followed;
     let film = holds_a_film(ctx, isl, span.start);
     let real = |k1: &[f64], nearly: bool, calls: &mut u64| {
-        let found = (solves && (film || nearly)).then(|| inside(&system, span, &awake, k1, calls));
+        let tries = solves && (film || nearly) && !runs_empty(ctx, isl, span.start, k1, dt);
+        let found = tries.then(|| inside(&system, span, &awake, k1, calls));
         let found = found.flatten()?;
         let gaps = gaps.clone();
         Some((Trial { gaps, ..found }, false))
@@ -605,6 +618,36 @@ pub(super) fn work_out(
         gaps,
     };
     all_sound.then_some((trial, lasts && error > 1.0))
+}
+
+/// Does a node hold less than half of its first heat capacity? The care for the last films is for such a one; any other is worked out as if there were none.
+fn drained(ctx: &Ctx<'_>, values: &[f64], w: &Warmth) -> bool {
+    capacity(ctx, values, w) < 0.5 * w.capacity0
+}
+
+/// Does something that moves lose half its inertia or more in this step? What is left of it is a crumb and in no balance: solved at its own end it would
+/// be pushed for ever, faster the less is left of it.
+fn runs_empty(ctx: &Ctx<'_>, isl: &Island, start: &[f64], k1: &[f64], dt: f64) -> bool {
+    if isl.movers.is_empty() {
+        return false;
+    }
+    let mut then = start.to_vec();
+    for (place, k) in isl.moving.iter().zip(k1) {
+        then[*place] += dt * k;
+    }
+    // An inertia reads no clock.
+    let inertia = |m: &Mover, values: &[f64]| {
+        m.inertia.read(&Point {
+            ctx,
+            values,
+            at_ms: 0,
+        })
+    };
+    let halves = |m: &Mover| match (inertia(m, start), inertia(m, &then)) {
+        (Ok(before), Ok(after)) => after <= 0.5 * before,
+        _ => true,
+    };
+    isl.movers.iter().any(halves)
 }
 
 /// Does a store with a lower limit hold something, but less than its scale?
