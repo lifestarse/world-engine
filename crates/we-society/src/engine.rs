@@ -10,8 +10,10 @@
 use crate::alloc::{largest_remainder, split_species, to_weights, SCALE};
 use crate::civ::chronicle::{Chronicle, CivEventKind, SpaceTarget, BIO_EPOCH};
 use crate::civ::space::{SpaceBranch, TargetProvider};
+use crate::civ::crafts::Held;
+use crate::civ::tree::Node;
 use crate::civ::{civ_people, Civ, CivMode, CivWorld};
-use crate::geo::{habitable, ClimateTest, FoodTest, Outside, PolityGeo, Reason};
+use crate::geo::{settles, ClimateTest, FoodTest, Outside, PolityGeo, Reason};
 use crate::hist::{Hist, HistInput, ShockKind, Year, WINDOW};
 use crate::rngx;
 use crate::surface::{arc, xyz_of, Surface};
@@ -33,6 +35,7 @@ use we_contracts::world::{
     PlanetConditions, PoliticalMap, Province, RelationKey, ScenePoint, Settlement, SpeciesCount,
     SpeciesProfile, TierKey, Trip,
 };
+use we_core::canon::{Fingerprint, Hash128};
 use we_core::id::{CellId, PersonId, PlanetId, SiteId, WorldSeed};
 use we_core::math;
 use we_core::units::Money;
@@ -166,8 +169,6 @@ struct Reading {
     origin: HistoryOrigin,
     /// What the space branch holds in that year.
     space: SpaceLore,
-    /// The climate test the grid was built with.
-    climate: Option<Arc<dyn ClimateTest>>,
 }
 
 /// The whole-number people of one reading: the one source of the map's records and of GenesisCounts.
@@ -191,7 +192,6 @@ impl Reading {
     fn count(&self, w: &World) -> Count {
         let (lead, geo, hist) = (self.lead, &self.geo, &self.hist);
         let t = tech(geo.tier);
-        let s = &w.surface;
         let mut raw = hist.settlement_people();
         let total = self.scripted_total.unwrap_or_else(|| {
             math::round_half_even(math::sum_neumaier(raw.iter().copied())).max(0.0) as u64
@@ -248,31 +248,14 @@ impl Reading {
             })
             .collect();
         // Species.
-        let aff = |sp: &Species, cell: usize| -> u128 {
-            let medium = match sp.habitat {
-                Habitat::Water => {
-                    s.sea[cell] || s.lake[cell] || s.nbr[cell].iter().any(|j| s.sea[*j as usize])
-                }
-                _ => !s.sea[cell],
-            };
-            if medium && habitable(s, sp, self.climate.as_deref(), cell) {
-                SCALE
-            } else {
-                0
-            }
-        };
-        let affinity: Vec<Vec<u128>> = geo
-            .sites
-            .iter()
-            .map(|st| {
-                w.species
-                    .iter()
-                    .enumerate()
+        let affinity: Vec<Vec<u128>> = (geo.guests.iter())
+            .map(|guests| {
+                (w.species.iter().enumerate())
                     .map(|(j, sp)| {
-                        if j == lead {
+                        if j == lead || guests.contains(&sp.id) {
                             SCALE
                         } else {
-                            aff(sp, st.cell as usize)
+                            0
                         }
                     })
                     .collect()
@@ -461,6 +444,8 @@ pub struct SocietyEngine {
     climate: Option<Arc<dyn ClimateTest>>,
     /// \[NEW\] What the land feeds; None = no food is known, and nobody lives there before the machines.
     food: Option<Arc<dyn FoodTest>>,
+    /// \[NEW\] What climate and food are made of (`with_outside`); None = not known, and no map is kept for a later run.
+    outside: Option<Hash128>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -543,6 +528,7 @@ impl SocietyEngine {
             skies: Mutex::default(),
             climate: None,
             food: None,
+            outside: None,
         }
     }
 
@@ -573,6 +559,13 @@ impl SocietyEngine {
         lock(&self.geos).clear();
         lock(&self.hists).clear();
         lock(&self.home_people).clear();
+        self
+    }
+
+    /// \[NEW\] The print of everything the climate test and the food are made of: with it the grid of a map is kept between
+    /// runs (`we_core::kept`). Set it after both.
+    pub fn with_outside(mut self, print: Hash128) -> SocietyEngine {
+        self.outside = Some(print);
         self
     }
 
@@ -663,25 +656,44 @@ impl SocietyEngine {
 
     fn geo(&self, w: &World, sp: &Species, tier: TechTier) -> (String, Arc<PolityGeo>) {
         let k = format!(
-            "{}|{}|{}|{:?}",
+            "{}|{}|{}|{:?}|{}",
             w.surface.fingerprint.hex(),
             w.seed,
             sp.cache_key(),
-            tier
+            tier,
+            w.species.fingerprint().hex()
         );
         if let Some(g) = lock(&self.geos).get(&k) {
             return (k, g.clone());
         }
-        let g = Arc::new(PolityGeo::build(
-            &w.surface,
-            w.seed,
-            sp,
-            tier,
-            Outside {
+        let build = || {
+            let out = Outside {
                 climate: self.climate.as_deref(),
                 food: self.food.as_deref(),
-            },
-        ));
+            };
+            let mut g = PolityGeo::build(&w.surface, w.seed, sp, tier, out);
+            g.guests = (g.sites.iter())
+                .map(|st| {
+                    (w.species.iter())
+                        .filter(|x| x.id != sp.id)
+                        .filter(|x| settles(&w.surface, x, out.climate, st.cell as usize))
+                        .map(|x| x.id)
+                        .collect()
+                })
+                .collect();
+            g
+        };
+        let g = Arc::new(match self.outside {
+            Some(print) => {
+                let told = || self.climate.as_ref().map(|c| c.told()).unwrap_or_default();
+                let (g, verdicts) = we_core::kept::kept("land", &(print, &k), || (build(), told()));
+                if let Some(c) = &self.climate {
+                    c.recall(verdicts);
+                }
+                g
+            }
+            None => build(),
+        });
         lock(&self.geos).insert(k.clone(), g.clone());
         (k, g)
     }
@@ -879,15 +891,19 @@ impl SocietyEngine {
             }
             Some(h).filter(|h| h.year <= year && same_past(h))
         });
-        let mut h = match cached {
+        let h = match cached {
             Some(mut h) => {
                 h.input.changes = input.changes;
                 h.input.shocks = input.shocks;
+                h.run_to(year);
                 h
             }
-            None => Hist::new(input),
+            None => we_core::kept::kept("history", &(&input, year), || {
+                let mut h = Hist::new(input.clone());
+                h.run_to(year);
+                h.bare()
+            }),
         };
-        h.run_to(year);
         let mut cache = lock(&self.hists);
         if cache.get(&k).is_none_or(|old| old.year < h.year) {
             if cache.len() >= 8 {

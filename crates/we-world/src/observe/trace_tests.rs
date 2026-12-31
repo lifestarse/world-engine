@@ -356,6 +356,7 @@ fn a_moonlit_night_is_as_light_for_the_observation_as_for_the_scene() {
     };
     let cfg = crate::config::EngineConfig {
         cosmos_subdiv: 2,
+        tech: Default::default(),
         ..Default::default()
     };
     let mut e = Engine::genesis(WorldSeed(1), &spec, cfg, MemStore::new()).unwrap();

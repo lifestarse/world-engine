@@ -34,8 +34,9 @@ pub type Year = i64;
 /// s04 B.1 POLITY_VERSION (2) + 1 for the continuous Rust variant + 1 for events stamped with a share of the year
 /// + 1 for the input of a year from outside (`PolityYearInput`) and a grain trade that takes from the store of the
 /// seller + 1 for a `SimConfig` without the days, months and seasons that nothing read + 1 for people who are born, die and fall ill by
-/// what they eat (`crate::people`), the germs of a state and the later tiers.
-pub const POLITY_VERSION: u32 = 7;
+/// what they eat (`crate::people`), the germs of a state and the later tiers + 1 for trade that goes as far as it is worth
+/// its way (`crate::carriage`).
+pub const POLITY_VERSION: u32 = 8;
 /// A new capital reaches its urban bonus over this time (B.1).
 pub const CAPITAL_RAMP_YEARS: i64 = 20;
 /// Period of settlement-level population sync (B.1).

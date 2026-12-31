@@ -201,6 +201,9 @@ pub struct PolityGeo {
     /// Faith kind index into FAITH_KINDS per faith.
     pub faiths: Vec<u8>,
     pub sum_ks: f64,
+    /// \[NEW\] Per settlement: the other species of the planet that can live there beside this one; the engine fills it, for
+    /// the grid itself knows of one species.
+    pub guests: Vec<Vec<SpeciesId>>,
 }
 
 #[derive(Copy, Clone, PartialEq)]
@@ -259,6 +262,32 @@ pub fn dijkstra(
 pub trait ClimateTest: Send + Sync + Debug {
     /// Do people of the species live through the worst spells of the weather at a point? None = not known.
     fn lives(&self, species: SpeciesId, lat: f64, lon: f64) -> Option<bool>;
+    /// \[NEW\] What it has found so far and goes by, to be kept with a grid between runs.
+    fn told(&self) -> Verdicts {
+        Verdicts::new()
+    }
+    /// \[NEW\] Take back what an earlier run had found when it was asked the same.
+    fn recall(&self, _: Verdicts) {}
+}
+
+/// \[NEW\] The verdicts of a climate test: species, days, heat or cold and class of the spell, and under each the two numbers
+/// that make it harsher with whether the bodies bear it, in the order they were found.
+pub type Verdicts = Vec<((SpeciesId, u32, bool, [i32; 3]), Vec<([i32; 2], bool)>)>;
+
+/// \[NEW\] Can the species live at a settlement of others, by its medium and by the climate?
+pub(crate) fn settles(
+    s: &Surface,
+    sp: &Species,
+    climate: Option<&dyn ClimateTest>,
+    cell: usize,
+) -> bool {
+    let medium = match sp.habitat {
+        Habitat::Water => {
+            s.sea[cell] || s.lake[cell] || s.nbr[cell].iter().any(|j| s.sea[*j as usize])
+        }
+        _ => !s.sea[cell],
+    };
+    medium && habitable(s, sp, climate, cell)
 }
 
 /// \[NEW\] The tiers whose people live by hands and beasts: their food is counted from the land (`FoodTest`). Over them stand
@@ -954,6 +983,7 @@ impl PolityGeo {
             n_langs: nl as u32,
             faiths,
             sum_ks,
+            guests: Vec::new(),
         }
     }
 

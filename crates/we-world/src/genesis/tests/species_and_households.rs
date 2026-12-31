@@ -25,7 +25,7 @@ pub(super) fn a_year_with_the_wrong_tech_is_followed_by_the_next_year() {
     };
     let society = SocietyEngine::new(world_names());
     let want = SocietyFault::TechMismatch {
-        want: spec.tech,
+        want: spec.tier(),
         have: TechTier::Neolithic,
     }
     .to_string();
@@ -138,6 +138,44 @@ pub(super) fn a_gift_that_does_not_parse_is_a_config_error() {
         Err(e) => panic!("not a config error: {e}"),
         Ok(_) => panic!("a world with a gift nobody can read"),
     }
+}
+
+/// Nobody asks for a level: the home stands in a year of the history of its people, and the level is that of the year, by
+/// hand. Who asks for one gets it.
+#[test]
+pub(super) fn the_level_of_a_world_follows_from_the_history_of_its_people() {
+    use we_contracts::genesis::TechConfig;
+    let cfg = EngineConfig {
+        tech: TechConfig::of_history(),
+        ..small_cfg()
+    };
+    let spec = GenesisSpec {
+        planet_preset: we_contracts::genesis::PlanetPreset::Earth,
+        ..GenesisSpec::default()
+    };
+    let d = derive(WorldSeed(1), &spec, &cfg).unwrap();
+    let (society, model) = (d.society.unwrap(), d.model.unwrap());
+    let world = SocietyWorld {
+        planet: &*model.surface,
+        conditions: &model.conditions,
+        biosphere: model.biosphere.as_ref().unwrap(),
+        tech: &cfg.tech,
+    };
+    let year = CosmicYear(d.year);
+    let (tier, _) = society
+        .genesis_tech(&world, &d.world_spec, year, d.year as i64 + 1)
+        .unwrap();
+    assert_eq!(d.world_spec.tier(), tier);
+    assert!(tier < TechTier::Industrial);
+    // Every level that is named is an order, that of the default too.
+    for t in [TechTier::Medieval, TechTier::Modern] {
+        let asked = GenesisSpec {
+            tech: Some(t),
+            ..spec.clone()
+        };
+        assert_eq!(cfg.clone().asked_by(&asked).tech, TechConfig::Fixed(t));
+    }
+    assert!(cfg.asked_by(&spec).tech.is_of_history());
 }
 
 #[test]
@@ -276,9 +314,9 @@ pub(super) fn genesis_persons_of_the_earth_preset_are_human() {
     };
     let d = derive(seed, &spec, &cfg).unwrap();
     assert_eq!(d.species, Some(HUMAN_ID));
-    assert_eq!(d.home.as_ref().unwrap().point.tech, spec.tech);
+    assert_eq!(d.home.as_ref().unwrap().point.tech, spec.tier());
     let map = d.map.as_ref().unwrap();
-    assert_eq!(map.tech, spec.tech);
+    assert_eq!(map.tech, spec.tier());
     assert!(map
         .by_species
         .iter()
@@ -506,7 +544,7 @@ pub(super) fn an_age_beyond_the_species_is_refused() {
 pub(super) fn neolithic() -> GenesisSpec {
     GenesisSpec {
         persons: 8,
-        tech: we_contracts::genesis::TechTier::Neolithic,
+        tech: Some(we_contracts::genesis::TechTier::Neolithic),
         ..GenesisSpec::default()
     }
 }
@@ -664,7 +702,7 @@ pub(super) fn the_genesis_age_pyramid_has_no_cliff_past_sixty() {
     let mut decade = [0u32; 10];
     for (_, p) in st.people.iter() {
         let a = p.core.age_years(st.now);
-        assert!(a <= HH_MAX_AGE + 1.0, "{a}");
+        assert!(a <= 110.0, "{a}");
         decade[((a / 10.0) as usize).min(9)] += 1;
     }
     // From the twenties to the sixties no decade holds less than a third of the one before.
@@ -700,13 +738,11 @@ pub(super) fn genesis_households_draw_from_the_whole_pre_industrial_job_table() 
             // Pre-industrial children from twelve work in the head's trade.
             Some(Relation::Son | Relation::Daughter) => {
                 let head = p.core.head.and_then(|h| st.people.get(h)).unwrap();
-                if age >= work_age + 0.01 {
-                    assert_eq!(p.core.occupation, head.core.occupation);
-                } else if age < work_age - 0.01 {
+                if age < work_age - 0.01 {
                     assert_eq!(p.core.occupation, None);
+                } else if p.core.occupation.is_some() {
+                    assert_eq!(p.core.occupation, head.core.occupation);
                 }
-                // Born inside the mother's fertile window.
-                assert!(age <= CHILD_LEAVES);
             }
             _ => {}
         }
@@ -745,7 +781,7 @@ pub(super) fn households_at(place: &JobPlace, want: u32) -> WorldState {
 }
 
 #[test]
-pub(super) fn genesis_household_heads_take_the_f5_weighted_job_of_their_place() {
+pub(super) fn the_hands_of_a_place_go_to_its_trades_by_their_weights() {
     // A harbour town of rank 2 at the medieval tier: town-only, rank-2 and harbour-tag rows open.
     let mut ground = plain();
     ground.insert(Ground::Water);
@@ -765,27 +801,7 @@ pub(super) fn genesis_household_heads_take_the_f5_weighted_job_of_their_place() 
         reasons: &place.reasons,
         ground: &place.ground,
     });
-    let mut heads = 0;
-    for (_, p) in st.people.iter() {
-        let Some(k) = p
-            .core
-            .natural
-            .strip_prefix("genesis.hh.")
-            .and_then(|r| r.strip_suffix(".head"))
-        else {
-            continue;
-        };
-        heads += 1;
-        // Each head's job is the F.5 weighted pick of its own "occ" draw (not a uniform pick).
-        let u = we_core::rng::Stream::root(st.seed)
-            .domain(DOMAIN_GENESIS)
-            .sub(k.parse::<u32>().unwrap())
-            .unit("occ");
-        let want = we_society::household::weighted(&rows, u).map(|j| j.occupation.as_str());
-        assert_eq!(p.core.occupation.as_deref(), want, "head {k}");
-    }
-    assert!(heads > 50, "{heads}");
-    // Town-only, rank-gated and harbour-tag rows are all drawn here.
+    // Town-only, rank-gated and harbour-tag rows all find hands here where the place asks for them.
     let occs = |st: &WorldState| -> std::collections::BTreeSet<String> {
         st.people
             .iter()
@@ -793,8 +809,18 @@ pub(super) fn genesis_household_heads_take_the_f5_weighted_job_of_their_place() 
             .collect()
     };
     let town = occs(&st);
-    for o in ["merchant", "scribe", "smith", "fisher"] {
-        assert!(town.contains(o), "{o}: {town:?}");
+    let all: f64 = rows.iter().map(|r| r.1).sum();
+    let hands = st
+        .people
+        .iter()
+        .filter(|(_, p)| p.core.occupation.is_some());
+    let hands = hands.count() as f64;
+    for (job, weight) in &rows {
+        let o = &job.occupation;
+        assert!(
+            weight / all * hands < 5.0 || town.contains(o),
+            "{o}: {town:?}"
+        );
     }
     // A rank-0 countryside draws only rows open there: no town, rank-gated or harbour row.
     let village_place = JobPlace {
@@ -953,43 +979,27 @@ pub(super) fn the_households_of_a_town_are_of_its_peoples() {
     assert!((0.33..0.47).contains(&share), "{share}");
 }
 
-/// persons T8: a child of the roster knows its parents by id, and was born in the fertile years of its mother.
+/// persons T8: whoever of the roster has a mother or a father in the world knows them by id, and was born in the fertile years of
+/// his mother.
 #[test]
 pub(super) fn children_have_the_parents_of_their_household() {
     let st = bare_households(1000);
     let mut children = 0;
     for (_, p) in st.people.iter() {
-        if !p.core.natural.starts_with("genesis.hh.")
-            || !matches!(p.core.relation, Some(Relation::Son | Relation::Daughter))
-        {
+        if !p.core.natural.starts_with("genesis.hh.") {
             continue;
         }
-        children += 1;
-        let head = st.people.get(p.core.head.unwrap()).unwrap();
-        let partner = st.people.iter().find(|(_, x)| {
-            x.core.head == Some(head.core.id) && x.core.relation.is_some_and(Relation::is_partner)
-        });
-        let partner = partner.expect("a child has two parents in the house").1;
-        let (woman, man) = if head.core.sex == Some(Sex::Female) {
-            (head, partner)
-        } else {
-            (partner, head)
+        let of = |x: Option<PersonId>| x.and_then(|x| st.people.get(x));
+        if let Some(man) = of(p.core.father) {
+            assert_eq!(man.core.sex, Some(Sex::Male), "{}", p.core.natural);
+        }
+        let Some(woman) = of(p.core.mother) else {
+            continue;
         };
-        assert_eq!(
-            (woman.core.sex, man.core.sex),
-            (Some(Sex::Female), Some(Sex::Male))
-        );
-        assert_eq!(
-            (p.core.mother, p.core.father),
-            (Some(woman.core.id), Some(man.core.id)),
-            "{}",
-            p.core.natural
-        );
+        children += 1;
+        assert_eq!(woman.core.sex, Some(Sex::Female), "{}", p.core.natural);
         let at_birth = woman.core.age_years(st.now) - p.core.age_years(st.now);
-        assert!(
-            (MOTHER_FIRST - 0.01..=MOTHER_LAST + 0.01).contains(&at_birth),
-            "{at_birth}"
-        );
+        assert!((14.0..=47.0).contains(&at_birth), "{at_birth}");
     }
     assert!(children > 100, "{children}");
 }
@@ -1032,13 +1042,21 @@ pub(super) fn orphans_have_a_head() {
             .filter(|m| m.natural.contains(".child."))
             .map(|m| we_sim::det::person_id(st.seed, &m.natural))
             .collect();
-        if kids.len() < 2 {
+        let head = we_sim::det::person_id(st.seed, &members[0].natural);
+        // Two parents, and all the children are of the head.
+        let couple = members
+            .get(1)
+            .is_some_and(|m| m.natural.ends_with(".partner"));
+        let of_head = members
+            .iter()
+            .filter(|m| m.natural.contains(".child."))
+            .all(|m| [m.mother, m.father].contains(&Some(head)));
+        if kids.len() < 2 || !couple || !of_head {
             continue;
         }
         let mut all = st.clone();
         materialise_household(&mut all, &or, &r, i, r.epoch.at, &mut Vec::new()).unwrap();
         let dies = |pid: PersonId| all.people.get(pid).unwrap().core.dies;
-        let head = we_sim::det::person_id(st.seed, &members[0].natural);
         let partner = we_sim::det::person_id(st.seed, &members[1].natural);
         let seen_at = |at: Instant| {
             let mut late = st.clone();
@@ -1084,8 +1102,9 @@ pub(super) fn orphans_have_a_head() {
         }
         let at = dies(head).max(dies(partner)).saturating_add(day);
         let mut living: Vec<PersonId> = kids.iter().copied().filter(|k| dies(*k) > at).collect();
-        // An elder in the house would be the oldest.
-        if living.len() < 2 || members.iter().any(|m| m.natural.ends_with(".elder")) {
+        // Another in the house could be the oldest.
+        let others = |m: &PersonInit| m.natural.contains(".elder") || m.natural.contains(".kin.");
+        if living.len() < 2 || members.iter().any(others) {
             continue;
         }
         orphans += 1;
@@ -1130,11 +1149,12 @@ pub(super) fn an_elder_of_the_house_lives_in_it() {
         elders += 1;
         let head = p.core.head.expect("he lives with his child");
         let child = st.people.get(head).unwrap();
-        assert!(
-            [child.core.mother, child.core.father].contains(&Some(pid)),
-            "{}",
-            p.core.natural
-        );
+        // He is a parent of the head or of the partner.
+        let of_house = |(id, x): (PersonId, &we_sim::state::Person)| {
+            (id == head || x.core.head == Some(head))
+                && [x.core.mother, x.core.father].contains(&Some(pid))
+        };
+        assert!(st.people.iter().any(of_house), "{}", p.core.natural);
         assert_eq!(p.ext.address, child.ext.address);
         assert_eq!(we_sim::household::purse_head(&st, pid), Some(head));
     }

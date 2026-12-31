@@ -57,6 +57,10 @@ pub struct PersonKind {
 }
 
 impl PersonKind {
+    /// \[NEW\] Mass of a grown one, kg.
+    pub(crate) fn mass_kg(&self) -> f64 {
+        self.mass_k * TEMPLATE.0
+    }
     pub fn human() -> PersonKind {
         PersonKind {
             timing: Timing::of(&HUMAN),

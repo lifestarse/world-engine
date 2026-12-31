@@ -312,8 +312,9 @@ pub struct Recipe {
     pub work_s: Option<f64>,
     #[serde(default)]
     pub fine: bool,
+    /// The stuff the work turns its matter into: thread is no wool any more. None = it stays what it was.
     #[serde(default)]
-    pub mat_from_input: bool,
+    pub into: Option<String>,
     /// "place" or absent (hand).
     #[serde(default)]
     pub at: Option<String>,
@@ -426,6 +427,9 @@ impl CraftData {
                         e.push(format!("recipe {k}: unknown material {m}"));
                     }
                 }
+            }
+            if r.into.as_ref().is_some_and(|m| !self.materials.contains_key(m)) {
+                e.push(format!("recipe {k}: turns into an unknown material"));
             }
             match &r.from {
                 Some(f) => {

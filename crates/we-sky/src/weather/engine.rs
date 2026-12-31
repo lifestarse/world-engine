@@ -26,7 +26,7 @@ use we_core::store::Lru;
 /// State format version of the weather engine (p4 3.15; Python was 2). 4: the planet block carries its
 /// lapse rate and has no defaults. 5: the planet block carries the heat capacity of its air.
 /// 6: air warmer than its season holds no more vapour for it, and none more than the warmest sea gives.
-pub const STATE_VERSION: u32 = 6;
+pub const STATE_VERSION: u32 = 7;
 /// Unit: precipitation is given in mm per Julian year of 8766 h, on every planet.
 pub const JULIAN_YEAR_H: f64 = 8766.0;
 /// Relative humidity that rain brings the air to while it cools it (share of saturation) [unverified].

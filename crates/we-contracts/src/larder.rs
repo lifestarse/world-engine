@@ -52,9 +52,12 @@ impl Lot {
         self.ready() != raw && self.lump.rot() < market().throw_at
     }
 
-    /// Whether people would pour the two together, and may: both are worked out up to the same instant.
+    /// Whether people would pour the two together, and may: both are worked out up to the same instant. Nobody pours good
+    /// food on what he would throw away.
     fn pours(&self, other: &Lot) -> bool {
+        let bad = |lot: &Lot| lot.lump.rot() >= market().throw_at;
         self.spec == other.spec
+            && bad(self) == bad(other)
             && self.lump.marks == other.lump.marks
             && self.lump.was == other.lump.was
             && self.lump.aged_to == other.lump.aged_to
@@ -379,5 +382,39 @@ pub fn market() -> &'static MarketData {
     match MARKET.get_or_init(|| MarketData::parse(MARKET_JSON)) {
         Ok(d) => d,
         Err(e) => panic!("the embedded market table is invalid: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lump::{Grain, GERMS};
+    use we_core::time::Instant;
+
+    /// \[NEW\] However many lots lie there, the rotten one is poured to none that is good.
+    #[test]
+    fn nobody_pours_good_food_on_rotten() {
+        let lot = |hours: i64, germs: f64| {
+            let now = Instant::at_minute(60 * 24 * 30);
+            let mut lump = Lump::of_spec("groceries", 1.0, Some(290.0), now).unwrap();
+            lump.born = Instant::at_minute(60 * hours);
+            lump.stuff
+                .insert(GERMS.into(), Grain::from_kg(germs).unwrap());
+            Lot {
+                spec: SpecKey::new("groceries").unwrap(),
+                pieces: 1.0,
+                lump,
+                along_h: None,
+            }
+        };
+        let mut larder = Larder::default();
+        // The two worst are the most alike, one on each side of the line.
+        for (day, germs) in [4e-4, 2.9e-4, 2e-5, 2e-6, 1e-8].into_iter().enumerate() {
+            larder.put(lot(48 * day as i64, germs));
+        }
+        let bad = |l: &&Lot| l.lump.rot() >= market().throw_at;
+        let kg: f64 = larder.0.iter().filter(bad).map(|l| l.lump.kg()).sum();
+        assert_eq!(larder.0.len(), LOTS_OF_A_SPEC);
+        assert!((kg - 1.0).abs() < 0.01, "{kg} kg rotten");
     }
 }

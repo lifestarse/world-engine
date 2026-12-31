@@ -110,7 +110,7 @@ pub fn minds_of(c: &PlanetConditions, epoch: i64) -> Option<BiosphereBuild> {
 }
 
 /// [`minds_of`] with a tree grown at least so far.
-fn minds_in(tree: &Tree, c: &PlanetConditions, epoch: i64) -> Option<BiosphereBuild> {
+pub(crate) fn minds_in(tree: &Tree, c: &PlanetConditions, epoch: i64) -> Option<BiosphereBuild> {
     let kinds = tree.minds_at(epoch);
     // They share the planet as they share its food.
     let shares = shares_of(&kinds.iter().map(|k| k.kcal_yr).collect::<Vec<f64>>())?;
@@ -172,7 +172,7 @@ impl LifeService {
         let kept = lock(&self.trees).get(&print).cloned();
         let mut tree = match kept {
             Some(t) => t,
-            None => Tree::new(Ground::of(c)?),
+            None => Tree::grown(Ground::of(c)?, epoch),
         };
         tree.grow(epoch);
         let got = ask(&tree);

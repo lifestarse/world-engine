@@ -54,11 +54,8 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
     // Who hunts nothing named and meets nothing has no game: none was found in the time he searched, or none
     // lives here. The time of a vain search is spent.
     let nothing_lives = |sp: &str| {
-        !store.some_left(
-            &f.place.id,
-            sp,
-            f.place.game.get(sp).map_or(0.0, |s| s.per_km2),
-        )
+        let of = f.place.game.get(sp);
+        !of.is_some_and(|of| store.some_left(&f.place.id, sp, of))
     };
     if c.op == "hunt"
         && fr.patient.is_none()
@@ -255,6 +252,9 @@ pub fn judge(fr: &LaFrame, f: &LaFacts, store: &LandStore) -> Result<LaRuling, F
             if n.lactating == Some(true) && (!milk || kind.milk_kg_day(cr.kg) <= 0.0) {
                 return Err(refuse("not_lactating"));
             }
+            if n.laying == Some(true) && !rec.body.as_ref().is_some_and(|b| b.eggs_kg > 0.0) {
+                return Err(refuse("no_eggs"));
+            }
             if n.wool == Some(true) {
                 // How long the fleece grows is biology, in standard days.
                 let shorn = rec
@@ -427,7 +427,16 @@ pub fn check_spec(
         m += 5;
     }
     if creature.is_some_and(|cr| store.rec(&cr.id).tamed)
-        && ["milk", "shear", "harness", "treat", "lead", "slaughter"].contains(&c.op.as_str())
+        && [
+            "milk",
+            "take_eggs",
+            "shear",
+            "harness",
+            "treat",
+            "lead",
+            "slaughter",
+        ]
+        .contains(&c.op.as_str())
     {
         m += 10;
     }

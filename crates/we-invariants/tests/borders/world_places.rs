@@ -102,6 +102,7 @@ fn a_whole_planet_keeps_its_books() {
     within("a planet", 180, || {
         let cfg = EngineConfig {
             cosmos_subdiv: 2,
+            tech: Default::default(),
             ..EngineConfig::default()
         };
         let mut e = made(42, 8, cfg);

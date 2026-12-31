@@ -414,7 +414,8 @@
     "cut_j_m2": {"v": null, "src": "no number: no work of cutting this rock with an edge was read"}
   },
   "steel": {
-    "lam": {"v": 45, "src": "[П] Wood Handbook FPL-GTR-282 (2021), с. 4-13, справочное число"}
+    "lam": {"v": 45, "src": "[П] Wood Handbook FPL-GTR-282 (2021), с. 4-13, справочное число"},
+    "hard_pa": {"v": [1370000000, 5900000000], "src": "[S] [unverified] Vickers, times 9.807e6: mild steel about 140 (the table of Univ. Kiel for iron); the high end, a quenched edge of 600, is an estimate"}
   },
   "thatch": {
     "lam": {"v": null, "src": "числа нет: вид кровли (солома или тростник) не назван; солома 0.07 CIBSE A3 - пересказ [В]"}
@@ -460,18 +461,21 @@
     "mor": {"v": null, "src": "числа нет: прочность - только блоги с противоречиями (80-400 МПа), не брать [Н]"},
     "tens": {"v": [303000000, 465000000], "src": "[П] Vidovszky, Kiss 2018, Periodica Polytechnica Civil Eng. 62(4), табл. 5, кованое железо, ручная ковка XVIII - нач. XX в.: разрыв 5 образцов; числа блогов не внесены"},
     "lam": {"v": null, "src": "числа нет: 45 Вт/(м·К) WH4 с. 4-13 [П] - для стали; для кричного железа не найдено [Н]"},
-    "yield": {"v": [179000000, 373000000], "src": "[П] Vidovszky, Kiss 2018, Periodica Polytechnica Civil Eng. 62(4), табл. 5, кованое железо, ручная ковка XVIII - нач. XX в.: текучесть 5 образцов"}
+    "yield": {"v": [179000000, 373000000], "src": "[П] Vidovszky, Kiss 2018, Periodica Polytechnica Civil Eng. 62(4), табл. 5, кованое железо, ручная ковка XVIII - нач. XX в.: текучесть 5 образцов"},
+    "hard_pa": {"v": [780000000, 1370000000], "src": "[S] [unverified] Vickers, times 9.807e6: soft pure iron about 80 (Univ. Kiel, Iron, Steel and Swords, https://www.tf.uni-kiel.de/matwis/amat/iss/kap_3/backbone/r3_3_2.html), mild steel about 140 in the same table; bloomery iron lies between"}
   },
   "bloomery_iron": {
     "tens": {"v": null, "src": "числа нет: прочность кричного железа не измерена в прочитанном [Н]; «высокая прочность» фосфористого - без числа [В]"}
   },
   "copper": {
-    "rho": {"v": null, "src": "числа нет: источник плотности не найден [Н]"}
+    "rho": {"v": null, "src": "числа нет: источник плотности не найден [Н]"},
+    "hard_pa": {"v": [460000000, 1270000000], "src": "[S] [unverified] Vickers and Brinell, times 9.807e6: 47 annealed (https://arxiv.org/pdf/2403.03198), at most 130 hammered cold (Moore, in NBS J. Res. 13, 745)"}
   },
   "bronze": {
     "rho": {"v": null, "src": "числа нет: источник плотности не найден [Н]"},
     "mor": {"v": null, "src": "числа нет: прочность - только блоги с противоречиями (80-400 МПа), не брать [Н]"},
-    "tens": {"v": null, "src": "числа нет: открытого измерения нет [Н]; 241 МПа только MatWeb (C91100) [В], не внесено; числа блогов не брать"}
+    "tens": {"v": null, "src": "числа нет: открытого измерения нет [Н]; 241 МПа только MatWeb (C91100) [В], не внесено; числа блогов не брать"},
+    "hard_pa": {"v": [1080000000, 2160000000], "src": "[S] [unverified] Vickers, times 9.807e6: good tin bronze with 10 % tin about 220 (the same table of Univ. Kiel); the low end, cast and not hammered, is an estimate of 110"}
   },
   "tin": {
     "rho": {"v": null, "src": "числа нет: источник плотности не найден [Н]"}

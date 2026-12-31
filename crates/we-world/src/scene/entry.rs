@@ -170,7 +170,7 @@ impl<S: EventStore> Engine<S> {
             .sites
             .get(site)
             .map(|x| x.tech)
-            .unwrap_or(self.spec.tech);
+            .unwrap_or(self.spec.tier());
         s.place_tags = tags.iter().map(|t| t.as_str().to_string()).collect();
         if let Some(g) = self.graphs.get(&site) {
             s.space.door_to = g.way_off(spec.place);

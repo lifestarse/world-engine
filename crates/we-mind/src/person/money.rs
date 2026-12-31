@@ -21,6 +21,37 @@ use we_core::units::Money;
 /// MONTH_DAYS = 30 local days (accounting month).
 pub const MONTH_DAYS: i64 = 30;
 
+/// \[NEW\] What each ware costs against the work in it, in the order of `trades::wares`: more where it lacks.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Dear([f32; WARES_MOST]);
+
+/// A table of wares has at most so many rows.
+pub(crate) const WARES_MOST: usize = 32;
+
+impl Default for Dear {
+    fn default() -> Dear {
+        Dear([1.0; WARES_MOST])
+    }
+}
+
+impl Dear {
+    /// The factors of all wares, in their order.
+    pub fn of(rows: impl Iterator<Item = f64>) -> Dear {
+        let mut out = Dear::default();
+        for (to, x) in out.0.iter_mut().zip(rows) {
+            *to = x as f32;
+        }
+        out
+    }
+    pub fn price_of(&self, ware: &str) -> f64 {
+        let at = crate::person::trades::wares()
+            .keys()
+            .position(|k| k.as_str() == ware);
+        at.and_then(|i| self.0.get(i))
+            .map_or(1.0, |x| f64::from(*x))
+    }
+}
+
 /// \[NEW\] What prices at a settlement are made of.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SitePrices {
@@ -28,6 +59,9 @@ pub struct SitePrices {
     pub ref_income: Money,
     /// Price of food against the work in it: 1 = everybody gets what he needs, more = it lacks.
     pub food: f64,
+    /// The same for wares.
+    #[serde(default)]
+    pub dear: Dear,
 }
 
 impl SitePrices {
@@ -36,6 +70,7 @@ impl SitePrices {
         SitePrices {
             ref_income,
             food: 1.0,
+            dear: Dear::default(),
         }
     }
 }

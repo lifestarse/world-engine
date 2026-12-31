@@ -101,13 +101,6 @@ pub struct NodeDef {
     pub need: TagMask,
 }
 
-impl NodeDef {
-    /// cost = 1 / (6000 * 1.48^tier).
-    pub fn cost(&self) -> f64 {
-        1.0 / (6000.0 * we_core::math::powi(1.48, i32::from(self.tier)))
-    }
-}
-
 fn defs() -> &'static [NodeDef] {
     static D: OnceLock<Vec<NodeDef>> = OnceLock::new();
     D.get_or_init(|| {
@@ -139,7 +132,7 @@ fn defs() -> &'static [NodeDef] {
             d(T::Energy, 0, &[], &[]),
             d(T::Energy, 1, &[&[Muscle]], &[Tag::Fire]),
             d(T::Energy, 2, &[&[Muscle]], &[Grip]),
-            d(T::Energy, 5, &[&[Node::Fire], &[Iron]], &[Fuel]),
+            d(T::Energy, 5, &[&[Node::Fire], &[Iron], &[Science]], &[Fuel]),
             d(T::Energy, 6, &[&[CoalAndSteam, Bioelectricity], &[Science]], &[]),
             d(T::Energy, 4, &[&[GrownShell], &[Counting]], &[Bio]),
             d(T::Energy, 7, &[&[Bioelectricity], &[GeneMedicine]], &[Bio]),
@@ -213,7 +206,8 @@ pub const REMADE: KnowMask = Node::BodyRemaking.bit();
 pub const BASIS: KnowMask = Node::Iron.bit() | Node::Biocomposites.bit();
 pub const COMPUTE_NET: KnowMask = Node::Network.bit() | Node::LivingComputers.bit();
 pub const NEEDS_FUEL: KnowMask = Node::CoalAndSteam.bit() | Node::SteamEngines.bit() | Node::Gunpowder.bit();
-pub const NEEDS_METAL: KnowMask = Node::Copper.bit() | Node::Bronze.bit() | Node::Iron.bit() | Node::Steel.bit() | Node::Alloys.bit();
+/// Nodes that eat whole beds of ore. What smiths need, a kilogram a head, the bogs and the scrap give for ever.
+pub const NEEDS_METAL: KnowMask = Node::Steel.bit() | Node::Alloys.bit();
 
 /// Metal-path rungs (rung, node).
 pub const RUNGS: [(u8, Node); 16] = [
@@ -238,15 +232,42 @@ pub const EITHER: [(Node, u8); 8] = [
     (Node::Nanomaterials, 11), (Node::ArtificialMind, 12),
 ];
 
-/// Memory carriers: keep = max value among known carriers, default 0.1.
-pub fn durable(mask: KnowMask) -> f64 {
-    let mut k: f64 = 0.1;
-    for (n, v) in [(Node::Network, 0.92), (Node::Printing, 0.72), (Node::KnotArchives, 0.6), (Node::Writing, 0.4)] {
-        if mask & n.bit() != 0 {
-            k = k.max(v);
-        }
-    }
-    k
+/// Nodes that need a heavy metal that splits.
+pub const NEEDS_RARE: KnowMask = Node::Atom.bit();
+/// Nodes that work by the power of machines only.
+pub const NEEDS_POWER: KnowMask = Node::Fertilizers.bit() | Node::FoodSynthesis.bit() | Node::Steel.bit() | Node::Alloys.bit() | Node::Nanomaterials.bit()
+    | Node::Electricity.bit() | Node::SteamEngines.bit() | Node::Motors.bit() | Node::Aviation.bit() | Node::Rockets.bit() | Node::HeavyRockets.bit()
+    | Node::InterplanetaryShips.bit() | Node::Starships.bit() | Node::Telegraph.bit() | Node::Radio.bit() | Node::Network.bit() | Node::MassArmies.bit()
+    | Node::NuclearWeapons.bit() | Node::BodyImplants.bit() | Node::ElectronicComputers.bit() | Node::Microchips.bit() | Node::ArtificialMind.bit();
+
+/// Whether anything known drives machines: coal or a heavy metal that is still there, what is grown, or the fire of the stars.
+pub fn power(mask: KnowMask, fuel: bool, rare: bool) -> bool {
+    let of = |n: Node| mask & n.bit() != 0;
+    (fuel && of(Node::CoalAndSteam)) || (rare && of(Node::Atom)) || of(Node::Fusion) || of(Node::Bioelectricity) || of(Node::Bioreactors)
+}
+
+/// \[A\] How many live on a land by what they know of food, in fills: who gathers needs a hundred times the ground of who sows.
+pub fn feeds(mask: KnowMask, power: bool) -> f64 {
+    let of = |n: Node| mask & n.bit() != 0;
+    let ways = [(Node::Farming, 0.3), (Node::FishPens, 0.1), (Node::FungusGardens, 0.15)];
+    // By what the ground is made to bear more, and whether machines do it.
+    let more = [
+        (Node::Irrigation, 1.5, false), (Node::PackAnimalsAndWheel, 1.4, false), (Node::Iron, 1.3, false), (Node::Fertilizers, 3.0, true),
+        (Node::Breeding, 1.7, false), (Node::Motors, 1.5, true), (Node::FoodSynthesis, 1.5, true),
+    ];
+    let from: f64 = ways.iter().filter(|w| of(w.0)).map(|w| w.1).sum();
+    let times: f64 = more.iter().filter(|m| of(m.0) && (power || !m.2)).map(|m| m.1).product();
+    0.01 + from * times
+}
+
+/// \[A\] How much of what was tried is not tried again, as many times: marks outlast heads, and who asks one thing at a time
+/// learns more of each trial.
+pub fn remembers(mask: KnowMask) -> f64 {
+    [(Node::Writing, 1.5), (Node::KnotArchives, 1.5), (Node::Printing, 2.0), (Node::Science, 2.0), (Node::Network, 2.0)]
+        .iter()
+        .filter(|(n, _)| mask & n.bit() != 0)
+        .map(|x| x.1)
+        .product()
 }
 
 /// Per track, max(tier + 1) over known nodes (0 = nothing known).
@@ -266,19 +287,9 @@ pub fn ok(n: Node, mask: KnowMask) -> bool {
     n.def().req.iter().all(|g| mask & g != 0)
 }
 
-/// Nodes that can be learned next, with weights cost(i), and the sum of weights.
-pub fn candidates(mask: KnowMask, tags: TagMask, ban: KnowMask) -> (Vec<(Node, f64)>, f64) {
-    let mut v = Vec::new();
-    let mut sum = 0.0;
-    for n in Node::ALL {
-        let d = n.def();
-        if (mask | ban) & n.bit() == 0 && d.need & !tags == 0 && ok(n, mask) {
-            let c = d.cost();
-            sum += c;
-            v.push((n, c));
-        }
-    }
-    (v, sum)
+/// Nodes that can be learned next.
+pub fn candidates(mask: KnowMask, tags: TagMask, ban: KnowMask) -> Vec<Node> {
+    Node::ALL.into_iter().filter(|n| (mask | ban) & n.bit() == 0 && n.def().need & !tags == 0 && ok(*n, mask)).collect()
 }
 
 /// Everything this planet and these bodies could ever know (fixpoint from BASE).
@@ -322,7 +333,9 @@ pub fn closure(mut mask: KnowMask) -> KnowMask {
 /// (metal rung a, bio rung b).
 pub fn ladder(mask: KnowMask) -> (u8, u8) {
     let based = mask & BASIS != 0 && mask & WRITE != 0;
-    let mut a = RUNGS.iter().filter(|(r, n)| mask & n.bit() != 0 && (*r <= 3 || based)).map(|x| x.0).max().unwrap_or(0);
+    // A sail alone makes no new age: the ships that carry it far come with print, archives or guns.
+    let afar = mask & (Node::Printing.bit() | Node::KnotArchives.bit() | Node::Gunpowder.bit()) != 0;
+    let mut a = RUNGS.iter().filter(|(r, n)| mask & n.bit() != 0 && (*r <= 3 || based) && (*n != Node::Sail || afar)).map(|x| x.0).max().unwrap_or(0);
     if based && mask & STAR != 0 && mask & REMADE != 0 {
         a = 16;
     }
@@ -395,9 +408,9 @@ pub fn tier_mask(t: TechTier, tags: TagMask, ban: KnowMask, cap: u8, bio: u8) ->
     let max_rung = [1u8, 2, 3, 5, 6, 9, 16][t.index().min(6)];
     let ban = RUNGS.iter().chain(BIO_RUNGS.iter()).filter(|x| x.0 > max_rung).fold(ban, |m, x| m | x.1.bit());
     loop {
-        let (mut c, _) = candidates(mask, tags, ban);
-        c.sort_by_key(|(n, _)| (n.def().tier, n.index()));
-        let pick = c.into_iter().map(|x| x.0).find(|n| n.def().tier <= ceil && tier_from_rung(rung(mask | n.bit(), cap, bio)) <= t);
+        let mut c = candidates(mask, tags, ban);
+        c.sort_by_key(|n| (n.def().tier, n.index()));
+        let pick = c.into_iter().find(|n| n.def().tier <= ceil && tier_from_rung(rung(mask | n.bit(), cap, bio)) <= t);
         match pick {
             Some(n) => mask |= n.bit(),
             None => return mask,
@@ -423,7 +436,6 @@ mod tests {
         assert_eq!(base.iter().fold(0, |m, n| m | n.bit()), BASE);
         assert_eq!(Node::Fusion.def().req.len(), 3);
         assert_eq!(Node::Starships.def().tier, 12);
-        assert!((Node::Foraging.def().cost() - 1.0 / 6000.0).abs() < 1e-18);
     }
 
     #[test]
@@ -456,7 +468,11 @@ mod tests {
         assert_eq!((bio_limit(0.9), bio_limit(0.4), bio_limit(0.25), bio_limit(0.1)), (11, 8, 5, 2));
         assert_eq!((compute_of(10), compute_of(12)), (0.0, 100.0));
         assert_eq!(levels(BASE)[Track::Food as usize], 1);
-        assert_eq!(durable(WRITE | Node::Printing.bit()), 0.72);
+        assert_eq!(remembers(WRITE | Node::Printing.bit()), 3.0);
+        assert!(feeds(BASE | Node::Farming.bit(), false) > 20.0 * feeds(BASE, false));
+        assert!(feeds(ALL_MASK, true) > feeds(ALL_MASK, false));
+        let coal = Node::CoalAndSteam.bit();
+        assert!(power(coal, true, false) && !power(coal, false, true));
     }
 
     #[test]

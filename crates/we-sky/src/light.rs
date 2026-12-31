@@ -158,6 +158,13 @@ pub struct SkyView {
     /// [NEW] The same moons in the light of the second sun.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moons_by_second: Vec<MoonLight>,
+    /// [NEW] Light of the aurora, lux ([`crate::aurora`]).
+    #[serde(default, skip_serializing_if = "no_light")]
+    pub aurora_lux: f64,
+}
+
+fn no_light(lux: &f64) -> bool {
+    *lux == 0.0
 }
 
 /// Star flux at the planet at sky time `t` over `SOLAR_CONSTANT_W_M2`: that of the first star of a pair.
@@ -179,6 +186,7 @@ pub fn sky_view(sys: &PlanetSystem, lat_deg: f64, lon_deg: f64, t: f64) -> SkyRe
         moons,
         second_sun: None,
         moons_by_second: Vec::new(),
+        aurora_lux: crate::aurora::lux(sys, lat_deg, lon_deg, t),
     };
     if let (Some(s), Some(two)) = (second, two) {
         let (moons, obscured) = lit_moons(sys, &up, &two, Some(&one), (lat_deg, lon_deg), t)?;
@@ -242,10 +250,11 @@ pub fn sky_of_sun_elevation(sun_elev_deg: f64, flux_ratio: f64) -> SkyResult<Sky
         moons: Vec::new(),
         second_sun: None,
         moons_by_second: Vec::new(),
+        aurora_lux: 0.0,
     })
 }
 
-/// Outdoor illuminance, lux: (suns + moons + starlight) times the cloud factor.
+/// Outdoor illuminance, lux: (suns + moons + aurora + starlight) times the cloud factor.
 pub fn lux_outdoor(view: &SkyView, cloud: f64, fog: bool) -> SkyResult<f64> {
     let of_sun = |elev_deg: f64, flux_ratio: f64, obscured: f64| -> SkyResult<f64> {
         Ok(sun_lux_clear(elev_deg, flux_ratio)? * (1.0 - obscured.clamp(0.0, 1.0)))
@@ -258,7 +267,7 @@ pub fn lux_outdoor(view: &SkyView, cloud: f64, fog: bool) -> SkyResult<f64> {
     for m in view.moons.iter().chain(&view.moons_by_second) {
         moon += moon_lux(m.elev_deg, m.phase_angle_deg, m.scale)? * m.shadow;
     }
-    Ok((sun + moon + STARLIGHT_LUX) * cloud_factor(cloud, fog)?)
+    Ok((sun + moon + view.aurora_lux + STARLIGHT_LUX) * cloud_factor(cloud, fog)?)
 }
 
 /// Light like day: no light penalty for vision (lux >= 100).

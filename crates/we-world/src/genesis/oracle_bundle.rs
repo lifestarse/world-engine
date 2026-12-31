@@ -26,7 +26,7 @@ fn yield_of(loss: f64, usual: f64) -> f64 {
 
 impl MapPolity {
     pub fn new(
-        society: Arc<dyn Society + Send + Sync>,
+        society: Arc<SocietyEngine>,
         model: Arc<PlanetModel>,
         spec: GenesisSpec,
         tech: TechConfig,
@@ -461,6 +461,15 @@ impl PolityOracle for MapPolity {
             .insert(site, got.clone());
         got.map(Some)
     }
+    fn near(
+        &self,
+        site: SiteId,
+        year: i64,
+        days: f64,
+    ) -> Result<Vec<we_contracts::polity::NearSite>, PolityUnavailable> {
+        self.since_home(year)?;
+        self.in_year(year, |w| Ok(w.near(site, days)?))
+    }
     fn site_society(
         &self,
         site: SiteId,
@@ -536,7 +545,22 @@ impl PolityOracle for MapPolity {
                     })
                 }
             };
-            Ok(SiteYear { tech: c.tech, seat })
+            // Its townspeople and those who live on so much land around it, in the villages it reaches and is back from in a
+            // day, hold its crafts.
+            let urban = seat.as_ref().map_or(0, |s: &SiteSeat| s.urban) as f64;
+            let near = self.in_year(year, |w| Ok(w.near(site, 0.5)?))?;
+            let all: f64 = near.iter().map(|n| n.people as f64).sum();
+            let each_km2 = near.first().map_or(f64::INFINITY, |n| n.land_km2);
+            let around = |km2: f64| urban + (all - urban).clamp(0.0, km2 / each_km2.max(1e-9));
+            let home = CosmicYear(self.home_year);
+            let crafts =
+                self.society
+                    .place_crafts(&self.world()?, &self.spec, home, year, site, around)?;
+            Ok(SiteYear {
+                tech: c.tech,
+                crafts,
+                seat,
+            })
         });
         YearAnswers::of(&mut lock(&self.answers), year)
             .site_years

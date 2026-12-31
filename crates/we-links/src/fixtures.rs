@@ -328,6 +328,7 @@ pub(crate) fn fauna_row(
     let given = &we_contracts::animals::table().given;
     we_contracts::animals::WildStock {
         per_km2: 1.0,
+        full_km2: 1.0,
         young_a_day: 0.0,
         stray_km: 1.0,
         card: we_contracts::animals::AnimalCard {

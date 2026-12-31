@@ -209,6 +209,9 @@ pub struct SceneActor {
     /// He lives in the built-up part of his settlement (None = nobody of the world stands behind him).
     #[serde(default)]
     pub in_town: Option<bool>,
+    /// \[NEW\] What his house holds and owes; None = nobody of the world stands behind him, or he lives with machines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<we_society::status::Standing>,
     /// Load on him that the scene has no items for, kg (`Scene::load_kg`).
     #[serde(default)]
     pub unlisted_kg: f64,
@@ -286,6 +289,7 @@ impl SceneActor {
             income: None,
             world_body: false,
             in_town: None,
+            standing: None,
             unlisted_kg: 0.0,
             species: None,
             traits: None,
@@ -404,6 +408,13 @@ pub struct SceneItem {
     /// Whetted and not yet dulled.
     #[serde(default)]
     pub sharp: bool,
+    /// How its edge bites by its stuff and its work (`we_environ::contact::edge::bite`), 1 = as that of its row.
+    #[serde(default = "usual")]
+    pub edge: f64,
+}
+
+fn usual() -> f64 {
+    1.0
 }
 
 impl SceneItem {
@@ -435,6 +446,7 @@ impl SceneItem {
             temp_c: None,
             burnt_s: 0.0,
             sharp: false,
+            edge: 1.0,
         }
     }
     /// A scene item of a world item (we-world request pass 4, w3 3.13): id, spec, kind, mass,
@@ -470,6 +482,9 @@ impl SceneItem {
         x.grips = it.grips;
         if it.kind == ItemKind::Weapon {
             x.weapon = WeaponKey::new(we_checks::combat::weapon_row(spec)).ok();
+            if let Some(made) = &it.made {
+                x.edge = we_environ::contact::edge::bite(&made.mat, made.work);
+            }
         }
         x.torch = spec == "torch";
         if let Some(r) = we_sim::lights::light_row(spec, it.mass_kg) {

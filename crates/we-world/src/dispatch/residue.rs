@@ -56,7 +56,7 @@ use we_checks::dice::{DiceScope, DiceSource, RollKey};
 use we_contracts::actions::TargetRef;
 use we_contracts::control::{EntityRef, FeltItem, Handle, OutcomeView};
 use we_contracts::effect::{Effect, FactRef, KnowSource, Taken, ThingSpec};
-use we_contracts::items::{Item, ItemAt};
+use we_contracts::items::{Item, ItemAt, Made};
 use we_contracts::keys::{ClassId, FactId, SpecKey, StateKey, VerbKey};
 use we_contracts::lump::{Rot, Sink};
 use we_contracts::makeup;
@@ -886,13 +886,16 @@ impl<S: EventStore> Engine<S> {
             }
         };
         let (kind, spec, size) = (it.kind, it.spec.clone(), it.size);
-        let (lies, owner) = (it.at.clone(), it.owner);
+        let (lies, owner, made) = (it.at.clone(), it.owner, it.made.clone());
         let new = self
             .st
             .items
             .create(&mut self.st.ids, kind, spec, kg, size, lies, owner);
-        if let (Some(it), Some(part)) = (self.st.items.get_mut(new), part) {
-            it.set_lump(part);
+        if let Some(it) = self.st.items.get_mut(new) {
+            it.made = made;
+            if let Some(part) = part {
+                it.set_lump(part);
+            }
         }
         Some(new)
     }
@@ -902,7 +905,7 @@ impl<S: EventStore> Engine<S> {
     /// one of the land that is eaten under another name (rye as grain) gets the make-up of that food here. The
     /// marks (`mark:poisonous`) go on the matter. Made of things of the world it is their matter (`parts_of`) and
     /// weighs no more than they give; what is over of them the rows of the act use up. An item record has no field for the
-    /// numeric notes (`lot`, `grain_kg`), for other tags (`quality:fine`) and for the marks of a thing without a make-up: each is a gap.
+    /// numeric notes (`lot`, `grain_kg`), for other tags than its stuff and work (`kind:tool`) and for the marks of a thing without a make-up: each is a gap.
     fn make_thing(&mut self, actor: ActorId, m: &MadeThing, stock: &mut Material, at: Instant) {
         let Ok(spec) = SpecKey::new(m.spec.as_str()) else {
             self.gap("world.acts.residue", format!("made: bad spec {}", m.spec));
@@ -941,10 +944,15 @@ impl<S: EventStore> Engine<S> {
             );
         }
         let mut marks: BTreeSet<String> = BTreeSet::new();
+        let (mut mat, mut work) = (None, None);
         for tag in &m.tags {
-            match tag.strip_prefix("mark:") {
-                Some(mark) if own => {
+            match tag.split_once(':') {
+                Some(("mark", mark)) if own => {
                     marks.insert(mark.to_string());
+                }
+                Some(("mat", x)) => mat = Some(x.to_string()),
+                Some(("work", x)) if x.parse::<f64>().is_ok_and(|w| w > 0.0) => {
+                    work = x.parse().ok();
                 }
                 _ => self.gap(
                     "world.acts.residue",
@@ -952,6 +960,15 @@ impl<S: EventStore> Engine<S> {
                 ),
             }
         }
+        let hand = match actor {
+            ActorId::Person(p) => Some(p),
+            _ => None,
+        };
+        let made = mat.map(|mat| Made {
+            mat,
+            work: work.unwrap_or(1.0),
+            by: hand,
+        });
         let by = m.owner.unwrap_or(actor);
         let materials: Vec<ItemId> = m.from.iter().filter_map(item_of).collect();
         for _ in 0..m.count.max(1) {
@@ -1000,6 +1017,9 @@ impl<S: EventStore> Engine<S> {
                 .collect();
             if let [id] = new.as_slice() {
                 self.mark_made(*id, &marks);
+                if let Some(it) = self.st.items.get_mut(*id) {
+                    it.made.clone_from(&made);
+                }
             }
             if let (None, [id]) = (known, new.as_slice()) {
                 // No reference size for the spec: sized by the mass class of a hand thing.

@@ -62,6 +62,10 @@ pub struct ChronicleConfig {
     /// Bug C-3 fix.
     #[serde(default)]
     pub doom: bool,
+    /// \[NEW\] The genesis asks for no level: its people live in a year of their own history before the machines, and
+    /// `GenesisSpec.tech` becomes the level that history has in that year.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lived: bool,
 }
 
 /// WorldConfig.tech: where the tech tier of every species and year comes from (C2).
@@ -86,6 +90,16 @@ impl Default for TechConfig {
 }
 
 impl TechConfig {
+    /// \[NEW\] The level of the world is that of the history of its people.
+    pub fn of_history() -> TechConfig {
+        TechConfig::Chronicle(ChronicleConfig {
+            lived: true,
+            ..ChronicleConfig::default()
+        })
+    }
+    pub fn is_of_history(&self) -> bool {
+        matches!(self, TechConfig::Chronicle(c) if c.lived)
+    }
     /// The tier at a calendar year for Fixed and Schedule; None in Chronicle mode (the society crate
     /// simulates it).
     pub fn scheduled_tier(&self, year: i64) -> Option<TechTier> {
@@ -165,8 +179,9 @@ pub struct GenesisSpec {
     /// None = the lead sapient species of the biosphere, or the human on the Earth preset (see
     /// `GenesisSpec::wanted_species`).
     pub species: Option<SpeciesId>,
-    /// Tech stage the society must have reached.
-    pub tech: TechTier,
+    /// Tech stage the society must have reached (`GenesisSpec::tier`). None = nobody asks for one: the history of the people
+    /// says it under `ChronicleConfig::lived`, else it is the default. Any stage named here fixes the level of the world.
+    pub tech: Option<TechTier>,
     /// Calendar (cosmic) year of the genesis: the only year tried, refused if it is before the snapshot of the
     /// planet, outside the time of its minds or not at the tier 'tech'. None = the first candidate year that has
     /// 'tech'.
@@ -187,7 +202,7 @@ impl Default for GenesisSpec {
             sex: None,
             age_years: None,
             species: None,
-            tech: TechTier::DEFAULT,
+            tech: None,
             tech_year: None,
             planet_preset: PlanetPreset::default(),
             name: None,
@@ -198,6 +213,10 @@ impl Default for GenesisSpec {
 }
 
 impl GenesisSpec {
+    /// The tech stage of the society: the one asked for or found in its history, else the default.
+    pub fn tier(&self) -> TechTier {
+        self.tech.unwrap_or(TechTier::DEFAULT)
+    }
     /// The species the genesis persons must have; None = the lead species of the biosphere. An Earth
     /// preset that names no species means the template human. The biosphere of a genesis and the
     /// placement of its home both ask here, so they agree.

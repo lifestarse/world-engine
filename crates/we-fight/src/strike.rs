@@ -291,6 +291,7 @@ pub fn strike(
         .get(&defender)
         .map(|g| g.worn.clone())
         .unwrap_or_default();
+    let with = item.and_then(|i| st.items.get(&i));
     let spec = StrikeSpec {
         weapon: w.key.clone(),
         defense,
@@ -301,7 +302,8 @@ pub fn strike(
         armor,
         // who stands at the very end of his reach is within it (the bound above)
         distance_m: d.min(w.reach_m),
-        sharp: item.and_then(|i| st.items.get(&i)).is_some_and(|x| x.sharp),
+        sharp: with.is_some_and(|x| x.sharp),
+        edge: with.map_or(1.0, |x| x.edge),
     };
     let r = match cx
         .p
@@ -594,6 +596,7 @@ mod tests {
             wet_mass_kg: None,
             consumed: false,
             sharp: false,
+            edge: 1.0,
         };
         st.items.insert(ItemId(n), item);
         st.gear.insert(

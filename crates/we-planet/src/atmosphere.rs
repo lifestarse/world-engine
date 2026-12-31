@@ -470,10 +470,11 @@ impl Inventory {
     }
 }
 
-/// \[A\] The hard light of a young star blows off so much air at the light and the pull of the Earth, bar/Gyr; where the wind of the
-/// star reaches all of the air it takes twice as much again, and a field leaves it only the caps of the poles. By the sixth power of the speed of escape it comes to some 1.4 bar for Mars over its
-/// life (Jakosky et al. 2018) and next to nothing for the Earth. What is blown off goes by the light and not by how much
-/// air there is, so thin air is lost whole. And water that goes with each bar of air, bar.
+/// \[A\] The hard light of a young star blows off so much air at the light and the pull of the Earth, bar/Gyr; where the wind of
+/// the star reaches all of the air it takes twice as much again, and a field leaves it only the caps of the poles. By the sixth
+/// power of the speed of escape it comes to some 0.8 bar for Mars over its life (Jakosky et al. 2018) and next to nothing for the
+/// Earth. What is blown off goes by the light and not by how much air there is, so thin air is lost whole. And water that goes
+/// with each bar of air, bar.
 const BLOWN_GYR: f64 = 0.026;
 const WATER_BLOWN: f64 = 8.0;
 const BY_WIND: f64 = 2.0;

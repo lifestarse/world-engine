@@ -12,9 +12,8 @@ const HALF_WAY_M: f64 = 1500.0;
 const YEAR_DAYS: f64 = 365.25;
 /// Frozen ground lets hardly any water in, C, and what it still lets in.
 const FROZEN: (f64, f64) = (-4.0, 0.1);
-/// \[A\] The least that a well has to be sunk for clean water, and the deepest that hands dig, m.
-const LEAST_WELL_M: f64 = 2.0;
-pub const DEEPEST_DUG_M: f64 = 60.0;
+/// \[A\] The least ground that stands dry over the water, m.
+const LEAST_DRY_M: f64 = 2.0;
 /// \[A\] Those who dig go on under the water they find by so much, m.
 const DUG_BELOW_M: f64 = 2.5;
 
@@ -31,13 +30,14 @@ fn lets(ground: SoilTexture) -> (f64, f64, f64) {
     }
 }
 
+/// \[A\] A spring that runs with less than this part of its usual flow is dry.
+const SPRING_DRY: f64 = 0.15;
+
 /// The water under a cell.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct GroundWater {
     /// Rain that sinks to it in a Julian year, mm; as much feeds the springs.
     pub sinks_mm: f64,
-    /// Depth of the water under the ground half way up a slope in a usual year, m.
-    pub depth_m: f64,
     /// How high it stands over the stream there, m.
     pub stands_m: f64,
     /// Days without rain in which the springs fall e times.
@@ -53,27 +53,28 @@ impl GroundWater {
         // The hill of water that lets just so much pass; it cannot stand over the ground, what is too much runs off.
         let falls = runoff_mm.max(0.0) * part * open;
         let hill = |mm: f64| mm / 1000.0 / YEAR_DAYS * HALF_WAY_M * HALF_WAY_M / (2.0 * passes);
-        let room = (up - LEAST_WELL_M).max(0.5);
+        let room = (up - LEAST_DRY_M).max(0.5);
         let sinks_mm = falls.min(falls * room / hill(falls).max(1.0e-9));
         let stands_m = hill(sinks_mm);
         GroundWater {
             sinks_mm,
-            depth_m: (up - stands_m).max(LEAST_WELL_M),
             stands_m,
             lasts_days,
         }
     }
-    /// Part of its usual flow that a spring has after `days` with `rain` times the usual rain.
-    pub fn spring_after(&self, days: f64, rain: f64) -> f64 {
+    /// Part of its usual flow that a spring has, had it `flow` so many days ago and `rain` times the usual rain since.
+    pub fn after(&self, flow: f64, days: f64, rain: f64) -> f64 {
         let left = math::exp(-days.max(0.0) / self.lasts_days);
-        left + (1.0 - left) * rain.max(0.0)
+        left * flow + (1.0 - left) * rain.max(0.0)
     }
     /// Is there water in a well when the springs run with such a part of their flow; the hill of water falls with them. It was dug
     /// in the dry months of a usual year, when they had `least` of it ([`GroundWater::in_the_dry`]).
     pub fn well_has_water(&self, flow: f64, least: f64) -> bool {
-        self.sinks_mm > 0.0
-            && self.depth_m <= DEEPEST_DUG_M
-            && self.stands_m * (least - flow.max(0.0)) < DUG_BELOW_M
+        self.stands_m * (least - flow.max(0.0)) < DUG_BELOW_M
+    }
+    /// Does a spring still run with such a part of its usual flow.
+    pub fn spring_runs(flow: f64) -> bool {
+        flow > SPRING_DRY
     }
     /// The part of the streams that still runs at the end of the driest months of a usual year; `share` is the part of the rain in
     /// each.
@@ -83,8 +84,7 @@ impl GroundWater {
         let mut least = f64::INFINITY;
         // The second year begins as the first one ended.
         for m in 0..24 {
-            let left = math::exp(-day / self.lasts_days);
-            flow = left * flow + (1.0 - left) * 12.0 * share[m % 12];
+            flow = self.after(flow, day, 12.0 * share[m % 12]);
             if m >= 12 {
                 least = least.min(flow);
             }
@@ -101,13 +101,16 @@ mod tests {
     fn a_drought_dries_springs_and_wells_and_rain_fills_them() {
         let g = GroundWater::of(300.0, SoilTexture::Loam, 60.0, 10.0);
         assert!(g.sinks_mm > 0.0 && g.sinks_mm < 300.0);
-        assert!(g.depth_m >= LEAST_WELL_M && g.stands_m > 0.0);
-        assert!((g.spring_after(1000.0, 1.0) - 1.0).abs() < 1e-12);
-        let (short, long) = (g.spring_after(30.0, 0.0), g.spring_after(400.0, 0.0));
+        assert!(g.stands_m > 0.0);
+        assert!((g.after(1.0, 1000.0, 1.0) - 1.0).abs() < 1e-12);
+        let (short, long) = (g.after(1.0, 30.0, 0.0), g.after(1.0, 400.0, 0.0));
         assert!(long < short && short < 1.0);
         assert!(g.well_has_water(0.8, 0.8) && !g.well_has_water(long, 0.8));
         // Nothing sinks in where nothing falls.
-        assert!(!GroundWater::of(0.0, SoilTexture::Sand, 60.0, 25.0).well_has_water(1.0, 1.0));
+        assert_eq!(
+            GroundWater::of(0.0, SoilTexture::Sand, 60.0, 25.0).sinks_mm,
+            0.0
+        );
     }
 
     #[test]

@@ -595,7 +595,7 @@ pub fn apply_sea_level(g: &Grid, h: &[f64], area_km2: f64, volume_km3: f64) -> S
 }
 
 /// \[A\] Half the way from a stream to the next one, m, and the steepest slope that broken rock keeps, as a share of the way.
-const VALLEY_HALF_M: f64 = 2500.0;
+pub(crate) const VALLEY_HALF_M: f64 = 2500.0;
 const HOLDS_SLOPE: f64 = 0.62;
 /// \[A\] Rise of the ground, mm a year: at the strongest border of plates, at a rift, under a vent, for each km that old
 /// mountains still stand up, and everywhere; and that at which streams keep half of the steepest slopes.
@@ -608,14 +608,14 @@ const CUTS: f64 = 0.35;
 pub fn hills(
     rel: &Relief,
     h: &[f64],
-    sea: &[bool],
+    water: &[bool],
     ice: &[bool],
     runoff_mm: &[f64],
     wet: bool,
 ) -> Vec<f64> {
     (0..h.len())
         .map(|i| {
-            if sea[i] || !wet {
+            if water[i] || !wet {
                 return 0.0;
             }
             let d = f64::from(rel.dist[i]);

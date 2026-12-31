@@ -745,6 +745,7 @@ impl<S: EventStore> Engine<S> {
             }
             Err(e) => self.gap("world.acts.families", e),
         }
+        self.wild_lives(at);
         self.herd_news(at);
         self.tell_ground(at);
         self.st.acts.decay_traces(at);

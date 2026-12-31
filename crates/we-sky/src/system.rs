@@ -75,6 +75,9 @@ pub struct PlanetSpec {
     /// [NEW] (p3 8): moons migrate secularly with t (a(t) closed form); off keeps them frozen.
     #[serde(skip_serializing_if = "core::ops::Not::not")]
     pub secular_moons: bool,
+    /// [NEW] What makes the lights of the night around its poles; None without air.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aurora: Option<crate::aurora::Glow>,
 }
 
 /// One requested moon (p3 2.2). `distance_km` wins over `dist_r`; one of them is required.
@@ -138,8 +141,12 @@ pub struct SystemSpec {
 impl SystemSpec {
     /// \[NEW\] The orbit of the planet stays clear of both stars of the pair (always so with one star).
     pub fn clear_of_companion(&self) -> bool {
-        let Some(c) = &self.companion else { return true };
-        let (Some(pull), Some(a)) = (self.star.mass_sun, self.planet.a_au) else { return false };
+        let Some(c) = &self.companion else {
+            return true;
+        };
+        let (Some(pull), Some(a)) = (self.star.mass_sun, self.planet.a_au) else {
+            return false;
+        };
         let e = self.planet.eccentricity.unwrap_or(0.0);
         if c.near {
             // The lighter star swings out farther.
@@ -154,7 +161,11 @@ impl SystemSpec {
 /// The Sun/Earth/Moon reference system of p3 6: the one named Earth preset of the sky.
 pub fn earth_spec() -> SystemSpec {
     SystemSpec {
-        star: StarSpec { mass_sun: Some(1.0), luminosity_sun: Some(1.0), radius_sun: Some(1.0) },
+        star: StarSpec {
+            mass_sun: Some(1.0),
+            luminosity_sun: Some(1.0),
+            radius_sun: Some(1.0),
+        },
         companion: None,
         planet: PlanetSpec {
             mass_earth: Some(1.0),
@@ -273,7 +284,13 @@ impl Orbit {
         let (nu, ra) = astro::kepler(mean_anomaly, self.e);
         let lam = nu + self.varpi;
         let r = self.a_m * ra;
-        BodyVec { x: r * math::cos(lam), y: r * math::sin(lam), z: 0.0, r, lon: lam }
+        BodyVec {
+            x: r * math::cos(lam),
+            y: r * math::sin(lam),
+            z: 0.0,
+            r,
+            lon: lam,
+        }
     }
 }
 
@@ -411,7 +428,10 @@ pub struct PlanetSystem {
 
 impl PlanetSystem {
     pub fn moon(&self, index: usize) -> SkyResult<&Moon> {
-        self.moons.iter().find(|m| m.index == index).ok_or(SkyError::UnknownMoon(index))
+        self.moons
+            .iter()
+            .find(|m| m.index == index)
+            .ok_or(SkyError::UnknownMoon(index))
     }
     pub fn year_s(&self) -> f64 {
         self.orbit.period_s
@@ -419,7 +439,10 @@ impl PlanetSystem {
     /// Main moon: max by (mass_ratio, -a_m) (p3 3.3 step 10).
     pub fn main_moon(&self) -> Option<&Moon> {
         self.moons.iter().max_by(|a, b| {
-            a.mass_ratio.total_cmp(&b.mass_ratio).then(b.a_m.total_cmp(&a.a_m)).then(b.index.cmp(&a.index))
+            a.mass_ratio
+                .total_cmp(&b.mass_ratio)
+                .then(b.a_m.total_cmp(&a.a_m))
+                .then(b.index.cmp(&a.index))
         })
     }
     /// Star flux at the planet's mean distance, W/m^2.
@@ -451,10 +474,19 @@ impl PlanetSystem {
         let floor = math::powf(m.roche_m, 6.5);
         let k = math::sqrt(G * self.planet.mass_kg * (1.0 + m.mass_ratio));
         // t at which a reaches the Roche floor (inward only); beyond it n is frozen at the floor value.
-        let t_floor = if s < 0.0 { (floor - c) / s } else { f64::INFINITY };
+        let t_floor = if s < 0.0 {
+            (floor - c) / s
+        } else {
+            f64::INFINITY
+        };
         let tt = t_s.min(t_floor);
-        let integral = k * 13.0 / (10.0 * s) * (math::powf((c + s * tt).max(floor), 10.0 / 13.0) - math::powf(c, 10.0 / 13.0));
-        let rest = if t_s > tt { k * math::powf(floor, -3.0 / 13.0) * (t_s - tt) } else { 0.0 };
+        let integral = k * 13.0 / (10.0 * s)
+            * (math::powf((c + s * tt).max(floor), 10.0 / 13.0) - math::powf(c, 10.0 / 13.0));
+        let rest = if t_s > tt {
+            k * math::powf(floor, -3.0 / 13.0) * (t_s - tt)
+        } else {
+            0.0
+        };
         (integral + rest) % TAU
     }
 }
@@ -523,7 +555,10 @@ pub fn migration_time_s(a1: f64, a2: f64, m: f64, q: f64, r: f64, k: f64) -> f64
 
 /// Distance after migrating outward from a0 for t seconds.
 pub fn migrated_distance_m(a0: f64, t: f64, m: f64, q: f64, r: f64, k: f64) -> f64 {
-    math::powf(math::powf(a0, 6.5) + migration_b(m, q, r, k) * t, 2.0 / 13.0)
+    math::powf(
+        math::powf(a0, 6.5) + migration_b(m, q, r, k) * t,
+        2.0 / 13.0,
+    )
 }
 
 /// Tidal torque 1.5 k G M_pert^2 R^5 / d^6.
@@ -576,7 +611,10 @@ pub fn hydrostatic_j2(m: f64, r: f64, omega: f64) -> f64 {
 
 /// Laplace radius (Tremaine, Touma & Namouni 2009): (J2 R^2 a^3 (1-e^2)^1.5 m/M*)^(1/5).
 pub fn laplace_radius_m(j2: f64, r: f64, a: f64, e: f64, m: f64, m_star: f64) -> f64 {
-    math::powf(j2 * r * r * a * a * a * math::powf(1.0 - e * e, 1.5) * m / m_star, 0.2)
+    math::powf(
+        j2 * r * r * a * a * a * math::powf(1.0 - e * e, 1.5) * m / m_star,
+        0.2,
+    )
 }
 
 // ------------------------------------------------------------------------------------------ the fate judge
@@ -634,7 +672,10 @@ pub fn moon_radius_m(mass_ratio: f64, planet_mass_kg: f64, density_kg_m3: f64) -
     let mp = fin(planet_mass_kg, "planet_mass_kg")?;
     let rho = fin(density_kg_m3, "density_kg_m3")?;
     if q <= 0.0 || mp <= 0.0 || rho <= 0.0 {
-        return Err(invalid("moon_radius_m", "mass and density must be positive"));
+        return Err(invalid(
+            "moon_radius_m",
+            "mass and density must be positive",
+        ));
     }
     Ok(moon_radius(q, mp, rho))
 }
@@ -650,9 +691,23 @@ fn is_retrograde(ctx: &Ctx, s: &Resolved, a: f64, omega: f64) -> bool {
     }
 }
 
-fn judge(ctx: &Ctx, s: &Resolved, a_in: f64, omega: f64, sync_ok: bool, can_spin_up: bool) -> Verdict {
+fn judge(
+    ctx: &Ctx,
+    s: &Resolved,
+    a_in: f64,
+    omega: f64,
+    sync_ok: bool,
+    can_spin_up: bool,
+) -> Verdict {
     let q = s.q;
-    let mut v = Verdict { a: a_in, status: MoonStatus::Stable, reason: None, lifetime_gyr: None, roche: 0.0, retrograde: false };
+    let mut v = Verdict {
+        a: a_in,
+        status: MoonStatus::Stable,
+        reason: None,
+        lifetime_gyr: None,
+        roche: 0.0,
+        retrograde: false,
+    };
     if q > MAX_MOON_RATIO {
         v.reason = Some(DropReason::TooMassive);
         return v;
@@ -785,15 +840,34 @@ fn assess_moons(ctx: &Ctx, specs: &[Resolved], omega0: f64) -> Assessed {
     let mut kept = Vec::new();
     let mut dropped = Vec::new();
     for s in &order {
-        let v = judge(ctx, s, s.a, omega, Some(s.index) == locked_to, locked_to.is_none());
+        let v = judge(
+            ctx,
+            s,
+            s.a,
+            omega,
+            Some(s.index) == locked_to,
+            locked_to.is_none(),
+        );
         if let Some(reason) = v.reason {
-            dropped.push(DroppedMoon { index: s.index, mass_ratio: s.q, requested_dist_r: s.requested_dist_r, reason });
+            dropped.push(DroppedMoon {
+                index: s.index,
+                mass_ratio: s.q,
+                requested_dist_r: s.requested_dist_r,
+                reason,
+            });
         } else {
             kept.push((s.clone(), v));
         }
     }
-    let significant = kept.iter().filter(|(s, _)| s.q > NEGLIGIBLE_MOON_RATIO).count();
-    let gap = if significant <= 2 { PAIR_GAP_HILL } else { MULTI_GAP_HILL };
+    let significant = kept
+        .iter()
+        .filter(|(s, _)| s.q > NEGLIGIBLE_MOON_RATIO)
+        .count();
+    let gap = if significant <= 2 {
+        PAIR_GAP_HILL
+    } else {
+        MULTI_GAP_HILL
+    };
     let mut accepted: Vec<(Resolved, Verdict)> = Vec::new();
     for (s, v) in kept {
         let clash = accepted.iter().any(|(s2, v2)| {
@@ -813,12 +887,23 @@ fn assess_moons(ctx: &Ctx, specs: &[Resolved], omega0: f64) -> Assessed {
     }
     accepted.sort_by(|x, y| x.1.a.total_cmp(&y.1.a).then(x.0.index.cmp(&y.0.index)));
     dropped.sort_by_key(|d| d.index);
-    Assessed { kept: accepted, dropped, omega, locked_to }
+    Assessed {
+        kept: accepted,
+        dropped,
+        omega,
+        locked_to,
+    }
 }
 
 // ------------------------------------------------------------------------------------------ build
 
-fn opt_within(x: Option<f64>, default: f64, lo: f64, hi: f64, field: &'static str) -> SkyResult<f64> {
+fn opt_within(
+    x: Option<f64>,
+    default: f64,
+    lo: f64,
+    hi: f64,
+    field: &'static str,
+) -> SkyResult<f64> {
     match x {
         Some(v) => within(v, lo, hi, field),
         None => Ok(default),
@@ -839,23 +924,39 @@ const LIGHT_POINTS: usize = 64;
 
 /// The second star of the pair in the sky of a planet. The light the planet was given is split between the two so that its mean over
 /// the years stays: a star that comes nearer and goes farther gives more than one that stays in the middle.
-fn build_companion(spec: &SystemSpec, star: &Star, orbit: &Orbit, rng: Stream) -> SkyResult<Option<Companion>> {
-    let Some(c) = &spec.companion else { return Ok(None) };
+fn build_companion(
+    spec: &SystemSpec,
+    star: &Star,
+    orbit: &Orbit,
+    rng: Stream,
+) -> SkyResult<Option<Companion>> {
+    let Some(c) = &spec.companion else {
+        return Ok(None);
+    };
     let mass_kg = within(c.mass_sun, 0.005, 20.0, "companion.mass_sun")? * M_SUN;
     let own_w = within(c.luminosity_sun, 0.0, 1e6, "companion.luminosity_sun")? * L_SUN;
     let radius_m = within(c.radius_sun, 0.005, 30.0, "companion.radius_sun")? * R_SUN;
     let a_m = within(c.separation_au, 1e-3, 1e6, "companion.separation_au")? * AU;
     let e = within(c.eccentricity, 0.0, 0.9, "companion.eccentricity")?;
     if !spec.clear_of_companion() {
-        return Err(invalid("companion.separation_au", "the planet crosses the way of a star"));
+        return Err(invalid(
+            "companion.separation_au",
+            "the planet crosses the way of a star",
+        ));
     }
     let tilt = rng.unit("companion_tilt");
     let tilt_deg = match c.tilt_deg {
         Some(d) => within(d, 0.0, 180.0, "companion.tilt_deg")?,
-        None if c.near || c.separation_au < PAIR_LEVEL_AU => PAIR_TILT_DEG * math::sqrt(-2.0 * math::ln(1.0 - tilt)),
+        None if c.near || c.separation_au < PAIR_LEVEL_AU => {
+            PAIR_TILT_DEG * math::sqrt(-2.0 * math::ln(1.0 - tilt))
+        }
         None => math::to_deg(math::acos(1.0 - 2.0 * tilt)),
     };
-    let both_kg = if c.near { star.mass_kg } else { star.mass_kg + mass_kg };
+    let both_kg = if c.near {
+        star.mass_kg
+    } else {
+        star.mass_kg + mass_kg
+    };
     let n = math::sqrt(G * both_kg / (a_m * a_m * a_m));
     let mut out = Companion {
         near: c.near,
@@ -889,9 +990,16 @@ fn build_companion(spec: &SystemSpec, star: &Star, orbit: &Orbit, rng: Stream) -
     }
     let given = star.luminosity_w * middle;
     // Around both, the light given is the plain sum of the two; around one, that sum already knows how far the second stands.
-    let first_w = if c.near { star.luminosity_w - own_w } else { (given - own_w * stars[1]) / middle };
+    let first_w = if c.near {
+        star.luminosity_w - own_w
+    } else {
+        (given - own_w * stars[1]) / middle
+    };
     if !(first_w > 0.0) {
-        return Err(invalid("companion.luminosity_sun", "more light than both stars give"));
+        return Err(invalid(
+            "companion.luminosity_sun",
+            "more light than both stars give",
+        ));
     }
     let k = given / (first_w * stars[0] + own_w * stars[1]);
     out.first_luminosity_w = k * first_w;
@@ -906,21 +1014,57 @@ pub fn build_system(spec: &SystemSpec, seed: Stream) -> SkyResult<PlanetSystem> 
     let rng = seed.domain(SYSTEM_DOMAIN);
     let st = &spec.star;
     let mass_sun = required(st.mass_sun, 0.08, 20.0, "star.mass_sun")?;
-    let lum_sun = opt_within(st.luminosity_sun, math::powf(mass_sun, 3.5), 1e-5, 1e6, "star.luminosity_sun")?;
-    let rad_sun = opt_within(st.radius_sun, math::powf(mass_sun, 0.8), 0.05, 30.0, "star.radius_sun")?;
+    let lum_sun = opt_within(
+        st.luminosity_sun,
+        math::powf(mass_sun, 3.5),
+        1e-5,
+        1e6,
+        "star.luminosity_sun",
+    )?;
+    let rad_sun = opt_within(
+        st.radius_sun,
+        math::powf(mass_sun, 0.8),
+        0.05,
+        30.0,
+        "star.radius_sun",
+    )?;
     let p = &spec.planet;
     let mass_e = required(p.mass_earth, 1e-4, 30.0, "planet.mass_earth")?;
-    let rad_e = opt_within(p.radius_earth, math::powf(mass_e, 0.27), 0.03, 4.0, "planet.radius_earth")?;
+    let rad_e = opt_within(
+        p.radius_earth,
+        math::powf(mass_e, 0.27),
+        0.03,
+        4.0,
+        "planet.radius_earth",
+    )?;
     let a_au = required(p.a_au, 0.005, 100.0, "planet.a_au")?;
     let e = required(p.eccentricity, 0.0, 0.9, "planet.eccentricity")?;
     let mut obliquity_deg = required(p.obliquity_deg, 0.0, 180.0, "planet.obliquity_deg")?;
     let rotation_h = required(p.rotation_h, 0.5, 1e7, "planet.rotation_h")?;
     let age_gyr = required(p.age_gyr, 0.0, 14.0, "planet.age_gyr")?;
-    let k2q = opt_within(p.k2_over_q, DEFAULT_K2_OVER_Q, 1e-5, 0.3, "planet.k2_over_q")?;
-    let k2q_long = opt_within(p.k2_over_q_long, k2q * LONG_TERM_FACTOR, 1e-6, 0.3, "planet.k2_over_q_long")?;
+    let k2q = opt_within(
+        p.k2_over_q,
+        DEFAULT_K2_OVER_Q,
+        1e-5,
+        0.3,
+        "planet.k2_over_q",
+    )?;
+    let k2q_long = opt_within(
+        p.k2_over_q_long,
+        k2q * LONG_TERM_FACTOR,
+        1e-6,
+        0.3,
+        "planet.k2_over_q_long",
+    )?;
     let gamma = opt_within(p.love_gamma, LOVE_GAMMA, 0.1, 1.0, "planet.love_gamma")?;
     let moi = opt_within(p.moi_factor, MOI_FACTOR, 0.05, 0.4, "planet.moi_factor")?;
-    let refraction = opt_within(p.refraction_deg, DEFAULT_REFRACTION_DEG, 0.0, 5.0, "planet.refraction_deg")?;
+    let refraction = opt_within(
+        p.refraction_deg,
+        DEFAULT_REFRACTION_DEG,
+        0.0,
+        5.0,
+        "planet.refraction_deg",
+    )?;
     let ocean = required(p.ocean_depth_m, 1.0, 2e5, "planet.ocean_depth_m")?;
     let star_kg = mass_sun * M_SUN;
     let m = mass_e * M_EARTH;
@@ -977,9 +1121,27 @@ pub fn build_system(spec: &SystemSpec, seed: Stream) -> SkyResult<PlanetSystem> 
             (None, None) => return Err(invalid("moon.distance", "required")),
         };
         let key = |label: &'static str| rng.unit((label, F64Bits(q), F64Bits(a_m)));
-        let e_m = opt_within(ms.eccentricity, 0.05 * key("moon_e"), 0.0, 0.5, "moon.eccentricity")?;
-        let incl_deg = opt_within(ms.inclination_deg, 6.0 * key("moon_i"), 0.0, 180.0, "moon.inclination_deg")?;
-        let density = opt_within(ms.density_kg_m3, DEFAULT_MOON_DENSITY, 300.0, 9000.0, "moon.density_kg_m3")?;
+        let e_m = opt_within(
+            ms.eccentricity,
+            0.05 * key("moon_e"),
+            0.0,
+            0.5,
+            "moon.eccentricity",
+        )?;
+        let incl_deg = opt_within(
+            ms.inclination_deg,
+            6.0 * key("moon_i"),
+            0.0,
+            180.0,
+            "moon.inclination_deg",
+        )?;
+        let density = opt_within(
+            ms.density_kg_m3,
+            DEFAULT_MOON_DENSITY,
+            300.0,
+            9000.0,
+            "moon.density_kg_m3",
+        )?;
         let ang = |x: Option<f64>, label: &'static str, field: &'static str| -> SkyResult<f64> {
             match x {
                 Some(d) => Ok(math::to_rad(within(d, -720.0, 720.0, field)?)),
@@ -1005,7 +1167,19 @@ pub fn build_system(spec: &SystemSpec, seed: Stream) -> SkyResult<PlanetSystem> 
             albedo,
         });
     }
-    let ctx = Ctx { m, r, rho, inertia, a, e, m_star: star_kg, age_s, k: k2q_long, star_locked, spin_sgn: sgn };
+    let ctx = Ctx {
+        m,
+        r,
+        rho,
+        inertia,
+        a,
+        e,
+        m_star: star_kg,
+        age_s,
+        k: k2q_long,
+        star_locked,
+        spin_sgn: sgn,
+    };
     let assessed = assess_moons(&ctx, &resolved, omega);
     omega = assessed.omega;
     // Breakup (step 6).
@@ -1043,7 +1217,11 @@ pub fn build_system(spec: &SystemSpec, seed: Stream) -> SkyResult<PlanetSystem> 
             0.0
         } else {
             let b = migration_b(m, s.q, r, k2q_long);
-            if v.retrograde || v.a < sync_radius_m(m, s.q, omega) { -b } else { b }
+            if v.retrograde || v.a < sync_radius_m(m, s.q, omega) {
+                -b
+            } else {
+                b
+            }
         };
         moons.push(Moon {
             index: s.index,
@@ -1051,7 +1229,11 @@ pub fn build_system(spec: &SystemSpec, seed: Stream) -> SkyResult<PlanetSystem> 
             a_m: v.a,
             dist_r: v.a / r,
             requested_dist_r: s.requested_dist_r,
-            status: if v.status == MoonStatus::ReachesDualSync { MoonStatus::Synchronous } else { v.status },
+            status: if v.status == MoonStatus::ReachesDualSync {
+                MoonStatus::Synchronous
+            } else {
+                v.status
+            },
             lifetime_gyr: v.lifetime_gyr,
             falls_at_s: v.lifetime_gyr.map(|l| l * GYR_S),
             eccentricity: e_m,
@@ -1063,7 +1245,11 @@ pub fn build_system(spec: &SystemSpec, seed: Stream) -> SkyResult<PlanetSystem> 
             node0: s.node0,
             argp: s.argp,
             node_rate,
-            plane: if equatorial { MoonPlane::Equator } else { MoonPlane::Orbit },
+            plane: if equatorial {
+                MoonPlane::Equator
+            } else {
+                MoonPlane::Orbit
+            },
             eps_ref: if equatorial { eps } else { 0.0 },
             spin_sgn: if equatorial { 1.0 } else { sgn },
             n_ecl: sign * n_m * if equatorial { sgn } else { 1.0 },
@@ -1079,13 +1265,28 @@ pub fn build_system(spec: &SystemSpec, seed: Stream) -> SkyResult<PlanetSystem> 
     if omega_solar.abs() < 1e-9 * omega.max(n) {
         omega_solar = 0.0;
     }
-    let solar_day_s = if omega_solar != 0.0 { Some(TAU / omega_solar.abs()) } else { None };
+    let solar_day_s = if omega_solar != 0.0 {
+        Some(TAU / omega_solar.abs())
+    } else {
+        None
+    };
     let theta0 = if omega_solar != 0.0 { PI } else { 0.0 };
     flags.sort();
     flags.dedup();
     let gravity = G * m / (r * r);
-    let star = Star { mass_kg: star_kg, luminosity_w: lum_sun * L_SUN, radius_m: r_star };
-    let orbit = Orbit { a_m: a, e, n, period_s: year, varpi, m0: -varpi };
+    let star = Star {
+        mass_kg: star_kg,
+        luminosity_w: lum_sun * L_SUN,
+        radius_m: r_star,
+    };
+    let orbit = Orbit {
+        a_m: a,
+        e,
+        n,
+        period_s: year,
+        varpi,
+        m0: -varpi,
+    };
     let companion = build_companion(spec, &star, &orbit, rng)?;
     Ok(PlanetSystem {
         version: SYSTEM_VERSION,

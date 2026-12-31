@@ -9,6 +9,7 @@ use crate::scales::*;
 use crate::validate::{is_default, is_false, Errs, Record};
 use serde::{Deserialize, Serialize};
 use we_core::geo::Xy;
+use we_core::id::PersonId;
 use we_core::time::Instant;
 
 /// Where an item is.
@@ -224,6 +225,20 @@ pub struct Item {
     /// mass; both change only through [`Item::set_lump`] and [`Item::take_kg`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lump: Option<Lump>,
+    /// \[NEW\] The stuff and the work of a thing that somebody was seen to make. None: a usual one of its spec.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<Made>,
+}
+
+/// \[NEW\] What a made thing has of its maker: the stuff he took, and how well he did it, 1 = as things of its spec usually
+/// are.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Made {
+    pub mat: String,
+    pub work: f64,
+    /// None = nobody known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<PersonId>,
 }
 
 fn one() -> u8 {
@@ -282,6 +297,9 @@ impl Record for Item {
             "a language without a text",
         );
         e.nonneg("item.burnt_s", self.burnt_s);
+        if let Some(made) = &self.made {
+            e.positive("item.made.work", made.work);
+        }
         e.rule(
             self.lit_since.is_some() && self.state != ItemState::Lit,
             "item.lit_since",

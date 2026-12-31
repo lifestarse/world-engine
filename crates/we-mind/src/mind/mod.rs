@@ -39,6 +39,11 @@ pub struct MindState {
     /// Hours of lessons in letters.
     #[serde(default)]
     pub letters: Stock,
+    /// \[NEW\] Hours at the trades he has learned or worked at, and those of today, which the sleep makes last.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trades: BTreeMap<String, Stock>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trades_today: BTreeMap<String, f64>,
     pub mood: MoodAnchor,
     pub stress: StressAnchor,
     /// At most EVENTS_MAX, sorted by m.
@@ -97,6 +102,8 @@ impl MindState {
             hours: BTreeMap::new(),
             today: BTreeMap::new(),
             letters: Stock::default(),
+            trades: BTreeMap::new(),
+            trades_today: BTreeMap::new(),
             mood: MoodAnchor {
                 m: now,
                 p: t.p,
@@ -259,6 +266,39 @@ impl MindState {
         self.practise_skill(s, skills::taught(hours, teacher, mine, &self.nature))
     }
 
+    /// \[NEW\] The same in the trade of the teacher.
+    pub fn trade_lesson(
+        &mut self,
+        trade: &str,
+        s: SkillId,
+        hours: f64,
+        teacher: u8,
+        now: i64,
+    ) -> MindResult<()> {
+        self.lesson(s, hours, teacher, now)?;
+        let words = self.nature.card.words;
+        let got = hours * lore::gets_across(words) * self.nature.learns();
+        self.at_trade(trade, got);
+        Ok(())
+    }
+
+    fn at_trade(&mut self, trade: &str, hours: f64) {
+        if hours > 0.0 {
+            *self.trades_today.entry(trade.to_string()).or_insert(0.0) += hours;
+        }
+    }
+
+    /// \[NEW\] Whether he can do a trade that is learned in so many hours: enough of them are left in his head.
+    pub fn knows_trade(&self, trade: &str, whole_h: f64, now: i64) -> bool {
+        self.trade_hours(trade, now) >= lore::SITS * whole_h
+    }
+
+    /// \[NEW\] Hours of a trade that are left in his head.
+    pub fn trade_hours(&self, trade: &str, now: i64) -> f64 {
+        let stock = self.trades.get(trade);
+        stock.map_or(0.0, |s| s.at(&self.nature, now))
+    }
+
     /// \[NEW\] Hours of work at a trade. The one rule of the watched and of the closed-form day.
     pub fn practise(
         &mut self,
@@ -269,6 +309,7 @@ impl MindState {
         for (s, part) in trade_parts(table, occupation) {
             self.practise_skill(s, hours * part)?;
         }
+        self.at_trade(occupation, hours);
         Ok(())
     }
 
@@ -292,6 +333,11 @@ impl MindState {
                 .or_default()
                 .add(&self.nature, now, left);
         }
+        let left = skills::after_years(&self.nature, hours_y, years);
+        self.trades
+            .entry(occupation.to_string())
+            .or_default()
+            .add(&self.nature, now, left);
         // Who lives by letters has learned them of somebody and has used them ever since.
         if table.is_writer(Some(occupation)) {
             self.letters = Stock {
@@ -304,6 +350,10 @@ impl MindState {
 
     /// The hours of the day are made to last. Returns the levels gained.
     pub fn sleep(&mut self, now: i64) -> Vec<(SkillId, u8)> {
+        for (trade, hours) in std::mem::take(&mut self.trades_today) {
+            let stock = self.trades.entry(trade).or_default();
+            stock.add(&self.nature, now, hours);
+        }
         let mut gains = Vec::new();
         for (s, hours) in std::mem::take(&mut self.today) {
             let Ok(before) = self.level(s, now) else {
@@ -416,6 +466,7 @@ mod tests {
         let gains = m.sleep(0);
         assert!(gains.iter().any(|(s, g)| *s == SkillId::CRAFT && *g > 0));
         assert!(m.today.is_empty() && m.level(SkillId::CRAFT, 0).unwrap() > before);
+        assert!(m.knows_trade("smith", 1000.0, 0) && !m.knows_trade("weaver", 1000.0, 0));
         m.practise(table, "no_such_trade", 9.0).unwrap();
         assert!(m.today.is_empty());
         assert!(m.mark_used(SkillId(99)).is_err());

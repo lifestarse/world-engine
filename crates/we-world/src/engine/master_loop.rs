@@ -829,9 +829,6 @@ impl<S: EventStore> Engine<S> {
         self.lay_out_ground(&come);
         let now = self.st.now;
         we_sim::home_goods::furnish_new(&mut self.st, &self.or, now);
-        for site in &come {
-            self.lay_out_fields(*site);
-        }
         // What lies in the open country of a settlement that comes into focus is as old as it is now.
         for site in come {
             self.bring_strays(site, self.st.now);

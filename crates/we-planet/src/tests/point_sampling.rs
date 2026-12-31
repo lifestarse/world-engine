@@ -13,7 +13,12 @@ pub(super) fn sampling_cell_centres_and_random_points() {
         assert_eq!(s.owner, i as u32);
         assert_eq!(s.land, !c.sea[CellId(i as u32)]);
         if c.lake[CellId(i as u32)] < 0 && !s.river {
-            assert!((s.elev_m - c.elev_m[CellId(i as u32)]).abs() <= 0.06, "cell {i}: {} vs {}", s.elev_m, c.elev_m[CellId(i as u32)]);
+            assert!(
+                (s.elev_m - c.elev_m[CellId(i as u32)]).abs() <= 0.06,
+                "cell {i}: {} vs {}",
+                s.elev_m,
+                c.elev_m[CellId(i as u32)]
+            );
         }
     }
     let mut r = crate::rng::stream(99, 0, "sample-test");
@@ -27,7 +32,9 @@ pub(super) fn sampling_cell_centres_and_random_points() {
         assert_eq!(s.land, !c.sea[CellId(s.owner)]);
         if s.water.is_none() {
             let (cs, _) = corners_of(p, latlon_to_xyz(la, lo));
-            let basin = cs.iter().any(|&k| !c.sea[CellId(k)] && c.elev_m[CellId(k)] <= 0.0);
+            let basin = cs
+                .iter()
+                .any(|&k| !c.sea[CellId(k)] && c.elev_m[CellId(k)] <= 0.0);
             assert!(s.elev_m > 0.0 || basin, "dry point below sea level: {s:?}");
         }
         if s.water == Some(WaterBody::Sea) {
@@ -84,12 +91,16 @@ impl Sample {
     /// Test helper: the edge cell of the river this sample is on (its own cell when on a course).
     pub(super) fn river_edge_cell(&self, p: &Planet) -> u32 {
         let id = self.river_id;
-        let near = p.rivers()[id as usize].course.iter().copied().min_by(|&a, &b| {
-            let pa = p.grid().xyz[a as usize];
-            let pb = p.grid().xyz[b as usize];
-            let x = latlon_to_xyz(self.lat, self.lon);
-            dot(pb, x).total_cmp(&dot(pa, x))
-        });
+        let near = p.rivers()[id as usize]
+            .course
+            .iter()
+            .copied()
+            .min_by(|&a, &b| {
+                let pa = p.grid().xyz[a as usize];
+                let pb = p.grid().xyz[b as usize];
+                let x = latlon_to_xyz(self.lat, self.lon);
+                dot(pb, x).total_cmp(&dot(pa, x))
+            });
         near.unwrap_or(0)
     }
 }
@@ -136,10 +147,18 @@ pub(super) fn rivers_do_not_climb_along_polylines() {
         }
     }
     assert!(used > 30);
-    assert!(climbing <= 1usize.max(used / 30), "{climbing} of {used} edges climb");
+    assert!(
+        climbing <= 1usize.max(used / 30),
+        "{climbing} of {used} edges climb"
+    );
 }
 
-pub(super) fn bisect_pair(p: &Planet, mut a: [f64; 3], mut b: [f64; 3], f: &dyn Fn(&Sample) -> bool) -> (Sample, Sample) {
+pub(super) fn bisect_pair(
+    p: &Planet,
+    mut a: [f64; 3],
+    mut b: [f64; 3],
+    f: &dyn Fn(&Sample) -> bool,
+) -> (Sample, Sample) {
     let s = |x: [f64; 3]| {
         let (la, lo) = xyz_to_latlon(x);
         p.sample_xyz(x, la, lo)
@@ -173,19 +192,38 @@ pub(super) fn coast_continuity() {
         // start at a random coastal cell and step a few km
         let i = r.below(g.n as u64) as usize;
         let sea_i = p.columns.sea[CellId(i as u32)];
-        let Some(&j) = g.nbr[i].iter().find(|&&j| p.columns.sea[CellId(j)] != sea_i) else { continue };
+        let Some(&j) = g.nbr[i]
+            .iter()
+            .find(|&&j| p.columns.sea[CellId(j)] != sea_i)
+        else {
+            continue;
+        };
         let a = g.xyz[i];
         let b = g.xyz[j as usize];
         let sa = p.sample_xyz(a, 0.0, 0.0);
         let sb = p.sample_xyz(b, 0.0, 0.0);
-        if sa.land == sb.land || sa.water == Some(WaterBody::Lake) || sb.water == Some(WaterBody::Lake) || sa.river || sb.river {
+        if sa.land == sb.land
+            || sa.water == Some(WaterBody::Lake)
+            || sb.water == Some(WaterBody::Lake)
+            || sa.river
+            || sb.river
+        {
             continue;
         }
         let (x, y) = bisect_pair(p, a, b, &|s| s.land);
-        if x.river || y.river || x.water == Some(WaterBody::Lake) || y.water == Some(WaterBody::Lake) {
+        if x.river
+            || y.river
+            || x.water == Some(WaterBody::Lake)
+            || y.water == Some(WaterBody::Lake)
+        {
             continue;
         }
-        assert!((x.elev_m - y.elev_m).abs() < 5.0, "coast jump {} vs {}", x.elev_m, y.elev_m);
+        assert!(
+            (x.elev_m - y.elev_m).abs() < 5.0,
+            "coast jump {} vs {}",
+            x.elev_m,
+            y.elev_m
+        );
         pairs += 1;
     }
     assert!(pairs >= 20, "only {pairs} coast pairs");
@@ -211,19 +249,38 @@ pub(super) fn lake_shore_continuity() {
                         continue;
                     }
                     let (x, y) = bisect_pair(p, a, b, &|s| s.water == Some(WaterBody::Lake));
-                    let (wet, dry) = if x.water == Some(WaterBody::Lake) { (x, y) } else { (y, x) };
+                    let (wet, dry) = if x.water == Some(WaterBody::Lake) {
+                        (x, y)
+                    } else {
+                        (y, x)
+                    };
                     // river valleys converge to their channel (s03 3.22) and are not shores
-                    let in_valley = dry.river_dist_km.is_some_and(|d| d < 0.5 + (3.0 * dry.river_width_m / 1000.0).max(1.0));
-                    if dry.river || in_valley || dry.water.is_some() || wet.water != Some(WaterBody::Lake) {
+                    let in_valley = dry
+                        .river_dist_km
+                        .is_some_and(|d| d < 0.5 + (3.0 * dry.river_width_m / 1000.0).max(1.0));
+                    if dry.river
+                        || in_valley
+                        || dry.water.is_some()
+                        || wet.water != Some(WaterBody::Lake)
+                    {
                         continue;
                     }
                     let (cs, _) = corners_of(p, latlon_to_xyz(dry.lat, dry.lon));
                     if cs.iter().any(|&q| c.sea[CellId(q)]) {
                         continue;
                     }
-                    assert!((wet.elev_m - dry.elev_m).abs() < 5.0, "lake shore jump {} vs {}", wet.elev_m, dry.elev_m);
+                    assert!(
+                        (wet.elev_m - dry.elev_m).abs() < 5.0,
+                        "lake shore jump {} vs {}",
+                        wet.elev_m,
+                        dry.elev_m
+                    );
                     let level = wet.elev_m + wet.depth_m.unwrap_or(0.0);
-                    assert!(dry.elev_m > level - 1.0, "dry shore {} below lake level {level}", dry.elev_m);
+                    assert!(
+                        dry.elev_m > level - 1.0,
+                        "dry shore {} below lake level {level}",
+                        dry.elev_m
+                    );
                     pairs += 1;
                 }
             }
@@ -244,7 +301,10 @@ pub(super) fn land_share_of_samples_matches_grid() {
         })
         .count() as f64
         / 3000.0;
-    assert!((land - p.card().surface.land_fraction).abs() <= 0.035, "{land}");
+    assert!(
+        (land - p.card().surface.land_fraction).abs() <= 0.035,
+        "{land}"
+    );
 }
 
 #[test]
@@ -258,8 +318,18 @@ pub(super) fn lake_depths_at_points_and_means() {
         let fp = p.fingerprint();
         for lk in p.lakes() {
             // mean depth
-            let cells: Vec<u32> = lk.cells.iter().copied().filter(|&k| c.lake[CellId(k)] == lk.id as i32).collect();
-            let num: f64 = cells.iter().map(|&k| g.frac[k as usize] * (c.surface_m[CellId(k)] - c.elev_m[CellId(k)]).max(0.0)).sum();
+            let cells: Vec<u32> = lk
+                .cells
+                .iter()
+                .copied()
+                .filter(|&k| c.lake[CellId(k)] == lk.id as i32)
+                .collect();
+            let num: f64 = cells
+                .iter()
+                .map(|&k| {
+                    g.frac[k as usize] * (c.surface_m[CellId(k)] - c.elev_m[CellId(k)]).max(0.0)
+                })
+                .sum();
             let den: f64 = cells.iter().map(|&k| g.frac[k as usize]).sum();
             let want = num / den;
             match p.lake_mean_depth(lk.id) {
@@ -272,14 +342,21 @@ pub(super) fn lake_depths_at_points_and_means() {
                 for &j in &g.nbr[k as usize] {
                     let q = g.xyz[j as usize];
                     let a = g.xyz[k as usize];
-                    pts.push(unit(0.7 * a[0] + 0.3 * q[0], 0.7 * a[1] + 0.3 * q[1], 0.7 * a[2] + 0.3 * q[2]));
+                    pts.push(unit(
+                        0.7 * a[0] + 0.3 * q[0],
+                        0.7 * a[1] + 0.3 * q[1],
+                        0.7 * a[2] + 0.3 * q[2],
+                    ));
                 }
                 for x in pts {
                     let (la, lo) = xyz_to_latlon(x);
                     let s = p.sample_xyz(x, la, lo);
                     // s03 6.3: a river channel (an inland river cutting the lake included) has no depth
                     if s.river {
-                        assert!(s.water.is_none() && s.depth_m.is_none() && s.lake_depth_m.is_none(), "{s:?}");
+                        assert!(
+                            s.water.is_none() && s.depth_m.is_none() && s.lake_depth_m.is_none(),
+                            "{s:?}"
+                        );
                         river_points += 1;
                     }
                     // s03 6.3: `sample` and `refine` agree on the point
@@ -291,7 +368,10 @@ pub(super) fn lake_depths_at_points_and_means() {
                         assert_eq!(mid.river, s.river);
                         assert_eq!(mid.depth_m.is_some(), s.depth_m.is_some());
                         if let (Some(a), Some(b)) = (mid.depth_m, s.depth_m) {
-                            assert!((a - b).abs() <= 0.011, "refine depth {a} vs sample depth {b}");
+                            assert!(
+                                (a - b).abs() <= 0.011,
+                                "refine depth {a} vs sample depth {b}"
+                            );
                         }
                         assert_eq!(mid.lake_depth_m, s.lake_depth_m);
                     }
@@ -307,8 +387,17 @@ pub(super) fn lake_depths_at_points_and_means() {
                             let lid = c.lake[CellId(s.owner)];
                             if plain && lid >= 0 {
                                 let level = p.lakes()[lid as usize].level_m;
-                                let key_level = cs.iter().filter(|&&q| c.lake[CellId(q)] == lid).map(|&q| c.surface_m[CellId(q)]).next().unwrap_or(level);
-                                assert!((s.elev_m + d - key_level).abs() <= 0.0101, "elev {} + depth {d} != {key_level}", s.elev_m);
+                                let key_level = cs
+                                    .iter()
+                                    .filter(|&&q| c.lake[CellId(q)] == lid)
+                                    .map(|&q| c.surface_m[CellId(q)])
+                                    .next()
+                                    .unwrap_or(level);
+                                assert!(
+                                    (s.elev_m + d - key_level).abs() <= 0.0101,
+                                    "elev {} + depth {d} != {key_level}",
+                                    s.elev_m
+                                );
                             }
                             assert_eq!(s.lake_depth_m, p.lake_mean_depth(lid as u32));
                         }
@@ -320,7 +409,11 @@ pub(super) fn lake_depths_at_points_and_means() {
                 }
             }
         }
-        assert_eq!(p.fingerprint(), fp, "computing lake depths does not change the fingerprint");
+        assert_eq!(
+            p.fingerprint(),
+            fp,
+            "computing lake depths does not change the fingerprint"
+        );
     }
     assert!(lake_points > 0);
     assert!(refine_checks > 10, "{refine_checks}");
@@ -333,7 +426,8 @@ pub(super) fn lake_depths_at_points_and_means() {
             if c.river[CellId(a)] < 0 || nx < 0 || c.sea[CellId(nx as u32)] {
                 continue;
             }
-            let near_lake = c.lake[CellId(a)] >= 0 || g.nbr[a as usize].iter().any(|&j| c.lake[CellId(j)] >= 0);
+            let near_lake =
+                c.lake[CellId(a)] >= 0 || g.nbr[a as usize].iter().any(|&j| c.lake[CellId(j)] >= 0);
             if !near_lake {
                 continue;
             }
@@ -343,12 +437,18 @@ pub(super) fn lake_depths_at_points_and_means() {
                 let s = p.sample_xyz(x, la, lo);
                 if s.river {
                     river_points += 1;
-                    assert!(s.depth_m.is_none() && s.lake_depth_m.is_none() && s.water.is_none(), "{s:?}");
+                    assert!(
+                        s.depth_m.is_none() && s.lake_depth_m.is_none() && s.water.is_none(),
+                        "{s:?}"
+                    );
                 }
             }
         }
     }
-    assert!(river_points > 0, "no river channel point near a lake was sampled");
+    assert!(
+        river_points > 0,
+        "no river channel point near a lake was sampled"
+    );
 }
 
 // ------------------------------------------------------------------ 6.3 regressions
@@ -368,15 +468,52 @@ pub(super) fn no_warm_land_ice() {
 #[test]
 pub(super) fn random_planets_have_no_boiling_water_and_validate() {
     for k in 0..60u64 {
-        let p = generate(144, k, &PlanetOverrides { subdiv: Some(3), ..Default::default() }).unwrap();
+        let p = generate(
+            144,
+            k,
+            &PlanetOverrides {
+                subdiv: Some(3),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let c = &p.columns;
         let limit = p.atmosphere.t_boil_k - 273.15;
         for i in 0..p.n_cells() as u32 {
             let id = CellId(i);
             if !c.sea[id] && (c.river[id] >= 0 || c.lake[id] >= 0) {
-                assert!(c.t_mean_c[id].max(c.t_north_summer_c[id]).max(c.t_south_summer_c[id]) < limit + 0.02);
+                assert!(
+                    c.t_mean_c[id]
+                        .max(c.t_north_summer_c[id])
+                        .max(c.t_south_summer_c[id])
+                        < limit + 0.02
+                );
             }
         }
         assert_eq!(p.validate(), vec![], "planet {k}");
     }
+}
+
+/// The land of the Earth is mostly gentle, and a part of it is steep enough for slides.
+#[test]
+pub(super) fn land_has_gentle_and_steep_ground() {
+    let p = earth_planet();
+    let c = &p.columns;
+    let (mut land, mut steep, mut gentle) = (0.0, 0.0, 0.0);
+    for i in (0..p.n_cells() as u32).filter(|&i| !c.sea[CellId(i)] && c.lake[CellId(i)] < 0) {
+        // Off the middle of the cell, where the hills fade out.
+        let j = p.neighbors(i)[0] as usize;
+        let (a, b) = (p.grid().xyz[i as usize], p.grid().xyz[j]);
+        let (lat, lon) = xyz_to_latlon(unit(
+            3.0 * a[0] + b[0],
+            3.0 * a[1] + b[1],
+            3.0 * a[2] + b[2],
+        ));
+        let slope = p.gradient(lat, lon, 0.3).unwrap().slope_deg;
+        land += 1.0;
+        steep += f64::from(u8::from(slope > 15.0));
+        gentle += f64::from(u8::from(slope < 5.0));
+    }
+    assert!((0.03..0.25).contains(&(steep / land)), "{}", steep / land);
+    assert!(gentle / land > 0.5, "{}", gentle / land);
 }

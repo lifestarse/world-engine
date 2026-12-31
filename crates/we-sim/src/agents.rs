@@ -582,11 +582,11 @@ fn day_kcal(st: &WorldState, pid: PersonId) -> f64 {
 }
 
 /// \[NEW\] What `pid` finds on the stall of his settlement. While it and the larders hold less than a day's food for all,
-/// nobody takes more than the part of his household, by the rule of the days off screen (`larder::days_of_food`).
+/// nobody takes more than the part of his household, by the rule of the days off screen (`larder::shares`).
 fn stall_for(st: &WorldState, pid: PersonId) -> Option<Stall> {
     let site = st.people.get(pid)?.core.site;
     let (grams, kcal) = sound(&st.sites.get(site)?.market.larder);
-    let days = crate::larder::days_of_food(st, site, kcal);
+    let days = crate::larder::shares(st, site, kcal).days;
     let share_kcal = (days < 1.0).then(|| day_kcal(st, pid) * days);
     Some(Stall {
         grams,
@@ -595,7 +595,7 @@ fn stall_for(st: &WorldState, pid: PersonId) -> Option<Stall> {
     })
 }
 
-/// \[NEW\] Who is hungry, has nothing to eat and cannot buy a meal asks those of his settlement who have more than they
+/// \[NEW\] Who is hungry, has nothing to eat and no coin for a meal buys it against the work the till owes him, else asks those of his settlement who have more than they
 /// need (`larder::helpers`), as off screen: the first who can gives him the food of a day out of his larder, else the
 /// money for it. Who gave, and the rows of it. None = he does not ask, or nobody gives.
 fn ask_for_food(
@@ -623,6 +623,16 @@ fn ask_for_food(
     }
     let me = Party::Person(pid);
     let day = crate::larder::need_day(p, st.sites.get(site)?.day_min());
+    if sold {
+        let share = day
+            * stall_for(st, pid)?
+                .share_kcal
+                .map_or(1.0, |k| k / day_kcal(st, pid));
+        let mut ev = Vec::new();
+        if crate::larder::shop_for(st, or, pid, site, share.max(1.0), at, &mut ev) >= 1.0 {
+            return Some((pid, ev));
+        }
+    }
     for helper in crate::larder::helpers(st, or, site, pid) {
         // Who is driven from outside gives when he chooses to.
         let Some(h) = st

@@ -467,7 +467,8 @@ impl Reserves {
         self.kcal_per_min() * (1.0 - self.thrift())
     }
     /// \[NEW\] What this body has against the cold for each m2 of its `area_m2` of skin, by the measure of a grown human: the
-    /// heat of its rest as hunger leaves it, its flesh and the fat under its skin, the food of its muscles, its fur.
+    /// heat of its rest as hunger leaves it, its flesh and the fat under its skin, the food of its muscles, its fur. Fur grows
+    /// with the body: `coat_clo` is that of a grown one, and a hair is as much shorter as the body is.
     pub fn shell(&self, area_m2: f64, coat_clo: f64) -> Shell {
         static MAN: std::sync::OnceLock<[f64; 3]> = std::sync::OnceLock::new();
         let man = MAN.get_or_init(|| Reserves::new(70.0, 175.0, 30.0, None, 0.17).per_m2(1.85));
@@ -477,7 +478,7 @@ impl Reserves {
             basal_w_m2: BASAL_W_M2 * own[0] / man[0],
             tissue_r: (TISSUE_R - man[2]) * flesh + own[2],
             shiver_j_m2: SHIVER_RESERVE_J_M2 * flesh,
-            coat_clo,
+            coat_clo: coat_clo * self.cm / (175.0 * math::cbrt(self.mass_k)),
         }
     }
     /// \[NEW\] `shell` of a grown body of a population.
@@ -571,6 +572,18 @@ impl Reserves {
         let felt = (self.water_def_ml - self.gut_ml).max(0.0);
         felt.min(DRINK_BOUT_MAX_ML * self.meal_x())
             .max(min_ml.max(0.0))
+    }
+    /// \[NEW\] Most water the gut takes in over so many minutes, ml.
+    pub fn gut_ml_in(&self, minutes: f64, p: &BodyParams) -> f64 {
+        p.gut_absorb_ml_min * self.meal_x() * minutes
+    }
+    /// \[NEW\] What a body beside a full jug drinks in so many minutes, ml: as much as it misses, one drink after the other as
+    /// fast as the gut takes them. Thirst wakes a sleeper.
+    pub fn drink_over_ml(&self, minutes: f64, asleep: bool, p: &BodyParams) -> f64 {
+        if asleep && self.felt_dehydration_pct() < THIRST_WAKES_PCT {
+            return 0.0;
+        }
+        (self.water_def_ml - self.gut_ml).clamp(0.0, self.gut_ml_in(minutes, p))
     }
     /// \[NEW\] How far hunger has eaten into the lean tissue, 0..=5: fifths of the loss that kills a body without fat, so 5
     /// comes with death, as with water. Who has only lived on his fat is hungry (`NeedsView::food_level`), not worn out.
@@ -875,7 +888,7 @@ impl Reserves {
         self.gut_kcal -= k_abs;
         let ml_abs = ml_in
             .min(self.gut_ml)
-            .min(p.gut_absorb_ml_min * self.meal_x() * minutes)
+            .min(self.gut_ml_in(minutes, p))
             .max(0.0);
         self.gut_ml -= ml_abs;
         let need = self.spend_kcal(minutes, loss.met, loss.extra_kcal_day) + loss.cold_kcal;
@@ -991,6 +1004,8 @@ pub struct Needs {
 /// 0.5-1 l in the first minutes after access to water (Greenleaf 1992, "voluntary
 /// dehydration"); 1 l here.
 pub const DRINK_BOUT_MAX_ML: f64 = 1000.0;
+/// \[NEW\] The thirst that wakes a sleeper, % of the body \[A\]: the first at which a body does worse.
+const THIRST_WAKES_PCT: f64 = 2.0;
 
 /// Levels 0..5 and per-mille read-outs (needs.view of s06 3.2).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1420,6 +1435,21 @@ mod tests {
         n.reserves.eat(n.reserves.food_cap(1440.0, &p), 0.0);
         let full = n.view(0.0, 480.0, 1440.0, &p).hunger_pm;
         assert_eq!((hungry, full), (1000.0, 0.0));
+    }
+
+    /// \[NEW\] A grown body has the whole fur of its kind, whatever its size, a child as much less as it is shorter.
+    #[test]
+    fn fur_grows_with_the_body() {
+        for mass_k in [0.37, 1.0, 2.76] {
+            let cm = 175.0 * math::cbrt(mass_k);
+            let coat = |cm: f64, kg: f64, age: f64| {
+                let r = Reserves::of_kind(kg, cm, age, None, 0.17, mass_k);
+                r.shell(1.85 * math::powf(kg / 70.0, 2.0 / 3.0), 10.0)
+                    .coat_clo
+            };
+            assert!((coat(cm, 70.0 * mass_k, 30.0) - 10.0).abs() < 1e-9);
+            assert!((coat(0.4 * cm, 10.0 * mass_k, 1.0) - 4.0).abs() < 1e-9);
+        }
     }
 
     /// \[NEW\] People of every size stand the same day alike: the gut takes in what the body needs.

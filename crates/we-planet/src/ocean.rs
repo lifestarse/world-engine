@@ -12,7 +12,7 @@ use std::collections::BinaryHeap;
 use we_core::math::{self, clamp, powf, PI};
 
 /// Heat of a m3 of sea water, J/K, and its weight, kg.
-const HOLDS_J_M3_K: f64 = 4.1e6;
+pub(crate) const HOLDS_J_M3_K: f64 = 4.1e6;
 const WATER_KG_M3: f64 = 1025.0;
 /// Salt of the sea of the Earth, g/kg, and the most that water holds before salt falls out of it.
 pub const EARTH_SALT: f64 = 35.0;
@@ -458,5 +458,56 @@ pub fn flow(m: &Moved<'_>) -> Ocean {
             .collect(),
         sinks_m3_s,
         ring_m3_s: ring.iter().fold(0.0, |a: f64, b| a.max(b.abs())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn salt_water_freezes_later_and_is_heavier() {
+        assert_eq!(freezes_c(0.0), 0.0);
+        assert!((freezes_c(35.0) + 1.9).abs() < 0.2);
+        assert!(heavy(2.0, 35.0) > heavy(20.0, 35.0) && heavy(2.0, 35.0) > heavy(2.0, 33.0));
+    }
+
+    #[test]
+    fn currents_warm_the_poles_out_of_the_heat_of_the_equator() {
+        let g = crate::grid::grid(4);
+        // A sea with one narrow land from pole to pole.
+        let sea: Vec<bool> = (0..g.n).map(|i| g.lon[i].abs() > 15.0).collect();
+        let t_c: Vec<f64> = g.lat.iter().map(|l| 29.0 - 0.45 * l.abs()).collect();
+        let still = vec![0.0; g.n];
+        let up = vec![Vec::new(); g.n];
+        let o = flow(&Moved {
+            g: &g,
+            sea: &sea,
+            radius_m: 6.371e6,
+            turns: Some((7.292e-5, 30.0, 60.0)),
+            wind: (&still, &still),
+            up: &up,
+            pressure_bar: 1.0,
+            light: 1.0,
+            tides: 1.0,
+            t_c: &t_c,
+            dries_mm: &still,
+            salt: EARTH_SALT,
+        });
+        let mean = |from: f64, to: f64| {
+            let of: Vec<f64> = (0..g.n)
+                .filter(|&i| sea[i] && (from..to).contains(&g.lat[i].abs()))
+                .map(|i| o.warmer_k[i])
+                .collect();
+            of.iter().sum::<f64>() / of.len() as f64
+        };
+        assert!(o.sinks_m3_s > 0.0 && o.ring_m3_s > 0.0);
+        assert!(mean(0.0, 15.0) < 0.0 && mean(50.0, 70.0) > 0.0);
+        // Nothing dries or freezes the salt out, so it stays as it was.
+        assert!((0..g.n).all(|i| if sea[i] {
+            (o.salt[i] - EARTH_SALT).abs() < 0.5
+        } else {
+            o.salt[i] == 0.0
+        }));
     }
 }

@@ -505,8 +505,8 @@ fn plan_laps(
 /// takes to arrive evenly over a step): it is released to the gut slice by slice in proportion to
 /// the time, so slicing the day does not move the whole day's food into the first hour (where it
 /// would overflow the short-term store into fat).
-/// `water`: it is free at the place, and he drinks in every slice what he feels missing; its germs were met by the
-/// drink of the day (`drink_ration`: all drinks of a day are one roll).
+/// `water`: it is free at the place, and he drinks in every slice what he feels missing (`Reserves::drink_over_ml`), in the
+/// night too when the thirst wakes him; its germs were met by the drink of the day (`drink_ration`: all drinks of a day are one roll).
 /// Returns the share of the effort above rest that the heat did not let him do.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn step_sheltered<'e>(
@@ -582,9 +582,11 @@ pub(crate) fn step_sheltered<'e>(
         r.gut_dry_kg += held_dry - gut_dry0 * left;
         held = (k, ml);
         held_dry = gut_dry0 * left;
-        if water && b.vit.conscious() && !b.asleep() {
+        let dt = lap.to.since(lap.from).as_seconds_f64();
+        if water && b.vit.conscious() {
             // First of the water that is his for the day, then more.
-            let missing = b.needs.reserves.drink_to_satiety_ml(0.0);
+            let r = &b.needs.reserves;
+            let missing = r.drink_over_ml(dt / 60.0, b.asleep(), params);
             let own = missing.min(held.1);
             held.1 -= own;
             b.needs.reserves.gut_ml += own;
@@ -598,7 +600,6 @@ pub(crate) fn step_sheltered<'e>(
             met: lap.met,
             ..BodyAction::default()
         };
-        let dt = lap.to.since(lap.from).as_seconds_f64();
         b.step(dt, lap.env, &act, ctx, params, sink);
     }
     // Whatever was not released (a death on the way) stays in the gut.

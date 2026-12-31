@@ -737,6 +737,7 @@ fn a_pot_is_filled_from_a_river_with_water_of_its_temperature() {
     };
     let cfg = EngineConfig {
         cosmos_subdiv: 2,
+        tech: Default::default(),
         ..EngineConfig::default()
     };
     let mut e = Engine::genesis(WorldSeed(1), &spec, cfg, MemStore::new()).unwrap();

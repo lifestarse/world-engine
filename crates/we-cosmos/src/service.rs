@@ -519,7 +519,8 @@ impl PlanetCosmosService {
         let path = self.check_ref(r)?;
         let kept = lock(&self.trees).get(r).cloned();
         let ground = || ground_of(r.seed, &path, res.life, &res.far, res.star.born_yr);
-        let Some(mut tree) = kept.or_else(|| ground().map(Tree::new)) else {
+        let Some(mut tree) = kept.or_else(|| ground().map(|g| Tree::grown(g, epoch_of(year))))
+        else {
             return Ok(false);
         };
         tree.grow(epoch_of(year));

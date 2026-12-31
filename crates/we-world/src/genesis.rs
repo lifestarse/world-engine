@@ -27,6 +27,7 @@ use we_contracts::world::{
     Biosphere, BodyDraft, CosmicYear, HeadFacts, HomeSetup, PoliticalMap, SpeciesCount,
     SpeciesProfile,
 };
+use we_core::canon::Fingerprint;
 use we_core::id::{ActorId, PersonId, SiteId, WorldSeed};
 use we_core::sched::Lod;
 use we_core::time::{Epoch, Instant, Minute};
@@ -223,12 +224,12 @@ fn head_facts(
         .or(spec.sex)
         .unwrap_or_else(|| kind.body_sex(we_sim::life::drawn_sex(seed, pid)));
     let age_years = spec.age_years.unwrap_or_else(|| {
-        we_sim::life::contact_years(&kind, seed, pid, Relation::Acquaintance, spec.tech).0
+        we_sim::life::contact_years(&kind, seed, pid, Relation::Acquaintance, spec.tier()).0
     });
     let facts = HeadFacts {
         age_years,
         sex,
-        work_age_y: kind.years(we_sim::life::work_age_y(spec.tech)),
+        work_age_y: kind.years(we_sim::life::work_age_y(spec.tier())),
         partner_age_y: kind.years(MOTHER_FIRST),
     };
     Ok((facts, body))
@@ -327,7 +328,7 @@ fn first_home_with(
 ) -> Result<Derived, GenesisError> {
     // Shared with the oracles of the livability test, which end with each candidate year.
     let mut model = Arc::new(model);
-    let years = candidate_years(&model, spec, cfg)?;
+    let years = home_years(&mut model, &society, spec, cfg, &populate_year)?;
     let tries = years.len() as u32;
     let seed = model.refs.seed;
     let mut last = String::from("no attempt");
@@ -335,7 +336,12 @@ fn first_home_with(
     let mut absent = 0;
     // The last biosphere refused for its lead species.
     let mut unfit: Option<Biosphere> = None;
-    for (attempt, year) in years.into_iter().enumerate() {
+    for (attempt, (year, tech)) in years.into_iter().enumerate() {
+        // The level is the one asked for, or that of the history in this year.
+        let spec = &GenesisSpec {
+            tech: Some(tech),
+            ..spec.clone()
+        };
         let own = Arc::get_mut(&mut model).ok_or_else(|| {
             GenesisError::Cosmos("the planet model is still read by another year".into())
         })?;
@@ -377,6 +383,8 @@ fn first_home_with(
             &model,
             Epoch::new(start),
         )));
+        // Everything the climate, the food and the home test of this year are made of.
+        let print = (seed, spec, cfg, year).try_fingerprint().ok();
         let year_days = model.calendar.days_per_year;
         let days = if year_days.is_finite() {
             // Whole years, for the worst season may be the last, and as many as make up a standard year: the bodies wear and
@@ -411,11 +419,20 @@ fn first_home_with(
                 }),
             ),
         ));
+        if let Some(print) = print {
+            society = society.with_outside(print);
+        }
         let lived = |p: &SpeciesProfile, lat: f64, lon: f64| {
-            let kind = kind_of(p);
-            let land = land_of(&model.planet, lat, lon);
-            let wood = we_sim::daily::livable::wood_share(&kind, &sea, &land);
-            we_sim::daily::lived_days(&probe, &kind, lat, lon, day.len, start, days, wood)
+            let live = || {
+                let kind = kind_of(p);
+                let land = land_of(&model.planet, lat, lon);
+                let wood = we_sim::daily::livable::wood_share(&kind, &sea, &land);
+                we_sim::daily::lived_days(&probe, &kind, lat, lon, day.len, start, days, wood)
+            };
+            match print {
+                Some(print) => we_core::kept::kept("home", &(print, p, lat, lon), live),
+                None => live(),
+            }
         };
         let water =
             |lat: f64, lon: f64| crate::surround::hydro_of(&model.planet, lat, lon).is_some();
@@ -532,6 +549,69 @@ fn first_home_with(
     Err(GenesisError::NoSuitablePlace { tries, last })
 }
 
+/// \[NEW\] The years a home is looked for in, with the level to be found there. Without a level asked for
+/// (`ChronicleConfig::lived`) they are years of the history of those who live on the planet when it is known; the planet itself
+/// hardly changes over that history.
+fn home_years(
+    model: &mut Arc<PlanetModel>,
+    society: &SocietyEngine,
+    spec: &GenesisSpec,
+    cfg: &EngineConfig,
+    populate_year: &impl Fn(&mut PlanetModel, f64) -> Result<(), CosmosError>,
+) -> Result<Vec<(f64, TechTier)>, GenesisError> {
+    let asked = |model: &PlanetModel| {
+        let years = candidate_years(model, spec, cfg)?;
+        Ok(years.into_iter().map(|y| (y, spec.tier())).collect())
+    };
+    if !cfg.tech.is_of_history() {
+        return asked(model);
+    }
+    let homes = we_core::kept::try_kept("lived years", &(model.refs.seed, spec, cfg), || {
+        lived_homes(model, society, spec, cfg, populate_year)
+    })?;
+    let homes = homes.filter(|h| !h.is_empty());
+    homes.map_or_else(|| asked(model), Ok)
+}
+
+/// None = nobody lives there when the planet is known.
+fn lived_homes(
+    model: &mut Arc<PlanetModel>,
+    society: &SocietyEngine,
+    spec: &GenesisSpec,
+    cfg: &EngineConfig,
+    populate_year: &impl Fn(&mut PlanetModel, f64) -> Result<(), CosmosError>,
+) -> Result<Option<Vec<(f64, TechTier)>>, GenesisError> {
+    let known = match spec.tech_year {
+        Some(_) => candidate_years(model, spec, cfg)?[0],
+        None => model.window.snapshot,
+    };
+    let own = Arc::get_mut(model)
+        .ok_or_else(|| GenesisError::Cosmos("the planet model is still read".into()))?;
+    match populate_year(own, known) {
+        Ok(()) => {}
+        Err(CosmosError::MissingSpecies(_) | CosmosError::NoMinds) => return Ok(None),
+        Err(e) => return Err(cosmos_error(e)),
+    }
+    let Some(biosphere) = model.biosphere.as_ref() else {
+        return Ok(None);
+    };
+    let world = SocietyWorld {
+        planet: &*model.surface,
+        conditions: &model.conditions,
+        biosphere,
+        tech: &cfg.tech,
+    };
+    let homes = society
+        .lived_homes(&world, spec, cfg.first_tries)
+        .map_err(|e| match e {
+            SocietyFault::Gift(_) => GenesisError::Config(e.to_string()),
+            _ => GenesisError::Cosmos(e.to_string()),
+        })?;
+    Ok(Some(
+        homes.into_iter().map(|(y, t)| (y as f64, t)).collect(),
+    ))
+}
+
 /// \[NEW\] The years a home is looked for in, in order: the one the spec names, or one per block. A named year in which the
 /// planet is not known yet or has no minds is a wrong spec.
 fn candidate_years(
@@ -603,7 +683,7 @@ impl WeatherOracle for ConstWeather {
 /// it in a gap. The owner of a settlement (`site_polity`) is a country of the same
 /// year's map, so `facts` knows it unless its capital is such a one.
 pub struct MapPolity {
-    pub society: Arc<dyn Society + Send + Sync>,
+    pub society: Arc<SocietyEngine>,
     pub model: Arc<PlanetModel>,
     /// `Derived.world_spec`: it names the species of the home.
     pub spec: GenesisSpec,
@@ -724,6 +804,7 @@ const KIN_KEY: &str = "genesis.kin.";
 /// RNG domain of the genesis household draws \[NEW\].
 pub const DOMAIN_GENESIS: we_core::rng::Domain = we_core::rng::Domain("world.genesis");
 
+/// The tables of the households from the industrial level on; before it they are lived (`lived`).
 /// Share of household heads with a partner, of partners with work of their own, and of
 /// households that keep a parent of the head \[NEW\] \[unverified\].
 pub const HH_PARTNERED: f64 = 0.75;
@@ -819,6 +900,8 @@ pub struct Roster {
     kinds: BTreeMap<Option<SpeciesId>, PersonKind>,
     pub households: Vec<RosterHousehold>,
     seed: WorldSeed,
+    /// The generations they come from, before the industrial level.
+    lived: lived::Lived,
 }
 
 #[cfg(test)]
@@ -828,6 +911,8 @@ mod food;
 
 mod oracle_bundle;
 pub use oracle_bundle::*;
+
+mod lived;
 
 mod populate;
 pub use populate::*;

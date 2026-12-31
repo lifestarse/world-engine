@@ -31,6 +31,41 @@ pub struct StatusInput {
     pub sex: Option<Sex>,
     pub clergy: bool,
     pub unfree: bool,
+    /// \[NEW\] What his house holds and owes, before the industrial level: his estate follows from it. None = by the table of
+    /// occupations.
+    pub standing: Option<Standing>,
+}
+
+/// \[NEW\] What a house holds and owes.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Standing {
+    /// Its part of the field and the herd of the settlement, 1 = that of the mean house.
+    pub ground: f64,
+    /// He works in the field or with the herd himself.
+    pub tills: bool,
+    /// Months of work it owes to others.
+    pub owes_months: f64,
+}
+
+/// \[NEW\] \[A\] Who owes more than a year of his work belongs to who lent it to him.
+const BOUND_MONTHS: f64 = 12.0;
+
+impl Standing {
+    /// The estate of somebody under lords: who owes more than he can work off is not free; who serves in arms serves; who lives
+    /// off his ground by the work of others is a lord; the rest are what they work at and where.
+    fn estate(self, serves: bool, urban: bool) -> Estate {
+        if self.owes_months > BOUND_MONTHS {
+            Estate::Unfree
+        } else if serves {
+            Estate::Service
+        } else if self.ground >= crate::village::LIVES_OFF && !self.tills {
+            Estate::Nobility
+        } else if urban && !self.tills {
+            Estate::Townsfolk
+        } else {
+            Estate::Peasants
+        }
+    }
 }
 
 /// Where the person lives and serves.
@@ -105,20 +140,40 @@ pub fn side_sign(key: &SignKey, pack: &CulturePack) -> Option<SideSign> {
         SignKind::Banner => 0.6,
         _ => pack.sign_size_m.get(key.as_str()).copied().unwrap_or(0.5),
     };
-    Some(SideSign { key: key.clone(), kind, size_m })
+    Some(SideSign {
+        key: key.clone(),
+        kind,
+        size_m,
+    })
 }
 
 /// status_of (s04b D.1).
-pub fn status_of(p: &StatusInput, ctx: &StatusCtx<'_>, pack: &CulturePack) -> Result<Status, StatusError> {
-    if p.income.is_some_and(|x| !x.is_finite()) || ctx.median_income.is_some_and(|x| !x.is_finite()) {
+pub fn status_of(
+    p: &StatusInput,
+    ctx: &StatusCtx<'_>,
+    pack: &CulturePack,
+) -> Result<Status, StatusError> {
+    if p.income.is_some_and(|x| !x.is_finite()) || ctx.median_income.is_some_and(|x| !x.is_finite())
+    {
         return Err(StatusError::NotFinite("income"));
     }
     if p.age_y.is_some_and(|x| !x.is_finite()) {
         return Err(StatusError::NotFinite("age_y"));
     }
     let occ = p.occupation.as_deref();
-    let occ_estate = occ.and_then(|o| pack.occ_estate.get(o)).copied();
-    let rank = p.post.or_else(|| occ.and_then(|o| pack.occ_rank.get(o)).copied()).or(if occ_estate == Some(Estate::Service) { Some(Rank::Private) } else { None });
+    let table = p.standing.is_none();
+    let occ_estate = occ
+        .and_then(|o| pack.occ_estate.get(o))
+        .copied()
+        .filter(|_| table);
+    let rank = p
+        .post
+        .or_else(|| occ.and_then(|o| pack.occ_rank.get(o)).copied())
+        .or(if occ_estate == Some(Estate::Service) {
+            Some(Rank::Private)
+        } else {
+            None
+        });
     let feudal = ctx.land_law == LandLaw::Feudal;
     let estate = if p.unfree {
         Estate::Unfree
@@ -126,8 +181,14 @@ pub fn status_of(p: &StatusInput, ctx: &StatusCtx<'_>, pack: &CulturePack) -> Re
         Estate::Clergy
     } else if feudal && p.noble_lineage {
         Estate::Nobility
+    } else if let Some(s) = p.standing.filter(|_| feudal) {
+        s.estate(rank.is_some(), ctx.urban)
     } else if feudal {
-        occ_estate.unwrap_or(if ctx.urban { Estate::Townsfolk } else { Estate::Peasants })
+        occ_estate.unwrap_or(if ctx.urban {
+            Estate::Townsfolk
+        } else {
+            Estate::Peasants
+        })
     } else {
         Estate::Free
     };
@@ -155,12 +216,26 @@ pub fn status_of(p: &StatusInput, ctx: &StatusCtx<'_>, pack: &CulturePack) -> Re
     if let (Some(sex), Some(n)) = (p.sex, ctx.norms) {
         score += n.sex_rank.get(&sex).copied().unwrap_or(0.0);
     }
-    let mut signs: Vec<SignKey> = pack.signs.get(&estate).map(|v| v.iter().filter_map(|k| SignKey::new(k.clone()).ok()).collect()).unwrap_or_default();
+    let mut signs: Vec<SignKey> = pack
+        .signs
+        .get(&estate)
+        .map(|v| {
+            v.iter()
+                .filter_map(|k| SignKey::new(k.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default();
     if let (Some(_), Some(c)) = (rank, ctx.country) {
         // Under any land law: troops wear colours even where estates do not exist.
         signs.push(banner_key(c));
     }
-    Ok(Status { estate, rank, score: we_core::math::round_to(score, 6), signs, sex: p.sex })
+    Ok(Status {
+        estate,
+        rank,
+        score: we_core::math::round_to(score, 6),
+        signs,
+        sex: p.sex,
+    })
 }
 
 /// Relative weight among others: (lower + 0.5 * equal) / n; 0.5 if nobody else.
@@ -197,12 +272,23 @@ fn estate_key(e: Estate) -> &'static str {
 }
 
 /// How a addresses b: polite and titled only upward and only between non-kin.
-pub fn address_form(a: &Status, b: &Status, norms: Option<&Norms>, kin: Option<KinTerm>, pack: &CulturePack) -> AddressForm {
+pub fn address_form(
+    a: &Status,
+    b: &Status,
+    norms: Option<&Norms>,
+    kin: Option<KinTerm>,
+    pack: &CulturePack,
+) -> AddressForm {
     let higher = b.score > a.score;
-    let plural = norms.and_then(|n| n.polite_plural).unwrap_or(pack.polite_plural);
+    let plural = norms
+        .and_then(|n| n.polite_plural)
+        .unwrap_or(pack.polite_plural);
     let polite = plural && higher && kin.is_none();
     let title = if higher && kin.is_none() {
-        let row = b.rank.and_then(|r| pack.titles.get(rank_key(r))).or_else(|| pack.titles.get(estate_key(b.estate)));
+        let row = b
+            .rank
+            .and_then(|r| pack.titles.get(rank_key(r)))
+            .or_else(|| pack.titles.get(estate_key(b.estate)));
         row.map(|(m, f)| match (b.sex, f) {
             (Some(Sex::Female), Some(f)) => f.clone(),
             _ => m.clone(),
@@ -214,7 +300,12 @@ pub fn address_form(a: &Status, b: &Status, norms: Option<&Norms>, kin: Option<K
 }
 
 /// \[NEW\] (8b-D2) Status as a derived value: recompute and say whether anything visible or ranked changed.
-pub fn status_change(old: &Status, p: &StatusInput, ctx: &StatusCtx<'_>, pack: &CulturePack) -> Result<Option<Status>, StatusError> {
+pub fn status_change(
+    old: &Status,
+    p: &StatusInput,
+    ctx: &StatusCtx<'_>,
+    pack: &CulturePack,
+) -> Result<Option<Status>, StatusError> {
     let new = status_of(p, ctx, pack)?;
     Ok(if &new == old { None } else { Some(new) })
 }
@@ -227,19 +318,102 @@ mod tests {
         CulturePack::default_pack()
     }
     fn of(occ: &str, law: LandLaw, country: Option<u32>) -> Status {
-        let i = StatusInput { occupation: Some(occ.to_string()), sex: Some(Sex::Male), ..Default::default() };
-        status_of(&i, &StatusCtx { land_law: law, country: country.map(PolityId), ..Default::default() }, pack()).unwrap()
+        let i = StatusInput {
+            occupation: Some(occ.to_string()),
+            sex: Some(Sex::Male),
+            ..Default::default()
+        };
+        status_of(
+            &i,
+            &StatusCtx {
+                land_law: law,
+                country: country.map(PolityId),
+                ..Default::default()
+            },
+            pack(),
+        )
+        .unwrap()
     }
 
     #[test]
     fn estates() {
-        assert_eq!(of("hundred_leader", LandLaw::Feudal, None).estate, Estate::Service);
-        assert_eq!(of("hundred_leader", LandLaw::Feudal, None).rank, Some(Rank::Hundred));
-        let noble = StatusInput { occupation: Some("hundred_leader".into()), noble_lineage: true, ..Default::default() };
-        assert_eq!(status_of(&noble, &StatusCtx { land_law: LandLaw::Feudal, ..Default::default() }, pack()).unwrap().estate, Estate::Nobility);
-        assert_eq!(of("hundred_leader", LandLaw::Private, None).estate, Estate::Free);
+        assert_eq!(
+            of("hundred_leader", LandLaw::Feudal, None).estate,
+            Estate::Service
+        );
+        assert_eq!(
+            of("hundred_leader", LandLaw::Feudal, None).rank,
+            Some(Rank::Hundred)
+        );
+        let noble = StatusInput {
+            occupation: Some("hundred_leader".into()),
+            noble_lineage: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            status_of(
+                &noble,
+                &StatusCtx {
+                    land_law: LandLaw::Feudal,
+                    ..Default::default()
+                },
+                pack()
+            )
+            .unwrap()
+            .estate,
+            Estate::Nobility
+        );
+        assert_eq!(
+            of("hundred_leader", LandLaw::Private, None).estate,
+            Estate::Free
+        );
         assert_eq!(of("nobody", LandLaw::Feudal, None).estate, Estate::Peasants);
-        assert!(status_of(&StatusInput { income: Some(f64::NAN), ..Default::default() }, &StatusCtx::default(), pack()).is_err());
+        assert!(status_of(
+            &StatusInput {
+                income: Some(f64::NAN),
+                ..Default::default()
+            },
+            &StatusCtx::default(),
+            pack()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn before_the_machines_an_estate_is_what_one_holds_and_owes() {
+        let ctx = StatusCtx {
+            land_law: LandLaw::Feudal,
+            ..Default::default()
+        };
+        let estate = |occ: &str, ground: f64, tills: bool, owes_months: f64| {
+            let standing = Some(Standing {
+                ground,
+                tills,
+                owes_months,
+            });
+            let i = StatusInput {
+                occupation: Some(occ.into()),
+                standing,
+                ..Default::default()
+            };
+            status_of(&i, &ctx, pack()).unwrap().estate
+        };
+        assert_eq!(estate("smith", 3.0, false, 0.0), Estate::Nobility);
+        assert_eq!(estate("farmer", 3.0, true, 0.0), Estate::Peasants);
+        assert_eq!(estate("farmer", 0.0, true, 20.0), Estate::Unfree);
+        assert_eq!(estate("hundred_leader", 0.0, false, 0.0), Estate::Service);
+        let town = StatusCtx {
+            urban: true,
+            ..ctx.clone()
+        };
+        let i = StatusInput {
+            standing: Some(Standing::default()),
+            ..Default::default()
+        };
+        assert_eq!(
+            status_of(&i, &town, pack()).unwrap().estate,
+            Estate::Townsfolk
+        );
     }
 
     #[test]
@@ -249,31 +423,90 @@ mod tests {
         assert_eq!(weight(&h, &[w.clone(), w.clone()]), 1.0);
         assert_eq!(weight(&w, std::slice::from_ref(&h)), 0.0);
         assert_eq!(weight(&w, &[]), 0.5);
-        assert_eq!(address_form(&w, &h, None, None, pack()), AddressForm { polite: false, title: Some("hundred_man".into()) });
-        let n = Norms { polite_plural: Some(true), ..Default::default() };
+        assert_eq!(
+            address_form(&w, &h, None, None, pack()),
+            AddressForm {
+                polite: false,
+                title: Some("hundred_man".into())
+            }
+        );
+        let n = Norms {
+            polite_plural: Some(true),
+            ..Default::default()
+        };
         assert!(address_form(&w, &h, Some(&n), None, pack()).polite);
-        assert_eq!(address_form(&h, &w, Some(&n), None, pack()), AddressForm { polite: false, title: None });
-        assert_eq!(address_form(&w, &h, Some(&n), Some(KinTerm::Father), pack()).title, None);
+        assert_eq!(
+            address_form(&h, &w, Some(&n), None, pack()),
+            AddressForm {
+                polite: false,
+                title: None
+            }
+        );
+        assert_eq!(
+            address_form(&w, &h, Some(&n), Some(KinTerm::Father), pack()).title,
+            None
+        );
     }
 
     #[test]
     fn banners() {
         let w = of("warrior", LandLaw::Feudal, Some(1));
         assert!(w.signs.contains(&banner_key(PolityId(1))));
-        assert_eq!(sign_kind(&banner_key(PolityId(1)), pack()), Some(SignKind::Banner));
-        assert!(!of("fisher", LandLaw::Feudal, Some(1)).signs.iter().any(|k| k.as_str().starts_with("banner:")));
-        assert!(!of("warrior", LandLaw::Feudal, None).signs.iter().any(|k| k.as_str().starts_with("banner:")));
+        assert_eq!(
+            sign_kind(&banner_key(PolityId(1)), pack()),
+            Some(SignKind::Banner)
+        );
+        assert!(!of("fisher", LandLaw::Feudal, Some(1))
+            .signs
+            .iter()
+            .any(|k| k.as_str().starts_with("banner:")));
+        assert!(!of("warrior", LandLaw::Feudal, None)
+            .signs
+            .iter()
+            .any(|k| k.as_str().starts_with("banner:")));
         let free = of("warrior", LandLaw::Private, Some(1));
         assert_eq!(free.estate, Estate::Free);
         assert!(free.signs.contains(&banner_key(PolityId(1))));
-        assert!(status_change(&w, &StatusInput { occupation: Some("warrior".into()), sex: Some(Sex::Male), ..Default::default() }, &StatusCtx { land_law: LandLaw::Feudal, country: Some(PolityId(1)), ..Default::default() }, pack()).unwrap().is_none());
+        assert!(status_change(
+            &w,
+            &StatusInput {
+                occupation: Some("warrior".into()),
+                sex: Some(Sex::Male),
+                ..Default::default()
+            },
+            &StatusCtx {
+                land_law: LandLaw::Feudal,
+                country: Some(PolityId(1)),
+                ..Default::default()
+            },
+            pack()
+        )
+        .unwrap()
+        .is_none());
     }
 
     #[test]
     fn score_parts() {
-        let n = Norms { elder_age: Some(60.0), ..Default::default() };
-        let i = StatusInput { income: Some(800.0), age_y: Some(61.0), clergy: true, ..Default::default() };
-        let s = status_of(&i, &StatusCtx { median_income: Some(100.0), norms: Some(&n), ..Default::default() }, pack()).unwrap();
+        let n = Norms {
+            elder_age: Some(60.0),
+            ..Default::default()
+        };
+        let i = StatusInput {
+            income: Some(800.0),
+            age_y: Some(61.0),
+            clergy: true,
+            ..Default::default()
+        };
+        let s = status_of(
+            &i,
+            &StatusCtx {
+                median_income: Some(100.0),
+                norms: Some(&n),
+                ..Default::default()
+            },
+            pack(),
+        )
+        .unwrap();
         // log2(8) = 3 (cap), clergy 2, elder 1.
         assert_eq!(s.score, 6.0);
         assert_eq!(s.estate, Estate::Clergy);

@@ -552,8 +552,9 @@ fn land_law(s: &mut Scene) -> LandLaw {
 
 /// Status of an actor by the society rules, from what the scene knows: job, post (the rank), income
 /// against the settlement median, age, sex. Estates (and the scores of clergy and nobility) exist
-/// only under a feudal land law (s04b D.1), and there an occupation without an estate of its own is a
-/// townsman's in an urban settlement and a peasant's elsewhere: where the actor himself lives, and for one
+/// only under a feudal land law (s04b D.1). Before the industrial level the estate follows from what his house holds and
+/// owes (`Standing`); else from his occupation, and one without an estate of its own is a townsman's in an urban
+/// settlement and a peasant's elsewhere: where the actor himself lives, and for one
 /// without a world person where the scene is (`SocietyScene.urban`).
 fn status_in(s: &Scene, x: ActorId, land_law: LandLaw) -> Result<Status, StatusError> {
     let me = s.actor(x);
@@ -569,6 +570,7 @@ fn status_in(s: &Scene, x: ActorId, land_law: LandLaw) -> Result<Status, StatusE
         income: me.and_then(|p| p.income),
         age_y: me.map(|p| p.sheet.age_years),
         sex: me.and_then(|p| p.sheet.sex),
+        standing: me.and_then(|p| p.standing),
         ..Default::default()
     };
     let ctx = StatusCtx {

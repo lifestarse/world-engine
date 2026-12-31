@@ -10,7 +10,6 @@ use crate::consts::{SIGMA, S_E};
 use crate::grid::{dot, Grid};
 use crate::ocean::{self, Ocean};
 use crate::records::*;
-use std::collections::VecDeque;
 use we_core::math::{self, clamp, powf, sqrt};
 
 /// Climate columns in kelvin and mm/yr.
@@ -110,31 +109,6 @@ fn lat_interp(tab: &[f64], lat: f64) -> f64 {
     tab[i0] * (1.0 - f) + tab[i0 + 1] * f
 }
 
-/// Distance to the sea in grid steps, capped at `cap` (99 beyond).
-pub fn sea_distance(g: &Grid, sea: &[bool], cap: u8) -> Vec<u8> {
-    let mut dist = vec![99u8; g.n];
-    let mut queue: VecDeque<usize> = VecDeque::new();
-    for i in 0..g.n {
-        if sea[i] {
-            dist[i] = 0;
-            queue.push_back(i);
-        }
-    }
-    while let Some(i) = queue.pop_front() {
-        let d = dist[i] + 1;
-        if d > cap {
-            continue;
-        }
-        for &j in &g.nbr[i] {
-            if dist[j as usize] > d {
-                dist[j as usize] = d;
-                queue.push_back(j as usize);
-            }
-        }
-    }
-    dist
-}
-
 /// Potential evapotranspiration of a year, mm, from the mean temperature (Holdridge 1967, biotemperature).
 pub fn pet_mm_y(t_mean_c: f64) -> f64 {
     58.93 * clamp(t_mean_c, 0.0, 30.0)
@@ -157,6 +131,96 @@ fn gives_off(t_k: f64) -> f64 {
     2.0 * takes / (1.0 + takes)
 }
 
+/// \[A\] The ways in km on which the air takes on the seasons of land and those of the sea; of the air of a place so much came with the
+/// wind, the rest from all around.
+const TAKES_KM: (f64, f64) = (900.0, 500.0);
+const WITH_WIND: f64 = 0.6;
+/// \[A\] The top of the sea that the wind stirs, m, and what it gives to the air and the sky for each kelvin, W/(m2 K).
+const STIRRED_M: f64 = 50.0;
+const SEA_GIVES: f64 = 10.6;
+/// \[A\] How much faster what a warm place loses grows with each kelvin: by the vapour of the sea, by that of the land, and where there is
+/// no water by its glow alone; and the heat from which it counts, K.
+const LOSES_MORE: [f64; 3] = [HOLDS_LESS, 0.03, 0.0104];
+const WARM_K: f64 = 288.0;
+/// \[A\] Heat of a year in C at which snow lies on over half of the summer, how sharply that turns, and the part of the swing it takes.
+const SNOW_LIES: (f64, f64) = (-17.0, 3.0);
+const SNOW_TAKES_OFF: f64 = 0.55;
+
+/// \[NEW\] The part of the swing of the seasons that the sea has: its stirred top stores the warmth of the summer for the winter, the
+/// more of it the shorter the year.
+fn sea_swing(year_days: f64) -> f64 {
+    let stores =
+        2.0 * math::PI / (year_days.max(1.0e-3) * 86_400.0) * STIRRED_M * ocean::HOLDS_J_M3_K;
+    SEA_GIVES / math::hypot(SEA_GIVES, stores)
+}
+
+/// \[NEW\] How warm a place gets that would stand at `t` K if it lost heat evenly: the warmer, the faster it glows and gives off vapour.
+struct Settles([Vec<f64>; 3]);
+
+impl Settles {
+    fn new() -> Settles {
+        Settles(LOSES_MORE.map(|k| {
+            let mut over = 0.0;
+            (0..=400)
+                .map(|x| {
+                    for _ in 0..8 {
+                        let e = math::exp(k * over);
+                        let gives = 0.5 * (over + (e - 1.0) / k);
+                        over -= (gives - f64::from(x)) / (0.5 * (1.0 + e));
+                    }
+                    over
+                })
+                .collect()
+        }))
+    }
+    fn at(&self, t: f64, kind: usize) -> f64 {
+        let x = clamp(t - WARM_K, 0.0, 399.0);
+        if x <= 0.0 {
+            return t;
+        }
+        let (i, of) = (x.floor() as usize, &self.0[kind]);
+        WARM_K + of[i] + (of[i + 1] - of[i]) * (x - i as f64) + (t - WARM_K - x)
+    }
+}
+
+/// \[NEW\] The part of the swing of the seasons that the land of each cell has; `of_sea` is that of the sea: a shore that the wind
+/// reaches from the sea has mild winters, one that it reaches from the land has those of the land.
+fn far_from_sea(
+    g: &Grid,
+    sea: &[bool],
+    up: &[Vec<(u32, f64)>],
+    radius_km: f64,
+    of_sea: f64,
+) -> Vec<f64> {
+    let step_km = g.edge * radius_km;
+    let keeps = (
+        math::exp(-step_km / TAKES_KM.0),
+        math::exp(-step_km / TAKES_KM.1),
+    );
+    let mut has: Vec<f64> = sea.iter().map(|&s| if s { of_sea } else { 1.0 }).collect();
+    for _ in 0..16 {
+        has = (0..g.n)
+            .map(|i| {
+                let near = &g.nbr[i];
+                let round =
+                    near.iter().map(|&j| has[j as usize]).sum::<f64>() / near.len().max(1) as f64;
+                let comes = if up[i].is_empty() {
+                    round
+                } else {
+                    let wind: f64 = up[i].iter().map(|&(j, a)| a * has[j as usize]).sum();
+                    WITH_WIND * wind + (1.0 - WITH_WIND) * round
+                };
+                if sea[i] {
+                    of_sea + (comes - of_sea) * keeps.1
+                } else {
+                    1.0 + (comes - 1.0) * keeps.0
+                }
+            })
+            .collect();
+    }
+    has
+}
+
 /// Climate of every cell.
 pub fn make_climate(
     g: &Grid,
@@ -174,7 +238,6 @@ pub fn make_climate(
     let wet = atm.water_state.is_condensed();
     let locked = body.tidally_locked;
     let t_boil = atm.t_boil_k;
-    let dist = sea_distance(g, sea, 6);
     let dfac = distance_factors(body.eccentricity, body.perihelion_deg);
     let mut tab_m = vec![0.0; 181];
     let mut tab_j = vec![0.0; 181];
@@ -201,7 +264,7 @@ pub fn make_climate(
     let pb = p_bar.max(1e-4);
     let damp = clamp(powf(pb, -0.35), 0.2, 1.6);
     let rot = clamp(powf(24.0 / body.rotation_h.max(1.0), 0.15), 0.6, 1.4);
-    let k_lat = 70.0 * damp * rot; // K per unit of relative insolation
+    let k_lat = 78.0 * damp * rot; // K per unit of relative insolation, before the currents of the sea
     let season =
         45.0 * clamp(powf(pb, -0.3), 0.15, 1.4) * (1.0 - math::exp(-body.year_days / 120.0));
     // Adiabat of the planet's own air, g/cp; condensing water cuts it to the share the Earth's mean
@@ -212,65 +275,7 @@ pub fn make_climate(
     let carry = p_bar / (p_bar + 0.1); // share of heat redistributed by the air
     let absorbed = S_E * body.flux_earth * (1.0 - atm.albedo); // W/m2 at the substellar point
     let t_night = powf(heat_flow.max(1e-3) / SIGMA, 0.25); // airless night side warmed by the interior only
-    let mut tm = vec![0.0; n];
-    let mut tj = vec![0.0; n];
-    let mut td = vec![0.0; n];
-    let mut months = vec![[0.0; 12]; n];
-    for i in 0..n {
-        if locked {
-            let x = g.xyz[i][0].max(0.0);
-            let mixed = ts + k_lock * (4.0 * x - 1.0);
-            let rad = t_night.max(powf(absorbed * x / SIGMA, 0.25));
-            let base = carry * mixed + (1.0 - carry) * rad;
-            tm[i] = base;
-            tj[i] = base;
-            td[i] = base;
-            months[i] = [base; 12];
-        } else {
-            let lat = g.lat[i];
-            let sm = lat_interp(&tab_m, lat);
-            let base = ts + k_lat * (sm - 1.0);
-            let cc = if sea[i] {
-                0.25
-            } else {
-                0.25 + 0.75 * 1.0f64.min(f64::from(dist[i]) / 5.0)
-            }; // continentality
-            tm[i] = base;
-            tj[i] = base + season * cc * (lat_interp(&tab_j, lat) - sm);
-            td[i] = base + season * cc * (lat_interp(&tab_d, lat) - sm);
-            let x = clamp(lat + 90.0, 0.0, 180.0);
-            let i0 = (x.floor() as usize).min(179);
-            let f = x - i0 as f64;
-            let row_mean = tab_month_mean[i0] * (1.0 - f) + tab_month_mean[i0 + 1] * f;
-            for m in 0..12 {
-                let ins = tab_month[i0][m] * (1.0 - f) + tab_month[i0 + 1][m] * f;
-                months[i][m] = base + season * cc * (ins - row_mean);
-            }
-        }
-        let drop = lapse * h[i].max(0.0) / 1000.0;
-        tm[i] -= drop;
-        tj[i] -= drop;
-        td[i] -= drop;
-        for v in &mut months[i] {
-            *v -= drop;
-        }
-    }
-    let cap = t_boil - 1.0;
-    let fix = |v: f64, s: bool| {
-        let x = 30.0f64.max(v);
-        if s {
-            x.min(cap)
-        } else {
-            x
-        }
-    };
-    // How far the mean of the cells stands off the heat of the whole.
-    let off = |tm: &[f64]| {
-        let mean: f64 = (0..n).map(|i| tm[i] * g.frac[i]).sum();
-        (ts - mean) * if locked { carry } else { 1.0 }
-    };
-
-    // circulation
+                                                           // circulation
     let hadley = clamp(
         30.0 * powf(body.rotation_h.max(1.0) / 24.0, 0.33),
         20.0,
@@ -329,6 +334,78 @@ pub fn make_climate(
             up[i] = items.into_iter().map(|(j, a)| (j, a / total)).collect();
         }
     }
+
+    let inland = far_from_sea(g, sea, &up, body.radius_km, sea_swing(body.year_days));
+    let settles = Settles::new();
+    let mut tm = vec![0.0; n];
+    let mut tj = vec![0.0; n];
+    let mut td = vec![0.0; n];
+    let mut months = vec![[0.0; 12]; n];
+    for i in 0..n {
+        if locked {
+            let x = g.xyz[i][0].max(0.0);
+            let mixed = ts + k_lock * (4.0 * x - 1.0);
+            let rad = t_night.max(powf(absorbed * x / SIGMA, 0.25));
+            let base = carry * mixed + (1.0 - carry) * rad;
+            tm[i] = base;
+            tj[i] = base;
+            td[i] = base;
+            months[i] = [base; 12];
+        } else {
+            let lat = g.lat[i];
+            let sm = lat_interp(&tab_m, lat);
+            let base = ts + k_lat * (sm - 1.0);
+            // Where it is so cold that snow lies on into the summer, it gives the light back.
+            let ground = base - 273.15 - lapse * h[i].max(0.0) / 1000.0;
+            let lies =
+                1.0 / (1.0 + math::exp(clamp((ground - SNOW_LIES.0) / SNOW_LIES.1, -40.0, 40.0)));
+            let white = if sea[i] || !wet {
+                0.0
+            } else {
+                SNOW_TAKES_OFF * lies
+            };
+            let cc = if sea[i] {
+                sea_swing(body.year_days)
+            } else {
+                inland[i] * (1.0 - white)
+            };
+            let kind = if !wet { 2 } else { usize::from(!sea[i]) };
+            tj[i] = base + season * cc * (lat_interp(&tab_j, lat) - sm);
+            td[i] = base + season * cc * (lat_interp(&tab_d, lat) - sm);
+            let x = clamp(lat + 90.0, 0.0, 180.0);
+            let i0 = (x.floor() as usize).min(179);
+            let f = x - i0 as f64;
+            let row_mean = tab_month_mean[i0] * (1.0 - f) + tab_month_mean[i0 + 1] * f;
+            for m in 0..12 {
+                let ins = tab_month[i0][m] * (1.0 - f) + tab_month[i0 + 1][m] * f;
+                months[i][m] = settles.at(base + season * cc * (ins - row_mean), kind);
+            }
+            tm[i] = months[i].iter().sum::<f64>() / 12.0;
+            tj[i] = settles.at(tj[i], kind);
+            td[i] = settles.at(td[i], kind);
+        }
+        let drop = lapse * h[i].max(0.0) / 1000.0;
+        tm[i] -= drop;
+        tj[i] -= drop;
+        td[i] -= drop;
+        for v in &mut months[i] {
+            *v -= drop;
+        }
+    }
+    let cap = t_boil - 1.0;
+    let fix = |v: f64, s: bool| {
+        let x = 30.0f64.max(v);
+        if s {
+            x.min(cap)
+        } else {
+            x
+        }
+    };
+    // How far the mean of the cells stands off the heat of the whole.
+    let off = |tm: &[f64]| {
+        let mean: f64 = (0..n).map(|i| tm[i] * g.frac[i]).sum();
+        (ts - mean) * if locked { carry } else { 1.0 }
+    };
 
     // precipitation (only with condensed water)
     let conv_at = |lat: f64, x: f64, itcz: f64| -> f64 {
@@ -513,5 +590,62 @@ pub fn make_climate(
         hadley_deg: hadley,
         lapse_k_per_km: lapse,
         ocean,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stirred_sea_keeps_the_summer_and_a_long_year_reaches_it() {
+        assert!((sea_swing(365.25) - 0.25).abs() < 0.01);
+        assert!(sea_swing(100.0) < sea_swing(365.25) && sea_swing(365.25) < sea_swing(3000.0));
+        assert!(sea_swing(1.0e9) <= 1.0);
+    }
+
+    #[test]
+    fn a_warm_place_settles_lower_and_a_sea_the_lowest() {
+        let s = Settles::new();
+        for kind in 0..3 {
+            assert_eq!(s.at(270.0, kind), 270.0);
+            let mut last = 288.0;
+            for t in 289..700 {
+                let now = s.at(f64::from(t), kind);
+                assert!(now > last && now < f64::from(t), "{kind} {t}: {now}");
+                last = now;
+            }
+        }
+        assert!(s.at(330.0, 0) < s.at(330.0, 1) && s.at(330.0, 1) < s.at(330.0, 2));
+    }
+
+    #[test]
+    fn a_shore_under_the_wind_of_the_sea_has_milder_winters() {
+        let g = crate::grid::grid(4);
+        // One land from pole to pole over half of the planet, and a wind to the east.
+        let sea: Vec<bool> = g.lon.iter().map(|&l| l < 0.0).collect();
+        let up: Vec<Vec<(u32, f64)>> = (0..g.n)
+            .map(|i| {
+                let west: Vec<u32> = (g.nbr[i].iter().copied())
+                    .filter(|&j| {
+                        let d: f64 = (0..3)
+                            .map(|k| (g.xyz[j as usize][k] - g.xyz[i][k]) * g.east[i][k])
+                            .sum();
+                        d < -0.3 * g.edge
+                    })
+                    .collect();
+                let part = 1.0 / west.len().max(1) as f64;
+                west.into_iter().map(|j| (j, part)).collect()
+            })
+            .collect();
+        let has = far_from_sea(&g, &sea, &up, 6371.0, 0.25);
+        let at = |lon: f64| has[g.nearest_xyz(crate::grid::latlon_to_xyz(0.0, lon)) as usize];
+        assert!(
+            at(8.0) < at(172.0) && at(172.0) < at(90.0) + 0.05,
+            "{} {} {}",
+            at(8.0),
+            at(172.0),
+            at(90.0)
+        );
     }
 }

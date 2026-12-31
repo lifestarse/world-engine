@@ -221,6 +221,7 @@ pub fn young_a_year(web: &Web, c: &AnimalCard, t_c: f64) -> f64 {
 pub fn wild_stock(web: &Web, c: &AnimalCard, t_c: f64, per_km2: f64) -> WildStock {
     WildStock {
         per_km2,
+        full_km2: per_km2,
         young_a_day: young_a_year(web, c, t_c) / YEAR_DAYS,
         stray_km: web.stray_km * math::powf(c.kg, web.stray_exp),
         card: *c,
@@ -320,6 +321,169 @@ pub fn per_km2(
         }
         here.retain(|(name, _)| out.contains_key(*name));
     }
+}
+
+/// \[A\] At so much of the common prey a hunter finds half of the most he can get: he sees, runs and digests no faster.
+const HALF_FULL: f64 = 0.4;
+/// \[A\] Hunters stand in each other's way and fight for their ground: each gets less with this power of how many they are.
+const IN_THE_WAY: f64 = 0.3;
+/// Longest step of the numbers of a country, days, and how far one kind may go in it (logarithm).
+const STEP_D: f64 = 5.0;
+const STEP_MOST: f64 = 0.7;
+/// \[A\] The most of the young of a kind that hunters get; the rest dies of want and age.
+const KILLED_MOST: f64 = 0.9;
+/// Whoever is this small a part of its number is the last of its kind there.
+const LAST: f64 = 1.0e-6;
+/// \[A\] A gap of so many years is lived whole; the numbers of a longer one no longer know where they began.
+const REMEMBERS_Y: f64 = 100.0;
+
+/// \[NEW\] Young of a kind against those of a full country when each finds so many times its need: a full table feeds
+/// `MOST_LEFT` times as many, and who finds nothing has none.
+fn bears(food: f64) -> f64 {
+    MOST_LEFT * food / (MOST_LEFT - 1.0 + food)
+}
+
+/// What a hunter gets against what he needs where there is so much prey against a full country (Holling 1959, type II).
+fn catches(prey: f64) -> f64 {
+    prey * (1.0 + HALF_FULL) / (prey + HALF_FULL)
+}
+
+/// \[NEW\] The wild kinds of a country live on for so many days from the numbers `now`, each against as many as the food keeps
+/// (`WildStock::per_km2`; one that is not named is whole). Each has its own part of what grows, so where few are left each
+/// finds more and bears more; hunters bear by the prey there is and kill by how many they are. At their full numbers as many are born as
+/// die, and nobody comes from nothing: into a country with others around it (`across_km`, from its middle to its edge;
+/// None = there is none beyond) the young of these stray.
+pub fn live_on(
+    fauna: &BTreeMap<String, WildStock>,
+    now: &mut BTreeMap<String, f64>,
+    days: f64,
+    across_km: Option<f64>,
+) {
+    let web = &we_contracts::animals::table().web;
+    for water in [false, true] {
+        let of: Vec<(&String, &WildStock)> = fauna
+            .iter()
+            .filter(|(_, s)| s.card.in_water() == water && s.per_km2 > 0.0)
+            .collect();
+        let whole = |(name, _): &(&String, &WildStock)| now.get(*name).is_none_or(|x| *x == 1.0);
+        if of.iter().all(whole) {
+            continue;
+        }
+        // Who hunts whom: each hunter eats of the kinds that fit his jaws as much as there is new flesh of them.
+        let mut killed = vec![0.0; of.len()];
+        let mut hunts: Vec<(usize, Vec<(usize, f64)>, f64)> = Vec::new();
+        for (i, (_, h)) in of
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.1.card.food[FLESH] > 0.0)
+        {
+            let mut prey: Vec<(usize, f64)> = (of.iter().enumerate())
+                .map(|(j, (_, s))| {
+                    let new = s.per_km2 * s.young_a_day * s.card.kg;
+                    // He goes after what suits him, not after whatever he could swallow \[A\].
+                    let fits = fits_gape(math::ln(h.card.kg / s.card.kg));
+                    (j, new * fits * fits)
+                })
+                .filter(|(_, w)| *w > 0.0)
+                .collect();
+            let all: f64 = prey.iter().map(|p| p.1).sum();
+            if !(all > 0.0) {
+                continue;
+            }
+            prey.iter_mut().for_each(|p| p.1 /= all);
+            let eats = h.per_km2 * h.young_a_day * h.card.kg * h.card.food[FLESH]
+                / web.grows(h.card.warm)
+                / web.digests(FLESH);
+            for (j, part) in &prey {
+                let s = of[*j].1;
+                killed[*j] += eats * part / (s.per_km2 * s.young_a_day * s.card.kg);
+            }
+            hunts.push((i, prey, eats));
+        }
+        // Of a kind no more is killed than is born.
+        let most = |j: usize| (KILLED_MOST / killed[j].max(1e-300)).min(1.0);
+        let by: Vec<Vec<(usize, f64)>> = (hunts.iter())
+            .map(|(_, prey, eats)| {
+                let part = |(j, part): &(usize, f64)| {
+                    let s = of[*j].1;
+                    let new = s.per_km2 * s.young_a_day * s.card.kg;
+                    (*j, eats * part / new * most(*j))
+                };
+                prey.iter().map(part).collect()
+            })
+            .collect();
+        let strays: Vec<f64> = (of.iter())
+            .map(|(_, s)| {
+                across_km.map_or(0.0, |km| {
+                    math::exp(-std::f64::consts::LN_2 * km / s.stray_km)
+                })
+            })
+            .collect();
+        let mut x: Vec<f64> = (of.iter())
+            .map(|(name, _)| now.get(*name).copied().unwrap_or(1.0))
+            .collect();
+        let days = days.clamp(0.0, REMEMBERS_Y * YEAR_DAYS);
+        let steps = (days / STEP_D).ceil().max(1.0);
+        let dt = days / steps;
+        for _ in 0..steps as u64 {
+            let (mut gets, mut dies) = (vec![0.0; of.len()], vec![0.0; of.len()]);
+            for ((i, prey, _), by) in hunts.iter().zip(&by) {
+                let there: f64 = prey.iter().map(|(j, w)| w * x[*j]).sum();
+                gets[*i] = catches(there) * math::powf(x[*i].max(LAST), -IN_THE_WAY);
+                let each = x[*i] * gets[*i] / there.max(LAST);
+                by.iter().for_each(|(j, w)| dies[*j] += w * each);
+            }
+            for (i, (_, s)) in of.iter().enumerate() {
+                let flesh = s.card.food[FLESH];
+                let food = (1.0 - flesh) / x[i].max(LAST) + flesh * gets[i];
+                let other = 1.0 - killed[i].min(KILLED_MOST);
+                let more = s.young_a_day * dt * (bears(food) - other - dies[i]);
+                let come = (1.0 - math::exp(-s.young_a_day * dt)) * strays[i] * (1.0 - x[i]);
+                x[i] = x[i] * math::exp(more.clamp(-STEP_MOST, STEP_MOST)) + come;
+                if x[i] < LAST {
+                    x[i] = 0.0;
+                }
+            }
+        }
+        for ((name, _), x) in of.iter().zip(x) {
+            if (x - 1.0).abs() < 1.0e-4 {
+                now.remove(*name);
+            } else {
+                now.insert((*name).clone(), x);
+            }
+        }
+    }
+}
+
+/// \[A\] Chance that a beast gives a germ of the beasts on in a day of closeness, how hard it takes them, how many of the hard
+/// cases die, and the days for which one is safe after it.
+const BEASTS_GIVE: f64 = 0.06;
+const BEASTS_SUFFER: f64 = 0.35;
+const BEASTS_DIE: f64 = 0.4;
+const BEASTS_SAFE_D: u32 = 730;
+/// \[A\] Part of the beasts of a common country that carry such a germ on a mean day: for these the chances to leap to people
+/// are told (`IllnessSpec::herd_leap`, `IllnessSpec::wild_leap`).
+pub const BEASTS_ILL: f64 = 0.02;
+
+/// \[NEW\] A germ that leaps from beasts to people, as it goes round among the beasts; None = it lives in people or in water.
+pub fn in_beasts(spec: &crate::illness::IllnessSpec) -> Option<crate::illness::IllnessSpec> {
+    let leaps = spec.herd_leap + spec.wild_leap > 0.0 && !spec.waterborne;
+    leaps.then(|| crate::illness::IllnessSpec {
+        contagion: BEASTS_GIVE,
+        virulence: BEASTS_SUFFER,
+        death_severe: BEASTS_DIE,
+        immunity_days: Some(BEASTS_SAFE_D),
+        herd_leap: 0.0,
+        wild_leap: 0.0,
+        ..spec.clone()
+    })
+}
+
+/// \[NEW\] What is left of a kind, against a full country, where the hunters of each km2 spend so many hours a day on it for good:
+/// the young that find more food just make up for those that are taken.
+pub fn left_under(s: &WildStock, hours_km2_day: f64) -> f64 {
+    let taken = hours_km2_day * s.card.swept_km2_h() / s.young_a_day.max(1e-300);
+    ((MOST_LEFT / (1.0 + taken) - 1.0) / (MOST_LEFT - 1.0)).max(0.0)
 }
 
 /// von Bertalanffy growth share of adult mass at age t.
@@ -467,6 +631,22 @@ mod tests {
         assert_eq!(of("fish").build, vec![NaturalWeapon::Tail]);
         assert_eq!(of("ungulate"), of("ungulate"));
         assert!(of("ungulate").hide && !of("worm").hide && !of("fish").hide);
+    }
+
+    /// \[NEW\] A country that is hunted holds fewer, the more hours the fewer, and one that is let alone fills up again.
+    #[test]
+    fn what_is_hunted_falls_and_comes_back() {
+        let web = &we_contracts::animals::table().web;
+        let deer = wild_stock(web, &given()["ungulate"], 10.0, 5.0);
+        assert_eq!(left_under(&deer, 0.0), 1.0);
+        assert!(left_under(&deer, 0.1) > left_under(&deer, 1.0));
+        let fauna = BTreeMap::from([("ungulate".to_string(), deer)]);
+        let mut now = BTreeMap::from([("ungulate".to_string(), 0.4)]);
+        live_on(&fauna, &mut now, 365.0, None);
+        let soon = now.get("ungulate").copied().unwrap_or(1.0);
+        assert!(soon > 0.4 && soon < 1.0, "{soon}");
+        live_on(&fauna, &mut now, 100.0 * 365.0, None);
+        assert!(now.get("ungulate").copied().unwrap_or(1.0) > 0.95);
     }
 
     #[test]

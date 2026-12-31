@@ -5,6 +5,7 @@
 
 use crate::geo::{Ground, Reason};
 use crate::tech::SizeTier;
+use crate::village::{Quarter, KEEPS_HOUSE_Y, LANDLESS};
 use crate::{stream, DOM_HOME};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -37,6 +38,19 @@ pub struct HomePerson {
     pub relation: &'static str,
     /// Index into the neighbour settlements; None = lives in the home settlement.
     pub away: Option<usize>,
+    /// \[NEW\] What the lived generations tell of a kin; None = he was not taken from them.
+    pub kin: Option<KinFacts>,
+}
+
+/// \[NEW\] What the count of the generations tells of a kin of the head.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct KinFacts {
+    /// Real years.
+    pub age_years: f64,
+    /// Under the roof of the home.
+    pub lives_in: bool,
+    /// He goes to work.
+    pub works: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,8 +66,11 @@ pub struct Household {
     pub savings: i64,
     pub people: Vec<HomePerson>,
     /// \[NEW\] The parent who earns, rents and owns here when the head is a child (index into `people`); None = the head.
-    /// Job, money and belongings are the holder's.
+    /// Job, money and belongings are the holder's. Before the industrial tier also the parent in whose house an unmarried
+    /// head lives.
     pub holder: Option<usize>,
+    /// \[NEW\] The part of the field this house has, 1 = the mean house; None = nobody counted.
+    pub land: Option<f64>,
     pub belongings: Vec<String>,
     pub street: u32,
     pub house: u32,
@@ -349,7 +366,7 @@ const TAG_ORDER: [Reason; 11] = [
     Reason::Trade,
 ];
 
-/// (relation, chance present, chance of living in the home settlement).
+/// From the industrial tier on: (relation, chance present, chance of living in the home settlement).
 const FAMILY: [(&str, f64, f64); 6] = [
     ("mother", 0.90, 0.55),
     ("father", 0.78, 0.50),
@@ -404,6 +421,186 @@ impl CountryMoney {
     }
 }
 
+/// The kin of a head with what he has.
+struct Family {
+    people: Vec<HomePerson>,
+    /// Who keeps the house of the head, by his place in `people`; None = the head himself.
+    holder: Option<usize>,
+    partner: bool,
+    /// Where the generations were counted: the part of the field and the store of the house.
+    means: Option<(f64, f64)>,
+}
+
+/// \[NEW\] The means a house of the count starts with: whether it lives on the ground of others, and its savings, `income`
+/// a month for what it has in store.
+pub fn lived_means(land: f64, store: f64, income: f64) -> (bool, f64) {
+    (land < LANDLESS, income * 12.0 * store)
+}
+
+/// \[NEW\] The family of a head before the industrial tier: that of somebody of his sex and age among the lived generations
+/// of a quarter, the like of his neighbours'. None = the count has nobody like him.
+fn lived_family(i: &HomeInput<'_>, life: Stream) -> Option<Family> {
+    // Real years in a human one.
+    let year = i.head.work_age_y / KEEPS_HOUSE_Y;
+    let age = i.head.age_years / year;
+    let child = age < KEEPS_HOUSE_Y;
+    let q = Quarter::live(life.sub("quarter"));
+    let me = q.like(i.head.sex, age, child)?;
+    let who = q.person(me)?;
+    let house = q.houses.get(who.house? as usize)?;
+    // The nearest in age is hardly a year off; the ages of his house keep their distance from his.
+    let off = age - who.age;
+    let mut people: Vec<HomePerson> = Vec::new();
+    let mut holder = None;
+    let mut add = |id: Option<u32>, relation: &'static str| {
+        let Some((id, p)) = id.and_then(|x| Some((x, q.person(x)?))) else {
+            return;
+        };
+        if !p.alive || id == me {
+            return;
+        }
+        if id == house.head && matches!(relation, "mother" | "father") {
+            holder = Some(people.len());
+        }
+        let away = (p.away && i.near > 0)
+            .then(|| ((life.unit(("away", id)) * i.near as f64) as usize).min(i.near - 1));
+        people.push(HomePerson {
+            relation,
+            away,
+            kin: Some(KinFacts {
+                age_years: (p.age + off).max(0.1) * year,
+                lives_in: p.house == who.house,
+                works: q.works(id, !has_money(i.tier)),
+            }),
+        });
+    };
+    add(who.mother, "mother");
+    add(who.father, "father");
+    let by_sex = |x: u32, f: &'static str, m: &'static str| {
+        if q.person(x).is_some_and(|p| p.sex == Sex::Male) {
+            m
+        } else {
+            f
+        }
+    };
+    if let Some(x) = who.partner {
+        add(Some(x), by_sex(x, "wife", "husband"));
+    }
+    let children: Vec<u32> = q.children(me).collect();
+    for x in &children {
+        add(Some(*x), by_sex(*x, "daughter", "son"));
+    }
+    for x in children.iter().flat_map(|c| q.children(*c)) {
+        // Grandchildren are of another house, unless they were taken in.
+        if q.person(x).is_some_and(|p| p.house == who.house) {
+            add(Some(x), by_sex(x, "granddaughter", "grandson"));
+        }
+    }
+    let mut siblings: Vec<u32> = [who.mother, who.father]
+        .into_iter()
+        .flatten()
+        .flat_map(|x| q.children(x))
+        .filter(|x| *x != me)
+        .collect();
+    siblings.sort_unstable();
+    siblings.dedup();
+    for x in siblings {
+        add(Some(x), by_sex(x, "sister", "brother"));
+    }
+    for up in [who.mother, who.father].into_iter().flatten() {
+        if let Some(p) = q.person(up) {
+            add(p.mother, "grandmother");
+            add(p.father, "grandfather");
+        }
+    }
+    Some(Family {
+        people,
+        holder,
+        partner: who.partner.is_some(),
+        means: Some((house.land, house.store)),
+    })
+}
+
+/// The family of a head from the industrial tier on, by the tables of F.5.
+fn drawn_family(i: &HomeInput<'_>, life: Stream) -> Family {
+    let child = i.head.age_years < i.head.work_age_y;
+    let mut people: Vec<HomePerson> = Vec::new();
+    for (r, chance, here) in FAMILY {
+        if life.unit(("family", r)) < chance {
+            let away = (i.near > 0 && life.unit(("family", r, "away")) >= here).then(|| {
+                ((life.unit(("family", r, "where")) * i.near as f64) as usize).min(i.near - 1)
+            });
+            people.push(HomePerson {
+                relation: r,
+                away,
+                kin: None,
+            });
+        }
+    }
+    // A child lives with a parent, who holds the home.
+    let parent_of = |p: &HomePerson| matches!(p.relation, "mother" | "father");
+    if child && !people.iter().any(|p| parent_of(p) && p.away.is_none()) {
+        match people.iter_mut().find(|p| parent_of(p)) {
+            Some(p) => p.away = None,
+            None => people.push(HomePerson {
+                relation: "mother",
+                away: None,
+                kin: None,
+            }),
+        }
+    }
+    let holder = if child {
+        people.iter().position(|p| parent_of(p) && p.away.is_none())
+    } else {
+        None
+    };
+    let partner = i.head.age_years >= i.head.partner_age_y && life.unit("partner") < 0.34;
+    if partner {
+        let with_child =
+            i.head.age_years >= i.head.partner_age_y + 1.0 && life.unit("child") < 0.45;
+        let spouse = if i.head.sex == Sex::Male {
+            "wife"
+        } else {
+            "husband"
+        };
+        people.push(HomePerson {
+            relation: if with_child || life.unit("partner-kind") < 0.6 {
+                spouse
+            } else {
+                "partner"
+            },
+            away: None,
+            kin: None,
+        });
+        if with_child {
+            people.push(HomePerson {
+                relation: if life.unit("child-sex") < 0.5 {
+                    "son"
+                } else {
+                    "daughter"
+                },
+                away: None,
+                kin: None,
+            });
+        }
+    }
+    if people.is_empty() {
+        let away = (i.near > 0 && life.unit("cousin-away") < 0.5)
+            .then(|| ((life.unit("cousin-where") * i.near as f64) as usize).min(i.near - 1));
+        people.push(HomePerson {
+            relation: "cousin",
+            away,
+            kin: None,
+        });
+    }
+    Family {
+        people,
+        holder,
+        partner,
+        means: None,
+    }
+}
+
 impl Household {
     /// Draw with the built-in packs.
     pub fn draw(i: &HomeInput<'_>) -> Result<Household, PackError> {
@@ -452,69 +649,22 @@ impl Household {
             pack: pack.name.clone(),
             tier,
         })?;
-        // Family.
-        let mut people: Vec<HomePerson> = Vec::new();
-        for (r, chance, here) in FAMILY {
-            if u(&life, ("family", r)) < chance {
-                let away = (i.near > 0 && u(&life, ("family", r, "away")) >= here).then(|| {
-                    ((u(&life, ("family", r, "where")) * i.near as f64) as usize).min(i.near - 1)
-                });
-                people.push(HomePerson { relation: r, away });
-            }
-        }
-        // A child lives with a parent, who holds the home.
-        let parent_of = |p: &HomePerson| matches!(p.relation, "mother" | "father");
-        if child && !people.iter().any(|p| parent_of(p) && p.away.is_none()) {
-            match people.iter_mut().find(|p| parent_of(p)) {
-                Some(p) => p.away = None,
-                None => people.push(HomePerson {
-                    relation: "mother",
-                    away: None,
-                }),
-            }
-        }
-        let holder = if child {
-            people.iter().position(|p| parent_of(p) && p.away.is_none())
-        } else {
-            None
+        // Family: that of the lived generations before the machines, the tables from then on.
+        let lived = if modern { None } else { lived_family(i, life) };
+        let Family {
+            mut people,
+            holder,
+            partner,
+            means,
+        } = match lived {
+            Some(f) => f,
+            None => drawn_family(i, life),
         };
-        let partner = i.head.age_years >= i.head.partner_age_y && u(&life, "partner") < 0.34;
-        if partner {
-            let with_child =
-                i.head.age_years >= i.head.partner_age_y + 1.0 && u(&life, "child") < 0.45;
-            let spouse = if i.head.sex == Sex::Male {
-                "wife"
-            } else {
-                "husband"
-            };
-            people.push(HomePerson {
-                relation: if with_child || u(&life, "partner-kind") < 0.6 {
-                    spouse
-                } else {
-                    "partner"
-                },
-                away: None,
-            });
-            if with_child {
-                people.push(HomePerson {
-                    relation: if u(&life, "child-sex") < 0.5 {
-                        "son"
-                    } else {
-                        "daughter"
-                    },
-                    away: None,
-                });
-            }
-        }
-        if people.is_empty() {
-            let away = (i.near > 0 && u(&life, "cousin-away") < 0.5)
-                .then(|| ((u(&life, "cousin-where") * i.near as f64) as usize).min(i.near - 1));
-            people.push(HomePerson {
-                relation: "cousin",
-                away,
-            });
-        }
-        let parent_here = people.iter().any(|p| parent_of(p) && p.away.is_none());
+        let parent_here = people.iter().any(|p| {
+            matches!(p.relation, "mother" | "father")
+                && p.away.is_none()
+                && p.kin.is_none_or(|k| k.lives_in)
+        });
         // Housing: (key, rented). Where there is no coin nobody rents.
         let mut housing: Vec<((&'static str, bool), f64)> = if !money {
             Vec::new()
@@ -530,7 +680,12 @@ impl Household {
                 (("room_in_house", true), 1.5),
             ]
         };
-        if parent_here {
+        // A house of the count stands on its own ground or on that of others.
+        let of_others = means.is_some_and(|(land, store)| lived_means(land, store, 0.0).0);
+        if means.is_some() && !of_others {
+            housing.clear();
+        }
+        if parent_here && !of_others {
             housing.push((
                 (
                     if i.in_town {
@@ -543,7 +698,7 @@ impl Household {
                 if i.in_town { 3.0 } else { 6.0 },
             ));
         }
-        if partner {
+        if partner && !of_others {
             housing.push((
                 (
                     if i.in_town {
@@ -579,8 +734,14 @@ impl Household {
         } else {
             round(income * market().house_share(RENT_DAYS) * part_of_house(housing))
         };
-        let us = u(&life, "savings");
-        let savings = (income * 3.0 * us * us / step).floor() * step;
+        let saved = match means {
+            Some((land, store)) => lived_means(land, store, income).1,
+            None => {
+                let us = u(&life, "savings");
+                income * 3.0 * us * us
+            }
+        };
+        let savings = (saved / step).floor() * step;
         // People around.
         // A child works with nobody.
         for r in ["colleague", "boss", "friend", "neighbour"] {
@@ -588,6 +749,7 @@ impl Household {
                 people.push(HomePerson {
                     relation: r,
                     away: None,
+                    kin: None,
                 });
             }
         }
@@ -595,6 +757,7 @@ impl Household {
             people.push(HomePerson {
                 relation: "landlord",
                 away: None,
+                kin: None,
             });
         }
         // Belongings.
@@ -643,6 +806,7 @@ impl Household {
             savings: savings as i64,
             people,
             holder,
+            land: means.map(|m| m.0),
             belongings,
             street: (u(&life, "street") * 1000.0) as u32,
             house: 1 + (120.0 * u(&life, "house")) as u32,
@@ -727,8 +891,10 @@ fn pick_job(
 /// `genesis_home` stores it in `KnownPerson::sex`.
 pub fn person_sex(seed: u64, relation: &str, pid: we_core::id::PersonId) -> Sex {
     match relation {
-        "mother" | "sister" | "grandmother" | "daughter" | "wife" | "aunt" | "niece" => Sex::Female,
-        "father" | "brother" | "grandfather" | "son" | "husband" | "uncle" | "nephew" => Sex::Male,
+        "mother" | "sister" | "grandmother" | "daughter" | "granddaughter" | "wife" | "aunt"
+        | "niece" => Sex::Female,
+        "father" | "brother" | "grandfather" | "son" | "grandson" | "husband" | "uncle"
+        | "nephew" => Sex::Male,
         _ => {
             if crate::stream(seed, crate::DOM_HOME).unit(("sex", pid)) < 0.5 {
                 Sex::Female
@@ -980,11 +1146,14 @@ mod tests {
         for seed in 0..1000u64 {
             for sex in [Sex::Female, Sex::Male] {
                 drawn.extend(
-                    Household::draw(&village(seed, head(30.0, sex), &all))
-                        .unwrap()
-                        .people
-                        .iter()
-                        .map(|p| p.relation),
+                    Household::draw(&HomeInput {
+                        tier: TechTier::Industrial,
+                        ..village(seed, head(30.0, sex), &all)
+                    })
+                    .unwrap()
+                    .people
+                    .iter()
+                    .map(|p| p.relation),
                 );
             }
         }
@@ -1316,7 +1485,11 @@ mod tests {
         let mut words = BTreeSet::new();
         for seed in 0..300u64 {
             for (sex, wrong) in [(Sex::Male, "husband"), (Sex::Female, "wife")] {
-                let h = Household::draw(&village(seed, head(30.0, sex), &all)).unwrap();
+                let h = Household::draw(&HomeInput {
+                    tier: TechTier::Industrial,
+                    ..village(seed, head(30.0, sex), &all)
+                })
+                .unwrap();
                 let has = |r: &str| h.people.iter().any(|p| p.relation == r);
                 assert!(!has(wrong), "seed {seed}: a {sex:?} head has a {wrong}");
                 assert!(
@@ -1332,6 +1505,34 @@ mod tests {
             }
         }
         assert_eq!(words.len(), 3, "{words:?}");
+    }
+
+    /// Before the machines the family of a head is one of the lived generations: the ages fit, and its house has its part of
+    /// the field.
+    #[test]
+    fn a_family_of_the_count_fits_together() {
+        let all = all_ground();
+        let mut siblings = 0;
+        for seed in 0..20u64 {
+            for (age, sex) in [(5.0, Sex::Male), (24.0, Sex::Female), (45.0, Sex::Male)] {
+                let h = Household::draw(&village(seed, head(age, sex), &all)).unwrap();
+                assert!(h.land.is_some_and(|l| l >= 0.0));
+                for p in h.people.iter().filter(|p| !works_with_head(p.relation)) {
+                    let Some(k) = p.kin else {
+                        assert!(matches!(p.relation, "friend" | "neighbour" | "landlord"));
+                        continue;
+                    };
+                    let gap = k.age_years - age;
+                    match p.relation {
+                        "mother" | "father" => assert!(gap > 14.0, "{gap}"),
+                        "son" | "daughter" => assert!(gap < -14.0, "{gap}"),
+                        "brother" | "sister" => siblings += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(siblings > 20, "{siblings}");
     }
 
     #[test]

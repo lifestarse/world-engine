@@ -26,6 +26,13 @@ pub const ROUND_S: f64 = 3.0;
 /// Gain of a whetted edge (the factor craft uses for a tool marked sharp).
 pub const SHARP_EDGE: f64 = 1.15;
 
+fn usual_edge() -> f64 {
+    1.0
+}
+fn is_usual_edge(x: &f64) -> bool {
+    *x == 1.0
+}
+
 /// Retreat step per moment: walk speed times the moment length.
 pub fn retreat_step_m(walk_speed_m_s: f64, step_s: f64) -> f64 {
     (walk_speed_m_s * step_s).max(0.0)
@@ -409,6 +416,9 @@ pub struct FightItem {
     /// Whetted and not yet dulled.
     #[serde(default, skip_serializing_if = "crate::validate::is_false")]
     pub sharp: bool,
+    /// \[NEW\] How its edge bites by its stuff and its work, 1 = as that of its row.
+    #[serde(default = "usual_edge", skip_serializing_if = "is_usual_edge")]
+    pub edge: f64,
 }
 
 /// A hold of one combatant on another or on an item.
@@ -802,6 +812,9 @@ pub struct StrikeSpec {
     /// The edge of the weapon is whetted (`SHARP_EDGE`).
     #[serde(default, skip_serializing_if = "crate::validate::is_false")]
     pub sharp: bool,
+    /// \[NEW\] As `FightItem.edge`.
+    #[serde(default = "usual_edge", skip_serializing_if = "is_usual_edge")]
+    pub edge: f64,
 }
 
 /// Aid result.

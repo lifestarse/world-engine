@@ -1,7 +1,7 @@
 //! Who learns from whom in a settlement that lives: the young at home from the best of their house, a hand at its trade
 //! from the best of the same trade. Lessons are hours, taken from what the work and the household leave to the teacher
 //! (`we_mind::mind::lore`); what nobody can teach any more is not learned any more. How often a craft dies out in a place
-//! of so many heads is the same law over years (`we_mind::mind::lore::Crafts`).
+//! of so many heads is the same law over years (`we_mind::mind::lore::Craft`).
 
 use crate::life;
 use crate::oracles::WorldOracles;
@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use we_core::id::{PersonId, SiteId};
 use we_core::scale::SkillId;
 use we_core::time::Instant;
-use we_mind::mind::lore::split_lessons;
+use we_mind::mind::lore::{gets_across, split_lessons};
 use we_mind::mind::occupations::OccupationTable;
 use we_mind::mind::skills::{after_years, taught};
 use we_mind::person::literacy::Literacy;
@@ -36,6 +36,8 @@ enum Subject {
 struct Lesson {
     pupil: PersonId,
     subject: Subject,
+    /// The trade the skill is that of.
+    trade: Option<String>,
     hours: f64,
 }
 
@@ -157,6 +159,7 @@ fn lessons(st: &WorldState, or: &WorldOracles, who: &[PersonId], at: Instant) ->
                 out.push(Lesson {
                     pupil,
                     subject,
+                    trade: h.occupation.clone(),
                     hours,
                 });
             }
@@ -177,7 +180,8 @@ pub(crate) fn day(st: &mut WorldState, or: &WorldOracles, site: SiteId, at: Inst
             Subject::Letters => p.mind.letters_lesson(l.hours, now),
             // The skill of a trade is a built-in one: the table is checked.
             Subject::Skill(s, level) => {
-                let _ = p.mind.lesson(s, l.hours, level, now);
+                let trade = l.trade.as_deref().unwrap_or_default();
+                let _ = p.mind.trade_lesson(trade, s, l.hours, level, now);
             }
         }
     }
@@ -216,6 +220,11 @@ pub fn years_before(st: &mut WorldState, or: &WorldOracles, new: &BTreeSet<Perso
                 let worth = taught(hours_y, level, level / 2, &nature);
                 let left = after_years(&nature, worth, years);
                 p.mind.hours.entry(s).or_default().add(&nature, now, left);
+                if let Some(trade) = l.trade {
+                    let got = hours_y * gets_across(nature.card.words) * nature.learns();
+                    let left = after_years(&nature, got, years);
+                    p.mind.trades.entry(trade).or_default().add(&nature, now, left);
+                }
             }
         }
     }

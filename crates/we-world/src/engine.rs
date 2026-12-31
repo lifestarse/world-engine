@@ -173,7 +173,10 @@ use we_sim::{SimEvent, WorldOracles, WorldState};
 /// (`Plot.row`), homes are matter (`WorldState.fabrics`, `dug`), a tame animal has a body (`HerdRec.body`), and a body its coat.
 /// 26 -> 27 (DECISIONS.md 148 to 155): a settlement holds its sick and safe (`SiteState.sick`) and the hours its work asks (`round`), a job
 /// what is owed for it by the second, a person a nature, a plot its plants by cards, and the states are the one count of people.
-pub const SNAPSHOT_FORMAT: u32 = 27;
+/// 27 -> 28 (DECISIONS.md 162 to 165): the planet has hills and salt of the sea, the wild of a site is a stock (`WildSite.now`), field and
+/// herd have holders (`WorldState.holdings`), a settlement holds the crafts of its people (`SiteState.crafts`), a person the hours in each trade
+/// (`MindState.trades`), a made thing its stuff and work (`Item.made`).
+pub const SNAPSHOT_FORMAT: u32 = 28;
 
 /// \[NEW\] (DECISIONS 66) The longest span of one `advance` or `run_until_decision`, in standard years. A long skip
 /// keeps the rows of every site and every year in memory until its commit, so its length is bounded; a
@@ -447,6 +450,7 @@ const EMBEDDED_DATA: &[Embedded] = embedded_tables![
     "we-names/data/meanings.tsv",
     "we-planet/data/biomes.json",
     "we-planet/data/resources.json",
+    "we-society/data/crafts.json",
     "we-society/data/households/modern.json",
     "we-society/data/households/premodern.json",
 ];
@@ -471,6 +475,7 @@ impl<S: EventStore> Engine<S> {
         cfg: EngineConfig,
         store: S,
     ) -> Result<Engine<S>, GenesisError> {
+        let cfg = cfg.asked_by(spec);
         let acts =
             Arc::new(crate::dispatch::ActsSetup::standard(seed).map_err(GenesisError::Acts)?);
         let mut record = Record::open(store)?;

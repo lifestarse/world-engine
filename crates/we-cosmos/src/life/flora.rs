@@ -7,7 +7,8 @@
 //! ([we_contracts::plants::PlantCard]).
 
 use super::species::species_name;
-use super::tree::{kind_lasts, Ground};
+use super::tree::{kind_lasts, spreads, Ground};
+use serde::{Deserialize, Serialize};
 use we_contracts::plants::{Flora, PlantCard};
 use we_core::math;
 use we_core::rng::{Domain, SeqRng, Stream};
@@ -19,7 +20,6 @@ pub const LIFE_FLORA_DOMAIN: Domain = Domain("cosmos.life.flora");
 const BRANCHES: [usize; 2] = [12, 48];
 /// \[A\] New makes that come up in the time in which a kind parts, and how much worse one may be and still spread by luck.
 const MAKES: usize = 5;
-const LUCK: f64 = 0.02;
 /// \[A\] What the light brings a plain plant that has the ground for itself, against what its body costs.
 const FULL_LIGHT: f64 = 2.5;
 /// \[A\] How a kind that gets more than it needs grows in an epoch, as a power.
@@ -69,7 +69,7 @@ const LIKE_K: f64 = 5.0;
 const LIKE_WET: f64 = 0.15;
 
 /// The body of a green kind as numbers, as those of [super::tree::Traits].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GreenTraits {
     pub ln_kg: f64,
     pub on_land: bool,
@@ -334,7 +334,7 @@ impl GreenTraits {
 }
 
 /// A green kind.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Green {
     /// The epoch it sprang up in, and its number there; they name it.
     pub born: i64,
@@ -346,9 +346,28 @@ pub struct Green {
 }
 
 /// The green kinds of a planet in an epoch.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Greens {
     pub kinds: Vec<Green>,
+}
+
+/// The last two places that somebody asked for, by mass, warmth and wetness: the growth within reach there, and what the
+/// others ask of it.
+#[derive(Default)]
+struct Seats {
+    rows: [Option<([f64; 3], (f64, f64))>; 2],
+}
+
+impl Seats {
+    fn of(&mut self, at: [f64; 3], make: impl FnOnce() -> (f64, f64)) -> (f64, f64) {
+        let known = |row: &Option<([f64; 3], (f64, f64))>| row.filter(|r| r.0 == at);
+        if let Some(row) = known(&self.rows[0]) {
+            return row.1;
+        }
+        let row = known(&self.rows[1]).unwrap_or_else(|| (at, make()));
+        self.rows = [Some(row), self.rows[0]];
+        row.1
+    }
 }
 
 impl Greens {
@@ -382,36 +401,38 @@ impl Greens {
         }
     }
 
-    /// What a body like this gets for what it burns beside all the others, above 1 it spreads.
-    fn fares(&self, g: &Ground, t: &GreenTraits, eaten: Mouths, bound: f64) -> f64 {
-        self.fares_as(g, t, eaten, bound, None)
-    }
-
-    /// The same when all of the kind `all` goes over to this body: its old place is free.
-    fn fares_as(
+    /// What a body like this gets for what it burns beside all the others, above 1 it spreads. `all`: that kind goes over to
+    /// this body whole, and its old place is free. `seats`: the places asked for last, while nobody else moves.
+    fn fares(
         &self,
         g: &Ground,
         t: &GreenTraits,
         eaten: Mouths,
         bound: f64,
         all: Option<usize>,
+        seats: &mut Seats,
     ) -> f64 {
         let gets = t.gets(g, eaten, bound);
-        let room = t.room(g);
         // Too little for a body to live on.
-        if !(gets > 0.0 && room > 0.0) {
+        if !(gets > 0.0) {
             return 0.0;
         }
-        let asked: f64 = (self.kinds.iter().enumerate())
-            .map(|(i, k)| {
+        let (room, asked) = seats.of([t.ln_kg, t.home_c, t.home_wet], || {
+            let beside = |(i, k): (usize, &Green)| {
                 k.kg_yr
                     * if all == Some(i) {
                         1.0
                     } else {
                         k.traits.like(t)
                     }
-            })
-            .sum();
+            };
+            let room = t.room(g);
+            let kinds = self.kinds.iter().enumerate();
+            (room, kinds.map(beside).sum::<f64>())
+        });
+        if !(room > 0.0) {
+            return 0.0;
+        }
         gets * room / (room + asked * gets)
     }
 
@@ -444,7 +465,10 @@ impl Greens {
         }
         let bound = self.bound();
         let fares: Vec<f64> = (self.kinds.iter())
-            .map(|k| self.fares(g, &k.traits, eaten, bound).clamp(0.01, 100.0))
+            .map(|k| {
+                let fares = self.fares(g, &k.traits, eaten, bound, None, &mut Seats::default());
+                fares.clamp(0.01, 100.0)
+            })
             .collect();
         for (k, f) in self.kinds.iter_mut().zip(fares) {
             k.grew = math::powf(f, SETTLES);
@@ -452,11 +476,13 @@ impl Greens {
         }
         // All of a kind moves on with the makes that thrive, as the moving ones do.
         for i in 0..self.kinds.len() {
-            let mut best = self.fares_as(g, &self.kinds[i].traits, eaten, bound, Some(i));
+            let mut seats = Seats::default();
+            let traits = &self.kinds[i].traits;
+            let mut best = self.fares(g, traits, eaten, bound, Some(i), &mut seats);
             for _ in 0..MAKES {
                 let other = self.kinds[i].traits.born_other(&mut r);
-                let f = self.fares_as(g, &other, eaten, bound, Some(i));
-                if f > 0.0 && (f >= best || f >= best * (1.0 - LUCK * r.normal().abs())) {
+                let f = self.fares(g, &other, eaten, bound, Some(i), &mut seats);
+                if f > 0.0 && spreads(&mut r, f, best) {
                     self.kinds[i].traits = other;
                     best = f;
                 }
@@ -485,11 +511,12 @@ impl Greens {
                     break;
                 };
                 let mut t = self.kinds[m].traits.clone();
-                let mut best = self.fares(g, &t, eaten, bound);
+                let mut seats = Seats::default();
+                let mut best = self.fares(g, &t, eaten, bound, None, &mut seats);
                 for _ in 0..MAKES {
                     let other = t.born_other(&mut r);
-                    let f = self.fares(g, &other, eaten, bound);
-                    if f >= best || f >= best * (1.0 - LUCK * r.normal().abs()) {
+                    let f = self.fares(g, &other, eaten, bound, None, &mut seats);
+                    if spreads(&mut r, f, best) {
                         (t, best) = (other, f);
                     }
                 }

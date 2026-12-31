@@ -664,7 +664,8 @@ impl<S: EventStore> Engine<S> {
         let in_water = self.place_is_water(person, place);
         let near = place
             .and_then(|p| self.graphs.get(&site)?.place(p))
-            .and_then(|pl| water_near(pl, in_water));
+            .and_then(|pl| water_near(pl, in_water))
+            .filter(|w| self.source_runs(site, w, at));
         let water_c = match near.as_deref() {
             // The weather history gives the temperature of the water at the surface, not of ground water.
             None | Some("well" | "spring") => None,

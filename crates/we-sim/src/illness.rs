@@ -49,11 +49,26 @@ pub struct Sickness {
     pub foul: Vec<i64>,
     /// Living beasts its followed people keep (told by the facade with every day of the herds).
     pub beasts: f64,
+    /// \[NEW\] How many times as many of its beasts, and of the wild ones around, carry a germ now as on a mean day, by germ
+    /// (`wild::live`). One that is not named goes round there as always.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub herds: BTreeMap<IllnessId, f64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub wilds: BTreeMap<IllnessId, f64>,
 }
 
 impl Sickness {
     pub fn is_empty(&self) -> bool {
         *self == Sickness::default()
+    }
+    /// What the people live among, as one germ finds it: beasts that do not carry it give it to nobody.
+    fn among(&self, crowd: &Crowd, id: IllnessId) -> Crowd {
+        let of = |m: &BTreeMap<IllnessId, f64>| m.get(&id).copied().unwrap_or(1.0);
+        Crowd {
+            beasts: crowd.beasts * of(&self.herds),
+            wild: crowd.wild * of(&self.wilds),
+            ..*crowd
+        }
     }
     fn abroad(&self, id: IllnessId) -> Abroad {
         Abroad {
@@ -232,7 +247,9 @@ pub(crate) fn take_ill(
     let met: BTreeMap<IllnessId, f64> = germs(&or.body)
         .map(|(id, spec)| {
             let ill = sick.held.get(&id).map_or(0.0, |h| h.ill);
-            let met = sound.map_or(0.0, |c| law::met(spec, &c, ill, sick.abroad(id)));
+            let met = sound.map_or(0.0, |c| {
+                law::met(spec, &sick.among(&c, id), ill, sick.abroad(id))
+            });
             (id, met)
         })
         .collect();
@@ -319,7 +336,7 @@ fn crowd_day(
     let nameless = (crowd.people - residents.len() as f64).max(0.0);
     let (mut dead, mut fouled) = (0.0, false);
     for (id, spec) in germs(&or.body) {
-        let away = s.sick.abroad(id);
+        let (away, crowd) = (s.sick.abroad(id), &s.sick.among(crowd, id));
         let named = named_ill.get(&id).copied().unwrap_or(0.0);
         let held = s.sick.held.entry(id).or_default();
         let mut u = dice(root, id);

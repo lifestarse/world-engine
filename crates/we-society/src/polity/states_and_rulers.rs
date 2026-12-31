@@ -251,12 +251,12 @@ impl PolitySim {
     }
 
     /// \[NEW\] People that live on so much land in number: disorder leaves part of it untilled, as in the history (`hist::f0`).
-    fn lives_on(keeps: f64) -> f64 {
+    pub(super) fn lives_on(keeps: f64) -> f64 {
         keeps * crate::hist::f0()
     }
 
     /// \[NEW\] What a head of the provinces wins of its need where land is free.
-    fn most(&self, provs: &[u32]) -> f64 {
+    pub(super) fn most(&self, provs: &[u32]) -> f64 {
         let tier = self.tier_now().index();
         let (mut all, mut k) = (0.0, 0.0);
         for p in provs {

@@ -193,7 +193,9 @@
    "inputs": [
     {
      "mat_any": [
-      "iron"
+      "iron",
+      "bronze",
+      "copper"
      ],
      "kg": 0.025
     }
@@ -209,7 +211,9 @@
    "inputs": [
     {
      "mat_any": [
-      "iron"
+      "iron",
+      "bronze",
+      "copper"
      ],
      "kg": 0.2
     },
@@ -250,7 +254,9 @@
    "inputs": [
     {
      "mat_any": [
-      "iron"
+      "iron",
+      "bronze",
+      "copper"
      ],
      "kg": 0.45
     }
@@ -266,7 +272,8 @@
     {
      "mat_any": [
       "iron",
-      "copper"
+      "copper",
+      "bronze"
      ],
      "kg": 0.22
     }
@@ -300,7 +307,9 @@
    "inputs": [
     {
      "mat_any": [
-      "iron"
+      "iron",
+      "bronze",
+      "copper"
      ],
      "kg": 1
     },
@@ -333,8 +342,7 @@
    "mass_kg": 0.95,
    "kind": "misc",
    "size": "small",
-   "work_s": 1800,
-   "mat_from_input": true
+   "work_s": 1800
   },
   "bullet": {
    "cls": "cast",
@@ -350,8 +358,7 @@
    "mass_kg": 0.03,
    "kind": "misc",
    "size": "tiny",
-   "work_s": 300,
-   "mat_from_input": true
+   "work_s": 300
   },
   "bell_small": {
    "cls": "cast",
@@ -367,8 +374,7 @@
    "mass_kg": 0.2,
    "kind": "misc",
    "size": "small",
-   "work_s": 2400,
-   "mat_from_input": true
+   "work_s": 2400
   },
   "raw_pot": {
    "cls": "mould",
@@ -469,35 +475,40 @@
    "from": "raw_pot",
    "yield": 0.87,
    "kind": "container",
-   "size": "small"
+   "size": "small",
+   "into": "ceramic"
   },
   "bowl": {
    "cls": "fire_clay",
    "from": "raw_bowl",
    "yield": 0.87,
    "kind": "container",
-   "size": "small"
+   "size": "small",
+   "into": "ceramic"
   },
   "brick": {
    "cls": "fire_clay",
    "from": "raw_brick",
    "yield": 0.87,
    "kind": "misc",
-   "size": "small"
+   "size": "small",
+   "into": "ceramic"
   },
   "crucible": {
    "cls": "fire_clay",
    "from": "raw_crucible",
    "yield": 0.87,
    "kind": "container",
-   "size": "small"
+   "size": "small",
+   "into": "ceramic"
   },
   "mold": {
    "cls": "fire_clay",
    "from": "raw_mold",
    "yield": 0.87,
    "kind": "tool",
-   "size": "small"
+   "size": "small",
+   "into": "ceramic"
   },
   "thread": {
    "cls": "spin",
@@ -516,7 +527,8 @@
    "mass_kg": 0.1,
    "kind": "misc",
    "size": "small",
-   "work_s": 20000
+   "work_s": 20000,
+   "into": "thread"
   },
   "cloth": {
    "cls": "weave",
@@ -531,7 +543,8 @@
    "mass_kg": 0.3,
    "kind": "misc",
    "size": "medium",
-   "work_s": 27000
+   "work_s": 27000,
+   "into": "cloth"
   },
   "braid": {
    "cls": "weave",
@@ -715,7 +728,8 @@
    "mass_kg": 1.5,
    "kind": "rope",
    "size": "medium",
-   "work_s": 10800
+   "work_s": 10800,
+   "into": "rope"
   },
   "bast_shoes": {
    "cls": "plait",
@@ -772,7 +786,8 @@
    "from": "hide",
    "yield": 0.5,
    "kind": "misc",
-   "size": "medium"
+   "size": "medium",
+   "into": "leather"
   },
   "flake": {
    "cls": "knap",
@@ -817,7 +832,8 @@
    "mass_kg": 1,
    "kind": "misc",
    "size": "medium",
-   "work_s": 10800
+   "work_s": 10800,
+   "into": "felt"
   },
   "hut": {
    "cls": "build",

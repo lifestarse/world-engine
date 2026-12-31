@@ -20,7 +20,9 @@
 /// animals come out of it. 12: the plants come out of it too and the animals eat them; bodies, homes and the laws of matter are
 /// worked out anew (DECISIONS.md 142 to 145). 13: rock brings water and carbon, disasters spend what was stored, food decides how many
 /// people live, and minds, trades and prices follow from the kind and its work (DECISIONS.md 148 to 155).
-pub const MODEL_VERSION: u32 = 13;
+/// 14: rain brings no vapour of its own, scarce food is shared by need, crafts live in heads, the sea carries
+/// heat, ice counts its snow, ores come out of the rock, the country is a stock, families are lived (DECISIONS.md 158 to 165).
+pub const MODEL_VERSION: u32 = 14;
 /// Gravitational constant, m3 kg-1 s-2 (model value, s03 2.1).
 pub const G: f64 = 6.674e-11;
 /// Stefan-Boltzmann constant, W m-2 K-4.

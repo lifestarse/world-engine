@@ -17,7 +17,9 @@ use crate::DOM_POLITY;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use we_contracts::polity::{PeopleFactor, PolityYearInput, ProvinceSpot, RulerCard, SitePeople};
+use we_contracts::polity::{
+    NearSite, PeopleFactor, PolityYearInput, ProvinceSpot, RulerCard, SitePeople,
+};
 use we_contracts::scales::Sex;
 use we_core::canon::Hash128;
 use we_core::id::{CellId, SiteId};
@@ -356,6 +358,13 @@ impl PolityWorld {
             urban,
             kept: self.sim.st.lost[p],
         })
+    }
+
+    /// \[NEW\] Settlement 'i' and those nearest to it on the roads (`PolitySim::near`).
+    pub fn near(&self, i: u32, days: f64) -> Result<Vec<NearSite>, PolityError> {
+        let at = self.geo().sites.get(i as usize);
+        at.ok_or(PolityError::UnknownSettlement(i))?;
+        Ok(self.sim.near(i, days))
     }
 
     /// settlement(id) card (B.5).

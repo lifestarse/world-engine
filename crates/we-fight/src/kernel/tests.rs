@@ -438,6 +438,7 @@ fn blow(k: &KernelPorts, weapon: &str, armor: Vec<WeaponKey>) -> Known<StrikeRes
         armor,
         distance_m: 1.0,
         sharp: false,
+        edge: 1.0,
     };
     let env = FightEnv {
         lux: 500.0,
@@ -1625,7 +1626,7 @@ fn a_fighter_sees_by_his_own_light() {
 
 #[test]
 fn a_whetted_edge_strikes_as_another_weapon_of_the_same_name() {
-    let strike = |sharp: bool, weapon: &str| {
+    let strike = |sharp: bool, edge: f64, weapon: &str| {
         let k = KernelPorts::new();
         let spec = StrikeSpec {
             weapon: wkey(weapon),
@@ -1639,6 +1640,7 @@ fn a_whetted_edge_strikes_as_another_weapon_of_the_same_name() {
             armor: vec![wkey("gambeson")],
             distance_m: 1.0,
             sharp,
+            edge,
         };
         let env = FightEnv {
             lux: 500.0,
@@ -1666,12 +1668,16 @@ fn a_whetted_edge_strikes_as_another_weapon_of_the_same_name() {
             .collect();
         sev
     };
-    let (blunt, sharp) = (strike(false, "sword"), strike(true, "sword"));
+    let (blunt, sharp) = (strike(false, 1.0, "sword"), strike(true, 1.0, "sword"));
     assert!(
         blunt.iter().zip(&sharp).all(|(a, b)| b >= a)
             && sharp.iter().sum::<u32>() > blunt.iter().sum::<u32>()
     );
-    assert_eq!(strike(false, "club"), strike(true, "club"));
+    assert_eq!(strike(false, 1.0, "club"), strike(true, 1.0, "club"));
+    // A badly made blade of soft stuff cuts less than its row, a good one of hard stuff as a whetted one.
+    let sum = |v: Vec<u32>| v.iter().sum::<u32>();
+    assert!(sum(strike(false, 0.8, "sword")) < sum(blunt));
+    assert_eq!(strike(false, SHARP_EDGE, "sword"), sharp);
 }
 
 #[test]

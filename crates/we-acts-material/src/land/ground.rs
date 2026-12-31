@@ -770,6 +770,12 @@ impl Ground {
             self.dead_wood.add(wood);
         }
     }
+    /// \[NEW\] Its trees are felled on this share of it and lie where they fell.
+    pub fn fell_trees(&mut self, share: f64) {
+        let (soft, wood) = self.trees.die(share.clamp(0.0, 1.0));
+        self.litter.add(soft);
+        self.dead_wood.add(wood);
+    }
     /// A share of the crop dies and stays on the ground.
     pub fn crop_dies(&mut self, share: f64) {
         let (soft, wood) = self.crop.die(share);

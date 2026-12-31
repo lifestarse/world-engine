@@ -9,9 +9,7 @@ use we_core::id::{EventSeq, PersonId};
 use we_core::sched::Lod;
 use we_core::time::Span;
 use we_sim::{Relation, SimEvent};
-use we_world::genesis::{
-    Roster, CHILD_LEAVES, HEAD_AGE_MAX, HEAD_AGE_MIN, HH_MAX_AGE, RESIDENT_WINDOW,
-};
+use we_world::genesis::{Roster, CHILD_LEAVES, RESIDENT_WINDOW};
 use we_world::{ControlMode, Engine};
 
 /// Persons of the first `n` roster households.
@@ -173,9 +171,9 @@ fn a_far_skip_leaves_living_newcomers_in_the_window_and_the_dead_stay_dead() {
         );
         let age = p.core.age_years(now);
         let (lo, hi) = if p.core.relation == Some(Relation::Head) {
-            (HEAD_AGE_MIN, HEAD_AGE_MAX)
+            (we_society::village::KEEPS_HOUSE_Y, 110.0)
         } else {
-            (0.0, HH_MAX_AGE)
+            (0.0, 110.0)
         };
         assert!(age > lo - 0.01 && age < hi + 0.01, "{natural}: {age}");
         children += usize::from(age < CHILD_LEAVES);

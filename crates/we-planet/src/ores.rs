@@ -353,3 +353,17 @@ pub fn lay_down(m: &Matter<'_>) -> Ores {
         peat,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_laid_down_is_what_there_was() {
+        let area = |i: usize| 1.0 + i as f64;
+        let laid = lay(500.0, &[0.0, 1.0, 3.0], &area);
+        let sum: f64 = laid.iter().enumerate().map(|(i, x)| x * area(i)).sum();
+        assert!((sum - 500.0).abs() < 1.0e-9 && laid[0] == 0.0 && laid[2] > laid[1]);
+        assert_eq!(lay(500.0, &[0.0, 0.0], &area), vec![0.0, 0.0]);
+    }
+}

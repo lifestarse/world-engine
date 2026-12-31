@@ -12,12 +12,18 @@ use crate::grid::{cross, dot, latlon_to_xyz, unit, xyz_to_latlon};
 use crate::noise::Noise;
 use crate::planet::Planet;
 use crate::records::*;
+use crate::relief::VALLEY_HALF_M;
 use crate::rng::{meander_stream, names, stream};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use we_core::id::CellId;
 use we_core::math::{self, clamp, round_to, sqrt};
+
+/// Around the middle of a cell the hills fade out within this part of it.
+const HILLS_FADE: f64 = 30.0;
+/// \[A\] Mean of the shape of the hills between the bed of a stream (0) and the top (1).
+const HILLS_MEAN: f64 = 0.29;
 
 /// Values at one point (s03 2.7).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -150,7 +156,12 @@ impl Planet {
         let fade = clamp((1.0 - w[0].max(w[1]).max(w[2])) * 1.6, 0.0, 1.0);
         let wobble = if fade > 0.0 {
             let (warp, _) = self.noises();
-            clamp(warp.fbm(p[0] + 5.0, p[1] + 7.0, p[2] + 13.0, 6, 2.0 / g.edge, 0.55) * 1.4, -1.0, 1.0) * 0.45 * fade
+            clamp(
+                warp.fbm(p[0] + 5.0, p[1] + 7.0, p[2] + 13.0, 6, 2.0 / g.edge, 0.55) * 1.4,
+                -1.0,
+                1.0,
+            ) * 0.45
+                * fade
         } else {
             0.0
         };
@@ -174,7 +185,15 @@ impl Planet {
         let pa = g.xyz[a as usize];
         let (pb, b_sea, zb) = if b >= 0 {
             let bu = b as u32;
-            (g.xyz[b as usize], cols.sea[c(bu)], if cols.sea[c(bu)] { 0.0 } else { cols.surface_m[c(bu)] })
+            (
+                g.xyz[b as usize],
+                cols.sea[c(bu)],
+                if cols.sea[c(bu)] {
+                    0.0
+                } else {
+                    cols.surface_m[c(bu)]
+                },
+            )
         } else {
             (pa, false, cols.surface_m[c(a)])
         };
@@ -193,13 +212,23 @@ impl Planet {
                 let r = sqrt(dot(side, side));
                 let r = if r > 0.0 { r } else { 1.0 };
                 let off = (rng.unit() * 2.0 - 1.0) * amp;
-                nxt.push((unit(m[0] + side[0] / r * off, m[1] + side[1] / r * off, m[2] + side[2] / r * off), 0.5 * (s + t)));
+                nxt.push((
+                    unit(
+                        m[0] + side[0] / r * off,
+                        m[1] + side[1] / r * off,
+                        m[2] + side[2] / r * off,
+                    ),
+                    0.5 * (s + t),
+                ));
                 nxt.push((q, t));
             }
             pts = nxt;
             amp *= 0.5;
         }
-        let mut out: Vec<[f64; 4]> = pts.iter().map(|(p, t)| [p[0], p[1], p[2], za + (zb - za) * t]).collect();
+        let mut out: Vec<[f64; 4]> = pts
+            .iter()
+            .map(|(p, t)| [p[0], p[1], p[2], za + (zb - za) * t])
+            .collect();
         if b_sea {
             // estuary: the profile falls monotonically to 0 at the coastline
             let mut cur = za;
@@ -257,13 +286,19 @@ impl Planet {
                 let d = [q[0] - s[0], q[1] - s[1], q[2] - s[2]];
                 let w = [p[0] - s[0], p[1] - s[1], p[2] - s[2]];
                 let ll = dot(d, d);
-                let t = if ll > 0.0 { clamp(dot(w, d) / ll, 0.0, 1.0) } else { 0.0 };
+                let t = if ll > 0.0 {
+                    clamp(dot(w, d) / ll, 0.0, 1.0)
+                } else {
+                    0.0
+                };
                 let e = [w[0] - t * d[0], w[1] - t * d[1], w[2] - t * d[2]];
                 let d2 = dot(e, e);
                 // at a confluence the main stem (larger flow) wins
                 let better = match best {
                     None => true,
-                    Some((bd2, be, _)) => d2 < bd2 - 1e-16 || (d2 <= bd2 + 1e-16 && flow[c(a)] > flow[c(be)]),
+                    Some((bd2, be, _)) => {
+                        d2 < bd2 - 1e-16 || (d2 <= bd2 + 1e-16 && flow[c(a)] > flow[c(be)])
+                    }
                 };
                 if better {
                     best = Some((d2, a, s[3] + t * (q[3] - s[3])));
@@ -291,11 +326,19 @@ impl Planet {
         }
         let cols = &self.columns;
         let frac = &self.grid().frac;
-        let cells: Vec<u32> = rec.cells.iter().copied().filter(|&k| cols.lake[c(k)] == id as i32).collect();
+        let cells: Vec<u32> = rec
+            .cells
+            .iter()
+            .copied()
+            .filter(|&k| cols.lake[c(k)] == id as i32)
+            .collect();
         if cells.is_empty() {
             return None;
         }
-        let num: f64 = cells.iter().map(|&k| frac[k as usize] * (cols.surface_m[c(k)] - cols.elev_m[c(k)]).max(0.0)).sum();
+        let num: f64 = cells
+            .iter()
+            .map(|&k| frac[k as usize] * (cols.surface_m[c(k)] - cols.elev_m[c(k)]).max(0.0))
+            .sum();
         let den: f64 = cells.iter().map(|&k| frac[k as usize]).sum();
         let mean = num / den;
         (mean > 0.0).then_some(mean)
@@ -318,7 +361,11 @@ impl Planet {
             let wz = warp.fbm(p[0], p[1], p[2] + 37.0, 8, f, 0.55);
             let q = unit(p[0] + amp * wx, p[1] + amp * wy, p[2] + amp * wz);
             let found = g.nearest_xyz(q);
-            owner = if found == raw || g.is_neighbor(raw, found) { found } else { raw };
+            owner = if found == raw || g.is_neighbor(raw, found) {
+                found
+            } else {
+                raw
+            };
         }
         let elev = &cols.elev_m;
         let sea_col = &cols.sea;
@@ -327,7 +374,24 @@ impl Planet {
         let is_sea_k = |k: usize| sea_col[c(corners[k])];
         let base = w[0] * e(0) + w[1] * e(1) + w[2] * e(2);
         let relief = 60.0f64.max(0.25 * (e(0).max(e(1)).max(e(2)) - e(0).min(e(1)).min(e(2))));
-        let bump = if fade > 0.0 { detail.fbm(p[0], p[1], p[2], 14, 1.0 / g.edge, 0.56) * relief * fade } else { 0.0 };
+        let mut bump = if fade > 0.0 {
+            detail.fbm(p[0], p[1], p[2], 14, 1.0 / g.edge, 0.56) * relief * fade
+        } else {
+            0.0
+        };
+        // [NEW] The hills between the streams, with the low ground wide and flat and the heights steep; the height of a cell is that of
+        // its middle, so they fade out around it.
+        let hills: f64 = (0..3).map(|k| w[k] * cols.hills_m[c(corners[k])]).sum();
+        let away = clamp((1.0 - w[0].max(w[1]).max(w[2])) * HILLS_FADE, 0.0, 1.0);
+        if hills * away > 0.0 {
+            let to_next = self.body.radius_km * 1000.0 / VALLEY_HALF_M;
+            let up = clamp(
+                0.5 + detail.fbm(p[0], p[1], p[2], 4, to_next, 0.45),
+                0.0,
+                1.0,
+            );
+            bump += (up * up - HILLS_MEAN) * hills * away;
+        }
         let w_sea: f64 = (0..3).filter(|&k| is_sea_k(k)).map(|k| w[k]).sum();
         let w_land = 1.0 - w_sea;
         let any_sea = (0..3).any(is_sea_k);
@@ -343,9 +407,18 @@ impl Planet {
         let is_lake_k = |k: usize| lake_col[c(corners[k])] >= 0;
         let below = |k: usize| !is_sea_k(k) && !is_lake_k(k) && e(k) < 0.0;
         // lowest water or ground surface of the non-sea corners (lake level for lake corners)
-        let ground = |k: usize| if is_lake_k(k) { cols.surface_m[c(corners[k])] } else { e(k) };
+        let ground = |k: usize| {
+            if is_lake_k(k) {
+                cols.surface_m[c(corners[k])]
+            } else {
+                e(k)
+            }
+        };
         let dry_floor = if has_sea {
-            (0..3).filter(|&k| !is_sea_k(k)).map(ground).fold(1.0f64, f64::min)
+            (0..3)
+                .filter(|&k| !is_sea_k(k))
+                .map(ground)
+                .fold(1.0f64, f64::min)
         } else {
             f64::NEG_INFINITY
         };
@@ -355,7 +428,11 @@ impl Planet {
         let mut lake_depth: Option<f64> = None;
         let mut z;
         if is_sea {
-            let depth = (0..3).filter(|&k| is_sea_k(k)).map(|k| w[k] * e(k).min(-1.0)).sum::<f64>() / w_sea.max(1e-12);
+            let depth = (0..3)
+                .filter(|&k| is_sea_k(k))
+                .map(|k| w[k] * e(k).min(-1.0))
+                .sum::<f64>()
+                / w_sea.max(1e-12);
             z = (-0.01f64).min(psi * (-1.0f64).min(depth + bump));
             water = Some(WaterBody::Sea);
         } else {
@@ -387,12 +464,17 @@ impl Planet {
                 let key = corners[kk];
                 lake_id = lake_col[c(key)];
                 let level = cols.surface_m[c(key)];
-                let members: Vec<usize> = (0..3).filter(|&k| lake_col[c(corners[k])] == lake_id).collect();
+                let members: Vec<usize> = (0..3)
+                    .filter(|&k| lake_col[c(corners[k])] == lake_id)
+                    .collect();
                 let w_lake: f64 = members.iter().map(|&k| w[k]).sum();
                 let lam = (2.0 * w_lake - 1.0) + 0.45 * wobble; // lake shore field
                 if lam > 0.0 {
                     let mut bed = members.iter().map(|&k| w[k] * e(k)).sum::<f64>() / w_lake + bump;
-                    let limit = self.lakes.get(lake_id as usize).map(|l| 0.01f64.max(l.max_depth_m));
+                    let limit = self
+                        .lakes
+                        .get(lake_id as usize)
+                        .map(|l| 0.01f64.max(l.max_depth_m));
                     bed = match limit {
                         None => (level - 0.5).min(bed),
                         // never deeper than the record
@@ -417,7 +499,11 @@ impl Planet {
             if let Some((d0, e0, _)) = self.river_near(raw, p) {
                 let n0 = cols.next[c(e0)];
                 let half = law.width_of_flow(cols.flow_km3y[c(e0)]) / 2.0;
-                if n0 >= 0 && !sea_col[c(n0 as u32)] && lake_col[c(n0 as u32)] < 0 && d0 * 1000.0 <= half {
+                if n0 >= 0
+                    && !sea_col[c(n0 as u32)]
+                    && lake_col[c(n0 as u32)] < 0
+                    && d0 * 1000.0 <= half
+                {
                     water = None;
                     is_sea = false;
                     lake_id = -1;
@@ -438,7 +524,9 @@ impl Planet {
         };
         if !kind_ok(owner) {
             let pick = |ok: &dyn Fn(u32) -> bool| {
-                (0..3).filter(|&k| ok(corners[k])).max_by(|&a, &b| w[a].total_cmp(&w[b]).then(corners[a].cmp(&corners[b])))
+                (0..3)
+                    .filter(|&k| ok(corners[k]))
+                    .max_by(|&a, &b| w[a].total_cmp(&w[b]).then(corners[a].cmp(&corners[b])))
             };
             let mut fit = pick(&kind_ok);
             if fit.is_none() && !is_sea {
@@ -457,7 +545,11 @@ impl Planet {
                 dist = Some(d_km);
                 width = law.width_of_flow(cols.flow_km3y[c(edge)]);
                 let half_km = width / 2000.0;
-                let rz = if has_sea && river_z >= 0.0 { river_z.max(0.01) } else { river_z };
+                let rz = if has_sea && river_z >= 0.0 {
+                    river_z.max(0.01)
+                } else {
+                    river_z
+                };
                 if d_km <= half_km {
                     on_river = true;
                     rid = cols.river[c(edge)];
@@ -490,7 +582,11 @@ impl Planet {
             land: !is_sea,
             water,
             depth_m: lake_depth.map(|d| 0.01f64.max(round_to(d, 2))),
-            lake_depth_m: if water == Some(WaterBody::Lake) && lake_id >= 0 { self.lake_mean_depth(lake_id as u32) } else { None },
+            lake_depth_m: if water == Some(WaterBody::Lake) && lake_id >= 0 {
+                self.lake_mean_depth(lake_id as u32)
+            } else {
+                None
+            },
             river: on_river,
             river_id: rid,
             river_dist_km: dist.map(|d| round_to(d, 4)),
@@ -499,21 +595,34 @@ impl Planet {
             precip_mm: round_to(precip, 1),
             biome: cols.biome[o],
             ice: cols.ice[o],
-            soil: Soil { texture: cols.soil_texture[o], depth_m: cols.soil_depth_m[o] },
+            soil: Soil {
+                texture: cols.soil_texture[o],
+                depth_m: cols.soil_depth_m[o],
+            },
             npp_g_m2_y: cols.npp_g_m2_y[o],
         }
     }
 
     /// Values at any point: a pure function, identical at every zoom level.
     pub fn sample(&self, lat: f64, lon: f64) -> Sample {
-        let lat = if lat.is_finite() { clamp(lat, -90.0, 90.0) } else { 0.0 };
+        let lat = if lat.is_finite() {
+            clamp(lat, -90.0, 90.0)
+        } else {
+            0.0
+        };
         let lon = if lon.is_finite() { lon } else { 0.0 };
         self.sample_xyz(latlon_to_xyz(lat, lon), lat, lon)
     }
 
     /// An n x n grid of samples around a point (`n` odd, 3..=129) with the level's spacing in a
     /// local tangent basis.
-    pub fn refine(&self, lat: f64, lon: f64, level: RefineLevel, n: u32) -> Result<RefinedPatch, PlanetError> {
+    pub fn refine(
+        &self,
+        lat: f64,
+        lon: f64,
+        level: RefineLevel,
+        n: u32,
+    ) -> Result<RefinedPatch, PlanetError> {
         if !(3..=129).contains(&n) || n.is_multiple_of(2) {
             return Err(PlanetError::BadRefineArgs("n must be odd, 3..=129"));
         }
@@ -525,7 +634,11 @@ impl Planet {
         let pr = math::to_rad(lat);
         let qr = math::to_rad(lon);
         let east = [-math::sin(qr), math::cos(qr), 0.0];
-        let north = [-math::sin(pr) * math::cos(qr), -math::sin(pr) * math::sin(qr), math::cos(pr)];
+        let north = [
+            -math::sin(pr) * math::cos(qr),
+            -math::sin(pr) * math::sin(qr),
+            math::cos(pr),
+        ];
         let half = (n / 2) as f64;
         let r = self.body.radius_km;
         let mut rows = Vec::with_capacity(n as usize);
@@ -553,7 +666,16 @@ impl Planet {
         }
         owners.sort_unstable();
         owners.dedup();
-        Ok(RefinedPatch { lat, lon, level, spacing_km: spacing, n, size_km: spacing * f64::from(n - 1), samples: rows, owners })
+        Ok(RefinedPatch {
+            lat,
+            lon,
+            level,
+            spacing_km: spacing,
+            n,
+            size_km: spacing * f64::from(n - 1),
+            samples: rows,
+            owners,
+        })
     }
 
     /// [NEW] (s03 8.8) Slope and aspect by central differences of `sample` at +-scale_km.
@@ -565,7 +687,11 @@ impl Planet {
         let pr = math::to_rad(lat);
         let qr = math::to_rad(lon);
         let east = [-math::sin(qr), math::cos(qr), 0.0];
-        let north = [-math::sin(pr) * math::cos(qr), -math::sin(pr) * math::sin(qr), math::cos(pr)];
+        let north = [
+            -math::sin(pr) * math::cos(qr),
+            -math::sin(pr) * math::sin(qr),
+            math::cos(pr),
+        ];
         let a = scale_km / self.body.radius_km;
         let at = |du: f64, dv: f64| {
             let p = unit(
@@ -580,7 +706,12 @@ impl Planet {
         let dzdy = (at(0.0, a) - at(0.0, -a)) / (2.0 * scale_km * 1000.0);
         let mag = math::hypot(dzdx, dzdy);
         let slope_deg = math::to_deg(math::atan(mag));
-        let aspect_deg = we_core::units::Compass::from_vector(-dzdx, -dzdy).filter(|_| mag > 0.0).map(|c| c.deg());
-        Ok(Gradient { slope_deg, aspect_deg })
+        let aspect_deg = we_core::units::Compass::from_vector(-dzdx, -dzdy)
+            .filter(|_| mag > 0.0)
+            .map(|c| c.deg());
+        Ok(Gradient {
+            slope_deg,
+            aspect_deg,
+        })
     }
 }

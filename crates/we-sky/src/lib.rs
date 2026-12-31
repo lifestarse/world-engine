@@ -21,6 +21,7 @@
 #![allow(clippy::too_many_arguments)]
 
 pub mod astro;
+pub mod aurora;
 pub mod calendar;
 pub mod consts;
 pub mod error;

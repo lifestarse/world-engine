@@ -428,12 +428,14 @@ fn a_whetted_edge_is_written_only_when_there_is_one() {
         armor: vec![],
         distance_m: 1.0,
         sharp: false,
+        edge: 1.0,
     };
     let j = serde_json::to_string(&spec).unwrap();
-    assert!(!j.contains("sharp"), "{j}");
+    assert!(!j.contains("sharp") && !j.contains("edge"), "{j}");
     assert_eq!(serde_json::from_str::<StrikeSpec>(&j).unwrap(), spec);
     let whetted = StrikeSpec {
         sharp: true,
+        edge: 1.1,
         ..spec
     };
     assert_eq!(

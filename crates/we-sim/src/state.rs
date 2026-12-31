@@ -32,6 +32,7 @@ use we_mind::agency::queue::{Plan, WhereLabel};
 use we_mind::person::money::Accounts;
 use we_mind::person::ties::Tie;
 use we_mind::{Econ, MindState, ObligationStore, TieBook};
+use we_society::civ::crafts::Held;
 
 /// Phase of NPC wake-ups on the agenda.
 pub const PHASE_WAKE: Phase = Phase(10);
@@ -530,6 +531,9 @@ pub struct SiteState {
     /// \[NEW\] The store of the settlement: what its trades make and its shop sells.
     #[serde(default)]
     pub wares: crate::wares::Wares,
+    /// \[NEW\] The books of the nameless people around: those of the settlement and those on its roads.
+    #[serde(default)]
+    pub around: crate::trade::Around,
     /// \[NEW\] The light of its day and what its grounds are asked for (`lacks::set_day`).
     #[serde(default)]
     pub round: crate::lacks::Round,
@@ -547,6 +551,10 @@ pub struct SiteState {
     /// \[NEW\] Living named residents when the site was first lived; None = not lived yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub named0: Option<u32>,
+    /// \[NEW\] The crafts its people hold with those around (`polity::refresh_place`); None = nobody can say, and the tier
+    /// alone tells which trades are open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crafts: Option<Held>,
 }
 
 /// \[NEW\] A dwelling by the words its place is found by.
@@ -643,11 +651,13 @@ impl SiteState {
             woods: None,
             market: Market::default(),
             wares: Default::default(),
+            around: Default::default(),
             round: Default::default(),
             houses: BTreeMap::new(),
             struck: 0,
             sick: Default::default(),
             named0: None,
+            crafts: None,
         }
     }
     /// \[NEW\] The local day in whole minutes, rounded. A SCALE only (rates per day, share of the day, the grid of the
@@ -891,6 +901,9 @@ pub struct WorldState {
     /// \[NEW\] Earth and stone dug around the settlements that the land store does not know of yet (`fabric`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dug: BTreeMap<SiteId, crate::fabric::Dug>,
+    /// \[NEW\] Who holds the field and the herd of each settlement (`holdings`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub holdings: crate::holdings::Holdings,
 }
 
 /// \[NEW\] How a new person comes to what he has.
@@ -1018,6 +1031,7 @@ impl WorldState {
             laid: BTreeMap::new(),
             fabrics: BTreeMap::new(),
             dug: BTreeMap::new(),
+            holdings: BTreeMap::new(),
         }
     }
 
@@ -1447,7 +1461,12 @@ impl WorldState {
                 }
             }
         }
-        for spec in crate::clothes::outfit(&site, &kind.body_of_kind(), &econ.stock) {
+        let grown = kind.body_of_kind();
+        let shell = body.as_ref().map_or_else(
+            || we_body::needs::Reserves::grown_shell(&grown),
+            Body::shell,
+        );
+        for spec in crate::clothes::outfit(&site, &grown, &shell, &econ.stock) {
             match GoodId::new(spec) {
                 Ok(good) => *econ.stock.0.entry(good).or_insert(0) += 1,
                 Err(_) => events.extend(self.gap("sim.gear.bad_key", spec)),
@@ -1576,7 +1595,10 @@ impl WorldState {
         }
         // The larder belongs to who keeps the purse of a household. A newborn brings no food into the world.
         let keeps_purse = init.head.is_none_or(|h| h == pid)
-            || !init.relation.is_some_and(crate::household::shares_purse);
+            || !self
+                .people
+                .get(pid)
+                .is_some_and(|p| crate::household::of_the_house(&p.core));
         if init.means != Means::Newborn && keeps_purse {
             crate::larder::start(self, or, pid, now);
         }

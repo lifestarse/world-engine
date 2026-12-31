@@ -462,17 +462,15 @@ pub fn generate(seed: u64, planet_id: u64, ov: &PlanetOverrides) -> Result<Plane
     let (river, mut rivers) = build_rivers(&g, &sea, &hyd, river_threshold(area, n));
     let (ice, wetland) = ice_and_wetlands(
         &g,
+        &body,
         atm.water_state,
         atm.land_plants,
         &sea,
-        &clim.tm,
-        &clim.months,
-        &clim.precip_share,
-        &clim.precip,
-        &clim.pet,
+        &clim,
         &hyd,
     );
-    let hills_m = hills(&rel, &h, &sea, &ice, &clim.runoff, wet);
+    let water: Vec<bool> = (0..n).map(|i| sea[i] || hyd.lake[i] >= 0).collect();
+    let hills_m = hills(&rel, &h, &water, &ice, &clim.runoff, wet);
     let plants = atm.land_plants;
     let biome: Vec<Biome> = (0..n)
         .map(|i| {
@@ -1056,11 +1054,18 @@ impl Planet {
             return 0.0;
         }
         let c = &self.data.columns;
+        let warmest_c: Vec<f64> = (0..self.grid.n as u32)
+            .map(|i| crate::validate::summer_c(c, cid(i)))
+            .collect();
         let year = Year {
             months_c: c.t_month_c.as_slice(),
+            warmest_c: &warmest_c,
             share: c.precip_share.as_slice(),
             precip_mm: c.precip_mm.as_slice(),
             sea: c.sea.as_slice(),
+            radius_km: self.body.radius_km,
+            gravity_ms2: self.body.gravity_ms2,
+            lapse_k_per_km: self.data.lapse_k_per_km,
         };
         let ice = land_ice(&self.grid, &year, colder);
         ice.iter()

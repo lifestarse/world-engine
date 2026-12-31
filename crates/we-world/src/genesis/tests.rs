@@ -815,12 +815,14 @@ fn roster_positions_and_windows() {
     );
 }
 
-/// goldens:G6: generation 0 keeps the natural keys and the draws the residents of genesis always had
-/// (stream: seed, domain, household number).
+/// goldens:G6: from the industrial level on generation 0 keeps the natural keys and the draws the residents of genesis
+/// always had (stream: seed, domain, household number).
 #[test]
 fn generation_zero_are_the_residents_of_genesis() {
     let seed = WorldSeed(3);
-    let r = planned(seed, village(0, Instant::ZERO, 1, 300));
+    let mut epoch = village(0, Instant::ZERO, 1, 300);
+    epoch.place.tier = TechTier::Industrial.index() as u8;
+    let r = planned(seed, epoch);
     for i in 0..r.households.len() {
         let people = r.members(i).unwrap();
         let key = format!("genesis.hh.{i}.");
@@ -836,6 +838,59 @@ fn generation_zero_are_the_residents_of_genesis() {
             people[0].age,
             Some(head_age(s.unit("age"))),
             "household {i}"
+        );
+    }
+}
+
+/// Before the machines the houses of a roster are those of lived generations: a longer roster begins with the same houses, a parent
+/// who lives in another house is known by his own key, and the hands go to the trades by the demand of the place.
+#[test]
+fn neighbours_are_kin_of_the_lived_generations() {
+    let seed = WorldSeed(5);
+    let (short, long) = (
+        planned(seed, village(0, Instant::ZERO, 1, 250)),
+        planned(seed, village(0, Instant::ZERO, 1, 900)),
+    );
+    for i in 0..short.households.len() - 1 {
+        assert_eq!(short.members(i).unwrap(), long.members(i).unwrap(), "{i}");
+    }
+    let mut house: BTreeMap<PersonId, usize> = BTreeMap::new();
+    let rows: Vec<Vec<PersonInit>> = (0..long.households.len())
+        .map(|i| long.members(i).unwrap())
+        .collect();
+    for (i, p) in rows
+        .iter()
+        .enumerate()
+        .flat_map(|(i, r)| r.iter().map(move |p| (i, p)))
+    {
+        house.insert(we_sim::det::person_id(seed, &p.natural), i);
+    }
+    let mut near = 0;
+    for (i, p) in rows
+        .iter()
+        .enumerate()
+        .flat_map(|(i, r)| r.iter().map(move |p| (i, p)))
+    {
+        let up = p.mother.and_then(|m| house.get(&m));
+        near += usize::from(up.is_some_and(|h| *h != i));
+    }
+    assert!(near > 20, "{near} have a mother in another house");
+    let mut hands: BTreeMap<&str, f64> = BTreeMap::new();
+    for t in rows
+        .iter()
+        .flatten()
+        .filter_map(|p| p.occupation.as_deref())
+    {
+        *hands.entry(t).or_insert(0.0) += 1.0;
+    }
+    let (all, asked): (f64, f64) = (hands.values().sum(), long.jobs[0].iter().map(|j| j.1).sum());
+    for (job, weight) in &long.jobs[0] {
+        let has = hands.get(job.occupation.as_str()).copied().unwrap_or(0.0);
+        let want = weight / asked * all;
+        assert!(
+            (has - want).abs() < 10.0,
+            "{}: {has} of {want}",
+            job.occupation
         );
     }
 }
@@ -887,9 +942,8 @@ fn later_generations_fill_the_settlement_again() {
         assert_eq!(first.position(&core.natural), 0, "{}", core.natural);
         let age = core.age_years(far);
         let (lo, hi) = match core.relation {
-            Some(Relation::Head) => (HEAD_AGE_MIN, HEAD_AGE_MAX),
-            Some(Relation::Son | Relation::Daughter) => (0.0, CHILD_LEAVES),
-            _ => (MOTHER_FIRST, HH_MAX_AGE),
+            Some(Relation::Head) => (we_society::village::KEEPS_HOUSE_Y, 110.0),
+            _ => (0.0, 110.0),
         };
         assert!(
             age > lo - 0.01 && age < hi + 0.01,

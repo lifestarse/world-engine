@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use we_checks::actor::DamageKind;
 use we_checks::combat::{ArmorLayer, Catalog, Weapon};
 use we_contracts::effect::{Effect, Party};
-use we_contracts::items::{Item, ItemAt};
+use we_contracts::items::{Item, ItemAt, Made};
 use we_contracts::keys::{GoodId, SpecKey};
 use we_contracts::lump::Sink;
 use we_contracts::scales::{ItemKind, ItemState, PersonSlot, PlaceSlot};
@@ -489,8 +489,41 @@ pub fn materialize_items(st: &mut WorldState, pid: PersonId) -> (u32, u32) {
     (made, gone)
 }
 
+/// The things of a kind he has just come by were made by these: the newest of them that nobody signed.
+pub(crate) fn sign(st: &mut WorldState, pid: PersonId, good: &str, made: Vec<Option<Made>>) {
+    let new: Vec<ItemId> = {
+        let mine = st.items.carried(ActorId::Person(pid)).into_iter();
+        let same = mine.filter(|i| alias(i.spec.as_str()) == alias(good));
+        same.filter(|i| i.made.as_ref().is_none_or(|m| m.by.is_none())).map(|i| i.id).collect()
+    };
+    for (id, made) in new.into_iter().rev().zip(made) {
+        if let Some(it) = st.items.get_mut(id).filter(|_| made.is_some()) {
+            it.made = made;
+        }
+    }
+}
+
+/// Whether a thing strikes with an edge or a point of metal.
+fn edged(key: &str) -> bool {
+    let row = fight_catalog().weapons.get(we_checks::combat::weapon_row(key));
+    row.is_some_and(|w| w.kind != DamageKind::Blunt && !w.is_ranged())
+}
+
+/// What a nameless smith of a settlement made a blade of; None = of iron, as the tables say, or nobody knows.
+fn nameless(st: &WorldState, pid: PersonId, key: &str) -> Option<Made> {
+    let site = st.people.get(pid)?.core.site;
+    let held = st.sites.get(site)?.crafts.as_ref()?;
+    let metal = held.metal().filter(|m| *m != "iron" && edged(key))?;
+    Some(Made {
+        mat: metal.to_string(),
+        work: held.work("smith"),
+        by: None,
+    })
+}
+
 /// A new item of a catalogue key in its carry slot on a person, his own. His counter is not touched.
 fn create_on(st: &mut WorldState, pid: PersonId, key: &str) -> Option<ItemId> {
+    let made = nameless(st, pid, key);
     let (s, sk) = (spec(key)?, SpecKey::new(alias(key).to_string()).ok()?);
     let me = ActorId::Person(pid);
     let (slot, size) = item_slot(s);
@@ -505,6 +538,7 @@ fn create_on(st: &mut WorldState, pid: PersonId, key: &str) -> Option<ItemId> {
     );
     if let Some(it) = st.items.get_mut(id) {
         it.grips = s.grips;
+        it.made = made;
     }
     let now = st.now;
     crate::effects::fill(st, id, now);

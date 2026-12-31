@@ -19,6 +19,7 @@
 pub mod address;
 pub mod alloc;
 pub mod card;
+pub mod carriage;
 pub mod civ;
 pub mod coexist;
 pub mod command;
@@ -41,6 +42,7 @@ pub mod sides;
 pub mod status;
 pub mod surface;
 pub mod tech;
+pub mod village;
 pub mod world;
 
 pub use civ::{Civ, CivMode, CivWorld};

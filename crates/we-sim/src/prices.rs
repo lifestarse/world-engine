@@ -5,12 +5,13 @@ use crate::events::SimEvent;
 use crate::oracles::{PolityUnavailable, WorldOracles};
 use crate::state::WorldState;
 use std::collections::BTreeMap;
-use we_contracts::effect::{FoodAt, Party};
+use we_contracts::effect::{Effect, FoodAt, Party};
 use we_contracts::larder::market;
 use we_contracts::makeup;
 use we_core::id::{PersonId, SiteId};
 use we_core::math;
 use we_core::time::Instant;
+use we_core::units::Money;
 use we_hazards::local::HazardParams;
 use we_mind::person::money::{main_ware, SitePrices};
 use we_mind::person::trades::work_in_kg;
@@ -83,9 +84,19 @@ pub fn site_prices(
     site: SiteId,
     at: Instant,
 ) -> Option<SitePrices> {
+    let ref_income = st.sites.get(site)?.ref_income;
+    // What lies in the barns and stores around is there or is not: that is the price.
+    if let Some((food, dear)) = crate::trade::prices(st, site) {
+        return Some(SitePrices {
+            ref_income,
+            food,
+            dear,
+        });
+    }
     let grain = grain_price(st, or, site, at)?;
     Some(SitePrices {
-        ref_income: st.sites.get(site)?.ref_income,
+        ref_income,
+        dear: Default::default(),
         // An elasticity that cannot be read is reported with the food itself (`larder::fed_at`).
         food: food_there(or, grain).map_or(1.0, |(_, price)| price),
     })
@@ -175,6 +186,129 @@ impl Purses {
             .insert(home, lack - food_kg * makeup::kcal_per_kg(ware.as_str()));
         PayMeans { coin: 0.0, food_kg }
     }
+}
+
+/// \[NEW\] What a household has to pay with at the stalls of a settlement: its coin, and what the till, which is seller and
+/// hirer at once, owes it for work. Two debts cancel, so who has no coin buys against his own work. Where there is no
+/// coin a price is the seconds of work in a thing, and nothing else pays.
+pub(crate) struct Counter {
+    pub(crate) prices: SitePrices,
+    pub(crate) coinless: bool,
+    till: Party,
+    cash: i64,
+    /// Whom the till owes, and what a second of his work pays; the most owed first.
+    owed: Vec<(PersonId, i64, f64)>,
+}
+
+impl Counter {
+    /// None = no such site.
+    pub(crate) fn of(
+        st: &WorldState,
+        or: &WorldOracles,
+        site: SiteId,
+        payer: PersonId,
+        at: Instant,
+    ) -> Option<Counter> {
+        let prices = site_prices(st, or, site, at)?;
+        let coinless = prices.ref_income.0 <= 0;
+        let month = market().month_work_s;
+        let (till, home) = (till(st, site), crate::larder::holder(st, payer));
+        let mut owed: Vec<(PersonId, i64, f64)> = st
+            .people
+            .iter()
+            .filter(|(id, p)| p.core.alive && crate::larder::holder(st, *id) == home)
+            .filter_map(|(id, p)| {
+                let job = p.econ.job.as_ref().filter(|j| j.hirer == till)?;
+                let rate = if coinless {
+                    1.0
+                } else {
+                    job.wage.0.max(0) as f64 / month
+                };
+                let worth = (job.owed_s * rate).floor() as i64;
+                (worth > 0).then_some((id, worth, rate))
+            })
+            .collect();
+        owed.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        Some(Counter {
+            prices: if coinless {
+                SitePrices {
+                    ref_income: Money(month as i64),
+                    ..prices
+                }
+            } else {
+                prices
+            },
+            coinless,
+            till,
+            cash: if coinless {
+                0
+            } else {
+                crate::household::pooled_econ(st, payer).map_or(0, |e| e.wallet.cash.0.max(0))
+            },
+            owed,
+        })
+    }
+
+    /// The most it can pay.
+    pub(crate) fn means(&self) -> i64 {
+        (self.owed.iter()).fold(self.cash, |sum, o| sum.saturating_add(o.1))
+    }
+
+    /// The rows of money for things of these prices: coin first, and what lacks is paid out of the till against the work
+    /// it owes, into the purse the household pays from. With them the seconds of work that are paid by it (`settle`).
+    pub(crate) fn pay(
+        &self,
+        st: &WorldState,
+        payer: PersonId,
+        amounts: &[Money],
+    ) -> (Vec<Effect>, Vec<(PersonId, f64)>) {
+        let me = Party::Person(payer);
+        let all = amounts.iter().fold(0i64, |s, m| s.saturating_add(m.0));
+        let lacks = (all - self.cash).max(0);
+        let (mut left, mut worked) = (lacks, Vec::new());
+        for (who, worth, rate) in &self.owed {
+            let part = left.min(*worth);
+            if part > 0 {
+                worked.push((*who, part as f64 / rate));
+                left -= part;
+            }
+        }
+        let mut fx = Vec::new();
+        if !self.coinless {
+            if lacks > left {
+                fx.push(Effect::Money {
+                    from: self.till,
+                    to: Party::Person(crate::larder::holder(st, payer)),
+                    amount: Money(lacks - left),
+                });
+            }
+            fx.extend(amounts.iter().map(|amount| Effect::Money {
+                from: me,
+                to: self.till,
+                amount: *amount,
+            }));
+        }
+        (fx, worked)
+    }
+}
+
+/// \[NEW\] The work a purchase has paid for is owed no more.
+pub(crate) fn settle(st: &mut WorldState, worked: &[(PersonId, f64)]) {
+    for (who, seconds) in worked {
+        if let Some(job) = st.people.get_mut(*who).and_then(|p| p.econ.job.as_mut()) {
+            job.owed_s = (job.owed_s - seconds).max(0.0);
+        }
+    }
+}
+
+/// \[NEW\] Coin a hirer owes to all who work for him at a site.
+pub(crate) fn wages_owed(st: &WorldState, site: SiteId, hirer: Party) -> f64 {
+    let jobs = st
+        .people
+        .iter()
+        .filter(|(_, p)| p.core.alive && p.is_at(site));
+    let jobs = jobs.filter_map(|(_, p)| p.econ.job.as_ref());
+    jobs.filter(|j| j.hirer == hirer).map(coin_owed).sum()
 }
 
 /// The coin for the work a hirer has not paid yet.

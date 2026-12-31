@@ -34,7 +34,25 @@ pub(super) fn small_use(t: &CraftThing, kg_base: f64) -> f64 {
     t.mass_kg.min(0.01_f64.max(0.05 * kg_base))
 }
 
-pub(super) fn part_effects(e: &mut Vec<MatEffect>, p: &CraftThing, share: f64, quality: &str, place: Option<EntityId>) {
+/// How well a thing is made, 1 = as such things usually are: by the hand, by the tool in it, and by the luck of the work.
+fn work_of(r: &CraftRuling, facts: &CraftFacts, g: CraftGrade) -> f64 {
+    /// \[A\] How much of a better hand or tool is seen in the thing; the rest of it is seen in the hours.
+    const SEEN: f64 = 0.25;
+    /// \[A\] What came out better than he could hope.
+    const LUCK: f64 = 1.1;
+    let t = &data().actions.tempo;
+    let hand = (facts.actor.skill / t.skill_ref).clamp(t.skill_floor, t.skill_cap);
+    let tool = r.tool_q.clamp(0.1, BEST);
+    let luck = if g == CraftGrade::Great { LUCK } else { 1.0 };
+    (we_core::math::powf(hand * tool, SEEN) * luck).min(BEST)
+}
+
+/// The stuff and the work of what is made, as its tags.
+fn made_tags(mat: &str, work: f64) -> [String; 2] {
+    [format!("mat:{mat}"), format!("work:{work:.3}")]
+}
+
+pub(super) fn part_effects(e: &mut Vec<MatEffect>, p: &CraftThing, share: f64, place: Option<EntityId>) {
     let d = data();
     let total: f64 = p.parts.values().sum();
     e.push(MatEffect::Consumed { thing: p.id.clone(), kg: None, count: None });
@@ -46,7 +64,7 @@ pub(super) fn part_effects(e: &mut Vec<MatEffect>, p: &CraftThing, share: f64, q
         let kg = p.mass_kg * kg_part / total * share;
         if kg >= d.actions.tempo.part_min_kg {
             let mut m = MadeThing::new(word, kg);
-            m.tags = vec![format!("mat:{mat}"), format!("quality:{quality}")];
+            m.tags = vec![format!("mat:{mat}")];
             m.from = vec![p.id.clone()];
             m.at = place.clone();
             e.push(MatEffect::Made(m));
@@ -85,10 +103,10 @@ pub fn outcome(r: &CraftRuling, degree: Degree, facts: &CraftFacts) -> (CraftGra
                     let mass = rc.mass_kg.unwrap_or(0.0);
                     let mut m = MadeThing::new(rc.spec.as_deref().unwrap_or(&key), mass);
                     m.count = r.amount;
-                    let mat = if rc.mat_from_input { r.inputs.first().and_then(|(i, _)| facts.thing(i)).map(|t| t.mat.clone()) } else { None };
-                    m.tags = vec![format!("kind:{}", rc.kind), format!("size:{}", rc.size), format!("quality:{quality}")];
-                    if let Some(mat) = mat {
-                        m.tags.push(format!("mat:{mat}"));
+                    m.tags = vec![format!("kind:{}", rc.kind), format!("size:{}", rc.size)];
+                    let main = r.inputs.first().and_then(|(i, _)| facts.thing(i)).map(|t| t.mat.as_str());
+                    if let Some(mat) = rc.into.as_deref().or(main) {
+                        m.tags.extend(made_tags(mat, work_of(r, facts, g)));
                     }
                     if d.things.things.get(&key).is_some_and(|t| t.form == "ware_raw") || key.starts_with("raw_") {
                         m.tags.push("mark:raw".into());
@@ -111,7 +129,8 @@ pub fn outcome(r: &CraftRuling, degree: Degree, facts: &CraftFacts) -> (CraftGra
                     e.push(MatEffect::Consumed { thing: p.id.clone(), kg: None, count: None });
                     let key = r.recipe.clone().unwrap_or_default();
                     let mut m = MadeThing::new(rc.spec.as_deref().unwrap_or(&key), p.mass_kg * rc.yield_.unwrap_or(1.0));
-                    m.tags = vec![format!("kind:{}", rc.kind), format!("quality:{quality}")];
+                    m.tags = vec![format!("kind:{}", rc.kind)];
+                    m.tags.extend(made_tags(rc.into.as_deref().unwrap_or(&p.mat), work_of(r, facts, g)));
                     m.at = if p.in_hand { None } else { place.clone() };
                     m.from = vec![p.id.clone()];
                     m.owner = p.owner.or(Some(me));
@@ -181,7 +200,7 @@ pub fn outcome(r: &CraftRuling, degree: Degree, facts: &CraftFacts) -> (CraftGra
             }
             EffectKind::Dismantle => {
                 if let Some(p) = patient {
-                    part_effects(&mut e, p, 1.0, quality, place.clone());
+                    part_effects(&mut e, p, 1.0, place.clone());
                 }
             }
         }
@@ -194,7 +213,7 @@ pub fn outcome(r: &CraftRuling, degree: Degree, facts: &CraftFacts) -> (CraftGra
             }
             EffectKind::Dismantle => {
                 if let Some(p) = patient {
-                    part_effects(&mut e, p, 0.5, "poor", place.clone());
+                    part_effects(&mut e, p, 0.5, place.clone());
                 }
             }
             _ => {

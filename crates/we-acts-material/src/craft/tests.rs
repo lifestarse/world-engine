@@ -363,13 +363,36 @@ fn split_keeps_mass() {
 }
 
 #[test]
-fn make_consumes_inputs_and_great_is_fine() {
+fn make_consumes_inputs_and_great_is_better() {
     let mut f = facts(vec![CraftThing::of(id(1), "clay", 5.0)]);
     f.place.water = true;
     let r = judge(&CraftFrame::make("raw_bowl"), &f).unwrap();
     let (_, e) = outcome(&r, Degree::Great, &f);
     assert!(e.iter().any(|x| matches!(x, MatEffect::Consumed { kg: Some(k), .. } if (*k - 0.7).abs() < 1e-9)));
-    assert!(e.iter().any(|x| matches!(x, MatEffect::Made(m) if m.tags.contains(&"quality:fine".to_string()))));
+    let work = |d: Degree, skill: f64| {
+        let mut f = f.clone();
+        f.actor.skill = skill;
+        let (_, e) = outcome(&r, d, &f);
+        let tags = e.iter().find_map(|x| if let MatEffect::Made(m) = x { Some(m.tags.clone()) } else { None }).unwrap();
+        assert!(tags.contains(&"mat:clay".to_string()), "{tags:?}");
+        tags.iter().find_map(|t| t.strip_prefix("work:")).unwrap().parse::<f64>().unwrap()
+    };
+    assert!(work(Degree::Great, 50.0) > work(Degree::Success, 50.0));
+    assert!(work(Degree::Success, 75.0) > work(Degree::Success, 20.0));
+}
+
+#[test]
+fn a_thing_does_what_its_stuff_and_its_work_let_it() {
+    let knife = || CraftThing::of(id(1), "knife", 0.15);
+    let edge = |t: &CraftThing| t.cap("edge").unwrap();
+    assert_eq!(knife().made_of("iron", 1.0), knife());
+    let (bronze, bone) = (knife().made_of("bronze", 1.0), knife().made_of("bone", 1.0));
+    assert!(edge(&bronze) < edge(&knife()) && bone.hard() < knife().hard());
+    assert!(edge(&knife().made_of("iron", 0.7)) < edge(&knife()));
+    assert!(bone.props.contains("carvable") && !bone.props.contains("forgeable"));
+    // Clay holds water whatever it is hard as; the work still counts.
+    let pot = CraftThing::of(id(2), "clay_pot", 1.0);
+    assert_eq!(pot.clone().made_of("wood", 1.0).cap("vessel"), pot.cap("vessel"));
 }
 
 #[test]

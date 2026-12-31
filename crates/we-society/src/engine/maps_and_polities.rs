@@ -259,7 +259,6 @@ impl SocietyEngine {
             scripted_total,
             origin,
             space: space_lore(w, y),
-            climate: self.climate.clone(),
         })
     }
 
@@ -492,23 +491,79 @@ impl SocietyEngine {
 
     /// The civilisation mode of the genesis world (s04b C.5). Schedule and Chronicle: the configured
     /// mode itself, so the tech_tier query stays the single tier source and a genesis map read at another
-    /// year follows the configured tier changes. Fixed: spec.tech is the owner's explicit choice for the
-    /// genesis world and overrides the fixed tier (Python first_home builds at spec.tech directly) \[NEW\].
+    /// year follows the configured tier changes. Fixed: spec.tier() is the owner's explicit choice for the
+    /// genesis world and overrides the fixed tier (Python first_home builds at spec.tier() directly) \[NEW\].
     pub(super) fn genesis_mode(
         tech: &TechConfig,
         spec: &GenesisSpec,
     ) -> Result<CivMode, SocietyError> {
         match tech {
-            TechConfig::Fixed(_) => Ok(CivMode::Fixed(spec.tech)),
+            TechConfig::Fixed(_) => Ok(CivMode::Fixed(spec.tier())),
             _ => Self::mode(tech, &[]),
         }
+    }
+
+    /// \[NEW\] Where a home can stand in the history of its people (`ChronicleConfig::lived`): years with the level it has in
+    /// them, `tries` of them. Each is the year of one of all who lived before the machines, or the one the spec names. The
+    /// people are the species asked for, else the first on land that keeps a fire.
+    pub fn lived_homes(
+        &self,
+        w: &SocietyWorld<'_>,
+        spec: &GenesisSpec,
+        tries: u32,
+    ) -> Result<Vec<(Year, TechTier)>, SocietyFault> {
+        let mode = Self::genesis_mode(w.tech, spec)?;
+        let world = self.world(w.tech, w.planet, w.conditions, w.biosphere, mode)?;
+        let civ = &world.civ;
+        let fit = |i: &usize| {
+            let s = &world.species[*i];
+            s.habitat != Habitat::Water && civ.fire_ok(s.id)
+        };
+        let order = civ.world.lead_order();
+        let first = order.iter().copied().find(fit).or(order.first().copied());
+        let people = spec.wanted_species().or(first.map(|i| world.species[i].id));
+        let Some(id) = people else {
+            return Err(SocietyError::NoSpecies.into());
+        };
+        let of = |y: Year| (y, civ.tech_tier(id, y));
+        if let Some(y) = spec.tech_year {
+            return Ok(vec![of(y)]);
+        }
+        let who = crate::stream(civ.world.seed, crate::DOM_CIV);
+        Ok((0..tries)
+            .filter_map(|k| civ.lived_year(id, who.unit((civ.world.planet, "home", k))))
+            .map(of)
+            .collect())
+    }
+
+    /// \[NEW\] The crafts that a settlement holds in a year of its land's history (`Civ::held_by`), where `people` says how
+    /// many live on so many km2 around it. None where
+    /// machines work: what they ask for is not kept by a village.
+    pub fn place_crafts(
+        &self,
+        w: &SocietyWorld<'_>,
+        spec: &GenesisSpec,
+        home_year: CosmicYear,
+        year: Year,
+        site: SiteId,
+        people: impl Fn(f64) -> f64,
+    ) -> Result<Option<Held>, SocietyFault> {
+        let (world, sp) =
+            self.genesis_world(w.tech, w.planet, w.conditions, w.biosphere, spec, home_year)?;
+        let (civ, id) = (&world.civ, world.species[sp].id);
+        if civ.tech_tier(id, year) >= TechTier::Industrial {
+            return Ok(None);
+        }
+        let row = crate::stream(civ.world.seed, crate::DOM_CIV);
+        let rank = |n: Node| row.unit((civ.world.planet, "holds", site, n.index() as u64));
+        Ok(Some(civ.held_by(id, year, people, rank)))
     }
 
     /// The genesis world and the index of its genesis species (`GenesisSpec::wanted_species`, else the
     /// lead one of those that live on land at the tier the spec asks for, else the lead species of the maps). That one species leads the home map, the map at another year, the polity
     /// world and the tech timeline (s04b F.4 step 1), also where another species outweighs it.
     ///
-    /// s04b C.5 rule 6: the genesis year must satisfy tech_tier(species, year) == spec.tech in every mode
+    /// s04b C.5 rule 6: the genesis year must satisfy tech_tier(species, year) == spec.tier() in every mode
     /// (the fire cap included); in Chronicle mode the genesis search walks years upstream (w1) until it
     /// does. \[NEW\] A species without fire on this planet never does: `TechByFire` says so and why.
     pub(super) fn genesis_world(
@@ -531,12 +586,12 @@ impl SocietyEngine {
                 .iter()
                 .position(|s| s.id == id)
                 .ok_or(SocietyError::SpeciesMissing)?,
-            None => self.lead_at(&w, y, spec.tech),
+            None => self.lead_at(&w, y, spec.tier()),
         };
         let have = w.civ.tech_tier(w.species[sp].id, y);
-        if have != spec.tech {
+        if have != spec.tier() {
             let s = &w.species[sp];
-            if spec.tech != TechTier::Neolithic && !w.civ.fire_ok(s.id) {
+            if spec.tier() != TechTier::Neolithic && !w.civ.fire_ok(s.id) {
                 let why = if s.habitat == Habitat::Water {
                     FireLimit::WaterHabitat
                 } else if !s.fire {
@@ -546,13 +601,13 @@ impl SocietyEngine {
                 };
                 return Err(SocietyError::TechByFire {
                     species: s.id,
-                    want: spec.tech,
+                    want: spec.tier(),
                     have,
                     why,
                 });
             }
             return Err(SocietyError::TechMismatch {
-                want: spec.tech,
+                want: spec.tier(),
                 have,
             });
         }

@@ -518,6 +518,24 @@ pub struct SitePeople {
     pub kept: f64,
 }
 
+/// \[NEW\] A settlement that another reaches on the roads, and what its land gives its people.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NearSite {
+    pub site: SiteId,
+    /// Days of the way there for a traveller of the tier, and the part of them on water.
+    pub days: f64,
+    pub by_water: f64,
+    pub people: u64,
+    /// What a head gets of its need in a usual year out of the land of the settlement, and the last harvest against the
+    /// usual one.
+    pub fed: f64,
+    pub harvest: f64,
+    /// Salt, iron, coal and copper in its ground, 0..1.
+    pub ores: [f64; 4],
+    /// Land for each head, km2.
+    pub land_km2: f64,
+}
+
 /// \[NEW\] What one polity year brings to a province from outside the simulator.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProvinceInput {
@@ -597,6 +615,11 @@ pub trait PolityQuery: Send {
     fn people_factor(&self, site: SiteId) -> Result<PeopleFactor, SocietyFault>;
     /// \[NEW\] Who lives in one settlement now. UnknownSettlement for a site this world does not have.
     fn settlement_people(&self, site: SiteId) -> Result<SitePeople, SocietyFault>;
+    /// \[NEW\] The settlement itself and those that lie nearest to it on the roads, within so many days, the nearest first.
+    /// Empty = nobody knows the roads.
+    fn near(&self, _site: SiteId, _days: f64) -> Result<Vec<NearSite>, SocietyFault> {
+        Ok(Vec::new())
+    }
     /// \[NEW\] The input of the year that the next step simulates. Replaces one fed before.
     fn feed(&mut self, input: PolityYearInput);
     /// \[NEW\] All provinces with a settlement, ascending.

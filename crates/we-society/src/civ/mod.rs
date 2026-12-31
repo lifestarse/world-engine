@@ -2,13 +2,14 @@
 //! tech source of the engine (ARCHITECTURE "Critic corrections" C2): 'Civ::tech_tier'.
 
 pub mod chronicle;
+pub mod crafts;
 pub mod space;
 pub mod tree;
 
 use crate::tech::{machine_yield, tier_from_rung, Species, CIV_BASE_YIELD, MACHINES_FILL};
 use crate::{stream, DOM_CIV, DOM_CIV_STEP};
 use chronicle::{
-    fade, simulate, Chronicle, CivProfile, Gift, Heritage, SimInput, BIO_EPOCH, RUIN_EPOCHS,
+    fade, simulate, Chronicle, CivProfile, Gift, Heritage, SimInput, BIO_EPOCH,
 };
 use space::SpaceBranch;
 use std::collections::BTreeMap;
@@ -17,25 +18,41 @@ use tree::{KnowMask, Tag, TagMask};
 use we_contracts::genesis::{TechConfig, TechTier};
 use we_contracts::keys::SpeciesId;
 use we_contracts::scales::Habitat;
-use we_contracts::world::{Biosphere, PlanetConditions, SpeciesProfile, FINE_GRIP};
+use we_contracts::world::{Biosphere, MindCard, PlanetConditions, SpeciesProfile, FINE_GRIP};
 use we_core::math;
 
 pub type Year = i64;
 
-/// Body of a species as the tree needs it: manipulator grade and machine ceiling.
+/// Body of a species as the tree needs it: manipulator grade, machine ceiling and mind.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Body {
     pub grip: f64,
     pub cap: u8,
+    pub mind: MindCard,
 }
 
 impl Body {
+    /// A man with hands for any work.
+    #[cfg(test)]
+    pub(crate) const MAN: Body = Body {
+        grip: 0.9,
+        cap: 16,
+        mind: MindCard {
+            quotient: 6.6,
+            herd: 150.0,
+            hunts: 0.3,
+            learns: 1.0,
+            words: 1.0,
+            mixes: true,
+        },
+    };
     /// The body of a species profile (s04b C.3.1 step 2, \[NEW\]: read from the profile, which
     /// carries the manipulator grade and the tech ceiling).
     pub fn of(p: &SpeciesProfile) -> Body {
         Body {
             grip: p.manipulator,
             cap: p.tech_cap,
+            mind: p.mind,
         }
     }
 }
@@ -84,7 +101,11 @@ impl CivWorld {
             pressure_bar: c.pressure_bar,
             gravity_g: c.gravity_g,
             sea_fraction: c.sea_fraction,
-            minds_from: c.minds_from.map(|y| y.0),
+            // Knowledge lives in heads: the kinds of an epoch of life begin with what their hands find, whoever thought
+            // before them.
+            minds_from: c
+                .minds_from
+                .map(|y| y.0.max(b.epoch as f64 * BIO_EPOCH)),
             life_until: c.life_until.map(|y| y.0),
             metal: stores.metal.clamp(0.0, 1.0),
             fuel: stores.fuel.clamp(0.0, 1.0),
@@ -114,14 +135,14 @@ impl CivWorld {
         })
     }
 
-    /// C.3.1: planet + body profile of an epoch.
-    pub fn profile(&self, epoch: u32) -> CivProfile {
+    /// C.3.1: planet + body profile.
+    pub fn profile(&self) -> CivProfile {
         let any = |f: &dyn Fn(&Species) -> bool| self.species.iter().any(f);
         let land = any(&|s| s.habitat != Habitat::Water);
         let water = any(&|s| s.habitat == Habitat::Water);
         let vents = any(&|s| s.habitat == Habitat::Underground);
-        let rare_u = stream(self.seed, DOM_CIV).unit((self.planet, epoch / RUIN_EPOCHS, "rare"));
-        let rare = math::powf(rare_u, 1.2);
+        // The heavy ores lie with the others: a crust that was worked over holds both.
+        let rare = self.metal;
         let grip = self.bodies.iter().map(|b| b.grip).fold(0.0, f64::max);
         let bio_t = self.bio_tag();
         let mut tags: TagMask = Tag::Cities.bit();
@@ -157,7 +178,9 @@ impl CivWorld {
             0
         };
         let n = self.species.len().max(1) as f64;
-        let lead = self.lead_order().first().map(|i| &self.species[*i]);
+        let first = self.lead_order().first().copied();
+        let lead = first.map(|i| &self.species[i]);
+        let mind = first.and_then(|i| self.bodies.get(i)).map(|b| b.mind);
         CivProfile {
             tags,
             ban: tree::body_ban(cap, bio),
@@ -179,9 +202,8 @@ impl CivWorld {
             gravity_g: self.gravity_g,
             kinds: self.species.len() as u32,
             life_y: self.species.iter().map(|s| s.lifespan_y).sum::<f64>() / n,
-            drive: math::exp(
-                (stream(self.seed, DOM_CIV).unit((self.planet, epoch, "drive")) - 0.5) * 2.4,
-            ),
+            mind: mind.unwrap_or_default(),
+            grown_y: lead.map_or(18.0, |s| s.maturity_y),
         }
     }
 }
@@ -316,7 +338,7 @@ impl Civ {
             } else {
                 cache.get(&(e - 1)).and_then(|x| x.1.clone())
             };
-            let profile = self.world.profile(e);
+            let profile = self.world.profile();
             let ages: Vec<(f64, tree::Node, f64)> = gifts
                 .iter()
                 .filter(|g| g.year >= start && g.year < start + span)
@@ -456,6 +478,30 @@ impl Civ {
         out
     }
 
+    /// \[NEW\] The year in which the share `u` of all who lived before the machines, from the first of them on, has lived: whose
+    /// year is asked for is one of them. None without a chronicle or without people.
+    pub fn lived_year(&self, species: SpeciesId, u: f64) -> Option<Year> {
+        let from = self.world.minds_from?;
+        let ch = self.chronicle(0)?;
+        let (cap, bio) = self.body(species);
+        let by_hand = |i: &usize| tier_from_rung(tree::rung(ch.masks[*i].0, cap, bio)) < TechTier::Industrial;
+        // People-years up to every frame.
+        let mut lived = vec![0.0];
+        // Those of the next epoch of life are others.
+        let end = ((from / BIO_EPOCH).floor() + 1.0) * BIO_EPOCH - from;
+        let theirs = |i: &usize| ch.years[*i] < end && by_hand(i);
+        for i in (1..ch.years.len()).take_while(theirs) {
+            let years = ch.years[i] - ch.years[i - 1];
+            lived.push(lived[i - 1] + years * 0.5 * (ch.pops[i] + ch.pops[i - 1]));
+        }
+        let all = lived.last().copied().filter(|a| *a > 0.0)?;
+        let want = u.clamp(0.0, 1.0) * all;
+        let i = lived.partition_point(|l| *l < want).clamp(1, lived.len() - 1);
+        let part = (want - lived[i - 1]) / (lived[i] - lived[i - 1]).max(1e-300);
+        let age = math::lerp(ch.years[i - 1], ch.years[i], part.clamp(0.0, 1.0));
+        Some((from + age).ceil() as Year)
+    }
+
     /// Population fill s(t); Some only in Chronicle mode (0 outside the mind window).
     pub fn civ_fill(&self, year: f64) -> Option<f64> {
         if !matches!(self.mode, CivMode::Chronicle { .. }) {
@@ -471,7 +517,7 @@ impl Civ {
     }
 
     fn tags_ban(&self, species: SpeciesId) -> (TagMask, KnowMask, u8, u8) {
-        let p = self.world.profile(0);
+        let p = self.world.profile();
         let (cap, bio) = self.body(species);
         let tags = if self.fire_ok(species) {
             p.tags
@@ -487,15 +533,46 @@ impl Civ {
             (&self.mode, self.epoch_of(year as f64))
         {
             let (_, ban, _, _) = self.tags_ban(species);
-            return self
-                .chronicle(e)
-                .map_or(0, |c| tree::closure(c.mask(year as f64 - start) & !ban));
+            return self.chronicle(e).map_or(0, |c| {
+                let mask = c.mask(year as f64 - start);
+                // What the body bars takes along what is built on it.
+                if mask & ban == 0 {
+                    mask
+                } else {
+                    tree::closure(mask & !ban)
+                }
+            });
         }
         if matches!(self.mode, CivMode::Chronicle { .. }) {
             return 0;
         }
         let (tags, ban, cap, bio) = self.tags_ban(species);
         tree::tier_mask(self.tech_tier(species, year), tags, ban, cap, bio)
+    }
+
+    /// \[NEW\] The crafts a settlement holds with those it meets without a journey (`Living::held`): `people` says how many live
+    /// on so many km2 around it. `rank` = its place, 0..1, in the row of such circles. Where the level is given and no history
+    /// tells how its people live, they fill their land and are at peace.
+    pub fn held_by(
+        &self,
+        species: SpeciesId,
+        year: Year,
+        people: impl Fn(f64) -> f64,
+        rank: impl Fn(tree::Node) -> f64,
+    ) -> crafts::Held {
+        let known = self.known(species, year);
+        let told = self.epoch_of(year as f64).and_then(|(e, start)| {
+            let c = self.chronicle(e)?;
+            let i = c.frame(year as f64 - start);
+            Some((*c.lives.get(i)?, c.finer.get(i).cloned().unwrap_or_default()))
+        });
+        let (l, finer) = told.unwrap_or_else(|| {
+            let (lv, p) = (tree::levels(known), self.world.profile());
+            let level = |t: tree::Track| f64::from(lv[t as usize]);
+            let ways = (level(tree::Track::Transport), level(tree::Track::Comms));
+            (chronicle::Living::of(p.mind, p.grown_y, 1.0, 0.0, 1.0, ways), Vec::new())
+        });
+        crafts::Held::of(l.held(known, &finer, people(l.km2), rank), &finer)
     }
 
     pub fn rung(&self, species: SpeciesId, year: Year) -> u8 {
@@ -546,7 +623,11 @@ pub(crate) mod tests {
             fertile: 0.5,
             species: vec![Species::human()],
             shares: vec![1.0],
-            bodies: vec![Body { grip: 0.9, cap: 16 }],
+            bodies: vec![Body {
+                grip: 0.9,
+                cap: 16,
+                ..Body::MAN
+            }],
         }
     }
     fn chron() -> Civ {
@@ -619,14 +700,15 @@ pub(crate) mod tests {
             b.species[1].manipulator = grip;
             b.species[1].tech_cap = cap;
             let w = CivWorld::new(&c, &b, stores);
-            assert_eq!(w.bodies[1], Body { grip, cap });
             assert_eq!(
-                w.bodies[0],
+                w.bodies[1],
                 Body {
-                    grip: b.species[0].manipulator,
-                    cap: b.species[0].tech_cap
+                    grip,
+                    cap,
+                    ..Body::MAN
                 }
             );
+            assert_eq!(w.bodies[0], Body::of(&b.species[0]));
         }
         // The grade decides what the civilisation can make: no Grip tag for clumsy limbs alone.
         b.species.remove(0);
@@ -634,7 +716,7 @@ pub(crate) mod tests {
         let tags = |grip: f64| {
             let mut b = b.clone();
             b.species[0].manipulator = grip;
-            CivWorld::new(&c, &b, stores).profile(0).tags
+            CivWorld::new(&c, &b, stores).profile().tags
         };
         assert_eq!(tags(0.15) & (Tag::Grip.bit() | Tag::Fine.bit()), 0);
         assert_eq!(
@@ -670,8 +752,8 @@ pub(crate) mod tests {
         let (barren, rich) = (with(0.0), with(1.0));
         assert_eq!(got(&barren), (0.0, 0.0, 0.0));
         assert_eq!(got(&rich), (1.0, 1.0, 1.0));
-        assert_eq!(barren.profile(0).tags & gated, 0);
-        assert_eq!(rich.profile(0).tags & gated, gated);
+        assert_eq!(barren.profile().tags & gated, 0);
+        assert_eq!(rich.profile().tags & gated, gated);
         // The test Earth keeps its own means.
         let st = earth.stores();
         assert_eq!(
@@ -716,7 +798,7 @@ pub(crate) mod tests {
             ..earth(Some(1_000_000.0))
         };
         assert_eq!(empty().lead_order(), Vec::<usize>::new());
-        let p = empty().profile(0);
+        let p = empty().profile();
         assert_eq!((p.cap, p.bio, p.kinds, p.lead), (0, 0, 0, 0));
         for mode in [
             CivMode::Fixed(TechTier::Modern),
@@ -786,13 +868,21 @@ pub(crate) mod tests {
             let mut w = CivWorld {
                 species: vec![sea.clone()],
                 shares: vec![1.0],
-                bodies: vec![Body { grip: 0.95, cap }],
+                bodies: vec![Body {
+                    grip: 0.95,
+                    cap,
+                    ..Body::MAN
+                }],
                 ..earth(Some(1_000_000.0))
             };
             if with_humans {
                 w.species.push(Species::human());
                 w.shares = vec![0.2, 0.8];
-                w.bodies.push(Body { grip: 1.0, cap: 16 });
+                w.bodies.push(Body {
+                    grip: 1.0,
+                    cap: 16,
+                    ..Body::MAN
+                });
             }
             w
         };
@@ -878,7 +968,7 @@ pub(crate) mod tests {
             .chronicle(0)
             .unwrap();
             // The epoch inherits a spacefaring civilisation, so that it launches.
-            let profile = w.profile(1);
+            let profile = w.profile();
             let all = tree::closure(tree::reach_mask(profile.tags, profile.ban));
             let h = Heritage {
                 last: all,
@@ -960,7 +1050,6 @@ pub(crate) mod tests {
         let ch = a.chronicle(0).unwrap();
         assert!(ch.years.windows(2).all(|w| w[0] < w[1]));
         assert!(ch.pops.iter().all(|p| p.is_finite() && *p >= 0.0));
-        assert!(ch.masks.iter().all(|m| tree::closure(m.0) == m.0));
         assert_eq!(ch.masks[0].0, tree::BASE);
         assert!(
             ch.peak >= 3,
@@ -1002,10 +1091,10 @@ pub(crate) mod tests {
                 && Gift::parse("1|Nope|0.5").is_err()
                 && Gift::parse("1|Fire|2").is_err()
         );
-        let p = earth(Some(0.0)).profile(0);
+        let p = earth(Some(0.0)).profile();
         assert_eq!((p.cap, p.bio), (16, 0));
         assert!(p.tags & Tag::Fire.bit() != 0 && p.tags & Tag::Bio.bit() == 0);
-        assert!((0.30..=3.33).contains(&p.drive));
+        assert_eq!((p.mind, p.grown_y), (MindCard::default(), 16.0));
         assert_eq!(civ_people(0.5, 1000.0, TechTier::Medieval), None);
         assert_eq!(civ_people(0.0, 1000.0, TechTier::Medieval), Some(0));
         let kept = 1000.0 * MACHINES_FILL / crate::hist::f0();

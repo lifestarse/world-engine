@@ -234,6 +234,19 @@ impl ObligationStore {
         })
     }
 
+    /// \[NEW\] More of the same is lent on an open obligation.
+    pub fn grow(&mut self, id: ObligationId, more: u32) -> MindResult<()> {
+        let o = self
+            .items
+            .get_mut(&id)
+            .ok_or_else(|| MindError::NoObligation(id.to_string()))?;
+        if o.state != ObligationState::Open {
+            return Err(MindError::NotOpen);
+        }
+        o.amount = o.amount.saturating_add(more);
+        Ok(())
+    }
+
     /// \[NEW\] Books a payment whose transfer is made elsewhere. A broken debt paid in part stays broken.
     pub fn settle(&mut self, id: ObligationId, amount: u32) -> MindResult<()> {
         let o = self.payable_mut(id)?;

@@ -21,6 +21,8 @@ pub const D_LANG: Domain = Domain("sim.lang");
 pub const D_VITAL: Domain = Domain("sim.vital");
 /// First cases of illnesses and foul water (`illness`) \[NEW\].
 pub const D_ILL: Domain = Domain("sim.illness");
+/// The germs of the beasts of a country (`wild`) \[NEW\].
+pub const D_WILD: Domain = Domain("sim.wild");
 
 /// All domains of this crate (checked for uniqueness by we-world).
 pub const DOMAINS: &[Domain] = &[
@@ -33,6 +35,7 @@ pub const DOMAINS: &[Domain] = &[
     D_LANG,
     D_VITAL,
     D_ILL,
+    D_WILD,
     crate::hazards::DOMAIN_PLACES,
 ];
 

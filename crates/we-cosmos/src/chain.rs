@@ -13,7 +13,8 @@
 use crate::address::{self, SYSTEM_DEPTH};
 use crate::error::{CosmosError, CosmosResult};
 use crate::habitat::{first_minds, ground_of, window, HabitatOptions, GYR};
-use crate::life::{epoch_of, keeps_fire, minds_of, Tree};
+use crate::life::service::minds_in;
+use crate::life::{epoch_of, keeps_fire, Tree};
 use crate::service::{conditions_of, CosmosConfig, SurfaceHandle};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -310,6 +311,12 @@ fn water_layer_m(far: &FarCard) -> f64 {
 /// Sky spec of a planet whose body, moons and spin come from the planet model's own sampling.
 pub fn spec_from_body(far: &FarCard) -> SystemSpec {
     let (s, b) = (&far.star, &far.body);
+    // The wind of the star, the field that holds it off, and air that glows.
+    let wind = we_planet::atmosphere::star_wind(b.flux_earth, s.mass_sun, s.age_gyr);
+    let aurora = (far.atmosphere.pressure_bar > 1.0e-6).then(|| we_sky::aurora::Glow {
+        holds_off: we_planet::stellar::holds_off(far.interior.magnetic_field_ut, wind),
+        wind,
+    });
     SystemSpec {
         star: StarSpec {
             mass_sun: Some(s.pull_sun()),
@@ -332,6 +339,7 @@ pub fn spec_from_body(far: &FarCard) -> SystemSpec {
                 far.atmosphere.t_surface_k,
             )),
             ocean_depth_m: Some(clamp(water_layer_m(far), SKY_OCEAN_M.0, SKY_OCEAN_M.1)),
+            aurora,
             ..PlanetSpec::default()
         },
         moons: b
@@ -985,7 +993,9 @@ fn chart_candidate(
         let first = first_minds(&tree, snapshot);
         let span = window(&r.far, born, first, HabitatOptions::default());
         let c = conditions_of(&at, life, &handle, &span, r.sky.as_deref());
-        if minds_of(&c, now).is_some_and(|b| b.profiles.iter().any(|s| keeps_fire(&c, s))) {
+        let open = c.minds_from.is_some_and(|m| now >= epoch_of(m.0));
+        let minds = open.then(|| minds_in(&tree, &c, now)).flatten();
+        if minds.is_some_and(|b| b.profiles.iter().any(|s| keeps_fire(&c, s))) {
             return Ok(Resolved { life, ..r });
         }
     }
@@ -1030,7 +1040,21 @@ pub fn resolve_charted(
 ) -> CosmosResult<Resolved> {
     let age = checked_host_age(host_age_gyr)?;
     let history = address::galaxy(seed, [path[0], path[1], path[2]])?.history;
-    chart_search(seed, path, history, age, MAX_CHART_ATTEMPTS)
+    // The search tries hundreds of stars; what it found is two numbers.
+    let mut found = None;
+    let key = (seed, path, age, MAX_CHART_ATTEMPTS);
+    let (attempt, life) = we_core::kept::try_kept("planet", &key, || {
+        let r = chart_search(seed, path, history, age, MAX_CHART_ATTEMPTS)?;
+        let which = (r.attempt, r.life);
+        found = Some(r);
+        Ok::<_, CosmosError>(which)
+    })?;
+    if let Some(r) = found {
+        return Ok(r);
+    }
+    let pid = address::planet_id(seed, path).0;
+    let r = chart_attempt(seed, pid, history, age, attempt)?;
+    Ok(Resolved { life, ..r })
 }
 
 /// Resolve the genesis world itself under a preset (None = an ordinary planet).
@@ -1142,7 +1166,14 @@ pub fn resolve_sibling(
         ..star_overrides(&genesis.star)
     };
     sys.settle_on(&name)?;
-    resolve_home(seed, pid, Origin::Sibling, genesis.star.clone(), Some(part), sys)
+    resolve_home(
+        seed,
+        pid,
+        Origin::Sibling,
+        genesis.star.clone(),
+        Some(part),
+        sys,
+    )
 }
 
 #[cfg(test)]

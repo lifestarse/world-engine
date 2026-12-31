@@ -549,6 +549,7 @@ pub(super) fn kernel_strike_uses_checks_kernel() {
         armor: vec![],
         distance_m: 1.0,
         sharp: false,
+        edge: 1.0,
     };
     let mut hits = 0;
     for i in 0..30u64 {
@@ -595,6 +596,7 @@ pub(super) fn kernel_strike_logs_every_attack() {
         armor: vec![],
         distance_m: 1.0,
         sharp: false,
+        edge: 1.0,
     };
     let env = FightEnv {
         lux: 500.0,
@@ -698,6 +700,7 @@ pub(super) fn bow_state() -> (FightState, StubPorts) {
             wet_mass_kg: None,
             consumed: true,
             sharp: false,
+            edge: 1.0,
         },
     );
     st.gear.get_mut(&p(1)).unwrap().hands[0] = Some(ItemId(5));
@@ -819,6 +822,7 @@ pub(super) fn wet_mass_weighs_in_water_only() {
             wet_mass_kg: Some(5.0),
             consumed: true,
             sharp: false,
+            edge: 1.0,
         },
     );
     st.gear.get_mut(&p(3)).unwrap().carried.push(ItemId(7));

@@ -103,8 +103,9 @@ opt-level = 3
 [profile.quick.package.we-core]
 opt-level = 3
 
+# The thousand years of history before a world are half of its making; at 1 not even its loops are inlined.
 [profile.quick.package.we-society]
-opt-level = 1
+opt-level = 3
 
 [profile.quick.package.we-checks]
 opt-level = 1

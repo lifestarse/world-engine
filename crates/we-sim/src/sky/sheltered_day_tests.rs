@@ -195,10 +195,10 @@ fn the_iso7730_reference_is_the_standard() {
 /// DECISIONS.md 21 (a): `dress_clo` is the body model's own thermoneutral clothing, not the
 /// ISO 7730 comfort clothing. In a 14 C (HEARTH_C) and a 21 C room a resting adult dressed by
 /// `dress_clo` holds 37 C and does not sweat; dressed by ISO 7730 (PMV = 0) the same body sweats
-/// litres a day at 21 C and in a humid 14 C room, because that clothing
+/// a quarter to a third of a litre a day, because that clothing
 /// lies above the comfort band of the body (0.55 to 2.2-2.6 clo at 14 C, 0 to 0.9-1.3 clo at 21 C, by
 /// humidity; `dress_clo` is its lower edge). Above it any heat that cannot leave through tissue,
-/// clothing and air is sweated, and the clothed sweat efficiency `max(0.1, 1 - rh) / (1 + clo)` multiplies the litres.
+/// clothing and air is sweated, no more than evaporates and runs off (`thermal::sweat_w`).
 #[test]
 fn dress_clo_keeps_a_resting_body_neutral_where_iso7730_clothing_makes_it_sweat() {
     let mut iso_sweat = Vec::new();
@@ -229,7 +229,7 @@ fn dress_clo_keeps_a_resting_body_neutral_where_iso7730_clothing_makes_it_sweat(
         iso_sweat.push((air, rh, iso, b));
     }
     // Measured (DECISIONS.md 21): ISO 7730 asks 2.6-3.0 clo at 14 C and 1.4 clo at 21 C at rest;
-    // the s06 body sweats 1.3 (14 C, rh 0.2) to 5.9 (14 C, rh 0.8) litres a day in them.
+    // the body sweats 0.23 (14 C, rh 0.2) to 0.33 (14 C, rh 0.8) litres a day in them.
     for (air, rh, iso, b) in &iso_sweat {
         let want = if *air == HEARTH_C {
             2.5..=3.1
@@ -238,19 +238,10 @@ fn dress_clo_keeps_a_resting_body_neutral_where_iso7730_clothing_makes_it_sweat(
         };
         assert!(want.contains(iso), "ISO 7730 clo at {air} C rh {rh}: {iso}");
         assert!(
-            b.sweat_l_day > 1.0,
+            (0.1..1.0).contains(&b.sweat_l_day),
             "ISO 7730 clothing at {air} C rh {rh}: {b:?}"
         );
     }
-    let humid = iso_sweat
-        .iter()
-        .find(|r| r.0 == HEARTH_C && r.1 == 0.8)
-        .map(|r| &r.3)
-        .expect("row");
-    assert!(
-        humid.sweat_l_day > 5.0,
-        "ISO 7730 at 14 C rh 0.8: {humid:?}"
-    );
 }
 
 /// DECISIONS.md 21 (b): w1 3.15 step 2 / 3.27 literally give the daily body tick the one

@@ -172,6 +172,9 @@ fn parse() -> Result<Trades, String> {
             return Err(format!("{spec}: a bad ware"));
         }
     }
+    if f.wares.len() > crate::person::money::WARES_MOST {
+        return Err("too many wares".into());
+    }
     let mut trades = BTreeMap::new();
     for (trade, makes) in f.trades {
         let list: Option<Vec<Work>> = makes.iter().map(|m| works.get(m).cloned()).collect();
@@ -232,6 +235,11 @@ pub fn in_fields(occupation: &str) -> bool {
     data().field.iter().any(|f| f == occupation)
 }
 
+/// \[NEW\] The trade of the field that everybody in the country can have a part of.
+pub fn main_field() -> Option<&'static str> {
+    data().field.first().map(String::as_str)
+}
+
 /// Seconds of work in a kg, with those in what it takes. A food without a rate of its own takes the work of as much
 /// energy in the food people buy most: nobody gives more for it, and nobody who has it gives it for less.
 pub fn work_in_kg(spec: &SpecKey) -> Option<f64> {
@@ -266,6 +274,7 @@ pub fn ware_price(spec: &str, count: u32, p: SitePrices) -> MindResult<Money> {
     let row = ware(spec).ok_or_else(unknown)?;
     let key = SpecKey::new(spec).map_err(|_| unknown())?;
     let work = work_in_kg(&key).ok_or_else(unknown)? * row.unit_kg * f64::from(count);
+    let work = work * p.dear.price_of(spec);
     Ok(work_price(work, p.ref_income))
 }
 

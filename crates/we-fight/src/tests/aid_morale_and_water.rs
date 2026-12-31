@@ -138,6 +138,7 @@ pub(super) fn reusable_aid_item_stays() {
             wet_mass_kg: None,
             consumed: false,
             sharp: false,
+            edge: 1.0,
         },
     );
     st.gear.get_mut(&p(1)).unwrap().carried.push(ItemId(1));
@@ -192,6 +193,7 @@ pub(super) fn beside_a_downed_ally(
                 wet_mass_kg: None,
                 consumed: true,
                 sharp: false,
+                edge: 1.0,
             },
         );
         st.gear.get_mut(&p(1)).unwrap().carried.push(ItemId(n));
@@ -313,6 +315,7 @@ pub(super) fn the_default_helper_chooses_no_aid_without_a_wound_to_treat() {
                 wet_mass_kg: None,
                 consumed: true,
                 sharp: false,
+                edge: 1.0,
             },
         );
         st.gear.get_mut(&p(1)).unwrap().carried.push(ItemId(n));
@@ -343,6 +346,7 @@ pub(super) fn aid_state() -> FightState {
             wet_mass_kg: None,
             consumed: true,
             sharp: false,
+            edge: 1.0,
         },
     );
     st.gear.get_mut(&p(1)).unwrap().carried.push(ItemId(1));

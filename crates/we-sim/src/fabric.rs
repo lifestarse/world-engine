@@ -87,13 +87,14 @@ fn sound(left: i64) -> f64 {
 }
 
 /// Matter for a house out of the country around the site: at most so many kg, as much as there is and as it has fuel for:
-/// a kg takes `heat` MJ in the kiln.
+/// a kg takes `heat` MJ in the kiln. `paid`: what comes from afar is paid now, not when the house was built.
 fn win(
     st: &mut WorldState,
     site: SiteId,
     part: HousePart,
     kg: f64,
     heat: f64,
+    paid: bool,
     at: Instant,
 ) -> Stuff {
     let kg = kg * crate::raw::fire(st, site, heat * kg, at);
@@ -108,6 +109,8 @@ fn win(
     let lump = match part {
         HousePart::Wood => {
             let got = woods::fell_trunks(st, site, kg);
+            // What does not stand here is bought where it stands.
+            let got = got + crate::trade::timber(st, site, kg - got, paid);
             return crate::home_goods::grown_wood(st, got, at).map_or_else(Stuff::new, |l| l.stuff);
         }
         HousePart::Straw => {
@@ -154,7 +157,7 @@ pub fn raise(
     }
     let mut parts = BTreeMap::new();
     for (part, row) in house_matter(b) {
-        let stuff = win(st, site, part, row.kg, row.heat_mj_kg, at);
+        let stuff = win(st, site, part, row.kg, row.heat_mj_kg, false, at);
         let got = kg_of(&stuff);
         let short = row.kg - got;
         let whole_kg = if short > 1e-3 * row.kg {
@@ -212,7 +215,7 @@ fn put_in(st: &mut WorldState, home: PlaceId, to: f64, share: f64, at: Instant) 
         .collect();
     let mut most = 0.0f64;
     for (part, kg, whole, heat) in lack {
-        let stuff = win(st, site, part, kg, heat, at);
+        let stuff = win(st, site, part, kg, heat, true, at);
         most = most.max(kg_of(&stuff) / whole);
         if let Some(p) = (st.fabrics.get_mut(&home)).and_then(|f| f.parts.get_mut(&part)) {
             add(&mut p.stuff, stuff);
@@ -287,7 +290,8 @@ pub(crate) fn can_build(st: &WorldState, home: PlaceId, left: i64, work: i64) ->
         has.filter(|kg| *kg < lack).map_or(1.0, |kg| kg / lack)
     };
     let mj: f64 = (f.parts.values()).map(|p| p.lack(to) * p.heat_mj_kg).sum();
-    let least = share(HousePart::Wood, woods::trunks_kg(st, f.site))
+    let trunks = woods::trunks_kg(st, f.site).map(|kg| kg + crate::trade::timber_kg(st, f.site));
+    let least = share(HousePart::Wood, trunks)
         .min(share(HousePart::Straw, woods::straw_kg(st, f.site)))
         .min(crate::raw::heat_there(st, f.site, mj));
     (work as f64 * least) as i64

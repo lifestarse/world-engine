@@ -51,7 +51,7 @@ const FED_BIRTHS_Y: f64 = 0.31;
 /// \[A\] Part of the births that hunger takes from a hungry house; who starves bears none.
 const HUNGER_BARS: f64 = 0.4;
 /// Fertile years of a woman.
-const FERTILE_Y: (f64, f64) = (16.0, 45.0);
+pub const FERTILE_Y: (f64, f64) = (16.0, 45.0);
 /// Age at which a human is grown, years: the unit of [`pace`].
 const GROWN_Y: f64 = 18.0;
 

@@ -4,7 +4,7 @@
 use super::*;
 use we_acts_material::land;
 use we_contracts::actions::TargetRef;
-use we_contracts::animals::AnimalCard;
+use we_contracts::animals::{AnimalCard, SEARCH_KM_H};
 use we_contracts::keys::SpecKey;
 use we_contracts::scales::PlaceKind;
 use we_core::geo::Xy;
@@ -13,8 +13,6 @@ use we_core::rng::{dist, Domain, Stream};
 
 /// RNG domain of the animals about a place.
 const HUNT: Domain = Domain("acts_material.hunt");
-/// \[NEW\] \[unverified\] Pace of a hunter who searches, km/h.
-const SEARCH_KM_H: f64 = 3.0;
 /// An animal of the wild has its number from the draw: this bit keeps it apart from what the world counts from one.
 const WILD_BIT: u64 = 1 << 63;
 /// Longest search looked through, h.
@@ -86,7 +84,7 @@ enum BeastEnd {
 
 impl<S: EventStore> Engine<S> {
     /// The store of the land family; None while no such family is registered.
-    fn land_store<R>(&self, f: impl FnOnce(&mut land::LandStore) -> R) -> Option<R> {
+    pub(crate) fn land_store<R>(&self, f: impl FnOnce(&mut land::LandStore) -> R) -> Option<R> {
         let id = we_acts::FamilyId::new(we_acts_material::common::LAND).ok()?;
         Some(self.acts.registry.material_of(&id)?.with_land(f))
     }
@@ -173,7 +171,7 @@ impl<S: EventStore> Engine<S> {
             let (now, some) = self
                 .land_store(|x| {
                     let now = x.density_now(&here, &name, base);
-                    (now, x.some_left(&here, &name, base))
+                    (now, x.some_left(&here, &name, &stock))
                 })
                 .unwrap_or((base, base > 0.0));
             if !some {

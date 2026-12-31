@@ -716,7 +716,7 @@ pub(crate) fn live_on(
         DayMode::OffScreen
     };
     let day = st.clock_of(pid).local(at.saturating_add(Span::ms(-1))).day;
-    out.extend(sit_down(st, or, pid, site, day, at, mode));
+    out.extend(sit_down(st, or, pid, (site, None), day, at, mode));
     let Some((d, air)) = dwelling(st, or, site, at, &mut out) else {
         return (out, None);
     };

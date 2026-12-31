@@ -3,7 +3,7 @@
 //! spends its own cash and goods first; what it lacks is taken from the head. Without this, a
 //! dependent who holds no wage of its own can never pay for food, and the only thing keeping it
 //! alive used to be the free off-screen ration handed to every NPC even on screen.
-use crate::state::{Person, Relation, WorldState};
+use crate::state::{Person, PersonCore, Relation, WorldState};
 use std::collections::BTreeMap;
 use we_contracts::effect::{Effect, FoodAt, Party};
 use we_contracts::keys::SpecKey;
@@ -31,6 +31,12 @@ pub fn shares_purse(r: Relation) -> bool {
             | Relation::Grandson
             | Relation::Granddaughter
     )
+}
+
+/// \[NEW\] Whether somebody is one of the household of his head: by the relation, or as other kin that was taken in.
+pub fn of_the_house(c: &PersonCore) -> bool {
+    let taken_in = c.lives_in && c.relation == Some(Relation::Cousin);
+    taken_in || c.relation.is_some_and(shares_purse)
 }
 
 /// \[NEW\] Whether two people live in one dwelling now: the home the present address gives after a loss, not the lost one
@@ -67,7 +73,7 @@ pub(crate) fn same_household(st: &WorldState, a: PersonId, b: PersonId) -> bool 
     let (Some(pa), Some(pb)) = (st.people.get(a), st.people.get(b)) else {
         return false;
     };
-    let member = |p: &Person| p.core.relation.is_some_and(shares_purse);
+    let member = |p: &Person| of_the_house(&p.core);
     let (ha, hb) = (
         pa.core.head.filter(|h| *h != a),
         pb.core.head.filter(|h| *h != b),
@@ -87,13 +93,12 @@ pub fn purse_head(st: &WorldState, pid: PersonId) -> Option<PersonId> {
     let p = st.people.get(pid)?;
     let h = p.core.head.filter(|h| *h != pid)?;
     let head = st.people.get(h)?;
-    let rel = p.core.relation?;
     let here = head.is_at(p.core.site) && !p.on_road();
     (p.core.alive
         && head.core.alive
         && here
         && same_dwelling(st, pid, h)
-        && shares_purse(rel)
+        && of_the_house(&p.core)
         && p.ext.squad.is_none())
     .then_some(h)
 }

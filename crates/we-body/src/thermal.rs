@@ -49,8 +49,6 @@ pub const HAND_FLOOR: f64 = 0.1;
 pub const HAND_REWARM_S: f64 = 600.0;
 pub const SHIVER_SPEECH_LOSS: f64 = 0.3;
 pub const SHIVER_HAND_LOSS: f64 = 0.5;
-/// Clothed evaporation humidity floor (owner).
-pub const EVAP_RH_FLOOR: f64 = 0.1;
 /// Thermal sub-step, s.
 pub const CHUNK_S: f64 = 60.0;
 /// ISO 9920 clothing area factor per clo.
@@ -113,37 +111,20 @@ pub fn insensible_ml(m: f64, p_a: f64, a: f64, s: f64) -> f64 {
     let (r, d) = insensible_w_m2(m, p_a);
     a * (r + d) / LATENT_J_KG * s * 1000.0
 }
-/// clothed_eff(rh, clo) = max(0.1, 1 - rh)/(1 + clo).
-pub fn clothed_eff(rh: f64, clo: f64) -> f64 {
-    (1.0 - rh).max(EVAP_RH_FLOOR) / (1.0 + clo)
-}
-/// sweat_rate_l_h(heat_w, rh, clo, most) = min(most, heat/(L eff) 3600).
-pub fn sweat_rate_l_h(heat_w: f64, rh: f64, clo: f64, most_l_h: f64) -> f64 {
-    let eff = if clo > 0.0 { clothed_eff(rh, clo) } else { 1.0 };
-    (heat_w.max(0.0) / (LATENT_J_KG * eff) * 3600.0).min(most_l_h)
-}
-/// sweat_w(e_req, rh, clo, e_rest, skin_m2) -> (E watts, rate l/h, eff).
-pub fn sweat_w(e_req: f64, rh: f64, clo: f64, e_rest: f64, skin_m2: f64) -> (f64, f64, f64) {
+/// \[NEW\] sweat_w(e_req, e_rest, skin_m2) -> (E watts, rate l/h, eff): the heat that has to go, the most that can evaporate
+/// besides the insensible loss, and the skin. The wetter the skin, the more of its sweat runs off: of a share w of what
+/// can evaporate 1 - w^2/2 does (ISO 7933). A soaked skin gives no more than twice what evaporates, as its glands swell
+/// shut (Candas et al. 1983): sweat that cannot cool costs no water, and the core warms.
+pub fn sweat_w(e_req: f64, e_rest: f64, skin_m2: f64) -> (f64, f64, f64) {
     let most = SWEAT_MAX_L_H * skin_m2 / SWEAT_MAX_SKIN_M2;
-    let rate = sweat_rate_l_h(e_req, rh, clo, most);
-    let made_w = rate / 3600.0 * LATENT_J_KG;
-    if clo > 0.0 {
-        let eff = clothed_eff(rh, clo);
-        let e = if rate < most {
-            e_req
-        } else {
-            e_req.min(made_w * eff)
-        };
-        (e.min(e_rest.max(0.0)).max(0.0), rate, eff)
-    } else {
-        let e = e_rest.min(if rate < most { e_req } else { made_w });
-        let eff = if made_w > 0.0 {
-            (e / made_w).min(1.0)
-        } else {
-            1.0
-        };
-        (e.max(0.0), rate, eff)
+    let e = e_req.min(e_rest).max(0.0);
+    if e <= 0.0 {
+        return (0.0, 0.0, 1.0);
     }
+    let w = (e_req / e_rest).min(1.0);
+    let eff = 1.0 - w * w / 2.0;
+    let rate = (e / (LATENT_J_KG * eff) * 3600.0).min(most);
+    (e.min(rate / 3600.0 * LATENT_J_KG * eff), rate, eff)
 }
 /// wet_frac = clamp(water/hold); soak sets water = hold.
 pub fn wet_frac(c: &Clothing) -> f64 {
@@ -694,7 +675,7 @@ fn chunk(
                 break; // hold
             }
             let (e, rate, eff) = if ws < 1.0 && e_req > 0.0 {
-                sweat_w(e_req, rh.unwrap_or(0.5), clo + open, e_rest, a)
+                sweat_w(e_req, e_rest, a)
             } else {
                 (0.0, 0.0, 1.0)
             };

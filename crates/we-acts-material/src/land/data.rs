@@ -131,6 +131,9 @@ pub struct PatientNeed {
     pub wild: Option<bool>,
     #[serde(default)]
     pub lactating: Option<bool>,
+    /// \[NEW\] Eggs lie in its nest.
+    #[serde(default)]
+    pub laying: Option<bool>,
     #[serde(default)]
     pub wool: Option<bool>,
     #[serde(default)]
@@ -219,9 +222,14 @@ pub struct Crop {
 
 /// \[A\] What a full stand of a field crop weighs dry above the ground, kg/m2.
 const STAND_KG_M2: f64 = 0.2;
-/// \[A\] How far those who sow the best of each harvest bring a plant to put into its fruit what it put into its leaves:
-/// this part of the way from what the wild one does to a half, and to seven tenths in a root. It grows no more for it.
-const TENDED: f64 = 0.6;
+/// \[A\] Who sows the best of each harvest brings a plant to put into its fruit what it put into its leaves: from what the wild one
+/// does towards a half, and to seven tenths in a root; after so many harvests all but 1/e of the way is gone. It grows no
+/// more for it.
+const BREEDS: f64 = 1000.0;
+/// \[NEW\] \[A\] Harvests that the people of a tier have behind them since their first field: they were sown out of the wild.
+pub fn harvests_of(tier: usize) -> f64 {
+    300.0 + 600.0 * tier as f64
+}
 /// \[A\] One seed of so many comes up; a piece of a store that is planted is this part of a plant.
 const COMES_UP: f64 = 0.15;
 const PIECE: f64 = 0.1;
@@ -233,8 +241,9 @@ const SOWN_LEAST_KG_M2: f64 = 0.001;
 const PLANTED_LIFE_Y: f64 = 2.0;
 
 impl Crop {
-    /// What a field of such a plant is; None = a plant that nobody sows.
-    pub fn of(card: &PlantCard) -> Option<Crop> {
+    /// What a field of such a plant is after so many harvests of which the best was sown again, 0 = as it grows wild; None = a plant that
+    /// nobody sows.
+    pub fn of(card: &PlantCard, harvests: f64) -> Option<Crop> {
         if card.is_tree() {
             return None;
         }
@@ -249,7 +258,7 @@ impl Crop {
         let all = if gift.dug { 1.0 } else { 1.0 - card.root };
         let wild = (gift.part / all).clamp(0.01, 1.0);
         let best = if gift.dug { 0.7 } else { 0.5 };
-        let share = wild + TENDED * (best - wild).max(0.0);
+        let share = wild + (1.0 - we_core::math::exp(-harvests / BREEDS)) * (best - wild).max(0.0);
         let c = |spec: &str| Matter::in_spec(spec, 1.0).map_or(0.0, |m| m.c);
         // Dry matter is as rich in carbon in all of them: grain has 14 % of water.
         let fresh = |dry: f64| {
@@ -265,7 +274,8 @@ impl Crop {
         let seed_kg_m2 = if planted {
             fresh(plants_m2 * PIECE * card.kg)
         } else {
-            (plants_m2 * card.seed_g / 1000.0 / COMES_UP).max(SOWN_LEAST_KG_M2)
+            // Who grows roots leaves some of them in the ground to flower: the kg of them with the food that is in the seed.
+            fresh((plants_m2 * card.seed_g / 1000.0 / COMES_UP).max(SOWN_LEAST_KG_M2))
         };
         // What is in the fruit, and how much of what is reaped is fruit, tell what the field has to give.
         let rich = Matter::in_spec(gift.good, 1.0).or_else(|| Matter::in_spec("grain", 1.0));
@@ -291,7 +301,7 @@ impl Crop {
     }
     /// \[NEW\] A crop of the Earth preset.
     pub fn given(name: &str) -> Option<Crop> {
-        Crop::of(we_contracts::plants::given().get(name)?)
+        Crop::of(we_contracts::plants::given().get(name)?, harvests_of(1))
     }
     /// \[NEW\] Carbon that a square metre of it gives over its seed, g.
     pub fn net_c(&self) -> f64 {
@@ -303,11 +313,11 @@ impl Crop {
     }
 }
 
-/// \[NEW\] The plants of a place that are worth a field and give more than their seed, by name.
-pub fn crops_of(flora: &BTreeMap<String, PlantStand>) -> BTreeMap<String, Crop> {
+/// \[NEW\] The plants of a place that are worth a field after so many harvests and give more than their seed, by name.
+pub fn crops_of(flora: &BTreeMap<String, PlantStand>, harvests: f64) -> BTreeMap<String, Crop> {
     let rows = flora
         .iter()
-        .filter_map(|(n, s)| Some((n, Crop::of(&s.card)?)));
+        .filter_map(|(n, s)| Some((n, Crop::of(&s.card, harvests)?)));
     rows.filter(|(_, c)| c.yield_kg_m2 > c.seed_kg_m2)
         .map(|(n, c)| (n.clone(), c))
         .collect()
@@ -578,6 +588,7 @@ pub const OPS: &[&str] = &[
     "fish",
     "herd",
     "milk",
+    "take_eggs",
     "shear",
     "slaughter",
     "butcher",

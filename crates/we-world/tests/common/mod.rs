@@ -42,6 +42,7 @@ pub fn fingerprint_of<S: EventStore>(e: &Engine<S>) -> Hash128 {
 pub fn full_cfg() -> EngineConfig {
     EngineConfig {
         cosmos_subdiv: 2,
+        tech: Default::default(),
         ..EngineConfig::default()
     }
 }

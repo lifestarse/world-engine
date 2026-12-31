@@ -217,7 +217,7 @@ impl SocietyEngine {
         for i in w.civ.world.lead_order() {
             let id = w.species[i].id;
             let tier = w.civ.tech_tier(id, y);
-            if i == lead || tier != spec.tech || !self.geo(&w, &w.species[i], tier).1.has_sites() {
+            if i == lead || tier != spec.tier() || !self.geo(&w, &w.species[i], tier).1.has_sites() {
                 continue;
             }
             let asked = GenesisSpec {
@@ -238,8 +238,8 @@ impl SocietyEngine {
     /// \[NEW\] The map leaves out the cells whose worst spells kill the species (`geo::ClimateTest`); the caller asks
     /// the same bodies once more about the real year and the very spot, and knows the water ('test'). The first settlement
     /// in draw order that passes for `test.days` days is the home; `MapLore.home_days` has its days. A relative lives in
-    /// a town of the map: the bodies live there too. The harbour of the map is a sea
-    /// cell beside this one: the trades of the water open only where 'test.water' finds water.
+    /// a town of the map that passes the same test, the next one where the drawn one does not, or at home. The harbour of
+    /// the map is a sea cell beside this one: the trades of the water open only where 'test.water' finds water.
     #[allow(clippy::too_many_arguments)]
     fn genesis_home_of(
         &self,
@@ -410,14 +410,34 @@ impl SocietyEngine {
             head: facts,
             ground: &ground,
         })?;
+        // Whoever has a name lives where the bodies live through whole years, not only through the spells of the map.
+        let mut asked: BTreeMap<usize, bool> = BTreeMap::new();
+        let mut lives = |k: usize| {
+            let (Some(t), Some(s)) = (test, near.get(k)) else {
+                return true;
+            };
+            *asked
+                .entry(k)
+                .or_insert_with(|| (t.lived)(profile, s.lat, s.lon).is_some_and(|d| d >= t.days))
+        };
+        let towns: Vec<&Settlement> = (details.people.iter())
+            .map(|p| {
+                let from = p.away?;
+                let k = (0..near.len())
+                    .map(|i| (from + i) % near.len())
+                    .find(|k| lives(*k))?;
+                near.get(k).copied()
+            })
+            .map(|s| s.unwrap_or(home))
+            .collect();
         let name_seed = name_seed(c, b).0;
         let tier = map.tech.index() as u8;
         let people: Vec<KnownPerson> = details
             .people
             .iter()
+            .zip(towns)
             .enumerate()
-            .map(|(i, p)| {
-                let at = p.away.and_then(|k| near.get(k).copied()).unwrap_or(home);
+            .map(|(i, (p, at))| {
                 let id: PersonId = we_core::id::derive_id(st, ("person", i as u32, p.relation));
                 let sex = crate::household::person_sex(seed, p.relation, id);
                 // The household's side of the town wall at home; elsewhere a draw by the townspeople of the settlement.
@@ -427,7 +447,12 @@ impl SocietyEngine {
                     in_town
                 };
                 let occupation = if details.holder == Some(i) {
-                    // The parent who holds the home of a child: the job of the household is his.
+                    // The parent who holds the home: the job of the household is his.
+                    Some(pack_key(&details.occupation)?)
+                } else if p.kin.is_some_and(|k| !k.works) {
+                    None
+                } else if p.kin.is_some() && p.away.is_none() {
+                    // A trade is learned at home.
                     Some(pack_key(&details.occupation)?)
                 } else if crate::household::known_person_works(p.relation) {
                     // The job rows open where the person lives.
@@ -467,6 +492,8 @@ impl SocietyEngine {
                     sex: Some(sex),
                     occupation,
                     in_town: town,
+                    age_years: p.kin.map(|k| k.age_years),
+                    lives_in: p.kin.map(|k| k.lives_in),
                 })
             })
             .collect::<Result<Vec<_>, SocietyError>>()?;
@@ -504,6 +531,7 @@ impl SocietyEngine {
             point,
             in_town,
             holder,
+            land: details.land,
         };
         Ok((map, setup, lore))
     }
@@ -610,6 +638,13 @@ impl PolityQuery for crate::world::PolityWorld {
     fn settlement_people(&self, site: SiteId) -> Result<SitePeople, SocietyFault> {
         at_site(self, site, crate::world::PolityWorld::settlement_people)
     }
+    fn near(
+        &self,
+        site: SiteId,
+        days: f64,
+    ) -> Result<Vec<we_contracts::polity::NearSite>, SocietyFault> {
+        at_site(self, site, |w, i| w.near(i, days))
+    }
     fn events_for(
         &self,
         place: PolityPlace,
@@ -704,7 +739,7 @@ impl Society for SocietyEngine {
         Ok(r.genesis_counts(&world))
     }
 
-    /// \[NEW\] (stubs:S16) From the same tech_tier query as the maps (Fixed: spec.tech, no steps).
+    /// \[NEW\] (stubs:S16) From the same tech_tier query as the maps (Fixed: spec.tier(), no steps).
     /// we-world turns it into the cataclysm tech epochs (p5 2.3).
     fn genesis_tech(
         &self,

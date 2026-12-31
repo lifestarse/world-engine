@@ -9,7 +9,7 @@ use we_acts_material::land::{
     self, DayWeather, HerdNews, Herders, LaCut, LaFelled, LaLaid, LandStore, Matter, Past, Plot,
     Wild,
 };
-use we_contracts::animals::{AnimalCard, GREEN};
+use we_contracts::animals::{AnimalCard, WildStock, GREEN};
 use we_contracts::env::GroundHarm;
 use we_contracts::lump::Sink;
 use we_core::rng::{Domain, Stream};
@@ -42,10 +42,13 @@ struct Year {
 /// \[A\] Coal that can be dug from the surface, kg on a m2 of a country as rich in it as can be: a seam of 1 m crops out on a
 /// thousandth of it.
 const COAL_KG_M2: f64 = 1.3;
-/// \[A\] Beasts so heavy are herded. Each herder began with so many of them, and gives them so many seconds a day.
+/// \[A\] Beasts so heavy are herded. Each herder gives them so many seconds a day.
 const KEPT_KG: std::ops::RangeInclusive<f64> = 12.0..=900.0;
-const FIRST: f64 = 8.0;
 const HERDER_S: f64 = 8.0 * 3600.0;
+/// \[A\] Who casts more young than so many at a time does not lead them, and nobody herds what leads none.
+const LED: f64 = 20.0;
+/// \[A\] Those who were caught in the first years of a herd have mostly been replaced in the wild since: one in so many is missing still.
+const CAUGHT_AGO: f64 = 10.0;
 const HERDS: Domain = Domain("world.herds");
 
 const DAY_S: f64 = 86_400.0;
@@ -195,7 +198,10 @@ impl<S: EventStore> Engine<S> {
                 year_d: year.long_s / DAY_S,
                 plants: self.plants_of(site),
             };
-            let plot = Plot::wild(m2, &past);
+            let mut plot = Plot::wild(m2, &past);
+            we_sim::wild::hunted_before(&mut self.st, site);
+            let fields = self.fields_of_past(site, &mut plot, &past, today);
+            let m2 = plot.area_m2;
             let kg = plot.wood_kg_m2() * m2;
             let stands = Woods {
                 kg,
@@ -216,6 +222,9 @@ impl<S: EventStore> Engine<S> {
                 for part in parts {
                     x.part_of.insert(part, wild.clone());
                 }
+                for (at, field) in fields {
+                    x.plots.entry(at).or_insert(field);
+                }
             });
         }
     }
@@ -227,6 +236,39 @@ impl<S: EventStore> Engine<S> {
         };
         let rich = m.planet.resources_at(m.planet.nearest(s.lat, s.lon));
         rich.map_or(0.0, |r| r[Resource::Coal.index()].max(0.0) * COAL_KG_M2)
+    }
+
+    /// \[NEW\] The kind that the people of a site herd, as it lives wild around it now: the one that is soonest tame and lives most on
+    /// grass and leaves. Who has beasts keeps to their kind.
+    pub(crate) fn herd_kind(&self, site: SiteId) -> Option<(String, WildStock)> {
+        let s = self.st.sites.get(site)?;
+        let wild = s.wild.as_ref()?;
+        let yard = TargetRef::Place(self.st.yard(site));
+        let kept = self.land_store(|x| {
+            let mut bodies = x.herd.values().filter_map(|r| r.body.as_ref());
+            let own = bodies.find(|b| *x.ground_of(&b.stands) == *x.ground_of(&yard));
+            own.map(|b| b.sp.clone())
+        });
+        let kept = kept.flatten();
+        // Who casts thousands of young does not lead them, and they follow nobody.
+        let hard =
+            |c: &AnimalCard| Some(c.tame_sessions()? / c.food[GREEN] * (1.0 + c.litter / LED));
+        let rows = we_sim::wild::game(wild, s.population, false).into_iter();
+        rows.filter(|(name, s)| match &kept {
+            Some(k) => k == name,
+            None => {
+                let leads = s.card.litter <= LED;
+                KEPT_KG.contains(&s.card.kg) && s.card.food[GREEN] >= 0.5 && leads
+            }
+        })
+        .filter_map(|(name, s)| Some((hard(&s.card)?, name, s)))
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(_, name, s)| (name, s))
+    }
+
+    /// The draws of the beasts that a site took out of the wild.
+    pub(crate) fn herd_key(&self, site: SiteId) -> Stream {
+        Stream::root(self.seed).domain(HERDS).sub(site)
     }
 
     /// The country goes into the land store, and with it the herd of the people of the site where some of them live by one:
@@ -244,19 +286,12 @@ impl<S: EventStore> Engine<S> {
             p.core.alive && p.is_at(site) && job.is_some_and(|j| trades::in_herds(&j.occupation))
         });
         let hands = hands.count() as f64;
-        let kind = self.st.sites.get(site).and_then(|s| {
-            let rows = s.wild.as_ref()?.fauna.iter();
-            // The kind that is soonest tame and lives most on grass and leaves.
-            let hard = |c: &AnimalCard| Some(c.tame_sessions()? / c.food[GREEN]);
-            rows.filter(|(_, s)| KEPT_KG.contains(&s.card.kg) && s.card.food[GREEN] >= 0.5)
-                .filter_map(|(name, s)| Some((hard(&s.card)?, name.clone(), s.card)))
-                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-        });
+        let kind = self.herd_kind(site);
         let place = self.st.yard(site);
         let yard = TargetRef::Place(place);
         let mut own = LandStore::default();
         own.plots.insert(wild.clone(), country);
-        if let Some((_, sp, card)) = kind.filter(|_| hands > 0.0) {
+        if let Some((sp, of)) = kind.filter(|_| hands > 0.0) {
             let m2 = self.area_of(site, place);
             let there = self.with_land(|x| x.plots.get(&yard).cloned()).flatten();
             let mut ground = there.unwrap_or_else(|| Plot {
@@ -265,21 +300,17 @@ impl<S: EventStore> Engine<S> {
             });
             ground.ground.wild = Some(Box::new(past.plants));
             own.plots.insert(yard.clone(), ground);
-            let key = Stream::root(self.seed).domain(HERDS).sub(site);
-            let first: Vec<TargetRef> = (0..(hands * FIRST) as u64)
-                .map(|k| ActorId::Creature(land::beast_number(key.sub(k))))
-                .map(TargetRef::Actor)
-                .collect();
             let herders = Herders {
                 range: wild,
                 yard: &yard,
                 road_m: crate::places::FIELD_ROAD_M,
                 sp: &sp,
-                card,
+                of,
                 seconds: hands * HERDER_S,
-                first: &first,
+                key: self.herd_key(site),
             };
-            land::past_herd(&mut own, past, &herders, today);
+            let caught = land::past_herd(&mut own, past, &herders, today);
+            we_sim::wild::taken(&mut self.st, site, &sp, caught as f64 / CAUGHT_AGO);
             let live: Vec<TargetRef> = own.herd.keys().cloned().collect();
             for id in live {
                 if let TargetRef::Actor(ActorId::Creature(id)) = id {
@@ -449,6 +480,22 @@ impl<S: EventStore> Engine<S> {
                 }
             }
         });
+    }
+
+    /// \[NEW\] What was taken out of the open country is missing there, and it lives on to now; the germs of the beasts take their part
+    /// of the herds (`we_sim::wild::live`).
+    pub(crate) fn wild_lives(&mut self, at: Instant) {
+        let caught = self.with_land(|x| x.take_taken()).unwrap_or_default();
+        for ((place, sp), n) in caught {
+            let TargetRef::Place(p) = place else { continue };
+            if let Some((site, _, _)) = self.ground_at(p) {
+                we_sim::wild::taken(&mut self.st, site, &sp, n);
+            }
+        }
+        for (site, n) in we_sim::wild::live(&mut self.st, &self.or, at) {
+            let yard = TargetRef::Place(self.st.yard(site));
+            self.with_land(|x| x.fall_ill(&yard, n as usize));
+        }
     }
 
     /// After their day the world hears who was born in the herds and who died.

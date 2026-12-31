@@ -936,11 +936,15 @@ pub(super) fn apply_posts(
                 }
             }
             Post::Bought(good, n, with_him) => {
-                if let Some(site) = st.people.get(pid).map(|p| p.core.site) {
-                    crate::wares::take(st, site, good.as_str(), *n);
-                }
+                let site = st.people.get(pid).map(|p| p.core.site);
+                let made = site.map_or_else(Vec::new, |s| {
+                    crate::wares::take_made(st, s, good.as_str(), *n)
+                });
                 if trades::ware(good.as_str()).is_some_and(|w| w.at_home) {
-                    crate::home_goods::bring_home(st, pid, good.as_str(), *n, *with_him, at);
+                    let bought = (*n, made);
+                    crate::home_goods::bring_home(st, pid, good.as_str(), bought, *with_him, at);
+                } else {
+                    crate::gear::sign(st, pid, good.as_str(), made);
                 }
             }
             Post::Worked(seconds) => {

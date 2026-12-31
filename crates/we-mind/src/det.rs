@@ -10,7 +10,6 @@ use we_core::rng::{Domain, KeyPart, Stream};
 /// Traits: Big Five factors and own trait parts.
 pub const D_TRAITS: Domain = Domain("mind.traits");
 /// What a pupil is shown and what one finds by trying, in the years of a settlement.
-pub const D_LORE: Domain = Domain("mind.lore");
 /// Tie-break of the utility choice.
 pub const D_CHOOSE: Domain = Domain("mind.choose");
 /// The week offset of a settlement calendar (one calendar for choice and law, fixes s07 7.1).
@@ -30,7 +29,7 @@ pub const D_QUARREL: Domain = Domain("mind.quarrel");
 
 /// All RNG domains of this crate.
 pub const DOMAINS: &[Domain] = &[
-    D_TRAITS, D_LORE, D_CHOOSE, D_WEEK, D_SHIFT, D_JOB, D_LITERACY, D_PLAN, D_PRICE, D_QUARREL,
+    D_TRAITS, D_CHOOSE, D_WEEK, D_SHIFT, D_JOB, D_LITERACY, D_PLAN, D_PRICE, D_QUARREL,
 ];
 
 /// Keyed 64-bit draw.
@@ -60,16 +59,16 @@ mod tests {
     fn deterministic_and_separated() {
         let s = WorldSeed(7);
         assert_eq!(
-            det_u64(s, D_LORE, (1u64, "x")),
-            det_u64(s, D_LORE, (1u64, "x"))
-        );
-        assert_ne!(
-            det_u64(s, D_LORE, (1u64, "x")),
+            det_u64(s, D_TRAITS, (1u64, "x")),
             det_u64(s, D_TRAITS, (1u64, "x"))
         );
         assert_ne!(
-            det_u64(s, D_LORE, 1u64),
-            det_u64(WorldSeed(8), D_LORE, 1u64)
+            det_u64(s, D_CHOOSE, (1u64, "x")),
+            det_u64(s, D_TRAITS, (1u64, "x"))
+        );
+        assert_ne!(
+            det_u64(s, D_TRAITS, 1u64),
+            det_u64(WorldSeed(8), D_TRAITS, 1u64)
         );
         for i in 0..200u64 {
             let u = det_unit(s, D_PLAN, i);

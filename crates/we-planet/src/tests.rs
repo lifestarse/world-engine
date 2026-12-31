@@ -128,7 +128,7 @@ fn earth_preset_reference_vector() {
     assert!(i.plate_tectonics && i.dynamo);
     close!(i.magnetic_field_ut, 31.487882745869666);
     assert_eq!(i.volcanism, Volcanism::Moderate);
-    close!(i.volcanism_index, 1.0260366160816632);
+    close!(i.volcanism_index, 1.0260366160816634);
     for (k, v) in [
         (Oxide::SiO2, 0.5941),
         (Oxide::Al2O3, 0.1584),
@@ -142,21 +142,21 @@ fn earth_preset_reference_vector() {
         assert_eq!(i.crust.get(k), v, "{k:?}");
     }
     let a = &f.atmosphere;
-    close!(a.atmosphere_retention, 0.9881265764648476);
-    close!(a.partial(Gas::N2), 0.7665025113511782);
+    close!(a.atmosphere_retention, 0.9868165737031291);
+    close!(a.partial(Gas::N2), 0.7654863253375133);
     close!(a.partial(Gas::O2), 0.2095);
-    close!(a.partial(Gas::Ar), 0.009281231690865076);
-    close!(a.partial(Gas::CO2), 0.00028626708021970337, 1e-7);
-    close!(a.partial(Gas::H2O), 0.015967963920569577, 1e-7);
+    close!(a.partial(Gas::Ar), 0.009268927154749187);
+    close!(a.partial(Gas::CO2), 0.00028781379990458977, 1e-7);
+    close!(a.partial(Gas::H2O), 0.01595326314289559, 1e-7);
     close!(a.partial(Gas::CH4), 1.7e-6);
-    close!(a.pressure_bar, 1.0015396740428326, 1e-8);
+    close!(a.pressure_bar, 1.0004980294350627, 1e-8);
     close!(a.albedo, 0.3);
-    close!(a.optical_depth, 0.8149402191275342, 1e-7);
+    close!(a.optical_depth, 0.8153319619538839, 1e-7);
     close!(a.t_equilibrium_k, 254.84185886704432);
-    close!(a.t_surface_k, 287.11671442724764, 1e-8);
-    close!(a.t_boil_k, 372.81932705475896, 1e-8);
+    close!(a.t_surface_k, 287.1011895965785, 1e-8);
+    close!(a.t_boil_k, 372.78975493983137, 1e-8);
     assert_eq!(a.water_state, WaterState::Liquid);
-    close!(a.surface_water_km3, 1373172091.2926576);
+    close!(a.surface_water_km3, 1373129007.878462);
     assert!(a.life && a.photosynthesis && a.land_plants);
 }
 
@@ -172,19 +172,19 @@ fn venus_like_reference_vector() {
     let i = &f.interior;
     close!(i.heat_flow_w_m2, 0.08339301793897454);
     assert!(!i.dynamo);
-    assert_eq!(i.volcanism, Volcanism::Moderate);
-    close!(i.volcanism_index, 0.606639371591528);
+    assert_eq!(i.volcanism, Volcanism::Low);
+    close!(i.volcanism_index, 0.3839288498562469);
     let a = &f.atmosphere;
     close!(a.atmosphere_retention, 0.8743648161861642);
-    close!(a.partial(Gas::CO2), 117.58465439300943, 1e-7);
+    close!(a.partial(Gas::CO2), 97.93303773007852, 1e-7);
     close!(a.partial(Gas::N2), 0.5504277216176099);
     close!(a.partial(Gas::Ar), 0.006664879942014256);
     close!(a.partial(Gas::H2O), 0.0003939595062397984, 1e-6);
-    close!(a.pressure_bar, 118.14214095407529, 1e-8);
-    close!(a.albedo, 0.7);
-    close!(a.optical_depth, 159.94690822320064, 1e-8);
-    close!(a.t_surface_k, 804.1842152457684, 1e-7);
-    close!(a.t_boil_k, 585.877445353959, 1e-8);
+    close!(a.pressure_bar, 98.49052429114438, 1e-8);
+    close!(a.albedo, 0.6999973602057428);
+    close!(a.optical_depth, 130.68324665606812, 1e-8);
+    close!(a.t_surface_k, 764.9240634124726, 1e-7);
+    close!(a.t_boil_k, 573.3808279717706, 1e-8);
     assert_eq!(a.water_state, WaterState::Steam);
     assert_eq!(a.surface_water_km3, 0.0);
     assert!(!a.life);
@@ -199,12 +199,12 @@ fn mars_like_reference_vector() {
     close!(b.escape_kms, 4.901210489667437);
     close!(b.flux_earth, 0.43243052355527634);
     let a = &f.atmosphere;
-    close!(a.atmosphere_retention, 1.2351154694664967e-8, 1e-6);
-    close!(a.pressure_bar, 0.042764350085437844, 1e-7);
-    close!(a.partial(Gas::CO2), 0.04276434892607725, 1e-7);
-    close!(a.albedo, 0.1507840130848997, 1e-8);
-    close!(a.t_surface_k, 239.7145555075258, 1e-8);
-    close!(a.t_boil_k, 300.5622240187619, 1e-8);
+    close!(a.atmosphere_retention, 5.536416447993821e-5, 1e-6);
+    close!(a.pressure_bar, 0.005248684954201476, 1e-7);
+    close!(a.partial(Gas::CO2), 0.005243488109673859, 1e-7);
+    close!(a.albedo, 0.21421015526481438, 1e-8);
+    close!(a.t_surface_k, 208.4077971521765, 1e-8);
+    close!(a.t_boil_k, 273.16, 1e-8);
     assert_eq!(a.water_state, WaterState::None);
 }
 
@@ -287,7 +287,10 @@ fn other_worlds_validate() {
         },
     )
     .unwrap();
-    assert!(m.atmosphere.pressure_bar < 0.2);
+    assert!(
+        (0.002..0.02).contains(&m.atmosphere.pressure_bar),
+        "Mars has 0.006 bar"
+    );
     assert!(m.atmosphere.t_surface_k < 250.0);
     assert!(m.body.gravity_g < 0.5);
     assert_eq!(m.validate(), vec![]);
@@ -560,8 +563,8 @@ fn partitions_rivers_and_resources() {
             if c.sea[CellId(i)] {
                 assert_eq!(c.res[Resource::FreshWater.index()][CellId(i)], 0.0);
             }
-            for k in 0..9 {
-                assert!((0.0..=1.0).contains(&c.res[k][CellId(i)]));
+            for k in Resource::ALL {
+                assert!((0.0..=1.0).contains(&c.res[k.index()][CellId(i)]));
             }
         }
     }
@@ -573,8 +576,9 @@ fn partitions_rivers_and_resources() {
             .cloned()
             .fold(0.0, f64::max)
     };
-    assert!(max(Resource::Coal) > 0.0);
-    assert!(max(Resource::Copper) > 0.0);
+    for r in Resource::ALL {
+        assert!(max(r) > 0.0, "the Earth has {r:?}");
+    }
     let dead = generate(
         1,
         0,
@@ -595,6 +599,7 @@ fn partitions_rivers_and_resources() {
             .fold(0.0, f64::max)
     };
     assert_eq!(maxd(Resource::Coal), 0.0);
+    assert_eq!(maxd(Resource::Peat), 0.0);
     assert_eq!(maxd(Resource::FertileSoil), 0.0);
     assert_eq!(dead.validate(), vec![]);
 }

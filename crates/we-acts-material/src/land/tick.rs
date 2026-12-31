@@ -148,6 +148,83 @@ pub fn grow_plot(p: &mut Plot, w: &DayWeather) {
     p.gdd += (w.t_c - crop.base_c).max(0.0);
     p.ripe |= p.gdd >= crop.gdd;
     p.watered = false;
+    // Nobody reaped it: it fell and rotted, and the field lies open to what grows by itself.
+    if p.ripe && p.ground.crop.leaf.c < GONE_C {
+        p.clear_crop();
+    }
+}
+
+/// \[A\] Less than this is left of a crop that nobody reaped, g of carbon on a m2: no crop.
+const GONE_C: f64 = 1.0;
+/// \[A\] Trees with less wood than this fall under the hoe, kg/m2; those that must be felled are so high, m.
+const BRUSH_KG_M2: f64 = 0.1;
+const FELLED_M: f64 = 15.0;
+
+/// \[NEW\] Hands fell the trees of a plot for as long as they last: the way to every field, and to one that was left and grew
+/// over. What falls lies there and is burnt when it is dry and all trees are down: its ash feeds the first crops. Gives the seconds left.
+fn clear_trees(p: &mut Plot, seconds: f64) -> f64 {
+    let kg_m2 = p.trunks_kg_m2();
+    if kg_m2 > BRUSH_KG_M2 {
+        let (dm, kg) = a_tree(FELLED_M);
+        let cut_cm2 = std::f64::consts::PI * (dm * 50.0) * (dm * 50.0);
+        let chops = data()
+            .forage
+            .trees
+            .cm2_h
+            .get("chop")
+            .copied()
+            .unwrap_or(1.0);
+        let s_m2 = 3600.0 * cut_cm2 / chops / kg * kg_m2;
+        let area = p.area_m2.max(1.0);
+        let m2 = (seconds / s_m2).min(area);
+        p.ground.fell_trees(m2 / area);
+        return seconds - m2 * s_m2;
+    }
+    if p.ground.dead_wood.c > 0.0 && p.tilled <= 0.0 && p.ground.catches() {
+        p.ground.burn(false, 1.0);
+    }
+    seconds
+}
+
+/// \[A\] So many years ago the field that people work today was taken out of the country.
+const FIELD_YEARS: i64 = 12;
+
+/// \[NEW\] The field of so many hands as it came to be: a part of the open country, cleared by them, sown with seed gathered in the wild
+/// and worked year after year up to the day before `today` by the laws of a day (`grow_plot`, `work_plot`). `sows`: whether
+/// the crop is sown on that day of a year of the past. Gives the field, and what it gave over its seed in a year of the last half, kg.
+pub fn past_field(
+    country: &Plot,
+    area: f64,
+    seconds: f64,
+    (id, crop): (&str, &data::Crop),
+    past: &Past<'_>,
+    sows: &dyn Fn(i64) -> bool,
+    today: i64,
+) -> (Plot, f64) {
+    let mut gave = 0.0;
+    let mut p = Plot {
+        area_m2: area,
+        ground: country.ground.clone(),
+        ..Plot::default()
+    };
+    let days = past.year.len().max(1) as i64;
+    for day in today - FIELD_YEARS * days..today {
+        let of_year = (day - past.from).rem_euclid(days);
+        let Some(w) = past.year.get(of_year as usize) else {
+            continue;
+        };
+        grow_plot(&mut p, w);
+        let sow = p.crop.is_none() && sows(past.from + of_year);
+        // Whose seed is lost gathers it anew.
+        if sow && p.seed_kg.get(id).is_none_or(|kg| *kg <= 0.0) {
+            p.seed_kg.insert(id.to_string(), crop.seed_kg_m2 * area);
+        }
+        let (kg, _) = work_plot(&mut p, seconds, sow.then_some((id, crop)), day);
+        if 2 * (today - day) <= FIELD_YEARS * days {
+            gave += 2.0 * kg / FIELD_YEARS as f64;
+        }
+    }
+    (p, gave)
 }
 
 /// \[NEW\] The seconds the hands of a plot worked on it, spent on what it needs: reaping and threshing with sickle and
@@ -191,8 +268,12 @@ pub fn work_plot(
         return (grain, left);
     }
     let Some((id, crop)) = sow else {
-        return (grain, left);
+        return (grain, clear_trees(p, left));
     };
+    left = clear_trees(p, left);
+    if left <= 0.0 {
+        return (grain, left);
+    }
     let has = p.seed_kg.get(id).copied().unwrap_or(0.0);
     if has <= 0.0 {
         return (grain, left);
@@ -343,7 +424,6 @@ pub fn daily(
         .plots
         .keys()
         .chain(store.traps.values().map(|t| &t.place))
-        .chain(store.taken.keys().map(|(p, _)| p))
         .collect();
     let wx: BTreeMap<EntityId, DayWeather> = places
         .into_iter()
@@ -392,7 +472,7 @@ pub fn daily(
             .filter_map(|(sp, of)| {
                 let per_km2 = store.density_now(&place, sp, of.per_km2);
                 store
-                    .some_left(&place, sp, of.per_km2)
+                    .some_left(&place, sp, of)
                     .then(|| (sp.clone(), WildStock { per_km2, ..*of }))
             })
             .collect();
@@ -410,11 +490,6 @@ pub fn daily(
     }
     decay(store, now_h);
     store.forage.retain(|_, (d, _)| *d >= day);
-    for (p, w) in &wx {
-        for (sp, of) in &w.density {
-            store.grow_back(p, sp, of);
-        }
-    }
     settle_strikes(store, day);
     Ok(())
 }
@@ -544,7 +619,7 @@ pub struct LaOption {
 fn base_weight(cls: &str) -> i32 {
     match cls {
         "reap" => 6,
-        "milk" | "check_trap" | "butcher" => 5,
+        "milk" | "take_eggs" | "check_trap" | "butcher" => 5,
         "thresh" | "feed_beast" | "treat_beast" | "sow" => 4,
         "plant" | "plow" | "weed" | "water" | "harness" | "herd" | "fish" | "gather" | "hunt" => 3,
         "set_trap" | "fell" | "tame" | "shear" | "lead" => 2,
@@ -578,7 +653,7 @@ pub fn offer(f: &LaFacts, store: &LandStore) -> Vec<LaOption> {
             w += 10;
         }
         if f.actor.hungry
-            && ["gather", "fish", "hunt", "milk", "check_trap"].contains(&cls.as_str())
+            && ["gather", "fish", "hunt", "milk", "take_eggs", "check_trap"].contains(&cls.as_str())
         {
             w += 3;
         }

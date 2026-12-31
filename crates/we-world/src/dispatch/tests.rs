@@ -698,6 +698,12 @@ pub(crate) fn wheat_country(e: &mut Engine<we_core::record::MemStore>, who: Pers
         fauna: BTreeMap::new(),
         flora: [("wheat".to_string(), stand)].into_iter().collect(),
         land_km2: 0.0,
+        now: BTreeMap::new(),
+        picked: 0.0,
+        harvests: land::data::harvests_of(1),
+        lived: None,
+        sick: BTreeMap::new(),
+        herd_sick: BTreeMap::new(),
     });
 }
 

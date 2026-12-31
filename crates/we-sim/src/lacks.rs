@@ -7,7 +7,7 @@ use crate::state::{ControlKind, SiteState, WorldState};
 use crate::wares::{fire_burns, held_g, level_g};
 use crate::work::{econ_of_trade, mate_of, take_post, unfit, Post};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 use we_contracts::effect::Party;
 use we_contracts::genesis::TechTier;
@@ -21,6 +21,7 @@ use we_mind::agency::schedule::{
 };
 use we_mind::person::trades::{self, Work};
 use we_mind::person::work::{clock_shift, pick_occupation, Job, Shift};
+use we_society::civ::crafts;
 use we_society::geo::Ground;
 use we_society::household::{open_reasons, HouseholdPack, JobSite, JobSpec};
 use we_society::tech::tier_of;
@@ -44,6 +45,8 @@ const A_LITTLE: f64 = 1.1;
 const LOOK_S: f64 = 1800.0;
 /// \[A\] The part of the busiest days that is forgotten in a day: a sixth in half a year.
 const FORGOT: f64 = 0.001;
+/// \[A\] Nobody goes out for food for longer than so many times the usual hours: then he looks for other work.
+const LONG_HUNT: f64 = 4.0;
 /// Wares lie at most so deep in one another.
 const DEEP: u8 = 6;
 
@@ -146,7 +149,7 @@ pub fn meal_time(st: &WorldState, or: &WorldOracles, pid: PersonId, at: Instant)
 }
 
 /// Every work a trade does, and what one person uses up of its ware in a day, kg, with what goes into other wares.
-fn uses() -> &'static BTreeMap<SpecKey, (Work, f64)> {
+pub(crate) fn uses() -> &'static BTreeMap<SpecKey, (Work, f64)> {
     static USES: OnceLock<BTreeMap<SpecKey, (Work, f64)>> = OnceLock::new();
     fn ask(out: &mut BTreeMap<SpecKey, (Work, f64)>, spec: &SpecKey, kg: f64, left: u8) {
         let Some(row) = out.get_mut(spec).filter(|_| left > 0) else {
@@ -170,12 +173,66 @@ fn uses() -> &'static BTreeMap<SpecKey, (Work, f64)> {
     })
 }
 
-/// The works that somebody can do in a settlement: its tier knows them, its ground bears them.
-fn open_works(s: &SiteState) -> Vec<&'static JobSpec> {
+/// Whether a trade that lives by a craft can be done in a settlement: its people hold the craft, or one of `ids` has it in
+/// his hands. None = the trade lives by no craft, or nobody can say.
+fn mastered(
+    st: &WorldState,
+    s: &SiteState,
+    ids: &[PersonId],
+    trade: &str,
+    at: Instant,
+) -> Option<bool> {
+    let nodes = crafts::of_trade(trade);
+    let held = s.crafts.as_ref().filter(|_| nodes != 0)?;
+    let whole_h = crafts::trade_h(trade);
+    let knows = |pid: &PersonId| {
+        let p = st.people.get(*pid);
+        p.is_some_and(|p| p.mind.knows_trade(trade, whole_h, at.minute().0))
+    };
+    Some(held.crafts.0 & nodes != 0 || ids.iter().any(knows))
+}
+
+/// \[NEW\] Of every ware that some trade makes, whether the people of a settlement hold the craft of one of these trades.
+pub(crate) fn can_make(st: &WorldState, site: SiteId, at: Instant) -> BTreeMap<SpecKey, bool> {
+    let mut out: BTreeMap<SpecKey, bool> = BTreeMap::new();
+    let Some(s) = st.sites.get(site) else {
+        return out;
+    };
+    let ids = st.residents(site);
+    let mut done = BTreeSet::new();
+    for j in &HouseholdPack::builtin().jobs {
+        let works = trades::works(&j.occupation);
+        if works.is_empty() || !done.insert(&j.occupation) {
+            continue;
+        }
+        let can = mastered(st, s, &ids, &j.occupation, at).unwrap_or(true);
+        for w in works {
+            *out.entry(w.makes.clone()).or_default() |= can;
+        }
+    }
+    out
+}
+
+/// The works that somebody can do in a settlement: somebody knows how, its ground bears them. Of a trade that lives by no
+/// craft its tier says whether it is known.
+fn open_works(
+    st: &WorldState,
+    s: &SiteState,
+    ids: &[PersonId],
+    at: Instant,
+) -> Vec<&'static JobSpec> {
     let reasons = open_reasons(&s.reasons, s.ground.contains(&Ground::Water));
-    let rows = |in_town| {
+    let own = s.tech.index() as u8;
+    // By hand everything is open that somebody can do, whatever the age is called.
+    let tiers = if s.crafts.is_some() && !by_the_clock(s) {
+        0..=TechTier::EarlyModern.index() as u8
+    } else {
+        own..=own
+    };
+    let mut known: BTreeMap<&str, Option<bool>> = BTreeMap::new();
+    let rows = |tier, in_town| {
         HouseholdPack::builtin().job_rows(&JobSite {
-            tier: s.tech.index() as u8,
+            tier,
             rank: tier_of(s.urban_people()).rank(),
             in_town,
             reasons: &reasons,
@@ -183,13 +240,22 @@ fn open_works(s: &SiteState) -> Vec<&'static JobSpec> {
         })
     };
     let mut out: BTreeMap<&str, &'static JobSpec> = BTreeMap::new();
-    for in_town in [false, true] {
-        if !in_town || s.urban_share > 0.0 {
-            out.extend(
-                rows(in_town)
-                    .into_iter()
-                    .map(|(j, _)| (j.occupation.as_str(), j)),
-            );
+    for tier in tiers {
+        for in_town in [false, true] {
+            if in_town && s.urban_share <= 0.0 {
+                continue;
+            }
+            for (j, _) in rows(tier, in_town) {
+                let trade = j.occupation.as_str();
+                let can = *known
+                    .entry(trade)
+                    .or_insert_with(|| mastered(st, s, ids, trade, at));
+                if tier == own && can.unwrap_or(true) {
+                    out.insert(trade, j);
+                } else if can == Some(true) {
+                    out.entry(trade).or_insert(j);
+                }
+            }
         }
     }
     out.into_values().collect()
@@ -256,10 +322,21 @@ fn asked(
     let food_s = found.map_or(0.0, |(spec, (w, _))| {
         need / makeup::kcal_per_kg(spec.as_str()) * w.seconds / w.kg
     });
+    let base_h = found.map_or(0.0, |(spec, (w, _))| {
+        makeup::kcal_per_kg(spec.as_str()) * w.kg / w.seconds * 3600.0
+    });
     for (trade, part) in share(&out, &feeds) {
+        // Who lives on the wild is out the longer the less is left there, up to `LONG_HUNT` times as long.
+        let wild = trades::works(&trade)
+            .iter()
+            .any(|w| makeup::is_food(w.makes.as_str()) && trades::ware(w.makes.as_str()).is_none());
+        let more = (wild
+            .then(|| crate::wild::kcal_h(st, s.id, &trade))
+            .flatten())
+        .map_or(1.0, |now| (base_h / now.max(1e-9)).min(LONG_HUNT));
         if let Some(a) = out.get_mut(&trade) {
-            a.s += food_s * part;
-            a.serves_s += food_s * part;
+            a.s += food_s * more * part;
+            a.serves_s += food_s * more * part;
         }
     }
     let tier = s.tech.index() as u8;
@@ -268,6 +345,17 @@ fn asked(
             if let Some(a) = out.get_mut(&j.occupation) {
                 a.s += j.asks_s * people as f64;
                 a.serves_s += j.asks_s * people as f64;
+            }
+        }
+    }
+    // The nameless buy what is made here and pay for who serves them: everybody works at least as long as his living takes.
+    if let Some(least) = crate::trade::asks_s(st, s.id, crate::trade::earners(st, ids)) {
+        for (trade, a) in out.iter_mut().filter(|(_, a)| a.hands > 0) {
+            let more = (least * f64::from(a.hands) - a.s).max(0.0);
+            a.s += more;
+            let makes = |w: &trades::Work| trades::ware(w.makes.as_str()).is_some();
+            if !trades::works(trade).iter().any(makes) {
+                a.serves_s += more;
             }
         }
     }
@@ -324,7 +412,7 @@ pub(crate) fn lacking_trade(
         let demand = crate::work::trades_of(st, ids);
         return pick_occupation(st.seed, pid, &demand).map(str::to_string);
     }
-    let open = open_works(s);
+    let open = open_works(st, s, ids, at);
     let all = asked(st, or, s, ids, &open, at);
     let day_s = work_share(1.0 / 3.0) * f64::from(s.day_min()) * 60.0;
     let here = open.iter().filter_map(|j| {
@@ -474,7 +562,7 @@ pub(crate) fn set_day(st: &mut WorldState, or: &WorldOracles, site: SiteId, day:
     }
     let ids = st.residents(site);
     let Some(s) = st.sites.get(site) else { return };
-    let open = open_works(s);
+    let open = open_works(st, s, &ids, at);
     let mut all = asked(st, or, s, &ids, &open, at);
     if let Some((pid, trade)) = turns(st, or, s, &ids, &open, &all) {
         turn(st, or, pid, &trade, &ids, at);
@@ -531,7 +619,7 @@ mod tests {
         let at = st.now;
         let of = |st: &WorldState| {
             let s = st.sites.get(site).unwrap();
-            asked(st, &or, s, &ids, &open_works(s), at)["weaver"]
+            asked(st, &or, s, &ids, &open_works(st, s, &ids, at), at)["weaver"]
         };
         let empty = of(&st);
         assert!(empty.lack_s > 0.0 && empty.s > empty.lack_s / MEND_DAYS);

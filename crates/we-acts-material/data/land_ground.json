@@ -75,10 +75,10 @@
   "wilt_from": 0.7,
   "wilt_days": 30,
   "stores": 1.5,
-  "high_c": 100,
-  "gaps": 0.25,
+  "high_c": 20,
+  "gaps": 0.4,
   "hang": 0.5,
-  "young_more": 10,
+  "young_more": 2,
   "young_c": 1000,
   "wood_breathes_y": 0.012,
   "ripe_sheds_a_day": 0.01
@@ -133,6 +133,7 @@
   "binds_fix": 0.3,
   "drought_a_day": 0.01,
   "drought_wet": 0.45,
-  "wind_seed_c": 3
+  "wind_seed_c": 20
  }
 }
+

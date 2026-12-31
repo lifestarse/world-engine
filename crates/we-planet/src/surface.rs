@@ -1,6 +1,7 @@
 //! Ice, wetlands, resources, biomes, seas and landmasses (s03 3.16-3.19), plus the [NEW]
 //! productivity (8.6) and soil (8.7) columns.
 
+use crate::climate::Climate;
 use crate::dawn::{Dawn, Step, Waters, UNDER_ICE};
 use crate::grid::Grid;
 use crate::ground_water::GroundWater;
@@ -8,7 +9,6 @@ use crate::hydrology::{components, Hydrology};
 use crate::noise::Noise;
 use crate::ores::Matter;
 use crate::records::*;
-use crate::relief::Relief;
 use serde::{Deserialize, Serialize};
 use we_core::math::{self, clamp};
 
@@ -19,26 +19,29 @@ const SEA_ICE_STAYS_K: f64 = 266.15;
 #[allow(clippy::too_many_arguments)]
 pub fn ice_and_wetlands(
     g: &Grid,
+    body: &Body,
     water: WaterState,
     land_plants: bool,
     sea: &[bool],
-    tm: &[f64],
-    months: &[[f64; 12]],
-    precip_share: &[[f64; 12]],
-    precip: &[f64],
-    pet: &[f64],
+    clim: &Climate,
     hyd: &Hydrology,
 ) -> (Vec<bool>, Vec<bool>) {
     let n = g.n;
+    let (tm, precip, pet) = (&clim.tm, &clim.precip, &clim.pet);
     let mut ice = vec![false; n];
     let mut wetland = vec![false; n];
     if water.is_condensed() {
-        let months_c: Vec<[f64; 12]> = months.iter().map(|a| a.map(|t| t - 273.15)).collect();
+        let months_c: Vec<[f64; 12]> = clim.months.iter().map(|a| a.map(|t| t - 273.15)).collect();
+        let warmest_c: Vec<f64> = (0..n).map(|i| clim.warmest(i) - 273.15).collect();
         let year = crate::ice::Year {
             months_c: &months_c,
-            share: precip_share,
+            warmest_c: &warmest_c,
+            share: &clim.precip_share,
             precip_mm: precip,
             sea,
+            radius_km: body.radius_km,
+            gravity_ms2: body.gravity_ms2,
+            lapse_k_per_km: clim.lapse_k_per_km,
         };
         ice = crate::ice::land_ice(g, &year, crate::ice::Colder::default());
         for i in (0..n).filter(|&i| sea[i]) {

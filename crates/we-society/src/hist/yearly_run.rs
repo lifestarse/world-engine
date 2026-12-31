@@ -94,6 +94,12 @@ impl Hist {
         plague::land(people, fed, self.input.pace, clean)
     }
 
+    /// \[NEW\] Without what is built again from the input: as it reads back from a record.
+    pub(crate) fn bare(mut self) -> Hist {
+        self.geom = None;
+        self
+    }
+
     pub(super) fn geom(&mut self) -> &Geom {
         if self.geom.is_none() {
             self.geom = Some(build_geom(&self.input));

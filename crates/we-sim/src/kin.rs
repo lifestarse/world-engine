@@ -153,6 +153,25 @@ pub fn pair_bases(
     out
 }
 
+/// \[NEW\] The living children of somebody, who may be dead, the eldest first: by recorded parents, or as a son or daughter in
+/// the household he heads.
+pub fn children_of(st: &WorldState, of: PersonId) -> Vec<PersonId> {
+    let mut out: Vec<_> = st
+        .people
+        .iter()
+        .filter(|(id, o)| {
+            let c = &o.core;
+            let word = matches!(c.relation, Some(Relation::Son | Relation::Daughter));
+            c.alive
+                && *id != of
+                && (c.mother == Some(of) || c.father == Some(of) || (c.head == Some(of) && word))
+        })
+        .map(|(id, o)| (o.core.born, id))
+        .collect();
+    out.sort_unstable();
+    out.into_iter().map(|(_, id)| id).collect()
+}
+
 /// \[NEW\] The next of kin of `of`, who may be dead, among the living, never `besides`: the partner, the eldest child (by
 /// recorded parents, or a son or daughter in the household `of` heads; ties by id), the mother, the father, the
 /// head whose son or daughter `of` is, and the eldest of the other kin who live with him. The one order of heirs.
@@ -165,6 +184,9 @@ pub fn next_of_kin(st: &WorldState, of: PersonId, besides: Option<PersonId>) -> 
     if let Some(x) = crate::vital::spouse_of(st, of).filter(ok) {
         return Some(x);
     }
+    if let Some(x) = children_of(st, of).into_iter().find(ok) {
+        return Some(x);
+    }
     let eldest = |of_them: &dyn Fn(PersonId, &Person) -> bool| {
         st.people
             .iter()
@@ -172,21 +194,14 @@ pub fn next_of_kin(st: &WorldState, of: PersonId, besides: Option<PersonId>) -> 
             .min_by_key(|(id, o)| (o.core.born, *id))
             .map(|(id, _)| id)
     };
-    eldest(&|_, o| {
-        o.core.mother == Some(of)
-            || o.core.father == Some(of)
-            || (o.core.head == Some(of) && child(o.core.relation))
-    })
-    .or_else(|| {
-        [
-            p.core.mother,
-            p.core.father,
-            p.core.head.filter(|_| child(p.core.relation)),
-        ]
-        .into_iter()
-        .flatten()
-        .find(ok)
-    })
+    [
+        p.core.mother,
+        p.core.father,
+        p.core.head.filter(|_| child(p.core.relation)),
+    ]
+    .into_iter()
+    .flatten()
+    .find(ok)
     .or_else(|| eldest(&|id, _| crate::household::same_household(st, id, of)))
 }
 

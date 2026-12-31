@@ -75,9 +75,14 @@ pub struct Stock {
     pub m: i64,
 }
 
+/// Years in which a man loses half of what he does not use.
+pub fn half_years() -> f64 {
+    TABLE.half_years
+}
+
 /// Years in which this mind loses half of what it does not use.
 fn half_y(n: &Nature) -> f64 {
-    TABLE.half_years * n.card.keeps()
+    half_years() * n.card.keeps()
 }
 
 impl Stock {
@@ -129,7 +134,7 @@ pub(crate) fn hours_for(i: usize, level: u8, n: &Nature, now: i64) -> f64 {
 /// kind that can say what it does than in one that can only show it. Who knows no more teaches nothing.
 pub fn taught(hours: f64, teacher: u8, pupil: u8, n: &Nature) -> f64 {
     let above = f64::from(teacher.saturating_sub(pupil)) / 100.0;
-    hours * TEACHER_WORTH * above * (0.5 + 0.5 * n.card.words)
+    hours * TEACHER_WORTH * above * super::lore::gets_across(n.card.words)
 }
 
 /// How well one knows letters after so many hours of lessons: 0 nothing, 1 spells, 2 reads, 3 writes.

@@ -1562,6 +1562,75 @@
     "sev": 2
    }
   },
+  "take_eggs": {
+   "actor": "human",
+   "patient": [
+    "creature"
+   ],
+   "need": {
+    "alive": true,
+    "tame": true,
+    "laying": true
+   },
+   "tools": [
+    {
+     "tag": "hands",
+     "rate": 0,
+     "met": 2.5
+    }
+   ],
+   "body": {
+    "hands": 1,
+    "grip": 0.25,
+    "lux": 5
+   },
+   "place": {
+    "medium": [
+     "land"
+    ]
+   },
+   "unit": "job",
+   "job_min": 2,
+   "skill": "attention",
+   "difficulty": "easy",
+   "op": "take_eggs",
+   "plan": [
+    [
+     "search",
+     [
+      "patient"
+     ],
+     "before"
+    ],
+    [
+     "harvest",
+     [
+      "patient"
+     ],
+     "during"
+    ],
+    [
+     "place",
+     [
+      "patient",
+      "destination"
+     ],
+     "after"
+    ]
+   ],
+   "traces": [],
+   "sign": {
+    "sound": 0
+   },
+   "society": {
+    "owner_other": "stole"
+   },
+   "harm": {
+    "key": "bite",
+    "part": "hand",
+    "sev": 1
+   }
+  },
   "shear": {
    "actor": "human",
    "patient": [

@@ -791,7 +791,7 @@ pub(crate) fn mean_slice(
 /// `clo = ((37 - air) / (basal max(met, 1.3)) - R_tissue - 1 / h(wind, p_rel)) / 0.155` less its fur, within
 /// `0..=CLO_MAX`; heat, tissue and fur are those of this body (`Shell`). It is never more than the body can wear without sweating in that model.
 /// This is the body model's thermoneutral clothing, deliberately not ISO 7730 comfort clothing
-/// (DECISIONS.md 21: in ISO 7730 clothing the s06 body sweats 1.3-5.9 l a day at rest).
+/// (DECISIONS.md 21: in ISO 7730 clothing the body sweats 0.2-0.4 l a day at rest).
 /// `p_rel` is the air pressure of the place over the reference pressure of that heat balance (`p_rel_of`): a
 /// thin air carries less heat away.
 pub fn dress_clo(

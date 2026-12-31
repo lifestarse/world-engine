@@ -1153,6 +1153,8 @@ fn a_scene_item_is_built_from_a_world_item() {
         hidden: false,
         burnt_s: 0.0,
         lit_since: None,
+        lump: None,
+        made: None,
     };
     let x = crate::scene::SceneItem::from_item(&sword, None, start());
     assert_eq!(

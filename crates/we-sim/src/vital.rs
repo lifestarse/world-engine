@@ -6,7 +6,7 @@ use crate::det::{stream, D_VITAL};
 use crate::estate::{feel, teach};
 use crate::events::SimEvent;
 use crate::household::{same_dwelling, same_household, shares_purse};
-use crate::kin::{kin_kind, pair_bases};
+use crate::kin::{children_of, kin_kind, pair_bases};
 use crate::law::in_custody;
 use crate::life::{birth_rate, kin_age, kind_or_human, work_age_y, Family, KinAge, PersonKind};
 use crate::oracles::WorldOracles;
@@ -29,6 +29,7 @@ use we_mind::mind::mood::Emotion;
 use we_mind::person::ties::TieAxis;
 use we_mind::Econ;
 use we_perception::knowledge::Value;
+use we_society::village::{NEVER_WED, READY_F_Y, READY_M_Y, SEEK_PER_YEAR, SEEK_TO_Y, WED_GAP_Y};
 
 /// Fertile age range of a woman \[NEW\] \[unverified\], human years: read through `life::PersonKind`.
 pub const FERTILE_FROM_Y: f64 = 16.0;
@@ -45,16 +46,6 @@ const BIRTH_BLOOD_SHARE: f64 = 0.12;
 const FIRST_MILK_DAYS: f64 = 1.0 / 3.0;
 /// Days between two looks for a partner.
 const SEEK_DAYS: i64 = 30;
-/// A ready single woman finds a partner at this rate per year, if there is one \[unverified\].
-const SEEK_PER_YEAR: f64 = 1.0;
-/// Share that never marries by itself, first age and width of the range of readiness, the widest gap of the ages of a
-/// couple and the age after which a woman looks no more, human years \[unverified\].
-const NEVER_WED: f64 = 0.1;
-const READY_F_Y: (f64, f64) = (17.0, 10.0);
-const READY_M_Y: (f64, f64) = (20.0, 12.0);
-const WED_GAP_Y: f64 = 15.0;
-const SEEK_TO_Y: f64 = 60.0;
-
 /// Whole standard years lived at `at` (0 before birth).
 pub fn whole_years(born: Instant, at: Instant) -> i64 {
     at.since(born).as_minutes_floor().max(0) / MINUTES_PER_YEAR
@@ -159,11 +150,8 @@ fn line_of(st: &WorldState, mut pid: PersonId, by_father: bool) -> we_names::Nam
 fn house_of(st: &WorldState, mut pid: PersonId) -> we_names::NameKey {
     let head_of = |p: PersonId| {
         let c = &st.people.get(p)?.core;
-        c.head.filter(|h| {
-            *h != p
-                && st.people.contains(*h)
-                && c.relation.is_some_and(crate::household::shares_purse)
-        })
+        c.head
+            .filter(|h| *h != p && st.people.contains(*h) && crate::household::of_the_house(c))
     };
     let parent_of = |p: PersonId| {
         let c = &st.people.get(p)?.core;
@@ -1238,7 +1226,11 @@ fn come_of_age(
     let start = at.saturating_add(-len);
     let work = work_age_y(tech);
     for pid in ids.iter().copied() {
-        let Some(p) = st.people.get(pid).filter(|p| p.econ.job.is_none()) else {
+        let Some(p) = st
+            .people
+            .get(pid)
+            .filter(|p| p.econ.job.as_ref().is_none_or(|j| !j.employed()))
+        else {
             continue;
         };
         // Nobody of an age far from it needs a look at his species.
@@ -1272,7 +1264,14 @@ fn come_of_age(
                 let (econ, gap) = drawn_econ(st, or, pid, Some(t.as_str()), mate, at);
                 out.extend(gap);
                 if let (Some(e), Some(p)) = (econ, st.people.get_mut(pid)) {
+                    // What the hirer of a dead parent still owes him comes along when he works for the same one.
+                    let old = p.econ.job.take();
                     p.econ.job = e.job;
+                    if let (Some(old), Some(new)) = (old, p.econ.job.as_mut()) {
+                        if old.hirer == new.hirer {
+                            new.owed_s += old.owed_s;
+                        }
+                    }
                     p.econ.income = e.income;
                     p.core.occupation = trade.clone();
                 }
@@ -1630,6 +1629,24 @@ pub fn wed(
     }
     let (host, guest, new_house) = movable(st, a, b).ok_or("house")?;
     let mut out = Vec::new();
+    // Who leaves the house of his parents takes his part of what it holds.
+    for who in [Some(guest), Some(host).filter(|_| new_house)]
+        .into_iter()
+        .flatten()
+    {
+        let c = st.people.get(who).map(|p| (p.core.relation, p.core.head));
+        if let Some((Some(Relation::Son | Relation::Daughter), Some(parent))) = c {
+            let waiting = children_of(st, parent)
+                .into_iter()
+                .filter(|c| {
+                    st.people
+                        .get(*c)
+                        .is_some_and(|p| p.core.head == Some(parent))
+                })
+                .count();
+            crate::holdings::portion(st, parent, who, waiting);
+        }
+    }
     let mut movers = if new_house {
         Vec::new()
     } else {

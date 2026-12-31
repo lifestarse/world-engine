@@ -336,6 +336,34 @@ impl<S: EventStore> Engine<S> {
         water?.temp_c
     }
 
+    /// \[NEW\] Does a well or a spring of a site give water at `at`: what sank into the ground there in the last year feeds it, and
+    /// a drought dries it. Other water does, and so does one of which nothing is known.
+    pub(crate) fn source_runs(&self, site: SiteId, source: &str, at: Instant) -> bool {
+        let runs = || {
+            let (lat, lon) = self.st.sites.get(site).map(|x| (x.lat, x.lon))?;
+            let (model, wx) = (self.or.model.as_ref()?, self.or.weather.as_ref()?);
+            let cell = model.planet.cell(model.planet.nearest(lat, lon)).ok()?;
+            let under = model.planet.ground_water(cell.index)?;
+            let year_days = model.planet.body.year_days;
+            let months = wx.month_climate(lat, lon, at)?.months_per_year;
+            if !(months >= 1.0 && cell.precip_mm > 0.0) {
+                return None;
+            }
+            let days = year_days / months;
+            let mut flow = 1.0;
+            for back in (0..months.min(24.0) as i64).rev() {
+                let then = at - Span::std_days((back as f64 * days) as i64);
+                let rain_mm_y = wx.month_climate(lat, lon, then)?.precip_mm / days * 365.25;
+                flow = under.after(flow, days, rain_mm_y / cell.precip_mm);
+            }
+            Some(match source {
+                "well" => under.well_has_water(flow, under.in_the_dry(&cell.precip_share)),
+                _ => we_planet::ground_water::GroundWater::spring_runs(flow),
+            })
+        };
+        !matches!(source, "well" | "spring") || runs().unwrap_or(true)
+    }
+
     /// The water of a water place for the weather hour of `at` (w3 3.16), cached per hour.
     fn water_of(
         &mut self,

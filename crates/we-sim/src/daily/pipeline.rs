@@ -236,6 +236,7 @@ impl DailySystem {
                 });
             }
             DailySystem::Obligations => {
+                out.extend(crate::debts::repay(st, or, site, at));
                 out.extend(crate::estate::break_overdue(st, or, at));
                 out.extend(crate::estate::news_due(st, or, site, at));
             }
@@ -567,39 +568,41 @@ pub(super) fn off_the_fields(st: &mut WorldState, site: SiteId, kcal: f64, at: I
     Meal::cooked(kcal)
 }
 
-/// \[NEW\] So many kcal for `eater` from the table of `payer`; where that is bare, from those of the settlement who have
-/// more than they need (`larder::helpers`), unless he is on the road. What he got, and whether something is missing.
+/// \[NEW\] So many kcal for `eater` from the table of `payer`, in a scarce time his share of what the settlement has
+/// (`larder::Shares`); where that table is bare, from those of the settlement who have more than they need
+/// (`larder::helpers`), unless he is on the road: they give what is over at home or buy him his share, and go on eating
+/// their own. Who is no kin of theirs owes it, and gets nothing where his word is not good (`debts`). What he got, and whether
+/// something is missing.
 fn set_table(
     st: &mut WorldState,
     or: &WorldOracles,
     (payer, eater): (PersonId, PersonId),
     kcal: f64,
-    shop: SiteId,
+    (shop, shares): (SiteId, &crate::larder::Shares),
     at: Instant,
     out: &mut Vec<SimEvent>,
 ) -> (Meal, bool) {
+    let fair = kcal.min(shares.plate(st, payer, eater));
     let stall = FoodAt::Market(shop);
-    let (first, ev) = crate::larder::serve(st, or, payer, eater, kcal, stall, at);
+    let (first, ev) = crate::larder::serve(st, or, payer, eater, fair, (stall, shares), at);
     out.extend(ev);
     let mut got = served(&first);
-    let mut short = first.short;
-    if short && st.people.get(eater).is_some_and(|p| !p.on_road()) {
+    if first.short && st.people.get(eater).is_some_and(|p| !p.on_road()) {
         for helper in crate::larder::helpers(st, or, shop, payer) {
-            let left = kcal - got.kcal;
+            let left = fair - got.kcal;
             if left < 1.0 {
-                short = false;
                 break;
             }
-            let (more, ev) = crate::larder::serve(st, or, helper, eater, left, stall, at);
-            out.extend(ev);
+            if !crate::debts::lends(st, or, helper, (payer, eater), at) {
+                continue;
+            }
+            let more = crate::larder::treat(st, or, (helper, eater), left, (shop, shares), at, out);
             got = got.plus(served(&more));
-            short = more.short;
-            if !short {
-                break;
-            }
+            let lent = f64::from(more.kcal);
+            out.extend(crate::debts::fed(st, or, (helper, payer), lent, at));
         }
     }
-    (got, short)
+    (got, got.kcal + 1.0 < kcal)
 }
 
 /// \[NEW\] What a larder served, for a mouth.
@@ -631,15 +634,26 @@ fn table(
     // Before the hearths and the meals of the day ask for wood.
     let watched = mode == DayMode::Watched;
     out.extend(crate::home_goods::keep_up(st, or, site, ended, at, watched));
+    // One share for all, worked out before the first eats.
+    let shares = crate::larder::shares(st, site, crate::larder::on_stall(st, site));
     for pid in st.residents(site) {
-        out.extend(sit_down(st, or, pid, site, ended, at, mode));
+        out.extend(sit_down(
+            st,
+            or,
+            pid,
+            (site, Some(&shares)),
+            ended,
+            at,
+            mode,
+        ));
     }
     out.extend(crate::larder::tidy(st, or, site, at));
+    out.extend(crate::trade::settle_up(st, or, site, at));
 }
 
 /// \[NEW\] The off-screen meals of the local day `day` of a person, from his body cursor to `to`, each at its own minute
 /// (`meal_minutes`): taken from a larder, cooked or bought by who feeds him (`host`), at the stall of `shop_site`, which is
-/// another settlement than his own only on the road. The body eats at its next step what left the larder
+/// another settlement than his own only on the road; `shares` are those of its day, None when he eats by himself. The body eats at its next step what left the larder
 /// (`ext.off.kcal`). The cursor
 /// is the mark of what is settled: `live_to` and `bodies` move it to `to` right after, so no meal is taken twice, and
 /// nobody eats for hours before he came into the world or while a scene stepped his body. A meal whose minute he
@@ -649,7 +663,7 @@ pub(super) fn sit_down(
     st: &mut WorldState,
     or: &WorldOracles,
     pid: PersonId,
-    shop_site: SiteId,
+    (shop_site, shares): (SiteId, Option<&crate::larder::Shares>),
     day: LocalDay,
     to: Instant,
     mode: DayMode,
@@ -699,9 +713,12 @@ pub(super) fn sit_down(
     let gone = p.ext.off.within(from, end);
     let rested = mode == DayMode::Folded && !lives_day(p, or);
     let each = meal_kcal(p, &or.cfg, to, meals, rested);
+    // Who owes his body much would fill his stomach every time; what sates him on a common day is a meal had.
+    let sated = (p.body.as_ref()).map_or(each, |b| b.needs.reserves.sated_kcal());
     // A child at the breast drinks first; the table gives what its mother's milk lacks.
     let mut ate = crate::vital::suckle(st, pid, each * f64::from(meals));
     let each = each - ate.kcal / f64::from(meals);
+    let whole = each.min(sated);
     let (mut had, mut missed, mut last) = (0u32, 0u32, None);
     if free {
         ate = ate.plus(off_the_fields(st, site, each * f64::from(meals), to));
@@ -717,7 +734,7 @@ pub(super) fn sit_down(
         let served = if need < 1.0 {
             board
         } else {
-            meals_of(got.kcal, each, board)
+            meals_of(got.kcal, whole, board)
         };
         had += served;
         missed += board - served;
@@ -739,6 +756,15 @@ pub(super) fn sit_down(
             }
         }
     }
+    let now;
+    let shares = match shares {
+        Some(s) => s,
+        None => {
+            let offered = crate::larder::on_stall(st, shop_site);
+            now = crate::larder::shares(st, shop_site, offered);
+            &now
+        }
+    };
     for (h, at) in purses {
         let n = at.len() as u32;
         let need = each * f64::from(n);
@@ -746,10 +772,10 @@ pub(super) fn sit_down(
         let eaten = if need < 1.0 {
             n
         } else {
-            let (got, short) = set_table(st, or, (h, pid), need, shop_site, to, &mut out);
+            let (got, short) = set_table(st, or, (h, pid), need, (shop_site, shares), to, &mut out);
             ate = ate.plus(got);
             if short {
-                meals_of(got.kcal, each, n)
+                meals_of(got.kcal, whole, n)
             } else {
                 n
             }

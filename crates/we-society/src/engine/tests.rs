@@ -517,7 +517,7 @@ fn genesis_home_passes_the_home_checks_at_every_tier() {
     let w = port(&h, &c, &b, &tech);
     for tier in [TechTier::Neolithic, TechTier::Medieval, TechTier::Modern] {
         let spec = GenesisSpec {
-            tech: tier,
+            tech: Some(tier),
             ..Default::default()
         };
         let (m, home, _) = e
@@ -578,7 +578,7 @@ fn genesis_home_passes_the_home_checks_at_every_tier() {
         .genesis_map(
             &w,
             &GenesisSpec {
-                tech: TechTier::Modern,
+                tech: Some(TechTier::Modern),
                 ..Default::default()
             },
             CosmicYear(Y),
@@ -589,7 +589,7 @@ fn genesis_home_passes_the_home_checks_at_every_tier() {
         .genesis_map(
             &w,
             &GenesisSpec {
-                tech: TechTier::Neolithic,
+                tech: Some(TechTier::Neolithic),
                 ..Default::default()
             },
             CosmicYear(Y),
@@ -619,7 +619,7 @@ fn genesis_home_passes_the_home_checks_at_every_tier() {
         changes: vec![(Y as i64 - 10, TechTier::Iron)],
     };
     let wrong = GenesisSpec {
-        tech: TechTier::Bronze,
+        tech: Some(TechTier::Bronze),
         ..Default::default()
     };
     assert_eq!(
@@ -789,7 +789,7 @@ fn a_genesis_world_is_built_at_the_tier_of_its_own_species() {
         let spec = GenesisSpec {
             planet_preset,
             species,
-            tech: TechTier::Medieval,
+            tech: Some(TechTier::Medieval),
             ..Default::default()
         };
         let (m, home, lore) = e.genesis_home(&w, &spec, year, &adult, None).unwrap();
@@ -837,7 +837,7 @@ fn a_genesis_world_is_built_at_the_tier_of_its_own_species() {
     }
     // With no species asked for the native leads, and it has no Medieval tier.
     let native_led = GenesisSpec {
-        tech: TechTier::Medieval,
+        tech: Some(TechTier::Medieval),
         ..Default::default()
     };
     assert_eq!(
@@ -880,7 +880,7 @@ fn the_genesis_lead_species_can_settle_the_planet() {
         home_setup_errors(
             &HomeSpec {
                 species_id: SpeciesId(1),
-                tech: spec.tech
+                tech: spec.tier()
             },
             &home,
             &m
@@ -890,7 +890,7 @@ fn the_genesis_lead_species_can_settle_the_planet() {
     // Asked for by name, it is refused instead of being replaced.
     let named = GenesisSpec {
         species: Some(SpeciesId(2)),
-        tech: TechTier::Neolithic,
+        tech: Some(TechTier::Neolithic),
         ..Default::default()
     };
     assert_eq!(
@@ -919,7 +919,7 @@ fn genesis_follows_the_configured_tech_tier() {
     };
     let sched = port(&h, &c, &b, &schedule);
     let spec = GenesisSpec {
-        tech: TechTier::Bronze,
+        tech: Some(TechTier::Bronze),
         ..Default::default()
     };
     let (home, _) = e
@@ -943,14 +943,14 @@ fn genesis_follows_the_configured_tech_tier() {
     );
     let fixed = TechConfig::default();
     let iron = GenesisSpec {
-        tech: TechTier::Iron,
+        tech: Some(TechTier::Iron),
         ..Default::default()
     };
     assert_eq!(
         e.genesis_tech(&port(&h, &c, &b, &fixed), &iron, CosmicYear(Y), to)
             .unwrap(),
         (TechTier::Iron, vec![]),
-        "Fixed: spec.tech for the whole span"
+        "Fixed: spec.tier() for the whole span"
     );
     assert_eq!(
         e.genesis_tech(&sched, &iron, CosmicYear(Y), to)
@@ -966,7 +966,7 @@ fn genesis_follows_the_configured_tech_tier() {
     let mut fireless = b.clone();
     fireless.species[0].fire = false;
     let medieval = GenesisSpec {
-        tech: TechTier::Medieval,
+        tech: Some(TechTier::Medieval),
         ..Default::default()
     };
     assert_eq!(
@@ -1015,7 +1015,7 @@ fn genesis_follows_the_configured_tech_tier() {
         );
     }
     let stone = GenesisSpec {
-        tech: TechTier::Neolithic,
+        tech: Some(TechTier::Neolithic),
         ..Default::default()
     };
     assert_eq!(
@@ -1030,7 +1030,7 @@ fn genesis_follows_the_configured_tech_tier() {
         .tech,
         TechTier::Neolithic
     );
-    // Chronicle: the chronicle's tier is the genesis tier; exactly one spec.tech fits the year (rule 6:
+    // Chronicle: the chronicle's tier is the genesis tier; exactly one spec.tier() fits the year (rule 6:
     // the genesis search walks years upstream), instead of every tier being built as if Fixed.
     let chronicle = TechConfig::Chronicle(Default::default());
     let year = CosmicYear(4.0e9 + 900_000.0);
@@ -1048,7 +1048,7 @@ fn genesis_follows_the_configured_tech_tier() {
         match e.genesis_map(
             &port(&h, &c, &b, &chronicle),
             &GenesisSpec {
-                tech: t,
+                tech: Some(t),
                 ..Default::default()
             },
             year,
@@ -1084,7 +1084,7 @@ fn genesis_counts_are_those_of_the_genesis_map() {
         (schedule, TechTier::Bronze),
     ] {
         let spec = GenesisSpec {
-            tech: tier,
+            tech: Some(tier),
             ..Default::default()
         };
         // One engine answers only counts, the other only maps: neither leans on the other's caches.
@@ -1156,7 +1156,7 @@ fn genesis_counts_are_those_of_the_genesis_map() {
         changes: vec![],
     };
     let of_bronze = GenesisSpec {
-        tech: TechTier::Bronze,
+        tech: Some(TechTier::Bronze),
         ..Default::default()
     };
     let asked = port(&h, &c, &b, &bronze);
@@ -1167,7 +1167,7 @@ fn genesis_counts_are_those_of_the_genesis_map() {
     assert_eq!(
         e.genesis_counts(&asked, &spec, home, home).unwrap_err(),
         SocietyFault::TechMismatch {
-            want: spec.tech,
+            want: spec.tier(),
             have: TechTier::Bronze
         }
     );
@@ -1415,7 +1415,7 @@ fn the_port_reads_the_world_tech() {
     );
     // The genesis map, read at another year than the home's; the schedule has no such genesis.
     let spec = GenesisSpec {
-        tech: TechTier::Medieval,
+        tech: Some(TechTier::Medieval),
         ..Default::default()
     };
     let later = CosmicYear(Y + 25.0);
@@ -1550,6 +1550,45 @@ fn the_port_refuses_a_home_it_cannot_place() {
         .unwrap_err(),
         SocietyFault::SpeciesMissing
     );
+}
+
+/// \[NEW\] A relative settles in no town where the bodies do not live through the year: where only the home passes the test,
+/// all live there.
+#[test]
+fn relatives_live_only_where_the_bodies_do() {
+    let h = handle();
+    let tech = TechConfig::default();
+    let e = engine();
+    let first = std::cell::Cell::new(None);
+    let only_home = |_: &SpeciesProfile, lat: f64, lon: f64| {
+        let home = first.get().unwrap_or((lat, lon));
+        first.set(Some(home));
+        Some(if home == (lat, lon) { 10 } else { 9 })
+    };
+    let everywhere = |_: &SpeciesProfile, _: f64, _: f64| Some(10);
+    let away = |seed: u64, lived: &dyn Fn(&SpeciesProfile, f64, f64) -> Option<u32>| {
+        let test = HomeTest {
+            days: 10,
+            lived,
+            water: &wet,
+        };
+        let mut c = conditions(&h);
+        c.planet.seed = WorldSeed(seed);
+        let b = biosphere(&c, false);
+        let (port, spec) = (port(&h, &c, &b, &tech), GenesisSpec::default());
+        let (_, home, _) = e
+            .genesis_home(&port, &spec, CosmicYear(Y), &adult, Some(&test))
+            .unwrap();
+        let far = |p: &&KnownPerson| p.settlement_id != home.city_id;
+        home.people.iter().filter(far).count()
+    };
+    let mut far = 0;
+    for seed in 0..8 {
+        first.set(None);
+        assert_eq!(away(seed, &only_home), 0, "seed {seed}");
+        far += away(seed, &everywhere);
+    }
+    assert!(far > 0, "some relatives live in other towns");
 }
 
 /// requests we-society 9 and 12: the polity facade and the coexistence query of the port answer
@@ -1872,7 +1911,7 @@ fn the_port_refuses_a_planet_with_broken_columns() {
             CosmicYear(Y),
             Y as i64 + 100
         ),
-        Ok((spec.tech, vec![]))
+        Ok((spec.tier(), vec![]))
     );
 }
 
@@ -1928,7 +1967,7 @@ fn known_people_of_a_home_have_occupations() {
         };
         let b = biosphere(&c, false);
         let spec = GenesisSpec {
-            tech: tier,
+            tech: Some(tier),
             ..Default::default()
         };
         let (map, home, lore) = e
@@ -2160,7 +2199,7 @@ fn a_lead_species_of_the_sea_leaves_the_home_to_the_next_one() {
     let tech = TechConfig::default();
     let w = port(&dry, &c, &b, &tech);
     let spec = GenesisSpec {
-        tech: TechTier::Neolithic,
+        tech: Some(TechTier::Neolithic),
         ..Default::default()
     };
     let year = CosmicYear(Y);

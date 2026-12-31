@@ -838,6 +838,16 @@ fn op(cx: &mut Ctx, store: &mut LandStore, seconds: f64) -> bool {
             });
             true
         }
+        ("take_eggs", LaRef::Creature(id)) => {
+            let left = match cx.grade {
+                Grade::Good | Grade::Poor => 1.0,
+                Grade::Fail => 0.5,
+                _ => 0.0,
+            };
+            let kg = store.eggs_out(id, f64::INFINITY);
+            cx.made("egg", kg * left, &[], Vec::new());
+            true
+        }
         ("shear", LaRef::Creature(id)) => {
             if cx.grade == Grade::Fail {
                 return true;

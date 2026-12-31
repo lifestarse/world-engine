@@ -285,12 +285,17 @@ pub fn settle_worn(st: &mut WorldState, who: PersonId, env: &BodyEnv) {
 }
 
 /// The clothes a person of this site has who comes into the world, less what he has already: from the skin out as many as
-/// its coldest nights ask for, and never less than the first two. Where the climate is not known: all of them.
-pub fn outfit(site: &SiteState, body: &PopulationParams, has: &Stock) -> Vec<&'static str> {
+/// its coldest nights ask for of a body with this shell, for the little one has less fur and flesh and more skin than the
+/// grown; never less than the first two. Where the climate is not known: all of them.
+pub fn outfit(
+    site: &SiteState,
+    body: &PopulationParams,
+    shell: &Shell,
+    has: &Stock,
+) -> Vec<&'static str> {
     let want = site.hazard_site.as_ref().map_or(CLO_MAX, |h| {
         let night = h.t_cold_c - COLD_NIGHT_C;
-        let grown = we_body::needs::Reserves::grown_shell(body);
-        dress_clo(&grown, night - body.shift_at(Some(night)), 1.0, 0.0, 1.0)
+        dress_clo(shell, night - body.shift_at(Some(night)), 1.0, 0.0, 1.0)
     });
     let owns = |spec: &str| {
         has.0

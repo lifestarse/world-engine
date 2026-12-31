@@ -770,7 +770,7 @@ impl Society for ToySociety {
         let species = w.biosphere.species.first().ok_or(SocietyFault::NoSpecies)?;
         // The toy household is the same for every head; a caller who has no head gets no home.
         head(species).map_err(SocietyFault::Head)?;
-        let m = self.map_of(w.planet, w.conditions, w.biosphere, year, spec.tech);
+        let m = self.map_of(w.planet, w.conditions, w.biosphere, year, spec.tier());
         let (city, home_days) = match test {
             None => (m.settlements.first().ok_or(SocietyFault::NoHome)?, None),
             Some(t) => {
@@ -816,11 +816,14 @@ impl Society for ToySociety {
                 sex: Some(crate::scales::Sex::Female),
                 occupation: Some(PropKey::new("weaver").unwrap()),
                 in_town: false,
+                age_years: None,
+                lives_in: None,
             }],
             belongings: vec![GoodId::new("knife").unwrap()],
             point,
             in_town: false,
             holder: None,
+            land: None,
         };
         let lore = MapLore {
             species: Some(species.species_id),
@@ -844,7 +847,7 @@ impl Society for ToySociety {
         _home_year: CosmicYear,
         year: CosmicYear,
     ) -> Result<(PoliticalMap, MapLore), SocietyFault> {
-        let m = self.map_of(w.planet, w.conditions, w.biosphere, year, spec.tech);
+        let m = self.map_of(w.planet, w.conditions, w.biosphere, year, spec.tier());
         let lore = Self::lore(&m);
         Ok((m, lore))
     }
@@ -865,7 +868,7 @@ impl Society for ToySociety {
         _home_year: CosmicYear,
         _to: i64,
     ) -> Result<(TechTier, Vec<(i64, TechTier)>), SocietyFault> {
-        Ok((spec.tech, vec![]))
+        Ok((spec.tier(), vec![]))
     }
     fn point_at(
         &self,
@@ -1295,7 +1298,7 @@ fn society_contracts() {
         .unwrap();
     let hs = HomeSpec {
         species_id: b.species[0].species_id,
-        tech: spec.tech,
+        tech: spec.tier(),
     };
     assert_eq!(home_setup_errors(&hs, &home, &gm), vec![]);
     assert!(home.check().is_ok());
@@ -1324,9 +1327,9 @@ fn society_contracts() {
         (gm.countries.len(), gm.settlements.len())
     );
     // The tech timeline agrees with the genesis map, for a tier other than the default too.
-    for tech in [spec.tech, TechTier::Bronze] {
+    for tech in [spec.tier(), TechTier::Bronze] {
         let asked = GenesisSpec {
-            tech,
+            tech: Some(tech),
             ..spec.clone()
         };
         let (map, _) = ToySociety.genesis_map(&w, &asked, b.year, b.year).unwrap();

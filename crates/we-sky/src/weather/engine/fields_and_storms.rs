@@ -466,7 +466,7 @@ impl WeatherEngine {
     }
 
     /// How much of a day with so many mm of rain is wet, 0..=1.
-    fn wet_part(p_day: f64) -> f64 {
+    pub(super) fn wet_part(p_day: f64) -> f64 {
         if p_day > 0.0 {
             p_day / (p_day + 3.0)
         } else {

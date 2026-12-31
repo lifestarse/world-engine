@@ -396,6 +396,7 @@ mod tests {
         let dear = SitePrices {
             ref_income: Money(9000),
             food: 10.0,
+            dear: Default::default(),
         };
         let steps = |cash: i64| {
             let e = Econ {

@@ -853,6 +853,7 @@ mod tests {
             wet_mass_kg: None,
             consumed: false,
             sharp: false,
+            edge: 1.0,
         };
         let mut st = fight_state(&at);
         st.arena.places.insert(GAP, gap);

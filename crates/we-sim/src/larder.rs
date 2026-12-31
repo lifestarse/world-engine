@@ -7,7 +7,7 @@
 use crate::daily::OFFSCREEN_PAL;
 use crate::effects::apply_effects;
 use crate::events::SimEvent;
-use crate::household::{pay_from_purse, pooled_econ, purse_head};
+use crate::household::{pay_from_purse, purse_head};
 use crate::oracles::{Fate, MatterOracle, RoomAir, WorldOracles};
 use crate::state::{ControlKind, Person, WorldState};
 use std::collections::BTreeMap;
@@ -44,6 +44,8 @@ const NOTHING: f64 = 1e-9;
 const CELLS: i64 = 32;
 /// So many households are asked for food \[unverified\].
 const ASKED: usize = 4;
+/// So little may be missing from shop_days for everybody, and it is no scarce time: weights are whole grams \[A\].
+const LAID_IN: f64 = 0.01;
 /// Batches cooked for one eater in a row.
 const TRIES: usize = 4;
 const ML_PER_KG: f64 = 1000.0;
@@ -1342,7 +1344,7 @@ pub(crate) fn meal_of(p: &Person) -> f64 {
 }
 
 /// The need of each household of a site for a local day, by who keeps its larder.
-fn needs(st: &WorldState, site: SiteId) -> BTreeMap<PersonId, f64> {
+pub(crate) fn needs(st: &WorldState, site: SiteId) -> BTreeMap<PersonId, f64> {
     let day_min = st.sites.get(site).map_or(0, |s| s.day_min());
     let mut out: BTreeMap<PersonId, f64> = BTreeMap::new();
     for (id, p) in st.people.iter() {
@@ -1396,6 +1398,10 @@ pub(crate) fn fed_at(
     at: Instant,
     out: &mut Vec<SimEvent>,
 ) -> f64 {
+    crate::trade::live(st, or, site, at);
+    if let Some(fed) = crate::trade::fed(st, site) {
+        return fed;
+    }
     let grain = crate::prices::grain_price(st, or, site, at).unwrap_or(1.0);
     match crate::prices::food_there(or, grain) {
         Ok((there, _)) => there.min(1.0),
@@ -1410,6 +1416,7 @@ pub(crate) fn fed_at(
 pub(crate) fn off_fields(st: &mut WorldState, site: SiteId, kcal: f64, at: Instant) {
     let spec = &market().cookshop;
     let per_kg = makeup::kcal_per_kg(spec.as_str());
+    let kcal = crate::trade::take_food(st, site, kcal);
     if kcal > 0.0 && per_kg > 0.0 {
         if let Some(lot) = grown(st, spec, kcal / per_kg, at) {
             gone(st, FoodAt::Market(site), &[lot], Sink::Eaten);
@@ -1481,10 +1488,6 @@ fn basket(
     out
 }
 
-fn cash_of(st: &WorldState, payer: PersonId) -> i64 {
-    pooled_econ(st, payer).map_or(0, |e| e.wallet.cash.0.max(0))
-}
-
 /// One batch out of the purse of a household. False = refused, nothing moved.
 fn pay(
     st: &mut WorldState,
@@ -1507,39 +1510,107 @@ fn pay(
     }
 }
 
-/// \[NEW\] For how many days the food that is offered at a site and that of all its larders feeds all who live there: in a
-/// scarce time nobody buys beyond the share of his household in that.
-pub(crate) fn days_of_food(st: &WorldState, site: SiteId, offered: f64) -> f64 {
-    let needs = needs(st, site);
-    let all: f64 = needs.values().sum();
-    let held: f64 = needs
-        .keys()
-        .filter_map(|id| st.people.get(*id))
-        .map(|p| p.econ.larder.kcal(false))
-        .sum();
-    if all > 0.0 {
-        (offered + held) / all
-    } else {
-        f64::INFINITY
+/// \[NEW\] How the food of a settlement goes round.
+pub(crate) struct Shares {
+    /// For how many days what is offered feeds everybody whose own larder holds no more than that.
+    pub(crate) days: f64,
+    /// For how many days each household has food: of its own, and what it may buy.
+    of: BTreeMap<PersonId, f64>,
+}
+
+/// \[NEW\] So many kcal offered at a site go round so that the emptiest larders are filled first, all to the same number of
+/// days: who holds more than that by himself keeps it and buys nothing. Worked out once for a day, before the first sits
+/// down: worked out anew for each, it would give the last a third of what the first got.
+pub(crate) fn shares(st: &WorldState, site: SiteId, offered: f64) -> Shares {
+    let held = |id: &PersonId| {
+        st.people
+            .get(*id)
+            .map_or(0.0, |p| p.econ.larder.kcal(false))
+    };
+    let mut rows: Vec<(PersonId, f64, f64)> = needs(st, site)
+        .into_iter()
+        .filter(|(_, need)| *need > 0.0)
+        .map(|(id, need)| (id, need, held(&id) / need))
+        .collect();
+    rows.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)));
+    let (mut days, mut need, mut food) = (f64::INFINITY, 0.0, offered.max(0.0));
+    for (_, n, own) in &rows {
+        if *own >= days {
+            break;
+        }
+        need += n;
+        food += n * own;
+        days = food / need;
+    }
+    Shares {
+        days,
+        of: rows
+            .into_iter()
+            .map(|(id, _, own)| (id, own.max(days)))
+            .collect(),
     }
 }
 
-/// The household of payer buys for shop_days, at least what lacks on the table now. When the stall and all larders of
-/// the settlement hold less than that for everybody, nobody fills his larder beyond the common share. Whether anything
-/// was bought.
-fn shop_for(
+impl Shares {
+    /// The most `eater` has from the table of `payer` in a day, kcal: while the settlement has less than everybody lays in,
+    /// each mouth of a household gets the same part of its need.
+    pub(crate) fn plate(&self, st: &WorldState, payer: PersonId, eater: PersonId) -> f64 {
+        let Some(p) = st.people.get(eater).filter(|_| self.scarce()) else {
+            return f64::INFINITY;
+        };
+        let days = self
+            .of
+            .get(&holder(st, payer))
+            .copied()
+            .unwrap_or(self.days);
+        let day_min = st.sites.get(p.core.site).map_or(0, |s| s.day_min());
+        table_need(st, eater, p, day_min) * days
+    }
+
+    /// Less than every household lays in when it goes shopping.
+    fn scarce(&self) -> bool {
+        self.days < market().shop_days * (1.0 - LAID_IN)
+    }
+
+    /// What the household of `payer` buys to have `lack` on the table, kcal: it lays in shop_days besides, in a scarce time
+    /// only what is left when all have eaten for the day.
+    fn shopping(&self, st: &WorldState, payer: PersonId, lack: f64) -> f64 {
+        let h = holder(st, payer);
+        let keep = if self.scarce() {
+            (self.days - 1.0).max(0.0)
+        } else {
+            market().shop_days
+        };
+        let mine = st.people.get(h).map_or(0.0, |p| p.econ.larder.kcal(false));
+        (need_of(st, h) * keep - mine).max(lack)
+    }
+}
+
+/// \[NEW\] The good food on the stall of a site, kcal.
+pub(crate) fn on_stall(st: &WorldState, site: SiteId) -> f64 {
+    larder_at(st, FoodAt::Market(site))
+        .into_iter()
+        .flat_map(|l| l.0.iter())
+        .filter(|l| good(l))
+        .map(|l| l.lump.kcal())
+        .sum()
+}
+
+/// The household of payer buys so many kcal at a stall, as far as that and its means go (`prices::Counter`). What it
+/// bought, kcal.
+pub(crate) fn shop_for(
     st: &mut WorldState,
     or: &WorldOracles,
     payer: PersonId,
     shop: SiteId,
-    lack: f64,
+    kcal: f64,
     at: Instant,
     out: &mut Vec<SimEvent>,
-) -> bool {
+) -> f64 {
     let stall = FoodAt::Market(shop);
     age_one(st, or, stall, at, false, out);
-    let Some(prices) = crate::prices::site_prices(st, or, shop, at) else {
-        return false;
+    let Some(counter) = crate::prices::Counter::of(st, or, shop, payer, at) else {
+        return 0.0;
     };
     let mut offers: BTreeMap<SpecKey, (f64, f64)> = BTreeMap::new();
     for lot in larder_at(st, stall).into_iter().flat_map(|l| l.0.iter()) {
@@ -1549,16 +1620,11 @@ fn shop_for(
             o.1 += lot.lump.kg() * G_PER_KG;
         }
     }
-    let offered: f64 = offers.values().map(|o| o.0).sum();
-    if !(offered > 0.0) {
-        return false;
-    }
-    let h = holder(st, payer);
-    let days = days_of_food(st, shop, offered);
-    let plenty = market().shop_days;
-    let goal = need_of(st, h) * plenty.min(days);
-    let mine = st.people.get(h).map_or(0.0, |p| p.econ.larder.kcal(false));
-    let now = if days >= 1.0 { lack } else { lack.min(goal) };
+    let per_gram: BTreeMap<SpecKey, f64> = offers
+        .iter()
+        .filter(|(_, o)| o.1 > 0.0)
+        .map(|(spec, o)| (spec.clone(), o.0 / o.1))
+        .collect();
     let offers = offers
         .into_iter()
         .map(|(spec, (kcal, grams))| Offer {
@@ -1568,26 +1634,51 @@ fn shop_for(
             grams,
         })
         .collect();
-    let bought = basket(offers, (goal - mine).max(now), prices, cash_of(st, payer));
+    let bought = basket(offers, kcal, counter.prices, counter.means());
     if bought.is_empty() {
-        return false;
+        return 0.0;
     }
-    let (me, till) = (Party::Person(payer), crate::prices::till(st, shop));
-    let mut fx = Vec::new();
-    for (spec, grams, amount) in bought {
-        fx.push(Effect::Money {
-            from: me,
-            to: till,
-            amount,
-        });
+    let amounts: Vec<Money> = bought.iter().map(|b| b.2).collect();
+    let (mut fx, worked) = counter.pay(st, payer, &amounts);
+    let mut got = 0.0;
+    for (spec, grams, _) in bought {
+        got += f64::from(grams) * per_gram.get(&spec).copied().unwrap_or(0.0);
         fx.push(Effect::Food {
             from: stall,
-            to: FoodAt::Of(me),
+            to: FoodAt::Of(Party::Person(payer)),
             spec,
             grams,
         });
     }
-    pay(st, or, payer, fx, at, out)
+    if !pay(st, or, payer, fx, at, out) {
+        return 0.0;
+    }
+    crate::prices::settle(st, &worked);
+    got
+}
+
+/// \[NEW\] So many kcal for `eater` from the household of `helper`: out of its larder what is there beyond its own shop_days,
+/// and the rest it buys for him. Nobody gives away what his own table needs.
+pub(crate) fn treat(
+    st: &mut WorldState,
+    or: &WorldOracles,
+    (helper, eater): (PersonId, PersonId),
+    kcal: f64,
+    (shop, shares): (SiteId, &Shares),
+    at: Instant,
+    out: &mut Vec<SimEvent>,
+) -> Served {
+    let h = holder(st, helper);
+    let held = st.people.get(h).map_or(0.0, |p| p.econ.larder.kcal(false));
+    let spare = (held - need_of(st, h) * market().shop_days).clamp(0.0, kcal);
+    let mut give = spare;
+    if kcal - spare >= 1.0 {
+        give += shop_for(st, or, helper, shop, kcal - spare, at, out);
+    }
+    let own = of(helper);
+    let (served, ev) = serve(st, or, helper, eater, give.min(kcal), (own, shares), at);
+    out.extend(ev);
+    served
 }
 
 // ---------------------------------------------------------------------------------------------- the table
@@ -1596,13 +1687,13 @@ fn shop_for(
 /// cooked, then raw; what is rotten only when nothing else is there, else it is thrown away. shop is the stall he buys
 /// at; Out(Grown) feeds him straight out of the stores of the country, without money. What he eats is booked, and it may
 /// make him ill; the caller gives his body the energy and the water.
-pub fn serve(
+pub(crate) fn serve(
     st: &mut WorldState,
     or: &WorldOracles,
     payer: PersonId,
     eater: PersonId,
     kcal: f64,
-    shop: FoodAt,
+    (shop, shares): (FoodAt, &Shares),
     at: Instant,
 ) -> (Served, Vec<SimEvent>) {
     let mut out = Vec::new();
@@ -1628,7 +1719,11 @@ pub fn serve(
             if bought {
                 let FoodAt::Market(site) = shop else { break };
                 let lacks = lack(&plate);
-                if lacks < 1.0 || !shop_for(st, or, payer, site, lacks, at, &mut out) {
+                if lacks < 1.0 {
+                    break;
+                }
+                let kcal = shares.shopping(st, payer, lacks);
+                if !(shop_for(st, or, payer, site, kcal, at, &mut out) > 0.0) {
                     break;
                 }
             }
@@ -1865,7 +1960,29 @@ pub(crate) fn ill_of(
 
 // ---------------------------------------------------------------------------------------------- the stall and the start
 
-/// The stall of a site on a day: what is rotten goes, and the country brings food up to stall_days of the need of those
+/// \[NEW\] What lies on a stall beyond so many kcal of a food goes into the barns of the nameless, for its price.
+fn back_to_barns(st: &mut WorldState, site: SiteId, spec: &SpecKey, most: f64) {
+    let stall = FoodAt::Market(site);
+    let ok = |l: &Lot| l.spec == *spec && good(l);
+    let held: f64 = larder_at(st, stall)
+        .into_iter()
+        .flat_map(|l| l.0.iter())
+        .filter(|l| ok(l))
+        .map(|l| l.lump.kcal())
+        .sum();
+    if held <= most {
+        return;
+    }
+    let lots = larder_mut(st, stall).map_or_else(Vec::new, |l| {
+        draw(l, &ok, &|_| false, held - most, By::Kcal)
+    });
+    gone(st, stall, &lots, Sink::Grown);
+    let kg = lots.iter().map(|l| l.lump.kg()).sum();
+    crate::trade::sell_food(st, site, spec, kg);
+}
+
+/// The stall of a site on a day: what is rotten goes, and the till buys food in the barns around (`crate::trade`; where
+/// nobody keeps their books the country brings it) up to stall_days of the need of those
 /// who live here by name, less at a high price of grain; in a scarce time no more than the need of the days gone by, so
 /// it is not eaten twice. Once a day.
 pub(crate) fn fill(
@@ -1907,6 +2024,11 @@ pub(crate) fn fill(
             (spec.clone(), (full * ware.share - held).max(0.0))
         })
         .collect();
+    if crate::trade::known(st, site) {
+        for (spec, _) in &rooms {
+            back_to_barns(st, site, spec, 2.0 * need * market().stall_days);
+        }
+    }
     let room: f64 = rooms.iter().map(|r| r.1).sum();
     let share = if fed < 1.0 && room > 0.0 {
         (need * days * fed / room).min(1.0)
@@ -1914,7 +2036,8 @@ pub(crate) fn fill(
         1.0
     };
     for (spec, kcal) in rooms {
-        let kg = kcal * share / makeup::kcal_per_kg(spec.as_str());
+        let kcal = crate::trade::buy_food(st, site, &spec, kcal * share);
+        let kg = kcal / makeup::kcal_per_kg(spec.as_str());
         if kg * G_PER_KG >= GRAM {
             let lot = grown(st, &spec, kg, at);
             lay(st, stall, lot.into_iter().collect());
@@ -1959,10 +2082,17 @@ pub(crate) fn tidy(
 pub fn start(st: &mut WorldState, or: &WorldOracles, head: PersonId, at: Instant) {
     let pool = of(head);
     age_one(st, or, pool, at, false, &mut Vec::new());
+    // It took part in the last harvest like the others.
+    let site = st.people.get(head).map(|h| h.core.site);
+    if let Some(site) = site {
+        crate::trade::live(st, or, site, at);
+    }
     let held = larder_at(st, pool).map_or(0.0, |l| l.kcal(false));
     let want = need_of(st, head) * market().shop_days - held;
     for (spec, ware) in &market().sells {
-        let kg = want * ware.share / makeup::kcal_per_kg(spec.as_str());
+        let kcal = (want * ware.share).max(0.0);
+        let kcal = site.map_or(kcal, |site| crate::trade::take_food(st, site, kcal));
+        let kg = kcal / makeup::kcal_per_kg(spec.as_str());
         if kg * G_PER_KG >= GRAM {
             let lot = grown(st, spec, kg, at);
             lay(st, pool, lot.into_iter().collect());
@@ -1971,7 +2101,7 @@ pub fn start(st: &mut WorldState, or: &WorldOracles, head: PersonId, at: Instant
 }
 
 /// Whom somebody asks who has nothing to eat: the households of his settlement that hold more than their own shop_days
-/// in food or in cash, kin first, then by closeness, then by id. They keep the larders; he does not ask his own.
+/// in food or in means to buy it, kin first, then by closeness, then by id. They keep the larders; he does not ask his own.
 pub(crate) fn helpers(
     st: &WorldState,
     or: &WorldOracles,
@@ -1983,17 +2113,22 @@ pub(crate) fn helpers(
     let now = st
         .now
         .max(st.people.get(hungry).map_or(st.now, |p| p.cursor));
-    let prices = crate::prices::site_prices(st, or, site, now);
     let day_min = st.sites.get(site).map_or(or.bare.day_min, |s| s.day_min());
     let rich = |id: PersonId, need: f64| {
         let Some(p) = st.people.get(id) else {
             return false;
         };
         let own = need * days;
+        if p.econ.larder.kcal(false) > own {
+            return true;
+        }
+        let Some(counter) = crate::prices::Counter::of(st, or, site, id, now) else {
+            return false;
+        };
         let price = main_ware()
             .and_then(|spec| Some((spec, grams_for(spec, own)?)))
-            .and_then(|(spec, g)| food_price(spec, g, prices?).ok());
-        p.econ.larder.kcal(false) > own || price.is_some_and(|m| p.econ.wallet.cash > m)
+            .and_then(|(spec, g)| food_price(spec, g, counter.prices).ok());
+        price.is_some_and(|m| counter.means() > m.0)
     };
     let mut found: Vec<(bool, i32, PersonId)> = needs(st, site)
         .into_iter()

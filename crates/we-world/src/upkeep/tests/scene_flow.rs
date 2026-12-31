@@ -230,6 +230,7 @@ pub(super) fn a_controlled_death_stops_the_loop() {
 pub(super) fn the_light_outside_is_the_light_of_the_scene_environment_all_day() {
     let cfg = EngineConfig {
         cosmos_subdiv: 2,
+        tech: Default::default(),
         ..Default::default()
     };
     let spec = GenesisSpec {

@@ -1,0 +1,11 @@
+{
+ "feed": "grain",
+ "ways": {
+  "back": {"load_kg": 30, "hands": 1, "from_tier": 0},
+  "pack_beasts": {"load_kg": 400, "hands": 1, "feed_kg_day": 8, "from_tier": 1},
+  "cart": {"load_kg": 600, "hands": 1, "feed_kg_day": 5, "from_tier": 1},
+  "raft": {"load_kg": 300, "hands": 1, "from_tier": 0, "water": true},
+  "boat": {"load_kg": 3000, "hands": 3, "from_tier": 1, "water": true},
+  "ship": {"load_kg": 20000, "hands": 8, "from_tier": 3, "water": true}
+ }
+}

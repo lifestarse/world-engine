@@ -4,10 +4,15 @@
 
 use super::*;
 use we_contracts::animals::table;
+use we_core::rng::Stream;
 
 /// \[A\] Milk of one milking of the length the table gives, kg: less goes faster; and to catch the beast, s.
 const MILKING_KG: f64 = 8.0;
 const CATCH_S: f64 = 60.0;
+/// \[A\] A beast of a wild line takes so many times as long to catch and to hold as one that is bred to it.
+const WILD_HARDER: f64 = 3.0;
+/// \[A\] The way to a nest and back, s.
+const NEST_S: f64 = 40.0;
 /// \[A\] While she has a young one people leave it this part of the milk.
 const YOUNG_PART: f64 = 0.5;
 /// \[A\] A fleece is shorn when it has so much of its full weight.
@@ -28,6 +33,7 @@ const THIN: f64 = 0.05;
 pub struct Kept {
     pub milk_kg: f64,
     pub wool_kg: f64,
+    pub eggs_kg: f64,
     /// Those that were slaughtered and cut up; their bodies are out of the store.
     pub slain: Vec<(EntityId, HerdBody)>,
     /// Seconds for which nothing was left to do.
@@ -79,7 +85,9 @@ pub fn keep_herd(store: &mut LandStore, yard: &EntityId, seconds: f64, road_m: f
             };
             let full = b.card.wool_kg(b.lean_kg);
             let shorn = full > 0.0 && b.fleece_kg >= FLEECE_FULL * full;
-            jobs.push((id.clone(), b.udder_kg * part, shorn));
+            let nest = b.lays().filter(|(_, one)| b.eggs_kg >= *one).is_some();
+            let hard = 1.0 + (WILD_HARDER - 1.0) * (1.0 - b.calm);
+            jobs.push((id.clone(), b.udder_kg * part, shorn, nest, hard));
             if !b.card.hunts() && !b.card.in_water() {
                 let at = b.range.as_ref().unwrap_or(&b.stands);
                 let c_day = b.need_kcal(false) / herd::kcal_g_c() / table().web.digests_plants;
@@ -89,8 +97,12 @@ pub fn keep_herd(store: &mut LandStore, yard: &EntityId, seconds: f64, road_m: f
         }
     }
     let (milking, shearing) = (act_s("milk", None), act_s("shear", None));
-    for (id, udder, _) in &jobs {
-        let s = CATCH_S + milking * (udder / MILKING_KG).min(1.0);
+    for (id, udder, _, nest, hard) in &jobs {
+        if *nest && NEST_S <= out.left_s {
+            out.eggs_kg += store.eggs_out(id, f64::INFINITY);
+            out.left_s -= NEST_S;
+        }
+        let s = hard * CATCH_S + milking * (udder / MILKING_KG).min(1.0);
         if *udder > 0.05 && s <= out.left_s {
             out.milk_kg += store.milk_out(id, *udder);
             out.left_s -= s;
@@ -102,8 +114,13 @@ pub fn keep_herd(store: &mut LandStore, yard: &EntityId, seconds: f64, road_m: f
     let mut care = store.care.remove(&yard).unwrap_or_default();
     care.worked(seconds.max(0.0), today);
     let rested = (care.named).is_none_or(|d| (today - d) as f64 > 0.5 * store.year());
-    if rested && range.as_ref().is_some_and(|r| store.grows_lean(r, today)) {
-        care.doomed = too_many(store, &yard, care.hands_s / DAY_S * HERD_KG);
+    // Of those that breed fast some go whenever they are far too many for the hands.
+    let month = (care.named).is_none_or(|d| today - d > MONTH_D);
+    let most = care.hands_s / DAY_S * HERD_KG;
+    let load: f64 = store.kept_on(&yard).iter().map(|(_, b)| asks(b)).sum();
+    let lean = rested && range.as_ref().is_some_and(|r| store.grows_lean(r, today));
+    if lean || (month && load > OVER * most) {
+        care.doomed = too_many(store, &yard, most);
         care.named = Some(today);
     }
     let mut wait = Vec::new();
@@ -132,10 +149,11 @@ pub fn keep_herd(store: &mut LandStore, yard: &EntityId, seconds: f64, road_m: f
         p.map_or(0.0, |p| p.ground.grass.leaf.c)
     };
     let grass_c = green(store);
-    for (id, _, shorn) in &jobs {
-        if *shorn && grass_c > MOWN_TO_C && shearing <= out.left_s {
+    for (id, _, shorn, _, hard) in &jobs {
+        let s = shearing + hard * CATCH_S;
+        if *shorn && grass_c > MOWN_TO_C && s <= out.left_s {
             out.wool_kg += store.wool_out(id, 1.0);
-            out.left_s -= shearing;
+            out.left_s -= s;
         }
     }
     let Some(range) = range.filter(|_| grass_c >= MOWN_FROM_C) else {
@@ -170,6 +188,15 @@ fn years(b: &HerdBody) -> f64 {
 
 /// \[A\] One herder with a day of eight hours has hands for so many kg of beasts; the hands of a yard are those of a month.
 const HERD_KG: f64 = 3000.0;
+/// \[A\] However small, a herder keeps no more than so many beasts together; so much over what the hands can keep is far too many,
+/// and it is looked at once in so many days.
+const HEADS: f64 = 100.0;
+const OVER: f64 = 1.5;
+const MONTH_D: i64 = 30;
+/// What a beast asks of the hands, kg of a herd.
+fn asks(b: &HerdBody) -> f64 {
+    b.kg().max(HERD_KG / HEADS)
+}
 const DAY_S: f64 = 8.0 * 3600.0;
 const HANDS_DAYS: f64 = 30.0;
 /// \[A\] With so many mothers a herd is begun: the best of them stay in any year.
@@ -184,6 +211,9 @@ pub struct Care {
     /// When they last named those that must go, and those still to be slaughtered.
     pub named: Option<i64>,
     pub doomed: Vec<EntityId>,
+    /// \[NEW\] Seconds spent so far on the next beast that is caught and tamed (`tame_one`).
+    #[serde(default)]
+    pub taming_s: f64,
 }
 
 impl Care {
@@ -224,38 +254,92 @@ pub fn too_many(store: &LandStore, yard: &EntityId, most_kg: f64) -> Vec<EntityI
                 out.push(id.clone());
             }
         };
-        // The youngest of the sires in their prime stay, and as many of the last year to follow them: a first winter kills.
+        // The best of the sires in their prime stay, and as many of the last year to follow them: a first winter kills.
         for young in [false, true] {
             let sires = herd.iter().filter(|(_, b)| !b.female && b.grown());
-            let sires: Vec<_> = sires.filter(|(_, b)| (years(b) < HEIR) == young).collect();
+            let mut sires: Vec<_> = sires.filter(|(_, b)| (years(b) < HEIR) == young).collect();
+            sires.sort_by(|a, b| a.1.worth().total_cmp(&b.1.worth()).then(a.0.cmp(&b.0)));
             let spare = sires.len().saturating_sub(need);
             sires.into_iter().take(spare).for_each(|r| name(&r.0));
         }
         let heirs = heirs.count();
         let old = dams.iter().filter(|(_, b)| years(b) > OLD);
         old.take(heirs).for_each(|r| name(&r.0));
-        // The fattest first: they are the founders.
+        // Those who give most, are calmest and fattest first: they are the founders.
         let fat = |b: &HerdBody| b.fat_kg / b.lean_kg.max(1e-9);
         let mut best = dams.clone();
-        best.sort_by(|a, b| fat(b.1).total_cmp(&fat(a.1)).then(a.0.cmp(&b.0)));
+        best.sort_by(|a, b| b.1.worth().total_cmp(&a.1.worth()).then(a.0.cmp(&b.0)));
         let stay: BTreeSet<&EntityId> = best.iter().take(FOUNDERS).map(|r| &r.0).collect();
         for r in best.iter().skip(FOUNDERS).rev().filter(|r| fat(r.1) < THIN) {
             name(&r.0);
         }
         let mut kg: f64 = (herd.iter().filter(|r| !go.contains(&r.0)))
-            .map(|r| r.1.kg())
+            .map(|r| asks(r.1))
             .sum();
-        for r in herd.iter().filter(|r| r.1.female && !stay.contains(&r.0)) {
+        let mut rest: Vec<_> = (herd.iter())
+            .filter(|r| r.1.female && !stay.contains(&r.0))
+            .collect();
+        rest.sort_by(|a, b| a.1.worth().total_cmp(&b.1.worth()).then(a.0.cmp(&b.0)));
+        for r in rest {
             if kg <= share {
                 break;
             }
             if go.insert(&r.0) {
-                kg -= r.1.kg();
+                kg -= asks(r.1);
                 out.push(r.0.clone());
             }
         }
     }
     out
+}
+
+/// \[A\] While a herd is less than this part of what its hands can keep, the hours they have left go into beasts out of the wild.
+const FEW: f64 = 0.5;
+/// \[A\] One in so many that are caught to begin a herd is a sire; those are young that learn a hand, years.
+const ONE_SIRE: u64 = 5;
+const CAUGHT_Y: f64 = 1.5;
+
+/// \[NEW\] Herders with hours to spare and few beasts go out into the country, take a young one alive and come to it until it
+/// knows them. It costs them the search, the longer the fewer live there (`of.per_km2`), and all the visits
+/// (`AnimalCard::tame_sessions`); the hours add up from day to day. Gives the beast, which the wild has no more, and the seconds left.
+pub fn tame_one(
+    store: &mut LandStore,
+    (yard, range): (&EntityId, &EntityId),
+    (sp, of): (&str, &WildStock),
+    seconds: f64,
+    key: Stream,
+) -> (Option<EntityId>, f64) {
+    let kg: f64 = store.kept_on(yard).iter().map(|(_, b)| asks(b)).sum();
+    let at = store.ground_of(yard).clone();
+    let care = store.care.entry(at).or_default();
+    if kg > FEW * care.hands_s / DAY_S * HERD_KG || !(seconds > 0.0) {
+        return (None, seconds.max(0.0));
+    }
+    let Some(times) = of.card.tame_sessions() else {
+        return (None, seconds);
+    };
+    let search_s = 3600.0 / (of.card.swept_km2_h() * of.per_km2).max(1e-9);
+    care.taming_s += seconds;
+    if care.taming_s < search_s + times * act_s("tame", None) {
+        return (None, 0.0);
+    }
+    care.taming_s = 0.0;
+    let id = herd::beast_number(key);
+    let mut b = HerdBody::of(
+        sp,
+        of.card,
+        of.card.kg,
+        CAUGHT_Y.min(0.3 * of.card.life_y),
+        yard.clone(),
+    );
+    let n = store.kept_on(yard).len() as u64;
+    b.female = n % ONE_SIRE != 1;
+    b.range = Some(range.clone());
+    let id = EntityId::Actor(ActorId::Creature(id));
+    store.herd_in(&id, b);
+    let rec = store.herd.entry(id.clone()).or_default();
+    (rec.tame, rec.tamed) = (1.0, true);
+    (Some(id), 0.0)
 }
 
 /// The herd a people comes with on the day somebody first looks: how it came to be.
@@ -265,19 +349,17 @@ pub struct Herders<'a> {
     pub range: &'a EntityId,
     pub yard: &'a EntityId,
     pub road_m: f64,
-    /// The kind they keep.
+    /// The kind they keep, as it lives in the wild.
     pub sp: &'a str,
-    pub card: AnimalCard,
+    pub of: WildStock,
     /// Seconds a day that go into the herd.
     pub seconds: f64,
-    /// The numbers of the first ones.
-    pub first: &'a [EntityId],
+    /// The numbers of those they caught.
+    pub key: Stream,
 }
 
-/// \[A\] So many years the herd has lived on this land; of so many of the first ones one is a sire; they were so old, years.
-const HERD_YEARS: i64 = 6;
-const FIRST_OF_A_SIRE: usize = 5;
-const FIRST_AGES: usize = 5;
+/// \[A\] So many years ago the first of the herd was caught on this land.
+const HERD_YEARS: i64 = 8;
 
 impl LandStore {
     /// Another store with its own grounds and herds becomes a part of this one, with the books of its herds.
@@ -301,27 +383,24 @@ impl LandStore {
 
 /// The last years of a country with a herd on it, up to the day before `today`: the beasts that are there now ate of its
 /// grass and of its hay, bore, starved and were slaughtered by the same laws as from now on. `store` holds the two grounds
-/// and nothing else. A land that feeds none has none left.
-pub fn past_herd(store: &mut LandStore, past: &Past<'_>, h: &Herders<'_>, today: i64) {
+/// and nothing else. It begins with nothing but the hours of its keepers (`tame_one`). A land that feeds none has none left. Gives how many
+/// were taken out of the wild.
+pub fn past_herd(store: &mut LandStore, past: &Past<'_>, h: &Herders<'_>, today: i64) -> u64 {
     let days = past.year.len().max(1) as i64;
     store.year_d = past.year_d;
-    for (n, id) in h.first.iter().enumerate() {
-        let age_y = (2 + n % FIRST_AGES) as f64;
-        let mut b = HerdBody::of(h.sp, h.card, h.card.kg, age_y, h.yard.clone());
-        b.female = n % FIRST_OF_A_SIRE != 0;
-        b.range = Some(h.range.clone());
-        store.herd_in(id, b);
-        let rec = store.herd.entry(id.clone()).or_default();
-        (rec.tame, rec.tamed) = (1.0, true);
-    }
+    let mut caught = 0;
     let first = today - HERD_YEARS * days;
     store.last_day = Some(first - 1);
     for day in first..today {
         tick::far_days(store, day, &|_, d| {
             past.year.get((d - past.from).rem_euclid(days) as usize)
         });
-        keep_herd(store, h.yard, h.seconds, h.road_m);
+        let left = keep_herd(store, h.yard, h.seconds, h.road_m).left_s;
+        let key = h.key.sub(day);
+        let new = tame_one(store, (h.yard, h.range), (h.sp, &h.of), left, key);
+        caught += u64::from(new.0.is_some());
         store.herd.retain(|_, r| r.body.is_some() && !r.dead);
         store.herd_news.clear();
     }
+    caught
 }

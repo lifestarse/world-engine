@@ -5,7 +5,7 @@ use super::biology;
 use super::perception::medium_factor;
 use super::tables::*;
 use super::tree::{
-    company, learnt, Kind, Traits, Tree, DEAD, DRIFT, FLESH, FOODS, GREEN, HAS, RICH,
+    company, keeps, learnt, Kind, Traits, Tree, DEAD, DRIFT, FLESH, FOODS, GREEN, HAS, RICH,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -373,7 +373,7 @@ fn words_of(s: Signal) -> f64 {
 /// tree, by the same rule, over that of a man: a warm body with free hands, one child at a time and his brain in his herd.
 fn mind_of(t: &Traits, comm: &[Signal]) -> MindCard {
     let man = MindCard::default();
-    let learns = |hold, herd, ln_litter, q| learnt(hold, company(herd), ln_litter, 1.0, q);
+    let learns = |hold, herd, ln_litter, q| learnt(hold, company(herd), ln_litter, 1.0, keeps(q));
     MindCard {
         quotient: round_to(t.quotient(), 3),
         herd: round_to(t.herd(), 1).max(1.0),

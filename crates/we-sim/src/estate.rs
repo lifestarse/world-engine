@@ -5,15 +5,17 @@
 use crate::effects::apply_effects;
 use crate::events::SimEvent;
 use crate::household::{same_dwelling, same_household, shares_purse};
-use crate::kin::{next_of_kin, pair_bases};
+use crate::kin::{children_of, next_of_kin, pair_bases};
 use crate::oracles::WorldOracles;
 use crate::state::{Relation, WorldState};
+use crate::vital::spouse_of;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use we_contracts::effect::{Effect, FoodAt, Party};
 use we_contracts::error::ContractError;
 use we_contracts::items::ItemAt;
 use we_contracts::keys::{FactId, GoodId, ObligationId, SpecKey};
+use we_contracts::larder::market;
 use we_contracts::lump::Sink;
 use we_contracts::scales::{MemorySource, PersonSlot, PlaceSlot, Sex};
 use we_core::id::{ActorId, ItemId, PersonId, SiteId};
@@ -24,9 +26,10 @@ use we_mind::error::MindResult;
 use we_mind::events::{Memory, MindEvent, MoodChanged, TieChanged};
 use we_mind::mind::mood::{temper, Emotion};
 use we_mind::person::money::Stock;
-use we_mind::person::obligations::{ObligationStore, Owed};
+use we_mind::person::obligations::{NewObligation, ObligationKind, ObligationStore, Owed};
 use we_mind::person::ties::{apply_perceived, DeedKind, PerceivedDeed, TieAxis, TieRole};
 use we_mind::person::verbs::vkey;
+use we_mind::person::work::{Job, JobState};
 use we_perception::knowledge::{Learn, PersonRef, Provenance, TellerRef, Value};
 use we_perception::KnowledgeError;
 
@@ -80,9 +83,11 @@ pub(crate) fn after_death(
     // Who is close and who follows is read before any word of the household changes.
     let untold = mourners(st, or, dead, at);
     let successor = successor_of(st, or, dead, at);
-    let heir = heir_of(st, dead);
-    out.extend(settle_estate(st, or, dead, heir, !goods, at));
-    succeed(st, dead, successor, heir);
+    let heirs = heirs_of(st, dead);
+    let heir = heir_of(st, dead, &heirs);
+    out.extend(settle_estate(st, or, dead, (heir, &heirs), !goods, at));
+    crate::holdings::pass(st, dead, &heirs);
+    succeed(st, dead, successor, heir, at);
     st.open_deaths.insert(
         dead,
         OpenDeath {
@@ -150,16 +155,50 @@ pub(crate) fn mourners(
     out
 }
 
-/// Who inherits: the next of kin (`kin::next_of_kin`) when he belongs to the same settlement, else its country, else
-/// nobody of the modelled economy.
-fn heir_of(st: &WorldState, dead: PersonId) -> Party {
+/// Who inherits, all alike: the partner; without one the children who still live in the house of the dead, for the others
+/// took their part when they left it, else all the children; else the next of kin (`kin::next_of_kin`). Only who belongs
+/// to the same settlement. The same rule divided the houses a new world begins with (`we_society::village`).
+fn heirs_of(st: &WorldState, dead: PersonId) -> Vec<PersonId> {
+    let Some(home) = st.people.get(dead).map(|p| p.home_site()) else {
+        return Vec::new();
+    };
+    let here = |h: &PersonId| {
+        st.people
+            .get(*h)
+            .is_some_and(|x| x.core.alive && x.home_site() == home)
+    };
+    if let Some(partner) = spouse_of(st, dead).filter(here) {
+        return vec![partner];
+    }
+    let mut children: Vec<PersonId> = children_of(st, dead).into_iter().filter(here).collect();
+    if !crate::holdings::of_houses(st, home) {
+        // With machines the eldest has it all.
+        children.truncate(1);
+    }
+    let at_home: Vec<PersonId> = children
+        .iter()
+        .copied()
+        .filter(|c| same_household(st, *c, dead))
+        .collect();
+    if !at_home.is_empty() {
+        at_home
+    } else if !children.is_empty() {
+        children
+    } else {
+        next_of_kin(st, dead, None)
+            .filter(here)
+            .into_iter()
+            .collect()
+    }
+}
+
+/// The first of the heirs, else the country of the settlement, else nobody of the modelled economy.
+fn heir_of(st: &WorldState, dead: PersonId, heirs: &[PersonId]) -> Party {
     let Some(home) = st.people.get(dead).map(|p| p.home_site()) else {
         return Party::World;
     };
-    match next_of_kin(st, dead, None)
-        .filter(|h| st.people.get(*h).is_some_and(|x| x.home_site() == home))
-    {
-        Some(h) => Party::Person(h),
+    match heirs.first() {
+        Some(h) => Party::Person(*h),
         None => st
             .sites
             .get(home)
@@ -230,18 +269,24 @@ fn word(rs: Relation, r: Relation, sex: Option<Sex>) -> Relation {
 
 /// The household and the papers after the death: a new head with the lease, the others in their relation to him, no job
 /// and no income of the dead, and the heir in his place as hirer, payer and landlord. The record of the dead himself
-/// keeps its words: names read them. What a hirer still owed him for his work lapses.
-fn succeed(st: &mut WorldState, dead: PersonId, successor: Option<PersonId>, heir: Party) {
+/// keeps its words: names read them. What a hirer still owed him for his work is owed to the heir (`inherit_work`).
+fn succeed(
+    st: &mut WorldState,
+    dead: PersonId,
+    successor: Option<PersonId>,
+    heir: Party,
+    at: Instant,
+) {
     let Some(p) = st.people.get_mut(dead) else {
         return;
     };
     let mut lease = p.econ.home.take();
-    p.econ.job = None;
+    let mut jobs: Vec<Job> = p.econ.job.take().into_iter().collect();
     p.econ.dues.clear();
     p.econ.income = Money(0);
     if let Some(left) = p.ext.left.as_mut() {
         lease = left.lease.take();
-        left.job = None;
+        jobs.extend(left.job.take());
     }
     if let Some(s) = successor {
         let rs = st
@@ -316,6 +361,83 @@ fn succeed(st: &mut WorldState, dead: PersonId, successor: Option<PersonId>, hei
             d.payer = heir;
         }
     }
+    if let Party::Person(h) = heir {
+        for job in jobs {
+            inherit_work(st, h, job, at);
+        }
+    }
+}
+
+/// The work of a dead man that is not paid yet is owed to his heir: with that of somebody of his house who works for the same
+/// hirer, else as that of a work which has ended. A hirer who is a person owes the coin for it where the heir has
+/// another work.
+fn inherit_work(st: &mut WorldState, heir: PersonId, job: Job, at: Instant) {
+    if !(job.owed_s > 0.0) || job.hirer == Party::Person(heir) {
+        return;
+    }
+    let head = crate::larder::holder(st, heir);
+    let house = st
+        .people
+        .iter()
+        .filter(|(id, p)| p.core.alive && crate::larder::holder(st, *id) == head)
+        .map(|(id, _)| id);
+    let same = [heir, head].into_iter().chain(house).find(|id| {
+        let j = st.people.get(*id).and_then(|p| p.econ.job.as_ref());
+        j.is_some_and(|j| j.hirer == job.hirer)
+    });
+    if let Some(j) = same
+        .and_then(|id| st.people.get_mut(id))
+        .and_then(|p| p.econ.job.as_mut())
+    {
+        // The same coin, or where there is none the same hours.
+        let rate = if job.wage.0 > 0 && j.wage.0 > 0 {
+            job.wage.0 as f64 / j.wage.0 as f64
+        } else {
+            1.0
+        };
+        j.owed_s += job.owed_s * rate;
+        return;
+    }
+    let Some(p) = st.people.get_mut(heir) else {
+        return;
+    };
+    if p.econ.job.is_none() {
+        p.econ.job = Some(Job {
+            person: heir,
+            place: None,
+            shift: None,
+            since: None,
+            duties: Vec::new(),
+            rank: 0,
+            strikes: 0,
+            state: JobState::Quit,
+            years: None,
+            ..job
+        });
+        return;
+    }
+    let coins = job.owed_s * job.wage.0.max(0) as f64 / market().month_work_s;
+    if let Party::Person(hirer) = job.hirer {
+        let now = at.minute().0;
+        let made = st.obligations.add(NewObligation {
+            kind: ObligationKind::Debt,
+            debtor: hirer,
+            creditor: heir,
+            what: Owed::Cash,
+            amount: coins.clamp(0.0, f64::from(u32::MAX)) as u32,
+            due: now
+                + crate::ports::LOAN_DAYS
+                    * i64::from(st.sites.get(p.core.site).map_or(1440, |s| s.day_min())),
+            made: now,
+            witnesses: Vec::new(),
+            terms: Vec::new(),
+        });
+        if let Err(e) = made.map(|_| ()) {
+            if coins >= 1.0 {
+                let _ = st.gap("sim.estate.batch", format!("{heir:?}:{e}"));
+            }
+        }
+    }
 }
 
 /// Debts, claims, cash and goods in one batch: all of it or nothing. The oldest debts are paid first; what the estate
@@ -325,11 +447,11 @@ fn settle_estate(
     st: &mut WorldState,
     or: &WorldOracles,
     dead: PersonId,
-    heir: Party,
+    (heir, heirs): (Party, &[PersonId]),
     with_goods: bool,
     at: Instant,
 ) -> Vec<SimEvent> {
-    let planned = estate_batch(st, dead, heir, with_goods, at);
+    let planned = estate_batch(st, dead, (heir, heirs), with_goods, at);
     let (store, fx) = match planned {
         Ok(x) => x,
         Err(e) => {
@@ -373,7 +495,7 @@ fn commit(
 fn estate_batch(
     st: &WorldState,
     dead: PersonId,
-    heir: Party,
+    (heir, heirs): (Party, &[PersonId]),
     with_goods: bool,
     at: Instant,
 ) -> MindResult<(ObligationStore, Vec<Effect>)> {
@@ -438,20 +560,27 @@ fn estate_batch(
         .into_iter()
         .map(|o| (o.id, matches!(o.what, Owed::Deed(_))))
         .collect();
+    let mut next = heirs.iter().cycle();
     for (id, deed) in claims {
-        match heir {
-            Party::Person(h) if !deed => store.pass_claim(id, h)?,
+        match next.next() {
+            Some(h) if !deed => store.pass_claim(id, *h)?,
             _ => store.forgive(id)?,
         }
     }
-    if cash > 0 {
-        fx.push(Effect::Money {
-            from: Party::Person(dead),
-            to: heir,
-            amount: Money(cash),
-        });
+    // Equal parts; what cannot be divided is the first one's.
+    let part = cash / heirs.len().max(1) as i64;
+    let rest = cash - part * heirs.len().saturating_sub(1) as i64;
+    let others = heirs.iter().skip(1).map(|h| (Party::Person(*h), part));
+    for (to, n) in std::iter::once((heir, rest)).chain(others) {
+        if n > 0 {
+            fx.push(Effect::Money {
+                from: Party::Person(dead),
+                to,
+                amount: Money(n),
+            });
+        }
     }
-    // The food of the household: the heir's, or it rots where nobody of the settlement inherits.
+    // The food of the household stays on the table of the first heir, or it rots where nobody of the settlement inherits.
     for (spec, grams) in food.into_iter().filter(|(_, g)| *g > 0) {
         fx.push(Effect::Food {
             from: FoodAt::Of(Party::Person(dead)),
@@ -463,11 +592,43 @@ fn estate_batch(
             grams,
         });
     }
+    let mut things = Vec::new();
     if with_goods {
-        fx.extend(rest_of_goods(st, dead, heir, &stock, &taken, at));
+        things.extend(rest_of_goods(st, dead, heir, &stock, &taken, at));
     }
-    fx.extend(owned_fx(st, dead, heir, &taken));
+    things.extend(owned_fx(st, dead, heir, &taken));
+    fx.extend(deal(things, heirs));
     Ok((store, fx))
+}
+
+/// Things that would all go to the first of the heirs are dealt out among them, one after the other; whoever gets a thing owns
+/// it.
+fn deal(mut fx: Vec<Effect>, heirs: &[PersonId]) -> Vec<Effect> {
+    let Some(first) = heirs.first().filter(|_| heirs.len() > 1) else {
+        return fx;
+    };
+    let me = ActorId::Person(*first);
+    let mut whose: BTreeMap<ItemId, PersonId> = BTreeMap::new();
+    let mut turn = heirs.iter().copied().cycle();
+    let mut next = || turn.next().unwrap_or(*first);
+    for e in &mut fx {
+        match e {
+            Effect::ItemMoved {
+                item,
+                to: ItemAt::Person { holder, .. },
+            } if *holder == me => {
+                *holder = ActorId::Person(*whose.entry(*item).or_insert_with(&mut next));
+            }
+            Effect::ItemOwner { item, to } if *to == Some(me) => {
+                *to = Some(ActorId::Person(
+                    *whose.entry(*item).or_insert_with(&mut next),
+                ));
+            }
+            Effect::Thing { to, .. } if *to == Party::Person(*first) => *to = Party::Person(next()),
+            _ => {}
+        }
+    }
+    fx
 }
 
 fn person_of(p: Party) -> Option<ActorId> {
@@ -641,7 +802,7 @@ pub fn hand_over(
             break;
         }
         heir = if step < HEIR_DEPTH {
-            heir_of(st, h)
+            heir_of(st, h, &heirs_of(st, h))
         } else {
             Party::World
         };
@@ -649,6 +810,10 @@ pub fn hand_over(
     let none = BTreeSet::new();
     let mut fx = rest_of_goods(st, dead, heir, &stock, &none, at);
     fx.extend(owned_fx(st, dead, heir, &none));
+    let heirs = heirs_of(st, dead);
+    if heirs.first().map(|h| Party::Person(*h)) == Some(heir) {
+        fx = deal(fx, &heirs);
+    }
     out.extend(commit(st, or, dead, &fx, at).0);
     if let Some(d) = st.open_deaths.get_mut(&dead) {
         d.goods = false;
@@ -894,6 +1059,7 @@ pub(crate) fn break_overdue(st: &mut WorldState, or: &WorldOracles, at: Instant)
             scale: b.share_unpaid,
         };
         for observer in knows {
+            out.extend(crate::debts::hears_word(st, observer, b.debtor, false, at));
             let Some(p) = st.people.get(observer).filter(|p| p.core.alive) else {
                 continue;
             };
@@ -1090,6 +1256,39 @@ mod tests {
             break_overdue(&mut st, &or, late).is_empty(),
             "a dead man breaks no word"
         );
+    }
+
+    /// The field and the money of the last parent are divided among the children, and what was owed for his work is still owed.
+    #[test]
+    fn children_share_what_is_left_and_the_hirer_still_owes() {
+        let (mut st, or, ids) = family(42);
+        let (man, wife, son, daughter) = (ids[0], ids[1], ids[4], ids[2]);
+        let p = st.people.get_mut(daughter).expect("p");
+        (p.core.relation, p.core.sex) = (Some(Relation::Daughter), Some(Sex::Female));
+        (p.core.head, p.ext.home, p.core.father) = (Some(man), Some(HOME), Some(man));
+        for pid in [son, daughter] {
+            st.people.get_mut(pid).expect("p").econ.job = None;
+        }
+        pay_in(&mut st, man, 301);
+        crate::holdings::enter(&mut st, site_a(), ("farmer", false), man, 2.0);
+        let job = st.people.get_mut(man).and_then(|p| p.econ.job.as_mut());
+        job.expect("he works").owed_s = 5000.0;
+        let at = st.now;
+        kill(&mut st, &or, &[wife], at);
+        kill(&mut st, &or, &[man], at);
+        assert_eq!(cash(&st, son) + cash(&st, daughter), 301);
+        assert!((cash(&st, son) - cash(&st, daughter)).abs() == 1);
+        for child in [son, daughter] {
+            assert_eq!(crate::holdings::held(&st, child), 1.0);
+        }
+        let owed: f64 = st
+            .people
+            .iter()
+            .filter(|(_, p)| p.core.alive)
+            .filter_map(|(_, p)| p.econ.job.as_ref())
+            .map(|j| j.owed_s)
+            .sum();
+        assert_eq!(owed, 5000.0);
     }
 
     #[test]

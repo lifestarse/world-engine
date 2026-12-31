@@ -78,6 +78,7 @@ pub(super) fn seeding_rows(
         people: Vec::new(),
         in_town: false,
         holder: None,
+        land: None,
         belongings: Vec::new(),
         point: ScenePoint {
             planet: PlanetRef {
@@ -233,6 +234,7 @@ pub(super) fn a_planet_path_outside_the_tree_is_a_spec_error() {
 pub(super) fn small_cfg() -> EngineConfig {
     EngineConfig {
         cosmos_subdiv: 2,
+        tech: Default::default(),
         ..EngineConfig::default()
     }
 }
@@ -386,13 +388,13 @@ pub(super) fn the_cataclysm_tech_epochs_follow_the_tech_of_the_configuration() {
         )
     };
     let (got, gaps) = epochs_under(TechConfig::Schedule {
-        initial: spec.tech,
+        initial: spec.tier(),
         changes: vec![(step, TechTier::Modern)],
     });
     assert!(gaps.is_empty(), "{gaps:?}");
     let want = tech_epochs(
         &Epoch::new(d.start()),
-        spec.tech,
+        spec.tier(),
         &[(step, TechTier::Modern)],
         from + TECH_HORIZON_YEARS,
     )
@@ -406,7 +408,7 @@ pub(super) fn the_cataclysm_tech_epochs_follow_the_tech_of_the_configuration() {
         changes: Vec::new(),
     });
     let fault = SocietyFault::TechMismatch {
-        want: spec.tech,
+        want: spec.tier(),
         have: TechTier::Modern,
     };
     assert_eq!(gaps, vec![format!("world.cataclysm.tech:{fault}")]);
@@ -799,7 +801,7 @@ pub(super) fn a_named_year_is_the_year_of_the_world() {
         ..small_cfg()
     };
     let spec = GenesisSpec {
-        tech: TechTier::Medieval,
+        tech: Some(TechTier::Medieval),
         // A people with fire, so the schedule alone decides the tier.
         species: any.species,
         ..in_year(year)
@@ -815,7 +817,7 @@ pub(super) fn a_named_year_is_the_year_of_the_world() {
 #[test]
 pub(super) fn a_people_without_fire_is_refused_a_medieval_home() {
     let spec = GenesisSpec {
-        tech: TechTier::Medieval,
+        tech: Some(TechTier::Medieval),
         ..GenesisSpec::default()
     };
     let mut p = native(70.0, 16.0, 75.0);

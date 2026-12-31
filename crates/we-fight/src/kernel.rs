@@ -739,8 +739,9 @@ impl FightPorts for KernelPorts {
     ) -> Known<StrikeResult> {
         let (att, def) = (tryk!(actor_of(attacker)), tryk!(actor_of(defender)));
         let mut weapon = tryk!(self.catalog.weapon(spec.weapon.as_str())).clone();
-        if spec.sharp {
-            weapon = weapon.sharpened(SHARP_EDGE);
+        let whetted = if spec.sharp { SHARP_EDGE } else { 1.0 };
+        if spec.edge * whetted != 1.0 {
+            weapon = weapon.sharpened(spec.edge * whetted);
         }
         let mut armor = Vec::new();
         for k in &spec.armor {

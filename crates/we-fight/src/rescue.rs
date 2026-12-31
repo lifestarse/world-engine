@@ -406,6 +406,7 @@ mod tests {
                 wet_mass_kg: None,
                 consumed: true,
                 sharp: false,
+                edge: 1.0,
             },
         );
         if let Some(g) = st.gear.get_mut(&p(1)) {
@@ -523,6 +524,7 @@ mod tests {
                 wet_mass_kg: None,
                 consumed: false,
                 sharp: false,
+                edge: 1.0,
             },
         );
         st.gear.get_mut(&p(3)).expect("gear").hands[0] = Some(sword);

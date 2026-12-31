@@ -472,7 +472,7 @@ impl<S: EventStore> Engine<S> {
         f.env.surface = surface.map(str::to_string);
         f.materials = ElFacts::place_materials(pl.kind.key(), surface, indoors);
         // Water: the place graph says where a site has it.
-        f.water_near = water_near(pl, in_water);
+        f.water_near = water_near(pl, in_water).filter(|w| self.source_runs(site, w, self.st.now));
         let mut flow = f.water_near.as_deref() == Some(OPEN_WATER);
         if in_water {
             if let Some(water) = self.open_water(person, site) {

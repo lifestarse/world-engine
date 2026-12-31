@@ -1012,6 +1012,7 @@ dependencies = [
  "we-contracts",
  "we-core",
  "we-cosmos",
+ "we-mind",
  "we-names",
  "we-planet",
 ]

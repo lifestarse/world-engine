@@ -96,11 +96,12 @@ const ZERO_C_K: f64 = 273.15;
 
 /// The land classes the world stages (`land_typed`): field work on the plot of the actor's place,
 /// threshing its lots, and what the wild country around gives there (`WILD_CLASSES`).
-pub const LAND_STAGED: [&str; 23] = [
+pub const LAND_STAGED: [&str; 24] = [
     "tame",
     "feed_beast",
     "treat_beast",
     "milk",
+    "take_eggs",
     "shear",
     "slaughter",
     "harness",
@@ -411,7 +412,14 @@ impl<S: EventStore> Engine<S> {
             return;
         }
         match we_sim::wild::read(&mut self.st, &self.or, site) {
-            Ok(true) => {}
+            Ok(true) => {
+                if let Some(s) = self.st.sites.get_mut(site) {
+                    let tier = s.tech.index();
+                    if let Some(w) = s.wild.as_mut().filter(|w| w.harvests <= 0.0) {
+                        w.harvests = land::data::harvests_of(tier);
+                    }
+                }
+            }
             Ok(false) => self.gap(
                 "world.acts.wild",
                 "no planet model: the wild life of the country is unknown",
@@ -1061,6 +1069,9 @@ impl<S: EventStore> Engine<S> {
             let it = s.item;
             let key = it.spec.as_str();
             let mut t = CraftThing::of(TargetRef::Item(it.id), key, it.mass_kg);
+            if let Some(made) = &it.made {
+                t = t.made_of(&made.mat, made.work);
+            }
             t.in_hand = s.facts.held;
             t.broken = it.state == ItemState::Broken;
             t.wet = it.state == ItemState::Wet;

@@ -405,6 +405,7 @@ fn strike_cases() {
             wet_mass_kg: None,
             consumed: true,
             sharp: false,
+            edge: 1.0,
         },
     );
     st3.gear.get_mut(&p(2)).unwrap().hands[0] = Some(ItemId(5));
@@ -681,6 +682,7 @@ fn rescue_drag_and_aid() {
             wet_mass_kg: None,
             consumed: true,
             sharp: false,
+            edge: 1.0,
         },
     );
     st4.gear.get_mut(&p(1)).unwrap().carried.push(ItemId(1));
@@ -709,6 +711,7 @@ fn grapple_cases() {
             wet_mass_kg: None,
             consumed: true,
             sharp: false,
+            edge: 1.0,
         },
     );
     let ports = StubPorts::default();

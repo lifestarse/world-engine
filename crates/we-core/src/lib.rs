@@ -18,6 +18,7 @@ pub mod event;
 pub mod gap;
 pub mod geo;
 pub mod id;
+pub mod kept;
 pub mod ledger;
 pub mod math;
 pub mod prelude;
@@ -45,4 +46,3 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DOMAINS: &[rng::Domain] = &[ledger::LEDGER_ID_DOMAIN, rng::ROOT_DOMAIN];
 /// Event kinds of the core crate (re-export of `event::KIND_AUDIENCES`).
 pub const KIND_AUDIENCES: &[(&str, event::Audience)] = event::KIND_AUDIENCES;
-

@@ -534,11 +534,14 @@ pub(crate) mod tests {
                 sex: None,
                 occupation: None,
                 in_town: false,
+                age_years: None,
+                lives_in: None,
             }],
             belongings: vec![GoodId::new("knife").unwrap()],
             point: point(site(1)),
             in_town: false,
             holder: None,
+            land: None,
         }
     }
 

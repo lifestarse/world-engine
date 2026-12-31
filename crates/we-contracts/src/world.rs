@@ -686,6 +686,12 @@ pub struct KnownPerson {
     pub occupation: Option<PropKey>,
     /// Does the person live in the town part of the settlement?
     pub in_town: bool,
+    /// \[NEW\] Kin of the lived generations of the settlement (we-society `village`): his age in real years, and whether he
+    /// lives under the roof of the home. None = the source knows neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age_years: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lives_in: Option<bool>,
 }
 
 /// \[NEW\] What is fixed about the head of a genesis home before the home is drawn.
@@ -719,11 +725,14 @@ pub struct HomeSetup {
     pub point: ScenePoint,
     /// Does the household live in the town part of the settlement?
     pub in_town: bool,
-    /// The parent who earns, rents and owns here when the head is below the working age; None = the head
-    /// himself. occupation, workplace, monthly_income, monthly_rent, savings and belongings are the holder's.
+    /// The parent who earns, rents and owns here when the head is below the working age or, before the industrial tier,
+    /// lives unmarried in the house of a parent; None = the head himself. occupation, workplace, monthly_income, monthly_rent, savings and belongings are the holder's.
     /// The key is required: a record without it is refused.
     #[serde(deserialize_with = "Option::deserialize")]
     pub holder: Option<PersonId>,
+    /// \[NEW\] The part of the field of the settlement this house has: 1 = that of the mean house. None = nobody counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub land: Option<f64>,
 }
 
 impl Record for HomeSetup {

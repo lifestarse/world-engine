@@ -229,6 +229,7 @@ impl ItemRegistry {
                 burnt_s: 0.0,
                 lit_since: None,
                 lump: None,
+                made: None,
             },
         );
         id

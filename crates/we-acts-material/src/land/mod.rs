@@ -21,10 +21,11 @@ pub mod tick;
 pub use data::{data, LaClass, ToolAlt};
 pub use ground::{End, Ground, GroundDay, Matter, Standing};
 pub use herd::{beast_number, HerdBody, HerdBook, HerdNews};
-pub use keep::{keep_herd, past_herd, too_many, Care, Herders, Kept};
+pub use keep::{keep_herd, past_herd, tame_one, too_many, Care, Herders, Kept};
 pub use kinds::Wild;
 pub use ops::{run_step, StepEnv, StepResult};
 pub use tick::{
+    past_field, 
     beast_step, carry_dung, daily, far_days, offer, sheaves_lost, work_plot, DayWeather, LaOption,
 };
 
@@ -878,7 +879,8 @@ pub struct LandStore {
     #[serde(default)]
     #[serde(with = "crate::common::pairs")]
     pub seen: BTreeMap<(ActorId, EntityId), i64>,
-    /// \[NEW\] Animals taken around a place, by species, that no young have replaced yet (`LandStore::grow_back`).
+    /// \[NEW\] Animals taken around a place, by species, since the world last heard of it (`LandStore::take_taken`): there they
+    /// are missing, and there others are born.
     #[serde(with = "crate::common::pairs", default)]
     pub taken: BTreeMap<(EntityId, String), f64>,
     /// \[NEW\] Strikes of days the store has not ticked yet, in the order they came.
@@ -1034,7 +1036,7 @@ impl LandStore {
     pub fn hide(&mut self, place: &EntityId, thing: EntityId) {
         self.hidden.entry(place.clone()).or_default().insert(thing);
     }
-    /// \[NEW\] Animals per km2 left around a place of the 'base' that live there untouched.
+    /// \[NEW\] Animals per km2 left around a place of the 'base' that the world knew there.
     pub fn density_now(&self, place: &EntityId, sp: &str, base: f64) -> f64 {
         let taken = self
             .taken
@@ -1043,31 +1045,16 @@ impl LandStore {
             .unwrap_or(0.0);
         (base - taken / game_ground_km2(base)).max(0.0)
     }
-    /// \[NEW\] A day of a hunted kind. Those still there have young, and the young of the untouched country around come
-    /// in as far as they stray. A full country has as many young, and they die for want of food; where some were taken
-    /// they find it. So nobody comes from nothing, and never are there more than the food keeps.
-    fn grow_back(&mut self, place: &EntityId, sp: &str, of: &WildStock) {
-        let ground = game_ground_km2(of.per_km2);
-        let full = of.per_km2 * ground;
-        let key = (place.clone(), sp.to_string());
-        let Some(taken) = self.taken.get_mut(&key).filter(|_| full > 0.0) else {
-            return;
-        };
-        let here = (1.0 - *taken / full).max(0.0);
-        // Part of the young that settle farther from home than the ground is wide.
-        let across_km = (ground / std::f64::consts::PI).sqrt();
-        let strays = we_core::math::exp(-std::f64::consts::LN_2 * across_km / of.stray_km);
-        *taken -= of.young_a_day * full * (1.0 - here) * (here + strays);
-        if *taken < 0.01 {
-            self.taken.remove(&key);
-        }
+    /// \[NEW\] What was taken around the places since the last call.
+    pub fn take_taken(&mut self) -> BTreeMap<(EntityId, String), f64> {
+        std::mem::take(&mut self.taken)
     }
     /// \[NEW\] Whether one can still be met around a place. Of a kind that is at home there: while a whole one is left. Of a
     /// kind that needs a wider country and only passes: while half of what passes is left \[unverified\].
-    pub fn some_left(&self, place: &EntityId, sp: &str, base: f64) -> bool {
+    pub fn some_left(&self, place: &EntityId, sp: &str, of: &WildStock) -> bool {
         let (now, at_home) = (
-            self.density_now(place, sp, base) * GAME_AREA_KM2,
-            base * GAME_AREA_KM2,
+            self.density_now(place, sp, of.per_km2) * GAME_AREA_KM2,
+            of.full_km2 * GAME_AREA_KM2,
         );
         now > 0.0 && now >= if at_home >= 1.0 { 1.0 } else { 0.5 * at_home }
     }
@@ -1079,7 +1066,7 @@ impl LandStore {
             .filter(|(sp, s)| {
                 s.card.in_water()
                     && (kg.0..=kg.1).contains(&s.card.kg)
-                    && self.some_left(&pl.id, sp, s.per_km2)
+                    && self.some_left(&pl.id, sp, s)
             })
             .map(|(sp, s)| {
                 let per_km2 = self.density_now(&pl.id, sp, s.per_km2);

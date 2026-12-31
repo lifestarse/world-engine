@@ -14,7 +14,7 @@ use we_core::math;
 use we_core::time::{Instant, Span, MINUTES_PER_YEAR};
 use we_environ::hearth_house::DRY_WOOD_J_KG;
 use we_sky::weather::engine::{Spell, SpellEnd, WeatherEngine, WeatherPoint};
-use we_society::geo::ClimateTest;
+use we_society::geo::{ClimateTest, Verdicts};
 
 /// Days of a spell \[unverified\]: long enough for a house to take its warmth and for a body to run out of water, and one day, the
 /// worst of a storm.
@@ -235,6 +235,24 @@ impl ClimateTest for Livable {
         };
         // The heat asks for no wood.
         Some(bears(SpellEnd::Hot, 0)? && bears(SpellEnd::Cold, wood())?)
+    }
+
+    fn told(&self) -> Verdicts {
+        let known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        known.iter().map(|(k, rows)| (*k, rows.clone())).collect()
+    }
+
+    /// The first row that tells of a spell counts, so the rows keep their order.
+    fn recall(&self, verdicts: Verdicts) {
+        let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        for (key, rows) in verdicts {
+            let here = known.entry(key).or_default();
+            for row in rows {
+                if !here.contains(&row) {
+                    here.push(row);
+                }
+            }
+        }
     }
 }
 

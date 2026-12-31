@@ -140,7 +140,15 @@ fn stretch(
     } else {
         j.to
     };
-    ev.extend(sit_down(st, or, pid, shop, today, t, DayMode::OffScreen));
+    ev.extend(sit_down(
+        st,
+        or,
+        pid,
+        (shop, None),
+        today,
+        t,
+        DayMode::OffScreen,
+    ));
     let d = road_air(st, or, pid, &j, t, midnight, &mut ev);
     let has = crate::clothes::wardrobe(st, pid);
     let mut death = None;

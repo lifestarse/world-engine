@@ -22,7 +22,8 @@ use we_core::event::{Audience, EventPayload};
 use we_core::id::WorldSeed;
 use we_core::math;
 use we_core::rng::{Domain, Stream};
-use we_planet::{Biome, Boundary, Gas, Planet};
+use we_planet::ice::Colder;
+use we_planet::{Boundary, Gas, Planet};
 use we_sky::calendar::{Calendar, CalendarConfig};
 use we_sky::weather::climate::ClimateColumns;
 use we_sky::weather::engine::WeatherEngine;
@@ -595,14 +596,16 @@ pub fn landmass_regions(p: &Planet) -> Vec<CataclysmRegion> {
 pub const VOLCANO_LISTED: f64 = 0.5;
 pub const VOLCANO_CALDERA: f64 = 0.9;
 
-/// \[A\] Ice of a cold time flows as far as land whose warmest season is this cool, C.
-const ICE_REACHES_C: f64 = 14.0;
-/// \[A\] What `ice_would_cover` finds on a planet made like the Earth (the mean of twelve), share of the surface.
-const ICE_OF_EARTH: f64 = 0.035;
-/// Swing of the summer light on the Earth as its ice follows it, W/m2.
-const ICE_LIGHT_OF_EARTH: f64 = 15.0;
-/// \[A\] The most an ice cover answers, against the Earth.
-const ICE_ANSWERS_MOST: f64 = 1.5;
+/// \[A\] Cold of the summers for each W/m2 of their light that is missing, K; cold of a planet for a whole surface of new white ice, K;
+/// the most that the gas cools which the cold sea takes out of the air, K, and the new ice, a share of the surface, that takes half
+/// of it; and rounds until all agree.
+const ICE_LIGHT_COOLS: f64 = 0.5;
+const ICE_COOLS_K: f64 = 35.0;
+const GAS_COOLS_K: f64 = 8.0;
+const ICE_HALF_GAS: f64 = 0.03;
+const ICE_ROUNDS: usize = 10;
+/// Cold of the last cold time of the Earth, K, as `we-hazards` counts it (`GLACIAL_MAX_K`).
+const COLD_TIME_OF_EARTH_K: f64 = 6.5;
 /// Latitude whose summer decides over the ice, degrees, and the years looked at with their step.
 const ICE_LATITUDE_DEG: f64 = 65.0;
 const ICE_LOOKS_YR: f64 = 400_000.0;
@@ -929,28 +932,33 @@ impl PlanetModel {
         (sea_w > 0.0).then(|| depth_w / sea_w)
     }
 
-    /// Share of the planet that is land without ice, yet so cool in its summer that ice would come over it in a cold time.
-    fn ice_would_cover(&self) -> f64 {
-        let c = &self.planet.columns;
-        let warmest =
-            |i: usize| c.t_north_summer_c.as_slice()[i].max(c.t_south_summer_c.as_slice()[i]);
-        let frac = &self.planet.grid().frac;
-        (0..frac.len())
-            .filter(|&i| !c.sea.as_slice()[i] && c.biome.as_slice()[i] != Biome::IceSheet)
-            .filter(|&i| warmest(i) < ICE_REACHES_C)
-            .map(|i| frac[i])
-            .sum()
+    /// \[NEW\] How much colder a cold time is, K, when the light of the summers swings by `light_w_m2`: the ice that comes over the
+    /// land by the snow balance of the map ([`we_planet::ice`]) gives light back and takes gas out of the air, and that cold
+    /// brings more ice, until there is no more land for it.
+    fn cold_time_k(&self, light_w_m2: f64) -> f64 {
+        let summer_k = ICE_LIGHT_COOLS * light_w_m2;
+        let now = self.planet.land_ice_share(Colder::default());
+        let mut mean_k = 0.0;
+        for _ in 0..ICE_ROUNDS {
+            let ice = self.planet.land_ice_share(Colder { mean_k, summer_k });
+            let grew = (ice - now).max(0.0);
+            let next = ICE_COOLS_K * grew + GAS_COOLS_K * grew / (grew + ICE_HALF_GAS);
+            if (next - mean_k).abs() < 0.05 {
+                return next;
+            }
+            mean_k = next;
+        }
+        mean_k
     }
 
     /// \[NEW\] How the ice of the land swings: with the tilt and the turning of the axis of this planet, as its neighbours,
     /// its moons and its star pull it (`we_astro::orbits::secular`), and with the ice itself, which gathers for long and
     /// then breaks down in step with the stretching of the orbit. The first number is how far it answers, the Earth = 1:
-    /// by the land the ice would come over, and by how much more or less summer light the orbit gives.
+    /// by how much colder its cold times are ([`Self::cold_time_k`]).
     pub fn ice_swings(&self) -> (f64, Vec<CataclysmSwing>) {
         let still = (0.0, Vec::new());
-        let land = self.ice_would_cover();
         // Ice grows of snow, and snow comes from a sea.
-        if !(land > 0.0) || self.sea_mean_depth_m().is_none() {
+        if self.sea_mean_depth_m().is_none() {
             return still;
         }
         let (Ok(cycles), Ok(light)) = (
@@ -1005,8 +1013,11 @@ impl PlanetModel {
                 phase: -std::f64::consts::FRAC_PI_2,
             },
         );
-        let answers = land / ICE_OF_EARTH * (all / ICE_LIGHT_OF_EARTH);
-        (answers.min(ICE_ANSWERS_MOST), swings)
+        let answers = self.cold_time_k(all) / COLD_TIME_OF_EARTH_K;
+        if !(answers > 0.0) {
+            return still;
+        }
+        (answers, swings)
     }
 
     /// Planet -> cataclysm planet input (critic C1). `years_since_snapshot` picks the star's
@@ -1235,7 +1246,7 @@ mod tests {
         // The ice of the Earth swings with its tilt (41 000 years), its axis (19 to 24 thousand) and by itself.
         let s = &ce.ice_swings;
         assert!(
-            (0.4..=1.5).contains(&ce.glacial_sensitivity),
+            (0.2..=2.0).contains(&ce.glacial_sensitivity),
             "{}",
             ce.glacial_sensitivity
         );

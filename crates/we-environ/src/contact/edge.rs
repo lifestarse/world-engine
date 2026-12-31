@@ -23,7 +23,7 @@
 
 use super::{known, Gaps};
 use crate::fire::fuel::WOOD_FSP_PCT;
-use crate::materials::{bar_bend_n, wood_reg, WoodReg};
+use crate::materials::{bar_bend_n, mid, table, wood_reg, WoodReg};
 use we_contracts::laws::{Laws, Missing, Num};
 use we_contracts::matter::{Edge, Thing};
 use we_core::math;
@@ -105,6 +105,18 @@ pub fn elastic_pa(t: &Thing, laws: &Laws) -> Result<f64, Gaps> {
     } else {
         Ok(strength(t, laws, "e_pa")?)
     }
+}
+
+/// The stuff of the edges in the weapon table.
+const USUAL_EDGE: &str = "iron";
+
+/// \[NEW\] How much deeper an edge of this stuff and this work bites than a usual one of iron, as `Weapon::sharpened` takes
+/// it. A tip is at least as wide as the force over the hardness of the blade (see above), and penetration goes with the
+/// fourth root of the pressure under it. A stuff whose hardness nobody measured counts as the usual one.
+pub fn bite(mat: &str, work: f64) -> f64 {
+    let hard = |m: &str| mid(table(), m, "hard_pa");
+    let ratio = hard(mat).zip(hard(USUAL_EDGE)).map_or(1.0, |(a, b)| a / b);
+    math::powf(ratio, 0.25) * work
 }
 
 /// What an edge did.
@@ -237,13 +249,19 @@ pub fn break_n(b: &Thing, span_m: f64, one_end: bool, laws: &Laws) -> Result<f64
 mod tests {
     use super::*;
     use crate::contact::contact;
-    use crate::materials::table;
     use we_contracts::keys::{MaterialKey, PropKey};
     use we_contracts::laws::LawSet;
     use we_contracts::matter::{Drive, Form, Limit, Matter};
 
     const KEEN: Edge = Edge { tip_m: 12.5e-6, angle_deg: 33.0, len_m: 0.05 };
     const DULL: Edge = Edge { tip_m: 190e-6, ..KEEN };
+    #[test]
+    fn an_edge_bites_by_its_stuff_and_its_work() {
+        assert!((bite("iron", 1.0) - 1.0).abs() < 1e-12 && bite("iron", 0.8) < 1.0);
+        assert!(bite("copper", 1.0) < 1.0 && bite("bronze", 1.0) > 1.0 && bite("steel", 1.0) > bite("bronze", 1.0));
+        assert_eq!(bite("cloth", 1.0), 1.0);
+    }
+
     const PUSH_N: f64 = 402.0;
     const BLOW_J: f64 = 8.3;
 

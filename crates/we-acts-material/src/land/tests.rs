@@ -1319,44 +1319,30 @@ fn a_hunted_animal_is_one_less_until_others_come() {
         judge(&LaFrame::new("hunt"), &f, &store).unwrap_err().code,
         "no_game"
     );
-    // The young of those still there fill the gap, and where they stray far, the young from around do.
-    let missing_after = |taken: f64, stray_km: f64, days: i64| {
-        let mut st = LandStore {
-            last_day: Some(0),
-            ..LandStore::default()
-        };
-        st.take_game(&place(), "ungulate", taken);
-        let calm = DayWeather {
-            t_c: 10.0,
-            rain_mm: 0.0,
-            snow: SnowPack::default(),
-            density: BTreeMap::from([(
-                "ungulate".to_string(),
-                stock("ungulate", 3.6, 0.001, stray_km),
-            )]),
-        };
-        for day in 1..=days {
-            daily(
-                &mut st,
-                day,
-                &|_, _| Some(calm.clone()),
-                we_core::rng::Stream::root(WorldSeed(1)),
-                day as f64 * 24.0,
-            )
-            .unwrap();
-        }
-        st.taken.get(&key).copied().unwrap_or(0.0)
-    };
-    let full = 3.6 * GAME_AREA_KM2;
-    // Half of them are there: a thousandth of these is born, and half of the young find food.
-    assert!((missing_after(full / 2.0, 1e-3, 1) - (full / 2.0 - 0.00025 * full)).abs() < 1e-9);
-    // Nobody is there and nobody comes: nobody is born.
-    assert_eq!(missing_after(full, 1e-3, 400), full);
-    // The young from around settle there, and in the end there are as many as before and no more.
-    assert!(missing_after(full, 10.0, 400) < 0.9 * full);
-    assert_eq!(missing_after(full, 10.0, 10_000), 0.0);
     let back: LandStore = serde_json::from_str(&serde_json::to_string(&store).unwrap()).unwrap();
     assert_eq!(back, store);
+    // The world takes the catches over: the country is as much the poorer, and here nothing is missing twice.
+    assert_eq!(store.take_taken().get(&key), Some(&11.0));
+    assert!(store.taken.is_empty());
+}
+
+/// \[NEW\] The trees of a plot are felled by hand before it is sown, and nothing of them is lost.
+#[test]
+fn a_field_is_cleared_of_its_trees_first() {
+    let mut p = Plot {
+        area_m2: 100.0,
+        ..Plot::default()
+    };
+    p.ground.trees.wood = Matter::in_spec("firewood", 10.0).unwrap();
+    let before = p.ground.stock().matter;
+    let (_, left) = tick::work_plot(&mut p, 3600.0, None, 0);
+    assert_eq!(left, 0.0);
+    let some = p.trunks_kg_m2();
+    assert!(some < 10.0 && some > 0.0, "{some}");
+    let after = p.ground.stock().matter;
+    assert!((before.c - after.c).abs() < 1e-6 && (before.n - after.n).abs() < 1e-6);
+    let (_, left) = tick::work_plot(&mut p, 1e9, None, 1);
+    assert!(left > 0.0 && p.trunks_kg_m2() < 1e-9);
 }
 
 #[test]
@@ -1418,6 +1404,7 @@ fn a_trap_is_set_only_where_what_it_catches_lives() {
 pub(super) fn stock(sp: &str, per_km2: f64, young_a_day: f64, stray_km: f64) -> WildStock {
     WildStock {
         per_km2,
+        full_km2: per_km2,
         young_a_day,
         stray_km,
         card: card(sp),
@@ -1469,8 +1456,8 @@ fn two_traps_do_not_catch_the_same_last_animal() {
     let first = first.expect("a jaw trap catches something in years");
     assert_eq!(held(&store), 1);
     let taken = store.taken[&(place(), "predator".to_string())];
-    assert!(taken < 1.0 && taken > 0.99, "{taken}");
-    // At a thousandth of a young one a day it takes years until there is a whole one again.
+    assert_eq!(taken, 1.0);
+    // Here nothing grows back: the country has the young (`we_sim::wild::live`).
     for day in first + 1..first + 200 {
         run(&mut store, day);
     }
@@ -1779,7 +1766,7 @@ fn a_herd_lives_on_the_ground_it_stands_on() {
 fn crops_and_forage_follow_from_the_plants_of_the_place() {
     use we_contracts::plants::{given, stands, wetness};
     let here = stands(given(), 9.0, wetness(800.0, 9.0), 1200.0, false);
-    let crops = data::crops_of(&here);
+    let crops = data::crops_of(&here, data::harvests_of(1));
     assert!(crops.contains_key("wheat") && !crops.contains_key("oak"));
     let w = &crops["wheat"];
     assert!((0.08..0.13).contains(&w.yield_kg_m2) && (0.01..0.03).contains(&w.seed_kg_m2));

@@ -1309,6 +1309,8 @@ mod port_trait {
                 sex: None,
                 occupation: None,
                 in_town: false,
+                age_years: None,
+                lives_in: None,
             }],
             belongings: vec![GoodId::new("knife").unwrap()],
             point: ScenePoint {
@@ -1336,6 +1338,7 @@ mod port_trait {
             },
             in_town: false,
             holder: None,
+            land: None,
         }
     }
 

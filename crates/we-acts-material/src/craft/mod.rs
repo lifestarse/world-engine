@@ -40,6 +40,8 @@ pub const HARDNESS_FREE: &[&str] = &[
 ];
 /// Fallback quality of a recipe with tool_none_ok.
 pub const TOOL_NONE_OK: f64 = 0.3;
+/// No tool does its work better than so many times the usual one.
+const BEST: f64 = 1.2;
 /// Hours a craft trace lasts: a day, longer with the kilograms worked or lost. [unverified]
 pub(crate) const TRACE_BASE_H: f64 = 24.0;
 
@@ -126,6 +128,32 @@ impl CraftThing {
             parts: row.map(|r| r.parts.clone()).unwrap_or_default(),
         }
     }
+    /// The same thing of this stuff and so well made. The caps of a row are those of a usual one; what bites bites by the
+    /// hardness of its stuff, and all it does it does as well as it was made.
+    #[must_use]
+    pub fn made_of(mut self, mat: &str, work: f64) -> CraftThing {
+        let Some(m) = data().materials.get(mat) else {
+            return self;
+        };
+        let bite = (1.0 + f64::from(m.hard)) / (1.0 + f64::from(self.hard()));
+        for (cap, q) in &mut self.caps {
+            let stuff = if HARDNESS_FREE.contains(&cap.as_str()) {
+                1.0
+            } else {
+                bite
+            };
+            *q = (*q * stuff * work).min(BEST);
+        }
+        if mat != self.mat {
+            self.props = m.props.iter().cloned().collect();
+            if self.form == "fastener" {
+                self.props.insert("fastener".into());
+            }
+            self.group.clone_from(&m.group);
+            self.mat = mat.to_string();
+        }
+        self
+    }
     #[must_use]
     pub fn held(mut self) -> CraftThing {
         self.in_hand = true;
@@ -147,7 +175,7 @@ impl CraftThing {
         }
         let q = *self.caps.get(c)?;
         Some(if self.marks.contains("sharp") {
-            (q * we_contracts::fight::SHARP_EDGE).min(1.2)
+            (q * we_contracts::fight::SHARP_EDGE).min(BEST)
         } else {
             q
         })

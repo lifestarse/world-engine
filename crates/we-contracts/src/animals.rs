@@ -148,7 +148,31 @@ const DAY_KM: f64 = 0.875;
 const HUNTER_DAY_KM: f64 = 3.87;
 const DAY_KM_EXP: f64 = 0.22;
 
+/// \[NEW\] \[A\] How fast somebody who looks for game goes, km/h.
+pub const SEARCH_KM_H: f64 = 3.0;
+/// \[A\] Of the beasts that a hunter by trade comes near to he brings home this part: most have seen him first.
+const KILLS: f64 = 0.01;
+/// \[A\] Water that a crew sweeps with its net in an hour, km2 for each hand, and the fish it holds, kg.
+const NET_KM2_H: f64 = 3.0e-4;
+const NET_KG: std::ops::RangeInclusive<f64> = 0.05..=50.0;
+
 impl AnimalCard {
+    /// \[NEW\] Ground on which one hour of a hunter (or of a fisher) takes all that live of this kind, km2: so much of a country is
+    /// swept, whatever is still in it, and an empty one gives nothing.
+    pub fn swept_km2_h(&self) -> f64 {
+        if self.in_water() {
+            return if NET_KG.contains(&self.kg) {
+                NET_KM2_H
+            } else {
+                0.0
+            };
+        }
+        if self.is_game() {
+            2.0 * self.flee_m() / 1000.0 * SEARCH_KM_H * KILLS
+        } else {
+            0.0
+        }
+    }
     /// It lives on flesh in the first place.
     pub fn hunts(&self) -> bool {
         self.food[FLESH] >= 0.5
@@ -362,6 +386,9 @@ impl Web {
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WildStock {
     pub per_km2: f64,
+    /// \[NEW\] As many as the food of the country keeps; `per_km2` is less where they were hunted or fell ill.
+    #[serde(default)]
+    pub full_km2: f64,
     /// New grown ones of a day for each that lives.
     pub young_a_day: f64,
     /// Half of them settle farther from home than this.

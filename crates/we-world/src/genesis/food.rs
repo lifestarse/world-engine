@@ -9,24 +9,22 @@
 //! The numbers marked \[A\] are estimates; that good land of the Middle Ages keeps some 25 people on a km2 is a check, no input.
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use we_acts_material::land::data::{crops_of, Crop};
+use we_acts_material::land::data::{crops_of, harvests_of, Crop};
 use we_acts_material::land::Matter;
-use we_body::animals::{per_km2, young_a_year, Country, Pasture};
-use we_contracts::animals::{Kinds, Web, DEAD, DRIFT, FLESH, GREEN, RICH, WATER};
+use we_body::animals::{left_under, per_km2, wild_stock, Country, Pasture};
+use we_contracts::animals::{Kinds, Web, WildStock, DEAD, DRIFT, GREEN, RICH, WATER};
 use we_contracts::keys::SpeciesId;
 use we_contracts::plants::{lies, stands, wetness, Flora};
 use we_contracts::world::SpeciesProfile;
 use we_core::math;
 use we_planet::records::SoilTexture;
 use we_planet::Planet;
+use we_sim::wild::{feeds_kcal_kg, FINDS};
 use we_society::geo::{Board, FoodTest, FED_TIERS};
 use we_society::people::even_fed;
 
 const YEAR_DAYS: f64 = 365.25;
 const M2_KM2: f64 = 1.0e6;
-/// \[A\] What a day of work, walk and rest takes against rest alone, and the need of a mean head against that of a grown one.
-const LIVES: f64 = 1.65;
-const MEAN_HEAD: f64 = 0.78;
 /// \[A\] Hours a year that the hands of a people have for its food, for each head, beside house, fire and cloth; and the hours
 /// of a harvest that does not wait: a month of ten hours, six hands of ten heads.
 const HOURS: f64 = 900.0;
@@ -35,12 +33,12 @@ const REAP_HOURS: f64 = 180.0;
 const FRESH: f64 = 1.5;
 /// \[A\] What a head that gathers or herds wins of its need where nobody is in its way.
 const GATHERS: f64 = 1.5;
-/// \[A\] The part of the wild food of a year that people come by before it rots, falls or is eaten by others, and what of it the
-/// lean season leaves: nobody stores berries.
-const FINDS: f64 = 0.01;
+/// \[A\] What of the wild food that people come by (`we_sim::wild::FINDS`) the lean season leaves: nobody stores berries.
 const LEAN: f64 = 0.25;
-/// \[A\] Part of the new flesh of the wild that spears and nets take without emptying the land.
-const HUNTS: f64 = 0.1;
+/// Hours a day on a km2 for which the yield of the hunt is counted: the first, and each so many times the one before.
+const HUNT_FROM: f64 = 1.0e-4;
+const HUNT_STEP: f64 = 1.5;
+const HUNT_STEPS: usize = 32;
 /// \[A\] What of the grass of a year the mouths of beasts get before it is trodden, dry or snowed in.
 const GRAZED: f64 = 0.25;
 /// \[A\] Milk, blood and flesh of a herd against its new flesh alone.
@@ -199,7 +197,11 @@ struct Nature {
     foods: [f64; 5],
     /// Part of what grows that is green within the reach of a beast.
     grass: f64,
-    crops: Vec<Plant>,
+    /// What an hour of the hunt brings where so many are spent on each km2 day after day, kcal (`left_under`): the more
+    /// hunt, the fewer beasts are left and the less it is.
+    hunt: [f64; HUNT_STEPS],
+    /// The field plants as they are after the harvests that a people of a tier has behind it.
+    crops: [Vec<Plant>; FED_TIERS],
 }
 
 /// The food of a planet in the state of its life.
@@ -231,9 +233,7 @@ impl PlanetFood {
         animals: Kinds,
         species: &[SpeciesProfile],
     ) -> PlanetFood {
-        let need = |p: &SpeciesProfile| {
-            we_body::needs::kleiber_kcal_day(p.mass_kg) * LIVES * MEAN_HEAD * YEAR_DAYS
-        };
+        let need = |p: &SpeciesProfile| we_sim::trade::head_kcal_day(p.mass_kg) * YEAR_DAYS;
         let eater = |p: &SpeciesProfile| Eater {
             diet: p.diet.as_str().to_string(),
             need: need(p),
@@ -294,29 +294,57 @@ impl PlanetFood {
             km2: LIKE_KM2,
         };
         let fauna = per_km2(&web, &self.animals, &country, &pasture, water);
-        let flesh: f64 = fauna
-            .iter()
-            .filter_map(|(name, n)| Some((self.animals.get(name)?, n)))
-            .filter(|(c, _)| c.is_game())
-            .map(|(c, n)| n * young_a_year(&web, c, t_c) * c.kg * web.flesh_kcal_kg)
-            .sum();
+        let game: Vec<(f64, WildStock)> = (fauna.iter())
+            .filter_map(|(name, n)| Some(wild_stock(&web, self.animals.get(name)?, t_c, *n)))
+            .map(|s| (s.per_km2 * s.card.swept_km2_h() * s.card.kg, s))
+            .filter(|(kg_h, _)| *kg_h > 0.0)
+            .collect();
+        let hunt = std::array::from_fn(|k| {
+            let hours = HUNT_FROM * math::powi(HUNT_STEP, k as i32);
+            let kg_h: f64 = game
+                .iter()
+                .map(|(kg_h, s)| kg_h * left_under(s, hours))
+                .sum();
+            kg_h * feeds_kcal_kg(water) / LIKE_G_M2
+        });
         // A g on a m2 is a tonne on a km2.
         let grown = |f: usize| 1000.0 * web.plant_kcal_kg * web.part(f, water) * web.digests(f);
         let mut foods = [0.0; 5];
         for f in [GREEN, RICH, DEAD, DRIFT] {
             foods[f] = grown(f);
         }
-        foods[FLESH] = flesh * web.digests(FLESH) / LIKE_G_M2;
         let green = web.lies[GREEN];
         Nature {
             foods,
             grass: green[WATER + 1],
-            crops: if water {
-                Vec::new()
-            } else {
-                crops_of(&flora).values().filter_map(Plant::of).collect()
-            },
+            hunt,
+            crops: std::array::from_fn(|tier| {
+                let of = crops_of(&flora, harvests_of(tier));
+                let rows = of.values().filter(|_| !water);
+                rows.filter_map(Plant::of).collect()
+            }),
         }
+    }
+}
+
+impl Nature {
+    /// What the wild beasts of a km2 on which so much grows give in a year for good, kcal: as many hunt there as an hour of
+    /// it still feeds each of them (`need_h`, kcal). One more would find too few left.
+    fn hunted(&self, grows: f64, need_h: f64) -> f64 {
+        let mut hours = 0.0;
+        for (k, kcal_h) in self.hunt.iter().enumerate() {
+            let at = HUNT_FROM * math::powi(HUNT_STEP, k as i32);
+            let now = kcal_h * grows;
+            if now < need_h {
+                let was = if k > 0 { self.hunt[k - 1] * grows } else { 0.0 };
+                if was > now {
+                    hours += (at - hours) * ((was - need_h) / (was - now)).clamp(0.0, 1.0);
+                }
+                break;
+            }
+            hours = at;
+        }
+        hours * YEAR_DAYS * need_h
     }
 }
 
@@ -425,10 +453,11 @@ impl FoodTest for PlanetFood {
             * ROCK_FED;
         let sown_soil = worth(c.soil.texture, c.soil.depth_m);
         let mut before = Board::default();
-        for (w, b) in WAYS.iter().zip(&mut out) {
+        let game = n.hunted(grows, who.need / HOURS);
+        for ((w, b), crops) in WAYS.iter().zip(&mut out).zip(&n.crops) {
             let wild_part = 1.0 - w.open - w.graze;
             let found = |f: usize| grows * n.foods[f] * wild_part * FINDS * LEAN;
-            let hunted = grows * n.foods[FLESH] * wild_part * HUNTS;
+            let hunted = game * wild_part;
             // On the ground that is theirs people and beasts get what of it can be got at all.
             let tended = |f: usize| grows * n.foods[f] * (w.open + w.graze) * GRAZED;
             let herds = {
@@ -447,7 +476,7 @@ impl FoodTest for PlanetFood {
             let sows = matches!(who.diet.as_str(), "omnivore" | "herbivore");
             let sown = w.open * (1.0 - w.fallow) * sown_soil;
             let field = (sows && !water && sown > 0.0)
-                .then(|| field(w, &n.crops, &c.t_month_c, grows, (c.precip_mm, c.runoff_mm)))
+                .then(|| field(w, crops, &c.t_month_c, grows, (c.precip_mm, c.runoff_mm)))
                 .flatten();
             let gathered = match who.diet.as_str() {
                 "herbivore" => found(RICH) + found(GREEN) + tended(GREEN) * LEAN,

@@ -754,7 +754,7 @@ fn sold_grain_leaves_the_store() {
     (demand[a], demand[b]) = (100.0, 100.0);
     (own[a], own[b]) = (Some(0u32), Some(1u32));
     // One edge that moves all of the surplus in the first round.
-    let edges = [(a, b, 1.0 / TRADE_STEP)];
+    let edges = [(a, b, 1.0 / TRADE_STEP, 0.0)];
     let stores = |seller: f64, buyer: f64| {
         let months = |x: f64| x * 100.0 / YEAR_MONTHS;
         let room = migration_and_trade::GrainRoom {

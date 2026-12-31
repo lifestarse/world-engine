@@ -2,7 +2,7 @@
 
 use super::*;
 use we_contracts::effect::Party;
-use we_mind::person::money::Housing;
+use we_mind::person::money::{home_rent, Housing};
 use we_mind::person::work::GivenHome;
 use we_sim::det::person_id;
 use we_sim::life::{child_parents, contact_years, kin_age, Family, KinAge};
@@ -25,14 +25,15 @@ impl JobPlace {
 
 impl Roster {
     /// The kind of a species that a household here can be of.
-    fn kind(&self, species: Option<SpeciesId>) -> PersonKind {
+    pub(super) fn kind(&self, species: Option<SpeciesId>) -> PersonKind {
         self.kinds
             .get(&species)
             .copied()
             .unwrap_or_else(PersonKind::human)
     }
 
-    /// \[NEW\] The draws of household `k` with `left` persons still to place: a working head,
+    /// \[NEW\] The people of household `k` with `left` persons still to place: before the industrial level those of a lived house
+    /// (`lived`), from then on by draws: a working head,
     /// usually a partner, children and sometimes a parent of the head, all of one species and in one part of the
     /// settlement. Every draw is keyed by the generation and the household number, so the same seed gives the same
     /// people. The tables are in human years and are read through the kind of the species; ages come out in real years.
@@ -40,6 +41,9 @@ impl Roster {
         let mut out: Vec<PersonInit> = Vec::new();
         if left == 0 {
             return Ok(out);
+        }
+        if let Some(lived) = self.lived_members(k, left) {
+            return lived;
         }
         let site = self.epoch.site;
         let tier = self.epoch.place.tier;
@@ -73,8 +77,6 @@ impl Roster {
                 init.occupation = occupation;
                 init
             };
-        let children_work = usize::from(tier) < TechTier::Industrial.index();
-        let work_age = kind.years(we_sim::life::work_age_y(tier_at(tier)));
         let id = |who: &str| person_id(self.seed, &format!("{key}.{who}"));
         let mut left = left;
         let head_sex = kind.body_sex(if s.unit("sex") < 0.5 {
@@ -89,7 +91,7 @@ impl Roster {
             Relation::Head,
             head_sex,
             head_age,
-            Some(head_occ.clone()),
+            Some(head_occ),
         ));
         left -= 1;
         if left > 0 && s.unit("partnered") < HH_PARTNERED {
@@ -100,8 +102,7 @@ impl Roster {
                 Sex::Male => (Relation::Wife, Sex::Female),
                 Sex::Female => (Relation::Husband, kind.body_sex(Sex::Male)),
             };
-            // Without money every grown person works for the food.
-            let occ = if tier == 0 || s.unit("partner_works") < HH_PARTNER_WORKS {
+            let occ = if s.unit("partner_works") < HH_PARTNER_WORKS {
                 Some(job(s.unit("partner_occ"))?)
             } else {
                 None
@@ -134,8 +135,7 @@ impl Roster {
                     (Relation::Son, Sex::Male)
                 };
                 let age = (lo + (hi - lo) * c.unit("age")).max(kind.years(0.1));
-                let occ = (children_work && age >= work_age).then(|| head_occ.clone());
-                let mut init = member(&format!("child.{j}"), word, sex, age, occ);
+                let mut init = member(&format!("child.{j}"), word, sex, age, None);
                 (init.mother, init.father) = (mother, father);
                 out.push(init);
                 left -= 1;
@@ -195,7 +195,11 @@ impl Roster {
             kinds,
             households: Vec::new(),
             seed,
+            lived: lived::Lived::default(),
         };
+        if r.live(placed) {
+            return Ok(r);
+        }
         while placed < want {
             let left = want - placed;
             let size = r.draw(r.households.len() as u32, left)?.len() as u32;
@@ -226,13 +230,18 @@ impl Roster {
 
     /// The draws of household `k` of this generation.
     pub(super) fn stream(&self, k: u32) -> we_core::rng::Stream {
+        self.root().sub(k)
+    }
+
+    /// The draws of this generation.
+    pub(super) fn root(&self) -> we_core::rng::Stream {
         let mut s = we_core::rng::Stream::root(self.seed).domain(DOMAIN_GENESIS);
         if !self.epoch.home {
             s = s.sub("at").sub(self.epoch.site);
         }
         match self.epoch.generation {
-            0 => s.sub(k),
-            g => s.sub("generation").sub(g).sub(k),
+            0 => s,
+            g => s.sub("generation").sub(g),
         }
     }
 
@@ -268,7 +277,7 @@ impl Roster {
 }
 
 /// The tier of an index of `TechTier`; one past the last is the last.
-fn tier_at(index: u8) -> TechTier {
+pub(super) fn tier_at(index: u8) -> TechTier {
     TechTier::ALL
         .get(usize::from(index))
         .copied()
@@ -574,6 +583,7 @@ pub fn materialise_household(
         rows.swap(0, n);
     }
     let mut added = Vec::new();
+    let holds = roster.holds(i);
     for (n, r) in rows.into_iter().enumerate() {
         if st.people.contains(r.pid) || r.dies <= now {
             continue;
@@ -588,6 +598,22 @@ pub fn materialise_household(
         if n == 0 {
             init.relation = Some(Relation::Head);
             init.lives_in = false;
+            if let (Some(h), Some(s)) = (&holds, st.sites.get(roster.epoch.site)) {
+                let month = s.ref_income;
+                let month = if has_money(tech) { month } else { Money::ZERO };
+                let saved = h.saved_months * month.0 as f64;
+                let rent = if h.rents && month > Money::ZERO {
+                    home_rent(month, 1.0).map_err(|e| GenesisError::Sim(e.to_string()))?
+                } else {
+                    Money::ZERO
+                };
+                init.means = Means::Home(GivenHome {
+                    income: month,
+                    rent,
+                    landlord: Party::Place(st.yard(roster.epoch.site)),
+                    savings: Money(saved as i64),
+                });
+            }
         } else {
             init.head = Some(head).filter(|h| st.people.contains(*h));
             if let Some(by) = heir {
@@ -608,6 +634,10 @@ pub fn materialise_household(
             if n == 0 && heir.is_some() {
                 p.core.succeeded = Some(first);
             }
+        }
+        if let Some(h) = holds.as_ref().filter(|_| n == 0) {
+            let of = (h.trade.as_str(), h.in_town);
+            we_sim::holdings::enter(st, roster.epoch.site, of, id, h.land);
         }
         added.push(id);
     }
@@ -764,7 +794,7 @@ fn fill_larders(st: &mut WorldState, or: &WorldOracles, new: &BTreeSet<PersonId>
             h.core.alive
                 && h.is_at(p.core.site)
                 && h.ext.address == p.ext.address
-                && p.core.relation.is_some_and(we_sim::household::shares_purse)
+                && we_sim::household::of_the_house(&p.core)
         })
     };
     let heads: Vec<PersonId> = new.iter().copied().filter(keeps_house).collect();
@@ -881,15 +911,15 @@ pub fn populate(
             site.population = cfg
                 .bare_population
                 .max(u64::from(spec.persons.min(cfg.max_genesis_persons.max(1))));
-            site.set_tech(spec.tech);
+            site.set_tech(spec.tier());
             // The bare place is an open plain without water.
             site.ground =
                 BTreeSet::from([Ground::Field, Ground::Pasture, Ground::Wood, Ground::Game]);
-            if !has_money(spec.tech) {
+            if !has_money(spec.tier()) {
                 site.ref_income = Money::ZERO;
             }
             st.add_site(site);
-            let (init, _, _) = head_init(d, spec, BARE_SITE, seed, spec.tech);
+            let (init, _, _) = head_init(d, spec, BARE_SITE, seed, spec.tier());
             add(&mut st, or, init, &mut events)?
         }
     };
@@ -1044,7 +1074,7 @@ fn home_people(
     events: &mut Vec<SimEvent>,
 ) -> Result<PersonId, GenesisError> {
     let (seed, kind) = (st.seed, d.kind());
-    let tech = st.sites.get(home.city_id).map_or(spec.tech, |s| s.tech);
+    let tech = st.sites.get(home.city_id).map_or(spec.tier(), |s| s.tech);
     let work_age = kind.years(we_sim::life::work_age_y(tech));
     let (mut head_init, head_age, head_sex) = head_init(d, spec, home.city_id, seed, tech);
     let head_id = person_id(seed, HEAD_KEY);
@@ -1112,6 +1142,12 @@ fn home_people(
         .and_then(|k| Some((at(k, &family)?, k.sex?)));
     let mut living: Vec<Kin> = Vec::new();
     for mut k in kin {
+        if k.known.age_years.is_some() {
+            // The lived generations tell how old he is.
+            k.age = k.known.age_years;
+            living.push(k);
+            continue;
+        }
         match kin_age(&kind, seed, &k.natural, k.rel, &family) {
             KinAge::At(a) => k.age = Some(a),
             // Whoever keeps the home of the head is alive, whatever the record calls him.
@@ -1180,6 +1216,7 @@ fn home_people(
         });
     };
     let parents_of_head = (head_init.mother, head_init.father);
+    let head_works = head_age >= work_age;
     let top = match holder.and_then(|h| living.iter().position(|k| k.pid == h)) {
         None => {
             earner(&mut head_init);
@@ -1201,10 +1238,20 @@ fn home_people(
             }));
             head_init.head = Some(top);
             head_init.in_town = Some(home.in_town);
+            // A grown child works in the trade of the house.
+            if head_works {
+                head_init.occupation = Some(home.occupation.as_str().to_string());
+                head_init.belongings = HouseholdPack::builtin()
+                    .outfit(tech.index() as u8, head_init.occupation.as_deref());
+            }
             add(st, or, head_init, events)?;
             top
         }
     };
+    if let Some(land) = home.land {
+        let of = (home.occupation.as_str(), home.in_town);
+        we_sim::holdings::enter(st, home.city_id, of, top, land);
+    }
 
     // The colleague and the boss work where the head does (DECISIONS 52), whatever their own trade:
     // the place graph has one workplace per occupation, so they get the head's here.
@@ -1243,15 +1290,23 @@ fn home_people(
             init.belongings =
                 HouseholdPack::builtin().outfit(tech.index() as u8, init.occupation.as_deref());
         }
+        let same_town = site == home.city_id && k.known.settlement_id == home.city_id;
         match k.rel {
             Relation::Son | Relation::Daughter => (init.mother, init.father) = children_of,
             Relation::Brother | Relation::Sister => (init.mother, init.father) = parents_of_head,
             Relation::Mother | Relation::Father => {
-                let same_town = site == home.city_id && k.known.settlement_id == home.city_id;
                 init.lives_in = same_town
                     && (holder.is_some() || kind.human_years(head_age) < LEAVES_PARENTS_Y);
             }
             _ => {}
+        }
+        if let Some(lives_in) = k.known.lives_in.filter(|_| same_town) {
+            init.lives_in = lives_in;
+            // A child who has left keeps a house of his own.
+            let word = init.relation.unwrap_or(k.rel);
+            if !lives_in && we_sim::homes::lives_with_head(word, false) {
+                (init.relation, init.head) = (Some(Relation::Head), None);
+            }
         }
         let landlord = k.rel == Relation::Landlord;
         let pid = add(st, or, init, events)?;
@@ -1287,6 +1342,8 @@ pub(super) fn relation_of(key: &str) -> Relation {
         "partner" => Relation::Partner,
         "son" => Relation::Son,
         "daughter" => Relation::Daughter,
+        "grandson" => Relation::Grandson,
+        "granddaughter" => Relation::Granddaughter,
         "cousin" => Relation::Cousin,
         "neighbor" | "neighbour" => Relation::Neighbor,
         "landlord" => Relation::Landlord,

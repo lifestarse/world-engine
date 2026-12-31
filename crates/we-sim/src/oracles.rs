@@ -12,7 +12,7 @@ use we_contracts::keys::{PolityId, SpeciesId};
 use we_contracts::larder::Lot;
 use we_contracts::laws::{LawSet, Laws};
 use we_contracts::lump::{Lump, Stuff};
-use we_contracts::polity::{SiteReason, SocietyFault, SpaceLore};
+use we_contracts::polity::{NearSite, SiteReason, SocietyFault, SpaceLore};
 use we_contracts::scales::{DoorState, LinkKind, PlaceKind, PlaceMedium, Sex};
 use we_contracts::space::{Address, Place, PlaceGraph};
 use we_contracts::world::SpeciesCount;
@@ -20,6 +20,7 @@ use we_contracts::world_acts::LevyWay;
 use we_core::id::{ActorId, PersonId, PlaceId, SiteId};
 use we_core::time::{Instant, Span};
 use we_hazards::local::DayHours;
+use we_society::civ::crafts::Held;
 
 /// Hectopascals in a bar (a unit).
 pub(crate) const HPA_PER_BAR: f64 = 1000.0;
@@ -98,6 +99,8 @@ pub struct SiteSeat {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SiteYear {
     pub tech: TechTier,
+    /// The crafts the settlement holds with its neighbours (`we_society::civ::crafts`). None = nobody can say.
+    pub crafts: Option<Held>,
     /// None = the map of the year has no settlement here.
     pub seat: Option<SiteSeat>,
 }
@@ -170,6 +173,16 @@ pub trait PolityOracle {
     /// \[NEW\] The tier, the people and the place of a site in a timeline year. Ok(None) = no map by year (the default).
     fn site_year(&self, _site: SiteId, _year: i64) -> Result<Option<SiteYear>, PolityUnavailable> {
         Ok(None)
+    }
+    /// \[NEW\] A site and the settlements nearest to it on the roads in a timeline year, within so many days of way, the
+    /// nearest first (`crate::trade`). Empty = nobody knows the roads (the default).
+    fn near(
+        &self,
+        _site: SiteId,
+        _year: i64,
+        _days: f64,
+    ) -> Result<Vec<NearSite>, PolityUnavailable> {
+        Ok(Vec::new())
     }
     /// \[NEW\] What the people of a timeline year know and do of space. Ok(None) = not known (the default).
     fn space(&self, _year: i64) -> Result<Option<SpaceLore>, PolityUnavailable> {

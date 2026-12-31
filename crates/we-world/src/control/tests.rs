@@ -800,11 +800,12 @@ fn people_of_a_native_species_have_the_life_stages_of_their_own_timing() {
     // The Neolithic needs no fire: a spec every species can meet.
     let spec = GenesisSpec {
         persons: 40,
-        tech: TechTier::Neolithic,
+        tech: Some(TechTier::Neolithic),
         ..GenesisSpec::default()
     };
     let cfg = EngineConfig {
         cosmos_subdiv: 2,
+        tech: Default::default(),
         ..EngineConfig::default()
     };
     // The seed is pinned: a search builds a world per seed and took most of an hour.

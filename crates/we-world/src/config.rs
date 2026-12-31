@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use we_contracts::config::BarePlace;
 use we_contracts::control::ObservationDetail;
-use we_contracts::genesis::TechConfig;
+use we_contracts::genesis::{GenesisSpec, TechConfig};
 use we_contracts::laws::LawSet;
 use we_contracts::validate::Record;
 use we_sim::{SimConfig, WeatherSample};
@@ -206,7 +206,7 @@ impl Default for EngineConfig {
         EngineConfig {
             genesis: GenesisMode::Full,
             cosmos_subdiv: 5,
-            tech: TechConfig::default(),
+            tech: TechConfig::of_history(),
             sim: SimConfig::default(),
             python_parity: false,
             scene: SceneConfig::default(),
@@ -280,8 +280,20 @@ impl EngineConfig {
                 fog: false,
             }),
             bare_lux: Some(BARE_LUX),
+            // Nobody has a history there: the spec says the level.
+            tech: TechConfig::default(),
             ..EngineConfig::default()
         }
+    }
+
+    /// \[NEW\] The configuration of a world made by this spec: a level it names is an order, and the world has it whatever its
+    /// people would have come to.
+    #[must_use]
+    pub fn asked_by(mut self, spec: &GenesisSpec) -> EngineConfig {
+        if let Some(tier) = spec.tech.filter(|_| self.tech.is_of_history()) {
+            self.tech = TechConfig::Fixed(tier);
+        }
+        self
     }
 
     /// Problems of the configuration; empty = valid.

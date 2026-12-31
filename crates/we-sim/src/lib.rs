@@ -8,6 +8,7 @@
 //!   focus or folded); `acquaintance`: who knows whom by name; `witness`: who perceives a deed.
 //! * `origin`, `homes`, `gear`, `polity`, `law`, `work`, `langs`: bridges of w1 3.16-3.26.
 //! * `estate`: what a death leaves: the heirs, the things, the debts, the news and the mourning.
+//! * `holdings`: who holds the field and the herd of a settlement; `debts`: food that is lent, and whose word is good.
 //! * `remains`: the bodies of the dead, laid down as matter; `burial`: who buries them, when and how.
 //! * `larder`: the food of households and of the market as matter: moving, cooking, eating and keeping it.
 //! * `fires`: the one store of fires and the hearths of the homes; `air`: the air around a person, by place and time;
@@ -38,6 +39,7 @@ pub mod care;
 pub mod clothes;
 pub mod contacts;
 pub mod daily;
+pub mod debts;
 pub mod det;
 pub mod effects;
 pub mod error;
@@ -49,6 +51,7 @@ pub mod flood;
 pub mod gear;
 pub mod hazards;
 pub mod hearing;
+pub mod holdings;
 pub mod home_goods;
 pub mod homes;
 pub mod household;
@@ -77,6 +80,7 @@ pub mod soil;
 pub mod species;
 pub mod state;
 pub mod time;
+pub mod trade;
 pub mod vessel;
 pub mod vital;
 pub mod wares;

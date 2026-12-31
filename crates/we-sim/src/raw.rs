@@ -73,6 +73,15 @@ impl Raw {
     }
 }
 
+/// \[NEW\] Wood in a kg of a ware or a metal with that of its fire, and the trunks in it, without what it is made of, kg.
+pub(crate) fn wood_in(spec: &SpecKey) -> (f64, f64) {
+    let raw = data().of.get(spec).copied().unwrap_or_default();
+    (
+        raw.wood + raw.charred + raw.heat_mj / data().wood_mj_kg,
+        raw.trunks,
+    )
+}
+
 /// Earth and rock are dug out of the country. Where nobody knows the ground nobody can take them out of it.
 pub(crate) fn dig(st: &mut WorldState, site: SiteId, earth_kg: f64, rock_kg: f64) {
     if woods::left_kg(st, site).is_some() && earth_kg + rock_kg > 0.0 {

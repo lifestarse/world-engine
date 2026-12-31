@@ -135,8 +135,10 @@ impl WeatherEngine {
                 .map(|k| (k as i64 - reach as i64).unsigned_abs())
                 .min()
         };
+        // A drizzle has little water for the air: the hours ask the same law as the month.
+        let wets = |h: usize| Self::wet_part(line[h..=h + 2 * reach].iter().sum());
         let moist: Vec<f64> = (0..d)
-            .map(|h| gaps(h).map_or(0.0, |g| 1.0 - g as f64 / (reach as f64 + 1.0)))
+            .map(|h| gaps(h).map_or(0.0, |g| wets(h) * (1.0 - g as f64 / (reach as f64 + 1.0))))
             .collect();
         let p_air: Vec<f64> = (0..d)
             .map(|h| (s.p_s_hpa + fd.dps[h]).max(0.5 * s.p_s_hpa))

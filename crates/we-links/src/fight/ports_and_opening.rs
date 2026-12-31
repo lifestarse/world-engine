@@ -704,6 +704,7 @@ pub fn sync_gear(s: &mut Scene) {
                 wet_mass_kg: None,
                 consumed: true,
                 sharp: it.sharp,
+                edge: it.edge,
             },
         );
     }

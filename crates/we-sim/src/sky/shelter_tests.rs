@@ -52,7 +52,7 @@ fn clothing_follows_the_air_and_the_effort() {
     );
     // DECISIONS.md 21: clothing is the body model's own thermoneutral clothing (s06 3.9 cold
     // kernel), not ISO 7730 comfort clothing (about 1.4 clo at 21 C and 2.6-3.0 clo at 14 C at
-    // rest, which makes the s06 body sweat 1.3-5.9 l a day: `sheltered_day_tests`). In that
+    // rest, which makes the body sweat 0.2-0.4 l a day: `sheltered_day_tests`). In that
     // balance a resting body needs nothing at 21 C still air, and
     // ((37 - 14) / (58.2 * 1.3) - 0.09 - 1 / (3.1 + 4.7)) / 0.155 = 0.5535 clo by the hearth.
     assert_eq!(

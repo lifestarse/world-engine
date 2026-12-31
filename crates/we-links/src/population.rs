@@ -204,7 +204,8 @@ pub fn lost_hands(b: &Body, hands: usize) -> Vec<bool> {
 /// household; zero adds no income term to the status. The rank is numbered as `social::post_of`
 /// reads it (w1 3.22.4: Sergeant = Ten, Captain = Hundred; a private has no post), and what gives him the
 /// power to command (`social::commands`): a private has none. Whether he lives in the built-up part of
-/// his settlement is his own record (`PersonCore.in_town`).
+/// his settlement is his own record (`PersonCore.in_town`). What his house holds and owes comes from the world
+/// (`we_sim::debts::standing`).
 pub fn apply_standing(a: &mut SceneActor, p: &we_sim::Person) {
     use we_sim::polity::Rank;
     a.job = p.core.occupation.clone();
@@ -365,6 +366,7 @@ pub fn actor_of(
     a.unconscious = b.vit.loc_cause.is_some();
     a.sheet.skills = skills.pairs().into_iter().collect();
     apply_standing(&mut a, p);
+    a.standing = we_sim::debts::standing(st, pid);
     a.langs = p.langs.iter().map(|l| (l.lang, l.level)).collect();
     a.native = p.langs.first().map(|l| l.lang);
     a.home_lang = a.native;

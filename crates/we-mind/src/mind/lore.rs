@@ -1,49 +1,96 @@
-//! What one settlement knows. Knowledge lies in heads, and a little of it in things: a craft is a row of steps, each of
-//! which somebody had to be shown or had to find. It costs hours, those of the teacher and those of the pupil, and both
-//! have only what their food leaves them. Who dies takes his steps along; what the last one took is gone until somebody
-//! reads it off a thing that is left or finds it anew.
+//! What a people knows how to do. Knowledge lies in heads, and a little of it in things: a craft is a row of steps, each of
+//! which somebody had to be shown or had to find. It costs hours, those of the teacher and those of the pupil, and both have
+//! only what their food leaves them. Who dies takes his steps along; what the last one took is gone until somebody learns it
+//! from the neighbours, reads it off a thing that is left, or finds it anew.
 //!
-//! The day of the living settlement (`we_sim::learning`) and the years of a settlement nobody looks at (`year_of_lore`) share
-//! `split_lessons`. The chronicle (`we_society::civ`) still draws its finds and losses; this law is to take its place.
+//! Where people live one by one the lessons of a day are those of `we_sim::learning`, by [`split_lessons`]. Where nobody
+//! looks, the same lessons are counted for a circle, the people who meet without a journey: [`Craft::lost_y`] says how often
+//! its last master dies without an heir. It was checked against circles lived head by head (DECISIONS).
 
-use crate::det::{det_unit, D_LORE};
 use serde::{Deserialize, Serialize};
-use std::cmp::Reverse;
-use std::collections::BTreeMap;
 use we_contracts::world::MindCard;
-use we_core::id::WorldSeed;
 use we_core::math;
 
 /// \[A\] The part of his free hours one gives to those who learn from him.
 const TEACHES: f64 = 0.25;
 /// \[A\] Hours a year at one craft that keep a head busy with nothing else.
 const FULL_YEAR_H: f64 = 2000.0;
-/// \[A\] Ages, over that of a grown one, from which one learns a craft and does it.
-const LEARNS_FROM: f64 = 0.35;
-const WORKS_FROM: f64 = 0.75;
-/// \[A\] Strangers' children a master takes who has none of his own to teach.
-const APPRENTICES: usize = 2;
-/// \[A\] What an hour over a finished thing shows of how it was made, and an hour of trying without one, over an hour beside
-/// one who knows.
-const THING_SHOWS: f64 = 0.02;
-const TRYING_FINDS: f64 = 0.0002;
+/// \[A\] The part of a craft that no eye sees: how much, how long, why, what comes after. It has to be told.
+const UNSEEN: f64 = 0.5;
+/// \[A\] What a pupil guesses of the unseen when nobody can tell him, over what he learns when it is told.
+const GUESSED: f64 = 0.05;
+/// \[A\] Pupils a master has at a time.
+const PUPILS: f64 = 2.0;
+/// \[A\] The part of a people that is of an age to learn.
+const YOUNG: f64 = 0.25;
+/// \[A\] Years that one who begins to learn has before him, and those a master works, for a kind that is grown at
+/// [`GROWN_Y`].
+const AHEAD_Y: f64 = 45.0;
+const WORKS_Y: f64 = 30.0;
+const GROWN_Y: f64 = 18.0;
+/// A craft that would last so long is not lost.
+const NEVER_Y: f64 = 1e9;
+/// Heirs one master leaves over those his hours pay for, and the part of his years that the lessons of an heir take out of
+/// them: fitted to circles lived head by head, 525 cases of 200 circles each over 1000 years.
+const HEIRS: f64 = 1.97;
+const LATE: f64 = 0.71;
 /// \[A\] A step sits while so much of the hours it took is left in the head.
-const SITS: f64 = 0.1;
+pub const SITS: f64 = 0.1;
+/// \[A\] The part of his free hours in which one tries what nobody has shown him.
+const TRIES: f64 = 0.05;
+/// \[A\] Hours of trying, of all who try, in which somebody stumbles on one step of the simplest craft; every tier asks for so
+/// many times more, for there is more that does not work.
+const FIND_H: f64 = 3.3e10;
+const HARDER: f64 = 1.8;
+/// \[A\] Hours of work that show a better way of what one can do, over those of trying that find a craft nobody has.
+const AT_WORK: f64 = 0.02;
+/// \[A\] What one better way adds to the work, and the most they all add.
+const FINER: f64 = 0.05;
+const FINEST: f64 = 0.4;
+/// \[A\] Hours of a trade in the head of one who has lived by it for years, to whom the tables of work belong; how the hand
+/// grows with them, by the power law of practice; and the poorest and the best hand.
+const OLD_HAND_H: f64 = 14_000.0;
+const PRACTICE: f64 = 0.2;
+const HANDS: (f64, f64) = (0.3, 1.2);
+/// \[A\] What an hour over a finished thing shows of how it was made, over an hour of trying without one.
+const THING_SHOWS: f64 = 100.0;
+
+/// How much and how well one does with so many hours of a trade in his head, 1 = one who has lived by it for years. The hours
+/// he worked badly and slowly are what he has paid for it.
+pub fn hand(hours: f64) -> f64 {
+    math::powf(hours.max(0.0) / OLD_HAND_H, PRACTICE).clamp(HANDS.0, HANDS.1)
+}
+
+/// What so many better ways of a craft make of its work, 1 = without any.
+pub fn better(ways: u8) -> f64 {
+    1.0 + (FINER * f64::from(ways)).min(FINEST)
+}
+
+/// What an hour of lessons leaves in the pupil, 0..1: what is seen passes to anybody, the unseen only in words. A kind that
+/// cannot say what it does has to guess half of every craft.
+pub fn gets_across(words: f64) -> f64 {
+    let words = words.clamp(0.0, 1.0);
+    let clear = words + (1.0 - words) * GUESSED;
+    1.0 / (1.0 - UNSEEN + UNSEEN / clear)
+}
 
 /// Hours each of `pupils` gets of a teacher with so many free hours. Words reach all at once, a hand shows one at a time.
 pub fn split_lessons(free_h: f64, pupils: usize, words: f64) -> f64 {
-    if pupils == 0 {
-        return 0.0;
-    }
-    free_h.max(0.0) * TEACHES / math::powf(pupils as f64, 1.0 - 0.5 * words)
+    lesson(free_h, pupils as f64, words)
 }
 
-/// One craft of a settlement.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+fn lesson(free_h: f64, pupils: f64, words: f64) -> f64 {
+    if !(pupils > 0.0) {
+        return 0.0;
+    }
+    free_h.max(0.0) * TEACHES / math::powf(pupils, 1.0 - 0.5 * words)
+}
+
+/// One craft: what it asks of the heads that keep it.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Craft {
-    pub name: String,
-    /// Steps it is made of, 1..=32. All of them are needed.
+    /// Steps it is made of. All of them are needed.
     pub steps: u8,
     /// Hours beside one who knows till one step sits.
     pub step_h: f64,
@@ -51,46 +98,10 @@ pub struct Craft {
     pub asked_h: f64,
     /// Years after which half of its things are gone.
     pub thing_half_y: f64,
-    /// Crafts that must be known before anybody can find a step of this one (indices).
-    #[serde(default)]
-    pub after: Vec<usize>,
-}
-
-impl Craft {
-    fn whole(&self) -> u32 {
-        u32::MAX >> (32 - u32::from(self.steps.clamp(1, 32)))
-    }
-}
-
-/// What one head holds of one craft.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Held {
-    /// The steps, a bit each.
-    pub steps: u32,
-    /// Hours that are left of all he spent on it.
-    pub hours: f64,
-}
-
-/// One inhabitant.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Knower {
-    pub id: u64,
-    pub home: u32,
-    pub age_y: f64,
-    /// By craft.
-    pub held: Vec<Held>,
-}
-
-/// The crafts of one settlement, who holds them, and the things that are left of them (by craft).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Crafts {
-    pub crafts: Vec<Craft>,
-    pub heads: Vec<Knower>,
-    pub things: Vec<f64>,
 }
 
 /// What the kind and the food give to learning.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Folk {
     pub card: MindCard,
     pub grown_y: f64,
@@ -100,289 +111,185 @@ pub struct Folk {
     pub free_h: f64,
 }
 
-/// What a year did to the crafts (indices).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LoreYear {
-    /// Nobody holds all of it any more.
-    pub lost: Vec<usize>,
-    /// Somebody holds all of it again, or for the first time.
-    pub found: Vec<usize>,
+impl Folk {
+    /// Years this kind lives through while man lives through one.
+    fn slow(&self) -> f64 {
+        (self.grown_y / GROWN_Y).max(0.01)
+    }
 }
 
-impl Crafts {
-    /// How many could do the craft alone.
-    pub fn masters(&self, c: usize) -> usize {
-        let whole = self.crafts[c].whole();
-        self.heads
-            .iter()
-            .filter(|h| h.held[c].steps == whole)
-            .count()
+impl Craft {
+    /// Hours of lessons of the whole craft.
+    pub fn whole_h(&self) -> f64 {
+        f64::from(self.steps) * self.step_h
     }
 
-    /// One year: the work that is asked for goes to the best, they teach the young of their home or else of the others, the
-    /// rest try for themselves. Births and deaths are the caller's: who is not in `heads` any more takes along what he held.
-    /// `before` = which crafts had a master a year ago, deaths of the year not yet taken off.
-    pub fn year_of_lore(
-        &mut self,
-        before: &[bool],
-        f: &Folk,
-        seed: WorldSeed,
-        year: i64,
-    ) -> LoreYear {
-        let n = self.heads.len();
-        let mut free: Vec<f64> = (self.heads.iter())
-            .map(|h| {
-                if h.age_y >= LEARNS_FROM * f.grown_y {
-                    f.free_h
-                } else {
-                    0.0
-                }
-            })
-            .collect();
-        let known: Vec<bool> = (0..self.crafts.len())
-            .map(|c| self.masters(c) > 0)
-            .collect();
-        let fades = math::powf(0.5, 1.0 / (f.half_y * f.card.keeps()));
-        for c in 0..self.crafts.len() {
-            let craft = self.crafts[c].clone();
-            let whole = craft.whole();
-            let step_h = craft.step_h / f.card.learns;
-            for h in &mut self.heads {
-                h.held[c].hours *= fades;
-            }
-            // The work.
-            let mut doers: Vec<usize> = (0..n)
-                .filter(|i| {
-                    let h = &self.heads[*i];
-                    h.held[c].steps == whole && h.age_y >= WORKS_FROM * f.grown_y
-                })
-                .collect();
-            doers.sort_by(|a, b| {
-                let of = |i: &usize| self.heads[*i].held[c].hours;
-                of(b)
-                    .total_cmp(&of(a))
-                    .then(self.heads[*a].id.cmp(&self.heads[*b].id))
-            });
-            // What he has for this craft; he teaches while he works, and is the slower for it.
-            let whole_h = free.clone();
-            let mut asked = craft.asked_h * n as f64;
-            let mut made = 0.0;
-            let mut masters = Vec::new();
-            for i in doers {
-                let hours = asked.min(FULL_YEAR_H).min(free[i] * (1.0 - TEACHES));
-                if hours <= 0.0 {
-                    continue;
-                }
-                asked -= hours;
-                made += hours;
-                free[i] -= hours;
-                self.heads[i].held[c].hours += hours;
-                masters.push(i);
-            }
-            self.things[c] =
-                self.things[c] * math::powf(0.5, 1.0 / craft.thing_half_y) + made / step_h;
-            // The lessons: to the young, and to who has begun and is not through.
-            let learns = |h: &Knower| {
-                let begun = h.held[c].steps != 0;
-                h.held[c].steps != whole
-                    && h.age_y >= LEARNS_FROM * f.grown_y
-                    && (begun || h.age_y < f.grown_y)
-            };
-            let mut at_home: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
-            // Who has begun goes first.
-            let mut open: Vec<usize> = (0..n).filter(|i| learns(&self.heads[*i])).collect();
-            open.sort_by_key(|i| {
-                let h = &self.heads[*i];
-                (Reverse(h.held[c].steps.count_ones()), h.id)
-            });
-            for i in &open {
-                at_home.entry(self.heads[*i].home).or_default().push(*i);
-            }
-            let mut taken = vec![false; n];
-            let mut taught: Vec<(usize, f64)> = Vec::new();
-            let mut others = open.iter().copied();
-            for &m in &masters {
-                let mut pupils = at_home.remove(&self.heads[m].home).unwrap_or_default();
-                pupils.retain(|p| !taken[*p]);
-                if pupils.is_empty() {
-                    pupils = others
-                        .by_ref()
-                        .filter(|p| !taken[*p])
-                        .take(APPRENTICES)
-                        .collect();
-                }
-                let each = split_lessons(whole_h[m], pupils.len(), f.card.words);
-                free[m] = (free[m] - TEACHES * whole_h[m]).max(0.0);
-                for p in pupils {
-                    taken[p] = true;
-                    taught.push((p, each.min(free[p])));
-                }
-            }
-            for (p, hours) in taught {
-                free[p] -= hours;
-                self.learn(c, p, hours, step_h, 1.0, seed, (year, "shown"));
-            }
-            // Trying alone, with a thing at hand or without one, where the crafts before it are known.
-            if !craft.after.iter().all(|a| known[*a]) {
-                continue;
-            }
-            let shows = if self.things[c] >= 1.0 {
-                THING_SHOWS
-            } else {
-                TRYING_FINDS
-            };
-            for i in 0..n {
-                if self.heads[i].held[c].steps != whole
-                    && self.heads[i].age_y >= WORKS_FROM * f.grown_y
-                {
-                    let hours = free[i] / self.crafts.len() as f64;
-                    self.learn(c, i, hours, step_h, shows, seed, (year, "tried"));
-                }
-            }
-            // What was not used goes, the last step first.
-            for h in &mut self.heads {
-                let held = &mut h.held[c];
-                if held.steps != 0
-                    && held.hours < SITS * step_h * f64::from(held.steps.count_ones())
-                {
-                    held.steps &= u32::MAX >> (held.steps.leading_zeros() + 1).min(31);
-                    if held.hours < SITS * step_h {
-                        held.steps = 0;
-                    }
-                }
-            }
+    /// Those who live by the craft in a circle of so many people: at least one, who does it beside other work.
+    pub fn masters(&self, people: f64, f: &Folk) -> f64 {
+        let each = FULL_YEAR_H.min(f.free_h * (1.0 - TEACHES)).max(1.0);
+        (people * self.asked_h / each).max(1.0)
+    }
+
+    /// The hands it takes in a circle of so many people, where all its crafts ask for so many hours a year of a head. Those
+    /// who live by a craft are fed by what the others have left: where all ask for more than that, each has fewer masters.
+    /// Whoever does some of it teaches, also when it does not fill his year.
+    pub fn hands(&self, people: f64, all_asked_h: f64, f: &Folk) -> f64 {
+        let fed = (f.free_h / all_asked_h).min(1.0);
+        Craft {
+            asked_h: self.asked_h * fed,
+            ..*self
         }
-        let after: Vec<bool> = (0..self.crafts.len())
-            .map(|c| self.masters(c) > 0)
-            .collect();
-        let which = |from: bool| {
-            (0..after.len())
-                .filter(|c| before[*c] == from && after[*c] != from)
-                .collect()
-        };
-        LoreYear {
-            lost: which(true),
-            found: which(false),
+        .masters(people, f)
+        .ceil()
+    }
+
+    /// Years a pupil of a master needs.
+    fn learns_y(&self, f: &Folk) -> f64 {
+        let words = f.card.words;
+        let hours = lesson(f.free_h, PUPILS, words) * gets_across(words) * f.card.learns;
+        self.whole_h() / hours.max(1e-9)
+    }
+
+    /// How many times a year a circle of `people` loses the craft: the last who could do it dies and has no heir. Few people
+    /// have few masters; who has few free hours or few words to teach in has no heirs in time, however many he is. `busy` =
+    /// the hands that all crafts of the circle take: who has more than one in his hands shares his lessons out among them.
+    pub fn lost_y(&self, people: f64, busy: f64, f: &Folk) -> f64 {
+        let slow = f.slow();
+        let (ahead, works) = (AHEAD_Y * slow, WORKS_Y * slow);
+        let masters = self.masters(people, f).ceil();
+        let pupils = (people * YOUNG / masters).min(PUPILS);
+        let grown = people * (1.0 - 2.0 * YOUNG);
+        let y = self.learns_y(f) * (busy / grown.max(1e-9)).max(1.0);
+        // Heirs of one master in a year, and the years a head keeps what it has no work for.
+        let heirs = pupils * HEIRS * (1.0 - LATE * y / ahead).max(0.0) / y;
+        let kept_y = f.half_y * f.card.keeps() * math::log2(1.0 / SITS);
+        // The number of those who know it goes up by an heir and down by a death: the mean years till it stands at none,
+        // summed over the numbers it can stand at on the way.
+        let (mut term, mut years, mut n) = (works, works, 1.0);
+        while n < grown && term > 1e-7 * years && years < NEVER_Y {
+            let more = n + 1.0;
+            let gone = more / works + (more - masters).max(0.0) / kept_y;
+            term *= n.min(masters) * heirs / gone;
+            years += term;
+            n = more;
+        }
+        1.0 / years
+    }
+
+    /// The part of the circles of a land that has the craft where each loses it so often and has it again from the others
+    /// `roads` times a year. 0 = it dies out in all of them, however wide the land is.
+    pub fn spread(&self, people: f64, busy: f64, f: &Folk, roads: f64) -> f64 {
+        (1.0 - self.lost_y(people, busy, f) / roads.max(1e-12)).max(0.0)
+    }
+
+    /// Hours of trying that it takes to find the craft where nobody can show it; `tier` = how far it is from bare hands.
+    pub fn find_h(&self, tier: u8) -> f64 {
+        f64::from(self.steps) * FIND_H * math::powi(HARDER, i32::from(tier))
+    }
+
+    /// The same craft with so many steps found at the work. A better way is a step more to learn.
+    #[must_use]
+    pub fn finer(&self, more: u8) -> Craft {
+        Craft {
+            steps: self.steps.saturating_add(more),
+            ..*self
         }
     }
 
-    /// `hours` of head `i` at craft `c`, of which each hour is worth `shows` of one beside a master.
-    #[allow(clippy::too_many_arguments)]
-    fn learn(
-        &mut self,
-        c: usize,
-        i: usize,
-        hours: f64,
-        step_h: f64,
-        shows: f64,
-        seed: WorldSeed,
-        at: (i64, &str),
-    ) {
-        let steps = self.crafts[c].steps;
-        let head = &mut self.heads[i];
-        let missing = u32::from(steps) - head.held[c].steps.count_ones();
-        if missing == 0 || !(hours > 0.0) {
-            return;
-        }
-        let chance = 1.0 - math::exp(-hours * shows / (step_h * f64::from(missing)));
-        let mut got = 0;
-        for s in 0..u32::from(steps) {
-            if head.held[c].steps & (1 << s) == 0
-                && det_unit(seed, D_LORE, (at.0, at.1, head.id, c as u64, u64::from(s))) < chance
-            {
-                head.held[c].steps |= 1 << s;
-                got += 1;
-            }
-        }
-        // What a head keeps of the hours is what it understood of them.
-        head.held[c].hours += if shows >= 1.0 {
-            hours
-        } else {
-            step_h * f64::from(got)
-        };
+    /// Hours of work of all who do it, in which they find the next better way after so many.
+    pub fn finer_h(&self, tier: u8, more: u8) -> f64 {
+        self.find_h(tier) * AT_WORK * math::powi(HARDER, i32::from(more))
     }
+
+    /// What an hour of trying is worth so many years after the last who knew the craft: its things tell of it until they are
+    /// gone. None = nobody ever knew it.
+    pub fn told_by_things(&self, since_y: Option<f64>) -> f64 {
+        since_y.map_or(1.0, |y| {
+            1.0 + (THING_SHOWS - 1.0) * math::powf(0.5, y / self.thing_half_y)
+        })
+    }
+}
+
+/// Hours a year in which so many people try what nobody has shown them. The trials of many add up as far as they can tell each
+/// other of them.
+pub fn tries_h(people: f64, f: &Folk) -> f64 {
+    let told = gets_across(f.card.words) * f.card.learns;
+    people * (1.0 - 2.0 * YOUNG) * f.free_h * TRIES * told
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn folk() -> Folk {
+    fn folk(words: f64, free_h: f64) -> Folk {
         Folk {
-            card: MindCard::default(),
+            card: MindCard {
+                words,
+                ..MindCard::default()
+            },
             grown_y: 18.0,
             half_y: 5.0,
-            free_h: 1500.0,
+            free_h,
         }
     }
 
-    fn one_craft(heads: u64, masters: u64) -> Crafts {
-        let craft = Craft {
-            name: "pots".into(),
-            steps: 5,
-            step_h: 100.0,
+    fn craft(steps: u8) -> Craft {
+        Craft {
+            steps,
+            step_h: 150.0,
             asked_h: 10.0,
             thing_half_y: 5.0,
-            after: vec![],
-        };
-        let whole = craft.whole();
-        Crafts {
-            crafts: vec![craft],
-            heads: (0..heads)
-                .map(|i| Knower {
-                    id: i,
-                    home: (i / 5) as u32,
-                    age_y: if i % 5 < 2 { 35.0 } else { 9.0 },
-                    held: vec![if i < masters {
-                        Held {
-                            steps: whole,
-                            hours: 5000.0,
-                        }
-                    } else {
-                        Held::default()
-                    }],
-                })
-                .collect(),
-            things: vec![0.0],
         }
     }
 
     #[test]
-    fn a_master_with_pupils_hands_his_craft_on() {
-        let mut s = one_craft(30, 1);
-        for y in 0..9 {
-            s.year_of_lore(&[true], &folk(), WorldSeed(1), y);
-            s.heads.iter_mut().for_each(|h| h.age_y += 1.0);
-        }
-        assert!(s.masters(0) > 1, "{}", s.masters(0));
+    fn a_craft_lives_where_many_have_time_to_teach_it() {
+        let lost = |steps, people, words, free| craft(steps).lost_y(people, 1.0, &folk(words, free));
+        assert!(lost(8, 60.0, 1.0, 400.0) > lost(8, 500.0, 1.0, 400.0));
+        assert!(lost(14, 120.0, 1.0, 1500.0) > lost(4, 120.0, 1.0, 1500.0));
+        assert!(lost(8, 60.0, 1.0, 400.0) > lost(8, 60.0, 1.0, 1500.0));
+        // A thousand years in a circle of 500: with words it stays, without them no number of masters holds it.
+        assert!(lost(8, 500.0, 1.0, 400.0) * 1000.0 < 0.1);
+        assert!(lost(8, 500.0, 0.1, 400.0) * 1000.0 > 3.0);
+        // The band where few heads were counted to hold it: 120 people with half the words, 2.4 losses in 1000 years.
+        assert!((1.0..4.0).contains(&(lost(8, 120.0, 0.5, 400.0) * 1000.0)));
+        // Sixty people cannot keep forty crafts at once.
+        let (c, f) = (craft(8), folk(1.0, 400.0));
+        assert!(c.lost_y(60.0, 40.0, &f) > 2.0 * c.lost_y(60.0, 4.0, &f));
     }
 
     #[test]
-    fn it_dies_with_the_last_who_could() {
-        let mut s = one_craft(30, 1);
-        s.heads.remove(0);
-        let y = s.year_of_lore(&[true], &folk(), WorldSeed(1), 0);
-        assert_eq!((y.lost, y.found), (vec![0], vec![]));
-        assert_eq!(s.masters(0), 0);
+    fn it_comes_back_along_the_roads_or_dies_everywhere() {
+        let (c, f) = (craft(14), folk(1.0, 400.0));
+        assert_eq!(c.spread(60.0, 1.0, &f, 1.0e-3), 0.0);
+        assert!(c.spread(60.0, 1.0, &f, 1.0) > 0.9);
     }
 
-    /// Without free hours nobody teaches, whatever he knows.
     #[test]
-    fn lessons_are_paid_in_hours() {
-        let mut s = one_craft(30, 1);
-        for y in 0..9 {
-            s.year_of_lore(
-                &[true],
-                &Folk {
-                    free_h: 0.0,
-                    ..folk()
-                },
-                WorldSeed(1),
-                y,
-            );
-        }
-        assert_eq!(s.heads.iter().filter(|h| h.held[0].steps != 0).count(), 1);
+    fn work_makes_the_hand_and_the_craft_better_and_longer_to_learn() {
+        assert!(hand(0.0) < hand(1000.0) && hand(1000.0) < hand(14_000.0));
+        assert!((hand(14_000.0) - 1.0).abs() < 1e-12 && hand(1e9) == 1.2);
+        assert!(better(0) == 1.0 && better(3) > better(2) && better(200) == better(100));
+        let (c, f) = (craft(8), folk(1.0, 400.0));
+        assert!(c.finer(4).lost_y(120.0, 1.0, &f) > c.lost_y(120.0, 1.0, &f));
+        assert!(c.finer_h(2, 1) > c.finer_h(2, 0) && c.finer_h(2, 0) < c.find_h(2));
+    }
+
+    #[test]
+    fn lessons_are_paid_in_hours_and_said_in_words() {
         assert_eq!(split_lessons(4.0, 0, 1.0), 0.0);
+        assert_eq!(split_lessons(0.0, 3, 1.0), 0.0);
         assert!(split_lessons(4.0, 4, 1.0) > split_lessons(4.0, 4, 0.0));
+        assert_eq!(gets_across(1.0), 1.0);
+        assert!(gets_across(0.0) < 0.1);
+    }
+
+    #[test]
+    fn a_thing_that_is_left_tells_how_it_was_made() {
+        let c = craft(4);
+        assert_eq!(c.told_by_things(None), 1.0);
+        assert!(c.told_by_things(Some(1.0)) > 50.0);
+        assert!(c.told_by_things(Some(200.0)) < 1.01);
+        assert!(c.find_h(4) > 4.0 * c.find_h(0));
     }
 }

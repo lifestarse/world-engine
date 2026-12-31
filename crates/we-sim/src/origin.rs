@@ -2,6 +2,7 @@
 //! Derived once at person creation and stored on the person (fixes w1 7.18).
 use crate::det::{person_id, stream, D_ORIGIN};
 use crate::state::{Origin, Relation, WorldState};
+use we_contracts::genesis::TechTier;
 use we_contracts::keys::{LangId, ProvinceId};
 use we_core::geo::GeoPoint;
 use we_core::id::{PersonId, SiteId, WorldSeed};
@@ -230,6 +231,13 @@ pub fn recorded_key(st: &WorldState, natural: &str, parent: PersonId) -> Option<
     if let Some(h) = house {
         keys.extend(["head", "partner", "elder"].map(|m| format!("{h}.{m}")));
     }
+    // Of who is not in the world the brothers and sisters have the same key: it is made from the name of one of them.
+    keys.extend(
+        st.people
+            .iter()
+            .filter(|(_, o)| [o.core.mother, o.core.father].contains(&Some(parent)))
+            .flat_map(|(_, o)| parents_of(&o.core.natural)),
+    );
     // The parents a sibling of the genesis head shares with him.
     keys.extend(["anc:genesis.head:m", "anc:genesis.head:f"].map(str::to_string));
     keys.into_iter().find(|k| person_id(st.seed, k) == parent)
@@ -248,11 +256,18 @@ pub fn assign(st: &mut WorldState, pid: PersonId, radius_km: f64) -> Option<Orig
     let rel = p.core.relation;
     let head = p.core.head;
     let recorded = [p.core.mother, p.core.father];
-    // An orphan who became head of the household was born where he lives too.
-    let born_here = matches!(
-        rel,
-        Some(Relation::Son | Relation::Daughter | Relation::Grandson | Relation::Granddaughter)
-    ) || natural.contains(".child.");
+    // An orphan who became head of the household was born where he lives too, and before the machines everybody whose
+    // parents the generations of the settlement know.
+    let lived = st
+        .sites
+        .get(site)
+        .is_some_and(|s| s.tech < TechTier::Industrial);
+    let born_here = (lived && recorded.iter().any(Option::is_some))
+        || matches!(
+            rel,
+            Some(Relation::Son | Relation::Daughter | Relation::Grandson | Relation::Granddaughter)
+        )
+        || natural.contains(".child.");
     let find = |r: &[Relation], of: Option<PersonId>| {
         st.people
             .iter()

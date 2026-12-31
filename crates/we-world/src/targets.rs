@@ -433,7 +433,7 @@ mod tests {
             // The chronicle decides the tier of the year; the spec has to ask for that one.
             let spec = GenesisSpec {
                 persons: 8,
-                tech: *t,
+                tech: Some(*t),
                 ..GenesisSpec::default()
             };
             derive(SEED, &spec, &cfg)
@@ -455,6 +455,6 @@ mod tests {
         let (tier, _) = society
             .genesis_tech(&world, &spec, year, d.year as i64 + 100)
             .unwrap();
-        assert_eq!(tier, spec.tech);
+        assert_eq!(tier, spec.tier());
     }
 }

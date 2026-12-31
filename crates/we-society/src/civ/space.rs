@@ -89,7 +89,7 @@ pub(crate) mod tests {
             let mut w = world();
             w.seed = seed;
             let t = SyntheticTargets.targets(&w).unwrap();
-            let prof = w.profile(0);
+            let prof = w.profile();
             let base = Civ::new(CivMode::Chronicle { gifts: vec![], doom: false, space: None }, w.clone()).chronicle(0).unwrap();
             let mut h = base.legacy();
             h.last = tree::closure(tree::reach_mask(prof.tags, prof.ban));
